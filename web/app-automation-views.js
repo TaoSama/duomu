@@ -36,7 +36,9 @@ collieApp.register(function* (shared) {
         <p>${globalThis.CollieI18n?.t("leader.syntaxGoal") ?? "<code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。"}</p>
         <p>${globalThis.CollieI18n?.t("leader.syntaxLoop") ?? "<code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。"}</p>
         <p>${globalThis.CollieI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。"}</p>
-      </div></section>`;
+      </div>
+      <div id="kb-exp-mount">${shared.kbSettingsCardHTML ? shared.kbSettingsCardHTML(undefined) : ""}</div>
+    </section>`;
   }
 
   function focusLeaderSettings() {
@@ -178,7 +180,7 @@ collieApp.register(function* (shared) {
     if (body._memSig && !shared.memEditing) shared.memParked = { sig: body._memSig, nodes: [...body.childNodes] };
     shared.memEditing = false;
     body._memSig = ""; body._sig = "";
-    if (!embedded) (0, shared.markTab)("#auto-tabs", shared.autoTab);
+    if (!embedded) (0, shared.markTab)("#auto-tabs", shared.kbTabHighlight ? shared.kbTabHighlight() : shared.autoTab);
     (0, shared.syncInboxChrome)();
     clearInterval(shared.autoTimer);
     if (tab === "events" && shared.eventsSub === "logs") {
@@ -481,7 +483,13 @@ collieApp.register(function* (shared) {
         showLarkWho();
       }
       applyAfter();
-      if (tab === "settings") focusLeaderSettings();
+      if (tab === "settings") {
+        focusLeaderSettings();
+        if (shared.kbReturnScroll) {
+          shared.kbReturnScroll = false;
+          shared.scrollToExperimentCard?.();
+        }
+      }
     }
   }
 

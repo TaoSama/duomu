@@ -29,6 +29,9 @@ function fixture(tab, { workbench = false } = {}) {
     workbenchInbox: () => workbench,
     inboxOpen: () => workbench || (runtime.view === "auto" && runtime.autoTab === "inbox"),
     syncInboxChrome() {}, markTab() {},
+    // Present but inert: openAuto prefers the KB highlight override when the
+    // real module is loaded, and falls back to autoTab in this snippet harness.
+    kbTabHighlight: undefined,
     loadAuto() { loads++; return finishedLoading; },
     autoSources: () => [source], AUTO_API: { inbox: "inbox", events: "triggers" },
     drawAuto: (r) => draws.push(r),

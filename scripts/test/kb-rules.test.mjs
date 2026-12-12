@@ -23,18 +23,22 @@ function makeEl(id) {
   return {
     id, innerHTML: "", hidden: false, value: "", dataset: {},
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    setAttribute() {}, getAttribute: () => null,
+    attrs: {},
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
     addEventListener() {}, append() {}, remove() {}, replaceWith() {},
-    querySelector: () => null, querySelectorAll: () => [], focus() {}, closest: () => null, contains: () => true,
+    querySelector: () => null, querySelectorAll: () => [], focus() {}, closest: () => null,
+    contains: () => true, isConnected: true,
   };
 }
 
 function rulesFixture() {
   const calls = [];
   const hosts = new Map();
+  const listeners = { click: [], change: [], keydown: [] };
   const shared = {
     sup: { kb: true, kb_status: "on" },
-    autoTab: "settings",
+    autoTab: "kb",
     view: "auto",
     esc: String,
     ico: (name) => `<i data-ico="${name}"></i>`,
@@ -47,14 +51,19 @@ function rulesFixture() {
     store: { get: () => null, set() {} },
     toast() {},
     ask: async () => true,
-    location: { hash: "#/auto/settings" },
+    location: { hash: "#/auto/kb/settings" },
     replaceHash() {},
   };
+  const history = { state: {}, back() {} };
   const sandbox = {
     collieApp: { register: (fn) => { modules.push(fn); } },
     addEventListener() {},
-    document: { addEventListener() {}, createElement: () => makeEl("dynamic"), body: makeEl("body") },
+    document: {
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      createElement: () => makeEl("dynamic"), body: makeEl("body"),
+    },
     globalThis: {},
+    history,
     location: shared.location,
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
@@ -64,7 +73,7 @@ function rulesFixture() {
   sandbox.globalThis.CollieI18n = makeI18n();
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
   vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js"]) {
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {
@@ -94,7 +103,13 @@ function rulesFixture() {
     }
     return {};
   };
-  return { shared, calls, hosts };
+  const click = (button) => {
+    const b = { setAttribute() {}, getAttribute: () => null, dataset: {}, ...button };
+    const ev = { target: { closest: (sel) => (sel === "button" ? b : null) } };
+    for (const fn of listeners.click) fn(ev);
+    return b;
+  };
+  return { shared, calls, hosts, history, click };
 }
 
 test("the rules mount renders every layered rule, retention inputs and the model card", async () => {
@@ -134,4 +149,193 @@ test("saving posts the full rules document with its optimistic version", async (
   assert.ok(post, "rules must be posted to the dedicated endpoint");
   assert.equal(post[1].body.version, 2);
   assert.equal(post[1].body.kb_rules.retention.text_days, 100);
+});
+
+test("layer move buttons are disabled only at the chat and doc boundaries", async () => {
+  const { shared, hosts } = rulesFixture();
+  const mount = makeEl("kb-rules-mount");
+  await shared.hydrateKBRules(mount);
+  const html = mount.innerHTML;
+  // Chat: 8 layers — first cannot move up, last cannot move down.
+  assert.match(html, /data-kb-layer="chat:0:-1"[^>]*disabled/);
+  assert.match(html, /data-kb-layer="chat:7:1"[^>]*disabled/);
+  // Doc: 3 layers, all movable inside their range, boundary buttons disabled.
+  assert.match(html, /data-kb-layer="doc:0:-1"[^>]*disabled/);
+  assert.match(html, /data-kb-layer="doc:2:1"[^>]*disabled/);
+  const middleUp = html.match(/data-kb-layer="doc:1:-1"([^>]*)>/);
+  assert.ok(middleUp && !middleUp[1].includes("disabled"), "middle doc layers move both ways");
+  // Sanity: the rendered rules still own the hosts map through a real mount.
+  assert.ok(hosts);
+});
+
+test("override removal renders with the danger button semantics", async () => {
+  const f = rulesFixture();
+  f.shared.api = async (path) => {
+    if (path === "/api/super/kb/rules") {
+      return { kb_rules: {
+        version: 1,
+        chat_layers: [["mentions"]],
+        doc_layers: [["mentions"]],
+        chat_rules: { mentions: { enabled: true } },
+        doc_rules: { mentions: { enabled: true } },
+        overrides: [{ source: "ext:larkx", ref: "conv-1", mode: "skip", days: 0 }],
+        retention: { text_days: 365, attachment_days: 30 },
+      } };
+    }
+    return { settings: { enabled: true, version: 1, auto_fade: true }, status: "on" };
+  };
+  const mount = makeEl("kb-rules-mount");
+  await f.shared.hydrateKBRules(mount);
+  assert.match(mount.innerHTML, /class="btn small danger" data-kb-override-del="0"/);
+});
+
+test("rule events are delegated from the sub-page container and redraws stay inside the rules mount", () => {
+  const source = readFileSync(new URL("../../web/app-kb-settings.js", import.meta.url), "utf8");
+  assert.match(source, /#kb-settings-page/);
+  // The mount stays as the render target, but no rule action may replace the
+  // whole sub-page shell anymore.
+  assert.match(source, /#kb-rules-mount/);
+  assert.doesNotMatch(source, /root\.innerHTML/);
+});
+
+test("the sub-page bar shows no steady-state badge but keeps the auto-fade control", async () => {
+  const { shared, hosts } = rulesFixture();
+  await shared.renderKBSettingsPage();
+  const html = hosts.get("auto-body").innerHTML;
+  // Steady on carries no green pill; the status slot stays mounted so a later
+  // off/error frame can insert the single status point without a rebuild.
+  assert.doesNotMatch(html, /id="kb-sets-pill"/, "the running state renders no green badge");
+  assert.match(html, /id="kb-sets-pill-slot"/);
+  assert.match(html, /id="kb-auto-fade"/);
+  assert.match(html, /id="kb-sets-back"/);
+  assert.doesNotMatch(html, /id="kb-switch"/, "the engine switch is not duplicated on the sub-page");
+});
+
+test("an error state keeps the single pill in the bar and puts only text plus retry in the card", async () => {
+  const f = rulesFixture();
+  // The live frame is the authoritative status source for the bar pill.
+  f.shared.sup.kb_status = "error";
+  f.shared.api = async (path) => {
+    if (path === "/api/super/kb/settings") {
+      return { settings: { enabled: false, version: 2, auto_fade: true }, status: "error", status_error: "engine boom" };
+    }
+    if (path === "/api/super/kb/rules") {
+      return { kb_rules: {
+        version: 0,
+        chat_layers: [["mentions"]], doc_layers: [["mentions"]],
+        chat_rules: { mentions: { enabled: true } }, doc_rules: { mentions: { enabled: true } },
+        overrides: [], retention: { text_days: 365, attachment_days: 30 },
+      } };
+    }
+    return {};
+  };
+  await f.shared.renderKBSettingsPage();
+  const html = f.shared.$("#auto-body").innerHTML;
+  assert.match(html, /<span class="pill bad" id="kb-sets-pill">Error<\/span>/);
+  assert.equal((html.match(/class="pill /g) || []).length, 1, "the general card adds no second pill");
+  assert.match(html, /engine boom/);
+  assert.match(html, /id="kb-retry"/);
+});
+
+test("rule operations repaint only the rules mount and never replace the sub-page shell", async () => {
+  const { shared, click } = rulesFixture();
+  // Use the same host the module resolves through shared.$ so redraws land on
+  // the object under test instead of a detached look-alike.
+  const mount = shared.$("#kb-rules-mount");
+  await shared.hydrateKBRules(mount);
+  const page = shared.$("#kb-settings-page");
+  assert.equal(page.innerHTML, "");
+  const before = mount.innerHTML.length;
+  assert.ok(before > 0, "the initial hydrate painted the rules mount");
+
+  await click({ id: "", dataset: { kbLayer: "doc:0:1" } });
+  assert.notEqual(mount.innerHTML.length, before, "the layer move repainted the rules mount");
+  assert.equal(page.innerHTML, "", "the back bar, banner and general card stay untouched");
+
+  await click({ id: "kb-rules-reload", dataset: {} });
+  assert.equal(page.innerHTML, "", "discarding changes still stays inside the rules mount");
+
+  const orig = shared.api;
+  shared.api = async (path, opts) => {
+    if (path === "/api/super/kb/rules" && opts?.body) return { kb_rules: opts.body.kb_rules };
+    return orig(path, opts);
+  };
+  await click({ id: "kb-rules-save", dataset: {} });
+  assert.equal(page.innerHTML, "", "saving rules also stays inside the rules mount");
+});
+
+test("a dirty draft restores the dirty action bar after a history-driven re-paint", async () => {
+  const { shared, click } = rulesFixture();
+  const mount = shared.$("#kb-rules-mount");
+  await shared.hydrateKBRules(mount);
+  const status = shared.$("#kb-rules-status");
+  let writes = 0;
+  Object.defineProperty(status, "textContent", {
+    get() { return this._t || ""; },
+    set(v) { this._t = v; writes++; },
+    configurable: true,
+  });
+
+  // Re-painting with no draft changes must keep the synced bar.
+  await shared.hydrateKBRules(mount);
+  assert.equal(writes, 0, "a clean draft does not mark the bar dirty");
+
+  // Flip one rule: the bar enters the dirty state through markDirty.
+  await click({ id: "", dataset: { kbRuleSwitch: "chat:group" } });
+  assert.equal(writes, 1);
+  assert.equal(shared.$("#kb-rules-save").disabled, false);
+
+  // Browser back/forward re-hydrates the sub-page while the in-memory draft
+  // still carries the edit; the bar must not claim "synced".
+  await shared.hydrateKBRules(mount);
+  assert.equal(writes, 2, "the re-paint re-derives the dirty state from the draft");
+  assert.match(status.textContent, /Unsaved rule changes/);
+  assert.equal(shared.$("#kb-rules-save").disabled, false);
+
+  // Discarding resets the snapshot; later repaints stay synced.
+  await click({ id: "kb-rules-reload", dataset: {} });
+  await shared.hydrateKBRules(mount);
+  assert.equal(writes, 2, "no dirty marking after the draft is reset");
+});
+
+test("a frame patch skips the auto-fade switch while its save is in flight, then adopts the echo", async () => {
+  const { shared, click } = rulesFixture();
+  shared.autoTab = "kb";
+  shared.location.hash = "#/auto/kb/settings";
+  await shared.renderKBSettingsPage();
+  let resolvePost;
+  const orig = shared.api;
+  shared.api = (path, opts) => {
+    if (path === "/api/super/kb/settings" && opts?.body) {
+      return new Promise((resolve) => { resolvePost = resolve; });
+    }
+    if (path === "/api/super/kb/settings") {
+      // A stale pre-POST document still carrying the old auto_fade value.
+      return Promise.resolve({ settings: { enabled: true, auto_fade: true, version: 7 }, status: "on" });
+    }
+    return orig(path, opts);
+  };
+  // Use the same host the light patch writes to: the click wrapper borrows
+  // this element's setAttribute/getAttribute, so both paths are observable.
+  const fadeHost = shared.$("#kb-auto-fade");
+  fadeHost.attrs["aria-checked"] = "true";
+  const fadeBtn = click(fadeHost);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fadeHost.attrs["aria-checked"], "false", "optimistic flip applied");
+  assert.equal(fadeBtn.disabled, true);
+
+  // The frame-driven light patch must not overwrite the in-flight switch.
+  await shared.refreshKBSettingsPage();
+  assert.equal(fadeHost.attrs["aria-checked"], "false");
+  assert.equal(fadeBtn.disabled, true);
+
+  // Resolving with the POST echo settles the switch and releases the guard.
+  resolvePost({ settings: { enabled: true, auto_fade: false, version: 8 }, status: "on" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fadeBtn.disabled, false);
+  assert.equal(fadeHost.attrs["aria-checked"], "false", "echo value written back");
+
+  // Once settled, a later patch adopts fresh server documents again.
+  await shared.refreshKBSettingsPage();
+  assert.equal(fadeHost.attrs["aria-checked"], "true");
 });
