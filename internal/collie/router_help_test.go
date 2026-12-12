@@ -195,13 +195,25 @@ func TestRouterSlimWorkflowGuards(t *testing.T) {
 			t.Fatalf("up-front manual retains conflicting rule %q", unwanted)
 		}
 	}
-	tasks, err := readRouterHelp(sp.routerDir(), "tasks")
+	t.Chdir(sp.routerDir())
+	tasks, err := captureCommandStdout(t, func() error { return cliHelp([]string{"tasks"}) })
 	if err != nil {
 		t.Fatal(err)
 	}
+	const nudgeRule = "  - Only when this check has already verified no report for about 60 minutes\n" +
+		"    and no new activity, send one specific nudge now with `collie send --task tasks/SLUG.md WORKER` (the\n" +
+		"    `--task` link makes its delivery state land on the task row), stating\n" +
+		"    exactly what to report now (blocker, last command, or expected artifact\n" +
+		"    and ETA) in one line, then record `task review SLUG --version N --detail \"nudged: <ask>\"`.\n" +
+		"    Do not send a generic \"progress?\" and do not repeat the same nudge.\n" +
+		"    If either condition is not verified now, emit only `task review` for this\n" +
+		"    rule; never emit a conditional or future `send`, such as \"nudge if there is\n" +
+		"    still no report then\".\n"
+	if !strings.Contains(tasks, nudgeRule) {
+		t.Fatalf("task help does not contain the approved nudge rule verbatim:\n%s", tasks)
+	}
 	taskText := strings.Join(strings.Fields(tasks), " ")
 	for _, want := range []string{
-		"No report for about 60 minutes",
 		"Two consecutive checks without activity",
 		"A long test or check is liveness, not a stall",
 	} {
