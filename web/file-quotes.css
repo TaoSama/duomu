@@ -72,7 +72,14 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 /* the sent message: quotes render like today's quote line, remark under each */
 .thread .msg.user .qs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
 .thread .msg.user .qs .re { margin: 0; white-space: normal; }
-.thread .msg.user .qs .re .q-t { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thread .msg.user .qs .re .q-t { display: block; white-space: nowrap; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; }
+.thread .msg.user .qs .re:not(.chat-quote-sent) a.re-who {
+  color: var(--user-fg);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--user-fg) 45%, transparent);
+  text-underline-offset: 2px;
+}
+.thread .msg.user .qs .re:not(.chat-quote-sent) a.re-who:hover { text-decoration-color: var(--user-fg); }
 .thread .msg.user .qs .q-r { display: block; margin-top: 2px; color: var(--user-fg); font-size: var(--fs-meta); line-height: 1.45; white-space: normal; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
@@ -106,6 +113,9 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
   #app.has-file ~ .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
   .qbar button { height: 44px; }
   .qt-menu { bottom: calc(8px + env(safe-area-inset-bottom)); }
+  /* grow the tap target to 44px without changing the line's visual height */
+  .thread .msg.user .qs a.re-who { display: inline-flex; align-items: center; min-height: 44px;
+    padding: 0 2px; margin: -13px 4px -13px -2px; }
 }
 #fv-path:has(+ .qt-row:not([hidden])) { border-bottom: 0; }
 .qt-row { border-bottom: var(--bw) solid var(--line); }

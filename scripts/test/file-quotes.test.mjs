@@ -27,15 +27,43 @@ test("hashes the exact preview bytes with SHA-256", async () => {
 test("a batch keeps source, version, raw lines and remarks in plain text and renders escaped cards", () => {
   const report = { ...quote, a: 0, b: 0, heading: "结果", text: "Generated", note: "", partial: true };
   const text = format([quote, report], "整体看一下");
-  assert.match(text, /^\[引用 1\] devbox:~\/project\/notes\.md · 第 9–12 行 · 版本 3f9a1c2/);
+  assert.match(text, /^\[引用 1\] devbox:~\/project\/notes\.md · 第 9–12 行 · 版本 3f9a1c2 · 机器 devbox（/);
   assert.match(text, /> line 9\n> \n> 附件：\n> <script>\n意见：核对统计口径/);
-  assert.match(text, /\[引用 2\].*「结果」一节 · 版本 3f9a1c2（预览）/);
+  assert.match(text, /\[引用 2\].*「结果」一节 · 版本 3f9a1c2（预览） · 机器 devbox（/);
   const rendered = renderSent(text);
   assert.equal(rendered.text, "整体看一下");
   assert.equal((rendered.html.match(/class="re"/g) || []).length, 2);
   assert.match(rendered.html, /&lt;script&gt;/);
   assert.doesNotMatch(rendered.html, /<script>/);
+  // File citations become links carrying the provenance the text header can prove.
+  assert.match(rendered.html, /data-cite-node="devbox"/);
+  assert.match(rendered.html, /data-cite-machine="devbox"/);
+  assert.match(rendered.html, /data-cite-path="~\/project\/notes\.md"/);
+  assert.match(rendered.html, /data-cite-version="3f9a1c2"/);
+  assert.match(rendered.html, /data-cite-a="9" data-cite-b="12"/);
+  assert.doesNotMatch(rendered.html, /<span class="re-who">/);
+  // The full multi-line excerpt rides on the link so the stale view can rebuild line breaks.
+  assert.match(rendered.html, /data-cite-excerpt="line 9&#10;&#10;附件：&#10;&lt;script&gt;"/);
+  // A section quote (no line range) links without line attributes.
+  assert.doesNotMatch(rendered.html, /data-cite-a="0"/);
   assert.equal(format([], "  original\n"), "  original\n");
+});
+
+test("the local machine serializes to a marker that cannot collide with node ids", () => {
+  const local = { ...quote, node: "hub-host", machine: "" };
+  const text = format([local], "");
+  assert.match(text, /· 机器 本机（/);
+  const rendered = renderSent(text);
+  assert.match(rendered.html, /data-cite-machine=""/);
+});
+
+test("legacy name-only headers still parse but carry no machine id to trust", () => {
+  const legacy = "[引用 1] old-box:/tmp/rename.go · 第 4–6 行 · 版本 3f9a1c2（12:00 读取）\n" +
+    "> line 4\n> line 5\n> line 6";
+  const rendered = renderSent(legacy);
+  assert.match(rendered.html, /data-cite-node="old-box"/);
+  assert.doesNotMatch(rendered.html, /data-cite-machine=/);
+  assert.match(rendered.html, /data-cite-excerpt="line 4&#10;line 5&#10;line 6"/);
 });
 
 test("a mixed batch retains the message source and renders a linked snapshot in order", () => {

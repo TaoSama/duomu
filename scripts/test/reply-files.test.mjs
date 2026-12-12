@@ -263,18 +263,141 @@ test("reader reveals the line selected in a relative file reference", () => {
   const start = app.indexOf("  function locateFileLine"), end = app.indexOf("  async function openFile", start);
   assert.ok(start >= 0 && end > start);
   const locate = vm.runInNewContext(app.slice(start, end) + "\nlocateFileLine");
+  const rangeStart = app.indexOf("  function locateFileRange"), rangeEnd = app.indexOf("  function renderCiteStale", rangeStart);
+  assert.ok(rangeStart >= 0 && rangeEnd > rangeStart);
+  const locateRange = vm.runInNewContext(app.slice(rangeStart, rangeEnd) + "\nlocateFileRange");
   const highlighted = [];
-  const line = {
-    setAttribute: (name) => highlighted.push(name),
+  const makeRow = (n) => ({
+    dataset: { sourceLine: String(n) },
+    setAttribute: (name) => highlighted.push([name, n]),
     getBoundingClientRect: () => ({ top: 540 }),
-  };
+  });
+  const codeRows = [makeRow(1), makeRow(2), makeRow(3)];
   const body = {
-    querySelector: (selector) => selector === '.fv-code .fv-line[data-source-line="2"]' ? line : null,
+    querySelector: () => null,
+    querySelectorAll: (selector) => selector === ".fv-code .fv-line[data-source-line]" ? codeRows : [],
     scrollTop: 0,
     clientHeight: 300,
     getBoundingClientRect: () => ({ top: 40 }),
   };
   locate(body, 2);
-  assert.deepEqual(highlighted, ["data-located-line"]);
+  assert.deepEqual(highlighted, [["data-located-line", 2]]);
   assert.equal(body.scrollTop, 400);
+  // A quoted span marks every code row in the range and scrolls to its first line.
+  highlighted.length = 0;
+  body.scrollTop = 0;
+  locateRange(body, 2, 3);
+  assert.deepEqual(highlighted, [["data-located-line", 2], ["data-located-line", 3]]);
+  assert.equal(body.scrollTop, 400);
+});
+
+test("citation clicks only trust the stable machine id and keep the raw excerpt", () => {
+  const listeners = new Map(), opens = [];
+  const shared = {
+    $: () => ({ addEventListener() {} }),
+    dragGrip: () => {},
+    state: { machines: [
+      { id: "", name: "hub-host", local: true, online: true },
+      { id: "devnode", name: "devnode", local: false, online: false },
+      { id: "dup-one", name: "dup", local: false, online: true },
+      { id: "dup-two", name: "dup", local: false, online: true },
+      { id: "node-a", name: "new-name", local: false, online: true },
+      { id: "node-b", name: "old-box", local: false, online: true },
+    ] },
+    openFile: (...args) => opens.push(args),
+  };
+  const context = vm.createContext({
+    collieApp: { register(fn) {
+      const module = fn(shared);
+      module.next();
+      module.next();
+    } },
+    window: {},
+    document: { addEventListener: (event, handler) => listeners.set(event, handler) },
+    collieHTMLSelection: { bindSwipe() {} },
+    addEventListener() {},
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-file-preview-controls.js", import.meta.url), "utf8"), context);
+
+  function click(dataset) {
+    const citeLink = {
+      dataset: { citeNode: "head", citePath: "/tmp/cite-sample.go", citeVersion: "3f9a1c2", citeA: "4", citeB: "6",
+        citeExcerpt: "line 4\nline 5\nline 6", ...dataset },
+      closest: (selector) => selector === ".re"
+        ? { querySelector: (s) => s === ".q-r" ? { textContent: "核对这三行" } : null }
+        : null,
+    };
+    listeners.get("click")({
+      target: { closest: (selector) => selector === "a[data-cite-path]" ? citeLink : null },
+      preventDefault() {},
+    });
+  }
+  const lastOptions = () => opens.at(-1)[2];
+
+  // Proven ids follow the fleet record, including the local machine and an offline node.
+  click({ citeMachine: "devnode" });
+  assert.equal(lastOptions().machine, "devnode");
+  assert.equal(lastOptions().offline, true);
+  assert.equal(lastOptions().unresolved, undefined);
+  assert.equal(lastOptions().cite.excerpt, "line 4\nline 5\nline 6");
+  assert.equal(lastOptions().cite.note, "核对这三行");
+
+  click({ citeMachine: "" });
+  assert.equal(lastOptions().machine, "");
+  assert.equal(lastOptions().offline, false);
+
+  // A renamed device is followed by id, while node-b owns the header's old display name.
+  click({ citeNode: "old-box", citeMachine: "node-a" });
+  assert.equal(lastOptions().machine, "node-a");
+  assert.equal(lastOptions().unresolved, undefined);
+
+  // Unknown ids cannot be matched to a current machine.
+  click({ citeMachine: "ghost" });
+  assert.equal(lastOptions().unresolved, true);
+  assert.equal(lastOptions().machine, undefined);
+
+  // Legacy headers without an id never trust a display name, even when it is unique.
+  click({ citeNode: "old-box" });
+  assert.equal(lastOptions().unresolved, true, "a unique current name is not identity proof");
+  assert.equal(lastOptions().machine, undefined);
+  click({ citeNode: "dup" });
+  assert.equal(lastOptions().unresolved, true);
+  assert.equal(lastOptions().cite.excerpt, "line 4\nline 5\nline 6");
+});
+
+test("the stale citation view always names the source machine and keeps excerpt line breaks", () => {
+  const app = readAppSource();
+  const start = app.indexOf("  function renderCiteStale"), end = app.indexOf("  async function openFile", start);
+  assert.ok(start >= 0 && end > start);
+  const elements = new Map();
+  const el = () => ({ classList: { remove() {}, add() {} }, textContent: "", innerHTML: "", querySelector: () => null });
+  for (const id of ["#fv-body", "#fv-name", "#fv-path"]) elements.set(id, el());
+  const opened = [];
+  const context = {
+    $: (id) => elements.get(id),
+    syncFileBar() {},
+    baseFileName: (p) => p.split("/").pop(),
+    machineName: (id) => id || "hub-host",
+    esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
+    openFile: (...args) => opened.push(args),
+    CollieI18n: { t: (k, vars, zh) => typeof vars === "object" && vars
+      ? zh.replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : zh },
+    collieIcons: { svg: () => "" },
+  };
+  const renderCiteStale = vm.runInNewContext(app.slice(start, end) + "\nrenderCiteStale", context);
+  const cite = { node: "hub-host", excerpt: "line 4\nline 5\nline 6", note: "核对这三行" };
+
+  renderCiteStale("/tmp/cite-sample.go", "", cite, "lost");
+  // The local machine keeps a name prefix instead of a bare path.
+  assert.equal(elements.get("#fv-path").textContent, "hub-host · /tmp/cite-sample.go");
+  assert.match(elements.get("#fv-body").innerHTML, /<pre>line 4\nline 5\nline 6<\/pre>/);
+  assert.match(elements.get("#fv-body").innerHTML, /意见：核对这三行/);
+
+  renderCiteStale("/tmp/cite-sample.go", "", { ...cite, node: "old-box" }, "unresolved");
+  assert.equal(elements.get("#fv-path").textContent, "old-box · /tmp/cite-sample.go");
+
+  renderCiteStale("/tmp/cite-sample.go", "devnode", cite, "updated");
+  const action = elements.get("#fv-body").querySelector(".open-current");
+  assert.ok(elements.get("#fv-body").innerHTML.includes("open-current"));
+  assert.equal(elements.get("#fv-path").textContent, "devnode · /tmp/cite-sample.go");
 });

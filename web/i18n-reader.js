@@ -122,6 +122,18 @@
     "qt.removedToast": ["已移除 {n} 段引用", "Removed {n} quote(s)"],
     "qt.undo": ["撤销", "Undo"],
 
+    // Citation jump: stale fallback states
+    "cite.updatedTitle": ["文件已更新", "File updated"],
+    "cite.updatedBody": ["这个文件在你引用后换了版本，下面是当时引用的片段。打开当前文件只展示最新内容，不会套用旧行号。", "This file changed after you quoted it. The excerpt you kept is shown below. Opening the current file shows the latest content without the old line range."],
+    "cite.goneTitle": ["暂时读不到原文", "Original unavailable"],
+    "cite.lostBody": ["在这台电脑上都没找到这个文件，下面保留你当时引用的片段。", "The file was not found on this computer. Your quoted excerpt is kept below."],
+    "cite.offlineBody": ["{name} 当前不在线，无法核对版本；下面保留你当时引用的片段，稍后再试。", "{name} is offline, so the version cannot be checked. Your quoted excerpt is kept below. Try again later."],
+    "cite.genericBody": ["暂时读不到原文，无法核对版本；下面保留你当时引用的片段。", "The original cannot be read right now and its version cannot be checked. Your quoted excerpt is kept below."],
+    "cite.note": ["意见：{note}", "Note: {note}"],
+    "cite.openCurrent": ["打开当前文件", "Open current file"],
+    "cite.outOfRange": ["引用位置不在预览范围内", "The quoted lines are outside the preview range"],
+    "cite.unresolved": ["无法确认引用来自哪台电脑，已保留当时引用的片段。", "The source computer of this quote cannot be confirmed; the quoted excerpt is kept."],
+
     // Message actions
     "msg.pin": ["钉住", "Pin"],
     "msg.unpin": ["取消钉住", "Unpin"],

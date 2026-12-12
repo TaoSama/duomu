@@ -57,6 +57,9 @@ test("chatQuoteEntryIDs and effectiveTopics inherit topic for untagged chat frag
 
   const mixedFileChat = "[引用 1] devbox:~/notes.md · 第 1–2 行 · 版本 3f9a1c2（17:47 读取）\n> 文本\n意见：改一下\n\n[引用 2] 聊天消息 e37946 · Collie · 17:47\n> 片段\n\n整体意见";
   assert.deepEqual([...T.chatQuoteEntryIDs(mixedFileChat)], ["e37946"]);
+  // The stable machine id field does not break the leading quote-block walk.
+  const provenFileChat = mixedFileChat.replace("3f9a1c2（", "3f9a1c2 · 机器 devbox（");
+  assert.deepEqual([...T.chatQuoteEntryIDs(provenFileChat)], ["e37946"]);
   assert.deepEqual([...T.chatQuoteEntryIDs("正文里提到\n[引用 1] 聊天消息 e37946 · Collie · 17:47\n> 非首部引用")], []);
 
   const root = { id: "e37946", role: "collie", text: "巡检提案", topic: "六方分工表巡检" };
