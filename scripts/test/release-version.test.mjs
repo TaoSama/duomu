@@ -1,11 +1,26 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { nextReleaseTag, releaseDay } from "../release-version.mjs";
 
 const entry = fileURLToPath(new URL("../release-version.mjs", import.meta.url));
+
+function tagRepo(tags) {
+  const repo = mkdtempSync(join(tmpdir(), "collie-release-version-"));
+  const git = (...args) =>
+    execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
+  git("init", "-q");
+  git("config", "user.name", "Release Version Test");
+  git("config", "user.email", "release-version@example.invalid");
+  git("commit", "--allow-empty", "-qm", "test");
+  for (const tag of tags) git("tag", tag);
+  return repo;
+}
 
 test("releaseDay uses the Beijing date throughout the UTC evening", () => {
   const sameDay = ["2026-12-11T15:00:00Z", "2026-12-11T15:59:59Z"];
@@ -47,8 +62,32 @@ test("nextReleaseTag never moves behind the latest existing release day", () => 
   assert.equal(nextReleaseTag(["v2099.0101.12"], now), "v2099.0101.13");
 });
 
-test("CLI prints the Beijing release day", () => {
-  const result = spawnSync(process.execPath, [entry, "--day"], { encoding: "utf8" });
+test("CLI --day uses the fixed Beijing boundary clock", () => {
+  const result = spawnSync(
+    process.execPath,
+    [entry, "--day", "--now", "2026-12-11T16:00:00Z"],
+    { encoding: "utf8" },
+  );
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^\d{4}\.\d{4}\n$/);
+  assert.equal(result.stdout, "2026.1212\n");
+});
+
+test("CLI --next ignores prerelease tags when continuing the sequence", () => {
+  const repo = tagRepo(["v2026.1212.8", "v2026.1212.8-rc.1"]);
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [
+        entry,
+        "--next",
+        "--now",
+        "2026-12-12T14:00:00Z",
+      ],
+      { cwd: repo, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "v2026.1212.9\n");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

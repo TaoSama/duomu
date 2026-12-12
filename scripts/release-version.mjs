@@ -3,7 +3,7 @@
 // runner's timezone. The sequence belongs to that Beijing date.
 import { parseArgs } from "node:util";
 
-import { isDateReleaseTag, isMainEntry } from "./release-notes.mjs";
+import { isDateReleaseTag, isMainEntry, listDateTags } from "./release-notes.mjs";
 
 const dayFormatter = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" });
 
@@ -25,28 +25,47 @@ export function nextReleaseTag(tags, now = new Date()) {
   return `${prefix}${sequence + 1}`;
 }
 
-function main() {
+function cliNow(value) {
+  if (value === undefined) return new Date();
+  const now = new Date(value);
+  if (Number.isNaN(now.getTime())) throw new Error(`invalid --now: ${value}`);
+  return now;
+}
+
+async function main() {
   const { values } = parseArgs({ options: {
     day: { type: "boolean" },
+    next: { type: "boolean" },
+    now: { type: "string" },
     help: { type: "boolean", short: "h" },
   } });
   if (values.help) {
-    console.log("usage: node scripts/release-version.mjs --day");
+    console.log([
+      "usage:",
+      "  node scripts/release-version.mjs --day [--now <ISO-8601>]",
+      "  node scripts/release-version.mjs --next [--now <ISO-8601>]",
+    ].join("\n"));
     return 0;
   }
-  if (!values.day) {
-    console.error("release-version: --day is required");
+  if (values.day === values.next) {
+    console.error("release-version: choose exactly one of --day or --next");
     return 2;
   }
-  process.stdout.write(`${releaseDay()}\n`);
+  const now = cliNow(values.now);
+  if (values.day) {
+    process.stdout.write(`${releaseDay(now)}\n`);
+    return 0;
+  }
+  const tags = await listDateTags();
+  process.stdout.write(`${nextReleaseTag(tags, now)}\n`);
   return 0;
 }
 
 if (isMainEntry(process.argv[1], import.meta.url)) {
-  try {
-    process.exitCode = main();
-  } catch (error) {
+  main().then(code => {
+    process.exitCode = code;
+  }).catch(error => {
     console.error(`release-version: ${error.message}`);
     process.exitCode = 1;
-  }
+  });
 }
