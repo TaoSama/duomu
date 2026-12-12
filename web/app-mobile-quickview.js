@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
 
   let enabled = false, settingReady = false, pendingExpanded = false, tasksExpanded = false;
   let extError = "", taskError = "", taskAt = 0, timer = 0, invalidBack = 0;
+  let reopenNeedsRefresh = false;
   const dialog = document.createElement("dialog");
   dialog.id = "quickview-dialog";
   dialog.className = "quickview-dialog";
@@ -91,6 +92,7 @@ collieApp.register(function* (shared) {
   function openQuickview() {
     if (dialog.open || !settingReady || !usable()) return;
     pendingExpanded = tasksExpanded = false;
+    reopenNeedsRefresh = false;
     (0, shared.captureQuickviewSource)();
     (0, shared.layerStep)({ quickView: { at: Date.now() } });
     dialog.showModal();
@@ -124,11 +126,18 @@ collieApp.register(function* (shared) {
     if (marked && !settingReady) return;
     const open = marked;
     if (open && !dialog.open) {
+      if (reopenNeedsRefresh) {
+        if (typeof shared.recaptureQuickviewSource === "function") shared.recaptureQuickviewSource();
+        reopenNeedsRefresh = false;
+      }
       dialog.showModal();
       render();
       refreshData();
       startTimer();
-    } else if (!open && dialog.open) closeDialog();
+    } else if (!open && dialog.open) {
+      closeDialog();
+      reopenNeedsRefresh = true;
+    }
     (0, shared.restoreQuickviewReturn)();
   }
   addEventListener("popstate", syncHistory);

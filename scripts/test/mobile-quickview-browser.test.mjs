@@ -252,6 +252,35 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
     } finally { await context.close(); }
   });
 
+  await t.test("Forward-reopened drawer captures source changes made after the first Back", async () => {
+    const { context, page, errors } = await openPage(834, "#/collie");
+    try {
+      await page.locator("#side-search-input").fill("shop-web");
+      await openDrawer(page);
+      await back(page);
+      await page.locator("#quickview-dialog").waitFor({ state: "hidden" });
+      await page.locator("#side-search-input").fill("shop-api");
+      await page.locator("#super-search-btn").click();
+      await page.locator("#super-search-input").fill("发布");
+      await page.waitForTimeout(450);
+      const panelWasOpen = await page.locator("#super-search-panel").isVisible();
+
+      await page.evaluate(() => history.forward());
+      await page.locator("#quickview-dialog[open]").waitFor();
+      await page.locator(".qv-ext").first().click();
+      await page.waitForFunction(() => location.hash.startsWith("#/auto/hooks/ext/"));
+      await back(page);
+      await page.waitForFunction(() => location.hash === "#/collie" && history.state?.collieIdx === 0);
+      await page.waitForTimeout(500);
+
+      assert.equal(await page.locator("#side-search-input").inputValue(), "shop-api");
+      assert.equal(await page.locator("#super-search").isVisible(), true);
+      assert.equal(await page.locator("#super-search-input").inputValue(), "发布");
+      assert.equal(await page.locator("#super-search-panel").isVisible(), panelWasOpen);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
   for (const closeVia of ["Escape", "outside"]) {
     await t.test(`manual ${closeVia} close stays closed through delayed history restore`, async () => {
       const { context, page, errors } = await openPage(834, "#/p/w3%3Ap1");

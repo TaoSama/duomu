@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get captureQuickviewSource() { return captureQuickviewSource; },
+    get recaptureQuickviewSource() { return recaptureQuickviewSource; },
     get markQuickviewHistory() { return markQuickviewHistory; },
     get replaceQuickviewTarget() { return replaceQuickviewTarget; },
     get restoreQuickviewReturn() { return restoreQuickviewReturn; },
@@ -65,16 +66,18 @@ collieApp.register(function* (shared) {
     };
   }
 
-  function captureQuickviewSource() {
+  function captureQuickviewSource(identity = null) {
     armedSource = null;
     if (cancelSidebarRestore) { cancelSidebarRestore(); cancelSidebarRestore = null; }
+    const sourceIdx = identity?.sourceIdx ?? shared.navCur;
+    const sourceHash = identity?.sourceHash ?? currentHash();
     const viewScroll = shared.view
-      ? shared.captureViewScroll?.(shared.view, shared.view === "ext" ? shared.extCur : shared.current, shared.navCur)
+      ? shared.captureViewScroll?.(shared.view, shared.view === "ext" ? shared.extCur : shared.current, sourceIdx)
       : null;
     const snapshot = {
       token: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      sourceIdx: shared.navCur,
-      sourceHash: currentHash(),
+      sourceIdx,
+      sourceHash,
       view: shared.view || "",
       id: shared.view === "ext" ? shared.extCur : shared.current,
       viewScroll,
@@ -86,6 +89,13 @@ collieApp.register(function* (shared) {
     };
     history.replaceState({ ...(history.state || {}), quickSource: snapshot }, "", location.hash);
     return snapshot;
+  }
+
+  function recaptureQuickviewSource() {
+    const previous = history.state?.quickSource;
+    if (!previous || previous.sourceHash !== currentHash() ||
+        (previous.view && previous.view !== shared.view)) return null;
+    return captureQuickviewSource(previous);
   }
 
   function markQuickviewHistory() {

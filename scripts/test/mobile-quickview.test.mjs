@@ -93,6 +93,23 @@ test("quickview source captures sidebar, rail and task state without draft snaps
   assert.equal(env.history.state.quickSource.token, snapshot.token);
 });
 
+test("Forward recapture refreshes source details while keeping the original source identity", () => {
+  const { shared, calls } = fixture();
+  const env = loadReturn(shared);
+  shared.navCur = 3;
+  shared.sideQuery = "shop-api";
+  const previous = { sourceIdx: 2, sourceHash: "#/collie", view: "collie" };
+  env.history.state = { collieIdx: 3, quickView: { at: 1 }, quickSource: previous };
+
+  const snapshot = shared.recaptureQuickviewSource();
+  assert.equal(snapshot.sourceIdx, 2);
+  assert.equal(snapshot.sourceHash, "#/collie");
+  assert.equal(snapshot.side.query, "shop-api");
+  assert.equal(calls.find(([name]) => name === "scroll")[3], 2, "scroll snapshot is stored under the source history index");
+  assert.equal(env.history.state.quickSource.sourceIdx, 2);
+  assert.equal(env.history.state.quickSource.side.query, "shop-api");
+});
+
 test("return restores once per history step and target replacement drops drawer layers", () => {
   const { shared, calls } = fixture();
   const env = loadReturn(shared);
