@@ -48,6 +48,24 @@ func TestRouterDocWorkflowCommands(t *testing.T) {
 		"timer add", "timer ls", "timer rm ID")
 }
 
+func TestRouterDocLateReplyContextLead(t *testing.T) {
+	const guidance = `For external or forwarded request acknowledgements and asynchronous, delayed,
+topic-switching or timer updates, make the first sentence identify who is
+reporting, the original conversation and request, and why the update is
+arriving now; use the actual worker name when one did the work.`
+	sp := &Super{s: &Server{}, dir: t.TempDir(), bin: "collie", st: &State{}}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ROUTER.md", "help/replies.md"} {
+		data, err := os.ReadFile(filepath.Join(sp.routerDir(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustInclude(t, string(data), guidance)
+	}
+}
+
 func TestRouterDocWorkerDefaultsAndColdStart(t *testing.T) {
 	sp := &Super{s: &Server{}, dir: t.TempDir(), bin: "collie", st: &State{}}
 	sp.st.Settings.WorkerAgentSettings = WorkerAgentSettings{
