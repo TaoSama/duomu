@@ -121,14 +121,9 @@ func workerSearchSnippet(title, name, task string, terms [][]rune) (string, bool
 // Reuse titles seen by the pane list without asking all machines to refresh
 // for every keystroke.
 func workerSearchTitle(w Worker) string {
-	pane, machine := split(w.PaneID)
-	titles.Lock()
-	defer titles.Unlock()
-	if cache := titles.by[machine]; cache != nil {
-		session := cache.m[pane]
-		if w.Session == "" || session.Session == "" || w.Session == session.Session {
-			return session.Title
-		}
+	session := cachedPaneSession(w.PaneID)
+	if w.Session == "" || session.Session == "" || w.Session == session.Session {
+		return session.Title
 	}
 	return ""
 }
