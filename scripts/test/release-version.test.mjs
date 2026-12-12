@@ -10,7 +10,7 @@ import { nextReleaseTag, releaseDay } from "../release-version.mjs";
 
 const entry = fileURLToPath(new URL("../release-version.mjs", import.meta.url));
 
-function tagRepo(tags) {
+function tagRepo(tags, branches = []) {
   const repo = mkdtempSync(join(tmpdir(), "collie-release-version-"));
   const git = (...args) =>
     execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
@@ -19,6 +19,7 @@ function tagRepo(tags) {
   git("config", "user.email", "release-version@example.invalid");
   git("commit", "--allow-empty", "-qm", "test");
   for (const tag of tags) git("tag", tag);
+  for (const branch of branches) git("branch", branch);
   return repo;
 }
 
@@ -72,8 +73,11 @@ test("CLI --day uses the fixed Beijing boundary clock", () => {
   assert.equal(result.stdout, "2026.1212\n");
 });
 
-test("CLI --next ignores prerelease tags when continuing the sequence", () => {
-  const repo = tagRepo(["v2026.1212.8", "v2026.1212.8-rc.1"]);
+test("CLI --next keeps tags visible when a branch has the same name", () => {
+  const repo = tagRepo(
+    ["v2026.1212.8", "v2026.1212.8-rc.1"],
+    ["v2026.1212.8"],
+  );
   try {
     const result = spawnSync(
       process.execPath,
