@@ -90,10 +90,14 @@ async function reviewedNotes(release, base, target, install) {
   for (let attempt = 1; attempt <= reviewAttempts; attempt++) {
     const prompt = [...reviewInstructions, `待审说明（JSON 字符串）\n${JSON.stringify(summary)}`].join("\n\n");
     const review = parseClaudeOutput(await invokeClaude(prompt, { env, schema: reviewSchema, timeoutMs: reviewTimeoutMs }));
-    if (review.approved === true && Array.isArray(review.issues) && review.issues.length === 0) {
-      return `${summary}\n\n${install}`;
+    if (typeof review.approved !== "boolean" || !Array.isArray(review.issues) ||
+        Object.keys(review).length !== 2 ||
+        !review.issues.every(issue => typeof issue === "string" && issue.trim()) ||
+        review.approved !== (review.issues.length === 0)) {
+      throw new Error(`invalid semantic review response for ${release.tag_name}`);
     }
-    const detail = Array.isArray(review.issues) ? review.issues.join(" | ").slice(0, 1500) : "";
+    if (review.approved) return `${summary}\n\n${install}`;
+    const detail = review.issues.join(" | ").slice(0, 1500);
     if (attempt === reviewAttempts) {
       throw new Error(`semantic review refused ${release.tag_name}${detail ? `: ${detail}` : ""}`);
     }
@@ -110,7 +114,12 @@ async function reviewedNotes(release, base, target, install) {
     ].join("\n\n");
     const revised = parseClaudeOutput(await invokeClaude(rewrite, { env, timeoutMs: reviewTimeoutMs }));
     summary = renderBilingualMarkdown(revised).trim();
-    if (!summary) throw new Error(`semantic review removed all release notes for ${release.tag_name}`);
+    if (!summary) {
+      if (Object.keys(revised).length !== 2) {
+        throw new Error(`invalid release notes revision for ${release.tag_name}`);
+      }
+      return install;
+    }
   }
 
 }
