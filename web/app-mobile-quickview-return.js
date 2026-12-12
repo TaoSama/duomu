@@ -5,6 +5,7 @@ collieApp.register(function* (shared) {
     get markQuickviewHistory() { return markQuickviewHistory; },
     get replaceQuickviewTarget() { return replaceQuickviewTarget; },
     get restoreQuickviewReturn() { return restoreQuickviewReturn; },
+    get takeQuickviewScroll() { return takeQuickviewScroll; },
   };
 
   const currentHash = () => (!location.hash || location.hash === "#" ? "#/" : location.hash);
@@ -57,15 +58,19 @@ collieApp.register(function* (shared) {
 
   function captureQuickviewSource() {
     if (cancelSidebarRestore) { cancelSidebarRestore(); cancelSidebarRestore = null; }
-    if (shared.view) shared.captureViewScroll?.(shared.view, shared.view === "ext" ? shared.extCur : shared.current, shared.navCur);
+    const viewScroll = shared.view
+      ? shared.captureViewScroll?.(shared.view, shared.view === "ext" ? shared.extCur : shared.current, shared.navCur)
+      : null;
     const snapshot = {
       token: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       sourceIdx: shared.navCur,
       sourceHash: currentHash(),
       view: shared.view || "",
       id: shared.view === "ext" ? shared.extCur : shared.current,
+      viewScroll,
       side: captureSidebar(),
       mainRail: shared.view === "collie" ? shared.captureMainRail?.() : null,
+      globalSearch: shared.view === "collie" ? shared.captureGlobalSearch?.() || null : null,
       queryRails: shared.captureQueryRails?.() || null,
       task: shared.view === "collie" ? shared.captureTaskView?.() : null,
     };
@@ -140,6 +145,16 @@ collieApp.register(function* (shared) {
     timer = setTimeout(cleanup, 1800);
   }
 
+  function takeQuickviewScroll(previousIdx, routeKey) {
+    const snapshot = history.state?.quickSource;
+    if (!(previousIdx > shared.navCur) || !snapshot || snapshot.scrollConsumed ||
+        snapshot.sourceIdx !== shared.navCur || snapshot.sourceHash !== currentHash()) return null;
+    const saved = snapshot.viewScroll;
+    if (!saved || saved.routeKey !== routeKey) return null;
+    snapshot.scrollConsumed = true;
+    return saved;
+  }
+
   function restoreQuickviewReturn() {
     const state = history.state || {};
     const signature = `${shared.navCur}|${currentHash()}|${state.quickView ? 1 : 0}`;
@@ -150,6 +165,7 @@ collieApp.register(function* (shared) {
     restoreSidebar(snapshot.side);
     if (snapshot.view === "collie") {
       shared.restoreMainRail?.(snapshot.mainRail);
+      if (snapshot.globalSearch) shared.restoreGlobalSearch?.(snapshot.globalSearch);
       shared.restoreTaskView?.(snapshot.task);
     }
     shared.restoreQueryRails?.(snapshot.queryRails);

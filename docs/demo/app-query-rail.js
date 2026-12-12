@@ -19,6 +19,7 @@ collieApp.register(function* (shared) {
       items: [], indexed: [], key: "", opening: null, generation: "",
       attempted: false, loaded: false, loading: null, failed: false,
       active: 0, selected: null, panelOpen: false, showAll: false, renderSig: "", jumping: false, pendingRestore: null,
+      restoreRunning: false, anchorHold: null,
     };
     const prefix = kind === "pane" ? "pane" : "ext";
     const rail = Object.assign(document.createElement("nav"), { className: "thread-rail", id: `${prefix}-rail` });
@@ -51,6 +52,33 @@ collieApp.register(function* (shared) {
       if (preview === text) return true;
       return text.endsWith("…") && preview.startsWith(text.slice(0, -1).trimEnd());
     };
+    const itemAt = (it) => {
+      const at = it?.query?.at ?? it?.at;
+      return at == null || !Number.isFinite(Number(at)) ? null : Number(at);
+    };
+    const itemRef = (it, index) => it ? { at: itemAt(it), text: it.preview || "", index } : null;
+    function findRef(items, ref) {
+      if (!ref) return -1;
+      if (ref.at != null) {
+        const byAt = items.findIndex((it) => itemAt(it) === ref.at);
+        if (byAt >= 0) return byAt;
+      }
+      const index = Number(ref.index);
+      if (Number.isInteger(index) && items[index]?.preview === ref.text) return index;
+      return items.findIndex((it) => it.preview === ref.text);
+    }
+    function readingAnchor() {
+      const s = scroller();
+      if (!s) return null;
+      const top = s.getBoundingClientRect().top + 2;
+      const index = state.items.findIndex((it) => it.target?.isConnected &&
+        it.target.getBoundingClientRect().bottom > top);
+      if (index < 0) return null;
+      return {
+        ...itemRef(state.items[index], index),
+        offset: state.items[index].target.getBoundingClientRect().top - s.getBoundingClientRect().top,
+      };
+    }
     function replyOf(msg) {
       let reply = "", sib = msg.nextElementSibling;
       while (sib) {
@@ -82,20 +110,18 @@ collieApp.register(function* (shared) {
       const items = model.sessionItems(state.indexed, mountedItems(), (0, shared.earlierCursor)(thread));
       const sig = JSON.stringify([active(), document.documentElement.lang, items.map((it) => [it.at, it.preview, it.earlier])]);
       state.items = items;
-      const restoring = !!state.pendingRestore;
-      const pending = state.pendingRestore;
+      let pending = state.pendingRestore;
+      if (pending && (!active() || pending.key !== key)) {
+        state.pendingRestore = pending = null;
+        state.anchorHold = null;
+      }
+      const restoring = !!pending;
       if (pending) {
-        state.pendingRestore = null;
         state.panelOpen = !!pending.panelOpen;
         state.showAll = !!pending.showAll;
-        const wanted = pending.selectedPreview || pending.activePreview;
-        const found = wanted ? items.find((it) => it.preview === wanted) : null;
-        if (found) state.selected = found.query || found.target;
         if (state.panelOpen) {
           panel.hidden = false;
           queryButton.setAttribute("aria-expanded", "true");
-          renderPanel();
-          panel.scrollTop = pending.panelScrollTop || 0;
         }
       }
       if (sig !== state.renderSig) {
@@ -114,6 +140,8 @@ collieApp.register(function* (shared) {
       if (!active()) closePanel();
       syncActive(restoring);
       if (state.panelOpen) renderPanel();
+      applyAnchorHold();
+      if (state.pendingRestore) void restorePending(state.pendingRestore);
     }
     function syncActive(preserveSelected = false) {
       const s = scroller();
@@ -175,6 +203,7 @@ collieApp.register(function* (shared) {
     async function jump(idx) {
       const target = state.items[idx];
       if (!target || state.jumping) return;
+      cancelPendingRestore();
       if (target.target?.isConnected) { reveal(idx); return; }
       if (!target.query || !state.opening?.url) return;
       state.jumping = true;
@@ -194,17 +223,124 @@ collieApp.register(function* (shared) {
       } finally { state.jumping = false; }
     }
     function captureState() {
-      const selected = state.items.find((it) => it.query === state.selected || it.target === state.selected);
+      const selectedIndex = state.items.findIndex((it) => it.query === state.selected || it.target === state.selected);
+      const sc = scroller();
       return {
         key: state.key, panelOpen: state.panelOpen, showAll: state.showAll,
-        activePreview: state.items[state.active]?.preview || "",
-        selectedPreview: selected?.preview || "", panelScrollTop: panel.scrollTop,
+        panelScrollTop: panel.scrollTop, itemCount: state.items.length,
+        selected: itemRef(state.items[selectedIndex], selectedIndex),
+        active: itemRef(state.items[state.active], state.active), anchor: readingAnchor(),
+        atBottom: !!sc && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 24,
+        scrollTop: sc?.scrollTop || 0,
       };
     }
     function restoreState(snapshot) {
-      if (!snapshot || !active()) return;
+      if (!snapshot || (snapshot.key && snapshot.key !== currentKey()) || !active()) return;
       state.pendingRestore = snapshot;
+      state.anchorHold = null;
       refresh();
+    }
+    const restoreDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const restoreFrames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    function cancelPendingRestore() {
+      state.pendingRestore = null;
+      state.anchorHold = null;
+    }
+    function applyAnchorHold() {
+      const hold = state.anchorHold;
+      if (!hold) return;
+      if (performance.now() > hold.until || !active()) { state.anchorHold = null; return; }
+      const index = findRef(state.items, hold.ref), target = state.items[index]?.target;
+      const sc = scroller();
+      if (!target?.isConnected || !sc) return;
+      const delta = target.getBoundingClientRect().top - sc.getBoundingClientRect().top - hold.offset;
+      if (Math.abs(delta) >= .5) {
+        (0, shared.markProgrammaticScroll)();
+        sc.scrollTop += delta;
+      }
+    }
+    function finishPendingRestore(snapshot) {
+      if (state.pendingRestore !== snapshot) return;
+      const selectedIndex = findRef(state.items, snapshot.selected);
+      if (selectedIndex >= 0) {
+        const item = state.items[selectedIndex];
+        state.selected = item.query || item.target;
+      }
+      syncActive(true);
+      const activeIndex = findRef(state.items, snapshot.active);
+      if (activeIndex >= 0) state.active = activeIndex;
+      state.panelOpen = !!snapshot.panelOpen;
+      state.showAll = !!snapshot.showAll;
+      if (state.panelOpen) {
+        panel.hidden = false;
+        queryButton.setAttribute("aria-expanded", "true");
+        renderPanel();
+        panel.scrollTop = snapshot.panelScrollTop || 0;
+      }
+      const anchorIndex = findRef(state.items, snapshot.anchor), target = state.items[anchorIndex]?.target;
+      const sc = scroller();
+      if (target?.isConnected && sc) {
+        const top = sc.getBoundingClientRect().top;
+        (0, shared.markProgrammaticScroll)();
+        sc.scrollTop += target.getBoundingClientRect().top - top - (snapshot.anchor.offset || 0);
+        state.anchorHold = { ref: snapshot.anchor, offset: snapshot.anchor.offset || 0, until: performance.now() + 1800 };
+      } else if (!snapshot.atBottom && sc && typeof snapshot.scrollTop === "number") {
+        (0, shared.markProgrammaticScroll)();
+        sc.scrollTop = snapshot.scrollTop;
+      }
+      state.pendingRestore = null;
+      if (state.panelOpen) renderPanel();
+    }
+    async function restorePending(snapshot) {
+      if (state.restoreRunning) return;
+      state.restoreRunning = true;
+      const started = Date.now();
+      const mine = () => state.pendingRestore === snapshot && active() && state.key === snapshot.key;
+      // Opening an external session keeps the previous transcript in the DOM
+      // until its first snapshot. Those nodes look like valid restore targets,
+      // but the incoming snapshot is about to replace them.
+      const awaitingSnapshot = () => kind === "ext" && !shared.extCur?.startsWith("h:") && thread._msgs == null;
+      const wanted = () => [snapshot.anchor, snapshot.active, snapshot.selected].filter(Boolean);
+      const missing = () => wanted().some((ref) => {
+        const index = findRef(state.items, ref);
+        return index < 0 || !state.items[index].target?.isConnected;
+      });
+      try {
+        while (mine() && Date.now() - started < 20000) {
+          const opening = thread._earlier;
+          if (state.failed || opening?.failed) { state.pendingRestore = null; return; }
+          const panelMissing = snapshot.panelOpen && (snapshot.itemCount || 0) > state.items.length && !state.loaded;
+          if (!awaitingSnapshot() && !missing() && !panelMissing) { finishPendingRestore(snapshot); return; }
+          const cursor = (0, shared.earlierCursor)(thread);
+          if (!cursor || !opening?.url) { await restoreDelay(50); continue; }
+          if (!state.loaded) {
+            if (!state.loading && !state.attempted) void startPrefetch(true);
+            await restoreDelay(50);
+            continue;
+          }
+          if (opening.loading) { await restoreDelay(50); continue; }
+          if (!awaitingSnapshot() && !missing()) { finishPendingRestore(snapshot); return; }
+          const before = cursor;
+          await (0, shared.loadEarlier)(thread, opening);
+          await restoreFrames();
+          refresh();
+          if (!mine()) return;
+          if ((0, shared.earlierCursor)(thread) === before && !opening.loading) break;
+        }
+        if (mine()) finishPendingRestore(snapshot);
+      } catch (err) {
+        if (mine()) {
+          state.pendingRestore = null;
+          state.anchorHold = null;
+          state.failed = true;
+          console.warn("restoring question history:", err);
+          renderPanel();
+        }
+      } finally {
+        state.restoreRunning = false;
+        const next = state.pendingRestore;
+        if (next && next !== snapshot) void restorePending(next);
+      }
     }
     function renderPanel() {
       const page = model.panelPage(state.items, state.showAll);
@@ -245,6 +381,7 @@ collieApp.register(function* (shared) {
     dots.addEventListener("click", (ev) => { const b = ev.target.closest("[data-query-idx]"); if (b) jump(Number(b.dataset.queryIdx)); });
     queryButton.addEventListener("click", (ev) => {
       ev.stopPropagation(); state.panelOpen = !state.panelOpen;
+      cancelPendingRestore();
       if (state.panelOpen) { startPrefetch(true); renderPanel(); }
       panel.hidden = !state.panelOpen; queryButton.setAttribute("aria-expanded", String(state.panelOpen));
     });
@@ -261,6 +398,13 @@ collieApp.register(function* (shared) {
     document.addEventListener("click", (ev) => { if (state.panelOpen && !panel.contains(ev.target) && !queryButton.contains(ev.target)) closePanel(); });
     document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && state.panelOpen && !shared.composing(ev)) { ev.preventDefault(); closePanel(); queryButton.focus(); } });
     scroller()?.addEventListener("scroll", scheduleSync, { passive: true });
+    scroller()?.addEventListener("wheel", cancelPendingRestore, { passive: true });
+    scroller()?.addEventListener("touchstart", cancelPendingRestore, { passive: true });
+    scroller()?.addEventListener("keydown", (ev) => {
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(ev.key)) cancelPendingRestore();
+    });
+    panel.addEventListener("pointerdown", cancelPendingRestore, true);
+    panel.addEventListener("wheel", cancelPendingRestore, { passive: true });
     new MutationObserver(scheduleRefresh).observe(thread, { childList: true, subtree: true });
     new MutationObserver(scheduleRefresh).observe(view, { attributes: true, attributeFilter: ["hidden"] });
     if (kind === "pane") new MutationObserver(scheduleRefresh).observe($("#viewer"), { attributes: true, attributeFilter: ["data-mode"] });

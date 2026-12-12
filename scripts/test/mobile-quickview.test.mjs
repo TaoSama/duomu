@@ -38,11 +38,16 @@ function fixture() {
     sideFold: { going: true }, lastSideRow: "old",
     store: { get: (key, fallback) => structuredClone(stores[key] ?? fallback), set: (key, value) => { stores[key] = value; } },
     $: () => null,
-    captureViewScroll: (...args) => calls.push(["scroll", ...args]),
+    captureViewScroll: (...args) => {
+      calls.push(["scroll", ...args]);
+      return { routeKey: "collie", anchorId: "e101", top: 280 };
+    },
     renderSessions: () => calls.push(["render"]),
     markProgrammaticScroll: () => {},
     captureMainRail: () => ({ selectedKey: "q1", searchOpen: true, searchQuery: "发布" }),
     restoreMainRail: (value) => calls.push(["rail", value]),
+    captureGlobalSearch: () => ({ open: false, query: "验收", panelOpen: false }),
+    restoreGlobalSearch: (value) => calls.push(["global-search", value]),
     captureQueryRails: () => ({ pane: { panelOpen: true } }),
     restoreQueryRails: (value) => calls.push(["query", value]),
     captureTaskView: () => ({ tab: "active", folded: ["p1"], scrollTop: 88 }),
@@ -78,6 +83,8 @@ test("quickview source captures sidebar, rail and task state without draft snaps
   assert.equal(snapshot.sourceHash, "#/collie");
   assert.equal(snapshot.side.query, "");
   assert.deepEqual(snapshot.mainRail, { selectedKey: "q1", searchOpen: true, searchQuery: "发布" });
+  assert.deepEqual(snapshot.globalSearch, { open: false, query: "验收", panelOpen: false });
+  assert.deepEqual(snapshot.viewScroll, { routeKey: "collie", anchorId: "e101", top: 280 });
   assert.deepEqual(snapshot.task, { tab: "active", folded: ["p1"], scrollTop: 88 });
   assert.equal("draft" in snapshot, false);
   assert.equal(env.history.state.quickSource.token, snapshot.token);
@@ -94,6 +101,8 @@ test("return restores once per history step and target replacement drops drawer 
   const source = {
     token: "qv-token", sourceIdx: 2, sourceHash: "#/collie", view: "collie", id: "chat:main",
     side, mainRail: { searchOpen: true, searchQuery: "订单" },
+    globalSearch: { open: true, query: "验收", panelOpen: true },
+    viewScroll: { routeKey: "collie", anchorId: "e101", top: 280 },
     queryRails: { pane: { panelOpen: false } }, task: { tab: "done", folded: [], scrollTop: 20 },
   };
   env.history.state = { collieIdx: 2, quickSource: source };
@@ -105,6 +114,7 @@ test("return restores once per history step and target replacement drops drawer 
   assert.deepEqual(shared.sideFold, { "status:going": false });
   assert.equal(shared.lastSideRow, "w1:p1");
   assert.deepEqual(calls.filter(([name]) => name === "rail")[0][1], source.mainRail);
+  assert.deepEqual(calls.filter(([name]) => name === "global-search")[0][1], source.globalSearch);
   assert.deepEqual(calls.filter(([name]) => name === "task")[0][1], source.task);
   assert.deepEqual(calls.filter(([name]) => name === "query")[0][1], source.queryRails);
   assert.equal(calls.filter(([name]) => name === "render").length, 1);
@@ -120,6 +130,10 @@ test("return restores once per history step and target replacement drops drawer 
   env.history.state = { collieIdx: 2, quickSource: source };
   shared.restoreQuickviewReturn();
   assert.equal(calls.filter(([name]) => name === "render").length, 2, "a real Back visit restores again");
+
+  assert.equal(shared.takeQuickviewScroll(3, "pane"), null, "another route does not consume the saved position");
+  assert.deepEqual(shared.takeQuickviewScroll(3, "collie"), source.viewScroll);
+  assert.equal(shared.takeQuickviewScroll(3, "collie"), null, "the explicit quickview position is used only once");
 
   env.history.state = { quickSource: source };
   shared.replaceQuickviewTarget("#/auto/hooks");

@@ -29,7 +29,6 @@
     "quick.emptyPending": ["暂无待处理事项", "Nothing needs you"],
     "quick.emptyTasks": ["暂无进行中的任务", "No active tasks"],
     "quick.emptyExtensions": ["暂无已启用扩展", "No enabled extensions"],
-    "quick.recentDone": ["最近完成", "Recently done"],
     "collie.taskReminderTitle": ["改提醒时间", "Change reminder time"],
     "collie.menuOpenTerm": ["查看 Collie 的终端", "Open Collie terminal"],
     "collie.menuSwitchAgent": ["切换 Agent", "Switch Agent"],

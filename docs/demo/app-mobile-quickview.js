@@ -11,8 +11,8 @@ collieApp.register(function* (shared) {
   const entry = (0, shared.$)("#quickview-btn");
   if (!entry) return;
 
-  let enabled = false, pendingExpanded = false, tasksExpanded = false;
-  let extError = "", taskError = "", taskAt = 0, timer = 0;
+  let enabled = false, settingReady = false, pendingExpanded = false, tasksExpanded = false;
+  let extError = "", taskError = "", taskAt = 0, timer = 0, invalidBack = 0;
   const dialog = document.createElement("dialog");
   dialog.id = "quickview-dialog";
   dialog.className = "quickview-dialog";
@@ -46,24 +46,50 @@ collieApp.register(function* (shared) {
 
   function applySetting(value) {
     enabled = !!value;
-    syncEntry();
-    if (!enabled && dialog.open) requestClose();
+    settingReady = true;
+    syncContext();
   }
   async function refreshSetting() {
     try {
       const result = await (0, shared.api)("/api/super/settings");
-      applySetting(result?.settings?.mobile_quickview);
+      enabled = !!result?.settings?.mobile_quickview;
     } catch (err) {
       if (err?.status !== 401) console.warn("loading quickview setting:", err);
+    } finally {
+      settingReady = true;
+      syncContext();
     }
   }
-  function syncEntry() {
-    entry.hidden = !(enabled && quickMQ.matches);
+  function usable() {
+    return enabled && quickMQ.matches;
   }
-  quickMQ.addEventListener?.("change", syncEntry);
+  function syncEntry() {
+    entry.hidden = !(settingReady && usable());
+  }
+  function discardInvalidHistory() {
+    closeDialog();
+    if (!history.state?.quickView) return;
+    if (shared.navCur > 0) {
+      if (invalidBack) return;
+      const marker = history.state.quickView, idx = shared.navCur;
+      invalidBack = setTimeout(() => {
+        invalidBack = 0;
+        if (shared.navCur !== idx || history.state?.quickView !== marker) return;
+        shared.replaceHash?.(location.hash, {}, ["quickView"]);
+      }, 500);
+      history.back();
+      return;
+    }
+    shared.replaceHash?.(location.hash, {}, ["quickView"]);
+  }
+  function syncContext() {
+    syncEntry();
+    if (history.state?.quickView) syncHistory();
+  }
+  quickMQ.addEventListener?.("change", syncContext);
 
   function openQuickview() {
-    if (dialog.open) return;
+    if (dialog.open || !settingReady || !usable()) return;
     pendingExpanded = tasksExpanded = false;
     (0, shared.captureQuickviewSource)();
     (0, shared.layerStep)({ quickView: { at: Date.now() } });
@@ -89,7 +115,14 @@ collieApp.register(function* (shared) {
   dialog.addEventListener("close", () => { clearInterval(timer); timer = 0; entry.focus({ preventScroll: true }); });
 
   function syncHistory() {
-    const open = !!history.state?.quickView;
+    const marked = !!history.state?.quickView;
+    if (!marked && invalidBack) { clearTimeout(invalidBack); invalidBack = 0; }
+    if (marked && (!quickMQ.matches || (settingReady && !enabled))) {
+      discardInvalidHistory();
+      return;
+    }
+    if (marked && !settingReady) return;
+    const open = marked;
     if (open && !dialog.open) {
       dialog.showModal();
       render();
@@ -118,7 +151,7 @@ collieApp.register(function* (shared) {
       for (const p of shared.activePending()) {
         const meta = [t("chat.pendingConfirmShort", "待你确认"), p.task, (0, shared.when)(p.at)].filter(Boolean);
         out.push({
-          key: "e:" + p.id, href: "#/d/" + encodeURIComponent(p.id), icon: "triangle-alert",
+          key: "e:" + p.id, href: "#/d/" + encodeURIComponent(p.id), icon: "triangle-alert", kind: "confirm",
           title: p.summary || p.task || p.id, meta,
         });
       }
@@ -126,7 +159,7 @@ collieApp.register(function* (shared) {
     if (shared.state?.agents && typeof shared.panePrompts === "function") {
       for (const p of shared.panePrompts()) {
         out.push({
-          key: "p:" + p.pane, href: "#/d/pane/" + encodeURIComponent(p.pane), icon: "triangle-alert",
+          key: "p:" + p.pane, href: "#/d/pane/" + encodeURIComponent(p.pane), icon: "triangle-alert", kind: "confirm",
           title: p.summary || p.context || p.pane,
           meta: [t("chat.pendingConfirmShort", "待你确认"), p.context].filter(Boolean),
         });
@@ -135,7 +168,7 @@ collieApp.register(function* (shared) {
     if (typeof shared.inboxPendingItems === "function") {
       for (const item of shared.inboxPendingItems()) {
         out.push({
-          key: "i:" + item.inboxId, href: item.href, icon: "message-square-reply",
+          key: "i:" + item.inboxId, href: item.href, icon: "message-square-reply", kind: "reply",
           title: item.name || item.source || item.id,
           meta: [t("chat.pendingReplyShort", "待你回复"), item.source, (0, shared.when)(item.at)].filter(Boolean),
         });
@@ -165,6 +198,7 @@ collieApp.register(function* (shared) {
       return {
         key: row.f.name, href, title: row.t.title, sub: row.t.next || row.t.goal || "",
         state: row.state || "", status: taskStatus(row),
+        icon: { wait: "list-checks", work: "play", ship: "arrow-up-right", idle: "clock" }[row.state] || "circle-dot",
       };
     });
   }
@@ -173,6 +207,7 @@ collieApp.register(function* (shared) {
     return [...(done?.tasks || [])].sort(window.collieTasks.compareCompletedTasks).map((row) => ({
       key: row.path, href: "#/auto/memory?file=" + encodeURIComponent(row.path),
       title: row.title, sub: (0, shared.when)(row.at), state: "done", status: taskStatus({ state: "done" }),
+      icon: "circle-check",
     }));
   }
 
@@ -212,20 +247,18 @@ collieApp.register(function* (shared) {
     const tasks = taskRows();
     const done = doneRows();
     const extensions = extensionRows();
-    const hiddenPending = Math.max(0, pending.length - 2);
-    const shownPending = pendingExpanded ? pending : pending.slice(0, 2);
-    const activeLimit = 4, doneLimit = 3;
-    const hiddenTasks = (tasksExpanded ? 0 : Math.max(0, tasks.length - activeLimit)) + (tasksExpanded ? 0 : Math.max(0, done.length - doneLimit));
-    const shownTasks = tasksExpanded ? tasks : tasks.slice(0, activeLimit);
-    const shownDone = tasksExpanded ? done : done.slice(0, doneLimit);
+    const shownPending = shared.quickviewModel.pendingPreview(pending, pendingExpanded);
+    const hiddenPending = pendingExpanded ? 0 : Math.max(0, pending.length - 2);
+    const taskView = shared.quickviewModel.taskPreview(tasks, done, tasksExpanded);
+    const hiddenTasks = taskView.hidden;
     const more = (kind, count) => count > 0 ? `<button type="button" class="qv-more" data-qv-more="${kind}">${esc(t("quick.more", "还有 {n} 项", { n: count }))}</button>` : "";
     const empty = (text) => `<p class="qv-empty">${esc(text)}</p>`;
-    const pendingHTML = shownPending.map((item) => rowHTML(item, "qv-pending-item")).join("")
-      + more("pending", pendingExpanded ? 0 : hiddenPending)
+    const pendingHTML = shownPending.map((item, index) => rowHTML(item,
+      `qv-pending-item${index === 0 && (item.kind || "confirm") === "confirm" ? " qv-pending-primary" : ""}`)).join("")
+      + more("pending", hiddenPending)
       + (!pending.length ? empty(t("quick.emptyPending", "暂无待处理事项")) : "");
-    const taskHTML = shownTasks.map((item) => rowHTML(item, "qv-task-item")).join("")
-      + (shownDone.length ? `<div class="qv-subhead">${esc(t("quick.recentDone", "最近完成"))}</div>` : "")
-      + shownDone.map((item) => rowHTML(item, "qv-task-item done")).join("")
+    const taskHTML = taskView.tasks.map((item) => rowHTML(item, "qv-task-item")).join("")
+      + taskView.done.map((item) => rowHTML(item, "qv-task-item done")).join("")
       + more("tasks", hiddenTasks)
       + (!tasks.length && !done.length ? empty(taskError || t("quick.emptyTasks", "暂无进行中的任务")) : "");
     const extHTML = extensions.length ? `<div class="qv-exts">${extensions.map((ext) => `<a class="qv-ext" href="${esc(ext.href)}" data-qv-link><span class="qv-ext-logo">${ext.icon ? `<img src="${esc(ext.icon)}" alt="">` : esc(ext.name.slice(0, 1))}</span><span class="qv-ext-name">${esc(ext.name)}</span>${ext.count ? `<span class="qv-ext-count">${ext.count}</span>` : ""}</a>`).join("")}</div>`
