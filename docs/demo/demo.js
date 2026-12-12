@@ -198,6 +198,7 @@
   const dismissed = new Set();
   const mutedAsks = new Set();
   const promptHistory = [];
+  const savedPrompts = [];
   // Records POST /api/handover/switch bodies and assembled prompts so the
   // browser regression can assert the exact request and the demo flow.
   const handoverCalls = [];
@@ -1422,6 +1423,28 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }
       }
       return json({ items: [...promptHistory] });
+    }
+    if (p === "/api/super/saved-prompts") {
+      if (method === "POST") {
+        if (!Array.isArray(body.expected) || JSON.stringify(body.expected) !== JSON.stringify(savedPrompts)) return json({ items: [...savedPrompts] }, 409);
+        if (body.action === "save") {
+          const text = String(body.text || "").trim(), title = String(body.title || "").trim();
+          if (!text) return json({ error: "empty prompt" }, 400);
+          if (body.id) {
+            const item = savedPrompts.find((item) => item.id === body.id);
+            if (!item) return json({ error: "unknown prompt" }, 404);
+            Object.assign(item, { title, text });
+          } else {
+            if (savedPrompts.length >= 32) return json({ error: "prompt cap reached" }, 400);
+            savedPrompts.unshift({ id: `demo-prompt-${++seq}`, title, text });
+          }
+        } else if (body.action === "delete") {
+          const index = savedPrompts.findIndex((item) => item.id === body.id);
+          if (index < 0) return json({ error: "unknown prompt" }, 404);
+          savedPrompts.splice(index, 1);
+        } else return json({ error: "unknown action" }, 400);
+      }
+      return json({ items: [...savedPrompts] });
     }
     if (p === "/api/super/seen") return json({ ok: true });
     if (p === "/api/seen" && method === "POST") {

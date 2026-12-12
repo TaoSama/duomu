@@ -165,6 +165,7 @@ collieApp.register(function* (shared) {
     ["camera", "pane.attachCamera", "拍照", '<svg viewBox="0 0 24 24"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.5-2h6l1.5 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="12.5" r="3.5"/></svg>'],
     ["photos", "pane.attachPhotos", "上传照片", '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 15.5l-5-5-8.5 8.5"/></svg>'],
     ["files", "pane.attachFiles", "上传文件", '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>'],
+    ["prompts", "prompt.menu", "常用提示词", '<svg viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>'],
   ];
   attachPop.innerHTML = ATTACH_ITEMS.map(([act, key, zh, icon]) => `<button type="button" class="po" role="menuitem" data-attach="${act}"><span class="pi">${icon}</span><span class="pl"><span>${globalThis.CollieI18n?.t(key) ?? zh}</span></span></button>`).join("");
   globalThis.CollieI18n?.onChange?.(() => {
@@ -201,10 +202,11 @@ collieApp.register(function* (shared) {
     (0, shared.closePick)();
     (0, shared.closeCtx)();
     attachOpen = { btn, pickers };
+    (0, shared.$)('[data-attach="prompts"]', attachPop).hidden = !pickers.prompts;
     attachPop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
     positionAttach();
-    (0, shared.$)(".po:not([disabled])", attachPop)?.focus({ preventScroll: true });
+    (0, shared.$)(".po:not([disabled]):not([hidden])", attachPop)?.focus({ preventScroll: true });
   }
   function closeAttach(refocus) {
     if (!attachOpen) return;
@@ -218,11 +220,12 @@ collieApp.register(function* (shared) {
     const b = e.target.closest("[data-attach]");
     if (!b || !attachOpen) return;
     const pick = attachOpen.pickers[b.dataset.attach];
+    if (!pick) return;
     closeAttach(true);
     pick(); // still inside the tap: a file picker only opens from one
   });
   attachPop.addEventListener("keydown", (e) => {
-    const items = (0, shared.$$)(".po:not([disabled])", attachPop), i = items.indexOf(document.activeElement);
+    const items = (0, shared.$$)(".po:not([disabled]):not([hidden])", attachPop), i = items.indexOf(document.activeElement);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus(); }
     else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); closeAttach(true); }
   });
@@ -423,6 +426,9 @@ collieApp.register(function* (shared) {
         camera: () => shared.touchMQ.matches ? pick(camera, draft) : takePhoto().then((f) => f && add([f], draft), (err) => (0, shared.toast)(globalThis.CollieI18n?.t("pane.camError", { msg: err.message }) ?? ("打不开摄像头：" + err.message), "attn")),
         photos: () => pick(photos, draft),
         files: () => pickFiles(draft),
+        ...(form.id === "super-composer" ? {
+          prompts: () => (0, shared.openPromptLibrary)({ form, input: (0, shared.$)("textarea", form), owner: draft }),
+        } : {}),
       });
     });
     // A picture opens in the preview, where it can be edited: the edited one

@@ -78,6 +78,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/command-families/delete", s.superCommandFamilyDelete)
 	api("GET /api/super/prompt-history", s.superPromptHistoryGet)
 	api("POST /api/super/prompt-history", s.superPromptHistorySave)
+	api("GET /api/super/saved-prompts", s.superSavedPromptsGet)
+	api("POST /api/super/saved-prompts", s.superSavedPrompts)
 	api("GET /api/super/aliases", s.superAliases)
 	api("POST /api/super/seen", s.superSeen)
 	api("GET /api/super/lark", s.superLark)
