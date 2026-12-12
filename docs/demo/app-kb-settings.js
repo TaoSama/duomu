@@ -10,7 +10,6 @@ collieApp.register(function* (shared) {
   let draft = null;
   let savedVersion = 0;
   let savedSnapshot = "";
-  let settingsData = null;
   let delegated = false;
 
   const CHAT_RULES = ["mentions", "mine", "dm", "group", "bot", "official", "muted", "collapsed", "done"];
@@ -70,20 +69,6 @@ collieApp.register(function* (shared) {
       </div></div>`).join("");
   }
 
-  function modelCard() {
-    const s = settingsData?.settings || {};
-    const bound = s.provider_id && s.model;
-    const line = bound
-      ? h().tt("kb.modelBound", "提供方 {provider} · 模型 {model}", { provider: s.provider_id, model: s.model })
-      : h().tt("kb.modelUnbound", "还没选整理模型");
-    return `<section class="card set-sec">
-      <header><div><h4>${ico("cpu")}${esc(h().tt("kb.secModel", "整理模型"))}</h4>
-        <p>${esc(h().tt("kb.secModelDesc", "用于后台摘要提炼与知识点归纳。"))}</p></div></header>
-      <div class="kb-model-line"><span class="pill ${bound ? "ok" : "off"}">${esc(line)}</span></div>
-      <p class="muted" style="margin:8px 0 0;font-size:var(--fs-small)">${esc(h().tt("kb.modelHint", "模型在「接入」的小模型提供方中统一管理。"))}</p>
-    </section>`;
-  }
-
   async function renderSections() {
     if (!draft) await loadRules();
     const t = h().tt;
@@ -110,7 +95,6 @@ collieApp.register(function* (shared) {
         <label>${esc(t("kb.attachmentDays", "附件保留天数"))}<input type="number" min="1" max="36500" id="kb-attachment-days" value="${Number(draft.retention.attachment_days) || 30}"></label>
       </div>
     </section>
-    ${modelCard()}
     <div class="kb-set-actions">
       <span class="muted" style="font-size:var(--fs-small)" id="kb-rules-status">${esc(t("kb.rulesSynced", "规则版本 v{n} · 已同步", { n: savedVersion }))}</span>
       <div style="display:flex;gap:8px">
@@ -154,14 +138,7 @@ collieApp.register(function* (shared) {
   async function hydrate(mount) {
     if (!mount) return;
     try {
-      // The sub-page shell already fetched this document; reuse its in-memory
-      // copy (or the in-flight single-flight) instead of issuing a second GET.
-      const settingsPromise = shared.kbState?.settingsData
-        ? Promise.resolve(shared.kbState.settingsData)
-        : shared.loadKBSettingsCard();
-      const [settings, sections] = await Promise.all([settingsPromise, renderSections()]);
-      settingsData = settings;
-      mount.innerHTML = sections;
+      mount.innerHTML = await renderSections();
       globalThis.CollieI18n?.applyDOM(mount);
       bindDelegated();
       if (isDraftDirty()) markDirty();
@@ -233,8 +210,8 @@ collieApp.register(function* (shared) {
     if (delegated) return;
     delegated = true;
     document.addEventListener("click", async (ev) => {
-      const root = shared.$("#kb-settings-page");
-      if (!root || !root.contains(ev.target)) return;
+      const root = shared.$("#kb-rules-mount");
+      if (!root || !draft || !root.contains(ev.target)) return;
       const b = ev.target.closest("button");
       if (!b) return;
       syncDraftFromDOM();
@@ -288,8 +265,8 @@ collieApp.register(function* (shared) {
       }
     });
     document.addEventListener("change", (ev) => {
-      const root = shared.$("#kb-settings-page");
-      if (!root || !root.contains(ev.target)) return;
+      const root = shared.$("#kb-rules-mount");
+      if (!root || !draft || !root.contains(ev.target)) return;
       const el = ev.target;
       syncDraftFromDOM();
       if (el.dataset.kbOverrideMode !== undefined) {

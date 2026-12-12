@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 // kbBrowserRoutes registers the browser-facing archive routes added for the
@@ -26,6 +27,8 @@ func (s *Server) kbBrowserRoutes(mux *http.ServeMux) {
 	human("POST /api/kb/trash", s.kbMoveToTrash)
 	api("GET /api/kb/search", s.kbBrowserSearch)
 	api("GET /api/kb/entries/{id}/summary", s.kbEntrySummary)
+	api("GET /api/kb/entries/{id}/sources", s.kbGeneratedSources)
+	api("GET /api/kb/entries/{id}/material", s.kbArchivedMaterial)
 }
 
 // kbMoveToTrash soft-deletes one archive object. The row and every materialized
@@ -79,11 +82,21 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	store := &kbObjectStore{db: s.sup.db}
 	obj, err := store.get(id)
-	if err != nil {
+	if err != nil || obj.Status == kbObjectTrashed {
 		http.NotFound(w, r)
 		return
 	}
-	summary := ""
+	generated, err := s.kbGeneratedSummary(id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	summary := generated
+	w.Header().Set("Cache-Control", "no-store")
+	if generated != "" || obj.OutputHash == kbSummaryInvalidated {
+		writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "summary": summary})
+		return
+	}
 	if b, err := s.sup.kb.store.readText(summaryPathFor(obj)); err == nil {
 		summary = string(b)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -94,4 +107,84 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 		"object_id": id,
 		"summary":   summary,
 	})
+}
+
+// Source labels and material are only served inside the existing authenticated
+// archive surface. No connector is called to resolve a link.
+func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.sup.db.Query(`SELECT o.object_id, o.title, o.kind,
+		CASE WHEN l.holder='pipeline' THEN l.evidence ELSE '' END
+		FROM kb_links l
+		JOIN kb_objects o ON o.object_id=l.to_id
+		JOIN kb_objects node ON node.object_id=l.from_id
+		WHERE l.from_id=? AND l.relation=? AND l.state=? AND node.status<>'trashed'
+			AND o.kind IN ('chat','doc') AND o.status<>'trashed'
+			AND (o.expire_at=0 OR o.expire_at>unixepoch())
+		ORDER BY o.updated_at DESC, o.object_id LIMIT ?`,
+		r.PathValue("id"), kbDerivedLinkRelation, kbLinkActive, kbSearchDefaultLimit)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer rows.Close()
+	type source struct {
+		ID       string `json:"id"`
+		Title    string `json:"title"`
+		Kind     string `json:"kind"`
+		Evidence string `json:"evidence,omitempty"`
+	}
+	sources := []source{}
+	for rows.Next() {
+		var entry source
+		if err := rows.Scan(&entry.ID, &entry.Title, &entry.Kind, &entry.Evidence); err != nil {
+			fail(w, err)
+			return
+		}
+		sources = append(sources, entry)
+	}
+	if err := rows.Err(); err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
+}
+
+func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {
+	obj, err := (&kbObjectStore{db: s.sup.db}).get(r.PathValue("id"))
+	if err != nil || !kbRawKinds[obj.Kind] || obj.Status == kbObjectTrashed ||
+		(obj.ExpireAt > 0 && obj.ExpireAt <= time.Now().Unix()) {
+		http.NotFound(w, r)
+		return
+	}
+	material, err := s.sup.kb.ingest.objectBody(obj)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"material": material})
+}
+
+func (s *Server) kbGeneratedSummary(id string) (string, error) {
+	rows, err := s.sup.db.Query(`SELECT DISTINCT g.body FROM kb_generated g
+		JOIN kb_objects o ON o.object_id=g.source_id
+		JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
+			AND l.relation='derived_from' AND l.state='active'
+		WHERE g.node_id=? AND o.status IN ('active','fading')
+			AND (o.expire_at=0 OR o.expire_at>unixepoch())
+		ORDER BY o.updated_at DESC LIMIT 12`, id)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var sections []string
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return "", err
+		}
+		sections = append(sections, body)
+	}
+	return strings.Join(sections, "\n\n"), rows.Err()
 }

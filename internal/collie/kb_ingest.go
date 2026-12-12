@@ -188,7 +188,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	obj := &kbObject{
 		ID: objectID, Kind: kind, Path: rel, Title: title,
 		Status: kbObjectActive, LastSeenAt: now, UpdatedAt: now,
-		InputHash: bodyHash, ExpireAt: in.expireAt(decision, now),
+		InputHash: lineHash, ExpireAt: in.expireAt(decision, now),
 	}
 
 	// One transaction covers object, receipt, provenance and both FTS docs,
@@ -247,7 +247,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	// is keyed on the frozen input hash, so unchanged content is ignored and
 	// new content queues one bounded model task. A missing executor simply
 	// leaves the job pending.
-	if err := in.enqueueJob(kbLaneCompress, objectID, bodyHash); err != nil {
+	if err := in.enqueueJob(kbLaneCompress, objectID, obj.InputHash); err != nil {
 		log.Printf("knowledge-base: enqueue compress job: %v", err)
 	}
 	return kbOutcomeStored, nil
@@ -377,7 +377,10 @@ func (in *kbIngest) rebuildKBAggregateTx(tx *sql.Tx, obj *kbObject) error {
 	if err != nil {
 		return err
 	}
-	return upsertSearchDoc(tx, doc)
+	if err := upsertSearchDoc(tx, doc); err != nil {
+		return err
+	}
+	return kbInvalidateGenerationTx(tx, obj)
 }
 
 func (in *kbIngest) expireAt(decision kbDecision, now int64) int64 {

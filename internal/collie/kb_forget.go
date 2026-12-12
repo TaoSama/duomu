@@ -343,6 +343,7 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		"report": report, "file_errors": fileErrs,
 	}
 	_ = sp.kb.store.writeJSON(".ops/forget-"+kbSafeID(source)+"-"+randomToken()[:8]+".json", op)
+	sp.kb.publishArchiveChange()
 	if len(fileErrs) > 0 {
 		return report, errors.New("部分 KB 文件删除失败: " + joinStrings(fileErrs, "; "))
 	}
@@ -421,7 +422,9 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	}
 	provRows.Close()
 	linkRows, err := db.Query(`SELECT from_id,to_id,relation,state,holder,evidence FROM kb_links
-		WHERE from_id=? OR to_id=? ORDER BY relation, from_id, to_id`, mergedID, mergedID)
+		WHERE (from_id=? OR to_id=?)
+		AND NOT (? AND to_id=? AND holder='pipeline' AND relation='derived_from')
+		ORDER BY relation, from_id, to_id`, mergedID, mergedID, kbRawKinds[merged.Kind], mergedID)
 	if err != nil {
 		return "", err
 	}
@@ -461,6 +464,9 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 		return "", err
 	}
 	defer tx.Rollback()
+	if err := kbInvalidateGenerationTx(tx, merged); err != nil {
+		return "", err
+	}
 	// Receipts move to the primary wholesale and take its materialization
 	// path. Keeping the merged object's old path on a live receipt would let
 	// nightly reconcile rebuild the purged/merged generation back onto disk;

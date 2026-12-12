@@ -1,9 +1,6 @@
 package collie
 
-import (
-	"database/sql"
-	"strconv"
-)
+import "database/sql"
 
 // kbSchema is created lazily, only when the experiment is switched on, so a
 // closed install never grows KB tables. Append-only migrations are tracked in
@@ -103,14 +100,36 @@ CREATE TABLE IF NOT EXISTS kb_jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
   ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running');
 CREATE INDEX IF NOT EXISTS kb_jobs_due ON kb_jobs(status, next_run_at);
+
+CREATE TABLE IF NOT EXISTS kb_compress_projects (
+  object_id TEXT PRIMARY KEY,
+  input_hash TEXT NOT NULL,
+  projects TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kb_generated (
+  node_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY(node_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS kb_generated_source ON kb_generated(source_id);
+CREATE TRIGGER IF NOT EXISTS kb_delete_generated AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_compress_projects WHERE object_id=OLD.object_id;
+  DELETE FROM kb_generated WHERE source_id=OLD.object_id OR node_id=OLD.object_id;
+  DELETE FROM kb_links WHERE holder='pipeline' AND relation='derived_from'
+    AND (from_id=OLD.object_id OR to_id=OLD.object_id);
+END;
+CREATE TABLE IF NOT EXISTS kb_note_owners (object_id TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS kb_delete_note_owner AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_note_owners WHERE object_id=OLD.object_id;
+END;
 `
 
-const kbSchemaVersion = 3
+const kbSchemaVersion = 5
 
-// ensureKBSchema creates the KB tables once, applies append-only migrations
-// and records the schema revision. It is safe to call repeatedly; the
-// single-connection database serializes it.
-func ensureKBSchema(db *sql.DB) error {
+// Schema and existing on-disk notes are reconciled before the worker starts.
+func ensureKBSchema(db *sql.DB, store *kbStore) error {
 	if _, err := db.Exec(kbSchema); err != nil {
 		return err
 	}
@@ -123,9 +142,10 @@ func ensureKBSchema(db *sql.DB) error {
 	if err := migrateKBJobsDedupe(db); err != nil {
 		return err
 	}
-	_, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
-		kbSchemaKey, strconv.Itoa(kbSchemaVersion))
-	return err
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS kb_jobs_generation ON kb_jobs(object_id, input_hash, lane)`); err != nil {
+		return err
+	}
+	return migrateKBNoteRetention(db, store)
 }
 
 // migrateKBObjectsColumns adds the generation-hash and retention columns

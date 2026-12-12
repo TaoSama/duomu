@@ -12,6 +12,7 @@ collieApp.register(function* (shared) {
     get loadKBSettingsCard() { return loadKBSettingsCard; },
     get hydrateKBSettings() { return hydrateKBSettings; },
     get postKBSettings() { return postKBSettings; },
+    get acceptKBSettings() { return acceptKBSettings; },
     get hashWantsKBSettings() { return hashWantsSettings; },
     get refreshKBExperimentRow() { return refreshExperimentRow; },
   };
@@ -46,6 +47,7 @@ collieApp.register(function* (shared) {
     trash: [],
     map: { mode: "topics", zoom: 1, selected: "root", collapsed: new Set(), sheet: false, snapshot: null },
     settingsData: undefined,
+    mapDirty: false,
   };
 
   const api = {
@@ -61,6 +63,8 @@ collieApp.register(function* (shared) {
       return this.get("/api/kb/entries" + q);
     },
     detail(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id)); },
+    material(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/material"); },
+    sources(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/sources"); },
     summary(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/summary"); },
     search(query, kind, scope) {
       const params = new URLSearchParams({ q: query });
@@ -79,6 +83,9 @@ collieApp.register(function* (shared) {
     tree() { return this.get("/api/kb/tree"); },
     settings() { return this.get("/api/super/kb/settings"); },
     saveSettings(body) { return this.post("/api/super/kb/settings", body); },
+    modelProviders() { return this.get("/api/ext/small-model/providers"); },
+    saveModel(body) { return this.post("/api/super/kb/model", body); },
+    retryModel() { return this.post("/api/super/kb/model/retry", {}); },
     retry() { return this.post("/api/super/kb/retry", {}); },
     rules() { return this.get("/api/super/kb/rules"); },
     saveRules(version, rules) { return this.post("/api/super/kb/rules", { version, kb_rules: rules }); },
@@ -254,7 +261,8 @@ collieApp.register(function* (shared) {
   function onKBHistory() {
     if (shared.view !== "auto" || shared.autoTab !== "kb") return;
     if (hashWantsSettings()) {
-      void openKB();
+      // Shared select menus add a same-hash history entry.
+      if (!shared.$("#kb-settings-page")?.isConnected) void openKB();
       return;
     }
     if (!kbOn()) return;
@@ -288,8 +296,11 @@ collieApp.register(function* (shared) {
     const wantMap = hashWantsMap();
     state.view = wantMap ? "map" : "list";
     try {
-      if (state.view === "map") await (0, shared.renderKBMap)();
-      else await (0, shared.renderKBLibrary)();
+      if (state.view === "map") {
+        if (state.mapDirty) state.map.snapshot = null;
+        state.mapDirty = false;
+        await (0, shared.renderKBMap)();
+      } else await (0, shared.renderKBLibrary)();
     } catch (err) {
       body.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${shared.ico("circle-alert")}</div>
         <h3>${esc(tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>
@@ -307,6 +318,7 @@ collieApp.register(function* (shared) {
   // controls cannot stay stuck in a waiting state.
   let lastFrameOn = kbOn();
   let lastFrameStatus = kbStatus();
+  let lastFrameRev = shared.sup?.kb_rev;
   function applyKB() {
     const on = kbOn();
     const flipped = on !== lastFrameOn;
@@ -314,6 +326,13 @@ collieApp.register(function* (shared) {
     const status = kbStatus();
     const statusChanged = status !== lastFrameStatus;
     lastFrameStatus = status;
+    const rev = shared.sup?.kb_rev;
+    if (rev !== lastFrameRev) {
+      lastFrameRev = rev;
+      state.entriesLoaded = false;
+      state.mapDirty = true;
+      state.detail.clear();
+    }
     const btn = shared.$("#auto-tab-kb");
     if (btn) btn.hidden = !on;
     if (shared.autoTab !== "kb") {
@@ -387,12 +406,20 @@ collieApp.register(function* (shared) {
     if (expMount?.isConnected) expMount.innerHTML = kbSettingsCardHTML(data);
   }
 
-  function loadKBSettingsCard() {
-    if (settingsReq) return settingsReq;
-    settingsReq = api.settings()
-      .then((data) => { state.settingsData = data; return data; })
-      .finally(() => { settingsReq = null; });
-    return settingsReq;
+  function acceptKBSettings(data) {
+    if (!state.settingsData?.settings || Number(data?.settings?.version) >= Number(state.settingsData.settings.version)) {
+      state.settingsData = data;
+    }
+    return state.settingsData;
+  }
+
+  function loadKBSettingsCard({ fresh = false } = {}) {
+    if (settingsReq && !fresh) return settingsReq;
+    const request = api.settings()
+      .then(acceptKBSettings)
+      .finally(() => { if (settingsReq === request) settingsReq = null; });
+    settingsReq = request;
+    return request;
   }
 
   async function hydrateKBSettings() {
@@ -429,7 +456,7 @@ collieApp.register(function* (shared) {
       version: Number(cur.version) || 0,
     };
     const data = await api.saveSettings(payload);
-    state.settingsData = { ...(state.settingsData || {}), ...data, settings: data.settings };
+    acceptKBSettings(data);
     return data;
   }
 

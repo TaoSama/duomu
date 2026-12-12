@@ -20,12 +20,13 @@ const (
 )
 
 const (
-	kbJobPending      = "pending"
-	kbJobRunning      = "running"
-	kbJobDone         = "done"
-	kbJobFailed       = "failed"
-	kbJobMaxAttempts  = 5
-	kbJobLeaseSeconds = 120
+	kbJobPending       = "pending"
+	kbJobRunning       = "running"
+	kbJobDone          = "done"
+	kbJobFailed        = "failed"
+	kbJobSkipped       = "skipped"
+	kbJobMaxAttempts   = 5
+	kbJobLeaseSeconds  = 120
 	kbJobInputMaxBytes = 24 << 10
 )
 
@@ -68,6 +69,9 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 	if in.engine.executor == nil {
 		return nil
 	}
+	if _, production := in.engine.executor.(*kbSmallModelExecutor); production && !in.generationBound() {
+		return nil
+	}
 	if limit <= 0 {
 		limit = 10
 	}
@@ -79,7 +83,7 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		return err
 	}
 	rows, err := in.engine.sp.db.Query(`SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at
-		FROM kb_jobs WHERE status=? AND next_run_at<=? ORDER BY created_at LIMIT ?`, kbJobPending, now, limit)
+		FROM kb_jobs WHERE status=? AND next_run_at<=? ORDER BY created_at, lane, job_id LIMIT ?`, kbJobPending, now, limit)
 	if err != nil {
 		return err
 	}
@@ -94,12 +98,16 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		jobs = append(jobs, j)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	for _, j := range jobs {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		// Atomic claim: the status guard makes sure only one worker can win,
 		// even if two schedulers selected the same row.
+		now = time.Now().Unix()
 		res, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=?, updated_at=? WHERE job_id=? AND status=?`,
 			kbJobRunning, now+kbJobLeaseSeconds, now, j.ID, kbJobPending)
 		if err != nil {
@@ -133,28 +141,107 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		return
 	}
 
-	system, user, maxTokens, err := in.renderLane(j.Lane, obj)
-	if err != nil {
-		in.finishJob(j.ID, kbJobFailed, err.Error())
+	e := in.engine
+	e.mu.Lock()
+	cfg, rules := e.settings, e.rules
+	jobCtx, cancel := context.WithTimeout(ctx, (kbJobLeaseSeconds-5)*time.Second)
+	e.cancelModel = cancel
+	e.mu.Unlock()
+	defer func() {
+		cancel()
+		e.mu.Lock()
+		e.cancelModel = nil
+		e.mu.Unlock()
+	}()
+
+	if obj.Status == kbObjectTrashed {
+		in.deferJob(j.ID, kbUnboundBackoff)
 		return
 	}
-	raw, err := in.engine.executor.CompleteJSON(ctx, kbModelRequest{Lane: j.Lane, System: system, User: user, MaxTokens: maxTokens})
-	if err != nil {
-		if errors.Is(err, errKBModelUnbound) {
-			// Release the lease without consuming an attempt, but park the row
-			// on a cooldown so an unbound executor is not re-claimed every
-			// scheduler tick.
-			in.deferJob(j.ID, kbUnboundBackoff)
-			return
+	if err := in.generationEligible(obj, rules); err != nil {
+		if errors.Is(err, errKBGenerationIneligible) {
+			in.skipJob(j.ID, rules.Version)
+		} else {
+			in.backoffJob(j, err)
 		}
+		return
+	}
+	if jobCtx.Err() != nil || !cfg.Enabled {
+		in.deferJob(j.ID, 0)
+		return
+	}
+	raw, err := in.generate(jobCtx, j.Lane, obj)
+	if jobCtx.Err() != nil {
+		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+			in.backoffJob(j, jobCtx.Err())
+		} else {
+			in.deferJob(j.ID, 0)
+		}
+		return
+	}
+	if errors.Is(err, errKBModelUnbound) {
+		in.deferJob(j.ID, kbUnboundBackoff)
+		return
+	}
+	if err != nil {
 		in.backoffJob(j, err)
 		return
 	}
-	if err := in.applyLaneResult(j, obj, raw); err != nil {
+
+	e.mu.Lock()
+	if jobCtx.Err() != nil || !e.settings.Enabled || e.status != kbStatusOn ||
+		cfg.ProviderID != e.settings.ProviderID || cfg.Model != e.settings.Model || rules.Version != e.rules.Version {
+		e.mu.Unlock()
+		in.deferJob(j.ID, 0)
+		return
+	}
+	if _, production := e.executor.(*kbSmallModelExecutor); production &&
+		!kbModelAvailable(e.sp.s.kbModelHost(), cfg.ProviderID, cfg.Model) {
+		e.mu.Unlock()
+		in.deferJob(j.ID, 0)
+		return
+	}
+	if j.Lane == kbLaneCompress {
+		err = in.applyLaneResult(j, obj, raw)
+	} else {
+		err = in.applyGenerated(jobCtx, j, obj, raw)
+	}
+	e.mu.Unlock()
+	if errors.Is(err, errKBGenerationIneligible) {
+		in.skipJob(j.ID, rules.Version)
+		return
+	}
+	if err != nil {
 		in.backoffJob(j, err)
 		return
 	}
 	in.finishJob(j.ID, kbJobDone, "")
+	e.publishArchiveChange()
+}
+
+// Settle against the same rules snapshot used to decide eligibility. A rules
+// save clears older skips under this lock; an in-flight decision must not
+// reintroduce one afterwards.
+func (in *kbIngest) skipJob(id string, rulesVersion int64) {
+	e := in.engine
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if rulesVersion != e.rules.Version {
+		in.deferJob(id, 0)
+		return
+	}
+	in.finishJob(id, kbJobSkipped, "")
+}
+
+func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (json.RawMessage, error) {
+	if lane == kbLaneProject {
+		return in.generateProjects(ctx, obj)
+	}
+	system, user, maxTokens, err := in.renderLane(lane, obj)
+	if err != nil {
+		return nil, err
+	}
+	return in.engine.executor.CompleteJSON(ctx, kbModelRequest{Lane: lane, System: system, User: user, MaxTokens: maxTokens})
 }
 
 // kbPromptKind maps an archive object kind to the compress prompt's kind set.
@@ -172,6 +259,8 @@ func kbPromptKind(kind string) string {
 // renderLane builds the bounded prompt pair through the stage-0 templates.
 func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string, maxTokens int, err error) {
 	switch lane {
+	case kbLaneTopic:
+		return in.renderTopic(obj)
 	case kbLaneCompress:
 		const language = kbLangChinese
 		system, err = RenderKBCompressSystem(language)
@@ -212,11 +301,12 @@ func (in *kbIngest) objectBody(obj *kbObject) (string, error) {
 // kbCompressResult matches the three-language compress prompt contract:
 // importance is a P0–P3 label and relevance is a 0–100 integer.
 type kbCompressResult struct {
-	Summary    string   `json:"summary"`
-	OneLine    string   `json:"one_line"`
-	Importance string   `json:"importance"`
-	Relevance  int      `json:"relevance"`
-	Tags       []string `json:"tags"`
+	Summary    string          `json:"summary"`
+	OneLine    string          `json:"one_line"`
+	Importance string          `json:"importance"`
+	Relevance  int             `json:"relevance"`
+	Tags       []string        `json:"tags"`
+	Projects   json.RawMessage `json:"projects"`
 }
 
 var kbAllowedImportance = []string{"P0", "P1", "P2", "P3"}
@@ -235,39 +325,32 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if result.Relevance < 0 || result.Relevance > 100 {
 		return errors.New("relevance must be between 0 and 100")
 	}
-	// Re-read under the same hash guard before the final write.
-	fresh, err := (&kbObjectStore{db: in.engine.sp.db}).get(obj.ID)
+	// Lock the archive generation before writing its materialization. A
+	// concurrent trash or forget either wins first or removes this result
+	// afterwards, including the summary file.
+	tx, err := in.engine.sp.db.Begin()
 	if err != nil {
 		return err
 	}
-	if fresh.InputHash != "" && j.InputHash != "" && fresh.InputHash != j.InputHash {
-		return errors.New("stale input at commit")
-	}
-	// Write the summary file first: if it fails the object is untouched and
-	// the job backs off to retry. A crash between the file write and the DB
-	// commit leaves a rewriteable file, which the next successful run replaces
-	// with identical content before advancing the object revision — so the two
-	// stores can never report divergent generations for long.
-	summaryPath := summaryPathFor(fresh)
-	if err := in.engine.store.writeText(summaryPath, result.Summary); err != nil {
-		return err
-	}
-	// Guarded, field-targeted commit: only the generation fields advance, and
-	// only while the input hash still matches and the object was not trashed
-	// concurrently. A zero-row update means a human edit (trash/private/
-	// parent/pin) won the race, so the job backs off instead of overwriting
-	// that edit with the stale full-row snapshot.
-	res, err := in.engine.sp.db.Exec(`UPDATE kb_objects
-		SET output_hash=?, revision=revision+1, updated_at=?
-		WHERE object_id=? AND input_hash=? AND status<>?`,
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE kb_objects SET output_hash=?, revision=revision+1, updated_at=?
+		WHERE object_id=? AND input_hash=? AND status<>? AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`,
 		kbHash(string(raw)), time.Now().Unix(), obj.ID, j.InputHash, kbObjectTrashed)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return errors.New("object changed before lane commit; backing off")
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errors.New("object changed before lane commit")
 	}
-	return nil
+	if err := storeKBCompressedProjects(tx, obj, j.InputHash, result.Projects); err != nil {
+		return err
+	}
+	if err := in.engine.store.writeText(summaryPathFor(obj), result.Summary); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // summaryPathFor keeps the generation output next to its source material
@@ -305,16 +388,18 @@ func (in *kbIngest) deferJob(id string, d time.Duration) {
 }
 
 // backoffJob applies exponential backoff and gives up after the attempt cap.
-func (in *kbIngest) backoffJob(j kbJob, cause error) {
+const kbJobFailureMessage = "整理请求或结果校验失败"
+
+func (in *kbIngest) backoffJob(j kbJob, _ error) {
 	attempt := j.Attempt + 1
 	if attempt >= kbJobMaxAttempts {
-		in.finishJob(j.ID, kbJobFailed, cause.Error())
+		in.finishJob(j.ID, kbJobFailed, kbJobFailureMessage)
 		return
 	}
 	delay := time.Duration(1<<min(attempt, 6)) * 30 * time.Second
 	now := time.Now().Unix()
 	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, attempt=?, next_run_at=?, lease_until=0, last_error=?, updated_at=? WHERE job_id=?`,
-		kbJobPending, attempt, now+int64(delay.Seconds()), clip(cause.Error(), 300), now, j.ID); err != nil {
+		kbJobPending, attempt, now+int64(delay.Seconds()), kbJobFailureMessage, now, j.ID); err != nil {
 		log.Printf("knowledge-base: backoff job %s: %v", j.ID, err)
 	}
 }

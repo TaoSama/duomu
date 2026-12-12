@@ -18,12 +18,13 @@ type kbEngine struct {
 	// mu protects the in-memory settings/rules documents and the status
 	// fields. Every read and write of those documents goes through this one
 	// lock, so HTTP writers and the worker share a happens-before edge.
-	mu       sync.Mutex
-	settings kbSettings
-	rules    kbRules
-	status   string
-	lastErr  string
-	rev      uint64
+	mu          sync.Mutex
+	settings    kbSettings
+	cancelModel context.CancelFunc
+	rules       kbRules
+	status      string
+	lastErr     string
+	rev         uint64
 
 	// lifeMu serializes enable/disable/retry transitions. A generation
 	// counter identifies each transition so a slow bring-up cannot publish
@@ -141,12 +142,29 @@ func (e *kbEngine) notifyChanged() {
 	e.sp.mu.Unlock()
 }
 
+func (e *kbEngine) publishArchiveChange() {
+	e.mu.Lock()
+	e.bumpRev()
+	e.mu.Unlock()
+	e.notifyChanged()
+}
+
 // start performs the lazy, crash-safe bring-up: schema, file tree, then the
 // worker. Transitions are serialized and generation-tagged.
 func (e *kbEngine) start() {
 	e.lifeMu.Lock()
 	defer e.lifeMu.Unlock()
 	e.startLocked()
+}
+
+func (e *kbEngine) applyEnabled() {
+	e.lifeMu.Lock()
+	defer e.lifeMu.Unlock()
+	if e.currentSettings().Enabled {
+		e.startLocked()
+	} else {
+		e.stopLocked()
+	}
 }
 
 func (e *kbEngine) startLocked() {
@@ -189,7 +207,7 @@ func (e *kbEngine) startLocked() {
 // bringUp creates the schema and authoritative file tree. Both are inert on a
 // closed install and are only reached on an explicit enable.
 func (e *kbEngine) bringUp(ctx context.Context) error {
-	if err := ensureKBSchema(e.sp.db); err != nil {
+	if err := ensureKBSchema(e.sp.db, e.store); err != nil {
 		return err
 	}
 	// Wire the production model executor unless a test injected a fake. When
@@ -222,7 +240,10 @@ func (e *kbEngine) failGeneration(gen uint64, err error) {
 func (e *kbEngine) stop() {
 	e.lifeMu.Lock()
 	defer e.lifeMu.Unlock()
+	e.stopLocked()
+}
 
+func (e *kbEngine) stopLocked() {
 	e.mu.Lock()
 	if e.status == kbStatusOff {
 		e.mu.Unlock()
@@ -270,6 +291,11 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: ingest drain: %v", err)
+			}
+			if e.ingest.generationBound() {
+				if err := e.ingest.scheduleGeneration(); err != nil && ctx.Err() == nil {
+					log.Printf("knowledge-base: schedule generation: %v", err)
+				}
 			}
 			if err := e.ingest.runDueJobs(ctx, 10); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: job run: %v", err)

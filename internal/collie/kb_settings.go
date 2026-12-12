@@ -20,9 +20,9 @@ const (
 // kbSettings is the persisted experiment configuration. A missing row, empty
 // JSON or an absent enabled field all mean "off".
 type kbSettings struct {
-	Enabled  bool   `json:"enabled"`
-	Version  int64  `json:"version"`
-	AutoFade bool   `json:"auto_fade"`
+	Enabled    bool   `json:"enabled"`
+	Version    int64  `json:"version"`
+	AutoFade   bool   `json:"auto_fade"`
 	ProviderID string `json:"provider_id"`
 	Model      string `json:"model"`
 }
@@ -81,13 +81,13 @@ type kbRetention struct {
 
 // kbRules is the independently versioned collection/retention document.
 type kbRules struct {
-	Version   int64                 `json:"version"`
-	ChatLayers [][]string          `json:"chat_layers"`
-	DocLayers  [][]string          `json:"doc_layers"`
-	ChatRules map[string]kbChatRule `json:"chat_rules"`
-	DocRules  map[string]kbDocRule  `json:"doc_rules"`
-	Overrides []kbOverride          `json:"overrides"`
-	Retention kbRetention           `json:"retention"`
+	Version    int64                 `json:"version"`
+	ChatLayers [][]string            `json:"chat_layers"`
+	DocLayers  [][]string            `json:"doc_layers"`
+	ChatRules  map[string]kbChatRule `json:"chat_rules"`
+	DocRules   map[string]kbDocRule  `json:"doc_rules"`
+	Overrides  []kbOverride          `json:"overrides"`
+	Retention  kbRetention           `json:"retention"`
 }
 
 const (
@@ -173,7 +173,7 @@ func kbKVString(db *sql.DB, key string) (string, error) {
 	}
 }
 
-func kbPutKV(db *sql.DB, key string, value any) error {
+func kbPutKV(db kbTxExecer, key string, value any) error {
 	b, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -207,6 +207,9 @@ func (e *kbEngine) saveSettings(in kbSettings) (saved kbSettings, turningOn, tur
 	turningOn = next.Enabled && !e.settings.Enabled
 	turningOff = !next.Enabled && e.settings.Enabled
 	e.settings = next
+	if turningOff && e.cancelModel != nil {
+		e.cancelModel()
+	}
 	return next, turningOn, turningOff, nil
 }
 
@@ -220,9 +223,31 @@ func (e *kbEngine) saveRules(next kbRules) (kbRules, error) {
 		return e.rules, errKBRulesConflict
 	}
 	next.Version = e.rules.Version + 1
-	if err := kbPutKV(e.sp.db, kbRulesKey, next); err != nil {
+	tx, err := e.sp.db.Begin()
+	if err != nil {
+		return kbRules{}, err
+	}
+	defer tx.Rollback()
+	if err := kbPutKV(tx, kbRulesKey, next); err != nil {
+		return kbRules{}, err
+	}
+	// A closed install has no job table. A previously enabled install must
+	// reconsider eligibility on the next run, even if rules changed while off.
+	var jobsExist bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_jobs')`).Scan(&jobsExist); err != nil {
+		return kbRules{}, err
+	}
+	if jobsExist {
+		if _, err := tx.Exec(`DELETE FROM kb_jobs WHERE status=?`, kbJobSkipped); err != nil {
+			return kbRules{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return kbRules{}, err
 	}
 	e.rules = next
+	if e.cancelModel != nil {
+		e.cancelModel()
+	}
 	return next, nil
 }

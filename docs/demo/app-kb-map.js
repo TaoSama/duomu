@@ -233,7 +233,20 @@ collieApp.register(function* (shared) {
         </select></div>` : ""}
       ${children.length ? `<div class="kb-mem-h"><span>${esc(t("kb.childrenTitle", "子项目"))}<span class="muted">${children.length}</span></span></div>
         <div>${children.map((c) => `<button type="button" class="kb-map-list-btn" data-kb-map-select="${esc(c.id)}">${ico(c.kind === "topic" ? "lightbulb" : "folder")}<span>${esc(c.title || c.id)}</span></button>`).join("")}</div>` : ""}
+      <div data-kb-map-sources></div>
       <div style="margin-top:14px"><button type="button" class="btn small primary" id="kb-map-open">${ico("arrow-up-right")}<span>${esc(t("kb.openArchive", "在知识库中打开"))}</span></button></div>`;
+    const sourceSlot = host.querySelector?.("[data-kb-map-sources]");
+    if (!sourceSlot) return;
+    try {
+      const data = await h().api.sources(node.id);
+      if (!sourceSlot.isConnected || !data.sources?.length) return;
+      sourceSlot.innerHTML = `<details class="kb-material">
+        <summary>${esc(t("kb.sectionSources", "来源"))} <span class="muted">${data.sources.length}</span></summary>
+        ${data.sources.map((source) => `<button type="button" class="kb-map-list-btn" data-kb-map-source="${esc(source.id)}">${ico("link")}<span>${esc(source.title)}</span></button>
+          ${source.evidence ? `<blockquote class="kb-source-evidence">${esc(source.evidence)}</blockquote>` : ""}`).join("")}</details>`;
+    } catch (err) {
+      if (sourceSlot.isConnected) sourceSlot.textContent = err.message;
+    }
   }
 
   function fitZoom() {
@@ -302,13 +315,13 @@ collieApp.register(function* (shared) {
       } else if (b.id === "kb-z-fit") {
         fitZoom();
         void renderKBMap();
-      } else if (b.id === "kb-map-open") {
-        const node = st.map.snapshot?.nodes.find((n) => n.id === st.map.selected);
-        if (!node) return;
+      } else if (b.id === "kb-map-open" || b.dataset.kbMapSource) {
+        const id = b.dataset.kbMapSource || st.map.selected;
+        if (!id || id === "root") return;
         // Clear any leftover search so the library list matches the archive
         // opened here instead of showing a stale query with zero matching rows.
-        st.selectedId = node.id;
-        st.explicitSelect = node.id;
+        st.selectedId = id;
+        st.explicitSelect = id;
         st.mobileDetail = true;
         st.query = "";
         st.search.results = null;

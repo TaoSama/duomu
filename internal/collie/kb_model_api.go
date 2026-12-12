@@ -1,0 +1,144 @@
+package collie
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+)
+
+type kbModelSelection struct {
+	Version    int64  `json:"version"`
+	ProviderID string `json:"provider_id"`
+	Model      string `json:"model"`
+}
+
+func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	var in kbModelSelection
+	if !decode(w, r, &in) {
+		return
+	}
+	kb := s.sup.kb
+	if kb == nil {
+		fail(w, errors.New("知识库尚未就绪"))
+		return
+	}
+	in.ProviderID, in.Model = strings.TrimSpace(in.ProviderID), strings.TrimSpace(in.Model)
+	if (in.ProviderID != "" || in.Model != "") && !kbModelAvailable(s.kbModelHost(), in.ProviderID, in.Model) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择仍在提供方列表中的模型"})
+		return
+	}
+	if err := kb.saveModel(in); errors.Is(err, errKBSettingsConflict) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "知识库设置已更新，请重新保存"})
+		return
+	} else if err != nil {
+		fail(w, err)
+		return
+	}
+	s.getKBSettings(w, r)
+}
+
+func (e *kbEngine) saveModel(in kbModelSelection) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	next := e.settings
+	if in.Version != next.Version {
+		return errKBSettingsConflict
+	}
+	next.Version++
+	next.ProviderID, next.Model = in.ProviderID, in.Model
+	tx, err := e.sp.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := kbPutKV(tx, kbSettingsKey, next); err != nil {
+		return err
+	}
+	if e.status == kbStatusOn && next.ProviderID != "" {
+		if _, err := tx.Exec(`UPDATE kb_jobs SET next_run_at=0
+			WHERE status='pending' AND attempt=0 AND last_error=''`); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	e.settings = next
+	if e.cancelModel != nil {
+		e.cancelModel()
+	}
+	return nil
+}
+
+type kbGenerationStatus struct {
+	State   string `json:"state"`
+	Pending int    `json:"pending"`
+	Failed  int    `json:"failed"`
+	LastRun int64  `json:"last_run_at"`
+}
+
+func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (kbGenerationStatus, error) {
+	view := kbGenerationStatus{State: "paused"}
+	switch {
+	case engineStatus != kbStatusOn:
+		return view, nil
+	case settings.ProviderID == "" || settings.Model == "":
+		view.State = "unbound"
+		return view, nil
+	case !kbModelAvailable(e.sp.s.kbModelHost(), settings.ProviderID, settings.Model):
+		view.State = "invalid"
+		return view, nil
+	}
+	var running, retrying int
+	err := e.sp.db.QueryRow(`SELECT
+		COALESCE(SUM(j.status='pending'),0),
+		COALESCE(SUM(j.status='running'),0),
+		COALESCE(SUM(j.status='failed'),0),
+		COALESCE(SUM(j.status='pending' AND j.last_error<>''),0),
+		COALESCE(MAX(CASE WHEN j.status='done' THEN j.updated_at END),0)
+		FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id AND o.input_hash=j.input_hash
+		WHERE o.status IN ('active','fading') AND o.sensitive=0`).
+		Scan(&view.Pending, &running, &view.Failed, &retrying, &view.LastRun)
+	switch {
+	case running > 0:
+		view.State = "running"
+	case view.Failed > 0 || retrying > 0 || err != nil:
+		view.State = "error"
+	case view.Pending > 0:
+		view.State = "pending"
+	default:
+		view.State = "ready"
+	}
+	return view, err
+}
+
+func (s *Server) retryKBGeneration(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	kb := s.sup.kb
+	if !kb.isOn() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+		return
+	}
+	cfg := kb.currentSettings()
+	if !kbModelAvailable(s.kbModelHost(), cfg.ProviderID, cfg.Model) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "请先保存一个可用的整理模型"})
+		return
+	}
+	if err := kb.ingest.retryGeneration(); err != nil {
+		fail(w, err)
+		return
+	}
+	s.getKBSettings(w, r)
+}
+
+func (s *Server) kbModelHost() *smallModelHost {
+	if s == nil || s.ext == nil {
+		return nil
+	}
+	return s.ext.smallModel
+}

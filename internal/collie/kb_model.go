@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -29,7 +30,6 @@ var errKBModelUnbound = errors.New("knowledge-base model is not bound")
 
 // smallModelCaller is the subset of *smallModelHost the KB executor needs.
 type smallModelCaller interface {
-	validateModelSelection(providerID, model string) (string, error)
 	providerWithSecret(id string) (SmallModelProvider, string, bool)
 	callProtocol(ctx context.Context, call smallModelCall) (string, error)
 }
@@ -49,12 +49,8 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		return nil, errKBModelUnbound
 	}
 	prov, apiKey, ok := e.host.providerWithSecret(providerID)
-	if !ok {
+	if !ok || !slices.Contains(prov.Models, model) {
 		return nil, errKBModelUnbound
-	}
-	model, err := e.host.validateModelSelection(providerID, model)
-	if err != nil {
-		return nil, err
 	}
 	text, err := e.host.callProtocol(ctx, smallModelCall{
 		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL,
@@ -68,6 +64,20 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		return nil, errors.New("模型返回的不是合法 JSON")
 	}
 	return raw, nil
+}
+
+func kbModelAvailable(host *smallModelHost, providerID, model string) bool {
+	if host == nil || providerID == "" || model == "" {
+		return false
+	}
+	host.mu.Lock()
+	defer host.mu.Unlock()
+	for _, provider := range host.providers {
+		if provider.ID == providerID {
+			return slices.Contains(provider.Models, model)
+		}
+	}
+	return false
 }
 
 // extractJSONPayload tolerates a model that wraps JSON in prose or a fence.

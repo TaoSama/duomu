@@ -65,8 +65,8 @@ func TestKBTemplatesParseAndCoverAllFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 24 {
-		t.Fatalf("templates/kb has %d files, want 24", len(entries))
+	if len(entries) != 25 {
+		t.Fatalf("templates/kb has %d files, want 25", len(entries))
 	}
 	for _, e := range entries {
 		name := "templates/kb/" + e.Name()
