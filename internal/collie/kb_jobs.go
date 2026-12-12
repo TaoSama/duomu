@@ -160,7 +160,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	}
 	if err := in.generationEligible(obj, rules); err != nil {
 		if errors.Is(err, errKBGenerationIneligible) {
-			in.finishJob(j.ID, kbJobSkipped, "")
+			in.skipJob(j.ID, rules.Version)
 		} else {
 			in.backoffJob(j, err)
 		}
@@ -208,7 +208,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	}
 	e.mu.Unlock()
 	if errors.Is(err, errKBGenerationIneligible) {
-		in.finishJob(j.ID, kbJobSkipped, "")
+		in.skipJob(j.ID, rules.Version)
 		return
 	}
 	if err != nil {
@@ -216,10 +216,21 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		return
 	}
 	in.finishJob(j.ID, kbJobDone, "")
+	e.publishArchiveChange()
+}
+
+// Settle against the same rules snapshot used to decide eligibility. A rules
+// save clears older skips under this lock; an in-flight decision must not
+// reintroduce one afterwards.
+func (in *kbIngest) skipJob(id string, rulesVersion int64) {
+	e := in.engine
 	e.mu.Lock()
-	e.bumpRev()
-	e.mu.Unlock()
-	e.notifyChanged()
+	defer e.mu.Unlock()
+	if rulesVersion != e.rules.Version {
+		in.deferJob(id, 0)
+		return
+	}
+	in.finishJob(id, kbJobSkipped, "")
 }
 
 func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (json.RawMessage, error) {

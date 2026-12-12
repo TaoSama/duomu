@@ -1,6 +1,8 @@
 package collie
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 )
@@ -124,22 +126,20 @@ func (s *Server) kbAgentNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": "object_id 和 text 不能为空"})
 		return
 	}
-	store := &kbObjectStore{db: s.sup.db}
-	obj, err := store.get(body.ObjectID)
-	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这个档案"})
-		return
-	}
 	writer := body.Writer
 	if writer != kbWriterUser && writer != kbWriterExtension {
 		writer = kbWriterExtension
 	}
-	rel := "projects/" + kbSafeID(obj.ID) + "/notes.md"
-	if err := s.sup.kb.store.appendText(rel, "- ["+writer+"] "+strings.TrimSpace(body.Text)+"\n"); err != nil {
-		fail(w, err)
+	kb := s.sup.kb
+	if err := kb.appendNote(body.ObjectID, "- ["+writer+"] "+strings.TrimSpace(body.Text)+"\n"); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+		} else {
+			fail(w, err)
+		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": kbNotePath(body.ObjectID)})
 }
 
 func (s *Server) kbHistoryStatus(w http.ResponseWriter, r *http.Request) {

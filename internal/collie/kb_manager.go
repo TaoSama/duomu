@@ -142,6 +142,13 @@ func (e *kbEngine) notifyChanged() {
 	e.sp.mu.Unlock()
 }
 
+func (e *kbEngine) publishArchiveChange() {
+	e.mu.Lock()
+	e.bumpRev()
+	e.mu.Unlock()
+	e.notifyChanged()
+}
+
 // start performs the lazy, crash-safe bring-up: schema, file tree, then the
 // worker. Transitions are serialized and generation-tagged.
 func (e *kbEngine) start() {
@@ -200,7 +207,7 @@ func (e *kbEngine) startLocked() {
 // bringUp creates the schema and authoritative file tree. Both are inert on a
 // closed install and are only reached on an explicit enable.
 func (e *kbEngine) bringUp(ctx context.Context) error {
-	if err := ensureKBSchema(e.sp.db); err != nil {
+	if err := ensureKBSchema(e.sp.db, e.store); err != nil {
 		return err
 	}
 	// Wire the production model executor unless a test injected a fake. When

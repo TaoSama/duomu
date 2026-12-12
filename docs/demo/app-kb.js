@@ -420,12 +420,13 @@ collieApp.register(function* (shared) {
     return state.settingsData;
   }
 
-  function loadKBSettingsCard() {
-    if (settingsReq) return settingsReq;
-    settingsReq = api.settings()
+  function loadKBSettingsCard({ fresh = false } = {}) {
+    if (settingsReq && !fresh) return settingsReq;
+    const request = api.settings()
       .then(acceptKBSettings)
-      .finally(() => { settingsReq = null; });
-    return settingsReq;
+      .finally(() => { if (settingsReq === request) settingsReq = null; });
+    settingsReq = request;
+    return request;
   }
 
   async function hydrateKBSettings() {

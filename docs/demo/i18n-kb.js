@@ -79,6 +79,7 @@
     "kb.promoteArchiveTitle": ["派生档案标题", "Derived archive title"],
     "kb.promoteGo": ["生成档案", "Create archive"],
     "kb.promoted": ["已生成派生档案，默认仅自己可见", "Derived archive created; it starts private"],
+    "kb.sectionNotes": ["笔记", "Notes"],
     "kb.sectionSummary": ["档案摘要", "Archive summary"],
     "kb.sectionSources": ["来源", "Sources"],
     "kb.sectionLinks": ["来源与关联", "Sources and links"],

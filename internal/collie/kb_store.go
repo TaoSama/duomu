@@ -186,7 +186,7 @@ func objectProductRelPaths(obj *kbObject) []string {
 	}
 	// Every kind can receive an agent note, so every kind must enumerate its
 	// own notes for forget/purge; the path never leaks outside the KB root.
-	add("projects/" + kbSafeID(obj.ID) + "/notes.md")
+	add(kbNotePath(obj.ID))
 	return out
 }
 

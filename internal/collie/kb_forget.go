@@ -343,6 +343,7 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		"report": report, "file_errors": fileErrs,
 	}
 	_ = sp.kb.store.writeJSON(".ops/forget-"+kbSafeID(source)+"-"+randomToken()[:8]+".json", op)
+	sp.kb.publishArchiveChange()
 	if len(fileErrs) > 0 {
 		return report, errors.New("部分 KB 文件删除失败: " + joinStrings(fileErrs, "; "))
 	}

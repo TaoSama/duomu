@@ -1,9 +1,6 @@
 package collie
 
-import (
-	"database/sql"
-	"strconv"
-)
+import "database/sql"
 
 // kbSchema is created lazily, only when the experiment is switched on, so a
 // closed install never grows KB tables. Append-only migrations are tracked in
@@ -123,23 +120,16 @@ CREATE TRIGGER IF NOT EXISTS kb_delete_generated AFTER DELETE ON kb_objects BEGI
   DELETE FROM kb_links WHERE holder='pipeline' AND relation='derived_from'
     AND (from_id=OLD.object_id OR to_id=OLD.object_id);
 END;
-CREATE TRIGGER IF NOT EXISTS kb_delete_contribution AFTER DELETE ON kb_generated BEGIN
-  DELETE FROM search_fts WHERE rowid IN (
-    SELECT id FROM search_docs WHERE doc_id='kb:generated:' || OLD.source_id || ':' || OLD.node_id
-  );
-  DELETE FROM search_docs WHERE doc_id='kb:generated:' || OLD.source_id || ':' || OLD.node_id;
-  DELETE FROM kb_objects WHERE object_id=OLD.node_id AND private=1 AND pinned=0
-    AND parent_id='' AND deleted_at=0
-    AND NOT EXISTS (SELECT 1 FROM kb_generated WHERE node_id=OLD.node_id);
+CREATE TABLE IF NOT EXISTS kb_note_owners (object_id TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS kb_delete_note_owner AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_note_owners WHERE object_id=OLD.object_id;
 END;
 `
 
-const kbSchemaVersion = 4
+const kbSchemaVersion = 5
 
-// ensureKBSchema creates the KB tables once, applies append-only migrations
-// and records the schema revision. It is safe to call repeatedly; the
-// single-connection database serializes it.
-func ensureKBSchema(db *sql.DB) error {
+// Schema and existing on-disk notes are reconciled before the worker starts.
+func ensureKBSchema(db *sql.DB, store *kbStore) error {
 	if _, err := db.Exec(kbSchema); err != nil {
 		return err
 	}
@@ -155,9 +145,7 @@ func ensureKBSchema(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS kb_jobs_generation ON kb_jobs(object_id, input_hash, lane)`); err != nil {
 		return err
 	}
-	_, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
-		kbSchemaKey, strconv.Itoa(kbSchemaVersion))
-	return err
+	return migrateKBNoteRetention(db, store)
 }
 
 // migrateKBObjectsColumns adds the generation-hash and retention columns

@@ -279,9 +279,10 @@ collieApp.register(function* (shared) {
         provider.value && !modelsFor(provider.value).length && key !== "invalid"
           ? tt("kb.modelNoChoices", "当前提供方暂无已勾选模型") : "";
       const generationText = tt(...(labels[key] || labels.unbound), { n: generation.pending || 0 });
-      const text = error || pollError || (key === "invalid" || key === "error" ? generationText : hint || generationText) + last;
+      const text = error || (key === "paused" ? generationText :
+        pollError || (key === "invalid" || key === "error" ? generationText : hint || generationText) + last);
       if (status.textContent !== text) status.textContent = text;
-      status.classList.toggle("kb-set-err", Boolean(error || pollError) || key === "error" || key === "invalid");
+      status.classList.toggle("kb-set-err", Boolean(error || (key !== "paused" && pollError)) || key === "error" || key === "invalid");
       retry.hidden = key !== "error";
       retry.disabled = saving;
     }
@@ -319,8 +320,12 @@ collieApp.register(function* (shared) {
         if (!retryFailed) shared.toast?.(tt("kb.saved", "已保存"));
       } catch (err) {
         error = err.message;
-        try { data = await shared.loadKBSettingsCard(); } catch (loadErr) { error += " · " + loadErr.message; }
-        if (err.status === 409) editVersion = data?.settings?.version;
+        try {
+          data = await shared.loadKBSettingsCard({ fresh: err.status === 409 });
+          if (err.status === 409) editVersion = data?.settings?.version;
+        } catch (loadErr) {
+          error += " · " + loadErr.message;
+        }
         await loadProviders();
       } finally {
         saving = false;
@@ -352,7 +357,7 @@ collieApp.register(function* (shared) {
           if (!providersLoaded || (current?.generation?.state === "invalid" && data?.generation?.state !== "invalid")) await loadProviders();
           else pollError = "";
           if (!saving) {
-            data = current;
+            data = shared.acceptKBSettings(current);
             refresh(data);
           }
         } catch (err) {

@@ -248,6 +248,14 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	notes := ""
+	if obj.Status != kbObjectTrashed {
+		notes, err = s.sup.kb.store.readNote(obj.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"entry": obj, "provenance": prov, "links": links})
+	writeJSON(w, http.StatusOK, map[string]any{"entry": obj, "provenance": prov, "links": links, "notes": notes})
 }

@@ -223,7 +223,26 @@ func (e *kbEngine) saveRules(next kbRules) (kbRules, error) {
 		return e.rules, errKBRulesConflict
 	}
 	next.Version = e.rules.Version + 1
-	if err := kbPutKV(e.sp.db, kbRulesKey, next); err != nil {
+	tx, err := e.sp.db.Begin()
+	if err != nil {
+		return kbRules{}, err
+	}
+	defer tx.Rollback()
+	if err := kbPutKV(tx, kbRulesKey, next); err != nil {
+		return kbRules{}, err
+	}
+	// A closed install has no job table. A previously enabled install must
+	// reconsider eligibility on the next run, even if rules changed while off.
+	var jobsExist bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_jobs')`).Scan(&jobsExist); err != nil {
+		return kbRules{}, err
+	}
+	if jobsExist {
+		if _, err := tx.Exec(`DELETE FROM kb_jobs WHERE status=?`, kbJobSkipped); err != nil {
+			return kbRules{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return kbRules{}, err
 	}
 	e.rules = next

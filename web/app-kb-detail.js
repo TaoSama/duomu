@@ -24,6 +24,7 @@ collieApp.register(function* (shared) {
       provenance: data.provenance || [],
       links: data.links || [],
       summary: summaryRes.summary || "",
+      notes: data.notes || "",
     };
     st.detail.set(id, bundle);
     titleCache.set(id, bundle.entry.title || id);
@@ -153,6 +154,8 @@ collieApp.register(function* (shared) {
         ${isRaw ? `<div class="kb-notice">${ico("lock")}<span>${esc(t("kb.rawNotice", "原始材料默认仅自己可见。"))}</span></div>` : ""}
         ${bundle.summary ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSummary", "档案摘要"))}</span></div>
           <div class="card"><div class="kb-prose">${h().renderMarkdown(bundle.summary)}</div></div>` : ""}
+        ${bundle.notes ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionNotes", "笔记"))}</span></div>
+          <div class="card"><div class="kb-prose kb-material-text">${esc(bundle.notes)}</div></div>` : ""}
         ${isRaw ? `<details class="kb-material">
           <summary>${esc(t("kb.archivedMaterial", "原始档案摘录"))}</summary>
           <div class="kb-material-text"></div>

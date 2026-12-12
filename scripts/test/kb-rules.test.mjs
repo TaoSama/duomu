@@ -32,7 +32,7 @@ function makeEl(id) {
   };
 }
 
-function rulesFixture() {
+function rulesFixture({ schedule = setTimeout } = {}) {
   const calls = [];
   const hosts = new Map();
   const listeners = { click: [], change: [], keydown: [] };
@@ -67,7 +67,7 @@ function rulesFixture() {
     location: shared.location,
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
-    setTimeout, clearTimeout, URLSearchParams,
+    setTimeout: schedule, clearTimeout, URLSearchParams,
   };
   const modules = [];
   sandbox.globalThis.CollieI18n = makeI18n();
@@ -347,4 +347,94 @@ test("a frame patch skips the auto-fade switch while its save is in flight, then
   shared.api = async () => ({ settings: { enabled: true, auto_fade: true, version: 9 }, status: "on" });
   await shared.refreshKBSettingsPage();
   assert.equal(fadeHost.attrs["aria-checked"], "true");
+});
+
+
+function modelCardFixture() {
+  const pollers = [];
+  const f = rulesFixture({ schedule: (callback) => pollers.push(callback) });
+  const fields = new Map();
+  for (const selector of ["#kb-model-provider", "#kb-model-name", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
+    const field = makeEl(selector);
+    field.addEventListener = (event, callback) => { field[event] = callback; };
+    fields.set(selector, field);
+  }
+  const modelCard = makeEl("kb-model-card");
+  modelCard.querySelector = (selector) => fields.get(selector);
+  f.shared.$("#auto-body").querySelector = (selector) => selector === "#kb-model-card" ? modelCard : null;
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  return { ...f, fields, pollers, settle };
+}
+
+test("a model save conflict bypasses an older GET and the next save keeps the draft", async () => {
+  const { shared, fields, pollers, settle } = modelCardFixture();
+  const originalAPI = shared.api;
+  const response = (version, model = "first") => ({
+    settings: { version, enabled: true, provider_id: "example", model },
+    generation: { state: "ready" },
+  });
+  let releaseOld, releaseNew;
+  const versions = [];
+  let gets = 0;
+  shared.api = async (path, opts) => {
+    if (path === "/api/ext/small-model/providers") return { providers: [{ id: "example", models: ["first", "second"] }] };
+    if (path === "/api/super/kb/settings") {
+      gets++;
+      if (gets === 1) return response(1);
+      if (gets === 2) return new Promise((resolve) => { releaseOld = () => resolve(response(1)); });
+      if (gets === 3) return new Promise((resolve) => { releaseNew = () => resolve(response(2)); });
+      return response(2);
+    }
+    if (path === "/api/super/kb/model") {
+      versions.push(opts.body.version);
+      assert.equal(opts.body.model, "second");
+      if (opts.body.version !== 2) throw Object.assign(new Error("settings changed"), { status: 409 });
+      return response(3, "second");
+    }
+    return originalAPI(path, opts);
+  };
+  await shared.renderKBSettingsPage();
+  await settle();
+  const field = fields.get("#kb-model-name");
+  field.value = "second";
+  field.change();
+  const olderPoll = pollers.shift()();
+  await settle();
+
+  const save = fields.get("#kb-model-save");
+  const firstSave = save.click();
+  await settle();
+  assert.deepEqual(versions, [1]);
+  assert.equal(gets, 3, "the conflict must start a fresh GET while the old GET is held");
+  releaseOld();
+  await olderPoll;
+  const joined = shared.loadKBSettingsCard();
+  assert.equal(gets, 3, "an older completion must not clear the pending refresh");
+  releaseNew();
+  assert.equal((await joined).settings.version, 2);
+  await firstSave;
+  assert.equal(field.value, "second");
+  assert.equal(save.disabled, false);
+
+  await save.click();
+  assert.deepEqual(versions, [1, 2]);
+  assert.equal(shared.kbState.settingsData.settings.version, 3);
+  assert.equal(save.disabled, true);
+});
+
+test("an off engine shows paused before a missing-model hint", async () => {
+  const { shared, fields, settle } = modelCardFixture();
+  const originalAPI = shared.api;
+  shared.sup.kb = false;
+  shared.sup.kb_status = "off";
+  shared.api = async (path, opts) => {
+    if (path === "/api/super/kb/settings") return {
+      settings: { enabled: false, version: 2, provider_id: "", model: "" }, generation: { state: "paused" },
+    };
+    if (path === "/api/ext/small-model/providers") return { providers: [] };
+    return originalAPI(path, opts);
+  };
+  await shared.renderKBSettingsPage();
+  await settle();
+  assert.equal(fields.get(".kb-model-status").textContent, "Organization paused");
 });
