@@ -1,6 +1,6 @@
 // Regression tests for the frozen report-source attribution and its
 // generation-safe navigation:
-// - label composition / i18n / escaping in the shared module
+// - title and metadata markup / i18n / escaping in the shared module
 // - exact pane-id or exact name+created_at history resolution only;
 //   same-name rebuilds and timestamp drift must never cross-link
 // - the topics event row renders the same source line without new controls
@@ -17,7 +17,7 @@ const readWeb = (f) => readFileSync(new URL("../../web/" + f, import.meta.url), 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function i18nStub(lang = "zh") {
-  const enDict = { "chat.reportSourceLine": "Source session: {where}" };
+  const enDict = { "chat.reportSourcePrefix": "Source session: " };
   return {
     lang,
     t(key, vars, fallback) {
@@ -52,24 +52,26 @@ const source = {
   pane_id: "w6:p1@macbook",
 };
 
-test("label composes title · agent · machine with the zh prefix", () => {
-  const R = loadModule("zh");
-  assert.equal(R.label(source), "来源会话：整理 v1.4 发布说明 · Claude Code · macbook");
+test("renders the title separately from the prefix and metadata", () => {
+  const html = loadModule().originHTML(source, esc);
+  assert.match(html, /<span class="report-source-prefix">来源会话：<\/span>/);
+  assert.match(html, /<span class="report-source-title" title="整理 v1.4 发布说明">整理 v1.4 发布说明<\/span>/);
+  assert.match(html, /<span class="report-source-meta"> · Claude Code · macbook<\/span>/);
 });
 
-test("label drops blank fields and tolerates a missing snapshot", () => {
-  const R = loadModule("zh");
-  assert.equal(R.label({ title: "T", agent: "  ", machine: "", worker: "w", created_at: "t" }), "来源会话：T");
-  assert.equal(R.label({ ...source, title: "  " }), "来源会话：Claude Code · macbook");
-  assert.equal(R.label({ agent: "Codex" }), "来源会话：Codex");
-  assert.equal(R.label(null), "");
-  assert.equal(R.label({}), "");
-  assert.equal(R.label("nope"), "");
+test("omits the title and leading divider when title is missing or blank", () => {
+  const R = loadModule();
+  for (const fields of [{ title: "  ", agent: "Claude Code", machine: "macbook" }, { agent: "Claude Code", machine: "macbook" }]) {
+    const html = R.originHTML(fields, esc);
+    assert.match(html, /<span class="report-source-meta">Claude Code · macbook<\/span>/);
+    assert.doesNotMatch(html, /report-source-title|\stitle=/);
+  }
+  assert.match(R.originHTML({ title: "T", agent: "  " }, esc), /title="T">T<\/span><\/span><\/span>$/);
+  for (const empty of [null, {}, "nope"]) assert.equal(R.originHTML(empty, esc), "");
 });
 
-test("label follows the English dictionary sentence", () => {
-  const R = loadModule("en");
-  assert.equal(R.label(source), "Source session: 整理 v1.4 发布说明 · Claude Code · macbook");
+test("renders the English prefix with its space", () => {
+  assert.match(loadModule("en").originHTML(source, esc), /<span class="report-source-prefix">Source session: <\/span>/);
 });
 
 test("originHTML escapes hostile snapshot fields", () => {
@@ -77,7 +79,7 @@ test("originHTML escapes hostile snapshot fields", () => {
   const html = R.originHTML({
     title: '<img src=x onerror=alert(1)>', agent: "<b>Codex</b>", machine: 'dev"box&',
   }, esc);
-  assert.match(html, /^<span class="report-source" title="[^"]+">/);
+  assert.match(html, /title="&lt;img src=x onerror=alert\(1\)&gt;"/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.match(html, /&lt;b&gt;Codex&lt;\/b&gt;/);
   assert.match(html, /dev&quot;box&amp;/);
@@ -87,8 +89,8 @@ test("originHTML escapes hostile snapshot fields", () => {
 test("originHTML retains the full source text and hover label for long titles", () => {
   const R = loadModule();
   for (const title of ["修复会话标题显示问题".repeat(4), "SessionTitle".repeat(4), "👩‍💻".repeat(13)]) {
-    const label = `来源会话：${title} · Claude Code · macbook`;
-    assert.equal(R.originHTML({ ...source, title }, esc), `<span class="report-source" title="${label}">${label}</span>`);
+    const html = R.originHTML({ ...source, title }, esc);
+    assert.ok(html.includes(`<span class="report-source-title" title="${title}">${title}</span><span class="report-source-meta"> · Claude Code · macbook</span>`));
   }
 });
 
@@ -144,7 +146,7 @@ test("topics event rows show the source line for report_source and nothing new f
     } },
   ], opts);
   assert.match(rsHTML, /<div class="event has-source" data-id="e64">/);
-  assert.match(rsHTML, /<span class="report-source-body">coupon-fix 回报：已修复。<span class="report-source" title="[^"]+">来源会话：修复优惠券作用域空值报错 · Codex · devbox<\/span><\/span>/);
+  assert.match(rsHTML, /<span class="report-source-body">coupon-fix 回报：已修复。<span class="report-source">.*<span class="report-source-title" title="修复优惠券作用域空值报错">修复优惠券作用域空值报错<\/span><span class="report-source-meta"> · Codex · devbox<\/span>/);
   // No button/anchor is added inside topics.
   assert.doesNotMatch(rsHTML, /<a |<button/);
 
@@ -315,7 +317,7 @@ test("main renderer links report rows to the exact live pane and prints the sour
     agents: [{ pane_id: "w6:p1@macbook", name: "release-notes", kind: "claude", status: "done" }],
   });
   assert.match(html, /<a href="#\/p\/w6%3Ap1%40macbook" title="查看原会话" class="event  has-source" data-id="e-rs">/);
-  assert.match(html, /<span class="report-source" title="[^"]+">来源会话：整理 v1\.4 发布说明 · Claude Code · macbook<\/span>/);
+  assert.match(html, /<span class="report-source-title" title="整理 v1\.4 发布说明">整理 v1\.4 发布说明<\/span><span class="report-source-meta"> · Claude Code · macbook<\/span>/);
   assert.match(html, / · 查看原会话 →/);
 });
 
@@ -357,7 +359,7 @@ test("receipt-wrapped report rows keep the source line inside the event link", (
   });
   assert.match(html, /<div class="event has-receipt" data-id="e-rs">/);
   assert.match(html, /<a href="#\/p\/w6%3Ap1%40macbook"[^>]*class="event-link">/);
-  assert.match(html, /<span class="report-source" title="[^"]+">来源会话：/);
+  assert.match(html, /<span class="report-source"><span class="report-source-prefix">来源会话：/);
   // The receipt stays a sibling after the anchor text, as before.
   assert.ok(html.indexOf("report-source") < html.indexOf("delivery-receipt"));
 });
