@@ -267,8 +267,14 @@ test("usage panel restores exact section order after failures, expiry, and repea
       await check("09-new-machine-order", SECTION_TITLES_WITH_C, [], "剩 61%");
 
       currentSlot = usageSlot(91);
+      const reloadResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/ext/header-status");
       await page.reload({ waitUntil: "domcontentloaded" });
       await openPanel();
+      const reloaded = await reloadResponse;
+      assert.equal(reloaded.status(), 200);
+      await reloaded.finished();
+      await waitIdle();
+      await page.waitForFunction((text) => document.querySelector("#v-collie .hs-body")?.textContent.includes(text), "剩 91%");
       await check("10-full-reload-control", SECTION_TITLES, [], "剩 91%");
 
       if (pageErrors.length) failures.push({ viewport: viewport.name, pageErrors });
