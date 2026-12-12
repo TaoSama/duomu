@@ -69,7 +69,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
   sandbox.globalThis.CollieI18n = makeI18n();
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
   vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js"]) {
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {
@@ -339,6 +339,15 @@ test("a post-mutation refresh re-runs the active search instead of keeping stale
   const patched = calls.length;
   await shared.refreshKBListAfterMutation();
   assert.equal(calls.length, patched, "without a query the list only repaints, no search request");
+});
+
+test("the library reaches the settings sub-page through an internal push, with no shared go-settings export", () => {
+  const { shared } = harness();
+  assert.equal(shared.kbGoSettings, undefined, "the unused shared export is removed");
+  const src = readWeb("app-kb-library.js");
+  assert.match(src, /function goSettings\(\)/);
+  assert.match(src, /shared\.openKBSettings\?\.\("library"\)/);
+  assert.doesNotMatch(src, /get kbGoSettings/);
 });
 
 test("raw entries with a bare protocol title render a readable label", () => {

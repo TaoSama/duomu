@@ -242,7 +242,47 @@
 .kb-trash-row { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: var(--bw) solid var(--line); }
 .kb-trash-row:last-child { border-bottom: 0; }
 
-/* ─── settings sections (rendered inside 自动化 › 设置) ─── */
+/* ─── experiment row inside 自动化 › 设置 › 实验性功能 ─── */
+.kb-exp-divider { border: 0; border-top: var(--bw) solid var(--line); margin: 16px 0 4px; }
+.kb-exp-row { display: flex; align-items: center; gap: 12px; padding: 10px 0 2px; }
+.kb-exp-info { flex: 1; min-width: 0; }
+.kb-exp-info h4 {
+  margin: 0; display: flex; align-items: center; gap: 7px;
+  font-size: var(--fs-body); font-weight: var(--fw-strong);
+}
+.kb-exp-info p {
+  margin: 4px 0 0; font-size: var(--fs-small);
+  line-height: calc(var(--lh-ui) + .1); color: var(--t-desc); overflow-wrap: anywhere;
+}
+.kb-exp-acts { display: flex; align-items: center; gap: 10px; flex: none; }
+/* The settings form is a grid: while the engine is off this mount paints
+   empty, and an empty grid item would still claim its row gaps. */
+#kb-open-mount:empty { display: none; }
+
+/* ─── KB settings sub-page (#/auto/kb/settings) ─── */
+.kb-sets-shell { background: var(--bg); }
+.kb-sets-scroll { flex: 1; overflow-y: auto; min-height: 0; }
+.kb-sets-inner {
+  max-width: 760px; min-width: 0; margin: 0 auto;
+  padding: 18px 20px 44px; display: grid; gap: 14px;
+}
+.kb-sets-off {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 14px; border-radius: calc(10px * var(--round));
+  background: var(--bg-3); color: var(--t-secondary);
+  font-size: var(--fs-small); line-height: 1.5;
+}
+.kb-sets-off .ico { flex: none; margin-top: 2px; color: var(--t-icon); width: 15px; height: 15px; }
+.kb-set-row { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.kb-set-row-info { min-width: 0; }
+.kb-set-row-title { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--fg); }
+.kb-set-row-desc {
+  margin-top: 3px; font-size: var(--fs-small); color: var(--t-desc);
+  line-height: calc(var(--lh-ui) + .1); overflow-wrap: anywhere;
+}
+#kb-auto-fade { flex: none; }
+
+/* ─── settings sections (rules render inside the KB settings sub-page) ─── */
 .kb-rule-layer { border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); overflow: hidden; }
 .kb-rule-layer + .kb-rule-layer { margin-top: 10px; }
 .kb-rule-layer-h {
@@ -267,7 +307,8 @@
 .kb-set-actions {
   position: sticky; bottom: 0; z-index: 4;
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 12px 2px 18px; background: var(--bg);
+  padding: 12px 2px max(18px, env(safe-area-inset-bottom));
+  background: var(--bg);
   border-top: var(--bw) solid var(--line); margin-top: 6px;
 }
 .kb-set-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -290,4 +331,35 @@
   .kb-list-acts .btn, .kb-list-acts .icon-btn, .kb-d-actions .btn { min-height: 44px; }
   .kb-rel-rm, .kb-rel-open { min-height: 44px; }
   .kb-dialog { width: 100%; }
+  .kb-sets-inner { padding: 14px 12px max(40px, env(safe-area-inset-bottom)); }
+  .kb-set-actions { flex-wrap: wrap; row-gap: 8px; }
+  /* The button group never shrinks below its visual size and stays
+     right-aligned; when the row cannot fit it wraps whole, leaving the
+     status text to occupy the line above by itself. */
+  .kb-set-actions > div { flex: none; margin-left: auto; }
+  /* Narrow screens stack the description above the controls and keep the
+     controls right-aligned so the description gets the full row width. Every
+     control keeps its visual size and wraps whole: the switch must never be
+     squeezed to zero, no matter how long the localized button labels are. */
+  .kb-exp-row { flex-wrap: wrap; }
+  .kb-exp-acts { width: 100%; justify-content: flex-end; flex-wrap: wrap; row-gap: 8px; }
+  .kb-exp-acts > * { flex: none; }
+  #kb-open-card .kb-set-status { row-gap: 8px; }
+  #kb-open-card .kb-set-status > * { flex: none; }
+  .kb-set-row { flex-wrap: wrap; }
+  .kb-set-row-info { flex-basis: 100%; }
+  #kb-auto-fade { margin-left: auto; }
+  /* Visual sizes stay compact; transparent pseudo-elements extend only the
+     touch hot zone to a centered 44px box on phones and coarse pointers. */
+  .kb-exp-acts .btn.small, .kb-exp-acts .switch,
+  .kb-sets-bar .btn.small, #kb-auto-fade,
+  .kb-set-actions .btn.small, #kb-open-card .btn.small { position: relative; }
+  .kb-exp-acts .btn.small::before, .kb-exp-acts .switch::before,
+  .kb-sets-bar .btn.small::before, #kb-auto-fade::before,
+  .kb-set-actions .btn.small::before, #kb-open-card .btn.small::before {
+    content: ""; position: absolute;
+    left: 50%; top: 50%;
+    width: 44px; height: 44px;
+    transform: translate(-50%, -50%);
+  }
 }

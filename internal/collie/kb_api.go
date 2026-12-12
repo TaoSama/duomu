@@ -96,10 +96,11 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 	kb := sp.kb
 	if turningOn {
 		kb.start()
-		go sp.refreshKBRouterFiles()
 	} else if turningOff {
 		kb.stop()
-		go sp.refreshKBRouterFiles()
+	}
+	if turningOn || turningOff {
+		sp.refreshKBRouterFiles()
 	}
 
 	s.getKBSettings(w, r)
@@ -120,19 +121,11 @@ func (s *Server) retryKB(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
+	s.sup.refreshKBRouterFiles()
 	s.getKBSettings(w, r)
 }
 
 func (sp *Super) refreshKBRouterFiles() {
-	// With no router machine known yet, writeRouterFiles would only run an
-	// ensureMemory writer that races a test home's teardown; the manuals are
-	// regenerated on the next handover once a router target exists.
-	sp.mu.Lock()
-	machine := sp.routerOnLocked()
-	sp.mu.Unlock()
-	if machine == "" {
-		return
-	}
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("knowledge-base: refresh router manuals: %v", err)
 	}

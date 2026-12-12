@@ -499,8 +499,11 @@
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
         const recovery = globalThis.collieRouterRecovery;
         const switchAction = recovery?.hasSwitchRetryHint(e) ? recovery.switchRetryButton(esc) : "";
-        const body = switchAction ? `<div><span>${esc(e.text)}</span>${switchAction}</div>` : `<span>${esc(e.text)}</span>`;
-        html += `<div class="event" data-id="${esc(e.id)}"><span class="dot ${toneCls}"></span><span class="when">${hhmm(e.at)}</span>${body}</div>`;
+        const origin = globalThis.collieReportSource?.originHTML(e.report_source, esc) ?? "";
+        const body = switchAction
+          ? `<div><span>${esc(e.text)}</span>${switchAction}${origin}</div>`
+          : `<span${origin ? ' class="report-source-body"' : ""}>${esc(e.text)}${origin}</span>`;
+        html += `<div class="event${origin ? " has-source" : ""}" data-id="${esc(e.id)}"><span class="dot ${toneCls}"></span><span class="when">${hhmm(e.at)}</span>${body}</div>`;
         prevId = e.id || "";
         continue;
       }

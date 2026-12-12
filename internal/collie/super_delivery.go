@@ -160,7 +160,7 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 		if workerInitialBrief(t, target) {
 			return list[:max(1, i)], tracked
 		}
-		if isLarkSource(t.Source) || t.WatchOriginSource != "" || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
+		if isLarkSource(t.Source) || t.WatchOriginSource != "" || t.Source == wbAskSource || t.Source == inboxDraftResultSource || (target != routerName && t.Source == inboxDraftSource) {
 			if i == 0 {
 				if t.Source == wbAskSource && target != routerName {
 					return nil, false
@@ -247,6 +247,10 @@ func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, la
 		if t.PromptNote != "" {
 			fmt.Fprintln(&b, t.PromptNote)
 		}
+		if a := t.DraftRequest; a != nil {
+			fmt.Fprintf(&b, "原请求 #%s。用 `%s ext do larkx get_draft --arg id=%s` 读取结算结果并继续处理。向请求人回复时使用 `%s reply --thread %s --re %s`。草稿待人工审核。\n",
+				a.ID, bin, shellQuote(t.Ref), bin, shellQuote(t.Thread), shellQuote(t.ID))
+		}
 		if t.Source == inboxDraftSource {
 			fmt.Fprintln(&b, draftDeliveryInstructions(target, bin, t.Thread))
 			// Previously queued drafts carried their return instructions at the end.
@@ -299,9 +303,12 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 }
 
 func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
-	if req := list[0].LarkRequest; req != nil && req.Doc != nil &&
-		(sp.s == nil || sp.s.ext == nil || sp.s.ext.docAIAccount() != req.Doc.Source.Account) {
-		return larkDelivery{}, false, 0, false
+	first := list[0]
+	var docAccount string
+	if first.DraftRequest != nil || first.LarkRequest != nil && first.LarkRequest.Doc != nil {
+		if sp.s != nil && sp.s.ext != nil {
+			docAccount = sp.s.ext.docAIAccount()
+		}
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -310,24 +317,32 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 			return larkDelivery{}, false, 0, false
 		}
 	}
-	lark, ok := sp.larkDeliveryLocked(list[0]) // a Feishu batch contains only its own event
-	if !ok {
-		sp.cancelLarkDeliveryLocked(list[0])
+	policy := sp.draftPolicyTriggerLocked(first)
+	if policy == nil {
+		sp.cancelLarkDeliveryLocked(first)
 		return larkDelivery{}, false, 0, false
 	}
-	if list[0].Source == larkSource && target != routerName {
+	if req := policy.LarkRequest; req != nil && req.Doc != nil && docAccount != req.Doc.Source.Account {
+		return larkDelivery{}, false, 0, false
+	}
+	lark, ok := sp.larkDeliveryLockedWithSnapshot(policy, nil) // a Feishu batch contains only its own event
+	if !ok {
+		sp.cancelLarkDeliveryLocked(first)
+		return larkDelivery{}, false, 0, false
+	}
+	if policy.Source == larkSource && target != routerName {
 		w := sp.st.Workers[target]
 		if w != nil && w.Restricted {
 			return larkDelivery{}, false, 0, false
 		}
-		if req := list[0].LarkRequest; req != nil && (req.Doc != nil || req.OtherTrigger) {
+		if req := policy.LarkRequest; req != nil && (req.Doc != nil || req.OtherTrigger) {
 			if w == nil || w.Ended || w.Conv != strings.TrimPrefix(list[0].Thread, extThreadPrefix) ||
 				w.PaneID != pane {
 				return larkDelivery{}, false, 0, false
 			}
 		}
 	}
-	if t := list[0]; t.Source == larkBotSource || t.WatchOriginSource == larkBotSource {
+	if t := policy; t.Source == larkBotSource || t.WatchOriginSource == larkBotSource {
 		botThread := t.Thread
 		if t.WatchOriginSource == larkBotSource && t.WatchOriginThread != "" {
 			botThread = t.WatchOriginThread

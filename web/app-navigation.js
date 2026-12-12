@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
     get booted() { return booted; }, set booted(value) { booted = value; },
     get discardForwardFiles() { return discardForwardFiles; },
     get replaceHash() { return replaceHash; },
+    get pushHash() { return pushHash; },
     get prevHistoryHash() { return prevHistoryHash; },
     get goWbHome() { return goWbHome; },
     get layerStep() { return layerStep; },
@@ -43,8 +44,22 @@ collieApp.register(function* (shared) {
       history.replaceState({ ...(history.state || {}), collieIdx: navCur, ...(prev ? { colliePrev: prev } : {}) }, "");
     }
   }
-  function replaceHash(hash) {
-    history.replaceState({ ...(history.state || {}), collieIdx: navCur }, "", hash);
+  function replaceHash(hash, extraState = {}) {
+    history.replaceState({ ...(history.state || {}), ...extraState, collieIdx: navCur }, "", hash);
+    navHash = normHash(hash);
+    navTrail.set(navCur, navHash);
+  }
+  // Push a real history entry (replaceHash only swaps the current one) and
+  // carry extra state, e.g. the KB settings return source. Callers redraw
+  // explicitly via route(), mirroring the replaceHash/route pairing.
+  function pushHash(hash, extraState = {}) {
+    const prev = navHash;
+    discardForwardFiles();
+    for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
+    history.pushState({
+      ...(history.state || {}), ...extraState,
+      collieIdx: ++navCur, colliePrev: prev,
+    }, "", hash);
     navHash = normHash(hash);
     navTrail.set(navCur, navHash);
   }
@@ -225,12 +240,20 @@ collieApp.register(function* (shared) {
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
     else if (h === "#/kb" || h.startsWith("#/kb/")) {
       // The KB lives inside Automation as a conditional tab; send every legacy
-      // top-level KB link to its new home, bouncing back when it is switched off.
+      // top-level KB link to its new home. The rules/settings sub-page is not
+      // gated, so it stays reachable while the engine is off.
+      const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
+      if (sub === "rules" || sub === "review") {
+        // Canonicalize the legacy address in place: leaving the old hash as its
+        // own history entry would let browser back re-enter this branch and
+        // push the sub-page a second time. The direct source tags the rewritten
+        // entry so its back button still has an explicit, gated target.
+        replaceHash("#/auto/kb/settings", { kbSettingsReturn: "direct" });
+        route();
+        return;
+      }
       if (typeof shared.kbOn === "function" && (0, shared.kbOn)()) {
-        const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
-        const dest = sub === "map" ? "#/auto/kb/map"
-          : sub === "rules" || sub === "review" ? "#/auto/settings"
-          : "#/auto/kb";
+        const dest = sub === "map" ? "#/auto/kb/map" : "#/auto/kb";
         replaceHash(dest);
         route();
         return;
@@ -244,7 +267,7 @@ collieApp.register(function* (shared) {
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/auto/kb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/(?:map|settings))?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/auto/kb") || last === "#/auto/kb/settings");
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -261,15 +284,16 @@ collieApp.register(function* (shared) {
       ? (id?.startsWith("memory?") ? "memory"
         : h === shared.legacyInboxPath ? "inbox"
         : activityRoute ? "events"
-        : id?.startsWith("kb") ? ((typeof shared.kbOn === "function" && (0, shared.kbOn)()) ? "kb" : "inbox")
+        : id?.startsWith("kb") ? (id === "kb/settings" || (typeof shared.kbOn === "function" && (0, shared.kbOn)()) ? "kb" : "inbox")
         : id && autoTabs.has(id) ? id
         : id?.startsWith("hooks/") ? "hooks"
         : "")
       : "";
-    // Canonical KB deep links bypassed the legacy #/kb gate: while the engine
-    // is off, land on the inbox and normalize the URL instead of rendering an
-    // empty edge-to-edge body with the KB tab hidden.
+    // Canonical KB deep links bypassed the legacy #/kb gate: library and map
+    // land on the inbox while the engine is off, but the settings sub-page is
+    // intentionally ungated so the experiment switch and rules stay reachable.
     if (next === "auto" && typeof id === "string" && id.startsWith("kb") &&
+      id !== "kb/settings" &&
       !(typeof shared.kbOn === "function" && (0, shared.kbOn)())) {
       id = "inbox";
       replaceHash("#/auto");

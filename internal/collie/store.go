@@ -41,6 +41,7 @@ type Worker struct {
 	WorkspaceID string       `json:"workspace_id,omitempty"`
 	CreatedBy   string       `json:"created_by"`
 	CreatedAt   time.Time    `json:"created_at"`
+	InstanceID  string       `json:"instance_id,omitempty"`
 	Model       string       `json:"model,omitempty"`  // asked for when spawned (empty: the default)
 	Effort      string       `json:"effort,omitempty"` // likewise
 	// Alias is the shell alias it was launched through ("" none; nil for

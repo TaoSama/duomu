@@ -134,6 +134,7 @@
   /* Component sizes. */
   --btn-h: 34px;
   --btn-px: 14px;
+  --btn-small-px: 12px;
   --btn-fs: var(--fs-meta);
   --btn-fw: var(--fw-medium);
   --btn-ls: normal;
@@ -266,7 +267,7 @@ a { color: inherit; }
 .btn:active { transform: scale(.98); }
 .btn.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .btn.primary:hover { background: var(--accent); border-color: var(--accent); opacity: .9; }
-.btn.small { height: 32px; padding: 0 12px; font-size: var(--fs-meta); border-radius: calc(8px * var(--round)); }
+.btn.small { height: 32px; padding: 0 var(--btn-small-px); font-size: var(--fs-meta); border-radius: calc(8px * var(--round)); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--t-secondary); }
 .btn.ghost:hover { border-color: transparent; background: var(--bg-3); color: var(--fg); }
 .btn.block { width: 100%; }

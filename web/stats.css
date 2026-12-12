@@ -270,7 +270,9 @@
 .tu-mchart svg { width: 100%; height: auto; display: block; stroke: none; fill: none; }
 .tu-mchart svg text { stroke: none; font-family: var(--sans); font-variant-numeric: tabular-nums; }
 
-.tu-hm-grid { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 4px 8px; align-items: center; }
+.tu-pane:has(.tu-hm-grid) { --tu-hm-columns: calc(7 * var(--fs-tiny)) minmax(0, 1fr); }
+.tu-hm-grid, .tu-hm-axis { display: grid; grid-template-columns: var(--tu-hm-columns); }
+.tu-hm-grid { gap: 4px 8px; align-items: center; }
 .tu-hm-grid.is-preview { pointer-events: none; user-select: none; }
 .tu-hm-day { font-size: var(--fs-tiny); color: var(--t-meta); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tu-hm-day.today { color: var(--fg); font-weight: var(--fw-medium); }
@@ -286,7 +288,7 @@
 button.tu-hm-cell:not(.future):not(.nodata):hover { transform: scale(1.18); z-index: 2; }
 .tu-hm-cell.sel { outline: 2px solid var(--fg); outline-offset: 1px; z-index: 3; }
 button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; z-index: 4; }
-.tu-hm-axis { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; margin-top: 6px; font-size: var(--fs-tiny); color: var(--t-meta); font-variant-numeric: tabular-nums; }
+.tu-hm-axis { gap: 8px; margin-top: 6px; font-size: var(--fs-tiny); color: var(--t-meta); font-variant-numeric: tabular-nums; }
 .tu-hm-ticks { display: grid; grid-template-columns: repeat(4, 1fr); }
 .tu-hm-foot { display: flex; align-items: center; justify-content: flex-end; gap: 5px; flex-wrap: wrap; margin-top: 8px; font-size: var(--fs-tiny); color: var(--t-meta); }
 .tu-hm-swatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
@@ -474,8 +476,8 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
   .tu-mchart { margin-bottom: 10px; padding: 8px 8px 4px; }
 
   .tu-sel-readout { font-size: var(--fs-small); padding: 2px 8px; max-width: 100%; }
-  .tu-hm-grid { grid-template-columns: 64px minmax(0, 1fr); gap: 3px 6px; }
-  .tu-hm-axis { grid-template-columns: 64px minmax(0, 1fr); gap: 6px; font-size: var(--fs-small); }
+  .tu-hm-grid { gap: 3px 6px; }
+  .tu-hm-axis { gap: 6px; font-size: var(--fs-small); }
   .tu-hm-cells { gap: 2px; }
   .tu-hm-cell { border-radius: 2px; }
   .tu-hm-foot { font-size: var(--fs-small); }

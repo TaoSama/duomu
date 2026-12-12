@@ -32,16 +32,17 @@ type fakeHerdr struct {
 	// keep the detection footer readable while the settlement screen is not.
 	recentUnwrappedError *HerdrError
 	promptError          *HerdrError
-	promptWorking    int // fail this many first prompts with the transient working state
-	createError      *HerdrError
-	startError       *HerdrError
-	closeError       *HerdrError
-	startDelay       time.Duration // agent.start blocks this long, simulating a slow resume
-	beforeClose      func()
-	calls            []string
+	promptWorking        int // fail this many first prompts with the transient working state
+	createError          *HerdrError
+	startError           *HerdrError
+	closeError           *HerdrError
+	startDelay           time.Duration // agent.start blocks this long, simulating a slow resume
+	beforeClose          func()
+	calls                []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
 	onCreate  func(*fakePane)
+	createEnv map[string]string
 	// onStart runs inside agent.start (while f.mu is held), letting a test
 	// deterministically interleave work before the launching caller resumes.
 	onStart func()
@@ -232,6 +233,19 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 	case "workspace.create":
 		if f.createError != nil {
 			return nil, f.createError
+		}
+		f.createEnv = map[string]string{}
+		switch env := params["env"].(type) {
+		case map[string]any:
+			for key, value := range env {
+				if text, ok := value.(string); ok {
+					f.createEnv[key] = text
+				}
+			}
+		case map[string]string:
+			for key, value := range env {
+				f.createEnv[key] = value
+			}
 		}
 		f.next++
 		ws := fmt.Sprintf("wN%d", f.next)

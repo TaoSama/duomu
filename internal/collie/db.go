@@ -76,6 +76,11 @@ CREATE TABLE IF NOT EXISTS ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL,
 CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
+CREATE TABLE IF NOT EXISTS inbox_drafts (
+  id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, status TEXT NOT NULL,
+  receipt TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS inbox_drafts_pending ON inbox_drafts(created_at) WHERE status = 'pending';
 CREATE TABLE IF NOT EXISTS ext_audit  (at INTEGER NOT NULL, ext TEXT NOT NULL, action TEXT NOT NULL, ms INTEGER NOT NULL, ok INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS wb_asks (
     id TEXT PRIMARY KEY, owner BLOB NOT NULL, client_id TEXT NOT NULL, trigger_id TEXT NOT NULL UNIQUE,
@@ -155,7 +160,7 @@ func openDB(path string) (*sql.DB, error) {
 	if err := db.QueryRow(`PRAGMA page_count`).Scan(&initPages); err == nil && initPages == 0 {
 		_, _ = db.Exec(`PRAGMA auto_vacuum=INCREMENTAL`)
 	}
-	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema); err != nil {
+	if _, err := db.Exec(schema + sessionLifecycleSchema + autoArchiveSchema + leaderSchema + managedWorktreeSchema + extWatchSchema + activityLogSchema + reportReceiptSchema + reportInstanceSchema); err != nil {
 		db.Close()
 		return nil, err
 	}

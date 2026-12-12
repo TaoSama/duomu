@@ -1,11 +1,17 @@
 package collie
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func cliSpawn(args []string) error {
@@ -108,7 +114,7 @@ func cliSend(args []string) error {
 func cliReport(args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	worker := fs.String("worker", "", "worker name (default: detected from the herdr pane)")
-	request := fs.String("request-id", "", "request ID for a retried Leader operation")
+	request := fs.String("request-id", "", "request ID for a safe retry (default: generated)")
 	re := fs.String("re", "", "the delivered event ID this report answers")
 	force := cliTextFlags(fs, "report")
 	if err := parseArgs(fs, args); err != nil {
@@ -118,7 +124,58 @@ func cliReport(args []string) error {
 	if err != nil {
 		return err
 	}
-	return cliPostResult("/api/super/report", map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t, "request_id": *request, "re": *re})
+	requestID := strings.TrimSpace(*request)
+	if requestID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return fmt.Errorf("generate report request ID: %w", err)
+		}
+		requestID = id.String()
+	}
+	if instance := strings.TrimSpace(os.Getenv(workerInstanceEnv)); instance != "" {
+		return cliReportV2(reportRequest{InstanceID: instance, RequestID: requestID, Worker: *worker, Text: t, Re: *re})
+	}
+	body := map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t, "request_id": requestID, "re": *re}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return cliPostReport(payload, requestID)
+}
+
+func cliPostReport(payload []byte, requestID string) error {
+	send := func() ([]byte, error) {
+		return cliDo(http.MethodPost, "/api/super/report", bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second)
+	}
+	out, err := send()
+	var transport *cliTransportError
+	if err != nil && errors.As(err, &transport) && cliReportDedupSupported() {
+		out, err = send()
+	}
+	if err != nil {
+		if errors.As(err, &transport) {
+			return fmt.Errorf("%w; retry with --request-id %s", err, requestID)
+		}
+		return err
+	}
+	printResult(out)
+	return nil
+}
+
+func cliReportDedupSupported() bool {
+	if _, scoped := os.LookupEnv(leaderCapabilityEnv); scoped {
+		// The Leader endpoint already deduplicates report IDs. A capability GET
+		// would be rewritten into an empty Leader report and rejected.
+		return true
+	}
+	out, err := cliCall(http.MethodGet, "/api/super/report", nil)
+	if err != nil {
+		return false
+	}
+	var capability struct {
+		RequestID bool `json:"request_id"`
+	}
+	return json.Unmarshal(out, &capability) == nil && capability.RequestID
 }
 
 func cliSubscribe(args []string) error {

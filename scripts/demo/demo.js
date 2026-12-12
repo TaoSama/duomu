@@ -213,7 +213,7 @@
   const earlierEntries = [
     { id: "e62", role: "user", thread: "chat:main", text: "帮我查一下 shop-api 里优惠券接口 COUPON_SCOPE 校验报错的栈，看看是不是上周迁移改出来的。", at: ago(60 * 52) },
     { id: "e63", role: "collie", thread: "chat:main", text: "查到了：`coupon_validator.go` 在空购物车时跳过了 `COUPON_SCOPE` 默认值填充，导致老客户端传空串时返回 400。已经在 `~/code/shop-api/internal/coupons/validator.go` 补上兜底并加了单测。", at: ago(60 * 51.8) },
-    { id: "e64", role: "event", thread: "chat:main", tone: "done", ref: "coupon-fix", text: "coupon-fix 回报：已修复 COUPON_SCOPE 空值校验并补单测。", at: ago(60 * 51.5) },
+    { id: "e64", role: "event", thread: "chat:main", tone: "done", ref: "coupon-fix", text: "coupon-fix 回报：已修复 COUPON_SCOPE 空值校验并补单测。", at: ago(60 * 51.5), report_source: { title: "修复优惠券作用域空值报错", agent: "Codex", machine: "devbox", worker: "coupon-fix", created_at: ago(60 * 52) } },
     { id: "e68", role: "user", thread: "chat:main", text: "结算页的缓存过期配置是不是要改名？顺便把压测基线跑一下。", at: ago(60 * 38) },
     { id: "e69", role: "collie", thread: "chat:main", text: "对，`cart.ttl` 统一改成 `cart.expire_after`（兼容旧字段一个版本）。1020 并发压测跑完了，P99 从 142ms 降到 89ms，报告在 [压测看板](https://metrics.example.com/shop-api/run-1020) 可以直接看。", at: ago(60 * 37.5) },
     { id: "e74", role: "user", thread: "chat:main", text: "商品图片首屏加载有点慢，让 macbook 上的 Claude 改成懒加载试试。", at: ago(60 * 26) },
@@ -232,7 +232,7 @@
     entry("user", "另外首页首屏好像有点慢，有空看看。", { at: ago(7.2) }),
     entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"] }),
     entry("collie", "结论：分页重复源于同一秒内记录的排序不稳定。\n用订单 ID 作为第二排序键后，200 轮基线测试通过。", { at: ago(8) }),
-    entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) }),
+    entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6), report_source: { title: "整理 v1.4 发布说明", agent: "Claude Code", machine: "macbook", worker: "release-notes", created_at: ago(14), pane_id: "w6:p1@macbook" } }),
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "根据 v1.3..main 的提交写 v1.4 发布说明" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
     entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
     entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。<oai-mem-citation>[memory:notes/release-checklist.md#L42-L56]</oai-mem-citation>\n\n<oai-mem-citation>\n<citation_entries>\nnotes/shop-api.md:2-3|note=[订单接口沿用稳定排序约定；回归时使用既有测试数据库流程。]\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>", { at: ago(1) }),
@@ -508,6 +508,7 @@
   const history = [
     { id: "h1", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-3", session: "s3", ended: ago(60 * 20), topic: "升级 Go 到 1.25" },
     { id: "h2", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-4", session: "s4", ended: ago(60 * 30), topic: "图片懒加载", machine: "macbook" },
+    { id: "h3", kind: "codex", cwd: "/home/alex/code/shop-api", name: "coupon-fix", session: "s-coupon-fix", ended: ago(60 * 51), worker_created_at: ago(60 * 52), topic: "修复优惠券作用域空值报错", machine: "devbox" },
   ];
   if (workerPreview) Object.assign(history[0], { name: endedWorker.name, title: "补齐订单分页回归用例" });
   const extChats = {
@@ -810,7 +811,8 @@
     entries.push(entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`));
     const pane = "w" + (20 + demoN) + ":p1";
     agents.push(agent({ pane_id: pane, workspace_id: pane.split(":")[0], name, kind: "codex", status: "working", cwd: "/home/alex/code/shop-api", run: ["gpt-6.1-sol", "medium"] }));
-    workers.push({ name, kind: "codex", cwd: "/home/alex/code/shop-api", task: text, thread: "chat:main", pane_id: pane, workspace_id: pane.split(":")[0], machine: "", created_by: "collie", created_at: new Date().toISOString(), status: "working", searchable: true, run: ["gpt-6.1-sol", "medium"] });
+    const workerCreatedAt = new Date().toISOString();
+    workers.push({ name, kind: "codex", cwd: "/home/alex/code/shop-api", task: text, thread: "chat:main", pane_id: pane, workspace_id: pane.split(":")[0], machine: "", created_by: "collie", created_at: workerCreatedAt, status: "working", searchable: true, run: ["gpt-6.1-sol", "medium"] });
     chats[pane] = [{ kind: "user", text: "[collie] " + text }, tool("Bash", "rg -n TODO --stats", "37 matches in 12 files")];
     lives[pane] = { status: "working", tail: "Reading the code", meta: "12s" };
     const dispatch = entry("event", `派出 ${name}（codex · devbox）`, { tone: "spawn", ref: name });
@@ -821,7 +823,7 @@
     chats[pane].push({ kind: "assistant", text: "看完了，结论和改动已经写进报告。" });
     setStatus(pane, "done");
     workers.find((w) => w.name === name).last_report = "完成：发现 2 处问题，已修复并补了测试。";
-    entries.push(entry("event", `${name} 回报：完成：发现 2 处问题，已修复并补了测试。`, { tone: "done", ref: name }));
+    entries.push(entry("event", `${name} 回报：完成：发现 2 处问题，已修复并补了测试。`, { tone: "done", ref: name, report_source: { title: text || name, agent: "Codex", machine: "devbox", worker: name, created_at: workerCreatedAt, pane_id: pane } }));
     routerStatus = "working"; pushAll();
     await wait(1200);
     entries.push(entry("collie", `${name} 做完了：发现 2 处问题，都已修复并补了测试，改动在 \`shop-api\` 的工作区里。要我开 PR 吗？`, { options: ["开 PR", "先不用"] }));

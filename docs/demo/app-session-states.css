@@ -203,13 +203,21 @@
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: stable; } }
 
 /* a question to you inside a session's thread */
-.ask-card { margin: 10px 0; padding: 12px 14px; border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); display: grid; gap: 8px; }
+.ask-card { margin: 10px 0; padding: 12px 14px; border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
 .ask-card.open { border-color: color-mix(in srgb, var(--attn) 45%, var(--line)); }
 .ask-card .recap { color: var(--t-secondary); font-size: var(--fs-meta); }
 .ask-card .q { display: flex; align-items: baseline; gap: 8px; font-weight: var(--fw-medium); }
 .ask-card .q .dot { transform: translateY(-1px); }
 .ask-card .opts { display: flex; flex-wrap: wrap; gap: 6px; }
 .ask-card .opt { font-size: calc(var(--fs-small) + 0.5px); padding: 2px 8px; border: var(--bw) solid var(--line-2); border-radius: calc(6px * var(--round)); color: var(--t-secondary); }
+.ask-card .opts > :is(.opt, .btn) { max-inline-size: 100%; white-space: normal; }
+.ask-card .opts > .btn.small { height: auto; }
+@media (width > 760px) and (not (pointer: coarse)) {
+  .ask-card .opts > .btn.small { min-height: 32px; }
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .ask-card .opts > .btn.small { min-width: 44px; min-height: 44px; }
+}
 .ask-card .answer { font-size: var(--fs-meta); color: var(--t-secondary); white-space: pre-wrap; }
 .ask-card .where { font-size: var(--fs-small); color: var(--t-meta); }
 

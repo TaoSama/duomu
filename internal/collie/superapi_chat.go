@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"github.com/TaoSama/collie/internal/extproto"
+	"log"
 	"net/http"
 	"path"
 	"regexp"
@@ -298,7 +299,23 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		body.Thread = c.thread()
 	}
 	if draftID, ok := strings.CutPrefix(body.Thread, draftThreadPrefix); ok && s.ext != nil {
-		if !s.ext.completeDraft(draftID, body.Text, "") {
+		accepted, err := s.ext.settleDraft(draftID, body.Text, "")
+		if errors.Is(err, errDraftResultConflict) {
+			writeJSON(w, 409, map[string]any{"error": err.Error()})
+			return
+		}
+		if err != nil {
+			if !errors.Is(err, errDraftResultPending) {
+				log.Printf("settle draft %s: %v", draftID, err)
+			}
+			message := "暂时无法读取草稿，请重试"
+			if accepted {
+				message = "草稿结果暂未落库，Hub 将自动重试"
+			}
+			writeJSON(w, 503, map[string]any{"error": message})
+			return
+		}
+		if !accepted {
 			writeJSON(w, 404, map[string]any{"error": "draft not found or already finished"})
 			return
 		}

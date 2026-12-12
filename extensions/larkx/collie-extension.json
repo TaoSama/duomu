@@ -132,7 +132,7 @@
         },
         {
           "name": "draft_message",
-          "description": "根据最近消息用现有 AI 帮回链路起草回复，只生成草稿，不发送。",
+          "description": "根据最近消息起草待人工审核的回复。pending 时按 wait_for 继续：Agent 收到 event 就结束本轮，等 inbox-draft-result 后查询。普通 CLI 或 token（含 Hub 无法识别 pane）收到 poll 时可用 get_draft 查询。批量 Agent 回合用 --re EVENT 指定原请求。",
           "readonly": true,
           "untrusted": true,
           "slow": true,

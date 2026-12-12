@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -103,6 +104,11 @@ func TestKBSettingsVersionConflict(t *testing.T) {
 func TestKBHotStartStopLifecycleAndRetention(t *testing.T) {
 	sp, call := newKBTestEnv(t)
 	const path = "/api/super/kb/settings"
+	sp.bin = "collie"
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh()
 
 	enable := call("POST", path, kbSettings{Enabled: true, AutoFade: true, Version: 0})
 	if enable.Code != http.StatusOK {
@@ -121,6 +127,10 @@ func TestKBHotStartStopLifecycleAndRetention(t *testing.T) {
 	if !sp.kbRouterEnabled() {
 		t.Fatal("router manual section should be enabled while on")
 	}
+	if manual := string(readTestFile(t, sp.routerDir(), "ROUTER.md")); !strings.Contains(manual, "Knowledge base: enabled (`collie help kb`)") || !rereadQueued(sp) {
+		t.Fatal("enabling KB did not refresh the local Router manual and request a reread")
+	}
+	sp.routerReadsFresh()
 
 	// Switching off stops the worker but keeps every file and table.
 	disable := call("POST", path, kbSettings{Enabled: false, AutoFade: true, Version: 1})
@@ -132,6 +142,9 @@ func TestKBHotStartStopLifecycleAndRetention(t *testing.T) {
 	}
 	if sp.kbRouterEnabled() {
 		t.Fatal("router manual section must close when the experiment is off")
+	}
+	if manual := string(readTestFile(t, sp.routerDir(), "ROUTER.md")); !strings.Contains(manual, "Knowledge base: not enabled") || !rereadQueued(sp) {
+		t.Fatal("disabling KB did not refresh the local Router manual and request a reread")
 	}
 	if !sp.kb.store.exists("manifest.json") {
 		t.Fatal("disabling must retain the archived data")

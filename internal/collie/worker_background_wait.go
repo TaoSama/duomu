@@ -90,19 +90,17 @@ func (sp *Super) clearDraftTurnLocked(w *Worker, next Worker) bool {
 // result (settled, timed out, or completed externally). It clears
 // DraftTrigger and releases the background wait unless a conversation turn
 // still owns the pane, whose own settlement path clears the wait.
-func (sp *Super) releaseDraftTurnLocked(w *Worker) bool {
-	if sp.st.Workers[w.Name] != w {
-		return false
+func (sp *Super) releaseDraftTurnLocked(w *Worker, triggerID string) {
+	if sp.st.Workers[w.Name] != w || w.DraftTrigger != triggerID {
+		return
 	}
 	next := *w
 	if next.ConvTrigger == "" {
 		next.Background = nil
 	}
-	if !sp.clearDraftTurnLocked(w, next) {
-		return false
+	if sp.clearDraftTurnLocked(w, next) {
+		sp.changed()
 	}
-	sp.changed()
-	return true
 }
 
 func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID string, interrupted bool) {
@@ -118,35 +116,44 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		return
 	}
 	h := sp.s.ext
-	if d, ok := h.getDraft(t.Ref); !ok || d.Status != "pending" {
-		// The draft timed out or was completed externally: release the worker
-		// so a retry or a new request can be delivered instead of leaving
-		// DraftTrigger and the background wait attached forever.
+	d, err := h.lookupDraft(t.Ref)
+	if err != nil {
+		log.Printf("worker %s: read draft %s: %v", w.Name, t.Ref, err)
+		return
+	}
+	if snapshot.Ended && (d == nil || !d.persisted) {
+		return // inbox UI drafts keep their existing polling timeout after pane loss
+	}
+	if d == nil || d.Status != "pending" {
 		sp.mu.Lock()
-		sp.releaseDraftTurnLocked(w)
+		sp.releaseDraftTurnLocked(w, triggerID)
 		sp.mu.Unlock()
 		return
 	}
-	if !interrupted && sp.workerWaiting(ctx, w) {
-		return // background work still running; the draft stays attached
-	}
-	sp.mu.Lock()
-	if !sp.releaseDraftTurnLocked(w) {
-		sp.mu.Unlock()
+	if d.staged != nil || !interrupted && sp.workerWaiting(ctx, w) {
 		return
 	}
-	sp.mu.Unlock()
+	var text, failure string
 	if interrupted {
-		h.completeDraft(t.Ref, "", "AI 起草已中断")
+		failure = "AI 起草已中断"
+	} else {
+		text = sp.convLastReply(ctx, &snapshot, "")
+		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
+			sp.markWorkerRuntimeError(w)
+			failure = "agent 出错：" + clip(msg, 200)
+		} else if strings.TrimSpace(text) == "" {
+			failure = "没取到 agent 生成的草稿"
+		}
+	}
+	completed, err := h.settleDraft(t.Ref, text, failure)
+	if err != nil {
+		log.Printf("worker %s: settle draft %s: %v", w.Name, t.Ref, err)
 		return
 	}
-	text := sp.convLastReply(ctx, &snapshot, "")
-	if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
-		sp.markWorkerRuntimeError(w)
-		h.completeDraft(t.Ref, "", "agent 出错："+clip(msg, 200))
-	} else if strings.TrimSpace(text) == "" {
-		h.completeDraft(t.Ref, "", "没取到 agent 生成的草稿")
-	} else if h.completeDraft(t.Ref, text, "") {
+	if completed && failure == "" {
 		sp.clearWorkerRecovery(w)
 	}
+	sp.mu.Lock()
+	sp.releaseDraftTurnLocked(w, triggerID)
+	sp.mu.Unlock()
 }

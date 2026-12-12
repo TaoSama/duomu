@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const workerLaunchWait = 2 * time.Minute
@@ -279,8 +281,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	takenLocked := func(n string) bool { return sp.nameTakenLocked(n, liveNames) }
 	if resume != "" {
 		for _, other := range sp.st.Workers {
-			if other.Session == resume && other.Machine == m.ID && kinds[other.Kind] == kinds[kind] &&
-				(!other.Ended || other.stopping || other.launching || other.launchCleanupPending() || other.BotAgentRetiring) {
+			if other.Session != resume || other.Machine != m.ID || kinds[other.Kind] != kinds[kind] {
+				continue
+			}
+			if !other.Ended || other.stopping || other.launching || other.launchCleanupPending() || other.BotAgentRetiring {
 				sp.mu.Unlock()
 				releaseSession()
 				return nil, nil, launchError("configuration", fmt.Errorf("%s still owns this conversation", other.Name))
@@ -338,8 +342,16 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		releaseSession()
 		return nil, nil, launchError("retry", fmt.Errorf("worktree %q is currently being reclaimed; retry shortly", dir))
 	}
+	// Every spawn is a new dispatch generation, including a resume of the same
+	// native session. A new instance keeps the old generation's pending reports stale.
+	instanceID, err := uuid.NewRandom()
+	if err != nil {
+		sp.mu.Unlock()
+		releaseSession()
+		return nil, nil, launchError("retry", fmt.Errorf("create worker instance: %w", err))
+	}
 	now := time.Now()
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, BusySince: now, Status: "starting", Session: resume, StopSession: resume, Topic: cleanTopic(spec.Topic), launching: true}
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: now, InstanceID: instanceID.String(), BusySince: now, Status: "starting", Session: resume, StopSession: resume, Topic: cleanTopic(spec.Topic), launching: true}
 	if createdWT != nil {
 		w.WorktreeRepo = createdWT.Repo
 		w.WorktreePath = createdWT.Path
@@ -383,6 +395,13 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		initial = t
 	} else {
+		// The worker can report as soon as its process starts, so registration
+		// must be durable before launch even when this thread has no dispatch receipt.
+		if err := sp.persistWorkerRegistrationLocked(w); err != nil {
+			sp.mu.Unlock()
+			releaseSession()
+			return nil, nil, fmt.Errorf("save dispatch: %w", err)
+		}
 		sp.addEntryLocked("event", thread, label, name, "spawn").Topic = w.Topic
 	}
 	for _, subscribedThread := range subscribeThreads {
@@ -531,7 +550,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
 		}
 		if err == nil {
-			var env map[string]string
+			env := map[string]string{workerInstanceEnv: w.InstanceID}
 			if m.Local {
 				// A custom COLLIE_HOME must reach the worker's report CLI as an
 				// absolute path; the worker shell starts in the project directory.
@@ -539,7 +558,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				if absErr != nil {
 					err = fmt.Errorf("resolve Collie home: %w", absErr)
 				} else {
-					env = map[string]string{"COLLIE_HOME": home}
+					env["COLLIE_HOME"] = home
 				}
 			}
 			if err == nil {
@@ -703,11 +722,48 @@ func (sp *Super) Report(ctx context.Context, name, text string) error {
 }
 
 func (sp *Super) report(ctx context.Context, name, text, ref string) error {
+	_, _, err := sp.submitReport(ctx, reportRequest{Worker: name, Text: text, Re: ref})
+	return err
+}
+
+func (sp *Super) submitReport(ctx context.Context, req reportRequest) (*reportReceipt, bool, error) {
 	sp.mu.Lock()
+	if err := sp.bindReportInstanceLocked(&req); err != nil {
+		sp.mu.Unlock()
+		return nil, false, err
+	}
+	if receipt, replayed, err := sp.replayReportLocked(req); err != nil || replayed {
+		sp.mu.Unlock()
+		return receipt, replayed, err
+	}
+	if req.Protocol == reportV2Protocol {
+		idAt, err := reportIDTime(req.RequestID)
+		if err != nil {
+			sp.mu.Unlock()
+			return nil, false, err
+		}
+		if sp.now().Sub(idAt) > reportRetryWindow {
+			sp.mu.Unlock()
+			return nil, false, errReportExpired
+		}
+	}
+	name := req.Worker
+	if name == "" && req.Pane != "" {
+		name = sp.workerByPaneLocked(req.Pane)
+	}
+	if name == "" {
+		sp.mu.Unlock()
+		return nil, false, errReportWorkerIdentity
+	}
 	w := sp.st.Workers[name]
+	threadMissing := w != nil && sp.st.Threads[w.Thread] == nil
+	if err := validateReportWorkerLocked(req, w, threadMissing); err != nil {
+		sp.mu.Unlock()
+		return nil, false, err
+	}
 	if w == nil {
 		sp.mu.Unlock()
-		return fmt.Errorf("%w %s", errUnknownWorker, name)
+		return nil, false, fmt.Errorf("%w %s", errUnknownWorker, name)
 	}
 	var run *runInfo
 	if w.LarkRequestTrigger != "" {
@@ -715,36 +771,57 @@ func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 		sp.mu.Unlock()
 		info := sp.workerRunInfo(ctx, &snapshot)
 		sp.mu.Lock()
+		// The lookup above may have let another request commit while the Lark
+		// conversation was loaded. A replay must win over a generation change.
+		if receipt, replayed, err := sp.replayReportLocked(req); err != nil || replayed {
+			sp.mu.Unlock()
+			return receipt, replayed, err
+		}
+		current := sp.st.Workers[name]
+		currentThreadMissing := current != nil && sp.st.Threads[current.Thread] == nil
+		if err := validateReportWorkerLocked(req, current, currentThreadMissing); err != nil {
+			sp.mu.Unlock()
+			return nil, false, err
+		}
 		if sp.st.Workers[name] != w || w.LarkRequestTrigger != snapshot.LarkRequestTrigger {
 			sp.mu.Unlock()
-			return fmt.Errorf("worker %s changed while recording its report", name)
+			return nil, false, fmt.Errorf("worker %s changed while recording its report", name)
 		}
 		run = &info
 	}
 	defer sp.mu.Unlock()
 	updated := *w
-	updated.LastReport, updated.ReportAt = text, time.Now()
+	updated.LastReport, updated.ReportAt = req.Text, time.Now()
 	updated.clearResume()
-	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
+	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, req.Text), "", "", name)
 	t.LarkRequestTrigger, t.LarkReplyRun = w.LarkRequestTrigger, run
 	tone := "done"
-	if isBlockedReport(text) {
+	if isBlockedReport(req.Text) {
 		tone = "blocked"
 	}
-	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: tone}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(req.Text, 160), At: updated.ReportAt, Ref: name, Tone: tone}
+	if req.Protocol == reportV2Protocol {
+		e.ReportSource = sp.reportSourceLocked(w)
+	}
 	t.Entry = e.ID
 	sp.markNotifyStashLocked(t, e)
-	if err := sp.commitTriggerLocked(t, th, e, &updated); err != nil {
-		return err
+	var receipt *reportReceipt
+	if req.keyed() {
+		receipt = &reportReceipt{Protocol: req.Protocol, Principal: req.Principal, RequestID: req.RequestID, InstanceID: req.InstanceID, Digest: req.digest(),
+			WorkerName: name, WorkerGeneration: workerGeneration(w), TriggerID: t.ID, EntryID: e.ID, AcceptedAt: updated.ReportAt}
+	}
+	if err := sp.commitWorkerReportLocked(t, th, e, &updated, receipt); err != nil {
+		return nil, false, err
 	}
 	*w = updated
 	sp.trackWorkerReportLocked(w, updated.ReportAt)
 	sp.touchWorkerActivityLocked(name, updated.ReportAt)
+	ref := req.Re
 	if ref == "" {
 		ref = w.LarkRequestTrigger
 	}
 	if w.PaneID != "" {
 		sp.confirmReferencedReceiptLocked(ref, name, w.PaneID, e.At)
 	}
-	return nil
+	return receipt, false, nil
 }

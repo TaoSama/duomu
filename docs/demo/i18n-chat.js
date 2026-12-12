@@ -112,6 +112,7 @@
     "chat.histFullTitle": ["看它的完整记录", "View full transcript"],
     "chat.viewSource": ["查看原会话", "View session"],
     "chat.viewSourceArrow": [" · 查看原会话 →", " · View session →"],
+    "chat.reportSourceLine": ["来源会话：{where}", "Source session: {where}"],
     "chat.wstate.failed": ["失败", "Failed"],
     "chat.wstate.ended": ["已结束", "Ended"],
     "chat.wstate.running": ["还在跑", "Running"],

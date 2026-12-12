@@ -9,9 +9,12 @@ collieApp.register(function* (shared) {
     get kbHelpers() { return helpers; },
     get kbNavigate() { return kbNavigate; },
     get kbSettingsCardHTML() { return kbSettingsCardHTML; },
-    get saveKBSettingsCard() { return saveKBSettingsCard; },
+    get kbOpenCardHTML() { return kbOpenCardHTML; },
     get loadKBSettingsCard() { return loadKBSettingsCard; },
     get hydrateKBSettings() { return hydrateKBSettings; },
+    get postKBSettings() { return postKBSettings; },
+    get hashWantsKBSettings() { return hashWantsSettings; },
+    get refreshKBExperimentRow() { return refreshExperimentRow; },
   };
 
   const { esc } = shared;
@@ -235,6 +238,12 @@ collieApp.register(function* (shared) {
     return /^#\/auto\/kb\/map\b/.test(location.hash);
   }
 
+  // The settings sub-page is a third KB sub-view alongside library and map,
+  // but unlike those two it is not gated on the engine switch.
+  function hashWantsSettings() {
+    return /^#\/auto\/kb\/settings\b/.test(location.hash);
+  }
+
   // Internal KB navigation uses replaceState (no hashchange event), so moves
   // must redraw explicitly. popstate (browser back/forward) is the only case
   // the hash changes underneath us, and it also needs a redraw when the
@@ -244,7 +253,12 @@ collieApp.register(function* (shared) {
     await openKB();
   }
   function onKBHistory() {
-    if (shared.view !== "auto" || shared.autoTab !== "kb" || !kbOn()) return;
+    if (shared.view !== "auto" || shared.autoTab !== "kb") return;
+    if (hashWantsSettings()) {
+      void openKB();
+      return;
+    }
+    if (!kbOn()) return;
     const wantsMap = hashWantsMap();
     if ((wantsMap ? "map" : "list") !== state.view) void openKB();
   }
@@ -257,8 +271,21 @@ collieApp.register(function* (shared) {
   // timer), so a full render is cheap and never fights in-tab interactions.
   async function openKB() {
     const body = shared.$("#auto-body");
-    if (!body || !kbOn()) return;
+    if (!body) return;
     body.classList.add("kb-full");
+    if (hashWantsSettings()) {
+      try {
+        await shared.renderKBSettingsPage?.();
+      } catch (err) {
+        body.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${shared.ico("circle-alert")}</div>
+          <h3>${esc(tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>
+          <button type="button" class="btn small primary" data-kb-reload>${esc(tt("kb.retry", "重试"))}</button></div>`;
+        body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void openKB());
+      }
+      globalThis.CollieI18n?.applyDOM(body);
+      return;
+    }
+    if (!kbOn()) return;
     const wantMap = hashWantsMap();
     state.view = wantMap ? "map" : "list";
     try {
@@ -274,23 +301,42 @@ collieApp.register(function* (shared) {
   }
 
   // Per-frame gate: show the conditional tab only while the engine is on, and
-  // fall back to the inbox if the switch flips while the tab is open.
+  // fall back to the inbox if the switch flips while library/map is open. The
+  // settings sub-page stays mounted with the engine off; there a frame flip
+  // only patches the highlight/banner, never rebuilds the rules draft. Frame
+  // status changes (starting → on, on → stopping …) also drive repaints so
+  // controls cannot stay stuck in a waiting state.
+  let lastFrameOn = kbOn();
+  let lastFrameStatus = kbStatus();
   function applyKB() {
+    const on = kbOn();
+    const flipped = on !== lastFrameOn;
+    lastFrameOn = on;
+    const status = kbStatus();
+    const statusChanged = status !== lastFrameStatus;
+    lastFrameStatus = status;
     const btn = shared.$("#auto-tab-kb");
-    if (btn) btn.hidden = !kbOn();
-    if (!kbOn() && shared.autoTab === "kb") {
-      shared.autoTab = "inbox";
-      shared.store?.set("autoTab", "inbox");
-      const body = shared.$("#auto-body");
-      if (body) body.classList.remove("kb-full");
-      if (shared.view === "auto") {
-        location.hash = "#/auto";
-        shared.openAuto?.();
-      }
+    if (btn) btn.hidden = !on;
+    if (shared.autoTab !== "kb") {
+      if (statusChanged) refreshExperimentRow();
+      return;
+    }
+    if (hashWantsSettings()) {
+      if ((flipped || statusChanged) && shared.view === "auto") void shared.refreshKBSettingsPage?.();
+      return;
+    }
+    if (on) return;
+    shared.autoTab = "inbox";
+    shared.store?.set("autoTab", "inbox");
+    const body = shared.$("#auto-body");
+    if (body) body.classList.remove("kb-full");
+    if (shared.view === "auto") {
+      location.hash = "#/auto";
+      shared.openAuto?.();
     }
   }
 
-  // ---- experiment settings card (automation → settings) ----
+  // ---- experiment row (automation → settings → experiment card) ----
   let settingsReq;
   function statusMeta(status) {
     const map = {
@@ -304,154 +350,146 @@ collieApp.register(function* (shared) {
     return { text: tt(key, zh), tone };
   }
 
+  // Slim experiment row rendered inside the shared experiment card. Stable
+  // on/off states show no pill: the switch itself carries that state.
   function kbSettingsCardHTML(data) {
-    state.settingsData = data;
+    state.settingsData = data ?? state.settingsData;
     const settings = data?.settings || {};
     const enabled = settings.enabled === true;
-    const meta = statusMeta(data?.status || "off");
-    return `<section class="card set-sec" id="kb-settings-card" aria-labelledby="kb-settings-title">
-      <header><div>
-        <h4 id="kb-settings-title">${shared.ico("library")}${esc(tt("kb.experimentTitle", "知识库"))}</h4>
-        <p>${esc(tt("kb.experimentDesc", "开启后，Collie 按规则从聊天和文档中沉淀档案。"))}</p>
-      </div>
-      <button type="button" id="kb-switch" class="switch" role="switch"
-        aria-checked="${enabled}" data-saved="${enabled}" data-version="${Number(settings.version) || 0}"
-        aria-labelledby="kb-settings-title"></button></header>
-      <div class="kb-set-status">
-        <span class="pill ${meta.tone}">${esc(meta.text)}</span>
-        ${data?.status === "error" ? `<button type="button" class="btn small" id="kb-retry">${esc(tt("kb.retry", "重试"))}</button>` : ""}
-        ${data?.status_error ? `<small class="kb-set-err">${esc(data.status_error)}</small>` : ""}
-        ${data?.status === "on" ? `<button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button>
-          <button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button>` : ""}
-      </div>
-      <div class="set-row" id="kb-fade-row" ${enabled ? "" : "hidden"}>
-        <div class="set-row-info">
-          <div class="set-row-title">${esc(tt("kb.autoFade", "自动淡出久未用条目"))}</div>
-          <div class="set-row-desc">${esc(tt("kb.autoFadeDesc", "超过 60 天未被检索或引用的档案自动收纳进「久未用」折叠区。"))}</div>
+    const status = data?.status || "off";
+    const busy = status === "starting" || status === "stopping";
+    const meta = statusMeta(status);
+    const pill = busy || status === "error"
+      ? `<span class="pill ${meta.tone}">${esc(meta.text)}</span>` : "";
+    return `<div class="kb-exp-divider" role="separator"></div>
+      <div class="kb-exp-row" id="kb-exp-row" aria-labelledby="kb-exp-title">
+        <div class="kb-exp-info">
+          <h4 id="kb-exp-title">${shared.ico("library")}${esc(tt("kb.experimentTitle", "知识库"))}</h4>
+          <p>${esc(tt("kb.experimentDesc", "开启后，Collie 按规则从聊天和文档中沉淀档案。"))}</p>
         </div>
-        <button type="button" id="kb-auto-fade" class="switch" role="switch" aria-checked="${settings.auto_fade !== false}"
-          aria-label="${esc(tt("kb.autoFade", "自动淡出久未用条目"))}"></button>
-      </div></section>`;
+        <div class="kb-exp-acts">
+          ${pill}
+          <button type="button" class="btn ghost small" id="kb-exp-settings">${esc(tt("kb.expSettings", "设置"))}</button>
+          <button type="button" id="kb-switch" class="switch" role="switch"
+            aria-checked="${enabled}" data-saved="${enabled}" data-version="${Number(settings.version) || 0}"
+            aria-labelledby="kb-exp-title"${busy ? " disabled" : ""}></button>
+        </div>
+      </div>`;
+  }
+
+  // Standalone quick-entry card at the main-line mount (after the experiment
+  // card); rendered only while the engine is on, so off renders no empty shell.
+  function kbOpenCardHTML(data) {
+    if ((data?.status || "off") !== "on") return "";
+    return `<section class="card set-sec" id="kb-open-card" aria-label="${esc(tt("kb.experimentTitle", "知识库"))}"><div class="kb-set-status"><button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button><button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button></div></section>`;
+  }
+
+  // Both mounts share one settings document; paint them together so guard
+  // changes never reach only one surface. The row builder owns the state
+  // write-back and must run first.
+  function paintKBSettings(data) {
+    const expMount = shared.$("#kb-exp-mount");
+    if (expMount?.isConnected) expMount.innerHTML = kbSettingsCardHTML(data);
+    const openMount = shared.$("#kb-open-mount");
+    if (openMount?.isConnected) openMount.innerHTML = kbOpenCardHTML(data);
   }
 
   function loadKBSettingsCard() {
     if (settingsReq) return settingsReq;
-    settingsReq = api.settings().finally(() => { settingsReq = null; });
+    settingsReq = api.settings()
+      .then((data) => { state.settingsData = data; return data; })
+      .finally(() => { settingsReq = null; });
     return settingsReq;
   }
 
   async function hydrateKBSettings() {
-    const mount = shared.$("#kb-settings-mount");
-    if (mount) {
-      try {
-        const data = await loadKBSettingsCard();
-        if (mount.isConnected) mount.innerHTML = kbSettingsCardHTML(data);
-      } catch (err) {
-        if (err.status !== 401) mount.innerHTML = kbSettingsCardHTML(undefined);
-      }
+    let data;
+    try {
+      data = await loadKBSettingsCard();
+    } catch (err) {
+      if (err.status === 401) return;
     }
-    const rulesMount = shared.$("#kb-rules-mount");
-    if (rulesMount) await shared.hydrateKBRules?.(rulesMount);
+    paintKBSettings(data);
   }
 
-  // Settings card interactions live outside the KB tab, so they use their own
-  // document-level delegation guarded by the card mount.
-  let settingsDelegated = false;
-  function bindSettingsCard() {
-    if (settingsDelegated) return;
-    settingsDelegated = true;
-    document.addEventListener("click", async (ev) => {
-      const card = ev.target.closest?.("#kb-settings-card");
-      if (!card) return;
-      const button = ev.target.closest("button");
-      if (!button) return;
-      if (button.id === "kb-switch") {
-        const next = button.getAttribute("aria-checked") !== "true";
-        const previous = button.getAttribute("aria-checked");
-        button.setAttribute("aria-checked", String(next));
-        card.querySelector("#kb-fade-row")?.toggleAttribute("hidden", !next);
-        button.disabled = true;
-        try {
-          await persistKBSettings(card);
-          shared.toast?.(next ? tt("kb.statusOn", "运行中") : tt("kb.statusOff", "已关闭"));
-          shared.invalidateSuperSettings?.();
-          shared.loadAuto?.();
-        } catch (err) {
-          button.setAttribute("aria-checked", previous);
-          card.querySelector("#kb-fade-row")?.toggleAttribute("hidden", previous !== "true");
-          shared.toast?.(err.message, "attn");
-          if (err.status === 409) shared.loadAuto?.();
-        } finally {
-          button.disabled = false;
-        }
-      } else if (button.id === "kb-retry") {
-        button.disabled = true;
-        try {
-          await api.retry();
-          shared.toast?.(tt("kb.statusStarting", "启动中"));
-          shared.invalidateSuperSettings?.();
-          shared.loadAuto?.();
-        } catch (err) {
-          shared.toast?.(err.message, "attn");
-          button.disabled = false;
-        }
-      } else if (button.id === "kb-open-tab") {
-        shared.autoTab = "kb";
-        shared.store?.set("autoTab", "kb");
-        shared.replaceHash?.("#/auto/kb");
-        shared.openAuto?.();
-      } else if (button.id === "kb-open-map") {
-        shared.autoTab = "kb";
-        shared.store?.set("autoTab", "kb");
-        shared.replaceHash?.("#/auto/kb/map");
-        shared.openAuto?.();
-      }
-    });
-    document.addEventListener("click", async (ev) => {
-      const button = ev.target.closest?.("#kb-auto-fade");
-      if (!button) return;
-      const card = button.closest("#kb-settings-card");
-      const next = button.getAttribute("aria-checked") !== "true";
-      button.setAttribute("aria-checked", String(next));
-      try {
-        await persistKBSettings(card);
-        shared.toast?.(tt("kb.saved", "已保存"));
-      } catch (err) {
-        button.setAttribute("aria-checked", String(!next));
-        shared.toast?.(err.message, "attn");
-        if (err.status === 409) shared.loadAuto?.();
-      }
-    });
+  // Repaint the row and the quick-entry card. A POST echo is fresher than the
+  // last SSE frame (the engine flips to starting/stopping before answering);
+  // otherwise the live frame wins.
+  function refreshExperimentRow(echo) {
+    const expMount = shared.$("#kb-exp-mount");
+    const openMount = shared.$("#kb-open-mount");
+    if (!expMount?.isConnected && !openMount?.isConnected) return;
+    const data = echo ?? state.settingsData;
+    if (!data) return void hydrateKBSettings();
+    paintKBSettings({ ...data, status: echo?.status || kbStatus() });
   }
-  bindSettingsCard();
 
-  async function persistKBSettings(section) {
-    const button = section?.querySelector("#kb-switch");
-    if (!button) throw new Error("missing kb switch");
-    const enabled = button.getAttribute("aria-checked") === "true";
+  // The settings document is replaced whole on the server, so every save
+  // echoes the full document and only patches its own field. The engine
+  // switch and auto-fade therefore cannot reset each other, and provider/model
+  // survive every save. A 409 bubbles to the caller, which re-GETs and redraws.
+  async function postKBSettings(patch) {
+    const cur = state.settingsData?.settings || {};
     const payload = {
-      enabled,
-      version: Number(button.dataset.version) || 0,
-      auto_fade: section.querySelector("#kb-auto-fade")?.getAttribute("aria-checked") !== "false",
+      enabled: cur.enabled === true,
+      auto_fade: cur.auto_fade !== false,
+      ...cur,
+      ...patch,
+      version: Number(cur.version) || 0,
     };
     const data = await api.saveSettings(payload);
-    button.dataset.saved = String(data.settings.enabled);
-    button.dataset.version = String(data.settings.version);
+    state.settingsData = { ...(state.settingsData || {}), ...data, settings: data.settings };
     return data;
   }
 
-  async function saveKBSettingsCard(section) {
-    try {
-      await persistKBSettings(section);
-      return true;
-    } catch (err) {
-      if (err.status === 409) {
-        shared.invalidateSuperSettings?.();
-        shared.loadAuto?.();
+  // Experiment-row interactions live outside the KB tab, so they use their
+  // own document-level delegation guarded by the row container.
+  let rowDelegated = false;
+  function bindExperimentRow() {
+    if (rowDelegated) return;
+    rowDelegated = true;
+    document.addEventListener("click", async (ev) => {
+      const row = ev.target.closest?.("#kb-exp-row, #kb-open-card");
+      if (!row) return;
+      const button = ev.target.closest("button");
+      if (!button) return;
+      if (button.id === "kb-exp-settings") {
+        shared.openKBSettings?.("settings");
+        return;
       }
-      throw err;
-    }
+      if (button.id === "kb-open-tab" || button.id === "kb-open-map") {
+        const target = button.id === "kb-open-map" ? "#/auto/kb/map" : "#/auto/kb";
+        shared.replaceHash?.(target);
+        shared.route?.();
+        return;
+      }
+      if (button.id !== "kb-switch" || button.disabled) return;
+      const next = button.getAttribute("aria-checked") !== "true";
+      const previous = button.getAttribute("aria-checked");
+      button.setAttribute("aria-checked", String(next));
+      button.disabled = true;
+      try {
+        const data = await postKBSettings({ enabled: next });
+        shared.toast?.(next ? tt("kb.statusOn", "运行中") : tt("kb.statusOff", "已关闭"));
+        // The echo carries the fresh starting/stopping status, so paint it
+        // directly instead of waiting for the next SSE frame.
+        refreshExperimentRow(data);
+      } catch (err) {
+        if (err.status !== 409) {
+          button.setAttribute("aria-checked", previous);
+          shared.toast?.(err.message, "attn");
+          button.disabled = false;
+          return;
+        }
+        shared.toast?.(err.message, "attn");
+        try { await loadKBSettingsCard(); } catch { /* the row keeps its last document */ }
+        refreshExperimentRow();
+      }
+      shared.invalidateSuperSettings?.();
+      shared.loadAuto?.();
+    });
   }
+  bindExperimentRow();
 
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,

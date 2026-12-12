@@ -67,12 +67,22 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action string         `json:"action"`
 		Args   map[string]any `json:"args"`
+		Re     string         `json:"re,omitempty"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	_, external := s.paneCaller(r, r.URL.Query().Get("pane"), true)
-	res, err := s.ext.doAs(r.Context(), r.PathValue("id"), body.Action, body.Args, external)
+	who, external := s.paneCaller(r, r.URL.Query().Get("pane"), true)
+	var continuation *draftContinuation
+	if r.PathValue("id") == larkxID && body.Action == larkActionDraftMessage {
+		var err error
+		continuation, err = s.sup.draftContinuationForCaller(who, body.Re)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+	res, err := s.ext.doAsWithDraft(r.Context(), r.PathValue("id"), body.Action, body.Args, external, continuation)
 	if err != nil {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok && (e.Code == extproto.ErrInvalidParams || e.Code == errRefused) {
@@ -102,6 +112,10 @@ func hubExtActionNeedsRun(m *ExtManifest, name string) bool {
 }
 
 func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool) (*actionOut, error) {
+	return h.doAsWithDraft(ctx, id, name, args, readOnlyCaller, nil)
+}
+
+func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool, continuation *draftContinuation) (*actionOut, error) {
 	h.mu.Lock()
 	m, set, r := h.cat[id], h.settingLocked(id), h.runs[id]
 	h.mu.Unlock()
@@ -152,7 +166,7 @@ func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any
 		ctx, cancel := context.WithTimeout(ctx, a.wait())
 		defer cancel()
 		started := time.Now()
-		out, err := h.doLarkInboxAction(ctx, name, args)
+		out, err := h.doLarkInboxAction(ctx, name, args, continuation)
 		h.audit(id, name, time.Since(started), err)
 		if err != nil {
 			return nil, err

@@ -727,6 +727,13 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .event.error .dot { margin-top: 6px; }
 .event.error .when { margin-top: 1px; }
 .event .when { color: var(--t-meta); font-variant-numeric: tabular-nums; }
+/* A report row can carry a frozen source-session line; let the text column
+   wrap so the attribution stays fully visible on narrow screens. */
+.event.has-source { align-items: start; }
+.event.has-source > .dot { margin-top: 6px; }
+.event.has-source > .when { margin-top: 1px; }
+.event > span.report-source-body { white-space: normal; overflow-wrap: anywhere; }
+.report-source { display: block; margin-top: 2px; color: var(--t-meta); font-size: var(--fs-meta); line-height: var(--lh-ui); overflow-wrap: anywhere; }
 
 .tools { display: flex; flex-direction: column; gap: 0; align-self: stretch; }
 .tool summary {

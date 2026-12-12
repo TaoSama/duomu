@@ -224,18 +224,7 @@ func larkTaskTitle(w *Worker) string {
 	if !isLarkExtension(extIDFromConv(w.Conv)) {
 		return ""
 	}
-	if t := strings.TrimSpace(w.SummaryTitle); t != "" {
-		return capRunes(t, larkTaskTitleCap)
-	}
-	if t := strings.TrimSpace(w.Topic); t != "" {
-		return capRunes(t, larkTaskTitleCap)
-	}
-	for _, line := range strings.Split(w.Task, "\n") {
-		if t := strings.TrimSpace(line); t != "" {
-			return capRunes(t, larkTaskTitleCap)
-		}
-	}
-	return w.Name
+	return workerTaskTitle(w)
 }
 
 func capRunes(s string, n int) string {
