@@ -248,7 +248,12 @@ collieApp.register(function* (shared) {
       if (model.value !== name) model.value = name;
       model.disabled = saving || loadingProviders || !choices.length;
       for (const select of [provider, model]) {
-        select._pick?.setAttribute("aria-labelledby", select.id + "-label");
+        const pick = select._pick;
+        if (pick) {
+          const value = pick.querySelector(".pv");
+          value.id = select.id + "-value";
+          pick.setAttribute("aria-labelledby", select.id + "-label " + value.id);
+        }
         shared.syncPick?.(select);
       }
       save.disabled = saving || loadingProviders ||

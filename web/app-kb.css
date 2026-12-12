@@ -314,7 +314,7 @@
 .kb-set-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .kb-set-err { color: var(--danger); font-size: var(--fs-small); }
 .kb-set-desc { margin: 8px 0 0; }
-#kb-model-card select { width: 100%; min-width: 0; }
+#kb-model-card :is(select, .pick) { width: 100%; min-width: 0; }
 .kb-model-status { flex: 1 1 180px; font-size: var(--fs-meta); color: var(--t-secondary); overflow-wrap: anywhere; }
 .kb-model-status.kb-set-err { color: var(--danger); }
 .kb-material > summary { min-height: var(--input-h); align-content: center; cursor: pointer; overflow-wrap: anywhere; }
