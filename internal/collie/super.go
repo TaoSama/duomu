@@ -452,7 +452,18 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	opts := cleanOptions(options)
 	sp.mu.Lock()
 	limit := sp.st.Settings.ReplyChars
+	draftRequest, err := sp.draftReplyAnchorLocked(reID, thread)
+	if err != nil {
+		sp.mu.Unlock()
+		return nil, "", err
+	}
+	if draftRequest != nil {
+		reID = draftRequest.ID
+	}
 	re, _ := sp.derefReplyQuoteLocked(reID)
+	if re == nil && draftRequest != nil && draftRequest.Source == "chat" {
+		re = sp.draftChatQuoteLocked(reID)
+	}
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
 	e.Topic = sp.replyTopicLocked(topic, reID)
 	if e.Topic != "" && (e.Re == nil || e.Re.Entry == "") {
@@ -558,7 +569,7 @@ func (sp *Super) prepareTriggerLocked(source, thread, from, text, key, target, r
 	}
 	pol := sp.st.policyFor(source)
 	action := pol.Action
-	if source == inboxDraftSource {
+	if source == inboxDraftSource || source == inboxDraftResultSource {
 		action = "respond"
 	} else if len(pol.Allow) > 0 && !slices.Contains(pol.Allow, from) {
 		action = "ignore"

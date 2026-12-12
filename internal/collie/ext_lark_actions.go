@@ -35,14 +35,14 @@ func (h *extHost) larkAccountID() string {
 	return ""
 }
 
-func (h *extHost) doLarkInboxAction(ctx context.Context, name string, args map[string]any) (*actionOut, error) {
+func (h *extHost) doLarkInboxAction(ctx context.Context, name string, args map[string]any, c *draftContinuation) (*actionOut, error) {
 	switch name {
 	case larkActionListChats:
 		return h.listLarkChats(args)
 	case larkActionSearchMessages:
 		return h.searchLarkMessages(ctx, args)
 	case larkActionDraftMessage:
-		return h.draftLarkMessage(ctx, args)
+		return h.draftLarkMessage(ctx, args, c)
 	case larkActionGetDraft:
 		return h.getLarkDraft(args)
 	default:
@@ -115,7 +115,7 @@ func (h *extHost) searchLarkMessages(ctx context.Context, args map[string]any) (
 	return larkActionJSON(map[string]any{"messages": out, "count": len(out), "scope": "collie_inbox"})
 }
 
-func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any) (*actionOut, error) {
+func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any, c *draftContinuation) (*actionOut, error) {
 	chat := strings.TrimSpace(actionString(args, "chat"))
 	if chat == "" {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "chat 不能为空")
@@ -123,7 +123,7 @@ func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any) (*a
 	if run := h.run(larkxID); run == nil || !run.running() {
 		return nil, extproto.Errorf(extproto.ErrNotReady, "飞书扩展没在运行，无法起草")
 	}
-	d, status, err := h.s.startInboxDraft(ctx, inboxDraftRequest{ID: convID(larkxID, chat),
+	d, status, err := h.s.startInboxDraft(ctx, inboxDraftRequest{ID: convID(larkxID, chat), action: true, continuation: c,
 		Hint: actionString(args, "hint"), Tone: actionString(args, "tone"), CurrentDraft: actionString(args, "current_draft")})
 	if err != nil {
 		code := errRefused
@@ -132,19 +132,7 @@ func (h *extHost) draftLarkMessage(ctx context.Context, args map[string]any) (*a
 		}
 		return nil, extproto.Errorf(code, "%v", err)
 	}
-	select {
-	case <-d.done:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("草稿 %s 仍在生成，可用 get_draft 查询: %w", d.ID, ctx.Err())
-	}
-	cur, ok := h.getDraft(d.ID)
-	if !ok {
-		return nil, fmt.Errorf("草稿 %s 不存在或已过期", d.ID)
-	}
-	if cur.Status == "error" {
-		return nil, fmt.Errorf("草稿 %s 生成失败: %s", d.ID, cur.Error)
-	}
-	return larkActionJSON(cur)
+	return larkActionJSON(d)
 }
 
 func (h *extHost) getLarkDraft(args map[string]any) (*actionOut, error) {
@@ -152,8 +140,11 @@ func (h *extHost) getLarkDraft(args map[string]any) (*actionOut, error) {
 	if id == "" {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "id 不能为空")
 	}
-	d, ok := h.getDraft(id)
-	if !ok {
+	d, err := h.lookupDraft(id)
+	if err != nil {
+		return nil, fmt.Errorf("读取草稿 %s: %w", id, err)
+	}
+	if d == nil {
 		return nil, extproto.Errorf(errRefused, "草稿不存在或已过期")
 	}
 	return larkActionJSON(d)

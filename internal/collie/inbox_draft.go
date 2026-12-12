@@ -32,9 +32,13 @@ type inboxDraft struct {
 	Draft          string    `json:"draft,omitempty"`
 	Error          string    `json:"error,omitempty"`
 	DeliveryStatus string    `json:"delivery_status,omitempty"`
+	WaitFor        string    `json:"wait_for,omitempty"`
 	CreatedAt      time.Time `json:"-"`
 	triggerID      string
 	done           chan struct{}
+	persisted      bool
+	continuation   *draftContinuation
+	staged         *inboxDraft
 }
 
 func newDraftID() (string, error) {
@@ -57,7 +61,7 @@ func (h *extHost) newDraft(conv, via string) (*inboxDraft, error) {
 		h.drafts = map[string]*inboxDraft{}
 	}
 	for k, old := range h.drafts {
-		if now.Sub(old.CreatedAt) > draftKeep {
+		if !old.persisted && now.Sub(old.CreatedAt) > draftKeep {
 			delete(h.drafts, k)
 		}
 	}
@@ -67,15 +71,23 @@ func (h *extHost) newDraft(conv, via string) (*inboxDraft, error) {
 }
 
 func (h *extHost) getDraft(id string) (*inboxDraft, bool) {
+	d, err := h.lookupDraft(id)
+	if err != nil {
+		log.Printf("read draft %s: %v", id, err)
+	}
+	return d, d != nil
+}
+
+func (h *extHost) lookupDraft(id string) (*inboxDraft, error) {
 	h.draftMu.Lock()
 	defer h.draftMu.Unlock()
-	d := h.drafts[id]
-	if d == nil {
-		return nil, false
+	d, err := h.loadDraftLocked(id)
+	if err != nil || d == nil {
+		return nil, err
 	}
-	if d.Status == "pending" && time.Since(d.CreatedAt) > draftTimeout {
+	if !d.persisted && d.Status == "pending" && time.Since(d.CreatedAt) > draftTimeout {
 		d.Status = "error"
-		d.Error = "AI 起草超时，请重试"
+		d.Error = draftExpired
 		select {
 		case <-d.done:
 		default:
@@ -83,29 +95,15 @@ func (h *extHost) getDraft(id string) (*inboxDraft, bool) {
 		}
 	}
 	cp := *d
-	return &cp, true
+	return &cp, nil
 }
 
 func (h *extHost) completeDraft(id, text, errMsg string) bool {
-	h.draftMu.Lock()
-	d := h.drafts[id]
-	if d == nil || d.Status != "pending" || time.Since(d.CreatedAt) > draftTimeout {
-		h.draftMu.Unlock()
-		return false
+	accepted, err := h.settleDraft(id, text, errMsg)
+	if err != nil {
+		log.Printf("settle draft %s: %v", id, err)
 	}
-	if errMsg != "" {
-		d.Status, d.Error = "error", errMsg
-	} else {
-		d.Status, d.Draft = "done", strings.TrimSpace(text)
-	}
-	ch := d.done
-	h.draftMu.Unlock()
-	select {
-	case <-ch:
-	default:
-		close(ch)
-	}
-	return true
+	return accepted
 }
 
 type inboxDraftRequest struct {
@@ -114,6 +112,8 @@ type inboxDraftRequest struct {
 	Tone         string   `json:"tone"` // "" | "shorter" | "formal"
 	CurrentDraft string   `json:"current_draft"`
 	Files        []string `json:"files"` // optional hub upload paths for AI context
+	action       bool
+	continuation *draftContinuation
 }
 
 // inboxDraftStart handles POST /api/inbox/draft: asks the conversation's live
@@ -173,11 +173,6 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		}
 	}
 
-	d, err := s.ext.newDraft(c.ID, via)
-	if err != nil {
-		return nil, http.StatusInternalServerError, err
-	}
-
 	var validFiles []string
 	for _, fp := range body.Files {
 		if resolved, ok := hubUploadPath(fp); ok {
@@ -185,6 +180,24 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		}
 	}
 	prompt := s.buildDraftPrompt(c, msgs, body.Hint, body.Tone, body.CurrentDraft, validFiles)
+	if body.action {
+		if err := ctx.Err(); err != nil {
+			return nil, http.StatusRequestTimeout, err
+		}
+		d, err := s.ext.queueActionDraft(c.ID, via, target, prompt, body.continuation)
+		if err != nil {
+			return nil, http.StatusInternalServerError, err
+		}
+		if body.continuation != nil {
+			return d, 0, nil
+		}
+		return s.waitInboxDraft(ctx, d)
+	}
+
+	d, err := s.ext.newDraft(c.ID, via)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
 	s.sup.mu.Lock()
 	t, th := s.sup.prepareTriggerLocked(inboxDraftSource, draftThreadPrefix+d.ID, "you", prompt, "", target, d.ID)
 	var commitErr error
@@ -203,6 +216,10 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		s.ext.draftMu.Unlock()
 	}
 
+	return s.waitInboxDraft(ctx, d)
+}
+
+func (s *Server) waitInboxDraft(ctx context.Context, d *inboxDraft) (*inboxDraft, int, error) {
 	// Wait briefly in case a fast agent or test completes synchronously.
 	timer := time.NewTimer(draftFastWait)
 	defer timer.Stop()
@@ -211,15 +228,23 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	case <-timer.C:
 	case <-ctx.Done():
 	}
-	cur, _ := s.ext.getDraft(d.ID)
+	cur, err := s.ext.lookupDraft(d.ID)
+	if err != nil {
+		return nil, http.StatusInternalServerError, err
+	}
 	return cur, 0, nil
 }
 
 // inboxDraftGet handles GET /api/inbox/draft?id=...: polls a pending AI draft.
 func (s *Server) inboxDraftGet(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	d, ok := s.ext.getDraft(id)
-	if !ok {
+	d, err := s.ext.lookupDraft(id)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": "读取草稿失败"})
+		log.Printf("read draft %s: %v", id, err)
+		return
+	}
+	if d == nil {
 		writeJSON(w, 404, map[string]any{"error": "草稿不存在或已过期"})
 		return
 	}

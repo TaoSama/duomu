@@ -20,7 +20,7 @@ import (
 func init() { cliCommands["ext"] = cliExt }
 
 const extUsage = `usage: collie ext list
-       collie ext do <extension> <action> [--arg key=value]... [--json '{"key": …}'] [--raw]`
+       collie ext do <extension> <action> [--arg key=value]... [--json '{"key": …}'] [--re EVENT] [--raw]`
 
 // The server enforces each action's own timeout (up to 600s). Leave a small
 // transport margin so the generic CLI deadline cannot cut off a slow action first.
@@ -110,6 +110,7 @@ func cliExtDo(args []string) error {
 	fs.Var(&kv, "arg", "a param, key=value (repeatable)")
 	raw := fs.String("json", "", "params as a JSON object")
 	asJSON := fs.Bool("raw", false, "print the whole result as JSON")
+	re := fs.String("re", "", "original request event for draft_message")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -131,7 +132,7 @@ func cliExtDo(args []string) error {
 		params[k] = v // a string: the hub turns it into the param's type
 	}
 	pane := url.Values{"pane": {os.Getenv("HERDR_PANE_ID")}}
-	b, err := cliCallTimeout("POST", "/api/super/ext/"+url.PathEscape(pos[0])+"/do?"+pane.Encode(), map[string]any{"action": pos[1], "args": params}, extActionCLIWait)
+	b, err := cliCallTimeout("POST", "/api/super/ext/"+url.PathEscape(pos[0])+"/do?"+pane.Encode(), map[string]any{"action": pos[1], "args": params, "re": *re}, extActionCLIWait)
 	if err != nil {
 		return err
 	}

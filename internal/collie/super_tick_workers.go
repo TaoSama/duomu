@@ -147,6 +147,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				w.Background = nil
 				sp.clearRouterSendFailSummaryLocked(w.Name)
 				sp.onWorkerEndedLocked(w, now)
+				if w.DraftTrigger != "" {
+					fin = append(fin, workerTickResult{w: w, draft: w.DraftTrigger, interrupted: true})
+				}
 				if w.ConvTrigger != "" && isDocWorker(w) {
 					dead = append(dead, w)
 					continue

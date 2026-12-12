@@ -124,21 +124,32 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	var watchRuleID, watchMsgKey, watchReplyKind string
 	watchNoAIFooter := false
 	workerRequest := false
-	anchored := trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress ||
-		(kind == extproto.KindResult && isLarkExtension(conv.Ext)))
-	if anchored {
+	var t, report *Trigger
+	var lookupErr error
+	anchored := false
+	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress || kind == extproto.KindResult) {
 		h.sp.mu.Lock()
-		t, err := h.sp.deliveryTriggerLocked(trig)
-		var report *Trigger
-		if isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" && t.LarkRequestTrigger != "" {
+		t, lookupErr = h.sp.deliveryTriggerLocked(trig)
+		anchored = kind != extproto.KindResult || isLarkExtension(conv.Ext) || lookupErr != nil
+		if t != nil && t.DraftRequest != nil {
+			anchored = true
+			if kind == extproto.KindResult {
+				kind = extproto.KindAnswer
+			}
+			trig = t.DraftRequest.ID
+			t, lookupErr = h.sp.deliveryTriggerLocked(trig)
+		}
+		if anchored && isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" && t.LarkRequestTrigger != "" {
 			report = t
 			trig = report.LarkRequestTrigger
-			t, err = h.sp.deliveryTriggerLocked(trig)
+			t, lookupErr = h.sp.deliveryTriggerLocked(trig)
 		}
 		h.sp.mu.Unlock()
+	}
+	if anchored {
 		switch {
-		case err != nil:
-			anchorErr = err
+		case lookupErr != nil:
+			anchorErr = lookupErr
 		case t == nil || t.effectiveExtThread() != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		case isLarkExtension(conv.Ext) && t.Source == "timer" && t.WatchOriginSource == "":

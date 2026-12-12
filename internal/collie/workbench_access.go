@@ -104,7 +104,14 @@ func (sp *Super) callerTriggerLocked(id string) *Trigger {
 }
 
 func (sp *Super) ownerLarkRequestLocked(t *Trigger) bool {
-	if t == nil || !isLarkSource(t.effectiveExtSource()) {
+	if t == nil {
+		return false
+	}
+	source := t.effectiveExtSource()
+	if t.DraftRequest != nil {
+		source = t.DraftRequest.Source
+	}
+	if !isLarkSource(source) {
 		return false
 	}
 	delivery, ok := sp.larkDeliveryLocked(t)

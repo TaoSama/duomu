@@ -52,10 +52,11 @@ type Trigger struct {
 	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender
 	// record the originating external channel/thread/message when a watch or
 	// early-wake timer carries external content.
-	WatchOriginSource string `json:"watch_origin_source,omitempty"`
-	WatchOriginThread string `json:"watch_origin_thread,omitempty"`
-	WatchOriginMsgID  string `json:"watch_origin_msg_id,omitempty"`
-	WatchOriginSender string `json:"watch_origin_sender,omitempty"`
+	WatchOriginSource string              `json:"watch_origin_source,omitempty"`
+	WatchOriginThread string              `json:"watch_origin_thread,omitempty"`
+	WatchOriginMsgID  string              `json:"watch_origin_msg_id,omitempty"`
+	WatchOriginSender string              `json:"watch_origin_sender,omitempty"`
+	DraftRequest      *draftRequestAnchor `json:"draft_request,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
 	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
 	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`

@@ -730,6 +730,13 @@ EOF
   `{{BIN}} reply --thread THREAD --re WORKER_EVENT_ID` at the original
   Feishu message. Use `{{BIN}} reply --to wechat` only for a push explicitly
   requested by the human.
+- When `{{BIN}} ext do larkx draft_message` returns `pending` with
+  `wait_for: event`, end this turn. In a batch, include `--re EVENT`
+  in the action call to identify the original request. When
+  `inbox-draft-result` arrives, read the result with `get_draft` and
+  follow the event’s instructions to continue the original request.
+  Keep the draft for human review. When the Hub cannot identify a managed
+  Agent pane, the caller receives `wait_for: poll` and can query `get_draft` with the ID.
 - An `inbox-draft` event on `draft:<id>` asks for text the human will review.
   Return just the draft with `{{BIN}} reply --thread draft:<id>` and stdin.
   Leave it in the inbox, without an AI footer or commentary.

@@ -104,7 +104,25 @@ type larkDelivery struct {
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
+	t = sp.draftPolicyTriggerLocked(t)
+	if t == nil {
+		return larkDelivery{}, false
+	}
 	return sp.larkDeliveryLockedWithSnapshot(t, nil)
+}
+
+// A continuation uses the original Feishu request's actor, grant, and route.
+// Keep these separate from the continuation event's delivery and reply IDs.
+func (sp *Super) draftPolicyTriggerLocked(t *Trigger) *Trigger {
+	if a := t.DraftRequest; a != nil && isLarkSource(a.Source) {
+		original, err := sp.deliveryTriggerLocked(a.ID)
+		if err != nil {
+			log.Printf("read draft request %s: %v", a.ID, err)
+			return nil
+		}
+		return original
+	}
+	return t
 }
 
 // larkDeliveryLockedWithSnapshot serves callers holding an open write

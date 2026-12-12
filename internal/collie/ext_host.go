@@ -72,6 +72,8 @@ type extHost struct {
 	logins           sync.Map
 	draftMu          sync.Mutex // in-flight AI reply drafts (never auto-sent)
 	drafts           map[string]*inboxDraft
+	draftsRestored   bool
+	draftPrunedAt    time.Time
 	deciding         sync.Map // cards whose terminal submission is in progress
 	sending          sync.Map // refs being sent right now
 	starting         sync.Map // conversation IDs with a dedicated worker launch in flight

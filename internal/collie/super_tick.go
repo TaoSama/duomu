@@ -111,6 +111,9 @@ func (sp *Super) byName(list []Agent) map[string]liveAgent {
 func (sp *Super) tick(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
+	if sp.s.ext != nil {
+		sp.s.ext.advanceActionDrafts(sp.now())
+	}
 	if sp.s.workbenchOn() {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
 	}
@@ -271,7 +274,12 @@ func (sp *Super) tick(parent context.Context) {
 		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) != nil {
 			sp.syncLarkBotRouteLocked(t)
 		}
-		if req := t.LarkRequest; req != nil && req.Doc != nil {
+		policy := sp.draftPolicyTriggerLocked(t)
+		if policy == nil {
+			sp.cancelLarkDeliveryLocked(t)
+			continue
+		}
+		if req := policy.LarkRequest; req != nil && req.Doc != nil {
 			if docAccount == "" {
 				continue
 			}
@@ -280,15 +288,12 @@ func (sp *Super) tick(parent context.Context) {
 				continue
 			}
 		}
-		if _, ok := sp.larkDeliveryLocked(t); !ok {
+		if _, ok := sp.larkDeliveryLockedWithSnapshot(policy, nil); !ok {
 			sp.cancelLarkDeliveryLocked(t)
 			continue
 		}
-		if (t.Source == larkBotSource || t.WatchOriginSource == larkBotSource) && sp.s.ext != nil {
-			botThread := t.Thread
-			if t.WatchOriginSource == larkBotSource && t.WatchOriginThread != "" {
-				botThread = t.WatchOriginThread
-			}
+		if policy.effectiveExtSource() == larkBotSource && sp.s.ext != nil {
+			botThread := policy.effectiveExtThread()
 			if sp.s.ext.larkBindingForThread(botThread) == nil {
 				continue // reconnect first so queued requests can be rechecked against the owner
 			}
