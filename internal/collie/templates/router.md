@@ -163,6 +163,8 @@ memory, with its journal in dreams/.
 
 ## Reference on demand
 
+{{FEATURES}}
+
 Required topic reads do not count against the optional 1–2 fast local read-only
 lookup budget above; never skip one to satisfy that budget. Read required topics
 before the action and ahead of optional spot-checks. Reuse a topic read this

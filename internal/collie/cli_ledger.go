@@ -46,7 +46,12 @@ func cliLedgerAdd(args []string) error {
 	if err != nil {
 		return err
 	}
-	entry, err := addLedgerEntry(dir, *kind, *re, *task, text, time.Now())
+	source := normalizeLedgerMessageID(*re)
+	aliases, err := fetchLedgerAliases(source, nil)
+	if err != nil {
+		return err
+	}
+	entry, err := addLedgerEntry(dir, *kind, aliases.canonical(source), *task, text, time.Now())
 	if err != nil {
 		return err
 	}
@@ -83,8 +88,42 @@ func cliLedgerList(args []string) error {
 	if err != nil {
 		return err
 	}
+	if reProvided {
+		aliases, err := fetchLedgerAliases(source, ledger.Entries)
+		if err != nil {
+			return err
+		}
+		source = aliases.canonical(source)
+		for i := range ledger.Entries {
+			ledger.Entries[i].Re = aliases.canonical(ledger.Entries[i].Re)
+		}
+	}
 	entries := selectLedgerEntries(ledger, *kind, source, *open, *limit)
 	return json.NewEncoder(os.Stdout).Encode(humanLedger{Entries: entries})
+}
+
+func fetchLedgerAliases(source string, entries []ledgerEntry) (ledgerAliases, error) {
+	ids := map[string]bool{}
+	for _, entry := range entries {
+		if ledgerTriggerID.MatchString(entry.Re) {
+			ids[entry.Re] = true
+		}
+	}
+	if ledgerTriggerID.MatchString(source) {
+		ids[source] = true
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var aliases ledgerAliases
+	resolved, err := cliCall("POST", ledgerAliasesPath, ids)
+	if err != nil {
+		return nil, fmt.Errorf("resolve ledger message IDs: %w", err)
+	}
+	if err := json.Unmarshal(resolved, &aliases); err != nil {
+		return nil, fmt.Errorf("decode ledger aliases: %w", err)
+	}
+	return aliases, nil
 }
 
 func cliLedgerDone(args []string) error {

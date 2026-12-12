@@ -87,8 +87,8 @@ func TestRouterHelpReadsCurrentManualSections(t *testing.T) {
 		}
 	}
 	for _, topic := range []string{"kb", "workbench"} {
-		if _, err := readRouterHelp(sp.routerDir(), topic); err != nil {
-			t.Fatalf("conditional help topic %q: %v", topic, err)
+		if body, err := readRouterHelp(sp.routerDir(), topic); err != nil || !strings.Contains(body, "is not enabled.") {
+			t.Fatalf("disabled help topic %q: %q, %v", topic, body, err)
 		}
 	}
 	rich, err := readRouterHelp(sp.routerDir(), "richtext")
@@ -119,6 +119,49 @@ func TestRouterHelpReadsCurrentManualSections(t *testing.T) {
 	}
 	if _, err := readRouterHelp(t.TempDir(), "cli"); err == nil || !strings.Contains(err.Error(), "Router working directory") {
 		t.Fatalf("missing manual error is not actionable: %v", err)
+	}
+}
+
+func TestRouterFeatureHelpAndReread(t *testing.T) {
+	for _, topic := range []string{"kb", "workbench"} {
+		t.Run(topic, func(t *testing.T) {
+			sp := newRouterTestSuper(t, newFakeHerdr(t))
+			dir := sp.routerDir()
+			sp.kb = &kbEngine{status: kbStatusOff}
+			sp.s.ext = &extHost{sets: map[string]ExtSetting{}}
+			wantLabel := map[string]string{"kb": "Knowledge base: ", "workbench": "workbench: "}[topic]
+			wantHelp := map[string]string{"kb": "kb search", "workbench": "wb ls"}[topic]
+			for _, enabled := range []bool{false, true, false, false} {
+				if topic == "kb" {
+					sp.kb.status = kbStatusOff
+					if enabled {
+						sp.kb.status = kbStatusOn
+					}
+				} else {
+					sp.s.ext.sets[featureWorkbench] = ExtSetting{Enabled: enabled}
+				}
+				before, _ := os.ReadFile(filepath.Join(dir, routerReadFile))
+				if err := sp.writeRouterFiles(); err != nil {
+					t.Fatal(err)
+				}
+				manual := string(readTestFile(t, dir, "ROUTER.md"))
+				status := "not enabled"
+				if enabled {
+					status = "enabled (`collie help " + topic + "`)"
+				}
+				if !strings.Contains(manual, wantLabel+status) {
+					t.Fatalf("manual missing %q", wantLabel+status)
+				}
+				body, err := readRouterHelp(dir, topic)
+				if err != nil || (enabled && !strings.Contains(body, wantHelp)) || (!enabled && !strings.HasSuffix(body, " is not enabled.\n")) {
+					t.Fatalf("enabled=%v: help %q, %v", enabled, body, err)
+				}
+				if want := len(before) != 0 && string(before) != manual; rereadQueued(sp) != want {
+					t.Fatalf("enabled=%v: queued reread, want %v", enabled, want)
+				}
+				sp.routerReadsFresh()
+			}
+		})
 	}
 }
 

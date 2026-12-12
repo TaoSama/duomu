@@ -377,7 +377,7 @@ func TestKBEmptyDigestHasNoHeaders(t *testing.T) {
 
 func TestKBRouterSeamIsClosedByDefault(t *testing.T) {
 	if routerKBSection(false, "collie") != "" {
-		t.Fatal("closed KB seam must inject nothing so router manuals stay byte-identical")
+		t.Fatal("closed KB seam must omit the enabled instructions")
 	}
 	if !strings.Contains(routerDoc, "{{KB}}") {
 		t.Fatal("router template must keep the documented KB insertion point")

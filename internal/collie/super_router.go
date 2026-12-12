@@ -211,6 +211,8 @@ func (sp *Super) followLocked() *followView {
 }
 
 func (sp *Super) writeRouterFiles() error {
+	sp.rsync.write.Lock()
+	defer sp.rsync.write.Unlock()
 	dir := sp.routerDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -230,18 +232,22 @@ func (sp *Super) writeRouterFiles() error {
 		return nil
 	}
 	layout := "   " + strings.ReplaceAll(memoryLayout, "\n", "\n   ")
-	wbDoc := ""
+	wbState, kbState := "not enabled", "not enabled"
+	wbDoc, kbDoc := "Workbench is not enabled.", "Knowledge base is not enabled."
 	if sp.s.workbenchOn() {
 		wbDoc = routerWBDoc
+		wbState = "enabled (`" + tbin + " help workbench`)"
 	}
-	// The knowledge-base manual section is only rendered while the
-	// experiment is fully on; switching it off regenerates byte-identical
-	// manuals through the same path.
+	if sp.kbRouterEnabled() {
+		kbDoc = routerKBSection(true, tbin)
+		kbState = "enabled (`" + tbin + " help kb`)"
+	}
+	features := "Knowledge base: " + kbState + "; workbench: " + wbState + "."
 	manual, helpDocs, err := splitRouterHelp(routerDoc)
 	if err != nil {
 		return err
 	}
-	repl := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode, "{{KB}}", routerKBSection(sp.kbRouterEnabled(), tbin))
+	repl := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode, "{{KB}}", kbDoc, "{{FEATURES}}", features)
 	render := func(text string) string {
 		return repl.Replace(strings.ReplaceAll(text, "{{WB}}", wbDoc))
 	}

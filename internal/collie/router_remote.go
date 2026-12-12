@@ -58,7 +58,8 @@ type routerChanges struct {
 // after the last sync, so a file changed or removed on one side wins over the
 // other's old copy; it is kept per computer in the kv table across restarts.
 type routerSync struct {
-	run sync.Mutex // held for a whole sync, network included: one at a time
+	run   sync.Mutex // held for a whole sync, network included: one at a time
+	write sync.Mutex
 
 	mu       sync.Mutex // the fields below; never held across I/O
 	machine  string
