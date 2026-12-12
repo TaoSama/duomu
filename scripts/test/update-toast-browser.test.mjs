@@ -86,15 +86,16 @@ const scenarios = [
   { name: "phone", width: 390, height: 844, touch: true, worker: true },
   { name: "tablet", width: 820, height: 1000, touch: true, worker: true },
   { name: "browser", width: 1280, height: 850, touch: false, worker: false },
+  { name: "stalled-install", width: 390, height: 844, touch: true, worker: true, stalled: true },
 ];
 
-test("the update toast reloads the released chat after a tap", { skip: !playwright, timeout: 75_000 }, async (t) => {
+test("the update toast reloads the released chat after a tap", { skip: !playwright, timeout: 100_000 }, async (t) => {
   const { chromium } = createRequire(import.meta.url)(playwright);
   const browser = endpoint ? await chromium.connectOverCDP(endpoint, { noDefaults: true }) : await chromium.launch();
   t.after(() => browser.close());
 
-  for (const { name, width, height, touch, worker } of scenarios) {
-    await t.test(name, { timeout: 22_000 }, async (subtest) => {
+  for (const { name, width, height, touch, worker, stalled } of scenarios) {
+    await t.test(name, { timeout: stalled ? 35_000 : 22_000 }, async (subtest) => {
       const release = await serveRelease(subtest);
       const context = await browser.newContext({
         viewport: { width, height }, isMobile: touch, hasTouch: touch, locale: "zh-CN",
@@ -124,6 +125,7 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
       }
       await toast.click({ trial: true, timeout: 2000 });
       await save("offered");
+      const originalDocument = worker && await page.evaluate(() => performance.timeOrigin);
       const observeNavigation = worker && page.waitForEvent("framenavigated", {
         predicate: (frame) => frame === page.mainFrame(), timeout: 3000,
       }).then(() => true, (error) => {
@@ -142,7 +144,18 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
         assert.equal(earlyNavigation, false, "tapping must not reload the old cached page while the new worker installs");
         assert.equal(await toast.isDisabled(), true);
         assert.match(await toast.textContent(), /正在刷新到最新版本/);
-        release.activate();
+        if (stalled) {
+          const force = page.getByRole("button", { name: "强制刷新", exact: true }).and(toast);
+          await force.waitFor({ timeout: 13_000 });
+          assert.equal(await force.isEnabled(), true);
+          assert.equal(await page.evaluate(() => performance.timeOrigin), originalDocument);
+          assert.ok(await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.installing),
+            "the new worker is still blocked on precaching");
+          await save("force-available");
+          await force.tap({ timeout: 2000 });
+        } else {
+          release.activate();
+        }
       }
 
       await page.waitForFunction(() => document.documentElement.dataset.fixtureBuild === "new", null, { timeout: 8000 });

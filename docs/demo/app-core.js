@@ -296,13 +296,16 @@ collieApp.register(function* (shared) {
   function labelUpdateBar(bar) {
     const [key, fallback] = bar.disabled
       ? ["side.hardReloading", "正在刷新到最新版本…"]
-      : ["common.updateAvailableBar", "Duomu 有新版本，点这里刷新"];
+      : bar.onclick === hardReload
+        ? ["side.hardReload", "强制刷新"]
+        : ["common.updateAvailableBar", "Duomu 有新版本，点这里刷新"];
     bar.textContent = globalThis.CollieI18n?.t(key) ?? fallback;
   }
   // One reload in flight: later build notes, bar clicks and controllerchange
   // events cannot stack a second update bar or reload.
   let reloading = false;
   const RELOAD_CONTROLLER_TIMEOUT_MS = 2500;
+  const MANUAL_RELOAD_TIMEOUT_MS = 12_000;
   // Explicit refreshes wait out slow precaching. Reloading while the old
   // worker still controls the page would just reopen its cached shell.
   function reloadToLatest(bar) {
@@ -317,19 +320,21 @@ collieApp.register(function* (shared) {
       bar.disabled = true;
       labelUpdateBar(bar);
     }
+    const deadline = bar ? performance.now() + MANUAL_RELOAD_TIMEOUT_MS : 0;
     let settled = false;
     let timer = 0;
-    const finish = () => {
+    const onTakeover = () => finish();
+    const finish = (timedOut = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      sw.removeEventListener?.("controllerchange", finish);
-      // The window can be hidden while waiting for the takeover or the timeout.
-      // Hand the reload to the visibility replay instead of refreshing a
-      // background window: release the lock and arm the same deferred offer.
-      if (document.hidden) {
+      sw.removeEventListener?.("controllerchange", onTakeover);
+      // Offer an explicit hard reload if precaching stalled. Otherwise replay
+      // the normal reload offer when a background window comes back.
+      if (timedOut || document.hidden) {
         reloading = false;
-        reloadDeferredWhileHidden = true;
+        if (timedOut) bar.onclick = hardReload;
+        else reloadDeferredWhileHidden = true;
         if (bar) {
           bar.disabled = false;
           labelUpdateBar(bar);
@@ -339,14 +344,13 @@ collieApp.register(function* (shared) {
       location.reload();
     };
     const onTimeout = () => {
-      if (bar && updateInFlight()) {
-        timer = setTimeout(onTimeout, RELOAD_CONTROLLER_TIMEOUT_MS);
-        return;
-      }
-      finish();
+      if (!bar || !updateInFlight()) { finish(); return; }
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) { finish(true); return; }
+      timer = setTimeout(onTimeout, Math.min(RELOAD_CONTROLLER_TIMEOUT_MS, remaining));
     };
     timer = setTimeout(onTimeout, RELOAD_CONTROLLER_TIMEOUT_MS);
-    sw.addEventListener("controllerchange", finish);
+    sw.addEventListener("controllerchange", onTakeover);
   }
 
   async function hardReload() {
