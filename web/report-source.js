@@ -48,7 +48,8 @@
   function reportSourceOriginHTML(rs, esc) {
     const label = reportSourceLabel(rs);
     if (!label) return "";
-    return `<span class="report-source">${esc(label)}</span>`;
+    const escaped = esc(label);
+    return `<span class="report-source" title="${escaped}">${escaped}</span>`;
   }
 
   const api = {

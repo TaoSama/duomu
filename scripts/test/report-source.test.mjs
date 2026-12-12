@@ -60,6 +60,8 @@ test("label composes title · agent · machine with the zh prefix", () => {
 test("label drops blank fields and tolerates a missing snapshot", () => {
   const R = loadModule("zh");
   assert.equal(R.label({ title: "T", agent: "  ", machine: "", worker: "w", created_at: "t" }), "来源会话：T");
+  assert.equal(R.label({ ...source, title: "  " }), "来源会话：Claude Code · macbook");
+  assert.equal(R.label({ agent: "Codex" }), "来源会话：Codex");
   assert.equal(R.label(null), "");
   assert.equal(R.label({}), "");
   assert.equal(R.label("nope"), "");
@@ -73,13 +75,21 @@ test("label follows the English dictionary sentence", () => {
 test("originHTML escapes hostile snapshot fields", () => {
   const R = loadModule("zh");
   const html = R.originHTML({
-    title: '<img src=x onerror=alert(1)>', agent: "<b>Codex</b>", machine: "dev&box",
+    title: '<img src=x onerror=alert(1)>', agent: "<b>Codex</b>", machine: 'dev"box&',
   }, esc);
-  assert.match(html, /^<span class="report-source">/);
+  assert.match(html, /^<span class="report-source" title="[^"]+">/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.match(html, /&lt;b&gt;Codex&lt;\/b&gt;/);
-  assert.match(html, /dev&amp;box/);
+  assert.match(html, /dev&quot;box&amp;/);
   assert.doesNotMatch(html, /<img|<b>/);
+});
+
+test("originHTML retains the full source text and hover label for long titles", () => {
+  const R = loadModule();
+  for (const title of ["修复会话标题显示问题".repeat(4), "SessionTitle".repeat(4), "👩‍💻".repeat(13)]) {
+    const label = `来源会话：${title} · Claude Code · macbook`;
+    assert.equal(R.originHTML({ ...source, title }, esc), `<span class="report-source" title="${label}">${label}</span>`);
+  }
 });
 
 test("resolve prefers an exact live pane id", () => {
@@ -134,7 +144,7 @@ test("topics event rows show the source line for report_source and nothing new f
     } },
   ], opts);
   assert.match(rsHTML, /<div class="event has-source" data-id="e64">/);
-  assert.match(rsHTML, /<span class="report-source-body">coupon-fix 回报：已修复。<span class="report-source">来源会话：修复优惠券作用域空值报错 · Codex · devbox<\/span><\/span>/);
+  assert.match(rsHTML, /<span class="report-source-body">coupon-fix 回报：已修复。<span class="report-source" title="[^"]+">来源会话：修复优惠券作用域空值报错 · Codex · devbox<\/span><\/span>/);
   // No button/anchor is added inside topics.
   assert.doesNotMatch(rsHTML, /<a |<button/);
 
@@ -305,7 +315,7 @@ test("main renderer links report rows to the exact live pane and prints the sour
     agents: [{ pane_id: "w6:p1@macbook", name: "release-notes", kind: "claude", status: "done" }],
   });
   assert.match(html, /<a href="#\/p\/w6%3Ap1%40macbook" title="查看原会话" class="event  has-source" data-id="e-rs">/);
-  assert.match(html, /<span class="report-source">来源会话：整理 v1\.4 发布说明 · Claude Code · macbook<\/span>/);
+  assert.match(html, /<span class="report-source" title="[^"]+">来源会话：整理 v1\.4 发布说明 · Claude Code · macbook<\/span>/);
   assert.match(html, / · 查看原会话 →/);
 });
 
@@ -347,7 +357,7 @@ test("receipt-wrapped report rows keep the source line inside the event link", (
   });
   assert.match(html, /<div class="event has-receipt" data-id="e-rs">/);
   assert.match(html, /<a href="#\/p\/w6%3Ap1%40macbook"[^>]*class="event-link">/);
-  assert.match(html, /<span class="report-source">来源会话：/);
+  assert.match(html, /<span class="report-source" title="[^"]+">来源会话：/);
   // The receipt stays a sibling after the anchor text, as before.
   assert.ok(html.indexOf("report-source") < html.indexOf("delivery-receipt"));
 });
