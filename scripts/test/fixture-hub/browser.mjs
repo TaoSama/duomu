@@ -103,6 +103,46 @@ async function checkHeatmapLayout(page, mobile) {
   assert.deepEqual(layout, { dayCount: 3, overflow: 0, axisOffset: 0 });
 }
 
+async function checkReportSourceLayout(page, widths) {
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of widths) {
+    const sizes = await page.evaluate(width => {
+      const fixture = document.createElement("div");
+      fixture.style.cssText = `position:fixed;inset:0 auto auto 0;width:${width}px`;
+      const titles = ["发布计划", "LongSessionTitleWithoutSpaces".repeat(4)];
+      fixture.innerHTML = titles.map(title => window.collieReportSource.originHTML({
+        title, agent: "Claude Code", machine: "Sample-Review-Computer",
+      }, text => text)).join("");
+      document.body.append(fixture);
+      try {
+        return [...fixture.children].map(row => {
+          const title = row.querySelector(".report-source-title");
+          const meta = row.querySelector(".report-source-meta");
+          const range = document.createRange();
+          range.selectNodeContents(meta);
+          const bounds = row.getBoundingClientRect();
+          return {
+            titleOverflow: title.scrollWidth - title.clientWidth,
+            titleEllipsis: getComputedStyle(title).textOverflow,
+            rowOverflow: row.scrollWidth - row.clientWidth,
+            metaFits: meta.scrollWidth === meta.clientWidth && [...range.getClientRects()].every(rect =>
+              rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+              && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1),
+          };
+        });
+      } finally {
+        fixture.remove();
+      }
+    }, width);
+    const [short, long] = sizes;
+    assert.equal(short.titleOverflow, 0, `short title fits in a ${width}px source row`);
+    assert.ok(long.titleOverflow > 0, `long title exceeds its own width in a ${width}px source row`);
+    assert.equal(long.titleEllipsis, "ellipsis");
+    assert.ok(sizes.every(size => size.metaFits && size.rowOverflow === 0),
+      `metadata and separators fit in a ${width}px source row`);
+  }
+}
+
 const server = createServer((req, res) => {
   if (req.method === "GET" && req.url === "/api/events?workers=summary") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
@@ -160,8 +200,9 @@ try {
         await checkDecisionLayout(page, mobile);
         await checkThreadQuestionLayout(page, mobile);
         await checkHeatmapLayout(page, mobile);
+        await checkReportSourceLayout(page, mobile ? [200, 270] : [484]);
         assert.deepEqual(errors, []);
-        console.log(`${label}: REST/SSE replay, decision cards, and heatmap layout passed`);
+        console.log(`${label}: REST/SSE replay, decision cards, heatmap, and report-source layout passed`);
       } finally {
         for (const stream of subscribers) stream.end();
         await context.close();

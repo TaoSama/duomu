@@ -737,11 +737,9 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   color: var(--t-meta); font-size: var(--fs-meta); line-height: var(--lh-ui);
 }
 .report-source-prefix { white-space: pre; }
-.report-source-details { display: flex; align-items: baseline; }
-.report-source-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.report-source-details { display: flex; flex-wrap: wrap; align-items: baseline; }
+.report-source-title { flex: none; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .report-source-meta { flex: none; max-width: 100%; white-space: break-spaces; overflow-wrap: anywhere; }
-/* Leave space for the title and its ellipsis when the metadata wraps. */
-.report-source-title + .report-source-meta { max-width: calc(100% - 2em); }
 
 .tools { display: flex; flex-direction: column; gap: 0; align-self: stretch; }
 .tool summary {
