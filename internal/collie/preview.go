@@ -73,7 +73,7 @@ func previewError(w http.ResponseWriter, status int) {
 	messages := map[int]string{
 		http.StatusNotFound:              "找不到这个文件",
 		http.StatusBadRequest:            "仅支持有效的 .html 或 .htm 文件",
-		http.StatusRequestEntityTooLarge: "文件超过 5 MB，无法预览",
+		http.StatusRequestEntityTooLarge: "文件超过 20 MB，无法预览",
 		http.StatusServiceUnavailable:    "文件所在的电脑不在线",
 		http.StatusNotImplemented:        "文件所在的电脑暂不支持多文件 HTML 预览",
 	}

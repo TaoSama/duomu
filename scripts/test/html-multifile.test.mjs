@@ -13,7 +13,7 @@ import { promisify } from "node:util";
 // For a devbox Chrome container, set COLLIE_TEST_PREVIEW_HOST to its host gateway.
 // COLLIE_TEST_CDP=http://127.0.0.1:9222 node --test scripts/test/html-multifile.test.mjs
 const endpoint = process.env.COLLIE_TEST_CDP;
-const fixture = `<!doctype html>
+const fixtureStart = `<!doctype html>
 <link rel="stylesheet" href="style.css">
 <script defer src="app.js"></script>
 <script type="module" src="mod.mjs"></script>
@@ -49,7 +49,9 @@ document.querySelector("#probe").onclick = async () => {
   };
   document.querySelector("#result").textContent = JSON.stringify(probe);
 };
-</script><!-- ${" ".repeat(4_700_000)} -->`;
+</script><!--`;
+const fixture = fixtureStart + " ".repeat((20 << 20) - Buffer.byteLength(fixtureStart) - 3) + "-->";
+assert.equal(Buffer.byteLength(fixture), 20 << 20);
 
 async function setup(t) {
   const temp = await mkdtemp(join(tmpdir(), "collie-preview-"));
@@ -154,7 +156,7 @@ test("the live Collie HTML reader loads a scoped multi-file prototype", { skip: 
     for (const mobile of [false, true]) {
       const context = await browser.newContext({
         viewport: mobile ? { width: 390, height: 844 } : { width: 1360, height: 870 },
-        isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce",
+        isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce", locale: "zh-CN",
       });
       try {
         const outside = [];

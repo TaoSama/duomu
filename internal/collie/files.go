@@ -20,7 +20,7 @@ import (
 // The HTML mode raises the text limit for the sandboxed file reader.
 const (
 	fileTextMax     = 1 << 20
-	fileHTMLMax     = 5 << 20
+	fileHTMLMax     = 20 << 20
 	fileImageMax    = 20 << 20
 	fileDownloadMax = 100 << 20
 )
@@ -129,7 +129,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !download && as == "html" && fi.Size() > fileHTMLMax {
-		writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 5 MB，无法预览"})
+		writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 20 MB，无法预览"})
 		return
 	}
 	if download && fi.Size() > fileDownloadMax {
@@ -161,7 +161,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(b) > fileHTMLMax {
-			writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 5 MB，无法预览"})
+			writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 20 MB，无法预览"})
 			return
 		}
 		if bytes.IndexByte(b[:min(len(b), 8000)], 0) >= 0 {

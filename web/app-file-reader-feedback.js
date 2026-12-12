@@ -70,7 +70,7 @@ collieApp.register(function* (shared) {
     shared.rvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
     if (f.oversized) {
       (0, shared.syncFileBar)("rv", { langLabel: "HTML", downloadable: canDl });
-      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 5 MB，无法预览。"}</p>`;
+      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 20 MB，无法预览。"}</p>`;
       return;
     }
     if (isHTML) {

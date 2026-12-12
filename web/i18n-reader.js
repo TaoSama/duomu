@@ -43,7 +43,7 @@
     "reader.notFoundSingle": ["在这台电脑上都没找到这个文件。", "File not found on this computer."],
     "reader.cachedPrefix": ["缓存内容 · ", "Cached · "],
     "reader.cachedTag": ["缓存内容 ·", "Cached ·"],
-    "reader.htmlTooLarge": ["HTML 文件超过 5 MB，无法预览。", "HTML file exceeds 5 MB and cannot be previewed."],
+    "reader.htmlTooLarge": ["HTML 文件超过 20 MB，无法预览。", "HTML file exceeds 20 MB and cannot be previewed."],
     "reader.notText": ["这个文件不是文本{tooBig}，没法在这里预览{canDl}。", "This file is not plain text{tooBig} and cannot be previewed here{canDl}."],
     "reader.tooBigPart": ["，也太大了", " and is too large"],
     "reader.canDlPart": ["（可点右上角下载原件）", " (click Download at top-right)"],

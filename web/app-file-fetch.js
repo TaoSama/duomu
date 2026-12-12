@@ -53,7 +53,7 @@ collieApp.register(function* (shared) {
     }
     if (v) return v.machine || (v.hub ? "!" + v.hub : "");
   }
-  const FILE_HTML_MAX = 5 << 20; // fileHTMLMax in files.go
+  const FILE_HTML_MAX = 20 << 20; // fileHTMLMax in files.go
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
   async function discardBody(res) {
     try { await res?.body?.cancel(); } catch {}
