@@ -121,6 +121,12 @@ func (s *Server) presentApproval(a Approval, pane string) Approval {
 		a.Choices = presentedCommandChoices(a.Choices, family, boundary)
 	}
 	a.CommandBoundary = boundary
+	if boundary == commandBoundaryOutbound {
+		if p := outboundMessagePreview(&a); p != nil {
+			s.enrichOutboundPreview(p)
+			a.MessagePreview = p
+		}
+	}
 	if s.sup == nil {
 		return a
 	}
@@ -136,11 +142,11 @@ func (s *Server) presentApproval(a Approval, pane string) Approval {
 }
 
 // attachApprovalOrigin enriches a node response without dropping fields the
-// hub does not know about. The frozen origin still requires the exact raw sig.
+// hub does not know about. The hub also resolves the preview's recipient ids
+// against its own extension data: the node has no such store, so without this
+// step remote cards could only show raw ids. The frozen origin still requires
+// the exact raw sig.
 func (s *Server) attachApprovalOrigin(raw []byte, pane, sigKey string) ([]byte, error) {
-	if s.sup == nil {
-		return raw, nil
-	}
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return nil, err
@@ -149,31 +155,43 @@ func (s *Server) attachApprovalOrigin(raw []byte, pane, sigKey string) ([]byte, 
 	if len(approvalRaw) == 0 || string(approvalRaw) == "null" {
 		return raw, nil
 	}
-	var sig string
-	sigRaw := root[sigKey]
-	if len(sigRaw) == 0 {
-		return raw, nil
-	}
-	if err := json.Unmarshal(sigRaw, &sig); err != nil {
-		return nil, err
-	}
-	sp := s.sup
-	sp.mu.Lock()
-	origin := sp.frozenApprovalOriginLocked(pane, sig)
-	sp.mu.Unlock()
-	if origin == nil {
-		return raw, nil
-	}
 	var approval map[string]json.RawMessage
 	if err := json.Unmarshal(approvalRaw, &approval); err != nil {
 		return nil, err
 	}
-	originRaw, err := json.Marshal(origin)
-	if err != nil {
-		return nil, err
+	if previewRaw := approval["message_preview"]; len(previewRaw) > 0 && string(previewRaw) != "null" {
+		var preview OutboundPreview
+		if err := json.Unmarshal(previewRaw, &preview); err != nil {
+			return nil, err
+		}
+		s.enrichOutboundPreview(&preview)
+		encoded, err := json.Marshal(preview)
+		if err != nil {
+			return nil, err
+		}
+		approval["message_preview"] = encoded
 	}
-	approval["origin"] = originRaw
-	approvalRaw, err = json.Marshal(approval)
+	if s.sup != nil {
+		var sig string
+		sigRaw := root[sigKey]
+		if len(sigRaw) != 0 {
+			if err := json.Unmarshal(sigRaw, &sig); err != nil {
+				return nil, err
+			}
+			sp := s.sup
+			sp.mu.Lock()
+			origin := sp.frozenApprovalOriginLocked(pane, sig)
+			sp.mu.Unlock()
+			if origin != nil {
+				originRaw, err := json.Marshal(origin)
+				if err != nil {
+					return nil, err
+				}
+				approval["origin"] = originRaw
+			}
+		}
+	}
+	approvalRaw, err := json.Marshal(approval)
 	if err != nil {
 		return nil, err
 	}

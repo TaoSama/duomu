@@ -73,6 +73,13 @@
 .approval-context-actions[hidden] { display: none; }
 .approval-context-actions .btn { margin: 0; text-decoration: none; }
 .approval-command-boundary { margin: 10px 18px 12px; color: var(--t-desc); font-size: var(--fs-small); line-height: var(--lh-ui); }
+.approval-preview { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0 18px 12px; padding: 10px 12px; border-radius: calc(8px * var(--round)); background: var(--bg-3); }
+.approval-preview-target, .approval-preview-mentions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; margin: 0; min-width: 0; font-size: var(--fs-small); line-height: var(--lh-ui); color: var(--t-secondary); }
+.approval-preview .k { flex: none; color: var(--t-meta); font-weight: var(--fw-medium); }
+.approval-preview-target .v { min-width: 0; color: var(--fg); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.approval-preview-mention { max-width: 100%; padding: 1px 7px; border: var(--bw) solid var(--line); border-radius: 999px; background: var(--bg); color: var(--fg); font-size: var(--fs-tiny); line-height: 1.5; overflow-wrap: anywhere; }
+.approval-preview-body { max-height: 32vh; overflow: auto; color: var(--fg); font-size: var(--fs-body); line-height: var(--lh-msg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-preview-truncated { margin: 0; color: var(--t-desc); font-size: var(--fs-small); line-height: var(--lh-ui); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .approval-context-actions .btn { min-height: 44px; }
 }

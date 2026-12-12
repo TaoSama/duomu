@@ -874,17 +874,18 @@ type Choice struct {
 }
 
 type Approval struct {
-	Title           string        `json:"title"`
-	Question        string        `json:"question"`
-	Choices         []Choice      `json:"choices"`
-	Hint            string        `json:"hint,omitempty"`
-	Screen          string        `json:"screen"`
-	Mark            *approvalMark `json:"mark,omitempty"`
-	Origin          *Quote        `json:"origin,omitempty"`
-	CommandBoundary string        `json:"command_boundary,omitempty"`
-	after           int           // lines of other text below the menu
-	cursors         int           // options marked with a selection cursor
-	width           int           // widest line on the captured screen, in terminal cells
+	Title           string           `json:"title"`
+	Question        string           `json:"question"`
+	Choices         []Choice         `json:"choices"`
+	Hint            string           `json:"hint,omitempty"`
+	Screen          string           `json:"screen"`
+	Mark            *approvalMark    `json:"mark,omitempty"`
+	Origin          *Quote           `json:"origin,omitempty"`
+	CommandBoundary string           `json:"command_boundary,omitempty"`
+	MessagePreview  *OutboundPreview `json:"message_preview,omitempty"`
+	after           int              // lines of other text below the menu
+	cursors         int              // options marked with a selection cursor
+	width           int              // widest line on the captured screen, in terminal cells
 	// idleBelow: the input box is under the menu, so the agent printed it.
 	idleBelow bool
 }

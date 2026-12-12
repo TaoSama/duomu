@@ -517,6 +517,7 @@ collieApp.register(function* (shared) {
         <button data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.CollieI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.CollieI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${(0, shared.approvalMarkHTML)(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
+      ${(0, shared.approvalPreviewHTML)(a)}
       ${shared.showRaw ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
       ${choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
         <div class="ask-keys"><button data-k="esc">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`

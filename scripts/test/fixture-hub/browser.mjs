@@ -103,6 +103,55 @@ async function checkHeatmapLayout(page, mobile) {
   assert.deepEqual(layout, { dayCount: 3, overflow: 0, axisOffset: 0 });
 }
 
+async function checkOutboundPreviewLayout(page, mobile) {
+  const layout = await page.evaluate(() => {
+    const fixture = document.createElement("section");
+    const longToken = "long_option_without_breaks_".repeat(12);
+    const longBody = "第一行内容，把外发消息的正文完整展示出来。\n".repeat(40);
+    fixture.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,600px)";
+    // Mirrors the .ask markup emitted by superAskHTML/askHTML with message_preview.
+    fixture.innerHTML = `<section class="ask" data-pane="w1:p1">
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">worker-1</span><span>需要你确认</span></div>
+      <div class="ask-q"><div class="q">Run this command?</div>
+        <div class="ctx"><pre class="ctx-code">lark-cli im +messages-send --chat-id oc_1 --text "..."</pre></div></div>
+      <p class="approval-command-boundary">这是外发操作，每次都需要确认，不会保存授权。</p>
+      <section class="approval-preview" data-message-preview="">
+        <p class="approval-preview-target" data-message-preview-target="group"><span class="k">发给</span><span class="v">${longToken}</span></p>
+        <p class="approval-preview-mentions"><span class="k">提及</span>
+          <span class="approval-preview-mention">@张三</span><span class="approval-preview-mention">@${longToken}</span></p>
+        <div class="approval-preview-body" role="group" aria-label="消息正文">${longBody}</div>
+        <p class="approval-preview-truncated">内容已截断，仅显示前面部分</p>
+      </section>
+      <div class="choices"><button class="choice"><span class="n">1</span><span class="l">允许</span></button>
+        <button class="choice"><span class="n">2</span><span class="l">不允许</span></button></div>
+    </section>`;
+    document.body.append(fixture);
+    try {
+      const preview = fixture.querySelector(".approval-preview");
+      const body = fixture.querySelector(".approval-preview-body");
+      const overflow = [...fixture.querySelectorAll(".ask, .approval-preview, .approval-preview-target, .approval-preview-mentions, .approval-preview-body, .choice .l")]
+        .map(node => node.scrollWidth - node.clientWidth);
+      return {
+        rendered: !!preview && getComputedStyle(preview).display === "flex",
+        overflow: Math.max(...overflow),
+        viewportOverflow: fixture.scrollWidth - fixture.clientWidth,
+        bodyScrolls: body.scrollHeight > body.clientHeight,
+        truncatedVisible: !!fixture.querySelector(".approval-preview-truncated")?.offsetParent,
+        mentionCount: fixture.querySelectorAll(".approval-preview-mention").length,
+      };
+    } finally {
+      fixture.remove();
+    }
+  });
+  assert.equal(layout.rendered, true);
+  assert.equal(layout.overflow, 0);
+  assert.equal(layout.viewportOverflow, 0);
+  assert.equal(layout.bodyScrolls, true);
+  assert.equal(layout.truncatedVisible, true);
+  assert.equal(layout.mentionCount, 2);
+  console.log(`outbound preview layout passed (${mobile ? "mobile" : "desktop"})`);
+}
+
 const server = createServer((req, res) => {
   if (req.method === "GET" && req.url === "/api/events?workers=summary") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
@@ -160,6 +209,7 @@ try {
         await checkDecisionLayout(page, mobile);
         await checkThreadQuestionLayout(page, mobile);
         await checkHeatmapLayout(page, mobile);
+        await checkOutboundPreviewLayout(page, mobile);
         assert.deepEqual(errors, []);
         console.log(`${label}: REST/SSE replay, decision cards, and heatmap layout passed`);
       } finally {
