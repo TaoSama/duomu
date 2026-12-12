@@ -150,12 +150,15 @@ collieApp.register(function* (shared) {
         <div class="kb-sets-inner">
           ${shared.kbOn() ? "" : offBannerHTML()}
           ${generalCardHTML(data)}
+          ${modelCardHTML()}
           <div id="kb-rules-mount"></div>
         </div>
       </div>
     </div>`;
     globalThis.CollieI18n?.applyDOM(body);
     bindDelegated();
+    const model = body.querySelector?.("#kb-model-card");
+    if (model) void hydrateModelCard(model, data);
     await shared.hydrateKBRules?.(shared.$("#kb-rules-mount"));
   }
 
@@ -192,6 +195,168 @@ collieApp.register(function* (shared) {
       fade.setAttribute("aria-checked", String(data.settings.auto_fade !== false));
       fade.disabled = false;
     }
+  }
+
+  function modelCardHTML() {
+    return `<section class="card set-sec" id="kb-model-card">
+      <header><div><h4>${ico("cpu")}${esc(tt("kb.secModel", "整理模型"))}</h4>
+        <p>${esc(tt("kb.modelDisclosure", "保存后，符合采集规则的档案内容将发送给所选提供方，用于生成摘要、知识主题和项目。"))}</p></div></header>
+      <div class="set-grid">
+        <label><span id="kb-model-provider-label">${esc(tt("kb.modelProvider", "提供方"))}</span><select id="kb-model-provider" disabled></select></label>
+        <label><span id="kb-model-name-label">${esc(tt("kb.modelName", "模型"))}</span><select id="kb-model-name" disabled></select></label>
+      </div>
+      <div class="kb-set-status">
+        <span class="kb-model-status" role="status"></span>
+        <button type="button" class="btn small" id="kb-model-retry" hidden>${esc(tt("kb.retry", "重试"))}</button>
+        <button type="button" class="btn small primary" id="kb-model-save" disabled>${esc(tt("kb.saveModel", "保存模型"))}</button>
+      </div>
+    </section>`;
+  }
+
+  async function hydrateModelCard(root, data) {
+    const api = shared.kbAPI;
+    const provider = root.querySelector("#kb-model-provider");
+    const model = root.querySelector("#kb-model-name");
+    const save = root.querySelector("#kb-model-save");
+    const retry = root.querySelector("#kb-model-retry");
+    const status = root.querySelector(".kb-model-status");
+    let providers = [], loadingProviders = false, saving = false, error = "", pollError = "";
+    let providersLoaded = false;
+    let cfg = data?.settings || {};
+    let editing = false, editVersion = cfg.version;
+    let providerOptions, modelOptions;
+    const option = (value, label, disabled = false) =>
+      `<option value="${esc(value)}"${disabled ? " disabled" : ""}>${esc(label)}</option>`;
+    const unavailable = (value) => tt("kb.modelUnavailableOption", "{name}（已失效）", { name: value });
+    const modelsFor = (id) => providers.find((entry) => entry.id === id)?.models || [];
+
+    function drawChoices(id, name) {
+      const choices = modelsFor(id);
+      const providerHTML = option("", tt("kb.modelPickProvider", "选择提供方")) +
+        providers.map((entry) => option(entry.id, window.collieSmallModel?.providerDisplayName?.(entry) || entry.name || entry.id)).join("") +
+        (id && !providers.some((entry) => entry.id === id) ? option(id, unavailable(id), true) : "");
+      if (providerOptions !== providerHTML) {
+        provider.innerHTML = providerOptions = providerHTML;
+      }
+      if (provider.value !== id) provider.value = id;
+      provider.disabled = saving || loadingProviders || (!providers.length && !id);
+      const modelHTML = option("", tt("kb.modelPick", "选择模型")) + choices.map((value) => option(value, value)).join("") +
+        (name && !choices.includes(name) ? option(name, unavailable(name), true) : "");
+      if (modelOptions !== modelHTML) {
+        model.innerHTML = modelOptions = modelHTML;
+      }
+      if (model.value !== name) model.value = name;
+      model.disabled = saving || loadingProviders || !choices.length;
+      for (const select of [provider, model]) {
+        select._pick?.setAttribute("aria-labelledby", select.id + "-label");
+        shared.syncPick?.(select);
+      }
+      save.disabled = saving || loadingProviders ||
+        (id ? !choices.includes(name) : !cfg.provider_id) ||
+        (id === (cfg.provider_id || "") && name === (cfg.model || ""));
+    }
+
+    function drawStatus(current) {
+      const generation = current?.generation || {};
+      const key = generation.state || "unbound";
+      const labels = {
+        paused: ["kb.generationPaused", "整理已暂停"],
+        unbound: ["kb.generationUnbound", "未配置整理模型"],
+        invalid: ["kb.generationInvalid", "已保存的模型不可用，请重新选择"],
+        ready: ["kb.generationReady", "整理已就绪"],
+        pending: ["kb.generationPending", "待整理任务 {n} 项"],
+        running: ["kb.generationRunning", "正在整理"],
+        error: ["kb.generationError", "整理遇到错误，可重试"],
+      };
+      const last = generation.last_run_at
+        ? " · " + tt("kb.generationLast", "上次完成于 {time}", { time: new Date(generation.last_run_at * 1000).toLocaleString() }) : "";
+      const hint = !providers.length && !loadingProviders ? tt("kb.modelNoProviders", "请先在「接入」中添加小模型提供方并勾选模型") :
+        provider.value && !modelsFor(provider.value).length && key !== "invalid"
+          ? tt("kb.modelNoChoices", "当前提供方暂无已勾选模型") : "";
+      const generationText = tt(...(labels[key] || labels.unbound), { n: generation.pending || 0 });
+      const text = error || pollError || (key === "invalid" || key === "error" ? generationText : hint || generationText) + last;
+      if (status.textContent !== text) status.textContent = text;
+      status.classList.toggle("kb-set-err", Boolean(error || pollError) || key === "error" || key === "invalid");
+      retry.hidden = key !== "error";
+      retry.disabled = saving;
+    }
+
+    async function loadProviders() {
+      loadingProviders = true;
+      try {
+        providers = (await api.modelProviders()).providers || [];
+        providersLoaded = true;
+        pollError = "";
+      } catch (err) {
+        providersLoaded = false;
+        pollError = err.message;
+      } finally {
+        loadingProviders = false;
+      }
+    }
+
+    function refresh(current) {
+      if (current?.settings) cfg = current.settings;
+      drawChoices(editing ? provider.value : cfg.provider_id || "", editing ? model.value : cfg.model || "");
+      drawStatus(current);
+    }
+
+    async function submit(retryFailed) {
+      if (saving) return;
+      const version = editing ? editVersion : cfg.version;
+      const selection = { version, provider_id: provider.value, model: model.value };
+      saving = true;
+      error = "";
+      refresh(data);
+      try {
+        data = shared.acceptKBSettings(await (retryFailed ? api.retryModel() : api.saveModel(selection)));
+        editing = false;
+        if (!retryFailed) shared.toast?.(tt("kb.saved", "已保存"));
+      } catch (err) {
+        error = err.message;
+        try { data = await shared.loadKBSettingsCard(); } catch (loadErr) { error += " · " + loadErr.message; }
+        if (err.status === 409) editVersion = data?.settings?.version;
+        await loadProviders();
+      } finally {
+        saving = false;
+        refresh(data);
+      }
+    }
+    provider.addEventListener("change", () => {
+      if (!editing) editVersion = cfg.version;
+      editing = true;
+      error = "";
+      drawChoices(provider.value, "");
+      drawStatus(data);
+    });
+    model.addEventListener("change", () => {
+      if (!editing) editVersion = cfg.version;
+      editing = true;
+      error = "";
+      refresh(data);
+    });
+    save.addEventListener("click", () => submit(false));
+    retry.addEventListener("click", () => submit(true));
+    await loadProviders();
+    refresh(data);
+    async function poll() {
+      if (!root.isConnected) return;
+      if (!saving) {
+        try {
+          const current = await shared.loadKBSettingsCard();
+          if (!providersLoaded || (current?.generation?.state === "invalid" && data?.generation?.state !== "invalid")) await loadProviders();
+          else pollError = "";
+          if (!saving) {
+            data = current;
+            refresh(data);
+          }
+        } catch (err) {
+          if (!saving) { pollError = err.message; drawStatus(data); }
+        }
+      }
+      if (root.isConnected) setTimeout(poll, 2500);
+    }
+    setTimeout(poll, 2500);
   }
 
   let delegated = false;

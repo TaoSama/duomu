@@ -37,6 +37,7 @@
   const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
+  const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" };
   const demoFetch = window.fetch.bind(window);
 
   window.fetch = async (input, init) => {
@@ -50,8 +51,10 @@
       data.kb_rev = 1;
       return kbJSON(data);
     }
-    if (p === "/api/super/kb/settings") {
-      return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" }, status: "on", status_error: "", rev: 1 });
+    if (p === "/api/super/kb/settings" || p === "/api/super/kb/model") {
+      if (init?.method === "POST") Object.assign(mockSettings, JSON.parse(init.body), { version: mockSettings.version + 1 });
+      return kbJSON({ settings: mockSettings, status: "on", status_error: "", rev: 1,
+        generation: { state: mockSettings.model ? "ready" : "unbound" } });
     }
     if (p === "/api/super/kb/retry") {
       return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "starting", rev: 2 });
@@ -104,6 +107,15 @@
       };
       if (!mockEntries.some((e) => e.object_id === promoted.object_id)) mockEntries.push(promoted);
       return kbJSON({ ok: true, entry: promoted });
+    }
+    if (p.startsWith("/api/kb/entries/") && p.endsWith("/sources")) {
+      const id = p.split("/")[4];
+      const sources = (mockTree[id] || []).map((source) => mockNodes.find((node) => node.id === source))
+        .filter((node) => node && ["chat", "doc"].includes(node.kind));
+      return kbJSON({ sources });
+    }
+    if (p.startsWith("/api/kb/entries/") && p.endsWith("/material")) {
+      return kbJSON({ material: "导航设计讨论记录：折叠状态保存到本地，下次打开时恢复。" });
     }
     if (p.startsWith("/api/kb/entries/") && p.endsWith("/summary")) {
       return kbJSON({ object_id: p.split("/")[4], summary: "# 摘要\n\n这是演示用的物化摘要正文。\n" });

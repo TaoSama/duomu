@@ -314,7 +314,12 @@
 .kb-set-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .kb-set-err { color: var(--danger); font-size: var(--fs-small); }
 .kb-set-desc { margin: 8px 0 0; }
-.kb-model-line { display: flex; align-items: center; gap: 8px; font-size: var(--fs-meta); color: var(--t-secondary); flex-wrap: wrap; }
+#kb-model-card select { width: 100%; min-width: 0; }
+.kb-model-status { flex: 1 1 180px; font-size: var(--fs-meta); color: var(--t-secondary); overflow-wrap: anywhere; }
+.kb-model-status.kb-set-err { color: var(--danger); }
+.kb-material > summary { min-height: var(--input-h); align-content: center; cursor: pointer; overflow-wrap: anywhere; }
+.kb-source-evidence { margin: 0 0 8px 17px; color: var(--t-secondary); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+.kb-material-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ─── mobile: single-column drill-in, 44px touch targets only here ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
@@ -333,6 +338,8 @@
   .kb-dialog { width: 100%; }
   .kb-sets-inner { padding: 14px 12px max(40px, env(safe-area-inset-bottom)); }
   .kb-set-actions { flex-wrap: wrap; row-gap: 8px; }
+  #kb-model-card .set-grid { grid-template-columns: minmax(0, 1fr); }
+  #kb-model-card :is(select, .pick, .btn), .kb-material > summary { min-height: 44px; }
   /* The button group never shrinks below its visual size and stays
      right-aligned; when the row cannot fit it wraps whole, leaving the
      status text to occupy the line above by itself. */

@@ -112,7 +112,7 @@ function rulesFixture() {
   return { shared, calls, hosts, history, click };
 }
 
-test("the rules mount renders every layered rule, retention inputs and the model card", async () => {
+test("the rules mount renders every layered rule and the retention inputs", async () => {
   const { shared, hosts } = rulesFixture();
   const mount = makeEl("kb-rules-mount");
   await shared.hydrateKBRules(mount);
@@ -125,7 +125,12 @@ test("the rules mount renders every layered rule, retention inputs and the model
   }
   assert.match(html, /id="kb-text-days"[^>]*value="365"/);
   assert.match(html, /id="kb-attachment-days"[^>]*value="30"/);
-  assert.match(html, /No organization model selected/);
+  await shared.renderKBSettingsPage();
+  const page = hosts.get("auto-body").innerHTML;
+  assert.match(page, /id="kb-model-provider"/);
+  assert.match(page, /id="kb-model-name"/);
+  assert.match(page, /id="kb-model-save" disabled/);
+  assert.ok(page.indexOf('id="kb-model-card"') < page.indexOf('id="kb-rules-mount"'));
 });
 
 test("snake_case rule ids render translated labels instead of bare internal keys", async () => {
@@ -294,6 +299,7 @@ test("a dirty draft restores the dirty action bar after a history-driven re-pain
 
   // Discarding resets the snapshot; later repaints stay synced.
   await click({ id: "kb-rules-reload", dataset: {} });
+  await new Promise((resolve) => setImmediate(resolve));
   await shared.hydrateKBRules(mount);
   assert.equal(writes, 2, "no dirty marking after the draft is reset");
 });
@@ -335,7 +341,10 @@ test("a frame patch skips the auto-fade switch while its save is in flight, then
   assert.equal(fadeBtn.disabled, false);
   assert.equal(fadeHost.attrs["aria-checked"], "false", "echo value written back");
 
-  // Once settled, a later patch adopts fresh server documents again.
+  // The in-flight GET can still return an older version after the POST.
+  await shared.refreshKBSettingsPage();
+  assert.equal(fadeHost.attrs["aria-checked"], "false");
+  shared.api = async () => ({ settings: { enabled: true, auto_fade: true, version: 9 }, status: "on" });
   await shared.refreshKBSettingsPage();
   assert.equal(fadeHost.attrs["aria-checked"], "true");
 });

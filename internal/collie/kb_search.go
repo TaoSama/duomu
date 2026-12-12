@@ -65,7 +65,14 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 			WHERE search_fts MATCH ? AND d.kind = ?
 			AND COALESCE(json_extract(d.route_json, '$.id'), '') NOT IN (
 				SELECT object_id FROM kb_objects WHERE status=?
-			)`
+			)
+			AND (d.doc_id NOT LIKE 'kb:generated:%' OR EXISTS (
+				SELECT 1 FROM kb_generated g JOIN kb_objects o ON o.object_id=g.source_id
+				JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
+					AND l.relation='derived_from' AND l.state='active'
+				WHERE d.doc_id='kb:generated:' || g.source_id || ':' || g.node_id
+					AND o.status IN ('active','fading') AND (o.expire_at=0 OR o.expire_at>unixepoch())
+			))`
 	args := []any{match, wantKind, kbObjectTrashed}
 	if kind != "" {
 		sqlQ += ` AND json_extract(d.route_json, '$.kind') = ?`

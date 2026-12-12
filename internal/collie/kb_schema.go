@@ -103,9 +103,38 @@ CREATE TABLE IF NOT EXISTS kb_jobs (
 CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
   ON kb_jobs(lane, object_id, input_hash) WHERE status IN ('pending','running');
 CREATE INDEX IF NOT EXISTS kb_jobs_due ON kb_jobs(status, next_run_at);
+
+CREATE TABLE IF NOT EXISTS kb_compress_projects (
+  object_id TEXT PRIMARY KEY,
+  input_hash TEXT NOT NULL,
+  projects TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kb_generated (
+  node_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  body TEXT NOT NULL,
+  PRIMARY KEY(node_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS kb_generated_source ON kb_generated(source_id);
+CREATE TRIGGER IF NOT EXISTS kb_delete_generated AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_compress_projects WHERE object_id=OLD.object_id;
+  DELETE FROM kb_generated WHERE source_id=OLD.object_id OR node_id=OLD.object_id;
+  DELETE FROM kb_links WHERE holder='pipeline' AND relation='derived_from'
+    AND (from_id=OLD.object_id OR to_id=OLD.object_id);
+END;
+CREATE TRIGGER IF NOT EXISTS kb_delete_contribution AFTER DELETE ON kb_generated BEGIN
+  DELETE FROM search_fts WHERE rowid IN (
+    SELECT id FROM search_docs WHERE doc_id='kb:generated:' || OLD.source_id || ':' || OLD.node_id
+  );
+  DELETE FROM search_docs WHERE doc_id='kb:generated:' || OLD.source_id || ':' || OLD.node_id;
+  DELETE FROM kb_objects WHERE object_id=OLD.node_id AND private=1 AND pinned=0
+    AND parent_id='' AND deleted_at=0
+    AND NOT EXISTS (SELECT 1 FROM kb_generated WHERE node_id=OLD.node_id);
+END;
 `
 
-const kbSchemaVersion = 3
+const kbSchemaVersion = 4
 
 // ensureKBSchema creates the KB tables once, applies append-only migrations
 // and records the schema revision. It is safe to call repeatedly; the
@@ -121,6 +150,9 @@ func ensureKBSchema(db *sql.DB) error {
 		return err
 	}
 	if err := migrateKBJobsDedupe(db); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS kb_jobs_generation ON kb_jobs(object_id, input_hash, lane)`); err != nil {
 		return err
 	}
 	_, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,

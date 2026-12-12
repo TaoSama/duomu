@@ -14,6 +14,8 @@ import (
 func (s *Server) kbRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/super/kb/settings", s.auth(http.HandlerFunc(s.saveKBSettings)))
 	mux.Handle("GET /api/super/kb/settings", s.auth(http.HandlerFunc(s.getKBSettings)))
+	mux.Handle("POST /api/super/kb/model", s.auth(http.HandlerFunc(s.saveKBModel)))
+	mux.Handle("POST /api/super/kb/model/retry", s.auth(http.HandlerFunc(s.retryKBGeneration)))
 	mux.Handle("GET /api/super/kb/rules", s.auth(http.HandlerFunc(s.getKBRules)))
 	mux.Handle("POST /api/super/kb/rules", s.auth(http.HandlerFunc(s.putKBRules)))
 	// Retry must stay outside kbOnly: it is the recovery path from the error
@@ -57,7 +59,7 @@ func (s *Server) kbOnly(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) getKBSettings(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 	kb := s.sup.kb
 	if kb == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
@@ -65,10 +67,17 @@ func (s *Server) getKBSettings(w http.ResponseWriter, _ *http.Request) {
 	}
 	settings := kb.currentSettings()
 	_, status, lastErr, rev := s.sup.kbStateView()
+	out := map[string]any{"settings": settings, "status": status, "status_error": lastErr, "rev": rev}
+	if master, device := s.identity(r); master || device != nil && device.Kind == "browser" {
+		generation, err := kb.generationStatus(settings, status)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		out["generation"] = generation
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"settings": settings, "status": status, "status_error": lastErr, "rev": rev,
-	})
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
@@ -93,13 +102,8 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	kb := sp.kb
-	if turningOn {
-		kb.start()
-	} else if turningOff {
-		kb.stop()
-	}
 	if turningOn || turningOff {
+		sp.kb.applyEnabled()
 		sp.refreshKBRouterFiles()
 	}
 
