@@ -288,33 +288,35 @@ collieApp.register(function* (shared) {
     if (document.getElementById("update-bar")) return;
     const bar = document.createElement("button");
     bar.id = "update-bar"; bar.type = "button";
-    bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
-    bar.onclick = () => reloadToLatest();
+    labelUpdateBar(bar);
+    bar.onclick = () => reloadToLatest(bar);
     document.body.append(bar);
     document.body.classList.add("has-update");
+  }
+  function labelUpdateBar(bar) {
+    const [key, fallback] = bar.disabled
+      ? ["side.hardReloading", "正在刷新到最新版本…"]
+      : ["common.updateAvailableBar", "Duomu 有新版本，点这里刷新"];
+    bar.textContent = globalThis.CollieI18n?.t(key) ?? fallback;
   }
   // One reload in flight: later build notes, bar clicks and controllerchange
   // events cannot stack a second update bar or reload.
   let reloading = false;
   const RELOAD_CONTROLLER_TIMEOUT_MS = 2500;
-  // Single reload entry for the automatic branch and the update bar. The
-  // three cases: no controller reloads at once; an already observed takeover
-  // or a registration with no installing/waiting worker also reloads at once
-  // (a controllerchange may have fired before this call, or there is no
-  // takeover to await); only a genuinely in-flight update waits for
-  // controllerchange, with the timeout keeping a missing event from stalling.
-  function reloadToLatest() {
+  // Explicit refreshes wait out slow precaching. Reloading while the old
+  // worker still controls the page would just reopen its cached shell.
+  function reloadToLatest(bar) {
     if (reloading) return;
     reloading = true;
     const sw = navigator.serviceWorker;
     if (!sw?.controller) { location.reload(); return; }
-    // A pending update() counts as in flight even before its worker reaches
-    // installing/waiting; once it settles with a waiting worker that worker
-    // keeps the wait, while a settled update with no new worker falls through
-    // to an immediate reload.
-    const updateInFlight = swUpdatePending ||
-      (!!swRegistration && !!(swRegistration.installing || swRegistration.waiting));
-    if (swControllerChanged || !updateInFlight) { location.reload(); return; }
+    const updateInFlight = () => swUpdatePending || swRegistration?.installing ||
+      swRegistration?.waiting || (bar && swRegistration?.active?.state === "activating");
+    if ((!bar && swControllerChanged) || !updateInFlight()) { location.reload(); return; }
+    if (bar) {
+      bar.disabled = true;
+      labelUpdateBar(bar);
+    }
     let settled = false;
     let timer = 0;
     const finish = () => {
@@ -328,11 +330,22 @@ collieApp.register(function* (shared) {
       if (document.hidden) {
         reloading = false;
         reloadDeferredWhileHidden = true;
+        if (bar) {
+          bar.disabled = false;
+          labelUpdateBar(bar);
+        }
         return;
       }
       location.reload();
     };
-    timer = setTimeout(finish, RELOAD_CONTROLLER_TIMEOUT_MS);
+    const onTimeout = () => {
+      if (bar && updateInFlight()) {
+        timer = setTimeout(onTimeout, RELOAD_CONTROLLER_TIMEOUT_MS);
+        return;
+      }
+      finish();
+    };
+    timer = setTimeout(onTimeout, RELOAD_CONTROLLER_TIMEOUT_MS);
     sw.addEventListener("controllerchange", finish);
   }
 
@@ -384,7 +397,7 @@ collieApp.register(function* (shared) {
     $$("[data-hdr-slots]").forEach((el) => { el._html = ""; });
     $$("select").forEach((sel) => { sel._html = ""; shared.syncPick?.(sel); });
     const bar = document.getElementById("update-bar");
-    if (bar) bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
+    if (bar) labelUpdateBar(bar);
     const toggle = shared.sidebarToggle;
     if (toggle) {
       const collapsed = $("#app")?.classList.contains("sidebar-collapsed");

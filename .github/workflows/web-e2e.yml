@@ -3,9 +3,9 @@ name: Web replay
 on:
   push:
     branches: ['**']
-    paths: ['internal/collie/**', 'web/**', 'scripts/test/fixture-hub/**', '.github/workflows/web-e2e.yml']
+    paths: ['internal/collie/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', '.github/workflows/web-e2e.yml']
   pull_request:
-    paths: ['internal/collie/**', 'web/**', 'scripts/test/fixture-hub/**', '.github/workflows/web-e2e.yml']
+    paths: ['internal/collie/**', 'web/**', 'scripts/test/fixture-hub/**', 'scripts/test/update-toast-browser.test.mjs', '.github/workflows/web-e2e.yml']
   workflow_dispatch:
 
 permissions:
@@ -35,6 +35,10 @@ jobs:
           COLLIE_TEST_PLAYWRIGHT="$RUNNER_TEMP/browser/node_modules/playwright" \
             COLLIE_FIXTURE_RECORDING="$RUNNER_TEMP/hub.jsonl" \
             go test ./internal/collie -run '^TestRecordFixtureHub$' -count=1 -v
+      - name: Verify the update toast during a release
+        run: |
+          COLLIE_TEST_PLAYWRIGHT="$RUNNER_TEMP/browser/node_modules/playwright" \
+            node --test scripts/test/update-toast-browser.test.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: synthetic-hub-recording
