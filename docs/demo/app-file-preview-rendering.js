@@ -340,18 +340,36 @@ collieApp.register(function* (shared) {
     }
   }
   function locateFileLine(body, line) {
-    const lineNo = Number(line) || 0;
-    const mapped = body.querySelector(`.fv-code .fv-line[data-source-line="${lineNo}"]`) ||
-      [...body.querySelectorAll("[data-source-line]")].find((el) => +(el.dataset.sourceEnd || el.dataset.sourceLine) >= lineNo);
+    locateFileRange(body, line, line);
+  }
+  // Mark every rendered row of the quoted span. Code and source-mapped
+  // Markdown carry line nodes; plain text only scrolls to the first line.
+  function locateFileRange(body, a, b) {
+    const lineNo = Number(a) || 0, endNo = Number(b) || lineNo;
+    const codeRows = [...body.querySelectorAll(".fv-code .fv-line[data-source-line]")];
+    const inCode = codeRows.some((el) => +el.dataset.sourceLine === lineNo);
+    let mapped;
+    if (inCode) {
+      codeRows.filter((el) => {
+        const n = +el.dataset.sourceLine;
+        return n >= lineNo && n <= endNo;
+      }).forEach((el) => el.setAttribute("data-located-line", ""));
+      mapped = codeRows.find((el) => +el.dataset.sourceLine === lineNo);
+    } else {
+      const nodes = [...body.querySelectorAll("[data-source-line]")];
+      nodes.filter((el) => +el.dataset.sourceLine <= endNo &&
+        +(el.dataset.sourceEnd || el.dataset.sourceLine) >= lineNo).forEach((el) => el.setAttribute("data-located-line", ""));
+      mapped = nodes.find((el) => +(el.dataset.sourceEnd || el.dataset.sourceLine) >= lineNo);
+    }
     let top;
     if (mapped) {
-      mapped.setAttribute("data-located-line", "");
       top = mapped.getBoundingClientRect().top;
     } else {
       // Plain text and larger previews have no gutter. Use the rendered text
       // position so wrapped lines still land where the file displays them.
       const pre = body.querySelector(".fv-pre");
       if (!pre) return;
+      let line = lineNo;
       const nodes = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
       for (let node; (node = nodes.nextNode()) && top === undefined;) {
         const text = node.textContent;
@@ -369,12 +387,43 @@ collieApp.register(function* (shared) {
     }
     if (top !== undefined) body.scrollTop += top - body.getBoundingClientRect().top - body.clientHeight / 3;
   }
+  // Quote fallback state: keep the excerpt the message already carries, retire
+  // the file tools and offer no action except "open current" on a proven change.
+  function renderCiteStale(path, machine, cite, variant) {
+    const body = (0, shared.$)("#fv-body");
+    syncFileBar("fv", {});
+    body.classList.remove("is-code");
+    body.classList.add("plain");
+    (0, shared.$)("#fv-name").textContent = baseFileName(path);
+    // The source computer stays visible even for the local machine; an
+    // unresolved quote only proves the raw header name, never a current machine.
+    const machineLabel = variant === "unresolved" ? (cite.node || "") : (0, shared.machineName)(machine || "");
+    (0, shared.$)("#fv-path").textContent = (machineLabel ? machineLabel + " · " : "") + path;
+    const t = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? zh;
+    const title = variant === "updated" ? t("cite.updatedTitle", "文件已更新") : t("cite.goneTitle", "暂时读不到原文");
+    const bodyText = variant === "updated"
+      ? t("cite.updatedBody", "这个文件在你引用后换了版本，下面是当时引用的片段。打开当前文件只展示最新内容，不会套用旧行号。")
+      : variant === "lost" ? t("cite.lostBody", "在这台电脑上都没找到这个文件，下面保留你当时引用的片段。")
+      : variant === "offline" ? t("cite.offlineBody", "{name} 当前不在线，无法核对版本；下面保留你当时引用的片段，稍后再试。", { name: (0, shared.machineName)(machine) })
+      : variant === "unresolved" ? t("cite.unresolved", "无法确认引用来自哪台电脑，已保留当时引用的片段。")
+      : t("cite.genericBody", "暂时读不到原文，无法核对版本；下面保留你当时引用的片段。");
+    const note = cite.note?.trim() ? `<div class="note">${(0, shared.esc)(t("cite.note", "意见：{note}", { note: cite.note.trim() }))}</div>` : "";
+    body.innerHTML = `<div class="stale-wrap">
+      <div class="stale-notice"><h3>${(0, shared.esc)(title)}</h3><p>${(0, shared.esc)(bodyText)}</p></div>
+      <div class="stale-excerpt"><pre>${(0, shared.esc)(cite.excerpt || "")}</pre>${note}</div>
+      ${variant === "updated" ? `<button type="button" class="open-current">${collieIcons.svg("external-link")}${(0, shared.esc)(t("cite.openCurrent", "打开当前文件"))}</button>` : ""}
+    </div>`;
+    body.querySelector(".open-current")?.addEventListener("click", () => {
+      // Keep the stale excerpt in the previous history step; back returns to it.
+      (0, shared.openFile)(path, false, { machine, newStep: true });
+    });
+  }
   async function openFile(path, fromHistory = false, options = {}) {
     const { machine, fallback = false, origin, relative = false, inPane = false, scrollTop, imageURL = "", alt = "", line = 0,
-      directory = path.endsWith("/"), directoryRoot } = options;
+      directory = path.endsWith("/"), directoryRoot, cite = null, offline = false, unresolved = false, newStep = false } = options;
     if (!(0, shared.startReaderFile)(path, options, fromHistory)) return;
     const sameMachine = machine !== undefined;
-    if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
+    if (!cite && !relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
     abortFileLoad();
     fileImageZoom = null;
@@ -386,12 +435,21 @@ collieApp.register(function* (shared) {
     shared.feedbackOrigin = context;
     (0, shared.loadTargetDefault)();
     body.classList.remove("is-code");
+    body.classList.remove("plain");
     const isHTML = shared.HTML_EXT.test(path), initMachine = machine ?? (0, shared.fileContextMachine)();
     syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine, fallback) });
     (0, shared.$)("#fv-name").textContent = alt || (directoryRoot ? path.split("/").at(-1) : baseFileName(path));
     (0, shared.$)("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
-    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot });
+    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, newStep });
+    if (cite && unresolved) {
+      renderCiteStale(path, "", cite, "unresolved");
+      return;
+    }
+    if (cite && directory) {
+      renderCiteStale(path, initMachine, cite, "generic");
+      return;
+    }
     if (directory && (directoryRoot || (sameMachine && !fallback))) {
       if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
       (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
@@ -408,9 +466,14 @@ collieApp.register(function* (shared) {
     const ctl = fileAbort = new AbortController();
     let f = null;
     try {
-      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0, reader: true, cacheReader: true, searchOffline: !fixed, signal: ctl.signal });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0,
+        reader: true, cacheReader: !cite, searchOffline: !fixed, signal: ctl.signal });
     } catch (e) {
       if (seq !== fileSeq || ctl.signal.aborted) return;
+      if (cite) {
+        renderCiteStale(path, initMachine, cite, offline ? "offline" : "generic");
+        return;
+      }
       syncFileBar("fv", {});
       if (directory) (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
       else body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
@@ -420,11 +483,25 @@ collieApp.register(function* (shared) {
     }
     if (seq !== fileSeq) return;
     if (!f && directory) {
+      if (cite) {
+        renderCiteStale(path, initMachine, cite, "lost");
+        return;
+      }
       (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
       return;
     }
-    if (!f) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${tries.length > 1 ? (globalThis.CollieI18n?.t("reader.notFoundMulti") ?? "在各台电脑上都没找到这个文件。") : (globalThis.CollieI18n?.t("reader.notFoundSingle") ?? "在这台电脑上都没找到这个文件。")}</p>`; return; }
+    if (!f) {
+      if (cite) {
+        renderCiteStale(path, initMachine, cite, offline ? "offline" : "lost");
+        return;
+      }
+      syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${tries.length > 1 ? (globalThis.CollieI18n?.t("reader.notFoundMulti") ?? "在各台电脑上都没找到这个文件。") : (globalThis.CollieI18n?.t("reader.notFoundSingle") ?? "在这台电脑上都没找到这个文件。")}</p>`; return;
+    }
     if (f.kind === "directory") {
+      if (cite) {
+        renderCiteStale(path, f.machine ?? "", cite, "generic");
+        return;
+      }
       if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
       (0, shared.openFileDirectory)(path, f.machine ?? "", directoryRoot, fromHistory);
       return;
@@ -439,11 +516,19 @@ collieApp.register(function* (shared) {
     const wHref = (0, shared.feedbackFileLink)(path, f.machine || "", sameMachine);
     fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false, sameMachine };
     if (f.oversized) {
+      if (cite) {
+        renderCiteStale(path, fvCur.machine, cite, "generic");
+        return;
+      }
       syncFileBar("fv", { langLabel: "HTML", downloadable: canDl });
       body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 5 MB，无法预览。"}</p>`;
       return;
     }
     if (isHTML && !line) {
+      if (cite) {
+        renderCiteStale(path, fvCur.machine, cite, "generic");
+        return;
+      }
       const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
       if (seq !== fileSeq) return;
       (0, shared.initQuoteFile)(cur, f, body, text, version, "fv");
@@ -453,12 +538,20 @@ collieApp.register(function* (shared) {
       return;
     }
     if (f.kind === "image") {
+      if (cite) {
+        renderCiteStale(path, fvCur.machine, cite, "generic");
+        return;
+      }
       syncFileBar("fv", { downloadable: canDl, wideHref: wHref });
       fileUrl = URL.createObjectURL(new Blob([f.blob], { type: (0, shared.imgMime)(path) }));
       (0, shared.showFileImage)(fileUrl, baseFileName(path), (0, shared.imgMime)(path) === "image/svg+xml");
       return;
     }
     if (f.kind !== "text" && !(line && f.kind === "html")) {
+      if (cite) {
+        renderCiteStale(path, fvCur.machine, cite, "generic");
+        return;
+      }
       syncFileBar("fv", { downloadable: canDl });
       const tooBig = f.size > 20 << 20 ? (globalThis.CollieI18n?.t("reader.tooBigPart") ?? "，也太大了") : "";
       const canDlPart = canDl ? (globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
@@ -467,10 +560,21 @@ collieApp.register(function* (shared) {
     }
     const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
     if (seq !== fileSeq) return;
+    if (cite) {
+      if (!version) {
+        renderCiteStale(path, cur.machine, cite, "generic");
+        return;
+      }
+      if (version !== cite.version) {
+        renderCiteStale(path, cur.machine, cite, "updated");
+        return;
+      }
+    }
     (0, shared.initQuoteFile)(cur, f, body, text, version, "fv");
     const truncated = f.size > f.blob.size;
     fvCur.rawText = text;
     fvCur.truncated = truncated;
+    const outOfRange = !!cite && truncated && cite.a > 0 && cite.a > text.replace(/\r\n/g, "\n").split("\n").length;
     const cut = truncated ? `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.previewTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
     if (shared.MD_EXT.test(path)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: canDl, wideHref: wHref });
@@ -480,9 +584,21 @@ collieApp.register(function* (shared) {
       syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wideHref: wHref, wrapable: true });
     }
     (0, shared.bindQuoteRoot)(cur, "fv");
-    body.scrollTop = scrollTop ?? 0;
     body.scrollLeft = 0;
-    if (line && scrollTop === undefined) locateFileLine(body, line);
+    if (cite && cite.a && outOfRange) {
+      // The notice sits above the preview so it is visible without scrolling
+      // past a long truncated body; the quoted rows cannot be marked anyway.
+      body.scrollTop = scrollTop ?? 0;
+      body.insertAdjacentHTML("afterbegin", `<p class="fv-note cite-out-of-range">${(0, shared.esc)(globalThis.CollieI18n?.t("cite.outOfRange") ?? "引用位置不在预览范围内")}</p>`);
+    } else if (cite && cite.a) {
+      // Marking always runs, even when a saved scroll position drives the scroll.
+      locateFileRange(body, cite.a, cite.b);
+      if (scrollTop !== undefined) body.scrollTop = scrollTop;
+    } else {
+      if (line) locateFileLine(body, line);
+      if (scrollTop !== undefined) body.scrollTop = scrollTop;
+      else if (!line) body.scrollTop = 0;
+    }
   }
 
   (0, shared.$)("#fv-wrap")?.addEventListener("click", toggleWrap);

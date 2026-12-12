@@ -22,6 +22,16 @@ collieApp.register(function* (shared) {
   // new-tab behavior so two views can sit side by side.
   const standaloneAppWindow = () => globalThis.navigator?.standalone === true ||
     (typeof matchMedia === "function" && !!matchMedia("(display-mode: standalone)")?.matches);
+  // A quote header's display name proves no identity: a renamed computer's old
+  // name can be taken over by another one. Only the stable machine id written
+  // by new quotes is trusted; name-only legacy quotes stay unresolved and
+  // never trigger a read on a same-named machine.
+  function resolveCiteMachine(machineID) {
+    if (machineID === undefined) return null;
+    const m = (shared.state.machines || []).find((x) => (x.id || "") === machineID);
+    if (!m) return null;
+    return { machine: m.id || "", offline: !(m.local || m.online) };
+  }
   document.addEventListener("click", (e) => {
     const wide = e.target.closest("#fv-wide");
     if (wide && e.button === 0 && !e.defaultPrevented &&
@@ -94,6 +104,24 @@ collieApp.register(function* (shared) {
       (0, shared.openLightbox)(items, index);
       return;
     }
+    const citeLink = e.target.closest("a[data-cite-path]");
+    if (citeLink) {
+      e.preventDefault();
+      const d = citeLink.dataset;
+      const cite = {
+        node: d.citeNode, machine: d.citeMachine, path: d.citePath, version: d.citeVersion,
+        a: Number(d.citeA) || 0, b: Number(d.citeB) || 0,
+        excerpt: d.citeExcerpt || "",
+        note: citeLink.closest(".re")?.querySelector(".q-r")?.textContent || "",
+      };
+      const resolved = resolveCiteMachine(d.citeMachine);
+      if (!resolved) {
+        (0, shared.openFile)(d.citePath, false, { cite, source: citeLink, unresolved: true });
+        return;
+      }
+      (0, shared.openFile)(d.citePath, false, { machine: resolved.machine, offline: resolved.offline, cite, source: citeLink });
+      return;
+    }
     const a = e.target.closest("a.fpath");
     if (a) {
       e.preventDefault();
@@ -158,16 +186,16 @@ collieApp.register(function* (shared) {
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile, pendingCarriedClose; // as runIdx and runShut
   const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false, newStep = false } = {}) {
     clearTimeout(paneTimer);
     (0, shared.clearDirectoryView)();
     if (!fromHistory && deliveryTask) fileSource = null;
     const previous = (0, shared.$)("#app").classList.contains("has-file") && atFileStep() && history.state.file;
-    const replace = !relative && previous;
+    const replace = !relative && !newStep && previous;
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
     const carried = (fromHistory ? history.state.file : previous)?.carried;
-    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, start, carried };
+    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, start, carried };
     // Restore the file width without counting a run that this step closes.
     const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run && !history.state?.reader) || !(0, shared.roomFor)("file"));
     if (yieldRun) (0, shared.closeRun)();
@@ -314,8 +342,10 @@ collieApp.register(function* (shared) {
       return;
     }
     const stepped = shared.navCur !== fileIdx && (f.scrollTop != null || shared.fileHistory.has(shared.navCur));
+    const citeChanged = Boolean(f.cite) !== Boolean(fileEntry.cite) ||
+      (f.cite && (f.cite.version !== fileEntry.cite?.version || f.cite.a !== fileEntry.cite?.a || f.unresolved !== fileEntry.unresolved));
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
-        fileEntry.fallback !== f.fallback || fileEntry.line !== f.line || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || stepped) {
+        fileEntry.fallback !== f.fallback || fileEntry.line !== f.line || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || citeChanged || stepped) {
       fileIdx = shared.navCur;
       if (f.deliveryDiff) (0, shared.openDeliveryDiff)(f.deliveryTask, null, true);
       else if (f.deliveryTask) (0, shared.openDeliveryPR)(f.deliveryTask, null, true);

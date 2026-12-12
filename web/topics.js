@@ -90,7 +90,7 @@
 
   const CHAIN_MAX_HOPS = 12;
   const isTalk = (e) => e && (e.role === "user" || e.role === "collie");
-  const FILE_QUOTE_HEADER_RE = /^\[引用 \d+\] [^\r\n]+ · (?:第 \d+(?:–\d+)? 行|「[^\r\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\r\n]+ 读取）\r?\n/;
+  const FILE_QUOTE_HEADER_RE = /^\[引用 \d+\] [^\r\n]+ · (?:第 \d+(?:–\d+)? 行|「[^\r\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?(?: · 机器 [^\r\n（]+)?（[^\r\n]+ 读取）\r?\n/;
   const CHAT_QUOTE_HEADER_RE = /^\[引用 \d+\] 聊天消息 ([a-zA-Z0-9_-]+) · [^\r\n]+ · [^\r\n]+\r?\n/;
   const QUOTE_BODY_RE = /^(?:> [^\r\n]*(?:\r?\n|$))+/;
   const QUOTE_NOTE_RE = /^意见：[^\r\n]*(?:\r?\n|$)/;

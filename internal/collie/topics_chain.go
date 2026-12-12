@@ -7,7 +7,7 @@ import (
 
 var (
 	chatQuoteHeaderRe = regexp.MustCompile("^\\[引用 \\d+\\] 聊天消息 ([a-zA-Z0-9_-]+) · [^\\r\\n]+ · [^\\r\\n]+\\r?\\n")
-	fileQuoteHeaderRe = regexp.MustCompile("^\\[引用 \\d+\\] [^\\r\\n]+ · (?:第 \\d+(?:–\\d+)? 行|「[^\\r\\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\\r\\n]+ 读取）\\r?\\n")
+	fileQuoteHeaderRe = regexp.MustCompile("^\\[引用 \\d+\\] [^\\r\\n]+ · (?:第 \\d+(?:–\\d+)? 行|「[^\\r\\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?(?: · 机器 [^\\r\\n（]+)?（[^\\r\\n]+ 读取）\\r?\\n")
 	quoteBlockBodyRe  = regexp.MustCompile("^(?:> [^\\r\\n]*(?:\\r?\\n|$))+")
 	quoteBlockNoteRe  = regexp.MustCompile("^意见：[^\\r\\n]*(?:\\r?\\n|$)")
 )
