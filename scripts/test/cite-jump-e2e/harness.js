@@ -54,6 +54,9 @@
         { id: "devnode", name: "devnode", local: false, online: false, hub: false },
         { id: "dup-one", name: "dup", local: false, online: true, hub: false },
         { id: "dup-two", name: "dup", local: false, online: true, hub: false },
+        // node-a was renamed away from "old-box"; node-b now owns that display name.
+        { id: "node-a", name: "new-name", local: false, online: true, hub: false },
+        { id: "node-b", name: "old-box", local: false, online: true, hub: false },
       ],
       shells: [], ok: true,
     };
@@ -61,6 +64,7 @@
   // Citation e2e file scenarios, switched via __e2e.setFileScenario.
   let fileScenario = "match";
   let fileCalls = 0, directoryCalls = 0;
+  const fileURLs = [];
   const FILE_LINES = [
     "package main",
     "",
@@ -75,16 +79,16 @@
     "\treturn \"ok\"",
     "}",
   ];
-  const fileResponse = (version, kind = "text") => {
-    const text = FILE_LINES.join("\n") + "\n";
-    return new Response(text, { status: 200, headers: {
+  const LONG_LINES = Array.from({ length: 120 }, (_, i) => `line ${i + 1}`);
+  const MD_LINES = ["# Doc", "", "See [the other file](other.md) for details.", "", "More text."];
+  const fileResponse = (version, kind = "text", { text = FILE_LINES.join("\n") + "\n", path = "/tmp/cite-sample.go", truncated = false } = {}) =>
+    new Response(text, { status: 200, headers: {
       "content-type": "text/plain",
       "X-File-Kind": kind,
       "X-File-Version": version,
-      "X-File-Size": String(new Blob([text]).size),
-      "X-File-Path": "/tmp/cite-sample.go",
+      "X-File-Size": String(truncated ? new Blob([text]).size + 1024 * 1024 : new Blob([text]).size),
+      "X-File-Path": path,
     } });
-  };
 
   class FakeES {
     static instances = [];
@@ -155,10 +159,18 @@
     if (p === "/api/file/directory") { directoryCalls++; return json({ entries: [] }); }
     if (p === "/api/file") {
       fileCalls++;
+      fileURLs.push(url.search);
       if (fileScenario === "lost") return json({ error: "在这台电脑上都没找到这个文件。" }, 404);
       if (fileScenario === "offline") return Promise.reject(new TypeError("Failed to fetch"));
       if (fileScenario === "directory") return Promise.resolve(fileResponse("3f9a1c2", "directory"));
       if (fileScenario === "binary") return Promise.resolve(fileResponse("3f9a1c2", "download"));
+      if (fileScenario === "truncated") {
+        return Promise.resolve(fileResponse("3f9a1c2", "text", { text: LONG_LINES.join("\n") + "\n", truncated: true }));
+      }
+      if (fileScenario === "markdown") {
+        if (!url.search.includes("doc.md")) return Promise.resolve(fileResponse("3f9a1c2", "text", { text: "other file\n", path: "/tmp/other.md" }));
+        return Promise.resolve(fileResponse("3f9a1c2", "text", { text: MD_LINES.join("\n") + "\n", path: "/tmp/doc.md" }));
+      }
       return Promise.resolve(fileResponse(fileScenario === "updated" ? "8ab44d0" : "3f9a1c2"));
     }
     if (method === "POST") return json({ ok: true });
@@ -268,11 +280,18 @@
     grow,
     dom,
     raw: state,
-    setFileScenario: (name) => { fileScenario = name; fileCalls = 0; directoryCalls = 0; },
+    setFileScenario: (name) => { fileScenario = name; fileCalls = 0; directoryCalls = 0; fileURLs.length = 0; },
     fileCounters: () => ({ fileCalls, directoryCalls }),
+    fileURLs: () => [...fileURLs],
     // A quote header exactly like file-quotes.js format() emits on send.
-    quoteText(node = "hub") {
-      return `[引用 1] ${node}:/tmp/cite-sample.go · 第 4–6 行 · 版本 3f9a1c2（12:00 读取）\n> fmt.Println("line 4")\n> fmt.Println("line 5")\n> fmt.Println("line 6")\n意见：核对这三行`;
+    quoteText(node = "hub", { machine = node === "hub" ? "" : node, proven = true, a = 4, b = 6, path = "/tmp/cite-sample.go" } = {}) {
+      const range = a === b ? `第 ${a} 行` : `第 ${a}–${b} 行`;
+      const provenance = proven ? ` · 机器 ${machine || "本机"}` : "";
+      return `[引用 1] ${node}:${path} · ${range} · 版本 3f9a1c2${provenance}（12:00 读取）\n> fmt.Println("line 4")\n> fmt.Println("line 5")\n> fmt.Println("line 6")\n意见：核对这三行`;
+    },
+    // Legacy headers carry only a display name and no stable machine id.
+    legacyQuoteText(node = "hub") {
+      return this.quoteText(node, { proven: false });
     },
     async nextFrame() {
       for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));

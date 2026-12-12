@@ -225,21 +225,20 @@ test("citation jump: chat quote rolls back to the original message and flashes i
   });
 });
 
-test("citation jump: ambiguous or unknown machines keep the excerpt without reading anything", { skip: !canRunBrowser }, async () => {
+test("citation jump: legacy headers without a machine id never read, even on a unique current name", { skip: !canRunBrowser }, async () => {
   const { chromium } = createRequire(import.meta.url)(playwrightPath);
   await withServer(async (origin) => {
     const h = await launch(chromium, { width: 1280, height: 900 });
     const page = h.page;
     try {
       await h.goto(origin);
-      for (const node of ["dup", "ghost", ""]) {
+      for (const node of ["dup", "ghost", "bare", "old-box"]) {
         await page.evaluate((n) => {
           const e = window.__e2e;
           e.setFileScenario("match");
-          const text = n
-            ? e.quoteText(n)
-            // A header without a machine prefix: nothing the reader can resolve.
-            : e.quoteText("hub").replace("[引用 1] hub:", "[引用 1] ");
+          const text = n === "bare"
+            ? e.legacyQuoteText("hub").replace("[引用 1] hub:", "[引用 1] ")
+            : e.legacyQuoteText(n);
           e.setEntries([e.talkEntry("user", text, { ago: 2 })]);
         }, node);
         await page.evaluate(() => window.__e2e.nextFrame());
@@ -249,11 +248,37 @@ test("citation jump: ambiguous or unknown machines keep the excerpt without read
         const counters = await page.evaluate(() => window.__e2e.fileCounters());
         assert.deepEqual(counters, { fileCalls: 0, directoryCalls: 0 }, `node ${JSON.stringify(node)} must not trigger reads`);
         const pathText = await page.locator("#fv-path").innerText();
-        if (node) assert.match(pathText, new RegExp(node.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " · /tmp/cite-sample.go"));
-        else assert.equal(pathText, "/tmp/cite-sample.go", "an empty header name gets no fabricated machine prefix");
+        if (node === "bare") assert.equal(pathText, "/tmp/cite-sample.go", "an empty header name gets no fabricated machine prefix");
+        else assert.match(pathText, new RegExp(node.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " · /tmp/cite-sample.go"));
         await page.keyboard.press("Escape");
         await page.waitForSelector("#app.has-file", { state: "detached" });
       }
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: a proven machine id follows the renamed device instead of the same-named one", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => {
+        const e = window.__e2e;
+        e.setFileScenario("match");
+        // Header display name is old-box (now node-b's name); the id proves node-a.
+        e.setEntries([e.talkEntry("user", e.quoteText("old-box", { machine: "node-a" }), { ago: 2 })]);
+      });
+      await page.evaluate(() => window.__e2e.nextFrame());
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
+      const urls = await page.evaluate(() => window.__e2e.fileURLs());
+      assert.equal(urls.some((q) => q.includes("machine=node-a")), true, "reads follow the stable id node-a");
+      assert.equal(urls.some((q) => q.includes("machine=node-b")), false, "must never read the same-named node-b");
+      assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3);
+      assert.match(await page.locator("#fv-path").innerText(), /^new-name · /, "the path shows the device's current name");
       assert.deepEqual(h.errors, []);
     } finally { await h.close(); }
   });
@@ -322,6 +347,92 @@ test("citation jump: back and forward restores the citation highlight from histo
       await page.goForward();
       await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
       assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3, "cite context survived the history round trip");
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: opening the current file keeps the stale excerpt one history step back", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => window.__e2e.setFileScenario("updated"));
+      await seedQuote(page, "hub");
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector(".stale-wrap", { timeout: 5000 });
+      await page.locator(".open-current").click();
+      await page.waitForSelector("#fv-body .fv-line", { timeout: 5000 });
+      assert.equal(await page.locator(".stale-wrap").count(), 0);
+      // Back returns to the stale step with the full excerpt, not a closed pane.
+      await page.goBack();
+      await page.waitForSelector(".stale-wrap", { timeout: 5000 });
+      const lines = await page.locator(".stale-excerpt pre").innerText();
+      assert.deepEqual(lines.split("\n"), ['fmt.Println("line 4")', 'fmt.Println("line 5")', 'fmt.Println("line 6")']);
+      // Forward reopens the current file without any stale highlight.
+      await page.goForward();
+      await page.waitForSelector("#fv-body .fv-line", { timeout: 5000 });
+      assert.equal(await page.locator(".fv-line[data-located-line]").count(), 0);
+      assert.match(await page.locator("#fv-path .fv-ver").innerText(), /8ab44d0/);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: returning from a relative link re-marks the quoted range with the saved scroll", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => {
+        const e = window.__e2e;
+        e.setFileScenario("markdown");
+        e.setEntries([e.talkEntry("user", e.quoteText("hub", { path: "/tmp/doc.md", a: 1, b: 1 }), { ago: 2 })]);
+      });
+      await page.evaluate(() => window.__e2e.nextFrame());
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      await page.waitForSelector("#app.has-file [data-located-line]", { timeout: 5000 });
+      assert.ok(await page.locator("#fv-body [data-located-line]").count() >= 1);
+      // The relative navigation writes scrollTop into the cite history entry.
+      await page.locator("#fv-body a[data-relative-file]").first().click();
+      await page.waitForFunction(() => document.querySelector("#fv-path")?.textContent.includes("other.md"), null, { timeout: 5000 });
+      await page.goBack();
+      await page.waitForSelector("#app.has-file [data-located-line]", { timeout: 5000 });
+      assert.ok(await page.locator("#fv-body [data-located-line]").count() >= 1,
+        "the quoted range is marked again even though the entry carries a saved scrollTop");
+      assert.match(await page.locator("#fv-path").innerText(), /doc\.md/);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: the out-of-preview-range notice stays visible at the top of a long file", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => {
+        const e = window.__e2e;
+        e.setFileScenario("truncated");
+        e.setEntries([e.talkEntry("user", e.quoteText("hub", { a: 150, b: 160 }), { ago: 2 })]);
+      });
+      await page.evaluate(() => window.__e2e.nextFrame());
+      await page.locator("#super-thread a[data-cite-path]").first().click();
+      const notice = await page.waitForSelector(".cite-out-of-range", { timeout: 5000 });
+      assert.equal(await page.locator(".fv-line[data-located-line]").count(), 0);
+      const visible = await page.evaluate((el) => {
+        const body = document.querySelector("#fv-body");
+        const r = el.getBoundingClientRect(), b = body.getBoundingClientRect();
+        return r.top >= b.top - 1 && r.bottom <= b.bottom + 1 && r.height > 0;
+      }, notice);
+      assert.equal(visible, true, "the notice is inside the visible reader area without scrolling");
+      assert.equal(await page.locator("#fv-body").evaluate((b) => b.scrollTop), 0);
       assert.deepEqual(h.errors, []);
     } finally { await h.close(); }
   });

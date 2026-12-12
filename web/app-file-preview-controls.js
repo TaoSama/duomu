@@ -22,15 +22,14 @@ collieApp.register(function* (shared) {
   // new-tab behavior so two views can sit side by side.
   const standaloneAppWindow = () => globalThis.navigator?.standalone === true ||
     (typeof matchMedia === "function" && !!matchMedia("(display-mode: standalone)")?.matches);
-  // A sent quote only proves the display name in its text header. Resolve it
-  // against the current fleet by id or name with a unique match; empty,
-  // aliased, duplicated or unknown names stay unresolved so the reader never
-  // opens a same-named file on another computer.
-  function resolveCiteMachine(node) {
-    if (!node) return null;
-    const hits = (shared.state.machines || []).filter((m) => m.id === node || m.name === node);
-    if (hits.length !== 1) return null;
-    const m = hits[0];
+  // A quote header's display name proves no identity: a renamed computer's old
+  // name can be taken over by another one. Only the stable machine id written
+  // by new quotes is trusted; name-only legacy quotes stay unresolved and
+  // never trigger a read on a same-named machine.
+  function resolveCiteMachine(machineID) {
+    if (machineID === undefined) return null;
+    const m = (shared.state.machines || []).find((x) => (x.id || "") === machineID);
+    if (!m) return null;
     return { machine: m.id || "", offline: !(m.local || m.online) };
   }
   document.addEventListener("click", (e) => {
@@ -110,12 +109,12 @@ collieApp.register(function* (shared) {
       e.preventDefault();
       const d = citeLink.dataset;
       const cite = {
-        node: d.citeNode, path: d.citePath, version: d.citeVersion,
+        node: d.citeNode, machine: d.citeMachine, path: d.citePath, version: d.citeVersion,
         a: Number(d.citeA) || 0, b: Number(d.citeB) || 0,
         excerpt: d.citeExcerpt || "",
         note: citeLink.closest(".re")?.querySelector(".q-r")?.textContent || "",
       };
-      const resolved = resolveCiteMachine(d.citeNode);
+      const resolved = resolveCiteMachine(d.citeMachine);
       if (!resolved) {
         (0, shared.openFile)(d.citePath, false, { cite, source: citeLink, unresolved: true });
         return;
@@ -187,12 +186,12 @@ collieApp.register(function* (shared) {
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile, pendingCarriedClose; // as runIdx and runShut
   const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false, newStep = false } = {}) {
     clearTimeout(paneTimer);
     (0, shared.clearDirectoryView)();
     if (!fromHistory && deliveryTask) fileSource = null;
     const previous = (0, shared.$)("#app").classList.contains("has-file") && atFileStep() && history.state.file;
-    const replace = !relative && previous;
+    const replace = !relative && !newStep && previous;
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
     const carried = (fromHistory ? history.state.file : previous)?.carried;

@@ -414,12 +414,13 @@ collieApp.register(function* (shared) {
       ${variant === "updated" ? `<button type="button" class="open-current">${collieIcons.svg("external-link")}${(0, shared.esc)(t("cite.openCurrent", "打开当前文件"))}</button>` : ""}
     </div>`;
     body.querySelector(".open-current")?.addEventListener("click", () => {
-      (0, shared.openFile)(path, false, { machine });
+      // Keep the stale excerpt in the previous history step; back returns to it.
+      (0, shared.openFile)(path, false, { machine, newStep: true });
     });
   }
   async function openFile(path, fromHistory = false, options = {}) {
     const { machine, fallback = false, origin, relative = false, inPane = false, scrollTop, imageURL = "", alt = "", line = 0,
-      directory = path.endsWith("/"), directoryRoot, cite = null, offline = false, unresolved = false } = options;
+      directory = path.endsWith("/"), directoryRoot, cite = null, offline = false, unresolved = false, newStep = false } = options;
     if (!(0, shared.startReaderFile)(path, options, fromHistory)) return;
     const sameMachine = machine !== undefined;
     if (!cite && !relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
@@ -440,7 +441,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#fv-name").textContent = alt || (directoryRoot ? path.split("/").at(-1) : baseFileName(path));
     (0, shared.$)("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
-    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved });
+    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, newStep });
     if (cite && unresolved) {
       renderCiteStale(path, "", cite, "unresolved");
       return;
@@ -583,12 +584,21 @@ collieApp.register(function* (shared) {
       syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wideHref: wHref, wrapable: true });
     }
     (0, shared.bindQuoteRoot)(cur, "fv");
-    body.scrollTop = scrollTop ?? 0;
     body.scrollLeft = 0;
-    if (cite && cite.a) {
-      if (outOfRange) body.insertAdjacentHTML("beforeend", `<p class="fv-note muted">${(0, shared.esc)(globalThis.CollieI18n?.t("cite.outOfRange") ?? "引用位置不在预览范围内")}</p>`);
-      else if (scrollTop === undefined) locateFileRange(body, cite.a, cite.b);
-    } else if (line && scrollTop === undefined) locateFileLine(body, line);
+    if (cite && cite.a && outOfRange) {
+      // The notice sits above the preview so it is visible without scrolling
+      // past a long truncated body; the quoted rows cannot be marked anyway.
+      body.scrollTop = scrollTop ?? 0;
+      body.insertAdjacentHTML("afterbegin", `<p class="fv-note cite-out-of-range">${(0, shared.esc)(globalThis.CollieI18n?.t("cite.outOfRange") ?? "引用位置不在预览范围内")}</p>`);
+    } else if (cite && cite.a) {
+      // Marking always runs, even when a saved scroll position drives the scroll.
+      locateFileRange(body, cite.a, cite.b);
+      if (scrollTop !== undefined) body.scrollTop = scrollTop;
+    } else {
+      if (line) locateFileLine(body, line);
+      if (scrollTop !== undefined) body.scrollTop = scrollTop;
+      else if (!line) body.scrollTop = 0;
+    }
   }
 
   (0, shared.$)("#fv-wrap")?.addEventListener("click", toggleWrap);

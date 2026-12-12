@@ -85,6 +85,8 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-body.wrap-on .fv-pre.fv-large { white-space: pre-wrap; overflow-wrap: anywhere; }
 #fv-wrap[aria-pressed="true"], #rv-wrap[aria-pressed="true"] { background: var(--bg-3); color: var(--fg); }
 .fv-body.is-code .fv-note { margin: 0; padding: 10px 16px 20px; border-top: var(--bw) solid var(--line); background: var(--bg); }
+.fv-note.cite-out-of-range { margin-top: 0; padding: 10px 16px; background: var(--attn-soft); color: var(--attn); border-bottom: var(--bw) solid var(--line); }
+.fv-body.is-code .fv-note.cite-out-of-range { border-top: 0; }
 .fv-body:has(> .fv-img) { overflow: hidden; padding: 0; }
 .fv-img { position: relative; display: flex; height: 100%; }
 .fv-img-stage {

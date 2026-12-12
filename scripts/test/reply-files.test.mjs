@@ -291,7 +291,7 @@ test("reader reveals the line selected in a relative file reference", () => {
   assert.equal(body.scrollTop, 400);
 });
 
-test("citation clicks only trust a unique fleet match and keep the raw excerpt", () => {
+test("citation clicks only trust the stable machine id and keep the raw excerpt", () => {
   const listeners = new Map(), opens = [];
   const shared = {
     $: () => ({ addEventListener() {} }),
@@ -301,6 +301,8 @@ test("citation clicks only trust a unique fleet match and keep the raw excerpt",
       { id: "devnode", name: "devnode", local: false, online: false },
       { id: "dup-one", name: "dup", local: false, online: true },
       { id: "dup-two", name: "dup", local: false, online: true },
+      { id: "node-a", name: "new-name", local: false, online: true },
+      { id: "node-b", name: "old-box", local: false, online: true },
     ] },
     openFile: (...args) => opens.push(args),
   };
@@ -317,10 +319,10 @@ test("citation clicks only trust a unique fleet match and keep the raw excerpt",
   });
   vm.runInContext(readFileSync(new URL("../../web/app-file-preview-controls.js", import.meta.url), "utf8"), context);
 
-  function click(node) {
+  function click(dataset) {
     const citeLink = {
-      dataset: { citeNode: node, citePath: "/tmp/cite-sample.go", citeVersion: "3f9a1c2", citeA: "4", citeB: "6",
-        citeExcerpt: "line 4\nline 5\nline 6" },
+      dataset: { citeNode: "head", citePath: "/tmp/cite-sample.go", citeVersion: "3f9a1c2", citeA: "4", citeB: "6",
+        citeExcerpt: "line 4\nline 5\nline 6", ...dataset },
       closest: (selector) => selector === ".re"
         ? { querySelector: (s) => s === ".q-r" ? { textContent: "核对这三行" } : null }
         : null,
@@ -332,24 +334,35 @@ test("citation clicks only trust a unique fleet match and keep the raw excerpt",
   }
   const lastOptions = () => opens.at(-1)[2];
 
-  click("devnode");
-  assert.equal(opens.at(-1)[0], "/tmp/cite-sample.go");
+  // Proven ids follow the fleet record, including the local machine and an offline node.
+  click({ citeMachine: "devnode" });
   assert.equal(lastOptions().machine, "devnode");
   assert.equal(lastOptions().offline, true);
   assert.equal(lastOptions().unresolved, undefined);
   assert.equal(lastOptions().cite.excerpt, "line 4\nline 5\nline 6");
   assert.equal(lastOptions().cite.note, "核对这三行");
 
-  click("hub-host");
+  click({ citeMachine: "" });
   assert.equal(lastOptions().machine, "");
   assert.equal(lastOptions().offline, false);
 
-  for (const bad of ["", "dup", "ghost"]) {
-    click(bad);
-    assert.equal(lastOptions().unresolved, true, `node ${JSON.stringify(bad)} must stay unresolved`);
-    assert.equal(lastOptions().machine, undefined);
-    assert.equal(lastOptions().cite.excerpt, "line 4\nline 5\nline 6");
-  }
+  // A renamed device is followed by id, while node-b owns the header's old display name.
+  click({ citeNode: "old-box", citeMachine: "node-a" });
+  assert.equal(lastOptions().machine, "node-a");
+  assert.equal(lastOptions().unresolved, undefined);
+
+  // Unknown ids cannot be matched to a current machine.
+  click({ citeMachine: "ghost" });
+  assert.equal(lastOptions().unresolved, true);
+  assert.equal(lastOptions().machine, undefined);
+
+  // Legacy headers without an id never trust a display name, even when it is unique.
+  click({ citeNode: "old-box" });
+  assert.equal(lastOptions().unresolved, true, "a unique current name is not identity proof");
+  assert.equal(lastOptions().machine, undefined);
+  click({ citeNode: "dup" });
+  assert.equal(lastOptions().unresolved, true);
+  assert.equal(lastOptions().cite.excerpt, "line 4\nline 5\nline 6");
 });
 
 test("the stale citation view always names the source machine and keeps excerpt line breaks", () => {

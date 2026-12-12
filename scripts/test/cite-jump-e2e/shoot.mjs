@@ -37,7 +37,7 @@ const seedQuote = (page, node = "hub") => page.evaluate((n) => {
 }, node);
 const seedBareHeader = (page) => page.evaluate(() => {
   const e = window.__e2e;
-  e.setEntries([e.talkEntry("user", e.quoteText("hub").replace("[引用 1] hub:", "[引用 1] "), { ago: 2 })]);
+  e.setEntries([e.talkEntry("user", e.legacyQuoteText("hub").replace("[引用 1] hub:", "[引用 1] "), { ago: 2 })]);
 });
 const nextFrame = (page) => page.evaluate(() => window.__e2e.nextFrame());
 
@@ -83,6 +83,15 @@ await shoot("impl-unresolved-desktop.png", {
 await shoot("impl-binary-desktop.png", {
   width: 1440, height: 900, touch: false, scenario: "binary",
   action: (p) => p.locator("#super-thread a[data-cite-path]").first().click().then(() => p.waitForSelector(".stale-wrap")),
+});
+await shoot("impl-outofrange-desktop.png", {
+  width: 1440, height: 900, touch: false, scenario: "truncated",
+  action: (p) => p.evaluate(() => {
+    const e = window.__e2e;
+    e.setEntries([e.talkEntry("user", e.quoteText("hub", { a: 150, b: 160 }), { ago: 2 })]);
+  }).then(() => nextFrame(p))
+    .then(() => p.locator("#super-thread a[data-cite-path]").first().click())
+    .then(() => p.waitForSelector(".cite-out-of-range")),
 });
 await shoot("impl-jump-tablet.png", {
   width: 834, height: 1112, touch: false, scenario: "match",
