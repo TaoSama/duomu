@@ -62,9 +62,7 @@ func larkDocURL(raw string) string {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname())
-	if host != "feishu.cn" && !strings.HasSuffix(host, ".feishu.cn") &&
-		host != "larksuite.com" && !strings.HasSuffix(host, ".larksuite.com") &&
-		host != "larkoffice.com" && !strings.HasSuffix(host, ".larkoffice.com") {
+	if !larkHostAllowed(host) {
 		return ""
 	}
 	return u.String()

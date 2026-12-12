@@ -224,7 +224,7 @@
       }
 
       const trig = trigger || "/ai";
-      return `<div class="card conv-card${topicRoot ? " lark-topic-conv" : ""}">
+      return `<div class="card conv-card${topicRoot ? " lark-topic-conv" : ""}" data-conv-id="${esc(c.id)}">
         <div class="card-h conv-head${topicRoot ? " lark-topic-head" : ""}${workbench ? " wb-conv-head" : ""}">
           ${topicRoot ? `<button type="button" class="icon-btn conv-back lark-topic-back" data-lark-back aria-label="${esc(tx("inbox.backConv", null, "返回会话"))}" title="${esc(tx("inbox.backConv", null, "返回会话"))}">${ico("chevron-left")}</button>`
             : `<button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(tx("inbox.backList", null, "返回会话列表"))}" title="${esc(tx("inbox.backList", null, "返回会话列表"))}">${ico("chevron-left")}</button>`}

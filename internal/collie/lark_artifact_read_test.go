@@ -1,0 +1,216 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type fakeLarkArtifactReply struct {
+	raw string
+	err error
+}
+
+type fakeLarkArtifactCLI struct {
+	mu      sync.Mutex
+	calls   [][]string
+	replies []fakeLarkArtifactReply
+	onCall  func(int)
+}
+
+func (f *fakeLarkArtifactCLI) run(ctx context.Context, args []string) ([]byte, error) {
+	f.mu.Lock()
+	i := len(f.calls)
+	f.calls = append(f.calls, slices.Clone(args))
+	reply := f.replies[i]
+	f.mu.Unlock()
+	if f.onCall != nil {
+		f.onCall(i)
+	}
+	return []byte(reply.raw), reply.err
+}
+
+func (f *fakeLarkArtifactCLI) allCalls() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
+}
+
+func fakeLarkEnvelope(t *testing.T, identity string, data any) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"ok": true, "identity": identity, "data": data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func fakeLarkFailure(identity, kind, subtype, secret string) string {
+	raw, _ := json.Marshal(map[string]any{"ok": false, "identity": identity,
+		"error": map[string]string{"type": kind, "subtype": subtype, "message": secret}})
+	return string(raw)
+}
+
+func larkFlag(args []string, name string) string {
+	for i := range args {
+		if args[i] == name && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func TestLarkArtifactReadDocumentAnchorsAndRefreshes(t *testing.T) {
+	cli := &fakeLarkArtifactCLI{}
+	s := &Server{larkArtifactRun: cli.run}
+	blockRef, ok := parseLarkArtifact("https://team.feishu.cn/docx/doc1?view=full#block_2")
+	if !ok {
+		t.Fatal("parse block share")
+	}
+	cli.replies = []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc1", "revision_id": 8, "content": `<p id="block_2">first</p>`}})},
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc1", "revision_id": 9, "content": `<p id="block_2">second</p>`}})},
+	}
+	first, err := s.readLarkArtifact(t.Context(), blockRef)
+	if err != nil || first.Content != `<p id="block_2">first</p>` || first.RevisionID != 8 || first.Location.BlockID != "block_2" {
+		t.Fatalf("first read = %+v, %v", first, err)
+	}
+	second, err := s.readLarkArtifact(t.Context(), blockRef)
+	if err != nil || second.Content != `<p id="block_2">second</p>` || len(cli.allCalls()) != 2 {
+		t.Fatalf("fresh read = %+v, %v; calls=%d", second, err, len(cli.allCalls()))
+	}
+	args := cli.allCalls()[0]
+	if got := larkFlag(args, "--doc"); got != "https://team.feishu.cn/docx/doc1?view=full" ||
+		larkFlag(args, "--scope") != "section" || larkFlag(args, "--start-block-id") != "block_2" ||
+		larkFlag(args, "--as") != "user" || larkFlag(args, "--detail") != "with-ids" {
+		t.Fatalf("document arguments = %v", args)
+	}
+
+	shareRef, _ := parseLarkArtifact("https://team.feishu.cn/docx/doc1#share-selection-1")
+	shareCLI := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+		"document_id": "doc1", "content": `<fragment>shared text</fragment>`}})}}}
+	s = &Server{larkArtifactRun: shareCLI.run}
+	got, err := s.readLarkArtifact(t.Context(), shareRef)
+	if err != nil || got.Location.BlockID != "share-selection-1" {
+		t.Fatalf("share read = %+v, %v", got, err)
+	}
+	args = shareCLI.allCalls()[0]
+	if larkFlag(args, "--doc") != shareRef.share.URL || slices.Contains(args, "--scope") {
+		t.Fatalf("share anchor was not delegated intact: %v", args)
+	}
+}
+
+func TestLarkArtifactReadSheetPreservesRequestedLocation(t *testing.T) {
+	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"spreadsheet_token": "sht1", "title": "Roadmap", "sheets": []map[string]any{
+			{"sheet_id": "tab1", "title": "Overview"}, {"sheet_id": "tab2", "title": "Details"},
+		}})},
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"spreadsheet_token": "sht1", "sheet_id": "tab2",
+			"annotated_csv": "[row=2] name,value\n[row=3] alpha,42", "actual_range": "B2:C3",
+			"row_indices": []int{2, 3}, "col_indices": []string{"B", "C"}, "has_more": true})},
+	}}
+	s := &Server{larkArtifactRun: cli.run}
+	ref, _ := parseLarkArtifact("https://team.feishu.cn/sheets/sht1?sheet=tab2&range=B2:C4")
+	got, err := s.readLarkArtifact(t.Context(), ref)
+	if err != nil || got.Title != "Roadmap" || got.Location.SheetID != "tab2" || got.Location.SheetTitle != "Details" ||
+		got.Location.RequestedRange != "B2:C4" || got.Location.ActualRange != "B2:C3" || !got.Truncated ||
+		len(got.RowIndices) != 2 || !slices.Equal(got.ColIndices, []string{"B", "C"}) || !strings.Contains(got.Content, "alpha,42") {
+		t.Fatalf("sheet read = %+v, %v", got, err)
+	}
+	args := cli.allCalls()[1]
+	if larkFlag(args, "--sheet-id") != "tab2" || larkFlag(args, "--range") != "B2:C4" || larkFlag(args, "--as") != "user" {
+		t.Fatalf("sheet arguments = %v", args)
+	}
+}
+
+func TestLarkArtifactReadWikiRoutesToResolvedObject(t *testing.T) {
+	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"node": map[string]any{
+			"node_token": "wik1", "obj_type": "docx", "obj_token": "doc9", "title": "Resolved"}})},
+		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+			"document_id": "doc9", "content": `<h1 id="block9">Body</h1>`}})},
+	}}
+	s := &Server{larkArtifactRun: cli.run}
+	ref, _ := parseLarkArtifact("https://team.feishu.cn/wiki/wik1?from=share#block9")
+	got, err := s.readLarkArtifact(t.Context(), ref)
+	if err != nil || got.ArtifactID != ref.id || got.ShareID != ref.share.ID || got.Kind != "docx" || got.Content == "" {
+		t.Fatalf("wiki read = %+v, %v", got, err)
+	}
+	args := cli.allCalls()[1]
+	if larkFlag(args, "--doc") != "https://team.feishu.cn/docx/doc9?from=share" || larkFlag(args, "--start-block-id") != "block9" {
+		t.Fatalf("resolved document arguments = %v", args)
+	}
+}
+
+func TestLarkArtifactReadRejectsIdentityPermissionAndShapeFailures(t *testing.T) {
+	ref, _ := parseLarkArtifact("https://team.feishu.cn/docx/doc1")
+	for _, tc := range []struct {
+		name, raw string
+		runErr    error
+		want      int
+	}{
+		{"bot identity", fakeLarkEnvelope(t, "bot", map[string]any{"document": map[string]any{"document_id": "doc1", "content": "secret"}}), nil, 409},
+		{"missing scope", fakeLarkFailure("user", "auth", "app_scope_not_applied", "secret-scope"), nil, 409},
+		{"expired token", fakeLarkFailure("user", "auth", "access_token_expired", "secret-token"), nil, 409},
+		{"permission", fakeLarkFailure("user", "api", "permission_denied", "secret-permission"), nil, 403},
+		{"permission mentioning token", fakeLarkFailure("user", "api", "permission_denied", "access token does not have permission"), nil, 403},
+		{"not found", fakeLarkFailure("user", "api", "not_found", "secret-missing"), nil, 404},
+		{"malformed", "not-json", nil, 502},
+		{"process failure", "", errors.New("private stderr"), 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{larkArtifactRun: func(context.Context, []string) ([]byte, error) { return []byte(tc.raw), tc.runErr }}
+			got, err := s.readLarkArtifact(t.Context(), ref)
+			var readErr *larkArtifactReadError
+			if !errors.As(err, &readErr) || readErr.status != tc.want || got.Content != "" ||
+				strings.Contains(readErr.text, "secret") || strings.Contains(readErr.text, "private stderr") {
+				t.Fatalf("result = %+v, error = %+v; want %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLarkArtifactReadRejectsUnsupportedInvalidAndOversizedInput(t *testing.T) {
+	calls := 0
+	s := &Server{larkArtifactRun: func(context.Context, []string) ([]byte, error) {
+		calls++
+		return nil, nil
+	}}
+	fileRef, _ := parseLarkArtifact("https://team.feishu.cn/file/file1")
+	if _, err := s.readLarkArtifact(t.Context(), fileRef); larkErrorStatus(err) != 422 || calls != 0 {
+		t.Fatalf("unsupported read: status=%d calls=%d", larkErrorStatus(err), calls)
+	}
+	badRange, _ := parseLarkArtifact("https://team.feishu.cn/sheets/sht1?sheet=tab1&range=tab1!A1:B2")
+	if _, err := s.readLarkArtifact(t.Context(), badRange); larkErrorStatus(err) != 422 || calls != 0 {
+		t.Fatalf("invalid range: status=%d calls=%d", larkErrorStatus(err), calls)
+	}
+	huge := `{"ok":true,"identity":"user","data":{"padding":"` + strings.Repeat("x", maxLarkArtifactOutput) + `"}}`
+	s.larkArtifactRun = func(context.Context, []string) ([]byte, error) { return []byte(huge), nil }
+	if _, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1")); larkErrorStatus(err) != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized output status = %d, %v", larkErrorStatus(err), err)
+	}
+}
+
+func mustLarkRef(t *testing.T, raw string) larkArtifactRef {
+	t.Helper()
+	ref, ok := parseLarkArtifact(raw)
+	if !ok {
+		t.Fatalf("invalid fixture %q", raw)
+	}
+	return ref
+}
+
+func larkErrorStatus(err error) int {
+	var readErr *larkArtifactReadError
+	if errors.As(err, &readErr) {
+		return readErr.status
+	}
+	return 0
+}

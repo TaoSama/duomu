@@ -15,7 +15,7 @@ function appSection(start, end) {
   return app.slice(first, last);
 }
 
-function deliveryPanel(result, linked) {
+function deliveryPanel(result, linked, reader) {
   const requests = [], opened = [];
   let onReaderClose, focused;
   const close = { addEventListener() {} }, note = {};
@@ -38,15 +38,16 @@ function deliveryPanel(result, linked) {
     addEventListener(name, callback) { this.events[name] = callback; },
   };
   const context = vm.createContext({
-    window: { collieIcons: ctx.window.collieIcons },
+    window: { collieIcons: ctx.window.collieIcons, collieLarkReader: reader },
     document: { querySelector: selector => selector === "#task-delivery" ? sheet : { classList: { contains: () => false } } },
-    location: { hash: "#/collie" }, AbortController, URLSearchParams, CSS: { escape: String },
+    location: { hash: "#/collie" }, AbortController, URL, URLSearchParams, CSS: { escape: String },
     MutationObserver: class {
       constructor(callback) { onReaderClose = callback; }
       observe() {}
       disconnect() {}
     },
   });
+  vm.runInContext(readFileSync(new URL("../../web/app-lark-artifact-core.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8"), context);
   const trigger = { focus: () => { focused = trigger; } };
   const taskPanel = { hidden: false, querySelector: () => trigger };
@@ -89,6 +90,10 @@ function deliveryPanel(result, linked) {
       onReaderClose();
       assert.equal(sheet.open, true);
       assert.equal(focused, row);
+    },
+    clickLark(artifact, share) {
+      const button = { dataset: { larkArtifact: artifact, larkShare: share } };
+      contents.events.click({ target: { closest: key => key === "[data-delivery-lark]" ? button : null } });
     },
   };
 }
@@ -254,4 +259,55 @@ test("task delivery shows a retry for a failed read and reloads the same task", 
     path: "/api/super/task/delivery?path=tasks%2Fbuild.md", body: undefined,
   }));
   assert.equal(panel.sheet.open, true);
+});
+
+test("external Feishu artifacts render per share and open the multi-tab reader", async () => {
+  const calls = [];
+  const reader = {
+    openTask: (p) => calls.push(["open", p]),
+    applyExternalArtifacts: (list) => calls.push(["gate", list]),
+  };
+  const panel = deliveryPanel({
+    status: "unknown",
+    external_artifacts: [
+      {
+        id: "lark-doc1", name: "分工表", kind: "docx", provider: "feishu",
+        canonical_url: "https://team.feishu.cn/docx/doc1",
+        shares: [
+          { id: "shr-a", url: "https://team.feishu.cn/docx/doc1#embed-one" },
+          { id: "shr-b", url: "https://team.feishu.cn/sheets/sht1?sheet=t1&range=H4" },
+        ],
+      },
+    ],
+  }, undefined, reader);
+  await panel.start("tasks/division.md");
+  assert.match(panel.html, /飞书产物/);
+  assert.match(panel.html, /data-delivery-lark/);
+  assert.match(panel.html, /data-lark-artifact="lark-doc1"/);
+  assert.match(panel.html, /data-lark-share="shr-b"/);
+  assert.match(panel.html, />H4</);
+  const sharesHTML = panel.html.split('<div class="lk-delivery-shares">')[1];
+  assert.equal(sharesHTML.split(ctx.window.collieIcons.svg("file-text")).length - 1, 2);
+  panel.clickLark("lark-doc1", "shr-b");
+  assert.equal(panel.sheet.open, false);
+  assert.equal(calls[0][0], "gate");
+  const open = calls.find((c) => c[0] === "open")[1];
+  assert.equal(open.task, "tasks/division.md");
+  assert.equal(open.artifact, "lark-doc1");
+  assert.equal(open.share, "shr-b");
+  assert.equal(open.shareMeta.id, "shr-b");
+  assert.equal(open.shareMeta.url, "https://team.feishu.cn/sheets/sht1?sheet=t1&range=H4");
+});
+
+test("an explicit empty external_artifacts array clears the reader but null does not", async () => {
+  const gates = [];
+  const reader = { openTask() {}, applyExternalArtifacts: (list) => gates.push(list) };
+  const cleared = deliveryPanel({ status: "none", external_artifacts: [] }, undefined, reader);
+  await cleared.start();
+  assert.deepEqual(gates, [[]]);
+  assert.doesNotMatch(cleared.html, /飞书产物/);
+
+  const untouched = deliveryPanel({ status: "none" }, undefined, reader);
+  await untouched.start();
+  assert.deepEqual(gates, [[]]); // no new gate call for omitted field
 });

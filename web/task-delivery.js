@@ -38,6 +38,41 @@
       ? { ...file, old: file.version !== head || newest.get(origin(file)) !== index } : file);
   }
 
+  function larkAnchorLabel(raw, location) {
+    return window.collieLarkCore?.anchorLabel(raw, location) || "";
+  }
+
+  function externalArtifactsSection(external, esc) {
+    if (!Array.isArray(external) || !external.length) return "";
+    const kindLabel = (a) => {
+      const kind = String(a.kind || a.external_type || "");
+      if (kind === "sheet" || kind === "bitable") return tx("larkReader.kindSheet", "飞书电子表格");
+      if (kind === "wiki") return tx("larkReader.kindWiki", "知识库文档");
+      if (kind === "docx" || kind === "doc" || kind === "docs") return tx("larkReader.kindDoc", "飞书文档");
+      return a.name || tx("deliv.larkArtifacts", "飞书产物");
+    };
+    const items = external.map((a) => {
+      const isSheet = /sheet|bitable/.test(String(a.kind || a.external_type || ""));
+      const icon = isSheet ? "table-2" : "file-text";
+      const shares = (a.shares || []).map((s) => {
+        const anchor = larkAnchorLabel(s.url, null);
+        const label = anchor || tx("deliv.larkRead", "阅读正文");
+        return `<button type="button" class="chip tp-chip lk-delivery-share" data-delivery-lark
+            data-lark-artifact="${esc(a.id)}" data-lark-share="${esc(s.id)}" title="${esc(s.url || "")}">
+            ${svg(icon)}<span>${esc(label)}</span>${svg("chevron-right")}</button>`;
+      }).join("");
+      return `<li class="lk-delivery-artifact">
+        <div class="lk-delivery-head">${svg(icon)}<span><small>${esc(kindLabel(a))}</small>
+          <strong>${esc(a.name || a.canonical_url || "")}</strong></span></div>
+        <div class="lk-delivery-shares">${shares}</div>
+      </li>`;
+    }).join("");
+    return `<section class="task-delivery-artifacts lk-delivery" aria-labelledby="task-delivery-lark">
+      <h4 id="task-delivery-lark">${esc(tx("deliv.larkArtifacts", "飞书产物"))}</h4>
+      <ul>${items}</ul>
+    </section>`;
+  }
+
   function create(panel, { api, busy, esc, openPR, openDiff, openArtifact, reopenPanel }) {
     const sheet = document.querySelector("#task-delivery");
     const close = sheet.querySelector("[data-delivery-close]");
@@ -80,7 +115,7 @@
         contents.innerHTML = `<p class="task-delivery-state" role="alert">${esc(tx("deliv.err", "无法读取交付，请重试。"))}</p><button type="button" class="btn small" data-delivery-retry>${esc(tx("common.retry", "重试"))}</button>`;
         return;
       }
-      const { pr, branch, change, artifacts = [] } = result;
+      const { pr, branch, change, artifacts = [], external_artifacts = [] } = result;
       let summary = "";
       if (pr) {
         const title = pr.title || "GitHub PR";
@@ -121,10 +156,18 @@
       const rows = [...current, ...evidence].join("");
       const old = previous.length ? `<details class="task-delivery-history"><summary>${esc(tx("deliv.oldEvidence", "旧版证据"))} <span class="muted">${esc(tx("deliv.countItems", "{n} 项", { n: previous.length }))}</span></summary>
         <ul>${previous.join("")}</ul></details>` : "";
-      contents.innerHTML = summary + (rows || old ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
+      const lark = externalArtifactsSection(external_artifacts, esc);
+      const regular = rows || old ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
         <h4 id="task-delivery-files">${esc(tx("deliv.latestArtifacts", "最新成果"))}</h4>${rows ? `<ul>${rows}</ul>` : ""}
         ${old}
-      </section>` : `<p class="task-delivery-artifacts task-delivery-empty">${esc(tx("deliv.empty", "本轮暂无可打开的成果"))}</p>`);
+      </section>` : "";
+      const empty = !regular && !lark ? `<p class="task-delivery-artifacts task-delivery-empty">${esc(tx("deliv.empty", "本轮暂无可打开的成果"))}</p>` : "";
+      contents.innerHTML = summary + regular + lark + empty;
+      // An explicit empty array is the hub's disabled/uninstalled gate: drop
+      // any reader body and labels immediately; null/omitted means no report.
+      if (Array.isArray(result.external_artifacts)) {
+        window.collieLarkReader?.applyExternalArtifacts?.(result.external_artifacts);
+      }
     }
 
     async function open(path, title, panelState, onClose) {
@@ -192,6 +235,25 @@
         if (!form.hidden) form.querySelector("input").focus();
       }
       if (!active?.result) return;
+      const larkBtn = e.target.closest("[data-delivery-lark]");
+      if (larkBtn) {
+        const external = active.result.external_artifacts || [];
+        const artifact = external.find((a) => a.id === larkBtn.dataset.larkArtifact);
+        const share = artifact?.shares?.find((s) => s.id === larkBtn.dataset.larkShare);
+        if (!artifact || !share) return;
+        const taskPath = active.path;
+        // Capture the source task row before the dialog hides, so closing the
+        // reader can fill only the gap that brings it back into view.
+        const taskRow = panel.querySelector(`[data-task="${CSS.escape(taskPath)}"] [data-task-delivery]`);
+        // Close the delivery dialog first so its close handler restores focus
+        // to the task list; the reader is a separate right/full-screen layer.
+        sheet.close();
+        window.collieLarkReader?.openTask({
+          task: taskPath, artifact: artifact.id, share: share.id, shareMeta: share,
+          opener: taskRow || larkBtn,
+        });
+        return;
+      }
       const { pr, change, artifacts = [], machine } = active.result;
       const prRow = e.target.closest("[data-delivery-pr]");
       const fileRow = e.target.closest("[data-delivery-file]");

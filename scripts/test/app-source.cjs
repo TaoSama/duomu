@@ -13,7 +13,11 @@ function readAppFiles() {
 }
 
 function readAppSource() {
-  const body = readAppFiles().slice(1).map(({ name, source }) => {
+  const body = readAppFiles().slice(1)
+    // Standalone IIFE modules (no collieApp.register body) are not woven into
+    // the app harness; load them through their own tests instead.
+    .filter(({ source }) => source.includes("collieApp.register"))
+    .map(({ name, source }) => {
     const start = source.indexOf("\n\n");
     const end = source.lastIndexOf("\n});");
     assert.ok(start >= 0 && end > start, `expected module body in ${name}`);

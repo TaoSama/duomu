@@ -181,7 +181,7 @@ func TestDeliveryEvidenceKeepsOldBytesAndReadsDiffFromRepository(t *testing.T) {
 func TestDeliveryDiffEndpointDoesNotUseLegacyNodeRoute(t *testing.T) {
 	node := &Server{node: true}
 	handler := node.NodeRoutes()
-	for path, want := range map[string]string{nodeTaskDeliveryPath: `{"status":"unknown","version":0}`, nodeTaskDeliveryDiffPath: `{}`} {
+	for path, want := range map[string]string{nodeTaskDeliveryPath: `{"status":"unknown","version":0,"external_artifacts":null}`, nodeTaskDeliveryDiffPath: `{}`} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", path, strings.NewReader("{}"))
 		handler.ServeHTTP(rec, req)

@@ -232,6 +232,7 @@ func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) 
 	files := newDeliveryArtifacts(s)
 	pushes, complete := s.deliveryPushes(ctx, req, cwd, files)
 	unknown.Artifacts = files.items
+	unknown.ExternalArtifacts = files.external
 	if req.WorkOnly && !req.Versions {
 		return unknown, nil
 	}
@@ -277,6 +278,7 @@ func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) 
 		}
 	}
 	pr.Artifacts = files.items
+	pr.ExternalArtifacts = files.external
 	return pr, nil
 }
 

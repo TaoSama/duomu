@@ -1,0 +1,413 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const web = path.resolve(here, "../../web");
+const require = createRequire(import.meta.url);
+
+function loadCore() {
+  // Loaded in the test realm so strict deep-equal sees identical prototypes.
+  const corePath = path.join(web, "app-lark-artifact-core.js");
+  const storePath = path.join(web, "app-lark-artifact-store.js");
+  delete require.cache[require.resolve(corePath)];
+  delete require.cache[require.resolve(storePath)];
+  const core = require(corePath);
+  require(storePath); // attaches createStore to the same core namespace
+  return core;
+}
+
+function loadView() {
+  const viewPath = path.join(web, "app-lark-artifact-view.js");
+  delete require.cache[require.resolve(viewPath)];
+  return require(viewPath);
+}
+
+const C = loadCore();
+const V = loadView();
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+function sheetResponse(over = {}) {
+  return {
+    artifact: "lark-art", share: "shr-sheet", kind: "sheet", format: "csv",
+    url: "https://team.feishu.cn/sheets/sht1?sheet=tab1&range=A1:H5",
+    browser_url: "https://team.feishu.cn/sheets/sht1?sheet=tab1&range=A1:H5&lk_jump_to_browser=true",
+    app_url: "https://applink.feishu.cn/client/docs/open?url=...",
+    desktop_app_url: "https://team.feishu.cn/sheets/sht1?sheet=tab1&range=A1:H5",
+    title: "分工表",
+    content: "[row=1] 一级模块,需求,,,,,,状态\n[row=4] [模块3],[需求3],,,,,,H4完成\n[row=5] [模块4],[需求4],,,,,,H5完成",
+    row_indices: [1, 4, 5],
+    col_indices: ["A", "B", "C", "D", "E", "F", "G", "H"],
+    location: { sheet_id: "tab1", sheet_title: "分工", requested_range: "A1:H5", actual_range: "A1:H5" },
+    ...over,
+  };
+}
+
+function docResponse(over = {}) {
+  return {
+    artifact: "lark-doc", share: "shr-doc", kind: "docx", format: "xml",
+    url: "https://team.feishu.cn/docx/doc1#embed-one",
+    browser_url: "https://team.feishu.cn/docx/doc1?lk_jump_to_browser=true",
+    app_url: "https://applink.feishu.cn/client/docs/open?url=x",
+    desktop_app_url: "https://team.feishu.cn/docx/doc1",
+    title: "分工文档",
+    content: '<h1 id="heading">分工</h1><sheet id="embed-one" token="e1" sheet-id="t1" range="A1:H5"></sheet>' +
+      '<p id="embed-two">后续 <cite type="doc" file-type="sheets" token="e2" sheet-id="t2" cell="H5"></cite></p>',
+    location: { block_id: "embed-one" },
+    embedded_sheets: [
+      sheetResponse({
+        artifact: "lark-child1", share: "shr-child1",
+        url: "https://team.feishu.cn/sheets/e1?sheet=t1&range=A1:H5",
+        location: { block_id: "embed-one", sheet_id: "t1", sheet_title: "分工", requested_range: "A1:H5", actual_range: "A1:H5" },
+        parent: { artifact: "lark-doc", share: "shr-doc", url: "https://team.feishu.cn/docx/doc1", block_id: "embed-one" },
+      }),
+      sheetResponse({
+        artifact: "lark-child2", share: "shr-child2",
+        url: "https://team.feishu.cn/sheets/e2?sheet=t2&range=H5",
+        content: "[row=5] H5后续", row_indices: [5], col_indices: ["H"],
+        location: { block_id: "embed-two", sheet_id: "t2", sheet_title: "后续", requested_range: "H5", actual_range: "H5" },
+        parent: { artifact: "lark-doc", share: "shr-doc", url: "https://team.feishu.cn/docx/doc1", block_id: "embed-two" },
+      }),
+    ],
+    ...over,
+  };
+}
+
+test("composite child keys separate multiple embeds of one document", () => {
+  const doc = docResponse();
+  const k1 = C.childTabKey(doc.embedded_sheets[0]);
+  const k2 = C.childTabKey(doc.embedded_sheets[1]);
+  assert.notEqual(k1, k2);
+  assert.ok(k1.includes("shr-doc"));
+  assert.ok(k1.includes("embed-one") && k1.includes("shr-child1"));
+  assert.ok(k2.includes("embed-two") && k2.includes("shr-child2"));
+  // Same parent/block/share is idempotent; a different block must not collide.
+  assert.equal(C.childTabKey({ parent: { share: "p" }, location: { block_id: "b" }, share: "s" }),
+    C.childTabKey({ parent: { share: "p" }, location: { block_id: "b" }, share: "s" }));
+  assert.notEqual(
+    C.childTabKey({ parent: { share: "p" }, location: { block_id: "b1" }, share: "s" }),
+    C.childTabKey({ parent: { share: "p" }, location: { block_id: "b2" }, share: "s" }),
+  );
+  assert.equal(C.taskTabKey("a", "s"), C.taskTabKey("a", "s"));
+});
+
+test("sheet grid uses real coordinates and expresses A/B/H with a C–G gap", () => {
+  const sparse = sheetResponse({ col_indices: ["A", "B", "H"] });
+  const model = C.buildSheetModel(sparse);
+  const kinds = model.columns.map((c) => c.kind === "gap" ? c.label : c.letter);
+  assert.deepEqual(kinds, ["A", "B", "C–G", "H"]);
+  const gap = model.columns.find((c) => c.kind === "gap");
+  assert.match(gap.title, /C–G/);
+
+  const full = C.buildSheetModel(sheetResponse());
+  assert.deepEqual(full.columns.filter((c) => c.kind === "col").map((c) => c.letter),
+    ["A", "B", "C", "D", "E", "F", "G", "H"]);
+  // Sparse row indices become a row-gap marker between row 1 and 4.
+  assert.ok(full.rows.some((r) => r.kind === "rowgap" && r.label === "2–3"));
+  const h4 = full.rows.find((r) => r.kind === "row" && r.num === 4);
+  assert.equal(h4.cells.get("H"), "H4完成");
+  assert.equal(h4.cells.get("A"), "[模块3]");
+  assert.equal(model.selected, "A1"); // requested range start
+});
+
+test("annotated CSV parses quoted commas and [row=n] markers", () => {
+  const records = C.parseAnnotatedCSV('[row=1] a,"b,c"\n[row=2] x,y');
+  assert.equal(records[0].row, 1);
+  assert.deepEqual(records[0].cells, ["a", "b,c"]);
+  assert.equal(records[1].row, 2);
+});
+
+test("XML rendering escapes all dynamic content and drops dangerous markup", () => {
+  const ctx = { icon: () => "", t: (k, zh) => zh, embedBlocks: new Set(["embed-one"]) };
+  const html = C.xmlToSafeHTML(
+    '<p id="b1">hi <script>alert(1)</script><img src=x onerror="alert(2)"></p>' +
+    '<a href="javascript:alert(3)">x</a><a href="https://ok.example/a">ok</a>' +
+    '<sheet id="embed-one" token="t" sheet-id="s"></sheet>', ctx);
+  assert.doesNotMatch(html, /<script/i);
+  assert.doesNotMatch(html, /onerror/i);
+  assert.doesNotMatch(html, /alert\(1\)/); // dangerous raw element dropped with its text
+  assert.doesNotMatch(html, /<img/i);
+  assert.doesNotMatch(html, /href="javascript:/i);
+  assert.match(html, /href="https:\/\/ok\.example\/a"/);
+  assert.match(html, /data-lk-block="b1"/);
+  assert.match(html, /data-lk-embed="embed-one"[^>]*data-lk-embed-ready="1"/);
+  // Entity text is decoded then safely re-escaped.
+  assert.match(C.xmlToSafeHTML("<p>a &lt; b &amp; c</p>", ctx), /a &lt; b &amp; c/);
+});
+
+test("return geometry only fills the gap and never over-scrolls", () => {
+  const view = { top: 100, bottom: 700 };
+  assert.equal(C.returnScrollDelta({ top: 650, bottom: 740 }, view), 40);
+  assert.equal(C.returnScrollDelta({ top: 60, bottom: 90 }, view), -40);
+  assert.equal(C.returnScrollDelta({ top: 200, bottom: 400 }, view), 0);
+});
+
+test("source resolution handles found, missing and transport failure", async () => {
+  const src = { conv: "larkx:c1", messageId: "m1" };
+  assert.deepEqual(await C.locateSourceMessage(src, { findLoaded: async () => ({ id: "el" }) }),
+    { ok: true, node: { id: "el" }, loaded: true });
+  const missing = await C.locateSourceMessage(src, { findLoaded: async () => null, load: async () => null });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.reason, "missing");
+  const bad = await C.locateSourceMessage(src, { findLoaded: async () => null, load: async () => { throw new Error("boom"); } });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, "unavailable");
+  assert.equal((await C.locateSourceMessage({})).reason, "missing-ref");
+});
+
+test("failed read creates no tab or body for 401/403/404/409", async () => {
+  for (const status of [401, 403, 404, 409, 502]) {
+    const store = C.createStore({ request: async () => { throw Object.assign(new Error("e"), { status }); } });
+    const tab = await store.openTask({ task: "tasks/t.md", artifact: "a", share: "s" });
+    assert.equal(tab, null);
+    assert.equal(store.tabs.size, 0, `status ${status} must not commit a tab`);
+    assert.deepEqual(store.order, []);
+    assert.equal(store.current(), null);
+    assert.equal(store.snapshot().error.status, status);
+  }
+});
+
+test("rapid switching keeps each tab; a late response cannot overwrite active tab", async () => {
+  const dA = deferred(), dB = deferred();
+  const store = C.createStore({
+    request: (body) => body.share === "sA" ? dA.promise : dB.promise,
+  });
+  const pA = store.openTask({ task: "t", artifact: "a", share: "sA" });
+  const pB = store.openTask({ task: "t", artifact: "a", share: "sB" });
+  await Promise.resolve();
+  // B resolves first and becomes active; A resolves late.
+  dB.resolve(sheetResponse({ share: "sB", title: "B" }));
+  await pB;
+  dA.resolve(sheetResponse({ share: "sA", title: "A" }));
+  await pA;
+  assert.equal(store.snapshot().activeKey, C.taskTabKey("a", "sB"));
+  assert.equal(store.current().title, "B");
+  assert.equal(store.tabs.size, 2);
+  store.switchTo(C.taskTabKey("a", "sA"));
+  assert.equal(store.current().title, "A");
+});
+
+test("closing a pending tab drops its late response and cannot resurrect it", async () => {
+  const d = deferred();
+  const store = C.createStore({ request: () => d.promise });
+  const key = C.taskTabKey("a", "s");
+  const p = store.openTask({ task: "t", artifact: "a", share: "s" });
+  store.closeTab(key);
+  d.resolve(sheetResponse());
+  const tab = await p;
+  assert.equal(tab, null);
+  assert.equal(store.tabs.size, 0);
+  assert.equal(store.order.length, 0);
+  assert.equal(store.snapshot().visible, false);
+});
+
+test("closeReader aborts the in-flight request including a not-yet-committed tab", async () => {
+  const d = deferred();
+  let signal;
+  const store = C.createStore({ request: (_, opts) => { signal = opts.signal; return d.promise; } });
+  const pending = store.openTask({ task: "t", artifact: "a", share: "s" });
+  assert.equal(signal.aborted, false);
+  store.closeReader();
+  assert.equal(signal.aborted, true);
+  d.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+  assert.equal(await pending, null);
+  assert.equal(store.snapshot().error, null);
+});
+
+test("closeReader and disable clear bodies and defeat late replies", async () => {
+  const d = deferred();
+  const store = C.createStore({ request: () => d.promise });
+  const pending = store.openTask({ task: "t", artifact: "a", share: "s" });
+  store.closeReader();
+  d.resolve(docResponse());
+  const result = await pending;
+  assert.equal(result, null);
+  assert.equal(store.tabs.size, 0);
+  assert.equal(store.children.size, 0);
+  assert.equal(store.snapshot().visible, false);
+
+  // Explicit disable latches and clears.
+  const store2 = C.createStore({ request: async () => docResponse() });
+  await store2.openTask({ task: "t", artifact: "a", share: "s" });
+  assert.equal(store2.tabs.size, 1);
+  store2.disable();
+  assert.equal(store2.isEnabled(), false);
+  assert.equal(store2.tabs.size, 0);
+  assert.equal(await store2.openTask({ task: "t", artifact: "a", share: "s" }), null);
+});
+
+test("each tab keeps its own scroll and cell independently", async () => {
+  const store = C.createStore({ request: async (b) => sheetResponse({ share: b.share }) });
+  await store.openTask({ task: "t", artifact: "a", share: "s1" });
+  const k1 = C.taskTabKey("a", "s1");
+  store.rememberView({ scrollY: 111, scrollX: 222 });
+  store.selectCell("C4");
+  await store.openTask({ task: "t", artifact: "a", share: "s2" });
+  const k2 = C.taskTabKey("a", "s2");
+  store.rememberView({ scrollY: 333, scrollX: 444 });
+  store.selectCell("H5");
+  store.switchTo(k1);
+  assert.deepEqual([store.current().scrollY, store.current().scrollX, store.current().cell], [111, 222, "C4"]);
+  store.switchTo(k2);
+  assert.deepEqual([store.current().scrollY, store.current().scrollX, store.current().cell], [333, 444, "H5"]);
+});
+
+test("embedded children open as separate tabs and back restores the parent block", async () => {
+  const store = C.createStore({ request: async () => docResponse() });
+  await store.openTask({ task: "t", artifact: "lark-doc", share: "shr-doc" });
+  const parentKey = C.taskTabKey("lark-doc", "shr-doc");
+  const doc = docResponse();
+  const k1 = C.childTabKey(doc.embedded_sheets[0]);
+  const k2 = C.childTabKey(doc.embedded_sheets[1]);
+  assert.ok(store.children.has(k1) && store.children.has(k2));
+  const child1 = store.openChild(k1);
+  assert.equal(child1.parentKey, parentKey);
+  assert.equal(store.snapshot().activeKey, k1);
+  assert.equal(store.backToParent(k1), true);
+  assert.equal(store.snapshot().activeKey, parentKey);
+  assert.equal(store.current().pendingBlock, "embed-one");
+  // Second embed restores its own block, not the first.
+  store.openChild(k2);
+  store.backToParent(k2);
+  assert.equal(store.current().pendingBlock, "embed-two");
+});
+
+test("closing a parent tab releases embedded payloads without deleting an open child tab", async () => {
+  const store = C.createStore({ request: async () => docResponse() });
+  await store.openTask({ task: "t", artifact: "lark-doc", share: "shr-doc" });
+  const parentKey = C.taskTabKey("lark-doc", "shr-doc");
+  const childKey = C.childTabKey(docResponse().embedded_sheets[0]);
+  store.openChild(childKey);
+  assert.ok(store.children.size > 0);
+  store.closeTab(parentKey);
+  assert.equal(store.children.size, 0);
+  assert.equal(store.tabs.has(childKey), true);
+  assert.equal(store.current().key, childKey);
+});
+
+test("embedded child from a message returns to the message parent key", async () => {
+  const store = C.createStore({ request: async () => docResponse() });
+  const url = "https://team.feishu.cn/docx/doc1#embed-one";
+  await store.openMessage({ conv: "larkx:c", messageId: "m1", url });
+  const parentKey = C.messageTabKey("larkx:c", "m1", url);
+  const childKey = C.childTabKey(docResponse().embedded_sheets[0]);
+  const child = store.openChild(childKey);
+  assert.equal(child.parentKey, parentKey);
+  assert.equal(store.backToParent(childKey), true);
+  assert.equal(store.snapshot().activeKey, parentKey);
+  assert.equal(store.current().pendingBlock, "embed-one");
+});
+
+test("reopening the same task share dedupes to one tab and preserves state", async () => {
+  const store = C.createStore({ request: async () => sheetResponse() });
+  const t1 = await store.openTask({ task: "t", artifact: "a", share: "s" });
+  store.rememberView({ scrollY: 90 });
+  const t2 = await store.openTask({ task: "t", artifact: "a", share: "s" });
+  assert.equal(t1, t2);
+  assert.equal(store.order.length, 1);
+  assert.equal(store.current().scrollY, 90);
+});
+
+test("dual open buttons use independent URLs and never move the sheet position", async () => {
+  const res = sheetResponse();
+  const store = C.createStore({ request: async () => res });
+  await store.openTask({ task: "t", artifact: "a", share: "s" });
+  store.rememberView({ scrollY: 120, scrollX: 60 });
+  store.selectCell("H4");
+  const tab = store.current();
+  const urls = C.resolveShareURLs(tab.response, tab.shareMeta);
+  assert.ok(urls.browser.includes("lk_jump_to_browser=true"));
+  assert.ok(urls.app.startsWith("https://applink.feishu.cn/"));
+  // Desktop only has an https URL -> must not claim the app launched.
+  const desktopPlan = C.launchPlan(urls, false);
+  assert.equal(desktopPlan.mode, "confirm-web");
+  assert.equal(C.desktopLaunchKind(urls.desktop), "web-only");
+  // Mobile uses the app link; browser remains independently available.
+  const mobilePlan = C.launchPlan(urls, true);
+  assert.equal(mobilePlan.mode, "open");
+  assert.equal(mobilePlan.url, urls.app);
+  assert.notEqual(urls.browser, urls.app);
+  // A real custom scheme can be requested.
+  const schemePlan = C.launchPlan({ ...urls, desktop: "feishu://docs/open?x=1" }, false);
+  assert.equal(schemePlan.mode, "open");
+  // Neither plan mutates the tab position.
+  assert.deepEqual([tab.scrollY, tab.scrollX, tab.cell], [120, 60, "H4"]);
+  assert.equal(store.current().cell, "H4");
+});
+
+test("share URL anchor fills missing location cell and block once", async () => {
+  const store = C.createStore({
+    request: async () => ({
+      artifact: "a", share: "s", kind: "sheet", format: "csv",
+      url: "https://team.feishu.cn/sheets/s1?sheet=t&range=H4",
+      content: "[row=4] H4", row_indices: [4], col_indices: ["H"],
+      // Deliberately no location object.
+    }),
+  });
+  await store.openTask({
+    task: "t", artifact: "a", share: "s",
+    shareMeta: { url: "https://team.feishu.cn/sheets/s1?sheet=t&range=H4" },
+  });
+  const tab = store.current();
+  assert.equal(tab.cell, "H4");
+  assert.equal(tab.pendingBlock, null);
+
+  const docStore = C.createStore({
+    request: async () => ({
+      artifact: "d", share: "ds", kind: "docx", format: "xml",
+      url: "https://team.feishu.cn/docx/d1#block-abc",
+      content: "<p id=\"block-abc\">x</p>",
+    }),
+  });
+  await docStore.openTask({ task: "t", artifact: "d", share: "ds" });
+  assert.equal(docStore.current().blockId, "block-abc");
+  assert.equal(docStore.current().pendingBlock, "block-abc");
+});
+
+test("browser jump keeps sheet/range and adds the web flag", () => {
+  const u = C.browserJumpURL("https://team.feishu.cn/sheets/s1?sheet=t&range=B2:C4&utm_source=x");
+  const parsed = new URL(u);
+  assert.equal(parsed.searchParams.get("range"), "B2:C4");
+  assert.equal(parsed.searchParams.get("sheet"), "t");
+  assert.equal(parsed.searchParams.get("lk_jump_to_browser"), "true");
+});
+
+test("view composes the sheet grid, gap labels and safe doc body", () => {
+  const tx = (k, zh, vars) => vars ? zh.replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : zh;
+  const view = V.createLarkView({ tx, svg: () => "" });
+  const tab = { key: "k", title: "分工表", format: "csv", kind: "sheet", cell: "A1", response: sheetResponse() };
+  const html = view.sheetHTML(tab);
+  assert.match(html, /class="lk-grid"/);
+  assert.match(html, /data-lk-cell="H4"/);
+  assert.match(html, /省略行 2–3/);
+  assert.match(html, /A1:H5/);
+
+  const sparse = { ...tab, cell: "A1", response: sheetResponse({ col_indices: ["A", "B", "H"] }) };
+  const sparseHtml = view.sheetHTML(sparse);
+  assert.match(sparseHtml, /lk-gap[^>]*>…/);
+  assert.match(sparseHtml, /C–G 列已省略/);
+
+  const doc = { key: "d", title: "分工文档", format: "xml", kind: "docx", response: docResponse() };
+  const docHtml = view.docHTML(doc);
+  assert.match(docHtml, /data-lk-block="heading"/);
+  assert.match(docHtml, /data-lk-embed-open="embed-one"/);
+  assert.doesNotMatch(docHtml, /<script/i);
+  assert.doesNotMatch(docHtml, /lk-doc-meta/);
+  assert.equal(view.sourceBox({ source: { kind: "task", task: "t" } }), "");
+  assert.match(view.errorHTML({ error: { status: 403 } }), /无权读取/);
+  assert.match(view.errorHTML({ error: { status: 403 } }, true), /lk-error-inline/);
+  assert.match(view.errorHTML({ error: { status: 418 } }), /读取飞书内容失败/);
+  const tabs = view.tabsHTML({ keys: ["k"], activeKey: "k", tabs: [tab] });
+  assert.match(tabs, /aria-selected="true"/);
+  assert.match(tabs, /tabindex="0"/);
+  assert.match(tabs, /data-lk-tab-x="k"/);
+  const inactiveTabs = view.tabsHTML({ keys: ["k", "d"], activeKey: "d", tabs: [tab, doc] });
+  assert.match(inactiveTabs.split("</span>")[0], /tabindex="-1"/);
+});
