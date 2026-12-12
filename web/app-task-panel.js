@@ -70,20 +70,23 @@ collieApp.register(function* (shared) {
     const pendingAuthoritative = supFresh > 0 && (!tasksFresh || supFresh >= tasksFresh);
     const allWorkers = typeof shared.sup !== "undefined" ? shared.sup?.workers : null;
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
-      const t = taskParseCache.get(f.name, f.text), textWorkers = (0, shared.taskWorkers)(f.text).filter((w) => !w.ended);
+      const t = taskParseCache.get(f.name, f.text), textWorkers = (0, shared.taskWorkers)(f.text);
       const followup = taskFollowup[f.name];
       const rawDecision = followup?.decision || "";
       const activeDecision = window.collieTasks.activeTaskDecision(followup, pendingIds, pendingAuthoritative);
       const hasSettledDecision = Boolean((followup?.waiting && followup.last_decision) || (rawDecision && !activeDecision));
       const ws = window.collieTasks.boundTaskWorkers(followup, allWorkers ?? textWorkers, textWorkers);
-      const needsHuman = Boolean(activeDecision || ws.some((w) => (0, shared.workerStatus)(w) === "blocked"));
-      const state = needsHuman || ws.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(shared.workerBusy) ? "work"
-        : t.phase === "ask" && !hasSettledDecision ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
-      const busyInfo = window.collieTime?.earliestBusyInfo?.(ws, shared.workerStatus) || { since: "", fallback: false };
-      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(ws, shared.workerStatus));
+      // Ended workers remain visible as session links, but never make the
+      // task look active.
+      const liveWs = ws.filter((w) => !w.ended);
+      const needsHuman = Boolean(activeDecision || liveWs.some((w) => (0, shared.workerStatus)(w) === "blocked"));
+      const state = needsHuman || liveWs.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : liveWs.some(shared.workerBusy) ? "work"
+        : t.phase === "ask" && !hasSettledDecision ? "wait" : t.phase === "ship" ? "ship" : liveWs.length ? "idle" : "";
+      const busyInfo = window.collieTime?.earliestBusyInfo?.(liveWs, shared.workerStatus) || { since: "", fallback: false };
+      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(liveWs, shared.workerStatus));
       let pendingAt = activeDecision ? (pendingById.get(activeDecision)?.at || "") : "";
       if (!pendingAt) {
-        for (const w of ws) {
+        for (const w of liveWs) {
           const at = pendingByTask.get(w.name) || "";
           if (at && (!pendingAt || (window.collieTime ? window.collieTime.compareExact(at, pendingAt) < 0 : at < pendingAt))) pendingAt = at;
         }

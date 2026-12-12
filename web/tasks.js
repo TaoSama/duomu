@@ -78,14 +78,16 @@
     const hasCreated = !!parseExactTime(created);
     const pool = allWorkers || [];
     if (hasCreated) {
-      return pool.filter((w) => !w.ended && w.name === name && compareExactTime(w.created_at, created) === 0);
+      const bound = pool.filter((w) => w.name === name && compareExactTime(w.created_at, created) === 0);
+      // Stopped and trimmed workers stay as a link back to their session.
+      return bound.length ? bound : [{ name, created_at: created, ended: true, status: "done" }];
     }
     let newest = null;
     for (const w of pool) {
       if (w.name !== name) continue;
       if (!newest || compareExactTime(w.created_at, newest.created_at) > 0) newest = w;
     }
-    return newest && !newest.ended ? [newest] : [];
+    return newest ? [newest] : [];
   }
   function compareActiveTasks(a, b) {
     const tier = (a.needsHuman ? 0 : 1) - (b.needsHuman ? 0 : 1);

@@ -66,6 +66,7 @@ const serveUsageHeader = "usage: collie [serve] [flags]          run the hub\n" 
 	"       collie version|license                print version or MIT license\n" +
 	"       collie search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread ID] [--json] <query>  search history & memory\n" +
 	"       collie reply|say|spawn|send|report|subscribe|stop|show|list|search|task|timer|thread|hook|wb|worktree|command-family|ledger|help …\n" +
+	"       collie topic ls|mv|set …                 list, merge, or reclassify topics (use collie topic --help)\n" +
 	"       collie command-family ls|rm <lark-cli:<family>>  list/revoke granted lark-cli command families\n\n"
 
 func serve() {

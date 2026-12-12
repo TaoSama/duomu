@@ -18,6 +18,7 @@ collieApp.register(function* (shared) {
     get newerPagerHTML() { return newerPagerHTML; },
     get readingHistory() { return !!historyWindow; },
     get leaveHistory() { return leaveHistory; },
+    get chatHistoryRevisionChanged() { return invalidatePagedHistory; },
     get updateHistoricalEntries() { return updateHistoricalEntries; },
     get centerTop() { return centerTop; },
     get chatEntrySelector() { return chatEntrySelector; },
@@ -25,7 +26,7 @@ collieApp.register(function* (shared) {
   };
 
   let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "";
-  let historyWindow = null;
+  let historyWindow = null, historyEpoch = 0;
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -140,6 +141,17 @@ collieApp.register(function* (shared) {
     olderFailedBefore = "";
     olderPrefetch.cancel();
   }
+  // A topic rewrite changes rows behind an already-loaded page. Drop those
+  // pages; the live snapshot and the next load use the new classification.
+  function invalidatePagedHistory() {
+    historyEpoch++;
+    older = [];
+    olderMore = null;
+    olderBefore = "";
+    olderFailedBefore = "";
+    historyWindow = null;
+    olderPrefetch.cancel();
+  }
   function joinLive() {
     const { entries, more, newer, before, after } = historyWindow;
     const first = liveEntries()[0]?.id;
@@ -155,6 +167,7 @@ collieApp.register(function* (shared) {
   // A missing target returns null. A failed or superseded request returns false.
   async function loadAround(id, current, nearest = false) {
     if (!id) return false;
+    const epoch = historyEpoch;
     if (liveEntries().some((e) => e.id === id)) {
       leaveHistory();
     } else {
@@ -165,7 +178,7 @@ collieApp.register(function* (shared) {
         if (current()) (0, shared.toast)(err.message, "attn");
         return false;
       }
-      if (!current()) return false;
+      if (!current() || epoch !== historyEpoch) return false;
       if (!r.entries.length || (!nearest && !r.entries.some((e) => e.id === id))) {
         if (!nearest) (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return null;
@@ -182,6 +195,7 @@ collieApp.register(function* (shared) {
   async function loadOlder() {
     const history = historyWindow;
     const before = olderFailedBefore || olderCursor();
+    const epoch = historyEpoch;
     if (olderBusy || history?.newerBusy || !before) return false;
     olderBusy = true;
     (0, shared.renderSuper)({ preserve: true });
@@ -190,7 +204,7 @@ collieApp.register(function* (shared) {
       const url = historyURL("before", before);
       const primed = olderPrefetch.get(url);
       const r = (primed && await primed) || await (0, shared.api)(url);
-      if (history !== historyWindow || before !== (olderFailedBefore || olderCursor())) return false;
+      if (history !== historyWindow || before !== (olderFailedBefore || olderCursor()) || epoch !== historyEpoch) return false;
       mergeTopicColors(r.topic_colors);
       anchor = shared.mainChatScroll?.captureSnapshot?.() || null;
       if (history) {

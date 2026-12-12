@@ -322,13 +322,15 @@ type State struct {
 	TaskFollowups    map[string]*TaskFollowup    `json:"-"`
 	ManagedWorktrees map[string]*ManagedWorktree `json:"-"`
 	Seq              int                         `json:"seq"`
-	Triggers         []*Trigger                  `json:"triggers"`
-	Threads          map[string]*Thread          `json:"threads"`
-	Workers          map[string]*Worker          `json:"workers"`
-	Entries          []*Entry                    `json:"entries"`
-	Dismissed        map[string]bool             `json:"dismissed,omitempty"`
-	MutedAsks        map[string]MutedAsk         `json:"muted_asks,omitempty"`
-	Pinned           []string                    `json:"pinned,omitempty"`
+	// ChatRevision invalidates paged chat history after a bulk topic rewrite.
+	ChatRevision int                 `json:"chat_revision,omitempty"`
+	Triggers     []*Trigger          `json:"triggers"`
+	Threads      map[string]*Thread  `json:"threads"`
+	Workers      map[string]*Worker  `json:"workers"`
+	Entries      []*Entry            `json:"entries"`
+	Dismissed    map[string]bool     `json:"dismissed,omitempty"`
+	MutedAsks    map[string]MutedAsk `json:"muted_asks,omitempty"`
+	Pinned       []string            `json:"pinned,omitempty"`
 	// Held: --opt/--check messages still waiting on the human that fell out
 	// of Entries (pending_hold.go). RemindedAt: the last daily reminder.
 	Held       []string  `json:"held,omitempty"`

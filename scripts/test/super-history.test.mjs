@@ -47,6 +47,37 @@ test("main conversation can retry the same history page after an error", async (
   assert.equal(canLoadOlder(), false);
 });
 
+test("a topic revision clears loaded pages and rejects an in-flight stale history page", async () => {
+  let release;
+  const requests = [];
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: [{ id: "latest" }], earlier: true };
+    ({ loadOlder, chatHistoryRevisionChanged: invalidatePagedHistory, chatEntries });
+  `, {
+    pendingSays: [], view: "collie",
+    $: () => ({ parentElement: { scrollHeight: 1000, scrollTop: 12 } }),
+    renderSuper() {}, mainChatScroll: historyScrollStub(),
+    api(path) {
+      requests.push(path);
+      return new Promise((resolve) => { release = resolve; });
+    },
+  });
+
+  const loading = run.loadOlder();
+  run.chatHistoryRevisionChanged();
+  release({ entries: [{ id: "stale" }], more: false });
+  assert.equal(await loading, false);
+  assert.deepEqual(Array.from(run.chatEntries(), (entry) => entry.id), ["latest"]);
+
+  release = null;
+  const next = run.loadOlder();
+  assert.ok(release, "a new page can load after invalidation");
+  release({ entries: [{ id: "fresh" }], more: false });
+  assert.equal(await next, true);
+  assert.deepEqual(Array.from(run.chatEntries(), (entry) => entry.id), ["fresh", "latest"]);
+  assert.equal(requests.length, 2);
+});
+
 test("approaching older history reuses one request when the reader reaches the top", async () => {
   const requests = [];
   let timer;

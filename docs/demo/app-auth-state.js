@@ -279,8 +279,14 @@ collieApp.register(function* (shared) {
       if (!current()) return;
       ev._activityAt = Date.now();
       const previous = superRead.read;
+      const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
+      const nextRevision = Number(sup.chat_revision) || 0;
+      if (nextRevision > previousRevision) {
+        shared.chatHistoryRevisionChanged?.();
+        shared.chatTopicRevisionChanged?.();
+      }
       (0, shared.renderResourceAlerts)();
       if (typeof markSupFresh === "function") markSupFresh();
       superRead.receive(sup.read);

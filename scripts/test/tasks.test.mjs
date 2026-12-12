@@ -79,6 +79,22 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
   assert.equal(panel.taskPanel.scrollTop, 0);
 });
 
+test("stopped and trimmed workers keep their exact task generation link", () => {
+  const bound = ctx.window.collieTasks.boundTaskWorkers;
+  const createdAt = "2026-12-09T09:00:00Z";
+  const stopped = { name: "builder", created_at: createdAt, ended: true, status: "done" };
+  const reused = { name: "builder", created_at: "2026-12-10T09:00:00Z", ended: false, status: "working" };
+  const followup = { worker: "builder", worker_created: createdAt };
+
+  assert.deepEqual(bound(followup, [stopped, reused], []), [stopped]);
+  const trimmed = bound(followup, [reused], []);
+  assert.equal(trimmed.length, 1);
+  assert.equal(trimmed[0].name, "builder");
+  assert.equal(trimmed[0].created_at, createdAt);
+  assert.equal(trimmed[0].ended, true);
+  assert.notEqual(trimmed[0], reused);
+});
+
 test("the pane-closed banner does not position stopped worker dots", () => {
   assert.doesNotMatch(css, /(?:^|[{},])\s*\.gone\s*(?=[,{])/);
   assert.match(css, /#gone\s*\{[^}]*\bposition:\s*absolute\b/);
