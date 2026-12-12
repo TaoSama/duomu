@@ -75,6 +75,10 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 			}
 			code, out = 200, map[string]any{"ok": true}
 		case d.Kind == kindOptions:
+			if reply != "" && d.RequireChoice {
+				code, out = 422, map[string]any{"error": errLeaderDecisionChoice.Error()}
+				break
+			}
 			if reply != "" {
 				if _, _, err := sp.sayAnswerLocked(reply, d.ID, "", "", true); err != nil {
 					sp.mu.Unlock()

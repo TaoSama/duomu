@@ -26,7 +26,7 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 	sp.mu.Lock()
 	var lines []string
 	for _, e := range sp.st.Entries {
-		if e.At.Before(since) {
+		if e.At.Before(since) || e.Tone == dreamSkillCard {
 			continue
 		}
 		who := map[string]string{"user": "human", "collie": "Collie"}[e.Role]
@@ -104,6 +104,15 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 	}
 	if len(parts) == 0 {
 		b.WriteString("\n(no session logs found)\n")
+	}
+	titles, err := sp.openDreamSkillTitlesForInput()
+	if err != nil {
+		return err
+	}
+	if len(titles) > 0 {
+		b.WriteString("\n\n## Open skill candidates\n\n- ")
+		b.WriteString(strings.Join(titles, "\n- "))
+		b.WriteByte('\n')
 	}
 	dir := filepath.Join(sp.routerDir(), "dream")
 	os.MkdirAll(dir, 0o700)

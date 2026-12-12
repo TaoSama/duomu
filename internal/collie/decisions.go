@@ -238,7 +238,7 @@ func (sp *Super) decisionLocked(id string) *Decision {
 		return d
 	}
 	d.Kind, d.Options, d.Summary = kindOptions, cleanOptions(e.Options), pendingSummary(e.Text, nil)
-	d.RequireChoice = e.Tone == "leader-decision"
+	d.RequireChoice = e.requiresChoice()
 	if len(d.Options) == 0 {
 		d.Kind = kindCheck
 	}
@@ -249,6 +249,9 @@ func (sp *Super) decisionLocked(id string) *Decision {
 // entryOutcomeLocked says whether a --opt/--check message is still waiting,
 // by the rules pendingLocked applies, and how it was settled.
 func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer) {
+	if e.Tone == dreamSkillCard {
+		return sp.dreamSkillOutcomeLocked(e.ID)
+	}
 	if e.AutoPick != nil && e.AutoPick.State == autoPickFired {
 		if correction := e.AutoPick.Correction; correction != nil {
 			return decisionDone, &Answer{Choice: correction.Choice, By: byYou, At: correction.At}

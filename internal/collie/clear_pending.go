@@ -323,7 +323,7 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 		seenPending[id] = true
 		p, ok := pendingByID[id]
 		if !ok {
-			if e, _ := sp.entryLocked(id); e != nil && e.Tone == "leader-decision" {
+			if e, _ := sp.entryLocked(id); e != nil && e.requiresChoice() {
 				res.SkippedRequired++
 			} else {
 				res.SkippedGone++

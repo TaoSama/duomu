@@ -26,6 +26,7 @@ const recentConvPageQuery = `SELECT n, data FROM entries
 	WHERE n < ?
 	  AND json_valid(data)
 	  AND data->>'role' IN ('user', 'collie')
+	  AND COALESCE(data->>'tone','') <> '` + dreamSkillCard + `'
 	  AND COALESCE(json_extract(data, '$.removed'), 0) = 0
 	  AND thread != 'workbench:asks'
 	  AND trim(COALESCE(data->>'text', '')) != ''
@@ -38,6 +39,7 @@ const earliestTrimmedExplicitReplyQuery = `SELECT data FROM entries
 	  AND n < ?
 	  AND json_valid(data)
 	  AND data->>'role' = 'collie'
+	  AND COALESCE(data->>'tone','') <> '` + dreamSkillCard + `'
 	  AND COALESCE(json_extract(data, '$.removed'), 0) = 0
 	  AND thread != 'workbench:asks'
 	  AND trim(COALESCE(data->>'text', '')) != ''
