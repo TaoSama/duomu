@@ -250,6 +250,8 @@ type Settings struct {
 	PromiseCheck *bool `json:"promise_check,omitempty"`
 	// NotifyStash holds ordinary background progress until the next human message (default off).
 	NotifyStash bool `json:"notify_stash,omitempty"`
+	// MobileQuickview shows the quickview entry on phones and touch tablets (default off).
+	MobileQuickview bool `json:"mobile_quickview,omitempty"`
 	// The old limit in words (a Chinese character counted as half a word); read once to migrate.
 	ReplyWords int  `json:"reply_words,omitempty"`
 	Paused     bool `json:"paused,omitempty"`

@@ -680,7 +680,7 @@
   const settings = {
     bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
-    settings: { router_kind: "claude", router_model: "sonnet", worker_model: "gpt-6.1-sol", worker_effort: "high", worker_alias: "cx", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false, auto_pick_seconds: 1800 },
+    settings: { router_kind: "claude", router_model: "sonnet", worker_model: "gpt-6.1-sol", worker_effort: "high", worker_alias: "cx", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false, auto_pick_seconds: 1800, mobile_quickview: false },
   };
   // Launcher aliases from each computer's shell rc file.
   const al = (name, kind, model, effort, base_url, command) => ({ name, kind, model, effort, base_url, command });

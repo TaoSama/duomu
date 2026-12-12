@@ -1,6 +1,11 @@
 collieApp.register(function* (shared) {
   "use strict";
-  yield {};
+  yield {
+    get captureQueryRails() { return captureQueryRails; },
+    get restoreQueryRails() { return restoreQueryRails; },
+  };
+
+  const controllers = new Map();
 
   const model = shared.threadRailModel;
   const $ = (s, el) => (0, shared.$)(s, el), tx = (key, fallback, vars) => shared.tx(key, fallback, vars);
@@ -13,7 +18,7 @@ collieApp.register(function* (shared) {
     const state = {
       items: [], indexed: [], key: "", opening: null, generation: "",
       attempted: false, loaded: false, loading: null, failed: false,
-      active: 0, selected: null, panelOpen: false, showAll: false, renderSig: "", jumping: false,
+      active: 0, selected: null, panelOpen: false, showAll: false, renderSig: "", jumping: false, pendingRestore: null,
     };
     const prefix = kind === "pane" ? "pane" : "ext";
     const rail = Object.assign(document.createElement("nav"), { className: "thread-rail", id: `${prefix}-rail` });
@@ -77,6 +82,22 @@ collieApp.register(function* (shared) {
       const items = model.sessionItems(state.indexed, mountedItems(), (0, shared.earlierCursor)(thread));
       const sig = JSON.stringify([active(), document.documentElement.lang, items.map((it) => [it.at, it.preview, it.earlier])]);
       state.items = items;
+      const restoring = !!state.pendingRestore;
+      const pending = state.pendingRestore;
+      if (pending) {
+        state.pendingRestore = null;
+        state.panelOpen = !!pending.panelOpen;
+        state.showAll = !!pending.showAll;
+        const wanted = pending.selectedPreview || pending.activePreview;
+        const found = wanted ? items.find((it) => it.preview === wanted) : null;
+        if (found) state.selected = found.query || found.target;
+        if (state.panelOpen) {
+          panel.hidden = false;
+          queryButton.setAttribute("aria-expanded", "true");
+          renderPanel();
+          panel.scrollTop = pending.panelScrollTop || 0;
+        }
+      }
       if (sig !== state.renderSig) {
         const focused = dots.contains(document.activeElement) ? document.activeElement?.getAttribute("aria-label") : "";
         state.renderSig = sig;
@@ -91,10 +112,10 @@ collieApp.register(function* (shared) {
       rail.hidden = !active() || items.length < 2;
       queryButton.hidden = !active() || (items.length < 2 && (0, shared.earlierCursor)(thread) <= 0);
       if (!active()) closePanel();
-      syncActive();
+      syncActive(restoring);
       if (state.panelOpen) renderPanel();
     }
-    function syncActive() {
+    function syncActive(preserveSelected = false) {
       const s = scroller();
       if (!s) return;
       const gap = s.scrollHeight - s.scrollTop - s.clientHeight;
@@ -102,7 +123,7 @@ collieApp.register(function* (shared) {
       if (!state.items.length) return;
       const rect = s.getBoundingClientRect(), atBottom = gap <= 24;
       const shown = model.visibleIndexes(state.items, { top: rect.top, bottom: rect.bottom, threadBottom: thread.getBoundingClientRect().bottom }, atBottom);
-      if (state.selected && !state.items.some((it, i) => shown.has(i) && (it.query === state.selected || it.target === state.selected))) state.selected = null;
+      if (!preserveSelected && state.selected && !state.items.some((it, i) => shown.has(i) && (it.query === state.selected || it.target === state.selected))) state.selected = null;
       let best = state.items.findIndex((it) => it.target); if (best < 0) best = 0;
       const anchor = rect.top + rect.height * .34;
       state.items.forEach((it, i) => { const top = it.target?.getBoundingClientRect?.().top; if (top != null && top <= anchor) best = i; });
@@ -172,6 +193,19 @@ collieApp.register(function* (shared) {
         }
       } finally { state.jumping = false; }
     }
+    function captureState() {
+      const selected = state.items.find((it) => it.query === state.selected || it.target === state.selected);
+      return {
+        key: state.key, panelOpen: state.panelOpen, showAll: state.showAll,
+        activePreview: state.items[state.active]?.preview || "",
+        selectedPreview: selected?.preview || "", panelScrollTop: panel.scrollTop,
+      };
+    }
+    function restoreState(snapshot) {
+      if (!snapshot || !active()) return;
+      state.pendingRestore = snapshot;
+      refresh();
+    }
     function renderPanel() {
       const page = model.panelPage(state.items, state.showAll);
       const status = state.loading ? tx("common.loading", "加载中…") : state.failed ? tx("rail.loadError", "历史提问加载失败，请重试") : state.loaded ? tx("rail.indexed", "历史已索引") : "";
@@ -237,7 +271,16 @@ collieApp.register(function* (shared) {
     }
     if (typeof ResizeObserver === "function") new ResizeObserver(scheduleSync).observe(scroller());
     addEventListener("resize", scheduleSync);
+    controllers.set(kind, { capture: captureState, restore: restoreState });
     refresh();
+  }
+
+  function captureQueryRails() {
+    return Object.fromEntries([...controllers].map(([kind, c]) => [kind, c.capture()]));
+  }
+  function restoreQueryRails(snapshot) {
+    if (!snapshot) return;
+    for (const [kind, c] of controllers) if (snapshot[kind]) c.restore(snapshot[kind]);
   }
 
   createController("pane", "#detail", "#thread");

@@ -123,7 +123,8 @@ collieApp.register(function* (shared) {
       router_model: f.router_model.value === "__custom" ? "" : f.router_model.value, router_effort: f.router_effort.value,
       router_alias: f.router_alias.value,
       ...workerAgentValues(f, cur),
-      reply_chars: +f.reply_chars.value, quiet_chat: f.quiet_chat.checked, notify_stash: f.notify_stash.checked, stall_minutes: +f.stall_minutes.value,
+      reply_chars: +f.reply_chars.value, quiet_chat: f.quiet_chat.checked, notify_stash: f.notify_stash.checked,
+      mobile_quickview: f.mobile_quickview.checked, stall_minutes: +f.stall_minutes.value,
       rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value,
       notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
       ask_permissions: !f.bypass.checked, auto_approve_command: !!f.auto_approve_command?.checked, worker_title: f.worker_title.value,
@@ -181,6 +182,7 @@ collieApp.register(function* (shared) {
           const result = await (0, shared.api)("/api/super/settings", { body: { settings: { ...cur, ...changes } } });
           saved = result.settings;
           baseline = draft;
+          if (typeof shared.applyMobileQuickviewSetting === "function") shared.applyMobileQuickviewSetting(!!result.settings.mobile_quickview);
           (0, shared.invalidateSuperSettings)();
           (0, shared.renderTarget)(true);
           (0, shared.fetchAuto)("settings").catch(() => {});
@@ -359,6 +361,7 @@ collieApp.register(function* (shared) {
         <label class="check"><input type="checkbox" name="auto_approve_command" ${autoCmd ? "checked" : ""}><span>${setT("set.autoApproveCmd", "自动同意权限申请（Yes and always allow）：agent 弹出命令或权限申请时自动选择 Yes and always allow，同时自动跳过 CLI 升级弹窗并安静记录到「事件」；普通提问选择题和登录弹窗仍留给你确认（默认开启，保存后立即生效）")}<small class="muted" id="auto-cmd-hint" ${autoHint ? "" : "hidden"}>${autoHint}</small></span></label>
         <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.quietChat") ?? "安静回执：显示「已记下」，减少聊天里的后台状态和回报"}</label>
         <label class="check"><input type="checkbox" name="notify_stash" ${s.notify_stash ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.notifyStash") ?? "后台通知暂存：普通后台进度先放在输入框上方，下次发消息时一起带入（默认关闭）"}</label>
+        <label class="check"><input type="checkbox" name="mobile_quickview" ${s.mobile_quickview ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.mobileQuickview") ?? "手机速览：在手机和平板的会话列表「+」旁显示速览入口，集中查看待处理、任务进展和已启用扩展（默认关闭，桌面不显示）"}</label>
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.paused") ?? "暂停投递：事件照收，先不交给 agent"}</label>
       </section>
 

@@ -13,9 +13,12 @@
         <img src="${brandIcon}" alt="">
         <span>Duomu</span>
       </a>
-      <button class="icon-btn" id="new-btn" data-i18n-title="side.newAgent" data-i18n-aria="side.newAgent" title="新建 Agent">
-        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-      </button>
+      <div class="side-head-actions">
+        <button class="icon-btn" id="quickview-btn" data-i18n-title="quick.entry" data-i18n-aria="quick.entry" aria-label="速览" title="速览" hidden></button>
+        <button class="icon-btn" id="new-btn" data-i18n-title="side.newAgent" data-i18n-aria="side.newAgent" title="新建 Agent">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
     </header>
 
     <nav class="side-nav">

@@ -2,6 +2,8 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get refreshMainRail() { return refresh; },
+    get captureMainRail() { return captureMainRail; },
+    get restoreMainRail() { return restoreMainRail; },
   };
 
   const model = shared.threadRailModel;
@@ -24,7 +26,7 @@ collieApp.register(function* (shared) {
   scrub.innerHTML = `<div class="mts-bar" id="mts-bar"></div><div class="mts-preview" id="mts-preview" hidden></div>`;
   view.append(rail, scrub);
   const scrubBar = scrub.querySelector("#mts-bar"), scrubTip = scrub.querySelector("#mts-preview");
-  let tipTimer = 0, syncRAF = 0, scrubbing = false, scrubIdx = -1;
+  let tipTimer = 0, syncRAF = 0, scrubbing = false, scrubIdx = -1, pendingSelectedKey = "";
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const visible = () => shared.view === "collie" && !view.hidden;
   const colorOf = (name) => {
@@ -77,10 +79,12 @@ collieApp.register(function* (shared) {
     const unchanged = state.ready && state.washes === shared.topicWashes && state.filter === shared.topicFilter &&
       state.wasVisible === shown && state.topicSig === topicSig && state.lang === document.documentElement.lang &&
       state.items.length === items.length && state.items.every((it, i) => it.target === items[i].target && it.preview === items[i].preview && it.topic === items[i].topic && it.color === items[i].color);
-    if (unchanged) { syncActive(true); return; }
+    if (unchanged && !pendingSelectedKey) { syncActive(true); return; }
     const selectedKey = itemKey(state.items[state.selected]);
     Object.assign(state, { items, ready: true, washes: shared.topicWashes, filter: shared.topicFilter, wasVisible: shown, topicSig, lang: document.documentElement.lang });
-    state.selected = selectedKey ? items.findIndex((it) => itemKey(it) === selectedKey) : -1;
+    state.selected = selectedKey ? items.findIndex((it) => itemKey(it) === selectedKey)
+      : pendingSelectedKey ? items.findIndex((it) => itemKey(it) === pendingSelectedKey) : -1;
+    if (state.selected >= 0) pendingSelectedKey = "";
     state.groups = shared.topicWashes ? model.groupMain(state.items, tx("rail.other", "其他提问")) : [];
     const grouped = shared.topicWashes, hasRail = grouped ? state.groups.length > 0 : state.items.length >= 2;
     rail.hidden = !shown || !hasRail; scrub.hidden = !shown || state.items.length < 2;
@@ -167,11 +171,26 @@ collieApp.register(function* (shared) {
     if (!state.searchOpen) return;
     state.searchOpen = false; tip.hidden = true; tip.classList.remove("is-search"); syncTools();
   }
-  function openSearch() {
+  function openSearch(focus = true) {
     clearTimeout(tipTimer); state.searchOpen = true; syncTools();
     tip.classList.add("is-group", "is-search");
     tip.innerHTML = `<div class="tr-search-head"><input type="search" class="tr-search-in" placeholder="${esc(tx("rail.searchPlaceholder", "搜索话题或提问…"))}" aria-label="${esc(tx("rail.searchPlaceholder", "搜索话题或提问…"))}"></div><div class="tr-tip-list tr-search-list"></div>`;
-    tip.hidden = false; renderSearch(""); tip.querySelector(".tr-search-in")?.focus({ preventScroll: true });
+    tip.hidden = false; renderSearch(""); if (focus) tip.querySelector(".tr-search-in")?.focus({ preventScroll: true });
+  }
+  function captureMainRail() {
+    const query = tip.querySelector(".tr-search-in")?.value || "";
+    return { selectedKey: state.selected >= 0 ? itemKey(state.items[state.selected]) : "", searchOpen: state.searchOpen, searchQuery: query };
+  }
+  function restoreMainRail(snapshot) {
+    if (!snapshot) return;
+    pendingSelectedKey = snapshot.selectedKey || "";
+    if (snapshot.searchOpen) {
+      if (!state.searchOpen) openSearch(false);
+      const input = tip.querySelector(".tr-search-in");
+      if (input) input.value = snapshot.searchQuery || "";
+      renderSearch(snapshot.searchQuery || "");
+    } else if (state.searchOpen) closeSearch();
+    refresh();
   }
 
   async function jump(idx) {

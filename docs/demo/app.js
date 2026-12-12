@@ -420,6 +420,7 @@ collieApp.register(function* (shared) {
     const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();
     if (ses.status === "rejected" && !fromSnap && !offlineSnap) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
+    if (ses.status === "fulfilled" && typeof shared.refreshMobileQuickview === "function") shared.refreshMobileQuickview();
     // Authenticated now: the history module deliberately skipped its request
     // at module load (an unauthenticated GET would 401 and fight the login
     // flow), so this is the first safe moment to fetch the shared history.

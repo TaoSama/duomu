@@ -44,8 +44,10 @@ collieApp.register(function* (shared) {
       history.replaceState({ ...(history.state || {}), collieIdx: navCur, ...(prev ? { colliePrev: prev } : {}) }, "");
     }
   }
-  function replaceHash(hash, extraState = {}) {
-    history.replaceState({ ...(history.state || {}), ...extraState, collieIdx: navCur }, "", hash);
+  function replaceHash(hash, extraState = {}, dropKeys = []) {
+    const state = { ...(history.state || {}), ...extraState, collieIdx: navCur };
+    for (const key of dropKeys) delete state[key];
+    history.replaceState(state, "", hash);
     navHash = normHash(hash);
     navTrail.set(navCur, navHash);
   }

@@ -448,7 +448,7 @@ test("settings values include auto_pick_seconds from the form", () => {
   const form = {
     router_kind: val("claude"), router_args: val(""), router_machine: val(""),
     router_model: val(""), router_effort: val(""), router_alias: val(""),
-    reply_chars: val(200), quiet_chat: { checked: false }, notify_stash: { checked: false },
+    reply_chars: val(200), quiet_chat: { checked: false }, notify_stash: { checked: false }, mobile_quickview: { checked: false },
     stall_minutes: val(20), rotate_pct: val(60), dream_at: val("04:00"),
     notify_webhook: val(""), notify_lark: { checked: false }, notify_level: val("quiet"),
     paused: { checked: false }, bypass: { checked: true }, auto_approve_command: { checked: true },
