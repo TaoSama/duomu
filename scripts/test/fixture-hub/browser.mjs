@@ -13,6 +13,96 @@ const last = events.at(-1);
 assert.equal(last.event, "super");
 const frame = ({ event, payload }) => `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
 const subscribers = new Set();
+
+async function checkDecisionLayout(page, mobile) {
+  const layout = await page.evaluate(() => {
+    const fixture = document.createElement("section");
+    const longToken = "long_option_without_breaks_".repeat(12);
+    fixture.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,600px)";
+    fixture.innerHTML = `<section class="ask"><div class="ask-q">
+      <div class="q">${longToken}</div>
+      <section class="approval-context expanded">
+        <div class="approval-context-text">${longToken}</div>
+        <div class="approval-context-actions"><a class="btn small ghost approval-context-source" href="#/collie">View source message</a></div>
+      </section></div>
+      <div class="choices"><button class="choice"><span class="n">1</span><span class="l">${longToken}</span></button></div>
+    </section>`;
+    document.body.append(fixture);
+    try {
+      const source = fixture.querySelector(".approval-context-source");
+      const text = fixture.querySelector(".approval-context-text");
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      return {
+        indent: range.getBoundingClientRect().x - text.getBoundingClientRect().x,
+        height: source.offsetHeight,
+        overflow: [...fixture.querySelectorAll(".q, .approval-context-text, .choice .l")]
+          .map(node => node.scrollWidth - node.clientWidth),
+      };
+    } finally {
+      fixture.remove();
+    }
+  });
+  assert.deepEqual(layout, { indent: 0, height: mobile ? 44 : 32, overflow: [0, 0, 0] });
+}
+
+async function checkThreadQuestionLayout(page, mobile) {
+  const layout = await page.evaluate(() => {
+    const thread = document.createElement("div");
+    const longToken = "long_option_without_breaks_".repeat(12);
+    const longLabel = "Review the source and keep the existing configuration. ".repeat(8);
+    thread.className = "thread";
+    thread.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,760px);overflow:auto";
+    thread.innerHTML = `<div class="ask-card open">
+      <div class="recap">${longToken}</div>
+      <div class="q"><span class="dot blocked"></span>${longToken}</div>
+      <div class="opts"><button class="btn small">${longLabel}</button><button class="btn small">${longToken}</button></div>
+    </div><div class="ask-card">
+      <div class="opts"><span class="opt">${longToken}</span></div>
+      <div class="answer">${longToken}</div>
+    </div><div class="ask-card open"><div class="opts"><button class="btn small">A</button></div></div>`;
+    document.body.append(thread);
+    try {
+      const buttons = [...thread.querySelectorAll(".opts .btn")];
+      return {
+        overflow: Math.max(...[thread, ...thread.querySelectorAll(".ask-card, .opts, .opt, .btn")]
+          .map(node => node.scrollWidth - node.clientWidth)),
+        shortOptionHeight: buttons.at(-1).offsetHeight,
+        shortOptionWidth: buttons.at(-1).offsetWidth,
+        longOptionsWrap: buttons.slice(0, -1).every(button => button.offsetHeight > buttons.at(-1).offsetHeight),
+      };
+    } finally {
+      thread.remove();
+    }
+  });
+  assert.equal(layout.overflow, 0);
+  assert.equal(layout.shortOptionHeight, mobile ? 44 : 32);
+  if (mobile) assert.ok(layout.shortOptionWidth >= 44);
+  assert.equal(layout.longOptionsWrap, true);
+}
+
+async function checkHeatmapLayout(page, mobile) {
+  await page.evaluate(() => document.fonts.ready);
+  const layout = await page.evaluate(mobile => {
+    const fixture = document.createElement("div");
+    fixture.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,760px)";
+    fixture.innerHTML = window.collieStats.renderPage({
+      today: { now_hour: 12 },
+      summary: { heatmap_7d: ["2026-12-10", "2026-12-11", "2026-12-12"].map(date => ({ date })) },
+    }, {}, { coarse: mobile });
+    document.body.append(fixture);
+    try {
+      const days = [...fixture.querySelectorAll(".tu-hm-day")];
+      const x = selector => fixture.querySelector(selector).getBoundingClientRect().left;
+      return { dayCount: days.length, overflow: Math.max(...days.map(day => day.scrollWidth - day.clientWidth)),
+        axisOffset: x(".tu-hm-ticks") - x(".tu-hm-cells") };
+    } finally {
+      fixture.remove();
+    }
+  }, mobile);
+  assert.deepEqual(layout, { dayCount: 3, overflow: 0, axisOffset: 0 });
+}
+
 const server = createServer((req, res) => {
   if (req.method === "GET" && req.url === "/api/events?workers=summary") {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
@@ -66,8 +156,12 @@ try {
         assert.ok(subscribers.size > 0);
         for (const stream of subscribers) stream.write(frame(last));
         await updated.waitFor({ timeout: 10000 });
+        const mobile = label === "mobile";
+        await checkDecisionLayout(page, mobile);
+        await checkThreadQuestionLayout(page, mobile);
+        await checkHeatmapLayout(page, mobile);
         assert.deepEqual(errors, []);
-        console.log(`${label}: initial REST snapshot and recorded SSE update rendered`);
+        console.log(`${label}: REST/SSE replay, decision cards, and heatmap layout passed`);
       } finally {
         for (const stream of subscribers) stream.end();
         await context.close();

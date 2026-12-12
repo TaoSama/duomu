@@ -56,7 +56,7 @@
 .ask-head .spacer { flex: 1; }
 .ask-head button { border: 0; background: none; color: var(--t-meta); font-size: var(--fs-small); padding: 2px 4px; }
 .ask-head button:hover { color: var(--fg); }
-.ask-q { padding: 10px 18px 16px; }
+.ask-q { padding: 10px 18px 16px; overflow-wrap: anywhere; }
 .ask-q .q { font-size: var(--fs-lead); font-weight: var(--fw-strong); letter-spacing: var(--ls-title); line-height: calc(var(--lh-ui) - 0.05); text-wrap: pretty; }
 .pill.approval-mark { gap: 5px; height: auto; margin-top: 4px; padding: 1px 7px; line-height: 1.4; }
 .pill.approval-mark::before { width: 5px; height: 5px; }
@@ -69,7 +69,7 @@
 .approval-context-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; color: var(--t-desc); font-size: var(--fs-body); line-height: var(--lh-ui); white-space: pre-wrap; }
 .ask-q .ctx:has(.approval-context.expanded) { max-height: none; }
 .approval-context.expanded .approval-context-text { display: block; overflow: visible; }
-.approval-context-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.approval-context-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; margin-inline-start: calc(-1 * (var(--btn-small-px) + var(--bw))); }
 .approval-context-actions[hidden] { display: none; }
 .approval-context-actions .btn { margin: 0; text-decoration: none; }
 .approval-command-boundary { margin: 10px 18px 12px; color: var(--t-desc); font-size: var(--fs-small); line-height: var(--lh-ui); }
@@ -87,7 +87,7 @@
 .choice:hover { background: var(--bg-2); }
 .choice:active { background: var(--bg-3); }
 .choice .n { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: calc(6px * var(--round)); border: var(--bw) solid var(--line-2); font: var(--fw-medium) var(--fs-tiny) var(--mono); color: var(--t-secondary); }
-.choice .l { flex: 1; min-width: 0; }
+.choice .l { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .choice .l .d { display: block; margin-top: 2px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-desc); font-weight: var(--fw-normal); }
 .choice .hint { font-size: var(--fs-tiny); color: var(--t-meta); }
 .choice.current .n { background: var(--fg); border-color: var(--fg); color: var(--bg); }
