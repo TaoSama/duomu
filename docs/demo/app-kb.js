@@ -9,7 +9,6 @@ collieApp.register(function* (shared) {
     get kbHelpers() { return helpers; },
     get kbNavigate() { return kbNavigate; },
     get kbSettingsCardHTML() { return kbSettingsCardHTML; },
-    get kbOpenCardHTML() { return kbOpenCardHTML; },
     get loadKBSettingsCard() { return loadKBSettingsCard; },
     get hydrateKBSettings() { return hydrateKBSettings; },
     get postKBSettings() { return postKBSettings; },
@@ -361,12 +360,18 @@ collieApp.register(function* (shared) {
     const meta = statusMeta(status);
     const pill = busy || status === "error"
       ? `<span class="pill ${meta.tone}">${esc(meta.text)}</span>` : "";
+    const shortcuts = status === "on" ? `
+          <div class="kb-set-status kb-exp-links">
+            <button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button>
+            <button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button>
+          </div>` : "";
     return `<div class="kb-exp-divider" role="separator"></div>
       <div class="kb-exp-row" id="kb-exp-row" aria-labelledby="kb-exp-title">
         <div class="kb-exp-info">
           <h4 id="kb-exp-title">${shared.ico("library")}${esc(tt("kb.experimentTitle", "知识库"))}</h4>
           <p>${esc(tt("kb.experimentDesc", "开启后，Collie 按规则从聊天和文档中沉淀档案。"))}</p>
         </div>
+        ${shortcuts}
         <div class="kb-exp-acts">
           ${pill}
           <button type="button" class="btn ghost small" id="kb-exp-settings">${esc(tt("kb.expSettings", "设置"))}</button>
@@ -377,21 +382,9 @@ collieApp.register(function* (shared) {
       </div>`;
   }
 
-  // Standalone quick-entry card at the main-line mount (after the experiment
-  // card); rendered only while the engine is on, so off renders no empty shell.
-  function kbOpenCardHTML(data) {
-    if ((data?.status || "off") !== "on") return "";
-    return `<section class="card set-sec" id="kb-open-card" aria-label="${esc(tt("kb.experimentTitle", "知识库"))}"><div class="kb-set-status"><button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button><button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button></div></section>`;
-  }
-
-  // Both mounts share one settings document; paint them together so guard
-  // changes never reach only one surface. The row builder owns the state
-  // write-back and must run first.
   function paintKBSettings(data) {
     const expMount = shared.$("#kb-exp-mount");
     if (expMount?.isConnected) expMount.innerHTML = kbSettingsCardHTML(data);
-    const openMount = shared.$("#kb-open-mount");
-    if (openMount?.isConnected) openMount.innerHTML = kbOpenCardHTML(data);
   }
 
   function loadKBSettingsCard() {
@@ -412,13 +405,11 @@ collieApp.register(function* (shared) {
     paintKBSettings(data);
   }
 
-  // Repaint the row and the quick-entry card. A POST echo is fresher than the
-  // last SSE frame (the engine flips to starting/stopping before answering);
-  // otherwise the live frame wins.
+  // A POST echo is fresher than the last SSE frame (the engine flips to
+  // starting/stopping before answering); otherwise the live frame wins.
   function refreshExperimentRow(echo) {
     const expMount = shared.$("#kb-exp-mount");
-    const openMount = shared.$("#kb-open-mount");
-    if (!expMount?.isConnected && !openMount?.isConnected) return;
+    if (!expMount?.isConnected) return;
     const data = echo ?? state.settingsData;
     if (!data) return void hydrateKBSettings();
     paintKBSettings({ ...data, status: echo?.status || kbStatus() });
@@ -449,7 +440,7 @@ collieApp.register(function* (shared) {
     if (rowDelegated) return;
     rowDelegated = true;
     document.addEventListener("click", async (ev) => {
-      const row = ev.target.closest?.("#kb-exp-row, #kb-open-card");
+      const row = ev.target.closest?.("#kb-exp-row");
       if (!row) return;
       const button = ev.target.closest("button");
       if (!button) return;

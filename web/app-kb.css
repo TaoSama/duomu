@@ -244,8 +244,10 @@
 
 /* ─── experiment row inside 自动化 › 设置 › 实验性功能 ─── */
 .kb-exp-divider { border: 0; border-top: var(--bw) solid var(--line); margin: 16px 0 4px; }
-.kb-exp-row { display: flex; align-items: center; gap: 12px; padding: 10px 0 2px; }
-.kb-exp-info { flex: 1; min-width: 0; }
+.kb-exp-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center; column-gap: 12px; padding: 10px 0 2px;
+}
 .kb-exp-info h4 {
   margin: 0; display: flex; align-items: center; gap: 7px;
   font-size: var(--fs-body); font-weight: var(--fw-strong);
@@ -254,10 +256,8 @@
   margin: 4px 0 0; font-size: var(--fs-small);
   line-height: calc(var(--lh-ui) + .1); color: var(--t-desc); overflow-wrap: anywhere;
 }
-.kb-exp-acts { display: flex; align-items: center; gap: 10px; flex: none; }
-/* The settings form is a grid: while the engine is off this mount paints
-   empty, and an empty grid item would still claim its row gaps. */
-#kb-open-mount:empty { display: none; }
+.kb-exp-acts { display: flex; align-items: center; gap: 10px; grid-area: 1 / 2; }
+.kb-exp-links { grid-area: 2 / 1; margin-top: 8px; }
 
 /* ─── KB settings sub-page (#/auto/kb/settings) ─── */
 .kb-sets-shell { background: var(--bg); }
@@ -341,11 +341,11 @@
      controls right-aligned so the description gets the full row width. Every
      control keeps its visual size and wraps whole: the switch must never be
      squeezed to zero, no matter how long the localized button labels are. */
-  .kb-exp-row { flex-wrap: wrap; }
-  .kb-exp-acts { width: 100%; justify-content: flex-end; flex-wrap: wrap; row-gap: 8px; }
+  .kb-exp-row { grid-template-columns: minmax(0, 1fr); }
+  .kb-exp-acts { grid-area: auto; justify-content: flex-end; flex-wrap: wrap; row-gap: 8px; margin-top: 12px; }
   .kb-exp-acts > * { flex: none; }
-  #kb-open-card .kb-set-status { row-gap: 8px; }
-  #kb-open-card .kb-set-status > * { flex: none; }
+  .kb-exp-links { grid-area: auto; row-gap: 8px; }
+  .kb-exp-links > * { flex: none; }
   .kb-set-row { flex-wrap: wrap; }
   .kb-set-row-info { flex-basis: 100%; }
   #kb-auto-fade { margin-left: auto; }
@@ -353,10 +353,10 @@
      touch hot zone to a centered 44px box on phones and coarse pointers. */
   .kb-exp-acts .btn.small, .kb-exp-acts .switch,
   .kb-sets-bar .btn.small, #kb-auto-fade,
-  .kb-set-actions .btn.small, #kb-open-card .btn.small { position: relative; }
+  .kb-set-actions .btn.small, .kb-exp-links .btn.small { position: relative; }
   .kb-exp-acts .btn.small::before, .kb-exp-acts .switch::before,
   .kb-sets-bar .btn.small::before, #kb-auto-fade::before,
-  .kb-set-actions .btn.small::before, #kb-open-card .btn.small::before {
+  .kb-set-actions .btn.small::before, .kb-exp-links .btn.small::before {
     content: ""; position: absolute;
     left: 50%; top: 50%;
     width: 44px; height: 44px;
