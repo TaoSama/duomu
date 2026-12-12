@@ -16,11 +16,13 @@ const (
 )
 
 var (
-	// outboundAtTagRe reads the display name inside a Feishu <at> mention tag.
-	outboundAtTagRe = regexp.MustCompile(`<at\b[^>]*>([^<]*)</at>`)
-	// outboundAtNameRe reads a plain @name at the start or after whitespace, so
-	// addresses such as a@b.example are not treated as mentions.
-	outboundAtNameRe = regexp.MustCompile(`(?:^|\s)@([\p{L}\p{N}_.\-]{1,64})`)
+	// outboundAtTagRe matches one Feishu <at> mention tag, paired or
+	// self-closing. Plain "@name" text is not a mention: the CLI only renders
+	// <at> tags, so literal text must never be reported as one.
+	outboundAtTagRe = regexp.MustCompile(`(?s)<at\b[^>]*?(?:/>|>.*?</at>)`)
+	// outboundAtIDRe reads the addressed id from a user_id/id/open_id
+	// attribute, quoted or unquoted; the id is the first non-empty capture.
+	outboundAtIDRe = regexp.MustCompile(`\b(?:user_id|id|open_id)(?:="([^"]+)"|=([^"\s/>]+))`)
 )
 
 // OutboundPreview is the real content of one static send/reply call, shown on
@@ -68,11 +70,16 @@ func outboundMessagePreview(a *Approval) *OutboundPreview {
 	if !ok {
 		return nil
 	}
+	// Only the default text type is readable as one plain message. A post,
+	// card or media payload with the same JSON shape would render differently.
+	if mt := firstFlag(flags, "msg-type"); mt != "" && mt != "text" {
+		return nil
+	}
 	body, ok := outboundBody(flags)
 	if !ok || strings.TrimSpace(body) == "" {
 		return nil
 	}
-	p := &OutboundPreview{Mentions: outboundMentions(flags["at-chatter-ids"], body)}
+	p := &OutboundPreview{Mentions: outboundMentions(body)}
 	if action == "+messages-reply" {
 		messageID := firstFlag(flags, "message-id")
 		if messageID == "" {
@@ -101,9 +108,18 @@ var outboundContentCarriers = map[string]bool{
 	"image": true, "audio": true, "video": true,
 }
 
+// outboundUnsupportedFlags exist for other lark-cli actions but not for
+// messages-send/reply, where the real CLI rejects them as unknown; a command
+// carrying them never sends, so it gets no preview.
+var outboundUnsupportedFlags = map[string]bool{
+	"at-chatter-ids": true,
+}
+
 // collectOutboundFlags turns the post-action words into flag-name → values.
-// ok is false when a content carrier, an unexpected positional or a
-// value-taking flag cut off at the end makes the message unprovable.
+// ok is false when a content carrier, an unsupported flag, a repeated flag
+// (pflag would keep the last value, which is not provable here), an unexpected
+// positional, or a value-taking flag cut off at the end makes the message
+// unprovable.
 func collectOutboundFlags(rest []string) (map[string][]string, bool) {
 	flags := map[string][]string{}
 	flagsEnded := false
@@ -122,10 +138,13 @@ func collectOutboundFlags(rest []string) (map[string][]string, bool) {
 			if eq >= 0 {
 				name, value = name[:eq], name[eq+1:]
 			}
-			if name == "" || !larkKnownFlags[name] {
+			if name == "" || !larkKnownFlags[name] || outboundUnsupportedFlags[name] {
 				return nil, false
 			}
 			if outboundContentCarriers[name] {
+				return nil, false
+			}
+			if _, repeated := flags[name]; repeated {
 				return nil, false
 			}
 			if eq < 0 && !larkBoolFlags[name] {
@@ -159,25 +178,37 @@ func collectOutboundFlags(rest []string) (map[string][]string, bool) {
 }
 
 // outboundBody reads the message text from --text/--markdown or a --content
-// JSON object's text field. The three forms are mutually exclusive.
+// JSON object's text field. The three forms are mutually exclusive, and the
+// effective msg-type must be text. Values loaded at runtime from a file or
+// stdin cannot be read from the command line, so they produce no preview;
+// "@@" is the CLI's escaped literal "@" and loses its doubled sign.
 func outboundBody(flags map[string][]string) (string, bool) {
 	body := ""
+	take := func(v string) bool {
+		if v == "-" || strings.HasPrefix(v, "@") && !strings.HasPrefix(v, "@@") {
+			return false
+		}
+		if body != "" {
+			return false
+		}
+		body = strings.TrimPrefix(v, "@")
+		return true
+	}
 	for _, name := range []string{"text", "markdown"} {
 		for _, v := range flags[name] {
-			if body != "" {
+			if !take(v) {
 				return "", false
 			}
-			body = v
 		}
 	}
 	for _, content := range flags["content"] {
-		if body != "" {
+		if !take(content) {
 			return "", false
 		}
 		var parsed struct {
 			Text string `json:"text"`
 		}
-		if json.Unmarshal([]byte(content), &parsed) != nil || strings.TrimSpace(parsed.Text) == "" {
+		if json.Unmarshal([]byte(body), &parsed) != nil || strings.TrimSpace(parsed.Text) == "" {
 			return "", false
 		}
 		body = parsed.Text
@@ -192,9 +223,11 @@ func firstFlag(flags map[string][]string, name string) string {
 	return flags[name][0]
 }
 
-// outboundMentions merges explicit at-chatter IDs with <at> tag names and
-// plain @name words in the body, de-duplicated and bounded in count and size.
-func outboundMentions(explicitIDs []string, body string) []string {
+// outboundMentions collects the <at> tags in the body. The tag's display text
+// is shown when present; an empty display falls back to its id (which is how
+// @all and unnamed user tags reach the client). De-duplicated and bounded in
+// count and size.
+func outboundMentions(body string) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(label string) {
@@ -211,22 +244,30 @@ func outboundMentions(explicitIDs []string, body string) []string {
 		seen[label] = true
 		out = append(out, label)
 	}
-	for _, joined := range explicitIDs {
-		for _, id := range strings.Split(joined, ",") {
-			add(id)
+	for _, match := range outboundAtTagRe.FindAllString(body, -1) {
+		label := ""
+		if id := outboundAtIDRe.FindStringSubmatch(match); id != nil {
+			label = id[1]
+			if label == "" {
+				label = id[2]
+			}
 		}
-	}
-	for _, m := range outboundAtTagRe.FindAllStringSubmatch(body, -1) {
-		add(m[1])
-	}
-	for _, m := range outboundAtNameRe.FindAllStringSubmatch(body, -1) {
-		add(m[1])
+		if !strings.HasSuffix(match, "/>") {
+			open := strings.IndexByte(match, '>')
+			inner := strings.TrimSpace(match[open+1 : len(match)-len("</at>")])
+			if inner != "" {
+				label = inner
+			}
+		}
+		add(label)
 	}
 	return out
 }
 
+// clipOutboundBody keeps the body byte-faithful to the decoded shell word:
+// leading and trailing whitespace and every line break belong to the message.
+// It only cuts runes past the cap and flags the cut.
 func clipOutboundBody(body string, maxRunes int) (string, bool) {
-	body = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n"))
 	if r := []rune(body); len(r) > maxRunes {
 		return string(r[:maxRunes]), true
 	}
@@ -234,7 +275,9 @@ func clipOutboundBody(body string, maxRunes int) (string, bool) {
 }
 
 // enrichOutboundPreview resolves IDs to locally known conversation names when
-// the hub has extension data; unknown IDs stay visible as-is.
+// the hub has extension data. A name is filled only when the id resolves
+// uniquely; unknown or ambiguous IDs stay visible as-is, and a reply keeps its
+// reply labeling and message id.
 func (s *Server) enrichOutboundPreview(p *OutboundPreview) {
 	if s.ext == nil || p == nil {
 		return
@@ -245,21 +288,23 @@ func (s *Server) enrichOutboundPreview(p *OutboundPreview) {
 			return
 		}
 		if c, ok := s.ext.store.conv(convID); ok {
-			p.TargetName, p.TargetID, p.TargetKind = c.Name, c.Chat, inboundPreviewKind(c.Kind)
+			p.TargetName = c.Name
 		}
 		return
 	}
+	var match *InboxConv
 	for _, c := range s.ext.store.list("") {
-		if c.Chat == p.TargetID {
-			p.TargetName = c.Name
+		if c.Chat != p.TargetID {
+			continue
+		}
+		if match != nil {
+			// The same chat id known from more than one source is ambiguous.
 			return
 		}
+		c := c
+		match = &c
 	}
-}
-
-func inboundPreviewKind(kind string) string {
-	if kind == "group" {
-		return "group"
+	if match != nil {
+		p.TargetName = match.Name
 	}
-	return "dm"
 }

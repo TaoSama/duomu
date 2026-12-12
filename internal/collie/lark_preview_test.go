@@ -1,6 +1,9 @@
 package collie
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -41,11 +44,17 @@ func TestOutboundPreviewParsesStaticSendsAndReplies(t *testing.T) {
 			wantID:  "oc_1", wantKind: "group", wantBody: "plain body",
 		},
 		{
-			name:    "mentions merge explicit ids, at tags and plain at names",
-			command: `lark-cli im +messages-send --chat-id oc_1 --at-chatter-ids ou_a,ou_b --text '<at user_id="ou_x">张三</at> @李四 and mail a@b.example'`,
+			name:    "mentions come from at tags only; plain at text stays text",
+			command: `lark-cli im +messages-send --chat-id oc_1 --text '<at user_id="ou_x">张三</at>、<at user_id="all"></at> @李四 and mail a@b.example'`,
 			wantID:  "oc_1", wantKind: "group",
-			wantBody:     `<at user_id="ou_x">张三</at> @李四 and mail a@b.example`,
-			wantMentions: []string{"ou_a", "ou_b", "张三", "李四"},
+			wantBody:     `<at user_id="ou_x">张三</at>、<at user_id="all"></at> @李四 and mail a@b.example`,
+			wantMentions: []string{"张三", "all"},
+		},
+		{
+			name:    "self-closing at tag without display name shows its id",
+			command: `lark-cli im +messages-send --chat-id oc_1 --text 'hi <at id="ou_alice"/>'`,
+			wantID:  "oc_1", wantKind: "group", wantBody: `hi <at id="ou_alice"/>`,
+			wantMentions: []string{"ou_alice"},
 		},
 		{
 			name:    "equals form and option ordering do not matter",
@@ -95,11 +104,66 @@ func TestOutboundPreviewRejectsDynamicOrAmbiguousCalls(t *testing.T) {
 		`lark-cli im +messages-send --chat-id oc_1 --text`,
 		// a positional after -- is not a provable flag payload
 		`lark-cli im +messages-send --chat-id oc_1 --text a -- positional`,
+		// repeated recipients are ambiguous: pflag keeps the last value, so the
+		// first one must never be presented as the real target
+		`lark-cli im +messages-send --chat-id oc_first --chat-id oc_second --text hello`,
+		`lark-cli im +messages-send --user-id ou_first --user-id ou_second --text hello`,
+		`lark-cli im +messages-reply --message-id om_first --message-id om_second --text hello`,
+		// a text field inside a non-text payload is not the rendered body
+		`lark-cli im +messages-send --chat-id oc_1 --msg-type interactive --content '{"text":"preview-only text","elements":[]}'`,
+		`lark-cli im +messages-send --chat-id oc_1 --msg-type post --content '{"text":"preview-only text","zh_cn":{"title":"Actual title","content":[]}}'`,
+		`lark-cli im +messages-reply --message-id om_1 --msg-type interactive --content '{"text":"preview-only text","elements":[]}'`,
+		// file/stdin payloads are read at runtime and cannot be read here
+		`lark-cli im +messages-send --chat-id oc_1 --text @body.txt`,
+		`lark-cli im +messages-send --chat-id oc_1 --markdown -`,
+		`lark-cli im +messages-send --chat-id oc_1 --content @payload.json`,
+		// at-chatter-ids belongs to messages-search; send/reply reject it
+		`lark-cli im +messages-send --chat-id oc_1 --at-chatter-ids ou_x --text hi`,
 	}
 	for _, command := range commands {
 		t.Run(command, func(t *testing.T) {
 			if p := outboundMessagePreview(previewApproval(command)); p != nil {
 				t.Fatalf("expected no preview, got %+v", p)
+			}
+		})
+	}
+}
+
+func TestOutboundPreviewBodyMatchesShellDecoding(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		want    string
+	}{
+		{
+			name:    "ansi-c hex, newline and surrounding whitespace",
+			command: "lark-cli im +messages-send --chat-id oc_1 --text $'  \\x41你\\nend  '",
+			want:    "  A你\nend  ",
+		},
+		{
+			name:    "ansi-c unicode escape",
+			command: "lark-cli im +messages-send --chat-id oc_1 --text $'\\u4f60好'",
+			want:    "你好",
+		},
+		{
+			name:    "double quotes keep inner whitespace literally",
+			command: `lark-cli im +messages-send --chat-id oc_1 --text "  pad  "`,
+			want:    "  pad  ",
+		},
+		{
+			name:    "doubled at is a literal at, not a file reference",
+			command: `lark-cli im +messages-send --chat-id oc_1 --text '@@home/docs'`,
+			want:    "@home/docs",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := outboundMessagePreview(previewApproval(tc.command))
+			if p == nil {
+				t.Fatal("expected a preview")
+			}
+			if p.Body != tc.want {
+				t.Fatalf("body = %q, want %q", p.Body, tc.want)
 			}
 		})
 	}
@@ -162,14 +226,48 @@ func TestOutboundPreviewEnrichmentResolvesLocalNames(t *testing.T) {
 
 	reply := outboundMessagePreview(previewApproval(`lark-cli im +messages-reply --message-id om_9 --text hi`))
 	srv.enrichOutboundPreview(reply)
-	if reply.TargetName != "项目群" || reply.TargetID != "oc_1" || reply.TargetKind != "group" {
-		t.Fatalf("reply enrichment = %+v", reply)
+	if reply.TargetName != "项目群" || reply.TargetID != "om_9" || reply.TargetKind != "reply" {
+		t.Fatalf("reply keeps its id and kind, only the name is filled: %+v", reply)
 	}
 
 	unknown := outboundMessagePreview(previewApproval(`lark-cli im +messages-send --chat-id oc_404 --text hi`))
 	srv.enrichOutboundPreview(unknown)
 	if unknown.TargetName != "" || unknown.TargetID != "oc_404" {
 		t.Fatalf("unknown id must stay visible, got %+v", unknown)
+	}
+}
+
+func TestOutboundPreviewEnrichmentFailsClosedOnAmbiguity(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := newExtStore(db)
+	now := time.Now()
+	// One message id stored under two conversations: the primary key is
+	// (conv, id), so a global id lookup can match more than one row.
+	store.addMsg(InboxMsg{ID: "om_shared", Conv: "ext:larkx:oc_one", At: now, Text: "a"})
+	store.addMsg(InboxMsg{ID: "om_shared", Conv: "ext:other:oc_two", At: now, Text: "b"})
+	if conv, ok := store.msgConv("om_shared"); ok {
+		t.Fatalf("ambiguous message id resolved to %q", conv)
+	}
+	store.mu.Lock()
+	store.convs["ext:larkx:oc_shared"] = &InboxConv{ID: "ext:larkx:oc_shared", Ext: "larkx", Chat: "oc_shared", Name: "Feishu chat", Kind: "group", LastAt: time.Unix(1, 0)}
+	store.convs["ext:other:oc_shared"] = &InboxConv{ID: "ext:other:oc_shared", Ext: "other", Chat: "oc_shared", Name: "Other extension chat", Kind: "group", LastAt: time.Unix(2, 0)}
+	store.mu.Unlock()
+	srv := &Server{ext: &extHost{store: store}}
+
+	reply := outboundMessagePreview(previewApproval(`lark-cli im +messages-reply --message-id om_shared --text hi`))
+	srv.enrichOutboundPreview(reply)
+	if reply.TargetName != "" || reply.TargetID != "om_shared" || reply.TargetKind != "reply" {
+		t.Fatalf("ambiguous reply must keep its raw id: %+v", reply)
+	}
+
+	send := outboundMessagePreview(previewApproval(`lark-cli im +messages-send --chat-id oc_shared --text hi`))
+	srv.enrichOutboundPreview(send)
+	if send.TargetName != "" || send.TargetID != "oc_shared" {
+		t.Fatalf("ambiguous chat id must not be named: %+v", send)
 	}
 }
 
@@ -192,5 +290,43 @@ func TestPresentApprovalAttachesPreviewWithoutChangingChoices(t *testing.T) {
 	blocked.Choices = a.Choices
 	if got := sp.s.presentApproval(*blocked, w.PaneID); got.MessagePreview != nil {
 		t.Fatalf("unprovable command must carry no preview: %+v", got.MessagePreview)
+	}
+}
+
+func TestOutboundPreviewRemotePaneUsesHubRecipientData(t *testing.T) {
+	sp, f, w, _ := decisionTestSuper(t)
+	setLarkCommandDialog(f, w, `lark-cli im +messages-reply --message-id om_parent --text '收到，继续跟进'`)
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	store := newExtStore(db)
+	store.mu.Lock()
+	store.convs["ext:larkx:oc_1"] = &InboxConv{ID: "ext:larkx:oc_1", Ext: "larkx", Chat: "oc_1", Name: "项目群", Kind: "group"}
+	store.mu.Unlock()
+	store.addMsg(InboxMsg{ID: "om_parent", Conv: "ext:larkx:oc_1", At: time.Now(), Text: "parent"})
+	sp.s.ext = &extHost{store: store}
+
+	node := &Server{herdr: sp.s.herdr, node: true}
+	hub, machine := remoteNode(t, f, node.NodeRoutes(), true)
+	sp.s.herdr = hub
+	w.PaneID = join(w.PaneID, machine.ID)
+	mux := http.NewServeMux()
+	mux.Handle(paneAskRoute, sp.s.routed(sp.s.paneAsk))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/panes/"+w.PaneID+"/ask", nil))
+	var got struct {
+		Approval Approval `json:"approval"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("remote ask = %d %s", rec.Code, rec.Body.String())
+	}
+	p := got.Approval.MessagePreview
+	if p == nil {
+		t.Fatal("remote node lost the outbound preview")
+	}
+	if p.TargetName != "项目群" || p.TargetID != "om_parent" || p.TargetKind != "reply" {
+		t.Errorf("hub must name the recipient while keeping reply semantics: %+v", p)
 	}
 }

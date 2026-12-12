@@ -422,10 +422,29 @@ func (st *extStore) hasMsg(conv, id string) bool {
 	return n > 0
 }
 
-// msgConv returns the conversation that stores the given message ID.
+// msgConv returns the unique conversation that stores the given message ID.
+// An id missing or stored under more than one conversation cannot be resolved
+// unambiguously, so it returns ok=false and the caller leaves the id visible.
 func (st *extStore) msgConv(id string) (string, bool) {
-	var conv string
-	if err := st.db.QueryRow(`SELECT conv FROM ext_msgs WHERE id = ? LIMIT 1`, id).Scan(&conv); err != nil {
+	rows, err := st.db.Query(`SELECT conv FROM ext_msgs WHERE id = ? LIMIT 2`, id)
+	if err != nil {
+		log.Printf("ext: read message conversation: %v", err)
+		return "", false
+	}
+	defer rows.Close()
+	conv, count := "", 0
+	for rows.Next() {
+		if err := rows.Scan(&conv); err != nil {
+			log.Printf("ext: read message conversation: %v", err)
+			return "", false
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("ext: read message conversation: %v", err)
+		return "", false
+	}
+	if count != 1 {
 		return "", false
 	}
 	return conv, true

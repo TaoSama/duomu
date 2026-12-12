@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Launcher aliases: the shortcuts people keep in their shell rc file to start
@@ -339,10 +340,17 @@ func shellSplit(s string) ([]shWord, error) {
 	return out, nil
 }
 
-// ansiQuoted reads a $'…' string from s[i:] into cur and returns the index
-// of its closing quote.
-var ansiEscapes = map[byte]byte{'n': '\n', 't': '\t', 'r': '\r', 'e': 0x1b, 'a': 7, 'b': 8, '\\': '\\', '\'': '\'', '"': '"'}
+// ansiEscapes are the one-character backslash escapes of shell ANSI-C
+// quoting ($'…'), shared by bash and zsh.
+var ansiEscapes = map[byte]byte{
+	'n': '\n', 't': '\t', 'r': '\r', 'e': 0x1b, 'E': 0x1b, 'a': 7,
+	'b': 8, 'f': 12, 'v': 11, '\\': '\\', '\'': '\'', '"': '"', '?': '?',
+}
 
+// ansiQuoted reads a $'…' string from s[i:] into cur and returns the index
+// of its closing quote. Escape decoding follows ANSI-C quoting: named escapes,
+// octal (\nnn), hex (\xHH), and Unicode (\uHHHH / \UHHHHHHHH); an escape the
+// shell does not recognize keeps its backslash literally.
 func ansiQuoted(s string, i int, cur *strings.Builder) (int, error) {
 	for ; i < len(s); i++ {
 		switch {
@@ -350,17 +358,86 @@ func ansiQuoted(s string, i int, cur *strings.Builder) (int, error) {
 			return i, nil
 		case s[i] == '\\' && i+1 < len(s):
 			i++
-			if b, ok := ansiEscapes[s[i]]; ok {
-				cur.WriteByte(b)
-			} else {
-				cur.WriteByte('\\')
-				cur.WriteByte(s[i])
+			switch c := s[i]; {
+			case c == 'x' || c == 'u' || c == 'U':
+				width := 2
+				if c == 'u' {
+					width = 4
+				} else if c == 'U' {
+					width = 8
+				}
+				r, n, ok := ansiHexEscape(s, i+1, width)
+				if !ok {
+					cur.WriteByte('\\')
+					cur.WriteByte(c)
+					continue
+				}
+				i += n
+				if c == 'x' {
+					cur.WriteByte(byte(r))
+				} else {
+					var buf [utf8.UTFMax]byte
+					cur.Write(buf[:utf8.EncodeRune(buf[:], r)])
+				}
+			case c >= '0' && c <= '7':
+				v, n := 0, 0
+				for n < 3 && i+n < len(s) && s[i+n] >= '0' && s[i+n] <= '7' {
+					v = v*8 + int(s[i+n]-'0')
+					n++
+				}
+				i += n - 1
+				cur.WriteByte(byte(v))
+			case c == 'c' && i+1 < len(s):
+				i++
+				if s[i] == '?' {
+					cur.WriteByte(0x7f)
+				} else {
+					cur.WriteByte(s[i] & 0x1f)
+				}
+			default:
+				if b, ok := ansiEscapes[c]; ok {
+					cur.WriteByte(b)
+				} else {
+					cur.WriteByte('\\')
+					cur.WriteByte(c)
+				}
 			}
 		default:
 			cur.WriteByte(s[i])
 		}
 	}
 	return 0, errors.New("unterminated $'")
+}
+
+// ansiHexEscape reads up to width hexadecimal digits starting at s[i]. It
+// needs at least one digit; \u and \u callers rely on the fixed-width check.
+func ansiHexEscape(s string, i, width int) (rune, int, bool) {
+	v, n := 0, 0
+	for n < width && i+n < len(s) {
+		d, ok := ansiHexDigit(s[i+n])
+		if !ok {
+			break
+		}
+		v = v*16 + d
+		n++
+	}
+	if n == 0 || (width != 2 && n != width) {
+		return 0, 0, false
+	}
+	return rune(v), n, true
+}
+
+func ansiHexDigit(b byte) (int, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return int(b - '0'), true
+	case b >= 'a' && b <= 'f':
+		return int(b-'a') + 10, true
+	case b >= 'A' && b <= 'F':
+		return int(b-'A') + 10, true
+	default:
+		return 0, false
+	}
 }
 
 // shellQuote writes one word so any POSIX shell (zsh too) reads it back as is.
