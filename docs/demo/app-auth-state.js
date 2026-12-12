@@ -53,6 +53,7 @@ collieApp.register(function* (shared) {
     // Drop the in-memory history mirror on every sign-out/401 path so a stale
     // list cannot be recalled before the next authenticated boot reloads it.
     (0, shared.promptHistory)?.clear?.();
+    (0, shared.clearPromptLibrary)?.();
     shared.sharePicker.auth(false);
     setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }

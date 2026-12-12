@@ -273,6 +273,7 @@ function loadApp(expose, extra = {}, local = {}) {
     append: noop,
     prepend: noop,
     after: noop,
+    insertAdjacentHTML: noop,
     closest: () => null,
     contains: () => false,
     getBoundingClientRect: () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }),
@@ -390,6 +391,7 @@ function loadApp(expose, extra = {}, local = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/share-storage.js"), "utf8"), ctx, { filename: "web/share-storage.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/share.js"), "utf8"), ctx, { filename: "web/share.js" });
   ctx.collieShareStorage.epoch = async () => 0;
+  vm.runInContext(fs.readFileSync(path.join(root, "web/prompt-library.js"), "utf8"), ctx, { filename: "web/prompt-library.js" });
   for (const { name, source } of scripts) vm.runInContext(source, ctx, { filename: "web/" + name });
   return { ...ctx.__collieTest, ctx, warnings };
 }
