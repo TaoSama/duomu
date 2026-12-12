@@ -310,7 +310,7 @@ func shellSplit(s string) ([]shWord, error) {
 			i += j + 1
 		case c == '$' && i+1 < len(s) && s[i+1] == '\'':
 			inWord = true
-			j, err := ansiQuoted(s, i+2, &cur)
+			j, err := ansiQuoted(s, i+2, &cur, false)
 			if err != nil {
 				return nil, err
 			}
@@ -351,7 +351,7 @@ var ansiEscapes = map[byte]byte{
 // of its closing quote. Escape decoding follows ANSI-C quoting: named escapes,
 // octal (\nnn), hex (\xHH), and Unicode (\uHHHH / \UHHHHHHHH); an escape the
 // shell does not recognize keeps its backslash literally.
-func ansiQuoted(s string, i int, cur *strings.Builder) (int, error) {
+func ansiQuoted(s string, i int, cur *strings.Builder, preview bool) (int, error) {
 	for ; i < len(s); i++ {
 		switch {
 		case s[i] == '\'':
@@ -367,7 +367,10 @@ func ansiQuoted(s string, i int, cur *strings.Builder) (int, error) {
 					width = 8
 				}
 				r, n, ok := ansiHexEscape(s, i+1, width)
-				if !ok {
+				if preview && c != 'x' && (!ok || !utf8.ValidRune(r) || r == 0) {
+					return 0, errors.New("invalid Unicode escape")
+				}
+				if !ok || (!preview && width != 2 && n != width) {
 					cur.WriteByte('\\')
 					cur.WriteByte(c)
 					continue
@@ -410,7 +413,7 @@ func ansiQuoted(s string, i int, cur *strings.Builder) (int, error) {
 }
 
 // ansiHexEscape reads up to width hexadecimal digits starting at s[i]. It
-// needs at least one digit; \u and \u callers rely on the fixed-width check.
+// needs at least one digit.
 func ansiHexEscape(s string, i, width int) (rune, int, bool) {
 	v, n := 0, 0
 	for n < width && i+n < len(s) {
@@ -421,7 +424,7 @@ func ansiHexEscape(s string, i, width int) (rune, int, bool) {
 		v = v*16 + d
 		n++
 	}
-	if n == 0 || (width != 2 && n != width) {
+	if n == 0 {
 		return 0, 0, false
 	}
 	return rune(v), n, true

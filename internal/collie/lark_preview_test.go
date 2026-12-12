@@ -29,11 +29,6 @@ func TestOutboundPreviewParsesStaticSendsAndReplies(t *testing.T) {
 			wantID:  "oc_1", wantKind: "group", wantBody: "hello world",
 		},
 		{
-			name:    "dm send with markdown keeps the source markup",
-			command: `lark-cli im +messages-send --user-id ou_7 --markdown '**hi** there'`,
-			wantID:  "ou_7", wantKind: "dm", wantBody: "**hi** there",
-		},
-		{
 			name:    "reply needs the parent message id",
 			command: `lark-cli im +messages-reply --message-id om_1 --text ok`,
 			wantID:  "om_1", wantKind: "reply", wantBody: "ok",
@@ -51,10 +46,9 @@ func TestOutboundPreviewParsesStaticSendsAndReplies(t *testing.T) {
 			wantMentions: []string{"张三", "all"},
 		},
 		{
-			name:    "self-closing at tag without display name shows its id",
-			command: `lark-cli im +messages-send --chat-id oc_1 --text 'hi <at id="ou_alice"/>'`,
-			wantID:  "oc_1", wantKind: "group", wantBody: `hi <at id="ou_alice"/>`,
-			wantMentions: []string{"ou_alice"},
+			name:    "unsupported mention tags are preserved without mention labels",
+			command: `lark-cli im +messages-send --chat-id oc_1 --text 'hi <at id="ou_alice">Alice</at><at open_id="ou_alice">Alice</at><at user_id="ou_alice"/>'`,
+			wantID:  "oc_1", wantKind: "group", wantBody: `hi <at id="ou_alice">Alice</at><at open_id="ou_alice">Alice</at><at user_id="ou_alice"/>`,
 		},
 		{
 			name:    "equals form and option ordering do not matter",
@@ -71,7 +65,7 @@ func TestOutboundPreviewParsesStaticSendsAndReplies(t *testing.T) {
 			if p.TargetID != tc.wantID || p.TargetKind != tc.wantKind || p.Body != tc.wantBody {
 				t.Fatalf("preview = id %q kind %q body %q", p.TargetID, p.TargetKind, p.Body)
 			}
-			if tc.wantMentions != nil && strings.Join(p.Mentions, "|") != strings.Join(tc.wantMentions, "|") {
+			if strings.Join(p.Mentions, "|") != strings.Join(tc.wantMentions, "|") {
 				t.Fatalf("mentions = %v, want %v", p.Mentions, tc.wantMentions)
 			}
 			if p.Truncated {
@@ -113,6 +107,10 @@ func TestOutboundPreviewRejectsDynamicOrAmbiguousCalls(t *testing.T) {
 		`lark-cli im +messages-send --chat-id oc_1 --msg-type interactive --content '{"text":"preview-only text","elements":[]}'`,
 		`lark-cli im +messages-send --chat-id oc_1 --msg-type post --content '{"text":"preview-only text","zh_cn":{"title":"Actual title","content":[]}}'`,
 		`lark-cli im +messages-reply --message-id om_1 --msg-type interactive --content '{"text":"preview-only text","elements":[]}'`,
+		`lark-cli im +messages-send --user-id ou_7 --markdown '**hi** there'`,
+		`lark-cli im +messages-reply --message-id om_1 --msg-type text --markdown '# Title'`,
+		`lark-cli im +messages-send --chat-id oc_1 --text $'bad\u'`,
+		`lark-cli im +messages-send --chat-id oc_1 --text $'bad\U00110000'`,
 		// file/stdin payloads are read at runtime and cannot be read here
 		`lark-cli im +messages-send --chat-id oc_1 --text @body.txt`,
 		`lark-cli im +messages-send --chat-id oc_1 --markdown -`,
@@ -144,6 +142,11 @@ func TestOutboundPreviewBodyMatchesShellDecoding(t *testing.T) {
 			name:    "ansi-c unicode escape",
 			command: "lark-cli im +messages-send --chat-id oc_1 --text $'\\u4f60好'",
 			want:    "你好",
+		},
+		{
+			name:    "ansi-c short unicode escapes",
+			command: `lark-cli im +messages-reply --message-id om_1 --text $'\u41|\U42|\U0001F415'`,
+			want:    "A|B|🐕",
 		},
 		{
 			name:    "double quotes keep inner whitespace literally",
@@ -248,13 +251,10 @@ func TestOutboundPreviewEnrichmentFailsClosedOnAmbiguity(t *testing.T) {
 	// One message id stored under two conversations: the primary key is
 	// (conv, id), so a global id lookup can match more than one row.
 	store.addMsg(InboxMsg{ID: "om_shared", Conv: "ext:larkx:oc_one", At: now, Text: "a"})
-	store.addMsg(InboxMsg{ID: "om_shared", Conv: "ext:other:oc_two", At: now, Text: "b"})
-	if conv, ok := store.msgConv("om_shared"); ok {
-		t.Fatalf("ambiguous message id resolved to %q", conv)
-	}
+	store.addMsg(InboxMsg{ID: "om_shared", Conv: "ext:larkx:oc_two", At: now, Text: "b"})
 	store.mu.Lock()
-	store.convs["ext:larkx:oc_shared"] = &InboxConv{ID: "ext:larkx:oc_shared", Ext: "larkx", Chat: "oc_shared", Name: "Feishu chat", Kind: "group", LastAt: time.Unix(1, 0)}
-	store.convs["ext:other:oc_shared"] = &InboxConv{ID: "ext:other:oc_shared", Ext: "other", Chat: "oc_shared", Name: "Other extension chat", Kind: "group", LastAt: time.Unix(2, 0)}
+	store.convs["ext:larkx:oc_one"] = &InboxConv{Ext: "larkx", Chat: "oc_shared", Name: "First Feishu chat"}
+	store.convs["ext:larkx:oc_two"] = &InboxConv{Ext: "larkx", Chat: "oc_shared", Name: "Second Feishu chat"}
 	store.mu.Unlock()
 	srv := &Server{ext: &extHost{store: store}}
 
@@ -268,6 +268,38 @@ func TestOutboundPreviewEnrichmentFailsClosedOnAmbiguity(t *testing.T) {
 	srv.enrichOutboundPreview(send)
 	if send.TargetName != "" || send.TargetID != "oc_shared" {
 		t.Fatalf("ambiguous chat id must not be named: %+v", send)
+	}
+}
+
+func TestOutboundPreviewEnrichmentUsesOnlyFeishu(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	store := newExtStore(db)
+	srv := &Server{ext: &extHost{store: store}}
+	for _, source := range []struct{ ext, want string }{{"other", ""}, {"larkx", "Feishu"}} {
+		conv := convID(source.ext, "oc_shared")
+		store.mu.Lock()
+		store.convs[conv] = &InboxConv{ID: conv, Ext: source.ext, Chat: "oc_shared", Name: source.want + " chat"}
+		store.mu.Unlock()
+		store.addMsg(InboxMsg{ID: "om_shared", Conv: conv, At: time.Now()})
+		for _, target := range []struct{ kind, id string }{{"group", "oc_shared"}, {"reply", "om_shared"}} {
+			preview := &OutboundPreview{TargetID: target.id, TargetKind: target.kind}
+			srv.enrichOutboundPreview(preview)
+			want := ""
+			if source.want != "" {
+				want = source.want + " chat"
+			}
+			if preview.TargetName != want || preview.TargetID != target.id || preview.TargetKind != target.kind {
+				t.Errorf("%s/%s: got %+v, want name %q and unchanged target", source.ext, target.kind, preview, want)
+			}
+		}
 	}
 }
 

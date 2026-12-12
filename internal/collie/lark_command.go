@@ -139,7 +139,7 @@ func classifyLarkApproval(a *Approval) larkCommandDecision {
 	if reason := larkSurroundingLinesReason(lines, mentionLine); reason != "" {
 		return blockedLark(reason)
 	}
-	words, reason := lexLarkSimpleLine(stripLarkPrompt(rawLine))
+	words, reason := lexLarkSimpleLine(stripLarkPrompt(rawLine), false)
 	if reason != "" {
 		return blockedLark(reason)
 	}
@@ -374,7 +374,7 @@ func larkSurroundingLinesReason(lines []string, idx int) string {
 // It returns decoded words only for a single simple command; unquoted
 // operators, redirects, substitution, expansion or subshell block it, while
 // quoted separators stay ordinary word content.
-func lexLarkSimpleLine(line string) ([]string, string) {
+func lexLarkSimpleLine(line string, preview bool) ([]string, string) {
 	var words []string
 	var cur strings.Builder
 	have := false
@@ -452,7 +452,7 @@ func lexLarkSimpleLine(line string) ([]string, string) {
 					return nil, larkReasonSubstitution
 				}
 				if n == '\'' {
-					j, err := ansiQuoted(line, i+2, &cur)
+					j, err := ansiQuoted(line, i+2, &cur, preview)
 					if err != nil {
 						return nil, larkReasonUnterminatedQuote
 					}

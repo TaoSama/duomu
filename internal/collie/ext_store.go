@@ -422,32 +422,37 @@ func (st *extStore) hasMsg(conv, id string) bool {
 	return n > 0
 }
 
-// msgConv returns the unique conversation that stores the given message ID.
+// msgConv returns the unique Feishu conversation that stores the message ID.
 // An id missing or stored under more than one conversation cannot be resolved
 // unambiguously, so it returns ok=false and the caller leaves the id visible.
 func (st *extStore) msgConv(id string) (string, bool) {
-	rows, err := st.db.Query(`SELECT conv FROM ext_msgs WHERE id = ? LIMIT 2`, id)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	rows, err := st.db.Query(`SELECT conv FROM ext_msgs WHERE id = ?`, id)
 	if err != nil {
 		log.Printf("ext: read message conversation: %v", err)
 		return "", false
 	}
 	defer rows.Close()
-	conv, count := "", 0
+	conv := ""
 	for rows.Next() {
-		if err := rows.Scan(&conv); err != nil {
+		var candidate string
+		if err := rows.Scan(&candidate); err != nil {
 			log.Printf("ext: read message conversation: %v", err)
 			return "", false
 		}
-		count++
+		if c := st.convs[candidate]; c != nil && c.Ext == outboundLarkExtension {
+			if conv != "" {
+				return "", false
+			}
+			conv = candidate
+		}
 	}
 	if err := rows.Err(); err != nil {
 		log.Printf("ext: read message conversation: %v", err)
 		return "", false
 	}
-	if count != 1 {
-		return "", false
-	}
-	return conv, true
+	return conv, conv != ""
 }
 
 // msgs is a conversation's stored messages, oldest first.

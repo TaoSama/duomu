@@ -13,17 +13,10 @@ const (
 	outboundPreviewMaxBodyRunes  = 2000
 	outboundPreviewMaxMentions   = 20
 	outboundPreviewMaxMentionLen = 80
+	outboundLarkExtension        = "larkx"
 )
 
-var (
-	// outboundAtTagRe matches one Feishu <at> mention tag, paired or
-	// self-closing. Plain "@name" text is not a mention: the CLI only renders
-	// <at> tags, so literal text must never be reported as one.
-	outboundAtTagRe = regexp.MustCompile(`(?s)<at\b[^>]*?(?:/>|>.*?</at>)`)
-	// outboundAtIDRe reads the addressed id from a user_id/id/open_id
-	// attribute, quoted or unquoted; the id is the first non-empty capture.
-	outboundAtIDRe = regexp.MustCompile(`\b(?:user_id|id|open_id)(?:="([^"]+)"|=([^"\s/>]+))`)
-)
+var outboundAtTagRe = regexp.MustCompile(`<at[ \t]+user_id="([^"<>\s]+)"[ \t]*>([^<>]*)</at>`)
 
 // OutboundPreview is the real content of one static send/reply call, shown on
 // the approval card before the human allows it. Display only; it never changes
@@ -54,7 +47,7 @@ func outboundMessagePreview(a *Approval) *OutboundPreview {
 			break
 		}
 	}
-	words, reason := lexLarkSimpleLine(stripLarkPrompt(rawLine))
+	words, reason := lexLarkSimpleLine(stripLarkPrompt(rawLine), true)
 	if reason != "" || len(words) == 0 {
 		return nil
 	}
@@ -105,7 +98,7 @@ func outboundMessagePreview(a *Approval) *OutboundPreview {
 // text message: raw JSON, card DSL or file-backed content may send anything.
 var outboundContentCarriers = map[string]bool{
 	"data": true, "dsl": true, "attachment": true, "file": true,
-	"image": true, "audio": true, "video": true,
+	"image": true, "audio": true, "video": true, "markdown": true,
 }
 
 // outboundUnsupportedFlags exist for other lark-cli actions but not for
@@ -177,8 +170,8 @@ func collectOutboundFlags(rest []string) (map[string][]string, bool) {
 	return flags, true
 }
 
-// outboundBody reads the message text from --text/--markdown or a --content
-// JSON object's text field. The three forms are mutually exclusive, and the
+// outboundBody reads the message text from --text or a --content
+// JSON object's text field. The two forms are mutually exclusive, and the
 // effective msg-type must be text. Values loaded at runtime from a file or
 // stdin cannot be read from the command line, so they produce no preview;
 // "@@" is the CLI's escaped literal "@" and loses its doubled sign.
@@ -194,11 +187,9 @@ func outboundBody(flags map[string][]string) (string, bool) {
 		body = strings.TrimPrefix(v, "@")
 		return true
 	}
-	for _, name := range []string{"text", "markdown"} {
-		for _, v := range flags[name] {
-			if !take(v) {
-				return "", false
-			}
+	for _, text := range flags["text"] {
+		if !take(text) {
+			return "", false
 		}
 	}
 	for _, content := range flags["content"] {
@@ -244,20 +235,10 @@ func outboundMentions(body string) []string {
 		seen[label] = true
 		out = append(out, label)
 	}
-	for _, match := range outboundAtTagRe.FindAllString(body, -1) {
-		label := ""
-		if id := outboundAtIDRe.FindStringSubmatch(match); id != nil {
-			label = id[1]
-			if label == "" {
-				label = id[2]
-			}
-		}
-		if !strings.HasSuffix(match, "/>") {
-			open := strings.IndexByte(match, '>')
-			inner := strings.TrimSpace(match[open+1 : len(match)-len("</at>")])
-			if inner != "" {
-				label = inner
-			}
+	for _, match := range outboundAtTagRe.FindAllStringSubmatch(body, -1) {
+		label := strings.TrimSpace(match[2])
+		if label == "" {
+			label = match[1]
 		}
 		add(label)
 	}
@@ -287,18 +268,18 @@ func (s *Server) enrichOutboundPreview(p *OutboundPreview) {
 		if !ok {
 			return
 		}
-		if c, ok := s.ext.store.conv(convID); ok {
+		if c, ok := s.ext.store.conv(convID); ok && c.Ext == outboundLarkExtension {
 			p.TargetName = c.Name
 		}
 		return
 	}
 	var match *InboxConv
-	for _, c := range s.ext.store.list("") {
+	for _, c := range s.ext.store.list(outboundLarkExtension) {
 		if c.Chat != p.TargetID {
 			continue
 		}
 		if match != nil {
-			// The same chat id known from more than one source is ambiguous.
+			// More than one Feishu conversation with the same chat id is ambiguous.
 			return
 		}
 		c := c
