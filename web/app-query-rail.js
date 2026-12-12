@@ -270,10 +270,10 @@ collieApp.register(function* (shared) {
       if (activeIndex >= 0) state.active = activeIndex;
       state.panelOpen = !!snapshot.panelOpen;
       state.showAll = !!snapshot.showAll;
+      renderPanel();
       if (state.panelOpen) {
         panel.hidden = false;
         queryButton.setAttribute("aria-expanded", "true");
-        renderPanel();
         panel.scrollTop = snapshot.panelScrollTop || 0;
       }
       const anchorIndex = findRef(state.items, snapshot.anchor), target = state.items[anchorIndex]?.target;
@@ -355,6 +355,11 @@ collieApp.register(function* (shared) {
     function closePanel() {
       state.panelOpen = false; panel.hidden = true; queryButton.setAttribute("aria-expanded", "false");
     }
+    function dismissPanel() {
+      // A manual close overrides the open state captured before a slow restore.
+      if (state.pendingRestore) state.pendingRestore.panelOpen = false;
+      closePanel();
+    }
     function positionTip(btn) {
       tip.hidden = false;
       const rr = rail.getBoundingClientRect(), br = btn.getBoundingClientRect(), h = tip.offsetHeight || 64, mid = br.top + br.height / 2 - rr.top;
@@ -393,8 +398,8 @@ collieApp.register(function* (shared) {
       const s = scroller(); if (!s) return;
       s.scrollTo({ top: s.scrollHeight, behavior: reduced() ? "auto" : "smooth" }); jumpButton.hidden = true;
     });
-    document.addEventListener("click", (ev) => { if (state.panelOpen && !panel.contains(ev.target) && !queryButton.contains(ev.target)) closePanel(); });
-    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && state.panelOpen && !shared.composing(ev)) { ev.preventDefault(); closePanel(); queryButton.focus(); } });
+    document.addEventListener("click", (ev) => { if (state.panelOpen && !panel.contains(ev.target) && !queryButton.contains(ev.target)) dismissPanel(); });
+    document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && state.panelOpen && !shared.composing(ev)) { ev.preventDefault(); dismissPanel(); queryButton.focus(); } });
     scroller()?.addEventListener("scroll", scheduleSync, { passive: true });
     scroller()?.addEventListener("wheel", cancelPendingRestore, { passive: true });
     scroller()?.addEventListener("touchstart", cancelPendingRestore, { passive: true });

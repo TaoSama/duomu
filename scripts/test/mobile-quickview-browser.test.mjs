@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const playwrightPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const screenshotDir = process.env.COLLIE_TEST_SCREENSHOTS || "";
+const testDelay = Number(process.env.COLLIE_TEST_DELAY || 900);
 const root = path.resolve(fileURLToPath(new URL("../../docs/demo/", import.meta.url)));
 const siteRoot = path.resolve(root, "..");
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2" };
@@ -46,10 +47,10 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
     const pathname = url.pathname;
     if (!pathname.startsWith("/api/")) return originalFetch(input, init);
     if (window.rvSlow && (url.searchParams.has("queries") || url.searchParams.has("before") || /history/.test(pathname))) {
-      await new Promise((resolve) => setTimeout(resolve, 900));
+      await new Promise((resolve) => setTimeout(resolve, ${testDelay}));
     }
     if (window.rvCold && /(\\/chat|\\/stream)$/.test(pathname) && !url.searchParams.toString()) {
-      await new Promise((resolve) => setTimeout(resolve, 900));
+      await new Promise((resolve) => setTimeout(resolve, ${testDelay}));
     }
     const response = await originalFetch(input, init);
     if (pathname === "/api/super/settings" && (!init.method || init.method === "GET") && localStorage.getItem("review.settings")) {
@@ -229,6 +230,69 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });
+
+  await t.test("Forward-reopened drawer restores same-route search on Back", async () => {
+    const { context, page, errors } = await openPage(834, "#/collie");
+    try {
+      await openDrawer(page);
+      await back(page);
+      await page.locator("#quickview-dialog").waitFor({ state: "hidden" });
+      await page.evaluate(() => history.forward());
+      await page.locator("#quickview-dialog[open]").waitFor();
+      await page.locator("#qv-search").click();
+      await page.locator("#super-search").waitFor({ state: "visible" });
+      await page.locator("#super-search-input").fill("回归样本");
+      await back(page);
+      await page.waitForFunction(() => history.state?.collieIdx === 0 && location.hash === "#/collie");
+      await page.locator("#super-search").waitFor({ state: "hidden" });
+      assert.equal(await page.locator("#super-search-input").inputValue(), "");
+      assert.equal(await page.locator("#super-search-panel").isHidden(), true);
+      assert.equal(await page.evaluate(() => history.state.quickSource), undefined);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+
+  for (const closeVia of ["Escape", "outside"]) {
+    await t.test(`manual ${closeVia} close stays closed through delayed history restore`, async () => {
+      const { context, page, errors } = await openPage(834, "#/p/w3%3Ap1");
+      try {
+        await page.addStyleTag({ content: ".query-jump-btn:not([hidden]) { display: inline-grid }" });
+        const btn = page.locator("#pane-query-jump-btn");
+        const panel = page.locator("#pane-query-jump-panel");
+        await btn.click();
+        await page.waitForFunction(() => document.querySelectorAll("#pane-query-jump-panel .qj-item").length === 30);
+        await panel.locator("[data-query-more]").click();
+        await panel.locator(".qj-item").last().click();
+        await page.locator("#thread .msg.user.flash").filter({ hasText: "历史提问 1：" }).waitFor();
+        await page.waitForTimeout(250);
+        const before = await queryState(page, "pane");
+        await btn.click();
+        await openDrawer(page);
+        await page.locator(".qv-ext").first().click();
+        await page.waitForFunction(() => location.hash.startsWith("#/auto/hooks/ext/"));
+        await page.evaluate(() => { window.rvSlow = true; window.rvCold = true; });
+        await back(page);
+        await page.waitForFunction(() => {
+          const panel = document.querySelector("#pane-query-jump-panel");
+          const count = panel.querySelectorAll(".qj-item").length;
+          return !panel.hidden && count > 0 && count < 39;
+        });
+        if (closeVia === "Escape") await page.keyboard.press("Escape");
+        else await page.locator("#input").click();
+        assert.equal(await panel.isHidden(), true);
+        await page.waitForFunction(() => document.querySelectorAll("#thread .msg.user").length === 39, undefined, { timeout: 25000 });
+        await page.waitForFunction(() => document.querySelector("#pane-rail .is-selected")?.getAttribute("aria-label")?.includes("历史提问 1："), undefined, { timeout: 25000 });
+        assert.equal(await panel.isHidden(), true, "finished restore also honors the manual dismissal");
+        assert.equal(await panel.locator(".qj-item").count(), 39, "hidden panel data is still ready for a later reopen");
+        const after = await queryState(page, "pane");
+        assert.equal(after.messages, 39);
+        assert.match(after.selected, /历史提问 1：/);
+        assert.ok(Math.abs(after.chatTop - before.chatTop) <= 2);
+        assert.ok(Math.abs(after.anchor - before.anchor) <= 2);
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    });
+  }
 
   await t.test("mixed pending order, compact hierarchy and invalid history steps", async () => {
     const { context, page, errors } = await openPage(390, "#/");

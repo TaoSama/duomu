@@ -16,6 +16,14 @@ collieApp.register(function* (shared) {
   let lastSignature = "";
   let waitingSignature = "";
   let cancelSidebarRestore = null;
+  let armedSource = null;
+
+  function matchingSource(source) {
+    return source && source.sourceIdx === shared.navCur && source.sourceHash === currentHash() ? source : null;
+  }
+  function sourceForCurrentStep() {
+    return matchingSource(history.state?.quickSource) || matchingSource(armedSource);
+  }
 
   function sideScroller() {
     const scroll = (0, shared.$)(".side-scroll");
@@ -58,6 +66,7 @@ collieApp.register(function* (shared) {
   }
 
   function captureQuickviewSource() {
+    armedSource = null;
     if (cancelSidebarRestore) { cancelSidebarRestore(); cancelSidebarRestore = null; }
     const viewScroll = shared.view
       ? shared.captureViewScroll?.(shared.view, shared.view === "ext" ? shared.extCur : shared.current, shared.navCur)
@@ -147,13 +156,17 @@ collieApp.register(function* (shared) {
   }
 
   function takeQuickviewScroll(previousIdx, routeKey) {
-    const snapshot = history.state?.quickSource;
-    if (!(previousIdx > shared.navCur) || !snapshot || snapshot.scrollConsumed ||
-        snapshot.sourceIdx !== shared.navCur || snapshot.sourceHash !== currentHash()) return null;
+    const persisted = matchingSource(history.state?.quickSource);
+    const snapshot = (persisted && !persisted.scrollConsumed ? persisted : null) || matchingSource(armedSource);
+    if (!(previousIdx > shared.navCur) || !snapshot || snapshot.scrollConsumed) return null;
     const saved = snapshot.viewScroll;
     if (!saved || saved.routeKey !== routeKey) return null;
-    const nextSource = { ...snapshot, scrollConsumed: true };
-    history.replaceState({ ...history.state, quickSource: nextSource }, "", location.hash);
+    if (snapshot === persisted) {
+      const nextSource = { ...snapshot, scrollConsumed: true };
+      history.replaceState({ ...history.state, quickSource: nextSource }, "", location.hash);
+    } else {
+      snapshot.scrollConsumed = true;
+    }
     return saved;
   }
 
@@ -176,8 +189,8 @@ collieApp.register(function* (shared) {
     const state = history.state || {};
     const signature = `${shared.navCur}|${currentHash()}|${state.quickView ? 1 : 0}`;
     if (signature === lastSignature) return;
-    const snapshot = state.quickSource;
-    if (state.quickView || !snapshot || snapshot.sourceIdx !== shared.navCur || snapshot.sourceHash !== currentHash()) {
+    const snapshot = sourceForCurrentStep();
+    if (state.quickView || !snapshot) {
       lastSignature = signature;
       return;
     }
@@ -202,10 +215,12 @@ collieApp.register(function* (shared) {
     }
     shared.restoreQueryRails?.(snapshot.queryRails);
     consumeQuickSource();
+    armedSource = null;
   }
 
   function replaceQuickviewTarget(hash) {
-    const source = history.state?.quickSource;
+    const source = history.state?.quickSource || armedSource;
+    armedSource = source || null;
     const drop = [...BASE_DROP];
     if (!hash.startsWith("#/inbox/") && !hash.startsWith("#/auto/inbox")) drop.push("inboxConv", "inboxTopic");
     shared.replaceHash(hash, {

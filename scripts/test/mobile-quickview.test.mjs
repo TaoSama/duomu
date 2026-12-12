@@ -151,6 +151,31 @@ test("return restores once per history step and target replacement drops drawer 
   assert.ok(drop.includes("quickView") && drop.includes("quickSource") && drop.includes("taskPanel") && drop.includes("overlays"));
 });
 
+test("Forward-reopened quickview can arm a return source after the original was consumed", () => {
+  const { shared, calls } = fixture();
+  const env = loadReturn(shared);
+  const source = {
+    token: "qv-forward", sourceIdx: 2, sourceHash: "#/collie", view: "collie", id: "chat:main",
+    side: {}, globalSearch: { open: false, query: "", panelOpen: false },
+    viewScroll: { routeKey: "collie", anchorId: "e101", top: 280 },
+  };
+  shared.navCur = 3;
+  env.history.state = { collieIdx: 3, quickView: { at: 1 }, quickSource: source };
+  shared.replaceQuickviewTarget("#/collie");
+
+  // The first Back from the drawer consumed the copy on history idx 0. Forward
+  // reopening and choosing search must still carry the drawer's source home.
+  shared.navCur = 2;
+  env.history.state = { collieIdx: 2 };
+  assert.deepEqual(shared.takeQuickviewScroll(3, "collie"), source.viewScroll);
+  shared.restoreQuickviewReturn();
+  assert.equal(calls.filter(([name]) => name === "global-search").length, 1);
+  assert.equal(env.history.state.quickSource, undefined);
+
+  shared.restoreQuickviewReturn();
+  assert.equal(calls.filter(([name]) => name === "global-search").length, 1, "armed source is consumed once");
+});
+
 test("return waits until the source view can accept it without consuming the snapshot", () => {
   const { shared, calls } = fixture();
   const env = loadReturn(shared);
