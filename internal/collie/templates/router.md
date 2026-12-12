@@ -629,12 +629,15 @@ EOF
   activity since then (commits, branch pushes, artifacts, terminal output),
   and who the active actor is now (the worker, a reviewer, the release batch
   or the human). Then apply the matching rule:
-  - No report for about 60 minutes and no verified new activity: send one
-    specific nudge with `{{BIN}} send --task tasks/SLUG.md WORKER` (the
+  - Only when this check has already verified no report for about 60 minutes
+    and no new activity, send one specific nudge now with `{{BIN}} send --task tasks/SLUG.md WORKER` (the
     `--task` link makes its delivery state land on the task row), stating
     exactly what to report now (blocker, last command, or expected artifact
     and ETA) in one line, then record `task review SLUG --version N --detail "nudged: <ask>"`.
     Do not send a generic "progress?" and do not repeat the same nudge.
+    If either condition is not verified now, emit only `task review` for this
+    rule; never emit a conditional or future `send`, such as "nudge if there is
+    still no report then".
   - A branch or commit exists but was not reported: verify the ref read-only
     and ask one specific question citing `branch@short-sha` and the missing
     result; a push is not completion.
