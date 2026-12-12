@@ -12,6 +12,7 @@ collieApp.register(function* (shared) {
     get openTopic() { return openTopic; },
     get openGoalFile() { return openGoalFile; },
     get closeTopicReader() { return closeReader; },
+    get chatTopicRevisionChanged() { return reloadTopicForRevision; },
   };
 
   const T = window.collieTopics;
@@ -22,7 +23,7 @@ collieApp.register(function* (shared) {
   const rt = () => shared.topicRuntime;
 
   let reading = null, readerEntries = [], readerBase = [], readerLoaded = "", readerSig = "";
-  let readerBefore = "", loadingOlder = false;
+  let readerBefore = "", loadingOlder = false, readerLoadGen = 0;
   let readerIdx = -1, readerShut = -1, readerTimer = 0, readerBackFocus = null;
 
   // ───────── Plan A composer destination preview (#super-topic-draft + #re-draft-topic)
@@ -287,6 +288,7 @@ collieApp.register(function* (shared) {
   }
   async function drawTopic(name) {
     const r = rt();
+    const gen = ++readerLoadGen;
     readerBase = []; readerEntries = []; readerLoaded = ""; readerSig = "";
     readerBefore = ""; loadingOlder = false;
     const req = reading;
@@ -297,10 +299,10 @@ collieApp.register(function* (shared) {
     let entries, color, before;
     try { ({ entries, color, before } = await shared.api(topicURL(name))); }
     catch (err) {
-      if (reading === req) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
+      if (reading === req && gen === readerLoadGen) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
       return;
     }
-    if (reading !== req) return;
+    if (reading !== req || gen !== readerLoadGen) return;
     const valid = T.validColor ? T.validColor(color) : 0;
     if (valid && valid !== t.color) {
       r.savedColors?.set(name, valid);
@@ -319,6 +321,9 @@ collieApp.register(function* (shared) {
     runBox.querySelector(".pt-src-l.on")?.scrollIntoView({ block: "center" });
   }
   const openTopic = (name) => rt()?.topics.has(name) && openReader({ kind: "topic", name });
+  function reloadTopicForRevision() {
+    if (reading?.kind === "topic") drawTopic(reading.name);
+  }
   const openGoalFile = (name, line) => openReader({ kind: "file", name, line });
   document.addEventListener("click", (ev) => {
     if (!rt()) return;

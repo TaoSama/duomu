@@ -83,6 +83,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/lark", s.superLark)
 	api("GET /api/super/earlier", s.superEarlier)
 	api("GET /api/super/topic", s.superTopic)
+	api("GET "+topicListPath, s.superTopicList)
+	api("POST "+topicOrganizePath, s.superTopicOrganize)
 	api("POST /api/super/topic/close", s.superTopicClose)
 	api("POST /api/super/topic/reopen", s.superTopicReopen)
 	api("POST /api/super/topic/undo-close", s.superTopicUndoClose)

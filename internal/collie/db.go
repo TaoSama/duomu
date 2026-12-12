@@ -570,6 +570,9 @@ func loadState(db *sql.DB) (*State, error) {
 	if v, ok := kv["seq"]; ok {
 		st.Seq, _ = strconv.Atoi(v)
 	}
+	if v, ok := kv["chat_revision"]; ok {
+		st.ChatRevision, _ = strconv.Atoi(v)
+	}
 	if v, ok := kv["settings"]; ok {
 		json.Unmarshal([]byte(v), &st.Settings)
 		st.Settings.migrateReply()
@@ -737,6 +740,7 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	}
 
 	err = writeStateSeq(tx, st.Seq)
+	put(`INSERT INTO kv(k,v) VALUES('chat_revision',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, strconv.Itoa(st.ChatRevision))
 	put(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.Settings))
 	put(`INSERT INTO kv(k,v) VALUES('retired_routers',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.retiredRouters))
 	put(`INSERT INTO kv(k,v) VALUES('policies',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.Policies))

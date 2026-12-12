@@ -50,6 +50,9 @@ type superView struct {
 	Read    mainChatRead `json:"read"`
 	Entries []*Entry     `json:"entries"`
 	Earlier bool         `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
+	// ChatRevision changes after history is reclassified in bulk. Clients use
+	// it to discard paged history and reload an open topic.
+	ChatRevision int `json:"chat_revision,omitempty"`
 	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
 	Pending []PendingItem `json:"pending"`
 	// InboxPending: unread, unmuted external conversations still awaiting review.
@@ -326,6 +329,7 @@ type superCompactView struct {
 	KBRev               uint64                  `json:"kb_rev,omitempty"`
 	KBStatus            string                  `json:"kb_status,omitempty"`
 	Activity            superActivity           `json:"activity"`
+	ChatRevision        int                     `json:"chat_revision,omitempty"`
 	EndedWorkersTotal   int                     `json:"ended_workers_total,omitempty"`
 	EndedWorkersOmitted int                     `json:"ended_workers_omitted,omitempty"`
 	EndedWorkerIndex    []endedWorkerIndexEntry `json:"ended_worker_index,omitempty"`
@@ -445,6 +449,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	}
 	machines := s.receiptMachines()
 	v.Entries = sp.receiptEntriesLocked(es, machines, nil)
+	v.ChatRevision = sp.st.ChatRevision
 	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
 	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
 	v.LateSummaries = sp.lateSummaryViewsLocked(time.Now(), machines)
@@ -589,6 +594,7 @@ func (s *Server) superCompactState(allWorkers bool) superCompactView {
 		KBRev:               kbRev,
 		KBStatus:            kbStatus,
 		Activity:            buildSuperActivity(sp.st.Entries, leaders),
+		ChatRevision:        sp.st.ChatRevision,
 		EndedWorkerIndex:    endedIndex,
 		EndedWorkersTotal:   endedTotal,
 		EndedWorkersOmitted: endedOmitted,
