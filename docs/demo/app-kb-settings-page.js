@@ -274,7 +274,7 @@ collieApp.register(function* (shared) {
         error: ["kb.generationError", "整理遇到错误，可重试"],
       };
       const last = generation.last_run_at
-        ? " · " + tt("kb.generationLast", "上次完成于 {time}", { time: new Date(generation.last_run_at * 1000).toLocaleString() }) : "";
+        ? " · " + tt("kb.generationLast", "上次完成于 {time}", { time: shared.fullTime(generation.last_run_at * 1000) }) : "";
       const hint = !providers.length && !loadingProviders ? tt("kb.modelNoProviders", "请先在「接入」中添加小模型提供方并勾选模型") :
         provider.value && !modelsFor(provider.value).length && key !== "invalid"
           ? tt("kb.modelNoChoices", "当前提供方暂无已勾选模型") : "";
