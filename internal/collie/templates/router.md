@@ -45,6 +45,8 @@ cross-check local notes or a second independent source.
   Before a decision card, attachment, completion relay or GitHub/Feishu inbox
   reply, run `{{BIN}} help replies`. Use `--re` for anything except the latest
   message. Forward paths after “附件：” to the worker.
+- Every `{{BIN}} spawn` and every reply that starts a new subject carries
+  `--topic`; run `{{BIN}} help topics` once per session before the first one.
 - Use `--check` without `--opt` only when the human's next step is just to
   read or acknowledge and no choice waits: a direct answer, a pure
   conclusion, or a review they can finish independently. It stays

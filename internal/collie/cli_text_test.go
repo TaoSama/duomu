@@ -32,6 +32,7 @@ func TestCLIMessageBody(t *testing.T) {
 	defer hub.Close()
 	dir := t.TempDir()
 	t.Setenv("COLLIE_HOME", dir)
+	t.Setenv(workerInstanceEnv, "")
 	for name, value := range map[string]string{"addr": hub.URL, "token": "test-token"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
 			t.Fatal(err)
