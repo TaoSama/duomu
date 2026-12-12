@@ -60,6 +60,11 @@ test("chatQuoteEntryIDs and effectiveTopics inherit topic for untagged chat frag
   // The stable machine id field does not break the leading quote-block walk.
   const provenFileChat = mixedFileChat.replace("3f9a1c2（", "3f9a1c2 · 机器 devbox（");
   assert.deepEqual([...T.chatQuoteEntryIDs(provenFileChat)], ["e37946"]);
+  // A cross-hub tagged id (including the remote hub's empty-prefix local machine) parses the same way.
+  const crossHubFileChat = mixedFileChat.replace("3f9a1c2（", "3f9a1c2 · 机器 node-a!hub-a（");
+  assert.deepEqual([...T.chatQuoteEntryIDs(crossHubFileChat)], ["e37946"]);
+  const remoteLocalFileChat = mixedFileChat.replace("3f9a1c2（", "3f9a1c2 · 机器 !hub-a（");
+  assert.deepEqual([...T.chatQuoteEntryIDs(remoteLocalFileChat)], ["e37946"]);
   assert.deepEqual([...T.chatQuoteEntryIDs("正文里提到\n[引用 1] 聊天消息 e37946 · Collie · 17:47\n> 非首部引用")], []);
 
   const root = { id: "e37946", role: "collie", text: "巡检提案", topic: "六方分工表巡检" };

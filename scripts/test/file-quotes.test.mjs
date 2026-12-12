@@ -66,6 +66,17 @@ test("legacy name-only headers still parse but carry no machine id to trust", ()
   assert.match(rendered.html, /data-cite-excerpt="line 4&#10;line 5&#10;line 6"/);
 });
 
+test("cross-hub tagged machine ids parse into links and keep their full tag", () => {
+  for (const machine of ["node-a!hub-a", "!hub-a"]) {
+    const text = format([{ ...quote, machine }], "");
+    assert.match(text, new RegExp(`· 机器 ${machine.replace(/[!]/g, "[!]")}（`));
+    const rendered = renderSent(text);
+    assert.match(rendered.html, new RegExp(`data-cite-machine="${machine.replace(/[!]/g, "[!]")}"`), `tag ${machine} must survive the round trip`);
+    assert.match(rendered.html, /class="re"/);
+    assert.match(rendered.html, /data-cite-path="~\/project\/notes\.md"/);
+  }
+});
+
 test("a mixed batch retains the message source and renders a linked snapshot in order", () => {
   const chat = { kind: "chat", entry: "e42", who: "Collie", at: quote.at, text: "第一行\n第二行", note: "请补说明" };
   const encoded = format([quote, chat], "总体意见");

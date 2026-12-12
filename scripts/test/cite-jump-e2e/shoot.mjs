@@ -47,11 +47,12 @@ const executablePath = process.env.COLLIE_TEST_CHROMIUM;
 const browser = await chromium.launch(executablePath ? { executablePath } : undefined);
 const overflows = [];
 
-async function shoot(name, { width, height, touch, scenario, node, bare = false, action }) {
+async function shoot(name, { width, height, touch, scenario, node, bare = false, hubs = false, action }) {
   const context = await browser.newContext({ locale: "zh-CN", viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 2 });
   const page = await context.newPage();
-  await page.goto(origin + "/#/collie", { waitUntil: "load" });
+  await page.goto(origin + (hubs ? "/?e2e_hubs=1" : "") + "/#/collie", { waitUntil: "load" });
   await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden);
+  if (hubs) await page.waitForFunction(() => window.__e2eES.instances.length >= 2);
   await page.evaluate((s) => window.__e2e.setFileScenario(s), scenario);
   if (bare) await seedBareHeader(page); else await seedQuote(page, node);
   await nextFrame(page);
@@ -92,6 +93,15 @@ await shoot("impl-outofrange-desktop.png", {
   }).then(() => nextFrame(p))
     .then(() => p.locator("#super-thread a[data-cite-path]").first().click())
     .then(() => p.waitForSelector(".cite-out-of-range")),
+});
+await shoot("impl-crosshub-desktop.png", {
+  width: 1440, height: 900, touch: false, scenario: "match", hubs: true,
+  action: (p) => p.evaluate(() => {
+    const e = window.__e2e;
+    e.setEntries([e.talkEntry("user", e.quoteText("remote-box", { machine: "node-a!hub-a" }), { ago: 2 })]);
+  }).then(() => nextFrame(p))
+    .then(() => p.locator("#super-thread a[data-cite-path]").first().click())
+    .then(() => p.waitForSelector("#app.has-file .fv-line[data-located-line]")),
 });
 await shoot("impl-jump-tablet.png", {
   width: 834, height: 1112, touch: false, scenario: "match",

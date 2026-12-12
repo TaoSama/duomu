@@ -303,6 +303,8 @@ test("citation clicks only trust the stable machine id and keep the raw excerpt"
       { id: "dup-two", name: "dup", local: false, online: true },
       { id: "node-a", name: "new-name", local: false, online: true },
       { id: "node-b", name: "old-box", local: false, online: true },
+      { id: "node-a!hub-a", name: "remote-box", local: false, online: true },
+      { id: "!hub-a", name: "hub-a-host", local: false, online: false },
     ] },
     openFile: (...args) => opens.push(args),
   };
@@ -350,6 +352,15 @@ test("citation clicks only trust the stable machine id and keep the raw excerpt"
   click({ citeNode: "old-box", citeMachine: "node-a" });
   assert.equal(lastOptions().machine, "node-a");
   assert.equal(lastOptions().unresolved, undefined);
+
+  // Cross-hub tags resolve against the fleet record with the full tagged id.
+  click({ citeMachine: "node-a!hub-a" });
+  assert.equal(lastOptions().machine, "node-a!hub-a");
+  assert.equal(lastOptions().offline, false);
+  assert.equal(lastOptions().unresolved, undefined);
+  click({ citeMachine: "!hub-a" });
+  assert.equal(lastOptions().machine, "!hub-a");
+  assert.equal(lastOptions().offline, true, "the remote hub's local machine carries its tag");
 
   // Unknown ids cannot be matched to a current machine.
   click({ citeMachine: "ghost" });

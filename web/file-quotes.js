@@ -33,7 +33,9 @@
   // Read the same plain text the agent sees, before the attachment renderer runs.
   function renderSent(text) {
     const quotes = [];
-    const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 ([0-9a-f]{7})(?:（预览）)?(?: · 机器 ([0-9a-z-]+|本机))?（[^\n]+ 读取）\n/;
+    // Remote-hub machine ids carry the hub key tag ("node-a!hub-a", or "!hub-a"
+    // for that hub's local machine); hub keys reject !/?#&@ and whitespace.
+    const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 ([0-9a-f]{7})(?:（预览）)?(?: · 机器 ([0-9a-z-]+(?:![^!\s/?#&@]+)?|![^!\s/?#&@]+|本机))?（[^\n]+ 读取）\n/;
     const chatHeader = /^\[引用 \d+\] 聊天消息 ([a-zA-Z0-9_-]+) · ([^\r\n]+) · ([^\r\n]+)\r?\n/;
     // Wire header is "<node>:<path>"; machine resolution happens at click time,
     // the rendered link only carries what the text header can prove.

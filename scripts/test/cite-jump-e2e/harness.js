@@ -17,6 +17,11 @@
     olderMore: false,
   };
   const seq = { n: 0 };
+  // Cross-hub tests boot with ?e2e_hubs=1 so /api/hubs advertises a remote hub
+  // whose tagged machine ids ("node-a!hub-a", "!hub-a") route back to it.
+  const remoteHubs = new URLSearchParams(location.search).has("e2e_hubs")
+    ? [{ key: "hub-a", name: "Hub A", url: "http://hub-a.test", token: "tok-a" }]
+    : [];
   // Tests can force the next /api/super/read echo to keep an unread count,
   // proving a local-progress echo must not flip the jump button state.
   let readEcho = null;
@@ -61,6 +66,17 @@
       shells: [], ok: true,
     };
   }
+  // The remote hub's own untagged fleet; tagState() in app-auth-state adds the !hub-a tags.
+  function remotePaneState() {
+    return {
+      agents: [],
+      machines: [
+        { id: "", name: "hub-a-host", local: true, online: true },
+        { id: "node-a", name: "remote-box", local: false, online: true },
+      ],
+      shells: [], ok: true,
+    };
+  }
   // Citation e2e file scenarios, switched via __e2e.setFileScenario.
   let fileScenario = "match";
   let fileCalls = 0, directoryCalls = 0;
@@ -100,7 +116,10 @@
       queueMicrotask(() => {
         this.readyState = 1;
         this.onopen?.({ type: "open" });
-        if (this.url.includes("/api/events")) this.emit("state", paneState());
+        if (this.url.includes("/api/events")) {
+          const isRemote = remoteHubs.some((h) => this.url.startsWith(h.url));
+          this.emit("state", isRemote ? remotePaneState() : paneState());
+        }
         this.emit("super", sup());
       });
     }
@@ -126,9 +145,15 @@
   window.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.origin);
     const p = url.pathname;
+    // Remote-hub requests carry a fake test origin; answer them from the same
+    // deterministic handler so tagged-id routing can be asserted end to end.
+    if (url.host !== location.host && !remoteHubs.some((h) => url.host === new URL(h.url).host)) {
+      return Promise.reject(new TypeError("network error"));
+    }
     const method = (init.method || "GET").toUpperCase();
     const body = init.body ? JSON.parse(init.body) : {};
     if (p === "/api/session") return json({ ok: true });
+    if (p === "/api/hubs") return json({ hubs: remoteHubs });
     if (p === "/api/state") return json(paneState());
     if (p === "/api/super") return json(sup());
     if (p === "/api/super/settings") return json({ settings: {} });
@@ -159,7 +184,7 @@
     if (p === "/api/file/directory") { directoryCalls++; return json({ entries: [] }); }
     if (p === "/api/file") {
       fileCalls++;
-      fileURLs.push(url.search);
+      fileURLs.push(url.href);
       if (fileScenario === "lost") return json({ error: "在这台电脑上都没找到这个文件。" }, 404);
       if (fileScenario === "offline") return Promise.reject(new TypeError("Failed to fetch"));
       if (fileScenario === "directory") return Promise.resolve(fileResponse("3f9a1c2", "directory"));

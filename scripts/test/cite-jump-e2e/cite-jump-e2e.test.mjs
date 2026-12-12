@@ -198,6 +198,30 @@ test("citation jump: mobile width keeps the link tappable and opens full-screen 
   });
 });
 
+test("citation jump: mobile 44px tap growth never applies to legacy chat quote links", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 390, height: 844 }, true);
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => {
+        const e = window.__e2e;
+        const quote = `[引用 1] 聊天消息 e12 · Collie · 12:00\n> 当时的问题`;
+        e.setEntries([e.talkEntry("user", quote, { ago: 1 })]);
+      });
+      await page.evaluate(() => window.__e2e.nextFrame());
+      const chatLink = page.locator("#super-thread a[data-chat-source]").first();
+      await chatLink.waitFor({ timeout: 5000 });
+      const box = await chatLink.boundingBox();
+      assert.ok(box.height < 44, `chat quote keeps its inline height, got ${box.height}px`);
+      const fileLink = page.locator("#super-thread a[data-cite-path]");
+      assert.equal(await fileLink.count(), 0);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
 test("citation jump: chat quote rolls back to the original message and flashes it", { skip: !canRunBrowser }, async () => {
   const { chromium } = createRequire(import.meta.url)(playwrightPath);
   await withServer(async (origin) => {
@@ -279,6 +303,43 @@ test("citation jump: a proven machine id follows the renamed device instead of t
       assert.equal(urls.some((q) => q.includes("machine=node-b")), false, "must never read the same-named node-b");
       assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3);
       assert.match(await page.locator("#fv-path").innerText(), /^new-name · /, "the path shows the device's current name");
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("citation jump: cross-hub tagged machine ids render as links and keep their tag", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await page.goto(origin + "/?e2e_hubs=1#/collie", { waitUntil: "load" });
+      await page.waitForFunction(() => document.querySelector("#app") && !document.querySelector("#app").hidden, { timeout: 8000 });
+      // The remote hub's EventSource connects and contributes its tagged machines.
+      await page.waitForFunction(() => window.__e2eES.instances.length >= 2, { timeout: 5000 });
+      await page.evaluate(() => window.__e2e.nextFrame());
+      for (const [machine, untagged] of [["node-a!hub-a", "node-a"], ["!hub-a", ""]]) {
+        await page.evaluate((m) => {
+          const e = window.__e2e;
+          e.setFileScenario("match");
+          e.setEntries([e.talkEntry("user", e.quoteText("remote-box", { machine: m }), { ago: 2 })]);
+        }, machine);
+        await page.evaluate(() => window.__e2e.nextFrame());
+        const link = page.locator("#super-thread a[data-cite-path]").first();
+        await link.waitFor({ timeout: 5000 });
+        assert.equal(await link.getAttribute("data-cite-machine"), machine, "the full tag survives rendering");
+        await link.click();
+        await page.waitForSelector("#app.has-file .fv-line[data-located-line]", { timeout: 5000 });
+        const urls = await page.evaluate(() => window.__e2e.fileURLs());
+        assert.equal(urls.some((u) => u.startsWith("http://hub-a.test/api/file?") &&
+          new URL(u).searchParams.get("machine") === untagged), true,
+          `reads route to the remote hub with untagged machine ${JSON.stringify(untagged)}`);
+        assert.equal(urls.some((u) => u.startsWith(origin)), false, "tagged reads never hit the local hub");
+        assert.equal(await page.locator("#fv-body .fv-line[data-located-line]").count(), 3);
+        await page.keyboard.press("Escape");
+        await page.waitForSelector("#app.has-file", { state: "detached" });
+      }
       assert.deepEqual(h.errors, []);
     } finally { await h.close(); }
   });
@@ -433,6 +494,15 @@ test("citation jump: the out-of-preview-range notice stays visible at the top of
       }, notice);
       assert.equal(visible, true, "the notice is inside the visible reader area without scrolling");
       assert.equal(await page.locator("#fv-body").evaluate((b) => b.scrollTop), 0);
+      const [bg, attnSoft] = await page.evaluate(() => {
+        const probe = document.createElement("span");
+        probe.style.background = "var(--attn-soft)";
+        document.body.append(probe);
+        const want = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return [getComputedStyle(document.querySelector(".cite-out-of-range")).backgroundColor, want];
+      });
+      assert.equal(bg, attnSoft, "the code-view override must not replace the attn-soft fill");
       assert.deepEqual(h.errors, []);
     } finally { await h.close(); }
   });
