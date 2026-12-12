@@ -269,35 +269,47 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Worker string `json:"worker"`
-		Pane   string `json:"pane"`
-		Text   string `json:"text"`
-		Re     string `json:"re"`
+		Worker    string `json:"worker"`
+		Pane      string `json:"pane"`
+		Text      string `json:"text"`
+		Re        string `json:"re"`
+		RequestID string `json:"request_id"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	name := body.Worker
-	if name == "" && body.Pane != "" {
+	master, device := s.identity(r)
+	req := reportRequest{
+		Protocol:  reportV1Protocol,
+		RequestID: strings.TrimSpace(body.RequestID),
+		Worker:    body.Worker,
+		Text:      strings.TrimSpace(body.Text),
+		Re:        body.Re,
+	}
+	if req.keyed() {
+		req.Principal = reportPrincipal(master, device)
+		if req.Principal == "" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "report authentication required"})
+			return
+		}
+	}
+	if req.Worker == "" {
+		req.Pane = body.Pane
 		// A worker on another computer reports through that computer's token.
-		if _, d := s.identity(r); d != nil && d.Kind == "machine" {
-			body.Pane = join(body.Pane, d.ID)
+		if req.Pane != "" && device != nil && device.Kind == "machine" {
+			req.Pane = join(req.Pane, device.ID)
 		}
-		name = s.sup.workerByPane(body.Pane)
 	}
-	if name == "" {
-		writeJSON(w, 400, map[string]any{"error": "could not tell which worker you are; pass --worker <name>"})
+	receipt, replayed, err := s.sup.submitReport(r.Context(), req)
+	if err != nil {
+		reportHTTPError(w, err)
 		return
 	}
-	if err := s.sup.report(r.Context(), name, strings.TrimSpace(body.Text), body.Re); err != nil {
-		if errors.Is(err, errUnknownWorker) {
-			writeJSON(w, 404, map[string]any{"error": err.Error()})
-		} else {
-			queuedWriteError(w, err)
-		}
+	if receipt == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, receipt.response(replayed))
 }
 
 func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {

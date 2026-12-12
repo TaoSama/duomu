@@ -50,7 +50,10 @@ func writeWorker(tx *sql.Tx, w *Worker) error {
 	}
 	_, err = tx.Exec(`INSERT INTO workers(name,created_at,data) VALUES(?,?,?)
 		ON CONFLICT(name) DO UPDATE SET data=excluded.data`, w.Name, w.CreatedAt.Unix(), string(data))
-	return err
+	if err != nil {
+		return err
+	}
+	return writeWorkerInstance(tx, w)
 }
 
 func (sp *Super) persistTriggerLocked(tx *sql.Tx, t *Trigger, th *Thread) error {
@@ -97,6 +100,14 @@ func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entr
 }
 
 func (sp *Super) commitTriggerProgressAutoPickLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, replacements ...*Entry) error {
+	return sp.commitTriggerReportReceiptLocked(t, th, entry, worker, progress, changes, nil, replacements...)
+}
+
+func (sp *Super) commitWorkerReportLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, receipt *reportReceipt) error {
+	return sp.commitTriggerReportReceiptLocked(t, th, entry, worker, nil, nil, receipt)
+}
+
+func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, receipt *reportReceipt, replacements ...*Entry) error {
 	sp.tagEntryLocked(entry) // saved with its topic
 	doneTopic, doneAt, closesTopic, reopenTopic := sp.topicDoneTransitionLocked(entry, worker)
 	topicDoneJSON, hasTopicDoneKV, err := sp.prepareTopicDoneKVLocked(doneTopic, doneAt, closesTopic, reopenTopic)
@@ -138,6 +149,9 @@ func (sp *Super) commitTriggerProgressAutoPickLocked(t *Trigger, th *Thread, ent
 		if err := writeWorker(tx, worker); err != nil {
 			return err
 		}
+	}
+	if err := writeReportReceipt(tx, receipt); err != nil {
+		return err
 	}
 	if progress != nil {
 		if err := progress.write(tx); err != nil {

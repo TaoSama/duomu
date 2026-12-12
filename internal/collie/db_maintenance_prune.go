@@ -106,7 +106,10 @@ func (sp *Super) pruneMaintenanceData(now time.Time, opts dbMaintenanceOpts) (de
 		return delTrigs, nil, err
 	}
 	delTimers, err = sp.pruneStaleTimers(now, opts)
-	return delTrigs, delTimers, err
+	if err != nil {
+		return delTrigs, delTimers, err
+	}
+	return delTrigs, delTimers, sp.pruneReportReceipts(now)
 }
 
 // pruneTerminalTriggers deletes expired terminal triggers in bounded batches.

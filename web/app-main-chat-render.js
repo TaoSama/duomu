@@ -496,12 +496,24 @@ collieApp.register(function* (shared) {
           sinceUser++; lastEvent = ""; lastCollie = e.id; sinceCollie = 0;
         } else {
           lastEvent = e.ref || "";
-          const past = !hid && !e.pane_id && !e.launch_failure && e.ref && e.ref !== shared.ROUTER ? (0, shared.workerHist)(e.ref, e.at) : null;
-          const pane = e.pane_id ? (0, shared.find)(e.pane_id)?.pane_id : !hid && !past && !e.launch_failure && e.ref ? (0, shared.paneOf)(e.ref) : null;
+          // Report rows carry a frozen source snapshot. Their navigation is
+          // generation-safe: exact live pane id or an exact name+created_at
+          // history match; never fall back to same-name/time heuristics.
+          const rs = e.report_source && typeof e.report_source === "object" ? e.report_source : null;
+          const rsTarget = rs && globalThis.collieReportSource
+            ? globalThis.collieReportSource.resolve(rs, { findPane: (id) => (0, shared.find)(id), hist: shared.hist || [] })
+            : null;
+          const past = rs
+            ? (rsTarget && rsTarget.kind === "history" ? { id: rsTarget.id } : null)
+            : !hid && !e.pane_id && !e.launch_failure && e.ref && e.ref !== shared.ROUTER ? (0, shared.workerHist)(e.ref, e.at) : null;
+          const pane = rs
+            ? (rsTarget && rsTarget.kind === "pane" ? rsTarget.id : null)
+            : e.pane_id ? (0, shared.find)(e.pane_id)?.pane_id : !hid && !past && !e.launch_failure && e.ref ? (0, shared.paneOf)(e.ref) : null;
           const hTitle = e.text?.includes("做梦") ? (globalThis.CollieI18n?.t("chat.histDreamTitle") ?? "翻看做梦前的对话") : (globalThis.CollieI18n?.t("chat.histHandoverTitle") ?? "翻看交接前的对话");
+          const srcTitle = (globalThis.CollieI18n?.t("chat.viewSource") ?? "查看原会话");
           const tag = hid ? `a href="#/h/${encodeURIComponent(hid)}" title="${(0, shared.esc)(hTitle)}"`
-            : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="${(0, shared.esc)(globalThis.CollieI18n?.t("chat.histFullTitle") ?? "看它的完整记录")}"`
-            : pane ? `a href="#/p/${encodeURIComponent(pane)}"${e.pane_id ? ` title="${(0, shared.esc)(globalThis.CollieI18n?.t("chat.viewSource") ?? "查看原会话")}"` : ""}` : "div";
+            : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="${(0, shared.esc)(rs ? srcTitle : globalThis.CollieI18n?.t("chat.histFullTitle") ?? "看它的完整记录")}"`
+            : pane ? `a href="#/p/${encodeURIComponent(pane)}"${e.pane_id || rs ? ` title="${(0, shared.esc)(srcTitle)}"` : ""}` : "div";
           // A spawn line spins only while that worker is still at it; history stays still.
           const w = e.tone === "spawn" ? shared.sup.workers.find((x) => x.name === e.ref && new Date(x.created_at) <= new Date(e.receipt?.received || e.at)) : null;
           const busy = w && (0, shared.workerBusy)(w);
@@ -513,7 +525,8 @@ collieApp.register(function* (shared) {
           const state = w ? (st === "failed" ? (globalThis.CollieI18n?.t("chat.wstate.failed") ?? "失败") : w.ended ? (globalThis.CollieI18n?.t("chat.wstate.ended") ?? "已结束") : st === "compacting" || st === "waiting" ? shared.STATUS_LABEL[st] : busy ? (globalThis.CollieI18n?.t("chat.wstate.running") ?? "还在跑") : stuck ? (globalThis.CollieI18n?.t("chat.wstate.blocked") ?? "等你确认") : "") : "";
           const contents = `<span class="dot ${tone}"></span><span class="when">${(0, shared.hhmm)(e.at)}</span>`;
           const evText = globalThis.CollieI18n?.localizeEventText?.(e.text) ?? e.text;
-          const text = `<span>${(0, shared.esc)(evText)}${e.pane_id && pane ? (0, shared.esc)(globalThis.CollieI18n?.t("chat.viewSourceArrow") ?? " · 查看原会话 →") : ""}</span>`;
+          const originHTML = rs ? globalThis.collieReportSource?.originHTML(rs, (s) => (0, shared.esc)(s)) ?? "" : "";
+          const text = `<span${originHTML ? ' class="report-source-body"' : ""}>${(0, shared.esc)(evText)}${(e.pane_id || rs) && pane ? (0, shared.esc)(globalThis.CollieI18n?.t("chat.viewSourceArrow") ?? " · 查看原会话 →") : ""}${originHTML}</span>`;
           const workerState = state ? `<span class="wstate">${state}</span>` : "";
           const receipt = (0, shared.receiptHTML)(e);
           const anchor = `data-id="${(0, shared.esc)(e.id)}"`;
@@ -536,7 +549,7 @@ collieApp.register(function* (shared) {
             if (recoveryRow) {
               push(recoveryRow, KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             } else {
-              push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
+              push(`<${tag} class="event ${e.tone === "error" ? "error" : ""}${originHTML ? " has-source" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`,
                 KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
             }
           }

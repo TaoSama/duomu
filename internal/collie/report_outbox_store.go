@@ -1,0 +1,235 @@
+package collie
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+const (
+	reportOutboxPending = "pending"
+	reportOutboxSending = "sending"
+	reportOutboxFailed  = "failed"
+	reportOutboxLease   = 2 * time.Minute
+)
+
+const reportOutboxSchema = `
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS report_outbox (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ report_id TEXT NOT NULL,
+ instance_id TEXT NOT NULL,
+ hub TEXT NOT NULL,
+ scope TEXT NOT NULL,
+ payload BLOB NOT NULL,
+ state TEXT NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ next_attempt_at INTEGER NOT NULL,
+ lease_owner TEXT NOT NULL DEFAULT '',
+ lease_until INTEGER NOT NULL DEFAULT 0,
+ last_error TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL,
+ updated_at INTEGER NOT NULL,
+ UNIQUE(instance_id, report_id)
+);
+CREATE INDEX IF NOT EXISTS report_outbox_head ON report_outbox(scope, hub, instance_id, seq);
+CREATE INDEX IF NOT EXISTS report_outbox_due ON report_outbox(state, next_attempt_at);
+`
+
+var errReportOutboxConflict = errors.New("report_id already has a different local report")
+
+type reportOutboxItem struct {
+	Seq           int64
+	ReportID      string
+	InstanceID    string
+	Hub           string
+	Scope         string
+	Payload       []byte
+	State         string
+	Attempts      int
+	NextAttemptAt time.Time
+	LeaseOwner    string
+	LeaseUntil    time.Time
+	LastError     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type reportOutboxStore struct{ db *sql.DB }
+
+func reportOutboxScope(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func openReportOutboxStore(dir string) (*reportOutboxStore, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, "report-outbox.db")
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(reportOutboxSchema); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &reportOutboxStore{db: db}, nil
+}
+
+func (s *reportOutboxStore) close() error { return s.db.Close() }
+
+func (s *reportOutboxStore) enqueue(item reportOutboxItem) (reportOutboxItem, bool, error) {
+	now := item.CreatedAt.UnixNano()
+	result, err := s.db.Exec(`INSERT INTO report_outbox
+		(report_id,instance_id,hub,scope,payload,state,next_attempt_at,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(instance_id,report_id) DO NOTHING`,
+		item.ReportID, item.InstanceID, item.Hub, item.Scope, item.Payload, reportOutboxPending, now, now, now)
+	if err != nil {
+		return reportOutboxItem{}, false, err
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return reportOutboxItem{}, false, err
+	} else if n == 1 {
+		seq, err := result.LastInsertId()
+		if err != nil {
+			return reportOutboxItem{}, false, err
+		}
+		item.Seq, item.State, item.NextAttemptAt, item.UpdatedAt = seq, reportOutboxPending, item.CreatedAt, item.CreatedAt
+		return item, true, nil
+	}
+	existing, err := s.get(item.InstanceID, item.ReportID)
+	if err != nil {
+		return reportOutboxItem{}, false, err
+	}
+	if !bytes.Equal(existing.Payload, item.Payload) || existing.Hub != item.Hub || existing.Scope != item.Scope {
+		return reportOutboxItem{}, false, errReportOutboxConflict
+	}
+	return existing, false, nil
+}
+
+const reportOutboxColumns = `seq,report_id,instance_id,hub,scope,payload,state,attempts,next_attempt_at,lease_owner,lease_until,last_error,created_at,updated_at`
+
+type reportOutboxScanner interface{ Scan(...any) error }
+
+func scanReportOutboxItem(row reportOutboxScanner) (reportOutboxItem, error) {
+	var item reportOutboxItem
+	var next, lease, created, updated int64
+	err := row.Scan(&item.Seq, &item.ReportID, &item.InstanceID, &item.Hub, &item.Scope, &item.Payload, &item.State,
+		&item.Attempts, &next, &item.LeaseOwner, &lease, &item.LastError, &created, &updated)
+	item.NextAttemptAt, item.LeaseUntil = time.Unix(0, next), time.Unix(0, lease)
+	item.CreatedAt, item.UpdatedAt = time.Unix(0, created), time.Unix(0, updated)
+	return item, err
+}
+
+func (s *reportOutboxStore) get(instance, report string) (reportOutboxItem, error) {
+	return scanReportOutboxItem(s.db.QueryRow(`SELECT `+reportOutboxColumns+` FROM report_outbox WHERE instance_id=? AND report_id=?`, instance, report))
+}
+
+func (s *reportOutboxStore) instances(scope, hub string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT instance_id FROM report_outbox WHERE scope=? AND hub=? AND state!=?
+		GROUP BY instance_id ORDER BY min(seq)`, scope, hub, reportOutboxFailed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var instances []string
+	for rows.Next() {
+		var instance string
+		if err := rows.Scan(&instance); err != nil {
+			return nil, err
+		}
+		instances = append(instances, instance)
+	}
+	return instances, rows.Err()
+}
+
+func (s *reportOutboxStore) claim(scope, hub, instance, owner string, now time.Time, force bool) (reportOutboxItem, error) {
+	nowNS := now.UnixNano()
+	forceArg := 0
+	if force {
+		forceArg = 1
+	}
+	row := s.db.QueryRow(`UPDATE report_outbox SET state=?,lease_owner=?,lease_until=?,updated_at=?
+		WHERE seq=(SELECT seq FROM report_outbox WHERE scope=? AND hub=? AND instance_id=? AND state!=? ORDER BY seq LIMIT 1)
+		  AND (state=? OR (state=? AND lease_until<=?))
+		  AND (state=? OR ?=1 OR next_attempt_at<=?)
+		RETURNING `+reportOutboxColumns, reportOutboxSending, owner, now.Add(reportOutboxLease).UnixNano(), nowNS,
+		scope, hub, instance, reportOutboxFailed, reportOutboxPending, reportOutboxSending, nowNS,
+		reportOutboxSending, forceArg, nowNS)
+	item, err := scanReportOutboxItem(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return reportOutboxItem{}, nil
+	}
+	return item, err
+}
+
+func (s *reportOutboxStore) complete(seq int64, owner string) error {
+	result, err := s.db.Exec(`DELETE FROM report_outbox WHERE seq=? AND state=? AND lease_owner=?`, seq, reportOutboxSending, owner)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("report outbox lease changed before acknowledgement")
+	}
+	return nil
+}
+
+func (s *reportOutboxStore) release(item reportOutboxItem, message string, next time.Time, failed bool, now time.Time) error {
+	state, nextNS := reportOutboxPending, next.UnixNano()
+	if failed {
+		state, nextNS = reportOutboxFailed, 0
+	}
+	result, err := s.db.Exec(`UPDATE report_outbox SET state=?,attempts=?,next_attempt_at=?,lease_owner='',lease_until=0,last_error=?,updated_at=?
+		WHERE seq=? AND state=? AND lease_owner=?`, state, item.Attempts+1, nextNS, message, now.UnixNano(),
+		item.Seq, reportOutboxSending, item.LeaseOwner)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("report outbox lease changed before retry state was saved")
+	}
+	return nil
+}
+
+func (s *reportOutboxStore) expire(now time.Time) error {
+	cutoff := now.Add(-reportRetryWindow).UnixNano()
+	if _, err := s.db.Exec(`UPDATE report_outbox SET state=?,lease_owner='',lease_until=0,last_error=?,updated_at=?
+		WHERE created_at<? AND state!=? AND (state=? OR lease_until<=?)`, reportOutboxFailed, "retry window expired", now.UnixNano(),
+		cutoff, reportOutboxFailed, reportOutboxPending, now.UnixNano()); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM report_outbox WHERE state=? AND updated_at<?`, reportOutboxFailed, now.Add(-30*24*time.Hour).UnixNano())
+	return err
+}
+
+func drainReportOutboxContext(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+		return nil
+	}
+}

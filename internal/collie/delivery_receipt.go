@@ -217,6 +217,9 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 			t = stored[id]
 		}
 		row := cloneEntry(e)
+		if row.ReportSource != nil {
+			row.ReportSource.Session = ""
+		}
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
 			row.Receipt = sp.receiptViewLocked(t, machines)
 		}

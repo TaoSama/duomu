@@ -312,6 +312,10 @@ func cloneEntry(e *Entry) *Entry {
 		re := *e.Re
 		ec.Re = &re
 	}
+	if e.ReportSource != nil {
+		source := *e.ReportSource
+		ec.ReportSource = &source
+	}
 	ec.Options = slices.Clone(e.Options)
 	if e.InboxReminder != nil {
 		rem := *e.InboxReminder

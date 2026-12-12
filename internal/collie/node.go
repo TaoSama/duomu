@@ -116,6 +116,13 @@ func runNode(args []string) {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	var reportService *reportOutboxService
+	if service, err := newReportOutboxService(); err != nil {
+		log.Printf("report outbox: %v", err)
+	} else {
+		reportService = service
+		go service.run(ctx)
+	}
 	go maintainCodexCache(ctx)
 	nodeUI = startLocalUI(ctx, *ui, cfg.Hub, srv, api)
 	publishNodeUI(strings.TrimRight(cfg.Hub, "/"), nodeUI)
@@ -123,9 +130,13 @@ func runNode(args []string) {
 	srv.sysmon = startSysmon(ctx, home)
 	srv.sysmon.enableMemSnapshots(collieDir(), "node")
 	backoff := time.Second
+	var connected func()
+	if reportService != nil {
+		connected = reportService.kick
+	}
 	for ctx.Err() == nil {
 		start := time.Now()
-		err := nodeSession(ctx, cfg, *name, home, bin, *sock, api)
+		err := nodeSessionWithConnect(ctx, cfg, *name, home, bin, *sock, api, connected)
 		if errors.Is(err, errRevoked) {
 			publishNodeUI("", "")
 			srv.previews.close()
@@ -247,6 +258,10 @@ func dialHub(ctx context.Context, d *net.Dialer, hub *url.URL, addr string) (net
 }
 
 func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, api http.Handler) error {
+	return nodeSessionWithConnect(ctx, cfg, name, home, bin, sock, api, nil)
+}
+
+func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, api http.Handler, onConnect func()) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.Hub, "/")+nodeConnectPath, nil)
 	if err != nil {
 		return err
@@ -285,6 +300,9 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 	}
 	defer sess.Close()
 	log.Printf("已连接 hub %s（本机：%s）", cfg.Hub, name)
+	if onConnect != nil {
+		onConnect()
+	}
 
 	ln := &chanListener{ch: make(chan net.Conn), done: make(chan struct{}), addr: conn.LocalAddr()}
 	hs := &http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second}
