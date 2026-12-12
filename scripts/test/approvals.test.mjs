@@ -16,6 +16,7 @@ function loadMarkRenderer(globals = {}) {
     approvalBlocksHTML: () => "",
     approvalContextHTML: () => "",
     approvalBoundaryHTML: () => "",
+    approvalPreviewHTML: () => "",
     approvalChoiceHTML: () => "",
     current: "w1:p1",
     hubSuffix: (id) => id?.includes("!") ? id.slice(id.lastIndexOf("!")) : "",
@@ -60,7 +61,7 @@ function loadApprovalRenderers() {
     current: "w1:p1",
     title: () => "agent",
   });
-  for (const name of ["approvalBlocksHTML", "approvalChoiceHTML", "approvalChoicesHTML", "approvalContextHTML", "approvalBoundaryHTML", "askHTML", "superAskHTML"]) {
+  for (const name of ["approvalBlocksHTML", "approvalChoiceHTML", "approvalChoicesHTML", "approvalContextHTML", "approvalBoundaryHTML", "approvalPreviewHTML", "askHTML", "superAskHTML"]) {
     vm.runInContext(fragment(`  function ${name}(`, "\n  }\n") + "\n  }", ctx);
   }
   return ctx;
@@ -89,6 +90,58 @@ test("both approval cards render escaped origin, source, family and boundary", (
   assert.doesNotMatch(plain, /approval-context/);
   const remote = ctx.superAskHTML(approval, { pane_id: "w1:p1!other" }, "sig");
   assert.doesNotMatch(remote, /href="#\/collie\?entry=e9"/);
+});
+
+test("outbound message preview shows the real target, mentions and body on both cards", () => {
+  const ctx = loadApprovalRenderers();
+  const approval = {
+    command_boundary: "outbound",
+    message_preview: {
+      target_name: "项目群 <ops>", target_id: "oc_1", target_kind: "group",
+      mentions: ["张三", "li"],
+      body: "第一行\n第二行 <b>", truncated: true,
+    },
+    choices: [{ label: "允许" }, { label: "不允许" }],
+  };
+  for (const name of ["askHTML", "superAskHTML"]) {
+    const where = name === "askHTML" ? "agent" : { pane_id: "w1:p1" };
+    const html = ctx[name](approval, where, "sig");
+    assert.match(html, /class="approval-preview"/);
+    assert.match(html, /发给/);
+    assert.match(html, /项目群 &lt;ops&gt;/);
+    assert.match(html, /data-message-preview-target="group"/);
+    assert.match(html, /提及/);
+    assert.match(html, /@张三/);
+    assert.match(html, /@li/);
+    assert.match(html, /第一行\n第二行 &lt;b&gt;/);
+    assert.match(html, /内容已截断/);
+    assert.doesNotMatch(html, /<b>/);
+    assert.ok(html.indexOf("approval-preview") < html.indexOf("choices"), "preview precedes the choices");
+  }
+});
+
+test("reply preview labels the target as a reply and cards without preview stay unchanged", () => {
+  const ctx = loadApprovalRenderers();
+  const reply = {
+    command_boundary: "outbound",
+    message_preview: { target_id: "om_9", target_kind: "reply", body: "ok" },
+  };
+  const html = ctx.askHTML(reply, "agent", "sig");
+  assert.match(html, /回复/);
+  assert.match(html, /om_9/);
+  assert.doesNotMatch(html, /approval-preview-mentions/);
+  assert.doesNotMatch(html, /approval-preview-truncated/);
+
+  const without = { command_boundary: "outbound", choices: [{ label: "允许" }] };
+  assert.doesNotMatch(ctx.askHTML(without, "agent", "sig"), /approval-preview/);
+  assert.doesNotMatch(ctx.superAskHTML(without, { pane_id: "w1:p1" }, "sig"), /approval-preview/);
+});
+
+test("empty preview payload renders nothing", () => {
+  const ctx = loadApprovalRenderers();
+  const empty = { message_preview: { target_id: "", body: "  " } };
+  assert.equal(ctx.approvalPreviewHTML(empty), "");
+  assert.equal(ctx.approvalPreviewHTML({ message_preview: null }), "");
 });
 
 test("modified command cards renumber choices without rewriting raw text", () => {

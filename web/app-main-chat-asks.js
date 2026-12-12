@@ -10,6 +10,7 @@ collieApp.register(function* (shared) {
     get approvalChoicesHTML() { return approvalChoicesHTML; },
     get approvalContextHTML() { return approvalContextHTML; },
     get approvalBoundaryHTML() { return approvalBoundaryHTML; },
+    get approvalPreviewHTML() { return approvalPreviewHTML; },
     get syncApprovalContexts() { return syncApprovalContexts; },
     get superAskHTML() { return superAskHTML; },
   };
@@ -98,6 +99,39 @@ collieApp.register(function* (shared) {
     return `<p class="approval-command-boundary">${(0, shared.esc)(text)}</p>`;
   }
 
+  // The real message of one static send/reply: who it reaches, who it mentions
+  // and the full body with its line breaks. A card without message_preview, or
+  // one whose call cannot be parsed unambiguously, draws exactly as before.
+  function approvalPreviewHTML(a) {
+    const p = a.message_preview;
+    if (!p) return "";
+    const target = String(p.target_name || p.target_id || "").trim();
+    const body = String(p.body || "");
+    if (!target && !body.trim()) return "";
+    const rows = [];
+    if (target) {
+      const label = p.target_kind === "reply"
+        ? (globalThis.CollieI18n?.t("chat.approvalPreviewReply") ?? "回复")
+        : (globalThis.CollieI18n?.t("chat.approvalPreviewTo") ?? "发给");
+      rows.push(`<p class="approval-preview-target" data-message-preview-target="${(0, shared.esc)(p.target_kind || "")}"><span class="k">${(0, shared.esc)(label)}</span><span class="v">${(0, shared.esc)(target)}</span></p>`);
+    }
+    const mentions = (p.mentions || []).map((m) => String(m).trim()).filter(Boolean);
+    if (mentions.length) {
+      const label = globalThis.CollieI18n?.t("chat.approvalPreviewMentions") ?? "提及";
+      const chips = mentions.map((m) => `<span class="approval-preview-mention">@${(0, shared.esc)(m)}</span>`).join("");
+      rows.push(`<p class="approval-preview-mentions"><span class="k">${(0, shared.esc)(label)}</span>${chips}</p>`);
+    }
+    if (body.trim()) {
+      const label = globalThis.CollieI18n?.t("chat.approvalPreviewBody") ?? "消息正文";
+      rows.push(`<div class="approval-preview-body" role="group" aria-label="${(0, shared.esc)(label)}">${(0, shared.esc)(body)}</div>`);
+    }
+    if (p.truncated === true) {
+      const text = globalThis.CollieI18n?.t("chat.approvalPreviewTruncated") ?? "内容已截断，仅显示前面部分";
+      rows.push(`<p class="approval-preview-truncated">${(0, shared.esc)(text)}</p>`);
+    }
+    return `<section class="approval-preview" data-message-preview="">${rows.join("")}</section>`;
+  }
+
   function syncApprovalContexts(root) {
     const blocks = root.matches?.(".approval-context") ? [root] : root.querySelectorAll?.(".approval-context") || [];
     for (const block of blocks) {
@@ -135,6 +169,7 @@ collieApp.register(function* (shared) {
         <a href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askOpen") ?? "打开 →")}</a></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
+      ${(0, shared.approvalPreviewHTML)(a)}
       ${choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
         <div class="ask-keys"><button type="button" data-k="esc">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
       : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`

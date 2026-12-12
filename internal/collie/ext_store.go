@@ -422,6 +422,15 @@ func (st *extStore) hasMsg(conv, id string) bool {
 	return n > 0
 }
 
+// msgConv returns the conversation that stores the given message ID.
+func (st *extStore) msgConv(id string) (string, bool) {
+	var conv string
+	if err := st.db.QueryRow(`SELECT conv FROM ext_msgs WHERE id = ? LIMIT 1`, id).Scan(&conv); err != nil {
+		return "", false
+	}
+	return conv, true
+}
+
 // msgs is a conversation's stored messages, oldest first.
 func (st *extStore) msgs(conv string, since time.Time) []InboxMsg {
 	out, err := st.readMsgs(conv, since)

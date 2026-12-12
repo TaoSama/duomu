@@ -121,6 +121,12 @@ func (s *Server) presentApproval(a Approval, pane string) Approval {
 		a.Choices = presentedCommandChoices(a.Choices, family, boundary)
 	}
 	a.CommandBoundary = boundary
+	if boundary == commandBoundaryOutbound {
+		if p := outboundMessagePreview(&a); p != nil {
+			s.enrichOutboundPreview(p)
+			a.MessagePreview = p
+		}
+	}
 	if s.sup == nil {
 		return a
 	}
