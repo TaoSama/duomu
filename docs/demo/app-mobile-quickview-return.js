@@ -8,12 +8,13 @@ collieApp.register(function* (shared) {
     get takeQuickviewScroll() { return takeQuickviewScroll; },
   };
 
-  const currentHash = () => (!location.hash || location.hash === "#" ? "#/" : location.hash);
+  const currentHash = () => shared.normHash(location.hash);
   const BASE_DROP = [
     "quickView", "quickSource", "quickReturn", "file", "run", "runStart", "reader", "readerStart",
     "taskPanel", "machine", "inboxMenu", "overlays", "hs", "delivery", "closedPane", "fromDrawer",
   ];
   let lastSignature = "";
+  let waitingSignature = "";
   let cancelSidebarRestore = null;
 
   function sideScroller() {
@@ -82,7 +83,7 @@ collieApp.register(function* (shared) {
     lastSignature = `${shared.navCur}|${currentHash()}|${history.state?.quickView ? 1 : 0}`;
   }
 
-  function restoreSidebar(snapshot) {
+  function restoreSidebar(snapshot, source) {
     if (!snapshot) return;
     shared.sideQuery = snapshot.query || "";
     shared.sideView = snapshot.view || "all";
@@ -105,7 +106,7 @@ collieApp.register(function* (shared) {
     const scroller = sideScroller();
     if (!scroller) return;
     let disposed = false, timer = 0, observer = null;
-    const current = () => history.state?.quickSource?.sourceIdx === shared.navCur && currentHash() === history.state.quickSource.sourceHash;
+    const current = () => shared.navCur === source.sourceIdx && currentHash() === source.sourceHash;
     const cleanup = () => {
       disposed = true;
       clearTimeout(timer);
@@ -151,24 +152,56 @@ collieApp.register(function* (shared) {
         snapshot.sourceIdx !== shared.navCur || snapshot.sourceHash !== currentHash()) return null;
     const saved = snapshot.viewScroll;
     if (!saved || saved.routeKey !== routeKey) return null;
-    snapshot.scrollConsumed = true;
+    const nextSource = { ...snapshot, scrollConsumed: true };
+    history.replaceState({ ...history.state, quickSource: nextSource }, "", location.hash);
     return saved;
+  }
+
+  function consumeQuickSource() {
+    if (!history.state?.quickSource) return;
+    const next = { ...history.state };
+    delete next.quickSource;
+    history.replaceState(next, "", location.hash);
+  }
+
+  function sourceViewReady(snapshot) {
+    if (!snapshot.view) return true;
+    if (shared.view !== snapshot.view) return false;
+    if (snapshot.view === "ext") return shared.extCur === snapshot.id;
+    if (snapshot.view === "pane") return shared.current === snapshot.id;
+    return true;
   }
 
   function restoreQuickviewReturn() {
     const state = history.state || {};
     const signature = `${shared.navCur}|${currentHash()}|${state.quickView ? 1 : 0}`;
     if (signature === lastSignature) return;
-    lastSignature = signature;
     const snapshot = state.quickSource;
-    if (state.quickView || !snapshot || snapshot.sourceIdx !== shared.navCur || snapshot.sourceHash !== currentHash()) return;
-    restoreSidebar(snapshot.side);
+    if (state.quickView || !snapshot || snapshot.sourceIdx !== shared.navCur || snapshot.sourceHash !== currentHash()) {
+      lastSignature = signature;
+      return;
+    }
+    // popstate/hashchange listeners can run before navigation has switched views.
+    // Keep the step unconsumed until its controller can accept the restore.
+    if (!sourceViewReady(snapshot)) {
+      if (waitingSignature !== signature) {
+        waitingSignature = signature;
+        requestAnimationFrame(() => {
+          waitingSignature = "";
+          restoreQuickviewReturn();
+        });
+      }
+      return;
+    }
+    lastSignature = signature;
+    restoreSidebar(snapshot.side, snapshot);
     if (snapshot.view === "collie") {
       shared.restoreMainRail?.(snapshot.mainRail);
       if (snapshot.globalSearch) shared.restoreGlobalSearch?.(snapshot.globalSearch);
       shared.restoreTaskView?.(snapshot.task);
     }
     shared.restoreQueryRails?.(snapshot.queryRails);
+    consumeQuickSource();
   }
 
   function replaceQuickviewTarget(hash) {
@@ -177,7 +210,6 @@ collieApp.register(function* (shared) {
     if (!hash.startsWith("#/inbox/") && !hash.startsWith("#/auto/inbox")) drop.push("inboxConv", "inboxTopic");
     shared.replaceHash(hash, {
       colliePrev: source?.sourceHash || "",
-      quickReturn: source ? { token: source.token, sourceIdx: source.sourceIdx } : null,
     }, drop);
     return source;
   }

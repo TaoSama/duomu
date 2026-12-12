@@ -225,6 +225,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#super-search").waitFor({ state: "hidden" });
       assert.equal(await page.locator("#super-search-input").inputValue(), "");
       assert.equal(await page.locator("#super-search-panel").isHidden(), true);
+      assert.equal(await page.evaluate(() => history.state.quickSource), undefined);
       assert.deepEqual(errors, []);
     } finally { await context.close(); }
   });

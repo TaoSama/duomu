@@ -88,7 +88,7 @@ a.qv-item:hover, a.qv-item:focus-visible { background: var(--bg-3); }
 
 .qv-exts { display: flex; flex-wrap: wrap; gap: 2px 6px; }
 .qv-ext {
-  position: relative; display: inline-flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px;
+  position: relative; display: inline-flex; align-items: center; gap: 8px; min-width: 0;
   max-width: 100%; padding: 6px 8px; border-radius: calc(10px * var(--round)); color: var(--fg); text-decoration: none;
 }
 .qv-ext:hover, .qv-ext:focus-visible { background: var(--bg-3); }
@@ -113,7 +113,7 @@ a.qv-item:hover, a.qv-item:focus-visible { background: var(--bg-3); }
 @media (pointer: coarse) {
   .qv-close, .qv-all { min-width: 44px; min-height: 44px; }
   .qv-all { justify-content: flex-end; }
-  .qv-item, .qv-more { min-height: 44px; }
+  .qv-item, .qv-more, .qv-ext { min-height: 44px; }
   .qv-search { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {

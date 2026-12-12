@@ -71,10 +71,10 @@ collieApp.register(function* (shared) {
     if (!history.state?.quickView) return;
     if (shared.navCur > 0) {
       if (invalidBack) return;
-      const marker = history.state.quickView, idx = shared.navCur;
+      const marker = history.state.quickView?.at, idx = shared.navCur;
       invalidBack = setTimeout(() => {
         invalidBack = 0;
-        if (shared.navCur !== idx || history.state?.quickView !== marker) return;
+        if (shared.navCur !== idx || history.state?.quickView?.at !== marker) return;
         shared.replaceHash?.(location.hash, {}, ["quickView"]);
       }, 500);
       history.back();

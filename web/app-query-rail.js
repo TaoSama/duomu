@@ -240,7 +240,6 @@ collieApp.register(function* (shared) {
       state.anchorHold = null;
       refresh();
     }
-    const restoreDelay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const restoreFrames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     function cancelPendingRestore() {
       state.pendingRestore = null;
@@ -289,7 +288,6 @@ collieApp.register(function* (shared) {
         sc.scrollTop = snapshot.scrollTop;
       }
       state.pendingRestore = null;
-      if (state.panelOpen) renderPanel();
     }
     async function restorePending(snapshot) {
       if (state.restoreRunning) return;
@@ -312,13 +310,13 @@ collieApp.register(function* (shared) {
           const panelMissing = snapshot.panelOpen && (snapshot.itemCount || 0) > state.items.length && !state.loaded;
           if (!awaitingSnapshot() && !missing() && !panelMissing) { finishPendingRestore(snapshot); return; }
           const cursor = (0, shared.earlierCursor)(thread);
-          if (!cursor || !opening?.url) { await restoreDelay(50); continue; }
+          if (!cursor || !opening?.url) { await shared.sleep(50); continue; }
           if (!state.loaded) {
             if (!state.loading && !state.attempted) void startPrefetch(true);
-            await restoreDelay(50);
+            await shared.sleep(50);
             continue;
           }
-          if (opening.loading) { await restoreDelay(50); continue; }
+          if (opening.loading) { await shared.sleep(50); continue; }
           if (!awaitingSnapshot() && !missing()) { finishPendingRestore(snapshot); return; }
           const before = cursor;
           await (0, shared.loadEarlier)(thread, opening);

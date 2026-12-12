@@ -9,8 +9,10 @@ const index = readFileSync(new URL("../../web/index.html", import.meta.url), "ut
 function loadReturn(shared) {
   let factory;
   const history = {
-    state: null,
-    replaceState(state) { this.state = state; },
+    _state: null,
+    get state() { return this._state ? JSON.parse(JSON.stringify(this._state)) : null; },
+    set state(value) { this._state = value; },
+    replaceState(state) { this._state = state; },
   };
   const location = { hash: "#/collie" };
   const context = {
@@ -34,6 +36,7 @@ function fixture() {
   const calls = [];
   const shared = {
     navCur: 2, view: "collie", current: "chat:main", extCur: "",
+    normHash: (hash) => (!hash || hash === "#" ? "#/" : hash === "#/wb/" ? "#/wb" : hash),
     sideQuery: "", sideView: "all", sideKind: "", extAll: false,
     sideFold: { going: true }, lastSideRow: "old",
     store: { get: (key, fallback) => structuredClone(stores[key] ?? fallback), set: (key, value) => { stores[key] = value; } },
@@ -118,6 +121,8 @@ test("return restores once per history step and target replacement drops drawer 
   assert.deepEqual(calls.filter(([name]) => name === "task")[0][1], source.task);
   assert.deepEqual(calls.filter(([name]) => name === "query")[0][1], source.queryRails);
   assert.equal(calls.filter(([name]) => name === "render").length, 1);
+  assert.equal(env.history.state.quickSource, undefined, "the source snapshot is consumed with the return");
+  const consumedState = env.history.state;
   shared.restoreQuickviewReturn();
   assert.equal(calls.filter(([name]) => name === "render").length, 1, "popstate and hashchange share one restore");
 
@@ -127,12 +132,14 @@ test("return restores once per history step and target replacement drops drawer 
   assert.equal(calls.filter(([name]) => name === "render").length, 1);
 
   shared.navCur = 2;
-  env.history.state = { collieIdx: 2, quickSource: source };
+  env.history.state = consumedState;
   shared.restoreQuickviewReturn();
-  assert.equal(calls.filter(([name]) => name === "render").length, 2, "a real Back visit restores again");
+  assert.equal(calls.filter(([name]) => name === "render").length, 1, "an ordinary later Back cannot restore stale quickview state");
 
+  env.history.state = { collieIdx: 2, quickSource: { ...source } };
   assert.equal(shared.takeQuickviewScroll(3, "pane"), null, "another route does not consume the saved position");
   assert.deepEqual(shared.takeQuickviewScroll(3, "collie"), source.viewScroll);
+  assert.equal(env.history.state.quickSource.scrollConsumed, true, "consumption survives structured-clone history reads");
   assert.equal(shared.takeQuickviewScroll(3, "collie"), null, "the explicit quickview position is used only once");
 
   env.history.state = { quickSource: source };
@@ -140,6 +147,25 @@ test("return restores once per history step and target replacement drops drawer 
   const [, hash, extra, drop] = calls.at(-1);
   assert.equal(hash, "#/auto/hooks");
   assert.equal(extra.colliePrev, "#/collie");
-  assert.deepEqual(JSON.parse(JSON.stringify(extra.quickReturn)), { token: "qv-token", sourceIdx: 2 });
-  assert.ok(drop.includes("quickView") && drop.includes("taskPanel") && drop.includes("overlays"));
+  assert.equal("quickReturn" in extra, false);
+  assert.ok(drop.includes("quickView") && drop.includes("quickSource") && drop.includes("taskPanel") && drop.includes("overlays"));
+});
+
+test("return waits until the source view can accept it without consuming the snapshot", () => {
+  const { shared, calls } = fixture();
+  const env = loadReturn(shared);
+  shared.view = "auto";
+  shared.current = null;
+  env.history.state = {
+    collieIdx: 2,
+    quickSource: { sourceIdx: 2, sourceHash: "#/collie", view: "collie", id: "chat:main", side: {} },
+  };
+  shared.restoreQuickviewReturn();
+  assert.equal(calls.filter(([name]) => name === "render").length, 0);
+  assert.ok(env.history.state.quickSource, "not consumed before the route is ready");
+
+  shared.view = "collie";
+  shared.restoreQuickviewReturn();
+  assert.equal(calls.filter(([name]) => name === "render").length, 1);
+  assert.equal(env.history.state.quickSource, undefined);
 });

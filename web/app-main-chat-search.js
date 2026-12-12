@@ -270,11 +270,8 @@ collieApp.register(function* (shared) {
       input.value = snap.query || "";
       clearBtn.hidden = !input.value;
       if (!snap.open) { closeSuperSearch(false); return; }
-      wrap.hidden = false;
-      btn.classList.add("on");
-      btn.setAttribute("aria-expanded", "true");
-      if (snap.panelOpen) restoreSearch();
-      else window.__collieHideSearchPanel();
+      restoreSearchFn({ wasOpen: true, panelWasOpen: snap.panelOpen });
+      if (!snap.panelOpen) window.__collieHideSearchPanel();
     };
     const selectSearchHit = (hit) => {
       if (!hit || input.value.trim() !== searchQuery) return;
