@@ -18,9 +18,10 @@ func (err *optionSettledError) Error() string { return errOptionAlreadySettled.E
 func (err *optionSettledError) Unwrap() error { return errOptionAlreadySettled }
 
 type optionSettlement struct {
-	changes *autoPickChanges
-	trigger *Trigger
-	thread  *Thread
+	changes     *autoPickChanges
+	trigger     *Trigger
+	thread      *Thread
+	skillChoice *dreamSkillChoice
 }
 
 // settleOptionLocked is the common arbitration point for a human answer and a
@@ -36,6 +37,16 @@ func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, 
 	}
 	options := cleanOptions(entry.Options)
 	choice := strings.TrimSpace(text)
+	if entry.Tone == dreamSkillCard && !automatic {
+		if !slices.Contains(options, choice) {
+			if allowFree {
+				return nil, errLeaderDecisionChoice
+			}
+			return &optionSettlement{}, nil
+		}
+		skillChoice, err := sp.dreamSkillChoiceLocked(entry.ID, choice, now)
+		return &optionSettlement{skillChoice: skillChoice}, err
+	}
 	if automatic {
 		if entry.AutoPick == nil {
 			return nil, fmt.Errorf("auto-pick decision %s has no declaration", id)

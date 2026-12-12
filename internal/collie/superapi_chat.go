@@ -117,6 +117,8 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		var settled *optionSettledError
 		if errors.As(err, &settled) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "已经处理过了", "decision": settled.decision})
+		} else if errors.Is(err, errLeaderDecisionChoice) {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
 		} else {
 			queuedWriteError(w, err)
 		}
@@ -195,25 +197,34 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 		return nil, nil, err
 	}
 	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: now, Re: re, Answer: answer && re != nil, Topic: sp.sayTopicLocked(topic, reID, text)}
+	skillChoice := settlement.skillChoice
 	prompt := text
 	if re != nil { // which message they mean: Collie need not guess
-		said := "you said"
+		said, quotedText := "you said", clip(re.Text, 300)
 		if re.Who == "你" {
 			said = "the human said"
 		}
-		prompt = "[In reply to what " + said + " earlier: \"" + clip(re.Text, 300) + "\"]\n" + prompt
+		if skillChoice != nil && skillChoice.choice != dreamSkillSkip {
+			quotedText = dreamSkillCardText(skillChoice.titles)
+		}
+		prompt = "[In reply to what " + said + " earlier: \"" + quotedText + "\"]\n" + prompt
 	}
 	t, th := sp.prepareTriggerLocked("chat", mainThread, "you", prompt, "", routerName, e.ID)
 	t.PromptNote = strings.TrimSpace(note)
 	t.Immediate = immediate
 	e.ClientID = clientID
-	trackReceipt(e, t, routerName, sp.routerOnLocked())
-	if settlement.changes != nil {
-		if err := sp.commitTriggerWithAutoPickLocked(t, th, e, nil, settlement.changes); err != nil {
-			return nil, nil, err
-		}
-	} else if err := sp.commitTriggerLocked(t, th, e, nil); err != nil {
+	skipSkill := skillChoice != nil && skillChoice.choice == dreamSkillSkip
+	if skipSkill {
+		t.Action, t.Status, t.Targets = "ignore", "ignored", nil
+		e.TriggerID = t.ID
+	} else {
+		trackReceipt(e, t, routerName, sp.routerOnLocked())
+	}
+	if err := sp.commitTriggerReportReceiptLocked(t, th, e, nil, nil, settlement.changes, nil, skillChoice); err != nil {
 		return nil, nil, err
+	}
+	if skipSkill {
+		return e, t, nil
 	}
 	if immediate || routerTriggerTrack(t) == routerTrackImmediate {
 		sp.wakeRouterLoop()
@@ -441,7 +452,7 @@ func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sup.mu.Lock()
-	if e, _ := s.sup.entryLocked(id); e != nil && e.Tone == "leader-decision" {
+	if e, _ := s.sup.entryLocked(id); e != nil && e.requiresChoice() {
 		s.sup.mu.Unlock()
 		leaderHTTPError(w, http.StatusConflict, "请从卡片上选择一项")
 		return

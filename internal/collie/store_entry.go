@@ -46,6 +46,10 @@ type Entry struct {
 	ReportSource *reportSource `json:"report_source,omitempty"`
 }
 
+func (e *Entry) requiresChoice() bool {
+	return e.Tone == "leader-decision" || e.Tone == dreamSkillCard
+}
+
 type failedDeliveryItem struct {
 	EntryID   string           `json:"entry_id,omitempty"`
 	TriggerID string           `json:"trigger_id"`

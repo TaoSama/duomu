@@ -98,8 +98,8 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 	}
 	journal := strings.Join([]string{
 		"精简了 instructions.md 并归档 2 个已完成任务。",
-		"可做成 skill：Collie 双端同步发版、示例草稿库只读巡检。",
-		"可改进 skill：feishu-todo（补齐群话题游标容错）。",
+		"可做成 skill：整理故障日志、归档巡检结果。",
+		"可改进 skill：chat-todo（补齐群话题游标容错）。",
 		"",
 		"- 移除了已有活跃定时器覆盖的重复指令",
 	}, "\n")
@@ -113,7 +113,20 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 
 	sp.finishDream(context.Background(), &dreamRun{at: at}, true)
 
-	wantSkillOpts := []string{"做成个人 skill", "放到项目仓库", "先不用"}
+	sp.checkDreamSkillCard(at)
+	if got := pendingIDs(t, call); len(got) != 1 {
+		t.Fatalf("nighttime pending = %v, want only the existing fix card", got)
+	}
+	for _, note := range sp.notifyBuf {
+		if strings.Contains(note.text, dreamSkillPersonal) {
+			t.Fatalf("nighttime notification contained a skill candidate: %+v", note)
+		}
+	}
+	morning := at.Add(6 * time.Hour)
+	sp.checkDreamSkillCard(morning)
+	sp.checkDreamSkillCard(morning.Add(time.Minute))
+
+	wantSkillOpts := []string{dreamSkillPersonal, dreamSkillProject, dreamSkillSkip}
 	wantFixOpts := []string{"派人去修", "先不用"}
 
 	snapRec := call("GET", "/api/super", nil)
@@ -127,22 +140,22 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 	if len(snap.Entries) != 3 {
 		t.Fatalf("entries len = %d, want 3: %+v", len(snap.Entries), snap.Entries)
 	}
-	ev, eSkill, eFix := snap.Entries[0], snap.Entries[1], snap.Entries[2]
+	ev, eFix, eSkill := snap.Entries[0], snap.Entries[1], snap.Entries[2]
 	if ev.Role != "event" || !strings.Contains(ev.Text, "精简了 instructions.md") {
 		t.Fatalf("unexpected dream wake event: %+v", ev)
 	}
-	if eSkill.Role != "collie" || !strings.Contains(eSkill.Text, "Collie 双端同步发版、示例草稿库只读巡检") || !slices.Equal(eSkill.Options, wantSkillOpts) {
+	if eSkill.Role != "collie" || !strings.Contains(eSkill.Text, "- 整理故障日志\n- 归档巡检结果") || !slices.Equal(eSkill.Options, wantSkillOpts) {
 		t.Fatalf("unexpected skills entry: %+v", eSkill)
 	}
-	if eFix.Role != "collie" || !strings.Contains(eFix.Text, "feishu-todo（补齐群话题游标容错）") || !slices.Equal(eFix.Options, wantFixOpts) {
+	if eFix.Role != "collie" || !strings.Contains(eFix.Text, "chat-todo（补齐群话题游标容错）") || !slices.Equal(eFix.Options, wantFixOpts) {
 		t.Fatalf("unexpected fixes entry: %+v", eFix)
 	}
 
 	// Both appear in Pending in order, with their options intact.
-	if len(snap.Pending) != 2 || snap.Pending[0].ID != eSkill.ID || snap.Pending[1].ID != eFix.ID {
-		t.Fatalf("pending = %+v, want [%s, %s]", snap.Pending, eSkill.ID, eFix.ID)
+	if len(snap.Pending) != 2 || snap.Pending[0].ID != eFix.ID || snap.Pending[1].ID != eSkill.ID {
+		t.Fatalf("pending = %+v, want [%s, %s]", snap.Pending, eFix.ID, eSkill.ID)
 	}
-	if !slices.Equal(snap.Pending[0].Options, wantSkillOpts) || !slices.Equal(snap.Pending[1].Options, wantFixOpts) {
+	if !slices.Equal(snap.Pending[0].Options, wantFixOpts) || !slices.Equal(snap.Pending[1].Options, wantSkillOpts) || !snap.Pending[1].RequireChoice {
 		t.Fatalf("pending options mismatch: %+v", snap.Pending)
 	}
 
@@ -173,7 +186,7 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reloaded.Entries) != 3 || !slices.Equal(reloaded.Entries[1].Options, wantSkillOpts) || !slices.Equal(reloaded.Entries[2].Options, wantFixOpts) {
+	if len(reloaded.Entries) != 3 || !slices.Equal(reloaded.Entries[1].Options, wantFixOpts) || !slices.Equal(reloaded.Entries[2].Options, wantSkillOpts) {
 		t.Fatalf("reloaded entries lost options: %+v", reloaded.Entries)
 	}
 
