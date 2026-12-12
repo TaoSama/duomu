@@ -154,7 +154,7 @@
     const empty = !secs && !fallbackItems && !errText
       ? `<div class="hs-empty">${slot.state === "starting" ? tx("hs.startingExt", "正在启动扩展…") : tx("hs.empty", "暂无状态数据")}</div>`
       : "";
-    return `${errText ? `<div class="hs-err">${esc(errText)}</div>` : ""}${secs}${fallbackItems}${empty}`;
+    return `${errText ? `<div class="hs-err" data-hs-key="error">${esc(errText)}</div>` : ""}${secs}${fallbackItems}${empty}`;
   }
 
   function renderPanel(slot, opts) {
@@ -263,7 +263,7 @@
         curParent.insertBefore(cur, curParent.childNodes[idx] || null);
       }
       if (!cur) {
-        curParent.appendChild(tpl.cloneNode(true));
+        curParent.insertBefore(tpl.cloneNode(true), curParent.childNodes[idx] || null);
       } else if (cur.nodeType !== tpl.nodeType || cur.nodeName !== tpl.nodeName) {
         curParent.replaceChild(tpl.cloneNode(true), cur);
       } else if (cur.nodeType === 3) {
