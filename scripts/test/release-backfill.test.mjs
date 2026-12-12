@@ -13,7 +13,9 @@ const current = "v2026.1212.3";
 const install = "Install the desktop apps.";
 const marker = "<!-- duomu-release:ci-install-only -->";
 
-function fixture(t, { review = "approve", edited = false, pendingRelease = true, legacy = false } = {}) {
+function fixture(t, {
+  review = "approve", revision, edited = false, pendingRelease = true, legacy = false,
+} = {}) {
   const temp = makeTempRoot(t, "duomu-notes-");
   const repo = path.join(temp, "checkout");
   const scriptsDir = path.join(repo, "scripts");
@@ -75,10 +77,21 @@ function fixture(t, { review = "approve", edited = false, pendingRelease = true,
     if (schema.properties.approved) {
       fs.writeFileSync(${JSON.stringify(promptLog)}, input);
       const mode = ${JSON.stringify(review)};
-      const count = fs.existsSync(${JSON.stringify(promptLog)} + ".count") ? 2 : 1;
-      fs.writeFileSync(${JSON.stringify(promptLog)} + ".count", String(count));
+      const countLog = ${JSON.stringify(promptLog)} + ".count";
+      const count = fs.existsSync(countLog) ? Number(fs.readFileSync(countLog, "utf8")) + 1 : 1;
+      fs.writeFileSync(countLog, String(count));
+      if (mode === "unavailable") {
+        console.error("review service unavailable");
+        process.exit(7);
+      }
+      if (mode === "invalid") {
+        console.log(JSON.stringify({structured_output: {issues: ["wrong platform"]}}));
+        return;
+      }
       const approved = mode === "approve" || (mode === "revise" && count === 2);
       console.log(JSON.stringify({structured_output: {approved, issues: approved ? [] : ["wrong platform"]}}));
+    } else if (fs.existsSync(${JSON.stringify(promptLog)}) && ${revision !== undefined}) {
+      console.log(JSON.stringify({structured_output: ${JSON.stringify(revision)}}));
     } else {
       const zh = [{kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。"}];
       const en = [{kind: "fix", title: "Retain search filters", description: "Restore saved desktop searches."}];
@@ -125,6 +138,7 @@ test("semantic refusal keeps install notes and reports once", t => {
   const failed = fx.run();
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stderr, /wrong platform/);
+  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), "3");
   assert.equal(fs.existsSync(fx.bodyLog), false);
   assert.equal(fx.run().status, 0);
   const reports = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n");
@@ -176,3 +190,41 @@ test("backfill rewrites once after reviewer feedback and reviews the replacement
   assert.match(fs.readFileSync(fx.bodyLog, "utf8"), /duomu-release:en/);
   assert.equal(fs.existsSync(fx.hookLog), false);
 });
+
+test("backfill keeps installation notes after a revision removes all bilingual items", t => {
+  const fx = fixture(t, { review: "refuse", revision: { zh: [], en: [] } });
+  const result = fx.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /revising .* after semantic review/);
+  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), "1");
+  assert.equal(fs.readFileSync(fx.bodyLog, "utf8"), install);
+  assert.equal(fs.existsSync(fx.hookLog), false);
+});
+
+for (const { name, review, revision, error } of [
+  {
+    name: "a revision missing one language", review: "refuse", revision: { zh: [] },
+    error: /必须包含 zh 与 en 数组/,
+  },
+  {
+    name: "a revision with an unexpected field", review: "refuse",
+    revision: { zh: [], en: [], error: "generation failed" }, error: /invalid release notes revision/,
+  },
+  {
+    name: "an invalid review followed by a potentially empty revision", review: "invalid",
+    revision: { zh: [], en: [] }, error: /invalid semantic review response/,
+  },
+  {
+    name: "a review service failure", review: "unavailable",
+    revision: { zh: [], en: [] }, error: /review service unavailable/,
+  },
+]) {
+  test(`backfill reports ${name} and leaves the release untouched`, t => {
+    const fx = fixture(t, { review, revision });
+    const result = fx.run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, error);
+    assert.equal(fs.existsSync(fx.bodyLog), false);
+    assert.match(fs.readFileSync(fx.hookLog, "utf8"), /发布说明补写失败/);
+  });
+}
