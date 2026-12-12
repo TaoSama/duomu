@@ -33,6 +33,11 @@ Collie 和做梦都跑在 `router_machine` 上，workspace ID 带 `@电脑` 后�
 
 代码：`closeWorkspaces`、`closeOldDreams`、`StartDream`（`internal/collie/dream.go`）。
 
+## Dream 的技能候选
+
+- 创建候选按日志短标题去重，Hub 写入 SQLite。每天本地时间 09:00–18:00 有候选才会发一张主聊卡，同一时间仅保留一张待选卡。白天跳过或批准一次即可关闭该批，随后出现的新候选等下一次发卡。
+- 后续日志的「已落地 skill」或同名的「可改进 skill」会关闭对应候选。若卡上还有待选项，只保留剩余项。候选卡不进入每天的待办提醒。实现见 `internal/collie/dream_skills.go`。
+
 ## Worker 活动和任务索引
 
 - Worker 从实际结束起在界面快照保留 12 小时，在 `collie list` 保留 24 小时。没有结束时间的旧记录按创建时间计算。

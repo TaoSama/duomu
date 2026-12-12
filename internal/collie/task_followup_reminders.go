@@ -24,7 +24,7 @@ func (sp *Super) reminderItemsLocked(now time.Time) (old []PendingItem, includes
 	pending := sp.pendingLocked(now)
 	if len(sp.st.TaskFollowups) == 0 {
 		for _, p := range pending {
-			if now.Sub(p.At) >= remindAge {
+			if !p.dreamSkill && now.Sub(p.At) >= remindAge {
 				old = append(old, p)
 			}
 		}
@@ -52,7 +52,7 @@ func (sp *Super) reminderItemsLocked(now time.Time) (old []PendingItem, includes
 		if bound && (task == nil || !task.ClosedAt.IsZero() || !task.Waiting || task.NextAt.After(now)) {
 			continue
 		}
-		if aged || task != nil && task.Manual {
+		if !p.dreamSkill && (aged || task != nil && task.Manual) {
 			old = append(old, p)
 			includesRecent = includesRecent || !aged
 		}

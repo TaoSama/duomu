@@ -113,7 +113,8 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, answ
 		sp.driveDream(ctx, d, live, answered)
 		return
 	}
-	now := time.Now()
+	now := sp.now()
+	sp.checkDreamSkillCard(now)
 	next := sp.nextDream(now)
 	if next.IsZero() || now.Before(next) || now.After(next.Add(3*time.Hour)) {
 		return
@@ -308,18 +309,27 @@ func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]li
 
 func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	sp.closeWorkspaces(ctx, dreamLabel, d.machine)
-	summary, skills, fixes := "", "", ""
+	summary, candidates, fixes, landed := "", "", "", ""
+	journalID := journalName(d.at) + ".md"
 	if err := sp.syncRouter(ctx); err != nil {
 		log.Printf("dream: %v", err)
 		ok = false
 	}
 	log.Printf("dream memory audit (ok=%t): %s", ok, sp.memoryBudgetAudit())
 	if ok {
-		sp.setLastDream(time.Now())
-		journal := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")
-		summary, skills, fixes = dreamSummary(journal), dreamLine(journal, dreamSkillsPrefix), dreamLine(journal, dreamFixPrefix)
+		journal := filepath.Join(sp.routerDir(), "dreams", journalID)
+		summary, candidates, fixes, landed = dreamSummary(journal), dreamLine(journal, dreamSkillsPrefix), dreamLine(journal, dreamFixPrefix), dreamLine(journal, dreamLandedPrefix)
 	}
 	sp.mu.Lock()
+	if ok {
+		now := sp.now()
+		if err := sp.ingestDreamSkillsLocked(journalID, candidates, fixes, landed, now); err != nil {
+			log.Printf("save dream skill candidates: %v", err)
+			ok = false
+		} else {
+			sp.setLastDream(now)
+		}
+	}
 	sp.dream = nil
 	sp.routerLaunchAt = time.Time{}
 	switch {
@@ -331,13 +341,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	default:
 		sp.addEntryLocked("event", mainThread, "Collie 醒了，记忆整理好了", "", "info")
 	}
-	if skills != "" {
-		// Yours to decide, so it is said to you with one-tap choices, not left in the journal.
-		sp.addEntryReplyLocked("collie", mainThread,
-			"整理记忆时发现这几件事做熟了，可以做成 skill，以后哪个 agent 都能直接用："+skills+"。要做的话选一下放在哪（放项目仓库的话再告诉我哪个仓库）：",
-			"", "", nil, []string{"做成个人 skill", "放到项目仓库", "先不用"}, false)
-	}
-	if fixes != "" {
+	if ok && fixes != "" {
 		sp.addEntryReplyLocked("collie", mainThread,
 			"整理记忆时发现已有的 skill 有地方不好用："+fixes+"。要不要派人去修？",
 			"", "", nil, []string{"派人去修", "先不用"}, false)
@@ -400,10 +404,11 @@ func dreamSummary(path string) string {
 		return ""
 	}
 	for _, l := range strings.Split(string(b), "\n") {
-		if l = strings.TrimSpace(l); strings.HasPrefix(l, "#") || strings.HasPrefix(l, dreamSkillsPrefix) || strings.HasPrefix(l, dreamFixPrefix) {
-			continue // the title; the skills, said on their own
+		l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), ">-* "))
+		if strings.HasPrefix(l, "#") || strings.HasPrefix(l, dreamSkillsPrefix) ||
+			strings.HasPrefix(l, dreamFixPrefix) || strings.HasPrefix(l, dreamLandedPrefix) {
+			continue
 		}
-		l = strings.TrimSpace(strings.TrimLeft(l, ">-* "))
 		if l != "" {
 			if r := []rune(l); len(r) > 160 {
 				l = string(r[:160]) + "…"

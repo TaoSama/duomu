@@ -85,6 +85,7 @@ const pendingMaxAge = 7 * 24 * time.Hour
 // PendingItem is one Collie message in chat:main (--opt or --check) that still
 // awaits the human's answer, acknowledgement or dismissal.
 type PendingItem struct {
+	dreamSkill    bool
 	RequireChoice bool             `json:"require_choice,omitempty"`
 	ID            string           `json:"id"`
 	At            time.Time        `json:"at"`
@@ -314,7 +315,8 @@ func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 func (sp *Super) pendingItemLocked(e *Entry) PendingItem {
 	opts := cleanOptions(e.Options)
 	return PendingItem{
-		RequireChoice: e.Tone == "leader-decision",
+		dreamSkill:    e.Tone == dreamSkillCard,
+		RequireChoice: e.requiresChoice(),
 		ID:            e.ID,
 		At:            e.At,
 		Summary:       pendingSummary(e.Text, opts),

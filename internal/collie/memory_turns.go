@@ -47,7 +47,7 @@ func normalizeConversationThread(thread string) string {
 }
 
 func isConversationEntryForMemory(e *Entry) bool {
-	if e == nil || e.Removed || e.Thread == wbAskThread {
+	if e == nil || e.Removed || e.Thread == wbAskThread || e.Tone == dreamSkillCard {
 		return false
 	}
 	switch e.Role {
@@ -64,7 +64,7 @@ func isConversationEntryForMemory(e *Entry) bool {
 // grouping and SQLite primary-key quote lookup: only valid non-removed Human
 // entries in the same normalized thread may pair with a Collie reply.
 func canPairUserWithCollie(u, c *Entry) bool {
-	if !isConversationEntryForMemory(u) || u.Role != "user" || c == nil || c.Role != "collie" {
+	if !isConversationEntryForMemory(u) || u.Role != "user" || c == nil || c.Role != "collie" || c.Tone == dreamSkillCard {
 		return false
 	}
 	return normalizeConversationThread(u.Thread) == normalizeConversationThread(c.Thread)
