@@ -521,7 +521,7 @@ collieApp.register(function* (shared) {
         return;
       }
       syncFileBar("fv", { langLabel: "HTML", downloadable: canDl });
-      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 5 MB，无法预览。"}</p>`;
+      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 20 MB，无法预览。"}</p>`;
       return;
     }
     if (isHTML && !line) {

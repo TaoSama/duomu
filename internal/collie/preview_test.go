@@ -49,6 +49,9 @@ func writePreviewFixture(t *testing.T, dir string) {
 	put("prototype/assets/icon.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>throw 0</script></svg>`)
 	put("prototype/assets/data.json", `{"name":"report"}`)
 	put("prototype/plain.txt", "<html>would be markup</html>")
+	put("prototype/limit.html", strings.Repeat("a", fileHTMLMax-len("<!-- complete -->"))+"<!-- complete -->")
+	put("prototype/oversized.html", strings.Repeat("a", fileHTMLMax+1))
+	put("prototype/limit.css", strings.Repeat("c", fileHTMLMax))
 	put("prototype/data.env", "private")
 	put("prototype/.private.txt", "hidden")
 	put("prototype/assets/.metadata/data.json", "hidden")
@@ -145,6 +148,15 @@ func TestScopedHTMLPreview(t *testing.T) {
 			if out.Path != entry {
 				t.Fatalf("display path = %q", out.Path)
 			}
+			limit := requestPreview(t, h, "~/prototype/limit.html", machine, auth, http.StatusOK)
+			if limit.Size != fileHTMLMax {
+				t.Fatalf("20 MiB mint size = %d, want %d", limit.Size, fileHTMLMax)
+			}
+			limitGet := previewCall(h, http.MethodGet, limit.URL, "", nil)
+			if limitGet.Code != http.StatusOK || !strings.Contains(limitGet.Body.String(), "&lt;!-- complete --&gt;") {
+				t.Fatalf("20 MiB preview did not reach its final bytes: %d", limitGet.Code)
+			}
+			requestPreview(t, h, "~/prototype/oversized.html", machine, auth, http.StatusRequestEntityTooLarge)
 			escaped := requestPreview(t, h, "~/prototype/report 100%.html", machine, auth, http.StatusOK)
 			if !strings.HasSuffix(escaped.URL, "/report%20100%25.html") {
 				t.Fatalf("escaped path = %q", escaped.URL)
@@ -163,6 +175,10 @@ func TestScopedHTMLPreview(t *testing.T) {
 			if css.Code != http.StatusOK || css.Body.String() != previewTestCSS ||
 				!strings.Contains(timings, "file_read;dur=") || strings.Contains(timings, "private node metadata") {
 				t.Fatalf("scoped CSS response: %d, %d bytes, timings %q", css.Code, css.Body.Len(), timings)
+			}
+			limitCSS := previewCall(h, http.MethodGet, base+"limit.css", "", nil)
+			if limitCSS.Code != http.StatusOK || limitCSS.Body.Len() != fileHTMLMax {
+				t.Fatalf("20 MiB scoped CSS response: %d, %d bytes", limitCSS.Code, limitCSS.Body.Len())
 			}
 
 			for _, asset := range []struct{ name, contentType, body string }{

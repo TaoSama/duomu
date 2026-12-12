@@ -168,18 +168,26 @@ test("oversized HTML keeps a download route in both viewers", async () => {
     findReport: () => Response.json({ error: "too large" }, { status: 413 }),
   });
   await ctx.openFile(path);
-  assert.match(nodes.get("#fv-body").innerHTML, /超过 5 MB/);
+  assert.match(nodes.get("#fv-body").innerHTML, /超过 20 MB/);
   assert.equal(nodes.get("#fv-dl").hidden, false);
   assert.equal(nodes.get("#fv-body").frame, undefined);
   ctx.view = "file";
   await ctx.openWideFile(new URLSearchParams({ path }).toString());
-  assert.match(nodes.get("#rv-body").innerHTML, /超过 5 MB/);
+  assert.match(nodes.get("#rv-body").innerHTML, /超过 20 MB/);
   assert.equal(nodes.get("#rv-dl").hidden, false);
   assert.ok(requests.every(({ url }) => url.pathname === "/api/file/preview"));
   ctx.findReport = () => new Response(null, { status: 413 });
   assert.equal((await ctx.fetchFile(path, "", { singleHTML: true })).oversized, true);
-  ctx.findReport = () => documentReport({ size: (5 << 20) + 1 });
+  ctx.findReport = () => documentReport({ size: (20 << 20) + 1 });
   assert.equal((await ctx.fetchFile(path, "", { singleHTML: true })).oversized, true);
+});
+
+test("HTML preview metadata accepts exactly 20 MiB and rejects one byte more", async () => {
+  const { ctx } = viewer();
+  ctx.findReport = () => Response.json({ url: previewPath, path, size: 20 << 20 });
+  assert.equal((await ctx.fetchFile(path, "")).size, 20 << 20);
+  ctx.findReport = () => Response.json({ url: previewPath, path, size: (20 << 20) + 1 });
+  await assert.rejects(ctx.fetchFile(path, ""), /链接无效/);
 });
 
 test("the preview API cannot choose an executable or foreign frame URL", async () => {

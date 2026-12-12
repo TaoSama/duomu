@@ -40,14 +40,17 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2 MiB HTML (> fileTextMax 1 MiB, <= fileHTMLMax 5 MiB) must NOT be truncated.
+	// 2 MiB HTML (> fileTextMax 1 MiB, <= fileHTMLMax 20 MiB) must NOT be truncated.
 	twoMiB := bytes.Repeat([]byte("a"), 2<<20)
 	if err := os.WriteFile(filepath.Join(hubHome, "large2m.html"), twoMiB, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// 6 MiB HTML (> fileHTMLMax 5 MiB) must be rejected in preview mode.
-	sixMiB := bytes.Repeat([]byte("b"), 6<<20)
-	if err := os.WriteFile(filepath.Join(hubHome, "huge6m.html"), sixMiB, 0o600); err != nil {
+	atLimit := bytes.Repeat([]byte("b"), fileHTMLMax)
+	if err := os.WriteFile(filepath.Join(hubHome, "limit20m.html"), atLimit, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	overLimit := append(atLimit, 'c')
+	if err := os.WriteFile(filepath.Join(hubHome, "over-limit.html"), overLimit, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,14 +185,22 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 		}
 	}
 
-	// Reports must be read whole, within the preview limit.
+	// Reports must be read whole through the exact preview limit.
 	rec = get("/api/file?path=~/large2m.html&as=html", nil)
 	if rec.Code != 200 || rec.Body.Len() != 2<<20 {
 		t.Fatalf("2 MiB as=html status=%d len=%d, want 200 len=%d", rec.Code, rec.Body.Len(), 2<<20)
 	}
-	rec = get("/api/file?path=~/huge6m.html&as=html", nil)
-	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized report status = %d, want 413", rec.Code)
+	rec = get("/api/file?path=~/limit20m.html&as=html", nil)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), atLimit) {
+		t.Fatalf("20 MiB as=html status=%d len=%d, want complete %d bytes", rec.Code, rec.Body.Len(), fileHTMLMax)
+	}
+	rec = get("/api/file?path=~/over-limit.html&as=html", nil)
+	if rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "超过 20 MB") {
+		t.Fatalf("20 MiB+1 report status=%d body=%q, want 413 with current limit", rec.Code, rec.Body.String())
+	}
+	rec = get("/api/file?path=~/over-limit.html&download=1", nil)
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), overLimit) || rec.Header().Get("X-File-Kind") != "download" {
+		t.Fatalf("20 MiB+1 download status=%d len=%d kind=%q, want complete original", rec.Code, rec.Body.Len(), rec.Header().Get("X-File-Kind"))
 	}
 
 	for _, tc := range []struct {
