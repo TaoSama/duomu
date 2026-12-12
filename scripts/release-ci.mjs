@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { isDateReleaseTag } from "./release-notes.mjs";
+import { nextReleaseTag } from "./release-version.mjs";
 
 const assets = [
   "collie-darwin-amd64", "collie-darwin-arm64", "collie-linux-amd64",
@@ -49,12 +50,6 @@ function complete(item, hashes) {
     assets.every(name => item.assets.some(a => a.name === name && assetReady(a, hashes?.get(name))));
 }
 
-function releaseDay() {
-  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" }).format(new Date()).replace(
-    /^(\d{4})-(\d{2})-(\d{2})$/, "$1.$2$3",
-  );
-}
-
 function select(revision) {
   const refs = new Map();
   const remote = command("git", ["ls-remote", "--tags", "origin", "refs/tags/v????.????.*"]);
@@ -70,12 +65,7 @@ function select(revision) {
   if (candidates.length > 1) throw new Error(`multiple unfinished tags for this commit: ${matching.join(", ")}`);
   if (candidates.length === 1) return candidates[0];
 
-  const latestDay = [...refs.keys()].map(tag => tag.slice(1, 10)).sort().at(-1);
-  const day = [releaseDay(), latestDay].filter(Boolean).sort().at(-1);
-  const prefix = `v${day}.`;
-  const next = Math.max(0, ...[...refs.keys()].filter(tag => tag.startsWith(prefix))
-    .map(tag => Number(tag.slice(prefix.length)))) + 1;
-  return { tag: prefix + next };
+  return { tag: nextReleaseTag(refs.keys()) };
 }
 
 async function digest(name) {

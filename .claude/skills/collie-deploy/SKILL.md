@@ -132,9 +132,12 @@ fi
 cd "$MB"
 go build ./...                                # 只确认可编译，不跑 go test
 
-# 版本号 vYYYY.MMDD.N：N 取当天已有标签的下一个
-git tag -l "v$(date +%Y.%m%d).*"
-V=v$(date +%Y.%m%d).1   # 按上一行结果递增
+# 版本号 vYYYY.MMDD.N：日期按北京时间，N 取该日期已有标签的下一个
+DAY=$(node scripts/release-version.mjs --day)
+git fetch -q origin --tags
+git tag -l "v$DAY.*"
+LAST=$(git tag -l "v$DAY.*" | sed "s/^v$DAY\.//" | sort -n | tail -1)
+V=v$DAY.$((${LAST:-0}+1))
 
 # 预先导出配置表中的 1Password 凭据变量，或本地 0600 的 .p12 与口令文件变量
 COLLIE_DARWIN_CODESIGN_REQUIRED=1 sh scripts/release.sh "$V" --dry

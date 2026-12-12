@@ -27,7 +27,7 @@ COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789
 - 运行 `sh scripts/check.sh` 进行 Go 构建、vet、测试以及前端语法检查和测试。
 - 改了 `web/` 后运行 `sh scripts/demo.sh` 重建 `docs/demo/`，随源码一起提交。
 - 在仓库内运行 `sh docs/install.sh hub` 会用源码构建并安装服务。安装 node 用 `sh docs/install.sh node --hub URL --code CODE`，已配对后可只传 `node`。Linux 后台服务日志用 `journalctl --user -u collie-hub -f`，node 服务名为 `collie-node`。macOS 日志在 `~/Library/Logs/collie-hub.log` 和 `~/Library/Logs/collie-node.log`。
-- 发布前在 macOS 上配置签名环境变量（`COLLIE_DARWIN_CODESIGN_OP_VAULT` / `COLLIE_DARWIN_CODESIGN_OP_ITEM` 或 `COLLIE_DARWIN_CODESIGN_P12` / `COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE`，并设 `COLLIE_DARWIN_CODESIGN_REQUIRED=1`）后运行 `sh scripts/release.sh v2026.1124.1 --dry`，脚本会用隔离临时钥匙串为 darwin 产物签名并校验 `codesign --verify -R` / `-dvv` / `-dr -`，再将四平台产物和校验和输出到 `dist/`（未配签名环境变量时 `--dry` 仍可在 Linux/macOS 本地交叉构建，但 `--publish` 会拒绝发布未签名 darwin 产物）。核对后用同一版本号和 `--publish` 发布这些产物。正式版本号格式为 `vYYYY.MMDD.N`。
+- 发布前在 macOS 上配置签名环境变量（`COLLIE_DARWIN_CODESIGN_OP_VAULT` / `COLLIE_DARWIN_CODESIGN_OP_ITEM` 或 `COLLIE_DARWIN_CODESIGN_P12` / `COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE`，并设 `COLLIE_DARWIN_CODESIGN_REQUIRED=1`）后运行 `sh scripts/release.sh v2026.1124.1 --dry`，脚本会用隔离临时钥匙串为 darwin 产物签名并校验 `codesign --verify -R` / `-dvv` / `-dr -`，再将四平台产物和校验和输出到 `dist/`（未配签名环境变量时 `--dry` 仍可在 Linux/macOS 本地交叉构建，但 `--publish` 会拒绝发布未签名 darwin 产物）。核对后用同一版本号和 `--publish` 发布这些产物。正式版本号格式为 `vYYYY.MMDD.N`，日期按北京时间（Asia/Shanghai，UTC+8），N 取该日期已有 tag 的下一序号。
 - 部署上线（发布 Release、切换 hub、逐台升级 node、线上核对）按 `collie-deploy` 技能做（`.claude/skills/collie-deploy/SKILL.md`）。
 
 ## 架构与调试

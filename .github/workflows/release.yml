@@ -3,7 +3,7 @@ name: Release candidate
 on:
   push:
     branches: ['**']
-    paths: ['scripts/release*.sh', 'scripts/release-ci.mjs', '.github/workflows/publish-release.yml', 'scripts/test/release-*.mjs', 'docs/install.sh', 'scripts/deploy*', 'scripts/test/deploy_test.py', '.github/workflows/release.yml']
+    paths: ['scripts/release*.sh', 'scripts/release-ci.mjs', 'scripts/release-version.mjs', '.github/workflows/publish-release.yml', 'scripts/test/release-*.mjs', 'docs/install.sh', 'scripts/deploy*', 'scripts/test/deploy_test.py', '.github/workflows/release.yml']
   workflow_dispatch:
 
 permissions:
@@ -37,7 +37,8 @@ jobs:
       - name: Build candidate
         id: candidate
         run: |
-          version="v$(date -u +%Y.%m%d).$GITHUB_RUN_NUMBER"
+          day=$(node scripts/release-version.mjs --day)
+          version="v$day.$GITHUB_RUN_NUMBER"
           sh scripts/release.sh "$version" --dry
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Exercise Darwin signing with a disposable identity
