@@ -85,6 +85,10 @@ func TestReportV2SourceSnapshotAndReplay(t *testing.T) {
 	if status != http.StatusOK || replay["replayed"] != true || replay["trigger_id"] != first["trigger_id"] || replay["entry_id"] != first["entry_id"] {
 		t.Fatalf("old instance replay: %d %+v", status, replay)
 	}
+	stored := loadEntryByID(sp.db, entry.ID)
+	if stored == nil || stored.ReportSource == nil || stored.ReportSource.Title != source.Title {
+		t.Fatalf("replayed report changed original title snapshot: %+v", stored)
+	}
 	status, stale := postV2Report(sp, instance, newReportID(t), "worker-1", "late unsubmitted report")
 	if status != http.StatusConflict || stale["code"] != "stale_instance" {
 		t.Fatalf("stale instance: %d %+v", status, stale)

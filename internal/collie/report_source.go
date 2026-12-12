@@ -33,6 +33,23 @@ func workerTaskTitle(w *Worker) string {
 	return w.Name
 }
 
+func reportSourceTitle(w *Worker) string {
+	if title := strings.TrimSpace(w.SummaryTitle); title != "" {
+		return capRunes(title, larkTaskTitleCap)
+	}
+	if w.PaneID != "" && w.Session != "" {
+		// A pane may be reused. Attribute only the title of this worker's session.
+		session := cachedPaneSession(w.PaneID)
+		if title := strings.TrimSpace(session.Title); title != "" && session.Session == w.Session {
+			return capRunes(title, larkTaskTitleCap)
+		}
+	}
+	if title := strings.TrimSpace(firstLine(w.Task)); title != "" {
+		return capRunes(title, larkTaskTitleCap)
+	}
+	return capRunes(strings.TrimSpace(w.Topic), larkTaskTitleCap)
+}
+
 func (sp *Super) reportSourceLocked(w *Worker) *reportSource {
 	machine := "hub"
 	if m, err := sp.s.herdr.machine(w.Machine); err == nil {
@@ -41,7 +58,7 @@ func (sp *Super) reportSourceLocked(w *Worker) *reportSource {
 		machine = w.Machine
 	}
 	return &reportSource{
-		Title: workerTaskTitle(w), Agent: agentLabel(w.Kind), Machine: machine,
+		Title: reportSourceTitle(w), Agent: agentLabel(w.Kind), Machine: machine,
 		Worker: w.Name, CreatedAt: w.CreatedAt, PaneID: w.PaneID, Session: w.Session,
 	}
 }

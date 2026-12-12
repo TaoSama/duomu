@@ -727,13 +727,19 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .event.error .dot { margin-top: 6px; }
 .event.error .when { margin-top: 1px; }
 .event .when { color: var(--t-meta); font-variant-numeric: tabular-nums; }
-/* A report row can carry a frozen source-session line; let the text column
-   wrap so the attribution stays fully visible on narrow screens. */
+/* Keep the report body wrapping above its source attribution. */
 .event.has-source { align-items: start; }
 .event.has-source > .dot { margin-top: 6px; }
 .event.has-source > .when { margin-top: 1px; }
 .event > span.report-source-body { white-space: normal; overflow-wrap: anywhere; }
-.report-source { display: block; margin-top: 2px; color: var(--t-meta); font-size: var(--fs-meta); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+.report-source {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); margin-top: 2px;
+  color: var(--t-meta); font-size: var(--fs-meta); line-height: var(--lh-ui);
+}
+.report-source-prefix { white-space: pre; }
+.report-source-details { display: flex; flex-wrap: wrap; align-items: baseline; }
+.report-source-title { flex: none; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.report-source-meta { flex: none; max-width: 100%; white-space: break-spaces; overflow-wrap: anywhere; }
 
 .tools { display: flex; flex-direction: column; gap: 0; align-self: stretch; }
 .tool summary {

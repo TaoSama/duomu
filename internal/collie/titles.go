@@ -244,6 +244,16 @@ var titles = struct {
 	by map[string]*titleCache
 }{by: map[string]*titleCache{}}
 
+func cachedPaneSession(paneID string) paneSession {
+	pane, machine := split(paneID)
+	titles.Lock()
+	defer titles.Unlock()
+	if cache := titles.by[machine]; cache != nil {
+		return cache.m[pane]
+	}
+	return paneSession{}
+}
+
 func forgetLocalTitles() {
 	titles.Lock()
 	if c := titles.by[""]; c != nil {

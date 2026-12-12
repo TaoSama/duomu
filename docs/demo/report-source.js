@@ -8,21 +8,6 @@
 (() => {
   "use strict";
 
-  const tx = (key, fallback, vars) => {
-    if (globalThis.CollieI18n?.t) return globalThis.CollieI18n.t(key, vars, fallback);
-    return fallback.replace(/\{(\w+)\}/g, (_, name) => (vars && vars[name] != null ? String(vars[name]) : ""));
-  };
-
-  function reportSourceLabel(rs) {
-    if (!rs || typeof rs !== "object") return "";
-    const where = [rs.title, rs.agent, rs.machine]
-      .map((value) => String(value ?? "").trim())
-      .filter(Boolean)
-      .join(" · ");
-    if (!where) return "";
-    return tx("chat.reportSourceLine", "来源会话：{where}", { where });
-  }
-
   // Returns { kind: "pane" | "history", id } only on an exact match; null
   // means the source session cannot be located and the row stays inert.
   function resolveReportSource(rs, deps = {}) {
@@ -46,13 +31,18 @@
   }
 
   function reportSourceOriginHTML(rs, esc) {
-    const label = reportSourceLabel(rs);
-    if (!label) return "";
-    return `<span class="report-source">${esc(label)}</span>`;
+    if (!rs || typeof rs !== "object") return "";
+    const title = String(rs.title ?? "").trim();
+    const metadata = [rs.agent, rs.machine].map(value => String(value ?? "").trim()).filter(Boolean).join(" · ");
+    if (!title && !metadata) return "";
+    const prefix = globalThis.CollieI18n?.t("chat.reportSourcePrefix", undefined, "来源会话：") ?? "来源会话：";
+    const escapedTitle = esc(title);
+    const titleHTML = title ? `<span class="report-source-title" title="${escapedTitle}">${escapedTitle}</span>` : "";
+    const metaHTML = metadata ? `<span class="report-source-meta">${title ? " · " : ""}${esc(metadata)}</span>` : "";
+    return `<span class="report-source"><span class="report-source-prefix">${esc(prefix)}</span><span class="report-source-details">${titleHTML}${metaHTML}</span></span>`;
   }
 
   const api = {
-    label: reportSourceLabel,
     resolve: resolveReportSource,
     href: reportSourceHref,
     originHTML: reportSourceOriginHTML,
