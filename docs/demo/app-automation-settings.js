@@ -363,7 +363,6 @@ collieApp.register(function* (shared) {
       </section>
 
       ${shared.leaderSettingsHTML(r.leader_mode)}
-      <div id="kb-open-mount">${shared.kbOpenCardHTML ? shared.kbOpenCardHTML(undefined) : ""}</div>
       <div class="set-actions"><button type="button" class="btn small">${globalThis.CollieI18n?.t("set.restartCollie") ?? "重启 Collie"}</button><span class="grow"></span><button class="btn primary small">${globalThis.CollieI18n?.t("set.save") ?? "保存"}</button></div>
     </form>
 
