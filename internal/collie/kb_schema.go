@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS kb_generated (
   PRIMARY KEY(node_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS kb_generated_source ON kb_generated(source_id);
+CREATE INDEX IF NOT EXISTS kb_generated_doc_key ON kb_generated(source_id || ':' || node_id);
 CREATE TRIGGER IF NOT EXISTS kb_delete_generated AFTER DELETE ON kb_objects BEGIN
   DELETE FROM kb_compress_projects WHERE object_id=OLD.object_id;
   DELETE FROM kb_generated WHERE source_id=OLD.object_id OR node_id=OLD.object_id;

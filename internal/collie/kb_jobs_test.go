@@ -1,8 +1,12 @@
 package collie
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
+	"strings"
 	"testing"
 )
 
@@ -172,5 +176,34 @@ func TestKBJobDedupeKeysOnInputHash(t *testing.T) {
 	sp.db.QueryRow(`SELECT count(*) FROM kb_jobs`).Scan(&total)
 	if total != 3 {
 		t.Fatalf("a terminal job must not block re-queueing the same input, got %d rows", total)
+	}
+}
+
+func TestKBJobBackoffLogsCauseWithoutPersistingIt(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	obj := kbJobObject(t, sp)
+	var id string
+	if err := sp.db.QueryRow(`SELECT job_id FROM kb_jobs WHERE object_id=?`, obj.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	cause := errors.New("synthetic-backoff-cause")
+	sp.kb.ingest.backoffJob(kbJob{ID: id, Lane: kbLaneCompress}, cause)
+	log.SetOutput(previous)
+
+	if !strings.Contains(logs.String(), cause.Error()) {
+		t.Fatalf("server log lost the failure cause: %q", logs.String())
+	}
+	var lastErr string
+	if err := sp.db.QueryRow(`SELECT last_error FROM kb_jobs WHERE job_id=?`, id).Scan(&lastErr); err != nil {
+		t.Fatal(err)
+	}
+	if lastErr != kbJobFailureMessage || strings.Contains(lastErr, cause.Error()) {
+		t.Fatalf("persisted error must stay generic, got %q", lastErr)
 	}
 }

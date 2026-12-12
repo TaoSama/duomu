@@ -390,7 +390,8 @@ func (in *kbIngest) deferJob(id string, d time.Duration) {
 // backoffJob applies exponential backoff and gives up after the attempt cap.
 const kbJobFailureMessage = "整理请求或结果校验失败"
 
-func (in *kbIngest) backoffJob(j kbJob, _ error) {
+func (in *kbIngest) backoffJob(j kbJob, cause error) {
+	log.Printf("knowledge-base: job %s (%s) failed: %v", j.ID, j.Lane, cause)
 	attempt := j.Attempt + 1
 	if attempt >= kbJobMaxAttempts {
 		in.finishJob(j.ID, kbJobFailed, kbJobFailureMessage)

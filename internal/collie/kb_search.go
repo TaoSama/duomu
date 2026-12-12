@@ -70,7 +70,7 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 				SELECT 1 FROM kb_generated g JOIN kb_objects o ON o.object_id=g.source_id
 				JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
 					AND l.relation='derived_from' AND l.state='active'
-				WHERE d.doc_id='kb:generated:' || g.source_id || ':' || g.node_id
+				WHERE g.source_id || ':' || g.node_id = substr(d.doc_id, length('kb:generated:') + 1)
 					AND o.status IN ('active','fading') AND (o.expire_at=0 OR o.expire_at>unixepoch())
 			))`
 	args := []any{match, wantKind, kbObjectTrashed}
