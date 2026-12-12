@@ -96,7 +96,9 @@ function runGit(args, repo) {
 
 export async function listDateTags({ repo = process.cwd() } = {}) {
   const output = await runGit(
-    ["for-each-ref", "--format=%(refname:short)", "refs/tags"],
+    // `short` prefixes tags/ when a branch shares the tag name and makes
+    // the ref ambiguous; stripping refs/tags is unambiguous here.
+    ["for-each-ref", "--format=%(refname:strip=2)", "refs/tags"],
     repo,
   );
   return output

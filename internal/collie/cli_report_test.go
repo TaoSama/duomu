@@ -19,6 +19,7 @@ func useCLITestHub(t *testing.T, url string) {
 	dir := t.TempDir()
 	t.Setenv("COLLIE_HOME", dir)
 	t.Setenv("HERDR_PANE_ID", "")
+	t.Setenv(workerInstanceEnv, "")
 	for name, value := range map[string]string{"addr": url, "token": "test-token"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
 			t.Fatal(err)
