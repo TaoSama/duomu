@@ -188,16 +188,18 @@ func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
 	switch {
 	case strings.Contains(detail, "scope"), strings.Contains(detail, "app_scope_not_applied"):
 		return larkReadError(http.StatusConflict, "飞书用户授权缺少读取范围，请重新授权")
-	case strings.Contains(detail, "permission"), strings.Contains(detail, "forbidden"), strings.Contains(detail, "131006"),
-		larkArtifactHTTP403.MatchString(detail):
-		return larkReadError(http.StatusForbidden, "当前飞书用户无权读取此内容")
 	case strings.Contains(detail, "rate_limit"), strings.Contains(spaced, "rate limit"),
 		strings.Contains(detail, "too many"), strings.Contains(spaced, "requests too frequent"), larkArtifactHTTP429.MatchString(detail):
 		return larkReadError(http.StatusServiceUnavailable, "飞书读取请求较多，请稍后重试")
+	case larkArtifactExplicitAuthError(out, spaced):
+		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
+	case strings.Contains(detail, "permission"), strings.Contains(detail, "forbidden"), strings.Contains(detail, "131006"),
+		larkArtifactHTTP403.MatchString(detail):
+		return larkReadError(http.StatusForbidden, "当前飞书用户无权读取此内容")
+	case larkArtifactAuthError(spaced):
+		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
 	case larkArtifactObjectMissing(detail, spaced):
 		return larkReadError(http.StatusNotFound, "飞书内容不存在或已删除")
-	case larkArtifactAuthError(out, spaced):
-		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
 	default:
 		return larkReadError(http.StatusBadGateway, "飞书内容读取失败")
 	}
@@ -217,15 +219,13 @@ func larkArtifactObjectMissing(detail, spaced string) bool {
 	return strings.Contains(spaced, "invalid document id")
 }
 
-func larkArtifactAuthError(out larkCLIEnvelope, spaced string) bool {
-	if out.Error != nil && strings.EqualFold(out.Error.Type, "auth") {
-		return true
-	}
-	if larkArtifactHTTP401.MatchString(spaced) {
-		return true
-	}
+func larkArtifactExplicitAuthError(out larkCLIEnvelope, spaced string) bool {
+	return (out.Error != nil && strings.EqualFold(out.Error.Type, "auth")) || larkArtifactHTTP401.MatchString(spaced)
+}
+
+func larkArtifactAuthError(spaced string) bool {
 	for _, marker := range []string{
-		"access token", "refresh token", "user token", "tenant token", "app token",
+		"access token", "refresh token", "user token", "tenant token",
 		"token expired", "expired token", "invalid token", "token invalid",
 		"unauthorized", "authentication", "not logged in", "login required", "please login", "login",
 	} {

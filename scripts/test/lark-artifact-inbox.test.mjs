@@ -94,6 +94,41 @@ test("source locator reports older-history errors instead of a missing message",
   await assert.rejects(h.locator("larkx:chat", "om-missing"), /502|history/i);
 });
 
+test("an explicit locator retries a valid cursor after an older-page failure", async () => {
+  const node = messageNode("larkx:chat");
+  let mounted = false, loads = 0;
+  const h = harness({
+    node: () => mounted ? node : null,
+    shared: {
+      inboxOlder: { next: "older-cursor", error: "HTTP 502" },
+      async loadInboxOlder() {
+        loads++;
+        h.shared.inboxOlder.error = "";
+        h.shared.inboxOlder.next = "";
+        mounted = true;
+      },
+    },
+  });
+  assert.equal(await h.locator("larkx:chat", "om-old"), node);
+  assert.equal(loads, 1);
+});
+
+test("a failed explicit older-page retry stays unavailable without looping", async () => {
+  let loads = 0;
+  const h = harness({
+    node: () => null,
+    shared: {
+      inboxOlder: { next: "older-cursor", error: "HTTP 502" },
+      async loadInboxOlder() {
+        loads++;
+        h.shared.inboxOlder.error = "HTTP 502 again";
+      },
+    },
+  });
+  await assert.rejects(h.locator("larkx:chat", "om-old"), /502/);
+  assert.equal(loads, 1);
+});
+
 test("source locator reports pagination that cannot advance instead of a missing message", async () => {
   let loads = 0;
   const h = harness({

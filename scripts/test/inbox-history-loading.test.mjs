@@ -82,6 +82,23 @@ test("an in-flight inbox prefetch keeps its deadline when the reader reaches the
   assert.deepEqual(Array.from(f.history.pages, (m) => m.id), ["older", "latest"]);
 });
 
+test("a second older-history read waits for the in-flight page", async () => {
+  const f = fixture();
+  const first = f.shared.loadInboxOlder();
+  let secondDone = false;
+  const second = f.shared.loadInboxOlder().then(() => { secondDone = true; });
+  assert.equal(f.requests.length, 1);
+  await new Promise(setImmediate);
+  assert.equal(secondDone, false, "the second caller must not observe an unchanged cursor early");
+
+  f.requests[0].resolve({ msgs: [{ id: "older", at: "2026-11-24" }], history: { next: "" } });
+  await Promise.all([first, second]);
+  assert.equal(secondDone, true);
+  assert.equal(f.history.loading, false);
+  assert.equal(f.history.next, "");
+  assert.deepEqual(Array.from(f.history.pages, (m) => m.id), ["older", "latest"]);
+});
+
 for (const destination of ["another conversation", "closed", "reopened"]) {
   test(`an expired prefetch does not start a fallback after the conversation is ${destination}`, async () => {
     const f = fixture();

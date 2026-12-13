@@ -59,7 +59,6 @@ collieApp.register(function* (shared) {
       if (shared.inboxDetail?.history_unavailable || shared.inboxDetail?.history_connecting) {
         throw new Error("source history unavailable");
       }
-      if (shared.inboxOlder?.error) throw new Error(shared.inboxOlder.error);
       const cursor = shared.inboxOlder?.next;
       if (!cursor) break;
       await (0, shared.loadInboxOlder)();
