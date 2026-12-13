@@ -383,7 +383,10 @@
             try {
               await deps.api(`/api/super/watches/${encodeURIComponent(id)}`, { body: { enabled: next } });
               rule.enabled = next;
-              if (state.draft && !state.draft.isNew && state.draft.id === id) state.draft.enabled = next;
+              if (state.draft && !state.draft.isNew && state.draft.id === id) {
+                state.draft.enabled = next;
+                state.draft.persistedEnabled = next;
+              }
               draw(["card", "sheet"]);
             } catch (err) {
               deps.toast(err.message, "attn");

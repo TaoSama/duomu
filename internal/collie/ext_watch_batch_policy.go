@@ -65,12 +65,17 @@ func watchBatchEligible(kind, action string, filter WatchFilter, sem map[string]
 		cfg.ReplyMode == watchReplyModeApproval
 }
 
+func watchRuleExpiryPassed(rule *ExtWatchRule, now time.Time) bool {
+	return rule != nil && !rule.ExpiresAt.IsZero() && !now.Before(rule.ExpiresAt)
+}
+
 func watchBatchExecutionPolicyChanged(cur, next *ExtWatchRule) bool {
 	if cur == nil || next == nil {
 		return cur != next
 	}
 	return cur.Action != next.Action || cur.Target != next.Target ||
-		cur.TargetThread != next.TargetThread || !reflect.DeepEqual(cur.Filter, next.Filter) ||
+		cur.TargetThread != next.TargetThread || cur.Once != next.Once ||
+		cur.IncludeSelf != next.IncludeSelf || !reflect.DeepEqual(cur.Filter, next.Filter) ||
 		!reflect.DeepEqual(cur.Semantic, next.Semantic) || !reflect.DeepEqual(cur.WakePolicy, next.WakePolicy)
 }
 

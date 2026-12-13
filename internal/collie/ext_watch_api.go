@@ -609,7 +609,10 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 	executionChanged := watchBatchExecutionPolicyChanged(cur, cp)
 	cancelReason, cancelReplyKind := "", ""
 	switch {
-	case !cp.Enabled:
+	case watchRuleExpiryPassed(cur, now) || watchRuleExpiryPassed(cp, now):
+		cancelReason, cancelReplyKind = watchBatchCancelExpired, watchReplyCancelledExpired
+	case spec.Enabled != nil && !*spec.Enabled:
+		// A consumed once rule disables itself; only an explicit false update is a stop.
 		cancelReason, cancelReplyKind = watchBatchCancelDisabled, watchReplyCancelledDisabled
 	case executionChanged:
 		cancelReason, cancelReplyKind = watchBatchCancelExecutionChanged, watchReplyCancelledChanged

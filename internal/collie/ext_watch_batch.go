@@ -423,7 +423,7 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 		// its first hit. Only a later explicit disable cancels this batch.
 		onceConsumed := current != nil && !current.Enabled && current.Once && b.Rule.Once
 		switch {
-		case current != nil && !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt):
+		case watchRuleExpiryPassed(current, now):
 			cancelReason, cancelReplyKind = watchBatchCancelExpired, watchReplyCancelledExpired
 		case current == nil || (!current.Enabled && !onceConsumed):
 			cancelReason, cancelReplyKind = watchBatchCancelDisabled, watchReplyCancelledDisabled

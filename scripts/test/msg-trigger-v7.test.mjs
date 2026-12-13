@@ -751,6 +751,7 @@ test("controller opens the sheet, preserves opt-in flags and quiet batch policy 
   assert.equal(patchBodies[0].wake_policy.batch.mode, "quiet");
   assert.equal(patchBodies[0].wake_policy.batch.quiet, "4s");
   assert.equal(patchBodies[0].wake_policy.batch.max_wait, "12s");
+  assert.equal(Object.hasOwn(patchBodies[0], "enabled"), false, "unchanged enabled state is omitted on edit");
   assert.equal(ctrl.state.draftDirty, false);
   assert.equal(ctrl.state.draft.batch_mode, "quiet");
   assert.equal(ctrl.state.draft.batch_quiet, 4);
@@ -1199,6 +1200,22 @@ test("watch batch defaults to per-message and old rules round-trip as off", () =
   assert.equal(saved.batch_mode, "quiet");
   assert.equal(saved.batch_quiet, 4);
   assert.equal(saved.batch_max_wait, 12);
+});
+
+test("existing-rule saves omit unchanged enabled state, but explicit toggles are sent", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const consumed = collieMsgTriggers.ruleToDraft({ ...rule1, enabled: false, once: true }, providers1);
+  assert.equal(consumed.persistedEnabled, false);
+  const renamePayload = collieMsgTriggers.draftToPayload({ ...consumed, name: "只改名" }, "larkx");
+  assert.equal(Object.hasOwn(renamePayload, "enabled"), false);
+
+  const reenabled = collieMsgTriggers.draftToPayload({ ...consumed, enabled: true }, "larkx");
+  assert.equal(reenabled.enabled, true);
+  const active = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const paused = collieMsgTriggers.draftToPayload({ ...active, enabled: false }, "larkx");
+  assert.equal(paused.enabled, false);
+  const created = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(null, providers1), "larkx");
+  assert.equal(created.enabled, true);
 });
 
 test("quiet batch payload validates integer bounds and quiet <= max wait", () => {

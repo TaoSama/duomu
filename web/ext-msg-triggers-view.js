@@ -99,6 +99,7 @@
       isNew: false,
       name: rule.name || "",
       enabled: rule.enabled !== false,
+      persistedEnabled: rule.enabled !== false,
       scopes: {
         dm: scopesArr.includes("dm"),
         group: scopesArr.includes("group"),
@@ -150,7 +151,7 @@
       semantic.model = String(draft.model || "").trim();
       semantic.filter_prompt = String(draft.filter_prompt || "").trim();
     }
-    return {
+    const payload = {
       kind: "rule",
       name: String(draft.name || "").trim(),
       enabled: !!draft.enabled,
@@ -174,6 +175,10 @@
         },
       },
     };
+    // A once rule disables itself after its first accepted hit. Omitting an
+    // unchanged enabled state keeps a routine edit from looking like a stop.
+    if (!draft.isNew && draft.persistedEnabled === payload.enabled) delete payload.enabled;
+    return payload;
   }
 
   function validatePayload(payload, providers) {
