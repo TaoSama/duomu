@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 // OutboxItem is one send to a conversation.
@@ -282,15 +284,20 @@ func (st *extStore) expireStale(before time.Time) {
 	}
 }
 
+// trimOutbox drops finished sends kept past outboxKeep, counted from when
+// they finished: reply quotas count sends by completion time, and a send
+// still pending or deferred keeps counting until it ends.
 func (st *extStore) trimOutbox(now time.Time) {
 	before := now.Add(-outboxKeep)
+	const finished = `state NOT IN (?, ?) AND at %[1]s ? AND COALESCE(unixepoch(data->>'done_at'), at) %[1]s ?`
+	args := []any{outPending, extproto.DeliveryDeferred, before.Unix(), before.Unix()}
 	// Attachment cleanup uses the full time, while row deletion uses seconds.
-	for _, o := range st.outs(`at <= ? AND state != ?`, before.Unix(), outPending) {
-		if o.At.Before(before) && o.State != outPending {
+	for _, o := range st.outs(fmt.Sprintf(finished, "<="), args...) {
+		if o.At.Before(before) && o.DoneAt.Before(before) {
 			dropOutboxFiles(o.Files)
 		}
 	}
-	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE at < ? AND state != ?`, before.Unix(), outPending); err != nil {
+	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE `+fmt.Sprintf(finished, "<"), args...); err != nil {
 		log.Printf("ext: trim outbox: %v", err)
 	}
 }

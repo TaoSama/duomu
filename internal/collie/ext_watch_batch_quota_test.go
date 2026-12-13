@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/collie/web"
 )
 
 type watchBatchQuotaCase struct {
@@ -461,7 +464,7 @@ func TestWatchQuotaHoldsAtSendTime(t *testing.T) {
 			} else {
 				key = refused[1].WatchMsgKey
 			}
-			if kind, summary := x.replyKind(key); kind != watchReplyQuotaExceeded || !strings.Contains(summary, "已达回复额度") {
+			if kind, summary := x.replyKind(key); kind != watchReplyQuotaExceeded || summary != "命中" {
 				t.Fatalf("refused send left ledger kind=%q summary=%q", kind, summary)
 			}
 			// Once the window passes, the refused reply can still go out and
@@ -475,6 +478,9 @@ func TestWatchQuotaHoldsAtSendTime(t *testing.T) {
 				kind, _ := x.replyKind(key)
 				return kind == watchReplyKindAuto || kind == watchReplyKindApproved
 			})
+			if _, summary := x.replyKind(key); summary != "命中" {
+				t.Fatalf("replied hit still shows summary %q", summary)
+			}
 		})
 	}
 }
@@ -654,6 +660,43 @@ func TestWatchQuotaKeepsStaleInFlightSends(t *testing.T) {
 	}
 }
 
+// TestWatchQuotaSurvivesOutboxTrim keeps sends the quota still counts: a
+// deferred send, and a send created long ago that only just finished.
+func TestWatchQuotaSurvivesOutboxTrim(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	now := time.Now()
+	old := now.Add(-outboxKeep - 24*time.Hour)
+	for _, o := range []*OutboxItem{
+		{Ref: "o_late_sent", State: extproto.DeliverySent, At: old, DoneAt: now, WatchRuleID: "w_sent"},
+		{Ref: "o_old_deferred", State: extproto.DeliveryDeferred, At: old, WatchRuleID: "w_deferred"},
+		{Ref: "o_old_done", State: extproto.DeliverySent, At: old, DoneAt: old, WatchRuleID: "w_done"},
+	} {
+		o.Conv = "fake:dm"
+		if err := putOut(sp.db, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.store.trimOutbox(now)
+	for id, want := range map[string]bool{"w_sent": true, "w_deferred": true, "w_done": false} {
+		rule := &ExtWatchRule{ID: id, WakePolicy: &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1, Window: "3600s"}}}
+		tx, err := sp.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		note, err := watchQuotaExceededTx(tx, rule, now)
+		tx.Rollback()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := note != ""; got != want {
+			t.Fatalf("%s after trim: over quota=%v, want %v", id, got, want)
+		}
+	}
+	if left := len(h.store.outs("conv = ?", "fake:dm")); left != 2 {
+		t.Fatalf("trim left %d sends, want the two still counted", left)
+	}
+}
+
 // TestWatchReplyCountRecoversSendWithoutCallback covers a hub that stopped
 // after a send turned sent but before its ledger update ran.
 func TestWatchReplyCountRecoversSendWithoutCallback(t *testing.T) {
@@ -695,6 +738,45 @@ func TestWatchApprovedReplySendsOnce(t *testing.T) {
 	x.waitDelivered()
 	if got := len(x.h.store.outs("conv = ?", "fake:dm_q")); got != 1 {
 		t.Fatalf("approval sent %d times", got)
+	}
+}
+
+// TestWatchApprovedDraftOwnsItsMessage approves one merged draft through the
+// inbox API: the draft answers its own message, so naming another message of
+// the batch cannot send it a second time.
+func TestWatchApprovedDraftOwnsItsMessage(t *testing.T) {
+	tc := watchBatchQuotaCase{"fixed_approval", watchExecModeFixed, watchReplyModeApproval}
+	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
+	first := x.send()
+	second := x.send()
+	x.flush(3 * time.Second)
+	_, drafts, _ := x.actions()
+	if len(drafts) != 1 || drafts[0].InboxReminder.WatchMsgKey != second {
+		t.Fatalf("want one draft on %s, got %d", second, len(drafts))
+	}
+	x.sp.s.web = web.FS
+	x.sp.s.auths = newAuth(x.sp.db, "master")
+	mux := http.NewServeMux()
+	x.sp.s.extRoutes(mux)
+	post := func(key string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/inbox/reply", strings.NewReader(fmt.Sprintf(
+			`{"id":"fake:dm_q","text":"合并答复","reminder_entry_id":%q,"watch_msg_key":%q}`, drafts[0].ID, key)))
+		req.Header.Set("Authorization", "Bearer master")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for i, step := range []struct {
+		key  string
+		want int
+	}{{second, http.StatusOK}, {second, http.StatusConflict}, {first, http.StatusConflict}, {"", http.StatusConflict}} {
+		if got := post(step.key); got != step.want {
+			t.Fatalf("step %d key=%q status=%d, want %d", i, step.key, got, step.want)
+		}
+	}
+	x.waitDelivered()
+	if got := len(x.h.store.outs("conv = ?", "fake:dm_q")); got != 1 {
+		t.Fatalf("one draft sent %d times", got)
 	}
 }
 

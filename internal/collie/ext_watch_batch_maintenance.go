@@ -192,7 +192,7 @@ func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) er
 		return err
 	}
 	if note != "" {
-		if err := markWatchQuotaExceededTx(tx, o.WatchRuleID, note, o.WatchMsgKey); err != nil {
+		if err := markWatchQuotaExceededTx(tx, o.WatchRuleID, "", o.WatchMsgKey); err != nil {
 			return err
 		}
 		return watchQuotaError(note)

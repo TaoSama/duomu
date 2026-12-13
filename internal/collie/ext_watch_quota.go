@@ -88,13 +88,14 @@ func watchQuotaExceededTx(tx *sql.Tx, rule *ExtWatchRule, now time.Time) (string
 }
 
 // markWatchQuotaExceededTx records quota-skipped hits so the ledger shows the
-// limit instead of a reply that never comes.
+// limit instead of a reply that never comes. An empty note keeps the hit's
+// summary, for a send refused now that may still go out once the quota allows.
 func markWatchQuotaExceededTx(tx *sql.Tx, ruleID, note string, msgKeys ...string) error {
 	args := []any{watchReplyQuotaExceeded, clip(oneLine(note), 200), ruleID}
 	for _, key := range msgKeys {
 		args = append(args, key)
 	}
-	_, err := tx.Exec(`UPDATE ext_watch_hits SET reply_kind = ?, summary = ?
+	_, err := tx.Exec(`UPDATE ext_watch_hits SET reply_kind = ?, summary = COALESCE(NULLIF(?, ''), summary)
 		WHERE rule_id = ? AND reply_kind = '' AND msg_key IN (?`+strings.Repeat(",?", len(msgKeys)-1)+`)`, args...)
 	return err
 }
