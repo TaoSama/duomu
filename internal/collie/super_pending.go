@@ -184,17 +184,17 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 				}
 				sp.st.Pinned = append([]string(nil), sp.st.Pinned[n-maxPinned:]...)
 			}
-			changed = true
-		}
-		if source == pinSourceAuto {
-			if !sp.st.PinAuto[id] {
+			// Ownership is decided at creation: a later auto request must never
+			// overwrite a pin the human (or another device) made manually.
+			if source == pinSourceAuto {
 				if sp.st.PinAuto == nil {
 					sp.st.PinAuto = map[string]bool{}
 				}
 				sp.st.PinAuto[id] = true
-				changed = true
 			}
-		} else if sp.st.PinAuto[id] {
+			changed = true
+		}
+		if source != pinSourceAuto && sp.st.PinAuto[id] {
 			delete(sp.st.PinAuto, id)
 			changed = true
 		}
