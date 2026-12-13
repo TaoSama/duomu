@@ -36,6 +36,33 @@
   };
   const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
+  // Topic points for the knowledge map, as GET /api/kb/map serves them.
+  const pt = (id, path, kind, text, extra = {}) => ({ id, path, kind, text, sources: [{ kind: "chat", id: "chat-weekly" }], ...extra });
+  const mockMap = { topics: [
+    { id: "topic-fade-rule", name: "60 天淡出规则", updated_at: 1733500000, links: [{ kind: "chat", id: "chat-weekly", name: "周会纪要会话" }], points: [
+      pt("f1", ["判定"], "concept", "超过 60 天未再出现的档案进入淡出", { when: "2026-12-02" }),
+      pt("f2", ["判定"], "decision", "置顶档案不淡出", { why: "置顶表示人工确认长期有用" }),
+      pt("f3", ["恢复"], "practice", "淡出档案再次被提及时自动恢复"),
+      pt("f4", ["恢复"], "pitfall", "恢复后要重算更新时间", { why: "否则会马上再次淡出" }),
+      pt("f5", [], "question", "淡出天数是否按主题区分"),
+    ] },
+    { id: "topic-nav", name: "导航折叠", updated_at: 1733450000, links: [{ kind: "chat", id: "chat-weekly", name: "周会纪要会话" }], points: [
+      pt("n1", ["状态保存"], "practice", "折叠状态保存到本地，下次打开时恢复"),
+      pt("n2", ["状态保存"], "fact", "每台设备单独记住"),
+      pt("n3", ["手机"], "decision", "手机默认全部收起", { why: "首屏放不下展开的分组" }),
+      pt("n4", ["手机", "手势"], "pitfall", "横滑和返回手势冲突"),
+    ] },
+    { id: "topic-board", name: "看板指标", updated_at: 1733400000, links: [], points: [
+      pt("b1", ["口径"], "fact", "活跃按 7 天内有提交计算", { sources: [] }),
+      pt("b2", ["口径"], "question", "是否排除机器人账号", { sources: [] }),
+      pt("b3", ["刷新"], "practice", "整点刷新，失败时保留上次结果", { sources: [] }),
+    ] },
+    { id: "topic-rules", name: "采集规则", updated_at: 1733300000, links: [], points: [
+      pt("r1", [], "concept", "规则按层从上到下匹配", { sources: [] }),
+      pt("r2", [], "fact", "免打扰的群默认不采集", { sources: [] }),
+    ] },
+  ] };
+
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
   const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" };
   const demoFetch = window.fetch.bind(window);
@@ -92,6 +119,7 @@
         .map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, snippet: `mock snippet mentioning ${q || e.title}`, source: "demo", updated_at: e.updated_at }));
       return kbJSON({ query: q, results, scope: url.searchParams.get("scope") === "public" ? "public" : "all" });
     }
+    if (p === "/api/kb/map") return kbJSON(mockMap);
     if (p === "/api/kb/tree") return kbJSON({ tree: mockTree, nodes: mockNodes });
     if (p === "/api/kb/trash" && init?.method === "POST") return kbJSON({ ok: true });
     if (p === "/api/kb/trash") return kbJSON({ entries: mockTrash });

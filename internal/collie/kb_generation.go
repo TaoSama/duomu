@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -188,15 +189,7 @@ func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObjec
 		grouped[topic] = append(grouped[topic], point)
 	}
 	for _, topic := range topics {
-		var groups []KBSummaryGroup
-		for _, point := range grouped[topic] {
-			heading := strings.Join(point.Path, " › ")
-			if len(groups) == 0 || groups[len(groups)-1].Heading != heading {
-				groups = append(groups, KBSummaryGroup{Heading: heading})
-			}
-			groups[len(groups)-1].Points = append(groups[len(groups)-1].Points, point)
-		}
-		body, err := RenderKBTopicSummary(KBSummaryInput{Name: topic, Groups: groups})
+		body, err := RenderKBTopicSummary(KBSummaryInput{Name: topic, Groups: kbTopicSummaryGroups(grouped[topic])})
 		if err != nil {
 			return err
 		}
@@ -205,6 +198,25 @@ func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObjec
 		}
 	}
 	return nil
+}
+
+// kbTopicSummaryGroups groups consecutive points by path. Points without a
+// path come first: the rendering writes no heading for them, so after a
+// subtopic's heading they would read back as part of that subtopic.
+func kbTopicSummaryGroups(points []KBPoint) []KBSummaryGroup {
+	points = slices.Clone(points)
+	slices.SortStableFunc(points, func(a, b KBPoint) int {
+		return cmp.Compare(min(len(a.Path), 1), min(len(b.Path), 1))
+	})
+	var groups []KBSummaryGroup
+	for _, point := range points {
+		heading := strings.Join(point.Path, kbPathSeparator)
+		if len(groups) == 0 || groups[len(groups)-1].Heading != heading {
+			groups = append(groups, KBSummaryGroup{Heading: heading})
+		}
+		groups[len(groups)-1].Points = append(groups[len(groups)-1].Points, point)
+	}
+	return groups
 }
 
 func kbShortText(value string, size int) bool {

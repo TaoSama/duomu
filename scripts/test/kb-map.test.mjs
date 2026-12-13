@@ -9,17 +9,24 @@ function mapHarness() {
   return { ...ctx, routes };
 }
 
-const mapFixture = {
+const treeFixture = {
   nodes: [
-    { id: "topic-a", kind: "topic", title: "Topic A" },
-    { id: "topic-b", kind: "topic", title: "Topic B" },
+    { id: "project-a", kind: "project", title: "Project A" },
+    { id: "project-b", kind: "project", title: "Project B" },
   ],
   tree: {},
 };
+const mapFixture = {
+  topics: [
+    { id: "topic-a", name: "Topic A", points: [{ id: "p1", path: [], kind: "fact", text: "A point", sources: [] }], links: [] },
+    { id: "topic-b", name: "Topic B", points: [], links: [] },
+  ],
+};
 
-test("the rendered hub meets both incident edges at its circle boundary", async () => {
+test("the project tree's hub meets both incident edges at its circle boundary", async () => {
   const { shared, hosts, routes } = mapHarness();
-  routes["/api/kb/tree"] = () => mapFixture;
+  routes["/api/kb/tree"] = () => treeFixture;
+  shared.kbState.map.mode = "tree";
   await shared.renderKBMap();
 
   const svg = hosts.get("kb-map-inner").innerHTML;
@@ -37,7 +44,7 @@ for (const rejectStale of [false, true]) {
     const entries = Promise.withResolvers();
     const tree = Promise.withResolvers();
     routes["/api/kb/entries"] = () => entries.promise;
-    routes["/api/kb/tree"] = () => tree.promise;
+    routes["/api/kb/map"] = () => tree.promise;
     const library = shared.openKB();
     shared.location.hash = "#/auto/kb/map";
     const map = shared.openKB();
@@ -64,21 +71,21 @@ test("an old map request cannot replace a newer map on the same route", async ()
   const { shared, hosts, routes } = mapHarness();
   shared.location.hash = "#/auto/kb/map";
   const tree = Promise.withResolvers();
-  routes["/api/kb/tree"] = () => tree.promise;
+  routes["/api/kb/map"] = () => tree.promise;
   const first = shared.openKB();
 
-  routes["/api/kb/tree"] = () => mapFixture;
+  routes["/api/kb/map"] = () => mapFixture;
   await shared.openKB();
-  tree.resolve({ nodes: [], tree: {} });
+  tree.resolve({ topics: [] });
   await first;
 
   assert.match(hosts.get("kb-map-inner").innerHTML, /Topic A/);
 });
 
-test("the map tolerates removal of its canvas while the tree loads", async () => {
+test("the map tolerates removal of its canvas while the topics load", async () => {
   const { shared, routes } = mapHarness();
   const tree = Promise.withResolvers();
-  routes["/api/kb/tree"] = () => tree.promise;
+  routes["/api/kb/map"] = () => tree.promise;
   const rendering = shared.renderKBMap();
   const getHost = shared.$;
   shared.$ = (selector) => selector === "#kb-map-inner" ? null : getHost(selector);

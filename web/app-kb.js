@@ -45,7 +45,7 @@ collieApp.register(function* (shared) {
     scope: "all", // all | public
     search: { seq: 0, results: null, loading: false },
     trash: [],
-    map: { mode: "topics", zoom: 1, selected: "root", collapsed: new Set(), sheet: false, snapshot: null },
+    map: { mode: "topics", zoom: 1, selected: "root", collapsed: new Set(), sheet: false, snapshot: null, topics: null },
     settingsData: undefined,
     mapDirty: false,
   };
@@ -81,6 +81,7 @@ collieApp.register(function* (shared) {
     reallowLink(fromID, toID, relation) { return this.post("/api/kb/links/reallow", { from_id: fromID, to_id: toID, relation }); },
     setParent(objectID, parentID) { return this.post("/api/kb/projects/parent", { object_id: objectID, parent_id: parentID }); },
     tree() { return this.get("/api/kb/tree"); },
+    map() { return this.get("/api/kb/map"); },
     settings() { return this.get("/api/super/kb/settings"); },
     saveSettings(body) { return this.post("/api/super/kb/settings", body); },
     modelProviders() { return this.get("/api/ext/small-model/providers"); },
@@ -307,7 +308,7 @@ collieApp.register(function* (shared) {
     state.view = wantMap ? "map" : "list";
     try {
       if (state.view === "map") {
-        if (state.mapDirty) state.map.snapshot = null;
+        if (state.mapDirty) state.map.snapshot = state.map.topics = null;
         state.mapDirty = false;
         await (0, shared.renderKBMap)(isCurrent);
       } else await (0, shared.renderKBLibrary)(isCurrent);

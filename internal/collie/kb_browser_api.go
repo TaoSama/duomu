@@ -29,6 +29,7 @@ func (s *Server) kbBrowserRoutes(mux *http.ServeMux) {
 	api("GET /api/kb/entries/{id}/summary", s.kbEntrySummary)
 	api("GET /api/kb/entries/{id}/sources", s.kbGeneratedSources)
 	api("GET /api/kb/entries/{id}/material", s.kbArchivedMaterial)
+	api("GET /api/kb/map", s.kbMap)
 }
 
 // kbMoveToTrash soft-deletes one archive object. The row and every materialized
@@ -173,7 +174,7 @@ func (s *Server) kbGeneratedSummary(id string) (string, error) {
 			AND l.relation='derived_from' AND l.state='active'
 		WHERE g.node_id=? AND o.status IN ('active','fading')
 			AND (o.expire_at=0 OR o.expire_at>unixepoch())
-		ORDER BY o.updated_at DESC LIMIT 12`, id)
+		ORDER BY o.updated_at DESC LIMIT ?`, id, kbMapContributionsPerTopic)
 	if err != nil {
 		return "", err
 	}

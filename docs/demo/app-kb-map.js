@@ -84,6 +84,8 @@ collieApp.register(function* (shared) {
     };
   }
 
+  const loadFailed = (err) => `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
+
   function curve(x1, y1, x2, y2, tone, width = 2) {
     const mx = (x1 + x2) / 2;
     return `<path class="mm-edge" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="var(${tone})" stroke-width="${width}"/>`;
@@ -105,7 +107,7 @@ collieApp.register(function* (shared) {
         </div>
       </div>
       <div class="kb-map-main">
-        <div class="kb-map-canvas-wrap" id="kb-map-canvas"><div class="kb-map-canvas-inner" id="kb-map-inner"></div>
+        <div class="kb-map-stage"><div class="kb-map-canvas-wrap" id="kb-map-canvas"><div class="kb-map-canvas-inner" id="kb-map-inner"></div></div>
           <div class="kb-map-zoom">
             <button type="button" class="icon-btn" id="kb-z-out" aria-label="${esc(h().tt("kb.zoomOut", "缩小"))}">${ico("minus")}</button>
             <span id="kb-zoom-label">${Math.round(st.map.zoom * 100)}%</span>
@@ -113,9 +115,21 @@ collieApp.register(function* (shared) {
             <button type="button" class="icon-btn" id="kb-z-fit" aria-label="${esc(h().tt("kb.zoomFit", "适配全屏"))}">${ico("maximize-2")}</button>
           </div>
         </div>
-        <aside class="kb-map-inspector ${st.map.sheet ? "mobile-open" : ""}" id="kb-map-inspector"></aside>
+        <aside class="kb-map-inspector ${st.map.mode === "tree" && st.map.sheet ? "mobile-open" : ""}" id="kb-map-inspector"></aside>
       </div></div>`;
 
+    if (st.map.mode === "topics") {
+      shared.$("#kb-map-canvas")?.classList?.add("kbm-host");
+      try {
+        await shared.renderKBTopics(isCurrent);
+      } catch (err) {
+        if (!isCurrent()) return;
+        const inner = shared.$("#kb-map-inner");
+        if (inner) inner.innerHTML = loadFailed(err);
+      }
+      if (isCurrent()) bindDelegated();
+      return;
+    }
     if (!st.map.snapshot) {
       try {
         const data = await h().api.tree();
@@ -125,7 +139,7 @@ collieApp.register(function* (shared) {
         if (!isCurrent()) return;
         const inner = shared.$("#kb-map-inner");
         if (!inner) return;
-        inner.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
+        inner.innerHTML = loadFailed(err);
         bindDelegated();
         return;
       }
@@ -311,6 +325,8 @@ collieApp.register(function* (shared) {
         st.map.selected = "root";
         st.map.collapsed = new Set();
         void renderKBMap();
+      } else if (st.map.mode === "topics" && /^kb-z-(in|out|fit)$/.test(b.id)) {
+        shared.kbTopicsZoom(b.id.slice(5));
       } else if (b.id === "kb-z-in") {
         st.map.zoom = Math.min(1.6, +(st.map.zoom + 0.15).toFixed(2));
         void renderKBMap();
