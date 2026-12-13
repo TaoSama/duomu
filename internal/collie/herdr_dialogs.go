@@ -564,7 +564,16 @@ func codexQueuedAsk(screen string) bool {
 
 const agyTermsTitle = "Terms of Service & Data Use"
 
-var agyTermsPageRe = regexp.MustCompile(`(?m)^[ \t]*` + agyTermsTitle + `[ \t]*\n(?s:.*?)^[ \t>]*\[Previous\][ \t>]+\[Done\]\s+↑/↓ Navigate · enter [^\n]+\z`)
+// Onboarding can clip its title, unbox the focused button, and wrap the
+// navigation hints. Only the controls and optional model row can end the page.
+const agyTermsHint = `(?i:(?:[↑↓←→](?:/[↑↓←→])?|enter|space|tab|esc)\s+(?:Navigate|Toggle|Confirm|Select|Continue|Back|Switch|Cancel))`
+
+var agyTermsPageRe = regexp.MustCompile(
+	`(?m)^[ \t]*Terms\s+of\s+Service\s+&\s+Data(?:\s+U(?:s(?:e)?)?)?[ \t]*\n(?s:.*?)` +
+		`^[ \t]*(?:\[Previous\]|>\s*(?:\[Previous\]|Previous))\s+(?:\[Done\]|>\s*(?:\[Done\]|Done))\s+` +
+		agyTermsHint + `(?:(?:[ \t]*·\s*|[ \t]*\n\s*)` + agyTermsHint + `)*` +
+		`(?:\n[ \t]+[A-Za-z0-9][^>\n]* · (?:minimal|low|medium|high|xhigh|max))?\z`,
+)
 
 func agyTermsPage(plain string) bool {
 	return agyTermsPageRe.MatchString(strings.TrimSpace(plain))
@@ -586,8 +595,10 @@ func screenAsks(screen string) bool {
 func visibleApproval(screen string) (Approval, bool) {
 	if agyTermsPage(screen) {
 		return Approval{
-			Title: agyTermsTitle, Question: "Review the terms and data-use settings in the terminal.",
-			Screen: tailLines(screen, 18),
+			Title:        agyTermsTitle,
+			TerminalOnly: true,
+			Question:     "Antigravity · " + agyTermsTitle + "\n\nReview the terms and any data-use options in the terminal, then select [Done] to continue.",
+			Screen:       tailLines(screen, 18),
 		}, true
 	}
 	a := parseApproval(screen)
