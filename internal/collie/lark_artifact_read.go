@@ -23,10 +23,7 @@ const (
 
 var larkArtifactBlockID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
 var larkArtifactA1Range = regexp.MustCompile(`^\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::\$?[A-Za-z]{1,3}\$?[0-9]{1,7})?$`)
-var larkArtifactHTTP401 = regexp.MustCompile(`\b401\b`)
-var larkArtifactHTTP403 = regexp.MustCompile(`\b403\b`)
-var larkArtifactHTTP404 = regexp.MustCompile(`\b404\b`)
-var larkArtifactHTTP429 = regexp.MustCompile(`\b429\b`)
+var larkArtifactHTTPStatus = regexp.MustCompile(`\b(?:http(?:/[0-9.]+)?|status(?:[ _-]?code)?)\s*[:=]?\s*(401|403|404|429)\b`)
 
 type larkArtifactReadResult struct {
 	ArtifactID     string                   `json:"artifact"`
@@ -180,22 +177,30 @@ func (s *Server) larkArtifactCommand(ctx context.Context, args ...string) (json.
 }
 
 func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
-	detail := ""
+	detail, structured := "", ""
 	if out.Error != nil {
 		detail = strings.ToLower(strings.Join([]string{out.Error.Type, out.Error.Subtype, out.Error.Message}, " "))
+		structured = strings.ToLower(out.Error.Type + " " + out.Error.Subtype)
 	}
 	spaced := strings.NewReplacer("_", " ", "-", " ").Replace(detail)
+	structuredSpaced := strings.NewReplacer("_", " ", "-", " ").Replace(structured)
+	httpStatus := larkArtifactDeclaredHTTPStatus(spaced)
 	switch {
 	case strings.Contains(detail, "scope"), strings.Contains(detail, "app_scope_not_applied"):
 		return larkReadError(http.StatusConflict, "飞书用户授权缺少读取范围，请重新授权")
 	case strings.Contains(detail, "rate_limit"), strings.Contains(spaced, "rate limit"),
-		strings.Contains(detail, "too many"), strings.Contains(spaced, "requests too frequent"), larkArtifactHTTP429.MatchString(detail):
+		strings.Contains(detail, "too many"), strings.Contains(spaced, "requests too frequent"), httpStatus == "429":
 		return larkReadError(http.StatusServiceUnavailable, "飞书读取请求较多，请稍后重试")
-	case larkArtifactExplicitAuthError(out, spaced):
+	case (out.Error != nil && strings.EqualFold(out.Error.Type, "auth")) || httpStatus == "401":
 		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
-	case strings.Contains(detail, "permission"), strings.Contains(detail, "forbidden"), strings.Contains(detail, "131006"),
-		larkArtifactHTTP403.MatchString(detail):
+	case strings.Contains(detail, "permission"), strings.Contains(detail, "forbidden"), strings.Contains(detail, "131006"), httpStatus == "403":
 		return larkReadError(http.StatusForbidden, "当前飞书用户无权读取此内容")
+	case larkArtifactObjectTokenInvalid(spaced):
+		// Object parameters such as spreadsheet_token invalid must not fall
+		// through the broad "token invalid" OAuth marker below.
+		return larkReadError(http.StatusNotFound, "飞书内容不存在或已删除")
+	case strings.Contains(structured, "not_found"), strings.Contains(structuredSpaced, "not found"), httpStatus == "404":
+		return larkReadError(http.StatusNotFound, "飞书内容不存在或已删除")
 	case larkArtifactAuthError(spaced):
 		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
 	case larkArtifactObjectMissing(detail, spaced):
@@ -205,11 +210,15 @@ func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
 	}
 }
 
-func larkArtifactObjectMissing(detail, spaced string) bool {
-	if strings.Contains(detail, "not_found") || strings.Contains(spaced, "not found") ||
-		strings.Contains(spaced, "not exist") || larkArtifactHTTP404.MatchString(detail) {
-		return true
+func larkArtifactDeclaredHTTPStatus(spaced string) string {
+	match := larkArtifactHTTPStatus.FindStringSubmatch(spaced)
+	if len(match) < 2 {
+		return ""
 	}
+	return match[1]
+}
+
+func larkArtifactObjectTokenInvalid(spaced string) bool {
 	for _, object := range []string{"node", "obj", "spreadsheet", "sheet", "doc", "file", "app"} {
 		name := object + " token"
 		if strings.Contains(spaced, "invalid "+name) || strings.Contains(spaced, name+" invalid") {
@@ -219,8 +228,11 @@ func larkArtifactObjectMissing(detail, spaced string) bool {
 	return strings.Contains(spaced, "invalid document id")
 }
 
-func larkArtifactExplicitAuthError(out larkCLIEnvelope, spaced string) bool {
-	return (out.Error != nil && strings.EqualFold(out.Error.Type, "auth")) || larkArtifactHTTP401.MatchString(spaced)
+func larkArtifactObjectMissing(detail, spaced string) bool {
+	if strings.Contains(detail, "not_found") || strings.Contains(spaced, "not found") || strings.Contains(spaced, "not exist") {
+		return true
+	}
+	return larkArtifactObjectTokenInvalid(spaced)
 }
 
 func larkArtifactAuthError(spaced string) bool {
