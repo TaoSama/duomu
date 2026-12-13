@@ -85,7 +85,7 @@ collieApp.register(function* (shared) {
   // Closing it by hand takes back its step in history.
   function dismissRun() {
     if (borrower?.isOpen()) { borrower.dismiss(); return; }
-    if (shared.runOpen && history.state?.run && shared.navCur === runIdx) { history.back(); return; }
+    if (shared.runOpen && history.state?.run && shared.navCur === runIdx && !history.state?.leaderChat) { history.back(); return; }
     closeRun();
     runShut = runIdx;
     if (history.state?.run) clearRunStep();

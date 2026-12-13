@@ -6,18 +6,19 @@ import { readAppSource } from "./app-source.cjs";
 
 const source = readFileSync(new URL("../../web/app-overlay-navigation.js", import.meta.url), "utf8");
 
-function fixture() {
-  const entries = [{ collieIdx: 0 }];
-  const hashes = ["#/collie"];
-  const location = { hash: hashes[0] };
+function fixture(leaderChat = false) {
+  const entries = [{ collieIdx: 0 }, ...(leaderChat ? [{ collieIdx: 1, leaderChat: true, leaderChatHash: "#/collie?entry=e1" }] : [])];
+  const hashes = leaderChat ? ["#/collie", "#/collie?entry=e1"] : ["#/collie"];
+  const location = { hash: hashes.at(-1) };
   const timers = [];
-  let api, index = 0;
+  let api, index = leaderChat ? 1 : 0;
   const shared = {
     $: () => null,
     get navCur() { return index; },
     navTrail: new Map(),
     layerStep(state) {
-      entries.splice(++index, entries.length, { ...state, collieIdx: index });
+      if (leaderChat && state.overlays) entries[index] = { ...entries[index], ...state, collieIdx: index };
+      else entries.splice(++index, entries.length, { ...state, collieIdx: index });
       hashes.splice(index, hashes.length, location.hash);
     },
   };
@@ -84,6 +85,42 @@ test("Back, Forward, and dismissal affect only the top overlay", () => {
   assert.equal(history.state.collieIdx, 1);
   history.back();
   assert.equal(shows.size, 0);
+});
+
+test("Leader overlay dismissal replaces its current entry without Back", () => {
+  const { shows, history, open, close, nextTick } = fixture(true);
+  open("image");
+  assert.equal(history.state.collieIdx, 1);
+  assert.equal(history.state.overlays.length, 1);
+  close("image");
+  nextTick();
+  assert.equal(shows.size, 0);
+  assert.equal(history.state.collieIdx, 1);
+  assert.equal(history.state.overlays.length, 0);
+});
+
+test("Leader Forward strips a consumed one-shot dialog without leaving the chat", () => {
+  const { shows, history, open } = fixture(true);
+  open("prompt", { restorable: false });
+  assert.equal(history.state.collieIdx, 1);
+  history.back();
+  assert.equal(history.state.collieIdx, 0);
+  history.go(1);
+  assert.equal(history.state.collieIdx, 1);
+  assert.equal(history.state.leaderChat, true);
+  assert.equal(history.state.overlays.length, 0);
+  assert.equal(shows.size, 0);
+});
+
+test("Leader Back and Forward restore every stacked overlay", () => {
+  const { shows, history, open } = fixture(true);
+  open("image");
+  open("options");
+  history.back();
+  assert.equal(shows.size, 0);
+  history.go(1);
+  assert.equal(history.state.collieIdx, 1);
+  assert.deepEqual([...shows], ["image", "options"]);
 });
 
 test("an action that closes a menu and opens a dialog reuses the same step", () => {
@@ -183,7 +220,7 @@ test("Escape closes the reply drawer beside a pinned or collapsed task panel", (
 });
 
 function tasksFixture() {
-  const entries = [{ collieIdx: 0 }], timers = [];
+  const entries = [{ collieIdx: 0 }], timers = [], popstate = new Set();
   let detail, panelClick;
   const env = {
     taskPanel: { hidden: true, scrollTop: 0, addEventListener(name, fn) { if (name === "click") panelClick = fn; } },
@@ -191,12 +228,20 @@ function tasksFixture() {
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
+    location: { hash: "#/collie" },
     layerStep(state) { entries.splice(++env.navCur, entries.length, { ...state, collieIdx: env.navCur }); },
+    pushHash(hash, extra, clean = false) { entries.splice(++env.navCur, entries.length, { ...(clean ? {} : env.history.state), ...extra, collieIdx: env.navCur }); env.location.hash = hash; },
+    replaceHash(hash, extra, _dropKeys, clean = false) { entries[env.navCur] = { ...(clean ? {} : env.history.state), ...extra, collieIdx: env.navCur }; env.location.hash = hash; },
+    route() {}, closeFilePane() {}, closeRun() {}, addEventListener(name, fn) { if (name === "popstate") popstate.add(fn); },
     setTimeout: (fn) => timers.push(fn),
     history: {
       get state() { return entries[env.navCur]; },
       replaceState(state) { entries[env.navCur] = state; },
-      go(delta) { env.navCur += delta; env.syncTaskPanel(entries[env.navCur].taskPanel); },
+      go(delta) {
+        env.navCur += delta;
+        env.syncTaskPanel(entries[env.navCur].taskPanel);
+        for (const fn of [...popstate]) { popstate.delete(fn); fn(); }
+      },
     },
   };
   vm.createContext(env);
@@ -251,6 +296,44 @@ test("the mobile task list and Leader detail own separate steps", () => {
   env.dismissTaskPanel();
   assert.equal(env.navCur, 0);
   assert.equal(env.taskPanel.hidden, true);
+});
+
+test("Leader chat replaces the mobile task steps and returns before the panel", () => {
+  const { env } = tasksFixture();
+  env.openTaskLeader("run-1");
+  assert.equal(env.navCur, 2);
+  env.openLeaderChat("#/collie?entry=e1");
+  assert.equal(env.navCur, 1);
+  assert.equal(env.history.state.leaderChat, true);
+  assert.equal(env.history.state.leaderChatHash, "#/collie?entry=e1");
+  assert.equal(env.history.state.taskPanel, undefined);
+  assert.equal(env.taskPanel.hidden, true);
+  env.history.go(-1);
+  assert.equal(env.navCur, 0);
+});
+
+test("Leader chat has one new history entry on desktop", () => {
+  const { env } = tasksFixture();
+  env.narrow = () => false;
+  env.openTaskLeader("run-1");
+  assert.equal(env.navCur, 0);
+  env.openLeaderChat("#/collie?entry=e1");
+  assert.equal(env.navCur, 1);
+  assert.equal(env.history.state.leaderChat, true);
+  env.history.go(-1);
+  assert.equal(env.navCur, 0);
+});
+
+test("reopening the current Leader chat does not push a duplicate entry", () => {
+  const { env } = tasksFixture();
+  env.narrow = () => false;
+  env.location.hash = "#/collie?entry=e1";
+  Object.assign(env.history.state, { leaderChat: true, leaderChatHash: env.location.hash, colliePrev: "#/collie", file: { path: "old.md" } });
+  env.openLeaderChat(env.location.hash);
+  assert.equal(env.navCur, 0);
+  assert.equal(env.history.state.leaderChat, true);
+  assert.equal(env.history.state.colliePrev, "#/collie");
+  assert.equal(env.history.state.file, undefined);
 });
 
 test("a task panel outside click pops Leader detail and its list", () => {

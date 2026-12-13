@@ -16,6 +16,7 @@ function routeFixture() {
     window: { collieIcons: {} },
     location: { hash: "#/collie" }, taskAuthenticated: true, active: null, panelOpen: false,
     narrow: () => false,
+    history: { state: null },
     prevHistoryHash: () => "",
     replaceHash(hash) { state.location.hash = hash; },
     findDeliveryTitle(path) { return new Promise((resolve) => reads.push({ path, resolve })); },

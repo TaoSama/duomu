@@ -279,7 +279,7 @@ collieApp.register(function* (shared) {
       if (hit.href) {
         window.__collieHideSearchPanel();
         input.blur();
-        location.hash = hit.href;
+        (0, shared.followHash)(hit.href);
         return;
       }
       window.__collieHideSearchPanel();

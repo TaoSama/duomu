@@ -284,7 +284,7 @@ collieApp.register(function* (shared) {
       const href = receiptSession(entry);
       if (href) {
         if (receiptDialog.open) receiptDialog.close();
-        location.hash = href.slice(1);
+        (0, shared.followHash)(href);
       }
       return;
     }

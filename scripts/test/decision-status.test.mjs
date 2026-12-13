@@ -21,6 +21,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
     navCur: 2,
     prevHistoryHash: () => previous,
     replaceHash(hash) { replacements.push(hash); location.hash = hash; },
+    followHash(hash) { location.hash = hash; },
     paneURL: () => "/pane/ask",
     route() {},
     find: (id) => id === "w1:p1" ? { id } : null,

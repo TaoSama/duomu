@@ -28,7 +28,7 @@ collieApp.register(function* (shared) {
   }
   function followDecision(spec) {
     if (sameChatDecision(spec)) return openDecision(spec, true);
-    location.hash = "#/d/" + spec;
+    (0, shared.followHash)("#/d/" + spec);
   }
   async function openDecision(spec, inPlace = false) {
     const deep = "#/d/" + spec;
@@ -41,8 +41,10 @@ collieApp.register(function* (shared) {
     const paneHash = (id) => "#/p/" + encodeURIComponent(id);
     const go = (hash) => {
       if (location.hash === hash) return;
-      if (inPlace) history.pushState(null, "", hash); // A real change from the current chat.
-      else (0, shared.replaceHash)(hash);
+      if (inPlace) {
+        if (history.state?.leaderChat) (0, shared.replaceHash)(hash);
+        else history.pushState(null, "", hash); // A real change from the current chat.
+      } else (0, shared.replaceHash)(hash);
       (0, shared.route)();
     };
     hideDecided();
