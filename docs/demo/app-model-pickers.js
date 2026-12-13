@@ -330,9 +330,12 @@ collieApp.register(function* (shared) {
   // 自动化 → 设置 (read again whenever this view opens); target holds only
   // what was picked here, so a message never carries a stale default.
   let target = null, targetDefault = null, targetDefaultRequest, settingsRequest;
+  const SETTINGS_READ_TIMEOUT_MS = 10_000;
   function readSuperSettings() {
     if (!settingsRequest) {
-      const request = (0, shared.api)("/api/super/settings").finally(() => {
+      const request = (0, shared.api)("/api/super/settings", {
+        signal: AbortSignal.timeout(SETTINGS_READ_TIMEOUT_MS),
+      }).finally(() => {
         if (settingsRequest === request) settingsRequest = null;
       });
       settingsRequest = request;

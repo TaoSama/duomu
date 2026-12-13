@@ -34,6 +34,13 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function scheduledTimeout(env, delay) {
+  const entry = [...env.timeouts.entries()].find(([, timer]) => timer.delay === delay);
+  assert.ok(entry, `missing ${delay}ms retry timer`);
+  env.timeouts.delete(entry[0]);
+  return entry[1].fn;
+}
+
 function mount(options = {}) {
   const factories = [];
   const entry = new FakeElement("#quickview-btn");
@@ -44,6 +51,14 @@ function mount(options = {}) {
   const close = new FakeElement("#qv-close");
   const search = new FakeElement("#qv-search");
   const intervals = [];
+  const timeouts = new Map();
+  let timeoutSeq = 0;
+  const fakeSetTimeout = (fn, delay = 0) => {
+    const id = ++timeoutSeq;
+    timeouts.set(id, { fn, delay });
+    return id;
+  };
+  const fakeClearTimeout = (id) => timeouts.delete(id);
   const history = {
     state: null,
     backCalls: 0,
@@ -99,7 +114,7 @@ function mount(options = {}) {
     addEventListener() {},
     setInterval(fn) { intervals.push(fn); return intervals.length; },
     clearInterval() {},
-    setTimeout, clearTimeout,
+    setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
     requestAnimationFrame: (fn) => { fn(); return 0; },
     URLSearchParams,
   };
@@ -117,7 +132,7 @@ function mount(options = {}) {
   };
   instantiate(factories[0]);
   instantiate(factories[1]);
-  return { shared, entry, dialog, body, history, replaceCalls, intervals };
+  return { shared, entry, dialog, body, history, replaceCalls, intervals, timeouts };
 }
 
 test("quickview setting failure keeps history and retries only after a successful read", async () => {
@@ -138,7 +153,8 @@ test("quickview setting failure keeps history and retries only after a successfu
 
   env.shared.api = async () => ({ settings: { mobile_quickview: true } });
   await env.shared.refreshMobileQuickview();
-  assert.equal(calls, 1);
+  assert.equal(env.entry.hidden, true, "ordinary reconnect ticks stay throttled after a failure");
+  await env.shared.refreshMobileQuickview(true);
   assert.equal(env.entry.hidden, false);
   assert.equal(env.dialog.open, true, "successful recovery restores the pending drawer");
 });
@@ -160,6 +176,42 @@ test("quickview setting reads coalesce concurrent retries", async () => {
   await Promise.all([first, second]);
   assert.equal(calls, 1);
   assert.equal(env.entry.hidden, false);
+});
+
+test("setting retries back off and recover through the scheduled retry", async () => {
+  let calls = 0, mode = "fail";
+  const env = mount({
+    shared: {
+      api: async () => {
+        calls++;
+        if (mode === "fail") throw Object.assign(new Error("HTTP 502"), { status: 502 });
+        return { settings: { mobile_quickview: true } };
+      },
+    },
+  });
+  await env.shared.refreshMobileQuickview();
+  assert.equal(calls, 1);
+  assert.deepEqual([...env.timeouts.values()].map((timer) => timer.delay), [15000]);
+  await env.shared.refreshMobileQuickview();
+  assert.equal(calls, 1, "an early reconnect event must not bypass backoff");
+
+  await scheduledTimeout(env, 15000)();
+  assert.equal(calls, 2);
+  assert.deepEqual([...env.timeouts.values()].map((timer) => timer.delay), [30000]);
+
+  mode = "ok";
+  await scheduledTimeout(env, 30000)();
+  assert.equal(calls, 3);
+  assert.equal(env.entry.hidden, false);
+  assert.equal(env.timeouts.size, 0);
+});
+
+test("a 401 setting failure does not schedule an automatic retry", async () => {
+  const env = mount({
+    shared: { api: async () => { throw Object.assign(new Error("unauthorized"), { status: 401 }); } },
+  });
+  await env.shared.refreshMobileQuickview();
+  assert.equal(env.timeouts.size, 0);
 });
 
 test("a successful setting read still keeps the quickview entry off by default", async () => {

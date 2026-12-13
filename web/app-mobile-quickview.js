@@ -12,6 +12,7 @@ collieApp.register(function* (shared) {
   if (!entry) return;
 
   let enabled = false, settingReady = false, settingLoad = null, settingRevision = 0, pendingExpanded = false, tasksExpanded = false;
+  let settingRetryCount = 0, settingRetryAt = 0, settingRetryTimer = 0;
   let extError = "", taskError = "", taskAt = 0, timer = 0, invalidBack = 0;
   let reopenNeedsRefresh = false;
   const dialog = document.createElement("dialog");
@@ -45,17 +46,42 @@ collieApp.register(function* (shared) {
   dialog.addEventListener("cancel", (event) => { event.preventDefault(); requestClose(); });
   dialog.addEventListener("click", (event) => { if (event.target === dialog) requestClose(); });
 
+  const SETTING_RETRY_DELAYS = [15000, 30000, 60000];
+  function clearSettingRetryTimer() {
+    if (!settingRetryTimer) return;
+    clearTimeout(settingRetryTimer);
+    settingRetryTimer = 0;
+  }
+  function resetSettingRetry() {
+    settingRetryCount = 0;
+    settingRetryAt = 0;
+    clearSettingRetryTimer();
+  }
+  function scheduleSettingRetry() {
+    if (settingReady || settingLoad || settingRetryTimer) return;
+    const delay = SETTING_RETRY_DELAYS[Math.min(settingRetryCount, SETTING_RETRY_DELAYS.length - 1)];
+    settingRetryCount++;
+    settingRetryAt = Date.now() + delay;
+    settingRetryTimer = setTimeout(() => {
+      settingRetryTimer = 0;
+      return refreshSetting(true);
+    }, delay);
+  }
   function applySetting(value) {
     enabled = !!value;
     settingReady = true;
     settingRevision++;
+    resetSettingRetry();
     syncContext();
   }
-  function refreshSetting() {
+  function refreshSetting(force = false) {
     if (settingReady) return Promise.resolve();
     if (settingLoad) return settingLoad;
+    if (!force && settingRetryAt > Date.now()) return Promise.resolve();
+    clearSettingRetryTimer();
     const revision = settingRevision;
     settingLoad = (async () => {
+      let retryable = false;
       try {
         const read = typeof shared.readSuperSettings === "function" ? shared.readSuperSettings() : (0, shared.api)("/api/super/settings");
         const result = await read;
@@ -63,14 +89,17 @@ collieApp.register(function* (shared) {
         if (revision !== settingRevision) return;
         enabled = !!result?.settings?.mobile_quickview;
         settingReady = true;
+        resetSettingRetry();
         syncContext();
       } catch (err) {
         // Stay not-ready so a later reconnect/settings read can retry without
         // discarding the drawer history. The entry remains hidden meanwhile.
-        if (err?.status !== 401) console.warn("loading quickview setting:", err);
+        retryable = err?.status !== 401;
+        if (retryable) console.warn("loading quickview setting:", err);
       } finally {
         settingLoad = null;
       }
+      if (retryable) scheduleSettingRetry();
     })();
     return settingLoad;
   }
@@ -101,6 +130,8 @@ collieApp.register(function* (shared) {
     if (history.state?.quickView) syncHistory();
   }
   quickMQ.addEventListener?.("change", syncContext);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshSetting(); });
+  addEventListener("focus", () => refreshSetting());
 
   function openQuickview() {
     if (dialog.open || !settingReady || !usable()) return;

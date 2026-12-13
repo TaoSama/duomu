@@ -5,13 +5,26 @@ import vm from "node:vm";
 
 const app = readAppSource();
 
-test("composer and settings share an in-flight read and discard pre-save responses", async () => {
+test("composer and settings share in-flight reads, discard stale responses, and bound hangs", async () => {
   const calls = [];
   const quickviewUpdates = [];
+  let abortSettingsRead, settingsTimeoutMs = 0;
   const ctx = {
-    api(path) {
+    api(path, opts = {}) {
       assert.equal(path, "/api/super/settings");
-      return new Promise((resolve, reject) => calls.push({ resolve, reject }));
+      return new Promise((resolve, reject) => {
+        calls.push({ resolve, reject, signal: opts.signal });
+        opts.signal?.addEventListener("abort", () => reject(opts.signal.reason), { once: true });
+      });
+    },
+    AbortController,
+    AbortSignal: {
+      timeout(ms) {
+        settingsTimeoutMs = ms;
+        const controller = new AbortController();
+        abortSettingsRead = () => controller.abort(new Error("settings read timeout"));
+        return controller.signal;
+      },
     },
     applyMobileQuickviewSetting(value) { quickviewUpdates.push(value); },
     shortKind: (kind) => kind,
@@ -46,4 +59,17 @@ test("composer and settings share an in-flight read and discard pre-save respons
   calls[3].resolve({ settings: { worker_model: "retry", mobile_quickview: false } });
   assert.equal((await retry).settings.worker_model, "retry");
   assert.deepEqual(quickviewUpdates, [true, false]);
+
+  const hangingIndex = calls.length;
+  const hanging = ctx.read.fetchAuto("settings");
+  assert.equal(calls.length, hangingIndex + 1);
+  abortSettingsRead();
+  await assert.rejects(hanging, /settings read timeout/);
+  assert.equal(settingsTimeoutMs, 10000);
+
+  const afterTimeout = ctx.read.fetchAuto("settings");
+  assert.equal(calls.length, hangingIndex + 2, "a timed-out shared request must not be reused");
+  calls[hangingIndex + 1].resolve({ settings: { worker_model: "after-timeout", mobile_quickview: true } });
+  assert.equal((await afterTimeout).settings.worker_model, "after-timeout");
+  assert.deepEqual(quickviewUpdates, [true, false, true]);
 });
