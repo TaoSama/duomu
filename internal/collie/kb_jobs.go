@@ -26,9 +26,23 @@ const (
 	kbJobFailed        = "failed"
 	kbJobSkipped       = "skipped"
 	kbJobMaxAttempts   = 5
-	kbJobLeaseSeconds  = 120
 	kbJobInputMaxBytes = 24 << 10
 )
+
+const (
+	kbJobLeaseSeconds          = 120
+	kbProjectJobLeaseSeconds   = 365
+	kbJobDeadlineMarginSeconds = 5
+)
+
+// Project discovery and candidate rewrites run serially within one job.
+// Derive the generation deadline from the lease to leave time to settle.
+func kbJobLeaseSecondsForLane(lane string) int64 {
+	if lane == kbLaneProject {
+		return kbProjectJobLeaseSeconds
+	}
+	return kbJobLeaseSeconds
+}
 
 // kbJob is one unit of model-driven work with a frozen input fingerprint.
 type kbJob struct {
@@ -109,7 +123,7 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		// even if two schedulers selected the same row.
 		now = time.Now().Unix()
 		res, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=?, updated_at=? WHERE job_id=? AND status=?`,
-			kbJobRunning, now+kbJobLeaseSeconds, now, j.ID, kbJobPending)
+			kbJobRunning, now+kbJobLeaseSecondsForLane(j.Lane), now, j.ID, kbJobPending)
 		if err != nil {
 			return err
 		}
@@ -144,7 +158,8 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	e := in.engine
 	e.mu.Lock()
 	cfg, rules := e.settings, e.rules
-	jobCtx, cancel := context.WithTimeout(ctx, (kbJobLeaseSeconds-5)*time.Second)
+	timeout := time.Duration(kbJobLeaseSecondsForLane(j.Lane)-kbJobDeadlineMarginSeconds) * time.Second
+	jobCtx, cancel := context.WithTimeout(ctx, timeout)
 	e.cancelModel = cancel
 	e.mu.Unlock()
 	defer func() {

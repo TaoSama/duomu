@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"testing"
+	"time"
 )
 
 func kbJobObject(t *testing.T, sp *Super) *kbObject {
@@ -73,6 +74,121 @@ func TestKBJobFakeExecutorUpdatesObjectAndWritesSummary(t *testing.T) {
 	wantPath := summaryPathFor(updated)
 	if !sp.kb.store.exists(wantPath) {
 		t.Fatalf("summary file was not written at %s", wantPath)
+	}
+}
+
+func TestKBJobBudgetAndLeaseByLane(t *testing.T) {
+	const projectName = "Synthetic model release"
+	const projectEvidence = projectName + " is underway and scheduled for the next milestone."
+	for _, tc := range []struct {
+		lane         string
+		timeout      time.Duration
+		leaseSeconds int64
+		replies      []json.RawMessage
+	}{
+		{
+			lane:         kbLaneProject,
+			timeout:      360 * time.Second,
+			leaseSeconds: 365,
+			replies: []json.RawMessage{
+				json.RawMessage(`{"projects":[{"name":"` + projectName + `","kind":"short","evidence":"` + projectEvidence + `"}]}`),
+				json.RawMessage(`{"summary":"The synthetic release is underway."}`),
+			},
+		},
+		{
+			lane:         kbLaneCompress,
+			timeout:      115 * time.Second,
+			leaseSeconds: 120,
+			replies:      []json.RawMessage{json.RawMessage(`{"summary":"A short summary.","importance":"P2","relevance":40}`)},
+		},
+		{
+			lane:         kbLaneTopic,
+			timeout:      115 * time.Second,
+			leaseSeconds: 120,
+			replies:      []json.RawMessage{json.RawMessage(`{"points":[]}`)},
+		},
+	} {
+		t.Run(tc.lane, func(t *testing.T) {
+			sp, _ := newKBTestEnv(t)
+			startKBEngine(t, sp)
+			// Drive claims synchronously so the background ticker cannot take the test job.
+			sp.kb.cancel()
+			sp.kb.wg.Wait()
+
+			obj := kbJobObject(t, sp)
+			if _, err := sp.db.Exec(`DELETE FROM kb_jobs`); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.lane {
+			case kbLaneProject:
+				if _, err := sp.db.Exec(`UPDATE search_docs SET body=? WHERE doc_id=?`, projectEvidence, "kb:chat:"+obj.ID); err != nil {
+					t.Fatal(err)
+				}
+			case kbLaneTopic:
+				if err := sp.kb.store.writeText(summaryPathFor(obj), "A stored summary."); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := sp.kb.ingest.enqueueJob(tc.lane, obj.ID, obj.InputHash); err != nil {
+				t.Fatal(err)
+			}
+
+			var firstDeadline time.Time
+			calls := 0
+			startedAt := time.Now()
+			sp.kb.executor = kbTestCompletion(func(ctx context.Context, req kbModelRequest) (json.RawMessage, error) {
+				if req.Lane != tc.lane || calls >= len(tc.replies) {
+					t.Fatalf("unexpected model call %d for lane %q", calls+1, req.Lane)
+				}
+				deadline, ok := ctx.Deadline()
+				latestDeadline := time.Now().Add(tc.timeout)
+				if !ok || deadline.Before(startedAt.Add(tc.timeout)) || deadline.After(latestDeadline) {
+					t.Fatalf("deadline %v must be %s from context creation", deadline, tc.timeout)
+				}
+				if calls == 0 {
+					firstDeadline = deadline
+				} else if !deadline.Equal(firstDeadline) {
+					t.Fatalf("call %d deadline %v differs from the job deadline %v", calls+1, deadline, firstDeadline)
+				}
+				var status string
+				var claimedAt, leaseUntil int64
+				if err := sp.db.QueryRow(`SELECT status, updated_at, lease_until FROM kb_jobs WHERE object_id=? AND lane=?`,
+					obj.ID, tc.lane).Scan(&status, &claimedAt, &leaseUntil); err != nil {
+					t.Fatal(err)
+				}
+				if status != kbJobRunning || leaseUntil-claimedAt != tc.leaseSeconds {
+					t.Fatalf("claim state=%q lease=%ds, want running with %ds", status, leaseUntil-claimedAt, tc.leaseSeconds)
+				}
+				reply := tc.replies[calls]
+				calls++
+				return reply, nil
+			})
+
+			if err := sp.kb.ingest.runDueJobs(context.Background(), 1); err != nil {
+				t.Fatal(err)
+			}
+			if calls != len(tc.replies) {
+				t.Fatalf("got %d calls, want %d", calls, len(tc.replies))
+			}
+			var status string
+			var leaseUntil int64
+			if err := sp.db.QueryRow(`SELECT status, lease_until FROM kb_jobs WHERE object_id=? AND lane=?`,
+				obj.ID, tc.lane).Scan(&status, &leaseUntil); err != nil {
+				t.Fatal(err)
+			}
+			if status != kbJobDone || leaseUntil != 0 {
+				t.Fatalf("finished job state=%q lease_until=%d, want done with released lease", status, leaseUntil)
+			}
+			if tc.lane == kbLaneProject {
+				var projects int
+				if err := sp.db.QueryRow(`SELECT COUNT(*) FROM kb_objects WHERE kind=? AND title=?`, kbKindProject, projectName).Scan(&projects); err != nil {
+					t.Fatal(err)
+				}
+				if projects != 1 {
+					t.Fatalf("expected one generated project, got %d", projects)
+				}
+			}
+		})
 	}
 }
 
