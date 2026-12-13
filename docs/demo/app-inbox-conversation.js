@@ -247,6 +247,7 @@ collieApp.register(function* (shared) {
   }
   function fetchAuto(src) {
     if (autoInflight[src]) return autoInflight[src];
+    const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
     const request = src === "settings" ? (0, shared.readSuperSettings)() : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
     const p = request.then((r) => {
       if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
@@ -261,7 +262,7 @@ collieApp.register(function* (shared) {
       }
       autoData[src] = r;
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
-        shared.applyMobileQuickviewSetting(!!r.settings.mobile_quickview);
+        shared.applyMobileQuickviewSetting(!!r.settings.mobile_quickview, authVersion);
       }
       if (src === "ext") window.collieLarkReader?.applyExtensionState?.(r.extensions);
       delete autoErr[src];

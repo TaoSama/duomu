@@ -179,10 +179,11 @@ collieApp.register(function* (shared) {
         if (leader.dirty) await (0, shared.saveLeaderSettings)(leaderSection, leader);
         if (saveMain) {
           const cur = (await (0, shared.api)("/api/super/settings")).settings;
+          const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
           const result = await (0, shared.api)("/api/super/settings", { body: { settings: { ...cur, ...changes } } });
           saved = result.settings;
           baseline = draft;
-          if (typeof shared.applyMobileQuickviewSetting === "function") shared.applyMobileQuickviewSetting(!!result.settings.mobile_quickview);
+          if (typeof shared.applyMobileQuickviewSetting === "function") shared.applyMobileQuickviewSetting(!!result.settings.mobile_quickview, authVersion);
           (0, shared.invalidateSuperSettings)();
           (0, shared.renderTarget)(true);
           (0, shared.fetchAuto)("settings").catch(() => {});

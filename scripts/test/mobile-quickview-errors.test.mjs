@@ -52,6 +52,7 @@ function mount(options = {}) {
   const search = new FakeElement("#qv-search");
   const intervals = [];
   const timeouts = new Map();
+  const windowListeners = {}, documentListeners = {};
   let timeoutSeq = 0;
   const fakeSetTimeout = (fn, delay = 0) => {
     const id = ++timeoutSeq;
@@ -67,7 +68,8 @@ function mount(options = {}) {
   const replaceCalls = [];
   const shared = {
     navCur: 0,
-    taskAuthenticated: false,
+    taskAuthenticated: true,
+    signOutVersion: 0,
     sup: null,
     autoData: {},
     taskErr: "",
@@ -107,11 +109,11 @@ function mount(options = {}) {
         if (tag === "dialog") return dialog;
         return new FakeElement(tag);
       },
-      addEventListener() {},
+      addEventListener(type, fn) { (documentListeners[type] ||= []).push(fn); },
       hidden: false,
     },
     matchMedia: () => ({ matches: true, addEventListener() {} }),
-    addEventListener() {},
+    addEventListener(type, fn) { (windowListeners[type] ||= []).push(fn); },
     setInterval(fn) { intervals.push(fn); return intervals.length; },
     clearInterval() {},
     setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
@@ -132,7 +134,7 @@ function mount(options = {}) {
   };
   instantiate(factories[0]);
   instantiate(factories[1]);
-  return { shared, entry, dialog, body, history, replaceCalls, intervals, timeouts };
+  return { shared, entry, dialog, body, history, replaceCalls, intervals, timeouts, windowListeners, documentListeners };
 }
 
 test("quickview setting failure keeps history and retries only after a successful read", async () => {
@@ -212,6 +214,57 @@ test("a 401 setting failure does not schedule an automatic retry", async () => {
   });
   await env.shared.refreshMobileQuickview();
   assert.equal(env.timeouts.size, 0);
+});
+
+test("logged-out focus, visibility and refresh events never fetch settings", async () => {
+  let calls = 0;
+  const env = mount({
+    shared: {
+      taskAuthenticated: false,
+      signOutVersion: 2,
+      api: async () => { calls++; return { settings: { mobile_quickview: true } }; },
+    },
+  });
+  await env.shared.refreshMobileQuickview(true);
+  for (const fn of env.windowListeners.focus || []) fn();
+  for (const fn of env.documentListeners.visibilitychange || []) fn();
+  await flush();
+  assert.equal(calls, 0);
+  assert.equal(env.timeouts.size, 0);
+  assert.equal(env.entry.hidden, true);
+});
+
+test("a response from the previous auth generation cannot apply after login", async () => {
+  const pending = [];
+  let calls = 0;
+  const env = mount({
+    shared: {
+      api: () => {
+        calls++;
+        return new Promise((resolve) => pending.push(resolve));
+      },
+    },
+  });
+  const oldLoad = env.shared.refreshMobileQuickview();
+  assert.equal(calls, 1);
+
+  env.shared.taskAuthenticated = false;
+  env.shared.signOutVersion = 1;
+  for (const fn of env.windowListeners.focus || []) fn();
+  await flush();
+  env.shared.taskAuthenticated = true;
+  const newLoad = env.shared.refreshMobileQuickview();
+  assert.equal(calls, 2);
+
+  env.shared.applyMobileQuickviewSetting(true, 0);
+  assert.equal(env.entry.hidden, true, "an old settings response cannot enable the new session");
+  pending[0]({ settings: { mobile_quickview: false } });
+  await oldLoad;
+  assert.equal(env.entry.hidden, true);
+
+  pending[1]({ settings: { mobile_quickview: true } });
+  await newLoad;
+  assert.equal(env.entry.hidden, false);
 });
 
 test("a successful setting read still keeps the quickview entry off by default", async () => {

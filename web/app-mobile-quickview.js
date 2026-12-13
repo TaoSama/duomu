@@ -12,7 +12,7 @@ collieApp.register(function* (shared) {
   if (!entry) return;
 
   let enabled = false, settingReady = false, settingLoad = null, settingRevision = 0, pendingExpanded = false, tasksExpanded = false;
-  let settingRetryCount = 0, settingRetryAt = 0, settingRetryTimer = 0;
+  let settingRetryCount = 0, settingRetryAt = 0, settingRetryTimer = 0, settingAuthKey = null;
   let extError = "", taskError = "", taskAt = 0, timer = 0, invalidBack = 0;
   let reopenNeedsRefresh = false;
   const dialog = document.createElement("dialog");
@@ -57,8 +57,26 @@ collieApp.register(function* (shared) {
     settingRetryAt = 0;
     clearSettingRetryTimer();
   }
+  function authVersion() {
+    return typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
+  }
+  function currentAuthKey() {
+    return authVersion() + ":" + (shared.taskAuthenticated === true);
+  }
+  function syncSettingAuth() {
+    const key = currentAuthKey(), authenticated = shared.taskAuthenticated === true;
+    if (key === settingAuthKey) return authenticated;
+    settingAuthKey = key;
+    enabled = false;
+    settingReady = false;
+    settingLoad = null;
+    settingRevision++;
+    resetSettingRetry();
+    syncEntry();
+    return authenticated;
+  }
   function scheduleSettingRetry() {
-    if (settingReady || settingLoad || settingRetryTimer) return;
+    if (!syncSettingAuth() || settingReady || settingLoad || settingRetryTimer) return;
     const delay = SETTING_RETRY_DELAYS[Math.min(settingRetryCount, SETTING_RETRY_DELAYS.length - 1)];
     settingRetryCount++;
     settingRetryAt = Date.now() + delay;
@@ -67,7 +85,9 @@ collieApp.register(function* (shared) {
       return refreshSetting(true);
     }, delay);
   }
-  function applySetting(value) {
+  function applySetting(value, expectedAuthVersion) {
+    if (!syncSettingAuth()) return;
+    if (expectedAuthVersion != null && expectedAuthVersion !== authVersion()) return;
     enabled = !!value;
     settingReady = true;
     settingRevision++;
@@ -75,18 +95,19 @@ collieApp.register(function* (shared) {
     syncContext();
   }
   function refreshSetting(force = false) {
+    if (!syncSettingAuth()) return Promise.resolve();
     if (settingReady) return Promise.resolve();
     if (settingLoad) return settingLoad;
     if (!force && settingRetryAt > Date.now()) return Promise.resolve();
     clearSettingRetryTimer();
-    const revision = settingRevision;
+    const authKey = settingAuthKey, revision = settingRevision;
     settingLoad = (async () => {
       let retryable = false;
       try {
         const read = typeof shared.readSuperSettings === "function" ? shared.readSuperSettings() : (0, shared.api)("/api/super/settings");
         const result = await read;
-        // A settings-page save/newer response wins over this in-flight read.
-        if (revision !== settingRevision) return;
+        // A settings-page save/newer response or another auth session wins.
+        if (!syncSettingAuth() || authKey !== settingAuthKey || revision !== settingRevision) return;
         enabled = !!result?.settings?.mobile_quickview;
         settingReady = true;
         resetSettingRetry();
@@ -94,12 +115,14 @@ collieApp.register(function* (shared) {
       } catch (err) {
         // Stay not-ready so a later reconnect/settings read can retry without
         // discarding the drawer history. The entry remains hidden meanwhile.
-        retryable = err?.status !== 401;
-        if (retryable) console.warn("loading quickview setting:", err);
+        if (syncSettingAuth() && authKey === settingAuthKey) {
+          retryable = err?.status !== 401;
+          if (retryable) console.warn("loading quickview setting:", err);
+        }
       } finally {
-        settingLoad = null;
+        if (authKey === settingAuthKey) settingLoad = null;
       }
-      if (retryable) scheduleSettingRetry();
+      if (retryable && authKey === settingAuthKey) scheduleSettingRetry();
     })();
     return settingLoad;
   }

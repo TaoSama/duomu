@@ -39,6 +39,9 @@ collieApp.register(function* (shared) {
       : (globalThis.CollieI18n?.t("login.badToken") ?? "令牌不对");
   }
   function showLogin() {
+    // Invalidate boot work and older authenticated responses on every 401
+    // session transition. Test/embed hosts may not provide the counter.
+    if (typeof shared.signOutVersion === "number") shared.signOutVersion++;
     globalThis.collieLarkReader?.close();
     lastTasksVersion = undefined;
     supFreshness = 0;
