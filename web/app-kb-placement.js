@@ -96,10 +96,20 @@ collieApp.register(function* (shared) {
     }
   }
 
-  function kbPlacementHTML() {
+  function showsEngineError(data) {
+    return data?.status === "error" && data.placement?.target == null;
+  }
+
+  function kbPlacementHTML(data) {
+    const engineError = showsEngineError(data);
+    const engineMessage = engineError ? data.status_error || "" : "";
     const picker = window.collieExt.runtimeMachineSelect('id="kb-machine" disabled aria-describedby="kb-placement-desc"',
       "", tt("kb.runtimeMachine", "运行机器"));
     return `<div id="kb-placement">
+      <div class="kb-set-status" id="kb-engine-error"${engineError ? "" : " hidden"}>
+        <small class="kb-set-err" id="kb-engine-error-text"${engineMessage ? "" : " hidden"}>${esc(engineMessage)}</small>
+        <button type="button" class="btn small" id="kb-retry">${esc(tt("kb.retry", "重试"))}</button>
+      </div>
       <div class="kb-set-status">${picker}
         <button type="button" class="btn small primary" id="kb-machine-move" disabled>${esc(tt("kb.moveLibrary", "迁移知识库"))}</button>
       </div>
@@ -114,6 +124,8 @@ collieApp.register(function* (shared) {
     const machine = root.querySelector("#kb-machine");
     const move = root.querySelector("#kb-machine-move");
     const status = root.querySelector("#kb-placement-status");
+    const engineRow = root.querySelector("#kb-engine-error");
+    const engineMessage = root.querySelector("#kb-engine-error-text");
     let draft, options, error = "", submitting = false;
     const current = () => data?.placement?.machine ?? data?.settings?.machine ?? "";
     const getPlacement = () => data?.placement || {};
@@ -130,6 +142,10 @@ collieApp.register(function* (shared) {
       data = next;
       const placement = getPlacement();
       const chosen = selected();
+      const engineError = showsEngineError(data);
+      const moveError = placement.state === "error" && !engineError;
+      const stays = chosen === current();
+      const hasPendingMove = placement.target != null || Boolean(placement.legacy_target || (moveError && placement.error));
       const available = machines();
       const listed = available.some((entry) => entry.id === chosen);
       const html = window.collieExt.machineOptions(listed || !chosen ? available :
@@ -138,7 +154,16 @@ collieApp.register(function* (shared) {
       machine.value = chosen;
       const blocked = submitting || placement.state === "moving" || placement.state === "offline";
       machine.disabled = blocked || !available.length;
-      move.disabled = blocked || chosen === current() || !ready(chosen);
+      move.disabled = blocked || (stays ? !hasPendingMove : !ready(chosen));
+      const action = stays && hasPendingMove
+        ? moveError ? tt("kb.cancelLibraryMove", "取消迁移") : tt("kb.keepLibraryComputer", "保留当前电脑")
+        : tt("kb.moveLibrary", "迁移知识库");
+      if (move.textContent !== action) move.textContent = action;
+
+      engineRow.hidden = !engineError;
+      const engineText = engineError ? data.status_error || placement.error || "" : "";
+      if (engineMessage.textContent !== engineText) engineMessage.textContent = engineText;
+      engineMessage.hidden = !engineText;
       shared.enhance?.(machine);
       shared.syncPick?.(machine);
       if (machine._pick) {
@@ -151,7 +176,7 @@ collieApp.register(function* (shared) {
         text = tt("kb.placementOffline", "知识库所在电脑离线");
       } else if (!text && placement.state === "moving") {
         text = tt("kb.placementMoving", "正在迁移到 {name}", { name: name(chosen) });
-      } else if (!text && placement.state === "error") {
+      } else if (!text && moveError) {
         text = placement.error || tt("kb.placementMoveFailed", "迁移失败，可重试");
       } else if (!text && chosen !== current()) {
         text = ready(chosen)
@@ -164,7 +189,7 @@ collieApp.register(function* (shared) {
       }
       if (status.textContent !== text) status.textContent = text;
       status.hidden = !text;
-      status.classList.toggle("kb-set-err", Boolean(error) || placement.state === "error");
+      status.classList.toggle("kb-set-err", Boolean(error) || moveError);
     }
 
     machine.addEventListener("change", () => {

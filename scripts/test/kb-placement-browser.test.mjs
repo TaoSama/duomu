@@ -37,6 +37,25 @@ test("knowledge base computer selection and migration fit desktop and mobile", {
         assert.equal(await select.inputValue(), "mini");
         assert.equal(await move.isDisabled(), true);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), size.width);
+
+        await page.evaluate(() => { location.hash = "#/auto/kb"; });
+        await page.waitForSelector("#kb-shell");
+        await page.evaluate(() => {
+          collieApp.register(function* (shared) {
+            yield;
+            shared.sup.kb = false;
+            shared.sup.kb_status = "offline";
+            shared.applyKB();
+          });
+          collieApp.start();
+        });
+        const offline = page.locator(".kb-empty[role=status]");
+        await offline.waitFor({ state: "visible" });
+        assert.match(await offline.textContent(), /知识库所在电脑离线/);
+        const unavailableSettings = offline.getByRole("button", { name: "设置", exact: true });
+        assert.equal((await unavailableSettings.boundingBox()).height, size.mobile ? 44 : 32);
+        await unavailableSettings.click();
+        await general.waitFor({ state: "visible" });
         assert.deepEqual(errors, []);
       } finally {
         await context.close();

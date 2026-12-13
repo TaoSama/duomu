@@ -375,7 +375,7 @@ function placementFixture() {
   const f = modelCardFixture();
   const placement = makeEl("kb-placement");
   const fields = new Map();
-  for (const selector of ["#kb-machine", "#kb-machine-move", "#kb-placement-status"]) {
+  for (const selector of ["#kb-machine", "#kb-machine-move", "#kb-placement-status", "#kb-engine-error", "#kb-engine-error-text"]) {
     const field = makeEl(selector);
     field.addEventListener = (event, callback) => { field[event] = callback; };
     fields.set(selector, field);
@@ -418,7 +418,8 @@ test("changing the knowledge base computer posts only on the migration action", 
 
   machine.value = "";
   machine.change();
-  assert.equal(move.disabled, true);
+  assert.equal(move.disabled, false);
+  assert.equal(move.textContent, "Keep current computer");
   machine.value = "node";
   machine.change();
   assert.equal(move.disabled, false);
@@ -445,6 +446,72 @@ test("changing the knowledge base computer posts only on the migration action", 
   await pollers.shift()();
   assert.equal(status.hidden, true);
   assert.equal(machine.disabled, false);
+});
+
+for (const { name, original, expected } of [
+  { name: "retains the current hub and clears an old model machine", original: { machine: "", state: "ready", legacy_target: "node" }, expected: "Keep current computer" },
+  { name: "cancels a failed migration back to the hub", original: { machine: "node", target: "", state: "error", error: "move failed" }, expected: "Cancel migration" },
+]) {
+  test(name, async () => {
+    const { shared, placementFields, settle } = placementFixture();
+    const originalAPI = shared.api;
+    let response = {
+      settings: { enabled: true, version: 1, machine: original.machine },
+      status: "on",
+      placement: original,
+      machines: [{ id: "", local: true, name: "server" }, { id: "node", online: true, name: "Laptop" }],
+    };
+    const moves = [];
+    shared.api = async (path, opts) => {
+      if (path === "/api/super/kb/settings") return response;
+      if (path === "/api/super/kb/machine") {
+        moves.push(opts.body.machine);
+        response = { ...response, placement: { machine: original.machine, state: "ready" } };
+        return response;
+      }
+      return originalAPI(path, opts);
+    };
+    await shared.renderKBSettingsPage();
+    await settle();
+    const machine = placementFields.get("#kb-machine");
+    const move = placementFields.get("#kb-machine-move");
+    assert.equal(machine.value, original.target ?? original.legacy_target);
+    machine.value = original.machine;
+    machine.change();
+    assert.equal(move.textContent, expected);
+    assert.equal(move.disabled, false);
+    assert.deepEqual(moves, []);
+    await move.click();
+    assert.deepEqual(moves, [original.machine]);
+    assert.equal(machine.value, original.machine);
+    assert.equal(move.disabled, true);
+    assert.equal(placementFields.get("#kb-placement-status").hidden, true);
+  });
+}
+
+test("engine errors appear once while an actual migration error stays on the machine field", async () => {
+  const { shared, placementFields, settle, pollers } = placementFixture();
+  const originalAPI = shared.api;
+  let response = {
+    settings: { enabled: true, version: 1, machine: "" }, status: "error", status_error: "engine failure",
+    placement: { machine: "", state: "error", error: "engine failure" },
+  };
+  shared.api = (path, opts) => path === "/api/super/kb/settings" ? Promise.resolve(response) : originalAPI(path, opts);
+  await shared.renderKBSettingsPage();
+  await settle();
+  const engine = placementFields.get("#kb-engine-error");
+  const engineText = placementFields.get("#kb-engine-error-text");
+  const migration = placementFields.get("#kb-placement-status");
+  assert.equal(engine.hidden, false);
+  assert.equal(engineText.textContent, "engine failure");
+  assert.equal(migration.hidden, true);
+  assert.equal(placementFields.get("#kb-machine-move").disabled, true);
+
+  response = { ...response, placement: { machine: "", target: "node", state: "error", error: "migration failure" } };
+  await pollers.shift()();
+  assert.equal(engine.hidden, true);
+  assert.equal(migration.hidden, false);
+  assert.equal(migration.textContent, "migration failure");
 });
 
 test("a model save conflict bypasses an older GET and the next save keeps the draft", async () => {
