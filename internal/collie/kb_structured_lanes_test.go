@@ -81,6 +81,19 @@ func TestKBResponsesTopicAndProjectFormats(t *testing.T) {
 						Format struct {
 							Name   string
 							Strict bool
+							Schema struct {
+								Properties struct {
+									Points struct {
+										Items struct {
+											Properties struct {
+												Text struct {
+													MaxLength int `json:"maxLength"`
+												}
+											}
+										}
+									}
+								}
+							}
 						}
 					}
 				}
@@ -89,6 +102,9 @@ func TestKBResponsesTopicAndProjectFormats(t *testing.T) {
 				}
 				if request.Tokens != tc.tokens || request.Text.Format.Name != tc.format || !request.Text.Format.Strict {
 					t.Fatalf("wrong request format or budget: %+v", request)
+				}
+				if tc.format == "knowledge_base_topic_points" && request.Text.Format.Schema.Properties.Points.Items.Properties.Text.MaxLength != 60 {
+					t.Fatal("topic schema must enforce the existing 60-character text limit")
 				}
 				status := "completed"
 				if tc.reason != "" {

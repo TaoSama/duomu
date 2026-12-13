@@ -24,7 +24,7 @@ var kbTopicResponsesOutput = kbResponsesOutput{
             "topic": {"type": "string"},
             "path": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
             "kind": {"type": "string", "enum": ["concept", "decision", "practice", "pitfall", "fact", "question"]},
-            "text": {"type": "string"},
+            "text": {"type": "string", "maxLength": 60},
             "why": {"type": "string"},
             "when": {"type": "string"}
           }
