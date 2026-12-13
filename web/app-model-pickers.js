@@ -408,9 +408,11 @@ collieApp.register(function* (shared) {
   // alias goes with the default kind, as the model does.
   let aliasSeq = 0;
   async function renderAliasChip() {
-    const seq = ++aliasSeq, t = targetNow(), sel = (0, shared.$)("#t-alias");
+    const seq = ++aliasSeq, authVersion = settingsAuthVersion(), defaults = targetDefault;
+    if (!defaults) return;
+    const t = targetNow(), sel = (0, shared.$)("#t-alias");
     const all = await aliasesOn(t.machine);
-    if (seq !== aliasSeq) return;
+    if (seq !== aliasSeq || authVersion !== settingsAuthVersion() || defaults !== targetDefault) return;
     const list = aliasesOfKind(all, aliasKind(t.kind)), want = keptAlias(all, list, t.alias);
     // What is sent is what shows: an alias this agent doesn't have is dropped.
     if (target?.alias !== undefined && target.alias !== want) { target.alias = want; renderModelChips(); }
@@ -420,7 +422,7 @@ collieApp.register(function* (shared) {
     sel.value = want;
     sel.hidden = !list.length && !want;
     (0, shared.syncPick)(sel);
-    const def = keptAlias(all, list, t.kind === targetDefault.kind ? targetDefault.alias : "");
+    const def = keptAlias(all, list, t.kind === defaults.kind ? defaults.alias : "");
     sel._pick?.classList.toggle("changed", want !== def);
   }
   // The default model and effort belong to the default kind of agent; any
