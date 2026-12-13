@@ -39,11 +39,14 @@
   .prompt-library .sheet-head { padding-inline: 16px; }
   .prompt-tools { padding: 2px 16px 10px; }
   .prompt-new-template, .prompt-row { padding-inline: 16px; }
+  .prompt-library .field, .prompt-library-error, .prompt-library .sheet-foot { padding-inline: 16px; }
+  .prompt-fill-fields, .prompt-preview-cap, .prompt-preview-box, .prompt-library .sheet-body > .prompt-hint { margin-inline: 16px; }
   .prompt-tools .seg { height: 44px; padding: 0; }
   .prompt-tools .seg button { height: 44px; }
   .prompt-search input, .prompt-fill-fields input { height: 44px; }
   .prompt-new-template, .prompt-use { min-height: 48px; }
   .prompt-edit, .prompt-library .sheet-head .icon-btn { width: 44px; height: 44px; }
+  .prompt-edit { margin-right: -8px; }
   .prompt-library .sheet-foot .btn { min-height: 44px; flex: 1; }
   .prompt-note { padding-inline: 16px; }
   .prompt-library .field input { height: 44px; }
