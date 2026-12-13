@@ -58,6 +58,7 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		apiKey: apiKey, model: model, sysPrompt: req.System, userPrompt: req.User, maxTokens: req.MaxTokens,
 	}
 	if req.Lane == kbLaneCompress && prov.Protocol == smallModelProtoOpenAIResponses {
+		call.maxTokens = max(call.maxTokens, kbResponsesSummaryMaxTokens)
 		call.responseFormat = json.RawMessage(kbCompressResponseFormat)
 		call.responseDetails = &smallModelResponseDetails{}
 	}

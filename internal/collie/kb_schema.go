@@ -158,13 +158,13 @@ func ensureKBSchema(db *sql.DB, store *kbStore) error {
 CREATE INDEX IF NOT EXISTS kb_jobs_generation ON kb_jobs(object_id, input_hash, lane);
 CREATE TRIGGER IF NOT EXISTS kb_delete_response_diagnostics AFTER DELETE ON kb_objects BEGIN
   UPDATE kb_jobs SET last_error=substr(last_error,1,instr(last_error,':{')-1)
-    WHERE object_id=OLD.object_id AND instr(last_error,':{')>0;
+    WHERE object_id=OLD.object_id AND last_error GLOB 'kb1:*' AND instr(last_error,':{')>0;
 END;
 CREATE TRIGGER IF NOT EXISTS kb_invalidate_response_diagnostics
 AFTER UPDATE OF input_hash, status, sensitive ON kb_objects
 WHEN NEW.input_hash<>OLD.input_hash OR NEW.status='trashed' OR NEW.sensitive<>0 BEGIN
   UPDATE kb_jobs SET last_error=substr(last_error,1,instr(last_error,':{')-1)
-    WHERE object_id=OLD.object_id AND instr(last_error,':{')>0;
+    WHERE object_id=OLD.object_id AND last_error GLOB 'kb1:*' AND instr(last_error,':{')>0;
 END;`); err != nil {
 		return err
 	}

@@ -1,5 +1,9 @@
 package collie
 
+// The Responses API counts reasoning and visible text against the same
+// output budget. Allow room for both before the structured summary ends.
+const kbResponsesSummaryMaxTokens = 4096
+
 // OpenAI Responses requires every property of a strict schema to be required.
 // Empty arrays represent absent evidence for projects and people.
 const kbCompressResponseFormat = `{

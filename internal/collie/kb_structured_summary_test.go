@@ -49,8 +49,12 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 					t.Fatal(err)
 				}
-				if in.MaxOutputTokens != 321 {
-					t.Fatalf("output limit %d, want 321", in.MaxOutputTokens)
+				wantLimit := 321
+				if tc.lane == kbLaneCompress {
+					wantLimit = kbResponsesSummaryMaxTokens
+				}
+				if in.MaxOutputTokens != wantLimit {
+					t.Fatalf("output limit %d, want %d", in.MaxOutputTokens, wantLimit)
 				}
 				if tc.lane == kbLaneCompress {
 					if in.Text == nil || in.Text.Format.Type != "json_schema" || !in.Text.Format.Strict ||
