@@ -1,0 +1,122 @@
+// The sidebar's hierarchy and folds: what 置顶 holds in both views, how a
+// leader tree, a search and a fold interact, and which rows the filters count.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createRuntime, iso, readWeb, syntheticLarkFixture } from "./sidebar-runtime-harness.mjs";
+
+const agent = (pane, cwd, extra = {}) => ({ pane_id: pane, workspace_id: pane, workspace_number: 1, name: pane, kind: "claude", status: "working", human_at: iso(30), cwd, is_agent: true, machine: "", session: "s-" + pane, ...extra });
+// One project ("web") holding a leader and its child plus one more session, and a second project ("api").
+const leaderAgents = [agent("p-root", "/r/web"), agent("p-kid", "/r/web", { kind: "codex" }), agent("p-x", "/r/web"), agent("p-y", "/r/api")];
+const leaders = [
+  { id: "L1", pane: "p-root", title: "Goal Root", machine_name: "hub", alias: "cc", created_at: iso(10) },
+  { id: "L2", parent: "L1", pane: "p-kid", title: "Child", machine_name: "hub", alias: "cx", created_at: iso(12) },
+];
+const pinWeb = (rt) => { rt.shared.projectPin = (key) => key === "\nweb"; return rt; };
+const rowCount = (html, id) => [...html.matchAll(new RegExp(`<a\\b[^>]*data-row="${id}"`, "g"))].length;
+
+test("a pinned project's leader child shows once, under its parent, and counts once", () => {
+  const plain = createRuntime({ sideView: "all", agents: leaderAgents, leaders });
+  const before = plain.render();
+  assert.equal(rowCount(before, "p-kid"), 1);
+  const rt = pinWeb(createRuntime({ sideView: "all", agents: leaderAgents, leaders }));
+  const html = rt.render();
+  assert.equal(rowCount(html, "p-kid"), 1, "the child is not repeated as a top-level row");
+  const pinned = html.slice(html.indexOf('data-fold="status:pinned"'));
+  assert.match(pinned, /data-fold="p:\nweb"/);
+  // 置顶 counts sessions: root and p-x (the child sits in the root's tree).
+  assert.match(pinned, /<span class="gname">置顶<\/span><span class="count">2<\/span>/);
+});
+
+test("置顶 holding only projects closes with a rule and leaves no empty list", () => {
+  const rt = pinWeb(createRuntime({ sideView: "all", agents: leaderAgents.filter((a) => a.pane_id !== "p-kid") }));
+  const html = rt.render();
+  const group = html.match(/<details class="group[^"]*" data-fold="status:pinned"[\s\S]*?<\/summary>\s*([\s\S]{0,40})/);
+  assert.ok(group, "置顶 renders");
+  assert.match(group[0], /class="group has-projects"/);
+  assert.doesNotMatch(group[1], /<ul class="list/, "no empty list before the pinned project");
+  const css = readWeb("app-sidebar-projects.css");
+  assert.match(css, /\.group\.has-projects\[open\]\s*\{[^}]*border-bottom:/);
+});
+
+test("in the status view a pinned project sits inside 置顶 and leaves the status sections", () => {
+  const rt = pinWeb(createRuntime({ sideView: "status", agents: leaderAgents.filter((a) => a.pane_id !== "p-kid") }));
+  rt.render();
+  const pinned = rt.extractGroupHTML("status:pinned");
+  assert.match(rt.elements["#side-groups"].innerHTML, /data-fold="status:pinned"[\s\S]*data-fold="p:\nweb"/);
+  assert.ok(pinned.includes('data-row="p-root"') || rt.elements["#side-groups"].innerHTML.indexOf('data-row="p-root"') < rt.elements["#side-groups"].innerHTML.indexOf('data-fold="status:going"'));
+  const going = rt.extractGroupHTML("status:going");
+  assert.doesNotMatch(going, /data-row="p-(root|x)"/);
+  assert.match(going, /data-row="p-y"/);
+});
+
+test("a search opens a folded group with hits; clearing it brings the saved fold back", () => {
+  const rt = pinWeb(createRuntime({ sideView: "all", agents: leaderAgents, storeSeed: { sideFold: { "status:pinned": true } } }));
+  const isOpen = () => /data-fold="status:pinned" data-dflt="0" open/.test(rt.render());
+  assert.equal(isOpen(), false);
+  rt.shared.sideQuery = "web";
+  assert.equal(isOpen(), true);
+  assert.match(rt.elements["#side-groups"].innerHTML, /data-fold="p:\nweb"/, "the pinned project inside renders too");
+  rt.shared.searchFold["status:pinned"] = true;
+  assert.equal(isOpen(), false, "a fold made while searching holds for the search");
+  rt.shared.sideQuery = "";
+  assert.equal(isOpen(), false);
+  assert.deepEqual({ ...rt.shared.searchFold }, {}, "clearing the search drops its folds");
+  assert.deepEqual(rt.saved.sideFold, { "status:pinned": true });
+
+  const status = createRuntime({ sideView: "status", agents: leaderAgents, storeSeed: { sideFold: { "status:going": true } } });
+  status.render();
+  assert.doesNotMatch(status.extractGroupHTML("status:going"), /data-dflt="0" open/);
+  status.shared.sideQuery = "p-";
+  status.render();
+  assert.match(status.extractGroupHTML("status:going"), /data-dflt="0" open/);
+});
+
+test("a folded leader tree stays folded after a reload", () => {
+  const rt = createRuntime({ sideView: "all", agents: leaderAgents, leaders });
+  assert.match(rt.render(), /data-leader-tree="L1"[^>]*aria-expanded="true"/);
+  const click = rt.listeners.click.find((fn) => fn.toString().includes("leaderTree"));
+  click({ target: { closest: (sel) => (sel === "[data-leader-tree]" ? { dataset: { leaderTree: "L1" } } : null) } });
+  assert.deepEqual(rt.saved.sideLeaderFold, ["L1"]);
+  const reloaded = createRuntime({ sideView: "all", agents: leaderAgents, leaders, storeSeed: { sideLeaderFold: ["L1", "gone"] } });
+  assert.match(reloaded.render(), /data-leader-tree="L1"[^>]*aria-expanded="false"/);
+});
+
+test("a pinned Feishu task whose pane is gone can be unpinned, archived and opened from its menu", () => {
+  const { makeRt } = syntheticLarkFixture();
+  const rt = makeRt({ sideView: "all" });
+  rt.render();
+  const row = rt.shared.sideByRow.get("larkw:pin-a");
+  assert.ok(row, "the row is registered for its actions");
+  assert.equal(row.key, "alpha|claude|s-pin");
+  assert.equal(row.pinned, true);
+});
+
+test("the Agent filter counts the Feishu task rows the computer filter counts", () => {
+  const { makeRt } = syntheticLarkFixture();
+  const rt = makeRt({ sideView: "all" });
+  rt.render();
+  const chips = rt.elements["#side-only"].innerHTML;
+  // Two live claude agents plus the reclaimed pinned claude task; the fading
+  // codex task is the only codex row, so its chip shows at all only when counted.
+  assert.match(chips, /aria-label="Claude 3"/);
+  assert.match(chips, /aria-label="Codex 1"/);
+});
+
+test("a leader's parent row keeps the usual status slot width and right edge", () => {
+  const css = readWeb("app-task-panel.css");
+  assert.doesNotMatch(css, /\.leader-parent-line \.item \.row-slot\s*\{[^}]*width:\s*12px/);
+  assert.doesNotMatch(css, /leader-owner/);
+  assert.match(css, /\.leader-parent-line > \.leader-tree-toggle\s*\{[^}]*margin-inline-end:\s*calc\(6px \+ var\(--leader-end\)\)/);
+});
+
+test("load-more and the git line start where row text does, on a foldable too", () => {
+  const states = readWeb("app-session-states.css");
+  // A row's text starts after its inset, the 26px glyph and the 10px gap.
+  assert.match(states, /\.more-row \{[^}]*padding: 6px 10px 6px calc\(var\(--row-px\) \+ 36px\)/);
+  const compact = readWeb("app-compact-layout.css");
+  // The compact layout insets 6px, draws a 20px glyph and leaves 6px.
+  assert.match(compact, /\.side \.session-git \{ inset-inline-start: 32px; \}/);
+  for (const [file, rule] of [["app-sidebar-projects.css", /\.proj-act-btn\.on \{ color: var\(--pin-accent\); \}/], ["app-session-states.css", /\.row-act\.pin-act\.on \{ color: var\(--pin-accent\); \}/]]) {
+    assert.match(readWeb(file), rule, `${file}: a pinned pin uses the pinned accent`);
+  }
+});

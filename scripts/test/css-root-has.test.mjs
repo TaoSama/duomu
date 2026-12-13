@@ -83,7 +83,6 @@ const BASELINE = [
   "body:has(#v-collie:not([hidden])) #update-bar", // topic-card-ui-overlaps.test.mjs 约 178 行锁定：折叠屏 761-1000px 下 update-bar 顶部偏移取 --collie-head-h
   "body:has(#v-collie:not([hidden]) > .d-head .hdr-slots:not([hidden])) #update-bar", // 上一条的 .hdr-slots 高头部变体，同一折叠屏契约锁定
   "#v-collie:has(.composer textarea:focus) .d-head", // 可等价收窄为 .d-head:has(~ #super-composer textarea:focus)，方案 A 限定本分支只改两处，刻意保留待后续
-  'body:has(.side[data-side-view="status"]) .ctx-menu .po', // .ctx-menu 由 JS append 到 body 直属、.side 在 #app 内，跨子树且菜单在 #app 之后，纯 CSS 无等价兄弟改写
   "body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump", // 可收窄为 #super-composer:has(.ptx-bar-panel, .ptx-bar-note) #super-jump，方案 A 限定本分支只改两处，刻意保留待后续
 ];
 

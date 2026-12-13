@@ -16,15 +16,17 @@ collieApp.register(function* (shared) {
   const scroller = (0, shared.$)(".side-scroll");
   const groups = (0, shared.$)("#side-groups");
 
-  // Rows a batch can act on: a real session with a mark key, not a terminal
-  // and not an offline computer's cached copy.
-  const selectable = () => new Map((shared.sideVisibleRows || [])
-    .filter((r) => r.key && !r.term && r.bucket !== "term" && !r.offlineCache)
-    .map((r) => [r.id, r]));
-  const pickedRows = () => {
-    const rows = selectable();
-    return [...picked].map((id) => rows.get(id)).filter(Boolean);
+  // Rows a batch can act on: a real session with a mark key, not a terminal,
+  // not an offline computer's cached copy, and on screen now: a row inside a
+  // folded group or a hidden tree is never picked without being seen.
+  const rowItems = () => [...(groups?.querySelectorAll(".item[data-row]") || [])];
+  const selectable = (items = rowItems()) => {
+    const shown = new Set(items.filter((el) => !el.closest("details:not([open]), [hidden]")).map((el) => el.dataset.row));
+    return new Map((shared.sideVisibleRows || [])
+      .filter((r) => r.key && !r.term && r.bucket !== "term" && !r.offlineCache && shown.has(r.id))
+      .map((r) => [r.id, r]));
   };
+  const pickedRows = (rows = selectable()) => [...picked].map((id) => rows.get(id)).filter(Boolean);
 
   function setSelecting(on) {
     selecting = on;
@@ -34,12 +36,13 @@ collieApp.register(function* (shared) {
 
   function syncSideSelect() {
     if (!selecting && !bar?.innerHTML) return;
-    const rows = selectable();
+    const items = rowItems();
+    const rows = selectable(items);
     for (const id of [...picked]) if (!rows.has(id)) picked.delete(id);
     const side = groups?.closest(".side") || (0, shared.$)("#session-sidebar");
     side?.classList.toggle("selecting", selecting);
     if (btn) btn.setAttribute("aria-pressed", String(selecting));
-    for (const item of groups?.querySelectorAll(".item[data-row]") || []) {
+    for (const item of items) {
       const id = item.dataset.row;
       if (selecting && rows.has(id)) {
         item.dataset.pick = picked.has(id) ? "1" : "0";
@@ -61,7 +64,7 @@ collieApp.register(function* (shared) {
     if (!bar) return;
     bar.hidden = !selecting;
     if (!selecting) { bar.innerHTML = ""; return; }
-    const list = pickedRows(), n = list.length;
+    const list = pickedRows(rows), n = list.length;
     const allPinned = n > 0 && list.every((r) => r.pinned);
     const allPicked = rows.size > 0 && n === rows.size;
     bar.innerHTML = `<div class="ssb-head">

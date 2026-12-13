@@ -117,7 +117,9 @@ collieApp.register(function* (shared) {
     const cached = { ...row, attrs, active: false, offlineCache: true };
     // Rows that bring their own HTML keep it; the attribute goes onto it so the
     // read-only notice still finds the computer.
-    cached.html = row.presentation && render ? render(cached) : (row.html || "").replace(" data-row=", attr + " data-row=");
+    cached.html = (row.presentation && render ? render(cached) : (row.html || "").replace(" data-row=", attr + " data-row="))
+      // Nothing to open while the computer is down: no link to follow, even in a new tab.
+      .replace(/(<a class="(?:nav-)?item\b[^>]*?) href="[^"]*"/g, "$1");
     return cached;
   }
   const offlineNotice = (name) => (0, shared.toast)(t("side.offlineReadOnly", `${name} 离线，这里是上次的缓存，上线后才能操作`, { name }));
@@ -130,14 +132,15 @@ collieApp.register(function* (shared) {
     return true;
   }
 
-  // Cached rows and an offline project's own buttons are look-only: acting on
-  // them explains why instead of sending a request nobody can answer.
+  // Cached rows and an offline project's archive are look-only: acting on them
+  // explains why instead of sending a request nobody can answer. Pinning a
+  // project is this browser's own setting and works offline too.
   const OFFLINE_ROW = "[data-offline-cache]";
   function offlineTarget(target) {
     const li = target.closest?.("#side-groups li");
     if (li?.querySelector(`:scope > ${OFFLINE_ROW}, :scope > .leader-parent-line > ${OFFLINE_ROW}`) || target.closest?.(OFFLINE_ROW)) return li || target.closest(OFFLINE_ROW);
-    const act = target.closest?.("#side-groups .proj-act-btn");
-    return act?.closest(".group.proj")?.querySelector(":scope > summary .proj-machine.offline") ? act : null;
+    const act = target.closest?.("#side-groups .proj-act-btn[data-proj-archive]");
+    return act?.closest(".group.proj[data-machine-offline]") ? act : null;
   }
   function blockOffline(event) {
     const el = offlineTarget(event.target);
@@ -145,7 +148,7 @@ collieApp.register(function* (shared) {
     event.preventDefault();
     event.stopImmediatePropagation();
     const name = (el.matches(OFFLINE_ROW) ? el : el.querySelector?.(OFFLINE_ROW))?.dataset.offlineCache
-      || el.closest(".group.proj")?.querySelector(":scope > summary .proj-machine")?.textContent.trim()
+      || el.closest(".group.proj")?.dataset.machineOffline
       || t("side.thisMachine", "这台电脑");
     offlineNotice(name);
   }

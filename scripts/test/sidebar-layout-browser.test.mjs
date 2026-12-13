@@ -1,0 +1,248 @@
+// Browser regression for the sidebar's layout on the demo at 1440 and 390:
+// group titles, folds and touch sizes line up the same in every view, a
+// leader's parent row keeps the usual right edge, 置顶 reads as one block,
+// select-all picks only what shows, and the phone filter strips say they slide.
+// Opt-in: set COLLIE_TEST_CHROMIUM.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { demoDir, installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const require = createRequire(import.meta.url);
+const SIZES = [[1440, 900, false], [390, 844, true]];
+const TOUCH = 44;
+// A leader on the demo's working, scheduled shop-web session with a child, so
+// the parent row carries both a status dot and a timer clock.
+const LEADERS = [
+  { id: "lt-parent", state: "running", primitive: "/goal", title: "Leader: 首页暗色模式改造", pane: "w2:p1@macbook", machine_name: "macbook", alias: "cc", created_at: new Date(Date.now() - 25 * 60000).toISOString() },
+  { id: "lt-child", parent: "lt-parent", state: "running", primitive: "/loop", title: "子任务：发布说明", pane: "w6:p1@macbook", machine_name: "macbook", alias: "cc", created_at: new Date(Date.now() - 14 * 60000).toISOString() },
+];
+
+async function openDemo(browser, [width, height, mobile], { leaders = false } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce" });
+  await installDemoRoute(context);
+  const page = await context.newPage();
+  if (leaders) {
+    const original = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+    const marker = "entries, read: readPosition()";
+    assert.ok(original.includes(marker), "demo snapshot injection point exists");
+    const body = original.replace(marker, `entries, leaders: ${JSON.stringify(LEADERS)}, read: readPosition()`);
+    await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body }));
+  }
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("http://collie-test.local/#/", { waitUntil: "networkidle" });
+  await page.waitForSelector("#side-groups .item[data-row]");
+  await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); localStorage.removeItem("collie.sideProjects"); });
+  return { context, page, errors };
+}
+const view = (page, v) => page.evaluate((v) => document.querySelector(`#side-view button[data-view="${v}"]`).click(), v);
+
+test("group titles, folds and the leader row line up in every view", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    for (const size of SIZES) {
+      const [width, , mobile] = size;
+      const { context, page, errors } = await openDemo(browser, size, { leaders: true });
+      await page.waitForSelector(".leader-parent-line");
+      for (const v of ["all", "status"]) {
+        await view(page, v);
+        await page.waitForTimeout(150);
+        const m = await page.evaluate(() => {
+          const r = (el) => el.getBoundingClientRect();
+          const titles = [...document.querySelectorAll("#side-groups > .group > summary .gname")].filter((el) => el.checkVisibility()).map((el) => Math.round(r(el).left));
+          const summaries = [...document.querySelectorAll("#side-groups .group > summary")].filter((el) => el.checkVisibility()).map((el) => Math.round(r(el).height));
+          const parent = document.querySelector(".leader-parent-line");
+          const slot = (line) => [...line.querySelectorAll(":scope > .item > .item-end > .row-slot")].pop();
+          const plain = [...document.querySelectorAll("#side-groups .srow:not(.leader-parent-line)")].find((li) => li.checkVisibility() && slot(li));
+          const toggle = parent?.querySelector(".leader-tree-toggle");
+          const body = document.querySelector("#side-groups .item .body");
+          const more = [...document.querySelectorAll("#side-groups .more-row")].find((el) => el.checkVisibility());
+          const derived = document.querySelector(".derived-group > summary");
+          const dcs = derived && getComputedStyle(derived);
+          return {
+            titles, summaries, viewport: innerWidth,
+            leaderSlot: parent && slot(parent) ? Math.round(r(slot(parent)).right) : null,
+            plainSlot: plain ? Math.round(r(slot(plain)).right) : null,
+            toggleRight: toggle ? Math.round(r(toggle).right) : null,
+            toggleClear: toggle && slot(parent) ? r(toggle).right <= r(slot(parent)).left + 0.5 : null,
+            toggleHit: toggle ? getComputedStyle(toggle, "::after").top : null,
+            leaderBadge: !!parent?.querySelector(".item .name .by-collie"),
+            leaderTimeLast: parent ? parent.querySelector(".item .sub")?.lastElementChild?.className : null,
+            bodyLeft: body ? Math.round(r(body).left) : null,
+            moreLeft: more ? Math.round(r(more).left + parseFloat(getComputedStyle(more).paddingLeft)) : null,
+            derived: dcs ? { size: dcs.fontSize, weight: dcs.fontWeight, top: dcs.paddingTop, caps: dcs.textTransform } : null,
+          };
+        });
+        const tag = `${width} ${v}`;
+        assert.ok(m.titles.length > 1, `${tag}: groups render`);
+        assert.ok(Math.max(...m.titles) - Math.min(...m.titles) <= 1, `${tag}: every group title starts its text at one place (${m.titles})`);
+        if (mobile) assert.ok(m.summaries.every((h) => h >= TOUCH), `${tag}: every fold head is a 44px touch target (${m.summaries})`);
+        if (v === "all") assert.notEqual(m.leaderSlot, null, `${tag}: the leader tree renders`);
+        if (m.leaderSlot !== null) {
+          assert.equal(m.leaderSlot, m.plainSlot, `${tag}: the leader row's status slot sits at the usual right edge`);
+          assert.equal(m.toggleClear, true, `${tag}: its fold button stays clear of the status slot`);
+          assert.ok(m.toggleRight <= m.viewport, `${tag}: and inside the screen`);
+          assert.equal(m.leaderBadge, true, `${tag}: Collie 派出 sits on the name line`);
+          assert.equal(m.leaderTimeLast, "sub-time", `${tag}: the sent time ends the subtitle`);
+          if (mobile) assert.equal(m.toggleHit, "-6px", `${tag}: the fold button reaches 44px by touch`);
+        }
+        if (m.moreLeft !== null) assert.equal(m.moreLeft, m.bodyLeft, `${tag}: 还有 N 个 starts where row text does`);
+        if (v === "all" && m.derived && !mobile) assert.deepEqual(m.derived, { size: "12px", weight: "500", top: "5px", caps: "none" }, `${tag}: 派生分支 keeps its own look`);
+      }
+      if (!mobile) {
+        // On hover the row actions take the right edge; the fold button moves left of them.
+        await view(page, "all");
+        await page.hover(".leader-parent-line > .item");
+        await page.waitForTimeout(200);
+        const h = await page.evaluate(() => {
+          const line = document.querySelector(".leader-parent-line");
+          const t = line.querySelector(".leader-tree-toggle").getBoundingClientRect();
+          const acts = [...line.querySelectorAll(":scope > .row-acts > .row-act")].map((el) => el.getBoundingClientRect());
+          return { right: t.right, actsLeft: Math.min(...acts.map((r) => r.left)), shown: getComputedStyle(line.querySelector(":scope > .row-acts")).opacity };
+        });
+        assert.equal(h.shown, "1", `${width}: the row actions show on hover`);
+        assert.ok(h.right <= h.actsLeft + 0.5, `${width}: the fold button stays left of them (${h.right} > ${h.actsLeft})`);
+      }
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("置顶 reads as one block, the right edge lines up and the archive head stays level", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    for (const size of SIZES) {
+      const [width, , mobile] = size;
+      const { context, page } = await openDemo(browser, size);
+      await view(page, "all");
+      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-pin]").click());
+      await page.waitForTimeout(150);
+      const m = await page.evaluate(() => {
+        const r = (el) => el.getBoundingClientRect();
+        const pinned = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
+        const on = pinned.querySelector(".proj-act-btn[data-proj-pin].on"), off = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .proj-act-btn[data-proj-pin]:not(.on)");
+        const proj = document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) > summary");
+        const projRight = r(proj).right - parseFloat(getComputedStyle(proj).paddingRight);
+        const filters = document.querySelector(".side-filter-row");
+        const lastFilter = [...filters.children].filter((el) => !el.hidden).pop();
+        const searchLast = [...document.querySelector(".side-search-row").children].filter((el) => el.checkVisibility()).pop();
+        const acts = proj.querySelector(".proj-acts");
+        const order = [...acts.children].filter((el) => getComputedStyle(el).display !== "none").sort((a, b) => r(a).left - r(b).left).map((el) => (el.dataset.projPin !== undefined ? "pin" : "archive"));
+        const machine = document.querySelector("#side-groups .proj-machine");
+        const vm = document.querySelector("#side-view button.vm:not(.on)");
+        return {
+          hasProjects: pinned.classList.contains("has-projects"),
+          rule: getComputedStyle(pinned).borderBottomWidth,
+          emptyList: !!pinned.querySelector(":scope > ul.list:empty"),
+          pinColors: [getComputedStyle(on).color, getComputedStyle(off).color],
+          projRight: Math.round(projRight), filterRight: Math.round(r(lastFilter).right), searchRight: Math.round(r(searchLast).right),
+          order, machineWeight: getComputedStyle(machine).fontWeight, vmWeight: vm ? getComputedStyle(vm).fontWeight : "400",
+        };
+      });
+      const tag = String(width);
+      assert.equal(m.hasProjects, true, `${tag}: 置顶 holds the pinned project`);
+      assert.equal(m.rule, "1px", `${tag}: and closes with a rule`);
+      assert.equal(m.emptyList, false, `${tag}: no empty list inside 置顶`);
+      assert.notEqual(m.pinColors[0], m.pinColors[1], `${tag}: a pinned project's pin reads apart from an unpinned one`);
+      assert.equal(m.filterRight, m.projRight, `${tag}: the filter row ends where the group heads do`);
+      assert.equal(m.searchRight, m.projRight, `${tag}: so does the search row`);
+      if (mobile) assert.deepEqual(m.order, ["archive", "pin"], `${tag}: the pin holds the far right, as on desktop`);
+      assert.equal(m.machineWeight, "500", `${tag}: the project's computer tag is medium weight`);
+      assert.equal(m.vmWeight, "400", `${tag}: an unpicked computer in the filter stays regular`);
+
+      await view(page, "status");
+      await page.waitForTimeout(150);
+      assert.equal(await page.locator('#side-groups > .group[data-fold="status:pinned"] > .group.proj').count(), 1, `${tag}: the status view keeps the pinned project in 置顶`);
+      const archived = page.locator('#side-groups > .group[data-fold="status:archived"] > summary');
+      if (await archived.count()) {
+        await archived.click();
+        await page.waitForSelector("[data-archive-delete]", { timeout: 5000 });
+        const a = await page.evaluate(() => {
+          const g = document.querySelector('[data-fold="status:archived"]');
+          const h = g.querySelector(":scope > summary h2").getBoundingClientRect(), b = g.querySelector("[data-archive-delete]").getBoundingClientRect();
+          return { dy: Math.round(Math.abs(h.top + h.height / 2 - (b.top + b.height / 2))), chevron: getComputedStyle(g.querySelector(":scope > summary h2"), "::after").content, svg: !!g.querySelector(".archive-chevron") };
+        });
+        assert.ok(a.dy <= 1, `${tag}: 删除全部归档 sits level with 已归档 (off by ${a.dy})`);
+        assert.equal(a.svg, false, `${tag}: 已归档 folds with the same chevron as every group`);
+        assert.notEqual(a.chevron, "none");
+      }
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("select-all picks only the rows on screen", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    for (const size of SIZES) {
+      const { context, page } = await openDemo(browser, size);
+      await view(page, "all");
+      for (let i = 0; i < 2; i++) {
+        await page.evaluate((i) => document.querySelectorAll("#side-groups > .group.proj > summary")[i].click(), i);
+        await page.waitForTimeout(100);
+      }
+      await page.evaluate(() => document.querySelector("#side-select-btn").click());
+      await page.evaluate(() => document.querySelector('#side-select-bar [data-sel="all"]').click());
+      await page.waitForTimeout(100);
+      const m = await page.evaluate(() => ({
+        n: Number(document.querySelector(".ssb-count").textContent.match(/\d+/)[0]),
+        shown: [...document.querySelectorAll('#side-groups .item[data-pick="1"]')].filter((el) => el.checkVisibility()).length,
+        hidden: [...document.querySelectorAll('#side-groups .item[data-pick="1"]')].filter((el) => !el.checkVisibility()).length,
+      }));
+      assert.ok(m.n > 0, `${size[0]}: some rows are picked`);
+      assert.equal(m.n, m.shown, `${size[0]}: the count is the picked rows you can see`);
+      assert.equal(m.hidden, 0, `${size[0]}: nothing in a folded group is picked`);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
+test("on a phone the filter strips fade at whichever edge hides more; the desktop keeps its one fade", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    for (const size of SIZES) {
+      const [width, , mobile] = size;
+      const { context, page } = await openDemo(browser, size);
+      const state = () => page.evaluate(() => {
+        const s = document.querySelector("#side-view");
+        return { left: s.classList.contains("more-left"), right: s.classList.contains("more-right"),
+          before: getComputedStyle(s, "::before").opacity, beforeContent: getComputedStyle(s, "::before").content,
+          after: getComputedStyle(s, "::after").opacity, width: getComputedStyle(s, "::after").width, overflow: s.scrollWidth > s.clientWidth };
+      });
+      const start = await state();
+      if (!mobile) {
+        assert.equal(start.beforeContent, "none", `${width}: no left fade on the desktop`);
+        await context.close();
+        continue;
+      }
+      assert.equal(start.overflow, true, `${width}: the demo's computer strip overflows`);
+      assert.deepEqual([start.left, start.right, start.before, start.after, start.width], [false, true, "0", "1", "28px"], `${width}: at the start only the right edge fades`);
+      await page.evaluate(() => { const s = document.querySelector("#side-view"); s.scrollLeft = (s.scrollWidth - s.clientWidth) / 2; });
+      await page.waitForTimeout(250);
+      const mid = await state();
+      assert.deepEqual([mid.left, mid.right, mid.before, mid.after], [true, true, "1", "1"], `${width}: slid partway, both edges fade`);
+      await page.evaluate(() => { const s = document.querySelector("#side-view"); s.scrollLeft = s.scrollWidth; });
+      await page.waitForTimeout(250);
+      const end = await state();
+      assert.deepEqual([end.left, end.right, end.before, end.after], [true, false, "1", "0"], `${width}: at the end only the left edge fades`);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

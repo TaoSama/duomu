@@ -12,6 +12,7 @@
   height: 16px;
   flex: none;
   align-self: center;
+  margin-right: 2px; /* with the title's 6px gap, the same 8px every group icon keeps */
 }
 
 /* Reconnect state: amber means "recovering", not an error. It only appears
@@ -43,12 +44,16 @@
    line quiet so the auto-removal note reads as secondary text. */
 .lark-task-fold .item.ended .sub { color: var(--t-meta); }
 
-/* A fade-window row without a navigation target renders as a button.item;
-   strip the native button shell so it matches the anchor rows around it. */
-.lark-task-fold button.item {
+/* A row without a navigation target (a Feishu task whose conversation is gone,
+   in the folder or back in 置顶) renders as a button.item; strip the native
+   button shell so it lines up with the anchor rows around it. */
+#side-groups button.item {
   width: 100%;
   border: 0;
   background: transparent;
+  color: inherit;
+  font: inherit;
   text-align: left;
   cursor: default;
 }
+#side-groups button.item:hover { background: var(--bg-3); }

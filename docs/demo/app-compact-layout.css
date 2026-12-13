@@ -18,6 +18,12 @@
   :is(.side, .sh-list) .item > .body { grid-area: 1 / 2 / span 2; }
   :is(.side, .sh-list) .item .item-end { grid-area: 2 / 1; flex-wrap: wrap; justify-content: center; gap: 0; }
   :is(.side, .sh-list) .item .row-slot { width: 16px; height: 14px; }
+  /* the git line starts where the text does: 6px inset, 20px glyph, 6px gap */
+  .side .session-git { inset-inline-start: 32px; }
+  /* the status slot moves under the glyph here, so the fold button keeps the right edge alone */
+  .leader-parent-line { --leader-end: 0px; }
+  .leader-parent-line > .item > .item-end { margin-inline-start: 0; }
+  .leader-parent-line > .item { padding-inline-end: var(--leader-pad-end); }
   :is(.side, .sh-list) .item .sched-ico svg, :is(.side, .sh-list) .item .glyph > svg { width: 14px; height: 14px; }
   :is(.side, .sh-list) .item .name:not(:has(.by-collie)), :is(.side, .sh-list) .item .nm {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;

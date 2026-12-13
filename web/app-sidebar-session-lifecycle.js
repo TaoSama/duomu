@@ -5,6 +5,7 @@ collieApp.register(function* (shared) {
     get sideView() { return sideView; }, set sideView(value) { sideView = value; },
     get sideKind() { return sideKind; }, set sideKind(value) { sideKind = value; },
     get sideFold() { return sideFold; },
+    get searchFold() { return searchFold; },
     get RANK() { return RANK; },
     get readOnlyHidden() { return readOnlyHidden; },
     get renderExt() { return renderExt; },
@@ -29,6 +30,13 @@ collieApp.register(function* (shared) {
   if (!shared.SIDE_KINDS.some(([k]) => k === sideKind)) sideKind = "";
   // Folds of groupings that are gone are dropped.
   const sideFold = Object.fromEntries(Object.entries(shared.store.get("sideFold", {})).filter(([k]) => /^(status|p|lark):/.test(k) && k !== "status:done" && k !== "status:idle"));
+  // While a search is on, groups with a match open and a fold the human makes
+  // lives here, in memory only; clearing the search drops it and the saved
+  // folds apply again.
+  const searchFold = {};
+  // The fold a group shows: while searching, the one made during the search or
+  // else `searched` (open unless told); otherwise the saved one.
+  const foldOf = (fk, saved, query, searched = false) => (query ? (fk in searchFold ? searchFold[fk] : searched) : saved);
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.CollieI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.CollieI18n?.t("side.running") ?? "正在运行");
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
@@ -185,20 +193,35 @@ collieApp.register(function* (shared) {
       ...histRows.filter((r) => !liveKeys.has(r.key)),
     ].filter((r) => !(r.archived && r.rank >= RANK.done));
   }
-  // [{ key, label, on, title, rows }], in the order they are listed.
+  // [{ key, label, on, title, rows }], in the order they are listed. In both
+  // views a pinned project sits inside 置顶 with the pinned sessions, folds
+  // with it, and its sessions leave the sections below.
   function sideGroups(rows, grouping = sideView) {
     const sortRows = (list) => list.sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || x.rank - y.rank || y.t - x.t);
-    if (grouping === "status") {
-      const isAttn = (r) => (0, shared.statusIsBlocked)(r);
-      const bucketOf = (r) => (0, shared.statusBucket)(r);
-      const attn = rows.filter((r) => isAttn(r)).sort(shared.compareStatusAttnRows);
-      const pinned = sortRows(rows.filter((r) => r.pinned && !isAttn(r)));
-      const rest = rows.filter((r) => !r.pinned && !isAttn(r));
+    const status = grouping === "status";
+    const isAttn = status ? (r) => (0, shared.statusIsBlocked)(r) : (r) => r.bucket === "attn";
+    const loose = rows.filter((r) => !isAttn(r) && !r.pinned);
+    // The status view sorts by state and only lifts pinned projects out of it;
+    // each project's pin is read once per render, not once per row.
+    const pins = new Map();
+    const projectPinned = (r) => {
+      const key = (0, shared.rowProjectKey)(r);
+      if (!pins.has(key)) pins.set(key, (0, shared.projectPin)(key));
+      return pins.get(key);
+    };
+    const pinnedLoose = status ? loose.filter(projectPinned) : loose;
+    const projects = pinnedLoose.length ? projectGroups(pinnedLoose, sortRows) : [];
+    const pinnedProjects = projects.filter((g) => g.pinned);
+    const attn = rows.filter(isAttn);
+    const pinnedGroup = { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortRows(rows.filter((r) => r.pinned && !isAttn(r))), projects: pinnedProjects };
+    if (status) {
+      const inPinnedProject = new Set(pinnedProjects.flatMap((g) => g.rows));
+      const rest = rows.filter((r) => !r.pinned && !isAttn(r) && !inPinnedProject.has(r));
       return [
-        { key: "attn", label: groupLabel("attn", "需要你"), rows: attn },
-        { key: "pinned", label: groupLabel("pinned", "置顶"), rows: pinned },
+        { key: "attn", label: groupLabel("attn", "需要你"), rows: attn.sort(shared.compareStatusAttnRows) },
+        pinnedGroup,
         ...STATUS_GROUPS.filter(([k]) => k !== "attn").map(([key, label]) => {
-          const list = rest.filter((r) => bucketOf(r) === key);
+          const list = rest.filter((r) => (0, shared.statusBucket)(r) === key);
           if (key === "going") {
             list.sort(shared.compareStatusRows);
             return { key, label: groupLabel(key, label), rows: list, countHTML: (0, shared.mergedCountHTML)(list) };
@@ -207,14 +230,20 @@ collieApp.register(function* (shared) {
         }),
       ];
     }
+    return [
+      { key: "attn", label: groupLabel("attn", "需要你"), rows: sortRows(attn) },
+      pinnedGroup,
+      ...projects.filter((g) => !g.pinned),
+    ];
+  }
+  // A project is its full repository root on one computer: a repository and
+  // its worktrees (wherever they live) are one project. Pinned projects come
+  // first; the rest keeps its recent-activity order.
+  function projectGroups(rows, sortRows) {
     const allProjectRows = shared.sideAllRows?.length ? shared.sideAllRows : rows;
     shared.migrateProjectPrefs?.(allProjectRows, shared.projectSourcesReady?.() === true);
-    const pinned = rows.filter((r) => r.pinned && r.bucket !== "attn");
-    // A project is its full repository root on one computer: a repository and
-    // its worktrees (wherever they live) are one project.
     const by = new Map();
     for (const r of rows) {
-      if (r.bucket === "attn" || r.pinned) continue;
       const path = repoOf(r.projectPath || r.projectDir || r.cwd), label = (0, shared.projectLabelOf)(r), key = (0, shared.rowProjectKey)(r);
       if (!by.has(key)) by.set(key, { key, machine: r.machine, label, baseLabel: label, paths: new Set(), project: true, rows: [], rootRows: [], derivedRows: [], last: 0 });
       const g = by.get(key);
@@ -223,8 +252,8 @@ collieApp.register(function* (shared) {
     }
     const displayLabels = shared.projectDisplayLabels?.(allProjectRows) || new Map();
     for (const [key, project] of by) project.label = displayLabels.get(key) || project.label;
-    // Pinned projects stay on top; the rest keeps its recent-activity order.
-    const groups = [...by.values()].sort((x, y) => Number((0, shared.projectPin)(y.key)) - Number((0, shared.projectPin)(x.key))
+    for (const g of by.values()) g.pinned = (0, shared.projectPin)(g.key);
+    const groups = [...by.values()].sort((x, y) => Number(y.pinned) - Number(x.pinned)
       || y.last - x.last || x.label.localeCompare(y.label));
     for (const g of groups) {
       g.title = [...g.paths].join("\n");
@@ -232,23 +261,17 @@ collieApp.register(function* (shared) {
       // original basename still needs its machine label.
       if (groups.some((o) => o !== g && o.machine !== g.machine && o.baseLabel === g.baseLabel)) g.on = (0, shared.machineName)(g.machine);
       sortRows(g.rows);
-      g.pinned = (0, shared.projectPin)(g.key);
       for (const r of g.rows) ((0, shared.isDerivedRow)(r) ? g.derivedRows : g.rootRows).push(r);
     }
-    // A pinned project sits inside 置顶 with the pinned sessions, and folds with it.
-    return [
-      { key: "attn", label: groupLabel("attn", "需要你"), rows: sortRows(rows.filter((r) => r.bucket === "attn")) },
-      { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortRows([...pinned]), projects: groups.filter((g) => g.pinned) },
-      ...groups.filter((g) => !g.pinned),
-    ];
+    return groups;
   }
   // Each group leads with the icon the app already uses for that state:
   // the hand for 需要你, the pin for 置顶, play / done / stopped / archive /
   // terminal for the status sections.
   const GROUP_ICONS = { attn: "hand", pinned: "pin", going: "play", recent: "circle-check", stopped: "circle-dot", archived: "archive", term: "terminal" };
   const groupIcon = (g) => g.project ? shared.FOLDER_SVG : GROUP_ICONS[g.key] ? (0, shared.ico)(GROUP_ICONS[g.key], `gico grp-ico${g.key === "attn" ? " grp-attn" : ""}`) : "";
-  const sessionGroupTitle = (g, count, icon = groupIcon(g), chevron = "") =>
-    `<h2>${icon}<span class="gname">${(0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${g.countHTML ? g.countHTML : count ? `<span class="count">${(0, shared.esc)(count)}</span>` : ""}${chevron}</h2>`;
+  const sessionGroupTitle = (g, count, icon = groupIcon(g)) =>
+    `<h2>${icon}<span class="gname">${(0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${g.countHTML ? g.countHTML : count ? `<span class="count">${(0, shared.esc)(count)}</span>` : ""}</h2>`;
 
   // A Feishu worker whose pane was reclaimed still sits in the 2-minute fade
   // window: build a quiet ended row from the summary so the folder can show it
@@ -387,7 +410,7 @@ collieApp.register(function* (shared) {
     const fk = shared.LARK_TASK_FOLD_KEY;
     // While searching, a folder with a match is forced open and the stored fold
     // is ignored, matching project folder behavior.
-    const folded = query ? false : (fk in sideFold ? sideFold[fk] : false);
+    const folded = foldOf(fk, fk in sideFold ? sideFold[fk] : false, query);
     const title = globalThis.CollieI18n?.t("side.lark.folder") ?? "飞书消息任务";
     return {
       key: "lark-tasks", lark: true, label: title, rows, folded,
@@ -417,6 +440,7 @@ collieApp.register(function* (shared) {
     return `<img class="src-logo" src="${(0, shared.esc)(src)}" alt="">`;
   }
 
+  const LEADER_FOLD_KEY = "sideLeaderFold";
   const sideHere = (r) => shared.view === "ext" ? r.id === shared.extCur : shared.view === "pane" && r.id === shared.current;
   // Opening a session marked unread reads it, once per opening: marking the
   // open one unread keeps it so.
@@ -429,7 +453,8 @@ collieApp.register(function* (shared) {
     hereSeen = here?.id || "";
     if (here?.mark?.unread) setMark(here.key, { unread: false }).catch((err) => (0, shared.toast)(err.message, "attn"));
   }
-  const foldedLeaders = new Set();
+  // Folded leader trees, by run id, kept across reloads like the group folds.
+  const foldedLeaders = new Set(shared.store.get(LEADER_FOLD_KEY, []) || []);
   function renderSideRowHTML(row, { tree, inMergedStatus = false } = {}) {
     if (!row.presentation) return row.html;
     const subKind = inMergedStatus ? (0, shared.statusSubKind)(row) : "";
@@ -487,9 +512,14 @@ collieApp.register(function* (shared) {
       row._leaderRendered = true;
     }
     if (!moved.size) return groups;
+    // A child shown under its parent's tree leaves every other list it was in,
+    // pinned projects included.
+    const unmoved = (list) => list.filter((row) => !moved.has(row.id));
     return groups.flatMap((group) => {
-      const visible = group.rows.filter((row) => !moved.has(row.id));
-      return visible.length || !group.rows.length || group.key === "going" ? [{ ...group, rows: visible }] : [];
+      const visible = unmoved(group.rows);
+      const projects = group.projects?.map((p) => ({ ...p, rows: unmoved(p.rows) }));
+      const keep = visible.length || projects?.length || !group.rows.length || group.key === "going";
+      return keep ? [{ ...group, rows: visible, ...(projects ? { projects } : {}) }] : [];
     });
   }
   shared.$("#side-groups").addEventListener("click", (event) => {
@@ -498,6 +528,10 @@ collieApp.register(function* (shared) {
     const id = button.dataset.leaderTree;
     if (foldedLeaders.has(id)) foldedLeaders.delete(id);
     else foldedLeaders.add(id);
+    // Runs that are gone take their fold with them.
+    const runs = new Set((shared.sup.leaders || []).map((run) => run.id));
+    for (const run of foldedLeaders) if (!runs.has(run)) foldedLeaders.delete(run);
+    shared.store.set(LEADER_FOLD_KEY, [...foldedLeaders]);
     renderSessions();
     shared.$(`[data-leader-tree="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   });
@@ -559,6 +593,7 @@ collieApp.register(function* (shared) {
     if (on !== null && !ids.includes(on)) { on = null; sideView = "all"; }
     const inView = (r) => on === null || r.machine === on;
     const query = shared.sideQuery.trim();
+    if (!query) for (const k of Object.keys(searchFold)) delete searchFold[k];
     const viewRows = all.filter((r) => inView(r) || isAttn(r));
     let rows = sideKind ? viewRows.filter((r) => kindOf(r) === sideKind || isAttn(r)) : viewRows;
     if (query) {
@@ -593,13 +628,22 @@ collieApp.register(function* (shared) {
       .filter(obeysMachineKind)
       .filter((w) => (0, shared.larkMatchesTerms)(w, null, larkTerms))
       .map(pinnedLarkRow);
-    const regularRows = rows.filter((r) => !larkPartition.movedIds.has(r.id)).concat((0, shared.markOffline)(pinnedOrphanRows));
+    const pinnedOrphanShown = (0, shared.markOffline)(pinnedOrphanRows);
+    // Their unpin, archive and menu look the row up here like any other row.
+    for (const r of pinnedOrphanShown) sideByRow.set(r.id, r);
+    const regularRows = rows.filter((r) => !larkPartition.movedIds.has(r.id)).concat(pinnedOrphanShown);
     const larkGroup = larkTaskGroup(renderedLarkLive, larkEndedShown, query);
     // The batch mark-as-read scope is exactly what is on screen after every
     // filter, including the Feishu folder rows and reclaimed pinned rows.
     visibleRows = [...regularRows, ...renderedLarkLive, ...larkEndedShown];
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
+    // The same Feishu task rows the computer counts include.
+    for (const w of globalSyntheticWorkers) {
+      if (on !== null && (w.machine || "") !== on) continue;
+      const k = (0, shared.shortKind)(w.kind);
+      nKind[k] = (nKind[k] || 0) + 1;
+    }
     const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => {
       const isHub = hubIds.has(id);
       // Every hub chip reads "hub"; its real machine name survives on hover
@@ -617,7 +661,7 @@ collieApp.register(function* (shared) {
     }).join("");
 
     const tSide = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
-    const projectCtx = { query, rows, sideFold, endedRank: ENDED_RANK, extAll, recentN: shared.RECENT_N };
+    const projectCtx = { query, rows, sideFold, foldOf, endedRank: ENDED_RANK, extAll, recentN: shared.RECENT_N };
     const projectGroupHTML = (g) => (0, shared.renderProjectGroup)(g, projectCtx);
     const groupHTML = (g) => {
       if (g.lark) return g.html;
@@ -631,13 +675,13 @@ collieApp.register(function* (shared) {
       if (cold) shown = ended;
       const fk = (g.project ? "p:" : "status:") + g.key;
       const dflt = !!cold || (!g.project && g.key === "term" && sideKind !== "term");
-      const folded = fk in sideFold ? sideFold[fk] : dflt;
+      const stored = fk in sideFold ? sideFold[fk] : dflt;
+      // A searched group with hits shows them; the archive pages keep their fold.
+      const folded = cold ? stored : foldOf(fk, stored, query);
       const busy = !mergedStatus && g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
       const pinnedProjects = g.projects || [];
-      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.length || "");
+      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.reduce((n, p) => n + p.rows.length, 0) || "");
       const archived = g.key === "archived";
-      const chevron = archived
-        ? `<svg class="archive-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="${folded ? "m4 2 4 4-4 4" : "m2 4 4 4 4-4"}"/></svg>` : "";
       const archiveAction = archived && (g.total || count)
         ? `<button type="button" class="archive-delete-action" data-archive-delete>${(0, shared.esc)(globalThis.CollieI18n?.t("side.deleteAllArchived") ?? "删除全部归档")}</button>` : "";
       const empty = g.key === "going" && !g.rows.length
@@ -665,12 +709,15 @@ collieApp.register(function* (shared) {
         }
         return sep + (mergedStatus && !r._leaderRendered ? renderSideRowHTML(r, { inMergedStatus: true }) : r.html);
       }).join("");
-      return `<details class="group ${g.project ? "proj" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
-        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(g, count, undefined, chevron)}</summary>${folded ? "" : archiveAction}
-        <ul class="list ${g.key === "attn" ? "attn" : ""}">${rowsHTML}${empty}${cold ? (cold.kind === sideKind && cold.next
+      const listHTML = `${rowsHTML}${empty}${cold ? (cold.kind === sideKind && cold.next
           ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.CollieI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
           : g.key !== "pinned" && ended.length > shared.RECENT_N ?
-           `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.CollieI18n?.t("side.showLess") ?? "收起") : (globalThis.CollieI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : ""}</ul>
+           `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.CollieI18n?.t("side.showLess") ?? "收起") : (globalThis.CollieI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : ""}`;
+      // 置顶 holding only projects has no list of its own to leave a gap.
+      const list = listHTML || !pinnedProjects.length ? `<ul class="list ${g.key === "attn" ? "attn" : ""}">${listHTML}</ul>` : "";
+      return `<details class="group${pinnedProjects.length ? " has-projects" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
+        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(g, count)}</summary>${folded ? "" : archiveAction}
+        ${list}
         ${folded ? "" : pinnedProjects.map(projectGroupHTML).join("")}
       </details>`;
     };

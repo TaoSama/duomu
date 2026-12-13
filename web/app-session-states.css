@@ -1,6 +1,6 @@
 
 /* sidebar: 最近 shows a few, the rest behind a row */
-.more-row { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; padding: 6px 10px 6px 42px; font-size: var(--fs-small); color: var(--t-meta); border-radius: calc(8px * var(--round)); }
+.more-row { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; padding: 6px 10px 6px calc(var(--row-px) + 36px); font-size: var(--fs-small); color: var(--t-meta); border-radius: calc(8px * var(--round)); }
 .more-row:hover { color: var(--t-secondary); background: var(--bg-3); }
 
 /* a newer web app is on the hub */
@@ -126,7 +126,8 @@
 .item .name .nm { min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; }
 .item .name .by-collie { flex: none; margin-left: auto; /* all badges line up at the right */ padding: 0 5px; border: var(--bw) solid var(--line-2); border-radius: calc(5px * var(--round)); font: var(--fw-medium) calc(var(--fs-micro) + 0.5px)/16px var(--sans, inherit); color: var(--t-meta); vertical-align: 1px; white-space: nowrap; }
 .srow, .item { --row-slot: 24px; --row-gap: 2px; }
-.srow { position: relative; --row-acts-n: 2; }
+/* --row-acts-w: the room the hover actions take at a row's right edge */
+.srow { position: relative; --row-acts-n: 2; --row-acts-w: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
 .srow:not(:has(.pin-act)) { --row-acts-n: 1; }
 .item:has(> .item-end) { padding-right: 6px; }
 .item .item-end { display: inline-flex; align-items: center; gap: var(--row-gap); }
@@ -144,16 +145,16 @@
 }
 .row-act svg { width: 14px; height: 14px; stroke-width: calc(1.7 * var(--stroke)); }
 .row-act:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
-.row-act.pin-act.on { color: var(--pin); }
+.row-act.pin-act.on { color: var(--pin-accent); }
 .row-act.pin-act.on .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
 @media (hover: hover) {
-  .srow:hover > .item { background: var(--bg-3); padding-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
+  .srow:hover > .item { background: var(--bg-3); padding-right: var(--row-acts-w); }
   .srow:hover > .item.active { background: var(--sel-bg); }
   .attn .srow:hover > .item { background: var(--attn-soft); }
   .srow:hover > .row-acts { opacity: 1; pointer-events: auto; }
 }
 .srow:has(> .item.active) > .item,
-.srow:focus-within > .item { padding-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
+.srow:focus-within > .item { padding-right: var(--row-acts-w); }
 .srow:has(> .item.active) > .row-acts,
 .srow:focus-within > .row-acts { opacity: 1; pointer-events: auto; }
 /* status view merged unread & running stream: quiet 2px unread rail */
@@ -184,11 +185,13 @@
   .srow, .item { --row-slot: 32px; --row-gap: 4px; }
   .item .sched-ico svg, .row-act svg { width: 16px; height: 16px; }
   .row-act::after { content: ""; position: absolute; inset: -6px -2px; }
-  .side[data-side-view="status"] .group summary { min-height: 44px; display: flex; align-items: center; padding: 0 10px; }
-  .side[data-side-view="status"] .group summary h2 { flex: 1; }
-  .side[data-side-view="status"] :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
-  .side[data-side-view="status"] .leader-parent-line > .leader-tree-toggle { min-width: 44px; min-height: 44px; margin-block-start: 0; }
-  body:has(.side[data-side-view="status"]) .ctx-menu .po { min-height: 44px; }
+  /* one 44px touch size in every view: all, status and one computer */
+  .side .group > summary { min-height: 44px; display: flex; align-items: center; padding-block: 0; }
+  .side .group > summary h2 { flex: 1; }
+  .side .group.proj > summary { padding-block: 0; }
+  :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
+  .leader-tree-toggle::after { content: ""; position: absolute; inset: -6px; }
+  .ctx-menu .po { min-height: 44px; }
 }
 .list .empty-hint { list-style: none; padding: 4px 0; }
 

@@ -557,3 +557,18 @@ test("the mark-all-read control shows an info dot only while unread rows exist",
   assert.equal(g.elements["#side-batch-unread-dot"].hidden, true);
   assert.match(g.elements["#side-batch-read"].title, /当前无未读会话/);
 });
+
+test("a fold clicked during a search holds for the search and never touches the saved folds", () => {
+  const fx = createSidebarFixture({ sideView: "status" });
+  fx.renderSessions();
+  fx.setQuery("repo");
+  fx.renderSessions();
+  assert.equal(fx.parseDetails()["status:going"].open, true);
+  fx.clickGroupSummary("status:going");
+  assert.equal(fx.parseDetails()["status:going"].open, false, "the click folds it at once");
+  assert.equal(fx.saved.sideFold?.["status:going"], undefined, "nothing is saved while searching");
+  fx.setQuery("");
+  fx.renderSessions();
+  assert.equal(fx.parseDetails()["status:going"].open, true, "the saved state comes back with the search cleared");
+  assert.equal(fx.saved.sideFold?.["status:going"], undefined);
+});

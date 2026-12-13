@@ -42,7 +42,7 @@ collieApp.register(function* (shared) {
     const tail = row.subTime ? " · " + row.subTime : "";
     return tail && String(sub ?? "").endsWith(tail) ? [String(sub).slice(0, -tail.length), tail] : null;
   };
-  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subHTML = "", subAccessory = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false, gitLine = false }) {
+  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subHTML = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false, gitLine = false }) {
     const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
     const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">${(0, shared.esc)(byCollie)}</span>` : nameHTML;
     const tag = href ? "a" : "button";
@@ -53,25 +53,24 @@ collieApp.register(function* (shared) {
     const classes = `${row.navIcon ? "nav-item" : "item"}${gitLine ? " item-with-git" : ""}${row.ended ? " ended" : ""}${active ? " active" : ""}${statusUnread ? " status-unread" : ""}`;
     return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name + gitTitle)}">
       ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
-      <span class="body"><div class="name">${name}</div>${subLineHTML(row, sub, subHTML, subAccessory)}</span>
+      <span class="body"><div class="name">${name}</div>${subLineHTML(row, sub, subHTML)}</span>
       ${end}</${tag}>`;
   }
-  function subLineHTML(row, sub, subHTML, subAccessory) {
+  function subLineHTML(row, sub, subHTML) {
     const split = splitSubTime(row, sub);
-    if (!split) return `<div class="sub">${subHTML || (0, shared.esc)(sub)}${subAccessory}</div>`;
-    return `<div class="sub sub-timed"><span class="sub-lead">${subHTML || (0, shared.esc)(split[0])}</span><span class="sub-time">${(0, shared.esc)(split[1])}</span>${subAccessory}</div>`;
+    if (!split) return `<div class="sub">${subHTML || (0, shared.esc)(sub)}</div>`;
+    return `<div class="sub sub-timed"><span class="sub-lead">${subHTML || (0, shared.esc)(split[0])}</span><span class="sub-time">${(0, shared.esc)(split[1])}</span></div>`;
   }
   function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin, tree, statusUnread = false, nameHTML, subHTML, unread = false }) {
     const acts = rowActsHTML(id, key, pinned, archived, canPin, unread);
-    const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
     // While searching, every row re-renders with its matched slices marked.
     const query = shared.sideQuery?.trim();
     const highlightedName = nameHTML ?? (query ? (0, shared.highlightSide)(row.name) : undefined);
     const highlightedSub = subHTML ?? (query ? (0, shared.highlightSide)(splitSubTime(row)?.[0] ?? row.sub) : undefined);
     const git = row.git ? (0, shared.sessionGitHTML)(row.git) : "";
-    const item = tree && row.owned
-      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub, subAccessory: `<span class="leader-owner">${(0, shared.esc)(byCollie)}</span>` })
-      : sessionRowHTML(row, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub });
+    // A leader's parent row reads like any Collie-sent row: the badge on the
+    // name line, the sent time at the end of the subtitle.
+    const item = sessionRowHTML(row, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub });
     const classes = `${acts || git ? "srow" : ""}${git ? " srow-with-git" : ""}${pinned ? " is-pinned" : ""}`;
     if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${git}${acts}${tree.toggle}</div>${tree.list}</li>`;
     return `<li class="${classes}">${item}${git}${acts}</li>`;

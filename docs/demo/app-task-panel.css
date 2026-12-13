@@ -510,30 +510,34 @@ a.leader-step:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-m
 .leader-step-info > small { font-size: var(--fs-small); color: var(--t-meta); font-variant-numeric: tabular-nums; }
 .leader-step > .tp-st { margin-top: 0; }
 .leader-step > svg { width: 13px; height: 13px; color: var(--t-icon); flex: none; }
+/* A leader's parent row lays out like every other row: same status slot at
+   the right edge, same badge and time placement. Its fold button sits just
+   left of the status slot, over the row, and moves aside for the row actions. */
 .leader-parent-line {
-  --leader-toggle-width: 27px;
+  --leader-toggle-width: var(--row-slot);
+  --leader-end: calc(var(--row-slot) + var(--row-gap));
+  --leader-pad-end: calc(6px + var(--leader-toggle-width) + var(--row-gap));
   display: grid;
-  position: relative;
-  grid-template-columns: minmax(0, 1fr) var(--leader-toggle-width);
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
 }
-.leader-parent-line > .item { min-width: 0; padding-inline-end: 2px; }
-.leader-parent-line .item .row-slot { width: 12px; }
-.leader-parent-line .item .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
-.leader-parent-line > .row-acts { inset-inline-end: var(--leader-toggle-width); }
-.leader-parent-line > .leader-tree-toggle { width: var(--leader-toggle-width); height: 28px; margin-block-start: 5px; }
-.leader-tree-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
-.leader-owner {
-  margin-inline-start: 6px;
-  padding-inline: 4px;
-  border: var(--bw) solid var(--line-2);
-  border-radius: calc(5px * var(--round));
-  font: var(--fw-medium) var(--fs-micro)/16px var(--sans);
+.leader-parent-line:has(> .item > .item-end > .row-slot + .row-slot) { --leader-end: calc((var(--row-slot) + var(--row-gap)) * 2); }
+.leader-parent-line:not(:has(> .item > .item-end)) { --leader-end: 0px; }
+.leader-parent-line > .item, .leader-parent-line > .leader-tree-toggle { grid-area: 1 / 1; }
+.leader-parent-line > .item > .item-end { margin-inline-start: calc(var(--leader-toggle-width) + var(--row-gap)); }
+.leader-parent-line > .item:not(:has(> .item-end)) { padding-inline-end: var(--leader-pad-end); }
+.leader-parent-line > .leader-tree-toggle {
+  position: relative; z-index: 1; justify-self: end; align-self: center;
+  width: var(--leader-toggle-width); height: var(--leader-toggle-width); min-width: 0; min-height: 0;
+  margin-inline-end: calc(6px + var(--leader-end));
 }
-.leader-parent-line:is(:focus-within, :has(> .item.active)) .leader-owner { display: none; }
+/* with the row actions showing, the fold button moves left of them */
+.leader-parent-line:is(:focus-within, :has(> .item.active)) > .leader-tree-toggle { margin-inline-end: var(--row-acts-w); }
+.leader-parent-line:is(:focus-within, :has(> .item.active)) > .item { padding-right: calc(var(--row-acts-w) + var(--leader-toggle-width) + var(--row-gap)); }
 @media (hover: hover) {
-  .leader-parent-line:hover .leader-owner { display: none; }
+  .leader-parent-line:hover > .leader-tree-toggle { margin-inline-end: var(--row-acts-w); }
+  .leader-parent-line:hover > .item { padding-right: calc(var(--row-acts-w) + var(--leader-toggle-width) + var(--row-gap)); }
 }
+.leader-tree-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
 li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border-inline-start: var(--bw) solid var(--line); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .tp-controls > .icon-btn { width: 44px; height: 44px; }

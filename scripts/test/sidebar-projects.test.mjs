@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 
 const source = readFileSync(new URL("../../web/app-sidebar-projects.js", import.meta.url), "utf8");
 
+// The lifecycle module's fold rule, over a given set of folds made during a search.
+const foldWith = (searchFold = {}) => (fk, saved, query, searched = false) => (query ? (fk in searchFold ? searchFold[fk] : searched) : saved);
 const WORKTREE_RE = /\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/.+$/;
 const repoOf = (p) => String(p || "").replace(WORKTREE_RE, "");
 
@@ -41,6 +43,8 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
     base: (p) => String(p || "").split("/").filter(Boolean).pop() || "",
     highlightSide: (s) => String(s ?? ""),
     machineName: (id) => id || "local",
+    machineOnline: (id) => id !== "down",
+    searchFold: {},
     FOLDER_SVG: '<svg class="gico"></svg>',
     rowMatchesQuery: () => true,
     projectLabelMatches: () => true,
@@ -60,7 +64,7 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
   gen.next();
   shared.projectLabelOf = api.projectLabelOf;
   shared.rowProjectKey = api.rowProjectKey;
-  return { api, saved, sideFold, toasts, markCalls, listeners, els, boxListeners, readRows, projectArchives };
+  return { api, shared, saved, sideFold, toasts, markCalls, listeners, els, boxListeners, readRows, projectArchives };
 }
 
 test("highlightSide escapes HTML and wraps every matched slice", () => {
@@ -397,7 +401,7 @@ test("P1-3: the renderer keeps a collapse/show-less entry whenever history overf
   const g = { key: "\nrepo", label: "repo", rows: [], rootRows: [], derivedRows: [], pinned: false };
   const many = Array.from({ length: 11 }, (_, i) => ({ id: "r" + i, html: "<a></a>", rank: 9 }));
   g.rows = many; g.rootRows = many;
-  const ctx = { query: "", rows: many, sideFold: {}, endedRank: 9, extAll: false, recentN: 8 };
+  const ctx = { query: "", rows: many, sideFold: {}, foldOf: foldWith(), endedRank: 9, extAll: false, recentN: 8 };
   assert.match(api.renderProjectGroup(g, ctx), /data-act="ext-more"/);
   // With everything expanded, the same overflow still renders a show-less action.
   const ctxExpanded = { ...ctx, extAll: true };
@@ -411,9 +415,9 @@ test("P1-4: a folded project is forced open during a search when it still has ma
   const rows = [{ id: "r1", html: "<a></a>", machine: "", cwd: "/repo" }];
   const g = { key: "\n/repo", label: "repo", rows, rootRows: rows, derivedRows: [], pinned: false };
   const folded = { "p:\n/repo": true };
-  const closed = api.renderProjectGroup(g, { query: "", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });
+  const closed = api.renderProjectGroup(g, { query: "", rows, sideFold: folded, foldOf: foldWith(), endedRank: 9, extAll: false, recentN: 8 });
   assert.doesNotMatch(closed, /\bopen\b/);
-  const searched = api.renderProjectGroup(g, { query: "repo", rows, sideFold: folded, endedRank: 9, extAll: false, recentN: 8 });
+  const searched = api.renderProjectGroup(g, { query: "repo", rows, sideFold: folded, foldOf: foldWith(), endedRank: 9, extAll: false, recentN: 8 });
   assert.match(searched, /\bopen\b/);
 });
 
@@ -421,7 +425,8 @@ test("sidebar search outer field starts at the navigation icon column", () => {
   const css = readFileSync(new URL("../../web/app-sidebar-projects.css", import.meta.url), "utf8");
   const rule = css.match(/\.side-search-row\s*\{([^}]*)\}/);
   assert.ok(rule, ".side-search-row rule must exist");
-  assert.match(rule[1], /padding-inline-start:\s*var\(--row-px\)/);
+  // Both edges sit at the row inset, so the row's right edge lines up with the group titles too.
+  assert.match(rule[1], /padding-inline:\s*var\(--row-px\)/);
 });
 
 test("sidebar search input keeps no border, outline or focus shadow so only the field shows one bubble", () => {
@@ -434,4 +439,34 @@ test("sidebar search input keeps no border, outline or focus shadow so only the 
   assert.match(css, /\.side-search-field input:focus\s*\{\s*box-shadow:\s*none/);
   // The wrapping field still owns the visible focus state.
   assert.match(css, /\.side-search-field:focus-within\s*\{[^}]*box-shadow:\s*var\(--sel-ring\)/);
+});
+
+test("a project or derived fold made during a search holds for the search only", () => {
+  const { api, shared, saved, boxListeners } = loadModule();
+  const derived = { id: "d1", html: "<a></a>", machine: "", cwd: "/repo/.worktrees/x" };
+  const rows = [{ id: "r1", html: "<a></a>", machine: "", cwd: "/repo" }, derived];
+  const g = { key: "\n/repo", label: "repo", rows, rootRows: [rows[0]], derivedRows: [derived], pinned: false };
+  const ctx = (query) => ({ query, rows, sideFold: {}, foldOf: foldWith(shared.searchFold), endedRank: 9, extAll: false, recentN: 8 });
+  shared.searchFold["p:\n/repo"] = true;
+  assert.doesNotMatch(api.renderProjectGroup(g, ctx("repo")), /data-dflt="0" open/);
+  delete shared.searchFold["p:\n/repo"];
+  assert.match(api.renderProjectGroup(g, ctx("repo")), /class="derived-group" data-derived="\n\/repo" open/);
+  // Folding the derived group while searching keeps it apart from its saved state.
+  api.sideQuery = "repo";
+  const toggle = boxListeners.find((l) => l.type === "toggle").fn;
+  const det = { open: false, dataset: { derived: "\n/repo" } };
+  det.closest = () => det;
+  toggle({ target: det });
+  assert.equal(saved.sideDerivedOpen, undefined);
+  assert.doesNotMatch(api.renderProjectGroup(g, ctx("repo")), /class="derived-group" data-derived="\n\/repo" open/);
+});
+
+test("a project on a computer that is down is marked for the read-only notice, even with one computer", () => {
+  const { api } = loadModule();
+  const rows = [{ id: "r1", html: "<a></a>", machine: "down", cwd: "/repo" }];
+  const g = { key: "down\n/repo", machine: "down", label: "repo", rows, rootRows: rows, derivedRows: [], pinned: true };
+  const html = api.renderProjectGroup(g, { query: "", rows, sideFold: {}, foldOf: foldWith(), endedRank: 9, extAll: false, recentN: 8 });
+  assert.match(html, /<details class="group proj" data-machine-offline="down"/);
+  const up = api.renderProjectGroup({ ...g, machine: "" }, { query: "", rows, sideFold: {}, foldOf: foldWith(), endedRank: 9, extAll: false, recentN: 8 });
+  assert.doesNotMatch(up, /data-machine-offline/);
 });

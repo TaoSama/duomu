@@ -32,7 +32,6 @@
 .sub.sub-timed { display: flex; }
 .sub-timed .sub-lead { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sub-timed .sub-time { flex: none; white-space: pre; }
-.sub-timed > .leader-owner { flex: none; }
 .nav-collie-wrap { position: relative; min-width: 0; }
 .nav-right { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 /* Reserve 4px inline room for .dot.working::after (inset: -4px) so the spinning
@@ -71,14 +70,14 @@
 
 .side-scroll { flex: 1; overflow: auto; padding: 0 8px 16px; border-top: var(--bw) solid var(--line); margin-top: 4px; }
 .group { margin-top: 14px; }
-.group h2, .group :is(summary, .group-label) {
+.group h2, .group > :is(summary, .group-label) {
   font-size: var(--fs-group); font-weight: var(--fw-group); text-transform: var(--tt-group); letter-spacing: calc(var(--ls-caps) * 2);
   color: var(--t-group); margin: 0; padding: 0 10px 6px; list-style: none;
 }
-.group summary { cursor: pointer; }
-.side[data-side-view="status"] .group summary:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; border-radius: calc(6px * var(--round)); }
-.group summary::-webkit-details-marker { display: none; }
-.group :is(summary, .group-label) h2 { padding: 0; display: inline; }
+.group > summary { cursor: pointer; }
+.side[data-side-view="status"] .group > summary:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; border-radius: calc(6px * var(--round)); }
+.group > summary::-webkit-details-marker { display: none; }
+.group > :is(summary, .group-label) h2 { padding: 0; display: inline; }
 .count { font-weight: var(--fw-medium); margin-left: 4px; }
 .list { list-style: none; margin: 0; padding: 0; }
 .empty-hint { margin: 2px 10px; color: var(--t-empty); font-size: var(--fs-meta); }
@@ -97,12 +96,20 @@
    row that scrolls sideways on its own, so the kinds always show and an
    overflowing strip fades at its right edge. The row lines up with the search
    field and the group titles above and below it. */
-.side-filter-row { display: flex; gap: 8px; min-width: 0; padding-inline-start: var(--row-px); }
+.side-filter-row { display: flex; gap: 8px; min-width: 0; padding-inline: var(--row-px); }
 .side-views, .side-chips { display: flex; align-items: center; gap: 2px; padding: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; min-width: 0; height: var(--seg-h); border-radius: calc(9px * var(--round)); background: var(--bg-3); }
 .side-views::-webkit-scrollbar, .side-chips::-webkit-scrollbar { display: none; }
 /* the fade rides the right edge of the scrolled content without dimming the strip's own track */
 .side-views::after, .side-chips::after { content: ""; position: sticky; right: 0; flex: none; align-self: stretch; width: 20px; margin-left: -20px; margin-right: -2px; border-radius: 0 calc(7px * var(--round)) calc(7px * var(--round)) 0; background: linear-gradient(to right, transparent, var(--bg-3)); pointer-events: none; opacity: 0; transition: opacity .12s; }
 .side-views.more-right::after, .side-chips.more-right::after { opacity: 1; }
+/* On a phone the strips are mostly slid by finger: the fade is wider and the
+   left edge fades too once the strip has moved, so either side that hides
+   more says so; at an end its fade goes. */
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .side-views::before, .side-chips::before { content: ""; position: sticky; left: 0; z-index: 1; flex: none; align-self: stretch; width: 28px; margin-left: -2px; margin-right: -28px; border-radius: calc(7px * var(--round)) 0 0 calc(7px * var(--round)); background: linear-gradient(to left, transparent, var(--bg-3)); pointer-events: none; opacity: 0; transition: opacity .12s; }
+  .side-views.more-left::before, .side-chips.more-left::before { opacity: 1; }
+  .side-views::after, .side-chips::after { width: 28px; margin-left: -28px; }
+}
 .side-views { flex: 0 0 calc(58% - 4px); }
 .side-views:has(+ .side-chips[hidden]) { flex: 1 1 auto; }
 .side-chips { flex: 1 1 0; }
@@ -120,10 +127,10 @@
 .side-chips .k { font-variant-numeric: tabular-nums; }
 .side-chips .on .k { color: inherit; }
 #side-groups > .group:first-child { margin-top: 10px; }
-.group :is(summary, .group-label) h2 { display: flex; align-items: baseline; min-width: 0; }
+.group > :is(summary, .group-label) h2 { display: flex; align-items: baseline; min-width: 0; }
 .gname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group :is(summary, .group-label) .count, .gon { flex: none; }
-.group :is(summary, .group-label) .count-dual {
+.group > :is(summary, .group-label) .count, .gon { flex: none; }
+.group > :is(summary, .group-label) .count-dual {
   display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; margin-left: 6px; min-width: 0;
   font-variant-numeric: tabular-nums; text-transform: none; letter-spacing: 0;
 }
@@ -133,18 +140,18 @@
 .cd-idle { color: var(--t-meta); font-weight: var(--fw-normal); }
 .gon { margin-left: 6px; font-weight: var(--fw-normal); }
 /* a project: its folder and name, like a list row */
-.group.proj :is(summary, .group-label) { padding-top: 4px; }
-.group.proj :is(summary, .group-label) h2 { align-items: center; font-size: var(--fs-proj); font-weight: var(--fw-medium); color: var(--t-proj); text-transform: none; letter-spacing: 0; }
+.group.proj > :is(summary, .group-label) { padding-top: 4px; }
+.group.proj > :is(summary, .group-label) h2 { align-items: center; font-size: var(--fs-proj); font-weight: var(--fw-medium); color: var(--t-proj); text-transform: none; letter-spacing: 0; }
 .group.proj .gon { font-size: calc(var(--fs-small) + 0.5px); color: var(--t-meta); }
 .gico { flex: none; width: 16px; height: 16px; margin-right: 8px; fill: none; stroke: currentColor; stroke-width: calc(1.6 * var(--stroke)); stroke-linejoin: round; }
 /* folding: a quiet chevron, there while folded or pointed at */
-.group summary h2::after {
+.group > summary h2::after {
   content: ""; flex: none; align-self: center; width: 4px; height: 4px; margin-left: 7px;
   border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: translateY(-1px) rotate(45deg);
   opacity: 0; transition: opacity .12s, transform .12s;
 }
-.group summary:hover h2::after { opacity: .8; }
-.group:not([open]) summary h2::after { opacity: .8; transform: rotate(-45deg); }
+.group > summary:hover h2::after { opacity: .8; }
+.group:not([open]) > summary h2::after { opacity: .8; transform: rotate(-45deg); }
 /* the sidebar's edge: drag to resize */
 .side-grip { position: absolute; top: 0; bottom: 0; right: -4px; width: 8px; z-index: 5; cursor: col-resize; touch-action: none; }
 

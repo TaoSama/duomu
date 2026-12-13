@@ -94,7 +94,7 @@ test("a project row shows its computer with a status dot and its sessions led by
     { id: "3", kind: "claude", rank: 1, html: "" }, { id: "4", bucket: "term", term: "logs", rank: 1, html: "" },
   ];
   const g = { key: "mac\nshop", machine: "mac", label: "shop", rows, rootRows: rows, derivedRows: [], pinned: false };
-  const html = api.renderProjectGroup(g, { query: "", rows, sideFold: {}, endedRank: 9, extAll: false, recentN: 8 });
+  const html = api.renderProjectGroup(g, { query: "", rows, sideFold: {}, foldOf: (_fk, saved) => saved, endedRank: 9, extAll: false, recentN: 8 });
   assert.match(html, /<span class="proj-machine offline"[^>]*><span class="dot offline"><\/span><span class="pm-name">macbook<\/span><\/span>/);
   // The tag carries the computer's own color (grey while it is offline, from the CSS).
   assert.match(html, /<span class="proj-machine offline" style="--mc: var\(--topic-2\)"/);
@@ -266,4 +266,22 @@ test("signing out forgets the saved rows", () => {
   assert.equal(store.data.sideOfflineCache, undefined);
   shared.state.machines = machines.map((m) => (m.id === "mac" ? { ...m, online: false } : m));
   assert.deepEqual(api.withOfflineCache([], render), []);
+});
+
+test("a cached row links nowhere, so it cannot be opened in a new tab either", () => {
+  const machines = [{ id: "", name: "devbox", local: true }, { id: "mac", name: "macbook", online: true }];
+  const shared = offlineShared(machines);
+  const { api } = load("app-sidebar-offline.js", shared);
+  const linked = (r) => `<li><a class="item"${r.attrs} href="#/p/${r.id}" title="x">t</a></li>`;
+  api.withOfflineCache([row("b", "mac")], linked);
+  machines[1] = { ...machines[1], online: false };
+  const [cached] = api.withOfflineCache([], linked);
+  assert.equal(cached.offlineCache, true);
+  assert.doesNotMatch(cached.html, /href=/);
+  assert.match(cached.html, /<a class="item" data-row="b" data-offline-cache="macbook" title="x">/);
+  // Rows that bring their own HTML lose the link the same way.
+  const [own] = api.markOffline([{ id: "o", machine: "mac", html: '<li><a class="item" data-row="o" href="#/x/o">t</a></li>' }]);
+  assert.doesNotMatch(own.html, /href=/);
+  const css = readWeb("app-sidebar-select.css");
+  assert.match(css, /\.item\[data-offline-cache\] \.dot, \.item\[data-offline-cache\] \.dot::after \{ animation: none; \}/);
 });

@@ -226,10 +226,16 @@ collieApp.register(function* (shared) {
       // DOM; only what differs from the default is kept.
       ev.preventDefault();
       const folded = det.open;
-      if (folded === (det.dataset.dflt === "1")) delete shared.sideFold[fold]; else shared.sideFold[fold] = folded;
-      shared.store.set("sideFold", shared.sideFold);
       const group = fold.replace(/^status:/, "");
-      if (!folded && (group === "stopped" || group === "archived")) (0, shared.loadLifecycle)(group);
+      const lifecyclePage = group === "stopped" || group === "archived";
+      // A fold made while searching lasts only as long as the search; the
+      // archive pages keep their saved fold, as they do while drawn.
+      if (shared.sideQuery?.trim() && !lifecyclePage) shared.searchFold[fold] = folded;
+      else {
+        if (folded === (det.dataset.dflt === "1")) delete shared.sideFold[fold]; else shared.sideFold[fold] = folded;
+        shared.store.set("sideFold", shared.sideFold);
+      }
+      if (!folded && lifecyclePage) (0, shared.loadLifecycle)(group);
     } else if (ev.target.closest("[data-archive-delete]")) {
       (0, shared.deleteArchivedSession)(null, ev.target.closest("[data-archive-delete]")).catch((err) => (0, shared.toast)(err.message, "attn"));
       return;
