@@ -35,8 +35,14 @@ function loadPresence() {
   return shared;
 }
 
-test("compact ended worker index becomes placeholder records in sup.workers", () => {
+test("normSup defaults a missing leaders field to an empty array", () => {
   const shared = loadPresence();
+  const out = shared.normSup({ entries: [], router: {} });
+  assert.ok(Array.isArray(out.leaders), "leaders must be defined for a hub that has never run a leader");
+  assert.equal(out.leaders.length, 0);
+});
+
+test("compact ended worker index becomes placeholder records in sup.workers", () => {  const shared = loadPresence();
   const out = shared.normSup({
     workers: [{ name: "live", ended: false }],
     ended_worker_index: [
