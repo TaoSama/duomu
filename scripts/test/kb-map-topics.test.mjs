@@ -129,3 +129,99 @@ test("an empty knowledge base shows the empty state instead of a map", async () 
   await shared.renderKBMap();
   assert.match(hosts.get("kb-map-inner").innerHTML, /kb-empty/);
 });
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const button = (attrs) => {
+  const b = { id: "", dataset: {}, ...attrs, hasAttribute: (name) => name in (attrs.attrs || {}), closest: (sel) => (sel === "button" ? b : null) };
+  return b;
+};
+
+test("the view switch leaves the shown view alone, and a view picked again starts unselected", async () => {
+  const { shared, hosts, dispatch } = topicsHarness();
+  let reads = 0;
+  const topics = fixture();
+  shared.api = async (path) => (path === "/api/kb/map" ? (reads++, { topics }) : path === "/api/kb/tree" ? { nodes: [], tree: {} } : {});
+  await shared.renderKBMap();
+  const inner = hosts.get("kb-map-inner"), panel = hosts.get("kb-map-inspector");
+  const big = inner.innerHTML.match(/data-kbm-node="(m\d+)"[^>]*aria-label="Big · 9"/)[1];
+  dispatch("click", { closest: (sel) => (sel.includes("data-kbm-node") ? { dataset: { kbmNode: big } } : null) });
+  assert.match(panel.innerHTML, /<h2>Big<\/h2>/);
+  const drawn = inner.innerHTML;
+  dispatch("click", button({ dataset: { kbMapMode: "topics" } }));
+  await tick();
+  assert.equal(inner.innerHTML, drawn, "picking the view shown redraws nothing");
+  assert.match(panel.innerHTML, /<h2>Big<\/h2>/, "and keeps the selection");
+  dispatch("click", button({ dataset: { kbMapMode: "tree" } }));
+  await tick();
+  dispatch("click", button({ dataset: { kbMapMode: "topics" } }));
+  await tick();
+  assert.match(inner.innerHTML, /aria-label="Knowledge · by topic" aria-pressed="true"/, "the root is selected again");
+  assert.doesNotMatch(panel.innerHTML, /<h2>Big<\/h2>/);
+  assert.equal(reads, 1, "the topics are read once");
+});
+
+test("a failed read offers a retry; the zoom control and the panel wait for a map", async () => {
+  const { shared, hosts, dispatch } = topicsHarness();
+  let fail = true;
+  const topics = fixture();
+  shared.api = async (path) => {
+    if (path !== "/api/kb/map") return {};
+    if (fail) throw new Error("HTTP 500");
+    return { topics };
+  };
+  await shared.renderKBMap();
+  const body = hosts.get("auto-body").innerHTML;
+  assert.match(body, /class="kb-map-zoom" hidden/);
+  assert.match(body, /id="kb-map-inspector" hidden/);
+  assert.match(hosts.get("kb-map-inner").innerHTML, /HTTP 500[\s\S]*data-kb-map-retry/);
+  assert.notEqual(hosts.get("kb-map-zoom")?.hidden, false);
+  fail = false;
+  dispatch("click", button({ attrs: { "data-kb-map-retry": "" } }));
+  for (let i = 0; i < 5; i++) await tick();
+  assert.match(hosts.get("kb-map-inner").innerHTML, /class="kbm-svg"/);
+  assert.equal(hosts.get("kb-map-zoom").hidden, false);
+  assert.equal(hosts.get("kb-map-inspector").hidden, false);
+});
+
+test("an empty knowledge base keeps the zoom control and the panel hidden", async () => {
+  const { shared, hosts } = topicsHarness([]);
+  await shared.renderKBMap();
+  assert.match(hosts.get("kb-map-inner").innerHTML, /kb-empty/);
+  assert.notEqual(hosts.get("kb-map-zoom")?.hidden, false);
+  assert.notEqual(hosts.get("kb-map-inspector")?.hidden, false);
+});
+
+test("back leaves the map while its first read is still pending", async () => {
+  const { shared, hosts, dispatch, calls } = topicsHarness();
+  const slow = Promise.withResolvers();
+  const entries = [];
+  shared.api = async (path) => {
+    calls.push([path]);
+    if (path === "/api/kb/map") return slow.promise;
+    if (path.startsWith("/api/kb/entries")) { entries.push(path); return { entries: [] }; }
+    return {};
+  };
+  shared.replaceHash = (hash) => { shared.location.hash = hash; };
+  const map = shared.renderKBMap();
+  assert.match(hosts.get("kb-map-inner").innerHTML, /Loading|加载中/);
+  dispatch("click", button({ id: "kb-map-back" }));
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(shared.location.hash, "#/auto/kb");
+  assert.ok(entries.length, "the library loads");
+  const library = hosts.get("auto-body").innerHTML;
+  slow.resolve({ topics: fixture() });
+  await map;
+  assert.equal(hosts.get("auto-body").innerHTML, library, "the late map does not come back");
+});
+
+test("the view switch is a radio group that arrows move", async () => {
+  const { shared, hosts, dispatch } = topicsHarness();
+  shared.api = async (path) => (path === "/api/kb/map" ? { topics: fixture() } : path === "/api/kb/tree" ? { nodes: [], tree: {} } : {});
+  await shared.renderKBMap();
+  assert.match(hosts.get("auto-body").innerHTML, /role="radio" aria-checked="true" tabindex="0" class="on" data-kb-map-mode="topics"/);
+  const radio = { dataset: { kbMapMode: "topics" }, closest: (sel) => (sel.includes("data-kb-map-mode") ? radio : null) };
+  dispatch("keydown", radio, { key: "ArrowRight" });
+  for (let i = 0; i < 3; i++) await tick();
+  assert.equal(shared.kbState.map.mode, "tree");
+  assert.match(hosts.get("auto-body").innerHTML, /role="radio" aria-checked="true" tabindex="0" class="on" data-kb-map-mode="tree"/);
+});

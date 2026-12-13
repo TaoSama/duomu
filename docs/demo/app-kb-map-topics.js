@@ -10,6 +10,7 @@ collieApp.register(function* (shared) {
   yield {
     get renderKBTopics() { return renderKBTopics; },
     get kbTopicsZoom() { return zoomButton; },
+    get kbTopicsReset() { return reset; },
   };
 
   const { esc } = shared;
@@ -22,15 +23,19 @@ collieApp.register(function* (shared) {
 
   // One view at a time: the tree it draws (folding lives on its nodes), the layout, the shift that keeps a toggled
   // node in place, the zoom, the selected node.
-  const view = { data: null, root: null, L: null, shift: { x: 0, y: 0 }, zoom: 1, sel: "", fitted: false, byId: new Map(), parents: new Map() };
+  const view = { data: null, root: null, L: null, at: new Map(), shift: { x: 0, y: 0 }, zoom: 1, sel: "", fitted: false, byId: new Map(), parents: new Map() };
   let bound = false;
 
   const host = () => shared.$("#kb-map-canvas");
   const inner = () => shared.$("#kb-map-inner");
 
+  // One of loading, failed (app-kb-map.js shows the error and a retry), empty, or the map; the zoom control and the
+  // panel only come with a map.
   async function renderKBTopics(isCurrent) {
     const st = h().state;
     if (!st.map.topics) {
+      const el = inner();
+      if (el) el.innerHTML = `<div class="kb-empty" role="status"><p>${esc(h().tt("common.loading", "加载中…"))}</p></div>`;
       const data = await h().api.map();
       if (!isCurrent()) return;
       st.map.topics = data.topics || [];
@@ -46,13 +51,18 @@ collieApp.register(function* (shared) {
       const el = inner();
       if (el) el.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${shared.ico("lightbulb")}</div>
         <h3>${esc(h().tt("kb.mapTopicsEmpty", "暂无主题"))}</h3><p>${esc(h().tt("kb.mapTopicsEmptyBody", ""))}</p></div>`;
-      host()?.classList?.add("kbm-empty");
       return;
     }
+    for (const sel of [".kb-map-zoom", "#kb-map-inspector"]) { const el = shared.$(sel); if (el) el.hidden = false; }
     relayout();
     draw();
     panel();
     firstFit();
+  }
+
+  /** The next render rebuilds the map: unselected, folded as at first, fitted around the root. */
+  function reset() {
+    view.data = null;
   }
 
   function index() {
@@ -64,12 +74,16 @@ collieApp.register(function* (shared) {
   /** A new layout, moved so the node `keep` (its drawn place before the change) stays where it was. */
   function relayout(keep) {
     view.L = M().layout(view.root);
-    const p = keep && view.L.placed.find((x) => x.node.id === keep.id);
+    view.at = new Map(view.L.placed.map((x) => [x.node.id, x]));
+    const p = keep && view.at.get(keep.id);
     if (p) view.shift = { x: keep.x - p.x, y: keep.y - p.y };
   }
 
+  // Nothing picked means the root.
+  const isSel = (id) => id === (view.sel || view.root.id);
+
   const drawnOf = (id) => {
-    const p = view.L?.placed.find((x) => x.node.id === id);
+    const p = view.at?.get(id);
     return p ? { id, x: p.x + view.shift.x, y: p.y + view.shift.y } : null;
   };
 
@@ -89,35 +103,42 @@ collieApp.register(function* (shared) {
     return n.meta ? `${n.title} · ${n.meta}` : n.title;
   }
 
+  /** The selection ring: around the root's disc, or around a box. */
+  function ring(n, p) {
+    const { w, h: ht } = p.box;
+    return n.kind === "root"
+      ? `<circle class="kbm-ring" cx="${w / 2}" cy="${ht / 2}" r="58" fill="none" stroke="var(--info)" stroke-width="2.2"/>`
+      : `<rect class="kbm-ring" x="-3" y="-3" width="${w + 6}" height="${ht + 6}" rx="${ht / 2 + 3}" fill="none" stroke="var(--fg)" stroke-width="2.2"/>`;
+  }
+
   function shape(n, p, selected) {
     const { w, h: ht } = p.box, c = TONE[n.tone];
-    const ring = selected ? `<rect x="-3" y="-3" width="${w + 6}" height="${ht + 6}" rx="${ht / 2 + 3}" fill="none" stroke="var(--fg)" stroke-width="2.2"/>` : "";
+    const sel = selected ? ring(n, p) : "";
     switch (n.kind) {
       case "root":
         return `<circle cx="${w / 2}" cy="${ht / 2}" r="62" fill="none" stroke="var(--fg)" stroke-opacity=".1" stroke-width="8"/>
           <circle cx="${w / 2}" cy="${ht / 2}" r="54" fill="var(--fg)"/>
           ${icon("lightbulb", w / 2 - 11, ht / 2 - 36, 22, 2, "var(--bg)")}
           <text x="${w / 2}" y="${ht / 2 + 7}" text-anchor="middle" font-size="17" font-weight="650" fill="var(--bg)">${esc(M().clip(n.title, 17, 650, 96))}</text>
-          <text x="${w / 2}" y="${ht / 2 + 25}" text-anchor="middle" font-size="11" fill="var(--bg)" fill-opacity=".7">${esc(n.meta)}</text>
-          ${selected ? `<circle cx="${w / 2}" cy="${ht / 2}" r="58" fill="none" stroke="var(--info)" stroke-width="2.2"/>` : ""}`;
+          <text x="${w / 2}" y="${ht / 2 + 25}" text-anchor="middle" font-size="11" fill="var(--bg)" fill-opacity=".7">${esc(n.meta)}</text>${sel}`;
       case "branch":
         return `<rect width="${w}" height="${ht}" rx="22" fill="${c}"/>
           <circle cx="22" cy="${ht / 2}" r="14" fill="var(--bg)" fill-opacity=".22"/>
           ${icon("lightbulb", 13, ht / 2 - 9, 18, 2.2, "var(--bg)")}
           <text x="44" y="${ht / 2 + 5.5}" font-size="15" font-weight="650" fill="var(--bg)">${esc(p.box.lines[0])}</text>
-          <text x="${w - 16}" y="${ht / 2 + 4.5}" text-anchor="end" font-size="12" font-weight="600" fill="var(--bg)" fill-opacity=".85">${esc(n.meta)}</text>${ring}`;
+          <text x="${w - 16}" y="${ht / 2 + 4.5}" text-anchor="end" font-size="12" font-weight="600" fill="var(--bg)" fill-opacity=".85">${esc(n.meta)}</text>${sel}`;
       case "point": {
         const label = M().pointKindLabel(n.point.kind), tag = M().tw(label, 11, 600) + 14, warn = M().pointWarns(n.point.kind);
         return `<rect width="${w}" height="${ht}" rx="8" fill="var(--bg)" stroke="var(--line)"/>
           <rect x="8" y="6" width="${tag}" height="16" rx="8" fill="${warn ? "var(--attn-soft)" : tint(c, 14)}"/>
           <text x="${8 + tag / 2}" y="17.6" text-anchor="middle" font-size="11" font-weight="600" fill="${warn ? "var(--attn)" : "var(--fg-2)"}">${esc(label)}</text>
-          ${p.box.lines.map((l, i) => `<text x="${8 + tag + 8}" y="${18.5 + i * 17}" font-size="12" fill="var(--fg)">${esc(l)}</text>`).join("")}${ring}`;
+          ${p.box.lines.map((l, i) => `<text x="${8 + tag + 8}" y="${18.5 + i * 17}" font-size="12" fill="var(--fg)">${esc(l)}</text>`).join("")}${sel}`;
       }
       default:
         return `<rect width="${w}" height="${ht}" rx="14" fill="${tint(c, 13)}"/>
           ${icon(n.icon === "light" ? "lightbulb" : "book-open", 9, ht / 2 - 7, 14, 2, c)}
           <text x="28" y="${ht / 2 + 4.3}" font-size="12.5" font-weight="600" fill="var(--fg)">${esc(p.box.lines[0])}</text>
-          ${n.meta ? `<text x="${w - 12}" y="${ht / 2 + 4}" text-anchor="end" font-size="11" fill="var(--fg-3)">${esc(n.meta)}</text>` : ""}${ring}`;
+          ${n.meta ? `<text x="${w - 12}" y="${ht / 2 + 4}" text-anchor="end" font-size="11" fill="var(--fg-3)">${esc(n.meta)}</text>` : ""}${sel}`;
     }
   }
 
@@ -130,7 +151,7 @@ collieApp.register(function* (shared) {
     const nodes = [];
     for (const p of L.placed) {
       // Nothing picked means the root: its panel shows and it draws as selected.
-      const n = p.node, sel = n.id === (view.sel || view.root.id);
+      const n = p.node, sel = isSel(n.id);
       const expanded = n.kids.length && p.depth > 0 ? ` aria-expanded="${!n.collapsed}"` : "";
       nodes.push(`<g class="kbm-node" data-kbm-node="${n.id}" role="button" tabindex="0" aria-label="${esc(spoken(n))}" aria-pressed="${sel}"${expanded} style="transform:translate(${p.x}px,${p.y - p.box.h / 2}px)"><g>${shape(n, p, sel)}</g></g>`);
       if (n.kids.length && p.depth > 0) {
@@ -139,7 +160,7 @@ collieApp.register(function* (shared) {
         const tx = R ? p.x + p.box.w + 11 : p.x - 11;
         const label = t(n.collapsed ? "kb.mapExpand" : "kb.mapCollapse", n.collapsed ? "展开「{name}」" : "收起「{name}」", { name: n.title });
         nodes.push(`<g class="kbm-toggle" data-kbm-toggle="${n.id}" role="button" aria-label="${esc(label)}" style="transform:translate(${tx}px,${p.y}px)">
-          <rect class="kbm-toggle-hit" x="${-r - 6}" y="-15" width="${2 * r + 12}" height="30" fill="transparent"/>
+          <rect class="kbm-toggle-hit" x="${-r - 6}" y="-15" width="${2 * r + 12}" height="30" fill="transparent" style="--kbm-hw:${r + 6}px"/>
           <rect x="${-r}" y="-9" width="${2 * r}" height="18" rx="9" fill="${n.collapsed ? TONE[n.tone] : "var(--bg)"}" stroke="${TONE[n.tone]}" stroke-width="1.3"/>
           <text y="3.6" text-anchor="middle" font-size="10" font-weight="650" fill="${n.collapsed ? "var(--bg)" : TONE[n.tone]}">${lab}</text></g>`);
       }
@@ -150,17 +171,19 @@ collieApp.register(function* (shared) {
   const keyOf = (g) => ["node", "toggle", "edge"].map((k) => g.getAttribute(`data-kbm-${k}`) && `${k}:${g.getAttribute(`data-kbm-${k}`)}`).find(Boolean);
 
   // Draws the map. Nodes and links that were already on screen slide from where they were (transform and path `d`
-  // transitions, kept off under reduced motion), as when a branch opens or closes.
+  // transitions, kept off under reduced motion), as when a branch opens or closes. A focused node keeps the focus.
   function draw() {
     const el = inner(), L = view.L;
     if (!el || !L) return;
+    const focused = document.activeElement?.closest?.("#kb-map-inner [data-kbm-node]")?.dataset.kbmNode;
     const before = new Map();
     for (const g of el.querySelectorAll?.("[data-kbm-node],[data-kbm-toggle],[data-kbm-edge]") || []) {
       before.set(keyOf(g), g.style?.transform || g.getAttribute("d"));
     }
     el.classList?.add("kbm-pad");
     el.innerHTML = `<svg data-map="" class="kbm-svg" role="group" aria-label="${esc(h().tt("kb.mapLabel", "思维导图：{name}", { name: view.root.title }))}"
-      style="width:${L.width * view.zoom}px;height:${L.height * view.zoom}px" viewBox="${view.shift.x} ${view.shift.y} ${L.width} ${L.height}" overflow="visible">${drawing()}</svg>`;
+      style="--kbm-zoom:${view.zoom};width:${L.width * view.zoom}px;height:${L.height * view.zoom}px" viewBox="${view.shift.x} ${view.shift.y} ${L.width} ${L.height}" overflow="visible">${drawing()}</svg>`;
+    if (focused) el.querySelector?.(`[data-kbm-node="${focused}"]`)?.focus?.({ preventScroll: true });
     if (!before.size) return;
     const moving = [];
     for (const g of el.querySelectorAll?.("[data-kbm-node],[data-kbm-toggle],[data-kbm-edge]") || []) {
@@ -217,6 +240,7 @@ collieApp.register(function* (shared) {
     view.zoom = z;
     const svg = inner()?.querySelector?.("svg[data-map]");
     if (svg && view.L) {
+      svg.style.setProperty?.("--kbm-zoom", String(z));
       svg.style.width = `${view.L.width * z}px`;
       svg.style.height = `${view.L.height * z}px`;
     }
@@ -253,13 +277,20 @@ collieApp.register(function* (shared) {
       el.scrollTop -= (view.shift.y - before.y) * view.zoom;
     }
   }
+  // Picking moves the selection ring and nothing else: the node clicked stays in the document, so a double click
+  // still reaches it, and the focus stays put.
   function select(id) {
-    // The redraw replaces the nodes; a node picked from the keyboard keeps the focus.
-    const focused = document.activeElement?.closest?.("#kb-map-inner [data-kbm-node]")?.dataset.kbmNode;
+    const was = view.sel || view.root.id;
     view.sel = id;
-    draw();
+    if (id !== was) for (const nid of [was, id]) {
+      const g = inner()?.querySelector?.(`[data-kbm-node="${nid}"]`), p = view.at.get(nid);
+      if (!g || !p) continue;
+      const on = isSel(nid);
+      g.setAttribute("aria-pressed", String(on));
+      g.querySelector?.(".kbm-ring")?.remove();
+      if (on) g.firstElementChild?.insertAdjacentHTML?.("beforeend", ring(p.node, p));
+    }
     panel();
-    if (focused) inner()?.querySelector?.(`[data-kbm-node="${focused}"]`)?.focus();
   }
   /** Opened from the side panel: its branch opens, and the map brings it to the middle. */
   function reveal(id) {
@@ -270,7 +301,7 @@ collieApp.register(function* (shared) {
     relayout(drawnOf(id));
     draw();
     panel();
-    const el = host(), p = view.L.placed.find((x) => x.node.id === id);
+    const el = host(), p = view.at.get(id);
     if (!el || !p) return;
     const o = origin(el);
     el.scrollTo?.({ left: o.px + (p.x + p.box.w / 2) * view.zoom - el.clientWidth / 2, top: o.py + p.y * view.zoom - el.clientHeight / 2,
@@ -281,6 +312,25 @@ collieApp.register(function* (shared) {
     if (!aside || !view.root) return;
     aside.classList?.add("kbm-panel");
     aside.innerHTML = shared.kbTopicsPanel(view.byId.get(view.sel) || view.root, view.root, view.parents);
+  }
+
+  /** What a click hit. On a phone the toggles' transparent targets outgrow their buttons (app-kb-map.css): a tap on a
+   *  toggle's button toggles it, a tap on a node's shape picks the node, and elsewhere where targets overlap the
+   *  toggle whose button is nearest wins. */
+  function target(ev) {
+    const tg = ev.target?.closest?.("#kb-map-inner [data-kbm-toggle]");
+    if (!tg) return { nd: ev.target?.closest?.("#kb-map-inner [data-kbm-node]") };
+    if (!ev.target.classList?.contains("kbm-toggle-hit") || !document.elementsFromPoint || ev.clientX == null) return { tg };
+    const under = document.elementsFromPoint(ev.clientX, ev.clientY);
+    const nd = under.map((e) => e.closest?.("#kb-map-inner [data-kbm-node]")).find(Boolean);
+    if (nd) return { nd };
+    const dist = (g) => {
+      const r = (g.querySelector("rect:not(.kbm-toggle-hit)") || g).getBoundingClientRect();
+      return Math.hypot(r.left + r.width / 2 - ev.clientX, r.top + r.height / 2 - ev.clientY);
+    };
+    const near = under.filter((e) => e.classList?.contains("kbm-toggle-hit")).map((e) => { const g = e.closest("[data-kbm-toggle]"); return [g, dist(g)]; })
+      .reduce((a, b) => (b[1] < a[1] ? b : a), [tg, Infinity]);
+    return { tg: near[0] };
   }
 
   function bind() {
@@ -295,9 +345,8 @@ collieApp.register(function* (shared) {
     document.addEventListener("click", (ev) => {
       if (!live()) return;
       if (swallow && ev.target?.closest?.("#kb-map-canvas")) { swallow = false; ev.stopPropagation(); ev.preventDefault(); return; }
-      const tg = ev.target?.closest?.("#kb-map-inner [data-kbm-toggle]");
+      const { tg, nd } = target(ev);
       if (tg) { ev.stopPropagation(); toggle(tg.dataset.kbmToggle); return; }
-      const nd = ev.target?.closest?.("#kb-map-inner [data-kbm-node]");
       if (nd) { ev.stopPropagation(); select(nd.dataset.kbmNode); return; }
       const open = ev.target?.closest?.("#kb-map-inspector [data-kbm-reveal]");
       if (open) { ev.stopPropagation(); reveal(open.dataset.kbmReveal); }

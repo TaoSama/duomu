@@ -71,7 +71,7 @@
 .kbm-host { background-color: var(--bg-2); background-size: 22px 22px; cursor: grab; user-select: none; touch-action: pan-x pan-y; overflow-anchor: none; }
 .kbm-host.kbm-grabbing { cursor: grabbing; }
 .kb-map-canvas-inner.kbm-pad { display: block; width: max-content; min-width: 0; min-height: 0; padding: 50vh 50vw; }
-.kbm-host .kbm-empty, .kbm-host .kb-empty { margin: 0 auto; }
+.kbm-host .kb-empty { margin: 0 auto; }
 .kbm-node, .kbm-toggle { cursor: pointer; outline: none; transition: transform .32s cubic-bezier(.2,.7,.2,1); }
 .kbm-node:focus-visible > g { filter: drop-shadow(0 0 .5px var(--info)) drop-shadow(0 0 2px var(--info)); }
 .kbm-edge { transition: d .32s cubic-bezier(.2,.7,.2,1); }
@@ -79,8 +79,13 @@
 .kb-map-inspector.kbm-panel { width: 380px; padding: 20px 20px 32px; }
 .kbm-panel h2 { margin: 0; font-size: calc(var(--fs-lead) + 2px); font-weight: var(--fw-strong); line-height: 1.35; color: var(--fg); }
 .kbm-panel h2.kbm-point-h { font-size: var(--fs-lead); }
-.kbm-crumbs { margin: 2px 0 12px; font-size: var(--fs-small); color: var(--t-meta); }
+.kbm-crumbs { margin-top: 2px; font-size: var(--fs-small); color: var(--t-meta); }
+.kbm-crumbs-point { margin-bottom: 12px; }
 .kbm-gap { margin-top: 12px; }
+.kbm-kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 16px 0; }
+.kbm-kpi { padding: 10px 12px; border-radius: calc(12px * var(--round)); background: var(--bg-2); }
+.kbm-kpi b { display: block; font-size: var(--fs-title); line-height: 1.25; font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; color: var(--fg); }
+.kbm-kpi span { display: block; margin-top: 2px; font-size: calc(var(--fs-tiny) + .5px); color: var(--t-meta); }
 .kbm-callout {
   margin-bottom: 16px; padding: 12px 14px; border-radius: calc(12px * var(--round));
   background: color-mix(in srgb, var(--info) 10%, var(--bg));
@@ -88,24 +93,38 @@
 }
 .kbm-callout b { display: block; margin-bottom: 2px; font-size: var(--fs-tiny); font-weight: var(--fw-strong); color: var(--info); }
 .kbm-kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.kbm-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .kbm-panel .kb-badge { font-variant-numeric: tabular-nums; }
 .kbm-panel .kb-badge.kbm-strong { font-weight: var(--fw-strong); }
 .kbm-open { margin: 16px 0 8px; }
+.kbm-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 0;
+  border: 0; border-top: var(--bw) solid var(--line); background: transparent; text-align: left;
+  font-size: calc(var(--fs-small) + .5px); color: var(--fg);
+}
+.kbm-row.kbm-sub { margin-top: 8px; }
+.kbm-row:hover { color: var(--info); }
+.kbm-row svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
+.kbm-row span:first-of-type { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kbm-row .cnt { flex: none; margin-left: auto; font-size: var(--fs-tiny); color: var(--t-meta); }
 .kbm-points { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 10px; }
-.kbm-points button { width: 100%; padding: 0; border: 0; background: none; text-align: left; font-size: var(--fs-meta); line-height: 1.6; color: var(--fg); }
+.kbm-points button { width: 100%; padding: 0; border: 0; background: none; text-align: left; font-size: calc(var(--fs-small) + .5px); line-height: 1.625; color: var(--fg); }
 .kbm-points button:hover { color: var(--info); }
 .kbm-points .kb-badge { margin-right: 6px; vertical-align: 1px; }
-.kbm-why { padding-left: 4px; font-size: var(--fs-small); line-height: 1.6; color: var(--t-meta); }
+.kbm-why { margin-top: 2px; padding-left: 4px; font-size: var(--fs-small); line-height: 1.625; color: var(--t-meta); }
+.kbm-section-h { display: flex; align-items: center; gap: 6px; min-height: 20px; margin-bottom: 6px; padding: 0 4px; font-size: var(--fs-small); font-weight: var(--fw-medium); color: var(--t-meta); }
 .kbm-sources { border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); overflow: hidden; }
 .kbm-sources button {
   display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 16px;
   border: 0; border-top: var(--bw) solid var(--line); background: transparent; text-align: left;
-  font-size: var(--fs-meta); color: var(--fg);
+  font-size: calc(var(--fs-small) + .5px); color: var(--fg);
 }
 .kbm-sources button:first-child { border-top: 0; }
 .kbm-sources button:hover { background: var(--bg-3); }
 .kbm-sources button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kbm-sources svg { width: 13px; height: 13px; color: var(--t-icon); }
+/* The details panel needs a wide window: below 1024px the map takes the whole width. */
+@media (max-width: 1023px) { .kb-map-inspector.kbm-panel { display: none; } }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .kb-map-bar { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
@@ -124,6 +143,12 @@
   .kb-map-sheet-close { display: inline-grid; width: 44px; height: 44px; }
   .kb-map-zoom .icon-btn { width: 44px; height: 44px; }
   .kb-map-bar .btn, .kb-map-bar .seg { min-height: 44px; }
-  .kb-map-inspector .btn, .kb-map-list-btn { min-height: 44px; }
+  .kb-map-inspector .btn, .kb-map-list-btn, .kbm-row, .kbm-sources button { min-height: 44px; }
   .mm-toggle-hit { r: calc(22px / var(--mm-zoom, 1)); }
+  /* The +N / − toggle keeps its look; its transparent target grows to 44px on screen at the map's zoom
+     (--kbm-zoom), and a tap where targets overlap goes to the nearest (app-kb-map-topics.js). */
+  .kbm-toggle-hit {
+    x: calc(-1 * max(var(--kbm-hw), 22px / var(--kbm-zoom, 1))); width: calc(2 * max(var(--kbm-hw), 22px / var(--kbm-zoom, 1)));
+    y: min(-15px, -22px / var(--kbm-zoom, 1)); height: max(30px, 44px / var(--kbm-zoom, 1));
+  }
 }

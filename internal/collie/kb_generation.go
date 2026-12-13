@@ -163,6 +163,7 @@ func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObjec
 	seen := make(map[string]bool)
 	for _, item := range *result.Points {
 		topic, point := strings.TrimSpace(item.Topic), item.KBPoint
+		point.ID = "" // the model's ids are not kept
 		point.Text, point.Why = strings.TrimSpace(point.Text), strings.TrimSpace(point.Why)
 		if !kbShortText(topic, 60) || !kbShortText(point.Text, 60) || utf8.RuneCountInString(point.Why) > 60 ||
 			len(point.Path) > 2 || !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, point.Kind) {
@@ -189,11 +190,18 @@ func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObjec
 		grouped[topic] = append(grouped[topic], point)
 	}
 	for _, topic := range topics {
-		body, err := RenderKBTopicSummary(KBSummaryInput{Name: topic, Groups: kbTopicSummaryGroups(grouped[topic])})
+		groups := kbTopicSummaryGroups(grouped[topic])
+		body, err := RenderKBTopicSummary(KBSummaryInput{Name: topic, Groups: groups})
 		if err != nil {
 			return err
 		}
-		if err := in.storeGenerated(ctx, tx, source, kbKindTopic, topic, body, ""); err != nil {
+		// The rendering is ambiguous to read back (a text ending in a
+		// parenthesis looks like a reason), so the points are kept as well.
+		var points []KBPoint
+		for _, g := range groups {
+			points = append(points, g.Points...)
+		}
+		if err := in.storeGenerated(ctx, tx, source, kbKindTopic, topic, body, "", points); err != nil {
 			return err
 		}
 	}
@@ -225,7 +233,16 @@ func kbShortText(value string, size int) bool {
 
 // Each topic or project has one stable node. A separate contribution per
 // archive keeps the source and its generated text independently removable.
-func (in *kbIngest) storeGenerated(ctx context.Context, tx *sql.Tx, source *kbObject, kind, title, body, evidence string) error {
+// points are a topic contribution's points, nil otherwise.
+func (in *kbIngest) storeGenerated(ctx context.Context, tx *sql.Tx, source *kbObject, kind, title, body, evidence string, points []KBPoint) error {
+	stored := ""
+	if points != nil {
+		raw, err := json.Marshal(points)
+		if err != nil {
+			return err
+		}
+		stored = string(raw)
+	}
 	key := strings.ToLower(strings.Join(strings.Fields(title), " "))
 	if kind == kbKindProject {
 		key = kbProjectNameKey(title)
@@ -258,9 +275,10 @@ func (in *kbIngest) storeGenerated(ctx context.Context, tx *sql.Tx, source *kbOb
 	if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET last_seen_at=?,updated_at=? WHERE object_id=?`, now, now, id); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO kb_generated(node_id, source_id, input_hash, body)
-		VALUES(?,?,?,?) ON CONFLICT(node_id, source_id) DO UPDATE SET input_hash=excluded.input_hash,body=excluded.body`,
-		id, source.ID, source.InputHash, body); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO kb_generated(node_id, source_id, input_hash, body, points)
+		VALUES(?,?,?,?,?) ON CONFLICT(node_id, source_id) DO UPDATE SET
+		input_hash=excluded.input_hash,body=excluded.body,points=excluded.points`,
+		id, source.ID, source.InputHash, body, stored); err != nil {
 		return err
 	}
 	doc := searchDoc{

@@ -29,7 +29,7 @@ collieApp.register(function* (shared) {
 
   const callout = (title, body) => `<div class="kbm-callout"><b>${esc(title)}</b>${esc(body)}</div>`;
   const openButton = (id) => `<div class="kbm-open"><button type="button" class="btn small" data-kb-map-source="${esc(id)}">${ico("external-link")}<span>${esc(tt("kb.openArchive", "在知识库中打开"))}</span></button></div>`;
-  const row = (n, icon, meta) => `<button type="button" class="kb-map-list-btn" data-kbm-reveal="${esc(n.id)}">${ico(icon)}<span>${esc(n.title)}</span>${meta ? `<span class="cnt">${esc(meta)}</span>` : ""}</button>`;
+  const row = (n, icon, meta, sub) => `<button type="button" class="kbm-row${sub ? " kbm-sub" : ""}" data-kbm-reveal="${esc(n.id)}">${ico(icon)}<span>${esc(n.title)}</span>${meta ? `<span class="cnt">${esc(meta)}</span>` : ""}</button>`;
 
   function kindCounts(list) {
     const by = new Map();
@@ -45,9 +45,9 @@ collieApp.register(function* (shared) {
     const sources = new Set(all.flatMap((p) => (p.point.sources || []).map((s) => `${s.kind}/${s.id}`)));
     let topics = 0;
     M().walk(root, (n) => { if (n.open) topics++; });
-    const kpi = (v, l) => `<div class="kb-kpi-box"><b>${v}</b><span>${esc(l)}</span></div>`;
+    const kpi = (v, l) => `<div class="kbm-kpi"><b>${v}</b><span>${esc(l)}</span></div>`;
     return `<h2>${esc(tt("kb.mapTopicsTitle", "按主题整理的知识"))}</h2>
-      <div class="kb-kpi-grid">${kpi(topics, tt("kb.mapKpiTopics", "主题"))}${kpi(all.length, tt("kb.mapKpiPoints", "知识点"))}${kpi(sources.size, tt("kb.mapKpiSources", "来源"))}</div>
+      <div class="kbm-kpis">${kpi(topics, tt("kb.mapKpiTopics", "主题"))}${kpi(all.length, tt("kb.mapKpiPoints", "知识点"))}${kpi(sources.size, tt("kb.mapKpiSources", "来源"))}</div>
       ${callout(tt("kb.mapAboutTitle", "视图说明"), tt("kb.mapTopicsAbout", ""))}
       ${kindCounts(all)}
       ${root.kids.map((k) => row(k, "lightbulb", points(Number(k.meta) || 0))).join("")}`;
@@ -60,7 +60,7 @@ collieApp.register(function* (shared) {
       ${node.body ? `<div class="kbm-gap">${callout(tt("kb.mapTopicAbout", "主题简介"), node.body)}</div>` : ""}
       ${kindCounts(list)}
       ${node.open ? openButton(node.open) : ""}
-      ${node.kids.filter((k) => k.isTopic).map((k) => row(k, "book-open", points(Number(k.meta) || 0))).join("")}
+      ${node.kids.filter((k) => k.isTopic).map((k) => row(k, "book-open", points(Number(k.meta) || 0), true)).join("")}
       <ul class="kbm-points">${node.kids.filter((k) => k.point).map((k) => `<li>
         <button type="button" data-kbm-reveal="${esc(k.id)}">${pill(M().pointKindLabel(k.point.kind), M().pointWarns(k.point.kind))}${esc(k.title)}</button>
         ${k.point.why ? `<div class="kbm-why">${esc(k.point.why)}</div>` : ""}</li>`).join("")}</ul>`;
@@ -68,11 +68,11 @@ collieApp.register(function* (shared) {
 
   function pointPanel(node, crumbs) {
     const p = node.point, sources = M().pointSources(p, node.links);
-    return `<div class="kbm-kinds">${pill(M().pointKindLabel(p.kind), M().pointWarns(p.kind), true)}${p.when ? pill(tt("kb.mapConfirmed", "{day} 确认", { day: pointDay(p.when) })) : ""}</div>
+    return `<div class="kbm-tags">${pill(M().pointKindLabel(p.kind), M().pointWarns(p.kind), true)}${p.when ? pill(tt("kb.mapConfirmed", "{day} 确认", { day: pointDay(p.when) })) : ""}</div>
       <h2 class="kbm-point-h">${esc(p.text)}</h2>
-      <div class="kbm-crumbs">${esc(crumbs.join(" › "))}</div>
+      <div class="kbm-crumbs kbm-crumbs-point">${esc(crumbs.join(" › "))}</div>
       ${p.why ? callout(p.kind === "pitfall" ? tt("kb.mapCause", "原因") : tt("kb.mapReason", "理由"), p.why) : ""}
-      ${sources.length ? `<section><div class="kb-mem-h"><span>${esc(tt("kb.mapFrom", "来自"))}<span class="muted">${sources.length}</span></span></div>
+      ${sources.length ? `<section><div class="kbm-section-h">${esc(tt("kb.mapFrom", "来自"))}<span>${sources.length}</span></div>
         <div class="kbm-sources">${sources.map((s) => `<button type="button" data-kb-map-source="${esc(s.id)}">${ico(s.kind === "chat" ? "message-square-text" : "file-text")}<span>${esc(s.name)}</span>${ico("chevron-right")}</button>`).join("")}</div></section>` : ""}`;
   }
 

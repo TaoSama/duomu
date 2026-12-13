@@ -1,8 +1,11 @@
 package collie
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -12,8 +15,8 @@ import (
 // contributions back. Parsing per contribution (instead of the merged summary)
 // keeps which archive each point came from.
 
-// kbMapContributionsPerTopic mirrors the merged summary's window
-// (kbGeneratedSummary), so the map and the topic page show the same points.
+// kbMapContributionsPerTopic bounds kbContributionWindow, so the map and the
+// topic page's summary show the same points.
 const kbMapContributionsPerTopic = 12
 
 // kbPointKindByLabel inverts the labels topic_summary.md writes.
@@ -34,6 +37,8 @@ const kbPathSeparator = " › "
 type kbMapSourceRef struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
+	// Day is the day this archive confirmed the point, if it gave one.
+	Day string `json:"day,omitempty"`
 }
 
 type kbMapPoint struct {
@@ -62,8 +67,9 @@ type kbMapTopic struct {
 }
 
 // parseKBTopicContribution reads one topic_summary.md rendering back into
-// points. A text that itself ends in a full-width parenthesis and has no
-// reason is read as text plus reason; the rendering does not escape it.
+// points, for contributions stored before their points were. A text that
+// itself ends in a full-width parenthesis and has no reason is read as text
+// plus reason; the rendering does not escape it.
 func parseKBTopicContribution(body string) []KBPoint {
 	var out []KBPoint
 	var path []string
@@ -101,13 +107,74 @@ func parseKBTopicContribution(body string) []KBPoint {
 	return out
 }
 
+// kbMapTopicsWhere picks the topics the map shows, newest first.
+const kbMapTopicsWhere = `kind=? AND status IN (?,?) ORDER BY updated_at DESC, object_id LIMIT ?`
+
+var kbMapTopicsArgs = []any{kbKindTopic, kbObjectActive, kbObjectFading, kbFolderMaxEntries}
+
+// kbContributionWindow is the window of contributions a topic shows, shared by
+// the topic page's summary and the map: each node's newest distinct bodies
+// (ties broken by the body), with every live archive behind them, through
+// active links. nodes is an SQL expression for the node ids, with its args.
+// The query defines `windowed`, one row per (node, archive), rn ranking bodies.
+func kbContributionWindow(nodes string, nodeArgs ...any) (string, []any) {
+	query := `WITH valid AS (
+		SELECT g.node_id, g.body, g.points, o.object_id AS source_id, o.kind, o.title, o.updated_at,
+			MAX(o.updated_at) OVER (PARTITION BY g.node_id, g.body) AS body_at
+		FROM kb_generated g
+		JOIN kb_objects o ON o.object_id=g.source_id
+		JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation=? AND l.state=?
+		WHERE o.status IN (?,?) AND (o.expire_at=0 OR o.expire_at>unixepoch()) AND g.node_id IN (` + nodes + `)
+	), windowed AS (
+		SELECT * FROM (SELECT *, DENSE_RANK() OVER (PARTITION BY node_id ORDER BY body_at DESC, body) AS rn FROM valid)
+		WHERE rn<=?
+	) `
+	args := append([]any{kbDerivedLinkRelation, kbLinkActive, kbObjectActive, kbObjectFading}, nodeArgs...)
+	return query, append(args, kbMapContributionsPerTopic)
+}
+
+// kbContributionPoints reads one contribution's points with the keys each
+// is looked up by and registered under: the stored points when the
+// contribution has them, else its rendering parsed back. A parsed line keys
+// on itself as written ("l:"), since a text ending in a parenthesis cannot be
+// told from a reason. A stored point keys on its text ("s:") and also answers
+// to its written form ("w:"), so an older rendering of the same point joins
+// it (a stored text matching the line exactly first), while two stored points
+// that only render alike stay apart.
+func kbContributionPoints(body, stored string) (kbContribution, error) {
+	var points []KBPoint
+	if stored != "" {
+		if err := json.Unmarshal([]byte(stored), &points); err != nil {
+			return kbContribution{}, err
+		}
+	} else {
+		points = parseKBTopicContribution(body)
+	}
+	c := kbContribution{points: points, lookup: make([][]string, len(points)), register: make([][]string, len(points))}
+	for i, p := range points {
+		written := p.Text
+		if p.Why != "" {
+			written += "（" + p.Why + "）"
+		}
+		if stored == "" {
+			c.lookup[i], c.register[i] = []string{"l:" + written, "s:" + written, "w:" + written}, []string{"l:" + written}
+		} else {
+			c.lookup[i], c.register[i] = []string{"s:" + p.Text, "l:" + written}, []string{"s:" + p.Text, "w:" + written}
+		}
+	}
+	return c, nil
+}
+
+type kbContribution struct {
+	points           []KBPoint
+	lookup, register [][]string
+}
+
 // kbMapTopics returns every visible topic with its points. The same point
-// from several archives is one point citing each of them; the newest
-// archive's reason and day win.
+// from several archives is one point citing each of them, each with its own
+// day; the newest archive's reason and the latest day win.
 func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
-	topicRows, err := s.sup.db.Query(`SELECT object_id,title,updated_at FROM kb_objects
-		WHERE kind=? AND status IN (?,?) ORDER BY updated_at DESC LIMIT ?`,
-		kbKindTopic, kbObjectActive, kbObjectFading, kbFolderMaxEntries)
+	topicRows, err := s.sup.db.Query(`SELECT object_id,title,updated_at FROM kb_objects WHERE `+kbMapTopicsWhere, kbMapTopicsArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -129,29 +196,19 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 	if err := topicRows.Err(); err != nil {
 		return nil, err
 	}
-	// Each topic's newest contributions only; the bodies past the window never leave SQLite.
-	rows, err := s.sup.db.Query(`SELECT node_id, source_id, kind, title, body FROM (
-		SELECT g.node_id, o.object_id AS source_id, o.kind, o.title, g.body,
-			ROW_NUMBER() OVER (PARTITION BY g.node_id ORDER BY o.updated_at DESC, o.object_id) AS rn
-		FROM kb_generated g
-		JOIN kb_objects n ON n.object_id=g.node_id
-		JOIN kb_objects o ON o.object_id=g.source_id
-		JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
-			AND l.relation=? AND l.state=?
-		WHERE n.kind=? AND n.status IN (?,?) AND o.status IN (?,?)
-			AND (o.expire_at=0 OR o.expire_at>unixepoch()))
-		WHERE rn<=? ORDER BY node_id, rn`,
-		kbDerivedLinkRelation, kbLinkActive, kbKindTopic, kbObjectActive, kbObjectFading,
-		kbObjectActive, kbObjectFading, kbMapContributionsPerTopic)
+	window, args := kbContributionWindow(`SELECT object_id FROM kb_objects WHERE `+kbMapTopicsWhere, kbMapTopicsArgs...)
+	rows, err := s.sup.db.Query(window+`SELECT node_id, source_id, kind, title, body, points FROM windowed
+		ORDER BY node_id, rn, updated_at DESC, source_id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	pointAt := map[string]int{}
 	linked := map[string]bool{}
+	parsed := map[string]kbContribution{}
 	for rows.Next() {
-		var nodeID, sourceID, sourceKind, sourceTitle, body string
-		if err := rows.Scan(&nodeID, &sourceID, &sourceKind, &sourceTitle, &body); err != nil {
+		var nodeID, sourceID, sourceKind, sourceTitle, body, stored string
+		if err := rows.Scan(&nodeID, &sourceID, &sourceKind, &sourceTitle, &body, &stored); err != nil {
 			return nil, err
 		}
 		i, ok := index[nodeID]
@@ -165,23 +222,45 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 			linked[nodeID+"\x00"+sourceID] = true
 			topic.Links = append(topic.Links, kbMapLink{Kind: sourceKind, ID: sourceID, Name: sourceTitle})
 		}
-		for _, p := range parseKBTopicContribution(body) {
-			id := kbHash(nodeID, strings.Join(p.Path, "/"), p.Text)
-			at, seen := pointAt[id]
+		// Archives repeating a body share its reading.
+		key := nodeID + "\x00" + body + "\x00" + stored
+		read, ok := parsed[key]
+		if !ok {
+			var err error
+			if read, err = kbContributionPoints(body, stored); err != nil {
+				return nil, fmt.Errorf("topic %s contribution from %s: %w", nodeID, sourceID, err)
+			}
+			parsed[key] = read
+		}
+		for k, p := range read.points {
+			scope := nodeID + "\x00" + strings.Join(p.Path, "/") + "\x00"
+			at, seen := -1, false
+			for _, alias := range read.lookup[k] {
+				if at, seen = pointAt[scope+alias]; seen {
+					break
+				}
+			}
 			if !seen {
 				at = len(topic.Points)
-				pointAt[id] = at
 				path := p.Path
 				if path == nil {
 					path = []string{}
 				}
 				topic.Points = append(topic.Points, kbMapPoint{
-					ID: id, Path: path, Kind: p.Kind, Text: p.Text, Why: p.Why, When: p.When,
-					Sources: []kbMapSourceRef{},
+					ID: kbHash(scope + read.register[k][0]), Path: path,
+					Kind: p.Kind, Text: p.Text, Why: p.Why, When: p.When, Sources: []kbMapSourceRef{},
 				})
 			}
-			if named {
-				topic.Points[at].Sources = append(topic.Points[at].Sources, kbMapSourceRef{Kind: sourceKind, ID: sourceID})
+			for _, alias := range read.register[k] {
+				pointAt[scope+alias] = at
+			}
+			point := &topic.Points[at]
+			// Days are YYYY-MM-DD, so the latest compares greatest.
+			if p.When > point.When {
+				point.When = p.When
+			}
+			if named && !slices.ContainsFunc(point.Sources, func(r kbMapSourceRef) bool { return r.ID == sourceID }) {
+				point.Sources = append(point.Sources, kbMapSourceRef{Kind: sourceKind, ID: sourceID, Day: p.When})
 			}
 		}
 	}
