@@ -284,20 +284,40 @@ func (st *extStore) expireStale(before time.Time) {
 	}
 }
 
-// trimOutbox drops finished sends kept past outboxKeep, counted from when
-// they finished: reply quotas count sends by completion time, and a send
-// still pending or deferred keeps counting until it ends.
+// expireWatchDeferred ends watch rule replies an extension deferred and never
+// settled, so they stop holding the rule's reply quota. A late result for
+// one is then ignored. It returns the sends it ended.
+func (st *extStore) expireWatchDeferred(before time.Time) []*OutboxItem {
+	var ended []*OutboxItem
+	for _, o := range st.outs(`state = ? AND at <= ? AND json_extract(data, '$.watch_rule_id') IS NOT NULL`,
+		extproto.DeliveryDeferred, before.Unix()) {
+		if !o.At.Before(before) {
+			continue
+		}
+		o.State, o.Reason, o.DoneAt = extproto.DeliveryExpired, "扩展迟迟没有发出，已放弃", time.Now()
+		if changed, _ := st.putOutIfChanged(o, extproto.DeliveryDeferred); changed {
+			ended = append(ended, o)
+		}
+	}
+	return ended
+}
+
+// trimOutbox drops sends kept past outboxKeep. Watch rule replies are the
+// reply quota's ledger, so they age from when they finished and stay while
+// still pending or deferred: dropping one early would let a late delivery
+// exceed the quota.
 func (st *extStore) trimOutbox(now time.Time) {
 	before := now.Add(-outboxKeep)
-	const finished = `state NOT IN (?, ?) AND at %[1]s ? AND COALESCE(unixepoch(data->>'done_at'), at) %[1]s ?`
-	args := []any{outPending, extproto.DeliveryDeferred, before.Unix(), before.Unix()}
+	const old = `state != ? AND at %[1]s ? AND (json_extract(data, '$.watch_rule_id') IS NULL
+		OR (state != ? AND COALESCE(unixepoch(data->>'done_at'), at) %[1]s ?))`
+	args := []any{outPending, before.Unix(), extproto.DeliveryDeferred, before.Unix()}
 	// Attachment cleanup uses the full time, while row deletion uses seconds.
-	for _, o := range st.outs(fmt.Sprintf(finished, "<="), args...) {
-		if o.At.Before(before) && o.DoneAt.Before(before) {
+	for _, o := range st.outs(fmt.Sprintf(old, "<="), args...) {
+		if o.At.Before(before) && (o.WatchRuleID == "" || o.DoneAt.Before(before)) {
 			dropOutboxFiles(o.Files)
 		}
 	}
-	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE `+fmt.Sprintf(finished, "<"), args...); err != nil {
+	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE `+fmt.Sprintf(old, "<"), args...); err != nil {
 		log.Printf("ext: trim outbox: %v", err)
 	}
 }

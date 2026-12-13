@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -660,8 +661,9 @@ func TestWatchQuotaKeepsStaleInFlightSends(t *testing.T) {
 	}
 }
 
-// TestWatchQuotaSurvivesOutboxTrim keeps sends the quota still counts: a
-// deferred send, and a send created long ago that only just finished.
+// TestWatchQuotaSurvivesOutboxTrim keeps watch replies the quota still
+// counts, a deferred one and one created long ago that only just finished,
+// while other sends keep the plain retention.
 func TestWatchQuotaSurvivesOutboxTrim(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	now := time.Now()
@@ -670,6 +672,9 @@ func TestWatchQuotaSurvivesOutboxTrim(t *testing.T) {
 		{Ref: "o_late_sent", State: extproto.DeliverySent, At: old, DoneAt: now, WatchRuleID: "w_sent"},
 		{Ref: "o_old_deferred", State: extproto.DeliveryDeferred, At: old, WatchRuleID: "w_deferred"},
 		{Ref: "o_old_done", State: extproto.DeliverySent, At: old, DoneAt: old, WatchRuleID: "w_done"},
+		// Sends outside watch rules keep the plain retention by creation time.
+		{Ref: "o_plain_deferred", State: extproto.DeliveryDeferred, At: old},
+		{Ref: "o_plain_late_sent", State: extproto.DeliverySent, At: old, DoneAt: now},
 	} {
 		o.Conv = "fake:dm"
 		if err := putOut(sp.db, o); err != nil {
@@ -694,6 +699,57 @@ func TestWatchQuotaSurvivesOutboxTrim(t *testing.T) {
 	}
 	if left := len(h.store.outs("conv = ?", "fake:dm")); left != 2 {
 		t.Fatalf("trim left %d sends, want the two still counted", left)
+	}
+}
+
+// TestWatchQuotaReleasesAbandonedDeferred gives up a rule reply the extension
+// deferred and never settled: it stops holding the quota.
+func TestWatchQuotaReleasesAbandonedDeferred(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	rule := &ExtWatchRule{ID: "w_abandoned", WakePolicy: &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1, Window: "3600s"}}}
+	if err := putOut(sp.db, &OutboxItem{Ref: "o_abandoned", Conv: "fake:dm", State: extproto.DeliveryDeferred,
+		At: time.Now().Add(-365 * 24 * time.Hour), WatchRuleID: rule.ID}); err != nil {
+		t.Fatal(err)
+	}
+	h.housekeep()
+	if o := h.store.out("o_abandoned"); o == nil || o.State != extproto.DeliveryExpired {
+		t.Fatalf("abandoned deferred reply = %+v, want expired", o)
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if note, err := watchQuotaExceededTx(tx, rule, time.Now()); err != nil || note != "" {
+		t.Fatalf("abandoned deferred reply still holds the quota: note=%q err=%v", note, err)
+	}
+}
+
+// TestPlainDeferredSendsKeepWeeklyRetention files one never-settled send a
+// day outside any watch rule: only the last week survives a trim, and the
+// trimmed sends' attachments go with them.
+func TestPlainDeferredSendsKeepWeeklyRetention(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	dir := t.TempDir()
+	now := time.Now()
+	for day := 1; day <= 30; day++ {
+		path := fmt.Sprintf("%s/day%d", dir, day)
+		if err := os.WriteFile(path, []byte("attachment"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.store.putOut(&OutboxItem{Ref: fmt.Sprintf("o_day%d", day), Conv: "fake:dm", State: extproto.DeliveryDeferred,
+			At: now.Add(-time.Duration(day)*24*time.Hour + time.Minute), Files: []OutFile{{Path: path}}})
+	}
+	h.store.trimOutbox(now)
+	if left := len(h.store.outs("conv = ?", "fake:dm")); left != 7 {
+		t.Fatalf("trim kept %d plain deferred sends, want the last 7 days", left)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 7 {
+		t.Fatalf("trim kept %d attachments, want 7", len(files))
 	}
 }
 

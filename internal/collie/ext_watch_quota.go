@@ -14,6 +14,9 @@ const (
 	watchQuotaDefaultWindow = 24 * time.Hour
 	// Replies are counted from the outbox, which keeps finished sends this long.
 	watchQuotaMaxWindow = outboxKeep
+	// A deferred reply still unsent after this long is given up: it no longer
+	// answers the message in time, and it must not hold the quota forever.
+	watchDeferredGiveUp = 24 * time.Hour
 )
 
 // WatchQuotaPolicy caps the replies one rule may send in a rolling window.

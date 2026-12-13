@@ -65,6 +65,7 @@ func TestOutboxMaintenance(t *testing.T) {
 			{"trim-equal", extproto.DeliverySent, cutoff, true, true},
 			{"trim-after", extproto.DeliverySent, sameSecondAfter, true, true},
 			{"trim-pending", outPending, older, true, true},
+			{"trim-deferred", extproto.DeliveryDeferred, older, false, false},
 		} {
 			t.Run(tt.ref, func(t *testing.T) {
 				path := filepath.Join(dir, tt.ref)
