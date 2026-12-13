@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get kbOn() { return kbOn; },
+    get kbTabAvailable() { return kbTabAvailable; },
     get openKB() { return openKB; },
     get applyKB() { return applyKB; },
     get kbState() { return state; },
@@ -20,14 +21,22 @@ collieApp.register(function* (shared) {
   const { esc } = shared;
   const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
 
-  // Strict gate: only the explicit true from the server frame reveals the tab.
-  // Starting/error/stopping/undefined all stay hidden.
+  // Archive reads require explicit readiness. Offline and moving keep the tab
+  // visible so it can explain why the archives are unavailable.
   function kbOn() {
-    return shared.sup?.kb === true;
+    return shared.sup?.kb === true && !kbUnavailable();
   }
 
   function kbStatus() {
     return shared.sup?.kb_status || "off";
+  }
+
+  function kbUnavailable(status = kbStatus()) {
+    return status === "offline" || status === "moving";
+  }
+
+  function kbTabAvailable() {
+    return kbOn() || kbUnavailable();
   }
 
   const state = {
@@ -86,6 +95,7 @@ collieApp.register(function* (shared) {
     settings() { return this.get("/api/super/kb/settings"); },
     saveSettings(body) { return this.post("/api/super/kb/settings", body); },
     modelProviders() { return this.get("/api/ext/small-model/providers"); },
+    moveLibrary(machine) { return this.post("/api/super/kb/machine", { machine }); },
     saveModel(body) { return this.post("/api/super/kb/model", body); },
     retryModel() { return this.post("/api/super/kb/model/retry", {}); },
     retry() { return this.post("/api/super/kb/retry", {}); },
@@ -295,6 +305,14 @@ collieApp.register(function* (shared) {
       if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
       return;
     }
+    if (kbUnavailable()) {
+      body.innerHTML = `<div class="kb-empty" role="status">
+        <p>${esc(statusMeta(kbStatus()).text)}</p>
+        <button type="button" class="btn small" data-kb-unavailable-settings>${esc(tt("kb.expSettings", "设置"))}</button>
+      </div>`;
+      body.querySelector("[data-kb-unavailable-settings]")?.addEventListener("click", () => shared.openKBSettings?.("library"));
+      return;
+    }
     if (!kbOn()) return;
     const wantMap = hashWantsMap();
     state.view = wantMap ? "map" : "list";
@@ -314,8 +332,8 @@ collieApp.register(function* (shared) {
     if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
   }
 
-  // Per-frame gate: show the conditional tab only while the engine is on, and
-  // fall back to the inbox if the switch flips while library/map is open. The
+  // Fall back to the inbox if the feature is switched off while the library
+  // or map is open. A placement outage keeps the tab and clears its data. The
   // settings sub-page stays mounted with the engine off; there a frame flip
   // only patches the highlight/banner, never rebuilds the rules draft. Frame
   // status changes (starting → on, on → stopping …) also drive repaints so
@@ -323,13 +341,30 @@ collieApp.register(function* (shared) {
   let lastFrameOn = kbOn();
   let lastFrameStatus = kbStatus();
   let lastFrameRev = shared.sup?.kb_rev;
+  function dropArchiveCaches() {
+    state.entries = [];
+    state.entriesLoaded = false;
+    state.detail = new Map();
+    state.trash = [];
+    state.search = { seq: state.search.seq + 1, results: null, loading: false };
+    state.map.topics = state.map.snapshot = null;
+    shared.clearKBDetail?.();
+    closeSheet();
+  }
+
   function applyKB() {
     const on = kbOn();
     const flipped = on !== lastFrameOn;
     lastFrameOn = on;
     const status = kbStatus();
+    const wasUnavailable = kbUnavailable(lastFrameStatus);
     const statusChanged = status !== lastFrameStatus;
     lastFrameStatus = status;
+    if (statusChanged && (kbUnavailable(status) || wasUnavailable)) {
+      // Invalidate in-flight library/map requests even if the tab is hidden.
+      renderSeq++;
+      dropArchiveCaches();
+    }
     const rev = shared.sup?.kb_rev;
     if (rev !== lastFrameRev) {
       lastFrameRev = rev;
@@ -338,7 +373,7 @@ collieApp.register(function* (shared) {
       state.detail.clear();
     }
     const btn = shared.$("#auto-tab-kb");
-    if (btn) btn.hidden = !on;
+    if (btn) btn.hidden = !kbTabAvailable();
     if (shared.autoTab !== "kb") {
       if (statusChanged) refreshExperimentRow();
       return;
@@ -347,7 +382,12 @@ collieApp.register(function* (shared) {
       if ((flipped || statusChanged) && shared.view === "auto") void shared.refreshKBSettingsPage?.();
       return;
     }
-    if (on) return;
+    if (on || kbUnavailable(status)) {
+      if ((statusChanged || flipped) && (wasUnavailable || kbUnavailable(status)) && shared.view === "auto") {
+        void openKB();
+      }
+      return;
+    }
     shared.autoTab = "inbox";
     shared.store?.set("autoTab", "inbox");
     const body = shared.$("#auto-body");
@@ -359,7 +399,7 @@ collieApp.register(function* (shared) {
   }
 
   // ---- experiment row (automation → settings → experiment card) ----
-  let settingsReq;
+  let settingsReq, settingsSeq = 0, acceptedSettingsSeq = 0;
   function statusMeta(status) {
     const map = {
       off: ["kb.statusOff", "已关闭", "off"],
@@ -367,6 +407,8 @@ collieApp.register(function* (shared) {
       on: ["kb.statusOn", "运行中", "ok"],
       error: ["kb.statusError", "出错", "bad"],
       stopping: ["kb.statusStopping", "关闭中", "info"],
+      offline: ["kb.placementOffline", "知识库所在电脑离线", "attn"],
+      moving: ["kb.placementMovingStatus", "正在迁移知识库", "info"],
     };
     const [key, zh, tone] = map[status] || map.off;
     return { text: tt(key, zh), tone };
@@ -379,9 +421,9 @@ collieApp.register(function* (shared) {
     const settings = data?.settings || {};
     const enabled = settings.enabled === true;
     const status = data?.status || "off";
-    const busy = status === "starting" || status === "stopping";
+    const busy = status === "starting" || status === "stopping" || status === "moving";
     const meta = statusMeta(status);
-    const pill = busy || status === "error"
+    const pill = busy || status === "error" || status === "offline"
       ? `<span class="pill ${meta.tone}">${esc(meta.text)}</span>` : "";
     const shortcuts = status === "on" ? `
           <div class="kb-set-status kb-exp-links">
@@ -410,17 +452,20 @@ collieApp.register(function* (shared) {
     if (expMount?.isConnected) expMount.innerHTML = kbSettingsCardHTML(data);
   }
 
-  function acceptKBSettings(data) {
-    if (!state.settingsData?.settings || Number(data?.settings?.version) >= Number(state.settingsData.settings.version)) {
+  function acceptKBSettings(data, seq = ++settingsSeq) {
+    if (seq >= acceptedSettingsSeq &&
+        (!state.settingsData?.settings || Number(data?.settings?.version) >= Number(state.settingsData.settings.version))) {
       state.settingsData = data;
+      acceptedSettingsSeq = seq;
     }
     return state.settingsData;
   }
 
   function loadKBSettingsCard({ fresh = false } = {}) {
     if (settingsReq && !fresh) return settingsReq;
+    const seq = ++settingsSeq;
     const request = api.settings()
-      .then(acceptKBSettings)
+      .then((data) => acceptKBSettings(data, seq))
       .finally(() => { if (settingsReq === request) settingsReq = null; });
     settingsReq = request;
     return request;

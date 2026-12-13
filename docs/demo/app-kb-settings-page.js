@@ -24,7 +24,7 @@ collieApp.register(function* (shared) {
   // rendering while the visible 设置 tab gets the marker.
   function kbTabHighlight() {
     if (shared.autoTab !== "kb") return shared.autoTab;
-    if (shared.kbOn()) return "kb";
+    if (shared.kbTabAvailable()) return "kb";
     return hashWantsSettings() ? "settings" : "kb";
   }
 
@@ -43,7 +43,7 @@ collieApp.register(function* (shared) {
   // off nothing may land on the gated library.
   function backTarget() {
     const source = history.state?.kbSettingsReturn || "direct";
-    if (source === "settings" || !shared.kbOn()) {
+    if (source === "settings" || !shared.kbTabAvailable()) {
       return { hash: "#/auto/settings", label: tt("kb.backToSettings", "返回设置") };
     }
     return { hash: "#/auto/kb", label: tt("kb.backToLibrary", "返回档案库") };
@@ -109,6 +109,7 @@ collieApp.register(function* (shared) {
       <header><div><h4>${ico("sliders-horizontal")}${esc(tt("kb.settingsGeneral", "通用"))}</h4>
         <p>${esc(tt("kb.settingsGeneralDesc", "引擎开关在「自动化 › 设置 › 实验性功能」统一管理。"))}</p></div></header>
       ${errorRow}
+      ${shared.kbPlacementHTML()}
       <div class="kb-set-row">
         <div class="kb-set-row-info">
           <div class="kb-set-row-title">${esc(tt("kb.autoFade", "自动淡出久未用条目"))}</div>
@@ -131,10 +132,11 @@ collieApp.register(function* (shared) {
   // explicitly; a detached card root (full re-render / tab switch) is the
   // backstop. Either way, a GET that settles after the stop is dropped and
   // can neither touch the document nor schedule another tick.
-  let activeModelPoll = null;
+  let activeModelPoll = null, refreshPlacement = null;
   function stopKBSettingsPoll() {
     activeModelPoll?.stop();
     activeModelPoll = null;
+    refreshPlacement = null;
   }
 
   async function renderKBSettingsPage() {
@@ -163,7 +165,7 @@ collieApp.register(function* (shared) {
       </div>
       <div class="kb-sets-scroll">
         <div class="kb-sets-inner">
-          ${shared.kbOn() ? "" : offBannerHTML()}
+          ${shared.kbTabAvailable() ? "" : offBannerHTML()}
           ${generalCardHTML(data)}
           ${modelCardHTML()}
           <div id="kb-rules-mount"></div>
@@ -172,8 +174,10 @@ collieApp.register(function* (shared) {
     </div>`;
     globalThis.CollieI18n?.applyDOM(body);
     bindDelegated();
-    const model = body.querySelector?.("#kb-model-card");
-    if (model) void hydrateModelCard(model, data);
+    const placement = body.querySelector("#kb-placement");
+    refreshPlacement = placement ? shared.bindKBPlacement(placement, data) : null;
+    const model = body.querySelector("#kb-model-card");
+    if (model) void hydrateModelCard(model, data, refreshPlacement);
     await shared.hydrateKBRules?.(shared.$("#kb-rules-mount"));
   }
 
@@ -199,8 +203,9 @@ collieApp.register(function* (shared) {
     if (!root.isConnected || shared.view !== "auto" || !hashWantsSettings()) return;
     const inner = root.querySelector(".kb-sets-inner");
     const banner = inner?.querySelector("#kb-sets-off");
-    if (inner && !shared.kbOn() && !banner) inner.insertAdjacentHTML("afterbegin", offBannerHTML());
-    else if (banner && shared.kbOn()) banner.remove();
+    if (inner && !shared.kbTabAvailable() && !banner) inner.insertAdjacentHTML("afterbegin", offBannerHTML());
+    else if (banner && shared.kbTabAvailable()) banner.remove();
+    refreshPlacement?.(data);
     const pillSlot = root.querySelector("#kb-sets-pill-slot");
     if (pillSlot) pillSlot.innerHTML = statusPillHTML(data);
     const backLabel = shared.$("#kb-sets-back-label");
@@ -248,7 +253,6 @@ collieApp.register(function* (shared) {
         <label><span id="kb-model-provider-label">${esc(tt("kb.modelProvider", "提供方"))}</span><select id="kb-model-provider" disabled></select></label>
         <label><span id="kb-model-name-label">${esc(tt("kb.modelName", "模型"))}</span><select id="kb-model-name" disabled></select></label>
       </div>
-      ${window.collieExt.runtimeMachineSelect('id="kb-model-machine" disabled')}
       <div class="kb-set-status">
         <span class="kb-model-status" role="status"></span>
         <button type="button" class="btn small" id="kb-model-retry" hidden>${esc(tt("kb.retry", "重试"))}</button>
@@ -257,14 +261,13 @@ collieApp.register(function* (shared) {
     </section>`;
   }
 
-  async function hydrateModelCard(root, data) {
+  async function hydrateModelCard(root, data, updatePlacement) {
     const api = shared.kbAPI;
     const pollController = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
     activeModelPoll = pollController;
     const live = () => pollController.active && root.isConnected;
     const provider = root.querySelector("#kb-model-provider");
     const model = root.querySelector("#kb-model-name");
-    const machine = root.querySelector("#kb-model-machine");
     const save = root.querySelector("#kb-model-save");
     const retry = root.querySelector("#kb-model-retry");
     const status = root.querySelector(".kb-model-status");
@@ -272,22 +275,13 @@ collieApp.register(function* (shared) {
     let providersLoaded = false;
     let cfg = data?.settings || {};
     let editing = false, editVersion = cfg.version;
-    let providerOptions, modelOptions, machineOptions;
+    let providerOptions, modelOptions;
     const option = (value, label, disabled = false) =>
       `<option value="${esc(value)}"${disabled ? " disabled" : ""}>${esc(label)}</option>`;
     const unavailable = (value) => tt("kb.modelUnavailableOption", "{name}（已失效）", { name: value });
     const modelsFor = (id) => providers.find((entry) => entry.id === id)?.models || [];
 
     function drawChoices(id, name) {
-      const chosen = editing ? machine.value : cfg.machine || "";
-      const machines = data?.machines || [];
-      const listed = machines.some((entry) => entry.id === chosen);
-      const options = window.collieExt.machineOptions(listed || !chosen ? machines :
-        [...machines, { id: chosen, name: chosen, online: false }], chosen, false);
-      if (machineOptions !== options) machine.innerHTML = machineOptions = options;
-      machine.value = chosen;
-      machine.disabled = saving || !machines.length;
-      shared.syncPick?.(machine);
       const choices = modelsFor(id);
       const providerHTML = option("", tt("kb.modelPickProvider", "选择提供方")) +
         providers.map((entry) => option(entry.id, window.collieSmallModel?.providerDisplayName?.(entry) || entry.name || entry.id)).join("") +
@@ -315,11 +309,13 @@ collieApp.register(function* (shared) {
       }
       save.disabled = saving || loadingProviders ||
         (id && !choices.includes(name)) ||
-        (id === (cfg.provider_id || "") && name === (cfg.model || "") && chosen === (cfg.machine || ""));
+        (id === (cfg.provider_id || "") && name === (cfg.model || ""));
     }
 
     function drawStatus(current) {
-      const generation = current?.generation || {};
+      const placement = current?.placement?.state;
+      const generation = placement === "offline" || placement === "moving"
+        ? { state: "paused" } : current?.generation || {};
       const key = generation.state || "unbound";
       const labels = {
         paused: ["kb.generationPaused", "整理已暂停"],
@@ -368,7 +364,7 @@ collieApp.register(function* (shared) {
     async function submit(retryFailed) {
       if (saving) return;
       const version = editing ? editVersion : cfg.version;
-      const selection = { version, provider_id: provider.value, model: model.value, machine: machine.value };
+      const selection = { version, provider_id: provider.value, model: model.value };
       saving = true;
       error = "";
       refresh(data);
@@ -397,7 +393,7 @@ collieApp.register(function* (shared) {
       drawChoices(provider.value, "");
       drawStatus(data);
     });
-    for (const field of [model, machine]) field.addEventListener("change", () => {
+    model.addEventListener("change", () => {
       if (!editing) editVersion = cfg.version;
       editing = true;
       error = "";
@@ -424,8 +420,9 @@ collieApp.register(function* (shared) {
             if (!live()) return;
           } else pollError = "";
           if (!saving) {
-            data = shared.acceptKBSettings(current);
+            data = shared.kbState.settingsData;
             refresh(data);
+            updatePlacement?.(data);
           }
         } catch (err) {
           if (!live()) return;
