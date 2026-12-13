@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -82,6 +83,10 @@ type cliTransportError struct{ err error }
 func (e *cliTransportError) Error() string { return e.err.Error() }
 func (e *cliTransportError) Unwrap() error { return e.err }
 
+// errCLIPairingChanged means a dial guard found the live hub pairing no longer
+// matches the fixed target before any request body left the machine.
+var errCLIPairingChanged = errors.New("collie pairing changed before the request could be sent")
+
 type cliHTTPError struct {
 	Status  int
 	Code    string
@@ -95,15 +100,34 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 	var base, tok string
 	var err error
 	leaderToken, scoped := os.LookupEnv(leaderCapabilityEnv)
+	paneHeader, paneValue := watchPaneHeader, os.Getenv("HERDR_PANE_ID")
 	if scoped {
 		base, path, err = leaderCLIAddress(path, leaderToken)
 		tok, method = leaderToken, http.MethodPost
+		paneHeader = "X-Collie-Leader-Pane"
+		if rd == nil {
+			rd = strings.NewReader("{}")
+			size = 2
+		}
 	} else {
 		base, tok, err = cliTarget()
 	}
 	if err != nil {
 		return nil, err
 	}
+	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, paneHeader, paneValue, nil)
+}
+
+// cliDoTo issues a request against a fixed hub target. Callers that selected
+// their work for a specific pairing pass its base and token explicitly so the
+// request cannot follow a pairing that changed after the work was claimed. The
+// dial guard runs before every underlying dial attempt, including the
+// pre-connection retry and the local UI proxy fallback.
+func cliDoTo(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration, dialGuard func() bool) ([]byte, error) {
+	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, watchPaneHeader, os.Getenv("HERDR_PANE_ID"), dialGuard)
+}
+
+func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration, paneHeader, paneValue string, dialGuard func() bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, path, rd)
@@ -114,18 +138,18 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 		req.ContentLength = size
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
-	if scoped {
-		req.Header.Set("X-Collie-Leader-Pane", os.Getenv("HERDR_PANE_ID"))
-		if rd == nil {
-			req.Body = io.NopCloser(strings.NewReader("{}"))
-			req.ContentLength = 2
-		}
-	} else if pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID")); pane != "" {
-		req.Header.Set(watchPaneHeader, pane)
+	if pane := strings.TrimSpace(paneValue); pane != "" {
+		req.Header.Set(paneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := cliConnect(req, base, localNodeProxy(base))
+	resp, err := cliConnect(req, base, localNodeProxy(base), dialGuard)
 	if err != nil {
+		// A blocked pairing guard is a generation decision, not a transport
+		// failure: keep it unwrapped so the sender freezes the lease instead
+		// of treating it as a retryable connection error.
+		if errors.Is(err, errCLIPairingChanged) {
+			return nil, err
+		}
 		return nil, &cliTransportError{fmt.Errorf("collie server unreachable: %w", err)}
 	}
 	defer resp.Body.Close()
@@ -149,8 +173,12 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 	return out, nil
 }
 
-// cliConnect retries only before the transport has acquired a connection.
-func cliConnect(req *http.Request, hub, local string) (*http.Response, error) {
+// cliConnect retries only before the transport has acquired a connection. A
+// non-nil dialGuard is checked before every physical dial (local proxy, first
+// hub dial and the pre-connection retry); once it reports false the request
+// stops without its body ever reaching the wire.
+func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*http.Response, error) {
+	dialAllowed := func() bool { return dialGuard == nil || dialGuard() }
 	client := &http.Client{}
 	attempt := func(base string) (*http.Response, bool, error) {
 		var connecting, connected atomic.Bool
@@ -173,9 +201,15 @@ func cliConnect(req *http.Request, hub, local string) (*http.Response, error) {
 		return resp, err != nil && connecting.Load() && !connected.Load() && req.Context().Err() == nil, err
 	}
 	if local != "" {
+		if !dialAllowed() {
+			return nil, errCLIPairingChanged
+		}
 		if resp, retry, err := attempt(local); !retry {
 			return resp, err
 		}
+	}
+	if !dialAllowed() {
+		return nil, errCLIPairingChanged
 	}
 	resp, retry, err := attempt(hub)
 	if !retry {
@@ -187,9 +221,12 @@ func cliConnect(req *http.Request, hub, local string) (*http.Response, error) {
 	case <-req.Context().Done():
 		return nil, req.Context().Err()
 	case <-timer.C:
-		resp, _, err := attempt(hub)
-		return resp, err
 	}
+	if !dialAllowed() {
+		return nil, errCLIPairingChanged
+	}
+	resp, _, err = attempt(hub)
+	return resp, err
 }
 
 // cliTarget finds the paired hub, or the hub on this machine.
@@ -282,6 +319,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	re := fs.String("re", "", "the event (#t123) this answers, shown to the human as a quote")
 	inbox := fs.String("inbox", "", "attach an inbox link to a main chat reply")
 	draft := fs.String("draft", "", "prefill the linked inbox composer with this draft (requires --inbox)")
+	msgKey := fs.String("msg-key", "", "source message key within a merged watch batch (requires --inbox)")
 	var opts flagList
 	fs.Var(&opts, "opt", "quick-reply choice button for the human (repeatable)")
 	var autoPickValues flagList
@@ -310,11 +348,17 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		return nil, err
 	}
 	body := map[string]any{"text": t, "thread": *thread, "re": *re}
+	if strings.TrimSpace(*msgKey) != "" && *inbox == "" {
+		return nil, fmt.Errorf("--msg-key requires --inbox so the draft is attributed to that source message")
+	}
 	if *inbox != "" || *draft != "" {
 		if err := validateInboxReminder(*inbox, *draft, *thread, *to, *progress, len(files)); err != nil {
 			return nil, err
 		}
 		body["inbox"], body["draft"] = *inbox, *draft
+		if strings.TrimSpace(*msgKey) != "" {
+			body["watch_msg_key"] = strings.TrimSpace(*msgKey)
+		}
 	}
 	if len(opts) > 0 {
 		body["options"] = []string(opts)

@@ -254,6 +254,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Paths            []string   `json:"file_paths"`
 		Inbox            string     `json:"inbox"`
 		Draft            string     `json:"draft"`
+		WatchMsgKey      string     `json:"watch_msg_key"`
 		Topic            string     `json:"topic"`
 		WakeTimeout      string     `json:"wake_timeout"`
 		WakeFrom         []string   `json:"wake_from"`
@@ -406,16 +407,50 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reminder *inboxReminder
+	watchMsgKey := strings.TrimSpace(body.WatchMsgKey)
+	if watchMsgKey != "" && body.Inbox == "" {
+		writeJSON(w, 400, map[string]string{"error": "--msg-key requires an inbox link"})
+		return
+	}
 	if body.Inbox != "" {
 		reminder = &inboxReminder{Href: body.Inbox, Draft: strings.TrimSpace(body.Draft)}
+		if watchMsgKey != "" && ref == "" {
+			writeJSON(w, 400, map[string]string{"error": "选择批量消息时必须用 --re 指定该批次事件"})
+			return
+		}
 		if ref != "" {
+			batchError := ""
 			s.sup.mu.Lock()
 			if t, err := s.sup.deliveryTriggerLocked(ref); err == nil && t != nil && t.WatchRuleID != "" && t.WatchMsgKey != "" {
-				reminder.WatchRuleID = t.WatchRuleID
-				reminder.WatchMsgKey = t.WatchMsgKey
-				reminder.WatchNoAIFooter = t.WatchNoAIFooter
+				if watchMsgKey != "" && !t.watchBatchHasMsgKey(watchMsgKey) {
+					batchError = "msg-key 不属于该批次事件"
+				}
+				if batchError == "" && t.WatchBatchID != "" {
+					anchorKey := watchMsgKey
+					if anchorKey == "" {
+						anchorKey = t.WatchMsgKey
+					}
+					anchor, ok := t.watchBatchMessage(anchorKey)
+					if !ok || !sameInboxTarget(anchor.InboxHref, body.Inbox) {
+						batchError = "inbox 与所选批量消息的来源不匹配"
+					}
+				}
+				if batchError == "" {
+					reminder.WatchRuleID = t.WatchRuleID
+					reminder.WatchMsgKey = t.WatchMsgKey
+					reminder.WatchNoAIFooter = t.WatchNoAIFooter
+					if watchMsgKey != "" {
+						reminder.WatchMsgKey = watchMsgKey
+					}
+				}
+			} else if watchMsgKey != "" {
+				batchError = "msg-key 不属于该批次事件"
 			}
 			s.sup.mu.Unlock()
+			if batchError != "" {
+				writeJSON(w, 400, map[string]string{"error": batchError})
+				return
+			}
 		}
 	}
 	cwd := ""

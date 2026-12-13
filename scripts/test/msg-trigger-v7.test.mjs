@@ -686,7 +686,7 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
   assert.ok(optHtml.includes("机器人群"), "bot chat must appear when include_bot is checked");
 });
 
-test("controller opens the sheet, preserves opt-in flags on save, and posts partial enabled toggles", async () => {
+test("controller opens the sheet, preserves opt-in flags and quiet batch policy on save, and posts partial enabled toggles", async () => {
   const { collieMsgTriggers } = loadEnv("zh");
   const savedBodies = [];
   const patchBodies = [];
@@ -707,7 +707,7 @@ test("controller opens the sheet, preserves opt-in flags on save, and posts part
       }
       if (url === "/api/super/watches/w_1" && opts?.body) {
         patchBodies.push(opts.body);
-        persistedRule = { ...persistedRule, filter: { ...persistedRule.filter, ...opts.body.filter }, semantic: { ...persistedRule.semantic, ...opts.body.semantic }, enabled: opts.body.enabled ?? persistedRule.enabled };
+        persistedRule = { ...persistedRule, filter: { ...persistedRule.filter, ...opts.body.filter }, semantic: { ...persistedRule.semantic, ...opts.body.semantic }, wake_policy: opts.body.wake_policy ?? persistedRule.wake_policy, enabled: opts.body.enabled ?? persistedRule.enabled };
         return Promise.resolve({ watch: persistedRule });
       }
       return Promise.resolve({ hits: [] });
@@ -738,13 +738,24 @@ test("controller opens the sheet, preserves opt-in flags on save, and posts part
   assert.equal(ctrl.state.draft.include_muted, true);
   assert.equal(ctrl.state.draftDirty, true);
 
+  ctrl.state.draft.batch_mode = "quiet";
+  ctrl.state.draft.batch_quiet = "4";
+  ctrl.state.draft.batch_max_wait = "12";
+
   const saveBtn = { hasAttribute: (a) => a === "data-mt-save", dataset: {} };
   await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
   assert.equal(savedBodies.length, 0);
   assert.equal(patchBodies.length, 1);
   assert.equal(patchBodies[0].filter.include_bot, true);
   assert.equal(patchBodies[0].filter.include_muted, true);
+  assert.equal(patchBodies[0].wake_policy.batch.mode, "quiet");
+  assert.equal(patchBodies[0].wake_policy.batch.quiet, "4s");
+  assert.equal(patchBodies[0].wake_policy.batch.max_wait, "12s");
+  assert.equal(Object.hasOwn(patchBodies[0], "enabled"), false, "unchanged enabled state is omitted on edit");
   assert.equal(ctrl.state.draftDirty, false);
+  assert.equal(ctrl.state.draft.batch_mode, "quiet");
+  assert.equal(ctrl.state.draft.batch_quiet, 4);
+  assert.equal(ctrl.state.draft.batch_max_wait, 12);
   assert.equal(ctrl.state.modal.tab, "config", "saving keeps the sheet open");
 
   // The row switch is a partial PATCH carrying only enabled, independent of the draft.
@@ -1166,4 +1177,123 @@ test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, val
   assert.equal(savedBodies[0].semantic.exec_mode, "fixed");
   assert.equal(savedBodies[0].semantic.fixed_reply, "固定答复文本");
   assert.equal(savedBodies[0].semantic.llm_prompt, "原始大模型指令");
+});
+
+test("watch batch defaults to per-message and old rules round-trip as off", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const oldDraft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  assert.equal(oldDraft.batch_mode, "off");
+  assert.equal(oldDraft.batch_quiet, 3);
+  assert.equal(oldDraft.batch_max_wait, 10);
+  const oldPayload = collieMsgTriggers.draftToPayload(oldDraft, "larkx");
+  assert.equal(oldPayload.wake_policy.batch.mode, "off");
+  assert.equal(oldPayload.wake_policy.batch.quiet, undefined);
+
+  const newDraft = collieMsgTriggers.ruleToDraft(null, providers1);
+  assert.equal(newDraft.batch_mode, "off");
+  assert.equal(collieMsgTriggers.draftToPayload(newDraft, "larkx").wake_policy.batch.mode, "off");
+
+  const saved = collieMsgTriggers.ruleToDraft({
+    ...rule1,
+    wake_policy: { batch: { mode: "quiet", quiet: "4s", max_wait: "12s" } },
+  }, providers1);
+  assert.equal(saved.batch_mode, "quiet");
+  assert.equal(saved.batch_quiet, 4);
+  assert.equal(saved.batch_max_wait, 12);
+});
+
+test("existing-rule saves omit unchanged enabled state, but explicit toggles are sent", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const consumed = collieMsgTriggers.ruleToDraft({ ...rule1, enabled: false, once: true }, providers1);
+  assert.equal(consumed.persistedEnabled, false);
+  const renamePayload = collieMsgTriggers.draftToPayload({ ...consumed, name: "只改名" }, "larkx");
+  assert.equal(Object.hasOwn(renamePayload, "enabled"), false);
+
+  const reenabled = collieMsgTriggers.draftToPayload({ ...consumed, enabled: true }, "larkx");
+  assert.equal(reenabled.enabled, true);
+  const active = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const paused = collieMsgTriggers.draftToPayload({ ...active, enabled: false }, "larkx");
+  assert.equal(paused.enabled, false);
+  const created = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(null, providers1), "larkx");
+  assert.equal(created.enabled, true);
+});
+
+test("quiet batch payload validates integer bounds and quiet <= max wait", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const quietDraft = { ...draft, batch_mode: "quiet", batch_quiet: 3, batch_max_wait: 10 };
+  const payload = collieMsgTriggers.draftToPayload(quietDraft, "larkx");
+  assert.equal(payload.wake_policy.batch.mode, "quiet");
+  assert.equal(payload.wake_policy.batch.quiet, "3s");
+  assert.equal(payload.wake_policy.batch.max_wait, "10s");
+  assert.equal(collieMsgTriggers.validatePayload(payload, providers1), "");
+
+  for (const [quiet, maxWait, pattern] of [
+    [0, 10, /整数秒/],
+    [3.5, 10, /整数秒/],
+    [3601, 10, /整数秒/],
+    ["", 10, /整数秒/],
+    [8, 5, /最长等待/],
+  ]) {
+    const bad = collieMsgTriggers.draftToPayload({ ...quietDraft, batch_quiet: quiet, batch_max_wait: maxWait }, "larkx");
+    assert.match(collieMsgTriggers.validatePayload(bad, providers1), pattern, `quiet=${quiet} max=${maxWait}`);
+  }
+});
+
+test("fixed and auto reply always send batch off; sheet exposes only the two approved modes", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const quiet = { ...draft, batch_mode: "quiet" };
+  const autoPayload = collieMsgTriggers.draftToPayload({ ...quiet, reply_mode: "auto" }, "larkx");
+  assert.equal(autoPayload.wake_policy.batch.mode, "off");
+  const fixedPayload = collieMsgTriggers.draftToPayload({ ...quiet, exec_mode: "fixed", fixed_reply: "ok" }, "larkx");
+  assert.equal(fixedPayload.wake_policy.batch.mode, "off");
+
+  const offHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft }));
+  assert.ok(offHTML.includes('data-mt-step="batch"'));
+  assert.ok(offHTML.includes('data-mt-batch-mode="off"'));
+  assert.ok(offHTML.includes('data-mt-batch-mode="quiet"'));
+  assert.ok(offHTML.includes("逐条（默认）"));
+  assert.ok(offHTML.includes("等安静后合并"));
+  assert.ok(!offHTML.includes("A 固定窗口"));
+  assert.ok(!offHTML.includes("C 首条即时"));
+  assert.ok(!offHTML.includes('data-mt-field="batch_quiet"'));
+
+  const quietHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: quiet }));
+  assert.ok(quietHTML.includes('data-mt-field="batch_quiet"'));
+  assert.ok(quietHTML.includes('data-mt-field="batch_max_wait"'));
+  assert.ok(quietHTML.includes("不同私聊、群聊和话题不会混在一起"));
+
+  const autoHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, reply_mode: "auto" } }));
+  assert.ok(autoHTML.includes("data-mt-batch-mode=\"quiet\" disabled"));
+  assert.ok(autoHTML.includes("固定回复和自动回复仍逐条处理"));
+  assert.ok(!autoHTML.includes("每条命中单独创建一次大模型唤醒"));
+  assert.equal((autoHTML.match(/data-mt-batch-unsupported/g) || []).length, 1);
+});
+
+test("cancelled batch hits retain the original message and a visible reason", () => {
+  const { collieMsgTriggersView: view } = loadEnv("zh");
+  for (const [replyKind, label] of [
+    ["cancelled_disabled", "规则已停用，未执行"],
+    ["cancelled_expired", "规则已过期，未执行"],
+    ["cancelled_execution_changed", "执行策略已变更，未执行"],
+  ]) {
+    const html = view.renderHitsPane(sheetState({
+      hitsLoaded: true,
+      hits: [{
+        rule_id: "w_1", msg_key: "oc_1:m1", verdict: "hit", reply_kind: replyKind,
+        source_label: "值班群", msg_preview: "需要保留的原始消息", created_at: 1,
+      }],
+    }));
+    assert.ok(html.includes("需要保留的原始消息"));
+    assert.ok(html.includes(label));
+  }
+});
+
+test("demo API round-trips wake_policy and mobile batch controls get 44px hit slop", () => {
+  const demo = readFileSync(new URL("../demo/demo.js", import.meta.url), "utf8");
+  assert.match(demo, /wake_policy: body\.wake_policy,/);
+  assert.match(demo, /wake_policy: body\.wake_policy \?\? w\.wake_policy/);
+  const css = readWeb("app-msg-triggers-log.css");
+  assert.match(css, /\[data-mt-step="batch"\] \.seg button::after\s*\{[^}]*inset: -4px 0/);
 });

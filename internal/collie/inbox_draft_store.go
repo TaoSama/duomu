@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,7 +67,7 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 
 func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, receipt string) error {
 	var canceled *Trigger
-	if d.Status == "error" && d.Error == draftExpired {
+	if d.Status == "error" && (d.Error == draftExpired || d.Error == draftThreadCanceled) {
 		generation, err := sp.deliveryTriggerLocked(d.triggerID)
 		if err != nil {
 			return err
@@ -119,7 +120,20 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 
 func (h *extHost) loadDraftLocked(id string) (*inboxDraft, error) {
 	if d := h.drafts[id]; d != nil {
-		return d, nil
+		if d.Status == "pending" && d.continuation != nil {
+			sp := h.sp
+			sp.mu.Lock()
+			gone := sp.st.Threads[d.continuation.Thread] == nil
+			sp.mu.Unlock()
+			if gone {
+				// Thread deletion settled this draft in the database. Drop the
+				// stale in-memory copy and restore the terminal row below.
+				delete(h.drafts, id)
+			}
+		}
+		if d := h.drafts[id]; d != nil {
+			return d, nil
+		}
 	}
 	var d *inboxDraft
 	err := loadRows(h.store.db, `SELECT data FROM inbox_drafts WHERE id=?`, func(row *storedInboxDraft) {
@@ -131,6 +145,36 @@ func (h *extHost) loadDraftLocked(id string) (*inboxDraft, error) {
 	return d, err
 }
 
+// draftPersistedPending reports whether the database still holds the draft as
+// pending. The persisted state is the source of truth: thread deletion may have
+// settled a draft whose in-memory copy is still waiting in h.drafts.
+func (h *extHost) draftPersistedPending(id string) (bool, error) {
+	var status string
+	err := h.store.db.QueryRow(`SELECT status FROM inbox_drafts WHERE id=?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return status == "pending", nil
+}
+
+// dropCachedDraft removes a stale in-memory draft after the database settled it.
+func (h *extHost) dropCachedDraft(id string) {
+	delete(h.drafts, id)
+}
+
+// invalidateDrafts drops in-memory drafts that a committed thread deletion
+// already settled in the database. Called without sp.mu held.
+func (h *extHost) invalidateDrafts(ids []string) {
+	h.draftMu.Lock()
+	defer h.draftMu.Unlock()
+	for _, id := range ids {
+		delete(h.drafts, id)
+	}
+}
+
 // The first accepted outcome owns settlement, even while the transaction
 // must be retried. Lookups only expose committed state.
 func (h *extHost) settleDraft(id, text, errMsg string) (bool, error) {
@@ -139,6 +183,18 @@ func (h *extHost) settleDraft(id, text, errMsg string) (bool, error) {
 	d, err := h.loadDraftLocked(id)
 	if err != nil || d == nil || d.Status != "pending" {
 		return false, err
+	}
+	if d.persisted {
+		pending, err := h.draftPersistedPending(id)
+		if err != nil {
+			return false, err
+		}
+		if !pending {
+			// Thread deletion already settled this draft in the database; the
+			// in-memory copy is stale and must not stage another outcome.
+			h.dropCachedDraft(id)
+			return false, nil
+		}
 	}
 	if d.staged != nil {
 		if d.staged.Error == errMsg && (errMsg != "" || d.staged.Draft == strings.TrimSpace(text)) {
@@ -172,14 +228,34 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 		sp := h.sp
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
+		// Transaction-level precondition: only a row still persisted as pending
+		// may be settled here. Thread deletion can settle the same draft
+		// concurrently; re-read under sp.mu so a recreated thread never lets a
+		// stale in-memory copy emit a continuation receipt.
+		pending, err := h.draftPersistedPending(d.ID)
+		if err != nil {
+			return err
+		}
+		if !pending {
+			h.dropCachedDraft(d.ID)
+			d.staged = nil
+			return nil
+		}
 		var t *Trigger
 		var th *Thread
 		var receipt string
 		if c := d.continuation; c != nil {
-			t, th = sp.prepareTriggerLocked(inboxDraftResultSource, c.Thread, "collie",
-				fmt.Sprintf("草稿 %s 已结算（%s）。", d.ID, next.Status), "", c.Target, d.ID)
-			t.Immediate, t.DraftRequest = true, c.Request
-			receipt = t.ID
+			if sp.st.Threads[c.Thread] == nil {
+				// The destination thread was deleted while the draft was in
+				// flight. Settle without a continuation trigger so settlement
+				// cannot recreate the thread; the draft stays queryable by ID.
+				next.Status, next.Draft, next.Error, next.WaitFor = "error", "", draftThreadCanceled, ""
+			} else {
+				t, th = sp.prepareTriggerLocked(inboxDraftResultSource, c.Thread, "collie",
+					fmt.Sprintf("草稿 %s 已结算（%s）。", d.ID, next.Status), "", c.Target, d.ID)
+				t.Immediate, t.DraftRequest = true, c.Request
+				receipt = t.ID
+			}
 		}
 		if err := sp.commitActionDraftLocked(next, t, th, receipt); err != nil {
 			return err
@@ -211,7 +287,17 @@ func (h *extHost) advanceActionDrafts(now time.Time) {
 		if !d.persisted {
 			continue
 		}
-		var err error
+		pending, err := h.draftPersistedPending(id)
+		if err != nil {
+			log.Printf("persist draft result %s: %v", id, err)
+			continue
+		}
+		if !pending {
+			// The database settled this draft (e.g. its thread was deleted);
+			// drop the stale in-memory copy without creating a continuation.
+			h.dropCachedDraft(id)
+			continue
+		}
 		if d.staged != nil {
 			err = h.commitDraftResultLocked(d)
 		} else if !now.Before(d.CreatedAt.Add(draftTimeout)) {

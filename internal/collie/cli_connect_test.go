@@ -112,7 +112,7 @@ func TestCLIConnectRetriesOnlyBeforeRequest(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp, err := cliConnect(req, hub.URL, "")
+			resp, err := cliConnect(req, hub.URL, "", nil)
 			if (err != nil) != dropResponse {
 				t.Fatalf("request error: %v", err)
 			}

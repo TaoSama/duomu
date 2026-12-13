@@ -116,7 +116,17 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	closed := sp.closedThreadPanes(ctx, requested)
 
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	var canceledDraftIDs []string
+	committed := false
+	defer func() {
+		sp.mu.Unlock()
+		// Only a committed deletion settles the drafts. On rollback the database
+		// keeps them pending, so dropping their in-memory copies would lose a
+		// staged result waiting for its write retry.
+		if committed && len(canceledDraftIDs) > 0 && sp.s != nil && sp.s.ext != nil {
+			sp.s.ext.invalidateDrafts(canceledDraftIDs)
+		}
+	}()
 	result := threadDeleteResult{Deleted: []string{}, Missing: []string{}}
 	if err := sp.checkThreadDeleteTimersLocked(requested); err != nil {
 		return result, err
@@ -210,6 +220,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	affectedTopics := map[string]bool{}
 	affectedFiles := map[string]bool{}
 	var removedOutbox []OutboxItem
+	var canceledDraftTriggers []string
 	for _, id := range result.Deleted {
 		if store != nil {
 			if _, conv, isExternal := channelOf(id); isExternal {
@@ -228,6 +239,12 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		for _, entryID := range entries {
 			entryIDs[entryID] = true
 		}
+		draftIDs, triggerIDs, err := cancelThreadDraftsTx(tx, id, sp.now())
+		if err != nil {
+			return result, err
+		}
+		canceledDraftIDs = append(canceledDraftIDs, draftIDs...)
+		canceledDraftTriggers = append(canceledDraftTriggers, triggerIDs...)
 	}
 	if err := removeDeletedWorkerLinks(tx, workers, affectedTopics); err != nil {
 		return result, err
@@ -250,6 +267,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}
+	committed = true
 	sp.searchDeleteGen = nextSearchDeleteGen
 
 	for _, conv := range conversations {
@@ -269,6 +287,13 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		}
 		return true
 	})
+	for _, id := range canceledDraftTriggers {
+		for _, t := range sp.st.Triggers {
+			if t.ID == id && t.Status == "queued" {
+				t.Status = "ignored"
+			}
+		}
+	}
 	sp.lateReceipts = slices.DeleteFunc(sp.lateReceipts, func(t *Trigger) bool { return threads[t.Thread] })
 	sp.st.Entries = slices.DeleteFunc(sp.st.Entries, func(e *Entry) bool { return threads[e.Thread] })
 	sp.st.Timers = slices.DeleteFunc(sp.st.Timers, func(timer *Timer) bool { return threads[timer.Thread] })

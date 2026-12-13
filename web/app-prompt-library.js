@@ -128,11 +128,11 @@ collieApp.register(function* (shared) {
   function renderRows() {
     const needle = query.trim().toLowerCase();
     if (tab === "recent") {
-      const all = (shared.promptHistory?.items || []).map((text, index) => ({ text, index }));
-      const rows = all.filter(({ text }) => !needle || text.toLowerCase().includes(needle));
-      body.innerHTML = rows.map(({ text, index }) => `<div class="prompt-row">
-        <button type="button" class="prompt-use" data-action="recent-use" data-index="${index}"><span class="prompt-preview">${esc(text)}</span></button>
-        <button type="button" class="icon-btn prompt-edit" data-action="bookmark" data-index="${index}" aria-label="${esc(tx("prompt.bookmark"))}" title="${esc(tx("prompt.bookmark"))}">${icon("bookmark-plus")}</button></div>`).join("")
+      const rows = (shared.promptHistory?.items || [])
+        .filter((text) => !needle || text.toLowerCase().includes(needle));
+      body.innerHTML = rows.map((text) => `<div class="prompt-row">
+        <button type="button" class="prompt-use" data-action="recent-use" data-text="${esc(text)}"><span class="prompt-preview">${esc(text)}</span></button>
+        <button type="button" class="icon-btn prompt-edit" data-action="bookmark" data-text="${esc(text)}" aria-label="${esc(tx("prompt.bookmark"))}" title="${esc(tx("prompt.bookmark"))}">${icon("bookmark-plus")}</button></div>`).join("")
         || `<p class="prompt-empty">${esc(tx(needle ? "prompt.noMatch" : "prompt.emptyRecent"))}</p>`;
       note.textContent = tx("prompt.recentHint");
       return;
@@ -290,8 +290,8 @@ collieApp.register(function* (shared) {
     else if (action === "new") showEditor({ text: context.input.value.trim() });
     else if (action === "edit") showEditor(store.items.find((item) => item.id === button.dataset.id));
     else if (action === "use") showUse(store.items.find((item) => item.id === button.dataset.id));
-    else if (action === "recent-use") showUse({ text: shared.promptHistory.items[Number(button.dataset.index)] });
-    else if (action === "bookmark") showEditor({ text: shared.promptHistory.items[Number(button.dataset.index)] });
+    else if (action === "recent-use") showUse({ text: button.dataset.text });
+    else if (action === "bookmark") showEditor({ text: button.dataset.text });
     else if (action === "cancel") showList();
     else if (action === "raw") { view = "raw"; render(); }
     else if (action === "back-fill") { view = "fill"; render(); }

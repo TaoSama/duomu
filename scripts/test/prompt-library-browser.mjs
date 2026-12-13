@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
+import { assertAlignments, listLefts, viewLefts } from "./prompt-library-alignment.mjs";
 
 const { chromium } = createRequire(import.meta.url)(process.env.COLLIE_TEST_PLAYWRIGHT);
 const origin = process.env.FIXTURE_HUB_ORIGIN;
@@ -15,7 +16,7 @@ if (endpoint?.startsWith("http")) {
   endpoint = info.webSocketDebuggerUrl;
 }
 const browser = endpoint ? await chromium.connectOverCDP(endpoint, { noDefaults: true }) : await chromium.launch({ headless: true });
-const pageErrors = [], consoleErrors = [], resourceErrors = [], metrics = {}, contexts = [];
+const pageErrors = [], consoleErrors = [], resourceErrors = [], metrics = {}, alignments = {}, contexts = [];
 const [cookieName, cookieValue] = [cookie.slice(0, cookie.indexOf("=")), cookie.slice(cookie.indexOf("=") + 1)];
 
 async function shot(page, name) {
@@ -88,6 +89,7 @@ async function saveTemplate(page, { title, text, field, screenshot }) {
     }, field);
     await page.locator('[data-action="insert-field"]').click();
   }
+  if (screenshot === "mobile-editor") alignments.mobileEditor = await viewLefts(page);
   if (screenshot) await shot(page, screenshot);
   const geometry = await page.evaluate(() => ({
     input: document.querySelector("#prompt-name").getBoundingClientRect().height,
@@ -197,6 +199,7 @@ try {
   await page.locator('[data-action="tab"][data-tab="recent"]').click();
   await page.locator('[data-action="recent-use"]').first().waitFor({ state: "visible" });
   await page.locator("[data-prompt-search]").waitFor({ state: "visible" });
+  alignments.desktopRecent = await listLefts(page);
   await shot(page, "desktop-recent");
   await page.locator("[data-prompt-search]").fill("发布复核");
   assert.equal(await page.locator("#prompt-library .prompt-row").count(), 1);
@@ -215,6 +218,7 @@ try {
   }
   await openLibrary(page);
   await page.locator("[data-prompt-search]").waitFor({ state: "visible" });
+  alignments.desktopTemplates = await listLefts(page);
   await page.locator("[data-prompt-search]").fill("移动端");
   assert.equal(await page.locator("#prompt-library .prompt-row").count(), 1);
   await shot(page, "desktop-library");
@@ -305,7 +309,12 @@ try {
   assert.equal(Math.round(sheet.width), 390);
   assert.ok(Math.abs(sheet.y + sheet.height - 844) < 2, JSON.stringify(sheet));
   assert.equal(await phone.locator("#prompt-library .sheet-handle").isVisible(), true);
+  alignments.mobileTemplates = await listLefts(phone);
   await shot(phone, "mobile-library");
+  await phone.locator('[data-action="tab"][data-tab="recent"]').tap();
+  await phone.locator('[data-action="recent-use"]').first().waitFor({ state: "visible" });
+  alignments.mobileRecent = await listLefts(phone);
+  await shot(phone, "mobile-recent");
 
   const mobileDraft = "手机端复用：检查 {{?检查项}}";
   await closeLibrary(phone);
@@ -323,7 +332,12 @@ try {
   assert.equal(await mobileConfirm.isDisabled(), true);
   await phone.locator('[data-fill-field="检查项"]').fill("通知栏与底部弹层");
   assert.equal(await mobileConfirm.isEnabled(), true);
+  alignments.mobileFill = await viewLefts(phone);
   await shot(phone, "mobile-fill");
+  await phone.locator('[data-action="raw"]').tap();
+  alignments.mobileRaw = await viewLefts(phone);
+  await shot(phone, "mobile-raw");
+  await phone.locator('[data-action="back-fill"]').tap();
   await mobileConfirm.tap();
   await phone.locator("#prompt-library").waitFor({ state: "hidden" });
   assert.equal(await phone.locator("#super-input").inputValue(), mobileDraft + "\n\n手机端复用：检查 通知栏与底部弹层");
@@ -332,6 +346,7 @@ try {
   await openLibrary(phone);
   await useTemplate(phone, "固定模板 1");
   assert.equal(await phone.locator("[data-fill-field]").count(), 0);
+  alignments.mobilePlainPreview = await viewLefts(phone);
   await shot(phone, "mobile-plain-preview");
   await phone.locator('[data-action="cancel"]').tap();
   await useTemplate(phone, "固定模板 1");
@@ -345,6 +360,7 @@ try {
   await openLibrary(phone);
   const landscapeTab = await phone.locator(".prompt-tabs").evaluate((node) => node.getBoundingClientRect().height);
   await templateRow(phone, "手机端专项检查").locator(".prompt-edit").tap();
+  alignments.landscapeEditor = await viewLefts(phone);
   metrics.landscape = await phone.evaluate(() => ({
     input: document.querySelector("#prompt-name").getBoundingClientRect().height,
     insertField: document.querySelector('[data-action="insert-field"]').getBoundingClientRect().height,
@@ -359,6 +375,7 @@ try {
   await phone.locator('[data-action="cancel"]').tap();
   await closeLibrary(phone);
   await mobile.context.close();
+  assertAlignments(alignments);
 
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#super-input").waitFor({ state: "visible" });
@@ -473,7 +490,7 @@ try {
   assert.equal(await page.locator("#prompt-library-tools").textContent(), "");
   assert.deepEqual(pageErrors, []);
   await desktop.context.close();
-  console.log("PROMPT_LIBRARY_BROWSER_OK", JSON.stringify({ metrics, screenshots: evidence }));
+  console.log("PROMPT_LIBRARY_BROWSER_OK", JSON.stringify({ metrics, alignments, screenshots: evidence }));
 } finally {
   for (const context of contexts) {
     try { await context.close(); } catch (error) { console.error("closing browser context:", error); }

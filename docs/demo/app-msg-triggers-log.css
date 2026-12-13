@@ -335,9 +335,11 @@
   .mt-check { min-height: 44px; }
   .mt-pick-chip { height: 44px; min-width: 44px; }
   [data-mt-step="llm"] .seg button,
-  [data-mt-step="filter"] .seg button { position: relative; }
+  [data-mt-step="filter"] .seg button,
+  [data-mt-step="batch"] .seg button { position: relative; }
   [data-mt-step="llm"] .seg button::after,
-  [data-mt-step="filter"] .seg button::after { content: ""; position: absolute; inset: -4px 0; }
+  [data-mt-step="filter"] .seg button::after,
+  [data-mt-step="batch"] .seg button::after { content: ""; position: absolute; inset: -4px 0; }
   .mt-model-chip { height: 44px; }
   .mt-model-chip .mt-model-pick { height: 42px; }
   .mt-model-chip .mt-model-rm { width: 44px; height: 44px; }

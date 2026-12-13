@@ -417,6 +417,111 @@ func TestDraftRetryWinsOverTimeoutAndSurvivesHubRestart(t *testing.T) {
 	}
 }
 
+func TestDraftContinuationDiesWithDeletedThread(t *testing.T) {
+	sp, h, fake := newDraftRouterTest(t)
+	c := InboxConv{ID: "larkx:chat", Ext: larkxID, Chat: "chat", Kind: "group"}
+	putLarkActionConv(t, sp, h, c)
+	thread := c.thread()
+	origin := ingestDraftTestRequest(t, sp, extThreadPrefix+larkxID, thread, "original-message")
+	query := installDraftRouter(t, sp, fake, origin)
+	d := decodeDraftAction(t, callDraftAction(t, sp, query,
+		`{"action":"draft_message","args":{"chat":"chat"},"re":"`+origin.ID+`"}`, time.Second))
+	if d.Status != "pending" || d.WaitFor != "event" {
+		t.Fatalf("want deferred continuation draft, got %+v", d)
+	}
+	internal, ok := h.getDraft(d.ID)
+	if !ok || internal.triggerID == "" {
+		t.Fatalf("draft missing queued trigger: %+v", internal)
+	}
+
+	// Persisted drafts outlive the hub process; after restart no router turn
+	// blocks deletion of the destination thread.
+	reopened := reopenDraftHub(t, sp)
+	rh := reopened.s.ext
+	if result, err := reopened.deleteThreads(t.Context(), []string{thread}, nil); err != nil {
+		t.Fatalf("delete thread: %v", err)
+	} else if !slices.Contains(result.Deleted, thread) {
+		t.Fatalf("thread not deleted: %+v", result)
+	}
+
+	// The in-flight draft delivery is canceled together with the thread.
+	generation, err := triggerByID(reopened.db, internal.triggerID)
+	if err != nil || generation == nil || generation.Status != "ignored" {
+		t.Fatalf("draft trigger after thread delete: %+v, %v", generation, err)
+	}
+
+	rh.advanceActionDrafts(time.Now().Add(draftTimeout + time.Second))
+	if reopened.st.Threads[thread] != nil {
+		t.Fatalf("draft settlement revived deleted thread %s", thread)
+	}
+	if receipts := draftReceipts(t, reopened, d.ID); len(receipts) != 0 {
+		t.Fatalf("deleted thread received draft receipts: %+v", receipts)
+	}
+	var triggerCount int
+	if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM triggers WHERE thread=?`, thread).Scan(&triggerCount); err != nil || triggerCount != 0 {
+		t.Fatalf("triggers resurrected on deleted thread: %d, %v", triggerCount, err)
+	}
+
+	// Manual lookup still returns the terminal draft instead of losing it.
+	rec := callDraftAction(t, reopened, "", `{"action":"get_draft","args":{"id":"`+d.ID+`"}}`, time.Second)
+	got := decodeDraftAction(t, rec)
+	if got.Status != "error" || got.Error == "" || got.ID != d.ID {
+		t.Fatalf("manual draft query after delete: %+v", got)
+	}
+}
+
+// A thread recreated with the same ID after deletion must not let a stale
+// in-memory draft settle: the database pending state is the precondition.
+func TestDraftSettlementRequiresPersistedPendingAfterThreadRecreate(t *testing.T) {
+	sp, h, fake := newDraftRouterTest(t)
+	c := InboxConv{ID: "larkx:chat", Ext: larkxID, Chat: "chat", Kind: "group"}
+	putLarkActionConv(t, sp, h, c)
+	thread := c.thread()
+	origin := ingestDraftTestRequest(t, sp, extThreadPrefix+larkxID, thread, "original-message")
+	query := installDraftRouter(t, sp, fake, origin)
+	d := decodeDraftAction(t, callDraftAction(t, sp, query,
+		`{"action":"draft_message","args":{"chat":"chat"},"re":"`+origin.ID+`"}`, time.Second))
+
+	reopened := reopenDraftHub(t, sp)
+	rh := reopened.s.ext
+	rh.advanceActionDrafts(time.Now())
+	stale, ok := rh.getDraft(d.ID)
+	if !ok || stale.Status != "pending" {
+		t.Fatalf("restored draft: %+v %v", stale, ok)
+	}
+
+	if _, err := reopened.deleteThreads(t.Context(), []string{thread}, nil); err != nil {
+		t.Fatalf("delete thread: %v", err)
+	}
+	// A new event recreates the same thread ID in memory and the database.
+	reopened.Ingest("system", thread, "", "recreated thread", "", "", "")
+	if reopened.st.Threads[thread] == nil {
+		t.Fatal("thread was not recreated")
+	}
+
+	// Simulate a stale in-memory pending copy surviving the invalidation.
+	rh.draftMu.Lock()
+	rh.drafts[d.ID] = stale
+	rh.draftMu.Unlock()
+
+	if accepted := rh.completeDraft(d.ID, "late settlement", ""); accepted {
+		t.Fatal("stale cached draft was allowed to settle")
+	}
+	if receipts := draftReceipts(t, reopened, d.ID); len(receipts) != 0 {
+		t.Fatalf("recreated thread received a stale receipt: %+v", receipts)
+	}
+	rh.draftMu.Lock()
+	_, cached := rh.drafts[d.ID]
+	rh.draftMu.Unlock()
+	if cached {
+		t.Fatal("stale in-memory draft was not dropped")
+	}
+	var status string
+	if err := reopened.db.QueryRow(`SELECT status FROM inbox_drafts WHERE id=?`, d.ID).Scan(&status); err != nil || status != "error" {
+		t.Fatalf("persisted draft status=%q, %v", status, err)
+	}
+}
+
 func TestDedicatedDraftReceipts(t *testing.T) {
 	for _, result := range []string{"success", "failure", "timeout"} {
 		t.Run(result, func(t *testing.T) {
@@ -465,4 +570,79 @@ func TestDedicatedDraftReceipts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A thread-delete transaction that fails after canceling the drafts must roll
+// back without dropping their in-memory copies: the staged result still has to
+// retry its write instead of degrading into an empty timeout settlement.
+func TestThreadDeleteRollbackKeepsStagedDraft(t *testing.T) {
+	sp, h, fake := newDraftRouterTest(t)
+	c := InboxConv{ID: "larkx:chat", Ext: larkxID, Chat: "chat", Kind: "group"}
+	putLarkActionConv(t, sp, h, c)
+	thread := c.thread()
+	origin := ingestDraftTestRequest(t, sp, extThreadPrefix+larkxID, thread, "original-message")
+	query := installDraftRouter(t, sp, fake, origin)
+	d := decodeDraftAction(t, callDraftAction(t, sp, query,
+		`{"action":"draft_message","args":{"chat":"chat"},"re":"`+origin.ID+`"}`, time.Second))
+	if d.Status != "pending" || d.WaitFor != "event" {
+		t.Fatalf("want deferred continuation draft, got %+v", d)
+	}
+
+	// The first settlement write fails after the result was staged in memory.
+	if _, err := sp.db.Exec(`CREATE TRIGGER reject_draft_result BEFORE INSERT ON triggers
+		WHEN NEW.source='inbox-draft-result'
+		BEGIN SELECT RAISE(FAIL, 'test: storage temporarily unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	fillRouterDraft(t, sp, d.ID, "Accepted draft", 503)
+	internal, ok := h.getDraft(d.ID)
+	if !ok || internal.staged == nil || internal.staged.Draft != "Accepted draft" {
+		t.Fatalf("accepted result should stay staged: %+v %v", internal, ok)
+	}
+
+	// End the managed turn so the same in-memory host can run the deletion while
+	// still holding the staged draft (a restart would only restore pending rows).
+	sp.mu.Lock()
+	sp.routerTurn = nil
+	sp.mu.Unlock()
+
+	// Make the delete transaction fail after the draft cancellation SQL runs.
+	if _, err := sp.db.Exec(`
+		CREATE TRIGGER fail_search_gen_insert BEFORE INSERT ON kv
+		WHEN NEW.k='search_delete_gen'
+		BEGIN SELECT RAISE(FAIL, 'test: search delete gen unavailable'); END;
+		CREATE TRIGGER fail_search_gen_update BEFORE UPDATE ON kv
+		WHEN NEW.k='search_delete_gen'
+		BEGIN SELECT RAISE(FAIL, 'test: search delete gen unavailable'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.deleteThreads(t.Context(), []string{thread}, nil); err == nil {
+		t.Fatal("delete thread should have failed after the draft cancellation")
+	}
+
+	// Rollback restores the persisted draft and keeps the cached staged result.
+	var status string
+	if err := sp.db.QueryRow(`SELECT status FROM inbox_drafts WHERE id=?`, d.ID).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("persisted draft after rollback status=%q, %v", status, err)
+	}
+	internal, ok = h.getDraft(d.ID)
+	if !ok || internal.staged == nil || internal.staged.Draft != "Accepted draft" {
+		t.Fatalf("rollback lost the staged draft: %+v %v", internal, ok)
+	}
+	if sp.st.Threads[thread] == nil {
+		t.Fatal("rollback still removed the thread from memory")
+	}
+
+	// Once storage recovers, the staged result retries with its original text.
+	if _, err := sp.db.Exec(`DROP TRIGGER reject_draft_result;
+		DROP TRIGGER fail_search_gen_insert; DROP TRIGGER fail_search_gen_update`); err != nil {
+		t.Fatal(err)
+	}
+	h.advanceActionDrafts(sp.now())
+	got := pollActionDraft(t, sp, d.ID)
+	if got.Status != "done" || got.Draft != "Accepted draft" || got.Error != "" {
+		t.Fatalf("staged result did not retry into the accepted draft: %+v", got)
+	}
+	requireDraftReceipt(t, sp, d.ID, origin)
 }

@@ -29,6 +29,27 @@ func TestShowInboxLink(t *testing.T) {
 	}
 }
 
+func TestSameInboxTarget(t *testing.T) {
+	for _, tc := range []struct {
+		left, right string
+		want        bool
+	}{
+		{"#/inbox/larkx/oc_a", "#/inbox/larkx/oc_a", true},
+		{"#/inbox/github/owner%2Frepo%2342", "#/inbox/github/owner/repo%2342", false},
+		{"#/inbox/github/owner%2Frepo%2342", "#/inbox/github/owner%2Frepo%2342", true},
+		{"#/inbox/larkx/oc_a/om_root", "#/inbox/larkx/oc_a/om_root", true},
+		{"#/inbox/larkx/oc_a/om_root", "#/inbox/larkx/oc_a", false},
+		{"#/inbox/larkx/oc_a", "#/inbox/larkx/oc_b", false},
+		{"#/inbox/larkx/oc_a", "#/inbox/lark-bot/oc_a", false},
+		{"#/inbox/larkx/oc_a", "#/inbox/larkx/oc_a?x=1", false},
+		{"", "", false},
+	} {
+		if got := sameInboxTarget(tc.left, tc.right); got != tc.want {
+			t.Errorf("sameInboxTarget(%q, %q)=%v, want %v", tc.left, tc.right, got, tc.want)
+		}
+	}
+}
+
 func TestInboxReminderDraftSurvivesWorkingSet(t *testing.T) {
 	sp, _, call := newPendingTestEnv(t)
 	const href = "#/inbox/github/owner%2Frepo%2342"

@@ -214,6 +214,27 @@ func (s *reportOutboxStore) release(item reportOutboxItem, message string, next 
 	return nil
 }
 
+// requeueLease hands a claimed row back to the pending freeze state without
+// counting an attempt. It covers both pairing-change windows: between claim
+// and send, and while the request was in flight when the old generation could
+// not produce a valid acknowledgement from the target hub.
+func (s *reportOutboxStore) requeueLease(item reportOutboxItem, now time.Time) error {
+	result, err := s.db.Exec(`UPDATE report_outbox SET state=?,lease_owner='',lease_until=0,updated_at=?
+		WHERE seq=? AND state=? AND lease_owner=?`, reportOutboxPending, now.UnixNano(),
+		item.Seq, reportOutboxSending, item.LeaseOwner)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("report outbox lease changed before it could be requeued")
+	}
+	return nil
+}
+
 func (s *reportOutboxStore) expire(now time.Time) error {
 	cutoff := now.Add(-reportRetryWindow).UnixNano()
 	if _, err := s.db.Exec(`UPDATE report_outbox SET state=?,lease_owner='',lease_until=0,last_error=?,updated_at=?

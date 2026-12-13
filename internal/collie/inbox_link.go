@@ -25,6 +25,27 @@ type inboxReminder struct {
 	WatchNoAIFooter bool   `json:"watch_no_ai_footer,omitempty"`
 }
 
+func sameInboxTarget(left, right string) bool {
+	parse := func(href string) (string, bool) {
+		match := inboxLinkPattern.FindStringSubmatch(href)
+		if match == nil {
+			return "", false
+		}
+		id, err := url.PathUnescape(match[2])
+		if err != nil {
+			return "", false
+		}
+		topic, err := url.PathUnescape(match[3])
+		if err != nil {
+			return "", false
+		}
+		return match[1] + "/" + id + "/" + topic, true
+	}
+	a, aOK := parse(left)
+	b, bOK := parse(right)
+	return aOK && bOK && a == b
+}
+
 func validateInboxReminder(href, draft, thread, to string, progress bool, files int) error {
 	if href == "" && draft == "" {
 		return nil

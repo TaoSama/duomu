@@ -5,9 +5,9 @@
 .prompt-search { position: relative; }
 .prompt-search > svg { position: absolute; left: 10px; top: 50%; width: 15px; height: 15px; transform: translateY(-50%); color: var(--t-icon); pointer-events: none; }
 .prompt-search input { padding-left: 32px; background: var(--bg-2); }
-.prompt-new-template { display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--btn-h); padding: 11px 0; border: 0; border-bottom: var(--bw) solid var(--line); background: none; color: var(--info); font-size: var(--fs-body); font-weight: var(--fw-medium); text-align: left; }
-.prompt-new-template > svg { width: 18px; height: 18px; margin-left: 2px; }
-.prompt-row { display: flex; align-items: center; gap: 4px; border-top: var(--bw) solid var(--line); }
+.prompt-new-template { display: flex; align-items: center; gap: 10px; width: 100%; min-height: var(--btn-h); padding: 11px 20px; border: 0; border-bottom: var(--bw) solid var(--line); background: none; color: var(--info); font-size: var(--fs-body); font-weight: var(--fw-medium); text-align: left; }
+.prompt-new-template > svg { width: 18px; height: 18px; }
+.prompt-row { display: flex; align-items: center; gap: 4px; padding-inline: 20px; border-top: var(--bw) solid var(--line); }
 .prompt-row:first-of-type { border-top: 0; }
 .prompt-use { flex: 1; min-width: 0; min-height: var(--btn-h); padding: 11px 0; border: 0; background: none; color: var(--fg); text-align: left; }
 .prompt-use:hover .prompt-row-title { color: var(--info); }
@@ -36,12 +36,17 @@
 .prompt-draft-notice > svg { width: 14px; height: 14px; flex: none; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .prompt-library .sheet-handle { display: block; }
+  .prompt-library .sheet-head { padding-inline: 16px; }
   .prompt-tools { padding: 2px 16px 10px; }
+  .prompt-new-template, .prompt-row { padding-inline: 16px; }
+  .prompt-library .field, .prompt-library-error, .prompt-library .sheet-foot { padding-inline: 16px; }
+  .prompt-fill-fields, .prompt-preview-cap, .prompt-preview-box, .prompt-library .sheet-body > .prompt-hint { margin-inline: 16px; }
   .prompt-tools .seg { height: 44px; padding: 0; }
   .prompt-tools .seg button { height: 44px; }
   .prompt-search input, .prompt-fill-fields input { height: 44px; }
   .prompt-new-template, .prompt-use { min-height: 48px; }
   .prompt-edit, .prompt-library .sheet-head .icon-btn { width: 44px; height: 44px; }
+  .prompt-edit { margin-right: -8px; }
   .prompt-library .sheet-foot .btn { min-height: 44px; flex: 1; }
   .prompt-note { padding-inline: 16px; }
   .prompt-library .field input { height: 44px; }

@@ -42,6 +42,10 @@ type reportOutboxSender struct {
 	now    func() time.Time
 	jitter func() float64
 	send   func([]byte) ([]byte, error)
+	// targetCurrent re-reads the live pairing. Rows are claimed for the fixed
+	// base/scope this sender was built with; a different live pairing freezes
+	// those rows instead of delivering them to another hub.
+	targetCurrent func() (base, token string, err error)
 }
 
 func newReportOutboxSender(store *reportOutboxStore, base, token string) (*reportOutboxSender, error) {
@@ -50,9 +54,11 @@ func newReportOutboxSender(store *reportOutboxStore, base, token string) (*repor
 		return nil, fmt.Errorf("create report outbox lease owner: %w", err)
 	}
 	sender := &reportOutboxSender{store: store, base: strings.TrimRight(base, "/"), token: token,
-		scope: reportOutboxScope(token), owner: owner.String(), now: time.Now, jitter: rand.Float64}
+		scope: reportOutboxScope(token), owner: owner.String(), now: time.Now, jitter: rand.Float64,
+		targetCurrent: cliTarget}
 	sender.send = func(payload []byte) ([]byte, error) {
-		return cliDo(http.MethodPost, "/api/super/report/v2", bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second)
+		return cliDoTo(sender.base, sender.token, http.MethodPost, "/api/super/report/v2",
+			bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second, sender.pairingCurrent)
 	}
 	return sender, nil
 }
@@ -85,8 +91,19 @@ func (s *reportOutboxSender) sendOnce(item reportOutboxItem) (reportAck, error) 
 	if err := json.Unmarshal(out, &ack); err != nil {
 		return nil, fmt.Errorf("decode report acknowledgement: %w", err)
 	}
-	if ok, _ := ack["ok"].(bool); !ok || ack["instance_id"] != item.InstanceID || ack["report_id"] != item.ReportID ||
-		(ack["request_id"] != "" && ack["request_id"] != item.ReportID) || ack["trigger_id"] == "" || ack["entry_id"] == "" {
+	instanceID, _ := ack["instance_id"].(string)
+	reportID, _ := ack["report_id"].(string)
+	triggerID, _ := ack["trigger_id"].(string)
+	entryID, _ := ack["entry_id"].(string)
+	// A present request_id must be a string matching this report; a non-string
+	// value is a malformed acknowledgement rather than an absent optional field.
+	requestMismatch := false
+	if raw, present := ack["request_id"]; present {
+		requestID, ok := raw.(string)
+		requestMismatch = !ok || (requestID != "" && requestID != item.ReportID)
+	}
+	if ok, _ := ack["ok"].(bool); !ok || instanceID != item.InstanceID || reportID != item.ReportID ||
+		requestMismatch || triggerID == "" || entryID == "" {
 		return nil, fmt.Errorf("report acknowledgement did not match instance and report ID")
 	}
 	return ack, nil
@@ -98,7 +115,10 @@ func (s *reportOutboxSender) sendClaimed(item reportOutboxItem) (reportAck, erro
 		return ack, nil
 	}
 	var transport *cliTransportError
-	if errors.As(err, &transport) {
+	// The retry is a second physical request. Only spend it while this sender
+	// still owns the pairing: a switch during the first attempt must not push
+	// the payload to the wire a second time under the old generation.
+	if errors.As(err, &transport) && s.pairingCurrent() {
 		return s.sendOnce(item)
 	}
 	return nil, err
@@ -116,11 +136,24 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 		if err := drainReportOutboxContext(ctx); err != nil {
 			return err
 		}
+		// Guard before every claim: a sender only works rows its pairing owns.
+		if !s.pairingCurrent() {
+			return nil
+		}
 		item, err := s.store.claim(s.scope, s.base, instance, s.owner, s.now(), force)
 		if err != nil {
 			return err
 		}
 		if item.Seq == 0 {
+			return nil
+		}
+		// Guard again before the send. A pairing switch between claim and send
+		// freezes the lease back to pending instead of letting an old token turn
+		// the row into a failure it never earned.
+		if !s.pairingCurrent() {
+			if err := s.store.requeueLease(item, s.now()); err != nil {
+				return err
+			}
 			return nil
 		}
 		ack, sendErr := s.sendClaimed(item)
@@ -132,6 +165,16 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 			accepted[item.key()] = ack
 			mu.Unlock()
 			continue
+		}
+		// The pairing may have changed while the request was in flight. An old
+		// generation that could not prove commit must not turn the row into a
+		// failure: freeze the lease back to pending so it stays reviewable under
+		// the pairing the payload was actually addressed to.
+		if !s.pairingCurrent() {
+			if err := s.store.requeueLease(item, s.now()); err != nil {
+				return err
+			}
+			return nil
 		}
 		failed := !reportRetryable(sendErr) || s.now().Sub(item.CreatedAt) >= reportRetryWindow
 		next := s.now().Add(s.backoff(item.Attempts))
@@ -145,6 +188,16 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 	}
 }
 
+func (s *reportOutboxSender) pairingCurrent() bool {
+	base, token, err := s.targetCurrent()
+	if err != nil {
+		return false
+	}
+	// Normalize the same way newReportOutboxSender does so a trailing slash in
+	// the configured address cannot make the comparison always fail.
+	return strings.TrimRight(base, "/") == s.base && token == s.token
+}
+
 func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[reportOutboxKey]reportAck, error) {
 	accepted := map[reportOutboxKey]reportAck{}
 	if err := drainReportOutboxContext(ctx); err != nil {
@@ -152,6 +205,13 @@ func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[reportO
 	}
 	if err := s.store.expire(s.now()); err != nil {
 		return accepted, err
+	}
+	// The queue rows belong to the pairing captured when this sender was built.
+	// A hub switch has no stable identity we can trust, so keep the old rows
+	// pending for review instead of posting their payloads to another hub.
+	if !s.pairingCurrent() {
+		log.Printf("report outbox: pairing changed; keeping queued reports for %s pending", s.base)
+		return accepted, nil
 	}
 	instances, err := s.store.instances(s.scope, s.base)
 	if err != nil {
@@ -179,26 +239,18 @@ func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[reportO
 }
 
 type reportOutboxService struct {
-	sender *reportOutboxSender
 	store  *reportOutboxStore
+	target func() (base, token string, err error)
 	wake   chan struct{}
 	done   chan struct{}
 }
 
 func newReportOutboxService() (*reportOutboxService, error) {
-	base, token, err := cliTarget()
-	if err != nil {
-		return nil, err
-	}
 	store, err := openReportOutboxStore(collieDir())
 	if err != nil {
 		return nil, err
 	}
-	sender, err := newReportOutboxSender(store, base, token)
-	if err != nil {
-		return nil, errors.Join(err, store.close())
-	}
-	return &reportOutboxService{sender: sender, store: store, wake: make(chan struct{}, 1), done: make(chan struct{})}, nil
+	return &reportOutboxService{store: store, target: cliTarget, wake: make(chan struct{}, 1), done: make(chan struct{})}, nil
 }
 
 func (s *reportOutboxService) kick() {
@@ -209,7 +261,20 @@ func (s *reportOutboxService) kick() {
 }
 
 func (s *reportOutboxService) scan(ctx context.Context, force bool) {
-	if _, err := s.sender.drain(ctx, force); err != nil && ctx.Err() == nil {
+	// Re-read the pairing on every scan so a hub switch takes effect without a
+	// process restart; each sender only claims rows for the pairing it sees now.
+	base, token, err := s.target()
+	if err != nil {
+		log.Printf("report outbox: %v", err)
+		return
+	}
+	sender, err := newReportOutboxSender(s.store, base, token)
+	if err != nil {
+		log.Printf("report outbox: %v", err)
+		return
+	}
+	sender.targetCurrent = s.target
+	if _, err := sender.drain(ctx, force); err != nil && ctx.Err() == nil {
 		log.Printf("report outbox: %v", err)
 	}
 }
