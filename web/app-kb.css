@@ -349,7 +349,8 @@ a.kb-src-row:hover { background: var(--bg-2); }
   .kb-sets-inner { padding: 14px 12px max(40px, env(safe-area-inset-bottom)); }
   .kb-set-actions { flex-wrap: wrap; row-gap: 8px; }
   #kb-model-card .set-grid { grid-template-columns: minmax(0, 1fr); }
-  :is(#kb-model-card, #kb-placement) :is(select, .pick, .btn), .kb-material > summary { min-height: 44px; }
+  :is(#kb-model-card, #kb-placement) :is(select, .pick, .btn),
+  .kb-material > summary, [data-kb-unavailable-settings] { min-height: 44px; }
   /* The button group never shrinks below its visual size and stays
      right-aligned; when the row cannot fit it wraps whole, leaving the
      status text to occupy the line above by itself. */

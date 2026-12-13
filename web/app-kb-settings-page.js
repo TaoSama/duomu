@@ -100,16 +100,10 @@ collieApp.register(function* (shared) {
   }
 
   function generalCardHTML(data) {
-    const status = data?.status || "off";
-    const errorRow = status === "error" ? `<div class="kb-set-status">
-      ${data?.status_error ? `<small class="kb-set-err">${esc(data.status_error)}</small>` : ""}
-      <button type="button" class="btn small" id="kb-retry">${esc(tt("kb.retry", "重试"))}</button>
-    </div>` : "";
     return `<section class="card set-sec" id="kb-sets-general">
       <header><div><h4>${ico("sliders-horizontal")}${esc(tt("kb.settingsGeneral", "通用"))}</h4>
         <p>${esc(tt("kb.settingsGeneralDesc", "引擎开关在「自动化 › 设置 › 实验性功能」统一管理。"))}</p></div></header>
-      ${errorRow}
-      ${shared.kbPlacementHTML()}
+      ${shared.kbPlacementHTML(data)}
       <div class="kb-set-row">
         <div class="kb-set-row-info">
           <div class="kb-set-row-title">${esc(tt("kb.autoFade", "自动淡出久未用条目"))}</div>

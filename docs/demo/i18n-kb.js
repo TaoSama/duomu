@@ -200,6 +200,8 @@
     "kb.runtimeMachine": ["运行机器", "Knowledge base computer"],
     "kb.runtimeMachineValue": ["运行机器 {name}", "Knowledge base computer {name}"],
     "kb.moveLibrary": ["迁移知识库", "Move knowledge base"],
+    "kb.keepLibraryComputer": ["保留当前电脑", "Keep current computer"],
+    "kb.cancelLibraryMove": ["取消迁移", "Cancel migration"],
     "kb.placementDescription": ["知识库在所选电脑上采集、整理和检索，档案也保存在这台电脑。换电脑会迁移档案，迁移期间知识库暂不可用。", "The selected computer stores, organizes, and searches your archives. The knowledge base is unavailable while the archives move."],
     "kb.placementOffline": ["知识库所在电脑离线", "The knowledge base computer is offline"],
     "kb.placementMovingStatus": ["正在迁移知识库", "Moving knowledge base"],

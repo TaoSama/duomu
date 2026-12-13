@@ -32,6 +32,9 @@ test("an offline owner hides archives, drops stale library requests and reloads 
   f.shared.kbState.entries = [{ object_id: "old" }];
   f.shared.kbState.detail.set("old", {});
   f.shared.kbState.map.topics = [{ id: "old" }];
+  f.shared.kbState.query = "atlas";
+  f.shared.kbState.scope = "public";
+  f.shared.kbState.search.results = [{ id: "old", title: "Old archive" }];
 
   const requests = [];
   f.shared.api = (path) => new Promise((resolve) => requests.push({ path, resolve }));
@@ -58,6 +61,15 @@ test("an offline owner hides archives, drops stale library requests and reloads 
   requests[1].resolve({ entries: [] });
   await new Promise((resolve) => setImmediate(resolve));
   assert.match(body.innerHTML, /id="kb-shell"/);
+  assert.match(body.innerHTML, /value="atlas"/);
+  assert.equal(requests[2].path, "/api/kb/search?q=atlas&scope=public");
+  const rows = f.shared.$("#kb-list-scroll");
+  assert.match(rows.innerHTML, /role="status"/);
+
+  requests[2].resolve({ results: [{ id: "fresh", kind: "project", title: "New Atlas" }] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(rows.innerHTML, /data-kb-open="fresh"/);
+  assert.doesNotMatch(rows.innerHTML, /role="status"/);
 });
 
 test("applyKB keeps the ungated settings sub-page mounted and patches only on a flip", () => {
