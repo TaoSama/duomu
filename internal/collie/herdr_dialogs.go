@@ -562,12 +562,21 @@ func codexQueuedAsk(screen string) bool {
 	return false
 }
 
+const agyTermsTitle = "Terms of Service & Data Use"
+
+var agyTermsPageRe = regexp.MustCompile(`(?m)^[ \t]*` + agyTermsTitle + `[ \t]*\n(?s:.*?)^[ \t>]*\[Previous\][ \t>]+\[Done\]\s+↑/↓ Navigate · enter [^\n]+\z`)
+
+func agyTermsPage(plain string) bool {
+	return agyTermsPageRe.MatchString(strings.TrimSpace(plain))
+}
+
 func screenAsks(screen string) bool {
 	_, ok := visibleApproval(screen)
 	return ok
 }
 
-// visibleApproval reports a live dialog at the bottom of the screen. An idle prompt
+// visibleApproval reports a live dialog at the bottom of the screen. The agy
+// terms page requires terminal interaction. For other dialogs, an idle prompt
 // ("❯ Try …") over a status line is not one, and nor is a list or dialog the
 // agent printed in its reply, which has the input box below it:
 //   - an empty prompt or the input box's footer under the menu rules it out;
@@ -575,6 +584,12 @@ func screenAsks(screen string) bool {
 //     or exactly one selection cursor ("❯ 1. Yes");
 //   - unnumbered options need both.
 func visibleApproval(screen string) (Approval, bool) {
+	if agyTermsPage(screen) {
+		return Approval{
+			Title: agyTermsTitle, Question: "Review the terms and data-use settings in the terminal.",
+			Screen: tailLines(screen, 18),
+		}, true
+	}
 	a := parseApproval(screen)
 	if len(a.Choices) < 2 || a.idleBelow || a.after > maxBelowMenu {
 		return a, false

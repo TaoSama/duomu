@@ -507,6 +507,12 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		}
 		return
 	}
+	if dialog != nil && len(dialog.Choices) == 0 {
+		sp.ingestLocked("worker", w.Thread, w.Name,
+			fmt.Sprintf("worker %s is BLOCKED on %s (decision entry %s). Ask the human to review it in the terminal.",
+				w.Name, dialog.Title, decision), "", "", w.Name)
+		return
+	}
 	bin := shellQuote(sp.promptBin(sp.routerOnLocked()))
 	audience := "the human also sees it as a card in chat"
 	if entry.quietAsk() {
