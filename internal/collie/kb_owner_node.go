@@ -36,6 +36,15 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]int{"version": 1})
 		return
 	}
+	if action == "space" && r.Method == http.MethodGet {
+		space, err := o.diskSpace(r.URL.Query().Get("measure") == "1")
+		if err != nil {
+			kbRuntimeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, space)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.NotFound(w, r)
 		return

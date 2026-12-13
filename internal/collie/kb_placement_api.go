@@ -13,6 +13,7 @@ type kbPlacementStatus struct {
 	LegacyTarget string  `json:"legacy_target,omitempty"`
 	State        string  `json:"state"`
 	Error        string  `json:"error,omitempty"`
+	SourceGaps   int64   `json:"source_gaps,omitempty"`
 }
 
 func (p *kbPlacement) uiStatus() kbPlacementStatus {
@@ -34,7 +35,7 @@ func (p *kbPlacement) uiStatus() kbPlacementStatus {
 	if errText == "" {
 		errText = view.Owner.Error
 	}
-	return kbPlacementStatus{Machine: machine, Target: view.Target, LegacyTarget: view.LegacyTarget, State: state, Error: errText}
+	return kbPlacementStatus{Machine: machine, Target: view.Target, LegacyTarget: view.LegacyTarget, State: state, Error: errText, SourceGaps: p.sourceGaps()}
 }
 
 func (s *Server) moveKBMachine(w http.ResponseWriter, r *http.Request) {

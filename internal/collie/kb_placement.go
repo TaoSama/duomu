@@ -146,6 +146,9 @@ func (p *kbPlacement) run(ctx context.Context) {
 }
 
 func (p *kbPlacement) step(ctx context.Context) error {
+	if err := p.pruneIngress(ctx); err != nil {
+		return err
+	}
 	if p.record.Stage == kbPlacementInit && p.record.Target == nil && !p.host.sup.kb.currentSettings().Enabled {
 		p.publish(kbStatusOff, kbOwnerView{})
 		return nil

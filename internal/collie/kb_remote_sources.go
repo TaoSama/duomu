@@ -123,7 +123,7 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 	epoch, err := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
 	state := p.view.Load()
 	if err != nil || !p.host.sup.kb.currentSettings().Enabled || device == nil || device.Kind != "machine" ||
-		state == nil || device.ID != state.Machine || epoch != state.Epoch || state.Stage == kbPlacementCopy || !hmac.Equal([]byte(r.Header.Get(kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
+		state == nil || device.ID != state.Machine || epoch != state.Epoch || state.Stage == kbPlacementCopy || state.Status == "offline" || !hmac.Equal([]byte(r.Header.Get(kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
 		http.NotFound(w, r)
 		return
 	}
