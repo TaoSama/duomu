@@ -1,6 +1,8 @@
 package collie
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -125,5 +127,122 @@ func TestReportOutboxRejectsSuccessAckMissingReceiptFields(t *testing.T) {
 	}
 	if pending, err := store.get(instance, report); err != nil || pending.State != reportOutboxPending {
 		t.Fatalf("report with typed receipt fields was accepted: %+v, %v", pending, err)
+	}
+}
+
+// A pairing change between claim and send must not turn the leased row into a
+// failure: it returns to the pending freeze state without burning an attempt.
+func TestReportOutboxPairingChangeAfterClaimFreezesLease(t *testing.T) {
+	instance, reportOne, reportTwo := uuid.NewString(), newReportID(t), newReportID(t)
+	var posts atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		// Only the first row carries a matching ack; anything else proves it
+		// escaped the freeze and reached the wire under the old pairing.
+		writeJSON(w, http.StatusOK, reportAck{"ok": true, "instance_id": instance, "report_id": reportOne,
+			"request_id": reportOne, "trigger_id": "t-1", "entry_id": "e-1"})
+	}))
+	defer hub.Close()
+	useCLITestHub(t, hub.URL)
+	store := openTestOutbox(t, collieDir())
+	for _, report := range []string{reportOne, reportTwo} {
+		payload, err := encodeReportPayload(reportRequest{InstanceID: instance, RequestID: report, Worker: "worker-1", Text: report})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.enqueue(reportOutboxItem{ReportID: report, InstanceID: instance, Hub: hub.URL,
+			Scope: reportOutboxScope("test-token"), Payload: payload, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sender, err := newReportOutboxSender(store, hub.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Flip the live pairing only while the second row is held in its lease, so
+	// the pre-send guard (not the pre-claim one) has to freeze it.
+	sender.targetCurrent = func() (string, string, error) {
+		var state string
+		if err := store.db.QueryRow(`SELECT state FROM report_outbox WHERE report_id=?`, reportTwo).Scan(&state); err != nil {
+			return hub.URL, "test-token", nil
+		}
+		if state == reportOutboxSending {
+			return hub.URL, "other-token", nil
+		}
+		return hub.URL, "test-token", nil
+	}
+
+	if _, err := sender.drain(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.get(instance, reportOne); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("first row should be acknowledged: %v", err)
+	}
+	frozen, err := store.get(instance, reportTwo)
+	if err != nil || frozen.State != reportOutboxPending || frozen.Attempts != 0 {
+		t.Fatalf("second row must freeze as pending with no failure: %+v, %v", frozen, err)
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("frozen row was sent under the old token: posts=%d", posts.Load())
+	}
+}
+
+// The long-lived service picks up a pairing changed underneath it: rows for
+// the new pairing get sent, rows for the old pairing stay parked.
+func TestReportOutboxServiceRefreshesPairingOnScan(t *testing.T) {
+	instance, reportA, reportB := uuid.NewString(), newReportID(t), newReportID(t)
+	var hubAPosts, hubBPosts atomic.Int32
+	hubA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubAPosts.Add(1)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "hub A unavailable"})
+	}))
+	defer hubA.Close()
+	hubB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubBPosts.Add(1)
+		writeJSON(w, http.StatusOK, reportAck{"ok": true, "instance_id": instance, "report_id": reportB,
+			"request_id": reportB, "trigger_id": "t-b", "entry_id": "e-b"})
+	}))
+	defer hubB.Close()
+
+	useCLITestHub(t, hubA.URL)
+	service, err := newReportOutboxService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairing := [2]string{hubA.URL, "test-token"}
+	service.target = func() (string, string, error) { return pairing[0], pairing[1], nil }
+	store := openTestOutbox(t, collieDir())
+	enqueue := func(report, hub, token string) {
+		t.Helper()
+		payload, err := encodeReportPayload(reportRequest{InstanceID: instance, RequestID: report, Worker: "worker-1", Text: report})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := store.enqueue(reportOutboxItem{ReportID: report, InstanceID: instance, Hub: hub,
+			Scope: reportOutboxScope(token), Payload: payload, CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue(reportA, hubA.URL, "test-token")
+	service.scan(t.Context(), true)
+	if hubAPosts.Load() != 1 {
+		t.Fatalf("hub A posts=%d, want 1", hubAPosts.Load())
+	}
+
+	pairing = [2]string{hubB.URL, "other-token"}
+	enqueue(reportB, hubB.URL, "other-token")
+	service.scan(t.Context(), true)
+
+	if hubBPosts.Load() != 1 {
+		t.Fatalf("new pairing row got %d send attempts, want 1", hubBPosts.Load())
+	}
+	if _, err := store.get(instance, reportB); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("new pairing row not acknowledged: %v", err)
+	}
+	if old, err := store.get(instance, reportA); err != nil || old.State != reportOutboxPending {
+		t.Fatalf("old pairing row must stay parked: %+v, %v", old, err)
+	}
+	if hubAPosts.Load() != 1 {
+		t.Fatalf("old hub received %d posts, want only the pre-switch attempt", hubAPosts.Load())
 	}
 }
