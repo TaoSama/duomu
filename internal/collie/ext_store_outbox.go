@@ -168,7 +168,7 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 	defer tx.Rollback()
 	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
 		sp.st.Seq = prevSeq
-		return nil, err
+		return nil, commitWatchReplyRefusal(tx, err)
 	}
 	if err := putOut(tx, o); err != nil {
 		sp.st.Seq = prevSeq

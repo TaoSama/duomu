@@ -322,7 +322,7 @@ func TestWatchReplyQuotaCountsRepliesAndSkipsOverLimit(t *testing.T) {
 				}
 
 				// Replies leave the rolling window and the rule answers again.
-				x.now = x.now.Add(time.Hour + time.Second)
+				x.now = x.now.Add(2 * time.Hour) // done_at uses the real clock; leave slack for slow runs
 				round()
 				if got := x.actionCount(); got != before+1 {
 					t.Fatalf("after the window: %d new actions, want 1", got-before)
@@ -454,6 +454,27 @@ func TestWatchQuotaHoldsAtSendTime(t *testing.T) {
 			if got := len(x.h.store.outs("conv = ?", "fake:dm_q")); got != 1 {
 				t.Fatalf("delivered %d replies past a quota of 1", got)
 			}
+			refused := triggers
+			key := ""
+			if len(drafts) == 2 {
+				key = drafts[1].InboxReminder.WatchMsgKey
+			} else {
+				key = refused[1].WatchMsgKey
+			}
+			if kind, summary := x.replyKind(key); kind != watchReplyQuotaExceeded || !strings.Contains(summary, "已达回复额度") {
+				t.Fatalf("refused send left ledger kind=%q summary=%q", kind, summary)
+			}
+			// Once the window passes, the refused reply can still go out and
+			// is recorded as replied.
+			x.now = x.now.Add(2 * time.Hour) // done_at uses the real clock; leave slack for slow runs
+			if err := send(1); err != nil {
+				t.Fatalf("retry after the window: %v", err)
+			}
+			x.waitDelivered()
+			waitFor(t, "retried reply recorded", func() bool {
+				kind, _ := x.replyKind(key)
+				return kind == watchReplyKindAuto || kind == watchReplyKindApproved
+			})
 		})
 	}
 }
@@ -496,7 +517,7 @@ func TestWatchBatchQuotaSkipRestoresOnceRule(t *testing.T) {
 		t.Fatal("once rule was not consumed by its first hit")
 	}
 	// Another reply spends the quota while the batch is still waiting.
-	if err := putOut(x.sp.db, &OutboxItem{Ref: "o_other", Conv: "fake:other", State: extproto.DeliverySent, At: time.Now(), WatchRuleID: x.rule.ID}); err != nil {
+	if err := putOut(x.sp.db, &OutboxItem{Ref: "o_other", Conv: "fake:other", State: extproto.DeliverySent, At: time.Now(), DoneAt: time.Now(), WatchRuleID: x.rule.ID}); err != nil {
 		t.Fatal(err)
 	}
 	x.flush(3 * time.Second)
@@ -591,5 +612,105 @@ func TestWatchQuotaReleasesFailedSends(t *testing.T) {
 	defer tx.Rollback()
 	if note, err := watchQuotaExceededTx(tx, rule, time.Now()); err != nil || note != "" {
 		t.Fatalf("failed sends spent quota: note=%q err=%v", note, err)
+	}
+}
+
+// TestWatchQuotaShortWindowCountsDeliveryTime uses a window shorter than the
+// quiet wait: a fixed send prepared at the first hit still holds the quota
+// right after it is delivered.
+func TestWatchQuotaShortWindowCountsDeliveryTime(t *testing.T) {
+	tc := watchBatchQuotaCase{"fixed_auto", watchExecModeFixed, watchReplyModeAuto}
+	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{
+		Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "3s", MaxWait: "3s"},
+		Quota: WatchQuotaPolicy{Max: 1, Window: "2s"},
+	})
+	x.sp.nowFn = time.Now
+	x.send()
+	time.Sleep(3100 * time.Millisecond)
+	if n, err := x.sp.flushDueWatchBatches(time.Now()); err != nil || n != 1 {
+		t.Fatalf("flush n=%d err=%v", n, err)
+	}
+	x.waitDelivered()
+	key := x.send()
+	if kind, _ := x.replyKind(key); kind != watchReplyQuotaExceeded {
+		t.Fatalf("hit right after delivery kind=%q, want quota_exceeded", kind)
+	}
+}
+
+func TestWatchQuotaKeepsStaleInFlightSends(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	rule := &ExtWatchRule{ID: "w_stale", WakePolicy: &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1, Window: "60s"}}}
+	old := time.Now().Add(-time.Hour)
+	if err := putOut(sp.db, &OutboxItem{Ref: "o_deferred", Conv: "fake:dm", State: extproto.DeliveryDeferred, At: old, WatchRuleID: rule.ID}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if note, err := watchQuotaExceededTx(tx, rule, time.Now()); err != nil || note == "" {
+		t.Fatalf("an old deferred send stopped counting: note=%q err=%v", note, err)
+	}
+}
+
+// TestWatchReplyCountRecoversSendWithoutCallback covers a hub that stopped
+// after a send turned sent but before its ledger update ran.
+func TestWatchReplyCountRecoversSendWithoutCallback(t *testing.T) {
+	tc := watchBatchQuotaCase{"llm_approval", watchExecModeLLM, watchReplyModeApproval}
+	x := newWatchQuotaHarness(t, tc, nil)
+	x.send()
+	trig := watchRuleTriggers(x.sp, x.rule.ID)[0]
+	if err := putOut(x.sp.db, &OutboxItem{
+		Ref: "o_sent", Conv: "fake:dm_q", State: extproto.DeliverySent, At: time.Now(), DoneAt: time.Now(),
+		WatchRuleID: x.rule.ID, WatchMsgKey: trig.WatchMsgKey, WatchReplyKind: watchReplyKindApproved,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := x.sp.loadWatchRules(); err != nil {
+			t.Fatal(err)
+		}
+		x.waitHitCount(1)
+	}
+	if kind, _ := x.replyKind(trig.WatchMsgKey); kind != watchReplyKindApproved {
+		t.Fatalf("recovered ledger kind=%q", kind)
+	}
+}
+
+func TestWatchApprovedReplySendsOnce(t *testing.T) {
+	tc := watchBatchQuotaCase{"fixed_approval", watchExecModeFixed, watchReplyModeApproval}
+	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
+	x.send()
+	x.send()
+	x.flush(3 * time.Second)
+	_, drafts, _ := x.actions()
+	key := drafts[0].InboxReminder.WatchMsgKey
+	if err := x.approveSend(key); err != nil {
+		t.Fatalf("first approval: %v", err)
+	}
+	if err := x.approveSend(key); !errors.Is(err, errWatchReplyApproved) {
+		t.Fatalf("second approval err=%v, want errWatchReplyApproved", err)
+	}
+	x.waitDelivered()
+	if got := len(x.h.store.outs("conv = ?", "fake:dm_q")); got != 1 {
+		t.Fatalf("approval sent %d times", got)
+	}
+}
+
+func TestWatchBatchDraftAfterDirectSendIsRefused(t *testing.T) {
+	tc := watchBatchQuotaCase{"llm_auto", watchExecModeLLM, watchReplyModeAuto}
+	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
+	x.send()
+	x.flush(3 * time.Second)
+	trig := watchRuleTriggers(x.sp, x.rule.ID)[0]
+	if err := x.modelSend(trig, extproto.KindAnswer); err != nil {
+		t.Fatal(err)
+	}
+	for _, re := range []string{trig.ID, "#" + trig.ID} {
+		reminder := &inboxReminder{Href: "#/inbox/fake/dm_q", Draft: "草稿", WatchRuleID: x.rule.ID, WatchMsgKey: trig.WatchMsgKey, WatchBatchID: trig.WatchBatchID}
+		if _, _, err := x.sp.replyWithAutoPick(mainThread, "草稿", re, nil, false, reminder, nil, "", "", "", nil); !errors.Is(err, errWatchBatchReplied) {
+			t.Fatalf("draft with re=%q after a direct send err=%v", re, err)
+		}
 	}
 }

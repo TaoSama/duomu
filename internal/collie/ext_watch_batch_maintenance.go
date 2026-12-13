@@ -101,7 +101,10 @@ func migrateExtWatchBatches(db *sql.DB) error {
 	return err
 }
 
-var errWatchBatchReplied = errors.New("这批消息已经回复过一次：一批只回复一条，请把所有问题合在同一条回复里")
+var (
+	errWatchBatchReplied  = errors.New("这批消息已经回复过一次：一批只回复一条，请把所有问题合在同一条回复里")
+	errWatchReplyApproved = errors.New("这条消息的审批回复已经发出，不再重复发送")
+)
 
 type watchQuotaError string
 
@@ -111,7 +114,7 @@ func (e watchQuotaError) Error() string { return string(e) }
 // or the rule's reply quota.
 func watchReplyRefused(err error) bool {
 	var quota watchQuotaError
-	return errors.Is(err, errWatchBatchReplied) || errors.As(err, &quota)
+	return errors.Is(err, errWatchBatchReplied) || errors.Is(err, errWatchReplyApproved) || errors.As(err, &quota)
 }
 
 type singleRowQuerier interface {
@@ -122,15 +125,16 @@ type singleRowQuerier interface {
 // reply already given is either a draft entry or an outbox send that has not
 // failed; both are checked under sp.mu in the step that records the new
 // reply, so no separate claim can outlive a crash.
-func (sp *Super) watchBatchRepliedLocked(q singleRowQuerier, batchID, triggerID string) error {
+func (sp *Super) watchBatchRepliedLocked(q singleRowQuerier, batchID string) error {
 	for _, e := range sp.st.Entries {
 		if e.InboxReminder != nil && e.InboxReminder.WatchBatchID == batchID {
 			return errWatchBatchReplied
 		}
 	}
 	var sent int
-	if err := q.QueryRow(`SELECT COUNT(*) FROM ext_outbox WHERE data->>'trigger' = ? AND state NOT IN (?, ?)`,
-		triggerID, extproto.DeliveryFailed, extproto.DeliveryExpired).Scan(&sent); err != nil {
+	if err := q.QueryRow(`SELECT COUNT(*) FROM ext_outbox o JOIN ext_watch_batches b ON b.trigger_id = o.data->>'trigger'
+		WHERE b.id = ? AND b.trigger_id <> '' AND o.state NOT IN (?, ?)`,
+		batchID, extproto.DeliveryFailed, extproto.DeliveryExpired).Scan(&sent); err != nil {
 		return err
 	}
 	if sent > 0 {
@@ -152,16 +156,32 @@ func (sp *Super) watchReplyBatchLocked(o *OutboxItem) (*Trigger, error) {
 	return t, nil
 }
 
-// checkWatchReplyTx enforces the batch and quota limits in the transaction
-// that persists the send, so concurrent replies cannot both pass.
+// checkWatchReplyTx enforces the batch, approval and quota limits in the
+// transaction that persists the send, so concurrent replies cannot both pass.
+// A quota refusal is written to the hit ledger in the same transaction; the
+// caller commits it without the send.
 func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) error {
 	if batch != nil {
-		if err := sp.watchBatchRepliedLocked(tx, batch.WatchBatchID, batch.ID); err != nil {
+		if err := sp.watchBatchRepliedLocked(tx, batch.WatchBatchID); err != nil {
 			return err
 		}
 	}
 	if o.WatchRuleID == "" {
 		return nil
+	}
+	if o.WatchReplyKind == watchReplyKindApproved {
+		// An approved draft answers one source message; approving it again,
+		// or a second draft for the same batch, must not send twice.
+		var sent int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM ext_outbox
+			WHERE json_extract(data, '$.watch_rule_id') = ? AND data->>'watch_msg_key' = ?
+			AND data->>'watch_reply_kind' = ? AND state NOT IN (?, ?)`,
+			o.WatchRuleID, o.WatchMsgKey, watchReplyKindApproved, extproto.DeliveryFailed, extproto.DeliveryExpired).Scan(&sent); err != nil {
+			return err
+		}
+		if sent > 0 {
+			return errWatchReplyApproved
+		}
 	}
 	_, rule := sp.watchByIDLocked(o.WatchRuleID)
 	if rule == nil {
@@ -172,9 +192,23 @@ func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) er
 		return err
 	}
 	if note != "" {
+		if err := markWatchQuotaExceededTx(tx, o.WatchRuleID, note, o.WatchMsgKey); err != nil {
+			return err
+		}
 		return watchQuotaError(note)
 	}
 	return nil
+}
+
+// commitWatchReplyRefusal keeps the ledger note of a quota refusal.
+func commitWatchReplyRefusal(tx *sql.Tx, err error) error {
+	var quota watchQuotaError
+	if errors.As(err, &quota) {
+		if cerr := tx.Commit(); cerr != nil {
+			return cerr
+		}
+	}
+	return err
 }
 
 // putWatchReplyOutLocked persists a send after the batch and quota checks.
@@ -193,7 +227,7 @@ func (sp *Super) putWatchReplyOutLocked(o *OutboxItem) error {
 	}
 	defer tx.Rollback()
 	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
-		return err
+		return commitWatchReplyRefusal(tx, err)
 	}
 	if err := putOut(tx, o); err != nil {
 		return err

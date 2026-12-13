@@ -454,7 +454,7 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	opts := cleanOptions(options)
 	sp.mu.Lock()
 	if reminder != nil && reminder.WatchBatchID != "" {
-		if err := sp.watchBatchRepliedLocked(sp.db, reminder.WatchBatchID, reID); err != nil {
+		if err := sp.watchBatchRepliedLocked(sp.db, reminder.WatchBatchID); err != nil {
 			sp.mu.Unlock()
 			return nil, "", err
 		}

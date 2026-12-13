@@ -736,6 +736,9 @@ func (sp *Super) loadWatchRules() error {
 		return err
 	}
 	sp.watches = rules
+	if err := reconcileWatchRepliesSent(sp.db); err != nil {
+		return err
+	}
 	sp.applyWatchReplyCountsLocked()
 	return nil
 }

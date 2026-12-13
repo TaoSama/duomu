@@ -58,11 +58,12 @@ func formatWatchQuotaWindow(d time.Duration) string {
 	}
 }
 
-// watchQuotaExceededTx counts the rule's replies started inside the window
-// from the outbox: queued, deferred, sent or uncertain sends all count, only
-// failed and expired ones do not. Callers run it in the transaction that adds
-// the next send, under sp.mu, so the count and the new row cannot race. It
-// returns the ledger note when the next reply would exceed the limit.
+// watchQuotaExceededTx counts the rule's replies from the outbox: sends still
+// queued or deferred always count, sent and uncertain ones count by the time
+// they finished, failed and expired ones never count. Callers run it in the
+// transaction that adds the next send, under sp.mu, so the count and the new
+// row cannot race. It returns the ledger note when the next reply would
+// exceed the limit.
 func watchQuotaExceededTx(tx *sql.Tx, rule *ExtWatchRule, now time.Time) (string, error) {
 	if rule.WakePolicy == nil || rule.WakePolicy.Quota.Max <= 0 {
 		return "", nil
@@ -74,8 +75,10 @@ func watchQuotaExceededTx(tx *sql.Tx, rule *ExtWatchRule, now time.Time) (string
 	}
 	var replies int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM ext_outbox
-		WHERE json_extract(data, '$.watch_rule_id') = ? AND at >= ? AND state NOT IN (?, ?)`,
-		rule.ID, now.Add(-window).Unix(), extproto.DeliveryFailed, extproto.DeliveryExpired).Scan(&replies); err != nil {
+		WHERE json_extract(data, '$.watch_rule_id') = ? AND (state IN (?, ?)
+			OR (state IN (?, ?) AND unixepoch(data->>'done_at') >= ?))`,
+		rule.ID, outPending, extproto.DeliveryDeferred, extproto.DeliverySent, extproto.DeliveryUncertain,
+		now.Add(-window).Unix()).Scan(&replies); err != nil {
 		return "", err
 	}
 	if replies < q.Max {
