@@ -65,6 +65,7 @@ collieApp.register(function* (shared) {
     detail(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id)); },
     material(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/material"); },
     sources(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/sources"); },
+    recoverSources(id, after = "") { return this.post("/api/kb/entries/" + encodeURIComponent(id) + "/sources/recover", { after }); },
     summary(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/summary"); },
     search(query, kind, scope) {
       const params = new URLSearchParams({ q: query });
@@ -119,18 +120,9 @@ collieApp.register(function* (shared) {
     const hit = SOURCE_CHANNELS[source];
     if (hit) return tt(hit[0], hit[1]);
     if (source?.startsWith("ext:")) return tt("kb.sourceExt", "扩展");
+    if (source?.startsWith("wb:")) return tt("kb.sourceWorkbench", "工作台");
     return source || "";
   }
-  // Mirror of the backend kbSafeID over source/ref so a provenance row can be
-  // matched to the ingested raw entry when it is inside the loaded window.
-  // Best effort: long/non-ASCII ids may hash on the server and stay unmatched.
-  function sourceObjectID(source, ref) {
-    if (!source || !ref) return "";
-    const out = (source + "-" + ref).replace(/[^a-zA-Z0-9-_]/g, (ch) =>
-      ch === " " || ch === "/" || ch === ":" || ch === "." ? "-" : "").replace(/^[-_]+|[-_]+$/g, "");
-    return out;
-  }
-
   // Lightweight mirror of kbSafeID's common case (no length/hash branch): raw
   // protocol ids are normally short safe tokens, so equality is enough to tell
   // a bare ref title apart from a human display name.
@@ -524,6 +516,6 @@ collieApp.register(function* (shared) {
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
     renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, hashWantsMap,
-    sourceLabel, sourceObjectID, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
+    sourceLabel, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
   };
 });

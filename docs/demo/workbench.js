@@ -91,13 +91,25 @@
 
   const host = (u) => { try { return new URL(u).host; } catch { return ""; } };
 
+  // A module's icon and destination, shared with surfaces that point back to
+  // a module (the knowledge archive's sources).
+  const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
+  const isLegacyLinkIcon = (m) => m?.kind === "link" && (!m.icon || m.icon === LEGACY_LINK_EMOJI[m.url]);
+  function moduleIcon(m, esc) {
+    if (isLegacyLinkIcon(m)) return ico(LINK_ICON[m.url] || "layout-dashboard", esc(DEFAULT_ICON.link));
+    if (!m.icon && m.kind === "extension") return ico("layout-dashboard", "▦");
+    if (!m.icon && m.kind === "web") return ico("globe", esc(DEFAULT_ICON.web));
+    return esc(m.icon || DEFAULT_ICON[m.kind] || "•");
+  }
+  const moduleHref = (m) => m.kind !== "link" ? "#/wb/" + encodeURIComponent(m.id)
+    : m.url === "auto:inbox" ? window.collieWorkbenchShell.inboxPath : "#/" + (LINKS[m.url]?.[0] || "collie");
+
   function mount(app) {
     const { toast, esc, ask, openLink } = app;
     const api = (path, options) => app.api(path, { ...options, hub: false });
     const busy = app.busy || (() => {});
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
-    const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
     const { inboxPath, messagesPage, completedTasksPage, pages, shell } = window.collieWorkbenchShell;
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
@@ -110,15 +122,8 @@
       return cfg;
     }
     const mod = (id) => cfg?.modules.find((m) => m.id === id);
-    const isLegacyLinkIcon = (m) => m?.kind === "link" && (!m.icon || m.icon === LEGACY_LINK_EMOJI[m.url]);
-    function icon(m) {
-      if (isLegacyLinkIcon(m)) return ico(LINK_ICON[m.url] || "layout-dashboard", esc(DEFAULT_ICON.link));
-      if (!m.icon && m.kind === "extension") return ico("layout-dashboard", "▦");
-      if (!m.icon && m.kind === "web") return ico("globe", esc(DEFAULT_ICON.web));
-      return esc(m.icon || DEFAULT_ICON[m.kind] || "•");
-    }
-    const href = (m) => m.kind !== "link" ? "#/wb/" + encodeURIComponent(m.id)
-      : m.url === "auto:inbox" ? inboxPath : "#/" + (LINKS[m.url]?.[0] || "collie");
+    const icon = (m) => moduleIcon(m, esc);
+    const href = moduleHref;
     const linkAttr = (m) => m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${esc(m.url)}"` : "";
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead, readable });
     const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
@@ -400,5 +405,5 @@
     return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshInboxCount, refreshForLang };
   }
 
-  window.collieWorkbench = { arrange, freeId, shift, mount, LINKS, SHARE };
+  window.collieWorkbench = { arrange, freeId, shift, mount, moduleIcon, moduleHref, LINKS, SHARE };
 })();

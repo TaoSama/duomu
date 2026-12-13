@@ -17,6 +17,7 @@ const (
 	kbJobErrorInvalidJSON    = "invalid_json"
 	kbJobErrorInvalidResult  = "invalid_result"
 	kbJobErrorModelAbsent    = "model_not_found"
+	kbJobErrorNetwork        = "network_error"
 )
 
 // kbInvalidResult marks a response that violates a lane's output contract.
@@ -55,6 +56,8 @@ func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 				d.Code = kbJobErrorInvalidJSON
 			case smallModelCallInvalidReply:
 				d.Code = kbJobErrorInvalidResult
+			case smallModelCallNetwork:
+				d.Code = kbJobErrorNetwork
 			}
 		}
 	}
@@ -106,7 +109,7 @@ func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
 	code := parts[1]
 	if status == 0 {
 		switch code {
-		case kbJobErrorGeneric, kbJobErrorTimeout, kbJobErrorMachineOffline, kbJobErrorInvalidJSON, kbJobErrorInvalidResult:
+		case kbJobErrorGeneric, kbJobErrorTimeout, kbJobErrorMachineOffline, kbJobErrorInvalidJSON, kbJobErrorInvalidResult, kbJobErrorNetwork:
 		default:
 			return legacy
 		}

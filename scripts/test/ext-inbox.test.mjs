@@ -447,3 +447,21 @@ test("lark-bot send hint names the bot, never the group name", () => {
   const dmFallback = render({ ...base, kind: "dm", name: "飞书私聊", send_media: "all" });
   assert.match(dmFallback, /以机器人「飞书私聊」身份发送到飞书，支持文字、图片和文件/);
 });
+
+test("archived messages reuse the thread's bubbles without live conversation actions", () => {
+  const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group", name: "Release" };
+  const rich = { id: "m1", at: "2026-12-11T10:00:00Z", sender_name: "Lin", text: "flat", view: { kind: "post", text: "rich body" } };
+  const later = { id: "m2", at: "2026-12-11T10:01:00Z", sender_name: "Lin", text: "<b>raw</b>" };
+  const mine = { id: "m3", at: "2026-12-11T10:02:00Z", mine: true, text: "ack" };
+  const thread = ext.convHTML({ conv, msgs: [rich, later, mine] }, "/ai");
+  const archived = ext.archivedMessagesHTML(conv, [rich, later, mine]);
+  for (const part of ["rich body", "&lt;b&gt;raw&lt;/b&gt;", "conv-msg them head", "conv-msg me head", "<b>Lin</b>", "<b>你</b>"]) {
+    assert.ok(thread.includes(part) && archived.includes(part), `both draw ${part}`);
+  }
+  assert.doesNotMatch(archived, /data-msg-id|data-im-conv|lark-message-open/, "the archive carries no live message hooks");
+  assert.match(ext.archivedMessagesHTML({ ...conv, ext: "wechat" }, [later]), /class="conv-ava sq"/, "square-avatar channels keep their shape");
+  assert.match(ext.avatar(conv, "Lark"), /^<span class="inbox-ava" title="Lark">/);
+  const undated = ext.archivedMessagesHTML(conv, [{ id: "m9", sender_name: "Lin", text: "old line" }]);
+  assert.doesNotMatch(undated, /conv-day|<time/, "a line without its send time shows no date or time");
+  assert.match(undated, /<b>Lin<\/b>/);
+});

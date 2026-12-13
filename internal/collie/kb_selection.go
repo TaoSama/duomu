@@ -3,6 +3,9 @@ package collie
 import (
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 // kbEvent is the normalized, model-free fact the selection engine decides on.
@@ -13,7 +16,9 @@ type kbEvent struct {
 	Ref        string // conversation or document id
 	ChatName   string // human-readable conversation/document title when the origin provides one
 	MsgID      string
-	Sender     string
+	Sender     string    // display name
+	SenderID   string    `json:",omitempty"`
+	At         time.Time `json:",omitzero"` // when the message was sent
 	Mine       bool
 	Muted      bool
 	ChatKind   string // dm | group | bot | official | ...
@@ -26,6 +31,9 @@ type kbEvent struct {
 	DocSignals map[string]bool
 	Text       string
 	Attachment bool
+	// View keeps the message as the inbox renders it, so the archive can
+	// show the original formatting after the inbox window drops the line.
+	View *extproto.MessageView `json:",omitempty"`
 }
 
 // kbDecision is the outcome of evaluating one event.

@@ -197,6 +197,12 @@ func (store *kbObjectStore) kindCounts(kind string, statuses []string) (int, err
 	return n, store.db.QueryRow(q, args...).Scan(&n)
 }
 
+// readable reports whether the archive's material may still be shown: not
+// in the trash and not past its retention deadline.
+func (o *kbObject) readable() bool {
+	return o.Status != kbObjectTrashed && (o.ExpireAt == 0 || o.ExpireAt > time.Now().Unix())
+}
+
 func (store *kbObjectStore) softDelete(id string, at int64) error {
 	res, err := store.db.Exec(`UPDATE kb_objects SET status=?, deleted_at=?, updated_at=? WHERE object_id=? AND status<>?`,
 		kbObjectTrashed, at, at, id, kbObjectTrashed)

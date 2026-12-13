@@ -220,6 +220,7 @@ collieApp.register(function* (shared) {
     ["rate_limited", ["kb.generationFailureRateLimited", "模型服务限流"]],
     ["machine_offline", ["kb.generationFailureMachineOffline", "运行整理的电脑离线"]],
     ["timeout", ["kb.generationFailureTimeout", "请求超时"]],
+    ["network_error", ["kb.generationFailureNetwork", "与模型服务的网络连接失败"]],
     ["model_not_found", ["kb.generationFailureModelNotFound", "模型不存在"]],
     ["upstream_not_found", ["kb.generationFailureUpstreamNotFound", "模型服务地址或资源不存在"]],
     ["upstream_http_error", ["kb.generationFailureUpstreamHTTP", "模型服务返回错误"]],

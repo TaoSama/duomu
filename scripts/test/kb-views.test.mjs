@@ -69,7 +69,21 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
     setTimeout, clearTimeout, URLSearchParams,
+    // Inbox renderers are exercised by their own tests; these stubs only
+    // mark which shared piece drew each part of the archive.
+    collieExt: {
+      avatar: (c, title) => `<span class="inbox-ava" data-ext="${c.ext}" data-kind="${c.kind}" title="${title}"></span>`,
+      shortTime: (at) => `short(${at})`,
+      dayLabel: (at) => String(at).slice(0, 10),
+      archivedMessagesHTML: (c, msgs) => msgs.map((m) => `<li data-ext="${c.ext}" data-mine="${!!m.mine}">${m.view ? m.view.kind : `plain(${m.text})`}</li>`).join(""),
+    },
+    collieInboxLarkRender: { summary: (m) => `lark(${m.text.replace(/\s+/g, " ")})` },
+    collieWorkbench: { moduleIcon: (m) => `[${m.icon}]`, moduleHref: (m) => `#/wb/${m.id}` },
   };
+  shared.fullTime = (at) => `full(${at})`;
+  shared.hhmm = (at) => `hhmm(${at})`;
+  shared.normMsg = (t) => String(t || "").replace(/\s+/g, " ").trim();
+  shared.inboxPendingHref = (c) => `#/inbox/${c.ext}/${c.id.slice(c.ext.length + 1)}`;
   const modules = [];
   sandbox.globalThis.CollieI18n = makeI18n();
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
@@ -375,19 +389,49 @@ test("detail sources map ext channel ids to readable names without leaking proto
   assert.doesNotMatch(html, /ext:larkx/);
 });
 
-test("a provenance ref resolves to the ingested entry title when it is in the loaded window", async () => {
+test("detail sources draw each original message with its conversation avatar and link", async () => {
   const { shared, hosts, routes } = harness();
-  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
-  const chat = { object_id: "ext-larkx-conv-1", kind: "chat", title: "Weekly sync", status: "active", private: true, updated_at: 2 };
-  routes["/api/kb/entries"] = () => ({ entries: [raw, chat] });
-  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv-1", locator: "" }], links: [] });
-  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "" });
+  const raw = { object_id: "chat-9", kind: "chat", title: "Release group", status: "active", private: true, updated_at: 1 };
+  const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group", name: "Release group" };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/chat-9"] = () => ({ entry: raw, links: [], provenance: [
+    { source: "ext:larkx", ref: "larkx:g1", locator: "m1", at: "2026-12-11T10:00:00Z", conv: { ...conv },
+      msg: { id: "m1", at: "2026-12-11T10:00:00Z", sender_name: "Lin", text: "cut the branch\n- step one", view: { kind: "post" } } },
+    { source: "ext:larkx", ref: "larkx:g1", locator: "m2", at: "2026-12-11T10:05:00Z", conv: { ...conv },
+      msg: { id: "m2", at: "2026-12-11T10:05:00Z", mine: true, text: "ack" } },
+  ] });
+  routes["/api/kb/entries/chat-9/summary"] = () => ({ summary: "" });
   await shared.renderKBLibrary();
-  await shared.renderKBDetail("doc-1");
+  await shared.renderKBDetail("chat-9");
   const html = hosts.get("kb-detail-col").innerHTML;
-  assert.match(html, /Weekly sync/);
-  assert.doesNotMatch(html, /conv-1/);
-  assert.equal(shared.kbHelpers.sourceObjectID("ext:larkx", "conv-1"), "ext-larkx-conv-1");
+  const rows = html.match(/<a class="kb-src-row" href="#\/inbox\/larkx\/g1">/g) || [];
+  assert.equal(rows.length, 2, "every source links back to its inbox conversation");
+  assert.match(html, /<span class="inbox-ava" data-ext="larkx" data-kind="group" title="Lark"><\/span>/);
+  assert.match(html, /Lin：lark\(cut the branch - step one\)/, "the row previews sender and content with the inbox summary");
+  assert.match(html, /short\(2026-12-11T10:05:00Z\)/);
+  assert.doesNotMatch(html, /data-ico="link"/, "the generic link icon is gone");
+  // The excerpt is drawn by the inbox thread renderer, one conversation run.
+  assert.match(html, /<ul class="conv-msgs kb-material-msgs"><li data-ext="larkx" data-mine="false">post<\/li><li data-ext="larkx" data-mine="true">plain\(ack\)<\/li><\/ul>/);
+  assert.match(html, /<details class="kb-material" data-loaded="true">/, "no plain-text fetch replaces the bubbles");
+});
+
+test("a source without a stored conversation keeps its channel and stays unlinked", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "chat-8", kind: "chat", title: "Old chat", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/chat-8"] = () => ({ entry: raw, links: [], provenance: [
+    { source: "ext:wechat", ref: "wechat:x", locator: "m1", at: "2026-12-11T10:00:00Z",
+      msg: { id: "m1", at: "2026-12-11T10:00:00Z", sender_name: "Zhou", text: "hello" } },
+  ] });
+  routes["/api/kb/entries/chat-8/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("chat-8");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /<div class="kb-src-row">/);
+  assert.doesNotMatch(html, /href="#\/inbox/);
+  assert.match(html, /data-ext="wechat"/);
+  assert.match(html, /Zhou：hello/);
+  assert.doesNotMatch(html, /wechat:x/, "the protocol ref never reaches the page");
 });
 
 test("search hits map bare protocol titles and meta to readable labels", () => {
@@ -493,4 +537,84 @@ test("ask Collie routes to the main chat and prefills the archive summary", asyn
   assert.match(appended[0], /Atlas/);
   assert.match(appended[0], /archive body/);
   assert.match(toasts[0], /Atlas/);
+});
+
+test("the library header shows the settings entry before the trash", async () => {
+  const { shared, hosts, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  await shared.renderKBLibrary();
+  const html = [...hosts.values()].map((el) => el.innerHTML).join("");
+  const map = html.indexOf('id="kb-open-map"'), rules = html.indexOf('id="kb-open-rules"'), trash = html.indexOf('id="kb-open-trash"');
+  assert.ok(map >= 0 && map < rules && rules < trash, `order map=${map} rules=${rules} trash=${trash}`);
+});
+
+test("a workbench snapshot source shows its module and links to it, a removed module stays readable", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "doc-7", kind: "doc", title: "Reading list", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/doc-7"] = () => ({ entry: raw, links: [], provenance: [
+    { source: "wb:books", ref: "books", locator: "snap-1", module: { id: "books", title: "Books", icon: "B", kind: "web" } },
+    { source: "wb:gone", ref: "gone", locator: "snap-2" },
+  ] });
+  routes["/api/kb/entries/doc-7/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("doc-7");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /<a class="kb-src-row" href="#\/wb\/books">\s*<span class="inbox-ava wb-ico wb-module-icon">\[B\]<\/span>/);
+  assert.match(html, /kb-src-name">Books</);
+  assert.match(html, /<div class="kb-src-row">[\s\S]*kb-src-name">Workbench</, "a module no longer configured keeps a readable, unlinked label");
+  assert.doesNotMatch(html, /wb:gone|wb:books/, "workbench protocol ids never reach the page");
+});
+
+test("a line archived without its send time shows no time, and a promoted entry lists its raw lines", async () => {
+  const { shared, hosts, routes } = harness();
+  const topic = { object_id: "topic-5", kind: "topic", title: "Derived", status: "active", private: true, updated_at: 1 };
+  const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group", name: "Release group" };
+  routes["/api/kb/entries"] = () => ({ entries: [topic] });
+  routes["/api/kb/entries/topic-5"] = () => ({ entry: topic, links: [], provenance: [
+    { source: "ext:larkx", ref: "larkx:g1", locator: "m1", conv, msg: { id: "m1", at: "0001-01-01T00:00:00Z", sender_name: "Lin", text: "legacy line" } },
+  ] });
+  routes["/api/kb/entries/topic-5/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("topic-5");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /<a class="kb-src-row" href="#\/inbox\/larkx\/g1">/);
+  assert.match(html, /Lin：lark\(legacy line\)/);
+  assert.doesNotMatch(html, /<time/, "no archive time is passed off as the send time");
+  assert.doesNotMatch(html, /kb-material/, "derived entries have no raw excerpt of their own");
+});
+
+test("opening the excerpt reads back text-only Feishu lines once and redraws them", async () => {
+  const { shared, hosts, routes, calls } = harness();
+  const raw = { object_id: "chat-6", kind: "chat", title: "Group", status: "active", private: true, updated_at: 1 };
+  const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group", name: "Release group" };
+  const textOnly = { source: "ext:larkx", ref: "larkx:g1", locator: "m1", conv, recoverable: true, msg: { id: "m1", sender_name: "Lin", text: "flat" } };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/chat-6"] = () => ({ entry: raw, links: [], provenance: [textOnly] });
+  routes["/api/kb/entries/chat-6/summary"] = () => ({ summary: "" });
+  // The first batch recovers nothing and hands back a cursor; the second
+  // batch, resumed after it, recovers the line.
+  routes["/api/kb/entries/chat-6/sources/recover"] = (path, opts) => opts.body.after === ""
+    ? { recovered: 0, next: "larkx:g1\u0000m0", provenance: [textOnly] }
+    : { recovered: 1, next: "", provenance: [
+      { ...textOnly, recoverable: false, msg: { ...textOnly.msg, at: "2026-12-11T10:00:00Z", view: { kind: "post" } } },
+    ] };
+  const list = { outerHTML: "" }, card = { innerHTML: "" };
+  let onToggle;
+  const material = {
+    open: true, dataset: { loaded: "true" },
+    addEventListener(type, fn) { if (type === "toggle") onToggle = fn; },
+    querySelector: (sel) => sel === ".kb-material-msgs" ? list : null,
+  };
+  const col = hosts.get("kb-detail-col") ?? shared.$("#kb-detail-col");
+  col.querySelector = (sel) => sel === "details.kb-material" ? material : sel === "[data-kb-sources]" ? card : null;
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("chat-6");
+  await onToggle();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(calls.filter(([p]) => p === "/api/kb/entries/chat-6/sources/recover").map(([, o]) => o.body.after), ["", "larkx:g1\u0000m0"]);
+  assert.match(list.outerHTML, /data-ext="larkx" data-mine="false">post</, "the recovered original replaces the flat text");
+  assert.match(card.innerHTML, /short\(2026-12-11T10:00:00Z\)/, "the source row gains the real send time");
+  await onToggle();
+  assert.equal(calls.filter(([p]) => p === "/api/kb/entries/chat-6/sources/recover").length, 2, "read back only once");
 });

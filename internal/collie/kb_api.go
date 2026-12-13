@@ -241,7 +241,7 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	prov, err := store.provenance(obj.ID)
+	prov, err := s.kbSourceViews(obj)
 	if err != nil {
 		fail(w, err)
 		return

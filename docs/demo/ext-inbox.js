@@ -290,7 +290,7 @@
         listed, unread, atMe, filterCount, chip: inboxChipHTML, chips: inboxChipsHTML, rail: inboxFilterRailHTML,
         channelMenu: (p, r, help) => channelsHTML(p, r, help, true), search: inboxSearchHTML, readAll: inboxReadAllHTML,
       },
-      ...convApi, detailHTML, timerChannels,
+      ...convApi, detailHTML, timerChannels, avatar, dayLabel,
     };
   }
 

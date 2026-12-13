@@ -488,6 +488,11 @@ test("organization status renders only localized diagnostics and updates them wh
   assert.equal(machine.value, "node");
   assert.match(machine.innerHTML, /value="node" data-dot="offline"[^>]*selected>Laptop/);
 
+  generation = { state: "error", last_error_code: "network_error", last_error_at: errorTime };
+  await pollers.shift()();
+  assert.equal(status.textContent, "Organization ran into an error. You can retry. · Most recent organization failure · " +
+    "Network connection to the model service failed · time(1797132420000)");
+
   generation = { state: "ready" };
   await pollers.shift()();
   assert.equal(status.textContent, "Ready to organize");

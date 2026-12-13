@@ -32,6 +32,51 @@
       </div>`;
     }
 
+    const RUN_GAP = 5 * 60e3;
+    const who = (m) => (!m.human && (m.ref || m.bot)) ? "ai" : m.mine ? "me" : m.sender || m.sender_name || "";
+    function messageSender(c, m) {
+      const ai = who(m) === "ai", mine = ai ? !c.owner : m.mine;
+      const bot = ai && c.owner, pic = bot ? c.avatar : m.avatar;
+      const name = bot ? c.name : ai ? "" : m.mine ? tx("inbox.you", null, "你") : m.sender_name || "";
+      return { ai, mine, pic, name };
+    }
+    const startsRun = (m, prev) => !prev || who(prev) !== who(m) || dayLabel(prev.at) !== dayLabel(m.at) || Date.parse(m.at) - Date.parse(prev.at) > RUN_GAP;
+
+    // One message's bubble content, shared by the conversation view and any
+    // surface that shows an original inbox message (the knowledge archive).
+    function messageBody(c, m, lark = null) {
+      const rich = m.view && !m.ref && (m.view.kind !== "forward" || m.view.forward);
+      let text = c.ext === "larkx" ? collieInboxMessage.legacyPreview(m.text) : m.text;
+      if (c.ext === "larkx" && /^\[合并转发\] [^\r\n]+ 共\d+条:\r?\n/.test(text)) {
+        text = text.replace(/^ {2}\d+: \[富文本\](?:[ \t]*\r?\n|[ \t]+)(?=\S)/gm, "");
+      }
+      const onlyLinkCards = rich && m.view.kind === "post" && !m.view.title && Array.isArray(m.view.nodes) && m.view.nodes.length > 0 && m.view.nodes.every((n) => n && n.kind === "link-card");
+      const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
+      const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id, lark })
+        : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? window.collieInboxEmoji.text(text, lark, collieInboxMessage.plainText) : esc(text);
+      return { rich, card, body };
+    }
+
+    // Archived messages drawn as a read-only thread: no conversation id, so
+    // cards render without actions, and no reply, reaction or receipt chrome.
+    function archivedMessagesHTML(c, msgs) {
+      const conv = { ...c, id: "" };
+      return msgs.map((m, i) => {
+        // A line archived without its send time shows no date or time
+        // rather than one it was never sent at.
+        const prev = msgs[i - 1], day = m.at ? dayLabel(m.at) : "";
+        const dayEl = day && (!prev?.at || dayLabel(prev.at) !== day) ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
+        if (m.view?.kind === "system") return `${dayEl}<li class="conv-sys">${collieInboxMessage.render(m.view)}</li>`;
+        const { rich, card, body } = messageBody(conv, m);
+        const { ai, mine, pic, name } = messageSender(c, m);
+        const head = startsRun(m, prev);
+        const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}${m.at ? `<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time>` : ""}</div>` : "";
+        return `${dayEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}">
+          ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
+          <div class="conv-body">${meta}<div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}">${body}</div></div></li>`;
+      }).join("");
+    }
+
     const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus, opts.workbench)
       : `<div class="card conv-empty-card"><div class="empty-row with-ico">${ico("messages-square")}<div><b>${esc(tx("inbox.pickConvTitle", null, "选一个会话"))}</b><span class="muted">${esc(tx("inbox.pickConvSub", null, "查看时间正序历史、直接回复、AI 帮回或带上下文发给 Collie"))}</span></div></div></div>`;
 
@@ -60,8 +105,6 @@
       const handling = c.on ? (c.bot_agent || c.handler === "agent" ? dedicatedLabel : tx("inbox.collieHandling", null, "Collie 处理")) : "";
       const subParts = [chName, workbench && c.kind === "group" && !topicRoot && !topicFeed ? tx("inbox.kindGroupFull", null, "群聊") : kindName, workbench ? "" : handling].filter(Boolean);
 
-      const RUN_GAP = 5 * 60e3;
-      const who = (m) => (!m.human && (m.ref || m.bot)) ? "ai" : m.mine ? "me" : m.sender || m.sender_name || "";
       const unreadAnchor = topicRoot ? "" : opts.unreadAnchor || "", unreadCount = opts.unreadCount || 0;
       const mentionJump = !topicRoot && opts.mentionJump;
       const { sendAs, canSend, botSend, hasAI } = sendProfile(c);
@@ -80,24 +123,14 @@
       let indexedList, quoteIndex;
       const msg = (m, i, list, topicUnreadAnchor = false) => {
         const o = m.ref ? outs[m.ref] : null;
-        const rich = m.view && !m.ref && (m.view.kind !== "forward" || m.view.forward);
-        let text = c.ext === "larkx" ? collieInboxMessage.legacyPreview(m.text) : m.text;
-        if (c.ext === "larkx" && /^\[合并转发\] [^\r\n]+ 共\d+条:\r?\n/.test(text)) {
-          text = text.replace(/^ {2}\d+: \[富文本\](?:[ \t]*\r?\n|[ \t]+)(?=\S)/gm, "");
-        }
         const day = dayLabel(m.at), prev = list[i - 1];
         const dayEl = !prev || dayLabel(prev.at) !== day ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
         const unreadLabel = opts.unreadExact ? (workbench ? tx("inbox.unreadBelow", null, "以下未读") : tx("inbox.firstUnread", null, "第一条未读消息")) : tx("inbox.unreadApprox", null, "未读范围参考");
         const unreadEl = !topicFeed && unreadAnchor && m.id === unreadAnchor && unreadCount > 0 ? `<li class="conv-unread-line" data-unread-anchor><span>${esc(unreadLabel)}</span></li>` : "";
         if (m.view?.kind === "system") return `${dayEl}${unreadEl}<li class="conv-sys" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>${collieInboxMessage.render(m.view)}</li>`;
-        const ai = who(m) === "ai", mine = ai ? !c.owner : m.mine;
-        const head = !prev || !!unreadEl || who(prev) !== who(m) || dayLabel(prev.at) !== day || Date.parse(m.at) - Date.parse(prev.at) > RUN_GAP;
-        const bot = ai && c.owner, pic = bot ? c.avatar : m.avatar;
-        const name = bot ? c.name : ai ? "" : m.mine ? tx("inbox.you", null, "你") : m.sender_name || "";
-        const onlyLinkCards = rich && m.view.kind === "post" && !m.view.title && Array.isArray(m.view.nodes) && m.view.nodes.length > 0 && m.view.nodes.every((n) => n && n.kind === "link-card");
-        const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
-        const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id, lark })
-          : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? window.collieInboxEmoji.text(text, lark, collieInboxMessage.plainText) : esc(text);
+        const { rich, card, body } = messageBody(c, m, lark);
+        const { ai, mine, pic, name } = messageSender(c, m);
+        const head = !!unreadEl || startsRun(m, prev);
         if (c.ext === "larkx" && m.reply_quote && indexedList !== list) { indexedList = list; quoteIndex = collieInboxLark.messageIndex(list); }
         const quote = c.ext === "larkx" && m.reply_quote ? collieInboxLark.messageQuote(m.reply_quote, quoteIndex, topicRoot, lark) : "";
         const receipt = c.ext === "larkx" ? collieInboxLark.messageReceipt(c, m) : "";
@@ -260,7 +293,7 @@
       </div>`;
     }
 
-    return { convHTML, detailHTML, inboxHistoryHTML };
+    return { convHTML, detailHTML, inboxHistoryHTML, archivedMessagesHTML };
   }
 
   window.collieExtConv = { create, sendProfile };

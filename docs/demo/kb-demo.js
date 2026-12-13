@@ -36,6 +36,24 @@
   };
   const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
+  // Raw archives carry what the hub resolves provenance to: chats point at a
+  // conversation the demo inbox really has (scripts/demo/demo.js), docs at a
+  // demo workbench module; derived kinds trace back to the chat lines.
+  const mockConv = { id: "larkx:oc_7", ext: "larkx", chat: "oc_7", label: "飞书", name: "数据库值班群", kind: "group" };
+  const mockLines = [
+    { id: "d2", at: "2024-12-09T23:12:00+08:00", sender: "u-wang", sender_name: "王五", text: "昨晚 23:10 数据库连接池告警，我先看下监控" },
+    { id: "d4", at: "2024-12-10T00:20:00+08:00", sender: "u-li", sender_name: "李四", text: "复盘记录", view: { kind: "post", title: "复盘记录", nodes: [
+      { kind: "paragraph", children: [{ kind: "text", text: "复盘要点", tone: "bold" }] },
+      { kind: "quote", children: [{ kind: "paragraph", children: [{ kind: "text", text: "恢复时间已更新。" }] }] },
+      { kind: "paragraph", children: [{ kind: "link", text: "记录", url: "https://example.com/review" }] },
+    ] } },
+  ];
+  const mockModule = { id: "books", title: "读书", icon: "📚", kind: "web" };
+  function mockProvenance(entry) {
+    if (entry.kind === "doc") return [{ source: "wb:books", ref: "books", locator: "snap-demo", module: mockModule }];
+    return mockLines.map((msg) => ({ source: "ext:larkx", ref: mockConv.id, locator: msg.id, conv: mockConv, msg: { ...msg, conv: mockConv.id } }));
+  }
+
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
   const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "", machine: "" };
   const demoFetch = window.fetch.bind(window);
@@ -153,7 +171,7 @@
       const id = decodeURIComponent(p.split("/").pop());
       const entry = mockEntries.find((e) => e.object_id === id);
       return entry
-        ? kbJSON({ entry, provenance: [{ source: "ext:larkx", ref: "mock-conv", locator: id }], links: [] })
+        ? kbJSON({ entry, provenance: mockProvenance(entry), links: [] })
         : new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } });
     }
     return demoFetch(input, init);
