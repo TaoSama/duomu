@@ -96,18 +96,20 @@ const FORBIDDEN_TERM_RE =
 // Reject explicit machine references without embedding any real host names in
 // this public repository. The prompt independently prohibits unlabeled names.
 // The word after "on/from the machine|host|server" is only an ordinary phrase
-// when the COMPLETE following token is a common English word: a separator
-// (hyphen, dot, underscore) or more alphanumerics makes it a hostname-shaped
-// token, so "server side" passes while "server side-01" or "host end.example"
-// are rejected exactly like the baseline scanner.
+// when the COMPLETE following token is a common English word. A hyphen or
+// underscore (which never end a sentence), or a dot followed by another
+// hostname character, makes it hostname-shaped; a trailing sentence period is
+// not a separator, so "server side." passes while "server side-01" and
+// "host end.example" are rejected.
 const MACHINE_FOLLOWUP_COMMON =
   "side|end|part|level|layer|when|while|if|unless|because|since|although|though|that|which|who|what|after|before|during|until|once|to|for|with|without|via|into|onto|upon|in|on|at|by|of|from|is|are|was|were|be|been|being|itself|now|then|here|there|also|already|still|only|can|could|will|would|should|may|might|must|shall|need|needs|do|does|did|has|have|had|restarts?|reboots?|crashes?|fails?|starts?|stops?";
+const MACHINE_FOLLOWUP_SEPARATOR = "(?:[-_]|\\.(?=[a-z0-9]))";
 const MACHINE_REF_RE =
   new RegExp(
     "\\b(?:host(?:name)?|machine|server)\\s*[:=]\\s*[a-z0-9][a-z0-9._-]*\\b|" +
     "\\b(?:on|from)\\s+(?:the\\s+)?(?:machine|host|server)\\s+(?!(?:" +
       MACHINE_FOLLOWUP_COMMON +
-    ")\\b(?![-._]))[a-z0-9][a-z0-9._-]*\\b|" +
+    ")\\b(?!" + MACHINE_FOLLOWUP_SEPARATOR + "))[a-z0-9][a-z0-9._-]*\\b|" +
     "(?:在|从)\\s*[a-z0-9][a-z0-9._-]*\\s*(?:机器|主机|服务器)|" +
     "(?:机器|主机|服务器)(?:名|地址)?\\s*[:：]\\s*[a-z0-9][a-z0-9._-]*",
     "i",
@@ -126,11 +128,22 @@ const TRANSIENT_COPY_ERROR_RE =
 // re-scan the refusal message.
 export class TransientCopyError extends Error {}
 
+// Structured system error codes that always mean a transport/process failure.
+const TRANSIENT_COPY_CODE_RE =
+  /^(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENETUNREACH|ENOTFOUND|EAI_AGAIN|EPIPE)$/;
+
 // Boundary classifier for raw errors coming from a child process, where only
-// message/stderr text is available. In-process code should throw
-// TransientCopyError directly instead of relying on this text match.
+// message/stderr text is available. The structured error.code is checked
+// first: execFileSync reports an ETIMEDOUT kill with an empty stderr, so a
+// text-only match would misfile a real timeout as a permanent refusal.
+// In-process code should throw TransientCopyError directly.
 export function isTransientCopyError(error) {
-  const text = String(error?.stderr ?? error?.message ?? error);
+  if (!error) return false;
+  if (error instanceof TransientCopyError) return true;
+  if (TRANSIENT_COPY_CODE_RE.test(String(error.code ?? "").toUpperCase())) return true;
+  // Empty stderr is "no output", not an empty message: fall through to the
+  // message instead of testing the regex against "".
+  const text = String(error.stderr || error.message || error);
   return TRANSIENT_COPY_ERROR_RE.test(text);
 }
 

@@ -146,10 +146,27 @@ test("validateCopy accepts ordinary English phrases around server, host and mach
     "The queue drains from the machine after pairing completes.",
     "Errors surfaced on the host end are now retried.",
     "Calls from the server before startup were dropped.",
+    "Processing happens on the server side.",
+    "Runs on the machine side, by default.",
+    "Runs on the server side; retry later.",
   ]) {
     const copy = validCopy();
     copy.en[0].description = phrase;
     assert.doesNotThrow(() => validateCopy(copy), phrase);
+  }
+});
+
+test("validateCopy rejects hostname-shaped continuations after common words", () => {
+  for (const phrase of [
+    "Runs on the server side-01 in the fleet.",
+    "Runs on the host end.example when paired.",
+    "Runs on the machine sidecar during startup.",
+    "Runs on the server when-2 after deploy.",
+    "Runs on the host end_example node.",
+  ]) {
+    const copy = validCopy();
+    copy.en[0].description = phrase;
+    assert.throws(() => validateCopy(copy), /内部信息/, phrase);
   }
 });
 
@@ -184,6 +201,23 @@ test("TransientCopyError is the retriable boundary and plain refusals are not", 
   // The raw-text helper is only meant for child-process stderr classification.
   assert.equal(isTransientCopyError({ stderr: "release-copy: fetch failed" }), true);
   assert.equal(isTransientCopyError({ stderr: "release-copy: 第 zh[1] 条文案包含禁止的内部信息" }), false);
+});
+
+// execFileSync kills a timed-out child with a structured ETIMEDOUT code and an
+// empty stderr; the structured code must classify it before any text match.
+test("isTransientCopyError trusts structured codes and ignores empty stderr", () => {
+  const timeout = { code: "ETIMEDOUT", signal: "SIGTERM", stderr: "", message: "spawnSync claude ETIMEDOUT" };
+  assert.equal(isTransientCopyError(timeout), true);
+  for (const code of ["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN", "EPIPE"]) {
+    assert.equal(isTransientCopyError({ code, stderr: "" }), true, code);
+  }
+  // A permanent CLI usage error carries no transient code and no transport text.
+  const badFlag = {
+    status: 1, stderr: "error: unknown option --restricted",
+    message: "Claude CLI 执行失败（exit 1）: error: unknown option --restricted",
+  };
+  assert.equal(isTransientCopyError(badFlag), false);
+  assert.equal(isTransientCopyError({ stderr: "", message: "Claude CLI 输出不是合法 JSON" }), false);
 });
 
 test("normal slash phrases pass and the explicit option bypasses only content scanning", () => {

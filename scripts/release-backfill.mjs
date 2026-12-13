@@ -103,9 +103,14 @@ async function reviewedNotes(release, base, target, install) {
     try {
       return await invokeClaude(prompt, options);
     } catch (error) {
-      // Transport/CLI failures are tagged at their source; semantic refusals
-      // thrown by this script stay plain Errors however they are worded.
-      throw new TransientCopyError(error.message);
+      // Only transport/CLI failures are retriable. A permanent CLI error
+      // (bad flag, unsupported option) is deterministic: rethrow it untouched
+      // so the main loop hard-rejects and persists the release instead of
+      // re-running the same broken invocation every timer tick.
+      if (isTransientCopyError(error)) {
+        throw new TransientCopyError(error.message);
+      }
+      throw error;
     }
   };
   let scanIssue = "";

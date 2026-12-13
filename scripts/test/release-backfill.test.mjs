@@ -84,6 +84,10 @@ function fixture(t, {
         console.error("review service unavailable");
         process.exit(7);
       }
+      if (mode === "bad-flag") {
+        console.error("error: unknown option --restricted");
+        process.exit(1);
+      }
       if (mode === "invalid") {
         console.log(JSON.stringify({structured_output: {issues: ["wrong platform"]}}));
         return;
@@ -288,6 +292,28 @@ test("exhausted copy-scan revisions are reported as a deterministic content refu
   assert.match(report, /文案校验未通过/);
   const state = JSON.parse(fs.readFileSync(fx.stateFile, "utf8"));
   assert.equal(state[2], true);
+});
+
+// A permanent CLI error (bad flag, unsupported option) is deterministic: it
+// must be hard-rejected and persisted, not re-run on every timer tick.
+test("a permanent CLI error hard-rejects instead of retrying forever", t => {
+  const fx = fixture(t, { review: "bad-flag" });
+  const result = fx.run();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /unknown option --restricted/);
+  const state = JSON.parse(fs.readFileSync(fx.stateFile, "utf8"));
+  assert.equal(state[2], true, "permanent CLI failure must be blacklisted");
+  assert.match(fs.readFileSync(fx.hookLog, "utf8"), /发布说明补写失败/);
+
+  // The next poll skips the blacklisted release without re-invoking the CLI;
+  // the permanent mark exits cleanly and emits no duplicate report.
+  const before = fs.readFileSync(fx.promptLog + ".count", "utf8");
+  const reportsBefore = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n").length;
+  const second = fx.run();
+  assert.equal(second.status, 0);
+  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), before);
+  const reportsAfter = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n").length;
+  assert.equal(reportsAfter, reportsBefore);
 });
 
 // A semantic refusal is deterministic even when its issue text quotes
