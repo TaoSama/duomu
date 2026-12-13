@@ -157,11 +157,23 @@ func TestLarkArtifactReadRejectsIdentityPermissionAndShapeFailures(t *testing.T)
 		want      int
 	}{
 		{"bot identity", fakeLarkEnvelope(t, "bot", map[string]any{"document": map[string]any{"document_id": "doc1", "content": "secret"}}), nil, 409},
+		{"explicit bot identity on failure", fakeLarkFailure("bot", "api", "not_found", "missing"), nil, 409},
 		{"missing scope", fakeLarkFailure("user", "auth", "app_scope_not_applied", "secret-scope"), nil, 409},
 		{"expired token", fakeLarkFailure("user", "auth", "access_token_expired", "secret-token"), nil, 409},
+		{"missing identity auth failure", fakeLarkFailure("", "auth", "unauthorized", "login required"), nil, 409},
+		{"missing identity forbidden", fakeLarkFailure("", "api", "forbidden", "permission denied"), nil, 403},
+		{"missing identity HTTP 403", fakeLarkFailure("", "api", "http_error", "request failed with status 403"), nil, 403},
+		{"missing identity HTTP 401", fakeLarkFailure("", "api", "http_error", "request failed with status 401"), nil, 409},
+		{"missing identity not found", fakeLarkFailure("", "api", "not_found", "document missing"), nil, 404},
+		{"missing identity rate limit", fakeLarkFailure("", "api", "rate_limit", "too many requests"), nil, 503},
 		{"permission", fakeLarkFailure("user", "api", "permission_denied", "secret-permission"), nil, 403},
 		{"permission mentioning token", fakeLarkFailure("user", "api", "permission_denied", "access token does not have permission"), nil, 403},
 		{"not found", fakeLarkFailure("user", "api", "not_found", "secret-missing"), nil, 404},
+		{"object node token not found", fakeLarkFailure("user", "api", "not_found", "node_token not found (404)"), nil, 404},
+		{"object spreadsheet token invalid", fakeLarkFailure("user", "api", "invalid_request", "invalid spreadsheet_token"), nil, 404},
+		{"object app token invalid", fakeLarkFailure("user", "api", "invalid_request", "invalid app_token"), nil, 404},
+		{"app access token expired", fakeLarkFailure("", "auth", "invalid_request", "app_access_token expired"), nil, 409},
+		{"object token and rate limit", fakeLarkFailure("user", "api", "rate_limit", "too many requests; token bucket exhausted"), nil, 503},
 		{"malformed", "not-json", nil, 502},
 		{"process failure", "", errors.New("private stderr"), 502},
 	} {

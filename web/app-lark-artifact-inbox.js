@@ -53,14 +53,31 @@ collieApp.register(function* (shared) {
     await openInboxRoute();
     await (0, shared.openInboxConv)(conv, false);
     for (let page = 0; page < 12; page++) {
-      if (shared.inboxCur !== conv) return null;
+      if (shared.inboxCur !== conv) throw new Error("source conversation changed before history was searched");
       const mounted = mountedMessage(conv, messageId);
       if (mounted) return mounted;
+      if (shared.inboxDetail?.history_unavailable || shared.inboxDetail?.history_connecting) {
+        throw new Error("source history unavailable");
+      }
+      if (shared.inboxOlder?.error) throw new Error(shared.inboxOlder.error);
       const cursor = shared.inboxOlder?.next;
       if (!cursor) break;
       await (0, shared.loadInboxOlder)();
-      if (shared.inboxOlder?.error || shared.inboxOlder?.next === cursor) break;
+      if (shared.inboxCur !== conv) throw new Error("source conversation changed while history loaded");
+      const loadedNode = mountedMessage(conv, messageId);
+      if (loadedNode) return loadedNode;
+      if (shared.inboxOlder?.error) throw new Error(shared.inboxOlder.error);
+      if (shared.inboxOlder?.next === cursor) throw new Error("source history cursor did not advance");
     }
-    return shared.inboxCur === conv ? mountedMessage(conv, messageId) : null;
+    if (shared.inboxCur !== conv) throw new Error("source conversation changed before history search finished");
+    const mounted = mountedMessage(conv, messageId);
+    if (mounted) return mounted;
+    if (shared.inboxDetail?.history_unavailable || shared.inboxDetail?.history_connecting || shared.inboxOlder?.error) {
+      throw new Error("source history unavailable");
+    }
+    // Reaching the page cap with a cursor left means older messages were not
+    // searched; only a fully exhausted history can report a missing message.
+    if (shared.inboxOlder?.next) throw new Error("source history page limit reached");
+    return null;
   }
 });

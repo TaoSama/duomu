@@ -325,8 +325,12 @@
     const conv = source?.conv, messageId = source?.messageId;
     if (!conv || !messageId) return { ok: false, reason: "missing-ref" };
     if (deps?.findLoaded) {
-      const el = await deps.findLoaded(conv, messageId);
-      if (el) return { ok: true, node: el, loaded: true };
+      try {
+        const el = await deps.findLoaded(conv, messageId);
+        if (el) return { ok: true, node: el, loaded: true };
+      } catch (err) {
+        return { ok: false, reason: "unavailable", error: err };
+      }
     }
     if (deps?.load) {
       try {

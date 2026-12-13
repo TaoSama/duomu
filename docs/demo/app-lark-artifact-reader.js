@@ -441,9 +441,15 @@
       const data = await res.json();
       const hit = (data.msgs || []).find((m) => String(m.id) === String(messageId));
       if (hit) return hit;
+      if (data.history_unavailable || data.history_connecting) {
+        throw new Error("source history unavailable");
+      }
       before = data.history?.next || "";
       if (!before) break;
     }
+    // A cursor left after the bounded walk means the source was not fully
+    // searched; that is different from a completed search with no match.
+    if (before) throw new Error("source history page limit reached");
     return null;
   }
 

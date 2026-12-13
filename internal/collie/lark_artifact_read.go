@@ -23,6 +23,10 @@ const (
 
 var larkArtifactBlockID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
 var larkArtifactA1Range = regexp.MustCompile(`^\$?[A-Za-z]{1,3}\$?[0-9]{1,7}(?::\$?[A-Za-z]{1,3}\$?[0-9]{1,7})?$`)
+var larkArtifactHTTP401 = regexp.MustCompile(`\b401\b`)
+var larkArtifactHTTP403 = regexp.MustCompile(`\b403\b`)
+var larkArtifactHTTP404 = regexp.MustCompile(`\b404\b`)
+var larkArtifactHTTP429 = regexp.MustCompile(`\b429\b`)
 
 type larkArtifactReadResult struct {
 	ArtifactID     string                   `json:"artifact"`
@@ -153,11 +157,18 @@ func (s *Server) larkArtifactCommand(ctx context.Context, args ...string) (json.
 	// The connector's web login is only the feature gate, never a permission
 	// source. Collie's master/paired browser belongs to the hub owner; the
 	// independent CLI user OAuth below is the sole document ACL principal.
-	if out.Identity != "user" {
+	// An explicitly different identity is not the user OAuth principal. When
+	// the CLI omits identity on a failure envelope, classify the actual error
+	// below instead of turning every 403/404/rate limit into an auth prompt.
+	if out.Identity != "" && out.Identity != "user" {
 		return nil, larkReadError(http.StatusConflict, "请使用飞书用户身份授权后再读取")
 	}
 	if !out.OK || out.Error != nil {
 		return nil, classifyLarkArtifactCLIError(out)
+	}
+	// Successful payloads must still come from the independent user OAuth.
+	if out.Identity != "user" {
+		return nil, larkReadError(http.StatusConflict, "请使用飞书用户身份授权后再读取")
 	}
 	if runErr != nil {
 		return nil, larkReadError(http.StatusBadGateway, "飞书内容读取未完成")
@@ -173,20 +184,56 @@ func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
 	if out.Error != nil {
 		detail = strings.ToLower(strings.Join([]string{out.Error.Type, out.Error.Subtype, out.Error.Message}, " "))
 	}
+	spaced := strings.NewReplacer("_", " ", "-", " ").Replace(detail)
 	switch {
 	case strings.Contains(detail, "scope"), strings.Contains(detail, "app_scope_not_applied"):
 		return larkReadError(http.StatusConflict, "飞书用户授权缺少读取范围，请重新授权")
-	case strings.Contains(detail, "permission"), strings.Contains(detail, "forbidden"), strings.Contains(detail, "131006"):
+	case strings.Contains(detail, "permission"), strings.Contains(detail, "forbidden"), strings.Contains(detail, "131006"),
+		larkArtifactHTTP403.MatchString(detail):
 		return larkReadError(http.StatusForbidden, "当前飞书用户无权读取此内容")
-	case strings.Contains(detail, "token"), strings.Contains(detail, "unauthorized"), strings.Contains(detail, "login"):
-		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
-	case strings.Contains(detail, "not_found"), strings.Contains(detail, "not found"), strings.Contains(detail, "404"):
-		return larkReadError(http.StatusNotFound, "飞书内容不存在或已删除")
-	case strings.Contains(detail, "rate_limit"), strings.Contains(detail, "too many"):
+	case strings.Contains(detail, "rate_limit"), strings.Contains(spaced, "rate limit"),
+		strings.Contains(detail, "too many"), strings.Contains(spaced, "requests too frequent"), larkArtifactHTTP429.MatchString(detail):
 		return larkReadError(http.StatusServiceUnavailable, "飞书读取请求较多，请稍后重试")
+	case larkArtifactObjectMissing(detail, spaced):
+		return larkReadError(http.StatusNotFound, "飞书内容不存在或已删除")
+	case larkArtifactAuthError(out, spaced):
+		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
 	default:
 		return larkReadError(http.StatusBadGateway, "飞书内容读取失败")
 	}
+}
+
+func larkArtifactObjectMissing(detail, spaced string) bool {
+	if strings.Contains(detail, "not_found") || strings.Contains(spaced, "not found") ||
+		strings.Contains(spaced, "not exist") || larkArtifactHTTP404.MatchString(detail) {
+		return true
+	}
+	for _, object := range []string{"node", "obj", "spreadsheet", "sheet", "doc", "file", "app"} {
+		name := object + " token"
+		if strings.Contains(spaced, "invalid "+name) || strings.Contains(spaced, name+" invalid") {
+			return true
+		}
+	}
+	return strings.Contains(spaced, "invalid document id")
+}
+
+func larkArtifactAuthError(out larkCLIEnvelope, spaced string) bool {
+	if out.Error != nil && strings.EqualFold(out.Error.Type, "auth") {
+		return true
+	}
+	if larkArtifactHTTP401.MatchString(spaced) {
+		return true
+	}
+	for _, marker := range []string{
+		"access token", "refresh token", "user token", "tenant token", "app token",
+		"token expired", "expired token", "invalid token", "token invalid",
+		"unauthorized", "authentication", "not logged in", "login required", "please login", "login",
+	} {
+		if strings.Contains(spaced, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) readLarkArtifact(ctx context.Context, ref larkArtifactRef) (larkArtifactReadResult, error) {

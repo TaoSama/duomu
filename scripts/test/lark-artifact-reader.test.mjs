@@ -159,6 +159,9 @@ test("source resolution handles found, missing and transport failure", async () 
   const bad = await C.locateSourceMessage(src, { findLoaded: async () => null, load: async () => { throw new Error("boom"); } });
   assert.equal(bad.ok, false);
   assert.equal(bad.reason, "unavailable");
+  const locatorDown = await C.locateSourceMessage(src, { findLoaded: async () => { throw new Error("history unavailable"); } });
+  assert.equal(locatorDown.ok, false);
+  assert.equal(locatorDown.reason, "unavailable");
   assert.equal((await C.locateSourceMessage({})).reason, "missing-ref");
 });
 
