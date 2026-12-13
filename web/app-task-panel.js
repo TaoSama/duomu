@@ -16,6 +16,7 @@ collieApp.register(function* (shared) {
     get resetTaskPanel() { return resetTaskPanel; },
     get toggleTaskPanel() { return toggleTaskPanel; },
     get activeTaskRows() { return activeTaskRows; },
+    get taskStateLabel() { return taskStateLabel; },
     get loadTasks() { return loadTasks; },
     get captureTaskView() { return captureTaskView; },
     get restoreTaskView() { return restoreTaskView; },

@@ -168,7 +168,7 @@ collieApp.register(function* (shared) {
     if (shared.state?.agents && typeof shared.panePrompts === "function") {
       for (const p of shared.panePrompts()) {
         out.push({
-          key: "p:" + p.pane, href: "#/d/pane/" + encodeURIComponent(p.pane), icon: "triangle-alert", kind: "confirm",
+          key: "p:" + p.pane, href: (0, shared.replyHref)(p), icon: "triangle-alert", kind: "confirm",
           title: p.summary || p.context || p.pane,
           meta: [t("chat.pendingConfirmShort", "待你确认"), p.context].filter(Boolean),
         });
@@ -177,7 +177,7 @@ collieApp.register(function* (shared) {
     if (typeof shared.inboxPendingItems === "function") {
       for (const item of shared.inboxPendingItems()) {
         out.push({
-          key: "i:" + item.inboxId, href: item.href, icon: "message-square-reply", kind: "reply",
+          key: "i:" + item.inboxId, href: (0, shared.replyHref)(item), icon: "message-square-reply", kind: "reply",
           title: item.name || item.source || item.id,
           meta: [t("chat.pendingReplyShort", "待你回复"), item.source, (0, shared.when)(item.at)].filter(Boolean),
         });
@@ -186,13 +186,6 @@ collieApp.register(function* (shared) {
     return out;
   }
 
-  function taskStatus(row) {
-    const map = {
-      wait: ["task.st.wait", "等你"], work: ["task.st.work", "在做"], ship: ["task.st.ship", "待上线"],
-      idle: ["task.st.idle", "空闲"], done: ["task.st.done", "已完成"],
-    };
-    return map[row.state] ? t(map[row.state][0], map[row.state][1]) : "";
-  }
   function taskHref(row) {
     for (const worker of row.ws || []) {
       const href = shared.workerHref?.(worker);
@@ -206,7 +199,7 @@ collieApp.register(function* (shared) {
       const href = taskHref(row) || (row.activeDecision ? "" : "#/auto/memory?file=" + encodeURIComponent(row.f.name));
       return {
         key: row.f.name, href, title: row.t.title, sub: row.t.next || row.t.goal || "",
-        state: row.state || "", status: taskStatus(row),
+        state: row.state || "", status: (0, shared.taskStateLabel)(row.state || ""),
         icon: { wait: "list-checks", work: "play", ship: "arrow-up-right", idle: "clock" }[row.state] || "circle-dot",
       };
     });
@@ -215,7 +208,7 @@ collieApp.register(function* (shared) {
     const done = shared.taskCompletions?.snapshot?.();
     return [...(done?.tasks || [])].sort(window.collieTasks.compareCompletedTasks).map((row) => ({
       key: row.path, href: "#/auto/memory?file=" + encodeURIComponent(row.path),
-      title: row.title, sub: (0, shared.when)(row.at), state: "done", status: taskStatus({ state: "done" }),
+      title: row.title, sub: (0, shared.when)(row.at), state: "done", status: (0, shared.taskStateLabel)("done"),
       icon: "circle-check",
     }));
   }
