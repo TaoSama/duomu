@@ -40,6 +40,8 @@ type Ended struct {
 	TailCapturedAt time.Time `json:"tail_captured_at,omitzero"`
 	TailReason     string    `json:"tail_reason,omitempty"`
 	TailLines      int       `json:"tail_lines,omitempty"`
+
+	Git *sessionGit `json:"git,omitempty"`
 }
 
 const maxEnded = 40
@@ -135,8 +137,11 @@ func (s *Server) remember(e *Ended) {
 			// A later detection of the same closure must not overwrite an
 			// authoritative reason (hibernation, runtime error) or the real
 			// close time; the detection timestamp is only fleet sampling lag.
-			if e.Cwd == x.Cwd && e.ProjectPath == "" {
-				e.ProjectPath = x.ProjectPath
+			if e.Cwd == x.Cwd {
+				e.ProjectPath = firstNonEmpty(e.ProjectPath, x.ProjectPath)
+				if e.Git == nil {
+					e.Git = x.Git
+				}
 			}
 			if e.StopReason == "" {
 				e.StopReason = x.StopReason
@@ -244,7 +249,7 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 	if projectPath == "" && previous != nil && previous.Cwd == a.Cwd {
 		projectPath = previous.ProjectPath
 	}
-	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, ProjectPath: projectPath, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
+	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, ProjectPath: projectPath, Git: a.Git, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
 }
 
 func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
@@ -266,11 +271,24 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 	pins := map[string]map[string]bool{}
 	scheds := map[string]map[string]bool{}
 	localClaude := map[string]map[string]bool{}
+	gitByMachine := map[string]sessionGitDirs{}
 	out := make([]*Ended, len(list))
 	for i, e := range list {
 		cp := *e
 		if cp.Machine == "" {
 			cp.ProjectPath = firstNonEmpty(s.projectPath(cp.Cwd), cp.ProjectPath)
+			if git := s.sessionGitAt(cp.Cwd); git != nil {
+				cp.Git = git
+			}
+		} else {
+			git, ok := gitByMachine[cp.Machine]
+			if !ok {
+				git = cachedSessionGit(cp.Machine)
+				gitByMachine[cp.Machine] = git
+			}
+			if current := git[cp.Cwd]; current != nil {
+				cp.Git = current
+			}
 		}
 		if cp.Session != "" {
 			switch cp.Kind {

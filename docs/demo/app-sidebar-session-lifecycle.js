@@ -103,7 +103,7 @@ collieApp.register(function* (shared) {
       const lastAt = tsMs(e.updated) ? e.updated : tsMs(e.started) ? e.started : 0;
       const sub = [appName || shared.KIND_LABEL[e.kind] || e.kind, many && e.machine ? (0, shared.machineName)(e.machine) : "", (e.live && !open) || !lastAt ? "" : (0, shared.ago)(lastAt)].filter(Boolean).join(" · ");
       const dot = e.live ? `<span class="dot ${(0, shared.esc)(e.status || "unknown")}" title="${(0, shared.esc)(extStateLabel(e.status))}"></span>` : m?.unread ? unreadDot : "";
-      return { name: m?.title || (0, shared.extName)(e), sub, glyph: (0, shared.sessionGlyph)(e.kind, e.surface), dot, scheduled: e.scheduled, ended: !e.live };
+      return { name: m?.title || (0, shared.extName)(e), sub, glyph: (0, shared.sessionGlyph)(e.kind, e.surface), dot, scheduled: e.scheduled, git: e.git, ended: !e.live };
     };
     const pane = (a, term) => {
       const kind = term ? "" : (0, shared.shortKind)(a.kind);
@@ -158,7 +158,7 @@ collieApp.register(function* (shared) {
       const pinned = isRowPinned(h.pinned, kind, "hist", "cli", m);
       const id = "h:" + h.id;
       const sub = [shared.KIND_LABEL[h.kind] || h.kind, many ? (0, shared.machineName)(h.machine) : "", (0, shared.ago)(h.ended)].filter(Boolean).join(" · ");
-      const presentation = { name: m?.title || (0, shared.histName)(h), sub, glyph: (0, shared.sessionGlyph)(h.kind, "cli"), dot: m?.unread ? unreadDot : "", scheduled: h.scheduled, ended: true };
+      const presentation = { name: m?.title || (0, shared.histName)(h), sub, glyph: (0, shared.sessionGlyph)(h.kind, "cli"), dot: m?.unread ? unreadDot : "", scheduled: h.scheduled, git: h.git, ended: true };
       const active = (shared.view === "ext" && shared.extCur === id) || (!shared.view && shared.lastSideRow === id);
       const href = "#/h/" + encodeURIComponent(h.id), attrs = rowAttrs(id, m);
       const html = (0, shared.sideSessionHTML)(presentation, { id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "hist", mark: m }) });

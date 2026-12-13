@@ -1,0 +1,64 @@
+.srow-with-git {
+  isolation: isolate;
+  --git-line-h: 20px;
+  --git-right: var(--row-px);
+}
+.srow-with-git > .item-with-git { padding-block-end: calc(var(--row-py) + var(--git-line-h)); }
+.srow-with-git > .row-acts { top: calc((100% - var(--git-line-h)) / 2); }
+.session-git {
+  position: absolute; inset-inline: calc(var(--row-px) + 36px) var(--git-right);
+  inset-block-end: var(--row-py);
+  height: var(--git-line-h); display: flex; align-items: center; gap: 7px;
+  min-width: 0; pointer-events: none;
+  font: var(--fw-normal) var(--fs-small)/16px var(--mono);
+}
+.leader-parent-line > .session-git { inset-inline-end: calc(var(--git-right) + var(--leader-toggle-width)); }
+.session-git-tag {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-width: 0; white-space: nowrap;
+}
+.session-git-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-git svg { flex: none; width: 13px; height: 13px; margin: 0; color: currentColor; }
+.session-git .git-wt { color: var(--git-wt); max-width: 46%; flex: 0 2 auto; }
+.session-git .git-wt.git-main { color: var(--git-wt-main); }
+.session-git .git-wt-icon, .session-git .git-main { flex-shrink: 0; font-weight: var(--fw-medium); }
+.session-git .git-branch { color: var(--git-branch); }
+.session-git .git-branch.git-main { color: var(--git-branch-main); }
+.session-git .git-detached { color: var(--git-pr-draft); }
+.git-pr-open { color: var(--git-pr-open); }
+.git-pr-merged { color: var(--git-pr-merged); }
+.git-pr-closed { color: var(--git-pr-closed); }
+.git-pr-draft { color: var(--git-pr-draft); }
+.session-git > :is(.session-pr, .session-prs) { margin-inline-start: auto; }
+.session-pr, .session-prs { flex: none; pointer-events: auto; }
+.session-pr {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 3px;
+  padding-inline: 3px; min-width: 0; white-space: nowrap;
+  border-radius: calc(4px * var(--round)); text-decoration: none;
+  font-weight: var(--fw-medium); cursor: pointer;
+}
+.session-pr > span { display: inline-flex; }
+.session-pr:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.session-pr:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.session-prs { position: relative; }
+.session-prs > summary { height: var(--input-h); list-style: none; }
+.session-prs > summary::-webkit-details-marker { display: none; }
+.session-pr-list {
+  position: absolute; inset-inline-end: 0; inset-block-start: 100%;
+  display: grid; width: max-content; padding: 4px;
+  border: var(--bw) solid var(--line-2); border-radius: var(--btn-radius); background: var(--bg);
+}
+.session-pr-list .session-pr { min-height: var(--input-h); justify-content: start; padding-inline: 8px; }
+.srow-with-git:has(.session-prs[open]) { z-index: 1; }
+.side-scroll:has(.session-prs[open]) > .side-tools { z-index: 2; }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
+  .srow-with-git:has(> .row-acts):has(> .item.active) {
+    --git-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n));
+  }
+  .session-git > .session-pr, .session-prs > summary { min-width: 44px; }
+  .session-git > .session-pr::after, .session-prs > summary::after {
+    content: ""; position: absolute; inset-inline: 0; inset-block-end: -4px; height: 44px;
+  }
+  .session-pr-list .session-pr { min-height: 44px; }
+}
