@@ -571,3 +571,78 @@ func TestDedicatedDraftReceipts(t *testing.T) {
 		})
 	}
 }
+
+// A thread-delete transaction that fails after canceling the drafts must roll
+// back without dropping their in-memory copies: the staged result still has to
+// retry its write instead of degrading into an empty timeout settlement.
+func TestThreadDeleteRollbackKeepsStagedDraft(t *testing.T) {
+	sp, h, fake := newDraftRouterTest(t)
+	c := InboxConv{ID: "larkx:chat", Ext: larkxID, Chat: "chat", Kind: "group"}
+	putLarkActionConv(t, sp, h, c)
+	thread := c.thread()
+	origin := ingestDraftTestRequest(t, sp, extThreadPrefix+larkxID, thread, "original-message")
+	query := installDraftRouter(t, sp, fake, origin)
+	d := decodeDraftAction(t, callDraftAction(t, sp, query,
+		`{"action":"draft_message","args":{"chat":"chat"},"re":"`+origin.ID+`"}`, time.Second))
+	if d.Status != "pending" || d.WaitFor != "event" {
+		t.Fatalf("want deferred continuation draft, got %+v", d)
+	}
+
+	// The first settlement write fails after the result was staged in memory.
+	if _, err := sp.db.Exec(`CREATE TRIGGER reject_draft_result BEFORE INSERT ON triggers
+		WHEN NEW.source='inbox-draft-result'
+		BEGIN SELECT RAISE(FAIL, 'test: storage temporarily unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	fillRouterDraft(t, sp, d.ID, "Accepted draft", 503)
+	internal, ok := h.getDraft(d.ID)
+	if !ok || internal.staged == nil || internal.staged.Draft != "Accepted draft" {
+		t.Fatalf("accepted result should stay staged: %+v %v", internal, ok)
+	}
+
+	// End the managed turn so the same in-memory host can run the deletion while
+	// still holding the staged draft (a restart would only restore pending rows).
+	sp.mu.Lock()
+	sp.routerTurn = nil
+	sp.mu.Unlock()
+
+	// Make the delete transaction fail after the draft cancellation SQL runs.
+	if _, err := sp.db.Exec(`
+		CREATE TRIGGER fail_search_gen_insert BEFORE INSERT ON kv
+		WHEN NEW.k='search_delete_gen'
+		BEGIN SELECT RAISE(FAIL, 'test: search delete gen unavailable'); END;
+		CREATE TRIGGER fail_search_gen_update BEFORE UPDATE ON kv
+		WHEN NEW.k='search_delete_gen'
+		BEGIN SELECT RAISE(FAIL, 'test: search delete gen unavailable'); END;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.deleteThreads(t.Context(), []string{thread}, nil); err == nil {
+		t.Fatal("delete thread should have failed after the draft cancellation")
+	}
+
+	// Rollback restores the persisted draft and keeps the cached staged result.
+	var status string
+	if err := sp.db.QueryRow(`SELECT status FROM inbox_drafts WHERE id=?`, d.ID).Scan(&status); err != nil || status != "pending" {
+		t.Fatalf("persisted draft after rollback status=%q, %v", status, err)
+	}
+	internal, ok = h.getDraft(d.ID)
+	if !ok || internal.staged == nil || internal.staged.Draft != "Accepted draft" {
+		t.Fatalf("rollback lost the staged draft: %+v %v", internal, ok)
+	}
+	if sp.st.Threads[thread] == nil {
+		t.Fatal("rollback still removed the thread from memory")
+	}
+
+	// Once storage recovers, the staged result retries with its original text.
+	if _, err := sp.db.Exec(`DROP TRIGGER reject_draft_result;
+		DROP TRIGGER fail_search_gen_insert; DROP TRIGGER fail_search_gen_update`); err != nil {
+		t.Fatal(err)
+	}
+	h.advanceActionDrafts(sp.now())
+	got := pollActionDraft(t, sp, d.ID)
+	if got.Status != "done" || got.Draft != "Accepted draft" || got.Error != "" {
+		t.Fatalf("staged result did not retry into the accepted draft: %+v", got)
+	}
+	requireDraftReceipt(t, sp, d.ID, origin)
+}

@@ -117,11 +117,13 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 
 	sp.mu.Lock()
 	var canceledDraftIDs []string
+	committed := false
 	defer func() {
 		sp.mu.Unlock()
-		// Drop settled drafts from the ext host cache after releasing sp.mu so
-		// the lock order stays draftMu -> sp.mu.
-		if len(canceledDraftIDs) > 0 && sp.s != nil && sp.s.ext != nil {
+		// Only a committed deletion settles the drafts. On rollback the database
+		// keeps them pending, so dropping their in-memory copies would lose a
+		// staged result waiting for its write retry.
+		if committed && len(canceledDraftIDs) > 0 && sp.s != nil && sp.s.ext != nil {
 			sp.s.ext.invalidateDrafts(canceledDraftIDs)
 		}
 	}()
@@ -265,6 +267,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	if err := tx.Commit(); err != nil {
 		return result, err
 	}
+	committed = true
 	sp.searchDeleteGen = nextSearchDeleteGen
 
 	for _, conv := range conversations {
