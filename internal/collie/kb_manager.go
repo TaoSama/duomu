@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"sync"
@@ -12,8 +13,12 @@ import (
 // It is always constructed (so the settings endpoint has somewhere to write)
 // but its schema, file tree and worker only exist while enabled.
 type kbEngine struct {
-	sp    *Super
+	db    *sql.DB
 	store *kbStore
+
+	models        func() *smallModelHost
+	workbenchDocs func(context.Context, func(kbEvent) error) error
+	onChange      func()
 
 	// mu protects the in-memory settings/rules documents and the status
 	// fields. Every read and write of those documents goes through this one
@@ -48,20 +53,34 @@ type kbEngine struct {
 }
 
 func newKBEngine(sp *Super) (*kbEngine, error) {
-	settings, err := loadKBSettings(sp.db)
+	e, err := openKBEngine(sp.db, newKBStore(sp.dir), sp.now)
 	if err != nil {
 		return nil, err
 	}
-	rules, err := loadKBRules(sp.db)
+	e.models = func() *smallModelHost { return sp.s.kbModelHost() }
+	e.workbenchDocs = sp.readKBWorkbenchDocs
+	e.onChange = func() {
+		sp.mu.Lock()
+		sp.changed()
+		sp.mu.Unlock()
+	}
+	return e, nil
+}
+
+func openKBEngine(db *sql.DB, store *kbStore, clock func() time.Time) (*kbEngine, error) {
+	settings, err := loadKBSettings(db)
 	if err != nil {
 		return nil, err
 	}
-	clock := sp.now
+	rules, err := loadKBRules(db)
+	if err != nil {
+		return nil, err
+	}
 	if clock == nil {
 		clock = time.Now
 	}
 	e := &kbEngine{
-		sp: sp, store: newKBStore(sp.dir), settings: settings, rules: rules,
+		db: db, store: store, settings: settings, rules: rules,
 		status: kbStatusOff, clock: clock, ingest: &kbIngest{},
 	}
 	e.ingest.engine = e
@@ -137,9 +156,16 @@ func (e *kbEngine) bumpRev() {
 }
 
 func (e *kbEngine) notifyChanged() {
-	e.sp.mu.Lock()
-	e.sp.changed()
-	e.sp.mu.Unlock()
+	if e.onChange != nil {
+		e.onChange()
+	}
+}
+
+func (e *kbEngine) modelHost() *smallModelHost {
+	if e.models == nil {
+		return nil
+	}
+	return e.models()
 }
 
 func (e *kbEngine) publishArchiveChange() {
@@ -207,14 +233,13 @@ func (e *kbEngine) startLocked() {
 // bringUp creates the schema and authoritative file tree. Both are inert on a
 // closed install and are only reached on an explicit enable.
 func (e *kbEngine) bringUp(ctx context.Context) error {
-	if err := ensureKBSchema(e.sp.db, e.store); err != nil {
+	if err := ensureKBSchema(e.db, e.store); err != nil {
 		return err
 	}
 	// Wire the production model executor unless a test injected a fake. When
 	// no small-model provider is configured the executor reports unbound and
 	// generation lanes simply stay pending.
-	if e.executor == nil && e.sp.s != nil && e.sp.s.ext != nil && e.sp.s.ext.smallModel != nil {
-		host := e.sp.s.ext.smallModel
+	if host := e.modelHost(); e.executor == nil && host != nil {
 		e.executor = &kbSmallModelExecutor{host: host, settingsFn: e.currentSettings}
 	}
 	return e.store.ensureRoot("", 0)

@@ -17,13 +17,13 @@ import (
 // object's current materialization path. A vanished object owns no file, so
 // the empty path tells callers there is nothing to write.
 func (in *kbIngest) renderObjectFileForObject(objectID string) (path, content string, err error) {
-	if err = in.engine.sp.db.QueryRow(`SELECT path FROM kb_objects WHERE object_id=?`, objectID).Scan(&path); err != nil {
+	if err = in.engine.db.QueryRow(`SELECT path FROM kb_objects WHERE object_id=?`, objectID).Scan(&path); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", "", nil
 		}
 		return "", "", err
 	}
-	events, err := storedKBEventsForObject(in.engine.sp.db, objectID)
+	events, err := storedKBEventsForObject(in.engine.db, objectID)
 	if err != nil {
 		return "", "", err
 	}
@@ -71,7 +71,7 @@ func (in *kbIngest) ensureObjectFileCurrent(objectID string) error {
 // the event from the full insert path instead of short-circuiting on a
 // receipt whose payload is not yet part of the stored generation.
 func (in *kbIngest) rollbackOutboxToPending(ev kbEvent, lineHash string) error {
-	tx, err := in.engine.sp.db.Begin()
+	tx, err := in.engine.db.Begin()
 	if err != nil {
 		return err
 	}
@@ -94,7 +94,7 @@ func (in *kbIngest) rollbackOutboxToPending(ev kbEvent, lineHash string) error {
 // never be rebuilt. Every surviving target is verified by content generation
 // rather than mere existence.
 func (in *kbIngest) reconcileMaterializedFiles() error {
-	rows, err := in.engine.sp.db.Query(`SELECT DISTINCT r.object_id
+	rows, err := in.engine.db.Query(`SELECT DISTINCT r.object_id
 		FROM kb_receipts r
 		JOIN kb_objects o ON o.object_id = r.object_id AND o.path = r.path`)
 	if err != nil {

@@ -203,7 +203,7 @@ func (e *kbEngine) saveSettings(in kbSettings) (saved kbSettings, turningOn, tur
 	next.ProviderID = current.ProviderID
 	next.Model = current.Model
 	next.Machine = current.Machine
-	if err = kbPutKV(e.sp.db, kbSettingsKey, next); err != nil {
+	if err = kbPutKV(e.db, kbSettingsKey, next); err != nil {
 		return current, false, false, err
 	}
 	turningOn = next.Enabled && !e.settings.Enabled
@@ -225,7 +225,7 @@ func (e *kbEngine) saveRules(next kbRules) (kbRules, error) {
 		return e.rules, errKBRulesConflict
 	}
 	next.Version = e.rules.Version + 1
-	tx, err := e.sp.db.Begin()
+	tx, err := e.db.Begin()
 	if err != nil {
 		return kbRules{}, err
 	}

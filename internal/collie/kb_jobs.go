@@ -62,12 +62,12 @@ type kbJob struct {
 // and frozen input hash) is already pending or running. Terminal jobs never
 // block a new input.
 func (in *kbIngest) enqueueJob(lane, objectID, inputHash string) error {
-	if !in.engine.sp.kbOn() {
+	if !in.engine.isOn() {
 		return errKBOff
 	}
 	now := time.Now().Unix()
 	id := lane + "-" + kbSafeID(objectID) + "-" + randomToken()[:8]
-	_, err := in.engine.sp.db.Exec(`INSERT OR IGNORE INTO kb_jobs
+	_, err := in.engine.db.Exec(`INSERT OR IGNORE INTO kb_jobs
 		(job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at)
 		VALUES(?,?,?,?,?,0,0,0,?,'',?,?)`,
 		id, lane, objectID, lane+":"+objectID+":"+inputHash, kbJobPending, inputHash, now, now)
@@ -77,7 +77,7 @@ func (in *kbIngest) enqueueJob(lane, objectID, inputHash string) error {
 // runDueJobs leases and processes due jobs. A nil/unbound executor leaves
 // pending jobs untouched so deterministic features are never blocked.
 func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
-	if !in.engine.sp.kbOn() {
+	if !in.engine.isOn() {
 		return nil
 	}
 	if in.engine.executor == nil {
@@ -92,11 +92,11 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 	now := time.Now().Unix()
 	// A worker that died while holding a lease has no one to release it;
 	// expire the lease so the job becomes schedulable again.
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=0 WHERE status=? AND lease_until>0 AND lease_until<?`,
+	if _, err := in.engine.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=0 WHERE status=? AND lease_until>0 AND lease_until<?`,
 		kbJobPending, kbJobRunning, now); err != nil {
 		return err
 	}
-	rows, err := in.engine.sp.db.Query(`SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at
+	rows, err := in.engine.db.Query(`SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at
 		FROM kb_jobs WHERE status=? AND next_run_at<=? ORDER BY created_at, lane, job_id LIMIT ?`, kbJobPending, now, limit)
 	if err != nil {
 		return err
@@ -122,7 +122,7 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		// Atomic claim: the status guard makes sure only one worker can win,
 		// even if two schedulers selected the same row.
 		now = time.Now().Unix()
-		res, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=?, updated_at=? WHERE job_id=? AND status=?`,
+		res, err := in.engine.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=?, updated_at=? WHERE job_id=? AND status=?`,
 			kbJobRunning, now+kbJobLeaseSecondsForLane(j.Lane), now, j.ID, kbJobPending)
 		if err != nil {
 			return err
@@ -139,7 +139,7 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 // processJob runs one lane with the frozen-commit protocol: a result is only
 // applied if the object's input hash is unchanged, so concurrent edits win.
 func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
-	store := &kbObjectStore{db: in.engine.sp.db}
+	store := &kbObjectStore{db: in.engine.db}
 	obj, err := store.get(j.ObjectID)
 	if errors.Is(err, sql.ErrNoRows) {
 		in.finishJob(j.ID, kbJobFailed, "object removed", time.Now().Unix())
@@ -211,7 +211,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		return
 	}
 	if _, production := e.executor.(*kbSmallModelExecutor); production &&
-		!kbModelAvailable(e.sp.s.kbModelHost(), cfg.ProviderID, cfg.Model) {
+		!kbModelAvailable(e.modelHost(), cfg.ProviderID, cfg.Model) {
 		e.mu.Unlock()
 		in.deferJob(j.ID, 0)
 		return
@@ -303,7 +303,7 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 // so the prompt size is always bounded.
 func (in *kbIngest) objectBody(obj *kbObject) (string, error) {
 	var body string
-	err := in.engine.sp.db.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+obj.Kind+":"+obj.ID).Scan(&body)
+	err := in.engine.db.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+obj.Kind+":"+obj.ID).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -351,7 +351,7 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	// Lock the archive generation before writing its materialization. A
 	// concurrent trash or forget either wins first or removes this result
 	// afterwards, including the summary file.
-	tx, err := in.engine.sp.db.Begin()
+	tx, err := in.engine.db.Begin()
 	if err != nil {
 		return err
 	}
@@ -391,7 +391,7 @@ func summaryPathFor(obj *kbObject) string {
 }
 
 func (in *kbIngest) finishJob(id, status, lastError string, at int64) {
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, last_error=?, lease_until=0, updated_at=? WHERE job_id=?`,
+	if _, err := in.engine.db.Exec(`UPDATE kb_jobs SET status=?, last_error=?, lease_until=0, updated_at=? WHERE job_id=?`,
 		status, lastError, at, id); err != nil {
 		log.Printf("knowledge-base: finish job %s: %v", id, err)
 	}
@@ -403,7 +403,7 @@ const kbUnboundBackoff = 60 * time.Second
 // deferJob parks a running job back into the pending queue with a cooldown.
 func (in *kbIngest) deferJob(id string, d time.Duration) {
 	next := time.Now().Add(d).Unix()
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=0, next_run_at=? WHERE job_id=?`,
+	if _, err := in.engine.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=0, next_run_at=? WHERE job_id=?`,
 		kbJobPending, next, id); err != nil {
 		log.Printf("knowledge-base: defer job %s: %v", id, err)
 	}
@@ -425,7 +425,7 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 	failure.Response = nil
 	// The archive may be forgotten or invalidated while a model call is in
 	// flight. Write its response excerpt only if the same input still exists.
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs
+	if _, err := in.engine.db.Exec(`UPDATE kb_jobs
 		SET status=?, attempt=?, next_run_at=?, lease_until=0, updated_at=?,
 		last_error=CASE WHEN EXISTS(SELECT 1 FROM kb_objects o
 			WHERE o.object_id=kb_jobs.object_id AND o.input_hash=kb_jobs.input_hash

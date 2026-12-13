@@ -43,7 +43,7 @@ func storeKBCompressedProjects(tx *sql.Tx, obj *kbObject, inputHash string, payl
 
 func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body string, known map[string]kbGenerationProject) ([]kbProjectCandidate, error) {
 	var compressed string
-	err := in.engine.sp.db.QueryRow(`SELECT projects FROM kb_compress_projects WHERE object_id=? AND input_hash=?`,
+	err := in.engine.db.QueryRow(`SELECT projects FROM kb_compress_projects WHERE object_id=? AND input_hash=?`,
 		obj.ID, obj.InputHash).Scan(&compressed)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
@@ -104,7 +104,7 @@ func (in *kbIngest) generateProjects(ctx context.Context, obj *kbObject) (json.R
 	if err != nil {
 		return nil, err
 	}
-	known, err := kbGenerationProjects(in.engine.sp.db)
+	known, err := kbGenerationProjects(in.engine.db)
 	if err != nil {
 		return nil, err
 	}
