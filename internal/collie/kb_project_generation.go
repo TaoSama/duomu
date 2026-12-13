@@ -81,10 +81,10 @@ func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body s
 		Projects *[]kbProjectCandidate `json:"projects"`
 	}
 	if err := json.Unmarshal(raw, &response); err != nil {
-		return nil, err
+		return nil, kbInvalidResult{err}
 	}
 	if response.Projects == nil || len(*response.Projects) > kbProjectCandidateLimit {
-		return nil, errors.New("invalid project candidates")
+		return nil, kbInvalidResult{errors.New("invalid project candidates")}
 	}
 	return append(established, (*response.Projects)...), nil
 }
@@ -154,14 +154,14 @@ func (in *kbIngest) rewriteProject(ctx context.Context, candidate kbProjectCandi
 		Summary string `json:"summary"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return "", err
+		return "", kbInvalidResult{err}
 	}
 	limit := 1500
 	if candidate.Kind == "long" {
 		limit = 2500
 	}
 	if strings.TrimSpace(result.Summary) == "" || utf8.RuneCountInString(result.Summary) > limit {
-		return "", errors.New("invalid project summary")
+		return "", kbInvalidResult{errors.New("invalid project summary")}
 	}
 	return result.Summary, nil
 }
@@ -205,7 +205,7 @@ func kbGenerationProjects(q kbQuerier) (map[string]kbGenerationProject, error) {
 func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
 	var projects []kbProjectCandidate
 	if err := json.Unmarshal(raw, &projects); err != nil {
-		return err
+		return kbInvalidResult{err}
 	}
 	known, err := kbGenerationProjects(tx)
 	if err != nil {

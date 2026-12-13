@@ -27,6 +27,7 @@ type kbModelRequest struct {
 // errKBModelUnbound means no organization model is configured. The lane stays
 // pending and the deterministic features keep working; nothing is retried.
 var errKBModelUnbound = errors.New("knowledge-base model is not bound")
+var errKBInvalidJSON = errors.New("模型返回的不是合法 JSON")
 
 // smallModelCaller is the subset of *smallModelHost the KB executor needs.
 type smallModelCaller interface {
@@ -61,7 +62,7 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 	}
 	raw := extractJSONPayload(text)
 	if !json.Valid(raw) {
-		return nil, errors.New("模型返回的不是合法 JSON")
+		return nil, errKBInvalidJSON
 	}
 	return raw, nil
 }

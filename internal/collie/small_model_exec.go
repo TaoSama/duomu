@@ -2,9 +2,11 @@ package collie
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -24,6 +26,32 @@ type smallModelNodeResponse struct {
 	StatusCode int    `json:"status_code"`
 	Body       []byte `json:"body,omitempty"`
 	Error      string `json:"error,omitempty"`
+}
+
+type smallModelCallFailure uint8
+
+const (
+	smallModelCallTimeout smallModelCallFailure = iota + 1
+	smallModelCallInvalidJSON
+	smallModelCallInvalidReply
+	smallModelCallModelNotFound
+)
+
+type smallModelCallError struct {
+	message    string
+	httpStatus int
+	failure    smallModelCallFailure
+}
+
+func (e *smallModelCallError) Error() string { return e.message }
+
+func smallModelTransportError(err error, apiKey, proxyURL string) error {
+	message := scrubSmallModelSecrets(err.Error(), apiKey, proxyURL)
+	var networkErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkErr) && networkErr.Timeout() {
+		return &smallModelCallError{message: message, failure: smallModelCallTimeout}
+	}
+	return errors.New(message)
 }
 
 func (sm *smallModelHost) chosenMachine(id string) (string, bool) {

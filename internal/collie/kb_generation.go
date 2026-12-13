@@ -152,10 +152,10 @@ func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObjec
 		} `json:"points"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return err
+		return kbInvalidResult{err}
 	}
 	if result.Points == nil || len(*result.Points) > kbTopicPointLimit {
-		return errors.New("invalid topic points")
+		return kbInvalidResult{errors.New("invalid topic points")}
 	}
 	grouped := make(map[string][]KBPoint)
 	topics := make([]string, 0)
@@ -165,16 +165,16 @@ func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObjec
 		point.Text, point.Why = strings.TrimSpace(point.Text), strings.TrimSpace(point.Why)
 		if !kbShortText(topic, 60) || !kbShortText(point.Text, 60) || utf8.RuneCountInString(point.Why) > 60 ||
 			len(point.Path) > 2 || !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, point.Kind) {
-			return errors.New("invalid topic point")
+			return kbInvalidResult{errors.New("invalid topic point")}
 		}
 		for _, path := range point.Path {
 			if !kbShortText(path, 60) {
-				return errors.New("invalid topic path")
+				return kbInvalidResult{errors.New("invalid topic path")}
 			}
 		}
 		if point.When != "" {
 			if _, err := time.Parse(time.DateOnly, point.When); err != nil {
-				return errors.New("invalid topic date")
+				return kbInvalidResult{errors.New("invalid topic date")}
 			}
 		}
 		key := kbHash(topic, strings.Join(point.Path, "/"), point.Text)
