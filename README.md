@@ -261,6 +261,8 @@ By default, the chain is fail-closed: a missing Claude CLI, a CLI failure, bad J
 
 If the content scanner rejects legitimate copy, a maintainer can explicitly set `COLLIE_RELEASE_COPY_SKIP_SCAN=1` after reviewing the generated text. This escape hatch skips only the content scan, prints a warning to stderr, and leaves CLI, JSON, bilingual-structure, length, and sentence-count failures closed. The final clean-tree, HEAD, checksum, build-metadata, and signing checks run after copy generation, immediately before tagging and upload.
 
+The CI release notes backfill reviews each bilingual draft for major factual errors, such as changes attributed to the wrong release or platform. It allows minor overstatements and omissions. After a refusal it can revise twice, guided by the review feedback. When those attempts are exhausted, it publishes the latest nonempty draft that passed local format and content validation. A range with no release copy gets a short bilingual entry. Transient Claude failures are retried on the next poll.
+
 Preview the generated copy without publishing (this invokes the local Claude CLI but touches no release or network endpoint of this repository):
 
 ```bash
