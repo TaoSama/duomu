@@ -317,7 +317,11 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 
 var (
 	leaderGoalReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:goal (?:set|created|started|updated|active|achieved)(?:[:.! ]|$)|new goal:).*$`)
-	leaderLoopReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)).*$`)
+	// Claude's CronCreate tool prints "Scheduled <id> (Every N minutes)";
+	// Antigravity prints "Scheduling N cron (...)". Recognize both alongside
+	// the legacy task/job wording so the native schedule receipt is confirmed.
+	// Claude pads the glyph with U+00A0, which RE2's \s does not match.
+	leaderLoopReceipt = regexp.MustCompile(`(?im)^[\s\x{00A0}]*[●•✓✔⏺⎿○]?[\s\x{00A0}]*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)|scheduled [a-z0-9]{6,} \(|scheduling \d+ cron\b).*$`)
 )
 
 func leaderNativeEvidence(run leaderRun, screen string) int {

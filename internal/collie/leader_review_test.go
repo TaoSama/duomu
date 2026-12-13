@@ -359,3 +359,29 @@ func TestLeaderActivateCodexPlaceholderAndNativeReceipts(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaderLoopReceiptsAcrossEngines(t *testing.T) {
+	// Claude CronCreate prints "Scheduled <id> (Every N minutes)"; Antigravity
+	// prints "Scheduling N cron (...)"; legacy wording uses scheduled/cron task.
+	for _, line := range []string{
+		"⎿ Scheduled task abcd",
+		"scheduled job #cron-1 created",
+		"  ⎿  Scheduled 56adf098 (Every 2 minutes)",
+		"○ Scheduling 1 cron (*/2 * * * *: check README)",
+		// Claude pads the ⎿ glyph with a non-breaking space (U+00A0).
+		"  ⎿  Scheduled ddded6b3 (Every 3 minutes)",
+	} {
+		if leaderNativeEvidence(leaderRun{Primitive: "/loop"}, line) == 0 {
+			t.Errorf("leaderNativeEvidence(/loop) missed receipt %q", line)
+		}
+	}
+	for _, line := range []string{
+		"I scheduled the meeting (please attend)",
+		"scheduling conflicts arise often",
+		"plain prose with no schedule receipt",
+	} {
+		if got := leaderNativeEvidence(leaderRun{Primitive: "/loop"}, line); got != 0 {
+			t.Errorf("leaderNativeEvidence(/loop) matched non-receipt %q -> %d", line, got)
+		}
+	}
+}
