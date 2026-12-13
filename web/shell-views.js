@@ -46,16 +46,22 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
+          <button type="button" class="icon-btn side-select-btn" id="side-select-btn" title="多选" data-i18n-title="side.select" data-i18n-aria="side.select" aria-label="多选" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 5 2 2 4-4m-6 9 2 2 4-4m-6 9 2 2 4-4m3-11h9m-9 7h9m-9 7h9"/></svg>
+          </button>
           <button type="button" class="icon-btn side-batch-read" id="side-batch-read" title="全部标为已读" data-i18n-title="side.markAllRead" data-i18n-aria="side.markAllRead" aria-label="全部标为已读">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
             <span class="unread-dot" id="side-batch-unread-dot" hidden></span>
           </button>
         </div>
-        <div class="side-views" id="side-view"></div>
-        <div class="side-chips" id="side-only" hidden></div>
+        <div class="side-filter-row">
+          <div class="side-views" id="side-view"></div>
+          <div class="side-chips" id="side-only" hidden></div>
+        </div>
       </div>
       <div id="side-groups"></div>
     </div>
+    <div class="side-select-bar" id="side-select-bar" role="toolbar" data-i18n-aria="side.selectBar" aria-label="多选操作" hidden></div>
 
     <div class="local-app" id="local-app" hidden>
       <a href="#" id="local-app-open"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M3 8h18M8 21h8"/></svg><span data-i18n="side.localAppOpen">在 Duomu app 中打开</span></a>
@@ -69,7 +75,6 @@
         <div class="version-tip" id="version-tip" role="tooltip" hidden></div>
       </div>
       <div class="foot-actions">
-        <button class="icon-btn feedback-entry" id="feedback-side" type="button" data-feedback-open data-i18n-title="feedback.title" data-i18n-aria="feedback.title" title="反馈问题" aria-label="反馈问题"></button>
         <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
           <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
         </a>
@@ -98,6 +103,9 @@
             <button type="button" class="foot-menu-item" role="menuitem" id="menu-hard-reload">
               <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
               <span data-i18n="side.hardReload">强制刷新</span>
+            </button>
+            <button type="button" class="foot-menu-item" role="menuitem" id="feedback-side" data-feedback-open>
+              <span data-i18n="feedback.title">反馈问题</span>
             </button>
             <hr>
             <button type="button" class="foot-menu-item danger" role="menuitem" id="logout">

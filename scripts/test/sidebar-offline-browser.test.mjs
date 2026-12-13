@@ -1,0 +1,128 @@
+// Browser regression for the offline computer cache on a touch screen: a long
+// press on a cached row, or a menu opened just before the computer dropped,
+// must not reach the hub. Opt-in: set COLLIE_TEST_CHROMIUM.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+
+const executablePath = process.env.COLLIE_TEST_CHROMIUM || "";
+const require = createRequire(import.meta.url);
+const HOLD_MS = 700;
+
+// Test-side only: takes the demo's "macbook" offline by filtering what its
+// fake API hands the page, keeps the switch in sessionStorage so a reload
+// stays offline, and logs every write the page sends to /api/marks.
+function installOfflineSwitch(context, machine) {
+  return context.addInitScript((id) => {
+    const KEY = "__sidebarOfflineSim";
+    const down = () => sessionStorage.getItem(KEY) === "1";
+    const reachable = (r) => (r.machine || "") !== id;
+    const strip = (st) => (!down() || !st ? st : {
+      ...st,
+      agents: (st.agents || []).filter(reachable),
+      shells: (st.shells || []).filter(reachable),
+      machines: (st.machines || []).map((m) => (m.id === id ? { ...m, online: false } : m)),
+    });
+    const listeners = new Set();
+    let last = null;
+    let ES = window.EventSource;
+    Object.defineProperty(window, "EventSource", {
+      configurable: true,
+      get: () => ES,
+      set(Base) {
+        ES = class extends Base {
+          addEventListener(type, fn) {
+            if (type !== "state") return super.addEventListener(type, fn);
+            const wrapped = (e) => { last = e.data; fn({ ...e, data: JSON.stringify(strip(JSON.parse(e.data))) }); };
+            listeners.add(wrapped);
+            return super.addEventListener(type, wrapped);
+          }
+        };
+      },
+    });
+    window.__markWrites = [];
+    let realFetch = window.fetch.bind(window);
+    Object.defineProperty(window, "fetch", {
+      configurable: true,
+      get: () => { const inner = realFetch; return async (input, init) => {
+        const path = String(input?.url || input).replace(/^.*?\/api\//, "/api/").split(/[?#]/)[0];
+        if (path === "/api/marks" && (init?.method || "GET") !== "GET") window.__markWrites.push(String(init?.body || ""));
+        const res = await inner(input, init);
+        if (!down() || !["/api/state", "/api/external", "/api/history"].includes(path)) return res;
+        const body = await res.clone().json();
+        const out = path === "/api/state" ? strip(body) : { ...body, sessions: (body.sessions || []).filter(reachable) };
+        return new Response(JSON.stringify(out), { status: res.status, headers: { "Content-Type": "application/json" } });
+      }; },
+      set(v) { realFetch = v; },
+    });
+    window.__setOffline = (on) => {
+      sessionStorage.setItem(KEY, on ? "1" : "");
+      if (last) for (const fn of listeners) fn({ type: "state", data: last });
+    };
+  }, machine);
+}
+
+// Holds a finger on the row and reports whether its menu is open before the
+// finger lifts (the synthetic tap that ends a CDP touch can land on the backdrop).
+async function hold(page, cdp, locator) {
+  await locator.scrollIntoViewIfNeeded();
+  const box = await locator.boundingBox();
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+  await page.waitForTimeout(HOLD_MS);
+  const open = await menuOpen(page);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(150);
+  return open;
+}
+
+const toastText = (page) => page.locator("#toasts").innerText();
+const menuOpen = (page) => page.locator(".ctx-menu:not(.attach-menu)").evaluate((el) => !el.hidden);
+
+test("holding an offline computer's session on a touch screen never writes to the hub", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+      serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce",
+    });
+    await installDemoRoute(context);
+    await installOfflineSwitch(context, "macbook");
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const cdp = await context.newCDPSession(page);
+    await page.goto("http://collie-test.local/#/", { waitUntil: "networkidle" });
+    await page.waitForSelector("#side-groups .item[data-row]");
+    await page.evaluate(() => document.querySelector(".demo-badge")?.remove());
+
+    // A menu opened while macbook was up, then macbook drops: the action is refused.
+    const live = page.locator("#side-groups .item[data-row]", { hasText: "首页加暗色模式" }).first();
+    assert.equal(await hold(page, cdp, live), true, "holding opens the menu while the computer is up");
+    // Open it again for the action; the right-click path shows the same menu and keeps it up.
+    await live.click({ button: "right" });
+    assert.equal(await menuOpen(page), true);
+    await page.evaluate(() => window.__setOffline(true));
+    await page.waitForTimeout(300);
+    const item = page.locator(".ctx-menu:not(.attach-menu) :is([data-ctx='unread'], [data-ctx='read'])").first();
+    await item.evaluate((el) => el.click());
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate(() => window.__markWrites), []);
+    assert.match(await toastText(page), /macbook 离线/);
+
+    // After a reload with macbook still down, holding its cached row opens nothing.
+    await page.reload({ waitUntil: "networkidle" });
+    await page.waitForSelector("#side-groups [data-offline-cache]");
+    await page.evaluate(() => document.querySelector(".demo-badge")?.remove());
+    const cached = page.locator("#side-groups .item[data-offline-cache]", { hasText: "首页加暗色模式" }).first();
+    assert.equal(await hold(page, cdp, cached), false, "holding a cached row opens no menu");
+    assert.match(await toastText(page), /macbook 离线/);
+    assert.deepEqual(await page.evaluate(() => window.__markWrites), []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});

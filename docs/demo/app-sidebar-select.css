@@ -1,0 +1,41 @@
+/* ─── sidebar multi-select ─── */
+.side-select-btn[aria-pressed="true"] { background: var(--bg-3); color: var(--fg); }
+/* while selecting, a pickable row trades its agent mark for a checkbox */
+.side.selecting .item[data-pick] .glyph > * { visibility: hidden; }
+.side.selecting .item[data-pick] .glyph::after {
+  content: ""; position: absolute; inset: 0; margin: auto; width: 16px; height: 16px; box-sizing: border-box;
+  border: 1.5px solid var(--fg-3); border-radius: calc(4px * var(--round)); background: var(--bg);
+}
+.side.selecting .item[data-pick="1"] .glyph::after { border-color: var(--fg); background: var(--fg); }
+.side.selecting .item[data-pick="1"] .glyph::before {
+  content: ""; position: absolute; inset: 0; margin: auto; z-index: 1; width: 8px; height: 4px; transform: translateY(-1px) rotate(-45deg);
+  border: solid var(--bg); border-width: 0 0 2px 2px;
+}
+.side.selecting .item[data-pick="1"] { background: var(--bg-3); }
+.side.selecting .item:not([data-pick]) { opacity: .45; }
+.side.selecting .row-acts { display: none; }
+.side.selecting .srow { --row-acts-n: 0; } /* no room held for the hidden row actions */
+/* the action bar sits between the list and the footer while selecting */
+.side-select-bar:not([hidden]) { flex: none; display: grid; gap: 6px; padding: 8px; background: var(--bg-2); border-top: var(--bw) solid var(--line); }
+.ssb-head { display: flex; align-items: center; gap: 2px; font-size: var(--fs-meta); color: var(--t-meta); }
+.ssb-count { flex: 1; padding-left: 4px; color: var(--fg); font-weight: var(--fw-medium); }
+/* two by two on a narrow desktop sidebar, so 取消置顶 and English labels keep their room */
+.ssb-acts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.ssb-act { min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; white-space: nowrap; overflow: hidden; }
+.ssb-act span { overflow: hidden; text-overflow: ellipsis; }
+.ssb-act svg { width: 14px; height: 14px; flex: none; }
+
+/* ─── an offline computer's cached rows: in place, dimmed, read-only ─── */
+.item[data-offline-cache] :is(.name, .sub) { color: var(--t-meta); }
+.item[data-offline-cache] :is(.glyph, .item-end) { opacity: .5; }
+.item[data-offline-cache], li:has(> [data-offline-cache]) .row-act { cursor: not-allowed; }
+.group.proj:has(> summary .proj-machine.offline) > summary .gname { color: var(--t-meta); }
+.group.proj:has(> summary .proj-machine.offline) .proj-act-btn { cursor: not-allowed; }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .side-select-btn { width: 44px; height: 44px; }
+  .ssb-head .btn { height: 44px; }
+  .ssb-acts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .btn.small.ssb-act { flex-direction: column; gap: 2px; height: 52px; padding: 0 4px; font-size: var(--fs-small); }
+  .ssb-act svg { width: 16px; height: 16px; }
+}

@@ -59,9 +59,12 @@ function createRuntime({
   view = "collie",
   current = "",
   extCur = "",
+  realOffline = false,
+  storeSeed = {},
 } = {}) {
   const i18n = makeI18n(lang);
-  const saved = { sideView, sideKind, sideFold: {} };
+  const saved = { sideView, sideKind, sideFold: {}, ...storeSeed };
+  const apiCalls = [];
   const elements = {
     "#side-groups": { _html: "", innerHTML: "", addEventListener() {} },
     "#side-view": { _html: "", innerHTML: "" },
@@ -139,6 +142,10 @@ function createRuntime({
     draftMissingFromLists: () => false,
     scheduleDraftPrune() {},
     sharePicker: { refresh() {} },
+    // The offline cache and multi-select live in their own modules (covered by sidebar-offline tests and the browser check).
+    withOfflineCache: (rows) => rows,
+    markOffline: (rows) => rows,
+    syncSideSelect() {},
     // Real Feishu partition module so synthetic-task eligibility exercises the
     // same visibility/fade/pin predicates as production, not a test stub.
     partitionLarkTaskRows: lark.partitionLarkTaskRows,
@@ -164,7 +171,7 @@ function createRuntime({
     current,
     extCur,
     lastSideRow: "",
-    api: async () => ({ marks }),
+    api: async (path, opts) => { apiCalls.push({ path, body: opts?.body }); return { marks }; },
     toast() {},
     setMark: async () => {},
   };
@@ -196,11 +203,13 @@ function createRuntime({
       CSS: { escape: (s) => s },
       // The Feishu task folder reads its connector logo cache from window.
       window: {},
+      document: { addEventListener() {} },
     });
     const gen = mod(shared);
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
     gen.next();
   };
+  if (realOffline) registerModule("app-sidebar-offline.js");
   registerModule("app-sidebar-status.js");
   registerModule("app-sidebar-session-lifecycle.js");
   shared.marks = marks;
@@ -217,7 +226,7 @@ function createRuntime({
   };
 
   return {
-    shared, elements, extractGroupHTML, extractRowIds, extractTopLevelRowIds,
+    shared, elements, extractGroupHTML, extractRowIds, extractTopLevelRowIds, saved, apiCalls,
     render() { shared.renderSessions(); return elements["#side-groups"].innerHTML; },
   };
 }
@@ -917,4 +926,88 @@ test("a saved filter keeps a known idle machine selected and visible with no row
   assert.doesNotMatch(chips, /data-view="all" class="on"/);
   // The offline machine still carries its status dot.
   assert.match(chips, /data-view="m:host-a"[^>]*>[\s\S]*?<span class="dot offline"><\/span>/);
+});
+
+test("Collie-sent rows end their subtitle with the time, like every other session row", () => {
+  const agents = [
+    { pane_id: "p-w", workspace_id: "w1", workspace_number: 1, name: "fix-it", kind: "codex", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-w", topic: "Fix it" },
+    { pane_id: "p-root", workspace_id: "w2", workspace_number: 2, name: "root", kind: "claude", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-root" },
+    { pane_id: "p-kid", workspace_id: "w3", workspace_number: 3, name: "kid", kind: "codex", status: "working", human_at: iso(25), cwd: "/r", is_agent: true, machine: "", session: "s-kid" },
+  ];
+  const workers = [{ name: "fix-it", pane_id: "p-w", kind: "codex", status: "working", created_at: iso(20) }];
+  const leaders = [
+    { id: "L1", pane: "p-root", title: "Goal Root", machine_name: "hub", alias: "cc", created_at: iso(10) },
+    { id: "L2", parent: "L1", pane: "p-kid", title: "Child", machine_name: "hub", alias: "cx", created_at: iso(12) },
+  ];
+  const hist = [{ id: "h1", kind: "claude", ended: iso(30), human_at: iso(12), cwd: "/r", machine: "", session: "sh1" }];
+  const rt = createRuntime({ agents, workers, leaders, hist, sideView: "all" });
+  const html = rt.render();
+  const subOf = (id) => {
+    const at = html.indexOf(`data-row="${id}"`);
+    return html.slice(at).match(/<div class="sub">([\s\S]*?)<\/div>/)?.[1] || "";
+  };
+  // The same plain "· time" tail, with no element of its own and nothing in front.
+  assert.match(subOf("h:h1"), /^[^<]* · 1m$/);
+  assert.match(subOf("p-w"), /^[^<]* · 1m$/);
+  assert.match(subOf("p-root"), /^hub · cc · 1m<span class="leader-owner">/);
+  assert.match(subOf("p-kid"), /^hub · cx · 1m$/);
+  assert.doesNotMatch(html, /owned-ago/);
+});
+
+test("a reclaimed pinned Feishu task on an offline computer is a read-only cached row", () => {
+  const { machines, makeRt } = syntheticLarkFixture();
+  const down = machines.map((m) => (m.id === "alpha" ? { ...m, online: false } : m));
+  const rt = makeRt({ machines: down, sideView: "all", realOffline: true });
+  rt.render();
+  const pinned = rt.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a");
+  assert.ok(pinned, "the pinned task still shows");
+  assert.equal(pinned.offlineCache, true);
+  assert.match(pinned.html, /data-offline-cache="alpha"/);
+  // Online, the same row stays a normal row.
+  const up = makeRt({ sideView: "all", realOffline: true });
+  up.render();
+  assert.equal(up.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a").offlineCache, undefined);
+});
+
+test("a live pinned Feishu task whose pane is gone ends its subtitle with the time it was sent", () => {
+  const { pinWorker, makeRt } = syntheticLarkFixture();
+  const live = { ...pinWorker, ended: false, ended_at: "", status: "working", conv_name: "群", created_at: iso(5) };
+  const rt = makeRt({ workers: [live], sideView: "all" });
+  rt.render();
+  const row = rt.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a");
+  assert.ok(row?.presentation.sub.endsWith(" · 1m"), row?.presentation.sub);
+  assert.match(row.presentation.sub, /^群 · /);
+  const untimed = makeRt({ workers: [{ ...live, created_at: "" }], sideView: "all" });
+  untimed.render();
+  assert.doesNotMatch(untimed.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a").presentation.sub, / · $|1m/);
+});
+
+test("opening an offline computer's cached unread session marks nothing until it is back", async () => {
+  const machines = [{ id: "", name: "hub", local: true, online: true }, { id: "host-a", name: "host-a", online: true }];
+  const ext = [{ id: "rvU", kind: "claude", machine: "host-a", session: "rvU", status: "idle", live: false, can_send: true, updated: iso(5), ended_at: iso(5) }];
+  const marks = { "host-a|claude|rvU": { unread: true } };
+  const seen = createRuntime({ machines, ext, marks, sideView: "all", realOffline: true });
+  seen.render();
+  assert.ok(seen.saved.sideOfflineCache["host-a"].rows.some((r) => r.id === "rvU"));
+
+  // Reloaded straight onto that session while host-a is down and the hub no longer lists it.
+  const down = machines.map((m) => (m.id === "host-a" ? { ...m, online: false } : m));
+  const rt = createRuntime({ machines: down, ext: [], marks, sideView: "all", realOffline: true, view: "ext", extCur: "rvU",
+    storeSeed: { sideOfflineCache: seen.saved.sideOfflineCache } });
+  rt.render();
+  await Promise.resolve();
+  const cached = rt.shared.sideVisibleRows.find((r) => r.id === "rvU");
+  assert.equal(cached?.offlineCache, true);
+  const writes = () => rt.apiCalls.filter((c) => c.path === "/api/marks" && c.body);
+  assert.deepEqual(writes(), []);
+  rt.render();
+  await Promise.resolve();
+  assert.deepEqual(writes(), []);
+
+  // Back online with the session listed again: the usual read on open applies once.
+  rt.shared.state.machines = machines;
+  rt.shared.ext = ext;
+  rt.render();
+  await Promise.resolve();
+  assert.equal(JSON.stringify(writes().map((c) => c.body)), JSON.stringify([{ key: "host-a|claude|rvU", unread: false }]));
 });

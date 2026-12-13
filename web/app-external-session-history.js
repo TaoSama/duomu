@@ -379,6 +379,6 @@ collieApp.register(function* (shared) {
   // and ended herdr sessions, merged). A kind narrows to one agent or the
   // terminals.
   const RECENT_N = 8;
-  const FOLDER_SVG = '<svg class="gico" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
+  const FOLDER_SVG = '<svg class="gico" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>';
   const SIDE_KINDS = [...shared.AGENT_KINDS, ["term", "终端"]];
 });

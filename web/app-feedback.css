@@ -51,7 +51,6 @@
 
 @media (pointer: coarse) {
   .msg-acts .feedback-btn::after { content: ""; position: absolute; inset: -9px; }
-  .side-foot .feedback-entry { min-width: 44px; min-height: 44px; }
   .feedback-sheet .sheet-head > .icon-btn { width: 44px; height: 44px; }
   .feedback-context-toggle { min-height: 44px; }
   .feedback-attachment button { width: 44px; height: 44px; }

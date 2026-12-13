@@ -80,13 +80,21 @@ async function dispatchFileEvent(page, selector, kind, { name, mime, screenshot 
   }, { kind, name, mime, base64: screenshot.toString("base64") });
 }
 
+// The sidebar's feedback entry sits in the footer "more" menu.
+async function openSideFeedback(page) {
+  // The demo's corner badge sits over the footer's last button; it is not part of the app.
+  await page.evaluate(() => document.querySelector(".demo-badge")?.remove());
+  await page.locator("#foot-more").click();
+  await page.locator("#feedback-side").click();
+}
+
 async function desktopFlow(browser) {
   const { context, page, errors } = await openDemo(browser);
   try {
     const previewMessage = page.locator("#super-thread .msg.assistant").filter({ has: page.locator("[data-feedback-entry]") }).first();
     await previewMessage.hover();
     const screenshot = await page.screenshot({ path: path.join(shots, "after-entry-desktop.png"), fullPage: true });
-    await page.locator("#feedback-side").click();
+    await openSideFeedback(page);
     await page.waitForSelector("#feedback-dialog[open]");
     assert.equal(await page.locator("#feedback-anchor").isVisible(), false);
     await page.locator("#feedback-close").click();
@@ -171,7 +179,7 @@ async function desktopFlow(browser) {
     await page.waitForFunction(() => window.__collieDemoFeedback && document.querySelector("#super-thread")?.textContent.includes("不提交"));
     const answer = (await page.evaluate(() => window.__feedbackRequests)).filter((r) => r.path === "/api/super/say").map((r) => JSON.parse(r.body)).find((body) => body.text === "不提交");
     assert.equal(answer.pick, true);
-    await page.locator("#feedback-side").click();
+    await openSideFeedback(page);
     await page.locator("#feedback-description").fill("会话过期后的反馈草稿");
     await page.evaluate(() => { window.__feedbackUnauthorizedOnce = true; });
     await page.locator("#feedback-submit").click();
@@ -189,7 +197,7 @@ async function mobileFlow(browser) {
   const { context, page, errors } = await openDemo(browser, { mobile: true, hash: "#/" });
   try {
     const screenshot = await page.screenshot({ path: path.join(shots, "after-entry-mobile.png"), fullPage: true });
-    await page.locator("#feedback-side").click();
+    await openSideFeedback(page);
     await page.waitForSelector("#feedback-dialog[open]");
     await page.locator("#feedback-context-toggle").click();
     await page.locator("#feedback-description").fill("手机端反馈：设置页显示异常");
@@ -248,7 +256,7 @@ async function narrowDemoFlow(browser) {
   const { context, page, errors } = await openDemo(browser, { mobile: true, hash: "#/" });
   try {
     await page.setViewportSize({ width: 320, height: 700 });
-    await page.locator("#feedback-side").click();
+    await openSideFeedback(page);
     await page.waitForSelector("#feedback-dialog[open]");
     await checkOverflow(page);
     assert.deepEqual(errors, []);
