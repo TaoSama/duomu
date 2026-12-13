@@ -8,6 +8,21 @@ import (
 
 // kbSourceModule names the workbench module a snapshot came from, so the
 // archive can draw it with the workbench's own icon, title and link.
+// kbSourceConv is the inbox conversation a line came from, as much of it as
+// the archive needs to draw and link the row. It carries no message text:
+// the conversation's own preview would otherwise outlive the archive.
+type kbSourceConv struct {
+	ID      string `json:"id"`
+	Ext     string `json:"ext"`
+	Chat    string `json:"chat"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Label   string `json:"label,omitempty"`
+	DocType string `json:"doc_type,omitempty"`
+	Avatar  string `json:"avatar,omitempty"`
+	Owner   bool   `json:"owner,omitempty"`
+}
+
 type kbSourceModule struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
@@ -25,7 +40,7 @@ type kbSourceView struct {
 	Source      string          `json:"source"`
 	Ref         string          `json:"ref"`
 	Locator     string          `json:"locator"`
-	Conv        *convView       `json:"conv,omitempty"`
+	Conv        *kbSourceConv   `json:"conv,omitempty"`
 	Module      *kbSourceModule `json:"module,omitempty"`
 	Msg         *InboxMsg       `json:"msg,omitempty"`
 	Recoverable bool            `json:"recoverable,omitempty"`
@@ -38,12 +53,13 @@ type kbSourceKey struct{ source, ref, msgID string }
 
 // kbSourceOwners are the raw archives whose lines back an object's sources:
 // the object itself, or for a promoted object the raw material it was
-// derived from while that material is still visible.
+// derived from while that material is still visible. An object that is
+// itself trashed or expired owns nothing.
 func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
+	if !obj.readable() {
+		return nil, nil
+	}
 	if kbRawKinds[obj.Kind] {
-		if !obj.readable() {
-			return nil, nil
-		}
 		return []string{obj.ID}, nil
 	}
 	rows, err := s.sup.db.Query(`SELECT o.object_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
@@ -113,7 +129,7 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 			}
 		}
 	}
-	convs := map[string]*convView{}
+	convs := map[string]*kbSourceConv{}
 	locators := map[string][]any{}
 	for i := range out {
 		v := &out[i]
@@ -126,10 +142,11 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 			continue
 		}
 		if _, seen := convs[v.Ref]; !seen {
-			var cv *convView
+			var cv *kbSourceConv
 			if c, found := s.ext.store.conv(v.Ref); found && c.Ext == channel {
 				view := s.convView(c)
-				cv = &view
+				cv = &kbSourceConv{ID: view.ID, Ext: view.Ext, Chat: view.Chat, Name: view.Name, Kind: view.Kind,
+					Label: view.Label, DocType: view.DocType, Avatar: view.Avatar, Owner: view.Owner}
 			}
 			convs[v.Ref] = cv
 		}

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -352,4 +353,56 @@ func TestKBSourcesHideTrashedOrExpiredRawMaterial(t *testing.T) {
 			t.Fatalf("%s raw material must not be read back: %d", name, got.code)
 		}
 	}
+}
+
+// Nothing that carries message text reaches an archive that may not be read:
+// neither the line itself nor the conversation's own last-message preview.
+func TestKBSourcesWithholdTextFromUnreadableArchives(t *testing.T) {
+	sp, h, convID := kbSourcesEnv(t)
+	c, _ := h.store.conv(convID)
+	if c.Preview == "" {
+		t.Fatal("the test conversation should carry a preview")
+	}
+	raw := archiveKBEvents(t, sp, kbEvent{Source: "ext:" + larkxID, Ref: convID, MsgID: "m1", Sender: "小林", ChatKind: "dm", Text: "私密原文"})
+	store := &kbObjectStore{db: sp.db}
+	promote := func(title string) *kbObject {
+		derived, err := (&kbCorrect{db: sp.db}).promoteObject(raw.ID, kbKindTopic, title)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return derived
+	}
+	check := func(name string, obj *kbObject, wantMsg bool) {
+		t.Helper()
+		fresh, err := store.get(obj.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		views, err := sp.s.kbSourceViews(fresh)
+		if err != nil || len(views) != 1 || views[0].Conv == nil || (views[0].Msg != nil) != wantMsg {
+			t.Fatalf("%s: %+v err=%v", name, views, err)
+		}
+		b, err := json.Marshal(views)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), `"preview"`) || strings.Contains(string(b), c.Preview) {
+			t.Fatalf("%s leaks the conversation preview: %s", name, b)
+		}
+	}
+
+	check("active raw", raw, true)
+	trashedTopic := promote("进回收站的主题")
+	check("active topic", trashedTopic, true)
+	if err := store.softDelete(trashedTopic.ID, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	check("trashed topic over an active raw", trashedTopic, false)
+
+	topic := promote("活着的主题")
+	if err := store.softDelete(raw.ID, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	check("trashed raw", raw, false)
+	check("topic over a trashed raw", topic, false)
 }
