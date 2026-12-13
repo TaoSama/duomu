@@ -75,7 +75,7 @@ test("the agent picker groups each agent's aliases and models under it", async (
   f.resolveAliases([{ name: "ccl5", kind: "claude", model: "Opus 5.5" }, { name: "cx", kind: "codex", model: "GPT-6.2-Sol" }]);
   await rendering;
   const html = f.sel._html;
-  assert.match(html, /<optgroup label="Claude" data-glyph="claude"><option value="claude:a:ccl5"[^>]*data-sec="Alias"[^>]*>ccl5<\/option><option value="claude:m:"[^>]*data-short="claude · Sonnet"/);
+  assert.match(html, /<optgroup label="Claude" data-glyph="claude"><option value="claude:a:ccl5"(?![^>]*data-sec)[^>]*>ccl5<\/option><option value="claude:m:"[^>]*data-short="claude · Sonnet"/);
   assert.match(html, /<optgroup label="Codex" data-glyph="codex" data-sub="cx · GPT-6.2-Sol">/, "the open agent's row says what is picked in it");
   assert.match(html, /<option value="codex:a:cx"[^>]*data-short="cx · GPT-6.2-Sol"[^>]* selected>cx<\/option>/);
   assert.match(html, /<option value="codex:m:GPT-6.2-Mini"[^>]*data-model="GPT-6.2-Mini"[^>]*data-sec="不用 alias"/);

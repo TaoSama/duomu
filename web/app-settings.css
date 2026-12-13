@@ -67,6 +67,8 @@
 #router-apply:not(:disabled):is(:hover, :focus-visible) { text-decoration: underline; }
 #router-apply:disabled { opacity: .45; cursor: default; }
 .cbar-label { font-size: var(--fs-small); color: var(--t-meta); padding: 0 2px 0 4px; white-space: nowrap; cursor: default; }
+/* Collie's own agent on the left, what this message dispatches on the right. */
+#t-router + .cbar-label::before { content: ""; display: inline-block; width: var(--bw); height: 18px; margin: 0 8px 0 2px; vertical-align: middle; background: var(--line); }
 
 /* new timer: choose, don't type */
 .tm-form { gap: 12px; }

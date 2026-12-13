@@ -430,7 +430,7 @@ collieApp.register(function* (shared) {
       const list = aliasesOfKind(all, aliasKind(k));
       if (own && t.alias && !list.some((a) => a.name === t.alias)) list.unshift({ name: t.alias, kind: k, missing: true });
       const runs = (id) => modelName(id || info.default || "") || (globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型");
-      const aliases = list.map((a) => opt(k, `data-alias="${(0, shared.esc)(a.name)}" data-sec="Alias" data-sub="${(0, shared.esc)(a.missing ? (globalThis.CollieI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到") : aliasSub(a) || l)}"`,
+      const aliases = list.map((a) => opt(k, `data-alias="${(0, shared.esc)(a.name)}" data-sub="${(0, shared.esc)(a.missing ? (globalThis.CollieI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到") : aliasSub(a) || l)}"`,
         "a:" + a.name, a.name, `${a.name} · ${runs(aliasRuns(a))}`, own && a.name === t.alias)).join("");
       // Without an alias: the agent's own default (unless a dispatch default
       // names a model), then its list; the picked model stays listed.
