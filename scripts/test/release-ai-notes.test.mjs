@@ -17,6 +17,43 @@ const revised = {
   zh: [{ kind: "fix", title: "恢复筛选条件", description: "重新打开搜索时恢复筛选条件。" }],
   en: [{ kind: "fix", title: "Restore search filters", description: "Reopening search restores selected filters." }],
 };
+const forbiddenDraft = {
+  ...draft,
+  en: [{ ...draft.en[0], description: "The worker retains the selected filters." }],
+};
+
+test("two locally rejected drafts are regenerated before the third draft is reviewed and published", async () => {
+  const responses = [forbiddenDraft, { ...draft, en: [] }, draft];
+  const calls = [];
+  const body = await buildNotes({
+    entries,
+    async complete(prompt, type) {
+      calls.push({ prompt, type });
+      if (type === "release_review") return { approved: true, issues: [] };
+      return responses.shift();
+    },
+  });
+  assert.deepEqual(calls.map(call => call.type), ["release_copy", "release_copy", "release_copy", "release_review"]);
+  assert.match(calls[1].prompt, /包含禁止的内部信息（内部术语）/);
+  assert.match(calls[2].prompt, /zh\/en 条目数不一致/);
+  assert.match(body, /保留筛选条件.*Search filters/s);
+});
+
+test("three locally rejected drafts fall back to bilingual Git facts without semantic review", async () => {
+  const calls = [];
+  const warnings = [];
+  const body = await buildNotes({
+    entries, warn: message => warnings.push(message),
+    async complete(_prompt, type) {
+      calls.push(type);
+      return forbiddenDraft;
+    },
+  });
+  assert.deepEqual(calls, ["release_copy", "release_copy", "release_copy"]);
+  assert.equal(warnings.length, 1);
+  assert.match(body, /此版本包含 1 项.*This release includes 1 feature or fix commit topic/s);
+  assert.doesNotMatch(body, /worker|Search filters/);
+});
 
 test("notes revise serious factual errors and publish the latest usable draft after two revisions", async () => {
   let revisions = 0;
@@ -50,11 +87,13 @@ test("invalid review output and invalid revision JSON never prevent publishing a
 });
 
 test("missing or rejected model output falls back to bilingual Git facts", async () => {
+  let calls = 0;
   const body = await buildNotes({
     entries, warn: () => {},
     compareURL: "https://github.com/example/fixture/compare/v2026.1212.1...v2026.1212.3",
-    complete: async () => { throw new Error("OpenAI HTTP 401"); },
+    complete: async () => { calls++; throw new Error("OpenAI HTTP 401"); },
   });
+  assert.equal(calls, 1);
   assert.match(body, /此版本包含 1 项.*This release includes 1 feature or fix commit topic/s);
   assert.match(body, /View all changes.*example\/fixture\/compare/);
   assert.doesNotMatch(body, /retain search filters/);
@@ -117,19 +156,43 @@ test("CI notes and historical backfill use the last actually published ancestor"
       fs.writeFileSync(record, JSON.stringify({ ...item, body: fs.readFileSync(0, "utf8") }));
     } else process.exit(1);
   `, { mode: 0o755 });
-  const run = (...args) => spawnSync(process.execPath, [
+  const stub = `data:text/javascript,${encodeURIComponent(`
+    let attempts = 0;
+    globalThis.fetch = async (_url, options) => {
+      const type = JSON.parse(options.body).text.format.name;
+      const output = type === "release_review" ? JSON.stringify({ approved: true, issues: [] }) :
+        ++attempts === 1 ? "invalid JSON" :
+        JSON.stringify(attempts === 2 ? ${JSON.stringify(forbiddenDraft)} : ${JSON.stringify(draft)});
+      return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: output }] }] });
+    };
+  `)}`;
+  const run = (args, withModel = false) => spawnSync(process.execPath, [
+    ...(withModel ? ["--import", stub] : []),
     fileURLToPath(new URL("../release-ai-notes.mjs", import.meta.url)), "--version", current, ...args,
   ], { cwd: repo, encoding: "utf8", env: {
-    ...process.env, COLLIE_RELEASE_REPO: "example/fixture", DUOMU_RELEASE_OPENAI_API_KEY: "",
+    ...process.env, COLLIE_RELEASE_REPO: "example/fixture", DUOMU_RELEASE_OPENAI_API_KEY: withModel ? "test-key" : "",
     PATH: bin + path.delimiter + process.env.PATH,
   } });
-  const generated = run("--revision", head);
+  const generated = run(["--revision", head]);
   assert.equal(generated.status, 0, generated.stderr);
   assert.match(generated.stdout, /This release includes 2 feature or fix commit topics/);
   assert.match(generated.stdout, /v2026\.1212\.1\.\.\.v2026\.1212\.3/);
   assert.ok(generated.stdout.trim().endsWith(install));
-  const backfilled = run("--backfill");
+  const backfilled = run(["--backfill"]);
   assert.equal(backfilled.status, 0, backfilled.stderr);
   assert.equal(JSON.parse(fs.readFileSync(record)).body, generated.stdout.trim());
-  assert.equal(run("--backfill").stdout, "");
+  const unchanged = run(["--backfill"]);
+  assert.equal(unchanged.status, 0, unchanged.stderr);
+  assert.equal(unchanged.stdout, "");
+
+  const upgraded = run(["--backfill"], true);
+  assert.equal(upgraded.status, 0, upgraded.stderr);
+  assert.match(upgraded.stdout, /Updated release notes/);
+  const body = JSON.parse(fs.readFileSync(record)).body;
+  assert.match(body, /保留筛选条件.*Search filters/s);
+  assert.ok(body.endsWith(`<!-- duomu-release:end -->\n\n${install}`));
+  const repeated = run(["--backfill"]);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.equal(repeated.stdout, "");
+  assert.equal(JSON.parse(fs.readFileSync(record)).body, body);
 });

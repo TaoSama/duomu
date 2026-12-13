@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       backfill_versions:
-        description: Space-separated desktop versions with installation-only notes
+        description: Space-separated desktop versions with installation-only notes or Git summaries
         required: true
         type: string
 
@@ -133,7 +133,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Backfill installation-only release bodies
+      - name: Backfill desktop release bodies
         shell: bash
         env:
           VERSIONS: ${{ inputs.backfill_versions }}
