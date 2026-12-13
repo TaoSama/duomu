@@ -438,3 +438,39 @@ test("an off engine shows paused before a missing-model hint", async () => {
   await settle();
   assert.equal(fields.get(".kb-model-status").textContent, "Organization paused");
 });
+
+test("organization status renders only localized diagnostics and updates them while polling", async () => {
+  const { shared, fields, pollers, settle } = modelCardFixture();
+  const originalAPI = shared.api;
+  const errorTime = 1797132420;
+  shared.fullTime = (ms) => `time(${ms})`;
+  let generation = {
+    state: "error", last_error_code: "rate_limited", last_error_at: errorTime,
+    last_error_http_status: 429, last_run_at: errorTime - 60,
+  };
+  shared.api = async (path, opts) => {
+    if (path === "/api/super/kb/settings") return {
+      settings: { enabled: true, version: 1, provider_id: "example", model: "first" }, generation,
+    };
+    if (path === "/api/ext/small-model/providers") return { providers: [{ id: "example", models: ["first"] }] };
+    return originalAPI(path, opts);
+  };
+  await shared.renderKBSettingsPage();
+  await settle();
+  const status = fields.get(".kb-model-status");
+  const retry = fields.get("#kb-model-retry");
+  assert.equal(status.textContent, "Organization ran into an error. You can retry. · " +
+    "Last completed at time(1797132360000) · Most recent organization failure · " +
+    "Model service rate limit reached (HTTP 429) · time(1797132420000)");
+  assert.equal(retry.hidden, false);
+
+  generation = { state: "running", last_error_code: "<private upstream message>", last_error_at: errorTime,
+    last_error_http_status: "500 <private upstream message>" };
+  await pollers.shift()();
+  assert.equal(status.textContent, "Organizing · Most recent organization failure · Reason unavailable · time(1797132420000)");
+  assert.equal(retry.hidden, true);
+
+  generation = { state: "ready" };
+  await pollers.shift()();
+  assert.equal(status.textContent, "Ready to organize");
+});

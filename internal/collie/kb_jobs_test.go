@@ -179,7 +179,7 @@ func TestKBJobDedupeKeysOnInputHash(t *testing.T) {
 	}
 }
 
-func TestKBJobBackoffLogsCauseWithoutPersistingIt(t *testing.T) {
+func TestKBJobBackoffRedactsCause(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
 	obj := kbJobObject(t, sp)
@@ -196,14 +196,14 @@ func TestKBJobBackoffLogsCauseWithoutPersistingIt(t *testing.T) {
 	sp.kb.ingest.backoffJob(kbJob{ID: id, Lane: kbLaneCompress}, cause)
 	log.SetOutput(previous)
 
-	if !strings.Contains(logs.String(), cause.Error()) {
-		t.Fatalf("server log lost the failure cause: %q", logs.String())
+	if strings.Contains(logs.String(), cause.Error()) || !strings.Contains(logs.String(), "generation_failed") {
+		t.Fatalf("server log should contain a failure category without its raw cause: %q", logs.String())
 	}
 	var lastErr string
 	if err := sp.db.QueryRow(`SELECT last_error FROM kb_jobs WHERE job_id=?`, id).Scan(&lastErr); err != nil {
 		t.Fatal(err)
 	}
-	if lastErr != kbJobFailureMessage || strings.Contains(lastErr, cause.Error()) {
-		t.Fatalf("persisted error must stay generic, got %q", lastErr)
+	if !strings.Contains(lastErr, "generation_failed") || strings.Contains(lastErr, cause.Error()) {
+		t.Fatalf("persisted error should contain a generic category without its raw cause: %q", lastErr)
 	}
 }

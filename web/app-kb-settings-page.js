@@ -214,6 +214,30 @@ collieApp.register(function* (shared) {
     }
   }
 
+  const generationErrors = new Map([
+    ["unauthorized", ["kb.generationFailureUnauthorized", "模型服务身份验证失败"]],
+    ["forbidden", ["kb.generationFailureForbidden", "模型服务拒绝访问"]],
+    ["rate_limited", ["kb.generationFailureRateLimited", "模型服务限流"]],
+    ["timeout", ["kb.generationFailureTimeout", "请求超时"]],
+    ["model_not_found", ["kb.generationFailureModelNotFound", "模型不存在"]],
+    ["upstream_not_found", ["kb.generationFailureUpstreamNotFound", "模型服务地址或资源不存在"]],
+    ["upstream_http_error", ["kb.generationFailureUpstreamHTTP", "模型服务返回错误"]],
+    ["invalid_json", ["kb.generationFailureInvalidJSON", "模型服务返回的 JSON 无效"]],
+    ["invalid_result", ["kb.generationFailureInvalidResult", "模型结果未通过校验"]],
+  ]);
+
+  function recentGenerationFailure(generation) {
+    const { last_error_code: code, last_error_at: at, last_error_http_status: httpStatus } = generation;
+    if (!code || !Number.isSafeInteger(at) || at <= 0) return "";
+    let reason = tt(...(generationErrors.get(code) || ["kb.generationFailureUnknown", "原因未记录"]));
+    if (Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599) {
+      reason = tt("kb.generationFailureHTTP", "{reason}（HTTP {status}）", { reason, status: httpStatus });
+    }
+    return " · " + tt("kb.generationRecentFailure", "最近一次整理失败 · {reason} · {time}", {
+      reason, time: shared.fullTime(at * 1000),
+    });
+  }
+
   function modelCardHTML() {
     return `<section class="card set-sec" id="kb-model-card">
       <header><div><h4>${ico("cpu")}${esc(tt("kb.secModel", "整理模型"))}</h4>
@@ -300,7 +324,8 @@ collieApp.register(function* (shared) {
           ? tt("kb.modelNoChoices", "当前提供方暂无已勾选模型") : "";
       const generationText = tt(...(labels[key] || labels.unbound), { n: generation.pending || 0 });
       const text = error || (key === "paused" ? generationText :
-        pollError || (key === "invalid" || key === "error" ? generationText : hint || generationText) + last);
+        pollError || (key === "invalid" || key === "error" ? generationText : hint || generationText) +
+          last + recentGenerationFailure(generation));
       if (status.textContent !== text) status.textContent = text;
       status.classList.toggle("kb-set-err", Boolean(error || (key !== "paused" && pollError)) || key === "error" || key === "invalid");
       retry.hidden = key !== "error";

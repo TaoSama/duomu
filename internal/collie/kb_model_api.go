@@ -78,6 +78,7 @@ type kbGenerationStatus struct {
 	Pending int    `json:"pending"`
 	Failed  int    `json:"failed"`
 	LastRun int64  `json:"last_run_at"`
+	kbJobDiagnostic
 }
 
 func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (kbGenerationStatus, error) {
@@ -93,15 +94,29 @@ func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (k
 		return view, nil
 	}
 	var running, retrying int
-	err := e.sp.db.QueryRow(`SELECT
-		COALESCE(SUM(j.status='pending'),0),
-		COALESCE(SUM(j.status='running'),0),
-		COALESCE(SUM(j.status='failed'),0),
-		COALESCE(SUM(j.status='pending' AND j.last_error<>''),0),
-		COALESCE(MAX(CASE WHEN j.status='done' THEN j.updated_at END),0)
+	var lastError string
+	err := e.sp.db.QueryRow(`WITH jobs AS (
+		SELECT j.status, j.last_error, j.updated_at, j.rowid
 		FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id AND o.input_hash=j.input_hash
-		WHERE o.status IN ('active','fading') AND o.sensitive=0`).
-		Scan(&view.Pending, &running, &view.Failed, &retrying, &view.LastRun)
+		WHERE o.status IN ('active','fading') AND o.sensitive=0
+	)
+	SELECT
+		COALESCE(SUM(status='pending'),0),
+		COALESCE(SUM(status='running'),0),
+		COALESCE(SUM(status='failed'),0),
+		COALESCE(SUM(status='pending' AND last_error<>''),0),
+		COALESCE(MAX(CASE WHEN status='done' THEN updated_at END),0),
+		COALESCE((
+			SELECT last_error FROM jobs
+			WHERE status IN ('pending','running','failed') AND last_error<>''
+			ORDER BY CASE WHEN substr(last_error, 1, length(?1)) = ?1
+				THEN CAST(substr(last_error, length(?1)+1) AS INTEGER) ELSE 0 END DESC,
+				updated_at DESC, rowid DESC
+			LIMIT 1
+		),'')
+	FROM jobs`, kbJobDiagnosticPrefix).
+		Scan(&view.Pending, &running, &view.Failed, &retrying, &view.LastRun, &lastError)
+	view.kbJobDiagnostic = decodeKBJobDiagnostic(lastError)
 	switch {
 	case running > 0:
 		view.State = "running"

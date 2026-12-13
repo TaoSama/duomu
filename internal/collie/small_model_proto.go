@@ -196,23 +196,40 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 
 	resp, err := sm.doHTTP(req, proxyURL, machine)
 	if err != nil {
-		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
+		return "", smallModelTransportError(err, apiKey, proxyURL)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 	if err != nil {
-		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
+		return "", smallModelTransportError(err, apiKey, proxyURL)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
-		if snippet == "" {
-			return "", fmt.Errorf("上游返回 HTTP %d", resp.StatusCode)
+		upstream := &smallModelCallError{
+			message: fmt.Sprintf("上游返回 HTTP %d", resp.StatusCode), httpStatus: resp.StatusCode,
 		}
-		return "", fmt.Errorf("上游返回 HTTP %d: %s", resp.StatusCode, snippet)
+		snippet := strings.TrimSpace(clip(scrubSmallModelSecrets(string(raw), apiKey, proxyURL), 240))
+		if snippet != "" {
+			upstream.message += ": " + snippet
+		}
+		// The OpenAI-style error envelope has an explicit model code. A bare
+		// HTTP 404 does not distinguish an incorrect URL from a missing model.
+		var details struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &details) == nil && details.Error.Code == "model_not_found" {
+			upstream.failure = smallModelCallModelNotFound
+		}
+		return "", upstream
 	}
 	text, err := parseSmallModelReply(proto, raw)
 	if err != nil {
-		return "", errors.New(scrubSmallModelSecrets(err.Error(), apiKey, proxyURL))
+		failure := smallModelCallInvalidReply
+		if !json.Valid(raw) {
+			failure = smallModelCallInvalidJSON
+		}
+		return "", &smallModelCallError{message: scrubSmallModelSecrets(err.Error(), apiKey, proxyURL), failure: failure}
 	}
 	return text, nil
 }

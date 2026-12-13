@@ -128,7 +128,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	store := &kbObjectStore{db: in.engine.sp.db}
 	obj, err := store.get(j.ObjectID)
 	if errors.Is(err, sql.ErrNoRows) {
-		in.finishJob(j.ID, kbJobFailed, "object removed")
+		in.finishJob(j.ID, kbJobFailed, "object removed", time.Now().Unix())
 		return
 	}
 	if err != nil {
@@ -137,7 +137,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	}
 	// Frozen-commit guard: the world this job was built for must still match.
 	if obj.InputHash != "" && j.InputHash != "" && obj.InputHash != j.InputHash {
-		in.finishJob(j.ID, kbJobFailed, "stale input")
+		in.finishJob(j.ID, kbJobFailed, "stale input", time.Now().Unix())
 		return
 	}
 
@@ -215,7 +215,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.backoffJob(j, err)
 		return
 	}
-	in.finishJob(j.ID, kbJobDone, "")
+	in.finishJob(j.ID, kbJobDone, "", time.Now().Unix())
 	e.publishArchiveChange()
 }
 
@@ -230,7 +230,7 @@ func (in *kbIngest) skipJob(id string, rulesVersion int64) {
 		in.deferJob(id, 0)
 		return
 	}
-	in.finishJob(id, kbJobSkipped, "")
+	in.finishJob(id, kbJobSkipped, "", time.Now().Unix())
 }
 
 func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (json.RawMessage, error) {
@@ -314,16 +314,16 @@ var kbAllowedImportance = []string{"P0", "P1", "P2", "P3"}
 func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage) error {
 	var result kbCompressResult
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return err
+		return kbInvalidResult{err}
 	}
 	if strings.TrimSpace(result.Summary) == "" {
-		return errors.New("compress result missing summary")
+		return kbInvalidResult{errors.New("compress result missing summary")}
 	}
 	if !slices.Contains(kbAllowedImportance, result.Importance) {
-		return errors.New("importance must be one of P0, P1, P2, P3")
+		return kbInvalidResult{errors.New("importance must be one of P0, P1, P2, P3")}
 	}
 	if result.Relevance < 0 || result.Relevance > 100 {
-		return errors.New("relevance must be between 0 and 100")
+		return kbInvalidResult{errors.New("relevance must be between 0 and 100")}
 	}
 	// Lock the archive generation before writing its materialization. A
 	// concurrent trash or forget either wins first or removes this result
@@ -367,10 +367,9 @@ func summaryPathFor(obj *kbObject) string {
 	}
 }
 
-func (in *kbIngest) finishJob(id, status, lastErr string) {
-	now := time.Now().Unix()
+func (in *kbIngest) finishJob(id, status, lastError string, at int64) {
 	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, last_error=?, lease_until=0, updated_at=? WHERE job_id=?`,
-		status, clip(lastErr, 300), now, id); err != nil {
+		status, lastError, at, id); err != nil {
 		log.Printf("knowledge-base: finish job %s: %v", id, err)
 	}
 }
@@ -388,19 +387,17 @@ func (in *kbIngest) deferJob(id string, d time.Duration) {
 }
 
 // backoffJob applies exponential backoff and gives up after the attempt cap.
-const kbJobFailureMessage = "整理请求或结果校验失败"
-
 func (in *kbIngest) backoffJob(j kbJob, cause error) {
-	log.Printf("knowledge-base: job %s (%s) failed: %v", j.ID, j.Lane, cause)
+	failure := kbJobFailure(cause, time.Now().Unix())
+	log.Printf("knowledge-base: %s job failed: %s (upstream status %d)", j.Lane, failure.Code, failure.HTTPStatus)
 	attempt := j.Attempt + 1
 	if attempt >= kbJobMaxAttempts {
-		in.finishJob(j.ID, kbJobFailed, kbJobFailureMessage)
+		in.finishJob(j.ID, kbJobFailed, failure.encode(), failure.At)
 		return
 	}
 	delay := time.Duration(1<<min(attempt, 6)) * 30 * time.Second
-	now := time.Now().Unix()
 	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, attempt=?, next_run_at=?, lease_until=0, last_error=?, updated_at=? WHERE job_id=?`,
-		kbJobPending, attempt, now+int64(delay.Seconds()), kbJobFailureMessage, now, j.ID); err != nil {
+		kbJobPending, attempt, failure.At+int64(delay.Seconds()), failure.encode(), failure.At, j.ID); err != nil {
 		log.Printf("knowledge-base: backoff job %s: %v", j.ID, err)
 	}
 }
