@@ -334,6 +334,10 @@ collieApp.register(function* (shared) {
       // deterministic scroll navigation in progress.
       ev._opened = true;
       (0, shared.$)("#conn").className = "conn on";
+      // A failed startup settings read may have coincided with the restart;
+      // retry once the event stream is back. The loader coalesces requests and
+      // becomes a no-op after a successful read.
+      if (shared.taskAuthenticated) shared.refreshMobileQuickview?.();
     };
     ev.onerror = async () => {
       if (!current()) return;

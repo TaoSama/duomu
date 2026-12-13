@@ -11,7 +11,7 @@ collieApp.register(function* (shared) {
   const entry = (0, shared.$)("#quickview-btn");
   if (!entry) return;
 
-  let enabled = false, settingReady = false, pendingExpanded = false, tasksExpanded = false;
+  let enabled = false, settingReady = false, settingLoad = null, settingRevision = 0, pendingExpanded = false, tasksExpanded = false;
   let extError = "", taskError = "", taskAt = 0, timer = 0, invalidBack = 0;
   let reopenNeedsRefresh = false;
   const dialog = document.createElement("dialog");
@@ -48,18 +48,31 @@ collieApp.register(function* (shared) {
   function applySetting(value) {
     enabled = !!value;
     settingReady = true;
+    settingRevision++;
     syncContext();
   }
-  async function refreshSetting() {
-    try {
-      const result = await (0, shared.api)("/api/super/settings");
-      enabled = !!result?.settings?.mobile_quickview;
-    } catch (err) {
-      if (err?.status !== 401) console.warn("loading quickview setting:", err);
-    } finally {
-      settingReady = true;
-      syncContext();
-    }
+  function refreshSetting() {
+    if (settingReady) return Promise.resolve();
+    if (settingLoad) return settingLoad;
+    const revision = settingRevision;
+    settingLoad = (async () => {
+      try {
+        const read = typeof shared.readSuperSettings === "function" ? shared.readSuperSettings() : (0, shared.api)("/api/super/settings");
+        const result = await read;
+        // A settings-page save/newer response wins over this in-flight read.
+        if (revision !== settingRevision) return;
+        enabled = !!result?.settings?.mobile_quickview;
+        settingReady = true;
+        syncContext();
+      } catch (err) {
+        // Stay not-ready so a later reconnect/settings read can retry without
+        // discarding the drawer history. The entry remains hidden meanwhile.
+        if (err?.status !== 401) console.warn("loading quickview setting:", err);
+      } finally {
+        settingLoad = null;
+      }
+    })();
+    return settingLoad;
   }
   function usable() {
     return enabled && quickMQ.matches;
@@ -103,7 +116,11 @@ collieApp.register(function* (shared) {
   }
   function startTimer() {
     clearInterval(timer);
-    timer = setInterval(() => { if (dialog.open) render(); }, 5000);
+    timer = setInterval(() => {
+      if (!dialog.open) return;
+      render();
+      if (Date.now() - taskAt > 15000 && currentTaskReadError()) refreshTasks();
+    }, 5000);
   }
   function requestClose() {
     if (history.state?.quickView && shared.navCur > 0) history.back();
@@ -204,8 +221,7 @@ collieApp.register(function* (shared) {
       };
     });
   }
-  function doneRows() {
-    const done = shared.taskCompletions?.snapshot?.();
+  function doneRows(done = shared.taskCompletions?.snapshot?.()) {
     return [...(done?.tasks || [])].sort(window.collieTasks.compareCompletedTasks).map((row) => ({
       key: row.path, href: "#/auto/memory?file=" + encodeURIComponent(row.path),
       title: row.title, sub: (0, shared.when)(row.at), state: "done", status: (0, shared.taskStateLabel)("done"),
@@ -243,11 +259,17 @@ collieApp.register(function* (shared) {
     return `<section class="qv-section" id="${id}"><header class="qv-sec-head"><h3>${esc(title)}</h3>${count ? `<span class="qv-sec-count">${count}</span>` : ""}${action}</header>${content}</section>`;
   }
 
+  function currentTaskReadError(done = shared.taskCompletions?.snapshot?.()) {
+    return shared.taskErr || done?.error || taskError || "";
+  }
+
   function render() {
     if (!dialog.open) return;
     const pending = pendingItems();
     const tasks = taskRows();
-    const done = doneRows();
+    const doneSnapshot = shared.taskCompletions?.snapshot?.();
+    const done = doneRows(doneSnapshot);
+    const readError = currentTaskReadError(doneSnapshot);
     const extensions = extensionRows();
     const shownPending = shared.quickviewModel.pendingPreview(pending, pendingExpanded);
     const hiddenPending = pendingExpanded ? 0 : Math.max(0, pending.length - 2);
@@ -262,7 +284,11 @@ collieApp.register(function* (shared) {
     const taskHTML = taskView.tasks.map((item) => rowHTML(item, "qv-task-item")).join("")
       + taskView.done.map((item) => rowHTML(item, "qv-task-item done")).join("")
       + more("tasks", hiddenTasks)
-      + (!tasks.length && !done.length ? empty(taskError || t("quick.emptyTasks", "暂无进行中的任务")) : "");
+      + (readError || (!tasks.length && !done.length)
+        ? empty(readError
+          ? t("task.readErr", "读取失败：{err}", { err: readError })
+          : t("quick.emptyTasks", "暂无进行中的任务"))
+        : "");
     const extHTML = extensions.length ? `<div class="qv-exts">${extensions.map((ext) => `<a class="qv-ext" href="${esc(ext.href)}" data-qv-link><span class="qv-ext-logo">${ext.icon ? `<img src="${esc(ext.icon)}" alt="">` : esc(ext.name.slice(0, 1))}</span><span class="qv-ext-name">${esc(ext.name)}</span>${ext.count ? `<span class="qv-ext-count">${ext.count}</span>` : ""}</a>`).join("")}</div>`
       : empty(extError || t("quick.emptyExtensions", "暂无已启用扩展"));
     const allExt = `<a class="qv-all" href="#/auto/hooks" data-qv-link>${esc(t("side.viewAll", "全部"))}${shared.ico("chevron-right")}</a>`;

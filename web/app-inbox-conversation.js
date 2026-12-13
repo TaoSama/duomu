@@ -260,6 +260,9 @@ collieApp.register(function* (shared) {
         }
       }
       autoData[src] = r;
+      if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
+        shared.applyMobileQuickviewSetting(!!r.settings.mobile_quickview);
+      }
       if (src === "ext") window.collieLarkReader?.applyExtensionState?.(r.extensions);
       delete autoErr[src];
       if (src === "ext" || src === "inbox") collieExt.learn(r);
