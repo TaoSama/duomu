@@ -54,7 +54,11 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
       assert.match(await row("w4:p1").locator(".item").getAttribute("title"), /detached HEAD · b70cd21/);
       assert.equal(await page.locator("#side-groups .item[data-row='w7:p1'] + .session-git").count(), 0);
 
-      const branch = row("w5:p1").locator(".git-branch > span");
+      const derivedRow = row("w5:p1");
+      const derived = page.locator(".derived-group").filter({ has: derivedRow });
+      await derived.locator(":scope > summary").click();
+      await derivedRow.waitFor({ state: "visible" });
+      const branch = derivedRow.locator(".git-branch > span");
       assert.equal(await branch.textContent(), "fix/orders-pagination-test-flaky-on-concurrent-writes");
       assert.deepEqual(await branch.evaluate((node) => [
         getComputedStyle(node).textOverflow, node.scrollWidth > node.clientWidth,
@@ -70,7 +74,7 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
       await opened.close();
       assert.equal(page.url(), startURL);
 
-      const disclosure = row("w5:p1").locator("summary");
+      const disclosure = derivedRow.locator(".session-prs > summary");
       if (touch) await disclosure.tap();
       else await disclosure.click();
       assert.equal(await row("w5:p1").getByRole("link", { name: /#418 · merged/ }).isVisible(), true);
@@ -103,12 +107,12 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
           search: size("#side-search-input"),
           view: size("#side-view > button"),
           prDisclosure: size(".session-prs > summary"),
-          prTarget: getComputedStyle(document.querySelector(".session-git > .session-pr"), "::after").height,
+          prTarget: getComputedStyle(document.querySelector(".session-prs > summary"), "::after").height,
           inputToken: getComputedStyle(document.documentElement).getPropertyValue("--input-h").trim(),
         };
       })));
 
-      const contrast = await page.evaluate(async () => {
+      const appearances = await derivedRow.evaluate((row) => {
         const root = document.documentElement;
         const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
         const sample = document.createElement("span");
@@ -129,7 +133,8 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
           return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
         };
         const oldSkin = root.getAttribute("data-skin"), oldTheme = root.dataset.theme;
-        const min = {};
+        const rect = (selector) => row.querySelector(selector).getBoundingClientRect();
+        const resultsByAppearance = {};
         for (const skin of ["default", "codex", "linear", "kami"]) {
           for (const theme of ["light", "dark"]) {
             root.dataset.skin = skin;
@@ -142,24 +147,44 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
                 results.push((Math.max(ink, fill) + .05) / (Math.min(ink, fill) + .05));
               }
             }
-            min[`${skin}/${theme}`] = Math.min(...results);
+            const wt = rect(".git-wt");
+            const branch = rect(".git-branch");
+            const wtText = rect(".git-wt > span");
+            const summary = rect(".session-prs > summary");
+            const line = rect(".session-git");
+            resultsByAppearance[`${skin}/${theme}`] = {
+              contrast: Math.min(...results),
+              wtTextWidth: wtText.width,
+              tagGap: branch.left - wt.right,
+              summaryHeight: summary.height,
+              overlapsSub: summary.top < rect(".sub").bottom,
+              insideLine: summary.top >= line.top && summary.bottom <= line.bottom,
+              touchHeight: getComputedStyle(row.querySelector(".session-prs > summary"), "::after").height,
+            };
           }
         }
         if (oldSkin === null) root.removeAttribute("data-skin");
         else root.dataset.skin = oldSkin;
         root.dataset.theme = oldTheme;
         sample.remove();
-        return min;
+        return resultsByAppearance;
       });
-      for (const [appearance, ratio] of Object.entries(contrast)) {
-        assert.ok(ratio >= 4.5, `${appearance} contrast was ${ratio.toFixed(2)}:1`);
+      for (const [appearance, metrics] of Object.entries(appearances)) {
+        assert.ok(metrics.contrast >= 4.5, `${appearance} contrast was ${metrics.contrast.toFixed(2)}:1`);
+        assert.ok(metrics.wtTextWidth > 0 && metrics.tagGap > 0, `${appearance} worktree text or gap collapsed: ${JSON.stringify(metrics)}`);
+        assert.equal(metrics.summaryHeight, 16, `${appearance} PR disclosure height`);
+        assert.ok(metrics.insideLine && !metrics.overlapsSub, `${appearance} PR disclosure stays within its metadata line`);
+        assert.equal(metrics.touchHeight, touch ? "44px" : "auto", `${appearance} PR disclosure touch target`);
       }
-      subtest.diagnostic(JSON.stringify(contrast));
+      subtest.diagnostic(JSON.stringify(appearances));
       assert.deepEqual(errors, []);
-      if (screenshots) await page.screenshot({
-        path: join(screenshots, `implementation-${width}.png`), animations: "disabled", scale: "css",
-        style: ".demo-badge { visibility: hidden; }",
-      });
+      if (screenshots) {
+        await derivedRow.scrollIntoViewIfNeeded();
+        await page.screenshot({
+          path: join(screenshots, `implementation-${width}.png`), animations: "disabled", scale: "css",
+          style: ".demo-badge { visibility: hidden; }",
+        });
+      }
     });
   }
 });

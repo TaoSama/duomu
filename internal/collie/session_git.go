@@ -183,9 +183,7 @@ func sessionBranchPRKeys(ctx context.Context, dir, branch string) []sessionPRKey
 	config := map[string]string{}
 	for _, field := range strings.Split(raw, "\x00") {
 		if name, value, ok := strings.Cut(field, "\n"); ok {
-			if _, exists := config[name]; !exists {
-				config[name] = value
-			}
+			config[name] = value
 		}
 	}
 	remote := func(name string) string { return config["remote."+name+".url"] }

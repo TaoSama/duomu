@@ -15,7 +15,7 @@
 .leader-parent-line > .session-git { inset-inline-end: calc(var(--git-right) + var(--leader-toggle-width)); }
 .session-git-tag {
   display: inline-flex; align-items: center; gap: 4px;
-  min-width: 0; white-space: nowrap;
+  min-width: 0; white-space: nowrap; overflow: hidden;
 }
 .session-git-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .session-git svg { flex: none; width: 13px; height: 13px; margin: 0; color: currentColor; }
@@ -24,6 +24,8 @@
 .session-git .git-wt-icon, .session-git .git-main { flex-shrink: 0; font-weight: var(--fw-medium); }
 .session-git .git-branch { color: var(--git-branch); }
 .session-git .git-branch.git-main { color: var(--git-branch-main); }
+.session-git .git-wt:not(.git-wt-icon, .git-main),
+.session-git .git-branch:not(.git-main) { min-width: calc(17px + 3ch); }
 .session-git .git-detached { color: var(--git-pr-draft); }
 .git-pr-open { color: var(--git-pr-open); }
 .git-pr-merged { color: var(--git-pr-merged); }
@@ -41,7 +43,12 @@
 .session-pr:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .session-pr:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .session-prs { position: relative; }
-.session-prs > summary { height: var(--input-h); list-style: none; }
+/* The PR disclosure is inline metadata inside a sidebar group. */
+.side .group .session-prs > summary {
+  display: inline-flex; min-height: 0; padding: 0 3px; list-style: none;
+  color: inherit; font: inherit; font-weight: var(--fw-medium);
+  letter-spacing: inherit; text-transform: none;
+}
 .session-prs > summary::-webkit-details-marker { display: none; }
 .session-pr-list {
   position: absolute; inset-inline-end: 0; inset-block-start: 100%;

@@ -51,6 +51,34 @@ func TestReadSessionGit(t *testing.T) {
 	}
 }
 
+func TestSessionGitPRKeysUseCheckoutConfigOverrides(t *testing.T) {
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo, _ := initTempGitRepo(t, false)
+	runTestGit(t, repo, "remote", "add", "low", "https://github.com/example/low.git")
+	runTestGit(t, repo, "remote", "add", "origin", "https://github.com/example/repo.git")
+	runTestGit(t, repo, "remote", "add", "fork", "https://github.com/example/fork.git")
+	runTestGit(t, repo, "config", "--global", "remote.pushDefault", "low")
+	runTestGit(t, repo, "config", "--local", "remote.pushDefault", "origin")
+	runTestGit(t, repo, "config", "--local", "extensions.worktreeConfig", "true")
+	dir := filepath.Join(t.TempDir(), "review")
+	const branch = "fix/review"
+	runTestGit(t, repo, "worktree", "add", "-b", branch, dir)
+
+	want := []sessionPRKey{{"example/repo", "example/repo", branch}}
+	if got := sessionBranchPRKeys(t.Context(), dir, branch); !slices.Equal(got, want) {
+		t.Errorf("repository push remote: got %+v, want %+v", got, want)
+	}
+
+	runTestGit(t, repo, "config", "--local", "branch."+branch+".pushRemote", "low")
+	runTestGit(t, dir, "config", "--worktree", "branch."+branch+".pushRemote", "fork")
+	want = []sessionPRKey{{"example/fork", "example/fork", branch}, {"example/fork", "example/repo", branch}}
+	if got := sessionBranchPRKeys(t.Context(), dir, branch); !slices.Equal(got, want) {
+		t.Errorf("worktree push remote: got %+v, want %+v", got, want)
+	}
+}
+
 func TestSessionGitProbePublishesCheckoutChanges(t *testing.T) {
 	repo, _ := initTempGitRepo(t, false)
 	s := &Server{}
