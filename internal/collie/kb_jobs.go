@@ -326,19 +326,27 @@ type kbCompressResult struct {
 
 var kbAllowedImportance = []string{"P0", "P1", "P2", "P3"}
 
-func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage) error {
+func parseKBCompressResult(raw json.RawMessage) (kbCompressResult, error) {
 	var result kbCompressResult
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return kbInvalidResult{err}
+		return result, kbInvalidResult{err}
 	}
 	if strings.TrimSpace(result.Summary) == "" {
-		return kbInvalidResult{errors.New("compress result missing summary")}
+		return result, kbInvalidResult{errors.New("compress result missing summary")}
 	}
 	if !slices.Contains(kbAllowedImportance, result.Importance) {
-		return kbInvalidResult{errors.New("importance must be one of P0, P1, P2, P3")}
+		return result, kbInvalidResult{errors.New("importance must be one of P0, P1, P2, P3")}
 	}
 	if result.Relevance < 0 || result.Relevance > 100 {
-		return kbInvalidResult{errors.New("relevance must be between 0 and 100")}
+		return result, kbInvalidResult{errors.New("relevance must be between 0 and 100")}
+	}
+	return result, nil
+}
+
+func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage) error {
+	result, err := parseKBCompressResult(raw)
+	if err != nil {
+		return err
 	}
 	// Lock the archive generation before writing its materialization. A
 	// concurrent trash or forget either wins first or removes this result
@@ -405,14 +413,26 @@ func (in *kbIngest) deferJob(id string, d time.Duration) {
 func (in *kbIngest) backoffJob(j kbJob, cause error) {
 	failure := kbJobFailure(cause, time.Now().Unix())
 	log.Printf("knowledge-base: %s job failed: %s (upstream status %d)", j.Lane, failure.Code, failure.HTTPStatus)
-	attempt := j.Attempt + 1
-	if attempt >= kbJobMaxAttempts {
-		in.finishJob(j.ID, kbJobFailed, failure.encode(), failure.At)
-		return
+	status, attempt, next := j.Status, j.Attempt, j.NextRunAt
+	if attempt+1 >= kbJobMaxAttempts {
+		status = kbJobFailed
+	} else {
+		status, attempt = kbJobPending, attempt+1
+		delay := time.Duration(1<<min(attempt, 6)) * 30 * time.Second
+		next = failure.At + int64(delay.Seconds())
 	}
-	delay := time.Duration(1<<min(attempt, 6)) * 30 * time.Second
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status=?, attempt=?, next_run_at=?, lease_until=0, last_error=?, updated_at=? WHERE job_id=?`,
-		kbJobPending, attempt, failure.At+int64(delay.Seconds()), failure.encode(), failure.At, j.ID); err != nil {
+	stored := failure.encode()
+	failure.Response = nil
+	// The archive may be forgotten or invalidated while a model call is in
+	// flight. Write its response excerpt only if the same input still exists.
+	if _, err := in.engine.sp.db.Exec(`UPDATE kb_jobs
+		SET status=?, attempt=?, next_run_at=?, lease_until=0, updated_at=?,
+		last_error=CASE WHEN EXISTS(SELECT 1 FROM kb_objects o
+			WHERE o.object_id=kb_jobs.object_id AND o.input_hash=kb_jobs.input_hash
+			AND o.status IN ('active','fading') AND o.sensitive=0
+			AND (o.expire_at=0 OR o.expire_at>?))
+		THEN ? ELSE ? END WHERE job_id=?`,
+		status, attempt, next, failure.At, failure.At, stored, failure.encode(), j.ID); err != nil {
 		log.Printf("knowledge-base: backoff job %s: %v", j.ID, err)
 	}
 }

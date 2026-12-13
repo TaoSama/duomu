@@ -53,18 +53,31 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 	if !ok || !slices.Contains(prov.Models, model) {
 		return nil, errKBModelUnbound
 	}
-	text, err := e.host.callProtocol(ctx, smallModelCall{
+	call := smallModelCall{
 		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL, machine: settings.Machine,
 		apiKey: apiKey, model: model, sysPrompt: req.System, userPrompt: req.User, maxTokens: req.MaxTokens,
-	})
-	if err != nil {
-		return nil, err
 	}
-	raw := extractJSONPayload(text)
-	if !json.Valid(raw) {
-		return nil, errKBInvalidJSON
+	if req.Lane == kbLaneCompress && prov.Protocol == smallModelProtoOpenAIResponses {
+		call.responseFormat = json.RawMessage(kbCompressResponseFormat)
+		call.responseDetails = &smallModelResponseDetails{}
 	}
-	return raw, nil
+	text, err := e.host.callProtocol(ctx, call)
+	if err == nil {
+		raw := extractJSONPayload(text)
+		switch {
+		case !json.Valid(raw):
+			err = errKBInvalidJSON
+		case call.responseDetails != nil:
+			_, err = parseKBCompressResult(raw)
+		}
+		if err == nil {
+			return raw, nil
+		}
+	}
+	if call.responseDetails != nil && *call.responseDetails != (smallModelResponseDetails{}) {
+		err = kbModelResponseError{error: err, details: *call.responseDetails}
+	}
+	return nil, err
 }
 
 func kbModelAvailable(host *smallModelHost, providerID, model string) bool {
