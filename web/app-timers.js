@@ -225,7 +225,7 @@ collieApp.register(function* (shared) {
     spec: (t) => describeSpec(t.spec),
     timezone: (t) => t.timezone || (0, shared.tx)("tm.zoneDefault", "默认"),
     target: (t) => t.target || "Collie",
-    thread: (t) => (0, shared.convName)(t.thread || "chat:main"),
+    thread: (t) => (t.thread?.startsWith("ext:") ? (0, shared.convName)(t.thread) : "Collie"),
   };
   const timerFieldValue = (t, k) => {
     const v = FIELD_SHOWN[k] ? FIELD_SHOWN[k](t) : String(t[k] ?? "");

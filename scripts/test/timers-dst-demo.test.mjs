@@ -334,3 +334,11 @@ test("a schedule save also names the zone it was opened in", () => {
   assert.ok(body.timezone, "the browser names its zone");
   assert.equal(body.if_match.timezone, "Asia/Shanghai");
 });
+
+test("a conflict over where a timer reports names the main conversation Collie", async () => {
+  const current = { id: "tm1", spec: "every 24h", text: "x", thread: "chat:main", target: "", enabled: true };
+  const m = loadTimersModule([{ ...current, thread: "ext:chat:1" }]);
+  m.api.editTimer("tm1");
+  await m.api.resolveTimerConflict(m.form, { code: "timer_changed", fields: ["thread"], timer: current }, { thread: "ext:chat:1", if_match: { thread: "ext:chat:1" } });
+  assert.match(m.asked[0].text, /发到哪里：Collie/);
+});
