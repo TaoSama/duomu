@@ -347,6 +347,12 @@ test("long panel text stays complete and readable while actions without message 
   assert.match(imageOnly, /im-panel-target/);
   assert.match(imageOnly, /aria-label="打开链接"/);
 
+  const symbolOnly = render({ kind: "card", nodes: [{ kind: "panel", url: "https://example.com/task", children: [
+    { kind: "markdown", text: "`*`" },
+  ] }] });
+  assert.doesNotMatch(symbolOnly, /im-panel-target|im-panel-content/);
+  assert.match(symbolOnly, /<code[^>]*>\*<\/code>/, "visible punctuation must not be stripped from text detection");
+
   let deep = { kind: "text", text: "leaf" };
   for (let i = 0; i < 25; i++) deep = { kind: "group", children: [deep] };
   assert.doesNotMatch(render({ kind: "card", nodes: [{ kind: "panel", url: "https://example.com/deep", children: [deep] }] }), /im-panel-target/);

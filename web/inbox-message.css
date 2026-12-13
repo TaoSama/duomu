@@ -548,6 +548,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
   [data-lark-message] { -webkit-touch-callout: none; }
   .im-panel:has(.im-panel-target) { min-height: 44px; align-content: center; }
   .im-content .im-action { min-height: 44px; }
+  .im-panel-link { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
   .lark-inbox-reaction, .lark-topic-acts button, .lark-topic-tabs button { min-height: 44px; }
   .lark-inbox-reaction::before { inset-block: 6px; }
   .im-forward-head .icon-btn { min-width: 44px; min-height: 44px; }

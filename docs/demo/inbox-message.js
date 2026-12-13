@@ -241,7 +241,7 @@
     for (const n of (Array.isArray(values) ? values : []).slice(0, 400)) {
       if (!n || ["image", "file"].includes(n.kind)) continue;
       const own = n.kind === "markdown" ? String(n.text || "")
-        .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`~]+/g, "") : n.text || "";
+        .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1") : n.text || "";
       yield `${own} `;
       yield* visibleTextChunks(n.children, depth + 1);
       yield " ";
