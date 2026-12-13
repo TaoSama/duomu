@@ -13,14 +13,14 @@ import (
 // experiment is off, starting or in error state they answer 409 like the
 // rest of the resource surface.
 func (s *Server) kbBrowserRoutes(mux *http.ServeMux) {
-	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.kbOnly(h))) }
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.kbResourceRoute(h, false)) }
 	human := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, s.auth(s.kbOnly(func(w http.ResponseWriter, r *http.Request) {
-			if !s.humanLeaderAction(w, r) {
+		mux.Handle(pattern, s.kbResourceRoute(func(w http.ResponseWriter, r *http.Request) {
+			if !s.kbHumanAction(w, r) {
 				return
 			}
 			h(w, r)
-		})))
+		}, false))
 	}
 
 	human("POST /api/kb/trash", s.kbMoveToTrash)
@@ -64,7 +64,7 @@ func (s *Server) kbBrowserSearch(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
 	external := r.URL.Query().Get("scope") == "public"
-	hits, err := s.sup.kbSearch(r.Context(), q, kind, kbSearchDefaultLimit, external)
+	hits, err := s.kbResourceEngine().kbSearch(r.Context(), q, kind, kbSearchDefaultLimit, external)
 	if err != nil {
 		fail(w, err)
 		return
@@ -81,7 +81,7 @@ func (s *Server) kbBrowserSearch(w http.ResponseWriter, r *http.Request) {
 // than a 404: freshly ingested objects may not have been processed yet.
 func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	store := &kbObjectStore{db: s.sup.db}
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
 	obj, err := store.get(id)
 	if err != nil || obj.Status == kbObjectTrashed {
 		http.NotFound(w, r)
@@ -98,7 +98,7 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "summary": summary})
 		return
 	}
-	if b, err := s.sup.kb.store.readText(summaryPathFor(obj)); err == nil {
+	if b, err := s.kbResourceEngine().store.readText(summaryPathFor(obj)); err == nil {
 		summary = string(b)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		fail(w, err)
@@ -113,7 +113,7 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 // Source labels and material are only served inside the existing authenticated
 // archive surface. No connector is called to resolve a link.
 func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.sup.db.Query(`SELECT o.object_id, o.title, o.kind,
+	rows, err := s.kbResourceEngine().db.Query(`SELECT o.object_id, o.title, o.kind,
 		CASE WHEN l.holder='pipeline' THEN l.evidence ELSE '' END
 		FROM kb_links l
 		JOIN kb_objects o ON o.object_id=l.to_id
@@ -152,12 +152,12 @@ func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {
-	obj, err := (&kbObjectStore{db: s.sup.db}).get(r.PathValue("id"))
+	obj, err := (&kbObjectStore{db: s.kbResourceEngine().db}).get(r.PathValue("id"))
 	if err != nil || !kbRawKinds[obj.Kind] || !obj.readable() {
 		http.NotFound(w, r)
 		return
 	}
-	material, err := s.sup.kb.ingest.objectBody(obj)
+	material, err := s.kbResourceEngine().ingest.objectBody(obj)
 	if err != nil {
 		fail(w, err)
 		return
@@ -168,7 +168,7 @@ func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) kbGeneratedSummary(id string) (string, error) {
 	window, args := kbContributionWindow("?", id)
-	rows, err := s.sup.db.Query(window+`SELECT body FROM windowed GROUP BY rn ORDER BY rn`, args...)
+	rows, err := s.kbResourceEngine().db.Query(window+`SELECT body FROM windowed GROUP BY rn ORDER BY rn`, args...)
 	if err != nil {
 		return "", err
 	}

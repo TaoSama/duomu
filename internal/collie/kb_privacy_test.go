@@ -19,11 +19,11 @@ func TestKBSearchExternalOnlyReachesPublicIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	internal, err := sp.kbSearch(context.Background(), "zephyr", "", 20, false)
+	internal, err := sp.kb.kbSearch(context.Background(), "zephyr", "", 20, false)
 	if err != nil || len(internal) == 0 {
 		t.Fatalf("internal search should find the private token, got %d err=%v", len(internal), err)
 	}
-	external, err := sp.kbSearch(context.Background(), "zephyr", "", 20, true)
+	external, err := sp.kb.kbSearch(context.Background(), "zephyr", "", 20, true)
 	if err != nil {
 		t.Fatal(err)
 	}

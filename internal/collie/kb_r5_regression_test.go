@@ -64,7 +64,7 @@ func TestKBR5TailMessagePastAggregateCapStaysSearchable(t *testing.T) {
 		200, "kb:chat:"+kbObjectIDFor(needle)); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := sp.kbSearch(context.Background(), "unique-tail-needle-r5probe", "", 20, false)
+	hits, err := sp.kb.kbSearch(context.Background(), "unique-tail-needle-r5probe", "", 20, false)
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("older per-message hit must survive, got %d hits err=%v", len(hits), err)
 	}
@@ -99,7 +99,7 @@ func TestKBR5SameSecondBatchDoesNotStarveLimit(t *testing.T) {
 	if _, err := sp.db.Exec(`UPDATE search_docs SET ts=500`); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := sp.kbSearch(context.Background(), "deployplan-r5", "", 3, false)
+	hits, err := sp.kb.kbSearch(context.Background(), "deployplan-r5", "", 3, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,18 +149,18 @@ func TestKBR5ForgetAfterUnmergeKeepsActiveMultiSourceObject(t *testing.T) {
 	// Fold B and C into A, then reverse only the C merge: A stays a live
 	// object supported by srcA and srcB, and a split=1 history row names A as
 	// the primary of the restored C generation.
-	mergeBC, err := sp.mergeObjects(objA.ID, objB.ID, kbKindChat)
+	mergeBC, err := sp.kb.mergeObjects(objA.ID, objB.ID, kbKindChat)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mergeCC, err := sp.mergeObjects(objA.ID, objC.ID, kbKindChat)
+	mergeCC, err := sp.kb.mergeObjects(objA.ID, objC.ID, kbKindChat)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.unmerge(mergeCC); err != nil {
+	if err := sp.kb.unmerge(mergeCC); err != nil {
 		t.Fatal(err)
 	}
-	report, err := sp.forgetSource(events[2].Source)
+	report, err := sp.kb.forgetSource(events[2].Source)
 	if err != nil {
 		t.Fatal(err)
 	}

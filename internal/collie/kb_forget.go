@@ -77,12 +77,12 @@ func (k kbLinkKey) linkHolder() string {
 // files still hold the source's text. It returns the shell objects to clean
 // up, the primaries whose materialized files must be re-rendered, and the
 // merge records (id + manifest path) that become meaningless afterwards.
-func (sp *Super) mergeGenerationsForSource(source string) (shells []*kbObject, primaries, mergeIDs, manifestPaths []string, err error) {
+func (e *kbEngine) mergeGenerationsForSource(source string) (shells []*kbObject, primaries, mergeIDs, manifestPaths []string, err error) {
 	// Only live (never reversed) merges keep their shells folded into a
 	// primary. A split=1 row is retained history: its merged object was
 	// restored to active and owns its own receipts again, so treating it as a
 	// shell here would delete a live multi-source object.
-	rows, err := sp.db.Query(`SELECT merge_id, manifest_path FROM kb_merges WHERE split=0`)
+	rows, err := e.db.Query(`SELECT merge_id, manifest_path FROM kb_merges WHERE split=0`)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -99,10 +99,10 @@ func (sp *Super) mergeGenerationsForSource(source string) (shells []*kbObject, p
 	rows.Close()
 	seenShell := map[string]bool{}
 	seenPrimary := map[string]bool{}
-	store := &kbObjectStore{db: sp.db}
+	store := &kbObjectStore{db: e.db}
 	for _, m := range mergeRows {
 		var manifest kbMergeManifest
-		if err := sp.kb.store.readJSON(m.manifestPath, &manifest); err != nil {
+		if err := e.store.readJSON(m.manifestPath, &manifest); err != nil {
 			return nil, nil, nil, nil, err
 		}
 		touches := slices.ContainsFunc(manifest.Receipts, func(k kbReceiptKey) bool { return k.Source == source }) ||
@@ -135,11 +135,11 @@ func (sp *Super) mergeGenerationsForSource(source string) (shells []*kbObject, p
 // forgetSource removes everything the knowledge-base derived from one source.
 // It never touches the original inbox, tasks or workbench, and it bumps the
 // search delete generation so a stale snapshot cannot resurrect the rows.
-func (sp *Super) forgetSource(source string) (map[string]int, error) {
-	if !sp.kbOn() {
+func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
+	if !e.isOn() {
 		return nil, errKBOff
 	}
-	db := sp.db
+	db := e.db
 	report := map[string]int{}
 
 	// Objects whose only provenance is this source lose every supporting fact.
@@ -175,7 +175,7 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	// Merged shells keep their raw files after a merge even though their
 	// receipts and provenance moved to the primary. Find the generations that
 	// include this source so their files are forgotten as well.
-	shells, primaries, mergeIDs, manifestPaths, err := sp.mergeGenerationsForSource(source)
+	shells, primaries, mergeIDs, manifestPaths, err := e.mergeGenerationsForSource(source)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +293,7 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := sp.kb.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
+		if err := e.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
 			return nil, err
 		}
 	}
@@ -311,7 +311,7 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	// pass, since the orphan rows can no longer be queried for a second try.
 	var fileErrs []string
 	cleanup := func(obj *kbObject) {
-		n, err := sp.kb.store.removeObjectProducts(obj)
+		n, err := e.store.removeObjectProducts(obj)
 		if err != nil {
 			fileErrs = append(fileErrs, obj.ID+": "+err.Error())
 			return
@@ -325,7 +325,7 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		cleanup(obj)
 	}
 	for _, manifestPath := range manifestPaths {
-		if err := sp.kb.store.remove(manifestPath); err != nil {
+		if err := e.store.remove(manifestPath); err != nil {
 			fileErrs = append(fileErrs, manifestPath+": "+err.Error())
 		}
 	}
@@ -334,7 +334,7 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 	// file. Vanished objects (orphans/shells removed above) no-op because
 	// renderObjectFileForObject finds no path row.
 	for _, objectID := range rebuildIDs {
-		if err := sp.kb.ingest.rebuildObjectFileForObject(objectID); err != nil {
+		if err := e.ingest.rebuildObjectFileForObject(objectID); err != nil {
 			fileErrs = append(fileErrs, objectID+": "+err.Error())
 		}
 	}
@@ -342,8 +342,8 @@ func (sp *Super) forgetSource(source string) (map[string]int, error) {
 		"at": time.Now().Unix(), "action": "forget_source", "source": source,
 		"report": report, "file_errors": fileErrs,
 	}
-	_ = sp.kb.store.writeJSON(".ops/forget-"+kbSafeID(source)+"-"+randomToken()[:8]+".json", op)
-	sp.kb.publishArchiveChange()
+	_ = e.store.writeJSON(".ops/forget-"+kbSafeID(source)+"-"+randomToken()[:8]+".json", op)
+	e.publishArchiveChange()
 	if len(fileErrs) > 0 {
 		return report, errors.New("部分 KB 文件删除失败: " + joinStrings(fileErrs, "; "))
 	}
@@ -364,14 +364,14 @@ func joinStrings(in []string, sep string) string {
 // mergeObjects folds the merged object into the primary, recording a manifest
 // so the move can later be reversed exactly. A merged object is trashed, not
 // deleted.
-func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) {
-	if !sp.kbOn() {
+func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error) {
+	if !e.isOn() {
 		return "", errKBOff
 	}
 	if primaryID == mergedID {
 		return "", errors.New("cannot merge an object into itself")
 	}
-	db := sp.db
+	db := e.db
 	store := &kbObjectStore{db: db}
 	primary, err := store.get(primaryID)
 	if err != nil {
@@ -456,7 +456,7 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	}
 
 	manifestPath := "merges/" + mergeID + ".json"
-	if err := sp.kb.store.writeJSON(manifestPath, manifest); err != nil {
+	if err := e.store.writeJSON(manifestPath, manifest); err != nil {
 		return "", err
 	}
 	tx, err := db.Begin()
@@ -500,7 +500,7 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 		kbObjectTrashed, primaryID, time.Now().Unix(), mergedID); err != nil {
 		return "", err
 	}
-	if err := sp.kb.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
+	if err := e.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -510,7 +510,7 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 	// merged conversation's stored lines become part of its file. A failure
 	// here is derived-state drift, not a failed merge: nightly reconcile
 	// rebuilds the same content from receipts idempotently.
-	if err := sp.kb.ingest.rebuildObjectFileForObject(primaryID); err != nil {
+	if err := e.ingest.rebuildObjectFileForObject(primaryID); err != nil {
 		log.Printf("knowledge-base: rebuild primary %s after merge: %v", primaryID, err)
 	}
 	return mergeID, nil
@@ -519,8 +519,8 @@ func (sp *Super) mergeObjects(primaryID, mergedID, kind string) (string, error) 
 // unmerge reverses a recorded merge in one idempotent transaction: the
 // association rows return to the merged object and the object itself is
 // restored to active. Calling it twice is a no-op.
-func (sp *Super) unmerge(mergeID string) error {
-	db := sp.db
+func (e *kbEngine) unmerge(mergeID string) error {
+	db := e.db
 	var primaryID, manifestPath string
 	var split int
 	err := db.QueryRow(`SELECT primary_id,manifest_path,split FROM kb_merges WHERE merge_id=?`, mergeID).
@@ -532,7 +532,7 @@ func (sp *Super) unmerge(mergeID string) error {
 		return nil
 	}
 	var manifest kbMergeManifest
-	if err := sp.kb.store.readJSON(manifestPath, &manifest); err != nil {
+	if err := e.store.readJSON(manifestPath, &manifest); err != nil {
 		return err
 	}
 	tx, err := db.Begin()
@@ -624,7 +624,7 @@ func (sp *Super) unmerge(mergeID string) error {
 		return err
 	}
 	for _, obj := range []*kbObject{primary, merged} {
-		if err := sp.kb.ingest.rebuildKBAggregateTx(tx, obj); err != nil {
+		if err := e.ingest.rebuildKBAggregateTx(tx, obj); err != nil {
 			return err
 		}
 	}
@@ -635,7 +635,7 @@ func (sp *Super) unmerge(mergeID string) error {
 	// split generations converge immediately instead of waiting for nightly
 	// reconcile.
 	for _, id := range []string{manifest.Primary, manifest.Merged} {
-		if err := sp.kb.ingest.rebuildObjectFileForObject(id); err != nil {
+		if err := e.ingest.rebuildObjectFileForObject(id); err != nil {
 			log.Printf("knowledge-base: rebuild %s after unmerge: %v", id, err)
 		}
 	}

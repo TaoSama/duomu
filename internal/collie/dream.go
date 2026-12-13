@@ -347,10 +347,6 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 			"", "", nil, []string{"派人去修", "先不用"}, false)
 	}
 	sp.mu.Unlock()
-	// The knowledge-base runs its deterministic nightly maintenance (fading
-	// stale entries) in the same single-flight window, never as a second
-	// model-driven agent. It is inert while the experiment is off.
-	sp.runKBMaintenance()
 	if d != nil && d.reason == "nightly" {
 		sp.maybeRunNightlyDBMaintenance(sp.now())
 	}

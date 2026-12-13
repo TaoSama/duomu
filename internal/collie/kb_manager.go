@@ -16,9 +16,11 @@ type kbEngine struct {
 	db    *sql.DB
 	store *kbStore
 
-	models        func() *smallModelHost
-	workbenchDocs func(context.Context, func(kbEvent) error) error
-	onChange      func()
+	models         func() *smallModelHost
+	modelAvailable func(kbSettings) bool
+	leaseValid     func() bool
+	workbenchDocs  func(context.Context, func(kbEvent) error) error
+	onChange       func()
 
 	// mu protects the in-memory settings/rules documents and the status
 	// fields. Every read and write of those documents goes through this one
@@ -105,7 +107,11 @@ func (e *kbEngine) snapshot() (status, lastErr string, rev uint64, enabled bool)
 func (e *kbEngine) isOn() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.status == kbStatusOn
+	return e.status == kbStatusOn && e.canRun()
+}
+
+func (e *kbEngine) canRun() bool {
+	return e.leaseValid == nil || e.leaseValid()
 }
 
 func (e *kbEngine) currentSettings() kbSettings {
@@ -122,6 +128,9 @@ func (e *kbEngine) currentRules() kbRules {
 
 // kbRouterEnabled gates the {{KB}} section of the generated router manuals.
 func (sp *Super) kbRouterEnabled() bool {
+	if sp.s != nil && sp.s.kbPlacement != nil {
+		return sp.kb != nil && sp.kb.currentSettings().Enabled
+	}
 	sp.mu.Lock()
 	kb := sp.kb
 	sp.mu.Unlock()
@@ -130,6 +139,10 @@ func (sp *Super) kbRouterEnabled() bool {
 
 // kbStateView is the nil-safe snapshot used by the super view and settings.
 func (sp *Super) kbStateView() (enabled bool, status, lastErr string, rev uint64) {
+	if sp.s != nil && sp.s.kbPlacement != nil {
+		view := sp.s.kbPlacement.view.Load()
+		return sp.kb.currentSettings().Enabled, view.Status, view.Owner.Error, view.Rev
+	}
 	sp.mu.Lock()
 	kb := sp.kb
 	sp.mu.Unlock()
@@ -143,6 +156,10 @@ func (sp *Super) kbStateView() (enabled bool, status, lastErr string, rev uint64
 // kbViewLocked renders the snapshot fields while sp.mu is already held. The
 // engine's own mutex is taken only in the sp.mu -> e.mu order, never reverse.
 func (sp *Super) kbViewLocked() (bool, uint64, string) {
+	if sp.s != nil && sp.s.kbPlacement != nil {
+		view := sp.s.kbPlacement.view.Load()
+		return sp.kb.currentSettings().Enabled && view.Status == kbStatusOn, view.Rev, view.Status
+	}
 	kb := sp.kb
 	if kb == nil {
 		return false, 0, kbStatusOff
@@ -159,6 +176,13 @@ func (e *kbEngine) notifyChanged() {
 	if e.onChange != nil {
 		e.onChange()
 	}
+}
+
+func (e *kbEngine) hasModel(settings kbSettings) bool {
+	if e.modelAvailable != nil {
+		return e.modelAvailable(settings)
+	}
+	return kbModelAvailable(e.modelHost(), settings.ProviderID, settings.Model)
 }
 
 func (e *kbEngine) modelHost() *smallModelHost {
@@ -306,11 +330,19 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	nextMaintenance := e.clock().Truncate(24 * time.Hour).Add(24 * time.Hour)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !e.canRun() {
+				continue
+			}
+			if now := e.clock(); !now.Before(nextMaintenance) {
+				e.runKBMaintenance()
+				nextMaintenance = now.Truncate(24 * time.Hour).Add(24 * time.Hour)
+			}
 			if err := e.ingest.drainWorkbenchDocs(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: workbench doc scan: %v", err)
 			}

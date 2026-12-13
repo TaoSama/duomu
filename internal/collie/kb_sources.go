@@ -2,6 +2,7 @@ package collie
 
 import (
 	"cmp"
+	"context"
 	"slices"
 	"strings"
 )
@@ -62,7 +63,7 @@ func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
 	if kbRawKinds[obj.Kind] {
 		return []string{obj.ID}, nil
 	}
-	rows, err := s.sup.db.Query(`SELECT o.object_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
+	rows, err := s.kbResourceEngine().db.Query(`SELECT o.object_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
 		WHERE l.from_id=? AND l.relation=? AND l.state=? AND o.status<>? AND (o.expire_at=0 OR o.expire_at>unixepoch())`,
 		obj.ID, kbDerivedLinkRelation, kbLinkActive, kbObjectTrashed)
 	if err != nil {
@@ -81,7 +82,7 @@ func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
 }
 
 func (s *Server) kbProvenanceRows(objectID string) ([]kbSourceView, error) {
-	rows, err := s.sup.db.Query(`SELECT source,ref,locator,first_seen_at FROM kb_provenance WHERE object_id=?`, objectID)
+	rows, err := s.kbResourceEngine().db.Query(`SELECT source,ref,locator,first_seen_at FROM kb_provenance WHERE object_id=?`, objectID)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +104,10 @@ func (s *Server) kbProvenanceRows(objectID string) ([]kbSourceView, error) {
 // called. Only lines a visible raw archive owns are filled in, so a message
 // never shows more than the archive collected.
 func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
+	return s.kbSourceViewsContext(context.Background(), obj)
+}
+
+func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbSourceView, error) {
 	out, err := s.kbProvenanceRows(obj.ID)
 	if err != nil {
 		return nil, err
@@ -113,7 +118,7 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 	}
 	archived := map[kbSourceKey]kbEvent{}
 	for _, owner := range owners {
-		events, err := storedKBEventsForObject(s.sup.db, owner)
+		events, err := storedKBEventsForObject(s.kbResourceEngine().db, owner)
 		if err != nil {
 			return nil, err
 		}
@@ -121,10 +126,91 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 			archived[kbSourceKey{ev.Source, ev.Ref, ev.MsgID}] = ev
 		}
 	}
+	inputs := make([]kbSourceLookup, len(out))
+	for i, row := range out {
+		inputs[i] = kbSourceLookup{Source: row.Source, Ref: row.Ref, Locator: row.Locator}
+		if event, ok := archived[kbSourceKey{row.Source, row.Ref, row.Locator}]; ok {
+			inputs[i].Line = &event
+		}
+	}
+	for start := 0; start < len(inputs); start += kbSourceLookupLimit {
+		end := min(start+kbSourceLookupLimit, len(inputs))
+		var enriched []kbSourceView
+		var err error
+		if s.kbRemoteSources != nil {
+			enriched, err = s.kbRemoteSources.describe(ctx, inputs[start:end])
+		} else {
+			host := s
+			if s.kbSourceHost != nil {
+				host = s.kbSourceHost
+			}
+			enriched, err = host.describeKBSourceViews(inputs[start:end])
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(enriched) != end-start {
+			return nil, errKBSourceReply
+		}
+		for i, row := range enriched {
+			input := inputs[start+i]
+			if row.Source != input.Source || row.Ref != input.Ref || row.Locator != input.Locator {
+				return nil, errKBSourceReply
+			}
+			row.firstSeen = out[start+i].firstSeen
+			if row.Recoverable {
+				row.line = input.Line
+			}
+			if ev := input.Line; row.Msg == nil && ev != nil && strings.HasPrefix(row.Source, "ext:") {
+				row.Msg = &InboxMsg{ID: row.Locator, Conv: row.Ref, At: ev.At, Sender: ev.SenderID,
+					SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text}
+			}
+			out[start+i] = row
+		}
+	}
+	// Original send time orders the thread; lines without one keep the
+	// order they were archived in.
+	slices.SortStableFunc(out, func(a, b kbSourceView) int {
+		return cmp.Or(cmp.Compare(a.sortAt(), b.sortAt()), cmp.Compare(a.firstSeen, b.firstSeen))
+	})
+	return out, nil
+}
+
+func (v kbSourceView) sortAt() int64 {
+	if v.Msg != nil && !v.Msg.At.IsZero() {
+		return v.Msg.At.UnixMilli()
+	}
+	return v.firstSeen * 1000
+}
+
+// kbSameText compares message text the way chat apps vary it: whitespace
+// and line breaks aside.
+func kbSameText(a, b string) bool {
+	return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
+}
+
+const kbSourceLookupLimit = 40
+
+type kbSourceLookup struct {
+	Source  string   `json:"source"`
+	Ref     string   `json:"ref"`
+	Locator string   `json:"locator"`
+	Line    *kbEvent `json:"line,omitempty"`
+}
+
+func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, error) {
+	out := make([]kbSourceView, len(in))
+	archived := map[kbSourceKey]kbEvent{}
+	for i, lookup := range in {
+		out[i] = kbSourceView{Source: lookup.Source, Ref: lookup.Ref, Locator: lookup.Locator}
+		if ev := lookup.Line; ev != nil && ev.Source == lookup.Source && ev.Ref == lookup.Ref && ev.MsgID == lookup.Locator {
+			archived[kbSourceKey{ev.Source, ev.Ref, ev.MsgID}] = *ev
+		}
+	}
 	modules := map[string]*kbSourceModule{}
 	if s.sup.wb != nil {
 		for _, m := range s.sup.wb.config().Modules {
-			if !m.Sensitive {
+			if !m.Sensitive && m.Share == wbShareKeep {
 				modules[m.ID] = &kbSourceModule{ID: m.ID, Title: m.Title, Icon: m.Icon, Kind: m.Kind, URL: m.URL}
 			}
 		}
@@ -151,6 +237,9 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 			convs[v.Ref] = cv
 		}
 		v.Conv = convs[v.Ref]
+		if v.Conv != nil && v.Conv.Ext != channel {
+			continue
+		}
 		if _, owned := archived[kbSourceKey{v.Source, v.Ref, v.Locator}]; owned {
 			locators[v.Ref] = append(locators[v.Ref], v.Locator)
 		}
@@ -192,23 +281,5 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 		s.inboxMessageURLs(v.Ref, m)
 		v.Msg = m
 	}
-	// Original send time orders the thread; lines without one keep the
-	// order they were archived in.
-	slices.SortStableFunc(out, func(a, b kbSourceView) int {
-		return cmp.Or(cmp.Compare(a.sortAt(), b.sortAt()), cmp.Compare(a.firstSeen, b.firstSeen))
-	})
 	return out, nil
-}
-
-func (v kbSourceView) sortAt() int64 {
-	if v.Msg != nil && !v.Msg.At.IsZero() {
-		return v.Msg.At.UnixMilli()
-	}
-	return v.firstSeen * 1000
-}
-
-// kbSameText compares message text the way chat apps vary it: whitespace
-// and line breaks aside.
-func kbSameText(a, b string) bool {
-	return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
 }

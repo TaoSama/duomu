@@ -46,12 +46,12 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	obj, err := (&kbObjectStore{db: s.sup.db}).get(r.PathValue("id"))
+	obj, err := (&kbObjectStore{db: s.kbResourceEngine().db}).get(r.PathValue("id"))
 	if err != nil || !obj.readable() {
 		http.NotFound(w, r)
 		return
 	}
-	views, err := s.kbSourceViews(obj)
+	views, err := s.kbSourceViewsContext(r.Context(), obj)
 	if err != nil {
 		fail(w, err)
 		return
@@ -88,7 +88,7 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 	if recovered > 0 {
-		if views, err = s.kbSourceViews(obj); err != nil {
+		if views, err = s.kbSourceViewsContext(r.Context(), obj); err != nil {
 			fail(w, err)
 			return
 		}
@@ -102,13 +102,18 @@ func kbRecoverKey(v kbSourceView) string { return v.Ref + "\x00" + v.Locator }
 func (s *Server) kbRecoverLine(ctx context.Context, v kbSourceView) bool {
 	ctx, cancel := context.WithTimeout(ctx, kbRecoverReadTimeout)
 	defer cancel()
-	out, err := s.ext.doAs(ctx, larkxID, larkActionReadMessage,
-		map[string]any{"chat": v.Conv.Chat, "message_id": v.Locator}, true)
-	if err != nil || len(out.Items) == 0 {
-		return false
-	}
 	var got kbRecoveredMessage
-	if json.Unmarshal(out.Items[0], &got) != nil || got.View == nil || got.ID != v.Locator ||
+	var err error
+	if s.kbRemoteSources != nil {
+		got, err = s.kbRemoteSources.recover(ctx, v)
+	} else {
+		host := s
+		if s.kbSourceHost != nil {
+			host = s.kbSourceHost
+		}
+		got, err = host.readKBSourceOriginal(ctx, v.Conv.ID, v.Locator)
+	}
+	if err != nil || got.View == nil || got.ID != v.Locator ||
 		got.ChatID != v.Conv.Chat || !kbSameText(got.Text, v.line.Text) {
 		return false
 	}
@@ -122,9 +127,35 @@ func (s *Server) kbRecoverLine(ctx context.Context, v kbSourceView) bool {
 		return false
 	}
 	eventID := ev.Source + ":" + ev.Ref + ":" + ev.MsgID
-	if _, err := s.sup.db.Exec(`UPDATE kb_outbox SET payload_json=? WHERE event_id=?`, string(payload), eventID); err != nil {
+	res, err := s.kbResourceEngine().db.ExecContext(ctx, `UPDATE kb_outbox SET payload_json=? WHERE event_id=? AND status IN (?,?)
+		AND json_extract(payload_json,'$.Text')=?`, string(payload), eventID, kbOutboxStored, kbOutboxLegacyDone, v.line.Text)
+	if err != nil {
 		log.Printf("knowledge-base: keep recovered source: %v", err)
 		return false
 	}
-	return true
+	n, err := res.RowsAffected()
+	return err == nil && n == 1
+}
+
+func (s *Server) readKBSourceOriginal(ctx context.Context, ref, locator string) (kbRecoveredMessage, error) {
+	var got kbRecoveredMessage
+	if s.ext == nil || s.ext.store == nil {
+		return got, errKBSourceReply
+	}
+	conv, ok := s.ext.store.conv(ref)
+	if !ok || conv.Ext != larkxID {
+		return got, errKBSourceReply
+	}
+	out, err := s.ext.doAs(ctx, larkxID, larkActionReadMessage,
+		map[string]any{"chat": conv.Chat, "message_id": locator}, true)
+	if err != nil {
+		return got, err
+	}
+	if len(out.Items) == 0 {
+		return got, errKBSourceReply
+	}
+	if err := json.Unmarshal(out.Items[0], &got); err != nil {
+		return got, err
+	}
+	return got, nil
 }

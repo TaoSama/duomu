@@ -120,7 +120,7 @@ func TestKBForgetSourcePurgesDerivedDataOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp.kb.ingest.drainDue(context.Background(), 10)
-	report, err := sp.forgetSource("ext:larkx")
+	report, err := sp.kb.forgetSource("ext:larkx")
 	if err != nil || report["objects"] != 1 {
 		t.Fatalf("forget report=%v err=%v", report, err)
 	}
@@ -155,7 +155,7 @@ func TestKBMergeAndUnmergeLedger(t *testing.T) {
 	if err := c.upsertLink("fold", "other", "related", kbLinkActive, kbWriterPipeline, ""); err != nil {
 		t.Fatal(err)
 	}
-	mergeID, err := sp.mergeObjects("keep", "fold", kbKindProject)
+	mergeID, err := sp.kb.mergeObjects("keep", "fold", kbKindProject)
 	if err != nil || mergeID == "" {
 		t.Fatalf("merge: id=%q err=%v", mergeID, err)
 	}
@@ -169,7 +169,7 @@ func TestKBMergeAndUnmergeLedger(t *testing.T) {
 		t.Fatalf("receipts should follow the merge, got %d on primary", movedReceipts)
 	}
 
-	if err := sp.unmerge(mergeID); err != nil {
+	if err := sp.kb.unmerge(mergeID); err != nil {
 		t.Fatal(err)
 	}
 	var split int
@@ -178,7 +178,7 @@ func TestKBMergeAndUnmergeLedger(t *testing.T) {
 		t.Fatal("unmerge must record the split flag")
 	}
 	// Idempotent: a second unmerge changes nothing and does not error.
-	if err := sp.unmerge(mergeID); err != nil {
+	if err := sp.kb.unmerge(mergeID); err != nil {
 		t.Fatalf("repeated unmerge must be idempotent, got %v", err)
 	}
 	restored, err := (&kbObjectStore{db: sp.db}).get("fold")

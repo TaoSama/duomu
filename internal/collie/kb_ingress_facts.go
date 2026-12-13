@@ -64,29 +64,36 @@ func kbMentionTokenByte(b byte) bool {
 // if one of the most recent messages (the mine-rule context size) was sent
 // by the human, an incoming non-own message sits inside the mine context.
 func (sp *Super) kbNearMine(convID string, contextWindow int) bool {
-	if contextWindow <= 0 || convID == "" {
-		return false
-	}
-	rows, err := sp.db.Query(`SELECT data FROM ext_msgs WHERE conv=? ORDER BY at DESC LIMIT ?`, convID, contextWindow)
+	near, err := kbReadNearMine(sp.db, convID, contextWindow)
 	if err != nil {
 		log.Printf("knowledge-base: near-mine window: %v", err)
-		return false
+	}
+	return near
+}
+
+func kbReadNearMine(q kbQuerier, convID string, contextWindow int) (bool, error) {
+	if contextWindow <= 0 || convID == "" {
+		return false, nil
+	}
+	rows, err := q.Query(`SELECT data FROM ext_msgs WHERE conv=? ORDER BY at DESC LIMIT ?`, convID, contextWindow)
+	if err != nil {
+		return false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
-			return false
+			return false, err
 		}
 		var msg InboxMsg
 		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
 			continue
 		}
 		if msg.Mine {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, rows.Err()
 }
 
 // kbEnqueueFromIngress maps a normalized extension event into the KB pipeline.
@@ -96,34 +103,23 @@ func (sp *Super) kbEnqueueFromIngress(ev IngressEvent) {
 	if !sp.kbOn() {
 		return
 	}
+	rules := sp.kb.currentRules()
+	near := !ev.FromYou && sp.kbNearMine(ev.ConvID, rules.ChatRules[kbRuleMine].Context)
+	if err := sp.kb.ingest.enqueue(kbIngressEvent(ev, near)); err != nil {
+		log.Printf("knowledge-base: enqueue: %v", err)
+	}
+}
+
+func kbIngressEvent(ev IngressEvent, near bool) kbEvent {
 	kind := ev.ChatKind
 	if ev.BotDedicated || slices.Contains(ev.ChatTags, "bot") {
 		kind = "bot"
 	}
-	rules := sp.kb.currentRules()
-	contextWindow := rules.ChatRules[kbRuleMine].Context
-	kbEv := kbEvent{
-		Source:    "ext:" + ev.Channel,
-		Ref:       ev.ConvID,
-		ChatName:  ev.ChatName,
-		MsgID:     ev.MsgID,
-		Sender:    ev.SenderName,
-		SenderID:  ev.Sender,
-		At:        ev.At,
-		Mine:      ev.FromYou,
-		Muted:     ev.ChatMuted,
-		Collapsed: ev.ChatFolded,
-		ChatKind:  kind,
-		Mentioned: ev.AtMe,
-		// Real mention-type fact derived from the rendered message content:
-		// include_all=false can now actually exclude an @all broadcast.
-		MentionAll: kbDetectMentionAll(ev.Text),
-		// Real sliding-window fact over the committed inbox messages.
-		NearMine: !ev.FromYou && sp.kbNearMine(ev.ConvID, contextWindow),
-		Text:     ev.Text,
-		View:     ev.View,
-	}
-	if err := sp.kb.ingest.enqueue(kbEv); err != nil {
-		log.Printf("knowledge-base: enqueue: %v", err)
+	return kbEvent{
+		Source: "ext:" + ev.Channel, Ref: ev.ConvID, ChatName: ev.ChatName,
+		MsgID: ev.MsgID, Sender: ev.SenderName, SenderID: ev.Sender,
+		At: ev.At, Mine: ev.FromYou, Muted: ev.ChatMuted, Collapsed: ev.ChatFolded,
+		ChatKind: kind, Mentioned: ev.AtMe, MentionAll: kbDetectMentionAll(ev.Text),
+		NearMine: near, Text: ev.Text, View: ev.View,
 	}
 }

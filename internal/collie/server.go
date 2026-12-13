@@ -21,16 +21,22 @@ import (
 )
 
 type Server struct {
-	seen          seenPanes // panes you have opened here since they finished
-	herdr         *Herdr
-	token         string
-	home          string
-	web           fs.FS
-	webBuildCache webBuildCache
-	sup           *Super
-	ext           *extHost // hub only: extensions and their conversations
-	auths         *Auth    // hub only: paired devices and computers
-	node          bool     // serving the node API inside a tunnel (no auth, no super)
+	seen            seenPanes // panes you have opened here since they finished
+	herdr           *Herdr
+	token           string
+	home            string
+	web             fs.FS
+	webBuildCache   webBuildCache
+	sup             *Super
+	kbOwnerEngine   *kbEngine
+	kbSourceHost    *Server
+	kbRemoteSources *kbRemoteSources
+	kbRuntimeNode   *kbOwnerRuntime
+	kbPlacement     *kbPlacement
+	kbResourceHop   func(http.ResponseWriter, *http.Request, http.HandlerFunc, bool)
+	ext             *extHost // hub only: extensions and their conversations
+	auths           *Auth    // hub only: paired devices and computers
+	node            bool     // serving the node API inside a tunnel (no auth, no super)
 
 	port       int      // hub only: listening port, for addresses
 	publicURLs []string // hub only: addresses given with -url, shown first
@@ -116,6 +122,9 @@ func (s *Server) Routes() http.Handler {
 	s.extRoutes(mux)
 	s.wbRoutes(mux)
 	s.kbRoutes(mux)
+	if s.kbPlacement != nil {
+		s.kbPlacement.registerSources(mux)
+	}
 	s.pushRoutes(mux)
 	s.hubRoutes(mux)
 	h := securityHeaders(compress(cors(mux)))
@@ -221,6 +230,9 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeOOMAdjPath, s.nodeOOMAdj)
 	mux.HandleFunc("GET "+nodeSessionLivePath, s.nodeSessionLive)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
+	if s.kbRuntimeNode != nil {
+		mux.HandleFunc(kbOwnerPath, s.kbRuntimeNode.serveNode)
+	}
 	smallModelHTTP := &smallModelHost{httpClient: &http.Client{}}
 	mux.HandleFunc("POST "+smallModelNodeHTTPPath, smallModelHTTP.serveNodeHTTP)
 	return mux
