@@ -12,6 +12,10 @@ if [ "${COLLIE_RELEASE_INSTALL_NOTES_ONLY:-0}" = 1 ]; then
   printf '%s\n\n%s\n' '<!-- duomu-release:ci-install-only -->' "$install_notes"
   exit 0
 fi
+if [ "${1:-}" = "--install-only" ]; then
+  printf '%s\n' "$install_notes"
+  exit 0
+fi
 release_notes=$install_notes
 version=$1
 revision=$2

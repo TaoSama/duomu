@@ -14,7 +14,7 @@ const assets = [
 ];
 const manifest = assets.at(-1);
 const repo = process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
-const releaseFields = "{tag_name,draft,prerelease,assets:[.assets[] | " +
+const releaseFields = '{tag_name,draft,prerelease,install_only:(.body // "" | startswith("<!-- duomu-release:ci-install-only -->\\n")),assets:[.assets[] | ' +
   `select(.name as $name | ${JSON.stringify(assets)} | index($name) != null) | {id,name,state,size,digest}]}`;
 
 function command(program, args, { absent404 = false, write = false } = {}) {
@@ -129,7 +129,11 @@ async function publish(tag, revision, notes) {
         }
         upload(tag, manifest);
       }
-      if (item.draft) command("gh", ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo], { write: true });
+      if (item.draft) {
+        const args = ["release", "edit", tag, "--draft=false", "--verify-tag", "--repo", repo];
+        if (item.install_only) args.push("--notes", notes);
+        command("gh", args, { write: true });
+      }
       if (!complete(release(tag), hashes)) throw new Error(`release ${tag} assets do not match the candidate`);
       return;
     } catch (error) {
