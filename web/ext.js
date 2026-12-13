@@ -218,8 +218,8 @@
     const M = window.collieMachines;
     return (pick ? `<option value="" disabled selected>${esc(tx("ext.pickMachine", null, "选一台电脑"))}</option>` : "") + M.options(M.choices(ms, { keep: cur }), { cur: pick ? undefined : cur });
   }
-  function runtimeMachineSelect(attrs, options = "") {
-    return `<label class="ext-field">${esc(tx("ext.runOn", null, "运行在"))}<select ${attrs} data-pick="compact" data-title="${esc(tx("ext.runOnTitle", null, "在哪台电脑上运行"))}">${options}</select></label>`;
+  function runtimeMachineSelect(attrs, options = "", label = tx("ext.runOn", null, "运行在")) {
+    return `<label class="ext-field">${esc(label)}<select ${attrs} data-pick="compact" data-title="${esc(tx("ext.runOnTitle", null, "在哪台电脑上运行"))}">${options}</select></label>`;
   }
 
   const machineName = (ms, id) => { const x = ms.find((x) => x.id === (id || "")); return x?.local ? "hub" : x?.name || id || "hub"; };

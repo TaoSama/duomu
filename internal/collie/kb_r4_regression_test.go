@@ -72,10 +72,10 @@ func TestKBR4DirectMentionWithAllPrefixIsArchivedWhenIncludeAllOff(t *testing.T)
 	if broadcastStatus != kbOutboxSkipped {
 		t.Fatalf("real @all broadcast must be skipped with include_all off, got %q", broadcastStatus)
 	}
-	if hits, _ := sp.kbSearch(context.Background(), "direct-mention-prefix-r4", "", 20, false); len(hits) == 0 {
+	if hits, _ := sp.kb.kbSearch(context.Background(), "direct-mention-prefix-r4", "", 20, false); len(hits) == 0 {
 		t.Fatal("the direct mention must be searchable")
 	}
-	if hits, _ := sp.kbSearch(context.Background(), "broadcast-blocked-r4", "", 20, false); len(hits) != 0 {
+	if hits, _ := sp.kb.kbSearch(context.Background(), "broadcast-blocked-r4", "", 20, false); len(hits) != 0 {
 		t.Fatal("the blocked broadcast must not reach the index")
 	}
 }
@@ -230,7 +230,7 @@ func TestKBR4MergedGenerationPurgeCannotResurrect(t *testing.T) {
 		t.Fatal(err)
 	}
 	mergedPath := merged.Path
-	if _, err := sp.mergeObjects(primary.ID, merged.ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(primary.ID, merged.ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 	var staleReceipts int
@@ -252,7 +252,7 @@ func TestKBR4MergedGenerationPurgeCannotResurrect(t *testing.T) {
 	if _, err := sp.db.Exec(`UPDATE kb_objects SET expire_at=1 WHERE object_id=?`, merged.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
+	if err := sp.kb.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
 		t.Fatal(err)
 	}
 	if sp.kb.store.exists(mergedPath) {
@@ -269,7 +269,7 @@ func TestKBR4MergedGenerationPurgeCannotResurrect(t *testing.T) {
 	if _, err := sp.db.Exec(`UPDATE kb_objects SET expire_at=1 WHERE object_id=?`, primary.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
+	if err := sp.kb.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
 		t.Fatal(err)
 	}
 	if err := ingest.reconcileMaterializedFiles(); err != nil {
@@ -278,7 +278,7 @@ func TestKBR4MergedGenerationPurgeCannotResurrect(t *testing.T) {
 	if sp.kb.store.exists(primary.Path) {
 		t.Fatal("reconcile must not rebuild a fully purged primary file")
 	}
-	if hits, _ := sp.kbSearch(context.Background(), "merged-expired-secret-r4", "", 20, false); len(hits) != 0 {
+	if hits, _ := sp.kb.kbSearch(context.Background(), "merged-expired-secret-r4", "", 20, false); len(hits) != 0 {
 		t.Fatalf("purged secret stays searchable: %+v", hits)
 	}
 }
@@ -304,7 +304,7 @@ func TestKBR4ForgetRemovesRawChatNotes(t *testing.T) {
 	if !sp.kb.store.exists(notesRel) {
 		t.Fatal("setup: note missing")
 	}
-	if _, err := sp.forgetSource(ev.Source); err != nil {
+	if _, err := sp.kb.forgetSource(ev.Source); err != nil {
 		t.Fatal(err)
 	}
 	if sp.kb.store.exists(notesRel) {
@@ -335,7 +335,7 @@ func TestKBR4ForgetOfMergedSourceRemovesShellAndRebuildsPrimary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mergeID, err := sp.mergeObjects(primary.ID, merged.ID, kbKindChat)
+	mergeID, err := sp.kb.mergeObjects(primary.ID, merged.ID, kbKindChat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestKBR4ForgetOfMergedSourceRemovesShellAndRebuildsPrimary(t *testing.T) {
 	if err := sp.db.QueryRow(`SELECT manifest_path FROM kb_merges WHERE merge_id=?`, mergeID).Scan(&manifestPath); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.forgetSource(evM.Source); err != nil {
+	if _, err := sp.kb.forgetSource(evM.Source); err != nil {
 		t.Fatal(err)
 	}
 	if sp.kb.store.exists(merged.Path) {
@@ -420,9 +420,9 @@ func TestKBR4FailedFileDeleteIsDurablyRetried(t *testing.T) {
 
 func TestKBR4UnmergeSelfLoopAndIncomingEdge(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
+		name            string
 		primary, merged string
-		kind           string
+		kind            string
 	}{
 		{name: "chat pair a/z", primary: "primary-r4-a", merged: "merged-r4-a", kind: kbKindTopic},
 		{name: "topic pair m/p", primary: "primary-r4-b", merged: "merged-r4-b", kind: kbKindProject},
@@ -446,11 +446,11 @@ func TestKBR4UnmergeSelfLoopAndIncomingEdge(t *testing.T) {
 			if err := c.upsertLink(tc.primary, tc.merged, "related", kbLinkActive, kbWriterUser, ""); err != nil {
 				t.Fatal(err)
 			}
-			mergeID, err := sp.mergeObjects(tc.primary, tc.merged, tc.kind)
+			mergeID, err := sp.kb.mergeObjects(tc.primary, tc.merged, tc.kind)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := sp.unmerge(mergeID); err != nil {
+			if err := sp.kb.unmerge(mergeID); err != nil {
 				t.Fatalf("unmerge with self loop plus incoming edge must succeed: %v", err)
 			}
 			var selfState, selfHolder, selfEvidence string
@@ -475,7 +475,7 @@ func TestKBR4UnmergeSelfLoopAndIncomingEdge(t *testing.T) {
 			if restored.Status != kbObjectFading || restored.ParentID != "original-parent-r4" {
 				t.Fatalf("lifecycle state not restored: %+v", restored)
 			}
-			if err := sp.unmerge(mergeID); err != nil {
+			if err := sp.kb.unmerge(mergeID); err != nil {
 				t.Fatalf("idempotent re-unmerge must succeed: %v", err)
 			}
 		})
@@ -541,7 +541,7 @@ func TestKBR4ProductionPromotionFeedsPublicIndex(t *testing.T) {
 	if err := c.setPrivate(derived.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := sp.kbSearch(context.Background(), "派生主题 r4", "", 20, true)
+	hits, err := sp.kb.kbSearch(context.Background(), "派生主题 r4", "", 20, true)
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("exposed derived title must reach the external index, hits=%d err=%v", len(hits), err)
 	}

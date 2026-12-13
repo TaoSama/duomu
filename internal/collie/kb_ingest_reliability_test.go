@@ -25,7 +25,7 @@ func TestKBIngestKeepsEveryMessageSearchable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, marker := range []string{"alpha-marker-first", "beta-marker-second"} {
-		hits, err := sp.kbSearch(context.Background(), marker, "", 20, false)
+		hits, err := sp.kb.kbSearch(context.Background(), marker, "", 20, false)
 		if err != nil || len(hits) == 0 {
 			t.Fatalf("marker %q must stay searchable after later messages: hits=%d err=%v", marker, len(hits), err)
 		}
@@ -92,7 +92,7 @@ func TestKBSearchExcludesTrashedObjects(t *testing.T) {
 	if err := ingest.drainDue(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	hits, _ := sp.kbSearch(context.Background(), "vanish-marker-77", "", 20, false)
+	hits, _ := sp.kb.kbSearch(context.Background(), "vanish-marker-77", "", 20, false)
 	if len(hits) == 0 {
 		t.Fatal("setup: marker should be searchable before trash")
 	}
@@ -100,7 +100,7 @@ func TestKBSearchExcludesTrashedObjects(t *testing.T) {
 	if err := (&kbCorrect{db: sp.db}).moveToTrash(objs[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	hits, _ = sp.kbSearch(context.Background(), "vanish-marker-77", "", 20, false)
+	hits, _ = sp.kb.kbSearch(context.Background(), "vanish-marker-77", "", 20, false)
 	if len(hits) != 0 {
 		t.Fatalf("trashed object must not match search, got %+v", hits)
 	}
@@ -124,7 +124,7 @@ func TestKBForgetSourceDeletesMaterializedFiles(t *testing.T) {
 	if !sp.kb.store.exists(rel) {
 		t.Fatal("setup: materialized file missing")
 	}
-	if _, err := sp.forgetSource(ev.Source); err != nil {
+	if _, err := sp.kb.forgetSource(ev.Source); err != nil {
 		t.Fatal(err)
 	}
 	if sp.kb.store.exists(rel) {

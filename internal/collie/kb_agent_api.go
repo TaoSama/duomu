@@ -11,14 +11,14 @@ import (
 // allowed for internal and external callers, but external callers are forced
 // onto the sanitized public index; writes (note) are refused for them.
 func (s *Server) kbAgentRoutes(mux *http.ServeMux) {
-	mux.Handle("GET /api/super/kb/search", s.auth(http.HandlerFunc(s.kbAgentSearch)))
-	mux.Handle("GET /api/super/kb/list", s.auth(http.HandlerFunc(s.kbAgentList)))
-	mux.Handle("GET /api/super/kb/show/{id}", s.auth(http.HandlerFunc(s.kbAgentShow)))
-	mux.Handle("GET /api/super/kb/history/status", s.auth(http.HandlerFunc(s.kbHistoryStatus)))
-	mux.Handle("POST /api/super/kb/note", s.auth(http.HandlerFunc(s.kbAgentNote)))
-	mux.Handle("POST /api/super/kb/history/plan", s.auth(http.HandlerFunc(s.kbHistoryPlan)))
-	mux.Handle("POST /api/super/kb/history/resume", s.auth(http.HandlerFunc(s.kbHistoryResume)))
-	mux.Handle("POST /api/super/kb/history/stop", s.auth(http.HandlerFunc(s.kbHistoryStop)))
+	mux.Handle("GET /api/super/kb/search", s.kbResourceRoute(s.kbAgentSearch, true))
+	mux.Handle("GET /api/super/kb/list", s.kbResourceRoute(s.kbAgentList, true))
+	mux.Handle("GET /api/super/kb/show/{id}", s.kbResourceRoute(s.kbAgentShow, true))
+	mux.Handle("GET /api/super/kb/history/status", s.kbResourceRoute(s.kbHistoryStatus, true))
+	mux.Handle("POST /api/super/kb/note", s.kbResourceRoute(s.kbAgentNote, true))
+	mux.Handle("POST /api/super/kb/history/plan", s.kbResourceRoute(s.kbHistoryPlan, true))
+	mux.Handle("POST /api/super/kb/history/resume", s.kbResourceRoute(s.kbHistoryResume, true))
+	mux.Handle("POST /api/super/kb/history/stop", s.kbResourceRoute(s.kbHistoryStop, true))
 }
 
 // kbCallerExternal classifies the caller's isolation boundary. A machine
@@ -26,6 +26,9 @@ func (s *Server) kbAgentRoutes(mux *http.ServeMux) {
 // router/worker, fails closed as external: an unrecognized pane must never be
 // trusted as internal, matching the historical-search guard in super_search.
 func (s *Server) kbCallerExternal(r *http.Request) bool {
+	if s.kbOwnerEngine != nil {
+		return !kbResourceCallerFromRequest(r).internal
+	}
 	pane := strings.TrimSpace(r.URL.Query().Get("pane"))
 	if pane == "" {
 		pane = strings.TrimSpace(r.Header.Get("X-Collie-Pane"))
@@ -38,14 +41,10 @@ func (s *Server) kbCallerExternal(r *http.Request) bool {
 }
 
 func (s *Server) kbAgentSearch(w http.ResponseWriter, r *http.Request) {
-	if !s.sup.kbOn() {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
-		return
-	}
 	q := r.URL.Query().Get("q")
 	limit := kbSearchDefaultLimit
 	external := s.kbCallerExternal(r)
-	hits, err := s.sup.kbSearch(r.Context(), q, r.URL.Query().Get("kind"), limit, external)
+	hits, err := s.kbResourceEngine().kbSearch(r.Context(), q, r.URL.Query().Get("kind"), limit, external)
 	if err != nil {
 		fail(w, err)
 		return
@@ -55,12 +54,8 @@ func (s *Server) kbAgentSearch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
-	if !s.sup.kbOn() {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
-		return
-	}
 	external := s.kbCallerExternal(r)
-	store := &kbObjectStore{db: s.sup.db}
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
 	var kinds []string
 	if k := strings.TrimSpace(r.URL.Query().Get("kind")); k != "" {
 		kinds = []string{k}
@@ -84,11 +79,7 @@ func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
-	if !s.sup.kbOn() {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
-		return
-	}
-	store := &kbObjectStore{db: s.sup.db}
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
 	obj, err := store.get(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
@@ -106,10 +97,6 @@ func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
 
 // kbAgentNote appends a human/agent note. External panes can never write.
 func (s *Server) kbAgentNote(w http.ResponseWriter, r *http.Request) {
-	if !s.sup.kbOn() {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
-		return
-	}
 	if s.kbCallerExternal(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "外部会话只读，不能写入知识库"})
 		return
@@ -130,7 +117,7 @@ func (s *Server) kbAgentNote(w http.ResponseWriter, r *http.Request) {
 	if writer != kbWriterUser && writer != kbWriterExtension {
 		writer = kbWriterExtension
 	}
-	kb := s.sup.kb
+	kb := s.kbResourceEngine()
 	if err := kb.appendNote(body.ObjectID, "- ["+writer+"] "+strings.TrimSpace(body.Text)+"\n"); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			http.NotFound(w, r)
@@ -143,11 +130,7 @@ func (s *Server) kbAgentNote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbHistoryStatus(w http.ResponseWriter, r *http.Request) {
-	if !s.sup.kbOn() {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
-		return
-	}
-	state, err := loadKBHistory(s.sup.db)
+	state, err := loadKBHistory(s.kbResourceEngine().db)
 	if err != nil {
 		fail(w, err)
 		return
@@ -161,7 +144,7 @@ func (s *Server) kbHistoryStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbHistoryPlan(w http.ResponseWriter, r *http.Request) {
-	if !s.humanLeaderAction(w, r) {
+	if !s.kbHumanAction(w, r) {
 		return
 	}
 	var body struct {
@@ -170,7 +153,7 @@ func (s *Server) kbHistoryPlan(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	state, err := s.sup.kbPlanBackfill(body.Plans)
+	state, err := s.kbResourceEngine().kbPlanBackfill(body.Plans)
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
@@ -179,7 +162,7 @@ func (s *Server) kbHistoryPlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbHistoryResume(w http.ResponseWriter, r *http.Request) {
-	if !s.humanLeaderAction(w, r) {
+	if !s.kbHumanAction(w, r) {
 		return
 	}
 	var body struct {
@@ -188,7 +171,7 @@ func (s *Server) kbHistoryResume(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	state, err := s.sup.kbResumeBackfill(body.Requests)
+	state, err := s.kbResourceEngine().kbResumeBackfill(body.Requests)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -197,10 +180,10 @@ func (s *Server) kbHistoryResume(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbHistoryStop(w http.ResponseWriter, r *http.Request) {
-	if !s.humanLeaderAction(w, r) {
+	if !s.kbHumanAction(w, r) {
 		return
 	}
-	state, err := s.sup.kbStopBackfill()
+	state, err := s.kbResourceEngine().kbStopBackfill()
 	if err != nil {
 		fail(w, err)
 		return

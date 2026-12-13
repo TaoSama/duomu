@@ -3,7 +3,6 @@ collieApp.register(function* (shared) {
   yield {
     get kbOn() { return kbOn; },
     get openKB() { return openKB; },
-    get applyKB() { return applyKB; },
     get kbState() { return state; },
     get kbAPI() { return api; },
     get kbHelpers() { return helpers; },
@@ -20,10 +19,10 @@ collieApp.register(function* (shared) {
   const { esc } = shared;
   const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
 
-  // Strict gate: only the explicit true from the server frame reveals the tab.
-  // Starting/error/stopping/undefined all stay hidden.
+  // Archive reads require explicit readiness. Offline and moving keep the tab
+  // visible so it can explain why the archives are unavailable.
   function kbOn() {
-    return shared.sup?.kb === true;
+    return shared.sup?.kb === true && !shared.kbUnavailable();
   }
 
   function kbStatus() {
@@ -86,6 +85,7 @@ collieApp.register(function* (shared) {
     settings() { return this.get("/api/super/kb/settings"); },
     saveSettings(body) { return this.post("/api/super/kb/settings", body); },
     modelProviders() { return this.get("/api/ext/small-model/providers"); },
+    moveLibrary(machine) { return this.post("/api/super/kb/machine", { machine }); },
     saveModel(body) { return this.post("/api/super/kb/model", body); },
     retryModel() { return this.post("/api/super/kb/model/retry", {}); },
     retry() { return this.post("/api/super/kb/retry", {}); },
@@ -266,6 +266,7 @@ collieApp.register(function* (shared) {
   addEventListener("hashchange", onKBHistory);
 
   let renderSeq = 0;
+  function invalidateRender() { renderSeq++; }
   function beginRender() {
     const seq = ++renderSeq;
     const hash = location.hash, view = shared.view, tab = shared.autoTab;
@@ -295,6 +296,10 @@ collieApp.register(function* (shared) {
       if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
       return;
     }
+    if (shared.kbUnavailable()) {
+      shared.renderKBUnavailable(body);
+      return;
+    }
     if (!kbOn()) return;
     const wantMap = hashWantsMap();
     state.view = wantMap ? "map" : "list";
@@ -314,52 +319,8 @@ collieApp.register(function* (shared) {
     if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
   }
 
-  // Per-frame gate: show the conditional tab only while the engine is on, and
-  // fall back to the inbox if the switch flips while library/map is open. The
-  // settings sub-page stays mounted with the engine off; there a frame flip
-  // only patches the highlight/banner, never rebuilds the rules draft. Frame
-  // status changes (starting → on, on → stopping …) also drive repaints so
-  // controls cannot stay stuck in a waiting state.
-  let lastFrameOn = kbOn();
-  let lastFrameStatus = kbStatus();
-  let lastFrameRev = shared.sup?.kb_rev;
-  function applyKB() {
-    const on = kbOn();
-    const flipped = on !== lastFrameOn;
-    lastFrameOn = on;
-    const status = kbStatus();
-    const statusChanged = status !== lastFrameStatus;
-    lastFrameStatus = status;
-    const rev = shared.sup?.kb_rev;
-    if (rev !== lastFrameRev) {
-      lastFrameRev = rev;
-      state.entriesLoaded = false;
-      state.mapDirty = true;
-      state.detail.clear();
-    }
-    const btn = shared.$("#auto-tab-kb");
-    if (btn) btn.hidden = !on;
-    if (shared.autoTab !== "kb") {
-      if (statusChanged) refreshExperimentRow();
-      return;
-    }
-    if (hashWantsSettings()) {
-      if ((flipped || statusChanged) && shared.view === "auto") void shared.refreshKBSettingsPage?.();
-      return;
-    }
-    if (on) return;
-    shared.autoTab = "inbox";
-    shared.store?.set("autoTab", "inbox");
-    const body = shared.$("#auto-body");
-    if (body) body.classList.remove("kb-full");
-    if (shared.view === "auto") {
-      location.hash = "#/auto";
-      shared.openAuto?.();
-    }
-  }
-
   // ---- experiment row (automation → settings → experiment card) ----
-  let settingsReq;
+  let settingsReq, settingsSeq = 0, acceptedSettingsSeq = 0;
   function statusMeta(status) {
     const map = {
       off: ["kb.statusOff", "已关闭", "off"],
@@ -367,6 +328,8 @@ collieApp.register(function* (shared) {
       on: ["kb.statusOn", "运行中", "ok"],
       error: ["kb.statusError", "出错", "bad"],
       stopping: ["kb.statusStopping", "关闭中", "info"],
+      offline: ["kb.placementOffline", "知识库所在电脑离线", "attn"],
+      moving: ["kb.placementMovingStatus", "正在迁移知识库", "info"],
     };
     const [key, zh, tone] = map[status] || map.off;
     return { text: tt(key, zh), tone };
@@ -379,9 +342,9 @@ collieApp.register(function* (shared) {
     const settings = data?.settings || {};
     const enabled = settings.enabled === true;
     const status = data?.status || "off";
-    const busy = status === "starting" || status === "stopping";
+    const busy = status === "starting" || status === "stopping" || status === "moving";
     const meta = statusMeta(status);
-    const pill = busy || status === "error"
+    const pill = busy || status === "error" || status === "offline"
       ? `<span class="pill ${meta.tone}">${esc(meta.text)}</span>` : "";
     const shortcuts = status === "on" ? `
           <div class="kb-set-status kb-exp-links">
@@ -410,17 +373,20 @@ collieApp.register(function* (shared) {
     if (expMount?.isConnected) expMount.innerHTML = kbSettingsCardHTML(data);
   }
 
-  function acceptKBSettings(data) {
-    if (!state.settingsData?.settings || Number(data?.settings?.version) >= Number(state.settingsData.settings.version)) {
+  function acceptKBSettings(data, seq = ++settingsSeq) {
+    if (seq >= acceptedSettingsSeq &&
+        (!state.settingsData?.settings || Number(data?.settings?.version) >= Number(state.settingsData.settings.version))) {
       state.settingsData = data;
+      acceptedSettingsSeq = seq;
     }
     return state.settingsData;
   }
 
   function loadKBSettingsCard({ fresh = false } = {}) {
     if (settingsReq && !fresh) return settingsReq;
+    const seq = ++settingsSeq;
     const request = api.settings()
-      .then(acceptKBSettings)
+      .then((data) => acceptKBSettings(data, seq))
       .finally(() => { if (settingsReq === request) settingsReq = null; });
     settingsReq = request;
     return request;
@@ -515,7 +481,7 @@ collieApp.register(function* (shared) {
 
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
-    renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, hashWantsMap,
+    renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, invalidateRender, hashWantsMap,
     sourceLabel, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
   };
 });

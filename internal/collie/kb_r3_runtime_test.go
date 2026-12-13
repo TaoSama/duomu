@@ -33,7 +33,7 @@ func TestKBR3BlockedTextNeverEntersArchive(t *testing.T) {
 	if skippedStatus != kbOutboxSkipped {
 		t.Fatalf("blocked row must be skipped, got %q", skippedStatus)
 	}
-	hits, err := sp.kbSearch(context.Background(), "blocked-secret-r3", "", 20, false)
+	hits, err := sp.kb.kbSearch(context.Background(), "blocked-secret-r3", "", 20, false)
 	if err != nil || len(hits) != 0 {
 		t.Fatalf("blocked text leaked into the index: %d hits err=%v", len(hits), err)
 	}
@@ -70,7 +70,7 @@ func TestKBR3PurgedTextCannotResurrect(t *testing.T) {
 	if _, err := sp.db.Exec(`UPDATE kb_objects SET expire_at=1 WHERE object_id=?`, objs[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
+	if err := sp.kb.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
 		t.Fatal(err)
 	}
 	var expired int
@@ -87,10 +87,10 @@ func TestKBR3PurgedTextCannotResurrect(t *testing.T) {
 	if err := ingest.drainDue(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	if hits, _ := sp.kbSearch(context.Background(), "old-expired-r3-token", "", 20, false); len(hits) != 0 {
+	if hits, _ := sp.kb.kbSearch(context.Background(), "old-expired-r3-token", "", 20, false); len(hits) != 0 {
 		t.Fatalf("purged text resurrected: %+v", hits)
 	}
-	if hits, _ := sp.kbSearch(context.Background(), "fresh-new-r3-token", "", 20, false); len(hits) == 0 {
+	if hits, _ := sp.kb.kbSearch(context.Background(), "fresh-new-r3-token", "", 20, false); len(hits) == 0 {
 		t.Fatal("the new message must be searchable")
 	}
 }
@@ -142,7 +142,7 @@ func TestKBR3SearchHitFeedsShow(t *testing.T) {
 	if err := ingest.drainDue(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := sp.kbSearch(context.Background(), "show-roundtrip-r3", "", 20, false)
+	hits, err := sp.kb.kbSearch(context.Background(), "show-roundtrip-r3", "", 20, false)
 	if err != nil || len(hits) == 0 {
 		t.Fatalf("no search hits: %d err=%v", len(hits), err)
 	}

@@ -108,6 +108,24 @@ CREATE TABLE IF NOT EXISTS topic_colors (
     color INTEGER NOT NULL,
     created_at INTEGER NOT NULL DEFAULT 0
 );
+` + searchDocumentSchema + `
+CREATE TABLE IF NOT EXISTS search_files (
+    rel      TEXT PRIMARY KEY,
+    size     INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER NOT NULL DEFAULT 0,
+    hash     TEXT NOT NULL DEFAULT '',
+    doc_id   TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS terminal_tails (
+    session_key TEXT PRIMARY KEY,
+    text        TEXT NOT NULL,
+    captured_at INTEGER NOT NULL,
+    reason      TEXT NOT NULL DEFAULT '',
+    lines       INTEGER NOT NULL DEFAULT 0
+);
+`
+
+const searchDocumentSchema = `
 CREATE TABLE IF NOT EXISTS search_docs (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_id     TEXT NOT NULL UNIQUE,
@@ -131,20 +149,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
     content='',
     contentless_delete=1,
     tokenize='unicode61 remove_diacritics 2'
-);
-CREATE TABLE IF NOT EXISTS search_files (
-    rel      TEXT PRIMARY KEY,
-    size     INTEGER NOT NULL DEFAULT 0,
-    mtime_ns INTEGER NOT NULL DEFAULT 0,
-    hash     TEXT NOT NULL DEFAULT '',
-    doc_id   TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS terminal_tails (
-    session_key TEXT PRIMARY KEY,
-    text        TEXT NOT NULL,
-    captured_at INTEGER NOT NULL,
-    reason      TEXT NOT NULL DEFAULT '',
-    lines       INTEGER NOT NULL DEFAULT 0
 );
 `
 

@@ -22,7 +22,7 @@ func ingestKBMergeEvents(t *testing.T, in *kbIngest, events ...kbEvent) {
 
 func requireKBSearchObject(t *testing.T, sp *Super, text, wantID string) {
 	t.Helper()
-	hits, err := sp.kbSearch(context.Background(), text, "", 20, false)
+	hits, err := sp.kb.kbSearch(context.Background(), text, "", 20, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestKBMergedConversationIngestsIntoPrimary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mergeID, err := sp.mergeObjects(primary.ID, merged.ID, kbKindChat)
+	mergeID, err := sp.kb.mergeObjects(primary.ID, merged.ID, kbKindChat)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestKBMergedConversationIngestsIntoPrimary(t *testing.T) {
 		}
 	}
 
-	if err := sp.unmerge(mergeID); err != nil {
+	if err := sp.kb.unmerge(mergeID); err != nil {
 		t.Fatal(err)
 	}
 	requireKBSearchObject(t, sp, evB.Text, merged.ID)
@@ -107,15 +107,15 @@ func TestKBChainedMergeIngestsIntoCurrentPrimary(t *testing.T) {
 		}
 		objects[i] = obj
 	}
-	if _, err := sp.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 	for _, pair := range [][2]string{{objects[1].ID, objects[0].ID}, {objects[2].ID, objects[1].ID}} {
-		if _, err := sp.mergeObjects(pair[0], pair[1], kbKindChat); err == nil {
+		if _, err := sp.kb.mergeObjects(pair[0], pair[1], kbKindChat); err == nil {
 			t.Fatalf("merge %s <- %s must reject a trashed endpoint", pair[0], pair[1])
 		}
 	}
-	if _, err := sp.mergeObjects(objects[2].ID, objects[0].ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objects[2].ID, objects[0].ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,7 +151,7 @@ func TestKBCurrentObjectIDRejectsMergeCycle(t *testing.T) {
 		}
 		objects[i] = obj
 	}
-	if _, err := sp.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 	// Restoring a merged shell is an existing independent operation. A later
@@ -159,7 +159,7 @@ func TestKBCurrentObjectIDRejectsMergeCycle(t *testing.T) {
 	if err := (&kbCorrect{db: sp.db}).restore(objects[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.mergeObjects(objects[1].ID, objects[0].ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objects[1].ID, objects[0].ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

@@ -26,7 +26,7 @@ func TestKBForgetMergedSourceRevokesSourceIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.mergeObjects(objA.ID, objB.ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objA.ID, objB.ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 
@@ -38,13 +38,13 @@ func TestKBForgetMergedSourceRevokesSourceIndexes(t *testing.T) {
 	requireKBSearchObject(t, sp, evB.Text, objA.ID)
 	requireKBSearchObject(t, sp, evBAfter.Text, objA.ID)
 
-	if _, err := sp.forgetSource(evB.Source); err != nil {
+	if _, err := sp.kb.forgetSource(evB.Source); err != nil {
 		t.Fatalf("forget source: %v", err)
 	}
 
 	// B's content must no longer match anywhere in the internal KB index.
 	for _, text := range []string{evB.Text, evBAfter.Text} {
-		hits, err := sp.kbSearch(context.Background(), text, "", 20, false)
+		hits, err := sp.kb.kbSearch(context.Background(), text, "", 20, false)
 		if err != nil {
 			t.Fatal(err)
 		}

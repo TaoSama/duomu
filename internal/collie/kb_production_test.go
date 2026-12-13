@@ -89,7 +89,7 @@ func TestKBPublicIndexChangesThroughExplicitVisibility(t *testing.T) {
 	if body != "" {
 		t.Fatalf("public doc must be sanitized to a title-only row, got body %q", body)
 	}
-	external, err := sp.kbSearch(context.Background(), derived.Title, "", 20, true)
+	external, err := sp.kb.kbSearch(context.Background(), derived.Title, "", 20, true)
 	if err != nil || len(external) != 1 {
 		t.Fatalf("external search should reach the exposed title, got %d err=%v", len(external), err)
 	}
@@ -123,7 +123,7 @@ func TestKBRetentionPurgeAndAutoFadeGate(t *testing.T) {
 	if _, err := sp.db.Exec(`UPDATE kb_objects SET expire_at=? WHERE object_id=?`, 1, objs[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
+	if err := sp.kb.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
 		t.Fatal(err)
 	}
 	if left, _ := (&kbObjectStore{db: sp.db}).list(nil, 10); len(left) != 0 {
@@ -140,7 +140,9 @@ func TestKBRetentionPurgeAndAutoFadeGate(t *testing.T) {
 	old := kbSeedObject(t, sp, "stale", kbKindProject)
 	old.LastSeenAt = sp.kb.clock().AddDate(0, 0, -90).Unix()
 	(&kbObjectStore{db: sp.db}).upsert(old)
-	sp.runKBMaintenance()
+	if err := sp.kb.runKBMaintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	got, _ := (&kbObjectStore{db: sp.db}).get("stale")
 	if got.Status != kbObjectActive {
 		t.Fatalf("auto_fade off must prevent fading, got %q", got.Status)

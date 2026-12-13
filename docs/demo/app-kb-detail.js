@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get renderKBDetail() { return renderKBDetail; },
+    get clearKBDetail() { return clearKBDetail; },
     get openKBTrash() { return openTrash; },
     get kbAskCollie() { return askCollie; },
   };
@@ -12,9 +13,14 @@ collieApp.register(function* (shared) {
   let detailSeq = 0;
   const titleCache = new Map();
 
+  function clearKBDetail() {
+    detailSeq++;
+    titleCache.clear();
+  }
+
   async function loadDetail(id) {
-    const st = h().state;
-    if (st.detail.has(id)) return st.detail.get(id);
+    const detail = h().state.detail;
+    if (detail.has(id)) return detail.get(id);
     const [data, summaryRes] = await Promise.all([
       h().api.detail(id),
       h().api.summary(id).catch(() => ({ summary: "" })),
@@ -26,8 +32,10 @@ collieApp.register(function* (shared) {
       summary: summaryRes.summary || "",
       notes: data.notes || "",
     };
-    st.detail.set(id, bundle);
-    titleCache.set(id, bundle.entry.title || id);
+    if (detail === h().state.detail) {
+      detail.set(id, bundle);
+      titleCache.set(id, bundle.entry.title || id);
+    }
     return bundle;
   }
 
@@ -35,10 +43,11 @@ collieApp.register(function* (shared) {
     if (titleCache.has(id)) return titleCache.get(id);
     const local = h().state.entries.find((e) => e.object_id === id);
     if (local) { titleCache.set(id, local.title || id); return local.title || id; }
+    const detail = h().state.detail;
     try {
       const data = await h().api.detail(id);
       const title = data.entry?.title || id;
-      titleCache.set(id, title);
+      if (detail === h().state.detail) titleCache.set(id, title);
       return title;
     } catch {
       return id;
@@ -407,10 +416,12 @@ collieApp.register(function* (shared) {
   }
 
   async function openTrash() {
+    const detail = h().state.detail;
     const t = h().tt;
     let items = [];
     try {
       const data = await h().api.trash();
+      if (detail !== h().state.detail) return;
       items = data.entries || [];
     } catch (err) {
       shared.toast?.(err.message, "attn");

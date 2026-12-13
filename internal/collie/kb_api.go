@@ -22,13 +22,41 @@ func (s *Server) kbRoutes(mux *http.ServeMux) {
 	// state, where kbOn() is false and every resource endpoint answers 409.
 	mux.Handle("POST /api/super/kb/retry", s.auth(http.HandlerFunc(s.retryKB)))
 
-	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.kbOnly(h))) }
+	if s.kbPlacement != nil {
+		mux.Handle("POST /api/super/kb/machine", s.auth(http.HandlerFunc(s.moveKBMachine)))
+	}
+	s.kbResourceRoutes(mux)
+}
+
+func (s *Server) kbResourceRoutes(mux *http.ServeMux) {
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.kbResourceRoute(h, false)) }
 	api("GET /api/kb/overview", s.kbOverview)
 	api("GET /api/kb/entries", s.kbEntries)
 	api("GET /api/kb/entries/{id}", s.kbEntryDetail)
 	s.kbBrowserRoutes(mux)
 	s.kbAgentRoutes(mux)
 	s.kbCorrectRoutes(mux)
+}
+
+func (s *Server) kbResourceEngine() *kbEngine {
+	if s.kbOwnerEngine != nil {
+		return s.kbOwnerEngine
+	}
+	return s.sup.kb
+}
+
+func (s *Server) kbResourceRoute(h http.HandlerFunc, agent bool) http.Handler {
+	local := s.kbOnly(h)
+	if s.kbOwnerEngine != nil {
+		return local
+	}
+	return s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.kbResourceHop != nil {
+			s.kbResourceHop(w, r, local, agent)
+			return
+		}
+		local(w, r)
+	}))
 }
 
 const kbOffText = "知识库未开启：在「自动化 → 设置 → 实验性功能」里打开它"
@@ -51,7 +79,7 @@ func kbQueryLimit(r *http.Request, fallback int) int {
 // archive content is ever reachable through a closed switch.
 func (s *Server) kbOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.sup.kbOn() {
+		if engine := s.kbResourceEngine(); engine == nil || !engine.isOn() {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
 			return
 		}
@@ -68,13 +96,28 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 	settings := kb.currentSettings()
 	_, status, lastErr, rev := s.sup.kbStateView()
 	out := map[string]any{"settings": settings, "status": status, "status_error": lastErr, "rev": rev}
-	if master, device := s.identity(r); master || device != nil && device.Kind == "browser" {
-		generation, err := kb.generationStatus(settings, status)
-		if err != nil {
-			fail(w, err)
-			return
+	var placementGeneration *kbGenerationStatus
+	if p := s.kbPlacement; p != nil {
+		placement := p.uiStatus()
+		settings.Machine = placement.Machine
+		out["settings"], out["placement"] = settings, placement
+		observed := p.view.Load().Owner.Generation
+		if observed.State == "" {
+			observed.State = "paused"
 		}
-		out["generation"] = generation
+		placementGeneration = &observed
+	}
+	if master, device := s.identity(r); master || device != nil && device.Kind == "browser" {
+		if placementGeneration != nil {
+			out["generation"] = *placementGeneration
+		} else {
+			generation, err := kb.generationStatus(settings, status)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			out["generation"] = generation
+		}
 		if s.herdr != nil {
 			out["machines"] = s.extMachineViews()
 		}
@@ -105,8 +148,13 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
+	if s.kbPlacement != nil {
+		s.kbPlacement.syncConfiguration(r.Context())
+	}
 	if turningOn || turningOff {
-		sp.kb.applyEnabled()
+		if s.kbPlacement == nil {
+			sp.kb.applyEnabled()
+		}
 		sp.refreshKBRouterFiles()
 	}
 
@@ -122,6 +170,14 @@ func (s *Server) retryKB(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	if sp.kb == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
+		return
+	}
+	if s.kbPlacement != nil {
+		if err := s.kbPlacement.retryCurrent(r.Context()); err != nil {
+			kbRuntimeError(w, err)
+			return
+		}
+		s.getKBSettings(w, r)
 		return
 	}
 	if err := sp.kb.retry(); err != nil {
@@ -173,6 +229,9 @@ func (s *Server) putKBRules(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
+	if s.kbPlacement != nil {
+		s.kbPlacement.syncConfiguration(r.Context())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"kb_rules": next})
 }
 
@@ -180,7 +239,7 @@ func (s *Server) putKBRules(w http.ResponseWriter, r *http.Request) {
 // Every number comes from an aggregate SQL query, not the bounded list
 // window, so fading objects are counted regardless of page size.
 func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
-	store := &kbObjectStore{db: s.sup.db}
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
 	counts, err := store.statusCounts()
 	if err != nil {
 		fail(w, err)
@@ -197,7 +256,7 @@ func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
 		fail(w, err)
 		return
 	}
-	_, status, lastErr, rev := s.sup.kbStateView()
+	status, lastErr, rev, _ := s.kbResourceEngine().snapshot()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": status, "status_error": lastErr, "rev": rev,
@@ -215,7 +274,7 @@ func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
 		kinds = []string{k}
 	}
 	limit := kbQueryLimit(r, kbSearchDefaultLimit)
-	objs, err := (&kbObjectStore{db: s.sup.db}).listVisible(kinds, limit)
+	objs, err := (&kbObjectStore{db: s.kbResourceEngine().db}).listVisible(kinds, limit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -235,25 +294,25 @@ func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
-	store := &kbObjectStore{db: s.sup.db}
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
 	obj, err := store.get(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	prov, err := s.kbSourceViews(obj)
+	prov, err := s.kbSourceViewsContext(r.Context(), obj)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	links, err := (&kbCorrect{db: s.sup.db}).links(obj.ID, "")
+	links, err := (&kbCorrect{db: s.kbResourceEngine().db}).links(obj.ID, "")
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	notes := ""
 	if obj.Status != kbObjectTrashed {
-		notes, err = s.sup.kb.store.readNote(obj.ID)
+		notes, err = s.kbResourceEngine().store.readNote(obj.ID)
 		if err != nil {
 			fail(w, err)
 			return

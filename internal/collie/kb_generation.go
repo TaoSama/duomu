@@ -40,7 +40,7 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 // work. No connector, conversation history or import service is consulted.
 func (in *kbIngest) scheduleGeneration() error {
 	now := time.Now().Unix()
-	_, err := in.engine.sp.db.Exec(`INSERT OR IGNORE INTO kb_jobs
+	_, err := in.engine.db.Exec(`INSERT OR IGNORE INTO kb_jobs
 		(job_id,lane,object_id,dedupe_key,status,input_hash,created_at,updated_at)
 		SELECT lower(hex(randomblob(16))), lanes.lane, o.object_id,
 			lanes.lane || ':' || o.object_id || ':' || o.input_hash, 'pending', o.input_hash, ?, ?
@@ -61,7 +61,7 @@ func (in *kbIngest) scheduleGeneration() error {
 }
 
 func (in *kbIngest) retryGeneration() error {
-	_, err := in.engine.sp.db.Exec(`UPDATE kb_jobs SET status='pending', attempt=0, next_run_at=0, last_error=''
+	_, err := in.engine.db.Exec(`UPDATE kb_jobs SET status='pending', attempt=0, next_run_at=0, last_error=''
 		WHERE status IN ('pending','failed') AND last_error<>''
 			AND (status='pending' OR rowid=(
 				SELECT MAX(other.rowid) FROM kb_jobs other
@@ -76,7 +76,7 @@ func (in *kbIngest) retryGeneration() error {
 
 func (in *kbIngest) generationBound() bool {
 	cfg := in.engine.currentSettings()
-	return kbModelAvailable(in.engine.sp.s.kbModelHost(), cfg.ProviderID, cfg.Model)
+	return in.engine.hasModel(cfg)
 }
 
 var errKBGenerationIneligible = errors.New("archive is outside the current collection scope")
@@ -88,7 +88,7 @@ func (in *kbIngest) generationEligible(obj *kbObject, rules kbRules) error {
 		(obj.ExpireAt > 0 && obj.ExpireAt <= time.Now().Unix()) {
 		return errKBGenerationIneligible
 	}
-	events, err := storedKBEventsForObject(in.engine.sp.db, obj.ID)
+	events, err := storedKBEventsForObject(in.engine.db, obj.ID)
 	if err != nil {
 		return err
 	}
@@ -119,7 +119,7 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 	if err != nil {
 		return "", "", 0, err
 	}
-	rows, err := in.engine.sp.db.Query(`SELECT DISTINCT title FROM kb_objects
+	rows, err := in.engine.db.Query(`SELECT DISTINCT title FROM kb_objects
 		WHERE kind='topic' AND object_id LIKE 'auto-topic-%' AND status IN ('active','fading') AND sensitive=0
 			AND EXISTS (SELECT 1 FROM kb_generated g WHERE g.node_id=kb_objects.object_id AND g.source_id=?)
 		ORDER BY updated_at DESC LIMIT 30`, obj.ID)
@@ -303,7 +303,7 @@ func (in *kbIngest) storeGenerated(ctx context.Context, tx *sql.Tx, source *kbOb
 }
 
 func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject, raw json.RawMessage) error {
-	tx, err := in.engine.sp.db.BeginTx(ctx, nil)
+	tx, err := in.engine.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -315,6 +315,9 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 	if fresh.InputHash != job.InputHash || fresh.Status == kbObjectTrashed || fresh.Sensitive ||
 		(fresh.ExpireAt > 0 && fresh.ExpireAt <= time.Now().Unix()) {
 		return errKBGenerationIneligible
+	}
+	if err := completeKBClaim(tx, job); err != nil {
+		return err
 	}
 	switch job.Lane {
 	case kbLaneTopic:

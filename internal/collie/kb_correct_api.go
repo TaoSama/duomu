@@ -6,14 +6,14 @@ import "net/http"
 // browser/master identity; reads stay available to any authenticated caller
 // behind kbOnly, with private material filtered at the object level.
 func (s *Server) kbCorrectRoutes(mux *http.ServeMux) {
-	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.kbOnly(h))) }
+	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.kbResourceRoute(h, false)) }
 	human := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, s.auth(s.kbOnly(func(w http.ResponseWriter, r *http.Request) {
-			if !s.humanLeaderAction(w, r) {
+		mux.Handle(pattern, s.kbResourceRoute(func(w http.ResponseWriter, r *http.Request) {
+			if !s.kbHumanAction(w, r) {
 				return
 			}
 			h(w, r)
-		})))
+		}, false))
 	}
 
 	human("POST /api/kb/links/exclude", s.kbExcludeLink)
@@ -29,7 +29,7 @@ func (s *Server) kbCorrectRoutes(mux *http.ServeMux) {
 	human("POST /api/kb/entries/promote", s.kbPromote)
 }
 
-func (s *Server) kbCorrect() *kbCorrect { return &kbCorrect{db: s.sup.db} }
+func (s *Server) kbCorrect() *kbCorrect { return &kbCorrect{db: s.kbResourceEngine().db} }
 
 func (s *Server) kbExcludeLink(w http.ResponseWriter, r *http.Request) {
 	var b struct {
@@ -120,7 +120,7 @@ func (s *Server) kbMerge(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	mergeID, err := s.sup.mergeObjects(b.PrimaryID, b.MergedID, b.Kind)
+	mergeID, err := s.kbResourceEngine().mergeObjects(b.PrimaryID, b.MergedID, b.Kind)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -135,7 +135,7 @@ func (s *Server) kbUnmerge(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	if err := s.sup.unmerge(b.MergeID); err != nil {
+	if err := s.kbResourceEngine().unmerge(b.MergeID); err != nil {
 		fail(w, err)
 		return
 	}
@@ -149,7 +149,7 @@ func (s *Server) kbForgetSource(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	report, err := s.sup.forgetSource(b.Source)
+	report, err := s.kbResourceEngine().forgetSource(b.Source)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return

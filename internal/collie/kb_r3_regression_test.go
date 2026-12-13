@@ -74,7 +74,7 @@ func TestKBR3WorkbenchArchiveKeepsTailBeyondModelCap(t *testing.T) {
 	if err := sp.kb.ingest.drainDue(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	hits, err := sp.kbSearch(context.Background(), "TAIL-MARKER-R3", "", 20, false)
+	hits, err := sp.kb.kbSearch(context.Background(), "TAIL-MARKER-R3", "", 20, false)
 	if err != nil || len(hits) == 0 {
 		t.Fatalf("archival cap must preserve the document tail: %d hits err=%v", len(hits), err)
 	}
@@ -135,7 +135,7 @@ func TestKBR3ForgetAndPurgeRemoveSummaries(t *testing.T) {
 	if err := sp.kb.store.writeText(summary, "generated summary"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.forgetSource(ev.Source); err != nil {
+	if _, err := sp.kb.forgetSource(ev.Source); err != nil {
 		t.Fatal(err)
 	}
 	if sp.kb.store.exists(summary) {
@@ -167,7 +167,7 @@ func TestKBR3ForgetAndPurgeRemoveSummaries(t *testing.T) {
 	if _, err := sp.db.Exec(`UPDATE kb_objects SET expire_at=1 WHERE object_id=?`, target.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := sp.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
+	if err := sp.kb.purgeExpiredKBObjects(sp.kb.clock()); err != nil {
 		t.Fatal(err)
 	}
 	if sp.kb.store.exists(sum2) {
@@ -191,11 +191,11 @@ func TestKBR3UnmergeRestoresOriginalStateAndSelfLink(t *testing.T) {
 	if err := (&kbCorrect{db: sp.db}).upsertLink("fading-r3", "fading-r3", "related", kbLinkActive, kbWriterUser, ""); err != nil {
 		t.Fatal(err)
 	}
-	mergeID, err := sp.mergeObjects(primary.ID, fading.ID, kbKindTopic)
+	mergeID, err := sp.kb.mergeObjects(primary.ID, fading.ID, kbKindTopic)
 	if err != nil || mergeID == "" {
 		t.Fatalf("merge: %v", err)
 	}
-	if err := sp.unmerge(mergeID); err != nil {
+	if err := sp.kb.unmerge(mergeID); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := (&kbObjectStore{db: sp.db}).get(fading.ID)
@@ -211,7 +211,7 @@ func TestKBR3UnmergeRestoresOriginalStateAndSelfLink(t *testing.T) {
 		t.Fatal("self link must be restored")
 	}
 	// Idempotent second call.
-	if err := sp.unmerge(mergeID); err != nil {
+	if err := sp.kb.unmerge(mergeID); err != nil {
 		t.Fatalf("repeated unmerge: %v", err)
 	}
 }
@@ -248,10 +248,10 @@ func TestKBR3MentionAllAndNearMineFacts(t *testing.T) {
 	if err := ingest.drainDue(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	if hits, _ := sp.kbSearch(context.Background(), "atall-blocked-r3", "", 20, false); len(hits) != 0 {
+	if hits, _ := sp.kb.kbSearch(context.Background(), "atall-blocked-r3", "", 20, false); len(hits) != 0 {
 		t.Fatal("include_all=false must exclude an @all broadcast")
 	}
-	if hits, _ := sp.kbSearch(context.Background(), "direct-mention-r3", "", 20, false); len(hits) == 0 {
+	if hits, _ := sp.kb.kbSearch(context.Background(), "direct-mention-r3", "", 20, false); len(hits) == 0 {
 		t.Fatal("a direct mention must still be archived")
 	}
 

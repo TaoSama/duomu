@@ -273,7 +273,7 @@ collieApp.register(function* (shared) {
         route();
         return;
       }
-      if (typeof shared.kbOn === "function" && (0, shared.kbOn)()) {
+      if (shared.kbTabAvailable?.()) {
         const dest = sub === "map" ? "#/auto/kb/map" : "#/auto/kb";
         replaceHash(dest);
         route();
@@ -288,7 +288,7 @@ collieApp.register(function* (shared) {
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/(?:map|settings))?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (typeof shared.kbOn !== "function" || (0, shared.kbOn)() || !last.startsWith("#/auto/kb") || last === "#/auto/kb/settings");
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/(?:map|settings))?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (!shared.kbTabAvailable || shared.kbTabAvailable() || !last.startsWith("#/auto/kb") || last === "#/auto/kb/settings");
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -305,7 +305,7 @@ collieApp.register(function* (shared) {
       ? (id?.startsWith("memory?") ? "memory"
         : h === shared.legacyInboxPath ? "inbox"
         : activityRoute ? "events"
-        : id?.startsWith("kb") ? (id === "kb/settings" || (typeof shared.kbOn === "function" && (0, shared.kbOn)()) ? "kb" : "inbox")
+        : id?.startsWith("kb") ? (id === "kb/settings" || (shared.kbTabAvailable?.()) ? "kb" : "inbox")
         : id && autoTabs.has(id) ? id
         : id?.startsWith("hooks/") ? "hooks"
         : "")
@@ -315,7 +315,7 @@ collieApp.register(function* (shared) {
     // intentionally ungated so the experiment switch and rules stay reachable.
     if (next === "auto" && typeof id === "string" && id.startsWith("kb") &&
       id !== "kb/settings" &&
-      !(typeof shared.kbOn === "function" && (0, shared.kbOn)())) {
+      !shared.kbTabAvailable?.()) {
       id = "inbox";
       replaceHash("#/auto");
     }
