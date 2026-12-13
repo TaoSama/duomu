@@ -154,8 +154,13 @@ func TestLeaderUncertainRecheckRejectsFailedReceipts(t *testing.T) {
 		screen    string
 	}{
 		{name: "goal not active", primitive: "/goal", screen: "● No Active Goal found.\n"},
+		{name: "goal set failed", primitive: "/goal", screen: "● Goal set failed: permission denied\n"},
 		{name: "loop invalid expression", primitive: "/loop", screen: "● Scheduled job failed: invalid expression\n"},
 		{name: "loop failed status", primitive: "/loop", screen: "● Scheduled job failed\n"},
+		{name: "loop legacy failed id", primitive: "/loop", screen: "● Scheduled task failed.\n"},
+		{name: "loop not created without was", primitive: "/loop", screen: "● Scheduled job not created\n"},
+		{name: "loop was not created", primitive: "/loop", screen: "● Scheduled job was not created.\n"},
+		{name: "loop recurring task not created", primitive: "/loop", screen: "● Scheduled recurring task not created: permission denied\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, f, run := newUncertainLeaderForRecheck(t, tc.primitive, leaderActivationWindow+time.Second)

@@ -344,24 +344,41 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 	sp.reconcileLeader(ctx, run)
 }
 
-const leaderReceiptPrefix = `(?im)^[\s\x{00A0}]*[●•✓✔⏺⎿○]?[\s\x{00A0}]*`
-
-var (
-	leaderGoalReceipt = regexp.MustCompile(leaderReceiptPrefix + `(?:goal (?:set|created|started|updated|active|achieved)(?:[:.! ]|$)|new goal:).*$`)
-	// Claude's CronCreate id is crypto.randomUUID().slice(0,8): exactly eight
-	// lowercase hex chars, and its parenthesized schedule is a closed vocabulary
-	// ("Every ..."/"Weekdays ...") or the raw five-field cron. Antigravity prints
-	// "Scheduling N cron (<five-field cron>: <prompt>)". Validating the id and the
-	// cron fields keeps prose look-alikes (pending deployments, cron failures) from
-	// being treated as receipts. Claude pads the glyph with U+00A0, which RE2's
-	// \s does not match.
-	leaderLoopReceipt = regexp.MustCompile(leaderReceiptPrefix + `(?:scheduled (?:recurring )?(?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)|scheduled [0-9a-f]{8} \((?:every|weekdays|(?:[0-9*,/-]+ ){4}[0-9*,/-]+)|scheduling \d+ cron \((?:[0-9*,/-]+ ){4}[0-9*,/-]+).*$`)
+const (
+	leaderReceiptPrefix       = `(?im)^[\s\x{00A0}]*[●•✓✔⏺⎿○]?[\s\x{00A0}]*`
+	leaderCronExpression      = `[0-9*,/-]+(?:[ \t]+[0-9*,/-]+){4}`
+	leaderLoopSchedulePattern = `(?:(?:every[ \t]+(?:[0-9]+[ \t]+)?(?:minute|minutes|hour|hours|day|days|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekday|weekdays)|weekdays)\b[^)\n]*|` + leaderCronExpression + `)`
 )
 
-// Failure prose can start with the same "Scheduled job ..." words as a receipt.
-// Only inspect the prefix before the schedule/prompt parenthesis so a prompt
-// that merely mentions an error does not invalidate a real receipt.
-var leaderLoopFailure = regexp.MustCompile(leaderReceiptPrefix + `(?:scheduled|scheduling)\b[^(\n]*\b(?:failed|failure|error|invalid|unable|could not)\b`)
+var leaderGoalReceipt = regexp.MustCompile(leaderReceiptPrefix + `(?:goal (?:set|created|started|updated)(?::[ \t]*\S.*$|[ \t]*[.!]?[ \t]*$)|goal active objective:[ \t]*\S.*$|goal active[ \t]*[.!]?[ \t]*$|goal achieved(?:[ \t]*\([^)]*\).*)?$|new goal:[ \t]*\S.*$)`)
+
+// Each loop receipt shape validates the id and the text allowed after it. In
+// particular, failure sentences often begin with "Scheduled job ..." and must
+// not be parsed as an id followed by arbitrary prose. Claude's modern receipt
+// has an eight-hex id and a real schedule in parentheses; legacy task/job ids
+// have separate terminal and created/registered forms. Antigravity includes
+// the task prompt after the cron expression, where error words are valid.
+const (
+	leaderLegacyLoopIDPattern   = `(#?[a-z0-9][a-z0-9_-]*)`
+	leaderLegacyLoopCreatedTail = `[ \t]+(?:created|registered)[ \t]*[.!]?[ \t]*$`
+)
+
+var (
+	leaderScheduledLoopReceipt = regexp.MustCompile(leaderReceiptPrefix + `scheduled (?:recurring[ \t]+)?(?:task|job) ` + leaderLegacyLoopIDPattern + `(?:[ \t]*[.!]?[ \t]*$|` + leaderLegacyLoopCreatedTail + `)`)
+	leaderCronLoopReceipt      = regexp.MustCompile(leaderReceiptPrefix + `cron (?:task|job) ` + leaderLegacyLoopIDPattern + leaderLegacyLoopCreatedTail)
+)
+
+var leaderLegacyLoopReceipts = []*regexp.Regexp{leaderScheduledLoopReceipt, leaderCronLoopReceipt}
+
+var leaderLoopReceipts = []*regexp.Regexp{
+	regexp.MustCompile(leaderReceiptPrefix + `scheduled (?:(?:recurring[ \t]+)?(?:job|task)[ \t]+)?[0-9a-f]{8}[ \t]*\(` + leaderLoopSchedulePattern + `\).*$`),
+	regexp.MustCompile(leaderReceiptPrefix + `scheduling [0-9]+ cron \(` + leaderCronExpression + `(?::[^)\n]*)?\).*$`),
+}
+
+var leaderLoopFailureIDs = map[string]bool{
+	"failed": true, "failure": true, "error": true, "invalid": true,
+	"unable": true, "not": true,
+}
 
 func leaderHasScreenReceipt(primitive string) bool {
 	_, supported := leaderScreenEvidence(primitive, "")
@@ -373,15 +390,33 @@ func leaderNativeEvidence(run leaderRun, screen string) int {
 	return count
 }
 
+func leaderLegacyLoopID(line string) (string, bool) {
+	for _, receipt := range leaderLegacyLoopReceipts {
+		if match := receipt.FindStringSubmatch(line); match != nil {
+			return strings.TrimPrefix(strings.ToLower(match[1]), "#"), true
+		}
+	}
+	return "", false
+}
+
 func leaderScreenEvidence(primitive, screen string) (int, bool) {
 	switch primitive {
 	case "/goal":
 		return len(leaderGoalReceipt.FindAllStringIndex(screen, -1)) + strings.Count(screen, "◎ /goal active"), true
 	case "/loop":
 		count := 0
-		for _, line := range strings.Split(screen, "\n") {
-			if leaderLoopReceipt.MatchString(line) && !leaderLoopFailure.MatchString(line) {
-				count++
+		for _, line := range splitScreenLines(screen) {
+			if id, ok := leaderLegacyLoopID(line); ok {
+				if !leaderLoopFailureIDs[id] {
+					count++
+				}
+				continue
+			}
+			for _, receipt := range leaderLoopReceipts {
+				if receipt.MatchString(line) {
+					count++
+					break
+				}
 			}
 		}
 		return count, true
