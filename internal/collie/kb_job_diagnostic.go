@@ -2,8 +2,10 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,14 +27,26 @@ type kbInvalidResult struct{ error }
 
 func (e kbInvalidResult) Unwrap() error { return e.error }
 
+type kbModelResponseError struct {
+	error
+	details smallModelResponseDetails
+}
+
+func (e kbModelResponseError) Unwrap() error { return e.error }
+
 type kbJobDiagnostic struct {
-	Code       string `json:"last_error_code,omitempty"`
-	At         int64  `json:"last_error_at,omitempty"`
-	HTTPStatus int    `json:"last_error_http_status,omitempty"`
+	Code       string                     `json:"last_error_code,omitempty"`
+	At         int64                      `json:"last_error_at,omitempty"`
+	HTTPStatus int                        `json:"last_error_http_status,omitempty"`
+	Response   *smallModelResponseDetails `json:"-"`
 }
 
 func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 	d := kbJobDiagnostic{Code: kbJobErrorGeneric, At: at}
+	var replyErr kbModelResponseError
+	if errors.As(cause, &replyErr) {
+		d.Response = &replyErr.details
+	}
 	var resultErr kbInvalidResult
 	var callErr *smallModelCallError
 	switch {
@@ -88,7 +102,16 @@ func (d kbJobDiagnostic) encode() string {
 	if d.Code == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s%d:%s:%d", kbJobDiagnosticPrefix, d.At, d.Code, d.HTTPStatus)
+	base := fmt.Sprintf("%s%d:%s:%d", kbJobDiagnosticPrefix, d.At, d.Code, d.HTTPStatus)
+	if d.Response == nil {
+		return base
+	}
+	details, err := json.Marshal(d.Response)
+	if err != nil {
+		log.Printf("knowledge-base: encode response diagnostic: %v", err)
+		return base
+	}
+	return base + ":" + string(details)
 }
 
 func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
@@ -97,8 +120,8 @@ func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
 	}
 	legacy := kbJobDiagnostic{Code: kbJobErrorGeneric}
 	encoded, hasPrefix := strings.CutPrefix(value, kbJobDiagnosticPrefix)
-	parts := strings.SplitN(encoded, ":", 3)
-	if !hasPrefix || len(parts) != 3 {
+	parts := strings.SplitN(encoded, ":", 4)
+	if !hasPrefix || len(parts) < 3 {
 		return legacy
 	}
 	at, timeErr := strconv.ParseInt(parts[0], 10, 64)
@@ -116,5 +139,14 @@ func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
 	} else if status < 400 || status > 599 || code != kbJobHTTPError(status, code == kbJobErrorModelAbsent) {
 		return legacy
 	}
-	return kbJobDiagnostic{Code: code, At: at, HTTPStatus: status}
+	d := kbJobDiagnostic{Code: code, At: at, HTTPStatus: status}
+	if len(parts) == 4 {
+		var details smallModelResponseDetails
+		if err := json.Unmarshal([]byte(parts[3]), &details); err != nil {
+			log.Printf("knowledge-base: invalid stored response diagnostic")
+			return d
+		}
+		d.Response = &details
+	}
+	return d
 }
