@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -133,41 +134,31 @@ func kbContributionWindow(nodes string, nodeArgs ...any) (string, []any) {
 	return query, append(args, kbMapContributionsPerTopic)
 }
 
-// kbContributionPoints reads one contribution's points with the keys each
-// is looked up by and registered under: the stored points when the
-// contribution has them, else its rendering parsed back. A parsed line keys
-// on itself as written ("l:"), since a text ending in a parenthesis cannot be
-// told from a reason. A stored point keys on its text ("s:") and also answers
-// to its written form ("w:"), so an older rendering of the same point joins
-// it (a stored text matching the line exactly first), while two stored points
-// that only render alike stay apart.
+// kbContributionPoints reads one contribution's points: the stored points
+// when the contribution has them, else its rendering parsed back.
 func kbContributionPoints(body, stored string) (kbContribution, error) {
+	if stored == "" {
+		return kbContribution{points: parseKBTopicContribution(body)}, nil
+	}
 	var points []KBPoint
-	if stored != "" {
-		if err := json.Unmarshal([]byte(stored), &points); err != nil {
-			return kbContribution{}, err
-		}
-	} else {
-		points = parseKBTopicContribution(body)
+	if err := json.Unmarshal([]byte(stored), &points); err != nil {
+		return kbContribution{}, err
 	}
-	c := kbContribution{points: points, lookup: make([][]string, len(points)), register: make([][]string, len(points))}
-	for i, p := range points {
-		written := p.Text
-		if p.Why != "" {
-			written += "（" + p.Why + "）"
-		}
-		if stored == "" {
-			c.lookup[i], c.register[i] = []string{"l:" + written, "s:" + written, "w:" + written}, []string{"l:" + written}
-		} else {
-			c.lookup[i], c.register[i] = []string{"s:" + p.Text, "l:" + written}, []string{"s:" + p.Text, "w:" + written}
-		}
-	}
-	return c, nil
+	return kbContribution{points: points, structured: true}, nil
 }
 
 type kbContribution struct {
-	points           []KBPoint
-	lookup, register [][]string
+	points     []KBPoint
+	structured bool
+}
+
+// kbWritten is a point as topic_summary.md writes it before the day: the
+// text, then the reason in parentheses. Keep it in step with the template.
+func kbWritten(p KBPoint) string {
+	if p.Why == "" {
+		return p.Text
+	}
+	return p.Text + "（" + p.Why + "）"
 }
 
 // kbMapTopics returns every visible topic with its points. The same point
@@ -203,68 +194,125 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	pointAt := map[string]int{}
+	type contribution struct {
+		topic          int
+		sourceID, kind string
+		points         []KBPoint
+	}
+	var stored, legacy []contribution
 	linked := map[string]bool{}
 	parsed := map[string]kbContribution{}
 	for rows.Next() {
-		var nodeID, sourceID, sourceKind, sourceTitle, body, stored string
-		if err := rows.Scan(&nodeID, &sourceID, &sourceKind, &sourceTitle, &body, &stored); err != nil {
+		var nodeID, sourceID, sourceKind, sourceTitle, body, points string
+		if err := rows.Scan(&nodeID, &sourceID, &sourceKind, &sourceTitle, &body, &points); err != nil {
 			return nil, err
 		}
 		i, ok := index[nodeID]
 		if !ok {
 			continue
 		}
-		topic := &topics[i]
 		// Only archives the sources list names are cited, as there.
-		named := kbRawKinds[sourceKind]
-		if named && !linked[nodeID+"\x00"+sourceID] {
+		if kbRawKinds[sourceKind] && !linked[nodeID+"\x00"+sourceID] {
 			linked[nodeID+"\x00"+sourceID] = true
-			topic.Links = append(topic.Links, kbMapLink{Kind: sourceKind, ID: sourceID, Name: sourceTitle})
+			topics[i].Links = append(topics[i].Links, kbMapLink{Kind: sourceKind, ID: sourceID, Name: sourceTitle})
 		}
 		// Archives repeating a body share its reading.
-		key := nodeID + "\x00" + body + "\x00" + stored
-		read, ok := parsed[key]
+		key := nodeID + "\x00" + body + "\x00" + points
+		c, ok := parsed[key]
 		if !ok {
 			var err error
-			if read, err = kbContributionPoints(body, stored); err != nil {
+			if c, err = kbContributionPoints(body, points); err != nil {
 				return nil, fmt.Errorf("topic %s contribution from %s: %w", nodeID, sourceID, err)
 			}
-			parsed[key] = read
+			parsed[key] = c
 		}
-		for k, p := range read.points {
-			scope := nodeID + "\x00" + strings.Join(p.Path, "/") + "\x00"
+		if c.structured {
+			stored = append(stored, contribution{i, sourceID, sourceKind, c.points})
+		} else {
+			legacy = append(legacy, contribution{i, sourceID, sourceKind, c.points})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	cite := func(c contribution, at int, p KBPoint) {
+		point := &topics[c.topic].Points[at]
+		// Days are YYYY-MM-DD, so the latest compares greatest.
+		if p.When > point.When {
+			point.When = p.When
+		}
+		if kbRawKinds[c.kind] && !slices.ContainsFunc(point.Sources, func(r kbMapSourceRef) bool { return r.ID == c.sourceID }) {
+			point.Sources = append(point.Sources, kbMapSourceRef{Kind: c.kind, ID: c.sourceID, Day: p.When})
+		}
+	}
+	add := func(c contribution, id string, p KBPoint) int {
+		path := p.Path
+		if path == nil {
+			path = []string{}
+		}
+		topic := &topics[c.topic]
+		topic.Points = append(topic.Points, kbMapPoint{
+			ID: id, Path: path, Kind: p.Kind, Text: p.Text, Why: p.Why, When: p.When, Sources: []kbMapSourceRef{},
+		})
+		return len(topic.Points) - 1
+	}
+	scopeOf := func(c contribution, p KBPoint) string {
+		return strconv.Itoa(c.topic) + "\x00" + strings.Join(p.Path, "/") + "\x00"
+	}
+	// Stored points settle which points there are, merging on their text.
+	byText := map[string]int{}
+	byWritten := map[string][]int{}
+	for _, c := range stored {
+		for _, p := range c.points {
+			scope := scopeOf(c, p)
+			at, seen := byText[scope+p.Text]
+			if !seen {
+				at = add(c, kbHash(topics[c.topic].ID, scope, "s:"+p.Text), p)
+				byText[scope+p.Text] = at
+			}
+			if w := scope + kbWritten(p); !slices.Contains(byWritten[w], at) {
+				byWritten[w] = append(byWritten[w], at)
+			}
+			cite(c, at, p)
+		}
+	}
+	// A line of an older rendering cannot tell a text ending in a parenthesis
+	// or a day from a reason or a day, so it joins the stored point whose text
+	// is exactly the line, else the one stored point written as the line, else
+	// the same line from other older renderings; it never joins two stored
+	// points together.
+	byLine := map[string]int{}
+	for _, c := range legacy {
+		for _, p := range c.points {
+			scope, written := scopeOf(c, p), kbWritten(p)
+			lines := []string{written}
+			if p.When != "" {
+				lines = append(lines, written+" · "+p.When)
+			}
 			at, seen := -1, false
-			for _, alias := range read.lookup[k] {
-				if at, seen = pointAt[scope+alias]; seen {
+			for i, line := range lines {
+				if at, seen = byText[scope+line]; !seen {
+					if same := byWritten[scope+line]; len(same) == 1 {
+						at, seen = same[0], true
+					}
+				}
+				if seen {
+					if i > 0 {
+						p.When = "" // the "day" was the end of the text
+					}
 					break
 				}
 			}
 			if !seen {
-				at = len(topic.Points)
-				path := p.Path
-				if path == nil {
-					path = []string{}
+				if at, seen = byLine[scope+written]; !seen {
+					at = add(c, kbHash(topics[c.topic].ID, scope, "l:"+written), p)
+					byLine[scope+written] = at
 				}
-				topic.Points = append(topic.Points, kbMapPoint{
-					ID: kbHash(scope + read.register[k][0]), Path: path,
-					Kind: p.Kind, Text: p.Text, Why: p.Why, When: p.When, Sources: []kbMapSourceRef{},
-				})
 			}
-			for _, alias := range read.register[k] {
-				pointAt[scope+alias] = at
-			}
-			point := &topic.Points[at]
-			// Days are YYYY-MM-DD, so the latest compares greatest.
-			if p.When > point.When {
-				point.When = p.When
-			}
-			if named && !slices.ContainsFunc(point.Sources, func(r kbMapSourceRef) bool { return r.ID == sourceID }) {
-				point.Sources = append(point.Sources, kbMapSourceRef{Kind: sourceKind, ID: sourceID, Day: p.When})
-			}
+			cite(c, at, p)
 		}
 	}
-	return topics, rows.Err()
+	return topics, nil
 }
 
 func (s *Server) kbMap(w http.ResponseWriter, _ *http.Request) {

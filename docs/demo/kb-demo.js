@@ -36,6 +36,10 @@
   };
   const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
+  const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
+  const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" };
+  const demoFetch = window.fetch.bind(window);
+
   // Topic points for the knowledge map, as GET /api/kb/map serves them.
   const pt = (id, path, kind, text, extra = {}) => ({ id, path, kind, text, sources: [{ kind: "chat", id: "chat-weekly" }], ...extra });
   const mockMap = { topics: [
@@ -62,10 +66,6 @@
       pt("r2", [], "fact", "免打扰的群默认不采集", { sources: [] }),
     ] },
   ] };
-
-  const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
-  const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" };
-  const demoFetch = window.fetch.bind(window);
 
   window.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href);

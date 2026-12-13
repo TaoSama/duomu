@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -103,8 +104,8 @@ func TestKBMapServesTopicPointsWithTheirArchives(t *testing.T) {
 		!reflect.DeepEqual(first.Sources, []kbMapSourceRef{{Kind: kbKindChat, ID: "chat-new", Day: "2026-11-01"}, {Kind: kbKindChat, ID: "chat-old", Day: "2026-12-01"}}) {
 		t.Fatalf("merged point: %+v", first)
 	}
-	// Same-age archives tie-break by id: chat-new, project-x, then chat-old.
-	if a.Points[1].Kind != "question" || len(a.Points[1].Sources) != 0 || a.Points[1].Path == nil || a.Points[2].Kind != "pitfall" {
+	// Stored points come first (chat-new, then chat-old), then project-x's rendering.
+	if a.Points[1].Kind != "pitfall" || a.Points[2].Kind != "question" || len(a.Points[2].Sources) != 0 || a.Points[2].Path == nil {
 		t.Fatalf("other points: %+v", a.Points[1:])
 	}
 	if !reflect.DeepEqual(a.Links, []kbMapLink{{Kind: kbKindChat, ID: "chat-new", Name: "新群"}, {Kind: kbKindChat, ID: "chat-old", Name: "旧群"}}) {
@@ -165,71 +166,98 @@ func TestKBMapAndSummaryShareTheContributionWindow(t *testing.T) {
 }
 
 // A text ending in a parenthesis and a reason render alike. New contributions
-// keep their points, and old renderings never merge on a guessed text.
+// keep their points, and an older rendering, newer or older than them, never
+// merges two of them or merges on a guessed text.
 func TestKBMapKeepsParenthesizedTextsApart(t *testing.T) {
-	sp, call := newKBTestEnv(t)
-	startKBEngine(t, sp)
-	source := &kbObject{ID: "chat-p", Kind: kbKindChat, Path: "p/chat-p", Title: "群", InputHash: "h"}
-	if _, err := sp.db.Exec(`INSERT INTO kb_objects(object_id,kind,path,title,status,updated_at,input_hash) VALUES(?,?,?,?,?,?,?)`,
-		source.ID, source.Kind, source.Path, source.Title, kbObjectActive, time.Now().Unix(), source.InputHash); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := sp.db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := `{"points":[
-		{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持（安卓）"},
-		{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持（苹果）"},
-		{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持","why":"苹果"},
-		{"topic":"平台","kind":"fact","path":["客户端"],"text":"兼容","why":"旧版"},
-		{"topic":"平台","kind":"decision","text":"发布 · 2026-12-01","when":"2026-12-02"}]}`
-	if err := sp.kb.ingest.applyTopics(t.Context(), tx, source, json.RawMessage(raw)); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	// An older contribution with only its rendering: the same two lines.
-	var node string
-	if err := sp.db.QueryRow(`SELECT node_id FROM kb_generated WHERE source_id=?`, source.ID).Scan(&node); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sp.db.Exec(`INSERT INTO kb_objects(object_id,kind,path,title,status,updated_at) VALUES('chat-old','chat','p/chat-old','旧群','active',0)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sp.db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,updated_at) VALUES(?,?,?,?,0)`,
-		node, "chat-old", kbDerivedLinkRelation, kbLinkActive); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sp.db.Exec(`INSERT INTO kb_generated(node_id,source_id,input_hash,body) VALUES(?,?,?,?)`,
-		node, "chat-old", "h", "# 平台\n\n## 客户端\n- 【事实】支持（安卓）\n- 【事实】支持（苹果）\n- 【事实】支持（鸿蒙）\n- 【事实】兼容（旧版）\n"); err != nil {
-		t.Fatal(err)
-	}
-	res := call("GET", "/api/kb/map", nil)
-	var got struct {
-		Topics []kbMapTopic `json:"topics"`
-	}
-	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got.Topics) != 1 {
-		t.Fatalf("map: %v %s", err, res.Body)
-	}
-	type row struct {
-		Text, Why, When string
-		Sources         int
-	}
-	var rows []row
-	for _, p := range got.Topics[0].Points {
-		rows = append(rows, row{p.Text, p.Why, p.When, len(p.Sources)})
-	}
-	// Each old line joins the new points written the same way (支持（苹果）
-	// reads as both the text and the text with its reason), never merging on
-	// the guessed text 支持; the newer contribution's reading wins.
-	want := []row{
-		{"发布 · 2026-12-01", "", "2026-12-02", 1},
-		{"支持（安卓）", "", "", 2}, {"支持（苹果）", "", "", 2}, {"支持", "苹果", "", 1}, {"兼容", "旧版", "", 2},
-		{"支持", "鸿蒙", "", 1},
-	}
-	if !reflect.DeepEqual(rows, want) {
-		t.Fatalf("points:\n got %+v\nwant %+v", rows, want)
+	for _, order := range []struct {
+		name               string
+		structured, legacy int64
+	}{{"stored newer", 0, -3600}, {"rendering newer", -3600, -60}} {
+		t.Run(order.name, func(t *testing.T) {
+			sp, call := newKBTestEnv(t)
+			startKBEngine(t, sp)
+			now := time.Now().Unix()
+			source := &kbObject{ID: "chat-p", Kind: kbKindChat, Path: "p/chat-p", Title: "群", InputHash: "h"}
+			exec := func(q string, args ...any) {
+				t.Helper()
+				if _, err := sp.db.Exec(q, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`INSERT INTO kb_objects(object_id,kind,path,title,status,updated_at,input_hash) VALUES(?,?,?,?,?,?,?)`,
+				source.ID, source.Kind, source.Path, source.Title, kbObjectActive, now, source.InputHash)
+			tx, err := sp.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := `{"points":[
+				{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持（安卓）"},
+				{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持（苹果）"},
+				{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持","why":"苹果"},
+				{"topic":"平台","kind":"fact","path":["客户端"],"text":"兼容","why":"旧版"},
+				{"topic":"平台","kind":"decision","text":"发布 · 2026-12-01","when":"2026-12-02"}]}`
+			if err := sp.kb.ingest.applyTopics(t.Context(), tx, source, json.RawMessage(raw)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			exec(`UPDATE kb_objects SET updated_at=? WHERE object_id=?`, now+order.structured, source.ID)
+			var node string
+			if err := sp.db.QueryRow(`SELECT node_id FROM kb_generated WHERE source_id=?`, source.ID).Scan(&node); err != nil {
+				t.Fatal(err)
+			}
+			// A second stored contribution: 兼容 with another reason, and a text that ends like a day.
+			second, err := json.Marshal([]KBPoint{
+				{Kind: "fact", Path: []string{"客户端"}, Text: "兼容", Why: "新版"},
+				{Kind: "fact", Path: []string{"客户端"}, Text: "上线 · 2026-12-05"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			exec(`INSERT INTO kb_objects(object_id,kind,path,title,status,updated_at) VALUES('chat-q','chat','p/chat-q','另一群','active',?)`, now+order.structured-1)
+			exec(`INSERT INTO kb_links(from_id,to_id,relation,state,updated_at) VALUES(?,?,?,?,0)`, node, "chat-q", kbDerivedLinkRelation, kbLinkActive)
+			exec(`INSERT INTO kb_generated(node_id,source_id,input_hash,body,points) VALUES(?,?,?,?,?)`, node, "chat-q", "h",
+				"# 平台\n\n## 客户端\n- 【事实】兼容（新版）\n- 【事实】上线 · 2026-12-05\n", string(second))
+			// An archive whose contribution has only its rendering.
+			exec(`INSERT INTO kb_objects(object_id,kind,path,title,status,updated_at) VALUES('chat-old','chat','p/chat-old','旧群','active',?)`, now+order.legacy)
+			exec(`INSERT INTO kb_links(from_id,to_id,relation,state,updated_at) VALUES(?,?,?,?,0)`, node, "chat-old", kbDerivedLinkRelation, kbLinkActive)
+			exec(`INSERT INTO kb_generated(node_id,source_id,input_hash,body) VALUES(?,?,?,?)`, node, "chat-old", "h",
+				"# 平台\n\n## 客户端\n- 【事实】支持（安卓）\n- 【事实】支持（苹果）\n- 【事实】支持（鸿蒙）\n- 【事实】兼容（旧版） · 2026-12-03\n- 【事实】兼容（新版）\n- 【事实】上线 · 2026-12-05\n")
+
+			res := call("GET", "/api/kb/map", nil)
+			var got struct {
+				Topics []kbMapTopic `json:"topics"`
+			}
+			if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || len(got.Topics) != 1 {
+				t.Fatalf("map: %v %s", err, res.Body)
+			}
+			type row struct{ Text, Why, When, Sources string }
+			var rows []row
+			for _, p := range got.Topics[0].Points {
+				var ids []string
+				for _, s := range p.Sources {
+					ids = append(ids, s.ID)
+				}
+				slices.Sort(ids)
+				rows = append(rows, row{p.Text, p.Why, p.When, strings.Join(ids, ",")})
+			}
+			// Each old line joins the stored point with exactly its text (支持（苹果）,
+			// and 上线 · 2026-12-05 though it reads as a day), else the one stored
+			// point it renders as (兼容 by either reason, keeping the later day),
+			// else stands alone (支持（鸿蒙） read as text plus reason).
+			want := []row{
+				{"发布 · 2026-12-01", "", "2026-12-02", "chat-p"},
+				{"支持（安卓）", "", "", "chat-old,chat-p"},
+				{"支持（苹果）", "", "", "chat-old,chat-p"},
+				{"支持", "苹果", "", "chat-p"},
+				{"兼容", "旧版", "2026-12-03", "chat-old,chat-p,chat-q"},
+				{"上线 · 2026-12-05", "", "", "chat-old,chat-q"},
+				{"支持", "鸿蒙", "", "chat-old"},
+			}
+			if !reflect.DeepEqual(rows, want) {
+				t.Fatalf("points:\n got %+v\nwant %+v", rows, want)
+			}
+		})
 	}
 }
