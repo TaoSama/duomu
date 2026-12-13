@@ -30,12 +30,10 @@
     "leader.mode": ["Leader 模式", "Leader mode"],
     "leader.maxChildren": ["单任务并发上限", "Max concurrent sub-sessions"],
     "leader.maxHelp": ["单个 Leader 同时运行的子会话数量，默认 {def}。新任务使用保存后的上限。", "Max concurrent child sessions per Leader (default {def}). Applies to new tasks after saving."],
-    "leader.syntax1": ["<code>/goal 任务</code> · <code>/loop 任务</code> · <code>/ultracode 任务</code>", "<code>/goal task</code> · <code>/loop task</code> · <code>/ultracode task</code>"],
-    "leader.syntax2": ["可在命令后加 alias，例如 <code>/goal alias 任务</code>。省略时沿用「派活 Agent」，可在任务里指定电脑。", "Optionally add an alias after the command, e.g. <code>/goal alias task</code>. Defaults to the dispatch agent; specify a computer in the task if needed."],
-    "leader.syntax3": ["<code>/goal ccx 去 macbook 执行发布验收</code>", "<code>/goal ccx run release verification on macbook</code>"],
-    "leader.syntaxGoal": ["<code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。", "<code>/goal</code> drives toward a goal, spawning sub-tasks until verified."],
-    "leader.syntaxLoop": ["<code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。", "<code>/loop</code> repeats on a schedule (maps to <code>/schedule</code> on Antigravity)."],
-    "leader.syntaxUltra": ["<code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。", "<code>/ultracode</code> runs Claude native workflow orchestration in parallel with progress."],
+    "leader.syntaxRule": ["默认沿用「派活 Agent」与电脑；可在命令后加启动配置名，或直接指定电脑（如 <code>/goal 在 laptop 执行构建检查</code>）。", "Uses the dispatch agent and computer by default; add a launch profile after the command or name a computer directly (e.g. <code>/goal run build checks on laptop</code>)."],
+    "leader.syntaxGoal": ["<code>/goal 任务</code><span>围绕目标持续推进，按需派子会话直到验收</span>", "<code>/goal task</code><span>Works toward the goal, spawning child sessions until verified</span>"],
+    "leader.syntaxLoop": ["<code>/loop 任务</code><span>按周期自动重复执行（Antigravity 转为 <code>/schedule</code>）</span>", "<code>/loop task</code><span>Repeats on a schedule (maps to <code>/schedule</code> on Antigravity)</span>"],
+    "leader.syntaxUltra": ["<code>/ultracode 任务</code><span>调用 Claude 原生工作流并行编排</span>", "<code>/ultracode task</code><span>Runs Claude native workflow orchestration in parallel</span>"],
     "leader.limitErr": ["单任务并发上限须为 {min} 至 {max} 的整数", "Concurrency limit must be an integer between {min} and {max}"],
 
     // Automation Settings form
