@@ -20,7 +20,7 @@ var leaderLoopCancelled = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(
 func (sp *Super) stopLeaderLoop(ctx context.Context, run leaderRun) (closePane bool, evidence string) {
 	h := sp.s.herdr
 	look, screen, ok := h.lookPrompt(ctx, run.Pane, "")
-	if ok && leaderLoopCancelled.MatchString(screen) && leaderEmptyInput(screen, run.Kind) {
+	if ok && leaderLoopCancelled.MatchString(screen) && h.leaderEmptyInput(ctx, run.Pane, run.Kind) {
 		return true, ""
 	}
 	now := time.Now()
@@ -36,7 +36,7 @@ func (sp *Super) stopLeaderLoop(ctx context.Context, run leaderRun) (closePane b
 		}
 	}
 	if run.CancelSent || !ok || now.Sub(run.CancelAttempt) < leaderStopRetry ||
-		(look.status != "idle" && look.status != "done") || !leaderEmptyInput(screen, run.Kind) || h.ScreenAsks(ctx, run.Pane) {
+		(look.status != "idle" && look.status != "done") || !h.leaderEmptyInput(ctx, run.Pane, run.Kind) || h.ScreenAsks(ctx, run.Pane) {
 		return false, ""
 	}
 	run.CancelAttempt = now

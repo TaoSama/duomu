@@ -33,7 +33,9 @@ func (sp *Super) leaderLaunchArgs(run leaderRun) []string {
 	brief := leaderBrief(cmd, run.ID, run.Parent != "", run.Primitive == "/loop", run.Primitive != "/ultracode")
 	switch run.Kind {
 	case "claude":
-		return append(args, "--append-system-prompt", brief, "--allowedTools", strings.Join(collieAllow(bin), ","))
+		// herdr rejects agent.start args containing embedded newlines.
+		singleLine := strings.ReplaceAll(strings.ReplaceAll(brief, "\r\n", " "), "\n", " ")
+		return append(args, "--append-system-prompt", singleLine, "--allowedTools", strings.Join(collieAllow(bin), ","))
 	case "codex":
 		b, err := json.Marshal(brief)
 		if err != nil {
@@ -132,8 +134,8 @@ func (sp *Super) deliverLeaderOp(parent context.Context, run leaderRun, op leade
 	ctx, cancel := context.WithTimeout(parent, leaderActivationWindow)
 	defer cancel()
 	h := sp.s.herdr
-	look, screen, ok := h.lookPrompt(ctx, run.Pane, "")
-	if !ok || (look.status != "idle" && look.status != "done") || !leaderEmptyInput(screen, run.Kind) || h.ScreenAsks(ctx, run.Pane) {
+	look, _, ok := h.lookPrompt(ctx, run.Pane, "")
+	if !ok || (look.status != "idle" && look.status != "done") || !h.leaderEmptyInput(ctx, run.Pane, run.Kind) || h.ScreenAsks(ctx, run.Pane) {
 		return
 	}
 	if !sp.beginLeaderDelivery(op, run) {

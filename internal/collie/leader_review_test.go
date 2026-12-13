@@ -241,3 +241,118 @@ func TestLeaderReadyTimeoutCleansUnusablePane(t *testing.T) {
 		t.Fatalf("ready timeout: %+v", failed)
 	}
 }
+
+func TestLeaderEmptyInputAcceptsPlaceholdersAndRejectsDrafts(t *testing.T) {
+	tests := []struct {
+		name, kind, screen string
+		want               bool
+	}{
+		{
+			name:   "codex dimmed placeholder",
+			kind:   "codex",
+			screen: "  >_ OpenAI Codex (v0.173.0)\n\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m\n",
+			want:   true,
+		},
+		{
+			name:   "codex bare prompt",
+			kind:   "codex",
+			screen: "›\n",
+			want:   true,
+		},
+		{
+			name:   "codex typed draft",
+			kind:   "codex",
+			screen: "\x1b[0m\x1b[1m›\x1b[0m fix failing test\n",
+			want:   false,
+		},
+		{
+			name:   "claude empty with inverse cursor",
+			kind:   "claude",
+			screen: "──────\n❯\u00a0\x1b[0m\x1b[7m \x1b[0m\n──────\n",
+			want:   true,
+		},
+		{
+			name:   "claude ansi suggestion placeholder",
+			kind:   "claude",
+			screen: "──────\n❯ \x1b[7mT\x1b[0m\x1b[2mry \"check build\"\x1b[0m\n──────\n",
+			want:   true,
+		},
+		{
+			name:   "claude typed draft",
+			kind:   "claude",
+			screen: "──────\n❯ fix build\x1b[7m \x1b[0m\n──────\n",
+			want:   false,
+		},
+		{
+			name:   "agy gray mode hint",
+			kind:   "agy",
+			screen: "──────\n\x1b[0m\x1b[38;5;12m> \x1b[0m\x1b[38;5;8mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[0m\n──────\n",
+			want:   true,
+		},
+		{
+			name:   "agy typed draft",
+			kind:   "agy",
+			screen: "──────\n> check status\n──────\n",
+			want:   false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := leaderEmptyInput(tc.screen, tc.kind); got != tc.want {
+				t.Fatalf("leaderEmptyInput(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLeaderActivateCodexPlaceholderAndNativeReceipts(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	reviewLeaderSetup(t, sp)
+
+	run := addLeaderTreeRun(t, sp, "codex-goal", "")
+	run.Kind, run.Primitive, run.Native = "codex", "/goal", "/goal check build"
+	run.State, run.Workspace, run.ReadyAt = "ready", "wcodex", time.Now()
+	pane := f.add(run.Workspace, run.Name, run.Name, "codex", "/")
+	run.Pane = pane
+	f.panes[pane].screen = "\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m\n"
+	if err := sp.saveLeaderLocked(&run, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	sp.activateLeader(t.Context(), run)
+	if f.count("agent.prompt") != 1 {
+		t.Fatalf("agent.prompt calls = %d, want 1 (codex dimmed placeholder must count as empty)", f.count("agent.prompt"))
+	}
+
+	// A real typed draft (non-dim) must still hold activation back.
+	draft := addLeaderTreeRun(t, sp, "codex-draft", "")
+	draft.Kind, draft.Primitive, draft.Native = "codex", "/goal", "/goal check build"
+	draft.State, draft.Workspace, draft.ReadyAt = "ready", "wdraft", time.Now()
+	draftPane := f.add(draft.Workspace, draft.Name, draft.Name, "codex", "/")
+	draft.Pane = draftPane
+	f.panes[draftPane].screen = "\x1b[0m\x1b[1m›\x1b[0m unsent user draft\n"
+	if err := sp.saveLeaderLocked(&draft, nil); err != nil {
+		t.Fatal(err)
+	}
+	sp.activateLeader(t.Context(), draft)
+	if f.count("agent.prompt") != 1 {
+		t.Fatalf("agent.prompt calls = %d, want 1 (typed draft must block activation)", f.count("agent.prompt"))
+	}
+
+	f.panes[pane].screen = "• Goal active Objective: check build\n\n• OK\n\n› Ask Codex to do anything\n"
+	sp.reconcileLeader(t.Context(), sp.leaders.runs[run.ID])
+	if got := sp.leaders.runs[run.ID]; got.State != "running" {
+		t.Fatalf("reconcileLeader state = %q (%q), want running for Codex Goal active receipt", got.State, got.Evidence)
+	}
+
+	for _, line := range []string{
+		"• Goal active Objective: check build",
+		"✔ Goal achieved (3s · 1 turn · 66 tokens)",
+		"  ⎿  Goal set: check build",
+	} {
+		if leaderNativeEvidence(leaderRun{Primitive: "/goal"}, line) == 0 {
+			t.Errorf("leaderNativeEvidence(/goal) missed receipt line %q", line)
+		}
+	}
+}

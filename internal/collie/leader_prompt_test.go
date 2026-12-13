@@ -29,6 +29,9 @@ func TestLeaderPromptMatchesRunType(t *testing.T) {
 					t.Fatal("missing Claude system prompt")
 				}
 				prompt = args[i+1]
+				if strings.ContainsAny(prompt, "\r\n") {
+					t.Fatalf("Claude --append-system-prompt must be single-line for herdr shell encoding: %q", prompt)
+				}
 			} else {
 				raw, ok := strings.CutPrefix(args[len(args)-1], "developer_instructions=")
 				if !ok {

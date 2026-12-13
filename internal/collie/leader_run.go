@@ -264,23 +264,22 @@ func (sp *Super) closeLeader(ctx context.Context, run leaderRun) {
 }
 
 func leaderEmptyInput(screen, kind string) bool {
-	lines := strings.Split(screen, "\n")
-	if kind == "claude" {
-		_, empty, ok := claudeEffortPrompt(screen)
-		return ok && empty
+	empty, found := workerInputState(screen, kind)
+	return found && empty
+}
+
+func (h *Herdr) leaderEmptyInput(ctx context.Context, pane, kind string) bool {
+	res, err := h.Read(ctx, pane, "visible", "ansi", 0)
+	if err != nil {
+		return false
 	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		if isPromptLine(lines[i]) {
-			return emptyBoxRe.MatchString(lines[i])
-		}
-	}
-	return false
+	return leaderEmptyInput(res.Text, kind)
 }
 
 func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 	h := sp.s.herdr
 	look, screen, ok := h.lookPrompt(ctx, run.Pane, "")
-	if !ok || (look.status != "idle" && look.status != "done") || !leaderEmptyInput(screen, run.Kind) || h.ScreenAsks(ctx, run.Pane) {
+	if !ok || (look.status != "idle" && look.status != "done") || !h.leaderEmptyInput(ctx, run.Pane, run.Kind) || h.ScreenAsks(ctx, run.Pane) {
 		readyAt := run.ReadyAt
 		if readyAt.IsZero() {
 			readyAt = run.Created
@@ -317,7 +316,7 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 }
 
 var (
-	leaderGoalReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:goal (?:set|created|started|updated)(?:[:.! ]|$)|new goal:).*$`)
+	leaderGoalReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:goal (?:set|created|started|updated|active|achieved)(?:[:.! ]|$)|new goal:).*$`)
 	leaderLoopReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)).*$`)
 )
 
