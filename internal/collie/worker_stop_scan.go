@@ -109,7 +109,7 @@ func agentStopLine(screen, summary string) string {
 			}
 		}
 		trimmed := strings.Trim(full, "⎿⏺●•✗✘⚠■│∷ ")
-		if trimmed == "" || strings.Contains(summary, trimmed) {
+		if trimmed == "" || strings.Contains(normalizeStopProse(summary), normalizeStopProse(trimmed)) {
 			if topLevel && isAssistantOutputLine(line) {
 				cands = nil
 			}
@@ -135,6 +135,16 @@ func isClaudeIndentedStop(raw, line string) bool {
 
 func isAssistantOutputLine(line string) bool {
 	return strings.HasPrefix(line, "⏺") || strings.HasPrefix(line, "●") || strings.HasPrefix(line, "•")
+}
+
+// normalizeStopProse strips inline Markdown marks and folds whitespace so a
+// TUI-rendered line (which drops backticks and soft-wraps at the column width)
+// can be aligned with the raw JSONL summary that kept the original marks.
+func normalizeStopProse(s string) string {
+	for _, mark := range []string{"`", "*", "_"} {
+		s = strings.ReplaceAll(s, mark, "")
+	}
+	return strings.Join(strings.Fields(s), " ")
 }
 
 const explicitStopMarkerCutset = "■∷⚠⎿✗✘"
@@ -304,6 +314,12 @@ func isWorkerStopLine(raw, line string) bool {
 		if !workerHardQuotaContextRe.MatchString(line) && !hasExplicitStopMarker(line) {
 			return false
 		}
+	}
+	// Assistant bullets only carry a real stop when the CLI rendered an
+	// explicit diagnostic; status codes mentioned inside ordinary prose are
+	// the work talking about failures, not the agent stopping on one.
+	if isAssistantOutputLine(line) && !isExplicitStopLine(line) {
+		return false
 	}
 	if workerStopRe.MatchString(line) {
 		return true
