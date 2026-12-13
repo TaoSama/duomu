@@ -115,7 +115,10 @@ func (s *reportOutboxSender) sendClaimed(item reportOutboxItem) (reportAck, erro
 		return ack, nil
 	}
 	var transport *cliTransportError
-	if errors.As(err, &transport) {
+	// The retry is a second physical request. Only spend it while this sender
+	// still owns the pairing: a switch during the first attempt must not push
+	// the payload to the wire a second time under the old generation.
+	if errors.As(err, &transport) && s.pairingCurrent() {
 		return s.sendOnce(item)
 	}
 	return nil, err
@@ -162,6 +165,16 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 			accepted[item.key()] = ack
 			mu.Unlock()
 			continue
+		}
+		// The pairing may have changed while the request was in flight. An old
+		// generation that could not prove commit must not turn the row into a
+		// failure: freeze the lease back to pending so it stays reviewable under
+		// the pairing the payload was actually addressed to.
+		if !s.pairingCurrent() {
+			if err := s.store.requeueLease(item, s.now()); err != nil {
+				return err
+			}
+			return nil
 		}
 		failed := !reportRetryable(sendErr) || s.now().Sub(item.CreatedAt) >= reportRetryWindow
 		next := s.now().Add(s.backoff(item.Attempts))

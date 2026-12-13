@@ -246,3 +246,136 @@ func TestReportOutboxServiceRefreshesPairingOnScan(t *testing.T) {
 		t.Fatalf("old hub received %d posts, want only the pre-switch attempt", hubAPosts.Load())
 	}
 }
+
+// A pairing change while a request is in flight must not turn the leased row
+// into a failure (401 classified as permanent) or trigger a second physical
+// POST (the transport-error retry). A valid ACK earned before the switch still
+// completes the row.
+func TestReportOutboxFreezesLeaseWhenPairingChangesDuringRequest(t *testing.T) {
+	instance, report := uuid.NewString(), newReportID(t)
+
+	t.Run("http error after switch freezes without an attempt", func(t *testing.T) {
+		var posts atomic.Int32
+		var switched atomic.Bool
+		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			posts.Add(1)
+			switched.Store(true)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown worker instance", "code": "unknown_instance"})
+		}))
+		defer hub.Close()
+		useCLITestHub(t, hub.URL)
+		store := openTestOutbox(t, collieDir())
+		enqueueOutboxTargetRow(t, store, instance, report, hub.URL)
+		sender, err := newReportOutboxSender(store, hub.URL, "test-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sender.targetCurrent = func() (string, string, error) {
+			if switched.Load() {
+				return hub.URL, "other-token", nil
+			}
+			return hub.URL, "test-token", nil
+		}
+
+		if _, err := sender.drain(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		if posts.Load() != 1 {
+			t.Fatalf("posts=%d, want exactly one request", posts.Load())
+		}
+		row, err := store.get(instance, report)
+		if err != nil || row.State != reportOutboxPending || row.Attempts != 0 {
+			t.Fatalf("row must freeze as pending without burning an attempt: %+v, %v", row, err)
+		}
+	})
+
+	t.Run("dropped connection after switch skips the physical retry", func(t *testing.T) {
+		var posts atomic.Int32
+		var switched atomic.Bool
+		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			posts.Add(1)
+			switched.Store(true)
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatal("test server does not support hijacking")
+			}
+			conn, _, err := hj.Hijack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+		}))
+		defer hub.Close()
+		useCLITestHub(t, hub.URL)
+		store := openTestOutbox(t, collieDir())
+		enqueueOutboxTargetRow(t, store, instance, report, hub.URL)
+		sender, err := newReportOutboxSender(store, hub.URL, "test-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sender.targetCurrent = func() (string, string, error) {
+			if switched.Load() {
+				return hub.URL, "other-token", nil
+			}
+			return hub.URL, "test-token", nil
+		}
+
+		if _, err := sender.drain(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		if posts.Load() != 1 {
+			t.Fatalf("dropped request was retried under the stale pairing: posts=%d", posts.Load())
+		}
+		row, err := store.get(instance, report)
+		if err != nil || row.State != reportOutboxPending || row.Attempts != 0 {
+			t.Fatalf("row must freeze as pending without burning an attempt: %+v, %v", row, err)
+		}
+	})
+
+	t.Run("valid acknowledgement before the switch still completes", func(t *testing.T) {
+		var posts atomic.Int32
+		var switched atomic.Bool
+		hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			posts.Add(1)
+			switched.Store(true)
+			writeJSON(w, http.StatusOK, reportAck{"ok": true, "instance_id": instance, "report_id": report,
+				"request_id": report, "trigger_id": "t-1", "entry_id": "e-1"})
+		}))
+		defer hub.Close()
+		useCLITestHub(t, hub.URL)
+		store := openTestOutbox(t, collieDir())
+		enqueueOutboxTargetRow(t, store, instance, report, hub.URL)
+		sender, err := newReportOutboxSender(store, hub.URL, "test-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sender.targetCurrent = func() (string, string, error) {
+			if switched.Load() {
+				return hub.URL, "other-token", nil
+			}
+			return hub.URL, "test-token", nil
+		}
+
+		if _, err := sender.drain(t.Context(), true); err != nil {
+			t.Fatal(err)
+		}
+		if posts.Load() != 1 {
+			t.Fatalf("posts=%d, want exactly one request", posts.Load())
+		}
+		if _, err := store.get(instance, report); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("acknowledged row should be removed: %v", err)
+		}
+	})
+}
+
+func enqueueOutboxTargetRow(t *testing.T, store *reportOutboxStore, instance, report, hub string) {
+	t.Helper()
+	payload, err := encodeReportPayload(reportRequest{InstanceID: instance, RequestID: report, Worker: "worker-1", Text: report})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.enqueue(reportOutboxItem{ReportID: report, InstanceID: instance, Hub: hub,
+		Scope: reportOutboxScope("test-token"), Payload: payload, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+}
