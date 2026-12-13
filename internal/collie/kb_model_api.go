@@ -59,7 +59,7 @@ func (e *kbEngine) saveModel(in kbModelSelection) error {
 	if in.Machine != nil {
 		next.Machine = *in.Machine
 	}
-	tx, err := e.sp.db.Begin()
+	tx, err := e.db.Begin()
 	if err != nil {
 		return err
 	}
@@ -99,13 +99,13 @@ func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (k
 	case settings.ProviderID == "" || settings.Model == "":
 		view.State = "unbound"
 		return view, nil
-	case !kbModelAvailable(e.sp.s.kbModelHost(), settings.ProviderID, settings.Model):
+	case !kbModelAvailable(e.modelHost(), settings.ProviderID, settings.Model):
 		view.State = "invalid"
 		return view, nil
 	}
 	var running, retrying int
 	var lastError string
-	err := e.sp.db.QueryRow(`WITH jobs AS (
+	err := e.db.QueryRow(`WITH jobs AS (
 		SELECT j.status, j.last_error, j.updated_at, j.rowid
 		FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id AND o.input_hash=j.input_hash
 		WHERE o.status IN ('active','fading') AND o.sensitive=0

@@ -58,7 +58,7 @@ const (
 // so redelivered events collapse instead of duplicating; line-level
 // idempotency is enforced again by receipts when the row is processed.
 func (in *kbIngest) enqueue(ev kbEvent) error {
-	if in == nil || in.engine == nil || !in.engine.sp.kbOn() {
+	if in == nil || in.engine == nil || !in.engine.isOn() {
 		return nil
 	}
 	if ev.Source == "" || ev.Ref == "" || ev.MsgID == "" {
@@ -69,7 +69,7 @@ func (in *kbIngest) enqueue(ev kbEvent) error {
 		return nil
 	}
 	eventID := ev.Source + ":" + ev.Ref + ":" + ev.MsgID
-	_, err = in.engine.sp.db.Exec(`INSERT OR IGNORE INTO kb_outbox(event_id,source,ref,payload_json,status,attempt,next_at,created_at)
+	_, err = in.engine.db.Exec(`INSERT OR IGNORE INTO kb_outbox(event_id,source,ref,payload_json,status,attempt,next_at,created_at)
 		VALUES(?,?,?,?,'pending',0,0,?)`, eventID, ev.Source, ev.Ref, string(payload), time.Now().Unix())
 	if err != nil {
 		log.Printf("knowledge-base: enqueue failed (origin unaffected): %v", err)
@@ -81,14 +81,14 @@ func (in *kbIngest) enqueue(ev kbEvent) error {
 // due-time filter and created_at ordering give every row a fair turn instead
 // of letting a fixed set of poison rows occupy every batch.
 func (in *kbIngest) drainDue(ctx context.Context, limit int) error {
-	if in == nil || in.engine == nil || !in.engine.sp.kbOn() {
+	if in == nil || in.engine == nil || !in.engine.isOn() {
 		return nil
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
 	now := time.Now().Unix()
-	rows, err := in.engine.sp.db.Query(`SELECT event_id,payload_json FROM kb_outbox
+	rows, err := in.engine.db.Query(`SELECT event_id,payload_json FROM kb_outbox
 		WHERE status=? AND next_at<=? ORDER BY created_at LIMIT ?`, kbOutboxPending, now, limit)
 	if err != nil {
 		return err
@@ -144,7 +144,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 
 	lineHash := kbHash(ev.Source, ev.Ref, ev.MsgID, ev.Text)
 	bodyHash := kbHash(ev.Text)
-	store := &kbObjectStore{db: in.engine.sp.db}
+	store := &kbObjectStore{db: in.engine.db}
 	rawObjectID := kbObjectIDFor(ev)
 	objectID, err := in.currentObjectID(rawObjectID)
 	if err != nil {
@@ -194,7 +194,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	// One transaction covers object, receipt, provenance and both FTS docs,
 	// so a crash can never leave a receipt without its index or an object
 	// without the idempotency record.
-	tx, err := in.engine.sp.db.Begin()
+	tx, err := in.engine.db.Begin()
 	if err != nil {
 		return kbOutcomeRetry, err
 	}
@@ -403,7 +403,7 @@ func (in *kbIngest) markTerminal(id, status string, cause error) {
 	if cause != nil {
 		log.Printf("knowledge-base: outbox %s -> %s: %v", id, status, cause)
 	}
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_outbox SET status=?, next_at=0 WHERE event_id=?`, status, id); err != nil {
+	if _, err := in.engine.db.Exec(`UPDATE kb_outbox SET status=?, next_at=0 WHERE event_id=?`, status, id); err != nil {
 		log.Printf("knowledge-base: mark %s: %v", status, err)
 	}
 }
@@ -413,18 +413,18 @@ func (in *kbIngest) markTerminal(id, status string, cause error) {
 func (in *kbIngest) markAttempt(id string, retry bool, cause error) {
 	log.Printf("knowledge-base: ingest %s failed (retry=%v): %v", id, retry, cause)
 	var attempt int
-	if err := in.engine.sp.db.QueryRow(`SELECT attempt FROM kb_outbox WHERE event_id=?`, id).Scan(&attempt); err != nil {
+	if err := in.engine.db.QueryRow(`SELECT attempt FROM kb_outbox WHERE event_id=?`, id).Scan(&attempt); err != nil {
 		log.Printf("knowledge-base: read attempt: %v", err)
 		return
 	}
 	if !retry || attempt+1 >= kbOutboxMaxAttempts {
-		if _, err := in.engine.sp.db.Exec(`UPDATE kb_outbox SET status=?, attempt=attempt+1, next_at=0 WHERE event_id=?`, kbOutboxFailed, id); err != nil {
+		if _, err := in.engine.db.Exec(`UPDATE kb_outbox SET status=?, attempt=attempt+1, next_at=0 WHERE event_id=?`, kbOutboxFailed, id); err != nil {
 			log.Printf("knowledge-base: dead-letter %s: %v", id, err)
 		}
 		return
 	}
 	next := time.Now().Add(kbOutboxBackoff).Unix()
-	if _, err := in.engine.sp.db.Exec(`UPDATE kb_outbox SET attempt=attempt+1, next_at=? WHERE event_id=?`, next, id); err != nil {
+	if _, err := in.engine.db.Exec(`UPDATE kb_outbox SET attempt=attempt+1, next_at=? WHERE event_id=?`, next, id); err != nil {
 		log.Printf("knowledge-base: mark attempt: %v", err)
 	}
 }
@@ -449,7 +449,7 @@ func (in *kbIngest) currentObjectID(id string) (string, error) {
 		}
 		seen[id] = true
 		var primaryID string
-		err := in.engine.sp.db.QueryRow(`SELECT primary_id FROM kb_merges WHERE merged_id=? AND split=0`, id).Scan(&primaryID)
+		err := in.engine.db.QueryRow(`SELECT primary_id FROM kb_merges WHERE merged_id=? AND split=0`, id).Scan(&primaryID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return id, nil
 		}

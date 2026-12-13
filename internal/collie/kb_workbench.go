@@ -15,15 +15,22 @@ const kbWorkbenchSourcePrefix = "wb:"
 // non-sensitive workbench module's latest snapshot becomes a normal KB doc
 // event. The outbox's event-id uniqueness makes repeated scans idempotent,
 // and a changed snapshot (new mtime) gets a new message id and is re-archived.
-func (in *kbIngest) drainWorkbenchDocs(_ context.Context) error {
-	if in == nil || in.engine == nil || !in.engine.sp.kbOn() {
+func (in *kbIngest) drainWorkbenchDocs(ctx context.Context) error {
+	if in == nil || in.engine == nil || !in.engine.isOn() || in.engine.workbenchDocs == nil {
 		return nil
 	}
-	wb := in.engine.sp.wb
+	return in.engine.workbenchDocs(ctx, in.enqueue)
+}
+
+func (sp *Super) readKBWorkbenchDocs(ctx context.Context, consume func(kbEvent) error) error {
+	wb := sp.wb
 	if wb == nil {
 		return nil
 	}
 	for _, m := range wb.config().Modules {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if m.Share != wbShareKeep || m.Sensitive {
 			continue
 		}
@@ -40,16 +47,16 @@ func (in *kbIngest) drainWorkbenchDocs(_ context.Context) error {
 		}
 		msgID := "snap-" + kbHash(path, strings.ReplaceAll(at.UTC().Format("2006-01-02T15:04:05Z07:00"), ":", ""))[:24]
 		ev := kbEvent{
-			Source:    kbWorkbenchSourcePrefix + m.ID,
-			Ref:       m.ID,
-			MsgID:     msgID,
-			IsDoc:     true,
+			Source:     kbWorkbenchSourcePrefix + m.ID,
+			Ref:        m.ID,
+			MsgID:      msgID,
+			IsDoc:      true,
 			DocSignals: map[string]bool{kbRuleAuthored: true},
 			// Archive the full document under the archival cap; the smaller
 			// 24 KiB model-input cap is applied again only when a lane reads it.
 			Text: truncateUTF8Bytes(string(content), kbArchiveDocMaxBytes),
 		}
-		if err := in.enqueue(ev); err != nil {
+		if err := consume(ev); err != nil {
 			return err
 		}
 	}
