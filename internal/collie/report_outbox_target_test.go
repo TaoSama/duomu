@@ -1,8 +1,10 @@
 package collie
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -377,5 +379,58 @@ func enqueueOutboxTargetRow(t *testing.T, store *reportOutboxStore, instance, re
 	if _, _, err := store.enqueue(reportOutboxItem{ReportID: report, InstanceID: instance, Hub: hub,
 		Scope: reportOutboxScope("test-token"), Payload: payload, CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The pairing guard must cover cliConnect's internal pre-connection redial:
+// a first dial that fails before connecting cannot be retried 200ms later
+// under a pairing that changed in the meantime. The second physical dial is
+// blocked, so no request body reaches the old hub and the row stays pending.
+func TestReportOutboxDialGuardBlocksRedialAfterPairingSwitch(t *testing.T) {
+	instance, report := uuid.NewString(), newReportID(t)
+	var dials, posts atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		writeJSON(w, http.StatusOK, reportAck{"ok": true, "instance_id": instance, "report_id": report,
+			"request_id": report, "trigger_id": "t-1", "entry_id": "e-1"})
+	}))
+	defer hub.Close()
+	useCLITestHub(t, hub.URL)
+	store := openTestOutbox(t, collieDir())
+	enqueueOutboxTargetRow(t, store, instance, report, hub.URL)
+
+	baseTransport := http.DefaultTransport.(*http.Transport)
+	transport := baseTransport.Clone()
+	originDial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			// Pairing changes while the first dial is in flight, before any
+			// connection (or request body) reaches the hub.
+			if err := os.WriteFile(filepath.Join(collieDir(), "token"), []byte("other-token"), 0o600); err != nil {
+				t.Error(err)
+			}
+			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connect: connection refused")}
+		}
+		return originDial(ctx, network, addr)
+	}
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = baseTransport })
+
+	sender, err := newReportOutboxSender(store, hub.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sender.drain(t.Context(), true); err != nil {
+		t.Fatal(err)
+	}
+	if posts.Load() != 0 {
+		t.Fatalf("stale-pairing redial posted the payload: posts=%d", posts.Load())
+	}
+	if dials.Load() != 1 {
+		t.Fatalf("guard allowed a second underlying dial after the switch: dials=%d", dials.Load())
+	}
+	row, err := store.get(instance, report)
+	if err != nil || row.State != reportOutboxPending || row.Attempts != 0 {
+		t.Fatalf("row must stay pending without burning an attempt: %+v, %v", row, err)
 	}
 }

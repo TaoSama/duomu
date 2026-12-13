@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -82,6 +83,10 @@ type cliTransportError struct{ err error }
 func (e *cliTransportError) Error() string { return e.err.Error() }
 func (e *cliTransportError) Unwrap() error { return e.err }
 
+// errCLIPairingChanged means a dial guard found the live hub pairing no longer
+// matches the fixed target before any request body left the machine.
+var errCLIPairingChanged = errors.New("collie pairing changed before the request could be sent")
+
 type cliHTTPError struct {
 	Status  int
 	Code    string
@@ -110,17 +115,19 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 	if err != nil {
 		return nil, err
 	}
-	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, paneHeader, paneValue)
+	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, paneHeader, paneValue, nil)
 }
 
 // cliDoTo issues a request against a fixed hub target. Callers that selected
 // their work for a specific pairing pass its base and token explicitly so the
-// request cannot follow a pairing that changed after the work was claimed.
-func cliDoTo(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration) ([]byte, error) {
-	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, watchPaneHeader, os.Getenv("HERDR_PANE_ID"))
+// request cannot follow a pairing that changed after the work was claimed. The
+// dial guard runs before every underlying dial attempt, including the
+// pre-connection retry and the local UI proxy fallback.
+func cliDoTo(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration, dialGuard func() bool) ([]byte, error) {
+	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, watchPaneHeader, os.Getenv("HERDR_PANE_ID"), dialGuard)
 }
 
-func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration, paneHeader, paneValue string) ([]byte, error) {
+func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration, paneHeader, paneValue string, dialGuard func() bool) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, path, rd)
@@ -135,8 +142,14 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 		req.Header.Set(paneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := cliConnect(req, base, localNodeProxy(base))
+	resp, err := cliConnect(req, base, localNodeProxy(base), dialGuard)
 	if err != nil {
+		// A blocked pairing guard is a generation decision, not a transport
+		// failure: keep it unwrapped so the sender freezes the lease instead
+		// of treating it as a retryable connection error.
+		if errors.Is(err, errCLIPairingChanged) {
+			return nil, err
+		}
 		return nil, &cliTransportError{fmt.Errorf("collie server unreachable: %w", err)}
 	}
 	defer resp.Body.Close()
@@ -160,8 +173,12 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 	return out, nil
 }
 
-// cliConnect retries only before the transport has acquired a connection.
-func cliConnect(req *http.Request, hub, local string) (*http.Response, error) {
+// cliConnect retries only before the transport has acquired a connection. A
+// non-nil dialGuard is checked before every physical dial (local proxy, first
+// hub dial and the pre-connection retry); once it reports false the request
+// stops without its body ever reaching the wire.
+func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*http.Response, error) {
+	dialAllowed := func() bool { return dialGuard == nil || dialGuard() }
 	client := &http.Client{}
 	attempt := func(base string) (*http.Response, bool, error) {
 		var connecting, connected atomic.Bool
@@ -184,9 +201,15 @@ func cliConnect(req *http.Request, hub, local string) (*http.Response, error) {
 		return resp, err != nil && connecting.Load() && !connected.Load() && req.Context().Err() == nil, err
 	}
 	if local != "" {
+		if !dialAllowed() {
+			return nil, errCLIPairingChanged
+		}
 		if resp, retry, err := attempt(local); !retry {
 			return resp, err
 		}
+	}
+	if !dialAllowed() {
+		return nil, errCLIPairingChanged
 	}
 	resp, retry, err := attempt(hub)
 	if !retry {
@@ -198,9 +221,12 @@ func cliConnect(req *http.Request, hub, local string) (*http.Response, error) {
 	case <-req.Context().Done():
 		return nil, req.Context().Err()
 	case <-timer.C:
-		resp, _, err := attempt(hub)
-		return resp, err
 	}
+	if !dialAllowed() {
+		return nil, errCLIPairingChanged
+	}
+	resp, _, err = attempt(hub)
+	return resp, err
 }
 
 // cliTarget finds the paired hub, or the hub on this machine.

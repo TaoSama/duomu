@@ -58,7 +58,7 @@ func newReportOutboxSender(store *reportOutboxStore, base, token string) (*repor
 		targetCurrent: cliTarget}
 	sender.send = func(payload []byte) ([]byte, error) {
 		return cliDoTo(sender.base, sender.token, http.MethodPost, "/api/super/report/v2",
-			bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second)
+			bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second, sender.pairingCurrent)
 	}
 	return sender, nil
 }
