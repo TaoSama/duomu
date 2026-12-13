@@ -9,16 +9,15 @@ const start = app.indexOf("  let swRegistered = false;");
 const end = app.indexOf("\n  // Offline hosts", start);
 assert.ok(start >= 0 && end > start);
 
-async function boot({ controller = null, active = controller, manifest = true } = {}) {
+async function boot({ controller = null, active = controller, manifest = true, takeoverState = "activated" } = {}) {
   const calls = [];
-  let onControllerChange;
+  const listeners = {};
   let registered = null;
-  let takeoverMarked = 0;
+  let onWorkerState;
   const container = {
     controller,
     addEventListener(type, listener) {
-      assert.equal(type, "controllerchange");
-      onControllerChange = listener;
+      listeners[type] = listener;
     },
     async register(path) {
       calls.push(path);
@@ -28,30 +27,78 @@ async function boot({ controller = null, active = controller, manifest = true } 
   vm.runInNewContext(app.slice(start, end) + "\nregisterSW(); registerSW();", {
     navigator: { serviceWorker: container }, isSecureContext: true, console,
     $: () => manifest, offerReload: () => calls.push("offer reload"),
+    noteControllerBuild: (_, build) => calls.push(build),
     setSWRegistration: (registration) => { registered = registration; },
-    markSWControllerChange: () => { takeoverMarked += 1; },
   });
   await new Promise((resolve) => setImmediate(resolve));
-  onControllerChange?.();
-  return { calls, registered, takeoverMarked };
+  function takeOver(state = "activated") {
+    onWorkerState = null;
+    const next = {
+      state,
+      postMessage(message) { calls.push(message.type); },
+      addEventListener(type, listener, options) {
+        assert.equal(type, "statechange");
+        assert.equal(options.once, true);
+        onWorkerState = listener;
+      },
+    };
+    container.controller = next;
+    listeners.controllerchange?.();
+    return next;
+  }
+  const next = takeOver(takeoverState);
+  return {
+    calls, registered, takeOver, next,
+    finishActivation(state = "activated") { next.state = state; onWorkerState?.(); },
+    reportBuild(source, build) { listeners.message({ source, data: { type: "web-build", build } }); },
+  };
 }
 
 test("a cached Collie page checks its existing service worker for updates once and shares the registration", async () => {
   const reg = await boot({ controller: {} });
-  assert.deepEqual(reg.calls, ["/sw.js", "update", "offer reload"]);
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build", "offer reload"]);
   assert.ok(reg.registered, "registerSW must expose the registration to app-core");
   assert.equal(typeof reg.registered.update, "function");
-  assert.equal(reg.takeoverMarked, 1, "controllerchange must mark takeover in app-core");
 });
 
 test("a hard refreshed page updates the previous registration without a second reload", async () => {
   const reg = await boot({ active: {} });
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build"]);
+});
+
+test("a first claim keeps the page open and its next controller offers a reload", async () => {
+  const reg = await boot();
+  assert.deepEqual(reg.calls, ["/sw.js", "get-web-build"]);
+  reg.takeOver();
+  assert.deepEqual(reg.calls, ["/sw.js", "get-web-build", "get-web-build", "offer reload"]);
+});
+
+test("only the currently activated controller can report a build", async () => {
+  const reg = await boot({ active: {}, takeoverState: "activating" });
+  reg.reportBuild(reg.next, "activating-build");
   assert.deepEqual(reg.calls, ["/sw.js", "update"]);
-  assert.equal(reg.takeoverMarked, 1, "the takeover seam runs even when offerReload is gated by had");
+  reg.finishActivation();
+  const current = reg.takeOver();
+  reg.reportBuild(reg.next, "stale-build");
+  reg.reportBuild(current, "current-build");
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build", "get-web-build", "offer reload", "current-build"]);
+});
+
+test("takeover offers the reload only after activation finishes", async () => {
+  const reg = await boot({ controller: {}, takeoverState: "activating" });
+  assert.deepEqual(reg.calls, ["/sw.js", "update"]);
+  reg.finishActivation();
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build", "offer reload"]);
+});
+
+test("an activating worker that becomes redundant does not offer a reload", async () => {
+  const reg = await boot({ controller: {}, takeoverState: "activating" });
+  reg.finishActivation("redundant");
+  assert.deepEqual(reg.calls, ["/sw.js", "update"]);
 });
 
 test("fresh installs and the demo keep their existing registration behavior", async () => {
-  assert.deepEqual((await boot()).calls, ["/sw.js"]);
+  assert.deepEqual((await boot()).calls, ["/sw.js", "get-web-build"]);
   assert.deepEqual((await boot({ manifest: false })).calls, []);
 });
 
@@ -69,20 +116,11 @@ function loadCore({ controller = null, timers = false, registration = undefined,
   const warnings = [];
   const overlay = { hidden: true };
   const globalListeners = {};
-  const swListeners = {};
   const docListeners = {};
   let documentHidden = false;
   let bar = null;
   let timerFn = null;
   let timerMs = 0;
-  let now = 0;
-  const sw = {
-    controller,
-    addEventListener(type, listener) { (swListeners[type] ||= []).push(listener); },
-    removeEventListener(type, listener) {
-      swListeners[type] = (swListeners[type] || []).filter((fn) => fn !== listener);
-    },
-  };
   const sandbox = {
     console: { warn(...args) { warnings.push(args); } },
     caches: cacheNames ? {
@@ -101,247 +139,127 @@ function loadCore({ controller = null, timers = false, registration = undefined,
       body: { append(el) { appended.push(el); }, classList: { add() {} } },
     },
     location: { reload() { reloads.push("reload"); } },
-    navigator: { serviceWorker: sw },
-    performance: { now: () => now },
+    navigator: { serviceWorker: { controller } },
     shared: { fleetUp: false },
     $$: () => [],
     setTimeout: timers ? (fn, ms) => { timerFn = fn; timerMs = ms; return 1; } : setTimeout,
     clearTimeout: timers ? () => { timerFn = null; } : clearTimeout,
   };
   const api = vm.runInNewContext(
-    coreSlice + "\n;({ noteBuild, offerReload, reloadToLatest, hardReload, setSWRegistration, markSWControllerChange, get reloading(){ return reloading; }, get swUpdatePending(){ return swUpdatePending; } });",
+    coreSlice + "\n;({ noteBuild, noteControllerBuild, offerReload, reloadToLatest, hardReload, setSWRegistration });",
     sandbox,
   );
   if (registration !== undefined) api.setSWRegistration(registration);
   return {
-    api, reloads, appended, globalListeners, swListeners, deletedCaches, warnings, overlay,
-    fireControllerChange: () => (swListeners.controllerchange || []).forEach((fn) => fn()),
+    api, reloads, appended, globalListeners, deletedCaches, warnings, overlay,
     fireVisibility: () => (docListeners.visibilitychange || []).forEach((fn) => fn()),
     setHidden: (hidden) => { documentHidden = hidden; },
-    fireTimer: () => { now += timerMs; timerFn?.(); },
+    fireTimer: () => { timerFn?.(); },
     get timerMs() { return timerMs; },
     get timerPending() { return timerFn != null; },
     get bar() { return bar; },
   };
 }
 
-test("reloadToLatest reloads immediately without a controller and ignores re-entrant calls", () => {
-  const core = loadCore();
-  core.api.reloadToLatest();
-  core.api.reloadToLatest();
-  assert.deepEqual(core.reloads, ["reload"]);
-  assert.equal(core.api.reloading, true);
-});
-
-test("with a waiting worker, reloadToLatest waits for controllerchange then reloads, and blocks a second offer while in flight", () => {
-  const core = loadCore({ controller: {}, registration: { waiting: {} } });
-  core.api.reloadToLatest();
-  assert.deepEqual(core.reloads, [], "must wait for the new worker to take over");
-  assert.equal(core.swListeners.controllerchange.length, 1);
-
-  // The controllerchange listener in app.js calls offerReload(); the lock must
-  // swallow it instead of stacking another bar.
+test("a ready update reloads once without deleting caches", () => {
+  const core = loadCore({ cacheNames: ["collie-shell-old", "collie-shell-new", "unrelated"], timers: true });
+  core.globalListeners.pointerdown();
   core.api.offerReload();
-  assert.equal(core.appended.length, 0, "no second update bar while reloading");
-
-  core.fireControllerChange();
+  core.api.offerReload();
+  assert.equal(core.appended.length, 1);
+  assert.match(core.bar.textContent, /新版本/);
+  core.bar.onclick();
+  core.bar.onclick();
+  core.api.offerReload();
+  assert.equal(core.appended.length, 1);
   assert.deepEqual(core.reloads, ["reload"]);
-  // A duplicate event and another reload request cannot reload twice.
-  core.fireControllerChange();
-  core.api.reloadToLatest();
-  assert.deepEqual(core.reloads, ["reload"]);
-});
-
-test("with an installing worker, reloadToLatest also waits for takeover", () => {
-  const core = loadCore({ controller: {}, registration: { installing: {} } });
-  core.api.reloadToLatest();
-  assert.deepEqual(core.reloads, []);
-  assert.equal(core.swListeners.controllerchange.length, 1);
-  core.fireControllerChange();
-  assert.deepEqual(core.reloads, ["reload"]);
-});
-
-test("a missing controllerchange for an in-flight worker falls back to a 2.5s timeout and still reloads", () => {
-  const core = loadCore({ controller: {}, timers: true, registration: { waiting: {} } });
-  core.api.reloadToLatest();
-  assert.equal(core.timerPending, true);
-  assert.equal(core.timerMs, 2500);
-  assert.deepEqual(core.reloads, []);
-  core.fireTimer();
-  assert.deepEqual(core.reloads, ["reload"]);
-});
-
-test("after controllerchange was observed, reloadToLatest reloads immediately without waiting (path A)", () => {
-  const core = loadCore({ controller: {}, registration: { waiting: {} } });
-  // app.js's controllerchange callback marks takeover before offerReload runs.
-  core.api.markSWControllerChange();
-  core.api.reloadToLatest();
-  assert.deepEqual(core.reloads, ["reload"]);
-  assert.equal((core.swListeners.controllerchange || []).length, 0, "no listener for a second event");
+  assert.deepEqual(core.deletedCaches, []);
+  assert.equal(core.overlay.hidden, true);
   assert.equal(core.timerPending, false);
 });
 
-test("clicking the update bar after takeover reloads even if the worker is still activating", () => {
-  const active = { state: "activating" };
-  const core = loadCore({ controller: active, registration: { active } });
-  core.globalListeners.pointerdown(); // the user touched the page
-  core.api.offerReload();
-  assert.ok(core.bar, "touched page gets the update bar");
-  // clients.claim() delivered controllerchange before activation finished.
-  core.api.markSWControllerChange();
-  core.bar.onclick();
-  assert.deepEqual(core.reloads, ["reload"]);
-  assert.equal((core.swListeners.controllerchange || []).length, 0);
-});
-
-test("with a controller but no installing or waiting worker, reloads immediately", () => {
-  const core = loadCore({ controller: {}, registration: { active: {} } });
-  core.api.reloadToLatest();
-  assert.deepEqual(core.reloads, ["reload"]);
-  assert.equal((core.swListeners.controllerchange || []).length, 0);
-});
-
-test("with a controller and no shared registration, reloads immediately", () => {
-  const core = loadCore({ controller: {} });
-  core.api.reloadToLatest();
-  assert.deepEqual(core.reloads, ["reload"]);
-});
-
-test("the update bar click goes through reloadToLatest", () => {
-  const core = loadCore();
-  core.globalListeners.pointerdown(); // the user touched the page
-  core.api.offerReload();
-  assert.ok(core.bar, "touched page gets the update bar");
-  assert.equal(typeof core.bar.onclick, "function");
-  core.bar.onclick();
-  assert.deepEqual(core.reloads, ["reload"]);
-});
-
-test("a manual update reloads once on takeover without deleting caches", () => {
-  const core = loadCore({
-    controller: {}, timers: true, registration: { installing: {} },
-    cacheNames: ["collie-shell-old", "collie-shell-new", "unrelated"],
-  });
-  core.globalListeners.pointerdown();
-  core.api.offerReload();
-  core.bar.onclick();
-  core.fireTimer();
-  assert.deepEqual(core.reloads, []);
-  core.fireControllerChange();
-  core.fireTimer();
-  assert.deepEqual(core.reloads, ["reload"]);
-  assert.deepEqual(core.deletedCaches, []);
-  assert.equal(core.overlay.hidden, true);
-});
-
-test("a manual update still reloads at 12s when installation is stalled", () => {
-  const core = loadCore({
-    controller: {}, timers: true, registration: { installing: {} },
-    cacheNames: ["collie-shell-old", "collie-shell-new", "unrelated"],
-  });
-  core.globalListeners.pointerdown();
-  core.api.offerReload();
-  core.bar.onclick();
-  for (let elapsed = 0; elapsed < 10_000; elapsed += 2500) core.fireTimer();
-  assert.deepEqual(core.reloads, []);
-  assert.equal(core.timerMs, 2000);
-  core.fireTimer();
-  core.fireControllerChange();
-  assert.deepEqual(core.reloads, ["reload"]);
-  assert.deepEqual(core.deletedCaches, []);
-  assert.equal(core.overlay.hidden, true);
-});
-
-test("noteBuild kicks registration.update once per new build only when an active registration exists", async () => {
-  const core = loadCore();
+test("a changed build only checks for a new worker while a controller is active", async () => {
   let updates = 0;
-  const registration = { active: {}, update: async () => { updates += 1; } };
-  core.api.setSWRegistration(registration);
-  core.api.noteBuild("build-1"); // first sighting only records the build
+  let finishUpdate;
+  const registration = {
+    active: {},
+    update() {
+      updates += 1;
+      return new Promise((done) => { finishUpdate = done; });
+    },
+  };
+  const core = loadCore({ controller: {}, registration });
+  core.globalListeners.pointerdown();
+  core.api.noteBuild("build-1");
   core.api.noteBuild("build-1");
   assert.equal(updates, 0);
   core.api.noteBuild("build-2");
-  assert.equal(updates, 1);
-  core.api.noteBuild("build-3");
-  assert.equal(updates, 2);
-
-  const noActive = { update: () => { throw new Error("must not be called"); } };
-  core.api.setSWRegistration(noActive);
-  assert.doesNotThrow(() => core.api.noteBuild("build-4"));
-  assert.equal(updates, 2);
-});
-
-// update() is asynchronous: when noteBuild triggers it, the installing/waiting
-// worker does not exist within the same synchronous tick. The pending flag must
-// keep the automatic reload waiting for takeover instead of reloading the old
-// cached shell (regression found in review).
-test("noteBuild's pending update waits for takeover while installing/waiting are still null", async () => {
-  let resolveUpdate;
-  const registration = {
-    active: {}, installing: null, waiting: null,
-    update: () => new Promise((resolve) => { resolveUpdate = resolve; }),
-  };
-  const core = loadCore({ controller: {}, timers: true, registration });
-  core.api.noteBuild("build-1");
-  core.api.noteBuild("build-2"); // update() and the automatic reload run in this tick
-  assert.equal(core.api.swUpdatePending, true, "the update is in flight before its promise settles");
-  assert.deepEqual(core.reloads, [], "the old cached shell must not be reloaded before takeover");
-  assert.equal((core.swListeners.controllerchange || []).length, 1, "it waits for the takeover event");
-  assert.equal(core.timerPending, true, "the 2.5s fallback timer is armed");
-  resolveUpdate();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(core.api.swUpdatePending, false, "the flag clears once update() settles");
-});
-
-test("after update() settles without a new worker, a later reload runs immediately", async () => {
-  let resolveUpdate;
-  const registration = {
-    active: {}, installing: null, waiting: null,
-    update: () => new Promise((resolve) => { resolveUpdate = resolve; }),
-  };
-  const core = loadCore({ controller: {}, registration });
-  core.api.noteBuild("build-1");
-  core.globalListeners.pointerdown(); // touched page: noteBuild shows the bar instead of auto-reloading
   core.api.noteBuild("build-2");
-  resolveUpdate();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(core.api.swUpdatePending, false);
+  assert.equal(updates, 1, "responses coalesce while update() is pending");
+  registration.installing = {};
+  finishUpdate();
+  await new Promise((done) => setImmediate(done));
+  core.api.noteBuild("build-2");
+  registration.waiting = registration.installing;
+  registration.installing = null;
+  core.api.noteBuild("build-2");
+  assert.equal(updates, 1, "don't restart an installing or waiting update");
   assert.deepEqual(core.reloads, []);
-  core.api.reloadToLatest(); // no waiting/installing worker remains: nothing to wait for
-  assert.deepEqual(core.reloads, ["reload"]);
-  assert.equal((core.swListeners.controllerchange || []).length, 0);
+  assert.equal(core.appended.length, 0);
 });
 
-test("a controllerchange during a pending update clears the flag before the takeover reload", async () => {
-  let resolveUpdate;
-  const registration = {
-    active: {}, installing: null, waiting: null,
-    update: () => new Promise((resolve) => { resolveUpdate = resolve; }),
-  };
-  const core = loadCore({ controller: {}, timers: true, registration });
+test("a changed build checks the registered worker even when the page bypasses it", () => {
+  let updates = 0;
+  const core = loadCore({ registration: { active: {}, async update() { updates += 1; } } });
   core.api.noteBuild("build-1");
   core.api.noteBuild("build-2");
-  assert.equal(core.api.swUpdatePending, true);
-  // app.js marks the takeover (then calls offerReload, which the reload lock blocks).
-  core.api.markSWControllerChange();
-  assert.equal(core.api.swUpdatePending, false);
-  core.fireControllerChange(); // the waiting listener finishes the reload
-  assert.deepEqual(core.reloads, ["reload"]);
-  resolveUpdate();
-  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(updates, 1);
+  assert.equal(core.appended.length, 0);
+  assert.deepEqual(core.reloads, []);
 });
 
-test("a rejected update() clears the pending flag without surfacing an unhandled rejection", async () => {
-  const registration = {
-    active: {}, installing: null, waiting: null,
-    update: () => Promise.reject(new Error("offline")),
-  };
-  const core = loadCore({ controller: {}, timers: true, registration });
+test("a late build header offers a reload only when it matches the controller", () => {
+  let updates = 0;
+  const controller = {};
+  const core = loadCore({ controller, registration: { active: controller, async update() { updates += 1; } } });
+  core.globalListeners.pointerdown();
+  core.api.noteBuild("build-1");
+  core.api.noteControllerBuild(controller, "build-2");
+  assert.equal(core.appended.length, 0, "the first claim needs a matching header");
+  core.api.noteBuild("build-2");
+  core.api.noteBuild("build-2");
+  assert.equal(core.appended.length, 1);
+  assert.equal(updates, 0);
+  core.api.noteBuild("build-3");
+  assert.equal(updates, 1, "another build still gets checked");
+});
+
+test("a hard refresh already on the matching build never offers a second reload", () => {
+  const controller = {};
+  const core = loadCore({ controller });
+  core.api.noteBuild("build-2");
+  core.api.noteControllerBuild(controller, "build-2");
+  assert.equal(core.appended.length, 0);
+  assert.deepEqual(core.reloads, []);
+});
+
+test("a rejected update can retry on the next new build response", async () => {
+  let updates = 0;
+  const core = loadCore({ controller: {}, registration: {
+    active: {},
+    async update() {
+      updates += 1;
+      if (updates === 1) throw new Error("offline");
+    },
+  } });
   core.api.noteBuild("build-1");
   core.api.noteBuild("build-2");
-  assert.equal(core.api.swUpdatePending, true);
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(core.api.swUpdatePending, false, "the flag clears on rejection too");
+  await new Promise((done) => setImmediate(done));
+  assert.match(core.warnings[0][1].message, /offline/);
+  core.api.noteBuild("build-2");
+  assert.equal(updates, 2);
+  assert.deepEqual(core.reloads, []);
+  assert.equal(core.appended.length, 0);
 });
 
 // Hidden installed-app windows must not reload on a release: several of them
@@ -403,56 +321,6 @@ test("a hidden touched window shows no bar and reloads once it returns to front"
   assert.equal(core.appended.length, 0, "no update bar in a hidden window");
   core.setHidden(false);
   core.fireVisibility();
-  assert.deepEqual(core.reloads, ["reload"]);
-});
-
-// A reload waiting for the SW takeover can still be overtaken by the window
-// going hidden. Neither completion channel may refresh a background window:
-// the in-flight lock is released and the same visibility replay reloads once.
-function waitingWorkerCore(timers = false) {
-  const core = loadCore({
-    controller: {}, timers,
-    registration: { active: {}, waiting: {}, update: async () => {} },
-  });
-  core.api.noteBuild("build-1");
-  core.api.noteBuild("build-2"); // visible: arms the controllerchange/timeout wait
-  assert.deepEqual(core.reloads, [], "the visible window waits for takeover");
-  return core;
-}
-
-test("a takeover landing while the window is hidden defers the reload until visible", () => {
-  const core = waitingWorkerCore();
-  core.setHidden(true);
-  core.fireVisibility();
-  // app.js marks the takeover before its controllerchange offerReload runs.
-  core.api.markSWControllerChange();
-  core.fireControllerChange(); // the takeover arrives in the background
-  assert.deepEqual(core.reloads, [], "hidden windows never reload on takeover");
-  assert.equal(core.api.reloading, false, "the in-flight lock is released for the replay");
-
-  core.setHidden(false);
-  core.fireVisibility();
-  assert.deepEqual(core.reloads, ["reload"], "the deferred reload replays once on return");
-});
-
-test("the takeover timeout firing while hidden also defers the reload until visible", () => {
-  const core = waitingWorkerCore(true);
-  core.setHidden(true);
-  core.fireVisibility();
-  core.fireTimer(); // the 2.5s fallback fires in the background
-  assert.deepEqual(core.reloads, [], "hidden windows never reload on timeout either");
-  assert.equal(core.api.reloading, false);
-
-  core.setHidden(false);
-  core.fireVisibility();
-  assert.deepEqual(core.reloads, [], "the visible replay re-arms the wait rather than reloading in place");
-  core.fireTimer(); // the fresh wait now completes in the foreground
-  assert.deepEqual(core.reloads, ["reload"]);
-});
-
-test("a takeover completing while still visible reloads immediately as before", () => {
-  const core = waitingWorkerCore();
-  core.fireControllerChange();
   assert.deepEqual(core.reloads, ["reload"]);
 });
 

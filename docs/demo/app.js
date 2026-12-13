@@ -255,18 +255,35 @@ collieApp.register(function* (shared) {
   function registerSW() {
     if (swRegistered || !("serviceWorker" in navigator) || !isSecureContext || !(0, shared.$)('link[rel="manifest"]')) return;
     swRegistered = true;
-    // This page came from the old copy when a new release takes over.
-    const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      // Let app-core know the takeover already happened, so a reload triggered
-      // from this event does not wait for a second controllerchange.
-      (0, shared.markSWControllerChange)?.();
-      if (had) (0, shared.offerReload)();
+    const sw = navigator.serviceWorker;
+    let controller = sw.controller;
+    sw.addEventListener("message", (e) => {
+      if (e.data?.type === "web-build" && e.source === sw.controller && e.source?.state === "activated") {
+        (0, shared.noteControllerBuild)(e.source, e.data.build);
+      }
     });
-    navigator.serviceWorker.register("/sw.js").then((registration) => {
-      (0, shared.setSWRegistration)?.(registration);
+    sw.addEventListener("controllerchange", () => {
+      const worker = sw.controller;
+      if (!worker || worker === controller) return;
+      const replacedController = !!controller;
+      controller = worker;
+      const offer = () => {
+        if (worker !== controller || worker.state !== "activated") return;
+        worker.postMessage({ type: "get-web-build" });
+        if (replacedController) (0, shared.offerReload)();
+      };
+      if (worker.state === "activated") offer();
+      else worker.addEventListener("statechange", offer, { once: true });
+    });
+    // Defer build offers while the browser reports its existing registration.
+    (0, shared.setSWRegistration)(undefined);
+    sw.register("/sw.js").then((registration) => {
+      (0, shared.setSWRegistration)(registration || null);
       // An existing registration can be reused without checking the network.
-      if (registration.active) return registration.update();
+      if (registration?.active) return registration.update();
+    }, (err) => {
+      (0, shared.setSWRegistration)(null);
+      throw err;
     }).catch((err) => console.warn("service worker:", err));
   }
 
