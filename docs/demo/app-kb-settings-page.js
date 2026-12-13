@@ -4,6 +4,7 @@ collieApp.register(function* (shared) {
     get openKBSettings() { return openKBSettings; },
     get renderKBSettingsPage() { return renderKBSettingsPage; },
     get refreshKBSettingsPage() { return refreshKBSettingsPage; },
+    get stopKBSettingsPoll() { return stopKBSettingsPoll; },
     get kbTabHighlight() { return kbTabHighlight; },
     get scrollToExperimentCard() { return scrollToExperimentCard; },
     get kbSettingsBack() { return goBack; },
@@ -12,6 +13,7 @@ collieApp.register(function* (shared) {
   const { esc, ico } = shared;
   const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
   const SETTINGS_HASH = /^#\/auto\/kb\/settings\b/;
+  const SETTINGS_POLL_INTERVAL_MS = 2500;
 
   function hashWantsSettings() {
     return SETTINGS_HASH.test(location.hash);
@@ -123,9 +125,22 @@ collieApp.register(function* (shared) {
   // after the user navigated away is discarded instead of overwriting the
   // now-current view.
   let renderSeq = 0;
+
+  // Lifecycle of the model-card poll loop. Leaving the auto view hides the
+  // card without disconnecting it, so navigation must stop the loop
+  // explicitly; a detached card root (full re-render / tab switch) is the
+  // backstop. Either way, a GET that settles after the stop is dropped and
+  // can neither touch the document nor schedule another tick.
+  let activeModelPoll = null;
+  function stopKBSettingsPoll() {
+    activeModelPoll?.stop();
+    activeModelPoll = null;
+  }
+
   async function renderKBSettingsPage() {
     const body = shared.$("#auto-body");
     if (!body) return;
+    stopKBSettingsPoll();
     backPending = false;
     const seq = ++renderSeq;
     let data;
@@ -178,8 +193,10 @@ collieApp.register(function* (shared) {
     try {
       data = await shared.loadKBSettingsCard();
     } catch { /* keep the last document; the next visit retries anyway */ }
-    // A full re-render may have swapped the root while the GET was in flight.
-    if (!root.isConnected) return;
+    // A full re-render may have swapped the root while the GET was in flight,
+    // and leaving the auto view only hides the still-connected card. A frame
+    // document settling after either change must not patch the hidden tree.
+    if (!root.isConnected || shared.view !== "auto" || !hashWantsSettings()) return;
     const inner = root.querySelector(".kb-sets-inner");
     const banner = inner?.querySelector("#kb-sets-off");
     if (inner && !shared.kbOn() && !banner) inner.insertAdjacentHTML("afterbegin", offBannerHTML());
@@ -215,6 +232,9 @@ collieApp.register(function* (shared) {
 
   async function hydrateModelCard(root, data) {
     const api = shared.kbAPI;
+    const pollController = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
+    activeModelPoll = pollController;
+    const live = () => pollController.active && root.isConnected;
     const provider = root.querySelector("#kb-model-provider");
     const model = root.querySelector("#kb-model-name");
     const save = root.querySelector("#kb-model-save");
@@ -348,25 +368,35 @@ collieApp.register(function* (shared) {
     save.addEventListener("click", () => submit(false));
     retry.addEventListener("click", () => submit(true));
     await loadProviders();
+    // The route can leave while the provider list is in flight: stop here
+    // before the first tick exists, so neither a dead-card refresh nor an
+    // untracked timer can outlive stopKBSettingsPoll().
+    if (!live()) return;
     refresh(data);
     async function poll() {
-      if (!root.isConnected) return;
+      if (!live()) return;
       if (!saving) {
         try {
           const current = await shared.loadKBSettingsCard();
-          if (!providersLoaded || (current?.generation?.state === "invalid" && data?.generation?.state !== "invalid")) await loadProviders();
-          else pollError = "";
+          // The route may leave while the GET is in flight: drop the stale
+          // document instead of painting or restarting the loop.
+          if (!live()) return;
+          if (!providersLoaded || (current?.generation?.state === "invalid" && data?.generation?.state !== "invalid")) {
+            await loadProviders();
+            if (!live()) return;
+          } else pollError = "";
           if (!saving) {
             data = shared.acceptKBSettings(current);
             refresh(data);
           }
         } catch (err) {
+          if (!live()) return;
           if (!saving) { pollError = err.message; drawStatus(data); }
         }
       }
-      if (root.isConnected) setTimeout(poll, 2500);
+      if (live()) pollController.timer = setTimeout(poll, SETTINGS_POLL_INTERVAL_MS);
     }
-    setTimeout(poll, 2500);
+    pollController.timer = setTimeout(poll, SETTINGS_POLL_INTERVAL_MS);
   }
 
   let delegated = false;
