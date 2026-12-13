@@ -284,22 +284,18 @@ func (st *extStore) expireStale(before time.Time) {
 	}
 }
 
-// expireWatchDeferred ends watch rule replies an extension deferred and never
-// settled, so they stop holding the rule's reply quota. A late result for
-// one is then ignored. It returns the sends it ended.
-func (st *extStore) expireWatchDeferred(before time.Time) []*OutboxItem {
-	var ended []*OutboxItem
+// expireWatchDeferred ends watch rule replies an extension deferred and has
+// not settled, so they stop holding the rule's reply quota. The extension may
+// still deliver one later; delivered then counts it as sent, so the hit
+// ledger is left as is here.
+func (st *extStore) expireWatchDeferred(before time.Time) {
 	for _, o := range st.outs(`state = ? AND at <= ? AND json_extract(data, '$.watch_rule_id') IS NOT NULL`,
 		extproto.DeliveryDeferred, before.Unix()) {
-		if !o.At.Before(before) {
-			continue
-		}
-		o.State, o.Reason, o.DoneAt = extproto.DeliveryExpired, "扩展迟迟没有发出，已放弃", time.Now()
-		if changed, _ := st.putOutIfChanged(o, extproto.DeliveryDeferred); changed {
-			ended = append(ended, o)
+		if o.At.Before(before) {
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryExpired, "扩展迟迟没有发出，已放弃等待", time.Now()
+			st.putOutIf(o, extproto.DeliveryDeferred)
 		}
 	}
-	return ended
 }
 
 // trimOutbox drops sends kept past outboxKeep. Watch rule replies are the

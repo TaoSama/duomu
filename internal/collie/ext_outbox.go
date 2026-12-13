@@ -537,7 +537,13 @@ func (h *extHost) delivered(r *extRun, d extproto.Delivery) error {
 	if d.State != extproto.DeliveryDeferred {
 		o.DoneAt = time.Now()
 	}
-	changed, err := h.store.putOutIfChanged(o, outPending, extproto.DeliveryDeferred)
+	from := []string{outPending, extproto.DeliveryDeferred}
+	if d.State == extproto.DeliverySent && o.WatchRuleID != "" {
+		// The hub gives up deferred rule replies on its own, but the
+		// extension may still deliver one; count it once it really went out.
+		from = append(from, extproto.DeliveryExpired)
+	}
+	changed, err := h.store.putOutIfChanged(o, from...)
 	if err != nil || !changed {
 		return err
 	}

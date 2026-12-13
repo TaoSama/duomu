@@ -550,9 +550,7 @@ func (h *extHost) housekeep() {
 	h.store.trimOutbox(time.Now())
 	h.trimStaged(time.Now())
 	h.store.expireStale(time.Now().Add(-outboxGiveUp))
-	for _, o := range h.store.expireWatchDeferred(time.Now().Add(-watchDeferredGiveUp)) {
-		h.recordWatchReplyFailedIfNeeded(o)
-	}
+	h.store.expireWatchDeferred(time.Now().Add(-watchDeferredGiveUp))
 	for _, c := range h.store.list("") {
 		asks := []ConvAsk{c.askOf("")}
 		for _, a := range c.Topics {

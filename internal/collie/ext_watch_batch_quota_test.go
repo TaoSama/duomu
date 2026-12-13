@@ -725,6 +725,62 @@ func TestWatchQuotaReleasesAbandonedDeferred(t *testing.T) {
 	}
 }
 
+// TestWatchLateDeliveryAfterGiveUpCountsOnce delivers a deferred approved
+// reply around the hub giving up on it, in both orders: the reply counts
+// once, and approving the same draft again is refused.
+func TestWatchLateDeliveryAfterGiveUpCountsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		expireFirst bool
+	}{{"expire_then_sent", true}, {"sent_then_expire", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newWatchQuotaHarness(t, watchBatchQuotaCase{"fixed_approval", watchExecModeFixed, watchReplyModeApproval},
+				&WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1, Window: "1h"}})
+			key := x.send()
+			o := &OutboxItem{Ref: "o_late", Conv: "fake:dm_q", Kind: extproto.KindAnswer, Text: "统一答复",
+				State: extproto.DeliveryDeferred, At: time.Now().Add(-watchDeferredGiveUp - time.Hour),
+				WatchRuleID: x.rule.ID, WatchMsgKey: key, WatchReplyKind: watchReplyKindApproved}
+			if err := putOut(x.sp.db, o); err != nil {
+				t.Fatal(err)
+			}
+			r := &extRun{h: x.h, man: &ExtManifest{ID: "fake"}}
+			sent := func() {
+				for i := 0; i < 2; i++ {
+					if err := x.h.delivered(r, extproto.Delivery{Ref: o.Ref, State: extproto.DeliverySent, MessageID: "late"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.expireFirst {
+				x.h.housekeep()
+				if got := x.h.store.out(o.Ref); got.State != extproto.DeliveryExpired {
+					t.Fatalf("given-up reply state=%s, want expired", got.State)
+				}
+				sent()
+			} else {
+				sent()
+				x.h.housekeep()
+			}
+			if got := x.h.store.out(o.Ref); got.State != extproto.DeliverySent {
+				t.Fatalf("late delivered reply state=%s, want sent", got.State)
+			}
+			x.waitHitCount(1)
+			if n := x.replies(); n != 1 {
+				t.Fatalf("late delivery counted %d replies", n)
+			}
+			if kind, _ := x.replyKind(key); kind != watchReplyKindApproved {
+				t.Fatalf("late delivery ledger kind=%q", kind)
+			}
+			if err := x.approveSend(key); !errors.Is(err, errWatchReplyApproved) {
+				t.Fatalf("re-approval after the late delivery err=%v", err)
+			}
+			if got := len(x.h.store.outs("conv = ?", "fake:dm_q")); got != 1 {
+				t.Fatalf("draft went out %d times", got)
+			}
+		})
+	}
+}
+
 // TestPlainDeferredSendsKeepWeeklyRetention files one never-settled send a
 // day outside any watch rule: only the last week survives a trim, and the
 // trimmed sends' attachments go with them.
