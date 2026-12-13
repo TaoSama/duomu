@@ -221,19 +221,34 @@ test("unlink stays bound to the rendered archive after selection moves", async (
   assert.match(panelA, /data-kb-unlink="c" data-kb-from="a"/);
 });
 
-test("loading the next archive disables actions from the old detail panel", async () => {
+test("loading the next archive disables old entry actions but leaves back navigation enabled", async () => {
   const ctx = kbArchiveSwitchHarness();
   await ctx.renderA();
   const col = ctx.hosts.get("kb-detail-col");
-  const oldButton = { disabled: false };
-  col.querySelectorAll = () => [oldButton];
+  const oldMore = { disabled: false, dataset: { kbMore: "" } };
+  const oldBack = { disabled: false, dataset: { kbBack: "" } };
+  col.querySelectorAll = (selector) => {
+    const attrs = [...selector.matchAll(/data-([a-z-]+)/g)]
+      .map((match) => match[1].replace(/-([a-z])/g, (_, ch) => ch.toUpperCase()));
+    return [oldMore, oldBack].filter((el) => attrs.some((attr) => Object.hasOwn(el.dataset, attr)));
+  };
   const renderingB = ctx.renderB();
   try {
-    assert.equal(oldButton.disabled, true);
+    assert.equal(oldMore.disabled, true);
+    assert.equal(oldBack.disabled, false);
   } finally {
     await renderingB;
   }
   assert.match(col.innerHTML, /kb-d-title">B</);
+});
+
+test("a failed detail load keeps the back-to-list control", async () => {
+  const ctx = kbArchiveSwitchHarness();
+  ctx.routes["/api/kb/entries/b"] = () => { throw new Error("offline"); };
+  await ctx.shared.renderKBDetail("b");
+  const html = ctx.hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /data-kb-back/);
+  assert.match(html, /offline/);
 });
 
 test("moving to trash posts the new soft-delete route and restore reverses it", async () => {

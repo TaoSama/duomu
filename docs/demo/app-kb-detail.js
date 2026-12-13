@@ -102,15 +102,18 @@ collieApp.register(function* (shared) {
     if (!col) return;
     if (!id) return renderOffline(q);
     // The previous archive stays visible until the new one is ready. Disable
-    // its actions so a late click cannot mutate the newly selected archive.
-    col.querySelectorAll?.("button").forEach((b) => { b.disabled = true; });
+    // actions tied to the rendered entry, but keep navigation back to the list.
+    col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask]")
+      .forEach((b) => { b.disabled = true; });
     let bundle;
     try {
       bundle = await loadDetail(id);
       if (seq !== detailSeq) return;
     } catch (err) {
       if (seq !== detailSeq) return;
-      col.innerHTML = `<div class="kb-detail-bar"><span class="kb-detail-kind">${esc(h().tt("kb.detailEmpty", "档案详情"))}</span></div>
+      col.innerHTML = `<div class="kb-detail-bar">
+        <button type="button" class="icon-btn back-btn" data-kb-back aria-label="${esc(h().tt("kb.backToList", "返回列表"))}" title="${esc(h().tt("kb.backToList", "返回列表"))}">${ico("chevron-left")}</button>
+        <span class="kb-detail-kind">${esc(h().tt("kb.detailEmpty", "档案详情"))}</span></div>
         <div class="kb-empty" style="flex:1"><div class="kb-empty-ico">${ico("circle-alert")}</div>
         <h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
       return;
