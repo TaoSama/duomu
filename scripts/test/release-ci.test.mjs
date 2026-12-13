@@ -39,8 +39,9 @@ const state = JSON.parse(fs.readFileSync(file));
 const args = process.argv.slice(2);
 function save() { fs.writeFileSync(file, JSON.stringify(state)); }
 function fail(message) { console.error(message); process.exit(1); }
-function metadata({ tag_name, draft, prerelease, assets }) {
-  return { tag_name, draft, prerelease, assets };
+function metadata({ tag_name, draft, prerelease, assets, body }) {
+  const install_only = body?.startsWith("<!-- duomu-release:ci-install-only -->" + String.fromCharCode(10)) ?? false;
+  return { tag_name, draft, prerelease, assets, install_only };
 }
 const query = args.includes("--jq") ? args[args.indexOf("--jq") + 1] : "";
 if (args[0] === "api" && args.includes("--include")) {
@@ -73,7 +74,9 @@ if (args[0] === "api" && args.includes("--include")) {
 } else if (args[0] === "release" && args[1] === "create") {
   if (state.item || !args.includes("--verify-tag") || !args.includes("--draft")) fail("invalid create");
   state.writes.push("create:" + args[2]);
-  if (state.createFailure !== "before") state.item = { tag_name: args[2], draft: true, assets: [] };
+  if (state.createFailure !== "before") {
+    state.item = { tag_name: args[2], draft: true, assets: [], body: args[args.indexOf("--notes") + 1] };
+  }
   const failure = state.createFailure;
   state.createFailure = null;
   save();
@@ -92,6 +95,7 @@ if (args[0] === "api" && args.includes("--include")) {
   if (args[2] !== state.item.tag_name || state.item.assets.length !== 6) fail("incomplete draft");
   state.writes.push("publish:" + args[2]);
   state.item.draft = false;
+  if (args.includes("--notes")) state.item.body = args[args.indexOf("--notes") + 1];
   save();
 } else {
   fail("unexpected gh call: " + JSON.stringify(args));
@@ -123,6 +127,19 @@ test("publication finds a draft after a multi-megabyte page of unrelated release
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(fx.state().writes, [...names.slice(1).map(name => "upload:" + name), "publish:" + version]);
   assert.equal(fx.selected(), "");
+});
+
+test("publication writes generated notes at draft creation and replaces old installation-only drafts", t => {
+  const body = "<!-- duomu-release:zh -->\n修复说明\n<!-- duomu-release:en -->\nFix notes\n<!-- duomu-release:end -->";
+  for (const draft of [null, {
+    tag_name: version, draft: true, assets: [], body: "<!-- duomu-release:ci-install-only -->\n\nInstall",
+  }]) {
+    const fx = fixture(t, { item: draft });
+    const result = fx.run("--publish", version, "--notes", body);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fx.state().item.draft, false);
+    assert.equal(fx.state().item.body, body);
+  }
 });
 
 test("publication drains verbose uploads without hitting the child-process output limit", t => {

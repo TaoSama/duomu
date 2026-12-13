@@ -5,6 +5,12 @@ on:
     workflows: [Go]
     types: [completed]
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      backfill_versions:
+        description: Space-separated desktop versions with installation-only notes
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -16,6 +22,7 @@ concurrency:
 jobs:
   publish:
     if: >-
+      github.event_name == 'workflow_run' &&
       vars.DUOMU_CI_RELEASE_ENABLED == 'true' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -82,13 +89,20 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: sh scripts/release-smoke.sh "$VERSION"
+      - name: Generate bilingual release notes
+        if: steps.version.outputs.value != ''
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          GH_TOKEN: ${{ github.token }}
+          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
+        run: |
+          node scripts/release-ai-notes.mjs --version "$VERSION" --revision "$(git rev-parse HEAD)" > "$RUNNER_TEMP/duomu-release-notes.md"
       - name: Publish release
         if: steps.version.outputs.value != ''
         env:
           VERSION: ${{ steps.version.outputs.value }}
           GH_TOKEN: ${{ github.token }}
           COLLIE_RELEASE_REPO: ${{ github.repository }}
-          COLLIE_RELEASE_INSTALL_NOTES_ONLY: "1"
         run: |
           git fetch --no-tags origin main
           if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
@@ -98,7 +112,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config credential.helper '!gh auth git-credential'
-          sh scripts/release.sh "$VERSION" --publish
+          COLLIE_RELEASE_NOTES_FILE="$RUNNER_TEMP/duomu-release-notes.md" sh scripts/release.sh "$VERSION" --publish
       - name: Remove the public certificate file
         if: always() && steps.version.outputs.value != ''
         shell: bash
@@ -106,3 +120,28 @@ jobs:
           set -euo pipefail
           source scripts/release-ci-macos.sh
           remove_release_leaf
+
+  backfill:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: desktop-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Backfill installation-only release bodies
+        shell: bash
+        env:
+          VERSIONS: ${{ inputs.backfill_versions }}
+          GH_TOKEN: ${{ github.token }}
+          DUOMU_RELEASE_OPENAI_API_KEY: ${{ secrets.DUOMU_RELEASE_OPENAI_API_KEY }}
+        run: |
+          set -euo pipefail
+          read -r -a versions <<< "$VERSIONS"
+          for version in "${versions[@]}"; do
+            node scripts/release-ai-notes.mjs --version "$version" --backfill
+          done
