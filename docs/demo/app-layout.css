@@ -92,33 +92,32 @@
 .tag { font: var(--fw-medium) var(--fs-micro)/1 var(--sans); letter-spacing: var(--ls-caps); text-transform: uppercase; color: var(--t-meta); border: var(--bw) solid var(--line-2); border-radius: calc(5px * var(--round)); padding: 3px 5px; }
 /* the view and kind filters, above the list as it scrolls */
 .side-tools { position: sticky; top: 0; z-index: 1; display: grid; gap: 8px; margin: 0 -8px; padding: 10px 8px 4px; background: var(--bg-2); }
-/* the view (all, by status, or one computer) and the kinds: two strips side by
-   side, each a fixed share of the row that scrolls sideways on its own, so the
-   kinds always show and an overflowing strip fades at its right edge */
-.side-filter-row { display: flex; gap: 8px; min-width: 0; }
-.side-views, .side-chips { display: flex; align-items: center; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; min-width: 0; height: var(--seg-h); }
+/* the view (all, by status, or one computer) and the kinds: two segmented
+   strips side by side, alike in look and behavior, each a fixed share of the
+   row that scrolls sideways on its own, so the kinds always show and an
+   overflowing strip fades at its right edge. The row lines up with the search
+   field and the group titles above and below it. */
+.side-filter-row { display: flex; gap: 8px; min-width: 0; padding-inline-start: var(--row-px); }
+.side-views, .side-chips { display: flex; align-items: center; gap: 2px; padding: 2px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; min-width: 0; height: var(--seg-h); border-radius: calc(9px * var(--round)); background: var(--bg-3); }
 .side-views::-webkit-scrollbar, .side-chips::-webkit-scrollbar { display: none; }
 /* the fade rides the right edge of the scrolled content without dimming the strip's own track */
-.side-views::after, .side-chips::after { content: ""; position: sticky; right: 0; flex: none; align-self: stretch; width: 20px; margin-left: -20px; pointer-events: none; opacity: 0; transition: opacity .12s; }
-.side-views::after { margin-right: -2px; border-radius: 0 calc(7px * var(--round)) calc(7px * var(--round)) 0; background: linear-gradient(to right, transparent, var(--bg-3)); }
-.side-chips::after { background: linear-gradient(to right, transparent, var(--bg-2)); }
+.side-views::after, .side-chips::after { content: ""; position: sticky; right: 0; flex: none; align-self: stretch; width: 20px; margin-left: -20px; margin-right: -2px; border-radius: 0 calc(7px * var(--round)) calc(7px * var(--round)) 0; background: linear-gradient(to right, transparent, var(--bg-3)); pointer-events: none; opacity: 0; transition: opacity .12s; }
 .side-views.more-right::after, .side-chips.more-right::after { opacity: 1; }
-.side-views { flex: 0 0 calc(58% - 4px); gap: 2px; padding: 2px; border-radius: calc(9px * var(--round)); background: var(--bg-3); }
+.side-views { flex: 0 0 calc(58% - 4px); }
 .side-views:has(+ .side-chips[hidden]) { flex: 1 1 auto; }
-.side-views button { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 100%; padding: 0 10px; border: 0; border-radius: calc(7px * var(--round)); background: transparent; font-size: var(--fs-meta); color: var(--t-secondary); white-space: nowrap; transition: background .12s, color .12s; }
-.side-views button:hover { color: var(--fg); }
-.side-views button.on { background: var(--bg); color: var(--fg); font-weight: var(--fw-medium); box-shadow: var(--shadow-sm); }
-.side-views .dot { width: 6px; height: 6px; }
-.side-chips { flex: 1 1 0; gap: 6px; }
+.side-chips { flex: 1 1 0; }
 .side-chips[hidden] { display: none; }
+.side-views button, .side-chips button { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 100%; padding: 0 10px; border: 0; border-radius: calc(7px * var(--round)); background: transparent; font-size: var(--fs-meta); color: var(--t-secondary); white-space: nowrap; transition: background .12s, color .12s; }
+.side-views button:hover, .side-chips button:hover { color: var(--fg); }
+.side-views button.on, .side-chips button.on { background: var(--bg); color: var(--fg); font-weight: var(--fw-medium); box-shadow: var(--shadow-sm); }
+.side-views .dot { width: 6px; height: 6px; }
+/* an online computer's name in its own color, the same one its project tags use */
+.side-views button.vm { color: color-mix(in srgb, var(--mc) 80%, var(--fg)); }
 /* each kind is its agent's mark and how many sessions it has; the name is the tooltip */
-.side-chips button { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; height: 100%; padding: 0 9px; border: var(--bw) solid var(--line); border-radius: calc(8px * var(--round)); background: var(--bg); font-size: var(--fs-small); color: var(--t-secondary); transition: border-color .12s, background .12s, color .12s; }
-.side-chips button:hover { border-color: var(--line-2); color: var(--fg); }
-.side-chips button.on { background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: var(--fw-medium); }
 .side-chips .kmark { display: grid; place-items: center; width: 14px; height: 14px; }
 .side-chips .kmark svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
 /* The count: figures all one width. */
-.side-chips .k { font-size: var(--fs-small); font-variant-numeric: tabular-nums; color: var(--t-secondary); }
+.side-chips .k { font-variant-numeric: tabular-nums; }
 .side-chips .on .k { color: inherit; }
 #side-groups > .group:first-child { margin-top: 10px; }
 .group :is(summary, .group-label) h2 { display: flex; align-items: baseline; min-width: 0; }

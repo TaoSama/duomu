@@ -90,11 +90,11 @@
   .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; }
   .foot-status { min-height: 44px; }
   .side-views, .side-chips { height: 44px; }
-  /* the view buttons sit inside the strip's 2px inset; their touch area reaches its full height */
-  .side-views button { position: relative; }
-  .side-views button::before { content: ""; position: absolute; inset: -2px 0; }
+  /* the strip buttons sit inside the strip's 2px inset; their touch area reaches its full height */
+  .side-views button, .side-chips button { position: relative; }
+  .side-views button::before, .side-chips button::before { content: ""; position: absolute; inset: -2px 0; }
   .group :is(summary, .group-label) { padding-block: 8px; }
-  .group h2, .group :is(summary, .group-label), .count-pill, .side-chips .k, .item .name .by-collie { font-size: var(--fs-small); }
+  .group h2, .group :is(summary, .group-label), .count-pill, .item .name .by-collie { font-size: var(--fs-small); }
   /* Long-press on the Collie nav row must not trigger the system callout or text selection. */
   #nav-collie { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   .sheet-head .icon-btn { width: 44px; height: 44px; margin-right: -8px; }

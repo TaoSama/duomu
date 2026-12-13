@@ -235,14 +235,18 @@ collieApp.register(function* (shared) {
       g.pinned = (0, shared.projectPin)(g.key);
       for (const r of g.rows) ((0, shared.isDerivedRow)(r) ? g.derivedRows : g.rootRows).push(r);
     }
+    // A pinned project sits inside 置顶 with the pinned sessions, and folds with it.
     return [
       { key: "attn", label: groupLabel("attn", "需要你"), rows: sortRows(rows.filter((r) => r.bucket === "attn")) },
-      { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortRows([...pinned]) },
-      ...groups,
+      { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortRows([...pinned]), projects: groups.filter((g) => g.pinned) },
+      ...groups.filter((g) => !g.pinned),
     ];
   }
-  const GROUP_ICONS = { attn: "hand" };
-  const groupIcon = (g) => g.project ? shared.FOLDER_SVG : GROUP_ICONS[g.key] ? (0, shared.ico)(GROUP_ICONS[g.key], "gico grp-ico") : "";
+  // Each group leads with the icon the app already uses for that state:
+  // the hand for 需要你, the pin for 置顶, play / done / stopped / archive /
+  // terminal for the status sections.
+  const GROUP_ICONS = { attn: "hand", pinned: "pin", going: "play", recent: "circle-check", stopped: "circle-dot", archived: "archive", term: "terminal" };
+  const groupIcon = (g) => g.project ? shared.FOLDER_SVG : GROUP_ICONS[g.key] ? (0, shared.ico)(GROUP_ICONS[g.key], `gico grp-ico${g.key === "attn" ? " grp-attn" : ""}`) : "";
   const sessionGroupTitle = (g, count, icon = groupIcon(g), chevron = "") =>
     `<h2>${icon}<span class="gname">${(0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${g.countHTML ? g.countHTML : count ? `<span class="count">${(0, shared.esc)(count)}</span>` : ""}${chevron}</h2>`;
 
@@ -601,10 +605,10 @@ collieApp.register(function* (shared) {
       // Every hub chip reads "hub"; its real machine name survives on hover
       // and for assistive tech, so two hubs in one row stay distinguishable.
       const realName = (0, shared.machineName)(id);
-      return ["m:" + id, isHub ? "hub" : realName, online(id), isHub ? realName : ""];
+      return ["m:" + id, isHub ? "hub" : realName, online(id), isHub ? realName : "", (0, shared.machineColor)(id)];
     }) : [])];
-    const viewHTML = viewList.map(([v, label, up, title]) =>
-      `<button type="button" data-view="${(0, shared.esc)(v)}" class="${v === sideView ? "on" : ""}"${title ? ` title="${(0, shared.esc)(title)}" aria-label="${(0, shared.esc)(title)}"` : ""}>${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
+    const viewHTML = viewList.map(([v, label, up, title, color]) =>
+      `<button type="button" data-view="${(0, shared.esc)(v)}" class="${[v === sideView ? "on" : "", color && up ? "vm" : ""].filter(Boolean).join(" ")}"${color && up ? ` style="--mc: ${color}"` : ""}${title ? ` title="${(0, shared.esc)(title)}" aria-label="${(0, shared.esc)(title)}"` : ""}>${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
     const kinds = shared.SIDE_KINDS.filter(([v]) => nKind[v] || v === sideKind);
     const chipsHTML = kinds.length < 2 && !sideKind ? "" : kinds.map(([v, label]) => {
       const text = v === "term" ? (globalThis.CollieI18n?.t("launch.shell") ?? label) : label;
@@ -629,7 +633,8 @@ collieApp.register(function* (shared) {
       const dflt = !!cold || (!g.project && g.key === "term" && sideKind !== "term");
       const folded = fk in sideFold ? sideFold[fk] : dflt;
       const busy = !mergedStatus && g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
-      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length || "");
+      const pinnedProjects = g.projects || [];
+      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.length || "");
       const archived = g.key === "archived";
       const chevron = archived
         ? `<svg class="archive-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="${folded ? "m4 2 4 4-4 4" : "m2 4 4 4 4-4"}"/></svg>` : "";
@@ -666,10 +671,11 @@ collieApp.register(function* (shared) {
           ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.CollieI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
           : g.key !== "pinned" && ended.length > shared.RECENT_N ?
            `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.CollieI18n?.t("side.showLess") ?? "收起") : (globalThis.CollieI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : ""}</ul>
+        ${folded ? "" : pinnedProjects.map(projectGroupHTML).join("")}
       </details>`;
     };
     // 进行中 is always there when nothing runs, to say how to start one.
-    const groups = sideGroups(regularRows).filter((g) => g.rows.length || (g.key === "going" && !sideKind
+    const groups = sideGroups(regularRows).filter((g) => g.rows.length || g.projects?.length || (g.key === "going" && !sideKind
       && !regularRows.some((r) => ["done", "going", "idle"].includes(sideView === "status" ? (0, shared.statusBucket)(r) : r.bucket))));
     // The Feishu task folder sits directly below 置顶 in both views; with an
     // empty 置顶 it keeps the same relative slot below 需要你.

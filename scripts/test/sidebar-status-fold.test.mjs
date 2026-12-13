@@ -87,6 +87,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     sharePicker: { refresh() {} },
     // The offline cache and multi-select live in their own modules (covered by sidebar-offline tests and the browser check).
     withOfflineCache: (rows) => rows,
+    machineColor: () => "",
     markOffline: (rows) => rows,
     syncSideSelect() {},
     sessionGlyph: (k) => `<i>${k}</i>`,
@@ -506,14 +507,25 @@ test("worktree-derived sessions fold under their repository and remember the ope
   assert.match(reopened, /\bopen\b/);
 });
 
-test("pinned projects sort first and show their pin on", () => {
+test("a pinned project sits inside 置顶, shows its pin on and folds with it", () => {
   const f = createSidebarFixture({ sideProjects: { "\na": { p: true } } });
   f.renderSessions();
   const html = f.elements["#side-groups"].innerHTML;
   assert.match(html, /class="proj-act-btn on" data-proj-pin/);
+  const pinnedAt = html.indexOf('data-fold="status:pinned"');
   const posA = html.indexOf('data-fold="p:\na"');
   const posB = html.indexOf('data-fold="p:\nb"');
-  assert.ok(posA >= 0 && posB >= 0 && posA < posB);
+  assert.ok(pinnedAt >= 0 && posA > pinnedAt && posB > posA, JSON.stringify({ pinnedAt, posA, posB }));
+  // a is nested in the 置顶 details: between a and b both a and 置顶 close.
+  assert.equal((html.slice(posA, posB).match(/<\/details>/g) || []).length, 2);
+  assert.match(html.slice(pinnedAt, html.indexOf("</summary>", pinnedAt)), /data-ico="pin\b/);
+  // Folding 置顶 folds the pinned project with it.
+  const folded = createSidebarFixture({ sideProjects: { "\na": { p: true } }, sideFold: { "status:pinned": true } });
+  folded.renderSessions();
+  const foldedHTML = folded.elements["#side-groups"].innerHTML;
+  assert.match(foldedHTML, /data-fold="status:pinned"/);
+  assert.equal(foldedHTML.indexOf('data-fold="p:\na"'), -1);
+  assert.ok(foldedHTML.indexOf('data-fold="p:\nb"') >= 0);
 });
 
 test("the search query filters projects and gives a dedicated empty hint", () => {
