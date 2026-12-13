@@ -10,6 +10,7 @@ collieApp.register(function* (shared) {
     get discardForwardFiles() { return discardForwardFiles; },
     get replaceHash() { return replaceHash; },
     get pushHash() { return pushHash; },
+    get followHash() { return followHash; },
     get prevHistoryHash() { return prevHistoryHash; },
     get goWbHome() { return goWbHome; },
     get layerStep() { return layerStep; },
@@ -65,6 +66,12 @@ collieApp.register(function* (shared) {
     navHash = normHash(hash);
     navTrail.set(navCur, navHash);
   }
+  function followHash(hash) {
+    if (location.hash === hash) return;
+    if (!history.state?.leaderChat) { location.hash = hash; return; }
+    replaceHash(hash);
+    route();
+  }
   function prevHistoryHash() {
     if (navCur <= 0) return "";
     if (navTrail.has(navCur - 1)) return navTrail.get(navCur - 1);
@@ -96,10 +103,8 @@ collieApp.register(function* (shared) {
     }
     return "#/";
   }
-  // A panel opened over the page (a run, a file) adds a step to history
-  // with the same address, so back (a phone's swipe, the browser's button)
-  // closes it and stays on the page. The step carries the panels open in
-  // it, and only those still open: one closed some other way stays closed.
+  // Panels normally add history. Leader conversations from the task panel
+  // replace one entry so Back returns to the page before the panel.
   function layerStep(add) {
     const app = (0, shared.$)("#app").classList, st = { ...(history.state || {}) };
     if (!app.contains("has-file")) delete st.file;
@@ -115,7 +120,12 @@ collieApp.register(function* (shared) {
     const prev = navHash;
     discardForwardFiles();
     for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
-    history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash);
+    if (st.leaderChat) {
+      // These values otherwise point at the entry a push would have created.
+      if (add.file || add.delivery) (add.file || add.delivery).start = navCur;
+      if (add.run || add.reader) add[add.run ? "runStart" : "readerStart"] = navCur;
+      history.replaceState({ ...st, ...add, collieIdx: navCur }, "", location.hash);
+    } else history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash);
     navTrail.set(navCur, navHash);
     (0, shared.syncFileSwipeState)();
   }
@@ -134,6 +144,14 @@ collieApp.register(function* (shared) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const a = e.target.closest('a[href^="#/"]');
     if (a && a.getAttribute("href") === location.hash) e.preventDefault();
+  });
+  // Replace only hash links not already handled as files, citations, or drawers.
+  addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !history.state?.leaderChat) return;
+    const a = e.target.closest('a[href^="#/"]');
+    if (!a || !a.closest(".main, dialog") || (a.target && a.target !== "_self") || a.hasAttribute("download")) return;
+    e.preventDefault();
+    followHash(a.getAttribute("href"));
   });
 
   const collieEntryLink = /^#\/collie\?entry=(e\d+)$/;

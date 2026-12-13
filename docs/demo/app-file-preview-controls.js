@@ -41,7 +41,7 @@ collieApp.register(function* (shared) {
       // a delivery PR's GitHub URL keep their target="_blank" behavior.
       if (href?.startsWith("#")) {
         e.preventDefault();
-        location.hash = href;
+        (0, shared.followHash)(href);
         return;
       }
     }
@@ -139,7 +139,7 @@ collieApp.register(function* (shared) {
         const path = (0, shared.relativeFilePath)(source.path, a.dataset.relativeFile);
         if (wide) {
           (0, shared.captureViewScroll)();
-          location.hash = (0, shared.wideFileHash)(path, source.machine, shared.wideFeedback.from ? shared.wideFeedback : null, true);
+          (0, shared.followHash)((0, shared.wideFileHash)(path, source.machine, shared.wideFeedback.from ? shared.wideFeedback : null, true));
         } else openReaderLink(path, source.machine, { directory: a.dataset.relativeFile.endsWith("/") });
         return;
       }
@@ -154,7 +154,7 @@ collieApp.register(function* (shared) {
         return;
       }
       if (shared.view === "file") {
-        location.hash = (0, shared.wideFileHash)(path, machine ?? shared.rvCur?.machine, shared.wideFeedback.from ? shared.wideFeedback : null, machine !== undefined, fallback);
+        (0, shared.followHash)((0, shared.wideFileHash)(path, machine ?? shared.rvCur?.machine, shared.wideFeedback.from ? shared.wideFeedback : null, machine !== undefined, fallback));
         return;
       }
       (0, shared.openFile)(path, false, { machine, fallback, origin, line, source: a.closest(".msg") ? a : undefined });
@@ -290,6 +290,7 @@ collieApp.register(function* (shared) {
   // Escape dismiss the whole viewer in one action.
   function dismissFile(back = false) {
     if (atFileStep()) {
+      if (history.state?.leaderChat) { closeFileStep(); return; }
       const { start } = fileEntry;
       const atStart = start === shared.navCur;
       const prev = atStart ? history.state.colliePrev : shared.navTrail.get(start - 1);

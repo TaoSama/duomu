@@ -236,7 +236,7 @@ collieApp.register(function* (shared) {
       ev.preventDefault();
       shared.pendingOpen = false;
       (0, shared.renderPendingBar)();
-      location.hash = reply.hash;
+      (0, shared.followHash)(reply.hash);
     }
   });
   document.addEventListener("click", (ev) => {

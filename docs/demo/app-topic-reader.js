@@ -176,7 +176,7 @@ collieApp.register(function* (shared) {
   function dismissReader() {
     if (!reading) return;
     const st = history.state || {};
-    if (st.reader && shared.navCur === readerIdx) { history.back(); return; }
+    if (st.reader && shared.navCur === readerIdx && !st.leaderChat) { history.back(); return; }
     closeReader();
     readerShut = readerIdx;
     if (st.reader) history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");

@@ -183,7 +183,7 @@ test("Escape closes the reply drawer beside a pinned or collapsed task panel", (
 });
 
 function tasksFixture() {
-  const entries = [{ collieIdx: 0 }], timers = [];
+  const entries = [{ collieIdx: 0 }], timers = [], popstate = new Set();
   let detail, panelClick;
   const env = {
     taskPanel: { hidden: true, scrollTop: 0, addEventListener(name, fn) { if (name === "click") panelClick = fn; } },
@@ -192,11 +192,17 @@ function tasksFixture() {
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
     layerStep(state) { entries.splice(++env.navCur, entries.length, { ...state, collieIdx: env.navCur }); },
+    pushHash(hash, extra) { entries.splice(++env.navCur, entries.length, { ...extra, collieIdx: env.navCur }); },
+    route() {}, addEventListener(name, fn) { if (name === "popstate") popstate.add(fn); },
     setTimeout: (fn) => timers.push(fn),
     history: {
       get state() { return entries[env.navCur]; },
       replaceState(state) { entries[env.navCur] = state; },
-      go(delta) { env.navCur += delta; env.syncTaskPanel(entries[env.navCur].taskPanel); },
+      go(delta) {
+        env.navCur += delta;
+        env.syncTaskPanel(entries[env.navCur].taskPanel);
+        for (const fn of [...popstate]) { popstate.delete(fn); fn(); }
+      },
     },
   };
   vm.createContext(env);
@@ -251,6 +257,31 @@ test("the mobile task list and Leader detail own separate steps", () => {
   env.dismissTaskPanel();
   assert.equal(env.navCur, 0);
   assert.equal(env.taskPanel.hidden, true);
+});
+
+test("Leader chat replaces the mobile task steps and returns before the panel", () => {
+  const { env } = tasksFixture();
+  env.openTaskLeader("run-1");
+  assert.equal(env.navCur, 2);
+  env.openLeaderChat("#/collie?entry=e1");
+  assert.equal(env.navCur, 1);
+  assert.equal(env.history.state.leaderChat, true);
+  assert.equal(env.history.state.taskPanel, undefined);
+  assert.equal(env.taskPanel.hidden, true);
+  env.history.go(-1);
+  assert.equal(env.navCur, 0);
+});
+
+test("Leader chat has one new history entry on desktop", () => {
+  const { env } = tasksFixture();
+  env.narrow = () => false;
+  env.openTaskLeader("run-1");
+  assert.equal(env.navCur, 0);
+  env.openLeaderChat("#/collie?entry=e1");
+  assert.equal(env.navCur, 1);
+  assert.equal(env.history.state.leaderChat, true);
+  env.history.go(-1);
+  assert.equal(env.navCur, 0);
 });
 
 test("a task panel outside click pops Leader detail and its list", () => {

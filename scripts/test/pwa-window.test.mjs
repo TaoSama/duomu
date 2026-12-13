@@ -13,6 +13,7 @@ function loadControls({ standaloneMedia = false, iosStandalone = false } = {}) {
       return { selector, hidden: false, classList: { toggle() {} }, addEventListener() {} };
     },
     dragGrip() {},
+    followHash(hash) { location.hash = hash; },
   };
   const context = vm.createContext({
     collieApp: {

@@ -23,6 +23,7 @@ collieApp.register(function* (shared) {
     get syncTaskPanel() { return syncTaskPanel; },
     get taskPanelLayer() { return taskPanelLayer; },
     get openTaskLeader() { return openTaskLeader; },
+    get openLeaderChat() { return openLeaderChat; },
     get dismissTaskPanel() { return dismissTaskPanel; },
   };
 
@@ -486,6 +487,15 @@ collieApp.register(function* (shared) {
     }
     (0, shared.setLeaderDetail)(id);
     renderTaskPanel();
+  }
+  function openLeaderChat(hash) {
+    // Collapse the mobile list/detail steps before opening the conversation.
+    // Its single history entry is then the only Back destination for pages
+    // opened from that conversation; Forward still restores the latest page.
+    dismissTaskPanel(() => {
+      (0, shared.pushHash)(hash, { leaderChat: true });
+      (0, shared.route)();
+    });
   }
   taskBtn.addEventListener("click", () => {
     if (shared.taskDock.pinned) shared.taskDock.focusPinned();

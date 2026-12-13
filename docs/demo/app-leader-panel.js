@@ -139,6 +139,13 @@ collieApp.register(function* (shared) {
   }, true);
 
   document.addEventListener("click", async (event) => {
+    const chat = event.target.closest('a[href^="#/collie?entry="]');
+    if (chat && chat.closest("#task-panel")) {
+      event.preventDefault();
+      event.stopPropagation();
+      shared.openLeaderChat(chat.getAttribute("href"));
+      return;
+    }
     const button = event.target.closest("button");
     if (!button) return;
     if (button.dataset.leaderOpen) {
