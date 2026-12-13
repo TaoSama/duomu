@@ -236,8 +236,6 @@
     ));
   }
 
-  const MAX_PANEL_LABEL_LENGTH = 200;
-
   function* visibleTextChunks(values, depth = 0) {
     if (depth > 20) return;
     for (const n of (Array.isArray(values) ? values : []).slice(0, 400)) {
@@ -250,24 +248,11 @@
     }
   }
 
-  function panelLabel(values, depth) {
-    const label = [];
-    let pendingSpace = false;
+  function hasPanelText(values, depth) {
     for (const chunk of visibleTextChunks(values, depth)) {
-      for (const char of chunk) {
-        if (/\s/.test(char)) {
-          pendingSpace = label.length > 0;
-          continue;
-        }
-        if (label.length + (pendingSpace ? 2 : 1) > MAX_PANEL_LABEL_LENGTH) {
-          return label.slice(0, MAX_PANEL_LABEL_LENGTH - 1).join("") + "…";
-        }
-        if (pendingSpace) label.push(" ");
-        label.push(char);
-        pendingSpace = false;
-      }
+      if (chunk.trim()) return true;
     }
-    return label.join("");
+    return false;
   }
 
   function nodes(values, depth = 0, linkify = false, lark, allowPanelActions = false) {
@@ -308,8 +293,12 @@
         }
         case "panel": {
           const url = httpURL(n.url), act = allowPanelActions ? actionAttrs(n) : "";
-          if ((url || act) && !n.disabled && !hasNestedControls(n.children, depth + 1, linkify)) {
-            const label = panelLabel(n.children, depth + 1) || tx(url ? "im.openLink" : "im.runAction", url ? "打开链接" : "执行操作");
+          const hasText = hasPanelText(n.children, depth + 1);
+          // A whole-card overlay would swallow text selection and hide the
+          // body from assistive tech. Reserve it for image-only panels; text
+          // panels keep their content and use the explicit link/action below.
+          if ((url || act) && !n.disabled && !hasText && !hasNestedControls(n.children, depth + 1, linkify)) {
+            const label = tx(url ? "im.openLink" : "im.runAction", url ? "打开链接" : "执行操作");
             const target = url
               ? `<a class="im-panel-target" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(label)}"></a>`
               : `<button type="button" class="im-panel-target"${act} aria-label="${esc(label)}"></button>`;
