@@ -370,6 +370,15 @@ func TestLeaderLoopReceiptsAcrossEngines(t *testing.T) {
 		"○ Scheduling 1 cron (*/2 * * * *: check README)",
 		// Claude pads the ⎿ glyph with a non-breaking space (U+00A0).
 		"  ⎿  Scheduled ddded6b3 (Every 3 minutes)",
+		// The full human-schedule vocabulary Claude renders inside the parens.
+		"Scheduled 9f2c1a02 (Every minute)",
+		"Scheduled 9f2c1a02 (Every hour at :30)",
+		"Scheduled 9f2c1a02 (Every 4 hours)",
+		"Scheduled 9f2c1a02 (Every day at 9:00 AM)",
+		"Scheduled 9f2c1a02 (Every Monday at 9:00 AM)",
+		"Scheduled 9f2c1a02 (Weekdays at 9:00 AM)",
+		// Unrecognized crons fall back to the raw five-field expression.
+		"Scheduled 9f2c1a02 (*/15 * * * *)",
 	} {
 		if leaderNativeEvidence(leaderRun{Primitive: "/loop"}, line) == 0 {
 			t.Errorf("leaderNativeEvidence(/loop) missed receipt %q", line)
@@ -379,6 +388,13 @@ func TestLeaderLoopReceiptsAcrossEngines(t *testing.T) {
 		"I scheduled the meeting (please attend)",
 		"scheduling conflicts arise often",
 		"plain prose with no schedule receipt",
+		// Near-misses that share wording but are not tool receipts: a pending
+		// deployment and cron registration failures must stay unconfirmed.
+		"Scheduled deployment (pending approval)",
+		"Scheduling 1 cron job failed: invalid expression",
+		"Scheduling 1 cron failed: bad syntax",
+		// A real id is a hex string of at least six chars; short tokens do not count.
+		"Scheduled abc12 (Every 5 minutes)",
 	} {
 		if got := leaderNativeEvidence(leaderRun{Primitive: "/loop"}, line); got != 0 {
 			t.Errorf("leaderNativeEvidence(/loop) matched non-receipt %q -> %d", line, got)
