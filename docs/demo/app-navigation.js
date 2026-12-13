@@ -244,8 +244,8 @@ collieApp.register(function* (shared) {
     if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
     const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks", "settings"]), devTabs = new Set(["connect", "machines", "stats"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
-    // Leaving the original conversation restores ordinary navigation at the destination.
-    if (history.state?.leaderChat && h !== history.state.leaderChatHash && !delivery) replaceHash(h, {}, ["leaderChat", "leaderChatHash"]);
+    // A replaced destination starts clean, like native hash navigation; close its old overlays too.
+    if (history.state?.leaderChat && h !== history.state.leaderChatHash && !delivery) { history.replaceState({ collieIdx: navCur, colliePrev: history.state.leaderChatHash }, "", h); (0, shared.closeRouteOverlays)(); }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }

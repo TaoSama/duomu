@@ -145,6 +145,9 @@ async function exerciseLeaderScope(page, cdp, output, steps) {
   await page.click('#task-panel a[href="#/collie?entry=e109"]');
   await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.leaderChat);
   const chat = await capture(page, cdp, output, "scope-leader-chat", steps);
+  await page.locator("#super-thread a.fpath").filter({ hasText: "perf-audit-v1.4.md" }).first().click();
+  await page.waitForFunction(() => history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+  await capture(page, cdp, output, "scope-leader-preview", steps);
 
   if (await page.locator("#nav-auto").isVisible()) await page.click("#nav-auto");
   else await page.evaluate(() => { location.hash = "#/auto"; });
@@ -153,13 +156,16 @@ async function exerciseLeaderScope(page, cdp, output, steps) {
   assert.equal(native.cdpIndex, chat.cdpIndex + 1, "native sidebar/menu navigation keeps its own entry");
   assert.equal(native.state?.leaderChat, undefined, "native navigation leaves the Leader scope");
   await page.evaluate(() => history.back());
-  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.leaderChat);
+  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.leaderChat && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
 
   await page.evaluate(() => window.__leaderTestShared.followHash("#/auto"));
   await page.waitForFunction(() => location.hash === "#/auto" && window.__leaderTestShared?.view === "auto");
   const replaced = await capture(page, cdp, output, "scope-replaced-auto", steps);
   assert.equal(replaced.cdpIndex, chat.cdpIndex, "a page opened from the Leader conversation replaces its entry");
   assert.equal(replaced.state?.leaderChat, undefined, "the destination starts with ordinary navigation behavior");
+  assert.equal(replaced.state?.file, undefined);
+  assert.equal(replaced.state?.overlays, undefined);
+  assert.equal(replaced.fileVisible, native.fileVisible, "replacement matches native cross-route preview behavior");
   await page.evaluate(() => { location.hash = "#/auto/timers"; });
   await page.waitForFunction(() => location.hash === "#/auto/timers" && window.__leaderTestShared?.view === "auto");
   const detail = await capture(page, cdp, output, "scope-auto-detail", steps);
