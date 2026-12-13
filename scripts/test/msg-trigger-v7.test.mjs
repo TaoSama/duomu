@@ -1273,13 +1273,109 @@ test("quiet batch applies to every exec and reply mode; sheet exposes only the t
   }
 });
 
-test("rule edits keep an API-set reply quota", () => {
+test("reply quota defaults to unlimited and round-trips a limit", () => {
   const { collieMsgTriggers } = loadEnv("zh");
-  const quota = { max: 5, window: "3600s" };
-  const draft = collieMsgTriggers.ruleToDraft({ ...rule1, wake_policy: { batch: { mode: "off" }, quota } }, providers1);
-  assert.deepEqual(collieMsgTriggers.draftToPayload({ ...draft, name: "改名" }, "larkx").wake_policy.quota, quota);
-  const plain = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(rule1, providers1), "larkx");
-  assert.equal(Object.hasOwn(plain.wake_policy, "quota"), false);
+  const fresh = collieMsgTriggers.ruleToDraft(null, providers1);
+  assert.equal(fresh.quota_mode, "off");
+  assert.equal(Object.hasOwn(collieMsgTriggers.draftToPayload({ ...fresh, name: "n" }, "larkx").wake_policy, "quota"), false);
+  const old = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  assert.equal(old.quota_mode, "off", "rules without a quota stay unlimited");
+  assert.equal(old.quota_window, 86400);
+  assert.equal(old.quota_max, 20);
+  assert.equal(Object.hasOwn(collieMsgTriggers.draftToPayload(old, "larkx").wake_policy, "quota"), false);
+
+  const limited = collieMsgTriggers.ruleToDraft({ ...rule1, wake_policy: { batch: { mode: "off" }, quota: { max: 5, window: "3600s" } } }, providers1);
+  assert.equal(limited.quota_mode, "limit");
+  assert.equal(limited.quota_window, 3600);
+  assert.equal(limited.quota_max, 5);
+  assert.deepEqual({ ...collieMsgTriggers.draftToPayload({ ...limited, name: "改名" }, "larkx").wake_policy.quota }, { max: 5, window: "3600s" });
+  assert.equal(Object.hasOwn(collieMsgTriggers.draftToPayload({ ...limited, quota_mode: "off" }, "larkx").wake_policy, "quota"), false,
+    "switching back to unlimited drops the quota");
+});
+
+test("reply quota validates the count and window and summarizes a rolling window", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const draft = { ...collieMsgTriggers.ruleToDraft(rule1, providers1), quota_mode: "limit" };
+  assert.equal(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(draft, "larkx"), providers1), "");
+  for (const bad of [{ quota_max: 0 }, { quota_max: "" }, { quota_max: "1.5" }, { quota_window: 0 }, { quota_window: 8 * 86400 }]) {
+    const err = collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload({ ...draft, ...bad }, "larkx"), providers1);
+    assert.match(err, /回复额度/, JSON.stringify(bad));
+  }
+  assert.equal(collieMsgTriggers.quotaSummary(draft), "最近 24 小时内（滚动计算）最多回复 20 次，超限后跳过并记入命中记录，额度恢复后继续。");
+  assert.equal(collieMsgTriggers.quotaSummary({ ...draft, quota_window: 604800, quota_max: 3 }), "最近 7 天内（滚动计算）最多回复 3 次，超限后跳过并记入命中记录，额度恢复后继续。");
+  assert.equal(collieMsgTriggers.quotaSummary({ ...draft, quota_max: 0 }), "最多回复须为不小于 1 的整数。");
+});
+
+test("quota step renders unlimited by default and the window and count when limited", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const offHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft }));
+  assert.ok(offHTML.includes('data-mt-step="quota"'));
+  assert.ok(offHTML.includes("按实际发出的回复计，合并后的一条算 1 次"));
+  assert.ok(offHTML.includes('aria-pressed="true" class="on" data-mt-quota-mode="off">不限（默认）'));
+  assert.ok(offHTML.includes('data-mt-quota-mode="limit">限制次数'));
+  assert.ok(!offHTML.includes('data-mt-field="quota_max"'));
+
+  const onHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, quota_mode: "limit" } }));
+  assert.ok(onHTML.includes('aria-pressed="true" class="on" data-mt-quota-mode="limit"'));
+  assert.ok(onHTML.includes('<option value="3600" >1 小时</option><option value="86400" selected>24 小时</option><option value="604800" >7 天</option>'));
+  assert.ok(onHTML.includes('data-mt-field="quota_max" value="20"'));
+  assert.ok(onHTML.includes("（滚动计算）"));
+
+  const custom = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, quota_mode: "limit", quota_window: 7200 } }));
+  assert.ok(custom.includes('<option value="7200" selected>2 小时</option>'), "an API-set window stays selectable");
+
+  const en = loadEnv("en").collieMsgTriggers;
+  const enHTML = en.renderRuleSheet(sheetState({ draft: { ...en.ruleToDraft(rule1, providers1), quota_mode: "limit" } }));
+  assert.ok(enHTML.includes("Reply quota") && enHTML.includes("rolling 24 h"));
+});
+
+test("controller toggles the reply quota and saves it", async () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const patchBodies = [];
+  let persistedRule = {
+    id: "w_1", name: "私聊规则", enabled: true,
+    filter: { channel: "larkx", scopes: ["dm"] },
+    semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "f", llm_prompt: "l", reply_mode: "approval" },
+  };
+  const deps = {
+    api(url, opts) {
+      if (url.startsWith("/api/super/watches?")) {
+        return Promise.resolve({ watches: [persistedRule], stats: {}, total_stats: { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 } });
+      }
+      if (url === "/api/ext/small-model/providers") {
+        return Promise.resolve({ enabled: true, providers: [{ id: "sm_1", name: "P", protocol: "openai_chat", models: ["m1"], default_model: "m1", has_api_key: true }] });
+      }
+      if (url === "/api/super/watches/w_1" && opts?.body) {
+        patchBodies.push(opts.body);
+        persistedRule = { ...persistedRule, wake_policy: opts.body.wake_policy };
+        return Promise.resolve({ watch: persistedRule });
+      }
+      return Promise.resolve({ hits: [] });
+    },
+    toast() {}, busy() {}, ask: async () => true, setNoWrites: async () => true,
+  };
+  const { host, listeners } = makeHost();
+  const ctrl = collieMsgTriggers.createController(deps);
+  ctrl.bind(host, { noWrites: false, groups: [] }, { skipFetch: true });
+  await ctrl.refresh();
+  ctrl.openRule("w_1", "config");
+  assert.equal(ctrl.state.draft.quota_mode, "off");
+
+  const click = (dataset) => listeners.click({ target: { closest: (s) => (s === "button" ? { hasAttribute: () => false, dataset } : null) } });
+  await click({ mtQuotaMode: "limit" });
+  assert.equal(ctrl.state.draft.quota_mode, "limit");
+  assert.equal(ctrl.state.draftDirty, true);
+  ctrl.state.draft.quota_window = "3600";
+  ctrl.state.draft.quota_max = "8";
+  await listeners.click({ target: { closest: (s) => (s === "button" ? { hasAttribute: (a) => a === "data-mt-save", dataset: {} } : null) } });
+  assert.deepEqual({ ...patchBodies[0].wake_policy.quota }, { max: 8, window: "3600s" });
+  assert.equal(ctrl.state.draft.quota_mode, "limit");
+  assert.equal(ctrl.state.draft.quota_max, 8);
+
+  await click({ mtQuotaMode: "off" });
+  await listeners.click({ target: { closest: (s) => (s === "button" ? { hasAttribute: (a) => a === "data-mt-save", dataset: {} } : null) } });
+  assert.equal(Object.hasOwn(patchBodies[1].wake_policy, "quota"), false);
 });
 
 test("cancelled batch hits retain the original message and a visible reason", () => {

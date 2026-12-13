@@ -61,6 +61,8 @@
       const fixedEl = sheetEl?.querySelector('[data-mt-field="fixed_reply"]');
       const batchQuietEl = sheetEl?.querySelector('[data-mt-field="batch_quiet"]');
       const batchMaxWaitEl = sheetEl?.querySelector('[data-mt-field="batch_max_wait"]');
+      const quotaWindowEl = sheetEl?.querySelector('[data-mt-field="quota_window"]');
+      const quotaMaxEl = sheetEl?.querySelector('[data-mt-field="quota_max"]');
       const incBotEl = sheetEl?.querySelector('[data-mt-opt="include_bot"]');
       const incMutedEl = sheetEl?.querySelector('[data-mt-opt="include_muted"]');
       if (nameEl) state.draft.name = nameEl.value;
@@ -71,6 +73,8 @@
       if (fixedEl) state.draft.fixed_reply = fixedEl.value;
       if (batchQuietEl) state.draft.batch_quiet = batchQuietEl.value;
       if (batchMaxWaitEl) state.draft.batch_max_wait = batchMaxWaitEl.value;
+      if (quotaWindowEl) state.draft.quota_window = quotaWindowEl.value;
+      if (quotaMaxEl) state.draft.quota_max = quotaMaxEl.value;
       if (incBotEl) state.draft.include_bot = !!incBotEl.checked;
       if (incMutedEl) state.draft.include_muted = !!incMutedEl.checked;
     }
@@ -317,6 +321,12 @@
             if (note) note.hidden = false;
             const noticeEl = sheetEl?.querySelector?.("[data-mt-notice]");
             if (noticeEl) noticeEl.remove();
+            const field = e.target.closest("[data-mt-field]");
+            if (field.dataset?.mtField === "quota_max") {
+              state.draft.quota_max = field.value;
+              const summary = sheetEl?.querySelector?.("[data-mt-quota-summary]");
+              if (summary) summary.textContent = view().quotaSummary(state.draft);
+            }
           }
         });
         el.addEventListener("change", (e) => {
@@ -345,6 +355,9 @@
             if (!p || !checked.includes(state.draft.model)) {
               state.draft.model = (p?.default_model && checked.includes(p.default_model)) ? p.default_model : (checked[0] || "");
             }
+            draw(["sheet"]);
+          } else if (k === "quota_window") {
+            syncDraftFromDOM();
             draw(["sheet"]);
           } else if (k === "model") {
             syncDraftFromDOM();
@@ -494,6 +507,17 @@
             }
             return;
           }
+          if (btn.dataset.mtQuotaMode && state.draft) {
+            syncDraftFromDOM();
+            const next = btn.dataset.mtQuotaMode === "limit" ? "limit" : "off";
+            if (state.draft.quota_mode !== next) {
+              state.draft.quota_mode = next;
+              state.draftDirty = true;
+              clearNotice();
+              draw(["sheet"]);
+            }
+            return;
+          }
           if (btn.dataset.mtMode && state.draft) {
             syncDraftFromDOM();
             state.draft.reply_mode = btn.dataset.mtMode === "auto" ? "auto" : "approval";
@@ -596,6 +620,7 @@
     ruleToDraft: (...a) => view().ruleToDraft(...a),
     draftToPayload: (...a) => view().draftToPayload(...a),
     validatePayload: (...a) => view().validatePayload(...a),
+    quotaSummary: (...a) => view().quotaSummary(...a),
     scopeSummary: (...a) => view().scopeSummary(...a),
     ruleModelState: (...a) => view().ruleModelState(...a),
     renderCompactCard: (...a) => view().renderCompactCard(...a),

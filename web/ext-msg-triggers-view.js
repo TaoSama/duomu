@@ -55,6 +55,41 @@
     return parseBatchSeconds(value) ?? fallback;
   }
 
+  // Reply quota: a rolling window the hub accepts from 1 second to 7 days.
+  const quotaDefaultWindow = 86400;
+  const quotaDefaultMax = 20;
+  const quotaMaxWindow = 7 * 86400;
+  const quotaWindowChoices = [3600, 86400, quotaMaxWindow];
+
+  function parseQuotaWindow(value) {
+    const raw = String(value ?? "").trim().replace(/s$/, "");
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return n >= 1 && n <= quotaMaxWindow ? n : null;
+  }
+
+  function parseQuotaMax(value) {
+    const raw = String(value ?? "").trim();
+    return /^\d+$/.test(raw) && Number(raw) >= 1 ? Number(raw) : null;
+  }
+
+  function quotaWindowLabel(seconds) {
+    if (seconds % 86400 === 0 && seconds > 86400) return tx("mt.quotaDays", { n: seconds / 86400 }, `${seconds / 86400} 天`);
+    if (seconds % 3600 === 0) return tx("mt.quotaHours", { n: seconds / 3600 }, `${seconds / 3600} 小时`);
+    if (seconds % 60 === 0) return tx("mt.quotaMinutes", { n: seconds / 60 }, `${seconds / 60} 分钟`);
+    return tx("mt.quotaSeconds", { n: seconds }, `${seconds} 秒`);
+  }
+
+  function quotaSummary(draft) {
+    const max = parseQuotaMax(draft.quota_max);
+    const window = parseQuotaWindow(draft.quota_window);
+    if (max === null || window === null) {
+      return tx("mt.quotaSummaryInvalid", null, "最多回复须为不小于 1 的整数。");
+    }
+    const span = quotaWindowLabel(window);
+    return tx("mt.quotaSummary", { span, max }, `最近 ${span}内（滚动计算）最多回复 ${max} 次，超限后跳过并记入命中记录，额度恢复后继续。`);
+  }
+
   function ruleToDraft(rule, providers = []) {
     if (!rule) {
       const first = providers[0];
@@ -81,6 +116,9 @@
         batch_mode: "off",
         batch_quiet: batchDefaultQuiet,
         batch_max_wait: batchDefaultMaxWait,
+        quota_mode: "off",
+        quota_window: quotaDefaultWindow,
+        quota_max: quotaDefaultMax,
       };
     }
     const f = rule.filter || {};
@@ -118,8 +156,9 @@
       batch_mode: rule.wake_policy?.batch?.mode === "quiet" ? "quiet" : "off",
       batch_quiet: batchSeconds(rule.wake_policy?.batch?.quiet, batchDefaultQuiet),
       batch_max_wait: batchSeconds(rule.wake_policy?.batch?.max_wait, batchDefaultMaxWait),
-      // The sheet has no quota control yet; carry an API-set quota through edits.
-      quota: rule.wake_policy?.quota,
+      quota_mode: rule.wake_policy?.quota?.max > 0 ? "limit" : "off",
+      quota_window: parseQuotaWindow(rule.wake_policy?.quota?.window) ?? quotaDefaultWindow,
+      quota_max: rule.wake_policy?.quota?.max > 0 ? rule.wake_policy.quota.max : quotaDefaultMax,
     };
   }
 
@@ -170,7 +209,12 @@
             max_wait: `${batchMaxWait}s`,
           } : {}),
         },
-        ...(draft.quota ? { quota: draft.quota } : {}),
+        ...(draft.quota_mode === "limit" ? {
+          quota: {
+            max: parseQuotaMax(draft.quota_max) ?? 0,
+            window: `${String(draft.quota_window ?? "").trim()}s`,
+          },
+        } : {}),
       },
     };
     // A once rule disables itself after its first accepted hit. Omitting an
@@ -211,6 +255,10 @@
       if (quiet > maxWait) {
         return tx("mt.errBatchMaxWait", null, "最长等待至少等于安静时长");
       }
+    }
+    const quota = payload.wake_policy?.quota;
+    if (quota && (!(quota.max >= 1) || parseQuotaWindow(quota.window) === null)) {
+      return tx("mt.errQuota", null, "回复额度须填写不小于 1 的整数次数，时间范围为 1 秒到 7 天");
     }
     if (isDirectFilterMode(payload.semantic?.filter_mode)) return "";
     if (Array.isArray(providers) && payload.semantic?.provider_id) {
@@ -504,6 +552,9 @@
     }
     const modelSelectDisabled = !prov || !checkedModels.length;
     const batchQuietOn = d.batch_mode === "quiet";
+    const quotaOn = d.quota_mode === "limit";
+    const quotaWindow = parseQuotaWindow(d.quota_window) ?? quotaDefaultWindow;
+    const quotaWindows = quotaWindowChoices.includes(quotaWindow) ? quotaWindowChoices : [...quotaWindowChoices, quotaWindow].sort((a, b) => a - b);
 
     return `<div class="mt-sheet-config">
       ${warnText && !isDirectFilterMode(d.filter_mode) ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
@@ -625,6 +676,22 @@
           <label class="mt-field"><span>${esc(tx("mt.batchMaxWaitLabel", null, "最长等待（秒）"))}</span><input type="number" inputmode="numeric" min="${batchMinSeconds}" max="${batchMaxSeconds}" step="1" required data-mt-field="batch_max_wait" value="${esc(d.batch_max_wait)}"></label>
         </div>
         <div class="mt-step-hint">${esc(tx("mt.batchScopeHint", null, "须为 1–3600 的整数秒，且最长等待不短于安静等待；不同私聊、群聊和话题不会混在一起。"))}</div>` : ""}
+      </div>
+
+      <div class="mt-step" data-mt-step="quota">
+        <div class="mt-step-title">
+          <span>${esc(tx("mt.quotaTitle", null, "回复额度"))}</span>
+          <span class="mt-step-hint">${esc(tx("mt.quotaHint", null, "按实际发出的回复计，合并后的一条算 1 次"))}</span>
+        </div>
+        <div class="seg" role="group" aria-label="${esc(tx("mt.quotaModeAria", null, "回复额度"))}">
+          <button type="button" aria-pressed="${!quotaOn}" class="${!quotaOn ? "on" : ""}" data-mt-quota-mode="off">${esc(tx("mt.quotaOff", null, "不限（默认）"))}</button>
+          <button type="button" aria-pressed="${quotaOn}" class="${quotaOn ? "on" : ""}" data-mt-quota-mode="limit">${esc(tx("mt.quotaLimit", null, "限制次数"))}</button>
+        </div>
+        ${quotaOn ? `<div class="mt-grid-2 mt-batch-fields">
+          <label class="mt-field"><span>${esc(tx("mt.quotaWindowLabel", null, "最近多长时间"))}</span><select data-mt-field="quota_window">${quotaWindows.map((w) => `<option value="${w}" ${w === quotaWindow ? "selected" : ""}>${esc(quotaWindowLabel(w))}</option>`).join("")}</select></label>
+          <label class="mt-field"><span>${esc(tx("mt.quotaMaxLabel", null, "最多回复（次）"))}</span><input type="number" inputmode="numeric" min="1" step="1" required data-mt-field="quota_max" value="${esc(d.quota_max)}"></label>
+        </div>
+        <div class="mt-step-hint" data-mt-quota-summary>${esc(quotaSummary(d))}</div>` : ""}
       </div>
 
       <div class="mt-step" data-mt-step="reply">
@@ -809,6 +876,7 @@
     ruleToDraft,
     draftToPayload,
     validatePayload,
+    quotaSummary,
     scopeSummary,
     ruleModelState,
     renderCompactCard,
