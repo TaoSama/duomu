@@ -75,35 +75,46 @@ collieApp.register(function* (shared) {
   }
   async function loadInboxOlder() {
     const history = shared.inboxOlder, id = shared.inboxCur;
-    if (!history?.next || history.loading || !shared.inboxDetail) return;
+    if (!history?.next || !shared.inboxDetail) return;
+    if (history.loading) {
+      // A locator may reach this while a scroll-triggered page read is in flight.
+      // Wait for that page instead of treating the unchanged cursor as stuck.
+      if (history.loadPromise) await history.loadPromise;
+      return;
+    }
     history.loading = true;
     history.paged = true;
     history.pages = collieInboxHistory.merge(history.pages, shared.inboxDetail.msgs || []);
     history.error = "";
     (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
-    try {
-      const url = inboxHistoryURL(id, history.next), primed = shared.inboxOlderPrefetch.get(url);
-      let page = primed && await primed;
-      if (shared.inboxCur !== id || shared.inboxOlder !== history) return;
-      if (!page) {
-        page = await (0, shared.api)(url, { signal: AbortSignal.timeout(INBOX_HISTORY_TIMEOUT_MS) });
+    const request = (async () => {
+      try {
+        const url = inboxHistoryURL(id, history.next), primed = shared.inboxOlderPrefetch.get(url);
+        let page = primed && await primed;
         if (shared.inboxCur !== id || shared.inboxOlder !== history) return;
+        if (!page) {
+          page = await (0, shared.api)(url, { signal: AbortSignal.timeout(INBOX_HISTORY_TIMEOUT_MS) });
+          if (shared.inboxCur !== id || shared.inboxOlder !== history) return;
+        }
+        history.next = page.history?.next || "";
+        const older = collieInboxHistory.applyReceipts(page.msgs || [], page.history);
+        history.pages = collieInboxHistory.merge(older, history.pages);
+        shared.inboxDetail = { ...shared.inboxDetail, msgs: history.pages };
+        resolveInboxUnread(shared.inboxDetail);
+        if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
+      } catch (err) {
+        if (shared.inboxOlder === history) {
+          history.error = err.message || (globalThis.CollieI18n?.t("inbox.loadOlderFail") ?? "暂时无法加载更早的消息");
+          if (err.code === "history_cursor" || err.status === 409) history.next = "";
+        }
+      } finally {
+        history.loading = false;
+        history.loadPromise = null;
+        if (shared.inboxOlder === history && (0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
       }
-      history.next = page.history?.next || "";
-      const older = collieInboxHistory.applyReceipts(page.msgs || [], page.history);
-      history.pages = collieInboxHistory.merge(older, history.pages);
-      shared.inboxDetail = { ...shared.inboxDetail, msgs: history.pages };
-      resolveInboxUnread(shared.inboxDetail);
-      if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
-    } catch (err) {
-      if (shared.inboxOlder === history) {
-        history.error = err.message || (globalThis.CollieI18n?.t("inbox.loadOlderFail") ?? "暂时无法加载更早的消息");
-        if (err.code === "history_cursor" || err.status === 409) history.next = "";
-      }
-    } finally {
-      history.loading = false;
-      if (shared.inboxOlder === history && (0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
-    }
+    })();
+    history.loadPromise = request;
+    await request;
   }
   async function jumpToInboxUnread(button) {
     const u = shared.inboxUnread;
