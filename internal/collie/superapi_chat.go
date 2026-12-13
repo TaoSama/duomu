@@ -385,6 +385,9 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			if errors.As(err, &commitErr) {
 				status = 500
 			}
+			if watchReplyRefused(err) {
+				status = 409
+			}
 			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
@@ -439,6 +442,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 					reminder.WatchRuleID = t.WatchRuleID
 					reminder.WatchMsgKey = t.WatchMsgKey
 					reminder.WatchNoAIFooter = t.WatchNoAIFooter
+					reminder.WatchBatchID = t.WatchBatchID
 					if watchMsgKey != "" {
 						reminder.WatchMsgKey = watchMsgKey
 					}
@@ -459,6 +463,10 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	}
 	actionScope := s.promiseActionScope(r)
 	e, warn, err := s.sup.replyWithAutoPick(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic, autoPick)
+	if watchReplyRefused(err) {
+		writeJSON(w, 409, map[string]any{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		queuedWriteError(w, err)
 		return

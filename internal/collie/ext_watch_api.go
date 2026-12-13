@@ -464,6 +464,9 @@ func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err er
 	if _, err := tx.Exec(`DELETE FROM ext_watch_hits WHERE rule_id = ?`, id); err != nil {
 		return "", true, err
 	}
+	if _, err := tx.Exec(`DELETE FROM ext_watch_reply_counts WHERE rule_id = ?`, id); err != nil {
+		return "", true, err
+	}
 	if err := deleteWatchBatchesForRuleTx(tx, id); err != nil {
 		return "", true, err
 	}

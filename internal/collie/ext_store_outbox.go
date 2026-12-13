@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 // OutboxItem is one send to a conversation.
@@ -100,9 +102,12 @@ func (e outboxCommitError) Unwrap() error { return e.err }
 
 // Recheck the anchor under the scheduler lock before publishing a send.
 func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) error {
+	if !anchored && o.WatchRuleID == "" {
+		return h.store.putOut(o)
+	}
+	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
 	if anchored {
-		h.sp.mu.Lock()
-		defer h.sp.mu.Unlock()
 		t, err := h.sp.deliveryTriggerLocked(o.Trigger)
 		if err != nil {
 			return err
@@ -111,7 +116,7 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
-	return h.store.putOut(o)
+	return h.sp.putWatchReplyOutLocked(o)
 }
 
 // saveThreadReplyWithWake commits the outbox row and optional wake-on timer in
@@ -131,6 +136,10 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		if t == nil || t.effectiveExtThread() != thread {
 			return nil, fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
+	}
+	batch, err := sp.watchReplyBatchLocked(o)
+	if err != nil {
+		return nil, err
 	}
 	now := sp.now()
 	prevSeq := sp.st.Seq
@@ -159,6 +168,10 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		return nil, outboxCommitError{err}
 	}
 	defer tx.Rollback()
+	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, commitWatchReplyRefusal(tx, err)
+	}
 	if err := putOut(tx, o); err != nil {
 		sp.st.Seq = prevSeq
 		return nil, outboxCommitError{err}
@@ -271,15 +284,36 @@ func (st *extStore) expireStale(before time.Time) {
 	}
 }
 
+// expireWatchDeferred ends watch rule replies an extension deferred and has
+// not settled, so they stop holding the rule's reply quota. The extension may
+// still deliver one later; delivered then counts it as sent, so the hit
+// ledger is left as is here.
+func (st *extStore) expireWatchDeferred(before time.Time) {
+	for _, o := range st.outs(`state = ? AND at <= ? AND json_extract(data, '$.watch_rule_id') IS NOT NULL`,
+		extproto.DeliveryDeferred, before.Unix()) {
+		if o.At.Before(before) {
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryExpired, "扩展迟迟没有发出，已放弃等待", time.Now()
+			st.putOutIf(o, extproto.DeliveryDeferred)
+		}
+	}
+}
+
+// trimOutbox drops sends kept past outboxKeep. Watch rule replies are the
+// reply quota's ledger, so they age from when they finished and stay while
+// still pending or deferred: dropping one early would let a late delivery
+// exceed the quota.
 func (st *extStore) trimOutbox(now time.Time) {
 	before := now.Add(-outboxKeep)
+	const old = `state != ? AND at %[1]s ? AND (json_extract(data, '$.watch_rule_id') IS NULL
+		OR (state != ? AND COALESCE(unixepoch(data->>'done_at'), at) %[1]s ?))`
+	args := []any{outPending, before.Unix(), extproto.DeliveryDeferred, before.Unix()}
 	// Attachment cleanup uses the full time, while row deletion uses seconds.
-	for _, o := range st.outs(`at <= ? AND state != ?`, before.Unix(), outPending) {
-		if o.At.Before(before) && o.State != outPending {
+	for _, o := range st.outs(fmt.Sprintf(old, "<="), args...) {
+		if o.At.Before(before) && (o.WatchRuleID == "" || o.DoneAt.Before(before)) {
 			dropOutboxFiles(o.Files)
 		}
 	}
-	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE at < ? AND state != ?`, before.Unix(), outPending); err != nil {
+	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE `+fmt.Sprintf(old, "<"), args...); err != nil {
 		log.Printf("ext: trim outbox: %v", err)
 	}
 }

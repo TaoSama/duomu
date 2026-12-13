@@ -229,6 +229,11 @@ func TestWatchBatchReplySelectionFromCLIAndAPI(t *testing.T) {
 	if reminder.WatchRuleID != rule.ID || reminder.WatchMsgKey != "oc_reply:m1" {
 		t.Fatalf("selected approval attribution=%+v, want m1 for rule %s", reminder, rule.ID)
 	}
+	second := maps.Clone(body)
+	delete(second, "watch_msg_key")
+	if rec := post(second); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "一批只回复一条") {
+		t.Fatalf("second draft for one batch status=%d body=%s, want 409", rec.Code, rec.Body.String())
+	}
 }
 
 func TestWatchBatchOnceConsumptionAllowsAcceptedBatchButExplicitDisableCancels(t *testing.T) {

@@ -476,7 +476,6 @@
             const next = btn.dataset.mtExecMode === "fixed" ? "fixed" : "llm";
             if (state.draft.exec_mode !== next) {
               state.draft.exec_mode = next;
-              if (next === "fixed") state.draft.batch_mode = "off";
               state.draftDirty = true;
               clearNotice();
               draw(["sheet"]);
@@ -487,8 +486,6 @@
           if (btn.dataset.mtBatchMode && state.draft) {
             syncDraftFromDOM();
             const next = btn.dataset.mtBatchMode === "quiet" ? "quiet" : "off";
-            const supported = view().batchSupported(state.draft);
-            if (next === "quiet" && !supported) return;
             if (state.draft.batch_mode !== next) {
               state.draft.batch_mode = next;
               state.draftDirty = true;
@@ -500,7 +497,6 @@
           if (btn.dataset.mtMode && state.draft) {
             syncDraftFromDOM();
             state.draft.reply_mode = btn.dataset.mtMode === "auto" ? "auto" : "approval";
-            if (state.draft.reply_mode === "auto") state.draft.batch_mode = "off";
             state.draftDirty = true;
             clearNotice();
             draw(["sheet"]);
@@ -600,7 +596,6 @@
     ruleToDraft: (...a) => view().ruleToDraft(...a),
     draftToPayload: (...a) => view().draftToPayload(...a),
     validatePayload: (...a) => view().validatePayload(...a),
-    batchSupported: (...a) => view().batchSupported(...a),
     scopeSummary: (...a) => view().scopeSummary(...a),
     ruleModelState: (...a) => view().ruleModelState(...a),
     renderCompactCard: (...a) => view().renderCompactCard(...a),

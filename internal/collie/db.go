@@ -75,6 +75,7 @@ CREATE INDEX IF NOT EXISTS lark_doc_floor_trigger ON lark_doc_floors(trigger) WH
 CREATE TABLE IF NOT EXISTS ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);
+CREATE INDEX IF NOT EXISTS ext_outbox_watch_rule ON ext_outbox(json_extract(data, '$.watch_rule_id'), at) WHERE json_extract(data, '$.watch_rule_id') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
 CREATE TABLE IF NOT EXISTS inbox_drafts (
   id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, status TEXT NOT NULL,
@@ -189,6 +190,10 @@ func openDB(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	if err := migrateExtWatchHits(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := migrateExtWatchBatches(db); err != nil {
 		db.Close()
 		return nil, err
 	}

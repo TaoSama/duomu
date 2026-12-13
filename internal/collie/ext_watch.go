@@ -99,9 +99,14 @@ CREATE TABLE IF NOT EXISTS ext_watch_batch_items (
     event_json TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     chars INTEGER NOT NULL DEFAULT 0,
+    fixed_reply_json TEXT NOT NULL DEFAULT '',
     UNIQUE(rule_id, msg_key)
 );
 CREATE INDEX IF NOT EXISTS ext_watch_batch_items_batch ON ext_watch_batch_items(batch_id, seq);
+CREATE TABLE IF NOT EXISTS ext_watch_reply_counts (
+    rule_id TEXT PRIMARY KEY,
+    n INTEGER NOT NULL
+);
 `
 
 // WatchFilter defines deterministic, zero-token matching criteria for an
@@ -211,6 +216,7 @@ type ingressEvalResult struct {
 	triggers       []*Trigger
 	entries        []*Entry
 	notices        []notice
+	fixedSends     []watchFixedSend
 	semantic       []watchSemanticDispatch
 	// manualReopenTopics lists manually closed topics whose markers an early
 	// timer-wake removed inside the transaction; applyIngressEvalLocked mirrors
@@ -730,6 +736,10 @@ func (sp *Super) loadWatchRules() error {
 		return err
 	}
 	sp.watches = rules
+	if err := reconcileWatchRepliesSent(sp.db); err != nil {
+		return err
+	}
+	sp.applyWatchReplyCountsLocked()
 	return nil
 }
 
@@ -1999,9 +2009,42 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		rollback()
 		return
 	}
+	if verdict == watchActionWake && v7Rule {
+		note, err := watchQuotaExceededTx(tx, cur, now)
+		if err != nil {
+			log.Printf("watch %s semantic quota: %v", ruleID, err)
+			rollback()
+			return
+		}
+		if note != "" {
+			// Over quota: record the skip but neither reply nor consume a once
+			// rule, so the message is handled like any other unanswered match.
+			if err := updateWatchHitMetadataTx(tx, cur.ID, ev.MsgKey, result.LatencyMs, note, ev, now); err != nil {
+				log.Printf("watch %s quota hit metadata: %v", ruleID, err)
+				rollback()
+				return
+			}
+			if err := markWatchQuotaExceededTx(tx, cur.ID, note, ev.MsgKey); err != nil {
+				log.Printf("watch %s quota mark: %v", ruleID, err)
+				rollback()
+				return
+			}
+			if err := tx.Commit(); err != nil {
+				log.Printf("watch %s quota commit: %v", ruleID, err)
+				rollback()
+				return
+			}
+			sp.mu.Unlock()
+			return
+		}
+	}
 
 	cp := cur.clone()
-	cp.HitCount++
+	// A message-reply rule counts replies, not matches: its HitCount grows
+	// when a reply is actually delivered (noteWatchReplied).
+	if !v7Rule {
+		cp.HitCount++
+	}
 	cp.LastHitAt = now
 	cp.UpdatedAt = now
 	if cp.Once {
@@ -2050,6 +2093,15 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 		noAIFooter := false
 		if v7Rule {
 			noAIFooter = !cfg.includeAIFooter()
+			if _, _, batchOK := watchBatchTiming(cp); batchOK {
+				if err := sp.enqueueWatchBatchTx(tx, &res, stagedThreads, cp, ev, summaryNote,
+					result.LatencyMs, effectiveMode, fixedAutoSend, now, convSnapshot); err != nil {
+					log.Printf("watch %s semantic batch enqueue: %v", ruleID, err)
+					rollback()
+					return
+				}
+				break
+			}
 			if cfg.isFixedReply() {
 				if effectiveMode == watchReplyModeAuto {
 					if err := putOut(tx, fixedAutoSend); err != nil {
@@ -2058,6 +2110,7 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 						sp.recordWatchSemanticOutcome(cp.ID, ev.MsgKey, watchVerdictError, watchFixedReplyFailurePrefix+err.Error(), result.LatencyMs, ev, now)
 						return
 					}
+					res.fixedSends = append(res.fixedSends, watchFixedSend{out: fixedAutoSend, text: cfg.FixedReply})
 				} else {
 					entry := sp.buildFixedReplyDraftEntryLocked(*cp, ev, cfg, summaryNote, now)
 					if err := writeStateSeq(tx, sp.st.Seq); err != nil {
@@ -2079,15 +2132,6 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 				}
 				if err := updateWatchHitMetadataTx(tx, cp.ID, ev.MsgKey, result.LatencyMs, hitSummary, ev, now); err != nil {
 					log.Printf("watch %s fixed hit metadata: %v", ruleID, err)
-					rollback()
-					return
-				}
-				break
-			}
-			if _, _, batchOK := watchBatchTiming(cp, effectiveMode); batchOK {
-				if err := sp.enqueueWatchBatchTx(tx, &res, stagedThreads, cp, ev, summaryNote,
-					result.LatencyMs, effectiveMode, now, convSnapshot); err != nil {
-					log.Printf("watch %s semantic batch enqueue: %v", ruleID, err)
 					rollback()
 					return
 				}
@@ -2172,9 +2216,7 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	if v7Rule && verdict == watchActionWake {
 		sp.watchBatchWake()
 	}
-	if fixedAutoSend != nil && sp.s != nil && sp.s.ext != nil {
-		sp.s.ext.publishFixedWatchReply(fixedAutoSend, cfg.FixedReply)
-	}
+	sp.publishWatchFixedSends(res.fixedSends)
 	sp.dispatchIngressPostUnlock(wake, notify, nil)
 }
 

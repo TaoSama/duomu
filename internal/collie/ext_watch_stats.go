@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 // WatchStats holds the 4 core metrics for a rule or global aggregate.
@@ -215,7 +217,8 @@ func (sp *Super) listWatchHits(ruleID, verdictFilter, window string, limit int) 
 }
 
 // recordWatchReplySent atomically transitions a hit row's reply_kind from ""
-// to 'auto' or 'approved' after external delivery succeeds.
+// to 'auto' or 'approved' after external delivery succeeds. That transition is
+// the single reply count used by stats, quotas and the rule's HitCount.
 func (sp *Super) recordWatchReplySent(ruleID, msgKey, replyKind string) (bool, error) {
 	if ruleID == "" || msgKey == "" {
 		return false, nil
@@ -223,13 +226,64 @@ func (sp *Super) recordWatchReplySent(ruleID, msgKey, replyKind string) (bool, e
 	if replyKind != watchReplyKindAuto && replyKind != watchReplyKindApproved {
 		return false, fmt.Errorf("invalid watch reply kind %q", replyKind)
 	}
-	res, err := sp.db.Exec(`UPDATE ext_watch_hits SET reply_kind = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind = ''`,
-		replyKind, ruleID, msgKey)
+	tx, err := sp.db.Begin()
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	defer tx.Rollback()
+	changed, err := recordWatchReplySentTx(tx, ruleID, msgKey, replyKind)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	go sp.noteWatchReplied()
+	return true, nil
+}
+
+// recordWatchReplySentTx marks the hit replied and bumps the rule's reply
+// counter together. A hit refused earlier by the quota may still be answered
+// later, once the quota allows it.
+func recordWatchReplySentTx(tx *sql.Tx, ruleID, msgKey, replyKind string) (bool, error) {
+	res, err := tx.Exec(`UPDATE ext_watch_hits SET reply_kind = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind IN ('', ?)`,
+		replyKind, ruleID, msgKey, watchReplyQuotaExceeded)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	_, err = tx.Exec(`INSERT INTO ext_watch_reply_counts(rule_id, n) VALUES(?, 1)
+		ON CONFLICT(rule_id) DO UPDATE SET n = n + 1`, ruleID)
+	return err == nil, err
+}
+
+// reconcileWatchRepliesSent replays the ledger update for watch replies that
+// reached sent but whose delivery callback never ran (the hub stopped in
+// between). The update is idempotent per hit, so replaying is safe.
+func reconcileWatchRepliesSent(db *sql.DB) error {
+	var outs []*OutboxItem
+	if err := loadRows(db, `SELECT data FROM ext_outbox
+		WHERE json_extract(data, '$.watch_rule_id') IS NOT NULL AND state = ?`,
+		func(o *OutboxItem) { outs = append(outs, o) }, extproto.DeliverySent); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, o := range outs {
+		if o.WatchMsgKey == "" || (o.WatchReplyKind != watchReplyKindAuto && o.WatchReplyKind != watchReplyKindApproved) {
+			continue
+		}
+		if _, err := recordWatchReplySentTx(tx, o.WatchRuleID, o.WatchMsgKey, o.WatchReplyKind); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // recordWatchReplyFailed makes a terminal fixed-reply delivery failure visible
