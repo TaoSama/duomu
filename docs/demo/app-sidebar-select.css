@@ -29,8 +29,10 @@
 .item[data-offline-cache] :is(.name, .sub) { color: var(--t-meta); }
 .item[data-offline-cache] :is(.glyph, .item-end) { opacity: .5; }
 .item[data-offline-cache], li:has(> [data-offline-cache]) .row-act { cursor: not-allowed; }
-.group.proj:has(> summary .proj-machine.offline) > summary .gname { color: var(--t-meta); }
-.group.proj:has(> summary .proj-machine.offline) .proj-act-btn { cursor: not-allowed; }
+/* a cached row is a still picture: no spinning or turning status dot */
+.item[data-offline-cache] .dot, .item[data-offline-cache] .dot::after { animation: none; }
+.group.proj[data-machine-offline] > summary .gname { color: var(--t-meta); }
+.group.proj[data-machine-offline] .proj-act-btn[data-proj-archive] { cursor: not-allowed; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .side-select-btn { width: 44px; height: 44px; }

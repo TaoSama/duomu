@@ -12,7 +12,8 @@
   min-width: 0; pointer-events: none;
   font: var(--fw-normal) var(--fs-small)/16px var(--mono);
 }
-.leader-parent-line > .session-git { inset-inline-end: calc(var(--git-right) + var(--leader-toggle-width)); }
+/* the fold button centers on the row above the git line */
+.srow-with-git.leader-parent-line > .leader-tree-toggle { margin-block-end: var(--git-line-h); }
 .session-git-tag {
   display: inline-flex; align-items: center; gap: 4px;
   min-width: 0; white-space: nowrap; overflow: hidden;
@@ -61,7 +62,7 @@
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse), (pointer: coarse) {
   .srow-with-git:has(> .row-acts):has(> .item.active) {
-    --git-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n));
+    --git-right: var(--row-acts-w);
   }
   .session-git > .session-pr, .session-prs > summary { min-width: 44px; }
   .session-git > .session-pr::after, .session-prs > summary::after {

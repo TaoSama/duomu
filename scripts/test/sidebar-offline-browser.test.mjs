@@ -126,3 +126,48 @@ test("holding an offline computer's session on a touch screen never writes to th
     await browser.close();
   }
 });
+
+test("an offline computer's project can still be pinned and unpinned; its archive and cached rows stay look-only", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "no-preference" });
+    await installDemoRoute(context);
+    await installOfflineSwitch(context, "macbook");
+    const page = await context.newPage();
+    await page.goto("http://collie-test.local/#/", { waitUntil: "networkidle" });
+    await page.waitForSelector("#side-groups .item[data-row]");
+    await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); window.__setOffline(true); });
+    await page.waitForSelector('#side-groups .group.proj[data-machine-offline="macbook"]');
+    const proj = '#side-groups .group.proj[data-machine-offline="macbook"]';
+    const pinKey = await page.locator(`${proj} [data-proj-pin]`).first().getAttribute("data-proj-pin");
+    await page.locator(`${proj} [data-proj-pin]`).first().click();
+    await page.waitForTimeout(150);
+    assert.doesNotMatch(await toastText(page), /离线/, "pinning is this browser's own setting");
+    // Project keys hold a newline, so they go through CSS.escape.
+    const pinCount = (scope) => page.evaluate(([scope, key]) => document.querySelectorAll(`${scope} [data-proj-pin="${CSS.escape(key)}"].on`).length, [scope, pinKey]);
+    assert.equal(await pinCount('#side-groups > .group[data-fold="status:pinned"]'), 1, "the project moved into 置顶");
+    await page.evaluate((key) => document.querySelector(`#side-groups [data-proj-pin="${CSS.escape(key)}"]`).click(), pinKey);
+    await page.waitForTimeout(150);
+    assert.equal(await pinCount("#side-groups"), 0, "and unpins while offline too");
+    // Archive asks the computer, so it explains instead.
+    const summary = page.locator(`${proj} > summary`).first();
+    await summary.hover();
+    await page.locator(`${proj} [data-proj-archive]`).first().click();
+    await page.waitForTimeout(150);
+    assert.match(await toastText(page), /macbook 离线/);
+    const cached = await page.evaluate(() => {
+      const items = [...document.querySelectorAll("#side-groups .item[data-offline-cache]")];
+      const spinning = items.map((el) => el.querySelector(".dot.working")).filter(Boolean);
+      return { n: items.length, linked: items.filter((el) => el.hasAttribute("href")).length,
+        spin: spinning.map((dot) => getComputedStyle(dot, "::after").animationName).filter((name) => name !== "none").length, dots: spinning.length };
+    });
+    assert.ok(cached.n > 0, "cached rows render");
+    assert.equal(cached.linked, 0, "a cached row has no link to open in a new tab");
+    assert.ok(cached.dots > 0, "the demo keeps a working session among the cached rows");
+    assert.equal(cached.spin, 0, "and its status dot stands still");
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+});

@@ -221,7 +221,9 @@ collieApp.register(function* (shared) {
       n === 1 ? "已将 1 个未读会话标为已读" : `已将 ${n} 个未读会话标为已读`, { n }), "", opts);
   }
 
-  // Derived groups default to collapsed; only explicit opens are stored.
+  // Derived groups default to collapsed; only explicit opens are stored. While
+  // searching they open, and folding one then is kept apart from the saved state.
+  const derivedFoldKey = (key) => "d:" + key;
   const derivedOpen = (key) => !!(shared.store.get(DERIVED_KEY, {}) || {})[key];
   function setDerivedOpen(key, open) {
     const map = { ...(shared.store.get(DERIVED_KEY, {}) || {}) };
@@ -260,12 +262,12 @@ collieApp.register(function* (shared) {
 
   // A live project group: root sessions plus a foldable worktree-derived group.
   function renderProjectGroup(g, ctx) {
-    const { query, rows, sideFold, endedRank, extAll, recentN } = ctx;
+    const { query, rows, sideFold, foldOf, endedRank, extAll, recentN } = ctx;
     const fk = "p:" + g.key;
     // While searching, a project that still has a match is forced open and the
     // saved fold is ignored; with no query, the stored fold preference applies.
     const hasMatch = !query || rows.some((r) => (0, shared.rowProjectKey)(r) === g.key);
-    const folded = query ? !hasMatch : (fk in sideFold ? sideFold[fk] : false);
+    const folded = foldOf(fk, fk in sideFold ? sideFold[fk] : false, query, !hasMatch);
     // labelLeaderSessions moves tree children out of g.rows; keep the same
     // membership when splitting root and derived sections for rendering.
     const live = new Set(g.rows);
@@ -276,7 +278,7 @@ collieApp.register(function* (shared) {
     const cur = shared.view === "ext" && shared.extCur && ended.find((r) => r.id === shared.extCur && !shown.includes(r));
     if (cur) shown = [...shown, cur];
     const shownRows = [...open, ...shown];
-    const derivedExpanded = query ? true : derivedOpen(g.key);
+    const derivedExpanded = !foldOf(derivedFoldKey(g.key), !derivedOpen(g.key), query);
     const pinLabel = tSide(g.pinned ? "side.unpinProject" : "side.pinProject", g.pinned ? "取消置顶项目" : "置顶项目");
     const archLabel = tSide("side.archiveProject", "归档项目");
     const archiveBusy = archivingProjects.has(g.key) ? 'aria-busy="true" disabled' : "";
@@ -293,7 +295,10 @@ collieApp.register(function* (shared) {
       <summary>${shared.ico("git-branch")}<span>${(0, shared.esc)(tSide("side.derivedBranches", `派生分支 · ${derived.length}`, { n: derived.length }))}</span>${shared.ico("chevron-right", "dg-chev")}</summary>
       <ul class="list">${derived.map((r) => r.html).join("")}</ul>
     </details>` : "";
-    return `<details class="group proj" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
+    // The computer's name marks a project whose computer is down, on one
+    // computer or many, for the read-only notice.
+    const offline = (0, shared.machineOnline)(g.machine) ? "" : ` data-machine-offline="${(0, shared.esc)((0, shared.machineName)(g.machine))}"`;
+    return `<details class="group proj"${offline} data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
       <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}><h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}</summary>
       <ul class="list">${shownRows.map((r) => r.html).join("")}${more}</ul>
       ${derivedHTML}
@@ -366,7 +371,8 @@ collieApp.register(function* (shared) {
     box.addEventListener("toggle", (event) => {
       const det = event.target.closest?.(".derived-group");
       if (!det || !box.contains(det)) return;
-      setDerivedOpen(det.dataset.derived, det.open);
+      if (sideQuery.trim()) shared.searchFold[derivedFoldKey(det.dataset.derived)] = !det.open;
+      else setDerivedOpen(det.dataset.derived, det.open);
     }, true);
   }
 
