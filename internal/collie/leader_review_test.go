@@ -201,7 +201,7 @@ func TestLeaderLoopStopRetriesAndConverges(t *testing.T) {
 	}
 	for _, prefix := range []string{"⎿", "⏺"} {
 		if !leaderLoopCancelled.MatchString(prefix+" Pending wakeup cancelled") ||
-			leaderNativeEvidence(leaderRun{Primitive: "/loop"}, prefix+" Scheduled task abcd") != 1 ||
+			leaderNativeEvidence(leaderRun{Primitive: "/loop"}, prefix+" Scheduled task abcd created") != 1 ||
 			leaderNativeEvidence(leaderRun{Primitive: "/goal"}, prefix+" Goal set: ready") != 1 {
 			t.Errorf("did not recognize terminal prefix %s", prefix)
 		}
@@ -365,12 +365,11 @@ func TestLeaderLoopReceiptsAcrossEngines(t *testing.T) {
 	// Claude CronCreate prints "Scheduled <id> (Every N minutes)"; Antigravity
 	// prints "Scheduling N cron (...)"; legacy wording uses scheduled/cron task.
 	for _, line := range []string{
-		"⎿ Scheduled task abcd",
 		"scheduled job #cron-1 created",
 		"scheduled job abcd created",
 		"cron task worker-7 registered",
-		"Scheduled recurring task abcd",
 		"Scheduled recurring job #cron-1 created",
+		"Scheduled job created",
 		"Scheduled job was created",
 		"  ⎿  Scheduled 56adf098 (Every 2 minutes)",
 		"○ Scheduling 1 cron (*/2 * * * *: check README)",
@@ -405,6 +404,17 @@ func TestLeaderLoopReceiptsAcrossEngines(t *testing.T) {
 		"Scheduling 1 cron failed: bad syntax",
 		"cron task pending",
 		"cron job disabled",
+		// Legacy bare tokens may be ids or status words; only an explicit
+		// created/registered tail confirms these older formats.
+		"⎿ Scheduled task abcd",
+		"Scheduled recurring task abcd",
+		"● Scheduled task pending.",
+		"● Scheduled job disabled.",
+		"● Scheduled recurring job disabled.",
+		"Scheduled job never created",
+		"cron task not created",
+		"cron job never created",
+		"Scheduled job\tnot created",
 		// R2 variants: digit-leading paren prose and a parenthesized cron failure.
 		"● Scheduled deployment (1 approval pending)",
 		"● Scheduling 1 cron (failed: invalid expression)",

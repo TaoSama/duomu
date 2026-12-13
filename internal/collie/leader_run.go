@@ -352,51 +352,36 @@ const (
 
 var leaderGoalReceipt = regexp.MustCompile(leaderReceiptPrefix + `(?:goal (?:set|created|started|updated)(?::[ \t]*\S.*$|[ \t]*[.!]?[ \t]*$)|goal active objective:[ \t]*\S.*$|goal active[ \t]*[.!]?[ \t]*$|goal achieved(?:[ \t]*\([^)]*\).*)?$|new goal:[ \t]*\S.*$)`)
 
-// Each loop receipt shape validates the id and the text allowed after it. In
-// particular, failure sentences often begin with "Scheduled job ..." and must
-// not be parsed as an id followed by arbitrary prose. Claude's modern receipt
-// has an eight-hex id and a real schedule in parentheses; legacy task/job ids
-// have separate terminal and created/registered forms. Antigravity includes
-// the task prompt after the cron expression, where error words are valid.
+// Claude's modern receipt has an eight-hex id and a real schedule in
+// parentheses. Legacy scheduled/cron receipts require a terminal
+// created/registered tail; the optional token before it may be an id or "was".
+// A separate guard rejects "not/never created", which would otherwise parse
+// "not" or "never" as that optional token. Antigravity includes the task prompt
+// after the cron expression, where error words are valid.
 const (
-	leaderLegacyLoopIDPattern   = `(#?[a-z0-9][a-z0-9_-]*)`
-	leaderLegacyLoopCreatedTail = `[ \t]+(?:created|registered)[ \t]*[.!]?[ \t]*$`
+	leaderLegacyLoopLead        = `(?:scheduled (?:recurring[ \t]+)?(?:task|job)|cron (?:task|job))`
+	leaderLegacyLoopIDPattern   = `(?:#?[a-z0-9][a-z0-9_-]*)`
+	leaderLegacyLoopCreatedTail = `(?:` + leaderLegacyLoopIDPattern + `[ \t]+)?(?:created|registered)[ \t]*[.!]?[ \t]*$`
 )
 
 var (
-	leaderScheduledLoopReceipt = regexp.MustCompile(leaderReceiptPrefix + `scheduled (?:recurring[ \t]+)?(?:task|job) ` + leaderLegacyLoopIDPattern + `(?:[ \t]*[.!]?[ \t]*$|` + leaderLegacyLoopCreatedTail + `)`)
-	leaderCronLoopReceipt      = regexp.MustCompile(leaderReceiptPrefix + `cron (?:task|job) ` + leaderLegacyLoopIDPattern + leaderLegacyLoopCreatedTail)
+	leaderLegacyLoopReceipt   = regexp.MustCompile(leaderReceiptPrefix + leaderLegacyLoopLead + `[ \t]+` + leaderLegacyLoopCreatedTail)
+	leaderLoopNegatedCreation = regexp.MustCompile(leaderReceiptPrefix + leaderLegacyLoopLead + `[ \t]+(?:not|never)[ \t]+(?:created|registered)\b`)
 )
 
-var leaderLegacyLoopReceipts = []*regexp.Regexp{leaderScheduledLoopReceipt, leaderCronLoopReceipt}
-
 var leaderLoopReceipts = []*regexp.Regexp{
+	leaderLegacyLoopReceipt,
 	regexp.MustCompile(leaderReceiptPrefix + `scheduled (?:(?:recurring[ \t]+)?(?:job|task)[ \t]+)?[0-9a-f]{8}[ \t]*\(` + leaderLoopSchedulePattern + `\).*$`),
 	regexp.MustCompile(leaderReceiptPrefix + `scheduling [0-9]+ cron \(` + leaderCronExpression + `(?::[^)\n]*)?\).*$`),
 }
 
-var leaderLoopFailureIDs = map[string]bool{
-	"failed": true, "failure": true, "error": true, "invalid": true,
-	"unable": true, "not": true,
-}
-
 func leaderHasScreenReceipt(primitive string) bool {
-	_, supported := leaderScreenEvidence(primitive, "")
-	return supported
+	return primitive == "/goal" || primitive == "/loop"
 }
 
 func leaderNativeEvidence(run leaderRun, screen string) int {
 	count, _ := leaderScreenEvidence(run.Primitive, screen)
 	return count
-}
-
-func leaderLegacyLoopID(line string) (string, bool) {
-	for _, receipt := range leaderLegacyLoopReceipts {
-		if match := receipt.FindStringSubmatch(line); match != nil {
-			return strings.TrimPrefix(strings.ToLower(match[1]), "#"), true
-		}
-	}
-	return "", false
 }
 
 func leaderScreenEvidence(primitive, screen string) (int, bool) {
@@ -406,17 +391,14 @@ func leaderScreenEvidence(primitive, screen string) (int, bool) {
 	case "/loop":
 		count := 0
 		for _, line := range splitScreenLines(screen) {
-			if id, ok := leaderLegacyLoopID(line); ok {
-				if !leaderLoopFailureIDs[id] {
-					count++
-				}
-				continue
-			}
 			for _, receipt := range leaderLoopReceipts {
-				if receipt.MatchString(line) {
-					count++
-					break
+				if !receipt.MatchString(line) {
+					continue
 				}
+				if !leaderLoopNegatedCreation.MatchString(line) {
+					count++
+				}
+				break
 			}
 		}
 		return count, true

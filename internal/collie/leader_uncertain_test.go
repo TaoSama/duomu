@@ -56,6 +56,7 @@ func TestLeaderUncertainRecheckAcceptsLateReceiptWithoutResend(t *testing.T) {
 	}{
 		{name: "goal", primitive: "/goal", receipt: "● Goal active Objective: check build\n"},
 		{name: "loop", primitive: "/loop", receipt: "● CronCreate(*/2 * * * *: check)\n  ⎿  Scheduled 56adf098 (Every 2 minutes)\n"},
+		{name: "loop legacy created", primitive: "/loop", receipt: "● Scheduled job abcd created\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, f, run := newUncertainLeaderForRecheck(t, tc.primitive, leaderActivationWindow+time.Second)
@@ -159,8 +160,15 @@ func TestLeaderUncertainRecheckRejectsFailedReceipts(t *testing.T) {
 		{name: "loop failed status", primitive: "/loop", screen: "● Scheduled job failed\n"},
 		{name: "loop legacy failed id", primitive: "/loop", screen: "● Scheduled task failed.\n"},
 		{name: "loop not created without was", primitive: "/loop", screen: "● Scheduled job not created\n"},
+		{name: "loop cron not created", primitive: "/loop", screen: "● cron task not created\n"},
+		{name: "loop cron never created", primitive: "/loop", screen: "● cron job never created\n"},
+		{name: "loop tab negated creation", primitive: "/loop", screen: "● Scheduled job\tnot created\n"},
 		{name: "loop was not created", primitive: "/loop", screen: "● Scheduled job was not created.\n"},
 		{name: "loop recurring task not created", primitive: "/loop", screen: "● Scheduled recurring task not created: permission denied\n"},
+		{name: "loop task pending", primitive: "/loop", screen: "● Scheduled task pending.\n"},
+		{name: "loop job disabled", primitive: "/loop", screen: "● Scheduled job disabled.\n"},
+		{name: "loop recurring job disabled", primitive: "/loop", screen: "● Scheduled recurring job disabled.\n"},
+		{name: "loop bare legacy id", primitive: "/loop", screen: "● Scheduled task abcd\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, f, run := newUncertainLeaderForRecheck(t, tc.primitive, leaderActivationWindow+time.Second)
