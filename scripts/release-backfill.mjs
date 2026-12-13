@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { invokeClaude, parseClaudeOutput, renderBilingualMarkdown } from "./release-copy.mjs";
+import { invokeClaude, isTransientCopyError, parseClaudeOutput, ReleaseCopyError, renderBilingualMarkdown } from "./release-copy.mjs";
 import { isDateReleaseTag } from "./release-notes.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -87,9 +87,21 @@ async function reviewedNotes(release, base, target, install) {
     "缺少足够证据、补丁被截断导致无法核实时也拒绝。只有逐条通过且 issues 为空时才设置 approved=true。",
     `实际 Git 证据（JSON）\n${evidence}`,
   ];
+  // A revision can fail the local content scan. Its diagnostic is fed back as
+  // review issues for the remaining rounds instead of abandoning the loop.
+  let scanIssue = "";
   for (let attempt = 1; attempt <= reviewAttempts; attempt++) {
-    const prompt = [...reviewInstructions, `待审说明（JSON 字符串）\n${JSON.stringify(summary)}`].join("\n\n");
-    const review = parseClaudeOutput(await invokeClaude(prompt, { env, schema: reviewSchema, timeoutMs: reviewTimeoutMs }));
+    let review;
+    if (scanIssue) {
+      if (attempt === reviewAttempts) {
+        throw new Error(`release copy scan refused ${release.tag_name}: ${scanIssue}`);
+      }
+      review = { approved: false, issues: [scanIssue] };
+      scanIssue = "";
+    } else {
+      const prompt = [...reviewInstructions, `待审说明（JSON 字符串）\n${JSON.stringify(summary)}`].join("\n\n");
+      review = parseClaudeOutput(await invokeClaude(prompt, { env, schema: reviewSchema, timeoutMs: reviewTimeoutMs }));
+    }
     if (typeof review.approved !== "boolean" || !Array.isArray(review.issues) ||
         Object.keys(review).length !== 2 ||
         !review.issues.every(issue => typeof issue === "string" && issue.trim()) ||
@@ -113,7 +125,15 @@ async function reviewedNotes(release, base, target, install) {
       `实际 Git 证据（JSON）\n${evidence}`,
     ].join("\n\n");
     const revised = parseClaudeOutput(await invokeClaude(rewrite, { env, timeoutMs: reviewTimeoutMs }));
-    summary = renderBilingualMarkdown(revised).trim();
+    try {
+      summary = renderBilingualMarkdown(revised).trim();
+    } catch (error) {
+      if (error instanceof ReleaseCopyError) {
+        scanIssue = error.message;
+        continue;
+      }
+      throw error;
+    }
     if (!summary) {
       if (Object.keys(revised).length !== 2) {
         throw new Error(`invalid release notes revision for ${release.tag_name}`);
@@ -121,7 +141,6 @@ async function reviewedNotes(release, base, target, install) {
       return install;
     }
   }
-
 }
 
 function readFailures(file) {
@@ -222,8 +241,17 @@ async function main() {
       } catch (error) {
         if (/not logged in|authentication_error|(?:HTTP|API Error:) 401/i.test(error.message)) authBlocked(tag);
         console.error(error.message);
+        if (isTransientCopyError(error)) {
+          // Transport/service trouble can clear on a later tick: leave the
+          // release untracked in rejected.json so the next poll retries it
+          // instead of blacklisting a version for a temporary outage.
+          process.exitCode = 1;
+          continue;
+        }
         failures[release.id] = error.message.startsWith("semantic review")
-          ? "语义审核未通过" : "说明生成或范围核对失败";
+          ? "语义审核未通过"
+          : error.message.startsWith("release copy scan")
+            ? "文案校验未通过" : "说明生成或范围核对失败";
         save();
       }
     }

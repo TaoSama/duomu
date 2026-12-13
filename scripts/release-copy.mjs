@@ -95,9 +95,32 @@ const FORBIDDEN_TERM_RE =
   /\b(?:routers?|workers?|triggers?|herdr|sockets?|panes?|daemons?)\b|工作进程|触发器|守护进程|套接字|窗格|提交号|分支名/i;
 // Reject explicit machine references without embedding any real host names in
 // this public repository. The prompt independently prohibits unlabeled names.
+// A word following "on/from the machine|host|server" is only a host name when
+// it is not a common English function word or fixed idiom (server side, host
+// end, "when/after ..."); hostname-shaped tokens with digits or separators
+// always count.
+const MACHINE_FOLLOWUP_COMMON =
+  "side|end|part|level|layer|when|while|if|unless|because|since|although|though|that|which|who|what|after|before|during|until|once|to|for|with|without|via|into|onto|upon|in|on|at|by|of|from|is|are|was|were|be|been|being|itself|now|then|here|there|also|already|still|only|can|could|will|would|should|may|might|must|shall|need|needs|do|does|did|has|have|had|restarts?|reboots?|crashes?|fails?|starts?|stops?";
 const MACHINE_REF_RE =
-  /\b(?:host(?:name)?|machine|server)\s*[:=]\s*[a-z0-9][a-z0-9._-]*\b|\b(?:on|from)\s+(?:the\s+)?(?:machine|host|server)\s+[a-z0-9][a-z0-9._-]*\b|(?:在|从)\s*[a-z0-9][a-z0-9._-]*\s*(?:机器|主机|服务器)|(?:机器|主机|服务器)(?:名|地址)?\s*[:：]\s*[a-z0-9][a-z0-9._-]*/i;
+  new RegExp(
+    "\\b(?:host(?:name)?|machine|server)\\s*[:=]\\s*[a-z0-9][a-z0-9._-]*\\b|" +
+    "\\b(?:on|from)\\s+(?:the\\s+)?(?:machine|host|server)\\s+(?!" +
+      MACHINE_FOLLOWUP_COMMON +
+    "\\b)[a-z0-9][a-z0-9._-]*\\b|" +
+    "(?:在|从)\\s*[a-z0-9][a-z0-9._-]*\\s*(?:机器|主机|服务器)|" +
+    "(?:机器|主机|服务器)(?:名|地址)?\\s*[:：]\\s*[a-z0-9][a-z0-9._-]*",
+    "i",
+  );
 const CREDENTIAL_REF_RE = /op:\/\//i;
+
+// Transport/service failures a later timer tick can clear. Content scans and
+// contract failures are not transient: the same input fails the same way.
+const TRANSIENT_COPY_ERROR_RE =
+  /超时|timed?\s*out|ETIMEDOUT|EAI_AGAIN|ECONN(?:RESET|REFUSED|ABORTED)|ENETUNREACH|ENOTFOUND|EPIPE|socket hang up|fetch failed|network\s+(?:error|timeout)|bad gateway|gateway timeout|service unavailable|overloaded|\b(?:HTTP|API Error:|status(?:\s+code)?\s*:?)\s*(?:429|5\d{2})\b/i;
+
+export function isTransientCopyError(error) {
+  return TRANSIENT_COPY_ERROR_RE.test(String(error?.message ?? error));
+}
 
 export class ReleaseCopyError extends Error {}
 

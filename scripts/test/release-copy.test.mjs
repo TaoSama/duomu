@@ -8,6 +8,7 @@ import {
   COPY_SCHEMA,
   buildReleasePrompt,
   claudeArgs,
+  isTransientCopyError,
   main,
   parseClaudeOutput,
   renderBilingualMarkdown,
@@ -122,6 +123,8 @@ test("validateCopy rejects SHA, real paths, branches and explicit machine refere
     (c) => { c.zh[0].description = "路径 /home/example/Workspaces/x 泄露。"; },
     (c) => { c.en[0].description = "From feat/new-widget branch."; },
     (c) => { c.zh[0].description = "在 buildbox 机器上验证。"; }, (c) => { c.en[0].description = "Reproduced on machine buildbox."; },
+    (c) => { c.en[0].description = "Requests now retry from the server buildbox-7."; },
+    (c) => { c.en[0].description = "Runs on the host buildbox-1 when paired."; },
     (c) => { c.en[0].description = "The router worker now uses a herdr socket."; },
     (c) => { c.zh[0].description = "调整工作进程和触发器。"; },
     (c) => { c.en[0].description = "Used op://TEST-VAULT/x."; },
@@ -129,6 +132,42 @@ test("validateCopy rejects SHA, real paths, branches and explicit machine refere
     const copy = validCopy();
     mutate(copy);
     assert.throws(() => validateCopy(copy), /内部信息/, JSON.stringify(mutate.toString()));
+  }
+});
+
+test("validateCopy accepts ordinary English phrases around server, host and machine", () => {
+  for (const phrase of [
+    "The fix works on the server side of the connection.",
+    "Recovery starts from the host when the network returns.",
+    "The queue drains from the machine after pairing completes.",
+    "Errors surfaced on the host end are now retried.",
+    "Calls from the server before startup were dropped.",
+  ]) {
+    const copy = validCopy();
+    copy.en[0].description = phrase;
+    assert.doesNotThrow(() => validateCopy(copy), phrase);
+  }
+});
+
+test("isTransientCopyError only matches transport and service-side failures", () => {
+  for (const message of [
+    "Claude CLI 超时或被终止（90000ms）",
+    "Command timed out after 330000 milliseconds",
+    "Claude CLI 执行失败（exit 7）: review service unavailable",
+    "fetch failed",
+    "HTTP 429 rate limited, retry later",
+    "API Error: 503 service unavailable",
+    "socket hang up",
+  ]) {
+    assert.equal(isTransientCopyError(new Error(message)), true, message);
+  }
+  for (const message of [
+    "semantic review refused v2026.1213.6: wrong platform",
+    "release copy scan refused v2026.1213.6: 第 en[2] 条文案包含禁止的内部信息（机器名或主机名）",
+    "第 zh[1] 条文案包含禁止的内部信息（内部术语），请改写后重试",
+    "invalid semantic review response for v2026.1213.6",
+  ]) {
+    assert.equal(isTransientCopyError(new Error(message)), false, message);
   }
 });
 

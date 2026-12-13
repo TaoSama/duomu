@@ -76,10 +76,10 @@ function fixture(t, {
     const input = fs.readFileSync(0, "utf8");
     if (schema.properties.approved) {
       fs.writeFileSync(${JSON.stringify(promptLog)}, input);
-      const mode = ${JSON.stringify(review)};
       const countLog = ${JSON.stringify(promptLog)} + ".count";
       const count = fs.existsSync(countLog) ? Number(fs.readFileSync(countLog, "utf8")) + 1 : 1;
       fs.writeFileSync(countLog, String(count));
+      const mode = process.env.TEST_CLAUDE_REVIEW_MODE || ${JSON.stringify(review)};
       if (mode === "unavailable") {
         console.error("review service unavailable");
         process.exit(7);
@@ -91,7 +91,14 @@ function fixture(t, {
       const approved = mode === "approve" || (mode === "revise" && count === 2);
       console.log(JSON.stringify({structured_output: {approved, issues: approved ? [] : ["wrong platform"]}}));
     } else if (fs.existsSync(${JSON.stringify(promptLog)}) && ${revision !== undefined}) {
-      console.log(JSON.stringify({structured_output: ${JSON.stringify(revision)}}));
+      let next = ${JSON.stringify(revision)};
+      if (Array.isArray(next)) {
+        const revLog = ${JSON.stringify(promptLog)} + ".rev";
+        const i = fs.existsSync(revLog) ? Number(fs.readFileSync(revLog, "utf8")) : 0;
+        fs.writeFileSync(revLog, String(i + 1));
+        next = next[Math.min(i, next.length - 1)];
+      }
+      console.log(JSON.stringify({structured_output: next}));
     } else {
       const zh = [{kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。"}];
       const en = [{kind: "fix", title: "Retain search filters", description: "Restore saved desktop searches."}];
@@ -116,7 +123,7 @@ function fixture(t, {
       },
     });
   }
-  return { run, bodyLog, hookLog, promptLog, legacyNotes };
+  return { run, bodyLog, hookLog, promptLog, legacyNotes, stateFile: path.join(temp, "rejected.json") };
 }
 
 test("backfill reviews the actual published range and edits with bilingual notes", t => {
@@ -214,10 +221,6 @@ for (const { name, review, revision, error } of [
     name: "an invalid review followed by a potentially empty revision", review: "invalid",
     revision: { zh: [], en: [] }, error: /invalid semantic review response/,
   },
-  {
-    name: "a review service failure", review: "unavailable",
-    revision: { zh: [], en: [] }, error: /review service unavailable/,
-  },
 ]) {
   test(`backfill reports ${name} and leaves the release untouched`, t => {
     const fx = fixture(t, { review, revision });
@@ -228,3 +231,54 @@ for (const { name, review, revision, error } of [
     assert.match(fs.readFileSync(fx.hookLog, "utf8"), /发布说明补写失败/);
   });
 }
+
+const cleanRevision = {
+  zh: [{ kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。" }],
+  en: [{ kind: "fix", title: "Retain search filters", description: "Restore saved desktop searches." }],
+};
+// "worker" is a forbidden internal term, so this revision fails the local scan.
+const forbiddenRevision = {
+  zh: [{ kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。" }],
+  en: [{ kind: "fix", title: "Retain search filters", description: "The worker retries searches automatically." }],
+};
+
+test("a transient review service failure stays retriable and succeeds on the next poll", t => {
+  const fx = fixture(t);
+  process.env.TEST_CLAUDE_REVIEW_MODE = "unavailable";
+  const failed = fx.run();
+  delete process.env.TEST_CLAUDE_REVIEW_MODE;
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /review service unavailable/);
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+  assert.equal(fs.existsSync(fx.hookLog), false);
+  assert.equal(fs.existsSync(fx.stateFile), false);
+
+  const recovered = fx.run();
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.match(fs.readFileSync(fx.bodyLog, "utf8"), /duomu-release:en/);
+});
+
+test("a revision failing the local copy scan is fed back and self-heals in a later round", t => {
+  const fx = fixture(t, { review: "revise", revision: [forbiddenRevision, cleanRevision] });
+  const result = fx.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /revising .* after semantic review/);
+  // Only two real semantic reviews ran: round two reused the scan diagnostic.
+  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), "2");
+  const body = fs.readFileSync(fx.bodyLog, "utf8");
+  assert.match(body, /duomu-release:zh/);
+  assert.doesNotMatch(body, /worker retries/);
+  assert.equal(fs.existsSync(fx.hookLog), false);
+});
+
+test("exhausted copy-scan revisions are reported as a deterministic content refusal", t => {
+  const fx = fixture(t, { review: "refuse", revision: forbiddenRevision });
+  const result = fx.run();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /release copy scan refused/);
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+  const report = fs.readFileSync(fx.hookLog, "utf8");
+  assert.match(report, /文案校验未通过/);
+  const state = JSON.parse(fs.readFileSync(fx.stateFile, "utf8"));
+  assert.equal(state[2], true);
+});
