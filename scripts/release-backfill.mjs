@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { invokeClaude, isTransientCopyError, parseClaudeOutput, ReleaseCopyError, renderBilingualMarkdown } from "./release-copy.mjs";
+import { compactSingleLine, invokeClaude, isTransientCopyError, parseClaudeOutput, ReleaseCopyError, renderBilingualMarkdown, TransientCopyError } from "./release-copy.mjs";
 import { isDateReleaseTag } from "./release-notes.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -64,9 +64,19 @@ function previous(releases, release, target) {
 
 async function reviewedNotes(release, base, target, install) {
   const env = { ...process.env, COLLIE_RELEASE_COPY_SKIP_SCAN: "0" };
-  let summary = run(process.execPath, [
-    join(root, "scripts/release-copy.mjs"), "--from", base, "--to", target,
-  ], { env, timeout: 330_000 }).trim();
+  let summary;
+  try {
+    summary = run(process.execPath, [
+      join(root, "scripts/release-copy.mjs"), "--from", base, "--to", target,
+    ], { env, timeout: 330_000 }).trim();
+  } catch (error) {
+    // The generator subprocess only exposes message/stderr: classify transport
+    // trouble at this boundary; content and contract failures stay hard errors.
+    if (isTransientCopyError(error)) {
+      throw new TransientCopyError(compactSingleLine(String(error.stderr || error.message)).slice(0, 500));
+    }
+    throw error;
+  }
   if (!summary) return install;
 
   const range = `${base}..${target}`;
@@ -89,6 +99,15 @@ async function reviewedNotes(release, base, target, install) {
   ];
   // A revision can fail the local content scan. Its diagnostic is fed back as
   // review issues for the remaining rounds instead of abandoning the loop.
+  const invokeTransient = async (prompt, options) => {
+    try {
+      return await invokeClaude(prompt, options);
+    } catch (error) {
+      // Transport/CLI failures are tagged at their source; semantic refusals
+      // thrown by this script stay plain Errors however they are worded.
+      throw new TransientCopyError(error.message);
+    }
+  };
   let scanIssue = "";
   for (let attempt = 1; attempt <= reviewAttempts; attempt++) {
     let review;
@@ -100,7 +119,7 @@ async function reviewedNotes(release, base, target, install) {
       scanIssue = "";
     } else {
       const prompt = [...reviewInstructions, `待审说明（JSON 字符串）\n${JSON.stringify(summary)}`].join("\n\n");
-      review = parseClaudeOutput(await invokeClaude(prompt, { env, schema: reviewSchema, timeoutMs: reviewTimeoutMs }));
+      review = parseClaudeOutput(await invokeTransient(prompt, { env, schema: reviewSchema, timeoutMs: reviewTimeoutMs }));
     }
     if (typeof review.approved !== "boolean" || !Array.isArray(review.issues) ||
         Object.keys(review).length !== 2 ||
@@ -124,7 +143,7 @@ async function reviewedNotes(release, base, target, install) {
       `原稿（JSON）\n${JSON.stringify(summary)}`,
       `实际 Git 证据（JSON）\n${evidence}`,
     ].join("\n\n");
-    const revised = parseClaudeOutput(await invokeClaude(rewrite, { env, timeoutMs: reviewTimeoutMs }));
+    const revised = parseClaudeOutput(await invokeTransient(rewrite, { env, timeoutMs: reviewTimeoutMs }));
     try {
       summary = renderBilingualMarkdown(revised).trim();
     } catch (error) {
@@ -241,10 +260,11 @@ async function main() {
       } catch (error) {
         if (/not logged in|authentication_error|(?:HTTP|API Error:) 401/i.test(error.message)) authBlocked(tag);
         console.error(error.message);
-        if (isTransientCopyError(error)) {
-          // Transport/service trouble can clear on a later tick: leave the
-          // release untracked in rejected.json so the next poll retries it
-          // instead of blacklisting a version for a temporary outage.
+        if (error instanceof TransientCopyError) {
+          // Tagged at the transport boundary: leave the release untracked in
+          // rejected.json so the next poll retries it. Deterministic refusals
+          // are never instances of this class even if their text mentions
+          // timeouts or status codes.
           process.exitCode = 1;
           continue;
         }

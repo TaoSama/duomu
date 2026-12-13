@@ -12,6 +12,7 @@ import {
   main,
   parseClaudeOutput,
   renderBilingualMarkdown,
+  TransientCopyError,
   validateCopy,
 } from "../release-copy.mjs";
 import {
@@ -125,6 +126,9 @@ test("validateCopy rejects SHA, real paths, branches and explicit machine refere
     (c) => { c.zh[0].description = "在 buildbox 机器上验证。"; }, (c) => { c.en[0].description = "Reproduced on machine buildbox."; },
     (c) => { c.en[0].description = "Requests now retry from the server buildbox-7."; },
     (c) => { c.en[0].description = "Runs on the host buildbox-1 when paired."; },
+    (c) => { c.en[0].description = "Runs on the server side-01 in the fleet."; },
+    (c) => { c.en[0].description = "Runs on the host end.example when paired."; },
+    (c) => { c.en[0].description = "Runs on the machine sidecar during startup."; },
     (c) => { c.en[0].description = "The router worker now uses a herdr socket."; },
     (c) => { c.zh[0].description = "调整工作进程和触发器。"; },
     (c) => { c.en[0].description = "Used op://TEST-VAULT/x."; },
@@ -169,6 +173,17 @@ test("isTransientCopyError only matches transport and service-side failures", ()
   ]) {
     assert.equal(isTransientCopyError(new Error(message)), false, message);
   }
+});
+
+// The backfill decides retriability from the error class, not message text:
+// a deterministic refusal mentioning transport words must stay hard-rejected.
+test("TransientCopyError is the retriable boundary and plain refusals are not", () => {
+  const refusal = new Error("semantic review refused v9: review text mentions gateway timeout and 503");
+  assert.equal(refusal instanceof TransientCopyError, false);
+  assert.equal(new TransientCopyError("gateway timeout") instanceof TransientCopyError, true);
+  // The raw-text helper is only meant for child-process stderr classification.
+  assert.equal(isTransientCopyError({ stderr: "release-copy: fetch failed" }), true);
+  assert.equal(isTransientCopyError({ stderr: "release-copy: 第 zh[1] 条文案包含禁止的内部信息" }), false);
 });
 
 test("normal slash phrases pass and the explicit option bypasses only content scanning", () => {

@@ -88,6 +88,13 @@ function fixture(t, {
         console.log(JSON.stringify({structured_output: {issues: ["wrong platform"]}}));
         return;
       }
+      if (mode === "refuse-timeout-watch") {
+        console.log(JSON.stringify({structured_output: {
+          approved: false,
+          issues: ["the probe logs show gateway timeout and 503 service unavailable, not a product change"],
+        }}));
+        return;
+      }
       const approved = mode === "approve" || (mode === "revise" && count === 2);
       console.log(JSON.stringify({structured_output: {approved, issues: approved ? [] : ["wrong platform"]}}));
     } else if (fs.existsSync(${JSON.stringify(promptLog)}) && ${revision !== undefined}) {
@@ -281,4 +288,27 @@ test("exhausted copy-scan revisions are reported as a deterministic content refu
   assert.match(report, /文案校验未通过/);
   const state = JSON.parse(fs.readFileSync(fx.stateFile, "utf8"));
   assert.equal(state[2], true);
+});
+
+// A semantic refusal is deterministic even when its issue text quotes
+// transport words: it must be persisted and never retried every timer tick.
+test("a semantic refusal quoting gateway timeouts stays a hard rejection", t => {
+  const fx = fixture(t, { review: "refuse-timeout-watch" });
+  const result = fx.run();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /semantic review refused/);
+  assert.match(result.stderr, /gateway timeout/);
+  const state = JSON.parse(fs.readFileSync(fx.stateFile, "utf8"));
+  assert.equal(state[2], true, "deterministic refusal must be blacklisted");
+  assert.match(fs.readFileSync(fx.hookLog, "utf8"), /语义审核未通过/);
+
+  // The next poll skips the persisted release instead of re-running reviews;
+  // the permanent mark exits cleanly and does not emit a duplicate report.
+  const before = fs.readFileSync(fx.promptLog + ".count", "utf8");
+  const reportsBefore = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n").length;
+  const second = fx.run();
+  assert.equal(second.status, 0);
+  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), before);
+  const reportsAfter = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n").length;
+  assert.equal(reportsAfter, reportsBefore);
 });
