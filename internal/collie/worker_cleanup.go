@@ -87,6 +87,12 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 		return session, workerPaneInUse(pane, background)
 	case w.Background != nil:
 		return session, workerPaneInUse(pane, "存在后台任务")
+	case kind == "agy" && agyTermsPage(plain):
+		// Onboarding precedes the composer. Close without sending keys to it.
+		if superseded() {
+			return session, nil
+		}
+		return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
 	case status != "idle" && status != "done" && status != "working" && status != "blocked":
 		return session, workerPaneInUse(pane, "会话状态为 "+status)
 	}
@@ -375,6 +381,9 @@ func workerHasDraft(screen, kind, status string) bool {
 
 // workerInputState inspects the composer for an unsent draft.
 func workerInputState(screen, kind string) (empty, found bool) {
+	if kind == "agy" && agyTermsPage(plainClaudeEffort(screen)) {
+		return false, false
+	}
 	if kind == "claude" {
 		_, empty, found = claudeEffortPrompt(screen)
 		return empty, found
