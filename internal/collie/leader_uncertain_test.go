@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -21,25 +22,21 @@ func newUncertainLeaderForRecheck(t *testing.T, primitive string, sentAgo time.D
 	if err := sp.saveLeaderLocked(&run, nil); err != nil {
 		t.Fatal(err)
 	}
+	// Fixtures start already uncertain; let their first scheduled read run now.
+	sp.mu.Lock()
+	sp.leaders.recheckAt[run.ID] = time.Time{}
+	sp.mu.Unlock()
 	return sp, f, run
 }
 
 func settleLeaderTicks(t *testing.T, sp *Super) {
 	t.Helper()
 	sp.tickLeaders(t.Context())
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	waitUntil(t, 5*time.Second, func() bool {
 		sp.mu.Lock()
-		busy := len(sp.leaders.busy)
-		sp.mu.Unlock()
-		if busy == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("leader recheck tick did not settle")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer sp.mu.Unlock()
+		return len(sp.leaders.busy) == 0
+	})
 }
 
 func assertNoLeaderResend(t *testing.T, f *fakeHerdr) {
@@ -83,7 +80,7 @@ func TestLeaderUncertainRecheckAcceptsLateReceiptWithoutResend(t *testing.T) {
 }
 
 func TestLeaderUncertainRecheckWithoutReceiptStaysUncertainAndThrottled(t *testing.T) {
-	for _, primitive := range []string{"/goal", "/loop", "/ultracode"} {
+	for _, primitive := range []string{"/goal", "/loop"} {
 		t.Run(primitive, func(t *testing.T) {
 			sp, f, run := newUncertainLeaderForRecheck(t, primitive, leaderActivationWindow+time.Second)
 			before := f.count("pane.read")
@@ -105,12 +102,174 @@ func TestLeaderUncertainRecheckWithoutReceiptStaysUncertainAndThrottled(t *testi
 	}
 }
 
+func TestLeaderUncertainRecheckSkipsTypesWithoutScreenReceipts(t *testing.T) {
+	for _, primitive := range []string{"/ultracode", ""} {
+		t.Run(primitive, func(t *testing.T) {
+			sp, f, run := newUncertainLeaderForRecheck(t, primitive, leaderActivationWindow+time.Second)
+			before := f.count("pane.read")
+			sp.tickLeaders(t.Context())
+			sp.mu.Lock()
+			_, busy := sp.leaders.busy[run.ID]
+			sp.mu.Unlock()
+			if busy {
+				t.Fatal("unsupported uncertain run claimed leader I/O")
+			}
+			if id, admitted := sp.claimLeaderPaneInput(run.Pane); !admitted {
+				t.Fatal("unsupported uncertain run blocked human input with 409")
+			} else if id != "" {
+				sp.releaseLeaderIO(id)
+			}
+			if f.count("pane.read") != before {
+				t.Fatal("unsupported uncertain run read the pane")
+			}
+			if got := sp.leaders.runs[run.ID]; got.State != "uncertain" {
+				t.Fatalf("state = %q, want uncertain", got.State)
+			}
+			assertNoLeaderResend(t, f)
+		})
+	}
+}
+
+func TestLeaderUncertainRecheckPrecedesPreparedChildReport(t *testing.T) {
+	sp, f, run := newUncertainLeaderForRecheck(t, "/goal", leaderActivationWindow+time.Second)
+	f.panes[run.Pane].status = "working"
+	f.panes[run.Pane].screen = "● Goal active Objective: check build\n"
+	child := addLeaderTreeRun(t, sp, "child-report", run.ID)
+	op := leaderOp{Actor: child.ID, Request: "child-report-1", Action: "report", State: "prepared", Target: run.ID, Text: "child result"}
+	if err := sp.saveLeaderLocked(nil, &op); err != nil {
+		t.Fatal(err)
+	}
+
+	settleLeaderTicks(t, sp)
+	if got := sp.leaders.runs[run.ID]; got.State != "running" {
+		t.Fatalf("prepared child report starved the due receipt check: state=%q", got.State)
+	}
+	assertNoLeaderResend(t, f)
+}
+
+func TestLeaderUncertainRecheckRejectsFailedReceipts(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		primitive string
+		screen    string
+	}{
+		{name: "goal not active", primitive: "/goal", screen: "● No Active Goal found.\n"},
+		{name: "loop invalid expression", primitive: "/loop", screen: "● Scheduled job failed: invalid expression\n"},
+		{name: "loop failed status", primitive: "/loop", screen: "● Scheduled job failed\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, run := newUncertainLeaderForRecheck(t, tc.primitive, leaderActivationWindow+time.Second)
+			f.panes[run.Pane].screen = tc.screen
+			settleLeaderTicks(t, sp)
+			if got := sp.leaders.runs[run.ID]; got.State != "uncertain" {
+				t.Fatalf("failure receipt changed state to %q (%q)", got.State, got.Evidence)
+			}
+			assertNoLeaderResend(t, f)
+		})
+	}
+}
+
+func TestLeaderUncertainReadResultAfterDeadlineIsIgnored(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sentAgo  time.Duration
+		canceled bool
+	}{
+		{name: "read crossed recheck window", sentAgo: leaderUncertainRecheckWindow + 50*time.Millisecond},
+		{name: "context canceled", sentAgo: time.Second, canceled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, run := newUncertainLeaderForRecheck(t, "/loop", time.Second)
+			run.SentAt = time.Now().Add(-tc.sentAgo)
+			ctx := t.Context()
+			if tc.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			sp.reconcileLeaderRead(ctx, run, true, "● Scheduled 56adf098 (Every 2 minutes)\n")
+			if got := sp.leaders.runs[run.ID]; got.State != "uncertain" {
+				t.Fatalf("late read result changed state to %q", got.State)
+			}
+			assertNoLeaderResend(t, f)
+		})
+	}
+}
+
+func TestLeaderUncertainRecheckContextEndsAtWindow(t *testing.T) {
+	sp, f, run := newUncertainLeaderForRecheck(t, "/goal", leaderUncertainRecheckWindow-time.Second)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	f.readEntered = entered
+	f.readGate = release
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	sp.tickLeaders(t.Context())
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("recheck did not reach pane.read")
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return !sp.leaders.busy[run.ID]
+	})
+	close(release)
+	if got := sp.leaders.runs[run.ID]; got.State != "uncertain" {
+		t.Fatalf("blocked recheck changed state to %q", got.State)
+	}
+	if n := f.count("agent.get"); n != 0 {
+		t.Fatalf("uncertain recheck made %d agent.get calls, want 0", n)
+	}
+}
+
+func TestLeaderStoppingStillSettlesPreparedOpBeforeClose(t *testing.T) {
+	sp, f, run := newUncertainLeaderForRecheck(t, "/goal", time.Second)
+	run.State = "stopping"
+	if err := sp.saveLeaderLocked(&run, nil); err != nil {
+		t.Fatal(err)
+	}
+	op := leaderOp{Actor: "child-report", Request: "stop-order", Action: "report", State: "prepared", Target: run.ID, Text: "child result"}
+	if err := sp.saveLeaderLocked(nil, &op); err != nil {
+		t.Fatal(err)
+	}
+
+	settleLeaderTicks(t, sp)
+	if got := sp.leaders.runs[run.ID]; got.State != "stopped" {
+		t.Fatalf("stopping run state = %q, want stopped", got.State)
+	}
+	var state string
+	if err := sp.db.QueryRow(`SELECT json_extract(data, '$.state') FROM leader_ops WHERE actor_instance = ? AND request_id = ?`, op.Actor, op.Request).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	if state != "uncertain" {
+		t.Fatalf("prepared op state = %q, want uncertain during revoked stop", state)
+	}
+	assertNoLeaderResend(t, f)
+}
+
 func TestLeaderUncertainRecheckStopsAtWindow(t *testing.T) {
 	sp, f, run := newUncertainLeaderForRecheck(t, "/loop", leaderUncertainRecheckWindow+time.Minute)
+	sp.mu.Lock()
+	sp.leaders.recheckAt[run.ID] = time.Now()
+	sp.mu.Unlock()
 	before := f.count("pane.read")
 	settleLeaderTicks(t, sp)
 	if f.count("pane.read") != before {
 		t.Fatal("run past the recheck window was read")
+	}
+	sp.mu.Lock()
+	_, retained := sp.leaders.recheckAt[run.ID]
+	sp.mu.Unlock()
+	if retained {
+		t.Fatal("expired recheck throttle was retained")
 	}
 	if got := sp.leaders.runs[run.ID]; got.State != "uncertain" {
 		t.Fatalf("state = %q, want uncertain after the window", got.State)

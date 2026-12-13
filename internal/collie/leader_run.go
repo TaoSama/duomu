@@ -77,12 +77,19 @@ func (sp *Super) tickLeaders(ctx context.Context) {
 }
 
 func (sp *Super) leaderRecheckDueLocked(run leaderRun, now time.Time) bool {
-	if run.State != "uncertain" || run.Pane == "" || run.SentAt.IsZero() ||
-		now.Sub(run.SentAt) > leaderUncertainRecheckWindow {
+	if run.State != "uncertain" || run.Pane == "" || !leaderHasScreenReceipt(run.Primitive) {
+		return false
+	}
+	if !leaderUncertainWithinWindow(run, now) {
+		delete(sp.leaders.recheckAt, run.ID)
 		return false
 	}
 	next := sp.leaders.recheckAt[run.ID]
 	return next.IsZero() || !now.Before(next)
+}
+
+func leaderUncertainWithinWindow(run leaderRun, now time.Time) bool {
+	return !run.SentAt.IsZero() && now.Sub(run.SentAt) <= leaderUncertainRecheckWindow
 }
 
 func (sp *Super) advanceLeader(ctx context.Context, run leaderRun) {
@@ -337,8 +344,10 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 	sp.reconcileLeader(ctx, run)
 }
 
+const leaderReceiptPrefix = `(?im)^[\s\x{00A0}]*[●•✓✔⏺⎿○]?[\s\x{00A0}]*`
+
 var (
-	leaderGoalReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:goal (?:set|created|started|updated|active|achieved)(?:[:.! ]|$)|new goal:).*$`)
+	leaderGoalReceipt = regexp.MustCompile(leaderReceiptPrefix + `(?:goal (?:set|created|started|updated|active|achieved)(?:[:.! ]|$)|new goal:).*$`)
 	// Claude's CronCreate id is crypto.randomUUID().slice(0,8): exactly eight
 	// lowercase hex chars, and its parenthesized schedule is a closed vocabulary
 	// ("Every ..."/"Weekdays ...") or the raw five-field cron. Antigravity prints
@@ -346,21 +355,72 @@ var (
 	// cron fields keeps prose look-alikes (pending deployments, cron failures) from
 	// being treated as receipts. Claude pads the glyph with U+00A0, which RE2's
 	// \s does not match.
-	leaderLoopReceipt = regexp.MustCompile(`(?im)^[\s\x{00A0}]*[●•✓✔⏺⎿○]?[\s\x{00A0}]*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)|scheduled [0-9a-f]{8} \((?:every|weekdays|(?:[0-9*,/-]+ ){4}[0-9*,/-]+)|scheduling \d+ cron \((?:[0-9*,/-]+ ){4}[0-9*,/-]+).*$`)
+	leaderLoopReceipt = regexp.MustCompile(leaderReceiptPrefix + `(?:scheduled (?:recurring )?(?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)|scheduled [0-9a-f]{8} \((?:every|weekdays|(?:[0-9*,/-]+ ){4}[0-9*,/-]+)|scheduling \d+ cron \((?:[0-9*,/-]+ ){4}[0-9*,/-]+).*$`)
 )
 
+// Failure prose can start with the same "Scheduled job ..." words as a receipt.
+// Only inspect the prefix before the schedule/prompt parenthesis so a prompt
+// that merely mentions an error does not invalidate a real receipt.
+var leaderLoopFailure = regexp.MustCompile(leaderReceiptPrefix + `(?:scheduled|scheduling)\b[^(\n]*\b(?:failed|failure|error|invalid|unable|could not)\b`)
+
+func leaderHasScreenReceipt(primitive string) bool {
+	_, supported := leaderScreenEvidence(primitive, "")
+	return supported
+}
+
 func leaderNativeEvidence(run leaderRun, screen string) int {
-	switch run.Primitive {
+	count, _ := leaderScreenEvidence(run.Primitive, screen)
+	return count
+}
+
+func leaderScreenEvidence(primitive, screen string) (int, bool) {
+	switch primitive {
 	case "/goal":
-		return len(leaderGoalReceipt.FindAllStringIndex(screen, -1)) + strings.Count(screen, "◎ /goal active") + strings.Count(screen, "Active Goal")
+		return len(leaderGoalReceipt.FindAllStringIndex(screen, -1)) + strings.Count(screen, "◎ /goal active"), true
 	case "/loop":
-		return len(leaderLoopReceipt.FindAllStringIndex(screen, -1))
+		count := 0
+		for _, line := range strings.Split(screen, "\n") {
+			if leaderLoopReceipt.MatchString(line) && !leaderLoopFailure.MatchString(line) {
+				count++
+			}
+		}
+		return count, true
 	}
-	return 0
+	return 0, false
 }
 
 func (sp *Super) reconcileLeader(ctx context.Context, run leaderRun) {
-	_, screen, ok := sp.s.herdr.lookPrompt(ctx, run.Pane, "")
+	if run.State == "uncertain" {
+		if !leaderUncertainWithinWindow(run, time.Now()) {
+			return
+		}
+		// A stalled read must not hold the pane busy past the bounded recheck
+		// window. reconcileLeaderRead also checks after the read for a reply
+		// that wins the race with the deadline but arrives too late.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, run.SentAt.Add(leaderUncertainRecheckWindow))
+		defer cancel()
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	var screen string
+	var ok bool
+	if run.State == "uncertain" {
+		// Rechecking only needs the terminal text; skip agent.get and prompt
+		// parsing that lookPrompt performs for command submission.
+		res, err := sp.s.herdr.Read(ctx, run.Pane, "recent", "text", promptReadLines)
+		screen, ok = res.Text, err == nil
+	} else {
+		_, screen, ok = sp.s.herdr.lookPrompt(ctx, run.Pane, "")
+	}
+	sp.reconcileLeaderRead(ctx, run, ok, screen)
+}
+
+func (sp *Super) reconcileLeaderRead(ctx context.Context, run leaderRun, ok bool, screen string) {
+	if run.State == "uncertain" && (ctx.Err() != nil || !leaderUncertainWithinWindow(run, time.Now())) {
+		return
+	}
 	if ok && leaderNativeEvidence(run, screen) > run.NativeEvidence {
 		run.State, run.Evidence = "running", "已收到原生回执"
 		sp.updateLeader(run, "native", "confirmed")
