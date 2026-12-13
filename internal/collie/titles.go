@@ -110,7 +110,8 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 		for _, p := range panes {
 			alive[p.ID] = true
 			if _, machine := split(p.ID); machine == "" {
-				paths.resolve(p.workingDir())
+				cwd := p.workingDir()
+				paths[cwd] = s.projectPath(cwd)
 			}
 		}
 		s.herdr.pruneRuns(alive, func(m string) bool { return m == "" })
@@ -226,7 +227,7 @@ func (s *Server) getTitles(w http.ResponseWriter, r *http.Request) {
 	paths := make(projectPaths)
 	maps.Copy(paths, cachedProjectPaths(""))
 	for _, dir := range r.URL.Query()["project_path"] {
-		paths.resolve(dir)
+		paths[dir] = s.projectPath(dir)
 	}
 	writeJSON(w, 200, map[string]any{
 		"sessions":      sessions,
@@ -325,24 +326,27 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 					Scheduled    *[]string              `json:"scheduled"`
 					ProjectPaths projectPaths           `json:"project_paths"`
 				}
-				if json.NewDecoder(resp.Body).Decode(&body) == nil && body.Sessions != nil {
-					got, paths = body.Sessions, body.ProjectPaths
-					if body.Archived != nil {
-						archived = map[string]bool{}
-						for _, id := range *body.Archived {
-							archived[id] = true
+				if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
+					paths = body.ProjectPaths
+					if body.Sessions != nil {
+						got = body.Sessions
+						if body.Archived != nil {
+							archived = map[string]bool{}
+							for _, id := range *body.Archived {
+								archived[id] = true
+							}
 						}
-					}
-					if body.Pinned != nil {
-						pinned = map[string]bool{}
-						for _, id := range *body.Pinned {
-							pinned[id] = true
+						if body.Pinned != nil {
+							pinned = map[string]bool{}
+							for _, id := range *body.Pinned {
+								pinned[id] = true
+							}
 						}
-					}
-					if body.Scheduled != nil {
-						scheduled = map[string]bool{}
-						for _, id := range *body.Scheduled {
-							scheduled[id] = true
+						if body.Scheduled != nil {
+							scheduled = map[string]bool{}
+							for _, id := range *body.Scheduled {
+								scheduled[id] = true
+							}
 						}
 					}
 				}
@@ -350,11 +354,18 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 			}
 		}
 		titles.Lock()
-		c.loading, c.at = false, time.Now()
+		c.at = time.Now()
 		if got != nil {
 			c.m, c.archived, c.pinned, c.scheduled, c.projectPaths = got, archived, pinned, scheduled, paths
 			c.version++
 		}
+		titles.Unlock()
+		// A session ending during backfill can already use the published paths.
+		if machine != "" {
+			s.rememberProjectPaths(machine, paths)
+		}
+		titles.Lock()
+		c.loading = false
 		titles.Unlock()
 	}
 	if m == nil {

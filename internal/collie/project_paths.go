@@ -1,6 +1,12 @@
 package collie
 
-import "path/filepath"
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
 
 func (p Pane) workingDir() string {
 	return firstNonEmpty(deref(p.ForegroundCwd), deref(p.Cwd))
@@ -10,18 +16,69 @@ func (p Pane) workingDir() string {
 // values (including failed lookups) let callers use the original path.
 type projectPaths map[string]string
 
-func (paths projectPaths) resolve(dir string) string {
-	if path, ok := paths[dir]; ok {
+const (
+	projectPathTTL       = 30 * time.Second
+	projectPathCacheSize = 512
+)
+
+type projectPathCache struct {
+	mu      sync.Mutex
+	paths   projectPaths
+	expires time.Time
+}
+
+func (s *Server) projectPath(dir string) string {
+	return s.projectPaths.resolve(dir, time.Now())
+}
+
+func (c *projectPathCache) resolve(dir string, now time.Time) string {
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	c.mu.Lock()
+	if !now.Before(c.expires) {
+		c.paths = make(projectPaths)
+		c.expires = now.Add(projectPathTTL)
+	}
+	expires := c.expires
+	path, ok := c.paths[dir]
+	c.mu.Unlock()
+	if ok {
 		return path
 	}
-	var path string
-	if filepath.IsAbs(dir) {
-		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
-			path = real
+	// Filesystem I/O stays outside the cache lock so a slow mount can
+	// only hold up requests that need to resolve that path.
+	path = resolveProjectPath(dir)
+	c.mu.Lock()
+	if c.expires == expires {
+		if cached, ok := c.paths[dir]; ok {
+			path = cached
+		} else if len(c.paths) < projectPathCacheSize {
+			c.paths[dir] = path
 		}
 	}
-	paths[dir] = path
+	c.mu.Unlock()
 	return path
+}
+
+func resolveProjectPath(dir string) string {
+	suffix := ""
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		real, err := filepath.EvalSymlinks(parent)
+		if err == nil {
+			path := filepath.Join(real, suffix)
+			if path != dir {
+				return path
+			}
+			return ""
+		}
+		if !errors.Is(err, os.ErrNotExist) || parent == filepath.Dir(parent) {
+			return ""
+		}
+		// A cleaned-up worktree can still be grouped by its existing
+		// repository. Preserve the missing suffix for worktree detection.
+		suffix = filepath.Join(filepath.Base(parent), suffix)
+	}
 }
 
 func (paths projectPaths) changed() projectPaths {
@@ -56,18 +113,4 @@ func (s *Server) endedProjectDirsOn(machine string) []string {
 		}
 	}
 	return dirs
-}
-
-func externalProjectPaths(list []*External) []*External {
-	paths := make(projectPaths)
-	out := make([]*External, 0, len(list))
-	for _, e := range list {
-		if path := paths.resolve(firstNonEmpty(e.ProjectDir, e.Cwd)); path != "" {
-			cp := *e
-			cp.ProjectPath = path
-			e = &cp
-		}
-		out = append(out, e)
-	}
-	return out
 }

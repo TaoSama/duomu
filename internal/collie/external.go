@@ -469,6 +469,7 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 					}
 				}
 			}
+			e.ProjectPath = s.projectPath(firstNonEmpty(e.ProjectDir, e.Cwd))
 			kept = append(kept, e)
 		}
 	}
@@ -557,7 +558,7 @@ func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 // listExternal answers for this machine; the hub adds every connected node's.
 func (s *Server) listExternal(w http.ResponseWriter, r *http.Request) {
-	list := externalProjectPaths(s.externalSessions())
+	list := s.externalSessions()
 	if s.node {
 		writeJSON(w, 200, map[string]any{"sessions": list})
 		return

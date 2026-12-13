@@ -109,7 +109,7 @@ collieApp.register(function* (shared) {
   function rowMatchesQuery(row) {
     const terms = queryTerms();
     if (!terms.length) return true;
-    const hay = [row.name, row.presentation?.sub, row.term, row.cwd, row.projectDir, row.session]
+    const hay = [row.name, row.presentation?.sub, row.term, row.cwd, row.projectDir, row.projectPath, row.session]
       .filter((v) => v != null).join(" ").toLowerCase();
     return terms.every((word) => hay.includes(word));
   }
