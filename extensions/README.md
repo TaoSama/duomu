@@ -280,6 +280,8 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 
 `collie reply --file` 先把每个文件流式上传到 hub（`POST /api/super/reply-files`，单个最多 512 MiB，24 小时内没被回复带走就删掉），回复里只带上传得到的 id。hub 把文件和这次发送一起存在 `COLLIE_HOME/ext-outbox/<ref>/`（保留 7 天）。
 
+外部会话里的 `collie reply` 最多等 20 秒首轮投递再返回：扩展拒收（`failed`、`expired`）时非零退出并给出原因；排队（`deferred`）或结果不明（`uncertain`）时返回对应状态和原因，不能当作已送达，也不要重发。
+
 - 不超过 40 MiB 的文件照常放进 `channel.send` 的 `images/files`（base64 要装进一帧 `extproto.MaxFrame`）。
 - 更大的文件不交给扩展，改发链接 `<hub 对外地址>/dl/<ref>/<序号>?exp=<到期>&sig=<签名>`：`answer`、`push` 写进正文、尾标之前；`result` 放进 `link`（微信按下载模式发「摘要 + 完整结果下载：链接」两条）。
 - 链接免登录、只读这一个文件，**24 小时**后失效（从这次发送创建时算，所以重试时链接不变）。签名是 HMAC-SHA256，密钥由 hub 的令牌派生；签名不对、过期、文件不在，一律 404。

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -101,11 +102,44 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 }
 
 func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo) (*OutboxItem, error) {
-	o, _, err := h.sendOutMessageWithWake(thread, text, kind, ri, trig, files, resolveRun, nil, "")
+	o, _, err := h.sendOutMessageWithWake(thread, text, kind, ri, trig, files, resolveRun, nil, "", 0)
 	return o, err
 }
 
-func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo, wakePlan *replyWakePlan, wakeOwner string) (*OutboxItem, *Timer, error) {
+// replySettleWait bounds how long `collie reply` waits for its send's first
+// attempt; it stays under the CLI's 30-second request deadline.
+const replySettleWait = 20 * time.Second
+
+// replyOutcome is the answer to `collie reply` on an extension thread: a
+// send the extension refused is an error, and anything not sent yet says
+// so with what happens next.
+func replyOutcome(o *OutboxItem) (int, map[string]any) {
+	resp := map[string]any{"sent": o.Ref, "state": o.State}
+	switch o.State {
+	case extproto.DeliveryFailed, extproto.DeliveryExpired:
+		resp["error"] = fmt.Sprintf("发送失败（%s）：%s。这条没有发出，按原因改好后重新回复", o.Ref, o.Reason)
+		return http.StatusBadGateway, resp
+	case extproto.DeliverySent:
+		resp["ok"] = true
+	case extproto.DeliveryDeferred:
+		resp["deferred"] = true
+		resp["reason"] = o.Reason
+		resp["hint"] = "已排队还没送达，条件满足后自动发出，不要重发"
+	case extproto.DeliveryUncertain:
+		resp["uncertain"] = true
+		resp["reason"] = o.Reason
+		resp["hint"] = "不确定是否送达，不要重发，先问对方有没有收到"
+	default:
+		resp["ok"] = true
+		resp["hint"] = "仍在发送，结果见收件箱"
+	}
+	return http.StatusOK, resp
+}
+
+// sendOutMessageWithWake queues the send and starts its first attempt. With
+// settle > 0 it waits that long for the attempt and returns the send as it
+// then stands, so a rejected send can be reported to the caller.
+func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo, wakePlan *replyWakePlan, wakeOwner string, settle time.Duration) (*OutboxItem, *Timer, error) {
 	_, convID, ok := channelOf(thread)
 	if !ok {
 		return nil, nil, fmt.Errorf("%s is not an extension conversation", thread)
@@ -363,10 +397,56 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	// chat:main only after the send path rechecks authorization and the group
 	// reply is really delivered, so an offline-then-revoked reply can never
 	// produce a feedback side effect.
-	if r := h.run(conv.Ext); r != nil {
-		go h.trySend(r, o)
+	r := h.run(conv.Ext)
+	if r == nil {
+		return o, wakeTimer, nil
 	}
-	return o, wakeTimer, nil
+	if settle <= 0 {
+		go h.trySend(r, o)
+		return o, wakeTimer, nil
+	}
+	// The attempt works on its own copy: o is returned while it may still run.
+	attempt := *o
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.trySend(r, &attempt)
+	}()
+	select {
+	case <-done:
+	case <-time.After(settle):
+	}
+	stored := h.store.out(o.Ref)
+	if stored == nil {
+		return o, wakeTimer, nil
+	}
+	if wakeTimer != nil && (stored.State == extproto.DeliveryFailed || stored.State == extproto.DeliveryExpired) {
+		// Nothing went out, so nothing will be answered: the caller replies
+		// again and registers a fresh wake.
+		if err := h.sp.dropTimer(wakeTimer.ID); err != nil {
+			log.Printf("ext: drop wake timer %s of refused send %s: %v", wakeTimer.ID, o.Ref, err)
+		} else {
+			wakeTimer = nil
+		}
+	}
+	return stored, wakeTimer, nil
+}
+
+// dropTimer deletes a timer whose purpose went away.
+func (sp *Super) dropTimer(id string) error {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	i, _ := sp.timerByIDLocked(id)
+	if i < 0 {
+		return nil
+	}
+	if err := deleteTimerRow(sp.db, id); err != nil {
+		return err
+	}
+	sp.st.Timers = append(sp.st.Timers[:i], sp.st.Timers[i+1:]...)
+	sp.deletedTimers = append(sp.deletedTimers, id)
+	sp.changed()
+	return nil
 }
 
 // prepareFixedWatchReply builds and security-checks a fixed reply without

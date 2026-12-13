@@ -14,7 +14,6 @@ import (
 
 const (
 	MaxImageBytes        = 8 * 1024 * 1024
-	MaxReplyImages       = 3
 	DefaultMaxFileBytes  = 50 * 1024 * 1024
 	maxFileNameBytes     = 255
 	maxImageIDChars      = 128
@@ -54,9 +53,6 @@ type ImageAttachment struct {
 }
 
 func validateImageAttachments(images []ImageAttachment) error {
-	if len(images) > MaxReplyImages {
-		return errors.New("Invalid WeChat image attachment list")
-	}
 	ids := map[string]bool{}
 	for _, img := range images {
 		if img.ID == "" || utf16Len(img.ID) > maxImageIDChars || img.ID == "." || img.ID == ".." ||

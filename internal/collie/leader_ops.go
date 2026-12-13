@@ -124,6 +124,11 @@ func (sp *Super) tickLeaderOpsLocked(ctx context.Context) {
 		if run.Pane == "" || run.State == "booting" || run.State == "ready" || run.State == "activating" {
 			continue
 		}
+		// A due receipt reconciliation claims this run later in tickLeaders.
+		// Do not let a prepared report consume the read slot first.
+		if run.State == "uncertain" && sp.leaderRecheckDueLocked(run, time.Now()) {
+			continue
+		}
 		sp.leaders.busy[run.ID] = true
 		go sp.deliverLeaderOp(ctx, run, op)
 	}

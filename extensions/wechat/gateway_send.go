@@ -76,9 +76,6 @@ func (g *Gateway) sendAnswer(ctx context.Context, p extproto.Send) (extproto.Sen
 	if err != nil {
 		return extproto.SendResult{}, err
 	}
-	if len(images) > MaxReplyImages {
-		return extproto.SendResult{}, extproto.Errorf(extproto.ErrInvalidParams, "at most %d pictures per reply", MaxReplyImages)
-	}
 	text := p.Text
 	if p.Link != "" {
 		text = strings.TrimRight(text, "\n") + "\n" + p.Link
