@@ -106,7 +106,7 @@ func TestKBRuntimeLegacyImportKeepsOnlyKnowledgeBaseData(t *testing.T) {
 	}
 }
 
-func TestKBRuntimeLegacySourcePermitsRequireMatchingArchivedFeishuLine(t *testing.T) {
+func TestKBRuntimeLegacySourcePermitsRequireMatchingArchivedLine(t *testing.T) {
 	dir := t.TempDir()
 	db, err := openDB(filepath.Join(dir, "herd.db"))
 	if err != nil {
@@ -167,7 +167,7 @@ func TestKBRuntimeLegacySourcePermitsRequireMatchingArchivedFeishuLine(t *testin
 		}
 	}
 	var ids string
-	if err := db.QueryRow(`SELECT group_concat(locator, ',' ORDER BY locator) FROM kb_source_permit`).Scan(&ids); err != nil || ids != "old-visible,visible" {
+	if err := db.QueryRow(`SELECT group_concat(locator, ',' ORDER BY locator) FROM kb_source_permit`).Scan(&ids); err != nil || ids != "old-visible,other-extension,visible" {
 		t.Fatalf("seeded locations: %q, %v", ids, err)
 	}
 }

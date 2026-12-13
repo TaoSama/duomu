@@ -278,7 +278,7 @@ func clearLegacyKBData(db *sql.DB) error {
 }
 
 // seedLegacyKBSourcePermits carries the read scope for already archived
-// Feishu messages into the hub's source gateway before legacy data is removed.
+// extension messages into the hub's source gateway before legacy data is removed.
 func seedLegacyKBSourcePermits(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -291,9 +291,8 @@ func seedLegacyKBSourcePermits(db *sql.DB) error {
 			return err
 		}
 	}
-	const source = "ext:" + larkxID
-	rows, err := tx.Query(`SELECT event_id,ref,payload_json FROM kb_outbox
-		WHERE source=? AND status IN (?,?)`, source, kbOutboxStored, kbOutboxLegacyDone)
+	rows, err := tx.Query(`SELECT event_id,source,ref,payload_json FROM kb_outbox
+		WHERE source GLOB 'ext:*' AND status IN (?,?)`, kbOutboxStored, kbOutboxLegacyDone)
 	if err != nil {
 		return err
 	}
@@ -309,8 +308,8 @@ func seedLegacyKBSourcePermits(db *sql.DB) error {
 	}
 	defer proof.Close()
 	for rows.Next() {
-		var id, ref, payload string
-		if err := rows.Scan(&id, &ref, &payload); err != nil {
+		var id, source, ref, payload string
+		if err := rows.Scan(&id, &source, &ref, &payload); err != nil {
 			return err
 		}
 		var event kbEvent
