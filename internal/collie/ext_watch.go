@@ -87,9 +87,7 @@ CREATE TABLE IF NOT EXISTS ext_watch_batches (
     status TEXT NOT NULL DEFAULT 'collecting',
     trigger_id TEXT NOT NULL DEFAULT '',
     flush_reason TEXT NOT NULL DEFAULT '',
-    updated_at INTEGER NOT NULL,
-    fixed_reply_json TEXT NOT NULL DEFAULT '',
-    replied INTEGER NOT NULL DEFAULT 0
+    updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ext_watch_batches_due ON ext_watch_batches(status, due_at);
 CREATE UNIQUE INDEX IF NOT EXISTS ext_watch_batches_active_scope ON ext_watch_batches(rule_id, scope_key) WHERE status = 'collecting';
@@ -101,9 +99,14 @@ CREATE TABLE IF NOT EXISTS ext_watch_batch_items (
     event_json TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     chars INTEGER NOT NULL DEFAULT 0,
+    fixed_reply_json TEXT NOT NULL DEFAULT '',
     UNIQUE(rule_id, msg_key)
 );
 CREATE INDEX IF NOT EXISTS ext_watch_batch_items_batch ON ext_watch_batch_items(batch_id, seq);
+CREATE TABLE IF NOT EXISTS ext_watch_reply_counts (
+    rule_id TEXT PRIMARY KEY,
+    n INTEGER NOT NULL
+);
 `
 
 // WatchFilter defines deterministic, zero-token matching criteria for an
@@ -733,6 +736,7 @@ func (sp *Super) loadWatchRules() error {
 		return err
 	}
 	sp.watches = rules
+	sp.applyWatchReplyCountsLocked()
 	return nil
 }
 

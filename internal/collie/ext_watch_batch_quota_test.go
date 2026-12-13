@@ -32,6 +32,8 @@ type watchQuotaHarness struct {
 	now  time.Time
 	rule *ExtWatchRule
 	seq  int
+	// msgAt overrides the next message's send time when set.
+	msgAt time.Time
 }
 
 func newWatchQuotaHarness(t *testing.T, tc watchBatchQuotaCase, policy *WatchWakePolicy) *watchQuotaHarness {
@@ -70,9 +72,13 @@ func (x *watchQuotaHarness) send() string {
 	x.t.Helper()
 	x.seq++
 	id := fmt.Sprintf("msg_q_%d", x.seq)
+	at := x.now
+	if !x.msgAt.IsZero() {
+		at = x.msgAt
+	}
 	if _, _, err := x.h.fileIncoming(x.man, incomingMsg{
 		Chat: "dm_q", ChatName: "Alice", ChatKind: watchScopeDM, ID: id,
-		Sender: "u_alice", SenderName: "Alice", Text: "问题 " + id, At: x.now, Live: true,
+		Sender: "u_alice", SenderName: "Alice", Text: "问题 " + id, At: at, Live: true,
 	}); err != nil {
 		x.t.Fatal(err)
 	}
@@ -114,36 +120,61 @@ func (x *watchQuotaHarness) actionCount() int {
 	return len(triggers) + len(drafts) + len(outs)
 }
 
-// replyOnce delivers the single reply the latest action asks for. Fixed auto
-// sends go out by themselves; the other modes stand in for the model or the
-// human sending through the normal delivery bookkeeping.
+// waitDelivered waits until every send of the conversation has settled.
+func (x *watchQuotaHarness) waitDelivered() {
+	x.t.Helper()
+	waitFor(x.t, "replies delivered", func() bool {
+		for _, o := range x.h.store.outs("conv = ?", "fake:dm_q") {
+			if o.State == outPending {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// modelSend sends the model's direct reply to a wake, as `collie reply
+// --thread` does.
+func (x *watchQuotaHarness) modelSend(trig *Trigger, kind string) error {
+	_, _, err := x.h.sendOutMessageWithWake("ext:fake:dm_q", "合并答复", kind, runInfo{}, trig.ID, nil, nil, nil, "")
+	return err
+}
+
+// approveSend sends an approved draft, as the inbox send button does.
+func (x *watchQuotaHarness) approveSend(msgKey string) error {
+	c, ok := x.h.store.conv("fake:dm_q")
+	if !ok {
+		x.t.Fatal("conversation missing")
+	}
+	_, err := x.h.sendInboxReplyWithWatch(c, "合并答复", false, runInfo{}, nil, "", "", nil, x.rule.ID, msgKey)
+	return err
+}
+
+// replyOnce sends the single reply the latest action asks for through the
+// real send paths: fixed auto sends go out by themselves, model auto replies
+// go to the thread, and drafts are approved from the inbox.
 func (x *watchQuotaHarness) replyOnce(tc watchBatchQuotaCase) string {
 	x.t.Helper()
 	triggers, drafts, outs := x.actions()
 	var msgKey string
+	var err error
 	switch {
 	case tc.execMode == watchExecModeFixed && tc.replyMode == watchReplyModeAuto:
-		waitFor(x.t, "fixed auto replies delivered", func() bool {
-			for _, o := range x.h.store.outs("conv = ?", "fake:dm_q") {
-				if o.State != extproto.DeliverySent {
-					return false
-				}
-			}
-			return true
-		})
-		return outs[len(outs)-1].WatchMsgKey
+		msgKey = outs[len(outs)-1].WatchMsgKey
 	case tc.execMode == watchExecModeFixed:
 		msgKey = drafts[len(drafts)-1].InboxReminder.WatchMsgKey
+		err = x.approveSend(msgKey)
+	case tc.replyMode == watchReplyModeAuto:
+		msgKey = triggers[len(triggers)-1].WatchMsgKey
+		err = x.modelSend(triggers[len(triggers)-1], extproto.KindAnswer)
 	default:
 		msgKey = triggers[len(triggers)-1].WatchMsgKey
+		err = x.approveSend(msgKey)
 	}
-	kind := watchReplyKindApproved
-	if tc.replyMode == watchReplyModeAuto {
-		kind = watchReplyKindAuto
+	if err != nil {
+		x.t.Fatalf("reply for %s: %v", msgKey, err)
 	}
-	if ok, err := x.sp.recordWatchReplySent(x.rule.ID, msgKey, kind); err != nil || !ok {
-		x.t.Fatalf("record reply for %s: ok=%v err=%v", msgKey, ok, err)
-	}
+	x.waitDelivered()
 	return msgKey
 }
 
@@ -338,37 +369,155 @@ func TestWatchBatchQuotaReachedWhileCollecting(t *testing.T) {
 	}
 }
 
-func TestWatchBatchModelReplyClaimAllowsOneReply(t *testing.T) {
+func TestWatchBatchModelAcceptsOneReply(t *testing.T) {
 	tc := watchBatchQuotaCase{"llm_auto", watchExecModeLLM, watchReplyModeAuto}
 	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
 	x.send()
 	x.send()
 	x.flush(3 * time.Second)
-	triggers := watchRuleTriggers(x.sp, x.rule.ID)
-	if len(triggers) != 1 {
-		t.Fatalf("triggers=%d", len(triggers))
+	trig := watchRuleTriggers(x.sp, x.rule.ID)[0]
+	if err := x.modelSend(trig, extproto.KindAnswer); err != nil {
+		t.Fatalf("first reply: %v", err)
 	}
-	release, err := x.sp.claimWatchBatchReply(triggers[0].ID)
-	if err != nil {
-		t.Fatalf("first claim: %v", err)
+	for _, kind := range []string{extproto.KindAnswer, extproto.KindProgress} {
+		if err := x.modelSend(trig, kind); !errors.Is(err, errWatchBatchReplied) {
+			t.Fatalf("second %s send err=%v, want errWatchBatchReplied", kind, err)
+		}
 	}
-	if _, err := x.sp.claimWatchBatchReply(triggers[0].ID); !errors.Is(err, errWatchBatchReplied) {
-		t.Fatalf("second claim err=%v, want errWatchBatchReplied", err)
+	x.waitDelivered()
+	if got := len(x.h.store.outs("conv = ?", "fake:dm_q")); got != 1 {
+		t.Fatalf("batch delivered %d sends, want 1", got)
 	}
-	release()
-	if _, err := x.sp.claimWatchBatchReply(triggers[0].ID); err != nil {
-		t.Fatalf("claim after a failed reply released it: %v", err)
+
+	// A failed send does not use up the batch's reply.
+	y := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
+	y.send()
+	y.flush(3 * time.Second)
+	failed := watchRuleTriggers(y.sp, y.rule.ID)[0]
+	if err := putOut(y.sp.db, &OutboxItem{Ref: "o_failed", Conv: "fake:dm_q", Trigger: failed.ID, State: extproto.DeliveryFailed, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := y.modelSend(failed, extproto.KindAnswer); err != nil {
+		t.Fatalf("reply after a failed send: %v", err)
 	}
 
 	// A per-message wake is not a batch and keeps its existing reply rules.
 	single := newWatchQuotaHarness(t, tc, nil)
 	single.send()
-	one := watchRuleTriggers(single.sp, single.rule.ID)
+	one := watchRuleTriggers(single.sp, single.rule.ID)[0]
 	for i := 0; i < 2; i++ {
-		if _, err := single.sp.claimWatchBatchReply(one[0].ID); err != nil {
-			t.Fatalf("per-message claim %d: %v", i, err)
+		if err := single.modelSend(one, extproto.KindAnswer); err != nil {
+			t.Fatalf("per-message reply %d: %v", i, err)
 		}
 	}
+}
+
+// TestWatchQuotaHoldsAtSendTime covers actions created before the limit was
+// reached: drafts approved one after another and model wakes that each send.
+func TestWatchQuotaHoldsAtSendTime(t *testing.T) {
+	for _, tc := range []watchBatchQuotaCase{
+		{"fixed_approval", watchExecModeFixed, watchReplyModeApproval},
+		{"llm_approval", watchExecModeLLM, watchReplyModeApproval},
+		{"llm_auto", watchExecModeLLM, watchReplyModeAuto},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{
+				Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet},
+				Quota: WatchQuotaPolicy{Max: 1, Window: "1h"},
+			})
+			x.send()
+			x.flush(3 * time.Second)
+			x.send()
+			x.flush(3 * time.Second)
+			triggers, drafts, _ := x.actions()
+			if len(triggers)+len(drafts) != 2 {
+				t.Fatalf("want two pending actions, got triggers=%d drafts=%d", len(triggers), len(drafts))
+			}
+			send := func(i int) error {
+				switch {
+				case len(drafts) == 2:
+					return x.approveSend(drafts[i].InboxReminder.WatchMsgKey)
+				case tc.replyMode == watchReplyModeAuto:
+					return x.modelSend(triggers[i], extproto.KindAnswer)
+				default:
+					return x.approveSend(triggers[i].WatchMsgKey)
+				}
+			}
+			if err := send(0); err != nil {
+				t.Fatalf("first reply: %v", err)
+			}
+			err := send(1)
+			if !watchReplyRefused(err) || !strings.Contains(err.Error(), "已达回复额度") {
+				t.Fatalf("second reply err=%v, want quota refusal", err)
+			}
+			x.waitDelivered()
+			if got := len(x.h.store.outs("conv = ?", "fake:dm_q")); got != 1 {
+				t.Fatalf("delivered %d replies past a quota of 1", got)
+			}
+		})
+	}
+}
+
+// TestWatchBatchFixedReplyAnchorsOnLatestMessage feeds verdicts out of order:
+// the reply must answer the message sent last, not the verdict finished last.
+func TestWatchBatchFixedReplyAnchorsOnLatestMessage(t *testing.T) {
+	tc := watchBatchQuotaCase{"fixed_auto", watchExecModeFixed, watchReplyModeAuto}
+	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
+	base := x.now
+	x.msgAt = base.Add(2 * time.Second)
+	later := x.send()
+	x.msgAt = base
+	x.send()
+	x.flush(3 * time.Second)
+	_, _, outs := x.actions()
+	if len(outs) != 1 || outs[0].WatchMsgKey != later || outs[0].ReplyTo != "msg_q_1" {
+		t.Fatalf("fixed reply anchored on %+v, want %s", outs, later)
+	}
+}
+
+func TestWatchBatchQuotaSkipRestoresOnceRule(t *testing.T) {
+	tc := watchBatchQuotaCase{"llm_approval", watchExecModeLLM, watchReplyModeApproval}
+	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{
+		Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet},
+		Quota: WatchQuotaPolicy{Max: 1, Window: "1h"},
+	})
+	once := true
+	if _, _, err := x.sp.updateWatch(x.rule.ID, watchUpdateSpec{Once: &once}); err != nil {
+		t.Fatal(err)
+	}
+	enabled := func() bool {
+		x.sp.mu.Lock()
+		defer x.sp.mu.Unlock()
+		_, cur := x.sp.watchByIDLocked(x.rule.ID)
+		return cur.Enabled
+	}
+	x.send()
+	if enabled() {
+		t.Fatal("once rule was not consumed by its first hit")
+	}
+	// Another reply spends the quota while the batch is still waiting.
+	if err := putOut(x.sp.db, &OutboxItem{Ref: "o_other", Conv: "fake:other", State: extproto.DeliverySent, At: time.Now(), WatchRuleID: x.rule.ID}); err != nil {
+		t.Fatal(err)
+	}
+	x.flush(3 * time.Second)
+	if x.actionCount() != 0 {
+		t.Fatal("over-quota batch produced an action")
+	}
+	if !enabled() {
+		t.Fatal("a once rule skipped by the quota stayed consumed")
+	}
+}
+
+func TestWatchReplyCountSurvivesRestart(t *testing.T) {
+	tc := watchBatchQuotaCase{"fixed_auto", watchExecModeFixed, watchReplyModeAuto}
+	x := newWatchQuotaHarness(t, tc, nil)
+	x.send()
+	x.waitDelivered()
+	x.waitHitCount(1)
+	if err := x.sp.loadWatchRules(); err != nil {
+		t.Fatal(err)
+	}
+	x.waitHitCount(1)
 }
 
 func TestWatchQuotaPolicyNormalization(t *testing.T) {
@@ -424,5 +573,23 @@ func TestWatchQuotaCountsSendsStillInFlight(t *testing.T) {
 	}
 	if check() == "" {
 		t.Fatal("a queued direct send did not count against the quota")
+	}
+}
+
+func TestWatchQuotaReleasesFailedSends(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	rule := &ExtWatchRule{ID: "w_failed", WakePolicy: &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1, Window: "3600s"}}}
+	for _, state := range []string{extproto.DeliveryFailed, extproto.DeliveryExpired} {
+		if err := putOut(sp.db, &OutboxItem{Ref: "o_" + state, Conv: "fake:dm", State: state, At: time.Now(), WatchRuleID: rule.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if note, err := watchQuotaExceededTx(tx, rule, time.Now()); err != nil || note != "" {
+		t.Fatalf("failed sends spent quota: note=%q err=%v", note, err)
 	}
 }

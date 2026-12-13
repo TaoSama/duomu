@@ -12,9 +12,8 @@ import (
 
 const (
 	watchQuotaDefaultWindow = 24 * time.Hour
-	// The hit ledger keeps 14 days; a window must fit inside it with margin
-	// for replies that land well after their hit.
-	watchQuotaMaxWindow = 7 * 24 * time.Hour
+	// Replies are counted from the outbox, which keeps finished sends this long.
+	watchQuotaMaxWindow = outboxKeep
 )
 
 // WatchQuotaPolicy caps the replies one rule may send in a rolling window.
@@ -59,10 +58,11 @@ func formatWatchQuotaWindow(d time.Duration) string {
 	}
 }
 
-// watchQuotaExceededTx counts replies delivered inside the rule's window plus
-// direct sends still on their way, so a burst cannot overshoot the limit
-// before deliveries land. It returns the ledger note when the next reply
-// would exceed the limit.
+// watchQuotaExceededTx counts the rule's replies started inside the window
+// from the outbox: queued, deferred, sent or uncertain sends all count, only
+// failed and expired ones do not. Callers run it in the transaction that adds
+// the next send, under sp.mu, so the count and the new row cannot race. It
+// returns the ledger note when the next reply would exceed the limit.
 func watchQuotaExceededTx(tx *sql.Tx, rule *ExtWatchRule, now time.Time) (string, error) {
 	if rule.WakePolicy == nil || rule.WakePolicy.Quota.Max <= 0 {
 		return "", nil
@@ -72,19 +72,13 @@ func watchQuotaExceededTx(tx *sql.Tx, rule *ExtWatchRule, now time.Time) (string
 	if err != nil {
 		return "", err
 	}
-	var sent int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM ext_watch_hits
-		WHERE rule_id = ? AND reply_kind IN (?, ?) AND replied_at >= ?`,
-		rule.ID, watchReplyKindAuto, watchReplyKindApproved, now.Add(-window).UnixMilli()).Scan(&sent); err != nil {
-		return "", err
-	}
-	var inFlight int
+	var replies int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM ext_outbox
-		WHERE state IN (?, ?) AND json_extract(data, '$.watch_rule_id') = ?`,
-		outPending, extproto.DeliveryDeferred, rule.ID).Scan(&inFlight); err != nil {
+		WHERE json_extract(data, '$.watch_rule_id') = ? AND at >= ? AND state NOT IN (?, ?)`,
+		rule.ID, now.Add(-window).Unix(), extproto.DeliveryFailed, extproto.DeliveryExpired).Scan(&replies); err != nil {
 		return "", err
 	}
-	if sent+inFlight < q.Max {
+	if replies < q.Max {
 		return "", nil
 	}
 	return fmt.Sprintf("已达回复额度（%s内最多 %d 次），未执行", formatWatchQuotaWindow(window), q.Max), nil
@@ -102,22 +96,50 @@ func markWatchQuotaExceededTx(tx *sql.Tx, ruleID, note string, msgKeys ...string
 	return err
 }
 
-// noteWatchReplied keeps a message-reply rule's HitCount equal to the number
-// of replies it sent. It runs on its own goroutine because delivery callbacks
-// may hold extension locks that sp.mu holders also take.
-func (sp *Super) noteWatchReplied(ruleID string) {
+// watchReplyCounts reads the durable per-rule reply counters that back a
+// message-reply rule's HitCount.
+func watchReplyCounts(q rowQuerier) (map[string]int, error) {
+	rows, err := q.Query(`SELECT rule_id, n FROM ext_watch_reply_counts`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		counts[id] = n
+	}
+	return counts, rows.Err()
+}
+
+// applyWatchReplyCountsLocked mirrors the durable reply counters into the
+// rules' HitCount. The counter row is written with the reply ledger, so a
+// crash can lose neither; this only refreshes memory.
+func (sp *Super) applyWatchReplyCountsLocked() {
+	counts, err := watchReplyCounts(sp.db)
+	if err != nil {
+		log.Printf("watch: read reply counts: %v", err)
+		return
+	}
+	for i, r := range sp.watches {
+		if isV7SemanticRule(r) && r.HitCount != counts[r.ID] {
+			cp := r.clone()
+			cp.HitCount = counts[r.ID]
+			sp.watches[i] = cp
+		}
+	}
+}
+
+// noteWatchReplied refreshes HitCount after a recorded reply. It runs on its
+// own goroutine because delivery callbacks may hold extension locks that
+// sp.mu holders also take.
+func (sp *Super) noteWatchReplied() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	idx, cur := sp.watchByIDLocked(ruleID)
-	if idx < 0 || !isV7SemanticRule(cur) {
-		return
-	}
-	cp := cur.clone()
-	cp.HitCount++
-	if err := writeWatchRule(sp.db, cp); err != nil {
-		log.Printf("watch %s: record reply count: %v", ruleID, err)
-		return
-	}
-	sp.watches[idx] = cp
+	sp.applyWatchReplyCountsLocked()
 	sp.changed()
 }

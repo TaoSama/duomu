@@ -23,6 +23,9 @@ type inboxReminder struct {
 	WatchRuleID     string `json:"watch_rule_id,omitempty"`
 	WatchMsgKey     string `json:"watch_msg_key,omitempty"`
 	WatchNoAIFooter bool   `json:"watch_no_ai_footer,omitempty"`
+	// WatchBatchID marks a draft that answers a merged batch; a batch takes
+	// one reply in total, draft or direct send.
+	WatchBatchID string `json:"watch_batch_id,omitempty"`
 }
 
 func sameInboxTarget(left, right string) bool {

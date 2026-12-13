@@ -117,6 +117,16 @@ func (h *extHost) sendInboxReplyVia(c InboxConv, text string, aiFooter bool, ri 
 	return h.sendInboxReplyWithWatch(c, text, aiFooter, ri, files, replyTo, replyMode, personal, "", "")
 }
 
+// putInboxReplyOut holds an approved watch reply to its rule's quota.
+func (h *extHost) putInboxReplyOut(o *OutboxItem) error {
+	if o.WatchRuleID == "" {
+		return h.store.putOut(o)
+	}
+	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
+	return h.sp.putWatchReplyOutLocked(o)
+}
+
 func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string) (*OutboxItem, error) {
 	ext := c.Ext
 	if personal != nil {
@@ -205,7 +215,7 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 			display += "\n" + sum
 		}
 	}
-	if err := h.store.putOut(o); err != nil {
+	if err := h.putInboxReplyOut(o); err != nil {
 		return nil, err
 	}
 	// An open bot conversation will receive the owner-authored Feishu event.

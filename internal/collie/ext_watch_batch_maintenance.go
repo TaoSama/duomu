@@ -3,9 +3,9 @@ package collie
 import (
 	"database/sql"
 	"errors"
-	"fmt"
-	"log"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 func (sp *Super) dueWatchBatchConvs(now time.Time) ([]string, bool, error) {
@@ -93,65 +93,110 @@ func pruneTerminalWatchBatches(db *sql.DB, cutoffMs int64) error {
 }
 
 func migrateExtWatchBatches(db *sql.DB) error {
-	for _, col := range []struct{ name, ddl string }{
-		{"fixed_reply_json", `ALTER TABLE ext_watch_batches ADD COLUMN fixed_reply_json TEXT NOT NULL DEFAULT ''`},
-		{"replied", `ALTER TABLE ext_watch_batches ADD COLUMN replied INTEGER NOT NULL DEFAULT 0`},
-	} {
-		has, err := tableHasColumn(db, "ext_watch_batches", col.name)
-		if err != nil {
-			return err
-		}
-		if has {
-			continue
-		}
-		if _, err := db.Exec(col.ddl); err != nil {
-			return fmt.Errorf("migrate ext_watch_batches.%s: %w", col.name, err)
-		}
+	has, err := tableHasColumn(db, "ext_watch_batch_items", "fixed_reply_json")
+	if err != nil || has {
+		return err
 	}
-	return nil
+	_, err = db.Exec(`ALTER TABLE ext_watch_batch_items ADD COLUMN fixed_reply_json TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 var errWatchBatchReplied = errors.New("这批消息已经回复过一次：一批只回复一条，请把所有问题合在同一条回复里")
 
-// claimWatchBatchReply lets a merged model wake produce exactly one reply or
-// draft. The returned release undoes the claim when the reply then fails, so
-// the model can retry (for example by falling back to a draft).
-func (sp *Super) claimWatchBatchReply(ref string) (func(), error) {
-	noop := func() {}
-	if ref == "" {
-		return noop, nil
+type watchQuotaError string
+
+func (e watchQuotaError) Error() string { return string(e) }
+
+// watchReplyRefused reports a reply refused by the one-reply-per-batch rule
+// or the rule's reply quota.
+func watchReplyRefused(err error) bool {
+	var quota watchQuotaError
+	return errors.Is(err, errWatchBatchReplied) || errors.As(err, &quota)
+}
+
+type singleRowQuerier interface {
+	QueryRow(string, ...any) *sql.Row
+}
+
+// watchBatchRepliedLocked refuses a second reply to one merged batch. The
+// reply already given is either a draft entry or an outbox send that has not
+// failed; both are checked under sp.mu in the step that records the new
+// reply, so no separate claim can outlive a crash.
+func (sp *Super) watchBatchRepliedLocked(q singleRowQuerier, batchID, triggerID string) error {
+	for _, e := range sp.st.Entries {
+		if e.InboxReminder != nil && e.InboxReminder.WatchBatchID == batchID {
+			return errWatchBatchReplied
+		}
 	}
-	sp.mu.Lock()
-	t, err := sp.deliveryTriggerLocked(ref)
-	batchID := ""
-	if err == nil && t != nil && t.Source == watchSource {
-		batchID = t.WatchBatchID
+	var sent int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM ext_outbox WHERE data->>'trigger' = ? AND state NOT IN (?, ?)`,
+		triggerID, extproto.DeliveryFailed, extproto.DeliveryExpired).Scan(&sent); err != nil {
+		return err
 	}
-	sp.mu.Unlock()
-	if err != nil || batchID == "" {
-		return noop, err
+	if sent > 0 {
+		return errWatchBatchReplied
 	}
-	res, err := sp.db.Exec(`UPDATE ext_watch_batches SET replied=1 WHERE id=? AND replied=0`, batchID)
+	return nil
+}
+
+// watchReplyBatchLocked returns the merged batch a send answers, if any. It
+// may read SQLite, so call it before opening the send's transaction.
+func (sp *Super) watchReplyBatchLocked(o *OutboxItem) (*Trigger, error) {
+	if o.Trigger == "" {
+		return nil, nil
+	}
+	t, err := sp.deliveryTriggerLocked(o.Trigger)
+	if err != nil || t == nil || t.WatchBatchID == "" {
+		return nil, err
+	}
+	return t, nil
+}
+
+// checkWatchReplyTx enforces the batch and quota limits in the transaction
+// that persists the send, so concurrent replies cannot both pass.
+func (sp *Super) checkWatchReplyTx(tx *sql.Tx, o *OutboxItem, batch *Trigger) error {
+	if batch != nil {
+		if err := sp.watchBatchRepliedLocked(tx, batch.WatchBatchID, batch.ID); err != nil {
+			return err
+		}
+	}
+	if o.WatchRuleID == "" {
+		return nil
+	}
+	_, rule := sp.watchByIDLocked(o.WatchRuleID)
+	if rule == nil {
+		return nil
+	}
+	note, err := watchQuotaExceededTx(tx, rule, sp.now())
 	if err != nil {
-		return noop, err
+		return err
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return noop, err
-	} else if n == 0 {
-		// Terminal batches are pruned with the hit ledger; a missing row has no
-		// recorded reply to protect.
-		var exists int
-		if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_watch_batches WHERE id=?`, batchID).Scan(&exists); err != nil {
-			return noop, err
-		}
-		if exists > 0 {
-			return noop, errWatchBatchReplied
-		}
-		return noop, nil
+	if note != "" {
+		return watchQuotaError(note)
 	}
-	return func() {
-		if _, err := sp.db.Exec(`UPDATE ext_watch_batches SET replied=0 WHERE id=?`, batchID); err != nil {
-			log.Printf("watch batch %s: release reply claim: %v", batchID, err)
-		}
-	}, nil
+	return nil
+}
+
+// putWatchReplyOutLocked persists a send after the batch and quota checks.
+// Requires sp.mu.
+func (sp *Super) putWatchReplyOutLocked(o *OutboxItem) error {
+	batch, err := sp.watchReplyBatchLocked(o)
+	if err != nil {
+		return err
+	}
+	if batch == nil && o.WatchRuleID == "" {
+		return putOut(sp.db, o)
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
+		return err
+	}
+	if err := putOut(tx, o); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

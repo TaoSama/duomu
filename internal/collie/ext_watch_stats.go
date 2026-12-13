@@ -78,7 +78,6 @@ func migrateExtWatchHits(db *sql.DB) error {
 		{"source_label", `ALTER TABLE ext_watch_hits ADD COLUMN source_label TEXT NOT NULL DEFAULT ''`},
 		{"msg_preview", `ALTER TABLE ext_watch_hits ADD COLUMN msg_preview TEXT NOT NULL DEFAULT ''`},
 		{"created_at", `ALTER TABLE ext_watch_hits ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`},
-		{"replied_at", `ALTER TABLE ext_watch_hits ADD COLUMN replied_at INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, a := range alters {
 		if !cols[a.col] {
@@ -87,11 +86,7 @@ func migrateExtWatchHits(db *sql.DB) error {
 			}
 		}
 	}
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_ext_watch_hits_rule_time ON ext_watch_hits(rule_id, created_at)`); err != nil {
-		return err
-	}
-	// The reply quota counts each rule's delivered replies on every match.
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_ext_watch_hits_rule_replied ON ext_watch_hits(rule_id, replied_at) WHERE replied_at > 0`)
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_ext_watch_hits_rule_time ON ext_watch_hits(rule_id, created_at)`)
 	return err
 }
 
@@ -229,8 +224,13 @@ func (sp *Super) recordWatchReplySent(ruleID, msgKey, replyKind string) (bool, e
 	if replyKind != watchReplyKindAuto && replyKind != watchReplyKindApproved {
 		return false, fmt.Errorf("invalid watch reply kind %q", replyKind)
 	}
-	res, err := sp.db.Exec(`UPDATE ext_watch_hits SET reply_kind = ?, replied_at = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind = ''`,
-		replyKind, sp.now().UnixMilli(), ruleID, msgKey)
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE ext_watch_hits SET reply_kind = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind = ''`,
+		replyKind, ruleID, msgKey)
 	if err != nil {
 		return false, err
 	}
@@ -238,7 +238,14 @@ func (sp *Super) recordWatchReplySent(ruleID, msgKey, replyKind string) (bool, e
 	if err != nil || n == 0 {
 		return false, err
 	}
-	go sp.noteWatchReplied(ruleID)
+	if _, err := tx.Exec(`INSERT INTO ext_watch_reply_counts(rule_id, n) VALUES(?, 1)
+		ON CONFLICT(rule_id) DO UPDATE SET n = n + 1`, ruleID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	go sp.noteWatchReplied()
 	return true, nil
 }
 

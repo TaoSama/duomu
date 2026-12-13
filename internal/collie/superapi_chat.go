@@ -376,22 +376,17 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
 			return
 		}
-		release := func() {}
-		if kind != extproto.KindProgress {
-			if release, err = s.sup.claimWatchBatchReply(ref); err != nil {
-				writeWatchBatchClaimError(w, err)
-				return
-			}
-		}
 		sent, wakeTimer, err := s.ext.sendOutMessageWithWake(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
 			return s.sup.routerReplyRunInfo(r.Context())
 		}, wakePlan, wakeOwner)
 		if err != nil {
-			release()
 			status := 400
 			var commitErr outboxCommitError
 			if errors.As(err, &commitErr) {
 				status = 500
+			}
+			if watchReplyRefused(err) {
+				status = 409
 			}
 			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
@@ -447,6 +442,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 					reminder.WatchRuleID = t.WatchRuleID
 					reminder.WatchMsgKey = t.WatchMsgKey
 					reminder.WatchNoAIFooter = t.WatchNoAIFooter
+					reminder.WatchBatchID = t.WatchBatchID
 					if watchMsgKey != "" {
 						reminder.WatchMsgKey = watchMsgKey
 					}
@@ -466,16 +462,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		cwd = path.Clean(body.Cwd)
 	}
 	actionScope := s.promiseActionScope(r)
-	release := func() {}
-	if reminder != nil && reminder.WatchRuleID != "" {
-		if release, err = s.sup.claimWatchBatchReply(ref); err != nil {
-			writeWatchBatchClaimError(w, err)
-			return
-		}
-	}
 	e, warn, err := s.sup.replyWithAutoPick(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic, autoPick)
+	if watchReplyRefused(err) {
+		writeJSON(w, 409, map[string]any{"error": err.Error()})
+		return
+	}
 	if err != nil {
-		release()
 		queuedWriteError(w, err)
 		return
 	}
@@ -488,14 +480,6 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sup.triggerRouterSync()
 	writeJSON(w, 200, res)
-}
-
-func writeWatchBatchClaimError(w http.ResponseWriter, err error) {
-	status := 500
-	if errors.Is(err, errWatchBatchReplied) {
-		status = 409
-	}
-	writeJSON(w, status, map[string]any{"error": err.Error()})
 }
 
 func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {

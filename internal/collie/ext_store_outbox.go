@@ -100,9 +100,12 @@ func (e outboxCommitError) Unwrap() error { return e.err }
 
 // Recheck the anchor under the scheduler lock before publishing a send.
 func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) error {
+	if !anchored && o.WatchRuleID == "" {
+		return h.store.putOut(o)
+	}
+	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
 	if anchored {
-		h.sp.mu.Lock()
-		defer h.sp.mu.Unlock()
 		t, err := h.sp.deliveryTriggerLocked(o.Trigger)
 		if err != nil {
 			return err
@@ -111,7 +114,7 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
-	return h.store.putOut(o)
+	return h.sp.putWatchReplyOutLocked(o)
 }
 
 // saveThreadReplyWithWake commits the outbox row and optional wake-on timer in
@@ -131,6 +134,10 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		if t == nil || t.effectiveExtThread() != thread {
 			return nil, fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
+	}
+	batch, err := sp.watchReplyBatchLocked(o)
+	if err != nil {
+		return nil, err
 	}
 	now := sp.now()
 	prevSeq := sp.st.Seq
@@ -159,6 +166,10 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		return nil, outboxCommitError{err}
 	}
 	defer tx.Rollback()
+	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
+		sp.st.Seq = prevSeq
+		return nil, err
+	}
 	if err := putOut(tx, o); err != nil {
 		sp.st.Seq = prevSeq
 		return nil, outboxCommitError{err}

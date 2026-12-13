@@ -96,7 +96,7 @@ func watchBatchPolicyOf(rule *ExtWatchRule) WatchBatchPolicy {
 }
 
 // normalizeWatchWakePolicy validates and fills defaults. When explicit is
-// false an existing policy whose rule just changed to fixed/auto is turned off
+// false a policy on a rule that no longer replies to messages is cleared
 // rather than making an unrelated edit fail.
 func normalizeWatchWakePolicy(p *WatchWakePolicy, kind, action string, filter WatchFilter, sem map[string]any, explicit bool) error {
 	if p == nil {

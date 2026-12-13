@@ -1269,6 +1269,7 @@ test("quiet batch applies to every exec and reply mode; sheet exposes only the t
     assert.ok(html.includes('data-mt-batch-mode="quiet">'));
     assert.ok(!html.includes("data-mt-batch-unsupported"));
     assert.ok(html.includes("每条命中单独处理、单独回复"));
+    assert.ok(!html.includes("命中后合并回复"));
   }
 });
 

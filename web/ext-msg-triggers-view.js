@@ -611,7 +611,7 @@
       <div class="mt-step" data-mt-step="batch">
         <div class="mt-step-title">
           <span>${esc(tx("mt.batchTitle", null, "命中后如何处理"))}</span>
-          <span class="mt-step-hint">${esc(tx("mt.batchHint", null, "一批只处理一次、合成一条回复；小模型仍逐条判别"))}</span>
+          ${batchQuietOn ? `<span class="mt-step-hint">${esc(tx("mt.batchHint", null, "每条消息单独判断，命中后合并回复"))}</span>` : ""}
         </div>
         <div class="seg" role="group" aria-label="${esc(tx("mt.batchModeAria", null, "消息处理节奏"))}">
           <button type="button" aria-pressed="${!batchQuietOn}" class="${!batchQuietOn ? "on" : ""}" data-mt-batch-mode="off">${esc(tx("mt.batchOff", null, "逐条（默认）"))}</button>
@@ -619,7 +619,7 @@
         </div>
         <div class="mt-step-hint">${esc(batchQuietOn
           ? tx("mt.batchQuietDesc", null, "同一会话连续命中会重新计时；安静到达设定时长后处理，持续连发最迟在最长等待时合并。")
-          : tx("mt.batchOffDesc", null, "每条命中单独处理、单独回复，保持现有处理节奏。"))}</div>
+          : tx("mt.batchOffDesc", null, "每条命中单独处理、单独回复。"))}</div>
         ${batchQuietOn ? `<div class="mt-grid-2 mt-batch-fields">
           <label class="mt-field"><span>${esc(tx("mt.batchQuietLabel", null, "安静等待（秒）"))}</span><input type="number" inputmode="numeric" min="${batchMinSeconds}" max="${batchMaxSeconds}" step="1" required data-mt-field="batch_quiet" value="${esc(d.batch_quiet)}"></label>
           <label class="mt-field"><span>${esc(tx("mt.batchMaxWaitLabel", null, "最长等待（秒）"))}</span><input type="number" inputmode="numeric" min="${batchMinSeconds}" max="${batchMaxSeconds}" step="1" required data-mt-field="batch_max_wait" value="${esc(d.batch_max_wait)}"></label>
