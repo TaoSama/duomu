@@ -374,7 +374,8 @@
   function topicListHTML(topics, { filter = "", formatTime = null, nowMs = null } = {}, esc) {
     if (!topics.size) return "";
     const act = activeTopics(topics).filter((t) => !t.scheduled);
-    const hist = doneTopics(topics).filter((t) => !t.scheduled);
+    const hist = [...topics.values()].filter((t) => t.state === "done" && !t.scheduled)
+      .sort((a, b) => compareExactTime(b.done_at, a.done_at) || newestTopicFirst(a, b));
     const scheduled = [...topics.values()].filter((t) => t.scheduled).sort(newestTopicFirst);
     const fmtTime = typeof formatTime === "function" ? formatTime : defaultDoneTime;
     const statusPill = (t) => {
