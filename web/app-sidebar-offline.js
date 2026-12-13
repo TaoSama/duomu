@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get withOfflineCache() { return withOfflineCache; },
     get machineOnline() { return machineOnline; },
+    get machineColor() { return machineColor; },
     get clearOfflineCache() { return clearOfflineCache; },
     get markOffline() { return markOffline; },
     get offlineReadOnly() { return offlineReadOnly; },
@@ -70,6 +71,14 @@ collieApp.register(function* (shared) {
     shared.store.set(STORE_KEY, Object.fromEntries([...seen].map(([id, snap]) => [id, { at: snap.at, rows: JSON.parse(snap.text) }])));
   }
 
+  // Each computer's own color, so two computers never read alike: the
+  // category palette in computer-id order, distinct for up to its 12 colors.
+  const MACHINE_COLORS = 12;
+  function machineColor(id) {
+    const ids = (shared.state.machines || []).map((m) => m.id).sort();
+    const at = ids.indexOf(id || "");
+    return at < 0 ? "" : `var(--topic-${(at % MACHINE_COLORS) + 1})`;
+  }
   function machineOnline(id) {
     const m = (shared.state.machines || []).find((x) => x.id === (id || ""));
     return !m || (m.local ? shared.state.ok !== false : !!m.online);

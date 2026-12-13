@@ -194,7 +194,8 @@ test("resolved project paths merge live and historical rows on the same machine"
     marks: {}, markKey: () => "", isCollieArchived: () => false, isRowPinned: () => false,
     RANK: { done: 3, idle: 4 }, ENDED_RANK: 9,
   });
-  const summary = (input) => Array.from(sideGroups(input, "all").filter((g) => g.project),
+  // A pinned project is listed inside 置顶.
+  const summary = (input) => Array.from(sideGroups(input, "all").flatMap((g) => (g.project ? [g] : g.projects || [])),
     (g) => [g.label, g.rows.length, g.title]).sort();
   const before = summary(sideRows());
   shared.hist = shared.hist.map((row) => ({ ...row, project_path: canonical + row.cwd.slice(alias.length) }));

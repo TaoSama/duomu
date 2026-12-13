@@ -186,8 +186,7 @@
   .row-act::after { content: ""; position: absolute; inset: -6px -2px; }
   .side[data-side-view="status"] .group summary { min-height: 44px; display: flex; align-items: center; padding: 0 10px; }
   .side[data-side-view="status"] .group summary h2 { flex: 1; }
-  .side[data-side-view="status"] .side-views button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
-  .side[data-side-view="status"] .side-chips button { min-width: 44px; min-height: 44px; align-items: center; justify-content: center; line-height: 1; }
+  .side[data-side-view="status"] :is(.side-views, .side-chips) button { min-width: 44px; justify-content: center; } /* the 44px strip already sets the height */
   .side[data-side-view="status"] .leader-parent-line > .leader-tree-toggle { min-width: 44px; min-height: 44px; margin-block-start: 0; }
   body:has(.side[data-side-view="status"]) .ctx-menu .po { min-height: 44px; }
 }

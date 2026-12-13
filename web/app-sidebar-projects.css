@@ -105,13 +105,15 @@
   .proj-act-btn[data-proj-pin] { order: 1; }
   .group.proj > summary:not(:hover, :focus-within) .proj-act-btn[data-proj-archive] { display: none; }
 }
-/* the computer a project is on: a tinted tag with its status dot */
+/* the computer a project is on: a tag in that computer's own color, with its
+   status dot. --mc is the computer's color; each computer gets a different one. */
 .proj-machine {
-  display: inline-flex; align-items: center; gap: 3px; flex: 0 4 auto; min-width: 0; margin-left: 5px; padding: 0 5px; height: 20px; overflow: hidden; white-space: nowrap;
-  border-radius: 999px; background: color-mix(in srgb, var(--ok) 10%, transparent); color: color-mix(in srgb, var(--ok) 72%, var(--fg));
+  --mc: var(--ok);
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 4 auto; min-width: 0; margin-left: 5px; padding: 0 5px; height: 20px; overflow: hidden; white-space: nowrap;
+  border-radius: 999px; background: color-mix(in srgb, var(--mc) 10%, transparent); color: color-mix(in srgb, var(--mc) 80%, var(--fg));
   font-size: var(--fs-small); font-weight: var(--fw-normal);
 }
-.proj-machine .dot { flex: none; width: 6px; height: 6px; margin: 0; }
+.group h2 .proj-machine .dot { flex: none; width: 6px; height: 6px; margin: 0; vertical-align: 0; }
 .proj-machine .pm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* the name keeps its width up to half the row; the computer tag gives way first */
 .group.proj > summary .gname { flex: 0 0 auto; max-width: 50%; }
@@ -214,4 +216,6 @@
 }
 
 /* 需要你 leads with a small hand in the attention color */
-.group h2 .grp-ico { align-self: center; width: 13px; height: 13px; margin: -2px 5px -2px 0; color: var(--attn); }
+.group h2 .grp-ico { align-self: center; width: 13px; height: 13px; margin: -2px 5px -2px 0; }
+/* only 需要你 takes the alert color; the other group icons stay quiet */
+.group h2 .grp-ico.grp-attn { color: var(--attn); }
