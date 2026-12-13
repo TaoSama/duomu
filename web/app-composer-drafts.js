@@ -96,8 +96,16 @@ collieApp.register(function* (shared) {
   }
 
   const draftStorage = collieShareStorage;
+  // Only the submit's restore wait is bounded; logout cleanup and draft writes keep their own lifetime.
+  const DRAFT_RESTORE_WAIT = 5000;
   const openDraftSession = () => draftStorage.epoch().catch((err) => { console.warn("opening local drafts:", err); return null; });
   let draftSession = openDraftSession(), draftsSignedOut = false, signOutVersion = 0;
+  const retryDraftSession = async (sessionPromise) => {
+    const session = await sessionPromise;
+    if (session != null || draftsSignedOut) return session;
+    if (draftSession === sessionPromise) draftSession = openDraftSession();
+    return draftSession;
+  };
   // Keep text from preview builds through the first persisted-drafts release.
   async function migrateDraftText() {
     const session = await draftSession;
@@ -218,8 +226,9 @@ collieApp.register(function* (shared) {
       draft.queued = next;
       draft.inFlight++;
       draft.writing = draft.writing.then(async () => {
-        const session = await sessionPromise;
-        if (session == null || draft.revoked) return;
+        let session = await sessionPromise;
+        if (session == null && !draft.revoked) session = await retryDraftSession(sessionPromise);
+        if (session == null || draftsSignedOut || draft.revoked) return;
         const before = draft.baseline;
         const filesChanged = draftFilesDiffer(before.files, next.files);
         const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged);
@@ -506,7 +515,16 @@ collieApp.register(function* (shared) {
       if (owner.loading) {
         const before = snapshotDraft(owner), text = input.value;
         awaitingSubmit = true;
-        try { while (owner.loading) await owner.loading; } finally { awaitingSubmit = false; }
+        let timer, expired = false;
+        const deadline = new Promise((resolve) => {
+          timer = setTimeout(() => { expired = true; resolve(); }, DRAFT_RESTORE_WAIT);
+        });
+        try {
+          while (owner.loading && !expired) await Promise.race([owner.loading, deadline]);
+        } finally {
+          clearTimeout(timer);
+          awaitingSubmit = false;
+        }
         if (active !== owner || draftsSignedOut || owner.revoked) return;
         if (text !== input.value || draftFilesDiffer(before.files, owner.files) ||
             !sameDraftReply(before.reply, owner.reply) || draftStorage.draftQuotesDiffer(before.quotes, owner.quotes) ||

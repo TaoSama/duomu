@@ -170,7 +170,7 @@ test("the store releases outdated IndexedDB handles and reopens a closed one", a
       return request;
     },
   };
-  const sandbox = vm.createContext({ indexedDB, setTimeout, clearTimeout });
+  const sandbox = vm.createContext({ indexedDB });
   vm.runInContext(web("share-storage.js"), sandbox);
   const { epoch } = sandbox.collieShareStorage;
   assert.equal(await epoch(), 2);
@@ -184,64 +184,100 @@ test("the store releases outdated IndexedDB handles and reopens a closed one", a
   assert.equal(opened.length, 4);
 });
 
-test("a blocked IndexedDB upgrade rejects instead of leaving draft work pending", async () => {
-  let request;
-  const indexedDB = { open() { request = {}; return request; } };
-  const sandbox = vm.createContext({ indexedDB, setTimeout, clearTimeout });
+function pendingDB() {
+  let openRequest;
+  const transactions = [];
+  const indexedDB = { open() { openRequest = {}; return openRequest; } };
+  const sandbox = vm.createContext({ indexedDB, setTimeout, clearTimeout, console });
   vm.runInContext(web("share-storage.js"), sandbox);
-  const pending = sandbox.collieShareStorage.epoch();
-  request.onblocked();
-  await assert.rejects(pending, /blocked by another tab/);
-});
-
-test("a silent IndexedDB open times out", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let request;
-  const indexedDB = { open() { request = {}; return request; } };
-  const sandbox = vm.createContext({
-    indexedDB, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout,
-  });
-  vm.runInContext(web("share-storage.js"), sandbox);
-  const pending = sandbox.collieShareStorage.epoch();
-  t.mock.timers.tick(5000);
-  await assert.rejects(pending, /opening local drafts timed out/);
-  const connection = { close() { this.closed = true; } };
-  request.result = connection;
-  request.onsuccess();
-  assert.equal(connection.closed, true);
-});
-
-test("a silent IndexedDB transaction is aborted and rejects", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  let openRequest, tx;
-  const indexedDB = {
-    open() { openRequest = {}; return openRequest; },
-  };
-  const sandbox = vm.createContext({
-    indexedDB, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout,
-  });
-  vm.runInContext(web("share-storage.js"), sandbox);
-  const pending = sandbox.collieShareStorage.epoch();
-  const connection = {
-    close() {},
-    transaction() {
-      tx = {
-        error: new Error("transaction aborted for test"),
-        abort() { this.aborted = true; },
-        objectStore: () => ({ get: () => ({}) }),
+  return {
+    sandbox,
+    transactions,
+    succeedOpen() {
+      const connection = {
+        close() {},
+        transaction() {
+          const tx = {
+            requests: [],
+            aborted: false,
+            abort() { this.aborted = true; this.onabort(); },
+            objectStore(name) {
+              return {
+                get() {
+                  const req = { result: undefined };
+                  tx.requests.push({ name, req });
+                  return req;
+                },
+                put() { return {}; },
+                delete() { return {}; },
+                clear() {},
+              };
+            },
+          };
+          transactions.push(tx);
+          return tx;
+        },
       };
-      return tx;
+      openRequest.result = connection;
+      openRequest.onsuccess();
     },
   };
-  openRequest.result = connection;
-  openRequest.onsuccess();
-  await new Promise(setImmediate);
-  assert.ok(tx, "transaction started");
-  t.mock.timers.tick(5000);
-  assert.equal(tx.aborted, true);
-  await assert.rejects(pending, /transaction timed out/);
-  tx.onabort();
+}
+
+const flushIDB = () => new Promise(setImmediate);
+const finishEpoch = (tx, value = 0) => {
+  const epoch = tx.requests.find((item) => item.name === "composeSession");
+  epoch.req.result = value;
+  epoch.req.onsuccess();
+};
+
+test("logout cleanup waits for a blocked database open", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const db = pendingDB();
+  let state = "pending";
+  const done = db.sandbox.collieShareStorage.clear().then(
+    () => { state = "resolved"; },
+    () => { state = "rejected"; },
+  );
+  t.mock.timers.tick(30000);
+  await flushIDB();
+  assert.equal(state, "pending");
+
+  db.succeedOpen();
+  await flushIDB();
+  const tx = db.transactions[0];
+  finishEpoch(tx);
   tx.oncomplete();
+  await done;
+  assert.equal(state, "resolved");
+});
+
+test("sent draft cleanup is not aborted by the write deadline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const db = pendingDB(), storage = db.sandbox.collieShareStorage;
+  const empty = storage.emptyDraft();
+  let state = "pending";
+  const done = storage.writeDraft("draft-key", 0, empty, empty, false).then(
+    () => { state = "resolved"; },
+    () => { state = "rejected"; },
+  );
+  db.succeedOpen();
+  await flushIDB();
+  const tx = db.transactions[0];
+  finishEpoch(tx);
+  await flushIDB();
+  assert.ok(tx.requests.some((item) => item.name === "draftFiles"));
+
+  t.mock.timers.tick(30000);
+  await flushIDB();
+  assert.equal(state, "pending");
+  assert.equal(tx.aborted, false);
+
+  const draft = tx.requests.find((item) => item.name === "draftFiles");
+  draft.req.onsuccess();
+  tx.oncomplete();
+  await done;
+  assert.equal(state, "resolved");
 });
 
 test("draft cleanup protects active and oversized drafts and evicts oldest orphans first", () => {

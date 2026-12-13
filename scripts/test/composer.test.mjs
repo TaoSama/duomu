@@ -72,6 +72,7 @@ const uploaded = (name) => ({ ok: true, json: async () => ({ path: "/uploads/" +
 
 function composer({
   send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), records = new Map(), hubReady = null, readDraft = (records, key) => records.get(key), onEmpty = null,
+  epoch = async () => 0,
 } = {}) {
   const form = element(), input = element(), box = element(), picker = element(), attach = element();
   form.id = "composer";
@@ -108,7 +109,7 @@ function composer({
     fmtSize: String, RETRY_SVG: "", grow() {}, toast: (msg) => messages.push(msg),
     navigator: { userAgent: "Desktop" },
     window: {},
-    AbortController, URL, URLSearchParams,
+    AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
     touched: false, fleetUp: false,
     location: { reload() { reloads++; } },
     touchMQ: { matches: false, addEventListener() {} },
@@ -134,9 +135,11 @@ function composer({
   context.fileQuotes = context.window.collieFileQuotes;
   vm.runInContext(shareStorage + share, context);
   const disk = context.collieShareStorage;
-  disk.epoch = async () => 0;
+  const writes = [];
+  disk.epoch = epoch;
   disk.getDraft = async (key) => readDraft(records, key);
-  disk.writeDraft = async (key, _epoch, before, next, filesChanged) => {
+  disk.writeDraft = async (key, writeEpoch, before, next, filesChanged) => {
+    writes.push(writeEpoch);
     const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
     if (disk.hasDraft(record)) records.set(key, structuredClone(record));
     else records.delete(key);
@@ -145,7 +148,7 @@ function composer({
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft?.();
   return {
-    input, box, form, quoteUI, messages,
+    input, box, form, quoteUI, messages, writes,
     loaded: form._selectDraft().loading,
     change(key) { windowEvents.emit("storage", { key: "collie.compose-change", newValue: JSON.stringify({ key }) }); },
     open(id, node) { pane = id; machine = node; return form._selectDraft().loading; },
@@ -451,20 +454,44 @@ test("submit waits for a fresh draft without sending changes the user hasn't see
   assert.deepEqual(sent, ["shared while waiting"]);
 });
 
-test("a failed draft restore releases a pending submit instead of swallowing it", async () => {
+test("a stalled draft restore cannot swallow submit or restore stale text later", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const refresh = defer(), sent = [];
-  const { form, input, loaded } = composer({
+  const { form, input } = composer({
     readDraft: () => refresh.promise,
     send: async (_shown, _ready, _owner, _hasFiles, _hasPastes, raw) => { sent.push(raw); },
   });
-  input.value = "hello while storage is blocked";
+  input.value = "sent while storage is stalled";
   form.requestSubmit();
   form.requestSubmit();
-  refresh.reject(new Error("simulated IndexedDB timeout"));
-  await loaded;
   await flush();
-  assert.deepEqual(sent, ["hello while storage is blocked"]);
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.deepEqual(sent, ["sent while storage is stalled"]);
   assert.equal(input.value, "");
+
+  input.value = "new edit after send";
+  input.emit("input");
+  refresh.resolve({ text: "stored before send", files: [] });
+  await flush();
+  assert.equal(input.value, "new edit after send");
+  assert.equal(sent.length, 1);
+});
+
+test("a failed epoch can be retried so a recovered draft is still saved", async () => {
+  let attempts = 0;
+  const { form, input, writes } = composer({
+    epoch: async () => {
+      if (attempts++ === 0) throw new Error("transient open failure");
+      return 9;
+    },
+  });
+  await flush();
+  input.value = "saved after recovery";
+  input.emit("input");
+  await form._selectDraft().writing;
+  assert.equal(attempts, 2);
+  assert.deepEqual(writes, [9]);
 });
 
 const sampleQuote = (id) => ({ id, path: "/fixture/report.md", node: "node-a", machine: "node-a", a: 2, b: 3,

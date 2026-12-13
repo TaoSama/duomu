@@ -9,24 +9,12 @@
   const DRAFT_AGE = 14 * 24 * 60 * 60 * 1000;
   const ORPHAN_GRACE = 24 * 60 * 60 * 1000;
   const DRAFT_COUNT = 50, DRAFT_BYTES = 250 * 1024 * 1024;
-  const IDB_TIMEOUT = 5000;
-  const IDB_WRITE_TIMEOUT = 30000;
   let opening;
 
   function open() {
     if (opening) return opening;
-    let timer, settled = false;
     const attempt = new Promise((resolve, reject) => {
-      const fail = (err) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(err);
-      };
       const request = indexedDB.open("collie-compose", 2);
-      timer = setTimeout(() => fail(new Error("opening local drafts timed out")), IDB_TIMEOUT);
-      // A frozen old tab can hold the previous schema version indefinitely.
-      request.onblocked = () => fail(new Error("opening local drafts blocked by another tab"));
       request.onupgradeneeded = (event) => {
         const db = request.result;
         if (event.oldVersion === 0) {
@@ -55,15 +43,12 @@
       };
       request.onsuccess = () => {
         const db = request.result;
-        if (settled) { db.close(); return; }
-        settled = true;
-        clearTimeout(timer);
         const reset = () => { if (opening === attempt) opening = null; };
         db.onclose = reset;
         db.onversionchange = () => { reset(); db.close(); };
         resolve(db);
       };
-      request.onerror = () => fail(request.error);
+      request.onerror = () => reject(request.error);
     }).catch((err) => { if (opening === attempt) opening = null; throw err; });
     return opening = attempt;
   }
@@ -81,25 +66,10 @@
       tx = db.transaction(names, mode);
     }
     return new Promise((resolve, reject) => {
-      let result, timer, settled = false;
-      const finish = (done, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        done(value);
-      };
-      timer = setTimeout(() => {
-        let abortError;
-        try { tx.abort(); } catch (err) { abortError = err; }
-        finish(reject, abortError || new Error("local drafts transaction timed out"));
-      }, mode === "readwrite" ? IDB_WRITE_TIMEOUT : IDB_TIMEOUT);
-      tx.oncomplete = () => finish(resolve, result);
-      tx.onabort = () => finish(reject, tx.error || new Error(globalThis.CollieI18n?.t("share.storageAborted") ?? "本机存储操作中断"));
-      try {
-        run((name) => tx.objectStore(name), (value) => { result = value; });
-      } catch (err) {
-        finish(reject, err);
-      }
+      let result;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(tx.error || new Error(globalThis.CollieI18n?.t("share.storageAborted") ?? "本机存储操作中断"));
+      run((name) => tx.objectStore(name), (value) => { result = value; });
     });
   }
 
