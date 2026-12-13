@@ -30,7 +30,7 @@ collieApp.register(function* (shared) {
     return `${cmd}${target ? `<span class="leader-target" title="${target}">${cmd ? "· " : ""}${target}</span>` : ""}`;
   };
   const session = (run) => run.pane ? `<a class="btn small" href="#/p/${encodeURIComponent(run.pane)}">${esc(globalThis.CollieI18n?.t("leader.viewSession") ?? "查看会话")}</a>` : "";
-  const stoppable = (run) => !["failed", "completed", "stopped", "stopping"].includes(run.state);
+  const stoppable = (run) => !["failed", "completed", "stopped", "stopping", "cleanup"].includes(run.state);
   const stop = (run) => stoppable(run) ? `<button type="button" class="btn small danger" data-leader-stop="${esc(run.id)}">${esc(globalThis.CollieI18n?.t("leader.stopTask") ?? "停止任务")}</button>` : "";
   const attentionTone = (run) => run.state === "failed" ? "bad" : ["uncertain", "waiting_human"].includes(run.state) ? "attn" : "";
   const evidenceParts = (run) => [run.note, run.evidence].filter(Boolean);
