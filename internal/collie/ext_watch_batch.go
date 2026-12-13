@@ -419,10 +419,13 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 		}
 		_, current := sp.watchByIDLocked(b.RuleID)
 		cancelReason, cancelReplyKind := "", ""
+		// A one-shot rule disables itself in the same transaction that accepts
+		// its first hit. Only a later explicit disable cancels this batch.
+		onceConsumed := current != nil && !current.Enabled && current.Once && b.Rule.Once
 		switch {
 		case current != nil && !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt):
 			cancelReason, cancelReplyKind = watchBatchCancelExpired, watchReplyCancelledExpired
-		case current == nil || !current.Enabled:
+		case current == nil || (!current.Enabled && !onceConsumed):
 			cancelReason, cancelReplyKind = watchBatchCancelDisabled, watchReplyCancelledDisabled
 		case watchBatchExecutionPolicyChanged(current, &b.Rule):
 			cancelReason, cancelReplyKind = watchBatchCancelExecutionChanged, watchReplyCancelledChanged

@@ -231,6 +231,60 @@ func TestWatchBatchReplySelectionFromCLIAndAPI(t *testing.T) {
 	}
 }
 
+func TestWatchBatchOnceConsumptionAllowsAcceptedBatchButExplicitDisableCancels(t *testing.T) {
+	for _, explicitDisable := range []bool{false, true} {
+		name := "once consumed"
+		if explicitDisable {
+			name = "explicitly disabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp, _, _ := newExtTestHub(t)
+			base := time.Date(2026, 12, 13, 13, 55, 0, 0, time.Local)
+			now := base
+			sp.nowFn = func() time.Time { return now }
+			rule := newWatchBatchTestRule(t, sp, watchBatchModeQuiet, mainThread, watchReplyModeApproval)
+			once := true
+			if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Once: &once}); err != nil {
+				t.Fatal(err)
+			}
+			finishWatchBatchTestEvent(t, sp, rule.ID, watchBatchTestEvent("oc_once", 1, now))
+
+			sp.mu.Lock()
+			_, current := sp.watchByIDLocked(rule.ID)
+			sp.mu.Unlock()
+			if current.Enabled {
+				t.Fatal("once rule did not disable itself after its first hit")
+			}
+			if explicitDisable {
+				enabled := false
+				if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Enabled: &enabled}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			now = base.Add(3 * time.Second)
+			n, err := sp.flushDueWatchBatches(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			triggers := watchRuleTriggers(sp, rule.ID)
+			if explicitDisable {
+				if n != 0 || len(triggers) != 0 {
+					t.Fatalf("explicitly disabled once rule flushed n=%d triggers=%d", n, len(triggers))
+				}
+				hits, err := sp.listWatchHits(rule.ID, watchVerdictHit, "all", 10)
+				if err != nil || len(hits) != 1 || hits[0].ReplyKind != watchReplyCancelledDisabled {
+					t.Fatalf("explicit disable hit ledger=%+v err=%v", hits, err)
+				}
+				return
+			}
+			if n != 1 || len(triggers) != 1 || len(triggers[0].WatchBatchMsgs) != 1 {
+				t.Fatalf("consumed once rule lost its accepted batch: n=%d triggers=%+v", n, triggers)
+			}
+		})
+	}
+}
+
 func TestWatchBatchExpiredRuleDoesNotFlushStalePrompt(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
 	base := time.Date(2026, 12, 13, 14, 0, 0, 0, time.Local)
