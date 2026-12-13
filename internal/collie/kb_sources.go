@@ -1,64 +1,123 @@
 package collie
 
 import (
+	"cmp"
+	"slices"
 	"strings"
-	"time"
 )
 
+// kbSourceModule names the workbench module a snapshot came from, so the
+// archive can draw it with the workbench's own icon, title and link.
+type kbSourceModule struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Icon  string `json:"icon,omitempty"`
+	Kind  string `json:"kind"`
+	URL   string `json:"url,omitempty"`
+}
+
 // kbSourceView is one provenance row as the archive shows it: the inbox
-// conversation the line came from and the original message, so the browser
-// can draw it with the inbox's own avatar, renderer and link.
+// conversation or workbench module the line came from and the original
+// message, drawn in the browser with the inbox's own avatar, renderer and
+// link. Recoverable marks a Feishu line kept only as text whose original
+// can still be read back on demand.
 type kbSourceView struct {
-	Source  string    `json:"source"`
-	Ref     string    `json:"ref"`
-	Locator string    `json:"locator"`
-	At      time.Time `json:"at"`
-	Conv    *convView `json:"conv,omitempty"`
-	Msg     *InboxMsg `json:"msg,omitempty"`
+	Source      string          `json:"source"`
+	Ref         string          `json:"ref"`
+	Locator     string          `json:"locator"`
+	Conv        *convView       `json:"conv,omitempty"`
+	Module      *kbSourceModule `json:"module,omitempty"`
+	Msg         *InboxMsg       `json:"msg,omitempty"`
+	Recoverable bool            `json:"recoverable,omitempty"`
+
+	firstSeen int64
+	line      *kbEvent // the archived line backing Msg
 }
 
 type kbSourceKey struct{ source, ref, msgID string }
 
-// kbSourceViews resolves provenance against data already on the hub: the
-// inbox conversation, the message kept in ext_msgs, and otherwise the
-// archived line itself. No connector is called. Only lines the archive owns
-// are filled in, so a message never shows more than the archive collected.
-func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
-	rows, err := s.sup.db.Query(`SELECT source,ref,locator,first_seen_at FROM kb_provenance
-		WHERE object_id=? ORDER BY first_seen_at, locator`, obj.ID)
+// kbSourceOwners are the raw archives whose lines back an object's sources:
+// the object itself, or for a promoted object the raw material it was
+// derived from while that material is still visible.
+func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
+	if kbRawKinds[obj.Kind] {
+		return []string{obj.ID}, nil
+	}
+	rows, err := s.sup.db.Query(`SELECT o.object_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
+		WHERE l.from_id=? AND l.relation=? AND l.state=? AND o.status<>? AND (o.expire_at=0 OR o.expire_at>unixepoch())`,
+		obj.ID, kbDerivedLinkRelation, kbLinkActive, kbObjectTrashed)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
+	var owners []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		owners = append(owners, id)
+	}
+	return owners, rows.Err()
+}
+
+func (s *Server) kbProvenanceRows(objectID string) ([]kbSourceView, error) {
+	rows, err := s.sup.db.Query(`SELECT source,ref,locator,first_seen_at FROM kb_provenance WHERE object_id=?`, objectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var out []kbSourceView
 	for rows.Next() {
 		var v kbSourceView
-		var at int64
-		if err := rows.Scan(&v.Source, &v.Ref, &v.Locator, &at); err != nil {
-			rows.Close()
+		if err := rows.Scan(&v.Source, &v.Ref, &v.Locator, &v.firstSeen); err != nil {
 			return nil, err
 		}
-		v.At = time.Unix(at, 0)
 		out = append(out, v)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return out, rows.Err()
+}
+
+// kbSourceViews resolves provenance against data already on the hub: the
+// inbox conversation, the message kept in ext_msgs, otherwise the archived
+// line itself; workbench snapshots resolve to their module. No connector is
+// called. Only lines a visible raw archive owns are filled in, so a message
+// never shows more than the archive collected.
+func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
+	out, err := s.kbProvenanceRows(obj.ID)
+	if err != nil {
 		return nil, err
 	}
-	if !kbRawKinds[obj.Kind] || len(out) == 0 {
-		return out, nil
-	}
-	events, err := storedKBEventsForObject(s.sup.db, obj.ID)
+	owners, err := s.kbSourceOwners(obj)
 	if err != nil {
 		return nil, err
 	}
 	archived := map[kbSourceKey]kbEvent{}
-	for _, ev := range events {
-		archived[kbSourceKey{ev.Source, ev.Ref, ev.MsgID}] = ev
+	for _, owner := range owners {
+		events, err := storedKBEventsForObject(s.sup.db, owner)
+		if err != nil {
+			return nil, err
+		}
+		for _, ev := range events {
+			archived[kbSourceKey{ev.Source, ev.Ref, ev.MsgID}] = ev
+		}
+	}
+	modules := map[string]*kbSourceModule{}
+	if s.sup.wb != nil {
+		for _, m := range s.sup.wb.config().Modules {
+			if !m.Sensitive {
+				modules[m.ID] = &kbSourceModule{ID: m.ID, Title: m.Title, Icon: m.Icon, Kind: m.Kind, URL: m.URL}
+			}
+		}
 	}
 	convs := map[string]*convView{}
 	locators := map[string][]any{}
 	for i := range out {
 		v := &out[i]
+		if id, ok := strings.CutPrefix(v.Source, kbWorkbenchSourcePrefix); ok {
+			v.Module = modules[id]
+			continue
+		}
 		channel, ok := strings.CutPrefix(v.Source, "ext:")
 		if !ok || s.ext == nil || s.ext.store == nil {
 			continue
@@ -91,12 +150,28 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 		if !external || !owned {
 			continue
 		}
+		v.line = &ev
 		m := kept[[2]string{v.Ref, v.Locator}]
 		if m == nil {
-			m = &InboxMsg{ID: v.Locator, Conv: v.Ref, At: v.At, SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text, View: ev.View}
+			// Lines archived before the send time was kept leave At zero
+			// rather than passing the archive time off as the send time.
+			m = &InboxMsg{ID: v.Locator, Conv: v.Ref, At: ev.At, Sender: ev.SenderID, SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text, View: ev.View}
+			v.Recoverable = m.View == nil && v.Conv != nil && v.Conv.Ext == larkxID
 		}
 		s.inboxMessageURLs(v.Ref, m)
 		v.Msg = m
 	}
+	// Original send time orders the thread; lines without one keep the
+	// order they were archived in.
+	slices.SortStableFunc(out, func(a, b kbSourceView) int {
+		return cmp.Or(cmp.Compare(a.sortAt(), b.sortAt()), cmp.Compare(a.firstSeen, b.firstSeen))
+	})
 	return out, nil
+}
+
+func (v kbSourceView) sortAt() int64 {
+	if v.Msg != nil && !v.Msg.At.IsZero() {
+		return v.Msg.At.UnixMilli()
+	}
+	return v.firstSeen * 1000
 }

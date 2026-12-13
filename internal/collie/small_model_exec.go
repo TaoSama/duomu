@@ -57,8 +57,8 @@ func smallModelTransportError(err error, apiKey, proxyURL string) error {
 	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkErr) && networkErr.Timeout() {
 		return &smallModelCallError{message: message, failure: smallModelCallTimeout}
 	}
-	// A refused, reset or unresolvable connection never reached the model
-	// service; keep that apart from failures the service itself reported.
+	// A refused, reset, unresolvable or cut-off connection is a network
+	// fault; keep it apart from failures the service itself reported.
 	var opErr *net.OpError
 	var dnsErr *net.DNSError
 	if errors.As(err, &opErr) || errors.As(err, &dnsErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {

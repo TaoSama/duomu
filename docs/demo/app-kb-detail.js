@@ -61,24 +61,40 @@ collieApp.register(function* (shared) {
     return text && sender ? sender + "：" + text : text;
   }
 
+  // A workbench snapshot points back to its module with the workbench's own
+  // icon, title and link; a module since removed keeps a readable label.
+  function moduleRowHTML(p, q) {
+    const m = p.module;
+    const name = m?.title || h().sourceLabel(p.source);
+    const href = m ? collieWorkbench.moduleHref(m) : "";
+    const tag = href ? "a" : "div";
+    return `<${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
+      <span class="inbox-ava wb-ico wb-module-icon">${m ? collieWorkbench.moduleIcon(m, esc) : ico("layout-dashboard")}</span>
+      <div class="kb-src-body"><div class="kb-src-head"><span class="kb-src-name">${h().highlight(name, q)}</span></div>
+        ${m ? `<div class="kb-src-ref">${esc(h().sourceLabel(p.source))}</div>` : ""}</div>
+    </${tag}>`;
+  }
+
   function sourceRowHTML(p, q) {
+    if (p.source?.startsWith("wb:")) return moduleRowHTML(p, q);
     const c = sourceConv(p);
     const channel = h().sourceLabel(p.source);
     const m = p.msg;
     const name = c?.name || c?.chat || channel || "—";
     const preview = sourcePreview(c, m);
-    const at = m?.at || p.at;
     const href = c?.id ? shared.inboxPendingHref(c) : "";
     const tag = href ? "a" : "div";
     return `<${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
       ${c ? collieExt.avatar(c, channel) : ico("link")}
       <div class="kb-src-body">
         <div class="kb-src-head"><span class="kb-src-name">${h().highlight(name, q)}</span>
-          ${at ? `<time class="inbox-time" title="${esc(shared.fullTime(at))}">${esc(collieExt.shortTime(at))}</time>` : ""}</div>
+          ${m?.at ? `<time class="inbox-time" title="${esc(shared.fullTime(m.at))}">${esc(collieExt.shortTime(m.at))}</time>` : ""}</div>
         ${preview ? `<div class="kb-src-ref">${h().highlight(preview, q)}</div>` : ""}
       </div>
     </${tag}>`;
   }
+
+  const sourcesCardHTML = (sources, q) => sources.map((p) => sourceRowHTML(p, q)).join("");
 
   // The archived lines as the inbox thread draws them, conversation by
   // conversation in archive order.
@@ -204,22 +220,50 @@ collieApp.register(function* (shared) {
           ${materialMessages || `<div class="kb-material-text"></div>`}
         </details>` : ""}
         ${sources.length ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSources", "来源"))}<span class="muted">${sources.length}</span></span></div>
-          <div class="card">${sources.map((p) => sourceRowHTML(p, q)).join("")}</div>` : ""}
+          <div class="card" data-kb-sources>${sourcesCardHTML(sources, q)}</div>` : ""}
         ${linksHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionLinks", "来源与关联"))}<span class="muted">${activeLinks.length}</span></span></div><div class="card">${linksHTML}</div>` : ""}
         ${excludedHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionExcluded", "已移除的关联"))}<span class="muted">${excludedLinks.length}</span></span></div><div class="card">${excludedHTML}</div>` : ""}
       </div></div>`;
     const material = col.querySelector?.("details.kb-material");
     material?.addEventListener("toggle", async () => {
-      if (!material.open || material.dataset.loaded) return;
+      if (!material.open) return;
+      if (bundle.provenance.some((p) => p.recoverable)) void recoverOriginals(id, bundle, material, seq, q);
+      if (material.dataset.loaded) return;
       material.dataset.loaded = "true";
       const text = material.querySelector(".kb-material-text");
+      const snapshot = sources.some((p) => p.module);
       try {
-        text.textContent = (await h().api.material(id)).material || t("kb.empty", "暂无内容");
+        const body = (await h().api.material(id)).material;
+        // A workbench snapshot is the Markdown its module feeds to agents.
+        if (body && snapshot) { text.className = "kb-prose"; text.innerHTML = h().renderMarkdown(body); }
+        else text.textContent = body || t("kb.empty", "暂无内容");
       } catch (err) {
         text.textContent = err.message;
         delete material.dataset.loaded;
       }
     });
+  }
+
+  // Feishu lines kept only as text are read back once, when the excerpt is
+  // first opened; the archived text stays until a matching original arrives.
+  async function recoverOriginals(id, bundle, material, seq, q) {
+    if (bundle.recovering) return;
+    bundle.recovering = true;
+    let res;
+    try {
+      res = await h().api.recoverSources(id);
+    } catch {
+      return; // the archived text is already on screen
+    } finally {
+      bundle.recovering = false;
+    }
+    if (res?.recovered) bundle.provenance = res.provenance;
+    for (const p of bundle.provenance) p.recoverable = false;
+    if (!res?.recovered || seq !== detailSeq) return;
+    const list = material.querySelector(".kb-material-msgs");
+    if (list) list.outerHTML = materialMessagesHTML(bundle.provenance);
+    const card = shared.$("#kb-detail-col")?.querySelector("[data-kb-sources]");
+    if (card) card.innerHTML = sourcesCardHTML(bundle.provenance, q);
   }
 
   async function renderLinks(links, excluded, currentID, q) {

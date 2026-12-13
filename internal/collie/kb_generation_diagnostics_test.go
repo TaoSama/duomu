@@ -37,6 +37,7 @@ func TestKBGenerationExposesSafeJobErrors(t *testing.T) {
 		{name: "connection reset", code: "network_error", transportErr: &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET}},
 		{name: "connection refused", code: "network_error", transportErr: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}},
 		{name: "unresolvable host", code: "network_error", transportErr: &net.DNSError{Err: "no such host", Name: "provider.example", IsNotFound: true}},
+		{name: "truncated response", code: "network_error", transportErr: io.ErrUnexpectedEOF},
 		{name: "unclassified transport", code: "generation_failed", transportErr: errors.New("synthetic transport fault")},
 		{name: "malformed provider reply", code: "invalid_json", status: http.StatusOK, body: "{" + privateEcho},
 		{name: "malformed model reply", code: "invalid_json", status: http.StatusOK, body: modelReply("{" + privateEcho)},

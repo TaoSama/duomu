@@ -2,51 +2,70 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
 
-func TestKBSourceViewsCarryInboxConversationAndMessage(t *testing.T) {
+// kbSourcesEnv is an ext hub with a running KB engine and one Feishu chat.
+func kbSourcesEnv(t *testing.T) (*Super, *extHost, string) {
+	t.Helper()
 	sp, h, _ := newExtTestHub(t)
+	if _, _, err := h.fileIncoming(fakeManifest(larkxID, "receive"), incomingMsg{Chat: "g1", ChatName: "发布群", ChatKind: "dm",
+		ID: "seed", SenderName: "小林", At: time.Now(), Live: true, Text: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+	convID := larkxID + ":g1"
+	if _, ok := h.store.conv(convID); !ok {
+		t.Fatal("inbox conversation was not stored")
+	}
 	engine, err := newKBEngine(sp)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sp.kb = engine
 	startKBEngine(t, sp)
-	m := fakeManifest(larkxID, "receive")
-	at := time.Now().Truncate(time.Second)
-	view := &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "发布说明"}}}
-	if _, _, err := h.fileIncoming(m, incomingMsg{Chat: "g1", ChatName: "发布群", ChatKind: "dm", ID: "kept",
-		SenderName: "小林", At: at, Live: true, Text: "发布说明", View: view}); err != nil {
-		t.Fatal(err)
-	}
-	convID := larkxID + ":g1"
-	listView := &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "第一项"}}}
-	if _, ok := h.store.conv(convID); !ok {
-		t.Fatal("inbox conversation was not stored")
-	}
-	// Only some conversations keep their lines in ext_msgs; store this one.
-	h.store.addMsg(InboxMsg{ID: "kept", Conv: convID, At: at, SenderName: "小林", Text: "发布说明", View: view})
-	for _, ev := range []kbEvent{
-		{Source: "ext:" + larkxID, Ref: convID, ChatName: "发布群", MsgID: "kept", Sender: "小林", ChatKind: "dm", Text: "发布说明"},
-		{Source: "ext:" + larkxID, Ref: convID, ChatName: "发布群", MsgID: "aged", Sender: "小周", ChatKind: "dm", Text: "- 第一项\n- 第二项", View: listView},
-		{Source: "ext:" + larkxID, Ref: convID, ChatName: "发布群", MsgID: "legacy", Sender: "小周", ChatKind: "dm", Text: "旧行"},
-	} {
+	return sp, h, convID
+}
+
+func archiveKBEvents(t *testing.T, sp *Super, events ...kbEvent) *kbObject {
+	t.Helper()
+	for _, ev := range events {
 		if err := sp.kb.ingest.enqueue(ev); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := sp.kb.ingest.drainDue(context.Background(), 10); err != nil {
+	if err := sp.kb.ingest.drainDue(context.Background(), 20); err != nil {
 		t.Fatal(err)
 	}
-	objs, err := (&kbObjectStore{db: sp.db}).list([]string{"chat"}, 10)
+	objs, err := (&kbObjectStore{db: sp.db}).list([]string{kbKindChat, kbKindDoc}, 10)
 	if err != nil || len(objs) != 1 {
-		t.Fatalf("archived chat objects: %d err=%v", len(objs), err)
+		t.Fatalf("archived raw objects: %d err=%v", len(objs), err)
 	}
-	views, err := sp.s.kbSourceViews(&objs[0])
+	return &objs[0]
+}
+
+func TestKBSourceViewsCarryInboxConversationAndMessage(t *testing.T) {
+	sp, h, convID := kbSourcesEnv(t)
+	sent := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	view := &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "发布说明"}}}
+	// Only some conversations keep their lines in ext_msgs; store this one.
+	h.store.addMsg(InboxMsg{ID: "kept", Conv: convID, At: sent, SenderName: "小林", Text: "发布说明", View: view})
+	listView := &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "第一项"}}}
+	src := "ext:" + larkxID
+	obj := archiveKBEvents(t, sp,
+		kbEvent{Source: src, Ref: convID, MsgID: "kept", Sender: "小林", ChatKind: "dm", Text: "发布说明"},
+		kbEvent{Source: src, Ref: convID, MsgID: "aged", Sender: "小周", SenderID: "u2", At: sent.Add(-time.Hour), ChatKind: "dm", Text: "- 第一项\n- 第二项", View: listView},
+		kbEvent{Source: src, Ref: convID, MsgID: "legacy", Sender: "小周", ChatKind: "dm", Text: "旧行"},
+	)
+	views, err := sp.s.kbSourceViews(obj)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,22 +74,175 @@ func TestKBSourceViewsCarryInboxConversationAndMessage(t *testing.T) {
 	}
 	byMsg := map[string]kbSourceView{}
 	for _, v := range views {
-		if v.Conv == nil || v.Conv.ID != convID || v.Conv.Name != "发布群" || v.Conv.Ext != larkxID {
-			t.Fatalf("source %s lacks its inbox conversation: %+v", v.Locator, v.Conv)
-		}
-		if v.Msg == nil {
-			t.Fatalf("source %s lacks its message", v.Locator)
+		if v.Conv == nil || v.Conv.ID != convID || v.Conv.Name != "发布群" || v.Conv.Ext != larkxID || v.Msg == nil {
+			t.Fatalf("source %s lacks its inbox conversation or message: %+v", v.Locator, v)
 		}
 		byMsg[v.Locator] = v
 	}
-	if kept := byMsg["kept"].Msg; kept.View == nil || kept.View.Kind != "post" || kept.SenderName != "小林" {
-		t.Fatalf("kept inbox message should keep its rich view: %+v", kept)
+	if kept := byMsg["kept"]; kept.Msg.View == nil || !kept.Msg.At.Equal(sent) || kept.Recoverable {
+		t.Fatalf("kept inbox message should keep its rich view and time: %+v", kept)
 	}
-	if aged := byMsg["aged"].Msg; aged.View == nil || aged.View.Kind != "post" || aged.Text != "- 第一项\n- 第二项" || aged.SenderName != "小周" || aged.At.IsZero() {
-		t.Fatalf("a message no longer in the inbox should fall back to the archived line and its view: %+v", aged)
+	if aged := byMsg["aged"]; aged.Msg.View == nil || aged.Msg.Text != "- 第一项\n- 第二项" || aged.Msg.Sender != "u2" ||
+		aged.Msg.SenderName != "小周" || !aged.Msg.At.Equal(sent.Add(-time.Hour)) || aged.Recoverable {
+		t.Fatalf("a message no longer in the inbox falls back to the archived line, its view and send time: %+v", aged)
 	}
-	if legacy := byMsg["legacy"].Msg; legacy.View != nil || legacy.Text != "旧行" {
-		t.Fatalf("a line archived without a view keeps its text: %+v", legacy)
+	if legacy := byMsg["legacy"]; legacy.Msg.View != nil || legacy.Msg.Text != "旧行" || !legacy.Msg.At.IsZero() || !legacy.Recoverable {
+		t.Fatalf("a text-only line keeps its text, claims no send time and can be read back: %+v", legacy)
+	}
+	if views[0].Locator != "aged" || views[1].Locator != "kept" {
+		t.Fatalf("lines with a send time follow it, not archive order: %s, %s", views[0].Locator, views[1].Locator)
+	}
+}
+
+func TestKBSourceViewsOrderBySendTimeNotMessageID(t *testing.T) {
+	sp, _, convID := kbSourcesEnv(t)
+	base := time.Date(2026, 12, 11, 23, 50, 0, 0, time.UTC)
+	src := "ext:" + larkxID
+	// Delivered late and in reverse: "a" sorts first by ID but was sent last,
+	// across midnight; two senders share a display name.
+	obj := archiveKBEvents(t, sp,
+		kbEvent{Source: src, Ref: convID, MsgID: "b", Sender: "同名", SenderID: "u1", At: base, ChatKind: "dm", Text: "one"},
+		kbEvent{Source: src, Ref: convID, MsgID: "a", Sender: "同名", SenderID: "u2", At: base.Add(20 * time.Minute), ChatKind: "dm", Text: "two"},
+	)
+	views, err := sp.s.kbSourceViews(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) != 2 || views[0].Locator != "b" || views[1].Locator != "a" {
+		t.Fatalf("send time orders the thread: %+v", views)
+	}
+	if views[0].Msg.Sender == views[1].Msg.Sender {
+		t.Fatal("senders with the same name stay distinguishable by id")
+	}
+}
+
+func TestKBSourceViewsFollowPromotedArchivesBackToTheirLines(t *testing.T) {
+	sp, _, convID := kbSourcesEnv(t)
+	raw := archiveKBEvents(t, sp, kbEvent{Source: "ext:" + larkxID, Ref: convID, MsgID: "m1", Sender: "小林", ChatKind: "dm", Text: "原话"})
+	c := &kbCorrect{db: sp.db}
+	for _, kind := range []string{kbKindTopic, kbKindProject, kbKindPerson} {
+		derived, err := c.promoteObject(raw.ID, kind, "派生 "+kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		views, err := sp.s.kbSourceViews(derived)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(views) != 1 || views[0].Conv == nil || views[0].Msg == nil || views[0].Msg.Text != "原话" {
+			t.Fatalf("%s should show the raw line it was derived from: %+v", kind, views)
+		}
+	}
+	derived, err := c.promoteObject(raw.ID, kbKindTopic, "after")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&kbObjectStore{db: sp.db}).softDelete(raw.ID, time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	views, err := sp.s.kbSourceViews(derived)
+	if err != nil || len(views) != 1 || views[0].Msg != nil {
+		t.Fatalf("a trashed raw archive no longer lends its lines: %+v err=%v", views, err)
+	}
+}
+
+func TestKBSourceViewsNameTheWorkbenchModule(t *testing.T) {
+	sp, call := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	sp.wb = newWorkbench(sp.db, sp.dir, sp.routerDir())
+	sp.wb.mu.Lock()
+	sp.wb.cfg = wbConfig{Modules: []WBModule{{ID: "books", Title: "读书", Icon: "B", Group: "g", Kind: "web", Share: wbShareKeep}}}
+	sp.wb.mu.Unlock()
+	dir := sp.wb.modDir("books")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-10.md"), []byte("# 书单"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.ingest.drainWorkbenchDocs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	obj := archiveKBEvents(t, sp)
+	res := call(http.MethodGet, "/api/kb/entries/"+obj.ID, nil)
+	var wire struct {
+		Provenance []kbSourceView `json:"provenance"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &wire); err != nil || len(wire.Provenance) != 1 {
+		t.Fatalf("detail: %d %s", res.Code, res.Body)
+	}
+	if m := wire.Provenance[0].Module; m == nil || m.ID != "books" || m.Title != "读书" || m.Icon != "B" || m.Kind != "web" {
+		t.Fatalf("a workbench snapshot should name its module: %+v", wire.Provenance[0])
+	}
+}
+
+func TestKBRecoverSourcesKeepsOnlyMatchingOriginals(t *testing.T) {
+	sp, h, convID := kbSourcesEnv(t)
+	src := "ext:" + larkxID
+	obj := archiveKBEvents(t, sp,
+		kbEvent{Source: src, Ref: convID, MsgID: "same", Sender: "小林", ChatKind: "dm", Text: "发布 说明"},
+		kbEvent{Source: src, Ref: convID, MsgID: "edited", Sender: "小林", ChatKind: "dm", Text: "旧版本"},
+		kbEvent{Source: src, Ref: convID, MsgID: "moved", Sender: "小林", ChatKind: "dm", Text: "别处"},
+	)
+	listView := &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "text", Text: "发布说明"}}}
+	replies := map[string]kbRecoveredMessage{
+		"same":   {ID: "same", ChatID: "g1", Sender: "u1", SenderName: "小林", Text: "发布\n说明", At: "2026-12-11T09:00:00Z", View: listView},
+		"edited": {ID: "edited", ChatID: "g1", Text: "新版本", At: "2026-12-11T09:01:00Z", View: listView},
+		"moved":  {ID: "moved", ChatID: "other", Text: "别处", At: "2026-12-11T09:02:00Z", View: listView},
+	}
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, "actions")
+	m.Contributes.Connector.Actions = []ExtAction{{Name: larkActionReadMessage, Readonly: true, Untrusted: true, Required: []string{"chat", "message_id"},
+		Params: map[string]ExtConfigProp{"chat": {Type: "string"}, "message_id": {Type: "string"}}}}
+	hubConn, extConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); extConn.Close() })
+	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		var req extproto.ActionsDo
+		if method != extproto.MActionsDo || json.Unmarshal(params, &req) != nil || req.Name != larkActionReadMessage || req.Args["chat"] != "g1" {
+			t.Errorf("unexpected request %s %s", method, params)
+			return nil, nil
+		}
+		item, _ := json.Marshal(replies[req.Args["message_id"].(string)])
+		return extproto.ActionResult{Items: []json.RawMessage{item}}, nil
+	}, nil)
+	go peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
+	h.mu.Unlock()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/entries/"+obj.ID+"/sources/recover", nil)
+	req.SetPathValue("id", obj.ID)
+	rec := httptest.NewRecorder()
+	sp.s.kbRecoverSources(rec, req)
+	var wire struct {
+		Provenance []kbSourceView `json:"provenance"`
+		Recovered  int            `json:"recovered"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("recover: %d %s", rec.Code, rec.Body)
+	}
+	if wire.Recovered != 1 {
+		t.Fatalf("only the unchanged message in the same chat is kept: %+v", wire)
+	}
+	views, err := sp.s.kbSourceViews(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range views {
+		switch v.Locator {
+		case "same":
+			if v.Msg.View == nil || v.Msg.Sender != "u1" || !v.Msg.At.Equal(time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)) || v.Recoverable || v.Msg.Text != "发布 说明" {
+				t.Fatalf("the recovered original is cached with its send time, archived text unchanged: %+v", v.Msg)
+			}
+		default:
+			if v.Msg.View != nil || !v.Recoverable {
+				t.Fatalf("%s must keep its archived text: %+v", v.Locator, v.Msg)
+			}
+		}
 	}
 }
 

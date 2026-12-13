@@ -108,6 +108,8 @@ func (sp *Super) kbEnqueueFromIngress(ev IngressEvent) {
 		ChatName:  ev.ChatName,
 		MsgID:     ev.MsgID,
 		Sender:    ev.SenderName,
+		SenderID:  ev.Sender,
+		At:        ev.At,
 		Mine:      ev.FromYou,
 		Muted:     ev.ChatMuted,
 		Collapsed: ev.ChatFolded,

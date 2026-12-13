@@ -30,6 +30,7 @@ func (s *Server) kbBrowserRoutes(mux *http.ServeMux) {
 	api("GET /api/kb/entries/{id}/summary", s.kbEntrySummary)
 	api("GET /api/kb/entries/{id}/sources", s.kbGeneratedSources)
 	api("GET /api/kb/entries/{id}/material", s.kbArchivedMaterial)
+	human("POST /api/kb/entries/{id}/sources/recover", s.kbRecoverSources)
 }
 
 // kbMoveToTrash soft-deletes one archive object. The row and every materialized

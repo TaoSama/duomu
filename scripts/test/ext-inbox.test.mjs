@@ -461,4 +461,7 @@ test("archived messages reuse the thread's bubbles without live conversation act
   assert.doesNotMatch(archived, /data-msg-id|data-im-conv|lark-message-open/, "the archive carries no live message hooks");
   assert.match(ext.archivedMessagesHTML({ ...conv, ext: "wechat" }, [later]), /class="conv-ava sq"/, "square-avatar channels keep their shape");
   assert.match(ext.avatar(conv, "Lark"), /^<span class="inbox-ava" title="Lark">/);
+  const undated = ext.archivedMessagesHTML(conv, [{ id: "m9", sender_name: "Lin", text: "old line" }]);
+  assert.doesNotMatch(undated, /conv-day|<time/, "a line without its send time shows no date or time");
+  assert.match(undated, /<b>Lin<\/b>/);
 });

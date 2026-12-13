@@ -65,6 +65,7 @@ collieApp.register(function* (shared) {
     detail(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id)); },
     material(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/material"); },
     sources(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/sources"); },
+    recoverSources(id) { return this.post("/api/kb/entries/" + encodeURIComponent(id) + "/sources/recover", {}); },
     summary(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/summary"); },
     search(query, kind, scope) {
       const params = new URLSearchParams({ q: query });
@@ -119,6 +120,7 @@ collieApp.register(function* (shared) {
     const hit = SOURCE_CHANNELS[source];
     if (hit) return tt(hit[0], hit[1]);
     if (source?.startsWith("ext:")) return tt("kb.sourceExt", "扩展");
+    if (source?.startsWith("wb:")) return tt("kb.sourceWorkbench", "工作台");
     return source || "";
   }
   // Lightweight mirror of kbSafeID's common case (no length/hash branch): raw

@@ -62,13 +62,15 @@
     function archivedMessagesHTML(c, msgs) {
       const conv = { ...c, id: "" };
       return msgs.map((m, i) => {
-        const prev = msgs[i - 1], day = dayLabel(m.at);
-        const dayEl = !prev || dayLabel(prev.at) !== day ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
+        // A line archived without its send time shows no date or time
+        // rather than one it was never sent at.
+        const prev = msgs[i - 1], day = m.at ? dayLabel(m.at) : "";
+        const dayEl = day && (!prev?.at || dayLabel(prev.at) !== day) ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
         if (m.view?.kind === "system") return `${dayEl}<li class="conv-sys">${collieInboxMessage.render(m.view)}</li>`;
         const { rich, card, body } = messageBody(conv, m);
         const { ai, mine, pic, name } = messageSender(c, m);
         const head = startsRun(m, prev);
-        const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time></div>` : "";
+        const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}${m.at ? `<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time>` : ""}</div>` : "";
         return `${dayEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}">
           ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
           <div class="conv-body">${meta}<div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}">${body}</div></div></li>`;

@@ -36,22 +36,22 @@
   };
   const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
-  // Raw archives carry the inbox conversation and original messages, the way
-  // the hub resolves provenance; other kinds name only their channel.
-  const mockConv = { id: "larkx:mock-conv", ext: "larkx", chat: "mock-conv", kind: "group", name: "Atlas 发布群", label: "larkx" };
+  // Raw archives carry what the hub resolves provenance to: chats point at a
+  // conversation the demo inbox really has (scripts/demo/demo.js), docs at a
+  // demo workbench module; derived kinds trace back to the chat lines.
+  const mockConv = { id: "larkx:oc_7", ext: "larkx", chat: "oc_7", label: "飞书", name: "数据库值班群", kind: "group" };
   const mockLines = [
-    { id: "m1", at: "2024-12-09T10:02:00+08:00", sender_name: "林", text: "导航改版分支已拉出", view: { kind: "post", nodes: [
-      { kind: "paragraph", children: [{ kind: "text", text: "导航改版分支已拉出，合入范围：" }] },
-      { kind: "list", children: [
-        { kind: "item", children: [{ kind: "text", text: "折叠状态保存到本地" }] },
-        { kind: "item", children: [{ kind: "text", text: "详见 " }, { kind: "link", text: "发布说明", url: "https://example.com/release" }] },
-      ] },
+    { id: "d2", at: "2024-12-09T23:12:00+08:00", sender: "u-wang", sender_name: "王五", text: "昨晚 23:10 数据库连接池告警，我先看下监控" },
+    { id: "d4", at: "2024-12-10T00:20:00+08:00", sender: "u-li", sender_name: "李四", text: "复盘记录", view: { kind: "post", title: "复盘记录", nodes: [
+      { kind: "paragraph", children: [{ kind: "text", text: "复盘要点", tone: "bold" }] },
+      { kind: "quote", children: [{ kind: "paragraph", children: [{ kind: "text", text: "恢复时间已更新。" }] }] },
+      { kind: "paragraph", children: [{ kind: "link", text: "记录", url: "https://example.com/review" }] },
     ] } },
-    { id: "m2", at: "2024-12-09T10:05:00+08:00", mine: true, text: "收到，今天合入" },
   ];
+  const mockModule = { id: "books", title: "读书", icon: "📚", kind: "web" };
   function mockProvenance(entry) {
-    if (!["chat", "doc"].includes(entry.kind)) return [{ source: "ext:larkx", ref: "mock-conv", locator: entry.object_id }];
-    return mockLines.map((msg) => ({ source: "ext:larkx", ref: mockConv.id, locator: msg.id, at: msg.at, conv: mockConv, msg }));
+    if (entry.kind === "doc") return [{ source: "wb:books", ref: "books", locator: "snap-demo", module: mockModule }];
+    return mockLines.map((msg) => ({ source: "ext:larkx", ref: mockConv.id, locator: msg.id, conv: mockConv, msg: { ...msg, conv: mockConv.id } }));
   }
 
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
