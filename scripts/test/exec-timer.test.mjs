@@ -404,7 +404,7 @@ test("shared 1s ticker updates textContent in place, toggles is-long, and stops 
   assert.equal(tickCb, null);
 });
 
-test("CSS defines Proposal B readout tokens, 390px stacking, and 44x44 desktop hit targets", () => {
+test("CSS defines Proposal B readout tokens, 390px stacking, and responsive icon hit targets", () => {
   const tpCss = readWeb("app-task-panel.css");
   const topicCss = readWeb("app-topics.css");
   const readerCss = readWeb("app-reader.css");
@@ -414,8 +414,10 @@ test("CSS defines Proposal B readout tokens, 390px stacking, and 44x44 desktop h
   assert.match(tpCss, /\.tm-b-readout\.is-long\s*\{[^}]*color:\s*var\(--t-secondary\)/);
   assert.match(tpCss, /\.tm-b-readout\.is-wait\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--attn\)/);
   assert.match(tpCss, /@media \(max-width: 760px\), \(max-height: 500px\) and \(pointer: coarse\)[\s\S]*\.tm-b-group\s*\{[^}]*flex-direction:\s*column-reverse;\s*align-items:\s*flex-end/);
-  assert.match(tpCss, /\.tp-controls > \.icon-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px/);
-  assert.match(tpCss, /\.btn\.tp-pin::after\s*\{[^}]*height:\s*44px/);
+  assert.match(tpCss, /\.tp-controls > \.icon-btn\s*\{[^}]*width:\s*32px;\s*height:\s*32px/);
+  assert.match(tpCss, /@media \(max-width: 760px\), \(max-height: 500px\) and \(pointer: coarse\)[\s\S]*\.tp-controls > \.icon-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px/);
+  assert.doesNotMatch(tpCss.slice(0, tpCss.indexOf("@media (max-width: 760px)")), /\.btn\.tp-pin::after/);
+  assert.match(tpCss, /@media \(max-width: 760px\), \(max-height: 500px\) and \(pointer: coarse\)[\s\S]*\.btn\.tp-pin::after\s*\{[^}]*height:\s*44px/);
   assert.match(topicCss, /\.ptx-chip, \.ptx-eye, \.ptx-more\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
   assert.match(topicCss, /\.ptx-bar-note \.pt-link\s*\{[^}]*min-height:\s*44px;\s*min-width:\s*44px/);
   assert.match(readerCss, /\.runpane \.fv-head\s*\{\s*padding-bottom:\s*10px;\s*border-bottom:/, "base .runpane .fv-head does not override narrow safe-area padding");

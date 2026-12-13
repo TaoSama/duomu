@@ -30,12 +30,10 @@ collieApp.register(function* (shared) {
           value="${Number(settings.experimental_leader_max_children) || leaderLimit.default}" ${enabled ? "" : "disabled"} aria-labelledby="leader-limit-label" aria-describedby="leader-limit-help">
       </div>
       <div id="leader-syntax">
-        <p>${globalThis.CollieI18n?.t("leader.syntax1") ?? "<code>/goal 任务</code> · <code>/loop 任务</code> · <code>/ultracode 任务</code>"}</p>
-        <p>${globalThis.CollieI18n?.t("leader.syntax2") ?? "可在命令后加 alias，例如 <code>/goal alias 任务</code>。省略时沿用「派活 Agent」，可在任务里指定电脑。"}</p>
-        <p>${globalThis.CollieI18n?.t("leader.syntax3") ?? "<code>/goal ccx 去 macbook 执行发布验收</code>"}</p>
-        <p>${globalThis.CollieI18n?.t("leader.syntaxGoal") ?? "<code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。"}</p>
-        <p>${globalThis.CollieI18n?.t("leader.syntaxLoop") ?? "<code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。"}</p>
-        <p>${globalThis.CollieI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。"}</p>
+        <p>${globalThis.CollieI18n?.t("leader.syntaxRule") ?? "默认沿用「派活 Agent」与电脑；可在命令后加启动配置名，或直接指定电脑（如 <code>/goal 在 laptop 执行构建检查</code>）。"}</p>
+        <div class="leader-syntax-row">${globalThis.CollieI18n?.t("leader.syntaxGoal") ?? "<code>/goal 任务</code><span>围绕目标持续推进，按需派子会话直到验收</span>"}</div>
+        <div class="leader-syntax-row">${globalThis.CollieI18n?.t("leader.syntaxLoop") ?? "<code>/loop 任务</code><span>按周期自动重复执行（Antigravity 转为 <code>/schedule</code>）</span>"}</div>
+        <div class="leader-syntax-row">${globalThis.CollieI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode 任务</code><span>调用 Claude 原生工作流并行编排</span>"}</div>
       </div>
       <div id="kb-exp-mount">${shared.kbSettingsCardHTML ? shared.kbSettingsCardHTML(undefined) : ""}</div>
     </section>`;

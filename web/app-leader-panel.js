@@ -27,12 +27,21 @@ collieApp.register(function* (shared) {
   const routeHTML = (run) => {
     const cmd = run.primitive ? `<span class="leader-cmd">${esc(run.primitive)}</span>` : "";
     const target = [run.machine_name, run.alias].filter(Boolean).map(esc).join(" · ");
-    return `${cmd}${target ? `<span class="leader-target" title="${target}">${target}</span>` : ""}`;
+    return `${cmd}${target ? `<span class="leader-target" title="${target}">${cmd ? "· " : ""}${target}</span>` : ""}`;
   };
   const session = (run) => run.pane ? `<a class="btn small" href="#/p/${encodeURIComponent(run.pane)}">${esc(globalThis.CollieI18n?.t("leader.viewSession") ?? "查看会话")}</a>` : "";
-  const stoppable = (run) => !["stopped", "stopping"].includes(run.state);
+  const stoppable = (run) => !["failed", "completed", "stopped", "stopping", "cleanup"].includes(run.state);
   const stop = (run) => stoppable(run) ? `<button type="button" class="btn small danger" data-leader-stop="${esc(run.id)}">${esc(globalThis.CollieI18n?.t("leader.stopTask") ?? "停止任务")}</button>` : "";
-  const evidence = (run) => [run.note, run.evidence].filter(Boolean).map((text) => `<p class="leader-evidence">${esc(text)}</p>`).join("");
+  const attentionTone = (run) => run.state === "failed" ? "bad" : ["uncertain", "waiting_human"].includes(run.state) ? "attn" : "";
+  const evidenceParts = (run) => [run.note, run.evidence].filter(Boolean);
+  const evidence = (run) => {
+    const tone = attentionTone(run);
+    return evidenceParts(run).map((text) => `<p class="leader-evidence${tone ? ` ${tone}` : ""}">${esc(text)}</p>`).join("");
+  };
+  const attentionSummary = (run) => {
+    const tone = attentionTone(run), text = evidenceParts(run).join(" · ");
+    return tone && text ? `<span class="leader-summary ${tone}">${esc(text)}</span>` : "";
+  };
   const childrenOf = (run) => runs().filter((child) => child.parent === run.id);
   const childProgress = (run) => {
     const items = childrenOf(run);
@@ -74,7 +83,7 @@ collieApp.register(function* (shared) {
       const text = entry.text === "实验性「Leader 模式」未开启。"
         ? (globalThis.CollieI18n?.t("leader.offNotice") ?? entry.text)
         : entry.text;
-      return `<div class="event leader-off" data-id="${esc(entry.id)}"><div class="leader-off-card"><div class="leader-off-copy">${ico("settings-2")}<span>${esc(text)}</span></div><div class="tp-actions"><button type="button" class="btn small primary" data-leader-guide="${esc(entry.ref)}">${esc(globalThis.CollieI18n?.t("leader.enableSettings") ?? "前往设置开启")}</button></div></div></div>`;
+      return `<div class="event leader-off" data-id="${esc(entry.id)}"><div class="leader-off-card"><div class="leader-off-copy"><span>${esc(text)}</span></div><div class="tp-actions"><button type="button" class="btn small primary" data-leader-guide="${esc(entry.ref)}">${esc(globalThis.CollieI18n?.t("leader.enableSettings") ?? "前往设置开启")}</button></div></div></div>`;
     }
     const run = entry.tone === "leader" && find(entry.ref);
     if (!run) return "";
@@ -87,6 +96,7 @@ collieApp.register(function* (shared) {
           <span class="leader-tail">${count ? `<small class="leader-count">${esc(count)}</small>` : ""}${mark(run)}<span class="leader-chev">${ico("chevron-right")}</span></span>
         </span>
         <strong class="leader-title">${esc(run.title)}</strong>
+        ${attentionSummary(run)}
       </summary>
       <div class="leader-progress-body">${evidence(run)}${childRows(run)}${workflowRows(run)}<div class="tp-actions">
         ${run.decision ? viewChat(run) : ""}${session(run)}<button type="button" class="btn small" data-leader-open="${esc(run.id)}">${esc(globalThis.CollieI18n?.t("leader.viewTask") ?? "查看任务")}</button>
