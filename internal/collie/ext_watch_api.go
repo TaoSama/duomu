@@ -3,6 +3,7 @@ package collie
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -187,22 +188,23 @@ func (s *Server) superDeleteWatch(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------- watch CRUD helpers
 
 type watchCreateSpec struct {
-	Kind         string         `json:"kind"`
-	Name         string         `json:"name"`
-	Filter       WatchFilter    `json:"filter"`
-	Action       string         `json:"action"`
-	Target       string         `json:"target"`
-	TargetThread string         `json:"target_thread"`
-	Note         string         `json:"note"`
-	Once         bool           `json:"once"`
-	IncludeSelf  bool           `json:"include_self"`
-	Enabled      *bool          `json:"enabled,omitempty"`
-	Expires      string         `json:"expires"`
-	Timeout      string         `json:"timeout"`
-	Timezone     string         `json:"timezone"`
-	TZOffset     *int           `json:"tz_offset"`
-	Owner        string         `json:"owner"`
-	Semantic     map[string]any `json:"semantic"`
+	Kind         string           `json:"kind"`
+	Name         string           `json:"name"`
+	Filter       WatchFilter      `json:"filter"`
+	Action       string           `json:"action"`
+	Target       string           `json:"target"`
+	TargetThread string           `json:"target_thread"`
+	Note         string           `json:"note"`
+	Once         bool             `json:"once"`
+	IncludeSelf  bool             `json:"include_self"`
+	Enabled      *bool            `json:"enabled,omitempty"`
+	Expires      string           `json:"expires"`
+	Timeout      string           `json:"timeout"`
+	Timezone     string           `json:"timezone"`
+	TZOffset     *int             `json:"tz_offset"`
+	Owner        string           `json:"owner"`
+	Semantic     map[string]any   `json:"semantic"`
+	WakePolicy   *WatchWakePolicy `json:"wake_policy,omitempty"`
 }
 
 func normalizeWatchAction(action string) (string, error) {
@@ -259,6 +261,9 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 	}
 	filter, re, err := normalizeWatchFilter(spec.Filter)
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := normalizeWatchWakePolicy(spec.WakePolicy, kind, action, filter, spec.Semantic, spec.WakePolicy != nil); err != nil {
 		return nil, nil, err
 	}
 	expiresAt, err := parseWatchExpiry(spec.Expires, spec.Timezone, spec.TZOffset, now)
@@ -325,6 +330,7 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 		UpdatedAt:          now,
 		ExpiresAt:          expiresAt,
 		Semantic:           spec.Semantic,
+		WakePolicy:         spec.WakePolicy,
 		compiledRe:         re,
 		compiledDirectRe:   compileDirectFilterRe(spec.Semantic),
 		compiledExactWants: compileExactFilterSet(spec.Semantic),
@@ -459,6 +465,9 @@ func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err er
 	if _, err := tx.Exec(`DELETE FROM ext_watch_hits WHERE rule_id = ?`, id); err != nil {
 		return "", true, err
 	}
+	if err := deleteWatchBatchesForRuleTx(tx, id); err != nil {
+		return "", true, err
+	}
 	if linkedTimerID != "" {
 		if err := deleteTimerRow(tx, linkedTimerID); err != nil {
 			return "", true, err
@@ -480,19 +489,20 @@ func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err er
 }
 
 type watchUpdateSpec struct {
-	Name         *string        `json:"name"`
-	Filter       *WatchFilter   `json:"filter"`
-	Action       *string        `json:"action"`
-	Target       *string        `json:"target"`
-	TargetThread *string        `json:"target_thread"`
-	Note         *string        `json:"note"`
-	Once         *bool          `json:"once"`
-	IncludeSelf  *bool          `json:"include_self"`
-	Enabled      *bool          `json:"enabled"`
-	Expires      *string        `json:"expires"`
-	Timezone     string         `json:"timezone"`
-	TZOffset     *int           `json:"tz_offset"`
-	Semantic     map[string]any `json:"semantic"`
+	Name         *string          `json:"name"`
+	Filter       *WatchFilter     `json:"filter"`
+	Action       *string          `json:"action"`
+	Target       *string          `json:"target"`
+	TargetThread *string          `json:"target_thread"`
+	Note         *string          `json:"note"`
+	Once         *bool            `json:"once"`
+	IncludeSelf  *bool            `json:"include_self"`
+	Enabled      *bool            `json:"enabled"`
+	Expires      *string          `json:"expires"`
+	Timezone     string           `json:"timezone"`
+	TZOffset     *int             `json:"tz_offset"`
+	Semantic     map[string]any   `json:"semantic"`
+	WakePolicy   *WatchWakePolicy `json:"wake_policy,omitempty"`
 }
 
 func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bool, error) {
@@ -566,6 +576,9 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 		cp.compiledDirectRe = compileDirectFilterRe(cp.Semantic)
 		cp.compiledExactWants = compileExactFilterSet(cp.Semantic)
 	}
+	if spec.WakePolicy != nil {
+		cp.WakePolicy = spec.WakePolicy
+	}
 	if err := validateV7SemanticRule(cp.Kind, cp.Name, cp.Action, &cp.Filter, &cp.Semantic); err != nil {
 		return nil, true, err
 	}
@@ -583,6 +596,9 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 			}
 		}
 	}
+	if err := normalizeWatchWakePolicy(cp.WakePolicy, cp.Kind, cp.Action, cp.Filter, cp.Semantic, spec.WakePolicy != nil); err != nil {
+		return nil, true, err
+	}
 	fb, err := semanticFallback(cp.Semantic)
 	if err != nil {
 		return nil, true, err
@@ -593,6 +609,11 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 	cp.UpdatedAt = now
 	if err := writeWatchRule(sp.db, cp); err != nil {
 		return nil, true, err
+	}
+	if spec.Enabled != nil && !*spec.Enabled {
+		if err := cancelPendingWatchBatches(sp.db, cp.ID, now); err != nil {
+			log.Printf("watch %s: cancel pending batches after disable: %v", cp.ID, err)
+		}
 	}
 	sp.watches[idx] = cp
 	sp.changed()

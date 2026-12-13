@@ -1,6 +1,9 @@
 package collie
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // triggerStatusHeld marks a fully formed extension trigger that is durably
 // parked while matched semantic rules decide whether to take over an explicit
@@ -77,11 +80,36 @@ type Trigger struct {
 	WatchMsgKey     string `json:"watch_msg_key,omitempty"`
 	WatchReplyMode  string `json:"watch_reply_mode,omitempty"`
 	WatchNoAIFooter bool   `json:"watch_no_ai_footer,omitempty"`
+	// WatchBatchID groups the individual message references carried by one
+	// merged wake. WatchMsgKey remains the latest/default reply anchor.
+	WatchBatchID   string             `json:"watch_batch_id,omitempty"`
+	WatchBatchMsgs []WatchBatchMsgRef `json:"watch_batch_msgs,omitempty"`
 	// PendingWorking records an owed extension "working" hint that has not been
 	// sent yet. It is durable so a held wake released after a restart still sends
 	// the hint once the connector is ready; the single flusher clears it only when
 	// the hint is actually dispatched, guaranteeing the hint fires exactly once.
 	PendingWorking bool `json:"pending_working,omitempty"`
+}
+
+// WatchBatchMsgRef identifies one source message inside a merged watch wake.
+// The full source text stays in Trigger.Text and the durable batch item.
+type WatchBatchMsgRef struct {
+	MsgKey     string    `json:"msg_key"`
+	MsgID      string    `json:"msg_id,omitempty"`
+	Sender     string    `json:"sender,omitempty"`
+	SenderName string    `json:"sender_name,omitempty"`
+	Thread     string    `json:"thread,omitempty"`
+	InboxHref  string    `json:"inbox_href,omitempty"`
+	At         time.Time `json:"at,omitzero"`
+}
+
+func (t *Trigger) watchBatchHasMsgKey(msgKey string) bool {
+	if t == nil || t.WatchBatchID == "" || msgKey == "" {
+		return false
+	}
+	return slices.ContainsFunc(t.WatchBatchMsgs, func(item WatchBatchMsgRef) bool {
+		return item.MsgKey == msgKey
+	})
 }
 
 func (t *Trigger) effectiveExtSource() string {

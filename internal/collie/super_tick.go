@@ -117,6 +117,9 @@ func (sp *Super) tick(parent context.Context) {
 	if sp.s.workbenchOn() {
 		sp.wb.snapshotDue() // feeds are read over the web: herdr need not be up
 	}
+	if _, err := sp.flushDueWatchBatches(sp.now()); err != nil {
+		log.Printf("flush watch batches: %v", err)
+	}
 	if sp.hasStartingRecoveryPending() {
 		sp.startStartingRecovery(parent)
 	}

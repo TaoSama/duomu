@@ -69,6 +69,39 @@ CREATE TABLE IF NOT EXISTS ext_watch_hits (
     PRIMARY KEY (rule_id, msg_key)
 );
 CREATE INDEX IF NOT EXISTS ext_watch_hits_at ON ext_watch_hits(at);
+CREATE TABLE IF NOT EXISTS ext_watch_batches (
+    id TEXT PRIMARY KEY,
+    rule_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    conv_id TEXT NOT NULL DEFAULT '',
+    target_thread TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    reply_mode TEXT NOT NULL,
+    no_ai_footer INTEGER NOT NULL DEFAULT 0,
+    rule_json TEXT NOT NULL,
+    opened_at INTEGER NOT NULL,
+    last_at INTEGER NOT NULL,
+    due_at INTEGER NOT NULL,
+    quiet_ms INTEGER NOT NULL,
+    max_wait_ms INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'collecting',
+    trigger_id TEXT NOT NULL DEFAULT '',
+    flush_reason TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ext_watch_batches_due ON ext_watch_batches(status, due_at);
+CREATE UNIQUE INDEX IF NOT EXISTS ext_watch_batches_active_scope ON ext_watch_batches(rule_id, scope_key) WHERE status = 'collecting';
+CREATE TABLE IF NOT EXISTS ext_watch_batch_items (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    msg_key TEXT NOT NULL,
+    event_json TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    chars INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(rule_id, msg_key)
+);
+CREATE INDEX IF NOT EXISTS ext_watch_batch_items_batch ON ext_watch_batch_items(batch_id, seq);
 `
 
 // WatchFilter defines deterministic, zero-token matching criteria for an
@@ -90,25 +123,26 @@ type WatchFilter struct {
 
 // ExtWatchRule is one persisted zero-token watch or extension trigger rule.
 type ExtWatchRule struct {
-	ID            string         `json:"id"`
-	Kind          string         `json:"kind"` // watch | rule
-	Name          string         `json:"name,omitempty"`
-	Filter        WatchFilter    `json:"filter"`
-	Action        string         `json:"action"` // notify | wake | semantic | ignore
-	Target        string         `json:"target,omitempty"`
-	TargetThread  string         `json:"target_thread,omitempty"`
-	Note          string         `json:"note,omitempty"`
-	Once          bool           `json:"once,omitempty"`
-	IncludeSelf   bool           `json:"include_self,omitempty"`
-	Enabled       bool           `json:"enabled"`
-	Owner         string         `json:"owner,omitempty"`
-	CreatedAt     time.Time      `json:"created_at"`
-	UpdatedAt     time.Time      `json:"updated_at"`
-	ExpiresAt     time.Time      `json:"expires_at,omitzero"`
-	LastHitAt     time.Time      `json:"last_hit_at,omitzero"`
-	HitCount      int            `json:"hit_count,omitempty"`
-	LinkedTimerID string         `json:"linked_timer_id,omitempty"`
-	Semantic      map[string]any `json:"semantic,omitempty"`
+	ID            string           `json:"id"`
+	Kind          string           `json:"kind"` // watch | rule
+	Name          string           `json:"name,omitempty"`
+	Filter        WatchFilter      `json:"filter"`
+	Action        string           `json:"action"` // notify | wake | semantic | ignore
+	Target        string           `json:"target,omitempty"`
+	TargetThread  string           `json:"target_thread,omitempty"`
+	Note          string           `json:"note,omitempty"`
+	Once          bool             `json:"once,omitempty"`
+	IncludeSelf   bool             `json:"include_self,omitempty"`
+	Enabled       bool             `json:"enabled"`
+	Owner         string           `json:"owner,omitempty"`
+	CreatedAt     time.Time        `json:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at"`
+	ExpiresAt     time.Time        `json:"expires_at,omitzero"`
+	LastHitAt     time.Time        `json:"last_hit_at,omitzero"`
+	HitCount      int              `json:"hit_count,omitempty"`
+	LinkedTimerID string           `json:"linked_timer_id,omitempty"`
+	Semantic      map[string]any   `json:"semantic,omitempty"`
+	WakePolicy    *WatchWakePolicy `json:"wake_policy,omitempty"`
 
 	compiledRe         *regexp.Regexp
 	compiledDirectRe   *regexp.Regexp
@@ -230,6 +264,10 @@ func (r *ExtWatchRule) clone() *ExtWatchRule {
 	}
 	cp := *r
 	cp.Filter = r.Filter.clone()
+	if r.WakePolicy != nil {
+		policy := *r.WakePolicy
+		cp.WakePolicy = &policy
+	}
 	if r.Semantic != nil {
 		b, err := json.Marshal(r.Semantic)
 		if err == nil {
@@ -2044,6 +2082,15 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 				}
 				break
 			}
+			if _, _, batchOK := watchBatchTiming(cp, effectiveMode); batchOK {
+				if err := sp.enqueueWatchBatchTx(tx, &res, stagedThreads, cp, ev, summaryNote,
+					result.LatencyMs, effectiveMode, now, convSnapshot); err != nil {
+					log.Printf("watch %s semantic batch enqueue: %v", ruleID, err)
+					rollback()
+					return
+				}
+				break
+			}
 			text = formatSemanticWakePrompt(*cp, ev, effectiveMode, summaryNote)
 		} else {
 			text = formatWatchWakeText(viewRule, ev, "")
@@ -2278,6 +2325,9 @@ func (sp *Super) housekeepWatchesLocked(now time.Time) {
 	cutoff := now.Add(-watchHitsKeep).Unix()
 	if _, err := sp.db.Exec(`DELETE FROM ext_watch_hits WHERE at < ? AND rule_id NOT LIKE 'timer_consumed:%'`, cutoff); err != nil {
 		log.Printf("watch: prune hits: %v", err)
+	}
+	if err := pruneTerminalWatchBatches(sp.db, now.Add(-watchHitsKeep).UnixMilli()); err != nil {
+		log.Printf("watch: prune batches: %v", err)
 	}
 }
 

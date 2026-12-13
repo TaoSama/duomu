@@ -1167,3 +1167,77 @@ test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, val
   assert.equal(savedBodies[0].semantic.fixed_reply, "固定答复文本");
   assert.equal(savedBodies[0].semantic.llm_prompt, "原始大模型指令");
 });
+
+test("watch batch defaults to per-message and old rules round-trip as off", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const oldDraft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  assert.equal(oldDraft.batch_mode, "off");
+  assert.equal(oldDraft.batch_quiet, 3);
+  assert.equal(oldDraft.batch_max_wait, 10);
+  const oldPayload = collieMsgTriggers.draftToPayload(oldDraft, "larkx");
+  assert.equal(oldPayload.wake_policy.batch.mode, "off");
+  assert.equal(oldPayload.wake_policy.batch.quiet, undefined);
+
+  const newDraft = collieMsgTriggers.ruleToDraft(null, providers1);
+  assert.equal(newDraft.batch_mode, "off");
+  assert.equal(collieMsgTriggers.draftToPayload(newDraft, "larkx").wake_policy.batch.mode, "off");
+
+  const saved = collieMsgTriggers.ruleToDraft({
+    ...rule1,
+    wake_policy: { batch: { mode: "quiet", quiet: "4s", max_wait: "12s" } },
+  }, providers1);
+  assert.equal(saved.batch_mode, "quiet");
+  assert.equal(saved.batch_quiet, 4);
+  assert.equal(saved.batch_max_wait, 12);
+});
+
+test("quiet batch payload validates integer bounds and quiet <= max wait", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const quietDraft = { ...draft, batch_mode: "quiet", batch_quiet: 3, batch_max_wait: 10 };
+  const payload = collieMsgTriggers.draftToPayload(quietDraft, "larkx");
+  assert.equal(payload.wake_policy.batch.mode, "quiet");
+  assert.equal(payload.wake_policy.batch.quiet, "3s");
+  assert.equal(payload.wake_policy.batch.max_wait, "10s");
+  assert.equal(collieMsgTriggers.validatePayload(payload, providers1), "");
+
+  for (const [quiet, maxWait, pattern] of [
+    [0, 10, /整数秒/],
+    [3.5, 10, /整数秒/],
+    [3601, 10, /整数秒/],
+    ["", 10, /整数秒/],
+    [8, 5, /最长等待/],
+  ]) {
+    const bad = collieMsgTriggers.draftToPayload({ ...quietDraft, batch_quiet: quiet, batch_max_wait: maxWait }, "larkx");
+    assert.match(collieMsgTriggers.validatePayload(bad, providers1), pattern, `quiet=${quiet} max=${maxWait}`);
+  }
+});
+
+test("fixed and auto reply always send batch off; sheet exposes only the two approved modes", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const quiet = { ...draft, batch_mode: "quiet" };
+  const autoPayload = collieMsgTriggers.draftToPayload({ ...quiet, reply_mode: "auto" }, "larkx");
+  assert.equal(autoPayload.wake_policy.batch.mode, "off");
+  const fixedPayload = collieMsgTriggers.draftToPayload({ ...quiet, exec_mode: "fixed", fixed_reply: "ok" }, "larkx");
+  assert.equal(fixedPayload.wake_policy.batch.mode, "off");
+
+  const offHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft }));
+  assert.ok(offHTML.includes('data-mt-step="batch"'));
+  assert.ok(offHTML.includes('data-mt-batch-mode="off"'));
+  assert.ok(offHTML.includes('data-mt-batch-mode="quiet"'));
+  assert.ok(offHTML.includes("逐条（默认）"));
+  assert.ok(offHTML.includes("等安静后合并"));
+  assert.ok(!offHTML.includes("A 固定窗口"));
+  assert.ok(!offHTML.includes("C 首条即时"));
+  assert.ok(!offHTML.includes('data-mt-field="batch_quiet"'));
+
+  const quietHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: quiet }));
+  assert.ok(quietHTML.includes('data-mt-field="batch_quiet"'));
+  assert.ok(quietHTML.includes('data-mt-field="batch_max_wait"'));
+  assert.ok(quietHTML.includes("不同私聊、群聊和话题不会混在一起"));
+
+  const autoHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, reply_mode: "auto" } }));
+  assert.ok(autoHTML.includes("data-mt-batch-mode=\"quiet\" disabled"));
+  assert.ok(autoHTML.includes("固定回复和自动回复仍逐条处理"));
+});

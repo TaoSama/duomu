@@ -319,6 +319,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	re := fs.String("re", "", "the event (#t123) this answers, shown to the human as a quote")
 	inbox := fs.String("inbox", "", "attach an inbox link to a main chat reply")
 	draft := fs.String("draft", "", "prefill the linked inbox composer with this draft (requires --inbox)")
+	msgKey := fs.String("msg-key", "", "source message key within a merged watch batch (requires --inbox)")
 	var opts flagList
 	fs.Var(&opts, "opt", "quick-reply choice button for the human (repeatable)")
 	var autoPickValues flagList
@@ -347,11 +348,17 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		return nil, err
 	}
 	body := map[string]any{"text": t, "thread": *thread, "re": *re}
+	if strings.TrimSpace(*msgKey) != "" && *inbox == "" {
+		return nil, fmt.Errorf("--msg-key requires --inbox so the draft is attributed to that source message")
+	}
 	if *inbox != "" || *draft != "" {
 		if err := validateInboxReminder(*inbox, *draft, *thread, *to, *progress, len(files)); err != nil {
 			return nil, err
 		}
 		body["inbox"], body["draft"] = *inbox, *draft
+		if strings.TrimSpace(*msgKey) != "" {
+			body["watch_msg_key"] = strings.TrimSpace(*msgKey)
+		}
 	}
 	if len(opts) > 0 {
 		body["options"] = []string(opts)

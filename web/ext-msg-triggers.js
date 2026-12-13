@@ -59,6 +59,8 @@
       const patternEl = sheetEl?.querySelector('[data-mt-field="filter_pattern"]');
       const llmEl = sheetEl?.querySelector('[data-mt-field="llm_prompt"]');
       const fixedEl = sheetEl?.querySelector('[data-mt-field="fixed_reply"]');
+      const batchQuietEl = sheetEl?.querySelector('[data-mt-field="batch_quiet"]');
+      const batchMaxWaitEl = sheetEl?.querySelector('[data-mt-field="batch_max_wait"]');
       const incBotEl = sheetEl?.querySelector('[data-mt-opt="include_bot"]');
       const incMutedEl = sheetEl?.querySelector('[data-mt-opt="include_muted"]');
       if (nameEl) state.draft.name = nameEl.value;
@@ -67,6 +69,8 @@
       if (patternEl) state.draft.filter_pattern = patternEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
       if (fixedEl) state.draft.fixed_reply = fixedEl.value;
+      if (batchQuietEl) state.draft.batch_quiet = batchQuietEl.value;
+      if (batchMaxWaitEl) state.draft.batch_max_wait = batchMaxWaitEl.value;
       if (incBotEl) state.draft.include_bot = !!incBotEl.checked;
       if (incMutedEl) state.draft.include_muted = !!incMutedEl.checked;
     }
@@ -469,6 +473,7 @@
             const next = btn.dataset.mtExecMode === "fixed" ? "fixed" : "llm";
             if (state.draft.exec_mode !== next) {
               state.draft.exec_mode = next;
+              if (next === "fixed") state.draft.batch_mode = "off";
               state.draftDirty = true;
               clearNotice();
               draw(["sheet"]);
@@ -476,9 +481,23 @@
             }
             return;
           }
+          if (btn.dataset.mtBatchMode && state.draft) {
+            syncDraftFromDOM();
+            const next = btn.dataset.mtBatchMode === "quiet" ? "quiet" : "off";
+            const supported = view().batchSupported(state.draft);
+            if (next === "quiet" && !supported) return;
+            if (state.draft.batch_mode !== next) {
+              state.draft.batch_mode = next;
+              state.draftDirty = true;
+              clearNotice();
+              draw(["sheet"]);
+            }
+            return;
+          }
           if (btn.dataset.mtMode && state.draft) {
             syncDraftFromDOM();
             state.draft.reply_mode = btn.dataset.mtMode === "auto" ? "auto" : "approval";
+            if (state.draft.reply_mode === "auto") state.draft.batch_mode = "off";
             state.draftDirty = true;
             clearNotice();
             draw(["sheet"]);
@@ -578,6 +597,7 @@
     ruleToDraft: (...a) => view().ruleToDraft(...a),
     draftToPayload: (...a) => view().draftToPayload(...a),
     validatePayload: (...a) => view().validatePayload(...a),
+    batchSupported: (...a) => view().batchSupported(...a),
     scopeSummary: (...a) => view().scopeSummary(...a),
     ruleModelState: (...a) => view().ruleModelState(...a),
     renderCompactCard: (...a) => view().renderCompactCard(...a),

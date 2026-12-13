@@ -39,6 +39,26 @@
     return mode === "exact" || mode === "regex";
   }
 
+  const batchDefaultQuiet = 3;
+  const batchDefaultMaxWait = 10;
+  const batchMinSeconds = 1;
+  const batchMaxSeconds = 3600;
+
+  function parseBatchSeconds(value) {
+    const raw = String(value ?? "").trim().replace(/s$/, "");
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= batchMinSeconds && n <= batchMaxSeconds ? n : null;
+  }
+
+  function batchSeconds(value, fallback) {
+    return parseBatchSeconds(value) ?? fallback;
+  }
+
+  function batchSupported(draft) {
+    return draft.exec_mode !== "fixed" && draft.reply_mode !== "auto";
+  }
+
   function ruleToDraft(rule, providers = []) {
     if (!rule) {
       const first = providers[0];
@@ -62,6 +82,9 @@
         fixed_reply: "",
         reply_mode: "approval",
         include_ai_footer: true,
+        batch_mode: "off",
+        batch_quiet: batchDefaultQuiet,
+        batch_max_wait: batchDefaultMaxWait,
       };
     }
     const f = rule.filter || {};
@@ -95,6 +118,9 @@
       fixed_reply: sem.fixed_reply || "",
       reply_mode: sem.reply_mode === "auto" ? "auto" : "approval",
       include_ai_footer: sem.include_ai_footer !== false,
+      batch_mode: rule.wake_policy?.batch?.mode === "quiet" ? "quiet" : "off",
+      batch_quiet: batchSeconds(rule.wake_policy?.batch?.quiet, batchDefaultQuiet),
+      batch_max_wait: batchSeconds(rule.wake_policy?.batch?.max_wait, batchDefaultMaxWait),
     };
   }
 
@@ -102,6 +128,10 @@
     const scopes = [];
     if (draft.scopes?.dm) scopes.push("dm");
     if (draft.scopes?.group) scopes.push("group");
+    const canBatch = batchSupported(draft);
+    const batchMode = canBatch && draft.batch_mode === "quiet" ? "quiet" : "off";
+    const batchQuiet = String(draft.batch_quiet ?? "").trim();
+    const batchMaxWait = String(draft.batch_max_wait ?? "").trim();
     const semantic = {
       exec_mode: draft.exec_mode === "fixed" ? "fixed" : "llm",
       llm_prompt: String(draft.llm_prompt || "").trim(),
@@ -134,6 +164,15 @@
         ...(draft.include_muted ? { include_muted: true } : {}),
       },
       semantic,
+      wake_policy: {
+        batch: {
+          mode: batchMode,
+          ...(batchMode === "quiet" ? {
+            quiet: `${batchQuiet}s`,
+            max_wait: `${batchMaxWait}s`,
+          } : {}),
+        },
+      },
     };
   }
 
@@ -159,6 +198,16 @@
     }
     if (payload.semantic?.exec_mode === "fixed" && !payload.semantic?.fixed_reply) {
       return tx("mt.errFixedReplyRequired", null, "请填写固定回复内容");
+    }
+    if (payload.wake_policy?.batch?.mode === "quiet") {
+      const quiet = parseBatchSeconds(payload.wake_policy.batch.quiet);
+      const maxWait = parseBatchSeconds(payload.wake_policy.batch.max_wait);
+      if (quiet === null || maxWait === null) {
+        return tx("mt.errBatchSeconds", null, "安静等待和最长等待须为 1–3600 的整数秒");
+      }
+      if (quiet > maxWait) {
+        return tx("mt.errBatchMaxWait", null, "最长等待至少等于安静时长");
+      }
     }
     if (isDirectFilterMode(payload.semantic?.filter_mode)) return "";
     if (Array.isArray(providers) && payload.semantic?.provider_id) {
@@ -451,6 +500,8 @@
       modelOpts = staleOpt + checkedModels.map((m) => `<option value="${esc(m)}" ${m === d.model ? "selected" : ""}>${esc(m)}</option>`).join("");
     }
     const modelSelectDisabled = !prov || !checkedModels.length;
+    const canBatch = batchSupported(d);
+    const batchQuietOn = canBatch && d.batch_mode === "quiet";
 
     return `<div class="mt-sheet-config">
       ${warnText && !isDirectFilterMode(d.filter_mode) ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
@@ -553,6 +604,26 @@
              <label class="mt-field">
                <textarea class="mt-prompt-llm" data-mt-field="llm_prompt" rows="5" placeholder="${esc(tx("mt.llmPromptPh", null, "例如：先读取 memory/notes/guide.md，按最新规则整理答复并核对注意事项…"))}">${esc(d.llm_prompt)}</textarea>
              </label>`}
+      </div>
+
+      <div class="mt-step" data-mt-step="batch">
+        <div class="mt-step-title">
+          <span>${esc(tx("mt.batchTitle", null, "命中后如何处理"))}</span>
+          <span class="mt-step-hint">${esc(tx("mt.batchHint", null, "只合并大模型唤醒，小模型仍逐条判别"))}</span>
+        </div>
+        <div class="seg" role="group" aria-label="${esc(tx("mt.batchModeAria", null, "消息处理节奏"))}">
+          <button type="button" aria-pressed="${!batchQuietOn}" class="${!batchQuietOn ? "on" : ""}" data-mt-batch-mode="off">${esc(tx("mt.batchOff", null, "逐条（默认）"))}</button>
+          <button type="button" aria-pressed="${batchQuietOn}" class="${batchQuietOn ? "on" : ""}" data-mt-batch-mode="quiet"${canBatch ? "" : " disabled"}>${esc(tx("mt.batchQuiet", null, "等安静后合并"))}</button>
+        </div>
+        <div class="mt-step-hint">${esc(batchQuietOn
+          ? tx("mt.batchQuietDesc", null, "同一会话连续命中会重新计时；安静到达设定时长后处理，持续连发最迟在最长等待时合并。")
+          : tx("mt.batchOffDesc", null, "每条命中单独创建一次大模型唤醒，保持现有处理节奏。"))}</div>
+        ${!canBatch ? `<div class="mt-step-hint" data-mt-batch-unsupported>${esc(tx("mt.batchUnsupported", null, "仅「大模型执行 + 人工审批回复」支持合批；固定回复和自动回复仍逐条处理。"))}</div>` : ""}
+        ${batchQuietOn ? `<div class="mt-grid-2 mt-batch-fields">
+          <label class="mt-field"><span>${esc(tx("mt.batchQuietLabel", null, "安静等待（秒）"))}</span><input type="number" inputmode="numeric" min="${batchMinSeconds}" max="${batchMaxSeconds}" step="1" required data-mt-field="batch_quiet" value="${esc(d.batch_quiet)}"></label>
+          <label class="mt-field"><span>${esc(tx("mt.batchMaxWaitLabel", null, "最长等待（秒）"))}</span><input type="number" inputmode="numeric" min="${batchMinSeconds}" max="${batchMaxSeconds}" step="1" required data-mt-field="batch_max_wait" value="${esc(d.batch_max_wait)}"></label>
+        </div>
+        <div class="mt-step-hint">${esc(tx("mt.batchScopeHint", null, "须为 1–3600 的整数秒，且最长等待不短于安静等待；不同私聊、群聊和话题不会混在一起。"))}</div>` : ""}
       </div>
 
       <div class="mt-step" data-mt-step="reply">
@@ -729,6 +800,7 @@
     ruleToDraft,
     draftToPayload,
     validatePayload,
+    batchSupported,
     scopeSummary,
     ruleModelState,
     renderCompactCard,
