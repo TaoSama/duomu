@@ -95,15 +95,32 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 	var base, tok string
 	var err error
 	leaderToken, scoped := os.LookupEnv(leaderCapabilityEnv)
+	paneHeader, paneValue := watchPaneHeader, os.Getenv("HERDR_PANE_ID")
 	if scoped {
 		base, path, err = leaderCLIAddress(path, leaderToken)
 		tok, method = leaderToken, http.MethodPost
+		paneHeader = "X-Collie-Leader-Pane"
+		if rd == nil {
+			rd = strings.NewReader("{}")
+			size = 2
+		}
 	} else {
 		base, tok, err = cliTarget()
 	}
 	if err != nil {
 		return nil, err
 	}
+	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, paneHeader, paneValue)
+}
+
+// cliDoTo issues a request against a fixed hub target. Callers that selected
+// their work for a specific pairing pass its base and token explicitly so the
+// request cannot follow a pairing that changed after the work was claimed.
+func cliDoTo(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration) ([]byte, error) {
+	return cliDoRequest(base, tok, method, path, rd, size, contentType, wait, watchPaneHeader, os.Getenv("HERDR_PANE_ID"))
+}
+
+func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, contentType string, wait time.Duration, paneHeader, paneValue string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, path, rd)
@@ -114,14 +131,8 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 		req.ContentLength = size
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
-	if scoped {
-		req.Header.Set("X-Collie-Leader-Pane", os.Getenv("HERDR_PANE_ID"))
-		if rd == nil {
-			req.Body = io.NopCloser(strings.NewReader("{}"))
-			req.ContentLength = 2
-		}
-	} else if pane := strings.TrimSpace(os.Getenv("HERDR_PANE_ID")); pane != "" {
-		req.Header.Set(watchPaneHeader, pane)
+	if pane := strings.TrimSpace(paneValue); pane != "" {
+		req.Header.Set(paneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := cliConnect(req, base, localNodeProxy(base))

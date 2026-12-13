@@ -55,7 +55,8 @@ func testReportAck(t *testing.T, item reportOutboxItem, replayed bool) []byte {
 func testOutboxSender(store *reportOutboxStore, owner string, now *time.Time) *reportOutboxSender {
 	return &reportOutboxSender{store: store, base: testOutboxHub, scope: "scope", owner: owner,
 		now: func() time.Time { return *now }, jitter: func() float64 { return 0 },
-		send: func([]byte) ([]byte, error) { return nil, errors.New("unexpected send") }}
+		targetCurrent: func() (string, string, error) { return testOutboxHub, "", nil },
+		send:          func([]byte) ([]byte, error) { return nil, errors.New("unexpected send") }}
 }
 
 func TestReportOutboxLostReplyReplaysCommittedReceipt(t *testing.T) {

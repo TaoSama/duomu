@@ -42,6 +42,10 @@ type reportOutboxSender struct {
 	now    func() time.Time
 	jitter func() float64
 	send   func([]byte) ([]byte, error)
+	// targetCurrent re-reads the live pairing. Rows are claimed for the fixed
+	// base/scope this sender was built with; a different live pairing freezes
+	// those rows instead of delivering them to another hub.
+	targetCurrent func() (base, token string, err error)
 }
 
 func newReportOutboxSender(store *reportOutboxStore, base, token string) (*reportOutboxSender, error) {
@@ -50,9 +54,11 @@ func newReportOutboxSender(store *reportOutboxStore, base, token string) (*repor
 		return nil, fmt.Errorf("create report outbox lease owner: %w", err)
 	}
 	sender := &reportOutboxSender{store: store, base: strings.TrimRight(base, "/"), token: token,
-		scope: reportOutboxScope(token), owner: owner.String(), now: time.Now, jitter: rand.Float64}
+		scope: reportOutboxScope(token), owner: owner.String(), now: time.Now, jitter: rand.Float64,
+		targetCurrent: cliTarget}
 	sender.send = func(payload []byte) ([]byte, error) {
-		return cliDo(http.MethodPost, "/api/super/report/v2", bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second)
+		return cliDoTo(sender.base, sender.token, http.MethodPost, "/api/super/report/v2",
+			bytes.NewReader(payload), int64(len(payload)), "application/json", 30*time.Second)
 	}
 	return sender, nil
 }
@@ -85,8 +91,13 @@ func (s *reportOutboxSender) sendOnce(item reportOutboxItem) (reportAck, error) 
 	if err := json.Unmarshal(out, &ack); err != nil {
 		return nil, fmt.Errorf("decode report acknowledgement: %w", err)
 	}
-	if ok, _ := ack["ok"].(bool); !ok || ack["instance_id"] != item.InstanceID || ack["report_id"] != item.ReportID ||
-		(ack["request_id"] != "" && ack["request_id"] != item.ReportID) || ack["trigger_id"] == "" || ack["entry_id"] == "" {
+	instanceID, _ := ack["instance_id"].(string)
+	reportID, _ := ack["report_id"].(string)
+	requestID, _ := ack["request_id"].(string)
+	triggerID, _ := ack["trigger_id"].(string)
+	entryID, _ := ack["entry_id"].(string)
+	if ok, _ := ack["ok"].(bool); !ok || instanceID != item.InstanceID || reportID != item.ReportID ||
+		(requestID != "" && requestID != item.ReportID) || triggerID == "" || entryID == "" {
 		return nil, fmt.Errorf("report acknowledgement did not match instance and report ID")
 	}
 	return ack, nil
@@ -145,6 +156,14 @@ func (s *reportOutboxSender) drainInstance(ctx context.Context, instance string,
 	}
 }
 
+func (s *reportOutboxSender) pairingCurrent() bool {
+	base, token, err := s.targetCurrent()
+	if err != nil {
+		return false
+	}
+	return base == s.base && token == s.token
+}
+
 func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[reportOutboxKey]reportAck, error) {
 	accepted := map[reportOutboxKey]reportAck{}
 	if err := drainReportOutboxContext(ctx); err != nil {
@@ -152,6 +171,12 @@ func (s *reportOutboxSender) drain(ctx context.Context, force bool) (map[reportO
 	}
 	if err := s.store.expire(s.now()); err != nil {
 		return accepted, err
+	}
+	// The queue rows belong to the pairing captured when this sender was built.
+	// A hub switch has no stable identity we can trust, so keep the old rows
+	// pending for review instead of posting their payloads to another hub.
+	if !s.pairingCurrent() {
+		return accepted, nil
 	}
 	instances, err := s.store.instances(s.scope, s.base)
 	if err != nil {
