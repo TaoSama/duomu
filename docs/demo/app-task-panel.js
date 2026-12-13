@@ -15,6 +15,10 @@ collieApp.register(function* (shared) {
     get tasksVersionChanged() { return tasksVersionChanged; },
     get resetTaskPanel() { return resetTaskPanel; },
     get toggleTaskPanel() { return toggleTaskPanel; },
+    get activeTaskRows() { return activeTaskRows; },
+    get loadTasks() { return loadTasks; },
+    get captureTaskView() { return captureTaskView; },
+    get restoreTaskView() { return restoreTaskView; },
     get syncTaskPanel() { return syncTaskPanel; },
     get taskPanelLayer() { return taskPanelLayer; },
     get openTaskLeader() { return openTaskLeader; },
@@ -51,10 +55,7 @@ collieApp.register(function* (shared) {
     return s ? (globalThis.CollieI18n?.t(s[0]) ?? s[1]) : "";
   };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
-  function taskPanelHTML() {
-    const { controlsHTML, pinHTML, pinHintHTML } = shared.taskDock;
-    const detail = shared.leaderDetailHTML(controlsHTML(true), pinHintHTML);
-    if (detail) return detail;
+  function activeTaskRows() {
     const pendingList = (0, shared.activePending)();
     const pendingIds = new Set(pendingList.map((p) => p.id));
     const pend = new Set(pendingList.map((p) => p.task));
@@ -69,7 +70,7 @@ collieApp.register(function* (shared) {
     const supFresh = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
     const pendingAuthoritative = supFresh > 0 && (!tasksFresh || supFresh >= tasksFresh);
     const allWorkers = typeof shared.sup !== "undefined" ? shared.sup?.workers : null;
-    const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
+    return (taskFiles || []).filter(shared.isOpenTask).map((f) => {
       const t = taskParseCache.get(f.name, f.text), textWorkers = (0, shared.taskWorkers)(f.text);
       const followup = taskFollowup[f.name];
       const rawDecision = followup?.decision || "";
@@ -93,6 +94,12 @@ collieApp.register(function* (shared) {
       }
       return { f, t, ws, state, needsHuman, activeDecision, busySince: busyInfo.since, busyFallback: busyInfo.fallback, hasBusyWorker, pendingAt, followup, projects: f.projects };
     }).sort(window.collieTasks.compareActiveTasks);
+  }
+  function taskPanelHTML() {
+    const { controlsHTML, pinHTML, pinHintHTML } = shared.taskDock;
+    const detail = shared.leaderDetailHTML(controlsHTML(true), pinHintHTML);
+    if (detail) return detail;
+    const tasks = activeTaskRows();
     const row = ({ f, t, ws, state, activeDecision, busySince, busyFallback, hasBusyWorker, pendingAt, followup }, projectNames) => {
       const st = TASK_STATE[state];
       const pill = st ? `<span class="tp-st ${state}"><span class="dot ${st[2]}"></span>${(0, shared.esc)(taskStateLabel(state))}</span>` : "";
@@ -203,6 +210,18 @@ collieApp.register(function* (shared) {
   let memReveal = "";
   function taskPanelSnapshot() {
     return { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop, layer: taskPanelLayer };
+  }
+  function captureTaskView() {
+    return taskPanel.hidden ? null : { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop };
+  }
+  function restoreTaskView(snapshot) {
+    if (!snapshot) return;
+    if (taskPanel.hidden) toggleTaskPanel(true);
+    taskTab = ["topics", "active", "done", "goals"].includes(snapshot.tab) ? snapshot.tab : "active";
+    foldedTaskGroups.clear();
+    for (const key of snapshot.folded || []) foldedTaskGroups.add(key);
+    taskScrollRestore = snapshot.scrollTop || 0;
+    renderTaskPanel();
   }
   function openTaskFile(path, fromPanel = false) {
     const panelState = fromPanel ? taskPanelSnapshot() : null;

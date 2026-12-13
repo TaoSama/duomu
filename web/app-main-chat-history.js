@@ -421,7 +421,7 @@ collieApp.register(function* (shared) {
     }
   }
 
-  async function openSuperRead(saved = shared.scrollByRoute.get("collie")) {
+  async function openSuperRead(saved = shared.scrollByRoute.get("collie"), quickReturn = false) {
     const read = shared.superRead.read;
     if (!read) return;
     shared.readOpenPending = false;
@@ -429,8 +429,8 @@ collieApp.register(function* (shared) {
     const current = () => shared.mainChatScroll.valid(token) && shared.view === "collie";
     if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
-    if (saved && !saved.atBottom && (!shared.superRead.unread || sameWaterline)) {
-      if (saved.history && saved.anchorId && !(0, shared.collieAnchorElement)(saved)) {
+    if (saved && !saved.atBottom && (quickReturn || !shared.superRead.unread || sameWaterline)) {
+      if (saved.anchorId && !(0, shared.collieAnchorElement)(saved) && (saved.history || quickReturn)) {
         await (0, shared.loadAround)(saved.anchorId, current, true);
       }
       if (!current()) return;

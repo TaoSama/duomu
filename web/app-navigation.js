@@ -44,8 +44,10 @@ collieApp.register(function* (shared) {
       history.replaceState({ ...(history.state || {}), collieIdx: navCur, ...(prev ? { colliePrev: prev } : {}) }, "");
     }
   }
-  function replaceHash(hash, extraState = {}) {
-    history.replaceState({ ...(history.state || {}), ...extraState, collieIdx: navCur }, "", hash);
+  function replaceHash(hash, extraState = {}, dropKeys = []) {
+    const state = { ...(history.state || {}), ...extraState, collieIdx: navCur };
+    for (const key of dropKeys) delete state[key];
+    history.replaceState(state, "", hash);
     navHash = normHash(hash);
     navTrail.set(navCur, navHash);
   }
@@ -398,7 +400,9 @@ collieApp.register(function* (shared) {
     if (next === "pane" && shared.current) (0, shared.rememberPaneMode)(shared.current);
     const nextKey = shared.routeKeyFor?.(next, id, next === "pane" ? (0, shared.curMode)() : undefined);
     const byIdx = wasExistingIdx ? shared.scrollByIdx?.get(navCur) : null;
-    const saved = (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
+    const quickSaved = shared.takeQuickviewScroll?.(prevIdx, nextKey);
+    const saved = quickSaved
+      || (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
       || (next === "collie" || next === "auto" || next === "devices" || next === "prefs" || next === "changelog" || next === "file" ? shared.scrollByRoute?.get(nextKey) : null);
 
     document.body.classList.toggle("reading-file", next === "file");
@@ -428,7 +432,7 @@ collieApp.register(function* (shared) {
           shared.mainChatScroll?.beginNavigation?.("route-entry", id);
         }
         (0, shared.renderSuper)({ force: true });
-      } else if (shared.superRead.read) (0, shared.openSuperRead)(saved);
+      } else if (shared.superRead.read) (0, shared.openSuperRead)(saved, !!quickSaved);
       else {
         shared.readOpenPending = true;
         if (saved && !saved.history) (0, shared.leaveHistory)();

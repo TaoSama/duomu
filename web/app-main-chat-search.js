@@ -2,6 +2,8 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get hideSearchPanel() { return hideSearchPanel; },
+    get captureGlobalSearch() { return captureGlobalSearch; },
+    get restoreGlobalSearch() { return restoreGlobalSearch; },
     get suspendSuperSearch() { return suspendSuperSearch; },
     get restoreSuperSearch() { return restoreSuperSearch; },
   };
@@ -10,6 +12,7 @@ collieApp.register(function* (shared) {
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
   let searchQuery = "", searchHits = [], searchIdx = -1, searchSettled = false;
   let suspendSearchFn = null, restoreSearchFn = null;
+  let captureGlobalSearchFn = null, applyGlobalSearchFn = null;
   {
     const btn = (0, shared.$)("#super-search-btn"), wrap = (0, shared.$)("#super-search"), input = (0, shared.$)("#super-search-input");
     const clearBtn = (0, shared.$)("#super-search-clear"), closeBtn = (0, shared.$)("#super-search-close");
@@ -257,6 +260,19 @@ collieApp.register(function* (shared) {
         else btn.focus({ preventScroll: true });
       }
     };
+    captureGlobalSearchFn = () => wrap && input ? {
+      open: !wrap.hidden,
+      query: input.value,
+      panelOpen: !panel?.hidden || !!searchTimer || !!searchAbort,
+    } : null;
+    applyGlobalSearchFn = (snap) => {
+      if (!snap || shared.view !== "collie" || !wrap || !input || !btn) return;
+      input.value = snap.query || "";
+      clearBtn.hidden = !input.value;
+      if (!snap.open) { closeSuperSearch(false); return; }
+      restoreSearchFn({ wasOpen: true, panelWasOpen: snap.panelOpen });
+      if (!snap.panelOpen) window.__collieHideSearchPanel();
+    };
     const selectSearchHit = (hit) => {
       if (!hit || input.value.trim() !== searchQuery) return;
       cancelSearch();
@@ -364,6 +380,12 @@ collieApp.register(function* (shared) {
   }
   function hideSearchPanel() {
     window.__collieHideSearchPanel?.();
+  }
+  function captureGlobalSearch() {
+    return captureGlobalSearchFn?.() || null;
+  }
+  function restoreGlobalSearch(snap) {
+    applyGlobalSearchFn?.(snap);
   }
   function suspendSuperSearch() {
     return suspendSearchFn ? suspendSearchFn() : null;

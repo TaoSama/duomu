@@ -11,7 +11,7 @@ const end = source.indexOf("  function bindAgentSettings(", start);
 function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}) {
   const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~", ...initial };
   const argsSection = { hidden: false };
-  const handlers = {}, actions = [{}, {}], calls = [], messages = [];
+  const handlers = {}, actions = [{}, {}], calls = [], messages = [], quickviewUpdates = [];
   const form = {
     querySelector: (selector) => selector === ".set-adv" ? argsSection : null,
     querySelectorAll: () => actions,
@@ -24,7 +24,7 @@ function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24, auto_pick_seconds: 1800,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash"]) {
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash", "mobile_quickview"]) {
     form[field] = { checked: field === "bypass", addEventListener() {} };
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };
@@ -33,6 +33,7 @@ function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}
     source.slice(start, end) + "bindSettings(form, saved); () => showRouterArgs(form);", {
     form, saved, bindAgentSettings() {}, renderAliasList: async () => {},
     invalidateSuperSettings() {}, renderTarget() {}, fetchAuto: async () => {},
+    applyMobileQuickviewSetting: (value) => quickviewUpdates.push(value),
     ask: async () => { calls.push("confirm"); return confirm; },
     toast: (message) => messages.push(message),
     api: async (path, opts) => {
@@ -46,7 +47,7 @@ function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}
     },
   });
   return {
-    form, saved, calls, messages, argsSection, changeAlias,
+    form, saved, calls, messages, argsSection, changeAlias, quickviewUpdates,
     labels: () => actions.map((button) => button.textContent),
     change: () => handlers.change(),
     clickSecondary: () => handlers.click(),
@@ -238,6 +239,18 @@ test("notify stash defaults off and saves both ways without restarting", async (
   assert.deepEqual(f.calls, ["save", "save"]);
 });
 
+test("mobile quickview defaults off, saves both ways and applies immediately", async () => {
+  const f = fixture();
+  assert.equal(f.form.mobile_quickview.checked, false);
+  for (const checked of [true, false]) {
+    f.form.mobile_quickview.checked = checked;
+    await f.submit();
+    assert.equal(f.saved.mobile_quickview, checked);
+  }
+  assert.deepEqual(f.quickviewUpdates, [true, false]);
+  assert.deepEqual(f.calls, ["save", "save"]);
+});
+
 test("experimental settings save through the main settings form actions", async () => {
   const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~" };
   const handlers = {}, actions = [{}, {}], calls = [], messages = [];
@@ -257,7 +270,7 @@ test("experimental settings save through the main settings form actions", async 
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24, auto_pick_seconds: 1800,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash"]) {
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat", "notify_stash", "mobile_quickview"]) {
     form[field] = { checked: field === "bypass", addEventListener() {} };
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };
