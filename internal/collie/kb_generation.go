@@ -145,40 +145,54 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 	return system, user, 1000, err
 }
 
-func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
+type kbTopicPoint struct {
+	Topic string `json:"topic"`
+	KBPoint
+}
+
+func parseKBTopicPoints(raw json.RawMessage) ([]kbTopicPoint, error) {
 	var result struct {
-		Points *[]struct {
-			Topic string `json:"topic"`
-			KBPoint
-		} `json:"points"`
+		Points *[]kbTopicPoint `json:"points"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return kbInvalidResult{err}
+		return nil, kbInvalidResult{err}
 	}
 	if result.Points == nil || len(*result.Points) > kbTopicPointLimit {
-		return kbInvalidResult{errors.New("invalid topic points")}
+		return nil, kbInvalidResult{errors.New("invalid topic points")}
+	}
+	for i := range *result.Points {
+		item := &(*result.Points)[i]
+		item.Topic = strings.TrimSpace(item.Topic)
+		item.ID = "" // the model's ids are not kept
+		item.Text, item.Why = strings.TrimSpace(item.Text), strings.TrimSpace(item.Why)
+		if !kbShortText(item.Topic, 60) || !kbShortText(item.Text, 60) || utf8.RuneCountInString(item.Why) > 60 ||
+			len(item.Path) > 2 || !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, item.Kind) {
+			return nil, kbInvalidResult{errors.New("invalid topic point")}
+		}
+		for _, path := range item.Path {
+			if !kbShortText(path, 60) {
+				return nil, kbInvalidResult{errors.New("invalid topic path")}
+			}
+		}
+		if item.When != "" {
+			if _, err := time.Parse(time.DateOnly, item.When); err != nil {
+				return nil, kbInvalidResult{errors.New("invalid topic date")}
+			}
+		}
+	}
+	return *result.Points, nil
+}
+
+func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
+	points, err := parseKBTopicPoints(raw)
+	if err != nil {
+		return err
 	}
 	grouped := make(map[string][]KBPoint)
 	topics := make([]string, 0)
 	seen := make(map[string]bool)
-	for _, item := range *result.Points {
-		topic, point := strings.TrimSpace(item.Topic), item.KBPoint
-		point.ID = "" // the model's ids are not kept
-		point.Text, point.Why = strings.TrimSpace(point.Text), strings.TrimSpace(point.Why)
-		if !kbShortText(topic, 60) || !kbShortText(point.Text, 60) || utf8.RuneCountInString(point.Why) > 60 ||
-			len(point.Path) > 2 || !slices.Contains([]string{"concept", "decision", "practice", "pitfall", "fact", "question"}, point.Kind) {
-			return kbInvalidResult{errors.New("invalid topic point")}
-		}
-		for _, path := range point.Path {
-			if !kbShortText(path, 60) {
-				return kbInvalidResult{errors.New("invalid topic path")}
-			}
-		}
-		if point.When != "" {
-			if _, err := time.Parse(time.DateOnly, point.When); err != nil {
-				return kbInvalidResult{errors.New("invalid topic date")}
-			}
-		}
+	for _, item := range points {
+		topic, point := item.Topic, item.KBPoint
 		key := kbHash(topic, strings.Join(point.Path, "/"), point.Text)
 		if seen[key] {
 			continue
