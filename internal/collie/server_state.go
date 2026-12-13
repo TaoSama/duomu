@@ -32,6 +32,7 @@ type AgentView struct {
 	AskMuted        bool       `json:"ask_muted,omitempty"`
 	AskSig          string     `json:"ask_sig,omitempty"`
 	Cwd             string     `json:"cwd"`
+	ProjectPath     string     `json:"project_path,omitempty"`
 	Title           string     `json:"title"`
 	Topic           string     `json:"topic,omitempty"`   // the session's own title
 	Session         string     `json:"session,omitempty"` // id to resume it by
@@ -111,11 +112,12 @@ func (s *Server) state(ctx context.Context) PaneState {
 		}
 	}
 	s.seen.attachDB(s.supDB())
+	projectPathsByMachine := map[string]projectPaths{}
+	for _, m := range machines {
+		projectPathsByMachine[m.ID] = cachedProjectPaths(m.ID)
+	}
 	for _, p := range panes {
-		cwd := deref(p.ForegroundCwd)
-		if cwd == "" {
-			cwd = deref(p.Cwd)
-		}
+		cwd := p.workingDir()
 		v := AgentView{
 			PaneID: p.ID, WorkspaceID: p.WorkspaceID, WorkspaceLabel: labels[p.WorkspaceID],
 			Kind: deref(p.Agent), Status: p.AgentStatus, Cwd: cwd, Title: deref(p.Title),
@@ -127,6 +129,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		}
 		var local string
 		local, v.Machine = split(p.ID)
+		v.ProjectPath = projectPathsByMachine[v.Machine][cwd]
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned

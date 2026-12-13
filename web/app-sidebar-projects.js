@@ -55,27 +55,31 @@ collieApp.register(function* (shared) {
   }
 
   // Equal basenames on one machine still belong to distinct repository roots.
-  const projectRootOf = (row) => {
-    const path = String(row.projectDir || row.cwd || "").replace(/\/+$/, "");
-    return path ? shared.repoOf(path) : "";
-  };
+  const projectRootOf = (row) => shared.repoOf(row.projectPath || row.projectDir || row.cwd);
   const projectLabelOf = (row) => {
     const path = projectRootOf(row);
     return path ? (0, shared.base)(path) : t("side.grp.other", "其他");
   };
   const rowProjectKey = (row) => (row.machine || "") + "\n" + (projectRootOf(row) || t("side.grp.other", "其他"));
   const pathSuffix = (path, depth) => path.split("/").filter(Boolean).slice(-depth).join("/");
-  function projectRootsByLegacyKey(rows) {
-    const groups = new Map();
+  function projectRootsByLegacyKey(rows, includeOriginalPaths = false) {
+    const groups = new Map(), originals = new Map();
+    const add = (by, oldKey, project) => {
+      if (!by.has(oldKey)) by.set(oldKey, new Map());
+      by.get(oldKey).set(project.key, project);
+    };
     for (const row of rows || []) {
       const root = projectRootOf(row);
       if (!root) continue;
       const key = rowProjectKey(row), machine = row.machine || "", label = (0, shared.base)(root);
-      const oldKey = machine + "\n" + label;
-      if (!groups.has(oldKey)) groups.set(oldKey, new Map());
-      groups.get(oldKey).set(key, { key, machine, root, label });
+      const project = { key, machine, root, label };
+      if (includeOriginalPaths) {
+        const originalRoot = shared.repoOf(row.projectDir || row.cwd);
+        if (originalRoot) add(originals, machine + "\n" + originalRoot, project);
+      }
+      add(groups, machine + "\n" + label, project);
     }
-    return groups;
+    return includeOriginalPaths ? new Map([...originals, ...groups]) : groups;
   }
   function projectDisplayLabels(rows) {
     const labels = new Map();
@@ -128,7 +132,7 @@ collieApp.register(function* (shared) {
   let prefsMigrationSignature = "";
   function migrateProjectPrefs(rows, sourcesReady) {
     if (!sourcesReady) return;
-    const rootsByLegacyKey = projectRootsByLegacyKey(rows);
+    const rootsByLegacyKey = projectRootsByLegacyKey(rows, true);
     const signature = [...rootsByLegacyKey].map(([key, roots]) => key + "\n" + [...roots.keys()].sort().join("\n")).sort().join("|");
     if (signature === prefsMigrationSignature) return;
     const prefs = readPrefs();

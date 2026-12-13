@@ -282,8 +282,8 @@ collieApp.register(function* (shared) {
     const external = new Map(shared.ext.map((e) => [e.id, e]));
     const eligible = rows.filter((r) => r.kind && r.src !== "hist" &&
       (r.src === "pane" || external.get(r.id)?.can_send || shareHostDown(r.machine)));
-    const fresh = eligible.map(({ id, src, name, kind, machine, cwd, projectDir, surface, bucket, human, rank, t, pinned, presentation }) =>
-      ({ id, src, name, kind, machine, cwd, projectDir, surface, bucket, human, rank, pinned, t: Number(t) || 0, worker: presentation.owned }));
+    const fresh = eligible.map(({ id, src, name, kind, machine, cwd, projectDir, projectPath, surface, bucket, human, rank, t, pinned, presentation }) =>
+      ({ id, src, name, kind, machine, cwd, projectDir, projectPath, surface, bucket, human, rank, pinned, t: Number(t) || 0, worker: presentation.owned }));
     const loaded = (r) => {
       const hub = (0, shared.hubSuffix)(r.machine).slice(1), remoteHub = shared.remote.get(hub);
       if (!hub) return r.src === "ext" ? shared.localExtReady : shared.localShareStateReady;

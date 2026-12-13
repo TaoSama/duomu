@@ -20,6 +20,7 @@ type Ended struct {
 	Kind        string    `json:"kind"` // claude | codex | agy
 	Machine     string    `json:"machine,omitempty"`
 	Cwd         string    `json:"cwd"`
+	ProjectPath string    `json:"project_path,omitempty"`
 	Title       string    `json:"title,omitempty"`
 	Name        string    `json:"name,omitempty"`
 	IsRouter    *bool     `json:"is_router,omitempty"` // nil for records written before roles were stored
@@ -216,8 +217,14 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 	scheds := map[string]map[string]bool{}
 	localClaude := map[string]map[string]bool{}
 	out := make([]*Ended, len(list))
+	localPaths := make(projectPaths)
 	for i, e := range list {
 		cp := *e
+		if cp.Machine == "" {
+			cp.ProjectPath = localPaths.resolve(cp.Cwd)
+		} else {
+			cp.ProjectPath = cachedProjectPaths(cp.Machine)[cp.Cwd]
+		}
 		if cp.Session != "" {
 			switch cp.Kind {
 			case "codex":

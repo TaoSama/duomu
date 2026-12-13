@@ -165,6 +165,34 @@ test("R1 C12-01: project labels use the shortest suffix only for same-machine co
   assert.equal(deepLabels.get("host-a\n/y/common/repo"), "y/common/repo");
 });
 
+test("resolved project paths merge live and historical rows on the same machine", (t) => {
+  const canonical = "/storage/home/developer";
+  const alias = "/home/developer";
+  const rows = [
+    ...Array.from({ length: 9 }, () => ({ src: "pane", cwd: canonical })),
+    ...Array.from({ length: 2 }, () => ({ src: "hist", cwd: alias })),
+  ].map((row) => ({ ...row, machine: "node-a", bucket: "recent", rank: 9, t: 0 }));
+  const { api, saved } = loadModule({ sideProjects: { ["node-a\n" + alias]: { p: true } } });
+  const lifecycle = readFileSync(new URL("../../web/app-sidebar-session-lifecycle.js", import.meta.url), "utf8");
+  const grouping = lifecycle.slice(lifecycle.indexOf("  function sideGroups("), lifecycle.indexOf("  const sessionGroupTitle ="));
+  const sideGroups = vm.runInNewContext(grouping + "\nsideGroups", {
+    repoOf,
+    groupLabel: (_key, fallback) => fallback,
+    shared: { ...api, tilde: (p) => p },
+  });
+  const summary = (input) => Array.from(sideGroups(input, "all").filter((g) => g.project),
+    (g) => [g.label, g.rows.length, g.title]).sort();
+  const before = summary(rows);
+  const fixed = rows.map((row) => row.cwd === alias ? { ...row, projectPath: canonical } : row);
+  const after = summary(fixed);
+  t.diagnostic(`Before: ${JSON.stringify(before)}. After: ${JSON.stringify(after)}.`);
+  assert.deepEqual(before, [["home/developer", 2, alias], ["storage/home/developer", 9, canonical]]);
+  assert.deepEqual(after, [["developer", 11, canonical]]);
+  assert.equal(api.rowProjectKey({ ...fixed.at(-1), machine: "node-b" }), "node-b\n" + canonical);
+  api.migrateProjectPrefs(fixed, true);
+  assert.deepEqual(saved.sideProjects, { ["node-a\n" + canonical]: { p: true } });
+});
+
 test("R1 C12-01: unique legacy project preferences migrate without overwriting new keys", () => {
   const rows = [{ machine: "host-a", cwd: "/work/alpha/repo" }];
   const oldKey = "host-a\nrepo", newKey = "host-a\n/work/alpha/repo";
