@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // A recreated thread has new event sequences, even if its visible count is unchanged.
@@ -27,6 +28,73 @@ func readThreadDeleteSnapshot(db interface {
 		Scan(&thread, &snap.Count, &snap.Trigger, &snap.Entry)
 	snap.Exists = thread || snap.Trigger != 0 || snap.Entry != 0
 	return snap, err
+}
+
+// cancelThreadDraftsTx settles pending continuation drafts whose destination
+// thread is being deleted and ignores their queued draft trigger when it has
+// not been delivered yet. Terminal drafts stay readable by their draft ID.
+func cancelThreadDraftsTx(tx *sql.Tx, thread string, now time.Time) (triggerIDs []string, err error) {
+	rows, err := tx.Query(`SELECT id, data FROM inbox_drafts
+		WHERE status='pending' AND json_extract(data, '$.continuation.thread')=?`, thread)
+	if err != nil {
+		return nil, err
+	}
+	type pendingDraft struct {
+		id     string
+		stored storedInboxDraft
+	}
+	var drafts []pendingDraft
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var stored storedInboxDraft
+		if err := json.Unmarshal([]byte(data), &stored); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		drafts = append(drafts, pendingDraft{id, stored})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for _, draft := range drafts {
+		stored := draft.stored
+		stored.inboxDraft.Status = "error"
+		stored.inboxDraft.Draft = ""
+		stored.inboxDraft.Error = draftThreadCanceled
+		stored.inboxDraft.WaitFor = ""
+		stored.SettledAt = now.Unix()
+		encoded, err := json.Marshal(stored)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`UPDATE inbox_drafts SET status='error', data=? WHERE id=?`, string(encoded), draft.id); err != nil {
+			return nil, err
+		}
+		if stored.Trigger == "" {
+			continue
+		}
+		var trigger Trigger
+		found := false
+		if err := loadRows(tx, `SELECT data FROM triggers WHERE id=? AND status='queued'`, func(t *Trigger) {
+			trigger, found = *t, true
+		}, stored.Trigger); err != nil {
+			return nil, err
+		}
+		if !found || len(trigger.Deliveries) > 0 {
+			continue
+		}
+		triggerIDs = append(triggerIDs, stored.Trigger)
+		trigger.Status = "ignored"
+		if err := writeTrigger(tx, &trigger); err != nil {
+			return nil, err
+		}
+	}
+	return triggerIDs, nil
 }
 
 func deleteThreadRows(tx *sql.Tx, id string, affectedTopics, affectedFiles map[string]bool) ([]string, []OutboxItem, error) {

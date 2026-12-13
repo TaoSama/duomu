@@ -66,7 +66,7 @@ func (h *extHost) queueActionDraft(conv, via, target, prompt string, c *draftCon
 
 func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, receipt string) error {
 	var canceled *Trigger
-	if d.Status == "error" && d.Error == draftExpired {
+	if d.Status == "error" && (d.Error == draftExpired || d.Error == draftThreadCanceled) {
 		generation, err := sp.deliveryTriggerLocked(d.triggerID)
 		if err != nil {
 			return err
@@ -119,7 +119,20 @@ func (sp *Super) commitActionDraftLocked(d *inboxDraft, t *Trigger, th *Thread, 
 
 func (h *extHost) loadDraftLocked(id string) (*inboxDraft, error) {
 	if d := h.drafts[id]; d != nil {
-		return d, nil
+		if d.Status == "pending" && d.continuation != nil {
+			sp := h.sp
+			sp.mu.Lock()
+			gone := sp.st.Threads[d.continuation.Thread] == nil
+			sp.mu.Unlock()
+			if gone {
+				// Thread deletion settled this draft in the database. Drop the
+				// stale in-memory copy and restore the terminal row below.
+				delete(h.drafts, id)
+			}
+		}
+		if d := h.drafts[id]; d != nil {
+			return d, nil
+		}
 	}
 	var d *inboxDraft
 	err := loadRows(h.store.db, `SELECT data FROM inbox_drafts WHERE id=?`, func(row *storedInboxDraft) {
@@ -176,10 +189,17 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 		var th *Thread
 		var receipt string
 		if c := d.continuation; c != nil {
-			t, th = sp.prepareTriggerLocked(inboxDraftResultSource, c.Thread, "collie",
-				fmt.Sprintf("草稿 %s 已结算（%s）。", d.ID, next.Status), "", c.Target, d.ID)
-			t.Immediate, t.DraftRequest = true, c.Request
-			receipt = t.ID
+			if sp.st.Threads[c.Thread] == nil {
+				// The destination thread was deleted while the draft was in
+				// flight. Settle without a continuation trigger so settlement
+				// cannot recreate the thread; the draft stays queryable by ID.
+				next.Status, next.Draft, next.Error, next.WaitFor = "error", "", draftThreadCanceled, ""
+			} else {
+				t, th = sp.prepareTriggerLocked(inboxDraftResultSource, c.Thread, "collie",
+					fmt.Sprintf("草稿 %s 已结算（%s）。", d.ID, next.Status), "", c.Target, d.ID)
+				t.Immediate, t.DraftRequest = true, c.Request
+				receipt = t.ID
+			}
 		}
 		if err := sp.commitActionDraftLocked(next, t, th, receipt); err != nil {
 			return err

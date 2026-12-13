@@ -12,13 +12,14 @@ import (
 )
 
 const (
-	draftThreadPrefix = "draft:"
-	inboxDraftSource  = "inbox-draft"
-	draftTimeout      = 90 * time.Second
-	draftKeep         = 15 * time.Minute
-	draftFastWait     = 250 * time.Millisecond
-	draftContextMsgs  = 15
-	draftContextChars = 4500
+	draftThreadPrefix   = "draft:"
+	inboxDraftSource    = "inbox-draft"
+	draftTimeout        = 90 * time.Second
+	draftKeep           = 15 * time.Minute
+	draftFastWait       = 250 * time.Millisecond
+	draftContextMsgs    = 15
+	draftContextChars   = 4500
+	draftThreadCanceled = "原话题已删除，草稿已取消"
 )
 
 // inboxDraft tracks one in-flight AI reply draft requested from the inbox UI.

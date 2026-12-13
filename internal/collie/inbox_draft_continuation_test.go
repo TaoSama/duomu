@@ -417,6 +417,59 @@ func TestDraftRetryWinsOverTimeoutAndSurvivesHubRestart(t *testing.T) {
 	}
 }
 
+func TestDraftContinuationDiesWithDeletedThread(t *testing.T) {
+	sp, h, fake := newDraftRouterTest(t)
+	c := InboxConv{ID: "larkx:chat", Ext: larkxID, Chat: "chat", Kind: "group"}
+	putLarkActionConv(t, sp, h, c)
+	thread := c.thread()
+	origin := ingestDraftTestRequest(t, sp, extThreadPrefix+larkxID, thread, "original-message")
+	query := installDraftRouter(t, sp, fake, origin)
+	d := decodeDraftAction(t, callDraftAction(t, sp, query,
+		`{"action":"draft_message","args":{"chat":"chat"},"re":"`+origin.ID+`"}`, time.Second))
+	if d.Status != "pending" || d.WaitFor != "event" {
+		t.Fatalf("want deferred continuation draft, got %+v", d)
+	}
+	internal, ok := h.getDraft(d.ID)
+	if !ok || internal.triggerID == "" {
+		t.Fatalf("draft missing queued trigger: %+v", internal)
+	}
+
+	// Persisted drafts outlive the hub process; after restart no router turn
+	// blocks deletion of the destination thread.
+	reopened := reopenDraftHub(t, sp)
+	rh := reopened.s.ext
+	if result, err := reopened.deleteThreads(t.Context(), []string{thread}, nil); err != nil {
+		t.Fatalf("delete thread: %v", err)
+	} else if !slices.Contains(result.Deleted, thread) {
+		t.Fatalf("thread not deleted: %+v", result)
+	}
+
+	// The in-flight draft delivery is canceled together with the thread.
+	generation, err := triggerByID(reopened.db, internal.triggerID)
+	if err != nil || generation == nil || generation.Status != "ignored" {
+		t.Fatalf("draft trigger after thread delete: %+v, %v", generation, err)
+	}
+
+	rh.advanceActionDrafts(time.Now().Add(draftTimeout + time.Second))
+	if reopened.st.Threads[thread] != nil {
+		t.Fatalf("draft settlement revived deleted thread %s", thread)
+	}
+	if receipts := draftReceipts(t, reopened, d.ID); len(receipts) != 0 {
+		t.Fatalf("deleted thread received draft receipts: %+v", receipts)
+	}
+	var triggerCount int
+	if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM triggers WHERE thread=?`, thread).Scan(&triggerCount); err != nil || triggerCount != 0 {
+		t.Fatalf("triggers resurrected on deleted thread: %d, %v", triggerCount, err)
+	}
+
+	// Manual lookup still returns the terminal draft instead of losing it.
+	rec := callDraftAction(t, reopened, "", `{"action":"get_draft","args":{"id":"`+d.ID+`"}}`, time.Second)
+	got := decodeDraftAction(t, rec)
+	if got.Status != "error" || got.Error == "" || got.ID != d.ID {
+		t.Fatalf("manual draft query after delete: %+v", got)
+	}
+}
+
 func TestDedicatedDraftReceipts(t *testing.T) {
 	for _, result := range []string{"success", "failure", "timeout"} {
 		t.Run(result, func(t *testing.T) {

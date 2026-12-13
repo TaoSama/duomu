@@ -210,6 +210,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	affectedTopics := map[string]bool{}
 	affectedFiles := map[string]bool{}
 	var removedOutbox []OutboxItem
+	var canceledDraftTriggers []string
 	for _, id := range result.Deleted {
 		if store != nil {
 			if _, conv, isExternal := channelOf(id); isExternal {
@@ -228,6 +229,11 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		for _, entryID := range entries {
 			entryIDs[entryID] = true
 		}
+		triggerIDs, err := cancelThreadDraftsTx(tx, id, sp.now())
+		if err != nil {
+			return result, err
+		}
+		canceledDraftTriggers = append(canceledDraftTriggers, triggerIDs...)
 	}
 	if err := removeDeletedWorkerLinks(tx, workers, affectedTopics); err != nil {
 		return result, err
@@ -269,6 +275,13 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		}
 		return true
 	})
+	for _, id := range canceledDraftTriggers {
+		for _, t := range sp.st.Triggers {
+			if t.ID == id && t.Status == "queued" {
+				t.Status = "ignored"
+			}
+		}
+	}
 	sp.lateReceipts = slices.DeleteFunc(sp.lateReceipts, func(t *Trigger) bool { return threads[t.Thread] })
 	sp.st.Entries = slices.DeleteFunc(sp.st.Entries, func(e *Entry) bool { return threads[e.Thread] })
 	sp.st.Timers = slices.DeleteFunc(sp.st.Timers, func(timer *Timer) bool { return threads[timer.Thread] })
