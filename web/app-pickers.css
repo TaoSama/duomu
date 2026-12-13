@@ -55,7 +55,9 @@ select.picked { display: none; }
 .po .pl > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .po small { font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-desc); }
 .po .ck { width: 14px; height: 14px; flex: none; color: var(--fg); visibility: hidden; }
-.po.on .ck { visibility: visible; }
+.po.on .ck, .po .ck.pn { visibility: visible; }
+.po .ck.pn { color: var(--t-icon); }
+.po.pk { color: var(--t-secondary); }
 .po.on { font-weight: var(--fw-medium); }
 .pick-back { position: fixed; inset: 0; z-index: 69; background: var(--scrim); animation: pick-fade .15s; }
 @keyframes pick-fade { from { opacity: 0; } }

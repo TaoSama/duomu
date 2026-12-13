@@ -78,11 +78,10 @@
           <div class="cbar">
             <button type="button" class="icon-btn attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
             <div class="chips">
-            <button type="button" class="pick chip" id="t-router" data-router-picker="switch" data-i18n-title="collie.switchMain" data-i18n-aria="collie.switchMain" title="切换 Collie 主 Agent" aria-label="切换 Collie 主 Agent"><span class="pv"><span class="pt">Collie</span></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+            <button type="button" class="pick chip" id="t-router" data-router-picker="switch" data-i18n-title="collie.switchMain" data-i18n-aria="collie.switchMain" title="切换 Collie 的 Agent" aria-label="切换 Collie 的 Agent"><span class="pv"><span class="pt">Collie</span></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
             <span class="cbar-label" data-i18n="collie.dispatch" data-i18n-title="collie.dispatchTitle" title="Collie 把这条消息里的活派给谁：哪台电脑、哪个 agent、什么模型。Collie 自己用的模型显示在页面顶部">派活</span>
             <select id="t-machine" data-pick="chip" data-i18n-pick-title="collie.pickMachine" data-i18n-title="collie.pickMachine" data-title="这次在哪台电脑上做" title="这次在哪台电脑上做"></select>
-            <select id="t-kind" data-pick="chip" data-i18n-pick-title="collie.pickKind" data-i18n-title="collie.pickKind" data-title="这次派哪个 agent" title="这次派哪个 agent"></select>
-            <select id="t-model" data-pick="chip" data-i18n-pick-title="collie.pickModel" data-i18n-title="collie.pickModel" data-title="这次用哪个模型" title="这次用哪个模型"></select>
+            <select id="t-kind" data-pick="chip" data-drill data-i18n-pick-title="collie.pickKind" data-i18n-title="collie.pickKind" data-title="这次派哪个 agent、用什么模型" title="这次派哪个 agent、用什么模型"></select>
             <select id="t-effort" data-pick="chip" data-i18n-pick-title="collie.pickEffort" data-i18n-title="collie.pickEffort" data-title="思考强度" title="思考强度"></select>
             </div>
             <span class="spacer"></span>

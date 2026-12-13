@@ -108,7 +108,9 @@ collieApp.register(function* (shared) {
     const router = shared.sup.router || {};
     const currentMachine = router.machine || "";
     const currentKind = (0, shared.aliasKind)((0, shared.shortKind)(router.kind || "claude"));
-    const title = mode === "recovery" ? (globalThis.CollieI18n?.t("chat.switchRetry") ?? "换 Agent 重试") : mode === "start" ? (globalThis.CollieI18n?.t("chat.pickAgentStart") ?? "选择 Agent 启动") : (globalThis.CollieI18n?.t("collie.menuSwitchAgent") ?? "切换 Agent");
+    // Every way to change Collie's agent (the menu, the composer, an error's
+    // retry) names it alike; only starting a stopped Collie reads differently.
+    const title = mode === "start" ? (globalThis.CollieI18n?.t("chat.pickAgentStart") ?? "选择 Agent 启动") : (globalThis.CollieI18n?.t("collie.switchMain") ?? "切换 Collie 的 Agent");
     (0, shared.$)("#router-picker-title").textContent = title;
     const note = !router.alive ? (globalThis.CollieI18n?.t("menu.noteNotAlive") ?? "Collie 会按所选选项启动，并读取已有的记忆。")
       : mode === "recovery" && router.problem ? (globalThis.CollieI18n?.t("menu.noteRecovery") ?? "Collie 会同步已有记忆，再按所选选项开启新会话。旧对话仍可翻看。")

@@ -397,67 +397,70 @@ collieApp.register(function* (shared) {
     if (shared.runOpen) (0, shared.$)("#run-composer")._selectDraft();
     (0, shared.$)("#super-input")._slashPrefetch?.();
   }
-  // One picker for the agent and its alias: each agent heads a group, itself
-  // (no alias) first, then this computer's aliases for it. The default alias
-  // goes with the default kind, as the model does.
+  // One two-level picker for the agent, its alias and the model: each agent
+  // is a group holding this computer's aliases for it, then its models
+  // without an alias. The chip reads "alias · model", or "agent · model".
   let aliasSeq = 0;
-  async function renderAliasChip() {
+  async function renderAliasChip(refresh = false) {
     const seq = ++aliasSeq, authVersion = settingsAuthVersion(), defaults = targetDefault;
     if (!defaults) return;
     const t = targetNow(), sel = (0, shared.$)("#t-kind");
-    const all = await aliasesOn(t.machine);
+    const [all, infos] = await Promise.all([aliasesOn(t.machine),
+      Promise.all(shared.AGENT_KINDS.map(([k]) => modelsFor(k, t.machine, refresh && k === t.kind)))]);
     if (seq !== aliasSeq || authVersion !== settingsAuthVersion() || defaults !== targetDefault) return;
     const list = aliasesOfKind(all, aliasKind(t.kind)), want = keptAlias(all, list, t.alias);
     // What is sent is what shows: an alias this agent doesn't have is dropped.
     if (target?.alias !== undefined && target.alias !== want) { target.alias = want; renderModelChips(); }
-    sel._list = all;
-    const html = agentAliasOpts(t, want, all, (0, shared.machineChoices)(t.machine).find((m) => m.id === t.machine)?.agents, defaults.kind);
+    const info = infos[shared.AGENT_KINDS.findIndex(([k]) => k === t.kind)];
+    setModelRetry(sel, info, () => renderAliasChip(true));
+    const html = agentModelOpts({ ...t, alias: want }, all, (0, shared.machineChoices)(t.machine).find((m) => m.id === t.machine)?.agents, infos);
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
-    sel.value = want ? `${t.kind}:${want}` : t.kind;
     (0, shared.syncPick)(sel);
+    const { model, d } = modelNow({ ...t, alias: want });
     const def = keptAlias(all, list, t.kind === defaults.kind ? defaults.alias : "");
-    sel._pick?.classList.toggle("changed", t.kind !== defaults.kind || want !== def);
+    sel._pick?.classList.toggle("changed", t.kind !== defaults.kind || want !== def || (!want && model !== d.model));
   }
-  function agentAliasOpts(t, want, all, have, defaultKind) {
-    const opt = (value, attrs, label) => `<option value="${(0, shared.esc)(value)}" ${attrs}${value === (want ? `${t.kind}:${want}` : t.kind) ? " selected" : ""}>${(0, shared.esc)(label)}</option>`;
-    return shared.AGENT_KINDS.map(([k, l]) => {
-      const missing = Array.isArray(have) && !have.includes(k), off = missing && k !== t.kind ? "disabled" : "";
-      const sub = [missing ? (globalThis.CollieI18n?.t("launch.notInstalledShort") ?? "这台电脑没装") : "", k === defaultKind ? (globalThis.CollieI18n?.t("mach.default") ?? "默认") : ""].filter(Boolean).join(" · ");
+  function agentModelOpts(t, all, have, infos) {
+    const now = modelNow(t), defLbl = globalThis.CollieI18n?.t("mach.default") ?? "默认";
+    const noAlias = globalThis.CollieI18n?.t("picker.noAlias") ?? "不用 alias";
+    const opt = (k, attrs, value, label, short, on) => `<option value="${(0, shared.esc)(k + ":" + value)}" data-kind="${k}" data-glyph="${k}" data-short="${(0, shared.esc)(short)}" ${attrs}${on ? " selected" : ""}>${(0, shared.esc)(label)}</option>`;
+    return shared.AGENT_KINDS.map(([k, l], i) => {
+      const info = infos[i] || {}, own = k === t.kind;
+      const missing = Array.isArray(have) && !have.includes(k), off = missing && !own ? "disabled" : "";
       const list = aliasesOfKind(all, aliasKind(k));
-      if (k === t.kind && want && !list.some((a) => a.name === want)) list.unshift({ name: want, kind: k, missing: true });
-      return `<optgroup label="${(0, shared.esc)(l)}">${opt(k, `data-glyph="${k}" data-short="${shared.KIND_LABEL[k]}" ${sub ? `data-sub="${(0, shared.esc)(sub)}"` : ""} ${off}`, l)}`
-        + list.map((a) => opt(`${k}:${a.name}`, `data-glyph="${k}" data-sub="${(0, shared.esc)(a.missing ? (globalThis.CollieI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到") : aliasSub(a) || l)}" ${off}`, a.name)).join("") + "</optgroup>";
+      if (own && t.alias && !list.some((a) => a.name === t.alias)) list.unshift({ name: t.alias, kind: k, missing: true });
+      const runs = (id) => modelName(id || info.default || "") || (globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型");
+      const aliases = list.map((a) => opt(k, `data-alias="${(0, shared.esc)(a.name)}" data-sec="Alias" data-sub="${(0, shared.esc)(a.missing ? (globalThis.CollieI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到") : aliasSub(a) || l)}"`,
+        "a:" + a.name, a.name, `${a.name} · ${runs(aliasRuns(a))}`, own && a.name === t.alias)).join("");
+      // Without an alias: the agent's own default (unless a dispatch default
+      // names a model), then its list; the picked model stays listed.
+      const d = own ? now.d : modelDefaults({ kind: k }), model = own ? now.model : d.model;
+      const ms = [...(info.models || [])];
+      if (model && !ms.some((m) => m.id === model)) ms.unshift({ id: model });
+      const bare = own && !t.alias, attrs = (id) => `data-alias="" data-model="${(0, shared.esc)(id)}" data-sec="${(0, shared.esc)(noAlias)}"`;
+      const models = (d.model ? "" : opt(k, `${attrs("")} data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("picker.agentOwnDefault") ?? "agent 自己的设置 · 默认")}"`, "m:",
+        info.default ? (globalThis.CollieI18n?.t("launch.defaultWith", { v: modelName(info.default) }) ?? ("默认（" + modelName(info.default) + "）")) : defLbl,
+        `${shared.KIND_LABEL[k]} · ${runs("")}`, bare && !model))
+        + ms.map((m) => opt(k, `${attrs(m.id)} data-sub="${(0, shared.esc)((modelName(m.id) !== m.id ? m.id : "") + (m.id === d.model ? " · " + defLbl : ""))}"`,
+          "m:" + m.id, modelName(m.id), `${shared.KIND_LABEL[k]} · ${modelName(m.id)}`, bare && m.id === model)).join("");
+      const sub = missing ? (globalThis.CollieI18n?.t("launch.notInstalledShort") ?? "这台电脑没装")
+        : own ? (t.alias ? `${t.alias} · ${runs(aliasRuns(list.find((a) => a.name === t.alias)))}` : `${noAlias} · ${runs(model)}`) : "";
+      return `<optgroup label="${(0, shared.esc)(l)}" data-glyph="${k}"${sub ? ` data-sub="${(0, shared.esc)(sub)}"` : ""}${off ? " disabled" : ""}>${aliases}${models}</optgroup>`;
     }).join("");
   }
   // The default model and effort belong to the default kind of agent; any
   // other kind starts from that agent's own settings.
   const modelDefaults = (t) => t.kind === targetDefault.kind ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.alias ? "" : t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
+  // The effort chip follows the model the agent and alias picker settled on.
   let chipSeq = 0;
-  async function renderModelChips(refresh = false) {
+  async function renderModelChips() {
     const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
-    const mSel = (0, shared.$)("#t-model"), eSel = (0, shared.$)("#t-effort");
-    const context = JSON.stringify([t.machine, t.kind, t.alias]);
-    if (mSel._modelContext !== context) {
-      mSel._modelContext = context;
-      setModelRetry(mSel, null);
-    }
-    const [info, a] = await Promise.all([modelsFor(t.kind, t.machine, refresh), aliasNamed(t.machine, t.alias)]);
+    const eSel = (0, shared.$)("#t-effort");
+    const [info, a] = await Promise.all([modelsFor(t.kind, t.machine), aliasNamed(t.machine, t.alias)]);
     if (seq !== chipSeq) return;
-    setModelRetry(mSel, info, () => renderModelChips(true));
-    const list = [...(info.models || [])];
-    if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
     const defLbl = globalThis.CollieI18n?.t("mach.default") ?? "默认";
-    const mark = (v, dv) => (v === dv ? " · " + defLbl : "");
-    if (!followAlias(mSel, a, info)) {
-      const defModelLbl = globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型";
-      const defModelText = info.default ? (globalThis.CollieI18n?.t("launch.defaultWith", { v: modelName(info.default) }) ?? ("默认（" + modelName(info.default) + "）")) : defLbl;
-      let html = d.model ? "" : `<option value="" data-short="${(0, shared.esc)(info.default ? modelName(info.default) : defModelLbl)}" data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("picker.agentOwnDefault") ?? "agent 自己的设置 · 默认")}">${(0, shared.esc)(defModelText)}</option>`;
-      html += list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)(modelName(m.id))}" data-sub="${(0, shared.esc)((modelName(m.id) !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${(0, shared.esc)(modelName(m.id))}</option>`).join("");
-      if (mSel._html !== html) { mSel._html = html; mSel.innerHTML = html; }
-      mSel.value = model;
-    }
-    const cur = list.find((m) => m.id === (a ? aliasRuns(a) : model));
+    const cur = (info.models || []).find((m) => m.id === (a ? aliasRuns(a) : model));
     const effs = effortsOf(info, cur);
     const eff = effs.includes(effort) ? effort : "";
     const defE = d.effort || info.default_effort || "";
@@ -469,8 +472,7 @@ collieApp.register(function* (shared) {
     if (eSel._html !== ehtml) { eSel._html = ehtml; eSel.innerHTML = ehtml; }
     eSel.value = eff === d.effort ? "" : eff;
     eSel.hidden = effs.length === 0;
-    (0, shared.syncPick)(mSel); (0, shared.syncPick)(eSel);
-    mSel._pick?.classList.toggle("changed", !a && model !== d.model);
+    (0, shared.syncPick)(eSel);
     eSel._pick?.classList.toggle("changed", eff !== d.effort && eff !== "");
   }
   // More model names known (another list came in): redraw where they show.
@@ -489,13 +491,15 @@ collieApp.register(function* (shared) {
   (0, shared.$)("#t-machine").addEventListener("change", (e) => { pick({ machine: e.target.value }); renderTarget(); });
   // "kind" or "kind:alias". An alias brings the model and effort it pins; one
   // that pins none (or none at all) goes back to the defaults.
-  (0, shared.$)("#t-kind").addEventListener("change", (e) => {
-    const v = e.target.value, i = v.indexOf(":"), kind = i < 0 ? v : v.slice(0, i), name = i < 0 ? "" : v.slice(i + 1);
-    const a = (e.target._list || []).find((x) => x.name === name);
-    pick({ kind, alias: name, model: undefined, effort: a?.effort || undefined });
+  // An alias brings the effort it pins (none: back to the defaults); another
+  // model of the same agent keeps the effort picked.
+  (0, shared.$)("#t-kind").addEventListener("change", async (e) => {
+    const { kind, alias = "", model } = e.target.selectedOptions[0]?.dataset || {}, t = targetNow();
+    if (!kind) return;
+    const a = alias ? await aliasNamed(t.machine, alias) : null;
+    pick({ kind, alias, model: alias ? undefined : model, ...(kind !== t.kind || alias || t.alias ? { effort: a?.effort || undefined } : {}) });
     renderTarget();
   });
-  (0, shared.$)("#t-model").addEventListener("change", (e) => { pick({ model: e.target.value }); renderModelChips(); });
   (0, shared.$)("#t-effort").addEventListener("change", (e) => { pick({ effort: e.target.value || modelDefaults(targetNow()).effort }); renderModelChips(); });
   const targetNow = () => {
     const d = targetDefault || { machine: "", kind: "claude", model: "", effort: "", alias: "" };

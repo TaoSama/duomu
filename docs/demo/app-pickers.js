@@ -53,11 +53,18 @@ collieApp.register(function* (shared) {
     });
     syncPick(sel);
   }
-  function openPick(sel) {
+  // A select marked data-drill opens one level at a time: its groups first,
+  // then the picked group's options under a row that leads back. A group may
+  // carry data-glyph and data-sub like an option; an option's data-sec heads
+  // the run of options that share it.
+  const CHEVRON_NEXT = `<svg class="ck pn" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>`;
+  function openPick(sel, group) {
     if (!sel.isConnected) return false;
     if (pickOpen !== sel) closePick();
     (0, shared.closeAttach)();
     pickOpen = sel;
+    const drill = "drill" in sel.dataset;
+    sel._group = drill ? group ?? null : null;
     // A modal <dialog> sits in the top layer, above any z-index: the menu has
     // to live inside it to show.
     const host = sel.closest("dialog[open]") || document.body;
@@ -67,9 +74,24 @@ collieApp.register(function* (shared) {
     const row = (o) => `<button type="button" class="po${o.selected ? " on" : ""}" role="option" aria-selected="${o.selected}" data-i="${o.index}" ${o.disabled ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
       ${optIcon(o) || iconGap}<span class="pl"><span>${(0, shared.esc)(o.textContent)}</span>${o.dataset.sub ? `<small>${(0, shared.esc)(o.dataset.sub)}</small>` : ""}</span>
       <svg class="ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
-    let html = sel.dataset.title ? `<div class="ph">${(0, shared.esc)(sel.dataset.title)}</div>` : "";
-    for (const c of sel.children) {
-      html += c.tagName === "OPTGROUP" ? `<div class="ph">${(0, shared.esc)(c.label)}</div>` + [...c.children].map(row).join("") : row(c);
+    let html = sel.dataset.title && sel._group === null ? `<div class="ph">${(0, shared.esc)(sel.dataset.title)}</div>` : "";
+    const groups = [...sel.children].filter((c) => c.tagName === "OPTGROUP");
+    if (drill && sel._group === null) {
+      html += groups.map((g, gi) => `<button type="button" class="po${g.contains(sel.selectedOptions[0]) ? " on" : ""}" data-g="${gi}" aria-haspopup="listbox" ${g.disabled ? "disabled" : ""}>
+        ${optIcon(g) || iconGap}<span class="pl"><span>${(0, shared.esc)(g.label)}</span>${g.dataset.sub ? `<small>${(0, shared.esc)(g.dataset.sub)}</small>` : ""}</span>${CHEVRON_NEXT}</button>`).join("");
+    } else if (drill) {
+      const g = groups[sel._group];
+      html += `<button type="button" class="po pk" data-back><span class="pi"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span><span class="pl"><span>${(0, shared.esc)(g.label)}</span></span></button>`;
+      let sec;
+      for (const o of g.children) {
+        if (o.dataset.sec && o.dataset.sec !== sec) html += `<div class="ph">${(0, shared.esc)(o.dataset.sec)}</div>`;
+        sec = o.dataset.sec;
+        html += row(o);
+      }
+    } else {
+      for (const c of sel.children) {
+        html += c.tagName === "OPTGROUP" ? `<div class="ph">${(0, shared.esc)(c.label)}</div>` + [...c.children].map(row).join("") : row(c);
+      }
     }
     if (sel._modelRetry) {
       html += `<button type="button" class="po" role="option" aria-selected="false" data-model-retry>
@@ -94,9 +116,9 @@ collieApp.register(function* (shared) {
       pickPop.style.left = left + "px";
       pickPop.style.top = Math.max(8, top) + "px";
     }
-    ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled])", pickPop))?.focus({ preventScroll: true });
+    ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled]):not([data-back])", pickPop) || (0, shared.$)(".po", pickPop))?.focus({ preventScroll: true });
     (0, shared.$)(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
-    (0, shared.trackOverlay)(pickPop, () => openPick(sel), closePick);
+    (0, shared.trackOverlay)(pickPop, () => openPick(sel, sel._group), closePick);
   }
   function closePick(refocus) {
     if (!pickOpen) return;
@@ -112,13 +134,17 @@ collieApp.register(function* (shared) {
     const o = e.target.closest(".po");
     if (!o || !pickOpen) return;
     const sel = pickOpen;
+    if (o.dataset.g !== undefined || o.hasAttribute("data-back")) {
+      openPick(sel, o.hasAttribute("data-back") ? null : +o.dataset.g);
+      return;
+    }
     if (o.hasAttribute("data-model-retry")) {
       if (!sel._modelRetry) return;
       o.disabled = true;
       o.querySelector(".pl > span").textContent = globalThis.CollieI18n?.t("pick.loadingModels") ?? "正在加载模型…";
       await sel._modelRetry.load();
       if (pickOpen === sel) {
-        if (sel.isConnected && !sel.hidden && !sel.disabled) openPick(sel);
+        if (sel.isConnected && !sel.hidden && !sel.disabled) openPick(sel, sel._group);
         else closePick();
       }
       return;
@@ -137,7 +163,9 @@ collieApp.register(function* (shared) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
-    } else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closePick(true); }
+    } else if (e.key === "ArrowLeft" && pickOpen?._group != null) { e.preventDefault(); openPick(pickOpen, null); }
+    else if (e.key === "ArrowRight" && document.activeElement?.dataset.g !== undefined) { e.preventDefault(); document.activeElement.click(); }
+    else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closePick(true); }
   });
   pickBack.addEventListener("click", () => closePick());
   document.addEventListener("mousedown", (e) => {

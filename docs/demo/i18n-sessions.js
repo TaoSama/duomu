@@ -515,6 +515,7 @@
     "picker.aliasModelTitle": ["alias {name} 用的模型{id}，在 alias 里改", "Model for alias {name}{id} (edit in alias)"],
     "picker.dispatchDefault": ["派活默认", "Dispatch default"],
     "picker.agentOwnDefault": ["agent 自己的设置 · 默认", "Agent's own default · Default"],
+    "picker.noAlias": ["不用 alias", "No alias"],
 
     // Share sheet
     "share.title": ["放进会话草稿", "Send to session draft"],

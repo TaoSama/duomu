@@ -29,15 +29,19 @@ function aliasFixture({ target: t = { machine: "machine-a", kind: "claude", alia
     KIND_LABEL: { claude: "claude", codex: "codex", agy: "antigravity" },
     esc: (v) => String(v),
     aliasSub: (a) => a.model || "",
+    aliasRuns: (a) => a?.model || "",
+    modelName: (id) => id,
+    modelsFor: (kind) => Promise.resolve({ default: { claude: "Sonnet", codex: "GPT-6.2-Sol", agy: "" }[kind], models: kind === "codex" ? [{ id: "GPT-6.2-Sol" }, { id: "GPT-6.2-Mini" }] : [] }),
+    setModelRetry: () => {},
     syncPick: () => picks.push("sync"),
     renderModelChips: () => picks.push("models"),
   };
   const start = source.indexOf("  let aliasSeq = 0;");
-  const end = source.indexOf("  // The default model and effort", start);
+  const end = source.indexOf("  // The effort chip follows", start);
   assert.ok(start >= 0 && end > start);
   vm.runInNewContext(`
     let signOutVersion = 0;
-    let targetDefault = { kind: "claude", alias: "" };
+    let targetDefault = { kind: "claude", alias: "", model: "", effort: "" };
     let target = { alias: ${JSON.stringify(pickedAlias)} };
     function settingsAuthVersion() { return signOutVersion; }
     ${source.slice(start, end)}
@@ -65,25 +69,26 @@ async function assertStaleResponseIgnored(invalidate) {
   assert.equal(f.sel._html, null);
 }
 
-test("the agent picker groups each agent with its aliases on that computer", async () => {
+test("the agent picker groups each agent's aliases and models under it", async () => {
   const f = aliasFixture({ target: { machine: "machine-a", kind: "codex", alias: "cx" } });
   const rendering = f.render();
-  f.resolveAliases([{ name: "ccl5", kind: "claude", model: "Opus 5.5" }, { name: "cx", kind: "codex", model: "GPT-6.1-Sol" }]);
+  f.resolveAliases([{ name: "ccl5", kind: "claude", model: "Opus 5.5" }, { name: "cx", kind: "codex", model: "GPT-6.2-Sol" }]);
   await rendering;
   const html = f.sel._html;
-  assert.match(html, /<optgroup label="Claude"><option value="claude"[^>]*>Claude<\/option><option value="claude:ccl5"[^>]*>ccl5<\/option><\/optgroup>/);
-  assert.match(html, /<option value="codex:cx"[^>]* selected>cx<\/option>/);
-  assert.match(html, /<optgroup label="Antigravity"><option value="agy"[^>]*disabled/, "an agent that computer lacks stays listed but cannot be picked");
-  assert.equal(f.sel.value, "codex:cx");
+  assert.match(html, /<optgroup label="Claude" data-glyph="claude"><option value="claude:a:ccl5"[^>]*data-sec="Alias"[^>]*>ccl5<\/option><option value="claude:m:"[^>]*data-short="claude · Sonnet"/);
+  assert.match(html, /<optgroup label="Codex" data-glyph="codex" data-sub="cx · GPT-6.2-Sol">/, "the open agent's row says what is picked in it");
+  assert.match(html, /<option value="codex:a:cx"[^>]*data-short="cx · GPT-6.2-Sol"[^>]* selected>cx<\/option>/);
+  assert.match(html, /<option value="codex:m:GPT-6.2-Mini"[^>]*data-model="GPT-6.2-Mini"[^>]*data-sec="不用 alias"/);
+  assert.match(html, /<optgroup label="Antigravity" data-glyph="agy" data-sub="[^"]+" disabled>/, "an agent that computer lacks stays listed but cannot be opened");
 });
 
-test("an agent without an alias is picked as the bare agent", async () => {
-  const f = aliasFixture({ target: { machine: "machine-a", kind: "claude", alias: "" } });
+test("without an alias the picked model shows under the agent's name", async () => {
+  const f = aliasFixture({ target: { machine: "machine-a", kind: "codex", alias: "", model: "GPT-6.2-Mini" } });
   const rendering = f.render();
-  f.resolveAliases([{ name: "ccl5", kind: "claude" }]);
+  f.resolveAliases([{ name: "cx", kind: "codex" }]);
   await rendering;
-  assert.equal(f.sel.value, "claude");
-  assert.match(f.sel._html, /<option value="claude"[^>]* selected>Claude<\/option>/);
+  assert.match(f.sel._html, /<option value="codex:m:GPT-6.2-Mini"[^>]*data-short="codex · GPT-6.2-Mini"[^>]* selected>/);
+  assert.doesNotMatch(f.sel._html, /value="codex:a:cx"[^>]* selected/);
 });
 
 test("an alias response from the previous auth generation cannot render", async () => {
