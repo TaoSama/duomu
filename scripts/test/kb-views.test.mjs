@@ -183,13 +183,17 @@ function kbArchiveSwitchHarness() {
   const a = { object_id: "a", kind: "topic", title: "A", status: "active", private: false, updated_at: 1 };
   const b = { object_id: "b", kind: "topic", title: "B", status: "active", private: false, updated_at: 2 };
   const c = { object_id: "c", kind: "topic", title: "C", status: "active", private: false, updated_at: 3 };
+  const d = { object_id: "d", kind: "topic", title: "D", status: "active", private: false, updated_at: 4 };
   ctx.routes["/api/kb/entries/a"] = () => ({
-    entry: a, provenance: [], links: [{ to: "c", relation: "related", state: "active" }],
+    entry: a, provenance: [], links: [
+      { to: "c", relation: "related", state: "active" },
+      { to: "d", relation: "related", state: "excluded" },
+    ],
   });
   ctx.routes["/api/kb/entries/a/summary"] = () => ({ summary: "" });
   ctx.routes["/api/kb/entries/b"] = () => ({ entry: b, provenance: [], links: [] });
   ctx.routes["/api/kb/entries/b/summary"] = () => ({ summary: "" });
-  ctx.shared.kbState.entries = [a, b, c];
+  ctx.shared.kbState.entries = [a, b, c, d];
   ctx.shared.kbState.selectedId = "a";
   return {
     ...ctx,
@@ -198,7 +202,7 @@ function kbArchiveSwitchHarness() {
   };
 }
 
-test("unlink stays bound to the rendered archive after selection moves", async () => {
+test("unlink and reallow stay bound to the rendered archive after selection moves", async () => {
   const ctx = kbArchiveSwitchHarness();
   await ctx.renderA();
   const col = ctx.hosts.get("kb-detail-col");
@@ -208,17 +212,31 @@ test("unlink stays bound to the rendered archive after selection moves", async (
     dataset: { kbUnlink: "c", kbFrom: "a", relation: "related" },
     closest(selector) { return selector === "button" ? oldUnlink : null; },
   };
+  const oldReallow = {
+    disabled: false,
+    dataset: { kbReallow: "d", kbFrom: "a", relation: "related" },
+    closest(selector) { return selector === "button" ? oldReallow : null; },
+  };
   const renderingB = ctx.renderB();
   ctx.shared.kbState.selectedId = "b";
   await renderingB;
   await ctx.click(oldUnlink);
+  await ctx.click(oldReallow);
 
-  const request = ctx.calls.find(([path]) => path === "/api/kb/links/exclude");
-  assert.ok(request, "unlink request was sent");
-  assert.equal(request[1].body.from_id, "a");
-  assert.equal(request[1].body.to_id, "c");
-  assert.equal(request[1].body.relation, "related");
+  const exclude = ctx.calls.find(([path]) => path === "/api/kb/links/exclude");
+  assert.ok(exclude, "unlink request was sent");
+  assert.equal(exclude[1].body.from_id, "a");
+  assert.equal(exclude[1].body.to_id, "c");
+  assert.equal(exclude[1].body.relation, "related");
+  const reallow = ctx.calls.find(([path]) => path === "/api/kb/links/reallow");
+  assert.ok(reallow, "reallow request was sent");
+  assert.equal(reallow[1].body.from_id, "a");
+  assert.equal(reallow[1].body.to_id, "d");
+  assert.equal(reallow[1].body.relation, "related");
   assert.match(panelA, /data-kb-unlink="c" data-kb-from="a"/);
+  assert.match(panelA, /data-kb-reallow="d" data-kb-from="a"/);
+  assert.equal(ctx.calls.filter(([path]) => path === "/api/kb/entries/b").length, 1,
+    "acting on A does not refresh the newly selected B");
 });
 
 test("loading the next archive disables old entry actions but leaves back navigation enabled", async () => {
@@ -242,13 +260,18 @@ test("loading the next archive disables old entry actions but leaves back naviga
   assert.match(col.innerHTML, /kb-d-title">B</);
 });
 
-test("a failed detail load keeps the back-to-list control", async () => {
+test("a first failed detail load keeps a working back-to-list control", async () => {
   const ctx = kbArchiveSwitchHarness();
   ctx.routes["/api/kb/entries/b"] = () => { throw new Error("offline"); };
+  ctx.shared.kbState.mobileDetail = true;
   await ctx.shared.renderKBDetail("b");
   const html = ctx.hosts.get("kb-detail-col").innerHTML;
   assert.match(html, /data-kb-back/);
   assert.match(html, /offline/);
+
+  const back = { dataset: { kbBack: "" }, closest: (selector) => selector === "button" ? back : null };
+  await ctx.click(back);
+  assert.equal(ctx.shared.kbState.mobileDetail, false);
 });
 
 test("moving to trash posts the new soft-delete route and restore reverses it", async () => {

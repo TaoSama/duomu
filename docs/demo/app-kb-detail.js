@@ -101,6 +101,8 @@ collieApp.register(function* (shared) {
     const col = shared.$("#kb-detail-col");
     if (!col) return;
     if (!id) return renderOffline(q);
+    // Error panels also carry navigation, so bind before the first await.
+    bindDelegated();
     // The previous archive stays visible until the new one is ready. Disable
     // actions tied to the rendered entry, but keep navigation back to the list.
     col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask]")
@@ -186,7 +188,6 @@ collieApp.register(function* (shared) {
         delete material.dataset.loaded;
       }
     });
-    bindDelegated();
   }
 
   async function renderLinks(links, excluded, currentID, q) {
