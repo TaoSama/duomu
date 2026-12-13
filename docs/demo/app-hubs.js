@@ -46,6 +46,7 @@ collieApp.register(function* (shared) {
     return out;
   }
   async function api(path, opts = {}) {
+    const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
     const r = routeReq(path, opts.body, opts.hub);
     const headers = opts.body ? { "Content-Type": "application/json" } : {};
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
@@ -71,7 +72,9 @@ collieApp.register(function* (shared) {
       try { data = await res.json(); } catch { badJSON = true; }
     }
     if (res.status === 401) {
-      if (!r.hub) (0, shared.showLogin)();
+      const currentAuthVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
+      // Only the session that started this request may trigger the login transition.
+      if (!r.hub && authVersion === currentAuthVersion) (0, shared.showLogin)();
       throw Object.assign(new Error(r.hub ? (globalThis.CollieI18n?.t("hub.unrecognized", { name: r.hub.name }) ?? `${r.hub.name} 不认这个浏览器了，在「设备」里重新添加它`) : "unauthorized"), { status: res.status });
     }
     if (!res.ok) {

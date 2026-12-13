@@ -85,7 +85,12 @@ function loadReaderHarness() {
     "app-lark-artifact-launch.js",
     "app-lark-artifact-reader.js",
   ]) {
-    vm.runInContext(readFileSync(path.join(web, name), "utf8"), context, { filename: name });
+    let source = readFileSync(path.join(web, name), "utf8");
+    if (name === "app-lark-artifact-reader.js") {
+      source = source.replace("globalThis.collieLarkReader = {",
+        "globalThis.__testDefaultLoadMessage = defaultLoadMessage;\n  globalThis.collieLarkReader = {");
+    }
+    vm.runInContext(source, context, { filename: name });
   }
   return {
     context, body, created,
@@ -341,4 +346,37 @@ test("mobile APP button uses the app link while browser button stays independent
   const browser = h.created.filter((n) => n.tagName === "A" && n.clicked > 0).at(-1);
   assert.match(browser.href, /lk_jump_to_browser=true/);
   assert.notEqual(browser.href, launched.href);
+});
+
+test("default source loader never reports unavailable history as a deleted message", async () => {
+  for (const flags of [{ history_unavailable: true }, { history_connecting: true }]) {
+    const h = loadReaderHarness();
+    h.context.fetch = async () => ({ ok: true, json: async () => ({ msgs: [], history: { next: "" }, ...flags }) });
+    await assert.rejects(h.context.__testDefaultLoadMessage("larkx:chat", "om1"), /history/i);
+  }
+});
+
+test("default source loader reports a remaining cursor at the page limit", async () => {
+  const h = loadReaderHarness();
+  let calls = 0;
+  h.context.fetch = async () => {
+    calls++;
+    return { ok: true, json: async () => ({ msgs: [], history: { next: `cursor-${calls}` } }) };
+  };
+  await assert.rejects(h.context.__testDefaultLoadMessage("larkx:chat", "om-old"), /page|history/i);
+  assert.equal(calls, 12);
+});
+
+test("default source loader returns null only after complete pagination and finds mounted API messages", async () => {
+  const h = loadReaderHarness();
+  let calls = 0;
+  h.context.fetch = async () => {
+    calls++;
+    return { ok: true, json: async () => ({ msgs: [], history: { next: "" } }) };
+  };
+  assert.equal(await h.context.__testDefaultLoadMessage("larkx:chat", "om-missing"), null);
+  assert.equal(calls, 1);
+
+  h.context.fetch = async () => ({ ok: true, json: async () => ({ msgs: [{ id: "om1" }], history: { next: "" } }) });
+  assert.deepEqual(await h.context.__testDefaultLoadMessage("larkx:chat", "om1"), { id: "om1" });
 });
