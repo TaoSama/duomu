@@ -77,6 +77,7 @@ test("starting and error states render clear fallbacks", () => {
   assert.match(starting, /启动中/);
   const failed = hs.render([{ id: "e", name: "E", state: "error", error: "timeout" }]);
   assert.match(failed, /timeout/);
+  assert.match(failed, /class="hs-err" data-hs-key="error"/);
 });
 
 test("pinned state renders pin badge, scrim, and close button", () => {
