@@ -96,10 +96,11 @@
       data.kb_rev = 1;
       return kbJSON(data);
     }
-    if (p === "/api/super/kb/settings" || p === "/api/super/kb/model") {
+    if (p === "/api/super/kb/settings" || p === "/api/super/kb/model" || p === "/api/super/kb/machine") {
       if (init?.method === "POST") Object.assign(mockSettings, JSON.parse(init.body), { version: mockSettings.version + 1 });
       const { machines } = await (await demoFetch("/api/ext/small-model/providers")).json();
       return kbJSON({ settings: mockSettings, machines, status: "on", status_error: "", rev: 1,
+        placement: { machine: mockSettings.machine, state: "ready" },
         generation: { state: mockSettings.model ? "ready" : "unbound" } });
     }
     if (p === "/api/super/kb/retry") {
