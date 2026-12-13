@@ -36,6 +36,24 @@
   };
   const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
+  // Raw archives carry the inbox conversation and original messages, the way
+  // the hub resolves provenance; other kinds name only their channel.
+  const mockConv = { id: "larkx:mock-conv", ext: "larkx", chat: "mock-conv", kind: "group", name: "Atlas 发布群", label: "larkx" };
+  const mockLines = [
+    { id: "m1", at: "2024-12-09T10:02:00+08:00", sender_name: "林", text: "导航改版分支已拉出", view: { kind: "post", nodes: [
+      { kind: "paragraph", children: [{ kind: "text", text: "导航改版分支已拉出，合入范围：" }] },
+      { kind: "list", children: [
+        { kind: "item", children: [{ kind: "text", text: "折叠状态保存到本地" }] },
+        { kind: "item", children: [{ kind: "text", text: "详见 " }, { kind: "link", text: "发布说明", url: "https://example.com/release" }] },
+      ] },
+    ] } },
+    { id: "m2", at: "2024-12-09T10:05:00+08:00", mine: true, text: "收到，今天合入" },
+  ];
+  function mockProvenance(entry) {
+    if (!["chat", "doc"].includes(entry.kind)) return [{ source: "ext:larkx", ref: "mock-conv", locator: entry.object_id }];
+    return mockLines.map((msg) => ({ source: "ext:larkx", ref: mockConv.id, locator: msg.id, at: msg.at, conv: mockConv, msg }));
+  }
+
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
   const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "", machine: "" };
   const demoFetch = window.fetch.bind(window);
@@ -153,7 +171,7 @@
       const id = decodeURIComponent(p.split("/").pop());
       const entry = mockEntries.find((e) => e.object_id === id);
       return entry
-        ? kbJSON({ entry, provenance: [{ source: "ext:larkx", ref: "mock-conv", locator: id }], links: [] })
+        ? kbJSON({ entry, provenance: mockProvenance(entry), links: [] })
         : new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: { "Content-Type": "application/json" } });
     }
     return demoFetch(input, init);

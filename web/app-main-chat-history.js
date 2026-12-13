@@ -6,6 +6,7 @@ collieApp.register(function* (shared) {
     get lastRouterModel() { return lastRouterModel; }, set lastRouterModel(value) { lastRouterModel = value; },
     get renderRouterModel() { return renderRouterModel; },
     get workerChatter() { return workerChatter; },
+    get inboxPendingHref() { return inboxPendingHref; },
     get quietChatEvent() { return quietChatEvent; },
     get quietChatReveal() { return quietChatReveal; }, set quietChatReveal(value) { quietChatReveal = value; },
     get routerQueueSummary() { return routerQueueSummary; },

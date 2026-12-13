@@ -45,19 +45,54 @@ collieApp.register(function* (shared) {
     }
   }
 
-  // Turn internal ext:<channel> protocol ids into human-readable source rows.
-  // ref resolves to the ingested conversation/doc title when the raw entry is
-  // reachable; the raw protocol string never reaches the reading surface.
-  async function resolveSources(provenance) {
-    return Promise.all((provenance || []).map(async (p) => {
-      const channel = h().sourceLabel(p.source);
-      const guessID = h().sourceObjectID?.(p.source, p.ref) || "";
-      let name = guessID ? await resolveTitle(guessID) : "";
-      // Only show the secondary line when it resolves to a human title; an
-      // unresolved protocol ref stays hidden instead of leaking raw ids.
-      if (!name || name === guessID || name === p.ref) name = "";
-      return { channel, name };
-    }));
+  // A provenance row names an inbox conversation; draw it with the inbox's own
+  // avatar, name and link. Without a stored conversation only the channel is
+  // known, and the row stays unlinked instead of guessing a target.
+  function sourceConv(p) {
+    if (p.conv) return p.conv;
+    const ext = p.source?.startsWith("ext:") ? p.source.slice(4) : "";
+    return ext ? { ext, kind: "group" } : null;
+  }
+
+  function sourcePreview(c, m) {
+    if (!m) return "";
+    const text = c?.ext === "larkx" ? collieInboxLarkRender.summary(m) : shared.normMsg(m.text);
+    const sender = m.mine ? h().tt("inbox.you", "你") : m.sender_name || "";
+    return text && sender ? sender + "：" + text : text;
+  }
+
+  function sourceRowHTML(p, q) {
+    const c = sourceConv(p);
+    const channel = h().sourceLabel(p.source);
+    const m = p.msg;
+    const name = c?.name || c?.chat || channel || "—";
+    const preview = sourcePreview(c, m);
+    const at = m?.at || p.at;
+    const href = c?.id ? shared.inboxPendingHref(c) : "";
+    const tag = href ? "a" : "div";
+    return `<${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
+      ${c ? collieExt.avatar(c, channel) : ico("link")}
+      <div class="kb-src-body">
+        <div class="kb-src-head"><span class="kb-src-name">${h().highlight(name, q)}</span>
+          ${at ? `<time class="inbox-time" title="${esc(shared.fullTime(at))}">${esc(collieExt.shortTime(at))}</time>` : ""}</div>
+        ${preview ? `<div class="kb-src-ref">${h().highlight(preview, q)}</div>` : ""}
+      </div>
+    </${tag}>`;
+  }
+
+  // The archived lines as the inbox thread draws them, conversation by
+  // conversation in archive order.
+  function materialMessagesHTML(sources) {
+    const groups = [];
+    for (const p of sources) {
+      const c = p.msg && sourceConv(p);
+      if (!c) continue;
+      const last = groups.at(-1);
+      if (last?.ref === p.ref) last.msgs.push(p.msg);
+      else groups.push({ ref: p.ref, c, msgs: [p.msg] });
+    }
+    if (!groups.length) return "";
+    return `<ul class="conv-msgs kb-material-msgs">${groups.map((g) => collieExt.archivedMessagesHTML(g.c, g.msgs)).join("")}</ul>`;
   }
 
   function askDraftText(title, summary) {
@@ -129,8 +164,8 @@ collieApp.register(function* (shared) {
     if (seq !== detailSeq) return;
     const excludedHTML = await renderLinks(excludedLinks, true, id, q);
     if (seq !== detailSeq) return;
-    const sourceRows = await resolveSources(bundle.provenance);
-    if (seq !== detailSeq) return;
+    const sources = bundle.provenance;
+    const materialMessages = isRaw ? materialMessagesHTML(sources) : "";
 
     col.innerHTML = `
       <div class="kb-detail-bar">
@@ -164,15 +199,12 @@ collieApp.register(function* (shared) {
           <div class="card"><div class="kb-prose">${h().renderMarkdown(bundle.summary)}</div></div>` : ""}
         ${bundle.notes ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionNotes", "笔记"))}</span></div>
           <div class="card"><div class="kb-prose kb-material-text">${esc(bundle.notes)}</div></div>` : ""}
-        ${isRaw ? `<details class="kb-material">
+        ${isRaw ? `<details class="kb-material"${materialMessages ? ` data-loaded="true"` : ""}>
           <summary>${esc(t("kb.archivedMaterial", "原始档案摘录"))}</summary>
-          <div class="kb-material-text"></div>
+          ${materialMessages || `<div class="kb-material-text"></div>`}
         </details>` : ""}
-        ${sourceRows.length ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSources", "来源"))}<span class="muted">${sourceRows.length}</span></span></div>
-          <div class="card">${sourceRows.map((s) => `<div class="kb-src-row">
-            ${ico("link")}
-            <div class="kb-src-body"><div class="kb-src-name">${esc(s.channel || "—")}</div>
-            ${s.name ? `<div class="kb-src-ref">${h().highlight(s.name, q)}</div>` : ""}</div></div>`).join("")}</div>` : ""}
+        ${sources.length ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSources", "来源"))}<span class="muted">${sources.length}</span></span></div>
+          <div class="card">${sources.map((p) => sourceRowHTML(p, q)).join("")}</div>` : ""}
         ${linksHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionLinks", "来源与关联"))}<span class="muted">${activeLinks.length}</span></span></div><div class="card">${linksHTML}</div>` : ""}
         ${excludedHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionExcluded", "已移除的关联"))}<span class="muted">${excludedLinks.length}</span></span></div><div class="card">${excludedHTML}</div>` : ""}
       </div></div>`;

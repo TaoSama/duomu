@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 // Unified zero-token external ingress watcher and early-wake timer engine.
@@ -184,6 +186,9 @@ type IngressEvent struct {
 	BotAllowed   bool
 	BotDedicated bool
 	LarkReq      *larkRequest
+	// View is the rendered message the inbox shows; the knowledge base keeps
+	// it with the archived line. Rules and batches never serialize it.
+	View *extproto.MessageView `json:"-"`
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -843,6 +848,7 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		BotAllowed:   botAllowed,
 		BotDedicated: botDedicated,
 		LarkReq:      larkReq,
+		View:         in.View,
 	}
 	ev.InboxHref = inboxHrefForEvent(ev)
 	return ev

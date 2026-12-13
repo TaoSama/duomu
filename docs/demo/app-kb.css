@@ -204,11 +204,15 @@
 .kb-rel-name { font-size: var(--fs-meta); font-weight: var(--fw-medium); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kb-rel-sub { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kb-rel-rm { margin-right: 8px; }
-.kb-src-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 16px; border-bottom: var(--bw) solid var(--line); }
+/* Source rows follow the inbox conversation row: avatar, name and time, then
+   the original line on one ellipsized row. */
+.kb-src-row { display: flex; align-items: center; gap: 11px; padding: 10px 14px; border-bottom: var(--bw) solid var(--line); color: inherit; text-decoration: none; }
 .kb-src-row:last-child { border-bottom: 0; }
-.kb-src-body { min-width: 0; flex: 1; }
-.kb-src-name { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--fg); overflow-wrap: anywhere; }
-.kb-src-ref { font-size: var(--fs-small); color: var(--t-meta); overflow-wrap: anywhere; }
+a.kb-src-row:hover { background: var(--bg-2); }
+.kb-src-body { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.kb-src-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kb-src-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-body); color: var(--fg); }
+.kb-src-ref { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-meta); color: var(--t-meta); }
 
 /* markdown summary */
 .kb-prose { padding: 14px 16px; font-size: var(--fs-meta); line-height: 1.65; color: var(--fg); }
@@ -320,6 +324,9 @@
 .kb-material > summary { min-height: var(--input-h); align-content: center; cursor: pointer; overflow-wrap: anywhere; }
 .kb-source-evidence { margin: 0 0 8px 17px; color: var(--t-secondary); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 .kb-material-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The excerpt reuses the inbox thread; inside the archive it grows with its
+   content instead of being a scroll pane. */
+.kb-material-msgs.conv-msgs { flex: none; overflow: visible; padding: 0 0 8px; }
 
 /* ─── mobile: single-column drill-in, 44px touch targets only here ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {

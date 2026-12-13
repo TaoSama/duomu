@@ -69,7 +69,20 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
     setTimeout, clearTimeout, URLSearchParams,
+    // Inbox renderers are exercised by their own tests; these stubs only
+    // mark which shared piece drew each part of the archive.
+    collieExt: {
+      avatar: (c, title) => `<span class="inbox-ava" data-ext="${c.ext}" data-kind="${c.kind}" title="${title}"></span>`,
+      shortTime: (at) => `short(${at})`,
+      dayLabel: (at) => String(at).slice(0, 10),
+      archivedMessagesHTML: (c, msgs) => msgs.map((m) => `<li data-ext="${c.ext}" data-mine="${!!m.mine}">${m.view ? m.view.kind : `plain(${m.text})`}</li>`).join(""),
+    },
+    collieInboxLarkRender: { summary: (m) => `lark(${m.text.replace(/\s+/g, " ")})` },
   };
+  shared.fullTime = (at) => `full(${at})`;
+  shared.hhmm = (at) => `hhmm(${at})`;
+  shared.normMsg = (t) => String(t || "").replace(/\s+/g, " ").trim();
+  shared.inboxPendingHref = (c) => `#/inbox/${c.ext}/${c.id.slice(c.ext.length + 1)}`;
   const modules = [];
   sandbox.globalThis.CollieI18n = makeI18n();
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
@@ -375,19 +388,49 @@ test("detail sources map ext channel ids to readable names without leaking proto
   assert.doesNotMatch(html, /ext:larkx/);
 });
 
-test("a provenance ref resolves to the ingested entry title when it is in the loaded window", async () => {
+test("detail sources draw each original message with its conversation avatar and link", async () => {
   const { shared, hosts, routes } = harness();
-  const raw = { object_id: "doc-1", kind: "doc", title: "Spec", status: "active", private: true, updated_at: 1 };
-  const chat = { object_id: "ext-larkx-conv-1", kind: "chat", title: "Weekly sync", status: "active", private: true, updated_at: 2 };
-  routes["/api/kb/entries"] = () => ({ entries: [raw, chat] });
-  routes["/api/kb/entries/doc-1"] = () => ({ entry: raw, provenance: [{ source: "ext:larkx", ref: "conv-1", locator: "" }], links: [] });
-  routes["/api/kb/entries/doc-1/summary"] = () => ({ summary: "" });
+  const raw = { object_id: "chat-9", kind: "chat", title: "Release group", status: "active", private: true, updated_at: 1 };
+  const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group", name: "Release group" };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/chat-9"] = () => ({ entry: raw, links: [], provenance: [
+    { source: "ext:larkx", ref: "larkx:g1", locator: "m1", at: "2026-12-11T10:00:00Z", conv: { ...conv },
+      msg: { id: "m1", at: "2026-12-11T10:00:00Z", sender_name: "Lin", text: "cut the branch\n- step one", view: { kind: "post" } } },
+    { source: "ext:larkx", ref: "larkx:g1", locator: "m2", at: "2026-12-11T10:05:00Z", conv: { ...conv },
+      msg: { id: "m2", at: "2026-12-11T10:05:00Z", mine: true, text: "ack" } },
+  ] });
+  routes["/api/kb/entries/chat-9/summary"] = () => ({ summary: "" });
   await shared.renderKBLibrary();
-  await shared.renderKBDetail("doc-1");
+  await shared.renderKBDetail("chat-9");
   const html = hosts.get("kb-detail-col").innerHTML;
-  assert.match(html, /Weekly sync/);
-  assert.doesNotMatch(html, /conv-1/);
-  assert.equal(shared.kbHelpers.sourceObjectID("ext:larkx", "conv-1"), "ext-larkx-conv-1");
+  const rows = html.match(/<a class="kb-src-row" href="#\/inbox\/larkx\/g1">/g) || [];
+  assert.equal(rows.length, 2, "every source links back to its inbox conversation");
+  assert.match(html, /<span class="inbox-ava" data-ext="larkx" data-kind="group" title="Lark"><\/span>/);
+  assert.match(html, /Lin：lark\(cut the branch - step one\)/, "the row previews sender and content with the inbox summary");
+  assert.match(html, /short\(2026-12-11T10:05:00Z\)/);
+  assert.doesNotMatch(html, /data-ico="link"/, "the generic link icon is gone");
+  // The excerpt is drawn by the inbox thread renderer, one conversation run.
+  assert.match(html, /<ul class="conv-msgs kb-material-msgs"><li data-ext="larkx" data-mine="false">post<\/li><li data-ext="larkx" data-mine="true">plain\(ack\)<\/li><\/ul>/);
+  assert.match(html, /<details class="kb-material" data-loaded="true">/, "no plain-text fetch replaces the bubbles");
+});
+
+test("a source without a stored conversation keeps its channel and stays unlinked", async () => {
+  const { shared, hosts, routes } = harness();
+  const raw = { object_id: "chat-8", kind: "chat", title: "Old chat", status: "active", private: true, updated_at: 1 };
+  routes["/api/kb/entries"] = () => ({ entries: [raw] });
+  routes["/api/kb/entries/chat-8"] = () => ({ entry: raw, links: [], provenance: [
+    { source: "ext:wechat", ref: "wechat:x", locator: "m1", at: "2026-12-11T10:00:00Z",
+      msg: { id: "m1", at: "2026-12-11T10:00:00Z", sender_name: "Zhou", text: "hello" } },
+  ] });
+  routes["/api/kb/entries/chat-8/summary"] = () => ({ summary: "" });
+  await shared.renderKBLibrary();
+  await shared.renderKBDetail("chat-8");
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /<div class="kb-src-row">/);
+  assert.doesNotMatch(html, /href="#\/inbox/);
+  assert.match(html, /data-ext="wechat"/);
+  assert.match(html, /Zhou：hello/);
+  assert.doesNotMatch(html, /wechat:x/, "the protocol ref never reaches the page");
 });
 
 test("search hits map bare protocol titles and meta to readable labels", () => {
@@ -493,4 +536,13 @@ test("ask Collie routes to the main chat and prefills the archive summary", asyn
   assert.match(appended[0], /Atlas/);
   assert.match(appended[0], /archive body/);
   assert.match(toasts[0], /Atlas/);
+});
+
+test("the library header shows the settings entry before the trash", async () => {
+  const { shared, hosts, routes } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  await shared.renderKBLibrary();
+  const html = [...hosts.values()].map((el) => el.innerHTML).join("");
+  const map = html.indexOf('id="kb-open-map"'), rules = html.indexOf('id="kb-open-rules"'), trash = html.indexOf('id="kb-open-trash"');
+  assert.ok(map >= 0 && map < rules && rules < trash, `order map=${map} rules=${rules} trash=${trash}`);
 });

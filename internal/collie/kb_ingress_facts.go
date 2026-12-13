@@ -119,6 +119,7 @@ func (sp *Super) kbEnqueueFromIngress(ev IngressEvent) {
 		// Real sliding-window fact over the committed inbox messages.
 		NearMine: !ev.FromYou && sp.kbNearMine(ev.ConvID, contextWindow),
 		Text:     ev.Text,
+		View:     ev.View,
 	}
 	if err := sp.kb.ingest.enqueue(kbEv); err != nil {
 		log.Printf("knowledge-base: enqueue: %v", err)
