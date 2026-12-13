@@ -109,7 +109,19 @@ func agentStopLine(screen, summary string) string {
 			}
 		}
 		trimmed := strings.Trim(full, "⎿⏺●•✗✘⚠■│∷ ")
-		if trimmed == "" || strings.Contains(normalizeStopProse(summary), normalizeStopProse(trimmed)) {
+		if trimmed == "" {
+			continue
+		}
+		inSummary := strings.Contains(summary, trimmed)
+		if !inSummary && isAssistantOutputLine(line) {
+			// The TUI strips inline Markdown and soft-wraps assistant prose
+			// while the JSONL summary keeps the raw marks; normalize only for
+			// assistant lines. Explicit CLI diagnostics keep the raw baseline
+			// match so a marked 429 quoted with Markdown in the summary is not
+			// mistaken for the worker discussing its own output.
+			inSummary = strings.Contains(normalizeStopProse(summary), normalizeStopProse(trimmed))
+		}
+		if inSummary {
 			if topLevel && isAssistantOutputLine(line) {
 				cands = nil
 			}

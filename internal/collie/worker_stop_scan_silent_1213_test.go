@@ -87,3 +87,33 @@ func TestNormalizeStopProse(t *testing.T) {
 		t.Fatalf("normalizeStopProse = %q, want %q", got, want)
 	}
 }
+
+// A genuine marked CLI diagnostic must stay a stop even when the worker's
+// earlier summary quotes the same text with inline Markdown: normalization is
+// only allowed to reconcile assistant prose, never to dismiss a CLI marker.
+func TestAgentStopLineKeepsMarkedDiagnosticQuotedInSummary(t *testing.T) {
+	screen := "■ API Error: 429 Too Many Requests\n›"
+	summary := "看到 `API Error:` 429 Too Many Requests，准备稍后重试"
+	if got := agentStopLine(screen, summary); got != "API Error: 429 Too Many Requests" {
+		t.Fatalf("marked 429 dropped via summary match: %q", got)
+	}
+}
+
+// All three assistant bullets render provider errors; the Codex bullet must be
+// recognized through the same explicit-diagnostic gate as the Claude glyphs.
+func TestAgentStopLineDetectsBulletAPIErrorAcrossGlyphs(t *testing.T) {
+	for _, line := range []string{
+		"• API Error: 429 Too Many Requests\n›",
+		"• API Error: 403 Forbidden\n›",
+		"● API Error: 529 overloaded\n❯",
+	} {
+		if got := agentStopLine(line, ""); got == "" {
+			t.Fatalf("bullet API error missed: %q", line)
+		}
+	}
+	// The same bullet with ordinary prose mentioning a code still stays prose.
+	prose := "• The endpoint answered HTTP 403 for this token, so I will retry with a new one.\n›"
+	if got := agentStopLine(prose, ""); got != "" {
+		t.Fatalf("bullet prose misread as a stop: %q", got)
+	}
+}

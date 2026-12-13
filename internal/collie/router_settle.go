@@ -34,7 +34,7 @@ func isWarnContinuation(s string) bool {
 // earlier recovered error in prose are still filtered while standalone API
 // error continuations (such as "⎿ API Error: connection reset") are kept.
 func isExplicitStopLine(line string) bool {
-	body := strings.TrimSpace(strings.TrimLeft(line, explicitStopMarkerCutset+"●⏺└├│╰┃"))
+	body := strings.TrimSpace(strings.TrimLeft(line, explicitStopMarkerCutset+"●⏺•└├│╰┃"))
 	if strings.HasPrefix(strings.ToLower(body), "api error:") {
 		return true
 	}
