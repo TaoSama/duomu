@@ -218,6 +218,10 @@
     const M = window.collieMachines;
     return (pick ? `<option value="" disabled selected>${esc(tx("ext.pickMachine", null, "选一台电脑"))}</option>` : "") + M.options(M.choices(ms, { keep: cur }), { cur: pick ? undefined : cur });
   }
+  function runtimeMachineSelect(attrs, options = "") {
+    return `<label class="ext-field">${esc(tx("ext.runOn", null, "运行在"))}<select ${attrs} data-pick="compact" data-title="${esc(tx("ext.runOnTitle", null, "在哪台电脑上运行"))}">${options}</select></label>`;
+  }
+
   const machineName = (ms, id) => { const x = ms.find((x) => x.id === (id || "")); return x?.local ? "hub" : x?.name || id || "hub"; };
   const sourceLabel = (m) => m.market ? tx("ext.srcMarket", null, "市场") : m.local ? tx("ext.srcLocal", null, "本地") : tx("ext.srcBuiltin", null, "内置");
 
@@ -396,7 +400,7 @@
     const runOn = esc(tx("ext.runOn", null, "运行在"));
     const machine = declarative(m) ? "" : m.contributes?.connector?.capabilities?.includes("inbox_items") ? `<span class="ext-field">${runOn}<b>hub</b></span>` : m.local
       ? `<span class="ext-field">${runOn}<b>${esc(machineName(ms, m.local_on))}</b></span>`
-      : `<label class="ext-field">${runOn}<select data-ext-machine data-pick="compact" data-title="${esc(tx("ext.runOnTitle", null, "在哪台电脑上运行"))}">${machineOptions(ms, v.setting.machine || "", ask)}</select></label>`;
+      : runtimeMachineSelect("data-ext-machine", machineOptions(ms, v.setting.machine || "", ask));
     const machineNote = declarative(m) || m.contributes?.connector?.capabilities?.includes("inbox_items") ? "" : `<small class="muted ext-field-note">${esc(m.local ? tx("ext.localRunNote", null, "本地扩展，只在装了它的那台电脑上运行") : (ask ? tx("ext.askRunPrefix", null, "它只能在一台电脑上运行，先选好再开启。") : "") + tx("ext.switchRunNote", null, "换电脑会停掉原来那台上的；登录状态留在原来那台，新电脑上可能要重新登录。"))}</small>`;
     const proxy = declarative(m) ? "" : `<label class="ext-field ext-proxy">${esc(tx("ext.proxyLabel", null, "网络代理"))}<input type="text" data-ext-proxy ${manualProxy ? "data-ext-proxy-manual" : ""} inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${esc(tx("ext.proxyPh", null, "跟随这台电脑"))}" value="${esc(v.setting.proxy || "")}"><small class="muted">${esc(tx("ext.proxyHint", null, "留空沿用所在电脑的代理设置；填 direct 直连；填 http://主机:端口 时，它的网络请求都走这个代理（本机地址除外）。改了会重启扩展。"))}</small></label>`;
     return { machine, machineNote, proxy };
@@ -642,7 +646,7 @@
   }) : {};
 
   window.collieExt = {
-    usesSecretLogin, signupAvatarField, init,
+    usesSecretLogin, signupAvatarField, init, machineOptions, runtimeMachineSelect,
     hooksList, extPage, replyPage, marketsHTML, pageHead,
     wechatAvatarField, label, logo, learn, stateOf,
     versionLess, marketModel, marketUpgradable, failureFor, jobPhaseLabel,

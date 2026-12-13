@@ -75,6 +75,9 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out["generation"] = generation
+		if s.herdr != nil {
+			out["machines"] = s.extMachineViews()
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, out)

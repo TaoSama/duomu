@@ -37,7 +37,7 @@
   const mockNodes = mockEntries.map((e) => ({ id: e.object_id, kind: e.kind, title: e.title, parent_id: e.parent_id }));
 
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
-  const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "" };
+  const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "", machine: "" };
   const demoFetch = window.fetch.bind(window);
 
   // Topic points for the knowledge map, as GET /api/kb/map serves them.
@@ -80,7 +80,8 @@
     }
     if (p === "/api/super/kb/settings" || p === "/api/super/kb/model") {
       if (init?.method === "POST") Object.assign(mockSettings, JSON.parse(init.body), { version: mockSettings.version + 1 });
-      return kbJSON({ settings: mockSettings, status: "on", status_error: "", rev: 1,
+      const { machines } = await (await demoFetch("/api/ext/small-model/providers")).json();
+      return kbJSON({ settings: mockSettings, machines, status: "on", status_error: "", rev: 1,
         generation: { state: mockSettings.model ? "ready" : "unbound" } });
     }
     if (p === "/api/super/kb/retry") {

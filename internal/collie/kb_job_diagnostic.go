@@ -10,12 +10,13 @@ import (
 )
 
 const (
-	kbJobDiagnosticPrefix   = "kb1:"
-	kbJobErrorGeneric       = "generation_failed"
-	kbJobErrorTimeout       = "timeout"
-	kbJobErrorInvalidJSON   = "invalid_json"
-	kbJobErrorInvalidResult = "invalid_result"
-	kbJobErrorModelAbsent   = "model_not_found"
+	kbJobDiagnosticPrefix    = "kb1:"
+	kbJobErrorGeneric        = "generation_failed"
+	kbJobErrorTimeout        = "timeout"
+	kbJobErrorMachineOffline = "machine_offline"
+	kbJobErrorInvalidJSON    = "invalid_json"
+	kbJobErrorInvalidResult  = "invalid_result"
+	kbJobErrorModelAbsent    = "model_not_found"
 )
 
 // kbInvalidResult marks a response that violates a lane's output contract.
@@ -46,6 +47,8 @@ func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 			d.Code = kbJobHTTPError(callErr.httpStatus, callErr.failure == smallModelCallModelNotFound)
 		} else {
 			switch callErr.failure {
+			case smallModelCallMachineOffline:
+				d.Code = kbJobErrorMachineOffline
 			case smallModelCallTimeout:
 				d.Code = kbJobErrorTimeout
 			case smallModelCallInvalidJSON:
@@ -103,7 +106,7 @@ func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
 	code := parts[1]
 	if status == 0 {
 		switch code {
-		case kbJobErrorGeneric, kbJobErrorTimeout, kbJobErrorInvalidJSON, kbJobErrorInvalidResult:
+		case kbJobErrorGeneric, kbJobErrorTimeout, kbJobErrorMachineOffline, kbJobErrorInvalidJSON, kbJobErrorInvalidResult:
 		default:
 			return legacy
 		}
