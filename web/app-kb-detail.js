@@ -101,6 +101,9 @@ collieApp.register(function* (shared) {
     const col = shared.$("#kb-detail-col");
     if (!col) return;
     if (!id) return renderOffline(q);
+    // The previous archive stays visible until the new one is ready. Disable
+    // its actions so a late click cannot mutate the newly selected archive.
+    col.querySelectorAll?.("button").forEach((b) => { b.disabled = true; });
     let bundle;
     try {
       bundle = await loadDetail(id);
@@ -192,7 +195,7 @@ collieApp.register(function* (shared) {
         return `<div class="kb-rel-row" style="padding:8px 14px;gap:10px">
           ${shared.kbTileHTML({ kind, title }, "sm")}
           <span class="kb-rel-info"><div class="kb-rel-name muted">${esc(title)}</div><div class="kb-rel-sub">${esc(h().tt("kb.excludedHint", "自动整理不会再重新建立这条关联"))}</div></span>
-          <button type="button" class="btn small" data-kb-reallow="${esc(l.to)}" data-relation="${esc(l.relation)}">${esc(h().tt("kb.reallow", "重新允许"))}</button>
+          <button type="button" class="btn small" data-kb-reallow="${esc(l.to)}" data-kb-from="${esc(currentID)}" data-relation="${esc(l.relation)}">${esc(h().tt("kb.reallow", "重新允许"))}</button>
         </div>`;
       }
       return `<div class="kb-rel-row">
@@ -201,7 +204,7 @@ collieApp.register(function* (shared) {
           <span class="kb-rel-info"><div class="kb-rel-name">${h().highlight(title, q)}</div><div class="kb-rel-sub">${esc(h().kindLabel(kind))}</div></span>
           ${ico("chevron-right")}
         </button>
-        <button type="button" class="icon-btn kb-rel-rm" data-kb-unlink="${esc(l.to)}" data-relation="${esc(l.relation)}" title="${esc(h().tt("kb.unlink", "解除关联"))}" aria-label="${esc(h().tt("kb.unlink", "解除关联"))}">${ico("x")}</button>
+        <button type="button" class="icon-btn kb-rel-rm" data-kb-unlink="${esc(l.to)}" data-kb-from="${esc(currentID)}" data-relation="${esc(l.relation)}" title="${esc(h().tt("kb.unlink", "解除关联"))}" aria-label="${esc(h().tt("kb.unlink", "解除关联"))}">${ico("x")}</button>
       </div>`;
     }));
     return rows.join("");
@@ -379,19 +382,21 @@ collieApp.register(function* (shared) {
         return;
       }
       if (b.dataset.kbUnlink) {
+        const fromID = b.dataset.kbFrom;
         try {
-          await h().api.excludeLink(st.selectedId, b.dataset.kbUnlink, b.dataset.relation || "related");
-          st.detail.delete(st.selectedId);
-          await renderKBDetail(st.selectedId, st.query.trim());
+          await h().api.excludeLink(fromID, b.dataset.kbUnlink, b.dataset.relation || "related");
+          st.detail.delete(fromID);
+          if (st.selectedId === fromID) await renderKBDetail(fromID, st.query.trim());
           shared.toast?.(h().tt("kb.saved", "已保存"));
         } catch (err) { shared.toast?.(err.message, "attn"); }
         return;
       }
       if (b.dataset.kbReallow) {
+        const fromID = b.dataset.kbFrom;
         try {
-          await h().api.reallowLink(st.selectedId, b.dataset.kbReallow, b.dataset.relation || "related");
-          st.detail.delete(st.selectedId);
-          await renderKBDetail(st.selectedId, st.query.trim());
+          await h().api.reallowLink(fromID, b.dataset.kbReallow, b.dataset.relation || "related");
+          st.detail.delete(fromID);
+          if (st.selectedId === fromID) await renderKBDetail(fromID, st.query.trim());
         } catch (err) { shared.toast?.(err.message, "attn"); }
         return;
       }

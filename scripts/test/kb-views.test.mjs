@@ -36,6 +36,7 @@ function makeEl(id) {
 
 function harness(sup = { kb: true, kb_status: "on" }) {
   const calls = [];
+  const clickHandlers = [];
   const hosts = new Map();
   const shared = {
     sup,
@@ -58,7 +59,11 @@ function harness(sup = { kb: true, kb_status: "on" }) {
   const sandbox = {
     collieApp: { register: (fn) => { modules.push(fn); } },
     addEventListener() {},
-    document: { addEventListener() {}, createElement: () => makeEl("dynamic"), body: makeEl("body") },
+    document: {
+      addEventListener(type, fn) { if (type === "click") clickHandlers.push(fn); },
+      createElement: () => makeEl("dynamic"),
+      body: makeEl("body"),
+    },
     globalThis: {},
     location: shared.location,
     window: {},
@@ -79,7 +84,12 @@ function harness(sup = { kb: true, kb_status: "on" }) {
   }
   shared.api = async (path, opts) => { calls.push([path, opts]); return routes[path]?.(path, opts) ?? {}; };
   const routes = {};
-  return { shared, calls, hosts, routes };
+  return {
+    shared, calls, hosts, routes,
+    async click(target) {
+      for (const fn of clickHandlers) await fn({ target });
+    },
+  };
 }
 
 const sampleEntries = [
@@ -166,6 +176,64 @@ test("a stale detail response cannot overwrite the newest selected entry", async
   const html = hosts.get("kb-detail-col").innerHTML;
   assert.match(html, /Latest B/);
   assert.doesNotMatch(html, /Stale A/);
+});
+
+function kbArchiveSwitchHarness() {
+  const ctx = harness();
+  const a = { object_id: "a", kind: "topic", title: "A", status: "active", private: false, updated_at: 1 };
+  const b = { object_id: "b", kind: "topic", title: "B", status: "active", private: false, updated_at: 2 };
+  const c = { object_id: "c", kind: "topic", title: "C", status: "active", private: false, updated_at: 3 };
+  ctx.routes["/api/kb/entries/a"] = () => ({
+    entry: a, provenance: [], links: [{ to: "c", relation: "related", state: "active" }],
+  });
+  ctx.routes["/api/kb/entries/a/summary"] = () => ({ summary: "" });
+  ctx.routes["/api/kb/entries/b"] = () => ({ entry: b, provenance: [], links: [] });
+  ctx.routes["/api/kb/entries/b/summary"] = () => ({ summary: "" });
+  ctx.shared.kbState.entries = [a, b, c];
+  ctx.shared.kbState.selectedId = "a";
+  return {
+    ...ctx,
+    async renderA() { await ctx.shared.renderKBDetail("a"); },
+    renderB() { return ctx.shared.renderKBDetail("b"); },
+  };
+}
+
+test("unlink stays bound to the rendered archive after selection moves", async () => {
+  const ctx = kbArchiveSwitchHarness();
+  await ctx.renderA();
+  const col = ctx.hosts.get("kb-detail-col");
+  const panelA = col.innerHTML;
+  const oldUnlink = {
+    disabled: false,
+    dataset: { kbUnlink: "c", kbFrom: "a", relation: "related" },
+    closest(selector) { return selector === "button" ? oldUnlink : null; },
+  };
+  const renderingB = ctx.renderB();
+  ctx.shared.kbState.selectedId = "b";
+  await renderingB;
+  await ctx.click(oldUnlink);
+
+  const request = ctx.calls.find(([path]) => path === "/api/kb/links/exclude");
+  assert.ok(request, "unlink request was sent");
+  assert.equal(request[1].body.from_id, "a");
+  assert.equal(request[1].body.to_id, "c");
+  assert.equal(request[1].body.relation, "related");
+  assert.match(panelA, /data-kb-unlink="c" data-kb-from="a"/);
+});
+
+test("loading the next archive disables actions from the old detail panel", async () => {
+  const ctx = kbArchiveSwitchHarness();
+  await ctx.renderA();
+  const col = ctx.hosts.get("kb-detail-col");
+  const oldButton = { disabled: false };
+  col.querySelectorAll = () => [oldButton];
+  const renderingB = ctx.renderB();
+  try {
+    assert.equal(oldButton.disabled, true);
+  } finally {
+    await renderingB;
+  }
+  assert.match(col.innerHTML, /kb-d-title">B</);
 });
 
 test("moving to trash posts the new soft-delete route and restore reverses it", async () => {
