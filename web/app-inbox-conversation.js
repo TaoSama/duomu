@@ -246,10 +246,13 @@ collieApp.register(function* (shared) {
     return ["settings", "ext", "inbox"];
   }
   function fetchAuto(src) {
-    if (autoInflight[src]) return autoInflight[src];
     const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
+    if (autoInflight[src]?.authVersion === authVersion) return autoInflight[src];
+    if (autoInflight[src]) delete autoInflight[src];
     const request = src === "settings" ? (0, shared.readSuperSettings)() : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
+    const authChanged = () => authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
     const p = request.then((r) => {
+      if (authChanged() && autoInflight[src] === p) return autoData[src];
       if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
       if (src === "inbox") {
         const status = r.channel_sync?.larkx;
@@ -271,6 +274,7 @@ collieApp.register(function* (shared) {
       if (src === "memory") (window.requestIdleCallback || setTimeout)(() => (0, shared.memHTML)(r));
       return r;
     }, (err) => {
+      if (authChanged() && autoInflight[src] === p) return autoData[src];
       if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
       autoErr[src] = err?.message || (globalThis.CollieI18n?.t("inbox.loadFailed") ?? "加载失败");
       if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
@@ -278,6 +282,8 @@ collieApp.register(function* (shared) {
     }).finally(() => {
       if (autoInflight[src] === p) delete autoInflight[src];
     });
+    // The generation is checked when the response arrives, even without a replacement request.
+    p.authVersion = authVersion;
     autoInflight[src] = p;
     return p;
   }
