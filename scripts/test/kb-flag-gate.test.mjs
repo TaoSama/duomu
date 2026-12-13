@@ -24,6 +24,42 @@ test("applyKB hides the conditional tab while off and falls back to inbox", () =
   assert.equal(on.hosts.get("auto-tab-kb").hidden, false);
 });
 
+test("an offline owner hides archives, drops stale library requests and reloads after recovery", async () => {
+  const f = harness({ kb: true, kb_status: "on" });
+  f.shared.autoTab = "kb";
+  const body = f.shared.$("#auto-body");
+  body.innerHTML = "Old archive";
+  f.shared.kbState.entries = [{ object_id: "old" }];
+  f.shared.kbState.detail.set("old", {});
+  f.shared.kbState.map.topics = [{ id: "old" }];
+
+  const requests = [];
+  f.shared.api = (path) => new Promise((resolve) => requests.push({ path, resolve }));
+  const pending = f.shared.openKB();
+
+  f.shared.sup = { kb: false, kb_status: "offline" };
+  f.shared.applyKB();
+  assert.equal(f.shared.kbOn(), false);
+  assert.equal(f.shared.kbTabAvailable(), true);
+  assert.equal(f.hosts.get("auto-tab-kb").hidden, false);
+  assert.match(body.innerHTML, /The knowledge base computer is offline/);
+  assert.doesNotMatch(body.innerHTML, /Old archive/);
+  assert.equal(f.shared.kbState.entries.length, 0);
+  assert.equal(f.shared.kbState.detail.size, 0);
+  assert.equal(f.shared.kbState.map.topics, null);
+
+  requests[0].resolve({ entries: [{ object_id: "late", title: "Late archive" }] });
+  await pending;
+  assert.equal(f.shared.kbState.entries.length, 0, "a request from before the disconnect must not repopulate the cache");
+
+  f.shared.sup = { kb: true, kb_status: "on" };
+  f.shared.applyKB();
+  assert.equal(requests[1].path, "/api/kb/entries");
+  requests[1].resolve({ entries: [] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(body.innerHTML, /id="kb-shell"/);
+});
+
 test("applyKB keeps the ungated settings sub-page mounted and patches only on a flip", () => {
   // Start with the engine on so the later off frame is a real on→off flip.
   const off = harness({ kb: true });

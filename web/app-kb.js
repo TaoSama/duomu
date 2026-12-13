@@ -2,9 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get kbOn() { return kbOn; },
-    get kbTabAvailable() { return kbTabAvailable; },
     get openKB() { return openKB; },
-    get applyKB() { return applyKB; },
     get kbState() { return state; },
     get kbAPI() { return api; },
     get kbHelpers() { return helpers; },
@@ -24,19 +22,11 @@ collieApp.register(function* (shared) {
   // Archive reads require explicit readiness. Offline and moving keep the tab
   // visible so it can explain why the archives are unavailable.
   function kbOn() {
-    return shared.sup?.kb === true && !kbUnavailable();
+    return shared.sup?.kb === true && !shared.kbUnavailable();
   }
 
   function kbStatus() {
     return shared.sup?.kb_status || "off";
-  }
-
-  function kbUnavailable(status = kbStatus()) {
-    return status === "offline" || status === "moving";
-  }
-
-  function kbTabAvailable() {
-    return kbOn() || kbUnavailable();
   }
 
   const state = {
@@ -276,6 +266,7 @@ collieApp.register(function* (shared) {
   addEventListener("hashchange", onKBHistory);
 
   let renderSeq = 0;
+  function invalidateRender() { renderSeq++; }
   function beginRender() {
     const seq = ++renderSeq;
     const hash = location.hash, view = shared.view, tab = shared.autoTab;
@@ -305,12 +296,8 @@ collieApp.register(function* (shared) {
       if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
       return;
     }
-    if (kbUnavailable()) {
-      body.innerHTML = `<div class="kb-empty" role="status">
-        <p>${esc(statusMeta(kbStatus()).text)}</p>
-        <button type="button" class="btn small" data-kb-unavailable-settings>${esc(tt("kb.expSettings", "设置"))}</button>
-      </div>`;
-      body.querySelector("[data-kb-unavailable-settings]")?.addEventListener("click", () => shared.openKBSettings?.("library"));
+    if (shared.kbUnavailable()) {
+      shared.renderKBUnavailable(body);
       return;
     }
     if (!kbOn()) return;
@@ -330,72 +317,6 @@ collieApp.register(function* (shared) {
       body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void openKB());
     }
     if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
-  }
-
-  // Fall back to the inbox if the feature is switched off while the library
-  // or map is open. A placement outage keeps the tab and clears its data. The
-  // settings sub-page stays mounted with the engine off; there a frame flip
-  // only patches the highlight/banner, never rebuilds the rules draft. Frame
-  // status changes (starting → on, on → stopping …) also drive repaints so
-  // controls cannot stay stuck in a waiting state.
-  let lastFrameOn = kbOn();
-  let lastFrameStatus = kbStatus();
-  let lastFrameRev = shared.sup?.kb_rev;
-  function dropArchiveCaches() {
-    state.entries = [];
-    state.entriesLoaded = false;
-    state.detail = new Map();
-    state.trash = [];
-    state.search = { seq: state.search.seq + 1, results: null, loading: false };
-    state.map.topics = state.map.snapshot = null;
-    shared.clearKBDetail?.();
-    closeSheet();
-  }
-
-  function applyKB() {
-    const on = kbOn();
-    const flipped = on !== lastFrameOn;
-    lastFrameOn = on;
-    const status = kbStatus();
-    const wasUnavailable = kbUnavailable(lastFrameStatus);
-    const statusChanged = status !== lastFrameStatus;
-    lastFrameStatus = status;
-    if (statusChanged && (kbUnavailable(status) || wasUnavailable)) {
-      // Invalidate in-flight library/map requests even if the tab is hidden.
-      renderSeq++;
-      dropArchiveCaches();
-    }
-    const rev = shared.sup?.kb_rev;
-    if (rev !== lastFrameRev) {
-      lastFrameRev = rev;
-      state.entriesLoaded = false;
-      state.mapDirty = true;
-      state.detail.clear();
-    }
-    const btn = shared.$("#auto-tab-kb");
-    if (btn) btn.hidden = !kbTabAvailable();
-    if (shared.autoTab !== "kb") {
-      if (statusChanged) refreshExperimentRow();
-      return;
-    }
-    if (hashWantsSettings()) {
-      if ((flipped || statusChanged) && shared.view === "auto") void shared.refreshKBSettingsPage?.();
-      return;
-    }
-    if (on || kbUnavailable(status)) {
-      if ((statusChanged || flipped) && (wasUnavailable || kbUnavailable(status)) && shared.view === "auto") {
-        void openKB();
-      }
-      return;
-    }
-    shared.autoTab = "inbox";
-    shared.store?.set("autoTab", "inbox");
-    const body = shared.$("#auto-body");
-    if (body) body.classList.remove("kb-full");
-    if (shared.view === "auto") {
-      location.hash = "#/auto";
-      shared.openAuto?.();
-    }
   }
 
   // ---- experiment row (automation → settings → experiment card) ----
@@ -560,7 +481,7 @@ collieApp.register(function* (shared) {
 
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
-    renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, hashWantsMap,
+    renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, invalidateRender, hashWantsMap,
     sourceLabel, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
   };
 });

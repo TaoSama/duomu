@@ -74,7 +74,7 @@ function rulesFixture({ schedule = setTimeout } = {}) {
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
   sandbox.window.collieIcons = { svg: shared.ico };
   for (const file of ["i18n-kb.js", "machines.js", "ext.js", "kb-map-layout.js"]) vm.runInNewContext(readWeb(file), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {
@@ -130,7 +130,10 @@ test("the rules mount renders every layered rule and the retention inputs", asyn
   const page = hosts.get("auto-body").innerHTML;
   assert.match(page, /id="kb-model-provider"/);
   assert.match(page, /id="kb-model-name"/);
-  assert.match(page, /id="kb-model-machine" disabled data-pick="compact"/);
+  assert.match(page, /id="kb-machine" disabled[^>]*data-pick="compact"/);
+  assert.ok(page.indexOf('id="kb-sets-general"') < page.indexOf('id="kb-machine"'));
+  assert.ok(page.indexOf('id="kb-machine"') < page.indexOf('id="kb-model-card"'));
+  assert.doesNotMatch(page, /id="kb-model-machine"/);
   assert.match(page, /id="kb-model-save" disabled/);
   assert.ok(page.indexOf('id="kb-model-card"') < page.indexOf('id="kb-rules-mount"'));
 });
@@ -356,7 +359,7 @@ function modelCardFixture() {
   const pollers = [];
   const f = rulesFixture({ schedule: (callback) => pollers.push(callback) });
   const fields = new Map();
-  for (const selector of ["#kb-model-provider", "#kb-model-name", "#kb-model-machine", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
+  for (const selector of ["#kb-model-provider", "#kb-model-name", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
     const field = makeEl(selector);
     field.addEventListener = (event, callback) => { field[event] = callback; };
     fields.set(selector, field);
@@ -367,6 +370,82 @@ function modelCardFixture() {
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   return { ...f, fields, pollers, settle };
 }
+
+function placementFixture() {
+  const f = modelCardFixture();
+  const placement = makeEl("kb-placement");
+  const fields = new Map();
+  for (const selector of ["#kb-machine", "#kb-machine-move", "#kb-placement-status"]) {
+    const field = makeEl(selector);
+    field.addEventListener = (event, callback) => { field[event] = callback; };
+    fields.set(selector, field);
+  }
+  placement.querySelector = (selector) => fields.get(selector);
+  const body = f.shared.$("#auto-body");
+  const originalQuery = body.querySelector;
+  body.querySelector = (selector) => selector === "#kb-placement" ? placement : originalQuery(selector);
+  return { ...f, placementFields: fields };
+}
+
+test("changing the knowledge base computer posts only on the migration action", async () => {
+  const { shared, placementFields, settle, pollers } = placementFixture();
+  let response = {
+    settings: { version: 1, enabled: true, machine: "" },
+    placement: { machine: "", state: "ready", legacy_target: "node" },
+    machines: [{ id: "", local: true, name: "server" }, { id: "node", online: true, name: "Laptop" }],
+  };
+  const moves = [];
+  const originalAPI = shared.api;
+  shared.api = async (path, opts) => {
+    if (path === "/api/super/kb/settings") return response;
+    if (path === "/api/super/kb/machine") {
+      moves.push(JSON.parse(JSON.stringify(opts.body)));
+      response = { ...response, placement: { machine: "", target: "node", state: "moving" } };
+      return response;
+    }
+    return originalAPI(path, opts);
+  };
+  await shared.renderKBSettingsPage();
+  await settle();
+
+  const machine = placementFields.get("#kb-machine");
+  const move = placementFields.get("#kb-machine-move");
+  const status = placementFields.get("#kb-placement-status");
+  assert.equal(machine.value, "node", "legacy setting suggests but does not move the library");
+  assert.match(machine.innerHTML, /value=""[^>]*>hub/);
+  assert.match(status.textContent, /Currently running on hub/);
+  assert.deepEqual(moves, []);
+
+  machine.value = "";
+  machine.change();
+  assert.equal(move.disabled, true);
+  machine.value = "node";
+  machine.change();
+  assert.equal(move.disabled, false);
+  assert.deepEqual(moves, []);
+
+  await move.click();
+  assert.deepEqual(moves, [{ machine: "node" }]);
+  assert.equal(machine.value, "node");
+  assert.equal(move.disabled, true);
+  assert.equal(status.textContent, "Moving to Laptop");
+
+  response = { ...response, settings: { ...response.settings, machine: "node" },
+    placement: { machine: "node", state: "offline" },
+    machines: [{ id: "", local: true, name: "server" }, { id: "node", online: false, name: "Laptop" }],
+  };
+  await pollers.shift()();
+  assert.equal(status.textContent, "The knowledge base computer is offline");
+  assert.equal(move.disabled, true);
+  assert.match(machine.innerHTML, /value="node" data-dot="offline"[^>]*selected>Laptop/);
+
+  response = { ...response, placement: { machine: "node", state: "ready" },
+    machines: response.machines.map((entry) => ({ ...entry, online: true })),
+  };
+  await pollers.shift()();
+  assert.equal(status.hidden, true);
+  assert.equal(machine.disabled, false);
+});
 
 test("a model save conflict bypasses an older GET and the next save keeps the draft", async () => {
   const { shared, fields, pollers, settle } = modelCardFixture();
@@ -391,7 +470,7 @@ test("a model save conflict bypasses an older GET and the next save keeps the dr
     if (path === "/api/super/kb/model") {
       versions.push(opts.body.version);
       assert.equal(opts.body.model, "second");
-      assert.equal(opts.body.machine, "node");
+      assert.equal(Object.hasOwn(opts.body, "machine"), false);
       if (opts.body.version !== 2) throw Object.assign(new Error("settings changed"), { status: 409 });
       return response(3, "second", "node");
     }
@@ -399,11 +478,6 @@ test("a model save conflict bypasses an older GET and the next save keeps the dr
   };
   await shared.renderKBSettingsPage();
   await settle();
-  const machine = fields.get("#kb-model-machine");
-  assert.equal(machine.value, "");
-  assert.match(machine.innerHTML, /value=""[^>]*selected>hub/);
-  machine.value = "node";
-  machine.change();
   const field = fields.get("#kb-model-name");
   field.value = "second";
   field.change();
@@ -423,7 +497,6 @@ test("a model save conflict bypasses an older GET and the next save keeps the dr
   assert.equal((await joined).settings.version, 2);
   await firstSave;
   assert.equal(field.value, "second");
-  assert.equal(machine.value, "node");
   assert.equal(save.disabled, false);
 
   await save.click();
@@ -484,9 +557,6 @@ test("organization status renders only localized diagnostics and updates them wh
   generation = { state: "error", last_error_code: "machine_offline", last_error_at: errorTime };
   await pollers.shift()();
   assert.match(status.textContent, /The computer running organization is offline/);
-  const machine = fields.get("#kb-model-machine");
-  assert.equal(machine.value, "node");
-  assert.match(machine.innerHTML, /value="node" data-dot="offline"[^>]*selected>Laptop/);
 
   generation = { state: "error", last_error_code: "network_error", last_error_at: errorTime };
   await pollers.shift()();
