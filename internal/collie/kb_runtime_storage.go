@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -270,6 +272,69 @@ func clearLegacyKBData(db *sql.DB) error {
 		return err
 	}
 	if _, err := bumpSearchDeleteGenTx(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// seedLegacyKBSourcePermits carries the read scope for already archived
+// Feishu messages into the hub's source gateway before legacy data is removed.
+func seedLegacyKBSourcePermits(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, table := range []string{"kb_outbox", "kb_receipts", "kb_provenance", "kb_objects"} {
+		var exists bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)", table).Scan(&exists); err != nil || !exists {
+			return err
+		}
+	}
+	const source = "ext:" + larkxID
+	rows, err := tx.Query(`SELECT event_id,ref,payload_json FROM kb_outbox
+		WHERE source=? AND status IN (?,?)`, source, kbOutboxStored, kbOutboxLegacyDone)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	now := time.Now().Unix()
+	proof, err := tx.Prepare(`SELECT MAX(CASE WHEN o.expire_at=0 THEN r.ts+? ELSE o.expire_at END)
+		FROM kb_receipts r JOIN kb_objects o ON o.object_id=r.object_id
+		JOIN kb_provenance v ON v.object_id=r.object_id AND v.source=r.source AND v.ref=r.ref
+		WHERE r.source=? AND r.ref=? AND r.line_hash=? AND v.locator=?
+		  AND o.status IN (?,?) AND o.sensitive=0`)
+	if err != nil {
+		return err
+	}
+	defer proof.Close()
+	for rows.Next() {
+		var id, ref, payload string
+		if err := rows.Scan(&id, &ref, &payload); err != nil {
+			return err
+		}
+		var event kbEvent
+		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+			return fmt.Errorf("validate legacy knowledge-base source payload: %w", err)
+		}
+		if event.Source != source || event.Ref != ref || event.Ref == "" || event.MsgID == "" ||
+			id != source+":"+ref+":"+event.MsgID {
+			continue
+		}
+		var expiry sql.NullInt64
+		hash := kbHash(source, ref, event.MsgID, event.Text)
+		if err := proof.QueryRow(kbDefaultTextDays*86400, source, ref, hash, event.MsgID, kbObjectActive, kbObjectFading).Scan(&expiry); err != nil {
+			return err
+		}
+		if !expiry.Valid || expiry.Int64 <= now {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO kb_source_permit(ref,locator,expires_at) VALUES(?,?,?)
+			ON CONFLICT(ref,locator) DO NOTHING`, ref, event.MsgID, expiry.Int64); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return err
 	}
 	return tx.Commit()

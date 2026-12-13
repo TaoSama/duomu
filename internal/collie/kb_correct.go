@@ -231,27 +231,27 @@ func (c *kbCorrect) setPrivate(objectID string, private bool) error {
 // runKBMaintenance performs the deterministic nightly upkeep inside the
 // dream single-flight window. It only writes when the experiment is on and
 // honors the human's auto-fade switch and each object's retention deadline.
-func (sp *Super) runKBMaintenance() {
-	if !sp.kbOn() {
+func (e *kbEngine) runKBMaintenance() {
+	if !e.isOn() {
 		return
 	}
-	c := &kbCorrect{db: sp.db}
-	if sp.kb.currentSettings().AutoFade {
+	c := &kbCorrect{db: e.db}
+	if e.currentSettings().AutoFade {
 		if _, err := c.markFading(time.Now()); err != nil {
 			log.Printf("knowledge-base: nightly fading: %v", err)
 		}
 	}
-	if err := sp.purgeExpiredKBObjects(time.Now()); err != nil {
+	if err := e.purgeExpiredKBObjects(time.Now()); err != nil {
 		log.Printf("knowledge-base: retention purge: %v", err)
 	}
 	// Finish file removals whose database rows were already committed but
 	// whose first on-disk delete failed, before verifying any materialization.
-	if n, err := sp.kb.store.runPendingDeletes(); err != nil {
+	if n, err := e.store.runPendingDeletes(); err != nil {
 		log.Printf("knowledge-base: pending file deletes: %v", err)
 	} else if n > 0 {
 		log.Printf("knowledge-base: completed %d pending file deletions", n)
 	}
-	if err := sp.kb.ingest.reconcileMaterializedFiles(); err != nil {
+	if err := e.ingest.reconcileMaterializedFiles(); err != nil {
 		log.Printf("knowledge-base: file reconciliation: %v", err)
 	}
 }
@@ -261,8 +261,8 @@ func (sp *Super) runKBMaintenance() {
 // generated summaries. The corresponding outbox payloads are marked expired
 // so a later message cannot rebuild the purged text into a fresh aggregate.
 // Inbox, task and workbench data are outside the KB root and never touched.
-func (sp *Super) purgeExpiredKBObjects(now time.Time) error {
-	db := sp.db
+func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
+	db := e.db
 	rows, err := db.Query(`SELECT object_id,path FROM kb_objects WHERE expire_at>0 AND expire_at<=?`, now.Unix())
 	if err != nil {
 		return err
@@ -344,7 +344,7 @@ func (sp *Super) purgeExpiredKBObjects(now time.Time) error {
 		return err
 	}
 	for _, t := range due {
-		if _, err := sp.kb.store.removeObjectProducts(t.obj); err != nil {
+		if _, err := e.store.removeObjectProducts(t.obj); err != nil {
 			log.Printf("knowledge-base: remove expired products for %s: %v", t.id, err)
 		}
 	}

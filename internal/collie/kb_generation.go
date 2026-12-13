@@ -76,7 +76,7 @@ func (in *kbIngest) retryGeneration() error {
 
 func (in *kbIngest) generationBound() bool {
 	cfg := in.engine.currentSettings()
-	return kbModelAvailable(in.engine.modelHost(), cfg.ProviderID, cfg.Model)
+	return in.engine.hasModel(cfg)
 }
 
 var errKBGenerationIneligible = errors.New("archive is outside the current collection scope")
@@ -325,6 +325,9 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 		if err := in.applyProjects(ctx, tx, fresh, raw); err != nil {
 			return fmt.Errorf("apply projects: %w", err)
 		}
+	}
+	if err := completeKBClaim(tx, job); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

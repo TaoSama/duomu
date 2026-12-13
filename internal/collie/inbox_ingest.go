@@ -151,6 +151,16 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	// takes extension/provider locks whose holders may need this DB connection.
 	semanticGates := sp.semanticGatesLocked()
 	committed := false
+	var kbPlacement *kbPlacement
+	var kbIngressEnabled bool
+	var kbSourceRules kbRules
+	if sp.s != nil {
+		kbPlacement = sp.s.kbPlacement
+	}
+	if kbPlacement != nil {
+		kbIngressEnabled = sp.kb.currentSettings().Enabled
+		kbSourceRules = sp.kb.currentRules()
+	}
 	tx, err := store.db.Begin()
 	if err != nil {
 		return InboxConv{}, nil, err
@@ -243,11 +253,23 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if err := persistStagedThreads(tx, stagedThreads); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save trigger threads: %w", err)
 	}
+	if kbIngressEnabled {
+		near, err := kbReadNearMine(tx, ev.ConvID, kbSourceRules.ChatRules[kbRuleMine].Context)
+		if err != nil {
+			return InboxConv{}, nil, fmt.Errorf("stage knowledge-base source window: %w", err)
+		}
+		if err := kbPlacement.stageIngress(tx, kbIngressEvent(ev, !ev.FromYou && near), kbSourceRules); err != nil {
+			kbPlacement.log("stage source", err)
+			return InboxConv{}, nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return InboxConv{}, nil, err
 	}
 	committed = true
-	kbEvent = &ev
+	if kbPlacement == nil {
+		kbEvent = &ev
+	}
 	store.convs[id] = &c
 	// differs alone decides the SSE update: a candidate turning muted/folded
 	// (candidate now false) still needs a frame to leave the pending bar.

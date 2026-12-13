@@ -122,12 +122,15 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		// Atomic claim: the status guard makes sure only one worker can win,
 		// even if two schedulers selected the same row.
 		now = time.Now().Unix()
+		j.LeaseUntil = now + kbJobLeaseSecondsForLane(j.Lane)
 		res, err := in.engine.db.Exec(`UPDATE kb_jobs SET status=?, lease_until=?, updated_at=? WHERE job_id=? AND status=?`,
-			kbJobRunning, now+kbJobLeaseSecondsForLane(j.Lane), now, j.ID, kbJobPending)
+			kbJobRunning, j.LeaseUntil, now, j.ID, kbJobPending)
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
 			continue
 		}
 		j.Status = kbJobRunning
@@ -204,14 +207,14 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	}
 
 	e.mu.Lock()
-	if jobCtx.Err() != nil || !e.settings.Enabled || e.status != kbStatusOn ||
+	if jobCtx.Err() != nil || !e.canRun() || !e.settings.Enabled || e.status != kbStatusOn ||
 		cfg.ProviderID != e.settings.ProviderID || cfg.Model != e.settings.Model || rules.Version != e.rules.Version {
 		e.mu.Unlock()
 		in.deferJob(j.ID, 0)
 		return
 	}
 	if _, production := e.executor.(*kbSmallModelExecutor); production &&
-		!kbModelAvailable(e.modelHost(), cfg.ProviderID, cfg.Model) {
+		!e.hasModel(cfg) {
 		e.mu.Unlock()
 		in.deferJob(j.ID, 0)
 		return
@@ -222,6 +225,9 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		err = in.applyGenerated(jobCtx, j, obj, raw)
 	}
 	e.mu.Unlock()
+	if errors.Is(err, errKBStaleClaim) {
+		return
+	}
 	if errors.Is(err, errKBGenerationIneligible) {
 		in.skipJob(j.ID, rules.Version)
 		return
@@ -230,7 +236,9 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.backoffJob(j, err)
 		return
 	}
-	in.finishJob(j.ID, kbJobDone, "", time.Now().Unix())
+	if j.LeaseUntil == 0 {
+		in.finishJob(j.ID, kbJobDone, "", time.Now().Unix())
+	}
 	e.publishArchiveChange()
 }
 
@@ -370,6 +378,9 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err := storeKBCompressedProjects(tx, obj, j.InputHash, result.Projects); err != nil {
 		return err
 	}
+	if err := completeKBClaim(tx, j); err != nil {
+		return err
+	}
 	if err := in.engine.store.writeText(summaryPathFor(obj), result.Summary); err != nil {
 		return err
 	}
@@ -435,4 +446,27 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 		status, attempt, next, failure.At, failure.At, stored, failure.encode(), j.ID); err != nil {
 		log.Printf("knowledge-base: backoff job %s: %v", j.ID, err)
 	}
+}
+
+var errKBStaleClaim = errors.New("knowledge-base task claim has expired")
+
+func completeKBClaim(tx *sql.Tx, j kbJob) error {
+	if j.LeaseUntil == 0 {
+		return nil
+	}
+	now := time.Now().Unix()
+	res, err := tx.Exec(`UPDATE kb_jobs SET status=?, last_error='', lease_until=0, updated_at=?
+		WHERE job_id=? AND input_hash=? AND status=? AND lease_until=? AND lease_until>?`,
+		kbJobDone, now, j.ID, j.InputHash, kbJobRunning, j.LeaseUntil, now)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errKBStaleClaim
+	}
+	return nil
 }

@@ -32,6 +32,9 @@ func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择仍在提供方列表中的模型"})
 		return
 	}
+	if s.kbPlacement != nil {
+		in.Machine = nil
+	}
 	if in.Machine != nil && *in.Machine != "" && *in.Machine != kb.currentSettings().Machine &&
 		(s.herdr == nil || !slices.ContainsFunc(s.extMachineViews(), func(m extMachineView) bool { return m.ID == *in.Machine })) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择已配对的电脑"})
@@ -99,7 +102,7 @@ func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (k
 	case settings.ProviderID == "" || settings.Model == "":
 		view.State = "unbound"
 		return view, nil
-	case !kbModelAvailable(e.modelHost(), settings.ProviderID, settings.Model):
+	case !e.hasModel(settings):
 		view.State = "invalid"
 		return view, nil
 	}
@@ -145,6 +148,18 @@ func (s *Server) retryKBGeneration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kb := s.sup.kb
+	if s.kbPlacement != nil {
+		if !kb.currentSettings().Enabled {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+			return
+		}
+		if err := s.kbPlacement.retryCurrent(r.Context()); err != nil {
+			kbRuntimeError(w, err)
+			return
+		}
+		s.getKBSettings(w, r)
+		return
+	}
 	if !kb.isOn() {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
 		return

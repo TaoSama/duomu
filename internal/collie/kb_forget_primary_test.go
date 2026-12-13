@@ -30,7 +30,7 @@ func TestKBForgetPrimaryAfterPostMergeIngestRebuildsSurvivingAggregate(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.mergeObjects(objA.ID, objB.ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objA.ID, objB.ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,12 +43,12 @@ func TestKBForgetPrimaryAfterPostMergeIngestRebuildsSurvivingAggregate(t *testin
 	requireKBSearchObject(t, sp, evB.Text, objA.ID)
 	requireKBSearchObject(t, sp, evBAfter.Text, objA.ID)
 
-	if _, err := sp.forgetSource(evA.Source); err != nil {
+	if _, err := sp.kb.forgetSource(evA.Source); err != nil {
 		t.Fatalf("forget primary source: %v", err)
 	}
 
 	// A's own lines must not remain searchable in any document.
-	hits, err := sp.kbSearch(context.Background(), evA.Text, "", 20, false)
+	hits, err := sp.kb.kbSearch(context.Background(), evA.Text, "", 20, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,10 +125,10 @@ func TestKBForgetPrimaryWithTwoMergedSourcesKeepsCombinedQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.mergeObjects(objA.ID, objB.ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objA.ID, objB.ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sp.mergeObjects(objA.ID, objC.ID, kbKindChat); err != nil {
+	if _, err := sp.kb.mergeObjects(objA.ID, objC.ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
 
@@ -144,12 +144,12 @@ func TestKBForgetPrimaryWithTwoMergedSourcesKeepsCombinedQuery(t *testing.T) {
 	combined := evB.Text + " " + evC.Text
 	requireKBSearchObject(t, sp, combined, objA.ID)
 
-	if _, err := sp.forgetSource(evA.Source); err != nil {
+	if _, err := sp.kb.forgetSource(evA.Source); err != nil {
 		t.Fatalf("forget primary source: %v", err)
 	}
 
 	// A's word is gone everywhere.
-	hits, err := sp.kbSearch(context.Background(), evA.Text, "", 20, false)
+	hits, err := sp.kb.kbSearch(context.Background(), evA.Text, "", 20, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestKBForgetPrimaryWithTwoMergedSourcesKeepsCombinedQuery(t *testing.T) {
 	requireKBSearchObject(t, sp, evC.Text, objA.ID)
 
 	// The combined B+C query must still hit the rebuilt aggregate.
-	hits, err = sp.kbSearch(context.Background(), combined, "", 20, false)
+	hits, err = sp.kb.kbSearch(context.Background(), combined, "", 20, false)
 	if err != nil {
 		t.Fatal(err)
 	}

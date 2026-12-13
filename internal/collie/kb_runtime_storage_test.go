@@ -4,11 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestKBRuntimeLegacyImportKeepsOnlyKnowledgeBaseData(t *testing.T) {
@@ -101,6 +103,72 @@ func TestKBRuntimeLegacyImportKeepsOnlyKnowledgeBaseData(t *testing.T) {
 		if err := legacy.QueryRow(expectation.query).Scan(&got); err != nil || got != expectation.want {
 			t.Errorf("%s = %d, want %d (%v)", expectation.query, got, expectation.want, err)
 		}
+	}
+}
+
+func TestKBRuntimeLegacySourcePermitsRequireMatchingArchivedFeishuLine(t *testing.T) {
+	dir := t.TempDir()
+	db, err := openDB(filepath.Join(dir, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := seedLegacyKBSourcePermits(db); err != nil {
+		t.Fatalf("legacy database with no knowledge-base tables: %v", err)
+	}
+	if err := ensureKBSchema(db, newKBStore(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(kbIngressDeliverySchema); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Unix()
+	ref := "conv"
+	for _, tc := range []struct {
+		id, source, state, receiptText, locator string
+		expiry                                  int64
+		sensitive                               bool
+	}{
+		{"visible", "ext:larkx", kbOutboxStored, "text", "visible", now + 86400, false},
+		{"old-visible", "ext:larkx", kbOutboxLegacyDone, "text", "old-visible", 0, false},
+		{"expired", "ext:larkx", kbOutboxStored, "text", "expired", now - 1, false},
+		{"private-source", "ext:larkx", kbOutboxStored, "text", "private-source", now + 86400, true},
+		{"pending", "ext:larkx", kbOutboxPending, "text", "pending", now + 86400, false},
+		{"wrong-content", "ext:larkx", kbOutboxStored, "different", "wrong-content", now + 86400, false},
+		{"wrong-locator", "ext:larkx", kbOutboxStored, "text", "sibling", now + 86400, false},
+		{"other-extension", "ext:example", kbOutboxStored, "text", "other-extension", now + 86400, false},
+	} {
+		data, err := json.Marshal(kbEvent{Source: tc.source, Ref: ref, MsgID: tc.id, Text: "text"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assert := func(query string, args ...any) {
+			t.Helper()
+			if _, err := db.Exec(query, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		assert(`INSERT INTO kb_objects(object_id,kind,path,updated_at,expire_at,sensitive)
+			VALUES(?,'chat',?,?,?,?)`, tc.id, tc.id, now, tc.expiry, tc.sensitive)
+		assert(`INSERT INTO kb_outbox(event_id,source,ref,payload_json,status,created_at) VALUES(?,?,?,?,?,?)`,
+			tc.source+":"+ref+":"+tc.id, tc.source, ref, string(data), tc.state, now)
+		assert(`INSERT INTO kb_receipts(source,ref,object_id,path,line_hash,body_hash,ts) VALUES(?,?,?,?,?,?,?)`,
+			tc.source, ref, tc.id, tc.id, kbHash(tc.source, ref, tc.id, tc.receiptText), kbHash(tc.receiptText), now)
+		assert(`INSERT INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?)`,
+			tc.id, tc.source, ref, tc.locator, now, now)
+	}
+	for range 2 {
+		if err := seedLegacyKBSourcePermits(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids string
+	if err := db.QueryRow(`SELECT group_concat(locator, ',' ORDER BY locator) FROM kb_source_permit`).Scan(&ids); err != nil || ids != "old-visible,visible" {
+		t.Fatalf("seeded locations: %q, %v", ids, err)
 	}
 }
 

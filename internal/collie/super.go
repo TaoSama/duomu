@@ -679,7 +679,7 @@ func (sp *Super) Run(ctx context.Context) {
 	go sp.runWatchBatchScheduler(ctx)
 	// The knowledge-base only starts its schema and worker when enabled; a
 	// closed install keeps its default-off, zero-write behavior.
-	if sp.kb != nil && sp.kb.currentSettings().Enabled {
+	if sp.kb != nil && sp.kb.currentSettings().Enabled && (sp.s == nil || sp.s.kbPlacement == nil) {
 		sp.kb.start()
 	}
 	// A new build may change the router's instructions: the next session
