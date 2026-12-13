@@ -317,13 +317,14 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 
 var (
 	leaderGoalReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:goal (?:set|created|started|updated|active|achieved)(?:[:.! ]|$)|new goal:).*$`)
-	// Claude's CronCreate prints "Scheduled <id> (Every N minutes)"; the
-	// parenthesized schedule only ever starts with "Every"/"Weekdays" or a raw
-	// cron field, so prose like "Scheduled deployment (pending approval)" cannot
-	// match. Antigravity prints "Scheduling N cron (...)"; requiring the opening
-	// parenthesis excludes failure lines such as "Scheduling 1 cron job failed".
-	// Claude pads the glyph with U+00A0, which RE2's \s does not match.
-	leaderLoopReceipt = regexp.MustCompile(`(?im)^[\s\x{00A0}]*[●•✓✔⏺⎿○]?[\s\x{00A0}]*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)|scheduled [a-z0-9]{6,} \((?:every|weekdays|[\d*/-])|scheduling \d+ cron \().*$`)
+	// Claude's CronCreate id is crypto.randomUUID().slice(0,8): exactly eight
+	// lowercase hex chars, and its parenthesized schedule is a closed vocabulary
+	// ("Every ..."/"Weekdays ...") or the raw five-field cron. Antigravity prints
+	// "Scheduling N cron (<five-field cron>: <prompt>)". Validating the id and the
+	// cron fields keeps prose look-alikes (pending deployments, cron failures) from
+	// being treated as receipts. Claude pads the glyph with U+00A0, which RE2's
+	// \s does not match.
+	leaderLoopReceipt = regexp.MustCompile(`(?im)^[\s\x{00A0}]*[●•✓✔⏺⎿○]?[\s\x{00A0}]*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)|scheduled [0-9a-f]{8} \((?:every|weekdays|(?:[0-9*,/-]+ ){4}[0-9*,/-]+)|scheduling \d+ cron \((?:[0-9*,/-]+ ){4}[0-9*,/-]+).*$`)
 )
 
 func leaderNativeEvidence(run leaderRun, screen string) int {

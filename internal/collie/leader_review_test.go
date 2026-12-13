@@ -393,11 +393,52 @@ func TestLeaderLoopReceiptsAcrossEngines(t *testing.T) {
 		"Scheduled deployment (pending approval)",
 		"Scheduling 1 cron job failed: invalid expression",
 		"Scheduling 1 cron failed: bad syntax",
-		// A real id is a hex string of at least six chars; short tokens do not count.
+		// R2 variants: digit-leading paren prose and a parenthesized cron failure.
+		"● Scheduled deployment (1 approval pending)",
+		"● Scheduling 1 cron (failed: invalid expression)",
+		// Real ids are exactly eight lowercase hex chars; short tokens do not count.
 		"Scheduled abc12 (Every 5 minutes)",
+		// Even with a well-formed id, the parens must hold a schedule, not prose.
+		"Scheduled deadbeef (1 approval pending)",
+		"Scheduled 9f2c1a02 (pending)",
 	} {
 		if got := leaderNativeEvidence(leaderRun{Primitive: "/loop"}, line); got != 0 {
 			t.Errorf("leaderNativeEvidence(/loop) matched non-receipt %q -> %d", line, got)
 		}
+	}
+}
+
+func TestLeaderLoopReconcileRejectsNearMissScreens(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	reviewLeaderSetup(t, sp)
+
+	run := addLeaderTreeRun(t, sp, "claude-loop", "")
+	run.Kind, run.Primitive, run.Native = "claude", "/loop", "/loop check README every 2 minutes"
+	run.State, run.Workspace, run.SentAt = "activating", "wloop", time.Now()
+	pane := f.add(run.Workspace, run.Name, run.Name, "claude", "/")
+	run.Pane = pane
+	if err := sp.saveLeaderLocked(&run, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, screen := range []string{
+		"● Scheduled deployment (1 approval pending)\n",
+		"● Scheduling 1 cron (failed: invalid expression)\n",
+		"Scheduled deployment (pending approval)\n",
+		"Scheduling 1 cron job failed: invalid expression\n",
+	} {
+		f.panes[pane].screen = screen
+		sp.reconcileLeader(t.Context(), sp.leaders.runs[run.ID])
+		if got := sp.leaders.runs[run.ID]; got.State == "running" {
+			t.Fatalf("near-miss screen %q wrongly confirmed as running (evidence %q)", screen, got.Evidence)
+		}
+	}
+
+	// A genuine receipt on the same pane still flips the run to running.
+	f.panes[pane].screen = "● CronCreate(*/2 * * * *: check README)\n  ⎿  Scheduled 56adf098 (Every 2 minutes)\n"
+	sp.reconcileLeader(t.Context(), sp.leaders.runs[run.ID])
+	if got := sp.leaders.runs[run.ID]; got.State != "running" {
+		t.Fatalf("real receipt screen did not confirm: state=%q evidence=%q", got.State, got.Evidence)
 	}
 }
