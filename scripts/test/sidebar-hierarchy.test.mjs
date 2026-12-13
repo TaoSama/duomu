@@ -106,7 +106,8 @@ test("a leader's parent row keeps the usual status slot width and right edge", (
   const css = readWeb("app-task-panel.css");
   assert.doesNotMatch(css, /\.leader-parent-line \.item \.row-slot\s*\{[^}]*width:\s*12px/);
   assert.doesNotMatch(css, /leader-owner/);
-  assert.match(css, /\.leader-parent-line > \.leader-tree-toggle\s*\{[^}]*margin-inline-end:\s*calc\(6px \+ var\(--leader-end\)\)/);
+  assert.match(css, /--leader-toggle-me:\s*calc\(6px \+ var\(--leader-end\)\)/);
+  assert.match(css, /\.leader-parent-line > \.leader-tree-toggle\s*\{[^}]*margin-inline-end:\s*var\(--leader-toggle-me\)/);
 });
 
 test("load-more and the git line start where row text does, on a foldable too", () => {
@@ -118,5 +119,33 @@ test("load-more and the git line start where row text does, on a foldable too", 
   assert.match(compact, /\.side \.session-git \{ inset-inline-start: 32px; \}/);
   for (const [file, rule] of [["app-sidebar-projects.css", /\.proj-act-btn\.on \{ color: var\(--pin-accent\); \}/], ["app-session-states.css", /\.row-act\.pin-act\.on \{ color: var\(--pin-accent\); \}/]]) {
     assert.match(readWeb(file), rule, `${file}: a pinned pin uses the pinned accent`);
+  }
+});
+
+test("a pinned project emptied by its leader child moving away is dropped, and 置顶 with it", () => {
+  // p-kid is api's only session and sits in p-root's tree in web.
+  const agents = [agent("p-root", "/r/web"), agent("p-kid", "/r/api", { kind: "codex" })];
+  const rt = createRuntime({ sideView: "all", agents, leaders });
+  rt.shared.projectPin = (key) => key === "\napi";
+  for (const sideView of ["all", "status"]) {
+    rt.shared.sideView = sideView;
+    const html = rt.render();
+    assert.equal(rowCount(html, "p-kid"), 1, `${sideView}: the child shows once, in the tree`);
+    assert.doesNotMatch(html, /data-fold="p:\napi"/, `${sideView}: the emptied pinned project is gone`);
+    assert.doesNotMatch(html, /data-fold="status:pinned"/, `${sideView}: 置顶 with nothing left is gone`);
+  }
+});
+
+test("an offline computer's cached rows stay unlinked when a leader tree or the status view draws them again", () => {
+  const machines = [{ id: "", name: "hub", local: true, online: true }, { id: "box", name: "box", online: false }];
+  const agents = leaderAgents.map((a) => ({ ...a, machine: "box", pane_id: a.pane_id + "@box" }));
+  const boxLeaders = leaders.map((l) => ({ ...l, pane: l.pane + "@box" }));
+  for (const sideView of ["all", "status"]) {
+    const rt = createRuntime({ sideView, machines, agents, leaders: boxLeaders, realOffline: true });
+    const html = rt.render();
+    const cached = [...html.matchAll(/<a class="item\b[^>]*data-offline-cache[^>]*>/g)].map((m) => m[0]);
+    assert.ok(cached.length >= 3, `${sideView}: the cached rows render (${cached.length})`);
+    assert.match(html, /data-leader-tree="L1"/, `${sideView}: the leader tree is drawn`);
+    for (const tag of cached) assert.doesNotMatch(tag, /\shref=/, `${sideView}: ${tag}`);
   }
 });

@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
     get clearOfflineCache() { return clearOfflineCache; },
     get markOffline() { return markOffline; },
     get offlineReadOnly() { return offlineReadOnly; },
+    get unlinkRow() { return unlinkRow; },
   };
 
   // A computer that drops off keeps its projects and sessions where they were:
@@ -117,11 +118,12 @@ collieApp.register(function* (shared) {
     const cached = { ...row, attrs, active: false, offlineCache: true };
     // Rows that bring their own HTML keep it; the attribute goes onto it so the
     // read-only notice still finds the computer.
-    cached.html = (row.presentation && render ? render(cached) : (row.html || "").replace(" data-row=", attr + " data-row="))
-      // Nothing to open while the computer is down: no link to follow, even in a new tab.
-      .replace(/(<a class="(?:nav-)?item\b[^>]*?) href="[^"]*"/g, "$1");
+    cached.html = unlinkRow(row.presentation && render ? render(cached) : (row.html || "").replace(" data-row=", attr + " data-row="));
     return cached;
   }
+  // Nothing to open while the computer is down: no link to follow, even in a
+  // new tab. Rows drawn again later (leader trees, the status view) pass through here too.
+  const unlinkRow = (html) => html.replace(/(<a class="(?:nav-)?item\b[^>]*?) href="[^"]*"/g, "$1");
   const offlineNotice = (name) => (0, shared.toast)(t("side.offlineReadOnly", `${name} 离线，这里是上次的缓存，上线后才能操作`, { name }));
   // For actions that do not start from a click on the row (a long press, a
   // menu opened before the computer dropped): true, with the same notice,

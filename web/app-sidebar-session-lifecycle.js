@@ -462,13 +462,14 @@ collieApp.register(function* (shared) {
     const presentation = statusUnread && row.src === "ext"
       ? { ...row.presentation, dot: `<span class="dot done" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.unread") ?? "未读")}"></span>` }
       : row.presentation;
-    return (0, shared.sideSessionHTML)(presentation, {
+    const html = (0, shared.sideSessionHTML)(presentation, {
       id: row.id, key: row.key, pinned: row.pinned, archived: row.collieArchived ?? row.archived, tree,
       href: row.href || "#/p/" + encodeURIComponent(row.id),
       attrs: row.attrs || ` data-row="${(0, shared.esc)(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
       active: row.active ?? (shared.view === "pane" && shared.current === row.id),
       statusUnread, unread: (0, shared.isRowUnread)(row),
     });
+    return row.offlineCache ? (0, shared.unlinkRow)(html) : html;
   }
   function labelLeaderSessions(groups, rows, grouping = sideView) {
     const byPane = new Map(rows.map((row) => [row.id, row]));
@@ -517,8 +518,9 @@ collieApp.register(function* (shared) {
     const unmoved = (list) => list.filter((row) => !moved.has(row.id));
     return groups.flatMap((group) => {
       const visible = unmoved(group.rows);
-      const projects = group.projects?.map((p) => ({ ...p, rows: unmoved(p.rows) }));
-      const keep = visible.length || projects?.length || !group.rows.length || group.key === "going";
+      // A pinned project left empty goes too, and 置顶 with it once nothing is left.
+      const projects = group.projects?.map((p) => ({ ...p, rows: unmoved(p.rows) })).filter((p) => p.rows.length);
+      const keep = visible.length || projects?.length || !(group.rows.length || group.projects?.length) || group.key === "going";
       return keep ? [{ ...group, rows: visible, ...(projects ? { projects } : {}) }] : [];
     });
   }

@@ -148,6 +148,7 @@ export function createRuntime({
     withOfflineCache: (rows) => rows,
     machineColor: () => "",
     markOffline: (rows) => rows,
+    unlinkRow: (html) => html,
     syncSideSelect() {},
     // Real Feishu partition module so synthetic-task eligibility exercises the
     // same visibility/fade/pin predicates as production, not a test stub.

@@ -46,7 +46,7 @@ test("group titles, folds and the leader row line up in every view", { skip: !ex
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
     for (const size of SIZES) {
-      const [width, , mobile] = size;
+      const [width, height, mobile] = size;
       const { context, page, errors } = await openDemo(browser, size, { leaders: true });
       await page.waitForSelector(".leader-parent-line");
       for (const v of ["all", "status"]) {
@@ -94,19 +94,49 @@ test("group titles, folds and the leader row line up in every view", { skip: !ex
         if (m.moreLeft !== null) assert.equal(m.moreLeft, m.bodyLeft, `${tag}: 还有 N 个 starts where row text does`);
         if (v === "all" && m.derived && !mobile) assert.deepEqual(m.derived, { size: "12px", weight: "500", top: "5px", caps: "none" }, `${tag}: 派生分支 keeps its own look`);
       }
+      // With the row actions showing (hover, the open row, focus) the fold
+      // button moves past the status slot to just left of them, overlapping
+      // nothing; while selecting there are no row actions and it stays put.
+      await view(page, "all");
+      await page.addStyleTag({ content: "*, *::before, *::after { transition: none !important; }" });
+      const measure = () => page.evaluate(() => {
+        const line = document.querySelector(".leader-parent-line");
+        const box = (el) => el.getBoundingClientRect();
+        const t = box(line.querySelector(".leader-tree-toggle"));
+        const end = line.querySelector(":scope > .item > .item-end");
+        const slots = [...end.querySelectorAll(".row-slot")].map(box);
+        const actsStyle = getComputedStyle(line.querySelector(":scope > .row-acts"));
+        const acts = actsStyle.display !== "none" && actsStyle.opacity === "1"
+          ? [...line.querySelectorAll(":scope > .row-acts > .row-act")].map(box) : [];
+        const overlap = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5;
+        return { toggleLeft: Math.round(t.left), hitsSlot: slots.some((r) => overlap(r, t)), hitsAct: acts.some((r) => overlap(r, t)),
+          shown: acts.length > 0, endMargin: getComputedStyle(end).marginInlineStart };
+      });
+      const rest = await measure();
+      assert.equal(rest.hitsSlot, false, `${width}: at rest the fold button sits clear of the status slot`);
+      const shownTag = [];
       if (!mobile) {
-        // On hover the row actions take the right edge; the fold button moves left of them.
-        await view(page, "all");
         await page.hover(".leader-parent-line > .item");
-        await page.waitForTimeout(200);
-        const h = await page.evaluate(() => {
-          const line = document.querySelector(".leader-parent-line");
-          const t = line.querySelector(".leader-tree-toggle").getBoundingClientRect();
-          const acts = [...line.querySelectorAll(":scope > .row-acts > .row-act")].map((el) => el.getBoundingClientRect());
-          return { right: t.right, actsLeft: Math.min(...acts.map((r) => r.left)), shown: getComputedStyle(line.querySelector(":scope > .row-acts")).opacity };
-        });
-        assert.equal(h.shown, "1", `${width}: the row actions show on hover`);
-        assert.ok(h.right <= h.actsLeft + 0.5, `${width}: the fold button stays left of them (${h.right} > ${h.actsLeft})`);
+        shownTag.push(["hover", await measure()]);
+        await page.mouse.move(width - 2, height - 2);
+      }
+      await page.evaluate(() => document.querySelector(".leader-parent-line > .item").classList.add("active"));
+      shownTag.push(["active", await measure()]);
+      await page.evaluate(() => document.querySelector(".leader-parent-line > .item").classList.remove("active"));
+      for (const [state, m] of shownTag) {
+        assert.equal(m.shown, true, `${width} ${state}: the row actions show`);
+        assert.equal(m.hitsSlot, false, `${width} ${state}: the fold button clears the status slot`);
+        assert.equal(m.hitsAct, false, `${width} ${state}: the fold button clears the row actions`);
+        assert.equal(m.endMargin, "0px", `${width} ${state}: no gap is held left of the status slot`);
+      }
+      if (!mobile) {
+        await page.evaluate(() => document.querySelector(".side").classList.add("selecting"));
+        await page.hover(".leader-parent-line > .item");
+        const sel = await measure();
+        assert.equal(sel.shown, false, `${width} selecting: no row actions`);
+        assert.equal(sel.hitsSlot, false, `${width} selecting: the fold button clears the status slot`);
+        assert.equal(sel.toggleLeft, rest.toggleLeft, `${width} selecting: the fold button stays where it rests`);
+        await page.evaluate(() => document.querySelector(".side").classList.remove("selecting"));
       }
       assert.deepEqual(errors, []);
       await context.close();
