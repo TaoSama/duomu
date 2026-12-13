@@ -519,7 +519,7 @@ collieApp.register(function* (shared) {
       ${(0, shared.approvalBoundaryHTML)(a)}
       ${(0, shared.approvalPreviewHTML)(a)}
       ${shared.showRaw ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
-      ${choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
+      ${a.terminal_only ? "" : choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
         <div class="ask-keys"><button data-k="esc">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
       : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
       : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}

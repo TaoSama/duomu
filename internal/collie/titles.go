@@ -230,6 +230,7 @@ func (s *Server) getTitles(w http.ResponseWriter, r *http.Request) {
 		paths[dir] = s.projectPath(dir)
 	}
 	writeJSON(w, 200, map[string]any{
+		"git_dirs":      s.gitForProjectPaths(paths),
 		"sessions":      sessions,
 		"project_paths": paths.changed(),
 		"archived":      s.archivedAmong(splitIDs(r.URL.Query().Get("archived"))),
@@ -250,6 +251,7 @@ type titleCache struct {
 	pinned       map[string]bool
 	scheduled    map[string]bool
 	projectPaths projectPaths
+	gitDirs      sessionGitDirs
 }
 
 var titles = struct {
@@ -304,9 +306,11 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 		var got map[string]paneSession
 		var archived, pinned, scheduled map[string]bool
 		var paths projectPaths
+		var gitDirs sessionGitDirs
 		if machine == "" {
 			paths = make(projectPaths)
 			got = s.localSessions(ctx, paths)
+			gitDirs = s.gitForProjectPaths(paths)
 		} else if client, err := s.herdr.Client(machine); err == nil {
 			q := url.Values{}
 			q.Set("archived", strings.Join(s.endedOn(machine), ","))
@@ -325,9 +329,10 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 					Pinned       *[]string              `json:"pinned"`
 					Scheduled    *[]string              `json:"scheduled"`
 					ProjectPaths projectPaths           `json:"project_paths"`
+					GitDirs      sessionGitDirs         `json:"git_dirs"`
 				}
 				if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
-					paths = body.ProjectPaths
+					paths, gitDirs = body.ProjectPaths, body.GitDirs
 					if body.Sessions != nil {
 						got = body.Sessions
 						if body.Archived != nil {
@@ -356,7 +361,7 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 		titles.Lock()
 		c.at = time.Now()
 		if got != nil {
-			c.m, c.archived, c.pinned, c.scheduled, c.projectPaths = got, archived, pinned, scheduled, paths
+			c.m, c.archived, c.pinned, c.scheduled, c.projectPaths, c.gitDirs = got, archived, pinned, scheduled, paths, gitDirs
 			c.version++
 		}
 		titles.Unlock()

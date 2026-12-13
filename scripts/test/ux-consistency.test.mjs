@@ -75,7 +75,7 @@ function paneContext(initial = {}, extra = {}) {
   };
   const ctx = vm.createContext({
     localStorage, view: "pane", current: "A", find: () => ({ is_agent: true }), workerAtPane: () => null, $, $$: () => [],
-    hideJump: noop, closeStream: noop, resetChat: noop, resetScreen: noop, openStream: noop, ...extra,
+    hideJump: noop, closeStream: noop, resetChat: noop, resetScreen: noop, openStream: noop, leaderPinViewChange: noop, ...extra,
   });
   vm.runInContext(paneSource, ctx);
   return ctx;

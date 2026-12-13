@@ -42,6 +42,8 @@
     "prefs.sendKeyDesc": ["另一种按法用来换行；Shift+Enter 总是换行", "The other shortcut inserts a newline; Shift+Enter always inserts a newline"],
     "prefs.foldTools": ["折叠连续的工具步骤", "Fold consecutive tool steps"],
     "prefs.foldToolsDesc": ["超过 3 步时收成一行，只露出最后一步", "Collapse more than 3 consecutive tool calls into a single line showing the latest step"],
+    "prefs.leaderAutoPin": ["长任务自动钉住进度卡", "Auto-pin long task progress cards"],
+    "prefs.leaderAutoPinDesc": ["长任务运行时自动置顶进度卡；任一设备关闭后，已自动钉住的内容会在所有设备保留为手动钉住", "Pins progress cards automatically while long tasks run. Turning this off on any device keeps current auto pins as manual pins on every device."],
     "prefs.sidebar": ["侧边栏", "Sidebar"],
     "prefs.showReadOnly": ["显示其他终端里的只读会话", "Show read-only sessions from other terminals"],
     "prefs.showReadOnlyDesc": ["在 iTerm、VS Code、tmux 或桌面版里开的会话，Duomu 发不了消息、只能看的那些", "Sessions started in iTerm, VS Code, tmux, or desktop apps that Duomu can view but not message"],

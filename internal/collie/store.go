@@ -333,6 +333,9 @@ type State struct {
 	Dismissed    map[string]bool     `json:"dismissed,omitempty"`
 	MutedAsks    map[string]MutedAsk `json:"muted_asks,omitempty"`
 	Pinned       []string            `json:"pinned,omitempty"`
+	// PinAuto marks pinned entries owned by the leader auto-pin feature. It is
+	// not part of the snapshot serialization; it persists through its own kv key.
+	PinAuto map[string]bool `json:"-"`
 	// Held: --opt/--check messages still waiting on the human that fell out
 	// of Entries (pending_hold.go). RemindedAt: the last daily reminder.
 	Held       []string  `json:"held,omitempty"`
@@ -401,6 +404,9 @@ func (st *State) trim() {
 		st.Entries = append([]*Entry(nil), st.Entries[n-keepEntries:]...)
 	}
 	if n := len(st.Pinned); n > maxPinned {
+		for _, id := range st.Pinned[:n-maxPinned] {
+			delete(st.PinAuto, id)
+		}
 		st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
 	}
 	for _, th := range st.Threads {

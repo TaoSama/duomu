@@ -89,11 +89,16 @@ collieApp.register(function* (shared) {
     if (!run) return "";
     const count = childProgress(run);
     const meta = routeHTML(run);
-    return `<div class="leader-message event" data-id="${esc(entry.id)}"><details class="leader-progress" data-leader-card="${esc(run.id)}" data-state="${esc(run.state || "running")}"${expanded.has(run.id) ? " open" : ""}>
+    const pinned = shared.leaderCardPinned?.(entry.id) || false;
+    const pinLabel = globalThis.CollieI18n?.t(pinned ? "msg.unpin" : "msg.pin") ?? (pinned ? "取消钉住" : "钉住");
+    const pinBadge = pinned ? `<span class="pin-ind">${ico("pin")}<span>${esc(globalThis.CollieI18n?.t("msg.pinned") ?? "已钉住")}</span></span>` : "";
+    const pinButton = `<button type="button" class="leader-pin${pinned ? " on" : ""}" data-leader-pin="${esc(entry.id)}" aria-pressed="${pinned}" title="${esc(pinLabel)}" aria-label="${esc(pinLabel)}">${ico("pin")}</button>`;
+    return `<div class="leader-message event" data-id="${esc(entry.id)}"><details class="leader-progress" data-leader-card="${esc(run.id)}" data-state="${esc(run.state || "running")}" data-pinned="${pinned}"${expanded.has(run.id) ? " open" : ""}>
       <summary>
+        ${pinBadge}
         <span class="leader-head">
           <span class="leader-route">${meta}</span>
-          <span class="leader-tail">${count ? `<small class="leader-count">${esc(count)}</small>` : ""}${mark(run)}<span class="leader-chev">${ico("chevron-right")}</span></span>
+          <span class="leader-tail">${count ? `<small class="leader-count">${esc(count)}</small>` : ""}${pinButton}${mark(run)}<span class="leader-chev">${ico("chevron-right")}</span></span>
         </span>
         <strong class="leader-title">${esc(run.title)}</strong>
         ${attentionSummary(run)}
@@ -158,7 +163,12 @@ collieApp.register(function* (shared) {
     }
     const button = event.target.closest("button");
     if (!button) return;
-    if (button.dataset.leaderOpen) {
+    if (button.dataset.leaderPin) {
+      event.preventDefault();
+      event.stopPropagation();
+      const pressed = button.getAttribute("aria-pressed") === "true";
+      await shared.leaderPinIntent?.(button.dataset.leaderPin, !pressed);
+    } else if (button.dataset.leaderOpen) {
       event.stopPropagation();
       shared.openTaskLeader(button.dataset.leaderOpen);
       shared.$("#leader-detail-title")?.focus({ preventScroll: true });

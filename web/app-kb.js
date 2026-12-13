@@ -272,6 +272,14 @@ collieApp.register(function* (shared) {
   addEventListener("popstate", onKBHistory);
   addEventListener("hashchange", onKBHistory);
 
+  let renderSeq = 0;
+  function beginRender() {
+    const seq = ++renderSeq;
+    const hash = location.hash, view = shared.view, tab = shared.autoTab;
+    return () => seq === renderSeq && hash === location.hash &&
+      view === shared.view && tab === shared.autoTab;
+  }
+
   // openKB is the single entry point used by the automation tab machinery.
   // The KB tab owns its data; the generic auto cache never calls /api/super/kb.
   // It only runs on tab entry and route changes (the KB tab starts no poll
@@ -279,17 +287,19 @@ collieApp.register(function* (shared) {
   async function openKB() {
     const body = shared.$("#auto-body");
     if (!body) return;
+    const isCurrent = beginRender();
     body.classList.add("kb-full");
     if (hashWantsSettings()) {
       try {
         await shared.renderKBSettingsPage?.();
       } catch (err) {
+        if (!isCurrent()) return;
         body.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${shared.ico("circle-alert")}</div>
           <h3>${esc(tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>
           <button type="button" class="btn small primary" data-kb-reload>${esc(tt("kb.retry", "重试"))}</button></div>`;
         body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void openKB());
       }
-      globalThis.CollieI18n?.applyDOM(body);
+      if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
       return;
     }
     if (!kbOn()) return;
@@ -299,15 +309,16 @@ collieApp.register(function* (shared) {
       if (state.view === "map") {
         if (state.mapDirty) state.map.snapshot = null;
         state.mapDirty = false;
-        await (0, shared.renderKBMap)();
-      } else await (0, shared.renderKBLibrary)();
+        await (0, shared.renderKBMap)(isCurrent);
+      } else await (0, shared.renderKBLibrary)(isCurrent);
     } catch (err) {
+      if (!isCurrent()) return;
       body.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${shared.ico("circle-alert")}</div>
         <h3>${esc(tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>
         <button type="button" class="btn small primary" data-kb-reload>${esc(tt("kb.retry", "重试"))}</button></div>`;
       body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void openKB());
     }
-    globalThis.CollieI18n?.applyDOM(body);
+    if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
   }
 
   // Per-frame gate: show the conditional tab only while the engine is on, and
@@ -511,7 +522,7 @@ collieApp.register(function* (shared) {
 
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
-    renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta,
+    renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, hashWantsMap,
     sourceLabel, sourceObjectID, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
   };
 });

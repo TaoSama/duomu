@@ -77,6 +77,25 @@ test("active and done topics sort by state, last_chat_at desc, then deterministi
   );
 });
 
+test("the completed topic panel sorts by its displayed completion time", () => {
+  const newest = "2026-12-13T19:48:00+08:00";
+  const oldest = "2026-12-12T16:41:00+08:00";
+  const topics = T.buildTopics([
+    { name: "手动完结", state: "done", manual_closed: true, last_chat_at: "2026-12-13T19:52:00+08:00", done_at: oldest },
+    { name: "旧话题", state: "done", last_chat_at: "2026-12-13T19:50:00+08:00" },
+    { name: "自动完结", state: "done", last_chat_at: "2026-12-12T15:58:00+08:00", done_at: newest },
+  ], []);
+
+  const html = T.barHTML(topics, { open: true, formatTime: (at) => at }, esc);
+  const rows = [...html.matchAll(/data-pt-open="([^"]+)"[^]*?<\/button>/g)];
+  assert.deepEqual(rows.map((row) => [row[1], row[0].match(/datetime="([^"]+)"/)?.[1]]), [
+    ["自动完结", newest],
+    ["手动完结", oldest],
+    ["旧话题", undefined],
+  ]);
+  assert.deepEqual(Array.from(T.doneTopics(topics), (t) => t.name), ["手动完结", "旧话题", "自动完结"]);
+});
+
 test("topic colors honor backend persisted color and fall back deterministically to hash when absent", () => {
   const setA = T.buildTopics([
     { name: "一", color: 5, state: "done", count: 1, last_chat_at: "2026-12-08T08:00:00Z" },

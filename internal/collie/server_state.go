@@ -47,6 +47,8 @@ type AgentView struct {
 	Archived        bool       `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
 	Scheduled       bool       `json:"scheduled,omitempty"` // has an active scheduled task / automation
 	Pinned          bool       `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
+
+	Git *sessionGit `json:"git,omitempty"`
 }
 
 type PaneState struct {
@@ -113,8 +115,10 @@ func (s *Server) state(ctx context.Context) PaneState {
 	}
 	s.seen.attachDB(s.supDB())
 	projectPathsByMachine := map[string]projectPaths{}
+	gitByMachine := map[string]sessionGitDirs{}
 	for _, m := range machines {
 		projectPathsByMachine[m.ID] = cachedProjectPaths(m.ID)
+		gitByMachine[m.ID] = cachedSessionGit(m.ID)
 	}
 	for _, p := range panes {
 		cwd := p.workingDir()
@@ -130,6 +134,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		var local string
 		local, v.Machine = split(p.ID)
 		v.ProjectPath = projectPathsByMachine[v.Machine][cwd]
+		v.Git = gitByMachine[v.Machine][cwd]
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned

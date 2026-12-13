@@ -280,9 +280,14 @@ func (sp *Super) leaderViewsLocked() []leaderView {
 	for _, run := range runs {
 		if leaderTerminal(run.State) {
 			if terminal == leaderRecentTerminalLimit {
-				continue
+				// Auto-pinned runs stay in the snapshot even after they age out
+				// of the recent terminal window; their cards still reconcile.
+				if run.Card == "" || !sp.st.PinAuto[run.Card] {
+					continue
+				}
+			} else {
+				terminal++
 			}
-			terminal++
 		}
 		view := leaderRunView(run)
 		view.Children = counts[run.ID]
