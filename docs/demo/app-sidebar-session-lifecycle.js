@@ -321,7 +321,7 @@ collieApp.register(function* (shared) {
       ? larkEndedPresentation(w, undefined, { withFade: false })
       : {
           name: w.title || w.name,
-          sub: larkLiveSub(w),
+          sub: larkLiveSub(w), subTime: (0, shared.ago)(w.created_at) || undefined,
           glyph: (0, shared.sessionGlyph)(w.kind, "cli"),
           dot: "", ended: false,
         };
@@ -359,7 +359,7 @@ collieApp.register(function* (shared) {
       return endedRow;
     }
     if (!worker.conv_name) return row;
-    const presentation = { ...row.presentation, sub: larkLiveSub(worker) };
+    const presentation = { ...row.presentation, sub: larkLiveSub(worker), subTime: (0, shared.ago)(worker.created_at) || undefined };
     return { ...row, presentation, html: (0, shared.sideSessionHTML)(presentation, {
       id: row.id, key: row.key || "", pinned: !!row.pinned, archived: !!row.archived,
       active: !!row.active, href: row.href, attrs: row.attrs, unread,
@@ -451,7 +451,9 @@ collieApp.register(function* (shared) {
       if (!row?.presentation) continue;
       row.presentation.name = run.title;
       row.presentation.owned = true;
-      row.presentation.sub = [run.machine_name, run.alias || run.primitive, (0, shared.ago)(run.created_at || run.started_at)].filter(Boolean).join(" · ");
+      const sentAgo = (0, shared.ago)(run.created_at || run.started_at);
+      row.presentation.sub = [run.machine_name, run.alias || run.primitive, sentAgo].filter(Boolean).join(" · ");
+      row.presentation.subTime = sentAgo || undefined;
       row.html = renderSideRowHTML(row, { inMergedStatus: inMerged(row) });
       row._leaderRendered = true;
       byRun.set(run.id, { run, row, children: [] });
