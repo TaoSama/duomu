@@ -35,6 +35,7 @@ const (
 	smallModelCallInvalidJSON
 	smallModelCallInvalidReply
 	smallModelCallModelNotFound
+	smallModelCallMachineOffline
 )
 
 type smallModelCallError struct {
@@ -47,6 +48,10 @@ func (e *smallModelCallError) Error() string { return e.message }
 
 func smallModelTransportError(err error, apiKey, proxyURL string) error {
 	message := scrubSmallModelSecrets(err.Error(), apiKey, proxyURL)
+	var machineErr *HerdrError
+	if errors.As(err, &machineErr) && machineErr.Code == "machine_offline" {
+		return &smallModelCallError{message: message, failure: smallModelCallMachineOffline}
+	}
 	var networkErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkErr) && networkErr.Timeout() {
 		return &smallModelCallError{message: message, failure: smallModelCallTimeout}

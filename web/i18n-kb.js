@@ -218,6 +218,7 @@
     "kb.generationFailureUnauthorized": ["模型服务身份验证失败", "Model service authentication failed"],
     "kb.generationFailureForbidden": ["模型服务拒绝访问", "Model service denied access"],
     "kb.generationFailureRateLimited": ["模型服务限流", "Model service rate limit reached"],
+    "kb.generationFailureMachineOffline": ["运行整理的电脑离线", "The computer running organization is offline"],
     "kb.generationFailureTimeout": ["请求超时", "Request timed out"],
     "kb.generationFailureModelNotFound": ["模型不存在", "Model not found"],
     "kb.generationFailureUpstreamNotFound": ["模型服务地址或资源不存在", "Model service endpoint or resource not found"],

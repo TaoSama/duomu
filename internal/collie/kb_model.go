@@ -35,8 +35,8 @@ type smallModelCaller interface {
 	callProtocol(ctx context.Context, call smallModelCall) (string, error)
 }
 
-// kbSmallModelExecutor calls the hub's small-model provider over its existing
-// three protocols, reusing validation, secret scrubbing and timeout handling.
+// kbSmallModelExecutor resolves the saved provider on the hub and executes its
+// HTTP request on the selected computer through the small-model client.
 type kbSmallModelExecutor struct {
 	host       smallModelCaller
 	settingsFn func() kbSettings
@@ -54,7 +54,7 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		return nil, errKBModelUnbound
 	}
 	text, err := e.host.callProtocol(ctx, smallModelCall{
-		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL,
+		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL, machine: settings.Machine,
 		apiKey: apiKey, model: model, sysPrompt: req.System, userPrompt: req.User, maxTokens: req.MaxTokens,
 	})
 	if err != nil {

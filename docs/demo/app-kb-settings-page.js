@@ -218,6 +218,7 @@ collieApp.register(function* (shared) {
     ["unauthorized", ["kb.generationFailureUnauthorized", "模型服务身份验证失败"]],
     ["forbidden", ["kb.generationFailureForbidden", "模型服务拒绝访问"]],
     ["rate_limited", ["kb.generationFailureRateLimited", "模型服务限流"]],
+    ["machine_offline", ["kb.generationFailureMachineOffline", "运行整理的电脑离线"]],
     ["timeout", ["kb.generationFailureTimeout", "请求超时"]],
     ["model_not_found", ["kb.generationFailureModelNotFound", "模型不存在"]],
     ["upstream_not_found", ["kb.generationFailureUpstreamNotFound", "模型服务地址或资源不存在"]],
@@ -246,6 +247,7 @@ collieApp.register(function* (shared) {
         <label><span id="kb-model-provider-label">${esc(tt("kb.modelProvider", "提供方"))}</span><select id="kb-model-provider" disabled></select></label>
         <label><span id="kb-model-name-label">${esc(tt("kb.modelName", "模型"))}</span><select id="kb-model-name" disabled></select></label>
       </div>
+      ${window.collieExt.runtimeMachineSelect('id="kb-model-machine" disabled')}
       <div class="kb-set-status">
         <span class="kb-model-status" role="status"></span>
         <button type="button" class="btn small" id="kb-model-retry" hidden>${esc(tt("kb.retry", "重试"))}</button>
@@ -261,6 +263,7 @@ collieApp.register(function* (shared) {
     const live = () => pollController.active && root.isConnected;
     const provider = root.querySelector("#kb-model-provider");
     const model = root.querySelector("#kb-model-name");
+    const machine = root.querySelector("#kb-model-machine");
     const save = root.querySelector("#kb-model-save");
     const retry = root.querySelector("#kb-model-retry");
     const status = root.querySelector(".kb-model-status");
@@ -268,13 +271,22 @@ collieApp.register(function* (shared) {
     let providersLoaded = false;
     let cfg = data?.settings || {};
     let editing = false, editVersion = cfg.version;
-    let providerOptions, modelOptions;
+    let providerOptions, modelOptions, machineOptions;
     const option = (value, label, disabled = false) =>
       `<option value="${esc(value)}"${disabled ? " disabled" : ""}>${esc(label)}</option>`;
     const unavailable = (value) => tt("kb.modelUnavailableOption", "{name}（已失效）", { name: value });
     const modelsFor = (id) => providers.find((entry) => entry.id === id)?.models || [];
 
     function drawChoices(id, name) {
+      const chosen = editing ? machine.value : cfg.machine || "";
+      const machines = data?.machines || [];
+      const listed = machines.some((entry) => entry.id === chosen);
+      const options = window.collieExt.machineOptions(listed || !chosen ? machines :
+        [...machines, { id: chosen, name: chosen, online: false }], chosen, false);
+      if (machineOptions !== options) machine.innerHTML = machineOptions = options;
+      machine.value = chosen;
+      machine.disabled = saving || !machines.length;
+      shared.syncPick?.(machine);
       const choices = modelsFor(id);
       const providerHTML = option("", tt("kb.modelPickProvider", "选择提供方")) +
         providers.map((entry) => option(entry.id, window.collieSmallModel?.providerDisplayName?.(entry) || entry.name || entry.id)).join("") +
@@ -301,8 +313,8 @@ collieApp.register(function* (shared) {
         shared.syncPick?.(select);
       }
       save.disabled = saving || loadingProviders ||
-        (id ? !choices.includes(name) : !cfg.provider_id) ||
-        (id === (cfg.provider_id || "") && name === (cfg.model || ""));
+        (id && !choices.includes(name)) ||
+        (id === (cfg.provider_id || "") && name === (cfg.model || "") && chosen === (cfg.machine || ""));
     }
 
     function drawStatus(current) {
@@ -355,7 +367,7 @@ collieApp.register(function* (shared) {
     async function submit(retryFailed) {
       if (saving) return;
       const version = editing ? editVersion : cfg.version;
-      const selection = { version, provider_id: provider.value, model: model.value };
+      const selection = { version, provider_id: provider.value, model: model.value, machine: machine.value };
       saving = true;
       error = "";
       refresh(data);
@@ -384,7 +396,7 @@ collieApp.register(function* (shared) {
       drawChoices(provider.value, "");
       drawStatus(data);
     });
-    model.addEventListener("change", () => {
+    for (const field of [model, machine]) field.addEventListener("change", () => {
       if (!editing) editVersion = cfg.version;
       editing = true;
       error = "";
