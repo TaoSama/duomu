@@ -81,6 +81,7 @@ test("a project row shows its computer with a status dot and its sessions led by
     highlightSide: (s) => s,
     machineName: (id) => machines.find((m) => m.id === (id || ""))?.name || id,
     machineOnline: (id) => { const m = machines.find((x) => x.id === (id || "")); return !m || (m.local ? true : !!m.online); },
+    machineColor: (id) => (id === "mac" ? "var(--topic-2)" : ""),
     shortKind: (k) => k || "",
     SIDE_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"], ["term", "终端"]],
     sessionGlyph: (k) => `<i>${k}</i>`,
@@ -95,6 +96,8 @@ test("a project row shows its computer with a status dot and its sessions led by
   const g = { key: "mac\nshop", machine: "mac", label: "shop", rows, rootRows: rows, derivedRows: [], pinned: false };
   const html = api.renderProjectGroup(g, { query: "", rows, sideFold: {}, endedRank: 9, extAll: false, recentN: 8 });
   assert.match(html, /<span class="proj-machine offline"[^>]*><span class="dot offline"><\/span><span class="pm-name">macbook<\/span><\/span>/);
+  // The tag carries the computer's own color (grey while it is offline, from the CSS).
+  assert.match(html, /<span class="proj-machine offline" style="--mc: var\(--topic-2\)"/);
   assert.doesNotMatch(html, /proj-pin-mark/);
   assert.match(html, /<span class="pa-marks" aria-hidden="true"><span class="pa-mark"><i>codex<\/i><\/span><span class="pa-mark"><i>claude<\/i><\/span><span class="pa-mark"><i>shell<\/i><\/span><\/span><span class="pa-n">4<\/span>/);
   assert.match(html, /title="4 个会话：Codex 2 · Claude 1 · 终端 1"/);

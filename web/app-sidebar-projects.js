@@ -238,7 +238,8 @@ collieApp.register(function* (shared) {
     const up = (0, shared.machineOnline)(g.machine);
     const name = (0, shared.machineName)(g.machine);
     const tip = up ? name : tSide("side.machineOfflineCached", `${name} 离线，显示上次的缓存`, { name });
-    return `<span class="proj-machine${up ? "" : " offline"}" title="${(0, shared.esc)(tip)}"><span class="dot ${up ? "online" : "offline"}"></span><span class="pm-name">${(0, shared.esc)(name)}</span></span>`;
+    const color = (0, shared.machineColor)(g.machine);
+    return `<span class="proj-machine${up ? "" : " offline"}"${color ? ` style="--mc: ${color}"` : ""} title="${(0, shared.esc)(tip)}"><span class="dot ${up ? "online" : "offline"}"></span><span class="pm-name">${(0, shared.esc)(name)}</span></span>`;
   }
   // How many sessions a project holds, led by the marks of the agents running
   // them (most used first, at most three).

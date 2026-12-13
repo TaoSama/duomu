@@ -144,6 +144,7 @@ function createRuntime({
     sharePicker: { refresh() {} },
     // The offline cache and multi-select live in their own modules (covered by sidebar-offline tests and the browser check).
     withOfflineCache: (rows) => rows,
+    machineColor: () => "",
     markOffline: (rows) => rows,
     syncSideSelect() {},
     // Real Feishu partition module so synthetic-task eligibility exercises the
@@ -1013,4 +1014,38 @@ test("opening an offline computer's cached unread session marks nothing until it
   rt.render();
   await Promise.resolve();
   assert.equal(JSON.stringify(writes().map((c) => c.body)), JSON.stringify([{ key: "host-a|claude|rvU", unread: false }]));
+});
+
+test("status sections and 置顶 lead with the icons the app uses for those states", () => {
+  const agents = [
+    { pane_id: "p-run", workspace_id: "w1", workspace_number: 1, name: "run", kind: "claude", status: "working", human_at: iso(5), cwd: "/r", is_agent: true, machine: "", session: "s-run" },
+    { pane_id: "p-ask", workspace_id: "w2", workspace_number: 2, name: "ask", kind: "claude", status: "blocked", human_at: iso(6), cwd: "/r", is_agent: true, machine: "", session: "s-ask" },
+    { pane_id: "p-pin", workspace_id: "w3", workspace_number: 3, name: "pin", kind: "codex", status: "idle", human_at: iso(7), cwd: "/r", is_agent: true, machine: "", session: "s-pin" },
+  ];
+  const shells = [{ pane_id: "t1", workspace_id: "w4", workspace_number: 4, name: "sh", status: "idle", cwd: "/r", is_agent: false, machine: "" }];
+  const hist = [{ id: "h1", kind: "claude", ended: iso(30), human_at: iso(12), cwd: "/r", machine: "", session: "sh1" }];
+  const marks = { "|codex|s-pin": { pinned: true } };
+  const rt = createRuntime({ agents, shells, hist, marks, sideView: "status" });
+  rt.render();
+  const html = rt.elements["#side-groups"].innerHTML;
+  const iconOf = (key) => html.match(new RegExp(`data-fold="status:${key}"[^>]*>\\s*<summary[^>]*><h2><svg data-ico="([^"]+)"`))?.[1];
+  assert.equal(iconOf("attn"), "hand");
+  assert.equal(iconOf("going"), "play");
+  assert.equal(iconOf("recent"), "circle-check");
+  assert.equal(iconOf("term"), "terminal");
+});
+
+test("each computer's name in the machine filter carries its own color", () => {
+  const machines = [{ id: "", name: "hub", local: true, online: true }, { id: "host-a", name: "host-a", online: true }, { id: "host-b", name: "host-b", online: false }];
+  const agents = ["", "host-a", "host-b"].map((machine, i) => ({ pane_id: "p" + i, workspace_id: "w" + i, workspace_number: i, name: "a" + i, kind: "claude", status: "working", human_at: iso(5), cwd: "/r", is_agent: true, machine, session: "s" + i }));
+  const rt = createRuntime({ machines, agents, sideView: "all", realOffline: true });
+  rt.render();
+  const view = rt.elements["#side-view"].innerHTML;
+  const colorOf = (id) => view.match(new RegExp(`data-view="m:${id}"[^>]*style="--mc: ([^"]+)"`))?.[1];
+  assert.ok(colorOf("host-a"), view);
+  assert.notEqual(colorOf("host-a"), colorOf(""));
+  // A computer that is down keeps the plain grey of an offline chip.
+  assert.equal(colorOf("host-b"), undefined);
+  assert.equal(rt.shared.machineColor("host-a"), "var(--topic-2)");
+  assert.equal(rt.shared.machineColor("host-b"), "var(--topic-3)");
 });
