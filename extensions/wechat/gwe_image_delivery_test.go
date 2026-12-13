@@ -416,3 +416,23 @@ func TestGweRefreshDuringUploadDefers(t *testing.T) {
 		t.Fatal("a safe deferral must not halt the gateway")
 	}
 }
+
+// More than three pictures go out as consecutive image messages before the
+// text instead of rejecting the whole answer.
+func TestGweAnswerSendsEveryPictureInTurn(t *testing.T) {
+	f := newGweImageFixture(t, 1, harnessOptions{})
+	_, err := gwePoll(t, f.gateway)
+	mustNoErr(t, err)
+	var images [][]byte
+	for i := 0; i < 6; i++ {
+		images = append(images, append(append([]byte(nil), gwePNG...), byte(i)))
+	}
+	res, err := f.answer("answer", "六张截图", images...)
+	mustNoErr(t, err)
+	if res.Deferred {
+		t.Fatalf("result %+v", res)
+	}
+	if !gweTypes(f.sentTypes(), 2, 2, 2, 2, 2, 2, 1) {
+		t.Fatalf("types %v", f.sentTypes())
+	}
+}

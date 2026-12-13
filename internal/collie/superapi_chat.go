@@ -378,7 +378,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		}
 		sent, wakeTimer, err := s.ext.sendOutMessageWithWake(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
 			return s.sup.routerReplyRunInfo(r.Context())
-		}, wakePlan, wakeOwner)
+		}, wakePlan, wakeOwner, replySettleWait)
 		if err != nil {
 			status := 400
 			var commitErr outboxCommitError
@@ -388,7 +388,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
-		resp := map[string]any{"ok": true, "sent": sent.Ref}
+		status, resp := replyOutcome(sent)
+		if status != http.StatusOK {
+			s.sup.triggerRouterSync()
+			writeJSON(w, status, resp)
+			return
+		}
 		if wakeTimer != nil {
 			resp["wake_timer"] = wakeTimer.ID
 		}
