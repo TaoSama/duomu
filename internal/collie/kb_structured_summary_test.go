@@ -76,7 +76,7 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 						t.Fatalf("missing strict summary schema: %+v", in.Text)
 					}
 				} else if in.Text != nil {
-					t.Fatal("structured format leaked into topic request")
+					t.Fatal("structured format leaked into non-structured request")
 				}
 				reply := tc.wireReply
 				if tc.chat {

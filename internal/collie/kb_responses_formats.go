@@ -21,11 +21,11 @@ var kbTopicResponsesOutput = kbResponsesOutput{
           "type": "object", "additionalProperties": false,
           "required": ["topic", "path", "kind", "text", "why", "when"],
           "properties": {
-            "topic": {"type": "string"},
-            "path": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+            "topic": {"type": "string", "maxLength": 60},
+            "path": {"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 60}},
             "kind": {"type": "string", "enum": ["concept", "decision", "practice", "pitfall", "fact", "question"]},
             "text": {"type": "string", "maxLength": 60},
-            "why": {"type": "string"},
+            "why": {"type": "string", "maxLength": 60},
             "when": {"type": "string"}
           }
         }
