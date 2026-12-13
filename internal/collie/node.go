@@ -112,6 +112,7 @@ func runNode(args []string) {
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, node: true}
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
+	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
 	api := srv.NodeRoutes()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -137,6 +138,7 @@ func runNode(args []string) {
 	for ctx.Err() == nil {
 		start := time.Now()
 		err := nodeSessionWithConnect(ctx, cfg, *name, home, bin, *sock, api, connected)
+		srv.kbRuntimeNode.pause()
 		if errors.Is(err, errRevoked) {
 			publishNodeUI("", "")
 			srv.previews.close()
@@ -305,7 +307,7 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 	}
 
 	ln := &chanListener{ch: make(chan net.Conn), done: make(chan struct{}), addr: conn.LocalAddr()}
-	hs := &http.Server{Handler: api, ReadHeaderTimeout: 10 * time.Second}
+	hs := &http.Server{Handler: kbNodeTunnelHandler(api), ReadHeaderTimeout: 10 * time.Second}
 	go hs.Serve(ln)
 	defer hs.Close()
 	go func() { <-ctx.Done(); sess.Close() }()

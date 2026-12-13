@@ -59,11 +59,11 @@ func loadKBHistory(db *sql.DB) (kbHistoryState, error) {
 }
 
 // planBackfill validates and stores a plan without starting it.
-func (sp *Super) kbPlanBackfill(plans []kbHistoryPlan) (kbHistoryState, error) {
-	if !sp.kbOn() {
+func (e *kbEngine) kbPlanBackfill(plans []kbHistoryPlan) (kbHistoryState, error) {
+	if !e.isOn() {
 		return kbHistoryState{}, errKBOff
 	}
-	state, err := loadKBHistory(sp.db)
+	state, err := loadKBHistory(e.db)
 	if err != nil {
 		return state, err
 	}
@@ -79,16 +79,16 @@ func (sp *Super) kbPlanBackfill(plans []kbHistoryPlan) (kbHistoryState, error) {
 	}
 	state.Plans = next
 	state.Status = kbHistoryPaused
-	return state, sp.saveKBHistory(state)
+	return state, e.saveKBHistory(state)
 }
 
 // kbResumeBackfill starts or resumes. A requested scope wider than the
 // approved plan is rejected so a widened read can never run silently.
-func (sp *Super) kbResumeBackfill(requests map[string]kbHistoryPlan) (kbHistoryState, error) {
-	if !sp.kbOn() {
+func (e *kbEngine) kbResumeBackfill(requests map[string]kbHistoryPlan) (kbHistoryState, error) {
+	if !e.isOn() {
 		return kbHistoryState{}, errKBOff
 	}
-	state, err := loadKBHistory(sp.db)
+	state, err := loadKBHistory(e.db)
 	if err != nil {
 		return state, err
 	}
@@ -114,20 +114,20 @@ func (sp *Super) kbResumeBackfill(requests map[string]kbHistoryPlan) (kbHistoryS
 		return state, nil
 	}
 	state.Status = kbHistoryRunning
-	return state, sp.saveKBHistory(state)
+	return state, e.saveKBHistory(state)
 }
 
-func (sp *Super) kbStopBackfill() (kbHistoryState, error) {
-	state, err := loadKBHistory(sp.db)
+func (e *kbEngine) kbStopBackfill() (kbHistoryState, error) {
+	state, err := loadKBHistory(e.db)
 	if err != nil {
 		return state, err
 	}
 	if state.Status == kbHistoryRunning {
 		state.Status = kbHistoryStopping
 	}
-	return state, sp.saveKBHistory(state)
+	return state, e.saveKBHistory(state)
 }
 
-func (sp *Super) saveKBHistory(state kbHistoryState) error {
-	return kbPutKV(sp.db, kbHistoryKey, state)
+func (e *kbEngine) saveKBHistory(state kbHistoryState) error {
+	return kbPutKV(e.db, kbHistoryKey, state)
 }

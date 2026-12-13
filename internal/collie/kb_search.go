@@ -33,7 +33,7 @@ type kbDocRoute struct {
 // so a word that only exists in private raw material can never match.
 // Per-message documents are deduplicated to their owning object so the caller
 // always receives IDs that resolve via `kb show`.
-func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, external bool) ([]kbSearchHit, error) {
+func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, external bool) ([]kbSearchHit, error) {
 	if limit <= 0 || limit > kbSearchDefaultLimit {
 		limit = kbSearchDefaultLimit
 	}
@@ -89,7 +89,7 @@ func (sp *Super) kbSearch(_ context.Context, query, kind string, limit int, exte
 		FROM ranked WHERE rn = 1
 		ORDER BY score ASC, ts DESC LIMIT ?`
 	args = append(args, limit)
-	rows, err := sp.db.Query(sqlQ, args...)
+	rows, err := e.db.Query(sqlQ, args...)
 	if err != nil {
 		return nil, err
 	}

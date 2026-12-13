@@ -116,6 +116,11 @@ func serve() {
 	sup.wb.refreshIndex()
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
+	srv.kbPlacement, err = newKBPlacement(srv, dir)
+	if err != nil {
+		log.Fatalf("knowledge-base placement: %v", err)
+	}
+	srv.kbResourceHop = srv.kbPlacement.serveResource
 	srv.wbDomain, srv.wbGate = strings.ToLower(strings.Trim(*wbDomain, ". ")), newWBGate()
 	loadAgentNames(sup.db, srv.herdr)
 	loadAgentRuns(sup.db, srv.herdr)
@@ -135,6 +140,7 @@ func serve() {
 	go maintainCodexCache(ctx)
 	go runReportOutbox(ctx)
 	go sup.Run(ctx)
+	go srv.kbPlacement.run(ctx)
 	go srv.ext.Run(ctx)
 	go srv.watchEndings(ctx)
 	go srv.watchAutoArchive(ctx)

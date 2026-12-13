@@ -2,8 +2,10 @@ package collie
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -12,8 +14,14 @@ import (
 // It is always constructed (so the settings endpoint has somewhere to write)
 // but its schema, file tree and worker only exist while enabled.
 type kbEngine struct {
-	sp    *Super
+	db    *sql.DB
 	store *kbStore
+
+	models         func() *smallModelHost
+	modelAvailable func(kbSettings) bool
+	leaseValid     func() bool
+	workbenchDocs  func(context.Context, func(kbEvent) error) error
+	onChange       func()
 
 	// mu protects the in-memory settings/rules documents and the status
 	// fields. Every read and write of those documents goes through this one
@@ -48,20 +56,34 @@ type kbEngine struct {
 }
 
 func newKBEngine(sp *Super) (*kbEngine, error) {
-	settings, err := loadKBSettings(sp.db)
+	e, err := openKBEngine(sp.db, newKBStore(sp.dir), sp.now)
 	if err != nil {
 		return nil, err
 	}
-	rules, err := loadKBRules(sp.db)
+	e.models = func() *smallModelHost { return sp.s.kbModelHost() }
+	e.workbenchDocs = sp.readKBWorkbenchDocs
+	e.onChange = func() {
+		sp.mu.Lock()
+		sp.changed()
+		sp.mu.Unlock()
+	}
+	return e, nil
+}
+
+func openKBEngine(db *sql.DB, store *kbStore, clock func() time.Time) (*kbEngine, error) {
+	settings, err := loadKBSettings(db)
 	if err != nil {
 		return nil, err
 	}
-	clock := sp.now
+	rules, err := loadKBRules(db)
+	if err != nil {
+		return nil, err
+	}
 	if clock == nil {
 		clock = time.Now
 	}
 	e := &kbEngine{
-		sp: sp, store: newKBStore(sp.dir), settings: settings, rules: rules,
+		db: db, store: store, settings: settings, rules: rules,
 		status: kbStatusOff, clock: clock, ingest: &kbIngest{},
 	}
 	e.ingest.engine = e
@@ -86,7 +108,11 @@ func (e *kbEngine) snapshot() (status, lastErr string, rev uint64, enabled bool)
 func (e *kbEngine) isOn() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.status == kbStatusOn
+	return e.status == kbStatusOn && e.canRun()
+}
+
+func (e *kbEngine) canRun() bool {
+	return e.leaseValid == nil || e.leaseValid()
 }
 
 func (e *kbEngine) currentSettings() kbSettings {
@@ -103,6 +129,9 @@ func (e *kbEngine) currentRules() kbRules {
 
 // kbRouterEnabled gates the {{KB}} section of the generated router manuals.
 func (sp *Super) kbRouterEnabled() bool {
+	if sp.s != nil && sp.s.kbPlacement != nil {
+		return sp.kb != nil && sp.kb.currentSettings().Enabled
+	}
 	sp.mu.Lock()
 	kb := sp.kb
 	sp.mu.Unlock()
@@ -111,6 +140,10 @@ func (sp *Super) kbRouterEnabled() bool {
 
 // kbStateView is the nil-safe snapshot used by the super view and settings.
 func (sp *Super) kbStateView() (enabled bool, status, lastErr string, rev uint64) {
+	if sp.s != nil && sp.s.kbPlacement != nil {
+		view := sp.s.kbPlacement.view.Load()
+		return sp.kb.currentSettings().Enabled, view.Status, view.Owner.Error, view.Rev
+	}
 	sp.mu.Lock()
 	kb := sp.kb
 	sp.mu.Unlock()
@@ -124,6 +157,10 @@ func (sp *Super) kbStateView() (enabled bool, status, lastErr string, rev uint64
 // kbViewLocked renders the snapshot fields while sp.mu is already held. The
 // engine's own mutex is taken only in the sp.mu -> e.mu order, never reverse.
 func (sp *Super) kbViewLocked() (bool, uint64, string) {
+	if sp.s != nil && sp.s.kbPlacement != nil {
+		view := sp.s.kbPlacement.view.Load()
+		return sp.kb.currentSettings().Enabled && view.Status == kbStatusOn, view.Rev, view.Status
+	}
 	kb := sp.kb
 	if kb == nil {
 		return false, 0, kbStatusOff
@@ -137,9 +174,23 @@ func (e *kbEngine) bumpRev() {
 }
 
 func (e *kbEngine) notifyChanged() {
-	e.sp.mu.Lock()
-	e.sp.changed()
-	e.sp.mu.Unlock()
+	if e.onChange != nil {
+		e.onChange()
+	}
+}
+
+func (e *kbEngine) hasModel(settings kbSettings) bool {
+	if e.modelAvailable != nil {
+		return e.modelAvailable(settings)
+	}
+	return kbModelAvailable(e.modelHost(), settings.ProviderID, settings.Model)
+}
+
+func (e *kbEngine) modelHost() *smallModelHost {
+	if e.models == nil {
+		return nil
+	}
+	return e.models()
 }
 
 func (e *kbEngine) publishArchiveChange() {
@@ -207,14 +258,13 @@ func (e *kbEngine) startLocked() {
 // bringUp creates the schema and authoritative file tree. Both are inert on a
 // closed install and are only reached on an explicit enable.
 func (e *kbEngine) bringUp(ctx context.Context) error {
-	if err := ensureKBSchema(e.sp.db, e.store); err != nil {
+	if err := ensureKBSchema(e.db, e.store); err != nil {
 		return err
 	}
 	// Wire the production model executor unless a test injected a fake. When
 	// no small-model provider is configured the executor reports unbound and
 	// generation lanes simply stay pending.
-	if e.executor == nil && e.sp.s != nil && e.sp.s.ext != nil && e.sp.s.ext.smallModel != nil {
-		host := e.sp.s.ext.smallModel
+	if host := e.modelHost(); e.executor == nil && host != nil {
 		e.executor = &kbSmallModelExecutor{host: host, settingsFn: e.currentSettings}
 	}
 	return e.store.ensureRoot("", 0)
@@ -281,11 +331,23 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var nextMaintenance time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !e.canRun() {
+				continue
+			}
+			now := e.clock()
+			if !now.Before(nextMaintenance) {
+				next, err := e.maintainIfDue(ctx, now)
+				if err != nil && ctx.Err() == nil {
+					log.Printf("knowledge-base: maintenance: %v", err)
+				}
+				nextMaintenance = next
+			}
 			if err := e.ingest.drainWorkbenchDocs(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: workbench doc scan: %v", err)
 			}
@@ -320,4 +382,35 @@ func (e *kbEngine) retry() error {
 	}
 	e.startLocked()
 	return nil
+}
+
+const kbMaintenanceKey = "kb_last_maintenance_at"
+const kbMaintenanceInterval = 24 * time.Hour
+
+func (e *kbEngine) maintainIfDue(ctx context.Context, now time.Time) (time.Time, error) {
+	retry := now.Add(time.Minute)
+	raw, err := kbKVString(e.db, kbMaintenanceKey)
+	if err != nil {
+		return retry, err
+	}
+	if raw != "" {
+		last, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return retry, err
+		}
+		next := time.Unix(last, 0).Add(kbMaintenanceInterval)
+		if next.After(now) && !time.Unix(last, 0).After(now) {
+			return next, nil
+		}
+	}
+	if err := e.runKBMaintenance(ctx); err != nil {
+		return retry, err
+	}
+	if err := e.checkMaintenance(ctx); err != nil {
+		return retry, err
+	}
+	if err := kbPutKV(e.db, kbMaintenanceKey, now.Unix()); err != nil {
+		return retry, err
+	}
+	return now.Add(kbMaintenanceInterval), nil
 }

@@ -163,7 +163,11 @@ collieApp.register(function* (shared) {
 
   async function runSearch(seq) {
     const st = h().state;
+    if (st.search.seq !== seq) return;
     const q = st.query.trim();
+    st.search.loading = Boolean(q);
+    patchListBody();
+    if (!q) return;
     try {
       const data = await h().api.search(q, st.kindFilter, st.scope);
       if (st.search.seq !== seq) return;
@@ -184,7 +188,9 @@ collieApp.register(function* (shared) {
     if (!host) return;
     const st = h().state;
     const q = st.query.trim();
-    if (q) host.innerHTML = renderSearchResults(st.search.results || [], q, st.selectedId);
+    if (q && st.search.loading) {
+      host.innerHTML = `<div class="kb-empty" role="status"><p>${esc(h().tt("common.loading", "加载中…"))}</p></div>`;
+    } else if (q) host.innerHTML = renderSearchResults(st.search.results || [], q, st.selectedId);
     else if (!st.entriesLoaded) host.innerHTML = "";
     else if (!st.entries.length) host.innerHTML = emptyHTML("library", h().tt("kb.emptyTitle", "还没有档案"), h().tt("kb.emptyDesc", ""),
       `<button type="button" class="btn small" id="kb-empty-rules">${esc(h().tt("kb.openRules", "查看采集规则"))}</button>`);
@@ -233,7 +239,10 @@ collieApp.register(function* (shared) {
       <section class="kb-detail-col" aria-label="${esc(t("kb.detailEmpty", "档案详情"))}" id="kb-detail-col"></section>
     </div>`;
     shared.$("#kb-shell")?.classList.toggle("mobile-detail", keepDrill);
-    patchListBody();
+    if (st.query.trim() && st.search.results === null && !st.search.loading) {
+      clearTimeout(searchTimer);
+      void runSearch(++st.search.seq);
+    } else patchListBody();
     st.explicitSelect = "";
     void (0, shared.renderKBDetail)(selectedID, st.query.trim());
     bindDelegated();
@@ -270,7 +279,8 @@ collieApp.register(function* (shared) {
       if (!b) return;
       const st = h().state;
       if (b.id === "kb-search-clear") {
-        st.query = ""; st.search.results = null;
+        st.query = "";
+        st.search = { seq: st.search.seq + 1, results: null, loading: false };
         renderTop(); patchListBody();
       } else if (b.dataset.kbScope) {
         st.scope = b.dataset.kbScope;

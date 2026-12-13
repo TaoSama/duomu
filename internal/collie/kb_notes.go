@@ -23,7 +23,7 @@ func (s *kbStore) readNote(id string) (string, error) {
 // cannot remove the node after the note was written.
 func (e *kbEngine) appendNote(id, line string) error {
 	var owner string
-	err := e.sp.db.QueryRow(`INSERT INTO kb_note_owners(object_id)
+	err := e.db.QueryRow(`INSERT INTO kb_note_owners(object_id)
 		SELECT object_id FROM kb_objects WHERE object_id=?
 		ON CONFLICT(object_id) DO UPDATE SET object_id=excluded.object_id
 		RETURNING object_id`, id).Scan(&owner)

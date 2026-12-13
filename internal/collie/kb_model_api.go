@@ -32,6 +32,9 @@ func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择仍在提供方列表中的模型"})
 		return
 	}
+	if s.kbPlacement != nil {
+		in.Machine = nil
+	}
 	if in.Machine != nil && *in.Machine != "" && *in.Machine != kb.currentSettings().Machine &&
 		(s.herdr == nil || !slices.ContainsFunc(s.extMachineViews(), func(m extMachineView) bool { return m.ID == *in.Machine })) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择已配对的电脑"})
@@ -43,6 +46,9 @@ func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		fail(w, err)
 		return
+	}
+	if s.kbPlacement != nil {
+		s.kbPlacement.syncConfiguration(r.Context())
 	}
 	s.getKBSettings(w, r)
 }
@@ -59,7 +65,7 @@ func (e *kbEngine) saveModel(in kbModelSelection) error {
 	if in.Machine != nil {
 		next.Machine = *in.Machine
 	}
-	tx, err := e.sp.db.Begin()
+	tx, err := e.db.Begin()
 	if err != nil {
 		return err
 	}
@@ -99,13 +105,13 @@ func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (k
 	case settings.ProviderID == "" || settings.Model == "":
 		view.State = "unbound"
 		return view, nil
-	case !kbModelAvailable(e.sp.s.kbModelHost(), settings.ProviderID, settings.Model):
+	case !e.hasModel(settings):
 		view.State = "invalid"
 		return view, nil
 	}
 	var running, retrying int
 	var lastError string
-	err := e.sp.db.QueryRow(`WITH jobs AS (
+	err := e.db.QueryRow(`WITH jobs AS (
 		SELECT j.status, j.last_error, j.updated_at, j.rowid
 		FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id AND o.input_hash=j.input_hash
 		WHERE o.status IN ('active','fading') AND o.sensitive=0
@@ -145,6 +151,23 @@ func (s *Server) retryKBGeneration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kb := s.sup.kb
+	if s.kbPlacement != nil {
+		if !kb.currentSettings().Enabled {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+			return
+		}
+		cfg := kb.currentSettings()
+		if !kbModelAvailable(s.kbModelHost(), cfg.ProviderID, cfg.Model) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "请先保存一个可用的整理模型"})
+			return
+		}
+		if err := s.kbPlacement.retryCurrent(r.Context()); err != nil {
+			kbRuntimeError(w, err)
+			return
+		}
+		s.getKBSettings(w, r)
+		return
+	}
 	if !kb.isOn() {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
 		return

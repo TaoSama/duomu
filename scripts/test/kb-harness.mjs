@@ -73,7 +73,7 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
     addEventListener() {},
     document: {
       addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
-      createElement: () => makeEl("dynamic"), body: makeEl("body"),
+      createElement: () => makeEl("dynamic"), querySelectorAll: () => [], body: makeEl("body"),
     },
     globalThis: {},
     history: { state: {}, back() { historyBacks.push(1); } },
@@ -87,7 +87,7 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
   sandbox.window.collieIcons = { svg: shared.ico };
   for (const file of ["i18n-kb.js", "machines.js", "ext.js", "kb-map-layout.js"]) vm.runInNewContext(readWeb(file), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {

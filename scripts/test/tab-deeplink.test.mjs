@@ -240,14 +240,14 @@ test("#/devices/stats deep link selects stats, and drawer jump preserves saved d
 
 test("library and map KB deep links bounce to the inbox while the KB engine is off", () => {
   const off = navigationFixture({ autoTab: "inbox" });
-  off.shared.kbOn = () => false;
+  off.shared.kbTabAvailable = () => false;
   off.navigate("#/auto/kb");
   assert.equal(off.shared.view, "auto");
   assert.equal(off.shared.autoTab, "inbox");
   assert.equal(off.location.hash, "#/auto");
 
   const offMap = navigationFixture({ autoTab: "inbox" });
-  offMap.shared.kbOn = () => false;
+  offMap.shared.kbTabAvailable = () => false;
   offMap.navigate("#/auto/kb/map");
   assert.equal(offMap.shared.autoTab, "inbox");
   assert.equal(offMap.location.hash, "#/auto");
@@ -255,7 +255,7 @@ test("library and map KB deep links bounce to the inbox while the KB engine is o
 
 test("the KB settings sub-page keeps autoTab=kb and its hash while the engine is off", () => {
   const off = navigationFixture({ autoTab: "inbox" });
-  off.shared.kbOn = () => false;
+  off.shared.kbTabAvailable = () => false;
   off.navigate("#/auto/kb/settings");
   assert.equal(off.shared.view, "auto");
   // Render state stays kb so the existing KB render branches draw the sub-page
@@ -268,14 +268,14 @@ test("the KB settings sub-page keeps autoTab=kb and its hash while the engine is
 
 test("canonical KB deep links open the KB tab while the engine is on", () => {
   const on = navigationFixture({ autoTab: "inbox" });
-  on.shared.kbOn = () => true;
+  on.shared.kbTabAvailable = () => true;
   on.navigate("#/auto/kb/map");
   assert.equal(on.shared.view, "auto");
   assert.equal(on.shared.autoTab, "kb");
   assert.equal(on.location.hash, "#/auto/kb/map");
 
   const onSettings = navigationFixture({ autoTab: "inbox" });
-  onSettings.shared.kbOn = () => true;
+  onSettings.shared.kbTabAvailable = () => true;
   onSettings.navigate("#/auto/kb/settings");
   assert.equal(onSettings.shared.autoTab, "kb");
   assert.equal(onSettings.location.hash, "#/auto/kb/settings");
@@ -283,7 +283,7 @@ test("canonical KB deep links open the KB tab while the engine is on", () => {
 
 test("legacy KB rules links canonicalize the sub-page in place tagged direct, on and off", () => {
   const on = navigationFixture({ autoTab: "inbox" });
-  on.shared.kbOn = () => true;
+  on.shared.kbTabAvailable = () => true;
   on.navigate("#/kb/rules");
   assert.equal(on.shared.autoTab, "kb");
   assert.equal(on.location.hash, "#/auto/kb/settings");
@@ -312,7 +312,7 @@ test("legacy KB rules links canonicalize the sub-page in place tagged direct, on
 
   // The settings sub-page is ungated: legacy rules links still reach it off.
   const off = navigationFixture({ autoTab: "inbox" });
-  off.shared.kbOn = () => false;
+  off.shared.kbTabAvailable = () => false;
   off.navigate("#/kb/review");
   assert.equal(off.shared.view, "auto");
   assert.equal(off.shared.autoTab, "kb");
@@ -322,7 +322,7 @@ test("legacy KB rules links canonicalize the sub-page in place tagged direct, on
   assert.deepEqual(off.replaceCalls, ["#/auto/kb/settings"]);
 
   const offHome = navigationFixture({ autoTab: "inbox" });
-  offHome.shared.kbOn = () => false;
+  offHome.shared.kbTabAvailable = () => false;
   offHome.navigate("#/kb");
   assert.equal(offHome.shared.view, "collie");
   assert.equal(offHome.location.hash, "#/collie");
@@ -330,7 +330,7 @@ test("legacy KB rules links canonicalize the sub-page in place tagged direct, on
 
 test("the last path restores the KB settings sub-page on desktop even while off", () => {
   const f = navigationFixture({ narrow: false, hash: "" });
-  f.shared.kbOn = () => false;
+  f.shared.kbTabAvailable = () => false;
   f.storeData.set("last", "#/auto/kb/settings");
   f.navigate("");
   assert.equal(f.shared.view, "auto");
@@ -339,7 +339,7 @@ test("the last path restores the KB settings sub-page on desktop even while off"
 
   // Gated library paths still do not qualify for last-path restore while off.
   const blocked = navigationFixture({ narrow: false, hash: "" });
-  blocked.shared.kbOn = () => false;
+  blocked.shared.kbTabAvailable = () => false;
   blocked.storeData.set("last", "#/auto/kb");
   blocked.navigate("");
   assert.notEqual(blocked.location.hash, "#/auto/kb");

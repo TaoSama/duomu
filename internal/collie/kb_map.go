@@ -165,7 +165,7 @@ func kbWritten(p KBPoint) string {
 // from several archives is one point citing each of them, each with its own
 // day; the newest archive's reason and the latest day win.
 func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
-	topicRows, err := s.sup.db.Query(`SELECT object_id,title,updated_at FROM kb_objects WHERE `+kbMapTopicsWhere, kbMapTopicsArgs...)
+	topicRows, err := s.kbResourceEngine().db.Query(`SELECT object_id,title,updated_at FROM kb_objects WHERE `+kbMapTopicsWhere, kbMapTopicsArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +188,7 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 		return nil, err
 	}
 	window, args := kbContributionWindow(`SELECT object_id FROM kb_objects WHERE `+kbMapTopicsWhere, kbMapTopicsArgs...)
-	rows, err := s.sup.db.Query(window+`SELECT node_id, source_id, kind, title, body, points FROM windowed
+	rows, err := s.kbResourceEngine().db.Query(window+`SELECT node_id, source_id, kind, title, body, points FROM windowed
 		ORDER BY node_id, rn, updated_at DESC, source_id`, args...)
 	if err != nil {
 		return nil, err

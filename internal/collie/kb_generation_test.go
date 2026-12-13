@@ -129,7 +129,7 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	if modelCalls != before {
 		t.Fatal("a completed archive generation made more model calls")
 	}
-	hits, err := sp.kbSearch(ctx, "共享构建缓存", "", 10, true)
+	hits, err := sp.kb.kbSearch(ctx, "共享构建缓存", "", 10, true)
 	if err != nil || len(hits) != 0 {
 		t.Fatalf("private derived content entered public search: %+v %v", hits, err)
 	}
@@ -140,11 +140,11 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	if got := call("GET", "/api/kb/entries/"+project+"/sources", nil); got.Code != 200 || !strings.Contains(got.Body.String(), "ext-larkx") {
 		t.Fatalf("project source response: %d %s", got.Code, got.Body)
 	}
-	if _, err := sp.forgetSource("ext:larkx"); err != nil {
+	if _, err := sp.kb.forgetSource("ext:larkx"); err != nil {
 		t.Fatal(err)
 	}
 	checkCount("SELECT count(*) FROM kb_generated", 2)
-	if _, err := sp.forgetSource("ext:wechat"); err != nil {
+	if _, err := sp.kb.forgetSource("ext:wechat"); err != nil {
 		t.Fatal(err)
 	}
 	checkCount("SELECT count(*) FROM kb_generated", 0)
@@ -292,7 +292,7 @@ func TestKBNotedGeneratedNodeSurvivesLastSourceRemoval(t *testing.T) {
 			}); response.Code != http.StatusOK {
 				t.Fatalf("append note: %d %s", response.Code, response.Body)
 			}
-			if _, err := sp.forgetSource("ext:larkx"); err != nil {
+			if _, err := sp.kb.forgetSource("ext:larkx"); err != nil {
 				t.Fatal(err)
 			}
 			const route = "/api/kb/entries/"
@@ -314,7 +314,7 @@ func TestKBNotedGeneratedNodeSurvivesLastSourceRemoval(t *testing.T) {
 				t.Fatalf("forgotten summary: %d %s", got.Code, got.Body)
 			}
 			for _, q := range []string{"Synthetic generated words", note} {
-				found, err := sp.kbSearch(context.Background(), q, "", 10, true)
+				found, err := sp.kb.kbSearch(context.Background(), q, "", 10, true)
 				if err != nil || len(found) != 0 {
 					t.Fatalf("public search leak: %+v, %v", found, err)
 				}
