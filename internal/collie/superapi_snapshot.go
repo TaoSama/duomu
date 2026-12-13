@@ -57,7 +57,8 @@ type superView struct {
 	Pending []PendingItem `json:"pending"`
 	// InboxPending: unread, unmuted external conversations still awaiting review.
 	InboxPending []InboxPendingItem `json:"inbox_pending,omitempty"`
-	// Pinned: messages in chat:main manually pinned by the human until unpinned.
+	// Pinned: messages in chat:main pinned by the human or leader auto-pin
+	// (Auto marks the latter); they stay until unpinned.
 	Pinned          []PinnedItem                `json:"pinned"`
 	Workers         []*Worker                   `json:"workers"`
 	ResourceAlerts  []resourceAlertView         `json:"resource_alerts,omitempty"`

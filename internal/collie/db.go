@@ -623,6 +623,23 @@ func loadState(db *sql.DB) (*State, error) {
 			}
 		}
 	}
+	if v, ok := kv["pin_auto"]; ok {
+		var auto map[string]bool
+		if json.Unmarshal([]byte(v), &auto) == nil {
+			pinnedSet := make(map[string]bool, len(st.Pinned))
+			for _, id := range st.Pinned {
+				pinnedSet[id] = true
+			}
+			for id, on := range auto {
+				if on && pinnedSet[id] {
+					if st.PinAuto == nil {
+						st.PinAuto = map[string]bool{}
+					}
+					st.PinAuto[id] = true
+				}
+			}
+		}
+	}
 
 	if v, ok := kv["held"]; ok {
 		if err := json.Unmarshal([]byte(v), &st.Held); err != nil {
@@ -771,6 +788,13 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		pinned = pinned[len(pinned)-maxPinned:]
 	}
 	put(`INSERT INTO kv(k,v) VALUES('pinned',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinned))
+	pinAuto := map[string]bool{}
+	for _, id := range pinned {
+		if st.PinAuto[id] {
+			pinAuto[id] = true
+		}
+	}
+	put(`INSERT INTO kv(k,v) VALUES('pin_auto',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinAuto))
 	held := st.Held
 	if held == nil {
 		held = []string{}
