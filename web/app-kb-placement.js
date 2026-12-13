@@ -1,12 +1,100 @@
 collieApp.register(function* (shared) {
   "use strict";
   yield {
+    get kbUnavailable() { return kbUnavailable; },
+    get kbTabAvailable() { return kbTabAvailable; },
+    get applyKB() { return applyKB; },
+    get renderKBUnavailable() { return renderKBUnavailable; },
     get kbPlacementHTML() { return kbPlacementHTML; },
     get bindKBPlacement() { return bindKBPlacement; },
   };
 
   const { esc } = shared;
   const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
+
+  function kbUnavailable(status = shared.kbHelpers.kbStatus()) {
+    return status === "offline" || status === "moving";
+  }
+
+  function kbTabAvailable() {
+    return shared.kbOn() || kbUnavailable();
+  }
+
+  function renderKBUnavailable(body) {
+    const { kbStatus, statusMeta } = shared.kbHelpers;
+    body.innerHTML = `<div class="kb-empty" role="status">
+      <p>${esc(statusMeta(kbStatus()).text)}</p>
+      <button type="button" class="btn small" data-kb-unavailable-settings>${esc(tt("kb.expSettings", "设置"))}</button>
+    </div>`;
+    body.querySelector("[data-kb-unavailable-settings]")?.addEventListener("click", () => shared.openKBSettings?.("library"));
+  }
+
+  // Fall back to the inbox if the feature is switched off while the library
+  // or map is open. A placement outage keeps the tab and clears its data. The
+  // settings sub-page stays mounted with the engine off; there a frame flip
+  // only patches the highlight/banner, never rebuilds the rules draft. Frame
+  // status changes (starting → on, on → stopping …) also drive repaints so
+  // controls cannot stay stuck in a waiting state.
+  let lastFrameOn = shared.kbOn();
+  let lastFrameStatus = shared.kbHelpers.kbStatus();
+  let lastFrameRev = shared.sup?.kb_rev;
+  function dropArchiveCaches(state) {
+    state.entries = [];
+    state.entriesLoaded = false;
+    state.detail = new Map();
+    state.trash = [];
+    state.search = { seq: state.search.seq + 1, results: null, loading: false };
+    state.map.topics = state.map.snapshot = null;
+    shared.clearKBDetail?.();
+    shared.kbHelpers.closeSheet();
+  }
+
+  function applyKB() {
+    const state = shared.kbState;
+    const on = shared.kbOn();
+    const flipped = on !== lastFrameOn;
+    lastFrameOn = on;
+    const status = shared.kbHelpers.kbStatus();
+    const wasUnavailable = kbUnavailable(lastFrameStatus);
+    const statusChanged = status !== lastFrameStatus;
+    lastFrameStatus = status;
+    if (statusChanged && (kbUnavailable(status) || wasUnavailable)) {
+      // Invalidate in-flight library/map requests even if the tab is hidden.
+      shared.kbHelpers.invalidateRender();
+      dropArchiveCaches(state);
+    }
+    const rev = shared.sup?.kb_rev;
+    if (rev !== lastFrameRev) {
+      lastFrameRev = rev;
+      state.entriesLoaded = false;
+      state.mapDirty = true;
+      state.detail.clear();
+    }
+    const btn = shared.$("#auto-tab-kb");
+    if (btn) btn.hidden = !kbTabAvailable();
+    if (shared.autoTab !== "kb") {
+      if (statusChanged) shared.refreshKBExperimentRow();
+      return;
+    }
+    if (shared.hashWantsKBSettings()) {
+      if ((flipped || statusChanged) && shared.view === "auto") void shared.refreshKBSettingsPage?.();
+      return;
+    }
+    if (on || kbUnavailable(status)) {
+      if ((statusChanged || flipped) && (wasUnavailable || kbUnavailable(status)) && shared.view === "auto") {
+        void shared.openKB();
+      }
+      return;
+    }
+    shared.autoTab = "inbox";
+    shared.store?.set("autoTab", "inbox");
+    const body = shared.$("#auto-body");
+    if (body) body.classList.remove("kb-full");
+    if (shared.view === "auto") {
+      location.hash = "#/auto";
+      shared.openAuto?.();
+    }
+  }
 
   function kbPlacementHTML() {
     const picker = window.collieExt.runtimeMachineSelect('id="kb-machine" disabled aria-describedby="kb-placement-desc"',
