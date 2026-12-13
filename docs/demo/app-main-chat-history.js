@@ -98,6 +98,9 @@ collieApp.register(function* (shared) {
     if (model) parts.push((0, shared.esc)((0, shared.modelName)(model)) + (r.model || r.alias ? "" : (0, shared.esc)(defSuf)));
     if (effort) parts.push((0, shared.esc)(globalThis.CollieI18n?.t("chat.effortPrefix") ?? "思考 ") + (0, shared.esc)(shared.EFFORT_LABEL[effort] || effort) + (r.effort || r.alias ? "" : (0, shared.esc)(defSuf)));
     el.innerHTML = parts.join(" · ");
+    // The composer's switch chip names Collie's own agent and model.
+    const chip = (0, shared.$)("#t-router .pv");
+    if (chip) chip.innerHTML = `<span class="pi">${shared.GLYPHS[(0, shared.shortKind)(r.kind)] || ""}</span><span class="pt">Collie${model ? " · " + (0, shared.esc)((0, shared.modelName)(model)) : ""}</span>`;
     const mPart = model ? (globalThis.CollieI18n?.t("chat.modelTitleModel", { model }) ?? ("：" + model)) : "";
     const ePart = effort ? (globalThis.CollieI18n?.t("chat.modelTitleEffort", { effort }) ?? ("，思考强度 " + effort)) : "";
     el.title = globalThis.CollieI18n?.t("chat.modelTitle", { model: mPart, effort: ePart }) ?? `Collie 自己用的模型${mPart}${ePart}（自动化 → 设置 → Collie 自己）`;

@@ -141,5 +141,6 @@ test("restart-with-handover shows waiting toast and switch menu only disables du
   assert.deepEqual(toasts, ["当前轮次完成后会自动交接并重启"]);
 
   const renderSource = readFileSync(new URL("../../web/app-main-chat-render.js", import.meta.url), "utf8");
-  assert.match(renderSource, /\[data-router-picker="switch"\]'\)\.disabled = !!r\.handover;/);
+  // Every switch entry (the "···" menu and the composer chip) disables together.
+  assert.match(renderSource, /\$\$\)\('\[data-router-picker="switch"\]'\)\.forEach\(\(b\) => \{ b\.disabled = !!r\.handover; \}\);/);
 });

@@ -288,7 +288,7 @@ collieApp.register(function* (shared) {
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew._html || "";
     const r = shared.sup.router || {};
     (0, shared.$)("#router-kind").textContent = shared.KIND_LABEL[r.kind] || r.kind || "";
-    (0, shared.$)('[data-router-picker="switch"]').disabled = !!r.handover;
+    (0, shared.$$)('[data-router-picker="switch"]').forEach((b) => { b.disabled = !!r.handover; });
     // Where it runs, once there is more than one computer to run on.
     const where = (0, shared.$)("#router-where"), on = (shared.state.machines || []).length > 1 ? (0, shared.machineName)(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");

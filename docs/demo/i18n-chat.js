@@ -53,7 +53,7 @@
     "collie.dispatchTitle": ["Collie 把这条消息里的活派给谁：哪台电脑、哪个 agent、什么模型。Collie 自己用的模型显示在页面顶部", "Where Collie dispatches work from this message: computer, agent, and model. Collie's own model is shown in the header."],
     "collie.pickMachine": ["这次在哪台电脑上做", "Computer for this task"],
     "collie.pickKind": ["这次派哪个 agent", "Agent for this task"],
-    "collie.pickAlias": ["这次用哪个 alias 启动", "Alias for this task"],
+    "collie.switchMain": ["切换 Collie 主 Agent", "Switch Collie's main agent"],
     "collie.pickModel": ["这次用哪个模型", "Model for this task"],
     "collie.pickEffort": ["思考强度", "Reasoning effort"],
     "collie.replyPlaceholder": ["回复…", "Reply…"],

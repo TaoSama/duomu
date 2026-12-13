@@ -104,7 +104,7 @@ collieApp.register(function* (shared) {
     pickerHandover = null;
     routerPickerForm._handover = false;
     const mode = opener.dataset.routerPicker;
-    routerPickerOpener = mode === "switch" ? (0, shared.$)('[data-menu="collie-menu"]') : opener;
+    routerPickerOpener = mode === "switch" && opener.closest("#collie-menu") ? (0, shared.$)('[data-menu="collie-menu"]') : opener;
     const router = shared.sup.router || {};
     const currentMachine = router.machine || "";
     const currentKind = (0, shared.aliasKind)((0, shared.shortKind)(router.kind || "claude"));
