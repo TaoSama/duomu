@@ -1,0 +1,178 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+type larkArtifactReadRequest struct {
+	Task      string `json:"task,omitempty"`
+	Artifact  string `json:"artifact,omitempty"`
+	Share     string `json:"share,omitempty"`
+	Conv      string `json:"conv,omitempty"`
+	MessageID string `json:"message_id,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+func (s *Server) superLarkArtifactRead(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeTaskDelivery(w, r) {
+		return
+	}
+	if !s.larkArtifactsEnabled() {
+		writeLarkArtifactReadError(w, larkReadError(http.StatusNotFound, "飞书链接产物不可用"))
+		return
+	}
+	var req larkArtifactReadRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), larkArtifactReadTimeout)
+	defer cancel()
+	ref, err := s.resolveLarkArtifactSource(ctx, req)
+	if err == nil && !s.larkArtifactsEnabled() {
+		err = larkReadError(http.StatusNotFound, "飞书链接产物不可用")
+	}
+	var result larkArtifactReadResult
+	if err == nil {
+		result, err = s.readLarkArtifact(ctx, ref)
+	}
+	// Disabling or uninstalling while a read is in flight revokes the result,
+	// not just the entry point. No response body or label is retained here.
+	if err == nil && !s.larkArtifactsEnabled() {
+		err = larkReadError(http.StatusNotFound, "飞书链接产物不可用")
+	}
+	if err != nil {
+		writeLarkArtifactReadError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func writeLarkArtifactReadError(w http.ResponseWriter, err error) {
+	var readErr *larkArtifactReadError
+	if errors.As(err, &readErr) {
+		writeJSON(w, readErr.status, map[string]string{"error": readErr.text})
+		return
+	}
+	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "飞书内容读取失败"})
+}
+
+func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifactReadRequest) (larkArtifactRef, error) {
+	taskForm := req.Task != "" || req.Artifact != "" || req.Share != ""
+	messageForm := req.Conv != "" || req.MessageID != "" || req.URL != ""
+	if taskForm == messageForm {
+		return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "请指定唯一的任务或消息来源")
+	}
+	if taskForm {
+		if req.Task == "" || req.Artifact == "" || req.Share == "" {
+			return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "任务来源参数不完整")
+		}
+		return s.resolveTaskLarkArtifact(ctx, req.Task, req.Artifact, req.Share)
+	}
+	if req.Conv == "" || req.MessageID == "" || req.URL == "" {
+		return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "消息来源参数不完整")
+	}
+	ref, ok := parseLarkArtifact(req.URL)
+	if !ok {
+		return larkArtifactRef{}, larkReadError(http.StatusUnprocessableEntity, "不是可读取的飞书链接")
+	}
+	if err := s.verifyLarkArtifactMessage(req.Conv, req.MessageID, ref.share.URL); err != nil {
+		return larkArtifactRef{}, err
+	}
+	return ref, nil
+}
+
+func (s *Server) resolveTaskLarkArtifact(ctx context.Context, path, artifactID, shareID string) (larkArtifactRef, error) {
+	if s.sup == nil {
+		return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
+	}
+	task, worker, _, err := s.sup.taskDeliverySnapshot(path)
+	if err != nil || worker == nil {
+		return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
+	}
+	req := worker.request(task.DeliveryCursor)
+	req.WorkOnly = true
+	delivery, _, err := s.lookupTaskDelivery(ctx, worker.Machine, req)
+	if err != nil {
+		return larkArtifactRef{}, larkReadError(http.StatusServiceUnavailable, "暂时无法核对任务来源")
+	}
+	for _, artifact := range delivery.ExternalArtifacts {
+		if artifact.Provider != larkProvider || artifact.ID != artifactID {
+			continue
+		}
+		for _, share := range artifact.Shares {
+			if share.ID != shareID {
+				continue
+			}
+			ref, ok := parseLarkArtifact(share.URL)
+			if ok && ref.id == artifactID && ref.share.ID == shareID {
+				return ref, nil
+			}
+		}
+	}
+	return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
+}
+
+func (s *Server) verifyLarkArtifactMessage(conv, id, rawURL string) error {
+	if !strings.HasPrefix(conv, larkxID+":") || s.ext == nil || s.ext.store == nil {
+		return larkReadError(http.StatusNotFound, "找不到消息中的分享位置")
+	}
+	var message *InboxMsg
+	err := loadRows(s.ext.store.db, `SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, func(m *InboxMsg) {
+		copy := *m
+		message = &copy
+	}, conv, id)
+	if err != nil {
+		return larkReadError(http.StatusServiceUnavailable, "暂时无法核对消息来源")
+	}
+	quoted := message != nil && message.ReplyQuote != nil && strings.Contains(message.ReplyQuote.Summary, rawURL)
+	if message == nil || !quoted && !larkMessageContainsURL(message.Text, message.View, rawURL, 0) {
+		return larkReadError(http.StatusNotFound, "该链接不属于此消息")
+	}
+	return nil
+}
+
+func larkMessageContainsURL(text string, view *extproto.MessageView, rawURL string, depth int) bool {
+	if strings.Contains(text, rawURL) {
+		return true
+	}
+	if view == nil || depth > 32 {
+		return false
+	}
+	if strings.Contains(view.Title, rawURL) || strings.Contains(view.Subtitle, rawURL) || view.URL == rawURL {
+		return true
+	}
+	var visit func([]extproto.MessageNode, int) bool
+	visit = func(nodes []extproto.MessageNode, level int) bool {
+		if level > 32 {
+			return false
+		}
+		for _, node := range nodes {
+			if node.URL == rawURL || strings.Contains(node.Text, rawURL) || strings.Contains(node.Value, rawURL) ||
+				strings.Contains(node.Action, rawURL) || visit(node.Children, level+1) {
+				return true
+			}
+			for _, option := range node.Options {
+				if option.URL == rawURL || strings.Contains(option.Text, rawURL) || strings.Contains(option.Value, rawURL) || strings.Contains(option.Action, rawURL) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if visit(view.Nodes, depth) {
+		return true
+	}
+	if view.Forward != nil {
+		for _, entry := range view.Forward.Entries {
+			if larkMessageContainsURL(entry.Text, entry.View, rawURL, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}

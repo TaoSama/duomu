@@ -260,6 +260,7 @@ collieApp.register(function* (shared) {
         }
       }
       autoData[src] = r;
+      if (src === "ext") window.collieLarkReader?.applyExtensionState?.(r.extensions);
       delete autoErr[src];
       if (src === "ext" || src === "inbox") collieExt.learn(r);
       if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();

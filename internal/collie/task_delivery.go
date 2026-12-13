@@ -23,16 +23,17 @@ const (
 )
 
 type taskDelivery struct {
-	Candidate string             `json:"candidate,omitempty"`
-	Status    string             `json:"status"`
-	PR        *deliveryPull      `json:"pr,omitempty"`
-	Version   uint64             `json:"version"`
-	Cursor    *deliveryCursor    `json:"cursor,omitempty"`
-	Branch    *deliveryBranch    `json:"branch,omitempty"`
-	Artifacts []deliveryArtifact `json:"artifacts,omitempty"`
-	Machine   string             `json:"machine,omitempty"`
-	Head      string             `json:"head,omitempty"`
-	Change    *deliveryChange    `json:"change,omitempty"`
+	Candidate         string             `json:"candidate,omitempty"`
+	Status            string             `json:"status"`
+	PR                *deliveryPull      `json:"pr,omitempty"`
+	Version           uint64             `json:"version"`
+	Cursor            *deliveryCursor    `json:"cursor,omitempty"`
+	Branch            *deliveryBranch    `json:"branch,omitempty"`
+	Artifacts         []deliveryArtifact `json:"artifacts,omitempty"`
+	ExternalArtifacts []deliveryArtifact `json:"external_artifacts"`
+	Machine           string             `json:"machine,omitempty"`
+	Head              string             `json:"head,omitempty"`
+	Change            *deliveryChange    `json:"change,omitempty"`
 }
 
 type taskDeliveryRequest struct {
@@ -86,7 +87,9 @@ func (b deliveryBinding) revision() uint64 {
 }
 
 func (s *Server) lookupTaskDelivery(ctx context.Context, machine string, req taskDeliveryRequest) (taskDelivery, string, error) {
-	return lookupTaskDelivery(ctx, machine, req, s.taskDeliveryOn)
+	result, resolved, err := lookupTaskDelivery(ctx, machine, req, s.taskDeliveryOn)
+	s.gateLarkArtifacts(&result)
+	return result, resolved, err
 }
 
 func lookupTaskDelivery(ctx context.Context, machine string, req taskDeliveryRequest, on func(context.Context, string, taskDeliveryRequest) (taskDelivery, error)) (taskDelivery, string, error) {
@@ -199,10 +202,11 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 		if files, _, readErr := s.lookupTaskDelivery(r.Context(), worker.Machine, work); readErr == nil {
 			result.Artifacts = files.Artifacts
+			result.ExternalArtifacts = files.ExternalArtifacts
 			result.Head, result.Change = files.Head, files.Change
 		}
 	}
-	if worker != nil && len(result.Artifacts) > 0 {
+	if worker != nil && (len(result.Artifacts) > 0 || len(result.ExternalArtifacts) > 0) {
 		result.Machine = worker.Machine
 	}
 	result.Version = binding.revision()
@@ -223,6 +227,7 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 	} else {
 		result = sp.finishTaskDelivery(r.Context(), path, task, worker, binding, result, at)
 	}
+	s.gateLarkArtifacts(&result)
 	writeJSON(w, http.StatusOK, result)
 }
 

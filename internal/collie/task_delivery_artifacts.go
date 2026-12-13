@@ -14,16 +14,23 @@ import (
 const maxDeliveryArtifacts = 50
 
 type deliveryArtifact struct {
-	Path     string    `json:"path"`
-	Name     string    `json:"name"`
-	Kind     string    `json:"kind"`
-	Version  string    `json:"version,omitempty"`
-	Digest   string    `json:"digest,omitempty"`
-	Snapshot string    `json:"snapshot,omitempty"`
-	Machine  string    `json:"machine,omitempty"`
-	Old      bool      `json:"old,omitempty"`
-	Captured time.Time `json:"captured,omitzero"`
-	observed time.Time
+	ID            string              `json:"id,omitempty"`
+	Path          string              `json:"path"`
+	Name          string              `json:"name"`
+	Kind          string              `json:"kind"`
+	URL           string              `json:"url,omitempty"`
+	Provider      string              `json:"provider,omitempty"`
+	ExternalType  string              `json:"external_type,omitempty"`
+	ExternalToken string              `json:"external_token,omitempty"`
+	CanonicalURL  string              `json:"canonical_url,omitempty"`
+	Shares        []larkArtifactShare `json:"shares,omitempty"`
+	Version       string              `json:"version,omitempty"`
+	Digest        string              `json:"digest,omitempty"`
+	Snapshot      string              `json:"snapshot,omitempty"`
+	Machine       string              `json:"machine,omitempty"`
+	Old           bool                `json:"old,omitempty"`
+	Captured      time.Time           `json:"captured,omitzero"`
+	observed      time.Time
 }
 
 type deliveryArtifactCall struct {
@@ -33,22 +40,25 @@ type deliveryArtifactCall struct {
 }
 
 type deliveryArtifacts struct {
-	server *Server
-	roots  []string
-	data   []string
-	secret []string
-	calls  map[string]deliveryArtifactCall
-	seen   map[string]bool
-	items  []deliveryArtifact
-	at     time.Time
+	server   *Server
+	roots    []string
+	data     []string
+	secret   []string
+	calls    map[string]deliveryArtifactCall
+	seen     map[string]bool
+	items    []deliveryArtifact
+	larkSeen map[string]int
+	external []deliveryArtifact
+	at       time.Time
 }
 
 var deliveryFileLink = regexp.MustCompile(`\[[^\]\n]+\]\((<[^>\n]+>|[^)\n]+)\)`)
+var deliveryLarkLink = regexp.MustCompile("https://[^\\s<>\\x22'\\x60)\\]]+")
 var deliveryInlinePath = regexp.MustCompile("\x60((?:file://|~/|/)[^\x60\n]+)\x60")
 var deliveryFileLocation = regexp.MustCompile(`(?::[0-9]+(?::[0-9]+)?|#L[0-9]+(?:-L?[0-9]+)?)$`)
 
 func newDeliveryArtifacts(s *Server) *deliveryArtifacts {
-	a := &deliveryArtifacts{server: s, calls: map[string]deliveryArtifactCall{}, seen: map[string]bool{}}
+	a := &deliveryArtifacts{server: s, calls: map[string]deliveryArtifactCall{}, seen: map[string]bool{}, larkSeen: map[string]int{}}
 	data := []string{collieDir()}
 	if s.home != "" {
 		data = append(data, filepath.Join(s.home, ".collie"))
@@ -204,8 +214,21 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 }
 
 func (a *deliveryArtifacts) references(cwd, text string) {
-	for _, match := range deliveryFileLink.FindAllStringSubmatch(text, maxDeliveryArtifacts) {
-		a.addReference(cwd, match[1], true)
+	links := deliveryFileLink.FindAllStringSubmatchIndex(text, maxDeliveryArtifacts)
+	for _, match := range links {
+		raw := text[match[2]:match[3]]
+		if !a.addLarkReference(raw) {
+			a.addReference(cwd, raw, true)
+		}
+	}
+	for _, location := range deliveryLarkLink.FindAllStringIndex(text, maxDeliveryArtifacts) {
+		inMarkdown := slices.ContainsFunc(links, func(match []int) bool {
+			return location[0] >= match[2] && location[1] <= match[3]
+		})
+		if !inMarkdown {
+			raw := strings.TrimRight(text[location[0]:location[1]], ".,;:!?，。；：！？、）】》」』”’")
+			a.addLarkReference(raw)
+		}
 	}
 	for _, match := range deliveryInlinePath.FindAllStringSubmatch(text, maxDeliveryArtifacts) {
 		a.addReference(cwd, match[1], false)

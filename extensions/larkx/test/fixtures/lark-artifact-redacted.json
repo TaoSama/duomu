@@ -1,0 +1,36 @@
+{
+  "conv": "larkx:chat-redacted",
+  "id": "message-redacted",
+  "text": "脱敏分享",
+  "view": {
+    "kind": "post",
+    "title": "脱敏分享",
+    "nodes": [
+      {
+        "kind": "paragraph",
+        "children": [
+          {
+            "kind": "link",
+            "text": "分享 0",
+            "url": "https://team.feishu.cn/docx/doc-redacted?view=full#block-redacted"
+          },
+          {
+            "kind": "link",
+            "text": "分享 1",
+            "url": "https://team.feishu.cn/wiki/wiki-redacted?from=chat#block-wiki"
+          },
+          {
+            "kind": "link",
+            "text": "分享 2",
+            "url": "https://team.feishu.cn/sheets/sheet-redacted?sheet=tab-redacted&range=B2:C4"
+          }
+        ]
+      }
+    ]
+  },
+  "urls": [
+    "https://team.feishu.cn/docx/doc-redacted?view=full#block-redacted",
+    "https://team.feishu.cn/wiki/wiki-redacted?from=chat#block-wiki",
+    "https://team.feishu.cn/sheets/sheet-redacted?sheet=tab-redacted&range=B2:C4"
+  ]
+}

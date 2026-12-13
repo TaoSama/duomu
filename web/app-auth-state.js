@@ -39,6 +39,7 @@ collieApp.register(function* (shared) {
       : (globalThis.CollieI18n?.t("login.badToken") ?? "令牌不对");
   }
   function showLogin() {
+    globalThis.collieLarkReader?.close();
     lastTasksVersion = undefined;
     supFreshness = 0;
     const appEl = (0, shared.$)("#app");

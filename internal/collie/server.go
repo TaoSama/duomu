@@ -48,6 +48,7 @@ type Server struct {
 	diskScanRunning atomic.Bool // this machine's filesystem walker
 
 	deliveryGitHubCache deliveryGitHubCache
+	larkArtifactRun     larkCommandRunner
 	taskProjectScan     sync.Mutex
 	worktreeMu          sync.Mutex
 
