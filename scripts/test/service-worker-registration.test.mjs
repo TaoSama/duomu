@@ -75,6 +75,7 @@ function loadCore({ controller = null, timers = false, registration = undefined,
   let bar = null;
   let timerFn = null;
   let timerMs = 0;
+  let now = 0;
   const sw = {
     controller,
     addEventListener(type, listener) { (swListeners[type] ||= []).push(listener); },
@@ -101,6 +102,7 @@ function loadCore({ controller = null, timers = false, registration = undefined,
     },
     location: { reload() { reloads.push("reload"); } },
     navigator: { serviceWorker: sw },
+    performance: { now: () => now },
     shared: { fleetUp: false },
     $$: () => [],
     setTimeout: timers ? (fn, ms) => { timerFn = fn; timerMs = ms; return 1; } : setTimeout,
@@ -116,7 +118,7 @@ function loadCore({ controller = null, timers = false, registration = undefined,
     fireControllerChange: () => (swListeners.controllerchange || []).forEach((fn) => fn()),
     fireVisibility: () => (docListeners.visibilitychange || []).forEach((fn) => fn()),
     setHidden: (hidden) => { documentHidden = hidden; },
-    fireTimer: () => { timerFn?.(); },
+    fireTimer: () => { now += timerMs; timerFn?.(); },
     get timerMs() { return timerMs; },
     get timerPending() { return timerFn != null; },
     get bar() { return bar; },
@@ -179,12 +181,13 @@ test("after controllerchange was observed, reloadToLatest reloads immediately wi
   assert.equal(core.timerPending, false);
 });
 
-test("clicking the update bar long after takeover reloads immediately (path B)", () => {
-  const core = loadCore({ controller: {} });
+test("clicking the update bar after takeover reloads even if the worker is still activating", () => {
+  const active = { state: "activating" };
+  const core = loadCore({ controller: active, registration: { active } });
   core.globalListeners.pointerdown(); // the user touched the page
   core.api.offerReload();
   assert.ok(core.bar, "touched page gets the update bar");
-  // Takeover happened seconds ago; the bar click must not stall on a dead event.
+  // clients.claim() delivered controllerchange before activation finished.
   core.api.markSWControllerChange();
   core.bar.onclick();
   assert.deepEqual(core.reloads, ["reload"]);
@@ -212,6 +215,41 @@ test("the update bar click goes through reloadToLatest", () => {
   assert.equal(typeof core.bar.onclick, "function");
   core.bar.onclick();
   assert.deepEqual(core.reloads, ["reload"]);
+});
+
+test("a manual update reloads once on takeover without deleting caches", () => {
+  const core = loadCore({
+    controller: {}, timers: true, registration: { installing: {} },
+    cacheNames: ["collie-shell-old", "collie-shell-new", "unrelated"],
+  });
+  core.globalListeners.pointerdown();
+  core.api.offerReload();
+  core.bar.onclick();
+  core.fireTimer();
+  assert.deepEqual(core.reloads, []);
+  core.fireControllerChange();
+  core.fireTimer();
+  assert.deepEqual(core.reloads, ["reload"]);
+  assert.deepEqual(core.deletedCaches, []);
+  assert.equal(core.overlay.hidden, true);
+});
+
+test("a manual update still reloads at 12s when installation is stalled", () => {
+  const core = loadCore({
+    controller: {}, timers: true, registration: { installing: {} },
+    cacheNames: ["collie-shell-old", "collie-shell-new", "unrelated"],
+  });
+  core.globalListeners.pointerdown();
+  core.api.offerReload();
+  core.bar.onclick();
+  for (let elapsed = 0; elapsed < 10_000; elapsed += 2500) core.fireTimer();
+  assert.deepEqual(core.reloads, []);
+  assert.equal(core.timerMs, 2000);
+  core.fireTimer();
+  core.fireControllerChange();
+  assert.deepEqual(core.reloads, ["reload"]);
+  assert.deepEqual(core.deletedCaches, []);
+  assert.equal(core.overlay.hidden, true);
 });
 
 test("noteBuild kicks registration.update once per new build only when an active registration exists", async () => {

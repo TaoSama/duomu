@@ -40,6 +40,27 @@ function loadSW({ windows = [], maxActions = 2, status = 200, shell, fetchImpl, 
   return { push, shown, fetched, opened, handlers, store, ctx: context };
 }
 
+test("installation revalidates the shell before skipping waiting", async () => {
+  const shell = ["/", "/app-core.js"];
+  const sw = loadSW({ shell });
+  const calls = [];
+  sw.ctx.Request = (class extends Request {
+    constructor(path, options) { super(new URL(path, "https://c.example"), options); }
+  });
+  sw.ctx.caches.open = async () => ({
+    async addAll(requests) {
+      assert.deepEqual(Array.from(requests, (req) => [new URL(req.url).pathname, req.cache]),
+        shell.map((path) => [path, "no-cache"]));
+      calls.push("precached");
+    },
+  });
+  sw.ctx.self.skipWaiting = async () => { calls.push("skipWaiting"); };
+  let installed;
+  sw.handlers.install({ waitUntil: (pending) => { installed = pending; } });
+  await installed;
+  assert.deepEqual(calls, ["precached", "skipWaiting"]);
+});
+
 const dialog = { title: "Collie", body: "readme 需要你选：Yes / No", tag: "w1:p1", hash: "#/d/e7", answer: { id: "e7" }, choices: ["Yes", "No"] };
 
 test("a push shows the decision, with buttons that answer it", async () => {
