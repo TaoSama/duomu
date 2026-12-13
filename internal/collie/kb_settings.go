@@ -25,6 +25,7 @@ type kbSettings struct {
 	AutoFade   bool   `json:"auto_fade"`
 	ProviderID string `json:"provider_id"`
 	Model      string `json:"model"`
+	Machine    string `json:"machine,omitempty"`
 }
 
 func defaultKBSettings() kbSettings {
@@ -201,6 +202,7 @@ func (e *kbEngine) saveSettings(in kbSettings) (saved kbSettings, turningOn, tur
 	next.Version = current.Version + 1
 	next.ProviderID = current.ProviderID
 	next.Model = current.Model
+	next.Machine = current.Machine
 	if err = kbPutKV(e.sp.db, kbSettingsKey, next); err != nil {
 		return current, false, false, err
 	}

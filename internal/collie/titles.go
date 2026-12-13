@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -98,7 +99,7 @@ type paneSession struct {
 }
 
 // localSessions maps this machine's agent panes (local ids) to their sessions.
-func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
+func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[string]paneSession {
 	out := map[string]paneSession{}
 	agents, err := s.herdr.Agents(ctx)
 	if err != nil {
@@ -108,6 +109,10 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 		alive := map[string]bool{}
 		for _, p := range panes {
 			alive[p.ID] = true
+			if _, machine := split(p.ID); machine == "" {
+				cwd := p.workingDir()
+				paths[cwd] = s.projectPath(cwd)
+			}
 		}
 		s.herdr.pruneRuns(alive, func(m string) bool { return m == "" })
 		s.agy.prune(alive)
@@ -215,14 +220,22 @@ func (s *Server) sessionUsage(kind, session string) *ctxUsage {
 	return &u
 }
 
-// getTitles: GET /api/titles?archived=<ids>&dir=<cwd>; the hub names the ended
-// sessions it remembers here, and hears which of them are archived, pinned or scheduled.
+// getTitles answers for this machine. The hub sends its remembered sessions
+// and directories for archive, scheduling and project metadata.
 func (s *Server) getTitles(w http.ResponseWriter, r *http.Request) {
+	sessions := s.titlesFor("", r.Context())
+	paths := make(projectPaths)
+	maps.Copy(paths, cachedProjectPaths(""))
+	for _, dir := range r.URL.Query()["project_path"] {
+		paths[dir] = s.projectPath(dir)
+	}
 	writeJSON(w, 200, map[string]any{
-		"sessions":  s.titlesFor("", r.Context()),
-		"archived":  s.archivedAmong(splitIDs(r.URL.Query().Get("archived"))),
-		"pinned":    s.codexPinnedList(),
-		"scheduled": s.scheduledList(r.URL.Query()["dir"]),
+		"git_dirs":      s.gitForProjectPaths(paths),
+		"sessions":      sessions,
+		"project_paths": paths.changed(),
+		"archived":      s.archivedAmong(splitIDs(r.URL.Query().Get("archived"))),
+		"pinned":        s.codexPinnedList(),
+		"scheduled":     s.scheduledList(r.URL.Query()["dir"]),
 	})
 }
 
@@ -234,9 +247,11 @@ type titleCache struct {
 	m       map[string]paneSession
 	loading bool
 	// archived: those of its ended sessions it says are archived (nil: it didn't say).
-	archived  map[string]bool
-	pinned    map[string]bool
-	scheduled map[string]bool
+	archived     map[string]bool
+	pinned       map[string]bool
+	scheduled    map[string]bool
+	projectPaths projectPaths
+	gitDirs      sessionGitDirs
 }
 
 var titles = struct {
@@ -290,41 +305,53 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 		defer cancel()
 		var got map[string]paneSession
 		var archived, pinned, scheduled map[string]bool
+		var paths projectPaths
+		var gitDirs sessionGitDirs
 		if machine == "" {
-			got = s.localSessions(ctx)
+			paths = make(projectPaths)
+			got = s.localSessions(ctx, paths)
+			gitDirs = s.gitForProjectPaths(paths)
 		} else if client, err := s.herdr.Client(machine); err == nil {
 			q := url.Values{}
 			q.Set("archived", strings.Join(s.endedOn(machine), ","))
 			for _, dir := range s.endedClaudeDirsOn(machine) {
 				q.Add("dir", dir)
 			}
+			for _, dir := range s.endedProjectDirsOn(machine) {
+				q.Add("project_path", dir)
+			}
 			u := "http://node/api/titles?" + q.Encode()
 			req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 			if resp, err := client.Do(req); err == nil {
 				var body struct {
-					Sessions  map[string]paneSession `json:"sessions"`
-					Archived  *[]string              `json:"archived"`
-					Pinned    *[]string              `json:"pinned"`
-					Scheduled *[]string              `json:"scheduled"`
+					Sessions     map[string]paneSession `json:"sessions"`
+					Archived     *[]string              `json:"archived"`
+					Pinned       *[]string              `json:"pinned"`
+					Scheduled    *[]string              `json:"scheduled"`
+					ProjectPaths projectPaths           `json:"project_paths"`
+					GitDirs      sessionGitDirs         `json:"git_dirs"`
 				}
-				if json.NewDecoder(resp.Body).Decode(&body) == nil && body.Sessions != nil {
-					got = body.Sessions
-					if body.Archived != nil {
-						archived = map[string]bool{}
-						for _, id := range *body.Archived {
-							archived[id] = true
+				if err := json.NewDecoder(resp.Body).Decode(&body); err == nil {
+					paths, gitDirs = body.ProjectPaths, body.GitDirs
+					if body.Sessions != nil {
+						got = body.Sessions
+						if body.Archived != nil {
+							archived = map[string]bool{}
+							for _, id := range *body.Archived {
+								archived[id] = true
+							}
 						}
-					}
-					if body.Pinned != nil {
-						pinned = map[string]bool{}
-						for _, id := range *body.Pinned {
-							pinned[id] = true
+						if body.Pinned != nil {
+							pinned = map[string]bool{}
+							for _, id := range *body.Pinned {
+								pinned[id] = true
+							}
 						}
-					}
-					if body.Scheduled != nil {
-						scheduled = map[string]bool{}
-						for _, id := range *body.Scheduled {
-							scheduled[id] = true
+						if body.Scheduled != nil {
+							scheduled = map[string]bool{}
+							for _, id := range *body.Scheduled {
+								scheduled[id] = true
+							}
 						}
 					}
 				}
@@ -332,11 +359,18 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 			}
 		}
 		titles.Lock()
-		c.loading, c.at = false, time.Now()
+		c.at = time.Now()
 		if got != nil {
-			c.m, c.archived, c.pinned, c.scheduled = got, archived, pinned, scheduled
+			c.m, c.archived, c.pinned, c.scheduled, c.projectPaths, c.gitDirs = got, archived, pinned, scheduled, paths, gitDirs
 			c.version++
 		}
+		titles.Unlock()
+		// A session ending during backfill can already use the published paths.
+		if machine != "" {
+			s.rememberProjectPaths(machine, paths)
+		}
+		titles.Lock()
+		c.loading = false
 		titles.Unlock()
 	}
 	if m == nil {

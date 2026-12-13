@@ -16,6 +16,7 @@ collieApp.register(function* (shared) {
     sendKey: () => shared.store.get("sendKey", "enter"),
     notify: () => shared.store.get("notify", true),
     fold: () => shared.store.get("fold", true),
+    leaderAutoPin: () => shared.store.get("leaderAutoPin", true),
     readOnly: () => shared.store.get("showReadOnly", false),
   };
   const modEnterLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl Enter";
@@ -112,6 +113,7 @@ collieApp.register(function* (shared) {
         ${row(L("prefs.openMode", "打开 agent 时显示"), L("prefs.openModeDesc", "对话：从会话记录整理的消息；屏幕：终端原样；日志：自动换行的滚动输出"), seg("mode2", (0, shared.defaultMode)(), [["chat", L("pane.modeChat", "对话")], ["screen", L("pane.modeScreen", "屏幕")], ["log", L("pane.modeLog", "日志")]]))}
         ${row(L("prefs.sendKey", "发送消息"), L("prefs.sendKeyDesc", "另一种按法用来换行；Shift+Enter 总是换行"), seg("sendKey", prefs.sendKey(), [["enter", "Enter"], ["mod", modEnterLabel]]))}
         ${row(L("prefs.foldTools", "折叠连续的工具步骤"), L("prefs.foldToolsDesc", "超过 3 步时收成一行，只露出最后一步"), sw("fold", prefs.fold()))}
+        ${row(L("prefs.leaderAutoPin", "长任务自动钉住进度卡"), L("prefs.leaderAutoPinDesc", "长任务运行时自动置顶进度卡；任一设备关闭后，已自动钉住的内容会在所有设备保留为手动钉住"), sw("leaderAutoPin", prefs.leaderAutoPin()))}
       </div>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("panel-left", L("prefs.sidebar", "侧边栏"))}</div>
         ${row(L("prefs.showReadOnly", "显示其他终端里的只读会话"), L("prefs.showReadOnlyDesc", "在 iTerm、VS Code、tmux 或桌面版里开的会话，Duomu 发不了消息、只能看的那些"), sw("showReadOnly", prefs.readOnly()))}
@@ -166,6 +168,7 @@ collieApp.register(function* (shared) {
       }
       shared.store.set(key, on);
       if (key === "showReadOnly") (0, shared.renderSessions)();
+      if (key === "leaderAutoPin") shared.setLeaderPinPref?.(on);
       if (key === "notify") {
         renderPrefs();
         await (on ? (0, shared.syncPush)() : (0, shared.dropPush)());

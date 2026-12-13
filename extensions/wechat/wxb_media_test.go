@@ -166,9 +166,9 @@ func TestWxbImageDigestAndMetadata(t *testing.T) {
 	img := wxbImage("image-1")
 	withSize, withMime, withHash := img, img, img
 	withSize.Size, withMime.Mime, withHash.SHA256 = 0, "image/svg+xml", "bad"
-	id := func(s string) ImageAttachment { i := img; i.ID = s; return i }
 	// null and an extra "url" field are not representable in the typed Go list.
-	for i, value := range [][]ImageAttachment{{img, img}, {withSize}, {withMime}, {withHash}, {img, id("2"), id("3"), id("4")}} {
+	// A reply may carry any number of pictures; each goes as its own message.
+	for i, value := range [][]ImageAttachment{{img, img}, {withSize}, {withMime}, {withHash}} {
 		if err := validateImageAttachments(value); err == nil || !strings.Contains(err.Error(), "Invalid") {
 			t.Fatalf("case %d accepted: %v", i, err)
 		}

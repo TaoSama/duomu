@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS kb_generated (
   source_id TEXT NOT NULL,
   input_hash TEXT NOT NULL,
   body TEXT NOT NULL,
+  points TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(node_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS kb_generated_source ON kb_generated(source_id);
@@ -139,6 +140,9 @@ func ensureKBSchema(db *sql.DB, store *kbStore) error {
 		return err
 	}
 	if err := migrateKBMergesMergedID(db); err != nil {
+		return err
+	}
+	if err := migrateKBGeneratedPoints(db); err != nil {
 		return err
 	}
 	if err := migrateKBJobsDedupe(db); err != nil {
@@ -203,6 +207,18 @@ func migrateKBMergesMergedID(db *sql.DB) error {
 		}
 	}
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS kb_merges_merged ON kb_merges(merged_id, split)`)
+	return err
+}
+
+// migrateKBGeneratedPoints adds the structured points of a topic
+// contribution. Contributions stored before keep '' and are read back from
+// their rendering.
+func migrateKBGeneratedPoints(db *sql.DB) error {
+	found, err := tableHasColumn(db, "kb_generated", "points")
+	if err != nil || found {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE kb_generated ADD COLUMN points TEXT NOT NULL DEFAULT ''`)
 	return err
 }
 

@@ -225,12 +225,12 @@ type KBDistillInput struct {
 
 // KBPoint is a knowledge point in either existing or candidate form.
 type KBPoint struct {
-	ID   string
-	Path []string
-	Kind string
-	Text string
-	Why  string
-	When string
+	ID   string   `json:"id,omitempty"`
+	Path []string `json:"path,omitempty"`
+	Kind string   `json:"kind"`
+	Text string   `json:"text"`
+	Why  string   `json:"why,omitempty"`
+	When string   `json:"when,omitempty"`
 }
 
 // KBMergeInput feeds the incremental topic-merge user template.

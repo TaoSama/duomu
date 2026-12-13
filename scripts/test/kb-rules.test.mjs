@@ -72,8 +72,9 @@ function rulesFixture({ schedule = setTimeout } = {}) {
   const modules = [];
   sandbox.globalThis.CollieI18n = makeI18n();
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
-  vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
+  sandbox.window.collieIcons = { svg: shared.ico };
+  for (const file of ["i18n-kb.js", "machines.js", "ext.js", "kb-map-layout.js"]) vm.runInNewContext(readWeb(file), sandbox);
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {
@@ -129,6 +130,7 @@ test("the rules mount renders every layered rule and the retention inputs", asyn
   const page = hosts.get("auto-body").innerHTML;
   assert.match(page, /id="kb-model-provider"/);
   assert.match(page, /id="kb-model-name"/);
+  assert.match(page, /id="kb-model-machine" disabled data-pick="compact"/);
   assert.match(page, /id="kb-model-save" disabled/);
   assert.ok(page.indexOf('id="kb-model-card"') < page.indexOf('id="kb-rules-mount"'));
 });
@@ -354,7 +356,7 @@ function modelCardFixture() {
   const pollers = [];
   const f = rulesFixture({ schedule: (callback) => pollers.push(callback) });
   const fields = new Map();
-  for (const selector of ["#kb-model-provider", "#kb-model-name", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
+  for (const selector of ["#kb-model-provider", "#kb-model-name", "#kb-model-machine", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
     const field = makeEl(selector);
     field.addEventListener = (event, callback) => { field[event] = callback; };
     fields.set(selector, field);
@@ -369,8 +371,9 @@ function modelCardFixture() {
 test("a model save conflict bypasses an older GET and the next save keeps the draft", async () => {
   const { shared, fields, pollers, settle } = modelCardFixture();
   const originalAPI = shared.api;
-  const response = (version, model = "first") => ({
-    settings: { version, enabled: true, provider_id: "example", model },
+  const response = (version, model = "first", machine = "") => ({
+    settings: { version, enabled: true, provider_id: "example", model, machine },
+    machines: [{ id: "", local: true, name: "server" }, { id: "node", online: true, name: "Laptop" }],
     generation: { state: "ready" },
   });
   let releaseOld, releaseNew;
@@ -388,13 +391,19 @@ test("a model save conflict bypasses an older GET and the next save keeps the dr
     if (path === "/api/super/kb/model") {
       versions.push(opts.body.version);
       assert.equal(opts.body.model, "second");
+      assert.equal(opts.body.machine, "node");
       if (opts.body.version !== 2) throw Object.assign(new Error("settings changed"), { status: 409 });
-      return response(3, "second");
+      return response(3, "second", "node");
     }
     return originalAPI(path, opts);
   };
   await shared.renderKBSettingsPage();
   await settle();
+  const machine = fields.get("#kb-model-machine");
+  assert.equal(machine.value, "");
+  assert.match(machine.innerHTML, /value=""[^>]*selected>hub/);
+  machine.value = "node";
+  machine.change();
   const field = fields.get("#kb-model-name");
   field.value = "second";
   field.change();
@@ -414,6 +423,7 @@ test("a model save conflict bypasses an older GET and the next save keeps the dr
   assert.equal((await joined).settings.version, 2);
   await firstSave;
   assert.equal(field.value, "second");
+  assert.equal(machine.value, "node");
   assert.equal(save.disabled, false);
 
   await save.click();
@@ -450,7 +460,8 @@ test("organization status renders only localized diagnostics and updates them wh
   };
   shared.api = async (path, opts) => {
     if (path === "/api/super/kb/settings") return {
-      settings: { enabled: true, version: 1, provider_id: "example", model: "first" }, generation,
+      settings: { enabled: true, version: 1, provider_id: "example", model: "first", machine: "node" }, generation,
+      machines: [{ id: "", local: true, name: "server" }, { id: "node", online: false, name: "Laptop" }],
     };
     if (path === "/api/ext/small-model/providers") return { providers: [{ id: "example", models: ["first"] }] };
     return originalAPI(path, opts);
@@ -469,6 +480,13 @@ test("organization status renders only localized diagnostics and updates them wh
   await pollers.shift()();
   assert.equal(status.textContent, "Organizing · Most recent organization failure · Reason unavailable · time(1797132420000)");
   assert.equal(retry.hidden, true);
+
+  generation = { state: "error", last_error_code: "machine_offline", last_error_at: errorTime };
+  await pollers.shift()();
+  assert.match(status.textContent, /The computer running organization is offline/);
+  const machine = fields.get("#kb-model-machine");
+  assert.equal(machine.value, "node");
+  assert.match(machine.innerHTML, /value="node" data-dot="offline"[^>]*selected>Laptop/);
 
   generation = { state: "ready" };
   await pollers.shift()();

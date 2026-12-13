@@ -67,7 +67,7 @@ function settingsHarness() {
   f.shared.autoTab = "kb";
   f.shared.location.hash = "#/auto/kb/settings";
   const card = makeRichEl("kb-model-card");
-  for (const sel of ["#kb-model-provider", "#kb-model-name", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
+  for (const sel of ["#kb-model-provider", "#kb-model-name", "#kb-model-machine", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
     card.register(sel, makeRichEl(sel));
   }
   const body = f.shared.$("#auto-body");

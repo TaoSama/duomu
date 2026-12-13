@@ -129,7 +129,7 @@ func TestAgyPaneRestartDropsOldConversation(t *testing.T) {
 			}
 			t.Errorf("%s transcript = %q, want %q", label, got, wantPath)
 		}
-		if got := s.localSessions(t.Context())[pane].Session; got != wantID {
+		if got := s.localSessions(t.Context(), projectPaths{})[pane].Session; got != wantID {
 			t.Errorf("%s session exposed to title and actions = %s, want %s", label, strconv.Quote(got), strconv.Quote(wantID))
 		}
 	}

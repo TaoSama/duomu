@@ -47,6 +47,28 @@ test("parsed choices wait for a signature without offering a raw Enter", () => {
   }
 });
 
+test("terminal-only terms cards show the terminal action without raw keys", () => {
+  const heading = "Antigravity · Terms of Service & Data Use";
+  const instruction = "Review the terms in the terminal, then select [Done] to continue.";
+  const ctx = loadApprovalRenderers();
+  ctx.readDialog = (question) => {
+    const [q, text] = question.split("\n\n");
+    return { q, blocks: [{ code: false, text }] };
+  };
+  const approval = {
+    question: heading + "\n\n" + instruction,
+    mark: { label: "条款确认 · 数据使用", tone: "attn" },
+    terminal_only: true,
+  };
+  for (const [name, where] of [["askHTML", "agent"], ["superAskHTML", { pane_id: "w1:p1" }]]) {
+    const html = ctx[name](approval, where, "sig");
+    assert.ok(html.includes(esc(heading)));
+    assert.ok(html.includes(esc(instruction)));
+    assert.match(html, /条款确认 · 数据使用/);
+    assert.doesNotMatch(html, /data-k=|类型不明/);
+  }
+});
+
 test("approval mark uses status tones and escapes its content", () => {
   const { approvalMarkHTML } = loadMarkRenderer();
   assert.match(approvalMarkHTML({ label: "<rm> & sudo", tone: "danger" }), /class="pill approval-mark bad">&lt;rm&gt; &amp; sudo</);

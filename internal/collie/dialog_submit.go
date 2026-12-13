@@ -141,6 +141,9 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 }
 
 func (d dialogSelection) pick(a Approval) (Choice, bool) {
+	if a.TerminalOnly {
+		return Choice{}, false
+	}
 	if d.Sig == "" { // the Router's CLI chooses from the screen it reads now
 		if strings.EqualFold(strings.TrimSpace(d.Choice), "esc") {
 			return Choice{Label: "Esc", Keys: []string{"esc"}}, true

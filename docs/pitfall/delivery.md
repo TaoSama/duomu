@@ -6,6 +6,8 @@ Router 的事件、`collie send`、spawn / resume 的首条任务、页面上给
 
 发送前如果读到正在等待选择的对话框，`Prompt` 返回 `agent_blocked`，调度保留原事件等待重试。
 
+Antigravity 首次启动的「Terms of Service & Data Use」页可能被 herdr 报为空闲。Collie 识别页面后会标记启动受阻、保留首条任务，等人到终端确认。停止停在该页的 worker 时，核对窗格归属后直接关闭，避免向条款页发送按键。
+
 ## herdr 回 ok 不等于送进去了
 
 `agent.prompt` 成功只说明按键发出去了。`Prompt` 发完后回读 agent：

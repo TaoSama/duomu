@@ -103,7 +103,7 @@ collieApp.register(function* (shared) {
       const lastAt = tsMs(e.updated) ? e.updated : tsMs(e.started) ? e.started : 0;
       const sub = [appName || shared.KIND_LABEL[e.kind] || e.kind, many && e.machine ? (0, shared.machineName)(e.machine) : "", (e.live && !open) || !lastAt ? "" : (0, shared.ago)(lastAt)].filter(Boolean).join(" · ");
       const dot = e.live ? `<span class="dot ${(0, shared.esc)(e.status || "unknown")}" title="${(0, shared.esc)(extStateLabel(e.status))}"></span>` : m?.unread ? unreadDot : "";
-      return { name: m?.title || (0, shared.extName)(e), sub, glyph: (0, shared.sessionGlyph)(e.kind, e.surface), dot, scheduled: e.scheduled, ended: !e.live };
+      return { name: m?.title || (0, shared.extName)(e), sub, glyph: (0, shared.sessionGlyph)(e.kind, e.surface), dot, scheduled: e.scheduled, git: e.git, ended: !e.live };
     };
     const pane = (a, term) => {
       const kind = term ? "" : (0, shared.shortKind)(a.kind);
@@ -123,7 +123,7 @@ collieApp.register(function* (shared) {
       const wsNum = typeof a.workspace_number === "number" && Number.isFinite(a.workspace_number) ? a.workspace_number : undefined;
       return { id: a.pane_id, src: "pane", html, presentation, href, attrs, active, collieArchived: archived, bucket, kind, rank, t: 0,
         human: +new Date(a.human_at || 0), humanAt: a.human_at || 0, startedAt: a.started_at || 0, doneSince: a.status === "done" ? (a.done_since || 0) : 0, endedAt: 0,
-        rawStatus: a.status, quietAsk: !!a.quiet_ask, wsNum, machine: a.machine || "", cwd: a.cwd,
+        rawStatus: a.status, quietAsk: !!a.quiet_ask, wsNum, machine: a.machine || "", cwd: a.cwd, projectPath: a.project_path,
         key, mark: m, session: a.session || "", name: term ? "" : presentation.name, term: term ? presentation.name : "", status, surface: "cli", ws: a.workspace_id, live: true, archived: !!a.archived, scheduled: !!a.scheduled, pinned };
     };
     // Another app's session that is only open (kept alive in the background,
@@ -150,7 +150,7 @@ collieApp.register(function* (shared) {
       const html = (0, shared.sideSessionHTML)(presentation, { id: e.id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "ext", mark: m }) });
       return rest({ id: e.id, src: "ext", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
         t: tsMs(e.updated) || tsMs(e.started) || 0, human: tsMs(e.human_at) || tsMs(e.started) || 0, humanAt: e.human_at || 0, startedAt: e.started || e.started_at || 0, doneSince: 0, endedAt: e.ended_at || 0,
-        rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, projectDir: e.project_dir, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
+        rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, projectDir: e.project_dir, projectPath: e.project_path, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
     });
     const histRows = shared.hist.filter((h) => !collieRan(h)).map((h) => {
       const kind = (0, shared.shortKind)(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
@@ -158,13 +158,13 @@ collieApp.register(function* (shared) {
       const pinned = isRowPinned(h.pinned, kind, "hist", "cli", m);
       const id = "h:" + h.id;
       const sub = [shared.KIND_LABEL[h.kind] || h.kind, many ? (0, shared.machineName)(h.machine) : "", (0, shared.ago)(h.ended)].filter(Boolean).join(" · ");
-      const presentation = { name: m?.title || (0, shared.histName)(h), sub, glyph: (0, shared.sessionGlyph)(h.kind, "cli"), dot: m?.unread ? unreadDot : "", scheduled: h.scheduled, ended: true };
+      const presentation = { name: m?.title || (0, shared.histName)(h), sub, glyph: (0, shared.sessionGlyph)(h.kind, "cli"), dot: m?.unread ? unreadDot : "", scheduled: h.scheduled, git: h.git, ended: true };
       const active = (shared.view === "ext" && shared.extCur === id) || (!shared.view && shared.lastSideRow === id);
       const href = "#/h/" + encodeURIComponent(h.id), attrs = rowAttrs(id, m);
       const html = (0, shared.sideSessionHTML)(presentation, { id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "hist", mark: m }) });
       return rest({ id, src: "hist", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: "recent", rank: ENDED_RANK, t: new Date(h.ended),
         human: +new Date(h.human_at || h.ended), humanAt: h.human_at || 0, startedAt: h.started_at || h.worker_created_at || 0, doneSince: 0, endedAt: h.ended || h.ended_at || 0,
-        rawStatus: "ended", quietAsk: false, machine, cwd: h.cwd,
+        rawStatus: "ended", quietAsk: false, machine, cwd: h.cwd, projectPath: h.project_path,
         key, mark: m, session: h.session || "", name: presentation.name, surface: "cli", live: false, scheduled: !!h.scheduled, pinned });
     });
     // An app can list a session herdr ran too (Antigravity's lists the CLI's):
@@ -215,7 +215,7 @@ collieApp.register(function* (shared) {
     const by = new Map();
     for (const r of rows) {
       if (r.bucket === "attn" || r.pinned) continue;
-      const path = repoOf(r.projectDir || r.cwd), label = (0, shared.projectLabelOf)(r), key = (0, shared.rowProjectKey)(r);
+      const path = repoOf(r.projectPath || r.projectDir || r.cwd), label = (0, shared.projectLabelOf)(r), key = (0, shared.rowProjectKey)(r);
       if (!by.has(key)) by.set(key, { key, machine: r.machine, label, baseLabel: label, paths: new Set(), project: true, rows: [], rootRows: [], derivedRows: [], last: 0 });
       const g = by.get(key);
       if (path) g.paths.add((0, shared.tilde)(path));

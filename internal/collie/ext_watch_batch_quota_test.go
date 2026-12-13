@@ -140,7 +140,7 @@ func (x *watchQuotaHarness) waitDelivered() {
 // modelSend sends the model's direct reply to a wake, as `collie reply
 // --thread` does.
 func (x *watchQuotaHarness) modelSend(trig *Trigger, kind string) error {
-	_, _, err := x.h.sendOutMessageWithWake("ext:fake:dm_q", "合并答复", kind, runInfo{}, trig.ID, nil, nil, nil, "")
+	_, _, err := x.h.sendOutMessageWithWake("ext:fake:dm_q", "合并答复", kind, runInfo{}, trig.ID, nil, nil, nil, "", 0)
 	return err
 }
 

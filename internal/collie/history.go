@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ type Ended struct {
 	Kind        string    `json:"kind"` // claude | codex | agy
 	Machine     string    `json:"machine,omitempty"`
 	Cwd         string    `json:"cwd"`
+	ProjectPath string    `json:"project_path,omitempty"`
 	Title       string    `json:"title,omitempty"`
 	Name        string    `json:"name,omitempty"`
 	IsRouter    *bool     `json:"is_router,omitempty"` // nil for records written before roles were stored
@@ -38,6 +40,8 @@ type Ended struct {
 	TailCapturedAt time.Time `json:"tail_captured_at,omitzero"`
 	TailReason     string    `json:"tail_reason,omitempty"`
 	TailLines      int       `json:"tail_lines,omitempty"`
+
+	Git *sessionGit `json:"git,omitempty"`
 }
 
 const maxEnded = 40
@@ -66,12 +70,51 @@ func (s *Server) loadHistory() {
 }
 
 func (s *Server) saveHistory() {
+	if err := s.writeHistory(history.list); err != nil {
+		log.Printf("save ended sessions: %v", err)
+	}
+}
+
+func (s *Server) writeHistory(list []*Ended) error {
 	if s.sup == nil {
+		return nil
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	_, err = s.sup.db.Exec(`INSERT INTO kv(k,v) VALUES('ended_sessions',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
+	return err
+}
+
+// Keep the node's last resolved path with each history row so grouping
+// survives hub restarts even if the node is offline.
+func (s *Server) rememberProjectPaths(machine string, paths projectPaths) {
+	if len(paths) == 0 {
 		return
 	}
-	b, _ := json.Marshal(history.list)
-	if _, err := s.sup.db.Exec(`INSERT INTO kv(k,v) VALUES('ended_sessions',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
-		log.Printf("save ended sessions: %v", err)
+	history.Lock()
+	defer history.Unlock()
+	s.loadHistory()
+	var next []*Ended
+	for i, e := range history.list {
+		path := paths[e.Cwd]
+		if e.Machine != machine || path == "" || path == e.ProjectPath {
+			continue
+		}
+		if next == nil {
+			next = slices.Clone(history.list)
+		}
+		cp := *e
+		cp.ProjectPath = path
+		next[i] = &cp
+	}
+	if next != nil {
+		if err := s.writeHistory(next); err != nil {
+			log.Printf("save ended session project paths: %v", err)
+			return
+		}
+		history.list = next
 	}
 }
 
@@ -85,12 +128,21 @@ func (s *Server) remember(e *Ended) {
 	history.Lock()
 	defer history.Unlock()
 	s.loadHistory()
+	if e.Machine != "" && e.ProjectPath == "" {
+		e.ProjectPath = cachedProjectPaths(e.Machine)[e.Cwd]
+	}
 	kept := history.list[:0]
 	for _, x := range history.list {
 		if x.Kind == e.Kind && x.Session == e.Session && x.Machine == e.Machine {
 			// A later detection of the same closure must not overwrite an
 			// authoritative reason (hibernation, runtime error) or the real
 			// close time; the detection timestamp is only fleet sampling lag.
+			if e.Cwd == x.Cwd {
+				e.ProjectPath = firstNonEmpty(e.ProjectPath, x.ProjectPath)
+				if e.Git == nil {
+					e.Git = x.Git
+				}
+			}
 			if e.StopReason == "" {
 				e.StopReason = x.StopReason
 			}
@@ -193,7 +245,11 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 	if workerCreatedAt.IsZero() && previous != nil && previous.Name == a.Name {
 		workerCreatedAt = previous.WorkerCreatedAt
 	}
-	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
+	projectPath := a.ProjectPath
+	if projectPath == "" && previous != nil && previous.Cwd == a.Cwd {
+		projectPath = previous.ProjectPath
+	}
+	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, ProjectPath: projectPath, Git: a.Git, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
 }
 
 func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
@@ -215,9 +271,25 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 	pins := map[string]map[string]bool{}
 	scheds := map[string]map[string]bool{}
 	localClaude := map[string]map[string]bool{}
+	gitByMachine := map[string]sessionGitDirs{}
 	out := make([]*Ended, len(list))
 	for i, e := range list {
 		cp := *e
+		if cp.Machine == "" {
+			cp.ProjectPath = firstNonEmpty(s.projectPath(cp.Cwd), cp.ProjectPath)
+			if git := s.sessionGitAt(cp.Cwd); git != nil {
+				cp.Git = git
+			}
+		} else {
+			git, ok := gitByMachine[cp.Machine]
+			if !ok {
+				git = cachedSessionGit(cp.Machine)
+				gitByMachine[cp.Machine] = git
+			}
+			if current := git[cp.Cwd]; current != nil {
+				cp.Git = current
+			}
+		}
 		if cp.Session != "" {
 			switch cp.Kind {
 			case "codex":

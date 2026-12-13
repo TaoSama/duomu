@@ -361,6 +361,29 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 }
 .leader-progress > summary:hover .leader-chev { color: var(--fg); }
 .leader-progress[open] > summary .leader-chev > svg { transform: rotate(90deg); }
+.leader-pin {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(6px * var(--round));
+  background: none;
+  color: var(--t-icon);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .12s, background .12s, color .12s;
+}
+.leader-progress:hover .leader-pin,
+.leader-pin.on,
+.leader-pin:focus-visible { opacity: 1; }
+.leader-pin:hover { background: var(--bg-3); color: var(--fg); }
+.leader-pin.on { color: var(--pin); }
+.leader-pin.on .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
+.leader-pin > svg { width: 15px; height: 15px; stroke-width: calc(1.8 * var(--stroke)); }
+.leader-progress > summary .pin-ind { margin: 0; justify-self: start; }
 .leader-title {
   display: block;
   min-width: 0;
@@ -524,6 +547,8 @@ li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border
   .leader-off .tp-actions .btn,
   .leader-detail-body .tp-actions .btn { min-height: 44px; height: auto; padding: 8px 14px; }
   .leader-step { min-height: 44px; padding: 9px 4px; }
+  .leader-pin { width: 34px; height: 34px; opacity: 1; }
+  .leader-pin::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
 }
 @media (pointer: coarse) {
   .tp-controls > .icon-btn { width: 44px; height: 44px; }
@@ -534,7 +559,9 @@ li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border
   .leader-off .tp-actions .btn,
   .leader-detail-body .tp-actions .btn { min-height: 44px; height: auto; padding: 8px 14px; }
   .leader-step { min-height: 44px; }
+  .leader-pin { width: 34px; height: 34px; opacity: 1; }
+  .leader-pin::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .leader-progress, .leader-progress > summary, .leader-chev, .leader-chev > svg, .leader-step { transition: none; }
+  .leader-progress, .leader-progress > summary, .leader-chev, .leader-chev > svg, .leader-step, .leader-pin { transition: none; }
 }

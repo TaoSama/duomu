@@ -30,6 +30,8 @@ export function makeEl(id) {
     addEventListener() {}, append() {}, remove() {}, replaceWith() {},
     querySelector: () => null, querySelectorAll: () => [], focus() {},
     closest: () => null, contains: () => true, isConnected: true,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }),
+    scrollLeft: 0, scrollTop: 0, clientWidth: 0, clientHeight: 0,
   };
 }
 
@@ -59,10 +61,20 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
     replaceHash() {},
   };
   const historyBacks = [];
+  // Document listeners, so a test can dispatch an event at a stand-in target.
+  const listeners = {};
+  const dispatch = (type, target, extra = {}) => {
+    const ev = { type, target, stopPropagation() {}, preventDefault() {}, ...extra };
+    for (const fn of listeners[type] || []) fn(ev);
+    return ev;
+  };
   const sandbox = {
     collieApp: { register: (fn) => { modules.push(fn); } },
     addEventListener() {},
-    document: { addEventListener() {}, createElement: () => makeEl("dynamic"), body: makeEl("body") },
+    document: {
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      createElement: () => makeEl("dynamic"), body: makeEl("body"),
+    },
     globalThis: {},
     history: { state: {}, back() { historyBacks.push(1); } },
     location: shared.location,
@@ -73,8 +85,9 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
   const modules = [];
   sandbox.globalThis.CollieI18n = makeI18n();
   sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
-  vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
-  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
+  sandbox.window.collieIcons = { svg: shared.ico };
+  for (const file of ["i18n-kb.js", "machines.js", "ext.js", "kb-map-layout.js"]) vm.runInNewContext(readWeb(file), sandbox);
+  for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
   for (const fn of modules) {
@@ -82,5 +95,5 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
     gen.next();
   }
-  return { shared, calls, hosts, history: sandbox.history, historyBacks };
+  return { shared, calls, hosts, history: sandbox.history, historyBacks, dispatch, globals: sandbox.globalThis };
 }

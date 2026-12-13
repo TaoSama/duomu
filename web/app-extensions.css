@@ -35,7 +35,7 @@
 .ext-login p { margin: 4px 0 8px; font-size: var(--fs-meta); }
 .ext-login.ext-secret { display: grid; }
 /* A label with its picker beside it (运行在, an extension's choices); its note goes under both. */
-.form .ext-field { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 6px 12px; white-space: nowrap; }
+:is(.form, .set-sec) .ext-field { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 6px 12px; white-space: nowrap; }
 .form .ext-field small { grid-column: 1 / -1; white-space: normal; }
 .form .ext-field b { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--fg); }
 .ext-status > .ext-field { flex: none; }

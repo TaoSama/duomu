@@ -64,6 +64,8 @@ type Server struct {
 	previews            previewStore
 	readerFiles         readerCache
 	directories         directoryStore
+	projectPaths        projectPathCache
+	sessionGit          sessionGitCache
 	marks               sessionMarks
 	lifecycleVersion    atomic.Uint64
 	activityLogsVersion atomic.Uint64

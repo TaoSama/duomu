@@ -378,7 +378,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		}
 		sent, wakeTimer, err := s.ext.sendOutMessageWithWake(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
 			return s.sup.routerReplyRunInfo(r.Context())
-		}, wakePlan, wakeOwner)
+		}, wakePlan, wakeOwner, replySettleWait)
 		if err != nil {
 			status := 400
 			var commitErr outboxCommitError
@@ -391,12 +391,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
-		resp := map[string]any{"ok": true, "sent": sent.Ref}
+		status, resp := replyOutcome(sent)
 		if wakeTimer != nil {
 			resp["wake_timer"] = wakeTimer.ID
 		}
 		s.sup.triggerRouterSync()
-		writeJSON(w, 200, resp)
+		writeJSON(w, status, resp)
 		return
 	}
 	if len(body.Files) > 0 {
@@ -513,6 +513,7 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID     string `json:"id"`
 		Pinned bool   `json:"pinned"`
+		Source string `json:"source"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -522,8 +523,13 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "id is required"})
 		return
 	}
-	if err := s.sup.Pin(id, body.Pinned); err != nil {
+	skipped, err := s.sup.PinWithSource(id, body.Pinned, body.Source)
+	if err != nil {
 		writeJSON(w, 404, map[string]any{"error": err.Error()})
+		return
+	}
+	if skipped {
+		writeJSON(w, 200, map[string]any{"ok": true, "pinned": false, "skipped": true})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "pinned": body.Pinned})

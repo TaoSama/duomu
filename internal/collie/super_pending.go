@@ -97,14 +97,21 @@ type PendingItem struct {
 	AutoPick      *AutoPickPending `json:"auto_pick,omitempty"`
 }
 
-// PinnedItem is one message in chat:main manually pinned by the human. Unlike
-// PendingItem, pins never expire on a 7-day timer and stay until unpinned.
+// PinnedItem is one message in chat:main pinned by the human or by leader
+// auto-pin. Unlike PendingItem, pins never expire on a 7-day timer and stay
+// until unpinned; Auto pins carry an ownership mark the client reconciles.
 type PinnedItem struct {
 	ID      string    `json:"id"`
 	At      time.Time `json:"at"`
 	Summary string    `json:"summary"`
 	Role    string    `json:"role"`
+	Auto    bool      `json:"auto,omitempty"`
 }
+
+const (
+	pinSourceAuto   = "auto"
+	pinSourceManual = "manual"
+)
 
 func pinnableEntry(e *Entry) bool {
 	return e != nil && !e.Removed && e.ID != "" && (e.Thread == "" || e.Thread == mainThread) && (e.Role == "collie" || e.Role == "user")
@@ -139,31 +146,62 @@ func (sp *Super) entryForPinLocked(id string) *Entry {
 
 // Pin idempotently pins or unpins one chat:main message and persists it.
 func (sp *Super) Pin(id string, pinned bool) error {
+	_, err := sp.PinWithSource(id, pinned, pinSourceManual)
+	return err
+}
+
+// PinWithSource behaves like Pin while recording whether the pin is owned by
+// leader auto-pin. A source=auto request against a full pin set skips
+// atomically without evicting anything and returns skipped=true; every other
+// path keeps the original Pin behavior. A source flip with unchanged
+// membership still marks the state changed so other clients get the update.
+func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped bool, err error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return errors.New("id is required")
+		return false, errors.New("id is required")
+	}
+	if source != pinSourceAuto {
+		source = pinSourceManual
 	}
 	sp.mu.Lock()
 	idx := slices.Index(sp.st.Pinned, id)
 	changed := false
 	if pinned {
 		if idx < 0 {
+			if source == pinSourceAuto && len(sp.st.Pinned) >= maxPinned {
+				sp.mu.Unlock()
+				return true, nil
+			}
 			if sp.entryForPinLocked(id) == nil {
 				sp.mu.Unlock()
-				return errors.New("找不到这条可钉住的消息")
+				return false, errors.New("找不到这条可钉住的消息")
 			}
 			sp.st.Pinned = append(sp.st.Pinned, id)
 			if n := len(sp.st.Pinned); n > maxPinned {
 				for _, drop := range sp.st.Pinned[:n-maxPinned] {
 					delete(sp.pinnedCache, drop)
+					delete(sp.st.PinAuto, drop)
 				}
 				sp.st.Pinned = append([]string(nil), sp.st.Pinned[n-maxPinned:]...)
 			}
+			// Ownership is decided at creation: a later auto request must never
+			// overwrite a pin the human (or another device) made manually.
+			if source == pinSourceAuto {
+				if sp.st.PinAuto == nil {
+					sp.st.PinAuto = map[string]bool{}
+				}
+				sp.st.PinAuto[id] = true
+			}
+			changed = true
+		}
+		if source != pinSourceAuto && sp.st.PinAuto[id] {
+			delete(sp.st.PinAuto, id)
 			changed = true
 		}
 	} else if idx >= 0 {
 		sp.st.Pinned = slices.Delete(sp.st.Pinned, idx, idx+1)
 		delete(sp.pinnedCache, id)
+		delete(sp.st.PinAuto, id)
 		changed = true
 	}
 	if changed {
@@ -175,7 +213,7 @@ func (sp *Super) Pin(id string, pinned bool) error {
 		sp.flush()
 		sp.refreshEntrySearchDoc(id)
 	}
-	return nil
+	return false, nil
 }
 
 func (sp *Super) pinnedLocked() []PinnedItem {
@@ -197,6 +235,7 @@ func (sp *Super) pinnedLocked() []PinnedItem {
 			At:      e.At,
 			Summary: sum,
 			Role:    e.Role,
+			Auto:    sp.st.PinAuto[e.ID],
 		})
 	}
 	return out

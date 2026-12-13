@@ -186,8 +186,9 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 				}
 				rec := reply(original.Thread, report.ID)
 				var res struct{ Sent string }
-				if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != http.StatusOK || res.Sent == "" {
-					t.Fatalf("queue after revocation: %d %s (%v)", rec.Code, rec.Body, err)
+				if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != http.StatusBadGateway || res.Sent == "" ||
+					!strings.Contains(rec.Body.String(), "授权已变更") {
+					t.Fatalf("reply after revocation should report the refused send: %d %s (%v)", rec.Code, rec.Body, err)
 				}
 				waitFor(t, "authorized send to be refused after revocation", func() bool {
 					o := f.h.store.out(res.Sent)

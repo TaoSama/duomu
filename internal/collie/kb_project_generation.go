@@ -226,7 +226,7 @@ func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObj
 		if exists {
 			title = match.Title
 		}
-		if err := in.storeGenerated(ctx, tx, source, kbKindProject, title, candidate.Summary, candidate.Evidence); err != nil {
+		if err := in.storeGenerated(ctx, tx, source, kbKindProject, title, candidate.Summary, candidate.Evidence, nil); err != nil {
 			return err
 		}
 	}

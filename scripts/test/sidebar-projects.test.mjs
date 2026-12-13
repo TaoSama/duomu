@@ -73,8 +73,10 @@ test("highlightSide escapes HTML and wraps every matched slice", () => {
 
 test("rowMatchesQuery requires every term across name, sub and cwd", () => {
   const { api } = loadModule();
-  const row = { name: "订单重试", presentation: { sub: "codex · shop-api" }, cwd: "/home/dev/shop-api" };
+  const row = { name: "订单重试", presentation: { sub: "codex · shop-api" }, cwd: "/home/dev/shop-api", projectPath: "/storage/projects/shop-api" };
   api.sideQuery = "订单 shop";
+  assert.equal(api.rowMatchesQuery(row), true);
+  api.sideQuery = "storage shop";
   assert.equal(api.rowMatchesQuery(row), true);
   api.sideQuery = "订单 billing";
   assert.equal(api.rowMatchesQuery(row), false);
@@ -163,6 +165,44 @@ test("R1 C12-01: project labels use the shortest suffix only for same-machine co
   const deepLabels = api.projectDisplayLabels(deep);
   assert.equal(deepLabels.get("host-a\n/x/common/repo"), "x/common/repo");
   assert.equal(deepLabels.get("host-a\n/y/common/repo"), "y/common/repo");
+});
+
+test("resolved project paths merge live and historical rows on the same machine", (t) => {
+  const canonical = "/storage/home/developer";
+  const alias = "/home/developer";
+  const { api, saved } = loadModule({ sideProjects: { ["node-a\n" + alias]: { p: true } } });
+  const shared = {
+    ...api,
+    state: { agents: Array.from({ length: 9 }, (_, i) => ({
+      pane_id: `p${i}`, machine: "node-a", kind: "claude", status: "idle", cwd: canonical,
+    })), shells: [] },
+    hist: ["", "/.claude/worktrees/removed/nested"].map((suffix, i) => ({
+      id: `h${i}`, machine: "node-a", kind: "claude", cwd: alias + suffix,
+    })),
+    ext: [], sup: { workers: [] }, KIND_LABEL: {},
+    tilde: (p) => p, esc: (p) => p, isLocalRouter: () => false, isRouterHistory: () => false,
+    shortKind: (kind) => kind, panePresentation: () => ({}), sideSessionHTML: () => "",
+    sessionGlyph: () => "", histName: () => "", ago: () => "",
+  };
+  const lifecycle = readFileSync(new URL("../../web/app-sidebar-session-lifecycle.js", import.meta.url), "utf8");
+  const groupCode = lifecycle.slice(lifecycle.indexOf("  function sideRows("), lifecycle.indexOf("  const sessionGroupTitle ="));
+  const { sideRows, sideGroups } = vm.runInNewContext(groupCode + "\n({ sideRows, sideGroups })", {
+    shared, repoOf, groupLabel: (_key, fallback) => fallback,
+    marks: {}, markKey: () => "", isCollieArchived: () => false, isRowPinned: () => false,
+    RANK: { done: 3, idle: 4 }, ENDED_RANK: 9,
+  });
+  const summary = (input) => Array.from(sideGroups(input, "all").filter((g) => g.project),
+    (g) => [g.label, g.rows.length, g.title]).sort();
+  const before = summary(sideRows());
+  shared.hist = shared.hist.map((row) => ({ ...row, project_path: canonical + row.cwd.slice(alias.length) }));
+  const fixed = sideRows();
+  const after = summary(fixed);
+  t.diagnostic(`Before: ${JSON.stringify(before)}. After: ${JSON.stringify(after)}.`);
+  assert.deepEqual(before, [["home/developer", 2, alias], ["storage/home/developer", 9, canonical]]);
+  assert.deepEqual(after, [["developer", 11, canonical]]);
+  assert.equal(api.rowProjectKey({ ...fixed.at(-1), machine: "node-b" }), "node-b\n" + canonical);
+  api.migrateProjectPrefs(fixed, true);
+  assert.deepEqual(saved.sideProjects, { ["node-a\n" + canonical]: { p: true } });
 });
 
 test("R1 C12-01: unique legacy project preferences migrate without overwriting new keys", () => {

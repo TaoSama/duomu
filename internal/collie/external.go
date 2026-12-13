@@ -65,6 +65,9 @@ type External struct {
 	Scheduled    bool     `json:"scheduled,omitempty"`
 	Pinned       bool     `json:"pinned,omitempty"`
 	ProjectDir   string   `json:"project_dir,omitempty"` // sidebar grouping for a reassigned desktop task
+	ProjectPath  string   `json:"project_path,omitempty"`
+
+	Git *sessionGit `json:"git,omitempty"`
 
 	path, format string
 	// startDir: where it was started, to resume it there (empty: Cwd).
@@ -468,6 +471,7 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 					}
 				}
 			}
+			e.ProjectPath = s.projectPath(firstNonEmpty(e.ProjectDir, e.Cwd))
 			kept = append(kept, e)
 		}
 	}
@@ -556,7 +560,13 @@ func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 // listExternal answers for this machine; the hub adds every connected node's.
 func (s *Server) listExternal(w http.ResponseWriter, r *http.Request) {
-	list := s.externalSessions()
+	local := s.externalSessions()
+	list := make([]*External, len(local))
+	for i, row := range local {
+		cp := *row
+		cp.Git = s.sessionGitAt(row.Cwd)
+		list[i] = &cp
+	}
 	if s.node {
 		writeJSON(w, 200, map[string]any{"sessions": list})
 		return

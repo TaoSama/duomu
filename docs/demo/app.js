@@ -282,8 +282,8 @@ collieApp.register(function* (shared) {
     const external = new Map(shared.ext.map((e) => [e.id, e]));
     const eligible = rows.filter((r) => r.kind && r.src !== "hist" &&
       (r.src === "pane" || external.get(r.id)?.can_send || shareHostDown(r.machine)));
-    const fresh = eligible.map(({ id, src, name, kind, machine, cwd, projectDir, surface, bucket, human, rank, t, pinned, presentation }) =>
-      ({ id, src, name, kind, machine, cwd, projectDir, surface, bucket, human, rank, pinned, t: Number(t) || 0, worker: presentation.owned }));
+    const fresh = eligible.map(({ id, src, name, kind, machine, cwd, projectDir, projectPath, surface, bucket, human, rank, t, pinned, presentation }) =>
+      ({ id, src, name, kind, machine, cwd, projectDir, projectPath, surface, bucket, human, rank, pinned, t: Number(t) || 0, worker: presentation.owned }));
     const loaded = (r) => {
       const hub = (0, shared.hubSuffix)(r.machine).slice(1), remoteHub = shared.remote.get(hub);
       if (!hub) return r.src === "ext" ? shared.localExtReady : shared.localShareStateReady;
@@ -425,7 +425,7 @@ collieApp.register(function* (shared) {
     // at module load (an unauthenticated GET would 401 and fight the login
     // flow), so this is the first safe moment to fetch the shared history.
     if (ses.status === "fulfilled") (0, shared.promptHistory)?.load?.();
-    if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); if (typeof shared.markSupFresh === "function") shared.markSupFresh(); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); }
+    if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); if (typeof shared.markSupFresh === "function") shared.markSupFresh(); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); shared.syncLeaderPins?.(shared.sup, { firstFrame: true }); }
     if (ses.status === "fulfilled" && shared.draftsSignedOut) {
       shared.draftSession = (0, shared.openDraftSession)();
       shared.draftsSignedOut = false;

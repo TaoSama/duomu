@@ -497,6 +497,12 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		sp.surfaceWorkerAskLocked(w, entry, time.Now())
 		return // a redraw reopened the existing decision
 	}
+	if dialog != nil && dialog.TerminalOnly {
+		sp.ingestLocked("worker", w.Thread, w.Name,
+			fmt.Sprintf("worker %s is BLOCKED on Antigravity %s in pane %s (decision entry %s). Ask the human to review the terms and any data-use options in that terminal, then select [Done] to continue the queued task or run `collie stop %s` to stop the worker.",
+				w.Name, dialog.Title, pane, decision, w.Name), "", "", w.Name)
+		return
+	}
 	if sp.larkBotDMWorkerLocked(w) {
 		if sp.s.ext != nil && w.ConvTrigger != "" {
 			go func(thread, trigger string) {

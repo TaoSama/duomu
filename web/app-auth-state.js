@@ -52,6 +52,7 @@ collieApp.register(function* (shared) {
     (0, shared.resetTaskPanel)();
     (0, shared.resetHeaderStatus)?.();
     (0, shared.dropSnap)();
+    shared.resetLeaderPins?.();
     if (appEl) appEl.hidden = true;
     (0, shared.$)("#login").hidden = false;
     // Drop the in-memory history mirror on every sign-out/401 path so a stale
@@ -287,6 +288,7 @@ collieApp.register(function* (shared) {
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
+      shared.syncLeaderPins?.(sup);
       const nextRevision = Number(sup.chat_revision) || 0;
       if (nextRevision > previousRevision) {
         shared.chatHistoryRevisionChanged?.();

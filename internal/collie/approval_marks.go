@@ -25,6 +25,9 @@ var (
 // classifyApproval describes a parsed dialog for display. Keep these labels
 // out of detection, auto-answering and the signature used to submit a choice.
 func classifyApproval(a Approval) *approvalMark {
+	if a.TerminalOnly && a.Title == agyTermsTitle {
+		return &approvalMark{"条款确认 · 数据使用", "attn"}
+	}
 	labels := choiceLabels(a)
 	hint := strings.ToLower(a.Hint)
 	if strings.HasPrefix(hint, "enter submit") && strings.Contains(hint, "main prompt") ||

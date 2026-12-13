@@ -217,7 +217,7 @@ collieApp.register(function* (shared) {
   function normSup(s, { live = true } = {}) {
     s.hasPending = Array.isArray(s.pending);
     s.livePending = live && s.hasPending;
-    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.router ||= { status: "asleep" };
+    s.entries ||= []; s.workers ||= []; s.pending ||= []; s.inbox_pending ||= []; s.pinned ||= []; s.leaders ||= []; s.router ||= { status: "asleep" };
     s.resource_alerts = live && Array.isArray(s.resource_alerts) ? s.resource_alerts : [];
     // The hub caps ended workers in the default snapshot and sends the rest as
     // a compact index. Surface those as placeholder records so existing views

@@ -875,6 +875,7 @@ type Choice struct {
 
 type Approval struct {
 	Title           string           `json:"title"`
+	TerminalOnly    bool             `json:"terminal_only,omitempty"`
 	Question        string           `json:"question"`
 	Choices         []Choice         `json:"choices"`
 	Hint            string           `json:"hint,omitempty"`

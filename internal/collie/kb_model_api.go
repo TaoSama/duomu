@@ -3,13 +3,15 @@ package collie
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 )
 
 type kbModelSelection struct {
-	Version    int64  `json:"version"`
-	ProviderID string `json:"provider_id"`
-	Model      string `json:"model"`
+	Version    int64   `json:"version"`
+	ProviderID string  `json:"provider_id"`
+	Model      string  `json:"model"`
+	Machine    *string `json:"machine,omitempty"`
 }
 
 func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +30,11 @@ func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
 	in.ProviderID, in.Model = strings.TrimSpace(in.ProviderID), strings.TrimSpace(in.Model)
 	if (in.ProviderID != "" || in.Model != "") && !kbModelAvailable(s.kbModelHost(), in.ProviderID, in.Model) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择仍在提供方列表中的模型"})
+		return
+	}
+	if in.Machine != nil && *in.Machine != "" && *in.Machine != kb.currentSettings().Machine &&
+		(s.herdr == nil || !slices.ContainsFunc(s.extMachineViews(), func(m extMachineView) bool { return m.ID == *in.Machine })) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择已配对的电脑"})
 		return
 	}
 	if err := kb.saveModel(in); errors.Is(err, errKBSettingsConflict) {
@@ -49,6 +56,9 @@ func (e *kbEngine) saveModel(in kbModelSelection) error {
 	}
 	next.Version++
 	next.ProviderID, next.Model = in.ProviderID, in.Model
+	if in.Machine != nil {
+		next.Machine = *in.Machine
+	}
 	tx, err := e.sp.db.Begin()
 	if err != nil {
 		return err
