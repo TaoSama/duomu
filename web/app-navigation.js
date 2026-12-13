@@ -361,6 +361,9 @@ collieApp.register(function* (shared) {
     if (shared.activeInboxLink && id !== shared.current) (0, shared.endInboxLink)();
     if (shared.view === "auto" && next !== "auto") {
       clearInterval(shared.autoTimer); shared.inboxLark.close(); (0, shared.closeBotWizard)();
+      // The hidden auto view keeps its DOM connected; stop the KB settings
+      // poll explicitly so a detached-looking card cannot keep requesting.
+      shared.stopKBSettingsPoll?.();
     }
     if (shared.view === "devices" && next !== "devices") {
       clearInterval(shared.devTimer);
