@@ -176,7 +176,7 @@ test("resolved project paths merge live and historical rows on the same machine"
     })), shells: [] },
     hist: Array.from({ length: 2 }, (_, i) => ({ id: `h${i}`, machine: "node-a", kind: "claude", cwd: alias })),
     ext: [], sup: { workers: [] }, KIND_LABEL: {},
-    tilde: (p) => p, isLocalRouter: () => false, isRouterHistory: () => false,
+    tilde: (p) => p, esc: (p) => p, isLocalRouter: () => false, isRouterHistory: () => false,
     shortKind: (kind) => kind, panePresentation: () => ({}), sideSessionHTML: () => "",
     sessionGlyph: () => "", histName: () => "", ago: () => "",
   };
