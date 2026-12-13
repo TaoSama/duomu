@@ -61,7 +61,7 @@
       </div>
       <div id="side-groups"></div>
     </div>
-    <div class="side-select-bar" id="side-select-bar" role="toolbar" aria-label="多选操作" hidden></div>
+    <div class="side-select-bar" id="side-select-bar" role="toolbar" data-i18n-aria="side.selectBar" aria-label="多选操作" hidden></div>
 
     <div class="local-app" id="local-app" hidden>
       <a href="#" id="local-app-open"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M3 8h18M8 21h8"/></svg><span data-i18n="side.localAppOpen">在 Duomu app 中打开</span></a>

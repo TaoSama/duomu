@@ -84,6 +84,7 @@
     "side.derivedBranches": ["派生分支 · {n}", "Derived · {n}"],
     "side.markAllRead": ["全部标为已读", "Mark all as read"],
     "side.select": ["多选", "Select"],
+    "side.selectBar": ["多选操作", "Selection actions"],
     "side.selectedN": ["已选 {n}", "{n} selected"],
     "side.selectAll": ["全选当前", "Select all shown"],
     "side.selectNone": ["全不选", "Select none"],

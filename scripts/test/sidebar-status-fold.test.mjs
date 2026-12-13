@@ -87,6 +87,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     sharePicker: { refresh() {} },
     // The offline cache and multi-select live in their own modules (covered by sidebar-offline tests and the browser check).
     withOfflineCache: (rows) => rows,
+    markOffline: (rows) => rows,
     syncSideSelect() {},
     sessionGlyph: (k) => `<i>${k}</i>`,
     // The Feishu task folder lives in its own module; stub an empty partition

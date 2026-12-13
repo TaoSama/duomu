@@ -307,6 +307,8 @@ collieApp.register(function* (shared) {
     if (!key) return false;
     return isCollieArchived({ kind: (0, shared.shortKind)(w.kind), mark: marks[key] });
   }
+  // A live Feishu task reads "source conversation · state · sent N ago".
+  const larkLiveSub = (w) => [w.conv_name, extStateLabel(w.status), (0, shared.ago)(w.created_at)].filter(Boolean).join(" · ");
   // A pinned Feishu worker whose pane was reclaimed is rendered back into the
   // 置顶 group (never the fade folder), carrying its real mark key so the
   // existing pin/unpin and navigation actions keep working.
@@ -319,7 +321,7 @@ collieApp.register(function* (shared) {
       ? larkEndedPresentation(w, undefined, { withFade: false })
       : {
           name: w.title || w.name,
-          sub: [w.conv_name, extStateLabel(w.status)].filter(Boolean).join(" · "),
+          sub: larkLiveSub(w),
           glyph: (0, shared.sessionGlyph)(w.kind, "cli"),
           dot: "", ended: false,
         };
@@ -357,7 +359,7 @@ collieApp.register(function* (shared) {
       return endedRow;
     }
     if (!worker.conv_name) return row;
-    const presentation = { ...row.presentation, sub: [worker.conv_name, extStateLabel(worker.status), (0, shared.ago)(worker.created_at)].filter(Boolean).join(" · ") };
+    const presentation = { ...row.presentation, sub: larkLiveSub(worker) };
     return { ...row, presentation, html: (0, shared.sideSessionHTML)(presentation, {
       id: row.id, key: row.key || "", pinned: !!row.pinned, archived: !!row.archived,
       active: !!row.active, href: row.href, attrs: row.attrs, unread,
@@ -574,6 +576,7 @@ collieApp.register(function* (shared) {
       .filter(obeysMachineKind)
       .filter((w) => (0, shared.larkMatchesTerms)(w, null, larkTerms))
       .map(endedLarkRow);
+    const larkEndedShown = (0, shared.markOffline)(larkEndedRows);
     // Reclaimed but persistently pinned workers go back to 置顶, not the folder.
     // Archive takes precedence (no resurrection), and they obey the active
     // search just like every other row, so a no-match query hides them too.
@@ -582,11 +585,11 @@ collieApp.register(function* (shared) {
       .filter(obeysMachineKind)
       .filter((w) => (0, shared.larkMatchesTerms)(w, null, larkTerms))
       .map(pinnedLarkRow);
-    const regularRows = rows.filter((r) => !larkPartition.movedIds.has(r.id)).concat(pinnedOrphanRows);
-    const larkGroup = larkTaskGroup(renderedLarkLive, larkEndedRows, query);
+    const regularRows = rows.filter((r) => !larkPartition.movedIds.has(r.id)).concat((0, shared.markOffline)(pinnedOrphanRows));
+    const larkGroup = larkTaskGroup(renderedLarkLive, larkEndedShown, query);
     // The batch mark-as-read scope is exactly what is on screen after every
     // filter, including the Feishu folder rows and reclaimed pinned rows.
-    visibleRows = [...regularRows, ...renderedLarkLive, ...larkEndedRows];
+    visibleRows = [...regularRows, ...renderedLarkLive, ...larkEndedShown];
     const nKind = {};
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
     const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => {

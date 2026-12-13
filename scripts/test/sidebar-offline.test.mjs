@@ -6,13 +6,14 @@ import { readFileSync } from "node:fs";
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const fakeI18n = { t: (_key, _vars, fallback) => fallback };
 
-function load(file, shared) {
+function load(file, shared, extra = {}) {
   let register;
   const listeners = [];
   vm.runInNewContext(readWeb(file), {
     collieApp: { register: (fn) => { register = fn; } },
     globalThis: { CollieI18n: fakeI18n },
     document: { addEventListener: (type, fn) => listeners.push(type) },
+    ...extra,
   });
   const gen = register(shared);
   const api = gen.next().value;
@@ -133,14 +134,98 @@ test("a reload while a computer is down still shows its last rows, and online ag
   assert.deepEqual(store.data.sideOfflineCache.mac.rows.map((r) => r.id), ["d"]);
 });
 
-test("a computer that is unpaired or whose snapshot is too old is forgotten", () => {
-  const old = Date.now() - 31 * 24 * 3600 * 1000;
-  const store = memoryStore({ sideOfflineCache: { gone: { at: Date.now(), rows: [{ id: "g", machine: "gone", presentation: {} }] }, stale: { at: old, rows: [{ id: "s", machine: "stale", presentation: {} }] } } });
-  const machines = [{ id: "", name: "devbox", local: true }, { id: "stale", name: "stale", online: false }];
-  const shared = offlineShared(machines, store);
-  const out = load("app-sidebar-offline.js", shared).api.withOfflineCache([row("a", "")], render);
+const DAY = 24 * 3600 * 1000;
+// A Date whose now() the test moves, for a page left open across days.
+const clock = (start = Date.now()) => {
+  const c = { now: start };
+  c.Date = class extends Date { static now() { return c.now; } };
+  return c;
+};
+const down = (machines, id) => machines.map((m) => (m.id === id ? { ...m, online: false } : m));
+
+test("an unpaired computer is forgotten, on screen and in the saved copy", () => {
+  const store = memoryStore({ sideOfflineCache: { gone: { at: Date.now(), rows: [{ id: "g", machine: "gone", presentation: {} }] } } });
+  const machines = [{ id: "", name: "devbox", local: true }];
+  const out = load("app-sidebar-offline.js", offlineShared(machines, store)).api.withOfflineCache([row("a", "")], render);
   assert.deepEqual(out.map((r) => r.id), ["a"]);
-  assert.equal(store.data.sideOfflineCache.gone, undefined);
+  assert.deepEqual(Object.keys(store.data.sideOfflineCache), [""]);
+});
+
+test("a snapshot older than the limit is dropped on reload even when nothing else changed", () => {
+  const old = Date.now() - 31 * DAY;
+  const rows = [{ id: "s", machine: "stale", presentation: {} }];
+  const store = memoryStore({ sideOfflineCache: { stale: { at: old, rows } } });
+  // Only the stale computer is known, and it is down: no other write would happen.
+  const machines = [{ id: "stale", name: "stale", online: false }];
+  const out = load("app-sidebar-offline.js", offlineShared(machines, store)).api.withOfflineCache([], render);
+  assert.deepEqual(out, []);
+  assert.deepEqual(store.data.sideOfflineCache, {});
+});
+
+test("a page left open drops a computer's rows once it has been down past the limit", () => {
+  const store = memoryStore();
+  const c = clock();
+  const machines = [{ id: "", name: "devbox", local: true }, { id: "mac", name: "macbook", online: true }];
+  const shared = offlineShared(machines, store);
+  const { api } = load("app-sidebar-offline.js", shared, { Date: c.Date });
+  api.withOfflineCache([row("b", "mac")], render);
+  shared.state.machines = down(machines, "mac");
+  c.now += 29 * DAY;
+  assert.deepEqual(api.withOfflineCache([], render).map((r) => r.id), ["b"]);
+  c.now += 2 * DAY;
+  assert.deepEqual(api.withOfflineCache([], render), []);
+  assert.equal(store.data.sideOfflineCache.mac, undefined);
+});
+
+test("an online computer's saved age is refreshed while its rows stay the same", () => {
+  const store = memoryStore();
+  const c = clock();
+  const machines = [{ id: "", name: "devbox", local: true }, { id: "mac", name: "macbook", online: true }];
+  const shared = offlineShared(machines, store);
+  const { api } = load("app-sidebar-offline.js", shared, { Date: c.Date });
+  for (let d = 0; d < 40; d++) { api.withOfflineCache([row("b", "mac")], render); c.now += DAY; }
+  shared.state.machines = down(machines, "mac");
+  assert.deepEqual(api.withOfflineCache([], render).map((r) => r.id), ["b"]);
+  assert.ok(c.now - store.data.sideOfflineCache.mac.at <= 2 * DAY);
+});
+
+test("at most 200 rows per computer are kept, saved and shown", () => {
+  const store = memoryStore();
+  const machines = [{ id: "", name: "devbox", local: true }, { id: "mac", name: "macbook", online: true }];
+  const shared = offlineShared(machines, store);
+  const { api } = load("app-sidebar-offline.js", shared);
+  const many = Array.from({ length: 201 }, (_, i) => row("r" + i, "mac"));
+  api.withOfflineCache(many, render);
+  assert.equal(store.data.sideOfflineCache.mac.rows.length, 200);
+  shared.state.machines = down(machines, "mac");
+  // Same page, the hub lists nothing for it any more.
+  assert.equal(api.withOfflineCache([], render).length, 200);
+  // After a reload too.
+  assert.equal(load("app-sidebar-offline.js", offlineShared(down(machines, "mac"), store)).api.withOfflineCache([], render).length, 200);
+});
+
+test("a reload keeps a cached session in the status section it was in, and its manual unread", () => {
+  const store = memoryStore();
+  const machines = [{ id: "", name: "devbox", local: true }, { id: "mac", name: "macbook", online: true }];
+  const running = { ...row("x", "mac"), src: "ext", kind: "codex", live: true, status: "working", rawStatus: "working", bucket: "going", t: 5 };
+  const flagged = { ...row("h", "mac"), src: "hist", kind: "claude", bucket: "recent", mark: { unread: true, pinned: true, title: "secret" }, t: 4 };
+  load("app-sidebar-offline.js", offlineShared(machines, store)).api.withOfflineCache([running, flagged], render);
+  const saved = store.data.sideOfflineCache.mac.rows;
+  assert.equal(saved.some((r) => "mark" in r), false);
+  const shown = load("app-sidebar-offline.js", offlineShared(down(machines, "mac"), store)).api.withOfflineCache([], render);
+  const byId = Object.fromEntries(shown.map((r) => [r.id, r]));
+  for (const k of ["src", "live", "status", "rawStatus", "bucket", "t"]) assert.equal(byId.x[k], running[k], k);
+  assert.equal(JSON.stringify(byId.h.mark), JSON.stringify({ unread: true }));
+
+  // The real status grouping puts them where they were before the reload.
+  let status;
+  vm.runInNewContext(readWeb("app-sidebar-status.js"), {
+    collieApp: { register: (fn) => { const g = fn({}); status = g.next().value; g.next(); } },
+    globalThis: { CollieI18n: fakeI18n },
+  });
+  assert.equal(status.statusBucket(byId.x), status.statusBucket(running));
+  assert.equal(status.statusBucket(byId.x), "going");
+  assert.equal(status.statusSubKind(byId.h), "unread");
 });
 
 test("signing out forgets the saved rows", () => {

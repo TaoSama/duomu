@@ -59,6 +59,7 @@ function createRuntime({
   view = "collie",
   current = "",
   extCur = "",
+  realOffline = false,
 } = {}) {
   const i18n = makeI18n(lang);
   const saved = { sideView, sideKind, sideFold: {} };
@@ -141,6 +142,7 @@ function createRuntime({
     sharePicker: { refresh() {} },
     // The offline cache and multi-select live in their own modules (covered by sidebar-offline tests and the browser check).
     withOfflineCache: (rows) => rows,
+    markOffline: (rows) => rows,
     syncSideSelect() {},
     // Real Feishu partition module so synthetic-task eligibility exercises the
     // same visibility/fade/pin predicates as production, not a test stub.
@@ -199,11 +201,13 @@ function createRuntime({
       CSS: { escape: (s) => s },
       // The Feishu task folder reads its connector logo cache from window.
       window: {},
+      document: { addEventListener() {} },
     });
     const gen = mod(shared);
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
     gen.next();
   };
+  if (realOffline) registerModule("app-sidebar-offline.js");
   registerModule("app-sidebar-status.js");
   registerModule("app-sidebar-session-lifecycle.js");
   shared.marks = marks;
@@ -946,4 +950,32 @@ test("Collie-sent rows end their subtitle with the time, like every other sessio
   assert.match(subOf("p-root"), /^hub · cc · 1m<span class="leader-owner">/);
   assert.match(subOf("p-kid"), /^hub · cx · 1m$/);
   assert.doesNotMatch(html, /owned-ago/);
+});
+
+test("a reclaimed pinned Feishu task on an offline computer is a read-only cached row", () => {
+  const { machines, makeRt } = syntheticLarkFixture();
+  const down = machines.map((m) => (m.id === "alpha" ? { ...m, online: false } : m));
+  const rt = makeRt({ machines: down, sideView: "all", realOffline: true });
+  rt.render();
+  const pinned = rt.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a");
+  assert.ok(pinned, "the pinned task still shows");
+  assert.equal(pinned.offlineCache, true);
+  assert.match(pinned.html, /data-offline-cache="alpha"/);
+  // Online, the same row stays a normal row.
+  const up = makeRt({ sideView: "all", realOffline: true });
+  up.render();
+  assert.equal(up.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a").offlineCache, undefined);
+});
+
+test("a live pinned Feishu task whose pane is gone ends its subtitle with the time it was sent", () => {
+  const { pinWorker, makeRt } = syntheticLarkFixture();
+  const live = { ...pinWorker, ended: false, ended_at: "", status: "working", conv_name: "群", created_at: iso(5) };
+  const rt = makeRt({ workers: [live], sideView: "all" });
+  rt.render();
+  const row = rt.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a");
+  assert.ok(row?.presentation.sub.endsWith(" · 1m"), row?.presentation.sub);
+  assert.match(row.presentation.sub, /^群 · /);
+  const untimed = makeRt({ workers: [{ ...live, created_at: "" }], sideView: "all" });
+  untimed.render();
+  assert.doesNotMatch(untimed.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a").presentation.sub, / · $|1m/);
 });

@@ -107,6 +107,7 @@ collieApp.register(function* (shared) {
   // A running Claude Code renames itself by its /rename; the others by their own API.
   const typesRename = (r) => r.src === "pane" && r.kind === "claude";
   function openCtx(row, x, y) {
+    if ((0, shared.offlineReadOnly)(row)) return;
     (0, shared.closePick)();
     (0, shared.closeAttach)();
     ctxRow = row;
@@ -214,6 +215,7 @@ collieApp.register(function* (shared) {
     if (!b || !ctxRow) return;
     const row = ctxRow, act = b.dataset.ctx;
     closeCtx();
+    if ((0, shared.offlineReadOnly)(shared.sideByRow.get(row.id) || row)) return;
     try { await ctxAct(row, act); } catch (err) { (0, shared.toast)(err.message, "attn", err.toastOpts); }
   });
   // The session's id with its computer (and hub), so the request goes there.
