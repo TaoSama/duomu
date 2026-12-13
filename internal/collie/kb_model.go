@@ -22,6 +22,9 @@ type kbModelRequest struct {
 	System    string
 	User      string
 	MaxTokens int
+
+	responsesOutput kbResponsesOutput
+	responseDetails *smallModelResponseDetails
 }
 
 // errKBModelUnbound means no organization model is configured. The lane stays
@@ -57,10 +60,22 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		proto: prov.Protocol, baseURL: prov.BaseURL, proxyURL: prov.ProxyURL, machine: settings.Machine,
 		apiKey: apiKey, model: model, sysPrompt: req.System, userPrompt: req.User, maxTokens: req.MaxTokens,
 	}
-	if req.Lane == kbLaneCompress && prov.Protocol == smallModelProtoOpenAIResponses {
-		call.maxTokens = max(call.maxTokens, kbResponsesSummaryMaxTokens)
-		call.responseFormat = json.RawMessage(kbCompressResponseFormat)
-		call.responseDetails = &smallModelResponseDetails{}
+	if prov.Protocol == smallModelProtoOpenAIResponses {
+		output := req.responsesOutput
+		switch req.Lane {
+		case kbLaneCompress:
+			output = kbResponsesOutput{schema: kbCompressResponseFormat, maxTokens: kbResponsesSummaryMaxTokens}
+		case kbLaneTopic:
+			output = kbTopicResponsesOutput
+		}
+		if output.schema != "" {
+			call.maxTokens = max(call.maxTokens, output.maxTokens)
+			call.responseFormat = json.RawMessage(output.schema)
+			call.responseDetails = req.responseDetails
+			if call.responseDetails == nil {
+				call.responseDetails = &smallModelResponseDetails{}
+			}
+		}
 	}
 	text, err := e.host.callProtocol(ctx, call)
 	if err == nil {
@@ -68,17 +83,23 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		switch {
 		case !json.Valid(raw):
 			err = errKBInvalidJSON
-		case call.responseDetails != nil:
+		case call.responseDetails != nil && req.Lane == kbLaneCompress:
 			_, err = parseKBCompressResult(raw)
+		case call.responseDetails != nil && req.Lane == kbLaneTopic:
+			_, err = parseKBTopicPoints(raw)
 		}
 		if err == nil {
 			return raw, nil
 		}
 	}
-	if call.responseDetails != nil && *call.responseDetails != (smallModelResponseDetails{}) {
-		err = kbModelResponseError{error: err, details: *call.responseDetails}
+	return nil, withKBModelResponse(err, call.responseDetails)
+}
+
+func withKBModelResponse(err error, details *smallModelResponseDetails) error {
+	if details != nil && *details != (smallModelResponseDetails{}) {
+		return kbModelResponseError{error: err, details: *details}
 	}
-	return nil, err
+	return err
 }
 
 func kbModelAvailable(host *smallModelHost, providerID, model string) bool {

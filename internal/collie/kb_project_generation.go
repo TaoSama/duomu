@@ -71,8 +71,10 @@ func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body s
 	if err != nil {
 		return nil, err
 	}
+	var details smallModelResponseDetails
 	raw, err := in.engine.executor.CompleteJSON(ctx, kbModelRequest{
 		Lane: kbLaneProject, System: system, User: body, MaxTokens: 1500,
+		responsesOutput: kbProjectDiscoveryResponsesOutput, responseDetails: &details,
 	})
 	if err != nil {
 		return nil, err
@@ -81,10 +83,10 @@ func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body s
 		Projects *[]kbProjectCandidate `json:"projects"`
 	}
 	if err := json.Unmarshal(raw, &response); err != nil {
-		return nil, kbInvalidResult{err}
+		return nil, withKBModelResponse(kbInvalidResult{err}, &details)
 	}
 	if response.Projects == nil || len(*response.Projects) > kbProjectCandidateLimit {
-		return nil, kbInvalidResult{errors.New("invalid project candidates")}
+		return nil, withKBModelResponse(kbInvalidResult{errors.New("invalid project candidates")}, &details)
 	}
 	return append(established, (*response.Projects)...), nil
 }
@@ -144,8 +146,10 @@ func (in *kbIngest) rewriteProject(ctx context.Context, candidate kbProjectCandi
 	if err != nil {
 		return "", err
 	}
+	var details smallModelResponseDetails
 	raw, err := in.engine.executor.CompleteJSON(ctx, kbModelRequest{
 		Lane: kbLaneProject, System: system, User: user, MaxTokens: 2200,
+		responsesOutput: kbProjectRewriteResponsesOutput, responseDetails: &details,
 	})
 	if err != nil {
 		return "", err
@@ -154,14 +158,14 @@ func (in *kbIngest) rewriteProject(ctx context.Context, candidate kbProjectCandi
 		Summary string `json:"summary"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
-		return "", kbInvalidResult{err}
+		return "", withKBModelResponse(kbInvalidResult{err}, &details)
 	}
 	limit := 1500
 	if candidate.Kind == "long" {
 		limit = 2500
 	}
 	if strings.TrimSpace(result.Summary) == "" || utf8.RuneCountInString(result.Summary) > limit {
-		return "", kbInvalidResult{errors.New("invalid project summary")}
+		return "", withKBModelResponse(kbInvalidResult{errors.New("invalid project summary")}, &details)
 	}
 	return result.Summary, nil
 }

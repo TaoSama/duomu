@@ -1,0 +1,82 @@
+package collie
+
+type kbResponsesOutput struct {
+	schema    string
+	maxTokens int
+}
+
+// Responses counts reasoning tokens against the same cap as visible output.
+// Topic points and project candidates are bounded collections. Project
+// rewrites also need room for a long Markdown summary.
+var kbTopicResponsesOutput = kbResponsesOutput{
+	maxTokens: 4096,
+	schema: `{
+  "type": "json_schema", "name": "knowledge_base_topic_points", "strict": true,
+  "schema": {
+    "type": "object", "additionalProperties": false, "required": ["points"],
+    "properties": {
+      "points": {
+        "type": "array", "maxItems": 6,
+        "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["topic", "path", "kind", "text", "why", "when"],
+          "properties": {
+            "topic": {"type": "string"},
+            "path": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+            "kind": {"type": "string", "enum": ["concept", "decision", "practice", "pitfall", "fact", "question"]},
+            "text": {"type": "string"},
+            "why": {"type": "string"},
+            "when": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}`,
+}
+
+var kbProjectDiscoveryResponsesOutput = kbResponsesOutput{
+	maxTokens: 4096,
+	schema: `{
+  "type": "json_schema", "name": "knowledge_base_project_candidates", "strict": true,
+  "schema": {
+    "type": "object", "additionalProperties": false, "required": ["projects"],
+    "properties": {
+      "projects": {
+        "type": "array", "maxItems": 3,
+        "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["name", "kind", "evidence"],
+          "properties": {
+            "name": {"type": "string"},
+            "kind": {"type": "string", "enum": ["short", "long"]},
+            "evidence": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}`,
+}
+
+var kbProjectRewriteResponsesOutput = kbResponsesOutput{
+	maxTokens: 6144,
+	schema: `{
+  "type": "json_schema", "name": "knowledge_base_project_summary", "strict": true,
+  "schema": {
+    "type": "object", "additionalProperties": false,
+    "required": ["summary", "one_line", "goal", "kind", "status", "importance", "relevance", "tags", "keywords"],
+    "properties": {
+      "summary": {"type": "string"},
+      "one_line": {"type": "string"},
+      "goal": {"type": "string"},
+      "kind": {"type": "string", "enum": ["short", "long"]},
+      "status": {"type": "string", "enum": ["active", "paused", "done"]},
+      "importance": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+      "relevance": {"type": "integer", "minimum": 0, "maximum": 100},
+      "tags": {"type": "array", "items": {"type": "string"}},
+      "keywords": {"type": "array", "items": {"type": "string"}}
+    }
+  }
+}`,
+}

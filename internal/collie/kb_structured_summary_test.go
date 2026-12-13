@@ -21,7 +21,7 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 		{name: "truncated", lane: kbLaneCompress, status: "incomplete", reason: "max_output_tokens", text: `{"summary":"` + secret + strings.Repeat("甲", 80), code: kbJobErrorInvalidResult},
 		{name: "invalid summary", lane: kbLaneCompress, status: "completed", text: `{"summary":"","importance":"P2","relevance":42}`, code: kbJobErrorInvalidResult},
 		{name: "malformed generated text", lane: kbLaneCompress, status: "completed", text: `{"summary":`, code: kbJobErrorInvalidJSON},
-		{name: "other lane remains free-form", lane: kbLaneTopic, status: "completed", text: `[]`},
+		{name: "unconfigured lane remains free-form", lane: kbLaneItems, status: "completed", text: `[]`},
 		{name: "chat remains free-form", lane: kbLaneCompress, chat: true, text: `[]`},
 		{name: "empty truncated response", lane: kbLaneCompress, status: "incomplete", reason: "max_output_tokens", code: kbJobErrorInvalidResult},
 		{name: "unexpected response envelope", lane: kbLaneCompress, wireReply: `{"error":"upstream overloaded"}`, code: kbJobErrorInvalidResult},
