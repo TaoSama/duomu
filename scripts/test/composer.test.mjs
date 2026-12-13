@@ -451,6 +451,22 @@ test("submit waits for a fresh draft without sending changes the user hasn't see
   assert.deepEqual(sent, ["shared while waiting"]);
 });
 
+test("a failed draft restore releases a pending submit instead of swallowing it", async () => {
+  const refresh = defer(), sent = [];
+  const { form, input, loaded } = composer({
+    readDraft: () => refresh.promise,
+    send: async (_shown, _ready, _owner, _hasFiles, _hasPastes, raw) => { sent.push(raw); },
+  });
+  input.value = "hello while storage is blocked";
+  form.requestSubmit();
+  form.requestSubmit();
+  refresh.reject(new Error("simulated IndexedDB timeout"));
+  await loaded;
+  await flush();
+  assert.deepEqual(sent, ["hello while storage is blocked"]);
+  assert.equal(input.value, "");
+});
+
 const sampleQuote = (id) => ({ id, path: "/fixture/report.md", node: "node-a", machine: "node-a", a: 2, b: 3,
   version: "3f9a1c2", at: "2026-11-29T04:41:00Z", text: "Quoted selection", note: "" });
 
