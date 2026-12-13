@@ -75,13 +75,13 @@ test("Leader chat cards render structured header, semantic status tones, and loc
 });
 
 test("Leader detail hides stop for terminal states and keeps it for active or blocked work", () => {
-  const states = ["failed", "completed", "stopped", "stopping", "running", "uncertain", "waiting_human"];
+  const states = ["failed", "completed", "stopped", "stopping", "cleanup", "running", "uncertain", "waiting_human"];
   const shared = panelFixture(states.map((state) => ({ id: state, state, title: state, card: `card-${state}` })));
   for (const state of states) {
     shared.setLeaderDetail(state);
     const html = shared.leaderDetailHTML("", "");
     const stopped = html.includes(`data-leader-stop="${state}"`);
-    assert.equal(stopped, !["failed", "completed", "stopped", "stopping"].includes(state), state);
+    assert.equal(stopped, !["failed", "completed", "stopped", "stopping", "cleanup"].includes(state), state);
   }
 });
 
@@ -130,6 +130,10 @@ test("Leader settings give runnable syntax and reveal the current concurrency li
   assert.match(html, /<div class="leader-syntax-row"><code>\/ultracode 任务<\/code><span>调用 Claude 原生工作流并行编排<\/span><\/div>/);
   assert.equal((html.match(/class="leader-syntax-row"/g) || []).length, 3);
   assert.doesNotMatch(html, /ccx|\/goal alias|\[alias\]|不要|无需/);
+  const css = readWeb("app-task-panel.css");
+  assert.match(css, /#leader-syntax\s*\{[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\)/);
+  assert.match(css, /#leader-syntax\s*>\s*p\s*\{\s*grid-column:\s*1 \/ -1;\s*margin:\s*0;/);
+  assert.match(css, /\.leader-syntax-row\s*\{\s*display:\s*contents;\s*\}/);
   const enabled = render({ experimental_leader_mode: true, experimental_leader_max_children: 10 });
   assert.doesNotMatch(enabled, /id="leader-limit-row" hidden/);
   assert.match(enabled, /单任务并发上限/);
