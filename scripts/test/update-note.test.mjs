@@ -35,6 +35,7 @@ function fixture() {
       addEventListener(type, fn) { listeners.set(type, fn); }
     },
     lifecycleChanged() {}, normPaneState: (s) => s, mergedState: () => ({}),
+    taskAuthenticated: true, refreshMobileQuickview() {},
     notifyTransitions() {}, renderSide() {}, view: null, console,
   };
   vm.runInNewContext(upgrade + pairing + events + "\nconnect();", ctx);

@@ -88,10 +88,16 @@ func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifact
 
 func (s *Server) resolveTaskLarkArtifact(ctx context.Context, path, artifactID, shareID string) (larkArtifactRef, error) {
 	if s.sup == nil {
-		return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
+		return larkArtifactRef{}, larkReadError(http.StatusServiceUnavailable, "暂时无法核对任务来源")
 	}
 	task, worker, _, err := s.sup.taskDeliverySnapshot(path)
-	if err != nil || worker == nil {
+	if err != nil {
+		if errors.Is(err, errTaskMissing) {
+			return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
+		}
+		return larkArtifactRef{}, larkReadError(http.StatusServiceUnavailable, "暂时无法核对任务来源")
+	}
+	if worker == nil {
 		return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
 	}
 	req := worker.request(task.DeliveryCursor)

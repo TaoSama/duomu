@@ -6,7 +6,7 @@ import vm from "node:vm";
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 
 function panelFixture(leaders) {
-  const shared = { sup: { leaders }, esc: String, ico: () => "" };
+  const shared = { sup: { leaders }, esc: String, ico: (name) => `<svg data-icon="${name}"></svg>` };
   let module;
   vm.runInNewContext(readWeb("app-leader-panel.js"), {
     collieApp: { register: (fn) => { module = fn; } },
@@ -40,14 +40,14 @@ test("Leader history stays out of the active task group and keeps aggregate coun
 test("Leader chat cards render structured header, semantic status tones, and localized off notice", () => {
   const shared = panelFixture([
     { id: "r1", state: "ready", primitive: "/goal", machine_name: "sample-host", alias: "sample-agent", title: "inspect leader syntax", pane: "w1:p1" },
-    { id: "r2", state: "failed", primitive: "/goal", machine_name: "remote-host", title: "build archive" },
+    { id: "r2", state: "failed", primitive: "/goal", machine_name: "remote-host", title: "build archive", note: "会话启动失败", evidence: "invalid_agent_argument: unsafe arguments" },
     { id: "r3", state: "completed", primitive: "/ultracode", machine_name: "sample-host", title: "audit alerts", child_counts: { completed: 2, total: 2 } },
-    { id: "r4", state: "waiting_human", primitive: "/loop", machine_name: "worker-host", title: "confirm restart", decision: "e-dec" },
+    { id: "r4", state: "waiting_human", primitive: "/loop", machine_name: "worker-host", title: "confirm restart", decision: "e-dec", note: "会话正在等待终端确认" },
   ]);
   const ready = shared.leaderCardHTML({ id: "e1", tone: "leader", ref: "r1" });
   assert.match(ready, /data-state="ready"/);
   assert.match(ready, /class="leader-cmd">\/goal<\/span>/);
-  assert.match(ready, /class="leader-target" title="sample-host · sample-agent">sample-host · sample-agent<\/span>/);
+  assert.match(ready, /class="leader-target" title="sample-host · sample-agent">· sample-host · sample-agent<\/span>/);
   assert.match(ready, /class="leader-title">inspect leader syntax<\/strong>/);
   assert.match(ready, /class="tp-st work"><span class="dot working"><\/span>等待会话就绪<\/span>/);
   assert.match(ready, /href="#\/p\/w1%3Ap1"/);
@@ -55,6 +55,9 @@ test("Leader chat cards render structured header, semantic status tones, and loc
   const failed = shared.leaderCardHTML({ id: "e2", tone: "leader", ref: "r2" });
   assert.match(failed, /data-state="failed"/);
   assert.match(failed, /class="tp-st fail"><span class="dot error"><\/span>启动失败<\/span>/);
+  assert.match(failed, /class="leader-summary bad">会话启动失败 · invalid_agent_argument: unsafe arguments<\/span>/);
+  assert.match(failed, /class="leader-evidence bad">会话启动失败<\/p>/);
+  assert.match(failed, /class="leader-evidence bad">invalid_agent_argument: unsafe arguments<\/p>/);
 
   const done = shared.leaderCardHTML({ id: "e3", tone: "leader", ref: "r3" });
   assert.match(done, /class="leader-count">2 \/ 2 个子会话已完成<\/small>/);
@@ -62,11 +65,40 @@ test("Leader chat cards render structured header, semantic status tones, and loc
 
   const wait = shared.leaderCardHTML({ id: "e4", tone: "leader", ref: "r4" });
   assert.match(wait, /class="tp-st wait"><span class="dot blocked"><\/span>等你<\/span>/);
+  assert.match(wait, /class="leader-summary attn">会话正在等待终端确认<\/span>/);
   assert.match(wait, /class="btn small primary" href="#\/collie\?entry=e-dec">去对话确认<\/a>/);
 
   const off = shared.leaderCardHTML({ id: "e5", tone: "leader-off", ref: "u5", text: "实验性「Leader 模式」未开启。" });
   assert.match(off, /class="leader-off-card"/);
   assert.match(off, /data-leader-guide="u5"/);
+  assert.doesNotMatch(off, /data-icon="settings-2"/);
+});
+
+test("Leader detail hides stop for terminal states and keeps it for active or blocked work", () => {
+  const states = ["failed", "completed", "stopped", "stopping", "cleanup", "running", "uncertain", "waiting_human"];
+  const shared = panelFixture(states.map((state) => ({ id: state, state, title: state, card: `card-${state}` })));
+  for (const state of states) {
+    shared.setLeaderDetail(state);
+    const html = shared.leaderDetailHTML("", "");
+    const stopped = html.includes(`data-leader-stop="${state}"`);
+    assert.equal(stopped, !["failed", "completed", "stopped", "stopping", "cleanup"].includes(state), state);
+  }
+});
+
+test("Leader attention and container styles follow status and responsive design tokens", () => {
+  const css = readWeb("app-task-panel.css");
+  assert.match(css, /\.leader-summary\.bad,\s*\.leader-evidence\.bad\s*\{\s*color:\s*var\(--danger\)/);
+  assert.match(css, /\.leader-summary\.attn,\s*\.leader-evidence\.attn\s*\{\s*color:\s*var\(--attn\)/);
+  assert.match(css, /\.leader-progress\[open\]\s*>\s*summary\s*\.leader-summary\s*\{\s*display:\s*none/);
+  assert.match(css, /\.leader-cmd\s*\{[^}]*font:\s*var\(--fw-medium\)\s*var\(--fs-small\)\/var\(--lh-ui\)\s*var\(--mono\)/);
+  assert.doesNotMatch(css, /\.leader-progress\[open\]\s*>\s*summary\s*\.leader-cmd/);
+  assert.match(css, /\.leader-steps\s*\{\s*margin:\s*0;\s*border-top:/);
+  assert.match(css, /\.leader-step\s*\{[^}]*min-height:\s*34px/);
+  assert.match(css, /\.leader-off-card\s*\{[^}]*background:\s*var\(--bg\);[^}]*box-shadow:\s*var\(--shadow-sm\)/);
+  assert.doesNotMatch(css, /\.leader-off-copy\s*>\s*svg/);
+  assert.doesNotMatch(css, /\.leader-detail-controls,\s*\.leader-detail-heading\s*\{\s*display:\s*contents/);
+  assert.match(css, /\.leader-detail-heading\s*\{\s*display:\s*flex;\s*flex-direction:\s*column/);
+  assert.match(css, /\.tp-st\s*\{[^}]*height:\s*22px/);
 });
 
 function settingsFixture(shared = {}) {
@@ -92,10 +124,16 @@ test("Leader settings give runnable syntax and reveal the current concurrency li
   const html = render();
   assert.match(html, /role="switch"[\s\S]+aria-checked="false"/);
   assert.match(html, /id="leader-limit-row" hidden/);
-  assert.match(html, /<code>\/goal 任务<\/code>/);
-  assert.match(html, /<code>\/goal alias 任务<\/code>/);
-  assert.match(html, /<code>\/goal ccx 去 macbook 执行发布验收<\/code>/);
-  assert.doesNotMatch(html, /\[alias\]|不要|无需/);
+  assert.match(html, /<code>\/goal 在 laptop 执行构建检查<\/code>/);
+  assert.match(html, /<div class="leader-syntax-row"><code>\/goal 任务<\/code><span>围绕目标持续推进，按需派子会话直到验收<\/span><\/div>/);
+  assert.match(html, /<div class="leader-syntax-row"><code>\/loop 任务<\/code><span>按周期自动重复执行/);
+  assert.match(html, /<div class="leader-syntax-row"><code>\/ultracode 任务<\/code><span>调用 Claude 原生工作流并行编排<\/span><\/div>/);
+  assert.equal((html.match(/class="leader-syntax-row"/g) || []).length, 3);
+  assert.doesNotMatch(html, /ccx|\/goal alias|\[alias\]|不要|无需/);
+  const css = readWeb("app-task-panel.css");
+  assert.match(css, /#leader-syntax\s*\{[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\)/);
+  assert.match(css, /#leader-syntax\s*>\s*p\s*\{\s*grid-column:\s*1 \/ -1;\s*margin:\s*0;/);
+  assert.match(css, /\.leader-syntax-row\s*\{\s*display:\s*contents;\s*\}/);
   const enabled = render({ experimental_leader_mode: true, experimental_leader_max_children: 10 });
   assert.doesNotMatch(enabled, /id="leader-limit-row" hidden/);
   assert.match(enabled, /单任务并发上限/);

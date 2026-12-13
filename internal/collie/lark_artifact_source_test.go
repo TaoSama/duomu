@@ -350,6 +350,30 @@ func TestLarkArtifactReadAPIResolvesOnlyTaskTranscriptShares(t *testing.T) {
 	}
 }
 
+func TestLarkArtifactTaskSourceDistinguishesMissingTaskFromSnapshotFailure(t *testing.T) {
+	sp, _, _ := newLarkArtifactReadAPI(t)
+	taskPath := filepath.Join(sp.memDir(), "tasks", "source-db-error.md")
+	if err := os.MkdirAll(filepath.Dir(taskPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(taskPath, []byte("# source"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.s.resolveTaskLarkArtifact(t.Context(), "tasks/missing.md", "artifact", "share"); larkErrorStatus(err) != 404 {
+		t.Fatalf("missing task status = %d, want 404 (%v)", larkErrorStatus(err), err)
+	}
+	if _, err := sp.s.resolveTaskLarkArtifact(t.Context(), "tasks/source-db-error.md", "artifact", "share"); larkErrorStatus(err) != 404 {
+		t.Fatalf("task without worker status = %d, want 404 (%v)", larkErrorStatus(err), err)
+	}
+	if err := sp.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := sp.s.resolveTaskLarkArtifact(t.Context(), "tasks/source-db-error.md", "artifact", "share")
+	if status := larkErrorStatus(err); status != http.StatusServiceUnavailable {
+		t.Fatalf("snapshot DB failure status = %d, want 503 (%v)", status, err)
+	}
+}
+
 func TestLarkArtifactGateEmitsExplicitEmptyCollection(t *testing.T) {
 	h := &extHost{cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}}
 	s := &Server{ext: h}

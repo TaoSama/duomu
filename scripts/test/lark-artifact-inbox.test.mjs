@@ -30,7 +30,7 @@ function harness(options = {}) {
   });
   vm.runInContext(source, context, { filename: "app-lark-artifact-inbox.js" });
   const shared = {
-    autoData: {}, autoTab: "", inboxCur: "",
+    autoData: {}, autoTab: "", inboxCur: "", inboxDetail: null,
     inboxOlder: { next: "", error: "" },
     store: { set() {} },
     openAuto() { shared.openAutoCalls = (shared.openAutoCalls || 0) + 1; },
@@ -76,13 +76,113 @@ test("source locator paginates older history until the message is mounted", asyn
   assert.equal(loads, 1);
 });
 
-test("source locator stops cleanly when history cannot advance", async () => {
+test("source locator reports unavailable initial history instead of a missing message", async () => {
+  for (const flags of [{ history_unavailable: true }, { history_connecting: true }]) {
+    const h = harness({ shared: { inboxDetail: flags } });
+    await assert.rejects(h.locator("larkx:chat", "om1"), /history/i);
+  }
+});
+
+test("source locator reports older-history errors instead of a missing message", async () => {
+  const h = harness({
+    node: () => null,
+    shared: {
+      inboxOlder: { next: "older", error: "" },
+      async loadInboxOlder() { h.shared.inboxOlder.error = "HTTP 502"; },
+    },
+  });
+  await assert.rejects(h.locator("larkx:chat", "om-missing"), /502|history/i);
+});
+
+test("an explicit locator retries a valid cursor after an older-page failure", async () => {
+  const node = messageNode("larkx:chat");
+  let mounted = false, loads = 0;
+  const h = harness({
+    node: () => mounted ? node : null,
+    shared: {
+      inboxOlder: { next: "older-cursor", error: "HTTP 502" },
+      async loadInboxOlder() {
+        loads++;
+        h.shared.inboxOlder.error = "";
+        h.shared.inboxOlder.next = "";
+        mounted = true;
+      },
+    },
+  });
+  assert.equal(await h.locator("larkx:chat", "om-old"), node);
+  assert.equal(loads, 1);
+});
+
+test("a failed explicit older-page retry stays unavailable without looping", async () => {
+  let loads = 0;
+  const h = harness({
+    node: () => null,
+    shared: {
+      inboxOlder: { next: "older-cursor", error: "HTTP 502" },
+      async loadInboxOlder() {
+        loads++;
+        h.shared.inboxOlder.error = "HTTP 502 again";
+      },
+    },
+  });
+  await assert.rejects(h.locator("larkx:chat", "om-old"), /502/);
+  assert.equal(loads, 1);
+});
+
+test("source locator reports pagination that cannot advance instead of a missing message", async () => {
   let loads = 0;
   const h = harness({
     node: () => null,
     shared: {
       inboxOlder: { next: "stuck", error: "" },
       async loadInboxOlder() { loads++; },
+    },
+  });
+  await assert.rejects(h.locator("larkx:chat", "om-missing"), /history|cursor/i);
+  assert.equal(loads, 1);
+});
+
+test("source locator reports the twelve-page limit with a remaining cursor", async () => {
+  let loads = 0;
+  const h = harness({
+    node: () => null,
+    shared: {
+      inboxOlder: { next: "page-0", error: "" },
+      async loadInboxOlder() {
+        loads++;
+        h.shared.inboxOlder.next = `page-${loads}`;
+      },
+    },
+  });
+  await assert.rejects(h.locator("larkx:chat", "om-old"), /history|page/i);
+  assert.equal(loads, 12);
+});
+
+test("source locator accepts a message mounted by the final allowed page", async () => {
+  const node = messageNode("larkx:chat");
+  let loads = 0;
+  const h = harness({
+    node: () => (loads >= 12 ? node : null),
+    shared: {
+      inboxOlder: { next: "page-0", error: "" },
+      async loadInboxOlder() {
+        loads++;
+        h.shared.inboxOlder.next = `page-${loads}`;
+      },
+    },
+  });
+  const result = await h.locator("larkx:chat", "om-old");
+  assert.equal(result, node);
+  assert.equal(loads, 12);
+});
+
+test("source locator returns null only after history is fully exhausted", async () => {
+  let loads = 0;
+  const h = harness({
+    node: () => null,
+    shared: {
+      inboxOlder: { next: "older", error: "" },
+      async loadInboxOlder() { loads++; h.shared.inboxOlder.next = ""; },
     },
   });
   assert.equal(await h.locator("larkx:chat", "om-missing"), null);

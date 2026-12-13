@@ -5,8 +5,12 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/app-hubs.js", import.meta.url), "utf8");
 
-function loadApi(fetchImpl) {
-  const shared = { noteBuild() {} };
+function loadApi(fetchImpl, auth = { version: 0, loginCalls: 0 }) {
+  const shared = {
+    noteBuild() {},
+    get signOutVersion() { return auth.version; },
+    showLogin() { auth.loginCalls++; auth.version++; },
+  };
   const context = {
     console,
     fetch: fetchImpl,
@@ -56,4 +60,29 @@ test("api resolves parsed JSON on success", async () => {
   const api = loadApi(async () => jsonResponse(200, { pane_id: "h1:p1" }));
   const data = await api("/api/handover/switch", { body: {} });
   assert.deepEqual(data, { pane_id: "h1:p1" });
+});
+
+test("a late 401 from a previous auth generation cannot show login again", async () => {
+  let releaseOld;
+  const auth = { version: 0, loginCalls: 0 };
+  const api = loadApi((path) => {
+    if (path === "/api/super/settings") {
+      return new Promise((resolve) => {
+        releaseOld = () => resolve(jsonResponse(401, { error: "unauthorized" }));
+      });
+    }
+    return Promise.resolve(jsonResponse(401, { error: "unauthorized" }));
+  }, auth);
+
+  const oldRequest = api("/api/super/settings");
+  await assert.rejects(api("/api/state"), (err) => err.status === 401);
+  assert.equal(auth.loginCalls, 1, "the current generation's 401 still opens login");
+  assert.equal(auth.version, 1);
+
+  releaseOld();
+  await assert.rejects(oldRequest, (err) => err.status === 401);
+  assert.equal(auth.loginCalls, 1, "session A's delayed 401 must not log session B out");
+
+  await assert.rejects(api("/api/state"), (err) => err.status === 401);
+  assert.equal(auth.loginCalls, 2, "a 401 from the current generation must still open login");
 });
