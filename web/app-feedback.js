@@ -16,7 +16,7 @@ collieApp.register(function* (shared) {
   let feedbackClientID = collieShareStorage.newID();
 
   for (const el of (0, shared.$$)("[data-feedback-icon]")) el.innerHTML = shared.ico("message-square-warning");
-  (0, shared.$)("#feedback-side").innerHTML = shared.ico("message-square-warning");
+  (0, shared.$)("#feedback-side").insertAdjacentHTML("afterbegin", shared.ico("message-square-warning"));
   (0, shared.$)("#feedback-close").innerHTML = shared.ico("x");
   (0, shared.$)("[data-feedback-guard-icon]").innerHTML = shared.ico("shield-check");
 

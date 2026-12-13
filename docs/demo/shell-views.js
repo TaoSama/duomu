@@ -75,7 +75,6 @@
         <div class="version-tip" id="version-tip" role="tooltip" hidden></div>
       </div>
       <div class="foot-actions">
-        <button class="icon-btn feedback-entry" id="feedback-side" type="button" data-feedback-open data-i18n-title="feedback.title" data-i18n-aria="feedback.title" title="反馈问题" aria-label="反馈问题"></button>
         <a class="icon-btn" href="#/wb" id="nav-wb" data-i18n-title="side.workbench" data-i18n-aria="side.workbench" title="工作台" aria-label="工作台">
           <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
         </a>
@@ -104,6 +103,9 @@
             <button type="button" class="foot-menu-item" role="menuitem" id="menu-hard-reload">
               <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
               <span data-i18n="side.hardReload">强制刷新</span>
+            </button>
+            <button type="button" class="foot-menu-item" role="menuitem" id="feedback-side" data-feedback-open>
+              <span data-i18n="feedback.title">反馈问题</span>
             </button>
             <hr>
             <button type="button" class="foot-menu-item danger" role="menuitem" id="logout">

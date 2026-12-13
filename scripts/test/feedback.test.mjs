@@ -27,7 +27,13 @@ test("feedback entries, dialog, scripts, and icon are wired once", () => {
   assert.ok(html.indexOf("/feedback-diagnostics.js") < html.indexOf("/app-modules.js"));
   assert.ok(html.indexOf("/app-feedback.js") < html.indexOf("/app.js"));
   assert.ok(html.indexOf("/i18n-feedback.js") < html.indexOf("/app-feedback.js"));
-  assert.match(read("shell-views.js"), /id="feedback-side"[^>]*data-feedback-open/);
+  const shell = read("shell-views.js");
+  assert.match(shell, /class="foot-menu-item" role="menuitem" id="feedback-side"[^>]*data-feedback-open/);
+  // It lives in the footer "more" menu, after hard reload and before the divider and sign-out.
+  const footActions = shell.slice(shell.indexOf('class="foot-actions"'), shell.indexOf('id="foot-menu"'));
+  assert.doesNotMatch(footActions, /feedback-side/);
+  const order = ['id="menu-hard-reload"', 'id="feedback-side"', "<hr>", 'id="logout"'].map((m) => shell.indexOf(m));
+  assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), String(order));
 
   const context = { window: {} };
   vm.runInNewContext(read("icons.js"), context);
