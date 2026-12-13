@@ -70,7 +70,8 @@
 
   function parseQuotaMax(value) {
     const raw = String(value ?? "").trim();
-    return /^\d+$/.test(raw) && Number(raw) >= 1 ? Number(raw) : null;
+    const n = Number(raw);
+    return /^\d+$/.test(raw) && Number.isSafeInteger(n) && n >= 1 ? n : null;
   }
 
   function quotaWindowLabel(seconds) {
@@ -257,7 +258,7 @@
       }
     }
     const quota = payload.wake_policy?.quota;
-    if (quota && (!(quota.max >= 1) || parseQuotaWindow(quota.window) === null)) {
+    if (quota && (!Number.isSafeInteger(quota.max) || quota.max < 1 || parseQuotaWindow(quota.window) === null)) {
       return tx("mt.errQuota", null, "回复额度须填写不小于 1 的整数次数，时间范围为 1 秒到 7 天");
     }
     if (isDirectFilterMode(payload.semantic?.filter_mode)) return "";

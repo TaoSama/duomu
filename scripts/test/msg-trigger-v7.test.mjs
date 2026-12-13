@@ -1297,7 +1297,7 @@ test("reply quota validates the count and window and summarizes a rolling window
   const { collieMsgTriggers } = loadEnv("zh");
   const draft = { ...collieMsgTriggers.ruleToDraft(rule1, providers1), quota_mode: "limit" };
   assert.equal(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(draft, "larkx"), providers1), "");
-  for (const bad of [{ quota_max: 0 }, { quota_max: "" }, { quota_max: "1.5" }, { quota_window: 0 }, { quota_window: 8 * 86400 }]) {
+  for (const bad of [{ quota_max: 0 }, { quota_max: "" }, { quota_max: "1.5" }, { quota_max: "99999999999999999999" }, { quota_window: 0 }, { quota_window: 8 * 86400 }]) {
     const err = collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload({ ...draft, ...bad }, "larkx"), providers1);
     assert.match(err, /回复额度/, JSON.stringify(bad));
   }
@@ -1366,7 +1366,9 @@ test("controller toggles the reply quota and saves it", async () => {
   await click({ mtQuotaMode: "limit" });
   assert.equal(ctrl.state.draft.quota_mode, "limit");
   assert.equal(ctrl.state.draftDirty, true);
-  ctrl.state.draft.quota_window = "3600";
+  ctrl.state.sheetNotice = { kind: "ok", text: "已保存" };
+  listeners.change({ target: { closest: (sel) => (sel === "[data-mt-field]" ? { dataset: { mtField: "quota_window" }, value: "3600" } : null) } });
+  assert.equal(ctrl.state.draft.quota_window, "3600", "a window change survives the notice redraw");
   ctrl.state.draft.quota_max = "8";
   await listeners.click({ target: { closest: (s) => (s === "button" ? { hasAttribute: (a) => a === "data-mt-save", dataset: {} } : null) } });
   assert.deepEqual({ ...patchBodies[0].wake_policy.quota }, { max: 8, window: "3600s" });
@@ -1403,5 +1405,6 @@ test("demo API round-trips wake_policy and mobile batch controls get 44px hit sl
   assert.match(demo, /wake_policy: body\.wake_policy,/);
   assert.match(demo, /wake_policy: body\.wake_policy \?\? w\.wake_policy/);
   const css = readWeb("app-msg-triggers-log.css");
-  assert.match(css, /\[data-mt-step="batch"\] \.seg button::after\s*\{[^}]*inset: -4px 0/);
+  assert.match(css, /\.mt-step \.seg button::after\s*\{[^}]*inset: -4px 0/, "every step's segmented buttons get the hit slop");
+  assert.doesNotMatch(css, /\[data-mt-step="\w+"\] \.seg button/, "no per-step list to forget a new step");
 });

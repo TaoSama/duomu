@@ -358,6 +358,7 @@
             draw(["sheet"]);
           } else if (k === "quota_window") {
             syncDraftFromDOM();
+            state.draft.quota_window = field.value;
             draw(["sheet"]);
           } else if (k === "model") {
             syncDraftFromDOM();
