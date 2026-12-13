@@ -148,6 +148,52 @@ func TestPinWithSourceCapSkipsAutoAndEvictsManual(t *testing.T) {
 	}
 }
 
+func TestPinWithSourceAutoDoesNotOverwriteManual(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	entry, _ := sp.Reply(mainThread, "manual first", "", nil)
+	if err := sp.Pin(entry.ID, true); err != nil {
+		t.Fatalf("manual pin: %v", err)
+	}
+
+	// A delayed/retried auto request from another device must keep the manual ownership.
+	rec := call("POST", "/api/super/pin", map[string]any{"id": entry.ID, "pinned": true, "source": "auto"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("late auto pin status = %d", rec.Code)
+	}
+	var out map[string]any
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["skipped"] == true {
+		t.Fatalf("an existing pin must not be reported skipped: %s", rec.Body.String())
+	}
+	sp.mu.Lock()
+	_, autoMarked := sp.st.PinAuto[entry.ID]
+	stillPinned := slices.Contains(sp.st.Pinned, entry.ID)
+	sp.mu.Unlock()
+	if !stillPinned || autoMarked {
+		t.Fatalf("late auto request mutated manual pin: pinned=%v auto=%v", stillPinned, autoMarked)
+	}
+	sp.flush()
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.PinAuto[entry.ID] {
+		t.Fatalf("manual ownership lost after reload: %+v", reloaded.PinAuto)
+	}
+
+	// A genuinely new auto pin on another entry still records ownership.
+	autoEntry, _ := sp.Reply(mainThread, "auto second", "", nil)
+	if skipped, err := sp.PinWithSource(autoEntry.ID, true, pinSourceAuto); err != nil || skipped {
+		t.Fatalf("new auto pin: skipped=%v err=%v", skipped, err)
+	}
+	sp.mu.Lock()
+	_, newAuto := sp.st.PinAuto[autoEntry.ID]
+	sp.mu.Unlock()
+	if !newAuto {
+		t.Fatal("new auto pin did not record ownership")
+	}
+}
+
 func TestStateTrimDropsPinAutoGhosts(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)
 	sp.mu.Lock()
