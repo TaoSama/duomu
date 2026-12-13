@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -18,10 +19,12 @@ const (
 	watchBatchMaxDelay       = 3600 * time.Second
 )
 
-// WatchWakePolicy controls when matched messages become model wakes. It is
-// stored at the rule's top level so semantic sanitization cannot drop it.
+// WatchWakePolicy controls when matched messages are processed and how often
+// a rule may reply. It is stored at the rule's top level so semantic
+// sanitization cannot drop it.
 type WatchWakePolicy struct {
 	Batch WatchBatchPolicy `json:"batch,omitempty"`
+	Quota WatchQuotaPolicy `json:"quota,omitzero"`
 }
 
 // WatchBatchPolicy currently supports the default per-message behavior and
@@ -32,37 +35,41 @@ type WatchBatchPolicy struct {
 	MaxWait string `json:"max_wait,omitempty"`
 }
 
-func parseWatchBatchDelay(raw string, fallback time.Duration) (time.Duration, error) {
+// parseWholeSeconds accepts integer seconds or a Go duration ("3s", "1h")
+// and requires a whole number of seconds within [min, max].
+func parseWholeSeconds(raw string, fallback, min, max time.Duration, rangeErr string) (time.Duration, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return fallback, nil
 	}
 	var d time.Duration
 	if seconds, err := strconv.ParseInt(raw, 10, 64); err == nil {
-		if seconds < int64(watchBatchMinDelay/time.Second) || seconds > int64(watchBatchMaxDelay/time.Second) {
-			return 0, fmt.Errorf("时长必须是 1–3600 之间的整数秒")
+		if seconds < int64(min/time.Second) || seconds > int64(max/time.Second) {
+			return 0, errors.New(rangeErr)
 		}
 		d = time.Duration(seconds) * time.Second
-	} else {
-		parsed, err := time.ParseDuration(raw)
-		if err != nil {
-			return 0, fmt.Errorf("无效时长 %q（请使用整数秒或 3s 这样的时长）", raw)
-		}
-		d = parsed
+	} else if d, err = time.ParseDuration(raw); err != nil {
+		return 0, fmt.Errorf("无效时长 %q（请使用整数秒或 3s、1h 这样的时长）", raw)
 	}
-	if d < watchBatchMinDelay || d > watchBatchMaxDelay || d%time.Second != 0 {
-		return 0, fmt.Errorf("时长必须是 1–3600 之间的整数秒")
+	if d < min || d > max || d%time.Second != 0 {
+		return 0, errors.New(rangeErr)
 	}
 	return d, nil
 }
 
+func formatWholeSeconds(d time.Duration) string {
+	return strconv.FormatInt(int64(d/time.Second), 10) + "s"
+}
+
+func parseWatchBatchDelay(raw string, fallback time.Duration) (time.Duration, error) {
+	return parseWholeSeconds(raw, fallback, watchBatchMinDelay, watchBatchMaxDelay, "时长必须是 1–3600 之间的整数秒")
+}
+
+// watchBatchEligible reports whether a rule replies to messages. Batching is
+// independent of how the reply is produced (fixed text or model) and whether
+// it is sent directly or drafted for approval.
 func watchBatchEligible(kind, action string, filter WatchFilter, sem map[string]any) bool {
-	if kind != watchKindRule || action != watchActionSemantic {
-		return false
-	}
-	cfg := parseWatchSemanticConfig(sem)
-	return isV7SemanticPayload(filter, sem) && cfg.execMode() == watchExecModeLLM &&
-		cfg.ReplyMode == watchReplyModeApproval
+	return kind == watchKindRule && action == watchActionSemantic && isV7SemanticPayload(filter, sem)
 }
 
 func watchRuleExpiryPassed(rule *ExtWatchRule, now time.Time) bool {
@@ -76,7 +83,16 @@ func watchBatchExecutionPolicyChanged(cur, next *ExtWatchRule) bool {
 	return cur.Action != next.Action || cur.Target != next.Target ||
 		cur.TargetThread != next.TargetThread || cur.Once != next.Once ||
 		cur.IncludeSelf != next.IncludeSelf || !reflect.DeepEqual(cur.Filter, next.Filter) ||
-		!reflect.DeepEqual(cur.Semantic, next.Semantic) || !reflect.DeepEqual(cur.WakePolicy, next.WakePolicy)
+		!reflect.DeepEqual(cur.Semantic, next.Semantic) || !reflect.DeepEqual(watchBatchPolicyOf(cur), watchBatchPolicyOf(next))
+}
+
+// watchBatchPolicyOf ignores the reply quota: changing a limit must not cancel
+// messages that are already waiting in a batch.
+func watchBatchPolicyOf(rule *ExtWatchRule) WatchBatchPolicy {
+	if rule.WakePolicy == nil {
+		return WatchBatchPolicy{}
+	}
+	return rule.WakePolicy.Batch
 }
 
 // normalizeWatchWakePolicy validates and fills defaults. When explicit is
@@ -94,11 +110,15 @@ func normalizeWatchWakePolicy(p *WatchWakePolicy, kind, action string, filter Wa
 		return fmt.Errorf("不支持的合批方式 %q", p.Batch.Mode)
 	}
 	eligible := watchBatchEligible(kind, action, filter, sem)
-	if mode == watchBatchModeQuiet && !eligible {
-		if explicit {
-			return fmt.Errorf("等安静合批目前只适用于「大模型执行 + 人工审批回复」的消息回复规则")
-		}
+	if (mode == watchBatchModeQuiet || p.Quota.Max != 0) && !eligible && explicit {
+		return fmt.Errorf("合批和回复额度只适用于消息回复规则")
+	}
+	if !eligible {
 		mode = watchBatchModeOff
+		p.Quota = WatchQuotaPolicy{}
+	}
+	if err := normalizeWatchQuota(&p.Quota); err != nil {
+		return err
 	}
 	if mode == watchBatchModeOff {
 		p.Batch.Mode = watchBatchModeOff
@@ -118,13 +138,13 @@ func normalizeWatchWakePolicy(p *WatchWakePolicy, kind, action string, filter Wa
 		return fmt.Errorf("最长等待至少等于安静时长")
 	}
 	p.Batch.Mode = watchBatchModeQuiet
-	p.Batch.Quiet = strconv.Itoa(int(quiet/time.Second)) + "s"
-	p.Batch.MaxWait = strconv.Itoa(int(maxWait/time.Second)) + "s"
+	p.Batch.Quiet = formatWholeSeconds(quiet)
+	p.Batch.MaxWait = formatWholeSeconds(maxWait)
 	return nil
 }
 
-func watchBatchTiming(rule *ExtWatchRule, effectiveMode string) (quiet, maxWait time.Duration, ok bool) {
-	if rule == nil || rule.WakePolicy == nil || effectiveMode != watchReplyModeApproval {
+func watchBatchTiming(rule *ExtWatchRule) (quiet, maxWait time.Duration, ok bool) {
+	if rule == nil || rule.WakePolicy == nil {
 		return 0, 0, false
 	}
 	if !watchBatchEligible(rule.Kind, rule.Action, rule.Filter, rule.Semantic) {

@@ -231,10 +231,14 @@ func TestWatchBatchPolicyValidationAndReplySelection(t *testing.T) {
 		t.Fatalf("oversized integer seconds wrapped to duration %s", d)
 	}
 
-	autoSem := map[string]any{"exec_mode": watchExecModeLLM, "reply_mode": watchReplyModeAuto, "filter_mode": "exact"}
-	autoPolicy := &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}}
-	if err := normalizeWatchWakePolicy(autoPolicy, watchKindRule, watchActionSemantic, filter, autoSem, true); err == nil {
-		t.Fatal("auto-reply rule accepted quiet batching")
+	for _, exec := range []string{watchExecModeLLM, watchExecModeFixed} {
+		for _, reply := range []string{watchReplyModeAuto, watchReplyModeApproval} {
+			sem := map[string]any{"exec_mode": exec, "reply_mode": reply, "filter_mode": "exact", "fixed_reply": "x"}
+			p := &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}}
+			if err := normalizeWatchWakePolicy(p, watchKindRule, watchActionSemantic, filter, sem, true); err != nil || p.Batch.Mode != watchBatchModeQuiet {
+				t.Fatalf("%s/%s rule rejected quiet batching: mode=%q err=%v", exec, reply, p.Batch.Mode, err)
+			}
+		}
 	}
 
 	trig := &Trigger{WatchBatchID: "wb_1", WatchBatchMsgs: []WatchBatchMsgRef{{MsgKey: "c:m1"}, {MsgKey: "c:m2"}}}

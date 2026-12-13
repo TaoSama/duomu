@@ -16,6 +16,7 @@ const (
 	watchBatchStatusDone       = "done"
 	watchBatchStatusBlocked    = "blocked_permission"
 	watchBatchStatusCancelled  = "cancelled_disabled"
+	watchBatchStatusQuota      = "quota_exceeded"
 
 	watchBatchFlushQuiet   = "quiet"
 	watchBatchFlushMaxWait = "max_wait"
@@ -42,6 +43,10 @@ type watchBatchRecord struct {
 	TriggerID    string
 	FlushReason  string
 	UpdatedAt    time.Time
+	// FixedReply is the prepared direct send for the latest message of a fixed
+	// auto-reply batch. Preparation reads extension state, which must happen
+	// before the hit transaction, so the flush only persists and publishes it.
+	FixedReply *OutboxItem
 }
 
 type watchBatchItem struct {
@@ -52,7 +57,7 @@ type watchBatchItem struct {
 }
 
 const watchBatchColumns = `id,rule_id,scope_key,conv_id,target_thread,target,reply_mode,no_ai_footer,
-	rule_json,opened_at,last_at,due_at,quiet_ms,max_wait_ms,status,trigger_id,flush_reason,updated_at`
+	rule_json,opened_at,last_at,due_at,quiet_ms,max_wait_ms,status,trigger_id,flush_reason,updated_at,fixed_reply_json`
 
 type watchBatchScanner interface {
 	Scan(dest ...any) error
@@ -60,16 +65,21 @@ type watchBatchScanner interface {
 
 func scanWatchBatch(row watchBatchScanner) (*watchBatchRecord, error) {
 	var b watchBatchRecord
-	var ruleJSON string
+	var ruleJSON, fixedJSON string
 	var opened, last, due, quietMS, maxWaitMS, updated int64
 	var noFooter int
 	if err := row.Scan(&b.ID, &b.RuleID, &b.ScopeKey, &b.ConvID, &b.TargetThread, &b.Target,
 		&b.ReplyMode, &noFooter, &ruleJSON, &opened, &last, &due, &quietMS, &maxWaitMS,
-		&b.Status, &b.TriggerID, &b.FlushReason, &updated); err != nil {
+		&b.Status, &b.TriggerID, &b.FlushReason, &updated, &fixedJSON); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(ruleJSON), &b.Rule); err != nil {
 		return nil, fmt.Errorf("watch batch %s rule snapshot: %w", b.ID, err)
+	}
+	if fixedJSON != "" {
+		if err := json.Unmarshal([]byte(fixedJSON), &b.FixedReply); err != nil {
+			return nil, fmt.Errorf("watch batch %s fixed reply: %w", b.ID, err)
+		}
 	}
 	b.NoAIFooter = noFooter != 0
 	b.OpenedAt = time.UnixMilli(opened)
@@ -136,24 +146,40 @@ func getActiveWatchBatchTx(tx *sql.Tx, ruleID, scopeKey string) (*watchBatchReco
 	return b, err
 }
 
+func marshalWatchBatchFixedReply(o *OutboxItem) (string, error) {
+	if o == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(o)
+	return string(raw), err
+}
+
 func insertWatchBatchTx(tx *sql.Tx, b *watchBatchRecord) error {
 	ruleJSON, err := json.Marshal(&b.Rule)
 	if err != nil {
 		return err
 	}
+	fixedJSON, err := marshalWatchBatchFixedReply(b.FixedReply)
+	if err != nil {
+		return err
+	}
 	_, err = tx.Exec(`INSERT INTO ext_watch_batches(
 		id,rule_id,scope_key,conv_id,target_thread,target,reply_mode,no_ai_footer,rule_json,
-		opened_at,last_at,due_at,quiet_ms,max_wait_ms,status,trigger_id,flush_reason,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		opened_at,last_at,due_at,quiet_ms,max_wait_ms,status,trigger_id,flush_reason,updated_at,fixed_reply_json)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		b.ID, b.RuleID, b.ScopeKey, b.ConvID, b.TargetThread, b.Target, b.ReplyMode, b.NoAIFooter, string(ruleJSON),
 		b.OpenedAt.UnixMilli(), b.LastAt.UnixMilli(), b.DueAt.UnixMilli(), b.Quiet.Milliseconds(), b.MaxWait.Milliseconds(),
-		b.Status, b.TriggerID, b.FlushReason, b.UpdatedAt.UnixMilli())
+		b.Status, b.TriggerID, b.FlushReason, b.UpdatedAt.UnixMilli(), fixedJSON)
 	return err
 }
 
 func updateWatchBatchProgressTx(tx *sql.Tx, b *watchBatchRecord) error {
-	_, err := tx.Exec(`UPDATE ext_watch_batches SET last_at=?, due_at=?, updated_at=? WHERE id=? AND status=?`,
-		b.LastAt.UnixMilli(), b.DueAt.UnixMilli(), b.UpdatedAt.UnixMilli(), b.ID, watchBatchStatusCollecting)
+	fixedJSON, err := marshalWatchBatchFixedReply(b.FixedReply)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE ext_watch_batches SET last_at=?, due_at=?, updated_at=?, fixed_reply_json=? WHERE id=? AND status=?`,
+		b.LastAt.UnixMilli(), b.DueAt.UnixMilli(), b.UpdatedAt.UnixMilli(), fixedJSON, b.ID, watchBatchStatusCollecting)
 	return err
 }
 
@@ -224,12 +250,29 @@ func (b *watchBatchRecord) flushReason(now time.Time) string {
 	return watchBatchFlushQuiet
 }
 
+// watchFixedSend is a fixed direct reply persisted in the current transaction
+// and published only after it commits.
+type watchFixedSend struct {
+	out  *OutboxItem
+	text string
+}
+
+func (sp *Super) publishWatchFixedSends(sends []watchFixedSend) {
+	if len(sends) == 0 || sp.s == nil || sp.s.ext == nil {
+		return
+	}
+	for _, send := range sends {
+		sp.s.ext.publishFixedWatchReply(send.out, send.text)
+	}
+}
+
 // enqueueWatchBatchTx persists one already-classified hit. A batch that has
 // reached its deadline closes before the new event is assigned to the next one.
+// fixedReply is the prepared direct send of a fixed auto-reply rule, else nil.
 func (sp *Super) enqueueWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged map[string]*Thread,
 	rule *ExtWatchRule, ev IngressEvent, summary string, latencyMs int64, effectiveMode string,
-	now time.Time, convSnapshot map[string]bool) error {
-	quiet, maxWait, ok := watchBatchTiming(rule, effectiveMode)
+	fixedReply *OutboxItem, now time.Time, convSnapshot map[string]bool) error {
+	quiet, maxWait, ok := watchBatchTiming(rule)
 	if !ok {
 		return fmt.Errorf("watch %s is not eligible for quiet batching", rule.ID)
 	}
@@ -238,15 +281,8 @@ func (sp *Super) enqueueWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged 
 	if err != nil {
 		return err
 	}
-	flush := func(b *watchBatchRecord, reason string) error {
-		trig, err := sp.flushWatchBatchTx(tx, staged, b, now, reason, convSnapshot)
-		if trig != nil {
-			res.triggers = append(res.triggers, trig)
-		}
-		return err
-	}
 	if batch != nil && !now.Before(batch.DueAt) {
-		if err := flush(batch, batch.flushReason(now)); err != nil {
+		if err := sp.flushWatchBatchTx(tx, res, staged, batch, rule, now, batch.flushReason(now), convSnapshot); err != nil {
 			return err
 		}
 		batch = nil
@@ -281,6 +317,7 @@ func (sp *Super) enqueueWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged 
 	batch.LastAt = now
 	batch.DueAt = watchBatchDue(batch.OpenedAt, now, batch.Quiet, batch.MaxWait)
 	batch.UpdatedAt = now
+	batch.FixedReply = fixedReply
 	if err := updateWatchBatchProgressTx(tx, batch); err != nil {
 		return err
 	}
@@ -297,24 +334,74 @@ func (sp *Super) watchBatchConversationAllowedLocked(b *watchBatchRecord, latest
 	return ok
 }
 
-// flushWatchBatchTx creates at most one trigger for the batch. The caller
-// commits and publishes the returned triggers only after a successful commit.
-func (sp *Super) flushWatchBatchTx(tx *sql.Tx, staged map[string]*Thread,
-	b *watchBatchRecord, now time.Time, reason string, convSnapshot map[string]bool) (*Trigger, error) {
+// flushWatchBatchTx turns a whole batch into a single reply action, whatever
+// the rule's execution mode: one model wake, one fixed direct send, or one
+// fixed draft. current is the live rule whose reply quota applies. The caller
+// commits, then applies res and publishes res.fixedSends.
+func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged map[string]*Thread,
+	b *watchBatchRecord, current *ExtWatchRule, now time.Time, reason string, convSnapshot map[string]bool) error {
 	items, err := loadWatchBatchItemsTx(tx, b.ID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(items) == 0 {
-		return nil, finishWatchBatchTx(tx, b.ID, watchBatchStatusDone, "", reason, now)
+		return finishWatchBatchTx(tx, b.ID, watchBatchStatusDone, "", reason, now)
 	}
 	latest := items[len(items)-1].Event
 	if !sp.watchBatchConversationAllowedLocked(b, latest, convSnapshot) {
 		log.Printf("watch batch %s: source conversation unavailable; blocking %d messages", b.ID, len(items))
-		return nil, finishWatchBatchTx(tx, b.ID, watchBatchStatusBlocked, "", reason, now)
+		return finishWatchBatchTx(tx, b.ID, watchBatchStatusBlocked, "", reason, now)
+	}
+	keys := make([]string, len(items))
+	for i, item := range items {
+		keys[i] = item.MsgKey
 	}
 	rule := b.Rule
-	text := formatWatchBatchWakePrompt(rule, items)
+	note, err := watchQuotaExceededTx(tx, current, now)
+	if err != nil {
+		return err
+	}
+	status, triggerID := watchBatchStatusDone, ""
+	cfg := parseWatchSemanticConfig(rule.Semantic)
+	switch {
+	case note != "":
+		status = watchBatchStatusQuota
+		if err := markWatchQuotaExceededTx(tx, rule.ID, note, keys...); err != nil {
+			return err
+		}
+	case b.FixedReply != nil:
+		if err := putOut(tx, b.FixedReply); err != nil {
+			return err
+		}
+		res.fixedSends = append(res.fixedSends, watchFixedSend{out: b.FixedReply, text: cfg.FixedReply})
+	case cfg.isFixedReply():
+		entry := sp.buildFixedReplyDraftEntryLocked(rule, latest, cfg, fmt.Sprintf("连发 %d 条合并为一次回复", len(items)), now)
+		if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+			return err
+		}
+		if err := writeEntry(tx, entry); err != nil {
+			return err
+		}
+		res.entries = append(res.entries, entry)
+		res.notices = append(res.notices, buildFixedReplyDraftNotice(rule, latest, entry, cfg))
+	default:
+		trig, err := sp.flushWatchBatchTriggerTx(tx, staged, b, items)
+		if err != nil {
+			return err
+		}
+		res.triggers = append(res.triggers, trig)
+		triggerID = trig.ID
+	}
+	if err := finishWatchBatchTx(tx, b.ID, status, triggerID, reason, now); err != nil {
+		return err
+	}
+	return clearWatchBatchItemContentTx(tx, b.ID)
+}
+
+func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread, b *watchBatchRecord, items []watchBatchItem) (*Trigger, error) {
+	rule := b.Rule
+	latest := items[len(items)-1].Event
+	text := formatWatchBatchWakePrompt(rule, b.ReplyMode, items)
 	trig, th := sp.prepareTriggerLocked(watchSource, b.TargetThread, rule.ID, text,
 		"watch-batch:"+b.ID, b.Target, rule.ID)
 	if trig == nil {
@@ -345,12 +432,6 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, staged map[string]*Thread,
 		if err := setWatchHitTrigger(tx, rule.ID, item.MsgKey, trig.ID); err != nil {
 			return nil, err
 		}
-	}
-	if err := finishWatchBatchTx(tx, b.ID, watchBatchStatusDone, trig.ID, reason, now); err != nil {
-		return nil, err
-	}
-	if err := clearWatchBatchItemContentTx(tx, b.ID); err != nil {
-		return nil, err
 	}
 	return trig, nil
 }
@@ -449,14 +530,10 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 			}
 			continue
 		}
-		trig, err := sp.flushWatchBatchTx(tx, staged, b, now, b.flushReason(now), snapshot)
-		if err != nil {
+		if err := sp.flushWatchBatchTx(tx, &res, staged, b, current, now, b.flushReason(now), snapshot); err != nil {
 			rollback()
 			sp.mu.Unlock()
 			return 0, err
-		}
-		if trig != nil {
-			res.triggers = append(res.triggers, trig)
 		}
 	}
 	if err := persistStagedThreads(tx, staged); err != nil {
@@ -470,13 +547,9 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 		sp.mu.Unlock()
 		return 0, err
 	}
-	wake := len(res.triggers) > 0
-	if wake {
-		sp.applyIngressEvalLocked(res, staged)
-	}
+	wake, notify, _ := sp.applyIngressEvalLocked(res, staged)
 	sp.mu.Unlock()
-	if wake {
-		sp.wakeRouterLoop()
-	}
-	return len(res.triggers), nil
+	sp.publishWatchFixedSends(res.fixedSends)
+	sp.dispatchIngressPostUnlock(wake, notify, nil)
+	return len(res.triggers) + len(res.entries) + len(res.fixedSends), nil
 }

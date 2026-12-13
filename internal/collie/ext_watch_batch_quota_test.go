@@ -1,0 +1,428 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+type watchBatchQuotaCase struct {
+	name      string
+	execMode  string
+	replyMode string
+}
+
+var watchBatchQuotaCases = []watchBatchQuotaCase{
+	{"fixed_auto", watchExecModeFixed, watchReplyModeAuto},
+	{"fixed_approval", watchExecModeFixed, watchReplyModeApproval},
+	{"llm_auto", watchExecModeLLM, watchReplyModeAuto},
+	{"llm_approval", watchExecModeLLM, watchReplyModeApproval},
+}
+
+type watchQuotaHarness struct {
+	t    *testing.T
+	sp   *Super
+	h    *extHost
+	man  *ExtManifest
+	now  time.Time
+	rule *ExtWatchRule
+	seq  int
+}
+
+func newWatchQuotaHarness(t *testing.T, tc watchBatchQuotaCase, policy *WatchWakePolicy) *watchQuotaHarness {
+	t.Helper()
+	sp, h, _ := newExtTestHub(t)
+	pid := addTestSmallModelProvider(t, h)
+	startExt(t, h, "fake")
+	h.configure("fake", func(x *ExtSetting) { x.NoWrites = false })
+	x := &watchQuotaHarness{t: t, sp: sp, h: h, man: h.cat["fake"], now: time.Now()}
+	sp.nowFn = func() time.Time { return x.now }
+	sp.SetIngressSemanticHook(func(context.Context, ExtWatchRule, IngressEvent) (IngressSemanticResult, error) {
+		return IngressSemanticResult{Verdict: watchActionWake, Summary: "命中"}, nil
+	})
+	sem := map[string]any{
+		"provider_id": pid, "model": "m1", "filter_prompt": "ask",
+		"exec_mode": tc.execMode, "reply_mode": tc.replyMode, "include_ai_footer": false,
+	}
+	if tc.execMode == watchExecModeFixed {
+		sem["fixed_reply"] = "统一答复"
+	} else {
+		sem["llm_prompt"] = "answer"
+	}
+	rule, _, err := sp.addWatch(watchCreateSpec{
+		Kind: watchKindRule, Name: "quota " + tc.name, Enabled: boolPtr(true), Action: watchActionSemantic,
+		Filter: WatchFilter{Channel: "fake", Scopes: []string{watchScopeDM}}, Semantic: sem, WakePolicy: policy,
+	})
+	if err != nil {
+		t.Fatalf("add watch: %v", err)
+	}
+	x.rule = rule
+	return x
+}
+
+// send files one matching DM message and waits for its verdict to land.
+func (x *watchQuotaHarness) send() string {
+	x.t.Helper()
+	x.seq++
+	id := fmt.Sprintf("msg_q_%d", x.seq)
+	if _, _, err := x.h.fileIncoming(x.man, incomingMsg{
+		Chat: "dm_q", ChatName: "Alice", ChatKind: watchScopeDM, ID: id,
+		Sender: "u_alice", SenderName: "Alice", Text: "问题 " + id, At: x.now, Live: true,
+	}); err != nil {
+		x.t.Fatal(err)
+	}
+	x.sp.semanticWg.Wait()
+	return "fake:dm_q:" + id
+}
+
+func (x *watchQuotaHarness) flush(after time.Duration) int {
+	x.t.Helper()
+	x.now = x.now.Add(after)
+	n, err := x.sp.flushDueWatchBatches(x.now)
+	if err != nil {
+		x.t.Fatalf("flush: %v", err)
+	}
+	return n
+}
+
+// actions counts every reply-producing artifact of the rule: model wakes,
+// fixed drafts and fixed direct sends.
+func (x *watchQuotaHarness) actions() (triggers []*Trigger, drafts []*Entry, outs []*OutboxItem) {
+	triggers = watchRuleTriggers(x.sp, x.rule.ID)
+	x.sp.mu.Lock()
+	for _, e := range x.sp.st.Entries {
+		if e.InboxReminder != nil && e.InboxReminder.WatchRuleID == x.rule.ID {
+			drafts = append(drafts, e)
+		}
+	}
+	x.sp.mu.Unlock()
+	for _, o := range x.h.store.outs("conv = ?", "fake:dm_q") {
+		if o.WatchRuleID == x.rule.ID {
+			outs = append(outs, o)
+		}
+	}
+	return triggers, drafts, outs
+}
+
+func (x *watchQuotaHarness) actionCount() int {
+	triggers, drafts, outs := x.actions()
+	return len(triggers) + len(drafts) + len(outs)
+}
+
+// replyOnce delivers the single reply the latest action asks for. Fixed auto
+// sends go out by themselves; the other modes stand in for the model or the
+// human sending through the normal delivery bookkeeping.
+func (x *watchQuotaHarness) replyOnce(tc watchBatchQuotaCase) string {
+	x.t.Helper()
+	triggers, drafts, outs := x.actions()
+	var msgKey string
+	switch {
+	case tc.execMode == watchExecModeFixed && tc.replyMode == watchReplyModeAuto:
+		waitFor(x.t, "fixed auto replies delivered", func() bool {
+			for _, o := range x.h.store.outs("conv = ?", "fake:dm_q") {
+				if o.State != extproto.DeliverySent {
+					return false
+				}
+			}
+			return true
+		})
+		return outs[len(outs)-1].WatchMsgKey
+	case tc.execMode == watchExecModeFixed:
+		msgKey = drafts[len(drafts)-1].InboxReminder.WatchMsgKey
+	default:
+		msgKey = triggers[len(triggers)-1].WatchMsgKey
+	}
+	kind := watchReplyKindApproved
+	if tc.replyMode == watchReplyModeAuto {
+		kind = watchReplyKindAuto
+	}
+	if ok, err := x.sp.recordWatchReplySent(x.rule.ID, msgKey, kind); err != nil || !ok {
+		x.t.Fatalf("record reply for %s: ok=%v err=%v", msgKey, ok, err)
+	}
+	return msgKey
+}
+
+func (x *watchQuotaHarness) replies() int {
+	x.t.Helper()
+	_, total, err := x.sp.watchStatsByWindow([]string{x.rule.ID}, "all")
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	return total.AutoReplied + total.ManualReplied
+}
+
+func (x *watchQuotaHarness) waitHitCount(want int) {
+	x.t.Helper()
+	waitFor(x.t, fmt.Sprintf("HitCount=%d", want), func() bool {
+		x.sp.mu.Lock()
+		defer x.sp.mu.Unlock()
+		_, r := x.sp.watchByIDLocked(x.rule.ID)
+		return r != nil && r.HitCount == want
+	})
+}
+
+func (x *watchQuotaHarness) replyKind(msgKey string) (kind, summary string) {
+	x.t.Helper()
+	if err := x.sp.db.QueryRow(`SELECT reply_kind, summary FROM ext_watch_hits WHERE rule_id=? AND msg_key=?`,
+		x.rule.ID, msgKey).Scan(&kind, &summary); err != nil {
+		x.t.Fatalf("hit %s: %v", msgKey, err)
+	}
+	return kind, summary
+}
+
+// TestWatchBatchMergesEveryExecMode runs every execution mode through the same
+// quiet batch: a burst produces exactly one reply action anchored on the
+// latest message, and the rule counts one reply.
+func TestWatchBatchMergesEveryExecMode(t *testing.T) {
+	for _, tc := range watchBatchQuotaCases {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
+			var last string
+			for i := 0; i < 3; i++ {
+				last = x.send()
+				x.now = x.now.Add(time.Second)
+			}
+			if got := x.actionCount(); got != 0 {
+				t.Fatalf("burst produced %d actions before the quiet deadline", got)
+			}
+			if n := x.flush(3 * time.Second); n != 1 {
+				t.Fatalf("flush handled %d actions, want 1", n)
+			}
+			triggers, drafts, outs := x.actions()
+			if got := len(triggers) + len(drafts) + len(outs); got != 1 {
+				t.Fatalf("burst produced %d actions, want 1 (triggers=%d drafts=%d outs=%d)", got, len(triggers), len(drafts), len(outs))
+			}
+			switch {
+			case len(triggers) == 1:
+				if triggers[0].WatchMsgKey != last || len(triggers[0].WatchBatchMsgs) != 3 || triggers[0].WatchReplyMode != tc.replyMode {
+					t.Fatalf("batch trigger anchor=%q items=%d mode=%q", triggers[0].WatchMsgKey, len(triggers[0].WatchBatchMsgs), triggers[0].WatchReplyMode)
+				}
+				if tc.replyMode == watchReplyModeAuto && !strings.Contains(triggers[0].Text, "collie reply --thread ext:fake:dm_q") {
+					t.Fatalf("auto batch prompt lacks the direct reply route:\n%s", triggers[0].Text)
+				}
+			case len(drafts) == 1:
+				if drafts[0].InboxReminder.WatchMsgKey != last || !strings.Contains(drafts[0].Text, "连发 3 条") {
+					t.Fatalf("fixed draft anchor=%q text=%q", drafts[0].InboxReminder.WatchMsgKey, drafts[0].Text)
+				}
+			default:
+				if outs[0].WatchMsgKey != last || outs[0].ReplyTo != "msg_q_3" || outs[0].Text != "统一答复" {
+					t.Fatalf("fixed send anchor=%q replyTo=%q text=%q", outs[0].WatchMsgKey, outs[0].ReplyTo, outs[0].Text)
+				}
+			}
+			if got := x.replyOnce(tc); got != last {
+				t.Fatalf("reply anchored on %q, want %q", got, last)
+			}
+			waitFor(t, "one recorded reply", func() bool { return x.replies() == 1 })
+			x.waitHitCount(1)
+		})
+	}
+}
+
+// TestWatchReplyQuotaCountsRepliesAndSkipsOverLimit checks the quota for every
+// execution mode, with and without batching: a batch answered once spends one
+// reply, unanswered matches spend nothing, and over-limit matches are skipped
+// and visible in the ledger.
+func TestWatchReplyQuotaCountsRepliesAndSkipsOverLimit(t *testing.T) {
+	for _, batched := range []bool{false, true} {
+		for _, tc := range watchBatchQuotaCases {
+			name := tc.name + "_single"
+			if batched {
+				name = tc.name + "_batched"
+			}
+			t.Run(name, func(t *testing.T) {
+				policy := &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 2, Window: "1h"}}
+				if batched {
+					policy.Batch = WatchBatchPolicy{Mode: watchBatchModeQuiet}
+				}
+				x := newWatchQuotaHarness(t, tc, policy)
+				round := func() []string {
+					var keys []string
+					n := 1
+					if batched {
+						n = 3
+					}
+					for i := 0; i < n; i++ {
+						keys = append(keys, x.send())
+					}
+					if batched {
+						x.flush(3 * time.Second)
+					}
+					return keys
+				}
+
+				// An answered round spends one reply, however many messages it held.
+				round()
+				x.replyOnce(tc)
+				waitFor(t, "first reply", func() bool { return x.replies() == 1 })
+				// A matched round that nobody answers spends nothing.
+				if tc.execMode == watchExecModeLLM {
+					round()
+					if x.replies() != 1 {
+						t.Fatal("unanswered match spent quota")
+					}
+				}
+				round()
+				x.replyOnce(tc)
+				waitFor(t, "second reply", func() bool { return x.replies() == 2 })
+				x.waitHitCount(2)
+
+				before := x.actionCount()
+				blocked := round()
+				if got := x.actionCount(); got != before {
+					t.Fatalf("over-quota round produced %d new actions", got-before)
+				}
+				for _, key := range blocked {
+					kind, summary := x.replyKind(key)
+					if kind != watchReplyQuotaExceeded || !strings.Contains(summary, "已达回复额度（1 小时内最多 2 次）") {
+						t.Fatalf("blocked hit %s kind=%q summary=%q", key, kind, summary)
+					}
+				}
+				if batched {
+					var collecting int
+					if err := x.sp.db.QueryRow(`SELECT COUNT(*) FROM ext_watch_batches WHERE rule_id=? AND status=?`,
+						x.rule.ID, watchBatchStatusCollecting).Scan(&collecting); err != nil || collecting != 0 {
+						t.Fatalf("over-quota messages opened a batch: collecting=%d err=%v", collecting, err)
+					}
+				}
+
+				// Replies leave the rolling window and the rule answers again.
+				x.now = x.now.Add(time.Hour + time.Second)
+				round()
+				if got := x.actionCount(); got != before+1 {
+					t.Fatalf("after the window: %d new actions, want 1", got-before)
+				}
+			})
+		}
+	}
+}
+
+// TestWatchBatchQuotaReachedWhileCollecting covers a reply that spends the
+// last quota while a later batch is still waiting: the flush skips it.
+func TestWatchBatchQuotaReachedWhileCollecting(t *testing.T) {
+	for _, tc := range watchBatchQuotaCases {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{
+				Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet},
+				Quota: WatchQuotaPolicy{Max: 1, Window: "1h"},
+			})
+			x.send()
+			x.flush(3 * time.Second)
+			waiting := []string{x.send(), x.send()}
+			x.replyOnce(tc)
+			waitFor(t, "first reply", func() bool { return x.replies() == 1 })
+			before := x.actionCount()
+			x.flush(3 * time.Second)
+			if got := x.actionCount(); got != before {
+				t.Fatalf("flush past the quota produced %d actions", got-before)
+			}
+			// A queued fixed send already counts, so its followers are refused
+			// on arrival instead of in the flush.
+			if tc.execMode != watchExecModeFixed || tc.replyMode != watchReplyModeAuto {
+				var status string
+				if err := x.sp.db.QueryRow(`SELECT status FROM ext_watch_batches WHERE rule_id=? ORDER BY rowid DESC LIMIT 1`,
+					x.rule.ID).Scan(&status); err != nil || status != watchBatchStatusQuota {
+					t.Fatalf("batch status=%q err=%v", status, err)
+				}
+			}
+			for _, key := range waiting {
+				if kind, _ := x.replyKind(key); kind != watchReplyQuotaExceeded {
+					t.Fatalf("waiting hit %s kind=%q", key, kind)
+				}
+			}
+		})
+	}
+}
+
+func TestWatchBatchModelReplyClaimAllowsOneReply(t *testing.T) {
+	tc := watchBatchQuotaCase{"llm_auto", watchExecModeLLM, watchReplyModeAuto}
+	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
+	x.send()
+	x.send()
+	x.flush(3 * time.Second)
+	triggers := watchRuleTriggers(x.sp, x.rule.ID)
+	if len(triggers) != 1 {
+		t.Fatalf("triggers=%d", len(triggers))
+	}
+	release, err := x.sp.claimWatchBatchReply(triggers[0].ID)
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+	if _, err := x.sp.claimWatchBatchReply(triggers[0].ID); !errors.Is(err, errWatchBatchReplied) {
+		t.Fatalf("second claim err=%v, want errWatchBatchReplied", err)
+	}
+	release()
+	if _, err := x.sp.claimWatchBatchReply(triggers[0].ID); err != nil {
+		t.Fatalf("claim after a failed reply released it: %v", err)
+	}
+
+	// A per-message wake is not a batch and keeps its existing reply rules.
+	single := newWatchQuotaHarness(t, tc, nil)
+	single.send()
+	one := watchRuleTriggers(single.sp, single.rule.ID)
+	for i := 0; i < 2; i++ {
+		if _, err := single.sp.claimWatchBatchReply(one[0].ID); err != nil {
+			t.Fatalf("per-message claim %d: %v", i, err)
+		}
+	}
+}
+
+func TestWatchQuotaPolicyNormalization(t *testing.T) {
+	filter := WatchFilter{Scopes: []string{watchScopeDM}}
+	sem := map[string]any{"exec_mode": watchExecModeFixed, "reply_mode": watchReplyModeAuto, "filter_mode": "exact", "fixed_reply": "x"}
+	p := &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 5}}
+	if err := normalizeWatchWakePolicy(p, watchKindRule, watchActionSemantic, filter, sem, true); err != nil {
+		t.Fatal(err)
+	}
+	if p.Quota.Window != "86400s" || p.Batch.Mode != watchBatchModeOff {
+		t.Fatalf("defaults: %+v", p)
+	}
+	for _, bad := range []WatchQuotaPolicy{{Max: -1}, {Max: 1, Window: "8d"}, {Max: 1, Window: "1.5s"}, {Max: 1, Window: "soon"}} {
+		if err := normalizeWatchWakePolicy(&WatchWakePolicy{Quota: bad}, watchKindRule, watchActionSemantic, filter, sem, true); err == nil {
+			t.Fatalf("accepted quota %+v", bad)
+		}
+	}
+	zero := &WatchWakePolicy{Quota: WatchQuotaPolicy{Window: "1h"}}
+	if err := normalizeWatchWakePolicy(zero, watchKindRule, watchActionSemantic, filter, sem, true); err != nil || zero.Quota != (WatchQuotaPolicy{}) {
+		t.Fatalf("unlimited quota kept a window: %+v err=%v", zero.Quota, err)
+	}
+	if err := normalizeWatchWakePolicy(&WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1}}, watchKindWatch, watchActionWake, filter, nil, true); err == nil {
+		t.Fatal("non-reply rule accepted a reply quota")
+	}
+
+	quotaOnly := &ExtWatchRule{Action: watchActionSemantic, WakePolicy: &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1, Window: "60s"}}}
+	withoutQuota := &ExtWatchRule{Action: watchActionSemantic, WakePolicy: &WatchWakePolicy{}}
+	if watchBatchExecutionPolicyChanged(quotaOnly, withoutQuota) {
+		t.Fatal("changing only the quota cancelled waiting batches")
+	}
+}
+
+func TestWatchQuotaCountsSendsStillInFlight(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	rule := &ExtWatchRule{ID: "w_inflight", WakePolicy: &WatchWakePolicy{Quota: WatchQuotaPolicy{Max: 1, Window: "3600s"}}}
+	check := func() string {
+		tx, err := sp.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		note, err := watchQuotaExceededTx(tx, rule, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return note
+	}
+	if check() != "" {
+		t.Fatal("empty ledger reported over quota")
+	}
+	if err := putOut(sp.db, &OutboxItem{Ref: "o_inflight", Conv: "fake:dm", State: outPending, At: time.Now(), WatchRuleID: rule.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if check() == "" {
+		t.Fatal("a queued direct send did not count against the quota")
+	}
+}

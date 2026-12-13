@@ -63,3 +63,7 @@ Collie 代发飞书前对正文、尾标和附件名称做高置信凭证匹配�
 
 - `go test ./internal/collie -run 'TestExt|TestLarkxFake'`：测试扩展（测试二进制自己当 `ext-fake`）走完整流程；`TestLarkxFake` 用真实的 larkx 包（上游文件 + 自带适配层）和它的假飞书，要设的变量见 `extensions/larkx/README.md`。
 - 界面：开发实例 + `COLLIE_EXT_PASS_ENV=COLLIE_LARKX_FAKE COLLIE_LARKX_FAKE=1`，在「接入」打开飞书扩展，扫码后收件箱出现 2 个示例会话。
+
+## 消息回复规则的合批与额度
+
+「等安静后合并」对所有回复规则生效（固定回复或大模型，自动发出或人工审批），一批只产生一次处理、一条回复：大模型批次在回复接口按批次认领，第二次回复或草稿返回 409；固定回复的直发在命中时就预先生成（读扩展状态必须在事务外），批次结算时才落库发出（`ext_watch_batch.go`，认领在 `ext_watch_batch_maintenance.go`）。回复额度（`wake_policy.quota`）按台账里真正发出的回复计（`reply_kind` 变为 auto/approved 时写 `replied_at`），命中未回复不计，正在发送的直发也先算进去；超限的命中记 `quota_exceeded`，不消耗「只触发一次」。消息回复规则的 `hit_count` 也是回复次数。只改额度不会取消等待中的批次（`ext_watch_quota.go`）。

@@ -1240,14 +1240,14 @@ test("quiet batch payload validates integer bounds and quiet <= max wait", () =>
   }
 });
 
-test("fixed and auto reply always send batch off; sheet exposes only the two approved modes", () => {
+test("quiet batch applies to every exec and reply mode; sheet exposes only the two approved modes", () => {
   const { collieMsgTriggers } = loadEnv("zh");
   const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
   const quiet = { ...draft, batch_mode: "quiet" };
   const autoPayload = collieMsgTriggers.draftToPayload({ ...quiet, reply_mode: "auto" }, "larkx");
-  assert.equal(autoPayload.wake_policy.batch.mode, "off");
+  assert.equal(autoPayload.wake_policy.batch.mode, "quiet");
   const fixedPayload = collieMsgTriggers.draftToPayload({ ...quiet, exec_mode: "fixed", fixed_reply: "ok" }, "larkx");
-  assert.equal(fixedPayload.wake_policy.batch.mode, "off");
+  assert.equal(fixedPayload.wake_policy.batch.mode, "quiet");
 
   const offHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft }));
   assert.ok(offHTML.includes('data-mt-step="batch"'));
@@ -1264,11 +1264,21 @@ test("fixed and auto reply always send batch off; sheet exposes only the two app
   assert.ok(quietHTML.includes('data-mt-field="batch_max_wait"'));
   assert.ok(quietHTML.includes("不同私聊、群聊和话题不会混在一起"));
 
-  const autoHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, reply_mode: "auto" } }));
-  assert.ok(autoHTML.includes("data-mt-batch-mode=\"quiet\" disabled"));
-  assert.ok(autoHTML.includes("固定回复和自动回复仍逐条处理"));
-  assert.ok(!autoHTML.includes("每条命中单独创建一次大模型唤醒"));
-  assert.equal((autoHTML.match(/data-mt-batch-unsupported/g) || []).length, 1);
+  for (const mode of [{ reply_mode: "auto" }, { exec_mode: "fixed", fixed_reply: "ok" }]) {
+    const html = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, ...mode } }));
+    assert.ok(html.includes('data-mt-batch-mode="quiet">'));
+    assert.ok(!html.includes("data-mt-batch-unsupported"));
+    assert.ok(html.includes("每条命中单独处理、单独回复"));
+  }
+});
+
+test("rule edits keep an API-set reply quota", () => {
+  const { collieMsgTriggers } = loadEnv("zh");
+  const quota = { max: 5, window: "3600s" };
+  const draft = collieMsgTriggers.ruleToDraft({ ...rule1, wake_policy: { batch: { mode: "off" }, quota } }, providers1);
+  assert.deepEqual(collieMsgTriggers.draftToPayload({ ...draft, name: "改名" }, "larkx").wake_policy.quota, quota);
+  const plain = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(rule1, providers1), "larkx");
+  assert.equal(Object.hasOwn(plain.wake_policy, "quota"), false);
 });
 
 test("cancelled batch hits retain the original message and a visible reason", () => {
@@ -1277,6 +1287,7 @@ test("cancelled batch hits retain the original message and a visible reason", ()
     ["cancelled_disabled", "规则已停用，未执行"],
     ["cancelled_expired", "规则已过期，未执行"],
     ["cancelled_execution_changed", "执行策略已变更，未执行"],
+    ["quota_exceeded", "已达回复额度，未执行"],
   ]) {
     const html = view.renderHitsPane(sheetState({
       hitsLoaded: true,

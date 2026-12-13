@@ -78,6 +78,7 @@ func migrateExtWatchHits(db *sql.DB) error {
 		{"source_label", `ALTER TABLE ext_watch_hits ADD COLUMN source_label TEXT NOT NULL DEFAULT ''`},
 		{"msg_preview", `ALTER TABLE ext_watch_hits ADD COLUMN msg_preview TEXT NOT NULL DEFAULT ''`},
 		{"created_at", `ALTER TABLE ext_watch_hits ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`},
+		{"replied_at", `ALTER TABLE ext_watch_hits ADD COLUMN replied_at INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, a := range alters {
 		if !cols[a.col] {
@@ -86,7 +87,11 @@ func migrateExtWatchHits(db *sql.DB) error {
 			}
 		}
 	}
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_ext_watch_hits_rule_time ON ext_watch_hits(rule_id, created_at)`)
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_ext_watch_hits_rule_time ON ext_watch_hits(rule_id, created_at)`); err != nil {
+		return err
+	}
+	// The reply quota counts each rule's delivered replies on every match.
+	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_ext_watch_hits_rule_replied ON ext_watch_hits(rule_id, replied_at) WHERE replied_at > 0`)
 	return err
 }
 
@@ -215,7 +220,8 @@ func (sp *Super) listWatchHits(ruleID, verdictFilter, window string, limit int) 
 }
 
 // recordWatchReplySent atomically transitions a hit row's reply_kind from ""
-// to 'auto' or 'approved' after external delivery succeeds.
+// to 'auto' or 'approved' after external delivery succeeds. That transition is
+// the single reply count used by stats, quotas and the rule's HitCount.
 func (sp *Super) recordWatchReplySent(ruleID, msgKey, replyKind string) (bool, error) {
 	if ruleID == "" || msgKey == "" {
 		return false, nil
@@ -223,13 +229,17 @@ func (sp *Super) recordWatchReplySent(ruleID, msgKey, replyKind string) (bool, e
 	if replyKind != watchReplyKindAuto && replyKind != watchReplyKindApproved {
 		return false, fmt.Errorf("invalid watch reply kind %q", replyKind)
 	}
-	res, err := sp.db.Exec(`UPDATE ext_watch_hits SET reply_kind = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind = ''`,
-		replyKind, ruleID, msgKey)
+	res, err := sp.db.Exec(`UPDATE ext_watch_hits SET reply_kind = ?, replied_at = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind = ''`,
+		replyKind, sp.now().UnixMilli(), ruleID, msgKey)
 	if err != nil {
 		return false, err
 	}
-	n, _ := res.RowsAffected()
-	return n > 0, nil
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	go sp.noteWatchReplied(ruleID)
+	return true, nil
 }
 
 // recordWatchReplyFailed makes a terminal fixed-reply delivery failure visible
