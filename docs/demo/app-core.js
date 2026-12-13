@@ -57,7 +57,6 @@ collieApp.register(function* (shared) {
     get reloadToLatest() { return reloadToLatest; },
     get hardReload() { return hardReload; },
     get setSWRegistration() { return setSWRegistration; },
-    get markSWControllerChange() { return markSWControllerChange; },
   };
 
   const $ = (s, el = document) => el.querySelector(s);
@@ -223,22 +222,12 @@ collieApp.register(function* (shared) {
   const glyph = (v) => isLocalRouter(v) ? GLYPHS.collie : !v.is_agent ? GLYPHS.shell : sessionGlyph(v.kind, "cli");
 
   // ───────────────────────────── api
-  // A page left open keeps its old code after the hub is updated, and so does
-  // an installed app's first launch after it (the old cached copy). When the
-  // hub reports a different web app, reload straight away if you haven't
-  // touched the page since it opened or came back to the front and no message
-  // box has text; otherwise offer a reload (once).
+  // An open page may outlive its build. When a service worker controls it,
+  // build headers trigger an update check and the new controller offers the reload.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let webBuild = null;
   let touched = false;
   let swRegistration = null;
-  // A controllerchange has already been observed for this page, so the new
-  // worker has taken over. reloadToLatest must not wait for a second event.
-  let swControllerChanged = false;
-  // registration.update() is asynchronous: its installing/waiting worker does
-  // not exist in the same synchronous tick. This flag covers that gap, so a
-  // reload triggered right after noteBuild waits for the takeover instead of
-  // reloading the old cached shell before the new worker finishes installing.
   let swUpdatePending = false;
   addEventListener("pointerdown", () => { touched = true; }, true);
   addEventListener("keydown", () => { touched = true; }, true);
@@ -257,29 +246,14 @@ collieApp.register(function* (shared) {
   function noteBuild(v) {
     if (!v) return;
     if (webBuild === null) { webBuild = v; return; }
-    if (v !== webBuild) {
-      // Install the waiting worker first so the reload below is served by the
-      // new shell instead of the worker that still controls this page. Mark
-      // the update in flight synchronously: update() only starts its network
-      // fetch on the next microtask, so installing/waiting are still null when
-      // offerReload() runs in this same tick.
-      if (swRegistration?.active) {
-        const pending = swRegistration.update();
-        swUpdatePending = true;
-        if (pending && typeof pending.then === "function") {
-          pending.then(
-            () => { swUpdatePending = false; },
-            (err) => { swUpdatePending = false; console.warn("service worker:", err); },
-          );
-        } else {
-          swUpdatePending = false;
-        }
-      }
-      offerReload();
-    }
+    if (v === webBuild) return;
+    if (!navigator.serviceWorker?.controller) { offerReload(); return; }
+    if (!swRegistration?.active || swUpdatePending || swRegistration.installing || swRegistration.waiting) return;
+    swUpdatePending = true;
+    swRegistration.update().catch((err) => console.warn("service worker:", err))
+      .finally(() => { swUpdatePending = false; });
   }
   function setSWRegistration(registration) { swRegistration = registration || null; }
-  function markSWControllerChange() { swControllerChanged = true; swUpdatePending = false; }
   function offerReload() {
     if (reloading) return;
     if (document.hidden) { reloadDeferredWhileHidden = true; return; }
@@ -289,65 +263,19 @@ collieApp.register(function* (shared) {
     const bar = document.createElement("button");
     bar.id = "update-bar"; bar.type = "button";
     labelUpdateBar(bar);
-    bar.onclick = () => reloadToLatest(bar);
+    bar.onclick = reloadToLatest;
     document.body.append(bar);
     document.body.classList.add("has-update");
   }
   function labelUpdateBar(bar) {
-    const [key, fallback] = bar.disabled
-      ? ["side.hardReloading", "正在刷新到最新版本…"]
-      : ["common.updateAvailableBar", "Duomu 有新版本，点这里刷新"];
-    bar.textContent = globalThis.CollieI18n?.t(key) ?? fallback;
+    bar.textContent = globalThis.CollieI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
   }
-  // One reload in flight: later build notes, bar clicks and controllerchange
-  // events cannot stack a second update bar or reload.
   let reloading = false;
-  const RELOAD_CONTROLLER_TIMEOUT_MS = 2500;
-  const MANUAL_RELOAD_TIMEOUT_MS = 12_000;
-  // Explicit refreshes wait out slow precaching. Reloading while the old
-  // worker still controls the page would just reopen its cached shell.
-  function reloadToLatest(bar) {
+  const HARD_RELOAD_CHECK_TIMEOUT_MS = 2500;
+  function reloadToLatest() {
     if (reloading) return;
     reloading = true;
-    const sw = navigator.serviceWorker;
-    if (!sw?.controller) { location.reload(); return; }
-    const updateInFlight = () => {
-      const active = swRegistration?.active;
-      return swUpdatePending || swRegistration?.installing || swRegistration?.waiting ||
-        (bar && active?.state === "activating" && active !== sw.controller);
-    };
-    if ((!bar && swControllerChanged) || !updateInFlight()) { location.reload(); return; }
-    if (bar) {
-      bar.disabled = true;
-      labelUpdateBar(bar);
-    }
-    const deadline = bar ? performance.now() + MANUAL_RELOAD_TIMEOUT_MS : 0;
-    let settled = false;
-    let timer = 0;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      sw.removeEventListener("controllerchange", finish);
-      if (document.hidden) {
-        reloading = false;
-        reloadDeferredWhileHidden = true;
-        if (bar) {
-          bar.disabled = false;
-          labelUpdateBar(bar);
-        }
-        return;
-      }
-      location.reload();
-    };
-    const onTimeout = () => {
-      if (!bar || !updateInFlight()) { finish(); return; }
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) { finish(); return; }
-      timer = setTimeout(onTimeout, Math.min(RELOAD_CONTROLLER_TIMEOUT_MS, remaining));
-    };
-    timer = setTimeout(onTimeout, RELOAD_CONTROLLER_TIMEOUT_MS);
-    sw.addEventListener("controllerchange", finish);
+    location.reload();
   }
 
   async function hardReload() {
@@ -363,7 +291,7 @@ collieApp.register(function* (shared) {
     } catch (err) { console.warn("clearing static caches:", err); }
     try {
       if (swRegistration?.active) {
-        await Promise.race([swRegistration.update(), sleep(RELOAD_CONTROLLER_TIMEOUT_MS)]);
+        await Promise.race([swRegistration.update(), sleep(HARD_RELOAD_CHECK_TIMEOUT_MS)]);
       }
     } catch (err) { console.warn("checking for a service worker update:", err); }
     location.reload();

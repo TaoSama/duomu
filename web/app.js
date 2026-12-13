@@ -257,10 +257,12 @@ collieApp.register(function* (shared) {
     // This page came from the old copy when a new release takes over.
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      // Let app-core know the takeover already happened, so a reload triggered
-      // from this event does not wait for a second controllerchange.
-      (0, shared.markSWControllerChange)?.();
-      if (had) (0, shared.offerReload)();
+      const worker = navigator.serviceWorker.controller;
+      if (!had || !worker) return;
+      if (worker.state === "activated") { (0, shared.offerReload)(); return; }
+      worker.addEventListener("statechange", () => {
+        if (worker.state === "activated") (0, shared.offerReload)();
+      }, { once: true });
     });
     navigator.serviceWorker.register("/sw.js").then((registration) => {
       (0, shared.setSWRegistration)?.(registration);
