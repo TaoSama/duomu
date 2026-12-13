@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
     get sessionPath() { return sessionPath; },
     get readRow() { return readRow; },
     get archiveProjectSessions() { return archiveProjectSessions; },
+    get pinRow() { return pinRow; },
   };
 
   // ───────────────────────────── the app's own confirm and prompt
@@ -271,7 +272,7 @@ collieApp.register(function* (shared) {
     });
   }
   const changingPin = new Set();
-  async function pinRow(r, pinned) {
+  async function pinRow(r, pinned, { quiet = false } = {}) {
     if (!r.key || changingPin.has(r.key)) return;
     changingPin.add(r.key);
     try {
@@ -291,7 +292,7 @@ collieApp.register(function* (shared) {
         if (r.src === "ext") (0, shared.loadExternal)();
         if (r.src === "hist") (0, shared.loadHistory)();
       }
-      (0, shared.toast)(pinned ? (globalThis.CollieI18n?.t("ctx.pinned") ?? "已置顶") : (globalThis.CollieI18n?.t("ctx.unpinned") ?? "已取消置顶"));
+      if (!quiet) (0, shared.toast)(pinned ? (globalThis.CollieI18n?.t("ctx.pinned") ?? "已置顶") : (globalThis.CollieI18n?.t("ctx.unpinned") ?? "已取消置顶"));
     } finally {
       changingPin.delete(r.key);
     }
@@ -391,7 +392,8 @@ collieApp.register(function* (shared) {
     summary?.focus({ preventScroll: true });
     summary?.scrollIntoView({ block: "nearest" });
   }
-  async function archiveProjectSessions(name, rows) {
+  // title replaces the project wording when a hand-picked selection is archived.
+  async function archiveProjectSessions(name, rows, { title } = {}) {
     const sessions = [...new Map(rows.filter((r) => r.key && r.session && !r.term).map((r) => [r.key, r])).values()];
     if (!sessions.length) {
       (0, shared.toast)(globalThis.CollieI18n?.t("side.archiveProjectEmpty") ?? "项目中没有可归档的会话", "attn");
@@ -402,7 +404,7 @@ collieApp.register(function* (shared) {
       ? (globalThis.CollieI18n?.t("side.archiveProjectClose", { n: sessions.length, panes }) ?? `将逐个归档 ${sessions.length} 个会话；${panes} 个 Codex 窗格会先关闭，正在运行的任务会被中断。`)
       : (globalThis.CollieI18n?.t("side.archiveProjectText", { n: sessions.length }) ?? `将逐个归档 ${sessions.length} 个会话，并同步原生归档状态。`);
     if (!await ask({
-      title: globalThis.CollieI18n?.t("side.archiveProjectTitle", { name }) ?? `归档项目「${name}」？`,
+      title: title ?? globalThis.CollieI18n?.t("side.archiveProjectTitle", { name }) ?? `归档项目「${name}」？`,
       text,
       ok: globalThis.CollieI18n?.t("side.archive") ?? "归档",
       warn: panes > 0,

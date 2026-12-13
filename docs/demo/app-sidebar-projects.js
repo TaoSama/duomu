@@ -18,6 +18,7 @@ collieApp.register(function* (shared) {
     get archiveProject() { return archiveProject; },
     get toggleProjectPin() { return toggleProjectPin; },
     get markAllRead() { return markAllRead; },
+    get markRowsRead() { return markRowsRead; },
     get derivedOpen() { return derivedOpen; },
     get setDerivedOpen() { return setDerivedOpen; },
     get renderProjectGroup() { return renderProjectGroup; },
@@ -192,11 +193,14 @@ collieApp.register(function* (shared) {
   // and search filters; each row reuses the shared seen + mark-clear path.
   async function markAllRead() {
     const scope = shared.sideVisibleRows || shared.sideAllRows || [];
-    const unread = scope.filter((r) => isRowUnread(r) && (r.key || (r.src === "pane" && r.status === "done")));
+    const unread = scope.filter((r) => isRowUnread(r) && !r.offlineCache && (r.key || (r.src === "pane" && r.status === "done")));
     if (!unread.length) {
       (0, shared.toast)(t("side.noUnread", "当前无未读会话"));
       return;
     }
+    await markRowsRead(unread);
+  }
+  async function markRowsRead(unread) {
     const undoKeys = [];
     for (const row of unread) {
       const undoKey = await shared.readRow(row);
@@ -227,6 +231,32 @@ collieApp.register(function* (shared) {
 
   const tSide = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
 
+  // The computer a project lives on, as a dot and its name: green while it is
+  // up, hollow while its sessions are only the last cached view.
+  function projectMachineHTML(g) {
+    if ((shared.state?.machines || []).length < 2) return g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : "";
+    const up = (0, shared.machineOnline)(g.machine);
+    const name = (0, shared.machineName)(g.machine);
+    const tip = up ? name : tSide("side.machineOfflineCached", `${name} 离线，显示上次的缓存`, { name });
+    return `<span class="proj-machine${up ? "" : " offline"}" title="${(0, shared.esc)(tip)}"><span class="dot ${up ? "online" : "offline"}"></span><span class="pm-name">${(0, shared.esc)(name)}</span></span>`;
+  }
+  // How many sessions a project holds, led by the marks of the agents running
+  // them (most used first, at most three).
+  const PROJECT_AGENT_MARKS = 3;
+  function projectAgentsHTML(rows) {
+    if (!rows.length) return "";
+    const byKind = new Map();
+    for (const r of rows) {
+      const k = r.bucket === "term" || r.term ? "term" : (0, shared.shortKind)(r.kind) || "agent";
+      byKind.set(k, (byKind.get(k) || 0) + 1);
+    }
+    const kinds = [...byKind].sort((a, b) => b[1] - a[1]);
+    const label = (k) => k === "term" ? tSide("launch.shell", "终端") : (shared.SIDE_KINDS.find(([v]) => v === k)?.[1] || k);
+    const tip = tSide("side.projectSessions", `${rows.length} 个会话`, { n: rows.length }) + "：" + kinds.map(([k, n]) => `${label(k)} ${n}`).join(" · ");
+    const marks = kinds.slice(0, PROJECT_AGENT_MARKS).map(([k]) => `<span class="pa-mark">${(0, shared.sessionGlyph)(k === "term" ? "shell" : k)}</span>`).join("");
+    return `<span class="proj-agents" title="${(0, shared.esc)(tip)}" aria-label="${(0, shared.esc)(tip)}"><span class="pa-marks" aria-hidden="true">${marks}</span><span class="pa-n">${rows.length}</span></span>`;
+  }
+
   // A live project group: root sessions plus a foldable worktree-derived group.
   function renderProjectGroup(g, ctx) {
     const { query, rows, sideFold, endedRank, extAll, recentN } = ctx;
@@ -249,8 +279,6 @@ collieApp.register(function* (shared) {
     const pinLabel = tSide(g.pinned ? "side.unpinProject" : "side.pinProject", g.pinned ? "取消置顶项目" : "置顶项目");
     const archLabel = tSide("side.archiveProject", "归档项目");
     const archiveBusy = archivingProjects.has(g.key) ? 'aria-busy="true" disabled' : "";
-    const pinMark = g.pinned
-      ? `<span class="proj-pin-mark" title="${(0, shared.esc)(tSide("side.pinnedProjectMark", "已置顶项目"))}">${shared.ico("pin")}</span>` : "";
     const acts = `<span class="proj-acts">
       <button type="button" class="proj-act-btn${g.pinned ? " on" : ""}" data-proj-pin="${(0, shared.esc)(g.key)}" title="${(0, shared.esc)(pinLabel)}" aria-label="${(0, shared.esc)(pinLabel)}" aria-pressed="${g.pinned ? "true" : "false"}">${shared.ico("pin")}</button>
       <button type="button" class="proj-act-btn danger-hover" data-proj-archive="${(0, shared.esc)(g.key)}" title="${(0, shared.esc)(archLabel)}" aria-label="${(0, shared.esc)(archLabel)}" ${archiveBusy}>${shared.ico("archive")}</button>
@@ -265,7 +293,7 @@ collieApp.register(function* (shared) {
       <ul class="list">${derived.map((r) => r.html).join("")}</ul>
     </details>` : "";
     return `<details class="group proj" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
-      <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}><h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${pinMark}${g.rows.length ? `<span class="count">${(0, shared.esc)(g.rows.length)}</span>` : ""}</h2>${acts}</summary>
+      <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}><h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}</summary>
       <ul class="list">${shownRows.map((r) => r.html).join("")}${more}</ul>
       ${derivedHTML}
     </details>`;

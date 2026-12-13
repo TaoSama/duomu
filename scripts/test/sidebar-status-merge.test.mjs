@@ -139,6 +139,9 @@ function createRuntime({
     draftMissingFromLists: () => false,
     scheduleDraftPrune() {},
     sharePicker: { refresh() {} },
+    // The offline cache and multi-select live in their own modules (covered by sidebar-offline tests and the browser check).
+    withOfflineCache: (rows) => rows,
+    syncSideSelect() {},
     // Real Feishu partition module so synthetic-task eligibility exercises the
     // same visibility/fade/pin predicates as production, not a test stub.
     partitionLarkTaskRows: lark.partitionLarkTaskRows,
@@ -917,4 +920,30 @@ test("a saved filter keeps a known idle machine selected and visible with no row
   assert.doesNotMatch(chips, /data-view="all" class="on"/);
   // The offline machine still carries its status dot.
   assert.match(chips, /data-view="m:host-a"[^>]*>[\s\S]*?<span class="dot offline"><\/span>/);
+});
+
+test("Collie-sent rows end their subtitle with the time, like every other session row", () => {
+  const agents = [
+    { pane_id: "p-w", workspace_id: "w1", workspace_number: 1, name: "fix-it", kind: "codex", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-w", topic: "Fix it" },
+    { pane_id: "p-root", workspace_id: "w2", workspace_number: 2, name: "root", kind: "claude", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-root" },
+    { pane_id: "p-kid", workspace_id: "w3", workspace_number: 3, name: "kid", kind: "codex", status: "working", human_at: iso(25), cwd: "/r", is_agent: true, machine: "", session: "s-kid" },
+  ];
+  const workers = [{ name: "fix-it", pane_id: "p-w", kind: "codex", status: "working", created_at: iso(20) }];
+  const leaders = [
+    { id: "L1", pane: "p-root", title: "Goal Root", machine_name: "hub", alias: "cc", created_at: iso(10) },
+    { id: "L2", parent: "L1", pane: "p-kid", title: "Child", machine_name: "hub", alias: "cx", created_at: iso(12) },
+  ];
+  const hist = [{ id: "h1", kind: "claude", ended: iso(30), human_at: iso(12), cwd: "/r", machine: "", session: "sh1" }];
+  const rt = createRuntime({ agents, workers, leaders, hist, sideView: "all" });
+  const html = rt.render();
+  const subOf = (id) => {
+    const at = html.indexOf(`data-row="${id}"`);
+    return html.slice(at).match(/<div class="sub">([\s\S]*?)<\/div>/)?.[1] || "";
+  };
+  // The same plain "· time" tail, with no element of its own and nothing in front.
+  assert.match(subOf("h:h1"), /^[^<]* · 1m$/);
+  assert.match(subOf("p-w"), /^[^<]* · 1m$/);
+  assert.match(subOf("p-root"), /^hub · cc · 1m<span class="leader-owner">/);
+  assert.match(subOf("p-kid"), /^hub · cx · 1m$/);
+  assert.doesNotMatch(html, /owned-ago/);
 });

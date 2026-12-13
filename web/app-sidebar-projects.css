@@ -85,15 +85,6 @@
 /* Project summary keeps the title and its pin/archive actions on one line. */
 .group.proj > summary { position: relative; display: flex; align-items: center; }
 .group.proj > summary h2 { flex: 1; min-width: 0; }
-.proj-pin-mark {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  margin-left: 5px;
-  color: var(--pin);
-}
-.proj-pin-mark svg { width: 12px; height: 12px; }
-.proj-pin-mark .pin-body { fill: color-mix(in srgb, currentColor 24%, transparent); }
 .proj-acts {
   display: inline-flex;
   align-items: center;
@@ -106,6 +97,36 @@
 }
 .group.proj > summary:hover .proj-acts,
 .group.proj > summary:focus-within .proj-acts { opacity: 1; pointer-events: auto; }
+/* the pin stays in view on every project; archive still waits for a pointer */
+.proj-acts:has([data-proj-pin]) { opacity: 1; pointer-events: auto; }
+@media not (pointer: coarse) {
+  /* the pin holds the far right, so archive appearing on hover opens to its
+     left and never slides under a pointer aimed at the pin */
+  .proj-act-btn[data-proj-pin] { order: 1; }
+  .group.proj > summary:not(:hover, :focus-within) .proj-act-btn[data-proj-archive] { display: none; }
+}
+/* the computer a project is on: a tinted tag with its status dot */
+.proj-machine {
+  display: inline-flex; align-items: center; gap: 3px; flex: 0 4 auto; min-width: 0; margin-left: 5px; padding: 0 5px; height: 20px; overflow: hidden; white-space: nowrap;
+  border-radius: 999px; background: color-mix(in srgb, var(--ok) 10%, transparent); color: color-mix(in srgb, var(--ok) 72%, var(--fg));
+  font-size: var(--fs-small); font-weight: var(--fw-normal);
+}
+.proj-machine .dot { flex: none; width: 6px; height: 6px; margin: 0; }
+.proj-machine .pm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* the name keeps its width up to half the row; the computer tag gives way first */
+.group.proj > summary .gname { flex: 0 0 auto; max-width: 50%; }
+.proj-machine.offline { background: var(--bg-3); color: var(--t-meta); }
+.proj-machine.offline .dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--fg-3); opacity: 1; }
+/* how many sessions, led by the marks of the agents running them */
+.proj-agents {
+  display: inline-flex; align-items: center; gap: 3px; flex: none; margin-left: 5px; padding: 0 5px 0 3px; height: 20px;
+  border-radius: 999px; background: var(--bg-3); color: var(--t-secondary);
+  font-size: var(--fs-small); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums;
+}
+.pa-marks { display: inline-flex; }
+.pa-mark { display: grid; place-items: center; width: 14px; height: 14px; margin-left: -4px; border-radius: 50%; background: var(--bg); box-shadow: 0 0 0 1.5px var(--bg-3); }
+.pa-mark:first-child { margin-left: 0; }
+.pa-mark svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2.4; }
 .proj-act-btn {
   display: grid;
   place-items: center;
@@ -191,3 +212,6 @@
   .side-search-field input { font-size: var(--fs-lead); }
   .derived-group > summary { min-height: 44px; }
 }
+
+/* 需要你 leads with a small hand in the attention color */
+.group h2 .grp-ico { align-self: center; width: 13px; height: 13px; margin: -2px 5px -2px 0; color: var(--attn); }

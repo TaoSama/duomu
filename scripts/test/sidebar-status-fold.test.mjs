@@ -85,6 +85,10 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     scheduleDraftPrune: () => {},
     rememberShareTargets: () => {},
     sharePicker: { refresh() {} },
+    // The offline cache and multi-select live in their own modules (covered by sidebar-offline tests and the browser check).
+    withOfflineCache: (rows) => rows,
+    syncSideSelect() {},
+    sessionGlyph: (k) => `<i>${k}</i>`,
     // The Feishu task folder lives in its own module; stub an empty partition
     // so the status-fold tests exercise only the pre-existing grouping logic.
     partitionLarkTaskRows: () => ({ live: [], ended: [], pinnedOrphans: [], movedIds: new Set() }),
@@ -130,13 +134,13 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     sideVisibleRows: rows,
     isRowUnread: (r) => !!r?.mark?.unread || (r?.src === "pane" && r?.status === "done"),
     isSideComposing: () => false,
-    // Test double preserving the data-fold shell, pin mark and derived group;
+    // Test double preserving the data-fold shell, pin state and derived group;
     // full rendering is covered by sidebar-projects + browser tests.
     renderProjectGroup: (g, ctx = {}) => {
       const fk = "p:" + g.key;
       const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : false;
       const q = ctx.query || "";
-      const pinMark = g.pinned ? '<span class="proj-pin-mark"></span>' : "";
+      const pinMark = `<button class="proj-act-btn${g.pinned ? " on" : ""}" data-proj-pin></button>`;
       const derived = g.derivedRows || [];
       const derivedExpanded = ctx.query ? true : !!saved.sideDerivedOpen?.[g.key];
       const derivedHTML = derived.length ? `<details class="derived-group" ${derivedExpanded ? "open" : ""}><ul class="list">${derived.map((r) => r.html).join("")}</ul></details>` : "";
@@ -243,7 +247,7 @@ test("cold groups use independent counts and cursors without changing the CLI ch
   assert.deepEqual(f.parseDetails()["status:stopped"], { dflt: "1", open: false });
   assert.equal(f.parseDetails()["status:archived"], undefined);
   assert.match(f.elements["#side-groups"].innerHTML, /已停止<\/span><span class="count">22/);
-  assert.match(f.elements["#side-only"].innerHTML, /Codex <span class="k">2/);
+  assert.match(f.elements["#side-only"].innerHTML, /aria-label="Codex 2"/);
   f.clickGroupSummary("status:stopped");
   assert.deepEqual(f.loads, ["stopped"]);
   assert.equal(f.parseDetails()["status:stopped"].open, true);
@@ -501,11 +505,11 @@ test("worktree-derived sessions fold under their repository and remember the ope
   assert.match(reopened, /\bopen\b/);
 });
 
-test("pinned projects sort first and carry the pin mark", () => {
+test("pinned projects sort first and show their pin on", () => {
   const f = createSidebarFixture({ sideProjects: { "\na": { p: true } } });
   f.renderSessions();
   const html = f.elements["#side-groups"].innerHTML;
-  assert.match(html, /proj-pin-mark/);
+  assert.match(html, /class="proj-act-btn on" data-proj-pin/);
   const posA = html.indexOf('data-fold="p:\na"');
   const posB = html.indexOf('data-fold="p:\nb"');
   assert.ok(posA >= 0 && posB >= 0 && posA < posB);

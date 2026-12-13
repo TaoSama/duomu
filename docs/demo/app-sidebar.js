@@ -79,7 +79,9 @@ collieApp.register(function* (shared) {
     const mutedSide = globalThis.CollieI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）";
     const label = status === "muted-wait" ? mutedSide : (shared.STATUS_LABEL[status] || status);
     const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
-    return { name, sub: status === "muted-wait" || (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, git: v.is_agent ? v.git : undefined, scheduled: v.scheduled };
+    const sentAgo = owned ? (0, shared.ago)(worker?.created_at) : "";
+    const shownSub = [status === "muted-wait" || (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, sentAgo].filter(Boolean).join(" · ");
+    return { name, sub: shownSub, glyph: (0, shared.glyph)(v), owned, dot, git: v.is_agent ? v.git : undefined, scheduled: v.scheduled };
   }
 
   const localMachineLabel = () => globalThis.CollieI18n?.t("side.localMachine") ?? "本机";

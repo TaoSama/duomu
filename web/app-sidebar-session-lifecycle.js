@@ -241,7 +241,9 @@ collieApp.register(function* (shared) {
       ...groups,
     ];
   }
-  const sessionGroupTitle = (g, count, icon = g.project ? shared.FOLDER_SVG : "", chevron = "") =>
+  const GROUP_ICONS = { attn: "hand" };
+  const groupIcon = (g) => g.project ? shared.FOLDER_SVG : GROUP_ICONS[g.key] ? (0, shared.ico)(GROUP_ICONS[g.key], "gico grp-ico") : "";
+  const sessionGroupTitle = (g, count, icon = groupIcon(g), chevron = "") =>
     `<h2>${icon}<span class="gname">${(0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${g.countHTML ? g.countHTML : count ? `<span class="count">${(0, shared.esc)(count)}</span>` : ""}${chevron}</h2>`;
 
   // A Feishu worker whose pane was reclaimed still sits in the 2-minute fade
@@ -355,7 +357,7 @@ collieApp.register(function* (shared) {
       return endedRow;
     }
     if (!worker.conv_name) return row;
-    const presentation = { ...row.presentation, sub: [worker.conv_name, extStateLabel(worker.status)].filter(Boolean).join(" · ") };
+    const presentation = { ...row.presentation, sub: [worker.conv_name, extStateLabel(worker.status), (0, shared.ago)(worker.created_at)].filter(Boolean).join(" · ") };
     return { ...row, presentation, html: (0, shared.sideSessionHTML)(presentation, {
       id: row.id, key: row.key || "", pinned: !!row.pinned, archived: !!row.archived,
       active: !!row.active, href: row.href, attrs: row.attrs, unread,
@@ -445,7 +447,7 @@ collieApp.register(function* (shared) {
       if (!row?.presentation) continue;
       row.presentation.name = run.title;
       row.presentation.owned = true;
-      row.presentation.sub = [run.machine_name, run.alias || run.primitive].filter(Boolean).join(" · ");
+      row.presentation.sub = [run.machine_name, run.alias || run.primitive, (0, shared.ago)(run.created_at || run.started_at)].filter(Boolean).join(" · ");
       row.html = renderSideRowHTML(row, { inMergedStatus: inMerged(row) });
       row._leaderRendered = true;
       byRun.set(run.id, { run, row, children: [] });
@@ -490,7 +492,7 @@ collieApp.register(function* (shared) {
     shared.$(`[data-leader-tree="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   });
   function renderSessions() {
-    const all = sideRows().filter((r) => !isCollieArchived(r));
+    const all = (0, shared.withOfflineCache)(sideRows().filter((r) => !isCollieArchived(r)), renderSideRowHTML);
     lastRows = all;
     readOnOpen(all);
     sideByRow = new Map(all.filter((r) => r.kind || r.term).map((r) => [r.id, r]));
@@ -599,7 +601,8 @@ collieApp.register(function* (shared) {
     const kinds = shared.SIDE_KINDS.filter(([v]) => nKind[v] || v === sideKind);
     const chipsHTML = kinds.length < 2 && !sideKind ? "" : kinds.map(([v, label]) => {
       const text = v === "term" ? (globalThis.CollieI18n?.t("launch.shell") ?? label) : label;
-      return `<button type="button" data-kind="${v}" class="${v === sideKind ? "on" : ""}">${(0, shared.esc)(text)} <span class="k">${nKind[v] || 0}</span></button>`;
+      const mark = (0, shared.sessionGlyph)(v === "term" ? "shell" : v);
+      return `<button type="button" data-kind="${v}" class="${v === sideKind ? "on" : ""}" title="${(0, shared.esc)(text)}" aria-label="${(0, shared.esc)(`${text} ${nKind[v] || 0}`)}"><span class="kmark" aria-hidden="true">${mark}</span><span class="k">${nKind[v] || 0}</span></button>`;
     }).join("");
 
     const tSide = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
@@ -697,7 +700,7 @@ collieApp.register(function* (shared) {
       searchInput.value = shared.sideQuery;
     }
     if (searchClear) searchClear.hidden = !shared.sideQuery;
-    const unreadRows = visibleRows.filter((r) => (0, shared.isRowUnread)(r));
+    const unreadRows = visibleRows.filter((r) => (0, shared.isRowUnread)(r) && !r.offlineCache);
     const batchBtn = (0, shared.$)("#side-batch-read"), batchDot = (0, shared.$)("#side-batch-unread-dot");
     if (batchBtn) {
       const n = unreadRows.length;
@@ -716,6 +719,7 @@ collieApp.register(function* (shared) {
     if (views._html !== viewHTML) views.innerHTML = views._html = viewHTML;
     if (bar._html !== chipsHTML) bar.innerHTML = bar._html = chipsHTML;
     bar.hidden = !chipsHTML;
+    (0, shared.syncSideSelect)();
     shared.sharePicker.refresh();
   }
   // Look up the open session again in a moment (a few times at most).

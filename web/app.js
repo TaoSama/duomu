@@ -199,6 +199,7 @@ collieApp.register(function* (shared) {
   }
   async function dropSnap(all) {
     shared.store.del(SNAP_KEY);
+    (0, shared.clearOfflineCache)();
     shared.olderPrefetch.cancel();
     shared.inboxOlderPrefetch.cancel();
     shared.devSeq++;

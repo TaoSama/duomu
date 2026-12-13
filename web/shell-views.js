@@ -46,16 +46,22 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
+          <button type="button" class="icon-btn side-select-btn" id="side-select-btn" title="多选" data-i18n-title="side.select" data-i18n-aria="side.select" aria-label="多选" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 5 2 2 4-4m-6 9 2 2 4-4m-6 9 2 2 4-4m3-11h9m-9 7h9m-9 7h9"/></svg>
+          </button>
           <button type="button" class="icon-btn side-batch-read" id="side-batch-read" title="全部标为已读" data-i18n-title="side.markAllRead" data-i18n-aria="side.markAllRead" aria-label="全部标为已读">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
             <span class="unread-dot" id="side-batch-unread-dot" hidden></span>
           </button>
         </div>
-        <div class="side-views" id="side-view"></div>
-        <div class="side-chips" id="side-only" hidden></div>
+        <div class="side-filter-row">
+          <div class="side-views" id="side-view"></div>
+          <div class="side-chips" id="side-only" hidden></div>
+        </div>
       </div>
       <div id="side-groups"></div>
     </div>
+    <div class="side-select-bar" id="side-select-bar" role="toolbar" aria-label="多选操作" hidden></div>
 
     <div class="local-app" id="local-app" hidden>
       <a href="#" id="local-app-open"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2.5"/><path d="M3 8h18M8 21h8"/></svg><span data-i18n="side.localAppOpen">在 Duomu app 中打开</span></a>
