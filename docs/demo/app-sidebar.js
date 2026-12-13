@@ -36,12 +36,16 @@ collieApp.register(function* (shared) {
     const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(archLbl)}" aria-label="${(0, shared.esc)(archLbl)}">${shared.CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${readBtn}${pinBtn}${archBtn}</span>`;
   };
-  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subHTML = "", subAccessory = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false }) {
+  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subHTML = "", subAccessory = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false, gitLine = false }) {
     const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
     const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">${(0, shared.esc)(byCollie)}</span>` : nameHTML;
     const tag = href ? "a" : "button";
-    const classes = `${row.navIcon ? "nav-item" : "item"}${row.ended ? " ended" : ""}${active ? " active" : ""}${statusUnread ? " status-unread" : ""}`;
-    return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name)}">
+    const gitTitle = gitLine ? "\n" + [
+      "worktree " + row.git.worktree,
+      row.git.detached ? "detached HEAD · " + row.git.detached : row.git.branch,
+    ].join("\n") : "";
+    const classes = `${row.navIcon ? "nav-item" : "item"}${gitLine ? " item-with-git" : ""}${row.ended ? " ended" : ""}${active ? " active" : ""}${statusUnread ? " status-unread" : ""}`;
+    return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name + gitTitle)}">
       ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
       <span class="body"><div class="name">${name}</div><div class="sub">${subHTML || (0, shared.esc)(sub)}${subAccessory}</div></span>
       ${end}</${tag}>`;
@@ -53,12 +57,13 @@ collieApp.register(function* (shared) {
     const query = shared.sideQuery?.trim();
     const highlightedName = nameHTML ?? (query ? (0, shared.highlightSide)(row.name) : undefined);
     const highlightedSub = subHTML ?? (query ? (0, shared.highlightSide)(row.sub) : undefined);
+    const git = row.git ? (0, shared.sessionGitHTML)(row.git) : "";
     const item = tree && row.owned
-      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, statusUnread, nameHTML: highlightedName, subHTML: highlightedSub, subAccessory: `<span class="leader-owner">${(0, shared.esc)(byCollie)}</span>` })
-      : sessionRowHTML(row, { href, attrs, active, statusUnread, nameHTML: highlightedName, subHTML: highlightedSub });
-    const classes = `${acts ? "srow" : ""}${pinned ? " is-pinned" : ""}`;
-    if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${acts}${tree.toggle}</div>${tree.list}</li>`;
-    return `<li class="${classes}">${item}${acts}</li>`;
+      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub, subAccessory: `<span class="leader-owner">${(0, shared.esc)(byCollie)}</span>` })
+      : sessionRowHTML(row, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub });
+    const classes = `${acts || git ? "srow" : ""}${git ? " srow-with-git" : ""}${pinned ? " is-pinned" : ""}`;
+    if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${git}${acts}${tree.toggle}</div>${tree.list}</li>`;
+    return `<li class="${classes}">${item}${git}${acts}</li>`;
   }
   function panePresentation(v) {
     const where = (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
@@ -74,7 +79,7 @@ collieApp.register(function* (shared) {
     const mutedSide = globalThis.CollieI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）";
     const label = status === "muted-wait" ? mutedSide : (shared.STATUS_LABEL[status] || status);
     const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
-    return { name, sub: status === "muted-wait" || (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, scheduled: v.scheduled };
+    return { name, sub: status === "muted-wait" || (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, git: v.is_agent ? v.git : undefined, scheduled: v.scheduled };
   }
 
   const localMachineLabel = () => globalThis.CollieI18n?.t("side.localMachine") ?? "本机";
