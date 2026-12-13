@@ -3,7 +3,6 @@ package collie
 import (
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -607,13 +606,32 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 		return nil, true, errSemanticUnavailable
 	}
 	cp.UpdatedAt = now
-	if err := writeWatchRule(sp.db, cp); err != nil {
+	executionChanged := watchBatchExecutionPolicyChanged(cur, cp)
+	cancelReason, cancelReplyKind := "", ""
+	switch {
+	case !cp.Enabled:
+		cancelReason, cancelReplyKind = watchBatchCancelDisabled, watchReplyCancelledDisabled
+	case executionChanged:
+		cancelReason, cancelReplyKind = watchBatchCancelExecutionChanged, watchReplyCancelledChanged
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
 		return nil, true, err
 	}
-	if spec.Enabled != nil && !*spec.Enabled {
-		if err := cancelPendingWatchBatches(sp.db, cp.ID, now); err != nil {
-			log.Printf("watch %s: cancel pending batches after disable: %v", cp.ID, err)
+	defer func() { _ = tx.Rollback() }()
+	if err := writeWatchRule(tx, cp); err != nil {
+		return nil, true, err
+	}
+	if cancelReason != "" {
+		if err := cancelPendingWatchBatchesTx(tx, cp.ID, cancelReason, cancelReplyKind, now); err != nil {
+			return nil, true, err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, true, err
+	}
+	if cancelReason != "" {
+		sp.watchBatchWake()
 	}
 	sp.watches[idx] = cp
 	sp.changed()

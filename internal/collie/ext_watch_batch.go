@@ -17,10 +17,8 @@ const (
 	watchBatchStatusBlocked    = "blocked_permission"
 	watchBatchStatusCancelled  = "cancelled_disabled"
 
-	watchBatchFlushQuiet    = "quiet"
-	watchBatchFlushMaxWait  = "max_wait"
-	watchBatchFlushMessages = "max_messages"
-	watchBatchFlushChars    = "max_chars"
+	watchBatchFlushQuiet   = "quiet"
+	watchBatchFlushMaxWait = "max_wait"
 
 	watchBatchDueLimit = 50
 )
@@ -208,12 +206,6 @@ func loadWatchBatchItemsTx(tx *sql.Tx, batchID string) ([]watchBatchItem, error)
 	return items, nil
 }
 
-func watchBatchItemTotalsTx(tx *sql.Tx, batchID string) (count, chars int, err error) {
-	err = tx.QueryRow(`SELECT COUNT(*),COALESCE(SUM(chars),0) FROM ext_watch_batch_items WHERE batch_id=?`, batchID).
-		Scan(&count, &chars)
-	return count, chars, err
-}
-
 func (b *watchBatchRecord) flushReason(now time.Time) string {
 	if !now.Before(b.OpenedAt.Add(b.MaxWait)) {
 		return watchBatchFlushMaxWait
@@ -221,8 +213,8 @@ func (b *watchBatchRecord) flushReason(now time.Time) string {
 	return watchBatchFlushQuiet
 }
 
-// enqueueWatchBatchTx persists one already-classified hit. It may flush an
-// expired previous batch or a full batch in the same transaction.
+// enqueueWatchBatchTx persists one already-classified hit. A batch that has
+// reached its deadline closes before the new event is assigned to the next one.
 func (sp *Super) enqueueWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged map[string]*Thread,
 	rule *ExtWatchRule, ev IngressEvent, summary string, latencyMs int64, effectiveMode string,
 	now time.Time, convSnapshot map[string]bool) error {
@@ -247,24 +239,6 @@ func (sp *Super) enqueueWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged 
 			return err
 		}
 		batch = nil
-	}
-	if batch != nil {
-		count, chars, err := watchBatchItemTotalsTx(tx, batch.ID)
-		if err != nil {
-			return err
-		}
-		// Close a full batch only when another message needs room. Reaching
-		// exactly the cap does not shorten B's quiet/max-wait deadline.
-		if count >= watchBatchMaxMessages || chars >= watchBatchMaxChars {
-			reason := watchBatchFlushMessages
-			if count < watchBatchMaxMessages {
-				reason = watchBatchFlushChars
-			}
-			if err := flush(batch, reason); err != nil {
-				return err
-			}
-			batch = nil
-		}
 	}
 	if batch == nil {
 		id, err := newWatchBatchID()
@@ -370,8 +344,8 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, staged map[string]*Thread,
 	return trig, nil
 }
 
-// flushDueWatchBatches is driven by the regular scheduler. Due work lives in
-// SQLite, so a hub restart needs no in-memory timer reconstruction.
+// flushDueWatchBatches is driven by the independent deadline scheduler. Due
+// work lives in SQLite, so a hub restart needs no in-memory timer reconstruction.
 func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 	if sp == nil || sp.db == nil || sp.st == nil {
 		return 0, nil
@@ -403,7 +377,7 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 		sp.st.Seq = prevSeq
 	}
 	rows, err := tx.Query(`SELECT `+watchBatchColumns+` FROM ext_watch_batches
-		WHERE status=? AND due_at<=? ORDER BY due_at LIMIT ?`,
+		WHERE status=? AND due_at<=? ORDER BY due_at,opened_at,rowid LIMIT ?`,
 		watchBatchStatusCollecting, now.UnixMilli(), watchBatchDueLimit)
 	if err != nil {
 		rollback()
@@ -441,6 +415,24 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 	staged := map[string]*Thread{}
 	for _, b := range batches {
 		if b.Status != watchBatchStatusCollecting || b.DueAt.After(now) {
+			continue
+		}
+		_, current := sp.watchByIDLocked(b.RuleID)
+		cancelReason, cancelReplyKind := "", ""
+		switch {
+		case current != nil && !current.ExpiresAt.IsZero() && !now.Before(current.ExpiresAt):
+			cancelReason, cancelReplyKind = watchBatchCancelExpired, watchReplyCancelledExpired
+		case current == nil || !current.Enabled:
+			cancelReason, cancelReplyKind = watchBatchCancelDisabled, watchReplyCancelledDisabled
+		case watchBatchExecutionPolicyChanged(current, &b.Rule):
+			cancelReason, cancelReplyKind = watchBatchCancelExecutionChanged, watchReplyCancelledChanged
+		}
+		if cancelReason != "" {
+			if err := cancelPendingWatchBatchesTx(tx, b.RuleID, cancelReason, cancelReplyKind, now); err != nil {
+				rollback()
+				sp.mu.Unlock()
+				return 0, err
+			}
 			continue
 		}
 		trig, err := sp.flushWatchBatchTx(tx, staged, b, now, b.flushReason(now), snapshot)

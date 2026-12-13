@@ -227,6 +227,9 @@ func TestWatchBatchPolicyValidationAndReplySelection(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "最长等待") {
 		t.Fatalf("quiet > maxWait error=%v", err)
 	}
+	if d, err := parseWatchBatchDelay("36028797018963971", 0); err == nil {
+		t.Fatalf("oversized integer seconds wrapped to duration %s", d)
+	}
 
 	autoSem := map[string]any{"exec_mode": watchExecModeLLM, "reply_mode": watchReplyModeAuto, "filter_mode": "exact"}
 	autoPolicy := &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}}
@@ -255,7 +258,7 @@ func TestWatchBatchSurvivesRestartThroughSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp2 := &Super{s: sp.s, db: sp.db, dir: dir, st: st, nowFn: func() time.Time { return now }}
+	sp2 := &Super{s: sp.s, db: sp.db, dir: dir, st: st, watches: sp.watches, nowFn: func() time.Time { return now }}
 	now = base.Add(3 * time.Second)
 	sp2.nowFn = func() time.Time { return now }
 	if n, err := sp2.flushDueWatchBatches(now); err != nil || n != 1 {

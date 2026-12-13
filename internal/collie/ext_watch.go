@@ -2167,6 +2167,9 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	takenOver = true
 	wake, notify, _ := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
+	if v7Rule && verdict == watchActionWake {
+		sp.watchBatchWake()
+	}
 	if fixedAutoSend != nil && sp.s != nil && sp.s.ext != nil {
 		sp.s.ext.publishFixedWatchReply(fixedAutoSend, cfg.FixedReply)
 	}
@@ -2310,6 +2313,12 @@ func (sp *Super) housekeepWatchesLocked(now time.Time) {
 					log.Printf("watch: expire %s: %v", cp.ID, err)
 					break
 				}
+				if err := cancelPendingWatchBatchesTx(tx, cp.ID, watchBatchCancelExpired,
+					watchReplyCancelledExpired, now); err != nil {
+					ok = false
+					log.Printf("watch: expire %s and cancel batches: %v", cp.ID, err)
+					break
+				}
 			}
 			if ok && tx.Commit() == nil {
 				for _, cp := range expired {
@@ -2317,6 +2326,7 @@ func (sp *Super) housekeepWatchesLocked(now time.Time) {
 						sp.watches[idx] = cp
 					}
 				}
+				sp.watchBatchWake()
 			} else {
 				_ = tx.Rollback()
 			}

@@ -239,6 +239,9 @@
     "mt.verdictErr": ["判别异常 · {ms}ms", "Error · {ms}ms"],
     "mt.replyAuto": ["自动回复已发", "Auto-replied"],
     "mt.replyApproved": ["人工审批已发", "Approved & sent"],
+    "mt.replyCancelledDisabled": ["规则已停用，未执行", "Rule disabled; not run"],
+    "mt.replyCancelledExpired": ["规则已过期，未执行", "Rule expired; not run"],
+    "mt.replyCancelledChanged": ["执行策略已变更，未执行", "Execution policy changed; not run"],
     "mt.replyPending": ["等待回复", "Awaiting reply"],
     "mt.replySkipped": ["未唤醒大模型", "LLM skipped"],
   });

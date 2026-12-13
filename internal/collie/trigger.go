@@ -103,13 +103,22 @@ type WatchBatchMsgRef struct {
 	At         time.Time `json:"at,omitzero"`
 }
 
-func (t *Trigger) watchBatchHasMsgKey(msgKey string) bool {
+func (t *Trigger) watchBatchMessage(msgKey string) (WatchBatchMsgRef, bool) {
 	if t == nil || t.WatchBatchID == "" || msgKey == "" {
-		return false
+		return WatchBatchMsgRef{}, false
 	}
-	return slices.ContainsFunc(t.WatchBatchMsgs, func(item WatchBatchMsgRef) bool {
+	i := slices.IndexFunc(t.WatchBatchMsgs, func(item WatchBatchMsgRef) bool {
 		return item.MsgKey == msgKey
 	})
+	if i < 0 {
+		return WatchBatchMsgRef{}, false
+	}
+	return t.WatchBatchMsgs[i], true
+}
+
+func (t *Trigger) watchBatchHasMsgKey(msgKey string) bool {
+	_, ok := t.watchBatchMessage(msgKey)
+	return ok
 }
 
 func (t *Trigger) effectiveExtSource() string {

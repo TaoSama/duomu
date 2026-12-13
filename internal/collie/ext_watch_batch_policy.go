@@ -2,6 +2,7 @@ package collie
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -15,11 +16,6 @@ const (
 	watchBatchDefaultMaxWait = 10 * time.Second
 	watchBatchMinDelay       = time.Second
 	watchBatchMaxDelay       = 3600 * time.Second
-
-	// Keep one model wake's context bounded without dropping an oversized
-	// single message: an oversized item forms its own batch in full.
-	watchBatchMaxMessages = 10
-	watchBatchMaxChars    = 8000
 )
 
 // WatchWakePolicy controls when matched messages become model wakes. It is
@@ -42,7 +38,10 @@ func parseWatchBatchDelay(raw string, fallback time.Duration) (time.Duration, er
 		return fallback, nil
 	}
 	var d time.Duration
-	if seconds, err := strconv.Atoi(raw); err == nil {
+	if seconds, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		if seconds < int64(watchBatchMinDelay/time.Second) || seconds > int64(watchBatchMaxDelay/time.Second) {
+			return 0, fmt.Errorf("时长必须是 1–3600 之间的整数秒")
+		}
 		d = time.Duration(seconds) * time.Second
 	} else {
 		parsed, err := time.ParseDuration(raw)
@@ -64,6 +63,15 @@ func watchBatchEligible(kind, action string, filter WatchFilter, sem map[string]
 	cfg := parseWatchSemanticConfig(sem)
 	return isV7SemanticPayload(filter, sem) && cfg.execMode() == watchExecModeLLM &&
 		cfg.ReplyMode == watchReplyModeApproval
+}
+
+func watchBatchExecutionPolicyChanged(cur, next *ExtWatchRule) bool {
+	if cur == nil || next == nil {
+		return cur != next
+	}
+	return cur.Action != next.Action || cur.Target != next.Target ||
+		cur.TargetThread != next.TargetThread || !reflect.DeepEqual(cur.Filter, next.Filter) ||
+		!reflect.DeepEqual(cur.Semantic, next.Semantic) || !reflect.DeepEqual(cur.WakePolicy, next.WakePolicy)
 }
 
 // normalizeWatchWakePolicy validates and fills defaults. When explicit is

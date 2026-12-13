@@ -419,12 +419,23 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ref != "" {
-			invalidBatchMsg := false
+			batchError := ""
 			s.sup.mu.Lock()
 			if t, err := s.sup.deliveryTriggerLocked(ref); err == nil && t != nil && t.WatchRuleID != "" && t.WatchMsgKey != "" {
 				if watchMsgKey != "" && !t.watchBatchHasMsgKey(watchMsgKey) {
-					invalidBatchMsg = true
-				} else {
+					batchError = "msg-key 不属于该批次事件"
+				}
+				if batchError == "" && t.WatchBatchID != "" {
+					anchorKey := watchMsgKey
+					if anchorKey == "" {
+						anchorKey = t.WatchMsgKey
+					}
+					anchor, ok := t.watchBatchMessage(anchorKey)
+					if !ok || !sameInboxTarget(anchor.InboxHref, body.Inbox) {
+						batchError = "inbox 与所选批量消息的来源不匹配"
+					}
+				}
+				if batchError == "" {
 					reminder.WatchRuleID = t.WatchRuleID
 					reminder.WatchMsgKey = t.WatchMsgKey
 					reminder.WatchNoAIFooter = t.WatchNoAIFooter
@@ -433,11 +444,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			} else if watchMsgKey != "" {
-				invalidBatchMsg = true
+				batchError = "msg-key 不属于该批次事件"
 			}
 			s.sup.mu.Unlock()
-			if invalidBatchMsg {
-				writeJSON(w, 400, map[string]string{"error": "msg-key 不属于该批次事件"})
+			if batchError != "" {
+				writeJSON(w, 400, map[string]string{"error": batchError})
 				return
 			}
 		}

@@ -95,6 +95,7 @@ type Super struct {
 	// journal attempts alone until the dispatch settles.
 	delivering             map[string]int
 	routerWakeCh           chan struct{}
+	watchBatchWakeCh       chan struct{}
 	routerDebounceTimer    *time.Timer
 	routerDebounceDueAt    time.Time
 	routerDebounceDisabled bool
@@ -229,6 +230,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 		s: s, dir: dir, bin: bin,
 		subs:              map[chan struct{}]bool{},
 		routerWakeCh:      make(chan struct{}, 1),
+		watchBatchWakeCh:  make(chan struct{}, 1),
 		webTyping:         map[string]time.Time{},
 		lastScreen:        map[string]screenMark{},
 		authWallPending:   map[string]authWallPendingHit{},
@@ -668,6 +670,7 @@ func (sp *Super) Run(ctx context.Context) {
 	if sp.s != nil && sp.s.ext != nil {
 		go sp.s.ext.runDocAI(ctx)
 	}
+	go sp.runWatchBatchScheduler(ctx)
 	// The knowledge-base only starts its schema and worker when enabled; a
 	// closed install keeps its default-off, zero-write behavior.
 	if sp.kb != nil && sp.kb.currentSettings().Enabled {

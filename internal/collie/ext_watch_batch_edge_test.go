@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,32 +72,53 @@ func TestWatchBatchDeadlineBoundaryFlushesOldBatchBeforeAddingMessage(t *testing
 	}
 }
 
-func TestWatchBatchFullCapClosesOnlyWhenNextMessageNeedsRoom(t *testing.T) {
-	sp, _, _ := newExtTestHub(t)
-	base := time.Date(2026, 12, 13, 13, 20, 0, 0, time.Local)
-	now := base
-	sp.nowFn = func() time.Time { return now }
-	rule := newWatchBatchTestRule(t, sp, watchBatchModeQuiet, mainThread, watchReplyModeApproval)
+func TestWatchBatchFormerCapacityGuardsDoNotShortenBDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		messageCount int
+		largeBody    bool
+	}{
+		{name: "message count", messageCount: 11},
+		{name: "payload chars", messageCount: 2, largeBody: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, _ := newExtTestHub(t)
+			base := time.Date(2026, 12, 13, 13, 20, 0, 0, time.Local)
+			now := base
+			sp.nowFn = func() time.Time { return now }
+			rule := newWatchBatchTestRule(t, sp, watchBatchModeQuiet, mainThread, watchReplyModeApproval)
 
-	for i := 0; i < watchBatchMaxMessages; i++ {
-		finishWatchBatchTestEvent(t, sp, rule.ID, watchBatchTestEvent("oc_cap", i+1, now))
-	}
-	if got := len(watchRuleTriggers(sp, rule.ID)); got != 0 {
-		t.Fatalf("reaching exactly the message cap shortened the quiet window: %d triggers", got)
-	}
+			for i := 0; i < tc.messageCount; i++ {
+				now = base
+				if i == tc.messageCount-1 {
+					now = base.Add(time.Second)
+				}
+				ev := watchBatchTestEvent("oc_cap", i+1, now)
+				if tc.largeBody && i == 0 {
+					ev.Text = strings.Repeat("长", 8001)
+				}
+				finishWatchBatchTestEvent(t, sp, rule.ID, ev)
+			}
+			if got := len(watchRuleTriggers(sp, rule.ID)); got != 0 {
+				t.Fatalf("overflow woke the model before B's deadline: %d triggers", got)
+			}
 
-	now = base.Add(time.Second)
-	finishWatchBatchTestEvent(t, sp, rule.ID, watchBatchTestEvent("oc_cap", watchBatchMaxMessages+1, now))
-	triggers := watchRuleTriggers(sp, rule.ID)
-	if len(triggers) != 1 || len(triggers[0].WatchBatchMsgs) != watchBatchMaxMessages {
-		t.Fatalf("overflow did not flush the full old batch: triggers=%d items=%d", len(triggers), batchItemCount(triggers))
-	}
-	var reason string
-	if err := sp.db.QueryRow(`SELECT flush_reason FROM ext_watch_batches WHERE trigger_id=?`, triggers[0].ID).Scan(&reason); err != nil {
-		t.Fatal(err)
-	}
-	if reason != watchBatchFlushMessages {
-		t.Fatalf("flush reason=%q, want %q", reason, watchBatchFlushMessages)
+			now = base.Add(3 * time.Second)
+			if n, err := sp.flushDueWatchBatches(now); err != nil || n != 0 {
+				t.Fatalf("batch closed at the old quiet deadline: n=%d err=%v", n, err)
+			}
+			now = base.Add(4 * time.Second)
+			if n, err := sp.flushDueWatchBatches(now); err != nil || n != 1 {
+				t.Fatalf("flush all overflow messages at min(last+3s, first+10s): n=%d err=%v", n, err)
+			}
+			triggers := watchRuleTriggers(sp, rule.ID)
+			if len(triggers) != 1 || len(triggers[0].WatchBatchMsgs) != tc.messageCount {
+				t.Fatalf("overflow was split or dropped: triggers=%d want items=%d", len(triggers), tc.messageCount)
+			}
+			if got := triggers[0].WatchBatchMsgs[tc.messageCount-1].MsgKey; got != "oc_cap:m"+strconv.Itoa(tc.messageCount) {
+				t.Fatalf("last member=%q", got)
+			}
+		})
 	}
 }
 
@@ -143,6 +165,13 @@ func TestWatchBatchReplySelectionFromCLIAndAPI(t *testing.T) {
 	}
 	trig := watchRuleTriggers(sp, rule.ID)[0]
 	const inbox = "#/inbox/larkx/oc_reply"
+	// The fake channel does not produce a routable larkx inbox link; use the
+	// real link shape for the API attribution assertion.
+	sp.mu.Lock()
+	for i := range trig.WatchBatchMsgs {
+		trig.WatchBatchMsgs[i].InboxHref = inbox
+	}
+	sp.mu.Unlock()
 
 	body, err := parseReply([]string{
 		"--re", trig.ID, "--inbox", inbox, "--draft", "只回复第一条",
@@ -174,6 +203,11 @@ func TestWatchBatchReplySelectionFromCLIAndAPI(t *testing.T) {
 	if rec := post(missingRef); rec.Code != http.StatusBadRequest {
 		t.Fatalf("msg-key without re status=%d body=%s, want 400", rec.Code, rec.Body.String())
 	}
+	wrongInbox := maps.Clone(body)
+	wrongInbox["inbox"] = "#/inbox/larkx/other_conversation"
+	if rec := post(wrongInbox); rec.Code != http.StatusBadRequest {
+		t.Fatalf("msg-key from A with B inbox status=%d body=%s, want 400", rec.Code, rec.Body.String())
+	}
 
 	rec := post(body)
 	if rec.Code != http.StatusOK {
@@ -194,5 +228,119 @@ func TestWatchBatchReplySelectionFromCLIAndAPI(t *testing.T) {
 	sp.mu.Unlock()
 	if reminder.WatchRuleID != rule.ID || reminder.WatchMsgKey != "oc_reply:m1" {
 		t.Fatalf("selected approval attribution=%+v, want m1 for rule %s", reminder, rule.ID)
+	}
+}
+
+func TestWatchBatchExpiredRuleDoesNotFlushStalePrompt(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	base := time.Date(2026, 12, 13, 14, 0, 0, 0, time.Local)
+	now := base
+	sp.nowFn = func() time.Time { return now }
+	rule := newWatchBatchTestRule(t, sp, watchBatchModeQuiet, mainThread, watchReplyModeApproval)
+	finishWatchBatchTestEvent(t, sp, rule.ID, watchBatchTestEvent("oc_expired", 1, now))
+
+	sp.mu.Lock()
+	idx, current := sp.watchByIDLocked(rule.ID)
+	current = current.clone()
+	current.ExpiresAt = base.Add(2 * time.Second)
+	sp.watches[idx] = current
+	sp.mu.Unlock()
+
+	now = base.Add(3 * time.Second)
+	if n, err := sp.flushDueWatchBatches(now); err != nil || n != 0 {
+		t.Fatalf("expired rule flushed a batch: n=%d err=%v", n, err)
+	}
+	hits, err := sp.listWatchHits(rule.ID, watchVerdictHit, "all", 10)
+	if err != nil || len(hits) != 1 || hits[0].ReplyKind != watchReplyCancelledExpired {
+		t.Fatalf("expired hit ledger=%+v err=%v", hits, err)
+	}
+	if got := len(watchRuleTriggers(sp, rule.ID)); got != 0 {
+		t.Fatalf("expired rule created %d triggers", got)
+	}
+}
+
+func TestWatchBatchExecutionPolicyUpdateCancelsStalePendingPrompt(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	base := time.Date(2026, 12, 13, 13, 50, 0, 0, time.Local)
+	now := base
+	sp.nowFn = func() time.Time { return now }
+	rule := newWatchBatchTestRule(t, sp, watchBatchModeQuiet, mainThread, watchReplyModeApproval)
+	finishWatchBatchTestEvent(t, sp, rule.ID, watchBatchTestEvent("oc_policy", 1, now))
+
+	if wait, ok := sp.nextWatchBatchWait(); !ok || wait != 3*time.Second {
+		t.Fatalf("scheduler next wait=%s ok=%v, want 3s/true", wait, ok)
+	}
+	name := "renamed without execution change"
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Name: &name}); err != nil {
+		t.Fatalf("name-only update: %v", err)
+	}
+	var status string
+	if err := sp.db.QueryRow(`SELECT status FROM ext_watch_batches WHERE rule_id=?`, rule.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != watchBatchStatusCollecting {
+		t.Fatalf("name-only update changed pending batch status to %q", status)
+	}
+
+	semantic := maps.Clone(rule.Semantic)
+	semantic["reply_mode"] = watchReplyModeAuto
+	if _, err := sp.db.Exec(`CREATE TRIGGER reject_batch_cancel
+		BEFORE UPDATE OF status ON ext_watch_batches
+		WHEN NEW.status='cancelled_disabled'
+		BEGIN SELECT RAISE(ABORT, 'injected cancellation failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Semantic: semantic}); err == nil {
+		t.Fatal("rule update succeeded when batch cancellation failed")
+	}
+	var ruleJSON string
+	if err := sp.db.QueryRow(`SELECT data FROM ext_watch_rules WHERE id=?`, rule.ID).Scan(&ruleJSON); err != nil {
+		t.Fatal(err)
+	}
+	var persisted ExtWatchRule
+	if err := json.Unmarshal([]byte(ruleJSON), &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if persisted.Semantic["reply_mode"] != watchReplyModeApproval {
+		t.Fatalf("failed cancellation did not roll back rule update: %+v", persisted.Semantic)
+	}
+	if err := sp.db.QueryRow(`SELECT status FROM ext_watch_batches WHERE rule_id=?`, rule.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != watchBatchStatusCollecting {
+		t.Fatalf("failed cancellation changed batch status to %q", status)
+	}
+	if _, err := sp.db.Exec(`DROP TRIGGER reject_batch_cancel`); err != nil {
+		t.Fatal(err)
+	}
+
+	semantic = maps.Clone(rule.Semantic)
+	semantic["reply_mode"] = watchReplyModeAuto
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Semantic: semantic}); err != nil {
+		t.Fatalf("switch to auto reply: %v", err)
+	}
+	var reason string
+	if err := sp.db.QueryRow(`SELECT status,flush_reason FROM ext_watch_batches WHERE rule_id=?`, rule.ID).
+		Scan(&status, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if status != watchBatchStatusCancelled || reason != watchBatchCancelExecutionChanged {
+		t.Fatalf("execution update left batch status=%q reason=%q", status, reason)
+	}
+	var retained int
+	if err := sp.db.QueryRow(`SELECT COUNT(*) FROM ext_watch_batch_items
+		WHERE rule_id=? AND event_json<>''`, rule.ID).Scan(&retained); err != nil || retained != 1 {
+		t.Fatalf("cancelled batch retained payloads=%d err=%v, want 1", retained, err)
+	}
+	hits, err := sp.listWatchHits(rule.ID, watchVerdictHit, "all", 10)
+	if err != nil || len(hits) != 1 || hits[0].ReplyKind != watchReplyCancelledChanged {
+		t.Fatalf("cancelled hit ledger=%+v err=%v", hits, err)
+	}
+	now = base.Add(3 * time.Second)
+	if n, err := sp.flushDueWatchBatches(now); err != nil || n != 0 {
+		t.Fatalf("cancelled batch flushed: n=%d err=%v", n, err)
+	}
+	if got := len(watchRuleTriggers(sp, rule.ID)); got != 0 {
+		t.Fatalf("stale approval prompt created %d triggers after policy change", got)
 	}
 }

@@ -686,7 +686,7 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
   assert.ok(optHtml.includes("机器人群"), "bot chat must appear when include_bot is checked");
 });
 
-test("controller opens the sheet, preserves opt-in flags on save, and posts partial enabled toggles", async () => {
+test("controller opens the sheet, preserves opt-in flags and quiet batch policy on save, and posts partial enabled toggles", async () => {
   const { collieMsgTriggers } = loadEnv("zh");
   const savedBodies = [];
   const patchBodies = [];
@@ -707,7 +707,7 @@ test("controller opens the sheet, preserves opt-in flags on save, and posts part
       }
       if (url === "/api/super/watches/w_1" && opts?.body) {
         patchBodies.push(opts.body);
-        persistedRule = { ...persistedRule, filter: { ...persistedRule.filter, ...opts.body.filter }, semantic: { ...persistedRule.semantic, ...opts.body.semantic }, enabled: opts.body.enabled ?? persistedRule.enabled };
+        persistedRule = { ...persistedRule, filter: { ...persistedRule.filter, ...opts.body.filter }, semantic: { ...persistedRule.semantic, ...opts.body.semantic }, wake_policy: opts.body.wake_policy ?? persistedRule.wake_policy, enabled: opts.body.enabled ?? persistedRule.enabled };
         return Promise.resolve({ watch: persistedRule });
       }
       return Promise.resolve({ hits: [] });
@@ -738,13 +738,23 @@ test("controller opens the sheet, preserves opt-in flags on save, and posts part
   assert.equal(ctrl.state.draft.include_muted, true);
   assert.equal(ctrl.state.draftDirty, true);
 
+  ctrl.state.draft.batch_mode = "quiet";
+  ctrl.state.draft.batch_quiet = "4";
+  ctrl.state.draft.batch_max_wait = "12";
+
   const saveBtn = { hasAttribute: (a) => a === "data-mt-save", dataset: {} };
   await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
   assert.equal(savedBodies.length, 0);
   assert.equal(patchBodies.length, 1);
   assert.equal(patchBodies[0].filter.include_bot, true);
   assert.equal(patchBodies[0].filter.include_muted, true);
+  assert.equal(patchBodies[0].wake_policy.batch.mode, "quiet");
+  assert.equal(patchBodies[0].wake_policy.batch.quiet, "4s");
+  assert.equal(patchBodies[0].wake_policy.batch.max_wait, "12s");
   assert.equal(ctrl.state.draftDirty, false);
+  assert.equal(ctrl.state.draft.batch_mode, "quiet");
+  assert.equal(ctrl.state.draft.batch_quiet, 4);
+  assert.equal(ctrl.state.draft.batch_max_wait, 12);
   assert.equal(ctrl.state.modal.tab, "config", "saving keeps the sheet open");
 
   // The row switch is a partial PATCH carrying only enabled, independent of the draft.
@@ -1240,4 +1250,33 @@ test("fixed and auto reply always send batch off; sheet exposes only the two app
   const autoHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, reply_mode: "auto" } }));
   assert.ok(autoHTML.includes("data-mt-batch-mode=\"quiet\" disabled"));
   assert.ok(autoHTML.includes("固定回复和自动回复仍逐条处理"));
+  assert.ok(!autoHTML.includes("每条命中单独创建一次大模型唤醒"));
+  assert.equal((autoHTML.match(/data-mt-batch-unsupported/g) || []).length, 1);
+});
+
+test("cancelled batch hits retain the original message and a visible reason", () => {
+  const { collieMsgTriggersView: view } = loadEnv("zh");
+  for (const [replyKind, label] of [
+    ["cancelled_disabled", "规则已停用，未执行"],
+    ["cancelled_expired", "规则已过期，未执行"],
+    ["cancelled_execution_changed", "执行策略已变更，未执行"],
+  ]) {
+    const html = view.renderHitsPane(sheetState({
+      hitsLoaded: true,
+      hits: [{
+        rule_id: "w_1", msg_key: "oc_1:m1", verdict: "hit", reply_kind: replyKind,
+        source_label: "值班群", msg_preview: "需要保留的原始消息", created_at: 1,
+      }],
+    }));
+    assert.ok(html.includes("需要保留的原始消息"));
+    assert.ok(html.includes(label));
+  }
+});
+
+test("demo API round-trips wake_policy and mobile batch controls get 44px hit slop", () => {
+  const demo = readFileSync(new URL("../demo/demo.js", import.meta.url), "utf8");
+  assert.match(demo, /wake_policy: body\.wake_policy,/);
+  assert.match(demo, /wake_policy: body\.wake_policy \?\? w\.wake_policy/);
+  const css = readWeb("app-msg-triggers-log.css");
+  assert.match(css, /\[data-mt-step="batch"\] \.seg button::after\s*\{[^}]*inset: -4px 0/);
 });

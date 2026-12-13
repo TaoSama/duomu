@@ -615,10 +615,11 @@
           <button type="button" aria-pressed="${!batchQuietOn}" class="${!batchQuietOn ? "on" : ""}" data-mt-batch-mode="off">${esc(tx("mt.batchOff", null, "逐条（默认）"))}</button>
           <button type="button" aria-pressed="${batchQuietOn}" class="${batchQuietOn ? "on" : ""}" data-mt-batch-mode="quiet"${canBatch ? "" : " disabled"}>${esc(tx("mt.batchQuiet", null, "等安静后合并"))}</button>
         </div>
-        <div class="mt-step-hint">${esc(batchQuietOn
-          ? tx("mt.batchQuietDesc", null, "同一会话连续命中会重新计时；安静到达设定时长后处理，持续连发最迟在最长等待时合并。")
-          : tx("mt.batchOffDesc", null, "每条命中单独创建一次大模型唤醒，保持现有处理节奏。"))}</div>
-        ${!canBatch ? `<div class="mt-step-hint" data-mt-batch-unsupported>${esc(tx("mt.batchUnsupported", null, "仅「大模型执行 + 人工审批回复」支持合批；固定回复和自动回复仍逐条处理。"))}</div>` : ""}
+        ${!canBatch
+          ? `<div class="mt-step-hint" data-mt-batch-unsupported>${esc(tx("mt.batchUnsupported", null, "仅「大模型执行 + 人工审批回复」支持合批；固定回复和自动回复仍逐条处理。"))}</div>`
+          : `<div class="mt-step-hint">${esc(batchQuietOn
+            ? tx("mt.batchQuietDesc", null, "同一会话连续命中会重新计时；安静到达设定时长后处理，持续连发最迟在最长等待时合并。")
+            : tx("mt.batchOffDesc", null, "每条命中单独创建一次大模型唤醒，保持现有处理节奏。"))}</div>`}
         ${batchQuietOn ? `<div class="mt-grid-2 mt-batch-fields">
           <label class="mt-field"><span>${esc(tx("mt.batchQuietLabel", null, "安静等待（秒）"))}</span><input type="number" inputmode="numeric" min="${batchMinSeconds}" max="${batchMaxSeconds}" step="1" required data-mt-field="batch_quiet" value="${esc(d.batch_quiet)}"></label>
           <label class="mt-field"><span>${esc(tx("mt.batchMaxWaitLabel", null, "最长等待（秒）"))}</span><input type="number" inputmode="numeric" min="${batchMinSeconds}" max="${batchMaxSeconds}" step="1" required data-mt-field="batch_max_wait" value="${esc(d.batch_max_wait)}"></label>
@@ -694,13 +695,19 @@
               : `<span class="mt-tag mt-num">${esc(isDirect
                 ? tx("mt.verdictSkipRegex", { ms }, `未命中跳过 · ${ms}ms`)
                 : tx("mt.verdictSkip", { ms }, `噪音跳过 · ${ms}ms`))}</span>`;
-          const rTag = item.reply_kind === "auto"
-            ? `<span class="mt-tag ok">${esc(tx("mt.replyAuto", null, "自动回复已发"))}</span>`
-            : item.reply_kind === "approved"
-              ? `<span class="mt-tag attn">${esc(tx("mt.replyApproved", null, "人工审批已发"))}</span>`
-              : item.verdict === "hit"
-                ? `<span class="mt-tag">${esc(tx("mt.replyPending", null, "等待回复"))}</span>`
-                : `<span class="mt-tag">${esc(tx("mt.replySkipped", null, "未唤醒大模型"))}</span>`;
+          const rTag = item.reply_kind === "cancelled_disabled"
+            ? `<span class="mt-tag attn">${esc(tx("mt.replyCancelledDisabled", null, "规则已停用，未执行"))}</span>`
+            : item.reply_kind === "cancelled_expired"
+              ? `<span class="mt-tag attn">${esc(tx("mt.replyCancelledExpired", null, "规则已过期，未执行"))}</span>`
+              : item.reply_kind === "cancelled_execution_changed"
+              ? `<span class="mt-tag attn">${esc(tx("mt.replyCancelledChanged", null, "执行策略已变更，未执行"))}</span>`
+              : item.reply_kind === "auto"
+                ? `<span class="mt-tag ok">${esc(tx("mt.replyAuto", null, "自动回复已发"))}</span>`
+                : item.reply_kind === "approved"
+                  ? `<span class="mt-tag attn">${esc(tx("mt.replyApproved", null, "人工审批已发"))}</span>`
+                  : item.verdict === "hit"
+                    ? `<span class="mt-tag">${esc(tx("mt.replyPending", null, "等待回复"))}</span>`
+                    : `<span class="mt-tag">${esc(tx("mt.replySkipped", null, "未唤醒大模型"))}</span>`;
           return `<div class="mt-log-row">
             <div class="mt-log-time mt-num">${esc(formatHitTime(item.created_at))}</div>
             <div class="mt-log-main">

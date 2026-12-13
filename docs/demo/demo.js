@@ -1976,6 +1976,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           id: "w_" + (++seq), kind: body.kind || "rule", name, enabled: body.enabled !== false, action: body.action || "semantic",
           filter: body.filter || { channel: "larkx", scopes: ["dm"], chats: [] },
           semantic: body.semantic || { provider_id: "", model: "", filter_prompt: "", exec_mode: "llm", llm_prompt: "", fixed_reply: "", reply_mode: "approval" },
+          wake_policy: body.wake_policy,
           created_at: Date.now(), updated_at: Date.now(),
         };
         demoWatches.unshift(w);
@@ -2007,7 +2008,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (!w) return json({ error: "找不到该规则" }, 404);
       Object.assign(w, {
         name: body.name ?? w.name, enabled: body.enabled ?? w.enabled, action: body.action ?? w.action,
-        filter: body.filter ?? w.filter, semantic: body.semantic ?? w.semantic, updated_at: Date.now(),
+        filter: body.filter ?? w.filter, semantic: body.semantic ?? w.semantic,
+        wake_policy: body.wake_policy ?? w.wake_policy, updated_at: Date.now(),
       });
       return json({ watch: w });
     }

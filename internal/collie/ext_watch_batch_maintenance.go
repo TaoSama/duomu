@@ -10,7 +10,8 @@ func (sp *Super) dueWatchBatchConvs(now time.Time) ([]string, bool, error) {
 		return nil, false, nil
 	}
 	rows, err := sp.db.Query(`SELECT conv_id FROM ext_watch_batches
-		WHERE status=? AND due_at<=? GROUP BY conv_id`, watchBatchStatusCollecting, now.UnixMilli())
+		WHERE status=? AND due_at<=? GROUP BY conv_id`,
+		watchBatchStatusCollecting, now.UnixMilli())
 	if err != nil {
 		return nil, false, err
 	}
@@ -33,18 +34,38 @@ func (sp *Super) dueWatchBatchConvs(now time.Time) ([]string, bool, error) {
 	return out, due, nil
 }
 
-func cancelPendingWatchBatches(db *sql.DB, ruleID string, now time.Time) error {
-	if db == nil {
-		return nil
-	}
-	_, err := db.Exec(`UPDATE ext_watch_batches SET status=?,updated_at=? WHERE rule_id=? AND status=?`,
-		watchBatchStatusCancelled, now.UnixMilli(), ruleID, watchBatchStatusCollecting)
+const (
+	watchBatchCancelDisabled         = "disabled"
+	watchBatchCancelExpired          = "expired"
+	watchBatchCancelExecutionChanged = "execution_changed"
+
+	watchReplyCancelledDisabled = "cancelled_disabled"
+	watchReplyCancelledExpired  = "cancelled_expired"
+	watchReplyCancelledChanged  = "cancelled_execution_changed"
+)
+
+// cancelPendingWatchBatchesTx keeps the original item payload until ordinary
+// retention pruning and marks its hit rows as not executed. The caller commits
+// the rule update and cancellation together.
+func cancelPendingWatchBatchesTx(tx *sql.Tx, ruleID, reason, replyKind string, now time.Time) error {
+	res, err := tx.Exec(`UPDATE ext_watch_batches
+		SET status=?,flush_reason=?,updated_at=? WHERE rule_id=? AND status=?`,
+		watchBatchStatusCancelled, reason, now.UnixMilli(), ruleID, watchBatchStatusCollecting)
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`UPDATE ext_watch_batch_items SET event_json='',summary='' WHERE batch_id IN
-		(SELECT id FROM ext_watch_batches WHERE rule_id=? AND status=?)
-		AND (event_json<>'' OR summary<>'')`, ruleID, watchBatchStatusCancelled)
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE ext_watch_hits SET reply_kind=?
+		WHERE rule_id=? AND verdict='hit' AND reply_kind='' AND trigger_id=''
+		AND EXISTS (
+			SELECT 1 FROM ext_watch_batch_items i
+			JOIN ext_watch_batches b ON b.id=i.batch_id
+			WHERE i.rule_id=ext_watch_hits.rule_id AND i.msg_key=ext_watch_hits.msg_key
+			  AND b.rule_id=? AND b.status=? AND b.flush_reason=?
+		)`, replyKind, ruleID, ruleID, watchBatchStatusCancelled, reason)
 	return err
 }
 
