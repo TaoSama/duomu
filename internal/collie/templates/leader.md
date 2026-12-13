@@ -3,6 +3,8 @@ This is a Collie-managed task. Report progress on stdin with a single-quoted her
 {{BIN}} report <<'EOF'
 Your report
 EOF
+<!-- base-single-line -->
+This is a Collie-managed task. Report progress on stdin: `printf '%s\n' 'Your report' | {{BIN}} report`.
 <!-- child -->
 Reports go to your parent. Report only for your own work. When your assigned work is complete, report DONE: followed by your acceptance evidence for the parent to verify.
 <!-- loop -->

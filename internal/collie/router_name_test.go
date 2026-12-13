@@ -39,6 +39,7 @@ type fakeHerdr struct {
 	startDelay           time.Duration // agent.start blocks this long, simulating a slow resume
 	beforeClose          func()
 	calls                []string
+	reads                []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
 	onCreate  func(*fakePane)
@@ -350,13 +351,18 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p == nil {
 			return nil, &HerdrError{Code: "pane_not_found"}
 		}
+		f.reads = append(f.reads, str("source")+"/"+str("format"))
 		if str("source") == "detection" && p.detection != "" {
 			return map[string]any{"read": map[string]any{"text": p.detection}}, nil
 		}
 		if p.sim {
 			return map[string]any{"read": map[string]any{"text": p.simScreen()}}, nil
 		}
-		return map[string]any{"read": map[string]any{"text": p.screen}}, nil
+		text := p.screen
+		if str("format") != "ansi" {
+			text = plainClaudeEffort(text)
+		}
+		return map[string]any{"read": map[string]any{"text": text}}, nil
 	case "pane.send_keys":
 		p := f.panes[str("pane_id")]
 		if keys, ok := params["keys"].([]any); p != nil && ok {
@@ -468,6 +474,18 @@ func (f *fakeHerdr) dial(context.Context) (net.Conn, error) {
 		json.NewEncoder(server).Encode(resp)
 	}()
 	return client, nil
+}
+
+func (f *fakeHerdr) hasRead(source, format string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := source + "/" + format
+	for _, r := range f.reads {
+		if r == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeHerdr) count(method string) int {

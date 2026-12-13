@@ -144,7 +144,17 @@ func workerBrief(bin string, w *Worker) string {
 // leaderBrief is the standing instruction of a Leader session: cmd is the
 // quoted collie command on its computer.
 func leaderBrief(cmd, run string, child, loop, delegates bool) string {
-	parts := []string{leaderParts["base"]}
+	return renderLeaderBrief("base", "\n", cmd, run, child, loop, delegates)
+}
+
+// leaderSingleLineBrief formats the Leader standing instruction on one line
+// for launchers whose CLI argv cannot carry embedded newlines.
+func leaderSingleLineBrief(cmd, run string, child, loop, delegates bool) string {
+	return renderLeaderBrief("base-single-line", " ", cmd, run, child, loop, delegates)
+}
+
+func renderLeaderBrief(base, sep, cmd, run string, child, loop, delegates bool) string {
+	parts := []string{leaderParts[base]}
 	switch {
 	case child:
 		parts = append(parts, leaderParts["child"])
@@ -159,5 +169,5 @@ func leaderBrief(cmd, run string, child, loop, delegates bool) string {
 			parts = append(parts, leaderParts["delegate"])
 		}
 	}
-	return fillPrompt(strings.Join(parts, "\n"), "{{BIN}}", cmd, "{{RUN}}", run)
+	return fillPrompt(strings.Join(parts, sep), "{{BIN}}", cmd, "{{RUN}}", run)
 }

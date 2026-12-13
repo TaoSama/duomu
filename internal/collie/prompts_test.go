@@ -66,7 +66,7 @@ func TestPromptMarksMatchTemplates(t *testing.T) {
 		{sessionStartParts, []string{"start", "tasks", "no-tasks", "legacy", "over-budget", "migrate"}},
 		{handoverParts, []string{"prompt", "context-full", "settings-changed", "restart-requested"}},
 		{dreamParts, []string{"prompt", "workbench-dir", "workbench-step", "okr-step", "migrate-first"}},
-		{leaderParts, []string{"base", "child", "loop", "root", "blocked", "delegate"}},
+		{leaderParts, []string{"base", "base-single-line", "child", "loop", "root", "blocked", "delegate"}},
 	} {
 		for _, name := range parts.names {
 			if parts.doc[name] == "" {

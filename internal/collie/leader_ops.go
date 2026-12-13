@@ -30,13 +30,13 @@ func (sp *Super) leaderLaunchArgs(run leaderRun) []string {
 	}
 	bin := sp.machineBin(m)
 	cmd := shellQuote(bin)
-	brief := leaderBrief(cmd, run.ID, run.Parent != "", run.Primitive == "/loop", run.Primitive != "/ultracode")
 	switch run.Kind {
 	case "claude":
 		// herdr rejects agent.start args containing embedded newlines.
-		singleLine := strings.ReplaceAll(strings.ReplaceAll(brief, "\r\n", " "), "\n", " ")
-		return append(args, "--append-system-prompt", singleLine, "--allowedTools", strings.Join(collieAllow(bin), ","))
+		brief := leaderSingleLineBrief(cmd, run.ID, run.Parent != "", run.Primitive == "/loop", run.Primitive != "/ultracode")
+		return append(args, "--append-system-prompt", brief, "--allowedTools", strings.Join(collieAllow(bin), ","))
 	case "codex":
+		brief := leaderBrief(cmd, run.ID, run.Parent != "", run.Primitive == "/loop", run.Primitive != "/ultracode")
 		b, err := json.Marshal(brief)
 		if err != nil {
 			log.Printf("encode Leader session instructions: %v", err)

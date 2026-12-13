@@ -321,6 +321,9 @@ func TestLeaderActivateCodexPlaceholderAndNativeReceipts(t *testing.T) {
 	}
 
 	sp.activateLeader(t.Context(), run)
+	if !f.hasRead("visible", "ansi") {
+		t.Fatalf("activateLeader did not read visible/ansi screen; reads=%v", f.reads)
+	}
 	if f.count("agent.prompt") != 1 {
 		t.Fatalf("agent.prompt calls = %d, want 1 (codex dimmed placeholder must count as empty)", f.count("agent.prompt"))
 	}
