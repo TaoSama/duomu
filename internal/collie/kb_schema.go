@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS kb_outbox (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS kb_outbox_status ON kb_outbox(status, next_at);
+CREATE INDEX IF NOT EXISTS kb_outbox_source_ref_status ON kb_outbox(source, ref, status);
 
 CREATE TABLE IF NOT EXISTS kb_jobs (
   job_id TEXT PRIMARY KEY,

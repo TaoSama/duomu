@@ -308,11 +308,14 @@ func storedKBEventsForObject(q kbQuerier, objectID string) ([]kbEvent, error) {
 	if err := receiptRows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(`SELECT p.payload_json FROM kb_outbox p
-		WHERE EXISTS (
-			SELECT 1 FROM kb_receipts r
-			WHERE r.object_id=? AND r.source=p.source AND r.ref=p.ref
-		) AND p.`+storedOutboxClause+` ORDER BY p.created_at, p.event_id`, objectID)
+	// Drive the lookup from the object's distinct source/ref pairs. Scanning
+	// by status first visits every unrelated outbox row on a busy KB.
+	rows, err := q.Query(`WITH owned_refs AS (
+			SELECT DISTINCT source,ref FROM kb_receipts WHERE object_id=?
+		)
+		SELECT p.payload_json FROM owned_refs r
+		JOIN kb_outbox p ON p.source=r.source AND p.ref=r.ref
+		WHERE p.`+storedOutboxClause+` ORDER BY p.created_at, p.event_id`, objectID)
 	if err != nil {
 		return nil, err
 	}

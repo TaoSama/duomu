@@ -2,6 +2,8 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -168,5 +170,69 @@ func TestKBIngestOffWritesNothingAndNeverErrors(t *testing.T) {
 	}
 	if err := sp.kb.ingest.drainDue(context.Background(), 10); err != nil {
 		t.Fatalf("drain while off must be inert, got %v", err)
+	}
+}
+
+func TestStoredKBEventsForObjectKeepsOwnedGenerationsInOrder(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	if err := ensureKBSchema(sp.db, sp.kb.store); err != nil {
+		t.Fatal(err)
+	}
+	const target = "obj-target"
+	type row struct {
+		msg, text, status string
+		created           int64
+		receiptObject     string
+	}
+	rows := []row{
+		{msg: "m1", text: "one", status: kbOutboxStored, created: 100, receiptObject: target},
+		{msg: "m2", text: "split sibling", status: kbOutboxStored, created: 101, receiptObject: "obj-other"},
+		{msg: "m3", text: "legacy", status: kbOutboxLegacyDone, created: 90, receiptObject: target},
+		{msg: "m4", text: "pending", status: kbOutboxPending, created: 91, receiptObject: target},
+		{msg: "m5", text: "merged", status: kbOutboxStored, created: 95, receiptObject: target},
+		{msg: "noise", text: "unrelated", status: kbOutboxStored, created: 1},
+	}
+	for _, r := range rows {
+		source, ref := "ext:larkx", "conv-a"
+		if r.msg == "m5" {
+			ref = "conv-b"
+		}
+		if r.msg == "noise" {
+			source, ref = "noise", "conv-noise"
+		}
+		ev := kbEvent{Source: source, Ref: ref, MsgID: r.msg, Text: r.text}
+		payload, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.db.Exec(`INSERT INTO kb_outbox(event_id,source,ref,payload_json,status,attempt,next_at,created_at)
+			VALUES(?,?,?,?,?,0,0,?)`, source+":"+ref+":"+r.msg, source, ref, string(payload), r.status, r.created); err != nil {
+			t.Fatal(err)
+		}
+		if r.receiptObject == "" {
+			continue
+		}
+		lineHash := kbHash(source, ref, r.msg, r.text)
+		if _, err := sp.db.Exec(`INSERT INTO kb_receipts(source,ref,object_id,path,line_hash,body_hash,rule_set,ts)
+			VALUES(?,?,?,'',?,?,'',?)`, source, ref, r.receiptObject, lineHash, kbHash(r.text), r.created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Another owned line on conv-a must not duplicate joined outbox rows.
+	if _, err := sp.db.Exec(`INSERT INTO kb_receipts(source,ref,object_id,path,line_hash,body_hash,rule_set,ts)
+		VALUES('ext:larkx','conv-a',?,'','other-hash','','',1)`, target); err != nil {
+		t.Fatal(err)
+	}
+
+	events, err := storedKBEventsForObject(sp.db, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(events))
+	for _, ev := range events {
+		ids = append(ids, ev.MsgID)
+	}
+	if got, want := strings.Join(ids, ","), "m3,m5,m1"; got != want {
+		t.Fatalf("stored event order = %q, want %q", got, want)
 	}
 }
