@@ -464,7 +464,12 @@ if [ "$mode" = sign ]; then
 fi
 
 verify_assets yes "$@"
-release_notes=$(sh scripts/release-notes.sh "$version" "$revision")
+if [ -n "${COLLIE_RELEASE_NOTES_FILE:-}" ]; then
+  release_notes=$(cat "$COLLIE_RELEASE_NOTES_FILE")
+  [ -n "$release_notes" ] || fail 'CI release notes are empty'
+else
+  release_notes=$(sh scripts/release-notes.sh "$version" "$revision")
+fi
 
 # Copy generation can take minutes. Recheck the source and the exact upload set
 # after it so a concurrent build cannot replace verified assets before tagging.
@@ -472,7 +477,7 @@ require_clean_tree
 [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
 verify_assets yes "$@"
 
-if [ "${COLLIE_RELEASE_INSTALL_NOTES_ONLY:-0}" = 1 ]; then
+if [ -n "${COLLIE_RELEASE_NOTES_FILE:-}" ]; then
   exec node scripts/release-ci.mjs --revision "$revision" --publish "$version" --notes "$release_notes"
 fi
 
