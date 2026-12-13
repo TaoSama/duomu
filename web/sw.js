@@ -30,7 +30,7 @@ self.addEventListener("activate", (e) => {
 });
 
 self.addEventListener("message", (e) => {
-  if (e.data?.type === "get-web-build") e.source.postMessage({ type: "web-build", build: BUILD });
+  if (e.data?.type === "get-web-build") e.source?.postMessage({ type: "web-build", build: BUILD });
 });
 
 // The cache key a request is answered from, or null to leave it to the

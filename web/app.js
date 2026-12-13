@@ -257,7 +257,7 @@ collieApp.register(function* (shared) {
     const sw = navigator.serviceWorker;
     let controller = sw.controller;
     sw.addEventListener("message", (e) => {
-      if (e.data?.type === "web-build" && e.source === sw.controller && e.source.state === "activated") {
+      if (e.data?.type === "web-build" && e.source === sw.controller && e.source?.state === "activated") {
         (0, shared.noteControllerBuild)(e.source, e.data.build);
       }
     });
