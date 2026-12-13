@@ -10,6 +10,8 @@ import (
 
 const kbIngressBatchSize = 12
 const kbIngressMaxRows = 20000
+const kbIngressMaxBytes = 32 << 20
+const kbIngressGapKey = "kb_source_delivery_gaps"
 
 var errKBIngressFull = errors.New("知识库来源投递已积压，等运行电脑上线后重试")
 
@@ -19,6 +21,7 @@ CREATE TABLE IF NOT EXISTS kb_source_delivery (
 	ref TEXT NOT NULL,
 	locator TEXT NOT NULL,
 	event TEXT NOT NULL,
+	payload_bytes INTEGER NOT NULL,
 	expires_at INTEGER NOT NULL,
 	UNIQUE(ref, locator)
 );
@@ -55,16 +58,18 @@ func (p *kbPlacement) stageIngress(tx *sql.Tx, event kbEvent, rules kbRules) err
 		}
 	}
 	now := time.Now()
-	var duplicate, queued int
+	var duplicate, queued, queuedBytes int
 	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM kb_source_permit WHERE ref=? AND locator=? AND expires_at>?),
-		(SELECT count(*) FROM kb_source_delivery WHERE expires_at>?)`, event.Ref, event.MsgID, now.Unix(), now.Unix()).Scan(&duplicate, &queued); err != nil {
+		(SELECT count(*) FROM kb_source_delivery WHERE expires_at>?),
+		(SELECT COALESCE(sum(payload_bytes),0) FROM kb_source_delivery WHERE expires_at>?)`,
+		event.Ref, event.MsgID, now.Unix(), now.Unix(), now.Unix()).Scan(&duplicate, &queued, &queuedBytes); err != nil {
 		return err
 	}
 	if duplicate != 0 {
 		return nil
 	}
-	if queued >= kbIngressMaxRows {
-		return errKBIngressFull
+	if queued >= kbIngressMaxRows || queuedBytes+len(payload) > kbIngressMaxBytes {
+		return addKBIngressGaps(tx, 1)
 	}
 	days := decision.Days
 	if days <= 0 {
@@ -78,8 +83,8 @@ func (p *kbPlacement) stageIngress(tx *sql.Tx, event kbEvent, rules kbRules) err
 		ON CONFLICT(ref,locator) DO UPDATE SET expires_at=excluded.expires_at`, event.Ref, event.MsgID, expiry); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`INSERT OR IGNORE INTO kb_source_delivery(ref,locator,event,expires_at) VALUES (?,?,?,?)`,
-		event.Ref, event.MsgID, string(payload), expiry)
+	_, err = tx.Exec(`INSERT OR IGNORE INTO kb_source_delivery(ref,locator,event,payload_bytes,expires_at) VALUES (?,?,?,?,?)`,
+		event.Ref, event.MsgID, string(payload), len(payload), expiry)
 	return err
 }
 
@@ -94,12 +99,7 @@ func (p *kbPlacement) sourcePermitted(ref, locator string) bool {
 }
 
 func (p *kbPlacement) ingressPage(ctx context.Context) ([]kbIngressDelivery, error) {
-	now := time.Now().Unix()
-	if _, err := p.host.sup.db.ExecContext(ctx, `DELETE FROM kb_source_delivery WHERE expires_at<=?;
-		DELETE FROM kb_source_permit WHERE expires_at<=?`, now, now); err != nil {
-		return nil, err
-	}
-	rows, err := p.host.sup.db.QueryContext(ctx, `SELECT seq,event FROM kb_source_delivery ORDER BY seq LIMIT ?`, kbIngressBatchSize)
+	rows, err := p.host.sup.db.QueryContext(ctx, `SELECT seq,event FROM kb_source_delivery WHERE expires_at>? ORDER BY seq LIMIT ?`, time.Now().Unix(), kbIngressBatchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -158,4 +158,45 @@ func (e *kbEngine) acceptIngress(batch []kbIngressDelivery) (int64, error) {
 		}
 	}
 	return ack, tx.Commit()
+}
+
+func addKBIngressGaps(tx *sql.Tx, count int64) error {
+	_, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?)
+		ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+excluded.v`, kbIngressGapKey, count)
+	return err
+}
+
+func (p *kbPlacement) pruneIngress(ctx context.Context) error {
+	tx, err := p.host.sup.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	expired, err := tx.ExecContext(ctx, "DELETE FROM kb_source_delivery WHERE expires_at<=?", now)
+	if err != nil {
+		return err
+	}
+	count, err := expired.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		if err := addKBIngressGaps(tx, count); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM kb_source_permit WHERE expires_at<=?", now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *kbPlacement) sourceGaps() int64 {
+	var count int64
+	err := p.host.sup.db.QueryRow("SELECT CAST(v AS INTEGER) FROM kv WHERE k=?", kbIngressGapKey).Scan(&count)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		p.log("source gap counter", err)
+	}
+	return count
 }

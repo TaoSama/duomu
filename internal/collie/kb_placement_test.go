@@ -193,3 +193,17 @@ func TestKBWholeMachineLeasePausesAndRejectsLateCalls(t *testing.T) {
 		t.Fatalf("old epoch accepted staging archive: %v", err)
 	}
 }
+
+func TestKBNodeRuntimeIsScopedToItsPairing(t *testing.T) {
+	home := t.TempDir()
+	pairing := nodeConfig{Hub: "https://hub.example", ID: "node", Token: "synthetic-first-pairing"}
+	baseline := kbPairedRuntimeRoot(home, pairing)
+	pairing.Hub = "https://same-hub.example"
+	if kbPairedRuntimeRoot(home, pairing) != baseline {
+		t.Fatal("a hub URL change orphaned the paired knowledge base")
+	}
+	pairing.Token = "synthetic-new-pairing"
+	if kbPairedRuntimeRoot(home, pairing) == baseline {
+		t.Fatal("a new pairing could inherit an old hub's archive")
+	}
+}

@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +17,14 @@ func (p *kbPlacement) copyToTarget(ctx context.Context) error {
 	record := p.record
 	p.publish("moving", kbOwnerView{})
 	target := *record.Target
+	if err := p.preflightTransfer(ctx, record.Machine, target); err != nil {
+		record.Stage = kbPlacementReady
+		record.Error = "目标电脑暂不满足迁移条件，可重试"
+		if errors.Is(err, errKBTargetSpace) {
+			record.Error = errKBTargetSpace.Error()
+		}
+		return errors.Join(err, p.save(record))
+	}
 	if err := p.transfer(ctx, record.Machine, target, record.Epoch); err != nil {
 		next := record
 		next.Epoch++
@@ -150,4 +159,38 @@ func (p *kbPlacement) transfer(ctx context.Context, source, target string, epoch
 	}
 	reader.CloseWithError(recvErr)
 	return errors.Join(recvErr, <-done)
+}
+
+func (p *kbPlacement) preflightTransfer(ctx context.Context, source, target string) error {
+	from, err := p.ownerDiskSpace(ctx, source, true)
+	if err != nil {
+		return err
+	}
+	to, err := p.ownerDiskSpace(ctx, target, false)
+	if err != nil {
+		return err
+	}
+	// Leave headroom for the SQLite destination and journal during import.
+	if to.Available < from.Bytes+(1<<20) {
+		return errKBTargetSpace
+	}
+	return nil
+}
+
+func (p *kbPlacement) ownerDiskSpace(ctx context.Context, machine string, measure bool) (kbOwnerDiskSpace, error) {
+	if machine == "" {
+		return p.local.diskSpace(measure)
+	}
+	var out kbOwnerDiskSpace
+	path := "space"
+	if measure {
+		path += "?measure=1"
+	}
+	resp, err := p.nodeResponse(ctx, machine, http.MethodGet, path, 0, nil, "")
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&out)
+	return out, err
 }

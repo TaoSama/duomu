@@ -11,6 +11,10 @@ import (
 
 const kbOwnerMarker = "owner.json"
 
+func kbPairedRuntimeRoot(home string, cfg nodeConfig) string {
+	return filepath.Join(home, "kb-runtime", kbHash(cfg.ID, cfg.Token)[:32])
+}
+
 type kbOwnerRecord struct {
 	Epoch  uint64 `json:"epoch"`
 	Frozen bool   `json:"frozen,omitempty"`

@@ -112,7 +112,7 @@ func runNode(args []string) {
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, node: true}
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
-	srv.kbRuntimeNode = &kbOwnerRuntime{root: filepath.Join(collieDir(), "kb-runtime"), sources: &kbRemoteSources{node: cfg}}
+	srv.kbRuntimeNode = &kbOwnerRuntime{root: kbPairedRuntimeRoot(collieDir(), cfg), sources: &kbRemoteSources{node: cfg}}
 	api := srv.NodeRoutes()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

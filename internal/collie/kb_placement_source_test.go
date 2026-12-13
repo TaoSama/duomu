@@ -204,6 +204,9 @@ func TestKBPlacementIngressRetriesPersistedCursorWithoutDuplicates(t *testing.T)
 	if _, err := sp.db.Exec("UPDATE kb_source_delivery SET expires_at=0 WHERE locator='expired'"); err != nil {
 		t.Fatal(err)
 	}
+	if err := p.pruneIngress(ctx); err != nil || p.sourceGaps() != 1 {
+		t.Fatalf("expired source gap: count %d, error %v", p.sourceGaps(), err)
+	}
 
 	owner.mu.Lock()
 	owner.expires = time.Now().Add(-time.Second)
