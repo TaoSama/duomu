@@ -13,8 +13,13 @@ const current = "v2026.1212.3";
 const install = "Install the desktop apps.";
 const marker = "<!-- duomu-release:ci-install-only -->";
 
+const cleanRevision = {
+  zh: [{ kind: "fix", title: "保存筛选条件", description: "搜索会保留筛选条件。" }],
+  en: [{ kind: "fix", title: "Save search filters", description: "Search keeps the filters you selected." }],
+};
+
 function fixture(t, {
-  review = "approve", revision, edited = false, pendingRelease = true, legacy = false,
+  review = "approve", revision, edited = false, pendingRelease = true, legacy = false, empty = false,
 } = {}) {
   const temp = makeTempRoot(t, "duomu-notes-");
   const repo = path.join(temp, "checkout");
@@ -29,9 +34,9 @@ function fixture(t, {
   initRepo(repo);
   makeCommit(repo, "chore: add release tools");
   tag(repo, released);
-  makeCommit(repo, "fix(web): retain desktop search filters");
+  makeCommit(repo, empty ? "chore: update release tools" : "fix(web): retain desktop search filters");
   tag(repo, "v2026.1212.2"); // exists in Git but was never published
-  makeCommit(repo, "fix(web): restore saved desktop search");
+  makeCommit(repo, empty ? "chore: update tests" : "fix(web): restore saved desktop search");
   tag(repo, current);
   const bare = path.join(temp, "origin.git");
   initRepo(bare);
@@ -148,6 +153,8 @@ test("backfill reviews the actual published range and edits with bilingual notes
   const prompt = fs.readFileSync(fx.promptLog, "utf8");
   assert.match(prompt, /retain desktop search filters/);
   assert.match(prompt, /restore saved desktop search/);
+  assert.match(prompt, /仅在证据表明存在严重事实错误时拒绝/);
+  assert.match(prompt, /效果描述偏强、遗漏改动.*都应通过/);
   const body = fs.readFileSync(fx.bodyLog, "utf8");
   assert.match(body, /duomu-release:zh/);
   assert.match(body, /duomu-release:en/);
@@ -155,17 +162,24 @@ test("backfill reviews the actual published range and edits with bilingual notes
   assert.equal(fs.existsSync(fx.hookLog), false);
 });
 
-test("semantic refusal keeps install notes and reports once", t => {
-  const fx = fixture(t, { review: "refuse" });
-  const failed = fx.run();
-  assert.equal(failed.status, 1, failed.stderr);
-  assert.match(failed.stderr, /wrong platform/);
+test("exhausted semantic review publishes the latest revised bilingual draft", t => {
+  const finalRevision = {
+    zh: [{ kind: "fix", title: "恢复桌面搜索", description: "重新打开已保存的搜索。" }],
+    en: [{ kind: "fix", title: "Restore desktop searches", description: "Reopen saved searches." }],
+  };
+  const fx = fixture(t, { review: "refuse", revision: [cleanRevision, finalRevision] });
+  const result = fx.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /publishing last valid release notes.*wrong platform/);
   assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), "3");
-  assert.equal(fs.existsSync(fx.bodyLog), false);
-  assert.equal(fx.run().status, 0);
-  const reports = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n");
-  assert.equal(reports.length, 1);
-  assert.match(reports[0], /发布说明补写失败.*v2026\.1212\.3.*语义审核未通过/);
+  assert.equal(fs.readFileSync(fx.promptLog + ".rev", "utf8"), "2");
+  const body = fs.readFileSync(fx.bodyLog, "utf8");
+  assert.match(body, /恢复桌面搜索/);
+  assert.match(body, /Restore desktop searches/);
+  assert.doesNotMatch(body, /Retain search filters/);
+  assert.ok(body.endsWith(install));
+  assert.equal(fs.existsSync(fx.stateFile), false);
+  assert.equal(fs.existsSync(fx.hookLog), false);
 });
 
 test("backfill preserves notes edited by a maintainer during review", t => {
@@ -213,44 +227,52 @@ test("backfill rewrites once after reviewer feedback and reviews the replacement
   assert.equal(fs.existsSync(fx.hookLog), false);
 });
 
-test("backfill keeps installation notes after a revision removes all bilingual items", t => {
-  const fx = fixture(t, { review: "refuse", revision: { zh: [], en: [] } });
+test("backfill posts a bilingual release entry for a range without user-facing commits", t => {
+  const fx = fixture(t, { empty: true });
   const result = fx.run();
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /revising .* after semantic review/);
-  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), "1");
-  assert.equal(fs.readFileSync(fx.bodyLog, "utf8"), install);
-  assert.equal(fs.existsSync(fx.hookLog), false);
+  const body = fs.readFileSync(fx.bodyLog, "utf8");
+  assert.match(body, /duomu-release:zh.*没有单独列出的变更/s);
+  assert.match(body, /duomu-release:en.*no individual changes listed/s);
+  assert.ok(body.endsWith(install));
+  assert.equal(fs.existsSync(fx.promptLog), false);
 });
 
-for (const { name, review, revision, error } of [
+for (const { name, revision, error } of [
   {
-    name: "a revision missing one language", review: "refuse", revision: { zh: [] },
-    error: /必须包含 zh 与 en 数组/,
+    name: "empty revisions", revision: { zh: [], en: [] },
+    error: /修订后至少保留一条有证据的双语说明/,
   },
   {
-    name: "a revision with an unexpected field", review: "refuse",
-    revision: { zh: [], en: [], error: "generation failed" }, error: /invalid release notes revision/,
+    name: "revisions missing one language", revision: { zh: [] },
+    error: /修订结果只能包含 zh 和 en/,
   },
   {
-    name: "an invalid review followed by a potentially empty revision", review: "invalid",
-    revision: { zh: [], en: [] }, error: /invalid semantic review response/,
+    name: "revisions with an unexpected field",
+    revision: { zh: [], en: [], error: "generation failed" },
+    error: /修订结果只能包含 zh 和 en/,
   },
 ]) {
-  test(`backfill reports ${name} and leaves the release untouched`, t => {
-    const fx = fixture(t, { review, revision });
+  test(`backfill preserves the last valid draft after ${name}`, t => {
+    const fx = fixture(t, { review: "refuse", revision: [cleanRevision, revision] });
     const result = fx.run();
-    assert.equal(result.status, 1, result.stderr);
+    assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, error);
-    assert.equal(fs.existsSync(fx.bodyLog), false);
-    assert.match(fs.readFileSync(fx.hookLog, "utf8"), /发布说明补写失败/);
+    assert.match(fs.readFileSync(fx.bodyLog, "utf8"), /Save search filters/);
+    assert.equal(fs.existsSync(fx.hookLog), false);
+    assert.equal(fs.existsSync(fx.stateFile), false);
   });
 }
 
-const cleanRevision = {
-  zh: [{ kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。" }],
-  en: [{ kind: "fix", title: "Retain search filters", description: "Restore saved desktop searches." }],
-};
+test("backfill reports an invalid semantic review response", t => {
+  const fx = fixture(t, { review: "invalid" });
+  const result = fx.run();
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /invalid semantic review response/);
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+  assert.match(fs.readFileSync(fx.hookLog, "utf8"), /发布说明补写失败/);
+});
+
 // "worker" is a forbidden internal term, so this revision fails the local scan.
 const forbiddenRevision = {
   zh: [{ kind: "fix", title: "保留筛选条件", description: "恢复已保存的桌面搜索。" }],
@@ -305,16 +327,16 @@ test("a revision failing the local copy scan is fed back and self-heals in a lat
   assert.equal(fs.existsSync(fx.hookLog), false);
 });
 
-test("exhausted copy-scan revisions are reported as a deterministic content refusal", t => {
+test("exhausted copy-scan revisions publish the last draft that passed the scan", t => {
   const fx = fixture(t, { review: "refuse", revision: forbiddenRevision });
   const result = fx.run();
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /release copy scan refused/);
-  assert.equal(fs.existsSync(fx.bodyLog), false);
-  const report = fs.readFileSync(fx.hookLog, "utf8");
-  assert.match(report, /文案校验未通过/);
-  const state = JSON.parse(fs.readFileSync(fx.stateFile, "utf8"));
-  assert.equal(state[2], true);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /publishing last valid release notes.*内部术语/);
+  const body = fs.readFileSync(fx.bodyLog, "utf8");
+  assert.match(body, /Retain search filters/);
+  assert.doesNotMatch(body, /worker retries/);
+  assert.equal(fs.existsSync(fx.hookLog), false);
+  assert.equal(fs.existsSync(fx.stateFile), false);
 });
 
 // A permanent CLI error (bad flag, unsupported option) is deterministic: it
@@ -339,25 +361,11 @@ test("a permanent CLI error hard-rejects instead of retrying forever", t => {
   assert.equal(reportsAfter, reportsBefore);
 });
 
-// A semantic refusal is deterministic even when its issue text quotes
-// transport words: it must be persisted and never retried every timer tick.
-test("a semantic refusal quoting gateway timeouts stays a hard rejection", t => {
+test("review feedback mentioning transport errors does not trigger a retry", t => {
   const fx = fixture(t, { review: "refuse-timeout-watch" });
   const result = fx.run();
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /semantic review refused/);
-  assert.match(result.stderr, /gateway timeout/);
-  const state = JSON.parse(fs.readFileSync(fx.stateFile, "utf8"));
-  assert.equal(state[2], true, "deterministic refusal must be blacklisted");
-  assert.match(fs.readFileSync(fx.hookLog, "utf8"), /语义审核未通过/);
-
-  // The next poll skips the persisted release instead of re-running reviews;
-  // the permanent mark exits cleanly and does not emit a duplicate report.
-  const before = fs.readFileSync(fx.promptLog + ".count", "utf8");
-  const reportsBefore = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n").length;
-  const second = fx.run();
-  assert.equal(second.status, 0);
-  assert.equal(fs.readFileSync(fx.promptLog + ".count", "utf8"), before);
-  const reportsAfter = fs.readFileSync(fx.hookLog, "utf8").trimEnd().split("\n").length;
-  assert.equal(reportsAfter, reportsBefore);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /publishing last valid release notes.*gateway timeout/);
+  assert.match(fs.readFileSync(fx.bodyLog, "utf8"), /Retain search filters/);
+  assert.equal(fs.existsSync(fx.stateFile), false);
 });
