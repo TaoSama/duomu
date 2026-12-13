@@ -442,6 +442,8 @@ func TestStreamPaneScreenRecentANSI(t *testing.T) {
 									"error": map[string]any{"code": "pane_not_found", "message": "closed"},
 								}
 							}
+						default:
+							resp = map[string]any{"id": req.ID, "error": map[string]any{"code": "unknown_method"}}
 						}
 						b, _ := json.Marshal(resp)
 						c2.Write(append(b, '\n'))

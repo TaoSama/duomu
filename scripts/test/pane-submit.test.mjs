@@ -21,6 +21,8 @@ test("pane composer lets the execution server decide the pane type", async () =>
     trackSend: async (_key, _draft, ready, post) => post(await ready),
     paneURL,
     find: () => undefined,
+    paneExpect: () => undefined,
+    paneChangedError: () => null,
     setLocalState: () => {},
     renderSide: () => {},
     api: async (path, options) => {

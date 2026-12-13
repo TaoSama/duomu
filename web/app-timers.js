@@ -15,6 +15,7 @@ collieApp.register(function* (shared) {
     get syncTimerForm() { return syncTimerForm; },
     get updateTimerChannels() { return updateTimerChannels; },
     get timersHTML() { return timersHTML; },
+    get resolveTimerConflict() { return resolveTimerConflict; },
   };
 
   // ───────────────────────────── timers: picked, not typed
@@ -207,7 +208,40 @@ collieApp.register(function* (shared) {
     const target = f.target?.value || "";
     if (target !== (f.dataset.editTarget ?? "")) body.target = target;
     if (f.channel && (f.channel.value || "") !== (f.dataset.editChannel ?? "")) body.thread = timerSubmitThread(f);
+    // What this form opened with, for each field it changes: a save over
+    // someone else's newer edit of the same field is refused, not silent.
+    const seen = { spec: f.dataset.preservedSpec, text: f.dataset.editText, target: f.dataset.matchTarget, thread: f.dataset.editThread };
+    const ifMatch = {};
+    for (const k of Object.keys(seen)) if (k in body && seen[k] !== undefined) ifMatch[k] = seen[k];
+    if (Object.keys(ifMatch).length) body.if_match = ifMatch;
     return body;
+  }
+  const TIMER_FIELD = {
+    spec: ["tm.fieldSpec", "时间"], text: ["tm.fieldText", "内容"],
+    target: ["tm.fieldTarget", "交给谁"], thread: ["tm.fieldThread", "发到哪里"],
+  };
+  // resolveTimerConflict asks what to do when the timer changed elsewhere
+  // since this form opened it. It returns the body to save again over the
+  // newer values, or null after loading those values into the form.
+  async function resolveTimerConflict(f, conflict, body) {
+    const t = (...args) => (0, shared.tx)(...args);
+    const cur = conflict.timer;
+    const fields = (conflict.fields || []).map((k) => t(...(TIMER_FIELD[k] || [k, k]))).join(t("tm.fieldSep", "、"));
+    const keep = await (0, shared.ask)({
+      title: t("tm.conflictTitle", "这条定时在别处改过了"),
+      text: t("tm.conflictText", "{fields}已被修改。保存会用你的版本覆盖；取消则载入最新内容。", { fields }),
+      ok: t("tm.conflictKeep", "仍用我的修改保存"), warn: true,
+    });
+    if (keep) {
+      const ifMatch = {};
+      for (const k of Object.keys(body.if_match || {})) ifMatch[k] = cur[k] ?? "";
+      return { ...body, if_match: ifMatch };
+    }
+    const i = timerList.findIndex((x) => x.id === cur.id);
+    if (i >= 0) timerList[i] = cur; else timerList.push(cur);
+    editTimer(cur.id);
+    (0, shared.toast)(t("tm.conflictLoaded", "已载入最新内容"));
+    return null;
   }
   function resetTimerForm(f) {
     timerEditing = "";
@@ -215,6 +249,7 @@ collieApp.register(function* (shared) {
     delete f.dataset.editThread;
     delete f.dataset.editText;
     delete f.dataset.editTarget;
+    delete f.dataset.matchTarget;
     delete f.dataset.editChannel;
     delete f.dataset.editSchedule;
     delete f.dataset.preservedSpec;
@@ -304,6 +339,7 @@ collieApp.register(function* (shared) {
     f.dataset.editText = f.text.value;
     setTimerSelect(f.target, t.target || "", t.target || "");
     f.dataset.editTarget = f.target?.value || "";
+    f.dataset.matchTarget = t.target || "";
     if (f.channel) {
       const ch = t.thread?.startsWith("ext:") ? t.thread : "";
       if (ch) f.channel.closest("label").hidden = false;

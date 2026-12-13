@@ -36,6 +36,7 @@ type AgentView struct {
 	Title           string     `json:"title"`
 	Topic           string     `json:"topic,omitempty"`   // the session's own title
 	Session         string     `json:"session,omitempty"` // id to resume it by
+	Gen             string     `json:"gen,omitempty"`     // foreground process group (pane_guard.go)
 	IsAgent         bool       `json:"is_agent"`
 	IsRouter        bool       `json:"is_router"`
 	Machine         string     `json:"machine"`
@@ -138,6 +139,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
+			v.Gen = ps.Gen
 			v.Run = ps.Run // started by that machine's own node
 			if run, ok := s.herdr.Run(p.ID); ok {
 				// A node can confirm a Claude effort switch for a worker started by the hub.

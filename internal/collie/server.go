@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -381,7 +382,17 @@ func securityHeaders(h http.Handler) http.Handler {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
+	return decodeBody(w, r, v, false)
+}
+
+// decodeOptional is decode for a body that may be left out.
+func decodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeBody(w, r, v, true)
+}
+
+func decodeBody(w http.ResponseWriter, r *http.Request, v any, optional bool) bool {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v)
+	if err != nil && !(optional && errors.Is(err, io.EOF)) {
 		writeJSON(w, 400, map[string]any{"error": "invalid JSON body"})
 		return false
 	}
@@ -397,6 +408,11 @@ func notFound(err error) bool {
 }
 
 func fail(w http.ResponseWriter, err error) {
+	var changed *paneChangedError
+	if errors.As(err, &changed) {
+		writePaneChanged(w, changed)
+		return
+	}
 	code := 502
 	var he *HerdrError
 	if errors.As(err, &he) {

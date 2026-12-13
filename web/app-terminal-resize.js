@@ -265,6 +265,7 @@ collieApp.register(function* (shared) {
       if (!direct) (0, shared.probeDirect)(id).then((got) => { if (got) reopen(); });
       listen("frame", (e) => {
         const f = JSON.parse(e.data);
+        if (m === "screen" && "kind" in f) (0, shared.notePaneTarget)(id, "screen", { kind: f.bare ? "" : f.kind || "", gen: f.gen }, shared.stream);
         if (m === "screen") {
           const frame = drawScreen(f, pendingRestore);
           if (!shared.term) bufferedFrame = frame;
@@ -293,7 +294,10 @@ collieApp.register(function* (shared) {
     // Leaving the screen: an agent scrolled up from here goes back to the
     // bottom, after whatever is still on its way to it.
     const home = shared.wheelUp.home();
-    if (home) shared.sendChain = shared.sendChain.then(() => (0, shared.postPane)(home.pane, "text", { text: home.text })).catch((e) => (0, shared.toast)(e.message));
+    if (home) {
+      const expect = (0, shared.paneExpect)(home.pane, true);
+      shared.sendChain = shared.sendChain.then(() => (0, shared.postPane)(home.pane, "text", { text: home.text, expect })).catch((e) => (0, shared.toast)(e.message));
+    }
   }
 
   async function postScreenText(pane, text, wait = true) {

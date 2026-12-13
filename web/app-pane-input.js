@@ -16,7 +16,80 @@ collieApp.register(function* (shared) {
     get shrinkImage() { return shrinkImage; },
     get bindFiles() { return bindFiles; },
     get LOCAL_PATH() { return LOCAL_PATH; },
+    get notePaneTarget() { return notePaneTarget; },
+    get paneExpect() { return paneExpect; },
+    get paneChangedError() { return paneChangedError; },
+    get postPaneChecked() { return postPaneChecked; },
   };
+
+  // ───────────────────────────── write targets
+  // A write names what this page showed in the pane, so the pane's own
+  // server can refuse it once the pane has changed hands (an agent that
+  // exited, /clear or /resume, a relaunch). Each open view records its own:
+  // the conversation its agent and session, the screen the program on it.
+  const paneTargets = new Map();
+  function notePaneTarget(id, src, target, stream) {
+    if (!id || !target) return;
+    const rec = paneTargets.get(id) || {};
+    rec[src] = { target, stream };
+    paneTargets.set(id, rec);
+  }
+  // terminal: keys typed on the screen name the program, not the
+  // conversation, so a /clear typed there does not block the next key.
+  function paneExpect(id, terminal = false) {
+    const rec = paneTargets.get(id) || {};
+    const live = (src) => rec[src] && rec[src].stream === shared.stream ? rec[src].target : null;
+    let t = (terminal && live("screen")) || live("chat") || live("screen");
+    if (!t) {
+      for (const [other, r] of paneTargets) if (Object.values(r).every((x) => x.stream !== shared.stream)) paneTargets.delete(other);
+      const v = (0, shared.find)(id);
+      if (!v) return undefined;
+      t = { kind: v.is_agent ? v.kind || "" : "", session: v.session, gen: v.gen };
+    }
+    const out = { kind: t.kind || "" };
+    if (t.session && !terminal) out.session = t.session;
+    if (t.gen) out.gen = t.gen;
+    return out;
+  }
+  const CHANGED_WHY = {
+    shell: ["pane.changedShell", "这个窗格里的 Agent 已经退出，现在是 shell"],
+    kind: ["pane.changedKind", "这个窗格里已经换成了另一个程序"],
+    process: ["pane.changedProcess", "这个窗格里的程序已经重新启动"],
+    session: ["pane.changedSession", "这个窗格里已经换成了另一个会话"],
+    gone: ["pane.changedGone", "这个窗格已经不在了"],
+  };
+  const CHANGED_OUTCOME = {
+    draft: ["pane.changedDraftKept", "消息没有发出，草稿已保留"],
+    keys: ["pane.changedKeysDropped", "这次输入没有发出"],
+    close: ["pane.changedNotClosed", "没有关闭"],
+    sent: ["pane.changedNotSent", "没有发出"],
+  };
+  const tr = (...args) => (0, shared.tx)(...args);
+  function showCurrentPane(id) {
+    if (shared.view === "pane" && shared.current === id) (0, shared.setMode)((0, shared.curMode)());
+    else location.hash = "#/p/" + encodeURIComponent(id);
+  }
+  // paneChangedError turns a refused write into the message to show, with a
+  // way to the pane's current session; null for any other error.
+  function paneChangedError(err, id, outcome) {
+    if (err?.code !== "pane_changed") return null;
+    const reason = err.data?.reason;
+    const why = tr(...(CHANGED_WHY[reason] || CHANGED_WHY.gone));
+    const out = tr(...(CHANGED_OUTCOME[outcome] || CHANGED_OUTCOME.sent));
+    const e = new Error(tr("pane.changedNotice", "{why}，{outcome}", { why, outcome: out }), { cause: err });
+    e.code = err.code;
+    if (reason !== "gone") e.toastOpts = { action: { label: tr("pane.showCurrent", "切到当前会话"), onClick: () => showCurrentPane(id) } };
+    return e;
+  }
+  // postPaneChecked posts body to url naming pane id's current target, and
+  // turns a refusal into paneChangedError's message.
+  async function postPaneChecked(id, url, body, outcome) {
+    try {
+      return await (0, shared.api)(url, { method: "POST", body: { ...body, expect: paneExpect(id) } });
+    } catch (err) {
+      throw paneChangedError(err, id, outcome) || err;
+    }
+  }
 
   // ───────────────────────────── input
   // Keys herdr has names for (0.9.5 has none for Home, End, Delete or the
@@ -37,7 +110,7 @@ collieApp.register(function* (shared) {
   // while one is on its way ride along in the next (a request a round trip
   // each would trail far behind fast typing on a slow link).
   const MAX_KEYS = 64; // the server's limit (sendKeys)
-  let sendChain = Promise.resolve(), sendTail = null;
+  let sendChain = Promise.resolve(), sendTail = null, refusedTarget = "";
   function sendToPane(kind, body) {
     if (!shared.current) return;
     const url = (0, shared.paneURL)(shared.current, kind);
@@ -45,12 +118,20 @@ collieApp.register(function* (shared) {
       if (kind === "text") { sendTail.body.text += body.text; return sendTail.done; }
       if (sendTail.body.keys.length + body.keys.length <= MAX_KEYS) { sendTail.body.keys.push(...body.keys); return sendTail.done; }
     }
-    const op = { url, body, started: false }, id = shared.current;
+    const op = { url, body: { ...body, expect: paneExpect(shared.current, true) }, started: false }, id = shared.current;
     op.done = sendChain = sendChain.then(() => {
       op.started = true;
       if (sendTail === op) sendTail = null;
       return (0, shared.postPane)(id, kind, op.body);
-    }).catch((e) => (0, shared.toast)(e.message));
+    }).catch((e) => {
+      const changed = paneChangedError(e, id, "keys");
+      if (!changed) return (0, shared.toast)(e.message);
+      // Keys typed on until the next frame all fail alike: say it once.
+      const seen = JSON.stringify(op.body.expect);
+      if (refusedTarget === seen) return;
+      refusedTarget = seen;
+      (0, shared.toast)(changed.message, "attn", changed.toastOpts);
+    });
     sendTail = op;
     return op.done;
   }

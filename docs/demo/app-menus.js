@@ -279,7 +279,7 @@ collieApp.register(function* (shared) {
       if (act === "close" && v) {
         const ws = v.workspace_label || v.workspace_id;
         if (!(await (0, shared.ask)({ title: globalThis.CollieI18n?.t("menu.closeWsTitle", { name: ws }) ?? `关闭工作区「${ws}」？`, text: globalThis.CollieI18n?.t("menu.closeWsText") ?? "里面的进程会被结束。", ok: globalThis.CollieI18n?.t("common.close") ?? "关闭", warn: true }))) return;
-        await (0, shared.api)(`/api/workspaces/${encodeURIComponent(v.workspace_id)}/close`, { method: "POST", body: {} });
+        await (0, shared.postPaneChecked)(v.pane_id, `/api/workspaces/${encodeURIComponent(v.workspace_id)}/close`, { pane: v.pane_id }, "close");
         shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.workspace_id !== v.workspace_id), shells: shared.state.shells.filter((a) => a.workspace_id !== v.workspace_id) };
         if (shared.store.get("last") === location.hash) shared.store.set("last", "#/collie");
         (0, shared.goBack)(true);
@@ -308,7 +308,7 @@ collieApp.register(function* (shared) {
       }
       if (act === "auto") location.hash = "#/auto";
       if (act === "crew-strip") (0, shared.toggleCrewStrip)();
-    } catch (err) { (0, shared.toast)(err.message, "attn"); }
+    } catch (err) { (0, shared.toast)(err.message, "attn", err.toastOpts); }
   });
 
 });

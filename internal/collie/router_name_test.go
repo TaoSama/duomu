@@ -52,6 +52,10 @@ type fakeHerdr struct {
 	readEntered chan struct{}
 	// readGate, when non-nil, blocks every pane.read until the channel closes.
 	readGate chan struct{}
+	// beforeWrite runs (f.mu held) before each agent.prompt or pane.send_text
+	// lands; afterSendText after a send_text has.
+	beforeWrite   func(method string)
+	afterSendText func()
 }
 
 type fakePane struct {
@@ -75,8 +79,12 @@ type fakePane struct {
 	// herdr versions.
 	foregroundName string
 	foregroundArgv []string
-	emptyName      bool
-	launchPending  bool
+	// fgGroup is pane.process_info's foreground_process_group_id (0: absent,
+	// like older herdr); session is a reported agent_session id.
+	fgGroup       int
+	session       string
+	emptyName     bool
+	launchPending bool
 	// sim makes the pane an agent with an input box: its screen shows what
 	// it took (said) above what is typed (box). drop counts make it lose
 	// prompts or Enters; quiet ones take a message without changing state.
@@ -197,6 +205,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		if p.title != "" {
 			v["terminal_title_stripped"] = p.title
+		}
+		if p.session != "" && p.log == "" {
+			v["agent_session"] = map[string]any{"kind": "id", "value": p.session}
 		}
 		if p.log != "" {
 			if p.sessionPath {
@@ -327,10 +338,14 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p.foregroundArgv != nil {
 			proc["argv"] = p.foregroundArgv
 		}
-		return map[string]any{"process_info": map[string]any{
+		info := map[string]any{
 			"pane_id": pane, "shell_pid": p.shellPID,
 			"foreground_processes": []map[string]any{proc},
-		}}, nil
+		}
+		if p.fgGroup != 0 {
+			info["foreground_process_group_id"] = p.fgGroup
+		}
+		return map[string]any{"process_info": info}, nil
 	case "pane.read":
 		if f.readError != nil {
 			return nil, f.readError
@@ -387,6 +402,12 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p == nil {
 			return nil, &HerdrError{Code: "pane_not_found"}
 		}
+		if f.beforeWrite != nil {
+			f.beforeWrite(method)
+		}
+		if f.afterSendText != nil {
+			defer f.afterSendText()
+		}
 		p.writes = append(p.writes, str("text"))
 		p.box += strings.TrimSuffix(strings.TrimPrefix(str("text"), "\x1b[200~"), "\x1b[201~")
 		return map[string]any{}, nil
@@ -401,6 +422,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		p := f.panes[str("target")]
 		if p == nil || p.kind == "" {
 			return nil, &HerdrError{Code: "agent_not_found"}
+		}
+		if f.beforeWrite != nil {
+			f.beforeWrite(method)
 		}
 		if p.launchPending {
 			return nil, &HerdrError{Code: "agent_not_ready"}

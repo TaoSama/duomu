@@ -202,14 +202,15 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
-		Spec     *string      `json:"spec"`
-		At       string       `json:"at"`
-		Text     *string      `json:"text"`
-		Thread   *string      `json:"thread"`
-		Target   *string      `json:"target"`
-		Timezone string       `json:"timezone"`
-		TZOffset *int         `json:"tz_offset"`
-		WakeOn   *WatchFilter `json:"wake_on"`
+		Spec     *string       `json:"spec"`
+		At       string        `json:"at"`
+		Text     *string       `json:"text"`
+		Thread   *string       `json:"thread"`
+		Target   *string       `json:"target"`
+		Timezone string        `json:"timezone"`
+		TZOffset *int          `json:"tz_offset"`
+		WakeOn   *WatchFilter  `json:"wake_on"`
+		IfMatch  *timerIfMatch `json:"if_match"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -255,6 +256,12 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
 		if t.ID == id && t.DecisionID == "" {
+			if fields := body.IfMatch.changed(t); len(fields) > 0 {
+				current := *t
+				sp.mu.Unlock()
+				writeTimerChanged(w, fields, current)
+				return
+			}
 			nextSpec := t.Spec
 			if body.Spec != nil {
 				nextSpec = spec

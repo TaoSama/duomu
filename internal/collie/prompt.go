@@ -78,6 +78,9 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 	// A transport error may still have typed the text. Read back before retrying.
 	resent := false
 	for tries := 1; ; tries++ {
+		if isPaneChanged(err) {
+			return err // a checked Enter or resend found someone else in the pane
+		}
 		v, now := h.awaitPromptFor(ctx, pane, probe, before, &mark, true, strictEvent)
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
@@ -178,7 +181,9 @@ func (h *Herdr) awaitReceiptWithLog(parentCtx context.Context, pane, probe strin
 			// the input box; anonymous collapsed pastes stay read-only.
 			if now.probeTyped && !before.probeTyped && now.status != "blocked" && !screenAsks(screen) &&
 				enters < promptTries-1 && !time.Now().Before(nextEnter) && ctx.Err() == nil {
-				if err := h.SendKeys(ctx, pane, "enter"); err == nil && r.Submitted == nil {
+				if err := h.SendKeys(ctx, pane, "enter"); isPaneChanged(err) {
+					return err
+				} else if err == nil && r.Submitted == nil {
 					r.Submitted = receiptTime()
 				}
 				enters++

@@ -96,6 +96,9 @@ type paneSession struct {
 	Scheduled bool `json:"scheduled,omitempty"`
 	// Pinned: pinned in its agent's own sidebar (session_meta.go).
 	Pinned bool `json:"pinned,omitempty"`
+	// Gen: the pane's foreground process group, which a write names as its
+	// target along with Session (pane_guard.go).
+	Gen string `json:"gen,omitempty"`
 }
 
 // localSessions maps this machine's agent panes (local ids) to their sessions.
@@ -122,6 +125,12 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 			}
 			return true
 		})
+		s.herdr.writeLocks.Range(func(key, _ any) bool {
+			if _, machine := split(key.(string)); machine == "" && !alive[key.(string)] {
+				s.herdr.writeLocks.Delete(key)
+			}
+			return true
+		})
 	}
 	archived := s.archivedIDs()
 	var codexAuto, codexPin map[string]bool
@@ -142,33 +151,21 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 		if machine != "" {
 			continue
 		}
-		sess := ""
-		if a.Session != nil && !strings.ContainsAny(a.Session.Value, "/") {
-			sess = a.Session.Value
-		}
+		sess := s.paneSessionOf(ctx, local, a)
 		kind := deref(a.Agent)
 		var t string
 		switch kind {
 		case "codex":
-			if a.Session != nil && a.Session.Kind == "path" {
-				sess = sessionID(a.Session.Kind, a.Session.Value)
+			if a.Session != nil && a.Session.Value != "" {
+				t = s.codexThreadName(sess)
 			}
-			t = s.codexThreadName(sess)
 		case "agy":
-			sessKind, value := "", ""
-			if a.Session != nil {
-				sessKind, value = a.Session.Kind, a.Session.Value
-			}
-			_, sess = s.agyPaneSession(ctx, local, deref(a.Cwd), sessKind, value)
 			t = s.agyTitle(sess)
 		}
 		if t = cleanTitle(t); t == "" {
 			tt := a.TerminalTitle
 			if kind == "codex" {
 				// codex titles its terminal "<thread name> | <user>"
-				if a.Session == nil || a.Session.Value == "" {
-					sess = s.codexPaneSession(a)
-				}
 				if i := strings.LastIndex(tt, " | "); i > 0 {
 					tt = tt[:i]
 				}
@@ -180,6 +177,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 		}
 		run, _ := s.herdr.Run(local)
 		ps := paneSession{Title: t, Session: sess, Run: run, Archived: archived[sess]}
+		ps.Gen, _ = s.herdr.paneGen(ctx, a.PaneID)
 		if sess != "" {
 			switch kind {
 			case "codex":
@@ -205,11 +203,37 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 				}
 			}
 		}
-		if t != "" || sess != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() {
+		if t != "" || sess != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || ps.Gen != "" {
 			out[local] = ps
 		}
 	}
 	return out
+}
+
+// paneSessionOf is the session id a page is shown for the agent in a local
+// pane: what /api/titles reports, and what a write's target is checked
+// against.
+func (s *Server) paneSessionOf(ctx context.Context, local string, a Agent) string {
+	sess := ""
+	if a.Session != nil && !strings.ContainsAny(a.Session.Value, "/") {
+		sess = a.Session.Value
+	}
+	switch deref(a.Agent) {
+	case "codex":
+		if a.Session != nil && a.Session.Kind == "path" {
+			sess = sessionID(a.Session.Kind, a.Session.Value)
+		}
+		if a.Session == nil || a.Session.Value == "" {
+			sess = s.codexPaneSession(a)
+		}
+	case "agy":
+		sessKind, value := "", ""
+		if a.Session != nil {
+			sessKind, value = a.Session.Kind, a.Session.Value
+		}
+		_, sess = s.agyPaneSession(ctx, local, deref(a.Cwd), sessKind, value)
+	}
+	return sess
 }
 
 func (s *Server) sessionUsage(kind, session string) *ctxUsage {

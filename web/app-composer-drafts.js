@@ -493,7 +493,7 @@ collieApp.register(function* (shared) {
         if (files.length) files.forEach(fileBox.release);
       }, (err) => {
         if (restore) restoreDraft(owner, text, files, quotes, pastes).catch((restoreErr) => console.warn("restoring unsent draft:", restoreErr));
-        (0, shared.toast)(err.message, "attn");
+        (0, shared.toast)(err.message, "attn", err.toastOpts);
       }).finally(() => {
         for (const f of files) inflightFiles.delete(f);
         owner.pending--;
@@ -556,6 +556,8 @@ collieApp.register(function* (shared) {
   bindComposer((0, shared.$)("#composer"), (0, shared.$)("#input"), async (draft, ready, owner) => {
     const id = shared.current;
     if (!id) throw new Error(globalThis.CollieI18n?.t("pane.noSession") ?? "没有选中会话");
+    // What the page shows now, not when the attachments finish uploading.
+    const expect = (0, shared.paneExpect)(id);
     const re = owner?.reply;
     if (re) { owner.reply = null; (0, shared.drawPaneReply)(owner); }
     const shown = re ? (0, shared.withQuotePrefix)(draft, re) : draft;
@@ -563,8 +565,10 @@ collieApp.register(function* (shared) {
     try {
       await (0, shared.trackSend)("p:" + id, shown, sendReady, async (text) => {
         try {
-          await (0, shared.api)((0, shared.paneURL)(id, "submit"), { body: { text } });
+          await (0, shared.api)((0, shared.paneURL)(id, "submit"), { body: { text, expect } });
         } catch (err) {
+          const changed = (0, shared.paneChangedError)(err, id, "draft");
+          if (changed) throw changed;
           throw new Error(err.message.includes("blocked") ? (globalThis.CollieI18n?.t("pane.agentBlocked") ?? "agent 正在等你确认，先处理上面的确认卡片") : err.message);
         }
       });

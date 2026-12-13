@@ -95,6 +95,8 @@ type Herdr struct {
 	unfolded   map[string]time.Time     // pane → when Codex's queued question was last opened
 	nowFn      func() time.Time         // test clock; nil uses time.Now
 
+	writeLocks sync.Map // pane → *sync.RWMutex: checked writes hold it alone, others share it (writePane)
+
 	listWake paneWake               // the state streams, woken when a node's lists change
 	listVer  map[string]listVersion // machine -> newest pane.list version used for named pruning
 }

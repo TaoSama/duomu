@@ -444,6 +444,17 @@
     "pane.draftUpdated": ["草稿已更新，请确认后再发", "Draft was updated — review before sending"],
     "pane.noSession": ["没有选中会话", "No session selected"],
     "pane.agentBlocked": ["agent 正在等你确认，先处理上面的确认卡片", "Agent is waiting for confirmation — handle the card above first"],
+    "pane.changedShell": ["这个窗格里的 Agent 已经退出，现在是 shell", "The agent in this pane has exited; it is a shell now"],
+    "pane.changedKind": ["这个窗格里已经换成了另一个程序", "A different program is running in this pane now"],
+    "pane.changedProcess": ["这个窗格里的程序已经重新启动", "The program in this pane has restarted"],
+    "pane.changedSession": ["这个窗格里已经换成了另一个会话", "This pane holds a different session now"],
+    "pane.changedGone": ["这个窗格已经不在了", "This pane is gone"],
+    "pane.changedDraftKept": ["消息没有发出，草稿已保留", "the message was not sent and your draft is kept"],
+    "pane.changedKeysDropped": ["这次输入没有发出", "this input was not sent"],
+    "pane.changedNotClosed": ["没有关闭", "it was not closed"],
+    "pane.changedNotSent": ["没有发出", "nothing was sent"],
+    "pane.changedNotice": ["{why}，{outcome}", "{why}: {outcome}"],
+    "pane.showCurrent": ["切到当前会话", "Show current session"],
 
     // Launcher & model pickers
     "launch.title": ["新建", "New Session"],

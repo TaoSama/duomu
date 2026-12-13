@@ -346,11 +346,12 @@ test("text-only edit submits only text and keeps ext channel across updateTimerC
   h.form.text.value = "new reminder text";
   const r = h.api.timerSpec(h.form);
   assert.equal(r.spec, "in 30m");
-  assert.deepEqual({ ...h.api.timerUpdatePayload(h.form, r) }, { text: "new reminder text" });
+  assert.deepEqual(JSON.parse(JSON.stringify(h.api.timerUpdatePayload(h.form, r))), { text: "new reminder text", if_match: { text: "old reminder" } });
 
   // Explicitly switching channel back to Collie sends thread: "".
   h.form.channel.value = "";
-  assert.deepEqual({ ...h.api.timerUpdatePayload(h.form, r) }, { text: "new reminder text", thread: "" });
+  assert.deepEqual(JSON.parse(JSON.stringify(h.api.timerUpdatePayload(h.form, r))),
+    { text: "new reminder text", thread: "", if_match: { text: "old reminder", thread: "ext:larkx:oc_old" } });
 });
 
 test("schedule-touched edit submits spec with explicit timezone metadata and RFC3339 at only for changed fields", () => {

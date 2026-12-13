@@ -331,10 +331,7 @@ func TestLeaderClaudeConfigAndCwdSymlinks(t *testing.T) {
 			}()
 			a := Agent{Cwd: &tc.cwd}
 			if tc.transcriptPrefix != "" {
-				a.Session = &struct {
-					Kind  string `json:"kind"`
-					Value string `json:"value"`
-				}{Kind: "path", Value: filepath.Join(tc.transcriptPrefix, "claude", project, testLeaderSession+".jsonl")}
+				a.Session = &agentSession{Kind: "path", Value: filepath.Join(tc.transcriptPrefix, "claude", project, testLeaderSession+".jsonl")}
 			}
 			if dir, found := sp.s.locateLeaderClaude(t.Context(), "w1:p1", a, req); dir != config || found != project {
 				t.Fatalf("config = %q, project = %q; want %q, %q", dir, found, config, project)

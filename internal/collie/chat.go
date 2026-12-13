@@ -776,6 +776,26 @@ type agentDetail struct {
 	TerminalTitleStripped string        `json:"terminal_title_stripped"`
 }
 
+// chatTargetEvery is how often a chat stream reads the pane's process group.
+const chatTargetEvery = 2 * time.Second
+
+// chatTarget is what a write from this conversation view names as its target
+// (pane_guard.go): the agent and session shown, and the process running
+// them. It keeps herdr's label even when the agent's process is gone, so a
+// message typed for the agent is refused rather than run by the shell.
+func (s *Server) chatTarget(ctx context.Context, pane, kind string, a agentDetail) paneTarget {
+	t := paneTarget{Kind: kind}
+	if kind != "" {
+		local, _ := split(pane)
+		t.Session = s.paneSessionOf(ctx, local, Agent{
+			Agent: a.Agent, Cwd: a.Cwd, Session: a.Session,
+			TerminalTitle: cmp.Or(a.TerminalTitleStripped, a.TerminalTitle),
+		})
+	}
+	t.Gen, _ = s.herdr.paneGen(ctx, pane)
+	return t
+}
+
 // transcriptFor resolves (and caches) the transcript for the agent in a pane.
 func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string]*transcript) *transcript {
 	kind := deref(a.Agent)
@@ -1400,6 +1420,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		ms                       msgSync
 		woke                     time.Time
 		routerPane               bool
+		target                   paneTarget
+		targetAt                 time.Time
 	)
 	wake, unsubscribe := s.wakes.subscribe(id)
 	defer unsubscribe()
@@ -1464,6 +1486,10 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		if err == nil && kind != "" {
 			nextTr = s.transcriptFor(id, id, info.Agent, cache)
 		}
+		// A new transcript is how a session switch shows up here.
+		if nextTr != tr || kind != target.Kind || time.Since(targetAt) >= chatTargetEvery {
+			target, targetAt = s.chatTarget(ctx, id, kind, info.Agent), time.Now()
+		}
 		if nextTr != tr {
 			tr, lastLog, queuedAgy = nextTr, "", nil
 			startupText, lastStartup = "", ""
@@ -1472,10 +1498,10 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		meta := kind + "|" + status + "|" + boolStr(tr != nil)
+		meta := kind + "|" + status + "|" + boolStr(tr != nil) + "|" + target.Session + "|" + target.Gen
 		if meta != lastMeta {
 			lastMeta = meta
-			if !send("meta", map[string]any{"kind": kind, "status": status, "structured": tr != nil}) {
+			if !send("meta", map[string]any{"kind": kind, "status": status, "structured": tr != nil, "target": target}) {
 				cancel()
 				return
 			}

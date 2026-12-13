@@ -97,7 +97,7 @@ function composer({
   const configuredHub = { key: "other", url: "https://other.example", token: "test" };
   const hubs = hubReady ? [] : [configuredHub];
   let pane = "A", machine = "node-a", reloads = 0, menu;
-  const photo = defer(), windowEvents = element(), messages = [];
+  const photo = defer(), windowEvents = element(), messages = [], toastActions = [];
   const context = vm.createContext({
     form, input, document,
     drawFeedback() {},
@@ -113,7 +113,7 @@ function composer({
     $: (selector) => nodes.get(selector) || (selector === "#app" ? { hidden: false } : undefined),
     $$: (selector) => selector === "textarea" ? [input] : selector === "form.composer" ? [form] : [],
     esc: (text) => String(text),
-    fmtSize: String, RETRY_SVG: "", grow() {}, toast: (msg) => messages.push(msg),
+    fmtSize: String, RETRY_SVG: "", grow() {}, toast: (msg, _kind, opts) => { messages.push(msg); if (opts?.action) toastActions.push(opts.action); },
     navigator: { userAgent: "Desktop" },
     window: {},
     AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
@@ -155,7 +155,7 @@ function composer({
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft?.();
   return {
-    input, box, form, quoteUI, messages, writes, disk,
+    input, box, form, quoteUI, messages, toastActions, writes, disk,
     loaded: form._selectDraft().loading,
     change(key) { windowEvents.emit("storage", { key: "collie.compose-change", newValue: JSON.stringify({ key }) }); },
     open(id, node) { pane = id; machine = node; return form._selectDraft().loading; },
@@ -607,4 +607,19 @@ test("a quote pushed in place during submit requires another confirmation", asyn
   form.requestSubmit();
   await flush();
   assert.match(sent[0], /Quoted selection/);
+});
+
+test("a message refused because the pane changed hands comes back with a way to the current session", async () => {
+  const action = { label: "切到当前会话", onClick() {} };
+  const { form, input, messages, toastActions } = composer({
+    send: async () => { throw Object.assign(new Error("这个窗格里已经换成了另一个会话，消息没有发出，草稿已保留"), { code: "pane_changed", toastOpts: { action } }); },
+  });
+  const owner = form._selectDraft();
+  await owner.loading;
+  input.value = "for session A";
+  form.requestSubmit();
+  await sendSettled(owner.last);
+  assert.equal(input.value, "for session A");
+  assert.deepEqual(messages, ["这个窗格里已经换成了另一个会话，消息没有发出，草稿已保留"]);
+  assert.deepEqual(toastActions, [action]);
 });

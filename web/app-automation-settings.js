@@ -442,7 +442,23 @@ collieApp.register(function* (shared) {
             (0, shared.resetTimerForm)(f);
             return;
           }
-          await (0, shared.api)(`/api/super/timers/${encodeURIComponent(editId)}`, { body });
+          let saving = body;
+          for (;;) {
+            try {
+              await (0, shared.api)(`/api/super/timers/${encodeURIComponent(editId)}`, { body: saving });
+              break;
+            } catch (err) {
+              if (err.status === 404) {
+                (0, shared.toast)(globalThis.CollieI18n?.t("tm.deletedElsewhere") ?? "这条定时已被删除", "attn");
+                (0, shared.resetTimerForm)(f);
+                (0, shared.loadAuto)();
+                return;
+              }
+              if (err.code !== "timer_changed") throw err;
+              saving = await (0, shared.resolveTimerConflict)(f, err.data, saving);
+              if (!saving) return;
+            }
+          }
           shared.timerEditing = "";
           (0, shared.toast)(globalThis.CollieI18n?.t("tm.saved", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已保存：${(0, shared.describeSpec)(r.spec)}`);
         } else {

@@ -200,12 +200,12 @@ collieApp.register(function* (shared) {
       if (choice != null) {
         await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => loadSuperAsk(pane, true));
       } else {
-        await (0, shared.api)((0, shared.paneURL)(pane, "keys"), { body: { keys: [key] } });
+        await (0, shared.postPaneChecked)(pane, (0, shared.paneURL)(pane, "keys"), { keys: [key] }, "sent");
         await (0, shared.sleep)(350);
         await loadSuperAsk(pane, true);
       }
     } catch (err) {
-      (0, shared.toast)(err.message, "attn");
+      (0, shared.toast)(err.message, "attn", err.toastOpts);
     } finally {
       if (superAsks.get(pane) === sending) sending.sending = false;
       delete card.dataset.busy;

@@ -81,6 +81,10 @@ func (c *screenMetaCache) setLastText(id, raw string, sz Rect, wheel bool, kind 
 // returns at most 1000 lines however many you ask for.
 const screenLines = 1000
 
+// screenTargetEvery bounds how stale a screen frame's target may be after
+// the screen changed.
+const screenTargetEvery = 500 * time.Millisecond
+
 // paneWheel reports whether screen mode should hand the wheel to the program
 // in the pane instead of scrolling the page: an agent drawing fullscreen
 // (Claude Code with tui=fullscreen, Codex without --no-alt-screen, agy with
@@ -119,6 +123,10 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 	var wasResized bool
 	var wheel bool
 	var kind string // the pane's agent, "" for a shell
+	var gen string  // its foreground process group (pane_guard.go)
+	var bare bool   // that group is the shell itself, whatever kind says
+	var changedAt, targetAt time.Time
+	var sentTarget string // kind, gen and bare as last sent
 	var sizeAt time.Time
 	var histAt time.Time
 	var histLines atomic.Int64
@@ -146,21 +154,26 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 				hedge = 6 * time.Millisecond
 			}
 			refreshMeta := sizeAt.IsZero() || (wasResized && !resized) || (!active && time.Since(sizeAt) > 3*time.Second)
+			// Keys typed here name the program on screen as their target, so
+			// a screen that changed gets it read again soon, typing or not.
+			refreshTarget := refreshMeta || (changedAt.After(targetAt) && time.Since(targetAt) > screenTargetEvery)
 			var reads sync.WaitGroup
-			if refreshMeta {
-				if !resized {
-					reads.Go(func() {
-						if sz, e := s.herdr.PaneSize(ctx, id); e == nil {
-							lastSize = sz
-						}
-					})
-				}
+			if refreshMeta && !resized {
+				reads.Go(func() {
+					if sz, e := s.herdr.PaneSize(ctx, id); e == nil {
+						lastSize = sz
+					}
+				})
+			}
+			if refreshTarget {
 				reads.Go(func() {
 					if p, e := s.herdr.Pane(ctx, id); e == nil {
 						wheel = paneWheel(p)
 						kind = deref(p.Agent)
 					}
 				})
+				reads.Go(func() { gen, bare = s.herdr.paneGen(ctx, id) })
+				targetAt = time.Now()
 			}
 			res, err = s.herdr.ReadFast(ctx, id, "recent", "ansi", screenLines, hedge)
 			reads.Wait()
@@ -189,7 +202,13 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			if res.Text != lastText || lastSize != lastSentSize {
+			target := kind + "|" + gen + "|" + boolStr(bare)
+			screenChanged := res.Text != lastText || lastSize != lastSentSize
+			if screenChanged || target != sentTarget {
+				if screenChanged {
+					changedAt = time.Now()
+				}
+				sentTarget = target
 				sizeChanged := lastSize != lastSentSize
 				lastText = res.Text
 				lastSentSize = lastSize
@@ -204,6 +223,12 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 				frame := map[string]any{
 					"revision": res.Revision, "truncated": res.Truncated,
 					"cols": lastSize.Width, "rows": lastSize.Height, "cursor": cursor, "wheel": wheel, "kind": kind,
+				}
+				if gen != "" {
+					frame["gen"] = gen
+				}
+				if bare {
+					frame["bare"] = true
 				}
 				if h := int(histLines.Load()); h > 0 && wheel {
 					frame["hist"] = h
@@ -441,16 +466,18 @@ func escChunks(text string, max int) []string {
 
 func (s *Server) sendText(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text    string `json:"text"`
-		Enter   bool   `json:"enter"`
-		Wait    bool   `json:"wait"`
-		Diff    bool   `json:"diff"`
-		BaseSeq uint64 `json:"base_seq"`
+		Text    string      `json:"text"`
+		Enter   bool        `json:"enter"`
+		Wait    bool        `json:"wait"`
+		Diff    bool        `json:"diff"`
+		BaseSeq uint64      `json:"base_seq"`
+		Expect  *paneTarget `json:"expect"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	id := r.PathValue("id")
+	r = r.WithContext(s.withPaneTarget(r.Context(), id, body.Expect))
 	var beforeMeta paneScreenMeta
 	hasMeta := false
 	if body.Wait {
@@ -558,10 +585,13 @@ func (s *Server) writePaneText(r *http.Request, id, text string, enter bool) err
 const paneSubmitRoute = "POST /api/panes/{id}/submit"
 
 // submitPane is the chat composer entry point. The executing server checks
-// the actual pane because the browser's list can lag behind a restart.
+// the actual pane because the browser's list can lag behind a restart, and
+// with expect, that the pane still holds what the page showed: every write,
+// the Enter included, is checked (pane_guard.go).
 func (s *Server) submitPane(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text string `json:"text"`
+		Text   string      `json:"text"`
+		Expect *paneTarget `json:"expect"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -571,7 +601,15 @@ func (s *Server) submitPane(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	r = r.WithContext(s.withPaneTarget(r.Context(), id, body.Expect))
 	ctx := r.Context()
+	if body.Expect != nil {
+		// Say what changed before the type check below can only say it is unsure.
+		if err := s.checkPane(ctx, id, *body.Expect, false); err != nil {
+			fail(w, err)
+			return
+		}
+	}
 	pane, err := s.herdr.Pane(ctx, id)
 	if err != nil {
 		fail(w, err)
@@ -598,11 +636,13 @@ func (s *Server) submitPane(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) sendKeys(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Keys []string `json:"keys"`
+		Keys   []string    `json:"keys"`
+		Expect *paneTarget `json:"expect"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
+	r = r.WithContext(s.withPaneTarget(r.Context(), r.PathValue("id"), body.Expect))
 	if len(body.Keys) == 0 || len(body.Keys) > 64 {
 		writeJSON(w, 400, map[string]any{"error": "keys required"})
 		return
@@ -638,17 +678,55 @@ func (s *Server) promptAgent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// closePane closes one terminal; herdr closes its workspace with its last pane.
+// closePane closes one terminal; herdr closes its workspace with its last
+// pane. With expect, only while the pane still holds what the page showed.
 func (s *Server) closePane(w http.ResponseWriter, r *http.Request) {
-	if err := s.herdr.Call(r.Context(), "pane.close", map[string]any{"pane_id": r.PathValue("id")}, nil); err != nil {
+	var body struct {
+		Expect *paneTarget `json:"expect"`
+	}
+	if !decodeOptional(w, r, &body) {
+		return
+	}
+	id := r.PathValue("id")
+	ctx := s.withCloseTarget(r.Context(), id, body.Expect)
+	if err := s.herdr.writePane(ctx, id, func() error {
+		return s.herdr.Call(ctx, "pane.close", map[string]any{"pane_id": id}, nil)
+	}); err != nil {
 		fail(w, err)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+// closeWorkspace closes a workspace. A page closing it from one of its
+// panes names that pane and what it showed there.
 func (s *Server) closeWorkspace(w http.ResponseWriter, r *http.Request) {
-	if err := s.herdr.Call(r.Context(), "workspace.close", map[string]any{"workspace_id": r.PathValue("id")}, nil); err != nil {
+	var body struct {
+		Pane   string      `json:"pane"`
+		Expect *paneTarget `json:"expect"`
+	}
+	if !decodeOptional(w, r, &body) {
+		return
+	}
+	id := r.PathValue("id")
+	ctx := r.Context()
+	// The workspace's own server runs this: a hub forwarding it has only
+	// rewritten the path, so the pane may still carry the machine suffix.
+	body.Pane, _ = split(body.Pane)
+	if body.Pane != "" && body.Expect != nil {
+		pane, err := s.herdr.Pane(ctx, body.Pane)
+		if err == nil && pane.WorkspaceID != id {
+			err = &paneChangedError{Reason: paneChangedGone}
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		ctx = s.withCloseTarget(ctx, body.Pane, body.Expect)
+	}
+	if err := s.herdr.writePane(ctx, body.Pane, func() error {
+		return s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": id}, nil)
+	}); err != nil {
 		fail(w, err)
 		return
 	}

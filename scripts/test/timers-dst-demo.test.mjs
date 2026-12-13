@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-function loadTimersModule(initialTimers = []) {
+function loadTimersModule(initialTimers = [], { ask = async () => null } = {}) {
   const source = readFileSync(new URL("../../web/app-timers.js", import.meta.url), "utf8");
   const listeners = new Map();
   const makeClassList = (init = []) => {
@@ -67,7 +67,11 @@ function loadTimersModule(initialTimers = []) {
     autoData: { inbox: {} },
     sup: { workers: [] },
     KIND_LABEL: {},
+    ask: (opts) => { asked.push(opts); return ask(opts); },
+    toast: (msg) => toasts.push(msg),
+    tx: (key, zh, vars) => (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : zh),
   };
+  const asked = [], toasts = [];
   let api = null;
   const ctx = vm.createContext({
     collieApp: {
@@ -83,7 +87,7 @@ function loadTimersModule(initialTimers = []) {
   });
   vm.runInContext(source, ctx, { filename: "web/app-timers.js" });
   api.timersHTML(initialTimers);
-  return { api, form, modeButtons, click: (target) => listeners.get("click")({ target }) };
+  return { api, form, modeButtons, asked, toasts, click: (target) => listeners.get("click")({ target }) };
 }
 
 test("clicking already-selected mode button or toggling back does not emit schedule or timezone on text-only edit", () => {
@@ -99,13 +103,13 @@ test("clicking already-selected mode button or toggling back does not emit sched
   click(modeButtons.find((b) => b.dataset.mode === "weekdays"));
   form.text.value = "edited text";
   const r1 = api.timerSpec(form);
-  assert.deepEqual({ ...api.timerUpdatePayload(form, r1) }, { text: "edited text" });
+  assert.deepEqual(JSON.parse(JSON.stringify(api.timerUpdatePayload(form, r1))), { text: "edited text", if_match: { text: "old" } });
 
   // Switch to "daily" and back to "weekdays" without changing clock: still text-only.
   click(modeButtons.find((b) => b.dataset.mode === "daily"));
   click(modeButtons.find((b) => b.dataset.mode === "weekdays"));
   const r2 = api.timerSpec(form);
-  assert.deepEqual({ ...api.timerUpdatePayload(form, r2) }, { text: "edited text" });
+  assert.deepEqual(JSON.parse(JSON.stringify(api.timerUpdatePayload(form, r2))), { text: "edited text", if_match: { text: "old" } });
 });
 
 test("opening a legacy timer with CRLF text and saving unchanged produces an empty patch", () => {
@@ -118,7 +122,7 @@ test("opening a legacy timer with CRLF text and saving unchanged produces an emp
 
   // Changing only channel must not rewrite the untouched CRLF text.
   form.channel.value = "ext:chat:1";
-  assert.deepEqual({ ...api.timerUpdatePayload(form, api.timerSpec(form)) }, { thread: "ext:chat:1" });
+  assert.deepEqual(JSON.parse(JSON.stringify(api.timerUpdatePayload(form, api.timerSpec(form)))), { thread: "ext:chat:1", if_match: { thread: "chat:main" } });
 });
 
 test("once timer UI rejects nonexistent DST gap time and sends exact RFC3339 instant on overlap", () => {
@@ -278,4 +282,35 @@ test("public demo timers-demo.js preserves omitted spec, next_run, target and th
   const schedUpdated = await schedRes.json();
   assert.equal(schedUpdated.spec, "daily 09:30");
   assert.equal(schedUpdated.text, "edited demo text");
+});
+
+test("a save names, for each field it changes, the value the form opened with", () => {
+  const { api, form } = loadTimersModule([
+    { id: "tm1", spec: "every 24h", text: "原始", thread: "chat:main", target: "worker-a", enabled: true },
+  ]);
+  api.editTimer("tm1");
+  form.text.value = "B版";
+  form.target.value = "";
+  assert.deepEqual(JSON.parse(JSON.stringify(api.timerUpdatePayload(form, api.timerSpec(form)))),
+    { text: "B版", target: "", if_match: { text: "原始", target: "worker-a" } });
+});
+
+test("a conflict either saves over the newer values or loads them into the form", async () => {
+  const current = { id: "tm1", spec: "every 24h", text: "A版", thread: "chat:main", target: "", enabled: true };
+  const conflict = { code: "timer_changed", fields: ["text"], timer: current };
+  const body = { text: "B版", if_match: { text: "原始" } };
+
+  const keep = loadTimersModule([{ ...current, text: "原始" }], { ask: async () => true });
+  keep.api.editTimer("tm1");
+  const again = await keep.api.resolveTimerConflict(keep.form, conflict, body);
+  assert.deepEqual(JSON.parse(JSON.stringify(again)), { text: "B版", if_match: { text: "A版" } });
+  assert.match(keep.asked[0].text, /内容已被修改/);
+
+  const reload = loadTimersModule([{ ...current, text: "原始" }]);
+  reload.api.editTimer("tm1");
+  reload.form.text.value = "B版";
+  assert.equal(await reload.api.resolveTimerConflict(reload.form, conflict, body), null);
+  assert.equal(reload.form.text.value, "A版", "the form shows the newer text");
+  assert.equal(reload.form.dataset.editText, "A版", "and saves against it next time");
+  assert.deepEqual(reload.toasts, ["已载入最新内容"]);
 });

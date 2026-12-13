@@ -257,22 +257,19 @@ type PaneScroll struct {
 }
 
 type Agent struct {
-	Name          *string `json:"name"`
-	PaneID        string  `json:"pane_id"`
-	WorkspaceID   string  `json:"workspace_id"`
-	Agent         *string `json:"agent"`
-	DisplayAgent  *string `json:"display_agent"`
-	AgentStatus   string  `json:"agent_status"`
-	Cwd           *string `json:"cwd"`
-	Ready         bool    `json:"interactive_ready"`
-	LaunchPending bool    `json:"launch_pending"`
-	StateSeq      uint64  `json:"state_change_seq"`
-	CompletionSeq uint64  `json:"completion_seq"`
-	TerminalTitle string  `json:"terminal_title_stripped"`
-	Session       *struct {
-		Kind  string `json:"kind"`
-		Value string `json:"value"`
-	} `json:"agent_session"`
+	Name          *string       `json:"name"`
+	PaneID        string        `json:"pane_id"`
+	WorkspaceID   string        `json:"workspace_id"`
+	Agent         *string       `json:"agent"`
+	DisplayAgent  *string       `json:"display_agent"`
+	AgentStatus   string        `json:"agent_status"`
+	Cwd           *string       `json:"cwd"`
+	Ready         bool          `json:"interactive_ready"`
+	LaunchPending bool          `json:"launch_pending"`
+	StateSeq      uint64        `json:"state_change_seq"`
+	CompletionSeq uint64        `json:"completion_seq"`
+	TerminalTitle string        `json:"terminal_title_stripped"`
+	Session       *agentSession `json:"agent_session"`
 }
 
 type ReadResult struct {
@@ -290,8 +287,10 @@ type PaneProcessInfo struct {
 	PaneID              string `json:"pane_id"`
 	ShellPID            int    `json:"shell_pid"`
 	TTY                 string `json:"tty"`
+	ForegroundGroup     *int   `json:"foreground_process_group_id"`
 	ForegroundProcesses []struct {
-		PID int `json:"pid"`
+		PID  int    `json:"pid"`
+		Name string `json:"name"`
 	} `json:"foreground_processes"`
 }
 
@@ -333,11 +332,15 @@ const (
 )
 
 func (h *Herdr) SendText(ctx context.Context, paneID, text string) error {
-	return h.Call(ctx, herdrPaneSendText, map[string]any{"pane_id": paneID, "text": text}, nil)
+	return h.writePane(ctx, paneID, func() error {
+		return h.Call(ctx, herdrPaneSendText, map[string]any{"pane_id": paneID, "text": text}, nil)
+	})
 }
 
 func (h *Herdr) SendKeys(ctx context.Context, paneID string, keys ...string) error {
-	return h.Call(ctx, herdrPaneSendKeys, map[string]any{"pane_id": paneID, "keys": keys}, nil)
+	return h.writePane(ctx, paneID, func() error {
+		return h.Call(ctx, herdrPaneSendKeys, map[string]any{"pane_id": paneID, "keys": keys}, nil)
+	})
 }
 
 // Type types a line at a pane's prompt and presses enter.

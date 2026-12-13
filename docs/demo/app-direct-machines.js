@@ -85,7 +85,7 @@ collieApp.register(function* (shared) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok) return data;
-        if (res.status !== 401) throw new Error(data.error || res.statusText);
+        if (res.status !== 401) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code, data });
       } catch (err) {
         if (!(err instanceof TypeError) && err.name !== "TimeoutError") throw err; // the node answered: a real error
         dropDirect(id);
@@ -147,6 +147,7 @@ collieApp.register(function* (shared) {
       listen("meta", (e) => {
         const meta = JSON.parse(e.data);
         unstructured = meta.structured === false;
+        if (meta.target) (0, shared.notePaneTarget)(id, "chat", meta.target, shared.stream);
         if (meta.status) th._workerStatus = meta.status;
       });
       listen("replay-progress", (e) => setThreadProgress(th, JSON.parse(e.data)));

@@ -166,8 +166,16 @@ func promptProbe(text, screen string) string {
 // reports the agent idle the terminal is ready, so paste into the pane and
 // press enter instead.
 func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
-	err := h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
+	err := h.writePane(ctx, pane, func() error {
+		if err := h.refuseBareShell(ctx, pane); err != nil {
+			return err
+		}
+		return h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
+	})
 	var he *HerdrError
+	if isPaneChanged(err) {
+		return err
+	}
 	if err == nil || !errors.As(err, &he) || (he.Code != "agent_not_found" && he.Code != "agent_not_ready") {
 		return err
 	}
@@ -202,6 +210,9 @@ func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
 // paste types text into a pane as one bracketed paste, which keeps
 // multi-line text one message, and presses enter.
 func (h *Herdr) paste(ctx context.Context, pane, text string) error {
+	if err := h.refuseBareShell(ctx, pane); err != nil {
+		return err
+	}
 	if err := h.SendText(ctx, pane, "\x1b[200~"+text+"\x1b[201~"); err != nil {
 		return err
 	}

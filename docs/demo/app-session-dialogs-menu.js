@@ -213,7 +213,7 @@ collieApp.register(function* (shared) {
     if (!b || !ctxRow) return;
     const row = ctxRow, act = b.dataset.ctx;
     closeCtx();
-    try { await ctxAct(row, act); } catch (err) { (0, shared.toast)(err.message, "attn"); }
+    try { await ctxAct(row, act); } catch (err) { (0, shared.toast)(err.message, "attn", err.toastOpts); }
   });
   // The session's id with its computer (and hub), so the request goes there.
   const sessionPath = (r) => {
@@ -237,7 +237,7 @@ collieApp.register(function* (shared) {
     if (typesRename(r)) {
       // Typed into it: only while it waits for you, not mid-task or on a question.
       if (!["idle", "done"].includes(r.status)) throw new Error(globalThis.CollieI18n?.t("ctx.renameBusy") ?? "它正在干活或在等你确认：等它停下来再改名");
-      await (0, shared.api)((0, shared.paneURL)(r.id, "text"), { body: { text: "/rename " + name, enter: true } });
+      await (0, shared.postPaneChecked)(r.id, (0, shared.paneURL)(r.id, "text"), { text: "/rename " + name, enter: true }, "sent");
     } else {
       await (0, shared.api)(`/api/sessions/${sessionPath(r)}/rename`, { body: { kind: r.kind, name } });
       if (r.src !== "pane") await (0, shared.setMark)(r.key, { title: name });
@@ -314,14 +314,22 @@ collieApp.register(function* (shared) {
     changingArchive.add(r.key);
     try {
       if (archived) await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
-      let result;
+      let result, closed = closePane;
       try {
         if (closePane) {
-          await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: {} });
-          shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.pane_id !== r.id) };
-          if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
+          // Close only while the pane still holds this session: one that
+          // replaced it keeps running, and this one is archived all the same.
+          const expect = { kind: r.kind, session: r.session, gen: (0, shared.find)(r.id)?.gen };
+          try {
+            await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: { expect } });
+            shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.pane_id !== r.id) };
+            if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
+          } catch (err) {
+            if (err.code !== "pane_changed") throw err;
+            closed = false;
+          }
         }
-        result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closePane } });
+        result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closed } });
       } catch (err) {
         // Collie archive state is deliberately retained when native sync fails.
         return { ok: false, partial: archived, reason: "native", detail: archiveErrorDetail(err) };
@@ -447,7 +455,7 @@ collieApp.register(function* (shared) {
   }
   async function closeTerm(r) {
     if (!await ask({ title: globalThis.CollieI18n?.t("ctx.closeTermTitle", { name: r.term }) ?? `关闭终端「${r.term}」？`, text: globalThis.CollieI18n?.t("ctx.closeTermText") ?? "里面在跑的进程会被结束。", ok: globalThis.CollieI18n?.t("common.close") ?? "关闭", warn: true })) return;
-    await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: {} });
+    await (0, shared.postPaneChecked)(r.id, (0, shared.paneURL)(r.id, "close"), {}, "close");
     shared.state = { ...shared.state, shells: shared.state.shells.filter((a) => a.pane_id !== r.id) };
     if (shared.store.get("last") === "#/p/" + encodeURIComponent(r.id)) shared.store.set("last", "#/collie");
     if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);

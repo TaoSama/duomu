@@ -19,6 +19,7 @@ test("terminal queue shortcuts use the active agent's native keys", async () => 
     paneURL: (_, type) => type,
     $: () => ({ addEventListener(type, fn) { handlers[type] = fn; } }),
     postPane: (_id, type, body) => sent.push([type, ...body.keys]),
+    paneExpect: () => undefined,
     toast: message => assert.fail(message),
   });
   vm.runInContext(

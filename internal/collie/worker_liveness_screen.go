@@ -23,6 +23,8 @@ var (
 var shellNamesSet = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "fish": true,
 	"dash": true, "ksh": true, "tcsh": true, "csh": true,
+	"mksh": true, "nu": true, "elvish": true, "xonsh": true,
+	"pwsh": true, "powershell": true, "cmd": true,
 	"login": true, "tmux": true,
 }
 

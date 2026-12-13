@@ -1,0 +1,321 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// guardPane builds an idle agent pane (or a shell when kind is "") whose
+// process group and session the tests switch to model what can happen in a
+// pane between a page drawing it and the page writing to it.
+func guardPane(t *testing.T, kind, session string, group int) (*Server, *fakeHerdr, *fakePane, string) {
+	t.Helper()
+	s, f, pane := chatServer(t, 0, kind)
+	p := f.panes[pane]
+	p.sim, p.session = true, session
+	p.status = "idle"
+	if kind == "" {
+		p.status = "unknown"
+	}
+	p.shellPID, p.foregroundPID, p.fgGroup = 100, group, group
+	p.foregroundName = kind
+	if group == 100 {
+		p.foregroundName = "zsh"
+	}
+	return s, f, p, pane
+}
+
+func postPane(t *testing.T, s *Server, pane, action, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/panes/"+pane+"/"+action, strings.NewReader(body))
+	got := httptest.NewRecorder()
+	s.NodeRoutes().ServeHTTP(got, req)
+	return got
+}
+
+func paneChangedReason(t *testing.T, got *httptest.ResponseRecorder) (string, paneTarget) {
+	t.Helper()
+	if got.Code != http.StatusConflict {
+		t.Fatalf("status %d, want 409: %s", got.Code, got.Body.String())
+	}
+	var body struct {
+		Code    string
+		Reason  string
+		Current paneTarget
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil || body.Code != paneChangedCode {
+		t.Fatalf("body %s: code %q, %v", got.Body.String(), body.Code, err)
+	}
+	return body.Reason, body.Current
+}
+
+// Scenario 1: the page drew a Claude conversation; the agent has since
+// exited and the pane is a shell. The message must not run as a command.
+func TestStaleSubmitToExitedAgentIsRefused(t *testing.T) {
+	s, f, p, pane := guardPane(t, "claude", "sess-a", 200)
+	p.kind, p.session, p.fgGroup, p.foregroundPID, p.foregroundName = "", "", 100, 100, "zsh"
+	p.status = "unknown"
+
+	got := postPane(t, s, pane, "submit", `{"text":"touch EXECUTED; echo hi","expect":{"kind":"claude","session":"sess-a","gen":"200"}}`)
+	if reason, cur := paneChangedReason(t, got); reason != paneChangedShell || cur.Kind != "" || cur.Gen != "100" {
+		t.Fatalf("reason %q current %+v, want shell with the shell's group", reason, cur)
+	}
+	if n := f.count("pane.send_text") + f.count("pane.send_keys") + f.count("agent.prompt"); n != 0 {
+		t.Fatalf("%d writes reached the shell: %q", n, p.writes)
+	}
+}
+
+// Scenario 1': herdr still labels the pane Claude, but the agent crashed and
+// its shell is in the foreground. Neither a page nor a Router delivery may
+// type into it.
+func TestStaleAgentLabelOverAShellIsRefused(t *testing.T) {
+	s, f, p, pane := guardPane(t, "claude", "", 100) // group 100 is the shell's
+
+	got := postPane(t, s, pane, "submit", `{"text":"rm -rf build","expect":{"kind":"claude"}}`)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedShell {
+		t.Fatalf("reason %q, want shell", reason)
+	}
+	err := s.herdr.Prompt(t.Context(), pane, "[collie] 1 new event")
+	if !isPaneChanged(err) {
+		t.Fatalf("Router prompt error = %v, want pane_changed", err)
+	}
+	if n := f.count("agent.prompt") + f.count("pane.send_text"); n != 0 || len(p.said) != 0 {
+		t.Fatalf("delivered into the shell: %d writes, said %q", n, p.said)
+	}
+}
+
+// Scenario 2: the pane switched from conversation A to B (/clear, /resume),
+// with or without a session id to tell them apart.
+func TestStaleSubmitToSwitchedSessionIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, expect, reason string
+		session              string
+		group                int
+	}{
+		{name: "resumed another session", expect: `{"kind":"codex","session":"sess-a","gen":"200"}`, session: "sess-b", group: 200, reason: paneChangedSession},
+		{name: "relaunched without a session", expect: `{"kind":"codex","gen":"200"}`, group: 201, reason: paneChangedProcess},
+		{name: "relaunched before reporting a session", expect: `{"kind":"codex","session":"sess-a","gen":"200"}`, group: 201, reason: paneChangedProcess},
+		{name: "another agent", expect: `{"kind":"claude","session":"sess-a"}`, session: "sess-a", group: 200, reason: paneChangedKind},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, p, pane := guardPane(t, "codex", tc.session, tc.group)
+			got := postPane(t, s, pane, "submit", `{"text":"this reply is for A","expect":`+tc.expect+`}`)
+			if reason, _ := paneChangedReason(t, got); reason != tc.reason {
+				t.Fatalf("reason %q, want %q", reason, tc.reason)
+			}
+			if f.count("agent.prompt") != 0 || len(p.said) != 0 {
+				t.Fatalf("B got A's message: %q", p.said)
+			}
+		})
+	}
+}
+
+// Scenario 3: closing from a stale page must not close the session that
+// replaced the one the page showed.
+func TestStaleCloseIsRefused(t *testing.T) {
+	s, f, _, pane := guardPane(t, "codex", "sess-b", 201)
+	got := postPane(t, s, pane, "close", `{"expect":{"kind":"codex","session":"sess-a","gen":"200"}}`)
+	if reason, cur := paneChangedReason(t, got); reason != paneChangedProcess || cur.Session != "sess-b" {
+		t.Fatalf("reason %q current %+v", reason, cur)
+	}
+	if f.panes[pane] == nil || f.count("pane.close") != 0 {
+		t.Fatal("the new session's pane was closed")
+	}
+}
+
+func TestCloseOfAnExitedAgentStillCloses(t *testing.T) {
+	s, f, p, pane := guardPane(t, "codex", "sess-a", 200)
+	p.kind, p.session, p.fgGroup = "", "", 100
+	p.foregroundPID, p.foregroundName = 100, "zsh"
+	got := postPane(t, s, pane, "close", `{"expect":{"kind":"codex","session":"sess-a","gen":"200"}}`)
+	if got.Code != http.StatusOK || f.panes[pane] != nil {
+		t.Fatalf("status %d (%s); pane left: %v", got.Code, got.Body.String(), f.panes[pane] != nil)
+	}
+}
+
+func TestStaleWorkspaceCloseIsRefused(t *testing.T) {
+	s, f, _, pane := guardPane(t, "claude", "sess-b", 200)
+	req := httptest.NewRequest(http.MethodPost, "/api/workspaces/w1/close", strings.NewReader(`{"pane":"`+pane+`@mac","expect":{"kind":"claude","session":"sess-a"}}`))
+	got := httptest.NewRecorder()
+	s.NodeRoutes().ServeHTTP(got, req)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedSession {
+		t.Fatalf("reason %q", reason)
+	}
+	if f.ws["w1"] == "" {
+		t.Fatal("workspace closed")
+	}
+}
+
+// The same writes with a matching target, or with none (an older page), go
+// through as before.
+func TestMatchingOrMissingTargetWrites(t *testing.T) {
+	for _, tc := range []struct{ name, kind, session, body, action string }{
+		{"agent submit", "claude", "sess-a", `{"text":"hello","expect":{"kind":"claude","session":"sess-a","gen":"200"}}`, "submit"},
+		{"agent submit, older page", "claude", "sess-a", `{"text":"hello"}`, "submit"},
+		{"agent submit, gen unknown to the page", "claude", "sess-a", `{"text":"hello","expect":{"kind":"claude","session":"sess-a"}}`, "submit"},
+		{"shell submit", "", "", `{"text":"ls","expect":{"kind":""}}`, "submit"},
+		{"terminal keys", "claude", "sess-b", `{"keys":["esc"],"expect":{"kind":"claude","gen":"200"}}`, "keys"},
+		{"terminal text", "", "", `{"text":"ls","expect":{"kind":"","gen":"200"}}`, "text"},
+		{"close", "claude", "sess-a", `{"expect":{"kind":"claude","session":"sess-a","gen":"200"}}`, "close"},
+		{"close, older page", "claude", "sess-a", `{}`, "close"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, p, pane := guardPane(t, tc.kind, tc.session, 200)
+			got := postPane(t, s, pane, tc.action, tc.body)
+			if got.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", got.Code, got.Body.String())
+			}
+			switch tc.action {
+			case "submit":
+				if tc.kind != "" && (len(p.said) != 1 || p.said[0] != "hello") {
+					t.Fatalf("said %q", p.said)
+				}
+				if tc.kind == "" && (len(p.writes) != 1 || p.writes[0] != "ls") {
+					t.Fatalf("writes %q", p.writes)
+				}
+			case "close":
+				if f.panes[pane] != nil {
+					t.Fatal("pane not closed")
+				}
+			}
+		})
+	}
+}
+
+// Terminal keys name the program on screen, not the conversation: a /clear
+// the human typed there must not block the next key.
+func TestTerminalKeysIgnoreSessionButNotProcess(t *testing.T) {
+	s, f, p, pane := guardPane(t, "claude", "sess-b", 200)
+	if got := postPane(t, s, pane, "keys", `{"keys":["enter"],"expect":{"kind":"claude","gen":"200"}}`); got.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", got.Code, got.Body.String())
+	}
+	p.fgGroup, p.foregroundPID = 300, 300
+	got := postPane(t, s, pane, "keys", `{"keys":["enter"],"expect":{"kind":"claude","gen":"200"}}`)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedProcess {
+		t.Fatalf("reason %q", reason)
+	}
+	if n := f.count("pane.send_keys"); n != 1 {
+		t.Fatalf("send_keys = %d, want only the first", n)
+	}
+}
+
+// A shell submit checks again before its Enter: text typed while the pane
+// changed hands stays unsubmitted.
+func TestShellSubmitChecksBeforeEnter(t *testing.T) {
+	s, f, p, pane := guardPane(t, "", "", 100)
+	f.panes[pane].foregroundName = "zsh"
+	var once sync.Once
+	f.afterSendText = func() {
+		once.Do(func() { p.kind, p.fgGroup, p.foregroundPID, p.foregroundName = "claude", 300, 300, "claude" })
+	}
+	got := postPane(t, s, pane, "submit", `{"text":"make deploy","expect":{"kind":"","gen":"100"}}`)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedKind {
+		t.Fatalf("reason %q", reason)
+	}
+	if n := f.count("pane.send_keys"); n != 0 {
+		t.Fatalf("Enter pressed %d times after the pane changed", n)
+	}
+}
+
+// Prompt's read-back presses Enter again when the agent lost the first one.
+// If the pane switched sessions meanwhile, that Enter is refused.
+func TestPromptReadBackEnterIsChecked(t *testing.T) {
+	s, f, p, pane := guardPane(t, "claude", "sess-a", 200)
+	p.onPrompt = func(text string) {
+		p.box += text // typed, Enter lost
+		p.session = "sess-b"
+	}
+	got := postPane(t, s, pane, "submit", `{"text":"for A only","expect":{"kind":"claude","session":"sess-a","gen":"200"}}`)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedSession {
+		t.Fatalf("reason %q", reason)
+	}
+	if len(p.said) != 0 || f.count("pane.send_keys") != 0 {
+		t.Fatalf("B took A's message: said %q, keys %q", p.said, p.sentKeys)
+	}
+}
+
+// A request's check and its write happen under the pane's write lock: a
+// second writer switching the pane can't land between them.
+func TestPaneWriteLockKeepsCheckAndWriteTogether(t *testing.T) {
+	h := &Herdr{}
+	var mu sync.Mutex
+	identity := "A"
+	checking := make(chan struct{})
+	ctx := context.WithValue(t.Context(), paneGuardKey{}, &paneGuard{pane: "w1:p1", check: func(context.Context) error {
+		mu.Lock()
+		ok := identity == "A"
+		mu.Unlock()
+		close(checking)
+		time.Sleep(30 * time.Millisecond) // a slow herdr read
+		if !ok {
+			return &paneChangedError{Reason: paneChangedSession}
+		}
+		return nil
+	}})
+	var wroteInto string
+	done := make(chan error, 1)
+	go func() {
+		done <- h.writePane(ctx, "w1:p1", func() error {
+			mu.Lock()
+			wroteInto = identity
+			mu.Unlock()
+			return nil
+		})
+	}()
+	<-checking
+	if err := h.writePane(t.Context(), "w1:p1", func() error { // someone types /clear
+		mu.Lock()
+		identity = "B"
+		mu.Unlock()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if wroteInto != "A" {
+		t.Fatalf("checked write landed in %s", wroteInto)
+	}
+}
+
+// Many pages and a switcher racing on one pane: no checked write ever lands
+// in a session other than the one it named.
+func TestConcurrentCheckedWritesNeverCrossSessions(t *testing.T) {
+	s, f, p, pane := guardPane(t, "claude", "sess-a", 200)
+	var violations []string
+	f.beforeWrite = func(method string) {
+		if p.session != "sess-a" && (method == "agent.prompt" || method == "pane.send_text") {
+			violations = append(violations, method+" into "+p.session)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			ctx := s.withPaneTarget(t.Context(), pane, &paneTarget{Kind: "claude", Session: "sess-a"})
+			err := s.herdr.SendText(ctx, pane, "x")
+			if err != nil && !isPaneChanged(err) {
+				t.Error(err)
+			}
+			if i == 4 {
+				// A switcher that goes through Collie too.
+				s.herdr.writePane(t.Context(), pane, func() error {
+					f.mu.Lock()
+					p.session = "sess-b"
+					f.mu.Unlock()
+					return nil
+				})
+			}
+		})
+	}
+	wg.Wait()
+	if len(violations) != 0 {
+		t.Fatalf("checked writes crossed sessions: %v", violations)
+	}
+}
