@@ -205,6 +205,7 @@
     "kb.placementMovingStatus": ["正在迁移知识库", "Moving knowledge base"],
     "kb.placementMoving": ["正在迁移到 {name}", "Moving to {name}"],
     "kb.placementMoveFailed": ["迁移失败，可重试", "Migration failed. You can retry."],
+    "kb.placementSourceGaps": ["有 {n} 条来源超过留存或积压上限，未能归档", "{n} source items exceeded the retention or backlog limit and could not be archived."],
     "kb.placementCurrent": ["当前运行在 {name}", "Currently running on {name}"],
     "kb.placementTargetOffline": ["等待目标电脑上线", "Waiting for the destination computer to go online"],
     "kb.secModel": ["整理模型", "Organization model"],

@@ -158,6 +158,10 @@ collieApp.register(function* (shared) {
           ? tt("kb.placementCurrent", "当前运行在 {name}", { name: name(current()) })
           : tt("kb.placementTargetOffline", "等待目标电脑上线");
       }
+      if (placement.source_gaps > 0) {
+        const gap = tt("kb.placementSourceGaps", "有 {n} 条来源超过留存或积压上限，未能归档", { n: placement.source_gaps });
+        text = text ? `${text} · ${gap}` : gap;
+      }
       if (status.textContent !== text) status.textContent = text;
       status.hidden = !text;
       status.classList.toggle("kb-set-err", Boolean(error) || placement.state === "error");
