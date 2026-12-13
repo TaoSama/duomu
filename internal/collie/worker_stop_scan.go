@@ -113,12 +113,12 @@ func agentStopLine(screen, summary string) string {
 			continue
 		}
 		inSummary := strings.Contains(summary, trimmed)
-		if !inSummary && isAssistantOutputLine(line) {
-			// The TUI strips inline Markdown and soft-wraps assistant prose
-			// while the JSONL summary keeps the raw marks; normalize only for
-			// assistant lines. Explicit CLI diagnostics keep the raw baseline
-			// match so a marked 429 quoted with Markdown in the summary is not
-			// mistaken for the worker discussing its own output.
+		if !inSummary && isAssistantOutputLine(line) && !isExplicitStopLine(line) {
+			// Only ordinary assistant prose needs normalization: the TUI strips
+			// inline Markdown and soft-wraps prose while the JSONL summary keeps
+			// the raw marks. An explicit diagnostic (any glyph plus an "API
+			// Error:"/marker prefix) keeps the raw baseline match however it is
+			// rendered, so a real 429 quoted with Markdown is not dismissed.
 			inSummary = strings.Contains(normalizeStopProse(summary), normalizeStopProse(trimmed))
 		}
 		if inSummary {

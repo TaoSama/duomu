@@ -88,14 +88,30 @@ func TestNormalizeStopProse(t *testing.T) {
 	}
 }
 
-// A genuine marked CLI diagnostic must stay a stop even when the worker's
-// earlier summary quotes the same text with inline Markdown: normalization is
-// only allowed to reconcile assistant prose, never to dismiss a CLI marker.
+// A genuine explicit CLI diagnostic (regardless of its leading glyph) must
+// stay a stop even when the worker's earlier summary quotes the same text with
+// inline Markdown: normalization reconciles ordinary assistant prose only,
+// never an explicit diagnostic.
 func TestAgentStopLineKeepsMarkedDiagnosticQuotedInSummary(t *testing.T) {
-	screen := "■ API Error: 429 Too Many Requests\n›"
 	summary := "看到 `API Error:` 429 Too Many Requests，准备稍后重试"
-	if got := agentStopLine(screen, summary); got != "API Error: 429 Too Many Requests" {
-		t.Fatalf("marked 429 dropped via summary match: %q", got)
+	for _, screen := range []string{
+		"■ API Error: 429 Too Many Requests\n›",
+		"• API Error: 429 Too Many Requests\n›",
+		"⏺ API Error: 429 Too Many Requests\n❯",
+	} {
+		if got := agentStopLine(screen, summary); got != "API Error: 429 Too Many Requests" {
+			t.Fatalf("explicit diagnostic dropped via summary match for %q: %q", screen, got)
+		}
+	}
+}
+
+// Ordinary assistant prose still gets normalized away when its summary keeps
+// the raw Markdown; only explicit diagnostics bypass normalization.
+func TestAgentStopLineStillNormalizesPlainAssistantProse(t *testing.T) {
+	screen := "• 未能核实，接口返回 HTTP 401，当前没有可用的授\n›"
+	summary := "未能核实，接口返回 `HTTP 401`，当前没有可用的授权"
+	if got := agentStopLine(screen, summary); got != "" {
+		t.Fatalf("plain assistant prose should normalize against summary: %q", got)
 	}
 }
 
