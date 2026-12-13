@@ -148,6 +148,9 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
+	if s.kbPlacement != nil {
+		s.kbPlacement.syncConfiguration(r.Context())
+	}
 	if turningOn || turningOff {
 		if s.kbPlacement == nil {
 			sp.kb.applyEnabled()
@@ -225,6 +228,9 @@ func (s *Server) putKBRules(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		queuedWriteError(w, err)
 		return
+	}
+	if s.kbPlacement != nil {
+		s.kbPlacement.syncConfiguration(r.Context())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"kb_rules": next})
 }

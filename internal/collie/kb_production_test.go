@@ -140,7 +140,9 @@ func TestKBRetentionPurgeAndAutoFadeGate(t *testing.T) {
 	old := kbSeedObject(t, sp, "stale", kbKindProject)
 	old.LastSeenAt = sp.kb.clock().AddDate(0, 0, -90).Unix()
 	(&kbObjectStore{db: sp.db}).upsert(old)
-	sp.kb.runKBMaintenance()
+	if err := sp.kb.runKBMaintenance(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	got, _ := (&kbObjectStore{db: sp.db}).get("stale")
 	if got.Status != kbObjectActive {
 		t.Fatalf("auto_fade off must prevent fading, got %q", got.Status)

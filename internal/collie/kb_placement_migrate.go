@@ -17,21 +17,18 @@ func (p *kbPlacement) copyToTarget(ctx context.Context) error {
 	record := p.record
 	p.publish("moving", kbOwnerView{})
 	target := *record.Target
-	if err := p.preflightTransfer(ctx, record.Machine, target); err != nil {
-		record.Stage = kbPlacementReady
-		record.Error = "目标电脑暂不满足迁移条件，可重试"
-		if errors.Is(err, errKBTargetSpace) {
-			record.Error = errKBTargetSpace.Error()
+	if err := p.preflightTransfer(ctx, record.Machine, target, record.Epoch); err != nil {
+		message := "迁移未完成，恢复原电脑后可重试"
+		for _, cause := range []error{errKBSourceSpace, errKBTargetSpace, errKBSourcePreflight, errKBTargetPreflight} {
+			if errors.Is(err, cause) {
+				message = cause.Error()
+				break
+			}
 		}
-		return errors.Join(err, p.save(record))
+		return p.resumeAfterFailedCopy(record, target, message, err)
 	}
 	if err := p.transfer(ctx, record.Machine, target, record.Epoch); err != nil {
-		next := record
-		next.Epoch++
-		next.Stage = kbPlacementResume
-		next.Previous = &kbOldOwner{Machine: record.Machine, Epoch: record.Epoch}
-		next.Error = "迁移未完成，恢复原电脑后可重试"
-		return errors.Join(err, p.save(next))
+		return p.resumeAfterFailedCopy(record, target, "迁移未完成，恢复原电脑后可重试", err)
 	}
 	next := record
 	next.Machine = target
@@ -40,6 +37,19 @@ func (p *kbPlacement) copyToTarget(ctx context.Context) error {
 	next.Previous = &kbOldOwner{Machine: record.Machine, Epoch: record.Epoch}
 	next.LegacyTarget = ""
 	return p.save(next)
+}
+
+// A persisted copy phase can have frozen the source in an earlier process.
+// Resume always issues a new epoch, even when this attempt failed before export.
+func (p *kbPlacement) resumeAfterFailedCopy(record kbPlacementRecord, target, message string, cause error) error {
+	next := record
+	next.Epoch++
+	next.Stage = kbPlacementResume
+	next.Previous = &kbOldOwner{Machine: record.Machine, Epoch: record.Epoch}
+	next.PendingClean = append(append([]kbOldOwner(nil), record.PendingClean...),
+		kbOldOwner{Machine: target, Epoch: next.Epoch, Stage: true})
+	next.Error = message
+	return errors.Join(cause, p.save(next))
 }
 
 func (p *kbPlacement) finishActivation(ctx context.Context) error {
@@ -66,6 +76,10 @@ func (p *kbPlacement) finishActivation(ctx context.Context) error {
 }
 
 func (p *kbPlacement) resumeSource(ctx context.Context) error {
+	// Failed targets can be cleaned even if the old owner has yet to reconnect.
+	if err := p.cleanPrevious(ctx); err != nil {
+		p.log("clean pending migration copies", err)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	record := p.record
@@ -96,32 +110,50 @@ func (p *kbPlacement) resumeSource(ctx context.Context) error {
 }
 
 func (p *kbPlacement) cleanPrevious(ctx context.Context) error {
-	if len(p.record.PendingClean) == 0 {
+	record := p.record
+	if len(record.PendingClean) == 0 {
 		return nil
 	}
-	record := p.record
-	// A previous local copy is inaccessible, even when its old computer is
-	// offline. Retry cleanup without rolling back the new owner.
-	old := record.PendingClean[0]
-	var err error
-	if old.Machine == record.Machine {
-		// The node has since accepted a newer generation. Its retired tree
-		// belongs to the earlier move, not its live archive.
-		if old.Machine == "" {
-			err = p.local.cleanRetired(record.Epoch)
-		} else {
-			err = p.nodeControl(ctx, old.Machine, "retired", record.Epoch, nil, nil)
+	var retained []kbOldOwner
+	var failed error
+	rotated := false
+	for i, old := range record.PendingClean {
+		if err := ctx.Err(); err != nil {
+			// Give the untried entries the first share of the next tick.
+			retained = append(append([]kbOldOwner(nil), record.PendingClean[i:]...), retained...)
+			rotated = i > 0
+			failed = errors.Join(failed, err)
+			break
 		}
-	} else if old.Machine == "" {
-		err = p.local.discardFrozen(old.Epoch)
-	} else {
-		err = p.nodeControl(ctx, old.Machine, "discard", old.Epoch, nil, nil)
+		if old.Machine != "" && p.host.auths != nil && !p.host.auths.hasDevice(old.Machine, "") {
+			continue
+		}
+		if err := p.cleanOwnerCopy(ctx, old); err != nil {
+			retained = append(retained, old)
+			failed = errors.Join(failed, err)
+		}
 	}
-	if err != nil {
-		return err
+	if len(retained) == len(record.PendingClean) && !rotated {
+		return failed
 	}
-	record.PendingClean = record.PendingClean[1:]
-	return p.save(record)
+	record.PendingClean = retained
+	return errors.Join(failed, p.save(record))
+}
+
+func (p *kbPlacement) cleanOwnerCopy(ctx context.Context, old kbOldOwner) error {
+	if old.Machine == "" {
+		if old.Stage {
+			return p.local.discardStage(old.Epoch)
+		}
+		return p.local.discardFrozen(old.Epoch)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	action := "discard"
+	if old.Stage {
+		action = "discard-stage"
+	}
+	return p.nodeControl(ctx, old.Machine, action, old.Epoch, nil, nil)
 }
 
 func (p *kbPlacement) transfer(ctx context.Context, source, target string, epoch uint64) error {
@@ -161,32 +193,38 @@ func (p *kbPlacement) transfer(ctx context.Context, source, target string, epoch
 	return errors.Join(recvErr, <-done)
 }
 
-func (p *kbPlacement) preflightTransfer(ctx context.Context, source, target string) error {
-	from, err := p.ownerDiskSpace(ctx, source, true)
+func (p *kbPlacement) preflightTransfer(ctx context.Context, source, target string, epoch uint64) error {
+	from, err := p.ownerDiskSpace(ctx, source, true, epoch)
 	if err != nil {
-		return err
+		return errors.Join(errKBSourcePreflight, err)
 	}
-	to, err := p.ownerDiskSpace(ctx, target, false)
+	if from.Available < kbDiskRequired(from.DatabaseBytes) {
+		return errKBSourceSpace
+	}
+
+	to, err := p.ownerDiskSpace(ctx, target, false, epoch+1)
 	if err != nil {
-		return err
+		return errors.Join(errKBTargetPreflight, err)
 	}
-	// Leave headroom for the SQLite destination and journal during import.
-	if to.Available < from.Bytes+(1<<20) {
+	// Each file or directory may consume up to one additional target block.
+	// Add headroom for opening SQLite, temporary pages, and the new journal.
+	rounded := kbDiskAdd(from.Bytes, kbDiskMultiply(from.Entries, to.BlockSize))
+	if to.Available < kbDiskRequired(rounded) {
 		return errKBTargetSpace
 	}
 	return nil
 }
 
-func (p *kbPlacement) ownerDiskSpace(ctx context.Context, machine string, measure bool) (kbOwnerDiskSpace, error) {
+func (p *kbPlacement) ownerDiskSpace(ctx context.Context, machine string, measure bool, epoch uint64) (kbOwnerDiskSpace, error) {
 	if machine == "" {
-		return p.local.diskSpace(measure)
+		return p.local.diskSpace(measure, epoch)
 	}
 	var out kbOwnerDiskSpace
 	path := "space"
 	if measure {
 		path += "?measure=1"
 	}
-	resp, err := p.nodeResponse(ctx, machine, http.MethodGet, path, 0, nil, "")
+	resp, err := p.nodeResponse(ctx, machine, http.MethodGet, path, epoch, nil, "")
 	if err != nil {
 		return out, err
 	}

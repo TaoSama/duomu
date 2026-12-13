@@ -224,7 +224,7 @@ func TestKBRuntimeSnapshotMovesWALAndArchive(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := exportKBRuntimeSnapshot(t.Context(), &buf, filepath.Join(dir, kbRuntimeDBFile), store.root); err != nil {
+	if err := exportKBRuntimeSnapshot(t.Context(), &buf, dir, filepath.Join(dir, kbRuntimeDBFile), store.root); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := buf.Bytes()

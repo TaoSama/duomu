@@ -17,14 +17,18 @@ import (
 )
 
 const kbSnapshotTrailer = "COLLIE-KB-SNAPSHOT-1\n"
+const kbSnapshotScratchDir = ".kb-snapshot"
 
 // exportKBRuntimeSnapshot saves a consistent SQLite image and streams it with
 // the private archive tree. The caller must hold the runtime frozen for the
-// whole operation. VACUUM INTO reads committed WAL pages and excludes free
-// pages left by deleted or forgotten rows.
-func exportKBRuntimeSnapshot(ctx context.Context, dst io.Writer, dbPath, archiveDir string) (err error) {
-	scratch, err := os.MkdirTemp(filepath.Dir(dbPath), ".kb-snapshot-")
-	if err != nil {
+// whole operation. SQLite opens the frozen source read-write to recover an
+// interrupted WAL. VACUUM INTO reads committed pages and excludes unused ones.
+func exportKBRuntimeSnapshot(ctx context.Context, dst io.Writer, runtimeRoot, dbPath, archiveDir string) (err error) {
+	scratch := filepath.Join(runtimeRoot, kbSnapshotScratchDir)
+	if err := os.RemoveAll(scratch); err != nil {
+		return err
+	}
+	if err := os.Mkdir(scratch, 0o700); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
@@ -136,7 +140,7 @@ func vacuumKBInto(ctx context.Context, src, dst string) (err error) {
 	if err := checkKBDatabaseFile(src); err != nil {
 		return err
 	}
-	dsn, err := kbSQLiteDSN(src, "ro")
+	dsn, err := kbSQLiteDSN(src, "rw")
 	if err != nil {
 		return err
 	}

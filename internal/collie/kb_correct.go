@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -228,32 +229,37 @@ func (c *kbCorrect) setPrivate(objectID string, private bool) error {
 	return tx.Commit()
 }
 
-// runKBMaintenance performs the deterministic nightly upkeep inside the
-// dream single-flight window. It only writes when the experiment is on and
-// honors the human's auto-fade switch and each object's retention deadline.
-func (e *kbEngine) runKBMaintenance() {
-	if !e.isOn() {
-		return
+// runKBMaintenance performs upkeep under the selected owner's lease.
+func (e *kbEngine) runKBMaintenance(ctx context.Context) error {
+	if err := e.checkMaintenance(ctx); err != nil {
+		return err
 	}
-	c := &kbCorrect{db: e.db}
+	var err error
 	if e.currentSettings().AutoFade {
-		if _, err := c.markFading(time.Now()); err != nil {
-			log.Printf("knowledge-base: nightly fading: %v", err)
-		}
+		_, err = (&kbCorrect{db: e.db}).markFading(e.clock())
 	}
-	if err := e.purgeExpiredKBObjects(time.Now()); err != nil {
-		log.Printf("knowledge-base: retention purge: %v", err)
+	if gate := e.checkMaintenance(ctx); gate != nil {
+		return errors.Join(err, gate)
 	}
-	// Finish file removals whose database rows were already committed but
-	// whose first on-disk delete failed, before verifying any materialization.
-	if n, err := e.store.runPendingDeletes(); err != nil {
-		log.Printf("knowledge-base: pending file deletes: %v", err)
-	} else if n > 0 {
-		log.Printf("knowledge-base: completed %d pending file deletions", n)
+	err = errors.Join(err, e.purgeExpiredKBObjects(e.clock()))
+	if gate := e.checkMaintenance(ctx); gate != nil {
+		return errors.Join(err, gate)
 	}
-	if err := e.ingest.reconcileMaterializedFiles(); err != nil {
-		log.Printf("knowledge-base: file reconciliation: %v", err)
+	_, deleteErr := e.store.runPendingDeletes()
+	if gate := e.checkMaintenance(ctx); gate != nil {
+		return errors.Join(err, deleteErr, gate)
 	}
+	return errors.Join(err, deleteErr, e.ingest.reconcileMaterializedFiles())
+}
+
+func (e *kbEngine) checkMaintenance(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !e.isOn() {
+		return errKBOff
+	}
+	return nil
 }
 
 // purgeExpiredKBObjects deletes objects whose retention deadline elapsed,

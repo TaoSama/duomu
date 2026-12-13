@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -330,7 +331,7 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
-	nextMaintenance := e.clock().Truncate(24 * time.Hour).Add(24 * time.Hour)
+	var nextMaintenance time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -339,9 +340,13 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 			if !e.canRun() {
 				continue
 			}
-			if now := e.clock(); !now.Before(nextMaintenance) {
-				e.runKBMaintenance()
-				nextMaintenance = now.Truncate(24 * time.Hour).Add(24 * time.Hour)
+			now := e.clock()
+			if !now.Before(nextMaintenance) {
+				next, err := e.maintainIfDue(ctx, now)
+				if err != nil && ctx.Err() == nil {
+					log.Printf("knowledge-base: maintenance: %v", err)
+				}
+				nextMaintenance = next
 			}
 			if err := e.ingest.drainWorkbenchDocs(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: workbench doc scan: %v", err)
@@ -377,4 +382,35 @@ func (e *kbEngine) retry() error {
 	}
 	e.startLocked()
 	return nil
+}
+
+const kbMaintenanceKey = "kb_last_maintenance_at"
+const kbMaintenanceInterval = 24 * time.Hour
+
+func (e *kbEngine) maintainIfDue(ctx context.Context, now time.Time) (time.Time, error) {
+	retry := now.Add(time.Minute)
+	raw, err := kbKVString(e.db, kbMaintenanceKey)
+	if err != nil {
+		return retry, err
+	}
+	if raw != "" {
+		last, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return retry, err
+		}
+		next := time.Unix(last, 0).Add(kbMaintenanceInterval)
+		if next.After(now) && !time.Unix(last, 0).After(now) {
+			return next, nil
+		}
+	}
+	if err := e.runKBMaintenance(ctx); err != nil {
+		return retry, err
+	}
+	if err := e.checkMaintenance(ctx); err != nil {
+		return retry, err
+	}
+	if err := kbPutKV(e.db, kbMaintenanceKey, now.Unix()); err != nil {
+		return retry, err
+	}
+	return now.Add(kbMaintenanceInterval), nil
 }

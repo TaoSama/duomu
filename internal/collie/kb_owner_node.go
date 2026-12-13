@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
 
 type kbNodeTunnelKey struct{}
 
-const kbCallerHeader = "X-Collie-KB-Caller"
+const (
+	kbCallerHeader    = "X-Collie-KB-Caller"
+	kbOperationHeader = "X-Collie-KB-Operation"
+	kbObjectHeader    = "X-Collie-KB-Object"
+)
 
 func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Value(kbNodeTunnelKey{}) != true {
@@ -19,15 +24,15 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	action := strings.TrimPrefix(r.URL.Path, kbOwnerPath)
-	if resource, ok := strings.CutPrefix(action, "resource/"); ok {
+	if r.URL.EscapedPath() == kbOwnerPath+"resource" {
 		epoch, err := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
 		if err != nil {
 			kbRuntimeError(w, errKBOwnerGeneration)
 			return
 		}
-		r.URL.Path = "/" + resource
-		r.URL.RawPath = ""
 		caller := r.Header.Get(kbCallerHeader)
+		r.Pattern = r.Header.Get(kbOperationHeader)
+		r.SetPathValue("id", r.Header.Get(kbObjectHeader))
 		o.serve(w, r, epoch, kbResourceCaller{human: caller == "human" || caller == "human-external", internal: caller == "internal" || caller == "human"})
 		return
 	}
@@ -37,7 +42,8 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "space" && r.Method == http.MethodGet {
-		space, err := o.diskSpace(r.URL.Query().Get("measure") == "1")
+		epoch, _ := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
+		space, err := o.diskSpace(r.URL.Query().Get("measure") == "1", epoch)
 		if err != nil {
 			kbRuntimeError(w, err)
 			return
@@ -80,6 +86,8 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		err = o.cleanRetired(epoch)
 	case "discard":
 		err = o.discardFrozen(epoch)
+	case "discard-stage":
+		err = o.discardStage(epoch)
 	case "import":
 		err = o.importStage(ctx, epoch, r.Body)
 	case "export":
@@ -107,6 +115,15 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (o *kbOwnerRuntime) pauseEpoch(epoch uint64) error {
+	o.mu.RLock()
+	if o.engine != nil && o.epoch != epoch {
+		o.mu.RUnlock()
+		return errKBOwnerGeneration
+	}
+	o.leaseMu.Lock()
+	o.invalidateLeaseLocked()
+	o.leaseMu.Unlock()
+	o.mu.RUnlock()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.engine != nil && o.epoch != epoch {
@@ -119,14 +136,16 @@ func (o *kbOwnerRuntime) pauseEpoch(epoch uint64) error {
 func (o *kbOwnerRuntime) retryGeneration(epoch uint64) error {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
-	if o.engine == nil || o.epoch != epoch {
+	_, live := o.liveLease()
+	if o.engine == nil || o.epoch != epoch || !live {
 		return errKBOwnerOffline
 	}
 	if !o.engine.isOn() {
-		if errors.Is(o.engine.retry(), errKBNotInErrorState) {
+		err := o.engine.retry()
+		if errors.Is(err, errKBNotInErrorState) {
 			return errKBOwnerOffline
 		}
-		return nil
+		return err
 	}
 	return o.engine.ingest.retryGeneration()
 }
@@ -135,4 +154,43 @@ func kbNodeTunnelHandler(api http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		api.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), kbNodeTunnelKey{}, true)))
 	})
+}
+
+// Dispatch a registered operation without re-entering path routing. The
+// operation must resolve to the exact registered pattern and IDs are data.
+func kbDispatchResource(mux *http.ServeMux, w http.ResponseWriter, r *http.Request, caller kbResourceCaller) {
+	pattern := r.Pattern
+	method := r.Method
+	if method == http.MethodHead {
+		method = http.MethodGet
+	}
+	path, ok := strings.CutPrefix(pattern, method+" ")
+	if !ok || (!strings.HasPrefix(path, "/api/super/kb/") &&
+		(!caller.human || !strings.HasPrefix(path, "/api/kb/"))) {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.Contains(path, "{id}") {
+		id := r.PathValue("id")
+		if !validKBObjectRouteID(id) {
+			http.NotFound(w, r)
+			return
+		}
+		path = strings.ReplaceAll(path, "{id}", id)
+	}
+	req := r.Clone(r.Context())
+	req.URL = &url.URL{Path: path, RawQuery: r.URL.RawQuery}
+	handler, matching := mux.Handler(req)
+	if matching != pattern {
+		http.NotFound(w, r)
+		return
+	}
+	handler.ServeHTTP(w, req)
+}
+
+func validKBObjectRouteID(id string) bool {
+	return id != "" && id != "." && id != ".." && len(id) <= 512 &&
+		strings.IndexFunc(id, func(r rune) bool {
+			return r <= ' ' || r == 0x7f || r == '/' || r == '\\' || r == '%' || r == '?' || r == '#'
+		}) < 0
 }

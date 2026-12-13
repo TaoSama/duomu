@@ -60,8 +60,8 @@ func (s *Server) moveKBMachine(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *kbPlacement) requestMove(ctx context.Context, target string) error {
-	if !p.mu.TryLock() {
-		return errKBOwnerMoving
+	if err := p.lockReady(ctx); err != nil {
+		return err
 	}
 	defer p.mu.Unlock()
 	record := p.record
@@ -75,6 +75,7 @@ func (p *kbPlacement) requestMove(ctx context.Context, target string) error {
 		}
 		view := p.view.Load()
 		p.publish(view.Status, view.Owner)
+		p.poke()
 		return nil
 	}
 	if target != "" {
@@ -97,11 +98,16 @@ func (p *kbPlacement) requestMove(ctx context.Context, target string) error {
 		return err
 	}
 	p.publish("moving", kbOwnerView{})
+	p.poke()
 	return nil
 }
 
 func (p *kbPlacement) retryCurrent(ctx context.Context) error {
 	view := p.view.Load()
+	if view.Stage == kbPlacementInit && p.host.sup.kb.currentSettings().Enabled {
+		p.syncConfiguration(ctx)
+		return nil
+	}
 	if view.Stage != kbPlacementReady {
 		return errKBOwnerMoving
 	}
@@ -109,4 +115,45 @@ func (p *kbPlacement) retryCurrent(ctx context.Context) error {
 		return p.local.retryGeneration(view.Epoch)
 	}
 	return p.nodeControl(ctx, view.Machine, "retry", view.Epoch, nil, nil)
+}
+
+// A heartbeat holding the controller lock is not a migration. Wait for
+// that bounded operation, while actual moves remain immediately visible.
+func (p *kbPlacement) lockReady(ctx context.Context) error {
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		switch p.view.Load().Stage {
+		case kbPlacementCopy, kbPlacementActivate, kbPlacementResume:
+			return errKBOwnerMoving
+		}
+		if p.mu.TryLock() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func (p *kbPlacement) syncConfiguration(ctx context.Context) {
+	p.poke()
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := p.lockReady(ctx); err != nil {
+		return
+	}
+	defer p.mu.Unlock()
+	var err error
+	switch p.record.Stage {
+	case kbPlacementReady:
+		_, err = p.refreshReady(ctx)
+	case kbPlacementInit:
+		err = p.step(ctx)
+	}
+	if err != nil && ctx.Err() == nil {
+		p.log("sync settings", err)
+	}
 }

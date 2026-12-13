@@ -22,13 +22,15 @@ const kbSourcesPath = "/api/super/kb-source/"
 const kbSourceGrantHeader = "X-Collie-KB-Source-Grant"
 const kbEpochHeader = "X-Collie-KB-Epoch"
 const kbWorkbenchPageSize = 8
+const kbRemoteWorkbenchInterval = time.Minute
 
 var errKBSourceReply = errors.New("知识库来源不可用")
 
 type kbRemoteSources struct {
-	node  nodeConfig
-	epoch atomic.Uint64
-	grant atomic.Pointer[string]
+	node          nodeConfig
+	epoch         atomic.Uint64
+	grant         atomic.Pointer[string]
+	workbenchLast atomic.Int64
 }
 
 var kbSourceHTTPClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -94,6 +96,10 @@ type kbWorkbenchPage struct {
 }
 
 func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEvent) error) error {
+	last := s.workbenchLast.Load()
+	if last != 0 && time.Since(time.Unix(0, last)) < kbRemoteWorkbenchInterval {
+		return nil
+	}
 	for after := ""; ; {
 		var page kbWorkbenchPage
 		if err := s.post(ctx, "workbench", map[string]string{"after": after}, &page); err != nil {
@@ -105,6 +111,7 @@ func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEven
 			}
 		}
 		if page.Next == "" {
+			s.workbenchLast.Store(time.Now().UnixNano())
 			return nil
 		}
 		if page.Next <= after {
@@ -123,7 +130,8 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 	epoch, err := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
 	state := p.view.Load()
 	if err != nil || !p.host.sup.kb.currentSettings().Enabled || device == nil || device.Kind != "machine" ||
-		state == nil || device.ID != state.Machine || epoch != state.Epoch || state.Stage == kbPlacementCopy || state.Status == "offline" || !hmac.Equal([]byte(r.Header.Get(kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
+		state == nil || device.ID != state.Machine || epoch != state.Epoch || state.Stage != kbPlacementReady || state.Status != kbStatusOn || !time.Now().Before(state.LeaseUntil) ||
+		!hmac.Equal([]byte(r.Header.Get(kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
 		http.NotFound(w, r)
 		return
 	}
@@ -143,7 +151,7 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		allowed := make([]bool, len(input))
 		for i := range input {
 			ref, locator := input[i].Ref, input[i].Locator
-			allowed[i] = strings.HasPrefix(input[i].Source, kbWorkbenchSourcePrefix) || p.sourcePermitted(ref, locator)
+			allowed[i] = strings.HasPrefix(input[i].Source, kbWorkbenchSourcePrefix) || p.sourcePermitted(input[i].Source, ref, locator)
 			if !allowed[i] {
 				input[i].Line = nil
 			}
@@ -162,11 +170,15 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
-		if !p.sourcePermitted(input.Ref, input.Locator) {
+		if !p.sourcePermitted("ext:"+larkxID, input.Ref, input.Locator) {
 			http.NotFound(w, r)
 			return
 		}
 		out, err = p.host.readKBSourceOriginal(r.Context(), input.Ref, input.Locator)
+		if err == nil && !p.sourcePermitted("ext:"+larkxID, input.Ref, input.Locator) {
+			http.NotFound(w, r)
+			return
+		}
 	case "workbench":
 		var input struct{ After string }
 		if !decode(w, r, &input) {
@@ -182,8 +194,8 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := p.view.Load()
-	if current.Machine != device.ID || current.Epoch != epoch || current.Stage == kbPlacementCopy ||
-		!p.host.sup.kb.currentSettings().Enabled {
+	if current.Machine != device.ID || current.Epoch != epoch || current.Stage != kbPlacementReady ||
+		current.Status != kbStatusOn || !time.Now().Before(current.LeaseUntil) || !p.host.sup.kb.currentSettings().Enabled {
 		http.NotFound(w, r)
 		return
 	}

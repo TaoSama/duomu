@@ -5,14 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,13 +40,15 @@ type kbPlacementRecord struct {
 type kbOldOwner struct {
 	Machine string `json:"machine"`
 	Epoch   uint64 `json:"epoch"`
+	Stage   bool   `json:"stage,omitempty"`
 }
 
 type kbPlacementView struct {
 	kbPlacementRecord
-	Owner  kbOwnerView
-	Status string
-	Rev    uint64
+	Owner      kbOwnerView
+	LeaseUntil time.Time
+	Status     string
+	Rev        uint64
 }
 
 type kbPlacement struct {
@@ -56,13 +56,15 @@ type kbPlacement struct {
 	local        *kbOwnerRuntime
 	sourceSecret string
 
-	mu     sync.Mutex
-	record kbPlacementRecord
-	view   atomic.Pointer[kbPlacementView]
+	ingressMu sync.Mutex
+	wake      chan struct{}
+	mu        sync.Mutex
+	record    kbPlacementRecord
+	view      atomic.Pointer[kbPlacementView]
 }
 
 func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
-	if _, err := s.sup.db.Exec(kbIngressDeliverySchema); err != nil {
+	if err := ensureKBIngressDeliverySchema(s.sup.db); err != nil {
 		return nil, err
 	}
 	record := kbPlacementRecord{Epoch: 1, Stage: kbPlacementInit, LegacyTarget: s.sup.kb.currentSettings().Machine}
@@ -78,7 +80,7 @@ func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
 		return nil, err
 	}
 	p := &kbPlacement{
-		host: s, record: record, sourceSecret: randomToken(),
+		host: s, record: record, sourceSecret: randomToken(), wake: make(chan struct{}, 1),
 		local: &kbOwnerRuntime{root: filepath.Join(dir, "kb-runtime"), host: s, workbench: s.sup.readKBWorkbenchDocs},
 	}
 	p.view.Store(&kbPlacementView{kbPlacementRecord: record, Status: kbStatusStarting})
@@ -99,7 +101,7 @@ func (p *kbPlacement) save(record kbPlacementRecord) error {
 
 func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 	last := p.view.Load()
-	next := &kbPlacementView{kbPlacementRecord: p.record, Status: status, Owner: owner, Rev: last.Rev}
+	next := &kbPlacementView{kbPlacementRecord: p.record, Status: status, Owner: owner, LeaseUntil: owner.leaseUntil, Rev: last.Rev}
 	if next.Status != last.Status || next.Owner.Rev != last.Owner.Rev || next.Owner.Generation != last.Owner.Generation ||
 		next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
 		next.Rev++
@@ -118,7 +120,7 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 		settings.Machine = ""
 	}
 	cfg := kbOwnerConfig{Epoch: epoch, Settings: settings, Rules: p.host.sup.kb.currentRules()}
-	if host := p.host.kbModelHost(); host != nil {
+	if host := p.host.kbModelHost(); settings.Enabled && host != nil {
 		if provider, key, ok := host.providerWithSecret(settings.ProviderID); ok {
 			cfg.Provider = &provider
 			cfg.Key = key
@@ -142,6 +144,7 @@ func (p *kbPlacement) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
+		case <-p.wake:
 		}
 	}
 }
@@ -177,16 +180,10 @@ func (p *kbPlacement) step(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	owner, err := p.activate(ctx, p.record.Machine, p.configuration(p.record.Epoch), false)
+	owner, err := p.refreshReady(ctx)
 	if err != nil {
-		if p.record.Machine != "" {
-			p.publish("offline", kbOwnerView{})
-		} else {
-			p.publish(kbStatusError, kbOwnerView{Error: "知识库暂不可用，可重试"})
-		}
 		return err
 	}
-	p.publish(owner.Status, owner)
 	if owner.Status == kbStatusOn {
 		if err := p.deliverIngress(ctx); err != nil {
 			return err
@@ -195,14 +192,57 @@ func (p *kbPlacement) step(ctx context.Context) error {
 	return p.cleanPrevious(ctx)
 }
 
-func (p *kbPlacement) activate(ctx context.Context, machine string, cfg kbOwnerConfig, promote bool) (kbOwnerView, error) {
-	if machine == "" {
-		return p.local.activate(ctx, cfg, promote)
+func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
+	if !p.host.sup.kb.currentSettings().Enabled {
+		last := p.view.Load()
+		p.publish(kbStatusOff, kbOwnerView{Status: kbStatusOff})
+		// Disconnect already pauses the node and its expiring lease is a
+		// fallback if the explicit pause cannot be delivered.
+		if last.Status != kbStatusOff {
+			if p.record.Machine == "" {
+				p.local.pause()
+			} else if err := p.nodeControl(ctx, p.record.Machine, "pause", p.record.Epoch, nil, nil); err != nil {
+				p.log("pause disabled owner", err)
+			}
+		}
+		return kbOwnerView{Status: kbStatusOff}, nil
 	}
-	var out kbOwnerView
-	cfg.SourceGrant = p.sourceGrant(machine, cfg.Epoch)
-	err := p.nodeControl(ctx, machine, "activate", cfg.Epoch, map[string]any{"config": cfg, "promote": promote}, &out)
-	return out, err
+	owner, err := p.activate(ctx, p.record.Machine, p.configuration(p.record.Epoch), false)
+	if err != nil {
+		if p.record.Machine != "" {
+			p.publish("offline", kbOwnerView{})
+		} else {
+			p.publish(kbStatusError, kbOwnerView{Error: "知识库暂不可用，可重试"})
+		}
+		return owner, err
+	}
+	p.publish(owner.Status, owner)
+	return owner, nil
+}
+
+func (p *kbPlacement) poke() {
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *kbPlacement) activate(ctx context.Context, machine string, cfg kbOwnerConfig, promote bool) (kbOwnerView, error) {
+	var owner kbOwnerView
+	var err error
+	deadline := time.Now().Add(kbOwnerLease)
+	if machine == "" {
+		owner, err = p.local.activate(ctx, cfg, promote)
+	} else {
+		if cfg.Settings.Enabled {
+			cfg.SourceGrant = p.sourceGrant(machine, cfg.Epoch)
+		}
+		err = p.nodeControl(ctx, machine, "activate", cfg.Epoch, map[string]any{"config": cfg, "promote": promote}, &owner)
+	}
+	if err == nil && owner.Status == kbStatusOn && cfg.Settings.Enabled {
+		owner.leaseUntil = deadline
+	}
+	return owner, err
 }
 
 func (p *kbPlacement) client(machine string) (*http.Client, error) {
@@ -222,6 +262,19 @@ func kbOwnerRequest(ctx context.Context, method, path string, epoch uint64, body
 }
 
 func (p *kbPlacement) serveResource(w http.ResponseWriter, r *http.Request, _ http.HandlerFunc, agent bool) {
+	if r.Pattern == "POST /api/kb/sources/forget" {
+		if !p.host.humanLeaderAction(w, r) {
+			return
+		}
+		p.serveForgetSource(w, r, func(w http.ResponseWriter, r *http.Request) {
+			p.forwardResource(w, r, agent)
+		})
+		return
+	}
+	p.forwardResource(w, r, agent)
+}
+
+func (p *kbPlacement) forwardResource(w http.ResponseWriter, r *http.Request, agent bool) {
 	view := p.view.Load()
 	switch {
 	case !p.host.sup.kb.currentSettings().Enabled:
@@ -248,15 +301,18 @@ func (p *kbPlacement) serveResource(w http.ResponseWriter, r *http.Request, _ ht
 		kbRuntimeError(w, errKBOwnerOffline)
 		return
 	}
-	path := "resource/" + strings.TrimPrefix(r.URL.EscapedPath(), "/")
-	if r.URL.RawQuery != "" {
-		path += "?" + r.URL.RawQuery
+	if id := r.PathValue("id"); id != "" && !validKBObjectRouteID(id) {
+		http.NotFound(w, r)
+		return
 	}
-	req, err := kbOwnerRequest(r.Context(), r.Method, path, view.Epoch, r.Body)
+	req, err := kbOwnerRequest(r.Context(), r.Method, "resource", view.Epoch, r.Body)
 	if err != nil {
 		kbRuntimeError(w, err)
 		return
 	}
+	req.URL.RawQuery = r.URL.RawQuery
+	req.Header.Set(kbOperationHeader, r.Pattern)
+	req.Header.Set(kbObjectHeader, r.PathValue("id"))
 	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 	switch {
 	case caller.human && caller.internal:
@@ -268,39 +324,22 @@ func (p *kbPlacement) serveResource(w http.ResponseWriter, r *http.Request, _ ht
 	default:
 		req.Header.Set(kbCallerHeader, "external")
 	}
-	resp, err := client.Do(req)
+	resp, err := kbDoNode(client, req)
 	if err != nil {
 		kbRuntimeError(w, errKBOwnerOffline)
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		kbRuntimeError(w, errors.New("unexpected redirect from knowledge-base node"))
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
 	w.WriteHeader(resp.StatusCode)
 	if _, err := io.Copy(w, resp.Body); err != nil {
 		p.log("relay resource response", err)
 	}
-}
-
-func (p *kbPlacement) deliverIngress(ctx context.Context) error {
-	batch, err := p.ingressPage(ctx)
-	if err != nil || len(batch) == 0 {
-		return err
-	}
-	var ack int64
-	if p.record.Machine == "" {
-		ack, err = p.local.ingest(p.record.Epoch, batch)
-	} else {
-		err = p.nodeControl(ctx, p.record.Machine, "ingress", p.record.Epoch, batch, &ack)
-	}
-	if err != nil {
-		return err
-	}
-	if ack != batch[len(batch)-1].Seq {
-		return fmt.Errorf("unexpected delivery acknowledgement %d", ack)
-	}
-	_, err = p.host.sup.db.ExecContext(ctx, "DELETE FROM kb_source_delivery WHERE seq<=?", ack)
-	return err
 }
 
 func (p *kbPlacement) initialize(ctx context.Context) error {

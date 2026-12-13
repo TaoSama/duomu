@@ -316,6 +316,9 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 		(fresh.ExpireAt > 0 && fresh.ExpireAt <= time.Now().Unix()) {
 		return errKBGenerationIneligible
 	}
+	if err := completeKBClaim(tx, job); err != nil {
+		return err
+	}
 	switch job.Lane {
 	case kbLaneTopic:
 		if err := in.applyTopics(ctx, tx, fresh, raw); err != nil {
@@ -325,9 +328,6 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 		if err := in.applyProjects(ctx, tx, fresh, raw); err != nil {
 			return fmt.Errorf("apply projects: %w", err)
 		}
-	}
-	if err := completeKBClaim(tx, job); err != nil {
-		return err
 	}
 	return tx.Commit()
 }

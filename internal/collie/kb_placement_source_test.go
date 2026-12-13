@@ -57,7 +57,7 @@ func newKBSourceTestRig(t *testing.T, sp *Super) kbSourceTestRig {
 	sp.s.herdr = herdr
 
 	p.record = kbPlacementRecord{Epoch: kbPlacementTestEpoch, Machine: machine.ID, Stage: kbPlacementReady}
-	p.view.Store(&kbPlacementView{kbPlacementRecord: p.record, Status: kbStatusOn})
+	p.view.Store(&kbPlacementView{kbPlacementRecord: p.record, Status: kbStatusOn, LeaseUntil: time.Now().Add(time.Hour)})
 	auth := newAuth(sp.db, kbPlacementTestMaster)
 	auth.devices[hashToken(kbPlacementTestNode)] = &Device{ID: machine.ID, Kind: "machine"}
 	auth.devices[hashToken(kbPlacementTestOtherNode)] = &Device{ID: "elsewhere", Kind: "machine"}
@@ -103,8 +103,8 @@ func TestKBPlacementRemoteFeishuSourceScopeAndRecovery(t *testing.T) {
 		if i == 2 {
 			expiry = time.Now().Add(-time.Hour)
 		}
-		if _, err := sp.db.Exec("INSERT INTO kb_source_permit(ref,locator,expires_at) VALUES(?,?,?)",
-			conversation, event.MsgID, expiry.Unix()); err != nil {
+		if _, err := sp.db.Exec("INSERT INTO kb_source_permit(source,ref,locator,expires_at) VALUES(?,?,?,?)",
+			event.Source, conversation, event.MsgID, expiry.Unix()); err != nil {
 			t.Fatal(err)
 		}
 	}

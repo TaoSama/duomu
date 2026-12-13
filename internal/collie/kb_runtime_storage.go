@@ -328,8 +328,8 @@ func seedLegacyKBSourcePermits(db *sql.DB) error {
 		if !expiry.Valid || expiry.Int64 <= now {
 			continue
 		}
-		if _, err := tx.Exec(`INSERT INTO kb_source_permit(ref,locator,expires_at) VALUES(?,?,?)
-			ON CONFLICT(ref,locator) DO NOTHING`, ref, event.MsgID, expiry.Int64); err != nil {
+		if _, err := tx.Exec(`INSERT INTO kb_source_permit(source,ref,locator,expires_at) VALUES(?,?,?,?)
+			ON CONFLICT(source,ref,locator) DO NOTHING`, source, ref, event.MsgID, expiry.Int64); err != nil {
 			return err
 		}
 	}
