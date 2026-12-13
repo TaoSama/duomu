@@ -251,7 +251,7 @@ collieApp.register(function* (shared) {
       return draft.writing;
     };
     const reload = (draft, resume = false) => {
-      const version = draft.version;
+      const version = draft.version, submits = draft.submits;
       const ready = draft.writing.then(async () => {
         await legacyDrafts;
         if (draft.saveFailed && !draft.revoked && draftDiffers(draft.baseline, snapshotDraft(draft))) {
@@ -260,7 +260,7 @@ collieApp.register(function* (shared) {
         }
         const record = await draftStorage.getDraft(draft.key);
         if (draft.pending) { draft.needsSync = true; return; }
-        if (version !== draft.version || draft.revoked || (!record && resume)) return;
+        if (version !== draft.version || submits !== draft.submits || draft.revoked || (!record && resume)) return;
         apply(draft, record || draftStorage.emptyDraft(), resume);
       }).catch((err) => console.warn("restoring draft:", err)).finally(() => {
         if (draft.loading === ready) draft.loading = null;
@@ -448,7 +448,7 @@ collieApp.register(function* (shared) {
     });
     // Show the message at once, then wait for earlier sends to this destination
     // and for these files. Only the same draft can take a failed message back.
-    const restoreDraft = (owner, text, files, quotes, pastes) => {
+    const restoreDraft = async (owner, text, files, quotes, pastes) => {
       if (owner.revoked) return;
       const value = owner === active ? input.value : owner.text;
       const head = value.startsWith(owner.restored) ? owner.restored : "";
@@ -484,15 +484,15 @@ collieApp.register(function* (shared) {
         return sent;
       };
       owner.pending++;
-      owner.last = Promise.all([ready, deliver()]).then(async ([, sent]) => {
+      owner.last = Promise.all([ready, deliver()]).then(([, sent]) => {
         if (restore && hasPastes && sent?.receipt?.state === "failed") {
-          await restoreDraft(owner, text, files, quotes, pastes);
+          restoreDraft(owner, text, files, quotes, pastes).catch((err) => console.warn("restoring unsent draft:", err));
           return;
         }
-        if (hasPastes) await save(owner);
+        if (hasPastes) save(owner);
         if (files.length) files.forEach(fileBox.release);
-      }, async (err) => {
-        if (restore) await restoreDraft(owner, text, files, quotes, pastes);
+      }, (err) => {
+        if (restore) restoreDraft(owner, text, files, quotes, pastes).catch((restoreErr) => console.warn("restoring unsent draft:", restoreErr));
         (0, shared.toast)(err.message, "attn");
       }).finally(() => {
         for (const f of files) inflightFiles.delete(f);

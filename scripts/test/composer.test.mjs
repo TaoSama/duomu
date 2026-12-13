@@ -67,6 +67,13 @@ function defer() {
   return { promise, resolve, reject };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+const sendSettled = (promise) => {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("send queue waited for draft storage")), 1000);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
 const file = (name) => ({ name, type: "text/plain", size: 2 });
 const uploaded = (name) => ({ ok: true, json: async () => ({ path: "/uploads/" + name }) });
 
@@ -103,7 +110,7 @@ function composer({
     addEventListener: windowEvents.addEventListener.bind(windowEvents),
     hubsLoaded: hubReady?.then(() => { hubs.push(configuredHub); }) || Promise.resolve(),
     hubSuffix: (id) => id?.includes("!") ? id.slice(id.lastIndexOf("!")) : "",
-    $: (selector) => nodes.get(selector),
+    $: (selector) => nodes.get(selector) || (selector === "#app" ? { hidden: false } : undefined),
     $$: (selector) => selector === "textarea" ? [input] : selector === "form.composer" ? [form] : [],
     esc: (text) => String(text),
     fmtSize: String, RETRY_SVG: "", grow() {}, toast: (msg) => messages.push(msg),
@@ -148,7 +155,7 @@ function composer({
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft?.();
   return {
-    input, box, form, quoteUI, messages, writes,
+    input, box, form, quoteUI, messages, writes, disk,
     loaded: form._selectDraft().loading,
     change(key) { windowEvents.emit("storage", { key: "collie.compose-change", newValue: JSON.stringify({ key }) }); },
     open(id, node) { pane = id; machine = node; return form._selectDraft().loading; },
@@ -492,6 +499,60 @@ test("a failed epoch can be retried so a recovered draft is still saved", async 
   await form._selectDraft().writing;
   assert.equal(attempts, 2);
   assert.deepEqual(writes, [9]);
+});
+
+test("a pending paste draft write does not serialize a later plain-text send", async (t) => {
+  const sent = [];
+  const { form, input, disk } = composer({
+    send: async (_shown, _ready, _owner, _hasFiles, hasPastes, raw) => { sent.push({ raw, hasPastes }); },
+  });
+  const owner = form._selectDraft();
+  await owner.loading;
+  let releaseWrite;
+  const blocked = new Promise((resolve) => { releaseWrite = resolve; });
+  t.after(() => releaseWrite());
+  let writes = 0;
+  owner.pastes = [{ id: "paste-1", text: "long paste" }];
+  input.value = "first paste";
+  input.emit("input");
+  await owner.writing;
+  disk.writeDraft = () => { writes++; return blocked; };
+
+  form.requestSubmit();
+  await sendSettled(owner.last);
+  await flush();
+  assert.equal(writes, 1);
+
+  input.value = "second plain";
+  form.requestSubmit();
+  await sendSettled(owner.last);
+  assert.deepEqual(sent, [
+    { raw: "first paste", hasPastes: true },
+    { raw: "second plain", hasPastes: false },
+  ]);
+  assert.equal(input.value, "");
+  releaseWrite();
+  await owner.writing;
+});
+
+test("a failed send is restored in memory without waiting for draft persistence", async (t) => {
+  const { form, input, disk, messages } = composer({
+    send: async () => { throw new Error("send failed"); },
+  });
+  const owner = form._selectDraft();
+  await owner.loading;
+  let releaseWrite;
+  const blocked = new Promise((resolve) => { releaseWrite = resolve; });
+  t.after(() => releaseWrite());
+  disk.writeDraft = () => blocked;
+
+  input.value = "restore without storage";
+  form.requestSubmit();
+  await sendSettled(owner.last);
+  assert.equal(input.value, "restore without storage");
+  assert.deepEqual(messages, ["send failed"]);
+  releaseWrite();
+  await owner.writing;
 });
 
 const sampleQuote = (id) => ({ id, path: "/fixture/report.md", node: "node-a", machine: "node-a", a: 2, b: 3,
