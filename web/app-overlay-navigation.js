@@ -47,6 +47,7 @@ collieApp.register(function* (shared) {
     const [layer] = active.splice(index, 1);
     const state = history.state;
     if (!state?.overlays?.includes(layer.id)) return;
+    // A replaced Leader layer intentionally has step one greater than collieIdx.
     if (state.collieIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
       history.replaceState({ ...state, overlays: overlayHistory() }, "");
       return;

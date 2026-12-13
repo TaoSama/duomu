@@ -6,8 +6,8 @@ import { readAppSource } from "./app-source.cjs";
 
 const source = readFileSync(new URL("../../web/app-overlay-navigation.js", import.meta.url), "utf8");
 
-function fixture() {
-  const entries = [{ collieIdx: 0 }];
+function fixture(leaderChat = false) {
+  const entries = [{ collieIdx: 0, ...(leaderChat ? { leaderChat: true, leaderChatHash: "#/collie?entry=e1" } : {}) }];
   const hashes = ["#/collie"];
   const location = { hash: hashes[0] };
   const timers = [];
@@ -17,7 +17,8 @@ function fixture() {
     get navCur() { return index; },
     navTrail: new Map(),
     layerStep(state) {
-      entries.splice(++index, entries.length, { ...state, collieIdx: index });
+      if (leaderChat && state.overlays) entries[index] = { ...entries[index], ...state, collieIdx: index };
+      else entries.splice(++index, entries.length, { ...state, collieIdx: index });
       hashes.splice(index, hashes.length, location.hash);
     },
   };
@@ -84,6 +85,18 @@ test("Back, Forward, and dismissal affect only the top overlay", () => {
   assert.equal(history.state.collieIdx, 1);
   history.back();
   assert.equal(shows.size, 0);
+});
+
+test("Leader overlay dismissal replaces its current entry without Back", () => {
+  const { shows, history, open, close, nextTick } = fixture(true);
+  open("image");
+  assert.equal(history.state.collieIdx, 0);
+  assert.equal(history.state.overlays.length, 1);
+  close("image");
+  nextTick();
+  assert.equal(shows.size, 0);
+  assert.equal(history.state.collieIdx, 0);
+  assert.equal(history.state.overlays.length, 0);
 });
 
 test("an action that closes a menu and opens a dialog reuses the same step", () => {

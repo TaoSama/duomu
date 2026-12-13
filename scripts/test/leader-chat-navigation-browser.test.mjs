@@ -136,6 +136,44 @@ async function exerciseNestedTaskPanel(page, cdp, output, steps, chat) {
   assert.equal(returned.cdpIndex, chat.cdpIndex, "Back from the second conversation restores the original Leader chat");
 }
 
+async function exerciseLeaderScope(page, cdp, output, steps) {
+  await page.locator("[data-fv-close]:visible").last().click();
+  await page.waitForFunction(() => location.hash === "#/collie" && !document.querySelector("#app")?.classList.contains("has-file"));
+  await page.click("#task-btn");
+  await page.click("#tp-tab-active");
+  await page.click("[data-leader-open=leader-nav]");
+  await page.click('#task-panel a[href="#/collie?entry=e109"]');
+  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.leaderChat);
+  const chat = await capture(page, cdp, output, "scope-leader-chat", steps);
+
+  if (await page.locator("#nav-auto").isVisible()) await page.click("#nav-auto");
+  else await page.evaluate(() => { location.hash = "#/auto"; });
+  await page.waitForFunction(() => location.hash === "#/auto" && window.__leaderTestShared?.view === "auto");
+  const native = await capture(page, cdp, output, "scope-native-auto", steps);
+  assert.equal(native.cdpIndex, chat.cdpIndex + 1, "native sidebar/menu navigation keeps its own entry");
+  assert.equal(native.state?.leaderChat, undefined, "native navigation leaves the Leader scope");
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.leaderChat);
+
+  await page.evaluate(() => window.__leaderTestShared.followHash("#/auto"));
+  await page.waitForFunction(() => location.hash === "#/auto" && window.__leaderTestShared?.view === "auto");
+  const replaced = await capture(page, cdp, output, "scope-replaced-auto", steps);
+  assert.equal(replaced.cdpIndex, chat.cdpIndex, "a page opened from the Leader conversation replaces its entry");
+  assert.equal(replaced.state?.leaderChat, undefined, "the destination starts with ordinary navigation behavior");
+  await page.evaluate(() => { location.hash = "#/auto/timers"; });
+  await page.waitForFunction(() => location.hash === "#/auto/timers" && window.__leaderTestShared?.view === "auto");
+  const detail = await capture(page, cdp, output, "scope-auto-detail", steps);
+  assert.equal(detail.cdpIndex, replaced.cdpIndex + 1, "navigation inside another mode pushes normally");
+  assert.equal(detail.state?.collieIdx, replaced.state?.collieIdx + 1);
+  assert.equal(detail.state?.leaderChat, undefined);
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => location.hash === "#/auto" && window.__leaderTestShared?.view === "auto");
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => location.hash === "#/collie" && window.__leaderTestShared?.view === "collie");
+  const returned = await capture(page, cdp, output, "scope-back-before-task", steps);
+  assert.equal(returned.cdpIndex, chat.cdpIndex - 1, "Back from the replaced destination skips the Leader conversation");
+}
+
 async function openLeaderPages(page, cdp, output) {
   const steps = [];
   const before = await capture(page, cdp, output, "before-task", steps);
@@ -235,6 +273,7 @@ test("Leader task conversation pages stay out of Back history", { skip: !playwri
         assert.equal(ordinary.cdpIndex, ordinaryBefore.cdpIndex + 1, `${label} ordinary preview still pushes`);
         assert.equal(ordinary.state?.collieIdx, ordinaryBefore.state?.collieIdx + 1);
         assert.equal(ordinary.state?.leaderChat, undefined);
+        if (!legacy) await exerciseLeaderScope(page, cdp, output, steps);
         assert.deepEqual(pageErrors, []);
         if (output) await writeFile(join(output, "history.json"), JSON.stringify({
           scenario: `${legacy ? "before" : "after"}-${label}`, backCount, steps, pageErrors,

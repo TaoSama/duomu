@@ -238,14 +238,14 @@ collieApp.register(function* (shared) {
       h = (0, shared.narrow)() ? "#/" : "#/collie";
     }
     let next = null, id = null;
-    const entry = collieEntryLink.exec(h);
-    const delivery = deliveryLink.test(h);
+    const entry = collieEntryLink.exec(h), delivery = deliveryLink.test(h);
     syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
     if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
-    const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks", "settings"]);
-    const devTabs = new Set(["connect", "machines", "stats"]);
+    const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks", "settings"]), devTabs = new Set(["connect", "machines", "stats"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
+    // Leaving the original conversation restores ordinary navigation at the destination.
+    if (history.state?.leaderChat && h !== history.state.leaderChatHash && !delivery) replaceHash(h, {}, ["leaderChat", "leaderChatHash"]);
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }
