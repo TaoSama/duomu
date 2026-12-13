@@ -23,8 +23,12 @@ const harnessHTML = `<!doctype html><meta charset="utf-8"><style>:root { --round
 </div>
 <div class="pending-list" style="position:static">
   <div class="pending-item is-pin">
-    <button type="button" class="pending-jump" id="jump">j</button>
-    <button type="button" class="pending-x" id="listx" data-unpin="c2" aria-label="取消钉住"><svg viewBox="0 0 24 24"></svg></button>
+    <button type="button" class="pending-jump" id="jump1">j1</button>
+    <button type="button" class="pending-x" id="listx1" data-unpin="c2" aria-label="取消钉住"><svg viewBox="0 0 24 24"></svg></button>
+  </div>
+  <div class="pending-item is-pin">
+    <button type="button" class="pending-jump" id="jump2">j2</button>
+    <button type="button" class="pending-x" id="listx2" data-unpin="c3" aria-label="取消钉住"><svg viewBox="0 0 24 24"></svg></button>
   </div>
 </div>
 <details class="leader-progress" data-state="running" open><summary>
@@ -52,7 +56,7 @@ const MEASURE = `(() => {
       inwardAllHit: inward.length === 44 && inward.every(Boolean),
     };
   };
-  return { barx: measure("#barx"), listx: measure("#listx"), leaderpin: measure("#leaderpin") };
+  return { barx: measure("#barx"), listx1: measure("#listx1"), listx2: measure("#listx2"), leaderpin: measure("#leaderpin") };
 })()`;
 
 async function cdpTarget() {
@@ -113,8 +117,10 @@ test("mobile pin controls reach a 44px hit area, measured by elementFromPoint no
     assert.ok(got.barx.width >= 44, `bar X hit width = ${got.barx.width}, want >= 44`);
     assert.ok(got.barx.height >= 44, `bar X hit height = ${got.barx.height}, want >= 44`);
     assert.ok(got.barx.inwardAllHit, "the 44px right-anchored band must all hit the bar X, never the outer composer");
-    assert.ok(got.listx.width >= 44, `list X hit width = ${got.listx.width}, want >= 44`);
-    assert.ok(got.listx.height >= 44, `list X hit height = ${got.listx.height}, want >= 44`);
+    for (const [name, m] of [["first row", got.listx1], ["second row", got.listx2]]) {
+      assert.ok(m.width >= 44, `${name} list X hit width = ${m.width}, want >= 44`);
+      assert.ok(m.height >= 44, `${name} list X hit height = ${m.height}, want >= 44 (the next row must not steal its lower edge)`);
+    }
     assert.ok(got.leaderpin.width >= 44, `leader pin hit width = ${got.leaderpin.width}, want >= 44`);
     assert.ok(got.leaderpin.height >= 44, `leader pin hit height = ${got.leaderpin.height}, want >= 44`);
   } finally {
@@ -127,7 +133,7 @@ test("desktop keeps the visual 30px control with no 44px touch extension", { ski
   try {
     const got = await render(cdp, { width: 1440, height: 984, mobile: false });
     assert.equal(got.barx.width, 30, `desktop bar X hit width = ${got.barx.width}, want 30`);
-    assert.ok(got.listx.width < 44, `desktop list X hit width = ${got.listx.width}, must stay below 44`);
+    assert.ok(got.listx1.width < 44, `desktop list X hit width = ${got.listx1.width}, must stay below 44`);
     assert.equal(got.leaderpin.width, 30, `desktop leader pin hit width = ${got.leaderpin.width}, want 30`);
     assert.ok(got.leaderpin.height < 44, `desktop leader pin hit height = ${got.leaderpin.height}, must stay below 44`);
   } finally {

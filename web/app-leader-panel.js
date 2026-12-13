@@ -98,7 +98,7 @@ collieApp.register(function* (shared) {
         ${pinBadge}
         <span class="leader-head">
           <span class="leader-route">${meta}</span>
-          <span class="leader-tail">${count ? `<small class="leader-count">${esc(count)}</small>` : ""}${mark(run)}${pinButton}<span class="leader-chev">${ico("chevron-right")}</span></span>
+          <span class="leader-tail">${count ? `<small class="leader-count">${esc(count)}</small>` : ""}${pinButton}${mark(run)}<span class="leader-chev">${ico("chevron-right")}</span></span>
         </span>
         <strong class="leader-title">${esc(run.title)}</strong>
         ${attentionSummary(run)}

@@ -188,6 +188,7 @@ a.pending-jump { padding-right: 10px; }
   .pending-list { max-height: min(196px, 38vh, var(--composer-overlay-max, 38vh)); }
   .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
   .pending-item .pending-x { width: 32px; height: 32px; }
+  .pending-item.is-pin { min-height: 44px; }
   .pending-wrap.pin-only .pending-bar { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
@@ -202,6 +203,7 @@ a.pending-jump { padding-right: 10px; }
   .pending-clear-all { min-height: 44px; padding: 0 13px; font-size: var(--fs-meta); }
   .ask-muted-bar { flex-wrap: wrap; }
   .ask-muted-bar .btn { min-height: 36px; }
+  .pending-item.is-pin { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
   }

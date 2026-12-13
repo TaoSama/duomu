@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 
-function makeHarness({ leaders = [], pinned = [], apiHandler } = {}) {
+function makeHarness({ leaders = [], pinned = [], apiHandler, omitLeaders = false } = {}) {
   const pendingTimers = [];
   let timerSeq = 0;
   let nowMs = 1_000_000;
@@ -14,10 +14,12 @@ function makeHarness({ leaders = [], pinned = [], apiHandler } = {}) {
   const toasts = [];
   const store = new Map();
   const listeners = new Map();
+  const sup = { pinned: clone(pinned) };
+  if (!omitLeaders) sup.leaders = clone(leaders);
   const shared = {
     store: { get: (k, dflt) => (store.has(k) ? store.get(k) : dflt), set: (k, v) => store.set(k, v) },
     view: "collie",
-    sup: { leaders: clone(leaders), pinned: clone(pinned) },
+    sup,
     api: async (url, opts) => {
       apiCalls.push({ url, body: opts?.body });
       if (apiHandler) return apiHandler(url, opts?.body);
@@ -211,4 +213,61 @@ test("turning the preference off flips every auto pin to manual and stops new pi
   h.setLeaders([run("r1", "running"), run("r2", "running")]);
   h.shared.syncLeaderPins(h.shared.sup);
   assert.equal(h.apiCalls.some((c) => c.body.id === "card-r2"), false);
+});
+
+test("a first frame with no leaders field still baselines, so the first new run auto-pins", () => {
+  const h = makeHarness({ omitLeaders: true });
+  // The hub omits leaders on a fresh hub; the sync must not early-return.
+  h.shared.syncLeaderPins(h.shared.sup, { firstFrame: true });
+  h.setLeaders([run("r1", "running")]);
+  h.shared.syncLeaderPins(h.shared.sup);
+  assert.deepEqual(bodyOf(h.apiCalls[0]), { id: "card-r1", pinned: true, source: "auto" });
+});
+
+test("an SSE frame after a sign-out reset re-baselines instead of pinning existing runs", () => {
+  const h = makeHarness({ leaders: [run("r1", "running")] });
+  h.shared.syncLeaderPins(h.shared.sup, { firstFrame: true });
+  h.shared.resetLeaderPins();
+  // First post-reset frame carries r1 as an "existing" run: it is seeded, not pinned.
+  h.shared.syncLeaderPins(h.shared.sup);
+  assert.equal(h.apiCalls.length, 0);
+  h.setLeaders([run("r1", "running"), run("r2", "running")]);
+  h.shared.syncLeaderPins(h.shared.sup);
+  assert.deepEqual(bodyOf(h.apiCalls[0]), { id: "card-r2", pinned: true, source: "auto" });
+});
+
+test("an auto request is never sent for a card that is already pinned", () => {
+  const h = makeHarness({ leaders: [run("r1", "running")], pinned: [{ id: "card-r2" }] });
+  h.shared.syncLeaderPins(h.shared.sup, { firstFrame: true });
+  h.setLeaders([run("r1", "running"), run("r2", "running")]);
+  h.shared.syncLeaderPins(h.shared.sup);
+  assert.equal(h.apiCalls.some((c) => c.body?.id === "card-r2"), false,
+    "a delayed auto run whose card is manually pinned must not flip its ownership");
+});
+
+test("the local 200-pin precheck skips the request and drops the retry", () => {
+  const pinned = Array.from({ length: 200 }, (_, i) => ({ id: `old-${i}` }));
+  const h = makeHarness({ leaders: [run("r1", "running")], pinned });
+  h.shared.syncLeaderPins(h.shared.sup, { firstFrame: true });
+  h.setLeaders([run("r1", "running"), run("r2", "running")]);
+  h.shared.syncLeaderPins(h.shared.sup);
+  h.advance(5000);
+  h.shared.syncLeaderPins(h.shared.sup);
+  assert.equal(h.apiCalls.length, 0, "a saturated pin set must not hit the network, even on later frames");
+});
+
+test("a failed manual-source flip rolls local ownership back and re-arms the grace timer", async () => {
+  const h = makeHarness({
+    leaders: [run("r1", "completed")],
+    pinned: [autoPin("r1")],
+    apiHandler: (url, body) => body.source === "manual"
+      ? Promise.reject(new Error("network down"))
+      : Promise.resolve({ ok: true }),
+  });
+  h.shared.syncLeaderPins(h.shared.sup, { firstFrame: true });
+  assert.equal(h.timerCount(), 1);
+  await h.shared.leaderPinIntent("card-r1", true);
+  assert.equal(h.toasts.length, 1);
+  // Backend still owns the card as auto: ownership is re-adopted and the timer returns.
+  assert.equal(h.timerCount(), 1);
 });

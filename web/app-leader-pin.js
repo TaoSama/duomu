@@ -7,11 +7,13 @@ collieApp.register(function* (shared) {
     get setLeaderPinPref() { return setPref; },
     get leaderPinIntent() { return leaderPinIntent; },
     get leaderCardPinned() { return cardPinned; },
+    get resetLeaderPins() { return resetLeaderPins; },
   };
 
   // Grace window before an auto-pinned completed/stopped card unpins itself.
   const AUTO_UNPIN_DELAY_MS = 8000;
   const RETRY_MIN_INTERVAL_MS = 2000;
+  const MAX_PINNED = 200;
   const PREF_KEY = "leaderAutoPin";
   const ACTIVE_STATES = ["creating", "booting", "ready", "activating", "running", "uncertain", "stopping", "cleanup", "waiting_human"];
   const GRACE_TERMINAL_STATES = ["completed", "stopped"];
@@ -68,6 +70,19 @@ collieApp.register(function* (shared) {
   }
 
   async function autoPin(run) {
+    // A pin that already exists (a manual one, or an auto one owned elsewhere)
+    // keeps its existing ownership: never send an auto request for it.
+    if (!run?.card || cardPinned(run.card)) {
+      retryRuns.delete(run.id);
+      return;
+    }
+    // Mirror the hub's cap locally so a saturated set costs no request at all;
+    // the backend remains the authority (its skipped response still works).
+    if ((shared.sup?.pinned || []).length >= MAX_PINNED) {
+      retryRuns.delete(run.id);
+      console.warn("leader auto-pin skipped: pin cap reached", run.id);
+      return;
+    }
     try {
       const res = await postPin({ id: run.card, pinned: true, source: "auto" });
       retryRuns.delete(run.id);
@@ -145,8 +160,9 @@ collieApp.register(function* (shared) {
     autoOwned.clear();
     retryRuns.clear();
     // Membership stays; each auto pin becomes a globally retained manual pin.
+    // A failed flip rolls local state back to the backend's ownership truth.
     for (const cardId of autoCardIds()) {
-      void setPinSource(cardId, "manual");
+      void setPinSource(cardId, "manual").then((ok) => { if (!ok) reconcile(); });
     }
   }
 
@@ -163,14 +179,30 @@ collieApp.register(function* (shared) {
       return shared.togglePin(cardId, false);
     }
     if (cardPinned(cardId)) {
-      await setPinSource(cardId, "manual");
+      // On failure the hub still owns it as auto: re-adopt ownership and arm
+      // the grace timer again instead of leaving local and backend state split.
+      if (!await setPinSource(cardId, "manual")) {
+        reconcile();
+        armVisibleTimers();
+      }
       return;
     }
     await shared.togglePin(cardId, true);
   }
 
+  // Sign-out / 401 transition: drop every in-memory marker so the next
+  // authenticated boot baselines fresh instead of trusting stale run ids.
+  function resetLeaderPins() {
+    baseline = true;
+    seenRuns.clear();
+    autoOwned.clear();
+    suppressRuns.clear();
+    retryRuns.clear();
+    clearAllTimers();
+  }
+
   function syncLeaderPins(sup, { firstFrame = false } = {}) {
-    if (!sup?.leaders) return;
+    if (!sup) return;
     if (firstFrame || baseline) {
       baseline = false;
       seenRuns.clear();
