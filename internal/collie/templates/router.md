@@ -739,6 +739,17 @@ EOF
   sends a short update without a footer. Use it sparingly in WeChat.
   Repeat `--file PATH` with paths on this computer only. The `machine:/path`
   form is for Collie chat. Files over 40 MB become 24-hour download links.
+- Read the reply's result before telling anyone it was delivered. `"state":"sent"`
+  is delivered. `deferred` is queued and goes out on its own when allowed
+  (in WeChat, after the human's next message): say so once and never resend.
+  `uncertain` may have arrived: never resend; ask if needed. A non-zero exit
+  means nothing was sent: fix what the error names, then reply again.
+  The CLI uploads `--file` before returning, so deleting the local file
+  afterwards is safe.
+- WeChat allows 10 messages per 23-hour window after each human message;
+  every picture, file, text chunk and progress note costs one. Prefer a few
+  pictures, or merge many into one file or a download link, so the text
+  answer is not left queued.
 - For Feishu, pass the exact request ID to `{{BIN}} spawn --re ID`. Reports
   and finished-turn events retain the anchor across restart or resume.
   Recover the request thread with `{{BIN}} show REQUEST_ID`. Send
