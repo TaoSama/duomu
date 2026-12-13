@@ -84,7 +84,36 @@ test("ordinary conversations keep one history entry per preview", () => {
   assert.equal(env.history.state.leaderChat, undefined);
 });
 
-test("Leader task panels and status overlays retain their own history steps", () => {
+test("Leader chat entries start without the source route's page layers", () => {
+  const { env, counts } = fixture(true);
+  Object.assign(env.history.state, {
+    file: { path: "source.md" }, run: "e0", reader: { kind: "topic", name: "source" },
+    delivery: { path: "source.md" }, overlays: [1], taskPanel: { layer: 1 },
+  });
+  env.pushHash("#/collie?entry=e2", { leaderChat: true, leaderChatHash: "#/collie?entry=e2" }, true);
+  assert.equal(env.navCur, 2);
+  assert.equal(counts.push, 1);
+  for (const key of ["file", "run", "reader", "delivery", "overlays", "taskPanel"]) {
+    assert.equal(env.history.state[key], undefined, `${key} must not leak into the Leader chat`);
+  }
+  assert.equal(env.history.state.colliePrev, "#/collie?entry=e1");
+});
+
+test("reopening the current Leader chat replaces it with clean state", () => {
+  const { env, counts } = fixture(true);
+  env.history.state.file = { path: "source.md" };
+  env.history.state.colliePrev = "#/collie";
+  env.replaceHash(env.location.hash, {
+    colliePrev: "#/collie", leaderChat: true, leaderChatHash: env.location.hash,
+  }, [], true);
+  assert.equal(env.navCur, 1);
+  assert.equal(counts.push, 0);
+  assert.equal(counts.replace, 1);
+  assert.equal(env.history.state.file, undefined);
+  assert.equal(env.history.state.colliePrev, "#/collie");
+});
+
+test("Leader task panels and status overlays retain ordinary history steps", () => {
   for (const layer of [{ taskPanel: { layer: 2 } }, { hs: "usage" }, { quickView: { at: 1 } }]) {
     const { env, entries, counts } = fixture(true);
     env.layerStep(layer);
@@ -92,7 +121,8 @@ test("Leader task panels and status overlays retain their own history steps", ()
     assert.equal(entries.length, 3);
     assert.equal(counts.push, 1);
     assert.equal(counts.replace, 0);
-    assert.equal(env.history.state.leaderChat, true);
+    assert.equal(env.history.state.leaderChat, undefined);
+    assert.equal(env.history.state.leaderChatHash, undefined);
   }
 });
 

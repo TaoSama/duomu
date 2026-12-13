@@ -494,7 +494,11 @@ collieApp.register(function* (shared) {
     // Its single history entry is then the only Back destination for pages
     // opened from that conversation; Forward still restores the latest page.
     dismissTaskPanel(() => {
-      (0, shared.pushHash)(hash, { leaderChat: true, leaderChatHash: hash });
+      (0, shared.closeFilePane)();
+      (0, shared.closeRun)();
+      const leaderState = { leaderChat: true, leaderChatHash: hash };
+      if (location.hash === hash) (0, shared.replaceHash)(hash, { ...leaderState, colliePrev: history.state?.colliePrev }, [], true);
+      else (0, shared.pushHash)(hash, leaderState, true);
       (0, shared.route)();
     });
   }

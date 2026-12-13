@@ -45,8 +45,8 @@ collieApp.register(function* (shared) {
       history.replaceState({ ...(history.state || {}), collieIdx: navCur, ...(prev ? { colliePrev: prev } : {}) }, "");
     }
   }
-  function replaceHash(hash, extraState = {}, dropKeys = []) {
-    const state = { ...(history.state || {}), ...extraState, collieIdx: navCur };
+  function replaceHash(hash, extraState = {}, dropKeys = [], clean = false) {
+    const state = clean ? { ...extraState, collieIdx: navCur } : { ...(history.state || {}), ...extraState, collieIdx: navCur };
     for (const key of dropKeys) delete state[key];
     history.replaceState(state, "", hash);
     navHash = normHash(hash);
@@ -55,12 +55,12 @@ collieApp.register(function* (shared) {
   // Push a real history entry (replaceHash only swaps the current one) and
   // carry extra state, e.g. the KB settings return source. Callers redraw
   // explicitly via route(), mirroring the replaceHash/route pairing.
-  function pushHash(hash, extraState = {}) {
+  function pushHash(hash, extraState = {}, clean = false) {
     const prev = navHash;
     discardForwardFiles();
     for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
     history.pushState({
-      ...(history.state || {}), ...extraState,
+      ...(clean ? {} : (history.state || {})), ...extraState,
       collieIdx: ++navCur, colliePrev: prev,
     }, "", hash);
     navHash = normHash(hash);
@@ -125,7 +125,7 @@ collieApp.register(function* (shared) {
       if (add.file || add.delivery) (add.file || add.delivery).start = navCur;
       if (add.run || add.reader) add[add.run ? "runStart" : "readerStart"] = navCur;
       history.replaceState({ ...st, ...add, collieIdx: navCur }, "", location.hash);
-    } else history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash);
+    } else { delete st.leaderChat; delete st.leaderChatHash; history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash); }
     navTrail.set(navCur, navHash);
     (0, shared.syncFileSwipeState)();
   }
@@ -149,7 +149,7 @@ collieApp.register(function* (shared) {
   addEventListener("click", (e) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !history.state?.leaderChat) return;
     const a = e.target.closest('a[href^="#/"]');
-    if (!a || !a.closest(".main, dialog") || (a.target && a.target !== "_self") || a.hasAttribute("download")) return;
+    if (!a || !a.closest(".main, dialog") || a.closest("#task-panel, .d-head") || (a.target && a.target !== "_self") || a.hasAttribute("download")) return;
     e.preventDefault();
     followHash(a.getAttribute("href"));
   });
@@ -244,8 +244,8 @@ collieApp.register(function* (shared) {
     if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
     const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks", "settings"]), devTabs = new Set(["connect", "machines", "stats"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
-    // A replaced destination starts clean, like native hash navigation; close its old overlays too.
-    if (history.state?.leaderChat && h !== history.state.leaderChatHash && !delivery) { history.replaceState({ collieIdx: navCur, colliePrev: history.state.leaderChatHash }, "", h); (0, shared.closeRouteOverlays)(); }
+    // Replaced destinations start clean; only the wide reader retains Leader scope for its relative links.
+    if (history.state?.leaderChat && h !== history.state.leaderChatHash && !delivery) { history.replaceState({ collieIdx: navCur, colliePrev: history.state.colliePrev, ...((h === "#/file" || h.startsWith("#/file?")) ? { leaderChat: true, leaderChatHash: history.state.leaderChatHash } : {}) }, "", h); (0, shared.closeRouteOverlays)(); }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }

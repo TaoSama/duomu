@@ -163,6 +163,7 @@ async function exerciseLeaderScope(page, cdp, output, steps) {
   const replaced = await capture(page, cdp, output, "scope-replaced-auto", steps);
   assert.equal(replaced.cdpIndex, chat.cdpIndex, "a page opened from the Leader conversation replaces its entry");
   assert.equal(replaced.state?.leaderChat, undefined, "the destination starts with ordinary navigation behavior");
+  assert.equal(replaced.state?.colliePrev, chat.state?.colliePrev, "replacement preserves the entry before the task panel");
   assert.equal(replaced.state?.file, undefined);
   assert.equal(replaced.state?.overlays, undefined);
   assert.equal(replaced.fileVisible, native.fileVisible, "replacement matches native cross-route preview behavior");
@@ -289,6 +290,175 @@ test("Leader task conversation pages stay out of Back history", { skip: !playwri
         await context.close();
       }
     }
+  } finally {
+    await browser.close();
+    server.closeAllConnections();
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+});
+
+async function openReviewLeader(page, cdp, next = false, direct = false) {
+  const id = next ? "leader-nav-next" : "leader-nav", entry = next ? "e110" : "e109";
+  const hash = `#/collie?entry=${entry}`;
+  if (direct) await page.evaluate((hash) => window.__leaderTestShared.openLeaderChat(hash), hash);
+  else {
+    const button = page.locator("#task-btn");
+    const narrow = await page.evaluate(() => matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)").matches);
+    if (narrow) await button.evaluate((el) => el.click());
+    else await button.click();
+    await page.click("#tp-tab-active");
+    await page.click(`[data-leader-open=${id}]`);
+    await page.click(`#task-panel a[href="${hash}"]`);
+  }
+  await page.waitForFunction((hash) => location.hash === hash && history.state?.leaderChat, hash);
+  return snapshot(page, cdp, "review-chat");
+}
+
+function assertCleanChat(state) {
+  for (const key of ["file", "run", "runStart", "reader", "readerStart", "delivery", "overlays", "taskPanel", "hs", "quickView"]) {
+    assert.equal(state?.[key], undefined, `${key} must not leak into a Leader chat`);
+  }
+}
+
+const reviewScenarios = {
+  "clean-state": async (page, cdp) => {
+    await page.locator("#super-thread a.fpath").filter({ hasText: "perf-audit-v1.4.md" }).first().click();
+    await page.waitForFunction(() => history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+    const first = await openReviewLeader(page, cdp, false, true);
+    assertCleanChat(first.state);
+    assert.equal(first.fileVisible, false, "the source file must not stay visible in the Leader chat");
+    await page.locator("#super-thread a.fpath").filter({ hasText: "perf-audit-v1.4.md" }).first().click();
+    await page.waitForFunction(() => history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+    const second = await openReviewLeader(page, cdp, true, true);
+    assertCleanChat(second.state);
+    assert.equal(second.fileVisible, false, "the previous Leader file must not stay visible in the next chat");
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+    assert.equal((await snapshot(page, cdp, "restore-first")).fileVisible, true);
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => location.hash === "#/collie" && history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+    assert.equal((await snapshot(page, cdp, "restore-source")).fileVisible, true);
+  },
+  "wide-file-links": async (page, cdp) => {
+    const chat = await openReviewLeader(page, cdp);
+    await page.locator("#super-thread a.fpath").filter({ hasText: "perf-audit-v1.4.md" }).first().click();
+    await page.waitForFunction(() => history.state?.file?.path?.includes("perf-audit-v1.4.md"));
+    const href = await page.locator("#fv-wide").getAttribute("href");
+    await page.evaluate((hash) => window.__leaderTestShared.followHash(hash), href);
+    await page.waitForFunction(() => location.hash.startsWith("#/file?") && window.__leaderTestShared?.view === "file");
+    const wide = await snapshot(page, cdp, "wide-file");
+    assert.equal(wide.cdpIndex, chat.cdpIndex);
+    assert.equal(wide.state?.leaderChat, true);
+    assert.equal(wide.state?.colliePrev, chat.state?.colliePrev);
+    await page.locator("#rv-body a.fpath").filter({ hasText: "internal/orders/list.go" }).first().click();
+    await page.waitForFunction((hash) => location.hash !== hash && window.__leaderTestShared?.rvCur?.path?.includes("internal/orders/list.go"), wide.hash);
+    const relative = await snapshot(page, cdp, "wide-relative");
+    assert.equal(relative.cdpIndex, wide.cdpIndex, "relative file links stay on the replaced Leader entry");
+    assert.equal(relative.state?.leaderChat, true);
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => location.hash === "#/collie");
+    assert.equal((await snapshot(page, cdp, "wide-back")).cdpIndex, chat.cdpIndex - 1);
+  },
+  "topic-close": async (page, cdp) => {
+    const chat = await openReviewLeader(page, cdp);
+    await page.click("#task-btn");
+    await page.click("#tp-tab-topics");
+    await page.locator("#task-panel [data-pt-open]").first().click();
+    await page.waitForFunction(() => history.state?.reader && document.querySelector("#app")?.classList.contains("has-run"));
+    await page.locator("[data-run-close]:visible").last().click();
+    await page.waitForFunction(() => !document.querySelector("#app")?.classList.contains("has-run"));
+    await page.waitForTimeout(200);
+    const closed = await snapshot(page, cdp, "topic-closed");
+    assert.equal(closed.cdpIndex, chat.cdpIndex, "closing a task-panel topic consumes its temporary step");
+    assert.equal(closed.state?.leaderChat, true);
+  },
+  "session-link": async (page, cdp) => {
+    await openReviewLeader(page, cdp);
+    await page.click("#task-btn");
+    await page.click("#tp-tab-active");
+    await page.click("[data-leader-open=leader-nav]");
+    const detail = await snapshot(page, cdp, "task-detail");
+    await page.locator('#task-panel a[href^="#/p/"]').click();
+    await page.waitForFunction(() => location.hash.startsWith("#/p/"));
+    const session = await snapshot(page, cdp, "task-session");
+    assert.equal(session.cdpIndex, detail.cdpIndex + 1, "task chrome keeps its own navigation entry");
+  },
+  "same-chat": async (page, cdp) => {
+    const chat = await openReviewLeader(page, cdp);
+    const reopened = await openReviewLeader(page, cdp);
+    assert.equal(reopened.cdpIndex, chat.cdpIndex, "reopening the current Leader chat replaces its entry");
+    assertCleanChat(reopened.state);
+  },
+  "one-shot-forward": async (page, cdp) => {
+    const chat = await openReviewLeader(page, cdp);
+    await page.evaluate(() => document.querySelector("#ask").showModal());
+    await page.waitForFunction(() => history.state?.overlays?.length === 1);
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => location.hash === "#/collie" && !document.querySelector("#ask").open);
+    await page.evaluate(() => history.forward());
+    await page.waitForTimeout(250);
+    const restored = await snapshot(page, cdp, "one-shot-forward");
+    assert.equal(restored.cdpIndex, chat.cdpIndex, "Forward must not skip the Leader chat");
+    assert.equal(restored.hash, chat.hash);
+    assert.deepEqual(restored.state?.overlays, []);
+    assert.equal(await page.locator("#ask").evaluate((el) => el.open), false);
+  },
+  "stacked-overlays": async (page, cdp) => {
+    const chat = await openReviewLeader(page, cdp);
+    await page.evaluate(() => {
+      for (const id of ["review-first", "review-second"]) {
+        const dialog = document.createElement("dialog");
+        dialog.id = id;
+        document.body.append(dialog);
+        window.__leaderTestShared.trackOverlay(dialog, () => dialog.showModal(), () => dialog.close());
+        dialog.showModal();
+      }
+    });
+    await page.waitForFunction(() => history.state?.overlays?.length === 2);
+    await page.evaluate(() => history.back());
+    await page.waitForFunction(() => location.hash === "#/collie");
+    await page.evaluate(() => history.forward());
+    await page.waitForTimeout(250);
+    const restored = await snapshot(page, cdp, "stacked-forward");
+    assert.equal(restored.cdpIndex, chat.cdpIndex);
+    assert.deepEqual(await page.locator("#review-first, #review-second").evaluateAll((dialogs) => dialogs.map((dialog) => dialog.open)), [true, true]);
+  },
+};
+
+test("Leader review boundaries", { skip: !playwrightPath, timeout: 300000 }, async (t) => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  const { server, origin } = await startDemo();
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+  try {
+    for (const [label, options] of [
+      ["desktop", { viewport: { width: 1440, height: 900 } }],
+      ["mobile", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
+    ]) await t.test(label, async (t) => {
+      for (const [name, scenario] of Object.entries(reviewScenarios)) await t.test(name, async () => {
+        const context = await browser.newContext({ ...options, locale: "zh-CN" });
+        try {
+          const page = await context.newPage(), pageErrors = [];
+          page.on("pageerror", (error) => pageErrors.push(error.message));
+          await instrument(page);
+          const cdp = await context.newCDPSession(page);
+          await page.goto(`${origin}/#/collie`, { waitUntil: "domcontentloaded" });
+          await page.waitForFunction(() => window.__leaderTestShared?.sup?.leaders?.length === 2);
+          try {
+            await scenario(page, cdp);
+          } catch (error) {
+            if (screenshotRoot) {
+              await mkdir(screenshotRoot, { recursive: true });
+              await page.screenshot({ path: join(screenshotRoot, `${label}-${name}-failed.png`) });
+              await writeFile(join(screenshotRoot, `${label}-${name}-failed.json`), JSON.stringify(await snapshot(page, cdp, "failed"), null, 2));
+            }
+            throw error;
+          }
+          assert.deepEqual(pageErrors, []);
+        } finally {
+          await context.close();
+        }
+      });
+    });
   } finally {
     await browser.close();
     server.closeAllConnections();

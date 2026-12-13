@@ -18,7 +18,7 @@ collieApp.register(function* (shared) {
   const ownsEntry = ({ layer: { step, id }, hash }) => location.hash === hash &&
     history.state?.collieIdx === step && history.state.overlays?.at(-1) === id;
   const forgetForward = () => {
-    for (const [id, layer] of layers) if (layer.step > shared.navCur) layers.delete(id);
+    for (const [id, layer] of layers) if (layer.step > shared.navCur && !active.includes(layer)) layers.delete(id);
   };
 
   function trackOverlay(key, show, hide) {
@@ -89,6 +89,14 @@ collieApp.register(function* (shared) {
   }
 
   function restoreRouteOverlays(ids = [], previous) {
+    if (history.state?.leaderChat) {
+      // Replaced one-shot dialogs own no step that Back or Forward could consume.
+      const restorable = ids.filter((id) => { const layer = layers.get(id); return layer && (active.includes(layer) || layer.show); });
+      if (restorable.length !== ids.length) {
+        ids = restorable;
+        history.replaceState({ ...history.state, overlays: ids }, "");
+      }
+    }
     const top = layers.get(ids.at(-1));
     if (top && !top.show && !active.includes(top) && skipConsumedStep(previous)) return;
     for (const id of ids) {

@@ -29,6 +29,8 @@ PWA 没有浏览器的返回按钮，靠系统返回手势走 `history`。从通
 
 盖在页面上的面板（回复串抽屉、文件预览）也要在历史里占一步，否则返回手势会把下面那一页也带走。打开时 `layerStep` 用 `pushState` 压一条同 hash 的历史，`history.state` 里的 `run` / `file` 记着这一步开着哪些面板（只记还开着的）。返回时 `route()` 看到 hash 没变，就按 `history.state` 开关面板（`syncRun`、`syncFile`）：回到打开那一步之前就关掉，前进到那一步就重新打开。手动关面板（返回按钮、×、Esc）时，如果当前这一步就是它打开的那一步，走 `history.back()` 收回这一步，不留空步；如果不是（比如桌面上抽屉和文件都开着，关的是下面那个），就直接关掉，并记下这一步（`runShut` / `fileShut`），之后再退回来也不重新打开。
 
+从任务面板进入 Leader 对话时，先收回手机任务列表和详情步，再压入不继承来源 `file` / `run` / `reader` / `delivery` / `overlays` 的干净对话项；重复打开当前对话则原地重建该项。来源面板会关闭，但来源历史项不变，Back 仍能恢复。Leader 对话内的文件、回复串、话题、交付和浮层改用 `replaceState` 更新当前项，连续打开后一次 Back 回到进入任务面板之前；宽屏 `#/file` 内的文件链接也复用当前项。任务面板、header-status 和速览自己的 push 步不携带 `leaderChat`，所以从这些步打开的话题关闭时仍按普通历史步返回，不留下空步。一次性弹窗在 Forward 时只清理不可恢复的记录，不跳过 Leader 对话；叠开的可恢复浮层必须全部恢复。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/leader-chat-navigation-browser.test.mjs`，覆盖桌面、手机、Back/Forward 和这些状态边界。
+
 从「任务」打开「记忆」时，把当前 Tab、分组折叠和滚动位置写到原聊天历史项。返回该历史项时恢复任务面板，手动关闭面板时清掉这项记录。
 
 速览抽屉的历史步还受设置和当前触屏断点约束；设置关闭或视口退出触屏条件时，要消化掉带 `quickView` 的旧历史步，不能只隐藏入口。打开速览时把来源阅读位置、全局搜索和提问导航写进 `quickSource`。返回恢复完成后立即从历史状态删除，之后的普通 Back 不能再次套用旧快照；主聊天的显式阅读位置只在真正向后返回且路由匹配时消费一次，避免新消息的未读定位或旧历史缓存覆盖它。Back 关闭抽屉后再 Forward 重开时，来源步上的快照可能已在首次返回被消费；每次从抽屉进入详情都要把本次来源快照暂存在返回模块，供下一次回到来源步时一次性使用。首次返回后原页的搜索、筛选和滚动仍可能变化，因此 Forward 重开抽屉时还要用当前原页状态刷新快照，并保留原 `sourceIdx`/`sourceHash`，不能把首次打开时的旧状态再次写回。外部会话重新打开后，首帧快照到达前 DOM 仍是上一个会话的消息；提问历史恢复必须等 `_msgs` 的新快照替换这层旧 DOM，再按 `at`、文本和序号补索引、更早分页、面板滚动与消息锚点。恢复期间用户按 Esc 或点外部关闭面板时，要把待恢复快照的 `panelOpen` 同步改为 `false`：历史消息和阅读锚点继续补齐，但不能擅自重开面板。回归用 `COLLIE_TEST_PLAYWRIGHT=/path/to/playwright node --test scripts/test/mobile-quickview-browser.test.mjs`，覆盖真实 Back/Forward、延迟首帧、历史请求和恢复中的手动关闭。
