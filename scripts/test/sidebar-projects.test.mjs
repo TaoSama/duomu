@@ -168,22 +168,30 @@ test("R1 C12-01: project labels use the shortest suffix only for same-machine co
 test("resolved project paths merge live and historical rows on the same machine", (t) => {
   const canonical = "/storage/home/developer";
   const alias = "/home/developer";
-  const rows = [
-    ...Array.from({ length: 9 }, () => ({ src: "pane", cwd: canonical })),
-    ...Array.from({ length: 2 }, () => ({ src: "hist", cwd: alias })),
-  ].map((row) => ({ ...row, machine: "node-a", bucket: "recent", rank: 9, t: 0 }));
   const { api, saved } = loadModule({ sideProjects: { ["node-a\n" + alias]: { p: true } } });
+  const shared = {
+    ...api,
+    state: { agents: Array.from({ length: 9 }, (_, i) => ({
+      pane_id: `p${i}`, machine: "node-a", kind: "claude", status: "idle", cwd: canonical,
+    })), shells: [] },
+    hist: Array.from({ length: 2 }, (_, i) => ({ id: `h${i}`, machine: "node-a", kind: "claude", cwd: alias })),
+    ext: [], sup: { workers: [] }, KIND_LABEL: {},
+    tilde: (p) => p, isLocalRouter: () => false, isRouterHistory: () => false,
+    shortKind: (kind) => kind, panePresentation: () => ({}), sideSessionHTML: () => "",
+    sessionGlyph: () => "", histName: () => "", ago: () => "",
+  };
   const lifecycle = readFileSync(new URL("../../web/app-sidebar-session-lifecycle.js", import.meta.url), "utf8");
-  const grouping = lifecycle.slice(lifecycle.indexOf("  function sideGroups("), lifecycle.indexOf("  const sessionGroupTitle ="));
-  const sideGroups = vm.runInNewContext(grouping + "\nsideGroups", {
-    repoOf,
-    groupLabel: (_key, fallback) => fallback,
-    shared: { ...api, tilde: (p) => p },
+  const groupCode = lifecycle.slice(lifecycle.indexOf("  function sideRows("), lifecycle.indexOf("  const sessionGroupTitle ="));
+  const { sideRows, sideGroups } = vm.runInNewContext(groupCode + "\n({ sideRows, sideGroups })", {
+    shared, repoOf, groupLabel: (_key, fallback) => fallback,
+    marks: {}, markKey: () => "", isCollieArchived: () => false, isRowPinned: () => false,
+    RANK: { done: 3, idle: 4 }, ENDED_RANK: 9,
   });
   const summary = (input) => Array.from(sideGroups(input, "all").filter((g) => g.project),
     (g) => [g.label, g.rows.length, g.title]).sort();
-  const before = summary(rows);
-  const fixed = rows.map((row) => row.cwd === alias ? { ...row, projectPath: canonical } : row);
+  const before = summary(sideRows());
+  shared.hist = shared.hist.map((row) => ({ ...row, project_path: canonical }));
+  const fixed = sideRows();
   const after = summary(fixed);
   t.diagnostic(`Before: ${JSON.stringify(before)}. After: ${JSON.stringify(after)}.`);
   assert.deepEqual(before, [["home/developer", 2, alias], ["storage/home/developer", 9, canonical]]);

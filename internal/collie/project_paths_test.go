@@ -42,6 +42,10 @@ func TestProjectPathsFromSessionMachine(t *testing.T) {
 	history.list = []*Ended{historical, {ID: "missing", Machine: machine.ID, Cwd: missing}}
 	history.Unlock()
 
+	// The mock node and hub share a process. Load the node metadata first,
+	// then give the hub an independent local cache before it reads the state.
+	s.titlesFor(machine.ID, t.Context())
+	installTitleCacheForTest(t, "", &titleCache{})
 	state := s.state(t.Context())
 	if len(state.Agents) != 1 || state.Agents[0].PaneID != join(pane, machine.ID) {
 		t.Fatalf("missing remote agent: %+v", state)
