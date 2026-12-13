@@ -3,11 +3,13 @@ package collie
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -171,6 +173,8 @@ func TestKBWholeMachineLeasePausesAndRejectsLateCalls(t *testing.T) {
 	})
 	o.mu.Lock()
 	o.expires = time.Now().Add(-time.Second)
+	expired := o.expires
+	o.expiry.Store(&expired)
 	o.mu.Unlock()
 	rec := httptest.NewRecorder()
 	o.serve(rec, httptest.NewRequest(http.MethodGet, "/api/kb/entries", nil), 5, kbResourceCaller{})
@@ -205,5 +209,59 @@ func TestKBNodeRuntimeIsScopedToItsPairing(t *testing.T) {
 	pairing.Token = "synthetic-new-pairing"
 	if kbPairedRuntimeRoot(home, pairing) == baseline {
 		t.Fatal("a new pairing could inherit an old hub's archive")
+	}
+}
+
+func TestKBWholeMachineFailedCopyRestoresSource(t *testing.T) {
+	sp, p, node, _, mux := kbTestPlacement(t)
+	sp.kb.stop()
+	stepKBPlacement(t, p)
+
+	server := &Server{kbRuntimeNode: node, node: true}
+	remote := kbNodeTunnelHandler(server.NodeRoutes())
+	var rejectImport atomic.Bool
+	rejectImport.Store(true)
+	herdr, machine := remoteNode(t, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == kbOwnerPath+"import" && rejectImport.Load() {
+			// Let the source finish freezing before failing the destination.
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Errorf("read test snapshot: %v", err)
+			}
+			w.WriteHeader(http.StatusInsufficientStorage)
+			return
+		}
+		remote.ServeHTTP(w, r)
+	}), false)
+	sp.s.herdr = herdr
+
+	before := p.view.Load().Epoch
+	move := callKBPlacement(mux, http.MethodPost, "/api/super/kb/machine", "test-tok", `{"machine":"`+machine.ID+`"}`)
+	if move.Code != http.StatusOK {
+		t.Fatalf("move start failed: %d %s", move.Code, move.Body.String())
+	}
+	p.mu.Lock()
+	err := p.step(t.Context())
+	p.mu.Unlock()
+	if err == nil || p.record.Stage != kbPlacementResume {
+		t.Fatalf("failed copy did not retain source ownership: %+v %v", p.record, err)
+	}
+	stepKBPlacement(t, p)
+	settings := callKBPlacement(mux, http.MethodGet, "/api/super/kb/settings", "test-tok", "")
+	if p.view.Load().Machine != "" || p.view.Load().Epoch <= before || !strings.Contains(settings.Body.String(), `"state":"error"`) {
+		t.Fatalf("source state was not recovered: %+v %s", p.view.Load(), settings.Body.String())
+	}
+	query := callKBPlacement(mux, http.MethodGet, "/api/super/kb/search?q=placement", "test-tok", "")
+	if query.Code != http.StatusOK {
+		t.Fatalf("failed copy left the source unusable: %d %s", query.Code, query.Body.String())
+	}
+	rejectImport.Store(false)
+	move = callKBPlacement(mux, http.MethodPost, "/api/super/kb/machine", "test-tok", `{"machine":"`+machine.ID+`"}`)
+	if move.Code != http.StatusOK {
+		t.Fatalf("retry start failed: %d %s", move.Code, move.Body.String())
+	}
+	stepKBPlacement(t, p)
+	stepKBPlacement(t, p)
+	if p.view.Load().Machine != machine.ID || p.view.Load().Status != kbStatusOn {
+		t.Fatalf("retry failed: %+v", p.view.Load())
 	}
 }

@@ -132,10 +132,11 @@ func (p *kbPlacement) run(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
+		before := p.view.Load().Status
 		p.mu.Lock()
 		err := p.step(ctx)
 		p.mu.Unlock()
-		if err != nil && ctx.Err() == nil {
+		if err != nil && ctx.Err() == nil && (before != "offline" || p.view.Load().Status != "offline") {
 			p.log("reconcile", err)
 		}
 		select {
