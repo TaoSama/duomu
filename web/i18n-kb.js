@@ -225,6 +225,7 @@
     "kb.generationFailureUpstreamHTTP": ["模型服务返回错误", "Model service returned an error"],
     "kb.generationFailureInvalidJSON": ["模型服务返回的 JSON 无效", "Model service returned invalid JSON"],
     "kb.generationFailureInvalidResult": ["模型结果未通过校验", "Model result failed validation"],
+    "kb.generationFailureNetwork": ["无法连接模型服务", "Cannot reach the model service"],
     "kb.generationFailureUnknown": ["原因未记录", "Reason unavailable"],
     "kb.generationFailureHTTP": ["{reason}（HTTP {status}）", "{reason} (HTTP {status})"],
     "kb.archivedMaterial": ["原始档案摘录", "Archived material excerpt"],
