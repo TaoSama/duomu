@@ -14,19 +14,32 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 	const summary = `{"summary":"summary","one_line":"note","importance":"P2","relevance":42,"tags":[],"projects":[],"people":[]}`
 	for _, tc := range []struct {
 		name, lane, status, reason, text, code string
+		wireReply                              string
+		chat                                   bool
 	}{
 		{name: "structured summary", lane: kbLaneCompress, status: "completed", text: summary},
 		{name: "truncated", lane: kbLaneCompress, status: "incomplete", reason: "max_output_tokens", text: `{"summary":"` + secret + strings.Repeat("甲", 80), code: kbJobErrorInvalidResult},
 		{name: "invalid summary", lane: kbLaneCompress, status: "completed", text: `{"summary":"","importance":"P2","relevance":42}`, code: kbJobErrorInvalidResult},
 		{name: "malformed generated text", lane: kbLaneCompress, status: "completed", text: `{"summary":`, code: kbJobErrorInvalidJSON},
 		{name: "other lane remains free-form", lane: kbLaneTopic, status: "completed", text: `[]`},
+		{name: "chat remains free-form", lane: kbLaneCompress, chat: true, text: `[]`},
+		{name: "empty truncated response", lane: kbLaneCompress, status: "incomplete", reason: "max_output_tokens", code: kbJobErrorInvalidResult},
+		{name: "unexpected response envelope", lane: kbLaneCompress, wireReply: `{"error":"upstream overloaded"}`, code: kbJobErrorInvalidResult},
+		{name: "refusal with output text", lane: kbLaneCompress, status: "completed", reason: "refusal",
+			wireReply: `{"status":"completed","output_text":"{}","output":[{"content":[{"type":"refusal","refusal":"cannot summarize"}]}]}`,
+			code:      kbJobErrorInvalidResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const provider = "saved-provider"
 			const model = "selected-model"
 			sp, h, _ := newExtTestHub(t)
+			protocol := smallModelProtoOpenAIResponses
+			if tc.chat {
+				protocol = smallModelProtoOpenAIChat
+			}
+			strict := tc.lane == kbLaneCompress && !tc.chat
 			h.smallModel.providers = []SmallModelProvider{{
-				ID: provider, Protocol: smallModelProtoOpenAIResponses,
+				ID: provider, Protocol: protocol,
 				BaseURL: "https://provider.example/v1", Models: []string{model},
 			}}
 			if err := h.smallModel.writeSecretsLocked(map[string]string{provider: secret}); err != nil {
@@ -35,6 +48,7 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 			h.smallModel.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				var in struct {
 					MaxOutputTokens int `json:"max_output_tokens"`
+					MaxChatTokens   int `json:"max_tokens"`
 					Text            *struct {
 						Format struct {
 							Type, Name string
@@ -50,13 +64,13 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantLimit := 321
-				if tc.lane == kbLaneCompress {
+				if strict {
 					wantLimit = kbResponsesSummaryMaxTokens
 				}
-				if in.MaxOutputTokens != wantLimit {
-					t.Fatalf("output limit %d, want %d", in.MaxOutputTokens, wantLimit)
+				if got := in.MaxOutputTokens + in.MaxChatTokens; got != wantLimit {
+					t.Fatalf("output limit %d, want %d", got, wantLimit)
 				}
-				if tc.lane == kbLaneCompress {
+				if strict {
 					if in.Text == nil || in.Text.Format.Type != "json_schema" || !in.Text.Format.Strict ||
 						len(in.Text.Format.Schema.Required) != 7 || in.Text.Format.Schema.AdditionalProperties == nil || *in.Text.Format.Schema.AdditionalProperties {
 						t.Fatalf("missing strict summary schema: %+v", in.Text)
@@ -64,14 +78,20 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 				} else if in.Text != nil {
 					t.Fatal("structured format leaked into topic request")
 				}
-				reply, err := json.Marshal(map[string]any{
-					"status": tc.status, "output_text": tc.text,
-					"incomplete_details": map[string]string{"reason": tc.reason},
-				})
-				if err != nil {
-					t.Fatal(err)
+				reply := tc.wireReply
+				if tc.chat {
+					reply = `{"choices":[{"message":{"content":"[]"}}]}`
+				} else if reply == "" {
+					data, err := json.Marshal(map[string]any{
+						"status": tc.status, "output_text": tc.text,
+						"incomplete_details": map[string]string{"reason": tc.reason},
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					reply = string(data)
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(reply)))}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(reply))}, nil
 			})
 			e := kbSmallModelExecutor{host: sp.s.kbModelHost(), settingsFn: func() kbSettings {
 				return kbSettings{ProviderID: provider, Model: model}
@@ -90,7 +110,7 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 			diag := decodeKBJobDiagnostic(stored)
 			if diag.Code != tc.code || diag.Response == nil ||
 				diag.Response.Status != tc.status || diag.Response.Reason != tc.reason ||
-				diag.Response.Snippet == "" {
+				(diag.Response.Snippet == "") != (tc.text == "" && tc.wireReply == "") {
 				t.Fatalf("wrong round-tripped diagnostic: %s", stored)
 			}
 			if strings.Contains(stored, secret) || len(diag.Response.Snippet) > smallModelDiagnosticLimit+len(" …") {
@@ -100,7 +120,7 @@ func TestKBResponsesSummarySchemaAndPrivateDiagnostic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(public), "snippet") || strings.Contains(string(public), tc.text) {
+			if strings.Contains(string(public), "snippet") || (tc.text != "" && strings.Contains(string(public), tc.text)) {
 				t.Fatalf("private response details leaked to settings: %s", public)
 			}
 		})
@@ -112,6 +132,7 @@ func TestKBResponseExcerptFollowsArchiveRetention(t *testing.T) {
 		name, statement string
 	}{
 		{"replaced input", `UPDATE kb_objects SET input_hash='new' WHERE object_id=?`},
+		{"sensitive archive", `UPDATE kb_objects SET sensitive=1 WHERE object_id=?`},
 		{"trashed archive", `UPDATE kb_objects SET status='trashed' WHERE object_id=?`},
 		{"forgotten archive", `DELETE FROM kb_objects WHERE object_id=?`},
 	} {

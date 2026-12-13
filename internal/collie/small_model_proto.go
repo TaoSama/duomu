@@ -242,7 +242,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	if call.responseDetails != nil {
 		call.responseDetails.Status = call.diagnosticText(call.responseDetails.Status)
 		call.responseDetails.Reason = call.diagnosticText(call.responseDetails.Reason)
-		if !json.Valid(raw) {
+		if err != nil && text == "" && call.responseDetails.Status == "" && call.responseDetails.Reason == "" {
 			call.responseDetails.Snippet = call.diagnosticText(string(raw))
 		} else {
 			call.responseDetails.Snippet = call.diagnosticText(text)

@@ -46,18 +46,18 @@ func parseSmallModelResponses(raw []byte, details *smallModelResponseDetails) (s
 	}
 	reply := strings.TrimSpace(out.OutputText)
 	var refusal string
-	if reply == "" {
-		var parts []string
-		for _, item := range out.Output {
-			for _, content := range item.Content {
-				if content.Text != "" {
-					parts = append(parts, content.Text)
-				}
-				if content.Refusal != "" {
-					refusal = content.Refusal
-				}
+	var parts []string
+	for _, item := range out.Output {
+		for _, content := range item.Content {
+			if reply == "" && content.Text != "" {
+				parts = append(parts, content.Text)
+			}
+			if content.Refusal != "" {
+				refusal = content.Refusal
 			}
 		}
+	}
+	if reply == "" {
 		reply = strings.TrimSpace(strings.Join(parts, "\n"))
 	}
 	if details != nil {
