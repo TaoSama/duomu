@@ -3,15 +3,18 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
-import { buildReleasePrompt, COPY_SCHEMA, isTransientCopyError, renderBilingualMarkdown, TransientCopyError } from "./release-copy.mjs";
+import { buildReleasePrompt, COPY_SCHEMA, isTransientCopyError, ReleaseCopyError, renderBilingualMarkdown, TransientCopyError } from "./release-copy.mjs";
 import { collectReleaseEntries, dedupeTopics, isDateReleaseTag, isMainEntry } from "./release-notes.mjs";
 
 const model = "gpt-6-luna";
 const endpoint = "https://api.openai.com/v1/responses";
 const installOnlyMarker = "<!-- duomu-release:ci-install-only -->";
 const bilingualMarker = "<!-- duomu-release:zh -->";
+const bilingualEnd = "<!-- duomu-release:end -->";
+const gitSummaryPrefix = "此版本包含 ";
 const maxPatchChars = 120_000;
 const requestAttempts = 3;
+const generationAttempts = 3;
 const revisionAttempts = 2;
 const requestTimeoutMs = 20_000;
 const reviewSchema = {
@@ -72,11 +75,11 @@ export async function requestOpenAI(prompt, name, schema, {
       }
       const text = payload?.output?.flatMap(item => item.type === "message" ? item.content : [])
         .filter(item => item.type === "output_text").map(item => item.text).join("");
-      if (!text) throw new Error("OpenAI returned no structured release copy");
+      if (!text) throw new ReleaseCopyError("OpenAI returned no structured release copy");
       try {
         return JSON.parse(text);
       } catch {
-        throw new Error("OpenAI returned invalid release copy JSON");
+        throw new ReleaseCopyError("OpenAI returned invalid release copy JSON");
       }
     } catch (error) {
       if (!(error instanceof TransientCopyError) || attempt === requestAttempts) throw error;
@@ -87,23 +90,32 @@ export async function requestOpenAI(prompt, name, schema, {
 
 function fallbackNotes(entries, compareURL) {
   const count = entries.length;
-  const zh = count ? `此版本包含 ${count} 项功能或修复提交主题。` : "本版本没有单独列出的变更。";
+  const zh = count ? `${gitSummaryPrefix}${count} 项功能或修复提交主题。` : "本版本没有单独列出的变更。";
   const en = count ? `This release includes ${count} feature or fix commit ${count === 1 ? "topic" : "topics"}.` :
     "There are no individual changes listed for this release.";
   const zhLink = compareURL ? `\n\n[查看完整改动](${compareURL})` : "";
   const enLink = compareURL ? `\n\n[View all changes](${compareURL})` : "";
-  return `${bilingualMarker}\n${zh}${zhLink}\n<!-- duomu-release:en -->\n${en}${enLink}\n<!-- duomu-release:end -->`;
+  return `${bilingualMarker}\n${zh}${zhLink}\n<!-- duomu-release:en -->\n${en}${enLink}\n${bilingualEnd}`;
 }
 
 export async function buildNotes({ entries, evidence, compareURL, complete = requestOpenAI, warn = console.warn }) {
   const fallback = fallbackNotes(entries, compareURL);
   if (!entries.length) return fallback;
+  const prompt = buildReleasePrompt(entries);
+  let rejection;
   let summary;
-  try {
-    summary = renderBilingualMarkdown(await complete(buildReleasePrompt(entries), "release_copy", COPY_SCHEMA)).trim();
-  } catch (error) {
-    warn(`Release notes generation failed: ${error.message}. Publishing a bilingual summary from Git.`);
-    return fallback;
+  for (let attempt = 1; attempt <= generationAttempts; attempt++) {
+    try {
+      const input = rejection ? `${prompt}\n\n上次生成的文案未通过本地校验，请重新生成。校验问题：${rejection}` : prompt;
+      summary = renderBilingualMarkdown(await complete(input, "release_copy", COPY_SCHEMA)).trim();
+      break;
+    } catch (error) {
+      if (!(error instanceof ReleaseCopyError) || attempt === generationAttempts) {
+        warn(`Release notes generation failed: ${error.message}. Publishing a bilingual summary from Git.`);
+        return fallback;
+      }
+      rejection = error.message;
+    }
   }
   if (!summary) return fallbackNotes([], compareURL);
   let issues;
@@ -163,16 +175,19 @@ function previousRelease(repo, version, revision) {
   throw new Error("no earlier published desktop release in the history");
 }
 
-async function releaseNotes(repo, version, revision) {
+async function releaseNotes(repo, version, revision, existingSummary) {
   const { base, tag } = previousRelease(repo, version, revision);
   const compareURL = `https://github.com/${repo}/compare/${tag}...${version}`;
   const entries = dedupeTopics(await collectReleaseEntries({ from: base, to: revision }));
+  if (existingSummary !== undefined && existingSummary !== fallbackNotes(entries, compareURL)) return;
   if (!entries.length) return buildNotes({ entries, compareURL });
   const patch = run("git", ["diff", "--no-ext-diff", "--unified=1", base, revision, "--", ".", ":(exclude)docs/demo/**"]);
-  return buildNotes({
+  const notes = await buildNotes({
     entries, compareURL,
     evidence: JSON.stringify({ version, entries, patch: patch.slice(0, maxPatchChars), truncated: patch.length > maxPatchChars }),
   });
+  if (existingSummary && notes === fallbackNotes([], compareURL)) return;
+  return notes;
 }
 
 async function main() {
@@ -198,17 +213,27 @@ async function main() {
 
   const item = JSON.parse(run("gh", ["api", `repos/${repo}/releases/tags/${version}`]));
   if (item.draft || item.prerelease || item.tag_name !== version) throw new Error("published desktop release required");
-  if (item.body?.startsWith(bilingualMarker)) return;
-  if (item.body?.trim() !== install && !item.body?.startsWith(installOnlyMarker + "\n")) {
+  let existingSummary;
+  let footer;
+  if (item.body?.startsWith(bilingualMarker)) {
+    if (!item.body.startsWith(`${bilingualMarker}\n${gitSummaryPrefix}`)) return;
+    const separator = `\n${bilingualEnd}\n\n`;
+    const end = item.body.indexOf(separator);
+    if (end === -1) return;
+    existingSummary = item.body.slice(0, end + bilingualEnd.length + 1);
+    footer = item.body.slice(end + separator.length);
+  } else if (item.body?.trim() === install || item.body?.startsWith(installOnlyMarker + "\n")) {
+    footer = item.body.startsWith(installOnlyMarker) ? item.body.slice(installOnlyMarker.length).trim() : item.body.trim();
+  } else {
     throw new Error(`${version} has custom release notes`);
   }
   const revision = run("git", ["rev-parse", "--verify", `refs/tags/${version}^{commit}`]);
-  const notes = await releaseNotes(repo, version, revision);
+  const notes = await releaseNotes(repo, version, revision, existingSummary);
+  if (!notes || notes === existingSummary) return;
   const current = JSON.parse(run("gh", ["api", `repos/${repo}/releases/${item.id}`]));
   if (current.body !== item.body || current.draft || current.prerelease || current.tag_name !== version) {
     throw new Error(`${version} changed during notes generation`);
   }
-  const footer = item.body.startsWith(installOnlyMarker) ? item.body.slice(installOnlyMarker.length).trim() : item.body.trim();
   run("gh", ["release", "edit", version, "--repo", repo, "--notes-file", "-"], `${notes}\n\n${footer}`);
   console.log(`Updated release notes for ${version}`);
 }
