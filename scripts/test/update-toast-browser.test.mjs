@@ -116,6 +116,8 @@ const scenarios = [
   { name: "phone", width: 390, height: 844, touch: true, worker: true },
   { name: "tablet", width: 820, height: 1000, touch: true, worker: true },
   { name: "browser", width: 1280, height: 850, touch: false, worker: false },
+  { name: "first-visit", width: 1280, height: 850, touch: false, worker: true, firstVisit: true },
+  { name: "shift-reload", width: 1280, height: 850, touch: false, worker: true, bypass: true },
   { name: "slow-mermaid", width: 390, height: 844, touch: true, worker: true, slow: true },
 ];
 
@@ -124,7 +126,7 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
   const browser = endpoint ? await chromium.connectOverCDP(endpoint, { noDefaults: true }) : await chromium.launch();
   t.after(() => browser.close());
 
-  for (const { name, width, height, touch, worker, slow } of scenarios) {
+  for (const { name, width, height, touch, worker, slow, firstVisit, bypass } of scenarios) {
     await t.test(name, { timeout: slow ? 45_000 : 22_000 }, async (subtest) => {
       const release = await serveRelease(subtest, slow);
       const context = await browser.newContext({
@@ -144,11 +146,28 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
       const page = await context.newPage();
       page.on("pageerror", (error) => subtest.diagnostic(error.stack));
       const save = (stage) => screenshots && page.screenshot({ path: join(screenshots, `${name}-${stage}.png`), animations: "disabled" });
+      const navigations = [];
+      page.on("request", (request) => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations.push(Date.now());
+      });
       await page.goto(release.url);
       await page.locator("#super-thread .msg").first().waitFor({ timeout: 8000 });
       if (worker) {
-        await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 8000 });
-        await page.reload();
+        await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated", null, { timeout: 8000 });
+        assert.equal(navigations.length, 1, "first installation does not reload");
+        if (bypass) {
+          const cdp = await context.newCDPSession(page);
+          const loaded = page.waitForEvent("load");
+          await cdp.send("Page.reload", { ignoreCache: true });
+          await loaded;
+          const bypassed = await page.evaluate(async () => ({
+            hasController: !!navigator.serviceWorker.controller,
+            hasActive: !!(await navigator.serviceWorker.getRegistration())?.active,
+          }));
+          assert.deepEqual(bypassed, { hasController: false, hasActive: true });
+        } else if (!firstVisit) {
+          await page.reload();
+        }
       }
       await page.evaluate(async () => {
         await window.checkRelease();
@@ -161,15 +180,19 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
       else await page.keyboard.press("Shift");
 
       const originalDocument = await page.evaluate(() => performance.timeOrigin);
-      const navigations = [];
-      page.on("framenavigated", (frame) => {
-        if (frame === page.mainFrame()) navigations.push(Date.now());
-      });
+      navigations.length = 0;
       release.release();
       await page.evaluate(() => window.checkRelease());
       const toast = page.locator("#update-bar");
       if (worker) {
-        await release.installing;
+        const firstSignal = await Promise.race([
+          release.installing.then(() => "installing"),
+          toast.waitFor({ timeout: 6000 }).then(() => "toast", (err) => {
+            if (err.name === "TimeoutError") return "neither";
+            throw err;
+          }),
+        ]);
+        assert.equal(firstSignal, "installing", "the worker must start installing before the toast appears");
         assert.equal(await toast.count(), 0, "the build header must not offer updates while installing");
         await save("while-installing");
         release.allowPrecache();

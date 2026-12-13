@@ -53,6 +53,7 @@ collieApp.register(function* (shared) {
     get sleep() { return sleep; },
     get noteBuild() { return noteBuild; },
     get webBuild() { return webBuild; },
+    get webBuildChanged() { return latestWebBuild !== webBuild; },
     get offerReload() { return offerReload; },
     get reloadToLatest() { return reloadToLatest; },
     get hardReload() { return hardReload; },
@@ -226,6 +227,7 @@ collieApp.register(function* (shared) {
   // build headers trigger an update check and the new controller offers the reload.
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let webBuild = null;
+  let latestWebBuild = null;
   let touched = false;
   let swRegistration = null;
   let swUpdatePending = false;
@@ -245,15 +247,22 @@ collieApp.register(function* (shared) {
   });
   function noteBuild(v) {
     if (!v) return;
+    latestWebBuild = v;
     if (webBuild === null) { webBuild = v; return; }
-    if (v === webBuild) return;
-    if (!navigator.serviceWorker?.controller) { offerReload(); return; }
+    if (v === webBuild || swRegistration === undefined) return;
+    if (!navigator.serviceWorker?.controller && !swRegistration?.active) {
+      if (!swRegistration?.installing && !swRegistration?.waiting) offerReload();
+      return;
+    }
     if (!swRegistration?.active || swUpdatePending || swRegistration.installing || swRegistration.waiting) return;
     swUpdatePending = true;
     swRegistration.update().catch((err) => console.warn("service worker:", err))
       .finally(() => { swUpdatePending = false; });
   }
-  function setSWRegistration(registration) { swRegistration = registration || null; }
+  function setSWRegistration(registration) {
+    swRegistration = registration;
+    if (registration !== undefined && !registration?.active) noteBuild(latestWebBuild);
+  }
   function offerReload() {
     if (reloading) return;
     if (document.hidden) { reloadDeferredWhileHidden = true; return; }

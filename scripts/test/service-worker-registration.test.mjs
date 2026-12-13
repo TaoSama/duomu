@@ -9,7 +9,7 @@ const start = app.indexOf("  let swRegistered = false;");
 const end = app.indexOf("\n  // Offline hosts", start);
 assert.ok(start >= 0 && end > start);
 
-async function boot({ controller = null, active = controller, manifest = true, takeoverState = "activated" } = {}) {
+async function boot({ controller = null, active = controller, manifest = true, buildChanged = false, takeoverState = "activated" } = {}) {
   const calls = [];
   let onControllerChange;
   let registered = null;
@@ -27,22 +27,27 @@ async function boot({ controller = null, active = controller, manifest = true, t
   };
   vm.runInNewContext(app.slice(start, end) + "\nregisterSW(); registerSW();", {
     navigator: { serviceWorker: container }, isSecureContext: true, console,
-    $: () => manifest, offerReload: () => calls.push("offer reload"),
+    $: () => manifest, webBuildChanged: buildChanged, offerReload: () => calls.push("offer reload"),
     setSWRegistration: (registration) => { registered = registration; },
   });
   await new Promise((resolve) => setImmediate(resolve));
-  const next = {
-    state: takeoverState,
-    addEventListener(type, listener, options) {
-      assert.equal(type, "statechange");
-      assert.equal(options.once, true);
-      onWorkerState = listener;
-    },
-  };
-  container.controller = next;
-  onControllerChange?.();
+  function takeOver(state = "activated") {
+    onWorkerState = null;
+    const next = {
+      state,
+      addEventListener(type, listener, options) {
+        assert.equal(type, "statechange");
+        assert.equal(options.once, true);
+        onWorkerState = listener;
+      },
+    };
+    container.controller = next;
+    onControllerChange?.();
+    return next;
+  }
+  const next = takeOver(takeoverState);
   return {
-    calls, registered,
+    calls, registered, takeOver,
     finishActivation(state = "activated") { next.state = state; onWorkerState?.(); },
   };
 }
@@ -57,6 +62,18 @@ test("a cached Collie page checks its existing service worker for updates once a
 test("a hard refreshed page updates the previous registration without a second reload", async () => {
   const reg = await boot({ active: {} });
   assert.deepEqual(reg.calls, ["/sw.js", "update"]);
+});
+
+test("a first claim keeps the page open and its next controller offers a reload", async () => {
+  const reg = await boot();
+  assert.deepEqual(reg.calls, ["/sw.js"]);
+  reg.takeOver();
+  assert.deepEqual(reg.calls, ["/sw.js", "offer reload"]);
+});
+
+test("the first claim after bypassing a worker offers a reload for a known newer build", async () => {
+  const reg = await boot({ active: {}, buildChanged: true });
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "offer reload"]);
 });
 
 test("takeover offers the reload only after activation finishes", async () => {
@@ -181,6 +198,16 @@ test("a changed build only checks for a new worker while a controller is active"
   assert.equal(updates, 1, "don't restart an installing or waiting update");
   assert.deepEqual(core.reloads, []);
   assert.equal(core.appended.length, 0);
+});
+
+test("a changed build checks the registered worker even when the page bypasses it", () => {
+  let updates = 0;
+  const core = loadCore({ registration: { active: {}, async update() { updates += 1; } } });
+  core.api.noteBuild("build-1");
+  core.api.noteBuild("build-2");
+  assert.equal(updates, 1);
+  assert.equal(core.appended.length, 0);
+  assert.deepEqual(core.reloads, []);
 });
 
 test("a rejected update can retry on the next new build response", async () => {

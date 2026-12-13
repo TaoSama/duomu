@@ -287,6 +287,19 @@ func TestWebBuildIncludesManifestIcons(t *testing.T) {
 	baseManifestRec := httptest.NewRecorder()
 	baseHandler.ServeHTTP(baseManifestRec, httptest.NewRequest(http.MethodGet, "/manifest.webmanifest", nil))
 	baseManifestETag := baseManifestRec.Header().Get("ETag")
+	baseSWRec := httptest.NewRecorder()
+	baseHandler.ServeHTTP(baseSWRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+	baseSWETag := baseSWRec.Header().Get("ETag")
+	if baseSWETag == "" {
+		t.Fatal("sw.js response missing ETag")
+	}
+	conditionalSW := httptest.NewRequest(http.MethodGet, "/sw.js", nil)
+	conditionalSW.Header.Set("If-None-Match", "W/"+baseSWETag)
+	notModified := httptest.NewRecorder()
+	baseHandler.ServeHTTP(notModified, conditionalSW)
+	if notModified.Code != http.StatusNotModified || notModified.Body.Len() != 0 {
+		t.Fatalf("unchanged sw.js returned status %d and %d bytes", notModified.Code, notModified.Body.Len())
+	}
 
 	// Exercise concurrent requests under -race.
 	var wg sync.WaitGroup
@@ -321,7 +334,10 @@ func TestWebBuildIncludesManifestIcons(t *testing.T) {
 
 			mutHandler := mutSrv.Routes()
 			swRec := httptest.NewRecorder()
-			mutHandler.ServeHTTP(swRec, httptest.NewRequest(http.MethodGet, "/sw.js", nil))
+			mutHandler.ServeHTTP(swRec, conditionalSW.Clone(t.Context()))
+			if swRec.Code != http.StatusOK || swRec.Header().Get("ETag") == baseSWETag {
+				t.Fatalf("changed sw.js returned status %d and ETag %q", swRec.Code, swRec.Header().Get("ETag"))
+			}
 			if !strings.Contains(swRec.Body.String(), `const BUILD = "`+mutBuild+`"`) {
 				t.Fatalf("sw.js did not embed updated BUILD %s", mutBuild)
 			}

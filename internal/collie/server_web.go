@@ -308,7 +308,9 @@ func (s *Server) serviceWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	b = bytes.Replace(b, []byte(`"__BUILD__"`), []byte(`"`+s.webBuild()+`"`), 1)
 	b = bytes.Replace(b, []byte(`["__SHELL__"]`), list, 1)
+	sum := sha256.Sum256(b)
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(b)
+	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:8])+`"`)
+	http.ServeContent(w, r, "sw.js", time.Time{}, bytes.NewReader(b))
 }

@@ -254,20 +254,34 @@ collieApp.register(function* (shared) {
   function registerSW() {
     if (swRegistered || !("serviceWorker" in navigator) || !isSecureContext || !(0, shared.$)('link[rel="manifest"]')) return;
     swRegistered = true;
-    // This page came from the old copy when a new release takes over.
-    const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      const worker = navigator.serviceWorker.controller;
-      if (!had || !worker) return;
-      if (worker.state === "activated") { (0, shared.offerReload)(); return; }
-      worker.addEventListener("statechange", () => {
-        if (worker.state === "activated") (0, shared.offerReload)();
-      }, { once: true });
+    const sw = navigator.serviceWorker;
+    let controller = sw.controller;
+    let initialActive = null;
+    sw.addEventListener("controllerchange", () => {
+      const worker = sw.controller;
+      if (!worker || worker === controller) return;
+      // A hard-reloaded tab starts without a controller, even when an older
+      // worker is still active. Its first claim warrants a reload after a
+      // known build change only if the new worker replaced that older one.
+      const needsReload = controller || (initialActive && initialActive !== worker && shared.webBuildChanged);
+      controller = worker;
+      if (!needsReload) return;
+      const offer = () => {
+        if (worker === controller && worker.state === "activated") (0, shared.offerReload)();
+      };
+      if (worker.state === "activated") offer();
+      else worker.addEventListener("statechange", offer, { once: true });
     });
-    navigator.serviceWorker.register("/sw.js").then((registration) => {
-      (0, shared.setSWRegistration)?.(registration);
+    // Defer build offers while the browser reports its existing registration.
+    (0, shared.setSWRegistration)(undefined);
+    sw.register("/sw.js").then((registration) => {
+      initialActive = registration?.active;
+      (0, shared.setSWRegistration)(registration || null);
       // An existing registration can be reused without checking the network.
-      if (registration.active) return registration.update();
+      if (initialActive) return registration.update();
+    }, (err) => {
+      (0, shared.setSWRegistration)(null);
+      throw err;
     }).catch((err) => console.warn("service worker:", err));
   }
 
