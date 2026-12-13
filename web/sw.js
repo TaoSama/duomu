@@ -17,7 +17,9 @@ const isPreview = (url) => url.pathname.startsWith("/preview/");
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE)
-    .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" }))))
+    // Revalidate each asset so unchanged bundles can reuse their HTTP cache
+    // entries across releases while changed assets still come from the hub.
+    .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "no-cache" }))))
     .then(() => self.skipWaiting()));
 });
 

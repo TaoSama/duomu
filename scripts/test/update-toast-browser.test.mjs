@@ -102,6 +102,15 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
         serviceWorkers: worker ? "allow" : "block",
       });
       subtest.after(() => context.close());
+      const deletedCaches = [];
+      await context.exposeBinding("recordCacheDeletion", (_, key) => { deletedCaches.push(key); });
+      await context.addInitScript(() => {
+        const remove = CacheStorage.prototype.delete;
+        CacheStorage.prototype.delete = async function (key) {
+          await window.recordCacheDeletion(key);
+          return remove.call(this, key);
+        };
+      });
       const page = await context.newPage();
       page.on("pageerror", (error) => subtest.diagnostic(error.stack));
       const save = (stage) => screenshots && page.screenshot({ path: join(screenshots, `${name}-${stage}.png`), animations: "disabled" });
@@ -111,7 +120,13 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
         await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 8000 });
         await page.reload();
       }
-      await page.evaluate(() => window.checkRelease());
+      await page.evaluate(async () => {
+        await window.checkRelease();
+        localStorage.setItem("update-fixture-local", "keep");
+        sessionStorage.setItem("update-fixture-session", "keep");
+        const cache = await caches.open("update-fixture");
+        await cache.put("/fixture-state", new Response("keep"));
+      });
       if (touch) await page.touchscreen.tap(width - 4, height / 2);
       else await page.mouse.click(width - 4, height / 2);
 
@@ -145,23 +160,35 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
         assert.equal(await toast.isDisabled(), true);
         assert.match(await toast.textContent(), /正在刷新到最新版本/);
         if (stalled) {
-          const force = page.getByRole("button", { name: "强制刷新", exact: true }).and(toast);
-          await force.waitFor({ timeout: 13_000 });
-          assert.equal(await force.isEnabled(), true);
-          assert.equal(await page.evaluate(() => performance.timeOrigin), originalDocument);
+          await page.waitForFunction((origin) => performance.timeOrigin !== origin, originalDocument, { timeout: 13_000 });
+          await page.locator("#super-thread .msg").first().waitFor({ timeout: 8000 });
+          assert.equal(await page.locator("html").getAttribute("data-fixture-build"), "old");
+          const shellCaches = await page.evaluate(async () => (await caches.keys())
+            .filter((key) => key.startsWith("collie-shell-")).sort());
+          assert.deepEqual(shellCaches, ["collie-shell-new", "collie-shell-old"]);
           assert.ok(await page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.installing),
-            "the new worker is still blocked on precaching");
-          await save("force-available");
-          await force.tap({ timeout: 2000 });
-        } else {
-          release.activate();
+            "the normal fallback reload completes even while precaching is blocked");
+          subtest.diagnostic("Fallback reloaded the old shell and preserved both shell caches.");
+          await save("fallback");
         }
+        release.activate();
       }
 
       await page.waitForFunction(() => document.documentElement.dataset.fixtureBuild === "new", null, { timeout: 8000 });
       await page.locator("#super-thread .msg").first().waitFor({ timeout: 8000 });
       assert.equal(await toast.count(), 0);
-      subtest.diagnostic("Loaded the new build and returned to chat.");
+      assert.deepEqual(deletedCaches, [], "the page must not delete shell caches");
+      const state = await page.evaluate(async () => ({
+        local: localStorage.getItem("update-fixture-local"),
+        session: sessionStorage.getItem("update-fixture-session"),
+        cached: await (await caches.match("/fixture-state")).text(),
+        shellCaches: (await caches.keys()).filter((key) => key.startsWith("collie-shell-")).sort(),
+      }));
+      assert.deepEqual(state, {
+        local: "keep", session: "keep", cached: "keep",
+        shellCaches: worker ? ["collie-shell-new"] : [],
+      });
+      subtest.diagnostic("Loaded the new build with local storage, session storage and unrelated cache intact.");
       await save("updated");
     });
   }

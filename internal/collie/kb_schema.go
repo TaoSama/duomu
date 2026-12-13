@@ -131,6 +131,10 @@ END;
 
 const kbSchemaVersion = 5
 
+const kbDropResponseDiagnosticTriggers = `
+DROP TRIGGER IF EXISTS kb_delete_response_diagnostics;
+DROP TRIGGER IF EXISTS kb_invalidate_response_diagnostics;`
+
 // Schema and existing on-disk notes are reconciled before the worker starts.
 func ensureKBSchema(db *sql.DB, store *kbStore) error {
 	if _, err := db.Exec(kbSchema); err != nil {
@@ -148,7 +152,20 @@ func ensureKBSchema(db *sql.DB, store *kbStore) error {
 	if err := migrateKBJobsDedupe(db); err != nil {
 		return err
 	}
-	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS kb_jobs_generation ON kb_jobs(object_id, input_hash, lane)`); err != nil {
+	// A failed response can quote archived text. Discard its private suffix when
+	// the archive is deleted or its generation input is invalidated.
+	if _, err := db.Exec(`
+CREATE INDEX IF NOT EXISTS kb_jobs_generation ON kb_jobs(object_id, input_hash, lane);
+CREATE TRIGGER IF NOT EXISTS kb_delete_response_diagnostics AFTER DELETE ON kb_objects BEGIN
+  UPDATE kb_jobs SET last_error=substr(last_error,1,instr(last_error,':{')-1)
+    WHERE object_id=OLD.object_id AND last_error GLOB 'kb1:*' AND instr(last_error,':{')>0;
+END;
+CREATE TRIGGER IF NOT EXISTS kb_invalidate_response_diagnostics
+AFTER UPDATE OF input_hash, status, sensitive ON kb_objects
+WHEN NEW.input_hash<>OLD.input_hash OR NEW.status='trashed' OR NEW.sensitive<>0 BEGIN
+  UPDATE kb_jobs SET last_error=substr(last_error,1,instr(last_error,':{')-1)
+    WHERE object_id=OLD.object_id AND last_error GLOB 'kb1:*' AND instr(last_error,':{')>0;
+END;`); err != nil {
 		return err
 	}
 	return migrateKBNoteRetention(db, store)
@@ -211,7 +228,7 @@ func migrateKBMergesMergedID(db *sql.DB) error {
 }
 
 // migrateKBGeneratedPoints adds the structured points of a topic
-// contribution. Contributions stored before keep '' and are read back from
+// contribution. Contributions stored before keep ” and are read back from
 // their rendering.
 func migrateKBGeneratedPoints(db *sql.DB) error {
 	found, err := tableHasColumn(db, "kb_generated", "points")
@@ -245,7 +262,7 @@ func migrateKBJobsDedupe(db *sql.DB) error {
 			// Fresh install: the lazy schema creates kb_jobs directly.
 			return nil
 		}
-		if _, err := db.Exec(`ALTER TABLE kb_jobs_new RENAME TO kb_jobs`); err != nil {
+		if _, err := db.Exec(kbDropResponseDiagnosticTriggers + `ALTER TABLE kb_jobs_new RENAME TO kb_jobs`); err != nil {
 			return err
 		}
 		_, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS kb_jobs_live_dedupe
@@ -295,7 +312,7 @@ func migrateKBJobsDedupe(db *sql.DB) error {
 		SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at FROM kb_jobs`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DROP TABLE kb_jobs`); err != nil {
+	if _, err := tx.Exec(kbDropResponseDiagnosticTriggers + `DROP TABLE kb_jobs`); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`ALTER TABLE kb_jobs_new RENAME TO kb_jobs`); err != nil {

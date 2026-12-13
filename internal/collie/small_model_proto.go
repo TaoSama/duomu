@@ -130,6 +130,8 @@ type smallModelCall struct {
 	proto, baseURL, proxyURL, machine    string
 	apiKey, model, sysPrompt, userPrompt string
 	maxTokens                            int
+	responseFormat                       json.RawMessage
+	responseDetails                      *smallModelResponseDetails
 }
 
 func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall) (string, error) {
@@ -158,12 +160,16 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 			"max_tokens": maxTokens,
 		}
 	case smallModelProtoOpenAIResponses:
-		payload = map[string]any{
+		responses := map[string]any{
 			"model":             model,
 			"instructions":      sysPrompt,
 			"input":             userPrompt,
 			"max_output_tokens": maxTokens,
 		}
+		if len(call.responseFormat) != 0 {
+			responses["text"] = map[string]any{"format": call.responseFormat}
+		}
+		payload = responses
 	case smallModelProtoAnthropicMessages:
 		payload = map[string]any{
 			"model":      model,
@@ -218,12 +224,30 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 				Code string `json:"code"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(raw, &details) == nil && details.Error.Code == "model_not_found" {
-			upstream.failure = smallModelCallModelNotFound
+		if json.Unmarshal(raw, &details) == nil {
+			if details.Error.Code == "model_not_found" {
+				upstream.failure = smallModelCallModelNotFound
+			}
+			if call.responseDetails != nil {
+				call.responseDetails.Reason = call.diagnosticText(details.Error.Code)
+			}
+		}
+		if call.responseDetails != nil {
+			call.responseDetails.Status = "http_error"
+			call.responseDetails.Snippet = call.diagnosticText(string(raw))
 		}
 		return "", upstream
 	}
-	text, err := parseSmallModelReply(proto, raw)
+	text, err := parseSmallModelReply(proto, raw, call.responseDetails)
+	if call.responseDetails != nil {
+		call.responseDetails.Status = call.diagnosticText(call.responseDetails.Status)
+		call.responseDetails.Reason = call.diagnosticText(call.responseDetails.Reason)
+		if err != nil && text == "" && call.responseDetails.Status == "" && call.responseDetails.Reason == "" {
+			call.responseDetails.Snippet = call.diagnosticText(string(raw))
+		} else {
+			call.responseDetails.Snippet = call.diagnosticText(text)
+		}
+	}
 	if err != nil {
 		failure := smallModelCallInvalidReply
 		if !json.Valid(raw) {
@@ -234,7 +258,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	return text, nil
 }
 
-func parseSmallModelReply(proto string, raw []byte) (string, error) {
+func parseSmallModelReply(proto string, raw []byte, details *smallModelResponseDetails) (string, error) {
 	switch proto {
 	case smallModelProtoOpenAIChat:
 		var out struct {
@@ -270,37 +294,7 @@ func parseSmallModelReply(proto string, raw []byte) (string, error) {
 		return "", errors.New("OpenAI Chat 响应 content 格式不支持")
 
 	case smallModelProtoOpenAIResponses:
-		var out struct {
-			OutputText string `json:"output_text"`
-			Output     []struct {
-				Type    string `json:"type"`
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-			} `json:"output"`
-		}
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return "", fmt.Errorf("解析 OpenAI Responses 响应失败: %v", err)
-		}
-		if strings.TrimSpace(out.OutputText) != "" {
-			return strings.TrimSpace(out.OutputText), nil
-		}
-		var b strings.Builder
-		for _, item := range out.Output {
-			for _, c := range item.Content {
-				if c.Text != "" {
-					if b.Len() > 0 {
-						b.WriteByte('\n')
-					}
-					b.WriteString(c.Text)
-				}
-			}
-		}
-		if b.Len() == 0 {
-			return "", errors.New("OpenAI Responses 响应缺少输出文本")
-		}
-		return strings.TrimSpace(b.String()), nil
+		return parseSmallModelResponses(raw, details)
 
 	case smallModelProtoAnthropicMessages:
 		var out struct {
