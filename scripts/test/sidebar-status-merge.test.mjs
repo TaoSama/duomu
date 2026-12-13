@@ -944,13 +944,16 @@ test("Collie-sent rows end their subtitle with the time, like every other sessio
   const html = rt.render();
   const subOf = (id) => {
     const at = html.indexOf(`data-row="${id}"`);
-    return html.slice(at).match(/<div class="sub">([\s\S]*?)<\/div>/)?.[1] || "";
+    return html.slice(at).match(/<div class="sub[^"]*">([\s\S]*?)<\/div>/)?.[0] || "";
   };
-  // The same plain "· time" tail, with no element of its own and nothing in front.
-  assert.match(subOf("h:h1"), /^[^<]* · 1m$/);
-  assert.match(subOf("p-w"), /^[^<]* · 1m$/);
-  assert.match(subOf("p-root"), /^hub · cc · 1m<span class="leader-owner">/);
-  assert.match(subOf("p-kid"), /^hub · cx · 1m$/);
+  // A normal row keeps its plain subtitle, time included as text.
+  assert.match(subOf("h:h1"), /^<div class="sub">[^<]* · 1m<\/div>$/);
+  // A Collie-sent row ends with the same "· time", held whole after the text that may be cut.
+  const timed = (lead) => new RegExp(`^<div class="sub sub-timed"><span class="sub-lead">${lead}</span><span class="sub-time"> · 1m</span>`);
+  assert.match(subOf("p-w"), timed("[^<]*"));
+  assert.match(subOf("p-root"), timed("hub · cc"));
+  assert.match(subOf("p-root"), /<\/span><span class="leader-owner">/);
+  assert.match(subOf("p-kid"), timed("hub · cx"));
   assert.doesNotMatch(html, /owned-ago/);
 });
 

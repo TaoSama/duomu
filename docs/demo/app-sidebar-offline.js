@@ -26,7 +26,7 @@ collieApp.register(function* (shared) {
   const ROW_FIELDS = ["id", "src", "machine", "kind", "surface", "bucket", "rank", "human", "term", "name",
     "cwd", "projectDir", "projectPath", "pinned", "status", "rawStatus", "live", "ended", "quietAsk", "session", "key",
     "humanAt", "startedAt", "doneSince", "endedAt", "ws", "wsNum"];
-  const LOOK_FIELDS = ["name", "sub", "dot", "owned", "ended", "scheduled", "git"];
+  const LOOK_FIELDS = ["name", "sub", "subTime", "dot", "owned", "ended", "scheduled", "git"];
   const pick = (from, fields) => Object.fromEntries(fields.filter((k) => from[k] !== undefined).map((k) => [k, from[k]]));
   // A manual unread keeps only its flag and when it was set, not the whole mark.
   const slim = (r) => ({ ...pick(r, ROW_FIELDS), t: +r.t || 0,

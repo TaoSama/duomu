@@ -36,6 +36,12 @@ collieApp.register(function* (shared) {
     const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(archLbl)}" aria-label="${(0, shared.esc)(archLbl)}">${shared.CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${readBtn}${pinBtn}${archBtn}</span>`;
   };
+  // A Collie-sent row ends its subtitle with when it was sent (subTime). That
+  // time stays whole at the end and the text before it gives way first.
+  const splitSubTime = (row, sub = row.sub) => {
+    const tail = row.subTime ? " · " + row.subTime : "";
+    return tail && String(sub ?? "").endsWith(tail) ? [String(sub).slice(0, -tail.length), tail] : null;
+  };
   function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subHTML = "", subAccessory = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false, gitLine = false }) {
     const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
     const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">${(0, shared.esc)(byCollie)}</span>` : nameHTML;
@@ -47,8 +53,13 @@ collieApp.register(function* (shared) {
     const classes = `${row.navIcon ? "nav-item" : "item"}${gitLine ? " item-with-git" : ""}${row.ended ? " ended" : ""}${active ? " active" : ""}${statusUnread ? " status-unread" : ""}`;
     return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name + gitTitle)}">
       ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
-      <span class="body"><div class="name">${name}</div><div class="sub">${subHTML || (0, shared.esc)(sub)}${subAccessory}</div></span>
+      <span class="body"><div class="name">${name}</div>${subLineHTML(row, sub, subHTML, subAccessory)}</span>
       ${end}</${tag}>`;
+  }
+  function subLineHTML(row, sub, subHTML, subAccessory) {
+    const split = splitSubTime(row, sub);
+    if (!split) return `<div class="sub">${subHTML || (0, shared.esc)(sub)}${subAccessory}</div>`;
+    return `<div class="sub sub-timed"><span class="sub-lead">${subHTML || (0, shared.esc)(split[0])}</span><span class="sub-time">${(0, shared.esc)(split[1])}</span>${subAccessory}</div>`;
   }
   function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin, tree, statusUnread = false, nameHTML, subHTML, unread = false }) {
     const acts = rowActsHTML(id, key, pinned, archived, canPin, unread);
@@ -56,7 +67,7 @@ collieApp.register(function* (shared) {
     // While searching, every row re-renders with its matched slices marked.
     const query = shared.sideQuery?.trim();
     const highlightedName = nameHTML ?? (query ? (0, shared.highlightSide)(row.name) : undefined);
-    const highlightedSub = subHTML ?? (query ? (0, shared.highlightSide)(row.sub) : undefined);
+    const highlightedSub = subHTML ?? (query ? (0, shared.highlightSide)(splitSubTime(row)?.[0] ?? row.sub) : undefined);
     const git = row.git ? (0, shared.sessionGitHTML)(row.git) : "";
     const item = tree && row.owned
       ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub, subAccessory: `<span class="leader-owner">${(0, shared.esc)(byCollie)}</span>` })
@@ -81,7 +92,7 @@ collieApp.register(function* (shared) {
     const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
     const sentAgo = owned ? (0, shared.ago)(worker?.created_at) : "";
     const shownSub = [status === "muted-wait" || (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, sentAgo].filter(Boolean).join(" · ");
-    return { name, sub: shownSub, glyph: (0, shared.glyph)(v), owned, dot, git: v.is_agent ? v.git : undefined, scheduled: v.scheduled };
+    return { name, sub: shownSub, subTime: sentAgo || undefined, glyph: (0, shared.glyph)(v), owned, dot, git: v.is_agent ? v.git : undefined, scheduled: v.scheduled };
   }
 
   const localMachineLabel = () => globalThis.CollieI18n?.t("side.localMachine") ?? "本机";
