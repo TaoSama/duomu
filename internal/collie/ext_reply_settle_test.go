@@ -86,3 +86,59 @@ func TestReplyReportsSentAndDeferredState(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyRefusedWithWakeTimeoutLeavesNoTimer(t *testing.T) {
+	sp, _, thread := replySettleHub(t, func() (any, error) {
+		return nil, extproto.Errorf(extproto.ErrInvalidParams, "picture rejected")
+	})
+	sp.s.token = "tok"
+	sp.s.auths = newAuth(sp.db, sp.s.token)
+	req := httptest.NewRequest(http.MethodPost, "/api/super/reply", strings.NewReader(`{"thread":"`+thread+`","text":"图","wake_timeout":"2h","wake_from":["u1"]}`))
+	req.Header.Set("Authorization", "Bearer "+sp.s.token)
+	rec := httptest.NewRecorder()
+	sp.s.superReply(rec, req)
+	if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "wake_timer") {
+		t.Fatalf("superReply = %d: %s", rec.Code, rec.Body.String())
+	}
+	sp.mu.Lock()
+	timers := len(sp.st.Timers)
+	sp.mu.Unlock()
+	var rows int
+	if err := sp.db.QueryRow(`SELECT COUNT(*) FROM timers`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if timers != 0 || rows != 0 {
+		t.Fatalf("refused send left %d timers in memory, %d rows", timers, rows)
+	}
+}
+
+func TestReplyReportsUncertainSend(t *testing.T) {
+	sp, _, thread := replySettleHub(t, func() (any, error) {
+		return nil, extproto.Errorf(extproto.ErrUncertain, "no receipt")
+	})
+	rec := httptest.NewRecorder()
+	sp.s.superReply(rec, httptest.NewRequest(http.MethodPost, "/api/super/reply", strings.NewReader(`{"thread":"`+thread+`","text":"好"}`)))
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"uncertain":true`) || strings.Contains(body, `"ok"`) {
+		t.Fatalf("superReply = %d: %s", rec.Code, body)
+	}
+}
+
+// An extension reports an expired send through channel.delivery before it
+// answers the send itself.
+func TestReplyReportsExpiredSend(t *testing.T) {
+	var h *extHost
+	sp, h, thread := replySettleHub(t, func() (any, error) {
+		for _, o := range h.store.outs(`state = ?`, outPending) {
+			o.State, o.Reason = extproto.DeliveryExpired, "window closed"
+			if err := h.store.putOutIf(o, outPending); err != nil {
+				return nil, err
+			}
+		}
+		return nil, extproto.Errorf(extproto.ErrCannotSend, "expired")
+	})
+	rec := httptest.NewRecorder()
+	sp.s.superReply(rec, httptest.NewRequest(http.MethodPost, "/api/super/reply", strings.NewReader(`{"thread":"`+thread+`","text":"好"}`)))
+	if body := rec.Body.String(); rec.Code != http.StatusBadGateway || !strings.Contains(body, `"state":"expired"`) || !strings.Contains(body, "window closed") {
+		t.Fatalf("superReply = %d: %s", rec.Code, body)
+	}
+}

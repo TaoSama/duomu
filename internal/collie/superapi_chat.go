@@ -389,16 +389,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		status, resp := replyOutcome(sent)
-		if status != http.StatusOK {
-			s.sup.triggerRouterSync()
-			writeJSON(w, status, resp)
-			return
-		}
 		if wakeTimer != nil {
 			resp["wake_timer"] = wakeTimer.ID
 		}
 		s.sup.triggerRouterSync()
-		writeJSON(w, 200, resp)
+		writeJSON(w, status, resp)
 		return
 	}
 	if len(body.Files) > 0 {

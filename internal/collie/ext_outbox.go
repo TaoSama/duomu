@@ -401,22 +401,52 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 	if r == nil {
 		return o, wakeTimer, nil
 	}
+	if settle <= 0 {
+		go h.trySend(r, o)
+		return o, wakeTimer, nil
+	}
+	// The attempt works on its own copy: o is returned while it may still run.
+	attempt := *o
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.trySend(r, o)
+		h.trySend(r, &attempt)
 	}()
-	if settle <= 0 {
-		return o, wakeTimer, nil
-	}
 	select {
 	case <-done:
 	case <-time.After(settle):
 	}
-	if stored := h.store.out(o.Ref); stored != nil {
-		return stored, wakeTimer, nil
+	stored := h.store.out(o.Ref)
+	if stored == nil {
+		return o, wakeTimer, nil
 	}
-	return o, wakeTimer, nil
+	if wakeTimer != nil && (stored.State == extproto.DeliveryFailed || stored.State == extproto.DeliveryExpired) {
+		// Nothing went out, so nothing will be answered: the caller replies
+		// again and registers a fresh wake.
+		if err := h.sp.dropTimer(wakeTimer.ID); err != nil {
+			log.Printf("ext: drop wake timer %s of refused send %s: %v", wakeTimer.ID, o.Ref, err)
+		} else {
+			wakeTimer = nil
+		}
+	}
+	return stored, wakeTimer, nil
+}
+
+// dropTimer deletes a timer whose purpose went away.
+func (sp *Super) dropTimer(id string) error {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	i, _ := sp.timerByIDLocked(id)
+	if i < 0 {
+		return nil
+	}
+	if err := deleteTimerRow(sp.db, id); err != nil {
+		return err
+	}
+	sp.st.Timers = append(sp.st.Timers[:i], sp.st.Timers[i+1:]...)
+	sp.deletedTimers = append(sp.deletedTimers, id)
+	sp.changed()
+	return nil
 }
 
 // prepareFixedWatchReply builds and security-checks a fixed reply without
