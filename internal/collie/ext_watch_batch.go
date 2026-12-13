@@ -88,12 +88,23 @@ func watchBatchSourceThread(ev IngressEvent) string {
 	return ev.Channel + ":" + ev.ConvID + ":" + ev.Topic
 }
 
+func watchBatchSourceScope(ev IngressEvent) string {
+	// Lark gives every rootless group message its own source thread. Quiet
+	// batching still belongs to the group; actual topic roots stay separate.
+	if ev.Channel == larkxID && ev.ChatKind == chatGroup && ev.RootID == "" {
+		if conv := watchBatchConvID(ev); conv != "" {
+			return conv
+		}
+	}
+	return watchBatchSourceThread(ev)
+}
+
 func watchBatchScopeKey(rule *ExtWatchRule, effectiveMode string, ev IngressEvent) string {
 	actor := larkUnknown
 	if ev.LarkReq != nil && ev.LarkReq.Actor != "" {
 		actor = ev.LarkReq.Actor
 	}
-	return strings.Join([]string{rule.ID, ev.Channel, watchBatchSourceThread(ev), rule.TargetThread,
+	return strings.Join([]string{rule.ID, ev.Channel, watchBatchSourceScope(ev), rule.TargetThread,
 		rule.Target, effectiveMode, actor}, "\x1f")
 }
 

@@ -161,6 +161,7 @@ type IngressEvent struct {
 	ChatFolded   bool
 	ChatTags     []string
 	Topic        string
+	RootID       string `json:"RootID,omitempty"`
 	Thread       string
 	MsgID        string
 	MsgKey       string
@@ -813,6 +814,7 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		ChatFolded: c.Folded,
 		ChatTags:   slices.Clone(c.Tags),
 		Topic:      topic,
+		RootID:     in.RootID,
 		Thread:     c.threadOf(topic),
 		MsgID:      in.ID,
 		MsgKey:     c.ID + ":" + in.ID,
