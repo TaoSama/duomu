@@ -84,6 +84,8 @@ collieApp.register(function* (shared) {
     };
   }
 
+  const loadFailed = (err, retry) => `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>${retry ? `<button type="button" class="btn small" data-kb-map-retry="">${esc(h().tt("kb.retry", "重试"))}</button>` : ""}</div>`;
+
   function curve(x1, y1, x2, y2, tone, width = 2) {
     const mx = (x1 + x2) / 2;
     return `<path class="mm-edge" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="var(${tone})" stroke-width="${width}"/>`;
@@ -93,6 +95,21 @@ collieApp.register(function* (shared) {
     const st = h().state;
     const body = shared.$("#auto-body");
     body.classList.add("kb-full");
+    const topics = st.map.mode === "topics";
+    const zoom = `<div class="kb-map-zoom"${topics ? " hidden" : ""}>
+            <button type="button" class="icon-btn" id="kb-z-out" aria-label="${esc(h().tt("kb.zoomOut", "缩小"))}">${ico("minus")}</button>
+            <span id="kb-zoom-label">${Math.round(st.map.zoom * 100)}%</span>
+            <button type="button" class="icon-btn" id="kb-z-in" aria-label="${esc(h().tt("kb.zoomIn", "放大"))}">${ico("plus")}</button>
+            <button type="button" class="icon-btn" id="kb-z-fit" aria-label="${esc(h().tt("kb.zoomFit", "适配全屏"))}">${ico("maximize-2")}</button>
+          </div>`;
+    const canvasInner = `<div class="kb-map-canvas-inner" id="kb-map-inner"></div>`;
+    // The topics map pans inside its scroller, so its zoom control sits beside the scroller, and it and the panel show
+    // once a map is drawn; the project tree keeps the control inside.
+    const main = topics
+      ? `<div class="kb-map-stage"><div class="kb-map-canvas-wrap kbm-host" id="kb-map-canvas">${canvasInner}</div>${zoom}</div>`
+      : `<div class="kb-map-canvas-wrap" id="kb-map-canvas">${canvasInner}
+          ${zoom}
+        </div>`;
     body.innerHTML = `<div class="kb-map-shell">
       <div class="kb-map-bar">
         <button type="button" class="btn small ghost" id="kb-map-back">${ico("chevron-left")}<span>${esc(h().tt("kb.backToLibrary", "返回档案库"))}</span></button>
@@ -100,22 +117,26 @@ collieApp.register(function* (shared) {
         <span class="kb-map-sub">${esc(h().tt(st.map.mode === "topics" ? "kb.mapTopicsSub" : "kb.mapTreeSub", ""))}</span>
         <span style="flex:1"></span>
         <div class="seg" role="radiogroup" aria-label="${esc(h().tt("kb.mapTitle", "知识导图"))}">
-          <button type="button" class="${st.map.mode === "topics" ? "on" : ""}" data-kb-map-mode="topics">${esc(h().tt("kb.mapViewTopics", "知识主题"))}</button>
-          <button type="button" class="${st.map.mode === "tree" ? "on" : ""}" data-kb-map-mode="tree">${esc(h().tt("kb.mapViewTree", "项目树"))}</button>
+          ${["topics", "tree"].map((m) => `<button type="button" role="radio" aria-checked="${st.map.mode === m}" tabindex="${st.map.mode === m ? 0 : -1}" class="${st.map.mode === m ? "on" : ""}" data-kb-map-mode="${m}">${esc(h().tt(m === "topics" ? "kb.mapViewTopics" : "kb.mapViewTree", m === "topics" ? "知识主题" : "项目树"))}</button>`).join("")}
         </div>
       </div>
       <div class="kb-map-main">
-        <div class="kb-map-canvas-wrap" id="kb-map-canvas"><div class="kb-map-canvas-inner" id="kb-map-inner"></div>
-          <div class="kb-map-zoom">
-            <button type="button" class="icon-btn" id="kb-z-out" aria-label="${esc(h().tt("kb.zoomOut", "缩小"))}">${ico("minus")}</button>
-            <span id="kb-zoom-label">${Math.round(st.map.zoom * 100)}%</span>
-            <button type="button" class="icon-btn" id="kb-z-in" aria-label="${esc(h().tt("kb.zoomIn", "放大"))}">${ico("plus")}</button>
-            <button type="button" class="icon-btn" id="kb-z-fit" aria-label="${esc(h().tt("kb.zoomFit", "适配全屏"))}">${ico("maximize-2")}</button>
-          </div>
-        </div>
-        <aside class="kb-map-inspector ${st.map.sheet ? "mobile-open" : ""}" id="kb-map-inspector"></aside>
+        ${main}
+        <aside class="kb-map-inspector ${!topics && st.map.sheet ? "mobile-open" : ""}" id="kb-map-inspector"${topics ? " hidden" : ""}></aside>
       </div></div>`;
 
+    if (topics) {
+      // Back and the view switch work while the map loads.
+      bindDelegated();
+      try {
+        await shared.renderKBTopics(isCurrent);
+      } catch (err) {
+        if (!isCurrent()) return;
+        const inner = shared.$("#kb-map-inner");
+        if (inner) inner.innerHTML = loadFailed(err, true);
+      }
+      return;
+    }
     if (!st.map.snapshot) {
       try {
         const data = await h().api.tree();
@@ -125,7 +146,7 @@ collieApp.register(function* (shared) {
         if (!isCurrent()) return;
         const inner = shared.$("#kb-map-inner");
         if (!inner) return;
-        inner.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
+        inner.innerHTML = loadFailed(err);
         bindDelegated();
         return;
       }
@@ -264,6 +285,17 @@ collieApp.register(function* (shared) {
     st.map.zoom = Math.min(1.6, Math.max(0.6, Math.min(availW / layout.width, availH / layout.height)));
   }
 
+  /** Shows another view: the one shown stays as it is; a new one starts unselected, folded and fitted. */
+  async function pickMode(mode) {
+    const st = h().state;
+    if (mode === st.map.mode) return;
+    st.map.mode = mode;
+    st.map.selected = "root";
+    st.map.collapsed = new Set();
+    shared.kbTopicsReset();
+    await renderKBMap();
+  }
+
   // The canvas and inspector rebuild their innerHTML on every selection, so
   // listeners live once on document and dispatch through data attributes.
   function bindDelegated() {
@@ -307,10 +339,11 @@ collieApp.register(function* (shared) {
         st.map.sheet = false;
         void shared.kbNavigate?.("#/auto/kb");
       } else if (b.dataset.kbMapMode) {
-        st.map.mode = b.dataset.kbMapMode;
-        st.map.selected = "root";
-        st.map.collapsed = new Set();
+        pickMode(b.dataset.kbMapMode).catch((err) => shared.toast?.(err.message, "attn"));
+      } else if (b.hasAttribute?.("data-kb-map-retry")) {
         void renderKBMap();
+      } else if (st.map.mode === "topics" && /^kb-z-(in|out|fit)$/.test(b.id)) {
+        shared.kbTopicsZoom(b.id.slice(5));
       } else if (b.id === "kb-z-in") {
         st.map.zoom = Math.min(1.6, +(st.map.zoom + 0.15).toFixed(2));
         void renderKBMap();
@@ -333,6 +366,17 @@ collieApp.register(function* (shared) {
         st.search.loading = false;
         void shared.kbNavigate?.("#/auto/kb");
       }
+    });
+    // The view switch is a radio group: arrows, Home and End move the pick and the focus.
+    document.addEventListener("keydown", (ev) => {
+      const radio = h().hashWantsMap() && ev.target?.closest?.(".kb-map-bar [data-kb-map-mode]");
+      if (!radio) return;
+      const modes = ["topics", "tree"], i = modes.indexOf(radio.dataset.kbMapMode), k = ev.key;
+      const j = k === "ArrowRight" || k === "ArrowDown" ? (i + 1) % modes.length : k === "ArrowLeft" || k === "ArrowUp" ? (i - 1 + modes.length) % modes.length
+        : k === "Home" ? 0 : k === "End" ? modes.length - 1 : -1;
+      if (j < 0) return;
+      ev.preventDefault();
+      pickMode(modes[j]).then(() => shared.$(`.kb-map-bar [data-kb-map-mode="${modes[j]}"]`)?.focus?.(), (err) => shared.toast?.(err.message, "attn"));
     });
     document.addEventListener("change", (ev) => {
       if (!h().hashWantsMap() || !shared.$("#kb-map-canvas")) return;

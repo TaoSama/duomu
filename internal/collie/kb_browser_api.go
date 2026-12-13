@@ -26,6 +26,7 @@ func (s *Server) kbBrowserRoutes(mux *http.ServeMux) {
 
 	human("POST /api/kb/trash", s.kbMoveToTrash)
 	api("GET /api/kb/search", s.kbBrowserSearch)
+	api("GET /api/kb/map", s.kbMap)
 	api("GET /api/kb/entries/{id}/summary", s.kbEntrySummary)
 	api("GET /api/kb/entries/{id}/sources", s.kbGeneratedSources)
 	api("GET /api/kb/entries/{id}/material", s.kbArchivedMaterial)
@@ -167,13 +168,8 @@ func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbGeneratedSummary(id string) (string, error) {
-	rows, err := s.sup.db.Query(`SELECT DISTINCT g.body FROM kb_generated g
-		JOIN kb_objects o ON o.object_id=g.source_id
-		JOIN kb_links l ON l.from_id=g.node_id AND l.to_id=g.source_id
-			AND l.relation='derived_from' AND l.state='active'
-		WHERE g.node_id=? AND o.status IN ('active','fading')
-			AND (o.expire_at=0 OR o.expire_at>unixepoch())
-		ORDER BY o.updated_at DESC LIMIT 12`, id)
+	window, args := kbContributionWindow("?", id)
+	rows, err := s.sup.db.Query(window+`SELECT body FROM windowed GROUP BY rn ORDER BY rn`, args...)
 	if err != nil {
 		return "", err
 	}
