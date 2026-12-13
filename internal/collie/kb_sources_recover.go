@@ -46,7 +46,8 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	obj, err := (&kbObjectStore{db: s.kbResourceEngine().db}).get(r.PathValue("id"))
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
+	obj, err := store.get(r.PathValue("id"))
 	if err != nil || !obj.readable() {
 		http.NotFound(w, r)
 		return
@@ -60,7 +61,7 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 	// batch that stays unrecovered never hides the lines behind it.
 	var pending []kbSourceView
 	for _, v := range views {
-		if v.Recoverable && v.line != nil && kbRecoverKey(v) > in.After {
+		if v.Recoverable && v.line != nil && v.owner != nil && kbRecoverKey(v) > in.After {
 			pending = append(pending, v)
 		}
 	}
@@ -79,7 +80,7 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		slots <- struct{}{}
 		go func() {
 			defer func() { <-slots; wg.Done() }()
-			if s.kbRecoverLine(r.Context(), v) {
+			if s.kbRecoverLine(r.Context(), obj, v) {
 				mu.Lock()
 				recovered++
 				mu.Unlock()
@@ -87,8 +88,14 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	wg.Wait()
-	if recovered > 0 {
-		if views, err = s.kbSourceViewsContext(r.Context(), obj); err != nil {
+	current, err := store.get(obj.ID)
+	if err != nil || !current.readable() {
+		http.NotFound(w, r)
+		return
+	}
+	if recovered > 0 || current.Revision != obj.Revision || current.InputHash != obj.InputHash ||
+		current.Private != obj.Private || current.Sensitive != obj.Sensitive {
+		if views, err = s.kbSourceViewsContext(r.Context(), current); err != nil {
 			fail(w, err)
 			return
 		}
@@ -99,7 +106,7 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 
 func kbRecoverKey(v kbSourceView) string { return v.Ref + "\x00" + v.Locator }
 
-func (s *Server) kbRecoverLine(ctx context.Context, v kbSourceView) bool {
+func (s *Server) kbRecoverLine(ctx context.Context, object *kbObject, v kbSourceView) bool {
 	ctx, cancel := context.WithTimeout(ctx, kbRecoverReadTimeout)
 	defer cancel()
 	var got kbRecoveredMessage
@@ -128,7 +135,18 @@ func (s *Server) kbRecoverLine(ctx context.Context, v kbSourceView) bool {
 	}
 	eventID := ev.Source + ":" + ev.Ref + ":" + ev.MsgID
 	res, err := s.kbResourceEngine().db.ExecContext(ctx, `UPDATE kb_outbox SET payload_json=? WHERE event_id=? AND status IN (?,?)
-		AND json_extract(payload_json,'$.Text')=?`, string(payload), eventID, kbOutboxStored, kbOutboxLegacyDone, v.line.Text)
+		AND json_extract(payload_json,'$.Text')=?
+	AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=? AND o.revision=? AND o.input_hash=?
+		AND o.private=? AND o.sensitive=? AND o.status<>? AND (o.expire_at=0 OR o.expire_at>unixepoch()))
+	AND EXISTS (SELECT 1 FROM kb_objects o JOIN kb_receipts r ON r.object_id=o.object_id
+		WHERE o.object_id=? AND o.revision=? AND o.input_hash=? AND o.private=? AND o.sensitive=?
+		AND o.status<>? AND (o.expire_at=0 OR o.expire_at>unixepoch())
+		AND r.source=? AND r.ref=? AND r.line_hash=?
+		AND (o.object_id=? OR EXISTS (SELECT 1 FROM kb_links WHERE from_id=? AND to_id=o.object_id AND relation=? AND state=?)))`,
+		string(payload), eventID, kbOutboxStored, kbOutboxLegacyDone, v.line.Text,
+		object.ID, object.Revision, object.InputHash, object.Private, object.Sensitive, kbObjectTrashed,
+		v.owner.ID, v.owner.Revision, v.owner.InputHash, v.owner.Private, v.owner.Sensitive, kbObjectTrashed,
+		ev.Source, ev.Ref, kbHash(ev.Source, ev.Ref, ev.MsgID, ev.Text), object.ID, object.ID, kbDerivedLinkRelation, kbLinkActive)
 	if err != nil {
 		log.Printf("knowledge-base: keep recovered source: %v", err)
 		return false

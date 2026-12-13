@@ -41,7 +41,7 @@ func (p *kbPlacement) nodeResponse(ctx context.Context, machine, method, action 
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := client.Do(req)
+	resp, err := kbDoNode(client, req)
 	if err != nil {
 		return nil, err
 	}
@@ -50,4 +50,12 @@ func (p *kbPlacement) nodeResponse(ctx context.Context, machine, method, action 
 		return nil, &nodeStatusError{Code: resp.StatusCode, msg: "知识库节点 " + action + " " + resp.Status}
 	}
 	return resp, nil
+}
+
+func kbDoNode(client *http.Client, req *http.Request) (*http.Response, error) {
+	noRedirect := *client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return noRedirect.Do(req)
 }

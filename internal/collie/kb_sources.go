@@ -48,6 +48,7 @@ type kbSourceView struct {
 
 	firstSeen int64
 	line      *kbEvent // the archived line backing Msg
+	owner     *kbObject
 }
 
 type kbSourceKey struct{ source, ref, msgID string }
@@ -116,21 +117,36 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 	if err != nil {
 		return nil, err
 	}
-	archived := map[kbSourceKey]kbEvent{}
+	type archivedLine struct {
+		event kbEvent
+		owner *kbObject
+	}
+	archived := map[kbSourceKey]archivedLine{}
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
 	for _, owner := range owners {
-		events, err := storedKBEventsForObject(s.kbResourceEngine().db, owner)
+		raw := obj
+		if owner != obj.ID {
+			raw, err = store.get(owner)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !raw.readable() {
+			continue
+		}
+		events, err := storedKBEventsForObject(store.db, owner)
 		if err != nil {
 			return nil, err
 		}
 		for _, ev := range events {
-			archived[kbSourceKey{ev.Source, ev.Ref, ev.MsgID}] = ev
+			archived[kbSourceKey{ev.Source, ev.Ref, ev.MsgID}] = archivedLine{ev, raw}
 		}
 	}
 	inputs := make([]kbSourceLookup, len(out))
 	for i, row := range out {
 		inputs[i] = kbSourceLookup{Source: row.Source, Ref: row.Ref, Locator: row.Locator}
-		if event, ok := archived[kbSourceKey{row.Source, row.Ref, row.Locator}]; ok {
-			inputs[i].Line = &event
+		if line, ok := archived[kbSourceKey{row.Source, row.Ref, row.Locator}]; ok {
+			inputs[i].Line = &line.event
 		}
 	}
 	for start := 0; start < len(inputs); start += kbSourceLookupLimit {
@@ -160,6 +176,7 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 			row.firstSeen = out[start+i].firstSeen
 			if row.Recoverable {
 				row.line = input.Line
+				row.owner = archived[kbSourceKey{row.Source, row.Ref, row.Locator}].owner
 			}
 			if ev := input.Line; row.Msg == nil && ev != nil && strings.HasPrefix(row.Source, "ext:") {
 				row.Msg = &InboxMsg{ID: row.Locator, Conv: row.Ref, At: ev.At, Sender: ev.SenderID,

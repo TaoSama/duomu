@@ -47,6 +47,9 @@ func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if s.kbPlacement != nil {
+		s.kbPlacement.syncConfiguration(r.Context())
+	}
 	s.getKBSettings(w, r)
 }
 
@@ -151,6 +154,11 @@ func (s *Server) retryKBGeneration(w http.ResponseWriter, r *http.Request) {
 	if s.kbPlacement != nil {
 		if !kb.currentSettings().Enabled {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
+			return
+		}
+		cfg := kb.currentSettings()
+		if !kbModelAvailable(s.kbModelHost(), cfg.ProviderID, cfg.Model) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "请先保存一个可用的整理模型"})
 			return
 		}
 		if err := s.kbPlacement.retryCurrent(r.Context()); err != nil {
