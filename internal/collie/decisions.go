@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"strings"
 	"time"
@@ -222,9 +223,19 @@ func isDecision(e *Entry) bool {
 
 // decisionLocked describes the decision entry id announced; nil if it isn't one.
 func (sp *Super) decisionLocked(id string) *Decision {
+	d, err := sp.decisionResultLocked(id)
+	if err != nil {
+		log.Printf("load decision %s: %v", id, err)
+	}
+	return d
+}
+
+// decisionResultLocked is decisionLocked with the underlying storage error, so
+// the decision API can answer 503 while non-API callers keep the open fallback.
+func (sp *Super) decisionResultLocked(id string) (*Decision, error) {
 	e, idx := sp.entryLocked(id)
 	if e == nil || !isDecision(e) {
-		return nil
+		return nil, nil
 	}
 	d := &Decision{ID: e.ID, Task: entryTask(e)}
 	if e.Ask != nil {
@@ -235,31 +246,37 @@ func (sp *Super) decisionLocked(id string) *Decision {
 		} else if w := sp.st.Workers[e.Ref]; w == nil || w.Ended {
 			d.Status = decisionGone
 		}
-		return d
+		return d, nil
 	}
 	d.Kind, d.Options, d.Summary = kindOptions, cleanOptions(e.Options), pendingSummary(e.Text, nil)
 	d.RequireChoice = e.requiresChoice()
 	if len(d.Options) == 0 {
 		d.Kind = kindCheck
 	}
-	d.Status, d.Answer = sp.entryOutcomeLocked(e, idx)
-	return d
+	status, answer, err := sp.entryOutcomeLocked(e, idx)
+	if err != nil {
+		// Fail closed: leave the decision open until storage recovers.
+		d.Status, d.Answer = decisionOpen, nil
+		return d, err
+	}
+	d.Status, d.Answer = status, answer
+	return d, nil
 }
 
 // entryOutcomeLocked says whether a --opt/--check message is still waiting,
 // by the rules pendingLocked applies, and how it was settled.
-func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer) {
+func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer, error) {
 	if e.Tone == dreamSkillCard {
 		return sp.dreamSkillOutcomeLocked(e.ID)
 	}
 	if e.AutoPick != nil && e.AutoPick.State == autoPickFired {
 		if correction := e.AutoPick.Correction; correction != nil {
-			return decisionDone, &Answer{Choice: correction.Choice, By: byYou, At: correction.At}
+			return decisionDone, &Answer{Choice: correction.Choice, By: byYou, At: correction.At}, nil
 		}
-		return decisionDone, &Answer{Choice: e.AutoPick.Choice, By: byCollie, At: e.AutoPick.SettledAt}
+		return decisionDone, &Answer{Choice: e.AutoPick.Choice, By: byCollie, At: e.AutoPick.SettledAt}, nil
 	}
 	if e.Tone != "leader-decision" && sp.st.Dismissed[e.ID] {
-		return decisionDone, &Answer{By: byYou, Dismissed: true}
+		return decisionDone, &Answer{By: byYou, Dismissed: true}, nil
 	}
 	var r *Entry
 	task := sp.taskForDecisionLocked(e.ID)
@@ -269,20 +286,21 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer) {
 		r = decisionReply(e, sp.quotesLocked()[e.ID])
 	}
 	if e.Tone == "leader-decision" {
-		return sp.leaderDecisionOutcomeLocked(e, r)
+		status, answer := sp.leaderDecisionOutcomeLocked(e, r)
+		return status, answer, nil
 	}
 	if r != nil {
-		return decisionDone, &Answer{Choice: clip(oneLine(humanText(r.Text)), 80), By: byYou, At: r.At}
+		return decisionDone, &Answer{Choice: clip(oneLine(humanText(r.Text)), 80), By: byYou, At: r.At}, nil
 	}
 	switch {
 	case task.settledDecision(e.ID):
-		return decisionDone, nil
+		return decisionDone, nil, nil
 	case askExpired(e, time.Now()):
-		return decisionExpired, nil
+		return decisionExpired, nil, nil
 	case idx < 0 && !sp.heldLocked(e.ID): // gone from the working set, not held: it was settled
-		return decisionDone, nil
+		return decisionDone, nil, nil
 	}
-	return decisionOpen, nil
+	return decisionOpen, nil, nil
 }
 
 // decisionForPaneLocked is the latest dialog decision on pane, as above;

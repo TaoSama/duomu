@@ -25,7 +25,7 @@ func (s *Server) superCancelAutoPick(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "倒计时已结束或不存在"})
 		return
 	}
-	if status, _ := sp.entryOutcomeLocked(entry, index); status != decisionOpen {
+	if status, _, _ := sp.entryOutcomeLocked(entry, index); status != decisionOpen {
 		sp.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "已经处理过了"})
 		return

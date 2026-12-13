@@ -17,12 +17,17 @@ func (s *Server) superDecision(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	var d *Decision
+	var readErr error
 	if id := q.Get("id"); id != "" {
-		d = sp.decisionLocked(id)
+		d, readErr = sp.decisionResultLocked(id)
 	} else if pane := q.Get("pane"); pane != "" {
 		d = sp.decisionForPaneLocked(pane)
 	}
 	sp.mu.Unlock()
+	if readErr != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "决策状态暂时读取失败，请稍后重试"})
+		return
+	}
 	if d == nil {
 		writeJSON(w, 404, map[string]any{"error": "没有这个决策"})
 		return
@@ -60,9 +65,11 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 			sp.mu.Unlock()
 			return
 		}
-		d := sp.decisionLocked(body.ID)
+		d, readErr := sp.decisionResultLocked(body.ID)
 		code, out := 0, map[string]any{}
 		switch {
+		case readErr != nil:
+			code, out = http.StatusServiceUnavailable, map[string]any{"error": "决策状态暂时读取失败，请稍后重试"}
 		case d == nil:
 			code, out = 404, map[string]any{"error": "没有这个决策"}
 		case d.Status != decisionOpen:

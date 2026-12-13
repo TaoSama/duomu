@@ -317,7 +317,12 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 			return larkDelivery{}, false, 0, false
 		}
 	}
-	policy := sp.draftPolicyTriggerLocked(first)
+	policy, policyErr := sp.draftPolicyTriggerLocked(first)
+	if policyErr != nil {
+		// Keep the continuation queued: a read failure is not a revoked grant.
+		log.Printf("read draft policy for trigger %s, delay delivery: %v", first.ID, policyErr)
+		return larkDelivery{}, false, 0, false
+	}
 	if policy == nil {
 		sp.cancelLarkDeliveryLocked(first)
 		return larkDelivery{}, false, 0, false

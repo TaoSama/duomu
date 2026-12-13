@@ -43,8 +43,10 @@ func (sp *Super) waitsLocked(i int, now time.Time) bool {
 func (sp *Super) waitsWithDismissedLocked(i int, now time.Time, dismissed map[string]bool) bool {
 	e := sp.st.Entries[i]
 	if e.Tone == dreamSkillCard {
-		status, _ := sp.dreamSkillOutcomeLocked(e.ID)
-		return status == decisionOpen
+		// A storage read failure keeps the card waiting: a later tick with a
+		// healthy database can still resolve its real outcome.
+		status, _, err := sp.dreamSkillOutcomeLocked(e.ID)
+		return err != nil || status == decisionOpen
 	}
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)
@@ -63,8 +65,8 @@ func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string][]*E
 
 func (sp *Super) heldWaitsWithDismissedLocked(e *Entry, now time.Time, quoted map[string][]*Entry, dismissed map[string]bool) bool {
 	if e.Tone == dreamSkillCard {
-		status, _ := sp.dreamSkillOutcomeLocked(e.ID)
-		return status == decisionOpen
+		status, _, err := sp.dreamSkillOutcomeLocked(e.ID)
+		return err != nil || status == decisionOpen
 	}
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)

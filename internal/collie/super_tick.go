@@ -274,7 +274,13 @@ func (sp *Super) tick(parent context.Context) {
 		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) != nil {
 			sp.syncLarkBotRouteLocked(t)
 		}
-		policy := sp.draftPolicyTriggerLocked(t)
+		policy, policyErr := sp.draftPolicyTriggerLocked(t)
+		if policyErr != nil {
+			// Storage trouble must not cancel the continuation: leave it
+			// queued so a later tick re-reads the original request.
+			log.Printf("read draft policy for trigger %s, skip this tick: %v", t.ID, policyErr)
+			continue
+		}
 		if policy == nil {
 			sp.cancelLarkDeliveryLocked(t)
 			continue

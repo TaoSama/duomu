@@ -55,7 +55,7 @@ func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, 
 	} else if !allowFree && !slices.Contains(options, choice) {
 		return &optionSettlement{}, nil
 	}
-	status, _ := sp.entryOutcomeLocked(entry, index)
+	status, _, _ := sp.entryOutcomeLocked(entry, index)
 	if status != decisionOpen {
 		if automatic || entry.AutoPick != nil {
 			decision := sp.decisionLocked(entry.ID)

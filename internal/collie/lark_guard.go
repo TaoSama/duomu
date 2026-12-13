@@ -104,25 +104,24 @@ type larkDelivery struct {
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
-	t = sp.draftPolicyTriggerLocked(t)
-	if t == nil {
+	// A transient read error fails closed for this tick without cancelling the
+	// trigger, so the next tick rechecks it against a healthy database.
+	policy, err := sp.draftPolicyTriggerLocked(t)
+	if err != nil || policy == nil {
 		return larkDelivery{}, false
 	}
-	return sp.larkDeliveryLockedWithSnapshot(t, nil)
+	return sp.larkDeliveryLockedWithSnapshot(policy, nil)
 }
 
 // A continuation uses the original Feishu request's actor, grant, and route.
 // Keep these separate from the continuation event's delivery and reply IDs.
-func (sp *Super) draftPolicyTriggerLocked(t *Trigger) *Trigger {
+// A missing original trigger returns (nil, nil) and may be cancelled; any
+// other storage error is returned so callers delay instead of cancelling.
+func (sp *Super) draftPolicyTriggerLocked(t *Trigger) (*Trigger, error) {
 	if a := t.DraftRequest; a != nil && isLarkSource(a.Source) {
-		original, err := sp.deliveryTriggerLocked(a.ID)
-		if err != nil {
-			log.Printf("read draft request %s: %v", a.ID, err)
-			return nil
-		}
-		return original
+		return sp.deliveryTriggerLocked(a.ID)
 	}
-	return t
+	return t, nil
 }
 
 // larkDeliveryLockedWithSnapshot serves callers holding an open write

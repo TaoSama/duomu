@@ -206,22 +206,29 @@ func dreamSkillCardText(titles []string) string {
 		"\n\n放到项目仓库的话，再告诉我仓库名。"
 }
 
-func (sp *Super) dreamSkillOutcomeLocked(id string) (string, *Answer) {
+// dreamSkillOutcomeLocked reports the card's decision state. Only a missing
+// ledger row means the card is gone; any other storage error is returned so
+// callers can keep the card pending and retry on the next tick instead of
+// turning a transient read failure into a permanent eviction.
+func (sp *Super) dreamSkillOutcomeLocked(id string) (string, *Answer, error) {
 	var outcome string
 	var closedAt int64
 	err := sp.db.QueryRow(`SELECT outcome,closed_at FROM dream_skill_candidates WHERE card=?
 		ORDER BY CASE outcome WHEN '' THEN 0 WHEN 'landed' THEN 2 ELSE 1 END, closed_at DESC LIMIT 1`, id).Scan(&outcome, &closedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return decisionGone, nil, nil
+	}
 	if err != nil {
 		log.Printf("read dream skill card outcome: %v", err)
-		return decisionGone, nil
+		return "", nil, err
 	}
 	switch outcome {
 	case "":
-		return decisionOpen, nil
+		return decisionOpen, nil, nil
 	case dreamSkillLanded:
-		return decisionDone, &Answer{Choice: "已落地", By: byCollie, At: time.UnixMilli(closedAt)}
+		return decisionDone, &Answer{Choice: "已落地", By: byCollie, At: time.UnixMilli(closedAt)}, nil
 	default:
-		return decisionDone, &Answer{Choice: outcome, By: byYou, At: time.UnixMilli(closedAt)}
+		return decisionDone, &Answer{Choice: outcome, By: byYou, At: time.UnixMilli(closedAt)}, nil
 	}
 }
 
