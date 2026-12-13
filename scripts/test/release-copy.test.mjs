@@ -182,6 +182,16 @@ test("isTransientCopyError only matches transport and service-side failures", ()
   ]) {
     assert.equal(isTransientCopyError(new Error(message)), true, message);
   }
+  // The real CLI renders rate limits and 5xx with a parenthesized status code
+  // inside a longer diagnostic sentence; the boundary classifier must treat
+  // those as retriable even though the code is not adjacent to the prefix.
+  for (const stderr of [
+    "API Error: Request rejected (429)",
+    "API Error: Request failed (503)",
+    "Claude CLI 执行失败（exit 1）: API Error: Request rejected (429)",
+  ]) {
+    assert.equal(isTransientCopyError({ status: 1, stderr }), true, stderr);
+  }
   for (const message of [
     "semantic review refused v2026.1213.6: wrong platform",
     "release copy scan refused v2026.1213.6: 第 en[2] 条文案包含禁止的内部信息（机器名或主机名）",

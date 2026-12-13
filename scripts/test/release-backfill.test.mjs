@@ -88,6 +88,10 @@ function fixture(t, {
         console.error("error: unknown option --restricted");
         process.exit(1);
       }
+      if (mode === "rate-429") {
+        console.error("API Error: Request rejected (429)");
+        process.exit(1);
+      }
       if (mode === "invalid") {
         console.log(JSON.stringify({structured_output: {issues: ["wrong platform"]}}));
         return;
@@ -263,6 +267,25 @@ test("a transient review service failure stays retriable and succeeds on the nex
   assert.equal(fs.existsSync(fx.bodyLog), false);
   assert.equal(fs.existsSync(fx.hookLog), false);
   assert.equal(fs.existsSync(fx.stateFile), false);
+
+  const recovered = fx.run();
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.match(fs.readFileSync(fx.bodyLog, "utf8"), /duomu-release:en/);
+});
+
+// A non-zero CLI exit carrying the parenthesized rate-limit diagnostic used by
+// the real CLI ("API Error: Request rejected (429)") is transient: the first
+// poll must not blacklist the release, and the next poll recovers.
+test("a parenthesized CLI 429 stays retriable and recovers on the next poll", t => {
+  const fx = fixture(t);
+  process.env.TEST_CLAUDE_REVIEW_MODE = "rate-429";
+  const failed = fx.run();
+  delete process.env.TEST_CLAUDE_REVIEW_MODE;
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /API Error: Request rejected \(429\)/);
+  assert.equal(fs.existsSync(fx.bodyLog), false);
+  assert.equal(fs.existsSync(fx.hookLog), false);
+  assert.equal(fs.existsSync(fx.stateFile), false, "rate limit must not be blacklisted");
 
   const recovered = fx.run();
   assert.equal(recovered.status, 0, recovered.stderr);

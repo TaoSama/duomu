@@ -119,7 +119,7 @@ const CREDENTIAL_REF_RE = /op:\/\//i;
 // Transport/service failures a later timer tick can clear. Content scans and
 // contract failures are not transient: the same input fails the same way.
 const TRANSIENT_COPY_ERROR_RE =
-  /超时|timed?\s*out|ETIMEDOUT|EAI_AGAIN|ECONN(?:RESET|REFUSED|ABORTED)|ENETUNREACH|ENOTFOUND|EPIPE|socket hang up|fetch failed|network\s+(?:error|timeout)|bad gateway|gateway timeout|service unavailable|overloaded|\b(?:HTTP|API Error:|status(?:\s+code)?\s*:?)\s*(?:429|5\d{2})\b/i;
+  /超时|timed?\s*out|ETIMEDOUT|EAI_AGAIN|ECONN(?:RESET|REFUSED|ABORTED)|ENETUNREACH|ENOTFOUND|EPIPE|socket hang up|fetch failed|network\s+(?:error|timeout)|bad gateway|gateway timeout|service unavailable|overloaded|\b(?:HTTP|API Error:|status(?:\s+code)?\s*:?)\s*(?:429|5\d{2})\b|api error:[^(]*\(\s*(?:429|5\d{2})\s*\)/i;
 
 // TransientCopyError marks a failure raised at a transport boundary (the
 // Claude CLI invocation or the generator subprocess). Deterministic content
