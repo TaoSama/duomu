@@ -21,7 +21,7 @@ collieApp.register(function* (shared) {
     ]);
     const bundle = {
       entry: data.entry || {},
-      provenance: data.provenance || [],
+      provenance: withSendTimes(data.provenance),
       links: data.links || [],
       summary: summaryRes.summary || "",
       notes: data.notes || "",
@@ -43,6 +43,14 @@ collieApp.register(function* (shared) {
     } catch {
       return id;
     }
+  }
+
+  // Go writes an unknown send time as year 1; such a line has no time to show.
+  function withSendTimes(provenance) {
+    for (const p of provenance || []) {
+      if (p.msg && !(Date.parse(p.msg.at) > 0)) delete p.msg.at;
+    }
+    return provenance || [];
   }
 
   // A provenance row names an inbox conversation; draw it with the inbox's own
@@ -245,21 +253,25 @@ collieApp.register(function* (shared) {
   }
 
   // Feishu lines kept only as text are read back once, when the excerpt is
-  // first opened; the archived text stays until a matching original arrives.
+  // first opened, batch by batch; the archived text stays until a matching
+  // original arrives.
   async function recoverOriginals(id, bundle, material, seq, q) {
     if (bundle.recovering) return;
     bundle.recovering = true;
-    let res;
+    let recovered = 0, after = "";
     try {
-      res = await h().api.recoverSources(id);
+      do {
+        const res = await h().api.recoverSources(id, after);
+        if (res.recovered) { recovered += res.recovered; bundle.provenance = withSendTimes(res.provenance); }
+        after = res.next || "";
+      } while (after);
     } catch {
-      return; // the archived text is already on screen
+      // A failed read leaves the archived text on screen, as designed.
     } finally {
       bundle.recovering = false;
+      for (const p of bundle.provenance) p.recoverable = false;
     }
-    if (res?.recovered) bundle.provenance = res.provenance;
-    for (const p of bundle.provenance) p.recoverable = false;
-    if (!res?.recovered || seq !== detailSeq) return;
+    if (!recovered || seq !== detailSeq) return;
     const list = material.querySelector(".kb-material-msgs");
     if (list) list.outerHTML = materialMessagesHTML(bundle.provenance);
     const card = shared.$("#kb-detail-col")?.querySelector("[data-kb-sources]");

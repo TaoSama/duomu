@@ -41,6 +41,9 @@ type kbSourceKey struct{ source, ref, msgID string }
 // derived from while that material is still visible.
 func (s *Server) kbSourceOwners(obj *kbObject) ([]string, error) {
 	if kbRawKinds[obj.Kind] {
+		if !obj.readable() {
+			return nil, nil
+		}
 		return []string{obj.ID}, nil
 	}
 	rows, err := s.sup.db.Query(`SELECT o.object_id FROM kb_links l JOIN kb_objects o ON o.object_id=l.to_id
@@ -152,10 +155,21 @@ func (s *Server) kbSourceViews(obj *kbObject) ([]kbSourceView, error) {
 		}
 		v.line = &ev
 		m := kept[[2]string{v.Ref, v.Locator}]
-		if m == nil {
-			// Lines archived before the send time was kept leave At zero
-			// rather than passing the archive time off as the send time.
-			m = &InboxMsg{ID: v.Locator, Conv: v.Ref, At: ev.At, Sender: ev.SenderID, SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text, View: ev.View}
+		// The archived line is what the archive holds. The inbox copy stands
+		// in only while its text is the same and the archive kept no view of
+		// its own; an edited inbox copy still lends its time and picture.
+		if m == nil || ev.View != nil || !kbSameText(m.Text, ev.Text) {
+			line := &InboxMsg{ID: v.Locator, Conv: v.Ref, At: ev.At, Sender: ev.SenderID, SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text, View: ev.View}
+			if m != nil {
+				line.Avatar = m.Avatar
+				if line.At.IsZero() {
+					line.At = m.At
+				}
+				if line.Sender == "" {
+					line.Sender = m.Sender
+				}
+			}
+			m = line
 			v.Recoverable = m.View == nil && v.Conv != nil && v.Conv.Ext == larkxID
 		}
 		s.inboxMessageURLs(v.Ref, m)
@@ -174,4 +188,10 @@ func (v kbSourceView) sortAt() int64 {
 		return v.Msg.At.UnixMilli()
 	}
 	return v.firstSeen * 1000
+}
+
+// kbSameText compares message text the way chat apps vary it: whitespace
+// and line breaks aside.
+func kbSameText(a, b string) bool {
+	return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
 }

@@ -572,7 +572,7 @@ test("a line archived without its send time shows no time, and a promoted entry 
   const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group", name: "Release group" };
   routes["/api/kb/entries"] = () => ({ entries: [topic] });
   routes["/api/kb/entries/topic-5"] = () => ({ entry: topic, links: [], provenance: [
-    { source: "ext:larkx", ref: "larkx:g1", locator: "m1", conv, msg: { id: "m1", sender_name: "Lin", text: "legacy line" } },
+    { source: "ext:larkx", ref: "larkx:g1", locator: "m1", conv, msg: { id: "m1", at: "0001-01-01T00:00:00Z", sender_name: "Lin", text: "legacy line" } },
   ] });
   routes["/api/kb/entries/topic-5/summary"] = () => ({ summary: "" });
   await shared.renderKBLibrary();
@@ -592,9 +592,13 @@ test("opening the excerpt reads back text-only Feishu lines once and redraws the
   routes["/api/kb/entries"] = () => ({ entries: [raw] });
   routes["/api/kb/entries/chat-6"] = () => ({ entry: raw, links: [], provenance: [textOnly] });
   routes["/api/kb/entries/chat-6/summary"] = () => ({ summary: "" });
-  routes["/api/kb/entries/chat-6/sources/recover"] = () => ({ recovered: 1, provenance: [
-    { ...textOnly, recoverable: false, msg: { ...textOnly.msg, at: "2026-12-11T10:00:00Z", view: { kind: "post" } } },
-  ] });
+  // The first batch recovers nothing and hands back a cursor; the second
+  // batch, resumed after it, recovers the line.
+  routes["/api/kb/entries/chat-6/sources/recover"] = (path, opts) => opts.body.after === ""
+    ? { recovered: 0, next: "larkx:g1\u0000m0", provenance: [textOnly] }
+    : { recovered: 1, next: "", provenance: [
+      { ...textOnly, recoverable: false, msg: { ...textOnly.msg, at: "2026-12-11T10:00:00Z", view: { kind: "post" } } },
+    ] };
   const list = { outerHTML: "" }, card = { innerHTML: "" };
   let onToggle;
   const material = {
@@ -608,9 +612,9 @@ test("opening the excerpt reads back text-only Feishu lines once and redraws the
   await shared.renderKBDetail("chat-6");
   await onToggle();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(calls.filter(([p]) => p === "/api/kb/entries/chat-6/sources/recover").length, 1);
+  assert.deepEqual(calls.filter(([p]) => p === "/api/kb/entries/chat-6/sources/recover").map(([, o]) => o.body.after), ["", "larkx:g1\u0000m0"]);
   assert.match(list.outerHTML, /data-ext="larkx" data-mine="false">post</, "the recovered original replaces the flat text");
   assert.match(card.innerHTML, /short\(2026-12-11T10:00:00Z\)/, "the source row gains the real send time");
   await onToggle();
-  assert.equal(calls.filter(([p]) => p === "/api/kb/entries/chat-6/sources/recover").length, 1, "read back only once");
+  assert.equal(calls.filter(([p]) => p === "/api/kb/entries/chat-6/sources/recover").length, 2, "read back only once");
 });

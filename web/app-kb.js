@@ -65,7 +65,7 @@ collieApp.register(function* (shared) {
     detail(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id)); },
     material(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/material"); },
     sources(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/sources"); },
-    recoverSources(id) { return this.post("/api/kb/entries/" + encodeURIComponent(id) + "/sources/recover", {}); },
+    recoverSources(id, after = "") { return this.post("/api/kb/entries/" + encodeURIComponent(id) + "/sources/recover", { after }); },
     summary(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/summary"); },
     search(query, kind, scope) {
       const params = new URLSearchParams({ q: query });

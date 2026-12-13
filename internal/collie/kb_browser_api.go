@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 )
 
 // kbBrowserRoutes registers the browser-facing archive routes added for the
@@ -154,8 +153,7 @@ func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {
 	obj, err := (&kbObjectStore{db: s.sup.db}).get(r.PathValue("id"))
-	if err != nil || !kbRawKinds[obj.Kind] || obj.Status == kbObjectTrashed ||
-		(obj.ExpireAt > 0 && obj.ExpireAt <= time.Now().Unix()) {
+	if err != nil || !kbRawKinds[obj.Kind] || !obj.readable() {
 		http.NotFound(w, r)
 		return
 	}

@@ -1,8 +1,10 @@
 package collie
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +44,7 @@ func archiveKBEvents(t *testing.T, sp *Super, events ...kbEvent) *kbObject {
 			t.Fatal(err)
 		}
 	}
-	if err := sp.kb.ingest.drainDue(context.Background(), 20); err != nil {
+	if err := sp.kb.ingest.drainDue(context.Background(), 100); err != nil {
 		t.Fatal(err)
 	}
 	objs, err := (&kbObjectStore{db: sp.db}).list([]string{kbKindChat, kbKindDoc}, 10)
@@ -190,41 +192,9 @@ func TestKBRecoverSourcesKeepsOnlyMatchingOriginals(t *testing.T) {
 		"edited": {ID: "edited", ChatID: "g1", Text: "新版本", At: "2026-12-11T09:01:00Z", View: listView},
 		"moved":  {ID: "moved", ChatID: "other", Text: "别处", At: "2026-12-11T09:02:00Z", View: listView},
 	}
-	m := fakeManifest(larkxID, "receive")
-	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, "actions")
-	m.Contributes.Connector.Actions = []ExtAction{{Name: larkActionReadMessage, Readonly: true, Untrusted: true, Required: []string{"chat", "message_id"},
-		Params: map[string]ExtConfigProp{"chat": {Type: "string"}, "message_id": {Type: "string"}}}}
-	hubConn, extConn := net.Pipe()
-	t.Cleanup(func() { hubConn.Close(); extConn.Close() })
-	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
-	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, params json.RawMessage) (any, error) {
-		var req extproto.ActionsDo
-		if method != extproto.MActionsDo || json.Unmarshal(params, &req) != nil || req.Name != larkActionReadMessage || req.Args["chat"] != "g1" {
-			t.Errorf("unexpected request %s %s", method, params)
-			return nil, nil
-		}
-		item, _ := json.Marshal(replies[req.Args["message_id"].(string)])
-		return extproto.ActionResult{Items: []json.RawMessage{item}}, nil
-	}, nil)
-	go peer.Serve(t.Context())
-	go remote.Serve(t.Context())
-	h.mu.Lock()
-	h.cat[larkxID] = m
-	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
-	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
-	h.mu.Unlock()
+	serveReadMessage(t, h, func(id string) kbRecoveredMessage { return replies[id] })
 
-	req := httptest.NewRequest(http.MethodPost, "/api/kb/entries/"+obj.ID+"/sources/recover", nil)
-	req.SetPathValue("id", obj.ID)
-	rec := httptest.NewRecorder()
-	sp.s.kbRecoverSources(rec, req)
-	var wire struct {
-		Provenance []kbSourceView `json:"provenance"`
-		Recovered  int            `json:"recovered"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil || rec.Code != http.StatusOK {
-		t.Fatalf("recover: %d %s", rec.Code, rec.Body)
-	}
+	wire := recoverKBSources(t, sp, obj.ID, "")
 	if wire.Recovered != 1 {
 		t.Fatalf("only the unchanged message in the same chat is kept: %+v", wire)
 	}
@@ -251,5 +221,135 @@ func TestKBIngressEventCarriesMessageView(t *testing.T) {
 	ev := buildIngressEvent(InboxConv{ID: "larkx:g1", Ext: larkxID, Chat: "g1"}, incomingMsg{ID: "m1", Text: "x", View: view}, "", false, false, false, nil)
 	if ev.View != view {
 		t.Fatal("the ingress event should carry the rendered message view")
+	}
+}
+
+// serveReadMessage runs a fake larkx extension answering read_message.
+func serveReadMessage(t *testing.T, h *extHost, reply func(id string) kbRecoveredMessage) {
+	t.Helper()
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, "actions")
+	m.Contributes.Connector.Actions = []ExtAction{{Name: larkActionReadMessage, Readonly: true, Untrusted: true, Required: []string{"chat", "message_id"},
+		Params: map[string]ExtConfigProp{"chat": {Type: "string"}, "message_id": {Type: "string"}}}}
+	hubConn, extConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); extConn.Close() })
+	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		var req extproto.ActionsDo
+		if method != extproto.MActionsDo || json.Unmarshal(params, &req) != nil || req.Name != larkActionReadMessage || req.Args["chat"] != "g1" {
+			t.Errorf("unexpected request %s %s", method, params)
+			return nil, nil
+		}
+		item, _ := json.Marshal(reply(req.Args["message_id"].(string)))
+		return extproto.ActionResult{Items: []json.RawMessage{item}}, nil
+	}, nil)
+	go peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
+	h.mu.Unlock()
+}
+
+type kbRecoverWire struct {
+	Provenance []kbSourceView `json:"provenance"`
+	Recovered  int            `json:"recovered"`
+	Next       string         `json:"next"`
+	code       int
+}
+
+func recoverKBSources(t *testing.T, sp *Super, id, after string) kbRecoverWire {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"after": after})
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/entries/"+id+"/sources/recover", bytes.NewReader(body))
+	req.SetPathValue("id", id)
+	rec := httptest.NewRecorder()
+	sp.s.kbRecoverSources(rec, req)
+	wire := kbRecoverWire{code: rec.Code}
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil {
+			t.Fatalf("recover: %s", rec.Body)
+		}
+	}
+	return wire
+}
+
+func TestKBRecoverSourcesResumesPastUnrecoveredBatches(t *testing.T) {
+	sp, h, convID := kbSourcesEnv(t)
+	var events []kbEvent
+	for i := range kbRecoverMaxLines + 1 {
+		id := fmt.Sprintf("m%02d", i)
+		events = append(events, kbEvent{Source: "ext:" + larkxID, Ref: convID, MsgID: id, Sender: "小林", ChatKind: "dm", Text: "原文 " + id})
+	}
+	obj := archiveKBEvents(t, sp, events...)
+	last := fmt.Sprintf("m%02d", kbRecoverMaxLines)
+	view := &extproto.MessageView{Kind: "post"}
+	serveReadMessage(t, h, func(id string) kbRecoveredMessage {
+		text := "已编辑"
+		if id == last {
+			text = "原文 " + id
+		}
+		return kbRecoveredMessage{ID: id, ChatID: "g1", Text: text, View: view}
+	})
+	first := recoverKBSources(t, sp, obj.ID, "")
+	if first.Recovered != 0 || first.Next == "" {
+		t.Fatalf("the first batch is all edited and must hand back a cursor: %+v", first.Recovered)
+	}
+	second := recoverKBSources(t, sp, obj.ID, first.Next)
+	if second.Recovered != 1 || second.Next != "" {
+		t.Fatalf("the line behind the cursor is reached in the next batch: recovered=%d next=%q", second.Recovered, second.Next)
+	}
+}
+
+func TestKBSourceViewsKeepTheArchivedLineOverAnEditedInboxCopy(t *testing.T) {
+	sp, h, convID := kbSourcesEnv(t)
+	sent := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	h.store.addMsg(InboxMsg{ID: "m1", Conv: convID, At: sent, Sender: "u1", SenderName: "小林", Avatar: "https://example.com/a.png", Text: "改过的", View: &extproto.MessageView{Kind: "post"}})
+	saved := &extproto.MessageView{Kind: "post", Title: "归档时的样子"}
+	h.store.addMsg(InboxMsg{ID: "m2", Conv: convID, At: sent, Text: "同文", View: &extproto.MessageView{Kind: "card"}})
+	obj := archiveKBEvents(t, sp,
+		kbEvent{Source: "ext:" + larkxID, Ref: convID, MsgID: "m1", Sender: "小林", ChatKind: "dm", Text: "原来的"},
+		kbEvent{Source: "ext:" + larkxID, Ref: convID, MsgID: "m2", Sender: "小林", ChatKind: "dm", Text: "同文", View: saved},
+	)
+	views, err := sp.s.kbSourceViews(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range views {
+		switch v.Locator {
+		case "m1":
+			if v.Msg.Text != "原来的" || v.Msg.View != nil || !v.Msg.At.Equal(sent) || v.Msg.Sender != "u1" || v.Msg.Avatar == "" {
+				t.Fatalf("an edited inbox copy must not replace the archived text, but lends time, sender and picture: %+v", v.Msg)
+			}
+		case "m2":
+			if v.Msg.View == nil || v.Msg.View.Title != "归档时的样子" {
+				t.Fatalf("the view saved with the archive comes first: %+v", v.Msg.View)
+			}
+		}
+	}
+}
+
+func TestKBSourcesHideTrashedOrExpiredRawMaterial(t *testing.T) {
+	sp, _, convID := kbSourcesEnv(t)
+	obj := archiveKBEvents(t, sp, kbEvent{Source: "ext:" + larkxID, Ref: convID, MsgID: "m1", Sender: "小林", ChatKind: "dm", Text: "私密原文"})
+	for name, hide := range map[string]string{
+		"expired": `UPDATE kb_objects SET expire_at=1 WHERE object_id=?`,
+		"trashed": `UPDATE kb_objects SET status='trashed', expire_at=0 WHERE object_id=?`,
+	} {
+		if _, err := sp.db.Exec(hide, obj.ID); err != nil {
+			t.Fatal(err)
+		}
+		hidden, err := (&kbObjectStore{db: sp.db}).get(obj.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		views, err := sp.s.kbSourceViews(hidden)
+		if err != nil || len(views) != 1 || views[0].Msg != nil {
+			t.Fatalf("%s raw material must not show its lines: %+v err=%v", name, views, err)
+		}
+		if got := recoverKBSources(t, sp, obj.ID, ""); got.code != http.StatusNotFound {
+			t.Fatalf("%s raw material must not be read back: %d", name, got.code)
+		}
 	}
 }

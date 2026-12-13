@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,9 +40,14 @@ type kbRecoveredMessage struct {
 // same text as the archived line; a recalled, edited, unreachable or
 // mismatched message leaves the archived text as it is.
 func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
-	store := &kbObjectStore{db: s.sup.db}
-	obj, err := store.get(r.PathValue("id"))
-	if err != nil || obj.Status == kbObjectTrashed {
+	var in struct {
+		After string `json:"after"` // resume after this line key
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	obj, err := (&kbObjectStore{db: s.sup.db}).get(r.PathValue("id"))
+	if err != nil || !obj.readable() {
 		http.NotFound(w, r)
 		return
 	}
@@ -50,11 +56,19 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	// Lines are taken in a fixed key order and resumed after a cursor, so a
+	// batch that stays unrecovered never hides the lines behind it.
 	var pending []kbSourceView
 	for _, v := range views {
-		if v.Recoverable && v.line != nil && len(pending) < kbRecoverMaxLines {
+		if v.Recoverable && v.line != nil && kbRecoverKey(v) > in.After {
 			pending = append(pending, v)
 		}
+	}
+	slices.SortFunc(pending, func(a, b kbSourceView) int { return strings.Compare(kbRecoverKey(a), kbRecoverKey(b)) })
+	next := ""
+	if len(pending) > kbRecoverMaxLines {
+		pending = pending[:kbRecoverMaxLines]
+		next = kbRecoverKey(pending[len(pending)-1])
 	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, kbRecoverParallel)
@@ -80,8 +94,10 @@ func (s *Server) kbRecoverSources(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"provenance": views, "recovered": recovered})
+	writeJSON(w, http.StatusOK, map[string]any{"provenance": views, "recovered": recovered, "next": next})
 }
+
+func kbRecoverKey(v kbSourceView) string { return v.Ref + "\x00" + v.Locator }
 
 func (s *Server) kbRecoverLine(ctx context.Context, v kbSourceView) bool {
 	ctx, cancel := context.WithTimeout(ctx, kbRecoverReadTimeout)
@@ -93,7 +109,7 @@ func (s *Server) kbRecoverLine(ctx context.Context, v kbSourceView) bool {
 	}
 	var got kbRecoveredMessage
 	if json.Unmarshal(out.Items[0], &got) != nil || got.View == nil || got.ID != v.Locator ||
-		got.ChatID != v.Conv.Chat || strings.Join(strings.Fields(got.Text), " ") != strings.Join(strings.Fields(v.line.Text), " ") {
+		got.ChatID != v.Conv.Chat || !kbSameText(got.Text, v.line.Text) {
 		return false
 	}
 	ev := *v.line
