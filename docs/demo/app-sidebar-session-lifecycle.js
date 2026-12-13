@@ -418,7 +418,9 @@ collieApp.register(function* (shared) {
   // open one unread keeps it so.
   let hereSeen = "";
   function readOnOpen(all) {
-    const here = all.find(sideHere);
+    // An offline computer's cached row is look-only: opening it marks nothing;
+    // once the computer is back and the row is live, the usual read applies.
+    const here = all.find((r) => !r.offlineCache && sideHere(r));
     if (here?.id === hereSeen) return;
     hereSeen = here?.id || "";
     if (here?.mark?.unread) setMark(here.key, { unread: false }).catch((err) => (0, shared.toast)(err.message, "attn"));

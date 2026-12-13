@@ -228,6 +228,29 @@ test("a reload keeps a cached session in the status section it was in, and its m
   assert.equal(status.statusSubKind(byId.h), "unread");
 });
 
+test("a reload keeps cached sessions in the order the status view gave them", () => {
+  const store = memoryStore();
+  const machines = [{ id: "", name: "devbox", local: true }, { id: "mac", name: "macbook", online: true }];
+  const ago = (min) => new Date(Date.UTC(2026, 11, 13, 12, 0) - min * 60000).toISOString();
+  // Id order is the reverse of activity order, so a lost time would flip them.
+  const run = (id, min) => ({ ...row(id, "mac"), src: "ext", kind: "claude", live: true, status: "working", rawStatus: "working", bucket: "going", humanAt: ago(min), startedAt: ago(min + 5), t: 1 });
+  const unread = (id, min) => ({ ...row(id, "mac"), src: "hist", kind: "claude", bucket: "recent", endedAt: ago(90), mark: { unread: true, unread_at: ago(min), title: "secret" }, t: 1 });
+  const before = [run("rvA", 50), run("rvZ", 1), unread("rvB", 30), unread("rvU", 2)];
+  load("app-sidebar-offline.js", offlineShared(machines, store)).api.withOfflineCache(before, render);
+  assert.equal(JSON.stringify(store.data.sideOfflineCache.mac.rows.find((r) => r.id === "rvU").unreadAt), JSON.stringify(ago(2)));
+  const after = load("app-sidebar-offline.js", offlineShared(down(machines, "mac"), store)).api.withOfflineCache([], render);
+
+  let status;
+  vm.runInNewContext(readWeb("app-sidebar-status.js"), {
+    collieApp: { register: (fn) => { const g = fn({}); status = g.next().value; g.next(); } },
+    globalThis: { CollieI18n: fakeI18n },
+  });
+  const order = (rows) => [...rows].sort(status.compareStatusRows).map((r) => r.id);
+  assert.deepEqual(order(before), ["rvU", "rvB", "rvZ", "rvA"]);
+  assert.deepEqual(order(after), order(before));
+  for (const r of after) assert.ok(status.resolveStatusSortTime(r) > 0, r.id);
+});
+
 test("signing out forgets the saved rows", () => {
   const store = memoryStore();
   store.del = (k) => { delete store.data[k]; };

@@ -20,15 +20,20 @@ collieApp.register(function* (shared) {
   // age the expiry reads stays close to when it was last seen.
   const REFRESH_MS = 24 * 3600 * 1000;
   // Only what drawing and grouping a read-only row needs: where it groups, how
-  // it sorts, which status section it falls in and what it says. Glyphs are
-  // rebuilt from the kind; nothing navigable is kept.
+  // it sorts (the exact event times and tie-breakers the status view reads),
+  // which status section it falls in and what it says. Glyphs are rebuilt from
+  // the kind; nothing navigable is kept.
   const ROW_FIELDS = ["id", "src", "machine", "kind", "surface", "bucket", "rank", "human", "term", "name",
-    "cwd", "projectDir", "projectPath", "pinned", "status", "rawStatus", "live", "ended", "quietAsk", "session", "key"];
+    "cwd", "projectDir", "projectPath", "pinned", "status", "rawStatus", "live", "ended", "quietAsk", "session", "key",
+    "humanAt", "startedAt", "doneSince", "endedAt", "ws", "wsNum"];
   const LOOK_FIELDS = ["name", "sub", "dot", "owned", "ended", "scheduled", "git"];
   const pick = (from, fields) => Object.fromEntries(fields.filter((k) => from[k] !== undefined).map((k) => [k, from[k]]));
-  const slim = (r) => ({ ...pick(r, ROW_FIELDS), t: +r.t || 0, ...(r.mark?.unread ? { unread: true } : {}),
+  // A manual unread keeps only its flag and when it was set, not the whole mark.
+  const slim = (r) => ({ ...pick(r, ROW_FIELDS), t: +r.t || 0,
+    ...(r.mark?.unread ? { unread: true, ...(r.mark.unread_at ? { unreadAt: r.mark.unread_at } : {}) } : {}),
     presentation: pick(r.presentation || {}, LOOK_FIELDS) });
-  const revive = ({ unread, ...r }) => ({ ...r, ...(unread ? { mark: { unread: true } } : {}), presentation: { ...r.presentation,
+  const revive = ({ unread, unreadAt, ...r }) => ({ ...r,
+    ...(unread ? { mark: { unread: true, ...(unreadAt ? { unread_at: unreadAt } : {}) } } : {}), presentation: { ...r.presentation,
     glyph: (0, shared.sessionGlyph)(r.term || r.bucket === "term" ? "shell" : r.kind, r.surface) } });
   // Per computer: when its rows were last saved, the rows this page shows
   // while it is down, and their saved text to spot changes.

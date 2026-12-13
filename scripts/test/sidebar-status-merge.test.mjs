@@ -60,9 +60,11 @@ function createRuntime({
   current = "",
   extCur = "",
   realOffline = false,
+  storeSeed = {},
 } = {}) {
   const i18n = makeI18n(lang);
-  const saved = { sideView, sideKind, sideFold: {} };
+  const saved = { sideView, sideKind, sideFold: {}, ...storeSeed };
+  const apiCalls = [];
   const elements = {
     "#side-groups": { _html: "", innerHTML: "", addEventListener() {} },
     "#side-view": { _html: "", innerHTML: "" },
@@ -169,7 +171,7 @@ function createRuntime({
     current,
     extCur,
     lastSideRow: "",
-    api: async () => ({ marks }),
+    api: async (path, opts) => { apiCalls.push({ path, body: opts?.body }); return { marks }; },
     toast() {},
     setMark: async () => {},
   };
@@ -224,7 +226,7 @@ function createRuntime({
   };
 
   return {
-    shared, elements, extractGroupHTML, extractRowIds, extractTopLevelRowIds,
+    shared, elements, extractGroupHTML, extractRowIds, extractTopLevelRowIds, saved, apiCalls,
     render() { shared.renderSessions(); return elements["#side-groups"].innerHTML; },
   };
 }
@@ -978,4 +980,34 @@ test("a live pinned Feishu task whose pane is gone ends its subtitle with the ti
   const untimed = makeRt({ workers: [{ ...live, created_at: "" }], sideView: "all" });
   untimed.render();
   assert.doesNotMatch(untimed.shared.sideVisibleRows.find((r) => r.id === "larkw:pin-a").presentation.sub, / · $|1m/);
+});
+
+test("opening an offline computer's cached unread session marks nothing until it is back", async () => {
+  const machines = [{ id: "", name: "hub", local: true, online: true }, { id: "host-a", name: "host-a", online: true }];
+  const ext = [{ id: "rvU", kind: "claude", machine: "host-a", session: "rvU", status: "idle", live: false, can_send: true, updated: iso(5), ended_at: iso(5) }];
+  const marks = { "host-a|claude|rvU": { unread: true } };
+  const seen = createRuntime({ machines, ext, marks, sideView: "all", realOffline: true });
+  seen.render();
+  assert.ok(seen.saved.sideOfflineCache["host-a"].rows.some((r) => r.id === "rvU"));
+
+  // Reloaded straight onto that session while host-a is down and the hub no longer lists it.
+  const down = machines.map((m) => (m.id === "host-a" ? { ...m, online: false } : m));
+  const rt = createRuntime({ machines: down, ext: [], marks, sideView: "all", realOffline: true, view: "ext", extCur: "rvU",
+    storeSeed: { sideOfflineCache: seen.saved.sideOfflineCache } });
+  rt.render();
+  await Promise.resolve();
+  const cached = rt.shared.sideVisibleRows.find((r) => r.id === "rvU");
+  assert.equal(cached?.offlineCache, true);
+  const writes = () => rt.apiCalls.filter((c) => c.path === "/api/marks" && c.body);
+  assert.deepEqual(writes(), []);
+  rt.render();
+  await Promise.resolve();
+  assert.deepEqual(writes(), []);
+
+  // Back online with the session listed again: the usual read on open applies once.
+  rt.shared.state.machines = machines;
+  rt.shared.ext = ext;
+  rt.render();
+  await Promise.resolve();
+  assert.equal(JSON.stringify(writes().map((c) => c.body)), JSON.stringify([{ key: "host-a|claude|rvU", unread: false }]));
 });
