@@ -302,7 +302,8 @@ collieApp.register(function* (shared) {
 
   async function postScreenText(pane, text, wait = true) {
     const es = shared.stream?.es, base = shared.sseScreenLines, seq = shared.lastSseSeq;
-    const body = wait ? { text, wait, diff: true, base_seq: seq } : { text };
+    const expect = (0, shared.paneExpect)(pane, true);
+    const body = wait ? { text, wait, diff: true, base_seq: seq, expect } : { text, expect };
     const { frame } = await (0, shared.postPane)(pane, "text", body, { timeoutMs: 4000 });
     if (frame && es === shared.stream?.es && base === shared.sseScreenLines && (frame.base_seq ?? seq) === seq) {
       return { ...frame, lines: window.collieScreenCache.applyFramePatch(base, frame) };

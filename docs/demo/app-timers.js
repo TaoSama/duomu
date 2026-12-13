@@ -210,26 +210,40 @@ collieApp.register(function* (shared) {
     if (f.channel && (f.channel.value || "") !== (f.dataset.editChannel ?? "")) body.thread = timerSubmitThread(f);
     // What this form opened with, for each field it changes: a save over
     // someone else's newer edit of the same field is refused, not silent.
-    const seen = { spec: f.dataset.preservedSpec, text: f.dataset.editText, target: f.dataset.matchTarget, thread: f.dataset.editThread };
+    const seen = { spec: f.dataset.preservedSpec, timezone: f.dataset.editTimezone, text: f.dataset.editText, target: f.dataset.matchTarget, thread: f.dataset.editThread };
     const ifMatch = {};
     for (const k of Object.keys(seen)) if (k in body && seen[k] !== undefined) ifMatch[k] = seen[k];
     if (Object.keys(ifMatch).length) body.if_match = ifMatch;
     return body;
   }
   const TIMER_FIELD = {
-    spec: ["tm.fieldSpec", "时间"], text: ["tm.fieldText", "内容"],
+    spec: ["tm.fieldSpec", "时间"], timezone: ["tm.fieldTimezone", "时区"], text: ["tm.fieldText", "内容"],
     target: ["tm.fieldTarget", "交给谁"], thread: ["tm.fieldThread", "发到哪里"],
   };
+  const CONFLICT_VALUE_MAX = 60;
+  const FIELD_SHOWN = {
+    spec: (t) => describeSpec(t.spec),
+    timezone: (t) => t.timezone || (0, shared.tx)("tm.zoneDefault", "默认"),
+    target: (t) => t.target || "Collie",
+    thread: (t) => (0, shared.convName)(t.thread || "chat:main"),
+  };
+  const timerFieldValue = (t, k) => {
+    const v = FIELD_SHOWN[k] ? FIELD_SHOWN[k](t) : String(t[k] ?? "");
+    const chars = Array.from(v);
+    return chars.length > CONFLICT_VALUE_MAX ? chars.slice(0, CONFLICT_VALUE_MAX).join("") + "…" : v;
+  };
   // resolveTimerConflict asks what to do when the timer changed elsewhere
-  // since this form opened it. It returns the body to save again over the
-  // newer values, or null after loading those values into the form.
+  // since this form opened it, showing what it is now. It returns the body
+  // to save again over the newer values, or null: the form keeps what was
+  // typed, with a way to load the newer values instead.
   async function resolveTimerConflict(f, conflict, body) {
     const t = (...args) => (0, shared.tx)(...args);
     const cur = conflict.timer;
-    const fields = (conflict.fields || []).map((k) => t(...(TIMER_FIELD[k] || [k, k]))).join(t("tm.fieldSep", "、"));
+    const changes = (conflict.fields || []).map((k) =>
+      t("tm.conflictField", "{field}：{value}", { field: t(...(TIMER_FIELD[k] || [k, k])), value: timerFieldValue(cur, k) })).join("\n");
     const keep = await (0, shared.ask)({
       title: t("tm.conflictTitle", "这条定时在别处改过了"),
-      text: t("tm.conflictText", "{fields}已被修改。保存会用你的版本覆盖；取消则载入最新内容。", { fields }),
+      text: t("tm.conflictText", "现在是：\n{changes}\n保存会用你的版本覆盖它。", { changes }),
       ok: t("tm.conflictKeep", "仍用我的修改保存"), warn: true,
     });
     if (keep) {
@@ -239,8 +253,13 @@ collieApp.register(function* (shared) {
     }
     const i = timerList.findIndex((x) => x.id === cur.id);
     if (i >= 0) timerList[i] = cur; else timerList.push(cur);
-    editTimer(cur.id);
-    (0, shared.toast)(t("tm.conflictLoaded", "已载入最新内容"));
+    (0, shared.toast)(t("tm.conflictKept", "你的修改还在表单里，没有保存"), "", {
+      action: { label: t("tm.conflictLoad", "载入最新"), onClick: () => {
+        if (f.dataset.editId !== cur.id) return;
+        editTimer(cur.id);
+        (0, shared.toast)(t("tm.conflictLoaded", "已载入最新内容"));
+      } },
+    });
     return null;
   }
   function resetTimerForm(f) {
@@ -253,6 +272,7 @@ collieApp.register(function* (shared) {
     delete f.dataset.editChannel;
     delete f.dataset.editSchedule;
     delete f.dataset.preservedSpec;
+    delete f.dataset.editTimezone;
     delete f.dataset.scheduleTouched;
     f.dataset.mode = "weekdays";
     f.clock.value = "09:00";
@@ -286,6 +306,7 @@ collieApp.register(function* (shared) {
     f.dataset.editId = t.id;
     f.dataset.editThread = t.thread || "";
     f.dataset.preservedSpec = t.spec || "";
+    f.dataset.editTimezone = t.timezone || "";
     delete f.dataset.scheduleTouched;
     const parts = String(t.spec || "").trim().split(/\s+/);
     if (parts[0] === "daily" || parts[0] === "weekdays") {

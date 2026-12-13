@@ -310,7 +310,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		tailText, tailLines = "", 0
 	}
 	// Interrupt the CLI's own retry loop before tearing the pane down.
-	_ = sp.s.herdr.Call(closeCtx, herdrPaneSendKeys, map[string]any{"pane_id": pane, "keys": []string{"esc"}}, nil)
+	_ = sp.s.herdr.SendKeys(closeCtx, pane, "esc")
 	if !sp.workerMatchesGeneration(name, w, createdAt) {
 		return
 	}

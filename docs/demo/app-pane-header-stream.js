@@ -199,7 +199,7 @@ collieApp.register(function* (shared) {
     }
     sessBusy = true; lockSession();
     try {
-      const result = await (0, shared.api)((0, shared.paneURL)(s.pane, "model"), { body: { kind: s.kind, ...to, from: [s.model, s.effort || ""] } });
+      const result = await (0, shared.postPaneChecked)(s.pane, (0, shared.paneURL)(s.pane, "model"), { kind: s.kind, ...to, from: [s.model, s.effort || ""] }, "sent");
       const v = (0, shared.find)(s.pane);
       if (s.kind === "claude") {
         if (v) v.run = [v.run?.[0] || "", result.effort];
@@ -210,7 +210,7 @@ collieApp.register(function* (shared) {
       const effPart = to.effort ? (globalThis.CollieI18n?.t("pane.switchedEffortPart", { effort: shared.EFFORT_LABEL[to.effort] || to.effort }) ?? (" · 思考 " + (shared.EFFORT_LABEL[to.effort] || to.effort))) : "";
       (0, shared.toast)(globalThis.CollieI18n?.t("pane.switchedModel", { model: (0, shared.modelName)(to.model), effort: effPart }) ?? `已在会话里切到 ${(0, shared.modelName)(to.model)}${effPart}`);
     } catch (err) {
-      (0, shared.toast)(err.message, "attn");
+      (0, shared.toast)(err.message, "attn", err.toastOpts);
       if (sess === s) sess = { key: "" }; // show what it was again
     } finally {
       sessBusy = false;

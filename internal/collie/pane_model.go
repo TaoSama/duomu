@@ -34,10 +34,11 @@ func switchCommands(kind string, from, to [2]string) []string {
 // session shows the model it now uses.
 func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind   string    `json:"kind"`
-		Model  string    `json:"model"`
-		Effort string    `json:"effort"`
-		From   [2]string `json:"from"` // what the session used before
+		Kind   string      `json:"kind"`
+		Model  string      `json:"model"`
+		Effort string      `json:"effort"`
+		From   [2]string   `json:"from"` // what the session used before
+		Expect *paneTarget `json:"expect"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -48,7 +49,8 @@ func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, ctx := r.PathValue("id"), r.Context()
+	id := r.PathValue("id")
+	ctx := s.withPaneTarget(r.Context(), id, body.Expect)
 	if kinds[body.Kind] == "claude" {
 		if body.Model != body.From[0] || !slices.Contains(allEfforts, body.Effort) {
 			writeJSON(w, 400, map[string]any{"error": "Claude 会话仅支持切换思考强度"})

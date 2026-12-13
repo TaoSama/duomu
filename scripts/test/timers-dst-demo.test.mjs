@@ -68,7 +68,7 @@ function loadTimersModule(initialTimers = [], { ask = async () => null } = {}) {
     sup: { workers: [] },
     KIND_LABEL: {},
     ask: (opts) => { asked.push(opts); return ask(opts); },
-    toast: (msg) => toasts.push(msg),
+    toast: (msg, _kind, opts) => toasts.push(opts ? { msg, opts } : msg),
     tx: (key, zh, vars) => (vars ? zh.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : zh),
   };
   const asked = [], toasts = [];
@@ -295,7 +295,7 @@ test("a save names, for each field it changes, the value the form opened with", 
     { text: "B版", target: "", if_match: { text: "原始", target: "worker-a" } });
 });
 
-test("a conflict either saves over the newer values or loads them into the form", async () => {
+test("a conflict shows what changed, and either saves over it or keeps the draft with a way to load it", async () => {
   const current = { id: "tm1", spec: "every 24h", text: "A版", thread: "chat:main", target: "", enabled: true };
   const conflict = { code: "timer_changed", fields: ["text"], timer: current };
   const body = { text: "B版", if_match: { text: "原始" } };
@@ -304,13 +304,33 @@ test("a conflict either saves over the newer values or loads them into the form"
   keep.api.editTimer("tm1");
   const again = await keep.api.resolveTimerConflict(keep.form, conflict, body);
   assert.deepEqual(JSON.parse(JSON.stringify(again)), { text: "B版", if_match: { text: "A版" } });
-  assert.match(keep.asked[0].text, /内容已被修改/);
+  assert.match(keep.asked[0].text, /内容：A版/, "the dialog shows the newer value");
 
-  const reload = loadTimersModule([{ ...current, text: "原始" }]);
-  reload.api.editTimer("tm1");
-  reload.form.text.value = "B版";
-  assert.equal(await reload.api.resolveTimerConflict(reload.form, conflict, body), null);
-  assert.equal(reload.form.text.value, "A版", "the form shows the newer text");
-  assert.equal(reload.form.dataset.editText, "A版", "and saves against it next time");
-  assert.deepEqual(reload.toasts, ["已载入最新内容"]);
+  // Cancel or Esc: what was typed stays; loading the newer values is a choice.
+  const cancel = loadTimersModule([{ ...current, text: "原始" }]);
+  cancel.api.editTimer("tm1");
+  cancel.form.text.value = "我写了很久的草稿";
+  assert.equal(await cancel.api.resolveTimerConflict(cancel.form, conflict, body), null);
+  assert.equal(cancel.form.text.value, "我写了很久的草稿", "the draft is kept");
+  assert.equal(cancel.form.dataset.editText, "原始", "so the next save is checked again");
+  assert.equal(cancel.toasts.length, 1);
+  assert.equal(cancel.toasts[0].msg, "你的修改还在表单里，没有保存");
+  assert.equal(cancel.toasts[0].opts.action.label, "载入最新");
+  cancel.toasts[0].opts.action.onClick();
+  assert.equal(cancel.form.text.value, "A版", "loading shows the newer text");
+  assert.equal(cancel.form.dataset.editText, "A版", "and saves against it next time");
+  assert.equal(cancel.toasts.at(-1), "已载入最新内容");
+});
+
+test("a schedule save also names the zone it was opened in", () => {
+  const { api, form } = loadTimersModule([
+    { id: "tm1", spec: "daily 09:00", timezone: "Asia/Shanghai", text: "x", thread: "chat:main", target: "", enabled: true },
+  ]);
+  api.editTimer("tm1");
+  form.dataset.scheduleTouched = "1";
+  form.clock.value = "10:00";
+  const body = JSON.parse(JSON.stringify(api.timerUpdatePayload(form, api.timerSpec(form))));
+  assert.equal(body.if_match.spec, "daily 09:00");
+  assert.ok(body.timezone, "the browser names its zone");
+  assert.equal(body.if_match.timezone, "Asia/Shanghai");
 });

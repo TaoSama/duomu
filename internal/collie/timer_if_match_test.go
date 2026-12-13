@@ -133,3 +133,29 @@ func TestTimerConcurrentSavesOneWins(t *testing.T) {
 		t.Fatalf("%d saves won, want 1: %v", ok, codes)
 	}
 }
+
+// A moved the timer to another zone without touching the spec string; B,
+// still on the old zone, must not move it back silently.
+func TestTimerZoneChangeConflicts(t *testing.T) {
+	call, path := timerAPI(t)
+	if w := call(path, map[string]any{"spec": "daily 09:00", "timezone": "Asia/Shanghai"}); w.Code != 200 {
+		t.Fatalf("setup: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(path, map[string]any{"spec": "daily 09:00", "timezone": "America/New_York",
+		"if_match": map[string]any{"spec": "daily 09:00", "timezone": "Asia/Shanghai"}}); w.Code != 200 {
+		t.Fatalf("A: %d %s", w.Code, w.Body.String())
+	}
+	w := call(path, map[string]any{"spec": "daily 09:00", "timezone": "Asia/Shanghai",
+		"if_match": map[string]any{"spec": "daily 09:00", "timezone": "Asia/Shanghai"}})
+	var body struct {
+		Code   string
+		Fields []string
+		Timer  Timer
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != http.StatusConflict || !slices.Equal(body.Fields, []string{"timezone"}) || body.Timer.Timezone != "America/New_York" {
+		t.Fatalf("B: %d %s", w.Code, w.Body.String())
+	}
+}

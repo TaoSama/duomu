@@ -343,6 +343,14 @@ func (h *Herdr) SendKeys(ctx context.Context, paneID string, keys ...string) err
 	})
 }
 
+// ClosePane closes a pane under its write lock, so it can't land between a
+// checked write's check and its write.
+func (h *Herdr) ClosePane(ctx context.Context, paneID string) error {
+	return h.writePane(ctx, paneID, func() error {
+		return h.Call(ctx, "pane.close", map[string]any{"pane_id": paneID}, nil)
+	})
+}
+
 // Type types a line at a pane's prompt and presses enter.
 func (h *Herdr) Type(ctx context.Context, pane, text string) error {
 	if err := h.SendText(ctx, pane, text); err != nil {

@@ -213,6 +213,16 @@ func (h *Herdr) Run(pane string) (*[2]string, bool) {
 // pruneRuns forgets panes that are gone (herdr reuses pane ids), on the
 // machines it has a full list from.
 func (h *Herdr) pruneRuns(alive map[string]bool, listed func(machine string) bool) {
+	// A writer may still hold a pruned pane's lock; that only matters if
+	// herdr reused the id at once, and its workspace ids only grow.
+	h.writeLocks.Range(func(key, _ any) bool {
+		if p := key.(string); !alive[p] {
+			if _, m := split(p); listed(m) {
+				h.writeLocks.Delete(key)
+			}
+		}
+		return true
+	})
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	n := len(h.runs)

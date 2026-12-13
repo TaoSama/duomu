@@ -18,7 +18,8 @@ import (
 //   - Kind is the agent herdr reports ("" for a shell).
 //   - Gen is the pane's foreground process group: the shell starts every job
 //     in a new group, so it changes with every launch, exit and herdr restore,
-//     whether or not the program reports a session.
+//     whether or not the program reports a session. It is an agent's
+//     identity only: in a shell every command changes it.
 //   - Session is the conversation, the same id /api/titles shows; it changes
 //     with /clear and /resume inside one process.
 //
@@ -33,6 +34,7 @@ type paneTarget struct {
 type paneLook struct {
 	paneTarget
 	sessionUnknown bool // this server can't resolve the session the page was shown
+	bareShell      bool // the shell itself is in the foreground, at its prompt
 }
 
 const (
@@ -83,10 +85,13 @@ func writePaneChanged(w http.ResponseWriter, e *paneChangedError) {
 }
 
 // changedFrom says how live differs from what the writer saw, "" when it is
-// the same target.
+// the same target. A shell is only checked for being one: every command run
+// in it changes the foreground group.
 func (want paneTarget) changedFrom(live paneLook) string {
 	switch {
-	case live.Kind != want.Kind && live.Kind == "":
+	case want.Kind == "" && live.Kind == "":
+		return ""
+	case live.Kind == "" && (live.bareShell || live.Gen == ""):
 		return paneChangedShell
 	case live.Kind != want.Kind:
 		return paneChangedKind
@@ -140,9 +145,8 @@ func (s *Server) lookPane(ctx context.Context, pane string, withSession bool) (p
 		info.Agent = Agent{}
 	}
 	var look paneLook
-	var bare bool
-	look.Gen, bare = s.herdr.paneGen(ctx, pane)
-	if kind := deref(info.Agent.Agent); kind != "" && !bare {
+	look.Gen, look.bareShell = s.herdr.paneGen(ctx, pane)
+	if kind := deref(info.Agent.Agent); kind != "" && !look.bareShell {
 		look.Kind = kind
 		local, machine := split(pane)
 		switch {
@@ -152,7 +156,8 @@ func (s *Server) lookPane(ctx context.Context, pane string, withSession bool) (p
 		default:
 			// The executing node computes this; a hub on an older node's
 			// behalf only has herdr's own value.
-			look.Session, look.sessionUnknown = workerAgentSession(info.Agent), true
+			look.Session = workerAgentSession(info.Agent)
+			look.sessionUnknown = look.Session == ""
 		}
 	}
 	return look, nil
@@ -160,13 +165,16 @@ func (s *Server) lookPane(ctx context.Context, pane string, withSession bool) (p
 
 // checkPane refuses when want is no longer in the pane. exitOK lets an
 // agent that has exited to its idle shell through: closing that pane ends
-// nothing but the shell.
+// nothing but the shell. A program running there instead is refused (it is
+// not a shell at its prompt, so changedFrom reports another program).
 func (s *Server) checkPane(ctx context.Context, pane string, want paneTarget, exitOK bool) error {
 	look, err := s.lookPane(ctx, pane, want.Session != "")
 	if err != nil {
 		return err
 	}
 	reason := want.changedFrom(look)
+	// changedFrom says "shell" only for a shell at its prompt, or when an
+	// older herdr can't say: that closes as it always has.
 	if reason == paneChangedShell && exitOK {
 		return nil
 	}
@@ -223,6 +231,9 @@ func (h *Herdr) writePane(ctx context.Context, pane string, write func() error) 
 	if !guardsPane(ctx, pane) {
 		mu.RLock()
 		defer mu.RUnlock()
+		if err := h.refuseBareShell(ctx, pane); err != nil {
+			return err
+		}
 		return write()
 	}
 	mu.Lock()
@@ -239,12 +250,22 @@ func guardsPane(ctx context.Context, pane string) bool {
 	return g != nil && g.pane == pane
 }
 
-// refuseBareShell is the floor under every agent prompt: herdr's agent.prompt
-// needs an agent label, but a label left by a crashed agent would have the
-// whole message run as shell commands.
-func (h *Herdr) refuseBareShell(ctx context.Context, pane string) error {
+type agentFloorKey struct{}
+
+// forAgent marks every write ctx makes to pane as meant for an agent: each
+// one, a delivery's later Enters included, first refuses a bare shell.
+// herdr's agent.prompt needs an agent label, but a label left by a crashed
+// agent would have the whole message run as shell commands.
+func forAgent(ctx context.Context, pane string) context.Context {
 	if pane == "" || guardsPane(ctx, pane) {
-		return nil // a checked write has looked already
+		return ctx // a checked write looks at more than this
+	}
+	return context.WithValue(ctx, agentFloorKey{}, pane)
+}
+
+func (h *Herdr) refuseBareShell(ctx context.Context, pane string) error {
+	if p, _ := ctx.Value(agentFloorKey{}).(string); p != pane {
+		return nil
 	}
 	if gen, bare := h.paneGen(ctx, pane); bare {
 		return &paneChangedError{Reason: paneChangedShell, Current: paneTarget{Gen: gen}}

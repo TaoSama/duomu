@@ -7,10 +7,11 @@ import "net/http"
 // fields has changed since, so two people editing different fields still
 // both keep their edit, and firing (next_run, last_run) never conflicts.
 type timerIfMatch struct {
-	Spec   *string `json:"spec"`
-	Text   *string `json:"text"`
-	Target *string `json:"target"`
-	Thread *string `json:"thread"`
+	Spec     *string `json:"spec"`
+	Timezone *string `json:"timezone"` // the zone the spec runs in
+	Text     *string `json:"text"`
+	Target   *string `json:"target"`
+	Thread   *string `json:"thread"`
 }
 
 const timerChangedCode = "timer_changed"
@@ -23,6 +24,9 @@ func (m *timerIfMatch) changed(t *Timer) []string {
 	var fields []string
 	if m.Spec != nil && *m.Spec != t.Spec {
 		fields = append(fields, "spec")
+	}
+	if m.Timezone != nil && *m.Timezone != t.Timezone {
+		fields = append(fields, "timezone")
 	}
 	if m.Text != nil && *m.Text != t.Text {
 		fields = append(fields, "text")

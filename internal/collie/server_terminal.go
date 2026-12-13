@@ -689,9 +689,7 @@ func (s *Server) closePane(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	ctx := s.withCloseTarget(r.Context(), id, body.Expect)
-	if err := s.herdr.writePane(ctx, id, func() error {
-		return s.herdr.Call(ctx, "pane.close", map[string]any{"pane_id": id}, nil)
-	}); err != nil {
+	if err := s.herdr.ClosePane(ctx, id); err != nil {
 		fail(w, err)
 		return
 	}
@@ -715,7 +713,7 @@ func (s *Server) closeWorkspace(w http.ResponseWriter, r *http.Request) {
 	body.Pane, _ = split(body.Pane)
 	if body.Pane != "" && body.Expect != nil {
 		pane, err := s.herdr.Pane(ctx, body.Pane)
-		if err == nil && pane.WorkspaceID != id {
+		if notFound(err) || err == nil && pane.WorkspaceID != id {
 			err = &paneChangedError{Reason: paneChangedGone}
 		}
 		if err != nil {

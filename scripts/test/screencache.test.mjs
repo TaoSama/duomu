@@ -393,6 +393,7 @@ function screenPipeline() {
     onSelection: (callback) => { selectionChanged = callback; },
     release: () => selectionChanged(),
     postPane: () => new Promise((resolve) => { finish = (frame) => resolve({ frame }); }),
+    paneExpect: () => ({ kind: "" }),
   });
   return { ...runtime, painted, finish: (frame) => finish(frame) };
 }

@@ -550,7 +550,7 @@ collieApp.register(function* (shared) {
       if (choice != null) await (0, shared.answerCard)(pane, card.dataset.sig, choice, () => refreshChatAsk(pane));
       else await (0, shared.sendKeys)([key]);
     } catch (err) {
-      (0, shared.toast)(err.message, "attn");
+      (0, shared.toast)(err.message, "attn", err.toastOpts);
     } finally {
       delete card.dataset.busy;
       card.style.opacity = "";

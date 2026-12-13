@@ -50,10 +50,10 @@ tick 原来只有一个 20 秒的总超时。一台电脑半断线、请求不�
 
 窗格只是容器。同一个窗格里先后可以是 shell、Agent 的一次启动、这次启动里 `/clear` 或 `/resume` 换来的另一个会话、重开的 Agent。`pane_id`、herdr 的 `agent` 标签、`terminal_id` 在这些切换里都可能不变，herdr 的标签在 Agent 崩溃后还会留着。代码见 `internal/collie/pane_guard.go`。
 
-- 写入目标是三元组 `kind` + `session` + `gen`。`gen` 是 `pane.process_info` 的 `foreground_process_group_id`：shell 每起一个作业就换一个进程组，所以每次启动、退出、herdr 恢复都会变，不依赖程序上报会话。前台进程组就是 shell 本身（且进程名是 shell）时，不管标签怎么说，Agent 都已不在。
-- 所有对窗格的写（`SendText`、`SendKeys`、`agent.prompt`、`pane.close`）都经 `Herdr.writePane`：同一窗格的写串行，请求带的期望在同一把锁内现读比对，再写。锁只包一次 herdr 调用，不包 `Prompt` 的回读。新的写入方不要绕过它直接 `Call` 写方法。
-- 网页提交、终端键盘与按键条、粘贴、确认卡按键、`/rename`、关闭终端、关闭工作区都在请求体带 `expect`；`Prompt` 回读期间补按的 Enter、重贴也在锁内重验，窗格换了人就不再按。缺省 `expect` 是旧语义（旧页面、CLI）。
-- 页面断言的身份和它显示的东西同源：聊天视图用聊天流 `meta.target`，终端视图用终端帧的 `kind`、`gen`、`bare`（不断言会话，`/clear` 是用户在屏幕上看得见的），侧栏与菜单用 `/api/state` 的 `kind`、`session`、`gen`。
-- 所有 `Prompt` 投递（Router、`collie send`、交接、做梦、压缩）在 `agent.prompt` 前都检查「前台是不是光秃秃的 shell」，标签过时也不会把事件当命令执行。Router 与 CLI 不断言会话：worker 与会话的对应由 worker 会话确认与恢复维护。
-- 关闭时 Agent 已退回空闲 shell 不算换人（关掉只结束 shell）；归档 Codex 时窗格已换会话，只归档、不关窗格。
+- 写入目标是三元组 `kind` + `session` + `gen`。`gen` 是 `pane.process_info` 的 `foreground_process_group_id`：shell 每起一个作业就换一个进程组，所以每次启动、退出、herdr 恢复都会变，不依赖程序上报会话。它只是 Agent 的身份：shell 里每跑一个命令它都会变，所以断言 shell（`kind` 为空）时只比 `kind`，不比 `gen`。前台进程组就是 shell 本身（且进程名是 shell）时，不管标签怎么说，Agent 都已不在；前台是别的程序（`vim`、`python`）则既不是 Agent 也不是空 shell。
+- 所有对窗格的写（`SendText`、`SendKeys`、`agent.prompt`、`ClosePane`）都经 `Herdr.writePane`：同一窗格的写串行，请求带的期望在同一把锁内现读比对，再写。锁只包一次 herdr 调用，不包 `Prompt` 的回读。新的写入方不要绕过它直接 `Call` 写方法。
+- 网页提交、终端键盘与按键条、粘贴、滚轮、确认卡按键、`/rename`、切模型、关闭终端、关闭工作区都在请求体带 `expect`；`Prompt` 回读期间补按的 Enter、重贴也在锁内重验，窗格换了人就不再按。缺省 `expect` 是旧语义（旧页面、CLI）。
+- 页面断言的身份和它显示的东西同源，只断言这个视图看得到的层：终端视图的按键只带 `kind`（命令启停、编辑器、`/clear` 都在屏幕上看得见，只有「Agent 已经不在」看不见）；聊天视图带 `kind`、`session`、`gen`，取自打开视图时聊天流的第一条 `meta.target`，之后只在补全（晚到的会话 ID）或输入框为空时跟随，有草稿时不跟、退回 shell 时永不跟，否则写给 A 的草稿会静默改成写给 B；侧栏与菜单用 `/api/state`。
+- 所有 `Prompt` 投递（Router、`collie send`、交接、做梦、压缩）的每一次写（`agent.prompt`、粘贴、补按的 Enter）都在锁内先检查「前台是不是光秃秃的 shell」（`forAgent`），标签过时也不会把事件当命令执行。Router 与 CLI 不断言会话：worker 与会话的对应由 worker 会话确认与恢复维护。
+- 关闭时 Agent 已退回空闲 shell 不算换人（关掉只结束 shell），前台在跑别的程序则拒绝；归档 Codex 时窗格已换会话，只归档、不关窗格。
 - 残余：最后一次比对与 herdr 写入之间（本机约 1 ms）的外部变化无法消除，herdr 没有比较并写入原语。

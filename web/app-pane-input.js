@@ -28,26 +28,47 @@ collieApp.register(function* (shared) {
   // exited, /clear or /resume, a relaunch). Each open view records its own:
   // the conversation its agent and session, the screen the program on it.
   const paneTargets = new Map();
+  // Keys typed on until the next frame all fail alike: say it once a target.
+  const refused = new Map();
+  // A conversation view takes the first target its stream names, and later
+  // ones only when they fill that one in or nothing has been typed yet: a
+  // draft written to session A must not quietly go to the B that replaced
+  // it, and a conversation's composer never turns into a shell's.
   function notePaneTarget(id, src, target, stream) {
     if (!id || !target) return;
     const rec = paneTargets.get(id) || {};
+    const prev = rec[src]?.stream === stream ? rec[src].target : null;
+    if (src === "chat" && prev && !fillsIn(prev, target) &&
+      (prev.kind && !target.kind || composerHasDraft(id))) return;
+    if (JSON.stringify(prev) !== JSON.stringify(target)) refused.delete(id);
     rec[src] = { target, stream };
     paneTargets.set(id, rec);
   }
-  // terminal: keys typed on the screen name the program, not the
-  // conversation, so a /clear typed there does not block the next key.
+  const fillsIn = (prev, next) => prev.kind === next.kind &&
+    (!prev.gen || prev.gen === next.gen) && (!prev.session || prev.session === next.session);
+  function composerHasDraft(id) {
+    const input = (0, shared.$)("#input");
+    if (id !== shared.current || !input) return false;
+    return !!input.value.trim() || !!input.form?._draftInfo?.(id, (0, shared.paneDraftMachine)(id))?.any;
+  }
+  // terminal: keys typed on the live screen name only the program there.
+  // The person sees a command start or a session change there; what they
+  // can't see is the agent being gone, and the kind says that.
   function paneExpect(id, terminal = false) {
     const rec = paneTargets.get(id) || {};
     const live = (src) => rec[src] && rec[src].stream === shared.stream ? rec[src].target : null;
-    let t = (terminal && live("screen")) || live("chat") || live("screen");
+    let t = terminal ? live("screen") || live("chat") : live("chat") || live("screen");
     if (!t) {
-      for (const [other, r] of paneTargets) if (Object.values(r).every((x) => x.stream !== shared.stream)) paneTargets.delete(other);
+      for (const [other, r] of paneTargets) {
+        if (Object.values(r).every((x) => x.stream !== shared.stream)) { paneTargets.delete(other); refused.delete(other); }
+      }
       const v = (0, shared.find)(id);
       if (!v) return undefined;
       t = { kind: v.is_agent ? v.kind || "" : "", session: v.session, gen: v.gen };
     }
     const out = { kind: t.kind || "" };
-    if (t.session && !terminal) out.session = t.session;
+    if (terminal) return out;
+    if (t.session) out.session = t.session;
     if (t.gen) out.gen = t.gen;
     return out;
   }
@@ -65,9 +86,11 @@ collieApp.register(function* (shared) {
     sent: ["pane.changedNotSent", "没有发出"],
   };
   const tr = (...args) => (0, shared.tx)(...args);
-  function showCurrentPane(id) {
-    if (shared.view === "pane" && shared.current === id) (0, shared.setMode)((0, shared.curMode)());
-    else location.hash = "#/p/" + encodeURIComponent(id);
+  // Reopening the view starts a new stream, whose first target is taken.
+  // An agent that left a shell behind has no conversation to show.
+  function showCurrentPane(id, reason) {
+    if (shared.view !== "pane" || shared.current !== id) { location.hash = "#/p/" + encodeURIComponent(id); return; }
+    (0, shared.setMode)(reason === "shell" ? "screen" : (0, shared.curMode)());
   }
   // paneChangedError turns a refused write into the message to show, with a
   // way to the pane's current session; null for any other error.
@@ -78,7 +101,7 @@ collieApp.register(function* (shared) {
     const out = tr(...(CHANGED_OUTCOME[outcome] || CHANGED_OUTCOME.sent));
     const e = new Error(tr("pane.changedNotice", "{why}，{outcome}", { why, outcome: out }), { cause: err });
     e.code = err.code;
-    if (reason !== "gone") e.toastOpts = { action: { label: tr("pane.showCurrent", "切到当前会话"), onClick: () => showCurrentPane(id) } };
+    if (reason !== "gone") e.toastOpts = { action: { label: tr("pane.showCurrent", "切到当前会话"), onClick: () => showCurrentPane(id, reason) } };
     return e;
   }
   // postPaneChecked posts body to url naming pane id's current target, and
@@ -110,15 +133,16 @@ collieApp.register(function* (shared) {
   // while one is on its way ride along in the next (a request a round trip
   // each would trail far behind fast typing on a slow link).
   const MAX_KEYS = 64; // the server's limit (sendKeys)
-  let sendChain = Promise.resolve(), sendTail = null, refusedTarget = "";
+  let sendChain = Promise.resolve(), sendTail = null;
   function sendToPane(kind, body) {
     if (!shared.current) return;
     const url = (0, shared.paneURL)(shared.current, kind);
-    if (sendTail && sendTail.url === url && !sendTail.started) {
+    const terminal = (0, shared.curMode)() === "screen";
+    if (sendTail && sendTail.url === url && sendTail.terminal === terminal && !sendTail.started) {
       if (kind === "text") { sendTail.body.text += body.text; return sendTail.done; }
       if (sendTail.body.keys.length + body.keys.length <= MAX_KEYS) { sendTail.body.keys.push(...body.keys); return sendTail.done; }
     }
-    const op = { url, body: { ...body, expect: paneExpect(shared.current, true) }, started: false }, id = shared.current;
+    const op = { url, terminal, body: { ...body, expect: paneExpect(shared.current, terminal) }, started: false }, id = shared.current;
     op.done = sendChain = sendChain.then(() => {
       op.started = true;
       if (sendTail === op) sendTail = null;
@@ -126,10 +150,9 @@ collieApp.register(function* (shared) {
     }).catch((e) => {
       const changed = paneChangedError(e, id, "keys");
       if (!changed) return (0, shared.toast)(e.message);
-      // Keys typed on until the next frame all fail alike: say it once.
       const seen = JSON.stringify(op.body.expect);
-      if (refusedTarget === seen) return;
-      refusedTarget = seen;
+      if (refused.get(id) === seen) return;
+      refused.set(id, seen);
       (0, shared.toast)(changed.message, "attn", changed.toastOpts);
     });
     sendTail = op;

@@ -332,7 +332,7 @@ func (s *Server) stopHandoverSource(ctx context.Context, src *agentSwitchSource)
 		}
 		return s.stopRemoteExternal(ctx, src.machine, src.localID)
 	default:
-		if err := s.herdr.Call(ctx, "pane.close", map[string]any{"pane_id": src.fullID}, nil); err != nil {
+		if err := s.herdr.ClosePane(ctx, src.fullID); err != nil {
 			if notFound(err) {
 				return nil // already gone: idempotent
 			}

@@ -125,12 +125,6 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 			}
 			return true
 		})
-		s.herdr.writeLocks.Range(func(key, _ any) bool {
-			if _, machine := split(key.(string)); machine == "" && !alive[key.(string)] {
-				s.herdr.writeLocks.Delete(key)
-			}
-			return true
-		})
 	}
 	archived := s.archivedIDs()
 	var codexAuto, codexPin map[string]bool

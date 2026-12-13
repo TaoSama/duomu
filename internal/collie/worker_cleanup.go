@@ -364,7 +364,7 @@ func (sp *Super) cleanupFailedLaunchPane(ctx context.Context, name, kind, resume
 }
 
 func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name string) error {
-	if err := h.Call(ctx, "pane.close", map[string]any{"pane_id": pane}, nil); err != nil && !notFound(err) {
+	if err := h.ClosePane(ctx, pane); err != nil && !notFound(err) {
 		return fmt.Errorf("close pane %s: %w", pane, err)
 	}
 	h.forgetLiveName(pane, name)

@@ -319,3 +319,120 @@ func TestConcurrentCheckedWritesNeverCrossSessions(t *testing.T) {
 		t.Fatalf("checked writes crossed sessions: %v", violations)
 	}
 }
+
+// A shell's foreground group changes with every command it runs: typing
+// into cat, pressing Ctrl+C and typing at the prompt again are all writes to
+// the same shell, even from a page that still names the group it saw first.
+func TestShellCommandsDoNotChangeAShellTarget(t *testing.T) {
+	s, f, p, pane := guardPane(t, "", "", 100)
+	p.fgGroup, p.foregroundPID, p.foregroundName = 300, 300, "cat"
+	for _, body := range []string{
+		`{"text":"hello world\r","expect":{"kind":""}}`,
+		`{"text":"hello world\r","expect":{"kind":"","gen":"100"}}`, // a page from before the fix
+	} {
+		if got := postPane(t, s, pane, "text", body); got.Code != http.StatusOK {
+			t.Fatalf("typing into cat: %d %s", got.Code, got.Body.String())
+		}
+	}
+	p.fgGroup, p.foregroundPID, p.foregroundName = 100, 100, "zsh"
+	if got := postPane(t, s, pane, "keys", `{"keys":["ctrl+c"],"expect":{"kind":"","gen":"300"}}`); got.Code != http.StatusOK {
+		t.Fatalf("back at the prompt: %d %s", got.Code, got.Body.String())
+	}
+	// An agent appearing in it is still a different program.
+	p.kind, p.fgGroup, p.foregroundPID, p.foregroundName = "claude", 400, 400, "claude"
+	got := postPane(t, s, pane, "text", `{"text":"ls\r","expect":{"kind":""}}`)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedKind {
+		t.Fatalf("reason %q", reason)
+	}
+	if n := f.count("pane.send_text") + f.count("pane.send_keys"); n != 3 {
+		t.Fatalf("%d writes, want the three to the shell", n)
+	}
+}
+
+// Keys typed on an agent's screen name only the agent: an editor it opens
+// takes the foreground without the agent being gone.
+func TestTerminalKeysToAnAgentIgnoreItsChildren(t *testing.T) {
+	s, _, p, pane := guardPane(t, "claude", "sess-a", 200)
+	p.fgGroup, p.foregroundPID, p.foregroundName = 250, 250, "vim"
+	if got := postPane(t, s, pane, "keys", `{"keys":["esc"],"expect":{"kind":"claude"}}`); got.Code != http.StatusOK {
+		t.Fatalf("%d %s", got.Code, got.Body.String())
+	}
+}
+
+// The agent exited and a program now runs at the shell: closing would end
+// that program, not an idle shell.
+func TestCloseRefusesAProgramLeftAfterTheAgent(t *testing.T) {
+	s, f, p, pane := guardPane(t, "codex", "sess-a", 200)
+	p.kind, p.session, p.status = "", "", "unknown"
+	p.fgGroup, p.foregroundPID, p.foregroundName = 300, 300, "vim"
+	got := postPane(t, s, pane, "close", `{"expect":{"kind":"codex","session":"sess-a","gen":"200"}}`)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedKind {
+		t.Fatalf("reason %q", reason)
+	}
+	if f.panes[pane] == nil {
+		t.Fatal("closed the program the person started")
+	}
+}
+
+// A Router delivery names no target, but every write it makes, the Enter
+// pressed again after the read-back included, refuses a bare shell: an
+// agent that crashed meanwhile leaves its label behind.
+func TestUncheckedPromptRefusesAShellAtEveryWrite(t *testing.T) {
+	s, f, p, pane := guardPane(t, "claude", "sess-a", 200)
+	p.onPrompt = func(text string) {
+		p.box += text // typed, Enter lost
+		p.fgGroup, p.foregroundPID, p.foregroundName = 100, 100, "zsh"
+	}
+	err := s.herdr.Prompt(context.Background(), pane, "deploy it")
+	if !isPaneChanged(err) {
+		t.Fatalf("err %v, want pane changed", err)
+	}
+	if n := f.count("pane.send_keys") + f.count("pane.send_text"); n != 0 {
+		t.Fatalf("%d writes to the shell: keys %q", n, p.sentKeys)
+	}
+}
+
+func TestModelSwitchChecksTarget(t *testing.T) {
+	s, f, _, pane := guardPane(t, "codex", "sess-b", 200)
+	got := postPane(t, s, pane, "model", `{"kind":"codex","model":"gpt-5","effort":"high","from":["gpt-4","low"],"expect":{"kind":"codex","session":"sess-a","gen":"200"}}`)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedSession {
+		t.Fatalf("reason %q", reason)
+	}
+	if n := f.count("agent.prompt") + f.count("pane.send_text") + f.count("pane.send_keys"); n != 0 {
+		t.Fatalf("%d writes reached session B", n)
+	}
+}
+
+func TestWorkspaceCloseOfAMissingPaneSaysGone(t *testing.T) {
+	s, f, _, _ := guardPane(t, "claude", "sess-a", 200)
+	req := httptest.NewRequest(http.MethodPost, "/api/workspaces/w1/close", strings.NewReader(`{"pane":"w1:p9","expect":{"kind":"claude"}}`))
+	got := httptest.NewRecorder()
+	s.NodeRoutes().ServeHTTP(got, req)
+	if reason, _ := paneChangedReason(t, got); reason != paneChangedGone {
+		t.Fatalf("reason %q", reason)
+	}
+	if f.ws["w1"] == "" {
+		t.Fatal("workspace closed")
+	}
+}
+
+func TestChangedFromComparesGenOnlyForAgents(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want paneTarget
+		live paneLook
+		out  string
+	}{
+		{"shell ran a command", paneTarget{Gen: "100"}, paneLook{paneTarget: paneTarget{Gen: "300"}}, ""},
+		{"agent relaunched", paneTarget{Kind: "codex", Gen: "200"}, paneLook{paneTarget: paneTarget{Kind: "codex", Gen: "300"}}, paneChangedProcess},
+		{"agent left a bare shell", paneTarget{Kind: "codex"}, paneLook{paneTarget: paneTarget{Gen: "100"}, bareShell: true}, paneChangedShell},
+		{"agent left a program", paneTarget{Kind: "codex"}, paneLook{paneTarget: paneTarget{Gen: "300"}}, paneChangedKind},
+		{"agent left, herdr can't say", paneTarget{Kind: "codex"}, paneLook{}, paneChangedShell},
+		{"session unknown to a hub", paneTarget{Kind: "codex", Session: "a"}, paneLook{paneTarget: paneTarget{Kind: "codex"}, sessionUnknown: true}, ""},
+		{"session reported to a hub", paneTarget{Kind: "codex", Session: "a"}, paneLook{paneTarget: paneTarget{Kind: "codex", Session: "b"}}, paneChangedSession},
+	} {
+		if got := tc.want.changedFrom(tc.live); got != tc.out {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.out)
+		}
+	}
+}

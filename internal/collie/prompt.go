@@ -38,6 +38,7 @@ func (h *Herdr) promptWithMode(ctx context.Context, target, text, eventProbe str
 	if !strings.Contains(pane, ":") {
 		pane = h.paneOfName(ctx, target)
 	}
+	ctx = forAgent(ctx, pane)
 	var mark promptMark
 	if checkLog == nil {
 		mark = h.logMark(ctx, pane)
