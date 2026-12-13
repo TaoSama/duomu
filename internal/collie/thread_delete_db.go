@@ -33,11 +33,13 @@ func readThreadDeleteSnapshot(db interface {
 // cancelThreadDraftsTx settles pending continuation drafts whose destination
 // thread is being deleted and ignores their queued draft trigger when it has
 // not been delivered yet. Terminal drafts stay readable by their draft ID.
-func cancelThreadDraftsTx(tx *sql.Tx, thread string, now time.Time) (triggerIDs []string, err error) {
+// It returns the canceled draft IDs and ignored trigger IDs for in-memory
+// reconciliation after the transaction commits.
+func cancelThreadDraftsTx(tx *sql.Tx, thread string, now time.Time) (draftIDs, triggerIDs []string, err error) {
 	rows, err := tx.Query(`SELECT id, data FROM inbox_drafts
 		WHERE status='pending' AND json_extract(data, '$.continuation.thread')=?`, thread)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	type pendingDraft struct {
 		id     string
@@ -48,17 +50,17 @@ func cancelThreadDraftsTx(tx *sql.Tx, thread string, now time.Time) (triggerIDs 
 		var id, data string
 		if err := rows.Scan(&id, &data); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		var stored storedInboxDraft
 		if err := json.Unmarshal([]byte(data), &stored); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		drafts = append(drafts, pendingDraft{id, stored})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows.Close()
 	for _, draft := range drafts {
@@ -70,11 +72,12 @@ func cancelThreadDraftsTx(tx *sql.Tx, thread string, now time.Time) (triggerIDs 
 		stored.SettledAt = now.Unix()
 		encoded, err := json.Marshal(stored)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if _, err := tx.Exec(`UPDATE inbox_drafts SET status='error', data=? WHERE id=?`, string(encoded), draft.id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		draftIDs = append(draftIDs, draft.id)
 		if stored.Trigger == "" {
 			continue
 		}
@@ -83,7 +86,7 @@ func cancelThreadDraftsTx(tx *sql.Tx, thread string, now time.Time) (triggerIDs 
 		if err := loadRows(tx, `SELECT data FROM triggers WHERE id=? AND status='queued'`, func(t *Trigger) {
 			trigger, found = *t, true
 		}, stored.Trigger); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !found || len(trigger.Deliveries) > 0 {
 			continue
@@ -91,10 +94,10 @@ func cancelThreadDraftsTx(tx *sql.Tx, thread string, now time.Time) (triggerIDs 
 		triggerIDs = append(triggerIDs, stored.Trigger)
 		trigger.Status = "ignored"
 		if err := writeTrigger(tx, &trigger); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return triggerIDs, nil
+	return draftIDs, triggerIDs, nil
 }
 
 func deleteThreadRows(tx *sql.Tx, id string, affectedTopics, affectedFiles map[string]bool) ([]string, []OutboxItem, error) {

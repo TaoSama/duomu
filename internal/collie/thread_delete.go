@@ -116,7 +116,15 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	closed := sp.closedThreadPanes(ctx, requested)
 
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
+	var canceledDraftIDs []string
+	defer func() {
+		sp.mu.Unlock()
+		// Drop settled drafts from the ext host cache after releasing sp.mu so
+		// the lock order stays draftMu -> sp.mu.
+		if len(canceledDraftIDs) > 0 && sp.s != nil && sp.s.ext != nil {
+			sp.s.ext.invalidateDrafts(canceledDraftIDs)
+		}
+	}()
 	result := threadDeleteResult{Deleted: []string{}, Missing: []string{}}
 	if err := sp.checkThreadDeleteTimersLocked(requested); err != nil {
 		return result, err
@@ -229,10 +237,11 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		for _, entryID := range entries {
 			entryIDs[entryID] = true
 		}
-		triggerIDs, err := cancelThreadDraftsTx(tx, id, sp.now())
+		draftIDs, triggerIDs, err := cancelThreadDraftsTx(tx, id, sp.now())
 		if err != nil {
 			return result, err
 		}
+		canceledDraftIDs = append(canceledDraftIDs, draftIDs...)
 		canceledDraftTriggers = append(canceledDraftTriggers, triggerIDs...)
 	}
 	if err := removeDeletedWorkerLinks(tx, workers, affectedTopics); err != nil {

@@ -470,6 +470,58 @@ func TestDraftContinuationDiesWithDeletedThread(t *testing.T) {
 	}
 }
 
+// A thread recreated with the same ID after deletion must not let a stale
+// in-memory draft settle: the database pending state is the precondition.
+func TestDraftSettlementRequiresPersistedPendingAfterThreadRecreate(t *testing.T) {
+	sp, h, fake := newDraftRouterTest(t)
+	c := InboxConv{ID: "larkx:chat", Ext: larkxID, Chat: "chat", Kind: "group"}
+	putLarkActionConv(t, sp, h, c)
+	thread := c.thread()
+	origin := ingestDraftTestRequest(t, sp, extThreadPrefix+larkxID, thread, "original-message")
+	query := installDraftRouter(t, sp, fake, origin)
+	d := decodeDraftAction(t, callDraftAction(t, sp, query,
+		`{"action":"draft_message","args":{"chat":"chat"},"re":"`+origin.ID+`"}`, time.Second))
+
+	reopened := reopenDraftHub(t, sp)
+	rh := reopened.s.ext
+	rh.advanceActionDrafts(time.Now())
+	stale, ok := rh.getDraft(d.ID)
+	if !ok || stale.Status != "pending" {
+		t.Fatalf("restored draft: %+v %v", stale, ok)
+	}
+
+	if _, err := reopened.deleteThreads(t.Context(), []string{thread}, nil); err != nil {
+		t.Fatalf("delete thread: %v", err)
+	}
+	// A new event recreates the same thread ID in memory and the database.
+	reopened.Ingest("system", thread, "", "recreated thread", "", "", "")
+	if reopened.st.Threads[thread] == nil {
+		t.Fatal("thread was not recreated")
+	}
+
+	// Simulate a stale in-memory pending copy surviving the invalidation.
+	rh.draftMu.Lock()
+	rh.drafts[d.ID] = stale
+	rh.draftMu.Unlock()
+
+	if accepted := rh.completeDraft(d.ID, "late settlement", ""); accepted {
+		t.Fatal("stale cached draft was allowed to settle")
+	}
+	if receipts := draftReceipts(t, reopened, d.ID); len(receipts) != 0 {
+		t.Fatalf("recreated thread received a stale receipt: %+v", receipts)
+	}
+	rh.draftMu.Lock()
+	_, cached := rh.drafts[d.ID]
+	rh.draftMu.Unlock()
+	if cached {
+		t.Fatal("stale in-memory draft was not dropped")
+	}
+	var status string
+	if err := reopened.db.QueryRow(`SELECT status FROM inbox_drafts WHERE id=?`, d.ID).Scan(&status); err != nil || status != "error" {
+		t.Fatalf("persisted draft status=%q, %v", status, err)
+	}
+}
+
 func TestDedicatedDraftReceipts(t *testing.T) {
 	for _, result := range []string{"success", "failure", "timeout"} {
 		t.Run(result, func(t *testing.T) {
