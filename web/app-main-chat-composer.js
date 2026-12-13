@@ -227,7 +227,12 @@ collieApp.register(function* (shared) {
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); (0, shared.dismissPending)(dis.dataset.dismiss); return; }
     const unpin = ev.target.closest("[data-unpin]");
-    if (unpin) { ev.preventDefault(); ev.stopPropagation(); (0, shared.togglePin)(unpin.dataset.unpin, false); return; }
+    if (unpin) {
+      ev.preventDefault(); ev.stopPropagation();
+      if (typeof shared.leaderPinIntent === "function") void shared.leaderPinIntent(unpin.dataset.unpin, false);
+      else (0, shared.togglePin)(unpin.dataset.unpin, false);
+      return;
+    }
     if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); shared.pendingOpen = !shared.pendingOpen; (0, shared.renderPendingBar)(); return; }
     const go = ev.target.closest("[data-goto-pending]");
     if (go) { ev.preventDefault(); (0, shared.jumpToEntry)(go.dataset.gotoPending); return; }

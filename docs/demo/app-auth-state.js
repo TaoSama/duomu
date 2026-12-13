@@ -26,6 +26,7 @@ collieApp.register(function* (shared) {
 
   // ───────────────────────────── auth
   let loginError = null;
+  let leaderPinBaseline = true;
   function setLoginError(next = null) {
     loginError = next;
     renderLoginError();
@@ -287,6 +288,8 @@ collieApp.register(function* (shared) {
       const previousRevision = Number(sup.chat_revision) || 0;
       const follow = view === "collie" && !shared.jumpPinned && (0, shared.superAtBottom)();
       sup = (0, shared.normSup)(JSON.parse(e.data));
+      shared.syncLeaderPins?.(sup, { firstFrame: leaderPinBaseline });
+      leaderPinBaseline = false;
       const nextRevision = Number(sup.chat_revision) || 0;
       if (nextRevision > previousRevision) {
         shared.chatHistoryRevisionChanged?.();

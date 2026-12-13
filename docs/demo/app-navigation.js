@@ -386,6 +386,7 @@ collieApp.register(function* (shared) {
       (0, shared.closeRun)();
     }
     shared.view = next; shared.current = next === "ext" ? null : id;
+    shared.leaderPinViewChange?.(next);
     if (next === "pane" || next === "ext") shared.lastSideRow = id || "";
     if (next !== "auto") shared.memReveal = "";
     else if (id?.startsWith("memory?")) {

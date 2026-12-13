@@ -46,6 +46,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
       return { entries: [], workbench: hash.startsWith("#/wb") };
     },
     sup: null, normSup: (data) => data,
+    syncLeaderPins() {},
     applyWorkbench() {
       if (context.view === "wb" && context.sup.workbench === true && context.taskAuthenticated) context.completedTasksRequested = true;
     },
