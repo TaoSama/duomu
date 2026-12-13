@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	leaderActivationWindow = 45 * time.Second
-	leaderReadyWindow      = 2 * time.Minute
+	leaderActivationWindow       = 45 * time.Second
+	leaderReadyWindow            = 2 * time.Minute
+	leaderUncertainRecheckEvery  = 5 * time.Second
+	leaderUncertainRecheckWindow = 5 * time.Minute
 )
 
 func (sp *Super) tickLeaders(ctx context.Context) {
@@ -59,8 +61,28 @@ func (sp *Super) tickLeaders(ctx context.Context) {
 		case "creating", "booting", "ready", "activating", "stopping", "cleanup":
 			sp.leaders.busy[id] = true
 			go sp.advanceLeader(ctx, run)
+		case "uncertain":
+			now := time.Now()
+			if !sp.leaderRecheckDueLocked(run, now) {
+				continue
+			}
+			if sp.leaders.recheckAt == nil {
+				sp.leaders.recheckAt = map[string]time.Time{}
+			}
+			sp.leaders.recheckAt[id] = now.Add(leaderUncertainRecheckEvery)
+			sp.leaders.busy[id] = true
+			go sp.advanceLeader(ctx, run)
 		}
 	}
+}
+
+func (sp *Super) leaderRecheckDueLocked(run leaderRun, now time.Time) bool {
+	if run.State != "uncertain" || run.Pane == "" || run.SentAt.IsZero() ||
+		now.Sub(run.SentAt) > leaderUncertainRecheckWindow {
+		return false
+	}
+	next := sp.leaders.recheckAt[run.ID]
+	return next.IsZero() || !now.Before(next)
 }
 
 func (sp *Super) advanceLeader(ctx context.Context, run leaderRun) {
@@ -74,7 +96,7 @@ func (sp *Super) advanceLeader(ctx context.Context, run leaderRun) {
 		sp.recoverLeaderWorkspace(ctx, run)
 	case "ready":
 		sp.activateLeader(ctx, run)
-	case "activating":
+	case "activating", "uncertain":
 		sp.reconcileLeader(ctx, run)
 	case "stopping":
 		sp.closeLeader(ctx, run)
@@ -342,6 +364,11 @@ func (sp *Super) reconcileLeader(ctx context.Context, run leaderRun) {
 	if ok && leaderNativeEvidence(run, screen) > run.NativeEvidence {
 		run.State, run.Evidence = "running", "已收到原生回执"
 		sp.updateLeader(run, "native", "confirmed")
+		return
+	}
+	// Uncertain runs are only re-read for a late receipt. Repeatedly saving the
+	// same timeout would write an operation and notify subscribers every tick.
+	if run.State == "uncertain" {
 		return
 	}
 	if time.Since(run.SentAt) >= leaderActivationWindow {

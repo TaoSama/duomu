@@ -91,12 +91,13 @@ type leaderBook struct {
 	settings  leaderSettings
 	runs      map[string]leaderRun
 	busy      map[string]bool
+	recheckAt map[string]time.Time
 	observeAt time.Time
 	observing map[string]bool
 }
 
 func loadLeaderBook(db *sql.DB) (leaderBook, error) {
-	b := leaderBook{runs: map[string]leaderRun{}, busy: map[string]bool{}, observing: map[string]bool{}}
+	b := leaderBook{runs: map[string]leaderRun{}, busy: map[string]bool{}, recheckAt: map[string]time.Time{}, observing: map[string]bool{}}
 	var data string
 	switch err := db.QueryRow(`SELECT v FROM kv WHERE k = 'experimental_leader_mode'`).Scan(&data); err {
 	case nil:
@@ -160,6 +161,9 @@ func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entr
 	}
 	if run != nil {
 		sp.leaders.runs[run.ID] = *run
+		if run.State != "uncertain" {
+			delete(sp.leaders.recheckAt, run.ID)
+		}
 	}
 	for _, e := range entries {
 		sp.appendEntryLocked(e)
