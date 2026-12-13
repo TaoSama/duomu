@@ -20,6 +20,9 @@ const MIME = {
 const leader = [{
   id: "leader-nav", state: "running", primitive: "/goal",
   title: "Leader navigation fixture", card: "e109", pane: "w2:p1@macbook", machine_name: "devbox",
+}, {
+  id: "leader-nav-next", state: "running", primitive: "/loop",
+  title: "Second Leader navigation fixture", card: "e110", pane: "w2:p1@macbook", machine_name: "devbox",
 }];
 
 async function startDemo() {
@@ -88,6 +91,51 @@ async function capture(page, cdp, output, label, steps) {
   return step;
 }
 
+async function assertModifiedChatClick(page) {
+  const link = '#task-panel a[href="#/collie?entry=e109"]';
+  const url = page.url();
+  const openedPromise = page.context().waitForEvent("page", { timeout: 5000 });
+  await page.click(link, { modifiers: ["Control"] });
+  const opened = await openedPromise;
+  await opened.waitForLoadState("domcontentloaded");
+  assert.equal(page.url(), url, "Ctrl+click leaves the source Leader detail unchanged");
+  assert.ok(opened.url().includes("#/collie?entry=e109"), "Ctrl+click opens the conversation in a new tab");
+  await opened.close();
+}
+
+async function exerciseNestedTaskPanel(page, cdp, output, steps, chat) {
+  const narrow = await page.evaluate(() => matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)").matches);
+  await page.click("#task-btn");
+  await page.waitForFunction(() => !document.querySelector("#task-panel")?.hidden);
+  const reopened = await capture(page, cdp, output, "nested-task-list", steps);
+  if (narrow) {
+    assert.equal(reopened.cdpIndex, chat.cdpIndex + 1, "nested task list owns a real history step");
+    assert.equal(reopened.state?.taskPanel?.layer, reopened.state?.collieIdx);
+  }
+  await page.evaluate(() => { window.__leaderPanelNoReload = true; });
+  await page.click("#task-btn");
+  await page.waitForFunction(() => document.querySelector("#task-panel")?.hidden && window.__leaderPanelNoReload);
+  const closed = await capture(page, cdp, output, "nested-task-closed", steps);
+  assert.equal(closed.hash, chat.hash, "closing the nested task panel stays in the Leader conversation");
+  assert.equal(closed.cdpIndex, chat.cdpIndex);
+
+  await page.click("#task-btn");
+  await page.click("#tp-tab-active");
+  await page.click("[data-leader-open=leader-nav]");
+  await capture(page, cdp, output, "nested-leader-detail", steps);
+  await page.click("[data-leader-back]");
+  await page.waitForFunction(() => !document.querySelector("#task-panel")?.hidden && !document.querySelector("[data-leader-back]"));
+  await page.click("[data-leader-open=leader-nav-next]");
+  await page.click('#task-panel a[href="#/collie?entry=e110"]');
+  await page.waitForFunction(() => location.hash === "#/collie?entry=e110" && document.querySelector("#task-panel")?.hidden);
+  const switched = await capture(page, cdp, output, "nested-second-chat", steps);
+  assert.equal(switched.state?.leaderChat, true);
+  await page.evaluate(() => history.back());
+  await page.waitForFunction(() => location.hash === "#/collie?entry=e109" && document.querySelector("#task-panel")?.hidden);
+  const returned = await capture(page, cdp, output, "nested-original-chat", steps);
+  assert.equal(returned.cdpIndex, chat.cdpIndex, "Back from the second conversation restores the original Leader chat");
+}
+
 async function openLeaderPages(page, cdp, output) {
   const steps = [];
   const before = await capture(page, cdp, output, "before-task", steps);
@@ -95,6 +143,15 @@ async function openLeaderPages(page, cdp, output) {
   await page.click("#tp-tab-active");
   await page.click("[data-leader-open=leader-nav]");
   await capture(page, cdp, output, "leader-detail", steps);
+  if (!legacy) {
+    await assertModifiedChatClick(page);
+    if (await page.locator("#task-panel").isHidden()) {
+      await page.click("#task-btn");
+      await page.click("#tp-tab-active");
+      await page.click("[data-leader-open=leader-nav]");
+    }
+    await capture(page, cdp, output, "modified-click-source", steps);
+  }
   await page.click('#task-panel a[href="#/collie?entry=e109"]');
   await page.waitForFunction(() => location.hash === "#/collie?entry=e109");
   const chat = await capture(page, cdp, output, "leader-chat", steps);
@@ -105,6 +162,14 @@ async function openLeaderPages(page, cdp, output) {
   await page.waitForFunction(() => history.state?.file?.path?.includes("internal/orders/list.go"));
   await page.waitForFunction(() => document.querySelector("#fv-body")?.textContent.includes("package orders"));
   const second = await capture(page, cdp, output, "second-preview", steps);
+  if (!legacy) {
+    await page.locator("[data-fv-close]:visible").last().click();
+    await page.waitForFunction(() => !document.querySelector("#app")?.classList.contains("has-file") && history.state?.file === null);
+    const closed = await capture(page, cdp, output, "preview-closed", steps);
+    assert.equal(closed.cdpIndex, second.cdpIndex, "explicit preview close stays on the same history entry");
+    assert.equal(closed.state?.leaderChat, true);
+    await exerciseNestedTaskPanel(page, cdp, output, steps, chat);
+  }
   return { steps, before, chat, first, second };
 }
 
@@ -145,7 +210,7 @@ test("Leader task conversation pages stay out of Back history", { skip: !playwri
         await instrument(page);
         const cdp = await context.newCDPSession(page);
         await page.goto(`${origin}/#/collie`, { waitUntil: "domcontentloaded" });
-        await page.waitForFunction(() => window.__leaderTestShared?.sup?.leaders?.length === 1);
+        await page.waitForFunction(() => window.__leaderTestShared?.sup?.leaders?.length === 2);
         const { steps, before, chat, first, second } = await openLeaderPages(page, cdp, output);
         const expectedLength = legacy ? chat.length + 2 : chat.length;
         assert.equal(first.length, legacy ? chat.length + 1 : chat.length, `${label} first preview history`);

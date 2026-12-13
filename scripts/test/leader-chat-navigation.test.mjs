@@ -84,6 +84,77 @@ test("ordinary conversations keep one history entry per preview", () => {
   assert.equal(env.history.state.leaderChat, undefined);
 });
 
+test("Leader task panels and status overlays retain their own history steps", () => {
+  for (const layer of [{ taskPanel: { layer: 2 } }, { hs: "usage" }, { quickView: { at: 1 } }]) {
+    const { env, entries, counts } = fixture(true);
+    env.layerStep(layer);
+    assert.equal(env.navCur, 2);
+    assert.equal(entries.length, 3);
+    assert.equal(counts.push, 1);
+    assert.equal(counts.replace, 0);
+    assert.equal(env.history.state.leaderChat, true);
+  }
+});
+
+test("delivery close stays in a Leader conversation without consuming its entry", () => {
+  const env = {
+    navCur: 1, taskAuthenticated: true, location: { hash: "#/collie?entry=e1" },
+    narrow: () => true, clearDeliveryLink() {}, backCount: 0,
+    layerStep(state) {
+      state.delivery.start = env.navCur;
+      env.history.state = { ...env.history.state, ...state };
+    },
+    history: {
+      state: { collieIdx: 1, leaderChat: true },
+      replaceState(state) { env.history.state = state; },
+      back() { env.backCount++; env.navCur--; env.history.state = { collieIdx: 0 }; env.syncDeliveryLayer(null); },
+    },
+    taskDelivery: {
+      open(_path, _title, _panel, close) { env.close = close; },
+      reset() { env.close = null; },
+    },
+  };
+  vm.createContext(env);
+  vm.runInContext(section("  let deliveryLayer", "  function clearDeliveryLink("), env);
+  for (let open = 0; open < 2; open++) {
+    env.openTaskDelivery("tasks/review.md", "Review", {});
+    assert.equal(env.history.state.delivery.start, 1);
+    env.close();
+    assert.equal(env.navCur, 1);
+    assert.equal(env.backCount, 0);
+    assert.equal(env.history.state.delivery, undefined);
+    assert.equal(env.history.state.leaderChat, true);
+    assert.equal(env.close, null);
+  }
+});
+
+test("a delivery deep link closes back to its replaced Leader conversation", async () => {
+  const hash = "#/collie?delivery=tasks%2Freview.md";
+  const env = {
+    navCur: 1, navHash: hash, navTrail: new Map(), location: { hash }, normHash: (h) => h,
+    deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "tasks/review.md",
+    taskAuthenticated: true, findDeliveryTitle: async () => "Review", narrow: () => true,
+    deliveryVisit: null, prevHistoryHash: () => "#/collie", toggleTaskPanel() {}, toast() {}, backCount: 0, routes: 0,
+    route() { env.routes++; },
+    history: {
+      state: { collieIdx: 1, leaderChat: true, leaderChatHash: "#/collie?entry=e1" },
+      replaceState(state, _unused, next) { env.history.state = state; if (next !== undefined) env.location.hash = next; },
+      back() { env.backCount++; env.navCur--; env.location.hash = "#/collie"; },
+    },
+    taskDelivery: { reset() {}, open(_path, _title, _panel, close) { env.close = close; } },
+  };
+  vm.createContext(env);
+  vm.runInContext(section("  function replaceHash(", "  function pushHash("), env);
+  vm.runInContext(section("  function clearDeliveryLink(", "  function route()"), env);
+  await env.syncDeliveryLink(hash);
+  env.close();
+  assert.equal(env.backCount, 0);
+  assert.equal(env.navCur, 1);
+  assert.equal(env.location.hash, "#/collie?entry=e1");
+  assert.equal(env.routes, 1);
+  assert.equal(env.history.state.leaderChat, true);
+});
+
 test("only Leader conversations turn programmatic hash navigation into replacement", () => {
   const leader = fixture(true);
   leader.env.followHash("#/p/w1%3Ap1");

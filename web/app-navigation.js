@@ -103,8 +103,8 @@ collieApp.register(function* (shared) {
     }
     return "#/";
   }
-  // Panels normally add history. Leader conversations from the task panel
-  // replace one entry so Back returns to the page before the panel.
+  // Conversation page layers opened from a Leader chat replace one entry;
+  // task panels and status overlays keep their own Back behavior.
   function layerStep(add) {
     const app = (0, shared.$)("#app").classList, st = { ...(history.state || {}) };
     if (!app.contains("has-file")) delete st.file;
@@ -120,7 +120,7 @@ collieApp.register(function* (shared) {
     const prev = navHash;
     discardForwardFiles();
     for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
-    if (st.leaderChat) {
+    if (st.leaderChat && (add.file || add.run || add.reader || add.delivery || add.overlays)) {
       // These values otherwise point at the entry a push would have created.
       if (add.file || add.delivery) (add.file || add.delivery).start = navCur;
       if (add.run || add.reader) add[add.run ? "runStart" : "readerStart"] = navCur;
@@ -153,7 +153,6 @@ collieApp.register(function* (shared) {
     e.preventDefault();
     followHash(a.getAttribute("href"));
   });
-
   const collieEntryLink = /^#\/collie\?entry=(e\d+)$/;
   const { deliveryLink, deliveryPath } = collieTaskDelivery;
   let deliveryVisit = null;
@@ -176,7 +175,9 @@ collieApp.register(function* (shared) {
     if (!layer) return;
     const { path, title, panelState, start } = layer;
     void shared.taskDelivery.open(path, title, panelState, () => {
-      if (navCur === start && history.state?.delivery?.start === start) history.back();
+      if (navCur !== start || history.state?.delivery?.start !== start) return;
+      if (!history.state?.leaderChat) { history.back(); return; }
+      history.replaceState({ ...history.state, delivery: undefined }, ""); syncDeliveryLayer(null);
     });
   }
   function clearDeliveryLink(keepHash = false) {
@@ -197,8 +198,8 @@ collieApp.register(function* (shared) {
         (0, shared.toggleTaskPanel)(true);
         (0, shared.toast)(error, "attn");
       }
-      const prev = prevHistoryHash();
-      if (prev === "#/collie" || (!error && prev && (0, shared.narrow)())) history.back();
+      if (history.state?.leaderChat) { deliveryVisit = null; replaceHash(history.state.leaderChatHash || "#/collie"); route(); return; }
+      const prev = prevHistoryHash(); if (prev === "#/collie" || (!error && prev && (0, shared.narrow)())) history.back();
       else clearDeliveryLink();
     };
     const path = deliveryPath(hash);
@@ -425,7 +426,6 @@ collieApp.register(function* (shared) {
     const saved = quickSaved
       || (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
       || (next === "collie" || next === "auto" || next === "devices" || next === "prefs" || next === "changelog" || next === "file" ? shared.scrollByRoute?.get(nextKey) : null);
-
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");

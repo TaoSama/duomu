@@ -140,7 +140,7 @@ collieApp.register(function* (shared) {
 
   document.addEventListener("click", async (event) => {
     const chat = event.target.closest('a[href^="#/collie?entry="]');
-    if (chat && chat.closest("#task-panel")) {
+    if (chat && chat.closest("#task-panel") && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       event.stopPropagation();
       shared.openLeaderChat(chat.getAttribute("href"));

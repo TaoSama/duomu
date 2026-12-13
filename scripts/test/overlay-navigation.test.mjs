@@ -266,6 +266,7 @@ test("Leader chat replaces the mobile task steps and returns before the panel", 
   env.openLeaderChat("#/collie?entry=e1");
   assert.equal(env.navCur, 1);
   assert.equal(env.history.state.leaderChat, true);
+  assert.equal(env.history.state.leaderChatHash, "#/collie?entry=e1");
   assert.equal(env.history.state.taskPanel, undefined);
   assert.equal(env.taskPanel.hidden, true);
   env.history.go(-1);
