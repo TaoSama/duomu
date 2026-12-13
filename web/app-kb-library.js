@@ -37,9 +37,10 @@ collieApp.register(function* (shared) {
   // Background mutations (visibility/restore) must keep the open archive
   // selected even when it sits outside the current kind filter or entry
   // window; only an explicit filter switch or a delete lets the selection move.
-  async function refreshEntries({ preserveSelection = false } = {}) {
+  async function refreshEntries({ preserveSelection = false, isCurrent } = {}) {
     const st = h().state;
     const data = await h().api.entries(st.kindFilter);
+    if (isCurrent && !isCurrent()) return st.entries;
     st.entries = data.entries || [];
     st.entriesLoaded = true;
     if (!preserveSelection && !st.entries.some((e) => e.object_id === st.selectedId)) {
@@ -190,7 +191,7 @@ collieApp.register(function* (shared) {
     else host.innerHTML = renderGroups(st.entries, st.selectedId);
   }
 
-  async function ensureSelection() {
+  function ensureSelection() {
     const st = h().state;
     // An explicit cross-surface choice (knowledge map jump) is authoritative
     // even when the id is outside the loaded window or current kind filter;
@@ -204,7 +205,7 @@ collieApp.register(function* (shared) {
     return st.selectedId;
   }
 
-  async function renderKBLibrary() {
+  async function renderKBLibrary(isCurrent = h().beginRender()) {
     const st = h().state;
     const t = h().tt;
     const body = shared.$("#auto-body");
@@ -213,15 +214,17 @@ collieApp.register(function* (shared) {
     if (!keepDrill) st.mobileDetail = false;
     if (!st.entriesLoaded) {
       try {
-        await refreshEntries();
+        await refreshEntries({ isCurrent });
       } catch (err) {
+        if (!isCurrent()) return;
         body.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>
           <button type="button" class="btn small primary" data-kb-reload>${esc(h().tt("kb.retry", "重试"))}</button></div>`;
-        shared.$("[data-kb-reload]")?.addEventListener("click", () => void renderKBLibrary());
+        body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void shared.openKB());
         return;
       }
     }
-    const selectedID = await ensureSelection();
+    if (!isCurrent()) return;
+    const selectedID = ensureSelection();
     body.innerHTML = `<div class="kb-shell" id="kb-shell">
       <section class="kb-list-col" aria-label="${esc(t("kb.navTitle", "知识库"))}">
         ${listTopHTML()}

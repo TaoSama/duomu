@@ -16,6 +16,7 @@
 }
 .kb-map-canvas-inner { display: flex; align-items: center; justify-content: center; min-width: 100%; min-height: 100%; padding: 24px 24px 64px; }
 .kb-map-canvas-inner svg { display: block; width: auto; height: auto; flex: none; }
+.kb-map-canvas-inner > svg { stroke: none; }
 .kb-map-zoom {
   position: absolute; left: 14px; bottom: 14px; z-index: 4;
   display: inline-flex; align-items: center; gap: 2px; padding: 4px;
@@ -57,7 +58,7 @@
 /* The visible disc stays 18px; the transparent hit circle only grows on
    coarse pointers so touch targets reach 44px without changing desktop look. */
 .mm-toggle-hit { r: 16px; }
-.mm-box { fill: var(--bg); stroke: var(--line-2); }
+.mm-box { fill: var(--bg); }
 .mm-root { fill: var(--accent); stroke: none; }
 .mm-root-text { fill: var(--on-accent); }
 .mm-edge { fill: none; stroke-opacity: .55; }

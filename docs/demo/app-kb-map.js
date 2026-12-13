@@ -89,7 +89,7 @@ collieApp.register(function* (shared) {
     return `<path class="mm-edge" d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" stroke="var(${tone})" stroke-width="${width}"/>`;
   }
 
-  async function renderKBMap() {
+  async function renderKBMap(isCurrent = h().beginRender()) {
     const st = h().state;
     const body = shared.$("#auto-body");
     body.classList.add("kb-full");
@@ -119,24 +119,29 @@ collieApp.register(function* (shared) {
     if (!st.map.snapshot) {
       try {
         const data = await h().api.tree();
+        if (!isCurrent()) return;
         st.map.snapshot = { nodes: data.nodes || [], tree: data.tree || {} };
       } catch (err) {
-        shared.$("#kb-map-inner").innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
+        if (!isCurrent()) return;
+        const inner = shared.$("#kb-map-inner");
+        if (!inner) return;
+        inner.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${ico("circle-alert")}</div><h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
         bindDelegated();
         return;
       }
     }
     drawCanvas();
     await drawInspector();
-    bindDelegated();
+    if (isCurrent()) bindDelegated();
   }
 
   function drawCanvas() {
     const st = h().state;
+    const inner = shared.$("#kb-map-inner");
+    if (!inner || !st.map.snapshot) return;
     const { nodes, tree } = st.map.snapshot;
     const layout = computeLayout(nodes, tree, st.map.collapsed, st.map.mode);
     st.map._layout = layout;
-    const inner = shared.$("#kb-map-inner");
     if (!layout.visible.length) {
       inner.innerHTML = `<div class="kb-empty">${ico("network")}<h3>${esc(h().tt("kb.mapEmpty", "还没有可展开的项目或知识主题。"))}</h3></div>`;
       return;
@@ -182,8 +187,8 @@ collieApp.register(function* (shared) {
       }
     }
     const hubSelected = st.map.selected === "root";
-    boxes += `<g class="mm-node" data-kb-map-select="root" transform="translate(${layout.hub.x - 52},${layout.hub.y - 52})">
-      <circle class="mm-root" r="52" stroke="${hubSelected ? "var(--info)" : "none"}" stroke-width="3"/>
+    boxes += `<g class="mm-node" data-kb-map-select="root" transform="translate(${layout.hub.x},${layout.hub.y})">
+      <circle class="mm-root" r="${HUB_R}" stroke="${hubSelected ? "var(--info)" : "none"}" stroke-width="3"/>
       <text class="mm-root-text" y="-4" text-anchor="middle" font-size="15" font-weight="600">${esc(h().tt(st.map.mode === "topics" ? "kb.mapViewTopics" : "kb.mapViewTree", ""))}</text>
       <text class="mm-root-text" y="17" text-anchor="middle" font-size="11" fill-opacity=".78">${layout.visible.length}</text></g>`;
     // --mm-zoom lets the touch hit circle compensate for the whole-SVG scale
@@ -194,7 +199,7 @@ collieApp.register(function* (shared) {
   async function drawInspector() {
     const st = h().state;
     const host = shared.$("#kb-map-inspector");
-    if (!host) return;
+    if (!host || !st.map.snapshot) return;
     // The inspector is a bottom sheet on phones; keep its open class in sync
     // with the selection even when only the inner HTML is re-rendered.
     const sheetOpen = st.map.sheet && st.map.selected !== "root" && !!st.map.selected;
@@ -265,7 +270,7 @@ collieApp.register(function* (shared) {
     if (delegated) return;
     delegated = true;
     document.addEventListener("click", (ev) => {
-      if (!shared.$("#kb-map-canvas")) return;
+      if (!h().hashWantsMap() || !shared.$("#kb-map-canvas")) return;
       const st = h().state;
       const toggle = ev.target.closest?.("[data-kb-map-toggle]");
       if (toggle && toggle.closest("#kb-map-inner")) {
@@ -330,7 +335,7 @@ collieApp.register(function* (shared) {
       }
     });
     document.addEventListener("change", (ev) => {
-      if (!shared.$("#kb-map-canvas")) return;
+      if (!h().hashWantsMap() || !shared.$("#kb-map-canvas")) return;
       const reparent = ev.target.closest?.("#kb-reparent");
       if (!reparent) return;
       const st = h().state;
@@ -347,7 +352,7 @@ collieApp.register(function* (shared) {
             action: { label: t("kb.undo", "撤销"), onClick: async () => {
               await h().api.setParent(node.id, prev);
               st.map.snapshot = null;
-              await renderKBMap();
+              if (h().hashWantsMap()) await renderKBMap();
             } },
           });
           const data = await h().api.tree();
