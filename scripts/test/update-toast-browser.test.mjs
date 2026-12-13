@@ -25,6 +25,8 @@ const SLOW_INSTALL_OBSERVATION_MS = 12_500;
 
 async function serveRelease(t, slow) {
   let build = "old";
+  let failPrecache = false;
+  let workerChecks = 0;
   const precache = Promise.withResolvers();
   const installing = Promise.withResolvers();
   const shell = ["/", "/app-core.js", "/fixture-precache.css"];
@@ -60,6 +62,7 @@ async function serveRelease(t, slow) {
       if (path === "/fixture-release.js") return res.end(releaseScript);
       if (path === "/") return res.end(index.replace("<html ", `<html data-fixture-build="${build}" `));
       if (path === "/sw.js") {
+        workerChecks += 1;
         return res.end(worker.replace('"__BUILD__"', JSON.stringify(build))
           .replace('["__SHELL__"]', JSON.stringify(shell)));
       }
@@ -67,6 +70,10 @@ async function serveRelease(t, slow) {
         if (build === "new") {
           installing.resolve();
           await precache.promise;
+          if (failPrecache) {
+            failPrecache = false;
+            res.statusCode = 500;
+          }
         }
         return res.end("");
       }
@@ -107,6 +114,8 @@ async function serveRelease(t, slow) {
     url: `http://127.0.0.1:${server.address().port}/#/collie`,
     release: () => { build = "new"; },
     allowPrecache: precache.resolve,
+    failNextPrecache: () => { failPrecache = true; },
+    workerChecks: () => workerChecks,
     installing: installing.promise,
     bundleBytes: bundle?.length,
   };
@@ -120,6 +129,18 @@ const scenarios = [
   { name: "shift-reload", width: 1280, height: 850, touch: false, worker: true, bypass: true },
   { name: "slow-mermaid", width: 390, height: 844, touch: true, worker: true, slow: true },
 ];
+
+async function bypassWorker(context, page) {
+  const cdp = await context.newCDPSession(page);
+  const loaded = page.waitForEvent("load");
+  await cdp.send("Page.reload", { ignoreCache: true });
+  await loaded;
+  const bypassed = await page.evaluate(async () => ({
+    hasController: !!navigator.serviceWorker.controller,
+    hasActive: !!(await navigator.serviceWorker.getRegistration())?.active,
+  }));
+  assert.deepEqual(bypassed, { hasController: false, hasActive: true });
+}
 
 test("the update toast reloads the released chat after a tap", { skip: !playwright, timeout: 100_000 }, async (t) => {
   const { chromium } = createRequire(import.meta.url)(playwright);
@@ -156,15 +177,7 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
         await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated", null, { timeout: 8000 });
         assert.equal(navigations.length, 1, "first installation does not reload");
         if (bypass) {
-          const cdp = await context.newCDPSession(page);
-          const loaded = page.waitForEvent("load");
-          await cdp.send("Page.reload", { ignoreCache: true });
-          await loaded;
-          const bypassed = await page.evaluate(async () => ({
-            hasController: !!navigator.serviceWorker.controller,
-            hasActive: !!(await navigator.serviceWorker.getRegistration())?.active,
-          }));
-          assert.deepEqual(bypassed, { hasController: false, hasActive: true });
+          await bypassWorker(context, page);
         } else if (!firstVisit) {
           await page.reload();
         }
@@ -235,4 +248,73 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
       await save("updated");
     });
   }
+  await t.test("two tabs recover from a failed install and offer after either event order", { timeout: 25_000 }, async (subtest) => {
+    const release = await serveRelease(subtest, false);
+    const context = await browser.newContext();
+    subtest.after(() => context.close());
+    const a = await context.newPage();
+    await a.goto(release.url);
+    await a.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+    const b = await context.newPage();
+    await b.goto(release.url);
+    await bypassWorker(context, b);
+    const tabs = [a, b];
+    const navs = new Map();
+    const errors = [];
+    for (const page of tabs) {
+      await page.evaluate(() => window.checkRelease());
+      await page.keyboard.press("Shift");
+      navs.set(page, []);
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("request", (request) => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navs.get(page).push(Date.now());
+      });
+    }
+    await a.evaluate(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      window.failedInstall = new Promise((resolve) => {
+        registration.addEventListener("updatefound", () => {
+          const worker = registration.installing;
+          worker.addEventListener("statechange", () => {
+            if (worker.state === "redundant") resolve();
+          });
+        }, { once: true });
+      });
+    });
+    release.failNextPrecache();
+    release.release();
+    await a.evaluate(() => window.checkRelease());
+    await release.installing;
+    assert.deepEqual(await Promise.all(tabs.map((page) => page.locator("#update-bar").count())), [0, 0]);
+    release.allowPrecache();
+    await a.evaluate(() => window.failedInstall);
+    assert.deepEqual(await Promise.all(tabs.map((page) => page.locator("#update-bar").count())), [0, 0]);
+    assert.deepEqual(await Promise.all(tabs.map((page) => page.locator("html").getAttribute("data-fixture-build"))), ["old", "old"]);
+
+    await a.evaluate(() => window.checkRelease());
+    await b.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+    await a.bringToFront();
+    await a.keyboard.press("Shift");
+    await a.locator("#update-bar").waitFor({ timeout: 5000 });
+    assert.equal(await b.locator("#update-bar").count(), 0, "B has not seen the new build header yet");
+    await b.bringToFront();
+    await b.keyboard.press("Shift");
+    const checksAtTakeover = release.workerChecks();
+    const toastB = b.locator("#update-bar");
+    for (const page of [b, a, b, a, b, a]) await page.evaluate(() => window.checkRelease());
+    await toastB.waitFor({ timeout: 5000 });
+    assert.equal(release.workerChecks(), checksAtTakeover, "same-build headers must not request another worker");
+    for (const [i, page] of tabs.entries()) {
+      const toast = page.locator("#update-bar");
+      assert.deepEqual(navs.get(page), []);
+      if (screenshots) await page.screenshot({ path: join(screenshots, `two-tabs-${i + 1}-offered.png`) });
+      const clickedAt = Date.now();
+      await toast.click();
+      await page.waitForFunction(() => document.documentElement.dataset.fixtureBuild === "new");
+      assert.equal(navs.get(page).length, 1);
+      subtest.diagnostic(`Tab ${i + 1} click to single reload: ${navs.get(page)[0] - clickedAt}ms.`);
+      assert.equal(await toast.count(), 0);
+    }
+    assert.deepEqual(errors, []);
+  });
 });

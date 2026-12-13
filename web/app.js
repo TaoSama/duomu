@@ -256,18 +256,20 @@ collieApp.register(function* (shared) {
     swRegistered = true;
     const sw = navigator.serviceWorker;
     let controller = sw.controller;
-    let initialActive = null;
+    sw.addEventListener("message", (e) => {
+      if (e.data?.type === "web-build" && e.source === sw.controller && e.source.state === "activated") {
+        (0, shared.noteControllerBuild)(e.source, e.data.build);
+      }
+    });
     sw.addEventListener("controllerchange", () => {
       const worker = sw.controller;
       if (!worker || worker === controller) return;
-      // A hard-reloaded tab starts without a controller, even when an older
-      // worker is still active. Its first claim warrants a reload after a
-      // known build change only if the new worker replaced that older one.
-      const needsReload = controller || (initialActive && initialActive !== worker && shared.webBuildChanged);
+      const replacedController = !!controller;
       controller = worker;
-      if (!needsReload) return;
       const offer = () => {
-        if (worker === controller && worker.state === "activated") (0, shared.offerReload)();
+        if (worker !== controller || worker.state !== "activated") return;
+        worker.postMessage({ type: "get-web-build" });
+        if (replacedController) (0, shared.offerReload)();
       };
       if (worker.state === "activated") offer();
       else worker.addEventListener("statechange", offer, { once: true });
@@ -275,10 +277,9 @@ collieApp.register(function* (shared) {
     // Defer build offers while the browser reports its existing registration.
     (0, shared.setSWRegistration)(undefined);
     sw.register("/sw.js").then((registration) => {
-      initialActive = registration?.active;
       (0, shared.setSWRegistration)(registration || null);
       // An existing registration can be reused without checking the network.
-      if (initialActive) return registration.update();
+      if (registration?.active) return registration.update();
     }, (err) => {
       (0, shared.setSWRegistration)(null);
       throw err;

@@ -53,7 +53,7 @@ collieApp.register(function* (shared) {
     get sleep() { return sleep; },
     get noteBuild() { return noteBuild; },
     get webBuild() { return webBuild; },
-    get webBuildChanged() { return latestWebBuild !== webBuild; },
+    get noteControllerBuild() { return noteControllerBuild; },
     get offerReload() { return offerReload; },
     get reloadToLatest() { return reloadToLatest; },
     get hardReload() { return hardReload; },
@@ -228,6 +228,7 @@ collieApp.register(function* (shared) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let webBuild = null;
   let latestWebBuild = null;
+  let controllerBuild = null;
   let touched = false;
   let swRegistration = null;
   let swUpdatePending = false;
@@ -250,6 +251,7 @@ collieApp.register(function* (shared) {
     latestWebBuild = v;
     if (webBuild === null) { webBuild = v; return; }
     if (v === webBuild || swRegistration === undefined) return;
+    if (offerControllerBuild()) return;
     if (!navigator.serviceWorker?.controller && !swRegistration?.active) {
       if (!swRegistration?.installing && !swRegistration?.waiting) offerReload();
       return;
@@ -259,16 +261,27 @@ collieApp.register(function* (shared) {
     swRegistration.update().catch((err) => console.warn("service worker:", err))
       .finally(() => { swUpdatePending = false; });
   }
+  function noteControllerBuild(worker, build) {
+    controllerBuild = { worker, build };
+    offerControllerBuild();
+  }
+  function offerControllerBuild() {
+    // A bypassed tab can learn about the release before or after the new
+    // worker claims it. Match the reported build to the current controller.
+    if (!controllerBuild || latestWebBuild === webBuild || controllerBuild.build !== latestWebBuild ||
+        controllerBuild.worker !== navigator.serviceWorker.controller) return false;
+    offerReload();
+    return true;
+  }
   function setSWRegistration(registration) {
     swRegistration = registration;
     if (registration !== undefined && !registration?.active) noteBuild(latestWebBuild);
   }
   function offerReload() {
-    if (reloading) return;
+    if (reloading || document.getElementById("update-bar")) return;
     if (document.hidden) { reloadDeferredWhileHidden = true; return; }
     const hasDraft = $$("form.composer").some((form) => form._hasDraft?.());
     if (!touched && !shared.fleetUp && !hasDraft && !$$("textarea").some((t) => t.value.trim())) { reloadToLatest(); return; }
-    if (document.getElementById("update-bar")) return;
     const bar = document.createElement("button");
     bar.id = "update-bar"; bar.type = "button";
     labelUpdateBar(bar);

@@ -29,6 +29,10 @@ self.addEventListener("activate", (e) => {
     .then(() => self.clients.claim()));
 });
 
+self.addEventListener("message", (e) => {
+  if (e.data?.type === "get-web-build") e.source.postMessage({ type: "web-build", build: BUILD });
+});
+
 // The cache key a request is answered from, or null to leave it to the
 // network: the page itself (with or without ?pair=…) and the shell's files.
 function shellKey(req) {

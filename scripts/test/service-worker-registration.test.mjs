@@ -9,16 +9,15 @@ const start = app.indexOf("  let swRegistered = false;");
 const end = app.indexOf("\n  // Offline hosts", start);
 assert.ok(start >= 0 && end > start);
 
-async function boot({ controller = null, active = controller, manifest = true, buildChanged = false, takeoverState = "activated" } = {}) {
+async function boot({ controller = null, active = controller, manifest = true, takeoverState = "activated" } = {}) {
   const calls = [];
-  let onControllerChange;
+  const listeners = {};
   let registered = null;
   let onWorkerState;
   const container = {
     controller,
     addEventListener(type, listener) {
-      assert.equal(type, "controllerchange");
-      onControllerChange = listener;
+      listeners[type] = listener;
     },
     async register(path) {
       calls.push(path);
@@ -27,7 +26,8 @@ async function boot({ controller = null, active = controller, manifest = true, b
   };
   vm.runInNewContext(app.slice(start, end) + "\nregisterSW(); registerSW();", {
     navigator: { serviceWorker: container }, isSecureContext: true, console,
-    $: () => manifest, webBuildChanged: buildChanged, offerReload: () => calls.push("offer reload"),
+    $: () => manifest, offerReload: () => calls.push("offer reload"),
+    noteControllerBuild: (_, build) => calls.push(build),
     setSWRegistration: (registration) => { registered = registration; },
   });
   await new Promise((resolve) => setImmediate(resolve));
@@ -35,6 +35,7 @@ async function boot({ controller = null, active = controller, manifest = true, b
     onWorkerState = null;
     const next = {
       state,
+      postMessage(message) { calls.push(message.type); },
       addEventListener(type, listener, options) {
         assert.equal(type, "statechange");
         assert.equal(options.once, true);
@@ -42,45 +43,52 @@ async function boot({ controller = null, active = controller, manifest = true, b
       },
     };
     container.controller = next;
-    onControllerChange?.();
+    listeners.controllerchange?.();
     return next;
   }
   const next = takeOver(takeoverState);
   return {
-    calls, registered, takeOver,
+    calls, registered, takeOver, next,
     finishActivation(state = "activated") { next.state = state; onWorkerState?.(); },
+    reportBuild(source, build) { listeners.message({ source, data: { type: "web-build", build } }); },
   };
 }
 
 test("a cached Collie page checks its existing service worker for updates once and shares the registration", async () => {
   const reg = await boot({ controller: {} });
-  assert.deepEqual(reg.calls, ["/sw.js", "update", "offer reload"]);
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build", "offer reload"]);
   assert.ok(reg.registered, "registerSW must expose the registration to app-core");
   assert.equal(typeof reg.registered.update, "function");
 });
 
 test("a hard refreshed page updates the previous registration without a second reload", async () => {
   const reg = await boot({ active: {} });
-  assert.deepEqual(reg.calls, ["/sw.js", "update"]);
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build"]);
 });
 
 test("a first claim keeps the page open and its next controller offers a reload", async () => {
   const reg = await boot();
-  assert.deepEqual(reg.calls, ["/sw.js"]);
+  assert.deepEqual(reg.calls, ["/sw.js", "get-web-build"]);
   reg.takeOver();
-  assert.deepEqual(reg.calls, ["/sw.js", "offer reload"]);
+  assert.deepEqual(reg.calls, ["/sw.js", "get-web-build", "get-web-build", "offer reload"]);
 });
 
-test("the first claim after bypassing a worker offers a reload for a known newer build", async () => {
-  const reg = await boot({ active: {}, buildChanged: true });
-  assert.deepEqual(reg.calls, ["/sw.js", "update", "offer reload"]);
+test("only the currently activated controller can report a build", async () => {
+  const reg = await boot({ active: {}, takeoverState: "activating" });
+  reg.reportBuild(reg.next, "activating-build");
+  assert.deepEqual(reg.calls, ["/sw.js", "update"]);
+  reg.finishActivation();
+  const current = reg.takeOver();
+  reg.reportBuild(reg.next, "stale-build");
+  reg.reportBuild(current, "current-build");
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build", "get-web-build", "offer reload", "current-build"]);
 });
 
 test("takeover offers the reload only after activation finishes", async () => {
   const reg = await boot({ controller: {}, takeoverState: "activating" });
   assert.deepEqual(reg.calls, ["/sw.js", "update"]);
   reg.finishActivation();
-  assert.deepEqual(reg.calls, ["/sw.js", "update", "offer reload"]);
+  assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build", "offer reload"]);
 });
 
 test("an activating worker that becomes redundant does not offer a reload", async () => {
@@ -90,7 +98,7 @@ test("an activating worker that becomes redundant does not offer a reload", asyn
 });
 
 test("fresh installs and the demo keep their existing registration behavior", async () => {
-  assert.deepEqual((await boot()).calls, ["/sw.js"]);
+  assert.deepEqual((await boot()).calls, ["/sw.js", "get-web-build"]);
   assert.deepEqual((await boot({ manifest: false })).calls, []);
 });
 
@@ -138,7 +146,7 @@ function loadCore({ controller = null, timers = false, registration = undefined,
     clearTimeout: timers ? () => { timerFn = null; } : clearTimeout,
   };
   const api = vm.runInNewContext(
-    coreSlice + "\n;({ noteBuild, offerReload, reloadToLatest, hardReload, setSWRegistration });",
+    coreSlice + "\n;({ noteBuild, noteControllerBuild, offerReload, reloadToLatest, hardReload, setSWRegistration });",
     sandbox,
   );
   if (registration !== undefined) api.setSWRegistration(registration);
@@ -206,6 +214,31 @@ test("a changed build checks the registered worker even when the page bypasses i
   core.api.noteBuild("build-1");
   core.api.noteBuild("build-2");
   assert.equal(updates, 1);
+  assert.equal(core.appended.length, 0);
+  assert.deepEqual(core.reloads, []);
+});
+
+test("a late build header offers a reload only when it matches the controller", () => {
+  let updates = 0;
+  const controller = {};
+  const core = loadCore({ controller, registration: { active: controller, async update() { updates += 1; } } });
+  core.globalListeners.pointerdown();
+  core.api.noteBuild("build-1");
+  core.api.noteControllerBuild(controller, "build-2");
+  assert.equal(core.appended.length, 0, "the first claim needs a matching header");
+  core.api.noteBuild("build-2");
+  core.api.noteBuild("build-2");
+  assert.equal(core.appended.length, 1);
+  assert.equal(updates, 0);
+  core.api.noteBuild("build-3");
+  assert.equal(updates, 1, "another build still gets checked");
+});
+
+test("a hard refresh already on the matching build never offers a second reload", () => {
+  const controller = {};
+  const core = loadCore({ controller });
+  core.api.noteBuild("build-2");
+  core.api.noteControllerBuild(controller, "build-2");
   assert.equal(core.appended.length, 0);
   assert.deepEqual(core.reloads, []);
 });
