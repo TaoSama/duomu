@@ -39,6 +39,25 @@ func TestKBIngressACKDoesNotEraseExpiredPredecessor(t *testing.T) {
 	}
 }
 
+func TestKBIngressDoesNotWaitForForget(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	p := newKBSourceTestRig(t, sp).placement
+	p.ingressMu.Lock()
+	finished := make(chan error, 1)
+	go func() { finished <- p.deliverIngress(t.Context()) }()
+	select {
+	case err := <-finished:
+		p.ingressMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		p.ingressMu.Unlock()
+		<-finished
+		t.Fatal("source deletion stalled the owner heartbeat")
+	}
+}
+
 func TestKBIngressPressureKeepsInboxReferencesAndPausesPayloads(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -222,7 +222,10 @@ func (p *kbPlacement) ingressPage(ctx context.Context) ([]kbIngressDelivery, err
 }
 
 func (p *kbPlacement) deliverIngress(ctx context.Context) error {
-	p.ingressMu.Lock()
+	// A forget request must exclude delivery without delaying the next lease renewal.
+	if !p.ingressMu.TryLock() {
+		return nil
+	}
 	defer p.ingressMu.Unlock()
 	for range kbIngressPagesPerTick {
 		batch, err := p.ingressPage(ctx)
