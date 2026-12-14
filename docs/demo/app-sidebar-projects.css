@@ -184,11 +184,12 @@
 /* Worktree-derived sessions fold under their repository. */
 .derived-group { margin-block: 3px 4px; }
 /* the head lines up with the rows beside it: its icon centers in their 26px
-   glyph column, and the guide line drops from that icon's left edge past its rows */
+   glyph column and its label starts where their titles do; the guide line
+   drops just outside its rows so a hovered or open row never cuts it */
 .derived-group > summary {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   padding: 5px 8px 5px var(--row-px);
   border-radius: calc(7px * var(--round));
   list-style: none;
@@ -209,7 +210,7 @@
   content: "";
   position: absolute;
   inset-block: 0;
-  left: calc(var(--row-px) + (26px - 13px) / 2);
+  left: calc(var(--row-px) - 2px);
   border-left: var(--bw) solid var(--line-2);
 }
 .derived-group .dg-chev {
