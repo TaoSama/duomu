@@ -265,3 +265,46 @@ func TestKBWholeMachineFailedCopyRestoresSource(t *testing.T) {
 		t.Fatalf("retry failed: %+v", p.view.Load())
 	}
 }
+
+func TestKBPlacementPublishIgnoresFreshResponseDetails(t *testing.T) {
+	_, p, _, _, _ := kbTestPlacement(t)
+	owner := func() kbOwnerView {
+		generation := kbGenerationStatus{State: "failed", Failed: 1}
+		generation.Response = &smallModelResponseDetails{Status: "incomplete"}
+		return kbOwnerView{Status: kbStatusOn, Rev: 3, Generation: generation}
+	}
+	p.publish(kbStatusOn, owner())
+	rev := p.view.Load().Rev
+	p.publish(kbStatusOn, owner())
+	if got := p.view.Load().Rev; got != rev {
+		t.Fatalf("rev = %d, want %d after unchanged heartbeat", got, rev)
+	}
+}
+
+func TestKBPlacementOffSkipsIngressPrune(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	p, err := newKBPlacement(sp.s, sp.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec("INSERT INTO kb_source_permit(source,ref,locator,expires_at) VALUES('chat','main','1',1)"); err != nil {
+		t.Fatal(err)
+	}
+	stepKBPlacement(t, p)
+	if got := p.view.Load().Status; got != kbStatusOff {
+		t.Fatalf("status = %q, want off", got)
+	}
+	var permits int
+	if err := sp.db.QueryRow("SELECT COUNT(*) FROM kb_source_permit").Scan(&permits); err != nil {
+		t.Fatal(err)
+	}
+	if permits != 1 {
+		t.Fatalf("permits = %d, want KB off to leave sup.db untouched", permits)
+	}
+	for _, name := range []string{"kb_source_delivery_expires", "kb_source_permit_expires"} {
+		var found string
+		if err := sp.db.QueryRow("SELECT name FROM sqlite_master WHERE type='index' AND name=?", name).Scan(&found); err != nil {
+			t.Fatalf("index %s: %v", name, err)
+		}
+	}
+}

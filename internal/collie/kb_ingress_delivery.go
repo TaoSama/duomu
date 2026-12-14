@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS kb_source_permit (
 	expires_at INTEGER NOT NULL,
 	PRIMARY KEY(source, ref, locator)
 );
+CREATE INDEX IF NOT EXISTS kb_source_delivery_expires ON kb_source_delivery(expires_at);
+CREATE INDEX IF NOT EXISTS kb_source_permit_expires ON kb_source_permit(expires_at);
 `
 
 type kbIngressDelivery struct {

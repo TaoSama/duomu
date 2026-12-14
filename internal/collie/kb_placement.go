@@ -101,6 +101,9 @@ func (p *kbPlacement) save(record kbPlacementRecord) error {
 
 func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 	last := p.view.Load()
+	// Response is a fresh pointer on every local read; it never leaves the owner,
+	// and comparing it would publish a change on every heartbeat.
+	owner.Generation.Response = nil
 	next := &kbPlacementView{kbPlacementRecord: p.record, Status: status, Owner: owner, LeaseUntil: owner.leaseUntil, Rev: last.Rev}
 	if next.Status != last.Status || next.Owner.Rev != last.Owner.Rev || next.Owner.Generation != last.Owner.Generation ||
 		next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
@@ -150,12 +153,12 @@ func (p *kbPlacement) run(ctx context.Context) {
 }
 
 func (p *kbPlacement) step(ctx context.Context) error {
-	if err := p.pruneIngress(ctx); err != nil {
-		return err
-	}
 	if p.record.Stage == kbPlacementInit && p.record.Target == nil && !p.host.sup.kb.currentSettings().Enabled {
 		p.publish(kbStatusOff, kbOwnerView{})
 		return nil
+	}
+	if err := p.pruneIngress(ctx); err != nil {
+		return err
 	}
 	var err error
 	switch p.record.Stage {
