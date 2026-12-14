@@ -71,7 +71,9 @@ function app({ platform = "Linux x86_64", shared: extra = {}, selection = "" } =
     Element, URL, URLSearchParams,
     navigator: { platform },
     location: { href: "https://collie.test/#/collie" },
-    getSelection: () => ({ isCollapsed: !selection }),
+    // `selection` is the element the selected text sits in.
+    getSelection: () => ({ isCollapsed: !selection,
+      containsNode: (node) => { for (let n = selection; n; n = n.parent) if (n === node) return true; return false; } }),
     window: {
       addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
       open: (...args) => opened.push(args),
@@ -187,7 +189,9 @@ test("only web addresses open, and a modifier-drag that selects text is not a cl
     assert.equal(opened, null, url);
     assert.equal(e.prevented, false, url);
   }
-  const selecting = app({ selection: "picked" });
-  assert.equal(selecting.open(body.child("button", { "data-tab-url": "#/auto" })).url, null);
+  const card = body.child("button", { "data-tab-url": "#/auto" });
+  assert.equal(app({ selection: card.child("span", {}) }).open(card).url, null, "a drag across the card");
+  // Text selected elsewhere on the page does not stop a button from opening.
+  assert.equal(app({ selection: body.child("p", {}) }).open(card).url, "https://collie.test/#/auto");
   assert.equal(a.open(body.child("button", { "data-tab-url": "https://team.feishu.cn/docx/D1" })).url, "https://team.feishu.cn/docx/D1");
 });

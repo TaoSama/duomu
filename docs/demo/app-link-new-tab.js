@@ -80,8 +80,10 @@ collieApp.register(function* (shared) {
   }
   function handle(e) {
     if (!newTabClick(e) || !(e.target instanceof Element) || e.target.closest("[contenteditable], input, textarea")) return;
-    // Releasing a modifier-drag that selected text is not a click on a link.
-    if (e.type === "click" && globalThis.getSelection && !getSelection().isCollapsed) return;
+    // Releasing a modifier-drag that selected text on the target is not a click
+    // on it; a selection left elsewhere on the page does not count.
+    const selection = e.type === "click" ? globalThis.getSelection?.() : null;
+    if (selection && !selection.isCollapsed && selection.containsNode(e.target, true)) return;
     // A real link opens in a new tab by itself; only keep the app from also
     // opening it in place.
     const anchor = e.target.closest("a[href]");
