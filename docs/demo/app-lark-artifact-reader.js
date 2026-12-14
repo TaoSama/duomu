@@ -349,7 +349,10 @@
   function setMessageLocator(fn) { messageLocator = fn; }
 
   /* ── inline entry points next to Feishu links in rendered messages ─── */
-  const READABLE_PATH = /^\/(?:docx|docs|sheets|wiki)\//i;
+  // Only the shapes the server reads: one kind segment plus one token.
+  const READABLE_PATH = /^\/(?:docx|sheets|wiki)\/[A-Za-z0-9_-]{1,128}\/?$/i;
+  // The inbox always renders inside #auto-body, also when the workbench hosts it.
+  const inboxHost = document.querySelector("#auto-body");
   let inlineEnabled = false;
   let enhanceQueued = false;
   const enhancedAnchors = new WeakSet();
@@ -364,11 +367,13 @@
 
   function enhanceInline(root) {
     if (!inlineEnabled) return;
-    const scope = root || document.querySelector("#inbox-detail") || document;
-    if (!scope?.querySelectorAll) return;
+    const scope = root || document.querySelector("#inbox-detail");
+    if (!scope) return;
     const anchors = scope.querySelectorAll("a.im-rich-link[href], a.im-link-card[href], a.url[href], .im-content a[href]");
     anchors.forEach((a) => {
       if (enhancedAnchors.has(a) || a.dataset.larkEnhanced === "1") return;
+      // The server verifies the source message only in Feishu (larkx) conversations.
+      if (!a.closest(".conv-card")?.getAttribute("data-conv-id")?.startsWith("larkx:")) return;
       const href = readableLarkHref(a.href || a.getAttribute("href"));
       if (!href) return;
       enhancedAnchors.add(a);
@@ -422,10 +427,10 @@
     openMessage(source);
   }, true);
 
-  if (document.body) {
+  if (inboxHost) {
     enhanceInline();
     const observer = new MutationObserver(scheduleEnhance);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(inboxHost, { childList: true, subtree: true });
   }
 
   // Best-effort check through the existing inbox conversation API when the
