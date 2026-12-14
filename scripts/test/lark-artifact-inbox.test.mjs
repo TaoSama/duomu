@@ -21,6 +21,10 @@ function harness(options = {}) {
     collieApp: { register(fn) { register = fn; } },
     window: {
       collieLarkReader: reader,
+      collieLarkCore: {
+        resolveShareURLs: (res) => ({ browser: res.browser_url }),
+        kindLabel: (kind, t) => kind === "docx" ? t("larkReader.kindDoc", "飞书文档") : "",
+      },
       addEventListener(type, fn) { listeners[type] = fn; },
     },
     document: { querySelector() { return options.node?.() || null; } },
@@ -213,12 +217,13 @@ test("Feishu content opens in the file reader and closes with it", () => {
   const app = el("app"), name = el("fv-name"), pathEl = el("fv-path");
   const body = Object.assign(el("fv-body"), { replaceChildren(node) { node.parentNode = body; } });
   const nodes = { "#app": app, "#fv-body": body, "#fv-name": name, "#fv-path": pathEl };
-  const panes = [], dismissed = [], feedback = [];
+  const panes = [], dismissed = [], feedback = [], bars = [];
   const h = harness({
     shared: {
       $: (sel) => nodes[sel],
       fileSeq: 0, fvCur: {}, quoteSelection: { clear() {} },
-      abortFileLoad() {}, closeFeedbackMenu() {}, syncFileBar() {},
+      abortFileLoad() {}, closeFeedbackMenu() {}, syncFileBar(prefix, opts) { bars.push(opts); },
+      tx: (key, zh) => zh, toast() {}, feedbackContext: () => "collie", loadTargetDefault() {},
       drawFeedback() { feedback.push(h.shared.fvCur); },
       showFilePane(path, fromHistory, options) { panes.push([path, fromHistory, options]); app.classList.add("has-file"); },
       dismissFile() { dismissed.push(true); app.classList.remove("has-file"); },
@@ -234,10 +239,27 @@ test("Feishu content opens in the file reader and closes with it", () => {
   h.visibility(true, root); // already showing
   assert.equal(panes.length, 1);
 
-  // The title shows in the file reader's own header.
-  h.reader.deps.onTitle("Doc", "飞书文档");
+  // The title shows in the file reader's own header, the browser link in its
+  // header actions, and the body quotes like a file: by section, to the block.
+  const block = (tagName, id, text) => ({ tagName, dataset: { lkBlock: id }, textContent: text });
+  const blocks = [block("H2", "h1", "背景"), block("P", "p1", "第一段"), block("P", "p2", "第二段")];
+  const content = { querySelectorAll: (sel) => sel === "[data-lk-block]" ? blocks : [] };
+  const tab = { title: "Doc", kind: "docx", format: "xml",
+    response: { url: "https://team.feishu.cn/docx/D1#old", browser_url: "https://team.feishu.cn/docx/D1?web", revision_id: 7 } };
+  feedback.length = 0;
+  h.reader.deps.onRender({ title: "Doc", subtitle: "飞书文档", tab, body: content });
   assert.equal(name.textContent, "Doc");
   assert.equal(pathEl.textContent, "飞书文档");
+  assert.equal(bars.at(-1).wideHref, "https://team.feishu.cn/docx/D1?web");
+  assert.equal(bars.at(-1).wideTitle, "在浏览器中打开");
+  const cur = h.shared.fvCur;
+  assert.equal(cur.kind, "lark");
+  assert.equal(cur.node, "飞书文档");
+  assert.equal(cur.path, "https://team.feishu.cn/docx/D1");
+  assert.equal(cur.root, content);
+  assert.deepEqual(blocks.map((b) => b.dataset.sourceLine), ["1", "2", "3"]);
+  assert.equal(JSON.stringify(cur.quoteAt(3)), JSON.stringify({ kind: "lark", heading: "背景", url: "https://team.feishu.cn/docx/D1#p2" }));
+  assert.equal(feedback.length, 1); // the quote bar redraws for the new content
 
   // Closing the last tab closes the file reader.
   h.visibility(false, root);

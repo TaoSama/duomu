@@ -83,13 +83,14 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .thread .msg.user .qs .q-r { display: block; margin-top: 2px; color: var(--user-fg); font-size: var(--fs-meta); line-height: 1.45; white-space: normal; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .qbar:not(.chat-quote-bar) { left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
+  /* the reader covers the screen here (z-index 50): its quote bar comes after it on that layer, the send-to menu (51) stays above the bar */
+  .qbar:not(.chat-quote-bar) { z-index: 50; left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
   .qbar button { height: 40px; padding: 0 12px; }
   .qbar .q-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .qbar button.q-main { background: var(--accent); color: var(--on-accent); }
   .qbar button.q-main:hover { background: var(--accent); color: var(--on-accent); }
   .qd-note { height: 34px !important; }
-  .qt-menu { left: 8px !important; right: 8px; width: auto; top: auto !important; bottom: 8px; }
+  .qt-menu { z-index: 51; left: 8px !important; right: 8px; width: auto; top: auto !important; bottom: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { .qbar { animation: none; } }
 .qd-q.one { -webkit-line-clamp: 1; }

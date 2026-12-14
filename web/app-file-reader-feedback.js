@@ -188,7 +188,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)(".qt-to span", quoteTargetRow).textContent = t?.name || (globalThis.CollieI18n?.t("qt.chooseSession") ?? "选择会话");
     const totalPart = list.length > currentCount ? (globalThis.CollieI18n?.t("qt.quotedTotal", { n: list.length }) ?? `（共 ${list.length} 段）`) : "";
     (0, shared.$)(".qt-n", quoteTargetRow).innerHTML = list.length ? (globalThis.CollieI18n?.t("qt.quotedCount", { cur: currentCount, total: totalPart }) ?? `已引用 <b>${currentCount}</b> 段${totalPart}`) : "";
-    (0, shared.$)("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine);
+    if (cur.kind !== "lark") (0, shared.$)("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine);
     shared.fileQuotes.mark(cur, list);
   }
   const feedbackFileLink = (path, machine, sameMachine = false) => (0, shared.wideFileHash)(path, machine,

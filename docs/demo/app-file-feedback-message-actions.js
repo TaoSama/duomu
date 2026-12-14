@@ -22,7 +22,7 @@ collieApp.register(function* (shared) {
     for (const { form, draft } of (0, shared.quoteDrafts)()) {
       let updated = false;
       for (const q of draft.quotes) {
-        if (q.kind === "chat" || shared.fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
+        if (q.kind || shared.fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
         q.latest = latest;
         updated = true;
       }
@@ -37,7 +37,7 @@ collieApp.register(function* (shared) {
     if (feedbackChecking || document.hidden || (0, shared.$)("#app").hidden) return;
     const files = new Map();
     for (const { draft } of (0, shared.quoteDrafts)()) {
-      for (const q of draft.quotes) if (q.kind !== "chat") files.set(shared.fileQuotes.fileKey(q), q);
+      for (const q of draft.quotes) if (!q.kind) files.set(shared.fileQuotes.fileKey(q), q); // files only
     }
     feedbackChecking = true;
     try {
