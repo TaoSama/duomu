@@ -150,6 +150,7 @@ test("group heads sit on the rows' grid and unread rows carry no rail", () => {
   assert.match(compact, /#side-groups \.list \.status-sublabel \{ padding-left: 32px; \}/);
   // No gap beyond the fold chevron's slot before a project's actions.
   assert.match(projects, /\.proj-acts \{[^}]*margin-left: 0;/);
+  assert.match(projects, /\.group\.proj > summary h2::after \{ margin-left: 4px; \}/);
 });
 
 test("a pinned project emptied by its leader child moving away is dropped, and 置顶 with it", () => {
