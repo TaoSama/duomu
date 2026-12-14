@@ -411,7 +411,7 @@ collieApp.register(function* (shared) {
     body.innerHTML = `<div class="stale-wrap">
       <div class="stale-notice"><h3>${(0, shared.esc)(title)}</h3><p>${(0, shared.esc)(bodyText)}</p></div>
       <div class="stale-excerpt"><pre>${(0, shared.esc)(cite.excerpt || "")}</pre>${note}</div>
-      ${variant === "updated" ? `<button type="button" class="open-current">${collieIcons.svg("external-link")}${(0, shared.esc)(t("cite.openCurrent", "打开当前文件"))}</button>` : ""}
+      ${variant === "updated" ? `<button type="button" class="open-current" data-tab-url="${(0, shared.esc)(wideFileHash(path, machine, null, machine !== undefined))}">${collieIcons.svg("external-link")}${(0, shared.esc)(t("cite.openCurrent", "打开当前文件"))}</button>` : ""}
     </div>`;
     body.querySelector(".open-current")?.addEventListener("click", () => {
       // Keep the stale excerpt in the previous history step; back returns to it.

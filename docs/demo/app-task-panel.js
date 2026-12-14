@@ -234,7 +234,7 @@ collieApp.register(function* (shared) {
     if (panelState) {
       // Attach the panel to the chat entry that Back will return to.
       history.replaceState({ ...history.state, taskPanel: panelState }, "");
-      location.hash = "#/auto/memory?" + new URLSearchParams({ file: path });
+      location.hash = (0, shared.memoryHash)(path);
       return;
     }
     memReveal = path;

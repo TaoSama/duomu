@@ -224,6 +224,8 @@ collieApp.register(function* (shared) {
       });
       row.dataset.directoryItem = item.name;
       row.disabled = disabled;
+      // ⌘/Ctrl-click opens a file in the full-page reader in a new tab.
+      if (!directory && !disabled) row.dataset.tabUrl = (0, shared.wideFileHash)(path, view.machine, null, true);
       const label = element("span", "fv-directory-label");
       label.innerHTML = (0, shared.ico)(directory ? "folder" : "file-text");
       label.append(element("span", "", item.name));

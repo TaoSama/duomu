@@ -450,6 +450,7 @@ test("the stale citation view always names the source machine and keeps excerpt 
     machineName: (id) => id || "hub-host",
     esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
     openFile: (...args) => opened.push(args),
+    wideFileHash: (path, machine, handoff, same) => `#/file?${new URLSearchParams({ path, machine, same })}`,
     CollieI18n: { t: (k, vars, zh) => typeof vars === "object" && vars
       ? zh.replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : zh },
     collieIcons: { svg: () => "" },
@@ -469,5 +470,7 @@ test("the stale citation view always names the source machine and keeps excerpt 
   renderCiteStale("/tmp/cite-sample.go", "devnode", cite, "updated");
   const action = elements.get("#fv-body").querySelector(".open-current");
   assert.ok(elements.get("#fv-body").innerHTML.includes("open-current"));
+  // ⌘/Ctrl-click opens the current file on the same computer in a new tab.
+  assert.match(elements.get("#fv-body").innerHTML, /class="open-current" data-tab-url="#\/file\?path=%2Ftmp%2Fcite-sample\.go&amp;machine=devnode&amp;same=true"/);
   assert.equal(elements.get("#fv-path").textContent, "devnode · /tmp/cite-sample.go");
 });

@@ -242,7 +242,7 @@ collieApp.register(function* (shared) {
   const currentDetail = (citation) => ({ ...detail(citation), ...detailCache.get(key(citation)) });
   function renderPop(citation) {
     const d = currentDetail(citation);
-    scroll.innerHTML = `${header(d)}${source(d)}${excerpt(d)}<div class="mem-cite-pop-foot"><span>${esc(tx("memCite.fragment", "Codex 记忆片段"))}</span><button type="button" class="mem-cite-pop-link" data-mem-cite-open><span>${esc(tx("memCite.openFull", "查看完整记忆"))}</span>${icon("arrow-up-right")}</button></div>`;
+    scroll.innerHTML = `${header(d)}${source(d)}${excerpt(d)}<div class="mem-cite-pop-foot"><span>${esc(tx("memCite.fragment", "Codex 记忆片段"))}</span><button type="button" class="mem-cite-pop-link" data-mem-cite-open data-tab-url="${esc((0, shared.memoryHash)(citation.path))}"><span>${esc(tx("memCite.openFull", "查看完整记忆"))}</span>${icon("arrow-up-right")}</button></div>`;
   }
   function fillSheet(d) {
     sheet.querySelector("h3").textContent = d.title;

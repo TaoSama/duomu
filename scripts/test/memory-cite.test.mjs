@@ -240,3 +240,17 @@ test("caps long popovers to the space beside their trigger", () => {
   assert.deepEqual({ ...cite.place({ left: 100, top: 100, bottom: 122 }, 332, 800, 1440, 900) }, { left: 100, top: 130, maxHeight: 754 });
   assert.deepEqual({ ...cite.place({ left: 100, top: 700, bottom: 722 }, 332, 800, 1440, 900) }, { left: 100, top: 12, maxHeight: 680 });
 });
+
+test("the popover's full-memory button carries the memory view link for a new tab", () => {
+  const src = readFileSync(new URL("../../web/app-memory-cite.js", import.meta.url), "utf8");
+  const start = src.indexOf("  function renderPop("), end = src.indexOf("  function fillSheet(", start);
+  assert.ok(start > 0 && end > start);
+  const scroll = {};
+  const renderPop = vm.runInNewContext(`(${src.slice(start, end).trim()})`, {
+    scroll, esc, tx: (_, text) => text, icon: () => "",
+    shared: { memoryHash: (file) => "#/auto/memory?" + new URLSearchParams({ file }) },
+    currentDetail: () => ({ title: "t", source: "s" }), header: () => "", source: () => "", excerpt: () => "",
+  });
+  renderPop({ path: "rollout_summaries/release notes.md" });
+  assert.match(scroll.innerHTML, /data-mem-cite-open data-tab-url="#\/auto\/memory\?file=rollout_summaries%2Frelease\+notes\.md"/);
+});

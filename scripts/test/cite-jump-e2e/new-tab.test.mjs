@@ -39,15 +39,28 @@ test("new tab: modifier and middle clicks open the original link instead of the 
       const pathLink = page.locator("#super-thread a.fpath").first();
       await pathLink.waitFor({ timeout: 5000 });
       const fileTab = /#\/file\?path=%2Ftmp%2Fcite-sample\.go/;
-      for (const modifiers of [["Meta"], ["Control"]]) {
-        assert.match(await opensTab(h, () => cite.click({ modifiers })), fileTab, modifiers[0]);
-        assert.equal(await feishu.evaluate((a) => a.target), "_blank");
-        assert.equal(await opensTab(h, () => feishu.click({ modifiers })), "https://team.feishu.cn/docx/D1", modifiers[0]);
-      }
+      // The browser's own new-tab gesture: ⌘ on macOS, Ctrl elsewhere.
+      const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+      const modifiers = [mac ? "Meta" : "Control"], other = [mac ? "Control" : "Meta"];
+      assert.match(await opensTab(h, () => cite.click({ modifiers })), fileTab, modifiers[0]);
+      assert.equal(await feishu.evaluate((a) => a.target), "_blank");
+      assert.equal(await opensTab(h, () => feishu.click({ modifiers })), "https://team.feishu.cn/docx/D1", modifiers[0]);
       assert.match(await opensTab(h, () => cite.click({ button: "middle" })), fileTab, "middle click");
-      assert.match(await opensTab(h, () => pathLink.click({ modifiers: ["Meta"] })), fileTab, "a file path in a message");
+      assert.match(await opensTab(h, () => pathLink.click({ modifiers })), fileTab, "a file path in a message");
       assert.equal(await page.evaluate(() => document.querySelector("#app").classList.contains("has-file")), false, "the reader stays closed");
       assert.equal(await page.evaluate(() => !!document.querySelector("#lark-artifact-reader:not([hidden])")), false, "the Feishu reader stays closed");
+      // The other modifier is not this platform's new-tab gesture: no tab, and
+      // the reader opens in place as on a plain click.
+      let tabs = 0;
+      const count = () => { tabs++; };
+      h.context.on("page", count);
+      await cite.click({ modifiers: other });
+      await page.waitForSelector("#app.has-file #fv-body .fv-line", { timeout: 5000 });
+      await page.waitForTimeout(300);
+      h.context.off("page", count);
+      assert.equal(tabs, 0, other[0] + " opens no tab");
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() => !document.querySelector("#app").classList.contains("has-file"), null, { timeout: 5000 });
       // A plain click is unchanged.
       await cite.click();
       await page.waitForSelector("#app.has-file #fv-body .fv-line", { timeout: 5000 });

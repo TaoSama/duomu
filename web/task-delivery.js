@@ -54,7 +54,7 @@
         const anchor = larkAnchorLabel(s.url, null);
         const label = anchor || tx("deliv.larkRead", "阅读正文");
         return `<button type="button" class="chip tp-chip lk-delivery-share" data-delivery-lark
-            data-tab-url="${esc(s.url || "")}" data-lark-artifact="${esc(a.id)}" data-lark-share="${esc(s.id)}" title="${esc(s.url || "")}">
+            data-tab-url="${esc(s.browser_url || s.url || "")}" data-lark-artifact="${esc(a.id)}" data-lark-share="${esc(s.id)}" title="${esc(s.url || "")}">
             ${icon}<span>${esc(label)}</span>${svg("chevron-right")}</button>`;
       }).join("");
       return `<li class="lk-delivery-artifact">
