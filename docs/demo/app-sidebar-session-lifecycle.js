@@ -684,6 +684,7 @@ collieApp.register(function* (shared) {
       // A pinned project counts as one entry in 置顶, however many sessions it holds.
       const pinnedProjects = g.projects || [];
       const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.length || "");
+      const titleGroup = g.key === "pinned" ? { ...g, countHTML: (0, shared.pinnedCountHTML)(g.rows, pinnedProjects.length) } : g;
       const archived = g.key === "archived";
       const archiveAction = archived && (g.total || count)
         ? `<button type="button" class="archive-delete-action" data-archive-delete>${(0, shared.esc)(globalThis.CollieI18n?.t("side.deleteAllArchived") ?? "删除全部归档")}</button>` : "";
@@ -719,7 +720,7 @@ collieApp.register(function* (shared) {
       // 置顶 holding only projects has no list of its own to leave a gap.
       const list = listHTML || !pinnedProjects.length ? `<ul class="list ${g.key === "attn" ? "attn" : ""}">${listHTML}</ul>` : "";
       return `<details class="group${pinnedProjects.length ? " has-projects" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
-        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(g, count)}</summary>${folded ? "" : archiveAction}
+        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(titleGroup, count)}</summary>${folded ? "" : archiveAction}
         ${list}
         ${folded ? "" : pinnedProjects.map(projectGroupHTML).join("")}
       </details>`;

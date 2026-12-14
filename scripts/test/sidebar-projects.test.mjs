@@ -486,3 +486,21 @@ test("C14-04: a derived-group toggle resyncs multi-select picks", () => {
   toggle.fn({ target: { closest: () => ({ dataset: { derived: "host\nrepo" }, open: true }) } });
   assert.equal(syncs, 1, "rows revealed or hidden by the fold must gain or drop their pick state");
 });
+
+test("置顶 counts in the project chips: sessions by agent marks, then a folder chip for projects", () => {
+  const { api } = loadModule();
+  const rows = [{ kind: "claude" }, { kind: "claude" }, { kind: "codex" }];
+  const both = api.pinnedCountHTML(rows, 2);
+  const chips = [...both.matchAll(/<span class="proj-agents([^"]*)"[^>]*aria-label="([^"]*)">([\s\S]*?)<span class="pa-n">(\d+)<\/span><\/span>/g)]
+    .map((m) => ({ cls: m[1], label: m[2], marks: m[3], n: m[4] }));
+  assert.equal(chips.length, 2);
+  assert.equal(chips[0].n, "3", "the session chip counts the pinned sessions");
+  assert.match(chips[0].marks, /<i>claude<\/i>[\s\S]*<i>codex<\/i>/, "led by their agents' marks, most used first");
+  assert.equal(chips[1].cls, " pin-projects");
+  assert.equal(chips[1].n, "2", "the folder chip counts the pinned projects");
+  assert.match(chips[1].marks, /data-ico="folder"/, "with the folder icon from the shared set");
+  assert.equal(chips[1].label, "2 个项目");
+  // Without pinned projects it is just the session chip; without sessions just the folder.
+  assert.doesNotMatch(api.pinnedCountHTML(rows, 0), /pin-projects/);
+  assert.match(api.pinnedCountHTML([], 1), /^<span class="proj-agents pin-projects"/);
+});

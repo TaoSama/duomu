@@ -138,6 +138,8 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     isSideComposing: () => false,
     // Test double preserving the data-fold shell, pin state and derived group;
     // full rendering is covered by sidebar-projects + browser tests.
+    // 置顶's count chips are rendered by app-sidebar-projects.js (sidebar-projects tests); keep the two numbers.
+    pinnedCountHTML: (rows, projects) => `<span class="pin-count" data-sessions="${rows.length}" data-projects="${projects}"></span>`,
     renderProjectGroup: (g, ctx = {}) => {
       const fk = "p:" + g.key;
       const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : false;

@@ -24,7 +24,7 @@ test("a pinned project's leader child shows once, under its parent, and counts o
   const pinned = html.slice(html.indexOf('data-fold="status:pinned"'));
   assert.match(pinned, /data-fold="p:\nweb"/);
   // 置顶 counts the project once, not the sessions inside it.
-  assert.match(pinned, /<span class="gname">置顶<\/span><span class="count">1<\/span>/);
+  assert.match(pinned, /<span class="gname">置顶<\/span><span class="pin-count" data-sessions="0" data-projects="1"><\/span>/);
 });
 
 test("置顶 counts each pinned session and each pinned project once", () => {
@@ -34,8 +34,8 @@ test("置顶 counts each pinned session and each pinned project once", () => {
     const pinned = html.slice(html.indexOf('data-fold="status:pinned"'));
     assert.match(pinned, /data-fold="p:\nweb"/, `${sideView}: the project is pinned`);
     assert.match(pinned, /data-row="p-y"/, `${sideView}: so is a session from another project`);
-    // One session plus one project of three sessions reads 2, not 4.
-    assert.match(pinned, /<span class="gname">置顶<\/span><span class="count">2<\/span>/, sideView);
+    // One session and one project of three sessions, counted apart.
+    assert.match(pinned, /<span class="gname">置顶<\/span><span class="pin-count" data-sessions="1" data-projects="1"><\/span>/, sideView);
   }
 });
 

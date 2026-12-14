@@ -22,6 +22,7 @@ collieApp.register(function* (shared) {
     get derivedOpen() { return derivedOpen; },
     get setDerivedOpen() { return setDerivedOpen; },
     get renderProjectGroup() { return renderProjectGroup; },
+    get pinnedCountHTML() { return pinnedCountHTML; },
     get initSidebarProjects() { return initSidebarProjects; },
   };
 
@@ -259,6 +260,15 @@ collieApp.register(function* (shared) {
     const tip = tSide("side.projectSessions", `${rows.length} 个会话`, { n: rows.length }) + "：" + kinds.map(([k, n]) => `${label(k)} ${n}`).join(" · ");
     const marks = kinds.slice(0, PROJECT_AGENT_MARKS).map(([k]) => `<span class="pa-mark">${(0, shared.sessionGlyph)(k === "term" ? "shell" : k)}</span>`).join("");
     return `<span class="proj-agents" title="${(0, shared.esc)(tip)}" aria-label="${(0, shared.esc)(tip)}"><span class="pa-marks" aria-hidden="true">${marks}</span><span class="pa-n">${rows.length}</span></span>`;
+  }
+
+  // 置顶's count in the same chips a project head uses: its sessions led by
+  // their agents' marks, and beside them a folder chip for pinned projects.
+  function pinnedCountHTML(rows, projectCount) {
+    if (!projectCount) return projectAgentsHTML(rows);
+    const tip = tSide("side.pinnedProjects", `${projectCount} 个项目`, { n: projectCount });
+    const folder = `<span class="proj-agents pin-projects" title="${(0, shared.esc)(tip)}" aria-label="${(0, shared.esc)(tip)}"><span class="pa-marks" aria-hidden="true"><span class="pa-mark">${(0, shared.ico)("folder")}</span></span><span class="pa-n">${projectCount}</span></span>`;
+    return projectAgentsHTML(rows) + folder;
   }
 
   // A live project group: root sessions plus a foldable worktree-derived group.
