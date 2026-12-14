@@ -50,6 +50,7 @@ func smallModelEndpointURL(baseURL, proto string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	base = withDefaultSmallModelAPIPrefix(base)
 	switch proto {
 	case smallModelProtoOpenAIChat:
 		if strings.HasSuffix(base, "/chat/completions") {
@@ -85,14 +86,16 @@ func smallModelModelsURL(baseURL string) (string, error) {
 	if strings.HasSuffix(base, "/models") {
 		return base, nil
 	}
-	u, err := url.Parse(base)
-	if err != nil {
-		return "", err
+	return withDefaultSmallModelAPIPrefix(base) + "/models", nil
+}
+
+// withDefaultSmallModelAPIPrefix maps a bare host to its /v1 API root. Calls and the
+// model list must share it, or a provider whose models list fine 404s on every call.
+func withDefaultSmallModelAPIPrefix(base string) string {
+	if u, err := url.Parse(base); err == nil && u.Path == "" {
+		return base + "/v1"
 	}
-	if u.Path == "" {
-		return base + "/v1/models", nil
-	}
-	return base + "/models", nil
+	return base
 }
 
 func scrubSecret(text, secret string) string {

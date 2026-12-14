@@ -475,6 +475,8 @@
   gap: 4px;
 }
 .mt-msel-pop[hidden] { display: none; }
+/* .card clips overflow for its rounded corners; let the open list extend past the card. */
+.card:has(.mt-msel-pop:not([hidden])) { overflow: visible; }
 .mt-msel-search {
   width: 100%;
   height: var(--input-h);

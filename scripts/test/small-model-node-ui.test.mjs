@@ -298,3 +298,10 @@ test("saved placeholder labels load as empty names in either language and submit
   assert.equal(t.savedBodies.length, 1);
   assert.equal(t.savedBodies[0].name, "", "a legacy placeholder must stay empty on submit");
 });
+
+test("open model picker is not clipped by the card's overflow", () => {
+  const css = readWeb("app-msg-triggers.css") + readWeb("app-automation.css");
+  assert.match(css, /\.card\s*\{[^}]*overflow:\s*hidden/, "card still clips by default");
+  assert.match(css, /\.card:has\(\.mt-msel-pop:not\(\[hidden\]\)\)\s*\{\s*overflow:\s*visible;?\s*\}/,
+    "card holding an open model list must let the list overflow");
+});

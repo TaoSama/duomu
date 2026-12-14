@@ -656,3 +656,26 @@ func TestParseSmallModelResponsesRejectsUnfinishedWithoutDetails(t *testing.T) {
 		})
 	}
 }
+
+// A bare-host base URL must reach the same /v1 prefix for calls as for the model list,
+// otherwise a provider whose models fetch fine answers every call with 404.
+func TestSmallModelEndpointURLBareHostUsesV1(t *testing.T) {
+	cases := []struct{ base, proto, want string }{
+		{"http://gw.example:8317", smallModelProtoOpenAIChat, "http://gw.example:8317/v1/chat/completions"},
+		{"http://gw.example:8317/", smallModelProtoOpenAIResponses, "http://gw.example:8317/v1/responses"},
+		{"https://api.example.invalid", smallModelProtoAnthropicMessages, "https://api.example.invalid/v1/messages"},
+		{"http://gw.example:8317/v1", smallModelProtoOpenAIChat, "http://gw.example:8317/v1/chat/completions"},
+		{"http://gw.example/api/v3", smallModelProtoOpenAIChat, "http://gw.example/api/v3/chat/completions"},
+		{"http://gw.example/v1/chat/completions", smallModelProtoOpenAIChat, "http://gw.example/v1/chat/completions"},
+	}
+	for _, c := range cases {
+		got, err := smallModelEndpointURL(c.base, c.proto)
+		if err != nil || got != c.want {
+			t.Errorf("smallModelEndpointURL(%q, %q) = %q, %v; want %q", c.base, c.proto, got, err, c.want)
+		}
+		models, err := smallModelModelsURL(c.base)
+		if err != nil || !strings.HasPrefix(got, strings.TrimSuffix(models, "/models")) {
+			t.Errorf("call %q and models %q disagree on prefix for base %q", got, models, c.base)
+		}
+	}
+}
