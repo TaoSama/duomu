@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // Side chat about a selected passage: one read-only, tool-less question to the
@@ -170,13 +172,31 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	if bin != "codex" && bin != "claude" {
 		return "", fmt.Errorf("aside does not run %q", run.Kind)
 	}
-	var alias *LauncherAlias
+	path := findBin(bin, s.home)
+	if path == "" {
+		return "", fmt.Errorf("%s not found", bin)
+	}
+	var keep []string
+	via, aliasEnv := "", map[string]string{}
 	if run.Alias != "" {
 		a, err := s.aliasOn(ctx, "", run.Alias, run.Kind)
 		if err != nil {
 			return "", err
 		}
-		alias = a
+		keep, via = asideAliasArgs(bin, a.launchArgs(), s.home), a.Via
+		for k, v := range a.rawEnv {
+			if !strings.HasPrefix(k, "COLLIE_") {
+				aliasEnv[k] = expandTilde(v, s.home)
+			}
+		}
+		// The alias's own model and effort win over the Router's settings.
+		m, e := launchFlags(bin, keep)
+		if m != "" {
+			run.Model = ""
+		}
+		if e != "" {
+			run.Effort = ""
+		}
 	} else if bin == "codex" && run.Model == "" {
 		// The isolated process skips the user config, so carry its default model.
 		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
@@ -189,41 +209,21 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 	defer os.RemoveAll(dir)
 	out := filepath.Join(dir, "reply.txt")
 	args := asideArgs(routerView{Kind: run.Kind, Model: run.Model, Effort: run.Effort}, out)
-	env := asideEnv(os.Environ())
-	var cmd *exec.Cmd
-	switch {
-	case alias != nil && aliasNeedsShell(alias):
-		// Its values name shell variables: let the shell that defines it run it.
-		sh := alias.Via
-		if sh == "" {
-			_, sh, _ = aliasShell(s.home, loginShell())
-		}
-		line, err := shellLine(append([]string{alias.Name}, aliasArgs(alias, args)...))
-		if err != nil {
-			return "", err
-		}
-		cmd = exec.CommandContext(ctx, sh, "-ic", line)
-	default:
-		path := findBin(bin, s.home)
-		if path == "" {
-			return "", fmt.Errorf("%s not found", bin)
-		}
-		if alias != nil {
-			var pre []string
-			for _, w := range alias.launchArgs() {
-				pre = append(pre, expandTilde(w, s.home))
-			}
-			args = append(pre, aliasArgs(alias, args)...)
-			for k, v := range alias.rawEnv {
-				env = setEnvKV(env, k, expandTilde(v, s.home))
-			}
-		}
-		cmd = exec.CommandContext(ctx, path, args...)
+	if bin == "codex" {
+		args = append(append([]string{args[0]}, keep...), args[1:]...) // after `exec`
+	} else {
+		args = append(keep, args...)
+	}
+	cmd, err := s.asideCommand(ctx, path, args, aliasEnv, via)
+	if err != nil {
+		return "", err
 	}
 	cmd.Dir = dir
-	cmd.Env = env
 	cmd.Stdin = strings.NewReader(asidePreamble + run.Prompt)
+	// A session of its own: an interactive shell holding no terminal can't
+	// be stopped by job control, and the group dies together on cancel.
 	cmd.SysProcAttr = extSysProcAttr()
+	cmd.SysProcAttr.Setpgid, cmd.SysProcAttr.Setsid = false, true
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = asideKillGrace
 	var stderr cappedBuf
@@ -240,6 +240,79 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		return string(data), err
 	}
 	return claudeAsideReply(data)
+}
+
+// asideCommand runs path with args and the alias's variables. A value that
+// names shell variables is left to the shell that defines them: via, the
+// alias's own, or the login shell.
+func (s *Server) asideCommand(ctx context.Context, path string, args []string, aliasEnv map[string]string, via string) (*exec.Cmd, error) {
+	env := asideEnv(os.Environ())
+	// Plain values go in the environment, so a token never shows in ps;
+	// only the ones naming shell variables are written on the shell's line.
+	var words []string
+	for _, k := range slices.Sorted(maps.Keys(aliasEnv)) {
+		if v := aliasEnv[k]; shellOnly(v) {
+			words = append(words, k+"="+showQuote(v))
+		} else {
+			env = setEnvKV(env, k, v)
+		}
+	}
+	if len(words) == 0 && !slices.ContainsFunc(args, shellOnly) {
+		cmd := exec.CommandContext(ctx, path, args...)
+		cmd.Env = env
+		return cmd, nil
+	}
+	words = append(words, shellQuote(path))
+	for _, w := range args {
+		words = append(words, showQuote(w))
+	}
+	line := strings.Join(words, " ")
+	if strings.ContainsFunc(line, unicode.IsControl) {
+		return nil, fmt.Errorf("alias has a control character")
+	}
+	if via == "" {
+		_, via, _ = aliasShell(s.home, loginShell())
+	}
+	cmd := exec.CommandContext(ctx, via, "-ic", line)
+	cmd.Env = env
+	return cmd, nil
+}
+
+// asideAliasArgs keeps what an alias says about the model: its model, effort
+// and, for codex, model settings such as the provider. Everything else — a
+// sandbox, tools, settings, MCP, plugins, permissions — would undo the side
+// chat's isolation, so it goes, together with any words that follow it.
+func asideAliasArgs(bin string, raw []string, home string) []string {
+	keepFlags := []string{"--model", "--effort", "--fallback-model"}
+	if bin == "codex" {
+		keepFlags = []string{"-m", "--model", "-c", "--config"}
+	}
+	var out []string
+	for i := 0; i < len(raw); i++ {
+		flag, val, inline := strings.Cut(raw[i], "=")
+		if bin == "codex" && strings.HasPrefix(flag, "-m") && !strings.HasPrefix(flag, "--") && len(flag) > 2 && !inline {
+			out = append(out, raw[i]) // -mgpt-5
+			continue
+		}
+		if !slices.Contains(keepFlags, flag) {
+			for i+1 < len(raw) && !strings.HasPrefix(raw[i+1], "-") {
+				i++
+			}
+			continue
+		}
+		if !inline {
+			if i+1 >= len(raw) {
+				break
+			}
+			i++
+			val = raw[i]
+		}
+		if (flag == "-c" || flag == "--config") && !strings.HasPrefix(val, "model") {
+			continue
+		}
+		out = append(out, flag, expandTilde(val, home))
+	}
+	return out
 }
 
 // claudeAsideReply reads the answer from claude's JSON result: the last line

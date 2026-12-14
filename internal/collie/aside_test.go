@@ -11,9 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestAsideRequestPromptBounds(t *testing.T) {
@@ -67,19 +70,21 @@ func TestAsideEnvDropsCollieAndAgentVariables(t *testing.T) {
 }
 
 // fakeAsideBin installs a claude stand-in that runs script with stdin piped in.
-func fakeAsideBin(t *testing.T, script string) {
+func fakeAsideBin(t *testing.T, script string) { fakeAgentBin(t, "claude", script) }
+
+func fakeAgentBin(t *testing.T, name, script string) {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "claude")
+	bin := filepath.Join(t.TempDir(), name)
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	prev, had := binCache.Load("claude")
-	binCache.Store("claude", bin)
+	prev, had := binCache.Load(name)
+	binCache.Store(name, bin)
 	t.Cleanup(func() {
 		if had {
-			binCache.Store("claude", prev)
+			binCache.Store(name, prev)
 		} else {
-			binCache.Delete("claude")
+			binCache.Delete(name)
 		}
 	})
 }
@@ -158,7 +163,7 @@ func TestRunAsideLaunchesThroughTheRoutersAlias(t *testing.T) {
 	if got[0] != "--model" || got[1] != "gw-model" || slices.Index(got[2:], "--model") >= 0 {
 		t.Fatalf("want the alias's model only: %q", got)
 	}
-	for _, flag := range []string{"--dangerously-skip-permissions", "--setting-sources", "--strict-mcp-config", "BASE=https://gw.example"} {
+	for _, flag := range []string{"--setting-sources", "--strict-mcp-config", "BASE=https://gw.example"} {
 		if !slices.Contains(got, flag) {
 			t.Fatalf("missing %s: %q", flag, got)
 		}
@@ -173,21 +178,109 @@ func TestRunAsideRunsAShellAliasInItsShell(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "args")
 	fakeAsideBin(t, argsLogger(log))
-	claude, _ := binCache.Load("claude")
-	// The rc greets on stdout and defines the alias's gateway from a variable.
+	// The rc greets on stdout and defines the variable the alias reads.
 	shell := filepath.Join(dir, "shell")
-	script := "#!/bin/sh\necho 'welcome back'\nccx() { ANTHROPIC_BASE_URL=https://shell.example " + claude.(string) + " --model gw \"$@\"; }\neval \"$2\"\n"
-	if err := os.WriteFile(shell, []byte(script), 0o755); err != nil {
+	line := filepath.Join(dir, "line")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\necho 'welcome back'\nprintf '%s\\nTOK=%s' \"$2\" \"$ANTHROPIC_AUTH_TOKEN\" > "+line+"\nGW=https://shell.example\neval \"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	s.aliases.put("", aliasReport{Aliases: []LauncherAlias{{Name: "ccx", Kind: "claude", Via: shell,
-		raw: []string{"--model", "gw"}, rawEnv: map[string]string{"ANTHROPIC_BASE_URL": "$GW"}}}}, nil)
+		raw: []string{"--model", "$GW_MODEL", "--tools", "Bash"}, rawEnv: map[string]string{"ANTHROPIC_BASE_URL": "$GW", "ANTHROPIC_AUTH_TOKEN": "tok-plain"}}}}, nil)
 	reply, err := s.runAside(t.Context(), asideRun{Kind: "claude", Alias: "ccx", Prompt: "{}"})
 	if err != nil || reply != "好" {
 		t.Fatalf("reply = %q err=%v", reply, err)
 	}
-	if data, _ := os.ReadFile(log); !strings.Contains(string(data), "BASE=https://shell.example") || !strings.Contains(string(data), "--strict-mcp-config") {
-		t.Fatalf("args = %s", data)
+	// A plain value reaches it through the environment, never the shell's line.
+	if data, _ := os.ReadFile(line); strings.Count(string(data), "tok-plain") != 1 || !strings.HasSuffix(string(data), "TOK=tok-plain") {
+		t.Fatalf("line = %s", data)
+	}
+	data, _ := os.ReadFile(log)
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if !slices.Contains(got, "BASE=https://shell.example") || slices.Contains(got, "Bash") {
+		t.Fatalf("args = %q", got)
+	}
+	if i := slices.Index(got, "--tools"); i < 0 || got[i+1] != "" {
+		t.Fatalf("tools must stay off: %q", got)
+	}
+}
+
+func TestRunAsideKeepsItsIsolationOverTheAlias(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	log := filepath.Join(t.TempDir(), "args")
+	fakeAsideBin(t, argsLogger(log))
+	s.aliases.put("", aliasReport{Aliases: []LauncherAlias{{Name: "ccx", Kind: "claude", raw: []string{
+		"--model", "gw", "--settings", "/x.json", "--tools", "Bash", "--setting-sources", "user,project",
+		"--output-format", "stream-json", "--dangerously-skip-permissions", "--mcp-config", "m.json",
+		"--plugin-dir", "/p", "--add-dir", "/a", "/b", "--effort=high", "--strict-mcp-config"}}}}, nil)
+	if _, err := s.runAside(t.Context(), asideRun{Kind: "claude", Alias: "ccx", Model: "router", Effort: "low", Prompt: "{}"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(log)
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	for _, gone := range []string{"/x.json", "Bash", "user,project", "stream-json", "--dangerously-skip-permissions", "m.json", "--plugin-dir", "/p", "--add-dir", "/a", "/b", "router", "low"} {
+		if slices.Contains(got, gone) {
+			t.Fatalf("kept %q: %q", gone, got)
+		}
+	}
+	for flag, want := range map[string]string{"--model": "gw", "--effort": "high", "--tools": "", "--setting-sources": "",
+		"--settings": `{"disableAllHooks":true}`, "--output-format": "json", "--mcp-config": `{"mcpServers":{}}`} {
+		if i := slices.Index(got, flag); i < 0 || got[i+1] != want || slices.Index(got[i+1:], flag) >= 0 {
+			t.Fatalf("%s must be %q once: %q", flag, want, got)
+		}
+	}
+}
+
+func TestRunAsideKeepsCodexReadOnlyOverTheAlias(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	log := filepath.Join(t.TempDir(), "args")
+	fakeAgentBin(t, "codex", `for a in "$@"; do printf '%s\n' "$a"; done > `+log+`; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done; cat >/dev/null; echo 答 > "$out"`)
+	s.aliases.put("", aliasReport{Aliases: []LauncherAlias{{Name: "cx", Kind: "codex", raw: []string{
+		"-s", "danger-full-access", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--search",
+		"-c", "model_provider=gw", "-c", "features.shell_tool=true", "-m", "gpt-x", "-c", "mcp_servers.x.command=y"}}}}, nil)
+	reply, err := s.runAside(t.Context(), asideRun{Kind: "codex", Alias: "cx", Prompt: "{}"})
+	if err != nil || strings.TrimSpace(reply) != "答" {
+		t.Fatalf("reply = %q err=%v", reply, err)
+	}
+	data, _ := os.ReadFile(log)
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	joined := strings.Join(got, " ")
+	if got[0] != "exec" || !strings.Contains(joined, "-s read-only") || !strings.Contains(joined, "-c model_provider=gw") || !strings.Contains(joined, "-m gpt-x") {
+		t.Fatalf("args = %s", joined)
+	}
+	for _, gone := range []string{"danger-full-access", "--dangerously-bypass-approvals-and-sandbox", "--yolo", "--search", "features.shell_tool=true", "mcp_servers.x.command=y"} {
+		if slices.Contains(got, gone) {
+			t.Fatalf("kept %q: %s", gone, joined)
+		}
+	}
+}
+
+func TestRunAsideRunsInItsOwnSession(t *testing.T) {
+	s, _ := newHandoverTestEnv(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	fakeAsideBin(t, `echo $$ > `+pidFile+`; cat >/dev/null; sleep 1; echo '{"result":"好"}'`)
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.runAside(t.Context(), asideRun{Kind: "claude", Prompt: "{}"})
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, _ := os.ReadFile(pidFile)
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+			// A session leader holds no terminal, so an interactive shell
+			// can't be stopped by job control while it reads its rc.
+			if sid, err := unix.Getsid(pid); err != nil || sid != pid {
+				t.Fatalf("sid = %d (%v), want its own %d", sid, err, pid)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no pid")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
