@@ -178,3 +178,31 @@ test("target defaults and their in-flight request stay within one auth generatio
   await newRequest;
   assert.equal(ctx.read.current().model, "session-b");
 });
+
+test("a failed default-target read falls back for now but is retried next time", async () => {
+  let calls = 0, fail = true;
+  const ctx = {
+    signOutVersion: 0,
+    api() {
+      calls++;
+      return fail ? Promise.reject(new Error("HTTP 502")) : Promise.resolve({ settings: { worker_machine: "m2", worker_kind: "codex" } });
+    },
+    AbortController,
+    AbortSignal: { timeout: () => new AbortController().signal },
+    shortKind: (kind) => kind,
+    console: { warn() {} },
+  };
+  const target = app.slice(app.indexOf("  let target = null, targetDefault"), app.indexOf("  async function renderTarget("));
+  vm.runInNewContext(target + `
+    this.read = { loadTargetDefault, current: () => targetDefault };
+  `, ctx);
+
+  await ctx.read.loadTargetDefault();
+  assert.equal(ctx.read.current().kind, "claude", "the fallback keeps the composer usable");
+  fail = false;
+  await ctx.read.loadTargetDefault();
+  assert.equal(calls, 2, "the fallback must not be cached as a loaded default");
+  assert.equal(ctx.read.current().machine, "m2");
+  await ctx.read.loadTargetDefault();
+  assert.equal(calls, 2, "a loaded default is cached");
+});

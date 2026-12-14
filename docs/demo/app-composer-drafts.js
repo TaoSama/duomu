@@ -228,7 +228,9 @@ collieApp.register(function* (shared) {
       draft.writing = draft.writing.then(async () => {
         let session = await sessionPromise;
         if (session == null && !draft.revoked) session = await retryDraftSession(sessionPromise);
-        if (session == null || draftsSignedOut || draft.revoked) return;
+        if (draftsSignedOut || draft.revoked) return;
+        // Without storage the edit is still unsaved: reload must keep it, not restore the stored copy.
+        if (session == null) { draft.saveFailed = true; return; }
         const before = draft.baseline;
         const filesChanged = draftFilesDiffer(before.files, next.files);
         const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged);
