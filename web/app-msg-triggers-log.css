@@ -349,6 +349,7 @@
   .mt-split-grid { grid-template-columns: minmax(0, 1fr); }
   .mt-split-list {
     border-right: 0;
+    border-bottom-left-radius: 0;
     border-bottom: var(--bw) solid var(--line);
   }
   .mt-sheet {

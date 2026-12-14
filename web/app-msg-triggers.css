@@ -34,6 +34,8 @@
 .mt-split-list {
   border-right: var(--bw) solid var(--line);
   background: var(--bg-2);
+  /* Matches .card's inner corner, which stops clipping while the model picker is open. */
+  border-bottom-left-radius: calc(14px * var(--round) - var(--bw));
   display: flex;
   flex-direction: column;
   min-width: 0;
