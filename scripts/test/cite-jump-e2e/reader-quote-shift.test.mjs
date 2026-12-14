@@ -102,3 +102,44 @@ test("reader quote: a scrolled long file keeps its offset when the row toggles",
     } finally { await h.close(); }
   });
 });
+
+// On a phone the selection bar, the "quoted" toast and the session menu are
+// all pinned to the bottom, where the send-to row now lives: each must clear it.
+const clearsRow = (page, selector) => page.evaluate((sel) => {
+  const over = document.querySelector(sel).getBoundingClientRect();
+  const row = document.querySelector(".qt-row").getBoundingClientRect();
+  const to = document.querySelector(".qt-row .qt-to").getBoundingClientRect();
+  const hit = document.elementFromPoint(to.left + to.width / 2, to.top + to.height / 2);
+  return { gap: row.top - over.bottom, buttonOnTop: !!hit?.closest(".qt-to") };
+}, selector);
+
+test("reader quote: phone bottom overlays stay clear of the send-to row", { skip: !canRunBrowser }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 390, height: 844 }, true);
+    const page = h.page;
+    try {
+      await openReader(h, origin, "match");
+      await page.evaluate(() => {
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector('#fv-body .fv-line[data-source-line="3"] .fv-code-text'));
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      });
+      await page.waitForSelector(".qt-row:not([hidden])", { timeout: 3000 });
+      const bar = ".qbar:not(.chat-quote-bar)";
+      await page.waitForSelector(bar + ":not([hidden])", { timeout: 3000 });
+      let r = await clearsRow(page, bar);
+      assert.ok(r.gap >= 0 && r.buttonOnTop, `selection bar clears the row: ${JSON.stringify(r)}`);
+      await page.locator(bar + " .q-main").click();
+      await page.waitForSelector(".toast.for-file", { timeout: 3000 });
+      r = await clearsRow(page, ".toast.for-file");
+      assert.ok(r.gap >= 0 && r.buttonOnTop, `toast clears the row: ${JSON.stringify(r)}`);
+      await page.locator(".qt-row .qt-to").click();
+      await page.waitForSelector(".qt-menu:not([hidden])", { timeout: 3000 });
+      r = await clearsRow(page, ".qt-menu");
+      assert.ok(r.gap >= 0, `menu clears the row: ${JSON.stringify(r)}`);
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});

@@ -14,7 +14,7 @@
 
 /* what the file viewer shows once quoting starts */
 .fv-ver { font-family: var(--mono); }
-.qt-row { display: flex; align-items: center; gap: 8px; flex: none; padding: 8px 16px max(8px, env(safe-area-inset-bottom)); font-size: var(--fs-small); color: var(--t-meta); min-width: 0; }
+.qt-row { display: flex; align-items: center; gap: 8px; flex: none; padding: 8px max(16px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); font-size: var(--fs-small); color: var(--t-meta); min-width: 0; }
 .qt-row[hidden] { display: none; }
 .qt-row .qt-to { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px 0 6px; border: var(--bw) solid var(--line-2); border-radius: 999px;
   background: var(--bg); color: var(--fg); font: inherit; font-weight: var(--fw-medium); cursor: pointer; min-width: 0; }
@@ -113,6 +113,11 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
   #app.has-file ~ .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
   .qbar button { height: 44px; }
   .qt-menu { bottom: calc(8px + env(safe-area-inset-bottom)); }
+  /* bottom-anchored overlays sit above the reader's send-to row (8px + 24px button + 1px rule + bottom padding) and leave an 8px gap */
+  :root { --qt-row-clear: calc(41px + max(8px, env(safe-area-inset-bottom))); }
+  #app.has-file.has-qt-row ~ .qbar:not(.chat-quote-bar),
+  #app.has-file.has-qt-row ~ .toasts:has(.for-file),
+  #app.has-file.has-qt-row ~ .qt-menu { bottom: var(--qt-row-clear); }
   /* grow the tap target to 44px without changing the line's visual height; chat quotes keep their legacy inline size */
   .thread .msg.user .qs a.re-who:not([data-chat-source]) { display: inline-flex; align-items: center; min-height: 44px;
     padding: 0 2px; margin: -13px 4px -13px -2px; }

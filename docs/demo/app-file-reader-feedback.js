@@ -180,6 +180,8 @@ collieApp.register(function* (shared) {
     const cur = shared.fvCur;
     const seen = cur?.version && (0, shared.$)("#app").classList.contains("has-file");
     quoteTargetRow.hidden = !seen || (!list.length && quoteSelection.pending()?.cur !== cur);
+    // Mobile bottom overlays (selection bar, toast, menu) lift above the row while it shows.
+    (0, shared.$)("#app").classList.toggle("has-qt-row", !quoteTargetRow.hidden);
     if (!seen) return;
     const currentCount = list.filter((q) => shared.fileQuotes.fileKey(q) === shared.fileQuotes.fileKey(cur)).length;
     (0, shared.$)(".qt-to img", quoteTargetRow).hidden = t?.id !== "collie";
