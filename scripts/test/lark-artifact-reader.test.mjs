@@ -16,7 +16,7 @@ function loadCore() {
   delete require.cache[require.resolve(storePath)];
   const core = require(corePath);
   require(storePath); // attaches createStore to the same core namespace
-  for (const name of ["app-lark-artifact-doc.js", "app-lark-artifact-sheet.js"]) {
+  for (const name of ["app-lark-artifact-doc.js", "app-lark-artifact-sheet.js", "app-lark-artifact-lookup.js"]) {
     const extra = path.join(web, name);
     delete require.cache[require.resolve(extra)];
     require(extra); // attaches the doc and sheet renderers

@@ -34,7 +34,7 @@
 
     // Without the sheet module (or its data) the grid falls back to plain cells.
     const plainLook = { styled: false, frozenRows: 0, colWidth: () => 100, rowHeight: () => 0,
-      merge: () => null, covered: () => false, cell: () => null };
+      merge: () => null, covered: () => false, cell: () => null, filtered: () => false };
 
     function sheetTabsHTML(res) {
       const sheets = Array.isArray(res.sheets) ? res.sheets : [];
@@ -73,13 +73,15 @@
           const st = look.cell(key);
           const numeric = value !== "" && !Number.isNaN(Number(String(value).replace(/,/g, "")));
           const own = C.sheetCellLook ? C.sheetCellLook(st) : { cls: "", style: "" };
+          const filtered = look.filtered(col.letter, row.num);
+          if (filtered) own.cls = `${own.cls} lk-filtered`.trim();
           const merge = look.merge(key);
           const spans = merge ? `${merge.colspan > 1 ? ` colspan="${merge.colspan}"` : ""}${merge.rowspan > 1 ? ` rowspan="${merge.rowspan}"` : ""}` : "";
           const content = C.sheetCellContent ? C.sheetCellContent(value, st) : C.esc(value);
           const clip = height ? ` style="max-height:${height}px"` : "";
           // A button-like cell rather than a <button>, so its text can be selected and quoted.
           return `<td${spans}${own.cls ? ` class="${own.cls}"` : ""}${own.style ? ` style="${own.style}"` : ""}><div role="button" tabindex="0" class="lk-cell${numeric && !st?.ha ? " num" : ""}" id="lk-cell-${C.esc(key)}"
-            data-lk-cell="${C.esc(key)}" aria-pressed="${isSel}" aria-label="${C.esc(`${key} ${value}`)}"${clip}>${content}</div></td>`;
+            data-lk-cell="${C.esc(key)}" aria-pressed="${isSel}" aria-label="${C.esc(`${key} ${value}`)}"${clip}>${content}</div>${filtered ? `<span class="lk-filter-btn" aria-hidden="true"></span>` : ""}</td>`;
         }).join("");
         return `<tr class="${frozen.trim()}"${height ? ` style="height:${height}px"` : ""}><th scope="row" class="lk-coord">${row.num}</th>${cells}</tr>`;
       }).join("");
@@ -118,6 +120,13 @@
         `<details class="lk-toc lk-toc-fold"><summary>${label}</summary><ol>${items}</ol></details>`;
     }
 
+    // Owner and last change under the title, filled in by the lookup; the
+    // row keeps its height while empty so the body does not move.
+    function docMetaHTML(res) {
+      return /^[A-Za-z0-9_-]{1,128}$/.test(res.document_id || "")
+        ? `<div class="lk-doc-meta" data-lk-doc-meta="${C.esc(res.document_id)}"></div>` : "";
+    }
+
     function docHTML(tab) {
       const res = tab.response;
       const embedBlocks = new Set();
@@ -138,7 +147,7 @@
       const title = C.docTitle(res.content) || tabTitle(tab);
       const truncated = res.truncated ? `<p class="lk-truncated">${tx("larkReader.truncated", "内容较长，仅显示已返回的范围。")}</p>` : "";
       return `<div class="lk-doc-layout">${tocHTML(C.docOutline(res.content))}
-        <article class="lk-doc-main"><h1 class="lk-doc-title">${C.esc(title)}</h1>
+        <article class="lk-doc-main"><h1 class="lk-doc-title">${C.esc(title)}</h1>${docMetaHTML(res)}
         <div class="lk-doc">${html}</div>${truncated}</article></div>`;
     }
 

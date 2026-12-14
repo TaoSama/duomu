@@ -444,6 +444,8 @@
     "larkReader.open": ["打开", "Open"],
     "larkReader.groupChat": ["群聊", "Group chat"],
     "larkReader.groupCard": ["群名片", "Group card"],
+    "larkReader.groupCardJoined": ["群名片（已加入）", "Group card (Joined)"],
+    "larkReader.modified": ["修改于{when}", "Modified {when}"],
     "larkReader.image": ["图片", "Image"],
     "larkReader.whiteboard": ["画板", "Whiteboard"],
     "larkReader.webBlock": ["网页内容块", "Web block"],

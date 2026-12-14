@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,12 +38,27 @@ var larkMediaKinds = map[string]struct {
 	"whiteboard": {"whiteboard", regexp.MustCompile(`<whiteboard\b[^>]*?\btoken="([A-Za-z0-9_-]{1,128})"`)},
 }
 
+// Feishu's IDs for a person and a group.
+const (
+	larkUserIDPattern = `ou_[A-Za-z0-9]{1,64}`
+	larkChatIDPattern = `oc_[A-Za-z0-9]{1,64}`
+)
+
+var larkUserID = regexp.MustCompile(`^` + larkUserIDPattern + `$`)
+
+// larkRefKinds are the other things a document names that the reader looks
+// up (see lark_artifact_people.go): people it mentions and group cards.
+var larkRefKinds = map[string]*regexp.Regexp{
+	"user": regexp.MustCompile(`<cite\b[^>]*?\buser-id="(` + larkUserIDPattern + `)"`),
+	"chat": regexp.MustCompile(`<chat_card\b[^>]*?\bchat-id="(` + larkChatIDPattern + `)"`),
+}
+
 type larkMediaGrants struct {
 	mu     sync.Mutex
 	tokens map[string]time.Time // "kind:token" → when it was last seen
 }
 
-// grant records the media a document just read refers to.
+// grant records the media, people and groups a document just read refers to.
 func (g *larkMediaGrants) grant(content string) {
 	var keys []string
 	for kind, k := range larkMediaKinds {
@@ -52,6 +66,15 @@ func (g *larkMediaGrants) grant(content string) {
 			keys = append(keys, kind+":"+m[1])
 		}
 	}
+	for kind, re := range larkRefKinds {
+		for _, m := range re.FindAllStringSubmatch(content, -1) {
+			keys = append(keys, kind+":"+m[1])
+		}
+	}
+	g.grantKeys(keys...)
+}
+
+func (g *larkMediaGrants) grantKeys(keys ...string) {
 	if len(keys) == 0 {
 		return
 	}
@@ -64,17 +87,7 @@ func (g *larkMediaGrants) grant(content string) {
 	for _, key := range keys {
 		g.tokens[key] = now
 	}
-	if extra := len(g.tokens) - maxLarkMediaGrants; extra > 0 {
-		// Forget the oldest in one pass.
-		oldest := make([]string, 0, len(g.tokens))
-		for key := range g.tokens {
-			oldest = append(oldest, key)
-		}
-		slices.SortFunc(oldest, func(a, b string) int { return g.tokens[a].Compare(g.tokens[b]) })
-		for _, key := range oldest[:extra] {
-			delete(g.tokens, key)
-		}
-	}
+	forgetOldest(g.tokens, func(t time.Time) time.Time { return t }, maxLarkMediaGrants)
 }
 
 func (g *larkMediaGrants) allowed(kind, token string) bool {
@@ -107,6 +120,9 @@ func (s *Server) superLarkArtifactMedia(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		writeLarkArtifactReadError(w, err)
 		return
+	}
+	if kind == "whiteboard" {
+		data, contentType = cropLarkWhiteboard(data, contentType)
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d", larkMediaCacheSeconds))

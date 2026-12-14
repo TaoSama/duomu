@@ -35,6 +35,8 @@ var larkReadFlags = map[[2]string]map[string]string{
 	{"sheets", "+sheet-info"}:    {"--url": "", "--sheet-id": "", "--jq": larkSheetInfoJQ},
 	{"sheets", "+cells-get"}: {"--url": "", "--sheet-id": "", "--range": "", "--include": larkCellsInclude,
 		"--max-chars": larkCellsMaxChars, "--jq": larkCellsJQ},
+	{"sheets", "+filter-list"}:  {"--url": "", "--sheet-id": ""},
+	{"contact", "+search-user"}: {"--user-ids": "", "--lang": "", "--page-size": larkPeoplePage},
 }
 
 // larkReadIdentity: every read is the user's own OAuth, answered as JSON.
@@ -73,6 +75,9 @@ func nodeLarkOutcomeOf(err error) (out nodeLarkOutcome, ok bool) {
 }
 
 func larkReadAllowed(args []string) bool {
+	if len(args) > 0 && args[0] == "api" {
+		return larkAPIReadAllowed(args)
+	}
 	if len(args) < 2 || len(args)%2 != 0 {
 		return false
 	}

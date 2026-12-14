@@ -57,6 +57,7 @@ type Server struct {
 	deliveryGitHubCache deliveryGitHubCache
 	larkArtifactRun     larkCommandRunner
 	larkMedia           larkMediaGrants
+	larkLookups         larkLookupCache
 	taskProjectScan     sync.Mutex
 	worktreeMu          sync.Mutex
 

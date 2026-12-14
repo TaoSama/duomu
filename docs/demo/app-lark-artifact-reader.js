@@ -15,6 +15,8 @@
   const view = globalThis.collieLarkView?.createLarkView({ tx, svg });
   const createLauncher = globalThis.collieLarkLauncher?.create;
   if (!view || !createLauncher) return;
+  const lookup = C.createLookup?.({ tx, lang: () => globalThis.CollieI18n?.getLang?.() || "zh",
+    currentBody: () => (root && !root.hidden ? root.querySelector("[data-lk-body]") : null), currentScroller: () => scrollEl });
 
   function defaultRequest(body, opts = {}) {
     return fetch(READ_ENDPOINT, {
@@ -127,6 +129,7 @@
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
     body.innerHTML = loadError + (isSheet ? view.sheetHTML(current) : view.docHTML(current)) + view.sourceBox(current);
+    if (!isSheet) lookup?.fill();
 
     // Restore per-tab scroll / cell after the new tree is attached.
     scrollEl.scrollTop = current.scrollY || 0;

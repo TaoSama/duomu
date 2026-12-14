@@ -30,6 +30,7 @@ type larkArtifactReadResult struct {
 	DesktopAppURL  string                   `json:"desktop_app_url"`
 	Title          string                   `json:"title,omitempty"`
 	Format         string                   `json:"format"`
+	DocumentID     string                   `json:"document_id,omitempty"` // a docx, for its owner and last change
 	Content        string                   `json:"content"`
 	RevisionID     int64                    `json:"revision_id,omitempty"`
 	Location       larkArtifactReadLocation `json:"location"`
@@ -295,9 +296,10 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		ArtifactID: ref.id, ShareID: ref.share.ID, Kind: "docx", URL: ref.share.URL,
 		BrowserURL: ref.share.BrowserURL, AppURL: ref.share.AppURL, DesktopAppURL: ref.share.DesktopAppURL,
 		Format: "xml", Content: payload.Document.Content, RevisionID: payload.Document.RevisionID,
-		Location: location,
+		Location: location, DocumentID: token,
 	}
 	s.larkMedia.grant(payload.Document.Content)
+	s.larkMedia.grantKeys("doc:" + token)
 	return s.addLarkEmbeddedSheets(ctx, ref, result)
 }
 

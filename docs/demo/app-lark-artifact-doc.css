@@ -14,6 +14,23 @@
   letter-spacing: 0;
   overflow-wrap: anywhere;
 }
+/* Owner and last change under the title, as in Feishu. The row keeps its
+   height while the lookup is on its way so the body does not move. */
+.lk-doc-title:has(+ .lk-doc-meta) { margin-bottom: 12px; }
+.lk-doc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 22px;
+  margin: 0 0 28px;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--lark-fg-2);
+}
+.lk-meta-person { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.lk-meta-person .lk-avatar { width: 20px; height: 20px; background: var(--lark-fg-3); }
+.lk-meta-time { padding-left: 12px; border-left: 1px solid var(--lark-line); }
 .lk-doc { font-size: 16px; line-height: 26px; overflow-wrap: anywhere; }
 .lk-doc > :first-child { margin-top: 0; }
 .lk-doc p, .lk-doc .lk-li, .lk-doc .lk-todo { margin: 0 0 8px; }
@@ -136,6 +153,12 @@
   font-size: 8px;
   line-height: 1;
 }
+/* Real pictures cover the initials or icon, which stay in flow so the line
+   keeps the same baseline and height when a picture arrives. */
+.lk-avatar, .lk-chat-avatar { position: relative; }
+.lk-avatar.has-pic, .lk-chat-avatar.has-pic { color: transparent; }
+.lk-chat-avatar.has-pic svg { visibility: hidden; }
+.lk-avatar img, .lk-chat-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
 .lk-doc .lk-mention-doc { color: var(--lark-link); }
 .lk-mention-doc svg { width: 16px; height: 16px; margin-right: 3px; vertical-align: -3px; }
 
@@ -166,7 +189,9 @@
 .lk-figure[data-align="right"] { text-align: right; }
 .lk-figure-box { display: inline-block; width: 100%; vertical-align: top; }
 .lk-figure img { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--lark-bg-2); }
-.lk-figure-whiteboard img { border: 1px solid var(--lark-line); }
+/* The hub crops a whiteboard to what is drawn; it fills the board's own box
+   at the size Feishu gives it. */
+.lk-figure-whiteboard img { border: 1px solid var(--lark-line); object-fit: contain; background: var(--lark-board); }
 .lk-figure figcaption { margin-top: 6px; font-size: 14px; line-height: 22px; color: var(--lark-fg-3); }
 
 /* Group cards */
@@ -202,8 +227,9 @@
 }
 .lk-ph-ico { flex: none; color: var(--lark-fg-3); line-height: 0; margin-top: 3px; }
 .lk-ph-ico svg { width: 18px; height: 18px; }
-/* In a narrow column the open button drops below instead of squeezing the title. */
-.lk-ph-main { flex: 1 1 8em; min-width: 0; }
+/* When the summary would get narrower than about 14 characters (a phone, a
+   narrow column) the open button drops below it instead. */
+.lk-ph-main { flex: 1 1 14em; min-width: 0; }
 .lk-ph-main strong { font-size: 14px; line-height: 24px; font-weight: var(--fw-medium); }
 .lk-ph-main p { margin: 2px 0 0; font-size: 14px; line-height: 22px; color: var(--lark-fg-2); }
 

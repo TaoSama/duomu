@@ -13,6 +13,7 @@
   const BLOCK_ID = /^[A-Za-z0-9_-]{1,160}$/;
   const MEDIA_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
   const CHAT_ID = /^oc_[A-Za-z0-9]{1,64}$/;
+  const USER_ID = /^ou_[A-Za-z0-9]{1,64}$/;
   // rgb()/rgba()/#hex only: these land in style attributes.
   const COLOR = /^(#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\))$/i;
   const DOC_KINDS = new Set(["docx", "doc", "wiki", "sheets", "base", "bitable", "mindnote", "slides", "file"]);
@@ -67,8 +68,11 @@
     if (attrs.type === "user") {
       const name = attrs["user-name"] || "";
       if (!name) return "";
-      return `<span class="lk-mention" title="${esc(name)}"><span class="lk-avatar" style="background:${tone(attrs["user-id"] || name)}">` +
-        `${esc(Array.from(name).slice(-2).join(""))}</span>${esc(name)}</span>`;
+      // data-lk-user lets the reader fill in the name in the reader's
+      // language and the real picture once the hub has looked them up.
+      const user = USER_ID.test(attrs["user-id"] || "") ? ` data-lk-user="${attrs["user-id"]}"` : "";
+      return `<span class="lk-mention" title="${esc(name)}"${user}><span class="lk-avatar" style="background:${tone(attrs["user-id"] || name)}">` +
+        `${esc(C.initials(name))}</span><span class="lk-mention-name">${esc(name)}</span></span>`;
     }
     if (attrs.type === "doc") {
       const kind = String(attrs["file-type"] || "").toLowerCase();
@@ -87,8 +91,8 @@
     const name = attrs.name || ctx.t("larkReader.groupChat", "群聊");
     const id = CHAT_ID.test(attrs["chat-id"] || "") ? attrs["chat-id"] : "";
     const open = id ? `<a class="lk-chat-open" href="${esc(`https://applink.feishu.cn/client/chat/open?openChatId=${id}`)}" target="_blank" rel="noopener noreferrer">${esc(ctx.t("larkReader.open", "打开"))}</a>` : "";
-    return `<div class="lk-chat"${blockAttr(attrs)}><div class="lk-chat-head"><span class="lk-chat-avatar" style="background:${tone(id || name)}">${ctx.icon("users")}</span>` +
-      `<strong>${esc(name)}</strong></div><div class="lk-chat-foot"><span>${esc(ctx.t("larkReader.groupCard", "群名片"))}</span>${open}</div></div>`;
+    return `<div class="lk-chat"${blockAttr(attrs)}${id ? ` data-lk-chat="${id}"` : ""}><div class="lk-chat-head"><span class="lk-chat-avatar" style="background:${tone(id || name)}">${ctx.icon("users")}</span>` +
+      `<strong>${esc(name)}</strong></div><div class="lk-chat-foot"><span data-lk-chat-label>${esc(ctx.t("larkReader.groupCard", "群名片"))}</span>${open}</div></div>`;
   }
 
   function figure(attrs, ctx, type) {

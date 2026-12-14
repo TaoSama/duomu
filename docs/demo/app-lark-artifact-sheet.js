@@ -1,7 +1,8 @@
 /* Feishu spreadsheet look for the reader's grid: column widths, row heights,
  * merges and frozen rows from the hub's sheet_style.layout, and each cell's
  * fill, ink, weight, alignment, dropdown chips, @mentions and links from
- * sheet_style.cells. Pure helpers; loaded after app-lark-artifact-core.js. */
+ * sheet_style.cells, with note corners and the filter buttons on the first
+ * row of sheet_style.filter. Pure helpers; loaded after app-lark-artifact-core.js. */
 (() => {
   "use strict";
   const C = globalThis.collieLarkCore;
@@ -62,8 +63,14 @@
         });
       });
     }
+    // Feishu draws a filter button in each header cell of the filter range.
+    const [fa, fb] = String(style.filter || "").split(":");
+    const fromCell = a1(fa), toCell = a1(fb);
+    const filterRow = fromCell && toCell && toCell.col >= fromCell.col ? fromCell : null;
     return {
       styled: colWidths.size > 0 || cells.size > 0,
+      filtered: (letter, row) => !!filterRow && row === filterRow.row &&
+        colToNum(letter) >= filterRow.col && colToNum(letter) <= toCell.col,
       frozenRows: px(layout.frozen_rows, 1, 50),
       colWidth: (letter) => colWidths.get(colToNum(letter)) || DEFAULT_COL_PX,
       rowHeight: (row) => rowHeights.get(row) || 0,
@@ -84,6 +91,7 @@
     if (st.it) cls.push("lk-italic");
     if (/underline/.test(st.td || "")) cls.push("lk-underline");
     if (/line-through|strike/.test(st.td || "")) cls.push("lk-strike");
+    if (st.nt) cls.push("lk-noted"); // the cell has a note: Feishu's corner mark
     if (["left", "center", "right"].includes(st.ha)) style.push(`text-align:${st.ha}`);
     if (["top", "middle", "bottom"].includes(st.va)) style.push(`vertical-align:${st.va}`);
     return { cls: cls.join(" "), style: style.join(";") };

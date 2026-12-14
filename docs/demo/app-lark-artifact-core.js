@@ -6,6 +6,9 @@
   "use strict";
   const SEP = "\u001f";
 
+  // A person's avatar shows the last two characters of their name, as Feishu's does.
+  const initials = (name) => Array.from(String(name || "")).slice(-2).join("");
+
   function esc(value) {
     return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
       "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -390,7 +393,7 @@
   }
 
   const api = {
-    esc, isLarkURL, colToNum, numToCol, firstCell,
+    esc, initials, isLarkURL, colToNum, numToCol, firstCell,
     browserJumpURL, appLinkURL, desktopLaunchKind, anchorFromShareURL, anchorLabel,
     resolveShareURLs, launchPlan,
     parseAnnotatedCSV, splitCsvRecords, columnItems, buildSheetModel, cellKey,
