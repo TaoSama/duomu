@@ -22,6 +22,8 @@
       readiness: {},
       smEnabled: false,
       feishuNoWrites: false,
+      ruleReactionOn: false,
+      defaultReaction: "",
       groups: [],
       draft: null,
       draftDirty: false,
@@ -274,16 +276,24 @@
       }
     }
 
+    function contextSig() {
+      return JSON.stringify([state.feishuNoWrites, state.groups, state.ruleReactionOn, state.defaultReaction]);
+    }
+
+    function applyContext(ctx) {
+      state.feishuNoWrites = !!ctx.noWrites;
+      state.groups = normalizeGroups(ctx.groups);
+      state.ruleReactionOn = !!ctx.ruleReaction;
+      state.defaultReaction = ctx.defaultReaction || "";
+    }
+
     function updateContext(ctx = {}) {
       reopenSheetIfNeeded();
-      const nextNoWrites = !!ctx.noWrites;
-      const nextGroups = normalizeGroups(ctx.groups);
-      const nextSig = JSON.stringify([nextNoWrites, nextGroups]);
+      const nextSig = JSON.stringify([!!ctx.noWrites, normalizeGroups(ctx.groups), !!ctx.ruleReaction, ctx.defaultReaction || ""]);
       if (nextSig === ctxSig) return;
       ctxSig = nextSig;
       syncDraftFromDOM();
-      state.feishuNoWrites = nextNoWrites;
-      state.groups = nextGroups;
+      applyContext(ctx);
       draw(["card", "sheet"]);
       reopenSheetIfNeeded();
     }
@@ -305,9 +315,8 @@
       if (!el) return;
       const sameHost = hostEl === el;
       hostEl = el;
-      state.feishuNoWrites = !!ctx.noWrites;
-      state.groups = normalizeGroups(ctx.groups);
-      ctxSig = JSON.stringify([state.feishuNoWrites, state.groups]);
+      applyContext(ctx);
+      ctxSig = contextSig();
       ensureSlots(el);
       wireSheet();
       draw();
@@ -330,6 +339,16 @@
           }
         });
         el.addEventListener("change", (e) => {
+          if (e.target.name === "reaction_key" && state.draft) {
+            syncDraftFromDOM();
+            state.draft.reaction_key = e.target.value;
+            state.draftDirty = true;
+            clearNotice();
+            draw(["sheet"]);
+            // The redraw replaces the picker; keep keyboard focus on it.
+            sheetEl?.querySelector?.(".mt-reaction .emoji-current")?.focus({ preventScroll: true });
+            return;
+          }
           const opt = e.target.closest("[data-mt-opt]");
           if (opt && state.draft) {
             syncDraftFromDOM();
@@ -487,7 +506,8 @@
           }
           if (btn.dataset.mtExecMode && state.draft) {
             syncDraftFromDOM();
-            const next = btn.dataset.mtExecMode === "fixed" ? "fixed" : "llm";
+            const mode = btn.dataset.mtExecMode;
+            const next = mode === "fixed" || mode === "reaction" ? mode : "llm";
             if (state.draft.exec_mode !== next) {
               state.draft.exec_mode = next;
               state.draftDirty = true;
@@ -535,6 +555,21 @@
             draw(["sheet"]);
             return;
           }
+          if (btn.hasAttribute("data-mt-toggle-reaction")) {
+            const next = !state.ruleReactionOn;
+            deps.busy(btn);
+            try {
+              const ok = await deps.setRuleReaction(next);
+              if (ok !== false) {
+                state.ruleReactionOn = next;
+                ctxSig = contextSig();
+                draw(["sheet"]);
+              }
+            } finally {
+              deps.busy(btn, false);
+            }
+            return;
+          }
           if (btn.hasAttribute("data-mt-toggle-writes")) {
             const nextNoWrites = !state.feishuNoWrites;
             deps.busy(btn);
@@ -542,7 +577,7 @@
               const ok = await deps.setNoWrites(nextNoWrites);
               if (ok !== false) {
                 state.feishuNoWrites = nextNoWrites;
-                ctxSig = JSON.stringify([state.feishuNoWrites, state.groups]);
+                ctxSig = contextSig();
                 draw(["sheet"]);
               }
             } finally {

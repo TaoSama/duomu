@@ -192,7 +192,7 @@
   const byKey = new Map(EMOJIS.map(([key, path]) => [key, path]));
   const imageURL = (key) => byKey.has(key) ? CDN + byKey.get(key) : "";
 
-  function field({ value, esc, chevron, label, hint, gridLabel }) {
+  function field({ value, esc, chevron, label, hint, gridLabel, name = "working_reaction" }) {
     const requested = String(value || DEFAULT_KEY);
     const selected = byKey.has(requested) ? requested : DEFAULT_KEY;
     const src = imageURL(selected);
@@ -207,7 +207,7 @@
         <div class="emoji-menu"><div class="emoji-grid" data-emoji-grid role="group" aria-label="${esc(gridLabel)}">${choices}</div></div>
       </details>
       <small class="reaction-hint">${esc(hint)}</small>
-      <input type="hidden" name="working_reaction" value="${esc(selected)}">
+      <input type="hidden" name="${esc(name)}" value="${esc(selected)}">
     </div>`;
   }
 
@@ -215,7 +215,7 @@
     const picker = button.closest("[data-emoji-picker]");
     const field = button.closest("[data-emoji-field]");
     if (!picker || !field) return;
-    const input = field.querySelector('input[name="working_reaction"]');
+    const input = field.querySelector('input[type="hidden"]');
     input.value = key;
     field.querySelectorAll("[data-emoji-key]").forEach((el) => {
       const on = el.dataset.emojiKey === key;
