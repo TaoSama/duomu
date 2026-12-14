@@ -345,6 +345,25 @@ test("draft-open cancel finds a topic-reader card missing from the main chat", a
   assert.deepEqual(calls, ["/api/super/auto-pick/cancel"]);
 });
 
+test("draft-open cancel waits for a cancel already in flight", async () => {
+  let release;
+  const calls = [];
+  const env = loadAutoPick({
+    api: (path) => { calls.push(path); return new Promise((resolve) => { release = () => resolve({ ok: true }); }); },
+    activePending: () => [{ id: "e43", auto_pick: { deadline: Date.now() + 60000 } }],
+    chatEntries: () => [{ id: "e43", auto_pick: { state: "scheduled", choice: "A" } }],
+  });
+  const button = env.shared.cancelAutoPick("e43", null);
+  let draftSettled = false;
+  const draft = env.shared.cancelAutoPickOnDraft("e43").then((ok) => { draftSettled = true; return ok; });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(draftSettled, false, "the draft must not open before the cancel returns");
+  release();
+  assert.equal(await draft, true);
+  assert.equal(await button, true);
+  assert.deepEqual(calls, ["/api/super/auto-pick/cancel"]);
+});
+
 // ── Integration with the real replyOptsIn renderer slice ─────────────────────
 
 const app = readAppSource();

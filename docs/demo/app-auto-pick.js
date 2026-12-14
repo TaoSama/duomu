@@ -191,10 +191,18 @@ collieApp.register(function* (shared) {
       + `</div>`;
   }
 
-  async function requestAutoPickCancel(id, { announce = true } = {}) {
-    if (!id || cancelledLocal.has(id)) return true;
-    if (actionBusy.has("cancel:" + id)) return false;
-    actionBusy.add("cancel:" + id);
+  // A second caller (cancel button, then "write my own") joins the request in
+  // flight, so neither goes on before the Hub has answered.
+  const cancelInFlight = new Map();
+  function requestAutoPickCancel(id, opts) {
+    if (!id || cancelledLocal.has(id)) return Promise.resolve(true);
+    if (!cancelInFlight.has(id)) {
+      cancelInFlight.set(id, sendAutoPickCancel(id, opts).finally(() => cancelInFlight.delete(id)));
+    }
+    return cancelInFlight.get(id);
+  }
+
+  async function sendAutoPickCancel(id, { announce = true } = {}) {
     try {
       await (0, shared.api)("/api/super/auto-pick/cancel", { body: { id } });
       cancelledLocal.add(id);
@@ -210,8 +218,6 @@ collieApp.register(function* (shared) {
         (0, shared.toast)(err.message || t("chat.autoPickCancelFailed", "取消代选失败，请重试"), "attn");
       }
       return false;
-    } finally {
-      actionBusy.delete("cancel:" + id);
     }
   }
 
