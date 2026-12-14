@@ -1613,7 +1613,7 @@ func (sp *Super) dispatchIngressPostUnlock(wake, notify bool, sem []watchSemanti
 				ctx, cancel := context.WithTimeout(context.Background(), smallModelClassifyTimeout+5*time.Second)
 				defer cancel()
 				result, err := d.hook(ctx, d.rule, d.event)
-				sp.finishSemanticDecision(d.rule.ID, d.event, result, err)
+				sp.finishSemanticDecision(d.rule, d.event, result, err)
 			}(item)
 		}
 	}
@@ -1853,7 +1853,10 @@ func (sp *Super) recoverHeldSelfMentionTriggers() {
 		len(held), released, revoked)
 }
 
-func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result IngressSemanticResult, hookErr error) {
+// rule is the snapshot the hook evaluated; a verdict for a rule whose execution
+// policy changed meanwhile is dropped rather than run under the new policy.
+func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, result IngressSemanticResult, hookErr error) {
+	ruleID := rule.ID
 	// Read extension settings and conversation existence before taking sp.mu:
 	// configure paths hold h.mu while writing SQLite and conversation writes
 	// hold store.mu while writing SQLite. Acquiring either lock here on top of
@@ -1877,7 +1880,7 @@ func (sp *Super) finishSemanticDecision(ruleID string, ev IngressEvent, result I
 	takenOver := false
 	defer func() { sp.finishSelfMentionTakeover(ev.MsgKey, takenOver) }()
 	idx, cur := sp.watchByIDLocked(ruleID)
-	if idx < 0 || !cur.Enabled {
+	if idx < 0 || !cur.Enabled || watchBatchExecutionPolicyChanged(cur, &rule) {
 		sp.mu.Unlock()
 		return
 	}
