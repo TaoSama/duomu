@@ -430,9 +430,6 @@
 
     // Feishu artifact multi-tab reader
     "larkReader.title": ["飞书阅读器", "Feishu reader"],
-    "larkReader.close": ["关闭阅读器", "Close reader"],
-    "larkReader.back": ["返回", "Back"],
-    "larkReader.backToDoc": ["返回文档", "Back to document"],
     "larkReader.tabs": ["阅读标签", "Reading tabs"],
     "larkReader.closeTab": ["关闭标签 {name}", "Close tab {name}"],
     "larkReader.kindDoc": ["飞书文档", "Feishu document"],

@@ -47,17 +47,18 @@
     const kindLabel = (a) => window.collieLarkCore?.kindLabel(a.kind || a.external_type, tx)
       || a.name || tx("deliv.larkArtifacts", "飞书产物");
     const items = external.map((a) => {
-      const isSheet = /sheet|bitable/.test(String(a.kind || a.external_type || ""));
-      const icon = isSheet ? "table-2" : "file-text";
+      // The same Feishu artwork as the inbox, the chat's cards and the reader.
+      const kind = String(a.kind || a.external_type || "");
+      const icon = window.collieLarkDocIcons?.svg(kind) || svg(/sheet|bitable/.test(kind) ? "table-2" : "file-text");
       const shares = (a.shares || []).map((s) => {
         const anchor = larkAnchorLabel(s.url, null);
         const label = anchor || tx("deliv.larkRead", "阅读正文");
         return `<button type="button" class="chip tp-chip lk-delivery-share" data-delivery-lark
             data-lark-artifact="${esc(a.id)}" data-lark-share="${esc(s.id)}" title="${esc(s.url || "")}">
-            ${svg(icon)}<span>${esc(label)}</span>${svg("chevron-right")}</button>`;
+            ${icon}<span>${esc(label)}</span>${svg("chevron-right")}</button>`;
       }).join("");
       return `<li class="lk-delivery-artifact">
-        <div class="lk-delivery-head">${svg(icon)}<span><small>${esc(kindLabel(a))}</small>
+        <div class="lk-delivery-head">${icon}<span><small>${esc(kindLabel(a))}</small>
           <strong>${esc(a.name || a.canonical_url || "")}</strong></span></div>
         <div class="lk-delivery-shares">${shares}</div>
       </li>`;
@@ -241,7 +242,7 @@
         // reader can fill only the gap that brings it back into view.
         const taskRow = panel.querySelector(`[data-task="${CSS.escape(taskPath)}"] [data-task-delivery]`);
         // Close the delivery dialog first so its close handler restores focus
-        // to the task list; the reader is a separate right/full-screen layer.
+        // to the task list; the reader then opens beside the conversation.
         sheet.close();
         window.collieLarkReader?.openTask({
           task: taskPath, artifact: artifact.id, share: share.id, shareMeta: share,

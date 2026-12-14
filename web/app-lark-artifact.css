@@ -1,51 +1,17 @@
-/* Feishu artifact multi-tab reader: right drawer on desktop, full screen on
-   the shared narrow/coarse breakpoint. All color/type/spacing comes from
-   design tokens; only the mobile touch breakpoint may size controls to 44px. */
+/* Feishu artifact multi-tab reader, shown as the file reader's body: the
+   file reader's header, width, drag handle and full screen on narrow ones.
+   All color/type/spacing comes from design tokens; only the mobile touch
+   breakpoint may size controls to 44px. */
+.fv-body:has(> .lk-reader) { display: flex; overflow: hidden; padding: 0; }
 .lk-reader {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 70;
-  width: clamp(440px, 42vw, 620px);
+  flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  background: var(--bg);
-  border-left: var(--bw) solid var(--line-2);
-  box-shadow: var(--shadow-lg);
   color: var(--fg);
 }
 .lk-reader[hidden] { display: none !important; }
-.lk-head {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 56px;
-  padding: 8px 12px 8px 14px;
-  border-bottom: var(--bw) solid var(--line);
-}
-.lk-back { flex: none; }
-.lk-title { display: grid; min-width: 0; gap: 1px; flex: 1; }
-.lk-title strong {
-  font-size: var(--fs-page);
-  font-weight: var(--fw-page);
-  letter-spacing: var(--ls-title);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.lk-title small {
-  font-size: var(--fs-small);
-  color: var(--t-meta);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.lk-close { flex: none; }
-.lk-close svg { width: 18px; height: 18px; }
-
 .lk-tabs {
   flex: none;
   display: flex;
@@ -107,10 +73,8 @@
   scrollbar-gutter: stable;
 }
 .lk-inner {
-  width: min(100%, 720px);
   min-height: 100%;
-  margin: 0 auto;
-  padding: 22px 24px 30px;
+  padding: 4px 20px 24px;
   outline: none;
 }
 .lk-loading,
@@ -249,27 +213,17 @@
 .lk-launch p { margin: 0 0 16px; font-size: var(--fs-meta); color: var(--t-secondary); overflow-wrap: anywhere; }
 .lk-launch-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
-@media (max-width: 1000px), (max-height: 500px) and (pointer: coarse) {
-  .lk-reader { width: min(560px, 92vw); }
-}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .lk-reader { inset: 0; width: 100%; border-left: 0; }
   .lk-inner {
-    padding: 18px max(15px, env(safe-area-inset-right)) 24px max(15px, env(safe-area-inset-left));
-  }
-  .lk-head {
-    min-height: 54px;
-    padding-left: max(8px, env(safe-area-inset-left));
-    padding-right: max(10px, env(safe-area-inset-right));
+    padding: 4px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left));
   }
   .lk-tabs {
     padding-left: max(10px, env(safe-area-inset-left));
     padding-right: max(10px, env(safe-area-inset-right));
   }
-  .lk-tab-name, .lk-tab-x, .lk-back, .lk-close, .lk-source-btn, .lk-embed-open { min-height: 44px; }
+  .lk-tab-name, .lk-tab-x, .lk-source-btn, .lk-embed-open { min-height: 44px; }
   .lk-tab-name { height: 44px; }
   .lk-tab-x { width: 44px; }
-  .lk-close.icon-btn { width: 44px; height: 44px; }
   .lk-actions {
     padding-left: max(14px, env(safe-area-inset-left));
     padding-right: max(14px, env(safe-area-inset-right));

@@ -47,13 +47,15 @@
     try { return globalThis.matchMedia?.(MOBILE_QUERY).matches; } catch { return false; }
   };
   let root, scrollEl, launcher, lastReturnTo = null;
-  let onVisibility = null, renderedVisible = false;
+  let onVisibility = null, onTitle = null, renderedVisible = false;
 
   function configure(deps = {}) {
     if (typeof deps.api === "function") api = deps.api;
     if (typeof deps.locateMessage === "function") messageLocator = deps.locateMessage;
     if (typeof deps.narrow === "function") narrow = deps.narrow;
     if (typeof deps.onVisibility === "function") onVisibility = deps.onVisibility;
+    // The host shows the title in its own header (the file reader's).
+    if (typeof deps.onTitle === "function") onTitle = deps.onTitle;
   }
 
   function ensureDom() {
@@ -61,16 +63,9 @@
     root = document.createElement("section");
     root.className = "lk-reader";
     root.id = "lark-artifact-reader";
-    root.setAttribute("role", "dialog");
-    root.setAttribute("aria-modal", "false");
     root.setAttribute("aria-label", tx("larkReader.title", "飞书阅读器"));
     root.hidden = true;
     root.innerHTML = `
-      <header class="lk-head">
-        <button type="button" class="btn ghost lk-back" data-lk-back>${svg("undo-2")}<span data-lk-back-label>${tx("larkReader.back", "返回")}</span></button>
-        <div class="lk-title"><strong data-lk-title></strong><small data-lk-subtitle></small></div>
-        <button type="button" class="icon-btn lk-close" data-lk-close aria-label="${C.esc(tx("larkReader.close", "关闭"))}">${svg("x")}</button>
-      </header>
       <nav class="lk-tabs" data-lk-tabs role="tablist" aria-label="${C.esc(tx("larkReader.tabs", "阅读标签"))}" hidden></nav>
       <div class="lk-scroll" data-lk-scroll tabindex="-1">
         <div class="lk-inner" data-lk-body></div>
@@ -86,7 +81,9 @@
     root.addEventListener("click", onClick);
     root.addEventListener("scroll", onScroll, true);
     scrollEl.addEventListener("scroll", () => store.rememberView({ scrollY: scrollEl.scrollTop }), { passive: true });
-    document.addEventListener("keydown", onKeydown);
+    // Capture: a sheet opened from a document steps back before the hosting
+    // reader's own Escape closes the whole panel.
+    document.addEventListener("keydown", onKeydown, true);
     store.subscribe(render);
   }
 
@@ -106,25 +103,18 @@
     const tabsNav = root.querySelector("[data-lk-tabs]");
     tabsNav.hidden = state.keys.length === 0;
     tabsNav.innerHTML = view.tabsHTML(state);
-    const backLabel = root.querySelector("[data-lk-back-label]");
     const current = store.current();
-    const isChild = !!current?.parentKey;
-    backLabel.textContent = isChild ? tx("larkReader.backToDoc", "返回文档") : tx("larkReader.back", "返回");
-
     const body = root.querySelector("[data-lk-body]");
-    const titleEl = root.querySelector("[data-lk-title]");
-    const subEl = root.querySelector("[data-lk-subtitle]");
 
     if (!current) {
-      titleEl.textContent = tx("larkReader.title", "飞书阅读器");
-      subEl.textContent = "";
+      onTitle?.(tx("larkReader.title", "飞书阅读器"), "");
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
       return;
     }
 
-    titleEl.textContent = view.tabTitle(current);
-    subEl.textContent = view.kindLabel(current) + (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : "");
+    onTitle?.(view.tabTitle(current), view.kindLabel(current) +
+      (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : ""));
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
     body.innerHTML = loadError + (isSheet ? view.sheetHTML(current) : view.docHTML(current)) + view.sourceBox(current);
@@ -174,14 +164,8 @@
   }
 
   function onClick(event) {
-    const hit = event.target.closest("[data-lk-close],[data-lk-back],[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-web],[data-lk-retry]");
+    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-web],[data-lk-retry]");
     if (!hit || !root.contains(hit)) return;
-    if (hit.hasAttribute("data-lk-close")) return closeReader();
-    if (hit.hasAttribute("data-lk-back")) {
-      const cur = store.current();
-      if (cur?.parentKey && store.backToParent(cur.key)) return;
-      return closeReader();
-    }
     if (hit.hasAttribute("data-lk-tab-x")) {
       const key = hit.getAttribute("data-lk-tab-x");
       store.closeTab(key);
@@ -230,15 +214,17 @@
   }
 
   function onKeydown(event) {
-    if (!root || root.hidden) return;
+    if (!root || root.hidden || !root.isConnected) return;
     if (moveTabFocus(event)) return;
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.defaultPrevented) return;
     if (launcher?.isOpen()) return;
     if (document.querySelector("dialog[open]")) return; // let other layers handle
-    event.stopPropagation();
     const cur = store.current();
-    if (cur?.parentKey && store.backToParent(cur.key)) return;
-    closeReader();
+    if (cur?.parentKey && store.backToParent(cur.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    // Otherwise the file reader closes itself.
   }
 
   async function goToSource() {
@@ -322,7 +308,7 @@
   const openMessage = opener(store.openMessage);
   const openLink = opener(store.openLink);
   function openChild(key) { ensureDom(); return store.openChild(key); }
-  function close() { return closeReader(); }
+  function close(restoreFocus = true) { return closeReader(restoreFocus); }
   function disable() { setEnabled(false); }
   // false until the extension list has been seen once; an empty task
   // artifact list only hides the reader, it does not report the state.

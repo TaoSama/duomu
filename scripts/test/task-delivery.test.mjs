@@ -47,6 +47,7 @@ function deliveryPanel(result, linked, reader) {
       disconnect() {}
     },
   });
+  vm.runInContext(readFileSync(new URL("../../web/lark-doc-icons.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../../web/app-lark-artifact-core.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8"), context);
   const trigger = { focus: () => { focused = trigger; } };
@@ -287,7 +288,9 @@ test("external Feishu artifacts render per share and open the multi-tab reader",
   assert.match(panel.html, /data-lark-share="shr-b"/);
   assert.match(panel.html, />H4</);
   const sharesHTML = panel.html.split('<div class="lk-delivery-shares">')[1];
-  assert.equal(sharesHTML.split(ctx.window.collieIcons.svg("file-text")).length - 1, 2);
+  // The artifact and its shares carry the inbox's Feishu document icon.
+  assert.equal(sharesHTML.split('data-doc-icon="docx"').length - 1, 2);
+  assert.match(panel.html, /lk-delivery-head"><svg class="lark-doc-icon" data-doc-icon="docx"/);
   panel.clickLark("lark-doc1", "shr-b");
   assert.equal(panel.sheet.open, false);
   assert.equal(calls[0][0], "gate");
