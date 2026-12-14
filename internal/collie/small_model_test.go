@@ -641,3 +641,18 @@ func TestSmallModelProxyRoutingAndValidation(t *testing.T) {
 		t.Fatalf("error message leaked proxy password: %s", trErr.Error)
 	}
 }
+
+func TestParseSmallModelResponsesRejectsUnfinishedWithoutDetails(t *testing.T) {
+	cases := map[string]string{
+		"incomplete": `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output_text":"{\"keep\":tr"}`,
+		"failed":     `{"status":"failed","output_text":"partial"}`,
+		"refusal":    `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"partial"},{"type":"refusal","refusal":"no"}]}]}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			if reply, err := parseSmallModelResponses([]byte(raw), nil); err == nil {
+				t.Fatalf("reply = %q, want error", reply)
+			}
+		})
+	}
+}
