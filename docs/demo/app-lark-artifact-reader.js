@@ -320,7 +320,7 @@
   };
   const openTask = opener(store.openTask);
   const openMessage = opener(store.openMessage);
-  const openEntry = opener(store.openEntry);
+  const openLink = opener(store.openLink);
   function openChild(key) { ensureDom(); return store.openChild(key); }
   function close() { return closeReader(); }
   function disable() { setEnabled(false); }
@@ -351,20 +351,16 @@
   function setMessageLocator(fn) { messageLocator = fn; }
 
   /* ── inline entry points next to Feishu links in rendered messages ─── */
-  // Only the shapes the server reads: one kind segment plus one token.
-  const READABLE_PATH = /^\/(?:docx|sheets|wiki)\/[A-Za-z0-9_-]{1,128}$/i;
   // The inbox always renders inside #auto-body, also when the workbench hosts it.
   const inboxHost = document.querySelector("#auto-body");
   let inlineEnabled = false;
+  const inlineListeners = new Set();
   let enhanceQueued = false;
   const enhancedAnchors = new WeakSet();
 
   function readableLarkHref(href) {
-    if (!C.isLarkURL(href)) return "";
-    try {
-      const u = new URL(href);
-      return READABLE_PATH.test(u.pathname) ? u.href : "";
-    } catch { return ""; }
+    if (!C.larkDocRef(href)) return "";
+    try { return new URL(href).href; } catch { return ""; }
   }
 
   function enhanceInline(root) {
@@ -400,6 +396,7 @@
     const next = !!on;
     if (inlineEnabled === next) return;
     inlineEnabled = next;
+    for (const fn of inlineListeners) fn(inlineEnabled);
     document.querySelectorAll(".lk-delivery").forEach((section) => { section.hidden = !inlineEnabled; });
     if (!inlineEnabled) {
       document.querySelectorAll(".lk-read-inline").forEach((b) => b.remove());
@@ -409,27 +406,6 @@
       });
     } else scheduleEnhance();
   }
-
-  /* ── Feishu attachments and links in Collie's own chat entries ──────── */
-  // Main chat (and other chat threads) plus the run pane beside it.
-  const CHAT_SURFACES = "#super-thread, #run-thread";
-  function chatEntrySource(a) {
-    if (!a.closest(CHAT_SURFACES)) return null;
-    const entry = a.closest(".msg.assistant[data-id]")?.getAttribute("data-id") || "";
-    // The hub matches the URL exactly as Collie stored it.
-    const url = a.dataset.larkUrl || a.getAttribute("href") || "";
-    return entry && readableLarkHref(url) ? { entry, url } : null;
-  }
-  document.addEventListener("click", (event) => {
-    if (!inlineEnabled || event.defaultPrevented || event.button !== 0 ||
-      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const a = event.target.closest?.("a[href]");
-    const source = a && chatEntrySource(a);
-    if (!source) return; // larkx off or not readable: the link opens Feishu
-    event.preventDefault();
-    event.stopPropagation();
-    openEntry({ ...source, kind: a.dataset.larkKind || "", opener: a });
-  }, true);
 
   function resolveMessageSource(btn) {
     const row = btn.closest("[data-msg-id]");
@@ -482,8 +458,11 @@
   }
 
   globalThis.collieLarkReader = {
-    configure, openTask, openMessage, openEntry, openChild, close, disable,
+    configure, openTask, openMessage, openLink, openChild, close, disable,
     extensionKnown: () => extensionKnown,
+    // Whether Feishu links should open here now (larkx confirmed on).
+    readable: () => inlineEnabled,
+    onReadableChange: (fn) => { inlineListeners.add(fn); return () => inlineListeners.delete(fn); },
     applyExternalArtifacts, applyExtensionState, setMessageLocator, enhanceInline, setInlineEnabled,
     state: () => store.snapshot(), _store: store,
   };

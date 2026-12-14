@@ -123,3 +123,53 @@ func TestChatReplyFeishuAttachmentOpensInReader(t *testing.T) {
 		t.Fatalf("disabled larkx read = %d %s", code, raw)
 	}
 }
+
+func TestLarkTextLinksStopWhereTheWebLinkStops(t *testing.T) {
+	const doc = "https://team.feishu.cn/docx/InlineDoc123"
+	for _, text := range []string{
+		"正文链接：" + doc + "，请确认。", "见 " + doc + "。", "（" + doc + "）", "See " + doc + ".",
+		"(" + doc + ")", "[升级指南](" + doc + ")", doc + "、" + doc + "!?", "链接" + doc + "后面紧跟中文",
+	} {
+		links := larkTextLinks(text)
+		if len(links) == 0 || links[0] != doc {
+			t.Fatalf("larkTextLinks(%q) = %q", text, links)
+		}
+	}
+	if got := larkTextLinks("https://team.feishu.cn/docx/a?from=chat&b=1."); len(got) != 1 || got[0] != "https://team.feishu.cn/docx/a?from=chat&b=1" {
+		t.Fatalf("query link = %q", got)
+	}
+}
+
+func TestLarkArtifactReadAcceptsPunctuatedAndSessionLinks(t *testing.T) {
+	sp, _, call := newLarkArtifactReadAPI(t)
+	const doc = "https://team.feishu.cn/docx/InlineDoc123"
+	if rec := call("POST", "/api/super/reply", map[string]any{"text": "正文链接：" + doc + "，请确认。"}); rec.Code != 200 {
+		t.Fatalf("reply = %d %s", rec.Code, rec.Body)
+	}
+	sp.mu.Lock()
+	entry := sp.st.Entries[len(sp.st.Entries)-1].ID
+	sp.mu.Unlock()
+	body := func(id string) fakeLarkArtifactReply {
+		return fakeLarkArtifactReply{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{"document_id": "InlineDoc123", "content": "<p>" + id + "</p>"}})}
+	}
+	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{body("entry"), body("session")}}
+	sp.s.larkArtifactRun = cli.run
+	for _, tc := range []struct {
+		req  map[string]any
+		want int
+	}{
+		{map[string]any{"entry": entry, "url": doc}, 200},
+		{map[string]any{"session": "pane:w1:p2", "url": doc + "?from=chat"}, 200},
+		{map[string]any{"session": "pane:w1:p2", "url": "https://example.com/docx/a"}, 422},
+		{map[string]any{"session": strings.Repeat("s", maxLarkSessionID+1), "url": doc}, 400},
+		{map[string]any{"session": "pane:\n", "url": doc}, 400},
+		{map[string]any{"session": "pane:w1", "entry": entry, "url": doc}, 400},
+	} {
+		if rec := call("POST", "/api/super/lark-artifact/read", tc.req); rec.Code != tc.want {
+			t.Fatalf("read %v = %d %s", tc.req, rec.Code, rec.Body)
+		}
+	}
+	if calls := len(cli.allCalls()); calls != 2 {
+		t.Fatalf("Feishu reads = %d, want 2", calls)
+	}
+}

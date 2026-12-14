@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
@@ -17,7 +18,8 @@ type larkArtifactReadRequest struct {
 	Share     string `json:"share,omitempty"`
 	Conv      string `json:"conv,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
-	Entry     string `json:"entry,omitempty"` // a Collie chat entry that attached or linked URL
+	Entry     string `json:"entry,omitempty"`   // a Collie chat entry that attached or linked URL
+	Session   string `json:"session,omitempty"` // an agent session whose message linked URL
 	URL       string `json:"url,omitempty"`
 }
 
@@ -66,10 +68,10 @@ func writeLarkArtifactReadError(w http.ResponseWriter, err error) {
 
 func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifactReadRequest) (larkArtifactRef, error) {
 	taskForm := req.Task != "" || req.Artifact != "" || req.Share != ""
-	entryForm := req.Entry != ""
-	messageForm := req.Conv != "" || req.MessageID != "" || (req.URL != "" && !entryForm)
+	entryForm, sessionForm := req.Entry != "", req.Session != ""
+	messageForm := req.Conv != "" || req.MessageID != "" || (req.URL != "" && !entryForm && !sessionForm)
 	forms := 0
-	for _, form := range []bool{taskForm, messageForm, entryForm} {
+	for _, form := range []bool{taskForm, messageForm, entryForm, sessionForm} {
 		if form {
 			forms++
 		}
@@ -77,13 +79,19 @@ func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifact
 	if forms != 1 {
 		return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "请指定唯一的任务或消息来源")
 	}
-	if entryForm {
+	if entryForm || sessionForm {
 		ref, ok := parseLarkArtifact(req.URL)
 		if !ok {
 			return larkArtifactRef{}, larkReadError(http.StatusUnprocessableEntity, "不是可读取的飞书链接")
 		}
-		if err := s.verifyLarkArtifactEntry(req.Entry, ref); err != nil {
-			return larkArtifactRef{}, err
+		if entryForm {
+			return ref, s.verifyLarkArtifactEntry(req.Entry, ref)
+		}
+		// Agent transcripts stay on the machine that ran the session, so the
+		// hub cannot match the message here. The document ACL is still the
+		// owner's own Feishu user OAuth (larkArtifactCommand).
+		if len(req.Session) > maxLarkSessionID || strings.IndexFunc(req.Session, unicode.IsControl) >= 0 {
+			return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "会话来源参数不正确")
 		}
 		return ref, nil
 	}
@@ -166,7 +174,7 @@ func (s *Server) verifyLarkArtifactEntry(id string, ref larkArtifactRef) error {
 	}
 	s.sup.mu.Unlock()
 	if found {
-		links = append(links, larkTextURL.FindAllString(text, -1)...)
+		links = append(links, larkTextLinks(text)...)
 		found = slices.ContainsFunc(links, func(raw string) bool {
 			linked, ok := parseLarkArtifact(raw)
 			return ok && linked.canonical == ref.canonical
@@ -178,9 +186,22 @@ func (s *Server) verifyLarkArtifactEntry(id string, ref larkArtifactRef) error {
 	return nil
 }
 
-// larkTextURL finds https links in Markdown text; parseLarkArtifact decides
-// which of them are Feishu documents.
-var larkTextURL = regexp.MustCompile("https://[^\\s<>()\\[\\]\"'`]+")
+// maxLarkSessionID bounds the session label a session-source read carries.
+const maxLarkSessionID = 256
+
+// larkTextURL finds links the way the web renders bare ones
+// (web/markdown.js): ASCII URL characters only, so CJK text and full-width
+// punctuation end a link, and Markdown brackets end it too.
+var larkTextURL = regexp.MustCompile("https://[^\\x00-\\x20\\x7f-\\x{10FFFF}<>\"'`()\\[\\]]+")
+
+// larkTextLinks lists the links in text with sentence punctuation trimmed.
+func larkTextLinks(text string) []string {
+	found := larkTextURL.FindAllString(text, -1)
+	for i, raw := range found {
+		found[i] = strings.TrimRight(raw, ".,;:!?")
+	}
+	return found
+}
 
 func (s *Server) verifyLarkArtifactMessage(conv, id, rawURL string) error {
 	if !strings.HasPrefix(conv, larkxID+":") || s.ext == nil || s.ext.store == nil {

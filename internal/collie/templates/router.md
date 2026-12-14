@@ -230,8 +230,9 @@ cross-check local notes or a second independent source.
   `--file` also takes a Feishu document link (docx, sheets, base, wiki…),
   bare or as `[Title](https://…)`. It shows as an artifact card; docx, sheets
   and wiki links open in Collie's Feishu reader when larkx is on, the rest
-  (and every link without larkx) open in Feishu. Feishu links written in the
-  reply text open in the same reader.
+  (and every link without larkx) open in Feishu. With larkx on, readable
+  Feishu links in the reply text also get a card (one per document, none for
+  an attached one).
   Forward any paths after “附件：” to the worker. Uploads are on the selected
   computer or the default worker machine.
 - Attach 2–4 short `--opt` choices when asking for a decision. Leave

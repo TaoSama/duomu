@@ -16,17 +16,55 @@
   const taskTabKey = (artifact, share) => `t${SEP}${artifact}${SEP}${share}`;
   const messageTabKey = (conv, messageId, url) =>
     `m${SEP}${conv}${SEP}${messageId}${SEP}${url}`;
-  const entryTabKey = (entry, url) => `e${SEP}${entry}${SEP}${url}`;
+  // A Feishu link in a chat message, read on behalf of a Collie entry or an
+  // agent session (scope is "e:<entry>" or "s:<session>").
+  const linkTabKey = (scope, url) => `l${SEP}${scope}${SEP}${url}`;
 
-  /* ── labels ─────────────────────────────────────────────────────────── */
-  // t(key, zh) localizes; sheets and bases share the spreadsheet label.
+  /* ── text links in chat messages ────────────────────────────────────── */
+  // [title](url) names the document; a bare link's text is the URL itself
+  // (shown without its scheme).
+  function linkTitle(text) {
+    const t = String(text || "").trim();
+    return t && !isLarkURL(t) && !isLarkURL("https://" + t) ? t : "";
+  }
+  // Cards for the readable Feishu links in a message's text, one per
+  // document and none for a document already attached. links: [{url, text}].
+  function textLinkCards(attached, links, t, attrs = "") {
+    const seen = new Set(attached.map((url) => larkDocRef(url)?.canonical).filter(Boolean));
+    let html = "";
+    for (const { url, text } of links) {
+      const ref = larkDocRef(url);
+      if (!ref || seen.has(ref.canonical)) continue;
+      seen.add(ref.canonical);
+      html += linkCardHTML({ name: linkTitle(text), url, kind: ref.kind }, t, attrs);
+    }
+    return html;
+  }
+
+  /* ── labels and chat cards ──────────────────────────────────────────── */
+  // t(key, zh) localizes.
   function kindLabel(kind, t) {
     const k = String(kind || "");
-    if (k === "sheet" || k === "bitable") return t("larkReader.kindSheet", "飞书电子表格");
+    if (k === "sheet") return t("larkReader.kindSheet", "飞书电子表格");
+    if (k === "bitable") return t("larkReader.kindBitable", "多维表格");
     if (k === "wiki") return t("larkReader.kindWiki", "知识库文档");
     if (k === "docx" || k === "doc" || k === "docs") return t("larkReader.kindDoc", "飞书文档");
     return "";
   }
+  // One Feishu link as a reply-file card (rich-text.css), for attachments and
+  // links in message text alike. attrs marks the <li> (e.g. text-link cards).
+  function linkCardHTML({ name, url, kind }, t, attrs = "") {
+    const icons = globalThis.collieIcons, docIcons = globalThis.collieLarkDocIcons;
+    const label = kindLabel(kind, t);
+    const icon = docIcons?.svg(kind) || icons?.svg("file-text") || "";
+    const title = name ? ` data-lark-title="${esc(name)}"` : "";
+    return `<li${attrs}><a class="reply-file reply-file-lark" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-lark-url="${esc(url)}" data-lark-kind="${esc(kind)}"${title} title="${esc(url)}">
+        ${icon}<span class="reply-file-name">${esc(name || label || t("deliv.larkArtifacts", "飞书产物"))}</span>
+        ${name && label && label !== name ? `<span class="reply-file-meta" aria-hidden="true">${esc(label)}</span>` : ""}
+        ${icons?.svg("arrow-up-right", "reply-file-open") || ""}
+      </a></li>`;
+  }
+
   // A child is anchored inside its parent document block. The compound key
   // keeps several embeds of one document from overwriting each other.
   const childTabKey = (child) => {
@@ -37,10 +75,20 @@
 
   /* ── URL / anchor helpers ──────────────────────────────────────────── */
   const LARK_HOST_RE = /(^|\.)(feishu\.cn|larkoffice\.com|larksuite\.com)$/i;
-  const TEXT_URL_RE = /https:\/\/[^\s<>()[\]"'`]+/gi;
-  // True when free text (e.g. a Markdown message) mentions a Feishu link.
-  function containsLarkURL(text) {
-    return (String(text || "").match(TEXT_URL_RE) || []).some(isLarkURL);
+  // The document shapes the hub can read: one kind segment plus one token.
+  const READABLE_PATH = /^\/(docx|sheets|wiki)\/([A-Za-z0-9_-]{1,128})$/i;
+  const READABLE_KIND = { docx: "docx", sheets: "sheet", wiki: "wiki" };
+  // {canonical, kind} for a link the reader can open, else null; canonical
+  // identifies the document across share links.
+  function larkDocRef(raw) {
+    if (!isLarkURL(raw)) return null;
+    try {
+      const u = new URL(raw);
+      const m = u.pathname.match(READABLE_PATH);
+      if (!m) return null;
+      const kind = m[1].toLowerCase();
+      return { canonical: `https://${u.hostname.toLowerCase()}/${kind}/${m[2]}`, kind: READABLE_KIND[kind] };
+    } catch { return null; }
   }
   function isLarkURL(raw) {
     if (typeof raw !== "string" || !/^https:\/\//i.test(raw)) return false;
@@ -361,12 +409,12 @@
   }
 
   const api = {
-    esc, isLarkURL, containsLarkURL, colToNum, numToCol, firstCell,
+    esc, isLarkURL, colToNum, numToCol, firstCell,
     browserJumpURL, appLinkURL, desktopLaunchKind, anchorFromShareURL, anchorLabel,
     resolveShareURLs, launchPlan,
     parseAnnotatedCSV, splitCsvRecords, columnItems, buildSheetModel, cellKey,
     parseXMLTree, xmlToSafeHTML, safeHref, returnScrollDelta, locateSourceMessage,
-    taskTabKey, messageTabKey, entryTabKey, childTabKey, kindLabel,
+    taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, larkDocRef, linkTitle, textLinkCards,
   };
   if (typeof window !== "undefined") window.collieLarkCore = api;
   if (typeof globalThis !== "undefined") globalThis.collieLarkCore = api;

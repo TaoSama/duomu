@@ -124,9 +124,7 @@ test("chat file cards escape metadata and use the existing preview click handler
   assert.equal(opens[5][2].fallback, false);
 });
 
-test("Feishu link attachments render as file cards for the Feishu reader", async () => {
-  const fetched = [];
-  let known = false;
+test("Feishu link attachments render as file cards for the Feishu reader", () => {
   const shared = {
     $: () => ({ addEventListener() {} }),
     md: () => "<p>Reply text</p>",
@@ -135,7 +133,6 @@ test("Feishu link attachments render as file cards for the Feishu reader", async
     machineName: (id) => id,
     dragGrip: () => {},
     state: { machines: [] },
-    fetchAuto: async (src) => { fetched.push(src); },
     tx: (key, zh) => zh,
   };
   const context = vm.createContext({
@@ -148,8 +145,6 @@ test("Feishu link attachments render as file cards for the Feishu reader", async
     document: { addEventListener() {} },
     MutationObserver: class { observe() {} },
     collieHTMLSelection: { bindSwipe() {} },
-    collieLarkReader: { extensionKnown: () => known },
-    queueMicrotask,
     addEventListener() {},
     setInterval() {},
   });
@@ -159,6 +154,7 @@ test("Feishu link attachments render as file cards for the Feishu reader", async
   shared.ico = context.window.collieIcons.svg;
   load("markdown.js");
   shared.esc = context.window.collieMarkdown.esc;
+  context.collieIcons = context.window.collieIcons;
   load("lark-doc-icons.js");
   context.collieLarkDocIcons = context.window.collieLarkDocIcons;
   load("app-lark-artifact-core.js");
@@ -179,17 +175,10 @@ test("Feishu link attachments render as file cards for the Feishu reader", async
   assert.doesNotMatch(cards[0], /reply-file-meta|fpath|data-path/);
   assert.ok(cards[1].includes('<span class="reply-file-name">周报 &quot;&lt;b&gt;&quot;</span>'));
   assert.ok(cards[1].includes('<span class="reply-file-meta" aria-hidden="true">飞书电子表格</span>'));
+  assert.match(cards[1], /data-lark-title="周报 &quot;&lt;b&gt;&quot;"/);
+  assert.doesNotMatch(cards[0], /data-lark-title/);
   assert.ok(cards[1].includes(context.collieLarkDocIcons.svg("sheet")));
   assert.match(cards[2], /^<a class="fpath reply-file"/);
-
-  // The larkx state is fetched once, the first time a Feishu link is drawn.
-  shared.talkHTML({ id: "e10", text: "see https://x.larkoffice.com/wiki/w1" }, {});
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(fetched, ["ext"]);
-  known = true;
-  shared.talkHTML({ id: "e11", files: [{ name: "a", url: doc, kind: "docx" }] }, {});
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(fetched, ["ext"]);
 });
 
 test("Markdown image links only use their own machine-scoped target", () => {

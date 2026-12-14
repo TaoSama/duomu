@@ -205,29 +205,9 @@ collieApp.register(function* (shared) {
     return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
   }
   const REPLY_CODE_EXT = /^(js|ts|go|py|rs|sh|css|json|yaml|toml)$/i;
-  let larkStateAsked = false;
-  // Feishu links in a chat entry open in the reader only once the larkx state
-  // is known; ask for it the first time one is drawn (until then they stay links).
-  function askLarkState(e) {
-    const reader = globalThis.collieLarkReader;
-    if (larkStateAsked || !reader || reader.extensionKnown()) return;
-    if (!e.files?.some((f) => f.url) && !globalThis.collieLarkCore?.containsLarkURL(e.text)) return;
-    larkStateAsked = true;
-    queueMicrotask(() => (0, shared.fetchAuto)("ext").catch(() => { larkStateAsked = false; }));
-  }
-  // A Feishu link attached with `reply --file`: the same card as a file,
-  // opened by the Feishu reader (app-lark-artifact-reader.js) or, without
-  // larkx, as a plain link.
-  function replyLinkHTML({ name, url, kind }) {
-    const { esc, ico } = shared;
-    const label = globalThis.collieLarkCore?.kindLabel(kind, shared.tx) || "";
-    const icon = globalThis.collieLarkDocIcons?.svg(kind) || ico("file-text");
-    return `<li><a class="reply-file reply-file-lark" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-lark-url="${esc(url)}" data-lark-kind="${esc(kind)}" title="${esc(url)}">
-        ${icon}<span class="reply-file-name">${esc(name || label || (0, shared.tx)("deliv.larkArtifacts", "飞书产物"))}</span>
-        ${name && label && label !== name ? `<span class="reply-file-meta" aria-hidden="true">${esc(label)}</span>` : ""}
-        ${ico("arrow-up-right", "reply-file-open")}
-      </a></li>`;
-  }
+  // A Feishu link attached with `reply --file`: the file card, opened by the
+  // Feishu reader (app-lark-artifact-chat.js) or, without larkx, as a link.
+  const replyLinkHTML = (file) => globalThis.collieLarkCore?.linkCardHTML(file, shared.tx) || "";
   function replyFilesHTML(files) {
     if (!files?.length) return "";
     const { esc, ico, IMG_EXT } = shared;
@@ -253,7 +233,6 @@ collieApp.register(function* (shared) {
     if (e.role === "user") {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable, mentionEcho)}</div>${attached}${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
     }
-    askLarkState(e);
     const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
     return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }

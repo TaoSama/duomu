@@ -419,6 +419,7 @@
     "larkReader.kindDoc": ["飞书文档", "Feishu document"],
     "larkReader.kindWiki": ["知识库文档", "Wiki document"],
     "larkReader.kindSheet": ["飞书电子表格", "Feishu spreadsheet"],
+    "larkReader.kindBitable": ["多维表格", "Feishu Base"],
     "larkReader.untitled": ["未命名内容", "Untitled"],
     "larkReader.openApp": ["在飞书 APP 中打开", "Open in Feishu app"],
     "larkReader.openBrowser": ["在浏览器中打开", "Open in browser"],

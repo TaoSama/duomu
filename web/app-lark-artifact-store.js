@@ -5,7 +5,7 @@
   "use strict";
   const C = globalThis.collieLarkCore;
   if (!C) return;
-  const { taskTabKey, messageTabKey, entryTabKey, childTabKey, firstCell, anchorFromShareURL } = C;
+  const { taskTabKey, messageTabKey, linkTabKey, childTabKey, firstCell, anchorFromShareURL } = C;
 
   function createStore(deps = {}) {
     const request = deps.request; // async (body, {signal}) => response JSON
@@ -135,13 +135,17 @@
       shareMeta: p.shareMeta || null,
     });
 
-    // A Feishu link Collie attached to or wrote in one of its chat entries.
-    const openEntry = (p) => open({
-      key: entryTabKey(p.entry, p.url),
-      body: { entry: p.entry, url: p.url },
-      source: { kind: "entry", entry: p.entry, url: p.url },
-      shareMeta: p.shareMeta || null, title: p.title, kind: p.kind,
-    });
+    // A Feishu link in a chat message: the hub checks it against the Collie
+    // entry, or takes it from an agent session it cannot see into.
+    const openLink = (p) => {
+      const scope = p.entry ? { entry: p.entry } : { session: p.session };
+      return open({
+        key: linkTabKey(p.entry ? "e:" + p.entry : "s:" + p.session, p.url),
+        body: { ...scope, url: p.url },
+        source: { kind: "link", ...scope, url: p.url },
+        shareMeta: null, title: p.title, kind: p.kind,
+      });
+    };
 
     function openChild(key) {
       const child = children.get(key);
@@ -228,7 +232,7 @@
 
     return {
       open,
-      subscribe, snapshot, openTask, openMessage, openEntry, openChild, switchTo, closeTab,
+      subscribe, snapshot, openTask, openMessage, openLink, openChild, switchTo, closeTab,
       closeReader, disable, enable, isEnabled,
       rememberView, selectCell, backToParent,
       current, tabs, order, children,
