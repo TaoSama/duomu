@@ -41,7 +41,7 @@ collieApp.register(function* (shared) {
   const save = (chat) => {
     const { owner, kind, quote, history, draft, model } = chat;
     if (!shared.store.set(STORE_PREFIX + owner, { owner, kind, quote, history, draft, model })) {
-      shared.toast(tx("aside.storageFull", "本机存储空间不足，刷新后这段旁聊会丢失"), "attn");
+      shared.toast(tx("aside.storageFull", "本机存储空间不足，刷新后这段侧边聊天会丢失"), "attn");
     }
   };
 
@@ -86,9 +86,9 @@ collieApp.register(function* (shared) {
     const name = sourceName(kind);
     const dlg = document.createElement("dialog");
     dlg.className = "sheet aside-sheet";
-    dlg.setAttribute("aria-label", tx("aside.title", "旁聊"));
+    dlg.setAttribute("aria-label", tx("aside.title", "侧边聊天"));
     dlg.innerHTML = `<header class="sheet-head">
-        <h3>${shared.esc(tx("aside.title", "旁聊"))}</h3><span class="aside-meta"></span>
+        <h3>${shared.esc(tx("aside.title", "侧边聊天"))}</h3><span class="aside-meta"></span>
         <button type="button" class="icon-btn" data-aside-close title="${shared.esc(tx("aside.close", "收起"))}" aria-label="${shared.esc(tx("aside.close", "收起"))}">${shared.ico("chevron-down")}</button>
       </header>
       <div class="sheet-body">
@@ -253,7 +253,7 @@ collieApp.register(function* (shared) {
     if (asideOwner() !== chat.owner) return active?.close();
     const target = carryTarget(chat);
     active?.close();
-    const who = tx("aside.title", "旁聊");
+    const who = tx("aside.title", "侧边聊天");
     if (target.main) return shared.setReply({ who, text });
     if (target.toCollie) {
       shared.quoteSelectionToCollie(text, who);
@@ -270,7 +270,7 @@ collieApp.register(function* (shared) {
     btn.type = "button";
     btn.className = "icon-btn";
     btn.dataset.asideResume = "";
-    btn.title = tx("aside.resume", "继续旁聊");
+    btn.title = tx("aside.resume", "继续侧边聊天");
     btn.setAttribute("aria-label", btn.title);
     btn.setAttribute("aria-haspopup", "dialog");
     btn.innerHTML = shared.ico("message-circle");
