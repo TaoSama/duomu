@@ -111,3 +111,45 @@ test("Feishu reader: selected sheet cells quote by their sheet rows", { skip: !p
     } finally { await h.close(); }
   });
 });
+
+// On a phone, and in a window as narrow, the Feishu app button stays under the
+// quote bar and its toast instead of covering or catching their taps.
+for (const touch of [true, false]) {
+  test(`Feishu reader: the quote bar sits above the Feishu app button (${touch ? "phone" : "narrow window"})`, { skip: !playwrightPath }, async () => {
+    const { chromium } = createRequire(import.meta.url)(playwrightPath);
+    await withServer(async (origin) => {
+      const h = await launch(chromium, { width: 390, height: 844 }, touch);
+      const page = h.page;
+      try {
+        await h.goto(origin);
+        await page.evaluate(() => {
+          window.__e2e.setEntries([window.__e2e.talkEntry("collie", "收到。", { ago: 1 })]);
+          window.collieLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx" });
+        });
+        await page.getByText("第一段").waitFor({ timeout: 5000 });
+        await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+        const actions = page.locator(".lk-actions");
+        assert.equal(await actions.isVisible(), true);
+        await page.evaluate(() => {
+          const p = [...document.querySelectorAll("#lark-artifact-reader p")].find((el) => el.textContent === "第一段");
+          const range = document.createRange();
+          range.selectNodeContents(p);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+        });
+        const bar = page.locator(".qbar:not(.chat-quote-bar)");
+        await bar.waitFor({ state: "visible", timeout: 3000 });
+        const top = (await actions.boundingBox()).y;
+        const barBox = await bar.boundingBox();
+        assert.ok(barBox.y + barBox.height <= top, `quote bar ends at ${barBox.y + barBox.height}, app button starts at ${top}`);
+        await bar.locator(".q-main").click({ timeout: 3000 });
+        await page.waitForSelector("#super-composer .qd-it", { state: "attached", timeout: 3000 });
+        const toast = page.locator(".toasts .for-file").last();
+        await toast.waitFor({ state: "visible", timeout: 3000 });
+        const toastBox = await toast.boundingBox();
+        assert.ok(toastBox.y + toastBox.height <= top, `toast ends at ${toastBox.y + toastBox.height}, app button starts at ${top}`);
+        assert.deepEqual(h.errors, []);
+      } finally { await h.close(); }
+    });
+  });
+}

@@ -42,7 +42,9 @@
     // for that hub's local machine); hub keys reject !/?#&@ and whitespace.
     const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 ([0-9a-f]{7})(?:（预览）)?(?: · 机器 ([0-9a-z-]+(?:![^!\s/?#&@]+)?|![^!\s/?#&@]+|本机))?（[^\n]+ 读取）\n/;
     const chatHeader = /^\[引用 \d+\] 聊天消息 ([a-zA-Z0-9_-]+) · ([^\r\n]+) · ([^\r\n]+)\r?\n/;
-    const larkHeader = /^\[引用 \d+\] (飞书[^\n《]*)《([^\n》]*)》 · (第 \d+(?:–\d+)? 行|「[^\n]+」一节|正文) · (https:\/\/[^\s（]+)（[^\n]+ 读取）\r?\n/;
+    // Any Feishu kind label (no colon, unlike a file's "<node>:<path>"); the
+    // title may itself contain 》, so it runs to the last 》 before the location.
+    const larkHeader = /^\[引用 \d+\] ([^\n《:]+)《([^\n]*)》 · (第 \d+(?:–\d+)? 行|「[^\n]+」一节|正文) · (https:\/\/[^\s（]+)（[^\n]+ 读取）\r?\n/;
     // Wire header is "<node>:<path>"; machine resolution happens at click time,
     // the rendered link only carries what the text header can prove.
     const splitSource = (raw) => {
@@ -66,6 +68,7 @@
         if (lm) return lm[2] ? lineLabel(lm[1], lm[2]) : lineLabel(lm[1], lm[1]);
         const sm = /^「([^\n]+)」一节$/.exec(raw);
         if (sm) return tx("qt.section", "「{heading}」一节", { heading: sm[1] });
+        if (raw === "正文") return tx("qt.larkBody", "正文");
         return raw;
       };
       let source;
@@ -273,7 +276,7 @@
         if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, tx("qt.copiedSelected", "已复制选中的文字"));
         else await add({ a, b, heading, text, version: cur.version, partial: cur.partial, node: cur.node,
           path: cur.path, machine: cur.machine, at: cur.at, code: cur.code,
-          ...(kind === "lark" && { kind, url, sheet, title: cur.title }) }, getView());
+          ...(kind === "lark" && { kind, url, sheet, title: cur.title, label: cur.label }) }, getView());
         if (pending?.cur === cur && pending.text === text) {
           gutter = null;
           hide();
@@ -380,7 +383,7 @@
         <div class="qd-it">
           <div class="qd-src"><span class="n">${i + 1}</span>${q.kind === "chat" ?
             `<a class="f chat-quote-source" href="#" data-chat-source="${esc(q.entry)}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: q.who, time: timeLabel(q.at) }))}">${esc(q.who)} · ${timeLabel(q.at)}</a>` :
-            q.kind === "lark" ? `<span class="f">${esc(q.title || q.node)}</span><span class="m" title="${esc(q.url + " · " + timeLabel(q.at))}">${esc(where(q))} · ${esc(q.node)}</span>` :
+            q.kind === "lark" ? `<span class="f">${esc(q.title || q.node)}</span><span class="m" title="${esc(q.url + " · " + timeLabel(q.at))}">${esc(where(q))} · ${esc(q.label || q.node)}</span>` :
             `<span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · " + versionLabel(q) + " · " + timeLabel(q.at))}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span>`}<span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="${removeOneLabel}" title="${removeOneLabel}">×</button></div>
           <div class="qd-q${q.code ? " mono-q" : ""}${list.length > 1 ? " one" : ""}">${esc(q.text)}</div>
           ${q.latest && q.latest !== q.version ? `<div class="qd-warn">${esc(tx("qt.staleWarn", "文件在你引用后更新了（{old} → {next}）。发出去的仍是你看到的那版原文。", { old: q.version, next: q.latest }))}<button type="button" data-q-open="${q.id}">${tx("qt.viewNewer", "看新版")}</button></div>` : ""}

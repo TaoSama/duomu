@@ -132,3 +132,30 @@ test("Feishu quotes carry the document title and link, by section or by sheet ro
   assert.match(rendered.html, /<span class="q-r">补一句<\/span>/);
   assert.doesNotMatch(rendered.html, /data-cite-path/);
 });
+
+test("every Feishu type, and titles with 》, come back as quote cards", () => {
+  const base = { kind: "lark", title: "升级指南", url: "https://team.feishu.cn/wiki/W1#p2", heading: "", path: "https://team.feishu.cn/wiki/W1",
+    machine: "", a: 1, b: 1, version: "1", text: "第一段", at: "2026-12-14T12:00:00Z", note: "" };
+  for (const q of [{ ...base, node: "知识库文档" }, { ...base, node: "多维表格", sheet: true, a: 2, b: 3 },
+    { ...base, node: "飞书文档", title: "《设计》评审》终稿", heading: "背景" }]) {
+    const rendered = renderSent(format([q], "看下"));
+    assert.equal(rendered.text, "看下", q.node);
+    assert.match(rendered.html, new RegExp(`target="_blank" rel="noopener noreferrer">${q.title} · `), q.node);
+  }
+  // A file's "<node>:<path>" header is never read as a Feishu one.
+  assert.match(renderSent(format([quote], "")).html, /data-cite-path/);
+});
+
+test("in English, a Feishu quote names its location and type in English", () => {
+  const prev = context.CollieI18n;
+  const en = { "qt.larkBody": "Body", "qt.section": "Section \"{heading}\"" };
+  context.CollieI18n = { isEn: () => true, t: (k, v, zh) => (en[k] ?? zh).replace(/\{(\w+)\}/g, (_, m) => v?.[m] ?? "") };
+  try {
+    const q = { kind: "lark", node: "飞书文档", label: "Feishu doc", title: "Guide", url: "https://team.feishu.cn/docx/D1", heading: "",
+      path: "https://team.feishu.cn/docx/D1", machine: "", a: 1, b: 1, version: "1", text: "x", at: "2026-12-14T12:00:00Z", note: "" };
+    assert.equal(context.window.collieFileQuotes.where(q), "Body");
+    const text = format([q], "");
+    assert.match(text, /飞书文档《Guide》 · 正文 · /, "the wire stays in Chinese");
+    assert.match(renderSent(text).html, />Guide · Body</);
+  } finally { context.CollieI18n = prev; }
+});

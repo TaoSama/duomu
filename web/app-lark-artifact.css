@@ -224,12 +224,18 @@
   .lk-tab-name, .lk-tab-x, .lk-source-btn, .lk-embed-open { min-height: 44px; }
   .lk-tab-name { height: 44px; }
   .lk-tab-x { width: 44px; }
+  /* 12px top padding + 44px button + 13px bottom padding + 1px rule */
+  :root { --lk-actions-h: calc(57px + max(13px, env(safe-area-inset-bottom)) + var(--bw)); }
   .lk-actions {
     display: grid;
     padding-left: max(14px, env(safe-area-inset-left));
     padding-right: max(14px, env(safe-area-inset-right));
   }
   .lk-actions .btn { min-height: 44px; }
+  /* The quote bar and its toast sit above the app button, as they sit above
+     the reader's send-to row for files. */
+  #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .qbar:not(.chat-quote-bar),
+  #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .toasts:has(.for-file) { bottom: calc(var(--qt-row-clear) + var(--lk-actions-h)); }
   .lk-grid .lk-cell { min-height: 44px; }
   .lk-grid-scroll { max-height: none; }
 }
