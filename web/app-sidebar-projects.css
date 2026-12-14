@@ -90,7 +90,9 @@
   align-items: center;
   gap: 2px;
   flex: none;
-  margin-left: 6px;
+  /* the fold chevron's slot already keeps the acts off the title; another
+     gap here would cut the computer tag short on a 300px sidebar */
+  margin-left: 0;
   opacity: 0;
   pointer-events: none;
   transition: opacity .12s;
@@ -218,8 +220,8 @@
    16px folder both center in that column) */
 #side-groups .group > summary h2 > .gico { width: 26px; margin-right: 10px; }
 .group h2 .grp-ico { align-self: center; width: 16px; height: 13px; margin: -2px 8px -2px 0; }
-/* 置顶's pin is filled like a pinned row's, so it reads as a pushpin */
-.group h2 .grp-ico .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
+/* 置顶's pin has a half-filled body so it reads as a pushpin at 13px in the quiet group color */
+.group h2 .grp-ico .pin-body { fill: color-mix(in srgb, currentColor 50%, transparent); }
 /* only 需要你 takes the alert color; the other group icons stay quiet */
 .group h2 .grp-ico.grp-attn { color: var(--attn); }
 

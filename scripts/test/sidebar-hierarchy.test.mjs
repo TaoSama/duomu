@@ -144,6 +144,12 @@ test("group heads sit on the rows' grid and unread rows carry no rail", () => {
   const states = readWeb("app-session-states.css");
   assert.match(states, /\.list \.status-sublabel \{[^}]*padding: 8px var\(--row-px\) 3px calc\(var\(--row-px\) \+ 36px\)/);
   assert.doesNotMatch(states, /\.status-unread::before/);
+  // The compact foldable grid: 6px inset, a 20px glyph column, text at 32px.
+  const compact = readWeb("app-compact-layout.css");
+  assert.match(compact, /#side-groups \.group > summary h2 > \.gico \{ width: 20px; margin-right: 6px; \}/);
+  assert.match(compact, /#side-groups \.list \.status-sublabel \{ padding-left: 32px; \}/);
+  // No gap beyond the fold chevron's slot before a project's actions.
+  assert.match(projects, /\.proj-acts \{[^}]*margin-left: 0;/);
 });
 
 test("a pinned project emptied by its leader child moving away is dropped, and 置顶 with it", () => {

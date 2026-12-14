@@ -216,11 +216,21 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
   try {
-    for (const size of SIZES) {
+    // The compact foldable layout draws rows on a tighter grid; heads follow it.
+    for (const size of [...SIZES, [820, 1180, true]]) {
       const { context, page } = await openDemo(browser, size);
       await view(page, "all");
       await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-pin]").click());
       await page.waitForTimeout(150);
+      if (!size[2]) {
+        // On the default 300px desktop sidebar the pinned project's computer tag
+        // shows whole at rest (hover and focus add the archive button).
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.mouse.move(size[0] - 2, size[1] - 2);
+        const cut = await page.evaluate(() => [...document.querySelectorAll('#side-groups > .group[data-fold="status:pinned"] .proj-machine, #side-groups > .group[data-fold="status:pinned"] .proj-machine *')]
+          .filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent));
+        assert.deepEqual(cut, [], `${size[0]}: the pinned project's computer tag is not cut short`);
+      }
       await page.evaluate(() => document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .srow .pin-act:not(.on)").click());
       await page.waitForTimeout(150);
       for (const v of ["all", "status"]) {
