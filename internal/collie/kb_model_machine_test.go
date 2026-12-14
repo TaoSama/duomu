@@ -3,6 +3,8 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -113,6 +115,34 @@ func TestKBOrganizationMachineAndProviderProxy(t *testing.T) {
 				}
 			} else if jobStatus != kbJobDone || settings.Generation.LastRun == 0 {
 				t.Fatalf("job status=%q, generation=%+v", jobStatus, settings.Generation)
+			}
+		})
+	}
+}
+
+func TestSmallModelRemoteTransportFailureKeepsItsKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want smallModelCallFailure
+	}{
+		{name: "dns", err: &net.DNSError{Err: "no such host", Name: "provider.example", IsNotFound: true}, want: smallModelCallNetwork},
+		{name: "timeout", err: context.DeadlineExceeded, want: smallModelCallTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodeModels := &smallModelHost{httpClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, tc.err
+			})}}
+			hub, machine := remoteNode(t, nil, http.HandlerFunc(nodeModels.serveNodeHTTP), false)
+			models := &smallModelHost{h: &extHost{s: &Server{herdr: hub}}}
+			req, err := http.NewRequest(http.MethodGet, "https://provider.example/v1/models", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = models.doHTTP(req, "", machine.ID)
+			var callErr *smallModelCallError
+			if !errors.As(smallModelTransportError(err, "", ""), &callErr) || callErr.failure != tc.want {
+				t.Fatalf("remote %s error = %#v, want failure %d", tc.name, err, tc.want)
 			}
 		})
 	}

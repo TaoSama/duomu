@@ -212,15 +212,22 @@ func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
 	}
 	owner, err := p.activate(ctx, p.record.Machine, p.configuration(p.record.Epoch), false)
 	if err != nil {
-		if p.record.Machine != "" {
-			p.publish("offline", kbOwnerView{})
-		} else {
-			p.publish(kbStatusError, kbOwnerView{Error: "知识库暂不可用，可重试"})
-		}
+		p.publishUnavailable(p.record.Machine, err, kbOwnerView{})
 		return owner, err
 	}
 	p.publish(owner.Status, owner)
 	return owner, nil
+}
+
+// publishUnavailable reports offline only when a remote owner could not be
+// reached; a node that answered with an error status is online but failing.
+func (p *kbPlacement) publishUnavailable(machine string, err error, offline kbOwnerView) {
+	var statusErr *nodeStatusError
+	if machine != "" && !errors.As(err, &statusErr) {
+		p.publish("offline", offline)
+		return
+	}
+	p.publish(kbStatusError, kbOwnerView{Error: "知识库暂不可用，可重试"})
 }
 
 func (p *kbPlacement) poke() {

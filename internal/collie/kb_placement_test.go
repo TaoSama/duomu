@@ -308,3 +308,46 @@ func TestKBPlacementOffSkipsIngressPrune(t *testing.T) {
 		}
 	}
 }
+
+func TestKBPlacementReportsReachableFailuresAsErrors(t *testing.T) {
+	t.Run("node answers 503", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		startKBEngine(t, sp)
+		p, err := newKBPlacement(sp.s, sp.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub, machine := remoteNode(t, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		}), false)
+		sp.s.herdr = hub
+		p.record.Machine = machine.ID
+		if _, err := p.refreshReady(t.Context()); err == nil {
+			t.Fatal("refresh succeeded against a failing node")
+		}
+		if got := p.view.Load().Status; got != kbStatusError {
+			t.Fatalf("status = %q, want error for an online node", got)
+		}
+		hub.detach(machine.ID, machine)
+		if _, err := p.refreshReady(t.Context()); err == nil {
+			t.Fatal("refresh succeeded against a detached node")
+		}
+		if got := p.view.Load().Status; got != "offline" {
+			t.Fatalf("status = %q, want offline once the node is gone", got)
+		}
+	})
+	t.Run("local resume fails", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		p, err := newKBPlacement(sp.s, sp.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.record.Epoch, p.record.Previous = 2, &kbOldOwner{Epoch: 1}
+		if err := p.resumeSource(t.Context()); err == nil {
+			t.Fatal("resume succeeded without a stored generation")
+		}
+		if got := p.view.Load().Status; got != kbStatusError {
+			t.Fatalf("status = %q, want error for the hub's own owner", got)
+		}
+	})
+}

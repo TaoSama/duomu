@@ -94,7 +94,7 @@ func (p *kbPlacement) resumeSource(ctx context.Context) error {
 		}, nil)
 	}
 	if err != nil {
-		p.publish("offline", kbOwnerView{Error: record.Error})
+		p.publishUnavailable(record.Machine, err, kbOwnerView{Error: record.Error})
 		return err
 	}
 	owner, err := p.activate(ctx, record.Machine, p.configuration(record.Epoch), false)
