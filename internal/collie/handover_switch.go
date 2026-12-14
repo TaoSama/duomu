@@ -34,16 +34,18 @@ const (
 
 // agentSwitchRequest is POST /api/handover/switch.
 type agentSwitchRequest struct {
-	SourceKind         string `json:"source_kind"` // pane | external | history
-	SourceID           string `json:"source_id"`   // pane/external id, optionally id@machine; history token
-	SourceMachine      string `json:"source_machine"`
-	TargetKind         string `json:"target_kind"`    // claude | codex | antigravity
-	TargetMachine      string `json:"target_machine"` // explicit target; "" = hub machine (frontend always sends)
-	Alias              string `json:"alias"`
-	Model              string `json:"model"`
-	Effort             string `json:"effort"`
-	Note               string `json:"note"`
-	InterruptConfirmed bool   `json:"interrupt_confirmed"`
+	// Selection, when present, is what the human kept in the preview.
+	Selection          *handoverSelection `json:"selection,omitempty"`
+	SourceKind         string             `json:"source_kind"` // pane | external | history
+	SourceID           string             `json:"source_id"`   // pane/external id, optionally id@machine; history token
+	SourceMachine      string             `json:"source_machine"`
+	TargetKind         string             `json:"target_kind"`    // claude | codex | antigravity
+	TargetMachine      string             `json:"target_machine"` // explicit target; "" = hub machine (frontend always sends)
+	Alias              string             `json:"alias"`
+	Model              string             `json:"model"`
+	Effort             string             `json:"effort"`
+	Note               string             `json:"note"`
+	InterruptConfirmed bool               `json:"interrupt_confirmed"`
 }
 
 // handoverStatusRunning mirrors the picker's busy set: any turn or launch
@@ -209,6 +211,11 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 	}
 
 	brief := s.extractHandoverBrief(ctx, src, req.Note)
+	if req.Selection != nil {
+		if brief, herr = req.Selection.apply(src, brief); herr != nil {
+			return 0, nil, herr
+		}
+	}
 	prompt, _ := renderHandoverPrompt(brief)
 
 	// Managed Collie workers go through Super stop + spawn so the thread,
