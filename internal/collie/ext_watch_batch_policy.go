@@ -67,9 +67,11 @@ func parseWatchBatchDelay(raw string, fallback time.Duration) (time.Duration, er
 
 // watchBatchEligible reports whether a rule replies to messages. Batching is
 // independent of how the reply is produced (fixed text or model) and whether
-// it is sent directly or drafted for approval.
+// it is sent directly or drafted for approval. An emoji reaction is not a
+// reply: it neither batches nor writes the outbox that quotas count.
 func watchBatchEligible(kind, action string, filter WatchFilter, sem map[string]any) bool {
-	return kind == watchKindRule && action == watchActionSemantic && isV7SemanticPayload(filter, sem)
+	return kind == watchKindRule && action == watchActionSemantic && isV7SemanticPayload(filter, sem) &&
+		!parseWatchSemanticConfig(sem).isReaction()
 }
 
 func watchRuleExpiryPassed(rule *ExtWatchRule, now time.Time) bool {
@@ -111,6 +113,9 @@ func normalizeWatchWakePolicy(p *WatchWakePolicy, kind, action string, filter Wa
 	}
 	eligible := watchBatchEligible(kind, action, filter, sem)
 	if (mode == watchBatchModeQuiet || p.Quota.Max != 0) && !eligible && explicit {
+		if parseWatchSemanticConfig(sem).isReaction() {
+			return errors.New("回表情不支持合批和回复额度")
+		}
 		return fmt.Errorf("合批和回复额度只适用于消息回复规则")
 	}
 	if !eligible {

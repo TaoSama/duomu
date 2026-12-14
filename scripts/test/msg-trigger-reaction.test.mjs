@@ -131,3 +131,44 @@ test("controller picks reaction mode, stores a chosen emoji, and saves the rule 
   assert.equal(ctrl.state.ruleReactionOn, true);
   assert.ok(sheet.innerHTML.includes('data-mt-toggle-reaction role="switch" aria-checked="true"'));
 });
+
+test("reaction mode hides batch and quota and never sends them", () => {
+  const { collieMsgTriggers: mt } = loadEnv();
+  const draft = { ...mt.ruleToDraft(rule, []), batch_mode: "quiet", batch_quiet: "3", batch_max_wait: "10", quota_mode: "limit", quota_max: "2", quota_window: "3600" };
+  const html = mt.renderRuleSheet(sheetState(draft));
+  assert.ok(!html.includes('data-mt-step="batch"'));
+  assert.ok(!html.includes('data-mt-step="quota"'));
+  const payload = mt.draftToPayload(draft, "larkx");
+  assert.equal(payload.wake_policy.batch.mode, "off");
+  assert.equal("quota" in payload.wake_policy, false);
+
+  const fixed = { ...draft, exec_mode: "fixed", fixed_reply: "好的" };
+  const fixedHtml = mt.renderRuleSheet(sheetState(fixed));
+  assert.ok(fixedHtml.includes('data-mt-step="batch"') && fixedHtml.includes('data-mt-step="quota"'));
+  const fixedPayload = mt.draftToPayload(fixed, "larkx");
+  assert.equal(fixedPayload.wake_policy.batch.mode, "quiet");
+  assert.equal(fixedPayload.wake_policy.quota.max, 2);
+});
+
+test("reaction mode write switch copy matches the skip behavior", () => {
+  const { collieMsgTriggers: mt } = loadEnv();
+  const draft = mt.ruleToDraft(rule, []);
+  const off = mt.renderRuleSheet(sheetState(draft, { feishuNoWrites: true }));
+  assert.ok(off.includes("回表情规则命中只记录跳过，不加表情，也不生成草稿"));
+  assert.ok(!off.includes("降级为人工审批草稿"));
+  const on = mt.renderRuleSheet(sheetState(draft));
+  assert.ok(on.includes("回表情规则可以给消息加表情"));
+  assert.ok(!on.includes("允许自动回复策略生效"));
+  const llmOff = mt.renderRuleSheet(sheetState({ ...draft, exec_mode: "llm" }, { feishuNoWrites: true }));
+  assert.ok(llmOff.includes("降级为人工审批草稿"));
+});
+
+test("a reaction rule drops the leftover no-footer tag", () => {
+  const { collieMsgTriggers: mt } = loadEnv();
+  const noFooter = { ...rule, semantic: { ...rule.semantic, include_ai_footer: false } };
+  const card = mt.renderCompactCard(sheetState(mt.ruleToDraft(noFooter, []), { rules: [noFooter] }));
+  assert.ok(!card.includes("无 AI 尾标"));
+  const draft = { ...mt.ruleToDraft(noFooter, []), isNew: false };
+  assert.ok(!mt.renderRuleSheet(sheetState(draft)).includes("无 AI 尾标"));
+  assert.ok(mt.renderRuleSheet(sheetState({ ...draft, exec_mode: "llm" })).includes("无 AI 尾标"));
+});

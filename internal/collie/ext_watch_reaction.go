@@ -13,6 +13,10 @@ import (
 // emoji. It defaults to off, so no rule adds a reaction until it is enabled.
 const larkRuleReactionKey = "rule_reaction"
 
+// watchReactionClaimPrefix keys the ext_watch_hits row that claims one emoji
+// on one message across all rules.
+const watchReactionClaimPrefix = "reaction:"
+
 // watchReaction is a committed rule hit whose emoji reaction is sent after
 // every lock is released.
 type watchReaction struct {

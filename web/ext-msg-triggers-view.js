@@ -169,7 +169,9 @@
     const scopes = [];
     if (draft.scopes?.dm) scopes.push("dm");
     if (draft.scopes?.group) scopes.push("group");
-    const batchMode = draft.batch_mode === "quiet" ? "quiet" : "off";
+    // A reaction is not a reply, so it never batches or counts toward a quota.
+    const isReaction = draft.exec_mode === "reaction";
+    const batchMode = !isReaction && draft.batch_mode === "quiet" ? "quiet" : "off";
     const batchQuiet = String(draft.batch_quiet ?? "").trim();
     const batchMaxWait = String(draft.batch_max_wait ?? "").trim();
     const semantic = {
@@ -214,7 +216,7 @@
             max_wait: `${batchMaxWait}s`,
           } : {}),
         },
-        ...(draft.quota_mode === "limit" ? {
+        ...(!isReaction && draft.quota_mode === "limit" ? {
           quota: {
             max: parseQuotaMax(draft.quota_max) ?? 0,
             window: `${String(draft.quota_window ?? "").trim()}s`,
@@ -377,7 +379,7 @@
     const fixedTag = sem.exec_mode === "fixed"
       ? `<span class="mt-tag">${esc(tx("mt.execModeFixed", null, "固定回复"))}</span>`
       : "";
-    const footerTag = sem.include_ai_footer === false
+    const footerTag = sem.exec_mode !== "reaction" && sem.include_ai_footer === false
       ? `<span class="mt-tag">${esc(tx("mt.noFooterTag", null, "无 AI 尾标"))}</span>`
       : "";
     return `${filterTag}${modeTag}${fixedTag}${footerTag}<span>${esc(scopeSummary(ruleLike))}</span>`;
@@ -390,7 +392,7 @@
     else if (isDirectRule(ruleLike)) parts.push(tx("mt.filterRegexTag", null, "正则匹配"));
     parts.push(replyModeLabel(sem));
     if (sem.exec_mode === "fixed") parts.push(tx("mt.execModeFixed", null, "固定回复"));
-    if (sem.include_ai_footer === false) parts.push(tx("mt.noFooterTag", null, "无 AI 尾标"));
+    if (sem.exec_mode !== "reaction" && sem.include_ai_footer === false) parts.push(tx("mt.noFooterTag", null, "无 AI 尾标"));
     const scope = draftScopeText(ruleLike);
     if (scope) parts.push(scope);
     return parts.join(" · ");
@@ -693,7 +695,7 @@
              </label>`}
       </div>
 
-      <div class="mt-step" data-mt-step="batch">
+      ${isReaction ? "" : `<div class="mt-step" data-mt-step="batch">
         <div class="mt-step-title">
           <span>${esc(tx("mt.batchTitle", null, "命中后如何处理"))}</span>
           ${batchQuietOn ? `<span class="mt-step-hint">${esc(tx("mt.batchHint", null, "每条消息单独判断，命中后合并回复"))}</span>` : ""}
@@ -726,7 +728,7 @@
           <label class="mt-field"><span>${esc(tx("mt.quotaMaxLabel", null, "最多回复（次）"))}</span><input type="number" inputmode="numeric" min="1" step="1" required data-mt-field="quota_max" value="${esc(d.quota_max)}"></label>
         </div>
         <div class="mt-step-hint" data-mt-quota-summary>${esc(quotaSummary(d))}</div>` : ""}
-      </div>
+      </div>`}
 
       <div class="mt-step" data-mt-step="reply">
         <div class="mt-step-title">
@@ -769,7 +771,11 @@
           <button type="button" class="switch" data-mt-toggle-footer role="switch" aria-checked="${d.include_ai_footer !== false}" aria-label="${esc(tx("mt.footerSwitchAria", null, "是否带 AI 尾标"))}"></button>
         </div>`}
         <div class="mt-safety-note">
-          <span>${esc(allowWrite
+          <span>${esc(isReaction
+            ? (allowWrite
+              ? tx("mt.safetyWritesOnReaction", null, "飞书安全边界：当前「允许写入」已开启，回表情规则可以给消息加表情。")
+              : tx("mt.safetyWritesOffReaction", null, "飞书安全边界：「允许写入」已关闭 — 回表情规则命中只记录跳过，不加表情，也不生成草稿。"))
+            : allowWrite
             ? tx("mt.safetyWritesOn", null, "飞书安全边界：当前「允许写入」已开启，允许自动回复策略生效；外发内容仍受凭证防泄露校验保护。")
             : tx("mt.safetyWritesOff", null, "飞书安全边界：「允许写入」已关闭 — 自动回复规则将自动降级为人工审批草稿，不会未经确认对外发送。"))}</span>
           <button type="button" class="switch" data-mt-toggle-writes role="switch" aria-checked="${allowWrite}" aria-label="${esc(tx("mt.safetySwitchAria", null, "允许飞书写入操作"))}"></button>

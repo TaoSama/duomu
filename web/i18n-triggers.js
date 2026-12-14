@@ -181,6 +181,8 @@
     "mt.reactionHintDefault": ["未单独选择时沿用「唤起与回复」里的回应表情（当前 {key}），0 次大模型调用。", "Follows the reaction emoji in Wake & reply (now {key}) until you pick one, with zero LLM calls."],
     "mt.reactionSwitchOn": ["「规则回表情」已开启：命中后以你的身份给这条飞书消息加表情，不发文字。", "Rule reactions are on: a match adds the emoji to the Feishu message as you, without sending text."],
     "mt.reactionSwitchOff": ["「规则回表情」已关闭（默认）：命中只记录，不回表情。", "Rule reactions are off (default): matches are only recorded, with no reaction."],
+    "mt.safetyWritesOnReaction": ["飞书安全边界：当前「允许写入」已开启，回表情规则可以给消息加表情。", "Feishu safety boundary: writes are enabled, so reaction rules can add emojis."],
+    "mt.safetyWritesOffReaction": ["飞书安全边界：「允许写入」已关闭 — 回表情规则命中只记录跳过，不加表情，也不生成草稿。", "Feishu safety boundary: writes are off — reaction rules only record a skip, with no emoji and no draft."],
     "mt.reactionSwitchAria": ["允许消息回复规则回表情", "Allow message reply rules to react with an emoji"],
     "mt.step3TipBefore": ["可直接写自然语言步骤或读取本地文件，如", "Write natural-language steps or reference local notes such as"],
     "mt.step3TipAfter": ["— 命中后连同消息上下文一起交给 Collie 执行", "— passed to Collie with message context on match"],

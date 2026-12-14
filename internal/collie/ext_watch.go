@@ -2133,12 +2133,24 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				if hitSummary == "" {
 					hitSummary = "回表情命中（0 大模型消耗）"
 				}
+				// Rules share one claim per message and emoji, so two rules
+				// matching the same message add that emoji only once.
+				first, err := claimWatchHit(tx, watchReactionClaimPrefix+reactionKey, ev.MsgKey, watchExecModeReaction, now)
+				if err != nil {
+					log.Printf("watch %s reaction claim: %v", ruleID, err)
+					rollback()
+					return
+				}
+				if first {
+					reaction = &watchReaction{ruleID: cp.ID, key: reactionKey, ev: ev}
+				} else {
+					hitSummary = "其他规则已给这条消息加过相同表情"
+				}
 				if err := updateWatchHitMetadataTx(tx, cp.ID, ev.MsgKey, result.LatencyMs, hitSummary, ev, now); err != nil {
 					log.Printf("watch %s reaction hit metadata: %v", ruleID, err)
 					rollback()
 					return
 				}
-				reaction = &watchReaction{ruleID: cp.ID, key: reactionKey, ev: ev}
 				break
 			}
 			if _, _, batchOK := watchBatchTiming(cp); batchOK {
@@ -2267,7 +2279,13 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	sp.publishWatchFixedSends(res.fixedSends)
 	sp.dispatchIngressPostUnlock(wake, notify, nil)
 	if reaction != nil {
-		sp.sendWatchReaction(*reaction)
+		// Send outside the classifier slot so a slow connector cannot starve
+		// other rules' classification.
+		sp.semanticWg.Add(1)
+		go func() {
+			defer sp.semanticWg.Done()
+			sp.sendWatchReaction(*reaction)
+		}()
 	}
 }
 

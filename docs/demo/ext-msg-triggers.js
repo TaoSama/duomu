@@ -345,6 +345,8 @@
             state.draftDirty = true;
             clearNotice();
             draw(["sheet"]);
+            // The redraw replaces the picker; keep keyboard focus on it.
+            sheetEl?.querySelector?.(".mt-reaction .emoji-current")?.focus({ preventScroll: true });
             return;
           }
           const opt = e.target.closest("[data-mt-opt]");

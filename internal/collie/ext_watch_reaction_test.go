@@ -160,3 +160,78 @@ func TestExtWatchReactionRuleReactsToMatchedMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestWatchReactionRuleRejectsBatchAndQuota(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	for _, p := range []*WatchWakePolicy{
+		{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}},
+		{Quota: WatchQuotaPolicy{Max: 1, Window: "1h"}},
+	} {
+		spec := reactionRuleSpec("")
+		spec.WakePolicy = p
+		if _, _, err := sp.addWatch(spec); err == nil || !strings.Contains(err.Error(), "回表情不支持") {
+			t.Fatalf("reaction rule accepted %+v: err=%v", p, err)
+		}
+	}
+
+	// A replying rule with batch and quota drops both when switched to reaction.
+	spec := reactionRuleSpec("")
+	spec.Semantic["exec_mode"] = watchExecModeFixed
+	spec.Semantic["fixed_reply"] = "好的"
+	spec.WakePolicy = &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}, Quota: WatchQuotaPolicy{Max: 1, Window: "1h"}}
+	rule, _, err := sp.addWatch(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Semantic: reactionRuleSpec("").Semantic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := watchBatchTiming(updated); ok || updated.WakePolicy.Quota.Max != 0 {
+		t.Fatalf("switching to reaction kept batch or quota: %+v", updated.WakePolicy)
+	}
+}
+
+func TestExtWatchReactionRulesAddOneEmojiPerMessage(t *testing.T) {
+	sp, h, calls := newReactionRuleHub(t, true, false)
+	first, _, err := sp.addWatch(reactionRuleSpec(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := sp.addWatch(reactionRuleSpec(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := sp.addWatch(reactionRuleSpec("THUMBSUP"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := incomingMsg{Chat: "dm_react", ChatName: "测试用户", ChatKind: watchScopeDM,
+		ID: "7002", Sender: "u_test", SenderName: "测试用户", Text: "收到", At: time.Now(), Live: true}
+	for range 2 { // a redelivered message reacts only once
+		if _, _, err := h.fileIncoming(h.cat[larkxID], msg); err != nil {
+			t.Fatal(err)
+		}
+		sp.semanticWg.Wait()
+	}
+	keys := map[string]int{}
+	for _, c := range calls() {
+		keys[c.Key]++
+	}
+	if len(calls()) != 2 || keys[defaultWorkingReaction] != 1 || keys["THUMBSUP"] != 1 {
+		t.Fatalf("reaction calls = %+v, want one per emoji", calls())
+	}
+	dup := 0
+	for _, r := range []*ExtWatchRule{first, second, other} {
+		hits, err := sp.listWatchHits(r.ID, watchVerdictHit, "all", 10)
+		if err != nil || len(hits) != 1 {
+			t.Fatalf("rule %s hits=%+v err=%v", r.ID, hits, err)
+		}
+		if strings.Contains(hits[0].Summary, "其他规则已给这条消息加过相同表情") {
+			dup++
+		}
+	}
+	if dup != 1 {
+		t.Fatalf("exactly one rule should record the shared emoji as already added, got %d", dup)
+	}
+}
