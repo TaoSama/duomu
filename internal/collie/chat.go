@@ -782,8 +782,9 @@ const chatTargetEvery = 2 * time.Second
 // chatTarget is what a write from this conversation view names as its target
 // (pane_guard.go): the agent and session shown, and the process running
 // them. It keeps herdr's label even when the agent's process is gone, so a
-// message typed for the agent is refused rather than run by the shell.
-func (s *Server) chatTarget(ctx context.Context, pane, kind string, a agentDetail) paneTarget {
+// message typed for the agent is refused rather than run by the shell. A
+// failed process read is an error, so the caller keeps its last target.
+func (s *Server) chatTarget(ctx context.Context, pane, kind string, a agentDetail) (paneTarget, error) {
 	t := paneTarget{Kind: kind}
 	if kind != "" {
 		local, _ := split(pane)
@@ -792,8 +793,9 @@ func (s *Server) chatTarget(ctx context.Context, pane, kind string, a agentDetai
 			TerminalTitle: cmp.Or(a.TerminalTitleStripped, a.TerminalTitle),
 		})
 	}
-	t.Gen, _ = s.herdr.paneGen(ctx, pane)
-	return t
+	var err error
+	t.Gen, _, err = s.herdr.paneGen(ctx, pane)
+	return t, err
 }
 
 // transcriptFor resolves (and caches) the transcript for the agent in a pane.
@@ -1488,7 +1490,9 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		// A new transcript is how a session switch shows up here.
 		if nextTr != tr || kind != target.Kind || time.Since(targetAt) >= chatTargetEvery {
-			target, targetAt = s.chatTarget(ctx, id, kind, info.Agent), time.Now()
+			if next, err := s.chatTarget(ctx, id, kind, info.Agent); err == nil {
+				target, targetAt = next, time.Now()
+			}
 		}
 		if nextTr != tr {
 			tr, lastLog, queuedAgy = nextTr, "", nil

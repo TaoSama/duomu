@@ -172,7 +172,12 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 						kind = deref(p.Agent)
 					}
 				})
-				reads.Go(func() { gen, bare = s.herdr.paneGen(ctx, id) })
+				reads.Go(func() {
+					// A failed read keeps the last answer rather than dropping the page's guard.
+					if g, b, e := s.herdr.paneGen(ctx, id); e == nil {
+						gen, bare = g, b
+					}
+				})
 				targetAt = time.Now()
 			}
 			res, err = s.herdr.ReadFast(ctx, id, "recent", "ansi", screenLines, hedge)

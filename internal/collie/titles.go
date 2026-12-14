@@ -171,7 +171,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 		}
 		run, _ := s.herdr.Run(local)
 		ps := paneSession{Title: t, Session: sess, Run: run, Archived: archived[sess]}
-		ps.Gen, _ = s.herdr.paneGen(ctx, a.PaneID)
+		ps.Gen, _, _ = s.herdr.paneGen(ctx, a.PaneID)
 		if sess != "" {
 			switch kind {
 			case "codex":

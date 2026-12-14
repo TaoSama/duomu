@@ -105,11 +105,22 @@ func (want paneTarget) changedFrom(live paneLook) string {
 
 // paneGen reads the foreground process group, and whether that group is the
 // pane's shell itself: then no agent runs there, whatever herdr's label says
-// (a crashed agent can leave it behind). Unknown answers report nothing.
-func (h *Herdr) paneGen(ctx context.Context, pane string) (gen string, bareShell bool) {
+// (a crashed agent can leave it behind). A herdr that can't say reports
+// nothing; a failed read is an error, never "nothing".
+func (h *Herdr) paneGen(ctx context.Context, pane string) (gen string, bareShell bool, err error) {
 	pi, err := h.PaneProcessInfo(ctx, pane)
-	if err != nil || pi.ForegroundGroup == nil || *pi.ForegroundGroup <= 0 {
-		return "", false
+	var he *HerdrError
+	if errors.As(err, &he) && (he.Code == "unknown_method" || he.Code == "invalid_request") {
+		return "", false, nil // a herdr without pane.process_info
+	}
+	if err != nil {
+		if notFound(err) {
+			return "", false, &paneChangedError{Reason: paneChangedGone}
+		}
+		return "", false, err
+	}
+	if pi.ForegroundGroup == nil || *pi.ForegroundGroup <= 0 {
+		return "", false, nil
 	}
 	group := *pi.ForegroundGroup
 	if pi.ShellPID > 0 && group == pi.ShellPID {
@@ -123,7 +134,7 @@ func (h *Herdr) paneGen(ctx context.Context, pane string) (gen string, bareShell
 			}
 		}
 	}
-	return strconv.Itoa(group), bareShell
+	return strconv.Itoa(group), bareShell, nil
 }
 
 // lookPane reads who is in a pane now, from the same sources the page's
@@ -145,7 +156,9 @@ func (s *Server) lookPane(ctx context.Context, pane string, withSession bool) (p
 		info.Agent = Agent{}
 	}
 	var look paneLook
-	look.Gen, look.bareShell = s.herdr.paneGen(ctx, pane)
+	if look.Gen, look.bareShell, err = s.herdr.paneGen(ctx, pane); err != nil {
+		return paneLook{}, err
+	}
 	if kind := deref(info.Agent.Agent); kind != "" && !look.bareShell {
 		look.Kind = kind
 		local, machine := split(pane)
@@ -267,8 +280,9 @@ func (h *Herdr) refuseBareShell(ctx context.Context, pane string) error {
 	if p, _ := ctx.Value(agentFloorKey{}).(string); p != pane {
 		return nil
 	}
-	if gen, bare := h.paneGen(ctx, pane); bare {
+	gen, bare, err := h.paneGen(ctx, pane)
+	if bare {
 		return &paneChangedError{Reason: paneChangedShell, Current: paneTarget{Gen: gen}}
 	}
-	return nil
+	return err
 }
