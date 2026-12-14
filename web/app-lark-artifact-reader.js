@@ -313,19 +313,20 @@
     lastReturnTo = null;
   }
 
-  function openTask(payload) {
+  const opener = (open) => (payload) => {
     ensureDom();
     captureReturnTo(payload.opener);
-    return store.openTask(payload);
-  }
-  function openMessage(payload) {
-    ensureDom();
-    captureReturnTo(payload.opener);
-    return store.openMessage(payload);
-  }
+    return open(payload);
+  };
+  const openTask = opener(store.openTask);
+  const openMessage = opener(store.openMessage);
+  const openEntry = opener(store.openEntry);
   function openChild(key) { ensureDom(); return store.openChild(key); }
   function close() { return closeReader(); }
   function disable() { setEnabled(false); }
+  // false until the extension list has been seen once; an empty task
+  // artifact list only hides the reader, it does not report the state.
+  let extensionKnown = false;
   function setEnabled(on) {
     const enabled = !!on;
     if (store.isEnabled() !== enabled) {
@@ -337,6 +338,7 @@
   function applyExtensionState(extensions) {
     if (!Array.isArray(extensions)) return;
     const larkx = extensions.find((item) => item?.manifest?.id === "larkx");
+    extensionKnown = true;
     setEnabled(!!larkx?.setting?.enabled);
   }
   function applyExternalArtifacts(list) {
@@ -408,6 +410,27 @@
     } else scheduleEnhance();
   }
 
+  /* ── Feishu attachments and links in Collie's own chat entries ──────── */
+  // Main chat (and other chat threads) plus the run pane beside it.
+  const CHAT_SURFACES = "#super-thread, #run-thread";
+  function chatEntrySource(a) {
+    if (!a.closest(CHAT_SURFACES)) return null;
+    const entry = a.closest(".msg.assistant[data-id]")?.getAttribute("data-id") || "";
+    // The hub matches the URL exactly as Collie stored it.
+    const url = a.dataset.larkUrl || a.getAttribute("href") || "";
+    return entry && readableLarkHref(url) ? { entry, url } : null;
+  }
+  document.addEventListener("click", (event) => {
+    if (!inlineEnabled || event.defaultPrevented || event.button !== 0 ||
+      event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const a = event.target.closest?.("a[href]");
+    const source = a && chatEntrySource(a);
+    if (!source) return; // larkx off or not readable: the link opens Feishu
+    event.preventDefault();
+    event.stopPropagation();
+    openEntry({ ...source, kind: a.dataset.larkKind || "", opener: a });
+  }, true);
+
   function resolveMessageSource(btn) {
     const row = btn.closest("[data-msg-id]");
     const messageId = row?.getAttribute("data-msg-id") || "";
@@ -459,7 +482,8 @@
   }
 
   globalThis.collieLarkReader = {
-    configure, openTask, openMessage, openChild, close, disable,
+    configure, openTask, openMessage, openEntry, openChild, close, disable,
+    extensionKnown: () => extensionKnown,
     applyExternalArtifacts, applyExtensionState, setMessageLocator, enhanceInline, setInlineEnabled,
     state: () => store.snapshot(), _store: store,
   };

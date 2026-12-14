@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/TaoSama/collie/internal/extproto"
@@ -15,6 +17,7 @@ type larkArtifactReadRequest struct {
 	Share     string `json:"share,omitempty"`
 	Conv      string `json:"conv,omitempty"`
 	MessageID string `json:"message_id,omitempty"`
+	Entry     string `json:"entry,omitempty"` // a Collie chat entry that attached or linked URL
 	URL       string `json:"url,omitempty"`
 }
 
@@ -63,9 +66,26 @@ func writeLarkArtifactReadError(w http.ResponseWriter, err error) {
 
 func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifactReadRequest) (larkArtifactRef, error) {
 	taskForm := req.Task != "" || req.Artifact != "" || req.Share != ""
-	messageForm := req.Conv != "" || req.MessageID != "" || req.URL != ""
-	if taskForm == messageForm {
+	entryForm := req.Entry != ""
+	messageForm := req.Conv != "" || req.MessageID != "" || (req.URL != "" && !entryForm)
+	forms := 0
+	for _, form := range []bool{taskForm, messageForm, entryForm} {
+		if form {
+			forms++
+		}
+	}
+	if forms != 1 {
 		return larkArtifactRef{}, larkReadError(http.StatusBadRequest, "请指定唯一的任务或消息来源")
+	}
+	if entryForm {
+		ref, ok := parseLarkArtifact(req.URL)
+		if !ok {
+			return larkArtifactRef{}, larkReadError(http.StatusUnprocessableEntity, "不是可读取的飞书链接")
+		}
+		if err := s.verifyLarkArtifactEntry(req.Entry, ref); err != nil {
+			return larkArtifactRef{}, err
+		}
+		return ref, nil
 	}
 	if taskForm {
 		if req.Task == "" || req.Artifact == "" || req.Share == "" {
@@ -122,6 +142,45 @@ func (s *Server) resolveTaskLarkArtifact(ctx context.Context, path, artifactID, 
 	}
 	return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
 }
+
+// verifyLarkArtifactEntry checks that one of Collie's own chat replies
+// attached the document with `reply --file` or linked it in its text, so the
+// reader only follows documents Collie sent. Documents compare by canonical
+// URL: a token that merely prefixes a linked one does not match.
+func (s *Server) verifyLarkArtifactEntry(id string, ref larkArtifactRef) error {
+	if s.sup == nil {
+		return larkReadError(http.StatusServiceUnavailable, "暂时无法核对消息来源")
+	}
+	s.sup.mu.Lock()
+	var text string
+	var links []string
+	e, _ := s.sup.entryLocked(id)
+	found := e != nil && !e.Removed && e.Role == "collie" && isReplyFileThread(e.Thread)
+	if found {
+		text = e.Text
+		for _, f := range e.Files {
+			if f.Provider == larkProvider {
+				links = append(links, f.URL)
+			}
+		}
+	}
+	s.sup.mu.Unlock()
+	if found {
+		links = append(links, larkTextURL.FindAllString(text, -1)...)
+		found = slices.ContainsFunc(links, func(raw string) bool {
+			linked, ok := parseLarkArtifact(raw)
+			return ok && linked.canonical == ref.canonical
+		})
+	}
+	if !found {
+		return larkReadError(http.StatusNotFound, "该链接不属于此消息")
+	}
+	return nil
+}
+
+// larkTextURL finds https links in Markdown text; parseLarkArtifact decides
+// which of them are Feishu documents.
+var larkTextURL = regexp.MustCompile("https://[^\\s<>()\\[\\]\"'`]+")
 
 func (s *Server) verifyLarkArtifactMessage(conv, id, rawURL string) error {
 	if !strings.HasPrefix(conv, larkxID+":") || s.ext == nil || s.ext.store == nil {

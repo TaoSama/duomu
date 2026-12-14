@@ -63,7 +63,7 @@ function loadReaderHarness(options = {}) {
       created.push(node);
       return node;
     },
-    addEventListener() {},
+    addEventListener(type, fn) { if (options.docListeners) (options.docListeners[type] ||= []).push(fn); },
     querySelector(selector) { return options.nodes?.[selector] || null; },
     querySelectorAll() { return []; },
   };
@@ -428,4 +428,51 @@ test("C14-05: only readable links in Feishu conversations get the inline read bu
   reader.enhanceInline(root);
   const withButton = Object.entries(anchors).filter(([, a]) => a.inserted.length).map(([name]) => name);
   assert.deepEqual(withButton, ["larkDoc", "larkWiki"]);
+});
+
+test("Feishu links in Collie chat entries open in the reader only with larkx on", async () => {
+  const docListeners = {};
+  const h = loadReaderHarness({ docListeners });
+  const reader = h.context.collieLarkReader;
+  const bodies = [];
+  reader.configure({ api: async (body) => { bodies.push(body); return sheetResponse({ kind: "docx", format: "xml", content: "<p>x</p>" }); } });
+  const doc = "https://team.feishu.cn/docx/doc1?from=chat";
+  const anchor = (href, { surface = true, entry = "e7", lark = true } = {}) => {
+    const a = new FakeNode("a");
+    a.setAttribute("href", href);
+    if (lark) Object.assign(a.dataset, { larkUrl: href, larkKind: "docx" });
+    a.closest = (sel) => {
+      if (sel === "a[href]") return a;
+      if (sel === "#super-thread, #run-thread") return surface ? {} : null;
+      if (sel === ".msg.assistant[data-id]") return entry ? { getAttribute: () => entry } : null;
+      return null;
+    };
+    return a;
+  };
+  const click = (a, extra = {}) => {
+    const ev = { target: a, button: 0, defaultPrevented: false, prevented: false,
+      preventDefault() { this.prevented = true; }, stopPropagation() {}, ...extra };
+    for (const fn of docListeners.click) fn(ev);
+    return ev.prevented;
+  };
+
+  assert.equal(reader.extensionKnown(), false);
+  assert.equal(click(anchor(doc)), false, "unknown larkx state keeps the plain link");
+  reader.applyExtensionState([{ manifest: { id: "larkx" }, setting: { enabled: true } }]);
+  assert.equal(reader.extensionKnown(), true);
+  assert.equal(click(anchor(doc)), true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(JSON.parse(JSON.stringify(bodies)), [{ entry: "e7", url: doc }]);
+  assert.equal(reader.state().tabs[0].source.kind, "entry");
+
+  // In-text links carry no data attributes: the raw href is the URL.
+  assert.equal(click(anchor("https://team.feishu.cn/wiki/wik1", { lark: false })), true);
+  for (const [a, extra] of [
+    [anchor(doc, { surface: false })], [anchor(doc, { entry: "" })],
+    [anchor("https://team.feishu.cn/base/bas1")], [anchor("https://example.com/docx/doc1")],
+    [anchor(doc), { metaKey: true }], [anchor(doc), { button: 1 }],
+  ]) assert.equal(click(a, extra), false);
+
+  reader.applyExtensionState([{ manifest: { id: "larkx" }, setting: { enabled: false } }]);
+  assert.equal(click(anchor(doc)), false, "larkx off degrades to the link");
 });

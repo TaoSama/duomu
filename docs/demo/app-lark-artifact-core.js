@@ -16,6 +16,17 @@
   const taskTabKey = (artifact, share) => `t${SEP}${artifact}${SEP}${share}`;
   const messageTabKey = (conv, messageId, url) =>
     `m${SEP}${conv}${SEP}${messageId}${SEP}${url}`;
+  const entryTabKey = (entry, url) => `e${SEP}${entry}${SEP}${url}`;
+
+  /* ── labels ─────────────────────────────────────────────────────────── */
+  // t(key, zh) localizes; sheets and bases share the spreadsheet label.
+  function kindLabel(kind, t) {
+    const k = String(kind || "");
+    if (k === "sheet" || k === "bitable") return t("larkReader.kindSheet", "飞书电子表格");
+    if (k === "wiki") return t("larkReader.kindWiki", "知识库文档");
+    if (k === "docx" || k === "doc" || k === "docs") return t("larkReader.kindDoc", "飞书文档");
+    return "";
+  }
   // A child is anchored inside its parent document block. The compound key
   // keeps several embeds of one document from overwriting each other.
   const childTabKey = (child) => {
@@ -26,6 +37,11 @@
 
   /* ── URL / anchor helpers ──────────────────────────────────────────── */
   const LARK_HOST_RE = /(^|\.)(feishu\.cn|larkoffice\.com|larksuite\.com)$/i;
+  const TEXT_URL_RE = /https:\/\/[^\s<>()[\]"'`]+/gi;
+  // True when free text (e.g. a Markdown message) mentions a Feishu link.
+  function containsLarkURL(text) {
+    return (String(text || "").match(TEXT_URL_RE) || []).some(isLarkURL);
+  }
   function isLarkURL(raw) {
     if (typeof raw !== "string" || !/^https:\/\//i.test(raw)) return false;
     try {
@@ -345,12 +361,12 @@
   }
 
   const api = {
-    esc, isLarkURL, colToNum, numToCol, firstCell,
+    esc, isLarkURL, containsLarkURL, colToNum, numToCol, firstCell,
     browserJumpURL, appLinkURL, desktopLaunchKind, anchorFromShareURL, anchorLabel,
     resolveShareURLs, launchPlan,
     parseAnnotatedCSV, splitCsvRecords, columnItems, buildSheetModel, cellKey,
     parseXMLTree, xmlToSafeHTML, safeHref, returnScrollDelta, locateSourceMessage,
-    taskTabKey, messageTabKey, childTabKey,
+    taskTabKey, messageTabKey, entryTabKey, childTabKey, kindLabel,
   };
   if (typeof window !== "undefined") window.collieLarkCore = api;
   if (typeof globalThis !== "undefined") globalThis.collieLarkCore = api;

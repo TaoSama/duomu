@@ -329,7 +329,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	to := fs.String("to", "", "send to an extension's own chat with the human (e.g. wechat), only when they asked for it")
 	progress := fs.Bool("progress", false, "a short note while still working, in an extension conversation (no footer)")
 	var files flagList
-	fs.Var(&files, "file", "attach a file (repeatable); in chat use /absolute/path or machine:/absolute/path")
+	fs.Var(&files, "file", "attach a file (repeatable); in chat use /absolute/path, machine:/absolute/path, or a Feishu link (https://… or [Title](https://…))")
 	topic := fs.String("topic", "", "file the reply under this topic")
 	wakeTimeout := fs.String("wake-timeout", "", "register a one-shot early-wake timer on this extension thread (e.g. 2h, in 2h, at 2026-12-09 12:00)")
 	var wakeFrom flagList
@@ -418,12 +418,17 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		}
 		if *to == "" && isReplyFileThread(*thread) {
 			for _, file := range files {
-				if _, _, err := splitReplyFile(file); err != nil {
+				if err := checkReplyFileArg(file); err != nil {
 					return nil, err
 				}
 			}
 			body["file_paths"] = []string(files)
 			return body, nil
+		}
+		for _, file := range files {
+			if _, ok, _ := replyLinkFile(file); ok {
+				return nil, fmt.Errorf("飞书链接附件只用于 Collie 会话；发到扩展会话请把链接写进正文")
+			}
 		}
 		blobs, err := readReplyFiles(files)
 		if err != nil {
