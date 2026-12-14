@@ -326,10 +326,22 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 			info.Models = append([]ModelOpt{{ID: info.Default, Note: "当前默认"}}, info.Models...)
 		}
 	}
+	codexEfforts(info)
+	return discovered
+}
+
+// codexEfforts: the agent's levels are what "the default model" offers, as
+// each model names its own; a default the list does not know leaves them all.
+func codexEfforts(info *ModelInfo) {
+	for _, m := range info.Models {
+		if m.ID == info.Default && m.Efforts != nil {
+			info.Efforts = m.Efforts
+			return
+		}
+	}
 	if e := unionEfforts(info.Models); e != nil {
 		info.Efforts = e
 	}
-	return discovered
 }
 
 // effortOrder: every thinking level, lowest first.
