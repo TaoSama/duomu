@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -88,18 +89,39 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"reply": strings.TrimSpace(reply), "model": router.Model})
 }
 
+// asideCodexOff lists every Codex feature that can run a command, read a
+// file or image, browse, spawn an agent or load extensions. Unknown names are
+// ignored by older or newer Codex releases.
+var asideCodexOff = []string{
+	"shell_tool", "unified_exec", "unified_exec_tty", "view_image", "image_generation",
+	"multi_agent", "multi_agent_v2", "apps", "hooks", "plugins", "skill_search", "skill_mcp_dependency_install",
+	"browser_use", "browser_use_external", "in_app_browser", "computer_use", "tool_suggest", "sleep_tool", "code_mode_host",
+}
+
 // asideArgs builds a one-shot, read-only invocation without tools, hooks,
-// plugins, MCP servers or a saved session. Codex writes its answer to out.
+// plugins, user settings, MCP servers or a saved session. Codex writes its
+// answer to out.
 func asideArgs(router routerView, out string) []string {
 	if kinds[router.Kind] == "codex" {
-		args := []string{"exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-s", "read-only",
-			"-c", "features.shell_tool=false", "-c", "features.apps=false", "-c", "features.hooks=false", "-c", "features.plugins=false",
-			"-c", "features.multi_agent=false", "-c", `web_search="disabled"`, "-o", out}
+		args := []string{"exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "-s", "read-only"}
+		for _, f := range asideCodexOff {
+			args = append(args, "-c", "features."+f+"=false")
+		}
+		args = append(args, "-c", `web_search="disabled"`, "-o", out)
 		return append(append(args, modelArgs(router.Kind, router.Model, router.Effort)...), "-")
 	}
-	args := []string{"-p", "--output-format", "text", "--no-session-persistence", "--tools", "", "--strict-mcp-config",
+	// No user/project/local settings means no CLAUDE.md, hooks or plugins;
+	// login credentials do not live in settings and keep working.
+	args := []string{"-p", "--output-format", "text", "--no-session-persistence", "--setting-sources", "",
+		"--settings", `{"disableAllHooks":true}`, "--tools", "", "--strict-mcp-config",
 		"--mcp-config", `{"mcpServers":{}}`, "--disable-slash-commands"}
 	return append(args, modelArgs(router.Kind, router.Model, router.Effort)...)
+}
+
+// asideEnv drops Collie's own variables (worker identity, hub address and
+// token) on top of the usual headless cleanup.
+func asideEnv(in []string) []string {
+	return slices.DeleteFunc(cleanHeadlessEnv(in), func(kv string) bool { return strings.HasPrefix(kv, "COLLIE_") })
 }
 
 func (s *Server) runAside(ctx context.Context, router routerView, prompt string) (string, error) {
@@ -116,7 +138,7 @@ func (s *Server) runAside(ctx context.Context, router routerView, prompt string)
 	out := filepath.Join(dir, "reply.txt")
 	cmd := exec.CommandContext(ctx, path, asideArgs(router, out)...)
 	cmd.Dir = dir
-	cmd.Env = cleanHeadlessEnv(os.Environ())
+	cmd.Env = asideEnv(os.Environ())
 	cmd.Stdin = strings.NewReader(asidePreamble + prompt)
 	cmd.SysProcAttr = extSysProcAttr()
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }

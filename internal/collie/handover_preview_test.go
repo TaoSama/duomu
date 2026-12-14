@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -155,5 +156,29 @@ func TestHandoverPreviewHTTPContract(t *testing.T) {
 	_, b, _ := previewHandoverHTTP(t, s, agentSwitchRequest{SourceKind: "pane", SourceID: pane})
 	if a.Revision == "" || a.Revision != b.Revision {
 		t.Fatalf("revision unstable: %q vs %q", a.Revision, b.Revision)
+	}
+}
+
+// The web preview counts characters on its own copy of renderHandoverPrompt
+// (web/app-handover-preview.js); both sides check against this fixture.
+func TestHandoverPromptMatchesWebFixture(t *testing.T) {
+	data, err := os.ReadFile("../../scripts/test/fixtures/handover-prompt.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Goal  string         `json:"goal"`
+		Turns []handoverTurn `json:"turns"`
+		Note  string         `json:"note"`
+		Want  string         `json:"want"`
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range cases {
+		got, _ := renderHandoverPrompt(handoverBrief{Goal: compactHandoverText(c.Goal), Turns: c.Turns, Note: compactHandoverText(c.Note)})
+		if got != c.Want {
+			t.Fatalf("case %d drifted from the web fixture:\n%q\nwant\n%q", i, got, c.Want)
+		}
 	}
 }

@@ -10,6 +10,8 @@ collieApp.register(function* (shared) {
     get openAside() { return openAside; },
     get asideOwner() { return asideOwner; },
     get asideRequestBody() { return asideRequestBody; },
+    get asideCarryTarget() { return carryTarget; },
+    get syncAsideEntries() { return syncEntries; },
   };
 
   const tx = shared.tx;
@@ -47,14 +49,27 @@ collieApp.register(function* (shared) {
 
   function sourceName(kind) {
     if (kind === "super") return "Collie";
-    const row = kind === "pane" ? shared.find(shared.current) : shared.ext.find((x) => x.id === shared.extCur);
+    const cur = shared.extCur || "";
+    const row = kind === "pane" ? shared.find(shared.current)
+      : cur.startsWith("h:") ? shared.historyEntry?.(cur.slice(2)) : shared.ext.find((x) => x.id === cur);
     return shared.AGENT_LABEL[shared.shortKind(row?.kind || "")] || tx("aside.thisSession", "这个会话");
   }
-  // A message in the source thread locates its composer; read-only sessions have none.
+  // Where an answer goes back to, decided from the session itself rather than
+  // from what its thread has drawn: panes always take input, external
+  // sessions only when they accept messages, history never.
   function carryTarget(chat) {
     if (chat.kind === "super") return { main: true };
-    const msg = document.querySelector(`${THREAD_OF[chat.kind]} .msg`);
-    return msg && shared.threadQuoteInfo(msg, "x") ? { msg } : { toCollie: true };
+    if (chat.kind === "pane") return { session: "pane" };
+    const id = chat.owner.slice("ext:".length);
+    const row = !id.startsWith("h:") && shared.ext.find((x) => x.id === id);
+    return row?.can_send ? { session: "ext" } : { toCollie: true };
+  }
+  // The Router's model as its header shows it, resolved the same way.
+  async function routerModel() {
+    const r = shared.sup?.router || {};
+    if (r.model) return r.model;
+    if (r.alias) return shared.aliasRuns(await shared.aliasNamed(r.machine, r.alias));
+    return r.kind ? (await shared.modelsFor(shared.shortKind(r.kind), r.machine || "")).default : "";
   }
 
   // Opens the side chat for a fresh selection ({ text, kind }) or resumes chat.
@@ -94,13 +109,18 @@ collieApp.register(function* (shared) {
     const input = dlg.querySelector("textarea");
     const send = dlg.querySelector(".send");
     input.value = chat.draft || "";
+    let routerModelName = "";
+    routerModel().then((m) => { routerModelName = m || ""; if (dlg.isConnected) renderMeta(); })
+      .catch((err) => console.warn("aside: router model", err));
 
-    function render() {
-      // The answer's model, else the Router's as its header resolves it.
-      const model = chat.model ? shared.modelName(chat.model) : document.querySelector("#router-model")?.textContent.trim();
+    function renderMeta() {
+      const model = chat.model || routerModelName;
       dlg.querySelector(".aside-meta").textContent = tx("aside.meta", "{model} · 只读，不写入会话", {
-        model: model || tx("aside.router", "调度模型"),
+        model: model ? shared.modelName(model) : tx("aside.router", "调度模型"),
       });
+    }
+    function render() {
+      renderMeta();
       const target = carryTarget(chat);
       log.replaceChildren();
       for (const turn of chat.history) {
@@ -122,6 +142,13 @@ collieApp.register(function* (shared) {
         };
         acts.querySelector("[data-aside-carry]").onclick = () => carryBack(turn.text, chat);
         row.append(acts);
+        log.append(row);
+      }
+      // The question being answered stays visible until its answer lands.
+      if (chat.request) {
+        const row = document.createElement("div");
+        row.className = "msg user aside-pending";
+        row.textContent = chat.question;
         log.append(row);
       }
       status.replaceChildren();
@@ -154,7 +181,8 @@ collieApp.register(function* (shared) {
     }
 
     function close() {
-      chat.draft = input.value;
+      // Folding away mid-answer cancels it; the question goes back to the draft.
+      chat.draft = chat.request ? chat.question : input.value;
       if (auth === shared.signOutVersion && (chat.history.length || chat.draft.trim())) save(chat);
       if (dlg.open) dlg.close();
     }
@@ -227,11 +255,11 @@ collieApp.register(function* (shared) {
     const who = tx("aside.title", "旁聊");
     if (target.main) return shared.setReply({ who, text });
     if (target.toCollie) {
-      shared.quoteSelectionToCollie(text);
+      shared.quoteSelectionToCollie(text, who);
       shared.toast(tx("aside.carriedMain", "这个会话只读，结论已放进 Collie 主会话的输入框"));
       return;
     }
-    shared.threadQuoteInfo(target.msg, text, who).apply();
+    shared.quoteIntoSession(target.session, { who, text });
   }
 
   // "Continue side chat" in each conversation header, shown once it has one.
@@ -260,7 +288,8 @@ collieApp.register(function* (shared) {
     const has = !!load(owner);
     for (const btn of entries) btn.hidden = !has || !!btn.parentElement?.closest("[hidden]");
   }
-  addEventListener("hashchange", () => setTimeout(syncEntries));
+  // Navigation calls syncEntries from route(), which also covers popstate and
+  // replaceHash()+route() switches that raise no hashchange.
   const views = document.querySelectorAll("#v-collie, #detail, #v-ext");
   const viewWatch = new MutationObserver(() => syncEntries());
   for (const view of views) viewWatch.observe(view, { attributes: true, attributeFilter: ["hidden"] });

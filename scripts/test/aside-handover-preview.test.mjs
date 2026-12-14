@@ -60,13 +60,23 @@ test("handover selection needs a goal, a kept turn or a note", () => {
   assert.equal(s.handoverSelectionUsable("", 0, "只给说明"), true);
 });
 
-test("handover char estimate tracks goal edits, dropped turns and the note", () => {
+test("the preview builds the same prompt as the hub's renderHandoverPrompt", () => {
   const s = load("app-handover-preview.js");
-  const brief = { goal: "原目标", chars: 100, turns: [{ text: "一二三四五" }, { text: "六七八" }] };
-  assert.equal(s.estimateHandoverChars(brief, "原目标", [0, 1], ""), 100);
-  assert.equal(s.estimateHandoverChars(brief, "原目标加长", [0, 1], ""), 102);
-  // Dropping a turn removes its text plus the "用户：…\n" frame.
-  assert.equal(s.estimateHandoverChars(brief, "原目标", [1], ""), 100 - 5 - 4);
-  assert.equal(s.estimateHandoverChars(brief, "原目标", [0, 1], "  补充  "), 100 + 2 + 4);
-  assert.equal(s.estimateHandoverChars({ goal: "", chars: 0, turns: [] }, "", [], ""), 0);
+  const cases = JSON.parse(readFileSync(new URL("./fixtures/handover-prompt.json", import.meta.url), "utf8"));
+  assert.ok(cases.length >= 4);
+  for (const c of cases) assert.equal(s.handoverPromptText(c.goal, c.turns, c.note), c.want);
+  // Characters are code points, as len([]rune) counts them.
+  const emoji = cases.find((c) => c.want.includes("🙂"));
+  assert.equal([...emoji.want].length, emoji.want.length - 1);
+});
+
+test("side chat answers go back to the session itself, not to whatever the thread has drawn", () => {
+  const ext = [{ id: "x1", can_send: true }, { id: "x2", can_send: false }];
+  const s = load("app-chat-aside.js", { view: "", ext, store: { get: () => null } });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "super", owner: "collie" }) }, { main: true });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "pane", owner: "pane:w2:p1" }) }, { session: "pane" });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:x1" }) }, { session: "ext" });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:x2" }) }, { toCollie: true });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:h:s-9" }) }, { toCollie: true });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:gone" }) }, { toCollie: true });
 });

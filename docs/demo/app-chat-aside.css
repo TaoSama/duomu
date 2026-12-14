@@ -22,6 +22,11 @@
     border-radius: calc(14px * var(--round));
   }
   .aside-docked :is(#detail, #v-ext, #v-collie):not([hidden]) { padding-inline-end: 424px; }
+  /* The docked side chat takes the pinned task panel's place while open:
+     hide that panel and release its reserve so the chat is not squeezed twice.
+     The reserve is set inline by app-task-dock.js, hence !important. */
+  .aside-docked #v-collie[data-task-docked] { --task-dock-reserve: 0px !important; }
+  .aside-docked :is(.task-panel[data-pinned], #task-dock-handle) { visibility: hidden; pointer-events: none; }
 }
 
 /* ─── handover preview (app-handover-preview.js) ─── */
@@ -30,13 +35,14 @@
 .handover-brief-body > label { display: grid; gap: 6px; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); }
 .handover-brief-tools { display: flex; align-items: center; gap: 4px; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); }
 .handover-brief-tools > span { flex: 1; }
-.handover-turns { max-height: 40vh; overflow: auto; border-top: var(--bw) solid var(--line); }
+.handover-turns { border-top: var(--bw) solid var(--line); }
 .handover-turns label { display: flex; gap: 10px; align-items: flex-start; padding: 9px 2px; border-bottom: var(--bw) solid var(--line); cursor: pointer; }
 .handover-turns input { margin-top: 3px; }
 .handover-turns span { min-width: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .handover-turns b { display: block; font-size: var(--fs-small); font-weight: var(--fw-medium); color: var(--t-meta); }
 .handover-turns input:not(:checked) + span { color: var(--t-desc); text-decoration: line-through; text-decoration-color: var(--line-2); }
 .handover-brief-foot { margin: 0; color: var(--t-meta); font-size: var(--fs-small); }
+.handover-brief-foot.is-over { color: var(--attn); }
 .handover-stale { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 8px 10px; border-radius: calc(8px * var(--round)); background: var(--attn-soft); color: var(--attn); font-size: var(--fs-small); }
 .handover-stale span { flex: 1; }
 .handover-stale[hidden] { display: none; }
@@ -45,7 +51,6 @@
   .aside-sheet { width: 100vw; max-width: 100vw; height: min(86dvh, calc(var(--vh) - 40px)); }
   .aside-sheet .sheet-head .icon-btn { width: 44px; height: 44px; margin-right: -8px; }
   .aside-acts .btn.small, .aside-status .btn.small, .handover-brief-tools .btn.small, .handover-stale .btn.small { min-height: 44px; }
-  .handover-turns { max-height: none; }
   .handover-turns label { padding-block: 12px; }
   .handover-turns input { width: 18px; height: 18px; }
 }

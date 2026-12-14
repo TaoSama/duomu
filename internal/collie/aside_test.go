@@ -39,18 +39,28 @@ func TestAsideArgsAreReadOnlyAndToolless(t *testing.T) {
 			t.Fatalf("claude args missing %s: %v", flag, claude)
 		}
 	}
-	if i := slices.Index(claude, "--tools"); i < 0 || claude[i+1] != "" {
-		t.Fatalf("claude must clear tools: %v", claude)
+	for flag, want := range map[string]string{"--tools": "", "--setting-sources": "", "--settings": `{"disableAllHooks":true}`} {
+		if i := slices.Index(claude, flag); i < 0 || claude[i+1] != want {
+			t.Fatalf("claude %s must be %q: %v", flag, want, claude)
+		}
 	}
 	codex := asideArgs(routerView{Kind: "codex", Model: "gpt-x"}, "/tmp/out")
 	joined := strings.Join(codex, " ")
-	for _, part := range []string{"exec --ephemeral", "--ignore-user-config", "-s read-only", "features.shell_tool=false", `web_search="disabled"`, "-o /tmp/out", "gpt-x"} {
+	for _, part := range []string{"exec --ephemeral", "--ignore-user-config", "-s read-only", "features.shell_tool=false", "features.multi_agent_v2=false", "features.view_image=false",
+		"features.unified_exec=false", "features.browser_use=false", "features.computer_use=false", "features.hooks=false", `web_search="disabled"`, "-o /tmp/out", "gpt-x"} {
 		if !strings.Contains(joined, part) {
 			t.Fatalf("codex args missing %q: %s", part, joined)
 		}
 	}
 	if codex[len(codex)-1] != "-" {
 		t.Fatalf("codex must read the prompt from stdin: %v", codex)
+	}
+}
+
+func TestAsideEnvDropsCollieAndAgentVariables(t *testing.T) {
+	got := asideEnv([]string{"PATH=/bin", "COLLIE_TOKEN=x", "COLLIE_WORKER=w", "HERDR_PANE_ID=p", "CLAUDECODE=1", "HOME=/h"})
+	if want := []string{"PATH=/bin", "HOME=/h"}; !slices.Equal(got, want) {
+		t.Fatalf("env = %v, want %v", got, want)
 	}
 }
 

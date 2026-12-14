@@ -218,7 +218,8 @@ collieApp.register(function* (shared) {
       finish(err ? [403, 404].includes(err.status) ? missing : (globalThis.CollieI18n?.t("nav.deliveryLoadErr") ?? "暂时无法读取交付，请稍后重试。") : "");
     });
   }
-  function route() {
+  function route() { routeView(); shared.syncAsideEntries?.(); }
+  function routeView() {
     if ((0, shared.$)("#app").hidden) return;
     const prevView = shared.view, prevId = shared.view === "ext" ? shared.extCur : shared.current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
