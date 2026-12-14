@@ -75,7 +75,8 @@ collieApp.register(function* (shared) {
       if (!root) continue;
       const key = rowProjectKey(row), machine = row.machine || "", label = (0, shared.base)(root);
       const project = { key, machine, root, label };
-      if (includeOriginalPaths) {
+      // A session that works in another checkout leaves its launch directory's preferences.
+      if (includeOriginalPaths && !row.workDir) {
         const originalRoot = shared.repoOf(row.projectDir || row.cwd);
         if (originalRoot) add(originals, machine + "\n" + originalRoot, project);
       }

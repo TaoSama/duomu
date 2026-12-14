@@ -473,8 +473,10 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 				}
 			}
 			e.ProjectPath = s.projectPath(firstNonEmpty(e.ProjectDir, e.Cwd))
-			if work := s.sessionWorkDir(e.path, e.format); work.Checkout != "" && e.ProjectDir == "" {
-				e.WorkDir, e.ProjectPath = work.Checkout, work.Repo
+			if e.ProjectDir == "" {
+				if work := s.sessionWorkDir(e.path, e.format); work.Checkout != "" {
+					e.WorkDir, e.ProjectPath = work.Checkout, work.Repo
+				}
 			}
 			kept = append(kept, e)
 		}

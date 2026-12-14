@@ -229,3 +229,71 @@ func TestLeadingCd(t *testing.T) {
 		t.Errorf("argv: %q", got)
 	}
 }
+
+func TestSessionWorkDirKeepsFindingsAcrossLongLines(t *testing.T) {
+	f := newWorkDirFixture(t)
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	writeTranscript(t, path, claudeTool(f.home, "Edit", map[string]any{"file_path": filepath.Join(f.wt, "a")}))
+	if got := f.s.sessionWorkDir(path, "claude"); got.Checkout != f.wt {
+		t.Fatalf("first read: %+v", got)
+	}
+	// One appended line longer than the tail window names no directory.
+	big := map[string]any{"type": "user", "message": map[string]any{"content": []any{
+		map[string]any{"type": "tool_result", "content": strings.Repeat("x", sessionWorkDirTail+1024)},
+	}}}
+	writeTranscript(t, path, big)
+	if got := f.s.sessionWorkDir(path, "claude"); got.Checkout != f.wt {
+		t.Fatalf("after a long line: %+v", got)
+	}
+}
+
+func TestSessionWorkDirSkipsSubagents(t *testing.T) {
+	f := newWorkDirFixture(t)
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	side := claudeTool(f.other, "Edit", map[string]any{"file_path": filepath.Join(f.other, "a.go")})
+	side["isSidechain"] = true
+	writeTranscript(t, path, claudeTool(f.home, "Edit", map[string]any{"file_path": filepath.Join(f.wt, "a")}), side)
+	if got := f.s.sessionWorkDir(path, "claude"); got.Checkout != f.wt {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestSessionWorkDirRelativeCd(t *testing.T) {
+	f := newWorkDirFixture(t)
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	writeTranscript(t, path, claudeTool(f.repo, "Bash", map[string]any{"command": "cd .claude/worktrees/search-cache && go test"}))
+	if got := f.s.sessionWorkDir(path, "claude"); got.Checkout != f.wt {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestSessionWorkDirCodexDefaultDirectoryCommands(t *testing.T) {
+	f := newWorkDirFixture(t)
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	run := func(cwd, cmd string) map[string]any {
+		return map[string]any{"type": "event_msg", "payload": map[string]any{"type": "item_completed", "item": map[string]any{
+			"type": "CommandExecution", "cwd": "file://" + cwd, "command": []any{"/bin/zsh", "-lc", cmd},
+		}}}
+	}
+	// The turn context can be beyond the tail read; the session's start names
+	// the same directory.
+	writeTranscript(t, path,
+		map[string]any{"type": "session_meta", "payload": map[string]any{"cwd": f.repo}},
+		map[string]any{"type": "turn_context", "payload": map[string]any{"cwd": f.repo, "pad": strings.Repeat("x", sessionWorkDirTail)}},
+		run(f.wt, "go test ./..."),
+		// A report from the session's own directory leaves the worktree.
+		run(f.repo, "collie report"),
+	)
+	if got := f.s.sessionWorkDir(path, "codex"); got.Checkout != f.wt {
+		t.Fatalf("got %+v", got)
+	}
+	// The default directory survives an incremental read.
+	writeTranscript(t, path, run(f.repo, "git status"))
+	if got := f.s.sessionWorkDir(path, "codex"); got.Checkout != f.wt {
+		t.Fatalf("after append: %+v", got)
+	}
+	writeTranscript(t, path, run(f.other, "make"))
+	if got := f.s.sessionWorkDir(path, "codex"); got.Checkout != f.other {
+		t.Fatalf("explicit directory: %+v", got)
+	}
+}

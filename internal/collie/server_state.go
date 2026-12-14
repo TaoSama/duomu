@@ -144,9 +144,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 				// The checkout it works in decides the branch; its repository,
 				// shared by every worktree, decides the project.
 				v.WorkDir, v.ProjectPath = ps.WorkDir, ps.WorkRepo
-				if git := gitByMachine[v.Machine][ps.WorkDir]; git != nil {
-					v.Git = git
-				}
+				v.Git = gitByMachine[v.Machine][ps.WorkDir] // nil until that checkout is read
 			}
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
 			v.Gen = ps.Gen

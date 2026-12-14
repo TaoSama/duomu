@@ -240,6 +240,19 @@ test("R1 C12-01: unique legacy project preferences migrate without overwriting n
   assert.equal(preferred.saved.sideDerivedOpen[newKey], false);
 });
 
+test("a session working in another repository leaves its launch directory's preferences", () => {
+  const rows = [{ machine: "host-a", cwd: "/work/alpha/repo", workDir: "/work/beta/other", projectPath: "/work/beta/other" }];
+  const oldKey = "host-a\n/work/alpha/repo";
+  const seed = {
+    sideProjects: { [oldKey]: { p: true } },
+    sideFold: { ["p:" + oldKey]: true },
+    sideDerivedOpen: { [oldKey]: true },
+  };
+  const { api, saved } = loadModule(seed, rows);
+  api.migrateProjectPrefs(rows, true);
+  assert.deepEqual(saved, seed);
+});
+
 test("R1 C12-01: ambiguous legacy project preferences stay untouched", () => {
   const rows = [
     { machine: "host-a", cwd: "/work/alpha/repo" },

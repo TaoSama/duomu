@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,8 @@ type workDirScan struct {
 	mtime  time.Time
 	offset int64 // end of the last complete line parsed
 	found  [workDirTiers]workDir
+	// defaultCwd: where a Codex command runs unless it says otherwise.
+	defaultCwd string
 }
 
 type workDirLookup struct {
@@ -78,27 +81,34 @@ func (s *Server) sessionWorkDir(path, kind string) workDir {
 		return scan.result()
 	}
 	// An appended transcript is read from where the last read stopped; a
-	// rewritten or truncated one is read again from its tail.
-	start := scan.offset
-	if !ok || size < scan.size || size-start > sessionWorkDirTail {
+	// rewritten or truncated one is read again. Only the last part of a long
+	// stretch is read, and what was found before it still stands.
+	if !ok || size < scan.size {
 		scan = workDirScan{}
-		start = max(0, size-sessionWorkDirTail-1)
-	}
-	if chunk, consumed, ok := readCompleteLines(path, start, size); ok {
-		var cands workDirCandidates
-		for line := range bytes.SplitSeq(chunk, []byte{'\n'}) {
-			cands.readLine(line, kind)
+		if kind == "codex" {
+			// The tail may hold no turn context; the session's start says
+			// where its commands run by default.
+			scan.defaultCwd = codexSessionCwd(path)
 		}
-		for tier, list := range cands {
-			for i := len(list) - 1; i >= 0; i-- {
-				if dir := s.workDirOf(list[i]); dir.Checkout != "" {
-					scan.found[tier] = dir
-					break
-				}
+	}
+	start := max(scan.offset, size-sessionWorkDirTail-1)
+	chunk, consumed, read := readCompleteLines(path, start, size)
+	if !read {
+		return scan.result()
+	}
+	cands := workDirCandidates{defaultCwd: scan.defaultCwd}
+	for line := range bytes.SplitSeq(chunk, []byte{'\n'}) {
+		cands.readLine(line, kind)
+	}
+	for tier, list := range cands.tiers {
+		for i := len(list) - 1; i >= 0; i-- {
+			if dir := s.workDirOf(list[i]); dir.Checkout != "" {
+				scan.found[tier] = dir
+				break
 			}
 		}
-		scan.offset = consumed
 	}
+	scan.offset, scan.defaultCwd = consumed, cands.defaultCwd
 	scan.size, scan.mtime = size, info.ModTime()
 	c.mu.Lock()
 	cacheSessionGit(&c.files, path, scan)
@@ -151,12 +161,23 @@ func readCompleteLines(path string, start, size int64) ([]byte, int64, bool) {
 	return buf[:end], size - int64(len(buf)) + int64(end) + 1, true
 }
 
-type workDirCandidates [workDirTiers][]string
+type workDirCandidates struct {
+	tiers      [workDirTiers][]string
+	defaultCwd string
+}
 
 func (p *workDirCandidates) add(tier int, path string) {
 	if path != "" {
-		p[tier] = append(p[tier], path)
+		p.tiers[tier] = append(p.tiers[tier], path)
 	}
+}
+
+// lineMarkers: a line without any of these names no directory, so it is not
+// decoded (tool output and reasoning make up most of a transcript).
+var lineMarkers = map[string][][]byte{
+	"claude": {[]byte(`"tool_use"`), []byte(`"cwd"`)},
+	"codex":  {[]byte(`"turn_context"`), []byte(`"exec_command_end"`), []byte(`"item_completed"`), []byte(`"function_call"`), []byte(`"custom_tool_call"`)},
+	"agy":    {[]byte(`"tool_calls"`)},
 }
 
 // editTools write the file their path argument names.
@@ -167,7 +188,7 @@ var editTools = map[string]bool{
 }
 
 func (p *workDirCandidates) readLine(line []byte, kind string) {
-	if len(line) == 0 {
+	if !slices.ContainsFunc(lineMarkers[kind], func(m []byte) bool { return bytes.Contains(line, m) }) {
 		return
 	}
 	var event map[string]any
@@ -176,9 +197,12 @@ func (p *workDirCandidates) readLine(line []byte, kind string) {
 	}
 	switch kind {
 	case "claude":
-		if cwd, ok := event["cwd"].(string); ok {
-			p.add(workDirContext, cwd)
+		// A subagent's work is its own, not the session's.
+		if sidechain, _ := event["isSidechain"].(bool); sidechain {
+			return
 		}
+		cwd, _ := event["cwd"].(string)
+		p.add(workDirContext, cwd)
 		message, _ := event["message"].(map[string]any)
 		blocks, _ := message["content"].([]any)
 		for _, block := range blocks {
@@ -186,7 +210,7 @@ func (p *workDirCandidates) readLine(line []byte, kind string) {
 			if tool["type"] == "tool_use" {
 				name, _ := tool["name"].(string)
 				args, _ := tool["input"].(map[string]any)
-				p.toolArgs(name, args)
+				p.toolArgs(name, args, cwd)
 			}
 		}
 	case "codex":
@@ -196,7 +220,7 @@ func (p *workDirCandidates) readLine(line []byte, kind string) {
 		for _, call := range calls {
 			tool, _ := call.(map[string]any)
 			name, _ := tool["name"].(string)
-			p.toolArgs(name, objectArg(tool["args"]))
+			p.toolArgs(name, objectArg(tool["args"]), "")
 		}
 	}
 }
@@ -207,6 +231,7 @@ func (p *workDirCandidates) codexLine(event map[string]any) {
 	case "turn_context":
 		if cwd, ok := payload["cwd"].(string); ok {
 			p.add(workDirContext, cwd)
+			p.defaultCwd = filePath(cwd)
 		}
 		return
 	case "event_msg":
@@ -233,7 +258,7 @@ func (p *workDirCandidates) codexLine(event map[string]any) {
 		name = strings.TrimPrefix(name, "functions.")
 		raw, _ := payload["arguments"].(string)
 		args := objectArg(raw)
-		p.toolArgs(name, args)
+		p.toolArgs(name, args, p.defaultCwd)
 		if name == "apply_patch" {
 			input, _ := payload["input"].(string)
 			patch, _ := args["patch"].(string)
@@ -242,12 +267,59 @@ func (p *workDirCandidates) codexLine(event map[string]any) {
 	}
 }
 
-// command records where a command ran, then where its leading cd went.
+// command records where a command ran, then where its leading cd went. A
+// command left in the session's directory (a report, a status check) does
+// not move the session out of a checkout it chose explicitly.
 func (p *workDirCandidates) command(cwd, command any) {
-	if dir, ok := cwd.(string); ok {
-		p.add(workDirWrite, dir)
+	dir, _ := cwd.(string)
+	dir = filePath(dir)
+	tier := workDirWrite
+	if dir == p.defaultCwd {
+		tier = workDirContext
 	}
-	p.add(workDirWrite, leadingCd(command))
+	p.add(tier, dir)
+	p.add(workDirWrite, againstDir(dir, leadingCd(command)))
+}
+
+// codexSessionCwd is the directory a Codex rollout's first record, its
+// session_meta, names.
+func codexSessionCwd(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var meta struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Cwd string `json:"cwd"`
+		} `json:"payload"`
+	}
+	if json.NewDecoder(f).Decode(&meta) != nil || meta.Type != "session_meta" {
+		return ""
+	}
+	return filePath(meta.Payload.Cwd)
+}
+
+// filePath turns a file:// URI into its path.
+func filePath(s string) string {
+	if !strings.HasPrefix(s, "file://") {
+		return s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return ""
+	}
+	return u.Path
+}
+
+// againstDir resolves a relative path against the absolute directory it was
+// used in.
+func againstDir(dir, path string) string {
+	if path == "" || filepath.IsAbs(path) || strings.HasPrefix(path, "~") || !filepath.IsAbs(dir) {
+		return path
+	}
+	return filepath.Join(dir, path)
 }
 
 func (p *workDirCandidates) patchFiles(patch string) {
@@ -259,7 +331,7 @@ func (p *workDirCandidates) patchFiles(patch string) {
 	}
 }
 
-func (p *workDirCandidates) toolArgs(name string, args map[string]any) {
+func (p *workDirCandidates) toolArgs(name string, args map[string]any, cwd string) {
 	if args == nil {
 		return
 	}
@@ -278,7 +350,7 @@ func (p *workDirCandidates) toolArgs(name string, args map[string]any) {
 		}
 	}
 	for _, key := range []string{"command", "cmd", "CommandLine"} {
-		p.add(workDirWrite, leadingCd(args[key]))
+		p.add(workDirWrite, againstDir(cwd, leadingCd(args[key])))
 	}
 }
 
@@ -335,14 +407,7 @@ func unquoteArg(s string) string {
 // workDirOf finds the checkout enclosing a path from a transcript. Agent and
 // Collie state directories, and the home directory itself, are no project.
 func (s *Server) workDirOf(candidate string) workDir {
-	path := unquoteArg(candidate)
-	if strings.HasPrefix(path, "file://") {
-		u, err := url.Parse(path)
-		if err != nil {
-			return workDir{}
-		}
-		path = u.Path
-	}
+	path := filePath(unquoteArg(candidate))
 	if strings.HasPrefix(path, "~/") && s.home != "" {
 		path = filepath.Join(s.home, path[2:])
 	}

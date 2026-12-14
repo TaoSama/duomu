@@ -85,7 +85,7 @@ collieApp.register(function* (shared) {
     const sub = (0, shared.isLocalRouter)(v) ? (globalThis.CollieI18n?.t("side.collieBlocked") ?? "Collie 停在一个对话框上")
       // In a linked worktree the badges name the checkout instead of its directory.
       : v.is_agent && v.git?.worktree && !v.git.main_worktree ? `${named}${shared.KIND_LABEL[v.kind] || v.kind}${where ? " · " + where.slice(0, -3) : ""}`
-      : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.cwd))}` : where + (0, shared.tilde)(v.cwd);
+      : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.work_dir || v.cwd))}` : where + (0, shared.tilde)(v.cwd);
     const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
     const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
     const worker = v.is_agent && shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v));

@@ -188,3 +188,21 @@ func TestSessionGitNodeTitlesTransport(t *testing.T) {
 		t.Fatalf("remote agent did not use the checkout its node reported: %+v", a)
 	}
 }
+
+func TestSessionWorkDirStateDoesNotKeepLaunchGit(t *testing.T) {
+	h := newWatchCacheHarness(t)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now()})
+	// The pane's own directory has metadata; the checkout it moved into is
+	// not read yet.
+	installTitleCacheForTest(t, h.mc.ID, &titleCache{
+		at: time.Now(), m: map[string]paneSession{"w2:p1": {WorkDir: "/work/other", WorkRepo: "/work/other"}},
+		gitDirs: sessionGitDirs{"": {Branch: "main", Worktree: "main", MainWorktree: true}},
+	})
+	state := h.hub.state(t.Context())
+	if len(state.Agents) != 1 {
+		t.Fatalf("agents = %+v", state.Agents)
+	}
+	if a := state.Agents[0]; a.Git != nil || a.WorkDir != "/work/other" || a.ProjectPath != "/work/other" {
+		t.Fatalf("agent kept its launch directory's Git: %+v", a)
+	}
+}
