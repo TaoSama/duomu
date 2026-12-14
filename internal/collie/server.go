@@ -213,6 +213,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeWorktreeResolveRepoPath, s.nodeWorktreeResolveRepo)
 	mux.HandleFunc("POST "+nodeTaskDeliveryPath, s.nodeTaskDelivery)
 	mux.HandleFunc("POST "+nodeTaskProjectsPath, s.nodeTaskProjects)
+	mux.HandleFunc("POST "+nodeAsidePath, s.nodeAside)
 	mux.HandleFunc("POST "+nodeTaskDeliveryDiffPath, s.nodeTaskDeliveryDiff)
 	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
 	mux.Handle("GET "+nodePreviewPath+"/{ticket}", compress(http.HandlerFunc(s.nodePreviewBytes)))

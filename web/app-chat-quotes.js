@@ -24,7 +24,7 @@ collieApp.register(function* (shared) {
       ? `<button type="button" data-quote-to-collie>${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToMain") ?? "引用到 Collie 主会话"}</button>`
       : "";
     // Side chat comes last: it opens a panel instead of quoting (app-chat-aside.js).
-    const aside = `<button type="button" data-aside>${shared.ico("message-circle")}${globalThis.CollieI18n?.t("aside.open") ?? "旁聊"}</button>`;
+    const aside = `<button type="button" data-aside>${shared.ico("message-circle")}${globalThis.CollieI18n?.t("aside.open") ?? "侧边聊天"}</button>`;
     bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}${aside}`;
   };
   syncQuoteBarText();

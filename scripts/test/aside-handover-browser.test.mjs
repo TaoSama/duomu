@@ -58,7 +58,7 @@ test("desktop: the side chat docks beside the main chat and carries back as a qu
     await page.waitForSelector("#super-thread .msg.assistant .chat-quote-body");
     await selectIn(page, page.locator("#super-thread .msg.assistant", { hasText: "结论：分页重复" }));
     const labels = await page.$$eval(".chat-quote-bar button", (bs) => bs.map((b) => b.textContent.trim()));
-    assert.equal(labels.at(-1), "旁聊", "the side chat sits last in the bar");
+    assert.equal(labels.at(-1), "侧边聊天", "the side chat sits last in the bar");
     await askAside(page, "这段是什么意思？");
     const docked = await page.evaluate(() => {
       const r = document.querySelector("dialog.aside-sheet").getBoundingClientRect();
@@ -76,7 +76,7 @@ test("desktop: the side chat docks beside the main chat and carries back as a qu
       resume: !document.querySelector("#v-collie [data-aside-resume]").hidden,
     }));
     assert.equal(after.docked, false);
-    assert.match(after.reply, /旁聊/);
+    assert.match(after.reply, /侧边聊天/);
     assert.equal(after.resume, true, "the header offers to continue the side chat");
     await page.click("#v-collie [data-aside-resume]");
     await page.waitForSelector("dialog.aside-sheet[open] [data-aside-carry]");
@@ -125,7 +125,7 @@ test("a pane side chat folds away on leaving and carries into that pane's compos
     assert.match(await page.textContent("dialog.aside-sheet [data-aside-carry]"), /带回对话/);
     await page.click("dialog.aside-sheet [data-aside-carry]");
     await page.waitForFunction(() => !document.querySelector("dialog.aside-sheet"));
-    assert.match(await page.evaluate(() => document.querySelector("#detail form")?.textContent || ""), /旁聊/);
+    assert.match(await page.evaluate(() => document.querySelector("#detail form")?.textContent || ""), /侧边聊天/);
     await page.click("#detail [data-aside-resume]");
     await page.waitForSelector("dialog.aside-sheet[open]");
     await page.evaluate(() => { location.hash = "#/collie"; });
@@ -281,7 +281,7 @@ test("a writable pane keeps 带回对话 even before its thread has drawn a mess
     await page.click("dialog.aside-sheet [data-aside-carry]");
     await page.waitForFunction(() => !document.querySelector("#pane-re-draft").hidden);
     assert.equal(await page.evaluate(() => location.hash), PANE_A, "stays in the pane");
-    assert.match(await page.textContent("#pane-re-draft"), /旁聊/);
+    assert.match(await page.textContent("#pane-re-draft"), /侧边聊天/);
   } finally {
     await context.close();
   }
@@ -359,7 +359,7 @@ test("a read-only session's answer lands in the main chat labelled as a side cha
     assert.match(await page.textContent("dialog.aside-sheet [data-aside-carry]"), /带回 Collie 主会话/);
     await page.click("dialog.aside-sheet [data-aside-carry]");
     await page.waitForFunction(() => location.hash === "#/collie" && !document.querySelector("#re-draft").hidden);
-    assert.match(await page.textContent("#re-draft .re-who"), /^旁聊 · /);
+    assert.match(await page.textContent("#re-draft .re-who"), /^侧边聊天 · /);
   } finally {
     await context.close();
   }
