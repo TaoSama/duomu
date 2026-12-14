@@ -145,6 +145,7 @@ test("back and forward restore the scroll snapshot for the destination pane mode
     closeRouteOverlays: noop, restoreRouteOverlays: noop, skipClosedPane: () => false, inboxLark: { syncMenu: noop },
     hideSearchPanel: noop, hideSessionCwdTips: noop, closeRun: noop, renderHead: noop, syncFile: noop, syncFileSwipeState: noop, hdrStatus: {},
     fitHeaderStatus: noop, maybeRefreshHeaderStatus: noop, scroller: (el) => el, AT_BOTTOM_PX: 40, performance,
+    syncAsideEntries: noop,
   });
   const $ = ctx.$;
   ctx.$ = (selector) => scrollers[selector] || (selector.startsWith(".main") ? null : $(selector));

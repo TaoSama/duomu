@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
     get drawRunReply() { return drawRunReply; },
     get setReply() { return setReply; },
     get threadQuoteInfo() { return threadQuoteInfo; },
+    get quoteIntoSession() { return quoteIntoSession; },
     get chatRowMessage() { return chatRowMessage; },
     get MSG_ACTION_IGNORE() { return MSG_ACTION_IGNORE; },
     get receiptHTML() { return receiptHTML; },
@@ -166,6 +167,12 @@ collieApp.register(function* (shared) {
   // caller carries the fragment to the Collie main composer.
   function threadQuoteInfo(msgEl, text) {
     return quoteInfoFor(msgEl, text);
+  }
+  // A quote written straight into a pane's or external session's own reply
+  // composer, without a message to anchor it (a side chat's answer).
+  function quoteIntoSession(kind, quote) {
+    if (kind === "pane") setComposerReply("#composer", "#pane-re-draft", "#input", quote);
+    else if (kind === "ext") setComposerReply("#x-composer", "#x-re-draft", "#x-input", quote);
   }
   const chatRowMessage = (target) => target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg");
   const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-opt-write, .reply-write, .reply-ack, .settled-block, .settled-opts-toggle, .re, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";

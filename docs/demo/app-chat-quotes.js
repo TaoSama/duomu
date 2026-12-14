@@ -23,7 +23,9 @@ collieApp.register(function* (shared) {
     const toMain = kind && kind !== "super"
       ? `<button type="button" data-quote-to-collie>${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToMain") ?? "引用到 Collie 主会话"}</button>`
       : "";
-    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}`;
+    // Side chat comes last: it opens a panel instead of quoting (app-chat-aside.js).
+    const aside = `<button type="button" data-aside>${shared.ico("message-circle")}${globalThis.CollieI18n?.t("aside.open") ?? "旁聊"}</button>`;
+    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}${aside}`;
   };
   syncQuoteBarText();
   // onChange emits a {pref, lang} detail; wrap it so the detail object is
@@ -295,6 +297,13 @@ collieApp.register(function* (shared) {
       clear();
       const ok = await shared.copyText(quote.text);
       shared.toast(ok ? (globalThis.CollieI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.CollieI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
+      return;
+    }
+    if (button.hasAttribute("data-aside")) {
+      const kind = lastSurface?.kind;
+      getSelection().removeAllRanges();
+      clear();
+      shared.openAside?.({ text: quote.text, kind });
       return;
     }
     if (button.hasAttribute("data-quote-to-collie")) {

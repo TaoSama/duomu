@@ -103,6 +103,7 @@ collieApp.register(function* (shared) {
     if (routerPicker.open || routerPickerSubmitting) return;
     pickerHandover = null;
     routerPickerForm._handover = false;
+    (0, shared.resetHandoverPreview)(routerPickerForm);
     const mode = opener.dataset.routerPicker;
     routerPickerOpener = mode === "switch" && opener.closest("#collie-menu") ? (0, shared.$)('[data-menu="collie-menu"]') : opener;
     const router = shared.sup.router || {};
@@ -167,6 +168,7 @@ collieApp.register(function* (shared) {
       ${(0, shared.many)(currentMachine)
         ? (0, shared.routerMachineField)(currentMachine, machineHint)
         : `<input type="hidden" name="router_machine" value="${(0, shared.esc)(currentMachine)}">`}
+      ${(0, shared.handoverPreviewHTML)()}
       <label class="span2 handover-note-field">
         <span>${(0, shared.esc)(globalThis.CollieI18n?.t("handover.noteLabel") ?? "补充说明")} <span class="muted">${(0, shared.esc)(globalThis.CollieI18n?.t("common.optional") ?? "可选")}</span></span>
         <textarea name="handover_note" rows="3" maxlength="4000" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("handover.notePlaceholder") ?? "例如：优先保留现有实现，先补失败用例")}"></textarea>
@@ -174,11 +176,15 @@ collieApp.register(function* (shared) {
     (0, shared.$$)("#router-picker-fields select").forEach(shared.enhance);
     const kind = routerPickerForm.elements.router_kind;
     let loading = true;
+    // Step 1 picks the agent, step 2 confirms what it receives (app-handover-preview.js).
     const selectionChanged = () => {
       if (!kind.isConnected) return;
-      routerPickerGo.textContent = globalThis.CollieI18n?.t("menu.handoverSwitch") ?? "交接并切换";
-      routerPickerGo.disabled = loading || routerPickerSubmitting || !!kind.selectedOptions[0]?.disabled;
+      const preview = routerPickerForm._handoverPreview;
+      routerPickerGo.textContent = preview?.step === 1 ? (globalThis.CollieI18n?.t("handover.next") ?? "下一步")
+        : (globalThis.CollieI18n?.t("menu.handoverSwitch") ?? "交接并切换");
+      routerPickerGo.disabled = loading || routerPickerSubmitting || !!kind.selectedOptions[0]?.disabled || !preview?.canSubmit();
     };
+    (0, shared.startHandoverPreview)(routerPickerForm, source, { onChange: selectionChanged });
     routerPickerForm.onchange = selectionChanged;
     selectionChanged();
     setPickerError("");
@@ -196,10 +202,21 @@ collieApp.register(function* (shared) {
   }
 
   routerPickerForm.addEventListener("submit", async (e) => {
+    const preview = routerPickerForm._handover === true ? routerPickerForm._handoverPreview : null;
+    // In the handover's second step the footer's cancel goes back a step.
+    if (preview && e.submitter?.hasAttribute("data-handover-back")) {
+      e.preventDefault();
+      preview.goStep(1);
+      return;
+    }
     if (e.submitter?.value === "cancel") return;
     e.preventDefault();
     if (routerPickerGo.disabled || routerPickerSubmitting) return;
     const selection = routerPickerSelection(routerPickerForm);
+    if (preview?.step === 1) {
+      preview.goStep(2);
+      return;
+    }
     if (routerPickerForm._handover === true) {
       routerPickerSubmitting = true;
       try {

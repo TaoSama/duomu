@@ -42,28 +42,38 @@ async function openHandover(page) {
   await page.waitForSelector("#router-picker-go:not([disabled])", { timeout: 15000 });
 }
 
+// Step 1 picks the agent; the first primary click opens the preview step.
+async function toPreview(page) {
+  await page.click("#router-picker-go");
+  await page.waitForSelector("#router-picker[data-handover-step='2'] .handover-brief-body [data-chars]", { timeout: 15000 });
+  await page.waitForSelector("#router-picker-go:not([disabled])", { timeout: 15000 });
+}
+
 test("mobile: handover sheet keeps the note and footer reachable without overflow", { skip }, async () => {
   const { context, page } = await openDemoPage(browser, { width: 390, height: 844, mobile: true, hash: "#/collie" });
   try {
     await openPane(page, "w2:p1@macbook");
     await openHandover(page);
+    const step1 = await page.evaluate(() => ({
+      note: document.querySelector("#router-picker-note").textContent,
+      hint: document.querySelector("[name='router_machine']")?.closest("label")?.querySelector("small")?.textContent || "",
+    }));
+    assert.match(step1.note, /首轮目标与近期上下文/);
+    assert.match(step1.hint, /沿用当前工作目录/);
+    await toPreview(page);
     const info = await page.evaluate(() => {
       const dlg = document.querySelector("#router-picker").getBoundingClientRect();
       const ta = document.querySelector("textarea[name='handover_note']").getBoundingClientRect();
       const go = document.querySelector("#router-picker-go").getBoundingClientRect();
       return {
         title: document.querySelector("#router-picker-title").textContent,
-        note: document.querySelector("#router-picker-note").textContent,
-        hint: document.querySelector("[name='router_machine']")?.closest("label")?.querySelector("small")?.textContent || "",
         overflow: document.documentElement.scrollWidth - window.innerWidth,
         sheetWidth: dlg.width, sheetHeight: dlg.height,
         textareaVisible: ta.width > 200 && ta.top < window.innerHeight,
         goBottom: go.bottom,
       };
     });
-    assert.equal(info.title, "切换 Agent");
-    assert.match(info.note, /首轮目标与近期上下文/);
-    assert.match(info.hint, /沿用当前工作目录/);
+    assert.equal(info.title, "确认交接内容");
     assert.ok(info.overflow <= 1, `horizontal overflow ${info.overflow}`);
     assert.ok(info.sheetWidth <= 391 && info.sheetHeight <= 845);
     assert.ok(info.textareaVisible);
@@ -78,6 +88,7 @@ test("running source requires the exact interrupt confirm and cancel sends nothi
   try {
     await openPane(page, "w2:p1@macbook");
     await openHandover(page);
+    await toPreview(page);
     await page.fill("textarea[name='handover_note']", "移动端补充说明");
     await page.click("#router-picker-go");
     await page.waitForSelector("#ask[open]");
@@ -109,6 +120,7 @@ test("idle source hands over directly and lands on the returned full pane id", {
   try {
     await openPane(page, "w8:p1");
     await openHandover(page);
+    await toPreview(page);
     await page.click("#router-picker-go");
     await page.waitForFunction(() => /#\/p\/h/.test(location.hash), null, { timeout: 20000 });
     const rec = await page.evaluate(() => window.__collieHandoverCalls.at(-1));
@@ -138,6 +150,7 @@ test("shell panes and history/external headers expose the right entry", { skip }
     await page.click("#x-more-menu [data-handover-open='ext']");
     await page.waitForSelector("#router-picker[open]");
     await page.waitForSelector("#router-picker-go:not([disabled])");
+    await toPreview(page);
     await page.click("#router-picker-go");
     await page.waitForFunction(() => /#\/p\/h/.test(location.hash), null, { timeout: 20000 });
     const rec = await page.evaluate(() => window.__collieHandoverCalls.at(-1));

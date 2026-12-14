@@ -96,9 +96,10 @@ collieApp.register(function* (shared) {
     return externalQuoteWho(shared.ext.find((row) => row.id === cur) || { id: cur });
   }
   // Non-main surfaces carry the selection to the main Collie composer,
-  // naming the session it came from.
-  function quoteSelectionToCollie(text) {
-    const who = shared.view === "pane" ? paneQuoteWho() : extSourceWho();
+  // naming the session it came from; label prefixes that name (a side chat).
+  function quoteSelectionToCollie(text, label = "") {
+    const source = shared.view === "pane" ? paneQuoteWho() : extSourceWho();
+    const who = label ? `${label} · ${source}` : source;
     gotoCollie();
     (0, shared.setReply)({ who, text });
   }
