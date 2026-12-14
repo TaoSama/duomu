@@ -1373,6 +1373,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 			text := formatTimerEarlyWakeText(&tmCopy, ev)
 			trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, timerTriggerKey("timer-wake", tmCopy.ID, tmCopy.WakeGen), tmCopy.Target, tmCopy.ID)
 			if trig != nil {
+				trig.Title = tmCopy.displayTitle()
 				trig.Immediate = true
 				attachWatchOrigin(trig, ev)
 				sp.stageTriggerThreadLocked(stagedThreads, trig, th)
@@ -2364,6 +2365,7 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 	text := formatTimerTimeoutText(&tmCopy)
 	trig, th := sp.prepareTriggerLocked("timer", targetThread, tmCopy.ID, text, timerTriggerKey("timer-timeout", tmCopy.ID, tmCopy.WakeGen), tmCopy.Target, tmCopy.ID)
 	if trig != nil {
+		trig.Title = tmCopy.displayTitle()
 		if err := sp.persistTriggerLocked(tx, trig, th); err != nil {
 			sp.st.Seq = prevSeq
 			log.Printf("watch timer %s persist trigger: %v", t.ID, err)

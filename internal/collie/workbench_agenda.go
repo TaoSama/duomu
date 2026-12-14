@@ -111,7 +111,7 @@ func (sp *Super) wbAgendaPlan(day wbAgendaDay, now time.Time) []wbAgendaRow {
 		// Timers without a persisted timezone fall back to the hub's current timezone.
 		timer.NextRun = timer.NextRun.In(time.Local)
 		for i, at := range day.timerRuns(timer) {
-			row := wbAgendaRow{Title: timer.Text, At: at, Kind: "event", Source: "定时", Href: "#/auto", Link: "auto:timers"}
+			row := wbAgendaRow{Title: timer.displayTitle(), At: at, Kind: "event", Source: "定时", Href: "#/auto", Link: "auto:timers"}
 			if i == 0 {
 				rows = append(rows, row)
 			} else if len(repeats) < wbAgendaMaxPlanRows {

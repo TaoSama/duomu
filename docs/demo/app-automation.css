@@ -18,6 +18,9 @@
 .auto-body .row, .auto-body .mem-fold { content-visibility: auto; contain-intrinsic-size: auto 80px; }
 .row .meta { display: flex; flex-wrap: wrap; gap: 6px 10px; font-size: var(--fs-small); color: var(--t-meta); }
 .row .meta b { color: var(--t-secondary); font-weight: var(--fw-medium); font-family: var(--mono); overflow-wrap: anywhere; }
+.row .tm-title { margin-bottom: 3px; font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--fg); line-height: var(--lh-ui); overflow-wrap: anywhere; }
+.row:has(.tm-title) .text { color: var(--t-desc); -webkit-line-clamp: 2; }
+.row .meta .evt-title { color: var(--t-secondary); font-weight: var(--fw-medium); }
 .row .text { margin-top: 4px; font-size: var(--fs-meta); color: var(--fg); white-space: pre-wrap; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .row .right { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; }
 .thread-row {

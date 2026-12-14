@@ -56,6 +56,7 @@
         target: Object.prototype.hasOwnProperty.call(body, "target") ? body.target : (prev.target || ""),
         thread: Object.prototype.hasOwnProperty.call(body, "thread") ? body.thread : (prev.thread || ""),
       };
+      if (Object.prototype.hasOwnProperty.call(body, "title")) merged.title = body.title;
       const res = await demoFetch(input, { ...init, body: JSON.stringify(merged) });
       if (!res.ok) return res;
       const updated = await res.json();

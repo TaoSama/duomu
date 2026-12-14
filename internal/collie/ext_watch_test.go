@@ -309,6 +309,12 @@ func TestTimerWakeOnEarlyWakeCancelsFallback(t *testing.T) {
 	if tr.Source != "timer" || tr.Ref != tm.ID || !tr.Immediate {
 		t.Fatalf("unexpected early-wake trigger: %+v", tr)
 	}
+	if tr.Title == "" || tr.Title != tm.Title {
+		t.Fatalf("early-wake trigger title = %q, want timer title %q", tr.Title, tm.Title)
+	}
+	if got := persistedTriggerTitle(t, sp, tr.ID); got != tm.Title {
+		t.Fatalf("persisted early-wake trigger title = %q", got)
+	}
 	if !strings.Contains(tr.Text, "提前唤醒") || !strings.Contains(tr.Text, "Approved, go ahead with the release!") || !strings.Contains(tr.Text, "remind Alice") {
 		t.Fatalf("early-wake trigger text missing context:\n%s", tr.Text)
 	}
@@ -362,6 +368,12 @@ func TestTimerWakeOnTimeoutFiresAndSuppressesLateReply(t *testing.T) {
 	}
 	if !strings.Contains(sp.st.Triggers[0].Text, "超时兜底") || !strings.Contains(sp.st.Triggers[0].Text, "follow up with Alice") {
 		t.Fatalf("unexpected timeout text:\n%s", sp.st.Triggers[0].Text)
+	}
+	if got := sp.st.Triggers[0].Title; got == "" || got != liveTimer.displayTitle() {
+		t.Fatalf("timeout trigger title = %q, want %q", got, liveTimer.displayTitle())
+	}
+	if got := persistedTriggerTitle(t, sp, sp.st.Triggers[0].ID); got != liveTimer.displayTitle() {
+		t.Fatalf("persisted timeout trigger title = %q", got)
 	}
 	_, liveWatch := sp.watchByIDLocked(rule.ID)
 	if liveWatch == nil || liveWatch.Enabled {

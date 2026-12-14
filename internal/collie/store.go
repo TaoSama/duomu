@@ -188,6 +188,7 @@ type Timer struct {
 	Thread        string       `json:"thread"`
 	Target        string       `json:"target,omitempty"` // worker name; empty = router
 	Topic         string       `json:"topic,omitempty"`
+	Title         string       `json:"title,omitempty"` // short purpose shown in lists; derived from Text when not given
 	Text          string       `json:"text"`
 	NextRun       time.Time    `json:"next_run"`
 	LastRun       *time.Time   `json:"last_run,omitempty"`

@@ -61,7 +61,7 @@
       }
     }
     for (const timer of timeline ? timers : []) {
-      const base = { title: titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
+      const base = { title: timer.title || titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
       if (timer.last_run) rows.push({ ...base, at: timer.last_run, sourceKind: "timer_done", source: tx("wb.srcTimerDone", "定时 · 已触发"), kind: "done" });
       if (timer.enabled && timer.next_run) {
         rows.push({ ...base, at: timer.next_run, kind: "event", sourceKind: "timer", source: tx("wb.srcTimer", "定时"),

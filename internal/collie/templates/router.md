@@ -305,7 +305,9 @@ cross-check local notes or a second independent source.
   sources, current findings and deadline in `memory/notes/`. Add all checks
   up front as one-shot `{{BIN}} timer add` timers (`in` or `at`) within seven
   days of approval. Let the schedule expire without renewal.
-- Put the note path in each timer and record the timer IDs in the note.
+- Give each timer a `--title` of a few words naming its purpose; without
+  one it is derived from the text. Put the note path in each timer and
+  record the timer IDs in the note.
   Verify them with `{{BIN}} timer ls`, then reply in one line in the
   originating chat with the topic, sources, when each check runs and the
   last day. Mention any checks that could not be scheduled.
@@ -327,13 +329,13 @@ A timer ID (`m…`) names the schedule and an event ID (`#t…`) names one firin
 `timer rm` takes the first and `reply --re` takes the second:
 
 ```sh
-{{BIN}} timer add "in 2h" <<'EOF'
+{{BIN}} timer add --title "CI outage check" "in 2h" <<'EOF'
 CI outage check 1 of 2 · memory/notes/ci-outage.md
 EOF
-# prints {"id":"m41","next_run":"…",…}; record m41 in the note
+# prints {"id":"m41","title":"CI outage check",…}; record m41 in the note
 {{BIN}} timer ls
-# m41   in 2h   next 12-05 05:00   → router  CI outage check 1 of 2 · …
-# It fires as: #t97 · chat:main · timer · from m41
+# m41   in 2h   next 12-05 05:00   → router  「CI outage check」 CI outage check 1 of 2 · …
+# It fires as: #t97 · chat:main · timer · from m41「CI outage check」
 {{BIN}} reply --re t97 --check <<'EOF'
 CI is green again as of 12-05 04:52 (status page).
 EOF
