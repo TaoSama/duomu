@@ -197,7 +197,8 @@
 /* Group cards */
 .lk-chat { margin: 2px 0; border: 1px solid var(--lark-line); border-radius: 8px; overflow: hidden; background: var(--bg); }
 .lk-chat-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--lark-bg-2); }
-.lk-chat-head strong { min-width: 0; font-size: 16px; line-height: 24px; font-weight: var(--fw-medium); }
+/* Like Feishu's card, the group name stays on one line however narrow the cell. */
+.lk-chat-head strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; line-height: 24px; font-weight: var(--fw-medium); }
 .lk-chat-avatar { display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; color: var(--lark-on-avatar); }
 .lk-chat-avatar svg { width: 20px; height: 20px; }
 .lk-chat-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; font-size: 14px; color: var(--lark-fg-2); }
@@ -268,6 +269,9 @@
   .lk-doc h2 { line-height: 33px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  /* Feishu's phone page keeps the owner and last change in its menu, not under the title. */
+  .lk-doc-meta { display: none; }
+  .lk-doc-title:has(+ .lk-doc-meta) { margin-bottom: 28px; } /* the title's own gap (.lk-doc-title) */
   .lk-toc button { min-height: 44px; }
   .lk-doc .lk-chat-open, .lk-ph .lk-open { min-height: 44px; display: inline-grid; place-items: center; }
 }

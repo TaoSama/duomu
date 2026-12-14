@@ -55,7 +55,7 @@ function png(width, height, [r, g, b]) {
 const DOC_XML = '<title id="D1">Reader fixture</title>' +
   '<p id="p1">Owner <cite type="user" user-id="ou_one" user-name="甲一"></cite> and <cite type="user" user-id="ou_two" user-name="乙二"></cite> agree.</p>' +
   '<p id="p2">' + Array.from({ length: 24 }, () => '<cite type="user" user-id="ou_long" user-name="丙"></cite>').join(" ") + '</p>' +
-  '<chat_card id="c1" name="Joined group" chat-id="oc_in"></chat_card><chat_card id="c2" name="Other group" chat-id="oc_out"></chat_card>' +
+  '<chat_card id="c1" name="Joined group" chat-id="oc_in"></chat_card><chat_card id="c2" name="Other group whose name is far too long for a phone" chat-id="oc_out"></chat_card>' +
   '<html5-block id="h5" alt="A long summary of a timeline that Feishu draws as a picture and the reader can only describe in words."></html5-block>' +
   '<whiteboard id="wb" token="WB1" width="820" height="713"></whiteboard>' +
   Array.from({ length: 30 }, (_, i) => `<p id="f${i}">Filler paragraph ${i} keeps the page long enough to scroll.</p>`).join("");
@@ -111,7 +111,8 @@ async function setup(t, { width = 900, height = 900, lang = "en", owner = "ou_ow
         const doc = q.doc ? { owner, modifier, modified_at: modifiedAt } : undefined;
         const users = {};
         for (const id of new Set([...q.users, ...(doc ? [doc.owner, doc.modifier] : [])])) {
-          users[id] = { name: { ou_one: "Member One", ou_two: "Member Two", ou_owner: "Owner Three", ou_long: "Member With A Considerably Longer English Name" }[id] };
+          users[id] = { name: { ou_one: "Member One", ou_two: "Member Two", ou_owner: "Owner Three", ou_long: "Member With A Considerably Longer English Name",
+            ou_wide: "Owner With An Exceptionally Long Display Name" }[id] };
           if (q.pictures) users[id].avatar = `/api/super/lark-artifact/avatar?u=${id}`;
         }
         const chats = {};
@@ -217,8 +218,8 @@ browserTest("the last change counts days in the reader's time zone and names ano
   }
 });
 
-browserTest("opening at the top on a phone keeps the title in view when the owner row wraps", async (t) => {
-  const { page, release } = await setup(t, { width: 390, height: 844, owner: "ou_long" });
+browserTest("opening at the top keeps the title in view when the owner row wraps", async (t) => {
+  const { page, release } = await setup(t, { width: 800, height: 900, owner: "ou_long", modifier: "ou_wide" });
   release();
   await open(page, "s");
   await page.waitForFunction(() => document.querySelectorAll(".lk-meta-person").length === 2);
@@ -228,6 +229,26 @@ browserTest("opening at the top on a phone keeps the title in view when the owne
   }));
   assert.ok(state.meta > 22, `the owner row wrapped (${state.meta}px)`);
   assert.equal(state.top, 0, "the page stays at its top");
+});
+
+browserTest("a phone keeps the owner row out of the page and group names on one line", async (t) => {
+  const { page, release } = await setup(t, { width: 390, height: 844 });
+  release();
+  await open(page, "s");
+  await page.waitForFunction(() => document.querySelectorAll(".lk-meta-person").length === 2);
+  const phone = await page.evaluate(() => {
+    const name = document.querySelector('[data-lk-chat="oc_out"] .lk-chat-head strong');
+    return {
+      meta: getComputedStyle(document.querySelector(".lk-doc-meta")).display,
+      titleGap: getComputedStyle(document.querySelector(".lk-doc-title")).marginBottom,
+      nameHeight: name.offsetHeight, cut: name.scrollWidth > name.clientWidth, title: name.title,
+    };
+  });
+  assert.equal(phone.meta, "none");
+  assert.equal(phone.titleGap, "28px");
+  assert.equal(phone.nameHeight, 24, "one line");
+  assert.ok(phone.cut, "the long name is cut with an ellipsis");
+  assert.equal(phone.title, "Other group whose name is far too long for a phone");
 });
 
 browserTest("a web block's summary keeps its width on a phone", async (t) => {

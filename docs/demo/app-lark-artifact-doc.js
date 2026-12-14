@@ -92,7 +92,7 @@
     const id = CHAT_ID.test(attrs["chat-id"] || "") ? attrs["chat-id"] : "";
     const open = id ? `<a class="lk-chat-open" href="${esc(`https://applink.feishu.cn/client/chat/open?openChatId=${id}`)}" target="_blank" rel="noopener noreferrer">${esc(ctx.t("larkReader.open", "打开"))}</a>` : "";
     return `<div class="lk-chat"${blockAttr(attrs)}${id ? ` data-lk-chat="${id}"` : ""}><div class="lk-chat-head"><span class="lk-chat-avatar" style="background:${tone(id || name)}">${ctx.icon("users")}</span>` +
-      `<strong>${esc(name)}</strong></div><div class="lk-chat-foot"><span data-lk-chat-label>${esc(ctx.t("larkReader.groupCard", "群名片"))}</span>${open}</div></div>`;
+      `<strong title="${esc(name)}">${esc(name)}</strong></div><div class="lk-chat-foot"><span data-lk-chat-label>${esc(ctx.t("larkReader.groupCard", "群名片"))}</span>${open}</div></div>`;
   }
 
   function figure(attrs, ctx, type) {

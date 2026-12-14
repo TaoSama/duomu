@@ -173,8 +173,8 @@
   border-radius: 3px;
   background:
     linear-gradient(var(--lark-filter), var(--lark-filter)) 3px 3.5px / 10px 1.5px no-repeat,
-    linear-gradient(var(--lark-filter), var(--lark-filter)) 4.5px 7.25px / 7px 1.5px no-repeat,
-    linear-gradient(var(--lark-filter), var(--lark-filter)) 6px 11px / 4px 1.5px no-repeat,
+    linear-gradient(var(--lark-filter), var(--lark-filter)) 4.5px 7.5px / 7px 1.5px no-repeat,
+    linear-gradient(var(--lark-filter), var(--lark-filter)) 6px 11.5px / 4px 1.5px no-repeat,
     var(--lark-filter-bg);
   pointer-events: none;
 }
