@@ -3,6 +3,17 @@ import Foundation
 public let maxNativeChoices = 3
 public let delegateReplyText = "交给 Collie"
 
+/// Opening a draft is a takeover: the auto-pick cancel finishes before the reply sheet opens.
+@MainActor
+public func openDecisionDraft(
+    _ item: PendingDecision,
+    cancelAutoPick: (String) async -> Void,
+    open: () -> Void
+) async {
+    if item.autoPick != nil { await cancelAutoPick(item.id) }
+    open()
+}
+
 public enum DecisionPhase: String, Equatable, Sendable {
     case checking
     case submitting

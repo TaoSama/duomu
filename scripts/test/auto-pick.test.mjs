@@ -333,6 +333,18 @@ test("draft-open cancel only fires for a live scheduled card", async () => {
   await assert.doesNotReject(plain.shared.cancelAutoPickOnDraft("e41"));
 });
 
+test("draft-open cancel finds a topic-reader card missing from the main chat", async () => {
+  const calls = [];
+  const env = loadAutoPick({
+    api: async (path) => { calls.push(path); return { ok: true }; },
+    chatEntries: () => [],
+    activePending: () => [{ id: "e42", auto_pick: { deadline: Date.now() + 60000 } }],
+  });
+  env.shared.topicReaderEntries = [{ id: "e42", auto_pick: { state: "scheduled", choice: "A" } }];
+  assert.equal(await env.shared.cancelAutoPickOnDraft("e42"), true);
+  assert.deepEqual(calls, ["/api/super/auto-pick/cancel"]);
+});
+
 // ── Integration with the real replyOptsIn renderer slice ─────────────────────
 
 const app = readAppSource();

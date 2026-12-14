@@ -142,6 +142,8 @@ collieApp.register(function* (shared) {
   }
 
   let optWrite = null;
+  // Set while a draft-open waits for its auto-pick cancel, so a second click cannot race it.
+  let optWriteOpening = false;
   function replaceThreadPreservingOptWrite(box, html, scope) {
     window.collieRichText.replaceThread(box, html);
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.(scope);
@@ -176,9 +178,15 @@ collieApp.register(function* (shared) {
     const writeBtn = ev.target.closest("[data-opt-write]");
     if (writeBtn) {
       ev.preventDefault();
-      if (optWrite?.sending) return;
+      if (optWrite?.sending || optWriteOpening) return;
       const id = writeBtn.dataset.optWrite;
-      if (typeof shared.cancelAutoPickOnDraft === "function") void (0, shared.cancelAutoPickOnDraft)(id);
+      // Cancel the countdown before the box opens: the Hub must not auto-fire while the user types.
+      optWriteOpening = true;
+      try {
+        if (typeof shared.cancelAutoPickOnDraft === "function") await (0, shared.cancelAutoPickOnDraft)(id);
+      } finally {
+        optWriteOpening = false;
+      }
       if (typeof shared.optCompose !== "undefined" && shared.optCompose?.link) { shared.optCompose.link(id, scope); return; }
       optWrite = optWrite?.entry === id && optWrite?.scope === scope ? null : { entry: id, scope, sending: false };
       (0, shared.renderSuper)({ force: true, preserve: true });

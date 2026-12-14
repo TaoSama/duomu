@@ -268,7 +268,8 @@ collieApp.register(function* (shared) {
   async function cancelAutoPickOnDraft(id) {
     if (!id || cancelledLocal.has(id)) return false;
     const entries = typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
-    const entry = entries.find((x) => x?.id === id);
+    const entry = entries.find((x) => x?.id === id)
+      || (typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x?.id === id);
     const pending = typeof shared.activePending === "function"
       ? (0, shared.activePending)().find((p) => p?.id === id)
       : null;

@@ -117,4 +117,26 @@ final class DecisionActionsTests: XCTestCase {
         let postedCount = await MainActor.run { tracker.posted.count }
         XCTAssertEqual(postedCount, 4)
     }
+
+    @MainActor
+    func testDraftOpensOnlyAfterAutoPickCancelFinishes() async {
+        var events: [String] = []
+        let item = PendingDecision(
+            id: "e9",
+            summary: "选择",
+            options: ["A", "B"],
+            autoPick: AutoPickInfo(choice: "A", deadline: Date(timeIntervalSince1970: 1_791_973_800))
+        )
+        await openDecisionDraft(item, cancelAutoPick: { id in
+            await Task.yield()
+            events.append("cancel:\(id)")
+        }, open: { events.append("open") })
+        XCTAssertEqual(events, ["cancel:e9", "open"])
+
+        events = []
+        await openDecisionDraft(PendingDecision(id: "e10", summary: "选择", options: ["A"]), cancelAutoPick: { _ in
+            events.append("cancel")
+        }, open: { events.append("open") })
+        XCTAssertEqual(events, ["open"])
+    }
 }

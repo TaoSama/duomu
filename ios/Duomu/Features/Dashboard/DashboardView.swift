@@ -400,10 +400,14 @@ struct DashboardView: View {
                                 )
                             },
                             onWriteReply: {
-                                // Opening the composer means the human is taking over: cancel the
-                                // Hub timer immediately; a 409 refresh reveals the settled outcome.
-                                appState.requestCancelAutoPickForDraft(id: item.id)
-                                replyTarget = item
+                                // Opening the composer means the human is taking over: the Hub timer
+                                // is cancelled before the sheet opens; a 409 refresh reveals the settled outcome.
+                                guard !appState.autoPickCancelInFlight.contains(item.id) else { return }
+                                Task {
+                                    await openDecisionDraft(item, cancelAutoPick: { id in
+                                        await appState.cancelAutoPick(id: id, silentSuccess: true)
+                                    }, open: { replyTarget = item })
+                                }
                             },
                             onDelegate: {
                                 pendingConfirmation = ChoiceConfirmation(
