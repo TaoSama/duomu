@@ -63,7 +63,8 @@ function loadReaderHarness(options = {}) {
       created.push(node);
       return node;
     },
-    addEventListener() {},
+    listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
     querySelector(selector) { return options.nodes?.[selector] || null; },
     querySelectorAll() { return []; },
   };
@@ -98,7 +99,7 @@ function loadReaderHarness(options = {}) {
     vm.runInContext(source, context, { filename: name });
   }
   return {
-    context, body, created, observed,
+    context, body, created, observed, document: documentStub,
     get root() { return body.children.find((n) => n.id === "lark-artifact-reader") || null; },
   };
 }
@@ -428,4 +429,19 @@ test("C14-05: only readable links in Feishu conversations get the inline read bu
   reader.enhanceInline(root);
   const withButton = Object.entries(anchors).filter(([, a]) => a.inserted.length).map(([name]) => name);
   assert.deepEqual(withButton, ["larkDoc", "larkWiki"]);
+});
+
+test("in the file reader, Escape is left to it", async () => {
+  const h = loadReaderHarness();
+  const reader = h.context.collieLarkReader;
+  const titles = [];
+  reader.configure({ api: async () => sheetResponse(), onTitle: (title, sub) => titles.push([title, sub]) });
+  await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
+  assert.ok(titles.length > 0);
+  h.root.classList.contains = (c) => c === "is-hosted";
+  const key = (k) => ({ key: k, defaultPrevented: false, target: h.root, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} });
+  const esc = key("Escape");
+  h.document.listeners.keydown.forEach((fn) => fn(esc));
+  assert.equal(esc.defaultPrevented, false);
+  assert.equal(reader.state().visible, true);
 });

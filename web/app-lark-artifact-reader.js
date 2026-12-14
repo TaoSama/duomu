@@ -47,13 +47,15 @@
     try { return globalThis.matchMedia?.(MOBILE_QUERY).matches; } catch { return false; }
   };
   let root, scrollEl, launcher, lastReturnTo = null;
-  let onVisibility = null, renderedVisible = false;
+  let onVisibility = null, onTitle = null, renderedVisible = false;
 
   function configure(deps = {}) {
     if (typeof deps.api === "function") api = deps.api;
     if (typeof deps.locateMessage === "function") messageLocator = deps.locateMessage;
     if (typeof deps.narrow === "function") narrow = deps.narrow;
     if (typeof deps.onVisibility === "function") onVisibility = deps.onVisibility;
+    // The host shows the title in its own header (the file reader's).
+    if (typeof deps.onTitle === "function") onTitle = deps.onTitle;
   }
 
   function ensureDom() {
@@ -86,7 +88,9 @@
     root.addEventListener("click", onClick);
     root.addEventListener("scroll", onScroll, true);
     scrollEl.addEventListener("scroll", () => store.rememberView({ scrollY: scrollEl.scrollTop }), { passive: true });
-    document.addEventListener("keydown", onKeydown);
+    // Capture: a sheet opened from a document steps back before the hosting
+    // reader's own Escape closes the whole panel.
+    document.addEventListener("keydown", onKeydown, true);
     store.subscribe(render);
   }
 
@@ -118,6 +122,7 @@
     if (!current) {
       titleEl.textContent = tx("larkReader.title", "飞书阅读器");
       subEl.textContent = "";
+      onTitle?.(titleEl.textContent, "");
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
       return;
@@ -125,6 +130,7 @@
 
     titleEl.textContent = view.tabTitle(current);
     subEl.textContent = view.kindLabel(current) + (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : "");
+    onTitle?.(titleEl.textContent, subEl.textContent);
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
     body.innerHTML = loadError + (isSheet ? view.sheetHTML(current) : view.docHTML(current)) + view.sourceBox(current);
@@ -230,14 +236,19 @@
   }
 
   function onKeydown(event) {
-    if (!root || root.hidden) return;
+    if (!root || root.hidden || !root.isConnected) return;
     if (moveTabFocus(event)) return;
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.defaultPrevented) return;
     if (launcher?.isOpen()) return;
     if (document.querySelector("dialog[open]")) return; // let other layers handle
-    event.stopPropagation();
     const cur = store.current();
-    if (cur?.parentKey && store.backToParent(cur.key)) return;
+    if (cur?.parentKey && store.backToParent(cur.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (root.classList.contains("is-hosted")) return; // the host closes itself
+    event.stopPropagation();
     closeReader();
   }
 
@@ -322,7 +333,7 @@
   const openMessage = opener(store.openMessage);
   const openLink = opener(store.openLink);
   function openChild(key) { ensureDom(); return store.openChild(key); }
-  function close() { return closeReader(); }
+  function close(restoreFocus = true) { return closeReader(restoreFocus); }
   function disable() { setEnabled(false); }
   // false until the extension list has been seen once; an empty task
   // artifact list only hides the reader, it does not report the state.

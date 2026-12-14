@@ -1,28 +1,59 @@
 /* Connect the Feishu reader to the real inbox: authoritative extension gate
  * updates arrive through fetchAuto, while this adapter opens and paginates a
- * source conversation when its message is not mounted. */
+ * source conversation when its message is not mounted. The reader's content
+ * shows in the file reader. */
 collieApp.register(function* (shared) {
   "use strict";
-  yield {};
+  yield {
+    get releaseLarkPane() { return releaseLarkPane; },
+  };
   const reader = window.collieLarkReader;
+  // The file reader's history entry while it shows Feishu content.
+  const LARK_PANE = "feishu:reader";
+  let hosted = null; // the reader's root while it is the file reader's body
+  const showing = () => hosted?.parentNode === (0, shared.$)("#fv-body") &&
+    (0, shared.$)("#app").classList.contains("has-file");
   if (!reader) return;
-  let overlayRoot = null;
+  // Feishu content opens in the file reader beside the conversation: its
+  // width, drag handle, history step, close and Escape are the file reader's.
+  function openLarkPane(root) {
+    if (showing()) return;
+    const body = (0, shared.$)("#fv-body");
+    shared.fileSeq++;
+    (0, shared.abortFileLoad)();
+    shared.fileImageZoom = null;
+    shared.quoteSelection.clear();
+    (0, shared.closeFeedbackMenu)();
+    shared.fvCur = null;
+    (0, shared.drawFeedback)(); // no file to quote: hides the quote bar
+    body.classList.remove("is-code", "plain");
+    (0, shared.syncFileBar)("fv", {});
+    root.classList.add("is-hosted");
+    body.replaceChildren(root);
+    hosted = root;
+    (0, shared.showFilePane)(LARK_PANE, false, { lark: true });
+  }
+  // The file reader closed or moved on to other content: close the tabs.
+  function releaseLarkPane(restoreFocus) {
+    if (!hosted) return;
+    hosted = null;
+    reader.close(restoreFocus);
+  }
   reader.configure({
     api(body, opts) {
       return (0, shared.api)("/api/super/lark-artifact/read", { body, signal: opts?.signal });
     },
     onVisibility(visible, root) {
-      if (visible) {
-        if (overlayRoot === root) return;
-        overlayRoot = root;
-        // One-shot layer: Back closes the reader without restoring cleared
-        // bodies on Forward; manual close consumes its own history entry.
-        (0, shared.trackOverlay)(root, null, () => reader.close());
-      } else {
-        if (overlayRoot !== root) return;
-        overlayRoot = null;
-        (0, shared.untrackOverlay)(root);
+      if (visible) openLarkPane(root);
+      else if (showing()) {
+        hosted = null;
+        (0, shared.dismissFile)();
       }
+    },
+    onTitle(title, subtitle) {
+      if (!showing()) return;
+      (0, shared.$)("#fv-name").textContent = title;
+      (0, shared.$)("#fv-path").textContent = subtitle;
     },
   });
   reader.applyExtensionState(shared.autoData.ext?.extensions);

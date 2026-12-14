@@ -186,8 +186,9 @@ collieApp.register(function* (shared) {
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile, pendingCarriedClose; // as runIdx and runShut
   const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false, newStep = false } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false, newStep = false, lark = false } = {}) {
     clearTimeout(paneTimer);
+    if (!lark && typeof shared.releaseLarkPane === "function") (0, shared.releaseLarkPane)(false);
     (0, shared.clearDirectoryView)();
     if (!fromHistory && deliveryTask) fileSource = null;
     const previous = (0, shared.$)("#app").classList.contains("has-file") && atFileStep() && history.state.file;
@@ -195,7 +196,7 @@ collieApp.register(function* (shared) {
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
     const carried = (fromHistory ? history.state.file : previous)?.carried;
-    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, start, carried };
+    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, lark, start, carried };
     // Restore the file width without counting a run that this step closes.
     const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run && !history.state?.reader) || !(0, shared.roomFor)("file"));
     if (yieldRun) (0, shared.closeRun)();
@@ -254,6 +255,7 @@ collieApp.register(function* (shared) {
   }
   function closeFilePane() {
     (0, shared.$)("#app").classList.remove("has-file");
+    if (typeof shared.releaseLarkPane === "function") (0, shared.releaseLarkPane)(true);
     shared.fileSeq++;
     if (typeof shared.abortFileLoad === "function") (0, shared.abortFileLoad)();
     (0, shared.clearDirectoryView)();
@@ -327,12 +329,13 @@ collieApp.register(function* (shared) {
     // Returning from a delivery artifact should skip entries from the viewer
     // it replaced, including any links opened inside that viewer.
     const replaced = f && fileEntry?.inPane && !f.inPane && f.start === fileEntry.start && shared.navCur < fileIdx;
-    const shut = f && (f.start ?? shared.navCur) === fileShut;
+    const open = (0, shared.$)("#app").classList.contains("has-file");
+    // Closed Feishu tabs are not read again on Forward.
+    const shut = f && ((f.start ?? shared.navCur) === fileShut || (f.lark && !(open && fileEntry?.lark)));
     if (replaced || shut) {
       history.replaceState({ ...history.state, file: undefined, ...(shut && { closedPane: true }) }, "");
       f = null;
     }
-    const open = (0, shared.$)("#app").classList.contains("has-file");
     if (!f) {
       if (open && (history.state?.file === null || shared.navCur < fileIdx)) closeFilePane();
       if (pendingFile) {

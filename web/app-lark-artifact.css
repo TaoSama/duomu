@@ -1,21 +1,17 @@
-/* Feishu artifact multi-tab reader: right drawer on desktop, full screen on
-   the shared narrow/coarse breakpoint. All color/type/spacing comes from
-   design tokens; only the mobile touch breakpoint may size controls to 44px. */
+/* Feishu artifact multi-tab reader, shown as the file reader's body: the
+   file reader's header, width, drag handle and full screen on narrow ones.
+   All color/type/spacing comes from design tokens; only the mobile touch
+   breakpoint may size controls to 44px. */
+.fv-body:has(> .lk-reader) { display: flex; overflow: hidden; padding: 0; }
 .lk-reader {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 70;
-  width: clamp(440px, 42vw, 620px);
+  flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  background: var(--bg);
-  border-left: var(--bw) solid var(--line-2);
-  box-shadow: var(--shadow-lg);
   color: var(--fg);
 }
+.lk-reader.is-hosted > .lk-head { display: none; }
 .lk-reader[hidden] { display: none !important; }
 .lk-head {
   flex: none;
@@ -107,10 +103,8 @@
   scrollbar-gutter: stable;
 }
 .lk-inner {
-  width: min(100%, 720px);
   min-height: 100%;
-  margin: 0 auto;
-  padding: 22px 24px 30px;
+  padding: 4px 20px 24px;
   outline: none;
 }
 .lk-loading,
@@ -249,13 +243,9 @@
 .lk-launch p { margin: 0 0 16px; font-size: var(--fs-meta); color: var(--t-secondary); overflow-wrap: anywhere; }
 .lk-launch-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
-@media (max-width: 1000px), (max-height: 500px) and (pointer: coarse) {
-  .lk-reader { width: min(560px, 92vw); }
-}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .lk-reader { inset: 0; width: 100%; border-left: 0; }
   .lk-inner {
-    padding: 18px max(15px, env(safe-area-inset-right)) 24px max(15px, env(safe-area-inset-left));
+    padding: 4px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left));
   }
   .lk-head {
     min-height: 54px;
