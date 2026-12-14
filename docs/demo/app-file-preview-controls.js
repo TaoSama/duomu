@@ -12,6 +12,7 @@ collieApp.register(function* (shared) {
     get syncFile() { return syncFile; },
     get syncFileSwipeState() { return syncFileSwipeState; },
     get showFileImage() { return showFileImage; },
+    get resolveCiteMachine() { return resolveCiteMachine; },
   };
 
   const codeCopyTimers = new WeakMap();
