@@ -1863,10 +1863,13 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	// sp.mu and an open write transaction would invert the lock order against
 	// the single-connection pool and deadlock.
 	noWrites := false
+	reactionOn := false
 	convSnapshot := map[string]bool(nil)
 	if sp.s != nil && sp.s.ext != nil {
-		noWrites = sp.s.ext.setting(ev.Channel).NoWrites
+		set := sp.s.ext.setting(ev.Channel)
+		noWrites = set.NoWrites
 		if ev.Channel == larkxID {
+			reactionOn, _ = set.Config[larkRuleReactionKey].(bool)
 			// attachWatchOrigin derives the watch thread from ev.ConvID, so the
 			// snapshot key matches channelOf(t.WatchOriginThread) inside the tx.
 			_, exists := sp.s.ext.store.conv(ev.ConvID)
@@ -1940,9 +1943,32 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	var cfg WatchSemanticConfig
 	effectiveMode := ""
 	var fixedAutoSend *OutboxItem
+	var reaction *watchReaction
+	reactionKey := ""
 	if verdict == watchActionWake && v7Rule {
 		cfg = parseWatchSemanticConfig(cur.Semantic)
 		effectiveMode = cfg.ReplyMode
+		if cfg.isReaction() {
+			// A reaction is an unconfirmed write, so it is authorized like an
+			// auto reply and skipped when its switch or writes are off.
+			effectiveMode = watchReplyModeAuto
+			skip := ""
+			switch {
+			case !reactionOn:
+				skip = "「规则回表情」开关未开启，未回表情"
+			case noWrites:
+				skip = "飞书允许写入已关闭，未回表情"
+			}
+			if skip != "" {
+				sp.mu.Unlock()
+				sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictSkip, skip, result.LatencyMs, ev, now)
+				return
+			}
+			reactionKey = cfg.ReactionKey
+			if reactionKey == "" {
+				reactionKey = sp.st.Settings.workingReaction()
+			}
+		}
 		if effectiveMode == watchReplyModeAuto && noWrites {
 			effectiveMode = watchReplyModeApproval
 			if summaryNote != "" {
@@ -2102,6 +2128,31 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 		noAIFooter := false
 		if v7Rule {
 			noAIFooter = !cfg.includeAIFooter()
+			if cfg.isReaction() {
+				hitSummary := summaryNote
+				if hitSummary == "" {
+					hitSummary = "回表情命中（0 大模型消耗）"
+				}
+				// Rules share one claim per message and emoji, so two rules
+				// matching the same message add that emoji only once.
+				first, err := claimWatchHit(tx, watchReactionClaimPrefix+reactionKey, ev.MsgKey, watchExecModeReaction, now)
+				if err != nil {
+					log.Printf("watch %s reaction claim: %v", ruleID, err)
+					rollback()
+					return
+				}
+				if first {
+					reaction = &watchReaction{ruleID: cp.ID, key: reactionKey, ev: ev}
+				} else {
+					hitSummary = "其他规则已给这条消息加过相同表情"
+				}
+				if err := updateWatchHitMetadataTx(tx, cp.ID, ev.MsgKey, result.LatencyMs, hitSummary, ev, now); err != nil {
+					log.Printf("watch %s reaction hit metadata: %v", ruleID, err)
+					rollback()
+					return
+				}
+				break
+			}
 			if _, _, batchOK := watchBatchTiming(cp); batchOK {
 				if err := sp.enqueueWatchBatchTx(tx, &res, stagedThreads, cp, ev, summaryNote,
 					result.LatencyMs, effectiveMode, fixedAutoSend, now, convSnapshot); err != nil {
@@ -2227,6 +2278,15 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	}
 	sp.publishWatchFixedSends(res.fixedSends)
 	sp.dispatchIngressPostUnlock(wake, notify, nil)
+	if reaction != nil {
+		// Send outside the classifier slot so a slow connector cannot starve
+		// other rules' classification.
+		sp.semanticWg.Add(1)
+		go func() {
+			defer sp.semanticWg.Done()
+			sp.sendWatchReaction(*reaction)
+		}()
+	}
 }
 
 // fireWatchTimerTimeoutLocked atomically consumes a one-shot wake-on or

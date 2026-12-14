@@ -372,6 +372,7 @@
         hide_meego_bug: { title: "Hide Meego bug sync groups", description: "Groups created by Meego for bugs (matched by description link or title prefix)." },
         main_pending_chat: { title: "Show direct chats and @me unread in the main chat pending list", description: "Feishu direct chat unread and group messages mentioning you join the main chat pending bar and clear-all sheet; ordinary group unread and muted chats stay out. When off, no Feishu items appear there and no related calls are made." },
         main_pending_doc: { title: "Show document comment unread in the main chat pending list", description: "Feishu document comment unread joins the main chat pending bar and clear-all sheet; clearing a document only marks its notifications read and syncs that to Feishu, never sends a reply. When off, it stays out." },
+        rule_reaction: { title: "Let message reply rules react with an emoji", description: "Message reply rules set to \"React with emoji\" add an emoji reaction to the matched Feishu message as you. When off, such rules only record the match." },
       },
       actions: {
         get_personal_tone: "Read the current Feishu personal tone setting (read-only).",

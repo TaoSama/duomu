@@ -21,6 +21,9 @@ const (
 
 	watchExecModeLLM   = "llm"
 	watchExecModeFixed = "fixed"
+	// watchExecModeReaction reacts to the matched Feishu message with an
+	// emoji instead of replying; it needs the larkx rule_reaction switch.
+	watchExecModeReaction = "reaction"
 
 	watchVerdictPending = "pending"
 	watchVerdictSkip    = "skip"
@@ -31,6 +34,7 @@ const (
 	watchReplyKindApproved = "approved"
 
 	watchFixedReplyFailurePrefix = "固定回复发送失败："
+	watchReactionFailurePrefix   = "回表情失败："
 
 	watchSemanticMaxConc  = 4
 	watchHitsDefaultLimit = 50
@@ -47,9 +51,10 @@ type WatchSemanticConfig struct {
 	FilterMode      string `json:"filter_mode,omitempty"`    // "llm" (default) | "exact" | "regex": deterministic modes skip the model
 	FilterExact     string `json:"filter_exact,omitempty"`   // newline-delimited literal messages for exact matching
 	FilterPattern   string `json:"filter_pattern,omitempty"` // RE2 pattern for regex
-	ExecMode        string `json:"exec_mode,omitempty"`      // "llm" (default) | "fixed"
+	ExecMode        string `json:"exec_mode,omitempty"`      // "llm" (default) | "fixed" | "reaction"
 	LLMPrompt       string `json:"llm_prompt"`
 	FixedReply      string `json:"fixed_reply,omitempty"`
+	ReactionKey     string `json:"reaction_key,omitempty"`      // empty follows the working reaction setting
 	ReplyMode       string `json:"reply_mode"`                  // "approval" | "auto"
 	IncludeAIFooter *bool  `json:"include_ai_footer,omitempty"` // default true
 }
@@ -76,10 +81,14 @@ func (c WatchSemanticConfig) includeAIFooter() bool {
 }
 
 func (c WatchSemanticConfig) execMode() string {
-	if c.ExecMode == watchExecModeFixed {
-		return watchExecModeFixed
+	if c.ExecMode == watchExecModeFixed || c.ExecMode == watchExecModeReaction {
+		return c.ExecMode
 	}
 	return watchExecModeLLM
+}
+
+func (c WatchSemanticConfig) isReaction() bool {
+	return c.execMode() == watchExecModeReaction
 }
 
 func (c WatchSemanticConfig) isFixedReply() bool {
@@ -137,7 +146,7 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 	}
 	if v, ok := m["exec_mode"].(string); ok {
 		v = strings.ToLower(strings.TrimSpace(v))
-		if v == watchExecModeFixed || v == watchExecModeLLM {
+		if v == watchExecModeFixed || v == watchExecModeLLM || v == watchExecModeReaction {
 			cfg.ExecMode = v
 		}
 	}
@@ -149,6 +158,9 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 	}
 	if v, ok := m["fixed_reply"].(string); ok {
 		cfg.FixedReply = strings.TrimSpace(v)
+	}
+	if v, ok := m["reaction_key"].(string); ok {
+		cfg.ReactionKey = strings.TrimSpace(v)
 	}
 	if v, ok := m["reply_mode"].(string); ok {
 		v = strings.TrimSpace(v)
@@ -181,6 +193,9 @@ func sanitizeWatchSemanticMap(m map[string]any) map[string]any {
 		"reply_mode":        cfg.ReplyMode,
 		"include_ai_footer": cfg.includeAIFooter(),
 	}
+	if cfg.ReactionKey != "" {
+		out["reaction_key"] = cfg.ReactionKey
+	}
 	switch cfg.filterMode() {
 	case watchFilterModeExact:
 		out["filter_mode"] = watchFilterModeExact
@@ -202,7 +217,7 @@ func isV7SemanticPayload(f WatchFilter, m map[string]any) bool {
 	if m == nil {
 		return false
 	}
-	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "exec_mode", "llm_prompt", "fixed_reply", "reply_mode", "include_ai_footer"} {
+	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "exec_mode", "llm_prompt", "fixed_reply", "reaction_key", "reply_mode", "include_ai_footer"} {
 		if _, ok := m[k]; ok {
 			return true
 		}
@@ -235,7 +250,7 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 			return errors.New("命中执行方式格式无效")
 		}
 		s = strings.ToLower(strings.TrimSpace(s))
-		if s != "" && s != watchExecModeLLM && s != watchExecModeFixed {
+		if s != "" && s != watchExecModeLLM && s != watchExecModeFixed && s != watchExecModeReaction {
 			return fmt.Errorf("不支持的命中执行方式 %q", s)
 		}
 	}
@@ -277,6 +292,14 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	}
 	if cfg.isFixedReply() && cfg.FixedReply == "" {
 		return errors.New("固定回复内容不能为空")
+	}
+	if cfg.isReaction() {
+		if f.Channel != larkxID {
+			return errors.New("回表情只支持飞书个人号消息")
+		}
+		if cfg.ReactionKey != "" && !validWorkingReaction(cfg.ReactionKey) {
+			return fmt.Errorf("无效的飞书表情 %q", cfg.ReactionKey)
+		}
 	}
 	return nil
 }

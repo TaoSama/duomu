@@ -231,7 +231,7 @@ func (h *extHost) recordWatchReplyFailedIfNeeded(o *OutboxItem) {
 	if o.Trigger != "" || !o.isWatchAutoReply() || o.WatchMsgKey == "" || h.sp == nil {
 		return
 	}
-	h.sp.recordWatchReplyFailed(o.WatchRuleID, o.WatchMsgKey, o.Reason)
+	h.sp.recordWatchReplyFailed(o.WatchRuleID, o.WatchMsgKey, watchFixedReplyFailurePrefix, o.Reason)
 }
 
 func (h *extHost) recordWatchReplySentIfNeeded(o *OutboxItem) {
