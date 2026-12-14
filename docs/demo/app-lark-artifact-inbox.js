@@ -84,9 +84,12 @@ collieApp.register(function* (shared) {
         marks.push({ block: el.dataset.lkBlock, heading });
       });
     }
-    const label = window.collieLarkCore.kindLabel(sheet ? "sheet" : tab.kind, (key, zh) => zh) || "飞书文档";
+    // The wire keeps the Chinese type name (as the rest of the quote header);
+    // the draft chip shows it in the page's language.
+    const kind = sheet ? "sheet" : tab.kind;
+    const node = window.collieLarkCore.kindLabel(kind, (key, zh) => zh) || "飞书文档";
     return {
-      kind: "lark", node: label, title, path: base, machine: "",
+      kind: "lark", node, label: window.collieLarkCore.kindLabel(kind, shared.tx) || node, title, path: base, machine: "",
       version: String(tab.response.revision_id || 1), partial: false, code: false, at: new Date().toISOString(),
       body: (0, shared.$)("#fv-body"), root: body,
       onError: (err) => (0, shared.toast)(err.message, "attn"),
