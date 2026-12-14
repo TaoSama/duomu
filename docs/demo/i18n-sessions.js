@@ -97,6 +97,7 @@
     "side.archiveSelectedTitle": ["归档选中的 {n} 个会话？", "Archive {n} selected sessions?"],
     "side.machineOfflineCached": ["{name} 离线，显示上次的缓存", "{name} is offline; showing its last known sessions"],
     "side.projectSessions": ["{n} 个会话", "{n} sessions"],
+    "side.pinnedProjects": ["{n} 个项目", "{n} projects"],
     "side.thisMachine": ["这台电脑", "This computer"],
     "side.offlineReadOnly": ["{name} 离线，这里是上次的缓存，上线后才能操作", "{name} is offline. This is its last known view; actions work again once it is back"],
     "side.markAllReadCount": ["全部标为已读（{n} 未读）", "Mark all as read ({n} unread)"],

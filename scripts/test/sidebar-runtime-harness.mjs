@@ -130,6 +130,8 @@ export function createRuntime({
     isSideComposing: () => false,
     // Test doubles: the real renderers live in app-sidebar-projects.js and are
     // covered by sidebar-projects tests; keep the data-fold shell and row HTML.
+    // 置顶's count chips are rendered by app-sidebar-projects.js (sidebar-projects tests); keep the two numbers.
+    pinnedCountHTML: (rows, projects) => `<span class="pin-count" data-sessions="${rows.length}" data-projects="${projects}"></span>`,
     renderProjectGroup: (g, ctx = {}) => {
       const fk = "p:" + g.key;
       const folded = fk in (ctx.sideFold || {}) ? ctx.sideFold[fk] : false;

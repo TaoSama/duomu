@@ -24,6 +24,8 @@
      20px glyph column, text starts 32px in like the row titles */
   #side-groups .group > summary { padding-left: 6px; }
   #side-groups .group > summary h2 > .gico { width: 20px; margin-right: 6px; }
+  /* here the agent marks draw 14px wide, and the folder with them */
+  #side-groups .group.proj > summary h2 > .gico { height: calc(14px * 24 / 20); margin-block: calc((16px - 14px * 24 / 20) / 2); }
   #side-groups .lark-task-fold .src-logo { margin: 0 2px; }
   #side-groups .list .status-sublabel { padding-left: 32px; }
   /* the status slot moves under the glyph here, so the fold button keeps the right edge alone */

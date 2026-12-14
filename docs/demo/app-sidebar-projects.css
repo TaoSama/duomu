@@ -93,6 +93,10 @@
   /* the fold chevron's slot already keeps the acts off the title; another
      gap here would cut the computer tag short on a 300px sidebar */
   margin-left: 0;
+  /* the pin centers over the rows' status dots: a row keeps 6px at its right
+     edge (.item:has(> .item-end)) and centers its status slot there */
+  --pa-slot: 24px; --pa-btn: 24px;
+  margin-right: calc(6px + (var(--pa-slot) - var(--pa-btn)) / 2 - var(--row-px));
   opacity: 0;
   pointer-events: none;
   transition: opacity .12s;
@@ -134,6 +138,10 @@
 .pa-mark { display: grid; place-items: center; width: 14px; height: 14px; margin-left: -4px; border-radius: 50%; background: var(--bg); box-shadow: 0 0 0 1.5px var(--bg-3); }
 .pa-mark:first-child { margin-left: 0; }
 .pa-mark svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2.4; }
+/* 置顶 counts in the same chips, sessions then projects; in a group title
+   they keep their own type and leave the title line its height */
+.group > summary h2 .proj-agents { align-self: center; margin-block: -2px; letter-spacing: 0; text-transform: none; }
+.proj-agents + .proj-agents { margin-left: 4px; }
 .proj-act-btn {
   display: grid;
   place-items: center;
@@ -203,7 +211,7 @@
 /* Touch pointers have no hover: project actions stay reachable on every width,
    including wide touch layouts that miss the narrow-width media query. */
 @media (pointer: coarse) {
-  .proj-acts { opacity: 1; pointer-events: auto; }
+  .proj-acts { opacity: 1; pointer-events: auto; --pa-slot: 32px; --pa-btn: 44px; }
   .proj-act-btn { width: 44px; height: 44px; }
 }
 
@@ -222,6 +230,9 @@
    project under pinned sessions keeps one line (the 13px state icons and the
    16px folder both center in that column) */
 #side-groups .group > summary h2 > .gico { width: 26px; margin-right: 10px; }
+/* a project's folder draws as wide as an agent mark (18px of ink; the path
+   fills 20 of its 24 units), so the two share both edges of that column */
+#side-groups .group.proj > summary h2 > .gico { height: calc(18px * 24 / 20); margin-block: calc((16px - 18px * 24 / 20) / 2); }
 .group h2 .grp-ico { align-self: center; width: 16px; height: 13px; margin: -2px 8px -2px 0; }
 /* 置顶's pin has a half-filled body so it reads as a pushpin at 13px in the quiet group color */
 .group h2 .grp-ico .pin-body { fill: color-mix(in srgb, currentColor 50%, transparent); }
