@@ -82,7 +82,7 @@
     "side.archiveProjectIssuesTitle": ["归档结果：{n} 项需要处理", "Archive results requiring attention: {n}"],
     "side.archiveProjectRefresh": ["列表刷新失败：{detail}", "Could not refresh the lists: {detail}"],
     "side.derivedBranches": ["派生分支 · {n}", "Derived · {n}"],
-    "side.derivedOnly": ["没有 main 上的会话 · {n} 个在派生分支", "No sessions on main · {n} on derived branches"],
+    "side.derivedOnly": ["没有 main 上的会话 · {n}\u00a0个在派生分支", "No sessions on main · {n}\u00a0on derived branches"],
     "side.markAllRead": ["全部标为已读", "Mark all as read"],
     "side.select": ["多选", "Select"],
     "side.selectBar": ["多选操作", "Selection actions"],

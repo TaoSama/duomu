@@ -482,7 +482,7 @@ test("a project with no session on main lists its derived sessions directly unde
   const only = { key: "\n/repo", label: "repo", rows: [d1, d2], rootRows: [], derivedRows: [d1, d2], pinned: false };
   const flat = api.renderProjectGroup(only, ctx(only.rows));
   assert.doesNotMatch(flat, /class="derived-group"/, "no second fold inside the project");
-  assert.match(flat, /<ul class="list"><li class="status-sublabel" role="presentation">没有 main 上的会话 · 2 个在派生分支<\/li><a id="d1"><\/a><a id="d2"><\/a>/);
+  assert.match(flat, /<ul class="list"><li class="status-sublabel" role="presentation">没有 main 上的会话 · 2\u00a0个在派生分支<\/li><a id="d1"><\/a><a id="d2"><\/a>/);
   // A project with a session on main keeps the derived fold and no sub-label.
   const root = { id: "r1", html: '<a id="r1"></a>', rank: 1, machine: "", cwd: "/repo" };
   const mixed = { ...only, rows: [root, d1, d2], rootRows: [root] };

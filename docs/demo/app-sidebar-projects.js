@@ -321,7 +321,7 @@ collieApp.register(function* (shared) {
     const offline = (0, shared.machineOnline)(g.machine) ? "" : ` data-machine-offline="${(0, shared.esc)((0, shared.machineName)(g.machine))}"`;
     return `<details class="group proj"${offline} data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
       <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}><h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}</summary>
-      <ul class="list">${derivedOnly ? `<li class="status-sublabel" role="presentation">${(0, shared.esc)(tSide("side.derivedOnly", `没有 main 上的会话 · ${branchRows.length} 个在派生分支`, { n: branchRows.length }))}</li>` : ""}${shownRows.map((r) => r.html).join("")}${more}</ul>
+      <ul class="list">${derivedOnly ? `<li class="status-sublabel" role="presentation">${(0, shared.esc)(tSide("side.derivedOnly", `没有 main 上的会话 · ${branchRows.length}\u00a0个在派生分支`, { n: branchRows.length }))}</li>` : ""}${shownRows.map((r) => r.html).join("")}${more}</ul>
       ${derivedHTML}
     </details>`;
   }

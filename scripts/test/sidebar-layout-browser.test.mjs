@@ -415,7 +415,7 @@ test("a project with no session on main lists its sessions one level in, under a
       const tag = String(width);
       assert.equal(m.open, true, `${tag}: the project starts open`);
       assert.equal(m.derived, 0, `${tag}: no 派生分支 fold inside a project with no session on main`);
-      assert.equal(m.sub, "没有 main 上的会话 · 2 个在派生分支", `${tag}: a sub-label says where the sessions are`);
+      assert.equal(m.sub, "没有 main 上的会话 · 2\u00a0个在派生分支", `${tag}: a sub-label says where the sessions are`);
       assert.equal(m.titles.length, 2, `${tag}: both sessions list directly under the project`);
       assert.ok(m.titles.every((x) => x === m.subX), `${tag}: the sub-label starts where the titles do (${m.subX} / ${m.titles})`);
       assert.ok(m.steps.every((d) => Math.abs(d) <= 0.5), `${tag}: the sessions sit one --row-px in from the folder (${m.steps})`);
