@@ -403,3 +403,29 @@ func TestWatchBatchExecutionPolicyUpdateCancelsStalePendingPrompt(t *testing.T) 
 		t.Fatalf("stale approval prompt created %d triggers after policy change", got)
 	}
 }
+
+func TestWatchBatchReplyTriggerReadErrorIsRetryable(t *testing.T) {
+	s, sp, _ := newWatchTestServer(t)
+	const inbox = "#/inbox/larkx/oc_reply"
+	if _, err := sp.db.Exec("ALTER TABLE triggers RENAME TO triggers_unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--re", "x9", "--inbox", inbox, "--draft", "草稿", "--msg-key", "oc_reply:m1"},
+		{"--re", "x9", "--inbox", inbox, "--draft", "草稿"},
+	} {
+		body, err := parseReply(args, strings.NewReader("草稿已准备好，请确认。"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		s.superReply(rec, httptest.NewRequest(http.MethodPost, "/api/super/reply", bytes.NewReader(raw)))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%v: status=%d body=%s, want 503", args, rec.Code, rec.Body.String())
+		}
+	}
+}

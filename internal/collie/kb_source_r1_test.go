@@ -125,7 +125,7 @@ func TestKBForgetDiscardsHubBacklogAndOriginalPermits(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("forget: %d %s", w.Code, w.Body)
 	}
-	if p.sourcePermitted(event.Source, event.Ref, event.MsgID) || !p.sourcePermitted(unrelated.Source, unrelated.Ref, unrelated.MsgID) {
+	if kbSourceTestPermitted(t, p, event) || !kbSourceTestPermitted(t, p, unrelated) {
 		t.Fatal("forget did not revoke exactly the source's permits")
 	}
 	if err := p.deliverIngress(t.Context()); err != nil {
@@ -253,7 +253,16 @@ func TestKBIngressRetainedReferenceDoesNotArchiveEditedContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertKBSourceTestCount(t, rig.owner.engine.db, "SELECT count(*) FROM kb_outbox", 0)
-	if p.sourceGaps() != 1 || p.sourcePermitted(event.Source, event.Ref, event.MsgID) {
+	if p.sourceGaps() != 1 || kbSourceTestPermitted(t, p, event) {
 		t.Fatal("changed source was not redacted and recorded as a gap")
 	}
+}
+
+func kbSourceTestPermitted(t *testing.T, p *kbPlacement, event kbEvent) bool {
+	t.Helper()
+	allowed, err := p.sourcePermitted(event.Source, event.Ref, event.MsgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return allowed
 }

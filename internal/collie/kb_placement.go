@@ -61,6 +61,7 @@ type kbPlacement struct {
 	mu        sync.Mutex
 	record    kbPlacementRecord
 	view      atomic.Pointer[kbPlacementView]
+	lastPrune time.Time
 }
 
 func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
@@ -101,6 +102,9 @@ func (p *kbPlacement) save(record kbPlacementRecord) error {
 
 func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 	last := p.view.Load()
+	// Response is a fresh pointer on every local read; it never leaves the owner,
+	// and comparing it would publish a change on every heartbeat.
+	owner.Generation.Response = nil
 	next := &kbPlacementView{kbPlacementRecord: p.record, Status: status, Owner: owner, LeaseUntil: owner.leaseUntil, Rev: last.Rev}
 	if next.Status != last.Status || next.Owner.Rev != last.Owner.Rev || next.Owner.Generation != last.Owner.Generation ||
 		next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
@@ -150,12 +154,16 @@ func (p *kbPlacement) run(ctx context.Context) {
 }
 
 func (p *kbPlacement) step(ctx context.Context) error {
-	if err := p.pruneIngress(ctx); err != nil {
-		return err
-	}
 	if p.record.Stage == kbPlacementInit && p.record.Target == nil && !p.host.sup.kb.currentSettings().Enabled {
 		p.publish(kbStatusOff, kbOwnerView{})
 		return nil
+	}
+	// Expired ingress only matters while the KB runs; a minute of slack is fine.
+	if p.host.sup.kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
+		if err := p.pruneIngress(ctx); err != nil {
+			return err
+		}
+		p.lastPrune = time.Now()
 	}
 	var err error
 	switch p.record.Stage {
@@ -209,15 +217,22 @@ func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
 	}
 	owner, err := p.activate(ctx, p.record.Machine, p.configuration(p.record.Epoch), false)
 	if err != nil {
-		if p.record.Machine != "" {
-			p.publish("offline", kbOwnerView{})
-		} else {
-			p.publish(kbStatusError, kbOwnerView{Error: "知识库暂不可用，可重试"})
-		}
+		p.publishUnavailable(p.record.Machine, err, kbOwnerView{})
 		return owner, err
 	}
 	p.publish(owner.Status, owner)
 	return owner, nil
+}
+
+// publishUnavailable reports offline only when a remote owner could not be
+// reached; a node that answered with an error status is online but failing.
+func (p *kbPlacement) publishUnavailable(machine string, err error, offline kbOwnerView) {
+	var statusErr *nodeStatusError
+	if machine != "" && !errors.As(err, &statusErr) {
+		p.publish("offline", offline)
+		return
+	}
+	p.publish(kbStatusError, kbOwnerView{Error: "知识库暂不可用，可重试"})
 }
 
 func (p *kbPlacement) poke() {

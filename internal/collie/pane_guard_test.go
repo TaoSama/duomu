@@ -436,3 +436,55 @@ func TestChangedFromComparesGenOnlyForAgents(t *testing.T) {
 		}
 	}
 }
+
+// A failed process read is not an exited agent: closing must not end the
+// program that may be running there.
+func TestCloseRefusesWhenTheProcessReadFails(t *testing.T) {
+	s, f, p, pane := guardPane(t, "codex", "sess-a", 200)
+	p.kind, p.session, p.status = "", "", "unknown"
+	p.fgGroup, p.foregroundPID, p.foregroundName = 300, 300, "vim"
+	f.processInfoError = &HerdrError{Code: "timeout", Message: "node reconnecting"}
+	got := postPane(t, s, pane, "close", `{"expect":{"kind":"codex","session":"sess-a","gen":"200"}}`)
+	if got.Code == http.StatusOK || f.panes[pane] == nil || f.count("pane.close") != 0 {
+		t.Fatalf("status %d (%s): closed the program after a failed read", got.Code, got.Body.String())
+	}
+}
+
+// A herdr without pane.process_info can't say: an exited agent closes as before.
+func TestCloseOfAnExitedAgentWithoutProcessInfoStillCloses(t *testing.T) {
+	for _, code := range []string{"unknown_method", "invalid_request"} {
+		t.Run(code, func(t *testing.T) {
+			s, f, p, pane := guardPane(t, "codex", "sess-a", 200)
+			p.kind, p.session = "", ""
+			f.processInfoError = &HerdrError{Code: code}
+			got := postPane(t, s, pane, "close", `{"expect":{"kind":"codex","session":"sess-a","gen":"200"}}`)
+			if got.Code != http.StatusOK || f.panes[pane] != nil {
+				t.Fatalf("status %d (%s)", got.Code, got.Body.String())
+			}
+		})
+	}
+}
+
+func TestUncheckedPromptRefusesWhenTheProcessReadFails(t *testing.T) {
+	s, f, _, pane := guardPane(t, "claude", "sess-a", 200)
+	f.processInfoError = &HerdrError{Code: "timeout"}
+	if err := s.herdr.Prompt(context.Background(), pane, "deploy it"); err == nil {
+		t.Fatal("prompt sent without knowing what runs in the pane")
+	}
+	if n := f.count("agent.prompt") + f.count("pane.send_keys") + f.count("pane.send_text"); n != 0 {
+		t.Fatalf("%d writes after a failed process read", n)
+	}
+}
+
+// The conversation view keeps its last target when a process read fails
+// instead of sending one without the process group.
+func TestChatTargetReportsAFailedProcessRead(t *testing.T) {
+	s, f, _, pane := guardPane(t, "claude", "sess-a", 200)
+	if got, err := s.chatTarget(context.Background(), pane, "claude", agentDetail{}); err != nil || got.Gen != "200" {
+		t.Fatalf("target %+v, err %v", got, err)
+	}
+	f.processInfoError = &HerdrError{Code: "timeout"}
+	if _, err := s.chatTarget(context.Background(), pane, "claude", agentDetail{}); err == nil {
+		t.Fatal("a failed process read gave a target without its process group")
+	}
+}

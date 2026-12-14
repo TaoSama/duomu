@@ -265,3 +265,147 @@ func TestKBWholeMachineFailedCopyRestoresSource(t *testing.T) {
 		t.Fatalf("retry failed: %+v", p.view.Load())
 	}
 }
+
+func TestKBPlacementPublishIgnoresFreshResponseDetails(t *testing.T) {
+	_, p, _, _, _ := kbTestPlacement(t)
+	owner := func() kbOwnerView {
+		generation := kbGenerationStatus{State: "failed", Failed: 1}
+		generation.Response = &smallModelResponseDetails{Status: "incomplete"}
+		return kbOwnerView{Status: kbStatusOn, Rev: 3, Generation: generation}
+	}
+	p.publish(kbStatusOn, owner())
+	rev := p.view.Load().Rev
+	p.publish(kbStatusOn, owner())
+	if got := p.view.Load().Rev; got != rev {
+		t.Fatalf("rev = %d, want %d after unchanged heartbeat", got, rev)
+	}
+}
+
+func kbTestPermits(t *testing.T, sp *Super) int {
+	t.Helper()
+	var permits int
+	if err := sp.db.QueryRow("SELECT COUNT(*) FROM kb_source_permit").Scan(&permits); err != nil {
+		t.Fatal(err)
+	}
+	return permits
+}
+
+func addExpiredKBTestPermit(t *testing.T, sp *Super, locator string) {
+	t.Helper()
+	if _, err := sp.db.Exec("INSERT INTO kb_source_permit(source,ref,locator,expires_at) VALUES('chat','main',?,1)", locator); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKBPlacementOffSkipsIngressPrune(t *testing.T) {
+	for _, stage := range []string{kbPlacementInit, kbPlacementReady} {
+		t.Run(stage, func(t *testing.T) {
+			sp, _ := newKBTestEnv(t)
+			p, err := newKBPlacement(sp.s, sp.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.record.Stage = stage
+			addExpiredKBTestPermit(t, sp, "1")
+			p.mu.Lock()
+			_ = p.step(t.Context()) // a ready owner may fail to refresh here; only the prune matters
+			p.mu.Unlock()
+			if permits := kbTestPermits(t, sp); permits != 1 {
+				t.Fatalf("permits = %d, want KB off to leave sup.db untouched", permits)
+			}
+		})
+	}
+}
+
+func TestKBPlacementPrunesIngressOncePerMinute(t *testing.T) {
+	sp, p, _, _, _ := kbTestPlacement(t)
+	addExpiredKBTestPermit(t, sp, "1")
+	stepKBPlacement(t, p)
+	if permits := kbTestPermits(t, sp); permits != 0 {
+		t.Fatalf("first step left %d expired permits", permits)
+	}
+	addExpiredKBTestPermit(t, sp, "2")
+	stepKBPlacement(t, p)
+	if permits := kbTestPermits(t, sp); permits != 1 {
+		t.Fatalf("permits = %d, want the next prune to wait a minute", permits)
+	}
+	p.lastPrune = p.lastPrune.Add(-kbIngressPruneEvery)
+	stepKBPlacement(t, p)
+	if permits := kbTestPermits(t, sp); permits != 0 {
+		t.Fatalf("permits = %d after the minute passed", permits)
+	}
+}
+
+func TestKBIngressPruneUsesIndexes(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	if _, err := newKBPlacement(sp.s, sp.dir); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"DELETE FROM kb_source_permit WHERE (source,ref,locator) IN (SELECT source,ref,locator FROM kb_source_delivery WHERE " + kbIngressUndeliverable + ")",
+		"DELETE FROM kb_source_delivery WHERE " + kbIngressUndeliverable,
+		"DELETE FROM kv WHERE k=? AND NOT EXISTS(SELECT 1 FROM kb_source_delivery WHERE inbox_digest='')",
+		"DELETE FROM kb_source_permit WHERE expires_at<=?",
+	} {
+		rows, err := sp.db.Query("EXPLAIN QUERY PLAN "+query, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(detail, "SCAN kb_source_") {
+				t.Errorf("%s: %s", query, detail)
+			}
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestKBPlacementReportsReachableFailuresAsErrors(t *testing.T) {
+	t.Run("node answers 503", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		startKBEngine(t, sp)
+		p, err := newKBPlacement(sp.s, sp.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub, machine := remoteNode(t, nil, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		}), false)
+		sp.s.herdr = hub
+		p.record.Machine = machine.ID
+		if _, err := p.refreshReady(t.Context()); err == nil {
+			t.Fatal("refresh succeeded against a failing node")
+		}
+		if got := p.view.Load().Status; got != kbStatusError {
+			t.Fatalf("status = %q, want error for an online node", got)
+		}
+		hub.detach(machine.ID, machine)
+		if _, err := p.refreshReady(t.Context()); err == nil {
+			t.Fatal("refresh succeeded against a detached node")
+		}
+		if got := p.view.Load().Status; got != "offline" {
+			t.Fatalf("status = %q, want offline once the node is gone", got)
+		}
+	})
+	t.Run("local resume fails", func(t *testing.T) {
+		sp, _ := newKBTestEnv(t)
+		p, err := newKBPlacement(sp.s, sp.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.record.Epoch, p.record.Previous = 2, &kbOldOwner{Epoch: 1}
+		if err := p.resumeSource(t.Context()); err == nil {
+			t.Fatal("resume succeeded without a stored generation")
+		}
+		if got := p.view.Load().Status; got != kbStatusError {
+			t.Fatalf("status = %q, want error for the hub's own owner", got)
+		}
+	})
+}

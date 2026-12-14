@@ -52,8 +52,9 @@ class FakeNode {
   }
 }
 
-function loadReaderHarness() {
+function loadReaderHarness(options = {}) {
   const body = new FakeNode("body");
+  const observed = [];
   const created = [];
   const documentStub = {
     body,
@@ -63,14 +64,18 @@ function loadReaderHarness() {
       return node;
     },
     addEventListener() {},
-    querySelector() { return null; },
+    querySelector(selector) { return options.nodes?.[selector] || null; },
     querySelectorAll() { return []; },
   };
   const sandbox = {
     document: documentStub,
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; }
+      observe(target, opts) { observed.push({ target, opts, fn: this.fn }); }
+      disconnect() {}
+    },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    requestAnimationFrame: (fn) => 0,
+    requestAnimationFrame: options.rafNow ? (fn) => { fn(); return 0; } : (fn) => 0,
     CSS: { escape: (v) => String(v) },
     URL, URLSearchParams, AbortController,
     console,
@@ -93,7 +98,7 @@ function loadReaderHarness() {
     vm.runInContext(source, context, { filename: name });
   }
   return {
-    context, body, created,
+    context, body, created, observed,
     get root() { return body.children.find((n) => n.id === "lark-artifact-reader") || null; },
   };
 }
@@ -288,6 +293,7 @@ test("message entry enhancement can be recreated after disable and re-enable", (
   const reader = h.context.collieLarkReader;
   const anchor = new FakeNode("a");
   anchor.href = "https://team.feishu.cn/docx/doc1";
+  anchor.closest = () => ({ getAttribute: () => "larkx:chat" });
   const delivery = new FakeNode("section");
   const inserted = [];
   anchor.insertAdjacentElement = (_, button) => { inserted.push(button); };
@@ -379,4 +385,47 @@ test("default source loader returns null only after complete pagination and find
 
   h.context.fetch = async () => ({ ok: true, json: async () => ({ msgs: [{ id: "om1" }], history: { next: "" } }) });
   assert.deepEqual(await h.context.__testDefaultLoadMessage("larkx:chat", "om1"), { id: "om1" });
+});
+
+// An anchor rendered in a conversation card, recording the buttons placed after it.
+function inboxAnchor(href, conv) {
+  const anchor = new FakeNode("a");
+  anchor.href = href;
+  anchor.closest = (selector) => (selector === ".conv-card" ? { getAttribute: () => conv } : null);
+  anchor.inserted = [];
+  anchor.insertAdjacentElement = (_, button) => { anchor.inserted.push(button); };
+  return anchor;
+}
+
+test("C14-05: inline enhancement watches only the inbox host", () => {
+  const autoBody = new FakeNode("div");
+  const anchor = inboxAnchor("https://team.feishu.cn/docx/doc1", "larkx:chat");
+  const detail = new FakeNode("div");
+  detail.querySelectorAll = () => [anchor];
+  const h = loadReaderHarness({ nodes: { "#auto-body": autoBody, "#inbox-detail": detail }, rafNow: true });
+  assert.equal(h.observed.length, 1);
+  assert.equal(h.observed[0].target, autoBody, "the observer must not watch the whole document body");
+  h.context.collieLarkReader.setInlineEnabled(true);
+  h.observed[0].fn();
+  assert.equal(anchor.inserted.length, 1);
+});
+
+test("C14-05: only readable links in Feishu conversations get the inline read button", () => {
+  const h = loadReaderHarness();
+  const reader = h.context.collieLarkReader;
+  const anchors = {
+    larkDoc: inboxAnchor("https://team.feishu.cn/docx/doc1", "larkx:chat"),
+    larkWiki: inboxAnchor("https://team.feishu.cn/wiki/w1", "larkx:chat"),
+    trailingSlash: inboxAnchor("https://team.feishu.cn/wiki/w1/", "larkx:chat"),
+    wechat: inboxAnchor("https://team.feishu.cn/docx/doc1", "wechat:chat"),
+    bot: inboxAnchor("https://team.feishu.cn/sheets/s1", "lark_bot:chat"),
+    legacyDocs: inboxAnchor("https://team.feishu.cn/docs/doc1", "larkx:chat"),
+    editPath: inboxAnchor("https://team.feishu.cn/docx/doc1/edit", "larkx:chat"),
+  };
+  const root = new FakeNode("div");
+  root.querySelectorAll = () => Object.values(anchors);
+  reader.setInlineEnabled(true);
+  reader.enhanceInline(root);
+  const withButton = Object.entries(anchors).filter(([, a]) => a.inserted.length).map(([name]) => name);
+  assert.deepEqual(withButton, ["larkDoc", "larkWiki"]);
 });

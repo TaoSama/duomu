@@ -201,6 +201,7 @@ collieApp.register(function* (shared) {
     await markRowsRead(unread);
   }
   async function markRowsRead(unread) {
+    if (!unread.length) return;
     const undoKeys = [];
     for (const row of unread) {
       const undoKey = await shared.readRow(row);
@@ -373,6 +374,7 @@ collieApp.register(function* (shared) {
       if (!det || !box.contains(det)) return;
       if (sideQuery.trim()) shared.searchFold[derivedFoldKey(det.dataset.derived)] = !det.open;
       else setDerivedOpen(det.dataset.derived, det.open);
+      shared.syncSideSelect?.();
     }, true);
   }
 

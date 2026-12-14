@@ -501,6 +501,25 @@ test("a failed epoch can be retried so a recovered draft is still saved", async 
   assert.deepEqual(writes, [9]);
 });
 
+test("an edit made while draft storage is unavailable survives switching away and back", async () => {
+  let down = true;
+  const { form, input, loaded, open } = composer({
+    epoch: async () => {
+      if (down) throw new Error("storage unavailable");
+      return 3;
+    },
+  });
+  await loaded;
+  input.value = "unsaved edit";
+  input.emit("input");
+  await form._selectDraft().writing;
+  await open("B", "node-b");
+  down = false;
+  await open("A", "node-a");
+  await form._selectDraft().writing;
+  assert.equal(input.value, "unsaved edit");
+});
+
 test("a pending paste draft write does not serialize a later plain-text send", async (t) => {
   const sent = [];
   const { form, input, disk } = composer({

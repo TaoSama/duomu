@@ -441,3 +441,48 @@ func TestExtWatchFixedReplySecurityBoundaries(t *testing.T) {
 		t.Fatalf("NoWrites retry must persist delivery failure: %+v", blocked)
 	}
 }
+
+func TestExtWatchSemanticVerdictDroppedWhenPolicyChangedDuringEvaluation(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	pid := addTestSmallModelProvider(t, h)
+	startExt(t, h, "fake")
+	h.configure("fake", func(x *ExtSetting) { x.NoWrites = false })
+
+	sp.SetIngressSemanticHook(func(_ context.Context, rule ExtWatchRule, _ IngressEvent) (IngressSemanticResult, error) {
+		// The rule is switched from approval to auto send while it is being judged.
+		sp.mu.Lock()
+		_, cur := sp.watchByIDLocked(rule.ID)
+		next := map[string]any{}
+		for k, v := range cur.Semantic {
+			next[k] = v
+		}
+		next["reply_mode"] = watchReplyModeAuto
+		cur.Semantic = next
+		sp.mu.Unlock()
+		return IngressSemanticResult{Verdict: watchActionWake, Summary: "asks for id"}, nil
+	})
+	if _, _, err := sp.addWatch(watchCreateSpec{
+		Kind: watchKindRule, Name: "Fixed Approval", Enabled: boolPtr(true), Action: watchActionSemantic,
+		Filter: WatchFilter{Channel: "fake", Scopes: []string{watchScopeDM}},
+		Semantic: map[string]any{
+			"provider_id": pid, "model": "m1", "filter_prompt": "ask id",
+			"exec_mode": watchExecModeFixed, "fixed_reply": "ID: 100001",
+			"reply_mode": watchReplyModeApproval,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(h.cat["fake"], incomingMsg{
+		Chat: "dm_fixed", ChatName: "Alice", ChatKind: watchScopeDM,
+		ID: "msg_policy_1", Sender: "u_alice", SenderName: "Alice", Text: "what is your id?", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	sp.mu.Lock()
+	entries := len(sp.st.Entries)
+	sp.mu.Unlock()
+	if outs := h.store.outs("conv = ?", "fake:dm_fixed"); len(outs) != 0 || entries != 0 {
+		t.Fatalf("stale verdict ran under the new policy: outbox=%d entries=%d", len(outs), entries)
+	}
+}

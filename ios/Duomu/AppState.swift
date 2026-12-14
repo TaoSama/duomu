@@ -657,13 +657,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Best-effort immediate cancel when the user starts writing their own reply, per the
-    /// anti-race rule: opening the composer means the human is taking over.
-    func requestCancelAutoPickForDraft(id: String) {
-        guard dashboard.pending.first(where: { $0.id == id })?.autoPick != nil else { return }
-        Task { await cancelAutoPick(id: id, silentSuccess: true) }
-    }
-
     private func pollAutoPickReceipts(credentials creds: HubCredentials, generation gen: Int) async {
         guard !autoPickPollInFlight else { return }
         autoPickPollInFlight = true

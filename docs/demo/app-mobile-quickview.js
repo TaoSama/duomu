@@ -351,10 +351,14 @@ collieApp.register(function* (shared) {
       + section(t("quick.extensions", "扩展入口"), "qv-extensions", 0, extHTML, allExt);
     if (body._html === html) return;
     const scroller = body, top = scroller.scrollTop;
-    const focusMore = document.activeElement?.dataset?.qvMore || "";
+    const active = document.activeElement;
+    const focusMore = active?.dataset?.qvMore || "";
+    const focusHref = active?.hasAttribute?.("data-qv-link") ? active.getAttribute("href") : "";
     body._html = body.innerHTML = html;
     scroller.scrollTop = top;
-    if (focusMore) body.querySelector(`[data-qv-more="${focusMore}"]`)?.focus({ preventScroll: true });
+    const focusTarget = focusMore ? body.querySelector(`[data-qv-more="${focusMore}"]`)
+      : focusHref ? [...body.querySelectorAll("a[data-qv-link]")].find((link) => link.getAttribute("href") === focusHref) : null;
+    focusTarget?.focus({ preventScroll: true });
   }
 
   async function refreshTasks() {

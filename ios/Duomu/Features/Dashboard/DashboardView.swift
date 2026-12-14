@@ -18,6 +18,8 @@ struct DashboardView: View {
     @State private var completedExpanded = false
     @State private var pendingConfirmation: ChoiceConfirmation?
     @State private var replyTarget: PendingDecision?
+    /// Set on tap, before the cancel task runs, so a quick second tap cannot open the sheet early.
+    @State private var draftOpening: Set<String> = []
     @State private var selectedPane: BlockedPane?
     @State private var selectedTask: TaskItem?
     @State private var showInboxOverview = false
@@ -400,10 +402,17 @@ struct DashboardView: View {
                                 )
                             },
                             onWriteReply: {
-                                // Opening the composer means the human is taking over: cancel the
-                                // Hub timer immediately; a 409 refresh reveals the settled outcome.
-                                appState.requestCancelAutoPickForDraft(id: item.id)
-                                replyTarget = item
+                                // Opening the composer means the human is taking over: the Hub timer
+                                // is cancelled before the sheet opens; a 409 refresh reveals the settled outcome.
+                                guard !draftOpening.contains(item.id),
+                                      !appState.autoPickCancelInFlight.contains(item.id) else { return }
+                                draftOpening.insert(item.id)
+                                Task {
+                                    defer { draftOpening.remove(item.id) }
+                                    await openDecisionDraft(item, cancelAutoPick: { id in
+                                        await appState.cancelAutoPick(id: id, silentSuccess: true)
+                                    }, open: { replyTarget = item })
+                                }
                             },
                             onDelegate: {
                                 pendingConfirmation = ChoiceConfirmation(

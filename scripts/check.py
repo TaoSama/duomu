@@ -92,8 +92,11 @@ def full_plan(changed, packages):
     }
 
 
+FRONTEND_PATHS = ("web/", "docs/demo/")
+
+
 def is_documentation(path):
-    if path.startswith(("docs/privacy/", "docs/support/")):
+    if path.startswith(("docs/privacy/", "docs/support/", "docs/demo/")):
         return False
     return (
         path.startswith(("docs/", ".claude/"))
@@ -119,7 +122,7 @@ def make_plan(changed, packages):
         path.startswith(("scripts/", "extensions/"))
         or path in {"go.mod", "go.sum", ".github/workflows/go.yml"}
         or (not is_documentation(path) and not is_platform_only(path)
-            and not path.endswith(".go") and not path.startswith("web/"))
+            and not path.endswith(".go") and not path.startswith(FRONTEND_PATHS))
         for path in changed
     ):
         return full_plan(changed, packages)
@@ -153,7 +156,7 @@ def make_plan(changed, packages):
     plan["build"] = True
     plan["internal_collie"] = INTERNAL_COLLIE in affected
     plan["go_packages"] = sorted(affected - {INTERNAL_COLLIE})
-    plan["frontend"] = any(path.startswith("web/") for path in changed)
+    plan["frontend"] = any(path.startswith(FRONTEND_PATHS) for path in changed)
     return plan
 
 
@@ -164,7 +167,22 @@ def plan_for(base):
     return full_plan([], packages)
 
 
+def demo_i18n_drift():
+    """docs/demo ships verbatim copies of the web locale files."""
+    names = {Path(path).name for path in glob.glob(str(ROOT / "web" / "i18n*.js"))}
+    names |= {Path(path).name for path in glob.glob(str(ROOT / "docs" / "demo" / "i18n*.js"))}
+    return sorted(
+        name for name in names
+        if not (ROOT / "web" / name).is_file()
+        or not (ROOT / "docs" / "demo" / name).is_file()
+        or (ROOT / "web" / name).read_bytes() != (ROOT / "docs" / "demo" / name).read_bytes()
+    )
+
+
 def run_frontend():
+    drift = demo_i18n_drift()
+    if drift:
+        raise CheckError("docs/demo i18n differs from web/, run sh scripts/demo.sh: " + ", ".join(drift))
     sources = sorted(glob.glob(str(ROOT / "web" / "*.js")))
     if not sources:
         raise CheckError("no web JavaScript sources found")

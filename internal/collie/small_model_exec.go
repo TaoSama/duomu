@@ -26,6 +26,8 @@ type smallModelNodeResponse struct {
 	StatusCode int    `json:"status_code"`
 	Body       []byte `json:"body,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// Failure carries the node-side transport classification of Error.
+	Failure smallModelCallFailure `json:"failure,omitempty"`
 }
 
 type smallModelCallFailure uint8
@@ -48,6 +50,10 @@ type smallModelCallError struct {
 func (e *smallModelCallError) Error() string { return e.message }
 
 func smallModelTransportError(err error, apiKey, proxyURL string) error {
+	var callErr *smallModelCallError
+	if errors.As(err, &callErr) {
+		return callErr
+	}
 	message := scrubSmallModelSecrets(err.Error(), apiKey, proxyURL)
 	var machineErr *HerdrError
 	if errors.As(err, &machineErr) && machineErr.Code == "machine_offline" {
@@ -211,10 +217,14 @@ func (sm *smallModelHost) doNodeHTTP(req *http.Request, proxyURL, machine string
 		if errors.As(err, &statusErr) && statusErr.Code == http.StatusNotFound {
 			return nil, fmt.Errorf("电脑 %s 版本过旧，请升级后再从它发起小模型请求", machine)
 		}
-		return nil, errors.New(scrubSmallModelSecrets(err.Error(), smallModelRequestAPIKey(req.Header), proxyURL))
+		return nil, smallModelTransportError(err, smallModelRequestAPIKey(req.Header), proxyURL)
 	}
 	if out.Error != "" {
-		return nil, errors.New(scrubSmallModelSecrets(out.Error, smallModelRequestAPIKey(req.Header), proxyURL))
+		message := scrubSmallModelSecrets(out.Error, smallModelRequestAPIKey(req.Header), proxyURL)
+		if out.Failure != 0 {
+			return nil, &smallModelCallError{message: message, failure: out.Failure}
+		}
+		return nil, errors.New(message)
 	}
 	if out.StatusCode < 100 || out.StatusCode > 599 {
 		return nil, errors.New("节点返回了无效的小模型响应状态")
@@ -276,15 +286,26 @@ func (sm *smallModelHost) serveNodeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		writeJSON(w, http.StatusOK, smallModelNodeResponse{Error: scrubSmallModelSecrets(err.Error(), smallModelRequestAPIKey(req.Header), in.ProxyURL)})
+		writeJSON(w, http.StatusOK, smallModelNodeFailure(err, smallModelRequestAPIKey(req.Header), in.ProxyURL))
 		return
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, smallModelMaxRespBytes))
 	closeErr := resp.Body.Close()
 	if readErr != nil || closeErr != nil {
-		err = errors.Join(readErr, closeErr)
-		writeJSON(w, http.StatusOK, smallModelNodeResponse{Error: scrubSmallModelSecrets(err.Error(), smallModelRequestAPIKey(req.Header), in.ProxyURL)})
+		writeJSON(w, http.StatusOK, smallModelNodeFailure(errors.Join(readErr, closeErr), smallModelRequestAPIKey(req.Header), in.ProxyURL))
 		return
 	}
 	writeJSON(w, http.StatusOK, smallModelNodeResponse{StatusCode: resp.StatusCode, Body: raw})
+}
+
+// smallModelNodeFailure keeps the transport classification so the hub reports
+// a remote timeout or network fault the same way as a local one.
+func smallModelNodeFailure(err error, apiKey, proxyURL string) smallModelNodeResponse {
+	err = smallModelTransportError(err, apiKey, proxyURL)
+	out := smallModelNodeResponse{Error: err.Error()}
+	var callErr *smallModelCallError
+	if errors.As(err, &callErr) {
+		out.Failure = callErr.failure
+	}
+	return out
 }

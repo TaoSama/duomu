@@ -470,3 +470,19 @@ test("a project on a computer that is down is marked for the read-only notice, e
   const up = api.renderProjectGroup({ ...g, machine: "" }, { query: "", rows, sideFold: {}, foldOf: foldWith(), endedRank: 9, extAll: false, recentN: 8 });
   assert.doesNotMatch(up, /data-machine-offline/);
 });
+
+test("C14-04: an empty batch read sends nothing and shows no zero-count toast", async () => {
+  const { api, readRows, toasts } = loadModule();
+  await api.markRowsRead([]);
+  assert.deepEqual(readRows, []);
+  assert.equal(toasts.length, 0);
+});
+
+test("C14-04: a derived-group toggle resyncs multi-select picks", () => {
+  const { shared, boxListeners } = loadModule();
+  let syncs = 0;
+  shared.syncSideSelect = () => { syncs++; };
+  const toggle = boxListeners.find((l) => l.type === "toggle");
+  toggle.fn({ target: { closest: () => ({ dataset: { derived: "host\nrepo" }, open: true }) } });
+  assert.equal(syncs, 1, "rows revealed or hidden by the fold must gain or drop their pick state");
+});

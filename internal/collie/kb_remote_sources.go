@@ -150,8 +150,13 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		}
 		allowed := make([]bool, len(input))
 		for i := range input {
-			ref, locator := input[i].Ref, input[i].Locator
-			allowed[i] = strings.HasPrefix(input[i].Source, kbWorkbenchSourcePrefix) || p.sourcePermitted(input[i].Source, ref, locator)
+			allowed[i] = strings.HasPrefix(input[i].Source, kbWorkbenchSourcePrefix)
+			if !allowed[i] {
+				if allowed[i], err = p.sourcePermitted(input[i].Source, input[i].Ref, input[i].Locator); err != nil {
+					kbRuntimeError(w, err)
+					return
+				}
+			}
 			if !allowed[i] {
 				input[i].Line = nil
 			}
@@ -170,14 +175,22 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
-		if !p.sourcePermitted("ext:"+larkxID, input.Ref, input.Locator) {
+		permitted, permitErr := p.sourcePermitted("ext:"+larkxID, input.Ref, input.Locator)
+		if permitErr != nil {
+			kbRuntimeError(w, permitErr)
+			return
+		}
+		if !permitted {
 			http.NotFound(w, r)
 			return
 		}
 		out, err = p.host.readKBSourceOriginal(r.Context(), input.Ref, input.Locator)
-		if err == nil && !p.sourcePermitted("ext:"+larkxID, input.Ref, input.Locator) {
-			http.NotFound(w, r)
-			return
+		if err == nil {
+			// The permit can expire while the original is read.
+			if permitted, err = p.sourcePermitted("ext:"+larkxID, input.Ref, input.Locator); err == nil && !permitted {
+				http.NotFound(w, r)
+				return
+			}
 		}
 	case "workbench":
 		var input struct{ After string }

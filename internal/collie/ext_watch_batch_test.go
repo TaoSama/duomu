@@ -49,7 +49,11 @@ func watchBatchTestEvent(conv string, n int, at time.Time) IngressEvent {
 
 func finishWatchBatchTestEvent(t *testing.T, sp *Super, ruleID string, ev IngressEvent) {
 	t.Helper()
-	sp.finishSemanticDecision(ruleID, ev, IngressSemanticResult{Verdict: watchActionWake, Summary: "命中"}, nil)
+	sp.mu.Lock()
+	_, rule := sp.watchByIDLocked(ruleID)
+	snapshot := *rule.clone()
+	sp.mu.Unlock()
+	sp.finishSemanticDecision(snapshot, ev, IngressSemanticResult{Verdict: watchActionWake, Summary: "命中"}, nil)
 }
 
 func watchRuleTriggers(sp *Super, ruleID string) []*Trigger {

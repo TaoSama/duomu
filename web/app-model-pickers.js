@@ -329,7 +329,8 @@ collieApp.register(function* (shared) {
   // "派到": where this message's work runs. Shows the defaults from
   // 自动化 → 设置 (read again whenever this view opens); target holds only
   // what was picked here, so a message never carries a stale default.
-  let target = null, targetDefault = null, targetDefaultRequest, targetDefaultAuth = null;
+  // targetDefaultLoaded: only a successful read is cached; the fallback below keeps retrying.
+  let target = null, targetDefault = null, targetDefaultRequest, targetDefaultAuth = null, targetDefaultLoaded = false;
   let settingsRequest, settingsRequestAuth = null;
   const SETTINGS_READ_TIMEOUT_MS = 10_000;
   function settingsAuthVersion() {
@@ -362,16 +363,19 @@ collieApp.register(function* (shared) {
     if (targetDefaultAuth !== authVersion) {
       targetDefaultAuth = authVersion;
       targetDefault = null;
+      targetDefaultLoaded = false;
       targetDefaultRequest = null;
     }
     if (targetDefaultRequest) return targetDefaultRequest;
-    if (targetDefault && !fresh) return Promise.resolve();
+    if (targetDefaultLoaded && !fresh) return Promise.resolve();
     function staleRequest() { return targetDefaultRequest === request ? undefined : (targetDefaultRequest || undefined); }
     const request = readSuperSettings().then(({ settings: s }) => {
       if (targetDefaultRequest !== request || authVersion !== settingsAuthVersion()) return staleRequest();
       targetDefault = { machine: s.worker_machine || "", kind: (0, shared.shortKind)(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
-    }, () => {
+      targetDefaultLoaded = true;
+    }, (err) => {
       if (targetDefaultRequest !== request || authVersion !== settingsAuthVersion()) return staleRequest();
+      console.warn("loading default target:", err);
       targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" };
     }).finally(() => { if (targetDefaultRequest === request) targetDefaultRequest = null; });
     targetDefaultRequest = request;

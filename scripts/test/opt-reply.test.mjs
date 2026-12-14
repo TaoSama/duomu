@@ -253,3 +253,34 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
   assert.deepEqual(settled, ["e1"]);
 });
 
+
+test("write chip cancels the auto-pick countdown before the draft box opens", async () => {
+  const start = app.indexOf("  async function submitSuperSay(");
+  const end = app.indexOf('  $("#super-thread").addEventListener("click", onReplyOpt)');
+  const linked = [];
+  const cancels = [];
+  let finishCancel;
+  const ctx = vm.createContext({
+    console,
+    renderSuper() {},
+    optCompose: { link: (id, scope) => linked.push([id, scope]) },
+    cancelAutoPickOnDraft: (id) => {
+      cancels.push(id);
+      return new Promise((resolve) => { finishCancel = resolve; });
+    },
+  });
+  const { onReplyOpt } = vm.runInContext(app.slice(start, end) + "({ onReplyOpt })", ctx);
+  const writeBtn = { dataset: { optWrite: "e1" } };
+  const click = () => onReplyOpt({
+    currentTarget: { id: "super-thread" },
+    preventDefault() {},
+    target: { closest: (s) => s === "[data-opt-write]" ? writeBtn : null },
+  });
+  const first = click();
+  await click();
+  assert.deepEqual(cancels, ["e1"]);
+  assert.deepEqual(linked, []);
+  finishCancel(true);
+  await first;
+  assert.deepEqual(linked, [["e1", "main"]]);
+});

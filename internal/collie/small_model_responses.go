@@ -68,11 +68,13 @@ func parseSmallModelResponses(raw []byte, details *smallModelResponseDetails) (s
 		}
 		if refusal != "" {
 			details.Reason = "refusal"
-			return refusal, errors.New("OpenAI Responses 拒绝生成")
 		}
-		if out.Status != "" && out.Status != "completed" {
-			return reply, errors.New("OpenAI Responses 未完成")
-		}
+	}
+	if refusal != "" {
+		return refusal, errors.New("OpenAI Responses 拒绝生成")
+	}
+	if out.Status != "" && out.Status != "completed" {
+		return reply, errors.New("OpenAI Responses 未完成")
 	}
 	if reply == "" {
 		return "", errors.New("OpenAI Responses 响应缺少输出文本")
