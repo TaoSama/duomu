@@ -313,19 +313,20 @@
     lastReturnTo = null;
   }
 
-  function openTask(payload) {
+  const opener = (open) => (payload) => {
     ensureDom();
     captureReturnTo(payload.opener);
-    return store.openTask(payload);
-  }
-  function openMessage(payload) {
-    ensureDom();
-    captureReturnTo(payload.opener);
-    return store.openMessage(payload);
-  }
+    return open(payload);
+  };
+  const openTask = opener(store.openTask);
+  const openMessage = opener(store.openMessage);
+  const openLink = opener(store.openLink);
   function openChild(key) { ensureDom(); return store.openChild(key); }
   function close() { return closeReader(); }
   function disable() { setEnabled(false); }
+  // false until the extension list has been seen once; an empty task
+  // artifact list only hides the reader, it does not report the state.
+  let extensionKnown = false;
   function setEnabled(on) {
     const enabled = !!on;
     if (store.isEnabled() !== enabled) {
@@ -337,6 +338,7 @@
   function applyExtensionState(extensions) {
     if (!Array.isArray(extensions)) return;
     const larkx = extensions.find((item) => item?.manifest?.id === "larkx");
+    extensionKnown = true;
     setEnabled(!!larkx?.setting?.enabled);
   }
   function applyExternalArtifacts(list) {
@@ -349,20 +351,16 @@
   function setMessageLocator(fn) { messageLocator = fn; }
 
   /* ── inline entry points next to Feishu links in rendered messages ─── */
-  // Only the shapes the server reads: one kind segment plus one token.
-  const READABLE_PATH = /^\/(?:docx|sheets|wiki)\/[A-Za-z0-9_-]{1,128}$/i;
   // The inbox always renders inside #auto-body, also when the workbench hosts it.
   const inboxHost = document.querySelector("#auto-body");
   let inlineEnabled = false;
+  const inlineListeners = new Set();
   let enhanceQueued = false;
   const enhancedAnchors = new WeakSet();
 
   function readableLarkHref(href) {
-    if (!C.isLarkURL(href)) return "";
-    try {
-      const u = new URL(href);
-      return READABLE_PATH.test(u.pathname) ? u.href : "";
-    } catch { return ""; }
+    if (!C.larkDocRef(href)) return "";
+    try { return new URL(href).href; } catch { return ""; }
   }
 
   function enhanceInline(root) {
@@ -398,6 +396,7 @@
     const next = !!on;
     if (inlineEnabled === next) return;
     inlineEnabled = next;
+    for (const fn of inlineListeners) fn(inlineEnabled);
     document.querySelectorAll(".lk-delivery").forEach((section) => { section.hidden = !inlineEnabled; });
     if (!inlineEnabled) {
       document.querySelectorAll(".lk-read-inline").forEach((b) => b.remove());
@@ -459,7 +458,11 @@
   }
 
   globalThis.collieLarkReader = {
-    configure, openTask, openMessage, openChild, close, disable,
+    configure, openTask, openMessage, openLink, openChild, close, disable,
+    extensionKnown: () => extensionKnown,
+    // Whether Feishu links should open here now (larkx confirmed on).
+    readable: () => inlineEnabled,
+    onReadableChange: (fn) => { inlineListeners.add(fn); return () => inlineListeners.delete(fn); },
     applyExternalArtifacts, applyExtensionState, setMessageLocator, enhanceInline, setInlineEnabled,
     state: () => store.snapshot(), _store: store,
   };

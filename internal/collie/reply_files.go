@@ -5,9 +5,11 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type replyFile struct {
@@ -15,6 +17,50 @@ type replyFile struct {
 	Path     string `json:"path"`
 	Machine  string `json:"machine"` // empty identifies the hub
 	Fallback bool   `json:"fallback,omitempty"`
+	// A Feishu link attached in place of a file: Path stays empty, Name is
+	// the optional `[Title](…)` (clients label untitled links by Kind), and
+	// the larkx artifact reader opens URL.
+	URL      string `json:"url,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+}
+
+// maxReplyLinkTitle bounds the title of a `[Title](https://…)` attachment.
+const maxReplyLinkTitle = 200
+
+var replyLinkMarkdown = regexp.MustCompile(`^\[([^\[\]]+)\]\((\S+)\)$`)
+
+// replyLinkFile reads a --file value written as a Feishu link, bare or as
+// `[Title](https://…)`. ok is false for anything that is not link-shaped, so
+// paths keep their own checks; a link that is not a readable Feishu document
+// is an error rather than a path on a machine named "https".
+func replyLinkFile(raw string) (file replyFile, ok bool, err error) {
+	value := strings.TrimSpace(raw)
+	title := ""
+	if m := replyLinkMarkdown.FindStringSubmatch(value); m != nil {
+		title, value = strings.TrimSpace(m[1]), m[2]
+	}
+	lower := strings.ToLower(value)
+	if title == "" && !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+		return replyFile{}, false, nil
+	}
+	ref, parsed := parseLarkArtifact(value)
+	if !parsed {
+		return replyFile{}, true, fmt.Errorf("only Feishu document links (docx, sheets, base, wiki…) can be attached as links")
+	}
+	if strings.IndexFunc(title, unicode.IsControl) >= 0 || utf8.RuneCountInString(title) > maxReplyLinkTitle {
+		return replyFile{}, true, fmt.Errorf("link title is too long or contains a control character")
+	}
+	return replyFile{Name: title, URL: ref.share.URL, Provider: larkProvider, Kind: ref.kind}, true, nil
+}
+
+// checkReplyFileArg validates one --file value before the CLI sends it.
+func checkReplyFileArg(raw string) error {
+	if _, ok, err := replyLinkFile(raw); ok {
+		return err
+	}
+	_, _, err := splitReplyFile(raw)
+	return err
 }
 
 func isReplyFileThread(thread string) bool {
@@ -55,6 +101,13 @@ func (s *Server) replyFiles(origin string, paths []string) ([]replyFile, error) 
 	}
 	files := make([]replyFile, 0, len(paths))
 	for i, raw := range paths {
+		if link, ok, err := replyLinkFile(raw); ok {
+			if err != nil {
+				return nil, fmt.Errorf("--file %d: %w", i+1, err)
+			}
+			files = append(files, link)
+			continue
+		}
 		machine, file, err := splitReplyFile(raw)
 		if err != nil {
 			return nil, fmt.Errorf("--file %d: %w", i+1, err)

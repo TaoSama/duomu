@@ -124,6 +124,63 @@ test("chat file cards escape metadata and use the existing preview click handler
   assert.equal(opens[5][2].fallback, false);
 });
 
+test("Feishu link attachments render as file cards for the Feishu reader", () => {
+  const shared = {
+    $: () => ({ addEventListener() {} }),
+    md: () => "<p>Reply text</p>",
+    imagesIn: () => "",
+    inboxLink: () => null,
+    machineName: (id) => id,
+    dragGrip: () => {},
+    state: { machines: [] },
+    tx: (key, zh) => zh,
+  };
+  const context = vm.createContext({
+    collieApp: { register: (fn) => {
+      const module = fn(shared);
+      Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
+      module.next();
+    } },
+    window: {},
+    document: { addEventListener() {} },
+    MutationObserver: class { observe() {} },
+    collieHTMLSelection: { bindSwipe() {} },
+    addEventListener() {},
+    setInterval() {},
+  });
+  context.globalThis = context;
+  const load = (name) => vm.runInContext(readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"), context);
+  load("icons.js");
+  shared.ico = context.window.collieIcons.svg;
+  load("markdown.js");
+  shared.esc = context.window.collieMarkdown.esc;
+  context.collieIcons = context.window.collieIcons;
+  load("lark-doc-icons.js");
+  context.collieLarkDocIcons = context.window.collieLarkDocIcons;
+  load("app-lark-artifact-core.js");
+  load("app-file-fetch.js");
+  load("app-file-feedback-message-actions.js");
+
+  const doc = "https://team.feishu.cn/docx/doc1?from=chat&a=1";
+  const html = shared.talkHTML({ id: "e9", files: [
+    { name: "", url: doc, provider: "feishu", kind: "docx" },
+    { name: '周报 "<b>"', url: "https://team.feishu.cn/sheets/sht1", provider: "feishu", kind: "sheet" },
+    { name: "report.md", path: "/reports/report.md", machine: "" },
+  ] }, {});
+  const cards = [...html.matchAll(/<li>(<a [^]*?<\/a>)<\/li>/g)].map(([, card]) => card);
+  assert.equal(cards.length, 3);
+  assert.match(cards[0], /^<a class="reply-file reply-file-lark" href="https:\/\/team\.feishu\.cn\/docx\/doc1\?from=chat&amp;a=1" target="_blank" rel="noopener noreferrer" data-lark-url="[^"]+" data-lark-kind="docx"/);
+  assert.ok(cards[0].includes(context.collieLarkDocIcons.svg("docx")));
+  assert.ok(cards[0].includes('<span class="reply-file-name">飞书文档</span>'));
+  assert.doesNotMatch(cards[0], /reply-file-meta|fpath|data-path/);
+  assert.ok(cards[1].includes('<span class="reply-file-name">周报 &quot;&lt;b&gt;&quot;</span>'));
+  assert.ok(cards[1].includes('<span class="reply-file-meta" aria-hidden="true">飞书电子表格</span>'));
+  assert.match(cards[1], /data-lark-title="周报 &quot;&lt;b&gt;&quot;"/);
+  assert.doesNotMatch(cards[0], /data-lark-title/);
+  assert.ok(cards[1].includes(context.collieLarkDocIcons.svg("sheet")));
+  assert.match(cards[2], /^<a class="fpath reply-file"/);
+});
+
 test("Markdown image links only use their own machine-scoped target", () => {
   const app = readAppSource();
   const start = app.indexOf("  const IMG_PATH ="), end = app.indexOf("  // Markdown as one plain line", start);

@@ -26,6 +26,12 @@ collieApp.register(function* (shared) {
     },
   });
   reader.applyExtensionState(shared.autoData.ext?.extensions);
+  window.collieLarkChat?.configure({
+    pane: () => shared.current || "",
+    external: () => shared.extCur || "",
+    fetchExtensions: () => (0, shared.fetchAuto)("ext"),
+    tx: shared.tx,
+  });
   reader.setMessageLocator(locateMessage);
 
   function mountedMessage(conv, messageId) {

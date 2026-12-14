@@ -291,7 +291,8 @@
   color: var(--t-meta);
 }
 .reply-files:has(> li + li) .reply-file-machine { display: none; }
-.reply-file > .ico { flex: none; width: 15px; height: 15px; color: var(--t-icon); }
+.reply-file > .ico, .reply-file > .lark-doc-icon { flex: none; width: 15px; height: 15px; }
+.reply-file > .ico { color: var(--t-icon); }
 .reply-file > .reply-file-open { width: 13px; height: 13px; transition: color .15s, transform .15s; }
 .reply-file:is(:hover, :focus-visible) > .reply-file-open { color: var(--fg); transform: translate(1px, -1px); }
 

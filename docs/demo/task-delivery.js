@@ -44,13 +44,8 @@
 
   function externalArtifactsSection(external, esc) {
     if (!Array.isArray(external) || !external.length) return "";
-    const kindLabel = (a) => {
-      const kind = String(a.kind || a.external_type || "");
-      if (kind === "sheet" || kind === "bitable") return tx("larkReader.kindSheet", "飞书电子表格");
-      if (kind === "wiki") return tx("larkReader.kindWiki", "知识库文档");
-      if (kind === "docx" || kind === "doc" || kind === "docs") return tx("larkReader.kindDoc", "飞书文档");
-      return a.name || tx("deliv.larkArtifacts", "飞书产物");
-    };
+    const kindLabel = (a) => window.collieLarkCore?.kindLabel(a.kind || a.external_type, tx)
+      || a.name || tx("deliv.larkArtifacts", "飞书产物");
     const items = external.map((a) => {
       const isSheet = /sheet|bitable/.test(String(a.kind || a.external_type || ""));
       const icon = isSheet ? "table-2" : "file-text";

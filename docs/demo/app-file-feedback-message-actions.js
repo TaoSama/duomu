@@ -205,10 +205,15 @@ collieApp.register(function* (shared) {
     return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
   }
   const REPLY_CODE_EXT = /^(js|ts|go|py|rs|sh|css|json|yaml|toml)$/i;
+  // A Feishu link attached with `reply --file`: the file card, opened by the
+  // Feishu reader (app-lark-artifact-chat.js) or, without larkx, as a link.
+  const replyLinkHTML = (file) => globalThis.collieLarkCore?.linkCardHTML(file, shared.tx) || "";
   function replyFilesHTML(files) {
     if (!files?.length) return "";
     const { esc, ico, IMG_EXT } = shared;
-    return `<ul class="reply-files" role="list">${files.map(({ name, path, machine, fallback }) => {
+    return `<ul class="reply-files" role="list">${files.map((file) => {
+      if (file.url) return replyLinkHTML(file);
+      const { name, path, machine, fallback } = file;
       const image = IMG_EXT.test(path);
       const ext = String(name || "").match(/[^./\\]\.([a-z0-9]{1,8})$/i)?.[1] || "";
       const kind = image ? "image" : /^(html?|xhtml)$/i.test(ext) ? "globe" :

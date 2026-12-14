@@ -8,9 +8,7 @@
 
   function createLarkView({ tx, svg }) {
     function kindLabel(tab) {
-      if (tab.format === "csv" || tab.kind === "sheet") return tx("larkReader.kindSheet", "飞书电子表格");
-      if (tab.kind === "wiki") return tx("larkReader.kindWiki", "知识库文档");
-      return tx("larkReader.kindDoc", "飞书文档");
+      return C.kindLabel(tab.format === "csv" ? "sheet" : tab.kind, tx) || tx("larkReader.kindDoc", "飞书文档");
     }
 
     function tabTitle(tab) {

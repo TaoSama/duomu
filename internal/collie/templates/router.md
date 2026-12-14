@@ -227,6 +227,12 @@ cross-check local notes or a second independent source.
   Use `machine:/absolute/path` inside `--file` or a `[Title](…)` link to lock it
   to one computer. A bare `machine:/path` in text does not render as a link.
   Group related files as Markdown links; both formats can appear in one reply.
+  `--file` also takes a Feishu document link (docx, sheets, base, wiki…),
+  bare or as `[Title](https://…)`. It shows as an artifact card; docx, sheets
+  and wiki links open in Collie's Feishu reader when larkx is on, the rest
+  (and every link without larkx) open in Feishu. With larkx on, readable
+  Feishu links in the reply text also get a card (one per document, none for
+  an attached one).
   Forward any paths after “附件：” to the worker. Uploads are on the selected
   computer or the default worker machine.
 - Attach 2–4 short `--opt` choices when asking for a decision. Leave

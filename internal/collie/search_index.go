@@ -658,6 +658,9 @@ func entryFilePaths(e *Entry) []string {
 		out = append(out, p)
 	}
 	for _, f := range e.Files {
+		if f.URL != "" {
+			continue // a Feishu link, not a file the file search can open
+		}
 		if f.Path != "" {
 			add(f.Path)
 		} else if f.Name != "" {
