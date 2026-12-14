@@ -1,0 +1,247 @@
+/* Feishu document body in the reader, sized and colored like the Feishu
+   web page: 16/26 body, 26/22/20 headings, Feishu blue links and list
+   markers, bordered tables and code. Colors come from the --lark-* tokens
+   (web/app.css); author colors from the document arrive as --lk-fg /
+   --lk-bg / --lk-line and are toned down in dark themes. */
+.lk-inner:has(> .lk-doc-layout) { container-type: inline-size; }
+.lk-doc-layout { color: var(--lark-fg); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.lk-doc-main { max-width: 824px; min-width: 0; margin: 0 auto; }
+.lk-doc-title {
+  margin: 20px 0 28px;
+  font-size: 34px;
+  line-height: 1.32;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+.lk-doc { font-size: 16px; line-height: 26px; overflow-wrap: anywhere; }
+.lk-doc > :first-child { margin-top: 0; }
+.lk-doc p, .lk-doc .lk-li, .lk-doc .lk-todo { margin: 0 0 8px; }
+.lk-doc h1, .lk-doc h2, .lk-doc h3, .lk-doc h4, .lk-doc h5, .lk-doc h6 {
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+.lk-doc h1 { font-size: 26px; line-height: 1.4; margin: 26px 0 10px; }
+.lk-doc h2 { font-size: 22px; line-height: 1.4; margin: 22px 0 8px; }
+.lk-doc h3 { font-size: 20px; line-height: 1.4; margin: 20px 0 8px; }
+.lk-doc h4, .lk-doc h5, .lk-doc h6 { font-size: 18px; line-height: 1.4; margin: 18px 0 8px; }
+.lk-doc b, .lk-doc strong { font-weight: 600; }
+.lk-doc a { color: var(--lark-link); text-decoration: none; }
+.lk-doc a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.lk-doc hr { border: 0; border-top: 1px solid var(--lark-line); margin: 16px 0; }
+.lk-ink { color: color-mix(in srgb, var(--lk-fg) var(--lark-tint-mix), var(--lark-fg)); }
+.lk-tint { background-color: color-mix(in srgb, var(--lk-bg) var(--lark-tint-mix), var(--bg)); }
+
+/* Lists: Feishu-blue markers; nested bullets go • • ◦, numbers 1. a. i. */
+.lk-doc ul, .lk-doc ol { margin: 0; padding-left: 22px; }
+.lk-doc li { margin: 0; }
+.lk-doc li::marker { color: var(--lark-link); }
+/* Reset the browser's own ul ul circle: Feishu keeps the second level solid. */
+.lk-doc ul ul { list-style-type: disc; }
+.lk-doc ul ul ul { list-style-type: circle; }
+.lk-doc ol ol { list-style-type: lower-alpha; }
+.lk-doc ol ol ol { list-style-type: lower-roman; }
+.lk-fold > summary { position: relative; list-style: none; cursor: pointer; margin: 0 0 8px; }
+.lk-fold > summary::-webkit-details-marker { display: none; }
+/* The fold triangle sits just left of the list marker, as in Feishu, and
+   inside the 16px phone gutter plus the 22px list indent. */
+.lk-fold > summary::before {
+  content: "";
+  position: absolute;
+  left: -34px;
+  top: 8px;
+  border: 5px solid transparent;
+  border-left: 7px solid var(--lark-fg);
+}
+.lk-fold[open] > summary::before { transform: rotate(90deg) translateX(3px); }
+
+/* Inline code and code blocks */
+.lk-doc code {
+  font-family: var(--mono);
+  font-size: .9375em;
+  padding: 0 4px;
+  border: 1px solid var(--lark-line);
+  border-radius: 4px;
+  background: var(--lark-bg-2);
+}
+.lk-code {
+  margin: 0 0 8px;
+  padding: 12px 16px 14px;
+  border: 1px solid var(--lark-line);
+  border-radius: 8px;
+  background: var(--lark-bg-2);
+}
+.lk-code-head { margin-bottom: 8px; font-size: 14px; line-height: 22px; color: var(--lark-fg-3); }
+.lk-code pre { margin: 0; overflow-x: auto; }
+.lk-code pre code { display: block; padding: 0; border: 0; background: none; font-size: 14px; line-height: 22px; counter-reset: lk-line; }
+.lk-code-line { display: block; padding-left: 40px; position: relative; white-space: pre; }
+.lk-code-wrap .lk-code-line { white-space: pre-wrap; }
+.lk-code-line::before {
+  counter-increment: lk-line;
+  content: counter(lk-line);
+  position: absolute;
+  left: 0;
+  width: 24px;
+  text-align: right;
+  color: var(--lark-fg-3);
+}
+.lk-code-caption { margin: 8px 0 0; font-size: 14px; color: var(--lark-fg-3); }
+
+/* Quote: a grey rule only. Callout: the author's fill and border. */
+.lk-doc blockquote { margin: 0 0 8px; padding: 0 0 0 14px; border-left: 2px solid var(--lark-line); color: var(--lark-fg-2); }
+.lk-doc blockquote > :last-child { margin-bottom: 0; }
+.lk-callout {
+  position: relative;
+  margin: 0 0 8px;
+  padding: 12px 16px 12px 46px;
+  border: 1px solid color-mix(in srgb, var(--lk-line, var(--lark-line)) var(--lark-tint-mix), var(--lark-line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--lk-bg, var(--lark-bg-2)) var(--lark-tint-mix), var(--bg));
+}
+.lk-callout-emoji { position: absolute; left: 16px; top: 12px; font-size: 18px; line-height: 26px; }
+.lk-callout-body > :last-child { margin-bottom: 0; }
+
+/* Tables: fixed column widths, scroll sideways when wider than the page */
+.lk-table-wrap { margin: 0 0 8px; overflow-x: auto; }
+.lk-table { border-collapse: collapse; table-layout: fixed; max-width: none; font-size: 14px; line-height: 23px; }
+.lk-table th, .lk-table td { padding: 8px; border: 1px solid var(--lark-line); vertical-align: top; text-align: left; font-weight: inherit; }
+.lk-table th:not(.lk-tint) { background: var(--lark-bg-2); }
+.lk-table p, .lk-table .lk-li { margin: 0 0 4px; }
+.lk-table td > :last-child, .lk-table th > :last-child { margin-bottom: 0; }
+.lk-synced { margin: 0 0 8px; }
+
+/* @person and @document mentions */
+.lk-mention {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin: 0 2px;
+  padding: 0 8px 0 2px;
+  border-radius: 999px;
+  background: var(--lark-mention-bg);
+  line-height: 22px;
+  vertical-align: 1px;
+  font-size: .9375em;
+}
+.lk-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--lark-on-avatar);
+  font-size: 8px;
+  line-height: 1;
+}
+.lk-doc .lk-mention-doc { color: var(--lark-link); }
+.lk-mention-doc svg { width: 16px; height: 16px; margin-right: 3px; vertical-align: -3px; }
+
+/* To-dos */
+.lk-todo { display: flex; gap: 8px; }
+.lk-todo-box {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 5px;
+  border: 1px solid var(--lark-fg-3);
+  border-radius: 4px;
+}
+.lk-todo.done .lk-todo-box { border-color: var(--lark-link); background: var(--lark-link); box-shadow: inset 0 0 0 3px var(--lark-link), inset 0 0 0 8px var(--bg); }
+.lk-todo.done .lk-todo-text { color: var(--lark-fg-3); text-decoration: line-through; }
+.lk-todo-text { min-width: 0; }
+
+/* Columns */
+.lk-grid-cols { display: flex; gap: 16px; margin: 0 0 8px; }
+.lk-col { min-width: 0; }
+@container (max-width: 520px) {
+  .lk-grid-cols { flex-direction: column; gap: 0; }
+}
+
+/* Images and whiteboards, with the caption under them */
+.lk-figure { margin: 0 0 8px; text-align: center; }
+.lk-figure[data-align="left"] { text-align: left; }
+.lk-figure[data-align="right"] { text-align: right; }
+.lk-figure-box { display: inline-block; width: 100%; vertical-align: top; }
+.lk-figure img { display: block; width: 100%; height: auto; border-radius: 4px; background: var(--lark-bg-2); }
+.lk-figure-whiteboard img { border: 1px solid var(--lark-line); }
+.lk-figure figcaption { margin-top: 6px; font-size: 14px; line-height: 22px; color: var(--lark-fg-3); }
+
+/* Group cards */
+.lk-chat { margin: 2px 0; border: 1px solid var(--lark-line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.lk-chat-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--lark-bg-2); }
+.lk-chat-head strong { min-width: 0; font-size: 16px; line-height: 24px; font-weight: var(--fw-medium); }
+.lk-chat-avatar { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; color: var(--lark-on-avatar); }
+.lk-chat-avatar svg { width: 16px; height: 16px; }
+.lk-chat-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; font-size: 14px; color: var(--lark-fg-2); }
+.lk-doc .lk-chat-open, .lk-ph .lk-open {
+  flex: none;
+  padding: 2px 12px;
+  border: 1px solid var(--lark-line);
+  border-radius: 6px;
+  color: var(--lark-fg);
+  font-size: 14px;
+  line-height: 22px;
+}
+.lk-ph .lk-open { max-width: 100%; }
+.lk-doc .lk-chat-open:hover, .lk-ph .lk-open:hover { background: var(--lark-bg-3); text-decoration: none; }
+
+/* Blocks the reader cannot draw: what Feishu says about them, and a way there */
+.lk-ph {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--lark-line);
+  border-radius: 8px;
+  background: var(--lark-bg-2);
+}
+.lk-ph-ico { flex: none; color: var(--lark-fg-3); line-height: 0; margin-top: 3px; }
+.lk-ph-ico svg { width: 18px; height: 18px; }
+/* In a narrow column the open button drops below instead of squeezing the title. */
+.lk-ph-main { flex: 1 1 8em; min-width: 0; }
+.lk-ph-main strong { font-size: 14px; line-height: 24px; font-weight: var(--fw-medium); }
+.lk-ph-main p { margin: 2px 0 0; font-size: 14px; line-height: 22px; color: var(--lark-fg-2); }
+
+/* Table of contents: beside the page when the reader is wide, folded above
+   it when narrow. */
+.lk-toc { font-size: 14px; line-height: 22px; color: var(--lark-fg-2); }
+.lk-toc ol { list-style: none; margin: 0; padding: 0; }
+.lk-toc li { padding-left: calc(var(--lk-toc-depth, 0) * 14px); }
+.lk-toc button {
+  display: block;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.lk-toc button:hover { background: var(--lark-bg-3); color: var(--lark-fg); }
+.lk-toc-side { display: none; }
+.lk-toc-fold { margin: 12px 0 0; padding: 4px 8px; border: 1px solid var(--lark-line); border-radius: 8px; }
+.lk-toc-fold > summary { padding: 4px 0; cursor: pointer; color: var(--lark-fg); }
+@container (min-width: 1040px) {
+  .lk-doc-layout { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 32px; }
+  .lk-toc-side { display: block; position: sticky; top: 16px; align-self: start; max-height: calc(var(--vh) - 160px); overflow-y: auto; margin-top: 28px; }
+  .lk-toc-fold { display: none; }
+}
+@container (max-width: 600px) {
+  .lk-doc-title { font-size: 26px; }
+  .lk-doc h1 { line-height: 39px; }
+  .lk-doc h2 { line-height: 33px; }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .lk-toc button { min-height: 44px; }
+  .lk-doc .lk-chat-open, .lk-ph .lk-open { min-height: 44px; display: inline-grid; place-items: center; }
+}

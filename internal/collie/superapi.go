@@ -64,6 +64,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/task/delivery/diff", s.superTaskDeliveryDiff)
 	api("POST /api/super/lark-artifact/read", s.superLarkArtifactRead)
 	api("POST /api/super/lark-artifact/cards", s.superLarkArtifactCards)
+	api("GET /api/super/lark-artifact/media", s.superLarkArtifactMedia)
 	api("GET /api/super/triggers", s.superTriggers)
 	api("POST "+threadDeletePath, s.superDeleteThreads)
 	api("GET /api/super/timers", s.superTimers)

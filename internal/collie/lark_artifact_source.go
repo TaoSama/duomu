@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +22,8 @@ type larkArtifactReadRequest struct {
 	Entry     string `json:"entry,omitempty"`   // a Collie chat entry that attached or linked URL
 	Session   string `json:"session,omitempty"` // an agent session whose message linked URL
 	URL       string `json:"url,omitempty"`
+	// Sheet reads another worksheet of the same workbook the source shares.
+	Sheet string `json:"sheet,omitempty"`
 }
 
 func (s *Server) superLarkArtifactRead(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +43,9 @@ func (s *Server) superLarkArtifactRead(w http.ResponseWriter, r *http.Request) {
 	ref, err := s.resolveLarkArtifactSource(ctx, req)
 	if err == nil && !s.larkArtifactsEnabled() {
 		err = larkReadError(http.StatusNotFound, "飞书链接产物不可用")
+	}
+	if err == nil && req.Sheet != "" {
+		ref, err = withLarkWorksheet(ref, req.Sheet)
 	}
 	var result larkArtifactReadResult
 	if err == nil {
@@ -261,4 +267,25 @@ func larkMessageContainsURL(text string, view *extproto.MessageView, rawURL stri
 		}
 	}
 	return false
+}
+
+// withLarkWorksheet points a shared workbook at another of its worksheets;
+// the cell range of the original share no longer applies.
+func withLarkWorksheet(ref larkArtifactRef, sheetID string) (larkArtifactRef, error) {
+	if !larkObjectToken.MatchString(sheetID) || ref.kind != "sheet" && ref.kind != "wiki" {
+		return ref, larkReadError(http.StatusBadRequest, "工作表参数无效")
+	}
+	u, err := url.Parse(ref.share.URL)
+	if err != nil {
+		return ref, larkReadError(http.StatusUnprocessableEntity, "表格分享链接无效")
+	}
+	query := u.Query()
+	query.Set("sheet", sheetID)
+	query.Del("range")
+	u.RawQuery, u.Fragment = query.Encode(), ""
+	// The open-in-Feishu links follow the worksheet the reader shows.
+	raw := u.String()
+	ref.share.URL, ref.share.BrowserURL, ref.share.DesktopAppURL = raw, larkJumpURL(raw), raw
+	ref.share.AppURL = larkAppLinkBase + url.QueryEscape(raw)
+	return ref, nil
 }

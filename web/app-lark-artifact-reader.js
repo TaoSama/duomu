@@ -79,11 +79,23 @@
 
     root.addEventListener("click", onClick);
     root.addEventListener("scroll", onScroll, true);
+    // Capture: image errors do not bubble.
+    root.addEventListener("error", onMediaError, true);
     scrollEl.addEventListener("scroll", () => store.rememberView({ scrollY: scrollEl.scrollTop }), { passive: true });
     // Capture: a sheet opened from a document steps back before the hosting
     // reader's own Escape closes the whole panel.
     document.addEventListener("keydown", onKeydown, true);
     store.subscribe(render);
+  }
+
+  // An image or whiteboard Feishu would not hand over (expired grant, offline
+  // computer, failed download) falls back to Feishu's grey block.
+  function onMediaError(event) {
+    const img = event.target;
+    if (!img?.matches?.("img[data-lk-media]")) return;
+    const fig = img.closest("figure");
+    const fallback = fig?.querySelector("template[data-lk-fallback]");
+    if (fallback) fig.replaceWith(fallback.content.cloneNode(true));
   }
 
   function onScroll(event) {
@@ -143,7 +155,9 @@
     tab.pendingBlock = null;
     const target = body.querySelector(`[data-lk-block="${cssEscape(block)}"]`) ||
       body.querySelector(`[data-lk-embed="${cssEscape(block)}"]`);
-    if (!target) return;
+    if (target) scrollToTarget(target);
+  }
+  function scrollToTarget(target) {
     requestAnimationFrame(() => {
       const container = scrollEl;
       const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 12;
@@ -163,8 +177,14 @@
   }
 
   function onClick(event) {
-    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-retry]");
+    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-retry],[data-lk-toc],[data-lk-sheet]");
     if (!hit || !root.contains(hit)) return;
+    if (hit.hasAttribute("data-lk-sheet")) { store.openSheet(hit.getAttribute("data-lk-sheet")); return; }
+    if (hit.hasAttribute("data-lk-toc")) {
+      const target = root.querySelector(`[data-lk-body] .lk-doc [data-lk-block="${cssEscape(hit.getAttribute("data-lk-toc"))}"]`);
+      if (target) scrollToTarget(target);
+      return;
+    }
     if (hit.hasAttribute("data-lk-tab-x")) {
       const key = hit.getAttribute("data-lk-tab-x");
       store.closeTab(key);

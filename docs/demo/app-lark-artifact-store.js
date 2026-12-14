@@ -106,6 +106,7 @@
         return null;
       }
       const tab = tabFromResponse(key, res, { source, shareMeta, title, kind });
+      tab.request = req; // re-read with another worksheet (openSheet)
       tabs.set(key, tab);
       if (!order.includes(key)) order.push(key);
       // A late background load must not steal the active tab after the user
@@ -146,6 +147,29 @@
         shareMeta: null, title: p.title, kind: p.kind,
       });
     };
+
+    // Another worksheet of the open workbook, read through the same source,
+    // takes the current tab's place in the tab strip.
+    async function openSheet(sheetId) {
+      const tab = current();
+      const base = tab?.request;
+      if (!base || !sheetId) return null;
+      const baseKey = base.baseKey || base.key;
+      const next = await open({ ...base, baseKey, key: `${baseKey}\u001fsheet\u001f${sheetId}`,
+        body: { ...base.body, sheet: sheetId }, title: "" });
+      if (!next || next.key === tab.key || !tabs.has(tab.key)) return next;
+      const at = order.indexOf(tab.key), moved = order.indexOf(next.key);
+      if (at >= 0 && moved >= 0) { order.splice(moved, 1); order.splice(at, 0, next.key); }
+      const stillHere = activeKey === tab.key || activeKey === next.key;
+      closeTab(tab.key);
+      // The reader moved to another tab while this worksheet loaded: stay there.
+      if (stillHere) {
+        activeKey = next.key;
+        visible = true;
+      }
+      emit();
+      return next;
+    }
 
     function openChild(key) {
       const child = children.get(key);
@@ -232,7 +256,7 @@
 
     return {
       open,
-      subscribe, snapshot, openTask, openMessage, openLink, openChild, switchTo, closeTab,
+      subscribe, snapshot, openTask, openMessage, openLink, openChild, openSheet, switchTo, closeTab,
       closeReader, disable, enable, isEnabled,
       rememberView, selectCell, backToParent,
       current, tabs, order, children,

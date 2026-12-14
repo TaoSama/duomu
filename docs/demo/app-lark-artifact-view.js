@@ -32,10 +32,28 @@
       }).join("");
     }
 
+    // Without the sheet module (or its data) the grid falls back to plain cells.
+    const plainLook = { styled: false, frozenRows: 0, colWidth: () => 100, rowHeight: () => 0,
+      merge: () => null, covered: () => false, cell: () => null };
+
+    function sheetTabsHTML(res) {
+      const sheets = Array.isArray(res.sheets) ? res.sheets : [];
+      if (sheets.length < 2) return "";
+      const current = res.location?.sheet_id || "";
+      return `<div class="lk-sheet-tabs" role="tablist">${sheets.map((sh) => {
+        const on = sh.id === current;
+        return `<button type="button" role="tab" aria-selected="${on}" class="lk-sheet-tab${on ? " active" : ""}"${on ? "" : ` data-lk-sheet="${C.esc(sh.id)}"`}>${C.esc(sh.title || sh.id)}</button>`;
+      }).join("")}</div>`;
+    }
+
     function sheetHTML(tab) {
       const res = tab.response;
       const model = C.buildSheetModel(res);
+      const look = C.sheetLook ? C.sheetLook(res) : plainLook;
       const selected = tab.cell || model.selected;
+      const cols = model.columns.map((col) => (col.kind === "gap" ? 34 : look.colWidth(col.letter)));
+      const colgroup = `<colgroup><col style="width:46px">${cols.map((w) => `<col style="width:${w}px">`).join("")}</colgroup>`;
+      const tableWidth = 46 + cols.reduce((a, b) => a + b, 0);
       const head = model.columns.map((col) => col.kind === "gap"
         ? `<th scope="col" class="lk-gap" title="${C.esc(col.title)}" aria-label="${C.esc(col.title)}">…</th>`
         : `<th scope="col" class="lk-coord">${C.esc(col.letter)}</th>`).join("");
@@ -44,34 +62,60 @@
           const span = model.columns.length + 1;
           return `<tr class="lk-rowgap"><td colspan="${span}">${C.esc(tx("larkReader.rowGap", "省略行 {range}", { range: row.label }))}</td></tr>`;
         }
+        const height = look.rowHeight(row.num);
+        const frozen = row.num <= look.frozenRows && row.num === 1 ? " lk-frozen" : "";
         const cells = model.columns.map((col) => {
           if (col.kind === "gap") return `<td class="lk-gap" aria-label="${C.esc(col.title)}">…</td>`;
-          const value = row.cells.get(col.letter) ?? "";
           const key = C.cellKey(col.letter, row.num);
+          if (look.covered(key)) return "";
+          const value = row.cells.get(col.letter) ?? "";
           const isSel = key === selected;
+          const st = look.cell(key);
           const numeric = value !== "" && !Number.isNaN(Number(String(value).replace(/,/g, "")));
+          const own = C.sheetCellLook ? C.sheetCellLook(st) : { cls: "", style: "" };
+          const merge = look.merge(key);
+          const spans = merge ? `${merge.colspan > 1 ? ` colspan="${merge.colspan}"` : ""}${merge.rowspan > 1 ? ` rowspan="${merge.rowspan}"` : ""}` : "";
+          const content = C.sheetCellContent ? C.sheetCellContent(value, st) : C.esc(value);
+          const clip = height ? ` style="max-height:${height}px"` : "";
           // A button-like cell rather than a <button>, so its text can be selected and quoted.
-          return `<td><div role="button" tabindex="0" class="lk-cell${numeric ? " num" : ""}" id="lk-cell-${C.esc(key)}"
-            data-lk-cell="${C.esc(key)}" aria-pressed="${isSel}" aria-label="${C.esc(`${key} ${value}`)}">${C.esc(value)}</div></td>`;
+          return `<td${spans}${own.cls ? ` class="${own.cls}"` : ""}${own.style ? ` style="${own.style}"` : ""}><div role="button" tabindex="0" class="lk-cell${numeric && !st?.ha ? " num" : ""}" id="lk-cell-${C.esc(key)}"
+            data-lk-cell="${C.esc(key)}" aria-pressed="${isSel}" aria-label="${C.esc(`${key} ${value}`)}"${clip}>${content}</div></td>`;
         }).join("");
-        return `<tr><th scope="row" class="lk-coord">${row.num}</th>${cells}</tr>`;
+        return `<tr class="${frozen.trim()}"${height ? ` style="height:${height}px"` : ""}><th scope="row" class="lk-coord">${row.num}</th>${cells}</tr>`;
       }).join("");
       const loc = res.location || {};
       const rangeText = loc.actual_range || loc.requested_range || "";
       const truncated = res.truncated
         ? `<p class="lk-truncated">${tx("larkReader.truncated", "内容较长，仅显示已返回的范围，请缩小分享范围后重新读取。")}</p>` : "";
-      return `<section class="lk-sheet">
+      return `<section class="lk-sheet${look.styled ? " lk-sheet-styled" : ""}">
         <div class="lk-sheet-name"><span>${C.esc(loc.sheet_title || model.sheetTitle || tx("larkReader.sheet", "工作表"))}</span>
           <small>${C.esc(rangeText)} · ${tx("larkReader.readonly", "只读")}</small></div>
+        ${sheetTabsHTML(res)}
         <div class="lk-sheet-location"><strong class="lk-coord" data-lk-current-cell>${C.esc(selected || "—")}</strong>
           <small class="lk-coord" data-lk-cell-value></small></div>
         <div class="lk-grid-scroll" data-lk-grid>
-          <table class="lk-grid" aria-label="${C.esc(loc.sheet_title || "sheet")}">
-            <thead><tr><th aria-label="row"></th>${head}</tr></thead>
+          <table class="lk-grid" style="width:${tableWidth}px" aria-label="${C.esc(loc.sheet_title || "sheet")}">
+            ${colgroup}<thead><tr><th aria-label="row"></th>${head}</tr></thead>
             <tbody>${body}</tbody>
           </table>
         </div></section>
         <p class="lk-sheet-note">${tx("larkReader.coordNote", "按分享中的真实行列坐标渲染，省略的列以间隔标记表示。")}</p>${truncated}`;
+    }
+
+    // Images and whiteboards come through the hub, which only serves media
+    // from documents it has read.
+    const mediaURL = (token, type) =>
+      `/api/super/lark-artifact/media?type=${encodeURIComponent(type)}&token=${encodeURIComponent(token)}`;
+
+    function tocHTML(outline) {
+      if (outline.length < 2) return "";
+      const top = Math.min(...outline.map((h) => h.level));
+      const items = outline.map((h) => `<li style="--lk-toc-depth:${Math.min(h.level - top, 4)}">` +
+        `<button type="button" data-lk-toc="${C.esc(h.id)}" title="${C.esc(h.text)}">${C.esc(h.text)}</button></li>`).join("");
+      const label = C.esc(tx("larkReader.toc", "目录"));
+      // The side outline shows when the reader is wide; narrow readers fold it.
+      return `<nav class="lk-toc lk-toc-side" aria-label="${label}"><ol>${items}</ol></nav>` +
+        `<details class="lk-toc lk-toc-fold"><summary>${label}</summary><ol>${items}</ol></details>`;
     }
 
     function docHTML(tab) {
@@ -81,14 +125,21 @@
         const block = child.location?.block_id || child.parent?.block_id;
         if (block) embedBlocks.add(block);
       }
+      let host = "";
+      try { host = new URL(res.url || "").hostname; } catch { host = ""; }
       const html = C.xmlToSafeHTML(res.content, {
         icon: svg,
         t: (k, zh) => tx(k, zh),
         embedBlocks,
+        host,
+        docURL: res.browser_url || res.url || "",
+        media: mediaURL,
       });
+      const title = C.docTitle(res.content) || tabTitle(tab);
       const truncated = res.truncated ? `<p class="lk-truncated">${tx("larkReader.truncated", "内容较长，仅显示已返回的范围。")}</p>` : "";
-      return `<h1 class="lk-doc-title">${C.esc(tabTitle(tab))}</h1>
-        <div class="lk-doc">${html}</div>${truncated}`;
+      return `<div class="lk-doc-layout">${tocHTML(C.docOutline(res.content))}
+        <article class="lk-doc-main"><h1 class="lk-doc-title">${C.esc(title)}</h1>
+        <div class="lk-doc">${html}</div>${truncated}</article></div>`;
     }
 
     function sourceBox(tab) {
