@@ -75,7 +75,8 @@ collieApp.register(function* (shared) {
       if (!root) continue;
       const key = rowProjectKey(row), machine = row.machine || "", label = (0, shared.base)(root);
       const project = { key, machine, root, label };
-      if (includeOriginalPaths) {
+      // A session that works in another checkout leaves its launch directory's preferences.
+      if (includeOriginalPaths && !row.workDir) {
         const originalRoot = shared.repoOf(row.projectDir || row.cwd);
         if (originalRoot) add(originals, machine + "\n" + originalRoot, project);
       }
@@ -102,6 +103,8 @@ collieApp.register(function* (shared) {
   }
   // A worktree session lives below its repository and folds under it.
   const isDerivedRow = (row) => {
+    // A session that moved into a checkout is grouped by its repository.
+    if (row.workDir) return row.workDir !== (row.projectPath || row.workDir);
     const cwd = String(row.cwd || "").replace(/\/+$/, "");
     return !!cwd && cwd !== shared.repoOf(cwd);
   };

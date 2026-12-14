@@ -137,7 +137,7 @@ collieApp.register(function* (shared) {
       const wsNum = typeof a.workspace_number === "number" && Number.isFinite(a.workspace_number) ? a.workspace_number : undefined;
       return { id: a.pane_id, src: "pane", html, presentation, href, attrs, active, collieArchived: archived, bucket, kind, rank, t: 0,
         human: +new Date(a.human_at || 0), humanAt: a.human_at || 0, startedAt: a.started_at || 0, doneSince: a.status === "done" ? (a.done_since || 0) : 0, endedAt: 0,
-        rawStatus: a.status, quietAsk: !!a.quiet_ask, wsNum, machine: a.machine || "", cwd: a.cwd, projectPath: a.project_path,
+        rawStatus: a.status, quietAsk: !!a.quiet_ask, wsNum, machine: a.machine || "", cwd: a.cwd, workDir: a.work_dir, projectPath: a.project_path,
         key, mark: m, session: a.session || "", name: term ? "" : presentation.name, term: term ? presentation.name : "", status, surface: "cli", ws: a.workspace_id, live: true, archived: !!a.archived, scheduled: !!a.scheduled, pinned, fresh };
     };
     // Another app's session that is only open (kept alive in the background,
@@ -164,7 +164,7 @@ collieApp.register(function* (shared) {
       const html = (0, shared.sideSessionHTML)(presentation, { id: e.id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "ext", mark: m }) });
       return rest({ id: e.id, src: "ext", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
         t: tsMs(e.updated) || tsMs(e.started) || 0, human: tsMs(e.human_at) || tsMs(e.started) || 0, humanAt: e.human_at || 0, startedAt: e.started || e.started_at || 0, doneSince: 0, endedAt: e.ended_at || 0,
-        rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, projectDir: e.project_dir, projectPath: e.project_path, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
+        rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, workDir: e.work_dir, projectDir: e.project_dir, projectPath: e.project_path, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
     });
     const histRows = shared.hist.filter((h) => !collieRan(h)).map((h) => {
       const kind = (0, shared.shortKind)(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
@@ -178,7 +178,7 @@ collieApp.register(function* (shared) {
       const html = (0, shared.sideSessionHTML)(presentation, { id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "hist", mark: m }) });
       return rest({ id, src: "hist", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: "recent", rank: ENDED_RANK, t: new Date(h.ended),
         human: +new Date(h.human_at || h.ended), humanAt: h.human_at || 0, startedAt: h.started_at || h.worker_created_at || 0, doneSince: 0, endedAt: h.ended || h.ended_at || 0,
-        rawStatus: "ended", quietAsk: false, machine, cwd: h.cwd, projectPath: h.project_path,
+        rawStatus: "ended", quietAsk: false, machine, cwd: h.cwd, workDir: h.work_dir, projectPath: h.project_path,
         key, mark: m, session: h.session || "", name: presentation.name, surface: "cli", live: false, scheduled: !!h.scheduled, pinned });
     });
     // An app can list a session herdr ran too (Antigravity's lists the CLI's):

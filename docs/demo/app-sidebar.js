@@ -66,7 +66,11 @@ collieApp.register(function* (shared) {
     // While searching, every row re-renders with its matched slices marked.
     const query = shared.sideQuery?.trim();
     const highlightedName = nameHTML ?? (query ? (0, shared.highlightSide)(row.name) : undefined);
-    const highlightedSub = subHTML ?? (query ? (0, shared.highlightSide)(splitSubTime(row)?.[0] ?? row.sub) : undefined);
+    const worktree = row.git ? (0, shared.sessionWorktreeHTML)(row.git) : "";
+    const lead = query || worktree ? splitSubTime(row)?.[0] ?? row.sub : "";
+    const leadHTML = query ? (0, shared.highlightSide)(lead) : worktree ? (0, shared.esc)(lead) : undefined;
+    // A worktree named unlike its branch leads the subtitle (app-sidebar-git.js).
+    const highlightedSub = subHTML ?? (worktree ? worktree + (lead ? " · " + leadHTML : "") : leadHTML);
     const git = row.git ? (0, shared.sessionGitHTML)(row.git) : "";
     // A leader's parent row reads like any Collie-sent row: the badge on the
     // name line, the sent time at the end of the subtitle.
@@ -79,7 +83,9 @@ collieApp.register(function* (shared) {
     const where = (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && !(0, shared.isLocalRouter)(v) && (!(0, shared.isWorker)(v.name) || (0, shared.byTopic)()) && v.name && !(0, shared.autoName)(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
     const sub = (0, shared.isLocalRouter)(v) ? (globalThis.CollieI18n?.t("side.collieBlocked") ?? "Collie 停在一个对话框上")
-      : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.cwd))}` : where + (0, shared.tilde)(v.cwd);
+      // In a linked worktree the badges name the checkout instead of its directory.
+      : v.is_agent && v.git?.worktree && !v.git.main_worktree ? `${named}${shared.KIND_LABEL[v.kind] || v.kind}${where ? " · " + where.slice(0, -3) : ""}`
+      : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.work_dir || v.cwd))}` : where + (0, shared.tilde)(v.cwd);
     const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
     const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
     const worker = v.is_agent && shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v));

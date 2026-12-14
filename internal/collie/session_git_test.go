@@ -19,12 +19,19 @@ func TestReadSessionGit(t *testing.T) {
 	runTestGit(t, repo, "worktree", "add", "-b", "fix/list/order", dir)
 	runTestGit(t, dir, "tag", "fix/list/order") // a ref with the same short name
 	runTestGit(t, repo, "switch", "-c", "feature/root")
+	link := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
 
 	cases := []struct {
 		dir  string
 		want *sessionGit
 	}{
 		{repo, &sessionGit{Branch: "feature/root", Worktree: "main", MainWorktree: true}},
+		// Older Git prints the common directory relative to where it ran.
+		{filepath.Join(repo, "sub"), &sessionGit{Branch: "feature/root", Worktree: "main", MainWorktree: true}},
+		{link, &sessionGit{Branch: "feature/root", Worktree: "main", MainWorktree: true}},
 		{filepath.Join(dir, "sub"), &sessionGit{Branch: "fix/list/order", Worktree: "checkout"}},
 		{t.TempDir(), nil},
 	}
@@ -52,7 +59,11 @@ func TestReadSessionGit(t *testing.T) {
 }
 
 func TestSessionGitPRKeysUseCheckoutConfigOverrides(t *testing.T) {
-	global := filepath.Join(t.TempDir(), "gitconfig")
+	// Git before 2.32 ignores GIT_CONFIG_GLOBAL, so the global file is HOME's.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	global := filepath.Join(home, ".gitconfig")
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	repo, _ := initTempGitRepo(t, false)
@@ -158,7 +169,7 @@ func TestSessionGitNodeTitlesTransport(t *testing.T) {
 	h := newWatchCacheHarness(t)
 	h.node.scanSessionGit(repo)
 	installTitleCacheForTest(t, "", &titleCache{
-		at: time.Now(), m: map[string]paneSession{}, projectPaths: projectPaths{repo: ""},
+		at: time.Now(), m: map[string]paneSession{"w2:p1": {WorkDir: repo, WorkRepo: repo}}, projectPaths: projectPaths{repo: ""},
 	})
 	installTitleCacheForTest(t, h.mc.ID, &titleCache{})
 	h.hub.titlesForVersion(h.mc.ID, t.Context())
@@ -168,5 +179,30 @@ func TestSessionGitNodeTitlesTransport(t *testing.T) {
 	}
 	if got := cachedSessionGit("")[repo]; got != nil {
 		t.Fatalf("node metadata was associated with the hub: %+v", got)
+	}
+	state := h.hub.state(t.Context())
+	if len(state.Agents) != 1 {
+		t.Fatalf("agents = %+v", state.Agents)
+	}
+	if a := state.Agents[0]; a.Git != got || a.WorkDir != repo || a.ProjectPath != repo || a.Cwd != "" {
+		t.Fatalf("remote agent did not use the checkout its node reported: %+v", a)
+	}
+}
+
+func TestSessionWorkDirStateDoesNotKeepLaunchGit(t *testing.T) {
+	h := newWatchCacheHarness(t)
+	installTitleCacheForTest(t, "", &titleCache{at: time.Now()})
+	// The pane's own directory has metadata; the checkout it moved into is
+	// not read yet.
+	installTitleCacheForTest(t, h.mc.ID, &titleCache{
+		at: time.Now(), m: map[string]paneSession{"w2:p1": {WorkDir: "/work/other", WorkRepo: "/work/other"}},
+		gitDirs: sessionGitDirs{"": {Branch: "main", Worktree: "main", MainWorktree: true}},
+	})
+	state := h.hub.state(t.Context())
+	if len(state.Agents) != 1 {
+		t.Fatalf("agents = %+v", state.Agents)
+	}
+	if a := state.Agents[0]; a.Git != nil || a.WorkDir != "/work/other" || a.ProjectPath != "/work/other" {
+		t.Fatalf("agent kept its launch directory's Git: %+v", a)
 	}
 }

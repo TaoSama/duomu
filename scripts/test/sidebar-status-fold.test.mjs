@@ -334,6 +334,22 @@ test("stopped labels preserve confirmed errors and Collie ownership", () => {
   assert.equal(label({ stopped_at: "time" }), "会话已退出");
 });
 
+test("a session's subtitle names the checkout it works in, never a worktree directory", () => {
+  const presentation = vm.runInNewContext([
+    sliceBetween("  const KIND_LABEL =", "  const STATUS_LABEL ="),
+    sliceBetween("  function panePresentation(", "  const machineName ="),
+    "(v) => panePresentation({ is_agent: true, kind: \"claude\", status: \"idle\", ...v }).sub",
+  ].join("\n"), {
+    state: {}, sup: { workers: [] },
+    isLocalRouter: () => false, isWorker: () => false, isCollieOwned: () => false,
+    title: () => "Session", base: (path) => path.split("/").pop(), tilde: (path) => path,
+    STATUS_LABEL: { idle: "Idle" }, esc: String, recoveryStatus: () => false, glyph: () => "",
+  });
+  assert.equal(presentation({ cwd: "/work/alpha" }), "claude · alpha");
+  assert.equal(presentation({ cwd: "/work/alpha", work_dir: "/work/beta", git: { worktree: "main", main_worktree: true, branch: "fix" } }), "claude · beta");
+  assert.equal(presentation({ cwd: "/work/beta", work_dir: "/work/beta/.claude/worktrees/x", git: { worktree: "x", branch: "feat/y" } }), "claude");
+});
+
 test("existing and cold sidebar rows show the same engine names", () => {
   const render = vm.runInNewContext([
     sliceBetween("  const KIND_LABEL =", "  const STATUS_LABEL ="),

@@ -53,3 +53,9 @@ Router 不会每次续跑都被叫醒：下一条关于这个 worker 的事件�
 ## 汇报后再干活仍要完成结算
 
 `collie report` 只是当前回合的一次汇报，不能靠固定时间窗判断是否最终完成。完成边缘始终进入结算：先检查后台任务和模型错误，再用会话记录判断汇报后有没有新的实质工具、提问或用户回合；计划勾选和最后一句答复不算新工作。没有本地记录时用终端里的后续工具和持续进展回退判断。真正的收尾汇报只保留 report 事件，中途汇报后继续完成的回合还要再发一次完成事件，不能因为刚汇报过就吞掉报错或最终回复。
+
+## 启动目录不等于工作仓库
+
+Agent 常在 `~` 或仓库根启动，再到 worktree 或另一个仓库里改代码。侧栏的项目和分支徽章按会话记录里最近一次实际工作的 checkout 算（`internal/collie/session_workdir.go`，逐行解析在 `session_workdir_lines.go`）：写文件、`cd`、命令目录优先于会话自身目录，再优先于只读过的文件，各取最近一次；`$HOME` 本身和 Agent、Collie 的数据目录不算项目，识别不到才回退启动目录。项目归到 checkout 所属主仓（linked worktree 读 `.git` 文件和 `commondir`），所以 worktree 不会多出一个项目；分支和 PR 取 checkout 自己的。会话记录只增量解析新追加的行，文件变小或被替换才重读尾部。侧栏里 worktree 名与分支同名时沿用图标并排，不同名时 worktree 名放在副标题开头，副标题不再写目录名。`git rev-parse --path-format` 需要 Git 2.31，读分支时不要依赖它，老 Git 的 `--git-common-dir` 是相对路径。
+
+识别时跳过 Claude 子代理（`isSidechain`）的记录；Codex 在会话默认目录（turn_context 或首行 session_meta 的 cwd）里跑的命令只算会话目录，不会因为最后一条 `collie report` 把 worktree 会话拉回仓库根。单次追加超过读取窗口时只读最后一段，之前识别到的结果保留。

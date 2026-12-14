@@ -107,9 +107,14 @@ func (s *Server) endedProjectDirsOn(machine string) []string {
 	seen := make(map[string]bool)
 	var dirs []string
 	for _, e := range history.list {
-		if e.Machine == machine && e.Cwd != "" && !seen[e.Cwd] {
-			dirs = append(dirs, e.Cwd)
-			seen[e.Cwd] = true
+		if e.Machine != machine {
+			continue
+		}
+		for _, dir := range []string{e.Cwd, e.WorkDir} {
+			if dir != "" && !seen[dir] {
+				dirs = append(dirs, dir)
+				seen[dir] = true
+			}
 		}
 	}
 	return dirs

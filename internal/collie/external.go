@@ -66,6 +66,7 @@ type External struct {
 	Pinned       bool     `json:"pinned,omitempty"`
 	ProjectDir   string   `json:"project_dir,omitempty"` // sidebar grouping for a reassigned desktop task
 	ProjectPath  string   `json:"project_path,omitempty"`
+	WorkDir      string   `json:"work_dir,omitempty"` // the checkout its transcript last worked in (session_workdir.go)
 
 	Git *sessionGit `json:"git,omitempty"`
 
@@ -472,6 +473,11 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 				}
 			}
 			e.ProjectPath = s.projectPath(firstNonEmpty(e.ProjectDir, e.Cwd))
+			if e.ProjectDir == "" {
+				if work := s.sessionWorkDir(e.path, e.format); work.Checkout != "" {
+					e.WorkDir, e.ProjectPath = work.Checkout, work.Repo
+				}
+			}
 			kept = append(kept, e)
 		}
 	}
@@ -564,7 +570,7 @@ func (s *Server) listExternal(w http.ResponseWriter, r *http.Request) {
 	list := make([]*External, len(local))
 	for i, row := range local {
 		cp := *row
-		cp.Git = s.sessionGitAt(row.Cwd)
+		cp.Git = s.sessionGitAt(firstNonEmpty(row.WorkDir, row.Cwd))
 		list[i] = &cp
 	}
 	if s.node {

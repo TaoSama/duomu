@@ -63,6 +63,18 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
       assert.deepEqual(await branch.evaluate((node) => [
         getComputedStyle(node).textOverflow, node.scrollWidth > node.clientWidth,
       ]), ["ellipsis", true]);
+      // A worktree named unlike its branch leads the subtitle; one named like
+      // it keeps the icon pair on the badge line. No row names a directory.
+      assert.equal(await derivedRow.locator(".sub .sub-wt").textContent(), "pagination");
+      assert.equal(await derivedRow.locator(".session-git .git-wt").count(), 0);
+      const moved = row("w20:p1");
+      assert.equal(await derived.locator('.item[data-row="w20:p1"]').count(), 1, "a session that moved into a worktree folds under its repository");
+      assert.equal(await moved.locator(".sub .sub-wt").count(), 0);
+      assert.equal(await moved.locator(".session-git .git-wt-icon").count(), 1);
+      assert.equal(await moved.locator(".git-branch > span").textContent(), "feat/search-cache");
+      for (const id of ["w5:p1", "w8:p1", "w20:p1"]) {
+        assert.doesNotMatch(await row(id).locator(".sub").textContent(), /shop-api|orders-index|worktrees/);
+      }
       await search.fill("fix/orders-pagination-test");
       assert.equal(await branch.locator("mark").textContent(), "fix/orders-pagination-test");
       await search.clear();
@@ -147,15 +159,17 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
                 results.push((Math.max(ink, fill) + .05) / (Math.min(ink, fill) + .05));
               }
             }
-            const wt = rect(".git-wt");
+            // This worktree is named unlike its branch: its tag leads the subtitle.
+            const wt = rect(".sub .sub-wt");
             const branch = rect(".git-branch");
-            const wtText = rect(".git-wt > span");
+            const wtText = rect(".sub-wt > span");
+            const sub = rect(".sub");
             const summary = rect(".session-prs > summary");
             const line = rect(".session-git");
             resultsByAppearance[`${skin}/${theme}`] = {
               contrast: Math.min(...results),
               wtTextWidth: wtText.width,
-              tagGap: branch.left - wt.right,
+              wtInSub: wt.top >= sub.top - 1 && wt.bottom <= sub.bottom + 1 && wt.bottom <= branch.top,
               summaryHeight: summary.height,
               overlapsSub: summary.top < rect(".sub").bottom,
               insideLine: summary.top >= line.top && summary.bottom <= line.bottom,
@@ -171,7 +185,7 @@ test("sidebar Git rows, PR links, and contrast at desktop and phone widths", { s
       });
       for (const [appearance, metrics] of Object.entries(appearances)) {
         assert.ok(metrics.contrast >= 4.5, `${appearance} contrast was ${metrics.contrast.toFixed(2)}:1`);
-        assert.ok(metrics.wtTextWidth > 0 && metrics.tagGap > 0, `${appearance} worktree text or gap collapsed: ${JSON.stringify(metrics)}`);
+        assert.ok(metrics.wtTextWidth > 0 && metrics.wtInSub, `${appearance} worktree tag collapsed or left the subtitle: ${JSON.stringify(metrics)}`);
         assert.equal(metrics.summaryHeight, 16, `${appearance} PR disclosure height`);
         assert.ok(metrics.insideLine && !metrics.overlapsSub, `${appearance} PR disclosure stays within its metadata line`);
         assert.equal(metrics.touchHeight, touch ? "44px" : "auto", `${appearance} PR disclosure touch target`);

@@ -33,6 +33,7 @@ type AgentView struct {
 	AskSig          string     `json:"ask_sig,omitempty"`
 	Cwd             string     `json:"cwd"`
 	ProjectPath     string     `json:"project_path,omitempty"`
+	WorkDir         string     `json:"work_dir,omitempty"` // the checkout its transcript last worked in
 	Title           string     `json:"title"`
 	Topic           string     `json:"topic,omitempty"`   // the session's own title
 	Session         string     `json:"session,omitempty"` // id to resume it by
@@ -139,6 +140,12 @@ func (s *Server) state(ctx context.Context) PaneState {
 		v.Git = gitByMachine[v.Machine][cwd]
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
+			if ps.WorkDir != "" {
+				// The checkout it works in decides the branch; its repository,
+				// shared by every worktree, decides the project.
+				v.WorkDir, v.ProjectPath = ps.WorkDir, ps.WorkRepo
+				v.Git = gitByMachine[v.Machine][ps.WorkDir] // nil until that checkout is read
+			}
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
 			v.Gen = ps.Gen
 			v.Run = ps.Run // started by that machine's own node

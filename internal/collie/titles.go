@@ -83,6 +83,11 @@ type paneSession struct {
 	Title   string     `json:"title,omitempty"`
 	Session string     `json:"session,omitempty"` // id to resume it by
 	Run     *[2]string `json:"run,omitempty"`     // model, effort it was started with
+	// WorkDir: the checkout its transcript last worked in, and WorkRepo the
+	// repository that checkout belongs to (session_workdir.go). Empty: the
+	// pane's own directory.
+	WorkDir  string `json:"work_dir,omitempty"`
+	WorkRepo string `json:"work_repo,omitempty"`
 	// Ran: the model and effort its latest reply used, from its own log. It
 	// beats Run: the agent may have been started elsewhere, or switched since.
 	Ran *[2]string `json:"ran,omitempty"`
@@ -187,6 +192,10 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 		}
 		if sess != "" && (kind == "claude" || kind == "codex" || kind == "agy") {
 			path, u := s.paneContext(ctx, kind, sess, local, deref(a.Cwd), 0)
+			if work := s.sessionWorkDir(path, kind); work.Checkout != "" {
+				ps.WorkDir, ps.WorkRepo = work.Checkout, work.Repo
+				paths[work.Checkout] = s.projectPath(work.Checkout) // its Git goes out with the pane's
+			}
 			ps.HumanAt = humanAt(path, kind)
 			if u.Used > 0 || u.Model != "" || u.Effort != "" {
 				if u.Model != "" || u.Effort != "" {
@@ -197,7 +206,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 				}
 			}
 		}
-		if t != "" || sess != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || ps.Gen != "" {
+		if t != "" || sess != "" || ps.WorkDir != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || ps.Gen != "" {
 			out[local] = ps
 		}
 	}
