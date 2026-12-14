@@ -70,7 +70,7 @@
       const sameYear = d.getFullYear() === cur.getFullYear();
       const when = sameYear && days <= 0 ? tx("common.today", "今天") : sameYear && days === 1 ? tx("common.yesterday", "昨天")
         : d.toLocaleDateString(langKey() === "en" ? "en-US" : "zh-CN",
-          { ...(sameYear ? {} : { year: "numeric" }), month: "short", day: "numeric" });
+          { ...(sameYear ? {} : { year: "numeric" }), month: "long", day: "numeric" });
       return tx("larkReader.modified", "修改于{when}", { when });
     }
 

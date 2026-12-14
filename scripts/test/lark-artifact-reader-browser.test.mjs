@@ -183,7 +183,7 @@ browserTest("names, group cards and the owner land without moving the page; pict
   assert.ok(after.p2 > before.p2, "the longer names reflowed the text above");
   assert.ok(Math.abs(after.reading - before.reading) <= 1, `reading position moved ${before.reading} -> ${after.reading}`);
   assert.ok(after.filled, "pictures fill the avatar circles");
-  assert.deepEqual(after.avatarSize, [[18, 18], [18, 18]], "pictures keep the avatar's size");
+  assert.deepEqual(after.avatarSize, [[16, 16], [16, 16]], "pictures keep the avatar's size");
   assert.ok(after.pictured);
   // Names (with groups and the owner) first, then pictures.
   assert.equal(lookups[0].pictures, undefined);
@@ -207,7 +207,7 @@ browserTest("the last change counts days in the reader's time zone and names ano
   // 07:00 in Shanghai is still the previous day in UTC.
   const now = "2026-12-15T07:00:00+08:00";
   for (const [modified, want] of [["2026-12-14T20:00:00+08:00", "Modified Yesterday"], ["2026-12-15T06:00:00+08:00", "Modified Today"],
-    ["2025-12-30T10:00:00+08:00", "Modified Dec 30, 2025"]]) {
+    ["2025-12-30T10:00:00+08:00", "Modified December 30, 2025"]]) {
     const { page, release } = await setup(t, { timezoneId: "Asia/Shanghai", now, modifiedAt: at(modified) });
     release();
     await open(page, "s");
@@ -267,11 +267,11 @@ browserTest("a sheet shows filter buttons on its filter's header row and note co
     filters: [...document.querySelectorAll("td.lk-filtered")].map((td) => td.querySelector("[data-lk-cell]").dataset.lkCell),
     buttons: [...document.querySelectorAll(".lk-filter-btn")].map((b) => getComputedStyle(b).position),
     noted: [...document.querySelectorAll("td.lk-noted")].map((td) => td.querySelector("[data-lk-cell]").dataset.lkCell),
-    corner: getComputedStyle(document.querySelector("td.lk-noted"), "::after").borderRightWidth,
+    corner: getComputedStyle(document.querySelector("td.lk-noted"), "::after").width,
   }));
   assert.deepEqual(marks.filters, ["B1", "C1"]);
   assert.deepEqual(marks.buttons, ["absolute", "absolute"]);
   assert.deepEqual(marks.noted, ["C2"]);
-  assert.equal(marks.corner, "7px");
+  assert.equal(marks.corner, "6.5px");
   assert.deepEqual(errors, []);
 });

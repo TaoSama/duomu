@@ -146,8 +146,8 @@
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   color: var(--lark-on-avatar);
   font-size: 8px;
@@ -198,8 +198,8 @@
 .lk-chat { margin: 2px 0; border: 1px solid var(--lark-line); border-radius: 8px; overflow: hidden; background: var(--bg); }
 .lk-chat-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--lark-bg-2); }
 .lk-chat-head strong { min-width: 0; font-size: 16px; line-height: 24px; font-weight: var(--fw-medium); }
-.lk-chat-avatar { display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; color: var(--lark-on-avatar); }
-.lk-chat-avatar svg { width: 16px; height: 16px; }
+.lk-chat-avatar { display: inline-grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 50%; color: var(--lark-on-avatar); }
+.lk-chat-avatar svg { width: 20px; height: 20px; }
 .lk-chat-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 16px; font-size: 14px; color: var(--lark-fg-2); }
 .lk-doc .lk-chat-open, .lk-ph .lk-open {
   flex: none;
