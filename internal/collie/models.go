@@ -333,7 +333,7 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 }
 
 // effortOrder: every thinking level, lowest first.
-var effortOrder = []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+var effortOrder = []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 
 // unionEfforts: the levels any of the models offers, in order (nil: none).
 func unionEfforts(models []ModelOpt) []string {
