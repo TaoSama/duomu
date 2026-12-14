@@ -40,6 +40,9 @@ collieApp.register(function* (shared) {
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.CollieI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.CollieI18n?.t("side.running") ?? "正在运行");
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
+  // Waiting for its first message: a fresh pane in any other state was given
+  // work. The hub only drops fresh once it sees that, so the row checks too.
+  const FRESH_STATES = new Set(["idle", "unknown", "starting"]);
   const ENDED_RANK = 9; // ended and resting sessions sort after anything open
   const STATUS_GROUPS = [["attn", "需要你"], ["going", "进行中"], ["recent", "最近"], ["stopped", "已停止"], ["archived", "已归档"], ["term", "终端"]];
   const groupLabel = (key, zh) => globalThis.CollieI18n?.t("side.grp." + key) ?? zh;
@@ -130,7 +133,7 @@ collieApp.register(function* (shared) {
       const html = (0, shared.sideSessionHTML)(presentation, { id: a.pane_id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "pane", status: v.status, mark: m }) });
       // A session nothing was sent in yet sits with the pinned ones until its
       // first message, so it doesn't sink among older rows. The mark is untouched.
-      const fresh = !term && !!a.fresh && !pinned && !archived && !(0, shared.isLocalRouter)(a) && v.status !== "working" && v.status !== "blocked";
+      const fresh = !term && !!a.fresh && !pinned && !archived && !(0, shared.isLocalRouter)(a) && FRESH_STATES.has(v.status);
       const wsNum = typeof a.workspace_number === "number" && Number.isFinite(a.workspace_number) ? a.workspace_number : undefined;
       return { id: a.pane_id, src: "pane", html, presentation, href, attrs, active, collieArchived: archived, bucket, kind, rank, t: 0,
         human: +new Date(a.human_at || 0), humanAt: a.human_at || 0, startedAt: a.started_at || 0, doneSince: a.status === "done" ? (a.done_since || 0) : 0, endedAt: 0,
@@ -204,7 +207,8 @@ collieApp.register(function* (shared) {
     // Fresh sessions lead 置顶, the newest first, until their first message.
     const sortPinned = (list) => {
       const at = (r) => (0, shared.validTimestamp)(r.startedAt);
-      const fresh = list.filter((r) => r.fresh).sort((x, y) => at(y) - at(x));
+      const ws = (r) => { const n = (0, shared.workspaceSortNum)(r); return Number.isFinite(n) ? n : -1; };
+      const fresh = list.filter((r) => r.fresh).sort((x, y) => at(y) - at(x) || ws(y) - ws(x));
       return [...fresh, ...sortRows(list.filter((r) => !r.fresh))];
     };
     const onTop = (r) => r.pinned || r.fresh;
@@ -485,7 +489,7 @@ collieApp.register(function* (shared) {
     const byPane = new Map(rows.map((row) => [row.id, row]));
     const byRun = new Map();
     const isStatus = grouping === "status";
-    const inMerged = (row) => isStatus && !row.pinned && (0, shared.statusBucket)(row) === "going";
+    const inMerged = (row) => isStatus && !row.pinned && !row.fresh && (0, shared.statusBucket)(row) === "going";
     for (const run of shared.sup.leaders || []) {
       const row = byPane.get(run.pane);
       if (!row?.presentation) continue;

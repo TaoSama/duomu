@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
     get statusLeaderState() { return statusLeaderState; },
     get resolveStatusSortTime() { return resolveStatusSortTime; },
     get compareStatusRows() { return compareStatusRows; },
+    get workspaceSortNum() { return workspaceSortNum; },
     get compareStatusAttnRows() { return compareStatusAttnRows; },
     get mergedCountHTML() { return mergedCountHTML; },
   };

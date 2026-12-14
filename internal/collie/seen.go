@@ -29,7 +29,11 @@ type seenPaneState struct {
 	DoneSince     time.Time
 	Seen          bool
 	SeenAt        time.Time
-	FirstSeenAt     time.Time
+	FirstSeenAt   time.Time
+	// UsedAt: when it was first seen running or done, or given a message from
+	// here. A pane first seen after Collie was watching its computer and not
+	// used yet has had nothing sent in it (fresh).
+	UsedAt          time.Time
 	UpdatedAt       time.Time
 	startPending    bool        // created by RecordStart, not yet observed in any pane.list snapshot
 	startVer        listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
@@ -89,7 +93,7 @@ func (sp *seenPanes) ensureLoadedLocked() {
 		return
 	}
 	sp.loaded = true
-	rows, err := sp.db.Query(`SELECT pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, updated_at FROM pane_seen`)
+	rows, err := sp.db.Query(`SELECT pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, used_at, updated_at FROM pane_seen`)
 	if err != nil {
 		log.Printf("load pane_seen: %v", err)
 		return
@@ -101,8 +105,9 @@ func (sp *seenPanes) ensureLoadedLocked() {
 			compSeq                                                   int64
 			done, seen                                                int
 			doneSinceNano, seenAtNano, firstSeenAtNano, updatedAtNano int64
+			usedAtNano                                                int64
 		)
-		if err := rows.Scan(&pane, &session, &compSeq, &done, &doneSinceNano, &seen, &seenAtNano, &firstSeenAtNano, &updatedAtNano); err != nil {
+		if err := rows.Scan(&pane, &session, &compSeq, &done, &doneSinceNano, &seen, &seenAtNano, &firstSeenAtNano, &usedAtNano, &updatedAtNano); err != nil {
 			log.Printf("scan pane_seen: %v", err)
 			continue
 		}
@@ -126,6 +131,9 @@ func (sp *seenPanes) ensureLoadedLocked() {
 		}
 		if firstSeenAtNano > 0 {
 			e.FirstSeenAt = time.Unix(0, firstSeenAtNano)
+		}
+		if usedAtNano > 0 {
+			e.UsedAt = time.Unix(0, usedAtNano)
 		}
 		if updatedAtNano > 0 {
 			e.UpdatedAt = time.Unix(0, updatedAtNano)
@@ -153,8 +161,8 @@ func (sp *seenPanes) saveLocked(e *seenPaneState) error {
 		seen = 1
 	}
 	if _, err := sp.db.Exec(
-		`INSERT INTO pane_seen(pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO pane_seen(pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, used_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(pane) DO UPDATE SET
 		   session=excluded.session,
 		   completion_seq=excluded.completion_seq,
@@ -163,8 +171,9 @@ func (sp *seenPanes) saveLocked(e *seenPaneState) error {
 		   seen=excluded.seen,
 		   seen_at=excluded.seen_at,
 		   first_seen_at=COALESCE(NULLIF(pane_seen.first_seen_at, 0), excluded.first_seen_at),
+		   used_at=COALESCE(NULLIF(pane_seen.used_at, 0), excluded.used_at),
 		   updated_at=excluded.updated_at`,
-		e.Pane, e.Session, int64(e.CompletionSeq), done, timeToNano(e.DoneSince), seen, timeToNano(e.SeenAt), timeToNano(e.FirstSeenAt), timeToNano(e.UpdatedAt),
+		e.Pane, e.Session, int64(e.CompletionSeq), done, timeToNano(e.DoneSince), seen, timeToNano(e.SeenAt), timeToNano(e.FirstSeenAt), timeToNano(e.UsedAt), timeToNano(e.UpdatedAt),
 	); err != nil {
 		log.Printf("save pane_seen %s: %v", e.Pane, err)
 		return err
@@ -333,11 +342,15 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	// New completion round: baseline passes leave done_since zero so callers use
 	// deterministic fallback timestamps instead of stamping startup/reconnect time.
 	var doneSince, firstSeenAt time.Time
+	usedAt := now // finishing a round means something was sent in it
 	if !isBaseline {
 		doneSince = now
 	}
 	if e != nil {
 		firstSeenAt = e.FirstSeenAt
+		if !e.UsedAt.IsZero() {
+			usedAt = e.UsedAt
+		}
 	} else if !isBaseline {
 		firstSeenAt = now
 	}
@@ -349,6 +362,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		DoneSince:     doneSince,
 		Seen:          false,
 		FirstSeenAt:   firstSeenAt,
+		UsedAt:        usedAt,
 		UpdatedAt:     now,
 	}
 	if e != nil {
@@ -390,6 +404,49 @@ func (sp *seenPanes) RecordStart(pane string, at time.Time) {
 	}
 	e.FirstSeenAt = at
 	e.UpdatedAt = at
+	sp.saveLocked(e)
+}
+
+// usedStatus: a pane in one of these has been given something to do.
+// blocked is left out: a fresh Claude can stop on its folder-trust question.
+var usedStatus = map[string]bool{"working": true, "compacting": true, "waiting": true, "done": true}
+
+// fresh says whether nothing was sent in the pane yet, from what the hub has
+// seen of it, and records as used a pane now running or with context in use.
+// Panes already there when Collie first saw their computer are never fresh.
+func (sp *seenPanes) fresh(pane, status string, hasContext bool) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.ensureLoadedLocked()
+	e := sp.entries[pane]
+	if e == nil || e.FirstSeenAt.IsZero() {
+		return false
+	}
+	if e.UsedAt.IsZero() && (usedStatus[status] || hasContext) {
+		sp.useLocked(e)
+	}
+	return e.UsedAt.IsZero()
+}
+
+// markUsed records that a message was just sent to the pane, so it stops
+// being fresh before its status catches up.
+func (sp *seenPanes) markUsed(pane string) {
+	if pane == "" {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.ensureLoadedLocked()
+	// A pane not seen yet has no entry to be fresh by; its running status will
+	// record it once it shows up.
+	if e := sp.entries[pane]; e != nil && e.UsedAt.IsZero() {
+		sp.useLocked(e)
+	}
+}
+
+func (sp *seenPanes) useLocked(e *seenPaneState) {
+	e.UsedAt = sp.clock()
+	e.UpdatedAt = e.UsedAt
 	sp.saveLocked(e)
 }
 
@@ -497,6 +554,31 @@ func (s *Server) supDB() *sql.DB {
 	}
 	return nil
 }
+
+// usedOnSubmit marks a pane used once a message to it went through, here on
+// the hub, whichever computer runs it. Its status can lag a few seconds.
+func (s *Server) usedOnSubmit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &statusRecorder{ResponseWriter: w, code: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		if rec.code < 300 {
+			s.seen.attachDB(s.supDB())
+			s.seen.markUsed(r.PathValue("id"))
+		}
+	})
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	code int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.code = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
 
 // seenPane: the page has this pane open in front of you.
 func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {

@@ -48,7 +48,7 @@ type AgentView struct {
 	Archived        bool       `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
 	Scheduled       bool       `json:"scheduled,omitempty"` // has an active scheduled task / automation
 	Pinned          bool       `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
-	Fresh           bool       `json:"fresh,omitempty"`     // has a session but nothing sent in it yet (titles.go)
+	Fresh           bool       `json:"fresh,omitempty"`     // opened while Collie watched and nothing sent in it yet (seen.go)
 
 	Git *sessionGit `json:"git,omitempty"`
 }
@@ -141,7 +141,6 @@ func (s *Server) state(ctx context.Context) PaneState {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
 			v.Gen = ps.Gen
-			v.Fresh = ps.Fresh
 			v.Run = ps.Run // started by that machine's own node
 			if run, ok := s.herdr.Run(p.ID); ok {
 				// A node can confirm a Claude effort switch for a worker started by the hub.
@@ -187,6 +186,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 				v.Status = activity
 				v.DoneSince = time.Time{}
 			}
+			v.Fresh = !v.IsRouter && s.seen.fresh(p.ID, v.Status, v.Context != nil)
 			st.Agents = append(st.Agents, v)
 		} else {
 			v.Status = "shell"
