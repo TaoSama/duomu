@@ -90,7 +90,9 @@
   align-items: center;
   gap: 2px;
   flex: none;
-  margin-left: 6px;
+  /* the fold chevron's slot already keeps the acts off the title; another
+     gap here would cut the computer tag short on a 300px sidebar */
+  margin-left: 0;
   opacity: 0;
   pointer-events: none;
   transition: opacity .12s;
@@ -117,6 +119,9 @@
 .proj-machine .pm-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* the name keeps its width up to half the row; the computer tag gives way first */
 .group.proj > summary .gname { flex: 0 0 auto; max-width: 50%; }
+/* a project head is the tightest line in the list: its fold chevron sits
+   closer, so the computer tag keeps the room the 26px icon column took */
+.group.proj > summary h2::after { margin-left: 4px; }
 .proj-machine.offline { background: var(--bg-3); color: var(--t-meta); }
 .proj-machine.offline .dot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--fg-3); opacity: 1; }
 /* how many sessions, led by the marks of the agents running them */
@@ -212,9 +217,14 @@
 }
 
 /* 需要你 leads with a small hand in the attention color */
-/* every group title starts its text at the same place: a 16px icon slot and
-   an 8px gap, like the project folder (the 13px state icons center in it) */
+/* every head in the list sits on the rows' grid: its icon centers in the
+   26px glyph column and its name starts where the row titles do, so a pinned
+   project under pinned sessions keeps one line (the 13px state icons and the
+   16px folder both center in that column) */
+#side-groups .group > summary h2 > .gico { width: 26px; margin-right: 10px; }
 .group h2 .grp-ico { align-self: center; width: 16px; height: 13px; margin: -2px 8px -2px 0; }
+/* 置顶's pin has a half-filled body so it reads as a pushpin at 13px in the quiet group color */
+.group h2 .grp-ico .pin-body { fill: color-mix(in srgb, currentColor 50%, transparent); }
 /* only 需要你 takes the alert color; the other group icons stay quiet */
 .group h2 .grp-ico.grp-attn { color: var(--attn); }
 
