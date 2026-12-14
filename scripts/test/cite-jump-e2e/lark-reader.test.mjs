@@ -115,7 +115,7 @@ test("Feishu reader: selected sheet cells quote by their sheet rows", { skip: !p
 // On a phone, and in a window as narrow, the Feishu app button stays under the
 // quote bar and its toast instead of covering or catching their taps.
 for (const touch of [true, false]) {
-  test(`Feishu reader: the quote bar sits above the Feishu app button (${touch ? "phone" : "narrow window"})`, { skip: !playwrightPath }, async () => {
+  test(`Feishu reader: the quote bar sits above the Feishu app button, the send-to menu above the bar (${touch ? "phone" : "narrow window"})`, { skip: !playwrightPath }, async () => {
     const { chromium } = createRequire(import.meta.url)(playwrightPath);
     await withServer(async (origin) => {
       const h = await launch(chromium, { width: 390, height: 844 }, touch);
@@ -148,6 +148,21 @@ for (const touch of [true, false]) {
         await toast.waitFor({ state: "visible", timeout: 3000 });
         const toastBox = await toast.boundingBox();
         assert.ok(toastBox.y + toastBox.height <= top, `toast ends at ${toastBox.y + toastBox.height}, app button starts at ${top}`);
+        // With text still selected, the send-to menu opens over the quote bar and takes the tap.
+        await page.evaluate(() => {
+          const p = [...document.querySelectorAll("#lark-artifact-reader p")].find((el) => el.textContent === "第一段");
+          const range = document.createRange();
+          range.selectNodeContents(p);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+        });
+        await bar.waitFor({ state: "visible", timeout: 3000 });
+        await page.locator(".qt-row .qt-to").click({ timeout: 3000 });
+        const item = page.locator(".qt-menu:not([hidden]) .item").first();
+        await item.waitFor({ state: "visible", timeout: 3000 });
+        assert.equal(await bar.isVisible(), true, "the quote bar is still up");
+        await item.click({ timeout: 3000 });
+        await page.waitForSelector(".qt-menu[hidden]", { state: "attached", timeout: 3000 });
         assert.deepEqual(h.errors, []);
       } finally { await h.close(); }
     });
