@@ -72,9 +72,10 @@ test("the preview builds the same prompt as the hub's renderHandoverPrompt", () 
 
 test("side chat answers go back to the session itself, not to whatever the thread has drawn", () => {
   const ext = [{ id: "x1", can_send: true }, { id: "x2", can_send: false }];
-  const s = load("app-chat-aside.js", { view: "", ext, store: { get: () => null } });
+  const s = load("app-chat-aside.js", { view: "", ext, find: (id) => (id === "w2:p1" ? { pane_id: id } : null), store: { get: () => null } });
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "super", owner: "collie" }) }, { main: true });
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "pane", owner: "pane:w2:p1" }) }, { session: "pane" });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "pane", owner: "pane:w9:p1" }) }, { toCollie: true }, "an exited pane");
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:x1" }) }, { session: "ext" });
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:x2" }) }, { toCollie: true });
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:h:s-9" }) }, { toCollie: true });

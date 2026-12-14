@@ -55,11 +55,12 @@ collieApp.register(function* (shared) {
     return shared.AGENT_LABEL[shared.shortKind(row?.kind || "")] || tx("aside.thisSession", "这个会话");
   }
   // Where an answer goes back to, decided from the session itself rather than
-  // from what its thread has drawn: panes always take input, external
+  // from what its thread has drawn: live panes take input, external
   // sessions only when they accept messages, history never.
   function carryTarget(chat) {
     if (chat.kind === "super") return { main: true };
-    if (chat.kind === "pane") return { session: "pane" };
+    // A pane that has since exited no longer takes input.
+    if (chat.kind === "pane") return shared.find(chat.owner.slice("pane:".length)) ? { session: "pane" } : { toCollie: true };
     const id = chat.owner.slice("ext:".length);
     const row = !id.startsWith("h:") && shared.ext.find((x) => x.id === id);
     return row?.can_send ? { session: "ext" } : { toCollie: true };
