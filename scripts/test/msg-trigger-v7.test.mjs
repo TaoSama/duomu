@@ -19,7 +19,7 @@ function loadEnv(lang = "zh") {
   };
   ctx.globalThis = ctx;
   ctx.window = ctx;
-  for (const file of ["i18n.js", "i18n-ext.js", "i18n-triggers.js", "icons.js", "ext-small-model.js", "ext-msg-triggers-view.js", "ext-msg-triggers.js"]) {
+  for (const file of ["i18n.js", "i18n-ext.js", "i18n-triggers.js", "icons.js", "ext-small-model.js", "ext-msg-triggers-chats.js", "ext-msg-triggers-view.js", "ext-msg-triggers.js"]) {
     vm.runInNewContext(readWeb(file), ctx, { filename: file });
   }
   return ctx;

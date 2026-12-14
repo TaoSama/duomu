@@ -67,6 +67,7 @@ func TestExtWatchTimeWindowAggregationAndSWPrecache(t *testing.T) {
 		"/app-msg-triggers-log.css",
 		"/i18n-triggers.js",
 		"/ext-small-model.js",
+		"/ext-msg-triggers-chats.js",
 		"/ext-msg-triggers-view.js",
 		"/ext-msg-triggers.js",
 	} {
