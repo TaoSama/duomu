@@ -228,11 +228,9 @@
 /* every head in the list sits on the rows' grid: its icon centers in the
    26px glyph column and its name starts where the row titles do, so a pinned
    project under pinned sessions keeps one line (the 13px state icons and the
-   16px folder both center in that column) */
+   16px folder both center in that column). The column is only a wider box:
+   the icons inside keep their own size. */
 #side-groups .group > summary h2 > .gico { width: 26px; margin-right: 10px; }
-/* a project's folder draws as wide as an agent mark (18px of ink; the path
-   fills 20 of its 24 units), so the two share both edges of that column */
-#side-groups .group.proj > summary h2 > .gico { height: calc(18px * 24 / 20); margin-block: calc((16px - 18px * 24 / 20) / 2); }
 .group h2 .grp-ico { align-self: center; width: 16px; height: 13px; margin: -2px 8px -2px 0; }
 /* 置顶's pin has a half-filled body so it reads as a pushpin at 13px in the quiet group color */
 .group h2 .grp-ico .pin-body { fill: color-mix(in srgb, currentColor 50%, transparent); }
