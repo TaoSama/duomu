@@ -164,7 +164,8 @@ collieApp.register(function* (shared) {
   quoteTargetRow.hidden = true;
   const brandIcon = () => typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
   quoteTargetRow.innerHTML = `<span data-i18n="qt.sendTo">${globalThis.CollieI18n?.t("qt.sendTo") ?? "意见发到"}</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="${brandIcon()}" alt="" hidden><span></span>${(0, shared.ico)("chevron-down")}</button><span class="qt-n"></span>`;
-  (0, shared.$)("#fv-path").after(quoteTargetRow);
+  // Below the body, next to the composer: showing it must not push the text being selected.
+  (0, shared.$)("#fv-body").after(quoteTargetRow);
   quoteTargetMenu.className = "qt-menu";
   quoteTargetMenu.hidden = true;
   quoteTargetMenu.setAttribute("role", "dialog");
@@ -213,7 +214,7 @@ collieApp.register(function* (shared) {
     const r = anchor.getBoundingClientRect();
     anchor.setAttribute("aria-expanded", "true");
     quoteTargetMenu.style.left = Math.max(8, Math.min(r.left, innerWidth - quoteTargetMenu.offsetWidth - 8)) + "px";
-    quoteTargetMenu.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - quoteTargetMenu.offsetHeight - 8)) + "px";
+    quoteTargetMenu.style.top = Math.max(8, r.top - quoteTargetMenu.offsetHeight - 6) + "px";
     ((0, shared.$)('[aria-pressed="true"]', quoteTargetMenu) || (0, shared.$)("button", quoteTargetMenu))?.focus({ preventScroll: true });
     (0, shared.trackOverlay)(quoteTargetMenu, openFeedbackMenu, closeFeedbackMenu);
   }
