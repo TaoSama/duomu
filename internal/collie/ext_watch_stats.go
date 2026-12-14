@@ -286,16 +286,17 @@ func reconcileWatchRepliesSent(db *sql.DB) error {
 	return tx.Commit()
 }
 
-// recordWatchReplyFailed makes a terminal fixed-reply delivery failure visible
-// in the same hit ledger without overwriting an already-recorded success.
-func (sp *Super) recordWatchReplyFailed(ruleID, msgKey, reason string) {
+// recordWatchReplyFailed makes a terminal fixed-reply or reaction failure
+// visible in the same hit ledger without overwriting an already-recorded
+// success. prefix names the failed action.
+func (sp *Super) recordWatchReplyFailed(ruleID, msgKey, prefix, reason string) {
 	if ruleID == "" || msgKey == "" {
 		return
 	}
-	summary := clip(oneLine(watchFixedReplyFailurePrefix+strings.TrimSpace(reason)), 200)
+	summary := clip(oneLine(prefix+strings.TrimSpace(reason)), 200)
 	if _, err := sp.db.Exec(`UPDATE ext_watch_hits SET verdict = ?, summary = ? WHERE rule_id = ? AND msg_key = ? AND verdict = 'hit' AND reply_kind = ''`,
 		watchVerdictError, summary, ruleID, msgKey); err != nil {
-		log.Printf("watch %s: record fixed reply failure: %v", ruleID, err)
+		log.Printf("watch %s: record reply failure: %v", ruleID, err)
 	}
 }
 

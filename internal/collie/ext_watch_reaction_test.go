@@ -1,0 +1,162 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+// newReactionRuleHub runs a larkx connector stub that records reaction calls.
+func newReactionRuleHub(t *testing.T, ruleReaction, noWrites bool) (*Super, *extHost, func() []extproto.InboxLarkActionRequest) {
+	t.Helper()
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
+	hubConn, extConn := net.Pipe()
+	t.Cleanup(func() {
+		if err := hubConn.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := extConn.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var mu sync.Mutex
+	var calls []extproto.InboxLarkActionRequest
+	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MInboxLarkAction {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		var req extproto.InboxLarkActionRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		calls = append(calls, req)
+		mu.Unlock()
+		return extproto.InboxLarkActionResult{}, nil
+	}, nil)
+	go peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
+	set := h.settingLocked(larkxID)
+	set.NoWrites = noWrites
+	set.Config = map[string]any{larkRuleReactionKey: ruleReaction}
+	h.sets[larkxID] = set
+	h.mu.Unlock()
+	return sp, h, func() []extproto.InboxLarkActionRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]extproto.InboxLarkActionRequest(nil), calls...)
+	}
+}
+
+func reactionRuleSpec(key string) watchCreateSpec {
+	sem := map[string]any{
+		"filter_mode": watchFilterModeExact, "filter_exact": "收到",
+		"exec_mode": watchExecModeReaction, "reply_mode": watchReplyModeApproval,
+	}
+	if key != "" {
+		sem["reaction_key"] = key
+	}
+	return watchCreateSpec{
+		Kind: watchKindRule, Name: "Reaction", Enabled: boolPtr(true), Action: watchActionSemantic,
+		Filter:   WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Semantic: sem,
+	}
+}
+
+func TestWatchReactionRuleValidation(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	rule, _, err := sp.addWatch(reactionRuleSpec(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule.Semantic["exec_mode"] != watchExecModeReaction || rule.Semantic["reaction_key"] != nil {
+		t.Fatalf("reaction rule saved as %+v", rule.Semantic)
+	}
+	rule, _, err = sp.addWatch(reactionRuleSpec("THUMBSUP"))
+	if err != nil || rule.Semantic["reaction_key"] != "THUMBSUP" {
+		t.Fatalf("reaction key: %+v err=%v", rule.Semantic, err)
+	}
+	if _, _, err := sp.addWatch(reactionRuleSpec("bad key")); err == nil {
+		t.Fatal("an invalid emoji key must be rejected")
+	}
+	spec := reactionRuleSpec("")
+	spec.Filter.Channel = "fake"
+	if _, _, err := sp.addWatch(spec); err == nil {
+		t.Fatal("reaction rules are larkx-only")
+	}
+}
+
+func TestExtWatchReactionRuleReactsToMatchedMessage(t *testing.T) {
+	tests := []struct {
+		name               string
+		ruleReaction       bool
+		noWrites           bool
+		key, wantKey, text string
+		wantSkip           string
+	}{
+		{name: "default follows working reaction", ruleReaction: true, text: "收到", wantKey: defaultWorkingReaction},
+		{name: "rule key", ruleReaction: true, key: "THUMBSUP", text: "收到", wantKey: "THUMBSUP"},
+		{name: "switch off", ruleReaction: false, text: "收到", wantSkip: "开关未开启"},
+		{name: "writes off", ruleReaction: true, noWrites: true, text: "收到", wantSkip: "允许写入已关闭"},
+		{name: "miss", ruleReaction: true, text: "收到了吗"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, h, calls := newReactionRuleHub(t, tc.ruleReaction, tc.noWrites)
+			rule, _, err := sp.addWatch(reactionRuleSpec(tc.key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+				Chat: "dm_react", ChatName: "测试用户", ChatKind: watchScopeDM,
+				ID: "7001", Sender: "u_test", SenderName: "测试用户", Text: tc.text, At: time.Now(), Live: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sp.semanticWg.Wait()
+
+			got := calls()
+			if tc.wantKey == "" {
+				if len(got) != 0 {
+					t.Fatalf("no reaction expected, got %+v", got)
+				}
+			} else if len(got) != 1 || got[0].Action != "reaction" || got[0].ChatID != "dm_react" ||
+				got[0].MessageID != "7001" || got[0].Key != tc.wantKey || got[0].Active == nil || !*got[0].Active {
+				t.Fatalf("reaction calls = %+v, want %s on 7001", got, tc.wantKey)
+			}
+			sp.mu.Lock()
+			triggers, entries := len(sp.st.Triggers), len(sp.st.Entries)
+			sp.mu.Unlock()
+			if triggers != 0 || entries != 0 {
+				t.Fatalf("reaction must not wake the Agent or draft: triggers=%d entries=%d", triggers, entries)
+			}
+			if len(h.store.outs("conv = ?", "larkx:dm_react")) != 0 {
+				t.Fatal("reaction must not send a text reply")
+			}
+			if tc.wantSkip != "" {
+				hits, err := sp.listWatchHits(rule.ID, watchVerdictSkip, "all", 10)
+				if err != nil || len(hits) != 1 || !strings.Contains(hits[0].Summary, tc.wantSkip) {
+					t.Fatalf("skip ledger: %+v err=%v", hits, err)
+				}
+			}
+			if tc.wantKey != "" {
+				waitFor(t, "reaction recorded as an auto reply", func() bool {
+					stats, _, err := sp.watchStatsByWindow([]string{rule.ID}, "all")
+					return err == nil && stats[rule.ID].AutoReplied == 1
+				})
+			}
+		})
+	}
+}

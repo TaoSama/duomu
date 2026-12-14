@@ -18,6 +18,16 @@ collieApp.register(function* (shared) {
     }
     return smCtrl;
   }
+  // Message-rule editor context: write switch, group picker, and the
+  // reaction rule switch with its default emoji from the reply settings.
+  function mtContext(v, ext, groups) {
+    return {
+      noWrites: !!v?.setting?.no_writes,
+      groups,
+      ruleReaction: v?.setting?.config?.rule_reaction === true,
+      defaultReaction: ext?.working_reaction || ext?.default_working_reaction || "",
+    };
+  }
   function getMtCtrl() {
     if (!mtCtrl && window.collieMsgTriggers) {
       mtCtrl = window.collieMsgTriggers.createController({
@@ -26,6 +36,7 @@ collieApp.register(function* (shared) {
         busy: (...a) => (0, shared.busy)(...a),
         ask: (...a) => (0, shared.ask)(...a),
         setNoWrites: (noWrites) => (0, shared.extConfigure)("larkx", { no_writes: !!noWrites }, globalThis.CollieI18n?.t("common.saved") ?? "已保存"),
+        setRuleReaction: (on) => (0, shared.extConfigure)("larkx", { config: { rule_reaction: !!on }, merge_config: true }, globalThis.CollieI18n?.t("common.saved") ?? "已保存"),
       });
     }
     return mtCtrl;
@@ -500,7 +511,7 @@ collieApp.register(function* (shared) {
       const sig = JSON.stringify([lang, sub, data]);
       if (sig === body._sig && !newPage) {
         if (id === "larkx" && body.querySelector("#mt-panel-mount")) {
-          getMtCtrl()?.updateContext?.({ noWrites: !!v?.setting?.no_writes, groups: larkGroups });
+          getMtCtrl()?.updateContext?.(mtContext(v, ext, larkGroups));
         }
         if (restore) (0, shared.restoreSimpleScroll)(body, restore);
         return;
@@ -534,9 +545,9 @@ collieApp.register(function* (shared) {
       if (mtMount) {
         if (prevMtMount) {
           mtMount.replaceWith(prevMtMount);
-          getMtCtrl()?.updateContext?.({ noWrites: !!v?.setting?.no_writes, groups: larkGroups });
+          getMtCtrl()?.updateContext?.(mtContext(v, ext, larkGroups));
         } else {
-          getMtCtrl()?.bind(mtMount, { noWrites: !!v?.setting?.no_writes, groups: larkGroups }, { skipFetch: forceLang });
+          getMtCtrl()?.bind(mtMount, mtContext(v, ext, larkGroups), { skipFetch: forceLang });
         }
       }
       body.querySelector(".lark-bot-wizard")?.showModal();
