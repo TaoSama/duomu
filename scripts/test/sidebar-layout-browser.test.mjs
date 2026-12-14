@@ -374,3 +374,76 @@ test("on a phone the filter strips fade at whichever edge hides more; the deskto
     await browser.close();
   }
 });
+
+// A project whose every session works in a worktree, for the no-main layout.
+const WORKTREE_ONLY = [
+  { pane_id: "w41:p1", workspace_id: "w41", name: "wt-a", kind: "claude", status: "working", cwd: "/home/alex/code/talent-site/.claude/worktrees/a", topic: "worktree A", git: { worktree: "a", branch: "feat/a" } },
+  { pane_id: "w42:p1", workspace_id: "w42", name: "wt-b", kind: "codex", status: "idle", cwd: "/home/alex/code/talent-site/.claude/worktrees/b", topic: "worktree B", git: { worktree: "b", branch: "feat/b" } },
+];
+
+test("a project with no session on main lists its sessions one level in, under a sub-label, and folds them away", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    for (const size of SIZES) {
+      const [width, height, mobile] = size;
+      const context = await browser.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce" });
+      await installDemoRoute(context);
+      const page = await context.newPage();
+      const original = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+      const marker = "  const agents = [";
+      assert.ok(original.includes(marker), "demo agent list exists");
+      const body = original.replace(marker, `${marker}\n    ...${JSON.stringify(WORKTREE_ONLY)}.map((o) => agent(o)),`);
+      await page.route("**/demo.js", (route) => route.fulfill({ contentType: "text/javascript", body }));
+      await page.goto("http://collie-test.local/#/", { waitUntil: "networkidle" });
+      await page.waitForSelector("#side-groups .item[data-row]");
+      await view(page, "all");
+      await page.waitForTimeout(150);
+      const proj = (fn) => page.evaluate(fn);
+      const m = await proj(() => {
+        const g = [...document.querySelectorAll("#side-groups .group.proj")].find((x) => x.querySelector(".gname")?.textContent === "talent-site");
+        const r = (el) => el.getBoundingClientRect();
+        const mid = (el) => r(el).left + r(el).width / 2;
+        const step = parseFloat(getComputedStyle(document.querySelector("#side-groups")).getPropertyValue("--row-px"));
+        const sub = g.querySelector(":scope > .list > .status-sublabel");
+        const rows = [...g.querySelectorAll(":scope > .list > li > .item")];
+        return { open: g.open, derived: g.querySelectorAll(".derived-group").length, sub: sub?.textContent || "",
+          subX: sub ? Math.round(r(sub).left + parseFloat(getComputedStyle(sub).paddingLeft)) : null,
+          titles: rows.map((it) => Math.round(r(it.querySelector(".body")).left)),
+          steps: rows.map((it) => mid(it.querySelector(".glyph")) - mid(g.querySelector(":scope > summary h2 > .gico")) - step) };
+      });
+      const tag = String(width);
+      assert.equal(m.open, true, `${tag}: the project starts open`);
+      assert.equal(m.derived, 0, `${tag}: no 派生分支 fold inside a project with no session on main`);
+      assert.equal(m.sub, "没有 main 上的会话 · 2 个在派生分支", `${tag}: a sub-label says where the sessions are`);
+      assert.equal(m.titles.length, 2, `${tag}: both sessions list directly under the project`);
+      assert.ok(m.titles.every((x) => x === m.subX), `${tag}: the sub-label starts where the titles do (${m.subX} / ${m.titles})`);
+      assert.ok(m.steps.every((d) => Math.abs(d) <= 0.5), `${tag}: the sessions sit one --row-px in from the folder (${m.steps})`);
+      await page.evaluate(() => [...document.querySelectorAll("#side-groups .group.proj")].find((x) => x.querySelector(".gname")?.textContent === "talent-site").querySelector(":scope > summary h2").click());
+      await page.waitForTimeout(150);
+      const shown = await proj(() => {
+        const g = [...document.querySelectorAll("#side-groups .group.proj")].find((x) => x.querySelector(".gname")?.textContent === "talent-site");
+        return { open: g.open, visible: [...g.querySelectorAll(":scope > .list > *")].filter((el) => el.checkVisibility()).length };
+      });
+      assert.deepEqual(shown, { open: false, visible: 0 }, `${tag}: folding the project hides its sessions and the sub-label`);
+      // A tapped or hovered derived head fills from its guide line, never past it, and a tap leaves no fill.
+      const shop = await page.evaluate(() => { const d = document.querySelector("#side-groups .derived-group"); d.open = true; return !!d; });
+      assert.ok(shop, `${tag}: the demo still has a project with sessions on main and a derived fold`);
+      if (mobile) await page.tap("#side-groups .derived-group > summary");
+      else await page.hover("#side-groups .derived-group > summary");
+      await page.waitForTimeout(200);
+      const fill = await page.evaluate(() => {
+        const d = document.querySelector("#side-groups .derived-group"), s = d.querySelector(":scope > summary"), l = d.querySelector(":scope > .list");
+        return { bg: getComputedStyle(s).backgroundColor, left: s.getBoundingClientRect().left, line: l.getBoundingClientRect().left + parseFloat(getComputedStyle(l, "::before").left) };
+      });
+      if (mobile) assert.equal(fill.bg, "rgba(0, 0, 0, 0)", `${tag}: a tap leaves no grey on the derived head`);
+      else {
+        assert.notEqual(fill.bg, "rgba(0, 0, 0, 0)", `${tag}: hovering fills the derived head`);
+        assert.ok(fill.left >= fill.line - 0.5, `${tag}: the hover fill starts at the guide line (${fill.left} / ${fill.line})`);
+      }
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
