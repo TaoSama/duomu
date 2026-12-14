@@ -93,6 +93,15 @@ test("watched-group picker searches, toggles, adds and closes without closing th
         await q.waitFor();
         assert.equal(await page.locator("[data-mt-chat-rm]").count(), 2, `${name}: two selected chips`);
         assert.equal(await pop.isHidden(), true, `${name}: dropdown starts closed`);
+        const chipH = (await page.locator(".mt-chat-chip").first().boundingBox()).height;
+        assert.ok(mobile ? chipH <= 32 : chipH >= 22 && chipH <= 24, `${name}: selected chips stay tag-sized (${chipH})`);
+        const hit = await page.locator(".mt-chat-chip-x").first().evaluate((el) => {
+          const after = getComputedStyle(el, "::after");
+          const r = el.getBoundingClientRect();
+          const grow = after.content === "none" ? 0 : -parseFloat(after.top) * 2;
+          return Math.min(r.width, r.height) + grow;
+        });
+        if (mobile) assert.ok(hit >= 44, `mobile chip × keeps a 44px hit area (${hit})`);
         const qh = (await q.boundingBox()).height;
         assert.ok(mobile ? qh >= 44 : qh >= 32 && qh <= 34, `${name}: search box height ${qh}`);
 

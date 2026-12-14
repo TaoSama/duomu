@@ -64,9 +64,9 @@
     const selected = items.filter((g) => isOn(chats, g));
     const add = addRowState(items, query);
     const visible = items.filter((g) => matches(g, q)).length;
-    const chips = selected.map((g) => `<span class="mt-model-chip mt-chat-chip" title="${esc(g.name || g.id)}">
+    const chips = selected.map((g) => `<span class="mt-chat-chip" title="${esc(g.name || g.id)}">
         <span class="mt-chat-chip-name">${esc(g.name || g.id)}</span>
-        <button type="button" class="mt-model-rm" data-mt-chat-rm="${esc(g.id)}" aria-label="${esc(tx("mt.groupRemoveAria", { name: g.name || g.id }, `移除 ${g.name || g.id}`))}">×</button>
+        <button type="button" class="mt-chat-chip-x" data-mt-chat-rm="${esc(g.id)}" aria-label="${esc(tx("mt.groupRemoveAria", { name: g.name || g.id }, `移除 ${g.name || g.id}`))}">×</button>
       </span>`).join("");
     return `<div class="mt-chat-pick" data-mt-chat-pick>
       <div class="mt-step-hint mt-chat-pick-hint">${esc(tx("mt.groupsPickHint", null, "选择监听的群聊（仅选中的群进入判别）："))}</div>
