@@ -241,10 +241,18 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
           const mid = (el) => Math.round(r(el).left + r(el).width / 2);
           const shown = (sel) => [...document.querySelectorAll(sel)].filter((el) => el.checkVisibility());
           const icons = shown("#side-groups .group > summary h2 > :is(.gico, .src-logo)").map(mid);
-          const glyphs = shown("#side-groups .item .glyph").map(mid);
+          // A project's own sessions step in from its head; every other row shares the column.
+          const inProj = (el) => !!el.closest(".group.proj:not(.lark-task-fold) > .list, .derived-group");
+          const glyphs = shown("#side-groups .item .glyph").filter((el) => !inProj(el)).map(mid);
+          const projRows = shown("#side-groups .group.proj:not(.lark-task-fold) > .list .item").map((it) => {
+            const head = it.closest(".group.proj").querySelector(":scope > summary h2 > .gico");
+            const end = [...it.querySelectorAll(".item-end > .row-slot")].pop();
+            return { glyph: mid(it.querySelector(".glyph")), head: mid(head), end: end ? Math.round(r(end).right) : null };
+          });
+          const ends = shown("#side-groups .item").filter((el) => !inProj(el)).map((it) => [...it.querySelectorAll(".item-end > .row-slot")].pop()).filter(Boolean).map((el) => Math.round(r(el).right));
           const texts = [...shown("#side-groups .group > summary .gname"), ...shown("#side-groups .status-sublabel")]
             .map((el) => Math.round(r(el).left + parseFloat(getComputedStyle(el).paddingLeft)));
-          const names = shown("#side-groups .item .body").map((el) => Math.round(r(el).left));
+          const names = shown("#side-groups .item .body").filter((el) => !inProj(el)).map((el) => Math.round(r(el).left));
           const pinned = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
           const direct = pinned.querySelectorAll(":scope > ul > li .item").length;
           const projects = pinned.querySelectorAll(":scope > .group.proj").length;
@@ -263,12 +271,18 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
           const base = [r(probe).width, r(probe).height];
           probe.remove();
           const folder = proj.querySelector("h2 > .gico");
-          return { icons, glyphs, texts, names, counts, direct, projects, rails, base, folderH: r(folder).height,
+          return { projRows, ends, icons, glyphs, texts, names, counts, direct, projects, rails, base, folderH: r(folder).height,
             folderInk: ink(folder), markInk: ink(row.querySelector(".glyph > svg")),
             pinMid: r(pin).left + r(pin).width / 2, slotMid: r(slot).left + r(slot).width / 2 };
         });
         const tag = `${size[0]} ${v}`;
         assert.equal(new Set([...m.icons, ...m.glyphs]).size, 1, `${tag}: every head icon centers on the row glyph column (${m.icons} / ${[...new Set(m.glyphs)]})`);
+        assert.ok(m.projRows.length >= 1, `${tag}: a project shows its sessions`);
+        for (const p of m.projRows) {
+          assert.ok(p.glyph > p.head, `${tag}: a project's session icon steps in from the project's folder (${p.glyph} / ${p.head})`);
+          // The compact layout moves the status under the glyph, so it steps in with the row there.
+          if (size[0] !== 820 && p.end !== null && m.ends.length) assert.ok(m.ends.includes(p.end), `${tag}: a project's session keeps the rows' right edge (${p.end} / ${[...new Set(m.ends)]})`);
+        }
         assert.equal(new Set([...m.texts, ...m.names]).size, 1, `${tag}: head names and sub-labels start where row titles do (${m.texts} / ${[...new Set(m.names)]})`);
         assert.ok(m.projects >= 1 && m.direct >= 1, `${tag}: 置顶 holds a session and a project`);
         assert.deepEqual(m.counts, [m.direct, m.projects], `${tag}: 置顶 counts sessions and projects in separate chips`);

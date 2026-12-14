@@ -175,6 +175,10 @@
   .srow:has(.read-act):not(:has(.pin-act)) { --row-acts-n: 1; }
 }
 
+/* A project's sessions sit one step in from its head, so they read as its
+   children; the step is the rows' own inset and the right edge stays put. */
+#side-groups .group.proj:not(.lark-task-fold) > .list { padding-left: var(--row-px); }
+
 /* Worktree-derived sessions fold under their repository. */
 .derived-group {
   margin: 3px 0 4px 12px;
