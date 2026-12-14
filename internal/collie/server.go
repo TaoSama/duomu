@@ -73,6 +73,7 @@ type Server struct {
 	directories         directoryStore
 	projectPaths        projectPathCache
 	sessionGit          sessionGitCache
+	sessionWorkDirs     sessionWorkDirCache
 	marks               sessionMarks
 	lifecycleVersion    atomic.Uint64
 	activityLogsVersion atomic.Uint64

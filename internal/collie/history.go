@@ -22,6 +22,7 @@ type Ended struct {
 	Machine     string    `json:"machine,omitempty"`
 	Cwd         string    `json:"cwd"`
 	ProjectPath string    `json:"project_path,omitempty"`
+	WorkDir     string    `json:"work_dir,omitempty"` // the checkout it last worked in, when not Cwd's
 	Title       string    `json:"title,omitempty"`
 	Name        string    `json:"name,omitempty"`
 	IsRouter    *bool     `json:"is_router,omitempty"` // nil for records written before roles were stored
@@ -99,7 +100,8 @@ func (s *Server) rememberProjectPaths(machine string, paths projectPaths) {
 	var next []*Ended
 	for i, e := range history.list {
 		path := paths[e.Cwd]
-		if e.Machine != machine || path == "" || path == e.ProjectPath {
+		// A session that worked in another checkout keeps that repository.
+		if e.Machine != machine || path == "" || path == e.ProjectPath || e.WorkDir != "" {
 			continue
 		}
 		if next == nil {
@@ -139,6 +141,7 @@ func (s *Server) remember(e *Ended) {
 			// close time; the detection timestamp is only fleet sampling lag.
 			if e.Cwd == x.Cwd {
 				e.ProjectPath = firstNonEmpty(e.ProjectPath, x.ProjectPath)
+				e.WorkDir = firstNonEmpty(e.WorkDir, x.WorkDir)
 				if e.Git == nil {
 					e.Git = x.Git
 				}
@@ -249,7 +252,7 @@ func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
 	if projectPath == "" && previous != nil && previous.Cwd == a.Cwd {
 		projectPath = previous.ProjectPath
 	}
-	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, ProjectPath: projectPath, Git: a.Git, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
+	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, ProjectPath: projectPath, WorkDir: a.WorkDir, Git: a.Git, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
 }
 
 func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
@@ -275,9 +278,12 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 	out := make([]*Ended, len(list))
 	for i, e := range list {
 		cp := *e
+		checkout := firstNonEmpty(cp.WorkDir, cp.Cwd)
 		if cp.Machine == "" {
-			cp.ProjectPath = firstNonEmpty(s.projectPath(cp.Cwd), cp.ProjectPath)
-			if git := s.sessionGitAt(cp.Cwd); git != nil {
+			if cp.WorkDir == "" {
+				cp.ProjectPath = firstNonEmpty(s.projectPath(cp.Cwd), cp.ProjectPath)
+			}
+			if git := s.sessionGitAt(checkout); git != nil {
 				cp.Git = git
 			}
 		} else {
@@ -286,7 +292,7 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 				git = cachedSessionGit(cp.Machine)
 				gitByMachine[cp.Machine] = git
 			}
-			if current := git[cp.Cwd]; current != nil {
+			if current := git[checkout]; current != nil {
 				cp.Git = current
 			}
 		}

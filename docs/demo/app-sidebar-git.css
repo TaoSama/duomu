@@ -27,6 +27,9 @@
 .session-git .git-branch.git-main { color: var(--git-branch-main); }
 .session-git .git-wt:not(.git-wt-icon, .git-main),
 .session-git .git-branch:not(.git-main) { min-width: calc(17px + 3ch); }
+/* A linked worktree named unlike its branch leads the subtitle. */
+.item .sub .sub-wt { display: inline-flex; vertical-align: top; max-width: 55%; color: var(--git-wt); }
+.item .sub .sub-wt svg { flex: none; width: 13px; height: 13px; margin: 0; align-self: center; color: currentColor; }
 .session-git .git-detached { color: var(--git-pr-draft); }
 .git-pr-open { color: var(--git-pr-open); }
 .git-pr-merged { color: var(--git-pr-merged); }

@@ -154,12 +154,25 @@ func cacheSessionGit[K comparable, V any](dst *map[K]V, key K, entry V) {
 }
 
 func readSessionGit(ctx context.Context, dir string) (*sessionGit, []sessionPRKey) {
-	raw, _, err := worktreeGit(ctx, dir, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir", "--show-toplevel")
+	// --path-format needs Git 2.31; older Git prints --git-common-dir
+	// relative to dir.
+	raw, _, err := worktreeGit(ctx, dir, "rev-parse", "--absolute-git-dir", "--git-common-dir", "--show-toplevel")
 	if err != nil {
 		return nil, nil
 	}
 	parts := strings.SplitN(raw, "\n", 3)
-	git := &sessionGit{MainWorktree: parts[0] == parts[1], Worktree: filepath.Base(parts[2])}
+	if len(parts) != 3 {
+		return nil, nil
+	}
+	common := checkoutGitPath(dir, parts[1])
+	main := parts[0] == common
+	if !main {
+		// dir may name the checkout through a symlink that --absolute-git-dir resolved.
+		a, errA := filepath.EvalSymlinks(parts[0])
+		b, errB := filepath.EvalSymlinks(common)
+		main = errA == nil && errB == nil && a == b
+	}
+	git := &sessionGit{MainWorktree: main, Worktree: filepath.Base(parts[2])}
 	if git.MainWorktree {
 		git.Worktree = "main"
 	}

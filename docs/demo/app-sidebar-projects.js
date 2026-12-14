@@ -102,6 +102,8 @@ collieApp.register(function* (shared) {
   }
   // A worktree session lives below its repository and folds under it.
   const isDerivedRow = (row) => {
+    // A session that moved into a checkout is grouped by its repository.
+    if (row.workDir) return row.workDir !== (row.projectPath || row.workDir);
     const cwd = String(row.cwd || "").replace(/\/+$/, "");
     return !!cwd && cwd !== shared.repoOf(cwd);
   };
