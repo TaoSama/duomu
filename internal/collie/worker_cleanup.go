@@ -85,7 +85,9 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 		return session, workerPaneInUse(pane, "存在未发送草稿")
 	case background != "":
 		return session, workerPaneInUse(pane, background)
-	case w.Background != nil:
+	case w.Background != nil && w.Background.Hash != "":
+		// Only a footer seen earlier counts: every finished turn parks a short
+		// settle wait before any footer is observed.
 		return session, workerPaneInUse(pane, "存在后台任务")
 	case kind == "agy" && agyTermsPage(plain):
 		// Onboarding precedes the composer. Close without sending keys to it.

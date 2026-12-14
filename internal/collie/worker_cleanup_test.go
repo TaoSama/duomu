@@ -479,3 +479,30 @@ func TestWorkerStopUsesCorrectedCodexSession(t *testing.T) {
 		}
 	}
 }
+
+func TestStopWorkerDuringTurnSettleOnlyKeepsObservedBackground(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hash string
+		keep bool
+	}{
+		{"settle wait without a footer", "", false},
+		{"footer seen before the hint covered it", "bg-1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			now := time.Now()
+			w := &Worker{Name: "job", Kind: "claude", Status: "done", Thread: mainThread, WorkspaceID: "w-job",
+				Background: &workerBackgroundWait{Hash: tc.hash, Since: now, clearAt: now}}
+			w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+			f.panes[w.PaneID].status, f.panes[w.PaneID].screen = "done", workerIdleScreen(w.Kind)
+			sp.st.Workers[w.Name] = w
+
+			err := sp.s.stopWorker(t.Context(), w.Name)
+			if kept := err != nil; kept != tc.keep || w.Stopped == tc.keep {
+				t.Fatalf("stop = %v, stopped = %v, want kept %v", err, w.Stopped, tc.keep)
+			}
+		})
+	}
+}
