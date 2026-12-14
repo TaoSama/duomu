@@ -212,9 +212,14 @@
 }
 
 /* 需要你 leads with a small hand in the attention color */
-/* every group title starts its text at the same place: a 16px icon slot and
-   an 8px gap, like the project folder (the 13px state icons center in it) */
+/* every head in the list sits on the rows' grid: its icon centers in the
+   26px glyph column and its name starts where the row titles do, so a pinned
+   project under pinned sessions keeps one line (the 13px state icons and the
+   16px folder both center in that column) */
+#side-groups .group > summary h2 > .gico { width: 26px; margin-right: 10px; }
 .group h2 .grp-ico { align-self: center; width: 16px; height: 13px; margin: -2px 8px -2px 0; }
+/* 置顶's pin is filled like a pinned row's, so it reads as a pushpin */
+.group h2 .grp-ico .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
 /* only 需要你 takes the alert color; the other group icons stay quiet */
 .group h2 .grp-ico.grp-attn { color: var(--attn); }
 

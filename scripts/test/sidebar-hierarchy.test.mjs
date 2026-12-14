@@ -23,8 +23,20 @@ test("a pinned project's leader child shows once, under its parent, and counts o
   assert.equal(rowCount(html, "p-kid"), 1, "the child is not repeated as a top-level row");
   const pinned = html.slice(html.indexOf('data-fold="status:pinned"'));
   assert.match(pinned, /data-fold="p:\nweb"/);
-  // 置顶 counts sessions: root and p-x (the child sits in the root's tree).
-  assert.match(pinned, /<span class="gname">置顶<\/span><span class="count">2<\/span>/);
+  // 置顶 counts the project once, not the sessions inside it.
+  assert.match(pinned, /<span class="gname">置顶<\/span><span class="count">1<\/span>/);
+});
+
+test("置顶 counts each pinned session and each pinned project once", () => {
+  for (const sideView of ["all", "status"]) {
+    const rt = pinWeb(createRuntime({ sideView, agents: leaderAgents, leaders, marks: { "|claude|s-p-y": { pinned: true } } }));
+    const html = rt.render();
+    const pinned = html.slice(html.indexOf('data-fold="status:pinned"'));
+    assert.match(pinned, /data-fold="p:\nweb"/, `${sideView}: the project is pinned`);
+    assert.match(pinned, /data-row="p-y"/, `${sideView}: so is a session from another project`);
+    // One session plus one project of three sessions reads 2, not 4.
+    assert.match(pinned, /<span class="gname">置顶<\/span><span class="count">2<\/span>/, sideView);
+  }
 });
 
 test("置顶 holding only projects closes with a rule and leaves no empty list", () => {
@@ -120,6 +132,18 @@ test("load-more and the git line start where row text does, on a foldable too", 
   for (const [file, rule] of [["app-sidebar-projects.css", /\.proj-act-btn\.on \{ color: var\(--pin-accent\); \}/], ["app-session-states.css", /\.row-act\.pin-act\.on \{ color: var\(--pin-accent\); \}/]]) {
     assert.match(readWeb(file), rule, `${file}: a pinned pin uses the pinned accent`);
   }
+});
+
+test("group heads sit on the rows' grid and unread rows carry no rail", () => {
+  const projects = readWeb("app-sidebar-projects.css");
+  // A head icon takes the 26px glyph column and the 10px gap, like a row.
+  assert.match(projects, /#side-groups \.group > summary h2 > \.gico \{ width: 26px; margin-right: 10px; \}/);
+  assert.match(projects, /\.group h2 \.grp-ico \.pin-body \{ fill:/, "置顶's pin is filled like a pinned row's");
+  assert.match(readWeb("app-layout.css"), /padding: 0 var\(--row-px\) 6px; list-style: none;/);
+  assert.match(readWeb("app-sidebar-lark-tasks.css"), /\.lark-task-fold \.src-logo \{[^}]*margin: 0 9px 0 5px;/);
+  const states = readWeb("app-session-states.css");
+  assert.match(states, /\.list \.status-sublabel \{[^}]*padding: 8px var\(--row-px\) 3px calc\(var\(--row-px\) \+ 36px\)/);
+  assert.doesNotMatch(states, /\.status-unread::before/);
 });
 
 test("a pinned project emptied by its leader child moving away is dropped, and 置顶 with it", () => {

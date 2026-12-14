@@ -157,15 +157,9 @@
 .srow:focus-within > .item { padding-right: var(--row-acts-w); }
 .srow:has(> .item.active) > .row-acts,
 .srow:focus-within > .row-acts { opacity: 1; pointer-events: auto; }
-/* status view merged unread & running stream: quiet 2px unread rail */
-.item.status-unread {
-  position: relative;
-  background: color-mix(in srgb, var(--fg) 3%, transparent);
-}
-.item.status-unread::before {
-  content: ""; position: absolute; left: 0; top: 4px; bottom: 4px; width: 2px;
-  border-radius: 1px; background: var(--fg); pointer-events: none;
-}
+/* status view merged unread & running stream: unread reads from a faint
+   tint and the bold name, with no rail at the edge */
+.item.status-unread { background: color-mix(in srgb, var(--fg) 3%, transparent); }
 .item.status-unread:hover,
 .srow:hover > .item.status-unread { background: var(--bg-3); }
 .item.status-unread.active,
@@ -175,7 +169,8 @@
   list-style: none;
   font-size: var(--fs-tiny); font-weight: var(--fw-medium); letter-spacing: var(--ls-caps);
   color: var(--t-meta);
-  padding: 8px 10px 3px;
+  /* the label starts where the row titles and group names do */
+  padding: 8px var(--row-px) 3px calc(var(--row-px) + 36px);
   margin: 4px 0 1px;
   border-top: var(--bw) solid var(--line);
   user-select: none;

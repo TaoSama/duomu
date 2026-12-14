@@ -212,6 +212,49 @@ test("置顶 reads as one block, the right edge lines up and the archive head st
   }
 });
 
+test("heads, rows and sub-labels share one icon column and one text column", { skip: !executablePath }, async () => {
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });
+  try {
+    for (const size of SIZES) {
+      const { context, page } = await openDemo(browser, size);
+      await view(page, "all");
+      await page.evaluate(() => document.querySelector("#side-groups .proj-act-btn[data-proj-pin]").click());
+      await page.waitForTimeout(150);
+      await page.evaluate(() => document.querySelector("#side-groups > .group.proj:not(.lark-task-fold) .srow .pin-act:not(.on)").click());
+      await page.waitForTimeout(150);
+      for (const v of ["all", "status"]) {
+        await view(page, v);
+        await page.waitForTimeout(150);
+        const m = await page.evaluate(() => {
+          const r = (el) => el.getBoundingClientRect();
+          const mid = (el) => Math.round(r(el).left + r(el).width / 2);
+          const shown = (sel) => [...document.querySelectorAll(sel)].filter((el) => el.checkVisibility());
+          const icons = shown("#side-groups .group > summary h2 > :is(.gico, .src-logo)").map(mid);
+          const glyphs = shown("#side-groups .item .glyph").map(mid);
+          const texts = [...shown("#side-groups .group > summary .gname"), ...shown("#side-groups .status-sublabel")]
+            .map((el) => Math.round(r(el).left + parseFloat(getComputedStyle(el).paddingLeft)));
+          const names = shown("#side-groups .item .body").map((el) => Math.round(r(el).left));
+          const pinned = document.querySelector('#side-groups > .group[data-fold="status:pinned"]');
+          const direct = pinned.querySelectorAll(":scope > ul > li .item").length;
+          const projects = pinned.querySelectorAll(":scope > .group.proj").length;
+          const rails = shown("#side-groups .item.status-unread").map((el) => getComputedStyle(el, "::before").content);
+          return { icons, glyphs, texts, names, count: pinned.querySelector(":scope > summary .count").textContent, direct, projects, rails };
+        });
+        const tag = `${size[0]} ${v}`;
+        assert.equal(new Set([...m.icons, ...m.glyphs]).size, 1, `${tag}: every head icon centers on the row glyph column (${m.icons} / ${[...new Set(m.glyphs)]})`);
+        assert.equal(new Set([...m.texts, ...m.names]).size, 1, `${tag}: head names and sub-labels start where row titles do (${m.texts} / ${[...new Set(m.names)]})`);
+        assert.ok(m.projects >= 1 && m.direct >= 1, `${tag}: 置顶 holds a session and a project`);
+        assert.equal(m.count, String(m.direct + m.projects), `${tag}: a pinned project counts once`);
+        assert.ok(m.rails.every((c) => c === "none"), `${tag}: unread rows have no rail`);
+      }
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});
+
 test("select-all picks only the rows on screen", { skip: !executablePath }, async () => {
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.launch({ executablePath, headless: true, args: ["--no-sandbox"] });

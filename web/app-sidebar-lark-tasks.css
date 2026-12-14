@@ -12,7 +12,9 @@
   height: 16px;
   flex: none;
   align-self: center;
-  margin-right: 2px; /* with the title's 6px gap, the same 8px every group icon keeps */
+  /* centered in the rows' 26px glyph column; with the title's 6px gap the
+     name starts where every group name and row title does */
+  margin: 0 9px 0 5px;
 }
 
 /* Reconnect state: amber means "recovering", not an error. It only appears

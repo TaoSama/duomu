@@ -72,7 +72,7 @@
 .group { margin-top: 14px; }
 .group h2, .group > :is(summary, .group-label) {
   font-size: var(--fs-group); font-weight: var(--fw-group); text-transform: var(--tt-group); letter-spacing: calc(var(--ls-caps) * 2);
-  color: var(--t-group); margin: 0; padding: 0 10px 6px; list-style: none;
+  color: var(--t-group); margin: 0; padding: 0 var(--row-px) 6px; list-style: none;
 }
 .group > summary { cursor: pointer; }
 .side[data-side-view="status"] .group > summary:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; border-radius: calc(6px * var(--round)); }

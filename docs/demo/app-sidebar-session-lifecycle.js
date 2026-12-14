@@ -681,8 +681,9 @@ collieApp.register(function* (shared) {
       // A searched group with hits shows them; the archive pages keep their fold.
       const folded = cold ? stored : foldOf(fk, stored, query);
       const busy = !mergedStatus && g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
+      // A pinned project counts as one entry in 置顶, however many sessions it holds.
       const pinnedProjects = g.projects || [];
-      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.reduce((n, p) => n + p.rows.length, 0) || "");
+      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.length || "");
       const archived = g.key === "archived";
       const archiveAction = archived && (g.total || count)
         ? `<button type="button" class="archive-delete-action" data-archive-delete>${(0, shared.esc)(globalThis.CollieI18n?.t("side.deleteAllArchived") ?? "删除全部归档")}</button>` : "";
