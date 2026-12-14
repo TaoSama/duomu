@@ -646,10 +646,10 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 
 // addTimerDurable persists a timer atomically to SQLite and appends it to sp.st.Timers.
 func (sp *Super) addTimerDurable(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp) (*Timer, error) {
-	return sp.addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID, next, wakeOn, wakeRe, "")
+	return sp.addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID, next, wakeOn, wakeRe, "", "")
 }
 
-func (sp *Super) addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp, topic string) (*Timer, error) {
+func (sp *Super) addTimerDurableWithTopic(spec, thread, target, text, owner, zoneID string, next time.Time, wakeOn *WatchFilter, wakeRe *regexp.Regexp, topic, title string) (*Timer, error) {
 	now := sp.now()
 	if thread == "" {
 		thread = mainThread
@@ -663,6 +663,7 @@ func (sp *Super) addTimerDurableWithTopic(spec, thread, target, text, owner, zon
 		Thread:    thread,
 		Target:    target,
 		Topic:     cleanTopic(topic),
+		Title:     orStr(cleanTimerTitle(title), autoTimerTitle(text)),
 		Text:      text,
 		NextRun:   next,
 		Enabled:   true,

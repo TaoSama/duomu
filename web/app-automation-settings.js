@@ -462,7 +462,7 @@ collieApp.register(function* (shared) {
           shared.timerEditing = "";
           (0, shared.toast)(globalThis.CollieI18n?.t("tm.saved", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已保存：${(0, shared.describeSpec)(r.spec)}`);
         } else {
-          const body = { spec: r.spec, text: f.text.value, target: f.target.value, owner: "you", thread: f.channel?.value || "", ...(0, shared.timerTimezoneFields)(f) };
+          const body = { spec: r.spec, text: f.text.value, title: f.title_text?.value.trim() || "", target: f.target.value, owner: "you", thread: f.channel?.value || "", ...(0, shared.timerTimezoneFields)(f) };
           if (r.at) body.at = r.at;
           await (0, shared.api)("/api/super/timers", { body });
           (0, shared.toast)(globalThis.CollieI18n?.t("tm.added", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已添加：${(0, shared.describeSpec)(r.spec)}`);

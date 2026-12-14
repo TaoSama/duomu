@@ -512,7 +512,7 @@ func cliList(args []string) error {
 
 func cliTimer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie timer add|ls|rm …")
+		return fmt.Errorf("usage: collie timer add|ls|rm|title …")
 	}
 	switch args[0] {
 	case "ls", "list":
@@ -533,7 +533,7 @@ func cliTimer(args []string) error {
 			} else if t.LinkedWatchID != "" {
 				extra = " [watch:" + t.LinkedWatchID + "]"
 			}
-			fmt.Printf("%-5s %-18s %-18s → %s%s  %s\n", t.ID, t.Spec, state, orStr(t.Target, "router"), extra, clip(t.Text, 70))
+			fmt.Printf("%-5s %-18s %-18s → %s%s  「%s」 %s\n", t.ID, t.Spec, state, orStr(t.Target, "router"), extra, t.displayTitle(), clip(t.Text, 70))
 		}
 		return nil
 	case "rm", "delete":
@@ -541,11 +541,35 @@ func cliTimer(args []string) error {
 			return fmt.Errorf("usage: collie timer rm <id>")
 		}
 		return cliPostResult("/api/super/timers/"+args[1]+"/delete", nil)
+	case "title":
+		// Only the title changes; an empty one is derived from the text again.
+		if len(args) < 2 || len(args) > 3 {
+			return fmt.Errorf("usage: collie timer title <id> [<title>]")
+		}
+		title := ""
+		if len(args) == 3 {
+			title = args[2]
+		}
+		b, err := cliCall(http.MethodPost, "/api/super/timers/"+url.PathEscape(args[1]), map[string]any{"title": title})
+		if err != nil {
+			return err
+		}
+		// A hub from before titles ignores the field and still answers 200.
+		var saved Timer
+		if err := json.Unmarshal(b, &saved); err != nil {
+			return fmt.Errorf("timer title: unexpected hub response: %w", err)
+		}
+		if saved.Title == "" {
+			return fmt.Errorf("timer title: the hub did not save the title (upgrade the hub to a version with timer titles)")
+		}
+		printResult(b)
+		return nil
 	case "add":
 		fs := flag.NewFlagSet("timer add", flag.ExitOnError)
 		thread := fs.String("thread", mainThread, "thread the timer fires into")
 		to := fs.String("to", "", "worker to wake (default: router)")
 		topic := fs.String("topic", "", "topic kept active until a one-shot timer fires")
+		title := fs.String("title", "", "short title naming the timer's purpose (default: derived from the text)")
 		wakeOn := fs.String("wake-on", "", "wake early on matching external reply (ext:<ext>:<chat>[#<topic>], <ext>:<chat>, or channel)")
 		var wakeChats flagList
 		fs.Var(&wakeChats, "wake-chat", "chat id/conv id for --wake-on (repeatable)")
@@ -562,7 +586,7 @@ func cliTimer(args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] [--topic TITLE] [--wake-on TARGET] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
+			return fmt.Errorf(`usage: collie timer add [--title TITLE] [--thread T] [--to worker] [--topic TITLE] [--wake-on TARGET] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
 		}
 		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 		if err != nil {
@@ -571,6 +595,9 @@ func cliTimer(args []string) error {
 		body := map[string]any{"spec": fs.Arg(0), "text": t, "thread": *thread, "target": *to, "owner": by()}
 		if tp := cleanTopic(*topic); tp != "" {
 			body["topic"] = tp
+		}
+		if tt := cleanTimerTitle(*title); tt != "" {
+			body["title"] = tt
 		}
 		hasWake := strings.TrimSpace(*wakeOn) != "" || len(wakeChats) > 0 || strings.TrimSpace(*wakeTopic) != "" ||
 			strings.TrimSpace(*wakeScope) != "" || len(wakeFrom) > 0 || len(wakeKeywords) > 0 ||

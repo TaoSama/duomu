@@ -9,6 +9,7 @@ import "net/http"
 type timerIfMatch struct {
 	Spec     *string `json:"spec"`
 	Timezone *string `json:"timezone"` // the zone the spec runs in
+	Title    *string `json:"title"`
 	Text     *string `json:"text"`
 	Target   *string `json:"target"`
 	Thread   *string `json:"thread"`
@@ -28,6 +29,10 @@ func (m *timerIfMatch) changed(t *Timer) []string {
 	if m.Timezone != nil && *m.Timezone != t.Timezone {
 		fields = append(fields, "timezone")
 	}
+	// Clients only ever see the displayed title, derived for untitled timers.
+	if m.Title != nil && *m.Title != t.displayTitle() {
+		fields = append(fields, "title")
+	}
 	if m.Text != nil && *m.Text != t.Text {
 		fields = append(fields, "text")
 	}
@@ -41,6 +46,7 @@ func (m *timerIfMatch) changed(t *Timer) []string {
 }
 
 func writeTimerChanged(w http.ResponseWriter, fields []string, current Timer) {
+	current.Title = current.displayTitle()
 	writeJSON(w, http.StatusConflict, map[string]any{
 		"error": "这条定时任务已在别处修改", "code": timerChangedCode, "fields": fields, "timer": current,
 	})

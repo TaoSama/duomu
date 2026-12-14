@@ -105,6 +105,9 @@
 .form .tm-text { display: flex; align-items: flex-start; gap: 12px; }
 .tm-text .tm-lab { line-height: var(--lh-ui); padding-top: 7px; }
 .tm-text textarea { flex: 1; min-width: 0; }
+.tm-text input[name="title_text"] { flex: 1; min-width: 0; }
+.form .tm-title-field { align-items: center; }
+.tm-title-field .tm-lab { padding-top: 0; }
 .tm-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 2px; }
 .form .tm-target { display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; flex: none; }
 .tm-target .pick { max-width: min(240px, 58vw); }
@@ -117,7 +120,9 @@
   .tm-field, .form .tm-text { flex-direction: column; gap: 6px; }
   .tm-lab { width: auto; line-height: calc(var(--lh-ui) - 0.1); }
   .tm-text .tm-lab { padding-top: 0; }
-  .tm-text textarea { width: 100%; }
+  .tm-text textarea, .tm-text input[name="title_text"] { width: 100%; }
+  .tm-text input[name="title_text"] { flex: none; }
+  .form .tm-title-field { align-items: stretch; }
   .form .tm-target { gap: 8px; }
   .tm-foot > .btn, .tm-foot > .tm-submit-group { margin-left: auto; }
   .tm-sum { text-align: left; flex-basis: 100%; order: 3; }

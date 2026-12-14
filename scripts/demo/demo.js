@@ -541,7 +541,7 @@
     { id: "t31", source: "chat", thread: "chat:main", from: "you", action: "respond", status: "delivered", text: entries[0].text, at: ago(15), targets: ["collie"] },
     { id: "t32", source: "worker", thread: "chat:main", from: "release-notes", action: "respond", status: "delivered", text: "report from release-notes: CHANGELOG 已更新", at: ago(6), targets: ["collie"] },
     { id: "t33", source: "github", thread: "github:alex/shop-api#58", from: "octo-dev", action: "candidate", status: "delivered", text: "issue_comment: 分页最后一页有重复数据，能看一下吗？@collie", at: ago(40), targets: ["collie"] },
-    { id: "t34", source: "timer", thread: "chat:main", from: "", action: "respond", status: "delivered", text: "每天 9 点：检查各个任务的进展，有卡住的告诉我", at: ago(60 * 3), targets: ["collie"] },
+    { id: "t34", source: "timer", thread: "chat:main", from: "tm1", title: "每日进展检查", action: "respond", status: "delivered", text: "每天 9 点：检查各个任务的进展，有卡住的告诉我", at: ago(60 * 3), targets: ["collie"] },
   ];
   const activityLogFact = (id, minutes, category, kind, severity, machine, session, summary, extra = {}) => ({
     id, at: ago(minutes), first_at: ago(minutes + 4), category, kind, severity, machine, session, summary,
@@ -627,11 +627,12 @@
     ],
   };
 
+  const demoTimerTitle = (text) => Array.from(String(text || "").split(/[，,。：:\n]/)[0].trim()).slice(0, 16).join("");
   const timers = [
-    { id: "tm1", spec: "weekdays 09:00", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
-    { id: "tm4", spec: "weekly tue,fri 10:10,16:10", text: "核对周中与周末前的测试回归进展", target: "", enabled: true, next_run: later(60 * 6), owner: "you" },
-    { id: "tm2", spec: "in 30m", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "collie" },
-    { id: "tm3", spec: "once 15:30", text: "生成发布验收摘要", target: "", enabled: false, last_run: ago(50), owner: "you" },
+    { id: "tm1", spec: "weekdays 09:00", title: "每日进展检查", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
+    { id: "tm4", spec: "weekly tue,fri 10:10,16:10", title: "测试回归核对", text: "核对周中与周末前的测试回归进展", target: "", enabled: true, next_run: later(60 * 6), owner: "you" },
+    { id: "tm2", spec: "in 30m", title: "订单分页复查", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "collie" },
+    { id: "tm3", spec: "once 15:30", title: "发布验收摘要", text: "生成发布验收摘要", target: "", enabled: false, last_run: ago(50), owner: "you" },
   ];
   const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
@@ -2046,7 +2047,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ watch: w });
     }
     if (p === "/api/super/timers") {
-      if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, text: body.text, target: body.target || "", thread: body.thread || "", enabled: true, next_run: later(60), owner: "you" });
+      if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, title: body.title || demoTimerTitle(body.text), text: body.text, target: body.target || "", thread: body.thread || "", enabled: true, next_run: later(60), owner: "you" });
       return json({ timers });
     }
     if (p.startsWith("/api/super/timers/") && method === "POST") {
@@ -2060,7 +2061,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const id = decodeURIComponent(rest);
       const item = timers.find((x) => x.id === id);
       if (!item) return json({ error: "no timer " + id }, 404);
-      item.spec = body.spec; item.text = body.text; item.target = body.target || ""; item.thread = body.thread || ""; item.enabled = true; item.next_run = later(60);
+      for (const k of ["spec", "text", "target", "thread"]) if (body[k] !== undefined) item[k] = body[k];
+      // An empty title is derived from the text again, like the hub does.
+      if (body.title !== undefined) item.title = body.title || demoTimerTitle(item.text);
+      if (body.spec !== undefined) { item.enabled = true; item.next_run = later(60); }
       return json(item);
     }
     if (p === "/api/super/decision") {

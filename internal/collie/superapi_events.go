@@ -31,7 +31,14 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 		}
 		ts = filtered
 	}
-	writeJSON(w, 200, map[string]any{"timers": sortedTimers(ts)})
+	sorted := sortedTimers(ts)
+	out := make([]Timer, len(sorted))
+	for i, t := range sorted {
+		// Timers saved before titles existed show the one derived from their text.
+		out[i] = *t
+		out[i].Title = t.displayTitle()
+	}
+	writeJSON(w, 200, map[string]any{"timers": out})
 }
 
 func sortedTimers(ts []*Timer) []*Timer {
@@ -152,6 +159,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		Thread   string       `json:"thread"`
 		Target   string       `json:"target"`
 		Topic    string       `json:"topic"`
+		Title    string       `json:"title"`
 		Owner    string       `json:"owner"`
 		Timezone string       `json:"timezone"`
 		TZOffset *int         `json:"tz_offset"`
@@ -190,7 +198,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		wakeOn, wakeRe = &norm, re
 	}
 	actionScope := s.promiseActionScope(r)
-	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic)
+	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic, body.Title)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
@@ -204,6 +212,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Spec     *string       `json:"spec"`
 		At       string        `json:"at"`
+		Title    *string       `json:"title"`
 		Text     *string       `json:"text"`
 		Thread   *string       `json:"thread"`
 		Target   *string       `json:"target"`
@@ -317,7 +326,14 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 				cp.Target = *body.Target
 			}
 			if body.Text != nil {
+				if body.Title == nil {
+					cp.Title = timerTitleAfterTextChange(cp.Title, cp.Text, *body.Text)
+				}
 				cp.Text = *body.Text
+			}
+			if body.Title != nil {
+				// An empty title asks for one derived from the text again.
+				cp.Title = orStr(cleanTimerTitle(*body.Title), autoTimerTitle(cp.Text))
 			}
 			if normWake != nil {
 				cp.WakeOn = normWake
@@ -357,6 +373,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 			*t = cp
 			sp.changed()
 			out := *t
+			out.Title = t.displayTitle()
 			sp.mu.Unlock()
 			writeJSON(w, 200, &out)
 			return

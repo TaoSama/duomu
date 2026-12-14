@@ -75,6 +75,7 @@ collieApp.register(function* (shared) {
       editId: form.dataset.editId || "",
       editThread: form.dataset.editThread || "",
       editText: form.dataset.editText ?? "",
+      editTitle: form.dataset.editTitle ?? "",
       editTarget: form.dataset.editTarget ?? "",
       editChannel: form.dataset.editChannel ?? "",
       editSchedule: form.dataset.editSchedule,
@@ -89,6 +90,7 @@ collieApp.register(function* (shared) {
       everyU: form.every_u?.value ?? "",
       at: form.at?.value ?? "",
       text: form.text?.value ?? "",
+      title: form.title_text?.value ?? "",
       target: form.target?.value ?? "",
       targetLabel: form.target?.selectedOptions?.[0]?.textContent || "",
       channel: form.channel?.value ?? "",
@@ -111,6 +113,7 @@ collieApp.register(function* (shared) {
     }
     if (form.at) form.at.value = snap.at;
     if (form.text) form.text.value = snap.text;
+    if (form.title_text) form.title_text.value = snap.title;
     (0, shared.setTimerSelect)?.(form.target, snap.target, snap.targetLabel);
     if (form.channel) {
       const lbl = form.channel.closest?.("label");
@@ -122,6 +125,7 @@ collieApp.register(function* (shared) {
       form.dataset.editId = snap.editId;
       form.dataset.editThread = snap.editThread;
       form.dataset.editText = snap.editText;
+      form.dataset.editTitle = snap.editTitle;
       form.dataset.editTarget = snap.editTarget;
       form.dataset.editChannel = snap.editChannel;
       if (snap.editSchedule !== undefined) form.dataset.editSchedule = snap.editSchedule;

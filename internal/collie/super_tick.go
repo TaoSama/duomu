@@ -212,17 +212,7 @@ func (sp *Super) tick(parent context.Context) {
 				sp.fireWatchTimerTimeoutLocked(t, now)
 				continue
 			}
-			at := now
-			t.LastRun = &at
-			t.advance(now)
-			// A firing main-thread timer is scheduled activity on its topic:
-			// reopen a manually closed topic before the trigger is queued. The
-			// marker is flushed with the state save; trigger delivery also writes
-			// the removal inside its own transaction (commitTriggerProgressLocked).
-			if isMainThread(t.Thread) {
-				sp.reopenManualCloseLocked(cleanTopic(t.Topic))
-			}
-			sp.ingestLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
+			sp.fireTimerLocked(t, now)
 		}
 	}
 	sp.housekeepWatchesLocked(now)
@@ -562,4 +552,23 @@ func (sp *Super) awayMachines(answered map[string]bool, now time.Time) map[strin
 		away[id] = now.Sub(since) < awayGrace
 	}
 	return away
+}
+
+// fireTimerLocked queues a due ordinary timer's event and schedules its next run.
+func (sp *Super) fireTimerLocked(t *Timer, now time.Time) {
+	at := now
+	t.LastRun = &at
+	t.advance(now)
+	// A firing main-thread timer is scheduled activity on its topic:
+	// reopen a manually closed topic before the trigger is queued. The
+	// marker is flushed with the state save; trigger delivery also writes
+	// the removal inside its own transaction (commitTriggerProgressLocked).
+	if isMainThread(t.Thread) {
+		sp.reopenManualCloseLocked(cleanTopic(t.Topic))
+	}
+	tr, th := sp.prepareTriggerLocked("timer", t.Thread, t.ID, t.Text, "", t.Target, t.ID)
+	if tr != nil {
+		tr.Title = t.displayTitle()
+	}
+	sp.publishTriggerLocked(tr, th)
 }

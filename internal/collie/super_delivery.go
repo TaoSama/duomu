@@ -211,6 +211,9 @@ func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, la
 			if t.From != "" {
 				fmt.Fprintf(&b, " · from %s", t.From)
 			}
+			if t.Title != "" {
+				fmt.Fprintf(&b, "「%s」", t.Title)
+			}
 			if topic := topics[t.ID]; topic != "" {
 				fmt.Fprintf(&b, " · [topic: %s]", topic)
 			}

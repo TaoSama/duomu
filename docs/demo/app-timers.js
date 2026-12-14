@@ -205,19 +205,20 @@ collieApp.register(function* (shared) {
       Object.assign(body, timerTimezoneFields(f));
     }
     if (f.text.value !== (f.dataset.editText ?? "")) body.text = f.text.value;
+    if (f.title_text && f.title_text.value.trim() !== (f.dataset.editTitle ?? "")) body.title = f.title_text.value.trim();
     const target = f.target?.value || "";
     if (target !== (f.dataset.editTarget ?? "")) body.target = target;
     if (f.channel && (f.channel.value || "") !== (f.dataset.editChannel ?? "")) body.thread = timerSubmitThread(f);
     // What this form opened with, for each field it changes: a save over
     // someone else's newer edit of the same field is refused, not silent.
-    const seen = { spec: f.dataset.preservedSpec, timezone: f.dataset.editTimezone, text: f.dataset.editText, target: f.dataset.matchTarget, thread: f.dataset.editThread };
+    const seen = { spec: f.dataset.preservedSpec, timezone: f.dataset.editTimezone, title: f.dataset.editTitle, text: f.dataset.editText, target: f.dataset.matchTarget, thread: f.dataset.editThread };
     const ifMatch = {};
     for (const k of Object.keys(seen)) if (k in body && seen[k] !== undefined) ifMatch[k] = seen[k];
     if (Object.keys(ifMatch).length) body.if_match = ifMatch;
     return body;
   }
   const TIMER_FIELD = {
-    spec: ["tm.fieldSpec", "时间"], timezone: ["tm.fieldTimezone", "时区"], text: ["tm.fieldText", "内容"],
+    spec: ["tm.fieldSpec", "时间"], timezone: ["tm.fieldTimezone", "时区"], title: ["tm.fieldTitle", "标题"], text: ["tm.fieldText", "内容"],
     target: ["tm.fieldTarget", "交给谁"], thread: ["tm.fieldThread", "发到哪里"],
   };
   const CONFLICT_VALUE_MAX = 60;
@@ -267,6 +268,7 @@ collieApp.register(function* (shared) {
     delete f.dataset.editId;
     delete f.dataset.editThread;
     delete f.dataset.editText;
+    delete f.dataset.editTitle;
     delete f.dataset.editTarget;
     delete f.dataset.matchTarget;
     delete f.dataset.editChannel;
@@ -284,6 +286,7 @@ collieApp.register(function* (shared) {
     (0, shared.syncPick)(f.every_u);
     f.at.value = localStamp(defaultSoon());
     f.text.value = "";
+    if (f.title_text) f.title_text.value = "";
     setTimerSelect(f.target, "");
     if (f.channel) {
       setTimerSelect(f.channel, "");
@@ -358,6 +361,8 @@ collieApp.register(function* (shared) {
     }
     f.text.value = t.text || "";
     f.dataset.editText = f.text.value;
+    if (f.title_text) f.title_text.value = t.title || "";
+    f.dataset.editTitle = t.title || "";
     setTimerSelect(f.target, t.target || "", t.target || "");
     f.dataset.editTarget = f.target?.value || "";
     f.dataset.matchTarget = t.target || "";
@@ -429,7 +434,7 @@ collieApp.register(function* (shared) {
     });
     const timerRow = (t) => `<li class="row" data-timer-id="${(0, shared.esc)(t.id)}">
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? (globalThis.CollieI18n?.t("tm.enabled") ?? "启用") : (globalThis.CollieI18n?.t("tm.ended") ?? "已结束")}</span>
-        <div><div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">${(0, shared.esc)(globalThis.CollieI18n?.t("tm.sendTo", { name: (0, shared.convName)(t.thread) }) ?? ("发到 " + (0, shared.convName)(t.thread)))}</span>` : ""}${t.enabled ? `<span>${globalThis.CollieI18n?.t("tm.nextRun", { time: (0, shared.sepTime)(t.next_run) }) ?? `下次 ${(0, shared.sepTime)(t.next_run)}`}</span>` : t.last_run ? `<span>${globalThis.CollieI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? (globalThis.CollieI18n?.t("tm.ownerYou") ?? "你设的") : (globalThis.CollieI18n?.t("tm.ownerOther", { who: (0, shared.esc)(t.owner) }) ?? ((0, shared.esc)(t.owner) + " 设的"))}</span>` : ""}</div>
+        <div>${t.title ? `<div class="tm-title">${(0, shared.esc)(t.title)}</div>` : ""}<div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">${(0, shared.esc)(globalThis.CollieI18n?.t("tm.sendTo", { name: (0, shared.convName)(t.thread) }) ?? ("发到 " + (0, shared.convName)(t.thread)))}</span>` : ""}${t.enabled ? `<span>${globalThis.CollieI18n?.t("tm.nextRun", { time: (0, shared.sepTime)(t.next_run) }) ?? `下次 ${(0, shared.sepTime)(t.next_run)}`}</span>` : t.last_run ? `<span>${globalThis.CollieI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? (globalThis.CollieI18n?.t("tm.ownerYou") ?? "你设的") : (globalThis.CollieI18n?.t("tm.ownerOther", { who: (0, shared.esc)(t.owner) }) ?? ((0, shared.esc)(t.owner) + " 设的"))}</span>` : ""}</div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
         <div class="tm-row-acts">${t.enabled ? `<button type="button" class="btn small" data-edit-timer="${(0, shared.esc)(t.id)}">${globalThis.CollieI18n?.t("mem.edit") ?? "编辑"}</button>` : ""}<button type="button" class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">${globalThis.CollieI18n?.t("mem.del") ?? "删除"}</button></div></li>`;
     return `<p class="panel-intro">${globalThis.CollieI18n?.t("tm.intro") ?? "到点会给 Collie（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Collie 自己也会设定时来跟进。"}</p>
@@ -453,6 +458,7 @@ collieApp.register(function* (shared) {
               <span class="tm-once" data-show="once"><input type="datetime-local" name="at" value="${localStamp(soon)}"><span class="tm-chips">${[[globalThis.CollieI18n?.t("tm.chip30m") ?? "30 分钟后", 30], [globalThis.CollieI18n?.t("tm.chip1h") ?? "1 小时后", 60], [globalThis.CollieI18n?.t("tm.chip9am") ?? "明早 9 点", "am"]].map(([l, v]) => `<button type="button" class="chip-btn" data-at="${v}">${l}</button>`).join("")}</span></span>
             </div>
           </div>
+          <label class="tm-text tm-title-field"><span class="tm-lab">${globalThis.CollieI18n?.t("tm.titleLabel") ?? "标题"}</span><input name="title_text" maxlength="40" autocomplete="off" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("tm.titlePh") ?? "不填就按内容自动生成")}"></label>
           <label class="tm-text"><span class="tm-lab">${globalThis.CollieI18n?.t("tm.sayLabel") ?? "说什么"}</span><textarea name="text" rows="2" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("tm.sayPh") ?? "例如：检查各个任务的进展，有卡住的告诉我")}" required></textarea></label>
           <div class="tm-foot">
             <label class="tm-target"${collieExt.timerChannels(shared.autoData.inbox) ? "" : " hidden"}><span class="tm-lab">${globalThis.CollieI18n?.t("tm.channelLabel") ?? "发到"}</span><select name="channel" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("tm.channelTitle") ?? "结果发到哪里")}"><option value="" data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("tm.collieChatSub") ?? "Collie 的对话")}">Collie</option>${collieExt.timerChannels(shared.autoData.inbox)}</select></label>
