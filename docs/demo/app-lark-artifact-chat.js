@@ -9,9 +9,9 @@
   "use strict";
   const reader = globalThis.collieLarkReader, C = globalThis.collieLarkCore;
   if (!reader || !C) return;
-  // App hooks: the open pane and external session, the larkx state fetch and
-  // translation. Without them session links stay plain links.
-  let app = { pane: () => "", external: () => "", fetchExtensions: null, tx: (key, zh) => zh };
+  // App hooks: the open pane and external session, the larkx state fetch, the
+  // link previews and translation. Without them session links stay plain links.
+  let app = { pane: () => "", external: () => "", fetchExtensions: null, cards: null, tx: (key, zh) => zh };
   function configure(hooks = {}) {
     app = { ...app, ...hooks };
     rescan();
@@ -77,6 +77,53 @@
     else msg.insertAdjacentHTML("beforeend", html);
   }
 
+  // Cards get the inbox's preview of their link from the Feishu extension,
+  // asked once per page; a failed ask is retried after a while.
+  const MAX_PREVIEWS = 20, PREVIEW_RETRY_MS = 60000; // the hub answers at most 20 links per ask
+  const previews = new Map(); // url -> link-card node, or null while asked or unavailable
+  const wanted = new Set();
+  let asking = false;
+  const cardsIn = (root) => root.querySelectorAll("a.reply-file-lark[data-lark-url]:not([data-lk-preview])");
+  function preview(msg) {
+    for (const a of cardsIn(msg)) {
+      const url = a.dataset.larkUrl;
+      if (previews.has(url)) C.paintLinkPreview(a, previews.get(url));
+      else wanted.add(url);
+    }
+  }
+  async function askPreviews() {
+    if (asking || !wanted.size || !app.cards) return;
+    asking = true;
+    const urls = [...wanted].slice(0, MAX_PREVIEWS);
+    for (const url of urls) {
+      wanted.delete(url);
+      previews.set(url, null);
+    }
+    try {
+      const res = await app.cards(urls);
+      for (const card of res?.cards || []) if (urls.includes(card.url)) previews.set(card.url, card);
+    } catch (err) {
+      console.warn("Feishu link previews unavailable", err);
+    }
+    // Links Feishu has not settled yet (not signed in, a failed or busy
+    // lookup) keep their cards as drawn and are asked again after a pause.
+    const unsettled = urls.filter((url) => previews.get(url) === null);
+    if (unsettled.length) {
+      setTimeout(() => {
+        for (const url of unsettled) if (previews.get(url) === null) previews.delete(url);
+        rescan();
+      }, PREVIEW_RETRY_MS);
+    }
+    asking = false;
+    for (const surface of document.querySelectorAll(SURFACES)) {
+      for (const a of cardsIn(surface)) {
+        const card = previews.get(a.dataset.larkUrl);
+        if (card) C.paintLinkPreview(a, card);
+      }
+    }
+    askPreviews();
+  }
+
   // Until the larkx state is known, the first Feishu link drawn asks for it.
   let stateAsked = false;
   function askState(msgs) {
@@ -94,7 +141,11 @@
     const msgs = [...pending].filter((msg) => msg.isConnected);
     pending.clear();
     askState(msgs);
-    msgs.forEach(enhance);
+    for (const msg of msgs) {
+      enhance(msg);
+      if (reader.readable() && sourceOf(msg)) preview(msg);
+    }
+    askPreviews();
   }
   function queue(msgs) {
     for (const msg of msgs) pending.add(msg);
@@ -113,6 +164,8 @@
     const msgs = [];
     for (const record of records) {
       const inside = (record.target.nodeType === 1 ? record.target : record.target.parentElement)?.closest(".msg.assistant");
+      // A painted card preview changes no links.
+      if (inside && record.target.closest?.("a.reply-file-lark")) continue;
       if (inside) {
         // Adding or removing our own cards needs no new pass.
         const nodes = [...record.addedNodes, ...record.removedNodes];

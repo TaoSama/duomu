@@ -226,6 +226,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeArchiveSizePath, s.nodeArchiveSize)
 	mux.HandleFunc("POST "+nodeArchiveDeletePath, s.nodeArchiveDelete)
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
+	mux.HandleFunc("POST "+nodeLarkReadPath, s.nodeLarkReadHandler)
 	mux.HandleFunc("POST "+leaderProgressRoute+"{pane}", s.nodeLeaderProgress)
 	mux.HandleFunc("GET "+nodeResourcesPath, s.nodeResources)
 	mux.HandleFunc("POST "+nodeOOMAdjPath, s.nodeOOMAdj)

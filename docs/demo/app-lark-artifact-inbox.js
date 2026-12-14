@@ -30,6 +30,7 @@ collieApp.register(function* (shared) {
     pane: () => shared.current || "",
     external: () => shared.extCur || "",
     fetchExtensions: () => (0, shared.fetchAuto)("ext"),
+    cards: (urls) => (0, shared.api)("/api/super/lark-artifact/cards", { body: { urls } }),
     tx: shared.tx,
   });
   reader.setMessageLocator(locateMessage);

@@ -264,6 +264,8 @@
   list-style: none;
 }
 .msg .reply-files > li { min-width: 0; max-width: 100%; margin: 0; padding: 0; }
+/* Feishu links are the inbox's link-card (inbox-message.css), sized for the chat column. */
+.msg .reply-files > li > .im-link-card { box-sizing: border-box; width: min(420px, 100%); }
 .msg a.reply-file {
   display: flex;
   align-items: center;
@@ -291,8 +293,7 @@
   color: var(--t-meta);
 }
 .reply-files:has(> li + li) .reply-file-machine { display: none; }
-.reply-file > .ico, .reply-file > .lark-doc-icon { flex: none; width: 15px; height: 15px; }
-.reply-file > .ico { color: var(--t-icon); }
+.reply-file > .ico { flex: none; width: 15px; height: 15px; color: var(--t-icon); }
 .reply-file > .reply-file-open { width: 13px; height: 13px; transition: color .15s, transform .15s; }
 .reply-file:is(:hover, :focus-visible) > .reply-file-open { color: var(--fg); transform: translate(1px, -1px); }
 

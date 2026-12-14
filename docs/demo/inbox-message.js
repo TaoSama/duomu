@@ -112,7 +112,8 @@
     return external(url, body, "im-rich-link");
   }
 
-  function renderLinkCard(n) {
+  // The card's inside; chat artifact cards (app-lark-artifact-core.js) wrap it in their own link.
+  function linkCardBody(n) {
     const url = httpURL(n.url);
     const spec = Object.hasOwn(LINK_TYPES, n.tone) ? LINK_TYPES[n.tone] : ["globe", "info"];
     const [icoName, accent] = spec;
@@ -124,7 +125,12 @@
     const meta = metaParts.length || tags
       ? `<span class="im-link-meta">${metaParts.join("")}${tags}</span>`
       : "";
-    const inner = `<span class="im-link-ico" data-accent="${accent}">${ico}</span><span class="im-link-body"><strong class="im-link-title">${title}</strong>${meta}</span>${url ? extIco : ""}`;
+    return `<span class="im-link-ico" data-accent="${accent}">${ico}</span><span class="im-link-body"><strong class="im-link-title">${title}</strong>${meta}</span>${url ? extIco : ""}`;
+  }
+
+  function renderLinkCard(n) {
+    const url = httpURL(n.url);
+    const inner = linkCardBody(n);
     return url ? external(url, inner, "im-link-card") : `<span class="im-link-card">${inner}</span>`;
   }
 
@@ -458,5 +464,5 @@
   const legacyPreview = (text) => String(text || "").replace(
     /^(.*?\[(?:日历|分享日程|卡片|飞书消息)\])\s+[\[{].*$/s, "$1",
   );
-  window.collieInboxMessage = { render, plainText, legacyPreview, forwardView, mention };
+  window.collieInboxMessage = { render, plainText, legacyPreview, forwardView, mention, linkCardBody };
 })();

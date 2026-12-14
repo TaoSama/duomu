@@ -1,6 +1,15 @@
 package extproto
 
-const MInboxLarkDoc = "connector.inbox.lark_doc"
+const (
+	MInboxLarkDoc  = "connector.inbox.lark_doc"
+	MLarkLinkCards = "connector.lark.link_cards"
+)
+
+// LarkLinkCardsRequest asks for the inbox preview of Feishu links shown in chat.
+type LarkLinkCardsRequest struct {
+	Contribution
+	URLs []string `json:"urls"`
+}
 
 type LarkDocSource struct {
 	Account string `json:"account"`

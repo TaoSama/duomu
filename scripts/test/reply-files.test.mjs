@@ -157,6 +157,8 @@ test("Feishu link attachments render as file cards for the Feishu reader", () =>
   context.collieIcons = context.window.collieIcons;
   load("lark-doc-icons.js");
   context.collieLarkDocIcons = context.window.collieLarkDocIcons;
+  load("inbox-message.js");
+  context.collieInboxMessage = context.window.collieInboxMessage;
   load("app-lark-artifact-core.js");
   load("app-file-fetch.js");
   load("app-file-feedback-message-actions.js");
@@ -169,14 +171,14 @@ test("Feishu link attachments render as file cards for the Feishu reader", () =>
   ] }, {});
   const cards = [...html.matchAll(/<li>(<a [^]*?<\/a>)<\/li>/g)].map(([, card]) => card);
   assert.equal(cards.length, 3);
-  assert.match(cards[0], /^<a class="reply-file reply-file-lark" href="https:\/\/team\.feishu\.cn\/docx\/doc1\?from=chat&amp;a=1" target="_blank" rel="noopener noreferrer" data-lark-url="[^"]+" data-lark-kind="docx"/);
+  // The inbox's link card, titled by the message until the preview arrives.
+  assert.match(cards[0], /^<a class="im-link-card reply-file-lark" href="https:\/\/team\.feishu\.cn\/docx\/doc1\?from=chat&amp;a=1" target="_blank" rel="noopener noreferrer" data-lark-url="[^"]+" data-lark-kind="docx"/);
   assert.ok(cards[0].includes(context.collieLarkDocIcons.svg("docx")));
-  assert.ok(cards[0].includes('<span class="reply-file-name">飞书文档</span>'));
-  assert.doesNotMatch(cards[0], /reply-file-meta|fpath|data-path/);
-  assert.ok(cards[1].includes('<span class="reply-file-name">周报 &quot;&lt;b&gt;&quot;</span>'));
-  assert.ok(cards[1].includes('<span class="reply-file-meta" aria-hidden="true">飞书电子表格</span>'));
+  assert.ok(cards[0].includes('<strong class="im-link-title">飞书文档</strong>'));
+  assert.doesNotMatch(cards[0], /im-link-meta|fpath|data-path|data-lark-title/);
+  assert.ok(cards[1].includes('<strong class="im-link-title">周报 &quot;&lt;b&gt;&quot;</strong>'));
+  assert.ok(cards[1].includes('<span class="im-link-meta"><span class="im-link-seg">飞书电子表格</span></span>'));
   assert.match(cards[1], /data-lark-title="周报 &quot;&lt;b&gt;&quot;"/);
-  assert.doesNotMatch(cards[0], /data-lark-title/);
   assert.ok(cards[1].includes(context.collieLarkDocIcons.svg("sheet")));
   assert.match(cards[2], /^<a class="fpath reply-file"/);
 });

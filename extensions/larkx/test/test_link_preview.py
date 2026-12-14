@@ -190,3 +190,68 @@ class LinkPreviewTest(unittest.TestCase):
                     wait_for_previews(inbox)
                     self.assertEqual(lookups, [URL, URL])
                     self.assertIn("补齐的标题", inbox.recent(CHAT)[0]["preview"])
+
+
+class LinkCardsTest(unittest.TestCase):
+    """Chat artifact cards get the inbox preview for a link outside any message."""
+
+    def setUp(self):
+        self.feishu = lark.Feishu(U, "feishu", lambda _: None)
+        self.feishu.user_name = lambda *_: "示例用户"
+        self.addCleanup(self.feishu.logout)
+
+    def test_cards_resolve_once_and_match_the_inbox_link_card(self):
+        client = Client("升级指南", wire_message(URL, "200"))
+        api = client.api
+
+        def doc_api(method, params):
+            if method == "docs.PullDocByURLsRequest":
+                client.lookups.extend(params["urls"])
+                return {"docs": {URL: {"name": "升级指南", "docType": 22, "ownerName": "示例用户",
+                                       "updateTime": 1795700000}},
+                        "noPermUrls": [OTHER]}
+            return api(method, params)
+
+        client.api = doc_api
+        sign_in(self.feishu, client, "1")
+        cards = self.feishu.link_cards([URL, "https://example.com/docx/x", URL, OTHER])["cards"]
+        self.assertEqual([c["url"] for c in cards], [URL, OTHER])
+        self.assertEqual(cards[0], {"kind": "link-card", "url": URL, "text": "升级指南", "tone": "docx",
+                                    "name": "飞书文档", "meta": "示例用户",
+                                    "updated_at": "2026-11-26T13:33:20Z", "resolved": True})
+        self.assertEqual((cards[1]["text"], cards[1]["resolved"]), ("飞书文档（无权限访问）", False))
+        self.feishu.link_cards([URL, OTHER])
+        self.assertEqual(client.lookups, [URL, OTHER], "cached for the inbox and later cards")
+
+    def test_cards_need_a_sign_in(self):
+        with self.assertRaises(Exception) as caught:
+            self.feishu.link_cards([URL])
+        self.assertEqual(getattr(caught.exception, "code", ""), "not_signed_in")
+
+    def test_unsettled_lookups_are_left_out_for_a_later_ask(self):
+        client = Client("升级指南", wire_message(URL, "200"))
+        api = client.api
+        answers = [OSError("gateway unavailable"), {}]
+
+        def doc_api(method, params):
+            if method == "docs.PullDocByURLsRequest":
+                answer = answers.pop(0) if answers else None
+                if isinstance(answer, Exception):
+                    raise answer
+                if answer is not None:
+                    return answer
+            return api(method, params)
+
+        client.api = doc_api
+        sign_in(self.feishu, client, "1")
+        previews = self.feishu._link_previews
+        self.assertEqual(self.feishu.link_cards([URL])["cards"], [], "a failed lookup")
+        previews.cache = link_preview.LinkCache()
+        self.assertEqual(self.feishu.link_cards([URL])["cards"], [], "an empty answer")
+        previews.cache = link_preview.LinkCache()
+        with previews._lock:
+            previews._pending.add(link_preview._cache_key(URL))
+        self.assertEqual(self.feishu.link_cards([URL])["cards"], [], "in flight for the inbox")
+        with previews._lock:
+            previews._pending.clear()
+        self.assertEqual([c["text"] for c in self.feishu.link_cards([URL])["cards"]], ["升级指南"])
