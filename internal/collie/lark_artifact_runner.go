@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 )
@@ -37,6 +38,18 @@ var larkReadFlags = map[[2]string]map[string]string{
 		"--max-chars": larkCellsMaxChars, "--jq": larkCellsJQ},
 	{"sheets", "+filter-list"}:  {"--url": "", "--sheet-id": ""},
 	{"contact", "+search-user"}: {"--user-ids": "", "--lang": "", "--page-size": larkPeoplePage},
+}
+
+// larkReadValues narrows free-form values further for the reads whose
+// values the hub builds from IDs rather than from a share link.
+var larkReadValues = map[[2]string]map[string]func(string) bool{
+	{"contact", "+search-user"}: {
+		"--user-ids": func(v string) bool {
+			ids := strings.Split(v, ",")
+			return len(ids) <= maxLarkLookupUsers && !slices.ContainsFunc(ids, func(id string) bool { return !larkUserID.MatchString(id) })
+		},
+		"--lang": func(v string) bool { return v == "en_us" || v == "zh_cn" },
+	},
 }
 
 // larkReadIdentity: every read is the user's own OAuth, answered as JSON.
@@ -81,10 +94,12 @@ func larkReadAllowed(args []string) bool {
 	if len(args) < 2 || len(args)%2 != 0 {
 		return false
 	}
-	flags, ok := larkReadFlags[[2]string{args[0], args[1]}]
+	read := [2]string{args[0], args[1]}
+	flags, ok := larkReadFlags[read]
 	if !ok {
 		return false
 	}
+	values := larkReadValues[read]
 	seen := map[string]bool{}
 	for i := 2; i < len(args); i += 2 {
 		name, value := args[i], args[i+1]
@@ -92,7 +107,8 @@ func larkReadAllowed(args []string) bool {
 		if !ok {
 			want, ok = larkReadIdentity[name]
 		}
-		if !ok || seen[name] || value == "" || strings.HasPrefix(value, "-") || want != "" && value != want {
+		if !ok || seen[name] || value == "" || strings.HasPrefix(value, "-") || want != "" && value != want ||
+			values[name] != nil && !values[name](value) {
 			return false
 		}
 		seen[name] = true

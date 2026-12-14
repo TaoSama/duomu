@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +40,10 @@ func TestLarkAPIReadsAllowOnlyTheReadersLookups(t *testing.T) {
 		{"api", "DELETE", "/open-apis/im/v1/chats/oc_abc123"},
 		{"api", "GET", "/open-apis/contact/v3/users/ou_1"},
 		{"contact", "+search-user", "--user-ids", "ou_1", "--page-size", "20"},
+		{"contact", "+search-user", "--user-ids", "ou_1", "--lang", "fr_fr", "--page-size", "30"},
+		{"contact", "+search-user", "--user-ids", "ou_1,oc_2", "--lang", "en_us", "--page-size", "30"},
+		{"contact", "+search-user", "--user-ids", strings.Repeat("ou_1,", 30) + "ou_1", "--lang", "en_us", "--page-size", "30"},
+		{"api", "POST", "/open-apis/drive/v1/metas/batch_query", "--data", `{"request_docs":[{"doc_token":"D","doc_type":"wiki"}],"with_url":false}`},
 	}
 	for _, args := range bad {
 		if larkReadAllowed(append(slices.Clone(args), id...)) {
@@ -67,8 +72,16 @@ func fakeLarkLookups(t *testing.T) (larkCommandRunner, func() []string) {
 		switch {
 		case args[1] == "+search-user":
 			var users []map[string]string
-			for _, id := range strings.Split(larkFlag(args, "--user-ids"), ",") {
+			ids := strings.Split(larkFlag(args, "--user-ids"), ",")
+			// Like Feishu, one page holds at most --page-size people.
+			if size, _ := strconv.Atoi(larkFlag(args, "--page-size")); len(ids) > size {
+				ids = ids[:size]
+			}
+			for _, id := range ids {
 				name := map[string]string{"ou_1": "Member One", "ou_2": "Member Two", "ou_9": "Owner Nine"}[id]
+				if strings.HasPrefix(id, "ou_m") {
+					name = "Mentioned " + id
+				}
 				if larkFlag(args, "--lang") == "zh_cn" {
 					name = "成员" + id
 				}

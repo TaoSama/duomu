@@ -81,7 +81,8 @@ const readJSON = (req) => new Promise((resolve) => {
   req.on("end", () => resolve(JSON.parse(body)));
 });
 
-async function setup(t, { width = 900, height = 900, lang = "en", modifier = "ou_one" } = {}) {
+async function setup(t, { width = 900, height = 900, lang = "en", owner = "ou_owner", modifier = "ou_one",
+  modifiedAt = Math.floor(Date.now() / 1000), timezoneId, now } = {}) {
   const { chromium } = createRequire(import.meta.url)(pwPath);
   const avatar = png(8, 8, [51, 112, 255]);
   const board = png(410, 356, [200, 220, 250]);
@@ -96,7 +97,7 @@ async function setup(t, { width = 900, height = 900, lang = "en", modifier = "ou
       // Safari has no scroll anchoring; switch Chromium's off so the reader keeps the place itself.
       // The file viewer gives the reader a fixed pane; its own scroller scrolls.
       `<style>* { overflow-anchor: none; } #lark-artifact-reader { position: fixed; inset: 0; }</style>${STYLES.map((s) => `<link rel="stylesheet" href="/${s}">`).join("")}</head><body>` +
-      `<script>globalThis.CollieI18n={getLang:()=>${JSON.stringify(lang)},t:(k,v,zh)=>({"larkReader.groupCardJoined":"Group card (Joined)","larkReader.groupCard":"Group card","larkReader.modified":"Modified {when}","common.today":"Today"}[k]||zh||k).replace(/\\{(\\w+)\\}/g,(_,m)=>v?.[m]??"")}</script>` +
+      `<script>globalThis.CollieI18n={getLang:()=>${JSON.stringify(lang)},t:(k,v,zh)=>({"larkReader.groupCardJoined":"Group card (Joined)","larkReader.groupCard":"Group card","larkReader.modified":"Modified {when}","common.today":"Today","common.yesterday":"Yesterday"}[k]||zh||k).replace(/\\{(\\w+)\\}/g,(_,m)=>v?.[m]??"")}</script>` +
       `${SCRIPTS.map((s) => `<script src="/${s}"></script>`).join("")}</body></html>`);
     if (url.pathname === "/api/super/lark-artifact/read") {
       readJSON(req).then((q) => send(200, "application/json", JSON.stringify(q.share === "s2" ? SHEET : DOC)));
@@ -107,7 +108,7 @@ async function setup(t, { width = 900, height = 900, lang = "en", modifier = "ou
         lookups.push(q);
         await gate; // the test decides when answers arrive
         // Like the hub, a document lookup also names its owner and last editor.
-        const doc = q.doc ? { owner: "ou_owner", modifier, modified_at: Math.floor(Date.now() / 1000) } : undefined;
+        const doc = q.doc ? { owner, modifier, modified_at: modifiedAt } : undefined;
         const users = {};
         for (const id of new Set([...q.users, ...(doc ? [doc.owner, doc.modifier] : [])])) {
           users[id] = { name: { ou_one: "Member One", ou_two: "Member Two", ou_owner: "Owner Three", ou_long: "Member With A Considerably Longer English Name" }[id] };
@@ -134,7 +135,8 @@ async function setup(t, { width = 900, height = 900, lang = "en", modifier = "ou
     await new Promise((resolve) => server.close(resolve));
   });
   browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined, args: ["--no-sandbox"] });
-  const page = await browser.newPage({ viewport: { width, height } });
+  const page = await browser.newPage({ viewport: { width, height }, timezoneId });
+  if (now) await page.clock.setFixedTime(now);
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
@@ -198,6 +200,34 @@ browserTest("someone contact search cannot find gets no empty chip in the owner 
   await page.waitForSelector(".lk-meta-time");
   const meta = await page.evaluate(() => [...document.querySelectorAll(".lk-meta-person")].map((e) => e.dataset.lkUser));
   assert.deepEqual(meta, ["ou_owner"]);
+});
+
+browserTest("the last change counts days in the reader's time zone and names another year", async (t) => {
+  const at = (iso) => Math.floor(Date.parse(iso) / 1000);
+  // 07:00 in Shanghai is still the previous day in UTC.
+  const now = "2026-12-15T07:00:00+08:00";
+  for (const [modified, want] of [["2026-12-14T20:00:00+08:00", "Modified Yesterday"], ["2026-12-15T06:00:00+08:00", "Modified Today"],
+    ["2025-12-30T10:00:00+08:00", "Modified Dec 30, 2025"]]) {
+    const { page, release } = await setup(t, { timezoneId: "Asia/Shanghai", now, modifiedAt: at(modified) });
+    release();
+    await open(page, "s");
+    await page.waitForSelector(".lk-meta-time");
+    assert.equal(await page.textContent(".lk-meta-time"), want, modified);
+    await page.close();
+  }
+});
+
+browserTest("opening at the top on a phone keeps the title in view when the owner row wraps", async (t) => {
+  const { page, release } = await setup(t, { width: 390, height: 844, owner: "ou_long" });
+  release();
+  await open(page, "s");
+  await page.waitForFunction(() => document.querySelectorAll(".lk-meta-person").length === 2);
+  const state = await page.evaluate(() => ({
+    top: document.querySelector("[data-lk-scroll]").scrollTop,
+    meta: document.querySelector(".lk-doc-meta").offsetHeight,
+  }));
+  assert.ok(state.meta > 22, `the owner row wrapped (${state.meta}px)`);
+  assert.equal(state.top, 0, "the page stays at its top");
 });
 
 browserTest("a web block's summary keeps its width on a phone", async (t) => {

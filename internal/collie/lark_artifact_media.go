@@ -87,7 +87,7 @@ func (g *larkMediaGrants) grantKeys(keys ...string) {
 	for _, key := range keys {
 		g.tokens[key] = now
 	}
-	forgetOldest(g.tokens, func(t time.Time) time.Time { return t }, maxLarkMediaGrants)
+	forgetOldest(g.tokens, func(t time.Time) time.Time { return t }, maxLarkMediaGrants, larkMediaGrantTTL)
 }
 
 func (g *larkMediaGrants) allowed(kind, token string) bool {

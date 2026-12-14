@@ -14,7 +14,7 @@
   const ENDPOINT = "/api/super/lark-artifact/lookup";
   // The hub's batch limit for people and for groups (lark_artifact_people.go).
   const MAX_BATCH = 30;
-  const DAY = 86400;
+  const DAY_MS = 864e5;
 
   const chunks = (list, size) => {
     const out = [];
@@ -62,10 +62,15 @@
       img.src = src;
     }
 
+    // Days count in the reader's own time zone; another year shows its year.
     function modified(at) {
-      const days = Math.floor(now() / DAY) - Math.floor(at / DAY);
-      const when = days <= 0 ? tx("common.today", "今天") : days === 1 ? tx("common.yesterday", "昨天")
-        : new Date(at * 1000).toLocaleDateString(langKey() === "en" ? "en-US" : "zh-CN", { month: "short", day: "numeric" });
+      const d = new Date(at * 1000), cur = new Date(now() * 1000);
+      const midnight = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate());
+      const days = Math.round((midnight(cur) - midnight(d)) / DAY_MS);
+      const sameYear = d.getFullYear() === cur.getFullYear();
+      const when = sameYear && days <= 0 ? tx("common.today", "今天") : sameYear && days === 1 ? tx("common.yesterday", "昨天")
+        : d.toLocaleDateString(langKey() === "en" ? "en-US" : "zh-CN",
+          { ...(sameYear ? {} : { year: "numeric" }), month: "short", day: "numeric" });
       return tx("larkReader.modified", "修改于{when}", { when });
     }
 
@@ -127,8 +132,13 @@
       return renamed;
     }
 
-    // Keep the block at the top of the reading pane where it was while text above it changes.
+    // Keep the block at the top of the reading pane where it was while text
+    // above it changes; at the very top the page simply grows downwards.
     function keepPlace(scroller, change) {
+      if (!scroller || scroller.scrollTop <= 0) {
+        change();
+        return;
+      }
       const top = scroller?.getBoundingClientRect?.().top ?? 0;
       const anchor = scroller && [...scroller.querySelectorAll("[data-lk-block]")]
         .find((el) => el.getBoundingClientRect().bottom > top);
