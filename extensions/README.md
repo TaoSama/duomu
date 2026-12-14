@@ -117,6 +117,7 @@ COLLIE_HOME/ext/<id>/
 | `read` | `connector.read.state`、`connector.read.mark` | 原应用自己的未读数，以及把在 Collie 里读过的会话在原应用里标为已读 |
 | `inbox_recent` | `connector.inbox.recent`、`connector.inbox.media` | 收件箱详情按需读取最近消息和附件 |
 | `lark_inbox` | `connector.inbox.lark_action` | 飞书本人身份的表情回应、转发与话题操作 |
+| `lark_link_cards` | `connector.lark.link_cards` | 聊天里的飞书链接卡片取与收件箱相同的链接预览 |
 
 三类扩展：
 
@@ -187,6 +188,8 @@ COLLIE_HOME/ext/<id>/
 `kind`：`answer`（回复一条消息）、`progress`（处理中的进度）、`result`（定时任务或后台任务的结果）、`push`（你明确要求推送）。
 
 `actions` 方式发消息时，`connector.send_action` 指定的动作参数为 `{chat, text, reply_to?}`，`request_id` 就是 Collie 的 `ref`。
+
+带 `lark_link_cards` 能力的扩展提供 `connector.lark.link_cards({urls}) → {cards}`：`urls` 最多 20 个飞书云文档链接，`cards` 是与收件箱相同的 `link-card` 消息节点，另带 `resolved`（飞书给出了标题）。只返回已有定论的链接（查到标题，或无权限、已删除）；没登录时回 `not_signed_in`，查询失败、没查到或正在查的链接不返回，Collie 稍后再问。
 
 带 `inbox_recent` 能力的扩展提供 `connector.inbox.recent({chat_id, before?, known?}) → {messages, chat?}` 和 `connector.inbox.media({chat_id, message_id, key}) → {mime, data}`。前者返回最旧到最新的消息，不触发请求或改变已读状态。`known` 是 Hub 本地已保存但缺 `sender_name` 或 `sender_avatar` 的消息身份，每项只有 `{id, sender}`（`sender` 是已有 open ID，不含正文）；扩展对每项返回同一 `id/chat_id/sender` 及非空 `sender_name/sender_avatar`，不返回未知新消息、不改正文，也不需要历史消息读取权限。响应可选 `chat:{name,avatar}` 给会话级真实群名/群头像；Hub 只写非空新值并保存，当前详情立即使用。较新的扩展可在响应中附 `history:{next?,read?,preview_pending?}`。再请求时原样传回 `before:history.next`，返回上一页和下一游标。有 `history` 但无 `next` 表示已到历史开头，缺省 `history` 表示扩展不支持分页。`preview_pending` 表示本页仍在补齐链接预览。可用相同 `before` 重读该页合并预览。`read` 带来源的消息或话题位置和角标水位，可选的 `read.last_position` 是来源序列的末尾位置。行上的 `inbox_position` 与该水位比较。话题评论的位置使用独立的 `r:<话题 ID>` 序列，根话题可附 `comment_boundary`。Hub 用签名位置保存 Collie 内的单调水位。同一个扩展进程用 `sample_source` 和单调采样时间 `sampled_ms` 区分缓存和新快照，换机或重启后重新建立采样基准。如果飞书撤回消息或改变可见性时同时下调已读徽标计数和末尾徽标计数，Collie 保留单调的已读水位，可能暂时少算未读数。飞书是否会这样调整计数仍待验证。消息可带 `preview`（一行可读摘要）和 `view`（带类型的正文结构，见 `internal/extproto/types.go`），推送也可带这两项。合并转发的 `view.forward.entries[].view` 可携带每条消息的富文本和图片。消息可带 `sender_avatar`（发送人的头像，要求同 `chat_avatar`），hub 签名后经 `/api/inbox/avatar` 代取。附件的 `key` 来自对应消息，hub 生成仅登录用户可访问的签名地址。合并转发内的图片用外层转发消息 ID 和所在会话 ID，`key` 取自子条目的图片节点。附件内容沿用 base64，最多 20 MB。
 

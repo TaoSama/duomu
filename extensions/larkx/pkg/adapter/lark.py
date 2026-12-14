@@ -17,6 +17,7 @@ import history
 import lark_inbox
 from lark_send import FeishuSending
 import message_view
+import peer
 import request_context
 import richtext
 from lark_conversations import (
@@ -201,6 +202,14 @@ class Feishu(FeishuConversations, FeishuSending):
             self._link_previews = LinkPreviews(self, client)
             self.history = history.History(self, self._link_previews)
             self.native_inbox = lark_inbox.Inbox(self)
+
+    def link_cards(self, urls):
+        """Inbox link cards for standalone Feishu links (chat artifacts), by this sign-in."""
+        with self._mu:
+            previews = self._link_previews
+        if previews is None or previews.client is None:
+            raise peer.Error("not_signed_in", "飞书尚未登录")
+        return {"cards": previews.cards(urls)}
 
     def restore(self, saved):
         """Signs in with kept credentials; the account's name. Raises Expired, or OSError for the network."""

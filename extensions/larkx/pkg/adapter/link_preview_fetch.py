@@ -5,13 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 import message_view
 from link_preview import (
-    BATCH_SIZE, CACHE_MAX, LinkCache, _cache_key, _extract_message_links, _parse_doc_entry,
-    _parse_preview_entity, classify_url, collect_links, render_links,
+    BATCH_SIZE, CACHE_MAX, LinkCache, _cache_key, _extract_message_links, _fallback_info, _link_card_node,
+    _parse_doc_entry, _parse_preview_entity, classify_url, collect_links, render_links,
 )
 
 log = logging.getLogger("larkx")
 
 MISS_TTL = 30  # give empty or failed lookups a break from inbox polling
+MAX_CARD_URLS = BATCH_SIZE  # links one link_cards call resolves
 
 
 class LinkPreviews:
@@ -70,9 +71,40 @@ class LinkPreviews:
                 pending = True
             return pending
 
+    def cards(self, urls):
+        """Inbox link-card nodes for Feishu cloud-doc links outside any message, looked up now.
+
+        The same cache and gateway lookup as message previews. Only settled answers come back (a
+        title, or no permission / deleted): a miss, a failed lookup or one the inbox has in flight
+        is left out, so the asker tries again later."""
+        found = []
+        for u in dict.fromkeys(urls):
+            base = classify_url(u)
+            if base and base["family"] == "doc" and len(found) < MAX_CARD_URLS:
+                found.append((u, base))
+        missing = [(u, "", base) for u, base in found
+                   if base["supports_doc_api"] and self.cache.get(_cache_key(u)) is None]
+        with self._lock:
+            client = self.client if self._pool is not None else None
+            missing = [m for m in missing if _cache_key(m[0]) not in self._pending]
+            keys = {_cache_key(u) for u, _, _ in missing} if client is not None else set()
+            self._pending.update(keys)
+        if keys:
+            self._lookup(client, [({}, missing)], keys)
+        out = []
+        for u, _ in found:
+            info = self.cache.get(_cache_key(u)) or {}
+            if info.get("title") or info.get("no_perm") or info.get("deleted"):
+                out.append(dict(_link_card_node(u, _fallback_info(u, info)), resolved=bool(info.get("title"))))
+        return out
+
     def _fetch(self, per_msg, keys):
+        self._lookup(self.client, per_msg, keys)
+
+    def _lookup(self, client, per_msg, keys):
+        """Resolve keys this login marked pending; a miss cools down before it is asked again."""
         try:
-            _resolve(self._U, self.client, self.cache, per_msg, keys,
+            _resolve(self._U, client, self.cache, per_msg, keys,
                      lambda uid: self._names.peek("user:" + str(uid)) or "")
         except Exception:
             log.exception("resolving link previews")

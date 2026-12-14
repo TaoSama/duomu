@@ -1,24 +1,19 @@
 package collie
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
 	"regexp"
 	"strings"
-	"time"
 )
 
 const (
-	larkArtifactReadTimeout = 30 * time.Second
-	maxLarkArtifactOutput   = 1 << 20
-	maxLarkSheetChars       = 100000
+	maxLarkArtifactOutput = 1 << 20
+	maxLarkSheetChars     = 100000
 )
 
 var larkArtifactBlockID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,160}$`)
@@ -83,56 +78,6 @@ type larkCLIEnvelope struct {
 		Message string `json:"message"`
 	} `json:"error"`
 }
-
-func (s *Server) runLarkArtifactCommand(ctx context.Context, args []string) ([]byte, error) {
-	if s.larkArtifactRun != nil {
-		return s.larkArtifactRun(ctx, args)
-	}
-	bin := findBin("lark-cli", s.home)
-	if bin == "" {
-		return nil, larkReadError(http.StatusServiceUnavailable, "hub 尚未安装飞书用户授权读取工具")
-	}
-	if profile := strings.TrimSpace(os.Getenv("LARK_PROFILE")); profile != "" {
-		args = append([]string{"--profile", profile}, args...)
-	}
-	ctx, cancel := context.WithTimeout(ctx, larkArtifactReadTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	stdout := &larkArtifactCappedWriter{max: maxLarkArtifactOutput}
-	stderr := &larkArtifactCappedWriter{max: 16 << 10, discard: true}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
-	if stdout.exceeded {
-		return nil, larkReadError(http.StatusRequestEntityTooLarge, "飞书返回内容过大，请缩小分享范围后重试")
-	}
-	if ctx.Err() != nil {
-		return nil, larkReadError(http.StatusServiceUnavailable, "飞书内容读取超时，请稍后重试")
-	}
-	return stdout.Bytes(), err
-}
-
-type larkArtifactCappedWriter struct {
-	buf      bytes.Buffer
-	max      int
-	exceeded bool
-	discard  bool
-}
-
-func (w *larkArtifactCappedWriter) Write(p []byte) (int, error) {
-	if len(p) > w.max-w.buf.Len() {
-		w.exceeded = true
-		if !w.discard {
-			_, _ = w.buf.Write(p[:max(0, w.max-w.buf.Len())])
-		}
-		return len(p), nil
-	}
-	if !w.discard {
-		_, _ = w.buf.Write(p)
-	}
-	return len(p), nil
-}
-
-func (w *larkArtifactCappedWriter) Bytes() []byte { return w.buf.Bytes() }
 
 func (s *Server) larkArtifactCommand(ctx context.Context, args ...string) (json.RawMessage, error) {
 	args = append(args, "--as", "user", "--format", "json")

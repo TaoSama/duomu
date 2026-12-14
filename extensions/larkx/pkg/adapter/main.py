@@ -21,6 +21,7 @@ from pending_messages import RETRYABLE_RECEIVE, PendingMessages  # noqa: E402
 
 ID = "larkx"
 DOC_METHOD = "connector.inbox.lark_doc"
+LINK_CARDS_METHOD = "connector.lark.link_cards"
 PROTOCOL = 1
 RESTORE_WAITS = (2, 5, 15)  # seconds between tries when Feishu can't be reached, then RESTORE_RETRY
 RESTORE_RETRY = 60
@@ -100,6 +101,12 @@ class Extension(PendingMessages):
             if self.documents is None:
                 raise peer.Error("not_ready", "文档评论正在初始化")
             return self.documents.action(backend, params)
+        if method == LINK_CARDS_METHOD:
+            link_cards = getattr(self._backend(), "link_cards", None)
+            if link_cards is None:
+                raise peer.Error("unsupported", "当前飞书连接不提供链接预览")
+            urls = params.get("urls")
+            return link_cards([u for u in urls if isinstance(u, str)] if isinstance(urls, list) else [])
         if method == "connector.inbox.recent":
             started = time.monotonic()
             result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "")

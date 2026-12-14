@@ -33,6 +33,8 @@ GitHub 和 GitLab 的 PR、Issue、Release 地址会显示为链接胶囊。用 
 
 在主聊重复传入 `collie reply --file /absolute/path` 可附上多张文件卡。另一台电脑的文件用 `machine:/absolute/path`，文件仍由原机器的阅读器提供。远端文件在打开时读取。
 
+飞书链接（`--file` 附上的和正文里的）显示为收件箱同款的链接卡（`inbox-message.js` 的 `linkCardBody`）：先用消息给的标题或类型，飞书扩展查到后换成文档标题、类型、所有者和更新时间，与收件箱飞书会话里同一链接的预览一致。点开由飞书阅读器读正文，读取在飞书扩展所在的电脑上用那台的 `lark-cli` 用户授权进行，扩展换电脑后自动跟随。
+
 指标和进度示例
 
 ~~~

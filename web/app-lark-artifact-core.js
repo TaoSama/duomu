@@ -51,19 +51,29 @@
     if (k === "docx" || k === "doc" || k === "docs") return t("larkReader.kindDoc", "飞书文档");
     return "";
   }
-  // One Feishu link as a reply-file card (rich-text.css), for attachments and
-  // links in message text alike. attrs marks the <li> (e.g. text-link cards).
+  // One Feishu link as a chat card, for attachments and links in message text
+  // alike: the inbox's link-card (inbox-message.js), titled by the message
+  // until the Feishu extension's preview fills in the document's own title.
+  // attrs marks the <li> (e.g. text-link cards).
   function linkCardHTML({ name, url, kind }, t, attrs = "") {
-    const icons = globalThis.collieIcons, docIcons = globalThis.collieLarkDocIcons;
     const label = kindLabel(kind, t);
-    const icon = docIcons?.svg(kind) || icons?.svg("file-text") || "";
     const title = name ? ` data-lark-title="${esc(name)}"` : "";
-    return `<li${attrs}><a class="reply-file reply-file-lark" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-lark-url="${esc(url)}" data-lark-kind="${esc(kind)}"${title} title="${esc(url)}">
-        ${icon}<span class="reply-file-name">${esc(name || label || t("deliv.larkArtifacts", "飞书产物"))}</span>
-        ${name && label && label !== name ? `<span class="reply-file-meta" aria-hidden="true">${esc(label)}</span>` : ""}
-        ${icons?.svg("arrow-up-right", "reply-file-open") || ""}
-      </a></li>`;
+    const body = linkCardBody({ url, tone: kind, text: name || label || t("deliv.larkArtifacts", "飞书产物"),
+      name: name && label !== name ? label : "" });
+    return `<li${attrs}><a class="im-link-card reply-file-lark" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-lark-url="${esc(url)}" data-lark-kind="${esc(kind)}"${title} title="${esc(url)}">${body}</a></li>`;
   }
+  // Fill a card with the extension's preview (the inbox's link-card node):
+  // Feishu's own title, type, owner and update time. When Feishu could not
+  // answer, the card keeps the message's title unless the preview says more
+  // (no permission, deleted) than the type alone.
+  function paintLinkPreview(a, card) {
+    if (!card || !a || a.dataset.lkPreview) return;
+    a.dataset.lkPreview = "1";
+    if (!card.resolved && (a.dataset.larkTitle || card.text === card.name)) return;
+    a.innerHTML = linkCardBody({ ...card, url: a.getAttribute("href") || card.url });
+    if (card.resolved && card.text) a.dataset.larkTitle = card.text;
+  }
+  const linkCardBody = (node) => globalThis.collieInboxMessage?.linkCardBody?.(node) ?? esc(node.text || node.url);
 
   // A child is anchored inside its parent document block. The compound key
   // keeps several embeds of one document from overwriting each other.
@@ -414,7 +424,7 @@
     resolveShareURLs, launchPlan,
     parseAnnotatedCSV, splitCsvRecords, columnItems, buildSheetModel, cellKey,
     parseXMLTree, xmlToSafeHTML, safeHref, returnScrollDelta, locateSourceMessage,
-    taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, larkDocRef, linkTitle, textLinkCards,
+    taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, paintLinkPreview, larkDocRef, linkTitle, textLinkCards,
   };
   if (typeof window !== "undefined") window.collieLarkCore = api;
   if (typeof globalThis !== "undefined") globalThis.collieLarkCore = api;
