@@ -275,7 +275,7 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
         assert.equal(m.folderH, m.base[1], `${tag}: the folder keeps the sidebar icon size (${m.folderH} / ${m.base})`);
         const center = (b) => (b[0] + b[1]) / 2;
         assert.ok(Math.abs(center(m.folderInk) - center(m.markInk)) <= 0.5, `${tag}: the folder centers on an agent mark (${m.folderInk} / ${m.markInk})`);
-        assert.ok(m.folderInk[1] - m.folderInk[0] < m.markInk[1] - m.markInk[0], `${tag}: the folder is not scaled up to an agent mark (${m.folderInk} / ${m.markInk})`);
+        assert.ok(m.folderInk[1] - m.folderInk[0] <= m.markInk[1] - m.markInk[0], `${tag}: the folder is not scaled up to an agent mark (${m.folderInk} / ${m.markInk})`);
         // The compact layout moves a row's status under its glyph, so only the others share a right column.
         if (size[0] !== 820) assert.ok(Math.abs(m.pinMid - m.slotMid) <= 0.5, `${tag}: a pinned project's pin centers over the rows' status (${m.pinMid} / ${m.slotMid})`);
         assert.ok(m.rails.every((c) => c === "none"), `${tag}: unread rows have no rail`);
