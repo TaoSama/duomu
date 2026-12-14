@@ -55,6 +55,7 @@ function directory(fetchDirectory) {
     },
     openReaderLink: (...args) => links.push(structuredClone(args)),
     toast: (message) => toasts.push(message),
+    wideFileHash: (path, machine, handoff, same) => `#/file?${new URLSearchParams({ path, machine, same })}`,
   };
   const collieApp = { register(factory) {
     const module = factory(shared);
@@ -75,6 +76,8 @@ function directory(fetchDirectory) {
       return row.click();
     },
     blur: () => { document.activeElement = null; },
+    tabURLs: () => Object.fromEntries(nodes.get("#fv-body").children[1].children
+      .map((li) => li.children[0]).map((row) => [row.dataset.directoryItem, row.dataset.tabUrl])),
     loadMore: () => {
       const feet = nodes.get("#fv-body").children.filter((child) => child.className === "fv-directory-pagination");
       return feet.at(-1).children[1].click();
@@ -295,4 +298,19 @@ test("an empty directory page finishes pagination without throwing", async () =>
   await dir.loadMore();
   assert.equal(dir.pagination(), "已显示全部 1 项");
   assert.deepEqual(dir.toasts, []);
+});
+
+test("file rows carry their full-page reader link for a new tab; folders and unreadable rows do not", async () => {
+  const dir = directory(async () => page([
+    { name: "nested", kind: "directory" }, file("notes.md"), file("one.png"),
+    { name: "broken.png", kind: "broken" }, { name: "special", kind: "special" },
+  ]));
+  await dir.open();
+  assert.deepEqual(dir.tabURLs(), {
+    nested: undefined,
+    "notes.md": "#/file?path=%2Fshots%2Fnotes.md&machine=node&same=true",
+    "one.png": "#/file?path=%2Fshots%2Fone.png&machine=node&same=true",
+    "broken.png": undefined,
+    special: undefined,
+  });
 });

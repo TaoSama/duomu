@@ -54,7 +54,7 @@
         const anchor = larkAnchorLabel(s.url, null);
         const label = anchor || tx("deliv.larkRead", "阅读正文");
         return `<button type="button" class="chip tp-chip lk-delivery-share" data-delivery-lark
-            data-lark-artifact="${esc(a.id)}" data-lark-share="${esc(s.id)}" title="${esc(s.url || "")}">
+            data-tab-url="${esc(s.browser_url || s.url || "")}" data-lark-artifact="${esc(a.id)}" data-lark-share="${esc(s.id)}" title="${esc(s.url || "")}">
             ${icon}<span>${esc(label)}</span>${svg("chevron-right")}</button>`;
       }).join("");
       return `<li class="lk-delivery-artifact">
@@ -69,7 +69,7 @@
     </section>`;
   }
 
-  function create(panel, { api, busy, esc, openPR, openDiff, openArtifact, reopenPanel }) {
+  function create(panel, { api, busy, esc, openPR, openDiff, openArtifact, fileHref, reopenPanel }) {
     const sheet = document.querySelector("#task-delivery");
     const close = sheet.querySelector("[data-delivery-close]");
     const contents = sheet.querySelector(".task-delivery-body");
@@ -118,7 +118,7 @@
         // Keep the last title word and the PR number together on a wrap.
         const split = title.lastIndexOf(" ") + 1;
         const tail = split || title.length - Array.from(title).at(-1).length;
-        summary = `<button type="button" class="task-delivery-row" data-delivery-pr>
+        summary = `<button type="button" class="task-delivery-row" data-delivery-pr data-tab-url="${esc(pr.url || "")}">
           ${glyph()}<span><strong>${esc(title.slice(0, tail))}</strong><span class="task-delivery-pr-tail"><strong>${esc(title.slice(tail))}</strong>&nbsp;<small>·&nbsp;${esc(pr.repository)}&nbsp;#${pr.number}</small></span></span>
           ${svg("chevron-right")}</button>${pr.status === "unavailable" ? bind(false, true) : ""}`;
       } else {
@@ -146,7 +146,7 @@
       const current = [], evidence = [], previous = [];
       artifacts.forEach((file, index) => {
         const group = file.old ? previous : file.version ? evidence : current;
-        group.unshift(row(file, `data-delivery-file="${index}"`));
+        group.unshift(row(file, `data-delivery-file="${index}" data-tab-url="${esc(fileHref?.(file.snapshot || file.path, artifactMachine(file, result.machine)) || "")}"`));
       });
       if (change) current.unshift(row({ kind: "change", name: change.title || tx("deliv.codeChanges", "代码改动") }, "data-delivery-diff"));
       const rows = [...current, ...evidence].join("");

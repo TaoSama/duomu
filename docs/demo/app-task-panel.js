@@ -44,7 +44,8 @@ collieApp.register(function* (shared) {
   const taskBtn = (0, shared.$)("#task-btn"), taskPanel = (0, shared.$)("#task-panel"), taskReminder = (0, shared.$)("#task-reminder");
   const taskDelivery = collieTaskDelivery.create(taskPanel, { api:shared.api, busy:shared.busy, esc:shared.esc, openPR: (path, pr) => (0, shared.openDeliveryPR)(path, pr),
     openDiff: (path, change) => (0, shared.openDeliveryDiff)(path, change),
-    openArtifact: (path, machine) => (0, shared.openFile)(path, false, { machine, inPane: true }), reopenPanel: (snapshot = {}) => syncTaskPanel(snapshot) });
+    openArtifact: (path, machine) => (0, shared.openFile)(path, false, { machine, inPane: true }),
+    fileHref: (path, machine) => (0, shared.wideFileHash)(path, machine, null, true), reopenPanel: (snapshot = {}) => syncTaskPanel(snapshot) });
   // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = {
     wait: ["task.st.wait", "等你", "blocked"],
@@ -233,7 +234,7 @@ collieApp.register(function* (shared) {
     if (panelState) {
       // Attach the panel to the chat entry that Back will return to.
       history.replaceState({ ...history.state, taskPanel: panelState }, "");
-      location.hash = "#/auto/memory?" + new URLSearchParams({ file: path });
+      location.hash = (0, shared.memoryHash)(path);
       return;
     }
     memReveal = path;

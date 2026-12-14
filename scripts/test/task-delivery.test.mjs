@@ -64,6 +64,7 @@ function deliveryPanel(result, linked, reader) {
     reopenPanel(state) { restoredPanel = state; taskPanel.hidden = false; },
     openDiff: (path, change) => opened.push(["diff", path, change.head]),
     openArtifact: (path, machine) => opened.push(["file", path, machine]),
+    fileHref: (path, machine) => `#/file?path=${path}&machine=${machine}`,
   });
   return {
     opened, requests, sheet, taskPanel,
@@ -163,6 +164,10 @@ test("delivery groups historical evidence and opens snapshots and diff on the ch
     ["file", "/archive/remote.md", "other"],
     ["file", "/archive/local.png", ""],
   ]);
+  // ⌘-click opens the same file in a new tab: each row carries its link.
+  assert.match(latest, /data-delivery-file="0" data-tab-url="#\/file\?path=\/current\.md&machine=worker"/);
+  assert.match(previous, /data-delivery-file="1" data-tab-url="#\/file\?path=\/archive\/remote\.md&machine=other"/);
+  assert.doesNotMatch(latest, /data-delivery-diff[^>]*data-tab-url/);
 });
 
 test("manual PR binding keeps older snapshots of the same commit folded", async () => {
@@ -276,7 +281,8 @@ test("external Feishu artifacts render per share and open the multi-tab reader",
         canonical_url: "https://team.feishu.cn/docx/doc1",
         shares: [
           { id: "shr-a", url: "https://team.feishu.cn/docx/doc1#embed-one" },
-          { id: "shr-b", url: "https://team.feishu.cn/sheets/sht1?sheet=t1&range=H4" },
+          { id: "shr-b", url: "https://team.feishu.cn/sheets/sht1?sheet=t1&range=H4",
+            browser_url: "https://team.feishu.cn/sheets/sht1?sheet=t1&range=H4&lk_jump_to_browser=true" },
         ],
       },
     ],
@@ -286,6 +292,9 @@ test("external Feishu artifacts render per share and open the multi-tab reader",
   assert.match(panel.html, /data-delivery-lark/);
   assert.match(panel.html, /data-lark-artifact="lark-doc1"/);
   assert.match(panel.html, /data-lark-share="shr-b"/);
+  // A new tab opens the browser link, which Feishu's desktop app does not take over.
+  assert.match(panel.html, /data-tab-url="https:\/\/team\.feishu\.cn\/sheets\/sht1\?sheet=t1&range=H4&lk_jump_to_browser=true"/);
+  assert.match(panel.html, /data-tab-url="https:\/\/team\.feishu\.cn\/docx\/doc1#embed-one"/);
   assert.match(panel.html, />H4</);
   const sharesHTML = panel.html.split('<div class="lk-delivery-shares">')[1];
   // The artifact and its shares carry the inbox's Feishu document icon.

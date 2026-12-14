@@ -64,6 +64,8 @@ test("citation jump: changed version shows the stale notice and opens current on
       // Original tools retire; only the current-file action remains.
       assert.equal(await page.locator("#fv-dl").isHidden(), true);
       assert.equal(await page.locator("#fv-copy-wrap").isHidden(), true);
+      // ⌘/Ctrl-click opens the current file in the full-page reader in a new tab.
+      assert.match(await page.locator(".open-current").getAttribute("data-tab-url"), /^#\/file\?path=%2Ftmp%2Fcite-sample\.go/);
       await page.locator(".open-current").click();
       await page.waitForSelector("#fv-body .fv-line", { timeout: 5000 });
       assert.equal(await page.locator(".fv-line[data-located-line]").count(), 0, "no stale highlight on current file");

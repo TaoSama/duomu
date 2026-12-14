@@ -38,7 +38,8 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
     taskBtn: { classList: { toggle() {} }, setAttribute() {} },
     taskErr: "", view: "collie", scrollByRoute: new Map([["auto:memory", {}]]),
     taskPanelHTML: () => renders.push(panel.taskTab),
-    location: { hash: chatHash }, URLSearchParams,
+    location: { hash: chatHash },
+    memoryHash: (file) => "#/auto/memory?" + new URLSearchParams({ file }),
     history: {
       state: { collieIdx: 3, colliePrev: "#/collie" },
       replaceState(state) { this.state = state; },
