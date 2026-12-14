@@ -132,6 +132,9 @@
     agent({ pane_id: "w8:p1", workspace_id: "w8", name: "codex-2", kind: "codex", status: "done", cwd: "/home/alex/code/shop-api/.claude/worktrees/orders-index", topic: "给订单列表加复合索引", git: { worktree: "orders-index", branch: "feat/orders-index", prs: [demoPR("shop-api", 429, "draft", "Index pending orders")] }, run: ["gpt-6.1-sol", "high"] }),
     agent({ pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", name: "release-notes", kind: "claude", status: "done", cwd: "/Users/alex/code/shop-web", topic: "整理 v1.4 发布说明", run: ["sonnet", "low"] }),
     agent({ pane_id: "w9:p1", workspace_id: "w9", name: "codex-3", kind: "codex", status: "idle", cwd: "/home/alex/code/shop-web", topic: "在 Linux 上跑一遍 e2e 回归", git: shopMainGit, run: ["gpt-6.1-sol", "medium"] }),
+    // Just opened, nothing sent yet: they wait on top until their first message.
+    agent({ pane_id: "w16:p1", workspace_id: "w16", name: "claude-2", kind: "claude", status: "idle", cwd: "/home/alex/code/shop-web", fresh: true, run: ["sonnet", "medium"] }),
+    agent({ pane_id: "w17:p1", workspace_id: "w17", name: "codex-4", kind: "codex", status: "idle", cwd: "/home/alex/code/shop-api", fresh: true, run: ["gpt-6.1-sol", "medium"] }),
     // Feishu message-task panes, grouped into the virtual sidebar folder.
     agent({ pane_id: "w10:p1", workspace_id: "w10", name: "larkx-weekly", kind: "claude", status: "working", cwd: "/home/alex/code/shop-web", topic: "整理周报数据并回传群里", run: ["sonnet", "medium"] }),
     agent({ pane_id: "w11:p1", workspace_id: "w11", name: "larkx-orders", kind: "codex", status: "idle", cwd: "/home/alex/code/shop-api", topic: "核对订单导出字段", run: ["gpt-6.1-sol", "medium"] }),
@@ -835,6 +838,9 @@
   }
   async function promptPane(id, text) {
     (chats[id] ||= []).push({ kind: "user", text });
+    // The first message gives it a log, so it is no longer a fresh session.
+    const sent = agents.find((x) => x.pane_id === id);
+    if (sent) delete sent.fresh;
     setStatus(id, "working"); lives[id] = { status: "working", tail: "Thinking…", meta: "3s" }; pushAll();
     await wait(1800);
     chats[id].push(tool("Read", "README.md", "52 lines"));

@@ -26,7 +26,7 @@ collieApp.register(function* (shared) {
   // which status section it falls in and what it says. Glyphs are rebuilt from
   // the kind; nothing navigable is kept.
   const ROW_FIELDS = ["id", "src", "machine", "kind", "surface", "bucket", "rank", "human", "term", "name",
-    "cwd", "projectDir", "projectPath", "pinned", "status", "rawStatus", "live", "ended", "quietAsk", "session", "key",
+    "cwd", "projectDir", "projectPath", "pinned", "fresh", "status", "rawStatus", "live", "ended", "quietAsk", "session", "key",
     "humanAt", "startedAt", "doneSince", "endedAt", "ws", "wsNum"];
   const LOOK_FIELDS = ["name", "sub", "subTime", "dot", "owned", "ended", "scheduled", "git"];
   const pick = (from, fields) => Object.fromEntries(fields.filter((k) => from[k] !== undefined).map((k) => [k, from[k]]));

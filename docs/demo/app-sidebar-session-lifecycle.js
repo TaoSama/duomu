@@ -40,6 +40,9 @@ collieApp.register(function* (shared) {
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.CollieI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.CollieI18n?.t("side.running") ?? "正在运行");
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
+  // Waiting for its first message: a fresh pane in any other state was given
+  // work. The hub only drops fresh once it sees that, so the row checks too.
+  const FRESH_STATES = new Set(["idle", "unknown", "starting"]);
   const ENDED_RANK = 9; // ended and resting sessions sort after anything open
   const STATUS_GROUPS = [["attn", "需要你"], ["going", "进行中"], ["recent", "最近"], ["stopped", "已停止"], ["archived", "已归档"], ["term", "终端"]];
   const groupLabel = (key, zh) => globalThis.CollieI18n?.t("side.grp." + key) ?? zh;
@@ -128,11 +131,14 @@ collieApp.register(function* (shared) {
       const active = (shared.view === "pane" && v.pane_id === shared.current) || (!shared.view && shared.lastSideRow === v.pane_id);
       const href = "#/p/" + encodeURIComponent(a.pane_id), attrs = rowAttrs(a.pane_id, m);
       const html = (0, shared.sideSessionHTML)(presentation, { id: a.pane_id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "pane", status: v.status, mark: m }) });
+      // A session nothing was sent in yet sits with the pinned ones until its
+      // first message, so it doesn't sink among older rows. The mark is untouched.
+      const fresh = !term && !!a.fresh && !pinned && !archived && !(0, shared.isLocalRouter)(a) && FRESH_STATES.has(v.status);
       const wsNum = typeof a.workspace_number === "number" && Number.isFinite(a.workspace_number) ? a.workspace_number : undefined;
       return { id: a.pane_id, src: "pane", html, presentation, href, attrs, active, collieArchived: archived, bucket, kind, rank, t: 0,
         human: +new Date(a.human_at || 0), humanAt: a.human_at || 0, startedAt: a.started_at || 0, doneSince: a.status === "done" ? (a.done_since || 0) : 0, endedAt: 0,
         rawStatus: a.status, quietAsk: !!a.quiet_ask, wsNum, machine: a.machine || "", cwd: a.cwd, projectPath: a.project_path,
-        key, mark: m, session: a.session || "", name: term ? "" : presentation.name, term: term ? presentation.name : "", status, surface: "cli", ws: a.workspace_id, live: true, archived: !!a.archived, scheduled: !!a.scheduled, pinned };
+        key, mark: m, session: a.session || "", name: term ? "" : presentation.name, term: term ? presentation.name : "", status, surface: "cli", ws: a.workspace_id, live: true, archived: !!a.archived, scheduled: !!a.scheduled, pinned, fresh };
     };
     // Another app's session that is only open (kept alive in the background,
     // nothing running) is listed under 最近 by its time, its dot saying it is
@@ -198,9 +204,17 @@ collieApp.register(function* (shared) {
   // with it, and its sessions leave the sections below.
   function sideGroups(rows, grouping = sideView) {
     const sortRows = (list) => list.sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || x.rank - y.rank || y.t - x.t);
+    // Fresh sessions lead 置顶, the newest first, until their first message.
+    const sortPinned = (list) => {
+      const at = (r) => (0, shared.validTimestamp)(r.startedAt);
+      const ws = (r) => { const n = (0, shared.workspaceSortNum)(r); return Number.isFinite(n) ? n : -1; };
+      const fresh = list.filter((r) => r.fresh).sort((x, y) => at(y) - at(x) || ws(y) - ws(x));
+      return [...fresh, ...sortRows(list.filter((r) => !r.fresh))];
+    };
+    const onTop = (r) => r.pinned || r.fresh;
     const status = grouping === "status";
     const isAttn = status ? (r) => (0, shared.statusIsBlocked)(r) : (r) => r.bucket === "attn";
-    const loose = rows.filter((r) => !isAttn(r) && !r.pinned);
+    const loose = rows.filter((r) => !isAttn(r) && !onTop(r));
     // The status view sorts by state and only lifts pinned projects out of it;
     // each project's pin is read once per render, not once per row.
     const pins = new Map();
@@ -213,10 +227,10 @@ collieApp.register(function* (shared) {
     const projects = pinnedLoose.length ? projectGroups(pinnedLoose, sortRows) : [];
     const pinnedProjects = projects.filter((g) => g.pinned);
     const attn = rows.filter(isAttn);
-    const pinnedGroup = { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortRows(rows.filter((r) => r.pinned && !isAttn(r))), projects: pinnedProjects };
+    const pinnedGroup = { key: "pinned", label: groupLabel("pinned", "置顶"), rows: sortPinned(rows.filter((r) => onTop(r) && !isAttn(r))), projects: pinnedProjects };
     if (status) {
       const inPinnedProject = new Set(pinnedProjects.flatMap((g) => g.rows));
-      const rest = rows.filter((r) => !r.pinned && !isAttn(r) && !inPinnedProject.has(r));
+      const rest = rows.filter((r) => !onTop(r) && !isAttn(r) && !inPinnedProject.has(r));
       return [
         { key: "attn", label: groupLabel("attn", "需要你"), rows: attn.sort(shared.compareStatusAttnRows) },
         pinnedGroup,
@@ -475,7 +489,7 @@ collieApp.register(function* (shared) {
     const byPane = new Map(rows.map((row) => [row.id, row]));
     const byRun = new Map();
     const isStatus = grouping === "status";
-    const inMerged = (row) => isStatus && !row.pinned && (0, shared.statusBucket)(row) === "going";
+    const inMerged = (row) => isStatus && !row.pinned && !row.fresh && (0, shared.statusBucket)(row) === "going";
     for (const run of shared.sup.leaders || []) {
       const row = byPane.get(run.pane);
       if (!row?.presentation) continue;
@@ -491,7 +505,7 @@ collieApp.register(function* (shared) {
     const moved = new Set();
     for (const { run, row } of byRun.values()) {
       const parent = byRun.get(run.parent);
-      if (!parent || row.pinned) continue;
+      if (!parent || row.pinned || row.fresh) continue;
       if (isStatus) {
         if ((0, shared.statusLeaderState)(parent.row) !== (0, shared.statusLeaderState)(row)) continue;
       } else if (row.bucket === "attn") continue;

@@ -168,7 +168,17 @@ collieApp.register(function* (shared) {
     hold = null;
     const a = e.pointerType === "touch" && e.target.closest(".item[data-row]");
     if (!a) return;
-    hold = { x: e.clientX, y: e.clientY, fired: false };
+    const h = hold = { x: e.clientX, y: e.clientY, fired: false };
+    // Lifting the finger after the menu opened would send compatibility mouse
+    // events that close it again, open the row, or pick the menu item under
+    // the finger; cancel them. Opening re-renders the list and can take the
+    // touched row out of the page, and a touchend still goes to that row but
+    // no longer bubbles, so listen on the row itself.
+    e.target.addEventListener("touchend", (te) => {
+      if (!h.fired) return;
+      te.preventDefault();
+      if (hold === h) hold = null;
+    }, { once: true, passive: false });
     hold.t = setTimeout(() => {
       const row = shared.sideByRow.get(a.dataset.row);
       if (!hold || !row) return;
@@ -182,9 +192,6 @@ collieApp.register(function* (shared) {
   });
   sideBox.addEventListener("pointerup", dropHold);
   sideBox.addEventListener("pointercancel", () => { dropHold(); hold = null; });
-  // Lifting the finger after the menu opened would send compatibility mouse
-  // events that close it again (and open the row); cancel them.
-  sideBox.addEventListener("touchend", (e) => { if (hold?.fired) e.preventDefault(); }, { passive: false });
   sideBox.addEventListener("click", (e) => {
     const actBtn = e.target.closest("[data-row-act]");
     if (actBtn) {

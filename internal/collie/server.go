@@ -161,7 +161,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle(paneLastRoute, wrap(s.lastMessage))
 	mux.Handle("GET /api/panes/{id}/logged", wrap(s.paneLogged))
 	mux.Handle(paneAskRoute, wrap(s.paneAsk))
-	mux.Handle(paneSubmitRoute, s.wrapLeaderInput(wrap, s.submitPane))
+	mux.Handle(paneSubmitRoute, s.usedOnSubmit(s.wrapLeaderInput(wrap, s.submitPane)))
 	mux.Handle("POST /api/panes/{id}/text", s.wrapLeaderInput(wrap, s.sendText))
 	mux.Handle("POST /api/panes/{id}/keys", s.wrapLeaderInput(wrap, s.sendKeys))
 	mux.Handle("POST /api/panes/{id}/resize", wrap(s.resizePane))
