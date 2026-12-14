@@ -526,7 +526,6 @@
 
   function renderConfigBody(d, state) {
     const providers = state.providers || [];
-    const groups = state.groups || [];
     const allowWrite = !state.feishuNoWrites;
     const isReaction = d.exec_mode === "reaction";
     const findProv = (id) => providers.find((p) => p.id === id) || null;
@@ -535,26 +534,7 @@
       ? tx("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。")
       : (!prov ? tx("mt.warnUnbound", null, "该规则绑定的小模型提供方已被删除或未选择（未绑定），Collie 不会静默切换其他网关，请重新选择提供方。") : "");
 
-    const selectedChats = d.chats || [];
-    const groupItems = groups.filter((g) => {
-      const selected = selectedChats.includes(g.id) || (g.name && selectedChats.includes(g.name));
-      if (selected) return true;
-      if (g.bot && !d.include_bot) return false;
-      if (g.muted && !d.include_muted) return false;
-      return true;
-    });
-    for (const cid of selectedChats) {
-      if (!groupItems.some((g) => g.id === cid || g.name === cid)) {
-        const known = groups.find((g) => g.id === cid || g.name === cid);
-        groupItems.push(known || { id: cid, name: cid });
-      }
-    }
-    const groupChipsHTML = groupItems.length
-      ? groupItems.map((g) => {
-        const on = (d.chats || []).includes(g.id) || (g.name && (d.chats || []).includes(g.name));
-        return `<button type="button" class="mt-pick-chip${on ? " soft-on" : ""}" data-mt-chat="${esc(g.id)}">${on ? "✓ " : ""}${esc(g.name || g.id)}</button>`;
-      }).join("")
-      : `<span class="mt-step-hint">${esc(tx("mt.groupsEmptyHint", null, "收件箱中暂无飞书群聊，可先在下方手动输入群 ID 或群名。"))}</span>`;
+    const chatPicker = globalThis.collieMsgTriggerChats?.pickerHTML(d, state) || "";
 
     const provOpts = [];
     if (!providers.length) {
@@ -606,19 +586,12 @@
           <button type="button" class="mt-pick-chip${d.scopes.group ? " on" : ""}" data-mt-scope="group">${esc(tx("mt.scopeGroups", null, "指定群聊"))}</button>
           <button type="button" class="mt-pick-chip${d.scopes.at_me ? " on" : ""}" data-mt-scope="at_me">${esc(tx("mt.scopeAtOnly", null, "仅 @我"))}</button>
         </div>
+        <div ${d.scopes.group ? "" : "hidden"}>${chatPicker}</div>
         <div class="mt-opt-checks">
           <span class="mt-step-hint">${esc(tx("mt.defaultExcludeHint", null, "默认跳过机器人会话与免打扰会话"))}</span>
           <div class="mt-opt-check-row">
             <label class="mt-check"><input type="checkbox" data-mt-opt="include_bot"${d.include_bot ? " checked" : ""}><span>${esc(tx("mt.includeBotLabel", null, "包含机器人会话"))}</span></label>
             <label class="mt-check"><input type="checkbox" data-mt-opt="include_muted"${d.include_muted ? " checked" : ""}><span>${esc(tx("mt.includeMutedLabel", null, "包含免打扰会话"))}</span></label>
-          </div>
-        </div>
-        <div ${d.scopes.group ? "" : "hidden"}>
-          <div class="mt-step-hint" style="margin-bottom:6px">${esc(tx("mt.groupsPickHint", null, "选择监听的群聊（仅选中的群进入判别）："))}</div>
-          <div class="mt-chip-list">${groupChipsHTML}</div>
-          <div class="mt-inline-row" style="margin-top:8px">
-            <input data-mt-custom-chat placeholder="${esc(tx("mt.customGroupPh", null, "手动添加群 ID 或群名"))}">
-            <button type="button" class="btn small" data-mt-add-chat>${esc(tx("mt.customGroupAdd", null, "添加"))}</button>
           </div>
         </div>
       </div>

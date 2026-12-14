@@ -28,11 +28,6 @@
   color: var(--on-accent);
   border-color: var(--accent);
 }
-.mt-pick-chip.soft-on {
-  background: color-mix(in srgb, var(--info) 12%, var(--bg));
-  border-color: color-mix(in srgb, var(--info) 45%, transparent);
-  color: var(--info);
-}
 
 .mt-model-chip {
   display: inline-flex;
@@ -319,6 +314,21 @@
   background: color-mix(in srgb, var(--danger) 7%, var(--bg));
 }
 
+/* Watched-group picker: selected chips first, then a search box with a dropdown of every group. */
+.mt-chat-pick { display: flex; flex-direction: column; gap: 6px; }
+.mt-chat-chip { max-width: min(100%, 320px); font-family: inherit; }
+.mt-chat-chip-name { min-width: 0; padding: 0 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-chat-q::placeholder { color: var(--t-hint); }
+/* --vh follows the visible viewport, so an open keyboard shrinks the list too. */
+.mt-chat-pick .mt-msel-list { max-height: min(300px, calc(var(--vh, 100dvh) * .42)); }
+/* Many selected groups scroll inside their own band instead of pushing the search box away. */
+.mt-chat-chips { max-height: 124px; overflow-y: auto; }
+.mt-chat-pick .mt-msel-opt.act,
+.mt-chat-pick .mt-msel-opt:focus-visible { outline: none; background: var(--bg-2); box-shadow: inset 2px 0 0 var(--accent); }
+.mt-chat-pop-head { padding: 4px 8px 2px; font-size: var(--fs-tiny); color: var(--t-meta); }
+.mt-chat-add { color: var(--t-secondary); }
+.mt-msel-opt[hidden], .mt-msel-empty[hidden] { display: none; }
+
 /* Mobile single-column & touch targets (strictly scoped inside @media). */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .mt-root .btn,
@@ -330,7 +340,13 @@
   .mt-inline-row select,
   .mt-inline-row .pick,
   .mt-msel-trigger,
-  .mt-msel-search { height: 44px; }
+  .mt-msel-search,
+  .mt-chat-q { height: 44px; }
+  /* 16px keeps iOS from zooming on focus. */
+  .mt-chat-q { font-size: var(--fs-lead); }
+  /* In flow, the list scrolls with the sheet body instead of sliding under the sticky footer. */
+  .mt-chat-pick .mt-msel-pop { position: static; margin-top: 4px; box-shadow: none; }
+  .mt-chat-chips { max-height: 148px; }
   .mt-msel-opt { min-height: 44px; }
   .mt-check { min-height: 44px; }
   .mt-pick-chip { height: 44px; min-width: 44px; }

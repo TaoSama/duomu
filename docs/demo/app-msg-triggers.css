@@ -390,7 +390,8 @@
 .mt-field select,
 .mt-field textarea,
 .mt-inline-row input,
-.mt-inline-row select {
+.mt-inline-row select,
+.mt-chat-q {
   width: 100%;
   min-width: 0;
   border: var(--bw) solid var(--line-2);
@@ -403,7 +404,8 @@
 .mt-field input,
 .mt-field select,
 .mt-inline-row input,
-.mt-inline-row select {
+.mt-inline-row select,
+.mt-chat-q {
   height: var(--input-h);
   padding: 0 10px;
 }
@@ -432,7 +434,8 @@
 .mt-field input:focus,
 .mt-field select:focus,
 .mt-field textarea:focus,
-.mt-inline-row input:focus {
+.mt-inline-row input:focus,
+.mt-chat-q:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--accent) 12%, transparent);

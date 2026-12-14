@@ -10,6 +10,10 @@
     return window.collieMsgTriggersView || {};
   }
 
+  function chats() {
+    return window.collieMsgTriggerChats || null;
+  }
+
   function createController(deps) {
     const state = {
       channel: "larkx",
@@ -172,6 +176,7 @@
       state.draft = null;
       state.draftDirty = false;
       state.sheetNotice = null;
+      chats()?.reset(state);
       resetHits();
       draw(["sheet"]);
     }
@@ -219,6 +224,7 @@
         state.draftDirty = false;
         state.sheetNotice = null;
         state.modal = { tab: rule ? tab : "config" };
+        chats()?.reset(state);
         state.logFilter = "all";
         if (state.hitsRuleID !== state.draft.id) resetHits();
         draw(["sheet"]);
@@ -322,6 +328,14 @@
       draw();
       if (!el._mtWired) {
         el._mtWired = true;
+        chats()?.wire(el, {
+          state,
+          root: () => sheetEl || hostEl,
+          sync: syncDraftFromDOM,
+          changed: () => { state.draftDirty = true; clearNotice(); },
+          draw: () => draw(["sheet"]),
+          invalidate: () => { if (sheetEl) delete sheetEl._mtHtml; },
+        });
         el.addEventListener("input", (e) => {
           if (e.target.closest("[data-mt-field]") && state.draft) {
             state.draftDirty = true;
@@ -471,28 +485,6 @@
             }
             return;
           }
-          if (btn.dataset.mtChat && state.draft) {
-            syncDraftFromDOM();
-            const cid = btn.dataset.mtChat;
-            const exists = state.draft.chats.includes(cid);
-            state.draft.chats = exists ? state.draft.chats.filter((x) => x !== cid) : [...state.draft.chats, cid];
-            state.draftDirty = true;
-            clearNotice();
-            draw(["sheet"]);
-            return;
-          }
-          if (btn.hasAttribute("data-mt-add-chat") && state.draft) {
-            syncDraftFromDOM();
-            const inp = (sheetEl || hostEl)?.querySelector?.("[data-mt-custom-chat]");
-            const v = (inp?.value || "").trim();
-            if (!v) return;
-            if (!state.draft.chats.includes(v)) state.draft.chats.push(v);
-            if (inp) inp.value = "";
-            state.draftDirty = true;
-            clearNotice();
-            draw(["sheet"]);
-            return;
-          }
           if (btn.dataset.mtFilterMode && state.draft) {
             syncDraftFromDOM();
             const next = ["exact", "regex"].includes(btn.dataset.mtFilterMode) ? btn.dataset.mtFilterMode : "llm";
@@ -602,6 +594,7 @@
               state.draft = view().ruleToDraft(res.watch, state.providers);
               state.draftDirty = false;
               state.modal = { tab: "config" };
+              chats()?.reset(state);
               resetHits();
               await refresh({ refreshHits: false });
               setNotice(tx("mt.ruleSaved", null, "规则已保存"), "ok");
