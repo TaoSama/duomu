@@ -506,6 +506,7 @@
     "effort.xhigh": ["很高", "Very high"],
     "effort.max": ["最高", "Max"],
     "effort.ultra": ["极致", "Ultra"],
+    "effort.persistent": ["持续", "Persistent"],
     "slash.builtin": ["内置", "Built-in"],
     "slash.skill": ["技能", "Skill"],
     "slash.command": ["命令", "Command"],

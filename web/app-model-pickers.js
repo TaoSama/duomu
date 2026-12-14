@@ -29,7 +29,7 @@ collieApp.register(function* (shared) {
     get targetNow() { return targetNow; },
   };
 
-  const EFFORT_LABEL_ZH = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致" };
+  const EFFORT_LABEL_ZH = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致", persistent: "持续" };
   const EFFORT_LABEL = new Proxy(EFFORT_LABEL_ZH, {
     get(target, prop) {
       if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
@@ -91,7 +91,7 @@ collieApp.register(function* (shared) {
   }
   // Model display names from every list asked for, any agent, any computer.
   const CLAUDE_MODEL = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/, BARE_ALIAS = /^[a-z]+$/;
-  const MODEL_LEVEL = /^(.+)-(minimal|low|medium|high|xhigh|max|ultra)$/, VENDOR_MODEL = /^(gemini|gpt)-(\d[\w.-]*)$/;
+  const MODEL_LEVEL = /^(.+)-(minimal|low|medium|high|xhigh|max|ultra|persistent)$/, VENDOR_MODEL = /^(gemini|gpt)-(\d[\w.-]*)$/;
   const modelLabels = new Map();
   let modelGen = 0, renaming = false;
   function learnModels(info) {
