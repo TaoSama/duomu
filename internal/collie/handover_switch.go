@@ -139,7 +139,7 @@ func (src *agentSwitchSource) lockToken() string {
 // interrupt_required response happens before any mutation.
 func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest) (int, map[string]any, *handoverError) {
 	srcKind := strings.TrimSpace(req.SourceKind)
-	if srcKind != "pane" && srcKind != "external" && srcKind != "history" {
+	if !validHandoverSourceKind(srcKind) {
 		return 400, nil, handoverErr(400, handoverCodeInvalidRequest, "source_kind 必须是 pane、external 或 history")
 	}
 	sourceID := strings.TrimSpace(req.SourceID)

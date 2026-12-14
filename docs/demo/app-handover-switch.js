@@ -11,6 +11,7 @@ collieApp.register(function* (shared) {
     get isHandoverRunning() { return isHandoverRunning; },
     get buildHandoverBody() { return buildHandoverBody; },
     get interruptRequiredError() { return interruptRequiredError; },
+    get sourceChangedError() { return sourceChangedError; },
     get submitHandoverPicker() { return submitHandoverPicker; },
     get syncPaneHandoverEntry() { return syncPaneHandoverEntry; },
     get resolveHandoverSource() { return resolveHandoverSource; },
@@ -129,9 +130,9 @@ collieApp.register(function* (shared) {
 
   // shared.api maps a backend error_code onto err.code (see app-hubs.js); keep
   // the raw field too so a direct throw/fake is recognized in tests.
-  function interruptRequiredError(err) {
-    return !!err && err.status === 409 && (err.code === "interrupt_required" || err.error_code === "interrupt_required");
-  }
+  const conflictError = (err, code) => !!err && err.status === 409 && (err.code === code || err.error_code === code);
+  const sourceChangedError = (err) => conflictError(err, "source_changed");
+  const interruptRequiredError = (err) => conflictError(err, "interrupt_required");
 
   async function confirmInterrupt() {
     const ok = await shared.ask({
@@ -155,6 +156,8 @@ collieApp.register(function* (shared) {
     };
     const fail = (err) => {
       host.reopen?.();
+      // The session moved on since the preview: offer a refresh in place.
+      if (sourceChangedError(err)) form?._handoverPreview?.markStale();
       showError(err?.message || String(err));
       host.setBusy?.(false);
       return { ok: false, error: err };
@@ -164,6 +167,17 @@ collieApp.register(function* (shared) {
       host.setBusy?.(false);
       return { ok: false, error: new Error("missing source") };
     }
+    // The kept goal and turns from the preview; checked again here because the
+    // button state can lag a programmatic change.
+    const preview = form?._handoverPreview;
+    const picked = preview ? preview.selection() : null;
+    if (preview && (!picked || !preview.canSubmit())) {
+      showError(picked ? tx("handover.previewNothing", null, "请至少保留首轮目标、一轮对话或补充说明")
+        : tx("handover.previewWait", null, "请等交接内容读取完成后再交接"));
+      host.setBusy?.(false);
+      return { cancelled: true };
+    }
+    const body = (confirmed) => ({ ...buildHandoverBody(source, selection, note, confirmed), ...(picked ? { selection: picked } : {}) });
 
     // Frontend already knows the source is busy: confirm before any request.
     let confirmed = false;
@@ -180,7 +194,7 @@ collieApp.register(function* (shared) {
     let result;
     try {
       result = await shared.api("/api/handover/switch", {
-        body: buildHandoverBody(source, selection, note, confirmed),
+        body: body(confirmed),
       });
     } catch (err) {
       // Stale running state: the 409 carries no side effect, so ask once and
@@ -199,7 +213,7 @@ collieApp.register(function* (shared) {
       host.setBusy?.(true);
       try {
         result = await shared.api("/api/handover/switch", {
-          body: buildHandoverBody(source, selection, note, true),
+          body: body(true),
         });
       } catch (err2) {
         return fail(err2);

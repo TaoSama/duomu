@@ -17,6 +17,10 @@ type handoverSelection struct {
 	Turns    []int  `json:"turns"`
 }
 
+func validHandoverSourceKind(kind string) bool {
+	return kind == "pane" || kind == "external" || kind == "history"
+}
+
 // briefRevision fingerprints the source and its extracted brief. The note is
 // excluded: it is edited alongside the selection, not read from the source.
 func briefRevision(src *agentSwitchSource, b handoverBrief) string {
@@ -35,7 +39,7 @@ func (s *Server) previewHandover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind, id := strings.TrimSpace(req.SourceKind), strings.TrimSpace(req.SourceID)
-	if (kind != "pane" && kind != "external" && kind != "history") || id == "" {
+	if !validHandoverSourceKind(kind) || id == "" {
 		writeHandoverError(w, handoverErr(http.StatusBadRequest, handoverCodeInvalidRequest, "请选择来源会话"))
 		return
 	}
@@ -46,7 +50,7 @@ func (s *Server) previewHandover(w http.ResponseWriter, r *http.Request) {
 	}
 	b := s.extractHandoverBrief(r.Context(), src, "")
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"brief": b, "revision": briefRevision(src, b)})
+	writeJSON(w, http.StatusOK, map[string]any{"brief": b, "revision": briefRevision(src, b), "max_chars": handoverBriefMaxRunes})
 }
 
 // apply narrows the freshly extracted brief to the selection. A changed source

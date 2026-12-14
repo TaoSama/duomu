@@ -436,3 +436,49 @@ test("app-menus exposes the handover opener and branches submit by sheet mode", 
   assert.match(menus, /\/api\/super\/router\/switch-agent/);
   assert.match(menus, /menu\.noteSwitch/);
 });
+
+function previewForm({ selection, canSubmit = true } = {}) {
+  const stale = { count: 0 };
+  const form = {
+    elements: { handover_note: { value: "补充" } },
+    _handoverPreview: { selection: () => selection, canSubmit: () => canSubmit, markStale: () => { stale.count++; } },
+  };
+  return { form, stale };
+}
+
+test("the preview selection rides along with the switch request", async () => {
+  const f = fixture();
+  const picked = { revision: "r1", goal: "修好失败用例", turns: [0, 2] };
+  const { form } = previewForm({ selection: picked });
+  const { h } = host({ form });
+  const result = await f.shared.submitHandoverPicker(h);
+  assert.equal(result.ok, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.api[0].opts.body.selection)), picked);
+  assert.equal(f.calls.api[0].opts.body.note, "补充");
+});
+
+test("an unloaded or empty preview blocks the request", async () => {
+  for (const [selection, canSubmit, text] of [[null, false, "读取完成"], [{ revision: "r", goal: "", turns: [] }, false, "至少保留"]]) {
+    const f = fixture();
+    const { form } = previewForm({ selection, canSubmit });
+    const { h, errorEl } = host({ form });
+    const result = await f.shared.submitHandoverPicker(h);
+    assert.equal(result.cancelled, true);
+    assert.equal(f.calls.api.length, 0, "nothing is sent");
+    assert.match(errorEl.textContent, new RegExp(text));
+  }
+});
+
+test("source_changed marks the preview stale and keeps the sheet open", async () => {
+  const err = Object.assign(new Error("会话内容已更新，请刷新交接预览后重新选择"), { status: 409, code: "source_changed" });
+  const f = fixture({ api: async () => { throw err; } });
+  const { form, stale } = previewForm({ selection: { revision: "old", goal: "g", turns: [] } });
+  const { h, errorEl, spies } = host({ form });
+  const result = await f.shared.submitHandoverPicker(h);
+  assert.equal(result.ok, false);
+  assert.equal(stale.count, 1);
+  assert.equal(spies.reopened, 1);
+  assert.equal(errorEl.hidden, false);
+  assert.equal(f.shared.sourceChangedError(Object.assign(new Error(), { status: 409, error_code: "source_changed" })), true);
+  assert.equal(f.shared.sourceChangedError(Object.assign(new Error(), { status: 409, code: "interrupt_required" })), false);
+});

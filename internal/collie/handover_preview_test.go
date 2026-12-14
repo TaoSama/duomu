@@ -55,6 +55,9 @@ func TestHandoverPreviewThenSwitchCarriesOnlySelection(t *testing.T) {
 	s, f := newHandoverTestEnv(t)
 	pane := idleClaudePane(t, s, f, "把交接功能的后端做完")
 	code, prev, _ := previewHandoverHTTP(t, s, agentSwitchRequest{SourceKind: "pane", SourceID: pane})
+	if code, _, raw := previewHandoverHTTP(t, s, agentSwitchRequest{SourceKind: "pane", SourceID: pane}); code != http.StatusOK || raw["max_chars"] != float64(handoverBriefMaxRunes) {
+		t.Fatalf("preview must report the brief limit: %v", raw)
+	}
 	if code != http.StatusOK || prev.Revision == "" || prev.Brief.Goal != "把交接功能的后端做完" {
 		t.Fatalf("preview = %d %+v", code, prev)
 	}

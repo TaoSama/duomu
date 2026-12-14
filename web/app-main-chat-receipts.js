@@ -110,7 +110,7 @@ collieApp.register(function* (shared) {
     clone.querySelectorAll(".re, .msg-acts, .reply-opts, .settled-block, .reply-write, .run-more, .pin-ind, .thumbs, .att, .md-code-bar, [data-code-preview], .md-code-fold, .md-table-tools, .md-table-scroll-hint").forEach((n) => n.remove());
     return (clone.innerText || clone.textContent || "").trim();
   }
-  function quoteInfoFor(msgEl, textOverride = null) {
+  function quoteInfoFor(msgEl, textOverride = null, whoOverride = "") {
     const th = msgEl.closest("#super-thread, #run-thread, #thread, #x-thread");
     if (!th) return null;
     if (th.id === "super-thread" || th.id === "run-thread") {
@@ -146,7 +146,7 @@ collieApp.register(function* (shared) {
       if ((0, shared.$)("#x-composer")?.hidden) return null;
       const extItem = shared.ext.find((x) => x.id === shared.extCur);
       const agentWho = extItem ? (QUOTE_AGENT_NAME[extItem.kind] || extItem.name || "Agent") : "Agent";
-      const who = msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho;
+      const who = whoOverride || (msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho);
       const text = textOverride || extractMsgText(msgEl);
       if (!text.trim()) return null;
       return { input: (0, shared.$)("#x-input"), apply: () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", { who, text }) };
@@ -154,7 +154,7 @@ collieApp.register(function* (shared) {
     if (th.id === "thread") {
       const v = (0, shared.find)(shared.current);
       const agentWho = v ? (QUOTE_AGENT_NAME[v.kind] || (0, shared.title)(v) || "Agent") : "Agent";
-      const who = msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho;
+      const who = whoOverride || (msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho);
       const text = textOverride || extractMsgText(msgEl);
       if (!text.trim()) return null;
       return { input: (0, shared.$)("#input"), apply: () => setComposerReply("#composer", "#pane-re-draft", "#input", { who, text }) };
@@ -163,9 +163,10 @@ collieApp.register(function* (shared) {
   }
   // Selection quotes from external and managed sessions resolve to that view's
   // own reply-composer closure. Null means the view is not writable, so the
-  // caller carries the fragment to the Collie main composer.
-  function threadQuoteInfo(msgEl, text) {
-    return quoteInfoFor(msgEl, text);
+  // caller carries the fragment to the Collie main composer. who names a quote
+  // that is not the message's own author (a side chat's answer).
+  function threadQuoteInfo(msgEl, text, who = "") {
+    return quoteInfoFor(msgEl, text, who);
   }
   const chatRowMessage = (target) => target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg");
   const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-opt-write, .reply-write, .reply-ack, .settled-block, .settled-opts-toggle, .re, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";

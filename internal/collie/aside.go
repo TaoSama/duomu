@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,13 +58,6 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusBadRequest, "请检查选文和问题长度")
 		return
 	}
-	select {
-	case asideSlots <- struct{}{}:
-		defer func() { <-asideSlots }()
-	default:
-		fail(http.StatusTooManyRequests, "旁聊正在忙，请稍后重试")
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), asideTimeout)
 	defer cancel()
 	// Match the running Router, including a model switch pending a restart.
@@ -75,8 +69,15 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 	}
 	// The isolated process skips the user config, so carry its default model.
 	if bin == "codex" && router.Model == "" {
-		cfg := readCodexConfig(filepath.Join(codexRoot(s.home), "config.toml"))
-		router.Model = cfg.value(cfg.value("", "profile"), codexModelKey)
+		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
+		router.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
+	}
+	select {
+	case asideSlots <- struct{}{}:
+		defer func() { <-asideSlots }()
+	default:
+		fail(http.StatusTooManyRequests, "旁聊正在忙，请稍后重试")
+		return
 	}
 	reply, err := s.runAside(ctx, router, prompt)
 	if err != nil || strings.TrimSpace(reply) == "" {
