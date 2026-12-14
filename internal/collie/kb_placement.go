@@ -61,6 +61,7 @@ type kbPlacement struct {
 	mu        sync.Mutex
 	record    kbPlacementRecord
 	view      atomic.Pointer[kbPlacementView]
+	lastPrune time.Time
 }
 
 func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
@@ -157,8 +158,12 @@ func (p *kbPlacement) step(ctx context.Context) error {
 		p.publish(kbStatusOff, kbOwnerView{})
 		return nil
 	}
-	if err := p.pruneIngress(ctx); err != nil {
-		return err
+	// Expired ingress only matters while the KB runs; a minute of slack is fine.
+	if p.host.sup.kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
+		if err := p.pruneIngress(ctx); err != nil {
+			return err
+		}
+		p.lastPrune = time.Now()
 	}
 	var err error
 	switch p.record.Stage {

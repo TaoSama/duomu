@@ -15,6 +15,13 @@ const kbIngressMaxRows = 20000
 const kbIngressMaxBytes = 32 << 20
 const kbIngressPauseKey = "kb_source_delivery_paused"
 const kbIngressGapKey = "kb_source_delivery_gaps"
+const kbIngressPruneEvery = time.Minute
+
+// kbIngressUndeliverable matches deliveries that expired or whose inbox message
+// is gone. Both branches can use an index: the digest test is a range
+// (greater than empty), which a not-equal test is not.
+const kbIngressUndeliverable = `expires_at<=? OR (inbox_digest>'' AND NOT EXISTS(
+	SELECT 1 FROM ext_msgs WHERE conv=kb_source_delivery.ref AND id=kb_source_delivery.locator))`
 
 var errKBIngressFull = errors.New("知识库来源投递已积压，等运行电脑上线后重试")
 
@@ -38,6 +45,7 @@ CREATE TABLE IF NOT EXISTS kb_source_permit (
 	PRIMARY KEY(source, ref, locator)
 );
 CREATE INDEX IF NOT EXISTS kb_source_delivery_expires ON kb_source_delivery(expires_at);
+CREATE INDEX IF NOT EXISTS kb_source_delivery_digest ON kb_source_delivery(inbox_digest);
 CREATE INDEX IF NOT EXISTS kb_source_permit_expires ON kb_source_permit(expires_at);
 `
 
@@ -317,13 +325,11 @@ func (p *kbPlacement) pruneIngress(ctx context.Context) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().Unix()
-	const undeliverable = `expires_at<=? OR (inbox_digest<>'' AND NOT EXISTS(
-		SELECT 1 FROM ext_msgs WHERE conv=kb_source_delivery.ref AND id=kb_source_delivery.locator))`
 	if _, err := tx.ExecContext(ctx, `DELETE FROM kb_source_permit WHERE (source,ref,locator) IN
-		(SELECT source,ref,locator FROM kb_source_delivery WHERE `+undeliverable+`)`, now); err != nil {
+		(SELECT source,ref,locator FROM kb_source_delivery WHERE `+kbIngressUndeliverable+`)`, now); err != nil {
 		return err
 	}
-	expired, err := tx.ExecContext(ctx, "DELETE FROM kb_source_delivery WHERE "+undeliverable, now)
+	expired, err := tx.ExecContext(ctx, "DELETE FROM kb_source_delivery WHERE "+kbIngressUndeliverable, now)
 	if err != nil {
 		return err
 	}
