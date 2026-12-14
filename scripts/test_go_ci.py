@@ -82,6 +82,22 @@ class PlanTests(unittest.TestCase):
                 self.assertFalse(plan["build"])
                 self.assertFalse(plan["frontend"])
 
+    def test_demo_change_runs_frontend(self):
+        plan = check.make_plan(["docs/demo/app.js"], self.packages)
+        self.assertTrue(plan["frontend"])
+
+    def test_demo_i18n_must_match_web(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "web").mkdir()
+            (Path(root) / "docs" / "demo").mkdir(parents=True)
+            for directory in ("web", "docs/demo"):
+                (Path(root) / directory / "i18n.js").write_text("same", encoding="utf-8")
+            (Path(root) / "web" / "i18n-en.js").write_text("new", encoding="utf-8")
+            (Path(root) / "docs" / "demo" / "i18n-en.js").write_text("old", encoding="utf-8")
+            with mock.patch.object(check, "ROOT", Path(root)):
+                with self.assertRaisesRegex(check.CheckError, "i18n-en.js"):
+                    check.run_frontend()
+
     def test_gate_script_change_forces_full_validation(self):
         plan = check.make_plan(["scripts/check.py"], self.packages)
         self.assertTrue(plan["full"])
