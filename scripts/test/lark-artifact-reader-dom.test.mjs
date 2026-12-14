@@ -338,7 +338,7 @@ test("desktop web-only APP button requests the URL then asks browser choice", as
   assert.equal(reader._store.current().cell, "A1");
 });
 
-test("mobile APP button uses the app link while browser button stays independent", async () => {
+test("mobile APP button uses the app link, and the reader carries no browser button", async () => {
   const h = loadReaderHarness();
   const reader = h.context.collieLarkReader;
   reader.configure({ api: async () => sheetResponse(), narrow: () => true });
@@ -349,10 +349,7 @@ test("mobile APP button uses the app link while browser button stays independent
   assert.ok(launched);
   assert.match(launched.href, /^https:\/\/applink\.feishu\.cn\//);
 
-  await clickHandler(h.root, hitWith("data-lk-web"));
-  const browser = h.created.filter((n) => n.tagName === "A" && n.clicked > 0).at(-1);
-  assert.match(browser.href, /lk_jump_to_browser=true/);
-  assert.notEqual(browser.href, launched.href);
+  assert.doesNotMatch(h.root.innerHTML, /data-lk-web/); // the host's header links to the browser
 });
 
 test("default source loader never reports unavailable history as a deleted message", async () => {
@@ -435,7 +432,7 @@ test("in the file reader, Escape is left to it", async () => {
   const h = loadReaderHarness();
   const reader = h.context.collieLarkReader;
   const titles = [];
-  reader.configure({ api: async () => sheetResponse(), onTitle: (title, sub) => titles.push([title, sub]) });
+  reader.configure({ api: async () => sheetResponse(), onRender: ({ title, subtitle }) => titles.push([title, subtitle]) });
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
   assert.ok(titles.length > 0);
   const key = (k) => ({ key: k, defaultPrevented: false, target: h.root, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} });

@@ -50,8 +50,9 @@
           const key = C.cellKey(col.letter, row.num);
           const isSel = key === selected;
           const numeric = value !== "" && !Number.isNaN(Number(String(value).replace(/,/g, "")));
-          return `<td><button type="button" class="lk-cell${numeric ? " num" : ""}" id="lk-cell-${C.esc(key)}"
-            data-lk-cell="${C.esc(key)}" aria-pressed="${isSel}" aria-label="${C.esc(`${key} ${value}`)}">${C.esc(value)}</button></td>`;
+          // A button-like cell rather than a <button>, so its text can be selected and quoted.
+          return `<td><div role="button" tabindex="0" class="lk-cell${numeric ? " num" : ""}" id="lk-cell-${C.esc(key)}"
+            data-lk-cell="${C.esc(key)}" aria-pressed="${isSel}" aria-label="${C.esc(`${key} ${value}`)}">${C.esc(value)}</div></td>`;
         }).join("");
         return `<tr><th scope="row" class="lk-coord">${row.num}</th>${cells}</tr>`;
       }).join("");

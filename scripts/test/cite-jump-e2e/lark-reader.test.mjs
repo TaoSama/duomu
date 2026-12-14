@@ -42,3 +42,72 @@ test("Feishu reader: opens in the file reader and gives focus back on close", { 
     } finally { await h.close(); }
   });
 });
+
+test("Feishu reader: selected text quotes like a file, the browser link sits in the header", { skip: !playwrightPath }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => {
+        const e = window.__e2e;
+        e.setEntries([e.talkEntry("collie", "收到。", { ago: 1 })]);
+        window.collieLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx" });
+      });
+      await page.getByText("第一段").waitFor({ timeout: 5000 });
+      const wide = page.locator("#fv-wide");
+      assert.equal(await wide.isVisible(), true);
+      assert.equal(await wide.getAttribute("href"), "https://team.feishu.cn/docx/D1?lk_jump_to_browser=true");
+      assert.equal(await wide.getAttribute("title"), "在浏览器中打开");
+      assert.equal(await page.locator(".lk-actions").isVisible(), false, "the Feishu app button is for phones");
+      await page.evaluate(() => {
+        const p = [...document.querySelectorAll("#lark-artifact-reader p")].find((el) => el.textContent === "第一段");
+        const range = document.createRange();
+        range.selectNodeContents(p);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+      });
+      await page.waitForSelector(".qbar:not(.chat-quote-bar):not([hidden])", { timeout: 3000 });
+      assert.equal(await page.locator(".qbar:not(.chat-quote-bar) .q-where").textContent(), "「飞书正文」一节");
+      await page.locator(".qbar:not(.chat-quote-bar) .q-main").click();
+      await page.waitForSelector("#super-composer .qd-it", { timeout: 3000 });
+      assert.match(await page.locator("#super-composer .qd-src").textContent(), /Doc.*「飞书正文」一节 · 飞书文档/);
+      assert.equal(await page.locator("#super-composer .qd-q").textContent(), "第一段");
+      assert.equal(await page.locator(".qt-row").isVisible(), true, "the send-to row shows as for a file");
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});
+
+test("Feishu reader: selected sheet cells quote by their sheet rows", { skip: !playwrightPath }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  await withServer(async (origin) => {
+    const h = await launch(chromium, { width: 1280, height: 900 });
+    const page = h.page;
+    try {
+      await h.goto(origin);
+      await page.evaluate(() => {
+        window.__e2e.setEntries([window.__e2e.talkEntry("collie", "收到。", { ago: 1 })]);
+        window.collieLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/sheets/S1", title: "排期", kind: "sheet" });
+      });
+      await page.waitForSelector("#lark-artifact-reader [data-lk-cell='B3']", { timeout: 5000 });
+      // The reader slides in; drag only once it has settled.
+      await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));
+      const from = await page.locator("[data-lk-cell='A2']").boundingBox(), to = await page.locator("[data-lk-cell='B3']").boundingBox();
+      await page.mouse.move(from.x + 4, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width - 4, to.y + to.height / 2, { steps: 6 });
+      await page.mouse.up();
+      await page.waitForSelector(".qbar:not(.chat-quote-bar):not([hidden])", { timeout: 3000 });
+      assert.equal(await page.locator(".qbar:not(.chat-quote-bar) .q-where").textContent(), "第 2–3 行");
+      // Cells still select from the keyboard.
+      await page.evaluate(() => getSelection().removeAllRanges());
+      await page.locator("[data-lk-cell='B2']").focus();
+      await page.keyboard.press("Enter");
+      assert.equal(await page.locator("[data-lk-cell='B2']").getAttribute("aria-pressed"), "true");
+      assert.equal(await page.locator("[data-lk-current-cell]").textContent(), "B2");
+      assert.deepEqual(h.errors, []);
+    } finally { await h.close(); }
+  });
+});

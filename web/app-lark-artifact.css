@@ -170,7 +170,7 @@
 .lk-grid .lk-gap { background: var(--bg-2); text-align: center; color: var(--t-meta); min-width: 34px; }
 .lk-grid .lk-rowgap td { background: var(--bg-2); text-align: center; color: var(--t-meta); font-size: var(--fs-tiny); padding: 3px 8px; }
 .lk-cell {
-  display: block; width: 100%; min-height: 34px;
+  display: block; width: 100%; min-height: 34px; box-sizing: border-box;
   padding: 5px 8px; border: 0; background: transparent;
   text-align: left; font: inherit; color: var(--fg);
   cursor: cell; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -195,11 +195,11 @@
 .lk-source-btn:hover { background: var(--bg-2); color: var(--fg); border-color: var(--line-2); }
 .lk-source-status { font-size: var(--fs-small); color: var(--t-desc); }
 
+/* Opening in the Feishu app is a phone action; on a computer the browser
+   link sits in the reader's header. */
 .lk-actions {
   flex: none;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  display: none;
   padding: 12px 20px max(13px, env(safe-area-inset-bottom));
   border-top: var(--bw) solid var(--line);
   background: var(--bg);
@@ -225,6 +225,7 @@
   .lk-tab-name { height: 44px; }
   .lk-tab-x { width: 44px; }
   .lk-actions {
+    display: grid;
     padding-left: max(14px, env(safe-area-inset-left));
     padding-right: max(14px, env(safe-area-inset-right));
   }

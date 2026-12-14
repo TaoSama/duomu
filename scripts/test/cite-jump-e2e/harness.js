@@ -181,8 +181,13 @@
     if (p === "/api/super/seen" || p === "/api/super/typing" || p === "/api/super/pin" ||
         p === "/api/super/dismiss" || p === "/api/super/decide") return json({ ok: true });
     if (p === "/api/ext/header-status") return json({ slots: [] });
+    if (p === "/api/super/lark-artifact/read" && /\/sheets\//.test(body.url)) {
+      return json({ kind: "sheet", format: "csv", url: body.url, browser_url: body.url, title: "排期",
+        content: "[row=1] 任务,负责人\n[row=2] 设计,小王\n[row=3] 开发,小李", row_indices: [1, 2, 3], col_indices: ["A", "B"],
+        location: { sheet_title: "Sheet1", actual_range: "A1:B3" } });
+    }
     if (p === "/api/super/lark-artifact/read") {
-      return json({ kind: "docx", format: "xml", url: body.url, browser_url: body.url, title: "Doc",
+      return json({ kind: "docx", format: "xml", url: body.url, browser_url: body.url + "?lk_jump_to_browser=true", title: "Doc", revision_id: 3,
         content: "<h1 id=\"h1\">飞书正文</h1><p id=\"p1\">第一段</p>", location: {} });
     }
     if (p === "/api/file/directory") { directoryCalls++; return json({ entries: [] }); }

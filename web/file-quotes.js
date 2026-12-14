@@ -9,10 +9,14 @@
   const CHANNEL = "collie-file-quotes";
 
   const lineLabel = (a, b) => a === b ? tx("qt.lineSingle", "第 {a} 行", { a }) : tx("qt.lineRange", "第 {a}–{b} 行", { a, b });
-  const where = (q) => q.a ? lineLabel(q.a, q.b) : tx("qt.section", "「{heading}」一节", { heading: q.heading || tx("qt.reportFallback", "报告") });
+  // A Feishu document is quoted by its section; a Feishu sheet by its rows.
+  const where = (q) => q.kind === "lark" && !q.sheet
+    ? q.heading ? tx("qt.section", "「{heading}」一节", { heading: q.heading }) : tx("qt.larkBody", "正文")
+    : q.a ? lineLabel(q.a, q.b) : tx("qt.section", "「{heading}」一节", { heading: q.heading || tx("qt.reportFallback", "报告") });
   const versionLabel = (q) => q.partial ? tx("qt.previewTag", "{ver}（预览）", { ver: q.version }) : q.version;
   // Wire format sent to agents and parsed back by renderSent stays canonical.
-  const wireWhere = (q) => q.a ? (q.a === q.b ? `第 ${q.a} 行` : `第 ${q.a}–${q.b} 行`) : `「${q.heading || "报告"}」一节`;
+  const wireWhere = (q) => q.kind === "lark" && !q.sheet ? (q.heading ? `「${q.heading}」一节` : "正文")
+    : q.a ? (q.a === q.b ? `第 ${q.a} 行` : `第 ${q.a}–${q.b} 行`) : `「${q.heading || "报告"}」一节`;
   const wireVersionLabel = (q) => q.partial ? `${q.version}（预览）` : q.version;
   const timeLabel = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const fileKey = (q) => JSON.stringify([q.machine, q.path]);
@@ -25,6 +29,7 @@
     if (!quotes.length) return extra;
     return quotes.map((q, i) =>
       (q.kind === "chat" ? `[引用 ${i + 1}] 聊天消息 ${q.entry} · ${q.who} · ${timeLabel(q.at)}\n` :
+      q.kind === "lark" ? `[引用 ${i + 1}] ${q.node}《${q.title}》 · ${wireWhere(q)} · ${q.url}（${timeLabel(q.at)} 读取）\n` :
       `[引用 ${i + 1}] ${q.node}:${q.path} · ${wireWhere(q)} · 版本 ${wireVersionLabel(q)} · 机器 ${q.machine || "本机"}（${timeLabel(q.at)} 读取）\n`) +
       q.text.split("\n").map((l) => "> " + l).join("\n") + (q.note?.trim() ? "\n意见：" + q.note.trim() : "")
     ).concat(extra.trim() ? [preserveExtra ? extra : extra.trim()] : []).join("\n\n");
@@ -37,6 +42,7 @@
     // for that hub's local machine); hub keys reject !/?#&@ and whitespace.
     const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 ([0-9a-f]{7})(?:（预览）)?(?: · 机器 ([0-9a-z-]+(?:![^!\s/?#&@]+)?|![^!\s/?#&@]+|本机))?（[^\n]+ 读取）\n/;
     const chatHeader = /^\[引用 \d+\] 聊天消息 ([a-zA-Z0-9_-]+) · ([^\r\n]+) · ([^\r\n]+)\r?\n/;
+    const larkHeader = /^\[引用 \d+\] (飞书[^\n《]*)《([^\n》]*)》 · (第 \d+(?:–\d+)? 行|「[^\n]+」一节|正文) · (https:\/\/[^\s（]+)（[^\n]+ 读取）\r?\n/;
     // Wire header is "<node>:<path>"; machine resolution happens at click time,
     // the rendered link only carries what the text header can prove.
     const splitSource = (raw) => {
@@ -44,8 +50,8 @@
       return i <= 0 ? { node: "", path: raw } : { node: raw.slice(0, i), path: raw.slice(i + 1) };
     };
     while (text) {
-      const chat = chatHeader.exec(text);
-      const h = chat || header.exec(text);
+      const chat = chatHeader.exec(text), lark = !chat && larkHeader.exec(text);
+      const h = chat || lark || header.exec(text);
       if (!h) break;
       const raw = /^(?:> [^\n]*(?:\n|$))+/.exec(text.slice(h[0].length));
       if (!raw) break;
@@ -63,7 +69,9 @@
         return raw;
       };
       let source;
-      if (chat) {
+      if (lark) {
+        source = `<a class="re-who" href="${esc(h[4])}" target="_blank" rel="noopener noreferrer">${esc(h[2] || h[1])} · ${esc(locLabel(h[3]))}</a>`;
+      } else if (chat) {
         source = `<a class="re-who" href="#" data-chat-source="${esc(h[1])}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: h[2], time: h[3] }))}">${esc(h[2])} · ${esc(h[3])}</a>`;
       } else {
         const src = splitSource(h[1]);
@@ -199,6 +207,7 @@
         picked.text = cur.lines.slice(picked.a - 1, picked.b).join("\n");
       }
       picked.range = selection.getRangeAt(0);
+      if (cur.kind === "lark") Object.assign(picked, cur.quoteAt(picked.a));
       show(picked, cur);
     };
     document.addEventListener("selectionchange", () => {
@@ -259,11 +268,12 @@
     bar.addEventListener("click", async (e) => {
       if (!e.target.closest("button") || !pending || committing) return;
       committing = true;
-      const { cur, text, a, b, heading, copyText } = pending;
+      const { cur, text, a, b, heading, copyText, kind, url, sheet } = pending;
       try {
         if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, tx("qt.copiedSelected", "已复制选中的文字"));
         else await add({ a, b, heading, text, version: cur.version, partial: cur.partial, node: cur.node,
-          path: cur.path, machine: cur.machine, at: cur.at, code: cur.code }, getView());
+          path: cur.path, machine: cur.machine, at: cur.at, code: cur.code,
+          ...(kind === "lark" && { kind, url, sheet, title: cur.title }) }, getView());
         if (pending?.cur === cur && pending.text === text) {
           gutter = null;
           hide();
@@ -370,6 +380,7 @@
         <div class="qd-it">
           <div class="qd-src"><span class="n">${i + 1}</span>${q.kind === "chat" ?
             `<a class="f chat-quote-source" href="#" data-chat-source="${esc(q.entry)}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: q.who, time: timeLabel(q.at) }))}">${esc(q.who)} · ${timeLabel(q.at)}</a>` :
+            q.kind === "lark" ? `<span class="f">${esc(q.title || q.node)}</span><span class="m" title="${esc(q.url + " · " + timeLabel(q.at))}">${esc(where(q))} · ${esc(q.node)}</span>` :
             `<span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · " + versionLabel(q) + " · " + timeLabel(q.at))}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span>`}<span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="${removeOneLabel}" title="${removeOneLabel}">×</button></div>
           <div class="qd-q${q.code ? " mono-q" : ""}${list.length > 1 ? " one" : ""}">${esc(q.text)}</div>
           ${q.latest && q.latest !== q.version ? `<div class="qd-warn">${esc(tx("qt.staleWarn", "文件在你引用后更新了（{old} → {next}）。发出去的仍是你看到的那版原文。", { old: q.version, next: q.latest }))}<button type="button" data-q-open="${q.id}">${tx("qt.viewNewer", "看新版")}</button></div>` : ""}

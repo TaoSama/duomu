@@ -47,15 +47,15 @@
     try { return globalThis.matchMedia?.(MOBILE_QUERY).matches; } catch { return false; }
   };
   let root, scrollEl, launcher, lastReturnTo = null;
-  let onVisibility = null, onTitle = null, renderedVisible = false;
+  let onVisibility = null, onRender = null, renderedVisible = false;
 
   function configure(deps = {}) {
     if (typeof deps.api === "function") api = deps.api;
     if (typeof deps.locateMessage === "function") messageLocator = deps.locateMessage;
     if (typeof deps.narrow === "function") narrow = deps.narrow;
     if (typeof deps.onVisibility === "function") onVisibility = deps.onVisibility;
-    // The host shows the title in its own header (the file reader's).
-    if (typeof deps.onTitle === "function") onTitle = deps.onTitle;
+    // The host shows the title in its own header and quotes from the body.
+    if (typeof deps.onRender === "function") onRender = deps.onRender;
   }
 
   function ensureDom() {
@@ -72,7 +72,6 @@
       </div>
       <footer class="lk-actions">
         <button type="button" class="btn primary" data-lk-app>${svg("smartphone")}<span>${tx("larkReader.openApp", "在飞书 APP 中打开")}</span></button>
-        <button type="button" class="btn" data-lk-web>${svg("external-link")}<span>${tx("larkReader.openBrowser", "在浏览器中打开")}</span></button>
       </footer>`;
     document.body.appendChild(root);
     scrollEl = root.querySelector("[data-lk-scroll]");
@@ -107,14 +106,12 @@
     const body = root.querySelector("[data-lk-body]");
 
     if (!current) {
-      onTitle?.(tx("larkReader.title", "飞书阅读器"), "");
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
+      onRender?.({ title: tx("larkReader.title", "飞书阅读器"), subtitle: "", tab: null, body });
       return;
     }
 
-    onTitle?.(view.tabTitle(current), view.kindLabel(current) +
-      (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : ""));
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
     body.innerHTML = loadError + (isSheet ? view.sheetHTML(current) : view.docHTML(current)) + view.sourceBox(current);
@@ -133,6 +130,8 @@
       if (cur) cur.textContent = current.cell;
     }
     revealBlock(current, body);
+    onRender?.({ title: view.tabTitle(current), tab: current, body, subtitle: view.kindLabel(current) +
+      (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : "") });
   }
 
   function revealBlock(tab, body) {
@@ -164,7 +163,7 @@
   }
 
   function onClick(event) {
-    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-web],[data-lk-retry]");
+    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-retry]");
     if (!hit || !root.contains(hit)) return;
     if (hit.hasAttribute("data-lk-tab-x")) {
       const key = hit.getAttribute("data-lk-tab-x");
@@ -194,7 +193,6 @@
     if (hit.hasAttribute("data-lk-source-jump")) return goToSource();
     if (hit.hasAttribute("data-lk-retry")) return retry();
     if (hit.hasAttribute("data-lk-app")) return launcher.app(store.current());
-    if (hit.hasAttribute("data-lk-web")) return launcher.browser(store.current());
   }
 
   function moveTabFocus(event) {
@@ -216,6 +214,12 @@
   function onKeydown(event) {
     if (!root || root.hidden || !root.isConnected) return;
     if (moveTabFocus(event)) return;
+    const cell = (event.key === "Enter" || event.key === " ") && event.target.closest?.("[data-lk-cell]");
+    if (cell && root.contains(cell)) {
+      event.preventDefault();
+      cell.click();
+      return;
+    }
     if (event.key !== "Escape" || event.defaultPrevented) return;
     if (launcher?.isOpen()) return;
     if (document.querySelector("dialog[open]")) return; // let other layers handle

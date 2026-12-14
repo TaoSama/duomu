@@ -110,3 +110,25 @@ test("the single-file bridge reaches the viewer's host and handles an empty rang
   assert.equal(messages[0].type, "collie-file-selection");
   assert.equal(messages[0].selection, null);
 });
+
+test("Feishu quotes carry the document title and link, by section or by sheet rows", () => {
+  const { where } = context.window.collieFileQuotes;
+  const doc = { kind: "lark", node: "飞书文档", title: "升级指南", url: "https://team.feishu.cn/docx/D1#p2", heading: "背景",
+    path: "https://team.feishu.cn/docx/D1", machine: "", a: 3, b: 4, version: "7", text: "第一段\n第二段", at: "2026-12-14T12:00:00Z", note: "补一句" };
+  const sheet = { ...doc, node: "飞书电子表格", title: "排期", url: "https://team.feishu.cn/sheets/S1?sheet=a", heading: "", sheet: true, a: 2, b: 5, text: "A\tB", note: "" };
+  assert.equal(where(doc), "「背景」一节");
+  assert.equal(where({ ...doc, heading: "" }), "正文");
+  assert.equal(where(sheet), "第 2–5 行");
+  const text = format([doc, sheet, { ...doc, heading: "" }], "看下");
+  assert.match(text, /^\[引用 1\] 飞书文档《升级指南》 · 「背景」一节 · https:\/\/team\.feishu\.cn\/docx\/D1#p2（\d\d:\d\d 读取）\n> 第一段\n> 第二段\n意见：补一句/);
+  assert.match(text, /\[引用 2\] 飞书电子表格《排期》 · 第 2–5 行 · https:\/\/team\.feishu\.cn\/sheets\/S1\?sheet=a（/);
+  assert.match(text, /\[引用 3\] 飞书文档《升级指南》 · 正文 · /);
+  assert.doesNotMatch(text, /版本|机器/);
+  const rendered = renderSent(text);
+  assert.equal(rendered.text, "看下");
+  assert.equal((rendered.html.match(/class="re"/g) || []).length, 3);
+  assert.match(rendered.html, /<a class="re-who" href="https:\/\/team\.feishu\.cn\/docx\/D1#p2" target="_blank" rel="noopener noreferrer">升级指南 · 「背景」一节<\/a>/);
+  assert.match(rendered.html, /排期 · 第 2–5 行/);
+  assert.match(rendered.html, /<span class="q-r">补一句<\/span>/);
+  assert.doesNotMatch(rendered.html, /data-cite-path/);
+});

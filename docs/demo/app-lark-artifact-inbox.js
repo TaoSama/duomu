@@ -25,7 +25,12 @@ collieApp.register(function* (shared) {
     shared.quoteSelection.clear();
     (0, shared.closeFeedbackMenu)();
     shared.fvCur = null;
-    (0, shared.drawFeedback)(); // no file to quote: hides the quote bar
+    // Quotes go to the conversation it was opened from, as for a file.
+    const context = (0, shared.feedbackContext)();
+    if (shared.feedbackOrigin !== context) shared.feedbackTarget = context;
+    shared.feedbackOrigin = context;
+    (0, shared.loadTargetDefault)();
+    (0, shared.drawFeedback)(); // nothing to quote until the content renders
     body.classList.remove("is-code", "plain");
     (0, shared.syncFileBar)("fv", {});
     body.replaceChildren(root);
@@ -49,12 +54,46 @@ collieApp.register(function* (shared) {
         (0, shared.dismissFile)();
       }
     },
-    onTitle(title, subtitle) {
+    onRender({ title, subtitle, tab, body }) {
       if (!showing()) return;
       (0, shared.$)("#fv-name").textContent = title;
       (0, shared.$)("#fv-path").textContent = subtitle;
+      // The browser link sits in the header, as for HTML files and PRs.
+      const urls = tab && window.collieLarkCore.resolveShareURLs(tab.response, tab.shareMeta);
+      (0, shared.syncFileBar)("fv", { wideHref: urls?.browser || "", wideTitle: shared.tx("reader.openInBrowser", "在浏览器中打开") });
+      shared.quoteSelection.clear();
+      shared.fvCur = tab?.response && quoteSource(tab, body, title);
+      (0, shared.drawFeedback)();
     },
   });
+
+  // Selected text quotes like a file's: by section in a document, by rows in
+  // a sheet, sourced by the Feishu link (to the block where Feishu has one).
+  function quoteSource(tab, body, title) {
+    const sheet = tab.format === "csv" || tab.kind === "sheet";
+    const base = String(tab.response.url || tab.response.browser_url || "").replace(/#.*$/, "");
+    if (!base) return null;
+    const marks = [];
+    let heading = "";
+    if (sheet) {
+      for (const th of body.querySelectorAll(".lk-grid tbody tr > th.lk-coord")) th.parentElement.dataset.sourceLine = th.textContent.trim();
+    } else {
+      body.querySelectorAll("[data-lk-block]").forEach((el, i) => {
+        el.dataset.sourceLine = String(i + 1);
+        if (/^H[1-6]$/.test(el.tagName)) heading = el.textContent.trim();
+        marks.push({ block: el.dataset.lkBlock, heading });
+      });
+    }
+    const label = window.collieLarkCore.kindLabel(sheet ? "sheet" : tab.kind, (key, zh) => zh) || "飞书文档";
+    return {
+      kind: "lark", node: label, title, path: base, machine: "",
+      version: String(tab.response.revision_id || 1), partial: false, code: false, at: new Date().toISOString(),
+      body: (0, shared.$)("#fv-body"), root: body,
+      onError: (err) => (0, shared.toast)(err.message, "attn"),
+      quoteAt: (a) => sheet ? { kind: "lark", sheet: true, url: tab.response.url || base }
+        : { kind: "lark", heading: marks[a - 1]?.heading || "", url: base + (marks[a - 1]?.block ? "#" + marks[a - 1].block : "") },
+    };
+  }
   reader.applyExtensionState(shared.autoData.ext?.extensions);
   window.collieLarkChat?.configure({
     pane: () => shared.current || "",

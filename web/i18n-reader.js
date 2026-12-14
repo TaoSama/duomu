@@ -101,6 +101,7 @@
     "qt.lineSingle": ["第 {a} 行", "Line {a}"],
     "qt.lineRange": ["第 {a}–{b} 行", "Lines {a}–{b}"],
     "qt.section": ["「{heading}」一节", "Section \"{heading}\""],
+    "qt.larkBody": ["正文", "Body"],
     "qt.reportFallback": ["报告", "Report"],
     "qt.previewTag": ["{ver}（预览）", "{ver} (preview)"],
     "qt.toolbarAria": ["选中的原文", "Selected excerpt"],

@@ -61,11 +61,7 @@
         tx("larkReader.launchWebOnlyBody", "已请求打开，但当前只有网页链接，无法确认飞书 APP 是否已唤起。可改用浏览器打开，当前位置会保留。"), urls);
     }
 
-    function browser(tab) {
-      if (tab) openBrowser(C.resolveShareURLs(tab.response, tab.shareMeta));
-    }
-
-    return { app, browser, isOpen: () => !!dialog.open };
+    return { app, isOpen: () => !!dialog.open };
   }
 
   globalThis.collieLarkLauncher = { create };
