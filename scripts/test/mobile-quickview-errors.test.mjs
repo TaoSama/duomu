@@ -134,7 +134,7 @@ function mount(options = {}) {
   };
   instantiate(factories[0]);
   instantiate(factories[1]);
-  return { shared, entry, dialog, body, history, replaceCalls, intervals, timeouts, windowListeners, documentListeners };
+  return { shared, entry, dialog, body, history, replaceCalls, intervals, timeouts, windowListeners, documentListeners, document: sandbox.document };
 }
 
 test("quickview setting failure keeps history and retries only after a successful read", async () => {
@@ -306,3 +306,27 @@ for (const [name, taskErr, done] of [
     assert.match(env.body.innerHTML, /暂无进行中的任务/);
   });
 }
+
+test("periodic quickview refresh keeps keyboard focus on the same link", async () => {
+  const ext = (count) => ({ ext: { extensions: [{ manifest: { id: "mail", label: "邮件" }, setting: { enabled: true } }] }, inbox: { convs: Array.from({ length: count }, () => ({ ext: "mail", unread: 1 })) } });
+  const env = mount({ shared: { sup: {}, fetchAuto: async () => {}, autoData: ext(1) } });
+  const links = () => [...env.body.innerHTML.matchAll(/<a [^>]*href="([^"]*)" data-qv-link/g)].map(([, href]) => {
+    const link = new FakeElement("a");
+    link.attributes = { href, "data-qv-link": "" };
+    link.hasAttribute = (name) => name in link.attributes;
+    link.focus = () => { focused = href; };
+    return link;
+  });
+  let focused = "";
+  env.body.querySelectorAll = links;
+  env.shared.applyMobileQuickviewSetting(true);
+  env.entry.listeners.click[0]();
+  await flush();
+  const link = links().find((a) => a.getAttribute("href") === "#/auto/hooks/ext/mail");
+  assert.ok(link);
+  env.document.activeElement = link;
+  env.shared.autoData = ext(2);
+  env.intervals.at(-1)();
+  assert.match(env.body.innerHTML, /qv-ext-count">2</);
+  assert.equal(focused, "#/auto/hooks/ext/mail", "the focused link is restored after innerHTML replacement");
+});
