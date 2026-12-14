@@ -250,14 +250,21 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
           const projects = pinned.querySelectorAll(":scope > .group.proj").length;
           const rails = shown("#side-groups .item.status-unread").map((el) => getComputedStyle(el, "::before").content);
           const counts = [...pinned.querySelectorAll(":scope > summary .proj-agents .pa-n")].map((el) => Number(el.textContent));
-          // The drawn ink, not the boxes: a folder and an agent mark share both edges.
+          // The drawn ink, not the boxes: a folder centers on an agent mark's column.
           const ink = (svg) => { const rs = [...svg.querySelectorAll("path, circle, rect, line, polyline, polygon, ellipse, image")].map(r).filter((b) => b.width || b.height); return [Math.min(...rs.map((b) => b.left)), Math.max(...rs.map((b) => b.right))]; };
           const proj = pinned.querySelector(":scope > .group.proj > summary");
           const row = pinned.querySelector(":scope > ul > li .item");
           const slot = [...row.querySelectorAll(".item-end > .row-slot")].pop();
           const pin = proj.querySelector(".proj-act-btn.on");
-          return { icons, glyphs, texts, names, counts, direct, projects, rails,
-            folderInk: ink(proj.querySelector("h2 > .gico")), markInk: ink(row.querySelector(".glyph > svg")),
+          // The plain sidebar icon size, so the column's wider box never scales the folder.
+          const probe = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          probe.setAttribute("class", "gico");
+          document.body.append(probe);
+          const base = [r(probe).width, r(probe).height];
+          probe.remove();
+          const folder = proj.querySelector("h2 > .gico");
+          return { icons, glyphs, texts, names, counts, direct, projects, rails, base, folderH: r(folder).height,
+            folderInk: ink(folder), markInk: ink(row.querySelector(".glyph > svg")),
             pinMid: r(pin).left + r(pin).width / 2, slotMid: r(slot).left + r(slot).width / 2 };
         });
         const tag = `${size[0]} ${v}`;
@@ -265,7 +272,10 @@ test("heads, rows and sub-labels share one icon column and one text column", { s
         assert.equal(new Set([...m.texts, ...m.names]).size, 1, `${tag}: head names and sub-labels start where row titles do (${m.texts} / ${[...new Set(m.names)]})`);
         assert.ok(m.projects >= 1 && m.direct >= 1, `${tag}: 置顶 holds a session and a project`);
         assert.deepEqual(m.counts, [m.direct, m.projects], `${tag}: 置顶 counts sessions and projects in separate chips`);
-        assert.ok(Math.abs(m.folderInk[0] - m.markInk[0]) <= 0.5 && Math.abs(m.folderInk[1] - m.markInk[1]) <= 0.5, `${tag}: the folder draws as wide as an agent mark (${m.folderInk} / ${m.markInk})`);
+        assert.equal(m.folderH, m.base[1], `${tag}: the folder keeps the sidebar icon size (${m.folderH} / ${m.base})`);
+        const center = (b) => (b[0] + b[1]) / 2;
+        assert.ok(Math.abs(center(m.folderInk) - center(m.markInk)) <= 0.5, `${tag}: the folder centers on an agent mark (${m.folderInk} / ${m.markInk})`);
+        assert.ok(m.folderInk[1] - m.folderInk[0] < m.markInk[1] - m.markInk[0], `${tag}: the folder is not scaled up to an agent mark (${m.folderInk} / ${m.markInk})`);
         // The compact layout moves a row's status under its glyph, so only the others share a right column.
         if (size[0] !== 820) assert.ok(Math.abs(m.pinMid - m.slotMid) <= 0.5, `${tag}: a pinned project's pin centers over the rows' status (${m.pinMid} / ${m.slotMid})`);
         assert.ok(m.rails.every((c) => c === "none"), `${tag}: unread rows have no rail`);
