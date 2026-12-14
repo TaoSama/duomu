@@ -10,6 +10,9 @@ collieApp.register(function* (shared) {
   const t = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
   const picked = new Set();
   let selecting = false;
+  // One batch at a time: each finished request re-renders the bar, replacing
+  // the busy button with a fresh clickable one.
+  let acting = false;
 
   const btn = (0, shared.$)("#side-select-btn");
   const bar = (0, shared.$)("#side-select-bar");
@@ -59,7 +62,7 @@ collieApp.register(function* (shared) {
 
   const ICON = { read: "check-check", unread: "message-square-dot", pin: "pin", archive: "archive" };
   const actBtn = (act, label, disabled) =>
-    `<button type="button" class="btn small ssb-act" data-sel-act="${act}"${disabled ? " disabled" : ""}>${(0, shared.ico)(ICON[act])}<span>${(0, shared.esc)(label)}</span></button>`;
+    `<button type="button" class="btn small ssb-act" data-sel-act="${act}"${disabled || acting ? " disabled" : ""}>${(0, shared.ico)(ICON[act])}<span>${(0, shared.esc)(label)}</span></button>`;
   function renderBar(rows) {
     if (!bar) return;
     bar.hidden = !selecting;
@@ -84,6 +87,7 @@ collieApp.register(function* (shared) {
   const markRead = (list) => shared.markRowsRead(list.filter((r) => (0, shared.isRowUnread)(r)));
   async function markUnread(list) {
     const keys = list.filter((r) => !(0, shared.isRowUnread)(r)).map((r) => r.key);
+    if (!keys.length) return;
     for (const key of keys) await shared.setMark(key, { unread: true });
     (0, shared.toast)(t("side.markedUnreadN", `已将 ${keys.length} 个会话标为未读`, { n: keys.length }), "", undoAction(async () => {
       for (const key of keys) await shared.setMark(key, { unread: false });
@@ -92,6 +96,7 @@ collieApp.register(function* (shared) {
   async function pin(list) {
     const pinned = !list.every((r) => r.pinned);
     const changed = list.filter((r) => !!r.pinned !== pinned);
+    if (!changed.length) return;
     for (const r of changed) await shared.pinRow(r, pinned, { quiet: true });
     const msg = pinned ? t("side.pinnedN", `已置顶 ${changed.length} 个会话`, { n: changed.length })
       : t("side.unpinnedN", `已取消置顶 ${changed.length} 个会话`, { n: changed.length });
@@ -120,13 +125,15 @@ collieApp.register(function* (shared) {
       return syncSideSelect();
     }
     const run = ACTIONS[ctl.dataset.selAct];
-    if (!run) return;
+    if (!run || acting) return;
+    acting = true;
     (0, shared.busy)(ctl, true);
     try {
       await run(pickedRows());
     } catch (err) {
       (0, shared.toast)(err.message || String(err), "attn");
     } finally {
+      acting = false;
       (0, shared.busy)(ctl, false);
       (0, shared.renderSessions)();
     }
