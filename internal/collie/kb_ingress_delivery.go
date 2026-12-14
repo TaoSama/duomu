@@ -147,14 +147,11 @@ func kbIngressContentDigest(text string, view any) (string, error) {
 	return kbHash(text, string(body)), nil
 }
 
-func (p *kbPlacement) sourcePermitted(source, ref, locator string) bool {
+func (p *kbPlacement) sourcePermitted(source, ref, locator string) (bool, error) {
 	var allowed bool
-	if err := p.host.sup.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM kb_source_permit WHERE source=? AND ref=? AND locator=? AND expires_at>?)`,
-		source, ref, locator, time.Now().Unix()).Scan(&allowed); err != nil {
-		p.log("source permit", err)
-		return false
-	}
-	return allowed
+	err := p.host.sup.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM kb_source_permit WHERE source=? AND ref=? AND locator=? AND expires_at>?)`,
+		source, ref, locator, time.Now().Unix()).Scan(&allowed)
+	return allowed, err
 }
 
 func (p *kbPlacement) ingressPage(ctx context.Context) ([]kbIngressDelivery, error) {

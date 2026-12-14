@@ -424,7 +424,13 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		if ref != "" {
 			batchError := ""
 			s.sup.mu.Lock()
-			if t, err := s.sup.deliveryTriggerLocked(ref); err == nil && t != nil && t.WatchRuleID != "" && t.WatchMsgKey != "" {
+			t, err := s.sup.deliveryTriggerLocked(ref)
+			if err != nil {
+				s.sup.mu.Unlock()
+				queuedWriteError(w, err)
+				return
+			}
+			if t != nil && t.WatchRuleID != "" && t.WatchMsgKey != "" {
 				if watchMsgKey != "" && !t.watchBatchHasMsgKey(watchMsgKey) {
 					batchError = "msg-key 不属于该批次事件"
 				}

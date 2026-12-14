@@ -290,3 +290,30 @@ func assertKBSourceTestCount(t *testing.T, db *sql.DB, query string, want int) {
 		t.Fatalf("%s=%d want=%d: %v", query, got, want, err)
 	}
 }
+
+func TestKBPlacementSourcePermitReadErrorIsRetryable(t *testing.T) {
+	sp, _, conversation := kbSourcesEnv(t)
+	rig := newKBSourceTestRig(t, sp)
+	if _, err := sp.db.Exec("ALTER TABLE kb_source_permit RENAME TO kb_source_permit_unreadable"); err != nil {
+		t.Fatal(err)
+	}
+	for action, payload := range map[string]any{
+		"describe": []kbSourceLookup{{Source: "ext:" + larkxID, Ref: conversation, Locator: "m1"}},
+		"original": kbOriginalRequest{Ref: conversation, Locator: "m1"},
+	} {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, kbSourcesPath+action, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+kbPlacementTestNode)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(kbEpochHeader, strconv.FormatUint(kbPlacementTestEpoch, 10))
+		req.Header.Set(kbSourceGrantHeader, rig.placement.sourceGrant(rig.placement.record.Machine, kbPlacementTestEpoch))
+		rec := httptest.NewRecorder()
+		rig.hubRoutes.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s: status=%d body=%s, want 503", action, rec.Code, rec.Body)
+		}
+	}
+}
