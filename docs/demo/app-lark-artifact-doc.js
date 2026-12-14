@@ -1,0 +1,275 @@
+/* Feishu document reader body: the hub's doc XML (lark-cli docs +fetch
+ * --doc-format xml) → sanitized HTML laid out like the Feishu web page.
+ * Only an allow-list of elements is emitted; every text and attribute is
+ * escaped, colors and sizes are validated, links must be http(s), and media
+ * only loads through the hub's media route. Loaded after
+ * app-lark-artifact-core.js; installs xmlToSafeHTML on that namespace. */
+(() => {
+  "use strict";
+  const C = globalThis.collieLarkCore;
+  if (!C) return;
+  const { esc, parseXMLTree, safeHref } = C;
+
+  const BLOCK_ID = /^[A-Za-z0-9_-]{1,160}$/;
+  const MEDIA_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
+  const CHAT_ID = /^oc_[A-Za-z0-9]{1,64}$/;
+  // rgb()/rgba()/#hex only: these land in style attributes.
+  const COLOR = /^(#[0-9a-f]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\))$/i;
+  const DOC_KINDS = new Set(["docx", "doc", "wiki", "sheets", "base", "bitable", "mindnote", "slides", "file"]);
+  const DROP = new Set(["script", "style", "iframe", "object", "embed", "link", "meta", "title"]);
+  const INLINE = new Set(["b", "strong", "i", "em", "u", "s", "del", "span", "a", "br", "code", "cite"]);
+  const PLAIN_BLOCK = { h1: "h1", h2: "h2", h3: "h3", h4: "h4", h5: "h5", h6: "h6", hr: "hr" };
+  // Feishu's avatar palette for people and groups without a picture.
+  const AVATAR_TONES = ["#3370ff", "#7f3bf5", "#f54a45", "#ff8800", "#2ea121", "#00b2b2", "#d136d1", "#4954e6"];
+
+  const color = (value) => (typeof value === "string" && COLOR.test(value.trim()) ? value.trim() : "");
+  const blockAttr = (attrs) => (attrs.id && BLOCK_ID.test(attrs.id) ? ` data-lk-block="${esc(attrs.id)}"` : "");
+  const int = (value, lo, hi) => {
+    const n = Number.parseInt(value, 10);
+    return Number.isFinite(n) && n >= lo && n <= hi ? n : 0;
+  };
+  function tone(seed) {
+    let h = 0;
+    for (const ch of String(seed || "")) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+    return AVATAR_TONES[h % AVATAR_TONES.length];
+  }
+  const textOf = (node) => (node.type === "text" ? node.text : (node.children || []).map(textOf).join(""));
+  const isBlank = (node) => node.type === "text" && !node.text.trim();
+
+  // Bare https URLs inside inline code read as links, as Feishu shows them.
+  function linkifyCode(text) {
+    let out = "", last = 0;
+    for (const m of String(text).matchAll(/https?:\/\/[^\s<>"'`|)）]+/g)) {
+      const href = safeHref(m[0]);
+      out += esc(text.slice(last, m.index));
+      out += href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(m[0])}</a>` : esc(m[0]);
+      last = m.index + m[0].length;
+    }
+    return out + esc(text.slice(last));
+  }
+
+  function openLink(ctx, blockId) {
+    const href = safeHref(ctx.docURL || "");
+    if (!href) return "";
+    const url = blockId ? `${href.split("#")[0]}#${blockId}` : href;
+    return `<a class="lk-open" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(ctx.t("larkReader.openInLark", "在飞书中打开"))}</a>`;
+  }
+
+  // Placeholder for content the reader cannot draw: Feishu's grey block with
+  // the title (or summary) and a way to open it in Feishu.
+  function placeholder(ctx, attrs, { icon, title, body }) {
+    return `<div class="lk-ph"${blockAttr(attrs)}><span class="lk-ph-ico">${ctx.icon(icon)}</span>` +
+      `<div class="lk-ph-main"><strong>${esc(title)}</strong>${body ? `<p>${esc(body)}</p>` : ""}</div>` +
+      `${openLink(ctx, attrs.id && BLOCK_ID.test(attrs.id) ? attrs.id : "")}</div>`;
+  }
+
+  function mention(attrs, ctx) {
+    if (attrs.type === "user") {
+      const name = attrs["user-name"] || "";
+      if (!name) return "";
+      return `<span class="lk-mention" title="${esc(name)}"><span class="lk-avatar" style="background:${tone(attrs["user-id"] || name)}">` +
+        `${esc(Array.from(name).slice(-2).join(""))}</span>${esc(name)}</span>`;
+    }
+    if (attrs.type === "doc") {
+      const kind = String(attrs["file-type"] || "").toLowerCase();
+      const id = attrs["doc-id"] || attrs.token || "";
+      const title = attrs.title || ctx.t("larkReader.untitled", "飞书内容");
+      const icon = globalThis.collieLarkDocIcons?.svg(kind) || "";
+      const href = DOC_KINDS.has(kind) && MEDIA_TOKEN.test(id) && ctx.host ? safeHref(`https://${ctx.host}/${kind}/${id}`) : "";
+      const inner = `${icon}<span>${esc(title)}</span>`;
+      return href ? `<a class="lk-mention-doc" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`
+        : `<span class="lk-mention-doc">${inner}</span>`;
+    }
+    return "";
+  }
+
+  function chatCard(attrs, ctx) {
+    const name = attrs.name || ctx.t("larkReader.groupChat", "群聊");
+    const id = CHAT_ID.test(attrs["chat-id"] || "") ? attrs["chat-id"] : "";
+    const open = id ? `<a class="lk-chat-open" href="${esc(`https://applink.feishu.cn/client/chat/open?openChatId=${id}`)}" target="_blank" rel="noopener noreferrer">${esc(ctx.t("larkReader.open", "打开"))}</a>` : "";
+    return `<div class="lk-chat"${blockAttr(attrs)}><div class="lk-chat-head"><span class="lk-chat-avatar" style="background:${tone(id || name)}">${ctx.icon("users")}</span>` +
+      `<strong>${esc(name)}</strong></div><div class="lk-chat-foot"><span>${esc(ctx.t("larkReader.groupCard", "群名片"))}</span>${open}</div></div>`;
+  }
+
+  function figure(attrs, ctx, type) {
+    const token = attrs.src || attrs.token || "";
+    const caption = String(attrs.caption || "").trim();
+    const w = int(attrs.width, 1, 100000), h = int(attrs.height, 1, 100000);
+    const src = MEDIA_TOKEN.test(token) && ctx.media ? ctx.media(token, type) : "";
+    const fallback = placeholder(ctx, attrs, { icon: type === "whiteboard" ? "presentation" : "image",
+      title: type === "whiteboard" ? ctx.t("larkReader.whiteboard", "画板") : (caption || ctx.t("larkReader.image", "图片")) });
+    if (!src) return fallback;
+    const ratio = w && h ? ` style="aspect-ratio:${w}/${h}"` : "";
+    const align = ["left", "right"].includes(attrs.align) ? ` data-align="${attrs.align}"` : "";
+    // Feishu shows the image at its own width, never wider than the column.
+    const maxW = w ? ` style="max-width:${Math.round(w / (type === "whiteboard" ? 1 : 2))}px"` : "";
+    return `<figure class="lk-figure lk-figure-${type}"${blockAttr(attrs)}${align}><div class="lk-figure-box"${maxW}>` +
+      `<img src="${esc(src)}" alt="${esc(caption || attrs.name || "")}" loading="lazy" decoding="async"${ratio} data-lk-media></div>` +
+      `${caption ? `<figcaption>${esc(caption)}</figcaption>` : ""}<template data-lk-fallback>${fallback}</template></figure>`;
+  }
+
+  function codeBlock(node, ctx) {
+    const { attrs } = node;
+    const code = node.children.find((c) => c.tag === "code") || node;
+    // Lines are split at <br/>, the hub's line break inside code.
+    const lines = [""];
+    (function walk(n) {
+      for (const c of n.children || []) {
+        if (c.type === "text") lines[lines.length - 1] += esc(c.text);
+        else if (c.tag === "br") lines.push("");
+        else walk(c);
+      }
+    })(code);
+    const lang = String(attrs.lang || "").replace(/[^A-Za-z0-9+#.-]/g, "").slice(0, 24);
+    const label = lang ? lang[0].toUpperCase() + lang.slice(1) : ctx.t("larkReader.codeBlock", "代码块");
+    const wrap = attrs.wrap === "true" ? " lk-code-wrap" : "";
+    const caption = String(attrs.caption || "").trim();
+    return `<div class="lk-code${wrap}"${blockAttr(attrs)}><div class="lk-code-head">${esc(label)}</div>` +
+      `<pre><code>${lines.map((l) => `<span class="lk-code-line">${l || " "}</span>`).join("")}</code></pre>` +
+      `${caption ? `<p class="lk-code-caption">${esc(caption)}</p>` : ""}</div>`;
+  }
+
+  function table(node, ctx) {
+    const { attrs } = node;
+    const cols = [];
+    for (const group of node.children.filter((c) => c.tag === "colgroup")) {
+      for (const col of group.children.filter((c) => c.tag === "col")) cols.push(int(col.attrs.width, 1, 4000));
+    }
+    const total = cols.reduce((a, b) => a + (b || 100), 0);
+    const colgroup = cols.length ? `<colgroup>${cols.map((w) => `<col style="width:${w || 100}px">`).join("")}</colgroup>` : "";
+    const sections = node.children.filter((c) => c.tag === "thead" || c.tag === "tbody" || c.tag === "tr").map((sec) => {
+      const rows = sec.tag === "tr" ? [sec] : sec.children.filter((c) => c.tag === "tr");
+      const body = rows.map((tr) => `<tr>${tr.children.filter((c) => c.tag === "td" || c.tag === "th").map((cell) => {
+        const a = cell.attrs;
+        const span = (int(a.rowspan, 2, 1000) ? ` rowspan="${int(a.rowspan, 2, 1000)}"` : "") +
+          (int(a.colspan, 2, 1000) ? ` colspan="${int(a.colspan, 2, 1000)}"` : "");
+        const bg = color(a["background-color"]);
+        const va = ["top", "middle", "bottom"].includes(a["vertical-align"]) ? a["vertical-align"] : "";
+        const style = [bg && `--lk-bg:${bg}`, va && `vertical-align:${va}`].filter(Boolean).join(";");
+        return `<${cell.tag}${span}${bg ? ' class="lk-tint"' : ""}${style ? ` style="${style}"` : ""}>${renderChildren(cell, ctx)}</${cell.tag}>`;
+      }).join("")}</tr>`).join("");
+      return sec.tag === "thead" ? `<thead>${body}</thead>` : `<tbody>${body}</tbody>`;
+    }).join("");
+    const width = cols.length ? ` style="width:${total}px"` : "";
+    return `<div class="lk-table-wrap"${blockAttr(attrs)}><table class="lk-table"${width}>${colgroup}${sections}</table></div>`;
+  }
+
+  // A list item: its own line, then nested blocks; a folded item hides them.
+  function listItem(node, ctx, ordered) {
+    const { attrs } = node;
+    const inline = [], nested = [];
+    for (const c of node.children) (c.type === "element" && !INLINE.has(c.tag) ? nested : inline).push(c);
+    const own = inline.map((c) => renderNode(c, ctx)).join("");
+    const kids = nested.map((c) => renderNode(c, ctx)).join("");
+    const marker = ordered ? String(attrs["seq-marker"] || "").trim() : "";
+    const seq = /^\d{1,6}\.?$/.test(marker) ? ` value="${Number.parseInt(marker, 10)}"` : "";
+    if (attrs.folded === "true" && kids) {
+      return `<li${blockAttr(attrs)}${seq}><details class="lk-fold"><summary>${own || "&nbsp;"}</summary>${kids}</details></li>`;
+    }
+    return `<li${blockAttr(attrs)}${seq}><div class="lk-li">${own || "<br>"}</div>${kids}</li>`;
+  }
+
+  function renderChildren(node, ctx) {
+    return node.children.map((c) => renderNode(c, ctx)).join("");
+  }
+
+  function renderNode(node, ctx) {
+    if (node.type === "text") return esc(node.text);
+    const { tag, attrs } = node;
+    if (DROP.has(tag)) return "";
+    if (tag === "sheet" || (tag === "cite" && attrs["file-type"] === "sheets" && attrs.type !== "doc")) return C.embedSheetHTML(attrs, ctx);
+    switch (tag) {
+      case "br": return "<br>";
+      case "p": {
+        const inner = renderChildren(node, ctx);
+        const align = ["center", "right"].includes(attrs.align) ? ` style="text-align:${attrs.align}"` : "";
+        return `<p${blockAttr(attrs)}${align}>${inner || "<br>"}</p>`;
+      }
+      case "a": {
+        const href = safeHref(attrs.href || attrs.url);
+        const inner = renderChildren(node, ctx);
+        return href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>` : `<span>${inner}</span>`;
+      }
+      case "code": return `<code>${linkifyCode(textOf(node))}</code>`;
+      case "span": {
+        const fg = color(attrs["text-color"]), bg = color(attrs["background-color"]);
+        const style = [fg && `--lk-fg:${fg}`, bg && `--lk-bg:${bg}`].filter(Boolean).join(";");
+        const cls = [fg && "lk-ink", bg && "lk-tint"].filter(Boolean).join(" ");
+        return `<span${cls ? ` class="${cls}"` : ""}${style ? ` style="${style}"` : ""}>${renderChildren(node, ctx)}</span>`;
+      }
+      case "b": case "strong": case "i": case "em": case "u": case "s": case "del":
+        return `<${tag}>${renderChildren(node, ctx)}</${tag}>`;
+      case "cite": return mention(attrs, ctx);
+      case "ul": case "ol":
+        return `<${tag}${blockAttr(attrs)}>${node.children.filter((c) => c.tag === "li").map((li) => listItem(li, ctx, tag === "ol")).join("")}</${tag}>`;
+      case "li": return `<ul>${listItem(node, ctx, false)}</ul>`;
+      case "blockquote": return `<blockquote${blockAttr(attrs)}>${renderChildren(node, ctx)}</blockquote>`;
+      case "callout": {
+        const bg = color(attrs["background-color"]), line = color(attrs["border-color"]);
+        const style = [bg && `--lk-bg:${bg}`, line && `--lk-line:${line}`].filter(Boolean).join(";");
+        const emoji = Array.from(String(attrs.emoji || "")).slice(0, 4).join("");
+        return `<div class="lk-callout"${blockAttr(attrs)}${style ? ` style="${style}"` : ""}>` +
+          `${emoji ? `<span class="lk-callout-emoji" aria-hidden="true">${esc(emoji)}</span>` : ""}<div class="lk-callout-body">${renderChildren(node, ctx)}</div></div>`;
+      }
+      case "grid": {
+        const cols = node.children.filter((c) => c.tag === "column");
+        return `<div class="lk-grid-cols"${blockAttr(attrs)}>${cols.map((col) => {
+          const ratio = Number.parseFloat(col.attrs["width-ratio"]);
+          const grow = Number.isFinite(ratio) && ratio > 0 && ratio <= 1 ? ratio.toFixed(3) : "1";
+          return `<div class="lk-col"${blockAttr(col.attrs)} style="flex:${grow} 1 0">${renderChildren(col, ctx)}</div>`;
+        }).join("")}</div>`;
+      }
+      case "checkbox": {
+        const done = attrs.done === "true";
+        return `<div class="lk-todo${done ? " done" : ""}"${blockAttr(attrs)}><span class="lk-todo-box" role="img" aria-label="${esc(done ? ctx.t("larkReader.todoDone", "已完成") : ctx.t("larkReader.todoOpen", "未完成"))}"></span>` +
+          `<div class="lk-todo-text">${renderChildren(node, ctx) || "<br>"}</div></div>`;
+      }
+      case "pre": return codeBlock(node, ctx);
+      case "table": return table(node, ctx);
+      case "img": return figure(attrs, ctx, "image");
+      case "whiteboard": return figure(attrs, ctx, "whiteboard");
+      case "chat_card": return chatCard(attrs, ctx);
+      case "html5-block":
+        return placeholder(ctx, attrs, { icon: "globe", title: ctx.t("larkReader.webBlock", "网页内容块"), body: attrs.alt || "" });
+      case "readonly-block":
+        return placeholder(ctx, attrs, { icon: "globe", title: ctx.t("larkReader.appBlock", "应用内容块"), body: "" });
+      case "synced-source": case "synced-reference":
+        return `<div class="lk-synced"${blockAttr(attrs)}>${renderChildren(node, ctx)}</div>`;
+      default:
+        if (Object.hasOwn(PLAIN_BLOCK, tag)) {
+          return tag === "hr" ? `<hr${blockAttr(attrs)}>` : `<${tag}${blockAttr(attrs)}>${renderChildren(node, ctx)}</${tag}>`;
+        }
+        if (tag === "div" || tag === "section") return `<div${blockAttr(attrs)}>${renderChildren(node, ctx)}</div>`;
+        // Unknown tags: keep their (escaped) content, drop the wrapper.
+        return renderChildren(node, ctx);
+    }
+  }
+
+  function xmlToSafeHTML(xml, ctx) {
+    return parseXMLTree(xml).filter((n) => !isBlank(n)).map((n) => renderNode(n, ctx)).join("");
+  }
+
+  // The document's own title (<title>), shown once in the reader's header.
+  function docTitle(xml) {
+    const title = parseXMLTree(xml).find((n) => n.tag === "title");
+    return title ? textOf(title).trim() : "";
+  }
+
+  // Headings for the table of contents, in document order.
+  function docOutline(xml) {
+    const out = [];
+    (function walk(nodes) {
+      for (const n of nodes) {
+        if (n.type !== "element") continue;
+        const m = /^h([1-6])$/.exec(n.tag);
+        if (m && n.attrs.id && BLOCK_ID.test(n.attrs.id)) {
+          const text = textOf(n).trim();
+          if (text) out.push({ level: Number(m[1]), id: n.attrs.id, text });
+        } else if (n.tag !== "table") walk(n.children);
+      }
+    })(parseXMLTree(xml));
+    return out;
+  }
+
+  Object.assign(C, { xmlToSafeHTML, docTitle, docOutline });
+})();

@@ -86,6 +86,8 @@ function loadReaderHarness(options = {}) {
   const context = vm.createContext(sandbox);
   for (const name of [
     "app-lark-artifact-core.js",
+    "app-lark-artifact-doc.js",
+    "app-lark-artifact-sheet.js",
     "app-lark-artifact-store.js",
     "app-lark-artifact-view.js",
     "app-lark-artifact-launch.js",
@@ -151,6 +153,25 @@ test("controller mounts, renders after load and retries through the exported sto
   assert.equal(calls, 2);
   assert.equal(reader._store.tabs.size, 1);
   assert.match(h.root.querySelector("[data-lk-body]").innerHTML, /lk-grid/);
+});
+
+test("an image that fails to load is replaced by its Feishu placeholder", async () => {
+  const h = loadReaderHarness();
+  const reader = h.context.collieLarkReader;
+  reader.configure({ api: async () => sheetResponse() });
+  await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
+  const onError = h.root.listeners.error[0];
+  const placeholder = { marker: "ph" };
+  let replaced = null;
+  const fig = {
+    querySelector: (sel) => sel === "template[data-lk-fallback]" ? { content: { cloneNode: () => placeholder } } : null,
+    replaceWith: (node) => { replaced = node; },
+  };
+  onError({ target: { matches: (sel) => sel === "img[data-lk-media]", closest: () => fig } });
+  assert.equal(replaced, placeholder);
+  replaced = null;
+  onError({ target: { matches: () => false, closest: () => fig } });
+  assert.equal(replaced, null, "other failing elements are left alone");
 });
 
 test("controller close clears tabs and hides the surface", async () => {

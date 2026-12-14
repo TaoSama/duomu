@@ -37,6 +37,8 @@ type larkArtifactReadResult struct {
 	ColIndices     []string                 `json:"col_indices,omitempty"`
 	Truncated      bool                     `json:"truncated,omitempty"`
 	EmbeddedSheets []larkArtifactReadResult `json:"embedded_sheets,omitempty"`
+	Sheets         []larkSheetTab           `json:"sheets,omitempty"`
+	SheetStyle     *larkSheetStyle          `json:"sheet_style,omitempty"`
 	Parent         *larkArtifactReadParent  `json:"parent,omitempty"`
 }
 
@@ -85,6 +87,12 @@ func (s *Server) larkArtifactCommand(ctx context.Context, args ...string) (json.
 	if len(raw) > maxLarkArtifactOutput {
 		return nil, larkReadError(http.StatusRequestEntityTooLarge, "飞书返回内容过大，请缩小分享范围后重试")
 	}
+	return decodeLarkEnvelope(raw, runErr)
+}
+
+// decodeLarkEnvelope checks one lark-cli JSON answer: it must succeed under
+// the independent user OAuth and carry data.
+func decodeLarkEnvelope(raw []byte, runErr error) (json.RawMessage, error) {
 	var out larkCLIEnvelope
 	if len(raw) == 0 || json.Unmarshal(raw, &out) != nil {
 		if runErr != nil {
@@ -201,7 +209,8 @@ func (s *Server) readLarkArtifact(ctx context.Context, ref larkArtifactRef) (lar
 	case "docx":
 		return s.readLarkDocument(ctx, ref, ref.share.URL, ref.token)
 	case "sheet":
-		return s.readLarkSheet(ctx, ref, ref.share.URL, ref.token)
+		result, err := s.readLarkSheet(ctx, ref, ref.share.URL, ref.token)
+		return s.addLarkSheetStyle(ctx, ref.share.URL, result, err)
 	default:
 		return larkArtifactReadResult{}, larkReadError(http.StatusUnprocessableEntity, "此类飞书链接暂不支持内容点读")
 	}
@@ -233,7 +242,8 @@ func (s *Server) readLarkWikiArtifact(ctx context.Context, ref larkArtifactRef) 
 		return s.readLarkDocument(ctx, ref, u.String(), node.ObjectToken)
 	case "sheet":
 		u.Path = "/sheets/" + node.ObjectToken
-		return s.readLarkSheet(ctx, ref, u.String(), node.ObjectToken)
+		result, err := s.readLarkSheet(ctx, ref, u.String(), node.ObjectToken)
+		return s.addLarkSheetStyle(ctx, u.String(), result, err)
 	default:
 		return larkArtifactReadResult{}, larkReadError(http.StatusUnprocessableEntity, "此知识库节点类型暂不支持内容点读")
 	}
@@ -287,6 +297,7 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		Format: "xml", Content: payload.Document.Content, RevisionID: payload.Document.RevisionID,
 		Location: location,
 	}
+	s.larkMedia.grant(payload.Document.Content)
 	return s.addLarkEmbeddedSheets(ctx, ref, result)
 }
 
@@ -295,6 +306,14 @@ type larkWorkbookSheet struct {
 	Title        string `json:"title"`
 	SheetName    string `json:"sheet_name"`
 	ResourceType string `json:"resource_type"`
+	Hidden       bool   `json:"is_hidden"`
+}
+
+// larkSheetTab is one visible worksheet of a workbook, for the reader's
+// sheet switcher.
+type larkSheetTab struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
 }
 
 func (s *Server) readLarkSheet(ctx context.Context, ref larkArtifactRef, sheetURL, token string) (larkArtifactReadResult, error) {
@@ -370,7 +389,19 @@ func (s *Server) readLarkSheet(ctx context.Context, ref larkArtifactRef, sheetUR
 	if title == "" {
 		title = selected.SheetName
 	}
+	var tabs []larkSheetTab
+	for _, sheet := range workbook.Sheets {
+		if (sheet.ResourceType == "" || sheet.ResourceType == "sheet") && (!sheet.Hidden || sheet.SheetID == selected.SheetID) &&
+			larkObjectToken.MatchString(sheet.SheetID) {
+			name := sheet.Title
+			if name == "" {
+				name = sheet.SheetName
+			}
+			tabs = append(tabs, larkSheetTab{ID: sheet.SheetID, Title: name})
+		}
+	}
 	return larkArtifactReadResult{
+		Sheets:     tabs,
 		ArtifactID: ref.id, ShareID: ref.share.ID, Kind: "sheet", URL: ref.share.URL, Title: workbook.Title,
 		BrowserURL: ref.share.BrowserURL, AppURL: ref.share.AppURL, DesktopAppURL: ref.share.DesktopAppURL,
 		Format: "csv", Content: cells.AnnotatedCSV, RowIndices: cells.RowIndices, ColIndices: cells.ColIndices,

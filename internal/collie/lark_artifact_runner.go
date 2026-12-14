@@ -32,6 +32,9 @@ var larkReadFlags = map[[2]string]map[string]string{
 	{"wiki", "+node-get"}:        {"--node-token": ""},
 	{"sheets", "+workbook-info"}: {"--url": ""},
 	{"sheets", "+csv-get"}:       {"--url": "", "--sheet-id": "", "--max-chars": "", "--range": ""},
+	{"sheets", "+sheet-info"}:    {"--url": "", "--sheet-id": "", "--jq": larkSheetInfoJQ},
+	{"sheets", "+cells-get"}: {"--url": "", "--sheet-id": "", "--range": "", "--include": larkCellsInclude,
+		"--max-chars": larkCellsMaxChars, "--jq": larkCellsJQ},
 }
 
 // larkReadIdentity: every read is the user's own OAuth, answered as JSON.
@@ -44,11 +47,29 @@ var (
 
 // nodeLarkRead is one lark-cli run on the extension's computer.
 type nodeLarkRead struct {
-	Stdout   string `json:"stdout"`
-	Failed   bool   `json:"failed,omitempty"`  // the command exited with an error
+	Stdout string `json:"stdout"`
+	Failed bool   `json:"failed,omitempty"` // the command exited with an error
+	nodeLarkOutcome
+}
+
+// nodeLarkOutcome is how a node's lark-cli run went short of output.
+type nodeLarkOutcome struct {
 	Missing  bool   `json:"missing,omitempty"` // that computer has no lark-cli
 	Status   int    `json:"status,omitempty"`  // a read error instead of output
 	ErrorMsg string `json:"error,omitempty"`
+}
+
+// nodeLarkOutcomeOf turns a local lark-cli error into what the node reports;
+// ok is false for any other error.
+func nodeLarkOutcomeOf(err error) (out nodeLarkOutcome, ok bool) {
+	var readErr *larkArtifactReadError
+	switch {
+	case errors.Is(err, errLarkCLIMissing):
+		return nodeLarkOutcome{Missing: true}, true
+	case errors.As(err, &readErr):
+		return nodeLarkOutcome{Status: readErr.status, ErrorMsg: readErr.text}, true
+	}
+	return nodeLarkOutcome{}, err == nil
 }
 
 func larkReadAllowed(args []string) bool {
@@ -105,40 +126,51 @@ func (s *Server) larkReadMachine() string {
 }
 
 func (s *Server) runNodeLarkCLI(ctx context.Context, machine string, args []string) ([]byte, error) {
+	var out nodeLarkRead
+	if err := s.callLarkNode(ctx, machine, nodeLarkReadPath, map[string][]string{"args": args}, &out, &out.nodeLarkOutcome, "读取"); err != nil {
+		return nil, err
+	}
+	if out.Failed {
+		return []byte(out.Stdout), errors.New("lark-cli failed")
+	}
+	return []byte(out.Stdout), nil
+}
+
+// callLarkNode asks the Feishu extension's computer to run a reader lark-cli
+// call and maps tunnel and lark-cli failures to reader errors. doing names
+// what an older node without the route cannot do yet.
+func (s *Server) callLarkNode(ctx context.Context, machine, path string, in, out any, outcome *nodeLarkOutcome, doing string) error {
 	offline := larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 暂时连不上，请稍后重试", machine))
 	if s.herdr == nil {
-		return nil, offline
+		return offline
 	}
 	client, err := s.herdr.Client(machine)
 	if err != nil {
-		return nil, offline
+		return offline
 	}
 	ctx, cancel := context.WithTimeout(ctx, nodeLarkReadWait)
 	defer cancel()
-	var out nodeLarkRead
-	err = nodeJSONWithStatusError(ctx, client, http.MethodPost, nodeLarkReadPath, map[string][]string{"args": args}, &out,
+	err = nodeJSONWithStatusError(ctx, client, http.MethodPost, path, in, out,
 		func(resp *http.Response) error {
 			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-				return larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 上的 Collie 版本较旧，升级后即可读取", machine))
+				return larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 上的 Collie 版本较旧，升级后即可%s", machine, doing))
 			}
 			return larkReadError(http.StatusBadGateway, "飞书内容读取暂时不可用")
 		})
 	var readErr *larkArtifactReadError
 	switch {
 	case errors.As(err, &readErr):
-		return nil, err
+		return err
 	case err != nil && ctx.Err() != nil:
-		return nil, errLarkReadTimeout
+		return errLarkReadTimeout
 	case err != nil:
-		return nil, offline
-	case out.Missing:
-		return nil, larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 尚未安装飞书读取工具 lark-cli", machine))
-	case out.Status != 0:
-		return nil, larkReadError(out.Status, out.ErrorMsg)
-	case out.Failed:
-		return []byte(out.Stdout), errors.New("lark-cli failed")
+		return offline
+	case outcome.Missing:
+		return larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 尚未安装飞书读取工具 lark-cli", machine))
+	case outcome.Status != 0:
+		return larkReadError(outcome.Status, outcome.ErrorMsg)
 	}
-	return []byte(out.Stdout), nil
+	return nil
 }
 
 // nodeLarkReadHandler runs one reader lark-cli read on this computer.
@@ -155,14 +187,10 @@ func (s *Server) nodeLarkReadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.localLarkCLI(r.Context(), body.Args)
 	res := nodeLarkRead{Stdout: string(out)}
-	var readErr *larkArtifactReadError
-	switch {
-	case errors.Is(err, errLarkCLIMissing):
-		res = nodeLarkRead{Missing: true}
-	case errors.As(err, &readErr):
-		res = nodeLarkRead{Status: readErr.status, ErrorMsg: readErr.text}
-	case err != nil:
+	if outcome, ok := nodeLarkOutcomeOf(err); !ok {
 		res.Failed = true
+	} else if outcome != (nodeLarkOutcome{}) {
+		res = nodeLarkRead{nodeLarkOutcome: outcome}
 	}
 	writeJSON(w, http.StatusOK, res)
 }

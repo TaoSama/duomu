@@ -27,6 +27,10 @@ func (f *fakeLarkArtifactCLI) run(ctx context.Context, args []string) ([]byte, e
 	f.mu.Lock()
 	i := len(f.calls)
 	f.calls = append(f.calls, slices.Clone(args))
+	if i >= len(f.replies) {
+		f.mu.Unlock()
+		return nil, errors.New("unscripted lark-cli call")
+	}
 	reply := f.replies[i]
 	f.mu.Unlock()
 	if f.onCall != nil {
