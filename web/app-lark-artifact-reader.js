@@ -350,7 +350,7 @@
 
   /* ── inline entry points next to Feishu links in rendered messages ─── */
   // Only the shapes the server reads: one kind segment plus one token.
-  const READABLE_PATH = /^\/(?:docx|sheets|wiki)\/[A-Za-z0-9_-]{1,128}\/?$/i;
+  const READABLE_PATH = /^\/(?:docx|sheets|wiki)\/[A-Za-z0-9_-]{1,128}$/i;
   // The inbox always renders inside #auto-body, also when the workbench hosts it.
   const inboxHost = document.querySelector("#auto-body");
   let inlineEnabled = false;

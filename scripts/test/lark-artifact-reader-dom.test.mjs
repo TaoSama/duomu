@@ -415,7 +415,8 @@ test("C14-05: only readable links in Feishu conversations get the inline read bu
   const reader = h.context.collieLarkReader;
   const anchors = {
     larkDoc: inboxAnchor("https://team.feishu.cn/docx/doc1", "larkx:chat"),
-    larkWiki: inboxAnchor("https://team.feishu.cn/wiki/w1/", "larkx:chat"),
+    larkWiki: inboxAnchor("https://team.feishu.cn/wiki/w1", "larkx:chat"),
+    trailingSlash: inboxAnchor("https://team.feishu.cn/wiki/w1/", "larkx:chat"),
     wechat: inboxAnchor("https://team.feishu.cn/docx/doc1", "wechat:chat"),
     bot: inboxAnchor("https://team.feishu.cn/sheets/s1", "lark_bot:chat"),
     legacyDocs: inboxAnchor("https://team.feishu.cn/docs/doc1", "larkx:chat"),
