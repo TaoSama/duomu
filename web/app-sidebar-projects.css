@@ -175,21 +175,21 @@
   .srow:has(.read-act):not(:has(.pin-act)) { --row-acts-n: 1; }
 }
 
-/* A project's sessions sit one step in from its head, so they read as its
-   children; the step is the rows' own inset and the right edge stays put. */
-#side-groups .group.proj:not(.lark-task-fold) > .list { padding-left: var(--row-px); }
+/* Whatever a fold holds sits one step in from its head, so it reads as the
+   head's children: rows, a project inside 置顶, a project's derived branches.
+   The step is the rows' own inset; the right edge stays put. */
+#side-groups :is(details.group, .derived-group) > .list { padding-left: var(--row-px); }
+#side-groups details.group > :is(details.group, .derived-group) { margin-left: var(--row-px); }
 
 /* Worktree-derived sessions fold under their repository. */
-.derived-group {
-  margin: 3px 0 4px 12px;
-  padding-left: 10px;
-  border-left: var(--bw) solid var(--line-2);
-}
+.derived-group { margin-block: 3px 4px; }
+/* the head lines up with the rows beside it: its icon centers in their 26px
+   glyph column, and the guide line drops from that icon's left edge past its rows */
 .derived-group > summary {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 5px 8px 5px var(--row-px);
   border-radius: calc(7px * var(--round));
   list-style: none;
   cursor: pointer;
@@ -203,6 +203,15 @@
 .derived-group > summary::-webkit-details-marker { display: none; }
 .derived-group > summary:hover { background: var(--bg-3); color: var(--fg); }
 .derived-group > summary svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
+.derived-group > summary > svg:first-child { width: 26px; }
+.derived-group > .list { position: relative; }
+.derived-group > .list::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: calc(var(--row-px) + (26px - 13px) / 2);
+  border-left: var(--bw) solid var(--line-2);
+}
 .derived-group .dg-chev {
   margin-left: auto;
   width: 12px;
