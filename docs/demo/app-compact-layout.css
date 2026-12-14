@@ -25,7 +25,7 @@
   #side-groups .group > summary { padding-left: 6px; }
   #side-groups .group > summary h2 > .gico { width: 20px; margin-right: 6px; }
   #side-groups .lark-task-fold .src-logo { margin: 0 2px; }
-  .derived-group > summary { gap: 6px; padding-left: 6px; }
+  .derived-group > summary { gap: 6px; margin-left: 0; padding-left: 6px; }
   .derived-group > summary > svg:first-child { width: 20px; }
   #side-groups .list .status-sublabel { padding-left: 32px; }
   /* the status slot moves under the glyph here, so the fold button keeps the right edge alone */

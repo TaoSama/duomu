@@ -174,6 +174,10 @@
   margin: 4px 0 1px;
   border-top: var(--bw) solid var(--line);
   user-select: none;
+  /* a longer label breaks at its spaces, not inside a word, and keeps a
+     fuller last line */
+  word-break: keep-all;
+  text-wrap: pretty;
 }
 
 @media (pointer: coarse) {

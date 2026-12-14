@@ -202,7 +202,12 @@
   transition: background .12s, color .12s;
 }
 .derived-group > summary::-webkit-details-marker { display: none; }
-.derived-group > summary:hover { background: var(--bg-3); color: var(--fg); }
+/* a tap leaves no hover behind on touch; on a pointer the hover fill starts
+   at the guide line rather than out past it */
+@media (hover: hover) {
+  .derived-group > summary { margin-left: calc(var(--row-px) - 2px); padding-left: 2px; }
+  .derived-group > summary:hover { background: var(--bg-3); color: var(--fg); }
+}
 .derived-group > summary svg { flex: none; width: 13px; height: 13px; color: var(--t-icon); }
 .derived-group > summary > svg:first-child { width: 26px; }
 .derived-group > .list { position: relative; }

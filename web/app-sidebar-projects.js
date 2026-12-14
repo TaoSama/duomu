@@ -285,8 +285,15 @@ collieApp.register(function* (shared) {
     // labelLeaderSessions moves tree children out of g.rows; keep the same
     // membership when splitting root and derived sections for rendering.
     const live = new Set(g.rows);
-    const root = g.rootRows.filter((r) => live.has(r));
-    const derived = g.derivedRows.filter((r) => live.has(r));
+    const ownRows = g.rootRows.filter((r) => live.has(r));
+    const branchRows = g.derivedRows.filter((r) => live.has(r));
+    // With no session of its own, an open project would show only a folded
+    // 派生分支 head and read as folded itself: list its derived sessions
+    // directly under a sub-label that says so, and the project's own fold is
+    // the only one.
+    const derivedOnly = !ownRows.length && branchRows.length;
+    const root = ownRows.length ? ownRows : branchRows;
+    const derived = ownRows.length ? branchRows : [];
     const open = root.filter((r) => r.rank < endedRank), ended = root.filter((r) => r.rank >= endedRank);
     let shown = extAll ? ended : ended.slice(0, recentN);
     const cur = shared.view === "ext" && shared.extCur && ended.find((r) => r.id === shared.extCur && !shown.includes(r));
@@ -314,7 +321,7 @@ collieApp.register(function* (shared) {
     const offline = (0, shared.machineOnline)(g.machine) ? "" : ` data-machine-offline="${(0, shared.esc)((0, shared.machineName)(g.machine))}"`;
     return `<details class="group proj"${offline} data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
       <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}><h2>${shared.FOLDER_SVG}<span class="gname">${query ? (0, shared.highlightSide)(g.label) : (0, shared.esc)(g.label)}</span>${projectMachineHTML(g)}${projectAgentsHTML(g.rows)}</h2>${acts}</summary>
-      <ul class="list">${shownRows.map((r) => r.html).join("")}${more}</ul>
+      <ul class="list">${derivedOnly ? `<li class="status-sublabel" role="presentation">${(0, shared.esc)(tSide("side.derivedOnly", `没有 main 上的会话 · ${branchRows.length}\u00a0个在派生分支`, { n: branchRows.length }))}</li>` : ""}${shownRows.map((r) => r.html).join("")}${more}</ul>
       ${derivedHTML}
     </details>`;
   }
