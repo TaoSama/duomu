@@ -190,7 +190,7 @@ collieApp.register(function* (shared) {
     clearTimeout(paneTimer);
     if (!lark && typeof shared.releaseLarkPane === "function") (0, shared.releaseLarkPane)(false);
     (0, shared.clearDirectoryView)();
-    if (!fromHistory && deliveryTask) fileSource = null;
+    if (!fromHistory && (deliveryTask || lark)) fileSource = null;
     const previous = (0, shared.$)("#app").classList.contains("has-file") && atFileStep() && history.state.file;
     const replace = !relative && !newStep && previous;
     const start = fromHistory ? history.state.file.start ?? shared.navCur

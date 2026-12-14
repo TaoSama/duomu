@@ -164,7 +164,7 @@ test("controller close clears tabs and hides the surface", async () => {
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
   assert.equal(reader._store.tabs.size, 1);
   assert.deepEqual(visibility, [[true, true]]);
-  await clickHandler(h.root, hitWith("data-lk-close"));
+  reader.close();
   assert.equal(reader._store.tabs.size, 0);
   assert.equal(reader.state().visible, false);
   assert.equal(h.root.hidden, true);
@@ -438,7 +438,6 @@ test("in the file reader, Escape is left to it", async () => {
   reader.configure({ api: async () => sheetResponse(), onTitle: (title, sub) => titles.push([title, sub]) });
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
   assert.ok(titles.length > 0);
-  h.root.classList.contains = (c) => c === "is-hosted";
   const key = (k) => ({ key: k, defaultPrevented: false, target: h.root, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} });
   const esc = key("Escape");
   h.document.listeners.keydown.forEach((fn) => fn(esc));

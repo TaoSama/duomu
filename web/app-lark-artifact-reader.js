@@ -63,16 +63,9 @@
     root = document.createElement("section");
     root.className = "lk-reader";
     root.id = "lark-artifact-reader";
-    root.setAttribute("role", "dialog");
-    root.setAttribute("aria-modal", "false");
     root.setAttribute("aria-label", tx("larkReader.title", "飞书阅读器"));
     root.hidden = true;
     root.innerHTML = `
-      <header class="lk-head">
-        <button type="button" class="btn ghost lk-back" data-lk-back>${svg("undo-2")}<span data-lk-back-label>${tx("larkReader.back", "返回")}</span></button>
-        <div class="lk-title"><strong data-lk-title></strong><small data-lk-subtitle></small></div>
-        <button type="button" class="icon-btn lk-close" data-lk-close aria-label="${C.esc(tx("larkReader.close", "关闭"))}">${svg("x")}</button>
-      </header>
       <nav class="lk-tabs" data-lk-tabs role="tablist" aria-label="${C.esc(tx("larkReader.tabs", "阅读标签"))}" hidden></nav>
       <div class="lk-scroll" data-lk-scroll tabindex="-1">
         <div class="lk-inner" data-lk-body></div>
@@ -110,27 +103,18 @@
     const tabsNav = root.querySelector("[data-lk-tabs]");
     tabsNav.hidden = state.keys.length === 0;
     tabsNav.innerHTML = view.tabsHTML(state);
-    const backLabel = root.querySelector("[data-lk-back-label]");
     const current = store.current();
-    const isChild = !!current?.parentKey;
-    backLabel.textContent = isChild ? tx("larkReader.backToDoc", "返回文档") : tx("larkReader.back", "返回");
-
     const body = root.querySelector("[data-lk-body]");
-    const titleEl = root.querySelector("[data-lk-title]");
-    const subEl = root.querySelector("[data-lk-subtitle]");
 
     if (!current) {
-      titleEl.textContent = tx("larkReader.title", "飞书阅读器");
-      subEl.textContent = "";
-      onTitle?.(titleEl.textContent, "");
+      onTitle?.(tx("larkReader.title", "飞书阅读器"), "");
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
       return;
     }
 
-    titleEl.textContent = view.tabTitle(current);
-    subEl.textContent = view.kindLabel(current) + (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : "");
-    onTitle?.(titleEl.textContent, subEl.textContent);
+    onTitle?.(view.tabTitle(current), view.kindLabel(current) +
+      (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : ""));
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
     body.innerHTML = loadError + (isSheet ? view.sheetHTML(current) : view.docHTML(current)) + view.sourceBox(current);
@@ -180,14 +164,8 @@
   }
 
   function onClick(event) {
-    const hit = event.target.closest("[data-lk-close],[data-lk-back],[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-web],[data-lk-retry]");
+    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-web],[data-lk-retry]");
     if (!hit || !root.contains(hit)) return;
-    if (hit.hasAttribute("data-lk-close")) return closeReader();
-    if (hit.hasAttribute("data-lk-back")) {
-      const cur = store.current();
-      if (cur?.parentKey && store.backToParent(cur.key)) return;
-      return closeReader();
-    }
     if (hit.hasAttribute("data-lk-tab-x")) {
       const key = hit.getAttribute("data-lk-tab-x");
       store.closeTab(key);
@@ -245,11 +223,8 @@
     if (cur?.parentKey && store.backToParent(cur.key)) {
       event.preventDefault();
       event.stopPropagation();
-      return;
     }
-    if (root.classList.contains("is-hosted")) return; // the host closes itself
-    event.stopPropagation();
-    closeReader();
+    // Otherwise the file reader closes itself.
   }
 
   async function goToSource() {

@@ -227,7 +227,6 @@ test("Feishu content opens in the file reader and closes with it", () => {
   const root = el("lark-artifact-reader");
   h.visibility(true, root);
   assert.equal(root.parentNode, body);
-  assert.ok(root.classList.contains("is-hosted"));
   assert.equal(panes.length, 1);
   assert.equal(panes[0][2].lark, true);
   assert.equal(h.shared.fvCur, null);

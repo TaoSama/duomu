@@ -181,6 +181,10 @@
     if (p === "/api/super/seen" || p === "/api/super/typing" || p === "/api/super/pin" ||
         p === "/api/super/dismiss" || p === "/api/super/decide") return json({ ok: true });
     if (p === "/api/ext/header-status") return json({ slots: [] });
+    if (p === "/api/super/lark-artifact/read") {
+      return json({ kind: "docx", format: "xml", url: body.url, browser_url: body.url, title: "Doc",
+        content: "<h1 id=\"h1\">飞书正文</h1><p id=\"p1\">第一段</p>", location: {} });
+    }
     if (p === "/api/file/directory") { directoryCalls++; return json({ entries: [] }); }
     if (p === "/api/file") {
       fileCalls++;

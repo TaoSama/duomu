@@ -358,7 +358,7 @@
       const ready = block && ctx.embedBlocks && ctx.embedBlocks.has(block);
       const range = attrs.range || attrs.cell || "";
       return `<div class="lk-embed" data-lk-embed="${esc(block)}" data-lk-embed-ready="${ready ? "1" : "0"}">` +
-        `<span class="lk-embed-ico">${ctx.icon("table-2")}</span>` +
+        `<span class="lk-embed-ico">${globalThis.collieLarkDocIcons?.svg("sheet") || ctx.icon("table-2")}</span>` +
         `<button type="button" class="lk-embed-open" data-lk-embed-open="${esc(block)}"${ready ? "" : " disabled"}>` +
         `${esc(ctx.t("larkReader.embedOpen", "打开内嵌表格"))}${range ? ` · ${esc(range)}` : ""}</button></div>`;
     }

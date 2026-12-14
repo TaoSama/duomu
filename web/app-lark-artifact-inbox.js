@@ -28,7 +28,6 @@ collieApp.register(function* (shared) {
     (0, shared.drawFeedback)(); // no file to quote: hides the quote bar
     body.classList.remove("is-code", "plain");
     (0, shared.syncFileBar)("fv", {});
-    root.classList.add("is-hosted");
     body.replaceChildren(root);
     hosted = root;
     (0, shared.showFilePane)(LARK_PANE, false, { lark: true });

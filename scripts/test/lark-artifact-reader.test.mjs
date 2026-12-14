@@ -414,3 +414,24 @@ test("view composes the sheet grid, gap labels and safe doc body", () => {
   const inactiveTabs = view.tabsHTML({ keys: ["k", "d"], activeKey: "d", tabs: [tab, doc] });
   assert.match(inactiveTabs.split("</span>")[0], /tabindex="-1"/);
 });
+
+test("reader tabs and embedded sheets use the inbox's Feishu document icons", async () => {
+  const { readFileSync } = await import("node:fs");
+  const vm = await import("node:vm");
+  globalThis.window = globalThis;
+  try {
+    vm.runInThisContext(readFileSync(path.join(web, "lark-doc-icons.js"), "utf8"));
+    const tx = (k, zh) => zh;
+    const view = V.createLarkView({ tx, svg: () => "<svg lucide></svg>" });
+    const kinds = ["docx", "sheet", "bitable", "wiki", "slides"];
+    const tabs = kinds.map((kind) => ({ key: kind, title: kind, kind, format: kind === "sheet" ? "csv" : "xml", response: {} }));
+    const html = view.tabsHTML({ keys: kinds, activeKey: "docx", tabs });
+    for (const kind of kinds) assert.match(html, new RegExp(`data-lk-tab="${kind}"[^>]*><svg class="lark-doc-icon" data-doc-icon="${kind}"`));
+    assert.doesNotMatch(html, /class="lk-tab-name"[^>]*><svg lucide/);
+    const doc = view.docHTML({ key: "d", title: "文档", format: "xml", kind: "docx", response: docResponse() });
+    assert.match(doc, /class="lk-embed-ico"><svg class="lark-doc-icon" data-doc-icon="sheet"/);
+  } finally {
+    delete globalThis.collieLarkDocIcons;
+    delete globalThis.window;
+  }
+});

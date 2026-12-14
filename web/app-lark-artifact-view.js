@@ -23,7 +23,7 @@
         if (!tab) return "";
         const active = key === state.activeKey;
         // The same Feishu artwork as the inbox and the chat's link cards.
-        const icon = globalThis.collieLarkDocIcons?.svg(tab.format === "csv" ? "sheet" : tab.kind) || "";
+        const icon = globalThis.collieLarkDocIcons?.svg(tab.kind || (tab.format === "csv" ? "sheet" : "docx")) || "";
         const label = tabTitle(tab);
         return `<span class="lk-tab${active ? " active" : ""}">
           <button type="button" class="lk-tab-name" role="tab" tabindex="${active ? "0" : "-1"}" aria-selected="${active}" data-lk-tab="${C.esc(key)}" title="${C.esc(label)}">${icon}<span class="lk-tab-label">${C.esc(label)}</span></button>
