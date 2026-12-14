@@ -148,6 +148,7 @@ collieApp.register(function* (shared) {
     ctxPop.hidden = true;
     ctxBack.hidden = true;
     ctxRow = null;
+    liftPending = false;
     (0, shared.untrackOverlay)(ctxPop);
   }
   const sideBox = (0, shared.$)("#side-groups");
@@ -156,6 +157,11 @@ collieApp.register(function* (shared) {
   const HOLD_MS = 500, HOLD_SLOP = 10;
   let hold = null;
   const dropHold = () => { if (hold) clearTimeout(hold.t); };
+  // The re-render above can take the touched row out of the page, so the
+  // lift's touchend never reaches the list and its click lands on whatever
+  // menu item is under the finger. That click is not a choice: drop it until
+  // the menu is pressed or keyed on its own.
+  let liftPending = false;
   sideBox.addEventListener("contextmenu", (e) => {
     const row = shared.sideByRow.get(e.target.closest(".item[data-row]")?.dataset.row);
     if (!row) return;
@@ -163,6 +169,7 @@ collieApp.register(function* (shared) {
     dropHold();
     if (hold) hold.fired = true;
     openCtx(row, e.clientX, e.clientY);
+    liftPending = !!hold;
   });
   sideBox.addEventListener("pointerdown", (e) => {
     hold = null;
@@ -175,6 +182,7 @@ collieApp.register(function* (shared) {
       hold.fired = true;
       if (!shared.view) { shared.lastSideRow = row.id; (0, shared.renderSessions)(); }
       openCtx(row, hold.x, hold.y);
+      liftPending = true;
     }, HOLD_MS);
   });
   sideBox.addEventListener("pointermove", (e) => {
@@ -210,7 +218,9 @@ collieApp.register(function* (shared) {
   document.addEventListener("mousedown", (e) => { if (!ctxPop.hidden && !ctxPop.contains(e.target)) closeCtx(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !ctxPop.hidden) closeCtx(); });
   addEventListener("resize", () => { if (!ctxPop.hidden) closeCtx(); });
+  for (const type of ["pointerdown", "keydown"]) ctxPop.addEventListener(type, () => { liftPending = false; }, true);
   ctxPop.addEventListener("click", async (e) => {
+    if (liftPending) { liftPending = false; return; }
     const b = e.target.closest("[data-ctx]");
     if (!b || !ctxRow) return;
     const row = ctxRow, act = b.dataset.ctx;

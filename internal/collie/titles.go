@@ -96,6 +96,10 @@ type paneSession struct {
 	Scheduled bool `json:"scheduled,omitempty"`
 	// Pinned: pinned in its agent's own sidebar (session_meta.go).
 	Pinned bool `json:"pinned,omitempty"`
+	// Fresh: it has a session id but no log yet, so nothing was sent in it.
+	// The sidebar keeps such a session on top until its first message. A log
+	// kept where it can't be found reads the same, so it stays on top too.
+	Fresh bool `json:"fresh,omitempty"`
 	// Gen: the pane's foreground process group, which a write names as its
 	// target along with Session (pane_guard.go).
 	Gen string `json:"gen,omitempty"`
@@ -187,6 +191,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 		}
 		if sess != "" && (kind == "claude" || kind == "codex" || kind == "agy") {
 			path, u := s.paneContext(ctx, kind, sess, local, deref(a.Cwd), 0)
+			ps.Fresh = path == ""
 			ps.HumanAt = humanAt(path, kind)
 			if u.Used > 0 || u.Model != "" || u.Effort != "" {
 				if u.Model != "" || u.Effort != "" {

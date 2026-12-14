@@ -78,7 +78,7 @@ collieApp.register(function* (shared) {
 
   function statusLeaderState(r) {
     if (statusIsBlocked(r)) return "attn";
-    if (r.pinned) return "pinned";
+    if (r.pinned || r.fresh) return "pinned";
     const sub = statusSubKind(r);
     if (sub === "running" || sub === "unread" || sub === "idle") return "going:" + sub;
     return statusBucket(r);

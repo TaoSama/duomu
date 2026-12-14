@@ -74,6 +74,8 @@ async function hold(page, cdp, locator) {
   const open = await menuOpen(page);
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await page.waitForTimeout(150);
+  // The lift never picks a menu item, so the menu can still be up; close it.
+  if (await menuOpen(page)) await page.keyboard.press("Escape");
   return open;
 }
 
