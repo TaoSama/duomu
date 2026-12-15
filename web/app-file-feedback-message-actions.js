@@ -648,11 +648,14 @@ duomuApp.register(function* (shared) {
         matchedIdx = expected;
       } else {
         let bestDist = Infinity;
+        let tie = false;
         for (let i = 0; i < msgs.length; i++) {
           if (!sameSideMsg(msgs[i], expandedMsg)) continue;
           const dist = expected >= 0 ? Math.abs(i - expected) : 0;
-          if (dist < bestDist) { bestDist = dist; matchedIdx = i; }
+          if (dist < bestDist) { bestDist = dist; matchedIdx = i; tie = false; }
+          else if (dist === bestDist) tie = true;
         }
+        if (expected < 0 && tie) matchedIdx = -1;
       }
       if (matchedIdx >= 0) {
         const nextMsg = msgs[matchedIdx];
@@ -668,7 +671,13 @@ duomuApp.register(function* (shared) {
         }
       }
     }
-    if (hit) hit.classList.add("show-time");
+    if (hit) {
+      hit.classList.add("show-time");
+    } else if (isSide ? (Array.isArray(msgs) && msgs.length > 0) : (thread.children?.length > 0)) {
+      // Target message disappeared from the rendered thread: drop stale state
+      // so a future message with identical text cannot resurrect expansion.
+      expandedMsg = null;
+    }
     return hit;
   }
   // Resolve the tap before other click handlers can move the message or open a drawer.

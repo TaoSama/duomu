@@ -402,7 +402,26 @@ test("non-main session (#thread and #x-thread) expanded state survives snapshot 
     "survives full snapshot with fresh objects and new virtualIds");
   assert.equal(nodes[0].msg.classList.contains("show-time"), false);
 
-  // 3) Switching to another pane session clears state instead of expanding a message there.
+  // 3) If the expanded message disappears from a non-empty render, clear state
+  //    so a later message with the same text does not resurrect .show-time.
+  const withoutExpanded = [
+    { kind: "user", text: "另一条消息", at: 1700000003000 },
+  ];
+  nodes = renderSide(withoutExpanded);
+  exports.syncExpandedMsgActs(thread, { msgs: withoutExpanded, shift: 0 });
+  assert.equal(nodes[0].msg.classList.contains("show-time"), false);
+  const laterSameText = [
+    { kind: "user", text: "帮我看一下日志", at: 1700000001000 },
+  ];
+  nodes = renderSide(laterSameText);
+  exports.syncExpandedMsgActs(thread, { msgs: laterSameText, shift: 0 });
+  assert.equal(nodes[0].msg.classList.contains("show-time"), false,
+    "cleared state must not resurrect onto a later same-text message");
+
+  // 4) Switching to another pane session clears state instead of expanding a message there.
+  nodes = renderSide(withEarlier);
+  document.emit("click", { target: nodes[1].msg });
+  assert.equal(nodes[1].msg.classList.contains("show-time"), true);
   shared.current = "w9:p1";
   const otherPaneMsgs = JSON.parse(JSON.stringify(withEarlier));
   nodes = renderSide(otherPaneMsgs);
