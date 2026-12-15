@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -133,6 +134,9 @@ func TestMain(m *testing.M) {
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
 	}
+	// Unit tests close fake panes: never scan this machine's processes for
+	// them (worker_orphans_test.go exercises the real reaper).
+	reapLocalOrphans = func(context.Context, string, string) (int, error) { return 0, nil }
 	os.Exit(m.Run())
 }
 

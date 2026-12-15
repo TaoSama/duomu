@@ -308,7 +308,7 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 		switch {
 		case snapshot.ShellCleanup == shellCleanupPending && (snapshot.PaneID != "" || snapshot.WorkspaceID != ""):
 			targetPane := cmp.Or(snapshot.PaneID, joinRootPane(snapshot.WorkspaceID))
-			err = sp.s.closeFailedLaunchShell(ctx, targetPane, snapshot.Name)
+			err = sp.s.closeFailedLaunchShell(ctx, targetPane, snapshot.Name, snapshot.InstanceID)
 			if isWorkerPaneInUse(err) {
 				log.Printf("preserve failed launch pane %s on reconnect: %v", snapshot.Name, err)
 				err = nil
@@ -404,7 +404,7 @@ func (sp *Super) cleanupOrphanFailedWorkspace(ctx context.Context, w Worker) err
 		if !restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(res.Text))) {
 			continue
 		}
-		if err := sp.s.closeFailedLaunchShell(ctx, pane, w.Name); err != nil {
+		if err := sp.s.closeFailedLaunchShell(ctx, pane, w.Name, w.InstanceID); err != nil {
 			if isWorkerPaneInUse(err) {
 				continue
 			}

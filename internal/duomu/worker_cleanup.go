@@ -96,7 +96,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 		if superseded() {
 			return session, nil
 		}
-		return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
+		return session, s.herdr.closeWorkerPane(ctx, pane, w.Name, w.InstanceID)
 	case status != "idle" && status != "done" && status != "working" && status != "blocked":
 		return session, workerPaneInUse(pane, "会话状态为 "+status)
 	}
@@ -109,7 +109,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 			if superseded() {
 				return session, nil
 			}
-			return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
+			return session, s.herdr.closeWorkerPane(ctx, pane, w.Name, w.InstanceID)
 		}
 		retryEsc = ok
 	}
@@ -195,7 +195,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 	if superseded() {
 		return session, nil
 	}
-	return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
+	return session, s.herdr.closeWorkerPane(ctx, pane, w.Name, w.InstanceID)
 }
 
 func workerAgentSession(agent Agent) string {
@@ -331,7 +331,7 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 	if superseded() {
 		return nil
 	}
-	return s.herdr.closeWorkerPane(ctx, pane, w.Name)
+	return s.herdr.closeWorkerPane(ctx, pane, w.Name, w.InstanceID)
 }
 
 func (h *Herdr) closeUnpublishedWorkerPane(ctx context.Context, w Worker) error {
@@ -348,7 +348,7 @@ func (h *Herdr) closeUnpublishedWorkerPane(ctx context.Context, w Worker) error 
 		(session != "" && w.Session != "" && session != w.Session) {
 		return workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
-	return h.closeWorkerPane(ctx, pane, w.Name)
+	return h.closeWorkerPane(ctx, pane, w.Name, w.InstanceID)
 }
 
 // cleanupFailedLaunchPane cleans up a failed non-announced launch (such as
@@ -426,7 +426,7 @@ func (sp *Super) cleanupRetryFailedLaunchPane(ctx context.Context, name, kind, r
 		}
 		return "", "", false
 	case notFound(err):
-		if closeErr := sp.s.closeFailedLaunchShell(ctx, targetPane, name); closeErr != nil {
+		if closeErr := sp.s.closeFailedLaunchShell(ctx, targetPane, name, snap.InstanceID); closeErr != nil {
 			log.Printf("clean up retry failed launch %s: %v", name, closeErr)
 			return targetPane, targetWS, !isWorkerPaneInUse(closeErr)
 		}
@@ -437,7 +437,7 @@ func (sp *Super) cleanupRetryFailedLaunchPane(ctx context.Context, name, kind, r
 	}
 }
 
-func (s *Server) closeFailedLaunchShell(ctx context.Context, pane, name string) error {
+func (s *Server) closeFailedLaunchShell(ctx context.Context, pane, name, instance string) error {
 	p, err := s.herdr.Pane(ctx, pane)
 	if notFound(err) {
 		s.herdr.forgetLiveName(pane, name)
@@ -456,7 +456,7 @@ func (s *Server) closeFailedLaunchShell(ctx context.Context, pane, name string) 
 	if err := s.workerOwnsWorkspace(ctx, Worker{Name: name}, pane); err != nil {
 		return err
 	}
-	return s.herdr.closeWorkerPane(ctx, pane, name)
+	return s.herdr.closeWorkerPane(ctx, pane, name, instance)
 }
 
 // shellOnlyPane: the shell itself holds the terminal and nothing else runs
@@ -503,11 +503,14 @@ func (s *Server) workerOwnsWorkspace(ctx context.Context, w Worker, pane string)
 	return workerPaneInUse(pane, "找不到窗格所在工作区")
 }
 
-func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name string) error {
+// closeWorkerPane closes a worker's pane, then ends what its agent left
+// running outside the terminal (reapWorkerOrphans).
+func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name, instance string) error {
 	if err := h.ClosePane(ctx, pane); err != nil && !notFound(err) {
 		return fmt.Errorf("close pane %s: %w", pane, err)
 	}
 	h.forgetLiveName(pane, name)
+	h.reapWorkerOrphans(ctx, pane, instance)
 	return nil
 }
 

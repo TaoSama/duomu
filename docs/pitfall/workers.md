@@ -24,6 +24,7 @@ alias 往往自带网关，网关只认它自己的模型（`ccx` 配 Fable 会�
 - 关之前核对工作区仍是这个 worker 的：标签等于 worker 名、只有一个窗格（`workerOwnsWorkspace`）。herdr 重启会复用 ID，旧记录不能关掉人新开的终端。
 - 空 shell 只看屏幕最后一行是不是空提示符（`shellPromptEmpty`），前台进程组必须是 shell 自己（`shellOnlyPane`）。
 - 判断 agent 还在不在先看进程，再看屏幕：被 `kill -9` 的 CLI 来不及清屏，最后一帧（转圈的 “thinking”、输入框）会一直留在 shell 提示符上方。前台只剩 shell（`paneGen` 的 bare shell）就算 agent 已退出，不再用屏幕、会话记录或标题把它判活（`checkPaneLiveness`，`internal/duomu/worker_liveness.go`）；否则 worker 会一直显示 working，窗格也不会被回收。读不到进程信息时仍按原来的屏幕判断。
+- 关窗格带不走 agent 的工具进程：Claude 的 Bash 工具把命令放进独立会话、不挂终端，CLI 被 `kill -9` 后它们被 init（Linux 上常是 `systemd --user`）收养，SIGHUP 到不了。Collie 每次自己关掉 worker 窗格后（`closeWorkerPane`），在那台电脑上结束同时带着该 worker 的 `COLLIE_WORKER_INSTANCE_ID` 和该窗格 `HERDR_PANE_ID` 的进程：先 SIGTERM，3 秒后对仍在、仍带标记的进程 SIGKILL；远端经 node 的 `POST /api/worker-orphans`，旧 node 没这个路由就跳过（`internal/duomu/worker_orphans.go`）。人的终端没有实例 ID，别的 worker 实例 ID 不同，同一 worker 换了窗格则窗格 ID 不同，都不会被结束；不会结束调用方自己和它的祖先进程。人自己在界面上关掉的窗格不走这条路，留给人处理。
 - 侧栏只隐藏还在运行的 worker 启动中的 shell（`isWorkerShellLocked`）。已结束 worker 的残留不隐藏：它该被关掉，关不掉就要让人看见。
 
 代码见 `internal/duomu/worker_spawn.go` 的 `Spawn`，`internal/duomu/worker_lifecycle.go` 的 `workerDead`，`internal/duomu/worker_failure.go` 的 `finishLaunchCleanup`，`internal/duomu/worker_cleanup.go`。

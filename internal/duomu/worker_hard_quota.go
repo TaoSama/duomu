@@ -270,7 +270,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		return
 	}
 	createdAt, pane, kind, name, thread := w.CreatedAt, w.PaneID, w.Kind, w.Name, w.Thread
-	machine, session := w.Machine, w.Session
+	machine, session, instance := w.Machine, w.Session, w.InstanceID
 	delete(sp.authWallPending, name)
 	delete(sp.lastScreen, name)
 	errMsg := "额度已耗尽：" + clip(msg, 200)
@@ -314,7 +314,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	if !sp.workerMatchesGeneration(name, w, createdAt) {
 		return
 	}
-	if err := sp.s.herdr.closeWorkerPane(closeCtx, pane, name); err != nil {
+	if err := sp.s.herdr.closeWorkerPane(closeCtx, pane, name, instance); err != nil {
 		log.Printf("worker %s: close pane after hard quota: %v", name, err)
 		return
 	}

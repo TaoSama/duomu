@@ -373,7 +373,7 @@ func (sp *Super) hibernateWorker(ctx context.Context, c workerGCCandidate, now t
 				tailKey = key
 			}
 		}
-		if err := sp.s.herdr.closeWorkerPane(closeCtx, snapshot.PaneID, snapshot.Name); err != nil {
+		if err := sp.s.herdr.closeWorkerPane(closeCtx, snapshot.PaneID, snapshot.Name, snapshot.InstanceID); err != nil {
 			log.Printf("worker gc: close pane %s for %s: %v", snapshot.PaneID, snapshot.Name, err)
 			if tailKey != "" {
 				sp.s.deleteTerminalTail(tailKey)
