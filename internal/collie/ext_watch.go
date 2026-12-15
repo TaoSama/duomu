@@ -2145,7 +2145,8 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				if first {
 					reaction = &watchReaction{ruleID: cp.ID, key: reactionKey, ev: ev}
 				} else {
-					hitSummary = "其他规则已给这条消息加过相同表情"
+					// Claimed, not necessarily added yet: that rule's own hit says how it went.
+					hitSummary = "相同表情由其他规则负责添加"
 				}
 				if err := updateWatchHitMetadataTx(tx, cp.ID, ev.MsgKey, result.LatencyMs, hitSummary, ev, now); err != nil {
 					log.Printf("watch %s reaction hit metadata: %v", ruleID, err)

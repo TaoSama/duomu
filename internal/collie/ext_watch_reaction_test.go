@@ -227,11 +227,53 @@ func TestExtWatchReactionRulesAddOneEmojiPerMessage(t *testing.T) {
 		if err != nil || len(hits) != 1 {
 			t.Fatalf("rule %s hits=%+v err=%v", r.ID, hits, err)
 		}
-		if strings.Contains(hits[0].Summary, "其他规则已给这条消息加过相同表情") {
+		if strings.Contains(hits[0].Summary, "相同表情由其他规则负责添加") {
 			dup++
 		}
 	}
 	if dup != 1 {
 		t.Fatalf("exactly one rule should record the shared emoji as already added, got %d", dup)
+	}
+}
+
+// A reaction that never reached Feishu (the extension was down) gives up its
+// claim: a later rule adds the emoji instead of reporting it as added.
+func TestExtWatchReactionNotSentReleasesItsClaim(t *testing.T) {
+	sp, h, calls := newReactionRuleHub(t, true, false)
+	first, _, err := sp.addWatch(reactionRuleSpec(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	run := h.runs[larkxID]
+	delete(h.runs, larkxID)
+	h.mu.Unlock()
+	msg := incomingMsg{Chat: "dm_react", ChatName: "测试用户", ChatKind: watchScopeDM,
+		ID: "7003", Sender: "u_test", SenderName: "测试用户", Text: "收到", At: time.Now(), Live: true}
+	if _, _, err := h.fileIncoming(h.cat[larkxID], msg); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if hits, err := sp.listWatchHits(first.ID, watchVerdictError, "all", 10); err != nil || len(hits) != 1 {
+		t.Fatalf("first rule failure ledger: %+v err=%v", hits, err)
+	}
+
+	h.mu.Lock()
+	h.runs[larkxID] = run
+	h.mu.Unlock()
+	second, _, err := sp.addWatch(reactionRuleSpec(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(h.cat[larkxID], msg); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 1 || got[0].MessageID != "7003" {
+		t.Fatalf("reaction calls = %+v, want the second rule to add the emoji", got)
+	}
+	hits, err := sp.listWatchHits(second.ID, watchVerdictHit, "all", 10)
+	if err != nil || len(hits) != 1 || strings.Contains(hits[0].Summary, "其他规则") {
+		t.Fatalf("second rule hits = %+v err=%v", hits, err)
 	}
 }

@@ -17,6 +17,13 @@ const larkRuleReactionKey = "rule_reaction"
 // on one message across all rules.
 const watchReactionClaimPrefix = "reaction:"
 
+// A reaction refused with these never reached Feishu, so its claim is let go
+// and another rule or a redelivery may add the emoji.
+var (
+	errReactConvMissing = errors.New("找不到这个会话")
+	errReactExtDown     = errors.New("飞书扩展暂不可用")
+)
+
 // watchReaction is a committed rule hit whose emoji reaction is sent after
 // every lock is released.
 type watchReaction struct {
@@ -33,6 +40,12 @@ func (sp *Super) sendWatchReaction(r watchReaction) {
 	if err != nil {
 		log.Printf("watch %s: reaction for %s: %v", r.ruleID, r.ev.MsgKey, err)
 		sp.recordWatchReplyFailed(r.ruleID, r.ev.MsgKey, watchReactionFailurePrefix, err.Error())
+		if errors.Is(err, errReactConvMissing) || errors.Is(err, errReactExtDown) {
+			if _, err := sp.db.Exec(`DELETE FROM ext_watch_hits WHERE rule_id = ? AND msg_key = ?`,
+				watchReactionClaimPrefix+r.key, r.ev.MsgKey); err != nil {
+				log.Printf("watch %s: release reaction claim for %s: %v", r.ruleID, r.ev.MsgKey, err)
+			}
+		}
 		return
 	}
 	if _, err := sp.recordWatchReplySent(r.ruleID, r.ev.MsgKey, watchReplyKindAuto); err != nil {
@@ -43,11 +56,11 @@ func (sp *Super) sendWatchReaction(r watchReaction) {
 func (s *Server) reactLarkMessage(convID, messageID, key string) error {
 	c, ok := s.ext.store.conv(convID)
 	if !ok {
-		return errors.New("找不到这个会话")
+		return errReactConvMissing
 	}
 	run := s.larkInboxRun(c)
 	if run == nil {
-		return errors.New("飞书扩展暂不可用")
+		return errReactExtDown
 	}
 	active := true
 	ctx, cancel := context.WithTimeout(context.Background(), inboxActionWait)
