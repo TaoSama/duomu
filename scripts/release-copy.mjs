@@ -170,7 +170,7 @@ export function countSentences(text) {
 // Build the prompt. Entries are the deduped, type/scope-stripped descriptions.
 export function buildReleasePrompt(entries) {
   const lines = [
-    "你是 Duomu（内置助手 Collie）的发布文案编辑。请把下面这段 Git 区间的原始提交主题改写成面向普通用户的中英双语 Release 摘要。",
+    "你是 Duomu 的发布文案编辑。请把下面这段 Git 区间的原始提交主题改写成面向普通用户的中英双语 Release 摘要。",
     "",
     "写作要求：",
     "1. 这些主题只是素材，禁止逐字照搬作为标题或说明；同一主题的多个提交必须合并成一条。",

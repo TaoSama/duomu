@@ -104,7 +104,7 @@ test("Task panel counts, tally, and empty states stay consistent with filtered L
       ],
     },
     esc: String,
-    ico: win.collieIcons.svg,
+    ico: win.duomuIcons.svg,
     $: () => ({ addEventListener() {}, querySelector: () => ({ addEventListener() {} }), open: false }),
     taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} },
     taskGoals: () => ({ count: 0, html: '<div class="ptg">goals</div>' }),
