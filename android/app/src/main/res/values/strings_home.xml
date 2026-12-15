@@ -22,10 +22,10 @@
     <string name="home_submitting">正在提交…</string>
     <string name="home_confirm_choice">确认选择</string>
     <string name="home_confirm_choice_description">为「%1$s」提交「%2$s」？</string>
-    <string name="home_confirm_delegate_description">把「%1$s」交给 Collie 处理？</string>
+    <string name="home_confirm_delegate_description">把「%1$s」交给 Duomu 处理？</string>
     <string name="home_confirm_submit">提交</string>
     <string name="home_reply_write">自己写</string>
-    <string name="home_delegate_collie">交给 Collie</string>
+    <string name="home_delegate_collie">交给 Duomu</string>
     <string name="home_reply_placeholder">回复这条…</string>
     <string name="home_reply_send">发送</string>
     <string name="home_choice_unavailable">这项选择已变化，请查看最新状态。</string>

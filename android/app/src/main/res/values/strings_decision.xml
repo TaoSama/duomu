@@ -4,7 +4,7 @@
     <string name="decision_open">打开决策</string>
     <string name="decision_chosen">已提交选项</string>
     <string name="decision_replied">已提交回复</string>
-    <string name="decision_delegated">已交给 Collie</string>
+    <string name="decision_delegated">已交给 Duomu</string>
     <string name="decision_already_closed">这条确认已处理</string>
     <string name="decision_changed">确认状态已更新，请重新查看</string>
     <string name="decision_still_open">这条确认仍待处理，请核对后再试</string>
@@ -13,8 +13,8 @@
     <string name="auto_pick_waiting_hub">%1$s · 等待 Hub 结算</string>
     <string name="auto_pick_cancel">取消代选</string>
     <string name="auto_pick_cancel_failed">取消代选失败，请重试</string>
-    <string name="auto_pick_receipt_toast">Collie 已按推荐选择：%1$s</string>
-    <string name="auto_pick_receipt_toast_plain">Collie 已按推荐选择</string>
+    <string name="auto_pick_receipt_toast">Duomu 已按推荐选择：%1$s</string>
+    <string name="auto_pick_receipt_toast_plain">Duomu 已按推荐选择</string>
     <string name="decision_feedback_unconfirmed">操作未确认</string>
     <string name="decision_feedback_review">打开 Duomu 核对</string>
     <string name="runtime_pair_already_connected">请先解除当前配对</string>

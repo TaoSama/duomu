@@ -64,7 +64,7 @@ val vivoSuperxScene: String =
     vivoLocalConfig("collie.vivo.superxScene")?.trim().orEmpty()
 
 android {
-    namespace = "io.github.taosama.collie"
+    namespace = "io.github.taosama.duomu"
     compileSdk = 36
 
     defaultConfig {

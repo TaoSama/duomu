@@ -23,5 +23,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Collie Android"
+rootProject.name = "Duomu Android"
 include(":app")

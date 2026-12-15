@@ -1,5 +1,5 @@
 <resources>
-    <!-- Matches the corresponding CollieTokens.kt roles for the desktop widget. -->
+    <!-- Matches the corresponding DuomuTokens.kt roles for the desktop widget. -->
     <color name="mailbox_widget_bg">#0B0B0C</color>
     <color name="mailbox_widget_bg2">#131315</color>
     <color name="mailbox_widget_fg">#ECECEE</color>
