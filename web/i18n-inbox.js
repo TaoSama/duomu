@@ -302,7 +302,7 @@
     "im.previewVideo": ["点击播放", "Play video"],
     "im.playVideo": ["播放视频 {name}", "Play video {name}"],
     "im.playAudio": ["点击播放", "Play audio"],
-    "im.recalled": ["（已撤回）", " (recalled)"],
+    "im.recalled": ["（已撤回）", "(recalled)"],
     "im.fileUnavail": ["文件暂不可用", "File unavailable"],
     "im.videoUnavail": ["视频暂不可用", "Video unavailable"],
     "im.audioUnavail": ["语音暂不可用", "Audio unavailable"],

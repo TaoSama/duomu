@@ -283,15 +283,21 @@ func (s *Server) inboxMessageURLs(conv string, m *InboxMsg) {
 }
 
 func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
+	s.inboxViewURLs(conv, m, true)
+}
+
+// inboxViewURLs signs a message's media and, when interactive, its actions.
+// A recalled message's original is shown read-only: media only.
+func (s *Server) inboxViewURLs(conv string, m *InboxMsg, interactive bool) {
 	if m.View == nil {
 		return
 	}
 	if m.View.Original != nil {
 		original := InboxMsg{ID: m.ID, View: m.View.Original}
-		s.inboxMediaURLs(conv, &original)
+		s.inboxViewURLs(conv, &original, false)
 		m.View.Original = original.View
 	}
-	if m.View.Kind == "calendar" && m.View.Action != "" {
+	if interactive && m.View.Kind == "calendar" && m.View.Action != "" {
 		m.View.Sig = s.inboxActionSig(conv, m.ID, "calendar", m.View.Action)
 	} else {
 		m.View.Sig = ""
@@ -335,7 +341,7 @@ func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 			walk(n.Children, interactive)
 		}
 	}
-	walk(m.View.Nodes, true)
+	walk(m.View.Nodes, interactive)
 	if m.View.Forward != nil {
 		// Sign the response copy so later reads still have the source URLs and keys.
 		view, forward := *m.View, *m.View.Forward

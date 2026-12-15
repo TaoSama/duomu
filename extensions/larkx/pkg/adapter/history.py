@@ -401,6 +401,7 @@ class History:
         messages = []
         authors = []
         cal_pairs = []
+        seen = []  # kept for 显示已撤回的消息 once authors and events are filled in
         forwards = {}
         links = {}
         for raw in raws:
@@ -419,7 +420,7 @@ class History:
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]
                 if not is_system:
-                    remember(adapter, str(msg["msg_id"]), view, text)
+                    seen.append((str(msg["msg_id"]), view, text))
             entry = dict(id=str(msg["msg_id"]), chat_id=chat, sender=sender, text=text, preview=preview,
                          sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,
@@ -467,6 +468,8 @@ class History:
             calendars.result()
         if topics is not None:
             topics.result()
+        for mid, view, text in seen:
+            remember(adapter, mid, view, text)
         return messages
 
     def media(self, chat, mid, key, max_bytes=MEDIA_MOST):

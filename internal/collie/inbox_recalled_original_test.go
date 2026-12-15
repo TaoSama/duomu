@@ -24,7 +24,8 @@ func TestInboxRecalledOriginalStaysOutOfStore(t *testing.T) {
 	const chat, recalled = "123", "撤回了一条消息"
 	at := time.Now().Truncate(time.Second)
 	original := &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{
-		{Kind: "text", Text: "原消息"}, {Kind: "image", Key: "img_v3_original"}}}
+		{Kind: "text", Text: "原消息"}, {Kind: "image", Key: "img_v3_original"},
+		{Kind: "button", Text: "同意", Action: "approve", Options: []extproto.MessageOption{{Action: "pick"}}}}}
 	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
 	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
 		return extproto.InboxRecentResult{Messages: []extproto.Message{{ID: "1", ChatID: chat, At: at.Format(time.RFC3339),
@@ -52,6 +53,15 @@ func TestInboxRecalledOriginalStaysOutOfStore(t *testing.T) {
 	sp.s.inboxMessageURLs(c.ID, &msgs[0])
 	if image := msgs[0].View.Original.Nodes[1]; !strings.HasPrefix(image.URL, "/api/inbox/media?") || image.Key != "" {
 		t.Fatalf("original image not served through the hub: %+v", image)
+	}
+	if button := msgs[0].View.Original.Nodes[2]; button.Sig != "" || button.Options[0].Sig != "" {
+		t.Fatalf("a recalled original must not carry live actions: %+v", button)
+	}
+	calendar := InboxMsg{ID: "2", View: &extproto.MessageView{Kind: "recalled",
+		Original: &extproto.MessageView{Kind: "calendar", Action: "rsvp"}}}
+	sp.s.inboxMessageURLs(c.ID, &calendar)
+	if calendar.View.Original.Sig != "" {
+		t.Fatalf("a recalled event must not be answerable: %+v", calendar.View.Original)
 	}
 	stored := h.store.msgs(c.ID, time.Time{})
 	if len(stored) != 1 || stored[0].Text != recalled || stored[0].View == nil || stored[0].View.Kind != "recalled" || stored[0].View.Original != nil {

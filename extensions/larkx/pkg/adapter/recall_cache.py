@@ -49,18 +49,26 @@ class RecallCache:
         if not account or not mid or not view:
             return
         data = json.dumps(view, ensure_ascii=False)
-        with self.lock, self.db:
-            self.db.execute("""INSERT INTO seen (account, id, at, view) VALUES (?, ?, ?, ?)
-                ON CONFLICT (account, id) DO UPDATE SET view = excluded.view WHERE view != excluded.view""",
-                            (account, mid, time.time(), data))
-            self.writes += 1
-            if self.writes % PRUNE_EVERY == 0:
-                self._prune_locked()
+        # A full disk or damaged file costs only the recalled original, never the message.
+        try:
+            with self.lock, self.db:
+                self.db.execute("""INSERT INTO seen (account, id, at, view) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (account, id) DO UPDATE SET view = excluded.view WHERE view != excluded.view""",
+                                (account, mid, time.time(), data))
+                self.writes += 1
+                if self.writes % PRUNE_EVERY == 0:
+                    self._prune_locked()
+        except sqlite3.Error as e:
+            log.warning("recall cache write %s: %s", mid, e)
 
     def get(self, account, mid):
-        with self.lock:
-            row = self.db.execute("SELECT view FROM seen WHERE account = ? AND id = ? AND at > ?",
-                                  (account, mid, time.time() - KEEP)).fetchone()
+        try:
+            with self.lock:
+                row = self.db.execute("SELECT view FROM seen WHERE account = ? AND id = ? AND at > ?",
+                                      (account, mid, time.time() - KEEP)).fetchone()
+        except sqlite3.Error as e:
+            log.warning("recall cache read %s: %s", mid, e)
+            return None
         if not row:
             return None
         try:

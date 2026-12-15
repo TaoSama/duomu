@@ -41,6 +41,13 @@ class CacheTest(unittest.TestCase):
         self.assertIsNone(cache.get("u1", "m0"))
         self.assertIsNotNone(cache.get("u1", "m2"))
 
+    def test_a_broken_database_only_loses_the_original(self):
+        cache = recall_cache.RecallCache(self.dir)
+        cache.db.close()
+        with self.assertLogs("larkx", "WARNING"):
+            cache.put("u1", "m1", {"kind": "post"})
+            self.assertIsNone(cache.get("u1", "m1"))
+
     def test_remove_deletes_the_file(self):
         recall_cache.RecallCache(self.dir).put("u1", "m1", {"kind": "post"})
         recall_cache.remove(self.dir)
