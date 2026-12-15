@@ -133,31 +133,15 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 			}
 		}
 	case "agy":
-		root := s.agyCLIHome()
-		brain := filepath.Join(root, "brain")
-		dir := cmp.Or(realDir(brain), brain)
-		presence := filepath.Join(root, "presence")
-		presence = cmp.Or(realDir(presence), presence)
-		match := func(path string) (string, string) {
-			if session, ok := strings.CutSuffix(filepath.Base(path), ".lock"); ok {
-				if filepath.Dir(path) == presence && conversationRe.MatchString(session) {
-					return session, filepath.Join(dir, session, agyTranscriptRelPath)
-				}
-				return "", ""
-			}
-			rel, err := filepath.Rel(dir, path)
-			session, rest, found := strings.Cut(rel, string(filepath.Separator))
-			if err == nil && found && rest == agyTranscriptRelPath && conversationRe.MatchString(session) && isFile(path) {
-				return session, path
-			}
-			return "", ""
-		}
+		match := s.agyTranscriptMatcher()
 		if session, path, ambiguous := matchingWritableTranscript(p.pid, children, match); session != "" || ambiguous {
 			if session != "" && isFile(path) {
 				e.Session, e.path, e.format = session, path, "agy"
 			}
 			return
 		}
+		root := s.agyCLIHome()
+		brain := filepath.Join(root, "brain")
 		if id != "" {
 			if f := filepath.Join(brain, id, agyTranscriptRelPath); isFile(f) {
 				e.Session, e.path, e.format = id, f, "agy"
@@ -171,6 +155,28 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 				e.Session, e.path, e.format = agyLogID(path), path, "agy"
 			}
 		}
+	}
+}
+
+func (s *Server) agyTranscriptMatcher() func(string) (string, string) {
+	root := s.agyCLIHome()
+	brain := filepath.Join(root, "brain")
+	dir := cmp.Or(realDir(brain), brain)
+	presence := filepath.Join(root, "presence")
+	presence = cmp.Or(realDir(presence), presence)
+	return func(path string) (string, string) {
+		if session, ok := strings.CutSuffix(filepath.Base(path), ".lock"); ok {
+			if filepath.Dir(path) == presence && conversationRe.MatchString(session) {
+				return session, filepath.Join(dir, session, agyTranscriptRelPath)
+			}
+			return "", ""
+		}
+		rel, err := filepath.Rel(dir, path)
+		session, rest, found := strings.Cut(rel, string(filepath.Separator))
+		if err == nil && found && rest == agyTranscriptRelPath && conversationRe.MatchString(session) && isFile(path) {
+			return session, path
+		}
+		return "", ""
 	}
 }
 

@@ -2,6 +2,7 @@ package collie
 
 import (
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"path/filepath"
 	"regexp"
@@ -39,14 +40,17 @@ func (s *Server) agyDesktopRows() []desktopRow {
 		var n int
 		return db.QueryRow(`SELECT count(*) FROM pragma_table_info('conversation_summaries') WHERE name = ?`, name).Scan(&n) == nil && n > 0
 	}
-	source, steps := "''", ""
+	source, steps, rawSummaryCol := "''", "", "NULL"
 	if hasColumn("source") {
 		source = "source"
 	}
 	if hasColumn("step_count") {
 		steps = " AND step_count > 0"
 	}
-	res, err := db.Query(`SELECT conversation_id, title, preview, workspace_uris, status, not_fully_idle, last_modified_time, last_user_input_time, ` + source + `
+	if hasColumn("raw_summary") {
+		rawSummaryCol = "raw_summary"
+	}
+	res, err := db.Query(`SELECT conversation_id, title, preview, workspace_uris, status, not_fully_idle, last_modified_time, last_user_input_time, ` + source + `, ` + rawSummaryCol + `
 		FROM conversation_summaries WHERE nesting_depth = 0 AND killed = 0 AND last_modified_time > '0001-12-31'` + steps + `
 		ORDER BY last_modified_time DESC`)
 	if err != nil {
@@ -63,7 +67,11 @@ func (s *Server) agyDesktopRows() []desktopRow {
 		var id, title, preview, uris, status, src string
 		var notIdle bool
 		var mod, input any
-		if res.Scan(&id, &title, &preview, &uris, &status, &notIdle, &mod, &input, &src) != nil || archived[id] {
+		var rawSummary []byte
+		if res.Scan(&id, &title, &preview, &uris, &status, &notIdle, &mod, &input, &src, &rawSummary) != nil || archived[id] {
+			continue
+		}
+		if agyRawSummaryPrintMode(rawSummary) && !s.headless.running(id) {
 			continue
 		}
 		if len(rows) == desktopMax {
@@ -160,4 +168,102 @@ func agySurface(source string) string {
 		return surfaceCLI
 	}
 	return ""
+}
+
+// agyRawSummaryPrintMode reports whether an Antigravity conversation summary
+// blob marks a non-interactive print-mode (`agy -p`) run: field 17 (trajectory
+// metadata submessage) carries field 25 == 2 for print mode (1 for interactive).
+func agyRawSummaryPrintMode(raw []byte) bool {
+	meta, ok := protoBytesField(raw, 17)
+	if !ok {
+		return false
+	}
+	mode, ok := protoVarintField(meta, 25)
+	return ok && mode == 2
+}
+
+func protoBytesField(b []byte, want uint64) ([]byte, bool) {
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, false
+		}
+		b = b[n:]
+		field, wire := tag>>3, tag&7
+		if wire == 2 {
+			ln, lnN := binary.Uvarint(b)
+			if lnN <= 0 || ln > uint64(len(b)-lnN) {
+				return nil, false
+			}
+			chunk := b[lnN : lnN+int(ln)]
+			if field == want {
+				return chunk, true
+			}
+			b = b[lnN+int(ln):]
+			continue
+		}
+		rest, ok := skipProtoField(b, wire)
+		if !ok {
+			return nil, false
+		}
+		b = rest
+	}
+	return nil, false
+}
+
+func protoVarintField(b []byte, want uint64) (uint64, bool) {
+	for len(b) > 0 {
+		tag, n := binary.Uvarint(b)
+		if n <= 0 {
+			return 0, false
+		}
+		b = b[n:]
+		field, wire := tag>>3, tag&7
+		if wire == 0 {
+			v, vn := binary.Uvarint(b)
+			if vn <= 0 {
+				return 0, false
+			}
+			if field == want {
+				return v, true
+			}
+			b = b[vn:]
+			continue
+		}
+		rest, ok := skipProtoField(b, wire)
+		if !ok {
+			return 0, false
+		}
+		b = rest
+	}
+	return 0, false
+}
+
+func skipProtoField(b []byte, wire uint64) ([]byte, bool) {
+	switch wire {
+	case 0:
+		_, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, false
+		}
+		return b[n:], true
+	case 1:
+		if len(b) < 8 {
+			return nil, false
+		}
+		return b[8:], true
+	case 2:
+		ln, n := binary.Uvarint(b)
+		if n <= 0 || ln > uint64(len(b)-n) {
+			return nil, false
+		}
+		return b[n+int(ln):], true
+	case 5:
+		if len(b) < 4 {
+			return nil, false
+		}
+		return b[4:], true
+	default:
+		return nil, false
+	}
 }

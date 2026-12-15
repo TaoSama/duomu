@@ -364,9 +364,13 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 	// Claude registers each interactive process (maybe a wrapper's child).
 	regs := s.claudeRegs()
 	regOf := claudeProcessRegistrations(ps, regs)
+	var herdrAgyChildren []*proc
 	for _, p := range cands {
 		app, inHerdr := terminalApp(ps, p)
 		if inHerdr {
+			if externalKinds[p.name] == "agy" && hasAgentAncestor(ps, p) {
+				herdrAgyChildren = append(herdrAgyChildren, p)
+			}
 			continue
 		}
 		kind := externalKinds[p.name]
@@ -423,6 +427,14 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 		}
 	}
 	forgetLaunches(ps)
+	if len(herdrAgyChildren) > 0 {
+		match := s.agyTranscriptMatcher()
+		for _, p := range herdrAgyChildren {
+			if sess, _, _ := matchingWritableTranscript(p.pid, children[p.pid], match); sess != "" && !s.headless.running(sess) {
+				listed[sess] = nil
+			}
+		}
+	}
 	desktopRegs := filterExternalClaudeRegs(ps, regs, listed, s.headless.running)
 	list = append(list, s.desktopSessions(desktopRegs, listed, now)...)
 	// Collie's own workers (a herdr pane while they run, its history after)
@@ -940,6 +952,25 @@ func lastActive(e *External) time.Time {
 
 func isNonInteractiveClaudeEntrypoint(entrypoint string) bool {
 	return strings.TrimSpace(entrypoint) == "sdk-cli"
+}
+
+// hasAgentAncestor reports whether p was spawned under another agent process
+// (for example, a worker running a review child process inside its herdr pane).
+func hasAgentAncestor(ps map[int]*proc, p *proc) bool {
+	if p == nil {
+		return false
+	}
+	cur := ps[p.ppid]
+	for depth := 0; cur != nil && depth < 16; depth++ {
+		if externalKinds[cur.name] != "" {
+			return true
+		}
+		if cur.ppid == cur.pid {
+			break
+		}
+		cur = ps[cur.ppid]
+	}
+	return false
 }
 
 // filterExternalClaudeRegs drops live Claude registrations that belong to

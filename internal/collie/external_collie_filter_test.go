@@ -2,6 +2,7 @@ package collie
 
 import (
 	"database/sql"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -319,5 +320,148 @@ func TestListExternalEndpointFiltersCollieSessionsOnHub(t *testing.T) {
 	}
 	if len(resp.Sessions) != 1 || resp.Sessions[0].Session != userSess {
 		t.Fatalf("GET /api/external sessions = %+v, want only user session %s", resp.Sessions, userSess)
+	}
+}
+
+func makeAgyRawSummary(mode uint64) []byte {
+	var meta []byte
+	meta = binary.AppendUvarint(meta, (18<<3)|2)
+	proj := "default-cli-project"
+	meta = binary.AppendUvarint(meta, uint64(len(proj)))
+	meta = append(meta, proj...)
+	if mode != 0 {
+		meta = binary.AppendUvarint(meta, (25<<3)|0)
+		meta = binary.AppendUvarint(meta, mode)
+	}
+	var raw []byte
+	raw = binary.AppendUvarint(raw, (17<<3)|2)
+	raw = binary.AppendUvarint(raw, uint64(len(meta)))
+	raw = append(raw, meta...)
+	return raw
+}
+
+func TestAgyRawSummaryPrintModeEdgeCases(t *testing.T) {
+	if agyRawSummaryPrintMode(nil) {
+		t.Error("nil raw_summary must not be treated as print mode")
+	}
+	if agyRawSummaryPrintMode([]byte{0xff, 0xff}) {
+		t.Error("truncated varint must not be treated as print mode")
+	}
+	if agyRawSummaryPrintMode(makeAgyRawSummary(1)) {
+		t.Error("interactive mode (25=1) must not be treated as print mode")
+	}
+	if agyRawSummaryPrintMode(makeAgyRawSummary(0)) {
+		t.Error("missing field 25 must not be treated as print mode")
+	}
+	if !agyRawSummaryPrintMode(makeAgyRawSummary(2)) {
+		t.Error("print mode (25=2) must be detected")
+	}
+	// Top-level field 25=2 outside field 17 must not match.
+	var topOnly []byte
+	topOnly = binary.AppendUvarint(topOnly, (25<<3)|0)
+	topOnly = binary.AppendUvarint(topOnly, 2)
+	if agyRawSummaryPrintMode(topOnly) {
+		t.Error("top-level field 25 outside field 17 must not match")
+	}
+}
+
+func TestAgyDesktopRowsSkipPrintModeBeforeCap(t *testing.T) {
+	home := t.TempDir()
+	cliHome := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(cliHome, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		title TEXT,
+		preview TEXT,
+		workspace_uris TEXT,
+		status TEXT,
+		not_fully_idle INTEGER,
+		last_modified_time TEXT,
+		last_user_input_time TEXT,
+		nesting_depth INTEGER,
+		killed INTEGER,
+		step_count INTEGER,
+		source TEXT,
+		raw_summary BLOB
+	)`); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTranscript := func(id, firstUser string) {
+		p := filepath.Join(cliHome, "brain", id, agyTranscriptRelPath)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rec, _ := json.Marshal(map[string]any{
+			"type":       "USER_INPUT",
+			"content":    "<USER_REQUEST>\n" + firstUser + "\n</USER_REQUEST>",
+			"created_at": "2026-12-15T12:00:00Z",
+		})
+		if err := os.WriteFile(p, append(rec, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	base := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
+	// Insert desktopMax+3 newer print-mode (agy -p) review runs.
+	for i := range desktopMax + 3 {
+		id := fmt.Sprintf("print-agy-%02d", i)
+		ts := base.Add(-time.Duration(i) * time.Second).Format(time.RFC3339)
+		if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES (?, '', '独立评审任务', '["file:///work"]', 'CASCADE_RUN_STATUS_IDLE', 0, ?, ?, 0, 0, 4, '', ?)`,
+			id, ts, ts, makeAgyRawSummary(2)); err != nil {
+			t.Fatal(err)
+		}
+		writeTranscript(id, "你是评审，我是作者")
+	}
+	// Insert one interactive (mode=1) and one legacy row (NULL raw_summary).
+	for i, spec := range []struct {
+		id  string
+		raw any
+	}{
+		{"user-interactive", makeAgyRawSummary(1)},
+		{"user-legacy-null", nil},
+	} {
+		ts := base.Add(-time.Hour - time.Duration(i)*time.Second).Format(time.RFC3339)
+		if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES (?, ?, '', '["file:///work"]', 'CASCADE_RUN_STATUS_IDLE', 0, ?, ?, 0, 0, 4, '', ?)`,
+			spec.id, "User Task "+spec.id, ts, ts, spec.raw); err != nil {
+			t.Fatal(err)
+		}
+		writeTranscript(spec.id, "帮我看下构建日志")
+	}
+
+	s := &Server{home: home}
+	rows := s.agyDesktopRows()
+	if len(rows) != 2 || rows[0].session != "user-interactive" || rows[1].session != "user-legacy-null" {
+		t.Fatalf("agyDesktopRows = %+v, want user-interactive and user-legacy-null only", rows)
+	}
+}
+
+func TestHasAgentAncestor(t *testing.T) {
+	ps := map[int]*proc{
+		1:  {pid: 1, ppid: 0, name: "init"},
+		10: {pid: 10, ppid: 1, name: "herdr-server"},
+		11: {pid: 11, ppid: 10, name: "zsh"},
+		12: {pid: 12, ppid: 11, name: "agy"},    // top-level worker
+		13: {pid: 13, ppid: 12, name: "bash"},   // worker tool shell
+		14: {pid: 14, ppid: 13, name: "agy"},    // child agy spawned by agy worker
+		20: {pid: 20, ppid: 11, name: "claude"}, // top-level claude worker
+		21: {pid: 21, ppid: 20, name: "bash"},
+		22: {pid: 22, ppid: 21, name: "agy"}, // child agy spawned by claude worker
+	}
+	if hasAgentAncestor(ps, ps[12]) {
+		t.Error("top-level worker agy must not report an agent ancestor")
+	}
+	if !hasAgentAncestor(ps, ps[14]) {
+		t.Error("child agy under agy worker must report an agent ancestor")
+	}
+	if !hasAgentAncestor(ps, ps[22]) {
+		t.Error("child agy under claude worker must report an agent ancestor")
 	}
 }
