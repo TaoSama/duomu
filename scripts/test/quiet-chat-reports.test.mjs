@@ -68,9 +68,21 @@ test("quietChatEvent folds routine progress reports but keeps blocked reports vi
     true,
   );
 
-  // Routine router maintenance stays folded; non-event entries stay visible.
+  // Routine router maintenance (both current Duomu and legacy Collie copy) stays folded; non-event entries stay visible.
   assert.equal(
     quietChatEvent({ role: "event", tone: "info", ref: "", text: "Duomu 醒了，整理完记忆。" }),
+    true,
+  );
+  assert.equal(
+    quietChatEvent({ role: "event", tone: "info", ref: "", text: "Collie 醒了，整理完记忆。" }),
+    true,
+  );
+  assert.equal(
+    quietChatEvent({ role: "event", tone: "info", ref: "", text: "Collie 睡一会儿，回顾最近的对话。" }),
+    true,
+  );
+  assert.equal(
+    quietChatEvent({ role: "event", tone: "info", ref: "", text: "Collie 换了一个新会话，记忆已交接。" }),
     true,
   );
   assert.equal(

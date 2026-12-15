@@ -256,7 +256,7 @@ COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789
 - `sh scripts/release.sh v2026.1124.1 --dry` — 交叉编译四平台产物与校验和到 `dist/`
 
 ```text
-main.go              入口：版本号与 collie.Main
+main.go              入口：版本号与 duomu.Main
 internal/duomu/     hub、node、多机路由、调度、CLI、扩展宿主、工作台与 Web Push
 internal/extproto/   扩展 JSON-line RPC 协议
 extensions/          内置扩展清单与实现

@@ -1,5 +1,5 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:configure="io.github.taosama.duomu.widget.WidgetConfigActivity"
+    android:configure="io.github.taosama.collie.widget.WidgetConfigActivity"
     android:description="@string/mailbox_widget_description"
     android:initialLayout="@layout/glance_default_loading_layout"
     android:minWidth="250dp"

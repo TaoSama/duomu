@@ -27,7 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import io.github.taosama.duomu.R
-import io.github.taosama.duomu.widget.MailboxWidgetReceiver
+import io.github.taosama.collie.widget.MailboxWidgetReceiver as LegacyMailboxWidgetReceiver
 import io.github.taosama.duomu.widget.WidgetConfig
 import io.github.taosama.duomu.widget.WidgetConfigActivity
 import io.github.taosama.duomu.widget.WidgetConfigStore
@@ -39,7 +39,7 @@ internal fun SettingsWidgets(openIntent: (Intent) -> Unit, showMessage: (Int) ->
     val context = LocalContext.current
     val manager = remember(context) { AppWidgetManager.getInstance(context) }
     val widgetConfigs = remember(context) { WidgetConfigStore(context) }
-    val component = remember(context) { ComponentName(context, MailboxWidgetReceiver::class.java) }
+    val component = remember(context) { ComponentName(context, LegacyMailboxWidgetReceiver::class.java) }
     var systemRevision by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { systemRevision++ }
     val instances = remember(manager, component, systemRevision) {

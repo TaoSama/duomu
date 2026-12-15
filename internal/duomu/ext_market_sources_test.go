@@ -243,7 +243,7 @@ func TestExtDefaultMarketSeededMigration(t *testing.T) {
 	t.Run("migrates seeded legacy default, preserves tokens, other markets, and installed association", func(t *testing.T) {
 		const other = "example/private"
 		dir, sp, srv := openSeeded(t, []ExtMarket{
-			{Repo: legacyDefaultMarketRepo, Ref: "main", Name: legacyDefaultMarketName},
+			{Repo: legacyDefaultMarketRepo, Ref: "main", Name: "Collie 扩展市场"},
 			{Repo: other, Ref: "stable", Name: "Private"},
 		}, map[string]string{
 			legacyDefaultMarketRepo: "tok-default",
@@ -368,7 +368,7 @@ func TestExtDefaultMarketSeededMigration(t *testing.T) {
 	t.Run("avoids duplicating when both legacy and new repos exist", func(t *testing.T) {
 		dir, sp, srv := openSeeded(t, []ExtMarket{
 			{Repo: defaultMarketRepo, Ref: "main", Name: defaultMarketName},
-			{Repo: legacyDefaultMarketRepo, Ref: "old", Name: legacyDefaultMarketName},
+			{Repo: legacyDefaultMarketRepo, Ref: "old", Name: "Collie 扩展市场"},
 		}, nil)
 		h := newExtHost(srv, sp, dir)
 		got := h.markets()
@@ -379,7 +379,7 @@ func TestExtDefaultMarketSeededMigration(t *testing.T) {
 
 	t.Run("rolls back migration on token save failure and retries cleanly", func(t *testing.T) {
 		dir, sp, srv := openSeeded(t, []ExtMarket{
-			{Repo: legacyDefaultMarketRepo, Ref: "main", Name: legacyDefaultMarketName},
+			{Repo: legacyDefaultMarketRepo, Ref: "main", Name: "Collie 扩展市场"},
 		}, map[string]string{
 			legacyDefaultMarketRepo: "tok-retry",
 		})

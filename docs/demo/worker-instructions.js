@@ -34,7 +34,7 @@
     let initial = false;
     const firstEnd = body.indexOf("\n");
     const first = (firstEnd < 0 ? body : body.slice(0, firstEnd)).trim();
-    if (/^You are worker .* managed by Duomu \(thread .*\)\. Your task:$/.test(first)) {
+    if (/^You are worker .* managed by (?:Duomu|Collie) \(thread .*\)\. Your task:$/.test(first)) {
       initial = true;
       body = (firstEnd < 0 ? "" : body.slice(firstEnd + 1)).trim();
       const footer = body.lastIndexOf("\n\nHow this works:\n");

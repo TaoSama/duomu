@@ -32,6 +32,15 @@ test("initial task envelope keeps only the task body", () => {
   assert.doesNotMatch(got.body, /Duomu|How this works|#t36430/);
 });
 
+test("legacy Collie initial task envelope keeps only the task body", () => {
+  const legacy = initial.replace("managed by Duomu", "managed by Collie").replace("Report to Duomu", "Report to Collie");
+  const got = parse(legacy);
+  assert.equal(got.initial, true);
+  assert.equal(got.body, "修复启动等待提示\n保留现有发送逻辑");
+  assert.equal(got.preview, "修复启动等待提示");
+  assert.doesNotMatch(got.body, /Collie|How this works|#t36430/);
+});
+
 test("only the final reporting footer is removed from an initial task", () => {
   const withLiteralMarker = initial.replace("  修复启动等待提示", "  先解释以下标题：\n\n  How this works:\n  这是任务正文\n\n  修复启动等待提示");
   const got = parse(withLiteralMarker);

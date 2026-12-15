@@ -17,15 +17,24 @@ func TestInitialWorkerPromptKeepsReportProtocol(t *testing.T) {
 	w := &Worker{Name: "worker-test", Thread: mainThread, Task: strings.Repeat("查", workerTaskLimit+20) + "任务结尾"}
 	oldBrief := workerBriefHeader(w.Name, w.Thread) + "\n\n" + w.Task + workerBriefFooter +
 		"Report this event with --re ID. Report BLOCKED: with what you need."
-	for _, text := range []string{workerBrief(bin, w), oldBrief} {
-		tr := sp.Ingest("system", w.Thread, routerName, text, "", w.Name, w.Name)
+	legacyHeader := strings.Replace(workerBriefHeader(w.Name, w.Thread), "managed by Duomu", "managed by Collie", 1)
+	legacyBrief := legacyHeader + "\n\n" + w.Task + workerBriefFooter +
+		"Report to Collie on stdin.\nReport this event with --re ID. Report BLOCKED: with what you need."
+	for _, tc := range []struct {
+		text, header string
+	}{
+		{workerBrief(bin, w), workerBriefHeader(w.Name, w.Thread)},
+		{oldBrief, workerBriefHeader(w.Name, w.Thread)},
+		{legacyBrief, legacyHeader},
+	} {
+		tr := sp.Ingest("system", w.Thread, routerName, tc.text, "", w.Name, w.Name)
 		next := &Trigger{ID: "t100", Source: "router", Thread: mainThread, From: routerName, Text: strings.Repeat("查", 800)}
 		prompt := sp.deliveryPrompt(w.Name, bin, []*Trigger{tr, next}, larkDelivery{}, false, 0)
-		mustInclude(t, prompt, "#"+tr.ID+" · ", "#"+next.ID+" · ", workerBriefHeader(w.Name, w.Thread),
+		mustInclude(t, prompt, "#"+tr.ID+" · ", "#"+next.ID+" · ", tc.header,
 			"  "+strings.Repeat("查", 750), "spilled; run `"+shellQuote(bin)+" show "+tr.ID+"`", "BLOCKED:", "--re ID", "How this works:")
 		if strings.Contains(prompt, "任务结尾") || strings.Count(prompt, "[spilled;") != 2 ||
 			strings.Index(prompt, "查查") > strings.Index(prompt, "How this works:") ||
-			!collieSession(prompt) || !collieSession(text) {
+			!collieSession(prompt) || !collieSession(tc.text) {
 			t.Fatalf("delivery lost task-first ordering, spill or session markers: %s", prompt)
 		}
 		full, ok := sp.Show(t.Context(), tr.ID, 0)

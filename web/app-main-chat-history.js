@@ -113,7 +113,7 @@ duomuApp.register(function* (shared) {
   let quietChatReveal = "";
   // These are the routine, unlinked notices emitted by report, dream and
   // handover. Linked history entries, blocked reports and failures stay visible.
-  const routineMaintenance = /^Duomu (?:睡一会儿，回顾最近的对话|醒了[。，]|的上下文用了 \d+%，正在把要记住的事写进记忆|正在写入记忆，交接后|换了一个新会话，记忆已交接|正在换新会话，已同步原有记忆)/;
+  const routineMaintenance = /^(?:Duomu|Collie) (?:睡一会儿，回顾最近的对话|醒了[。，]|的上下文用了 \d+%，正在把要记住的事写进记忆|正在写入记忆，交接后|换了一个新会话，记忆已交接|正在换新会话，已同步原有记忆)/;
   const blockedReportPrefix = /^\s*BLOCKED[ \t]*[:：]/i;
   function quietChatEvent(e) {
     if (e.role !== "event") return false;

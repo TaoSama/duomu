@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "pkg", "adapter"))
 import agent_actions as aa  # noqa: E402
 import peer  # noqa: E402
 
-FOOTER = "AI 代发（Collie）"
+FOOTER = "AI 代发（Duomu）"
 ALL_NAMES = {"get_chat", "read_messages", "read_message", "read_topic", "download_media",
              "send_message", "send_images", "send_files", "recall_message", "react_message",
              "forward_message", "forward_topic", "subscribe_topic", "mark_read", "message_readers",

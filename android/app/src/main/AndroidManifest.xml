@@ -20,23 +20,27 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.Duomu.Companion">
+            android:theme="@style/Theme.Duomu.Companion" />
+        <activity-alias
+            android:name="io.github.taosama.collie.ui.MainActivity"
+            android:exported="true"
+            android:targetActivity=".ui.MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
         <activity
             android:name=".ui.RouteActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <activity android:name=".widget.WidgetConfigActivity" android:exported="true">
+        <activity android:name="io.github.taosama.collie.widget.WidgetConfigActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
         </activity>
-        <receiver android:name=".widget.MailboxWidgetReceiver" android:exported="false"
+        <receiver android:name="io.github.taosama.collie.widget.MailboxWidgetReceiver" android:exported="false"
             android:label="@string/mailbox_widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

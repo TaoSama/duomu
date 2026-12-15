@@ -272,7 +272,7 @@ node scripts/release-copy.mjs --from v2026.1210.10 --to HEAD
 ```
 
 ```text
-main.go              Entrypoint: version string + collie.Main
+main.go              Entrypoint: version string + duomu.Main
 internal/duomu/     Hub, node, fleet routing, super-agent, CLI, extensions host, Workbench, Web Push
 internal/extproto/   Extension JSON-line RPC protocol
 extensions/          Built-in extension manifests and implementations
