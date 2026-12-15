@@ -143,6 +143,8 @@
   border-radius: calc(12px * var(--round));
   background: color-mix(in srgb, var(--wb-accent) 7%, var(--bg));
 }
+.wb-messages-page .conv-msg.them .conv-bubble.recalled,
+.wb-messages-page .conv-msg.me .conv-bubble.recalled { padding: 8px 12px; background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
 .wb-messages-page .conv-bubble > .meta { justify-content: flex-end; margin-bottom: 3px; }
 .wb-messages-page .wb-conv-assist {
   gap: 8px;

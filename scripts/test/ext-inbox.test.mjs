@@ -465,3 +465,17 @@ test("archived messages reuse the thread's bubbles without live conversation act
   assert.doesNotMatch(undated, /conv-day|<time/, "a line without its send time shows no date or time");
   assert.match(undated, /<b>Lin<\/b>/);
 });
+
+test("a recalled message with a kept original shows it in place, marked as recalled", () => {
+  const conv = { id: "larkx:31", ext: "larkx", chat: "31", kind: "dm" };
+  const at = "2026-11-27T15:00:00+08:00";
+  const placeholder = { id: "85", at, text: "撤回了一条消息", view: { kind: "recalled", text: "撤回了一条消息" } };
+  const kept = { ...placeholder, view: { ...placeholder.view, original: { kind: "post", text: "原消息" } } };
+  const html = ext.convHTML({ conv, msgs: [kept], lark: {} }, "/ai");
+  assert.match(html, /class="msg conv-bubble recalled im-rich"/);
+  assert.match(html, /<div class="im-recalled">原消息<span class="im-recalled-tag">（已撤回）<\/span><\/div>/);
+  assert.doesNotMatch(html, /撤回了一条消息/);
+  const plain = ext.convHTML({ conv, msgs: [placeholder], lark: {} }, "/ai");
+  assert.match(plain, /撤回了一条消息/);
+  assert.doesNotMatch(plain, /recalled|im-recalled/);
+});

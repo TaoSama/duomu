@@ -169,6 +169,8 @@ class _Names:
 
 
 class Feishu(FeishuConversations, FeishuSending):
+    recall_cache = None  # recall_cache.RecallCache while 「显示已撤回的消息」 is on
+
     def __init__(self, U, region, on_save):
         self.U = U
         self.region = region
@@ -690,6 +692,8 @@ class Feishu(FeishuConversations, FeishuSending):
         else:
             text = preview
         out["text"] = text
+        if msg.get("status") != self.U.L.entities.Message.DELETED:
+            history.remember(self, mid, view, text)
         with self._mu:
             quoted = self.recent.get(str(msg.get("parent_id") or ""))
         if quoted:

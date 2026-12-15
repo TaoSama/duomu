@@ -656,6 +656,11 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 button.lark-message-quote:hover { text-decoration: underline; }
+/* A recalled message shown from the extension's local copy. */
+.conv-msg .conv-bubble.recalled { background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
+.im-recalled { display: flex; flex-wrap: wrap; align-items: flex-end; min-width: 0; }
+.im-recalled > :first-child { min-width: 0; max-width: 100%; }
+.im-recalled-tag { color: var(--danger); white-space: nowrap; }
 .conv-msg.me:has(.lark-message-receipt) { padding-inline-end: 18px; }
 .conv-bubble:has(> .lark-message-receipt) { position: relative; }
 .lark-message-receipt {

@@ -113,7 +113,9 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	if c.On && c.Ext != larkBotID {
 		for _, m := range recent.Messages {
 			if m.ID != "" && m.ChatID == c.Chat && m.View != nil && m.View.Kind == "recalled" {
-				s.ext.store.updateMsgView(c.ID, m.ID, cmp.Or(m.Text, "撤回了一条消息"), m.View)
+				view := *m.View
+				view.Original = nil // the recalled content stays with the extension
+				s.ext.store.updateMsgView(c.ID, m.ID, cmp.Or(m.Text, "撤回了一条消息"), &view)
 			}
 		}
 	}
@@ -283,6 +285,11 @@ func (s *Server) inboxMessageURLs(conv string, m *InboxMsg) {
 func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 	if m.View == nil {
 		return
+	}
+	if m.View.Original != nil {
+		original := InboxMsg{ID: m.ID, View: m.View.Original}
+		s.inboxMediaURLs(conv, &original)
+		m.View.Original = original.View
 	}
 	if m.View.Kind == "calendar" && m.View.Action != "" {
 		m.View.Sig = s.inboxActionSig(conv, m.ID, "calendar", m.View.Action)

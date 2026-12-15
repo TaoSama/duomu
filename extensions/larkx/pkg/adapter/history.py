@@ -91,6 +91,25 @@ def _recalled_view():
     return dict(kind="recalled", nodes=[message_view.node("text", RECALLED_TEXT)])
 
 
+def original_view(view, text):
+    """What a message shows, as the recall cache keeps it: plain text has no view of its own."""
+    return view or dict(kind="post", nodes=[message_view.node("text", text)])
+
+
+def remember(adapter, mid, view, text):
+    if (cache := adapter.recall_cache) is not None and adapter.me and (view or text):
+        cache.put(adapter.me, mid, original_view(view, text))
+
+
+def recalled_view(adapter, mid):
+    """The recalled placeholder, carrying the cached original when the switch is on.
+    The original only rides in this response; the hub keeps the placeholder."""
+    view = _recalled_view()
+    if (cache := adapter.recall_cache) is not None and adapter.me and (original := cache.get(adapter.me, mid)):
+        view["original"] = original
+    return view
+
+
 class History:
     message_at = staticmethod(message_at)
     read_boundary = staticmethod(read_boundary)
@@ -119,7 +138,8 @@ class History:
                 # Replies from the push stream may be absent from the chat's positions.
                 for index, (_, entry) in enumerate(replies):
                     if entry["id"] == recalled_id:
-                        replies[index] = (None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT, view=_recalled_view()))
+                        replies[index] = (None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
+                                                     view=recalled_view(self.adapter, recalled_id)))
             self.cache.pop(chat, None)
             self.active.pop(chat, None)
             if recalled_id:
@@ -389,15 +409,17 @@ class History:
                 continue
             sender = str(msg["from_id"] or "")
             recalled = raw.get("status") == adapter.U.L.entities.Message.DELETED
+            is_system = msg["msg_type"] == message_view.SYSTEM
             if recalled:
                 text = preview = RECALLED_TEXT
-                view = _recalled_view()
+                view = recalled_view(adapter, str(msg["msg_id"]))
             else:
                 view, preview = adapter.describe_message(msg, forwards)
                 text = preview
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]
-            is_system = msg["msg_type"] == message_view.SYSTEM
+                if not is_system:
+                    remember(adapter, str(msg["msg_id"]), view, text)
             entry = dict(id=str(msg["msg_id"]), chat_id=chat, sender=sender, text=text, preview=preview,
                          sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,

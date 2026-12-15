@@ -277,7 +277,7 @@ func TestExtWatchReactionNotSentReleasesItsClaim(t *testing.T) {
 
 func TestExtHostStripsLegacyRuleReactionSetting(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
-	newExtStore(sp.db).setKV("ext_settings", `[{"id":"larkx","enabled":true,"config":{"region":"feishu","self_mention":true,"group_topics":true,"doc_read_back":true,"hide_muted":true,"rule_reaction":false}}]`)
+	newExtStore(sp.db).setKV("ext_settings", `[{"id":"larkx","enabled":true,"config":{"region":"feishu","self_mention":true,"group_topics":true,"doc_read_back":true,"show_recalled":false,"hide_muted":true,"rule_reaction":false}}]`)
 
 	h := newExtHost(sp.s, sp, t.TempDir())
 	man := h.manifest(larkxID)

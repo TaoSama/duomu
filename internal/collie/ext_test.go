@@ -571,9 +571,9 @@ func TestLarkxFake(t *testing.T) {
 		}
 	}
 
-	// Read state: Feishu's counts stand over Collie's;
-	// what you read here stays read, and is marked read in Feishu once
-	// read-back is on (a switch of Collie's: the program keeps running).
+	// Read state: Feishu's counts stand over Collie's; what you read here
+	// stays read and, read-back being on by default, is marked read in
+	// Feishu unless switched off (a switch of Collie's: the program keeps running).
 	waitFor(t, "@-mentioned in the group", func() bool { c, _ := h.store.conv("larkx:c_group"); return c.AtMe && c.Unread == 1 })
 	r.syncRead(ctx)
 	dm, _ := h.store.conv("larkx:c_dm")
@@ -586,25 +586,27 @@ func TestLarkxFake(t *testing.T) {
 	if len(readMarked) != 1 || len(readFailed) != 0 {
 		t.Fatal("read in Collie")
 	}
-	r.syncRead(ctx)
-	if dm, _ = h.store.conv("larkx:c_dm"); dm.Unread != 0 || dm.AppUnread != 3 {
-		t.Fatalf("read here, Feishu not told: %+v", dm)
-	}
-	if _, err := os.Stat(readLog); err == nil {
-		t.Fatal("read-back is off by default")
-	}
-	if _, err := h.configure("larkx", func(x *ExtSetting) { x.Config = map[string]any{"region": "feishu", "read_back": true} }); err != nil {
+	waitFor(t, "marked read in Feishu by default", func() bool {
+		b, _ := os.ReadFile(readLog)
+		c, _ := h.store.conv("larkx:c_dm")
+		return strings.Contains(string(b), "c_dm") && c.AppUnread == 0 && c.ReadBase == 0
+	})
+	if _, err := h.configure("larkx", func(x *ExtSetting) { x.Config = map[string]any{"region": "feishu", "read_back": false} }); err != nil {
 		t.Fatal(err)
 	}
 	if h.run("larkx") != r {
 		t.Fatal("read-back is Collie's switch: no restart")
 	}
-	h.readConvs([]string{"larkx:c_dm"})
-	waitFor(t, "marked read in Feishu", func() bool {
-		b, _ := os.ReadFile(readLog)
-		c, _ := h.store.conv("larkx:c_dm")
-		return strings.Contains(string(b), "c_dm") && c.AppUnread == 0 && c.ReadBase == 0
-	})
+	if readMarked, readFailed = h.readConvs([]string{"larkx:c_group"}); len(readMarked) != 1 || len(readFailed) != 0 {
+		t.Fatal("read group in Collie")
+	}
+	r.syncRead(ctx)
+	if grp, _ = h.store.conv("larkx:c_group"); grp.Unread != 0 || grp.AppUnread != 2 {
+		t.Fatalf("read here with read-back off, Feishu not told: %+v", grp)
+	}
+	if b, _ := os.ReadFile(readLog); strings.Contains(string(b), "c_group") {
+		t.Fatalf("read-back off must not tell Feishu: %s", b)
+	}
 
 	request := sp.Ingest(larkSource, "ext:larkx:c_inbox", "owner", "改时间", "", "worker", "8005")
 	o, err := h.sendOut(request.Thread, "改到 **三点**", extproto.KindAnswer, runInfo{Agent: "Codex"}, request.ID)

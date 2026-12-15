@@ -298,6 +298,10 @@ type MessageView struct {
 	Sig      string        `json:"sig,omitempty"`      // hub HMAC signature authorizing POST /api/inbox/action
 	Nodes    []MessageNode `json:"nodes,omitempty"`
 	Forward  *LarkForward  `json:"forward,omitempty"`
+	// Original: a recalled message's content as the extension kept it
+	// locally before the recall. It only rides on history responses; the hub
+	// stores the recalled placeholder without it.
+	Original *MessageView `json:"original,omitempty"`
 }
 
 type MessageNode struct {
