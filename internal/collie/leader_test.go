@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -89,5 +90,46 @@ func TestLeaderSettingsAndChatIsolation(t *testing.T) {
 	book, err = loadLeaderBook(db)
 	if err != nil || book.runs["l1"].State != "stopping" {
 		t.Fatalf("stored stop = %+v, %v", book.runs["l1"], err)
+	}
+}
+
+func TestLeaderViewExposesTimestampsAndOmitsZeroValues(t *testing.T) {
+	created := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	finished := time.Date(2026, 12, 15, 9, 30, 0, 0, time.UTC)
+
+	doneView := leaderRunView(leaderRun{
+		ID: "done-1", Title: "check", State: "stopped", Created: created, FinishedAt: finished,
+	})
+	if !doneView.Created.Equal(created) || !doneView.FinishedAt.Equal(finished) {
+		t.Fatalf("timestamps = (%v, %v), want (%v, %v)", doneView.Created, doneView.FinishedAt, created, finished)
+	}
+	raw, err := json.Marshal(doneView)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["created"] != "2026-12-13T12:00:00Z" || decoded["finished_at"] != "2026-12-15T09:30:00Z" {
+		t.Fatalf("json timestamps = %v", decoded)
+	}
+
+	activeView := leaderRunView(leaderRun{
+		ID: "live-1", Title: "running", State: "running", Created: created,
+	})
+	raw, err = json.Marshal(activeView)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded = nil
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["created"] != "2026-12-13T12:00:00Z" {
+		t.Fatalf("active created = %v", decoded["created"])
+	}
+	if _, ok := decoded["finished_at"]; ok {
+		t.Fatalf("active run should omit zero finished_at: %s", raw)
 	}
 }

@@ -173,9 +173,20 @@
   // Start/end use the same browser-local calendar as the Workbench agenda.
   // In particular the next midnight is computed on the calendar, so DST days
   // may be shorter or longer than 24 hours.
+  function localDayBounds(now = new Date()) {
+    return {
+      start: new Date(now.getFullYear(), now.getMonth(), now.getDate()),
+      end: new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
+    };
+  }
+  function inLocalDay(at, now = new Date()) {
+    if (!parseExactTime(at)) return false;
+    const { start, end } = localDayBounds(now);
+    return compareExactTime(at, start.toISOString()) >= 0 && compareExactTime(at, end.toISOString()) < 0;
+  }
+
   function completionSource(api, maxAge, onChange) {
     let day = "", snapshot = null, at = -Infinity, request = null;
-    const midnight = (now, offset = 0) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
     function clear() {
       request?.abort();
       request = snapshot = null;
@@ -184,13 +195,13 @@
     }
     function invalidate() { at = -Infinity; }
     async function refresh(force = false) {
-      const now = new Date(), start = midnight(now).toISOString();
-      if (day !== start) { clear(); day = start; }
+      const now = new Date(), { start, end } = localDayBounds(now), dayKey = start.toISOString();
+      if (day !== dayKey) { clear(); day = dayKey; }
       if (!force && (request || now.getTime() - at < maxAge)) return;
       if (force) request?.abort();
       const controller = request = new AbortController();
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(maxAge)]);
-      const params = new URLSearchParams({ from: start, to: midnight(now, 1).toISOString() });
+      const params = new URLSearchParams({ from: dayKey, to: end.toISOString() });
       try {
         const r = await api("/api/super/tasks/completed?" + params, { signal, hub: false });
         if (request !== controller) return;
@@ -204,8 +215,8 @@
       at = Date.now();
       onChange();
     }
-    return { clear, invalidate, refresh, snapshot: () => midnight(new Date()).toISOString() === day ? snapshot : null };
+    return { clear, invalidate, refresh, snapshot: () => localDayBounds(new Date()).start.toISOString() === day ? snapshot : null };
   }
 
-  window.collieTasks = { parse, parseCache, donePath, activeTaskDecision, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, completionSource };
+  window.collieTasks = { parse, parseCache, donePath, activeTaskDecision, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };
 })();

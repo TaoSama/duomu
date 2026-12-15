@@ -104,6 +104,8 @@ collieApp.register(function* (shared) {
     const detail = shared.leaderDetailHTML(controlsHTML(true), pinHintHTML);
     if (detail) return detail;
     const tasks = activeTaskRows();
+    const activeLeaders = typeof shared.leaderTaskItems === "function" ? shared.leaderTaskItems("active") : [];
+    const doneLeaders = typeof shared.leaderTaskItems === "function" ? shared.leaderTaskItems("done") : [];
     const row = ({ f, t, ws, state, activeDecision, busySince, busyFallback, hasBusyWorker, pendingAt, followup }, projectNames) => {
       const st = TASK_STATE[state];
       const pill = st ? `<span class="tp-st ${state}"><span class="dot ${st[2]}"></span>${(0, shared.esc)(taskStateLabel(state))}</span>` : "";
@@ -121,9 +123,10 @@ collieApp.register(function* (shared) {
         <div class="tp-follow">${taskFollowupHTML(followup, f.name, activeDecision)}</div></div>`;
     };
     const done = taskCompletions.snapshot(), isDone = taskTab === "done";
-    const doneCount = done?.tasks?.length ?? 0;
+    const doneCount = (done?.tasks?.length ?? 0) + doneLeaders.length;
+    const leaderTallyState = (run) => ["uncertain", "waiting_human"].includes(run.state) ? "wait" : "work";
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle")
-      .map((k) => [k, tasks.filter((x) => x.state === k).length])
+      .map((k) => [k, tasks.filter((x) => x.state === k).length + activeLeaders.filter((run) => leaderTallyState(run) === k).length])
       .filter(([, n]) => n);
     if (doneCount) tally.push(["done", doneCount]);
     const goals = (0, shared.taskGoals)();
@@ -131,16 +134,18 @@ collieApp.register(function* (shared) {
     const topics = topicsEnabled && typeof shared.taskTopics === "function" ? (0, shared.taskTopics)() : null;
     const hasTopics = topics !== null && topics !== false;
     if (taskTab === "topics" && !hasTopics) taskTab = "active";
+    const activeTabCount = taskFiles ? tasks.length + activeLeaders.length : null;
+    const doneTabCount = done?.tasks ? done.tasks.length + doneLeaders.length : null;
     const header = `<div class="tp-header">
       <div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.CollieI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
       ${pinHintHTML}
-      ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length, goals, topics)}
+      ${window.collieTasks.tabsHTML(taskTab, activeTabCount, doneTabCount, goals, topics)}
       ${taskTab === "active" ? `<div class="tp-columns"><span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.colProgress") ?? "任务与进度")}</span><span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.colFollow") ?? "跟进与交付")}</span></div>` : ""}
     </div>`;
     const activeHTML = () => {
       if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? (0, shared.esc)(globalThis.CollieI18n?.t("task.readErr", { err: taskErr }) ?? ("读取失败：" + taskErr)) : (0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
       const groups = window.collieTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, shared.esc);
-      return (groups || `<div class="tp-empty">${(0, shared.esc)(globalThis.CollieI18n?.t("task.empty") ?? "没有进行中的任务")}<span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.emptySub") ?? "Collie 接下的活会列在这里，一件事一条。")}</span></div>`) +
+      return (groups || (activeLeaders.length ? "" : `<div class="tp-empty">${(0, shared.esc)(globalThis.CollieI18n?.t("task.empty") ?? "没有进行中的任务")}<span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.emptySub") ?? "Collie 接下的活会列在这里，一件事一条。")}</span></div>`)) +
         `<button type="button" class="tp-more" data-task-memory="">${(0, shared.esc)(globalThis.CollieI18n?.t("task.viewAllMem") ?? "在「记忆」里查看全部，包括已完成的")}</button>`;
     };
     const doneHTML = () => {
@@ -150,9 +155,9 @@ collieApp.register(function* (shared) {
       const groups = window.collieTasks.groupsHTML(doneTasks, taskTab, foldedTaskGroups,
         (item, projects) => window.collieTasks.doneRow(item, projects, shared.esc, delivery), shared.esc);
       const notice = done?.error ? (0, shared.esc)(globalThis.CollieI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.CollieI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…");
-      return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
+      return link + (groups || (done && !done.error && doneLeaders.length ? "" : `<div class="tp-empty" role="status">${notice}</div>`));
     };
-    const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : isDone ? shared.leaderListHTML(true) + doneHTML() : shared.leaderListHTML() + activeHTML();
+    const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : isDone ? shared.leaderListHTML(true, doneLeaders) + doneHTML() : shared.leaderListHTML(false, activeLeaders) + activeHTML();
     return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
   }
   function taskFollowupHTML(f, path, activeDecision) {

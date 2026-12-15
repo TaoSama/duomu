@@ -191,6 +191,8 @@ type leaderView struct {
 	Note        string            `json:"note,omitempty"`
 	Evidence    string            `json:"evidence,omitempty"`
 	Card        string            `json:"card,omitempty"`
+	Created     time.Time         `json:"created,omitzero"`
+	FinishedAt  time.Time         `json:"finished_at,omitzero"`
 }
 
 const leaderRecentTerminalLimit = 20
@@ -237,6 +239,7 @@ func leaderRunView(run leaderRun) leaderView {
 		Parent: run.Parent, Label: run.Label, Decision: decision, Progress: run.Progress,
 		ID: run.ID, Title: clip(run.Title, 300), Primitive: run.Primitive, Alias: run.Alias, MachineName: run.MachineName,
 		Pane: run.Pane, State: run.State, Note: run.Note, Evidence: clip(evidence, 800), Card: run.Card,
+		Created: run.Created, FinishedAt: run.FinishedAt,
 	}
 }
 

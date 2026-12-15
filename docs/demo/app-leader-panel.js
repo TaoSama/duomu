@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get leaderCardHTML() { return cardHTML; },
+    get leaderTaskItems() { return taskItems; },
     get leaderListHTML() { return listHTML; },
     get leaderDetailHTML() { return detailHTML; },
     get setLeaderDetail() { return setDetail; },
@@ -108,12 +109,27 @@ collieApp.register(function* (shared) {
       </div></div></details></div>`;
   }
 
-  function listHTML(history = false) {
-    const items = runs().filter((run) => !run.parent && ["stopped", "failed", "completed"].includes(run.state) === history);
-    if (!items.length) return "";
+  const TERMINAL_STATES = new Set(["stopped", "failed", "completed"]);
+  const isTerminal = (run) => TERMINAL_STATES.has(run.state);
+  const terminalAt = (run) => run.finished_at || run.created || "";
+
+  function taskItems(tab = "active", now = new Date()) {
+    if (tab !== "active" && tab !== "done") return [];
+    const history = tab === "done";
+    return runs().filter((run) => {
+      if (run.parent || isTerminal(run) !== history) return false;
+      return !history || window.collieTasks.inLocalDay(terminalAt(run), now);
+    });
+  }
+
+  function listHTML(history = false, items = null) {
+    const tab = typeof history === "string" ? history : history ? "done" : "active";
+    const shown = Array.isArray(items) ? items : taskItems(tab);
+    if (!shown.length) return "";
+    const isHistory = tab === "done";
     return `<section class="tp-group leader-task-list">
-      <div class="tp-group-head">${esc(history ? (globalThis.CollieI18n?.t("leader.modeHistory") ?? "Leader 模式历史") : (globalThis.CollieI18n?.t("leader.modeTitle") ?? "Leader 模式"))} <small>${items.length}</small></div>
-      ${items.map((run) => {
+      <div class="tp-group-head">${esc(isHistory ? (globalThis.CollieI18n?.t("leader.modeHistory") ?? "Leader 模式历史") : (globalThis.CollieI18n?.t("leader.modeTitle") ?? "Leader 模式"))} <small>${shown.length}</small></div>
+      ${shown.map((run) => {
         const count = childProgress(run);
         return `<div class="tp-item">
         <div class="tp-top"><button type="button" class="tp-name" data-leader-open="${esc(run.id)}">${esc(run.title)}</button>${mark(run)}</div>
