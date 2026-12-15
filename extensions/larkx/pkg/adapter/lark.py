@@ -21,8 +21,8 @@ import peer
 import request_context
 import richtext
 from lark_conversations import (
-    CHAT_P2P, CHAT_TOPICS, CHATTER_USER, MSG_FILE, MSG_IMAGE, MSG_SYSTEM, MSG_TEXT, READ_BATCH, RECENT_MOST,
-    WORKING_REACTION, FeishuConversations, NotSent, Unsure, is_request, picture_url, unread_of,
+    CHAT_P2P, CHAT_STATE_TTL, CHAT_TOPICS, CHATTER_USER, MSG_FILE, MSG_IMAGE, MSG_SYSTEM, MSG_TEXT, READ_BATCH,
+    RECENT_MOST, WORKING_REACTION, FeishuConversations, NotSent, Unsure, is_request, picture_url, unread_of,
 )
 from lark_ws import PushStream
 from link_preview_fetch import LinkPreviews
@@ -125,16 +125,25 @@ def dump(auth):
 
 
 class _Names:
-    """Looked-up names, kept an hour."""
+    """Looked-up names and chat state, kept in memory with per-prefix TTL."""
 
     def __init__(self):
         self._m = {}
         self._mu = threading.Lock()
 
-    def get(self, key, look):
+    @staticmethod
+    def _ttl_for(key, ttl):
+        if ttl is not None:
+            return ttl
+        if key.startswith(("chatinfo:", "feedcard:")):
+            return CHAT_STATE_TTL
+        return NAME_TTL
+
+    def get(self, key, look, ttl=None):
+        ttl = self._ttl_for(key, ttl)
         with self._mu:
             hit = self._m.get(key)
-        if hit and time.time() - hit[1] < NAME_TTL:
+        if hit and time.time() - hit[1] < ttl:
             return hit[0]
         try:
             name = look() or ""
@@ -151,11 +160,12 @@ class _Names:
                 old = time.time() - NAME_TTL
                 self._m = {k: v for k, v in self._m.items() if v[1] > old}
 
-    def peek(self, key):
+    def peek(self, key, ttl=None):
         """What is kept for key, still fresh; None when nothing is."""
+        ttl = self._ttl_for(key, ttl)
         with self._mu:
             hit = self._m.get(key)
-        return hit[0] if hit and time.time() - hit[1] < NAME_TTL else None
+        return hit[0] if hit and time.time() - hit[1] < ttl else None
 
 
 class Feishu(FeishuConversations, FeishuSending):
@@ -375,6 +385,8 @@ class Feishu(FeishuConversations, FeishuSending):
         else:
             out["chat_kind"] = "group"
             out["chat"] = info.get("name") or ""
+            if info and ("chatMode" in info or "type" in info):
+                out["topic_group"] = bool(topic_mode)
             tags = chat_tags(info)
             if tags:
                 out["chat_tags"] = tags
@@ -427,15 +439,23 @@ class Feishu(FeishuConversations, FeishuSending):
         except Exception as e:
             log.warning("unread @ messages: %s", e)
             at = None
+        known_chats = self.chats_now(chats) if known is None else known
+        stale_groups = [k for k, v in known_chats.items()
+                        if v.get("type") != CHAT_P2P and self.names.peek("feedcard:" + k, ttl=CHAT_STATE_TTL) is None]
+        if stale_groups:
+            self.refresh_folded(stale_groups)
         out, looked = {}, 0
         sample = history.read_sample()
-        for k, v in (self.chats_now(chats) if known is None else known).items():
+        for k, v in known_chats.items():
+            self.names.put("chatinfo:" + k, v)
             out[k] = {"unread": unread_of(v)}
             stream = "t" if v.get("chatMode") == CHAT_TOPICS else "m"
             if boundary := history.read_boundary(v, stream, self.me):
                 out[k]["boundary"] = {**boundary, **sample}
             if at is not None:
                 out[k]["at_me"] = k in at
+            if "isRemind" in v:
+                out[k]["muted"] = not v["isRemind"]
             if v.get("type") == CHAT_P2P:
                 # A direct chat's name and picture are the other person's: a call each, so a few an answer.
                 if k != self.self_chat and self.names.peek("chatters:" + k) is None:
@@ -452,6 +472,11 @@ class Feishu(FeishuConversations, FeishuSending):
             else:
                 if v.get("name"):
                     out[k]["name"] = v["name"]
+                if "chatMode" in v or "type" in v:
+                    out[k]["topic_group"] = bool(self.U.decoders.is_thread_chat(v))
+                folded = self.names.peek("feedcard:" + k, ttl=CHAT_STATE_TTL)
+                if folded in ("folded", "open"):
+                    out[k]["folded"] = folded == "folded"
                 pic = self.group_picture(v)
             if pic:
                 out[k]["avatar"] = pic

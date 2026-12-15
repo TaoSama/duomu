@@ -235,9 +235,10 @@ type Message struct {
 	ChatKind   string `json:"chat_kind,omitempty"` // dm | group | self | doc (a document's comments)
 	Sender     string `json:"sender,omitempty"`
 	SenderName string `json:"sender_name,omitempty"`
-	Owner      *bool  `json:"owner,omitempty"`  // sent by the signed-in person
-	Muted      *bool  `json:"muted,omitempty"`  // the chat is muted in the chat app (nil: not known)
-	Folded     *bool  `json:"folded,omitempty"` // folded away in the chat app's list (nil: not known)
+	Owner      *bool  `json:"owner,omitempty"`       // sent by the signed-in person
+	Muted      *bool  `json:"muted,omitempty"`       // the chat is muted in the chat app (nil: not known)
+	Folded     *bool  `json:"folded,omitempty"`      // folded away in the chat app's list (nil: not known)
+	TopicGroup *bool  `json:"topic_group,omitempty"` // group chat uses topic/thread mode (nil: not known)
 	// ChatTags: what the chat is besides its kind, for the 收件箱 rules
 	// (x-hide "tag:<tag>"), e.g. a group a project tool opened for one issue.
 	ChatTags []string `json:"chat_tags,omitempty"`
@@ -647,6 +648,12 @@ type ChatRead struct {
 	Name string `json:"name,omitempty"`
 	// Tags: as chat_tags, so a chat that has been there all along gets them (nil: not known).
 	Tags []string `json:"tags,omitempty"`
+	// Muted: the chat is muted in the chat app (nil: not known).
+	Muted *bool `json:"muted,omitempty"`
+	// Folded: folded away in the chat app's list (nil: not known).
+	Folded *bool `json:"folded,omitempty"`
+	// TopicGroup: group chat uses topic/thread mode (nil: not known).
+	TopicGroup *bool `json:"topic_group,omitempty"`
 }
 
 // ReadMarked is connector.read.mark's result: the chats marked, and why the others weren't.

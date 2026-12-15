@@ -54,6 +54,8 @@ type InboxConv struct {
 	Muted bool `json:"muted,omitempty"`
 	// Folded away in the chat app's list: left out of the inbox list.
 	Folded bool `json:"folded,omitempty"`
+	// TopicGroup: group chat uses topic/thread mode in the chat app.
+	TopicGroup bool `json:"topic_group,omitempty"`
 	// Avatar: the chat's picture, an address the hub fetches (inbox_avatar.go).
 	Avatar string `json:"avatar,omitempty"`
 	// Tags: what the chat is besides its kind, as the extension tells it.

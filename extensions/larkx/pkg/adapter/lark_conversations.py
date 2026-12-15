@@ -22,6 +22,7 @@ WORKING_REACTION = "OnIt"  # the reaction a request gets when Collie takes it: �
 DOC_CHAT = "doc:"  # a document's comments are a chat of their own
 MEDIA_MOST = 20 << 20
 CHAT_TOPICS = 3  # Chat.ChatMode THREAD_V2: a topic group, whose unread count is new topics
+CHAT_STATE_TTL = 120  # seconds: refresh mute/fold/chat-mode state faster than display names
 READ_BATCH = 100
 CHATTER_BATCH = 50
 AT_ALL = "all"  # the user id of an @所有人
@@ -160,7 +161,7 @@ class FeishuConversations:
         self.native_inbox.invalidate(chat)
 
     def chat_info(self, chat):
-        """The chat as the signed-in person sees it (name, isRemind…), kept an hour like names."""
+        """The chat as the signed-in person sees it (name, isRemind, chatMode…), refreshed every 2 minutes."""
         if self.client is None:
             return {}
         return self.names.get("chatinfo:" + chat, lambda: self.client.get_chat_info(chat)) or {}
@@ -177,6 +178,23 @@ class FeishuConversations:
 
         got = self.names.get("feedcard:" + chat, look)
         return None if not got else got == "folded"
+
+    def refresh_folded(self, chats):
+        """Batch-refresh folded state (parentCardId) for group chats into the feedcard cache."""
+        if self.client is None:
+            return
+        ids = [str(c) for c in chats if str(c).isdigit()]
+        for i in range(0, len(ids), READ_BATCH):
+            batch = ids[i:i + READ_BATCH]
+            try:
+                cards = (self.client.api("feed.PullFeedCardsByIdsRequest", {"cardIds": batch}) or {}).get("cards") or {}
+            except Exception as e:
+                log.warning("refresh folded (%d chats): %s", len(batch), e)
+                return
+            for cid in batch:
+                card = cards.get(cid)
+                val = "" if card is None else ("folded" if int(card.get("parentCardId") or 0) else "open")
+                self.names.put("feedcard:" + cid, val)
 
     def peer(self, chat, known=""):
         """The other person of a direct chat: their id and name, None for your chat with yourself, ("", "") not known."""

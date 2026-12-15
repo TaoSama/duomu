@@ -99,10 +99,12 @@
         isNew: true,
         name: "",
         enabled: true,
-        scopes: { dm: true, group: false, at_me: false },
+        scopes: { dm: true, group: false, all_groups: false, at_me: false },
         chats: [],
+        senders: [],
         include_bot: false,
         include_muted: false,
+        include_topic_groups: false,
         provider_id: first ? first.id : "",
         model: first ? (first.default_model || first.models?.[0] || "") : "",
         filter_mode: "llm",
@@ -126,7 +128,7 @@
     const f = rule.filter || {};
     const scopesArr = Array.isArray(f.scopes) && f.scopes.length
       ? f.scopes
-      : (f.scope === "dm" ? ["dm"] : f.scope === "group" ? ["group"] : []);
+      : (f.scope === "dm" ? ["dm"] : f.scope === "group" ? ["group"] : f.scope === "all_groups" ? ["all_groups"] : []);
     const sem = rule.semantic || {};
     const filterMode = isDirectFilterMode(sem.filter_mode) ? sem.filter_mode : "llm";
     const isDirect = isDirectFilterMode(filterMode);
@@ -139,11 +141,14 @@
       scopes: {
         dm: scopesArr.includes("dm"),
         group: scopesArr.includes("group"),
+        all_groups: scopesArr.includes("all_groups"),
         at_me: !!f.at_me,
       },
       chats: [...(f.chats || [])],
+      senders: Array.isArray(f.senders) ? [...f.senders] : [],
       include_bot: !!f.include_bot,
       include_muted: !!f.include_muted,
+      include_topic_groups: !!f.include_topic_groups,
       provider_id: isDirect ? "" : (sem.provider_id || ""),
       model: isDirect ? "" : (sem.model || ""),
       filter_mode: filterMode,
@@ -168,7 +173,8 @@
   function draftToPayload(draft, channel = "larkx") {
     const scopes = [];
     if (draft.scopes?.dm) scopes.push("dm");
-    if (draft.scopes?.group) scopes.push("group");
+    if (draft.scopes?.all_groups) scopes.push("all_groups");
+    else if (draft.scopes?.group) scopes.push("group");
     // A reaction is not a reply, so it never batches or counts toward a quota.
     const isReaction = draft.exec_mode === "reaction";
     const batchMode = !isReaction && draft.batch_mode === "quiet" ? "quiet" : "off";
@@ -202,10 +208,12 @@
       filter: {
         channel,
         scopes,
-        chats: draft.scopes?.group ? [...(draft.chats || [])] : [],
+        chats: draft.scopes?.group && !draft.scopes?.all_groups ? [...(draft.chats || [])] : [],
+        ...(Array.isArray(draft.senders) && draft.senders.length ? { senders: [...draft.senders] } : {}),
         at_me: !!draft.scopes?.at_me,
         ...(draft.include_bot ? { include_bot: true } : {}),
-        ...(draft.include_muted ? { include_muted: true } : {}),
+        ...(draft.include_muted && (!draft.scopes?.all_groups || draft.scopes?.dm) ? { include_muted: true } : {}),
+        ...(draft.scopes?.all_groups && draft.include_topic_groups ? { include_topic_groups: true } : {}),
       },
       semantic,
       wake_policy: {
@@ -233,7 +241,10 @@
   function validatePayload(payload, providers) {
     if (!payload.name) return tx("mt.errNameRequired", null, "请填写规则名称");
     const scopes = payload.filter?.scopes || [];
-    if (!scopes.length) return tx("mt.errScopeRequired", null, "请至少选择一个作用会话范围（私聊或指定群聊）");
+    if (!scopes.length) return tx("mt.errScopeRequired", null, "请至少选择一个作用会话范围（私聊、指定群聊或所有群）");
+    if (scopes.includes("group") && scopes.includes("all_groups")) {
+      return tx("mt.errGroupScopeConflict", null, "「指定群聊」与「所有群」不能同时选择");
+    }
     if (scopes.includes("group") && !(payload.filter?.chats || []).length) {
       return tx("mt.errGroupsRequired", null, "选择「指定群聊」时请至少勾选一个群聊");
     }
@@ -290,7 +301,13 @@
       : (f.scope ? [f.scope] : []);
     const parts = [];
     if (scopes.includes("dm")) parts.push(tx("mt.scopeDm", null, "私聊"));
-    if (scopes.includes("group")) parts.push(tx("mt.scopeGroupsCount", { n: (f.chats || []).length }, `${(f.chats || []).length}个群`));
+    if (scopes.includes("all_groups")) {
+      parts.push(f.include_topic_groups
+        ? tx("mt.scopeAllGroupsWithTopics", null, "所有群（含话题群）")
+        : tx("mt.scopeAllGroups", null, "所有群"));
+    } else if (scopes.includes("group")) {
+      parts.push(tx("mt.scopeGroupsCount", { n: (f.chats || []).length }, `${(f.chats || []).length}个群`));
+    }
     if (f.at_me) parts.push(tx("mt.scopeAtOnly", null, "仅 @我"));
     return parts.join(" · ") || tx("mt.scopeNone", null, "未选范围");
   }
@@ -300,7 +317,13 @@
   function draftScopeText(d) {
     const parts = [];
     if (d.scopes?.dm) parts.push(tx("mt.scopeDm", null, "私聊"));
-    if (d.scopes?.group) parts.push(tx("mt.scopeGroupsCount", { n: (d.chats || []).length }, `${(d.chats || []).length}个群`));
+    if (d.scopes?.all_groups) {
+      parts.push(d.include_topic_groups
+        ? tx("mt.scopeAllGroupsWithTopics", null, "所有群（含话题群）")
+        : tx("mt.scopeAllGroups", null, "所有群"));
+    } else if (d.scopes?.group) {
+      parts.push(tx("mt.scopeGroupsCount", { n: (d.chats || []).length }, `${(d.chats || []).length}个群`));
+    }
     if (d.scopes?.at_me) parts.push(tx("mt.scopeAtOnly", null, "仅 @我"));
     return parts.join(" · ") || tx("mt.scopeNone", null, "未选范围");
   }
@@ -584,14 +607,20 @@
         <div class="mt-chip-list">
           <button type="button" class="mt-pick-chip${d.scopes.dm ? " on" : ""}" data-mt-scope="dm">${esc(tx("mt.scopeDm", null, "私聊"))}</button>
           <button type="button" class="mt-pick-chip${d.scopes.group ? " on" : ""}" data-mt-scope="group">${esc(tx("mt.scopeGroups", null, "指定群聊"))}</button>
+          <button type="button" class="mt-pick-chip${d.scopes.all_groups ? " on" : ""}" data-mt-scope="all_groups">${esc(tx("mt.scopeAllGroups", null, "所有群"))}</button>
           <button type="button" class="mt-pick-chip${d.scopes.at_me ? " on" : ""}" data-mt-scope="at_me">${esc(tx("mt.scopeAtOnly", null, "仅 @我"))}</button>
         </div>
-        <div ${d.scopes.group ? "" : "hidden"}>${chatPicker}</div>
+        <div ${d.scopes.group && !d.scopes.all_groups ? "" : "hidden"}>${chatPicker}</div>
         <div class="mt-opt-checks">
-          <span class="mt-step-hint">${esc(tx("mt.defaultExcludeHint", null, "默认跳过机器人会话与免打扰会话"))}</span>
+          <span class="mt-step-hint">${esc(d.scopes.all_groups
+            ? (d.scopes.dm
+              ? tx("mt.allGroupsDmExcludeHint", null, "所有群自动排除免打扰与折叠群；默认跳过机器人、免打扰私聊与话题群")
+              : tx("mt.allGroupsExcludeHint", null, "所有群自动排除免打扰与折叠群；默认跳过机器人与话题群"))
+            : tx("mt.defaultExcludeHint", null, "默认跳过机器人会话与免打扰会话"))}</span>
           <div class="mt-opt-check-row">
             <label class="mt-check"><input type="checkbox" data-mt-opt="include_bot"${d.include_bot ? " checked" : ""}><span>${esc(tx("mt.includeBotLabel", null, "包含机器人会话"))}</span></label>
-            <label class="mt-check"><input type="checkbox" data-mt-opt="include_muted"${d.include_muted ? " checked" : ""}><span>${esc(tx("mt.includeMutedLabel", null, "包含免打扰会话"))}</span></label>
+            ${!d.scopes.all_groups || d.scopes.dm ? `<label class="mt-check"><input type="checkbox" data-mt-opt="include_muted"${d.include_muted ? " checked" : ""}><span>${esc(d.scopes.all_groups ? tx("mt.includeMutedDmLabel", null, "包含免打扰私聊") : tx("mt.includeMutedLabel", null, "包含免打扰会话"))}</span></label>` : ""}
+            ${d.scopes.all_groups ? `<label class="mt-check"><input type="checkbox" data-mt-opt="include_topic_groups"${d.include_topic_groups ? " checked" : ""}><span>${esc(tx("mt.includeTopicGroupsLabel", null, "包含话题群"))}</span></label>` : ""}
           </div>
         </div>
       </div>

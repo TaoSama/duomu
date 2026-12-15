@@ -41,6 +41,7 @@ type incomingMsg struct {
 	Mine                      bool     // sent by the signed-in account
 	Muted                     *bool    // the chat is muted in the chat app (nil: not known)
 	Folded                    *bool    // folded away in the chat app's list (nil: not known)
+	TopicGroup                *bool    // group chat uses topic/thread mode (nil: not known)
 	Tags                      []string // what the chat is besides its kind (nil: not known)
 	AtMe                      bool     // someone else @-mentioned you, or everyone
 	Avatar                    string   // the chat's picture ("" not known)
@@ -178,7 +179,7 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 	} else if at.IsZero() {
 		at = time.Now()
 	}
-	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
+	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, TopicGroup: m.TopicGroup, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
 		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, Text: m.Text, Quote: m.Quote, Context: m.Context, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
@@ -265,6 +266,9 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 	}
 	if in.Folded != nil {
 		c.Folded = *in.Folded
+	}
+	if in.TopicGroup != nil {
+		c.TopicGroup = *in.TopicGroup
 	}
 	if in.Tags != nil {
 		c.Tags = in.Tags

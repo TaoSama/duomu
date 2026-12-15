@@ -416,6 +416,15 @@ class Normalize(unittest.TestCase):
                                     "description": "https://meego.example/paper-plane/issue/detail/1001?panel=summary"}
         m = f.normalize({"msg_id": "5", "chat_id": "c_m", "from_id": "u_a", "msg_type": 14, "chat_type": 2, "content_data": card})
         self.assertEqual(m["chat_tags"], ["meego-issue"], "a Meego group whose cut name lost its tag")
+        f.chat_info = lambda chat: {"name": "话题测试群", "chatMode": 3, "type": 2, "isRemind": True}
+        m = f.normalize({"msg_id": "6", "chat_id": "c_topic", "from_id": "u_a", "msg_type": 4, "chat_type": 2,
+                         "content_data": content, "root_id": "0"})
+        self.assertTrue(m["topic_group"], "chatMode 3 group emits topic_group=True")
+        self.assertFalse(m["muted"])
+        f.chat_info = lambda chat: {"name": "普通测试群", "chatMode": 1, "type": 2, "isRemind": True}
+        m = f.normalize({"msg_id": "7", "chat_id": "c_plain", "from_id": "u_a", "msg_type": 4, "chat_type": 2,
+                         "content_data": content, "root_id": "0"})
+        self.assertFalse(m["topic_group"], "ordinary group emits topic_group=False")
 
 
 class ChatTags(unittest.TestCase):

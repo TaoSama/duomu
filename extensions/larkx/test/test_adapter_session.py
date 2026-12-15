@@ -416,7 +416,9 @@ class Read(unittest.TestCase):
             "3": {"chatMode": 1, "lastMessagePositionBadgeCount": 1, "readPositionBadgeCount": 1},
         })
         self.assertEqual(f.unread(["1", "2", "3", "4", "doc:x"]),
-                         {"1": {"unread": 5, "at_me": False}, "2": {"unread": 2, "at_me": True}, "3": {"unread": 0, "at_me": False}})
+                         {"1": {"unread": 5, "at_me": False, "topic_group": False},
+                          "2": {"unread": 2, "at_me": True, "topic_group": True},
+                          "3": {"unread": 0, "at_me": False, "topic_group": False}})
         self.assertEqual([c[1]["chatIds"] for c in calls if c[0] == "chats.PullChatsByIdsRequest"], [["1", "2", "3", "4"]], "one call for them all, documents left out")
         calls.clear()
         f.unread(["1"])
@@ -497,3 +499,47 @@ class Read(unittest.TestCase):
         f2.me = "u_me"
         named = [k for k, v in f2.unread([str(20 + i) for i in range(lark.DM_LOOKUPS_A_SYNC + 2)]).items() if "name" in v]
         self.assertEqual(len(named), lark.DM_LOOKUPS_A_SYNC, "a few direct chats looked up an answer, the rest the next time")
+
+    def test_unread_syncs_muted_folded_and_topic_group(self):
+        f = lark.Feishu(U, "feishu", lambda d: None)
+        calls = []
+        feed_cards = {
+            "101": {"parentCardId": 0},
+            "102": {"parentCardId": 999},
+            "103": {"parentCardId": 0},
+        }
+        chats = {
+            "101": {"type": 2, "chatMode": 1, "isRemind": True},
+            "102": {"type": 2, "chatMode": 1, "isRemind": False},
+            "103": {"type": 2, "chatMode": 3, "isRemind": True},
+            "104": {"type": 1, "chatMode": 1, "isRemind": False},
+        }
+
+        def api(name, data):
+            calls.append((name, data))
+            if name == "chats.PullChatsByIdsRequest":
+                return {"chats": {k: v for k, v in chats.items() if k in data["chatIds"]}}
+            if name == "feed.PullFeedCardsByIdsRequest":
+                return {"cards": {k: feed_cards[k] for k in data["cardIds"] if k in feed_cards}}
+            if name == "messages.PullUnreadAtMessageIdsRequest":
+                return {"messageIds": []}
+            return {}
+
+        f.client = types.SimpleNamespace(api=api)
+        f.me = "u_me"
+        got = f.unread(["101", "102", "103", "104"])
+        self.assertEqual((got["101"]["muted"], got["101"]["folded"], got["101"]["topic_group"]), (False, False, False))
+        self.assertEqual((got["102"]["muted"], got["102"]["folded"], got["102"]["topic_group"]), (True, True, False))
+        self.assertEqual((got["103"]["muted"], got["103"]["folded"], got["103"]["topic_group"]), (False, False, True))
+        self.assertTrue(got["104"]["muted"])
+        self.assertNotIn("folded", got["104"])
+        self.assertNotIn("topic_group", got["104"])
+        # Second unread within CHAT_STATE_TTL reuses feedcard cache without re-querying PullFeedCardsByIdsRequest.
+        calls.clear()
+        f.unread(["101", "102", "103"])
+        self.assertNotIn("feed.PullFeedCardsByIdsRequest", [c[0] for c in calls])
+        # Updating isRemind in Feishu is reflected on the next unread tick (<= 30s) and refreshes chat_info cache.
+        chats["101"]["isRemind"] = False
+        got2 = f.unread(["101"])
+        self.assertTrue(got2["101"]["muted"])
+        self.assertFalse(f.chat_info("101")["isRemind"])

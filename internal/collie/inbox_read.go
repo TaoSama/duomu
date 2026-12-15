@@ -174,6 +174,15 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 		if cr.Tags != nil && !slices.Equal(cr.Tags, c.Tags) {
 			c.Tags, changed = cr.Tags, true
 		}
+		if cr.Muted != nil && *cr.Muted != c.Muted {
+			c.Muted, changed = *cr.Muted, true
+		}
+		if cr.Folded != nil && *cr.Folded != c.Folded {
+			c.Folded, changed = *cr.Folded, true
+		}
+		if cr.TopicGroup != nil && *cr.TopicGroup != c.TopicGroup {
+			c.TopicGroup, changed = *cr.TopicGroup, true
+		}
 		if changed {
 			st.putConvLocked(c)
 			if larkPendingMaybeDiffers(&before, c) {

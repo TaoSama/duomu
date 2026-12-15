@@ -100,7 +100,7 @@ func normalizeWatchScopes(scopes []string) []string {
 	for _, raw := range scopes {
 		s := strings.ToLower(strings.TrimSpace(raw))
 		switch s {
-		case watchScopeDM, watchScopeGroup, watchScopeDoc:
+		case watchScopeDM, watchScopeGroup, watchScopeAllGroups, watchScopeDoc:
 			if !slices.Contains(out, s) {
 				out = append(out, s)
 			}
@@ -239,7 +239,7 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	f.Scope = strings.ToLower(strings.TrimSpace(f.Scope))
 	f.Scopes = normalizeWatchScopes(f.Scopes)
 	if slices.Contains(f.Scopes, watchScopeDoc) || f.Scope == watchScopeDoc {
-		return errors.New("消息回复规则暂不支持文档评论范围，请选择私聊或指定群聊")
+		return errors.New("消息回复规则暂不支持文档评论范围，请选择私聊、指定群聊或所有群")
 	}
 	if !isV7SemanticPayload(*f, *sem) {
 		return nil
@@ -262,7 +262,7 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	f.Chats = cleanStringList(f.Chats)
 	if len(f.Scopes) == 0 && f.Scope != "" {
 		if f.Scope == watchScopeAll {
-			return errors.New("请明确选择私聊或指定群聊范围")
+			return errors.New("请明确选择私聊、指定群聊或所有群范围")
 		}
 		f.Scopes = normalizeWatchScopes([]string{f.Scope})
 		f.Scope = ""
@@ -270,8 +270,19 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 	if len(f.Scopes) == 0 {
 		return errors.New("请至少选择一个作用会话范围")
 	}
+	if slices.Contains(f.Scopes, watchScopeGroup) && slices.Contains(f.Scopes, watchScopeAllGroups) {
+		return errors.New("「指定群聊」与「所有群」不能同时选择")
+	}
 	if slices.Contains(f.Scopes, watchScopeGroup) && len(f.Chats) == 0 && strings.TrimSpace(f.Thread) == "" {
 		return errors.New("选择「指定群聊」时请至少勾选一个群聊")
+	}
+	if slices.Contains(f.Scopes, watchScopeAllGroups) {
+		f.Chats = nil
+		if !slices.Contains(f.Scopes, watchScopeDM) {
+			f.IncludeMuted = false
+		}
+	} else {
+		f.IncludeTopicGroups = false
 	}
 	switch cfg.filterMode() {
 	case watchFilterModeExact:

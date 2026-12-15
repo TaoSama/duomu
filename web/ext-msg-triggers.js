@@ -71,6 +71,7 @@
       const quotaMaxEl = sheetEl?.querySelector('[data-mt-field="quota_max"]');
       const incBotEl = sheetEl?.querySelector('[data-mt-opt="include_bot"]');
       const incMutedEl = sheetEl?.querySelector('[data-mt-opt="include_muted"]');
+      const incTopicEl = sheetEl?.querySelector('[data-mt-opt="include_topic_groups"]');
       if (nameEl) state.draft.name = nameEl.value;
       if (filterEl) state.draft.filter_prompt = filterEl.value;
       if (exactEl) state.draft.filter_exact = exactEl.value;
@@ -83,6 +84,7 @@
       if (quotaMaxEl) state.draft.quota_max = quotaMaxEl.value;
       if (incBotEl) state.draft.include_bot = !!incBotEl.checked;
       if (incMutedEl) state.draft.include_muted = !!incMutedEl.checked;
+      if (incTopicEl) state.draft.include_topic_groups = !!incTopicEl.checked;
     }
 
     function resetHits() {
@@ -367,7 +369,7 @@
           if (opt && state.draft) {
             syncDraftFromDOM();
             const k = opt.dataset.mtOpt;
-            if (k === "include_bot" || k === "include_muted") {
+            if (k === "include_bot" || k === "include_muted" || k === "include_topic_groups") {
               state.draft[k] = !!opt.checked;
               state.draftDirty = true;
               clearNotice();
@@ -477,8 +479,13 @@
           if (btn.dataset.mtScope && state.draft) {
             syncDraftFromDOM();
             const k = btn.dataset.mtScope;
-            if (k === "dm" || k === "group" || k === "at_me") {
+            if (k === "dm" || k === "group" || k === "all_groups" || k === "at_me") {
               state.draft.scopes[k] = !state.draft.scopes[k];
+              if (k === "all_groups" && state.draft.scopes.all_groups) {
+                state.draft.scopes.group = false;
+              } else if (k === "group" && state.draft.scopes.group) {
+                state.draft.scopes.all_groups = false;
+              }
               state.draftDirty = true;
               clearNotice();
               draw(["sheet"]);

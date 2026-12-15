@@ -39,10 +39,11 @@ const (
 	watchActionSemantic = "semantic"
 	watchActionIgnore   = "ignore"
 
-	watchScopeAll   = "all"
-	watchScopeDM    = "dm"
-	watchScopeGroup = "group"
-	watchScopeDoc   = "doc"
+	watchScopeAll       = "all"
+	watchScopeDM        = "dm"
+	watchScopeGroup     = "group"
+	watchScopeAllGroups = "all_groups"
+	watchScopeDoc       = "doc"
 
 	watchRegexMaxLen   = 512
 	watchCreatedSkew   = 2 * time.Second
@@ -114,18 +115,19 @@ CREATE TABLE IF NOT EXISTS ext_watch_reply_counts (
 // WatchFilter defines deterministic, zero-token matching criteria for an
 // incoming external message. Shared by ExtWatchRule and Timer.WakeOn.
 type WatchFilter struct {
-	Channel      string   `json:"channel,omitempty"`
-	Scope        string   `json:"scope,omitempty"`  // "" / all | dm | group | doc
-	Scopes       []string `json:"scopes,omitempty"` // multi-select: dm | group
-	Thread       string   `json:"thread,omitempty"` // optional ext:<ext>:<chat>[#<topic>]
-	Chats        []string `json:"chats,omitempty"`  // chat IDs, conv IDs (<ext>:<chat>), or exact chat names
-	Topic        string   `json:"topic,omitempty"`  // optional group topic / root message id
-	Senders      []string `json:"senders,omitempty"`
-	AtMe         bool     `json:"at_me,omitempty"`
-	IncludeBot   bool     `json:"include_bot,omitempty"`
-	IncludeMuted bool     `json:"include_muted,omitempty"`
-	Keywords     []string `json:"keywords,omitempty"`
-	Regex        string   `json:"regex,omitempty"`
+	Channel            string   `json:"channel,omitempty"`
+	Scope              string   `json:"scope,omitempty"`  // "" / all | dm | group | all_groups | doc
+	Scopes             []string `json:"scopes,omitempty"` // multi-select: dm | group | all_groups
+	Thread             string   `json:"thread,omitempty"` // optional ext:<ext>:<chat>[#<topic>]
+	Chats              []string `json:"chats,omitempty"`  // chat IDs, conv IDs (<ext>:<chat>), or exact chat names
+	Topic              string   `json:"topic,omitempty"`  // optional group topic / root message id
+	Senders            []string `json:"senders,omitempty"`
+	AtMe               bool     `json:"at_me,omitempty"`
+	IncludeBot         bool     `json:"include_bot,omitempty"`
+	IncludeMuted       bool     `json:"include_muted,omitempty"`
+	IncludeTopicGroups bool     `json:"include_topic_groups,omitempty"`
+	Keywords           []string `json:"keywords,omitempty"`
+	Regex              string   `json:"regex,omitempty"`
 }
 
 // ExtWatchRule is one persisted zero-token watch or extension trigger rule.
@@ -163,10 +165,11 @@ type IngressEvent struct {
 	ConvID       string
 	Chat         string
 	ChatName     string
-	ChatKind     string
-	ChatMuted    bool
-	ChatFolded   bool
-	ChatTags     []string
+	ChatKind       string
+	ChatMuted      bool
+	ChatFolded     bool
+	ChatTopicGroup bool
+	ChatTags       []string
 	Topic        string
 	RootID       string `json:"RootID,omitempty"`
 	Thread       string
@@ -360,9 +363,9 @@ func normalizeWatchFilter(f WatchFilter) (WatchFilter, *regexp.Regexp, error) {
 	switch f.Scope {
 	case "", watchScopeAll:
 		f.Scope = ""
-	case watchScopeDM, watchScopeGroup, watchScopeDoc:
+	case watchScopeDM, watchScopeGroup, watchScopeAllGroups, watchScopeDoc:
 	default:
-		return WatchFilter{}, nil, fmt.Errorf("invalid watch scope %q (want all, dm, group, or doc)", f.Scope)
+		return WatchFilter{}, nil, fmt.Errorf("invalid watch scope %q (want all, dm, group, all_groups, or doc)", f.Scope)
 	}
 	f.Scopes = normalizeWatchScopes(f.Scopes)
 	f.Thread = strings.TrimSpace(f.Thread)
@@ -444,6 +447,10 @@ func (f WatchFilter) matches(ev IngressEvent, compiled *regexp.Regexp) bool {
 				if ev.ChatKind == chatGroup && (f.Thread != "" || (len(f.Chats) > 0 && watchChatsMatchEvent(f.Chats, ev))) {
 					scopeMatched = true
 				}
+			case watchScopeAllGroups:
+				if ev.ChatKind == chatGroup && !ev.ChatMuted && !ev.ChatFolded && (!ev.ChatTopicGroup || f.IncludeTopicGroups) {
+					scopeMatched = true
+				}
 			case watchScopeDoc:
 				if ev.ChatKind == "doc" {
 					scopeMatched = true
@@ -465,6 +472,10 @@ func (f WatchFilter) matches(ev IngressEvent, compiled *regexp.Regexp) bool {
 			}
 		case watchScopeGroup:
 			if ev.ChatKind != chatGroup {
+				return false
+			}
+		case watchScopeAllGroups:
+			if ev.ChatKind != chatGroup || ev.ChatMuted || ev.ChatFolded || (ev.ChatTopicGroup && !f.IncludeTopicGroups) {
 				return false
 			}
 		case watchScopeDoc:
@@ -824,10 +835,11 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		ConvID:     c.ID,
 		Chat:       c.Chat,
 		ChatName:   c.Name,
-		ChatKind:   c.Kind,
-		ChatMuted:  c.Muted,
-		ChatFolded: c.Folded,
-		ChatTags:   slices.Clone(c.Tags),
+		ChatKind:       c.Kind,
+		ChatMuted:      c.Muted,
+		ChatFolded:     c.Folded,
+		ChatTopicGroup: c.TopicGroup,
+		ChatTags:       slices.Clone(c.Tags),
 		Topic:      topic,
 		RootID:     in.RootID,
 		Thread:     c.threadOf(topic),
