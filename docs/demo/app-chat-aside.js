@@ -186,6 +186,7 @@ collieApp.register(function* (shared) {
       // Folding away mid-answer cancels it; the question goes back to the draft.
       chat.draft = chat.request ? chat.question : input.value;
       if (auth === shared.signOutVersion && (chat.history.length || chat.draft.trim())) save(chat);
+      fit.disconnect();
       if (dlg.open) dlg.close();
     }
     active = { dlg, chat, close };
@@ -195,9 +196,13 @@ collieApp.register(function* (shared) {
       fit.disconnect();
       chat.request?.abort();
       chat.request = null;
-      document.body.classList.remove("aside-docked");
-      document.body.style.removeProperty("--aside-dock-width");
-      if (active?.dlg === dlg) active = null;
+      // The close event comes after a new side chat may have opened: only
+      // the open one owns the docking state.
+      if (active?.dlg === dlg) {
+        active = null;
+        document.body.classList.remove("aside-docked");
+        document.body.style.removeProperty("--aside-dock-width");
+      }
       dlg.remove();
       syncEntries();
     });
@@ -249,6 +254,7 @@ collieApp.register(function* (shared) {
     // follows the window and the session list as they resize.
     function place() {
       const view = document.querySelector(":is(#detail, #v-ext, #v-collie):not([hidden])");
+      if (active?.dlg !== dlg || !view) return;
       const space = shared.taskDock.dockSpace(view.getBoundingClientRect());
       const docked = space > 0;
       document.body.classList.toggle("aside-docked", docked);

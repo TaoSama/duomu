@@ -156,7 +156,7 @@ collieApp.register(function* (shared) {
       const run = loading = shared.api("/api/handover/preview", { body: shared.buildHandoverBody(source, {}, "", false) });
       try {
         const res = await run;
-        if (run !== loading || auth !== shared.signOutVersion || !form.isConnected) return;
+        if (run !== loading || auth !== shared.signOutVersion || form._handoverPreview !== ctl) return;
         loading = null;
         loaded = { brief: res.brief || {}, revision: res.revision, max: res.max_chars };
         render();

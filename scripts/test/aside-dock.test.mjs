@@ -103,3 +103,60 @@ test("the side chat docks only while the task dock's measure leaves room, and fo
   await resize(390, true);
   assert.deepEqual(state(), { open: true, modal: true, docked: false, width: "" }, "390: a modal bottom sheet");
 });
+
+test("reopening a docked side chat keeps it docked, and a closed one stays closed on resize", async () => {
+  const width = 1140;
+  const view = fake({ getBoundingClientRect: () => ({ width, right: width, top: 0, bottom: 900 }) });
+  const shared = { ico: () => "", narrow: () => false, narrowMQ: { addEventListener() {} }, view: "collie" };
+  shared.store = { get: (key, fallback) => fallback ?? null, set: () => true };
+  shared.$ = (sel) => (sel === "#v-collie" ? view : fake());
+  loadModule("app-task-dock.js", shared, { innerWidth: 1440, ResizeObserver: class { observe() {} } });
+
+  const dialog = () => {
+    const listeners = {};
+    const dlg = fake({
+      open: false, modal: false,
+      show() { this.open = true; this.modal = false; },
+      showModal() { this.open = true; this.modal = true; },
+      // Like a real dialog, the close event comes after close() returns.
+      close() { this.open = false; setTimeout(() => listeners.close?.()); },
+      matches: (sel) => sel === ":modal" && dlg.modal,
+      contains: () => false,
+      addEventListener: (name, fn) => { listeners[name] = fn; },
+    });
+    return dlg;
+  };
+  const dialogs = [], fits = [];
+  const body = fake();
+  Object.assign(shared, {
+    tx, esc: (s) => s, md: (s) => s, modelName: (s) => s, sup: { router: { model: "m" } },
+    signOutVersion: 0, touchMQ: { matches: true },
+  });
+  loadModule("app-chat-aside.js", shared, {
+    document: {
+      body, activeElement: null,
+      createElement: () => { const d = dialog(); dialogs.push(d); return d; },
+      querySelector: () => view,
+      querySelectorAll: (sel) => (sel.includes("#detail") ? [view] : []),
+    },
+    MutationObserver: class { observe() {} },
+    ResizeObserver: class {
+      constructor(cb) { this.cb = cb; this.on = true; fits.push(this); }
+      observe() {}
+      disconnect() { this.on = false; }
+    },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const resize = () => fits.forEach((f) => f.on && f.cb());
+
+  shared.openAside({ kind: "super", text: "第一段" });
+  shared.openAside({ kind: "super", text: "第二段" });
+  await settle();
+  assert.equal(dialogs.at(-1).open, true);
+  assert.equal(body.classes.has("aside-docked"), true, "the old side chat's close left the new one docked");
+  assert.equal(body.vars["--aside-dock-width"], "400px");
+
+  dialogs.at(-1).querySelector("[data-aside-close]").onclick();
+  resize();
+  assert.equal(dialogs.at(-1).open, false, "a resize before the close event reopened a closed side chat");
+});
