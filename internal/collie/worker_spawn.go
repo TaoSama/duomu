@@ -544,6 +544,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		var alias *LauncherAlias
 		var pane, ws string
 		var err error
+		attemptedCreate := false
 		if spec.BotAgentLaunch != "" && aliasName != "" {
 			alias, err = sp.s.aliasOn(ctx, m.ID, aliasName, kinds[kind])
 		} else {
@@ -562,6 +563,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				}
 			}
 			if err == nil {
+				attemptedCreate = true
 				pane, ws, err = sp.s.startAgentWithEnv(ctx, m.ID, kinds[kind], name, dir, name, alias, args, env)
 			}
 		}
@@ -578,6 +580,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			go sp.s.raiseWorkerPaneOOMScoreAdj(context.Background(), pane, name)
 		}
 		var failure *workerLaunchError
+		orphanCleanup := false
 		announce := true
 		if err != nil && !blocked {
 			taken := nameTaken(err)
@@ -619,8 +622,15 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				case pane != "":
 					tail = sp.paneTail(cleanupCtx, pane)
 				}
-				cancel()
 				failure = classifyLaunch(err, pane, tail)
+				if announce && failure.Category == "retry" {
+					if ws != "" {
+						pane, ws = sp.cleanupRetryFailedLaunchPane(cleanupCtx, name, kind, resume, pane, ws, w, createdAt)
+					} else if attemptedCreate && pane == "" {
+						orphanCleanup = true
+					}
+				}
+				cancel()
 			}
 		}
 		sp.mu.Lock()
@@ -668,6 +678,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		w.launching = false
 		w.PaneID, w.WorkspaceID = pane, ws
 		if failure != nil {
+			w.OrphanWorkspaceCleanup = orphanCleanup
 			msg := sp.recordLaunchFailureLocked(w, failure, announce)
 			if initial != nil {
 				sp.failReceiptsLocked([]*Trigger{initial}, failure.Title, pane)

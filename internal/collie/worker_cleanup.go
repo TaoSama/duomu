@@ -3,6 +3,7 @@ package collie
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -286,7 +287,7 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 	if err != nil {
 		return fmt.Errorf("inspect pane %s: %w", pane, err)
 	}
-	if (w.Status != "gone" && w.Status != "starting") || p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
+	if (w.Status != "gone" && w.Status != "starting" && w.Status != "failed") || p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
 		p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
 		!restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(screen))) {
 		return workerPaneInUse(pane, "窗格缺少原会话，无法确认是空 shell")
@@ -364,6 +365,89 @@ func (sp *Super) cleanupFailedLaunchPane(ctx context.Context, name, kind, resume
 		return "", ws
 	}
 	return "", ""
+}
+
+func isWorkerPaneInUse(err error) bool {
+	var he *HerdrError
+	return errors.As(err, &he) && he.Code == "worker_pane_in_use"
+}
+
+// cleanupRetryFailedLaunchPane closes an empty workspace left behind by a
+// retryable transport/timeout launch failure (such as pane.send_text: EOF).
+// Active agent panes with user state are preserved; unreachable machines clear
+// PaneID while keeping WorkspaceID so finishLaunchCleanup retries on reconnect.
+func (sp *Super) cleanupRetryFailedLaunchPane(ctx context.Context, name, kind, resume, pane, ws string, w *Worker, createdAt time.Time) (string, string) {
+	sp.mu.Lock()
+	cur, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
+	var snap Worker
+	if sameGen {
+		snap = *cur
+		snap.PaneID = cmp.Or(snap.PaneID, pane)
+		snap.WorkspaceID = cmp.Or(snap.WorkspaceID, ws)
+	}
+	sp.mu.Unlock()
+	if !sameGen {
+		return "", ""
+	}
+	targetPane := cmp.Or(snap.PaneID, joinRootPane(ws))
+	if targetPane == "" {
+		return "", ""
+	}
+	var info struct{ Agent Agent }
+	err := sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": targetPane}, &info)
+	switch {
+	case err == nil:
+		if _, stopErr := sp.s.stopWorkerSessionGuarded(ctx, snap, func() bool {
+			return sp.workerMatchesGeneration(name, w, createdAt)
+		}); stopErr != nil {
+			log.Printf("preserve agent pane on retry launch failure %s: %v", name, stopErr)
+			if isWorkerPaneInUse(stopErr) {
+				return snap.PaneID, snap.WorkspaceID
+			}
+			return "", ws
+		}
+		return "", ""
+	case notFound(err):
+		if closeErr := sp.s.closeFailedLaunchShell(ctx, targetPane, name); closeErr != nil {
+			log.Printf("clean up retry failed launch %s: %v", name, closeErr)
+			if isWorkerPaneInUse(closeErr) {
+				return snap.PaneID, snap.WorkspaceID
+			}
+			return "", ws
+		}
+		return "", ""
+	default:
+		log.Printf("defer retry failed launch cleanup %s: %v", name, err)
+		return "", ws
+	}
+}
+
+func (s *Server) closeFailedLaunchShell(ctx context.Context, pane, name string) error {
+	p, err := s.herdr.Pane(ctx, pane)
+	if notFound(err) {
+		s.herdr.forgetLiveName(pane, name)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect pane %s: %w", pane, err)
+	}
+	if p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
+		p.Scroll == nil || p.Scroll.MaxOffset != 0 {
+		return workerPaneInUse(pane, "启动失败窗格已在使用中")
+	}
+	info, err := s.herdr.PaneProcessInfo(ctx, pane)
+	if err != nil {
+		return fmt.Errorf("inspect processes in pane %s: %w", pane, err)
+	}
+	if info.ShellPID == 0 {
+		return workerPaneInUse(pane, "无法确认窗格的 shell 进程")
+	}
+	for _, proc := range info.ForegroundProcesses {
+		if proc.PID != 0 && proc.PID != info.ShellPID {
+			return workerPaneInUse(pane, "窗格存在前台进程")
+		}
+	}
+	return s.herdr.closeWorkerPane(ctx, pane, name)
 }
 
 func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name string) error {

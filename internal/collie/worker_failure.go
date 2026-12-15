@@ -225,9 +225,11 @@ func (sp *Super) findAbandonedLaunchPanes(ctx context.Context, settled map[strin
 	return unconfirmed
 }
 
-// An unpublished launch keeps its workspace ID until its root pane is closed.
+// An unpublished launch keeps its workspace ID until its root pane is closed,
+// or marks OrphanWorkspaceCleanup when workspace.create itself hit a transport
+// error and may have left an unrecorded workspace labelled w.Name remotely.
 func (w *Worker) launchCleanupPending() bool {
-	return !w.launching && w.Ended && (w.Stopped || w.Status == "failed") && w.PaneID == "" && w.WorkspaceID != ""
+	return !w.launching && w.Ended && (w.Stopped || w.Status == "failed") && w.PaneID == "" && (w.WorkspaceID != "" || w.OrphanWorkspaceCleanup)
 }
 
 func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bool) {
@@ -259,15 +261,97 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 			sp.mu.Unlock()
 			continue
 		}
-		err := sp.s.herdr.closeUnpublishedWorkerPane(ctx, snapshot)
+		var err error
+		if snapshot.WorkspaceID != "" {
+			err = sp.s.herdr.closeUnpublishedWorkerPane(ctx, snapshot)
+		} else if snapshot.OrphanWorkspaceCleanup {
+			err = sp.cleanupOrphanFailedWorkspace(ctx, snapshot)
+		}
 		sp.mu.Lock()
 		w.stopping = false
 		if err != nil {
 			log.Printf("clean up worker launch %s: %v", w.Name, err)
 		} else if cur, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, createdAt); ok {
 			cur.WorkspaceID = ""
+			cur.OrphanWorkspaceCleanup = false
 			sp.changed()
 		}
 		sp.mu.Unlock()
 	}
+}
+
+func (sp *Super) cleanupOrphanFailedWorkspace(ctx context.Context, w Worker) error {
+	wsList, answered, err := sp.s.herdr.WorkspacesListed(ctx, w.Machine)
+	if err != nil {
+		return err
+	}
+	if !answered[w.Machine] {
+		return fmt.Errorf("machine %q did not answer workspace.list", w.Machine)
+	}
+	sp.mu.Lock()
+	ownedWS := make(map[string]bool, len(sp.st.Workers))
+	for _, other := range sp.st.Workers {
+		if other == nil {
+			continue
+		}
+		if other.WorkspaceID != "" {
+			ownedWS[other.WorkspaceID] = true
+		}
+		if local, m := split(other.PaneID); local != "" {
+			if wsID, _, ok := strings.Cut(local, ":"); ok && wsID != "" {
+				ownedWS[join(wsID, m)] = true
+			}
+		}
+	}
+	sp.mu.Unlock()
+
+	for _, ws := range wsList {
+		if machineOf(ws.ID) != w.Machine || ws.Label != w.Name || ws.PaneCount != 1 || ws.AgentStatus != "unknown" || ws.Focused || ownedWS[ws.ID] {
+			continue
+		}
+		pane := joinRootPane(ws.ID)
+		if pane == "" {
+			continue
+		}
+		res, err := sp.s.herdr.Read(ctx, pane, "visible", "ansi", 0)
+		if notFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read orphan pane %s: %w", pane, err)
+		}
+		p, err := sp.s.herdr.Pane(ctx, pane)
+		if notFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect orphan pane %s: %w", pane, err)
+		}
+		if p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
+			p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
+			!restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(res.Text))) {
+			continue
+		}
+		info, err := sp.s.herdr.PaneProcessInfo(ctx, pane)
+		if err != nil {
+			return fmt.Errorf("inspect orphan processes in pane %s: %w", pane, err)
+		}
+		if info.ShellPID == 0 {
+			continue
+		}
+		busy := false
+		for _, proc := range info.ForegroundProcesses {
+			if proc.PID != 0 && proc.PID != info.ShellPID {
+				busy = true
+				break
+			}
+		}
+		if busy {
+			continue
+		}
+		if err := sp.s.herdr.closeWorkerPane(ctx, pane, w.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }

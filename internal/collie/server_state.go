@@ -40,6 +40,7 @@ type AgentView struct {
 	Gen             string     `json:"gen,omitempty"`     // foreground process group (pane_guard.go)
 	IsAgent         bool       `json:"is_agent"`
 	IsRouter        bool       `json:"is_router"`
+	WorkerShell     bool       `json:"worker_shell,omitempty"` // residual or launching shell pane belonging to a Collie worker
 	Machine         string     `json:"machine"`
 	Run             *[2]string `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
 	Context         *ctxUsage  `json:"context,omitempty"`
@@ -251,9 +252,20 @@ func (s *Server) state(ctx context.Context) PaneState {
 
 		sp.mu.Lock()
 		workersByPane := make(map[string]*Worker, len(sp.st.Workers))
+		allWorkersByPane := make(map[string]*Worker, len(sp.st.Workers))
+		allWorkersByWS := make(map[string]*Worker, len(sp.st.Workers))
 		for _, w := range sp.st.Workers {
-			if w != nil && w.PaneID != "" && !w.Ended {
-				workersByPane[w.PaneID] = w
+			if w == nil {
+				continue
+			}
+			if w.PaneID != "" {
+				allWorkersByPane[w.PaneID] = w
+				if !w.Ended {
+					workersByPane[w.PaneID] = w
+				}
+			}
+			if w.WorkspaceID != "" {
+				allWorkersByWS[w.WorkspaceID] = w
 			}
 		}
 		blockedSigs := make(map[string]string)
@@ -281,6 +293,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 				}
 			}
 		}
+		for i := range st.Shells {
+			if isWorkerShellLocked(st.Shells[i], sp.st.Workers, allWorkersByPane, allWorkersByWS) {
+				st.Shells[i].WorkerShell = true
+			}
+		}
 		sp.pruneMutedAsksLocked(blockedSigs, fresh)
 		sp.mu.Unlock()
 	}
@@ -293,6 +310,29 @@ func (s *Server) state(ctx context.Context) PaneState {
 	sort.SliceStable(st.Agents, less(st.Agents))
 	sort.SliceStable(st.Shells, less(st.Shells))
 	return st
+}
+
+func isWorkerShellLocked(sh AgentView, workers map[string]*Worker, byPane, byWS map[string]*Worker) bool {
+	if sh.PaneID != "" && byPane[sh.PaneID] != nil {
+		return true
+	}
+	if sh.WorkspaceID != "" && byWS[sh.WorkspaceID] != nil {
+		return true
+	}
+	if sh.WorkspaceLabel == "" {
+		return false
+	}
+	w := workers[sh.WorkspaceLabel]
+	if w == nil || w.Machine != sh.Machine {
+		return false
+	}
+	// A workspace created remotely right before a transport failure (or still
+	// launching before workspace.create returns) has no recorded pane/workspace ID
+	// yet, so match it by worker name + machine. Explicitly stopped workers
+	// already closed their workspace, so never hide a later user-opened terminal
+	// that happens to reuse the same label.
+	return w.PaneID == "" && w.WorkspaceID == "" && !w.Stopped &&
+		(w.launching || w.Status == "failed" || w.Status == "starting" || w.Status == "unknown")
 }
 
 func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
