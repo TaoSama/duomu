@@ -71,6 +71,15 @@ type larkLookupResult struct {
 	Users map[string]larkPerson   `json:"users"`
 	Chats map[string]larkChatInfo `json:"chats"`
 	Doc   *larkDocMeta            `json:"doc,omitempty"`
+	// Retry names what Feishu could not answer this time: the reader asks
+	// for it again. Anything asked for and not here is settled, found or not.
+	Retry larkLookupRetry `json:"retry"`
+}
+
+type larkLookupRetry struct {
+	Users []string `json:"users,omitempty"` // names, or pictures when they were asked for
+	Chats []string `json:"chats,omitempty"`
+	Doc   bool     `json:"doc,omitempty"`
 }
 
 type larkLookupCache struct {
@@ -172,10 +181,14 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	out := larkLookupResult{Users: map[string]larkPerson{}}
 	locale := larkLocale(body.Lang)
-	chatsDone := make(chan map[string]larkChatInfo, 1)
-	go func() { chatsDone <- s.larkChats(ctx, chats) }()
+	chatsDone := make(chan struct{})
+	go func() {
+		out.Chats, out.Retry.Chats = s.larkChats(ctx, chats)
+		close(chatsDone)
+	}()
 	if doc != "" {
 		out.Doc = s.larkDocMeta(ctx, doc)
+		out.Retry.Doc = out.Doc == nil
 	}
 	if out.Doc != nil {
 		// The owner and last editor are shown with the title.
@@ -185,8 +198,8 @@ func (s *Server) superLarkArtifactLookup(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	out.Users = s.larkPeople(ctx, users, locale, body.Pictures)
-	out.Chats = <-chatsDone
+	out.Users, out.Retry.Users = s.larkPeople(ctx, users, locale, body.Pictures)
+	<-chatsDone
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -211,8 +224,9 @@ type larkPersonEntry struct {
 // larkPeople: names in the reader's language from one contact search; with
 // pictures, each picture through the user search, which only matches exactly
 // by email. The reader asks for names first so the page settles once, then
-// fills pictures into avatars whose size never changes.
-func (s *Server) larkPeople(ctx context.Context, ids []string, locale string, pictures bool) map[string]larkPerson {
+// fills pictures into avatars whose size never changes. retry lists those
+// whose name, or picture when asked for, Feishu did not answer.
+func (s *Server) larkPeople(ctx context.Context, ids []string, locale string, pictures bool) (_ map[string]larkPerson, retry []string) {
 	entries := map[string]larkPersonEntry{}
 	var unnamed []string
 	for _, id := range ids {
@@ -237,6 +251,8 @@ func (s *Server) larkPeople(ctx context.Context, ids []string, locale string, pi
 				entries[id] = e
 				s.larkLookups.put(larkUserKey(locale, id), e)
 			}
+		} else {
+			retry = append(retry, batch...)
 		}
 	}
 	if pictures {
@@ -250,7 +266,11 @@ func (s *Server) larkPeople(ctx context.Context, ids []string, locale string, pi
 			}
 			pic, ok := s.larkAvatarByEmail(ctx, id, e.email)
 			if !ok {
-				return // asked again next time rather than remembered as none
+				// Asked again next time rather than remembered as none.
+				mu.Lock()
+				retry = append(retry, id)
+				mu.Unlock()
+				return
 			}
 			if pic != "" {
 				e.person.Avatar = s.larkAvatarPath(pic)
@@ -266,7 +286,7 @@ func (s *Server) larkPeople(ctx context.Context, ids []string, locale string, pi
 	for id, e := range entries {
 		out[id] = e.person
 	}
-	return out
+	return out, retry
 }
 
 func (s *Server) larkNames(ctx context.Context, ids []string, locale string) (map[string]larkPersonEntry, bool) {
@@ -332,19 +352,21 @@ func (s *Server) larkAvatarByEmail(ctx context.Context, openID, email string) (p
 	return "", true
 }
 
-func (s *Server) larkChats(ctx context.Context, ids []string) map[string]larkChatInfo {
+// larkChats looks groups up; retry lists those Feishu did not answer.
+func (s *Server) larkChats(ctx context.Context, ids []string) (_ map[string]larkChatInfo, retry []string) {
 	out := map[string]larkChatInfo{}
 	var mu sync.Mutex
 	larkEach(ids, func(id string) {
 		info, ok := s.larkChat(ctx, id)
-		if !ok {
-			return
-		}
 		mu.Lock()
-		out[id] = info
+		if ok {
+			out[id] = info
+		} else {
+			retry = append(retry, id)
+		}
 		mu.Unlock()
 	})
-	return out
+	return out, retry
 }
 
 func (s *Server) larkChat(ctx context.Context, id string) (larkChatInfo, bool) {
@@ -361,7 +383,12 @@ func (s *Server) larkChat(ctx context.Context, id string) (larkChatInfo, bool) {
 	var in struct {
 		IsInChat bool `json:"is_in_chat"`
 	}
-	info.Joined = json.Unmarshal(data, &in) == nil && in.IsInChat
+	if err := json.Unmarshal(data, &in); err != nil {
+		// Not "not joined": that would be remembered for a day.
+		log.Printf("lark reader: group membership: %v", err)
+		return info, false
+	}
+	info.Joined = in.IsInChat
 	data, err = s.larkLookupRead(ctx, "api", http.MethodGet, path)
 	if err != nil {
 		log.Printf("lark reader: group: %v", err)
@@ -372,7 +399,8 @@ func (s *Server) larkChat(ctx context.Context, id string) (larkChatInfo, bool) {
 		Avatar    string `json:"avatar"`
 		UserCount string `json:"user_count"`
 	}
-	if json.Unmarshal(data, &chat) != nil {
+	if err := json.Unmarshal(data, &chat); err != nil {
+		log.Printf("lark reader: group: %v", err)
 		return info, false
 	}
 	info.Name = chat.Name

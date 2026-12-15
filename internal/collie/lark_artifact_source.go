@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -168,7 +169,12 @@ func (s *Server) verifyLarkArtifactEntry(id string, ref larkArtifactRef) error {
 	s.sup.mu.Lock()
 	var text string
 	var links []string
-	e, _ := s.sup.entryLocked(id)
+	e, _, err := s.sup.lookupEntryLocked(id)
+	if err != nil {
+		s.sup.mu.Unlock()
+		log.Printf("lark reader: check entry %s: %v", id, err)
+		return larkReadError(http.StatusServiceUnavailable, "暂时无法核对消息来源")
+	}
 	found := e != nil && !e.Removed && e.Role == "collie" && isReplyFileThread(e.Thread)
 	if found {
 		text = e.Text

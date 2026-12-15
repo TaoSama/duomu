@@ -203,3 +203,51 @@ func TestLarkSheetFilterPicksTheOpenSheetsRange(t *testing.T) {
 		t.Error("cell reads no longer carry notes")
 	}
 }
+
+// What Feishu could not answer comes back as retry and is not remembered:
+// a membership answer that does not parse is not "not joined" for a day.
+func TestLarkLookupMarksWhatToRetryAndCachesOnlyAnswers(t *testing.T) {
+	sp, _, call := newLarkArtifactReadAPI(t)
+	run, _ := fakeLarkLookups(t)
+	var mu sync.Mutex
+	failing := true
+	sp.s.larkArtifactRun = func(ctx context.Context, args []string) ([]byte, error) {
+		mu.Lock()
+		fail := failing
+		mu.Unlock()
+		switch {
+		case fail && args[1] == "+search-user":
+			return nil, errLarkReadTimeout
+		case fail && strings.HasSuffix(args[2], "/is_in_chat"):
+			return []byte(fakeLarkEnvelope(t, "user", map[string]string{"is_in_chat": "yes"})), nil
+		case fail && strings.HasSuffix(args[2], "/metas/batch_query"):
+			return nil, errLarkReadTimeout
+		}
+		return run(ctx, args)
+	}
+	sp.s.larkMedia.grant(`<cite type="user" user-id="ou_1"></cite><chat_card chat-id="oc_in1" name="g"></chat_card>`)
+	sp.s.larkMedia.grantKeys("doc:Doc1")
+	lookup := func() larkLookupResult {
+		t.Helper()
+		rec := call("POST", "/api/super/lark-artifact/lookup", map[string]any{"users": []string{"ou_1"}, "chats": []string{"oc_in1"}, "doc": "Doc1", "lang": "en"})
+		var out larkLookupResult
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("lookup = %d %s", rec.Code, rec.Body)
+		}
+		return out
+	}
+
+	out := lookup()
+	if !slices.Equal(out.Retry.Users, []string{"ou_1"}) || !slices.Equal(out.Retry.Chats, []string{"oc_in1"}) || !out.Retry.Doc ||
+		len(out.Users)+len(out.Chats) != 0 {
+		t.Fatalf("failed lookup = %+v; want everything marked for retry", out)
+	}
+	mu.Lock()
+	failing = false
+	mu.Unlock()
+	out = lookup()
+	if out.Users["ou_1"].Name != "Member One" || !out.Chats["oc_in1"].Joined || out.Doc == nil ||
+		len(out.Retry.Users)+len(out.Retry.Chats) != 0 || out.Retry.Doc {
+		t.Fatalf("retried lookup = %+v; want the answers", out)
+	}
+}

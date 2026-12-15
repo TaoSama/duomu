@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -390,4 +391,24 @@ func TestLarkArtifactGateEmitsExplicitEmptyCollection(t *testing.T) {
 	if len(result.ExternalArtifacts) != 0 {
 		t.Fatalf("external collection = %+v", result.ExternalArtifacts)
 	}
+}
+
+// A database that cannot answer is not proof the link is foreign: the
+// check says it could not verify, and a missing entry is still a 404.
+func TestVerifyLarkArtifactEntryTellsMissingFromUnreadable(t *testing.T) {
+	sp, _, _ := newLarkArtifactReadAPI(t)
+	ref, ok := parseLarkArtifact("https://team.feishu.cn/docx/doc1")
+	if !ok {
+		t.Fatal("parse")
+	}
+	check := func(want int) {
+		t.Helper()
+		var re *larkArtifactReadError
+		if err := sp.s.verifyLarkArtifactEntry("e-old", ref); !errors.As(err, &re) || re.status != want {
+			t.Fatalf("verify = %v; want %d", err, want)
+		}
+	}
+	check(http.StatusNotFound)
+	sp.db.Close()
+	check(http.StatusServiceUnavailable)
 }

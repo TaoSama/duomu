@@ -3,8 +3,11 @@ package collie
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -173,18 +176,31 @@ func (s *Server) callLarkNode(ctx context.Context, machine, path string, in, out
 	defer cancel()
 	err = nodeJSONWithStatusError(ctx, client, http.MethodPost, path, in, out,
 		func(resp *http.Response) error {
-			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+			body := nodeErrorBody(resp, 256)
+			// An older node refuses reads it does not know: 404/405 for a
+			// new route, 400 for a new subcommand on an existing one.
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
+				resp.StatusCode == http.StatusBadRequest && strings.Contains(body, "not a reader read") {
 				return larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 上的 Collie 版本较旧，升级后即可%s", machine, doing))
 			}
+			log.Printf("lark reader: %s on %s: HTTP %d %s", path, machine, resp.StatusCode, strings.TrimSpace(body))
 			return larkReadError(http.StatusBadGateway, "飞书内容读取暂时不可用")
 		})
 	var readErr *larkArtifactReadError
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
 	switch {
 	case errors.As(err, &readErr):
 		return err
-	case err != nil && ctx.Err() != nil:
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return errLarkReadTimeout
+	case err != nil && ctx.Err() != nil:
+		return ctx.Err() // the reader closed the request
+	case errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+		log.Printf("lark reader: %s on %s: bad answer: %v", path, machine, err)
+		return larkReadError(http.StatusBadGateway, "飞书内容读取暂时不可用")
 	case err != nil:
+		log.Printf("lark reader: %s on %s: %v", path, machine, err)
 		return offline
 	case outcome.Missing:
 		return larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 尚未安装飞书读取工具 lark-cli", machine))

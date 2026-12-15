@@ -529,3 +529,29 @@ test("sheet look applies widths, heights, merges, fills, chips, mentions and lin
   assert.match(html, /data-lk-sheet="tab2"/);
   assert.doesNotMatch(html, /data-lk-sheet="tab1"/);
 });
+
+test("lookup asks again for what the hub could not answer, and keeps what it did", async () => {
+  const el = (dataset) => ({ dataset, querySelector: () => null });
+  const body = {
+    querySelectorAll: (sel) => sel === "[data-lk-user]" ? [el({ lkUser: "ou_1" }), el({ lkUser: "ou_2" })]
+      : sel === "[data-lk-chat]" ? [el({ lkChat: "oc_1" })] : [],
+    querySelector: () => null,
+  };
+  const asked = [];
+  const lookup = C.createLookup({
+    tx: (_k, zh) => zh,
+    currentBody: () => body,
+    post: async (req) => {
+      asked.push(req);
+      // ou_2's name is known, ou_1 and the group could not be read this time.
+      return { users: { ou_2: { name: "Two" } }, chats: {}, retry: { users: req.pictures ? [] : ["ou_1"], chats: ["oc_1"] } };
+    },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  lookup.fill();
+  await settle();
+  lookup.fill();
+  await settle();
+  const names = asked.filter((r) => !r.pictures);
+  assert.deepEqual(names.map((r) => [r.users, r.chats]), [[["ou_1", "ou_2"], ["oc_1"]], [["ou_1"], ["oc_1"]]]);
+});

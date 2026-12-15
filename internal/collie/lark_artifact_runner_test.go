@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -118,5 +119,40 @@ func TestNodeRunsEveryReadTheReaderSends(t *testing.T) {
 		if !larkReadAllowed(append(args, id...)) {
 			t.Fatalf("the reader's own read %q is refused", args)
 		}
+	}
+}
+
+// A node's answer is classified by what went wrong: a broken answer is not an
+// offline computer, an older node's 400 asks for an upgrade, and a reader
+// that closed the request is not a timeout.
+func TestCallLarkNodeClassifiesFailures(t *testing.T) {
+	s := &Server{herdr: newHerdr("", "hub", t.TempDir())}
+	node := func(h http.HandlerFunc) {
+		s.herdr.attach(&Machine{ID: "node-a", Online: true, client: nodeThroughTunnel(h)})
+	}
+	call := func(ctx context.Context) error {
+		var out nodeLarkRead
+		return s.callLarkNode(ctx, "node-a", nodeLarkReadPath, map[string][]string{"args": {"docs"}}, &out, &out.nodeLarkOutcome, "读取")
+	}
+	status := func(err error) (int, string) {
+		var re *larkArtifactReadError
+		if !errors.As(err, &re) {
+			t.Fatalf("err %v is not a reader error", err)
+		}
+		return re.status, re.text
+	}
+
+	node(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"stdout":"{\"data`)) })
+	if code, msg := status(call(t.Context())); code != http.StatusBadGateway {
+		t.Fatalf("truncated answer = %d %s; want 502", code, msg)
+	}
+	node(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "not a reader read", http.StatusBadRequest) })
+	if code, msg := status(call(t.Context())); code != http.StatusServiceUnavailable || !strings.Contains(msg, "版本较旧") {
+		t.Fatalf("older node's 400 = %d %s; want an upgrade hint", code, msg)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	node(func(w http.ResponseWriter, _ *http.Request) { cancel(); w.Write([]byte(`{`)) })
+	if err := call(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled read = %v; want context.Canceled", err)
 	}
 }

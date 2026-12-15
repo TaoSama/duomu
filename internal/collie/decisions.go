@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -191,19 +192,33 @@ func (sp *Super) settleAskLocked(pane, choice, by string) {
 // entryLocked finds an entry in the working set (idx is where), else in the
 // database (idx -1).
 func (sp *Super) entryLocked(id string) (e *Entry, idx int) {
+	e, idx, _ = sp.lookupEntryLocked(id)
+	return e, idx
+}
+
+// lookupEntryLocked is entryLocked that tells a missing entry (nil, no
+// error) from a database that could not say.
+func (sp *Super) lookupEntryLocked(id string) (*Entry, int, error) {
 	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
 		if sp.st.Entries[i].ID == id {
-			return sp.st.Entries[i], i
+			return sp.st.Entries[i], i, nil
 		}
 	}
-	if sp.db != nil {
-		var raw string
-		var got Entry
-		if sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, id).Scan(&raw) == nil && json.Unmarshal([]byte(raw), &got) == nil {
-			return &got, -1
-		}
+	if sp.db == nil {
+		return nil, -1, nil
 	}
-	return nil, -1
+	var raw string
+	var got Entry
+	switch err := sp.db.QueryRow(`SELECT data FROM entries WHERE id = ?`, id).Scan(&raw); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, -1, nil
+	case err != nil:
+		return nil, -1, err
+	}
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		return nil, -1, err
+	}
+	return &got, -1, nil
 }
 
 func entryTask(e *Entry) string {

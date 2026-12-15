@@ -36,13 +36,14 @@ func TestLarkLookupLive(t *testing.T) {
 	for _, locale := range []string{"en_us", "zh_cn"} {
 		people := map[string]larkPerson{}
 		for from := 0; from < len(in.Users); from += maxLarkLookupUsers {
-			for id, p := range s.larkPeople(ctx, in.Users[from:min(from+maxLarkLookupUsers, len(in.Users))], locale, locale == "en_us") {
+			named, _ := s.larkPeople(ctx, in.Users[from:min(from+maxLarkLookupUsers, len(in.Users))], locale, locale == "en_us")
+			for id, p := range named {
 				people[id] = p
 			}
 		}
 		out["users_"+locale] = people
 	}
-	out["chats"] = s.larkChats(ctx, in.Chats)
+	out["chats"], _ = s.larkChats(ctx, in.Chats)
 	out["doc"] = s.larkDocMeta(ctx, in.Doc)
 	if in.SheetURL != "" {
 		style := s.readLarkSheetStyle(ctx, in.SheetURL, in.SheetID, "A1:U203", 21)
