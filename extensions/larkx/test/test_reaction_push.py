@@ -194,16 +194,81 @@ class FeishuReactionFlowTests(unittest.TestCase):
             {"id": "103", "name": "Carol"},
         ])
 
-        # Duplicate push with the same count is deduplicated without another PullReactionsRequest.
+        # Duplicate push with the same signature is deduplicated without another PullReactionsRequest.
         calls_before = client.api.call_count
+        f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3, "userIds": ["101"]}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(client.api.call_count, calls_before)
+
+    def test_emits_again_when_count_grows_after_mine_or_reactors_change_at_same_count(self):
+        state = {"count": 3, "users": ["999", "101", "102"]}
+        f, client = self._make_feishu(self_reacted=True)
+        base_api = client.api.side_effect
+
+        def dynamic_api(method, params):
+            if method == "reactions.PullReactionsRequest":
+                return {
+                    "messageReactions": [{
+                        "messageId": "7001",
+                        "reactions": [{"type": "THUMBSUP", "count": state["count"], "userIds": list(state["users"]), "chatterIds": []}],
+                    }],
+                    "selfReactionStatus": [
+                        {"messageId": "7001", "reactionType": "THUMBSUP", "userId": "999", "isCancelled": False, "nanoUpdateTime": 1}
+                    ],
+                }
+            if method == "chats.PullChatChattersByIDsRequest":
+                return {
+                    "chatters": {
+                        "101": {"localizedName": "Alice"},
+                        "102": {"localizedName": "Bob"},
+                        "103": {"localizedName": "Carol"},
+                        "104": {"localizedName": "Dave"},
+                    }
+                }
+            return base_api(method, params)
+
+        client.api.side_effect = dynamic_api
+        emitted = []
+        f.on_reaction = emitted.append
+        f.watch_reactions = {"THUMBSUP": 3}
+
+        # 1. First hit with mine=True at count=3.
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "102"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 1)
+        self.assertTrue(emitted[0]["mine"])
+        self.assertEqual(emitted[0]["count"], 3)
+
+        # 2. Same count=3, but another reactor (103) replaced 102 -> must still emit.
+        state["users"] = ["999", "101", "103"]
         f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
         f._on_reactions({
             "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
             "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
         })
         f._reaction_event_pool.shutdown(wait=True)
-        self.assertEqual(len(emitted), 1)
-        self.assertEqual(client.api.call_count, calls_before)
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual([r["id"] for r in emitted[1]["reactors"]], ["999", "101", "103"])
+
+        # 3. Count grows to 5 after mine=True -> must still emit for higher-threshold / allowlist rules.
+        state["count"] = 5
+        state["users"] = ["999", "101", "103", "102", "104"]
+        f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 5}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "104"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 3)
+        self.assertEqual(emitted[2]["count"], 5)
 
     def test_scope_prefilter_skips_unmatched_group_without_pulling_reactions(self):
         f, client = self._make_feishu(chat_name="Other Random Group")

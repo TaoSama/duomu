@@ -190,7 +190,8 @@ class Feishu(FeishuConversations, FeishuSending):
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
         self._reaction_slots = threading.BoundedSemaphore(64)
-        self._reaction_seen = collections.OrderedDict()  # (mid, key) -> (count, mine)
+        self._reaction_seen = collections.OrderedDict()  # (mid, key) -> push signature (count, actor_id, sorted_push_ids)
+        self._reaction_emitted = collections.OrderedDict()  # (mid, key) -> emitted snapshot (count, sorted_ids, mine)
         self._reaction_seen_cfg = None
         self.on_reaction = None
         self.watch_reactions = {}  # emoji key -> min count threshold from channel.settings
@@ -316,6 +317,7 @@ class Feishu(FeishuConversations, FeishuSending):
         sig = self._reaction_cfg_sig(watched, scope)
         if sig != self._reaction_seen_cfg:
             self._reaction_seen.clear()
+            self._reaction_emitted.clear()
             self._reaction_seen_cfg = sig
 
     def _chat_in_reaction_scope(self, chat, p2p, info, scope):
@@ -393,14 +395,14 @@ class Feishu(FeishuConversations, FeishuSending):
                     count = lark_inbox._count(item.get("count"))
                     if count < watched[key]:
                         continue
-                    prev = self._reaction_seen.get((mid, key))
-                    if prev is not None and (prev[1] or count <= prev[0]):
-                        continue
                     ids_seen = list(dict.fromkeys(
                         str(uid) for users in (item.get("userIds"), item.get("chatterIds"))
                         for uid in users or [] if uid
                     ))
-                    candidates.append((key, count, ids_seen))
+                    push_sig = (count, actor_id, tuple(sorted(ids_seen)))
+                    if (actor_id or ids_seen) and self._reaction_seen.get((mid, key)) == push_sig:
+                        continue
+                    candidates.append((key, count, ids_seen, push_sig))
             if not candidates:
                 continue
             if not self._reaction_slots.acquire(blocking=False):
@@ -515,7 +517,7 @@ class Feishu(FeishuConversations, FeishuSending):
                 return
             pulled = self._pull_reactions_detail(client, mid, me)
             resolved = []
-            for key, count, ids_seen in candidates:
+            for key, count, ids_seen, push_sig in candidates:
                 if key not in watched:
                     continue
                 if pulled is not None:
@@ -526,14 +528,19 @@ class Feishu(FeishuConversations, FeishuSending):
                     mine = bool(me) and me in ids_seen
                 if count < watched[key]:
                     continue
+                emitted_sig = (count, tuple(sorted(ids_seen)), bool(mine))
                 with self._mu:
-                    prev = self._reaction_seen.get((mid, key))
-                    if prev is not None and (prev[1] or count <= prev[0]):
+                    if push_sig[1] or push_sig[2]:
+                        self._reaction_seen[(mid, key)] = push_sig
+                        self._reaction_seen.move_to_end((mid, key))
+                        while len(self._reaction_seen) > RECENT_MOST:
+                            self._reaction_seen.popitem(last=False)
+                    if self._reaction_emitted.get((mid, key)) == emitted_sig:
                         continue
-                    self._reaction_seen[(mid, key)] = (count, bool(mine))
-                    self._reaction_seen.move_to_end((mid, key))
-                    while len(self._reaction_seen) > RECENT_MOST:
-                        self._reaction_seen.popitem(last=False)
+                    self._reaction_emitted[(mid, key)] = emitted_sig
+                    self._reaction_emitted.move_to_end((mid, key))
+                    while len(self._reaction_emitted) > RECENT_MOST:
+                        self._reaction_emitted.popitem(last=False)
                 resolved.append((key, count, ids_seen, mine))
             if not resolved:
                 return
