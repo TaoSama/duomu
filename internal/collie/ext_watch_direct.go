@@ -6,7 +6,7 @@ import (
 )
 
 func directFilterCandidates(ev IngressEvent) []string {
-	body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
+	body := ingressEventBody(ev)
 	candidates := make([]string, 0, 2)
 	if body != "" {
 		candidates = append(candidates, body)

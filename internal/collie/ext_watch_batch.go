@@ -177,6 +177,7 @@ func clearWatchBatchItemContentTx(tx *sql.Tx, batchID string) error {
 }
 
 func insertWatchBatchItemTx(tx *sql.Tx, batchID, ruleID string, ev IngressEvent, summary string, fixedReply *OutboxItem) error {
+	ev = persistedIngressEvent(ev)
 	eventJSON, err := json.Marshal(ev)
 	if err != nil {
 		return err
@@ -189,7 +190,7 @@ func insertWatchBatchItemTx(tx *sql.Tx, batchID, ruleID string, ev IngressEvent,
 		}
 		fixedJSON = string(raw)
 	}
-	body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
+	body := ingressEventBody(ev)
 	chars := utf8.RuneCountInString(body) + utf8.RuneCountInString(ev.Quote)
 	_, err = tx.Exec(`INSERT INTO ext_watch_batch_items(batch_id,rule_id,msg_key,event_json,summary,chars,fixed_reply_json)
 		VALUES(?,?,?,?,?,?,?)`, batchID, ruleID, ev.MsgKey, string(eventJSON), clip(oneLine(summary), 200), chars, fixedJSON)

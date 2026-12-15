@@ -107,10 +107,7 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	if ev.Channel == larkxID && len(ev.Unsupported) > 0 {
 		fmt.Fprintf(&user, "- unavailable_attachments: %s\n", clip(oneLine(strings.Join(ev.Unsupported, ", ")), 200))
 	}
-	body := strings.TrimSpace(ev.Text)
-	if body == "" {
-		body = strings.TrimSpace(ev.Preview)
-	}
+	body := ingressEventBody(ev)
 	if body == "" && ev.Channel == larkxID && (len(imagePaths) > 0 || len(fileNames) > 0) {
 		body = "[附件]"
 	}

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
@@ -45,7 +46,8 @@ const (
 	watchScopeAllGroups = "all_groups"
 	watchScopeDoc       = "doc"
 
-	watchRegexMaxLen   = 512
+	watchCardViewMaxDepth = 32
+	watchRegexMaxLen      = 512
 	watchCreatedSkew   = 2 * time.Second
 	watchHitsKeep      = 14 * 24 * time.Hour
 	watchPruneInterval = 5 * time.Minute
@@ -195,6 +197,198 @@ type IngressEvent struct {
 	// View is the rendered message the inbox shows; the knowledge base keeps
 	// it with the archived line. Rules and batches never serialize it.
 	View *extproto.MessageView `json:"-"`
+}
+
+// cardTextWithURL keeps a visible label alongside its destination.
+func cardTextWithURL(text, rawURL string) string {
+	text, rawURL = strings.TrimSpace(text), strings.TrimSpace(rawURL)
+	if text == "" {
+		return rawURL
+	}
+	if rawURL == "" || strings.Contains(text, rawURL) {
+		return text
+	}
+	return text + " (" + rawURL + ")"
+}
+
+// inlineCardSpanText joins plain inline child spans (e.g. text inside a rich
+// link node) so the link label stays paired with its URL.
+func inlineCardSpanText(children []extproto.MessageNode) (string, bool) {
+	var parts []string
+	for _, c := range children {
+		if len(c.Children) > 0 {
+			return "", false
+		}
+		switch c.Kind {
+		case "text", "mention", "code", "emoji":
+			if s := strings.TrimSpace(c.Text); s != "" {
+				parts = append(parts, s)
+			}
+		default:
+			return "", false
+		}
+	}
+	return strings.Join(parts, " "), true
+}
+
+// inlineCardParagraph joins inline spans into one searchable line. A paragraph
+// containing a nested or block element is handled by the regular node walk.
+func inlineCardParagraph(children []extproto.MessageNode) (string, bool) {
+	var parts []string
+	for _, c := range children {
+		switch c.Kind {
+		case "text", "mention", "code":
+			if len(c.Children) > 0 {
+				return "", false
+			}
+			if part := cardTextWithURL(c.Text, c.URL); part != "" {
+				parts = append(parts, part)
+			}
+		case "emoji":
+			if len(c.Children) > 0 {
+				return "", false
+			}
+			if s := strings.TrimSpace(c.Text); s != "" {
+				parts = append(parts, s)
+			}
+		case "link":
+			if len(c.Children) > 0 {
+				if strings.TrimSpace(c.Text) != "" {
+					return "", false
+				}
+				label, ok := inlineCardSpanText(c.Children)
+				if !ok {
+					return "", false
+				}
+				if part := cardTextWithURL(label, c.URL); part != "" {
+					parts = append(parts, part)
+				}
+				continue
+			}
+			if part := cardTextWithURL(c.Text, c.URL); part != "" {
+				parts = append(parts, part)
+			}
+		default:
+			return "", false
+		}
+	}
+	return strings.Join(parts, " "), true
+}
+
+// extractCardViewText flattens a parsed inbox card MessageView into plain text
+// with titles, body paragraphs, button labels and jump URLs for watch/classifier use.
+func extractCardViewText(v *extproto.MessageView, maxChars int) string {
+	if v == nil || v.Kind != "card" {
+		return ""
+	}
+	if maxChars <= 0 {
+		maxChars = extContextChars
+	}
+	seen := make(map[string]struct{})
+	var parts []string
+	totalRunes := 0
+	emit := func(part string) {
+		if totalRunes > maxChars {
+			return
+		}
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return
+		}
+		if _, ok := seen[part]; ok {
+			return
+		}
+		seen[part] = struct{}{}
+		if len(parts) > 0 {
+			totalRunes++
+		}
+		parts = append(parts, part)
+		totalRunes += utf8.RuneCountInString(part)
+	}
+	emit(v.Title)
+	emit(v.Subtitle)
+	emit(v.URL)
+
+	var walk func([]extproto.MessageNode, int)
+	walk = func(nodes []extproto.MessageNode, depth int) {
+		if depth > watchCardViewMaxDepth || totalRunes > maxChars {
+			return
+		}
+		for _, n := range nodes {
+			if totalRunes > maxChars {
+				return
+			}
+			switch n.Kind {
+			case "rule", "image", "image-grid":
+				continue
+			case "emoji", "video", "file", "audio":
+				emit(n.Text)
+			case "paragraph":
+				emit(n.Text)
+				if depth == watchCardViewMaxDepth {
+					continue
+				}
+				if line, ok := inlineCardParagraph(n.Children); ok {
+					emit(line)
+					continue
+				}
+			case "overflow":
+				for _, opt := range n.Options {
+					emit(cardTextWithURL(opt.Text, opt.URL))
+				}
+				continue
+			case "panel":
+				if len(n.Children) > 0 {
+					emit(n.Text)
+					walk(n.Children, depth+1)
+					emit(n.URL)
+					continue
+				}
+				emit(cardTextWithURL(n.Text, n.URL))
+			case "link":
+				if depth < watchCardViewMaxDepth && strings.TrimSpace(n.Text) == "" && len(n.Children) > 0 {
+					if label, ok := inlineCardSpanText(n.Children); ok && label != "" {
+						emit(cardTextWithURL(label, n.URL))
+						continue
+					}
+				}
+				emit(cardTextWithURL(n.Text, n.URL))
+			default:
+				emit(cardTextWithURL(n.Text, n.URL))
+			}
+			walk(n.Children, depth+1)
+		}
+	}
+	walk(v.Nodes, 1)
+	return clipRunesPreserveLines(strings.Join(parts, "\n"), maxChars)
+}
+
+func ingressEventBody(ev IngressEvent) string {
+	base := strings.TrimSpace(ev.Text)
+	if base == "" {
+		base = strings.TrimSpace(ev.Preview)
+	}
+	cardText := extractCardViewText(ev.View, extContextChars)
+	if cardText == "" {
+		return base
+	}
+	plainBase := strings.TrimSpace(strings.TrimPrefix(base, "[卡片]"))
+	if base == "" || base == "[卡片]" || base == cardText ||
+		(strings.HasPrefix(base, "[卡片]") && base == strings.TrimSpace(ev.Preview)) ||
+		(plainBase != "" && strings.Contains(cardText, plainBase)) {
+		return cardText
+	}
+	return clipRunesPreserveLines(base+"\n"+cardText, extContextChars)
+}
+
+// persistedIngressEvent snapshots card text before serializing an IngressEvent
+// whose View field is omitted from JSON.
+func persistedIngressEvent(ev IngressEvent) IngressEvent {
+	if ev.View != nil && ev.View.Kind == "card" {
+		ev.Text = ingressEventBody(ev)
+		ev.View = nil
+	}
+	return ev
 }
 
 var errSemanticUnavailable = errors.New("semantic classifier is not configured on this hub")
@@ -513,10 +707,10 @@ func (f WatchFilter) matches(ev IngressEvent, compiled *regexp.Regexp) bool {
 	if f.AtMe && !ev.AtMe {
 		return false
 	}
-	body := ev.Text
-	if strings.TrimSpace(body) == "" {
-		body = ev.Preview
+	if len(f.Keywords) == 0 && f.Regex == "" {
+		return true
 	}
+	body := ingressEventBody(ev)
 	if len(f.Keywords) > 0 {
 		lower := strings.ToLower(body)
 		matched := false
@@ -941,10 +1135,7 @@ func writeIngressEventData(b *strings.Builder, ev IngressEvent) {
 	} else {
 		fmt.Fprintf(b, "发送者：%s · %s\n", who, ev.At.Local().Format("15:04"))
 	}
-	body := strings.TrimSpace(ev.Text)
-	if body == "" {
-		body = strings.TrimSpace(ev.Preview)
-	}
+	body := ingressEventBody(ev)
 	if body == "" && ev.Channel == larkxID && (len(ev.Files) > 0 || len(ev.Images) > 0) {
 		body = "[附件]"
 	}

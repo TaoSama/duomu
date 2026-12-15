@@ -58,7 +58,7 @@ func formatWatchBatchWakePrompt(rule ExtWatchRule, replyMode string, items []wat
 		if ev.Channel == larkxID && len(ev.Unsupported) > 0 {
 			fmt.Fprintf(&b, "（还带了收不到的内容：%s）\n", strings.Join(ev.Unsupported, "、"))
 		}
-		body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
+		body := ingressEventBody(ev)
 		if body == "" && ev.Channel == larkxID && (len(ev.Files) > 0 || len(ev.Images) > 0) {
 			body = "[附件]"
 		}

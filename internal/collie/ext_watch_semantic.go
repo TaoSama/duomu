@@ -724,7 +724,7 @@ func formatSemanticWakePrompt(rule ExtWatchRule, ev IngressEvent, effectiveMode,
 	} else {
 		fmt.Fprintf(&b, "发送者：%s\n", who)
 	}
-	body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
+	body := ingressEventBody(ev)
 	if body == "" && ev.Channel == larkxID && (len(ev.Files) > 0 || len(ev.Images) > 0) {
 		body = "[附件]"
 	}
