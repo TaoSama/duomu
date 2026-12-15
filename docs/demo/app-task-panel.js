@@ -327,6 +327,7 @@ collieApp.register(function* (shared) {
       return;
     }
     if (!(0, shared.isOpenTask)({ name: path })) return;
+    if (!taskPanel.hidden && taskPanel.scrollTop > 0) taskScrollRestore = taskPanel.scrollTop;
     taskCompletions.clear();
     clearTaskSnapshot();
     prefetchTasks();
@@ -589,7 +590,11 @@ collieApp.register(function* (shared) {
   }
   document.addEventListener("click", closeTaskOnOutsideClick);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !taskPanel.hidden && !shared.taskDock.pinned && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) dismissTaskPanel();
+    if (e.key === "Escape" && !taskPanel.hidden && !shared.taskDock.pinned && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) {
+      const hadFocus = taskPanel.contains(document.activeElement);
+      dismissTaskPanel();
+      if (hadFocus) (0, shared.$)("#task-btn")?.focus({ preventScroll: true });
+    }
   });
 
 });

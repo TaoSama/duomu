@@ -8,6 +8,8 @@ collieApp.register(function* (shared) {
   // the record, so the cache is cleared alongside every view reset.
   const tails = new Map(); // history id -> tail payload, or null when none exists
   let tailMode = "chat";
+  const modeScroll = { chat: 0, screen: 0 };
+  const extViewer = () => (0, shared.$)("#v-ext > .viewer");
 
   const isHistoryView = () => shared.view === "ext" && shared.extCur?.startsWith("h:");
   const historyID = () => (shared.extCur?.startsWith("h:") ? shared.extCur.slice(2) : "");
@@ -81,17 +83,22 @@ collieApp.register(function* (shared) {
 
   async function setTailMode(mode) {
     if (!isHistoryView() || mode === tailMode) return;
+    const viewer = extViewer();
+    if (viewer) modeScroll[tailMode] = viewer.scrollTop;
     tailMode = mode;
     applyTailMode();
     if (mode === "screen") {
       const id = historyID();
       if (id) await ensureTail(id);
     }
+    if (viewer && tailMode === mode) viewer.scrollTop = modeScroll[mode] || 0;
   }
 
   function resetTailView() {
     tails.clear();
     tailMode = "chat";
+    modeScroll.chat = 0;
+    modeScroll.screen = 0;
     const pre = (0, shared.$)("#x-tail-pre");
     if (pre) pre.textContent = "";
     // Hide stale tail pieces so switching to another history record cannot
@@ -106,5 +113,7 @@ collieApp.register(function* (shared) {
   (0, shared.$$)("#x-mode-seg button").forEach((b) => {
     b.addEventListener("click", () => { void setTailMode(b.dataset.xMode); });
   });
-  (0, shared.$)("#x-tail-back").addEventListener("click", () => { void setTailMode("chat"); });
+  (0, shared.$)("#x-tail-back").addEventListener("click", () => {
+    void setTailMode("chat").then(() => (0, shared.$)('#x-mode-seg [data-x-mode="chat"]')?.focus?.({ preventScroll: true }));
+  });
 });

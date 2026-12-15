@@ -222,6 +222,13 @@
       const input = root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus");
       const inputSelector = input?.hasAttribute("data-gh-search") ? "[data-gh-search]"
         : input?.closest("[data-gh-current]")?.dataset.ghCurrent === cur ? "[data-gh-input]" : "";
+      const active = document.activeElement;
+      let ctrlFocusSel = "";
+      if (active && root.contains?.(active)) {
+        if (active.dataset?.ghSec) ctrlFocusSel = `[data-gh-sec="${CSS.escape(active.dataset.ghSec)}"]`;
+        else if (active.matches?.("[data-gh-repo]")) ctrlFocusSel = "[data-gh-repo]";
+        else if (active.dataset?.ghMode) ctrlFocusSel = `[data-gh-mode="${CSS.escape(active.dataset.ghMode)}"]`;
+      }
       sig = drawKey;
       root.innerHTML = `${channels.help}<div class="inbox-split github-split${current() ? " has-cur" : ""}">${channels.nav}<div class="inbox-col">${columnHTML()}</div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML()}</div></div>`;
@@ -235,6 +242,8 @@
         nextInput.setSelectionRange(input.selectionStart, input.selectionEnd, input.selectionDirection);
       } else if (focusedBody) {
         newStage?.querySelector(".gh-body .msg")?.focus({ preventScroll: true });
+      } else if (ctrlFocusSel) {
+        root.querySelector(ctrlFocusSel)?.focus({ preventScroll: true });
       } else restoreFocus();
       loadDetail();
       return true;
@@ -462,7 +471,7 @@
       if (!action) return;
       const it = current();
       try {
-        if (action === "back") { select(""); redraw(); root.querySelector(`[data-gh-item="${CSS.escape(it.id)}"] .inbox-open`)?.focus(); }
+        if (action === "back") { select(""); redraw(); root.querySelector(`[data-gh-item="${CSS.escape(it.id)}"] .inbox-open`)?.focus({ preventScroll: true }); }
         if (action === "read-all") await reads.all(unreadHere(), b);
         if (action === "settings") showSettings();
         if (action === "sync") await sync();

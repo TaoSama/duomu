@@ -2735,6 +2735,9 @@
     box.hidden = !show;
     if (!show) return;
     if (hint) hint.textContent = tx("shareCard.multiHint", "勾选要收入分享图的相邻消息（最多 {max} 条）", { max: MAX_MULTI_SELECT });
+    const prevScroll = list.scrollTop;
+    const active = document.activeElement;
+    const pickId = active && list.contains?.(active) ? (active.dataset?.scPick || "") : "";
     list.innerHTML = state.bundle.candidates.map((e) => {
       const id = entryIdOf(e);
       const checked = state.multiSelectedIds.has(id);
@@ -2746,6 +2749,8 @@
         <span class="sc-multi-snip">${esc(snippetOf(e))}</span>
       </label>`;
     }).join("");
+    if (prevScroll) list.scrollTop = prevScroll;
+    if (pickId) list.querySelector?.(`input[data-sc-pick="${CSS.escape(pickId)}"]`)?.focus?.({ preventScroll: true });
   }
 
   function syncModalTexts(modal) {
@@ -2934,9 +2939,16 @@
         const domModel = state.editMode === "trim"
           ? buildRenderModel(state.bundle, { ...state, includeDeleted: true })
           : exportModel;
+        const active = document.activeElement;
+        let focusSel = "";
+        if (active && liveCard.contains?.(active)) {
+          if (active.dataset?.rid) focusSel = `[data-rid="${CSS.escape(active.dataset.rid)}"]`;
+          else if (active.dataset?.restoreId) focusSel = `[data-restore-id="${CSS.escape(active.dataset.restoreId)}"]`;
+        }
         liveCard.dataset.mode = state.editMode;
         liveCard.style.setProperty("--sc-card-w", `${state.cardWidth}px`);
         liveCard.innerHTML = buildDomCardHtml(domModel, pal, state.mediaCache);
+        if (focusSel) liveCard.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
       }
     }
 

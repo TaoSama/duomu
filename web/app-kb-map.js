@@ -110,6 +110,17 @@ collieApp.register(function* (shared) {
       : `<div class="kb-map-canvas-wrap" id="kb-map-canvas">${canvasInner}
           ${zoom}
         </div>`;
+    const sameMode = body._kbMapMode === st.map.mode;
+    const prevCanvas = sameMode ? shared.$("#kb-map-canvas") : null;
+    const prevCanvasScroll = prevCanvas ? { left: prevCanvas.scrollLeft, top: prevCanvas.scrollTop } : null;
+    const prevInspScroll = sameMode ? (shared.$("#kb-map-inspector")?.scrollTop || 0) : 0;
+    const active = document.activeElement;
+    let focusSel = "";
+    if (active && body.contains?.(active)) {
+      if (active.dataset?.kbMapMode) focusSel = `[data-kb-map-mode="${CSS.escape(st.map.mode)}"]`;
+      else if (active.id && /^kb-z-(in|out|fit)$/.test(active.id)) focusSel = `#${active.id}`;
+    }
+    body._kbMapMode = st.map.mode;
     body.innerHTML = `<div class="kb-map-shell">
       <div class="kb-map-bar">
         <button type="button" class="btn small ghost" id="kb-map-back">${ico("chevron-left")}<span>${esc(h().tt("kb.backToLibrary", "返回档案库"))}</span></button>
@@ -128,6 +139,7 @@ collieApp.register(function* (shared) {
     if (topics) {
       // Back and the view switch work while the map loads.
       bindDelegated();
+      if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
       try {
         await shared.renderKBTopics(isCurrent);
       } catch (err) {
@@ -153,7 +165,18 @@ collieApp.register(function* (shared) {
     }
     drawCanvas();
     await drawInspector();
-    if (isCurrent()) bindDelegated();
+    if (isCurrent()) {
+      if (prevCanvasScroll) {
+        const nextCanvas = shared.$("#kb-map-canvas");
+        if (nextCanvas) { nextCanvas.scrollLeft = prevCanvasScroll.left; nextCanvas.scrollTop = prevCanvasScroll.top; }
+      }
+      if (prevInspScroll) {
+        const nextInsp = shared.$("#kb-map-inspector");
+        if (nextInsp) nextInsp.scrollTop = prevInspScroll;
+      }
+      if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+      bindDelegated();
+    }
   }
 
   function drawCanvas() {

@@ -43,7 +43,6 @@ collieApp.register(function* (shared) {
   }
   async function loadDevices(restore = null) {
     const seq = ++devSeq, tab = shared.devTab, body = (0, shared.$)("#devices-body");
-    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
     const listing = deviceList();
     const code = tab === "connect" ? browserCode() : null;
     if (tab === "machines" && Date.now() - shared.sysmAt > 9000 && document.visibilityState !== "hidden" && typeof shared.pollSummary === "function") {
@@ -68,20 +67,21 @@ collieApp.register(function* (shared) {
       if (typeof shared.pollSummary === "function") void (0, shared.pollSummary)(onlineIds);
       else (0, shared.pollSysmon)(onlineIds);
     }
-    const draw = () => {
+    const draw = (applyRestore = false) => {
       if (!current()) return;
       const keepOpen = (shared.pickOpen && shared.pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
       if (keepOpen) return;
+      const prevScroll = !applyRestore && body.clientHeight > 0 ? body.scrollTop : 0;
       const typed = [...document.querySelectorAll("#add-hub input")].map((i) => i.value);
       (0, shared.drawDevicesBody)(body, shared.DEV_VIEW[tab](r), r);
       document.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
+      if (applyRestore && restore) (0, shared.restoreSimpleScroll)(body, restore);
+      else if (!applyRestore && prevScroll) { (0, shared.markProgrammaticScroll)(); body.scrollTop = prevScroll; }
     };
-    draw();
-    if (restore) (0, shared.restoreSimpleScroll)(body, restore);
-    else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
+    draw(!!restore);
     if (code) {
       await code;
-      draw();
+      draw(false);
     }
   }
 
@@ -156,7 +156,11 @@ collieApp.register(function* (shared) {
       } else if (b.dataset.mc !== undefined) {
         const id = b.dataset.mc;
         if (!shared.mcOpen.delete(id)) shared.mcOpen.add(id);
-        if (shared.lastDevices) (0, shared.$)("#dev-machines").innerHTML = (0, shared.machineCards)(shared.lastDevices);
+        if (shared.lastDevices) {
+          const box = (0, shared.$)("#dev-machines");
+          box.innerHTML = (0, shared.machineCards)(shared.lastDevices);
+          box.querySelector(`[data-mc="${CSS.escape(id)}"]`)?.focus?.({ preventScroll: true });
+        }
       } else if (b.id === "new-node-code") { await (0, shared.newCode)("machine"); loadDevices(); }
       else if (b.dataset.fleetUp === "start") await (0, shared.startFleetUp)();
       else if (b.dataset.fleetUp === "retry") await (0, shared.runFleetUp)();

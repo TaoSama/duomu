@@ -355,7 +355,7 @@
       } else if (event.target.closest("[data-wb-agenda-brief]")) {
         briefOpen = true;
         paint();
-        target.querySelector(".wb-agenda-brief p")?.focus();
+        target.querySelector(".wb-agenda-brief p")?.focus({ preventScroll: true });
       }
     }
 

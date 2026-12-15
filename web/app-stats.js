@@ -276,10 +276,16 @@ collieApp.register(function* (shared) {
     body.querySelectorAll("[data-att-days]").forEach((b) => {
       b.onclick = () => {
         const days = Number(b.dataset.attDays) === 30 ? 30 : 7;
+        const keepScroll = body.scrollTop;
         statsUI.attDays = days;
         shared.store.set("stats.attDays", days);
         redrawStats("att:" + days);
-        void fetchAttention(days, false).then(() => redrawStats("att:" + days));
+        void fetchAttention(days, false).then(() => {
+          redrawStats("att:" + days);
+          if (keepScroll > 0 && shared.view === "devices" && shared.devTab === "stats" && body.scrollTop < keepScroll) {
+            body.scrollTop = keepScroll;
+          }
+        });
       };
     });
     body.querySelectorAll("[data-tablist]").forEach((tl) => {

@@ -73,6 +73,7 @@ collieApp.register(function* (shared) {
     // Warm the skins' web font so picking one doesn't swap fonts mid-view.
     document.fonts?.load('400 14px "Inter Variable"').catch(() => { /* falls back to the system stack */ });
     const body = (0, shared.$)("#prefs-body");
+    const prevScroll = !restore ? body.scrollTop : 0;
     const active = document.activeElement;
     let focusSel = "";
     if (active && body.contains?.(active)) {
@@ -127,6 +128,7 @@ collieApp.register(function* (shared) {
       <p class="panel-intro">${L("prefs.footer", 'Collie 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。')}</p>
     </div>`;
     if (restore) (0, shared.restoreSimpleScroll)(body, restore);
+    else if (prevScroll) { (0, shared.markProgrammaticScroll)(); body.scrollTop = prevScroll; }
     if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
   }
   (0, shared.$)("#prefs-body").addEventListener("keydown", (e) => {

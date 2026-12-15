@@ -313,9 +313,30 @@ collieApp.register(function* (shared) {
         : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: shared.INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
   }
 
+  function captureDevicesFocus(body) {
+    const active = document.activeElement;
+    if (!active || !body?.contains?.(active)) return "";
+    const escAttr = (s) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
+    if (active.id) return `#${escAttr(active.id)}`;
+    const ds = active.dataset || {};
+    if (ds.fk) return `[data-fk="${escAttr(ds.fk)}"]`;
+    if (ds.machineTab) return `[data-machine-tab="${escAttr(ds.machineTab)}"]`;
+    if (ds.diagAct) return `[data-diag-act="${escAttr(ds.diagAct)}"]`;
+    if (ds.diagCheck) return `[data-diag-check="${escAttr(ds.diagCheck)}"]`;
+    if (ds.mc !== undefined) return `[data-mc="${escAttr(ds.mc)}"]`;
+    if (ds.copy) return `[data-copy="${escAttr(ds.copy)}"]`;
+    return "";
+  }
+
   function drawDevicesBody(body, html, r) {
     const changed = body._html !== html;
-    if (changed) body.innerHTML = body._html = html;
+    if (changed) {
+      const prevScroll = body.scrollTop;
+      const focusSel = captureDevicesFocus(body);
+      body.innerHTML = body._html = html;
+      if (prevScroll) { (0, shared.markProgrammaticScroll)(); body.scrollTop = prevScroll; }
+      if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+    }
     const diskPanel = body.querySelector('[data-machine-panel="disk"]');
     if (diskPanel) {
       const machine = machineList(r).find((m) => m.id === machineDetail.id);
@@ -369,12 +390,14 @@ collieApp.register(function* (shared) {
       diagnosticStates.set(id, ds);
     } else if (ds.run || ds.loading) {
       (0, shared.drawFleetUp)();
+      document.getElementById(`mx-tab-${tab}`)?.focus?.({ preventScroll: true });
       return;
     } else {
       ds.loading = true;
       ds.report = null;
     }
     (0, shared.drawFleetUp)();
+    document.getElementById(`mx-tab-${tab}`)?.focus?.({ preventScroll: true });
     try { ds.report = await (0, shared.api)(diagnosticsURL(id)); }
     catch (err) { (0, shared.toast)(err.message, "attn"); }
     finally { ds.loading = false; (0, shared.drawFleetUp)(); }

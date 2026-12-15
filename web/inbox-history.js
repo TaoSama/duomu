@@ -118,16 +118,30 @@
   };
 
   function replaceAround(parent, keep, nextKeep) {
+    const active = document.activeElement;
+    let focusSel = "";
+    if (active && parent.contains(active) && !keep.contains(active)) {
+      const ds = active.dataset || {};
+      if (ds.convMode) focusSel = `[data-conv-mode="${CSS.escape(ds.convMode)}"]`;
+      else if (ds.convSet && ds.convVal !== undefined) focusSel = `[data-conv-set="${CSS.escape(ds.convSet)}"][data-conv-val="${CSS.escape(ds.convVal)}"]`;
+      else if (ds.convSet) focusSel = `[data-conv-set="${CSS.escape(ds.convSet)}"]`;
+      else if (active.hasAttribute("data-conv-cfg")) focusSel = "[data-conv-cfg]";
+      else if (active.hasAttribute("data-conv-on")) focusSel = "[data-conv-on]";
+      else if (active.hasAttribute("data-conv-danger")) focusSel = "[data-conv-danger]";
+    }
+    let replaced = false;
     for (const side of ["previous", "next"]) {
       const sibling = side + "Sibling";
       const old = [], fresh = [];
       for (let n = keep[sibling]; n; n = n[sibling]) old.push(n);
       for (let n = nextKeep[sibling]; n; n = n[sibling]) fresh.push(n);
       if (old.length === fresh.length && old.every((n, i) => n.isEqualNode(fresh[i]))) continue;
+      replaced = true;
       old.forEach((n) => n.remove());
       if (side === "previous") fresh.reverse();
       parent.insertBefore(documentFragment(fresh), side === "previous" ? keep : null);
     }
+    if (replaced && focusSel) parent.querySelector(focusSel)?.focus({ preventScroll: true });
   }
   function documentFragment(nodes) {
     const fragment = document.createDocumentFragment();
@@ -138,8 +152,8 @@
   function patchDocumentCard(previous, next) {
     if (previous?.dataset.docCard !== next?.dataset.docCard || !previous?.dataset.docCard) return false;
     const focused = document.activeElement;
-    const name = previous.contains(focused) ? [...focused.attributes].find((attr) => attr.name.startsWith("data-doc-")) : null;
-    const selector = name ? `[${name.name}="${CSS.escape(name.value)}"]` : "";
+    const docAttrs = previous.contains(focused) ? [...focused.attributes].filter((attr) => attr.name.startsWith("data-doc-")) : [];
+    const selector = docAttrs.map((attr) => `[${attr.name}="${CSS.escape(attr.value)}"]`).join("");
     const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
     const open = previous.querySelector(".doc-context[open]");
     if (open) next.querySelector(".doc-context")?.setAttribute("open", "");

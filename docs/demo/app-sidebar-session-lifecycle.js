@@ -794,8 +794,20 @@ collieApp.register(function* (shared) {
       else delete side.dataset.sideView;
     }
     if (box._html !== html) box.innerHTML = box._html = html;
-    if (views._html !== viewHTML) views.innerHTML = views._html = viewHTML;
-    if (bar._html !== chipsHTML) bar.innerHTML = bar._html = chipsHTML;
+    if (views._html !== viewHTML) {
+      const activeView = document.activeElement?.closest?.("#side-view [data-view]")?.dataset?.view || "";
+      const prevLeft = views.scrollLeft;
+      views.innerHTML = views._html = viewHTML;
+      if (prevLeft) views.scrollLeft = prevLeft;
+      if (activeView) views.querySelector(`[data-view="${CSS.escape(activeView)}"]`)?.focus({ preventScroll: true });
+    }
+    if (bar._html !== chipsHTML) {
+      const activeKind = document.activeElement?.closest?.("#side-only [data-kind]")?.dataset?.kind ?? null;
+      const prevLeft = bar.scrollLeft;
+      bar.innerHTML = bar._html = chipsHTML;
+      if (prevLeft) bar.scrollLeft = prevLeft;
+      if (activeKind !== null) bar.querySelector(`[data-kind="${CSS.escape(activeKind)}"]`)?.focus({ preventScroll: true });
+    }
     bar.hidden = !chipsHTML;
     (0, shared.syncSideSelect)();
     shared.sharePicker.refresh();

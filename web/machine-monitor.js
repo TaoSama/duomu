@@ -21,6 +21,7 @@
     let refreshTimer = null;
     let resizeNarrow = narrow();
     let pendingFocusKey = null;
+    let pendingScrollTop = null;
 
     function stateOf(id, online) {
       let st = machineStates.get(id);
@@ -68,6 +69,10 @@
       if (!el || !panel || !panel.contains(el)) return null;
       if (el.id) return "#" + el.id;
       if (el.dataset.monRange && el.closest(".mon-bar")) return `.mon-bar [data-mon-range="${el.dataset.monRange}"]`;
+      if (el.dataset.monAnchor) return `[data-mon-anchor="${el.dataset.monAnchor}"]`;
+      if (el.hasAttribute("data-mon-clear-scrub")) return "[data-mon-clear-scrub]";
+      if (el.hasAttribute("data-cluster-close")) return "[data-cluster-close]";
+      if (el.dataset.gapIdx !== undefined) return `[data-gap-idx="${el.dataset.gapIdx}"]`;
       if (el.dataset.bbT && el.closest(".mon-bb")) return `.mon-bb [data-bb-t="${el.dataset.bbT}"]`;
       if (el.dataset.bbT && el.closest(".mon-markers")) return `.mon-markers [data-bb-t="${el.dataset.bbT}"]`;
       if (el.dataset.clusterKey) return `[data-cluster-key="${el.dataset.clusterKey}"]`;
@@ -203,6 +208,8 @@
 
       if (!data) {
         pendingFocusKey = focusKey || null;
+        const scroller = panel.closest?.("#devices-body");
+        if (scroller && pendingScrollTop === null) pendingScrollTop = scroller.scrollTop;
         if (st.error) {
           panel.innerHTML = `<div class="mon-card"><div class="mon-empty-window"><b>${esc(tx("mon.loadFailed", "读取监控历史失败"))}</b><p>${esc(st.error)}</p><div class="mon-empty-acts"><button type="button" class="btn small primary" data-mon-retry>${esc(tx("mon.retry", "重试"))}</button></div></div></div>`;
         } else {
@@ -323,6 +330,11 @@
 
       bindPanelEvents(data, gaps);
       updateHoverUI();
+      if (pendingScrollTop !== null) {
+        const scroller = panel.closest?.("#devices-body");
+        if (scroller && pendingScrollTop > 0) scroller.scrollTop = pendingScrollTop;
+        pendingScrollTop = null;
+      }
       pendingFocusKey = null;
       restoreFocus(focusKey);
     }
@@ -368,7 +380,12 @@
         el.onclick = (e) => {
           e.stopPropagation();
           const ts = Number(el.dataset.bbT);
-          const focusSel = el.closest(".mon-bb") ? `.mon-bb [data-bb-t="${ts}"]` : `.mon-markers [data-bb-t="${ts}"]`;
+          const clusterKey = el.closest("[data-cluster-pop]")?.dataset.clusterPop || openClusterKey;
+          const focusSel = el.closest(".mon-bb")
+            ? `.mon-bb [data-bb-t="${ts}"]`
+            : el.closest(".mon-cluster-item") && clusterKey
+              ? `[data-cluster-key="${clusterKey}"]`
+              : `.mon-markers [data-bb-t="${ts}"]`;
           st.selectedSnapT = ts;
           openClusterKey = null;
           draw(focusSel);
@@ -467,6 +484,7 @@
       renderedData = null;
       renderedCharts = [];
       pendingFocusKey = null;
+      pendingScrollTop = null;
     }
 
     function forget(id) {

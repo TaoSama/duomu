@@ -434,7 +434,15 @@
       catch (err) {
         state.error = err.message;
       }
-      finally { state.busy = false; redraw(state, docAction === "ai-toggle" ? '[data-doc-action="ai-toggle"]' + (button.dataset.docSetting ? `[data-doc-setting="${button.dataset.docSetting}"]` : "") : ""); }
+      finally {
+        state.busy = false;
+        const focusSel = docAction === "ai-toggle"
+          ? '[data-doc-action="ai-toggle"]'
+            + (button.dataset.docSetting ? `[data-doc-setting="${CSS.escape(button.dataset.docSetting)}"]` : "")
+            + (button.dataset.docValue !== undefined ? `[data-doc-value="${CSS.escape(button.dataset.docValue)}"]` : "")
+          : "";
+        redraw(state, focusSel);
+      }
     });
 
     return async (detail, target) => {

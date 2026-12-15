@@ -144,7 +144,7 @@
       const focus = entry.main.contains(document.activeElement) ? document.activeElement : null;
       entry.html = html;
       entry.main.innerHTML = html;
-      if (focus?.dataset.wbAction) findAction(entry, focus.dataset.wbAction)?.focus();
+      if (focus?.dataset.wbAction) findAction(entry, focus.dataset.wbAction)?.focus({ preventScroll: true });
       if (focus?.closest(".wb-ext-status")) {
         const target = entry.main.querySelector("[data-wb-reload]") ||
           entry.main.querySelector(".wb-ext-status") || entry.main.querySelector(".wb-ext");
@@ -191,7 +191,7 @@
       } finally {
         actionPending = false;
         button.removeAttribute("aria-busy");
-        if (entry === current) findAction(entry, action, true)?.focus();
+        if (entry === current) findAction(entry, action, true)?.focus({ preventScroll: true });
       }
     }
 

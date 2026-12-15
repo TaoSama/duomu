@@ -370,7 +370,11 @@ collieApp.register(function* (shared) {
 
   function paintKBSettings(data) {
     const expMount = shared.$("#kb-exp-mount");
-    if (expMount?.isConnected) expMount.innerHTML = kbSettingsCardHTML(data);
+    if (!expMount?.isConnected) return;
+    const active = document.activeElement;
+    const focusId = active && expMount.contains?.(active) && active.id ? active.id : "";
+    expMount.innerHTML = kbSettingsCardHTML(data);
+    if (focusId) expMount.querySelector?.(`#${CSS.escape(focusId)}`)?.focus?.({ preventScroll: true });
   }
 
   function acceptKBSettings(data, seq = ++settingsSeq) {

@@ -233,18 +233,27 @@ collieApp.register(function* (shared) {
     memDrawn = { sig: "", html: "" };
     shared.memParked = null;
     if (!onMemoryTab) return;
+    const prevScroll = body.scrollTop || 0;
+    const openPaths = new Set([...(body.querySelectorAll?.(".mem-fold[open][data-path]") || [])].map((d) => d.dataset.path));
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const focusedPath = active && body.contains?.(active) ? active.closest?.("details[data-path]")?.dataset.path : "";
     const sig = memSig(r);
     body._memSig = sig;
     body.innerHTML = (0, shared.memHTML)(r, sig);
+    for (const d of body.querySelectorAll?.(".mem-fold[data-path]") || []) {
+      if (openPaths.has(d.dataset.path)) d.open = true;
+    }
     // Keep an expanded done group live across the redraw: re-fetch a re-armed
     // placeholder, or reopen an already loaded group.
     if (doneWasOpen && r.done_count) {
       if (!memDoneLoaded) void ensureDoneFiles();
       else {
-        const reopened = body.querySelector('details.mem-done[data-path="tasks/done/"]');
+        const reopened = body.querySelector?.('details.mem-done[data-path="tasks/done/"]');
         if (reopened) reopened.open = true;
       }
     }
+    if (prevScroll) { (0, shared.markProgrammaticScroll)?.(); body.scrollTop = prevScroll; }
+    if (focusedPath) body.querySelector?.(`details[data-path="${CSS.escape(focusedPath)}"] > summary`)?.focus?.({ preventScroll: true });
   };
 
   // Production poll hook (drawAuto → memHTML), called before the memory HTML is
@@ -501,10 +510,7 @@ collieApp.register(function* (shared) {
       await fetchMemFile(path, listing);
       redrawMemBody();
       const reopened = (0, shared.$)(`#auto-body .mem-fold[data-path="${CSS.escape(path)}"]`);
-      if (reopened) {
-        reopened.open = true;
-        reopened.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+      if (reopened) reopened.open = true;
     } catch (err) {
       cardEl.open = false;
       if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";

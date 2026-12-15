@@ -119,8 +119,14 @@
     }
     if (!state.visible) return;
     const tabsNav = root.querySelector("[data-lk-tabs]");
+    const prevTabsLeft = tabsNav.scrollLeft;
+    const active = document.activeElement;
+    const focusedTab = active && tabsNav.contains?.(active) ? (active.dataset?.lkTab || "") : "";
+    const focusedSheet = active && root.contains?.(active) && active.dataset?.lkSheet ? active.dataset.lkSheet : "";
     tabsNav.hidden = state.keys.length === 0;
     tabsNav.innerHTML = view.tabsHTML(state);
+    if (prevTabsLeft) tabsNav.scrollLeft = prevTabsLeft;
+    if (focusedTab) tabsNav.querySelector?.(`[data-lk-tab="${CSS.escape(focusedTab)}"]`)?.focus?.({ preventScroll: true });
     const current = store.current();
     const body = root.querySelector("[data-lk-body]");
     const actionsBar = root.querySelector(".lk-actions");
@@ -148,6 +154,7 @@
       grid.scrollLeft = current.scrollX || 0;
       grid.scrollTop = current.gridY || 0;
     }
+    if (focusedSheet) body.querySelector?.('.lk-sheet-tab.active[role="tab"]')?.focus?.({ preventScroll: true });
     if (isSheet && current.cell) {
       const btn = body.querySelector(`[data-lk-cell="${C.esc(current.cell)}"]`);
       if (btn) btn.setAttribute("aria-pressed", "true");

@@ -237,10 +237,17 @@ collieApp.register(function* (shared) {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       return;
     }
+    const prevScroll = !restore ? body.scrollTop : 0;
     const active = document.activeElement;
     const keepSearch = active?.matches?.("[data-log-search]");
     const selection = keepSearch ? [active.selectionStart, active.selectionEnd] : null;
     const keepLog = active?.closest?.("[data-log-id]")?.dataset.logId;
+    const keepLogHref = keepLog && active?.matches?.("a[href]") ? active.getAttribute("href") : "";
+    const keepSub = active?.dataset?.eventsSub || "";
+    const keepCat = active?.dataset?.logCat || "";
+    const keepMachine = active?.matches?.("[data-log-machine]");
+    const keepMore = active?.hasAttribute?.("data-log-more");
+    const keepReset = active?.hasAttribute?.("data-log-reset");
     const cats = [["all", "scroll-text", "全部"], ["alert", "triangle-alert", "机器报警"], ["saved", "shield-check", "节省时间"], ["auto", "cpu", "其他自动记录"]];
     body.innerHTML = activityLogsSegHTML() + `<p class="panel-intro">${activityLogEsc(activityLogT("log.intro", "机器报警、Collie 帮你省下的确认与打扰，以及不需要 Collie 处理的自动记录，都安静留在这里，不打断主会话。点击任意一行可展开原始依据。"))}</p>
       <div class="log-bar"><div class="log-chips" role="group" aria-label="${activityLogEsc(activityLogT("log.categories", "记录分类"))}">${cats.map(([id, icon, label]) => `<button type="button" class="log-chip${activityLogState.cat === id ? " on" : ""}" data-log-cat="${id}" aria-pressed="${activityLogState.cat === id}">${shared.ico(icon)}<span>${activityLogEsc(activityLogT("log.cat." + id, label))}</span>${activityLogState.counts[id] > 0 ? `<span class="chip-n">${activityLogState.counts[id]}</span>` : ""}</button>`).join("")}</div>
@@ -251,11 +258,22 @@ collieApp.register(function* (shared) {
       <div class="card${activityLogState.loading && activityLogState.loaded ? " log-refreshing" : ""}">${activityLogListHTML()}</div>`;
     body._sig = signature;
     if (restore) (0, shared.restoreSimpleScroll)(body, restore);
+    else if (prevScroll) { (0, shared.markProgrammaticScroll)(); body.scrollTop = prevScroll; }
     if (keepSearch) {
       const input = body.querySelector("[data-log-search]");
       input?.focus({ preventScroll: true });
       if (selection) input?.setSelectionRange(...selection);
-    } else if (keepLog) body.querySelector(`[data-log-toggle="${CSS.escape(keepLog)}"]`)?.focus({ preventScroll: true });
+    } else if (keepSub) body.querySelector(`[data-events-sub="${CSS.escape(keepSub)}"]`)?.focus({ preventScroll: true });
+    else if (keepCat) body.querySelector(`[data-log-cat="${CSS.escape(keepCat)}"]`)?.focus({ preventScroll: true });
+    else if (keepMachine) body.querySelector("[data-log-machine]")?.focus({ preventScroll: true });
+    else if (keepMore) body.querySelector("[data-log-more]")?.focus({ preventScroll: true });
+    else if (keepReset) body.querySelector("[data-log-reset]")?.focus({ preventScroll: true });
+    else if (keepLog) {
+      const row = body.querySelector(`[data-log-id="${CSS.escape(keepLog)}"]`);
+      const target = (keepLogHref && row?.querySelector(`a[href="${CSS.escape(keepLogHref)}"]`))
+        || body.querySelector(`[data-log-toggle="${CSS.escape(keepLog)}"]`);
+      target?.focus({ preventScroll: true });
+    }
   }
 
   const activityLogBody = (0, shared.$)("#auto-body");

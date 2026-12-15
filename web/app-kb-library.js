@@ -157,8 +157,21 @@ collieApp.register(function* (shared) {
 
   function renderTop() {
     const old = shared.$("#kb-list-top");
+    if (!old) return;
+    const chipsScroll = old.querySelector?.(".kb-chips")?.scrollLeft || 0;
+    const active = document.activeElement;
+    let focusSel = "";
+    if (active && old.contains?.(active)) {
+      if (active.dataset?.kbKind) focusSel = `[data-kb-kind="${CSS.escape(active.dataset.kbKind)}"]`;
+      else if (active.dataset?.kbScope) focusSel = `[data-kb-scope="${CSS.escape(active.dataset.kbScope)}"]`;
+      else if (active.id === "kb-search-clear") focusSel = "#kb-search-input";
+    }
     const frag = document.createRange().createContextualFragment(listTopHTML());
-    old?.replaceWith(frag);
+    old.replaceWith(frag);
+    const next = shared.$("#kb-list-top");
+    const nextChips = next?.querySelector?.(".kb-chips");
+    if (nextChips && chipsScroll) nextChips.scrollLeft = chipsScroll;
+    if (focusSel) next?.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
   }
 
   async function runSearch(seq) {
@@ -188,6 +201,13 @@ collieApp.register(function* (shared) {
     if (!host) return;
     const st = h().state;
     const q = st.query.trim();
+    const listKey = `${st.kindFilter}|${st.scope}|${q}`;
+    const sameList = host._kbListKey === listKey;
+    const prevScroll = sameList ? host.scrollTop : 0;
+    const foldOpen = sameList && !!host.querySelector?.("details.kb-sec-fold[open]");
+    const active = document.activeElement;
+    const focusedOpen = sameList && active && host.contains?.(active) ? (active.closest?.("[data-kb-open]")?.dataset?.kbOpen || "") : "";
+    host._kbListKey = listKey;
     if (q && st.search.loading) {
       host.innerHTML = `<div class="kb-empty" role="status"><p>${esc(h().tt("common.loading", "加载中…"))}</p></div>`;
     } else if (q) host.innerHTML = renderSearchResults(st.search.results || [], q, st.selectedId);
@@ -195,6 +215,12 @@ collieApp.register(function* (shared) {
     else if (!st.entries.length) host.innerHTML = emptyHTML("library", h().tt("kb.emptyTitle", "还没有档案"), h().tt("kb.emptyDesc", ""),
       `<button type="button" class="btn small" id="kb-empty-rules">${esc(h().tt("kb.openRules", "查看采集规则"))}</button>`);
     else host.innerHTML = renderGroups(st.entries, st.selectedId);
+    if (foldOpen) {
+      const fold = host.querySelector?.("details.kb-sec-fold");
+      if (fold) fold.open = true;
+    }
+    if (prevScroll) host.scrollTop = prevScroll;
+    if (focusedOpen) host.querySelector?.(`[data-kb-open="${CSS.escape(focusedOpen)}"]`)?.focus?.({ preventScroll: true });
   }
 
   function ensureSelection() {

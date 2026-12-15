@@ -305,10 +305,10 @@ collieApp.register(function* (shared) {
       (0, shared.openKB)?.();
       return;
     }
-    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
+    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop } : null;
     const applyAfter = () => {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
-      else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
+      else if (keepTop && keepTop.scrollTop) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
     };
     if (tab === "events") {
       if (shared.eventsSub === "logs") { (0, shared.activityLogsDraw)(restore); return; }
@@ -322,12 +322,15 @@ collieApp.register(function* (shared) {
       body._sig = sig;
       const seg = (0, shared.eventsSegHTML)();
       const focused = document.activeElement;
+      const focusedSub = focused?.dataset?.eventsSub;
       const thread = focused?.closest("[data-thread-row]")?.dataset.threadRow;
       const focusedLink = focused?.getAttribute("href");
       const focusedButton = focused?.matches("[data-thread-delete]") ? "[data-thread-delete]" : ".lark-thread-toggle";
       body.innerHTML = seg + (shared.eventsSub === "threads" ? (0, shared.threadsHTML)(r.threads || [], r.counts || {}, lark, links) : (0, shared.inboxHTML)(r.triggers || []));
       applyAfter();
-      if (thread) {
+      if (focusedSub) {
+        body.querySelector(`[data-events-sub="${CSS.escape(focusedSub)}"]`)?.focus({ preventScroll: true });
+      } else if (thread) {
         const row = body.querySelector(`[data-thread-row="${CSS.escape(thread)}"]`);
         const selector = focusedLink ? `a[href="${CSS.escape(focusedLink)}"]` : focusedButton;
         row?.querySelector(selector)?.focus({ preventScroll: true });
@@ -391,6 +394,8 @@ collieApp.register(function* (shared) {
         const listTop = body._place === place ? body.querySelector(".inbox-list")?.scrollTop || 0 : 0;
         const focusedRow = active?.closest(".inbox-row");
         const focusedAction = active?.dataset.inboxRowAct;
+        const focusedChannel = active?.dataset?.inboxChannel;
+        const focusedHelp = active?.hasAttribute?.("data-inbox-help");
         const neighbor = focusedRow?.parentElement.nextElementSibling || focusedRow?.parentElement.previousElementSibling;
         body._sig = sig; body._inboxSearchSig = null; body._place = place;
         const listHTML = collieExt.inboxHTML(r, shared.inboxCur, shared.inboxDetail, channel, sub, {
@@ -408,6 +413,10 @@ collieApp.register(function* (shared) {
           const target = row?.querySelector(`[data-inbox-row-act="${focusedAction}"]`) || row?.querySelector(".inbox-open")
             || (next && findRow(next.dataset.conv)?.querySelector(".inbox-open")) || body.querySelector(".inbox-chip.on, .inbox-ch.on");
           target?.focus({ preventScroll: true });
+        } else if (focusedChannel) {
+          body.querySelector(`[data-inbox-channel="${CSS.escape(focusedChannel)}"]`)?.focus({ preventScroll: true });
+        } else if (focusedHelp) {
+          body.querySelector("[data-inbox-help]")?.focus({ preventScroll: true });
         }
         revealInboxChannel(body);
       } else {
