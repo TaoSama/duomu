@@ -47,6 +47,7 @@ const (
 	watchScopeDoc       = "doc"
 
 	watchCardViewMaxDepth = 32
+	watchCardViewMaxNodes = 1024
 	watchRegexMaxLen      = 512
 	watchCreatedSkew   = 2 * time.Second
 	watchHitsKeep      = 14 * 24 * time.Hour
@@ -197,7 +198,14 @@ type IngressEvent struct {
 	// View is the rendered message the inbox shows; the knowledge base keeps
 	// it with the archived line. Rules and batches never serialize it.
 	View *extproto.MessageView `json:"-"`
+
+	// Cached card text extracted once in buildIngressEvent; unexported so it is
+	// never serialized.
+	cardBody      string
+	cardBodyReady bool
 }
+
+var cardURLRe = regexp.MustCompile(`(?i)https?://[^\s<>()\[\]"']+`)
 
 // cardTextWithURL keeps a visible label alongside its destination.
 func cardTextWithURL(text, rawURL string) string {
@@ -209,6 +217,163 @@ func cardTextWithURL(text, rawURL string) string {
 		return text
 	}
 	return text + " (" + rawURL + ")"
+}
+
+// clipBytesPreserveLines clips plain text (no URLs) to at most maxBytes UTF-8
+// bytes, including the trailing ellipsis.
+func clipBytesPreserveLines(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		return ""
+	}
+	cut := maxBytes - len(ellipsis)
+	for cut > 0 && (s[cut]&0xC0) == 0x80 {
+		cut--
+	}
+	trimmed := strings.TrimRight(s[:cut], " \t\r\n")
+	if trimmed == "" {
+		return ""
+	}
+	return trimmed + ellipsis
+}
+
+// clipLinesPreserveLinks truncates multiline text to at most limit units (runes
+// or UTF-8 bytes) without ever cutting a URL in half. When trailing lines with
+// URLs would be dropped by a plain prefix cut, it reserves up to half of limit
+// so both the beginning of the body and intact links survive.
+func clipLinesPreserveLinks(text string, limit int, measure func(string) int, clipPlain func(string, int) string) string {
+	text = strings.TrimSpace(text)
+	if limit <= 0 || measure(text) <= limit {
+		return text
+	}
+	rawLines := strings.Split(text, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, l := range rawLines {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+
+	used, usedLink, firstOmitted := 0, 0, len(lines)
+	for i, line := range lines {
+		n := measure(line)
+		sep := 0
+		if i > 0 {
+			sep = 1
+		}
+		if used+sep+n > limit {
+			firstOmitted = i
+			break
+		}
+		used += sep + n
+		if cardURLRe.MatchString(line) {
+			usedLink += sep + n
+		}
+	}
+
+	tailBudget := limit/2 - usedLink
+	var tailLinks []string
+	tailSize := 0
+	tailSeen := make(map[string]struct{})
+	tailFromLine := make(map[int]bool)
+	for i := 0; i < firstOmitted; i++ {
+		tailSeen[lines[i]] = struct{}{}
+		for _, u := range cardURLRe.FindAllString(lines[i], -1) {
+			tailSeen[u] = struct{}{}
+		}
+	}
+	tryAddTail := func(entry string) bool {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			return false
+		}
+		if _, dup := tailSeen[entry]; dup {
+			return false
+		}
+		n := measure(entry)
+		sep := 0
+		if len(tailLinks) > 0 {
+			sep = 1
+		}
+		if tailSize+sep+n > tailBudget {
+			return false
+		}
+		tailSeen[entry] = struct{}{}
+		for _, u := range cardURLRe.FindAllString(entry, -1) {
+			tailSeen[u] = struct{}{}
+		}
+		tailLinks = append(tailLinks, entry)
+		tailSize += sep + n
+		return true
+	}
+	if tailBudget > 0 {
+		for i := firstOmitted; i < len(lines); i++ {
+			line := lines[i]
+			if !cardURLRe.MatchString(line) {
+				continue
+			}
+			if tryAddTail(line) {
+				tailFromLine[i] = true
+				continue
+			}
+			for _, u := range cardURLRe.FindAllString(line, -1) {
+				tryAddTail(u)
+			}
+		}
+	}
+
+	bodyBudget := limit
+	if len(tailLinks) > 0 {
+		bodyBudget = limit - tailSize - 1
+	}
+
+	var head []string
+	headSize := 0
+	for i, line := range lines {
+		if tailFromLine[i] {
+			continue
+		}
+		n := measure(line)
+		sep := 0
+		if len(head) > 0 {
+			sep = 1
+		}
+		if headSize+sep+n <= bodyBudget {
+			head = append(head, line)
+			headSize += sep + n
+			continue
+		}
+		rem := bodyBudget - headSize - sep
+		if rem > 0 {
+			if loc := cardURLRe.FindStringIndex(line); loc == nil {
+				if clipped := strings.TrimSpace(clipPlain(line, rem)); clipped != "" {
+					head = append(head, clipped)
+				}
+			} else if len(head) == 0 {
+				before := strings.TrimRight(strings.TrimSpace(line[:loc[0]]), "([<\"' ")
+				if before != "" {
+					if clipped := strings.TrimSpace(clipPlain(before, rem)); clipped != "" {
+						head = append(head, clipped)
+					}
+				}
+			}
+		}
+		break
+	}
+
+	if len(head) == 0 {
+		return strings.Join(tailLinks, "\n")
+	}
+	if len(tailLinks) == 0 {
+		return strings.Join(head, "\n")
+	}
+	return strings.Join(head, "\n") + "\n" + strings.Join(tailLinks, "\n")
 }
 
 // inlineCardSpanText joins plain inline child spans (e.g. text inside a rich
@@ -284,83 +449,82 @@ func extractCardViewText(v *extproto.MessageView, maxChars int) string {
 	if maxChars <= 0 {
 		maxChars = extContextChars
 	}
-	seen := make(map[string]struct{})
+	headerSeen := make(map[string]struct{}, 3)
 	var parts []string
-	totalRunes := 0
-	emit := func(part string) {
-		if totalRunes > maxChars {
-			return
-		}
+	emit := func(part string, isHeader bool) {
 		part = strings.TrimSpace(part)
 		if part == "" {
 			return
 		}
-		if _, ok := seen[part]; ok {
+		if _, dup := headerSeen[part]; dup {
 			return
 		}
-		seen[part] = struct{}{}
-		if len(parts) > 0 {
-			totalRunes++
+		if len(parts) > 0 && parts[len(parts)-1] == part {
+			return
+		}
+		if isHeader {
+			headerSeen[part] = struct{}{}
 		}
 		parts = append(parts, part)
-		totalRunes += utf8.RuneCountInString(part)
 	}
-	emit(v.Title)
-	emit(v.Subtitle)
-	emit(v.URL)
+	emit(v.Title, true)
+	emit(v.Subtitle, true)
+	emit(v.URL, true)
 
+	visited := 0
 	var walk func([]extproto.MessageNode, int)
 	walk = func(nodes []extproto.MessageNode, depth int) {
-		if depth > watchCardViewMaxDepth || totalRunes > maxChars {
+		if depth > watchCardViewMaxDepth || visited >= watchCardViewMaxNodes {
 			return
 		}
 		for _, n := range nodes {
-			if totalRunes > maxChars {
+			if visited >= watchCardViewMaxNodes {
 				return
 			}
+			visited++
 			switch n.Kind {
 			case "rule", "image", "image-grid":
 				continue
 			case "emoji", "video", "file", "audio":
-				emit(n.Text)
+				emit(n.Text, false)
 			case "paragraph":
-				emit(n.Text)
+				emit(n.Text, false)
 				if depth == watchCardViewMaxDepth {
 					continue
 				}
 				if line, ok := inlineCardParagraph(n.Children); ok {
-					emit(line)
+					emit(line, false)
 					continue
 				}
 			case "overflow":
 				for _, opt := range n.Options {
-					emit(cardTextWithURL(opt.Text, opt.URL))
+					emit(cardTextWithURL(opt.Text, opt.URL), false)
 				}
 				continue
 			case "panel":
 				if len(n.Children) > 0 {
-					emit(n.Text)
+					emit(n.Text, false)
 					walk(n.Children, depth+1)
-					emit(n.URL)
+					emit(n.URL, false)
 					continue
 				}
-				emit(cardTextWithURL(n.Text, n.URL))
+				emit(cardTextWithURL(n.Text, n.URL), false)
 			case "link":
 				if depth < watchCardViewMaxDepth && strings.TrimSpace(n.Text) == "" && len(n.Children) > 0 {
 					if label, ok := inlineCardSpanText(n.Children); ok && label != "" {
-						emit(cardTextWithURL(label, n.URL))
+						emit(cardTextWithURL(label, n.URL), false)
 						continue
 					}
 				}
-				emit(cardTextWithURL(n.Text, n.URL))
+				emit(cardTextWithURL(n.Text, n.URL), false)
 			default:
-				emit(cardTextWithURL(n.Text, n.URL))
+				emit(cardTextWithURL(n.Text, n.URL), false)
 			}
 			walk(n.Children, depth+1)
 		}
 	}
 	walk(v.Nodes, 1)
-	return clipRunesPreserveLines(strings.Join(parts, "\n"), maxChars)
+	return clipLinesPreserveLinks(strings.Join(parts, "\n"), maxChars, utf8.RuneCountInString, clipRunesPreserveLines)
 }
 
 func ingressEventBody(ev IngressEvent) string {
@@ -368,7 +532,12 @@ func ingressEventBody(ev IngressEvent) string {
 	if base == "" {
 		base = strings.TrimSpace(ev.Preview)
 	}
-	cardText := extractCardViewText(ev.View, extContextChars)
+	var cardText string
+	if ev.cardBodyReady {
+		cardText = ev.cardBody
+	} else if ev.View != nil && ev.View.Kind == "card" {
+		cardText = extractCardViewText(ev.View, extContextChars)
+	}
 	if cardText == "" {
 		return base
 	}
@@ -378,7 +547,7 @@ func ingressEventBody(ev IngressEvent) string {
 		(plainBase != "" && strings.Contains(cardText, plainBase)) {
 		return cardText
 	}
-	return clipRunesPreserveLines(base+"\n"+cardText, extContextChars)
+	return clipLinesPreserveLinks(base+"\n"+cardText, extContextChars, utf8.RuneCountInString, clipRunesPreserveLines)
 }
 
 // persistedIngressEvent snapshots card text before serializing an IngressEvent
@@ -387,6 +556,8 @@ func persistedIngressEvent(ev IngressEvent) IngressEvent {
 	if ev.View != nil && ev.View.Kind == "card" {
 		ev.Text = ingressEventBody(ev)
 		ev.View = nil
+		ev.cardBody = ""
+		ev.cardBodyReady = false
 	}
 	return ev
 }
@@ -710,7 +881,15 @@ func (f WatchFilter) matches(ev IngressEvent, compiled *regexp.Regexp) bool {
 	if len(f.Keywords) == 0 && f.Regex == "" {
 		return true
 	}
-	body := ingressEventBody(ev)
+	var body string
+	if ev.View != nil && ev.View.Kind == "card" {
+		body = ingressEventBody(ev)
+	} else {
+		body = ev.Text
+		if strings.TrimSpace(body) == "" {
+			body = ev.Preview
+		}
+	}
 	if len(f.Keywords) > 0 {
 		lower := strings.ToLower(body)
 		matched := false
@@ -1067,6 +1246,10 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		ev.Files = slices.Clone(in.Files)
 		ev.Images = slices.Clone(in.Images)
 		ev.Unsupported = slices.Clone(in.Unsupported)
+	}
+	if ev.View != nil && ev.View.Kind == "card" {
+		ev.cardBody = extractCardViewText(ev.View, extContextChars)
+		ev.cardBodyReady = true
 	}
 	ev.InboxHref = inboxHrefForEvent(ev)
 	return ev

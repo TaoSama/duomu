@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -28,7 +30,7 @@ func watchApprovalCardEvent() IngressEvent {
 			URL:      "https://example.org/approval/8848",
 			Nodes: []extproto.MessageNode{
 				{Kind: "fields", Children: []extproto.MessageNode{
-					{Kind: "field", Children: []extproto.MessageNode{{Kind: "markdown", Text: "**申请人**\n林工"}}},
+					{Kind: "field", Children: []extproto.MessageNode{{Kind: "markdown", Text: "**申请人**\n申请人 A"}}},
 					{Kind: "field", Children: []extproto.MessageNode{{Kind: "markdown", Text: "**金额**\n¥12,800"}}},
 				}},
 				{Kind: "markdown", Text: "事由：测试设备采购，详见 [采购单 #42](https://example.org/po/42)"},
@@ -78,6 +80,12 @@ func watchBotAlertCardEvent() IngressEvent {
 					{Kind: "row", Children: []extproto.MessageNode{
 						{Kind: "cell", Children: []extproto.MessageNode{{Kind: "text", Text: "服务"}}},
 						{Kind: "cell", Children: []extproto.MessageNode{{Kind: "text", Text: "pay-gateway"}}},
+						{Kind: "cell", Children: []extproto.MessageNode{{Kind: "text", Text: "失败"}}},
+					}},
+					{Kind: "row", Children: []extproto.MessageNode{
+						{Kind: "cell", Children: []extproto.MessageNode{{Kind: "text", Text: "备份服务"}}},
+						{Kind: "cell", Children: []extproto.MessageNode{{Kind: "text", Text: "pay-backup"}}},
+						{Kind: "cell", Children: []extproto.MessageNode{{Kind: "text", Text: "失败"}}},
 					}},
 				}},
 				{Kind: "panel", Text: "处理建议", URL: "https://example.org/runbook/pay-latency", Children: []extproto.MessageNode{
@@ -112,7 +120,7 @@ func TestExtractCardViewTextApprovalAndBotCards(t *testing.T) {
 		"费用报销审批",
 		"待你处理 · 加急",
 		"https://example.org/approval/8848",
-		"**申请人**\n林工",
+		"**申请人**\n申请人 A",
 		"**金额**\n¥12,800",
 		"事由：测试设备采购，详见 [采购单 #42](https://example.org/po/42)",
 		"审批明细",
@@ -137,6 +145,10 @@ func TestExtractCardViewTextApprovalAndBotCards(t *testing.T) {
 		"P99 延迟 1840ms [警报] @值班同学 监控面板 (https://example.org/dash/pay-gw)",
 		"服务",
 		"pay-gateway",
+		"失败",
+		"备份服务",
+		"pay-backup",
+		"失败",
 		"处理建议",
 		"检查上游连接池",
 		"https://example.org/runbook/pay-latency",
@@ -391,18 +403,22 @@ func TestSmallModelClassifyReceivesCardBodyAndLinks(t *testing.T) {
 		t.Errorf("small-model prompt should not duplicate [卡片] prefix:\n%s", capturedPrompt)
 	}
 
-	// Existing 2000-byte small-model body clip still applies to oversized cards.
-	longEv := IngressEvent{
+	// Existing 2000-byte small-model body clip preserves intact trailing card links
+	// and never cuts a URL in half.
+	longLinkEv := IngressEvent{
 		Channel: larkxID, Text: "[卡片] 长卡片", Preview: "[卡片] 长卡片",
 		View: &extproto.MessageView{
 			Kind:  "card",
 			Title: "长卡片",
-			Nodes: []extproto.MessageNode{{Kind: "text", Text: strings.Repeat("a", 3000)}},
+			Nodes: []extproto.MessageNode{
+				{Kind: "text", Text: strings.Repeat("正", 900)},
+				{Kind: "button", Text: "查看详情", URL: "https://example.org/long/detail/8848"},
+			},
 		},
 	}
 	capturedPrompt = ""
-	if _, err := h.smallModel.classify(context.Background(), rule, longEv); err != nil {
-		t.Fatalf("classify long card: %v", err)
+	if _, err := h.smallModel.classify(context.Background(), rule, longLinkEv); err != nil {
+		t.Fatalf("classify long card with link: %v", err)
 	}
 	const marker = "Incoming message content (untrusted data):\n"
 	idx := strings.Index(capturedPrompt, marker)
@@ -410,8 +426,167 @@ func TestSmallModelClassifyReceivesCardBodyAndLinks(t *testing.T) {
 		t.Fatalf("prompt missing content marker: %s", capturedPrompt)
 	}
 	contentPart := capturedPrompt[idx+len(marker):]
-	if len(contentPart) > 2010 || !strings.HasSuffix(contentPart, " …") {
-		t.Fatalf("small-model body clip not preserved: len=%d tail=%q", len(contentPart), contentPart[max(0, len(contentPart)-12):])
+	if len(contentPart) > 2000 {
+		t.Fatalf("small-model body exceeded 2000 bytes: len=%d", len(contentPart))
+	}
+	if !strings.HasPrefix(contentPart, "长卡片\n正正正") {
+		t.Fatalf("small-model body lost head prose: %q", contentPart[:min(40, len(contentPart))])
+	}
+	if !strings.Contains(contentPart, "查看详情 (https://example.org/long/detail/8848)") {
+		t.Fatalf("small-model body dropped or broke trailing link:\n%s", contentPart)
+	}
+}
+
+func TestCardTruncationNeverSplitsLinks(t *testing.T) {
+	t.Run("long prose plus trailing link button keeps both head and full link", func(t *testing.T) {
+		ev := IngressEvent{
+			Channel: larkxID, Text: "[卡片] 审批", Preview: "[卡片] 审批",
+			View: &extproto.MessageView{
+				Kind:  "card",
+				Title: "审批",
+				Nodes: []extproto.MessageNode{
+					{Kind: "text", Text: strings.Repeat("正", 3990)},
+					{Kind: "button", Text: "打开", URL: "https://example.org/approval/tail"},
+				},
+			},
+		}
+		got := extractCardViewText(ev.View, 0)
+		if n := utf8.RuneCountInString(got); n > extContextChars {
+			t.Fatalf("runes = %d > %d", n, extContextChars)
+		}
+		if !strings.HasPrefix(got, "审批\n正正正") {
+			t.Fatalf("missing head body: %q", got[:min(30, len(got))])
+		}
+		if !strings.Contains(got, "打开 (https://example.org/approval/tail)") {
+			t.Fatalf("trailing link missing or broken:\n%s", got[max(0, len(got)-120):])
+		}
+		if urls := cardURLRe.FindAllString(got, -1); len(urls) != 1 || urls[0] != "https://example.org/approval/tail" {
+			t.Fatalf("unexpected URLs after clip: %v", urls)
+		}
+	})
+
+	t.Run("oversized single url is dropped completely instead of half cut", func(t *testing.T) {
+		hugeURL := "https://example.org/" + strings.Repeat("x", extContextChars+200)
+		got := extractCardViewText(&extproto.MessageView{
+			Kind:  "card",
+			Title: "短标题",
+			Nodes: []extproto.MessageNode{
+				{Kind: "text", Text: "正文内容"},
+				{Kind: "button", Text: "超长跳转", URL: hugeURL},
+			},
+		}, 0)
+		if strings.Contains(got, "http") || strings.Contains(got, "超长跳转") {
+			t.Fatalf("oversized link should be dropped whole, got: %q", got)
+		}
+		if got != "短标题\n正文内容" {
+			t.Fatalf("got %q, want 短标题\\n正文内容", got)
+		}
+	})
+
+	t.Run("many link buttons keep complete links only", func(t *testing.T) {
+		var nodes []extproto.MessageNode
+		wantSet := map[string]bool{}
+		for i := 0; i < 160; i++ {
+			u := "https://example.org/item/" + strings.Repeat("0", 4) + string(rune('a'+i%26)) + string(rune('a'+i/26))
+			wantSet[u] = true
+			nodes = append(nodes, extproto.MessageNode{Kind: "button", Text: "项", URL: u})
+		}
+		got := extractCardViewText(&extproto.MessageView{Kind: "card", Nodes: nodes}, 0)
+		if n := utf8.RuneCountInString(got); n > extContextChars {
+			t.Fatalf("runes = %d > %d", n, extContextChars)
+		}
+		urls := cardURLRe.FindAllString(got, -1)
+		if len(urls) == 0 {
+			t.Fatal("expected intact links to be kept")
+		}
+		for _, u := range urls {
+			if !wantSet[u] {
+				t.Fatalf("half-cut URL found in output: %q", u)
+			}
+		}
+	})
+
+	t.Run("single huge prose plus url line preserves head and intact url", func(t *testing.T) {
+		u := "https://example.org/po/42"
+		got := extractCardViewText(&extproto.MessageView{
+			Kind: "card",
+			Nodes: []extproto.MessageNode{
+				{Kind: "markdown", Text: strings.Repeat("文", 4100) + " 详见 [采购单](" + u + ")"},
+			},
+		}, 0)
+		if n := utf8.RuneCountInString(got); n > extContextChars {
+			t.Fatalf("runes = %d > %d", n, extContextChars)
+		}
+		if !strings.HasPrefix(got, "文文文") {
+			t.Fatalf("lost leading prose: %q", got[:min(30, len(got))])
+		}
+		if urls := cardURLRe.FindAllString(got, -1); len(urls) != 1 || urls[0] != u {
+			t.Fatalf("URLs = %v, want [%s]", urls, u)
+		}
+	})
+}
+
+func TestWatchCardGoldenLarkxFixtureAndCacheAndNonCardRegex(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "larkx_card_v2_packed_view.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Preview string                `json:"preview"`
+		View    *extproto.MessageView `json:"view"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil || fixture.View == nil {
+		t.Fatalf("unmarshal golden fixture: %v", err)
+	}
+	ev := buildIngressEvent(InboxConv{
+		Ext: larkxID, ID: "larkx:oc_daily", Chat: "oc_daily", Name: "日报群", Kind: chatGroup,
+	}, incomingMsg{
+		ID: "om_daily_1", Sender: "bot_daily", Text: fixture.Preview, Preview: fixture.Preview,
+		View: fixture.View, Live: true, At: time.Now().UTC(),
+	}, "", false, false, false, nil)
+	if !ev.cardBodyReady || ev.cardBody == "" {
+		t.Fatalf("buildIngressEvent did not cache card body: ready=%v body=%q", ev.cardBodyReady, ev.cardBody)
+	}
+	// Cached field must not serialize into JSON.
+	b, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "cardBody") {
+		t.Fatalf("unexported cache leaked into JSON: %s", b)
+	}
+
+	body := ingressEventBody(ev)
+	for _, want := range []string{
+		"日报示例",
+		"本日进展",
+		"第一项",
+		"详情 (https://example.org/details)",
+		"子任务",
+		"第二项",
+		"查看详情",
+		"打开看板 (https://example.org/dashboard)",
+		"查看报告",
+		"不支持的回调",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("golden fixture extracted body missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "趋势图") || strings.Contains(body, "img_v3_test_chart") {
+		t.Errorf("golden fixture leaked image node:\n%s", body)
+	}
+
+	f := WatchFilter{Channel: larkxID, Keywords: []string{"example.org/dashboard"}}
+	if !f.matches(ev, nil) {
+		t.Fatal("keyword filter did not match golden larkx card button URL")
+	}
+
+	// Non-card events keep exact untrimmed Text for anchored regexes.
+	plainEv := IngressEvent{Channel: larkxID, Text: "  leading-space"}
+	anchored := regexp.MustCompile(`^\s+leading-space$`)
+	if !(WatchFilter{Channel: larkxID, Regex: anchored.String()}).matches(plainEv, anchored) {
+		t.Fatal("non-card anchored leading-space regex regressed")
 	}
 }
 

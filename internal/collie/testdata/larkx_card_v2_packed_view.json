@@ -1,0 +1,147 @@
+{
+  "preview": "[卡片] 日报示例",
+  "view": {
+    "kind": "card",
+    "title": "日报示例",
+    "subtitle": "",
+    "tone": "turquoise",
+    "url": "",
+    "nodes": [
+      {
+        "kind": "panel",
+        "children": [
+          {
+            "kind": "paragraph",
+            "children": [
+              {
+                "kind": "text",
+                "text": "本日进展",
+                "tone": "bold"
+              }
+            ]
+          },
+          {
+            "kind": "list",
+            "children": [
+              {
+                "kind": "item",
+                "children": [
+                  {
+                    "kind": "text",
+                    "text": "第一项 "
+                  },
+                  {
+                    "kind": "link",
+                    "text": "详情",
+                    "url": "https://example.org/details"
+                  },
+                  {
+                    "kind": "ordered",
+                    "children": [
+                      {
+                        "kind": "item",
+                        "children": [
+                          {
+                            "kind": "text",
+                            "text": "子任务"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "kind": "item",
+                "children": [
+                  {
+                    "kind": "text",
+                    "text": "第二项"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "background": "blue-50",
+        "border": "blue-200"
+      },
+      {
+        "kind": "disclosure",
+        "text": "查看详情",
+        "children": [
+          {
+            "kind": "image",
+            "text": "趋势图",
+            "key": "img_v3_test_chart"
+          }
+        ],
+        "expanded_title": "收起详情",
+        "layout": "right",
+        "background": "grey-50",
+        "border": "grey-200"
+      },
+      {
+        "kind": "columns",
+        "children": [
+          {
+            "kind": "group",
+            "children": [
+              {
+                "kind": "button",
+                "text": "打开看板",
+                "url": "https://example.org/dashboard",
+                "tone": "primary",
+                "layout": "fill"
+              }
+            ],
+            "layout": "weighted",
+            "weight": 2
+          },
+          {
+            "kind": "group",
+            "children": [
+              {
+                "kind": "button",
+                "text": "查看报告",
+                "action": "sample-report"
+              }
+            ],
+            "layout": "weighted",
+            "weight": 1
+          }
+        ],
+        "layout": "stretch"
+      },
+      {
+        "kind": "select",
+        "action": "sample-mute",
+        "value": "0",
+        "placeholder": "forbidden",
+        "options": [
+          {
+            "text": "静默 12 小时",
+            "value": "43200",
+            "disabled": false
+          },
+          {
+            "text": "取消静默",
+            "value": "0",
+            "disabled": false
+          },
+          {
+            "text": "静默 24 小时",
+            "value": "86400",
+            "disabled": true
+          }
+        ],
+        "confirm_title": "确认设置静默？"
+      },
+      {
+        "kind": "button",
+        "text": "不支持的回调",
+        "disabled": true
+      }
+    ]
+  }
+}
