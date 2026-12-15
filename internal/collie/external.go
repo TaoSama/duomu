@@ -427,13 +427,14 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 		}
 	}
 	forgetLaunches(ps)
+	// Hide nested agy processes spawned inside a worker's herdr pane (e.g. an
+	// interactive review child or a print run before raw_summary is flushed).
 	if len(herdrAgyChildren) > 0 {
 		match := s.agyTranscriptMatcher()
-		for _, p := range herdrAgyChildren {
-			if sess, _, _ := matchingWritableTranscript(p.pid, children[p.pid], match); sess != "" && !s.headless.running(sess) {
-				listed[sess] = nil
-			}
-		}
+		recordHerdrAgyListed(herdrAgyChildren, children, listed, func(pid int, kids []int) string {
+			sess, _, _ := matchingWritableTranscript(pid, kids, match)
+			return sess
+		})
 	}
 	desktopRegs := filterExternalClaudeRegs(ps, regs, listed, s.headless.running)
 	list = append(list, s.desktopSessions(desktopRegs, listed, now)...)
@@ -971,6 +972,17 @@ func hasAgentAncestor(ps map[int]*proc, p *proc) bool {
 		cur = ps[cur.ppid]
 	}
 	return false
+}
+
+func recordHerdrAgyListed(herdrAgy []*proc, children map[int][]int, listed map[string]*External, resolve func(pid int, kids []int) string) {
+	for _, p := range herdrAgy {
+		if p == nil {
+			continue
+		}
+		if sess := resolve(p.pid, children[p.pid]); sess != "" {
+			listed[sess] = nil
+		}
+	}
 }
 
 // filterExternalClaudeRegs drops live Claude registrations that belong to

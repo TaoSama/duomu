@@ -437,9 +437,14 @@ func TestAgyDesktopRowsSkipPrintModeBeforeCap(t *testing.T) {
 	}
 
 	s := &Server{home: home}
+	// Mark one print-mode row as actively running a Collie headless turn so the
+	// !s.headless.running(id) guard is also exercised.
+	s.headless.mu.Lock()
+	s.headless.slots = map[string]*headlessSlot{"print-agy-00": {running: true}}
+	s.headless.mu.Unlock()
 	rows := s.agyDesktopRows()
-	if len(rows) != 2 || rows[0].session != "user-interactive" || rows[1].session != "user-legacy-null" {
-		t.Fatalf("agyDesktopRows = %+v, want user-interactive and user-legacy-null only", rows)
+	if len(rows) != 3 || rows[0].session != "print-agy-00" || rows[1].session != "user-interactive" || rows[2].session != "user-legacy-null" {
+		t.Fatalf("agyDesktopRows = %+v, want print-agy-00 (active headless), user-interactive and user-legacy-null", rows)
 	}
 }
 
@@ -463,5 +468,70 @@ func TestHasAgentAncestor(t *testing.T) {
 	}
 	if !hasAgentAncestor(ps, ps[22]) {
 		t.Error("child agy under claude worker must report an agent ancestor")
+	}
+}
+
+func TestRecordHerdrAgyListedHidesNestedChildFromDesktopSessions(t *testing.T) {
+	home := t.TempDir()
+	cliHome := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(cliHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(cliHome, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		title TEXT,
+		preview TEXT,
+		workspace_uris TEXT,
+		status TEXT,
+		not_fully_idle INTEGER,
+		last_modified_time TEXT,
+		last_user_input_time TEXT,
+		nesting_depth INTEGER,
+		killed INTEGER,
+		step_count INTEGER,
+		source TEXT,
+		raw_summary BLOB
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		nestedID = "50000000-0000-0000-0000-000000000001"
+		userID   = "50000000-0000-0000-0000-000000000002"
+	)
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, id := range []string{nestedID, userID} {
+		p := filepath.Join(cliHome, "brain", id, agyTranscriptRelPath)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(`{"type":"USER_INPUT","content":"<USER_REQUEST>\nhello\n</USER_REQUEST>"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES (?, ?, '', '["file:///work"]', 'CASCADE_RUN_STATUS_RUNNING', 0, ?, ?, 0, 0, 3, '', ?)`,
+			id, "Task "+id, now, now, makeAgyRawSummary(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listed := map[string]*External{}
+	herdrAgy := []*proc{{pid: 42, ppid: 41, name: "agy"}}
+	recordHerdrAgyListed(herdrAgy, map[int][]int{42: {43}}, listed, func(pid int, kids []int) string {
+		if pid == 42 && len(kids) == 1 && kids[0] == 43 {
+			return nestedID
+		}
+		return ""
+	})
+
+	forgetDesktopRows()
+	defer forgetDesktopRows()
+	s := &Server{home: home}
+	got := s.desktopSessions(nil, listed, time.Now())
+	if len(got) != 1 || got[0].Session != userID {
+		t.Fatalf("desktopSessions = %+v, want only external user session %s", got, userID)
 	}
 }

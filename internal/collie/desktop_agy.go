@@ -171,99 +171,34 @@ func agySurface(source string) string {
 }
 
 // agyRawSummaryPrintMode reports whether an Antigravity conversation summary
-// blob marks a non-interactive print-mode (`agy -p`) run: field 17 (trajectory
-// metadata submessage) carries field 25 == 2 for print mode (1 for interactive).
+// blob marks a session created in non-interactive print mode (`agy -p`):
+// field 17 (trajectory metadata submessage) carries immutable creation mode
+// in field 25 (1 = interactive, preserved across headless `--conversation -p`
+// follow-ups; 2 = print mode).
 func agyRawSummaryPrintMode(raw []byte) bool {
-	meta, ok := protoBytesField(raw, 17)
-	if !ok {
-		return false
+	var meta []byte
+	for len(raw) > 0 {
+		num, wire, val, size, err := agySnapshotField(raw)
+		if err != nil {
+			return false
+		}
+		if num == 17 && wire == 2 {
+			meta = val
+			break
+		}
+		raw = raw[size:]
 	}
-	mode, ok := protoVarintField(meta, 25)
-	return ok && mode == 2
-}
-
-func protoBytesField(b []byte, want uint64) ([]byte, bool) {
-	for len(b) > 0 {
-		tag, n := binary.Uvarint(b)
-		if n <= 0 {
-			return nil, false
+	for len(meta) > 0 {
+		num, wire, _, size, err := agySnapshotField(meta)
+		if err != nil {
+			return false
 		}
-		b = b[n:]
-		field, wire := tag>>3, tag&7
-		if wire == 2 {
-			ln, lnN := binary.Uvarint(b)
-			if lnN <= 0 || ln > uint64(len(b)-lnN) {
-				return nil, false
-			}
-			chunk := b[lnN : lnN+int(ln)]
-			if field == want {
-				return chunk, true
-			}
-			b = b[lnN+int(ln):]
-			continue
+		if num == 25 && wire == 0 {
+			_, head := binary.Uvarint(meta)
+			mode, n := binary.Uvarint(meta[head:size])
+			return n > 0 && mode == 2
 		}
-		rest, ok := skipProtoField(b, wire)
-		if !ok {
-			return nil, false
-		}
-		b = rest
+		meta = meta[size:]
 	}
-	return nil, false
-}
-
-func protoVarintField(b []byte, want uint64) (uint64, bool) {
-	for len(b) > 0 {
-		tag, n := binary.Uvarint(b)
-		if n <= 0 {
-			return 0, false
-		}
-		b = b[n:]
-		field, wire := tag>>3, tag&7
-		if wire == 0 {
-			v, vn := binary.Uvarint(b)
-			if vn <= 0 {
-				return 0, false
-			}
-			if field == want {
-				return v, true
-			}
-			b = b[vn:]
-			continue
-		}
-		rest, ok := skipProtoField(b, wire)
-		if !ok {
-			return 0, false
-		}
-		b = rest
-	}
-	return 0, false
-}
-
-func skipProtoField(b []byte, wire uint64) ([]byte, bool) {
-	switch wire {
-	case 0:
-		_, n := binary.Uvarint(b)
-		if n <= 0 {
-			return nil, false
-		}
-		return b[n:], true
-	case 1:
-		if len(b) < 8 {
-			return nil, false
-		}
-		return b[8:], true
-	case 2:
-		ln, n := binary.Uvarint(b)
-		if n <= 0 || ln > uint64(len(b)-n) {
-			return nil, false
-		}
-		return b[n+int(ln):], true
-	case 5:
-		if len(b) < 4 {
-			return nil, false
-		}
-		return b[4:], true
-	default:
-		return nil, false
-	}
+	return false
 }
