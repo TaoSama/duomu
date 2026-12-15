@@ -26,6 +26,7 @@ collieApp.register(function* (shared) {
     get gutterDigits() { return gutterDigits; },
     get renderHTMLFile() { return renderHTMLFile; },
     get renderStructuredFile() { return renderStructuredFile; },
+    get stopFileMedia() { return stopFileMedia; },
     get openDeliveryPR() { return openDeliveryPR; },
     get openDeliveryDiff() { return openDeliveryDiff; },
     get openInboxFile() { return openInboxFile; },
@@ -540,41 +541,9 @@ collieApp.register(function* (shared) {
     });
     const openBrowserTitle = globalThis.CollieI18n?.t("reader.openInBrowser") ?? "在浏览器中打开";
     const ctl = fileAbort = new AbortController();
-    const isStreamCandidate = kind === "video" || kind === "audio" ||
-      shared.VIDEO_EXT.test(displayName) || shared.AUDIO_EXT.test(displayName) || shared.PDF_EXT.test(displayName);
     const isStructuredCandidate = kind === "file" && shared.STRUCTURED_EXT.test(displayName);
     let res;
     try {
-      if (isStreamCandidate) {
-        const head = await fetch(inlineURL, { method: "HEAD", credentials: "same-origin", signal: ctl.signal });
-        if (seq !== fileSeq) return;
-        if (!head.ok) {
-          const canDownload = head.status !== 403 && head.status !== 410 && head.status !== 413;
-          syncFileBar("fv", { downloadable: canDownload });
-          body.innerHTML = `<p class="fv-note">${(0, shared.esc)(inboxStatusMessage(head.status))}</p>`;
-          return;
-        }
-        const hSize = Number(head.headers.get("X-File-Size")) || cur.size;
-        cur.size = hSize;
-        updatePath(hSize);
-        const hCat = head.headers.get("X-File-Kind") || "";
-        const hCT = (head.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
-        if (hCat === "video" || hCT.startsWith("video/")) {
-          syncFileBar("fv", { langLabel: "VIDEO", downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
-          renderVideoFile(body, inlineURL, { name: displayName, poster });
-          return;
-        }
-        if (hCat === "audio" || hCT.startsWith("audio/")) {
-          syncFileBar("fv", { langLabel: "AUDIO", downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
-          renderAudioFile(body, inlineURL, { name: displayName, duration, transcript });
-          return;
-        }
-        if (hCat === "pdf" || hCT === "application/pdf") {
-          syncFileBar("fv", { langLabel: "PDF", downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
-          renderPDFFile(body, inlineURL, { name: displayName, openURL: inlineURL });
-          return;
-        }
-      }
       if (isStructuredCandidate) {
         const sRes = await fetch(inboxMediaURLWith(url, "structured=1"), { credentials: "same-origin", signal: ctl.signal });
         if (seq !== fileSeq) return;
@@ -607,6 +576,41 @@ collieApp.register(function* (shared) {
           body.innerHTML = `<p class="fv-note">${(0, shared.esc)(errObj.error || (globalThis.CollieI18n?.t("reader.notText", { tooBig: "", canDl: globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）" }) ?? "这个文件没法在这里预览（可点右上角下载原件）。"))}</p>`;
           return;
         }
+      }
+      // HEAD preflight validates access, populates the hub disk cache once, and
+      // avoids downloading unpreviewable binaries (or 100 MB media) into JS RAM.
+      const head = await fetch(inlineURL, { method: "HEAD", credentials: "same-origin", signal: ctl.signal });
+      if (seq !== fileSeq) return;
+      if (!head.ok) {
+        const canDownload = head.status !== 403 && head.status !== 410 && head.status !== 413;
+        syncFileBar("fv", { downloadable: canDownload });
+        body.innerHTML = `<p class="fv-note">${(0, shared.esc)(inboxStatusMessage(head.status))}</p>`;
+        return;
+      }
+      const hSize = Number(head.headers.get("X-File-Size")) || cur.size;
+      if (hSize > 0) { cur.size = hSize; updatePath(hSize); }
+      const hCat = head.headers.get("X-File-Kind") || "";
+      const hCT = (head.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+      if (hCat === "video" || hCT.startsWith("video/")) {
+        syncFileBar("fv", { langLabel: "VIDEO", downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
+        renderVideoFile(body, inlineURL, { name: displayName, poster });
+        return;
+      }
+      if (hCat === "audio" || hCT.startsWith("audio/")) {
+        syncFileBar("fv", { langLabel: "AUDIO", downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
+        renderAudioFile(body, inlineURL, { name: displayName, duration, transcript });
+        return;
+      }
+      if (hCat === "pdf" || hCT === "application/pdf") {
+        syncFileBar("fv", { langLabel: "PDF", downloadable: true, wideHref: inlineURL, wideTitle: openBrowserTitle });
+        renderPDFFile(body, inlineURL, { name: displayName, openURL: inlineURL });
+        return;
+      }
+      if (hCat === "binary") {
+        syncFileBar("fv", { downloadable: true });
+        const canDlPart = globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）";
+        body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.notText", { tooBig: "", canDl: canDlPart }) ?? `这个文件不是文本，没法在这里预览${canDlPart}。`}</p>`;
+        return;
       }
       res = await fetch(inlineURL, { credentials: "same-origin", signal: ctl.signal });
     } catch (err) {

@@ -339,3 +339,24 @@ func TestInboxMediaDiskCacheAndStructuredPreview(t *testing.T) {
 		t.Fatalf("expected 502 for escaped path, got %d", w4.Code)
 	}
 }
+
+func TestValidateRemoteExtMediaPath(t *testing.T) {
+	hex64 := strings.Repeat("a", 64)
+	valid := "/home/user/.collie/ext/larkx/data/media-cache/" + hex64
+	if err := validateRemoteExtMediaPath("larkx", valid); err != nil {
+		t.Fatalf("expected valid path to pass, got %v", err)
+	}
+	bad := []string{
+		"/home/user/.collie/node.json",
+		"/home/user/.collie/ext/larkx/data/media-cache/../../../node.json",
+		"/home/user/.collie/ext/other/data/media-cache/" + hex64,
+		"/home/user/.collie/ext/larkx/data/media-cache/not-a-sha256",
+		"relative/larkx/data/media-cache/" + hex64,
+		"/etc/passwd",
+	}
+	for _, p := range bad {
+		if err := validateRemoteExtMediaPath("larkx", p); err == nil {
+			t.Fatalf("expected remote path %q to be rejected", p)
+		}
+	}
+}

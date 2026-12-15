@@ -12,7 +12,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func buildTestZip(t *testing.T, entries map[string]string) []byte {
@@ -296,5 +298,46 @@ func TestStructuredPreviewErrorsAndReadFileAPI(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
 	if got.Kind != "archive" || len(got.Entries) != 1 || got.Entries[0].Path != "hello.txt" {
 		t.Fatalf("unexpected readFile structured result: %+v", got)
+	}
+}
+
+func TestStructuredPreviewXLSXStreamingAndSharedStringsGuard(t *testing.T) {
+	// Streaming reader truncates >500 rows cleanly without unmarshaling the whole sheet.
+	var rows strings.Builder
+	rows.WriteString(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`)
+	for r := 1; r <= 650; r++ {
+		fmt.Fprintf(&rows, `<row r="%d"><c r="A%d"><v>%d</v></c></row>`, r, r, r)
+	}
+	rows.WriteString(`</sheetData></worksheet>`)
+	rawXlsx := buildTestZip(t, map[string]string{
+		"xl/worksheets/sheet1.xml": rows.String(),
+	})
+	w := httptest.NewRecorder()
+	serveStructuredPreview(w, nil, rawXlsx, int64(len(rawXlsx)), "large.xlsx")
+	if w.Code != http.StatusOK {
+		t.Fatalf("large xlsx code=%d body=%s", w.Code, w.Body.String())
+	}
+	var got structuredPreview
+	_ = json.Unmarshal(w.Body.Bytes(), &got)
+	if !got.Truncated || len(got.Sheets) != 1 || !got.Sheets[0].Truncated || len(got.Sheets[0].Rows) != sheetPreviewMaxRows || got.Sheets[0].Rows[499][0] != "500" {
+		t.Fatalf("expected streaming 500-row truncation, got trunc=%v rows=%d", got.Truncated, len(got.Sheets[0].Rows))
+	}
+
+	// Corrupt sharedStrings.xml fails explicitly rather than leaving string cells blank.
+	corruptXlsx := buildTestZip(t, map[string]string{
+		"xl/sharedStrings.xml":     `<sst><si><t>broken`,
+		"xl/worksheets/sheet1.xml": `<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>`,
+	})
+	w = httptest.NewRecorder()
+	serveStructuredPreview(w, nil, corruptXlsx, int64(len(corruptXlsx)), "corrupt.xlsx")
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for corrupt sharedStrings.xml, got %d", w.Code)
+	}
+
+	// trimUTF8 never splits multi-byte runes.
+	s := "你好世界"
+	cut := trimUTF8(s, 5)
+	if !utf8.ValidString(cut) || cut != "你" {
+		t.Fatalf("trimUTF8(%q, 5) = %q, want valid UTF-8 %q", s, cut, "你")
 	}
 }

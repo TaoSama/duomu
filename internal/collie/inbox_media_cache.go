@@ -11,7 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +23,13 @@ import (
 )
 
 const (
-	inboxMediaStreamMost = 100 << 20
-	inboxMediaCacheTTL   = 24 * time.Hour
-	inboxMediaShards     = 16
+	inboxMediaStreamMost    = 100 << 20
+	inboxMediaCacheTTL      = 24 * time.Hour
+	inboxMediaCacheMaxBytes = 512 << 20
+	inboxMediaShards        = 16
 )
+
+var inboxMediaCacheHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 var inboxMediaMu [inboxMediaShards]sync.Mutex
 
@@ -115,7 +121,7 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 				return nil, nil, "", http.StatusBadGateway, err.Error()
 			}
 		} else {
-			if err := s.stageRemoteExtMedia(ctx, machine, blob.Path, cachePath); err != nil {
+			if err := s.stageRemoteExtMedia(ctx, c.Ext, machine, blob.Path, cachePath); err != nil {
 				return nil, nil, "", http.StatusBadGateway, err.Error()
 			}
 		}
@@ -190,7 +196,40 @@ func (s *Server) stageLocalExtMedia(extID, extPath, cachePath string) error {
 	return writeCacheStream(src, cachePath)
 }
 
-func (s *Server) stageRemoteExtMedia(ctx context.Context, machine, remotePath, cachePath string) error {
+// validateRemoteExtMediaPath confines a remote node extension media path to
+// .../<extID>/data/media-cache/<64-hex-sha256>, preventing an extension on a
+// remote node from asking the hub to fetch arbitrary files via /api/file.
+func validateRemoteExtMediaPath(extID, remotePath string) error {
+	if extID == "" || remotePath == "" || strings.ContainsRune(remotePath, 0) {
+		return fmt.Errorf("附件路径无效")
+	}
+	slashed := strings.ReplaceAll(remotePath, "\\", "/")
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return fmt.Errorf("附件路径越界")
+		}
+	}
+	clean := path.Clean(slashed)
+	if !strings.HasPrefix(clean, "/") && !(len(clean) >= 3 && clean[1] == ':' && clean[2] == '/') {
+		return fmt.Errorf("附件路径越界")
+	}
+	fileName := path.Base(clean)
+	cacheDir := path.Dir(clean)
+	dataDir := path.Dir(cacheDir)
+	extFolder := path.Dir(dataDir)
+	if !inboxMediaCacheHex.MatchString(fileName) ||
+		path.Base(cacheDir) != "media-cache" ||
+		path.Base(dataDir) != "data" ||
+		path.Base(extFolder) != extID {
+		return fmt.Errorf("附件路径越界")
+	}
+	return nil
+}
+
+func (s *Server) stageRemoteExtMedia(ctx context.Context, extID, machine, remotePath, cachePath string) error {
+	if err := validateRemoteExtMediaPath(extID, remotePath); err != nil {
+		return err
+	}
 	if s.herdr == nil {
 		return fmt.Errorf("无法连接扩展所在电脑")
 	}
@@ -254,13 +293,39 @@ func pruneInboxMediaCache(dir string) {
 		return
 	}
 	now := time.Now()
+	type cachedFile struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var kept []cachedFile
+	var total int64
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		info, err := e.Info()
-		if err == nil && now.Sub(info.ModTime()) > inboxMediaCacheTTL {
-			_ = os.Remove(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if now.Sub(info.ModTime()) > inboxMediaCacheTTL {
+			_ = os.Remove(p)
+			continue
+		}
+		kept = append(kept, cachedFile{path: p, size: info.Size(), modTime: info.ModTime()})
+		total += info.Size()
+	}
+	if total <= inboxMediaCacheMaxBytes {
+		return
+	}
+	slices.SortFunc(kept, func(a, b cachedFile) int { return a.modTime.Compare(b.modTime) })
+	for _, f := range kept {
+		if total <= inboxMediaCacheMaxBytes {
+			break
+		}
+		if os.Remove(f.path) == nil {
+			total -= f.size
 		}
 	}
 }

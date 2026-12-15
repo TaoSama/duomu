@@ -380,10 +380,8 @@
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   color: var(--fg);
   box-shadow: var(--shadow-sm);
-  transition: transform .12s ease;
 }
 .im-video-play > svg { width: 17px; height: 17px; margin-inline-start: 2px; }
-.im-video-btn:hover .im-video-play { transform: scale(1.06); }
 .im-video-dur {
   position: absolute;
   right: 8px;

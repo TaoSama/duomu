@@ -30,6 +30,8 @@ collieApp.register(function* (shared) {
   const AUDIO_EXT = /\.(mp3|wav|m4a|ogg|opus|aac|flac|weba)$/i;
   const PDF_EXT = /\.pdf$/i;
   const STRUCTURED_EXT = /\.(xlsx|csv|tsv|docx|pptx|zip|tar|tgz|tar\.gz)$/i;
+  // Main chat keeps .csv/.tsv in its text/code reader (copy, wrap, offline cache).
+  const MAIN_STRUCTURED_EXT = /\.(xlsx|docx|pptx|zip|tar|tgz|tar\.gz)$/i;
   const fileLinkAttrs = (rawPath, escapedPath, titleText) => IMG_EXT.test(rawPath)
     ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${(0, shared.esc)(globalThis.CollieI18n?.t("reader.viewImage", { name: rawPath.split("/").pop() || rawPath }) ?? ("查看大图 " + (rawPath.split("/").pop() || rawPath)))}"`
     : `class="fpath" href="#" data-path="${escapedPath}" title="${titleText}"`;
@@ -141,7 +143,7 @@ collieApp.register(function* (shared) {
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
   async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false, reader = false, cacheReader = false, structured = false } = {}) {
     const isImage = IMG_EXT.test(path), isHTML = HTML_EXT.test(path);
-    const isStructured = !versionOnly && structured && STRUCTURED_EXT.test(path);
+    const isStructured = !versionOnly && structured && MAIN_STRUCTURED_EXT.test(path);
     const isAV = !versionOnly && (VIDEO_EXT.test(path) || AUDIO_EXT.test(path));
     const isPDF = !versionOnly && PDF_EXT.test(path);
     const isMedia = isAV || isPDF;
@@ -152,11 +154,11 @@ collieApp.register(function* (shared) {
     // Reader previews pass through the hub cache. Inline images can use the
     // faster local original when the browser has direct access.
     const direct = isImage && !versionOnly && !cache ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
-    let res = direct?.res || null, route = null;
+    let res = direct?.res || null, route = null, method = "GET";
     try {
       if (!res) {
         route = fileReadRoute(q, machine, isHTML || sameMachine);
-        const method = versionOnly || (isMedia && !route.hub) ? "HEAD" : "GET";
+        method = versionOnly || (isMedia && !route.hub) ? "HEAD" : "GET";
         res = await fetch(route.url, { method, headers: route.hub ? { Authorization: "Bearer " + route.hub.token } : {}, credentials: route.hub ? "omit" : "same-origin", signal });
       }
       if (versionOnly) {
@@ -181,7 +183,6 @@ collieApp.register(function* (shared) {
       if (isStructured && res.status === 415) {
         await discardBody(res);
         if (signal?.aborted) throw signal.reason;
-        if (/\.(csv|tsv)$/i.test(path)) return fetchFile(path, machine, { signal, sameMachine, reader, structured: false });
         return { kind: "binary", path, machine, size: +res.headers.get("X-File-Size") || 0 };
       }
       if (isMedia && res.status === 413) {
@@ -195,7 +196,15 @@ collieApp.register(function* (shared) {
         return { kind: "binary", path, machine, size: +res.headers.get("X-File-Size") || 0 };
       }
       if (!res.ok) {
-        const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
+        if (method === "HEAD" && route) {
+          await discardBody(res);
+          if (signal?.aborted) throw signal.reason;
+          res = await fetch(route.url, { method: "GET", headers: route.hub ? { Authorization: "Bearer " + route.hub.token } : {}, credentials: route.hub ? "omit" : "same-origin", signal });
+        }
+        let e = {};
+        if (res.headers.get("Content-Type")?.startsWith("application/json")) {
+          try { e = await res.json(); } catch {}
+        }
         if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
         throw new Error(e.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
       }

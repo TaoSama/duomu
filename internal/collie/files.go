@@ -1,7 +1,6 @@
 package collie
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -73,10 +72,10 @@ func filePreviewVersion(b []byte) string {
 	return hex.EncodeToString(sum[:4])[:7]
 }
 
-func attachmentDisposition(p string) string {
+func contentDisposition(kind, p, defaultName string) string {
 	name := path.Base(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
 	if name == "" || name == "." || name == "/" {
-		name = "download"
+		name = defaultName
 	}
 	var ascii strings.Builder
 	for i := 0; i < len(name); i++ {
@@ -89,9 +88,13 @@ func attachmentDisposition(p string) string {
 	}
 	fallback := strings.TrimSpace(ascii.String())
 	if fallback == "" {
-		fallback = "download"
+		fallback = defaultName
 	}
-	return `attachment; filename="` + fallback + `"; filename*=UTF-8''` + url.PathEscape(name)
+	return kind + `; filename="` + fallback + `"; filename*=UTF-8''` + url.PathEscape(name)
+}
+
+func attachmentDisposition(p string) string {
+	return contentDisposition("attachment", p, "download")
 }
 
 func fileTiming(h http.Header, name string, since time.Time) {
@@ -209,7 +212,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 20 MB，无法预览"})
 			return
 		}
-		if bytes.IndexByte(b[:min(len(b), 8000)], 0) >= 0 {
+		if isBinaryBytes(b) {
 			writeJSON(w, 400, map[string]any{"error": "这个文件不是有效的 HTML 文本"})
 			return
 		}
@@ -240,7 +243,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	kind := "text"
 	if isImage {
 		kind = "image"
-	} else if bytes.IndexByte(b[:min(len(b), 8000)], 0) >= 0 {
+	} else if isBinaryBytes(b) {
 		kind, b = "binary", nil
 	}
 	if kind == "image" && fi.Size() > limit {

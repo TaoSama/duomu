@@ -3,7 +3,6 @@ package collie
 import (
 	"bytes"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 )
@@ -17,24 +16,7 @@ func isBinaryBytes(b []byte) bool {
 // inlineDisposition returns a sanitized Content-Disposition: inline header for
 // safe previewable responses.
 func inlineDisposition(p string) string {
-	name := path.Base(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
-	if name == "" || name == "." || name == "/" {
-		name = "preview"
-	}
-	var ascii strings.Builder
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		if c >= 0x20 && c <= 0x7e && c != '"' && c != '\\' && c != ';' {
-			ascii.WriteByte(c)
-		} else {
-			ascii.WriteByte('_')
-		}
-	}
-	fallback := strings.TrimSpace(ascii.String())
-	if fallback == "" {
-		fallback = "preview"
-	}
-	return `inline; filename="` + fallback + `"; filename*=UTF-8''` + url.PathEscape(name)
+	return contentDisposition("inline", p, "preview")
 }
 
 // detectPreviewMIME verifies magic bytes before selecting a safe inline

@@ -187,8 +187,7 @@ collieApp.register(function* (shared) {
       return;
     }
     const rawImg = e.target.closest(".msg img, .im-forward-dialog .im-image, .mem-body img, .fv-md img, .rv-md img");
-    const rawImgIgnore = shared.RAW_IMG_IGNORE ? `${shared.RAW_IMG_IGNORE}, .im-video-poster` : ".avatar, .re, .thumb, .md-img-btn, button, a[href], .im-video-poster";
-    if (rawImg && !rawImg.closest(rawImgIgnore)) {
+    if (rawImg && !rawImg.closest(`${shared.RAW_IMG_IGNORE}, .im-video-poster`)) {
       const u = rawImg.currentSrc || rawImg.getAttribute("src") || "";
       if (u) {
         e.preventDefault();
@@ -290,9 +289,7 @@ collieApp.register(function* (shared) {
     shared.fileImageZoom = null;
     shared.quoteSelection.clear();
     (0, shared.closeFeedbackMenu)();
-    for (const media of (0, shared.$)("#fv-body")?.querySelectorAll?.("video, audio") || []) {
-      try { media.pause(); media.removeAttribute("src"); media.load(); } catch {}
-    }
+    if (typeof shared.stopFileMedia === "function") (0, shared.stopFileMedia)();
     (0, shared.$)("#fv-body > :is(.fv-html-sandbox, .fv-img, .fv-media, .fv-pdf-wrap)")?.remove();
     clearTimeout(paneTimer);
     paneTimer = setTimeout(() => {

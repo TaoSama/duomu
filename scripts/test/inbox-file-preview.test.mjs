@@ -157,6 +157,10 @@ test("openInboxFile streams video/audio/pdf via HEAD and routes images to lightb
       headers: new Headers({ "Content-Type": "application/json", "X-File-Size": "25000000" }),
       json: async () => ({ error: "文件超过 20 MB，暂不支持在线结构化预览，请下载原件查看" }),
     }],
+    ["/api/inbox/media?id=1&kind=file&name=app.apk&inline=1", {
+      ok: true, status: 200,
+      headers: new Headers({ "Content-Type": "application/octet-stream", "X-File-Kind": "binary", "X-File-Size": "83886080" }),
+    }],
     ["/api/inbox/media?id=1&kind=video&big=1&inline=1", {
       ok: false, status: 413,
       headers: new Headers({ "Content-Type": "text/plain; charset=utf-8" }),
@@ -228,12 +232,21 @@ test("openInboxFile streams video/audio/pdf via HEAD and routes images to lightb
   assert.match(nodes["#fv-body"].innerHTML, /20 MB/);
   assert.equal(nodes["#fv-dl"].hidden, false);
 
-  // Markdown renders with existing Markdown pane.
+  // Markdown preflights with HEAD then fetches text via GET.
   await shared.openInboxFile({
     url: "/api/inbox/media?id=1&kind=file&name=readme.md", name: "readme.md", kind: "file",
   });
   assert.match(nodes["#fv-body"].innerHTML, /fv-md/);
   assert.equal(nodes["#fv-lang"].textContent, "Markdown");
+
+  // Unpreviewable 80 MB binary stops at HEAD without downloading body into browser RAM.
+  const beforeApk = calls.fetchLog.length;
+  await shared.openInboxFile({
+    url: "/api/inbox/media?id=1&kind=file&name=app.apk", name: "app.apk", kind: "file",
+  });
+  assert.equal(calls.fetchLog.length, beforeApk + 1);
+  assert.equal(calls.fetchLog.at(-1).method, "HEAD");
+  assert.equal(nodes["#fv-dl"].hidden, false);
 
   // 413 oversized (>100 MiB) video surfaces clear error and hides broken download button.
   await shared.openInboxFile({
@@ -241,6 +254,72 @@ test("openInboxFile streams video/audio/pdf via HEAD and routes images to lightb
   });
   assert.match(nodes["#fv-body"].innerHTML, /100 MB/);
   assert.equal(nodes["#fv-dl"].hidden, true);
+});
+
+test("fetchFile handles HEAD non-OK without JSON SyntaxError and keeps CSV/TSV as text in main chat", async () => {
+  const fetchLog = [];
+  const shared = {
+    esc: (s) => String(s ?? ""),
+    routeReq: (u) => ({ url: u, hub: null }),
+    hubOf: () => null,
+    untag: (m) => m,
+    directOfMachine: () => null,
+    state: { machines: [] },
+    IMG_FIXED: /^$/,
+  };
+  const ctx = vm.createContext({
+    window: {},
+    location: { href: "http://127.0.0.1/" },
+    Headers,
+    Blob,
+    URL,
+    URLSearchParams,
+    AbortController,
+    AbortSignal,
+    fetch: async (url, init = {}) => {
+      const method = init.method || "GET";
+      fetchLog.push({ url, method });
+      if (url.includes("offline.mp4")) {
+        if (method === "HEAD") {
+          return {
+            ok: false, status: 503,
+            headers: new Headers({ "Content-Type": "application/json" }),
+            json: async () => { throw new SyntaxError("Unexpected end of JSON input"); },
+          };
+        }
+        return {
+          ok: false, status: 503,
+          headers: new Headers({ "Content-Type": "application/json" }),
+          json: async () => ({ error: "这台电脑现在不在线" }),
+        };
+      }
+      return {
+        ok: true, status: 200,
+        headers: new Headers({ "Content-Type": "application/octet-stream", "X-File-Kind": "text", "X-File-Size": "7" }),
+        blob: async () => new Blob(["a,b\n1,2"]),
+      };
+    },
+    collieApp: {
+      register(gen) {
+        const it = gen(shared);
+        Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value));
+        it.next();
+      },
+    },
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-file-fetch.js", import.meta.url), "utf8"), ctx);
+
+  // HEAD 503 on main-chat video falls back to GET error JSON instead of throwing SyntaxError.
+  await assert.rejects(
+    () => shared.fetchFile("/tmp/offline.mp4", "", { reader: true }),
+    /这台电脑现在不在线/,
+  );
+
+  // Main chat keeps .csv in text/code viewer (no as=structured).
+  fetchLog.length = 0;
+  await shared.fetchFile("/tmp/table.csv", "", { reader: true, structured: true });
+  assert.equal(fetchLog.length, 1);
+  assert.doesNotMatch(fetchLog[0].url, /as=structured/);
 });
 
 test("renderStructuredFile renders docx and pptx cleanly inside #file-view", () => {

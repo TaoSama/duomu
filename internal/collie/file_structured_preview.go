@@ -18,16 +18,20 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	structuredPreviewFileMax = 20 << 20 // 20 MiB max input file size
-	archivePreviewMaxEntries = 500      // max archive entries returned
-	sheetPreviewMaxSheets    = 20       // max worksheets parsed in .xlsx
-	sheetPreviewMaxRows      = 500      // max rows per worksheet / CSV
-	sheetPreviewMaxCols      = 50       // max columns per worksheet / CSV
-	docPreviewMaxBytes       = 1 << 20  // 1 MiB extracted text for .docx / .pptx
-	xmlEntryReadMax          = 32 << 20 // zip-bomb guard on uncompressed Office XML entry
+	structuredPreviewFileMax = 20 << 20  // 20 MiB max input file size
+	archivePreviewMaxEntries = 500       // max archive entries returned
+	tarDecompressMax         = 256 << 20 // gzip bomb guard on tar.gz decompression
+	sheetPreviewMaxSheets    = 20        // max worksheets parsed in .xlsx
+	sheetPreviewMaxRows      = 500       // max rows per worksheet / CSV
+	sheetPreviewMaxCols      = 50        // max columns per worksheet / CSV
+	docPreviewMaxBytes       = 1 << 20   // 1 MiB extracted text for .docx / .pptx
+	xmlEntryReadMax          = 32 << 20  // zip-bomb guard on small Office metadata XML
+	sharedStringsMaxBytes    = 64 << 20  // streaming cap on xl/sharedStrings.xml
+	xlsxSheetStreamMax       = 64 << 20  // streaming cap while reading first 500 rows
 )
 
 type structuredPreview struct {
@@ -162,7 +166,15 @@ func parseStructuredPreview(format, name string, ra io.ReaderAt, mem []byte, siz
 			return nil, errStructuredUnsupported
 		}
 		defer gz.Close()
-		return parseTarPreview(gz, "tar.gz")
+		lr := &io.LimitedReader{R: gz, N: tarDecompressMax}
+		out, err := parseTarPreview(lr, "tar.gz")
+		if err != nil {
+			return nil, err
+		}
+		if lr.N == 0 {
+			out.Truncated = true
+		}
+		return out, nil
 	case "csv", "tsv":
 		r, err := openStream()
 		if err != nil {
@@ -291,26 +303,43 @@ func parseCSVPreview(r io.Reader, format, title string) (*structuredPreview, err
 	}, nil
 }
 
-func readZipXML(zr *zip.Reader, name string) ([]byte, error) {
+func openZipEntry(zr *zip.Reader, name string) (io.ReadCloser, error) {
 	clean := strings.TrimPrefix(path.Clean(strings.ReplaceAll(name, "\\", "/")), "/")
 	for _, zf := range zr.File {
 		if strings.EqualFold(strings.TrimPrefix(path.Clean(strings.ReplaceAll(zf.Name, "\\", "/")), "/"), clean) {
-			rc, err := zf.Open()
-			if err != nil {
-				return nil, err
-			}
-			defer rc.Close()
-			b, err := io.ReadAll(io.LimitReader(rc, xmlEntryReadMax+1))
-			if err != nil {
-				return nil, err
-			}
-			if len(b) > xmlEntryReadMax {
-				return nil, errStructuredTooLarge
-			}
-			return b, nil
+			return zf.Open()
 		}
 	}
 	return nil, os.ErrNotExist
+}
+
+func readZipXML(zr *zip.Reader, name string) ([]byte, error) {
+	rc, err := openZipEntry(zr, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, xmlEntryReadMax+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > xmlEntryReadMax {
+		return nil, errStructuredTooLarge
+	}
+	return b, nil
+}
+
+func trimUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
 }
 
 func colRefToIndex(ref string) int {
@@ -328,24 +357,46 @@ func colRefToIndex(ref string) int {
 	return idx - 1
 }
 
-func parseXLSXSharedStrings(zr *zip.Reader) []string {
-	raw, err := readZipXML(zr, "xl/sharedStrings.xml")
+func parseXLSXSharedStrings(zr *zip.Reader) ([]string, error) {
+	rc, err := openZipEntry(zr, "xl/sharedStrings.xml")
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	var sst struct {
-		SI []struct {
+	defer rc.Close()
+	lr := &io.LimitedReader{R: rc, N: sharedStringsMaxBytes + 1}
+	dec := xml.NewDecoder(lr)
+	var out []string
+	type siElem struct {
+		T string `xml:"t"`
+		R []struct {
 			T string `xml:"t"`
-			R []struct {
-				T string `xml:"t"`
-			} `xml:"r"`
-		} `xml:"si"`
+		} `xml:"r"`
 	}
-	if xml.Unmarshal(raw, &sst) != nil {
-		return nil
-	}
-	out := make([]string, 0, len(sst.SI))
-	for _, si := range sst.SI {
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if lr.N == 0 {
+				return nil, errStructuredTooLarge
+			}
+			return nil, errStructuredUnsupported
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok || se.Name.Local != "si" {
+			continue
+		}
+		var si siElem
+		if err := dec.DecodeElement(&si, &se); err != nil {
+			if lr.N == 0 {
+				return nil, errStructuredTooLarge
+			}
+			return nil, errStructuredUnsupported
+		}
 		if len(si.R) > 0 {
 			var b strings.Builder
 			for _, run := range si.R {
@@ -356,7 +407,10 @@ func parseXLSXSharedStrings(zr *zip.Reader) []string {
 			out = append(out, si.T)
 		}
 	}
-	return out
+	if lr.N == 0 {
+		return nil, errStructuredTooLarge
+	}
+	return out, nil
 }
 
 func parseXLSXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
@@ -427,7 +481,10 @@ func parseXLSXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
 		return nil, errStructuredUnsupported
 	}
 
-	shared := parseXLSXSharedStrings(zr)
+	shared, err := parseXLSXSharedStrings(zr)
+	if err != nil {
+		return nil, err
+	}
 	out := &structuredPreview{
 		Kind:            "sheet",
 		Format:          "xlsx",
@@ -439,12 +496,19 @@ func parseXLSXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
 		out.Truncated = true
 	}
 
+	var lastErr error
 	for idx, target := range targets {
-		rawSheet, err := readZipXML(zr, target.path)
+		rc, err := openZipEntry(zr, target.path)
 		if err != nil {
+			lastErr = err
 			continue
 		}
-		sheet := parseXLSXWorksheet(rawSheet, shared, target.name)
+		sheet, err := parseXLSXWorksheet(rc, shared, target.name)
+		rc.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
 		if sheet.Name == "" {
 			sheet.Name = fmt.Sprintf("Sheet%d", idx+1)
 		}
@@ -454,84 +518,123 @@ func parseXLSXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
 		out.Sheets = append(out.Sheets, sheet)
 	}
 	if len(out.Sheets) == 0 {
+		if errors.Is(lastErr, errStructuredTooLarge) {
+			return nil, errStructuredTooLarge
+		}
 		return nil, errStructuredUnsupported
 	}
 	return out, nil
 }
 
-func parseXLSXWorksheet(raw []byte, shared []string, name string) structuredSheet {
-	var ws struct {
-		Rows []struct {
-			Cells []struct {
-				Ref string `xml:"r,attr"`
-				T   string `xml:"t,attr"`
-				V   string `xml:"v"`
-				IS  struct {
+func parseXLSXWorksheet(rc io.Reader, shared []string, name string) (structuredSheet, error) {
+	type xlsxRow struct {
+		Cells []struct {
+			Ref string `xml:"r,attr"`
+			T   string `xml:"t,attr"`
+			V   string `xml:"v"`
+			IS  struct {
+				T string `xml:"t"`
+				R []struct {
 					T string `xml:"t"`
-					R []struct {
-						T string `xml:"t"`
-					} `xml:"r"`
-				} `xml:"is"`
-			} `xml:"c"`
-		} `xml:"sheetData>row"`
+				} `xml:"r"`
+			} `xml:"is"`
+		} `xml:"c"`
 	}
-	_ = xml.Unmarshal(raw, &ws)
-	sheet := structuredSheet{Name: name, TotalRows: len(ws.Rows)}
-	if len(ws.Rows) > sheetPreviewMaxRows {
-		sheet.Truncated = true
-	}
-	rowLimit := min(len(ws.Rows), sheetPreviewMaxRows)
-	sheet.Rows = make([][]string, 0, rowLimit)
-	for _, row := range ws.Rows[:rowLimit] {
-		vals := []string{}
-		nextCol := 0
-		for _, c := range row.Cells {
-			col := colRefToIndex(c.Ref)
-			if col < 0 {
-				col = nextCol
-			}
-			nextCol = col + 1
-			if col+1 > sheet.TotalCols {
-				sheet.TotalCols = col + 1
-			}
-			if col >= sheetPreviewMaxCols {
+	lr := &io.LimitedReader{R: rc, N: xlsxSheetStreamMax}
+	dec := xml.NewDecoder(lr)
+	sheet := structuredSheet{Name: name}
+	inSheetData := false
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			if len(sheet.Rows) > 0 {
 				sheet.Truncated = true
+				break
+			}
+			if lr.N == 0 {
+				return sheet, errStructuredTooLarge
+			}
+			return sheet, errStructuredUnsupported
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "sheetData" {
+				inSheetData = true
 				continue
 			}
-			for len(vals) <= col {
-				vals = append(vals, "")
+			if !inSheetData || t.Name.Local != "row" {
+				continue
 			}
-			switch c.T {
-			case "s":
-				if idx, err := strconv.Atoi(strings.TrimSpace(c.V)); err == nil && idx >= 0 && idx < len(shared) {
-					vals[col] = shared[idx]
+			if len(sheet.Rows) >= sheetPreviewMaxRows {
+				sheet.Truncated = true
+				return sheet, nil
+			}
+			var row xlsxRow
+			if err := dec.DecodeElement(&row, &t); err != nil {
+				if len(sheet.Rows) > 0 {
+					sheet.Truncated = true
+					return sheet, nil
 				}
-			case "inlineStr":
-				if len(c.IS.R) > 0 {
-					var b strings.Builder
-					for _, run := range c.IS.R {
-						b.WriteString(run.T)
+				return sheet, errStructuredUnsupported
+			}
+			sheet.TotalRows++
+			vals := []string{}
+			nextCol := 0
+			for _, c := range row.Cells {
+				col := colRefToIndex(c.Ref)
+				if col < 0 {
+					col = nextCol
+				}
+				nextCol = col + 1
+				if col+1 > sheet.TotalCols {
+					sheet.TotalCols = col + 1
+				}
+				if col >= sheetPreviewMaxCols {
+					sheet.Truncated = true
+					continue
+				}
+				for len(vals) <= col {
+					vals = append(vals, "")
+				}
+				switch c.T {
+				case "s":
+					if idx, err := strconv.Atoi(strings.TrimSpace(c.V)); err == nil && idx >= 0 && idx < len(shared) {
+						vals[col] = shared[idx]
 					}
-					vals[col] = b.String()
-				} else {
-					vals[col] = c.IS.T
+				case "inlineStr":
+					if len(c.IS.R) > 0 {
+						var b strings.Builder
+						for _, run := range c.IS.R {
+							b.WriteString(run.T)
+						}
+						vals[col] = b.String()
+					} else {
+						vals[col] = c.IS.T
+					}
+				case "b":
+					if strings.TrimSpace(c.V) == "1" {
+						vals[col] = "TRUE"
+					} else {
+						vals[col] = "FALSE"
+					}
+				default:
+					vals[col] = c.V
 				}
-			case "b":
-				if c.V == "1" {
-					vals[col] = "TRUE"
-				} else {
-					vals[col] = "FALSE"
-				}
-			default:
-				vals[col] = c.V
+			}
+			sheet.Rows = append(sheet.Rows, vals)
+		case xml.EndElement:
+			if t.Name.Local == "sheetData" {
+				return sheet, nil
 			}
 		}
-		sheet.Rows = append(sheet.Rows, vals)
 	}
 	if sheet.TotalCols > sheetPreviewMaxCols {
 		sheet.Truncated = true
 	}
-	return sheet
+	return sheet, nil
 }
 
 func parseDOCXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
@@ -539,12 +642,13 @@ func parseDOCXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
 	if err != nil {
 		return nil, errStructuredUnsupported
 	}
-	raw, err := readZipXML(zr, "word/document.xml")
+	rc, err := openZipEntry(zr, "word/document.xml")
 	if err != nil {
 		return nil, errStructuredUnsupported
 	}
+	defer rc.Close()
 	out := &structuredPreview{Kind: "docx", Format: "docx"}
-	dec := xml.NewDecoder(bytes.NewReader(raw))
+	dec := xml.NewDecoder(io.LimitReader(rc, xlsxSheetStreamMax))
 	used := 0
 	var inBody bool
 	var inTable, inRow, inCell, inPara bool
@@ -564,7 +668,7 @@ func parseDOCXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
 			out.Truncated = true
 			rem := docPreviewMaxBytes - used
 			used = docPreviewMaxBytes
-			return s[:rem]
+			return trimUTF8(s, rem)
 		}
 		used += len(s)
 		return s
@@ -736,7 +840,7 @@ func parsePPTXPreview(ra io.ReaderAt, size int64) (*structuredPreview, error) {
 								out.Truncated = true
 								rem := docPreviewMaxBytes - used
 								if rem > 0 {
-									lineBuf.WriteString(s[:rem])
+									lineBuf.WriteString(trimUTF8(s, rem))
 								}
 								used = docPreviewMaxBytes
 							} else {
