@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get captureQueryRails() { return captureQueryRails; },
@@ -182,7 +182,7 @@ collieApp.register(function* (shared) {
           if (generation && response.generation && response.generation !== generation) {
             state.indexed = []; state.failed = true; return;
           }
-          state.indexed = model.queryIndex(response, (row) => !!window.collieWorkerInstructions?.parse(row?.text));
+          state.indexed = model.queryIndex(response, (row) => !!window.duomuWorkerInstructions?.parse(row?.text));
           state.loaded = true;
         } catch (err) {
           if (abort.signal.aborted) return;

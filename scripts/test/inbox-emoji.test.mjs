@@ -49,13 +49,13 @@ test("emoji picker toggles from its trigger and maintains state across dismissal
     getBoundingClientRect: () => ({ top: 550 }),
     dispatchEvent(event) { assert.equal(event.type, "input"); assert.ok(event.bubbles); this.inputs++; },
   };
-  const window = { collieMarkdown: { esc: String }, addEventListener() {}, innerWidth: 390, innerHeight: 844 };
+  const window = { duomuMarkdown: { esc: String }, addEventListener() {}, innerWidth: 390, innerHeight: 844 };
   const context = vm.createContext({ window, Event, document: {
     createElement: () => new Picker(), addEventListener() {},
   } });
   vm.runInContext(readFileSync(new URL("../../web/inbox-emoji.js", import.meta.url), "utf8"), context);
   const lark = { emoji: [{ key: "FROWN", label: "皱眉" }, { key: "HEART", label: "爱心" }] };
-  const { click } = window.collieInboxEmoji;
+  const { click } = window.duomuInboxEmoji;
   function pressTrigger() {
     // A button associated with the popover is exempt from pointerup light-dismiss.
     if (shown?.open && shown !== trigger.popoverTargetElement) shown.hidePopover();

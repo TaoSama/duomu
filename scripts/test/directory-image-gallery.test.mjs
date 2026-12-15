@@ -57,13 +57,13 @@ function directory(fetchDirectory) {
     toast: (message) => toasts.push(message),
     wideFileHash: (path, machine, handoff, same) => `#/file?${new URLSearchParams({ path, machine, same })}`,
   };
-  const collieApp = { register(factory) {
+  const duomuApp = { register(factory) {
     const module = factory(shared);
     const exports = module.next().value;
     module.next();
     Object.assign(shared, exports);
   } };
-  vm.runInNewContext(source, { AbortController, document, collieApp, Map: TrackedMap });
+  vm.runInNewContext(source, { AbortController, document, duomuApp, Map: TrackedMap });
   return {
     open: async (fromHistory = false) => {
       if (fromHistory) shared.fileHistory.set(1, 0);

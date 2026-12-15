@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const context = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/workbench-text.js", import.meta.url), "utf8"), context);
-const { title, briefTitle, line, preview, markup } = context.window.collieWorkbenchText;
+const { title, briefTitle, line, preview, markup } = context.window.duomuWorkbenchText;
 const esc = (text) => text.replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
 
 test("workbench uses short human titles and does not show absolute paths in visible text", () => {

@@ -8,7 +8,7 @@ function fileFetch(fetch, options = {}) {
   let shared;
   const context = {
     AbortController, AbortSignal, URLSearchParams, fetch, setTimeout, clearTimeout,
-    collieApp: { register(factory) {
+    duomuApp: { register(factory) {
       const module = factory({ routeReq: (url) => ({ url }), hubOf: () => null, IMG_FIXED: /$^/, state: { machines: [] }, ...options });
       shared = module.next().value;
       module.next();
@@ -339,8 +339,8 @@ test("closing or replacing the file preview aborts in-flight lookup requests", a
     },
     addEventListener() {},
     navigator: {},
-    collieHTMLSelection: { bindSwipe() {} },
-    collieApp: { register(factory) {
+    duomuHTMLSelection: { bindSwipe() {} },
+    duomuApp: { register(factory) {
       const mod = factory(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(mod.next().value));
       mod.next();

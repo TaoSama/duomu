@@ -17,7 +17,7 @@ function fixture(responses, signupAvatar = null) {
     ] } },
     signupAvatar,
     URL: { revokeObjectURL() {} },
-    collieExt: { usesSecretLogin: () => false },
+    duomuExt: { usesSecretLogin: () => false },
     view: "auto",
     autoTab: "hooks",
     extLogin: null,

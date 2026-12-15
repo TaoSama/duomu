@@ -147,16 +147,16 @@
     <!-- a notification's decision that was settled before you opened it -->
     <div class="decided" id="decided" role="status" hidden><span class="dot done"></span><span class="t"></span><button type="button" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭">×</button></div>
 
-    <!-- ── Collie: the super-agent conversation ── -->
-    <section class="view" id="v-collie" hidden>
+    <!-- ── Duomu: the super-agent conversation ── -->
+    <section class="view" id="v-duomu" hidden>
       <header class="d-head">
         <button type="button" class="icon-btn sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" data-i18n-aria="side.collapse" data-i18n-title="side.collapse" aria-label="收起会话列表" title="收起会话列表"></button>
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title">
-          <div class="d-name">Collie <span class="kind" id="router-kind"></span><span class="router-where" id="router-where" hidden></span></div>
-          <div class="d-meta"><span class="status" id="router-status"></span><span class="muted" id="router-model"></span><button type="button" id="router-apply" data-act="router-restart-with-handover" data-i18n="collie.applyRestart" data-i18n-title="collie.applyRestartTitle" title="交接记忆后重启 Collie，应用已保存的启动设置" hidden>重启后生效</button><span class="muted" id="router-queue"></span><span class="muted ctx" id="router-ctx"></span></div>
+          <div class="d-name">Duomu <span class="kind" id="router-kind"></span><span class="router-where" id="router-where" hidden></span></div>
+          <div class="d-meta"><span class="status" id="router-status"></span><span class="muted" id="router-model"></span><button type="button" id="router-apply" data-act="router-restart-with-handover" data-i18n="collie.applyRestart" data-i18n-title="collie.applyRestartTitle" title="交接记忆后重启 Duomu，应用已保存的启动设置" hidden>重启后生效</button><span class="muted" id="router-queue"></span><span class="muted ctx" id="router-ctx"></span></div>
         </div>
-        <div class="hdr-slots" id="collie-hdr-slots" data-hdr-slots hidden></div>
+        <div class="hdr-slots" id="duomu-hdr-slots" data-hdr-slots hidden></div>
         <button type="button" class="icon-btn" id="super-search-btn" data-i18n-aria="collie.searchTitle" data-i18n-title="collie.searchTitle" aria-label="搜索对话或任务" aria-expanded="false" aria-controls="super-search" title="搜索对话或任务">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
         </button>
@@ -169,13 +169,13 @@
           <button type="button" class="btn small" id="task-dock-restore" aria-controls="task-panel" data-i18n-aria="collie.tasksExpand" data-i18n-title="collie.tasksExpand" aria-label="展开任务" title="展开任务" hidden></button>
         </div>
         <div class="menu-wrap">
-          <button class="icon-btn" data-menu="collie-menu" data-i18n-title="common.more" data-i18n-aria="common.more" title="更多">
+          <button class="icon-btn" data-menu="duomu-menu" data-i18n-title="common.more" data-i18n-aria="common.more" title="更多">
             <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
           </button>
-          <div class="menu" id="collie-menu" hidden>
-            <button data-act="router-open" data-i18n="collie.menuOpenTerm">查看 Collie 的终端</button>
-            <button data-router-picker="switch" data-i18n="collie.switchMain">切换 Collie 的 Agent</button>
-            <button data-act="router-restart">强制重启 Collie</button>
+          <div class="menu" id="duomu-menu" hidden>
+            <button data-act="router-open" data-i18n="collie.menuOpenTerm">查看 Duomu 的终端</button>
+            <button data-router-picker="switch" data-i18n="collie.switchMain">切换 Duomu 的 Agent</button>
+            <button data-act="router-restart">强制重启 Duomu</button>
             <button type="button" class="menu-toggle" data-act="crew-strip" role="switch" aria-checked="true"><span data-i18n="collie.menuCrewStrip">顶部显示派出的 Agent</span><span class="menu-switch" aria-hidden="true"></span></button>
             <button data-act="pause" data-i18n="collie.menuPause">暂停投递</button>
             <hr>
@@ -197,10 +197,10 @@
 
     </section>
 
-    <!-- ── workbench: pinned pages and Collie's own, and what agents may read (workbench.js) ── -->
+    <!-- ── workbench: pinned pages and Duomu's own, and what agents may read (workbench.js) ── -->
     <section class="view" id="v-wb" hidden>
       <aside class="wb-sidebar">
-        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/collie" data-i18n-title="wb.backCollie" title="回到 Duomu">Duomu</a></div>
+        <div class="wb-brand"><span class="wb-mark" aria-hidden="true" data-i18n="wb.mark">工</span><span data-i18n="wb.title">工作台</span><a href="#/collie" data-i18n-title="wb.backDuomu" title="回到 Duomu">Duomu</a></div>
         <nav class="wb-nav" id="wb-nav" data-i18n-aria="wb.navAria" aria-label="工作台"></nav>
         <nav class="wb-side-foot" id="wb-side-foot" data-i18n-aria="wb.settingsAria" aria-label="工作台设置"></nav>
       </aside>
@@ -228,7 +228,7 @@
             <button class="btn small ghost" id="wb-assistant-share" type="button" data-i18n="wb.assistantShare">发送摘要</button>
             <div id="wb-assistant-sent" class="wb-assistant-sent" hidden>
               <div id="wb-assistant-turns"></div>
-              <a class="btn small ghost" href="#/collie" data-wb-exit data-i18n="wb.assistantContinue">在 Collie 里继续</a>
+              <a class="btn small ghost" href="#/collie" data-wb-exit data-i18n="wb.assistantContinue">在 Duomu 里继续</a>
             </div>
             <section class="wb-assistant-suggestions">
               <h4 data-i18n="wb.assistantCanAsk">可以问</h4>
@@ -237,8 +237,8 @@
           </div>
           <footer class="wb-assistant-foot">
             <div class="wb-assistant-composer">
-              <textarea id="wb-assistant-question" rows="1" data-i18n-placeholder="wb.assistantPhMod" data-i18n-aria="wb.assistantQuestionAria" placeholder="问这个模块，或让 Collie 处理…" aria-label="问题" required></textarea>
-              <button class="icon-btn" id="wb-assistant-send" type="submit" data-i18n-aria="inbox.modeCollie" data-i18n-title="inbox.modeCollie" aria-label="发给 Collie" title="发给 Collie"></button>
+              <textarea id="wb-assistant-question" rows="1" data-i18n-placeholder="wb.assistantPhMod" data-i18n-aria="wb.assistantQuestionAria" placeholder="问这个模块，或让 Duomu 处理…" aria-label="问题" required></textarea>
+              <button class="icon-btn" id="wb-assistant-send" type="submit" data-i18n-aria="inbox.modeDuomu" data-i18n-title="inbox.modeDuomu" aria-label="发给 Duomu" title="发给 Duomu"></button>
             </div>
           </footer>
         </form>
@@ -250,7 +250,7 @@
 
 <dialog class="sheet wb-command-palette" id="wb-switcher" data-i18n-aria="wb.searchOrRun" aria-label="搜索或执行">
   <div class="wb-command-search">
-    <input type="search" id="wb-module-query" data-i18n-aria="wb.searchPh" data-i18n-placeholder="wb.searchPh" aria-label="搜模块、执行动作或问 Collie" placeholder="搜模块、执行动作或问 Collie" autocomplete="off" autofocus>
+    <input type="search" id="wb-module-query" data-i18n-aria="wb.searchPh" data-i18n-placeholder="wb.searchPh" aria-label="搜模块、执行动作或问 Duomu" placeholder="搜模块、执行动作或问 Duomu" autocomplete="off" autofocus>
     <button type="button" class="icon-btn wb-icon-btn" data-wb-close-switcher data-i18n-aria="common.close" aria-label="关闭"></button>
   </div>
   <nav class="wb-command-results" id="wb-mobile-nav" data-i18n-aria="wb.searchResultsAria" aria-label="搜索结果"></nav>

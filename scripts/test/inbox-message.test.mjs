@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const context = vm.createContext({ window: { collieIcons: { svg: () => "<svg></svg>" }, addEventListener() {} }, document: { addEventListener() {} }, URL });
+const context = vm.createContext({ window: { duomuIcons: { svg: () => "<svg></svg>" }, addEventListener() {} }, document: { addEventListener() {} }, URL });
 for (const file of ["lark-doc-icons.js", "markdown.js", "rich-content.js", "inbox-emoji.js", "inbox-message.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
-const { render, plainText, legacyPreview, forwardView } = context.window.collieInboxMessage;
+const { render, plainText, legacyPreview, forwardView } = context.window.duomuInboxMessage;
 
 test("links bare HTTP URLs in plain messages without interpreting Markdown or markup", () => {
   const html = plainText('看 (https://example.com/route_(a)?x=1&y=2#step)。\n**原文** <img src=x> javascript:alert(1)');
@@ -270,7 +270,7 @@ test("renders Feishu doc and Meego link preview cards and inline rich links safe
 });
 
 test("native Feishu icons cover each type and resolve aliases and fallback safely", () => {
-  const { svg } = context.window.collieLarkDocIcons;
+  const { svg } = context.window.duomuLarkDocIcons;
   const kinds = ["docx", "sheet", "bitable", "mindnote", "slides", "file", "wiki", "board"];
   for (const kind of kinds) assert.ok(svg(kind).includes(`data-doc-icon="${kind}"`));
   const aliases = { doc: "docx", docs: "docx", sheets: "sheet", base: "bitable", mindnotes: "mindnote", pages: "docx" };
@@ -402,7 +402,7 @@ test("maps bracket labels outside code and escapes the label, URL and remaining 
   const lark = { emoji: [{ key: "FROWN", label: "皱眉", url },
     { key: "UNKNOWN", label: "失效", url: "javascript:alert(1)" },
     { key: "QUOTE", label: '示例"<x>', url }] };
-  const plain = context.window.collieInboxEmoji.text;
+  const plain = context.window.duomuInboxEmoji.text;
   const html = plain("这样[皱眉]，`[皱眉]` [未知] [失效]\n```js\n[皱眉]\n```\n[示例\"<x>] <svg>", lark);
   assert.equal((html.match(/class="im-emoji"/g) || []).length, 2);
   assert.match(html, /alt="\[皱眉\]" title="皱眉"/);

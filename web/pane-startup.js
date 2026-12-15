@@ -5,8 +5,8 @@
 
   const WAIT_MS = 20000;
   const KINDS = new Set(["login", "trust", "error", "timeout"]);
-  const esc = (value) => window.collieMarkdown.esc(value ?? "");
-  const tx = (key, zh) => globalThis.CollieI18n ? globalThis.CollieI18n.t(key, undefined, zh) : zh;
+  const esc = (value) => window.duomuMarkdown.esc(value ?? "");
+  const tx = (key, zh) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(key, undefined, zh) : zh;
   const noop = { update() {}, messages() {}, render() {} };
 
   function reset(el) {
@@ -74,5 +74,5 @@
     thread?._startupWatch?.screen();
   });
 
-  window.colliePaneStartup = { watch, reset, WAIT_MS };
+  window.duomuPaneStartup = { watch, reset, WAIT_MS };
 })();

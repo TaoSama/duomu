@@ -5,9 +5,9 @@ import vm from "node:vm";
 
 const esc = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" }[m]));
-const context = vm.createContext({ window: { collieMarkdown: { esc, unesc } } });
+const context = vm.createContext({ window: { duomuMarkdown: { esc, unesc } } });
 vm.runInContext(readFileSync(new URL("../../web/heartbeat-card.js", import.meta.url), "utf8"), context);
-const { parse, html } = context.window.collieHeartbeat;
+const { parse, html } = context.window.duomuHeartbeat;
 
 const envelope = (message, decision = "NOTIFY", id = "cliproxyapi") =>
   `<heartbeat>\n  <automation_id>${id}</automation_id>\n  <decision>${decision}</decision>\n  <message>${message}</message>\n</heartbeat>`;

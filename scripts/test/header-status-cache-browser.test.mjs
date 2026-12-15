@@ -217,7 +217,7 @@ for (const disableBC of [false, true]) {
       const tab4 = await ctx.newPage(); attachErr(tab4);
       await tab4.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
       await tab4.waitForTimeout(250);
-      const tab4Text = await tab4.locator("#v-collie [data-hdr-slots]").textContent();
+      const tab4Text = await tab4.locator("#v-duomu [data-hdr-slots]").textContent();
       assert.equal((tab4Text || "").includes("83%"), false, `Tab 4 hydrated leaked 83%: ${tab4Text}`);
       assert.deepEqual(errors, []);
       await ctx.close();
@@ -251,10 +251,10 @@ test("Browser R1#3 legacy localStorage email is scrubbed in DOM and migrated in 
       }, { emailVal: email, ts: savedAt, slot: makeSlot(82, { email }) });
 
       await page.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-      const toggle = page.locator("#v-collie [data-hs-toggle='usage']");
+      const toggle = page.locator("#v-duomu [data-hs-toggle='usage']");
       await toggle.waitFor({ state: "visible" });
       await toggle.click();
-      const panelText = await page.locator("#v-collie .hs-panel").textContent();
+      const panelText = await page.locator("#v-duomu .hs-panel").textContent();
       assert.equal(panelText.includes("82%"), true);
       assert.equal(panelText.includes(email), false, "drawer DOM must not show legacy email");
 
@@ -314,10 +314,10 @@ test("Browser R1#4 Tab A local TTL expiry keeps Tab B freshly refreshed 86% cach
       localStorage.setItem("collie.header-status-cache", JSON.stringify({ v: 2, authGen: "gen-ttl", savedAt: ts, slot }));
     }, { ts: oldSavedAt, slot: makeSlot(82) });
     await tabA.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-    const toggleA = tabA.locator("#v-collie [data-hs-toggle='usage']");
+    const toggleA = tabA.locator("#v-duomu [data-hs-toggle='usage']");
     await toggleA.waitFor({ state: "visible" });
     await toggleA.click();
-    assert.equal((await tabA.locator("#v-collie .hs-panel").textContent()).includes("82%"), true);
+    assert.equal((await tabA.locator("#v-duomu .hs-panel").textContent()).includes("82%"), true);
 
     // Tab B opens and completes fresh 86% fetch, updating shared localStorage.
     const tabB = await ctx.newPage();
@@ -332,8 +332,8 @@ test("Browser R1#4 Tab A local TTL expiry keeps Tab B freshly refreshed 86% cach
       document.dispatchEvent(new Event("visibilitychange"));
     });
     await tabA.waitForTimeout(100);
-    assert.equal((await tabA.locator("#v-collie .hs-panel").textContent()).includes("82%"), false, "Tab A must evict expired 82%");
-    assert.equal((await tabB.locator("#v-collie [data-hdr-slots]").textContent()).includes("86%"), true, "Tab B must keep 86%");
+    assert.equal((await tabA.locator("#v-duomu .hs-panel").textContent()).includes("82%"), false, "Tab A must evict expired 82%");
+    assert.equal((await tabB.locator("#v-duomu [data-hdr-slots]").textContent()).includes("86%"), true, "Tab B must keep 86%");
     const afterTTL = await tabA.evaluate(READ_LS_CACHE);
     assert.equal(afterTTL.some(([, v]) => v.includes("86%")), true, "shared cache must retain Tab B 86%");
 
@@ -341,7 +341,7 @@ test("Browser R1#4 Tab A local TTL expiry keeps Tab B freshly refreshed 86% cach
     const tabC = await ctx.newPage();
     tabC.on("pageerror", (e) => errors.push(e.message));
     await tabC.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-    await tabC.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("86%"));
+    await tabC.waitForFunction(() => (document.querySelector("#v-duomu [data-hdr-slots]")?.textContent || "").includes("86%"));
     assert.deepEqual(errors, []);
     await ctx.close();
   } finally {
@@ -382,8 +382,8 @@ test("Browser R2#4 disabling usage extension ({slots:[]}) clears cache so next c
     await tabA.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache") && (localStorage.getItem(k) || "").includes("86%")));
 
     // Click drawer toggle -> refresh button -> Hub returns { slots: [] } (extension disabled).
-    await tabA.locator("#v-collie [data-hs-toggle='usage']").click();
-    await tabA.locator("#v-collie [data-hs-refresh='usage']").click();
+    await tabA.locator("#v-duomu [data-hs-toggle='usage']").click();
+    await tabA.locator("#v-duomu [data-hs-refresh='usage']").click();
     await tabA.waitForFunction(() => !Object.keys(localStorage).some((k) => k === "collie.header-status-cache" || k.startsWith("collie.header-status-cache.")));
 
     // Tab B cold-boots with hanging header-status: must NOT hydrate old 86%.
@@ -391,7 +391,7 @@ test("Browser R2#4 disabling usage extension ({slots:[]}) clears cache so next c
     tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
     await tabB.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
     await tabB.waitForTimeout(250);
-    const textB = await tabB.locator("#v-collie [data-hdr-slots]").textContent();
+    const textB = await tabB.locator("#v-duomu [data-hdr-slots]").textContent();
     assert.equal((textB || "").includes("86%"), false, `Tab B hydrated disabled extension cache: ${textB}`);
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -483,7 +483,7 @@ test("Browser R3 plain LAN HTTP (no navigator.locks) keeps Tab B 86% across paus
       const tabC = await ctx.newPage();
       tabC.on("pageerror", (e) => errors.push(e.stack || e.message));
       await tabC.goto(`${srv.lanOrigin}/#/collie`, { waitUntil: "domcontentloaded" });
-      await tabC.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("86%"));
+      await tabC.waitForFunction(() => (document.querySelector("#v-duomu [data-hdr-slots]")?.textContent || "").includes("86%"));
       assert.deepEqual(errors, []);
       await ctx.close();
     }

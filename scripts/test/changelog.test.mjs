@@ -93,14 +93,14 @@ function fixture(handler) {
   };
   let bindings;
   const context = {
-    collieApp: {
+    duomuApp: {
       register(init) {
         const iterator = init(shared);
         bindings = iterator.next().value;
         iterator.next();
       },
     },
-    CollieI18n: { getLang: () => lang, locale: () => lang === "en" ? "en-US" : "zh-CN" },
+    DuomuI18n: { getLang: () => lang, locale: () => lang === "en" ? "en-US" : "zh-CN" },
     URL,
     AbortController,
     console: { warn: (...args) => logs.push(args), error: (...args) => logs.push(args) },

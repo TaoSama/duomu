@@ -47,7 +47,7 @@ Promise.all([fetchBlocked, imageBlocked]).then(([fetchBlocked, imageBlocked]) =>
 });
 </script>`;
 
-test("HTML reports use the Collie reader and isolate their scripts", { skip: !endpoint }, async () => {
+test("HTML reports use the Duomu reader and isolate their scripts", { skip: !endpoint }, async () => {
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });

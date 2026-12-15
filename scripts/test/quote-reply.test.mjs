@@ -2,29 +2,29 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHarness, makeEl } from "./quote-reply-harness.mjs";
 
-test("long-pressing a Collie or user message quotes directly into composer and focuses input", () => {
+test("long-pressing a Duomu or user message quotes directly into composer and focuses input", () => {
   const { doc, advance, supUI } = createHarness();
   const viewer = makeEl("", { classes: ["viewer"] });
   const superThread = makeEl("super-thread", { parent: viewer });
-  const collieMsg = makeEl("", { classes: ["msg", "assistant"], dataset: { id: "e1" }, text: "方案说明：先出样机再实现", parent: superThread });
+  const duomuMsg = makeEl("", { classes: ["msg", "assistant"], dataset: { id: "e1" }, text: "方案说明：先出样机再实现", parent: superThread });
   const userMsg = makeEl("", { classes: ["msg", "user"], dataset: { id: "e2" }, text: "好的，按这个来", parent: superThread });
 
-  // Desktop mouse long-press on Collie message
-  doc.emit("pointerdown", { target: collieMsg, pointerType: "mouse", button: 0, clientX: 120, clientY: 200 });
+  // Desktop mouse long-press on Duomu message
+  doc.emit("pointerdown", { target: duomuMsg, pointerType: "mouse", button: 0, clientX: 120, clientY: 200 });
   advance(479);
   assert.equal(supUI.box.hidden, true);
   advance(1);
   assert.equal(supUI.box.hidden, false);
-  assert.equal(supUI.who.textContent, "Collie");
+  assert.equal(supUI.who.textContent, "Duomu");
   assert.equal(supUI.text.textContent, "方案说明：先出样机再实现");
   assert.equal(supUI.input.focused, 1);
   assert.equal(supUI.draft.reply.entry, "e1");
   // No message highlight class is added
-  assert.equal(collieMsg.classList.contains("quote-picking"), false);
+  assert.equal(duomuMsg.classList.contains("quote-picking"), false);
 
   // Trailing click after long-press is suppressed
-  doc.emit("pointerup", { target: collieMsg });
-  const clickEv = doc.emit("click", { target: collieMsg });
+  doc.emit("pointerup", { target: duomuMsg });
+  const clickEv = doc.emit("click", { target: duomuMsg });
   assert.equal(clickEv.defaultPrevented, true);
   assert.equal(clickEv.stopped, true);
 
@@ -170,7 +170,7 @@ test("touch quote uses the full chat row and the point between controls", () => 
 
 test("mobile tap toggles actions across both chat views and protects controls inside a message row", () => {
   const { doc, messages, setSelection, setNoHover, advance, supUI } = createHarness();
-  const view = makeEl("v-collie");
+  const view = makeEl("v-duomu");
   const thread = makeEl("super-thread", { parent: view });
   const row = makeEl("", { classes: ["say"], parent: thread });
   const avatar = makeEl("", { classes: ["avatar"], parent: row });
@@ -241,7 +241,7 @@ test("mobile tap toggles actions across both chat views and protects controls in
 });
 
 for (const [viewId, threadId, rowClass] of [
-  ["v-collie", "super-thread", "say"],
+  ["v-duomu", "super-thread", "say"],
   ["run-view", "run-thread", "mine"],
 ]) {
   test(`opening actions in ${viewId} scrolls only when the controls are clipped`, () => {
@@ -268,8 +268,8 @@ for (const [viewId, threadId, rowClass] of [
       { top: 40, bottom: 66, delta: -18 },
       { top: 574, bottom: 600, jump: true, timeRight: 148, delta: 0 },
       { top: 510, bottom: 536, jump: true, delta: 0 },
-      { top: 565, bottom: 591, jump: true, delta: viewId === "v-collie" ? 49 : 0 },
-      { top: 610, bottom: 636, jump: true, delta: viewId === "v-collie" ? 94 : 44 },
+      { top: 565, bottom: 591, jump: true, delta: viewId === "v-duomu" ? 49 : 0 },
+      { top: 610, bottom: 636, jump: true, delta: viewId === "v-duomu" ? 94 : 44 },
     ]) {
       ({ top, bottom, timeRight = 170 } = scenario);
       jump.hidden = !scenario.jump;

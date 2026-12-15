@@ -1,9 +1,9 @@
 /* Feishu artifact reader pure HTML builders. Every dynamic value is escaped
- * through collieLarkCore; XML body goes through the allow-list sanitizer and
+ * through duomuLarkCore; XML body goes through the allow-list sanitizer and
  * is never assigned from raw markup. */
 (() => {
   "use strict";
-  const C = globalThis.collieLarkCore;
+  const C = globalThis.duomuLarkCore;
   if (!C) return;
 
   function createLarkView({ tx, svg }) {
@@ -23,7 +23,7 @@
         if (!tab) return "";
         const active = key === state.activeKey;
         // The same Feishu artwork as the inbox and the chat's link cards.
-        const icon = globalThis.collieLarkDocIcons?.svg(tab.kind || (tab.format === "csv" ? "sheet" : "docx")) || "";
+        const icon = globalThis.duomuLarkDocIcons?.svg(tab.kind || (tab.format === "csv" ? "sheet" : "docx")) || "";
         const label = tabTitle(tab);
         return `<span class="lk-tab${active ? " active" : ""}">
           <button type="button" class="lk-tab-name" role="tab" tabindex="${active ? "0" : "-1"}" aria-selected="${active}" data-lk-tab="${C.esc(key)}" title="${C.esc(label)}">${icon}<span class="lk-tab-label">${C.esc(label)}</span></button>
@@ -275,6 +275,6 @@
     return { kindLabel, tabTitle, tabsHTML, sheetHTML, docHTML, sourceBox, errorHTML };
   }
 
-  globalThis.collieLarkView = { createLarkView };
-  if (typeof module !== "undefined" && module.exports) module.exports = globalThis.collieLarkView;
+  globalThis.duomuLarkView = { createLarkView };
+  if (typeof module !== "undefined" && module.exports) module.exports = globalThis.duomuLarkView;
 })();

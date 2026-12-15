@@ -56,7 +56,7 @@ test("the biggest topics open onto closed subtopics, at most six, with many loos
 test("links leave the root rim and each parent's outer side, and no two boxes overlap", async () => {
   const { shared, hosts, globals } = topicsHarness();
   await shared.renderKBMap();
-  const M = globals.collieKBMapLayout;
+  const M = globals.duomuKBMapLayout;
   const root = M.buildTopicMap(fixture());
   M.walk(root, (n) => { if (n.kids.length) n.collapsed = false; });
   const L = M.layout(root);
@@ -116,7 +116,7 @@ test("selecting a point shows its kind, day, reason and named sources in the pan
 });
 
 test("pitfalls and open questions take the warning tone", async () => {
-  const M = topicsHarness().globals.collieKBMapLayout;
+  const M = topicsHarness().globals.duomuKBMapLayout;
   assert.equal(M.pointWarns("pitfall"), true);
   assert.equal(M.pointWarns("question"), true);
   assert.equal(M.pointWarns("fact"), false);

@@ -35,7 +35,7 @@
     const title = String(rs.title ?? "").trim();
     const metadata = [rs.agent, rs.machine].map(value => String(value ?? "").trim()).filter(Boolean).join(" · ");
     if (!title && !metadata) return "";
-    const prefix = globalThis.CollieI18n?.t("chat.reportSourcePrefix", undefined, "来源会话：") ?? "来源会话：";
+    const prefix = globalThis.DuomuI18n?.t("chat.reportSourcePrefix", undefined, "来源会话：") ?? "来源会话：";
     const escapedTitle = esc(title);
     const titleHTML = title ? `<span class="report-source-title" title="${escapedTitle}">${escapedTitle}</span>` : "";
     const metaHTML = metadata ? `<span class="report-source-meta">${title ? " · " : ""}${esc(metadata)}</span>` : "";
@@ -47,6 +47,6 @@
     href: reportSourceHref,
     originHTML: reportSourceOriginHTML,
   };
-  globalThis.collieReportSource = api;
-  if (typeof window !== "undefined") window.collieReportSource = api;
+  globalThis.duomuReportSource = api;
+  if (typeof window !== "undefined") window.duomuReportSource = api;
 })();

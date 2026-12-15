@@ -56,7 +56,7 @@ function rulesFixture({ schedule = setTimeout } = {}) {
   };
   const history = { state: {}, back() {} };
   const sandbox = {
-    collieApp: { register: (fn) => { modules.push(fn); } },
+    duomuApp: { register: (fn) => { modules.push(fn); } },
     addEventListener() {},
     document: {
       addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
@@ -70,9 +70,9 @@ function rulesFixture({ schedule = setTimeout } = {}) {
     setTimeout: schedule, clearTimeout, URLSearchParams,
   };
   const modules = [];
-  sandbox.globalThis.CollieI18n = makeI18n();
-  sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
-  sandbox.window.collieIcons = { svg: shared.ico };
+  sandbox.globalThis.DuomuI18n = makeI18n();
+  sandbox.window.duomuI18n = sandbox.globalThis.DuomuI18n;
+  sandbox.window.duomuIcons = { svg: shared.ico };
   for (const file of ["i18n-kb.js", "machines.js", "ext.js", "kb-map-layout.js"]) vm.runInNewContext(readWeb(file), sandbox);
   for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);

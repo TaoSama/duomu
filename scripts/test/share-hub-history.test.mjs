@@ -146,7 +146,7 @@ test("share picker groups a remembered session by its assigned project", () => {
     { id: "legacy", cwd: "/work/old" },
   ].map((row) => ({ ...row, src: "ext", kind: "codex", machine: "", presentation: {} }));
   const { rememberShareTargets, shareGroups } = vm.runInNewContext([
-    section("  const STATUS_GROUPS =", "  // Another app's session Collie can only read"),
+    section("  const STATUS_GROUPS =", "  // Another app's session Duomu can only read"),
     section("  function sideGroups(", "  const sessionGroupTitle ="),
     section("  let knownShareTargets =", "  const openShareTarget ="),
     "({ rememberShareTargets, shareGroups })",
@@ -178,7 +178,7 @@ test("share picker groups a remembered session by its assigned project", () => {
   assert.equal(saved.get("share-targets")[0].projectDir, "/work/new");
 });
 
-test("sharing to Collie's chat uses the draft on the Router's computer, not the dispatch pick", () => {
+test("sharing to Duomu's chat uses the draft on the Router's computer, not the dispatch pick", () => {
   const { mainChatTarget, describeFeedback } = vm.runInNewContext([
     section("  const mainChatTarget =", "    if (id.startsWith(\"p:\")) {"),
     "  return null; }",

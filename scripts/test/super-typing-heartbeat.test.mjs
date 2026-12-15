@@ -98,7 +98,7 @@ function loadMainChatComposer({ appHidden = false, tabSeed = 1 } = {}) {
     viewScroller: () => ({ scrollTop: 0, clientHeight: 400 }),
     superAtBottom: () => true,
     rememberSuperJumpBack: () => {},
-    captureCollieAnchor: () => ({}),
+    captureDuomuAnchor: () => ({}),
     markSuperRead: () => {},
     renderSide: () => {},
     renderSuper: () => {},
@@ -124,7 +124,7 @@ function loadMainChatComposer({ appHidden = false, tabSeed = 1 } = {}) {
   const srcTyping = readFileSync(path.resolve("web/app-super-typing.js"), "utf8");
   const iterators = [];
   const ctx = {
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         const exports = it.next().value || {};
@@ -133,7 +133,7 @@ function loadMainChatComposer({ appHidden = false, tabSeed = 1 } = {}) {
         iterators.push(it);
       },
     },
-    collieDeliveryReceipts: { line: () => "", detail: () => {} },
+    duomuDeliveryReceipts: { line: () => "", detail: () => {} },
     document: doc,
     window: win,
     crypto: { getRandomValues: (arr) => arr.fill(tabSeed) },
@@ -186,7 +186,7 @@ test("typing after Web send pulses active and idle timer sends stop", async () =
 
 test("option pick sends pick:true and answer:true without opening typing coalesce window", async () => {
   const { registered, els, apiCalls } = loadMainChatComposer();
-  await registered.sendSuper("Option A", { entry: "e9", who: "Collie", text: "Choose?" }, "Option A", null, { answer: true, pick: true });
+  await registered.sendSuper("Option A", { entry: "e9", who: "Duomu", text: "Choose?" }, "Option A", null, { answer: true, pick: true });
 
   const sayCall = apiCalls.find((c) => c.url === "/api/super/say");
   assert.ok(sayCall);
@@ -268,7 +268,7 @@ test("concurrent option pick does not cancel an active upload heartbeat timer", 
   assert.equal(activeUploadTimers().length, 1);
 
   // User clicks an option button while the image upload is still pending.
-  await registered.sendSuper("Option B", { entry: "e9", who: "Collie", text: "Choose?" }, "Option B", null, { answer: true, pick: true });
+  await registered.sendSuper("Option B", { entry: "e9", who: "Duomu", text: "Choose?" }, "Option B", null, { answer: true, pick: true });
 
   assert.equal(activeUploadTimers().length, 1, "option pick must not cancel active upload heartbeat timer");
   const pickCall = apiCalls.find((c) => c.url === "/api/super/say" && c.body.pick === true);

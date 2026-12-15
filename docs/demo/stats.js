@@ -52,7 +52,7 @@
 
   const icon = (name, icoFn) => {
     if (typeof icoFn === "function") return icoFn(name);
-    if (typeof window !== "undefined" && window.collieIcons?.svg) return window.collieIcons.svg(name);
+    if (typeof window !== "undefined" && window.duomuIcons?.svg) return window.duomuIcons.svg(name);
     return "";
   };
 
@@ -760,18 +760,18 @@
       bodyHtml = isEmpty ? `
         <div class="st-empty-box">
           <b>近 ${days} 天暂无免打扰与决策记录</b>
-          当 Collie 在后台静默代答终端确认、安静消化回执或完成任务结案后，这里会自动汇总帮你省下的打扰次数与你的响应节奏。
+          当 Duomu 在后台静默代答终端确认、安静消化回执或完成任务结案后，这里会自动汇总帮你省下的打扰次数与你的响应节奏。
         </div>` : `
         <div class="att-lead">
           <div class="att-lead-main">
             <span class="att-lead-num">${fmtNum(handled)} 次</span>
-            <span class="att-lead-copy">近 ${days} 天 Collie 帮你免打扰（静默代答 <b>${dialogs}</b> 次 · 安静回执 <b>${acks}</b> 次）</span>
+            <span class="att-lead-copy">近 ${days} 天 Duomu 帮你免打扰（静默代答 <b>${dialogs}</b> 次 · 安静回执 <b>${acks}</b> 次）</span>
           </div>
           <span class="att-ratio-pill${savedPct == null ? " muted-pill" : ""}">${savedPct == null ? "暂无交互" : `挡掉 ${savedPct}% 无需打扰`}</span>
         </div>
 
         <div class="att-bar-wrap">
-          <div class="att-bar" aria-label="Collie 免打扰与需你决策占比">
+          <div class="att-bar" aria-label="Duomu 免打扰与需你决策占比">
             ${dialogs > 0 ? `<span style="width:${(dialogs / Math.max(1, totalTouch) * 100).toFixed(1)}%;background:var(--ok)" title="静默代答 ${dialogs} 次"></span>` : ""}
             ${acks > 0 ? `<span style="width:${(acks / Math.max(1, totalTouch) * 100).toFixed(1)}%;background:var(--card-turquoise)" title="安静回执 ${acks} 次"></span>` : ""}
             ${decisions > 0 ? `<span style="width:${(decisions / Math.max(1, totalTouch) * 100).toFixed(1)}%;background:var(--attn)" title="需要你决策 ${decisions} 项"></span>` : ""}
@@ -787,7 +787,7 @@
           <div class="att-cell">
             <div class="att-k">替你处理</div>
             <div class="att-v">${fmtNum(handled)}</div>
-            <div class="att-d">Collie 代答的终端确认 ${dialogs} · 安静回执 ${acks}</div>
+            <div class="att-d">Duomu 代答的终端确认 ${dialogs} · 安静回执 ${acks}</div>
           </div>
           <div class="att-cell">
             <div class="att-k">需要你决策</div>
@@ -814,7 +814,7 @@
             ${icon("shield-check", icoFn)}
             <span>节省的注意力</span>
           </h2>
-          <span class="st-sec-desc">Collie 替你挡了多少打扰、省了多少注意力（直接聚合现有对话与任务记录）</span>
+          <span class="st-sec-desc">Duomu 替你挡了多少打扰、省了多少注意力（直接聚合现有对话与任务记录）</span>
         </div>
         <div class="st-sec-right">
           <button type="button" class="tu-info-btn" id="att-formula-btn" data-fk="att-formula" aria-expanded="${!!ui.attFormulaOpen}" aria-controls="att-formula-box" title="查看免打扰统计口径">
@@ -828,7 +828,7 @@
       </div>
 
       <div class="tu-formula-box" id="att-formula-box"${ui.attFormulaOpen ? "" : " hidden"}>
-        <b>帮你免打扰（替你处理）</b>：含 Collie 自动代答的终端确认，以及标记为安静回执、无需打扰你的消息；不以 28 秒宽限作为计数条件。<br>
+        <b>帮你免打扰（替你处理）</b>：含 Duomu 自动代答的终端确认，以及标记为安静回执、无需打扰你的消息；不以 28 秒宽限作为计数条件。<br>
         <b>响应中位</b>：仅统计窗口内有明确回复/点选时间戳的响应（排除无时间戳的忽略操作）；满 3 条样本后计算中位数，避免小样本失真。
       </div>
 
@@ -836,7 +836,7 @@
         ${bodyHtml}
         <div class="att-foot">
           <span class="att-foot-l">统计窗口：近 ${days} 天 · 聚合现有对话与任务记录，不额外采集内容。</span>
-          <a class="att-foot-link" href="#/auto/events/logs?cat=saved&amp;days=${days}">${globalThis.CollieI18n?.t("stats.viewFacts") ?? "查看事实记录"} →</a>
+          <a class="att-foot-link" href="#/auto/events/logs?cat=saved&amp;days=${days}">${globalThis.DuomuI18n?.t("stats.viewFacts") ?? "查看事实记录"} →</a>
         </div>
       </div>
     </section>`;
@@ -865,7 +865,7 @@
       <div class="st-page-head">
         <div>
           <h1 class="st-page-title" id="stats-page-title" tabindex="-1">统计</h1>
-          <p class="st-page-sub">查看 Token 消耗与 Collie 帮你免打扰的情况</p>
+          <p class="st-page-sub">查看 Token 消耗与 Duomu 帮你免打扰的情况</p>
         </div>
       </div>
       ${renderTokenSection(data, state, opts)}
@@ -873,7 +873,7 @@
     </div>`;
   }
 
-  window.collieStats = {
+  window.duomuStats = {
     renderPage,
     renderTodayShortcut,
     formatCellReadout,

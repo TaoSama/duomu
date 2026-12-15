@@ -13,13 +13,13 @@ const guardSlice = src.slice(start, call + callMarker.length);
 
 function makeEl({
   overflowY = "auto", scrollTop = 0, scrollHeight = 1000, clientHeight = 400,
-  inCollie = false, parentElement = null,
+  inDuomu = false, parentElement = null,
 } = {}) {
   const listeners = {};
   return {
     scrollTop, scrollHeight, clientHeight, parentElement,
     _overflowY: overflowY,
-    closest: (selector) => (selector === "#v-collie" && inCollie ? {} : null),
+    closest: (selector) => (selector === "#v-duomu" && inDuomu ? {} : null),
     addEventListener(type, fn, options) { listeners[type] = { fn, options }; },
     listeners,
   };
@@ -171,11 +171,11 @@ test("non-scrollable viewers do not block touches", () => {
   assert.equal(guard.touch(viewer, topDrag), false);
 });
 
-test("the main Collie viewer inside #v-collie is excluded from the guard", () => {
-  const collieViewer = makeEl({ inCollie: true });
+test("the main Duomu viewer inside #v-duomu is excluded from the guard", () => {
+  const duomuViewer = makeEl({ inDuomu: true });
   const other = makeEl({ scrollTop: 0 });
-  loadGuard([collieViewer, other], { kbOpen: true });
-  assert.equal(collieViewer.listeners.touchmove, undefined);
+  loadGuard([duomuViewer, other], { kbOpen: true });
+  assert.equal(duomuViewer.listeners.touchmove, undefined);
   assert.ok(other.listeners.touchmove);
 });
 

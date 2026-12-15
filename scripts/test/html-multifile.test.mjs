@@ -94,12 +94,12 @@ async function setup(t) {
   };
   let port;
   for (let attempt = 0; attempt < 100 && !port; attempt++) {
-    if (child.exitCode !== null) throw new Error("Collie exited: " + stderr);
+    if (child.exitCode !== null) throw new Error("Duomu exited: " + stderr);
     try { port = (await readFile(join(data, "addr"), "utf8")).trim().split(":").pop(); }
     catch (err) { if (err.code !== "ENOENT") throw err; }
     if (!port) await wait(50);
   }
-  assert.ok(port, "Collie bound a local port");
+  assert.ok(port, "Duomu bound a local port");
   return { origin: "http://" + host + ":" + port, report: join(prototype, "report.html"), token };
 }
 
@@ -147,7 +147,7 @@ async function assertIsolation(page, frame) {
   await navBlocked;
 }
 
-test("the live Collie HTML reader loads a scoped multi-file prototype", { skip: !endpoint, timeout: 120_000 }, async t => {
+test("the live Duomu HTML reader loads a scoped multi-file prototype", { skip: !endpoint, timeout: 120_000 }, async t => {
   const { origin, report, token } = await setup(t);
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");

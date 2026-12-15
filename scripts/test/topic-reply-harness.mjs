@@ -147,7 +147,7 @@ export class FakeEl {
 
 export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
   const pure = loadPureModules();
-  const body = new FakeEl("body"), app = new FakeEl("div"), vCollie = new FakeEl("section"), viewer = new FakeEl("div");
+  const body = new FakeEl("body"), app = new FakeEl("div"), vDuomu = new FakeEl("section"), viewer = new FakeEl("div");
   const thread = new FakeEl("div"), superComposer = new FakeEl("form"), pendingWrap = new FakeEl("div");
   const superCbox = new FakeEl("div"), runCbox = new FakeEl("div");
   const superInput = new FakeEl("textarea"), superTopicDraft = new FakeEl("div");
@@ -160,7 +160,7 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
   const runTitle = new FakeEl("div"), runComposer = new FakeEl("form"), runInput = new FakeEl("textarea");
   const runGrip = new FakeEl("div"), taskPanel = new FakeEl("div"), collapsePad = new FakeEl("div");
 
-  app.id = "app"; vCollie.id = "v-collie"; thread.id = "super-thread"; pendingWrap.id = "pending-wrap";
+  app.id = "app"; vDuomu.id = "v-duomu"; thread.id = "super-thread"; pendingWrap.id = "pending-wrap";
   superComposer.id = "super-composer"; superComposer._cbox = superCbox;
   superTopicDraft.id = "super-topic-draft"; superTopicDraft.hidden = true;
   reDraft.id = "re-draft"; reDraft.hidden = true; reDraftTopic.id = "re-draft-topic"; reDraftTopic.hidden = true;
@@ -171,11 +171,11 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
 
   viewer.append(thread);
   superComposer.append(pendingWrap);
-  vCollie.append(viewer, superComposer);
-  body.append(app, vCollie, runView, taskPanel);
+  vDuomu.append(viewer, superComposer);
+  body.append(app, vDuomu, runView, taskPanel);
 
   const ids = {
-    "#app": app, "#v-collie": vCollie, "#super-thread": thread, "#pending-wrap": pendingWrap,
+    "#app": app, "#v-duomu": vDuomu, "#super-thread": thread, "#pending-wrap": pendingWrap,
     "#super-composer": superComposer, "#super-input": superInput, "#super-topic-draft": superTopicDraft,
     "#re-draft": reDraft, "#re-draft-topic": reDraftTopic,
     "#opt-link-bar": optLinkBar, "#opt-link-target": optLinkTarget, "#opt-link-text": optLinkText, "#opt-link-close": optLinkClose,
@@ -210,7 +210,7 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
 
   const allEntries = [
     { id: "e1", role: "collie", text: "登录改版方案确认？", options: ["选A", "选B"], topic: "登录改版", at: "2026-12-08T01:00:00Z" },
-    { id: "e2", role: "user", text: "选A", re: { entry: "e1", who: "Collie", text: "登录改版方案确认？" }, topic: "登录改版", at: "2026-12-08T01:01:00Z" },
+    { id: "e2", role: "user", text: "选A", re: { entry: "e1", who: "Duomu", text: "登录改版方案确认？" }, topic: "登录改版", at: "2026-12-08T01:01:00Z" },
     { id: "e3", role: "collie", text: "数据迁移需要确认表名", options: ["users_v2"], topic: "数据迁移", at: "2026-12-08T01:02:00Z" },
     { id: "e4", role: "collie", text: "无话题选项确认", options: ["继续"], at: "2026-12-08T01:03:00Z" },
   ];
@@ -257,7 +257,7 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
     esc, plainLine: (t) => String(t || "").trim(), view: "collie", AT_BOTTOM_PX: 40, navCur: 1, readPlacement: 1,
     jumpSeq: 0, flashEntry: { id: "", until: 0 }, runOpen: null,
     runs: { folded: new Set(), member: new Map(), threads: new Map(), lastOf: new Map() },
-    pendingSays: [], pendingOpen: false, quietChatReveal: "", activeCollieRestore: null, readOpenPending: false,
+    pendingSays: [], pendingOpen: false, quietChatReveal: "", activeDuomuRestore: null, readOpenPending: false,
     touchMQ: { matches: false }, taskPanel, taskDock: { pinned: false }, hdrStatus: { openId: "" },
     store: { get: (_, d) => d, set() {} }, roomFor: () => true, closeFilePane() {}, toggleTaskPanel() {},
     setBesideW() {}, besideMax: () => 500, besideW: () => 420, dragGrip() {}, createRenderer: () => () => "",
@@ -319,7 +319,7 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
 
   function drawThread() {
     const entries = shared.chatEntries();
-    const eff = win.collieTopics.effectiveTopics(entries);
+    const eff = win.duomuTopics.effectiveTopics(entries);
     thread.replaceChildren();
     let y = 0;
     for (const e of entries) {
@@ -337,10 +337,10 @@ export function createTopicReplyHarness({ withWorkerAtPane = true } = {}) {
   }
 
   const win = {
-    collieTopics: pure.window.collieTopics, collieIcons: pure.window.collieIcons,
-    collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
-    collieApp: { register(fn) { mods.push(fn); } },
-    collieChatUnread: { atOrAfter: () => false },
+    duomuTopics: pure.window.duomuTopics, duomuIcons: pure.window.duomuIcons,
+    duomuRichText: { replaceThread(el, html) { el.innerHTML = html; } },
+    duomuApp: { register(fn) { mods.push(fn); } },
+    duomuChatUnread: { atOrAfter: () => false },
     document: doc, location: { hash: "#/collie" },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     history: { state: {}, replaceState(s) { this.state = s; }, pushState(_a, _b, h) { win.location.hash = h; }, back() {} },

@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
 
   const path = "#/share?";
@@ -12,7 +12,7 @@
   };
 
   function createPicker({ dialog, esc, ico, fmtSize, groups, renderRow, groupTitle, recent, defaultTarget, openTarget, leave, toast }) {
-    const storage = collieShareStorage;
+    const storage = duomuShareStorage;
     const $ = (id) => document.getElementById("share-" + id);
     const search = $("search"), list = $("list"), go = $("go"), dest = $("dest");
     const images = new Map();
@@ -232,5 +232,5 @@
       clear() { if (request(location.hash)) close(); else reset(); },
     };
   }
-  globalThis.collieShare = { request, createPicker, undoPosition };
+  globalThis.duomuShare = { request, createPicker, undoPosition };
 })();

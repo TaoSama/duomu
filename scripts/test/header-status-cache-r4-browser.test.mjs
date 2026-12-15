@@ -155,9 +155,9 @@ test("Browser R4 P1-1 full localStorage quota preserves valid 82% cache when 86%
     assert.equal(filled, true, "test fixture must fill real browser localStorage quota");
 
     // Refresh to equal-length 86%: live view shows 86%, QuotaExceededError must NOT delete valid 82%.
-    await tabA.locator("#v-collie [data-hs-toggle='usage']").click();
-    await tabA.locator("#v-collie [data-hs-refresh='usage']").click();
-    await tabA.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("86%"));
+    await tabA.locator("#v-duomu [data-hs-toggle='usage']").click();
+    await tabA.locator("#v-duomu [data-hs-refresh='usage']").click();
+    await tabA.waitForFunction(() => (document.querySelector("#v-duomu [data-hdr-slots]")?.textContent || "").includes("86%"));
     await tabA.waitForTimeout(150);
 
     const remaining = await tabA.evaluate(() => Object.keys(localStorage)
@@ -170,7 +170,7 @@ test("Browser R4 P1-1 full localStorage quota preserves valid 82% cache when 86%
     const tabB = await ctx.newPage();
     tabB.on("pageerror", (e) => errors.push(e.stack || e.message));
     await tabB.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-    await tabB.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("82%"));
+    await tabB.waitForFunction(() => (document.querySelector("#v-duomu [data-hdr-slots]")?.textContent || "").includes("82%"));
     assert.deepEqual(errors, []);
     await ctx.close();
   } finally {
@@ -242,7 +242,7 @@ test("Browser R4 P1-2 cold load on plain LAN HTTP re-enumerates vanished key and
     // Resume Tab A: must re-enumerate and hydrate 86% on its very first hydration while request stays pending!
     await cdpA.send("Debugger.resume");
     await gotoA;
-    await tabA.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("86%"));
+    await tabA.waitForFunction(() => (document.querySelector("#v-duomu [data-hdr-slots]")?.textContent || "").includes("86%"));
     assert.deepEqual(errors, []);
     await ctx.close();
   } finally {
@@ -328,7 +328,7 @@ test("Browser R5 snapshot key enumeration never calls Storage.key(i) and survive
     // Resume Tab A: detects vanished old-82 from snapshot, takes fresh snapshot, hydrates 86% with zero Storage.key() calls!
     await cdpA.send("Debugger.resume");
     await gotoA;
-    await tabA.waitForFunction(() => (document.querySelector("#v-collie [data-hdr-slots]")?.textContent || "").includes("86%"));
+    await tabA.waitForFunction(() => (document.querySelector("#v-duomu [data-hdr-slots]")?.textContent || "").includes("86%"));
     assert.equal(await tabA.evaluate(() => window.__storageKeyCalls), 0, "must not use live Storage.key(i) enumeration");
     assert.deepEqual(errors, []);
     await ctx.close();

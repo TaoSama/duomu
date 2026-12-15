@@ -1,5 +1,5 @@
-// Typing and attachment-upload heartbeat for the main Collie composer.
-collieApp.register(function* (shared) {
+// Typing and attachment-upload heartbeat for the main Duomu composer.
+duomuApp.register(function* (shared) {
   yield {
     get superTyping() { return superTyping; },
   };

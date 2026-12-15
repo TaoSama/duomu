@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get convName() { return convName; },
@@ -27,7 +27,7 @@ collieApp.register(function* (shared) {
   // ───────────────────────────── extensions: 收件箱 and the 接入 cards
   const convName = (thread) => {
     const c = (shared.autoData.inbox?.convs || []).find((x) => "ext:" + x.id === thread);
-    const label = c ? (globalThis.CollieI18n?.localizeExtLabel?.(c.ext, c.label) || c.label) : "";
+    const label = c ? (globalThis.DuomuI18n?.localizeExtLabel?.(c.ext, c.label) || c.label) : "";
     return c ? `${label} · ${c.name || c.chat}` : thread.replace(/^ext:/, "");
   };
   const wechatThreadName = (thread) => thread?.startsWith("ext:wechat:") ? convName(thread) : thread;
@@ -35,14 +35,14 @@ collieApp.register(function* (shared) {
     const u = shared.inboxUnread;
     if (!detail || !u || u.conv !== shared.inboxCur) return;
     if (!u.anchorId && detail.history) {
-      u.anchorId = collieInboxHistory.firstUnread(detail, u);
+      u.anchorId = duomuInboxHistory.firstUnread(detail, u);
       u.exact = !!u.anchorId;
       if (entering && !u.exact) u.jump = false;
     } else if (!u.anchorId && entering) {
-      const msgs = detail.lark?.topic_mode ? (detail.msgs || []).filter(collieInboxLark.isRoot) : (detail.msgs || []);
+      const msgs = detail.lark?.topic_mode ? (detail.msgs || []).filter(duomuInboxLark.isRoot) : (detail.msgs || []);
       u.anchorId = msgs[Math.max(0, msgs.length - u.count)]?.id || "";
     }
-    const { id, more } = collieInboxHistory.unreadMention(detail, u, shared.inboxOlder?.next);
+    const { id, more } = duomuInboxHistory.unreadMention(detail, u, shared.inboxOlder?.next);
     u.mentionId = id || "";
     u.mentionMore = !!more;
   }
@@ -53,7 +53,7 @@ collieApp.register(function* (shared) {
     const covered = Math.max(source.badge, through?.stream === source.stream ? through.badge : 0);
     if (point?.stream !== source.stream || point.badge > covered) return;
     u.count = detail.conv.unread || 0;
-    u.anchorId = u.count ? collieInboxHistory.firstUnread(detail, {
+    u.anchorId = u.count ? duomuInboxHistory.firstUnread(detail, {
       appUnread: detail.conv.app_unread, base: detail.conv.read_base,
     }) : "";
     u.jump = false;
@@ -84,7 +84,7 @@ collieApp.register(function* (shared) {
     }
     history.loading = true;
     history.paged = true;
-    history.pages = collieInboxHistory.merge(history.pages, shared.inboxDetail.msgs || []);
+    history.pages = duomuInboxHistory.merge(history.pages, shared.inboxDetail.msgs || []);
     history.error = "";
     (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
     const request = (async () => {
@@ -97,14 +97,14 @@ collieApp.register(function* (shared) {
           if (shared.inboxCur !== id || shared.inboxOlder !== history) return;
         }
         history.next = page.history?.next || "";
-        const older = collieInboxHistory.applyReceipts(page.msgs || [], page.history);
-        history.pages = collieInboxHistory.merge(older, history.pages);
+        const older = duomuInboxHistory.applyReceipts(page.msgs || [], page.history);
+        history.pages = duomuInboxHistory.merge(older, history.pages);
         shared.inboxDetail = { ...shared.inboxDetail, msgs: history.pages };
         resolveInboxUnread(shared.inboxDetail);
         if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
       } catch (err) {
         if (shared.inboxOlder === history) {
-          history.error = err.message || (globalThis.CollieI18n?.t("inbox.loadOlderFail") ?? "暂时无法加载更早的消息");
+          history.error = err.message || (globalThis.DuomuI18n?.t("inbox.loadOlderFail") ?? "暂时无法加载更早的消息");
           if (err.code === "history_cursor" || err.status === 409) history.next = "";
         }
       } finally {
@@ -220,14 +220,14 @@ collieApp.register(function* (shared) {
     request.promise = fresh.then(async (d) => {
       if (id !== shared.inboxCur || inboxLoading !== request) return;
       if (d.conv?.id !== id) {
-        if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error((globalThis.CollieI18n?.t("inbox.loadConvFail") ?? "读取会话失败"));
+        if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error((globalThis.DuomuI18n?.t("inbox.loadConvFail") ?? "读取会话失败"));
         d.conv = { ...d.conv, id };
       }
       const prev = shared.inboxDetail;
       if (d.history_unavailable && prev?.conv?.id === id && (!prev.history_unavailable || prev.history_loaded)) {
         d = {
           ...d,
-          msgs: collieInboxHistory.merge(prev.msgs || [], d.msgs || []),
+          msgs: duomuInboxHistory.merge(prev.msgs || [], d.msgs || []),
           history: prev.history,
           lark: prev.lark,
           outbox: d.outbox ?? prev.outbox,
@@ -237,7 +237,7 @@ collieApp.register(function* (shared) {
       if (!!shared.inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
         shared.inboxNeedBottom = true;
       }
-      d.msgs = collieInboxHistory.applyReceipts(d.msgs || [], d.history);
+      d.msgs = duomuInboxHistory.applyReceipts(d.msgs || [], d.history);
       shared.inboxDetails.delete(id);
       if (!d.history_unavailable) {
         shared.inboxDetails.set(id, { detail: d, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
@@ -248,9 +248,9 @@ collieApp.register(function* (shared) {
         shared.inboxOlder = d.history ? { ...d.history, pages: [] } : null;
       } else if (shared.inboxOlder?.paged) {
         const shown = shared.inboxDetail?.msgs;
-        if (shared.inboxOlder.pages !== shown) shared.inboxOlder.pages = collieInboxHistory.merge(shared.inboxOlder.pages, shown || []);
-        shared.inboxOlder.pages = collieInboxHistory.merge(shared.inboxOlder.pages, d.msgs || []);
-        shared.inboxOlder.pages = collieInboxHistory.applyReceipts(shared.inboxOlder.pages, d.history);
+        if (shared.inboxOlder.pages !== shown) shared.inboxOlder.pages = duomuInboxHistory.merge(shared.inboxOlder.pages, shown || []);
+        shared.inboxOlder.pages = duomuInboxHistory.merge(shared.inboxOlder.pages, d.msgs || []);
+        shared.inboxOlder.pages = duomuInboxHistory.applyReceipts(shared.inboxOlder.pages, d.history);
         d = { ...d, msgs: shared.inboxOlder.pages };
       }
       shared.inboxDetail = d;
@@ -283,7 +283,7 @@ collieApp.register(function* (shared) {
     try {
       const result = await (0, shared.api)("/api/ext/" + encodeURIComponent(id), { body });
       clearInboxDetails(id);
-      if (body.enabled === false && result.webhook_cleanup?.length) (0, shared.toast)((globalThis.CollieI18n?.t("ext.disabledGhCleanup") ?? "已关闭，部分 GitHub Webhook 待手动清理"), "attn");
+      if (body.enabled === false && result.webhook_cleanup?.length) (0, shared.toast)((globalThis.DuomuI18n?.t("ext.disabledGhCleanup") ?? "已关闭，部分 GitHub Webhook 待手动清理"), "attn");
       else if (done) (0, shared.toast)(done);
       await Promise.all([(0, shared.fetchAuto)("ext"), (0, shared.fetchAuto)("inbox").catch(() => {})]);
       if (shared.inboxDetail?.conv?.ext === id) { inboxLoading = null; loadConv().catch(() => {}); }
@@ -301,7 +301,7 @@ collieApp.register(function* (shared) {
     if (dirty) {
       const v = (shared.autoData.ext?.extensions || []).find((x) => x.manifest.id === id);
       const box = dirty.querySelector(".ext-avatar");
-      if (v && box) box.outerHTML = collieExt.wechatAvatarField(v);
+      if (v && box) box.outerHTML = duomuExt.wechatAvatarField(v);
       return;
     }
     (0, shared.drawAuto)(shared.autoData.settings);
@@ -315,7 +315,7 @@ collieApp.register(function* (shared) {
     for (const [id, cached] of shared.inboxDetails) {
       if (cached.detail.conv.kind === "doc") shared.inboxDetails.delete(id);
     }
-    window.collieInboxDocs?.clear();
+    window.duomuInboxDocs?.clear();
     if (inboxLoading?.id.startsWith("larkx:doc:")) inboxLoading = null;
     if (shared.inboxCur.startsWith("larkx:doc:")) (0, shared.closeInboxConv)(true, false);
   }
@@ -345,23 +345,23 @@ collieApp.register(function* (shared) {
   function botAgentHTML(bot, view) {
     const entry = shared.botAgents.get(bot.id);
     const data = entry?.binding === bot.binding?.id ? entry?.data : null;
-    const head = `<header><h4>${(globalThis.CollieI18n?.t("bot.agentTitle") ?? "专属 Agent")}</h4><p>${(globalThis.CollieI18n?.t("bot.agentDesc") ?? "启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。更改启动配置后，新请求会开始新会话。")}</p></header>`;
+    const head = `<header><h4>${(globalThis.DuomuI18n?.t("bot.agentTitle") ?? "专属 Agent")}</h4><p>${(globalThis.DuomuI18n?.t("bot.agentDesc") ?? "启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。更改启动配置后，新请求会开始新会话。")}</p></header>`;
     if (!view.setting.enabled || view.proc?.state !== "running" || !bot.binding?.id || bot.state !== "ok") {
-      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">${(globalThis.CollieI18n?.t("bot.agentNeedConn") ?? "连接机器人后可配置。")}</p></section>`;
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">${(globalThis.DuomuI18n?.t("bot.agentNeedConn") ?? "连接机器人后可配置。")}</p></section>`;
     }
     if (!data || data.error) {
-      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${(0, shared.esc)(data?.error || (globalThis.CollieI18n?.t("bot.agentLoading") ?? "正在读取配置…"))}</p>
-        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${(0, shared.esc)(bot.id)}">${(globalThis.CollieI18n?.t("common.retry") ?? "重试")}</button></div>` : ""}</section>`;
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${(0, shared.esc)(data?.error || (globalThis.DuomuI18n?.t("bot.agentLoading") ?? "正在读取配置…"))}</p>
+        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${(0, shared.esc)(bot.id)}">${(globalThis.DuomuI18n?.t("common.retry") ?? "重试")}</button></div>` : ""}</section>`;
     }
     return `<form class="set-sec lark-bot-agent" data-bot-agent="${(0, shared.esc)(bot.id)}" data-binding="${(0, shared.esc)(data.binding)}">
       ${head}
-      <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>${(globalThis.CollieI18n?.t("bot.agentEnable") ?? "为此机器人配置专属 Agent")}</label>
-      ${(0, shared.workerAgentFields)(data, { showMachine: true, machineTitle: (globalThis.CollieI18n?.t("bot.agentMachineTitle") ?? "Agent 在哪台电脑上运行") })}
-      <p class="ext-desc">${(globalThis.CollieI18n?.t("bot.agentDirNote") ?? "目录同时用于本人私聊与群聊。群聊沿用同一套启动参数与权限模式，Alias 原样生效，安全约束由提示词承担。")}</p>
-      <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>${(globalThis.CollieI18n?.t("bot.agentLimitCwd") ?? "提示 Agent 只访问工作目录")}
-        <small>${(globalThis.CollieI18n?.t("bot.agentLimitCwdHint") ?? "这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。")}</small></span></label>
-      <label>${(globalThis.CollieI18n?.t("bot.agentExtraInstr") ?? "附加指令")}<textarea name="instructions" rows="2" maxlength="2000">${(0, shared.esc)(data.instructions || "")}</textarea></label>
-      <div class="form-actions"><button class="btn primary small">${(globalThis.CollieI18n?.t("common.save") ?? "保存")}</button></div>
+      <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>${(globalThis.DuomuI18n?.t("bot.agentEnable") ?? "为此机器人配置专属 Agent")}</label>
+      ${(0, shared.workerAgentFields)(data, { showMachine: true, machineTitle: (globalThis.DuomuI18n?.t("bot.agentMachineTitle") ?? "Agent 在哪台电脑上运行") })}
+      <p class="ext-desc">${(globalThis.DuomuI18n?.t("bot.agentDirNote") ?? "目录同时用于本人私聊与群聊。群聊沿用同一套启动参数与权限模式，Alias 原样生效，安全约束由提示词承担。")}</p>
+      <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>${(globalThis.DuomuI18n?.t("bot.agentLimitCwd") ?? "提示 Agent 只访问工作目录")}
+        <small>${(globalThis.DuomuI18n?.t("bot.agentLimitCwdHint") ?? "这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。")}</small></span></label>
+      <label>${(globalThis.DuomuI18n?.t("bot.agentExtraInstr") ?? "附加指令")}<textarea name="instructions" rows="2" maxlength="2000">${(0, shared.esc)(data.instructions || "")}</textarea></label>
+      <div class="form-actions"><button class="btn primary small">${(globalThis.DuomuI18n?.t("common.save") ?? "保存")}</button></div>
     </form>`;
   }
   async function saveBotAgent(form) {
@@ -376,7 +376,7 @@ collieApp.register(function* (shared) {
     let editedWhileSaving = false;
     const markEdited = () => { editedWhileSaving = true; };
     form.addEventListener("input", markEdited);
-    (0, shared.busy)(button, true, (globalThis.CollieI18n?.t("common.saving") ?? "保存中…"));
+    (0, shared.busy)(button, true, (globalThis.DuomuI18n?.t("common.saving") ?? "保存中…"));
     try {
       const data = await (0, shared.api)(botAgentPath, { body });
       if (entry && shared.botAgents.get(id) === entry) entry.data = data;
@@ -384,10 +384,10 @@ collieApp.register(function* (shared) {
         form.classList.remove("dirty");
         if (form.isConnected && botSettingsOpen()) (0, shared.drawAuto)(shared.autoData.settings);
       }
-      (0, shared.toast)((globalThis.CollieI18n?.t("bot.agentSaved") ?? "已保存专属 Agent 配置"));
+      (0, shared.toast)((globalThis.DuomuI18n?.t("bot.agentSaved") ?? "已保存专属 Agent 配置"));
     } finally {
       form.removeEventListener("input", markEdited);
-      (0, shared.busy)(button, false, (globalThis.CollieI18n?.t("common.save") ?? "保存"));
+      (0, shared.busy)(button, false, (globalThis.DuomuI18n?.t("common.save") ?? "保存"));
     }
   }
 });

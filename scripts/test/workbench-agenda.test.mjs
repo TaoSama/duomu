@@ -7,7 +7,7 @@ const context = vm.createContext({ window: {} });
 for (const file of ["workbench-text.js", "workbench-today-data.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
-const { dayRows } = context.window.collieWorkbenchTodayData;
+const { dayRows } = context.window.duomuWorkbenchTodayData;
 const timestamp = (hour) => `2026-12-02T${hour}:00:00Z`;
 const start = new Date(timestamp("00"));
 const end = new Date("2026-12-03T00:00:00Z");

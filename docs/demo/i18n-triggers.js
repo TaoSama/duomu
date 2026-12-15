@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — small-model integration & minimal message trigger rules. */
+/* Duomu i18n dictionary — small-model integration & minimal message trigger rules. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   I.add({
@@ -75,7 +75,7 @@
     "mt.rulesTitleCompact": ["消息回复规则", "Message Reply Rules"],
     "mt.manageSm": ["管理小模型", "Small models"],
     "mt.newRule": ["+ 新建规则", "+ New rule"],
-    "mt.emptyRules": ["尚未配置消息回复规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Collie。", "No message reply rules yet. Create one to filter noise cheaply with a small model before waking Collie."],
+    "mt.emptyRules": ["尚未配置消息回复规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Duomu。", "No message reply rules yet. Create one to filter noise cheaply with a small model before waking Duomu."],
     "mt.unnamedRule": ["未命名规则", "Untitled rule"],
     "mt.badgeNew": ["新建", "New"],
     "mt.pillPaused": ["暂停", "Paused"],
@@ -87,7 +87,7 @@
     "mt.pillModelInvalid": ["模型失效", "Model invalid"],
     "mt.pillModelUnavailable": ["缺少可用模型", "No usable model"],
     "mt.pillNoFilter": ["判别词缺失", "Filter prompt missing"],
-    "mt.bannerUnbound": ["有 {n} 条规则未绑定有效小模型提供方（{names}），Collie 不会静默切换其他网关，请进入编辑重新绑定。", "{n} rule(s) lack a valid small-model provider ({names}). Collie will not switch gateways silently—open the rule to rebind."],
+    "mt.bannerUnbound": ["有 {n} 条规则未绑定有效小模型提供方（{names}），Duomu 不会静默切换其他网关，请进入编辑重新绑定。", "{n} rule(s) lack a valid small-model provider ({names}). Duomu will not switch gateways silently—open the rule to rebind."],
     "mt.bannerModelIssue": ["有 {n} 条规则的判别模型未勾选或已失效（{names}），请重新选择已勾选模型后再保存。", "{n} rule(s) use an unchecked or invalid classifier model ({names}). Pick a checked model before saving."],
     "mt.bannerModelUnavailable": ["有 {n} 条规则缺少可用模型（{names}），消息命中时不会执行也不会消耗规则，请重新绑定后再启用。", "{n} rule(s) have no usable model ({names}). Matching messages are skipped without consuming the rule—rebind before enabling."],
     "mt.bannerNoFilter": ["有 {n} 条规则缺少判别提示词（{names}），消息命中时不会执行也不会消耗规则，请补全判别提示词后再启用。", "{n} rule(s) have no filter prompt ({names}). Matching messages are skipped without consuming the rule—add the filter prompt before enabling."],
@@ -122,8 +122,8 @@
     "mt.scopeAllGroupsWithTopics": ["所有群（含话题群）", "All groups (incl. topics)"],
     "mt.scopeGroupsCount": ["{n}个群", "{n} groups"],
     "mt.scopeAtOnly": ["仅 @我", "@me only"],
-    "mt.warnSmOff": ["「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。", "Small-model integration is disabled: rules pause filtering and will not wake Collie."],
-    "mt.warnUnbound": ["该规则绑定的小模型提供方已被删除或未选择（未绑定），Collie 不会静默切换其他网关，请重新选择提供方。", "The bound small-model provider was deleted or unset (unbound). Collie will not silently switch gateways—please select a provider."],
+    "mt.warnSmOff": ["「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。", "Small-model integration is disabled: rules pause filtering and will not wake Duomu."],
+    "mt.warnUnbound": ["该规则绑定的小模型提供方已被删除或未选择（未绑定），Duomu 不会静默切换其他网关，请重新选择提供方。", "The bound small-model provider was deleted or unset (unbound). Duomu will not silently switch gateways—please select a provider."],
     "mt.step1Title": ["规则名称与作用会话范围", "Rule Name & Conversation Scope"],
     "mt.step1Hint": ["未选中的群与会话零扫描、零调用", "Unselected chats are never scanned"],
     "mt.defaultExcludeHint": ["默认跳过机器人会话与免打扰会话", "Bot chats and muted chats are skipped by default"],
@@ -195,8 +195,8 @@
     "mt.warnNoCheckedModels": ["当前提供方尚未勾选可用模型，请先在「小模型接入」中勾选并保存。", "No checked models on this provider yet. Check and save models in Small Model settings first."],
     "mt.warnModelUnchecked": ["当前规则原选模型「{model}」已不在提供方已勾选列表中，请重新选择一个已勾选模型后再保存。", "Selected model \"{model}\" is no longer checked on this provider. Pick a checked model before saving."],
     "mt.filterPromptLabel": ["判别说明（自然语言）", "Filter criteria (natural language)"],
-    "mt.filterPromptPh": ["告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…", "Describe which messages should wake Collie; everything else is skipped…"],
-    "mt.step3Title": ["大模型提示词（命中后直接交给 Collie 执行）", "LLM Prompt (sent to Collie on match)"],
+    "mt.filterPromptPh": ["告诉小模型哪些消息值得叫醒 Duomu，其余一律跳过…", "Describe which messages should wake Duomu; everything else is skipped…"],
+    "mt.step3Title": ["大模型提示词（命中后直接交给 Duomu 执行）", "LLM Prompt (sent to Duomu on match)"],
     "mt.step3TitleFixed": ["固定回复内容（不调用大模型）", "Fixed Reply Content (No Execution LLM Call)"],
     "mt.execModeAria": ["命中后的执行方式", "Response mode on match"],
     "mt.execModeLlm": ["大模型执行", "Run LLM"],
@@ -211,7 +211,7 @@
     "mt.safetyWritesOnReaction": ["飞书安全边界：当前「允许写入」已开启，回表情规则可以给消息加表情。", "Feishu safety boundary: writes are enabled, so reaction rules can add emojis."],
     "mt.safetyWritesOffReaction": ["飞书安全边界：「允许写入」已关闭 — 回表情规则命中只记录跳过，不加表情，也不生成草稿。", "Feishu safety boundary: writes are off — reaction rules only record a skip, with no emoji and no draft."],
     "mt.step3TipBefore": ["可直接写自然语言步骤或读取本地文件，如", "Write natural-language steps or reference local notes such as"],
-    "mt.step3TipAfter": ["— 命中后连同消息上下文一起交给 Collie 执行", "— passed to Collie with message context on match"],
+    "mt.step3TipAfter": ["— 命中后连同消息上下文一起交给 Duomu 执行", "— passed to Duomu with message context on match"],
     "mt.llmPromptPh": ["例如：先读取 memory/notes/guide.md，按最新规则整理答复并核对注意事项…", "e.g. Read memory/notes/guide.md first and draft a reply following the latest guidelines…"],
     "mt.fixedReplyHint": ["小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。", "Sent directly or drafted as-is after small-model match, with zero execution LLM calls."],
     "mt.fixedReplyHintRegex": ["正则命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。", "Sent directly or drafted as-is after a regex match, with zero model calls."],
@@ -247,12 +247,12 @@
     "mt.step4Hint": ["二选一，受飞书安全边界约束", "Choose one—enforced by Feishu safety boundaries"],
     "mt.modeApprovalTitle": ["人工审批回复", "Manual approval"],
     "mt.modeApprovalBadge": ["推荐", "Recommended"],
-    "mt.modeApprovalDesc": ["Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。", "Collie drafts a reply into Inbox / reminder card and waits for your confirmation before sending."],
+    "mt.modeApprovalDesc": ["Duomu 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。", "Duomu drafts a reply into Inbox / reminder card and waits for your confirmation before sending."],
     "mt.modeApprovalDescFixed": ["小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。", "Drafts the fixed text into Inbox / reminder card for your confirmation before sending (0 execution LLM calls)."],
     "mt.modeApprovalDescFixedRegex": ["正则命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。", "On a regex match, drafts the fixed text into Inbox / reminder card for your confirmation (zero model calls)."],
     "mt.modeAutoTitle": ["允许自动回复", "Allow auto-reply"],
     "mt.modeAutoBadge": ["免确认直发", "Direct send"],
-    "mt.modeAutoDesc": ["Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。", "Collie replies directly; automatically falls back to manual approval if writes are disabled."],
+    "mt.modeAutoDesc": ["Duomu 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。", "Duomu replies directly; automatically falls back to manual approval if writes are disabled."],
     "mt.modeAutoDescFixed": ["小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。", "Sends the fixed text directly (0 execution LLM calls); falls back to a manual approval draft if writes are disabled."],
     "mt.modeAutoDescFixedRegex": ["正则命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。", "Sends the fixed text directly on a regex match (zero model calls); falls back to a manual approval draft if writes are disabled."],
     "mt.safetyWritesOn": ["飞书安全边界：当前「允许写入」已开启，允许自动回复策略生效；外发内容仍受凭证防泄露校验保护。", "Feishu safety boundary: writes are enabled so auto-reply can send directly; outgoing text still passes credential leak checks."],
@@ -260,7 +260,7 @@
     "mt.safetySwitchAria": ["允许飞书写入操作", "Allow Feishu writes"],
     "mt.footerToggleTitle": ["附带 AI 尾标", "Include AI footer"],
     "mt.footerToggleOn": ["开启：经本规则发出的自动回复与人工审批回复，均附带默认 AI 代答尾标。", "On: replies sent via this rule (auto or human-approved) include the default AI footer."],
-    "mt.footerToggleOff": ["关闭：经本规则发出的自动回复与人工审批回复，均不附加 AI / Collie 尾标。", "Off: replies sent via this rule (both auto and human-approved) omit the AI/Collie footer."],
+    "mt.footerToggleOff": ["关闭：经本规则发出的自动回复与人工审批回复，均不附加 AI / Duomu 尾标。", "Off: replies sent via this rule (both auto and human-approved) omit the AI/Duomu footer."],
     "mt.footerSwitchAria": ["是否带 AI 尾标", "Include AI footer"],
     "mt.noFooterTag": ["无 AI 尾标", "No AI footer"],
     "mt.ruleSwitchAria": ["启用或暂停当前规则", "Enable or pause rule"],

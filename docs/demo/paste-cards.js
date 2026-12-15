@@ -6,8 +6,8 @@
   const MIN_LINES = 10;
   const MIN_CHARS = 800;
 
-  const tx = (k, zh, v) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
 
   const esc = (s) => String(s ?? "")
@@ -17,7 +17,7 @@
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
-  const icon = (name) => globalThis.collieIcons?.svg ? globalThis.collieIcons.svg(name) : "";
+  const icon = (name) => globalThis.duomuIcons?.svg ? globalThis.duomuIcons.svg(name) : "";
 
   const normalize = (raw) => (typeof raw === "string" ? raw.replace(/\r\n?/g, "\n") : "");
 
@@ -268,7 +268,7 @@
       draw(owner);
     });
 
-    globalThis.CollieI18n?.onChange?.(() => {
+    globalThis.DuomuI18n?.onChange?.(() => {
       const owner = active();
       if (owner?.pastes?.length) draw(owner);
     });
@@ -280,7 +280,7 @@
     };
   }
 
-  globalThis.colliePasteCards = {
+  globalThis.duomuPasteCards = {
     MIN_LINES,
     MIN_CHARS,
     normalize,

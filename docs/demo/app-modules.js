@@ -1,5 +1,5 @@
-/* Collie's browser UI, composed of classic scripts. */
-const collieApp = (() => {
+/* Duomu's browser UI, composed of classic scripts. */
+const duomuApp = (() => {
   "use strict";
   const state = Object.create(null);
   const modules = [];

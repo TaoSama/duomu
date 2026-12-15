@@ -1,10 +1,10 @@
-// Collie demo mode: the real web app, driven by made-up data in the browser.
+// Duomu demo mode: the real web app, driven by made-up data in the browser.
 // It replaces fetch("/api/…") and EventSource before app.js loads, so every
 // screen works without a hub. Nothing leaves the page.
 (() => {
   "use strict";
-  window.__collieDemo = true;
-  window.__collieDemoCitations = {
+  window.__duomuDemo = true;
+  window.__duomuDemoCitations = {
     "notes/release-checklist.md#L42-L56": {
       label: "记忆 · 灰度放量清单",
       title: "支付通道灰度放量核对清单",
@@ -211,8 +211,8 @@
   const handoverCalls = [];
   // Every attempt including a 409 interrupt gate (which creates nothing).
   const handoverAttempts = [];
-  window.__collieHandoverCalls = handoverCalls;
-  window.__collieHandoverAttempts = handoverAttempts;
+  window.__duomuHandoverCalls = handoverCalls;
+  window.__duomuHandoverAttempts = handoverAttempts;
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
   const delivered = (at, machine_name, pane_id, dispatched = false) => ({
     state: dispatched ? "in_session" : "delivered", machine_name, pane_id,
@@ -254,7 +254,7 @@
   const autoPickDeadlines = new Map();
   if (autoPickDemo) {
     const autoPickOptions = ["补一轮修清再合（推荐）", "先合入，边角另开", "这次不合"];
-    const fired = entry("collie", "第 3 轮评审的主链路已通过，剩 1 处极端并发边界。可以补一轮修清再合入，也可以先合入再单独跟进；这张是到点后由 Collie 自动选择的示例。", {
+    const fired = entry("collie", "第 3 轮评审的主链路已通过，剩 1 处极端并发边界。可以补一轮修清再合入，也可以先合入再单独跟进；这张是到点后由 Duomu 自动选择的示例。", {
       at: ago(26),
       options: autoPickOptions,
       auto_pick: {
@@ -327,15 +327,15 @@
       if (e.role !== "collie" || (!e.options?.length && !e.check) || dismissed.has(e.id)) continue;
       // A fired auto-pick is settled in place and must leave the pending list.
       if (e.auto_pick?.state === "fired") continue;
-      let resolved = false, otherCollie = false;
+      let resolved = false, otherDuomu = false;
       for (let j = i + 1; j < all.length; j++) {
         const next = all[j];
         if (next.role === "user") {
           const reId = next.re?.entry || "";
           if (reId === e.id && (!e.options?.length || next.answer || e.options.includes((next.text || "").trim()))) { resolved = true; break; }
-          if (!reId && !otherCollie && !e.options?.length) { resolved = true; break; }
+          if (!reId && !otherDuomu && !e.options?.length) { resolved = true; break; }
         } else if (next.role === "collie") {
-          otherCollie = true;
+          otherDuomu = true;
         }
       }
       if (!resolved) out.push({ id: e.id, at: e.at, summary: pendingSummary(e.text), ...(e.options?.length ? { options: e.options } : {}), ...(e.check ? { check: true } : {}),
@@ -469,7 +469,7 @@
     Object.assign(demoApproval, {
       sig: "demo-lark-family",
       origin: { ...approvalOrigin, text: "请整理本周订单进展，先读取多维表格里的订单记录，生成一份可核对的表格；字段和统计口径保留原样，发现缺数据或重复记录时先列出来，不要自行补值。整理结果先回到当前任务，不要替我对外发送。" },
-      question: "Collie 需要读取多维表格中的订单记录，核对分页测试失败时的数据。\n\n    lark-cli base +record-list --base-token demo --table-id tbl_orders --limit 50\n\n允许运行这条命令吗？",
+      question: "Duomu 需要读取多维表格中的订单记录，核对分页测试失败时的数据。\n\n    lark-cli base +record-list --base-token demo --table-id tbl_orders --limit 50\n\n允许运行这条命令吗？",
       choices: [{ label: "允许", keys: ["1"] }, { label: "允许，这个会话里不再问", keys: ["2"] },
         { label: "允许，以后 lark-cli base 命令不再问", desc: "可识别的非外发命令跨会话有效；其余仍会询问", family: "lark-cli:base" },
         { label: "不允许，告诉它怎么做", keys: ["3"] }],
@@ -479,7 +479,7 @@
   if (approvalMode === "outbound") {
     Object.assign(demoApproval, {
       sig: "demo-lark-outbound",
-      question: "Collie 准备把已核对的订单测试结论回复到原飞书话题。\n\n    lark-cli im +messages-send --chat-id oc_demo --text \"订单测试结论\"\n\n允许运行这条命令吗？",
+      question: "Duomu 准备把已核对的订单测试结论回复到原飞书话题。\n\n    lark-cli im +messages-send --chat-id oc_demo --text \"订单测试结论\"\n\n允许运行这条命令吗？",
       choices: [{ label: "允许", keys: ["1"] }, { label: "不允许，告诉它怎么做", keys: ["3"] }],
       command_boundary: "outbound",
       screen: "  Would you like to run the following command?\n\n  $ lark-cli im +messages-send --chat-id oc_demo --text \"订单测试结论\"\n\n› 1. Yes, proceed\n  2. Yes, and don't ask again for this command\n  3. No, and tell Codex what to do differently",
@@ -555,7 +555,7 @@
   const activityLogFacts = [
     activityLogFact("al-demo-1", 2, "alert", "res_warn", "warn", "hub", "", "hub 资源预警：可用内存 4.2 GiB / 32.0 GiB (13.1%)，1m 负载 14.8 / 8 核", {
       merged_count: 3,
-      detail: { source: "资源采样", action: "已记录并检查空闲会话，未唤醒 Collie", basis: "发生时采集的资源读数", raw: "可用内存 4.2 GiB / 32.0 GiB (13.1%)；1m 负载 14.80 / 8 核\n过去 45 分钟内同级波动已折叠 3 次" },
+      detail: { source: "资源采样", action: "已记录并检查空闲会话，未唤醒 Duomu", basis: "发生时采集的资源读数", raw: "可用内存 4.2 GiB / 32.0 GiB (13.1%)；1m 负载 14.80 / 8 核\n过去 45 分钟内同级波动已折叠 3 次" },
     }),
     activityLogFact("al-demo-2", 5, "saved", "auto_approve", "ok", "macbook", "release-notes", "自动同意权限申请（release-notes · go test ./...）：Yes and always allow", {
       detail: { source: "权限自动同意", action: "已选择 Yes and always allow", basis: "发生时记录的会话、命令摘要与所选选项", raw: "go test ./internal/orders/... -count=1" },
@@ -567,7 +567,7 @@
       surfaced: "已升级提示主会话状态条", detail: { source: "资源采样", action: "已暂停新派活并检查空闲会话", basis: "发生时采集的资源读数", raw: "可用内存 2.1 GiB / 32.0 GiB (6.6%)；PSI full=18.4" },
     }),
     activityLogFact("al-demo-5", 16, "saved", "quiet_ask", "ok", "macbook", "release-notes", "替 release-notes 完成终端确认：Yes, I trust this folder", {
-      surfaced: "计入「节省的注意力 → 静默代答」", detail: { source: "Collie 代答的终端确认", action: "自动选择 Yes, I trust this folder", basis: "对话记录中的窗格、选项、答案与作答时间", raw: "Yes, I trust this folder" },
+      surfaced: "计入「节省的注意力 → 静默代答」", detail: { source: "Duomu 代答的终端确认", action: "自动选择 Yes, I trust this folder", basis: "对话记录中的窗格、选项、答案与作答时间", raw: "Yes, I trust this folder" },
     }),
     activityLogFact("al-demo-6", 24, "auto", "worker_gc", "info", "hub", "fix-flaky-test", "空闲会话 fix-flaky-test 已无损休眠（下次可原会话续跑）", {
       detail: { source: "空闲休眠回收", action: "关闭终端并保留原会话续跑信息", basis: "休眠成功后记录", raw: "空闲达到回收时限，未发送中的草稿或后台任务" },
@@ -621,7 +621,7 @@
   const demoBookAnswer = "这周读完了 **2 本**，还有 **1 本**在读。摘要没有列出书名。\n\n建议先读完手头这本，再从想读清单里挑下一本。";
   const wb = {
     extensions: [wbFixture],
-    groups: [{ id: "fav", title: "收藏" }, { id: "life", title: "生活" }, { id: "collie", title: "Collie" }],
+    groups: [{ id: "fav", title: "收藏" }, { id: "life", title: "生活" }, { id: "collie", title: "Duomu" }],
     modules: [
       { id: "books", title: "读书", icon: "📚", group: "life", kind: "web", url: "https://example.com/books", embed: "tab", feed: "https://example.com/agent.md", share: "keep", has_token: true, snap_at: later(-600) },
       { id: "ledger", title: "账本", icon: "📒", group: "life", kind: "web", url: "https://example.com/ledger", embed: "tab", feed: "https://example.com/ledger.md", share: "read", sensitive: true, has_token: true },
@@ -658,7 +658,7 @@
       memFile("notes/shop-web.md", "# shop-web\n- 仓库 ~/code/shop-web（macbook），Vite + React，`pnpm dev`\n- 发布说明写在 CHANGELOG.md，按「需要注意 / 改动」两段\n- 首页明暗主题基准图：![首页暗色预览](~/code/shop-web/docs/preview-dark.png)", 60 * 30),
       memFile("notes/agents.md", "# agent 经验\n- Codex 在 devbox 上跑 shop-api 的测试更稳，Claude 偶尔会改错测试本身\n- 界面相关的活给 macbook 上的 Claude\n- macbook 上没装 Antigravity", 60 * 9),
       memFile("notes/machines.md", "# 电脑\n- devbox：Linux，claude / codex / agy 都有\n- macbook：claude、codex；周末常关机", 60 * 24 * 3),
-      memFile("messages.md", "# What Collie recently told the human (written by the hub, oldest first)\n\n- 11-19 09:45 [chat:main] 好，分两路并行：fix-flaky-test 查分页测试，release-notes 写发布说明。\n- 11-19 09:53 [chat:main] shop-api/migrations 整理完了（41 → 33 个文件），那 3 个旧回滚脚本怎么处理？\n- 11-19 09:54 [chat:main] 发布说明写好了：6 条改动，要我直接开 PR 吗？", 5, 2867),
+      memFile("messages.md", "# What Duomu recently told the human (written by the hub, oldest first)\n\n- 11-19 09:45 [chat:main] 好，分两路并行：fix-flaky-test 查分页测试，release-notes 写发布说明。\n- 11-19 09:53 [chat:main] shop-api/migrations 整理完了（41 → 33 个文件），那 3 个旧回滚脚本怎么处理？\n- 11-19 09:54 [chat:main] 发布说明写好了：6 条改动，要我直接开 PR 吗？", 5, 2867),
     ],
   };
   const shopAPI = { id: "shop-api", name: "shop-api" }, shopWeb = { id: "shop-web", name: "shop-web" };
@@ -677,7 +677,7 @@
     "tasks/v1.4-release.md": { status: "waiting", detail: "确认是否直接开 PR", next_at: later(60 * 18), version: 1 },
     "tasks/e2e-linux.md": { status: "review", detail: "核对 3 条截图差异", next_at: later(30), version: 1 },
   };
-  // Mock follow-up deliveries: a scheduled review handed to Collie, plus a
+  // Mock follow-up deliveries: a scheduled review handed to Duomu, plus a
   // queued nudge and one confirmed in the worker's session. All mock data.
   const followupDeliveries = {
     "tasks/e2e-linux.md": [
@@ -800,9 +800,9 @@
     }
     return lines.length ? `${text}\n\n[引用上下文]\n${lines.join("\n")}\n[/引用上下文]` : text;
   }
-  function collieSay(text, re, client_id, answer) {
+  function duomuSay(text, re, client_id, answer) {
     const q = re && entries.find((e) => e.id === re);
-    const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Collie", text: q.text }, ...(answer ? { answer: true } : {}) } : {}) });
+    const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Duomu", text: q.text }, ...(answer ? { answer: true } : {}) } : {}) });
     mine.receipt = { state: "sending", received: mine.at };
     entries.push(mine);
     pushAll();
@@ -810,11 +810,11 @@
       mine.receipt = delivered(mine.at, "macbook", "w1:p1");
       routerStatus = "working";
       pushAll();
-      collieAnswer(text);
+      duomuAnswer(text);
     }, 650);
     return mine.id;
   }
-  async function collieAnswer(text) {
+  async function duomuAnswer(text) {
     await wait(1400);
     const name = "task-" + ["deps", "tests", "docs", "perf"][demoN++ % 4];
     entries.push(entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`));
@@ -950,7 +950,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
 
   // ───────────────────────────── extensions (接入, 收件箱)
   const larkx = { manifest_version: 1, id: "larkx", name: "飞书（以你本人身份）", version: "0.4.69", icon_url: "ext-icons/larkx.png", engines: { collie_protocol: 1 }, runtime: { command: "bin/larkx" },
-    description: "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
+    description: "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Duomu 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
     warning: "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
     contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions", "bot_dm_text", "send_images"],
       actions: [
@@ -973,15 +973,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
-      description: "在微信里和 Collie 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Collie，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
+      description: "在微信里和 Duomu 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Duomu，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
       contributes: { connector: { id: "wechat", login: "qr", capabilities: ["status", "login", "receive", "send"] }, channel: { format: "markdown" } }, permissions: { network: ["*.weixin.qq.com"] },
       configuration: { type: "object", properties: { conversation_name: { type: "string", title: "昵称", default: "微信ClawBot", description: "显示在 Duomu 的微信会话中。留空恢复默认。" } } } },
       setting: { id: "wechat", enabled: true, machine: "" }, proc: { state: "running", pid: 4343 },
       status: { state: "ok", account: "你的微信", account_id: "demo00123456789abcdefghijklm@im.wechat", detail: { "绑定人": "demo00…jklm@im.wechat", "剩余额度": 9, "回复窗口剩余": "22h41m" } } },
     { manifest: { manifest_version: 1, id: "workbench", label: "工作台", name: "工作台", version: "1.0.0", icon_url: "ext-icons/workbench.svg", runtime: { feature: "workbench" },
-      description: "把常用网页和 Duomu 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Collie 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } },
+      description: "把常用网页和 Duomu 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Duomu 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } },
     { manifest: { manifest_version: 1, id: "small-model", label: "小模型接入", name: "小模型接入", version: "1.0.0", icon_url: "ext-icons/small-model.svg", runtime: { feature: "small-model" },
-      description: "统一配置轻量小模型提供方（显式选择 OpenAI Chat / OpenAI Responses / Anthropic Messages 协议，不做隐式转换），供飞书等消息扩展先过滤噪音、命中后再交给 Collie 处理。" }, setting: { id: "small-model", enabled: true }, status: { state: "ok", account: "2 个提供方" } }] };
+      description: "统一配置轻量小模型提供方（显式选择 OpenAI Chat / OpenAI Responses / Anthropic Messages 协议，不做隐式转换），供飞书等消息扩展先过滤噪音、命中后再交给 Duomu 处理。" }, setting: { id: "small-model", enabled: true }, status: { state: "ok", account: "2 个提供方" } }] };
   const demoSmallModelProviders = [
     { id: "sm_demo_fast", name: "轻量网关", protocol: "openai_chat", base_url: "https://api.example.invalid/v1", models: ["gpt-luna-mini", "gpt-fast-nano"], default_model: "gpt-luna-mini", has_api_key: true, updated_at: now - 3600e3 },
     { id: "sm_demo_alt", name: "备用推理网关", protocol: "anthropic_messages", base_url: "https://messages.example.invalid/v1", models: ["claude-haiku-fast"], default_model: "claude-haiku-fast", has_api_key: true, updated_at: now - 7200e3 },
@@ -1171,7 +1171,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       .map((it) => ({ ...it, needs_me: it.needs_me && gh.settings[it.kind === "new_issue" ? "new_issues" : it.kind] }));
     return { ...gh, items, count: items.filter((it) => it.needs_me && !it.done_at).length };
   };
-  const docsDemo = window.collieDemoDocs;
+  const docsDemo = window.duomuDemoDocs;
   const docReadBack = () => extData.extensions.find((x) => x.manifest.id === "larkx").setting.config.doc_read_back !== false;
   const inboxConvs = [
     { id: "lark-bot:demo-default/oc_1", ext: "lark-bot", chat: "demo-default/oc_1", label: "飞书机器人", name: "飞书私聊", kind: "dm", last_at: ago(4), preview: "今天有什么要处理？", on: true, owner: true, send_as: "bot", send_media: "all", handler: "collie" },
@@ -1742,7 +1742,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/ext/lark-bot/personal") {
       const id = body.bot_id || q.get("bot_id"), current = botPersonal.get(id) || {};
-      if (body.action === "begin") { current.challenge = "Collie-demo"; current.conversation = body.conversation; }
+      if (body.action === "begin") { current.challenge = "Duomu-demo"; current.conversation = body.conversation; }
       if (body.action === "verify") { delete current.challenge; current.linked = current.enabled = true; }
       if (body.action === "enable" || body.action === "disable") current.enabled = body.action === "enable";
       botPersonal.set(id, current);
@@ -1990,7 +1990,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/inbox/draft" && method === "POST") {
       const c = inboxConvs.find((x) => x.id === body.id);
-      if (c?.owner || c?.ext === "wechat") return json({ error: "微信会话不支持 AI 帮回，请直接发送或发给 Collie" }, 400);
+      if (c?.owner || c?.ext === "wechat") return json({ error: "微信会话不支持 AI 帮回，请直接发送或发给 Duomu" }, 400);
       const hint = String(body.hint || "").trim();
       const tone = String(body.tone || "");
       await wait(160);
@@ -2006,7 +2006,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       } else {
         draft = hint ? `收到，${hint}，有进展我第一时间同步。` : `收到，${c?.name || "这边"}的消息我已看到，稍后确认完细节再同步你。`;
       }
-      return json({ id: "d" + (++seq), status: "done", via: "Collie", draft });
+      return json({ id: "d" + (++seq), status: "done", via: "Duomu", draft });
     }
     if (p === "/api/super/watches") {
       if (method === "POST") {
@@ -2158,9 +2158,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/feedback" && method === "POST") {
       const linked = body.entry && entries.find((e) => e.id === body.entry);
       const mine = entry("user", `[反馈] ${body.description}`, { client_id: body.client_id,
-        ...(linked ? { re: { entry: linked.id, who: "Collie", text: linked.text } } : {}) });
+        ...(linked ? { re: { entry: linked.id, who: "Duomu", text: linked.text } } : {}) });
       entries.push(mine);
-      window.__collieDemoFeedback = body;
+      window.__duomuDemoFeedback = body;
       const trigger = "t-demo-feedback-" + seq;
       pushAll();
       setTimeout(() => {
@@ -2171,7 +2171,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/say") {
       const text = demoExpandMentions(body.text || "", body.mentions);
-      return json({ ok: true, entry: collieSay(text, body.re, body.client_id, !!body.answer), trigger: "t-demo-say", text });
+      return json({ ok: true, entry: duomuSay(text, body.re, body.client_id, !!body.answer), trigger: "t-demo-say", text });
     }
     if (p === "/api/wb/asks" && method === "POST") {
       let ask = [...wbAsks.values()].find((item) => item.clientID === body.client_id);
@@ -2307,7 +2307,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const headers = { "Content-Type": "application/octet-stream", "X-File-Kind": dl ? "download" : kind,
           "X-File-Size": String(blob.size), "X-File-Path": encodeURIComponent(path), ...dlHead(path.split("/").pop()) };
         if (method === "HEAD") {
-          const version = await window.collieFileQuotes.version(blob);
+          const version = await window.duomuFileQuotes.version(blob);
           if (version) headers["X-File-Version"] = version;
           return new Response(null, { headers });
         }
@@ -2567,7 +2567,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/aside" && method === "POST") {
       await wait(900);
-      return json({ reply: `（演示）关于「${String(body.quote).slice(0, 24)}…」：真实环境里由 Collie 的调度模型只读回答，不调用工具，也不会写进原会话。`, model: "" });
+      return json({ reply: `（演示）关于「${String(body.quote).slice(0, 24)}…」：真实环境里由 Duomu 的调度模型只读回答，不调用工具，也不会写进原会话。`, model: "" });
     }
     if (p === "/api/handover/preview" && method === "POST") {
       const source = handoverSource(body);

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get updateScreenScrollbar() { return updateScreenScrollbar; },
@@ -53,7 +53,7 @@ collieApp.register(function* (shared) {
     shared.wheelOut.drop();
     const home = shared.wheelUp.home();
     const pane = home?.pane || shared.current;
-    const text = home?.text || window.collieWheel.HOME_SEQ;
+    const text = home?.text || window.duomuWheel.HOME_SEQ;
     shared.homeFollowups = 6;
     shared.homeFollowupBusy = true;
     shared.screenCache.returnToLive();
@@ -77,7 +77,7 @@ collieApp.register(function* (shared) {
     const wg = shared.wheelGen;
     const tSent = performance.now();
     shared.wheelUp.scrolled(pane, -n * Math.max(10, (shared.size.rows || 40) - 8));
-    (0, shared.postScreenText)(pane, window.collieWheel.PAGE_UP.repeat(n))
+    (0, shared.postScreenText)(pane, window.duomuWheel.PAGE_UP.repeat(n))
       .then((frame) => {
         const rtt = performance.now() - tSent;
         shared.lastWheelRtt = shared.lastWheelRtt * 0.6 + rtt * 0.4;

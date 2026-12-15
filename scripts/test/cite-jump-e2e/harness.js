@@ -224,7 +224,7 @@
   }
 
   const dom = {
-    scroller: () => document.querySelector("#v-collie .viewer.chatbg"),
+    scroller: () => document.querySelector("#v-duomu .viewer.chatbg"),
     msgEl: (id) => document.querySelector(`#super-thread .msg[data-id="${id}"]`),
     metrics(id) {
       const sc = dom.scroller(), el = dom.msgEl(id);

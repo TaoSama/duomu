@@ -39,7 +39,7 @@ function loadMonitor(extra = {}) {
   vm.runInNewContext(chartsSrc, ctx);
   vm.runInNewContext(bbSrc, ctx);
   vm.runInNewContext(monitorSrc, ctx);
-  return ctx.collieMachineMonitor;
+  return ctx.duomuMachineMonitor;
 }
 
 test("extractGaps preserves backend 40m gaps and offline tails across 7d and 30d", () => {
@@ -213,7 +213,7 @@ test("8 GiB memory footer uses backend guard_mem_crit_avail_bytes in both zh and
   for (const lang of ["zh", "en"]) {
     const ctx = {
       globalThis: null,
-      CollieI18n: null,
+      DuomuI18n: null,
       document: { visibilityState: "visible", activeElement: null, addEventListener() {}, removeEventListener() {} },
       window: { addEventListener() {}, removeEventListener() {} },
       AbortController,
@@ -225,7 +225,7 @@ test("8 GiB memory footer uses backend guard_mem_crit_avail_bytes in both zh and
     vm.createContext(ctx);
     // Load real i18n-settings.js dictionary via minimal register shim
     const dict = {};
-    ctx.CollieI18n = {
+    ctx.DuomuI18n = {
       isEn: () => lang === "en",
       add(m) { Object.assign(dict, m); },
       t(key, params = {}) {
@@ -241,7 +241,7 @@ test("8 GiB memory footer uses backend guard_mem_crit_avail_bytes in both zh and
     vm.runInContext(monSrc, ctx);
 
     const bytesText = (n) => `${(n / 1024 ** 3).toFixed(2)} GB`;
-    const cfgs = ctx.collieMachineMonitorCharts.buildChartConfigs({
+    const cfgs = ctx.duomuMachineMonitorCharts.buildChartConfigs({
       system: { cores: 4 },
       points: [{ t: 1728000000, cpu: 20, mem_used: 4 * 1024 ** 3, mem_total: 8 * 1024 ** 3 }],
       blackbox: [],
@@ -270,7 +270,7 @@ test("layoutGapMarkers prevents hit-target overlap between adjacent 30d historic
   };
   ctx.globalThis = ctx;
   vm.runInNewContext(chartsSrc, ctx);
-  const C = ctx.collieMachineMonitorCharts;
+  const C = ctx.duomuMachineMonitorCharts;
 
   // Match demo 30d geometry: historical 40m gap 18h ago + offline tail 3.17h ago + high-mem blackbox cluster near right edge.
   const candidates = [

@@ -8,7 +8,7 @@ import { readAppSource } from "./app-source.cjs";
 // Load the real support modules the heartbeat branch composes, mirroring
 // worker-turn-files.test.mjs's sandbox.
 const window = {
-  collieMarkdown: {
+  duomuMarkdown: {
     esc: (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
     unesc: (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (m) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" }[m])),
   },
@@ -27,7 +27,7 @@ const envelope = (message) =>
   `<heartbeat>\n  <automation_id>demo</automation_id>\n  <decision>NOTIFY</decision>\n  <message>${message}</message>\n</heartbeat>`;
 
 function render(messages, { managed = false } = {}) {
-  const workerTurns = window.collieWorkerTurns;
+  const workerTurns = window.duomuWorkerTurns;
   const ctx = {
     window,
     $$: () => [],

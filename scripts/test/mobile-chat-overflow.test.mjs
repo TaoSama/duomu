@@ -24,7 +24,7 @@ const entries = [
   }),
   entry("e504", "collie", `报告在 \`${longPath}\`。\n\n\`\`\`text\n${token}\n\`\`\``),
   entry("e505", "user", `看看这四张图\n\n附件：\n${attachments.join("\n")}`, {
-    re: { entry: "e504", who: "Collie", text: longPath }, receipt: { state: "delivered" },
+    re: { entry: "e504", who: "Duomu", text: longPath }, receipt: { state: "delivered" },
   }),
 ];
 

@@ -225,11 +225,11 @@ const sandbox = {
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(readWeb("markdown.js"), sandbox, { filename: "markdown.js" });
-sandbox.collieMarkdown = sandbox.window.collieMarkdown;
+sandbox.duomuMarkdown = sandbox.window.duomuMarkdown;
 vm.runInContext(readWeb("html-selection.js"), sandbox, { filename: "html-selection.js" });
-sandbox.collieHTMLSelection = sandbox.window.collieHTMLSelection;
+sandbox.duomuHTMLSelection = sandbox.window.duomuHTMLSelection;
 vm.runInContext(readWeb("file-quotes.js"), sandbox, { filename: "file-quotes.js" });
-const { selectionIn, codeLineTexts } = sandbox.window.collieFileQuotes;
+const { selectionIn, codeLineTexts } = sandbox.window.duomuFileQuotes;
 
 // ── P1-B: line-start endpoint overcount ─────────────────────────────────────
 
@@ -379,11 +379,11 @@ test("codeLineTexts falls back to pre text when no row markup exists", () => {
 
 function loadRenderingBindings() {
   const fvBody = el("div");
-  const sandbox = { console, CollieI18n: undefined };
+  const sandbox = { console, DuomuI18n: undefined };
   const elements = new Map([["#fv-body", fvBody]]);
   const $ = (sel) => elements.get(sel) ?? null;
   let generator = null;
-  sandbox.collieApp = { register(fn) { generator = fn({ store: { get: () => null, set: () => {} }, $ }); } };
+  sandbox.duomuApp = { register(fn) { generator = fn({ store: { get: () => null, set: () => {} }, $ }); } };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(readWeb("app-file-preview-rendering.js"), sandbox, { filename: "app-file-preview-rendering.js" });
@@ -407,10 +407,10 @@ test("renderCodeBody stamps the shared digit variable only on the row gutter", (
   vm.createContext(highlighterSandbox);
   vm.runInContext(readWeb("highlight.js"), highlighterSandbox, { filename: "highlight.js" });
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const highlighter = highlighterSandbox.window.collieHighlight.createHighlighter(esc);
+  const highlighter = highlighterSandbox.window.duomuHighlight.createHighlighter(esc);
 
   const body = el("div");
-  const sandbox = { console, CollieI18n: undefined };
+  const sandbox = { console, DuomuI18n: undefined };
   const shared = {
     store: { get: () => null, set: () => {} },
     $: () => null,
@@ -418,7 +418,7 @@ test("renderCodeBody stamps the shared digit variable only on the row gutter", (
     ...highlighter,
   };
   let generator = null;
-  sandbox.collieApp = { register(fn) { generator = fn(shared); } };
+  sandbox.duomuApp = { register(fn) { generator = fn(shared); } };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(readWeb("app-file-preview-rendering.js"), sandbox, { filename: "app-file-preview-rendering.js" });

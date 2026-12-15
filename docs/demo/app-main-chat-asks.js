@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get superAsks() { return superAsks; },
@@ -50,8 +50,8 @@ collieApp.register(function* (shared) {
   }
   setInterval(() => { if (shared.view === "collie" && shared.state.agents.some((x) => x.status === "blocked")) (0, shared.renderSuper)(); }, 4000);
   function approvalMarkHTML(mark) {
-    const { label, tone } = mark || { label: globalThis.CollieI18n?.t("chat.approvalUnknown") ?? "需要确认 · 类型不明", tone: "attn" };
-    return `<span class="pill approval-mark ${(0, shared.esc)(tone === "danger" ? "bad" : tone)}">${(0, shared.esc)(mark ? (globalThis.CollieI18n?.localizeServerText?.(label) ?? label) : label)}</span>`;
+    const { label, tone } = mark || { label: globalThis.DuomuI18n?.t("chat.approvalUnknown") ?? "需要确认 · 类型不明", tone: "attn" };
+    return `<span class="pill approval-mark ${(0, shared.esc)(tone === "danger" ? "bad" : tone)}">${(0, shared.esc)(mark ? (globalThis.DuomuI18n?.localizeServerText?.(label) ?? label) : label)}</span>`;
   }
 
   function approvalBlocksHTML(blocks, context) {
@@ -65,8 +65,8 @@ collieApp.register(function* (shared) {
 
   function approvalChoiceHTML(c, i, renumber) {
     const family = String(c.family || ""), domain = family.replace(/^lark-cli:/, "");
-    const label = family ? (globalThis.CollieI18n?.t("chat.familyAllow", { domain }) ?? `允许，以后 lark-cli ${domain} 命令不再问`) : c.label;
-    const desc = family ? (globalThis.CollieI18n?.t("chat.familyAllowDesc") ?? "可识别的非外发命令跨会话有效；其余仍会询问") : c.desc;
+    const label = family ? (globalThis.DuomuI18n?.t("chat.familyAllow", { domain }) ?? `允许，以后 lark-cli ${domain} 命令不再问`) : c.label;
+    const desc = family ? (globalThis.DuomuI18n?.t("chat.familyAllowDesc") ?? "可识别的非外发命令跨会话有效；其余仍会询问") : c.desc;
     return `<button type="button" class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${(0, shared.esc)(c.label)}">
       <span class="n">${(0, shared.esc)(renumber ? i + 1 : c.text || i + 1)}</span><span class="l">${(0, shared.esc)(label)}${desc ? `<span class="d">${(0, shared.esc)(desc)}</span>` : ""}</span></button>`;
   }
@@ -79,9 +79,9 @@ collieApp.register(function* (shared) {
   function approvalContextHTML(a, pane) {
     const origin = a.origin || {}, text = String(origin.text || "").trim();
     if (!text) return "";
-    const label = globalThis.CollieI18n?.t("chat.approvalContext") ?? "触发背景";
-    const sourceText = globalThis.CollieI18n?.t("chat.approvalSource") ?? "查看来源消息";
-    const expandText = globalThis.CollieI18n?.t("common.expand") ?? "展开";
+    const label = globalThis.DuomuI18n?.t("chat.approvalContext") ?? "触发背景";
+    const sourceText = globalThis.DuomuI18n?.t("chat.approvalSource") ?? "查看来源消息";
+    const expandText = globalThis.DuomuI18n?.t("common.expand") ?? "展开";
     // Tagged pane IDs belong to another hub; its Entry ID is not a local URL.
     const source = origin.entry && !shared.hubSuffix(pane) ? `<a class="btn small ghost approval-context-source" href="#/collie?entry=${encodeURIComponent(origin.entry)}">${(0, shared.esc)(sourceText)}</a>` : "";
     return `<section class="approval-context" aria-label="${(0, shared.esc)(label)}">
@@ -94,8 +94,8 @@ collieApp.register(function* (shared) {
   function approvalBoundaryHTML(a) {
     const outbound = a.command_boundary === "outbound";
     if (!outbound && a.command_boundary !== "unknown") return "";
-    const text = outbound ? (globalThis.CollieI18n?.t("chat.approvalOutbound") ?? "这是外发操作，每次都需要确认，不会保存授权。")
-      : (globalThis.CollieI18n?.t("chat.approvalUnknownCommand") ?? "无法确认命令范围，每次都需要确认，不会保存授权。");
+    const text = outbound ? (globalThis.DuomuI18n?.t("chat.approvalOutbound") ?? "这是外发操作，每次都需要确认，不会保存授权。")
+      : (globalThis.DuomuI18n?.t("chat.approvalUnknownCommand") ?? "无法确认命令范围，每次都需要确认，不会保存授权。");
     return `<p class="approval-command-boundary">${(0, shared.esc)(text)}</p>`;
   }
 
@@ -111,22 +111,22 @@ collieApp.register(function* (shared) {
     const rows = [];
     if (target) {
       const label = p.target_kind === "reply"
-        ? (globalThis.CollieI18n?.t("chat.approvalPreviewReply") ?? "回复")
-        : (globalThis.CollieI18n?.t("chat.approvalPreviewTo") ?? "发给");
+        ? (globalThis.DuomuI18n?.t("chat.approvalPreviewReply") ?? "回复")
+        : (globalThis.DuomuI18n?.t("chat.approvalPreviewTo") ?? "发给");
       rows.push(`<p class="approval-preview-target" data-message-preview-target="${(0, shared.esc)(p.target_kind || "")}"><span class="k">${(0, shared.esc)(label)}</span><span class="v">${(0, shared.esc)(target)}</span></p>`);
     }
     const mentions = (p.mentions || []).map((m) => String(m).trim()).filter(Boolean);
     if (mentions.length) {
-      const label = globalThis.CollieI18n?.t("chat.approvalPreviewMentions") ?? "提及";
+      const label = globalThis.DuomuI18n?.t("chat.approvalPreviewMentions") ?? "提及";
       const chips = mentions.map((m) => `<span class="approval-preview-mention">@${(0, shared.esc)(m)}</span>`).join("");
       rows.push(`<p class="approval-preview-mentions"><span class="k">${(0, shared.esc)(label)}</span>${chips}</p>`);
     }
     if (body.trim()) {
-      const label = globalThis.CollieI18n?.t("chat.approvalPreviewBody") ?? "消息正文";
+      const label = globalThis.DuomuI18n?.t("chat.approvalPreviewBody") ?? "消息正文";
       rows.push(`<div class="approval-preview-body" role="group" aria-label="${(0, shared.esc)(label)}">${(0, shared.esc)(body)}</div>`);
     }
     if (p.truncated === true) {
-      const text = globalThis.CollieI18n?.t("chat.approvalPreviewTruncated") ?? "内容已截断，仅显示前面部分";
+      const text = globalThis.DuomuI18n?.t("chat.approvalPreviewTruncated") ?? "内容已截断，仅显示前面部分";
       rows.push(`<p class="approval-preview-truncated">${(0, shared.esc)(text)}</p>`);
     }
     return `<section class="approval-preview" data-message-preview="">${rows.join("")}</section>`;
@@ -150,7 +150,7 @@ collieApp.register(function* (shared) {
     const block = toggle.closest(".approval-context");
     const expanded = block.classList.toggle("expanded");
     toggle.setAttribute("aria-expanded", String(expanded));
-    toggle.textContent = globalThis.CollieI18n?.t(expanded ? "common.collapse" : "common.expand") ?? (expanded ? "收起" : "展开");
+    toggle.textContent = globalThis.DuomuI18n?.t(expanded ? "common.collapse" : "common.expand") ?? (expanded ? "收起" : "展开");
     syncApprovalContexts(block);
   });
   let approvalContextResize = 0;
@@ -165,15 +165,15 @@ collieApp.register(function* (shared) {
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
     return `<div class="ask" data-pane="${(0, shared.esc)(agent.pane_id)}" data-sig="${(0, shared.esc)(sig || "")}">
-      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)((0, shared.title)(agent))}</span><span>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
-        <a href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askOpen") ?? "打开 →")}</a></div>
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)((0, shared.title)(agent))}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
+        <a href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askOpen") ?? "打开 →")}</a></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
       ${(0, shared.approvalPreviewHTML)(a)}
       ${a.terminal_only ? "" : choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
-        <div class="ask-keys"><button type="button" data-k="esc">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
-      : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
-      : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="esc">Esc</button><button type="button" class="go" data-k="enter">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}
+        <div class="ask-keys"><button type="button" data-k="esc">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
+      : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
+      : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="esc">Esc</button><button type="button" class="go" data-k="enter">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}
     </div>`;
   }
 

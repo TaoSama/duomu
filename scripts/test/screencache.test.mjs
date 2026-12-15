@@ -8,7 +8,7 @@ import vm from "node:vm";
 
 const ctx = { window: {}, performance: { now: () => 1000 } };
 vm.runInNewContext(readFileSync(new URL("../../web/screencache.js", import.meta.url), "utf8"), ctx);
-const { applyFramePatch, polishClaudeRow0, segmentFrame, findOverlap, createScreenCache } = ctx.window.collieScreenCache;
+const { applyFramePatch, polishClaudeRow0, segmentFrame, findOverlap, createScreenCache } = ctx.window.duomuScreenCache;
 
 function makeClaudeFrame(startNum, { sticky = false, pill = false } = {}) {
   const rows = [];
@@ -382,8 +382,8 @@ function screenPipeline() {
     `({ frame: drawScreen, wheel: () => wheelOut("pane", "\\x1b[<64;"), select(value) { selected = value; release(); } })`,
   ].join("\n"), {
     window: {
-      collieScreenCache: { applyFramePatch, polishClaudeRow0 },
-      collieWheel: { sender: (callback) => callback },
+      duomuScreenCache: { applyFramePatch, polishClaudeRow0 },
+      duomuWheel: { sender: (callback) => callback },
     },
     performance: ctx.performance,
     $: () => ({ scrollTop: 0 }),

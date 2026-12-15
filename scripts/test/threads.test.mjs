@@ -7,7 +7,7 @@ import vm from "node:vm";
 
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/threads.js", import.meta.url), "utf8"), ctx);
-const { group } = ctx.window.collieThreads;
+const { group } = ctx.window.duomuThreads;
 const key = (e) => e.id || e._k;
 // The script runs in its own realm: compare plain copies.
 const ids = (list) => Array.from(list, (e) => (typeof e === "string" ? e : e.id));
@@ -49,7 +49,7 @@ test("a first message too early to be loaded counts, from its quote", () => {
 });
 
 test("a message on its way joins by its stand-in key", () => {
-  const sending = { id: "", _k: "l1", role: "user", text: "还有", re: { entry: "e3", who: "Collie", text: "e3" }, pending: true };
+  const sending = { id: "", _k: "l1", role: "user", text: "还有", re: { entry: "e3", who: "Duomu", text: "e3" }, pending: true };
   const g = group([say("e1", "user"), say("e2", "collie", "e1"), say("e3", "collie", "e2"), sending], key);
   assert.equal(g.threads.get("e1").latest, sending);
   assert.deepEqual(ids(g.folded).sort(), ["e2", "e3"]);

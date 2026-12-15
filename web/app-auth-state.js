@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get showLogin() { return showLogin; },
@@ -35,14 +35,14 @@ collieApp.register(function* (shared) {
     if (!el) return;
     if (!loginError) { el.textContent = ""; return; }
     el.textContent = loginError.kind === "pair"
-      ? (globalThis.CollieI18n?.localizeServerText?.(loginError.raw) ?? loginError.raw)
-      : (globalThis.CollieI18n?.t("login.badToken") ?? "令牌不对");
+      ? (globalThis.DuomuI18n?.localizeServerText?.(loginError.raw) ?? loginError.raw)
+      : (globalThis.DuomuI18n?.t("login.badToken") ?? "令牌不对");
   }
   function showLogin() {
     // Invalidate boot work and older authenticated responses on every 401
     // session transition. Test/embed hosts may not provide the counter.
     if (typeof shared.signOutVersion === "number") shared.signOutVersion++;
-    globalThis.collieLarkReader?.close();
+    globalThis.duomuLarkReader?.close();
     lastTasksVersion = undefined;
     supFreshness = 0;
     const appEl = (0, shared.$)("#app");
@@ -67,7 +67,7 @@ collieApp.register(function* (shared) {
     try {
       const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
       if (!res.ok) throw new Error("bad token");
-      globalThis.collieFeedbackDiagnostics?.clear();
+      globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
@@ -76,8 +76,8 @@ collieApp.register(function* (shared) {
   function deviceName() {
     const ua = navigator.userAgent;
     const dev = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android"
-      : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : (globalThis.CollieI18n?.t("common.device") ?? "设备");
-    const br = /EdgA?\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : (globalThis.CollieI18n?.t("common.browser") ?? "浏览器");
+      : /Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : (globalThis.DuomuI18n?.t("common.device") ?? "设备");
+    const br = /EdgA?\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : (globalThis.DuomuI18n?.t("common.browser") ?? "浏览器");
     return `${dev} · ${br}`;
   }
   async function pair(code) {
@@ -86,7 +86,7 @@ collieApp.register(function* (shared) {
       const res = await fetch("/api/pair", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
-      globalThis.collieFeedbackDiagnostics?.clear();
+      globalThis.duomuFeedbackDiagnostics?.clear();
     } finally {
       (0, shared.endHeaderStatusAuthSwitch)?.(sw);
     }
@@ -95,7 +95,7 @@ collieApp.register(function* (shared) {
   loginLang?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-lang-opt]");
     if (!btn) return;
-    globalThis.CollieI18n?.setLang(btn.dataset.langOpt);
+    globalThis.DuomuI18n?.setLang(btn.dataset.langOpt);
   });
   loginLang?.addEventListener("keydown", (e) => {
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
@@ -104,7 +104,7 @@ collieApp.register(function* (shared) {
     if (idx < 0 || !btns.length) return;
     e.preventDefault();
     const next = btns[(idx + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length];
-    globalThis.CollieI18n?.setLang(next.dataset.langOpt);
+    globalThis.DuomuI18n?.setLang(next.dataset.langOpt);
     next.focus({ preventScroll: true });
   });
   (0, shared.$)("#login-form").addEventListener("submit", async (e) => {
@@ -118,7 +118,7 @@ collieApp.register(function* (shared) {
       setLoginError(/^[A-Z2-7]{8}$/i.test(v) ? { kind: "pair", raw: err.message } : { kind: "token" });
     }
   });
-  globalThis.CollieI18n?.onChange?.(() => renderLoginError());
+  globalThis.DuomuI18n?.onChange?.(() => renderLoginError());
   (0, shared.$)("#logout").addEventListener("click", async () => {
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
     try {
@@ -150,8 +150,8 @@ collieApp.register(function* (shared) {
     const k = h.key;
     const fix = (a) => ({ ...a, hub: k, pane_id: (0, shared.tagged)(a.pane_id, k), machine: (0, shared.tagged)(a.machine, k),
       workspace_id: a.workspace_id ? (0, shared.tagged)(a.workspace_id, k) : a.workspace_id,
-      // Each hub has its own Collie; only this hub's is "Collie" here.
-      ...((a.is_router ?? a.pane_id === routerPane) ? { name: "Collie · " + h.name, topic: "Collie · " + h.name } : {}) });
+      // Each hub has its own Duomu; only this hub's is "Duomu" here.
+      ...((a.is_router ?? a.pane_id === routerPane) ? { name: "Duomu · " + h.name, topic: "Duomu · " + h.name } : {}) });
     const ms = s.machines && s.machines.length ? s.machines : [{ id: "", name: h.name, local: true, online: s.ok !== false }];
     return {
       agents: (s.agents || []).map(fix), shells: (s.shells || []).map(fix),
@@ -172,7 +172,7 @@ collieApp.register(function* (shared) {
     return { ...base,
       agents: [...base.agents, ...parts.flatMap((p) => p.agents)],
       shells: [...base.shells, ...parts.flatMap((p) => p.shells)],
-      machines: [...(base.machines && base.machines.length ? base.machines : [{ id: "", name: globalThis.CollieI18n?.t("common.localMachine") ?? "本机", local: true, online: base.ok }]),
+      machines: [...(base.machines && base.machines.length ? base.machines : [{ id: "", name: globalThis.DuomuI18n?.t("common.localMachine") ?? "本机", local: true, online: base.ok }]),
         ...parts.flatMap((p) => p.machines || [])] };
   }
   function setLocalState(next) {
@@ -226,7 +226,7 @@ collieApp.register(function* (shared) {
     state = mergedState();
     (0, shared.renderSide)();
   }
-  const superRead = collieChatUnread.create();
+  const superRead = duomuChatUnread.create();
   let readPlacement = 0, readOpenPending = false, readSending = false;
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
   let freshnessSeq = 0, supFreshness = 0;
@@ -389,9 +389,9 @@ collieApp.register(function* (shared) {
       const before = prevStatus.get(a.pane_id);
       const status = a.quiet_ask ? "working" : (a.status === "blocked" && (a.ask_muted || shared.mutedAsksLocal?.has(a.pane_id))) ? "muted-wait" : a.status;
       if (before && before !== status) {
-        if (status === "blocked") ping(globalThis.CollieI18n?.t("notify.needsConfirm", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 需要你确认`, a, "attn");
+        if (status === "blocked") ping(globalThis.DuomuI18n?.t("notify.needsConfirm", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 需要你确认`, a, "attn");
         else if ((before === "working" || before === "compacting") && (a.status === "done" || a.status === "idle") && !(0, shared.isWorker)(a.name) && !(0, shared.isLocalRouter)(a)) {
-          ping(globalThis.CollieI18n?.t("notify.finished", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 完成了`, a);
+          ping(globalThis.DuomuI18n?.t("notify.finished", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 完成了`, a);
         }
       }
     }

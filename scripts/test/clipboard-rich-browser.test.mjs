@@ -87,11 +87,11 @@ async function setupBrowser(t) {
 browserTest("real renderer + DOMParser keeps mermaid source, one full code block and the table", async (t) => {
   const { page, pageErrors } = await setupBrowser(t);
   const result = await page.evaluate(({ mdSource, markers }) => {
-    const { createRenderer, esc } = window.collieMarkdown;
-    const highlighter = window.collieHighlight.createHighlighter(esc);
+    const { createRenderer, esc } = window.duomuMarkdown;
+    const highlighter = window.duomuHighlight.createHighlighter(esc);
     const md = createRenderer({ ...highlighter });
     const html = md(mdSource, { rich: true, copyCode: true, shareBlocks: true });
-    const cleaned = window.collieClipboard.cleanRichHtml(html);
+    const cleaned = window.duomuClipboard.cleanRichHtml(html);
     const holder = document.createElement("div");
     holder.innerHTML = cleaned;
     const cards = [...holder.querySelectorAll(".rich-card")].map((card) => {
@@ -104,12 +104,12 @@ browserTest("real renderer + DOMParser keeps mermaid source, one full code block
       };
     });
     const controlCounts = {};
-    for (const selector of window.collieClipboard.CLIPBOARD_STRIP_SELECTORS) {
+    for (const selector of window.duomuClipboard.CLIPBOARD_STRIP_SELECTORS) {
       controlCounts[selector] = holder.querySelectorAll(selector).length;
     }
     const full = holder.querySelectorAll("[data-code-full]");
     const fullText = full.length ? full[0].textContent : "";
-    const map = window.collieClipboard.richMimeMap(mdSource, cleaned);
+    const map = window.duomuClipboard.richMimeMap(mdSource, cleaned);
     return {
       cards,
       controlCounts,
@@ -151,11 +151,11 @@ browserTest("real renderer + DOMParser keeps mermaid source, one full code block
 browserTest("real copyRich writes mermaid source HTML and the exact Markdown plain flavour", async (t) => {
   const { page, pageErrors } = await setupBrowser(t);
   await page.evaluate(async (mdSource) => {
-    const { createRenderer, esc } = window.collieMarkdown;
-    const highlighter = window.collieHighlight.createHighlighter(esc);
+    const { createRenderer, esc } = window.duomuMarkdown;
+    const highlighter = window.duomuHighlight.createHighlighter(esc);
     const md = createRenderer({ ...highlighter });
     const html = md(mdSource, { rich: true, copyCode: true, shareBlocks: true });
-    const ok = await window.collieClipboard.copyRich(mdSource, html);
+    const ok = await window.duomuClipboard.copyRich(mdSource, html);
     if (!ok) throw new Error("copyRich returned false");
   }, FIXTURE_MARKDOWN);
 

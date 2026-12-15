@@ -895,7 +895,7 @@
     };
   }
 
-  window.collieScreenCache = {
+  window.duomuScreenCache = {
     applyFramePatch,
     polishClaudeRow0,
     segmentFrame,

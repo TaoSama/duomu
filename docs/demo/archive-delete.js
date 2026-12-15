@@ -1,6 +1,6 @@
 // The archive controls use the app's confirmation dialog for all three states.
-window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, deleted, remaining, focus }) => {
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+window.duomuArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, deleted, remaining, focus }) => {
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const dialog = document.querySelector("#ask");
   const details = dialog.querySelector("#archive-delete-details");
@@ -62,7 +62,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
 
   function scope(rows, devices, row) {
     const bulk = !row;
-    const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
+    const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     return `
       ${bulk ? `<p class="delete-sub">${esc(tx("archdel.scopeBulk", "范围包含所有电脑、所有引擎的已归档会话。"))}</p>` : `<p class="delete-name">${esc(row.name || rows[0].title || rows[0].id)}</p>`}
       ${summary(esc(tx("archdel.sessionCount", "{n} 条会话", { n: rows.length })), esc(space(rows, bulk)))}
@@ -77,7 +77,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
 
   function progress(rows, devices, outcomes, successes) {
     const counts = [tx("archdel.handled", "已处理 {done} / {total} 条", { done: outcomes.size, total: rows.length }), tx("archdel.deleted", "已删除 {n} 条", { n: successes.length })];
-    announcement.textContent = counts.join(globalThis.CollieI18n?.isEn?.() ? ", " : "，");
+    announcement.textContent = counts.join(globalThis.DuomuI18n?.isEn?.() ? ", " : "，");
     show(`
       ${summary(esc(counts[0]), esc(counts[1]))}
       <progress aria-label="${esc(tx("archdel.progressAria", "删除进度"))}" max="${rows.length}" value="${outcomes.size}"></progress>
@@ -106,13 +106,13 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
     const total = size(measured.reduce((sum, item) => sum + item.bytes, 0));
     const freed = measured.length === successes.length ? tx("archdel.freed", "释放约 {total}", { total })
       : measured.length ? tx("archdel.freedKnown", "已知释放约 {total}", { total }) : tx("archdel.freedUnknown", "释放空间未知");
-    const released = !globalThis.CollieI18n?.isEn?.() && measured.length === successes.length ? "已" + freed : freed;
+    const released = !globalThis.DuomuI18n?.isEn?.() && measured.length === successes.length ? "已" + freed : freed;
     title.textContent = unknown ? tx("archdel.titleVerify", "删除结果待核实") : failed.length
       ? successes.length ? tx("archdel.titlePartial", "部分归档未能删除") : tx("archdel.titleFailed", "归档未能删除")
       : tx("archdel.titleDone", "归档已删除");
     const failures = failed.length - unknown;
     const notDeleted = [failures ? tx("archdel.notDeleted", "未删除 {n} 条", { n: failures }) : "", unknown ? tx("archdel.unverified", "待核实 {n} 条", { n: unknown }) : ""].filter(Boolean).join(" · ");
-    const endPunct = globalThis.CollieI18n?.isEn?.() ? ". " : "。 ";
+    const endPunct = globalThis.DuomuI18n?.isEn?.() ? ". " : "。 ";
     show(`
       ${summary(esc(tx("archdel.deleted", "已删除 {n} 条", { n: successes.length })), esc(failed.length ? notDeleted : freed))}
       ${failed.length ? `<p class="delete-sub">${successes.length ? `${esc(released)}${endPunct}` : ""}${esc(unknown ? tx("archdel.subVerify", "请刷新归档列表核实结果。") : tx("archdel.subStillArchived", "未删除的会话仍在「已归档」。"))}</p>
@@ -165,7 +165,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
     let hasFailures = false;
     if (rejection) {
       title.textContent = tx("archdel.notStarted", "未开始删除归档");
-      announcement.textContent = `${title.textContent}${globalThis.CollieI18n?.isEn?.() ? ". " : "。"}${rejection}`;
+      announcement.textContent = `${title.textContent}${globalThis.DuomuI18n?.isEn?.() ? ". " : "。"}${rejection}`;
       show(`<p class="delete-sub">${esc(rejection)}</p>`);
     } else {
       hasFailures = result(rows, outcomes, successes);

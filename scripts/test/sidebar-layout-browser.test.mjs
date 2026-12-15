@@ -71,7 +71,7 @@ test("group titles, folds and the leader row line up in every view", { skip: !ex
             toggleRight: toggle ? Math.round(r(toggle).right) : null,
             toggleClear: toggle && slot(parent) ? r(toggle).right <= r(slot(parent)).left + 0.5 : null,
             toggleHit: toggle ? getComputedStyle(toggle, "::after").top : null,
-            leaderBadge: !!parent?.querySelector(".item .name .by-collie"),
+            leaderBadge: !!parent?.querySelector(".item .name .by-duomu"),
             leaderTimeLast: parent ? parent.querySelector(".item .sub")?.lastElementChild?.className : null,
             bodyLeft: body ? Math.round(r(body).left) : null,
             moreLeft: more ? Math.round(r(more).left + parseFloat(getComputedStyle(more).paddingLeft)) : null,
@@ -87,7 +87,7 @@ test("group titles, folds and the leader row line up in every view", { skip: !ex
           assert.equal(m.leaderSlot, m.plainSlot, `${tag}: the leader row's status slot sits at the usual right edge`);
           assert.equal(m.toggleClear, true, `${tag}: its fold button stays clear of the status slot`);
           assert.ok(m.toggleRight <= m.viewport, `${tag}: and inside the screen`);
-          assert.equal(m.leaderBadge, true, `${tag}: Collie 派出 sits on the name line`);
+          assert.equal(m.leaderBadge, true, `${tag}: Duomu 派出 sits on the name line`);
           assert.equal(m.leaderTimeLast, "sub-time", `${tag}: the sent time ends the subtitle`);
           if (mobile) assert.equal(m.toggleHit, "-6px", `${tag}: the fold button reaches 44px by touch`);
         }

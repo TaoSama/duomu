@@ -10,7 +10,7 @@ function fixture(active = true) {
   const empty = { innerHTML: "Worker 正在启动" };
   const el = { querySelector: (selector) => selector === ".thread-empty" ? empty : null };
   const context = vm.createContext({
-    window: { collieMarkdown: { esc: (s) => String(s).replace(/</g, "&lt;") } },
+    window: { duomuMarkdown: { esc: (s) => String(s).replace(/</g, "&lt;") } },
     document: { addEventListener(type, fn) { listeners[type] = fn; } },
     setTimeout(fn, delay) { timers.set(++nextTimer, { fn, delay }); return nextTimer; },
     clearTimeout(id) { timers.delete(id); },
@@ -19,7 +19,7 @@ function fixture(active = true) {
   let control;
   const redraw = () => { draws++; empty.innerHTML = "Worker 正在启动"; control.render(); };
   const options = { active, hasMessages: () => hasMessages, redraw, screen: () => { screens++; } };
-  control = context.window.colliePaneStartup.watch(el, options);
+  control = context.window.duomuPaneStartup.watch(el, options);
   const runTimer = () => {
     const [[id, timer]] = timers;
     timers.delete(id);
@@ -33,7 +33,7 @@ function fixture(active = true) {
     listeners.click({ target: button });
   };
   return { timers, empty, el, control, runTimer, click, setMessages(value) { hasMessages = value; },
-    rewatch() { control = context.window.colliePaneStartup.watch(el, options); return control; },
+    rewatch() { control = context.window.duomuPaneStartup.watch(el, options); return control; },
     peekTimer() { return [...timers.values()][0]?.fn; },
     get draws() { return draws; }, get screens() { return screens; } };
 }

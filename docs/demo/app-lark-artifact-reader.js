@@ -1,22 +1,22 @@
 /* Feishu artifact reader DOM controller. The state machine and all pure
- * rendering live in collieLarkCore; this module only mounts the surface and
+ * rendering live in duomuLarkCore; this module only mounts the surface and
  * translates events into store calls. Loaded after app-lark-artifact-core.js. */
 (() => {
   "use strict";
-  const C = globalThis.collieLarkCore;
+  const C = globalThis.duomuLarkCore;
   if (!C) return;
-  const svg = (name) => globalThis.collieIcons?.svg?.(name) || "";
-  const tx = (key, zh, vars) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(key, vars, zh)
+  const svg = (name) => globalThis.duomuIcons?.svg?.(name) || "";
+  const tx = (key, zh, vars) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(key, vars, zh)
     : vars ? zh.replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : zh;
 
   const READ_ENDPOINT = "/api/super/lark-artifact/read";
   const APPLY_PERM_ENDPOINT = "/api/super/lark-artifact/apply-permission";
   const MOBILE_QUERY = "(max-width: 760px), (max-height: 500px) and (pointer: coarse)";
-  const view = globalThis.collieLarkView?.createLarkView({ tx, svg });
-  const createLauncher = globalThis.collieLarkLauncher?.create;
+  const view = globalThis.duomuLarkView?.createLarkView({ tx, svg });
+  const createLauncher = globalThis.duomuLarkLauncher?.create;
   if (!view || !createLauncher) return;
-  const lookup = C.createLookup?.({ tx, lang: () => globalThis.CollieI18n?.getLang?.() || "zh",
+  const lookup = C.createLookup?.({ tx, lang: () => globalThis.DuomuI18n?.getLang?.() || "zh",
     currentBody: () => (root && !root.hidden ? root.querySelector("[data-lk-body]") : null), currentScroller: () => scrollEl });
 
   function postJSON(endpoint, body, opts = {}) {
@@ -127,7 +127,7 @@
     }
     if (!state.visible) return;
     const tabsNav = root.querySelector("[data-lk-tabs]");
-    const restoreTabs = globalThis.collieViewState?.captureViewState(tabsNav, { focusAttrs: ["data-lk-tab"] });
+    const restoreTabs = globalThis.duomuViewState?.captureViewState(tabsNav, { focusAttrs: ["data-lk-tab"] });
     const focusedSheet = document.activeElement && root.contains?.(document.activeElement) ? (document.activeElement.dataset?.lkSheet || "") : "";
     tabsNav.hidden = state.keys.length === 0;
     tabsNav.innerHTML = view.tabsHTML(state);
@@ -555,7 +555,7 @@
     return null;
   }
 
-  globalThis.collieLarkReader = {
+  globalThis.duomuLarkReader = {
     configure, openTask, openMessage, openLink, openChild, close, disable,
     extensionKnown: () => extensionKnown,
     // Whether Feishu links should open here now (larkx confirmed on).

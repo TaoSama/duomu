@@ -41,7 +41,7 @@ function makeLocaleContext(locale, now) {
   return {
     Date: FixedDate,
     Intl: { DateTimeFormat: FixedDateTimeFormat, NumberFormat: Intl.NumberFormat },
-    CollieI18n: {
+    DuomuI18n: {
       locale: () => locale,
       isEn: () => locale.startsWith("en"),
       t: (_k, vars, zh) => (vars ? String(zh || "").replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : (zh || "")),
@@ -62,9 +62,9 @@ for (const locale of ["en-US", "zh-CN"]) {
       ...base,
       URL,
       window: {
-        collieIcons: { svg: () => "" },
-        collieLarkDocIcons: { svg: () => "" },
-        collieInboxEmoji: { text: (t) => String(t ?? ""), button: () => "" },
+        duomuIcons: { svg: () => "" },
+        duomuLarkDocIcons: { svg: () => "" },
+        duomuInboxEmoji: { text: (t) => String(t ?? ""), button: () => "" },
         addEventListener() {},
       },
       document: { addEventListener() {} },
@@ -72,8 +72,8 @@ for (const locale of ["en-US", "zh-CN"]) {
     for (const file of ["markdown.js", "rich-content.js", "inbox-message.js", "inbox-lark-render.js", "inbox-lark.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) {
       vm.runInContext(readWeb(file), ctx);
     }
-    ctx.collieInboxMessage = ctx.window.collieInboxMessage;
-    ctx.collieInboxLark = ctx.window.collieInboxLark;
+    ctx.duomuInboxMessage = ctx.window.duomuInboxMessage;
+    ctx.duomuInboxLark = ctx.window.duomuInboxLark;
     const format = vm.runInContext(
       section("app-core.js", "  const HHMM", "  // ───────────────────────────── icons") +
       "({ hhmm, calendarDate, sepTime, fullTime, when });",
@@ -92,9 +92,9 @@ for (const locale of ["en-US", "zh-CN"]) {
     assert.ok(format.fullTime(midnight).includes("00:05"), format.fullTime(midnight));
     assert.ok(format.fullTime(afternoon).includes("14:54"), format.fullTime(afternoon));
 
-    const ext = ctx.window.collieExt;
+    const ext = ctx.window.duomuExt;
     ext.init({ ...format, esc: String, md: String, workerHref: () => "" });
-    ctx.window.collieInboxLark.init(String);
+    ctx.window.duomuInboxLark.init(String);
 
     // Feishu DM conversation bubble (matches screenshot area: "02:54 PM" -> "14:54")
     const conv = { id: "larkx:oc_demo", ext: "larkx", chat: "oc_demo", label: "飞书", name: "测试会话", kind: "dm", send_as: "self" };
@@ -117,7 +117,7 @@ for (const locale of ["en-US", "zh-CN"]) {
     assert.equal(ext.shortTime(lateNight), "23:59");
 
     // Feishu topic card clock
-    const topicHTML = ctx.window.collieInboxLark.topicFeed(
+    const topicHTML = ctx.window.duomuInboxLark.topicFeed(
       [{ id: "t1", thread_id: "th1", at: afternoon.toISOString(), sender_name: "甲", text: "话题正文" }],
       conv,
       {},
@@ -142,8 +142,8 @@ for (const locale of ["en-US", "zh-CN"]) {
       ...base,
       URL,
       window: {
-        collieIcons: { svg: () => "" },
-        collieLarkDocIcons: { svg: () => "" },
+        duomuIcons: { svg: () => "" },
+        duomuLarkDocIcons: { svg: () => "" },
         addEventListener() {},
       },
       document: { addEventListener() {} },
@@ -151,7 +151,7 @@ for (const locale of ["en-US", "zh-CN"]) {
     for (const file of ["markdown.js", "rich-content.js", "inbox-emoji.js", "inbox-message.js"]) {
       vm.runInContext(readWeb(file), ctx);
     }
-    const { render } = ctx.window.collieInboxMessage;
+    const { render } = ctx.window.duomuInboxMessage;
 
     const linkHtml = render({
       kind: "post",
@@ -204,10 +204,10 @@ for (const locale of ["en-US", "zh-CN"]) {
     const base = makeLocaleContext(locale, now);
     const ctx = vm.createContext({
       ...base,
-      window: { collieIcons: { svg: () => "" } },
+      window: { duomuIcons: { svg: () => "" } },
     });
     vm.runInContext(readWeb("diagnostics.js"), ctx);
-    const { render, copyReport } = ctx.window.collieDiagnostics;
+    const { render, copyReport } = ctx.window.duomuDiagnostics;
 
     for (const [d, hhmm, hms] of [[midnight, "00:05", "00:05:09"], [afternoon, "14:54", "14:54:07"]]) {
       const report = { at: d.toISOString(), ms: 1200, checks: [{ id: "heartbeat", state: "ok", value: "20 ms" }] };
@@ -242,7 +242,7 @@ for (const locale of ["en-US", "zh-CN"]) {
       [midnight, "00:05", "00:05:09"],
       [yesterday, "14:54:07", "14:54:07"],
     ]) {
-      const views = ctx.window.collieWorkbenchViews.mount({
+      const views = ctx.window.duomuWorkbenchViews.mount({
         esc: (x) => String(x ?? ""),
         api: () => Promise.resolve({ state: "ready", view: { updated_at: d.toISOString(), sections: [] } }),
       });
@@ -262,8 +262,8 @@ for (const locale of ["en-US", "zh-CN"]) {
     const base = makeLocaleContext(locale, now);
     const fqCtx = vm.createContext({
       ...base,
-      collieMarkdown: { esc: String },
-      collieHTMLSelection: { headingOf() {}, matchHTML() {}, validSelection() {} },
+      duomuMarkdown: { esc: String },
+      duomuHTMLSelection: { headingOf() {}, matchHTML() {}, validSelection() {} },
     });
     const timeLabel = vm.runInContext(
       section("file-quotes.js", "  const timeLabel", "  const fileKey") + "timeLabel;",

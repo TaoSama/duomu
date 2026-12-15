@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield { get sessionGitHTML() { return sessionGitHTML; }, get sessionWorktreeHTML() { return sessionWorktreeHTML; } };
 
@@ -7,7 +7,7 @@ collieApp.register(function* (shared) {
     ["closed", "git-pull-request-closed"], ["draft", "git-pull-request-draft"],
   ]);
   const tag = (cls, icon, label, title) =>
-    `<span class="session-git-tag ${cls}" role="img" aria-label="${shared.esc(title)}">${collieIcons.svg(icon)}${label ? `<span>${shared.highlightSide(label)}</span>` : ""}</span>`;
+    `<span class="session-git-tag ${cls}" role="img" aria-label="${shared.esc(title)}">${duomuIcons.svg(icon)}${label ? `<span>${shared.highlightSide(label)}</span>` : ""}</span>`;
   // A worktree named like its branch shows only its icon before the branch.
   const namedLikeBranch = (git) => git.branch === git.worktree || !!git.branch?.endsWith("/" + git.worktree);
   // Any other linked worktree is named at the start of the subtitle, so the
@@ -27,7 +27,7 @@ collieApp.register(function* (shared) {
       : tag("git-branch" + (main ? " git-main" : ""), main ? "git-commit-vertical" : "git-branch", git.branch, "branch " + git.branch);
     const prs = (git.prs || []).filter((pr) => prIcons.has(pr.state) &&
       /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(pr.url));
-    const icon = (pr) => `<span class="git-pr-${pr.state}">${collieIcons.svg(prIcons.get(pr.state))}</span>`;
+    const icon = (pr) => `<span class="git-pr-${pr.state}">${duomuIcons.svg(prIcons.get(pr.state))}</span>`;
     const label = (pr) => `#${pr.number} · ${pr.state}`;
     const link = (pr, menu = false) => {
       const title = esc(pr.url.split("/").slice(3, 5).join("/") + " " + label(pr) + (pr.title ? " · " + pr.title : ""));

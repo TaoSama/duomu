@@ -1,4 +1,4 @@
-// Real-browser check: ⌘/Ctrl-click or middle-click on what Collie opens in
+// Real-browser check: ⌘/Ctrl-click or middle-click on what Duomu opens in
 // place (a quoted file, a Feishu link) opens its original link in a new tab
 // and leaves the reader closed; a plain click still opens the reader.
 //

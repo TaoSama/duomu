@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get decidedAt() { return decidedAt; }, set decidedAt(value) { decidedAt = value; },
@@ -10,7 +10,7 @@ collieApp.register(function* (shared) {
   };
 
   // ───────────────────────────── decisions (a notification's link)
-  // #/d/<entry id> is a decision Collie recorded (a worker's dialog, a
+  // #/d/<entry id> is a decision Duomu recorded (a worker's dialog, a
   // --opt or --check message); #/d/pane/<pane id> any session's dialog. The
   // link lands on the card itself, flashed, or says how it was settled. The
   // pane link can draw from the launch snapshot. An entry link waits for
@@ -53,7 +53,7 @@ collieApp.register(function* (shared) {
     const lookupFailed = (err) => {
       if (err.message === "unauthorized") {
         if (location.hash !== deep) history.replaceState(history.state, "", deep);
-      } else showDecisionError(globalThis.CollieI18n?.t("dec.lookupFailed") ?? "暂时无法核对这个决策，请稍后重试");
+      } else showDecisionError(globalThis.DuomuI18n?.t("dec.lookupFailed") ?? "暂时无法核对这个决策，请稍后重试");
     };
     try {
       let d = null;
@@ -62,7 +62,7 @@ collieApp.register(function* (shared) {
       } catch (err) {
         if (!current()) return;
         if (err.status !== 404) { lookupFailed(err); return; }
-        if (!byPane) { go("#/collie"); showDecisionError(globalThis.CollieI18n?.t("dec.notFound") ?? "找不到这个决策"); return; }
+        if (!byPane) { go("#/collie"); showDecisionError(globalThis.DuomuI18n?.t("dec.notFound") ?? "找不到这个决策"); return; }
       }
       if (!current()) return;
       const pane = d?.pane || (byPane ? key : "");
@@ -112,13 +112,13 @@ collieApp.register(function* (shared) {
   }
   function decidedText(d) {
     const a = d.answer, c = a?.choice || "";
-    if (d.status === "gone") return globalThis.CollieI18n?.t("dec.gone") ?? "已处理：它已经结束了";
-    if (d.status === "expired") return globalThis.CollieI18n?.t("dec.expired") ?? "已过期：一周没有回答，Collie 不再等它";
-    if (d.status === "open") return globalThis.CollieI18n?.t("dec.openGone") ?? "已处理：它已经不在等确认了";
-    if (a?.dismissed) return d.kind === "check" ? (globalThis.CollieI18n?.t("dec.ack") ?? "已处理：已看") : (globalThis.CollieI18n?.t("dec.dismissed") ?? "已处理：不用回答");
-    if (!c) return d.kind === "dialog" ? (globalThis.CollieI18n?.t("dec.answeredInTerm") ?? "已处理：在终端里答过了") : (globalThis.CollieI18n?.t("dec.done") ?? "已处理");
-    if (d.kind !== "dialog" && !(d.options || []).includes(c)) return globalThis.CollieI18n?.t("dec.replied", { choice: c }) ?? `已处理：你回复了「${c}」`;
-    return (globalThis.CollieI18n?.t("dec.picked", { choice: c }) ?? `已处理：选了「${c}」`) + (a.by === "Collie" ? (globalThis.CollieI18n?.t("dec.pickedByCollie") ?? "（Collie 替你选的）") : "");
+    if (d.status === "gone") return globalThis.DuomuI18n?.t("dec.gone") ?? "已处理：它已经结束了";
+    if (d.status === "expired") return globalThis.DuomuI18n?.t("dec.expired") ?? "已过期：一周没有回答，Duomu 不再等它";
+    if (d.status === "open") return globalThis.DuomuI18n?.t("dec.openGone") ?? "已处理：它已经不在等确认了";
+    if (a?.dismissed) return d.kind === "check" ? (globalThis.DuomuI18n?.t("dec.ack") ?? "已处理：已看") : (globalThis.DuomuI18n?.t("dec.dismissed") ?? "已处理：不用回答");
+    if (!c) return d.kind === "dialog" ? (globalThis.DuomuI18n?.t("dec.answeredInTerm") ?? "已处理：在终端里答过了") : (globalThis.DuomuI18n?.t("dec.done") ?? "已处理");
+    if (d.kind !== "dialog" && !(d.options || []).includes(c)) return globalThis.DuomuI18n?.t("dec.replied", { choice: c }) ?? `已处理：你回复了「${c}」`;
+    return (globalThis.DuomuI18n?.t("dec.picked", { choice: c }) ?? `已处理：选了「${c}」`) + ((a.by === "Collie" || a.by === "Duomu") ? (globalThis.DuomuI18n?.t("dec.pickedByDuomu") ?? "（Duomu 替你选的）") : "");
   }
   function showDecided(d) {
     const bar = (0, shared.$)("#decided");

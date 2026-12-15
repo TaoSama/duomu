@@ -25,7 +25,7 @@ function loadPresence() {
     document: { hidden: false, addEventListener() {}, documentElement: { dataset: {} } },
     window: {}, location: { hash: "#/collie" }, navigator: {},
     addEventListener() {}, setInterval: () => 0, setTimeout, clearTimeout,
-    collieApp: { register(gen) { modules.push(gen(shared)); } },
+    duomuApp: { register(gen) { modules.push(gen(shared)); } },
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);

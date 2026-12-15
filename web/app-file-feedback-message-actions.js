@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get updateFeedbackVersion() { return updateFeedbackVersion; },
@@ -30,7 +30,7 @@ collieApp.register(function* (shared) {
         notify ||= draft.quotes.some((q) => shared.fileQuotes.fileKey(q) === key && q.version !== latest);
       }
     }
-    if (notify) (0, shared.toast)(globalThis.CollieI18n?.t("qt.fileUpdated", { name: file.path.split("/").pop() }) ?? `${file.path.split("/").pop()} 在你引用后更新了，引用里仍是你看到的那版`, "attn");
+    if (notify) (0, shared.toast)(globalThis.DuomuI18n?.t("qt.fileUpdated", { name: file.path.split("/").pop() }) ?? `${file.path.split("/").pop()} 在你引用后更新了，引用里仍是你看到的那版`, "attn");
   }
   let feedbackChecking = false;
   async function refreshFeedback() {
@@ -70,10 +70,10 @@ collieApp.register(function* (shared) {
   const thumbs = new Map();    // key -> object URL, kept so redraws don't refetch
   const thumbMeta = new Map(); // key -> { size, machine, path, thumb }
   const IMG_RUN = /(?:\[image:~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg)\]\n?)+/gi;
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${(0, shared.esc)(p)}" aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("reader.viewImage", { name: p.split("/").pop() || (globalThis.CollieI18n?.t("msg.imageFallback") ?? "图片") }) ?? ("查看大图 " + (p.split("/").pop() || "图片")))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${(0, shared.esc)(p)}" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("reader.viewImage", { name: p.split("/").pop() || (globalThis.DuomuI18n?.t("msg.imageFallback") ?? "图片") }) ?? ("查看大图 " + (p.split("/").pop() || "图片")))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
   const withImages = (html) => html.includes("[image:") ? html.replace(IMG_RUN, (run) => `<span class="thumbs">${run.replace(IMG_TOKEN, (_, p) => thumbBtn(p))}</span>`) : html;
   // Thumbnails are also kept in Cache Storage, so a reopened app shows them
-  // without asking any computer. Files Collie names itself (pictures saved from
+  // without asking any computer. Files Duomu names itself (pictures saved from
   // a transcript, uploads) never change; any other path is asked again after
   // the kept copy shows. Signing out drops the cache with the other collie-*.
   const IMG_CACHE = "collie-img", IMG_CACHE_MAX = 400, IMG_KEEP_MAX = 5 << 20, IMG_TRIM_EVERY = 20;
@@ -137,7 +137,7 @@ collieApp.register(function* (shared) {
       const f = machine === undefined
         ? await (0, shared.findFile)(p, (0, shared.fileTries)(), { thumb: true })
         : await (0, shared.fetchFile)(p, machine, { thumb: true, sameMachine: true });
-      if (!f || f.kind !== "image") throw new Error(globalThis.CollieI18n?.t("msg.imageUnreadable") ?? "图片读不到");
+      if (!f || f.kind !== "image") throw new Error(globalThis.DuomuI18n?.t("msg.imageUnreadable") ?? "图片读不到");
       if (kept && await sameBlob(kept.blob, f.blob)) return;
       if (thumbMeta.get(key)?.thumb === false) return; // the lightbox brought the original meanwhile
       showThumb(p, f, machine);
@@ -155,28 +155,28 @@ collieApp.register(function* (shared) {
     showThumb(p, f);
     keepImage(p, f);
   }
-  // Under each Collie message, on hover: copy, quote, pin, export image, feedback, and when it was said.
+  // Under each Duomu message, on hover: copy, quote, pin, export image, feedback, and when it was said.
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
   const ICON_SHARE_CARD = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`;
   const pinActBtn = (id, pinned) => {
-    const label = pinned ? (globalThis.CollieI18n?.t("msg.unpin") ?? "取消钉住") : (globalThis.CollieI18n?.t("msg.pin") ?? "钉住");
+    const label = pinned ? (globalThis.DuomuI18n?.t("msg.unpin") ?? "取消钉住") : (globalThis.DuomuI18n?.t("msg.pin") ?? "钉住");
     return `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${label}" aria-label="${label}">${shared.ICON_PIN}</button>`;
   };
   const replyAct = (e) => {
-    const label = globalThis.CollieI18n?.t("msg.quoteReply") ?? "引用回复";
+    const label = globalThis.DuomuI18n?.t("msg.quoteReply") ?? "引用回复";
     return `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="${label}" aria-label="${label}">${ICON_QUOTE}</button>`;
   };
   const shareCardAct = (e) => {
-    const label = globalThis.CollieI18n?.t("shareCard.btnTitle", null, "生成分享图");
+    const label = globalThis.DuomuI18n?.t("shareCard.btnTitle", null, "生成分享图");
     return `<button type="button" class="share-card-btn" data-share-card="${(0, shared.esc)(e.id)}" data-i18n-title="shareCard.btnTitle" data-i18n-aria="shareCard.btnTitle" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_SHARE_CARD}</button>`;
   };
   const feedbackAct = (e) => {
-    const label = globalThis.CollieI18n?.t("feedback.title") ?? "反馈问题";
+    const label = globalThis.DuomuI18n?.t("feedback.title") ?? "反馈问题";
     return `<button type="button" class="feedback-btn" data-feedback-entry="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${shared.ico("message-square-warning")}</button>`;
   };
   const msgActs = (e, at, pinned = false) => {
-    const copyLabel = globalThis.CollieI18n?.t("common.copy") ?? "复制";
+    const copyLabel = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
     return e.id ? `<div class="msg-acts">
       <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="${copyLabel}" aria-label="${copyLabel}">${ICON_COPY}</button>
       ${replyAct(e)}
@@ -187,27 +187,27 @@ collieApp.register(function* (shared) {
   };
   // Under your own message, at its right edge.
   const mineActs = (e, at, pinned = false, selectable = false) => {
-    const copyLabel = globalThis.CollieI18n?.t("common.copy") ?? "复制";
+    const copyLabel = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
     return e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
       <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="${copyLabel}" aria-label="${copyLabel}">${ICON_COPY}</button>
       ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}</div>` : "";
   };
   // What a message answers, as a quiet line above it; attr makes it a link.
   const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(q.who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
-  // One of your messages or Collie's, in the chat or in a run beside it.
+  // One of your messages or Duomu's, in the chat or in a run beside it.
   function inboxReminderHTML(entry) {
     const reminder = entry.inbox_reminder;
     if (!reminder || !(0, shared.inboxLink)(reminder.href)) return "";
     const href = reminder.draft ? reminder.href + "?draft=" + entry.id : reminder.href;
     const rawLabel = reminder.draft ? "打开收件箱草稿" : "打开收件箱";
     if (!(0, shared.inboxLink)(href) || entry.text.endsWith(`[${rawLabel}](${href})`)) return "";
-    const label = reminder.draft ? (globalThis.CollieI18n?.t("msg.openInboxDraft") ?? rawLabel) : (globalThis.CollieI18n?.t("msg.openInbox") ?? rawLabel);
+    const label = reminder.draft ? (globalThis.DuomuI18n?.t("msg.openInboxDraft") ?? rawLabel) : (globalThis.DuomuI18n?.t("msg.openInbox") ?? rawLabel);
     return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
   }
   const REPLY_CODE_EXT = /^(js|ts|go|py|rs|sh|css|json|yaml|toml)$/i;
   // A Feishu link attached with `reply --file`: the file card, opened by the
   // Feishu reader (app-lark-artifact-chat.js) or, without larkx, as a link.
-  const replyLinkHTML = (file) => globalThis.collieLarkCore?.linkCardHTML(file, shared.tx) || "";
+  const replyLinkHTML = (file) => globalThis.duomuLarkCore?.linkCardHTML(file, shared.tx) || "";
   function replyFilesHTML(files) {
     if (!files?.length) return "";
     const { esc, ico, IMG_EXT } = shared;
@@ -229,7 +229,7 @@ collieApp.register(function* (shared) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : "";
     const fileCwd = e.cwd ? ` data-file-cwd="${(0, shared.esc)(e.cwd)}"` : "";
     const fileOrigin = e.machine ? ` data-file-origin="${(0, shared.esc)(e.machine)}"` : "";
-    const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>${globalThis.CollieI18n?.t("msg.pinned") ?? "已钉住"}</span></div>` : "";
+    const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>${globalThis.DuomuI18n?.t("msg.pinned") ?? "已钉住"}</span></div>` : "";
     if (e.role === "user") {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable, mentionEcho)}</div>${attached}${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
     }
@@ -255,7 +255,7 @@ collieApp.register(function* (shared) {
     clearTimeout(copyTimers.get(button));
     button.removeAttribute("data-copied");
     button.removeAttribute("data-failed");
-    let msg = ok ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败");
+    let msg = ok ? (globalThis.DuomuI18n?.t("common.copied") ?? "已复制") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败");
     if (msg === lastCopyMsg) msg += "\u00A0";
     lastCopyMsg = msg;
     if (tip) tip.textContent = "";
@@ -274,17 +274,17 @@ collieApp.register(function* (shared) {
       if (cur.truncated) {
         if (cur.size > shared.FILE_COPY_MAX) {
           reportCopy(button, false);
-          (0, shared.toast)(globalThis.CollieI18n?.t("reader.copyTooLarge") ?? "文件超过 20 MB，请点下载按钮获取完整原件", "attn");
+          (0, shared.toast)(globalThis.DuomuI18n?.t("reader.copyTooLarge") ?? "文件超过 20 MB，请点下载按钮获取完整原件", "attn");
           return;
         }
         try {
           const full = await (0, shared.fetchFullTextForCopy)(cur);
           const ok = await copyText(full);
           reportCopy(button, ok);
-          if (!ok) (0, shared.toast)(globalThis.CollieI18n?.t("reader.copyRetry") ?? "完整全文已加载，再点一次即可复制");
+          if (!ok) (0, shared.toast)(globalThis.DuomuI18n?.t("reader.copyRetry") ?? "完整全文已加载，再点一次即可复制");
         } catch (err) {
           reportCopy(button, false);
-          (0, shared.toast)(err.message || (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "attn");
+          (0, shared.toast)(err.message || (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), "attn");
         }
         return;
       }
@@ -327,15 +327,15 @@ collieApp.register(function* (shared) {
         list,
       };
     }
-    const effTopics = globalThis.collieTopics?.effectiveTopics?.(entries);
+    const effTopics = globalThis.duomuTopics?.effectiveTopics?.(entries);
     const topic = target.topic || effTopics?.get?.(entryId) || "";
     return {
       target,
       entries,
       thread,
       topic,
-      assistantName: "Collie",
-      userLabel: globalThis.CollieI18n?.t("shareCard.userSelf") ?? "我",
+      assistantName: "Duomu",
+      userLabel: globalThis.DuomuI18n?.t("shareCard.userSelf") ?? "我",
       msgEl: msgEl || null,
     };
   }
@@ -368,18 +368,18 @@ collieApp.register(function* (shared) {
     });
   }
   function ensureShareCardLoaded() {
-    if (globalThis.collieShareCard) return Promise.resolve(globalThis.collieShareCard);
+    if (globalThis.duomuShareCard) return Promise.resolve(globalThis.duomuShareCard);
     if (!shareCardReady) {
       shareCardReady = loadShareAsset("link", "share-card.css")
         .then(() => loadShareAsset("script", "i18n-share-card.js"))
         .then(() => loadShareAsset("script", "share-card.js"))
         .then(() => {
-          const api = globalThis.collieShareCard;
+          const api = globalThis.duomuShareCard;
           if (!api) throw new Error("share card api missing");
           api.init(shareCardBridge);
           // The lazy dictionary only registers its keys on load; re-translate
           // the DOM so buttons and the dialog show real copy, not key names.
-          globalThis.CollieI18n?.applyDOM?.(document);
+          globalThis.DuomuI18n?.applyDOM?.(document);
           return api;
         })
         .catch((err) => { shareCardReady = null; throw err; });
@@ -392,7 +392,7 @@ collieApp.register(function* (shared) {
     // failed attempt instead of one toast per click.
     if (shareCardErrorToastShown) return;
     shareCardErrorToastShown = true;
-    (0, shared.toast)(globalThis.CollieI18n?.t("shareCard.loadFail", null, "分享组件加载失败，请重试"), "attn");
+    (0, shared.toast)(globalThis.DuomuI18n?.t("shareCard.loadFail", null, "分享组件加载失败，请重试"), "attn");
     setTimeout(() => { shareCardErrorToastShown = false; }, 1500);
   }
   const shareBlockSelectors = {
@@ -464,9 +464,9 @@ collieApp.register(function* (shared) {
     if (!b) return;
     const e = (0, shared.chatEntries)().find((x) => x.id === b.dataset.copy);
     if (!e) return;
-    const richClipboard = globalThis.collieClipboard;
+    const richClipboard = globalThis.duomuClipboard;
     if (!richClipboard?.copyRich) {
-      (0, shared.toast)(await copyText(e.text) ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "");
+      (0, shared.toast)(await copyText(e.text) ? (globalThis.DuomuI18n?.t("common.copied") ?? "已复制") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), "");
       return;
     }
     let ok = false;
@@ -481,7 +481,7 @@ collieApp.register(function* (shared) {
       console.warn("rich message copy failed, falling back to plain text:", err);
       ok = await copyText(e.text);
     }
-    (0, shared.toast)(ok ? (globalThis.CollieI18n?.t("common.copied") ?? "已复制") : (globalThis.CollieI18n?.t("dev.copyFail") ?? "复制失败"), "");
+    (0, shared.toast)(ok ? (globalThis.DuomuI18n?.t("common.copied") ?? "已复制") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), "");
   });
   // A reply's quote of your message: take you to it.
   document.addEventListener("click", (e) => {
@@ -504,7 +504,7 @@ collieApp.register(function* (shared) {
     let delta = 0;
     if (bottom > bounds.bottom) delta = bottom - bounds.bottom + inset;
     else if (top < bounds.top) delta = top - bounds.top - inset;
-    const jump = msg.closest("#v-collie") && (0, shared.$)("#super-jump:not([hidden])")?.getBoundingClientRect();
+    const jump = msg.closest("#v-duomu") && (0, shared.$)("#super-jump:not([hidden])")?.getBoundingClientRect();
     // Test the controls at their destination, where the jump button may cover the time.
     if (jump?.width && boxes.some((box) => box.left < jump.right && box.right > jump.left
         && box.top - delta < jump.bottom && box.bottom - delta > jump.top)) {
@@ -520,10 +520,10 @@ collieApp.register(function* (shared) {
     if (window.getSelection?.()?.toString()) return;
     const target = e.target;
     if (!target?.closest) return;
-    const m = target.closest(":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)")
+    const m = target.closest(":is(#v-duomu, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)")
       || (0, shared.chatRowMessage)(target);
     if (m && target.closest(shared.MSG_ACTION_IGNORE)) return;
-    for (const x of document.querySelectorAll(":is(#v-collie, #run-view) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
+    for (const x of document.querySelectorAll(":is(#v-duomu, #run-view) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
     if (m?.classList.toggle("show-time")) revealMessageActions(m);
   }, true);
   new MutationObserver(() => {

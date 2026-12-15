@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get validTimestamp() { return validTimestamp; },
@@ -93,7 +93,7 @@ collieApp.register(function* (shared) {
     if (v instanceof Date) return Number.isFinite(v.getTime()) && v.getTime() > 0 ? v.toISOString() : "";
     const s = String(v).trim();
     if (!s) return "";
-    if (globalThis.collieTime?.parseExact) return globalThis.collieTime.parseExact(s) ? s : "";
+    if (globalThis.duomuTime?.parseExact) return globalThis.duomuTime.parseExact(s) ? s : "";
     return validTimestamp(s) > 0 ? s : "";
   }
 
@@ -127,7 +127,7 @@ collieApp.register(function* (shared) {
     const ha = ta ? 1 : 0, hb = tb ? 1 : 0;
     if (ha !== hb) return hb - ha;
     if (!ha) return 0;
-    if (globalThis.collieTime?.compareExact) return globalThis.collieTime.compareExact(tb, ta);
+    if (globalThis.duomuTime?.compareExact) return globalThis.duomuTime.compareExact(tb, ta);
     return validTimestamp(tb) - validTimestamp(ta);
   }
 
@@ -175,15 +175,15 @@ collieApp.register(function* (shared) {
     }
     const parts = [];
     if (unread) {
-      const label = globalThis.CollieI18n?.t("side.dualUnread", { n: unread }) ?? `${unread} 未看`;
+      const label = globalThis.DuomuI18n?.t("side.dualUnread", { n: unread }) ?? `${unread} 未看`;
       parts.push(`<span class="cd-unread">${(0, shared.esc)(label)}</span>`);
     }
     if (running) {
-      const label = globalThis.CollieI18n?.t("side.dualRunning", { n: running }) ?? `${running} 在跑`;
+      const label = globalThis.DuomuI18n?.t("side.dualRunning", { n: running }) ?? `${running} 在跑`;
       parts.push(`<span class="cd-run">${(0, shared.esc)(label)}</span>`);
     }
     if (idle) {
-      const label = globalThis.CollieI18n?.t("side.dualIdle", { n: idle }) ?? `${idle} 空闲`;
+      const label = globalThis.DuomuI18n?.t("side.dualIdle", { n: idle }) ?? `${idle} 空闲`;
       parts.push(`<span class="cd-idle">${(0, shared.esc)(label)}</span>`);
     }
     if (!parts.length) return "";

@@ -33,7 +33,7 @@ function createEnv(lang = "zh") {
   const doc = {
     documentElement: { lang: lang === "en" ? "en" : "zh-CN", dataset: {} },
     body: {},
-    title: "Collie",
+    title: "Duomu",
     createTextNode: (v) => ({ nodeType: 3, nodeValue: v }),
     querySelectorAll: () => [],
     querySelector: () => null,
@@ -62,7 +62,7 @@ function createEnv(lang = "zh") {
   vm.createContext(ctx);
   const run = (file) => vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file });
   for (const file of I18N_FILES) run(file);
-  return { ctx, I: ctx.CollieI18n, run };
+  return { ctx, I: ctx.DuomuI18n, run };
 }
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -71,21 +71,21 @@ test("Phase 3: workbench triage keeps default Chinese agent handoff draft in en"
   const { ctx, I, run } = createEnv("en");
   for (const f of ["icons.js", "workbench-text.js", "workbench-triage.js"]) run(f);
 
-  const withChoices = ctx.collieWorkbenchTriage.render({
+  const withChoices = ctx.duomuWorkbenchTriage.render({
     esc, ico: () => "",
     item: {
-      id: "t1", title: "Deploy check", source: "Collie", at: "2026-12-08T01:00:00Z",
+      id: "t1", title: "Deploy check", source: "Duomu", at: "2026-12-08T01:00:00Z",
       body: "Pick one", href: "#/d/t1", options: ["Ship now", "Wait"], context: [],
     },
   });
-  assert.match(withChoices, /Draft to hand off to Collie/);
-  assert.match(withChoices, /Collie's assessment/);
+  assert.match(withChoices, /Draft to hand off to Duomu/);
+  assert.match(withChoices, /Duomu's assessment/);
   assert.match(withChoices, /<textarea id="wb-triage-draft"[^>]*>请帮我比较这 2 个选项，说明你的建议和依据，等我确认。<\/textarea>/);
 
-  const withoutChoices = ctx.collieWorkbenchTriage.render({
+  const withoutChoices = ctx.duomuWorkbenchTriage.render({
     esc, ico: () => "",
     item: {
-      id: "t2", title: "Review note", source: "Collie", at: "2026-12-08T01:00:00Z",
+      id: "t2", title: "Review note", source: "Duomu", at: "2026-12-08T01:00:00Z",
       body: "Check details", href: "#/d/t2", options: [], context: [],
     },
   });
@@ -119,11 +119,11 @@ test("Phase 3: default workbench groups localize in settings and pinning shortcu
   };
 
   const navNode = { addEventListener() {} };
-  const layout = ctx.collieWorkbenchShell.shell({
+  const layout = ctx.duomuWorkbenchShell.shell({
     $: (sel) => (sel === "#wb-nav" ? navNode : null),
     esc, ico: () => "", icon: () => "", href: (m) => "#/wb/" + m.id, linkAttr: () => "",
-    host: () => "", arrange: ctx.collieWorkbench.arrange,
-    share: ctx.collieWorkbench.SHARE, links: ctx.collieWorkbench.LINKS,
+    host: () => "", arrange: ctx.duomuWorkbench.arrange,
+    share: ctx.duomuWorkbench.SHARE, links: ctx.duomuWorkbench.LINKS,
     states: {}, canRead: () => false, readable: () => false,
   });
   const settingsHtml = layout.pageHTML(cfg, "_/settings");
@@ -134,14 +134,14 @@ test("Phase 3: default workbench groups localize in settings and pinning shortcu
   assert.match(settingsHtml, />Computers</);
   assert.doesNotMatch(settingsHtml, /[\u4e00-\u9fff]/);
 
-  const add = ctx.collieWorkbenchAdd.mount({
+  const add = ctx.duomuWorkbenchAdd.mount({
     $: (sel) => ({ "#wb-extensions": dialog, "#wb-add-group": group, "#wb-extension-list": body }[sel]),
-    esc, ico: () => "", links: ctx.collieWorkbench.LINKS,
+    esc, ico: () => "", links: ctx.duomuWorkbench.LINKS,
     config: () => cfg,
     clone: () => ({ groups: cfg.groups.map((g) => ({ ...g })), modules: cfg.modules.map((m) => ({ ...m })) }),
     save: async (next) => { saved = next; },
     editWeb() {},
-    freeId: ctx.collieWorkbench.freeId,
+    freeId: ctx.duomuWorkbench.freeId,
     href: (m) => "#/wb/" + m.id,
     toast() {},
   });
@@ -164,7 +164,7 @@ test("Phase 3: default workbench groups localize in settings and pinning shortcu
 test("Phase 3: hooks lang switch preserves avatar file input, proxy apply visibility, and unsaved policies", () => {
   const { ctx, I, run } = createEnv("zh");
   const registered = [];
-  ctx.collieApp = { register(fn) { registered.push(fn); } };
+  ctx.duomuApp = { register(fn) { registered.push(fn); } };
   run("app-automation-hooks.js");
 
   const mkClasses = (...init) => {
@@ -236,7 +236,7 @@ test("Phase 3: hooks lang switch preserves avatar file input, proxy apply visibi
       return `ROW:${p.source}:${p.action}:${I.t("hook.act." + p.action)}`;
     },
   };
-  ctx.collieExt = { extPage: () => { buildBotDOM(); return ""; } };
+  ctx.duomuExt = { extPage: () => { buildBotDOM(); return ""; } };
   const gen = registered[0](shared);
   const { refreshAutoForLang } = gen.next().value;
 
@@ -269,12 +269,12 @@ test("Phase 3: hooks lang switch preserves avatar file input, proxy apply visibi
   };
   body._sub = "webhooks";
   shared.hooksSub = () => "webhooks";
-  ctx.collieExt.pageHead = () => "";
+  ctx.duomuExt.pageHead = () => "";
   shared.hooksHTML = () => "";
   body.querySelectorAll = (sel) => (sel === "#policies .policy" ? policyRows : []);
   refreshAutoForLang();
   assert.equal(policyRows.length, 2, "unsaved added policy row must not be dropped");
-  assert.match(renderedPolicyHtml, /Candidate \(Collie decides\)/);
+  assert.match(renderedPolicyHtml, /Candidate \(Duomu decides\)/);
   assert.equal(policyRows[1].querySelector('[data-f="source"]').value, "webhook:custom");
   assert.equal(policyRows[1].querySelector('[data-f="allow"]').value, "alice, ");
   assert.equal(ctx.document.activeElement, policyRows[1].querySelector('[data-f="source"]'));
@@ -298,7 +298,7 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
       { id: "p-lit", summary: "Awaiting confirmation", at: "2026-12-08T02:35:00Z", options: [] },
     ],
   };
-  const { pending } = ctx.collieWorkbenchTodayData.agendaItems(snapshot, [], now, true);
+  const { pending } = ctx.duomuWorkbenchTodayData.agendaItems(snapshot, [], now, true);
   const imgItem = pending.get("p-img");
   assert.equal(imgItem.title, "Awaiting confirmation");
   assert.equal(imgItem.canonicalTitle, "等待确认");
@@ -306,7 +306,7 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
   assert.equal(litItem.title, "Awaiting confirmation");
   assert.equal(litItem.canonicalTitle, "Awaiting confirmation");
 
-  const triageHtml = ctx.collieWorkbenchTriage.render({ esc, ico: () => "", item: imgItem });
+  const triageHtml = ctx.duomuWorkbenchTriage.render({ esc, ico: () => "", item: imgItem });
   assert.match(triageHtml, /<h2 id="wb-triage-title">Awaiting confirmation<\/h2>/);
   const draftMatch = triageHtml.match(/<textarea id="wb-triage-draft"[^>]*>([\s\S]*?)<\/textarea>/);
   assert.ok(draftMatch);
@@ -325,7 +325,7 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
     "#wb-assistant-share": noopEl(),
     "#v-wb": noopEl(),
   };
-  const tools = ctx.collieWorkbenchTools.mount({
+  const tools = ctx.duomuWorkbenchTools.mount({
     api: async (url, opts) => { posted.push({ url, body: opts.body }); return {}; },
     $: (sel) => els[sel] || noopEl(),
     esc, ico: () => "", toast() {},
@@ -341,7 +341,7 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
 
   await tools.handleReview({ dataset: { wbItem: "p-img", wbTriageAction: "delegate" } });
   const expectedImg = "请接手工作台事项「等待确认」（待确认 p-img）。\n\n请帮我核对这项待确认的内容，整理关键信息，等我确认。";
-  assert.equal(asked[0].title, "Hand off to Collie?");
+  assert.equal(asked[0].title, "Hand off to Duomu?");
   assert.equal(asked[0].text, expectedImg);
   assert.equal(posted[0].url, "/api/super/say");
   assert.equal(posted[0].body.text, expectedImg);
@@ -353,7 +353,7 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
 test("Phase 3: GitHub settings lang refresh updates labels and aria-labels in-place without losing focus", () => {
   const { ctx, I, run } = createEnv("zh");
   ctx.matchMedia = () => ({ matches: false });
-  ctx.collieExt = { logo: () => "" };
+  ctx.duomuExt = { logo: () => "" };
   for (const f of ["icons.js", "markdown.js", "rich-content.js", "inbox-list.js", "inbox-github-read.js", "inbox-github.js"]) run(f);
 
   let repoRenders = 0;
@@ -425,7 +425,7 @@ test("Phase 3: GitHub settings lang refresh updates labels and aria-labels in-pl
     querySelector: () => null,
     contains: () => false,
   };
-  const inbox = ctx.collieGitHubInbox.bind(root, {
+  const inbox = ctx.duomuGitHubInbox.bind(root, {
     api: async () => ({}),
     esc, shortTime: () => "", toast() {}, busy() {}, active: () => true,
     redraw() {}, refresh: async () => {}, refreshRead: async () => {},

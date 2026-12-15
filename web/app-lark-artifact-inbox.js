@@ -2,12 +2,12 @@
  * updates arrive through fetchAuto, while this adapter opens and paginates a
  * source conversation when its message is not mounted. The reader's content
  * shows in the file reader. */
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get releaseLarkPane() { return releaseLarkPane; },
   };
-  const reader = window.collieLarkReader;
+  const reader = window.duomuLarkReader;
   // The file reader's history entry while it shows Feishu content.
   const LARK_PANE = "feishu:reader";
   let hosted = null; // the reader's root while it is the file reader's body
@@ -62,7 +62,7 @@ collieApp.register(function* (shared) {
       (0, shared.$)("#fv-name").textContent = title;
       (0, shared.$)("#fv-path").textContent = subtitle;
       // The browser link sits in the header, as for HTML files and PRs.
-      const urls = (tab || shareMeta) && window.collieLarkCore.resolveShareURLs(tab?.response, tab?.shareMeta || shareMeta);
+      const urls = (tab || shareMeta) && window.duomuLarkCore.resolveShareURLs(tab?.response, tab?.shareMeta || shareMeta);
       (0, shared.syncFileBar)("fv", { wideHref: urls?.browser || "", wideTitle: shared.tx("reader.openInBrowser", "在浏览器中打开") });
       shared.quoteSelection.clear();
       shared.fvCur = tab?.response && quoteSource(tab, body, title);
@@ -90,9 +90,9 @@ collieApp.register(function* (shared) {
     // The wire keeps the Chinese type name (as the rest of the quote header);
     // the draft chip shows it in the page's language.
     const kind = sheet ? "sheet" : tab.kind;
-    const node = window.collieLarkCore.kindLabel(kind, (key, zh) => zh) || "飞书文档";
+    const node = window.duomuLarkCore.kindLabel(kind, (key, zh) => zh) || "飞书文档";
     return {
-      kind: "lark", node, label: window.collieLarkCore.kindLabel(kind, shared.tx) || node, title, path: base, machine: "",
+      kind: "lark", node, label: window.duomuLarkCore.kindLabel(kind, shared.tx) || node, title, path: base, machine: "",
       version: String(tab.response.revision_id || 1), partial: false, code: false, at: new Date().toISOString(),
       body: (0, shared.$)("#fv-body"), root: body,
       onError: (err) => (0, shared.toast)(err.message, "attn"),
@@ -101,7 +101,7 @@ collieApp.register(function* (shared) {
     };
   }
   reader.applyExtensionState(shared.autoData.ext?.extensions);
-  window.collieLarkChat?.configure({
+  window.duomuLarkChat?.configure({
     pane: () => shared.current || "",
     external: () => shared.extCur || "",
     fetchExtensions: () => (0, shared.fetchAuto)("ext"),

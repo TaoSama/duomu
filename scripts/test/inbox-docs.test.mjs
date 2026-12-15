@@ -16,7 +16,7 @@ function loadDocs(globals) {
 
 test("document redraws release the previous scroll handler and mount the next card once", async () => {
   const handlers = new Map();
-  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
   let current, focused;
   class Editor {
     attributes = [{ name: "data-doc-input", value: "" }];
@@ -74,7 +74,7 @@ test("document redraws release the previous scroll handler and mount the next ca
   loadDocs({
     window, document, URL, CSS: { escape: String }, HTMLTextAreaElement: Editor,
   });
-  const docs = window.collieInboxDocs, history = window.collieInboxHistory;
+  const docs = window.duomuInboxDocs, history = window.duomuInboxHistory;
   const root = {
     querySelector: (selector) => selector === ".doc-card" ? current : null,
     replaceChildren(next) { current = next.firstElementChild; },
@@ -120,9 +120,9 @@ test("document redraws release the previous scroll handler and mount the next ca
 test("document discussions render safe links, reply counts and unavailable notices", () => {
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const window = { collieMarkdown: { esc: escape }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: escape }, duomuIcons: { svg: () => "" } };
   loadDocs({ window, URL, TypeError });
-  const render = window.collieInboxDocs.render;
+  const render = window.duomuInboxDocs.render;
   const conv = { id: "doc:example-rich", name: "示例文档 <草稿>" };
   const url = "https://example.test/wiki/file?view=full";
   const msgs = [
@@ -164,13 +164,13 @@ test("document discussions render safe links, reply counts and unavailable notic
 
 test("AI drafts display the comment excerpts used for drafting", async () => {
   const handlers = new Map();
-  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
   const document = {
     querySelector: () => null,
     addEventListener: (type, handler) => handlers.set(type, handler),
   };
   loadDocs({ window, document, URL, CSS: { escape: String } });
-  const docs = window.collieInboxDocs;
+  const docs = window.duomuInboxDocs;
   const detail = { conv: { id: "doc:example", name: "示例文档" }, doc: { result: {
     status: "ok", can_draft: true, comments: [{ id: "thread", block: "block", quote: "批注示例", replies: [] }],
   } } };
@@ -199,7 +199,7 @@ test("AI drafts display the comment excerpts used for drafting", async () => {
 function documentFixture() {
   const handlers = new Map(), timers = new Map(), calls = [];
   let now = 1, activeCard, finishPrepare;
-  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
   const dialog = { close: (value) => calls.push({ dialog: value }) };
   const context = loadDocs({
     window, URL, CSS: { escape: String }, Date: { now: () => now },
@@ -211,7 +211,7 @@ function documentFixture() {
     setTimeout: (fn, delay) => { timers.set(fn, now + delay); return fn; },
     clearTimeout: (fn) => timers.delete(fn),
   });
-  const docs = window.collieInboxDocs;
+  const docs = window.duomuInboxDocs;
   docs.bind(async (_url, { body }) => {
     calls.push(body);
     if (body.action === "ai_settings") {
@@ -238,7 +238,7 @@ function documentFixture() {
     };
   };
   return {
-    docs, context, detail, calls, timers, ...window.collieInboxHistory,
+    docs, context, detail, calls, timers, ...window.duomuInboxHistory,
     finishPrepare: () => finishPrepare({ ref: "reply", account: "account-a" }),
     mount(detail) { activeCard = card(detail); docs.mount(activeCard); return activeCard; },
     click(detail, docAction, fields) {
@@ -319,7 +319,7 @@ test("an account switch observed on inbox refresh clears mounted and cached docu
   Object.assign(f.context, {
     inboxDetails, inboxCur: id, autoData: { inbox: { channel_sync: { larkx: channel } } },
     api: async () => ({ channel_sync: { larkx: channel } }),
-    collieExt: { learn() {} },
+    duomuExt: { learn() {} },
     closeInboxConv: (...args) => closed.push(args),
   });
   const app = readAppSource();
@@ -359,10 +359,10 @@ test("an account switch observed on inbox refresh clears mounted and cached docu
 
 test("whole-comment reply input follows the current action capabilities", () => {
   const handlers = new Map();
-  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
   const document = { addEventListener: (type, handler) => handlers.set(type, handler) };
   loadDocs({ window, document, URL });
-  const docs = window.collieInboxDocs;
+  const docs = window.duomuInboxDocs;
   const result = { status: "ok", can_reply: true, can_reply_whole: true,
     comments: [{ id: "whole", whole: true, replies: [] }] };
   const conv = { id: "doc:whole", name: "示例文档" };
@@ -381,9 +381,9 @@ test("whole-comment reply input follows the current action capabilities", () => 
 });
 
 test("a switched scan account displays a prompt to reopen the document", () => {
-  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
   loadDocs({ window, URL });
-  const html = window.collieInboxDocs.render({
+  const html = window.duomuInboxDocs.render({
     conv: { id: "doc:switched", name: "示例文档" },
     doc: { result: { status: "account_mismatch" } },
   });
@@ -392,10 +392,10 @@ test("a switched scan account displays a prompt to reopen the document", () => {
 
 test("comment links replace old preview IDs and locate threads without blocks", async () => {
   const handlers = new Map();
-  const window = { collieMarkdown: { esc: (text) => String(text ?? "").replaceAll("&", "&amp;") }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "").replaceAll("&", "&amp;") }, duomuIcons: { svg: () => "" } };
   const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
   loadDocs({ window, document, URL, CSS: { escape: String } });
-  const docs = window.collieInboxDocs;
+  const docs = window.duomuInboxDocs;
   docs.bind(async () => {});
   for (const route of ["docx", "wiki", "sheets", "base"]) {
     const conv = { id: "doc:links-" + route, name: "示例文档" };
@@ -413,9 +413,9 @@ test("comment links replace old preview IDs and locate threads without blocks", 
 });
 
 test("document detail shows unconfirmed read-back only when needed", () => {
-  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const window = { duomuMarkdown: { esc: (text) => String(text ?? "") }, duomuIcons: { svg: () => "" } };
   loadDocs({ window, URL });
-  const render = window.collieInboxDocs.render;
+  const render = window.duomuInboxDocs.render;
   const detail = { conv: { id: "doc:read", name: "示例文档", unread: 0, app_unread: 2 },
     msgs: [{ id: "notice", text: "文档通知", doc_notice: { unread: true, seen: true } }],
     doc: { read_back: true, result: { status: "ok" } } };
@@ -454,12 +454,12 @@ test("document settings reuse the chat controls and post a document-only patch",
   assert.match(open, /忽略 \/ask 开头（全量触发）/);
   assert.match(open, /谁能唤起.*只有我.*任何人/s);
   assert.match(open, /允许危险操作/);
-  assert.match(open, /交给.*Collie.*专属 agent.*larkx-document/s);
+  assert.match(open, /交给.*Duomu.*专属 agent.*larkx-document/s);
   assert.match(open, /保存文档上下文/);
   await click(input, "ai-toggle", { docSetting: "handler", docValue: "collie" });
   assert.equal(calls.at(-1).action, "ai_settings");
   assert.equal(JSON.stringify(calls.at(-1).settings), '{"handler":"collie"}');
-  assert.match(docs.render(input), /由 Collie 处理并回复原评论串/);
+  assert.match(docs.render(input), /由 Duomu 处理并回复原评论串/);
 });
 
 test("initial document poll preserves an expanded receipt when another thread changes", async () => {

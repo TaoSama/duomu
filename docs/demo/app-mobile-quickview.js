@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get refreshMobileQuickview() { return refreshSetting; },
@@ -276,7 +276,7 @@ collieApp.register(function* (shared) {
     });
   }
   function doneRows(done = shared.taskCompletions?.snapshot?.()) {
-    return [...(done?.tasks || [])].sort(window.collieTasks.compareCompletedTasks).map((row) => ({
+    return [...(done?.tasks || [])].sort(window.duomuTasks.compareCompletedTasks).map((row) => ({
       key: row.path, href: "#/auto/memory?file=" + encodeURIComponent(row.path),
       title: row.title, sub: (0, shared.when)(row.at), state: "done", status: (0, shared.taskStateLabel)("done"),
       icon: "circle-check",
@@ -292,7 +292,7 @@ collieApp.register(function* (shared) {
     }
     return extensions.filter((v) => v.setting?.enabled).map((v) => {
       const manifest = v.manifest || {};
-      const name = globalThis.collieExt?.entryDisplayName?.(v) || manifest.label || manifest.name || manifest.id;
+      const name = globalThis.duomuExt?.entryDisplayName?.(v) || manifest.label || manifest.name || manifest.id;
       return {
         id: manifest.id, name, icon: manifest.icon_url || "", count: unread.get(manifest.id) || 0,
         href: "#/auto/hooks/ext/" + encodeURIComponent(manifest.id),
@@ -400,6 +400,6 @@ collieApp.register(function* (shared) {
     event.preventDefault();
     go(link.getAttribute("href"));
   });
-  globalThis.CollieI18n?.onChange?.(() => { copyStatic(); if (dialog.open) render(); });
+  globalThis.DuomuI18n?.onChange?.(() => { copyStatic(); if (dialog.open) render(); });
   if (history.state?.quickView) syncHistory();
 });

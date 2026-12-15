@@ -1,7 +1,7 @@
 // Watched-group picker for message rules: selected groups sit first as compact
 // chips, then a search box whose dropdown lists every candidate group.
 (() => {
-  const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh)
+  const tx = (key, vars, zh) => globalThis.DuomuI18n?.t(key, vars, zh)
     ?? String(zh ?? key).replace(/\{(\w+)\}/g, (_, k) => (vars?.[k] ?? `{${k}}`));
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -267,5 +267,5 @@
     });
   }
 
-  window.collieMsgTriggerChats = { candidates, pickerHTML, reset, wire };
+  window.duomuMsgTriggerChats = { candidates, pickerHTML, reset, wire };
 })();

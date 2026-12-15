@@ -7,7 +7,7 @@ const webRoot = new URL("../../web/", import.meta.url);
 const source = readFileSync(new URL("app-external-session-actions.js", webRoot), "utf8");
 
 // Load the real i18n runtime plus the sessions dictionary so quoteSourcePane*
-// keys resolve exactly as they do in the browser (the module uses CollieI18n.t
+// keys resolve exactly as they do in the browser (the module uses DuomuI18n.t
 // before falling back to inline text).
 function installRealI18n(context, lang = "zh-CN") {
   const sandbox = {
@@ -16,7 +16,7 @@ function installRealI18n(context, lang = "zh-CN") {
     document: {
       documentElement: { lang, dataset: {} },
       body: {},
-      title: "Collie",
+      title: "Duomu",
       querySelectorAll: () => [],
       querySelector: () => null,
       addEventListener() {},
@@ -66,7 +66,7 @@ function fixture({ realI18n = false, lang = "zh-CN" } = {}) {
     location, matchMedia: () => ({ matches: true }),
     setTimeout: (fn, ms) => { timers.set(++timerID, { fn, ms }); return timerID; },
     clearTimeout: (id) => timers.delete(id),
-    collieApp: { register(fn) {
+    duomuApp: { register(fn) {
       const module = fn(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
       module.next();
@@ -109,10 +109,10 @@ test("rows without a share id render no action row", () => {
   assert.doesNotMatch(html, /msg-acts|data-x-copy-quote/);
 });
 
-test("a pane selection is carried to the Collie composer under its session name", () => {
+test("a pane selection is carried to the Duomu composer under its session name", () => {
   const f = fixture();
   f.shared.view = "pane";
-  f.shared.quoteSelectionToCollie("连接池片段");
+  f.shared.quoteSelectionToDuomu("连接池片段");
   assert.equal(f.location.hash, "#/collie");
   assert.equal(f.reply().who, "终端会话 · 订单履约重构");
   assert.equal(f.reply().text, "连接池片段");
@@ -122,20 +122,20 @@ test("a pane without a resolvable title falls back to the generic terminal label
   const f = fixture();
   f.shared.view = "pane";
   f.shared.find = () => null;
-  f.shared.quoteSelectionToCollie("片段");
+  f.shared.quoteSelectionToDuomu("片段");
   assert.equal(f.reply().who, "终端会话");
   assert.doesNotMatch(f.reply().who, /undefined|null/);
 });
 
 test("the empty-name fallback uses the generic i18n template with no dangling separator", () => {
-  // Runs through the real CollieI18n.t path: the named template would render
+  // Runs through the real DuomuI18n.t path: the named template would render
   // "终端会话 · " with a trailing separator, so the code must pick the
   // generic key instead.
   const f = fixture({ realI18n: true });
-  assert.equal(typeof f.shared.quoteSelectionToCollie, "function");
+  assert.equal(typeof f.shared.quoteSelectionToDuomu, "function");
   f.shared.view = "pane";
   f.shared.find = () => null;
-  f.shared.quoteSelectionToCollie("片段");
+  f.shared.quoteSelectionToDuomu("片段");
   assert.equal(f.reply().who, "终端会话");
   assert.doesNotMatch(f.reply().who, /·\s*$/);
 });
@@ -143,7 +143,7 @@ test("the empty-name fallback uses the generic i18n template with no dangling se
 test("a named pane uses the real i18n named template under Chinese locale", () => {
   const f = fixture({ realI18n: true });
   f.shared.view = "pane";
-  f.shared.quoteSelectionToCollie("片段");
+  f.shared.quoteSelectionToDuomu("片段");
   assert.equal(f.reply().who, "终端会话 · 订单履约重构");
 });
 
@@ -151,13 +151,13 @@ test("the pane fallback and named template resolve in English without separators
   const empty = fixture({ realI18n: true, lang: "en-US" });
   empty.shared.view = "pane";
   empty.shared.find = () => null;
-  empty.shared.quoteSelectionToCollie("snippet");
+  empty.shared.quoteSelectionToDuomu("snippet");
   assert.equal(empty.reply().who, "Terminal session");
   assert.doesNotMatch(empty.reply().who, /·|:\s*$/);
 
   const named = fixture({ realI18n: true, lang: "en-US" });
   named.shared.view = "pane";
-  named.shared.quoteSelectionToCollie("snippet");
+  named.shared.quoteSelectionToDuomu("snippet");
   assert.equal(named.reply().who, "Terminal session · 订单履约重构");
 });
 
@@ -270,7 +270,7 @@ test("leaving the target route cancels a pending result reveal", () => {
   assert.equal(f.toasts.length, 0, "leaving the route also cancels the timeout");
 });
 
-test("loadExternal and completion notifications ignore Collie-dispatched sessions", async () => {
+test("loadExternal and completion notifications ignore Duomu-dispatched sessions", async () => {
   const f = fixture();
   const historySource = readFileSync(new URL("app-external-session-history.js", webRoot), "utf8");
   let apiRows = [];
@@ -312,22 +312,22 @@ test("loadExternal and completion notifications ignore Collie-dispatched session
     setTimeout: () => 0,
     clearTimeout() {},
     Map, Set, Array, Object, String, Number, Boolean, Promise,
-    collieApp: { register(fn) {
+    duomuApp: { register(fn) {
       const module = fn(f.shared);
       Object.defineProperties(f.shared, Object.getOwnPropertyDescriptors(module.next().value));
       module.next();
     } },
   });
   vm.runInContext(historySource, historyCtx, { filename: "app-external-session-history.js" });
-  assert.equal(typeof f.shared.isCollieExternal, "function");
+  assert.equal(typeof f.shared.isDuomuExternal, "function");
 
   const working = [
     { id: "x-user", kind: "claude", title: "用户自己的会话", session: "s-user", machine: "node-a", status: "working" },
     { id: "x-worker", kind: "agy", title: "AI Summary", session: "s-worker", machine: "node-a", status: "working" },
     { id: "x-larkx", kind: "claude", title: "今日会议安排", session: "s-larkx", machine: "node-a", status: "working" },
-    { id: "x-router", kind: "claude", title: "Collie", session: "s-router", machine: "node-b", status: "working" },
+    { id: "x-router", kind: "claude", title: "Duomu", session: "s-router", machine: "node-b", status: "working" },
     { id: "x-title", kind: "claude", title: "[collie] 1 new event", session: "s-remote-collie", machine: "other", status: "working" },
-    { id: "x-brief", kind: "claude", title: "You are worker foo, managed by Collie", session: "s-brief", machine: "other", status: "working" },
+    { id: "x-brief", kind: "claude", title: "You are worker foo, managed by Duomu", session: "s-brief", machine: "other", status: "working" },
   ];
   const idle = working.map((row) => ({ ...row, status: "idle" }));
 
@@ -343,7 +343,7 @@ test("loadExternal and completion notifications ignore Collie-dispatched session
   assert.equal(f.toasts.length, 1);
   assert.match(f.toasts[0].msg, /用户自己的会话/);
 
-  // Direct call to notifyExternalCompletions also filters Collie-dispatched rows via shared.isCollieExternal.
+  // Direct call to notifyExternalCompletions also filters Duomu-dispatched rows via shared.isDuomuExternal.
   const completed = f.shared.notifyExternalCompletions(working, idle);
   assert.deepEqual(completed.map((row) => row.id), ["x-user"]);
 });

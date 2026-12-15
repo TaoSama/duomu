@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderChangelog() { return renderChangelog; },
@@ -29,7 +29,7 @@ collieApp.register(function* (shared) {
   }
 
   function currentLang() {
-    return globalThis.CollieI18n?.getLang?.() === "en" ? "en" : "zh";
+    return globalThis.DuomuI18n?.getLang?.() === "en" ? "en" : "zh";
   }
 
   function markedSection(source, lang) {
@@ -65,7 +65,7 @@ collieApp.register(function* (shared) {
     if (dateKey === "unknown") return (0, shared.tx)("changelog.unknownDate", "日期未知");
     const [year, month, day] = dateKey.split("-").map(Number);
     const now = new Date();
-    const locale = globalThis.CollieI18n?.locale?.() || "zh-CN";
+    const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
     const includeYear = year !== now.getFullYear();
     const key = `${locale}:${includeYear}`;
     let formatter = DATE_FORMATTERS.get(key);

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield;
 
@@ -13,7 +13,7 @@ collieApp.register(function* (shared) {
   const submit = (0, shared.$)("#feedback-submit");
   const fileInput = (0, shared.$)("#feedback-file");
   let anchor = null, attachment = null, submitting = false, detailsOpen = false;
-  let feedbackClientID = collieShareStorage.newID();
+  let feedbackClientID = duomuShareStorage.newID();
 
   for (const el of (0, shared.$$)("[data-feedback-icon]")) el.innerHTML = shared.ico("message-square-warning");
   (0, shared.$)("#feedback-side").insertAdjacentHTML("afterbegin", shared.ico("message-square-warning"));
@@ -32,7 +32,7 @@ collieApp.register(function* (shared) {
     toggle.textContent = (0, shared.tx)(detailsOpen ? "feedback.collapse" : "feedback.expand", detailsOpen ? "收起明细" : "展开明细");
   }
   function collectDiagnostics() {
-    return globalThis.collieFeedbackDiagnostics.collect({
+    return globalThis.duomuFeedbackDiagnostics.collect({
       state: shared.state, sup: shared.sup, webBuild: shared.webBuild, workerStatus: shared.workerStatus,
     });
   }
@@ -162,10 +162,10 @@ collieApp.register(function* (shared) {
       form.reset();
       clearAttachment();
       anchor = null;
-      feedbackClientID = collieShareStorage.newID();
+      feedbackClientID = duomuShareStorage.newID();
       dialog.close("sent");
       location.hash = "#/collie";
-      (0, shared.toast)((0, shared.tx)("feedback.sent", "已交给 Collie 排查 · #{id} · 查明后发来确认卡", { id: result.entry }));
+      (0, shared.toast)((0, shared.tx)("feedback.sent", "已交给 Duomu 排查 · #{id} · 查明后发来确认卡", { id: result.entry }));
     } catch (err) {
       if (err.message === "unauthorized") {
         dialog.close("unauthorized");
@@ -180,7 +180,7 @@ collieApp.register(function* (shared) {
       (0, shared.busy)(submit, false, (0, shared.tx)("feedback.start", "开始排查"));
     }
   });
-  globalThis.CollieI18n?.onChange?.(() => {
+  globalThis.DuomuI18n?.onChange?.(() => {
     syncToggle();
     renderAnchor();
     if (dialog.open) syncDiagnostics();

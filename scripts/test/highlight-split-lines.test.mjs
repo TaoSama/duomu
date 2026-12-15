@@ -9,8 +9,8 @@ const readWeb = (name) => readFileSync(path.join(ROOT, "web", name), "utf8");
 
 const context = vm.createContext({ window: {} });
 vm.runInContext(readWeb("highlight.js"), context, { filename: "highlight.js" });
-const { splitHighlightedLines } = context.window.collieHighlight;
-const highlighter = context.window.collieHighlight.createHighlighter(
+const { splitHighlightedLines } = context.window.duomuHighlight;
+const highlighter = context.window.duomuHighlight.createHighlighter(
   (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
 );
 

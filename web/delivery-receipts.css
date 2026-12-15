@@ -27,8 +27,8 @@
 @media (prefers-reduced-motion: reduce) {
   .delivery-receipt.run .receipt-label { animation: none; background: none; color: inherit; }
 }
-#v-collie .mine.has-receipt .msg-acts { order: 1; }
-#v-collie .mine.has-receipt:has(.delivery-receipt:is(.bad, .wait)) .msg.user {
+#v-duomu .mine.has-receipt .msg-acts { order: 1; }
+#v-duomu .mine.has-receipt:has(.delivery-receipt:is(.bad, .wait)) .msg.user {
   background: color-mix(in srgb, var(--user-bg) 55%, var(--bg));
 }
 .event.has-receipt { grid-template-columns: 26px auto minmax(0, 1fr); align-items: start; padding-block: 5px; }

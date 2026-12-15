@@ -74,7 +74,7 @@ test("archiving offers an undo toast action that unarchives on agent and hub", a
 });
 
 test("archiving with a note still offers undo", async () => {
-  const f = fixture([], false, { note: "仅在 Collie 隐藏" });
+  const f = fixture([], false, { note: "仅在 Duomu 隐藏" });
   await f.archive();
   assert.equal(f.toasts[0].kind, "attn");
   assert.equal(f.toasts[0].opts?.action?.label, "撤销");
@@ -238,7 +238,7 @@ test("permanent deletion removes cached recent rows and discards older list resp
     fromHubs: async () => [], renderExt() {}, renderHist() {}, renderSuper() {},
     ask() {}, busy() {}, esc: String, machineName: String, AGENT_LABEL: {},
     loadMarks() {}, loadVisibleLifecycle() {}, renderSessions() {}, shortKind: String,
-    collieArchiveDelete: ({ deleted }) => deleted,
+    duomuArchiveDelete: ({ deleted }) => deleted,
   });
   const external = runtime.loadExternal();
   const history = runtime.loadHistory();

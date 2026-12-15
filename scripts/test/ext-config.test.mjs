@@ -12,13 +12,13 @@ function extContext() {
   for (const file of ["icons.js", "machines.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) {
     vm.runInNewContext(source("web/" + file), context);
   }
-  context.window.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  context.window.duomuExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
   return context;
 }
 
 test("document read-back defaults to checked and respects saved false", () => {
   const context = extContext();
-  const render = (config) => context.window.collieExt.extPage({
+  const render = (config) => context.window.duomuExt.extPage({
     manifest,
     setting: { id: manifest.id, enabled: false, config },
   }, { machines: [] });
@@ -50,7 +50,7 @@ test("saving the unchecked document read-back switch submits false", async () =>
     extConfigure: (id, body) => { saved = { id, body }; return true; },
   };
   vm.runInNewContext(source("web/app-automation-actions.js"), {
-    collieApp: { register: (module) => { const run = module(shared); run.next(); run.next(); } },
+    duomuApp: { register: (module) => { const run = module(shared); run.next(); run.next(); } },
   });
   await click({ target: { closest: (selector) => selector === "button" ? button : null } });
   assert.equal(saved.id, manifest.id);
@@ -59,7 +59,7 @@ test("saving the unchecked document read-back switch submits false", async () =>
 
 test("personal_tone renders as multiline textarea with placeholder and saves empty/non-empty values", async () => {
   const context = extContext();
-  const render = (config) => context.window.collieExt.extPage({
+  const render = (config) => context.window.duomuExt.extPage({
     manifest,
     setting: { id: manifest.id, enabled: false, config },
   }, { machines: [] });
@@ -93,7 +93,7 @@ test("personal_tone renders as multiline textarea with placeholder and saves emp
     extConfigure: (id, body) => { saved = { id, body }; return saveResult; },
   };
   vm.runInNewContext(source("web/app-automation-actions.js"), {
-    collieApp: { register: (module) => { const run = module(shared); run.next(); run.next(); } },
+    duomuApp: { register: (module) => { const run = module(shared); run.next(); run.next(); } },
   });
   await click({ target: { closest: (selector) => selector === "button" ? button : null } });
   assert.equal(saved.id, manifest.id);
@@ -122,7 +122,7 @@ test("personal_tone renders as multiline textarea with placeholder and saves emp
 
 test("larkx renders every action with safety tags and the write switch", () => {
   const context = extContext();
-  const render = (noWrites) => context.window.collieExt.extPage({
+  const render = (noWrites) => context.window.duomuExt.extPage({
     manifest,
     setting: { id: manifest.id, enabled: true, no_writes: noWrites, config: {} },
   }, { machines: [] });

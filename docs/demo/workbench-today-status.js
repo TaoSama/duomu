@@ -1,20 +1,20 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const timeFormat = (d) => new Intl.DateTimeFormat(globalThis.CollieI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const timeFormat = (d) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
 
   function dateText(date) {
-    if (globalThis.CollieI18n?.isEn?.()) {
+    if (globalThis.DuomuI18n?.isEn?.()) {
       return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", weekday: "short" }).format(date);
     }
     const wd = new Intl.DateTimeFormat("zh-CN", { weekday: "short" }).format(date);
     return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${wd}`;
   }
 
-  const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
+  const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
 
   function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail }) {
-    const { inboxPath, messagesPath } = window.collieWorkbenchShell;
-    const { itemPath } = window.collieWorkbenchTodayData;
+    const { inboxPath, messagesPath } = window.duomuWorkbenchShell;
+    const { itemPath } = window.duomuWorkbenchTodayData;
 
     function attentionItems(rows, pending, state) {
       const pendingItems = [...pending.values()];
@@ -117,5 +117,5 @@
     </div>`;
   }
 
-  window.collieWorkbenchTodayStatus = { render };
+  window.duomuWorkbenchTodayStatus = { render };
 })();

@@ -16,7 +16,7 @@ function load(file, shared = {}, extra = {}) {
     document: { querySelectorAll: () => [], createElement: () => ({}) },
     MutationObserver: class { observe() {} },
     addEventListener: noop,
-    collieApp: {
+    duomuApp: {
       register(fn) {
         const gen = fn(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
@@ -75,11 +75,11 @@ test("side chat answers go back to the session itself, not to whatever the threa
   const s = load("app-chat-aside.js", { view: "", ext, find: (id) => (id === "w2:p1" ? { pane_id: id } : null), store: { get: () => null } });
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "super", owner: "collie" }) }, { main: true });
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "pane", owner: "pane:w2:p1" }) }, { session: "pane" });
-  assert.deepEqual({ ...s.asideCarryTarget({ kind: "pane", owner: "pane:w9:p1" }) }, { toCollie: true }, "an exited pane");
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "pane", owner: "pane:w9:p1" }) }, { toDuomu: true }, "an exited pane");
   assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:x1" }) }, { session: "ext" });
-  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:x2" }) }, { toCollie: true });
-  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:h:s-9" }) }, { toCollie: true });
-  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:gone" }) }, { toCollie: true });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:x2" }) }, { toDuomu: true });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:h:s-9" }) }, { toDuomu: true });
+  assert.deepEqual({ ...s.asideCarryTarget({ kind: "ext", owner: "ext:gone" }) }, { toDuomu: true });
 });
 
 test("a late preview answer from an earlier opening does not fill the current one", async () => {

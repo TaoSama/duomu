@@ -1,5 +1,5 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const hour = 60 * 60 * 1000;
   const reviewLifetime = 7 * 24 * hour;
   const validID = (id) => /^[a-z0-9-]+$/.test(id || "");
@@ -18,10 +18,10 @@
   const askStorageKey = "collie.workbench.asks";
   const answerWait = 90_000;
   const deliveryLabel = (s) => ({
-    queued: tx("wb.askQueued", "已排队，等待 Collie 回答…"),
-    offline: tx("wb.askOffline", "Collie 当前离线，已排队"),
-    sending: tx("wb.askSending", "正在交给 Collie…"),
-    delivered: tx("wb.askDelivered", "已交给 Collie，等待回答…"),
+    queued: tx("wb.askQueued", "已排队，等待 Duomu 回答…"),
+    offline: tx("wb.askOffline", "Duomu 当前离线，已排队"),
+    sending: tx("wb.askSending", "正在交给 Duomu…"),
+    delivered: tx("wb.askDelivered", "已交给 Duomu，等待回答…"),
     failed: tx("wb.askFailed", "发送失败"),
     unknown: tx("wb.askUnknown", "发送结果未确认"),
   })[s];
@@ -75,7 +75,7 @@
         const follow = turn.el === list().lastElementChild && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24;
         for (const reply of (data.replies || []).slice().sort((a, b) => a.seq - b.seq)) {
           if (reply.seq <= turn.after) continue;
-          markdown ||= window.collieMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
+          markdown ||= window.duomuMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
           turn.replies.insertAdjacentHTML("beforeend", assistantMessage(markdown(reply.text), { cont: turn.after > 0 }));
           turn.after = reply.seq;
           if (follow) turn.replies.lastElementChild.scrollIntoView({ block: "nearest" });
@@ -165,7 +165,7 @@
     const snooze = () => $("#wb-snooze");
     const answers = mountAnswers({ api, $, esc });
     const state = () => storage.read() || records;
-    const formatDate = (at) => new Intl.DateTimeFormat(globalThis.CollieI18n?.locale?.() || "zh-CN", {
+    const formatDate = (at) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", {
       month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
     }).format(at);
 
@@ -213,13 +213,13 @@
           busy(button, true);
           try {
             const draft = $("#wb-triage-draft");
-            const request = window.collieWorkbenchText.preview(draft.value).trim();
-            if (!request) { draft.focus(); toast(tx("wb.triageNeedDraft", "请填写要交给 Collie 的草稿"), "attn"); return; }
+            const request = window.duomuWorkbenchText.preview(draft.value).trim();
+            if (!request) { draft.focus(); toast(tx("wb.triageNeedDraft", "请填写要交给 Duomu 的草稿"), "attn"); return; }
             const text = `请接手工作台事项「${current.canonicalTitle || current.title}」（待确认 ${id}）。\n\n${request}`;
-            if (!(await ask({ title: tx("wb.triageDelegateTitle", "交给 Collie？"), text, ok: tx("inbox.handoffBtn", "交给 Collie") })) || !active(id) || !item(id)) return;
+            if (!(await ask({ title: tx("wb.triageDelegateTitle", "交给 Duomu？"), text, ok: tx("inbox.handoffBtn", "交给 Duomu") })) || !active(id) || !item(id)) return;
             await api("/api/super/say", { body: { text } });
-            if (active(id) && item(id)) setReview(id, { at: Date.now(), state: "done" }, tx("wb.triageDelegated", "已交给 Collie"));
-            else toast(tx("wb.triageDelegated", "已交给 Collie"));
+            if (active(id) && item(id)) setReview(id, { at: Date.now(), state: "done" }, tx("wb.triageDelegated", "已交给 Duomu"));
+            else toast(tx("wb.triageDelegated", "已交给 Duomu"));
           } finally { delegating.delete(id); busy(button, false); }
           break;
         }
@@ -290,7 +290,7 @@
 
     function showSharing(current) {
       const manual = current.share === "off" ? tx("wb.assistantManual", "（你仍可手动发送）") : "";
-      const sensitive = current.sensitive ? tx("wb.assistantSensitive", " · 敏感模块：只在你和 Collie 的对话里可读") : "";
+      const sensitive = current.sensitive ? tx("wb.assistantSensitive", " · 敏感模块：只在你和 Duomu 的对话里可读") : "";
       $("#wb-assistant-sharing").textContent = tx("wb.shareDot", "给 Agent · {share}", { share: `${share[current.share]}${manual}${sensitive}` });
     }
 
@@ -298,7 +298,7 @@
       assisting?.controller.abort();
       const request = { id: current?.id ?? null, route: route(), controller: new AbortController() };
       assisting = request;
-      $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askCollie", "问 Collie"));
+      $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askDuomu", "问 Duomu"));
       $("#wb-assistant-source").textContent = current ? current.title : tx("wb.assistantNoData", "不附页面数据");
       for (const selector of ["#wb-assistant-read-mark", "#wb-assistant-sharing", "#wb-assistant-preview", "#wb-assistant-share", ".wb-assistant-suggestions"]) {
         $(selector).hidden = !current;
@@ -306,7 +306,7 @@
       $("#wb-assistant-time").hidden = true;
       request.answers = answers.open(request.route, request.controller.signal);
       questionField().value = question;
-      questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Collie 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
+      questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Duomu 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
       $("#wb-assistant-send").disabled = !!current;
       $("#wb-assistant-share").disabled = true;
       $(".wb-assistant-body").scrollTop = 0;
@@ -319,7 +319,7 @@
       try {
         const data = await read(current.id, request.controller.signal);
         if (!currentRequest(request)) return;
-        request.text = window.collieWorkbenchText.preview(data.summary ?? data.text);
+        request.text = window.duomuWorkbenchText.preview(data.summary ?? data.text);
         $("#wb-assistant-preview").textContent = request.text || tx("wb.assistantEmpty", "模块没有返回可读摘要");
         $("#wb-assistant-send").disabled = $("#wb-assistant-share").disabled = !request.text;
         const stamp = $("#wb-assistant-time");
@@ -362,10 +362,10 @@
       try {
         const { text } = await read(current.id);
         if (module() !== current) return;
-        if (current.kind === "extension" && !(await confirm(tx("wb.sendSummaryAsk", "发送摘要给 Collie？"), text, tx("wb.assistantShare", "发送摘要")))) return;
+        if (current.kind === "extension" && !(await confirm(tx("wb.sendSummaryAsk", "发送摘要给 Duomu？"), text, tx("wb.assistantShare", "发送摘要")))) return;
         if (module() !== current) return;
         await send(current, text);
-        toast(tx("wb.sentCollieToast", "已发给 Collie"));
+        toast(tx("wb.sentDuomuToast", "已发给 Duomu"));
       } finally { sending = false; }
     }
 
@@ -402,9 +402,9 @@
     function refreshLang() {
       if (!assistant().open || !assisting) return;
       const current = assisting.id ? module() : null;
-      $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askCollie", "问 Collie"));
+      $("#wb-assistant-title").innerHTML = ico("sparkles") + (current ? tx("wb.pageAssistant", "本页助手") : tx("wb.askDuomu", "问 Duomu"));
       $("#wb-assistant-source").textContent = current ? current.title : tx("wb.assistantNoData", "不附页面数据");
-      questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Collie 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
+      questionField().placeholder = current ? tx("wb.assistantPhMod", "问这个模块，或让 Duomu 处理…") : tx("wb.assistantPhFree", "输入你的问题…");
       if (!current) return;
       showSharing(current);
       const sug = $("#wb-assistant-suggestion");
@@ -480,5 +480,5 @@
       refreshLang(html) { if (!switcher.open) return; body.innerHTML = html; filter(); },
     };
   }
-  window.collieWorkbenchTools = { mount, mountAnswers, bindSearch, snoozeOptions };
+  window.duomuWorkbenchTools = { mount, mountAnswers, bindSearch, snoozeOptions };
 })();

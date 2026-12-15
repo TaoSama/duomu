@@ -93,7 +93,7 @@ function surfacesHarness() {
   bar.offsetWidth = 200;
   const copyButton = { hasAttribute: (a) => a === "data-copy-fragment", contains: () => true };
   const mainButton = { hasAttribute: () => false, contains: () => true };
-  const toCollieButton = { hasAttribute: (a) => a === "data-quote-to-collie", contains: () => true };
+  const toDuomuButton = { hasAttribute: (a) => a === "data-quote-to-collie", contains: () => true };
   let pressedButton = mainButton;
   bar.closest = (sel) => (sel === ".chat-quote-bar button" ? pressedButton : null);
   bar.getBoundingClientRect = () => ({ height: 36, width: 200, left: 500, right: 700, top: 0, bottom: 36, toJSON() { return this; } });
@@ -103,7 +103,7 @@ function surfacesHarness() {
     getRangeAt() { return this._range; },
     toString() { return this._range?.text || ""; },
   };
-  const calls = { toCollie: [], threadQuote: [], threadApply: [], copy: [], toast: [] };
+  const calls = { toDuomu: [], threadQuote: [], threadApply: [], copy: [], toast: [] };
   const shared = {
     ico: () => "", narrow: () => false, view: "collie",
     renderSuper: noop,
@@ -118,12 +118,12 @@ function surfacesHarness() {
       if (active === "x") return forms["x-composer"].hidden ? null : { apply: () => calls.threadApply.push(text) };
       return null;
     },
-    quoteSelectionToCollie: (text) => calls.toCollie.push(text),
+    quoteSelectionToDuomu: (text) => calls.toDuomu.push(text),
   };
   let bindings;
   const context = {
-    collieApp: { register(init) { const module = init(shared); bindings = module.next().value; module.next(); } },
-    CollieI18n: {
+    duomuApp: { register(init) { const module = init(shared); bindings = module.next().value; module.next(); } },
+    DuomuI18n: {
       t: (key) => key,
       onChange: (fn) => { i18nListeners.push(fn); },
     },
@@ -143,7 +143,7 @@ function surfacesHarness() {
     clearTimeout: (id) => timers.delete(id),
     performance: { now: () => clock },
     innerHeight: 900,
-    collieShareStorage: { newID: () => "q1" },
+    duomuShareStorage: { newID: () => "q1" },
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
   };
   vm.runInNewContext(source, context);
@@ -191,7 +191,7 @@ function surfacesHarness() {
   superMsg.msg.dataset.id = "e1";
   return {
     bindings, events, emit, selection, bar, forms, calls, shared,
-    buttons: { copy: copyButton, main: mainButton, toCollie: toCollieButton },
+    buttons: { copy: copyButton, main: mainButton, toDuomu: toDuomuButton },
     superMsg,
     xMsg: makeMessage(xThread),
     paneMsg: makeMessage(paneThread),
@@ -201,16 +201,16 @@ function surfacesHarness() {
 }
 
 
-test("a selection in an external read-only session routes the quote to the Collie composer", async () => {
+test("a selection in an external read-only session routes the quote to the Duomu composer", async () => {
   const h = surfacesHarness();
   h.setExtWritable(false);
   h.selectIn("x", h.xMsg.body, "连接池片段");
   assert.equal(h.bar.hidden, false);
   await h.clickMain();
-  // The writability probe reports null; the quote falls back to the Collie composer.
+  // The writability probe reports null; the quote falls back to the Duomu composer.
   assert.deepEqual(h.calls.threadQuote, ["连接池片段"]);
   assert.equal(h.calls.threadApply.length, 0);
-  assert.deepEqual(h.calls.toCollie, ["连接池片段"]);
+  assert.deepEqual(h.calls.toDuomu, ["连接池片段"]);
 });
 
 test("a selection in a writable external session lands in its own reply composer", async () => {
@@ -220,7 +220,7 @@ test("a selection in a writable external session lands in its own reply composer
   assert.equal(h.bar.hidden, false);
   await h.clickMain();
   assert.deepEqual(h.calls.threadApply, ["无障碍片段"]);
-  assert.equal(h.calls.toCollie.length, 0);
+  assert.equal(h.calls.toDuomu.length, 0);
   // clear() must strip the mobile dock/above classes even though pending is gone.
   assert.equal(h.forms["x-composer"]._cls.has("chat-quote-dock"), false);
   assert.equal(h.forms["x-composer"]._cls.has("chat-quote-above"), false);
@@ -232,7 +232,7 @@ test("a managed pane selection routes to the pane reply composer", async () => {
   assert.equal(h.bar.hidden, false);
   await h.clickMain();
   assert.deepEqual(h.calls.threadApply, ["pane 片段"]);
-  assert.equal(h.calls.toCollie.length, 0);
+  assert.equal(h.calls.toDuomu.length, 0);
 });
 
 test("a hidden composer with zero box geometry pins the bar to the top instead of (0,0)", () => {
@@ -271,14 +271,14 @@ test("the main chat still builds a chat quote chip and never uses thread routing
   form.querySelector = () => ({ focus: () => {} });
   await h.clickMain();
   assert.equal(h.calls.threadQuote.length, 0);
-  assert.equal(h.calls.toCollie.length, 0);
+  assert.equal(h.calls.toDuomu.length, 0);
   assert.equal(draft.quotes.length, 1);
   assert.equal(draft.quotes[0].kind, "chat");
   assert.equal(draft.quotes[0].entry, "e1");
   assert.equal(draft.quotes[0].text, "并行");
 });
 
-test("external and managed surfaces show the quote-to-Collie button beside the local quote", () => {
+test("external and managed surfaces show the quote-to-Duomu button beside the local quote", () => {
   const h = surfacesHarness();
   h.setExtWritable(true);
   h.selectIn("x", h.xMsg.body, "连接池片段");
@@ -288,12 +288,12 @@ test("external and managed surfaces show the quote-to-Collie button beside the l
   assert.match(h.bar._html, /data-quote-to-collie/);
 });
 
-test("the quote-to-Collie button routes an external fragment straight to the main composer", async () => {
+test("the quote-to-Duomu button routes an external fragment straight to the main composer", async () => {
   const h = surfacesHarness();
   h.setExtWritable(true);
   h.selectIn("x", h.xMsg.body, "连接池片段");
-  await h.clickButton(h.buttons.toCollie);
-  assert.deepEqual(h.calls.toCollie, ["连接池片段"]);
+  await h.clickButton(h.buttons.toDuomu);
+  assert.deepEqual(h.calls.toDuomu, ["连接池片段"]);
   // The local reply composer must not be touched.
   assert.equal(h.calls.threadQuote.length, 0);
   assert.equal(h.calls.threadApply.length, 0);
@@ -301,11 +301,11 @@ test("the quote-to-Collie button routes an external fragment straight to the mai
   assert.equal(h.selection.isCollapsed, true);
 });
 
-test("a managed pane can quote to Collie even when its own reply composer is writable", async () => {
+test("a managed pane can quote to Duomu even when its own reply composer is writable", async () => {
   const h = surfacesHarness();
   h.selectIn("pane", h.paneMsg.body, "pane 片段");
-  await h.clickButton(h.buttons.toCollie);
-  assert.deepEqual(h.calls.toCollie, ["pane 片段"]);
+  await h.clickButton(h.buttons.toDuomu);
+  assert.deepEqual(h.calls.toDuomu, ["pane 片段"]);
   assert.equal(h.calls.threadApply.length, 0);
 });
 
@@ -314,8 +314,8 @@ test("a touch activation swallows the compatibility click that would land after 
   const h = surfacesHarness();
   h.setExtWritable(true);
   h.selectIn("x", h.xMsg.body, "连接池片段");
-  await h.clickButton(h.buttons.toCollie, { touch: true, x: 120, y: 240 });
-  assert.deepEqual(h.calls.toCollie, ["连接池片段"]);
+  await h.clickButton(h.buttons.toDuomu, { touch: true, x: 120, y: 240 });
+  assert.deepEqual(h.calls.toDuomu, ["连接池片段"]);
   // The browser now fires the synthesized click at the same point, but the
   // view has switched: it must be stopped before reaching another control.
   const same = h.clickEvent(120, 240);
@@ -332,7 +332,7 @@ test("a touch release far outside the armed point does not swallow an unrelated 
   const h = surfacesHarness();
   h.setExtWritable(true);
   h.selectIn("x", h.xMsg.body, "连接池片段");
-  await h.clickButton(h.buttons.toCollie, { touch: true, x: 120, y: 240 });
+  await h.clickButton(h.buttons.toDuomu, { touch: true, x: 120, y: 240 });
   const offPoint = h.clickEvent(300, 500);
   h.emit("click", offPoint.event);
   assert.equal(offPoint.calls.stopped, false);
@@ -342,14 +342,14 @@ test("the ghost-click guard expires after its time window", async () => {
   const h = surfacesHarness();
   h.setExtWritable(true);
   h.selectIn("x", h.xMsg.body, "连接池片段");
-  await h.clickButton(h.buttons.toCollie, { touch: true, x: 120, y: 240 });
+  await h.clickButton(h.buttons.toDuomu, { touch: true, x: 120, y: 240 });
   h.setClock(2000); // armed at 1000 with a 500ms window
   const stale = h.clickEvent(120, 240);
   h.emit("click", stale.event);
   assert.equal(stale.calls.stopped, false);
 });
 
-test("a language change in the main chat never reveals the quote-to-Collie button", () => {
+test("a language change in the main chat never reveals the quote-to-Duomu button", () => {
   const h = surfacesHarness();
   h.selectIn("super", h.superMsg.body, "并行");
   assert.doesNotMatch(h.bar._html, /data-quote-to-collie/);

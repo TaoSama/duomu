@@ -46,8 +46,8 @@ function loadTimersModule(initialTimers = [], { ask = async () => null } = {}) {
       get value() { return rawText; },
       set value(v) { rawText = String(v ?? "").replace(/\r\n?/g, "\n"); },
     },
-    target: makeSelect([["", "Collie"], ["worker-a", "worker-a"]], ""),
-    channel: makeSelect([["", "Collie"], ["ext:chat:1", "Chat 1"]], ""),
+    target: makeSelect([["", "Duomu"], ["worker-a", "worker-a"]], ""),
+    channel: makeSelect([["", "Duomu"], ["ext:chat:1", "Chat 1"]], ""),
     closest: () => null,
     querySelector: (q) => (q === ".tm-sum" ? { textContent: "", classList: makeClassList() } : null),
     querySelectorAll: (q) => (q === ".tm-mode button" ? modeButtons : []),
@@ -74,14 +74,14 @@ function loadTimersModule(initialTimers = [], { ask = async () => null } = {}) {
   const asked = [], toasts = [];
   let api = null;
   const ctx = vm.createContext({
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         api = it.next().value;
         it.next();
       },
     },
-    collieExt: { timerChannels: () => '<option value="ext:chat:1">Chat 1</option>' },
+    duomuExt: { timerChannels: () => '<option value="ext:chat:1">Chat 1</option>' },
     document: { createElement: () => ({ value: "", textContent: "", dataset: {}, remove() {} }) },
     Date, Intl, Object, Set, String, Number, Math, setTimeout: () => {},
   });
@@ -134,7 +134,7 @@ test("once timer UI rejects nonexistent DST gap time and sends exact RFC3339 ins
     const form = { dataset: { mode: "once" }, at: { value: process.env.TEST_AT }, clock: { value: "09:00" }, text: { value: "hi" }, target: { value: "" }, channel: { value: "" }, querySelectorAll: () => [] };
     const shared = { $: () => ({ addEventListener() {} }), $$: () => [], esc: String, ico: () => "", cardTitle: (_i, t) => t, syncPick() {}, convName: (x) => x, autoData: { inbox: {} }, sup: { workers: [] }, KIND_LABEL: {} };
     let api;
-    vm.runInNewContext(source, { collieApp: { register(g) { const it = g(shared); api = it.next().value; it.next(); } }, collieExt: { timerChannels: () => "" }, Date, Intl, Object, Set, String, Number, Math, setTimeout: () => {} });
+    vm.runInNewContext(source, { duomuApp: { register(g) { const it = g(shared); api = it.next().value; it.next(); } }, duomuExt: { timerChannels: () => "" }, Date, Intl, Object, Set, String, Number, Math, setTimeout: () => {} });
     process.stdout.write(JSON.stringify(api.timerSpec(form)));
   `;
 
@@ -335,10 +335,10 @@ test("a schedule save also names the zone it was opened in", () => {
   assert.equal(body.if_match.timezone, "Asia/Shanghai");
 });
 
-test("a conflict over where a timer reports names the main conversation Collie", async () => {
+test("a conflict over where a timer reports names the main conversation Duomu", async () => {
   const current = { id: "tm1", spec: "every 24h", text: "x", thread: "chat:main", target: "", enabled: true };
   const m = loadTimersModule([{ ...current, thread: "ext:chat:1" }]);
   m.api.editTimer("tm1");
   await m.api.resolveTimerConflict(m.form, { code: "timer_changed", fields: ["thread"], timer: current }, { thread: "ext:chat:1", if_match: { thread: "ext:chat:1" } });
-  assert.match(m.asked[0].text, /发到哪里：Collie/);
+  assert.match(m.asked[0].text, /发到哪里：Duomu/);
 });

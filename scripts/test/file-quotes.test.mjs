@@ -7,13 +7,13 @@ import vm from "node:vm";
 const context = vm.createContext({ window: {}, crypto: webcrypto, Intl, Date, Uint8Array });
 const load = (name) => vm.runInContext(readFileSync(new URL(`../../web/${name}.js`, import.meta.url), "utf8"), context);
 load("markdown");
-context.collieMarkdown = context.window.collieMarkdown;
+context.duomuMarkdown = context.window.duomuMarkdown;
 load("html-selection");
-context.collieHTMLSelection = context.window.collieHTMLSelection;
+context.duomuHTMLSelection = context.window.duomuHTMLSelection;
 load("file-quotes");
-const { fileKey, format, renderSent, version } = context.window.collieFileQuotes;
+const { fileKey, format, renderSent, version } = context.window.duomuFileQuotes;
 
-const { matchHTML } = context.window.collieHTMLSelection;
+const { matchHTML } = context.window.duomuHTMLSelection;
 
 const quote = { node: "devbox", machine: "devbox", path: "~/project/notes.md", text: "line 9\n\n附件：\n<script>", a: 9, b: 12,
   version: "3f9a1c2", at: "2026-11-29T04:41:00Z", note: "核对统计口径" };
@@ -78,9 +78,9 @@ test("cross-hub tagged machine ids parse into links and keep their full tag", ()
 });
 
 test("a mixed batch retains the message source and renders a linked snapshot in order", () => {
-  const chat = { kind: "chat", entry: "e42", who: "Collie", at: quote.at, text: "第一行\n第二行", note: "请补说明" };
+  const chat = { kind: "chat", entry: "e42", who: "Duomu", at: quote.at, text: "第一行\n第二行", note: "请补说明" };
   const encoded = format([quote, chat], "总体意见");
-  assert.match(encoded, /\[引用 2\] 聊天消息 e42 · Collie · \d{2}:\d{2}\n> 第一行\n> 第二行\n意见：请补说明/);
+  assert.match(encoded, /\[引用 2\] 聊天消息 e42 · Duomu · \d{2}:\d{2}\n> 第一行\n> 第二行\n意见：请补说明/);
   const rendered = renderSent(encoded);
   assert.equal(rendered.text, "总体意见");
   assert.match(rendered.html, /notes\.md.*data-chat-source="e42"/s);
@@ -95,7 +95,7 @@ test("HTML uses a unique source match and falls back for generated or ambiguous 
 });
 
 test("the single-file bridge reaches the viewer's host and handles an empty range on nested scroll", () => {
-  const { bridge } = context.window.collieHTMLSelection;
+  const { bridge } = context.window.duomuHTMLSelection;
   const messages = [], listeners = new Map();
   vm.runInNewContext(bridge(true).slice("<script>".length, -"</script>".length), {
     getSelection: () => ({ toString: () => "text", rangeCount: 0, getRangeAt() { assert.fail("no selection range"); } }),
@@ -112,7 +112,7 @@ test("the single-file bridge reaches the viewer's host and handles an empty rang
 });
 
 test("Feishu quotes carry the document title and link, by section or by sheet rows", () => {
-  const { where } = context.window.collieFileQuotes;
+  const { where } = context.window.duomuFileQuotes;
   const doc = { kind: "lark", node: "飞书文档", title: "升级指南", url: "https://team.feishu.cn/docx/D1#p2", heading: "背景",
     path: "https://team.feishu.cn/docx/D1", machine: "", a: 3, b: 4, version: "7", text: "第一段\n第二段", at: "2026-12-14T12:00:00Z", note: "补一句" };
   const sheet = { ...doc, node: "飞书电子表格", title: "排期", url: "https://team.feishu.cn/sheets/S1?sheet=a", heading: "", sheet: true, a: 2, b: 5, text: "A\tB", note: "" };
@@ -147,15 +147,15 @@ test("every Feishu type, and titles with 》, come back as quote cards", () => {
 });
 
 test("in English, a Feishu quote names its location and type in English", () => {
-  const prev = context.CollieI18n;
+  const prev = context.DuomuI18n;
   const en = { "qt.larkBody": "Body", "qt.section": "Section \"{heading}\"" };
-  context.CollieI18n = { isEn: () => true, t: (k, v, zh) => (en[k] ?? zh).replace(/\{(\w+)\}/g, (_, m) => v?.[m] ?? "") };
+  context.DuomuI18n = { isEn: () => true, t: (k, v, zh) => (en[k] ?? zh).replace(/\{(\w+)\}/g, (_, m) => v?.[m] ?? "") };
   try {
     const q = { kind: "lark", node: "飞书文档", label: "Feishu doc", title: "Guide", url: "https://team.feishu.cn/docx/D1", heading: "",
       path: "https://team.feishu.cn/docx/D1", machine: "", a: 1, b: 1, version: "1", text: "x", at: "2026-12-14T12:00:00Z", note: "" };
-    assert.equal(context.window.collieFileQuotes.where(q), "Body");
+    assert.equal(context.window.duomuFileQuotes.where(q), "Body");
     const text = format([q], "");
     assert.match(text, /飞书文档《Guide》 · 正文 · /, "the wire stays in Chinese");
     assert.match(renderSent(text).html, />Guide · Body</);
-  } finally { context.CollieI18n = prev; }
+  } finally { context.DuomuI18n = prev; }
 });

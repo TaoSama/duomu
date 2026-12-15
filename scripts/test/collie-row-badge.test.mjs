@@ -86,10 +86,10 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
     sup,
     mutedAsksLocal: new Set(),
     localMachineLabel: () => "本机",
-    collieStatus: (s) => (s === "working" ? "在想…" : "空闲"),
+    duomuStatus: (s) => (s === "working" ? "在想…" : "空闲"),
     quietRouterBackground: () => false,
     activeWorkerSummary: () => "",
-    collieDot: (s) => s || "asleep",
+    duomuDot: (s) => s || "asleep",
     activePending: () => pendingItems,
     renderSessions() {},
     whenShort: () => "09:00",
@@ -114,9 +114,9 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
     node: $,
     pendingEl: $("#nav-pending"),
     queueEl: $("#nav-queue"),
-    dotEl: $("#nav-collie-dot"),
-    rowEl: $("#nav-collie"),
-    tipEl: $("#nav-collie-tip"),
+    dotEl: $("#nav-duomu-dot"),
+    rowEl: $("#nav-duomu"),
+    tipEl: $("#nav-duomu-tip"),
     render: () => ctx.renderSide(),
     fireTimers() {
       const list = [...timers.entries()];
@@ -132,19 +132,19 @@ const preventSpy = () => {
   return { calls, ev: { preventDefault() { calls.count++; } } };
 };
 
-test("shell-views places #nav-queue between #nav-pending and #nav-collie-dot and removes it from #nav-auto", () => {
-  const collieNav = shellSrc.match(/<a class="nav-item" id="nav-collie"[\s\S]*?<\/a>/)?.[0] || "";
+test("shell-views places #nav-queue between #nav-pending and #nav-duomu-dot and removes it from #nav-auto", () => {
+  const duomuNav = shellSrc.match(/<a class="nav-item" id="nav-duomu"[\s\S]*?<\/a>/)?.[0] || "";
   const autoNav = shellSrc.match(/<a class="nav-item" id="nav-auto"[\s\S]*?<\/a>/)?.[0] || "";
-  assert.ok(collieNav, "expected #nav-collie markup");
+  assert.ok(duomuNav, "expected #nav-duomu markup");
   assert.ok(autoNav, "expected #nav-auto markup");
 
-  const idxPending = collieNav.indexOf('id="nav-pending"');
-  const idxQueue = collieNav.indexOf('id="nav-queue"');
-  const idxDot = collieNav.indexOf('id="nav-collie-dot"');
+  const idxPending = duomuNav.indexOf('id="nav-pending"');
+  const idxQueue = duomuNav.indexOf('id="nav-queue"');
+  const idxDot = duomuNav.indexOf('id="nav-duomu-dot"');
   assert.ok(idxPending > 0 && idxQueue > idxPending && idxDot > idxQueue,
-    "order inside #nav-collie must be #nav-pending -> #nav-queue -> #nav-collie-dot");
+    "order inside #nav-duomu must be #nav-pending -> #nav-queue -> #nav-duomu-dot");
   assert.equal(autoNav.includes('id="nav-queue"'), false, "#nav-auto must no longer render #nav-queue");
-  assert.match(shellSrc, /id="nav-collie-tip" role="tooltip" hidden/);
+  assert.match(shellSrc, /id="nav-duomu-tip" role="tooltip" hidden/);
   assert.match(layoutCss, /\.nav-right > \.dot\s*\{\s*margin-inline:\s*4px;/);
 });
 
@@ -155,7 +155,7 @@ test("CSS renders the hover card above the row, aligns long-press margins, and s
     "long-press card uses the mockup 10px side margins");
   assert.match(layoutCss, /@media \(hover: none\) and \(pointer: coarse\)[\s\S]*?\.nav-badge-tip:not\(\.longpress\)\s*\{\s*display:\s*none;/,
     "hover card hidden on touch-only devices");
-  assert.match(devicesCss, /#nav-collie\s*\{[^}]*-webkit-touch-callout:\s*none[^}]*user-select:\s*none/,
+  assert.match(devicesCss, /#nav-duomu\s*\{[^}]*-webkit-touch-callout:\s*none[^}]*user-select:\s*none/,
     "coarse pointers suppress the system callout and text selection");
 });
 
@@ -226,12 +226,12 @@ test("desktop hover shows the mockup-style sentence card (no repeated pill), key
     "hover card must not repeat the badge pill");
   assert.match(f.tipEl.innerHTML, /<strong>128 条待你确认<\/strong>/);
   assert.match(f.tipEl.innerHTML, /<span class="tip-sub">点行进入对话<\/span>/);
-  assert.equal(f.rowEl.getAttribute("aria-describedby"), "nav-collie-tip");
+  assert.equal(f.rowEl.getAttribute("aria-describedby"), "nav-duomu-tip");
 
   f.queueEl.emit("pointerenter", { pointerType: "mouse" });
   assert.equal(f.tipEl.innerHTML.includes("count-pill"), false);
   assert.match(f.tipEl.innerHTML, /<strong>142 条事件排队中<\/strong>/);
-  assert.match(f.tipEl.innerHTML, /<span class="tip-sub">等待 Collie 处理<\/span>/);
+  assert.match(f.tipEl.innerHTML, /<span class="tip-sub">等待 Duomu 处理<\/span>/);
 
   // Keyboard focus on the row exposes both meanings in one card.
   f.rowEl.emit("focus");

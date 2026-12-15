@@ -97,7 +97,7 @@ async function setup(t, { width = 900, height = 900, lang = "en", owner = "ou_ow
       // Safari has no scroll anchoring; switch Chromium's off so the reader keeps the place itself.
       // The file viewer gives the reader a fixed pane; its own scroller scrolls.
       `<style>* { overflow-anchor: none; } #lark-artifact-reader { position: fixed; inset: 0; }</style>${STYLES.map((s) => `<link rel="stylesheet" href="/${s}">`).join("")}</head><body>` +
-      `<script>globalThis.CollieI18n={getLang:()=>${JSON.stringify(lang)},t:(k,v,zh)=>({"larkReader.groupCardJoined":"Group card (Joined)","larkReader.groupCard":"Group card","larkReader.modified":"Modified {when}","common.today":"Today","common.yesterday":"Yesterday"}[k]||zh||k).replace(/\\{(\\w+)\\}/g,(_,m)=>v?.[m]??"")}</script>` +
+      `<script>globalThis.DuomuI18n={getLang:()=>${JSON.stringify(lang)},t:(k,v,zh)=>({"larkReader.groupCardJoined":"Group card (Joined)","larkReader.groupCard":"Group card","larkReader.modified":"Modified {when}","common.today":"Today","common.yesterday":"Yesterday"}[k]||zh||k).replace(/\\{(\\w+)\\}/g,(_,m)=>v?.[m]??"")}</script>` +
       `${SCRIPTS.map((s) => `<script src="/${s}"></script>`).join("")}</body></html>`);
     if (url.pathname === "/api/super/lark-artifact/read") {
       readJSON(req).then((q) => send(200, "application/json", JSON.stringify(q.share === "s2" ? SHEET : DOC)));
@@ -145,7 +145,7 @@ async function setup(t, { width = 900, height = 900, lang = "en", owner = "ou_ow
 }
 
 const open = (page, share) => page.evaluate(async (share) => {
-  await globalThis.collieLarkReader.openTask({ task: "t.md", artifact: "a", share });
+  await globalThis.duomuLarkReader.openTask({ task: "t.md", artifact: "a", share });
 }, share);
 
 browserTest("names, group cards and the owner land without moving the page; pictures fill avatars in place", async (t) => {

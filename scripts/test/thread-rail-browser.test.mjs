@@ -85,7 +85,7 @@ test("conversation rails work on desktop, mobile, dark mode, and both session vi
     await shot(page, "desktop-search-1440.png");
     await page.keyboard.press("Escape"); await hidden(page, "#collie-rail-tip");
     await page.locator("#task-btn").click(); await page.locator("[data-task-control=\"pin\"]").click();
-    await visible(page, "#v-collie[data-task-docked] #task-panel");
+    await visible(page, "#v-duomu[data-task-docked] #task-panel");
     const gap = await page.evaluate(() => {
       const rail = document.querySelector("#collie-rail").getBoundingClientRect(), panel = document.querySelector("#task-panel").getBoundingClientRect();
       return panel.left - rail.right;

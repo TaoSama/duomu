@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get withOfflineCache() { return withOfflineCache; },
@@ -14,7 +14,7 @@ collieApp.register(function* (shared) {
   // the sidebar shows the last rows it saw from that computer, read-only, until
   // it answers again. The last rows are kept in this browser, so a reload while
   // the computer is down still shows them.
-  const t = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
+  const t = (key, zh, vars) => globalThis.DuomuI18n?.t(key, vars, zh) ?? zh;
   const STORE_KEY = "sideOfflineCache";
   const MAX_ROWS = 200;
   const MAX_AGE_MS = 30 * 24 * 3600 * 1000;

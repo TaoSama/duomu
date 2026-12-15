@@ -5,7 +5,7 @@
 // Drawing and interaction ported from Persona (github.com/nwverse/persona
 // v0.17.0, MIT License, Copyright (c) 2026 nwverse; web/vendor/kb-map-LICENSE.txt):
 // web/src/views/knowledge/KnowledgeMap.tsx.
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderKBTopics() { return renderKBTopics; },
@@ -15,8 +15,8 @@ collieApp.register(function* (shared) {
 
   const { esc } = shared;
   const h = () => shared.kbHelpers;
-  const M = () => globalThis.collieKBMapLayout;
-  // Branch tones on Collie tokens: the three rotating branch colors, and a tint toward the surface.
+  const M = () => globalThis.duomuKBMapLayout;
+  // Branch tones on Duomu tokens: the three rotating branch colors, and a tint toward the surface.
   const TONE = { accent: "var(--info)", green: "var(--ok)", orange: "var(--attn)" };
   const tint = (c, p) => `color-mix(in srgb, ${c} ${p}%, var(--bg))`;
   const ZMIN = 0.3, ZMAX = 2.5, ZFLOOR = 0.05, STEP = 1.25, WHEEL_MAX = 25, DRAG = 4, FIRST_MIN = 0.65;
@@ -94,7 +94,7 @@ collieApp.register(function* (shared) {
 
   // An icon inside the drawing: the Lucide paths scaled from their 24-unit box.
   function icon(name, x, y, size, stroke, color) {
-    const paths = (globalThis.collieIcons?.svg(name) || "").replace(/^<svg[^>]*>|<\/svg>$/g, "");
+    const paths = (globalThis.duomuIcons?.svg(name) || "").replace(/^<svg[^>]*>|<\/svg>$/g, "");
     return `<g class="kbm-ico" transform="translate(${x},${y}) scale(${size / 24})" color="${color}" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${paths}</g>`;
   }
 

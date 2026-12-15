@@ -1,4 +1,4 @@
-globalThis.CollieI18n?.add({
+globalThis.DuomuI18n?.add({
   "prompt.title": ["常用提示词", "Saved prompts"],
   "prompt.menu": ["常用提示词", "Saved prompts"],
   "prompt.templates": ["模板", "Templates"],

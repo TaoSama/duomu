@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get canNotify() { return canNotify; },
@@ -55,9 +55,9 @@ collieApp.register(function* (shared) {
   const clipNote = (s) => (s.length > NOTE_CHOICE ? s.slice(0, NOTE_CHOICE - 1) + "…" : s);
   // Whose decision it is and what it needs (notice.line on the hub).
   const needLine = (who, choices, check) => choices.length
-    ? (globalThis.CollieI18n?.t("notify.needChoice", { who, choices: choices.map(clipNote).join(" / ") }) ?? `${who} 需要你选：${choices.map(clipNote).join(" / ")}`)
-    : check ? (globalThis.CollieI18n?.t("notify.needCheck", { who }) ?? `${who} 需要你看一下`)
-      : (globalThis.CollieI18n?.t("notify.needApprove", { who }) ?? `${who} 需要你确认`);
+    ? (globalThis.DuomuI18n?.t("notify.needChoice", { who, choices: choices.map(clipNote).join(" / ") }) ?? `${who} 需要你选：${choices.map(clipNote).join(" / ")}`)
+    : check ? (globalThis.DuomuI18n?.t("notify.needCheck", { who }) ?? `${who} 需要你看一下`)
+      : (globalThis.DuomuI18n?.t("notify.needApprove", { who }) ?? `${who} 需要你确认`);
   async function systemNotify({ body, tag, hash, choices = [], answer = null }) {
     const reg = "serviceWorker" in navigator && isSecureContext ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
     const max = reg && answer ? Notification.maxActions || 0 : 0;
@@ -81,7 +81,7 @@ collieApp.register(function* (shared) {
     const answer = r?.asking && !(0, shared.hubOf)(a.pane_id) ? { pane: a.pane_id, sig: r.sig } : null;
     systemNotify({ body, tag: a.pane_id, hash: "#/d/pane/" + encodeURIComponent(a.pane_id), choices, answer });
   }
-  // Collie's questions (--opt, --check) notify once each: the ones already
+  // Duomu's questions (--opt, --check) notify once each: the ones already
   // waiting when the page opened, or notified by another page here, don't.
   const NOTIFIED_KEEP = 200;
   let notified = null;
@@ -96,8 +96,8 @@ collieApp.register(function* (shared) {
       notified.add(p.id); changed = true;
       if (fresh || !document.hidden || !canNotify() || pushSub) continue;
       const opts = p.options || [];
-      const body = needLine(p.task || "Collie", opts, true) + (p.summary ? "\n" + p.summary : "");
-      systemNotify({ body, tag: "d:" + p.id, hash: "#/d/" + encodeURIComponent(p.id), choices: opts.length ? opts : [globalThis.CollieI18n?.t("notify.seen") ?? "已看"], answer: { id: p.id } });
+      const body = needLine(p.task || "Duomu", opts, true) + (p.summary ? "\n" + p.summary : "");
+      systemNotify({ body, tag: "d:" + p.id, hash: "#/d/" + encodeURIComponent(p.id), choices: opts.length ? opts : [globalThis.DuomuI18n?.t("notify.seen") ?? "已看"], answer: { id: p.id } });
     }
     if (changed) shared.store.set("notified", [...notified].slice(-NOTIFIED_KEEP));
   }
@@ -123,10 +123,10 @@ collieApp.register(function* (shared) {
   async function syncPush() {
     pushSub = null; pushWhy = "";
     if (!canNotify()) return;
-    if (!pushable()) { pushWhy = globalThis.CollieI18n?.t("push.unsupported") ?? "这个浏览器不支持推送"; return; }
+    if (!pushable()) { pushWhy = globalThis.DuomuI18n?.t("push.unsupported") ?? "这个浏览器不支持推送"; return; }
     try {
       const reg = await swReady();
-      if (!reg) { pushWhy = globalThis.CollieI18n?.t("push.noSW") ?? "后台脚本没有启动，刷新页面再试"; return; }
+      if (!reg) { pushWhy = globalThis.DuomuI18n?.t("push.noSW") ?? "后台脚本没有启动，刷新页面再试"; return; }
       let sub = await reg.pushManager.getSubscription();
       const { key, subscribed, last } = await (0, shared.api)("/api/push?" + new URLSearchParams({ endpoint: sub?.endpoint || "" }));
       pushLast = last || null;
@@ -152,8 +152,8 @@ collieApp.register(function* (shared) {
     if (!pushLast) return "";
     const at = new Date(pushLast.at).toTimeString().slice(0, 5);
     return pushLast.error
-      ? (globalThis.CollieI18n?.t("push.lastFail", { at, err: pushLast.error }) ?? `。上次推送 ${at} 失败：${pushLast.error}`)
-      : (globalThis.CollieI18n?.t("push.lastOk", { at, status: pushLast.status }) ?? `。上次推送 ${at}：推送服务已收下（${pushLast.status}）`);
+      ? (globalThis.DuomuI18n?.t("push.lastFail", { at, err: pushLast.error }) ?? `。上次推送 ${at} 失败：${pushLast.error}`)
+      : (globalThis.DuomuI18n?.t("push.lastOk", { at, status: pushLast.status }) ?? `。上次推送 ${at}：推送服务已收下（${pushLast.status}）`);
   }
   // Notifications turned off here, or signing out: the hub stops pushing.
   async function dropPush() {
@@ -175,7 +175,7 @@ collieApp.register(function* (shared) {
     else if (h) (0, shared.route)();
   });
 
-  // Tell the hub a page of Collie is in front of you, and how long since you
+  // Tell the hub a page of Duomu is in front of you, and how long since you
   // last used it: it holds back notifications while you are here, and sends
   // them as soon as the page goes to the background or is left idle.
   const pageId = Math.random().toString(36).slice(2);
@@ -281,7 +281,7 @@ collieApp.register(function* (shared) {
   const workerGenerationTime = (w) => {
     const raw = w?.created_at ?? "";
     // Prefer the shared RFC3339 parser (nanosecond-safe); fall back for sandboxes.
-    return globalThis.collieTime?.parseMs?.(raw) || Date.parse(raw) || 0;
+    return globalThis.duomuTime?.parseMs?.(raw) || Date.parse(raw) || 0;
   };
   // Stable in-flight identity for a hydration request. It carries the raw
   // creation stamp (not a parsed millisecond value) so two generations with
@@ -370,7 +370,7 @@ collieApp.register(function* (shared) {
   const workerBusy = (w) => !w.ended && workingStatus(workerStatus(w));
   const cmpCrewLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const crewTimeDesc = (a, b) => {
-    if (globalThis.collieTime?.compareExact) return globalThis.collieTime.compareExact(b, a);
+    if (globalThis.duomuTime?.compareExact) return globalThis.duomuTime.compareExact(b, a);
     const ta = Date.parse(a || "") || 0, tb = Date.parse(b || "") || 0;
     return tb - ta;
   };
@@ -400,9 +400,9 @@ collieApp.register(function* (shared) {
       const tierCls = status === "blocked" ? " tier-attn" : status === "error" ? " tier-error" : tier === 2 ? " tier-rest" : "";
       const gapCls = tierChanged ? " tier-gap" : "";
       const label = workerLabel(w);
-      const stTitle = status === "muted-wait" ? (globalThis.CollieI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）") : (shared.STATUS_LABEL[status] || "");
+      const stTitle = status === "muted-wait" ? (globalThis.DuomuI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）") : (shared.STATUS_LABEL[status] || "");
       const chipTitle = stTitle ? `${label} · ${stTitle}` : label;
-      const tagText = status === "muted-wait" ? (globalThis.CollieI18n?.t("chat.askMutedChip") ?? "已收起提醒") : recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
+      const tagText = status === "muted-wait" ? (globalThis.DuomuI18n?.t("chat.askMutedChip") ?? "已收起提醒") : recoveryStatus(status) || status === "blocked" ? stTitle : (shared.KIND_LABEL[w.kind] || w.kind);
       return `<a class="chip${tierCls}${gapCls}"${paneId ? ` href="#/p/${encodeURIComponent(paneId)}"` : ""} title="${(0, shared.esc)(chipTitle)}"><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(stTitle)}"></span>${(0, shared.esc)(label)}<span class="k">${(0, shared.esc)(tagText)}</span></a>`;
     }).join("");
   }
@@ -422,8 +422,8 @@ collieApp.register(function* (shared) {
       return crewChipListHTML(shown);
     }
     const open = crewExternalOpen;
-    const label = globalThis.CollieI18n?.t("collie.crewExternal") ?? "外部助手";
-    const action = globalThis.CollieI18n?.t(open ? "collie.crewExternalHide" : "collie.crewExternalShow", { n: folded.length })
+    const label = globalThis.DuomuI18n?.t("collie.crewExternal") ?? "外部助手";
+    const action = globalThis.DuomuI18n?.t(open ? "collie.crewExternalHide" : "collie.crewExternalShow", { n: folded.length })
       ?? (open ? "收起外部助手" : `展开 ${folded.length} 个外部助手`);
     const icon = (0, shared.ico)(open ? "chevron-up" : "chevron-down");
     const toggle = `<button type="button" class="chip crew-external${shown.length ? " tier-gap" : ""}" data-crew-external-toggle aria-expanded="${open}" aria-label="${(0, shared.esc)(action)}" title="${(0, shared.esc)(action)}">${(0, shared.esc)(label)}<span class="k">${folded.length}</span>${icon}</button>`;
@@ -431,8 +431,8 @@ collieApp.register(function* (shared) {
   }
   function activeWorkerSummary(active) {
     const running = active.filter(workerBusy).length;
-    return running ? (globalThis.CollieI18n?.t("collie.workersRunning", { n: running }) ?? `${running} 个 Agent 在跑`)
-      : active.length ? (globalThis.CollieI18n?.t("collie.workersActive", { n: active.length }) ?? `派出 ${active.length} 个 Agent`) : "";
+    return running ? (globalThis.DuomuI18n?.t("collie.workersRunning", { n: running }) ?? `${running} 个 Agent 在跑`)
+      : active.length ? (globalThis.DuomuI18n?.t("collie.workersActive", { n: active.length }) ?? `派出 ${active.length} 个 Agent`) : "";
   }
   const find = (id) => shared.state.agents.find((a) => a.pane_id === id) || shared.state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
@@ -442,8 +442,8 @@ collieApp.register(function* (shared) {
   const termName = (v) => v.workspace_label || base((0, shared.tilde)(v.cwd));
   function title(v) {
     if (!v) return "";
-    if ((0, shared.isLocalRouter)(v)) return "Collie";
-    // By default call Collie's agents by their session's own title; worker name on request.
+    if ((0, shared.isLocalRouter)(v)) return "Duomu";
+    // By default call Duomu's agents by their session's own title; worker name on request.
     if (isWorker(v.name)) return byTopic() && v.topic || v.name;
     return v.topic || (v.name && !autoName(v.name) ? v.name : base((0, shared.tilde)(v.cwd))) || v.pane_id;
   }

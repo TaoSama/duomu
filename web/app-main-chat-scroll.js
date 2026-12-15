@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get mainChatScroll() { return controller; },
@@ -8,11 +8,11 @@ collieApp.register(function* (shared) {
     get entryScrolling() { return controller.navigating; },
   };
 
-  // The single owner of scrollTop for #v-collie > .viewer.chatbg.
+  // The single owner of scrollTop for #v-duomu > .viewer.chatbg.
   //
   // Three mutually exclusive modes replace the old pile of overlapping flags
-  // (jumpPinned / entryScrolling / superJumping / activeCollieRestore /
-  // collieAnchorGuard / programmaticScrollUntil):
+  // (jumpPinned / entryScrolling / superJumping / activeDuomuRestore /
+  // duomuAnchorGuard / programmaticScrollUntil):
   //
   //   following-bottom    pin to the newest content; late layout re-pins
   //   reading-anchored    one anchor card held at a fixed viewport Y through
@@ -48,7 +48,7 @@ collieApp.register(function* (shared) {
 
   const sc = () => shared.$?.("#super-thread")?.parentElement || null;
   const thread = () => shared.$?.("#super-thread") || null;
-  const inCollie = () => shared.view === "collie";
+  const inDuomu = () => shared.view === "collie";
   const entryEl = (id) => {
     if (!id) return null;
     const b = thread();
@@ -116,7 +116,7 @@ collieApp.register(function* (shared) {
   function settleFromCurrent() {
     clearIdle();
     const el = sc();
-    if (!el || !inCollie() || el.clientHeight <= 0) return;
+    if (!el || !inDuomu() || el.clientHeight <= 0) return;
     const history = shared.readingHistory;
     const unread = shared.superRead?.unread || 0;
     if (!history && !unread && atBottom()) { followBottom(); return; }
@@ -130,7 +130,7 @@ collieApp.register(function* (shared) {
   }
 
   function markUserIntent() {
-    if (!inCollie()) return;
+    if (!inDuomu()) return;
     userActive = true;
     if (nav) {
       // Only the user cancels a navigation; SSE frames, read acks and timer
@@ -157,7 +157,7 @@ collieApp.register(function* (shared) {
   // changes nothing, growth above it is corrected in a single write.
   function reconcile() {
     const el = sc();
-    if (!el || !inCollie() || el.clientHeight <= 0) return;
+    if (!el || !inDuomu() || el.clientHeight <= 0) return;
     // Never fight a user who is scrolling or selecting text.
     if (userActive || shared.chatSelectionActive?.()) return;
     const opt = shared.optCompose;
@@ -353,7 +353,7 @@ collieApp.register(function* (shared) {
   // tall tail reply whose start should stay on screen.
   function handleRender({ followBottom: stickBottom = false, revealTopId = "" } = {}) {
     const el = sc();
-    if (!el || !inCollie() || el.clientHeight <= 0) return;
+    if (!el || !inDuomu() || el.clientHeight <= 0) return;
     if (mode === "navigating-to-target") return;
     if (stickBottom) {
       const revealEl = revealTopId ? entryEl(revealTopId) : null;

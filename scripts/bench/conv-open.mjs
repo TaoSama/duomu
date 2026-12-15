@@ -3,7 +3,7 @@ import { resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
 
-// Run against a Collie hub or a freshly built docs/demo fixture.
+// Run against a Duomu hub or a freshly built docs/demo fixture.
 const { values } = parseArgs({ options: {
   url: { type: "string" },
   auth: { type: "boolean" },
@@ -21,7 +21,7 @@ const { values } = parseArgs({ options: {
 } });
 if (values.help || !values.url) {
   console.log("Usage: node conv-open.mjs --url URL [--auth] [--mobile] [--rounds 3] [--lark 6] [--wechat 3] [--agents 2] [--cdp URL] [--proxy URL] [--fixture docs/demo] [--delay 330] [--screenshots DIR]");
-  console.log("Use --auth to read the Collie token from stdin. PLAYWRIGHT_MODULE can point to an existing Playwright installation.");
+  console.log("Use --auth to read the Duomu token from stdin. PLAYWRIGHT_MODULE can point to an existing Playwright installation.");
   process.exitCode = values.help ? 0 : 2;
 } else {
   await run();
@@ -93,7 +93,7 @@ async function run() {
         }
       };
     });
-    const observed = "#inbox-detail .conv-card, #v-collie:not([hidden]), #detail:not([hidden]) .thread > *";
+    const observed = "#inbox-detail .conv-card, #v-duomu:not([hidden]), #detail:not([hidden]) .thread > *";
     const counts = [Number(values.lark), Number(values.wechat), Number(values.agents), Number(values.rounds)];
     if (!counts.every((n) => Number.isSafeInteger(n) && n >= 0) || !counts[3]) throw new Error("Invalid sample counts");
 
@@ -205,13 +205,13 @@ async function run() {
         await sidebar();
         if (!values.mobile) await page.evaluate(() => { location.hash = "#/devices"; });
         for (let round = 0; round < counts[3]; round++) {
-          const { clickAt, ...res } = await open("#nav-collie", main);
+          const { clickAt, ...res } = await open("#nav-duomu", main);
           const nodes = await page.locator("#super-thread *").count();
           samples.push({ kind: "collie", round, ...res, nodes });
           await sidebar();
           if (!values.mobile) await page.evaluate(() => { location.hash = "#/devices"; });
         }
-        const panes = await page.locator('#side-groups a[href^="#/p/"]:has(.by-collie)').evaluateAll((links, n) =>
+        const panes = await page.locator('#side-groups a[href^="#/p/"]:has(.by-duomu)').evaluateAll((links, n) =>
           links.slice(0, n).map((link) => link.getAttribute("href")), counts[2]);
         for (const [i, pane] of panes.entries()) {
           for (let round = 0; round < counts[3]; round++) {

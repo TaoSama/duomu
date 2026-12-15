@@ -146,7 +146,7 @@ test("citation jump: mobile 44px tap growth never applies to legacy chat quote l
       await h.goto(origin);
       await page.evaluate(() => {
         const e = window.__e2e;
-        const quote = `[引用 1] 聊天消息 e12 · Collie · 12:00\n> 当时的问题`;
+        const quote = `[引用 1] 聊天消息 e12 · Duomu · 12:00\n> 当时的问题`;
         e.setEntries([e.talkEntry("user", quote, { ago: 1 })]);
       });
       await page.evaluate(() => window.__e2e.nextFrame());
@@ -172,7 +172,7 @@ test("citation jump: chat quote rolls back to the original message and flashes i
         const e = window.__e2e;
         const filler = Array.from({ length: 30 }, (_, i) => e.talkEntry(i % 2 ? "collie" : "user", "长消息 " + i + "：" + "占位正文撑高会话。".repeat(3), { ago: 40 - i }));
         const target = filler[3];
-        const quote = `[引用 1] 聊天消息 ${target.id} · Collie · 12:00\n> 当时的问题`;
+        const quote = `[引用 1] 聊天消息 ${target.id} · Duomu · 12:00\n> 当时的问题`;
         e.setEntries([...filler, e.talkEntry("user", quote, { ago: 1 })]);
       });
       await page.evaluate(() => window.__e2e.nextFrame());

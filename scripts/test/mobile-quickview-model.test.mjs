@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 let factory;
 const context = {
-  collieApp: { register: (fn) => { factory = fn; } },
+  duomuApp: { register: (fn) => { factory = fn; } },
 };
 vm.createContext(context);
 vm.runInContext(readFileSync(new URL("../../web/app-mobile-quickview-model.js", import.meta.url), "utf8"), context);

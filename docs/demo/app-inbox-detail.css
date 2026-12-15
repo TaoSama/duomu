@@ -55,7 +55,7 @@
 .conv-jump-bottom.points-up > svg, .conv-jump-unread.below > svg { transform: rotate(180deg); }
 .conv-jump-unread:hover { background: color-mix(in srgb, var(--info) 8%, var(--bg)); border-color: var(--info); }
 .conv-jump-bottom { width: 36px; height: 36px; padding: 0; border-radius: 50%; color: var(--fg); }
-/* Bottom 3-mode action dock: direct reply, AI draft & confirm, send to Collie. */
+/* Bottom 3-mode action dock: direct reply, AI draft & confirm, send to Duomu. */
 .conv-dock {
   flex: none; display: grid; gap: 8px; padding: 10px 14px 12px;
   border-top: var(--bw) solid var(--line); background: var(--bg);

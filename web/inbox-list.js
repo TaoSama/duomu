@@ -1,7 +1,7 @@
 // Row actions and touch gestures for the inbox list.
 (() => {
   const UNDO_MS = 5000;
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const SLOP = 10, HORIZONTAL_BIAS = 1.4, EDGE = 20;
   const SWIPE_MIN = 72, SWIPE_MAX = 96, SWIPE_FRACTION = .2;
   const position = (c) => ({ last_at: c.last_at, unread: c.unread || 0, app_unread: c.app_unread || 0 });
@@ -117,7 +117,7 @@
           draw();
         }
       }, UNDO_MS);
-      const rawSync = readBackLabel ? readBackLabel(c) : (c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext]) && (globalThis.CollieI18n?.localizeExtLabel?.(c.ext, c.label) || c.label);
+      const rawSync = readBackLabel ? readBackLabel(c) : (c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext]) && (globalThis.DuomuI18n?.localizeExtLabel?.(c.ext, c.label) || c.label);
       const sync = typeof rawSync === "string" ? rawSync.trim() : rawSync;
       const close = toast(sync ? tx("inbox.markedReadSync", "已标为已读 · 将同步{ch}", { ch: rawSync }) : tx("inbox.markedRead", "已标为已读"), "", {
         ms: UNDO_MS, action: { label: tx("common.undo", "撤销"), onClick: () => {
@@ -194,5 +194,5 @@
     return { present, act, cancelRead, seen, forOpen, retrySeen, tracking: () => !!touch?.row.isConnected };
   }
 
-  window.collieInboxList = { bind };
+  window.duomuInboxList = { bind };
 })();

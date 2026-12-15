@@ -8,7 +8,7 @@ const context = vm.createContext({ window });
 for (const file of ["markdown.js", "rich-content.js", "icons.js", "worker-turn-files.js", "worker-instructions.js"]) {
   vm.runInContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), context);
 }
-const turns = window.collieWorkerTurns;
+const turns = window.duomuWorkerTurns;
 const user = { kind: "user", text: "Start." };
 const answer = { kind: "assistant", text: "Done.", turn_ms: 1000 };
 const edit = (path, added, removed) => ({
@@ -107,23 +107,23 @@ function threadRenderer(id, worker = false, en = false) {
     $: (selector) => selector.endsWith("-plan") ? el.panel : registration, $$: () => el.openDetails,
     find: () => ({ name: "sample" }), workerAtPane: () => worker, nearBottom: () => true, stick() {},
     selectionWithin: () => false,
-    userText: (text) => text, md: (text) => text, esc: (text) => window.collieMarkdown.esc(text),
+    userText: (text) => text, md: (text) => text, esc: (text) => window.duomuMarkdown.esc(text),
     prefs: { fold: () => el.fold }, took: () => "1s",
     nonMainShare: { virtualId, shareActHTML: () => "" },
   };
   const renderContext = vm.createContext({
     window: {
-      collieWorkerTurns: { ...turns, bind() {} },
-      collieWorkerInstructions: window.collieWorkerInstructions,
-      collieHighlight: { createHighlighter: () => ({}) },
-      collieIcons: window.collieIcons,
+      duomuWorkerTurns: { ...turns, bind() {} },
+      duomuWorkerInstructions: window.duomuWorkerInstructions,
+      duomuHighlight: { createHighlighter: () => ({}) },
+      duomuIcons: window.duomuIcons,
     },
-    CollieI18n: en ? { t: (key) => ({
+    DuomuI18n: en ? { t: (key) => ({
       "pane.retryResume": "Auto-resumed after a temporary model interruption",
       "pane.retryWatchdog": "Auto-resumed after an inactivity interrupt",
     })[key] } : undefined,
-    collieIcons: window.collieIcons,
-    collieApp: { register(init) {
+    duomuIcons: window.duomuIcons,
+    duomuApp: { register(init) {
       const generator = init(shared);
       const renderer = generator.next().value;
       el.draw = shared.drawThread = renderer.drawThread;
@@ -158,7 +158,7 @@ test("ordinary pane and read-only external conversations render the legacy block
 
 test("automatic retries render as quiet standalone notes in every transcript view", () => {
   const text = "[collie] 继续 (resume-test)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。";
-  const watchdog = "[collie] Your last turn stopped: nothing on your screen changed for 12 min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.";
+  const watchdog = "[collie] Your last turn stopped: nothing on your screen changed for 12 min, so Duomu interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.";
   const history = threadRenderer("x-thread");
   history._historyWorker = true;
   for (const el of [threadRenderer("thread", true), history, threadRenderer("x-thread")]) {
@@ -199,7 +199,7 @@ test("retry notice tooltips escape the original prompt", () => {
 });
 
 test("machine instructions fold only in worker threads and preserve manual expansion", () => {
-  const task = "[collie] 1 new event\n\n#t42 · chat:main · system\n  You are worker \"demo\", managed by Collie (thread chat:main). Your task:\n\n  Ship the fix\n\n  How this works:\n  Report back.\n";
+  const task = "[collie] 1 new event\n\n#t42 · chat:main · system\n  You are worker \"demo\", managed by Duomu (thread chat:main). Your task:\n\n  Ship the fix\n\n  How this works:\n  Report back.\n";
   const quote = { kind: "user", text: "[引用 1] 聊天消息 e42 · 你 · 05:20\n> 保留这条人工引用" };
   const messages = [{ kind: "user", text: task }, quote];
   const history = threadRenderer("x-thread");

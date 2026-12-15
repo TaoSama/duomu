@@ -1,8 +1,8 @@
 // Inbox list rendering helpers (split from ext.js): channels, filters, list rows,
 // timestamps, and outbox status. Conversation detail rendering lives in ext-conv.js.
 (() => {
-  const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
-  const extLabel = (id, fb) => globalThis.CollieI18n?.localizeExtLabel ? globalThis.CollieI18n.localizeExtLabel(id, fb) : (fb || id || "");
+  const tx = (key, vars, zh) => globalThis.DuomuI18n?.t(key, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
+  const extLabel = (id, fb) => globalThis.DuomuI18n?.localizeExtLabel ? globalThis.DuomuI18n.localizeExtLabel(id, fb) : (fb || id || "");
   const AI_HANDLED_LABEL = () => tx("ext.aiHandled", null, "已交给 AI");
 
   const OUT_SPEC = {
@@ -62,7 +62,7 @@
       if (!o || o.state === "sent") return "";
       const sp = OUT_SPEC[o.state];
       const [text, tone] = sp ? [tx(sp[0], null, sp[1]), sp[2]] : [o.state, ""];
-      const sep = globalThis.CollieI18n?.isEn?.() ? ": " : "：";
+      const sep = globalThis.DuomuI18n?.isEn?.() ? ": " : "：";
       return `<span class="ext-out ${tone}">${esc(text)}${o.reason && o.state !== "pending" ? sep + esc(o.reason) : ""}</span>`;
     }
 
@@ -91,10 +91,10 @@
       return calendarDate(d, now);
     }
 
-    const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.collieLarkDocIcons.svg(c.doc_type) : ico(KIND_ICON[c.kind] || "message-circle")}${c.avatar ? `<img class="inbox-pic" src="${esc(c.avatar)}" alt="" loading="lazy" decoding="async">` : ""}${logo(c.ext)}</span>`;
+    const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.duomuLarkDocIcons.svg(c.doc_type) : ico(KIND_ICON[c.kind] || "message-circle")}${c.avatar ? `<img class="inbox-pic" src="${esc(c.avatar)}" alt="" loading="lazy" decoding="async">` : ""}${logo(c.ext)}</span>`;
     const workbenchAvatar = (c, title) => `<span class="inbox-ava wb-message-avatar${SQUARE.has(c.ext) ? " sq" : ""}" title="${esc(title)}" aria-hidden="true">${esc(firstLetter(c.name || c.chat || "?"))}<span class="wb-message-channel-mark">${esc(firstLetter(extLabel(c.ext, c.label || c.ext)))}</span></span>`;
 
-    const convApi = window.collieExtConv ? window.collieExtConv.create({
+    const convApi = window.duomuExtConv ? window.duomuExtConv.create({
       esc, hhmm, fullTime, md, workerHref, ico, logo,
       extLabel, kindLabel, outLine, dayLabel, avatar, workbenchAvatar, SQUARE,
     }) : {};
@@ -114,7 +114,7 @@
       const chs = channels(r);
       if (workbench || channel === INBOX_ALL) return {
         chs, all: true, on: channel === AI_ON, github: channel === "github",
-        ch: chs.find((x) => x.id === channel), sub: window.collieWorkbenchMessages.filterFor(r, sub, channel),
+        ch: chs.find((x) => x.id === channel), sub: window.duomuWorkbenchMessages.filterFor(r, sub, channel),
       };
       if (channel === AI_ON) return { chs, on: true, sub: "" };
       const ch = chs.find((x) => x.id === channel) || chs[0];
@@ -124,7 +124,7 @@
 
     function inboxShown(r, channel, sub, query = "", matches, workbench = false) {
       const p = inboxPlace(r, channel, sub, workbench);
-      let list = p.all ? window.collieWorkbenchMessages.show(r, p.sub, channel)
+      let list = p.all ? window.duomuWorkbenchMessages.show(r, p.sub, channel)
         : p.on ? listed(r).filter((c) => c.on)
         : (p.ch ? p.ch.convs.filter(SUB_DEFS.find(([k]) => k === p.sub)[3]) : []);
       const q = String(query || "").trim().toLowerCase();
@@ -214,11 +214,11 @@
       const row = (c) => {
         const n = c.unread > 0 ? c.unread : 0, kind = kindLabel(c);
         const name = c.name || c.chat, chLabel = extLabel(c.ext, c.label || c.ext);
-        const line = c.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c.preview || "";
+        const line = c.ext === "larkx" ? duomuInboxMessage.legacyPreview(c.preview) : c.preview || "";
         const preview = c.kind === "dm" && line.startsWith(name + ": ") ? line.slice(name.length + 2) : line;
         const pinLabel = c.pinned ? tx("common.unpin", null, "取消置顶") : tx("common.pin", null, "置顶");
         const mention = atMe(c) ? `<span class="inbox-at">${esc(p.all ? tx("inbox.filterAt", null, "@我") : tx("inbox.mentionBadge", null, "[有人@我]"))}</span>` : "";
-        const alarm = p.all && window.collieWorkbenchMessages.alert(c) ? `<span class="wb-messages-alert">${esc(tx("inbox.alertBadge", null, "告警"))}</span>` : "";
+        const alarm = p.all && window.duomuWorkbenchMessages.alert(c) ? `<span class="wb-messages-alert">${esc(tx("inbox.alertBadge", null, "告警"))}</span>` : "";
         return `<li class="inbox-item">
           <div class="inbox-swipe pin" aria-hidden="true">${ico("pin")}<span>${esc(pinLabel)}</span></div>
           ${n ? `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>${esc(markReadText)}</span></div>` : ""}
@@ -237,11 +237,11 @@
       };
       if (shown.length) return shown.map(row).join("");
       if (q) return `<li class="empty-row inbox-empty-q"><div>${esc(tx("inbox.emptyQuery", { q }, `没有匹配「${q}」的会话`))}</div><button type="button" class="btn small ghost" data-inbox-search-clear>${esc(tx("inbox.clearSearch", null, "清空搜索"))}</button></li>`;
-      if (p.all) return `<li class="empty-row">${esc(window.collieWorkbenchMessages.emptyText(p.sub))}</li>`;
+      if (p.all) return `<li class="empty-row">${esc(window.duomuWorkbenchMessages.emptyText(p.sub))}</li>`;
       return `<li class="empty-row">${esc(p.sub === "pinned" ? tx("inbox.emptyPinned", null, "还没有置顶会话") : p.sub ? tx("inbox.emptyCaughtUp", null, "都读过了") : tx("inbox.emptyNone", null, "没有会话"))}</li>`;
     }
 
-    const inboxIntro = (r) => tx("inbox.intro", { trigger: esc(r?.trigger || "/ai") }, `打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>${esc(r?.trigger || "/ai")}</b> 开头的消息，在任何会话都会交给 Collie 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认`);
+    const inboxIntro = (r) => tx("inbox.intro", { trigger: esc(r?.trigger || "/ai") }, `打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>${esc(r?.trigger || "/ai")}</b> 开头的消息，在任何会话都会交给 Duomu 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认`);
     const inboxHelp = (r) => `<div class="inbox-help-bar"><p>${inboxIntro(r)}</p><button type="button" class="icon-btn" data-inbox-help aria-label="${esc(tx("inbox.helpClose", null, "收起说明"))}">${ico("x")}</button></div>`;
     const inboxReadAllHTML = (unreadHere, items = false) => `<button type="button" class="btn small ghost inbox-read-all" ${items ? 'data-gh="read-all"' : "data-inbox-read-all"} aria-label="${esc(tx("inbox.readAll", null, "全部已读"))}" ${unreadHere ? "" : "disabled"} title="${esc(items ? tx("inbox.readAllItemsTitle", null, "把这个列表里的事项都标为已读") : tx("inbox.readAllChatsTitle", null, "把这个列表里的会话都标为已读"))}">${ico("check-check")}<span>${esc(tx("inbox.readAll", null, "全部已读"))}</span></button>`;
     const inboxSearchHTML = (query, count) => `<div class="inbox-search">
@@ -294,5 +294,5 @@
     };
   }
 
-  window.collieExtInbox = { create };
+  window.duomuExtInbox = { create };
 })();

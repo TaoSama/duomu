@@ -2,7 +2,7 @@
 // Skipped unless COLLIE_TEST_CDP is set; COLLIE_TEST_PLAYWRIGHT locates the
 // Playwright install. The page is the built docs/demo tree (rebuilt by the
 // maintainer after web/scripts changes); the demo answers /api/handover/switch
-// and records attempts on window.__collieHandoverAttempts.
+// and records attempts on window.__duomuHandoverAttempts.
 //
 // COLLIE_TEST_CDP=http://127.0.0.1:10006 \
 // COLLIE_TEST_PLAYWRIGHT=/path/to/node_modules/playwright \
@@ -107,7 +107,7 @@ test("running source requires the exact interrupt confirm and cancel sends nothi
     await page.click("[data-ask-cancel]");
     await page.waitForFunction(() => !document.querySelector("#ask").open);
     await page.waitForSelector("#router-picker[open]");
-    const attempts = await page.evaluate(() => (window.__collieHandoverAttempts || []).length);
+    const attempts = await page.evaluate(() => (window.__duomuHandoverAttempts || []).length);
     assert.equal(attempts, 0, "cancel must not request");
     assert.equal(await page.inputValue("textarea[name='handover_note']"), "移动端补充说明");
   } finally {
@@ -123,7 +123,7 @@ test("idle source hands over directly and lands on the returned full pane id", {
     await toPreview(page);
     await page.click("#router-picker-go");
     await page.waitForFunction(() => /#\/p\/h/.test(location.hash), null, { timeout: 20000 });
-    const rec = await page.evaluate(() => window.__collieHandoverCalls.at(-1));
+    const rec = await page.evaluate(() => window.__duomuHandoverCalls.at(-1));
     assert.equal(rec.source_kind, "pane");
     assert.equal(rec.source_id, "w8:p1");
     assert.equal(rec.interrupt_confirmed, false);
@@ -153,7 +153,7 @@ test("shell panes and history/external headers expose the right entry", { skip }
     await toPreview(page);
     await page.click("#router-picker-go");
     await page.waitForFunction(() => /#\/p\/h/.test(location.hash), null, { timeout: 20000 });
-    const rec = await page.evaluate(() => window.__collieHandoverCalls.at(-1));
+    const rec = await page.evaluate(() => window.__duomuHandoverCalls.at(-1));
     assert.equal(rec.source_kind, "history");
     assert.equal(rec.source_id, "h1");
   } finally {

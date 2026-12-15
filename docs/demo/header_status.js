@@ -7,9 +7,9 @@
   const TONES = new Set(["ok", "info", "warn", "hot", "danger", "muted"]);
   const ACCENTS = new Set(["claude", "codex", "agy", "gemini"]);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
-  const lq = (s) => globalThis.CollieI18n?.localizeQuotaText ? globalThis.CollieI18n.localizeQuotaText(s) : String(s ?? "");
+  const lq = (s) => globalThis.DuomuI18n?.localizeQuotaText ? globalThis.DuomuI18n.localizeQuotaText(s) : String(s ?? "");
   const toneCls = (t) => (TONES.has(t) ? " hs-" + t : "");
   const accentCls = (a) => (ACCENTS.has(a) ? " hs-brand-" + a : "");
   const clampPct = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
@@ -488,5 +488,5 @@
     }
   }
 
-  window.collieHeaderStatus = { render, renderSlot, patch, compactFallback };
+  window.duomuHeaderStatus = { render, renderSlot, patch, compactFallback };
 })();

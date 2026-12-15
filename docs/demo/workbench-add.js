@@ -1,5 +1,5 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
 
   function mount({ $, esc, ico, links, config, clone, save, editWeb, freeId, href, toast }) {
     const dialog = $("#wb-extensions"), group = $("#wb-add-group"), body = $("#wb-extension-list");
@@ -40,7 +40,7 @@
       if (!cfg || saving || dialog.open) return;
       if (tab === "web") { editWeb(target, false); return; }
       group.innerHTML = `<option value="">${tx("wb.defaultGroup", "默认分组")}</option>` +
-        cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.CollieI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
+        cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.DuomuI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
       group.value = cfg.groups.some((g) => g.id === target) ? target : "";
       group.dispatchEvent(new Event("change", { bubbles: true }));
       source = tab;
@@ -58,7 +58,7 @@
         next.groups.find((g) => extension && (g.id === extension.group || g.title === extension.group)) || next.groups[0];
       if (!target) { toast(tx("wb.addNeedGroupToast", "请先新建分组"), "attn"); return; }
       const id = extension?.route_id || freeId(button.dataset.wbPinLink.replace(":", "-"), new Set(next.modules.map((m) => m.id)));
-      const linkTitle = globalThis.CollieI18n?.canonicalWbLinkTitle?.(button.dataset.wbPinLink) || link?.[2]?.split(" · ").at(-1);
+      const linkTitle = globalThis.DuomuI18n?.canonicalWbLinkTitle?.(button.dataset.wbPinLink) || link?.[2]?.split(" · ").at(-1);
       const module = extension ? { id, kind: "extension", extension: extension.key } :
         { id, kind: "link", url: button.dataset.wbPinLink, title: linkTitle };
       saving = button.disabled = true;
@@ -90,7 +90,7 @@
       const cfg = config();
       if (cfg) {
         group.innerHTML = `<option value="">${tx("wb.defaultGroup", "默认分组")}</option>` +
-          cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.CollieI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
+          cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.DuomuI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
         group.value = prev;
       }
       render();
@@ -99,5 +99,5 @@
     return { open, close() { if (dialog.open) dialog.close(); }, refreshLang };
   }
 
-  window.collieWorkbenchAdd = { mount };
+  window.duomuWorkbenchAdd = { mount };
 })();

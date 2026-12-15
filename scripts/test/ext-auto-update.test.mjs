@@ -10,13 +10,13 @@ function loadExt() {
   vm.runInNewContext(read("web/icons.js"), ctx);
   vm.runInNewContext(read("web/machines.js"), ctx);
   vm.runInNewContext(read("web/ext.js"), ctx);
-  const ext = ctx.window.collieExt;
+  const ext = ctx.window.duomuExt;
   ext.init({ esc: (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])), hhmm: String, calendarDate: String, fullTime: (t) => String(t ?? "") });
   return { ctx, ext };
 }
 
 // Full browser-realm harness where window === global, so ext.js's bare
-// collieLarkBotSettings lookup resolves the same way it does in the page.
+// duomuLarkBotSettings lookup resolves the same way it does in the page.
 function loadExtWithLarkPage() {
   const ctx = { console, setTimeout, clearTimeout };
   ctx.window = ctx;
@@ -26,7 +26,7 @@ function loadExtWithLarkPage() {
   for (const file of ["web/icons.js", "web/machines.js", "web/ext.js", "web/lark-bot-settings.js"]) {
     vm.runInContext(read(file), ctx, { filename: file });
   }
-  const ext = ctx.collieExt;
+  const ext = ctx.duomuExt;
   ext.init({ esc: (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])), hhmm: String, calendarDate: String, fullTime: (t) => String(t ?? ""), ago: () => "" });
   return { ctx, ext };
 }
@@ -280,9 +280,9 @@ function loadActions(shared, ext) {
   const ctx = {
     console,
     setTimeout, clearTimeout,
-    CollieI18n: undefined,
-    collieExt: ext,
-    collieApp: { register: (module) => { const run = module(shared); run.next(); run.next(); } },
+    DuomuI18n: undefined,
+    duomuExt: ext,
+    duomuApp: { register: (module) => { const run = module(shared); run.next(); run.next(); } },
   };
   vm.createContext(ctx);
   let handler = null;

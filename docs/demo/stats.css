@@ -374,7 +374,7 @@ button.tu-hm-cell:focus-visible { outline: 2px solid var(--fg); outline-offset: 
 }
 .st-empty-box b { color: var(--fg); display: block; margin-bottom: 2px; }
 
-/* ─── Mobile breakpoint (matches Collie: docs/pitfall/mobile.md) ─── */
+/* ─── Mobile breakpoint (matches Duomu: docs/pitfall/mobile.md) ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .d-return-btn { min-height: 44px; padding: 0 12px; }
   .mc-tok-summary { min-height: 56px; padding: 10px 12px; gap: 10px; }

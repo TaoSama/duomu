@@ -18,10 +18,10 @@ function harness(options = {}) {
   };
   const listeners = {};
   const context = vm.createContext({
-    collieApp: { register(fn) { register = fn; } },
+    duomuApp: { register(fn) { register = fn; } },
     window: {
-      collieLarkReader: reader,
-      collieLarkCore: {
+      duomuLarkReader: reader,
+      duomuLarkCore: {
         resolveShareURLs: (res) => ({ browser: res.browser_url }),
         kindLabel: (kind, t) => kind === "docx" ? t("larkReader.kindDoc", "飞书文档") : "",
       },

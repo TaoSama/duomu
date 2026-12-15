@@ -1,5 +1,5 @@
 /* Pure data shaping for conversation rails; the DOM adapters stay in app-*.js. */
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield { get threadRailModel() { return model; } };
   const clean = (value) => String(value || "").replace(/\s+/g, " ").trim();

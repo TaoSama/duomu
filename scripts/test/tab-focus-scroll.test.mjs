@@ -178,7 +178,7 @@ test("view-state helper preserves child scroll offsets, focus selectors, and sel
   };
   doc.activeElement = oldInput;
 
-  const restore = ctx.collieViewState.captureViewState(oldRoot, {
+  const restore = ctx.duomuViewState.captureViewState(oldRoot, {
     scroll: [".list"],
     focusAttrs: ["data-search"],
     preserveSelection: true,
@@ -202,7 +202,7 @@ test("view-state helper preserves child scroll offsets, focus selectors, and sel
   doc.activeElement = compoundEl;
   const compoundRoot = { contains: (el) => el === compoundEl };
   assert.equal(
-    ctx.collieViewState.captureFocus(compoundRoot, [["data-layer", "data-dir"]]),
+    ctx.duomuViewState.captureFocus(compoundRoot, [["data-layer", "data-dir"]]),
     '[data-layer="l1"][data-dir="up"]',
   );
 });
@@ -242,7 +242,7 @@ test("message trigger sheet preserves scrollTop and focus across segmented tabs,
   ];
   let statCount = 1;
 
-  const ctrl = ctx.collieMsgTriggers.createController({
+  const ctrl = ctx.duomuMsgTriggers.createController({
     api: async (url, init) => {
       if (url.startsWith("/api/super/watches?")) {
         return {
@@ -362,7 +362,7 @@ test("small-model panel preserves model dropdown scrollTop and option focus on t
     },
   };
 
-  const ctrl = ctx.collieSmallModel.createController({
+  const ctrl = ctx.duomuSmallModel.createController({
     api: async () => ({
       providers: [{ id: "sm_1", name: "P1", protocol: "openai_chat", models: ["m1", "m2"], default_model: "m1", has_api_key: true }],
       ref_counts: {},
@@ -464,7 +464,7 @@ test("lazy memory cards scrollIntoView on deep-link reveal (ensureMemPath) but s
     addEventListener() {},
     setInterval: () => 0,
     setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0),
-    collieApp: { register(gen) { modules.push(gen(shared)); } },
+    duomuApp: { register(gen) { modules.push(gen(shared)); } },
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);

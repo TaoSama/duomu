@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get holdChatQuoteRender() { return holdRender; },
@@ -17,20 +17,20 @@ collieApp.register(function* (shared) {
   bar.setAttribute("role", "toolbar");
   let lastSurface = null;
   const syncQuoteBarText = (kind = lastSurface?.kind) => {
-    bar.setAttribute("aria-label", globalThis.CollieI18n?.t("chat.quoteBarAria") ?? "选中的原文");
+    bar.setAttribute("aria-label", globalThis.DuomuI18n?.t("chat.quoteBarAria") ?? "选中的原文");
     // The main chat cannot quote to itself; external and managed surfaces get
-    // a direct route into the Collie main composer beside the local quote.
+    // a direct route into the Duomu main composer beside the local quote.
     const toMain = kind && kind !== "super"
-      ? `<button type="button" data-quote-to-collie>${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToMain") ?? "引用到 Collie 主会话"}</button>`
+      ? `<button type="button" data-quote-to-collie>${shared.ico("quote")}${globalThis.DuomuI18n?.t("chat.quoteToMain") ?? "引用到 Duomu 主会话"}</button>`
       : "";
     // Side chat comes last: it opens a panel instead of quoting (app-chat-aside.js).
-    const aside = `<button type="button" data-aside>${shared.ico("message-circle")}${globalThis.CollieI18n?.t("aside.open") ?? "侧边聊天"}</button>`;
-    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.CollieI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.CollieI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}${aside}`;
+    const aside = `<button type="button" data-aside>${shared.ico("message-circle")}${globalThis.DuomuI18n?.t("aside.open") ?? "侧边聊天"}</button>`;
+    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.DuomuI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.DuomuI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}${aside}`;
   };
   syncQuoteBarText();
   // onChange emits a {pref, lang} detail; wrap it so the detail object is
   // never mistaken for a surface kind.
-  globalThis.CollieI18n?.onChange?.(() => syncQuoteBarText());
+  globalThis.DuomuI18n?.onChange?.(() => syncQuoteBarText());
   document.body.append(bar);
   let pending = null;
   let timer;
@@ -40,7 +40,7 @@ collieApp.register(function* (shared) {
   let dismissClick = false;
   let skippedRender;
   // Touch browsers send a compatibility click after pointerup. A bar action
-  // can switch views (quote to Collie) and tear the bar down, so that click
+  // can switch views (quote to Duomu) and tear the bar down, so that click
   // would hit whatever occupies the same point in the new view and navigate
   // somewhere unintended. Remember the release point and swallow that click.
   const GHOST_CLICK_MS = 500;
@@ -274,7 +274,7 @@ collieApp.register(function* (shared) {
       if (!entry) return clear();
       pending = {
         surface, body, range: range.cloneRange(), mobileMode: "",
-        quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie", at: entry.at, text, note: "" },
+        quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu", at: entry.at, text, note: "" },
       };
     } else {
       pending = { surface, body, range: range.cloneRange(), mobileMode: "", quote: { text } };
@@ -296,7 +296,7 @@ collieApp.register(function* (shared) {
       getSelection().removeAllRanges();
       clear();
       const ok = await shared.copyText(quote.text);
-      shared.toast(ok ? (globalThis.CollieI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.CollieI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
+      shared.toast(ok ? (globalThis.DuomuI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.DuomuI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
       return;
     }
     if (button.hasAttribute("data-aside")) {
@@ -309,7 +309,7 @@ collieApp.register(function* (shared) {
     if (button.hasAttribute("data-quote-to-collie")) {
       getSelection().removeAllRanges();
       clear();
-      shared.quoteSelectionToCollie?.(quote.text);
+      shared.quoteSelectionToDuomu?.(quote.text);
       return;
     }
     if (msgEl) {
@@ -320,9 +320,9 @@ collieApp.register(function* (shared) {
       getSelection().removeAllRanges();
       clear();
       // Read-only external and history sessions cannot receive input: carry the
-      // selection into the Collie main composer instead.
+      // selection into the Duomu main composer instead.
       if (info) info.apply();
-      else shared.quoteSelectionToCollie?.(quote.text);
+      else shared.quoteSelectionToDuomu?.(quote.text);
       return;
     }
     getSelection().removeAllRanges();
@@ -331,7 +331,7 @@ collieApp.register(function* (shared) {
     const optDraft = form._optDraft?.();
     if (optDraft) {
       if (form.closest("[hidden]")) return;
-      quote.id = collieShareStorage.newID();
+      quote.id = duomuShareStorage.newID();
       optDraft.quotes.push(quote);
       form._refreshQuotes(optDraft);
       form._revealQuote(quote.id);
@@ -341,7 +341,7 @@ collieApp.register(function* (shared) {
     const draft = form._selectDraft();
     if (draft.loading) await draft.loading;
     if (form._selectDraft() !== draft || form.closest("[hidden]")) return;
-    quote.id = collieShareStorage.newID();
+    quote.id = duomuShareStorage.newID();
     draft.quotes.push(quote);
     form._refreshQuotes(draft);
     form._revealQuote(quote.id);

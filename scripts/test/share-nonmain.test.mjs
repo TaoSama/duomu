@@ -18,8 +18,8 @@ function loadModule(shared = {}) {
     },
     matchMedia: () => ({ matches: false }),
     globalThis: undefined,
-    collieApp: { register(gen) { registrations.push(gen); } },
-    CollieI18n: { t: (key, fallback) => fallback },
+    duomuApp: { register(gen) { registrations.push(gen); } },
+    DuomuI18n: { t: (key, fallback) => fallback },
   });
   context.globalThis = context;
   vm.runInContext(readWeb("app-share-nonmain.js"), context, { filename: "app-share-nonmain.js" });
@@ -78,16 +78,16 @@ test("assistant name follows the session's agent kind", () => {
   const agy = loadModule({ current: "w1", find: () => ({ kind: "agy" }) });
   assert.equal(agy.nonMainShare.contextFor(agy.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Antigravity");
   const claude = loadModule({ current: "w1", find: () => ({ kind: "claude" }) });
-  assert.equal(claude.nonMainShare.contextFor(claude.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Collie");
+  assert.equal(claude.nonMainShare.contextFor(claude.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Duomu");
   const none = loadModule({});
-  assert.equal(none.nonMainShare.contextFor(none.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Collie");
+  assert.equal(none.nonMainShare.contextFor(none.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Duomu");
 });
 
 test("external assistant name comes from the external session kind", () => {
   const msgs = [assistantMsg("a")];
   const threadEl = { id: "x-thread", _renderedMsgs: msgs };
   const mod = loadModule({ extCur: "cd-2", ext: [{ id: "cd-2", kind: "claude" }] });
-  assert.equal(mod.nonMainShare.contextFor(mod.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Collie");
+  assert.equal(mod.nonMainShare.contextFor(mod.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Duomu");
   const mod2 = loadModule({ extCur: "x3", ext: [{ id: "x3", kind: "codex" }] });
   assert.equal(mod2.nonMainShare.contextFor(mod2.nonMainShare.virtualId(msgs[0]), { closest: () => threadEl }).assistantName, "Codex");
 });
@@ -108,7 +108,7 @@ test("contextFor builds the share-card context from the rendered thread (pane)",
   assert.equal(ctx.target.role, "collie");
   assert.equal(ctx.entries.length, 3);
   assert.equal(ctx.topic, "暗色模式改造");
-  assert.equal(ctx.assistantName, "Collie");
+  assert.equal(ctx.assistantName, "Duomu");
   assert.equal(ctx.userLabel, "我");
   assert.equal(ctx.thread, null);
 });

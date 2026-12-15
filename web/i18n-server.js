@@ -1,8 +1,8 @@
-/* Collie i18n — pure-frontend localizers for server-emitted quota, event and status strings.
+/* Duomu i18n — pure-frontend localizers for server-emitted quota, event and status strings.
    Loaded last among i18n scripts so applyDOM() runs once all dictionaries are registered. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   const QUOTA_EXACT = {
@@ -137,7 +137,7 @@
   function localizeEventText(text) {
     if (I.getLang() !== "en" || !text) return String(text ?? "");
     let s = String(text);
-    s = s.replace(/^Collie 正在重启/, "Collie is restarting");
+    s = s.replace(/^(?:Duomu|Collie) 正在重启/, "Duomu is restarting");
     s = s.replace(/^定时任务触发：/, "Timer triggered: ");
     s = s.replace(/^定时触发：/, "Timer triggered: ");
     return s;

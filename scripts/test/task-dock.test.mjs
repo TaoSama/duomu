@@ -23,14 +23,14 @@ test("the task dock restores the pin and width after navigation and reload, unti
   panel.offsetTop = 40;
   panel.offsetParent = { clientTop: 0, getBoundingClientRect: () => ({ top: 40 }) };
   const nodes = {
-    "#v-collie": element({ width: 1140, right: 1440, bottom: 960 }),
-    "#v-collie > .chatbg": element({ top: 100 }),
+    "#v-duomu": element({ width: 1140, right: 1440, bottom: 960 }),
+    "#v-duomu > .chatbg": element({ top: 100 }),
     "#task-panel": panel, "#task-dock-handle": handle, "#task-btn": opener,
     "#task-dock-restore": element(),
     "#super-composer": { ...element(), getBoundingClientRect: () => ({ top: composerOuterTop }) },
     ".cbox": { getBoundingClientRect: () => ({ top: composerTop }) },
   };
-  const layout = nodes["#v-collie"].style;
+  const layout = nodes["#v-duomu"].style;
   layout.setProperty = (key, value) => layout.set(key, value);
   let dock;
   const shared = {
@@ -45,7 +45,7 @@ test("the task dock restores the pin and width after navigation and reload, unti
   };
   function loadDock() {
     const module = vm.runInNewContext(readFileSync(new URL("../../web/app-task-dock.js", import.meta.url), "utf8"), {
-      collieApp: { register: (init) => init(shared) }, innerWidth: 1440,
+      duomuApp: { register: (init) => init(shared) }, innerWidth: 1440,
       ResizeObserver: class { observe() {} },
     });
     const { value } = module.next();
@@ -102,7 +102,7 @@ test("the task dock restores the pin and width after navigation and reload, unti
   assert.equal(handle.hidden, true);
   assert.equal(opener.attrs.get("aria-expanded"), "false");
   assert.equal(focused, opener);
-  assert.equal(nodes["#v-collie"].attrs.has("data-task-docked"), false);
+  assert.equal(nodes["#v-duomu"].attrs.has("data-task-docked"), false);
 
   dock = loadDock();
   assert.equal(dock.canRestore(), false);

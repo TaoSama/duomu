@@ -21,7 +21,7 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
   classes.contains = classes.has.bind(classes);
   classes.remove = classes.delete.bind(classes);
   const open = () => classes.contains("has-file");
-  const entries = [{ collieIdx: 0 }, { collieIdx: 1, ...(nestedRun ? { run: "e12" } : {}) }];
+  const entries = [{ duomuIdx: 0 }, { duomuIdx: 1, ...(nestedRun ? { run: "e12" } : {}) }];
   const motions = [];
   let traversals = 0;
   const widths = new Map();
@@ -78,7 +78,7 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     history: {
       get state() { return entries[env.navCur]; },
       pushState(state, _, hash) {
-        entries.splice(state.collieIdx, entries.length, state);
+        entries.splice(state.duomuIdx, entries.length, state);
         env.location.hash = hash;
       },
       replaceState(state, _, hash) {
@@ -99,7 +99,7 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
   };
   env.appLayout = env.$("#app");
   env.side = env.$(".side");
-  env.collieApp = { register(generator) {
+  env.duomuApp = { register(generator) {
     const shared = { narrow: () => narrow, dismissFile: () => env.dismissFile(), get navCur() { return env.navCur; } };
     const init = generator(shared);
     init.next();
@@ -350,7 +350,7 @@ test("Back to the first linked file does not reopen the explicitly closed run", 
 test("an old run history entry can still be explicitly closed before a file", () => {
   const { env, open } = fixture({ width: 2000, nestedFiles: 0, nestedRun: true });
   assert.equal(env.history.state.runStart, undefined);
-  env.history.replaceState({ ...env.history.state, colliePrev: "#/collie" });
+  env.history.replaceState({ ...env.history.state, duomuPrev: "#/collie" });
   env.showFilePane("attachment.apk");
   env.dismissRun();
   env.dismissFile();

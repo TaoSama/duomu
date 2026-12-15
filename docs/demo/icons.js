@@ -33,7 +33,7 @@
     "bell-off": '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742"/><path d="m2 2 20 20"/><path d="M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05"/>',
     "bell": '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
     "message-circle": '<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/>',
-    "wb-collie": '<path d="M4.5 17.25c1.5-6 5.25-11.25 10.5-12.75l.75 3.75 3.75.75-2.25 3c-.75 3.75-3.75 6.75-7.5 7.5H4.5z"/><path d="M14.25 9.3h.01"/>',
+    "wb-duomu": '<path d="M4.5 17.25c1.5-6 5.25-11.25 10.5-12.75l.75 3.75 3.75.75-2.25 3c-.75 3.75-3.75 6.75-7.5 7.5H4.5z"/><path d="M14.25 9.3h.01"/>',
     "bot": '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
     "alarm-clock": '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/><path d="M6.38 18.7 4 21"/><path d="M17.64 18.67 20 21"/>',
     "sun": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>',
@@ -139,5 +139,5 @@
   const svg = (name, cls = "") => PATHS[name] ? `<svg class="ico${cls ? " " + cls : ""}" viewBox="0 0 24 24" aria-hidden="true">${PATHS[name]}</svg>` : "";
   // A card's title led by its icon (icons.css .h-t).
   const title = (name, text) => `<span class="h-t">${svg(name)}${text}</span>`;
-  window.collieIcons = { svg, title };
+  window.duomuIcons = { svg, title };
 })();

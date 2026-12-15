@@ -13,8 +13,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 const pureCtx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "topics.js"]) vm.runInNewContext(readWeb(file), pureCtx);
-const T = pureCtx.window.collieTopics;
-// With collieTime present, buildTopics' worker busy/busy_since branch becomes active.
+const T = pureCtx.window.duomuTopics;
+// With duomuTime present, buildTopics' worker busy/busy_since branch becomes active.
 const timedCtx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "time.js", "topics.js"]) vm.runInNewContext(readWeb(file), timedCtx);
 
@@ -109,21 +109,21 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     trigger() { if (this.target) this.cb([]); }
   }
 
-  const root = new El("body"), appEl = new El("div"), vCollie = new El("section"), viewer = new El("div"), thread = new El("div");
+  const root = new El("body"), appEl = new El("div"), vDuomu = new El("section"), viewer = new El("div"), thread = new El("div");
   const composer = new El("form"), pendingWrap = new El("div"), runView = new El("aside"), runThread = new El("div");
   const runBody = new El("div"), runTitle = new El("div"), runComposer = new El("form"), runInput = new El("textarea");
   const runGrip = new El("div"), taskPanel = new El("div"), blankOutside = new El("div");
-  appEl.id = "app"; vCollie.id = "v-collie"; viewer.className = "viewer chatbg"; thread.id = "super-thread";
+  appEl.id = "app"; vDuomu.id = "v-duomu"; viewer.className = "viewer chatbg"; thread.id = "super-thread";
   thread.offsetHeight = boxHeight; thread.clientWidth = boxWidth;
   pendingWrap.id = "pending-wrap"; runView.id = "run-view"; runView.hidden = true; taskPanel.hidden = true;
-  viewer.append(thread); composer.append(pendingWrap); vCollie.append(viewer, composer);
-  root.append(appEl, vCollie, runView, taskPanel, blankOutside);
+  viewer.append(thread); composer.append(pendingWrap); vDuomu.append(viewer, composer);
+  root.append(appEl, vDuomu, runView, taskPanel, blankOutside);
 
   const toggleBtn = new El("button"), eyeBtn = new El("button"), panelInner = new El("div");
   toggleBtn.setAttribute("data-ptx-bar-toggle", ""); eyeBtn.setAttribute("data-ptx-eye", ""); panelInner.className = "ptx-bar-panel";
 
   const idMap = {
-    "#v-collie": vCollie, "#super-thread": thread, "#pending-wrap": pendingWrap, "#run-view": runView, "#run-thread": runThread,
+    "#v-duomu": vDuomu, "#super-thread": thread, "#pending-wrap": pendingWrap, "#run-view": runView, "#run-thread": runThread,
     "#run-body": runBody, "#run-title": runTitle, "#run-composer": runComposer, "#run-input": runInput,
     "#run-grip": runGrip, "#app": appEl, "#task-panel": taskPanel,
   };
@@ -191,9 +191,9 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
 
   const modules = [];
   const win = {
-    collieTopics: withTime ? timedCtx.window.collieTopics : T, collieIcons: pureCtx.window.collieIcons,
-    collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
-    collieApp: { register: (fn) => { modules.push(fn); } },
+    duomuTopics: withTime ? timedCtx.window.duomuTopics : T, duomuIcons: pureCtx.window.duomuIcons,
+    duomuRichText: { replaceThread(el, html) { el.innerHTML = html; } },
+    duomuApp: { register: (fn) => { modules.push(fn); } },
     ResizeObserver: FakeResizeObserver, MutationObserver: FakeMutationObserver, document: doc,
     matchMedia: (q) => ({
       media: q,
@@ -209,7 +209,7 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {}, setTimeout, clearTimeout, AbortSignal,
   };
   win.window = win;
-  if (withTime) win.collieTime = timedCtx.window.collieTime;
+  if (withTime) win.duomuTime = timedCtx.window.duomuTime;
 
   if (withReplyThread) vm.runInNewContext(readWeb("app-reply-thread.js"), win);
   else shared.lendRunPane = () => ({ yieldRun() {} });
@@ -281,7 +281,7 @@ function topicsRuntimeFixture({ paddingLeft = 90, paddingRight = 90, boxWidth = 
     return ev;
   };
   return {
-    El, shared, vCollie, viewer, thread, composer, appEl, blankOutside, toggleBtn, eyeBtn, panelInner,
+    El, shared, vDuomu, viewer, thread, composer, appEl, blankOutside, toggleBtn, eyeBtn, panelInner,
     stats, roInstances, moInstances, setOpenDialog: (v) => { openDialog = v; },
     setNarrowReader: (v, fire = true) => { narrowReader = !!v; if (fire) for (const fn of mqListeners) fn({ matches: narrowReader }); },
     populateThread, syncBadgePositions, dispatchClick, dispatchKey,
@@ -499,7 +499,7 @@ test("ResizeObserver releases all targets when leaving chat or when zero washes 
   assert.equal(washLayer.children.length, 2);
 
   // Leaving chat view disconnects ResizeObserver while preserving wash DOM for reuse.
-  f.vCollie.hidden = true;
+  f.vDuomu.hidden = true;
   f.shared.view = "prefs";
   mo.trigger();
   assert.equal(ro.targets.size, 0);
@@ -507,7 +507,7 @@ test("ResizeObserver releases all targets when leaving chat or when zero washes 
 
   // Returning to chat re-attaches observer and reuses existing wash nodes with 0 churn.
   f.stats.washCreated = f.stats.washRemoved = 0;
-  f.vCollie.hidden = false;
+  f.vDuomu.hidden = false;
   f.shared.view = "collie";
   f.shared.paintTopics();
   assert.ok(ro.targets.size > 0);

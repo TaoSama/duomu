@@ -9,7 +9,7 @@ import vm from "node:vm";
 const ctx = { window: {}, URL };
 vm.runInNewContext(readFileSync(new URL("../../web/workbench-edit.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/workbench.js", import.meta.url), "utf8"), ctx);
-const { arrange, freeId, shift, LINKS } = ctx.window.collieWorkbench;
+const { arrange, freeId, shift, LINKS } = ctx.window.duomuWorkbench;
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 const cfg = () => ({
@@ -82,7 +82,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
   }
   const calls = [];
   let wb;
-  wb = mctx.window.collieWorkbench.mount({
+  wb = mctx.window.duomuWorkbench.mount({
     narrowViewport: { addEventListener() {} },
     api: async () => ({
       groups: [{ id: "life", title: "生活" }],
@@ -187,7 +187,7 @@ test("returning from a workbench module pops its parent route or replaces the de
   h1.location.hash = "#/wb";
   h1.location.hash = "#/wb/books";
   assert.equal(h1.entries.length, 3);
-  assert.equal(h1.entries[2].state.colliePrev, "#/wb");
+  assert.equal(h1.entries[2].state.duomuPrev, "#/wb");
 
   h1.api.goWbHome();
   assert.equal(h1.location.hash, "#/wb");
@@ -210,10 +210,10 @@ test("returning from a workbench module pops its parent route or replaces the de
   h1.history.back();
   assert.equal(h1.location.hash, "#/");
 
-  // 3) Deep link on mobile: padded [#/ (0), #/wb/books (1, colliePrev: "#/")] -> goWbHome replaces!
+  // 3) Deep link on mobile: padded [#/ (0), #/wb/books (1, duomuPrev: "#/")] -> goWbHome replaces!
   const h2 = createHarness([
-    { hash: "#/", state: { collieIdx: 0 } },
-    { hash: "#/wb/books", state: { collieIdx: 1, colliePrev: "#/" } },
+    { hash: "#/", state: { duomuIdx: 0 } },
+    { hash: "#/wb/books", state: { duomuIdx: 1, duomuPrev: "#/" } },
   ], 1, true);
   h2.api.setTrail(0, "#/");
   h2.runRoute();
@@ -224,11 +224,11 @@ test("returning from a workbench module pops its parent route or replaces the de
   h2.history.back();
   assert.equal(h2.location.hash, "#/");
 
-  // 4) Reload inside #/wb/books (navTrail lacks index 1, falls back to history.state.colliePrev).
+  // 4) Reload inside #/wb/books (navTrail lacks index 1, falls back to history.state.duomuPrev).
   const h3 = createHarness([
-    { hash: "#/", state: { collieIdx: 0 } },
-    { hash: "#/wb", state: { collieIdx: 1, colliePrev: "#/" } },
-    { hash: "#/wb/books", state: { collieIdx: 2, colliePrev: "#/wb" } },
+    { hash: "#/", state: { duomuIdx: 0 } },
+    { hash: "#/wb", state: { duomuIdx: 1, duomuPrev: "#/" } },
+    { hash: "#/wb/books", state: { duomuIdx: 2, duomuPrev: "#/wb" } },
   ], 2, false);
   h3.runRoute();
   h3.api.setBooted(true);
@@ -264,8 +264,8 @@ test("returning from a workbench module pops its parent route or replaces the de
 
   // 7) A fresh mobile module link has no workbench parent, so default to the module list.
   const h6 = createHarness([
-    { hash: "#/", state: { collieIdx: 0 } },
-    { hash: "#/wb/books", state: { collieIdx: 1, colliePrev: "#/" } },
+    { hash: "#/", state: { duomuIdx: 0 } },
+    { hash: "#/wb/books", state: { duomuIdx: 1, duomuPrev: "#/" } },
   ], 1);
   h6.runRoute();
   h6.api.goWbHome(false, true);
@@ -313,7 +313,7 @@ test("workbench separates domain overview from module settings and keeps all con
     { ...makeEl(), hasAttribute: (attribute) => attribute === "data-wb-count-label" },
   ];
   const mctx = {
-    window: { addEventListener() {}, removeEventListener() {}, collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
+    window: { addEventListener() {}, removeEventListener() {}, duomuIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
     URL, AbortController, setInterval: () => 0, clearInterval() {},
     document: {
       querySelector: (s) => nodes[s] || makeEl(s),
@@ -326,8 +326,8 @@ test("workbench separates domain overview from module settings and keeps all con
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   let snapshots = 0, titles = 0;
-  const formatTitle = mctx.window.collieWorkbenchText.title;
-  mctx.window.collieWorkbenchText.title = (...args) => { titles++; return formatTitle(...args); };
+  const formatTitle = mctx.window.duomuWorkbenchText.title;
+  mctx.window.duomuWorkbenchText.title = (...args) => { titles++; return formatTitle(...args); };
   const stamp = new Date().toISOString();
   const alerts = Array.from({ length: 200 }, (_, i) => ({
     id: "alert-" + i, role: "event", tone: "error", text: "示例告警", at: stamp,
@@ -335,9 +335,9 @@ test("workbench separates domain overview from module settings and keeps all con
   let needsReview = 3, refreshes = 0, progressRequests = 0, summaryRequests = 0;
   const progressDetail = "已完成第一批核对";
   let pendingProgress, progressSignal;
-  let groups = [{ id: "fav", title: "项目" }, { id: "collie", title: "Collie" }];
+  let groups = [{ id: "fav", title: "项目" }, { id: "collie", title: "Duomu" }];
   let convs = [{ unread: 5 }, { unread: 1 }];
-  const wb = mctx.window.collieWorkbench.mount({
+  const wb = mctx.window.duomuWorkbench.mount({
     narrowViewport: { addEventListener() {} },
     api: async (path, { signal }) => {
       if (path === "/api/wb/worker-progress") {
@@ -386,7 +386,7 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
   assert.match(nodes["#wb-main"].innerHTML, /<a href="#\/auto\/inbox">收件箱<\/a>有 2 个未读会话/);
   const nav = nodes["#wb-nav"].innerHTML;
-  assert.match(nav, /<h2>项目<\/h2>[\s\S]*href="#\/wb\/_\/messages"[^>]*>.*>消息<\/span>.*data-wb-message-count>3<[\s\S]*网关[\s\S]*<h2>Collie<\/h2>[\s\S]*href="#\/auto\/inbox" title="收件箱快捷方式"/);
+  assert.match(nav, /<h2>项目<\/h2>[\s\S]*href="#\/wb\/_\/messages"[^>]*>.*>消息<\/span>.*data-wb-message-count>3<[\s\S]*网关[\s\S]*<h2>Duomu<\/h2>[\s\S]*href="#\/auto\/inbox" title="收件箱快捷方式"/);
   assert.doesNotMatch(nav, /<h2>收藏<\/h2>|data-wb-link="auto:inbox"/);
   assert.equal((nav.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
   assert.match(nav, /class="wb-dot err" title="快照失败"/);
@@ -441,13 +441,13 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.ok(inboxBadges.every((badge) => badge.hidden));
   click("[data-wb-switch]", {});
   const picker = nodes["#wb-mobile-nav"].innerHTML;
-  assert.match(picker, /<h2[^>]*>动作<\/h2>[\s\S]*问 Collie…[\s\S]*添加模块[\s\S]*<h2[^>]*>跳转<\/h2>/);
+  assert.match(picker, /<h2[^>]*>动作<\/h2>[\s\S]*问 Duomu…[\s\S]*添加模块[\s\S]*<h2[^>]*>跳转<\/h2>/);
   assert.doesNotMatch(picker, /data-wb-command="module"/);
   assert.equal((picker.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
   assert.match(picker, /href="#\/wb\/_\/messages" aria-current="page" class="wb-command-row" data-wb-search-result="消息"/);
   assert.equal((picker.match(/href="#\/auto\/inbox"/g) || []).length, 1);
   assert.doesNotMatch(picker, /data-wb-search-result="收件箱 自动化"/);
-  assert.match(picker, /data-wb-search-result="收件箱快捷方式 Collie 自动化 · 收件箱"/);
+  assert.match(picker, /data-wb-search-result="收件箱快捷方式 Duomu 自动化 · 收件箱"/);
 
   const progressBeforeOverview = progressRequests;
   await wb.open("_/modules");
@@ -467,7 +467,7 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.doesNotMatch(settings, /📥/);
   assert.match(settings, /wb-module-status.*沉淀.*快照失败/);
 
-  groups = [{ id: "projects", title: "项目" }, { id: "collie", title: "Collie" }];
+  groups = [{ id: "projects", title: "项目" }, { id: "collie", title: "Duomu" }];
   await wb.open("_/modules");
   assert.match(nodes["#wb-nav"].innerHTML, /href="#\/wb\/_\/messages"[^>]*>[^\n]*>消息<\/span>[\s\S]*<h2>项目<\/h2>/);
   assert.match(nodes["#wb-main"].innerHTML, /wb-mobile-modules[^>]*>\s*<a class="wb-module" href="#\/wb\/_\/messages"/);

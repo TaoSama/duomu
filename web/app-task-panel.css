@@ -136,12 +136,12 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .tp-pin[aria-disabled="true"] { opacity: .65; }
 .tp-pin[aria-pressed="true"] .pin-body { fill: color-mix(in srgb, var(--pin-accent) 28%, transparent); }
 
-#v-collie { --task-dock-inset: 12px; --task-dock-motion: 200ms; --task-dock-ease: cubic-bezier(.22, .68, .26, 1); }
-#v-collie[data-task-docked] > :is(.chatbg, .composer) { margin-inline-end: var(--task-dock-reserve); }
-#v-collie[data-task-docked] > .composer {
+#v-duomu { --task-dock-inset: 12px; --task-dock-motion: 200ms; --task-dock-ease: cubic-bezier(.22, .68, .26, 1); }
+#v-duomu[data-task-docked] > :is(.chatbg, .composer) { margin-inline-end: var(--task-dock-reserve); }
+#v-duomu[data-task-docked] > .composer {
   padding-inline: max(12px, calc((100% - var(--task-dock-reserve) - var(--col) - 24px) / 2));
 }
-#v-collie[data-task-docked] .composer .chips { flex-wrap: wrap; }
+#v-duomu[data-task-docked] .composer .chips { flex-wrap: wrap; }
 .task-panel[data-pinned], #task-dock-handle {
   position: fixed; top: var(--task-dock-top); height: var(--task-panel-height);
   transform-origin: top right;
@@ -211,7 +211,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 
 /* A phone: the panel spans the screen under the header, rows big enough to tap. */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  #v-collie .d-head { position: relative; }
+  #v-duomu .d-head { position: relative; }
   .task-wrap { position: static; }
   .tp-controls, .tp-h > .tp-pin { display: none; }
   .task-panel {
@@ -244,7 +244,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 }
 @media (prefers-reduced-motion: reduce) {
   .task-panel { animation: none; }
-  #v-collie { --task-dock-motion: 0ms; }
+  #v-duomu { --task-dock-motion: 0ms; }
   #task-dock-restore { transition: none; }
 }
 .danger { color: var(--danger); }

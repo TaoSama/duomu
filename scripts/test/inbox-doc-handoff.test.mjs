@@ -7,8 +7,8 @@ test("confirming a document handoff sends the selected notification source ID", 
   const handlers = new Map(), requests = [], toasts = [];
   const window = {
     addEventListener() {},
-    collieMarkdown: { esc: (text) => String(text ?? "") },
-    collieIcons: { svg: () => "" },
+    duomuMarkdown: { esc: (text) => String(text ?? "") },
+    duomuIcons: { svg: () => "" },
   };
   const dialog = {
     returnValue: "confirm",
@@ -28,7 +28,7 @@ test("confirming a document handoff sends the selected notification source ID", 
     vm.runInContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), context);
   }
   const id = "larkx:doc:sample";
-  const docs = window.collieInboxDocs;
+  const docs = window.duomuInboxDocs;
   docs.bind(async (_url, { body }) => { requests.push(body); return {}; }, () => {}, (text) => toasts.push(text));
   docs.render({
     conv: { id, name: "Sample document" },
@@ -47,5 +47,5 @@ test("confirming a document handoff sends the selected notification source ID", 
   assert.equal(requests[0].action, "handoff");
   assert.equal(requests[0].comment, "");
   assert.equal(requests[0].notice, "source-id");
-  assert.deepEqual(toasts, ["已交办给 Collie"]);
+  assert.deepEqual(toasts, ["已交办给 Duomu"]);
 });

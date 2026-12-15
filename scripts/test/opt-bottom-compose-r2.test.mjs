@@ -104,7 +104,7 @@ test("r2 P1-1: server pending reconciliation prunes settled drafts from sessionS
     },
     cancelAnimationFrame() {},
     globalThis: {},
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));
@@ -196,7 +196,7 @@ test("r3 P0: stale launch snapshot (live=false) never prunes drafts across normS
     },
     cancelAnimationFrame() {},
     globalThis: {},
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));
@@ -297,7 +297,7 @@ test("r2 P1-2: submit compensates search-restore dTop before sendSuper so at-bot
     window: { sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, getSelection: () => ({ toString: () => "" }) },
     cancelAnimationFrame() {},
     globalThis: {},
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));

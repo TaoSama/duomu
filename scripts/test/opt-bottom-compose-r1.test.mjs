@@ -172,7 +172,7 @@ test("P0: optCompose.submit preserves draft in sessionStorage on unknown receipt
     },
     cancelAnimationFrame() {},
     globalThis: {},
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));
@@ -253,7 +253,7 @@ test("P1-1: real mousedown -> click on #super-thread [data-opt-write] preserves 
       json: async () => ({ results: [{ id: "e1", role: "collie", snippet: "Failure details", at: new Date().toISOString() }], total: 1, has_more: false, workers: [] }),
     }),
     globalThis: {},
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value || {}));

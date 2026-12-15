@@ -1,7 +1,7 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const titleLine = (raw, max) => window.collieWorkbenchText.title(raw, max);
-  const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const titleLine = (raw, max) => window.duomuWorkbenchText.title(raw, max);
+  const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
   const itemPath = (id) => "#/wb/_/item/" + encodeURIComponent(id);
 
   function decisionItem(pending, entry) {
@@ -15,7 +15,7 @@
     const context = task ? [{ label: tx("wb.taskLabel", "任务"), text: task }] : [];
     return {
       id, key: "decision:" + id, title, canonicalTitle, at: pending.at, kind: "need", pane: entry?.ask?.pane, isWorker: terminal,
-      source: terminal ? tx("wb.srcSessionConfirm", "Collie · 会话确认") : task ? tx("wb.srcTaskConfirm", "Collie · 任务确认") : tx("wb.srcPending", "Collie · 待确认"),
+      source: terminal ? tx("wb.srcSessionConfirm", "Duomu · 会话确认") : task ? tx("wb.srcTaskConfirm", "Duomu · 任务确认") : tx("wb.srcPending", "Duomu · 待确认"),
       suggestion: pending.options?.length || entry?.ask?.choices?.length ? tx("wb.sugChoose", "需要你在原决策里选择") : tx("wb.sugReview", "需要你查看原决策"),
       tag: tx("wb.glancePending", "待你确认"),
       body: entry?.text?.trim() === title ? "" : entry?.text || "",
@@ -52,12 +52,12 @@
         if ((original?.options?.length || original?.check) && !handled.has(original.id)) {
           handled.add(original.id);
           rows.push({
-            key: "decision:" + original.id, at: entry.at, title: titleLine(original.text), source: tx("wb.srcReplied", "Collie · 已回复"), kind: "done",
+            key: "decision:" + original.id, at: entry.at, title: titleLine(original.text), source: tx("wb.srcReplied", "Duomu · 已回复"), kind: "done",
             href: "#/d/" + encodeURIComponent(original.id),
           });
         }
       } else if (entry.role === "event" && entry.tone === "error") {
-        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || tx("wb.srcEvent", "Collie · 事件"), kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
+        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || tx("wb.srcEvent", "Duomu · 事件"), kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: tx("wb.sugAlert", "从对话查看异常记录"), action: tx("wb.view", "查看") });
       }
     }
     for (const timer of timeline ? timers : []) {
@@ -149,7 +149,7 @@
     return items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
   }
 
-  window.collieWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath };
+  window.duomuWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath };
 })();
 // Example agenda and module summaries for the offline demo.
 (() => {

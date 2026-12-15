@@ -187,8 +187,8 @@ function createHarness(opts = {}) {
     pendingOpen: false,
     pendingSays: [],
     superScrollRAF: 0,
-    collieRestoreRAF: 0,
-    activeCollieRestore: null,
+    duomuRestoreRAF: 0,
+    activeDuomuRestore: null,
     chatEntries: () => [
       { id: "e1", text: "旧的回滚脚本怎么处理？\n还有两个分支" },
       { id: "e2", text: "发版窗口定什么时候？" },
@@ -237,7 +237,7 @@ function createHarness(opts = {}) {
     window: { sessionStorage, getSelection: () => ({ toString: () => selectionText }) },
     cancelAnimationFrame() {},
     globalThis: {},
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         const exports = it.next().value || {};

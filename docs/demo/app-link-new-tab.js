@@ -1,8 +1,8 @@
 /* ⌘-click on macOS (Ctrl-click elsewhere) or middle-click on anything that would open
- * inside Collie (the file reader, the Feishu reader, the image viewer, the
+ * inside Duomu (the file reader, the Feishu reader, the image viewer, the
  * memory view) opens its original link in a new browser tab instead; a plain
  * click is unchanged. One listener runs before every in-app handler. */
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield { memoryHash };
 

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openLauncher() { return openLauncher; },
@@ -19,12 +19,12 @@ collieApp.register(function* (shared) {
     // A terminal needs only a computer and a folder.
     const shell = launchKind() === "shell";
     (0, shared.$$)("#launch .agent-only").forEach((f) => f.hidden = shell);
-    if (!(0, shared.$)("#launch-go").disabled) (0, shared.$)("#launch-go").textContent = shell ? (globalThis.CollieI18n?.t("launch.open") ?? "打开") : (globalThis.CollieI18n?.t("menu.start") ?? "启动");
+    if (!(0, shared.$)("#launch-go").disabled) (0, shared.$)("#launch-go").textContent = shell ? (globalThis.DuomuI18n?.t("launch.open") ?? "打开") : (globalThis.DuomuI18n?.t("menu.start") ?? "启动");
     if (!shell) refreshLaunchModels();
   }
   // Model and effort for a new agent: "" leaves it to that computer's settings.
   function refreshLaunchModels(useAliasEffort = false, refresh = false) {
-    const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine + "@" + (globalThis.CollieI18n?.getLang?.() || "zh");
+    const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine + "@" + (globalThis.DuomuI18n?.getLang?.() || "zh");
     const mSel = (0, shared.$)("#l-model"), eSel = (0, shared.$)("#l-effort"), aSel = (0, shared.$)("#l-alias");
     if (launchKey !== key) {
       launchKey = key;
@@ -36,7 +36,7 @@ collieApp.register(function* (shared) {
       }
       aSel.hidden = true;
       (0, shared.followAlias)(mSel, null);
-      mSel._html = mSel.innerHTML = `<option value="">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型")}</option>`;
+      mSel._html = mSel.innerHTML = `<option value="">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型")}</option>`;
       (0, shared.syncPick)(mSel);
       (0, shared.syncPick)(aSel);
       fillLaunchEfforts({}, "");
@@ -56,9 +56,9 @@ collieApp.register(function* (shared) {
         return;
       }
       const model = mSel.value, def = info.default ? (0, shared.modelName)(info.default) : "";
-      const defModelLbl = globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型";
-      const subDef = info.default ? (globalThis.CollieI18n?.t("launch.nowIs", { id: info.default }) ?? ("现在是 " + info.default)) : (globalThis.CollieI18n?.t("pane.agentOwn") ?? "agent 自己的设置");
-      const defOptText = def ? (globalThis.CollieI18n?.t("launch.defaultWith", { v: def }) ?? `默认（${def}）`) : (globalThis.CollieI18n?.t("mach.default") ?? "默认");
+      const defModelLbl = globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型";
+      const subDef = info.default ? (globalThis.DuomuI18n?.t("launch.nowIs", { id: info.default }) ?? ("现在是 " + info.default)) : (globalThis.DuomuI18n?.t("pane.agentOwn") ?? "agent 自己的设置");
+      const defOptText = def ? (globalThis.DuomuI18n?.t("launch.defaultWith", { v: def }) ?? `默认（${def}）`) : (globalThis.DuomuI18n?.t("mach.default") ?? "默认");
       mSel._html = mSel.innerHTML = `<option value="" data-short="${(0, shared.esc)(defModelLbl)}" data-sub="${(0, shared.esc)(subDef)}">${(0, shared.esc)(defOptText)}</option>` +
         (info.models || []).map((m) => `<option value="${(0, shared.esc)(m.id)}" data-sub="${(0, shared.esc)((0, shared.modelName)(m.id) !== m.id ? m.id : "")}">${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("");
       mSel.value = (info.models || []).some((m) => m.id === model) ? model : "";
@@ -74,12 +74,12 @@ collieApp.register(function* (shared) {
     const cur = (info.models || []).find((m) => m.id === model);
     const effs = (0, shared.effortsOf)(info, cur);
     const defE = info.default_effort || "";
-    const defLbl = globalThis.CollieI18n?.t("mach.default") ?? "默认";
-    const agentDecides = globalThis.CollieI18n?.t("pane.agentDecides") ?? "agent 自己定";
-    const defShort = globalThis.CollieI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[defE] || defE || defLbl }) ?? `思考 · ${shared.EFFORT_LABEL[defE] || defE || defLbl}`;
-    const defText = globalThis.CollieI18n?.t("launch.defaultWith", { v: shared.EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${shared.EFFORT_LABEL[defE] || defE || agentDecides}）`;
+    const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
+    const agentDecides = globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定";
+    const defShort = globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[defE] || defE || defLbl }) ?? `思考 · ${shared.EFFORT_LABEL[defE] || defE || defLbl}`;
+    const defText = globalThis.DuomuI18n?.t("launch.defaultWith", { v: shared.EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${shared.EFFORT_LABEL[defE] || defE || agentDecides}）`;
     eSel.innerHTML = `<option value="" data-short="${(0, shared.esc)(defShort)}">${(0, shared.esc)(defText)}</option>` +
-      effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[e] || e }) ?? `思考 · ${shared.EFFORT_LABEL[e] || e}`)}">${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}</option>`).join("");
+      effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[e] || e }) ?? `思考 · ${shared.EFFORT_LABEL[e] || e}`)}">${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}</option>`).join("");
     eSel.value = effs.includes(want) ? want : "";
     eSel.hidden = effs.length === 0;
     (0, shared.syncPick)(eSel);
@@ -109,8 +109,8 @@ collieApp.register(function* (shared) {
       const missing = Array.isArray(have) && k in shared.AGENT_LABEL && !have.includes(k);
       r.disabled = missing;
       card.classList.toggle("missing", missing);
-      card.title = missing ? (globalThis.CollieI18n?.t("launch.notInstalledOn", { agent: shared.AGENT_LABEL[k] }) ?? ("这台电脑上没装 " + shared.AGENT_LABEL[k])) : "";
-      small.textContent = missing ? (globalThis.CollieI18n?.t("launch.notInstalledShort") ?? "没装") : small.dataset.cmd;
+      card.title = missing ? (globalThis.DuomuI18n?.t("launch.notInstalledOn", { agent: shared.AGENT_LABEL[k] }) ?? ("这台电脑上没装 " + shared.AGENT_LABEL[k])) : "";
+      small.textContent = missing ? (globalThis.DuomuI18n?.t("launch.notInstalledShort") ?? "没装") : small.dataset.cmd;
     }
     if ((0, shared.$)("input[name=kind]:checked")?.disabled) {
       const first = (0, shared.$$)("input[name=kind]").find((r) => !r.disabled);
@@ -189,7 +189,7 @@ collieApp.register(function* (shared) {
     const opening = launchOpen, edit = launchEdit;
     const go = (0, shared.$)("#launch-go");
     if (go.disabled) return;
-    go.disabled = true; go.textContent = shell ? (globalThis.CollieI18n?.t("launch.opening") ?? "打开中…") : (globalThis.CollieI18n?.t("launch.starting") ?? "启动中…");
+    go.disabled = true; go.textContent = shell ? (globalThis.DuomuI18n?.t("launch.opening") ?? "打开中…") : (globalThis.DuomuI18n?.t("launch.starting") ?? "启动中…");
     (0, shared.$)("#launch-error").textContent = "";
     try {
       if (!shell) {
@@ -202,11 +202,11 @@ collieApp.register(function* (shared) {
           if (!sheet.open || opening !== launchOpen) return;
           if (edit !== launchEdit || ready !== launchModels || machine !== pickMachine || kind !== launchKind() ||
               body.cwd !== cwdInput.value.trim() || body.name !== nameInput.value.trim() || body.prompt !== (0, shared.$)("#l-prompt").value) {
-            throw new Error(globalThis.CollieI18n?.t("launch.optionsChanged") ?? "启动选项已更改，请确认后重新启动");
+            throw new Error(globalThis.DuomuI18n?.t("launch.optionsChanged") ?? "启动选项已更改，请确认后重新启动");
           }
-          if (launchInfo.error) throw new Error(globalThis.CollieI18n?.t("launch.verifyModelErr", { msg: launchInfo.error.message }) ?? ("无法核对这台电脑的模型和档位，请重试：" + launchInfo.error.message));
+          if (launchInfo.error) throw new Error(globalThis.DuomuI18n?.t("launch.verifyModelErr", { msg: launchInfo.error.message }) ?? ("无法核对这台电脑的模型和档位，请重试：" + launchInfo.error.message));
           if (alias !== (0, shared.$)("#l-alias").value || !alias && (model !== (0, shared.$)("#l-model").value || effort !== (0, shared.$)("#l-effort").value)) {
-            throw new Error(globalThis.CollieI18n?.t("launch.unavailableErr") ?? "所选模型或档位在这台电脑上不可用，请重新选择");
+            throw new Error(globalThis.DuomuI18n?.t("launch.unavailableErr") ?? "所选模型或档位在这台电脑上不可用，请重新选择");
           }
           Object.assign(body, { model: (0, shared.$)("#l-model").value, effort: (0, shared.$)("#l-effort").value, alias });
         }
@@ -214,7 +214,7 @@ collieApp.register(function* (shared) {
       const hub = (0, shared.hubOf)(machine);
       const checkedHub = hub && !["", "~", "~/"].includes(body.cwd);
       const r = await (0, shared.api)(checkedHub ? "/api/agents/launch" : "/api/agents", {
-        body, hub: hub || false, missingRouteMessage: checkedHub ? (globalThis.CollieI18n?.t("launch.updateTargetHub") ?? "目标 Duomu 需要更新后才能核对启动目录") : "",
+        body, hub: hub || false, missingRouteMessage: checkedHub ? (globalThis.DuomuI18n?.t("launch.updateTargetHub") ?? "目标 Duomu 需要更新后才能核对启动目录") : "",
       });
       shared.store.set("kind", body.kind);
       if (body.cwd) {
@@ -228,7 +228,7 @@ collieApp.register(function* (shared) {
       const error = (0, shared.$)("#launch-error");
       error.textContent = err.message;
       error.scrollIntoView({ block: "nearest" });
-    } finally { go.disabled = false; go.textContent = launchKind() === "shell" ? (globalThis.CollieI18n?.t("launch.open") ?? "打开") : (globalThis.CollieI18n?.t("menu.start") ?? "启动"); }
+    } finally { go.disabled = false; go.textContent = launchKind() === "shell" ? (globalThis.DuomuI18n?.t("launch.open") ?? "打开") : (globalThis.DuomuI18n?.t("menu.start") ?? "启动"); }
   });
 
 });

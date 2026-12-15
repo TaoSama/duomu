@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get busy() { return busy; },
@@ -24,7 +24,7 @@ collieApp.register(function* (shared) {
     if (on) b.setAttribute("aria-busy", "true"); else b.removeAttribute("aria-busy");
     if (label) b.textContent = label;
   }
-  function ask({ title, text = "", value, ok = globalThis.CollieI18n?.t("common.ok") ?? "确定", warn = false }) {
+  function ask({ title, text = "", value, ok = globalThis.DuomuI18n?.t("common.ok") ?? "确定", warn = false }) {
     askEnd?.("");
     if (askDlg.open) askDlg.close("");
     (0, shared.$)("#ask-title").textContent = title;
@@ -48,7 +48,7 @@ collieApp.register(function* (shared) {
 
   let archiveDeleteDialog;
   function deleteArchivedSession(row, trigger) {
-    archiveDeleteDialog ??= collieArchiveDelete({ api:shared.api, ask, busy, esc:shared.esc, machineName:shared.machineName, kindLabels: shared.AGENT_LABEL,
+    archiveDeleteDialog ??= duomuArchiveDelete({ api:shared.api, ask, busy, esc:shared.esc, machineName:shared.machineName, kindLabels: shared.AGENT_LABEL,
       deleted({ id, session, kind, machine }) {
         shared.sessionListsVersion++;
         const key = (0, shared.markKey)(machine, kind, session);
@@ -86,7 +86,7 @@ collieApp.register(function* (shared) {
 
   // ───────────────────────────── a session's menu
   // Right-click a session (or hold it on a touch screen): rename it, mark it
-  // unread, copy its id, or archive it in Collie.
+  // unread, copy its id, or archive it in Duomu.
   // A terminal's menu only closes it.
   const ctxPop = document.createElement("div");
   ctxPop.className = "pick-pop ctx-menu"; ctxPop.hidden = true; ctxPop.setAttribute("role", "menu");
@@ -111,19 +111,19 @@ collieApp.register(function* (shared) {
     (0, shared.closePick)();
     (0, shared.closeAttach)();
     ctxRow = row;
-    ctxPop.setAttribute("aria-label", globalThis.CollieI18n?.t("ctx.menuLabel") ?? "会话操作菜单");
+    ctxPop.setAttribute("aria-label", globalThis.DuomuI18n?.t("ctx.menuLabel") ?? "会话操作菜单");
     const unread = !!row.mark?.unread || (row.src === "pane" && row.status === "done");
-    const archived = (0, shared.isCollieArchived)(row) || (0, shared.isArchivedHistory)(row.lifecycle);
-    const items = row.term ? [["close", globalThis.CollieI18n?.t("common.close") ?? "关闭", false]]
-      : row.lifecycle?.native_at && !row.lifecycle.archived_at ? [["copy", globalThis.CollieI18n?.t("ctx.copySessionId") ?? "复制对话 ID", false]]
+    const archived = (0, shared.isDuomuArchived)(row) || (0, shared.isArchivedHistory)(row.lifecycle);
+    const items = row.term ? [["close", globalThis.DuomuI18n?.t("common.close") ?? "关闭", false]]
+      : row.lifecycle?.native_at && !row.lifecycle.archived_at ? [["copy", globalThis.DuomuI18n?.t("ctx.copySessionId") ?? "复制对话 ID", false]]
       : [
-      ["rename", globalThis.CollieI18n?.t("ctx.rename") ?? "重命名", !typesRename(row) && !row.session],
-      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? (globalThis.CollieI18n?.t("ctx.markRead") ?? "标记为已读") : (globalThis.CollieI18n?.t("ctx.markUnread") ?? "标记为未读"), unread ? (!row.key && !(row.src === "pane" && row.status === "done")) : !row.key]]),
-      ["copy", globalThis.CollieI18n?.t("ctx.copySessionId") ?? "复制对话 ID", !row.session],
-      ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? (globalThis.CollieI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.CollieI18n?.t("side.pin") ?? "置顶"), !row.key]]),
-      ["archive", archived ? (globalThis.CollieI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.CollieI18n?.t("side.archive") ?? "归档"), !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
+      ["rename", globalThis.DuomuI18n?.t("ctx.rename") ?? "重命名", !typesRename(row) && !row.session],
+      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? (globalThis.DuomuI18n?.t("ctx.markRead") ?? "标记为已读") : (globalThis.DuomuI18n?.t("ctx.markUnread") ?? "标记为未读"), unread ? (!row.key && !(row.src === "pane" && row.status === "done")) : !row.key]]),
+      ["copy", globalThis.DuomuI18n?.t("ctx.copySessionId") ?? "复制对话 ID", !row.session],
+      ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? (globalThis.DuomuI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.DuomuI18n?.t("side.pin") ?? "置顶"), !row.key]]),
+      ["archive", archived ? (globalThis.DuomuI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.DuomuI18n?.t("side.archive") ?? "归档"), !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
     ];
-    if ((0, shared.isArchivedHistory)(row.lifecycle)) items.push(["delete", globalThis.CollieI18n?.t("common.delete") ?? "删除", false]);
+    if ((0, shared.isArchivedHistory)(row.lifecycle)) items.push(["delete", globalThis.DuomuI18n?.t("common.delete") ?? "删除", false]);
     ctxPop.innerHTML = `<div class="ph">${(0, shared.esc)(row.term || row.name)}</div>` + items.map(([act, label, off]) => {
       const danger = act === "close" || act === "delete" || (act === "archive" && !archived && archiveClosesPane(row));
       return `<button type="button" class="po${danger ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`;
@@ -203,7 +203,7 @@ collieApp.register(function* (shared) {
           markRowRead(row).catch((err) => (0, shared.toast)(err.message, "attn"));
         } else {
           const p = actBtn.dataset.rowAct === "pin" ? pinRow(row, !row.pinned)
-            : row.lifecycle?.archived_at ? (0, shared.unarchiveLifecycle)(row.lifecycle) : archiveRow(row, !(0, shared.isCollieArchived)(row));
+            : row.lifecycle?.archived_at ? (0, shared.unarchiveLifecycle)(row.lifecycle) : archiveRow(row, !(0, shared.isDuomuArchived)(row));
           p.catch((err) => (0, shared.toast)(err.message, "attn"));
         }
       }
@@ -233,27 +233,27 @@ collieApp.register(function* (shared) {
   async function ctxAct(r, act) {
     if (act === "delete") return deleteArchivedSession(r);
     if (act === "archive" && r.lifecycle?.archived_at) return (0, shared.unarchiveLifecycle)(r.lifecycle);
-    if (act === "copy") { await (0, shared.copy)(r.session); (0, shared.toast)(globalThis.CollieI18n?.t("ctx.copied", { id: r.session }) ?? ("已复制 " + r.session)); }
+    if (act === "copy") { await (0, shared.copy)(r.session); (0, shared.toast)(globalThis.DuomuI18n?.t("ctx.copied", { id: r.session }) ?? ("已复制 " + r.session)); }
     else if (act === "read") return readRow(r);
     else if (act === "unread") await (0, shared.setMark)(r.key, { unread: true });
     else if (act === "rename") await renameRow(r);
     else if (act === "pin") await pinRow(r, !r.pinned);
-    else if (act === "archive") await archiveRow(r, !(0, shared.isCollieArchived)(r));
+    else if (act === "archive") await archiveRow(r, !(0, shared.isDuomuArchived)(r));
     else if (act === "close") await closeTerm(r);
   }
   async function renameRow(r) {
-    const name = (await ask({ title: globalThis.CollieI18n?.t("ctx.rename") ?? "重命名", value: r.name, ok: globalThis.CollieI18n?.t("ctx.renameOk") ?? "改名" }))?.replace(/\s+/g, " ").trim();
+    const name = (await ask({ title: globalThis.DuomuI18n?.t("ctx.rename") ?? "重命名", value: r.name, ok: globalThis.DuomuI18n?.t("ctx.renameOk") ?? "改名" }))?.replace(/\s+/g, " ").trim();
     if (!name || name === r.name) return;
     if (typesRename(r)) {
       // Typed into it: only while it waits for you, not mid-task or on a question.
-      if (!["idle", "done"].includes(r.status)) throw new Error(globalThis.CollieI18n?.t("ctx.renameBusy") ?? "它正在干活或在等你确认：等它停下来再改名");
+      if (!["idle", "done"].includes(r.status)) throw new Error(globalThis.DuomuI18n?.t("ctx.renameBusy") ?? "它正在干活或在等你确认：等它停下来再改名");
       await (0, shared.postPaneChecked)(r.id, (0, shared.paneURL)(r.id, "text"), { text: "/rename " + name, enter: true }, "sent");
     } else {
       await (0, shared.api)(`/api/sessions/${sessionPath(r)}/rename`, { body: { kind: r.kind, name } });
       if (r.src !== "pane") await (0, shared.setMark)(r.key, { title: name });
       if (r.src === "ext") (0, shared.loadExternal)();
     }
-    (0, shared.toast)(globalThis.CollieI18n?.t("ctx.renamed", { name }) ?? ("已改名为「" + name + "」"));
+    (0, shared.toast)(globalThis.DuomuI18n?.t("ctx.renamed", { name }) ?? ("已改名为「" + name + "」"));
   }
   // Shared mark-as-read path for the context menu, inline row action and batch
   // read: a resting done pane is seen natively, and an explicit unread mark is
@@ -272,10 +272,10 @@ collieApp.register(function* (shared) {
   async function markRowRead(row) {
     if (!(0, shared.isRowUnread)(row)) return;
     const undoKey = await readRow(row);
-    const done = globalThis.CollieI18n?.t("side.markedReadOne") ?? "已标为已读";
+    const done = globalThis.DuomuI18n?.t("side.markedReadOne") ?? "已标为已读";
     // A native seen cannot be undone; only an explicit unread mark can.
     if (!undoKey) { (0, shared.toast)(done); return; }
-    const undo = globalThis.CollieI18n?.t("ctx.undo") ?? "撤销";
+    const undo = globalThis.DuomuI18n?.t("ctx.undo") ?? "撤销";
     (0, shared.toast)(done, "", {
       action: { label: undo, onClick: () => shared.setMark(undoKey, { unread: true }) },
     });
@@ -301,7 +301,7 @@ collieApp.register(function* (shared) {
         if (r.src === "ext") (0, shared.loadExternal)();
         if (r.src === "hist") (0, shared.loadHistory)();
       }
-      if (!quiet) (0, shared.toast)(pinned ? (globalThis.CollieI18n?.t("ctx.pinned") ?? "已置顶") : (globalThis.CollieI18n?.t("ctx.unpinned") ?? "已取消置顶"));
+      if (!quiet) (0, shared.toast)(pinned ? (globalThis.DuomuI18n?.t("ctx.pinned") ?? "已置顶") : (globalThis.DuomuI18n?.t("ctx.unpinned") ?? "已取消置顶"));
     } finally {
       changingPin.delete(r.key);
     }
@@ -309,11 +309,11 @@ collieApp.register(function* (shared) {
   const changingArchive = new Set();
   const archiveClosesPane = (r) => r.kind === "codex" && r.src === "pane";
   const archiveErrorDetail = (err) => [404, 405].includes(err.status)
-    ? (globalThis.CollieI18n?.t("ctx.oldVersion") ?? "这台电脑的 Duomu 版本可能较旧")
-    : err.status ? err.message : (globalThis.CollieI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试");
+    ? (globalThis.DuomuI18n?.t("ctx.oldVersion") ?? "这台电脑的 Duomu 版本可能较旧")
+    : err.status ? err.message : (globalThis.DuomuI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试");
 
   // The operation itself has no dialog, toast or list refresh. Single-session
-  // and project actions share it, so both persist Collie state and synchronize
+  // and project actions share it, so both persist Duomu state and synchronize
   // the agent's native archive in exactly the same order.
   async function changeArchive(r, archived) {
     if (changingArchive.has(r.key)) return { ok: false, reason: "busy" };
@@ -341,7 +341,7 @@ collieApp.register(function* (shared) {
         }
         result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closed } });
       } catch (err) {
-        // Collie archive state is deliberately retained when native sync fails.
+        // Duomu archive state is deliberately retained when native sync fails.
         return { ok: false, partial: archived, reason: "native", detail: archiveErrorDetail(err) };
       }
       if (!archived) await (0, shared.setMark)(r.key, { collie_archived: false });
@@ -352,35 +352,35 @@ collieApp.register(function* (shared) {
   }
   function archiveResultMessage(r, archived, result) {
     const agent = shared.AGENT_LABEL[r.kind] || r.kind;
-    if (result.reason === "pane_changed") return globalThis.CollieI18n?.t("ctx.paneChanged") ?? "窗格里的会话已变化，请重新选择要归档的会话";
-    if (result.reason === "busy") return globalThis.CollieI18n?.t("ctx.archiveInProgress") ?? "另一个归档操作正在进行";
+    if (result.reason === "pane_changed") return globalThis.DuomuI18n?.t("ctx.paneChanged") ?? "窗格里的会话已变化，请重新选择要归档的会话";
+    if (result.reason === "busy") return globalThis.DuomuI18n?.t("ctx.archiveInProgress") ?? "另一个归档操作正在进行";
     if (!result.ok && result.reason === "native") {
       return archived
-        ? (globalThis.CollieI18n?.t("ctx.archivePartial", { agent, detail: result.detail }) ?? `已在 Duomu 归档，但 ${agent} 那边没改成：${result.detail}`)
-        : (globalThis.CollieI18n?.t("ctx.unarchivePartial", { agent, detail: result.detail }) ?? `取消归档失败， ${agent} 那边没改成：${result.detail}`);
+        ? (globalThis.DuomuI18n?.t("ctx.archivePartial", { agent, detail: result.detail }) ?? `已在 Duomu 归档，但 ${agent} 那边没改成：${result.detail}`)
+        : (globalThis.DuomuI18n?.t("ctx.unarchivePartial", { agent, detail: result.detail }) ?? `取消归档失败， ${agent} 那边没改成：${result.detail}`);
     }
     if (!result.ok) return result.detail;
     if (result.note) {
       return archived
-        ? (globalThis.CollieI18n?.t("ctx.archivedNote", { note: result.note }) ?? `已在 Duomu 归档。${result.note}`)
-        : (globalThis.CollieI18n?.t("ctx.unarchivedNote", { note: result.note }) ?? `已在 Duomu 取消归档。${result.note}`);
+        ? (globalThis.DuomuI18n?.t("ctx.archivedNote", { note: result.note }) ?? `已在 Duomu 归档。${result.note}`)
+        : (globalThis.DuomuI18n?.t("ctx.unarchivedNote", { note: result.note }) ?? `已在 Duomu 取消归档。${result.note}`);
     }
-    return archived ? (globalThis.CollieI18n?.t("ctx.archivedDone") ?? "已归档") : (globalThis.CollieI18n?.t("ctx.unarchivedDone") ?? "已取消归档");
+    return archived ? (globalThis.DuomuI18n?.t("ctx.archivedDone") ?? "已归档") : (globalThis.DuomuI18n?.t("ctx.unarchivedDone") ?? "已取消归档");
   }
   async function archiveRow(r, archived) {
     if (changingArchive.has(r.key)) return { ok: false, reason: "busy" };
     const closePane = archived && archiveClosesPane(r);
     const busy = r.status === "working" || r.status === "blocked";
     if (archived && !await ask({
-      title: globalThis.CollieI18n?.t("ctx.archiveTitle", { name: r.name }) ?? `归档「${r.name}」？`,
-      text: closePane ? (busy ? (globalThis.CollieI18n?.t("ctx.archiveCodexBusy") ?? "这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。")
-        : (globalThis.CollieI18n?.t("ctx.archiveCodex") ?? "会先关闭这个 Codex 窗格，再同步归档。"))
-        : (globalThis.CollieI18n?.t("ctx.archiveNormal") ?? "Duomu 会尝试同步归档。"),
-      ok: globalThis.CollieI18n?.t("side.archive") ?? "归档",
+      title: globalThis.DuomuI18n?.t("ctx.archiveTitle", { name: r.name }) ?? `归档「${r.name}」？`,
+      text: closePane ? (busy ? (globalThis.DuomuI18n?.t("ctx.archiveCodexBusy") ?? "这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。")
+        : (globalThis.DuomuI18n?.t("ctx.archiveCodex") ?? "会先关闭这个 Codex 窗格，再同步归档。"))
+        : (globalThis.DuomuI18n?.t("ctx.archiveNormal") ?? "Duomu 会尝试同步归档。"),
+      ok: globalThis.DuomuI18n?.t("side.archive") ?? "归档",
     })) return;
     const result = await changeArchive(r, archived);
     if (result.reason === "busy") return result;
-    const undo = archived && (result.ok || result.partial) ? { action: { label: globalThis.CollieI18n?.t("ctx.undo") ?? "撤销", onClick: () => archiveRow(r, false) } } : undefined;
+    const undo = archived && (result.ok || result.partial) ? { action: { label: globalThis.DuomuI18n?.t("ctx.undo") ?? "撤销", onClick: () => archiveRow(r, false) } } : undefined;
     (0, shared.toast)(archiveResultMessage(r, archived, result), !result.ok || result.note ? "attn" : "", undo);
     if (result.ok) {
       (0, shared.loadExternal)();
@@ -405,17 +405,17 @@ collieApp.register(function* (shared) {
   async function archiveProjectSessions(name, rows, { title } = {}) {
     const sessions = [...new Map(rows.filter((r) => r.key && r.session && !r.term).map((r) => [r.key, r])).values()];
     if (!sessions.length) {
-      (0, shared.toast)(globalThis.CollieI18n?.t("side.archiveProjectEmpty") ?? "项目中没有可归档的会话", "attn");
+      (0, shared.toast)(globalThis.DuomuI18n?.t("side.archiveProjectEmpty") ?? "项目中没有可归档的会话", "attn");
       return { results: [] };
     }
     const panes = sessions.filter(archiveClosesPane).length;
     const text = panes
-      ? (globalThis.CollieI18n?.t("side.archiveProjectClose", { n: sessions.length, panes }) ?? `将逐个归档 ${sessions.length} 个会话；${panes} 个 Codex 窗格会先关闭，正在运行的任务会被中断。`)
-      : (globalThis.CollieI18n?.t("side.archiveProjectText", { n: sessions.length }) ?? `将逐个归档 ${sessions.length} 个会话，并同步原生归档状态。`);
+      ? (globalThis.DuomuI18n?.t("side.archiveProjectClose", { n: sessions.length, panes }) ?? `将逐个归档 ${sessions.length} 个会话；${panes} 个 Codex 窗格会先关闭，正在运行的任务会被中断。`)
+      : (globalThis.DuomuI18n?.t("side.archiveProjectText", { n: sessions.length }) ?? `将逐个归档 ${sessions.length} 个会话，并同步原生归档状态。`);
     if (!await ask({
-      title: title ?? globalThis.CollieI18n?.t("side.archiveProjectTitle", { name }) ?? `归档项目「${name}」？`,
+      title: title ?? globalThis.DuomuI18n?.t("side.archiveProjectTitle", { name }) ?? `归档项目「${name}」？`,
       text,
-      ok: globalThis.CollieI18n?.t("side.archive") ?? "归档",
+      ok: globalThis.DuomuI18n?.t("side.archive") ?? "归档",
       warn: panes > 0,
     })) return { results: [] };
 
@@ -436,12 +436,12 @@ collieApp.register(function* (shared) {
     const archivedCount = results.filter(({ result }) => result.ok || result.partial).length;
     const formatIssue = ({ row, result }) => `${row.name || row.session}: ${archiveResultMessage(row, true, result)}`;
     const failures = results.filter(({ result }) => !result.ok).map(formatIssue);
-    if (refreshError) failures.push(globalThis.CollieI18n?.t("side.archiveProjectRefresh", { detail: refreshError }) ?? `列表刷新失败：${refreshError}`);
+    if (refreshError) failures.push(globalThis.DuomuI18n?.t("side.archiveProjectRefresh", { detail: refreshError }) ?? `列表刷新失败：${refreshError}`);
     if (failures.length) {
       await ask({
-        title: globalThis.CollieI18n?.t("side.archiveProjectIssuesTitle", { n: failures.length }) ?? `归档结果：${failures.length} 项需要处理`,
+        title: globalThis.DuomuI18n?.t("side.archiveProjectIssuesTitle", { n: failures.length }) ?? `归档结果：${failures.length} 项需要处理`,
         text: failures.join("\n"),
-        ok: globalThis.CollieI18n?.t("common.ok") ?? "确定",
+        ok: globalThis.DuomuI18n?.t("common.ok") ?? "确定",
       });
     }
     const noteGroups = new Map();
@@ -455,22 +455,22 @@ collieApp.register(function* (shared) {
       names.push(row.name || row.session);
     }
     const notes = [...noteGroups].map(([message, names]) => `${names.join(", ")}: ${message}`);
-    const opts = archivedCount ? { action: { label: globalThis.CollieI18n?.t("side.viewArchived") ?? "查看已归档", onClick: openArchivedSessions } } : undefined;
+    const opts = archivedCount ? { action: { label: globalThis.DuomuI18n?.t("side.viewArchived") ?? "查看已归档", onClick: openArchivedSessions } } : undefined;
     if (!failures.length && !notes.length) {
-      (0, shared.toast)(globalThis.CollieI18n?.t("side.archiveProjectDone", { n: archivedCount }) ?? `已归档 ${archivedCount} 个会话`, "", opts);
+      (0, shared.toast)(globalThis.DuomuI18n?.t("side.archiveProjectDone", { n: archivedCount }) ?? `已归档 ${archivedCount} 个会话`, "", opts);
     } else {
-      const summary = globalThis.CollieI18n?.t("side.archiveProjectSummary", { archived: archivedCount, total: sessions.length }) ?? `已在 Duomu 归档 ${archivedCount}/${sessions.length} 个会话`;
+      const summary = globalThis.DuomuI18n?.t("side.archiveProjectSummary", { archived: archivedCount, total: sessions.length }) ?? `已在 Duomu 归档 ${archivedCount}/${sessions.length} 个会话`;
       (0, shared.toast)(summary + (notes.length ? `. ${notes.join("; ")}` : ""), "attn", opts);
     }
     return { results };
   }
   async function closeTerm(r) {
-    if (!await ask({ title: globalThis.CollieI18n?.t("ctx.closeTermTitle", { name: r.term }) ?? `关闭终端「${r.term}」？`, text: globalThis.CollieI18n?.t("ctx.closeTermText") ?? "里面在跑的进程会被结束。", ok: globalThis.CollieI18n?.t("common.close") ?? "关闭", warn: true })) return;
+    if (!await ask({ title: globalThis.DuomuI18n?.t("ctx.closeTermTitle", { name: r.term }) ?? `关闭终端「${r.term}」？`, text: globalThis.DuomuI18n?.t("ctx.closeTermText") ?? "里面在跑的进程会被结束。", ok: globalThis.DuomuI18n?.t("common.close") ?? "关闭", warn: true })) return;
     await (0, shared.postPaneChecked)(r.id, (0, shared.paneURL)(r.id, "close"), {}, "close");
     shared.state = { ...shared.state, shells: shared.state.shells.filter((a) => a.pane_id !== r.id) };
     if (shared.store.get("last") === "#/p/" + encodeURIComponent(r.id)) shared.store.set("last", "#/collie");
     if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
     (0, shared.renderSessions)();
-    (0, shared.toast)(globalThis.CollieI18n?.t("ctx.closed") ?? "已关闭");
+    (0, shared.toast)(globalThis.DuomuI18n?.t("ctx.closed") ?? "已关闭");
   }
 });

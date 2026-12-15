@@ -110,7 +110,7 @@ function makeHarness(initialTimers = []) {
   ];
 
   const rows = initialTimers.map((t) => ({ dataset: { timerId: t.id }, classList: makeClassList() }));
-  const channelSelect = makeSelect([["", "Collie"], ["ext:chat:1", "示例群聊"]], "");
+  const channelSelect = makeSelect([["", "Duomu"], ["ext:chat:1", "示例群聊"]], "");
   let channelOptionsHTML = '<option value="ext:chat:1">示例群聊</option>';
   const form = {
     dataset: { mode: "weekdays" },
@@ -119,7 +119,7 @@ function makeHarness(initialTimers = []) {
     every_u: makeSelect([["m", "分钟"], ["h", "小时"], ["d", "天"]], "h"),
     at: { value: "2099-01-01T09:00" },
     text: { value: "" },
-    target: makeSelect([["", "Collie"], ["worker-a", "worker-a"]], ""),
+    target: makeSelect([["", "Duomu"], ["worker-a", "worker-a"]], ""),
     channel: channelSelect,
     closest: (q) => q === ".card" ? card : null,
     querySelector(q) {
@@ -167,7 +167,7 @@ function makeHarness(initialTimers = []) {
       closePick: () => {},
       pickOpen: null,
       convName: (id) => id,
-      collieExt: { timerChannels: () => channelOptionsHTML },
+      duomuExt: { timerChannels: () => channelOptionsHTML },
       autoData: { inbox: {} },
       $: (q) => q === "#timer-form" ? form : q === "#timer-form select[name=channel]" ? form.channel : null,
       $$: (q) => q === "#auto-body li.row[data-timer-id]" ? rows : q === "#auto-body li.row.is-editing" ? rows.filter((r) => r.classList.contains("is-editing")) : [],
@@ -211,14 +211,14 @@ test("timerSpec maps custom days and deduplicated sorted clocks without pollutin
   assert.equal(h.api.timerSpec(h.form).spec, "weekly mon 08:30");
 });
 
-test("editTimer preserves non-ext non-main threads while allowing ext threads to switch back to Collie", () => {
+test("editTimer preserves non-ext non-main threads while allowing ext threads to switch back to Duomu", () => {
   const timers = [
     { id: "m1", spec: "daily 08:00", text: "topic timer", thread: "chat:topic-x", target: "", enabled: true },
     { id: "m2", spec: "daily 09:00", text: "ext timer", thread: "ext:chat:1", target: "", enabled: true },
   ];
   const h = makeHarness(timers);
 
-  // Editing chat:topic-x keeps chat:topic-x when channel dropdown stays on Collie ("").
+  // Editing chat:topic-x keeps chat:topic-x when channel dropdown stays on Duomu ("").
   h.api.editTimer("m1");
   assert.equal(h.form.channel.value, "");
   assert.equal(h.api.timerSubmitThread(h.form), "chat:topic-x");
@@ -226,7 +226,7 @@ test("editTimer preserves non-ext non-main threads while allowing ext threads to
   h.form.channel.value = "ext:chat:1";
   assert.equal(h.api.timerSubmitThread(h.form), "ext:chat:1");
 
-  // Editing an ext channel and switching back to Collie ("") sends "" (so hub resets to chat:main).
+  // Editing an ext channel and switching back to Duomu ("") sends "" (so hub resets to chat:main).
   h.api.editTimer("m2");
   assert.equal(h.form.channel.value, "ext:chat:1");
   h.form.channel.value = "";
@@ -348,7 +348,7 @@ test("text-only edit submits only text and keeps ext channel across updateTimerC
   assert.equal(r.spec, "in 30m");
   assert.deepEqual(JSON.parse(JSON.stringify(h.api.timerUpdatePayload(h.form, r))), { text: "new reminder text", if_match: { text: "old reminder" } });
 
-  // Explicitly switching channel back to Collie sends thread: "".
+  // Explicitly switching channel back to Duomu sends thread: "".
   h.form.channel.value = "";
   assert.deepEqual(JSON.parse(JSON.stringify(h.api.timerUpdatePayload(h.form, r))),
     { text: "new reminder text", thread: "", if_match: { text: "old reminder", thread: "ext:larkx:oc_old" } });

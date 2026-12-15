@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get ICON_MORE() { return ICON_MORE; },
@@ -18,15 +18,15 @@ collieApp.register(function* (shared) {
 
   const ICON_STEPS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5"/><path d="M3.5 16l8.5 4.5 8.5-4.5"/></svg>`;
   const ICON_MORE = `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
-  const retryNoticeKind = (m) => window.collieWorkerTurns.retryKind(m);
-  const isRealUserTurn = (m) => window.collieWorkerTurns.isRealUserTurn(m);
-  const isTurnBoundary = (m) => window.collieWorkerTurns.isTurnBoundary(m);
+  const retryNoticeKind = (m) => window.duomuWorkerTurns.retryKind(m);
+  const isRealUserTurn = (m) => window.duomuWorkerTurns.isRealUserTurn(m);
+  const isTurnBoundary = (m) => window.duomuWorkerTurns.isTurnBoundary(m);
   function retryNoticeHTML(m, kind) {
     const full = String(m.text || "").replace(/\s+/g, " ").trim();
     const label = kind === "watchdog"
-      ? (globalThis.CollieI18n?.t("pane.retryWatchdog") ?? "长时间无响应，已自动打断并续跑")
-      : (globalThis.CollieI18n?.t("pane.retryResume") ?? "模型临时中断，已自动续跑");
-    return `<div class="retry-note" role="note" title="${(0, shared.esc)(full)}"><span class="retry-note-icon" aria-hidden="true">${collieIcons.svg("refresh-cw")}</span><span class="retry-note-text">${(0, shared.esc)(label)}</span></div>`;
+      ? (globalThis.DuomuI18n?.t("pane.retryWatchdog") ?? "长时间无响应，已自动打断并续跑")
+      : (globalThis.DuomuI18n?.t("pane.retryResume") ?? "模型临时中断，已自动续跑");
+    return `<div class="retry-note" role="note" title="${(0, shared.esc)(full)}"><span class="retry-note-icon" aria-hidden="true">${duomuIcons.svg("refresh-cw")}</span><span class="retry-note-text">${(0, shared.esc)(label)}</span></div>`;
   }
   function drawWorkerPlan(el, reset = false) {
     const panel = (0, shared.$)(el.id === "thread" ? "#pane-plan" : "#x-plan");
@@ -41,11 +41,11 @@ collieApp.register(function* (shared) {
 
   function planHTML(steps) {
     const marks = {
-      pending: ["○", globalThis.CollieI18n?.t("pane.plan.pending") ?? "待开始"],
-      in_progress: ["◉", globalThis.CollieI18n?.t("pane.plan.in_progress") ?? "进行中"],
-      completed: ["✓", globalThis.CollieI18n?.t("pane.plan.completed") ?? "已完成"],
-      skipped: ["–", globalThis.CollieI18n?.t("pane.plan.skipped") ?? "已跳过"],
-      failed: ["!", globalThis.CollieI18n?.t("pane.plan.failed") ?? "失败"],
+      pending: ["○", globalThis.DuomuI18n?.t("pane.plan.pending") ?? "待开始"],
+      in_progress: ["◉", globalThis.DuomuI18n?.t("pane.plan.in_progress") ?? "进行中"],
+      completed: ["✓", globalThis.DuomuI18n?.t("pane.plan.completed") ?? "已完成"],
+      skipped: ["–", globalThis.DuomuI18n?.t("pane.plan.skipped") ?? "已跳过"],
+      failed: ["!", globalThis.DuomuI18n?.t("pane.plan.failed") ?? "失败"],
     };
     const done = steps.filter((step) => step.status === "completed").length;
     const active = steps.find((step) => step.status === "in_progress");
@@ -53,10 +53,10 @@ collieApp.register(function* (shared) {
       const [mark, label] = marks[status] || marks.pending;
       return `<li class="${(0, shared.esc)(status)}"><span aria-label="${(0, shared.esc)(label)}" role="img" title="${(0, shared.esc)(label)}">${mark}</span>${(0, shared.esc)(text)}</li>`;
     });
-    return `<summary>${ICON_MORE}<strong>${(0, shared.esc)(globalThis.CollieI18n?.t("pane.planTitle") ?? "计划")}</strong><span class="worker-plan-count">${done} / ${steps.length}</span>${active ? `<span class="worker-plan-current">${(0, shared.esc)(active.text)}</span>` : ""}</summary><ol>${items.join("")}</ol>`;
+    return `<summary>${ICON_MORE}<strong>${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.planTitle") ?? "计划")}</strong><span class="worker-plan-count">${done} / ${steps.length}</span>${active ? `<span class="worker-plan-current">${(0, shared.esc)(active.text)}</span>` : ""}</summary><ol>${items.join("")}</ol>`;
   }
 
-  function drawThread(msgs, el = (0, shared.$)("#thread"), empty = globalThis.CollieI18n?.t("pane.emptyThread") ?? "还没有对话。发一条消息开始吧。") {
+  function drawThread(msgs, el = (0, shared.$)("#thread"), empty = globalThis.DuomuI18n?.t("pane.emptyThread") ?? "还没有对话。发一条消息开始吧。") {
     // Keep a live transcript redraw from replacing the DOM under an active
     // selection; the quote module flushes it once the selection ends.
     if (typeof shared.selectionWithin === "function" && (0, shared.selectionWithin)(el)) {
@@ -70,7 +70,7 @@ collieApp.register(function* (shared) {
     const was = rest ? !!rest.atBottom : (el._fresh || (0, shared.nearBottom)(el) || !el.childElementCount);
     if (msgs.length) el._fresh = false;
     const w = el.id === "thread" && (0, shared.workerAtPane)(shared.current);
-    const worker = (w || el._historyWorker) && window.collieWorkerTurns;
+    const worker = (w || el._historyWorker) && window.duomuWorkerTurns;
     const shift = el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
     const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) =>
       shift ? d.dataset.i.replace(/\d+$/, (i) => +i + shift) : d.dataset.i));
@@ -127,9 +127,9 @@ collieApp.register(function* (shared) {
             if (group.active) {
               html += `<div class="worker-turn worker-turn-active"><div class="turn-body">${body}</div></div>`;
             } else {
-              const label = group.ms ? (globalThis.CollieI18n?.t("pane.workedFor", { dur: (0, shared.took)(group.ms) }) ?? `已工作 ${(0, shared.took)(group.ms)}`) : (globalThis.CollieI18n?.t("pane.worked") ?? "已工作");
-              const count = group.steps ? ` · ${globalThis.CollieI18n?.t("pane.stepsCount", { n: group.steps }) ?? `${group.steps} 个步骤`}` : "";
-              const failures = group.failures.length ? ` · ${globalThis.CollieI18n?.t("pane.failuresCount", { n: group.failures.length }) ?? `${group.failures.length} 个失败`}` : "";
+              const label = group.ms ? (globalThis.DuomuI18n?.t("pane.workedFor", { dur: (0, shared.took)(group.ms) }) ?? `已工作 ${(0, shared.took)(group.ms)}`) : (globalThis.DuomuI18n?.t("pane.worked") ?? "已工作");
+              const count = group.steps ? ` · ${globalThis.DuomuI18n?.t("pane.stepsCount", { n: group.steps }) ?? `${group.steps} 个步骤`}` : "";
+              const failures = group.failures.length ? ` · ${globalThis.DuomuI18n?.t("pane.failuresCount", { n: group.failures.length }) ?? `${group.failures.length} 个失败`}` : "";
               html += `<details class="turn worker-turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span>${(0, shared.esc)(label + count + failures)}</span>${ICON_MORE}</summary><div class="turn-body">${body}</div></details>`;
             }
             cut();
@@ -149,7 +149,7 @@ collieApp.register(function* (shared) {
         const turn = top && turns.get(i);
         if (turn) {
           const key = "turn" + i, body = walk(turn[0], false).join("");
-          html += `<details class="turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span class="n">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.workedFor", { dur: (0, shared.took)(turn[1]) }) ?? `已工作 ${(0, shared.took)(turn[1])}`)}</span>${ICON_MORE}</summary>
+          html += `<details class="turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span class="n">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.workedFor", { dur: (0, shared.took)(turn[1]) }) ?? `已工作 ${(0, shared.took)(turn[1])}`)}</span>${ICON_MORE}</summary>
             <div class="turn-body">${body}</div></details>`;
           cut();
           continue;
@@ -163,7 +163,7 @@ collieApp.register(function* (shared) {
         }
         if (m.kind === "compaction") {
           const key = "compact" + i;
-          html += `<details class="turn compaction" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${(0, shared.esc)(globalThis.CollieI18n?.t("pane.compacted") ?? "上下文已压缩 · 查看摘要")}${ICON_MORE}</summary>
+          html += `<details class="turn compaction" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.compacted") ?? "上下文已压缩 · 查看摘要")}${ICON_MORE}</summary>
             <div class="turn-body"><div class="msg assistant session-markdown">${(0, shared.md)(m.text, { session: true, rich: true })}</div></div></details>`;
           cut();
           i++;
@@ -180,7 +180,7 @@ collieApp.register(function* (shared) {
           const row = (t, k) => {
             const cls = t.error ? "err" : (pending(t) ? "pending" : "");
             return `<details class="tool ${cls}" data-i="${k}" ${open.has(String(k)) ? "open" : ""}>`
-              + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? `<span class="worker-tool-error">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.wstate.failed") ?? "失败")}</span>` : ""}</summary>`
+              + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? `<span class="worker-tool-error">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败")}</span>` : ""}</summary>`
               + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (worker ? worker.toolLinks(t, k) : "") + `</details>`;
           };
           // The adjacent running step already has its own visible live card.
@@ -192,7 +192,7 @@ collieApp.register(function* (shared) {
           }
           if (live) run.push(msgs[i]);
           const key = "run" + start;
-          const names = [...new Set(run.map((t) => t.name))].slice(0, 4).join(globalThis.CollieI18n?.isEn?.() ? ", " : "、");
+          const names = [...new Set(run.map((t) => t.name))].slice(0, 4).join(globalThis.DuomuI18n?.isEn?.() ? ", " : "、");
           let runningIndex, failureIndex, errs = 0;
           run.forEach((t, k) => {
             if (pending(t)) runningIndex = k;
@@ -200,7 +200,7 @@ collieApp.register(function* (shared) {
           });
           const featured = runningIndex ?? failureIndex ?? run.length - 1;
           html += `<div class="tools"><details class="toolrun" data-i="${key}" ${open.has(key) ? "open" : ""}>
-            <summary><span class="n">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.stepsCount", { n: run.length }) ?? `${run.length} 个步骤`)}</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.errsCount", { n: errs }) ?? `${errs} 个出错`)}</b>` : ""}</span></summary>
+            <summary><span class="n">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.stepsCount", { n: run.length }) ?? `${run.length} 个步骤`)}</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.errsCount", { n: errs }) ?? `${errs} 个出错`)}</b>` : ""}</span></summary>
             <div class="toolrun-body">${run.map((t, k) => k === featured ? "" : row(t, start + k)).join("")}</div>
           </details>${live ? "" : row(run[featured], start + featured)}</div>`;
           cut();
@@ -228,28 +228,28 @@ collieApp.register(function* (shared) {
             + (opts ? `<div class="opts">${opts}</div>` : "")
             + (m.output ? `<div class="answer">${(0, shared.esc)(m.output)}</div>`
               : open && !box ? (el.id === "x-thread" && /^cd-/.test(shared.extCur || "")
-                ? `<div class="where"><button type="button" class="btn small" data-act="ask-reveal">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.askRevealBtn") ?? "去 Claude 桌面版回答")}</button><span>${(0, shared.esc)(globalThis.CollieI18n?.t("pane.askRevealNote") ?? "这个对话框只能在电脑上答")}</span></div>`
-                : el.id === "thread" ? "" : `<div class="where">${(0, shared.esc)(globalThis.CollieI18n?.t("pane.askOnComputer") ?? "在电脑上的会话里回答")}</div>`) : "")
+                ? `<div class="where"><button type="button" class="btn small" data-act="ask-reveal">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.askRevealBtn") ?? "去 Claude 桌面版回答")}</button><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.askRevealNote") ?? "这个对话框只能在电脑上答")}</span></div>`
+                : el.id === "thread" ? "" : `<div class="where">${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.askOnComputer") ?? "在电脑上的会话里回答")}</div>`) : "")
             + `</div>`;
           cut();
           appendReceipt(i);
           i++;
           continue;
         }
-        const instruction = top && worker && m.kind === "user" && window.collieWorkerInstructions?.parse(m.text);
+        const instruction = top && worker && m.kind === "user" && window.duomuWorkerInstructions?.parse(m.text);
         if (instruction) {
           const key = "instruction" + i;
-          html += window.collieWorkerInstructions.html(instruction, key, open.has(key));
+          html += window.duomuWorkerInstructions.html(instruction, key, open.has(key));
           cut();
           i++;
           continue;
         }
-        const heartbeat = m.kind === "assistant" && typeof window !== "undefined" && window.collieHeartbeat?.parse(m.text);
+        const heartbeat = m.kind === "assistant" && typeof window !== "undefined" && window.duomuHeartbeat?.parse(m.text);
         if (heartbeat) {
           const key = "hb" + i;
           const renderMarkdown = (text) => (0, shared.md)(text, { session: top, rich: true });
           const finalAnswer = top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : "";
-          html += `<div class="msg assistant${top ? " session-markdown" : ""}${finalAnswer}">${window.collieHeartbeat.html(heartbeat, key, open.has(key), renderMarkdown)}</div>`;
+          html += `<div class="msg assistant${top ? " session-markdown" : ""}${finalAnswer}">${window.duomuHeartbeat.html(heartbeat, key, open.has(key), renderMarkdown)}</div>`;
           cut();
           appendReceipt(i);
           i++;
@@ -280,7 +280,7 @@ collieApp.register(function* (shared) {
     const blocks = walk(msgs.length, true);
     const earlier = el._earlier;
     if (earlier?.loading) {
-      blocks.unshift(`<div class="earlier-row">${(0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`);
+      blocks.unshift(`<div class="earlier-row">${(0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`);
       blockMessages.unshift(null);
     }
     const sig = blocks.join("");
@@ -349,14 +349,14 @@ collieApp.register(function* (shared) {
     const el = (0, shared.$)("#thread");
     const was = (0, shared.nearBottom)(el) || !el.childElementCount;
     const v = (0, shared.find)(shared.current);
-    const note = v && v.is_agent ? (0, shared.esc)(globalThis.CollieI18n?.t("pane.fallbackAgent", { kind: shared.KIND_LABEL[v.kind] || v.kind }) ?? `${shared.KIND_LABEL[v.kind] || v.kind} 还没有可读取的会话记录，先显示终端输出`) : (0, shared.esc)(globalThis.CollieI18n?.t("pane.fallbackShell") ?? "普通终端，这里显示终端输出");
+    const note = v && v.is_agent ? (0, shared.esc)(globalThis.DuomuI18n?.t("pane.fallbackAgent", { kind: shared.KIND_LABEL[v.kind] || v.kind }) ?? `${shared.KIND_LABEL[v.kind] || v.kind} 还没有可读取的会话记录，先显示终端输出`) : (0, shared.esc)(globalThis.DuomuI18n?.t("pane.fallbackShell") ?? "普通终端，这里显示终端输出");
     el.innerHTML = `<div class="fallback-note">${note}</div><pre class="termcard">${(0, shared.esc)((0, shared.cleanLog)(text))}</pre>`;
     (0, shared.stick)(el, was);
   }
 
   function syncWorkerStep(step, live) {
     const clock = step?.querySelector("[data-turn-at]");
-    if (clock) window.collieWorkerTurns.tick(clock);
+    if (clock) window.duomuWorkerTurns.tick(clock);
     const tail = step?.querySelector("[data-turn-tail]");
     const text = live?.status === "working" ? live.tail || "" : "";
     if (tail) {
@@ -383,7 +383,7 @@ collieApp.register(function* (shared) {
       html = askHTML(l.approval, v ? (0, shared.title)(v) : "agent", l.approval_sig);
     }
     for (const text of l.queued || []) {
-      html += `<div class="queued-message"><div class="msg user sending">${(0, shared.userText)(text)}</div>${window.collieDeliveryReceipts.status("queued")}</div>`;
+      html += `<div class="queued-message"><div class="msg user sending">${(0, shared.userText)(text)}</div>${window.duomuDeliveryReceipts.status("queued")}</div>`;
     }
     // Live updates arrive every second (the agent's clock ticks); redrawing
     // an unchanged card would make it jump. One that changes (the cursor
@@ -501,7 +501,7 @@ collieApp.register(function* (shared) {
     }
     // No question: a dialog heads itself with its title ("Update available").
     const head = blocks.findIndex((b) => !b.code && !isDialogToolOutputBlock(b));
-    if (head < 0) return { q: globalThis.CollieI18n?.t("pane.askDefaultQ") ?? "要继续吗？", blocks };
+    if (head < 0) return { q: globalThis.DuomuI18n?.t("pane.askDefaultQ") ?? "要继续吗？", blocks };
     return { q: blocks[head].text, blocks: blocks.filter((_, k) => k !== head) };
   }
 
@@ -513,16 +513,16 @@ collieApp.register(function* (shared) {
     const needsSignature = !sig && a.choices?.length;
     const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, shared.current));
     return `<div class="ask" data-sig="${(0, shared.esc)(sig || "")}">
-      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
-        <button data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.CollieI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.CollieI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
+        <button data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.DuomuI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.DuomuI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${(0, shared.approvalMarkHTML)(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
       ${(0, shared.approvalPreviewHTML)(a)}
       ${shared.showRaw ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
       ${a.terminal_only ? "" : choices.length ? (0, shared.approvalChoicesHTML)(a, choices) + `
-        <div class="ask-keys"><button data-k="esc">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
-      : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
-      : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}
+        <div class="ask-keys"><button data-k="esc">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEsc") ?? "Esc 取消")}</button></div>`
+      : needsSignature ? `<div class="ask-keys" role="status">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askChecking") ?? "正在核对选项…")}</div>`
+      : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askEnter") ?? "确认 ↵")}</button></div>`}
     </div>`;
   }
 
@@ -566,6 +566,6 @@ collieApp.register(function* (shared) {
   // It runs on escaped text, so it never meets a raw quote or tag.
   const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8}(?![\w\/])|(?:~\/|\/(?!\/)(?=[\w.\-+@%~]))(?:[\w.\-+@%~]+\/)*(?![\w.\-+@%~\/]))/g;
 
-  const { detectCodeLang, highlightCode, splitHighlightedLines, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(shared.esc);
+  const { detectCodeLang, highlightCode, splitHighlightedLines, HL_MAX_BYTES, HL_MAX_LINES } = window.duomuHighlight.createHighlighter(shared.esc);
 
 });

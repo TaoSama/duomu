@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 const context = {};
 vm.runInNewContext(readFileSync(new URL("../../web/search-task-query.js", import.meta.url), "utf8"), context);
-const { parse, bucket, matches } = context.collieSearchTaskQuery;
+const { parse, bucket, matches } = context.duomuSearchTaskQuery;
 
 test("task status prefixes are separated from the remaining task query", () => {
   for (const [raw, status] of [

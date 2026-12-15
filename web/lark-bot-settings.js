@@ -1,5 +1,5 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const path = "#/auto/hooks/ext/lark-bot";
   const href = (id) => id ? path + "/" + encodeURIComponent(id) : path;
   const nameOf = (bot) => bot.name || bot.account || tx("bot.defaultName", "飞书机器人");
@@ -16,7 +16,7 @@
 
   function page(v, machines, qr, convs, state, ui) {
     const { esc, ico, pageHead, extIcon, st, machineName, machine, machineNote, proxy, notes, logs, management, actionsHTML, updateBarHTML } = ui;
-    const m = globalThis.CollieI18n?.localizeExtManifest?.(v.manifest) || v.manifest;
+    const m = globalThis.DuomuI18n?.localizeExtManifest?.(v.manifest) || v.manifest;
     const bots = v.status?.bots || [], requested = state.botID;
     const selected = bots.find((b) => b.id === requested) || bots[0];
     const openDetail = !!requested && selected?.id === requested;
@@ -111,7 +111,7 @@
       <button type="button" class="btn" data-bot-method="manual" aria-pressed="${manual}">${tx("bot.wizardManualTab", "手填已有应用")}</button></div>`;
     const fields = manual
       ? `<label>${tx("bot.wizardAppId", "飞书 App ID")}<input name="app_id" value="${esc(w.config.app_id)}" required autocomplete="off" spellcheck="false"><small>${tx("bot.wizardAppIdHint", "下一步输入 App Secret。已有应用需开启机器人能力和消息事件。")}</small></label>`
-      : `<label>${tx("bot.profileName", "机器人名称")}<input name="signup_name" maxlength="64" value="${esc(w.config.signup_name)}" autocomplete="off"><small>${tx("bot.wizardNameHint", "预填到飞书扫码确认页，可留空。")}</small></label>${collieExt.signupAvatarField(w.config.signup_avatar, { preview: state.signupAvatarPreview })}`;
+      : `<label>${tx("bot.profileName", "机器人名称")}<input name="signup_name" maxlength="64" value="${esc(w.config.signup_name)}" autocomplete="off"><small>${tx("bot.wizardNameHint", "预填到飞书扫码确认页，可留空。")}</small></label>${duomuExt.signupAvatarField(w.config.signup_avatar, { preview: state.signupAvatarPreview })}`;
     const form = `<form data-bot-wizard-form>
       <div class="sheet-body form">${knownApp
         ? `<p class="ext-desc">${tx("bot.wizardKnownApp", "使用原有应用重新连接。")}<code>${esc(w.config.app_id)}</code></p>`
@@ -124,5 +124,5 @@
     </dialog>`;
   }
 
-  window.collieLarkBotSettings = { href, nameOf, modeOf, page };
+  window.duomuLarkBotSettings = { href, nameOf, modeOf, page };
 })();

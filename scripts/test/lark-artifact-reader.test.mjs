@@ -533,7 +533,7 @@ test("reader tabs and embedded sheets use the inbox's Feishu document icons", as
     const doc = view.docHTML({ key: "d", title: "文档", format: "xml", kind: "docx", response: docResponse() });
     assert.match(doc, /class="lk-embed-ico"><svg class="lark-doc-icon" data-doc-icon="sheet"/);
   } finally {
-    delete globalThis.collieLarkDocIcons;
+    delete globalThis.duomuLarkDocIcons;
     delete globalThis.window;
   }
 });

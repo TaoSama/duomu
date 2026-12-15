@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — Lark Docs comments & GitHub Inbox. */
+/* Duomu i18n dictionary — Lark Docs comments & GitHub Inbox. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   I.add({
@@ -10,8 +10,8 @@
     "doc.hintDirect": ["本人身份 · 发送前确认", "As yourself · confirm before sending"],
     "doc.phAi": ["给 AI 的回复要求（选填）", "Instructions for AI reply (optional)"],
     "doc.hintAi": ["使用当前评论和批注原文", "Uses current comment and quoted text"],
-    "doc.phCollie": ["交办要求（选填）", "Task instructions (optional)"],
-    "doc.hintCollie": ["附上你选择的评论和来源", "Includes selected comment and doc link"],
+    "doc.phDuomu": ["交办要求（选填）", "Task instructions (optional)"],
+    "doc.hintDuomu": ["附上你选择的评论和来源", "Includes selected comment and doc link"],
     "doc.stAccountMismatch": ["扫码账号已变更，请重新打开文档。", "Signed-in account changed—reopen the document."],
     "doc.stPermission": ["当前账号无权读取完整评论", "Current account lacks permission to read full comments"],
     "doc.stMissing": ["文档或评论已不可用", "Document or comment is no longer available"],
@@ -83,16 +83,16 @@
     "doc.confirmSend": ["确认发送", "Send"],
     "doc.replyRefreshFailed": ["回复已发送，请稍后刷新查看。", "Reply sent—refresh shortly to view."],
     "doc.sourceFeishu": ["飞书来源", "Feishu link"],
-    "doc.confirmHandoffTitle": ["确认交办给 Collie", "Confirm handoff to Collie"],
+    "doc.confirmHandoffTitle": ["确认交办给 Duomu", "Confirm handoff to Duomu"],
     "doc.confirmHandoff": ["确认交办", "Hand off"],
-    "doc.openCollie": ["打开 Collie", "Open Collie"],
-    "doc.handedOff": ["已交办给 Collie", "Handed off to Collie"],
+    "doc.openDuomu": ["打开 Duomu", "Open Duomu"],
+    "doc.handedOff": ["已交办给 Duomu", "Handed off to Duomu"],
     "doc.aiHandleDoc": ["处理这个文档", "Handle this document"],
     "doc.aiAutoAria": ["自动回评文档评论", "Auto-reply to doc comments"],
     "doc.aiHandleDesc": ["监控新评论与回复，自动处理并保存文档上下文", "Watches new comments & replies and saves doc context"],
     "doc.aiFullTrigger": ["忽略 {trigger} 开头（全量触发）", "Ignore {trigger} prefix (trigger on all)"],
     "doc.aiFullDesc": ["打开后，符合「谁能唤起」的新评论和回复会直接交办。仍可用 {trigger} &lt;alias&gt; 指定专属 agent，AI 自己的回复会被过滤。", "Routes all matching comments & replies directly. Still supports {trigger} &lt;alias&gt;; AI's own replies are ignored."],
-    "doc.aiCollieDesc": ["由 Collie 处理并回复原评论串", "Collie handles and replies in the thread"],
+    "doc.aiDuomuDesc": ["由 Duomu 处理并回复原评论串", "Duomu handles and replies in the thread"],
     "doc.aiSent": ["AI 已回发", "AI replied"],
     "doc.aiUncertain": ["AI 回评待确认", "AI reply unconfirmed"],
     "doc.aiFailed": ["AI 回评失败", "AI reply failed"],
@@ -160,13 +160,13 @@
     "gh.moveToMe": ["移回需要我", "Move to Needs me"],
     "gh.moveToFyi": ["移回知道即可", "Move to FYI"],
     "gh.doneBarText": ["已在 Duomu 标为已处理，GitHub 状态保持原样", "Marked done in Duomu; GitHub state unchanged"],
-    "gh.hintCollie": ["附带链接、状态和最近动态 · 只发给 Collie", "Includes link, status, and recent activity · sent only to Collie"],
+    "gh.hintDuomu": ["附带链接、状态和最近动态 · 只发给 Duomu", "Includes link, status, and recent activity · sent only to Duomu"],
     "gh.hintComment": ["以你本人身份评论到 {ref}，仓库可见的人都能看到", "Comments on {ref} as yourself—visible to anyone with repo access"],
     "gh.taskAria": ["派活说明", "Task instructions"],
-    "gh.taskPh": ["写派活说明…", "Write instructions for Collie…"],
+    "gh.taskPh": ["写派活说明…", "Write instructions for Duomu…"],
     "gh.commentAria": ["写评论", "Write comment"],
     "gh.pickItemTitle": ["选一条事项", "Select an item"],
-    "gh.pickItemSub": ["查看为什么需要你、PR 和 CI 状态，或发给 Collie", "See why it needs you, PR & CI status, or hand off to Collie"],
+    "gh.pickItemSub": ["查看为什么需要你、PR 和 CI 状态，或发给 Duomu", "See why it needs you, PR & CI status, or hand off to Duomu"],
     "gh.backList": ["返回列表", "Back to list"],
     "gh.openOnGh": ["在 GitHub 打开", "Open on GitHub"],
     "gh.removeRepoAria": ["移除 {repo}", "Remove {repo}"],

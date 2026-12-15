@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   const STATUS_RANK = { blocked: 0, working: 1, idle: 2, ended: 3 };
   yield {
@@ -177,7 +177,7 @@ collieApp.register(function* (shared) {
   }
   async function legacyFiles(dir = "") {
     const scope = routerScope(), cleanDir = String(dir).replace(/^\/+|\/+$/g, "");
-    if (!scope.root) throw new Error(globalThis.CollieI18n?.t("mention.oldRoot") ?? "节点版本较旧，且未读到主会话目录");
+    if (!scope.root) throw new Error(globalThis.DuomuI18n?.t("mention.oldRoot") ?? "节点版本较旧，且未读到主会话目录");
     const root = scope.root.replace(/\/+$/, ""), target = cleanDir ? root + "/" + cleanDir : root;
     const params = new URLSearchParams({ path: target });
     if (scope.machine) params.set("machine", scope.machine);

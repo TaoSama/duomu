@@ -1,4 +1,4 @@
-globalThis.collieSearchTaskQuery = (() => {
+globalThis.duomuSearchTaskQuery = (() => {
   "use strict";
 
   const FILTER = { BLOCKED: "blocked", ACTIVE: "active", ENDED: "ended", HISTORY: "history" };

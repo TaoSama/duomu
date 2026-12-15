@@ -53,8 +53,8 @@ function loadAlerts(options = {}) {
     console,
     Date,
     Promise,
-    CollieI18n: { getLang: () => options.lang ?? "zh" },
-    collieApp: { register: (gen) => { iterator = gen(shared); } },
+    DuomuI18n: { getLang: () => options.lang ?? "zh" },
+    duomuApp: { register: (gen) => { iterator = gen(shared); } },
   };
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox);

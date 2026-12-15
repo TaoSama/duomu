@@ -10,10 +10,10 @@ const mdContext = vm.createContext({ window: {}, URL, console });
 for (const file of ["icons.js", "markdown.js", "rich-content.js", "highlight.js", "clipboard-rich.js"]) {
   vm.runInContext(read("web/" + file), mdContext);
 }
-const { createRenderer, esc } = mdContext.window.collieMarkdown;
-const highlighter = mdContext.window.collieHighlight.createHighlighter(esc);
+const { createRenderer, esc } = mdContext.window.duomuMarkdown;
+const highlighter = mdContext.window.duomuHighlight.createHighlighter(esc);
 const md = createRenderer({ ...highlighter });
-const clipboard = mdContext.collieClipboard;
+const clipboard = mdContext.duomuClipboard;
 
 const REPRESENTATIVE = [
   "**加粗文本**",
@@ -65,7 +65,7 @@ class BlobStub {
 test("buildClipboardPayload wraps each flavour in a typed Blob", () => {
   const context = vm.createContext({ console, Blob: BlobStub });
   vm.runInContext(read("web/clipboard-rich.js"), context);
-  const payload = context.collieClipboard.buildClipboardPayload("raw", "<p>rich</p>");
+  const payload = context.duomuClipboard.buildClipboardPayload("raw", "<p>rich</p>");
   assert.equal(payload["text/plain"].type, "text/plain");
   assert.equal(payload["text/plain"].parts[0], "raw");
   assert.equal(payload["text/html"].type, "text/html");
@@ -164,7 +164,7 @@ test("secure context writes one ClipboardItem carrying both typed Blobs", async 
     navigator: { clipboard: { write: async (items) => writeCalls.push(items) } },
   });
   const html = "<p>**not markdown**</p>";
-  const ok = await context.collieClipboard.copyRich("raw **md**", html);
+  const ok = await context.duomuClipboard.copyRich("raw **md**", html);
   assert.equal(ok, true);
   assert.equal(writeCalls.length, 1);
   assert.equal(received.length, 1);
@@ -186,7 +186,7 @@ test("ClipboardItem write failure falls through to the selection copy", async ()
     navigator: { clipboard: { write: async () => { throw new Error("not allowed"); } } },
     document: dom.doc,
   });
-  const ok = await context.collieClipboard.copyRich("raw", "<p>rich</p>");
+  const ok = await context.duomuClipboard.copyRich("raw", "<p>rich</p>");
   assert.equal(ok, true);
   assert.deepEqual(dom.execCalls, ["copy"]);
   const box = dom.created[0];
@@ -211,7 +211,7 @@ test("without ClipboardItem the contenteditable execCommand path succeeds", asyn
     navigator: { clipboard: { write: async () => {} } },
     document: dom.doc,
   });
-  const ok = await context.collieClipboard.copyRich("raw markdown", "<strong>rich</strong>");
+  const ok = await context.duomuClipboard.copyRich("raw markdown", "<strong>rich</strong>");
   assert.equal(ok, true);
   assert.deepEqual(dom.execCalls, ["copy"]);
   assert.equal(dom.created.length, 1);
@@ -226,7 +226,7 @@ test("a failed rich selection falls back to the textarea and writes plain text",
     window: { isSecureContext: false },
     document: dom.doc,
   });
-  const ok = await context.collieClipboard.copyRich("plain **source**", "<p>rich</p>");
+  const ok = await context.duomuClipboard.copyRich("plain **source**", "<p>rich</p>");
   assert.equal(ok, true);
   assert.deepEqual(dom.execCalls, ["copy", "copy"]);
   assert.equal(dom.created.length, 2);
@@ -247,7 +247,7 @@ test("a throwing selection copy is caught and still reaches the textarea fallbac
     return true;
   } });
   const context = loadCopyRich({ window: {}, document: dom.doc });
-  const ok = await context.collieClipboard.copyRich("raw", "<p>x</p>");
+  const ok = await context.duomuClipboard.copyRich("raw", "<p>x</p>");
   assert.equal(ok, true);
   assert.equal(dom.created[1].tagName, "TEXTAREA");
   assert.equal(dom.created[1].value, "raw");
@@ -258,7 +258,7 @@ test("missing selection API skips the rich tier and uses the textarea", async ()
   const dom = makeDocument();
   dom.doc.getSelection = null;
   const context = loadCopyRich({ window: {}, document: dom.doc });
-  const ok = await context.collieClipboard.copyRich("raw", "<p>rich</p>");
+  const ok = await context.duomuClipboard.copyRich("raw", "<p>rich</p>");
   assert.equal(ok, true);
   assert.equal(dom.created.length, 1);
   assert.equal(dom.created[0].tagName, "TEXTAREA");
@@ -268,14 +268,14 @@ test("missing selection API skips the rich tier and uses the textarea", async ()
 test("every path failing reports false instead of throwing", async () => {
   const dom = makeDocument({ execCommand: () => false });
   const context = loadCopyRich({ window: { isSecureContext: false }, document: dom.doc });
-  const ok = await context.collieClipboard.copyRich("raw", "<p>rich</p>");
+  const ok = await context.duomuClipboard.copyRich("raw", "<p>rich</p>");
   assert.equal(ok, false);
   assert.equal(dom.created.length, 2);
 });
 
 test("a runtime without any clipboard surface reports false", async () => {
   const context = loadCopyRich({ window: {} });
-  assert.equal(await context.collieClipboard.copyRich("raw", "<p>rich</p>"), false);
+  assert.equal(await context.duomuClipboard.copyRich("raw", "<p>rich</p>"), false);
 });
 
 // ---- Wiring: the message copy button feeds the renderer into copyRich --------
@@ -283,7 +283,7 @@ function loadActions(shared, stubs = {}) {
   const clickHandlers = [];
   const context = vm.createContext({
     console,
-    collieApp: { register(fn) {
+    duomuApp: { register(fn) {
       const module = fn(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
       module.next();
@@ -319,7 +319,7 @@ test("the data-copy handler renders with the row worker links and calls copyRich
     drawFeedback() {},
   };
   const { handler } = loadActions(shared, {
-    collieClipboard: { copyRich: async (text, html) => { copyRichCalls.push([text, html]); return true; } },
+    duomuClipboard: { copyRich: async (text, html) => { copyRichCalls.push([text, html]); return true; } },
   });
   await handler(copyEvent());
   assert.equal(mdCalls.length, 1);
@@ -344,7 +344,7 @@ test("a false copyRich result shows the failure toast", async () => {
     toast: (message) => toasts.push(message),
     drawFeedback() {},
   };
-  const { handler } = loadActions(shared, { collieClipboard: { copyRich: async () => false } });
+  const { handler } = loadActions(shared, { duomuClipboard: { copyRich: async () => false } });
   await handler(copyEvent());
   assert.equal(toasts.length, 1);
   assert.match(toasts[0], /失败|Fail/i);
@@ -380,7 +380,7 @@ test("a renderer exception falls back to copyText", async () => {
     drawFeedback() {},
   };
   const { handler } = loadActions(shared, {
-    collieClipboard: { copyRich: async () => true },
+    duomuClipboard: { copyRich: async () => true },
     window: { isSecureContext: true },
     navigator: { clipboard: { writeText: async (text) => copied.push(text) } },
   });
@@ -441,7 +441,7 @@ test("cleanRichHtml strips a fake DOMParser body and falls back on failure", () 
   const ctx = vm.createContext({ console: quietConsole, DOMParser: FakeParser });
   vm.runInContext(read("web/clipboard-rich.js"), ctx);
   const raw = "<div><span class=md-code-acts>x</span><pre data-code-full hidden>f</pre></div>";
-  assert.equal(ctx.collieClipboard.cleanRichHtml(raw), "<pre data-code-full>full</pre>");
+  assert.equal(ctx.duomuClipboard.cleanRichHtml(raw), "<pre data-code-full>full</pre>");
   assert.deepEqual(received, [raw, "text/html"]);
   assert.equal(acts.removed, true);
   assert.deepEqual(full.attrs, ["hidden"]);
@@ -450,12 +450,12 @@ test("cleanRichHtml strips a fake DOMParser body and falls back on failure", () 
   const warn = [];
   const failCtx = vm.createContext({ console: { ...quietConsole, warn: (...a) => warn.push(a) }, DOMParser: BoomParser });
   vm.runInContext(read("web/clipboard-rich.js"), failCtx);
-  assert.equal(failCtx.collieClipboard.cleanRichHtml(raw), raw);
+  assert.equal(failCtx.duomuClipboard.cleanRichHtml(raw), raw);
   assert.equal(warn.length, 1);
 
   const noParser = vm.createContext({ console: quietConsole });
   vm.runInContext(read("web/clipboard-rich.js"), noParser);
-  assert.equal(noParser.collieClipboard.cleanRichHtml(raw), raw);
+  assert.equal(noParser.duomuClipboard.cleanRichHtml(raw), raw);
 });
 
 test("copyRich uses cleaned html in the ClipboardItem and selection tiers", async () => {
@@ -469,7 +469,7 @@ test("copyRich uses cleaned html in the ClipboardItem and selection tiers", asyn
     navigator: { clipboard: { write: async () => {} } },
     DOMParser: class { parseFromString() { return { body }; } },
   });
-  assert.equal(await ctx.collieClipboard.copyRich("raw md", "<pre data-code-preview>p</pre>"), true);
+  assert.equal(await ctx.duomuClipboard.copyRich("raw md", "<pre data-code-preview>p</pre>"), true);
   assert.equal(preview.removed, true);
   assert.equal(received[0]["text/html"].parts[0], '<meta charset="utf-8"><pre data-code-full>full code</pre>');
   assert.equal(received[0]["text/plain"].parts[0], "raw md");
@@ -479,7 +479,7 @@ test("copyRich uses cleaned html in the ClipboardItem and selection tiers", asyn
   selBody.innerHTML = "<p>clean</p>";
   const selCtx = loadCopyRich({ window: {}, document: dom.doc,
     DOMParser: class { parseFromString() { return { body: selBody }; } } });
-  assert.equal(await selCtx.collieClipboard.copyRich("raw", "<p>dirty</p>"), true);
+  assert.equal(await selCtx.duomuClipboard.copyRich("raw", "<p>dirty</p>"), true);
   assert.equal(dom.created[0].innerHTML, "<p>clean</p>");
   assert.equal(dom.doc.lastCopyData["text/html"], '<meta charset="utf-8"><p>clean</p>');
 });
@@ -572,7 +572,7 @@ test("stripForClipboard falls back to the global document when ownerDocument is 
   const context = loadCopyRich({ document: dom.doc });
   const card = makeRichCard({ sourceText: "sequenceDiagram\nA->>B: hi" });
   const root = makeCardRoot(card, null);
-  context.collieClipboard.stripForClipboard(root);
+  context.duomuClipboard.stripForClipboard(root);
   assert.equal(dom.created.length, 1);
   assert.equal(dom.created[0].textContent, "sequenceDiagram\nA->>B: hi");
   assert.equal(card.appended[0], dom.created[0]);

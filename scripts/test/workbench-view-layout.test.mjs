@@ -20,8 +20,8 @@ test("workbench view renders a plain-text summary before sections and displays v
     { kind: "text", label: "传感器", value: "离线", tone: "bad" },
     { kind: "text", label: "旧扩展", value: "就绪" }] };
   let payload = { version: 1, summary: "<b>今日概况</b>", updated_at: "2026-11-30T12:41:00+08:00", sections: [section] };
-  const wb = context.window.collieWorkbenchViews.mount({
-    esc: context.window.collieMarkdown.esc,
+  const wb = context.window.duomuWorkbenchViews.mount({
+    esc: context.window.duomuMarkdown.esc,
     async api() { return { state: "ready", view: payload }; },
   });
   const render = async () => {

@@ -104,5 +104,5 @@
     };
   }
 
-  window.collieChatUnread = { create, atOrAfter };
+  window.duomuChatUnread = { create, atOrAfter };
 })();

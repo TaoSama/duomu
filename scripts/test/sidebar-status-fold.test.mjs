@@ -327,9 +327,9 @@ test("archive discovers only while open and expanded groups survive failed filte
   assert.equal(requests.length, beforeFoldedPoll);
 });
 
-test("stopped labels preserve confirmed errors and Collie ownership", () => {
+test("stopped labels preserve confirmed errors and Duomu ownership", () => {
   const label = vm.runInNewContext(labelCode + "\narchiveLabel");
-  assert.equal(label({ owned: true, stopped_at: "time" }), "Collie 派出");
+  assert.equal(label({ owned: true, stopped_at: "time" }), "Duomu 派出");
   assert.equal(label({ owned: true, stopped_at: "time", stop_reason: "runtime_error" }), "异常退出");
   assert.equal(label({ stopped_at: "time" }), "会话已退出");
 });
@@ -341,7 +341,7 @@ test("a session's subtitle names the checkout it works in, never a worktree dire
     "(v) => panePresentation({ is_agent: true, kind: \"claude\", status: \"idle\", ...v }).sub",
   ].join("\n"), {
     state: {}, sup: { workers: [] },
-    isLocalRouter: () => false, isWorker: () => false, isCollieOwned: () => false,
+    isLocalRouter: () => false, isWorker: () => false, isDuomuOwned: () => false,
     title: () => "Session", base: (path) => path.split("/").pop(), tilde: (path) => path,
     STATUS_LABEL: { idle: "Idle" }, esc: String, recoveryStatus: () => false, glyph: () => "",
   });
@@ -361,7 +361,7 @@ test("existing and cold sidebar rows show the same engine names", () => {
     })`,
   ].join("\n"), {
     state: {}, sup: { workers: [] },
-    isLocalRouter: () => false, isWorker: () => false, isCollieOwned: () => false,
+    isLocalRouter: () => false, isWorker: () => false, isDuomuOwned: () => false,
     title: () => "Session", base: (path) => path, tilde: (path) => path,
     STATUS_LABEL: { idle: "Idle" }, esc: String, recoveryStatus: () => false, glyph: () => "",
     marks: {}, markKey: () => "key", histName: () => "Session", isArchivedHistory: (h) => !!h.archived_at,
@@ -415,7 +415,7 @@ test("project groups use the external session's assigned project with a cwd fall
     sup: { workers: [] }, hist: [], marks: {},
     KIND_LABEL: { codex: "Codex" },
     markKey: (_machine, _kind, session) => session,
-    isCollieArchived: () => false, isRowPinned: () => false,
+    isDuomuArchived: () => false, isRowPinned: () => false,
     ago: () => "", extName: (e) => e.id, sessionGlyph: () => "",
     sideSessionHTML: () => "", esc: String, shortKind: (kind) => kind,
     view: "", lastSideRow: "", base: (p) => p.split("/").at(-1), tilde: (p) => p,

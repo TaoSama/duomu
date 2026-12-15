@@ -6,7 +6,7 @@
 // web/src/views/knowledge/KnowledgeMap.tsx. Pure apart from measuring text on
 // a canvas; nothing here touches the page.
 (() => {
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
 
   // ── points ──────────────────────────────────────────
@@ -267,7 +267,7 @@
     });
   }
 
-  globalThis.collieKBMapLayout = {
+  globalThis.duomuKBMapLayout = {
     POINT_KINDS, pointKindLabel, pointWarns, groupPoints, pointSources, topicSize,
     buildTopicMap, walk, pointsUnder, tw, clip, wrap, measure, layout, moved, links,
   };

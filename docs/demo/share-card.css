@@ -541,12 +541,12 @@ dialog.sc-sheet::backdrop {
   flex-direction: column;
   gap: 6px;
 }
-.sc-msg-collie {
+.sc-msg-duomu {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.sc-collie-head {
+.sc-duomu-head {
   display: flex;
   align-items: center;
   gap: 8px;

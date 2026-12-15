@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get kbOn() { return kbOn; },
@@ -17,7 +17,7 @@ collieApp.register(function* (shared) {
   };
 
   const { esc } = shared;
-  const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
+  const tt = (key, fallback, vars) => globalThis.DuomuI18n?.t(key, vars, fallback) ?? fallback;
 
   // Archive reads require explicit readiness. Offline and moving keep the tab
   // visible so it can explain why the archives are unavailable.
@@ -210,7 +210,7 @@ collieApp.register(function* (shared) {
   function renderMarkdown(text) {
     if (!text) return "";
     try {
-      markdownRenderer ||= window.collieMarkdown?.createRenderer?.({ externalContent: false, detectCodeLang: () => null });
+      markdownRenderer ||= window.duomuMarkdown?.createRenderer?.({ externalContent: false, detectCodeLang: () => null });
       if (markdownRenderer) return markdownRenderer(text);
     } catch (err) { /* fall through to preformatted */ }
     return "<p>" + esc(text).replace(/\n{2,}/g, "</p><p>").replace(/\n/g, "<br>") + "</p>";
@@ -225,7 +225,7 @@ collieApp.register(function* (shared) {
     document.body.append(dlg);
     dlg.showModal();
     dlg.addEventListener("close", () => dlg.remove(), { once: true });
-    globalThis.CollieI18n?.applyDOM(dlg);
+    globalThis.DuomuI18n?.applyDOM(dlg);
     return dlg;
   }
 
@@ -293,7 +293,7 @@ collieApp.register(function* (shared) {
           <button type="button" class="btn small primary" data-kb-reload>${esc(tt("kb.retry", "重试"))}</button></div>`;
         body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void openKB());
       }
-      if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
+      if (isCurrent()) globalThis.DuomuI18n?.applyDOM(body);
       return;
     }
     if (shared.kbUnavailable()) {
@@ -316,7 +316,7 @@ collieApp.register(function* (shared) {
         <button type="button" class="btn small primary" data-kb-reload>${esc(tt("kb.retry", "重试"))}</button></div>`;
       body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void openKB());
     }
-    if (isCurrent()) globalThis.CollieI18n?.applyDOM(body);
+    if (isCurrent()) globalThis.DuomuI18n?.applyDOM(body);
   }
 
   // ---- experiment row (automation → settings → experiment card) ----
@@ -355,7 +355,7 @@ collieApp.register(function* (shared) {
       <div class="kb-exp-row" id="kb-exp-row" aria-labelledby="kb-exp-title">
         <div class="kb-exp-info">
           <h4 id="kb-exp-title">${shared.ico("library")}${esc(tt("kb.experimentTitle", "知识库"))}</h4>
-          <p>${esc(tt("kb.experimentDesc", "开启后，Collie 按规则从聊天和文档中沉淀档案。"))}</p>
+          <p>${esc(tt("kb.experimentDesc", "开启后，Duomu 按规则从聊天和文档中沉淀档案。"))}</p>
         </div>
         ${shortcuts}
         <div class="kb-exp-acts">
@@ -371,7 +371,7 @@ collieApp.register(function* (shared) {
   function paintKBSettings(data) {
     const expMount = shared.$("#kb-exp-mount");
     if (!expMount?.isConnected) return;
-    const restore = globalThis.collieViewState?.captureViewState(expMount, { focusAttrs: ["#id"] });
+    const restore = globalThis.duomuViewState?.captureViewState(expMount, { focusAttrs: ["#id"] });
     expMount.innerHTML = kbSettingsCardHTML(data);
     restore?.();
   }

@@ -108,8 +108,8 @@ function loadDock(chatTop) {
   const composer = { getBoundingClientRect: rect };
   const nodes = {
     "#app": { classList: { contains: () => false } },
-    "#v-collie": view,
-    "#v-collie > .chatbg": chat,
+    "#v-duomu": view,
+    "#v-duomu > .chatbg": chat,
     "#task-panel": panel,
     "#task-btn": opener,
     "#super-composer": composer,
@@ -132,9 +132,9 @@ function loadDock(chatTop) {
     console,
     innerWidth: 1280,
     globalThis: undefined,
-    CollieI18n: { t: () => undefined, onChange() {} },
+    DuomuI18n: { t: () => undefined, onChange() {} },
     ResizeObserver: class { observe() {} unobserve() {} },
-    collieApp: { register: (gen) => { iterator = gen(shared); } },
+    duomuApp: { register: (gen) => { iterator = gen(shared); } },
   };
   sandbox.globalThis = sandbox;
   sandbox.document = {

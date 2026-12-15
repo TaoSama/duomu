@@ -60,7 +60,7 @@ function loadTab({ storage, locks = null, nowFn = () => Date.now(), randFn = () 
   class FakeDate extends Date { static now() { return nowFn(); } }
   const registeredFns = [];
   const sandbox = {
-    collieApp: { register(fn) { registeredFns.push(fn); } },
+    duomuApp: { register(fn) { registeredFns.push(fn); } },
     window: {}, document: { visibilityState: "visible", addEventListener() {} },
     navigator: locks ? { locks } : {},
     addEventListener() {}, BroadcastChannel: undefined,
@@ -71,8 +71,8 @@ function loadTab({ storage, locks = null, nowFn = () => Date.now(), randFn = () 
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(rendererSrc, sandbox);
-  const realRender = sandbox.window.collieHeaderStatus.render;
-  sandbox.window.collieHeaderStatus = { render(slots, opts) { lastHTML = realRender(slots, opts); return lastHTML; } };
+  const realRender = sandbox.window.duomuHeaderStatus.render;
+  sandbox.window.duomuHeaderStatus = { render(slots, opts) { lastHTML = realRender(slots, opts); return lastHTML; } };
   vm.runInNewContext(cacheSrc, sandbox);
   vm.runInNewContext(src, sandbox);
 
@@ -432,8 +432,8 @@ test("R5 app-core store.keys uses single Object.keys(localStorage) snapshot with
 
   const registered = [];
   const sandbox = {
-    collieApp: { register(fn) { registered.push(fn); } }, collieIcons: {},
-    window: { collieMarkdown: {} }, document: { querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
+    duomuApp: { register(fn) { registered.push(fn); } }, duomuIcons: {},
+    window: { duomuMarkdown: {} }, document: { querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
     localStorage: fakeLS, navigator: { maxTouchPoints: 0 },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     addEventListener() {}, setTimeout() {}, clearTimeout() {},

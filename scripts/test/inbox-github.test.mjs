@@ -6,8 +6,8 @@ import vm from "node:vm";
 const context = vm.createContext({
   AbortController, URL, document: {},
   matchMedia: () => ({ matches: false }),
-  collieIcons: { svg: () => "" },
-  collieExt: { logo: () => "" },
+  duomuIcons: { svg: () => "" },
+  duomuExt: { logo: () => "" },
 });
 const window = context;
 context.window = window;
@@ -25,7 +25,7 @@ async function renderDetail(detail) {
     addEventListener() {},
     querySelector: (selector) => selector === ".gh-stage" ? stage : null,
   };
-  const inbox = window.collieGitHubInbox.bind(root, {
+  const inbox = window.duomuGitHubInbox.bind(root, {
     api: async (url, { body }) => {
       assert.equal(url, "/api/inbox/channel/github/detail");
       assert.equal(body.id, item.id);
@@ -33,7 +33,7 @@ async function renderDetail(detail) {
       return detail;
     },
     active: () => true,
-    esc: window.collieMarkdown.esc,
+    esc: window.duomuMarkdown.esc,
     shortTime: () => "",
   });
   const channel = { on: true, view: { at: "now", login: "owner", items: [item] } };

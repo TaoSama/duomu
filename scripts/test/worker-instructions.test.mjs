@@ -5,23 +5,23 @@ import vm from "node:vm";
 
 const context = vm.createContext({
   window: {
-    collieMarkdown: { esc: (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;") },
-    collieIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
+    duomuMarkdown: { esc: (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;") },
+    duomuIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
   },
 });
 vm.runInContext(readFileSync(new URL("../../web/worker-instructions.js", import.meta.url), "utf8"), context);
-const { parse, html } = context.window.collieWorkerInstructions;
+const { parse, html } = context.window.duomuWorkerInstructions;
 
 const initial = `[collie] 1 new event
 
 #t36430 · chat:main · system · from collie · 05:12
-  You are worker "demo", managed by Collie (thread chat:main). Your task:
+  You are worker "demo", managed by Duomu (thread chat:main). Your task:
 
   修复启动等待提示
   保留现有发送逻辑
 
   How this works:
-  Report to Collie on stdin.
+  Report to Duomu on stdin.
 `;
 
 test("initial task envelope keeps only the task body", () => {
@@ -29,14 +29,14 @@ test("initial task envelope keeps only the task body", () => {
   assert.equal(got.initial, true);
   assert.equal(got.body, "修复启动等待提示\n保留现有发送逻辑");
   assert.equal(got.preview, "修复启动等待提示");
-  assert.doesNotMatch(got.body, /Collie|How this works|#t36430/);
+  assert.doesNotMatch(got.body, /Duomu|How this works|#t36430/);
 });
 
 test("only the final reporting footer is removed from an initial task", () => {
   const withLiteralMarker = initial.replace("  修复启动等待提示", "  先解释以下标题：\n\n  How this works:\n  这是任务正文\n\n  修复启动等待提示");
   const got = parse(withLiteralMarker);
   assert.match(got.body, /How this works:\n这是任务正文/);
-  assert.doesNotMatch(got.body, /Report to Collie/);
+  assert.doesNotMatch(got.body, /Report to Duomu/);
 });
 
 test("follow-up and batched envelopes lose transport headers", () => {

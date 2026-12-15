@@ -1,7 +1,7 @@
 // GitHub items use the inbox shell and keep their own filters and composer.
 (() => {
-  const { svg: ico } = collieIcons;
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const { svg: ico } = duomuIcons;
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const KIND = {
     review: ["gh.kindReview", "请你 review", "info"], ci: ["gh.kindCi", "CI 失败", "bad"], assign: ["gh.kindAssign", "指派给你", "attn"],
     mention: ["gh.kindMention", "@你", "attn"], team: ["gh.kindTeam", "@你的团队", "attn"], pr: ["gh.kindPr", "PR 动态", ""],
@@ -35,10 +35,10 @@
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
-    const markdown = window.collieMarkdown.createRenderer({ externalContent: true, hideComments: true, detectCodeLang: () => null });
+    const markdown = window.duomuMarkdown.createRenderer({ externalContent: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
     let linked = null, preview = false, readOnLoad = "";
-    const reads = collieGitHubRead.bind(root, { data: () => data, api, ask, toast, busy, redraw, refresh: refreshRead });
+    const reads = duomuGitHubRead.bind(root, { data: () => data, api, ask, toast, busy, redraw, refresh: refreshRead });
 
     function openLink(target) {
       linked = { target, selected: false, missing: false, edited: false, draft: null, prefilled: "" };
@@ -87,7 +87,7 @@
     const circle = (it) => {
       const icon = it.kind === "ci" ? "play" : it.type === "PullRequest" ? "git-pull-request" : it.type === "Issue" ? "circle-dot" : "";
       const avatar = icon ? ico(icon) : it.actor ? `<b>${esc(it.actor[0].toUpperCase())}</b>` : ico("user");
-      return `<span class="inbox-ava gh-ava">${avatar}${collieExt.logo("github")}</span>`;
+      return `<span class="inbox-ava gh-ava">${avatar}${duomuExt.logo("github")}</span>`;
     };
     const kind = (it) => {
       const [key, zh, tone] = Object.hasOwn(KIND, it.kind) ? KIND[it.kind] : KIND.comment;
@@ -118,7 +118,7 @@
 
     function columnHTML() {
       if (!data.on || (data.unlinked && !data.at)) {
-        return `<div class="card gh-empty"><div class="empty-big"><span class="ei">${collieExt.logo("github")}</span><h4>${tx("gh.connectTitle", "连上 GitHub，看哪些需要你")}</h4>
+        return `<div class="card gh-empty"><div class="empty-big"><span class="ei">${duomuExt.logo("github")}</span><h4>${tx("gh.connectTitle", "连上 GitHub，看哪些需要你")}</h4>
           <p>${tx("gh.connectDesc", "同步请你 Review 的 PR、指派给你的事项、你开的 PR 的 CI 失败，以及 @你的动态。")}</p>
           <a class="btn primary" href="${homeLink}">${ico("terminal")}${tx("gh.goIntegrations", "前往接入")}</a></div></div>`;
       }
@@ -134,7 +134,7 @@
         ? `<span>${tx("gh.syncFail", "{at}同步失败（{err}）{last}", { at: data.attempted ? `${esc(shortTime(data.attempted))} ` : "", err: esc(data.error), last: data.at ? tx("gh.syncFailLast", "，显示 {time} 的结果", { time: esc(shortTime(data.at)) }) : "" })}</span>${button("sync", tx("common.retry", "重试"), "refresh-cw", "btn small ghost")}`
         : `<span>${data.at ? tx("gh.syncedAt", "同步于 {time} · 每 5 分钟", { time: esc(shortTime(data.at)) }) : tx("gh.waitFirstSync", "等待首次同步")}</span>${button("sync", tx("gh.syncNow", "立即同步"), "refresh-cw", "icon-btn gh-mini", true)}`;
       const search = `<div class="inbox-search">${ico("search")}<input type="search" value="${esc(query)}" placeholder="${esc(tx("gh.searchPh", "搜索标题、仓库、发起人…"))}" aria-label="${esc(tx("gh.searchAria", "搜索 GitHub 事项"))}" data-gh-search></div>`;
-      return `${data.canRead ? '<div class="inbox-search-actions">' + search + collieExt.inboxFilters.readAll(unreadHere().length, true) + '</div>' : search}
+      return `${data.canRead ? '<div class="inbox-search-actions">' + search + duomuExt.inboxFilters.readAll(unreadHere().length, true) + '</div>' : search}
         <div class="inbox-head"><div class="inbox-chips" role="toolbar" aria-label="${esc(tx("gh.filterAria", "筛选 GitHub 事项"))}">${chips}</div></div>
         <div class="gh-bar"><label class="gh-repo">${ico("folder")}<select aria-label="${esc(tx("gh.repoFilterAria", "按仓库筛选"))}" data-native data-gh-repo><option value="">${tx("gh.allRepos", "全部仓库")}</option>${opts}</select></label>
         <div class="gh-sync${data.error && !syncing ? " bad" : ""}">${syncLine}${button("settings", tx("gh.settingsBtn", "GitHub 设置"), "sliders-horizontal", "icon-btn gh-mini", true)}</div></div>
@@ -170,17 +170,17 @@
         return `<div class="gh-done-bar">${ico("check")}<span>${tx("gh.doneBarText", "已在 Duomu 标为已处理，GitHub 状态保持原样")}</span><button class="btn small ghost" type="button" data-gh="undone">${restore}</button></div>`;
       }
       const collie = mode === "collie";
-      const tabs = it.number ? `<div class="conv-modes two" role="tablist">${[["comment", "send", tx("doc.kindComment", "评论")], ["collie", "bot", tx("inbox.modeCollie", "发给 Collie")]].map(([k, i, l]) =>
+      const tabs = it.number ? `<div class="conv-modes two" role="tablist">${[["comment", "send", tx("doc.kindComment", "评论")], ["collie", "bot", tx("inbox.modeDuomu", "发给 Duomu")]].map(([k, i, l]) =>
         `<button type="button" role="tab" aria-selected="${mode === k}" class="conv-mode${mode === k ? " on" : ""}" data-gh-mode="${k}">${ico(i)}<span>${l}</span></button>`).join("")}</div>` : "";
-      const hint = collie ? tx("gh.hintCollie", "附带链接、状态和最近动态 · 只发给 Collie") : tx("gh.hintComment", "以你本人身份评论到 {ref}，仓库可见的人都能看到", { ref: ref(it) });
+      const hint = collie ? tx("gh.hintDuomu", "附带链接、状态和最近动态 · 只发给 Duomu") : tx("gh.hintComment", "以你本人身份评论到 {ref}，仓库可见的人都能看到", { ref: ref(it) });
       return `<div class="conv-dock">${tabs}<div class="conv-dock-body"><div class="conv-dock-hint">${ico(collie ? "bot" : "send")}<span>${esc(hint)}</span></div>
         <div class="cbox conv-cbox"><textarea class="conv-input" data-gh-input rows="${collie ? 2 : 1}" aria-label="${esc(collie ? tx("gh.taskAria", "派活说明") : tx("gh.commentAria", "写评论"))}" placeholder="${esc(collie ? tx("gh.taskPh", "写派活说明…") : tx("inbox.phComment", "写评论…"))}">${esc(collie ? task : comment)}</textarea>
-        <div class="cbar conv-cbar"><span class="spacer"></span>${button("send", collie ? tx("inbox.modeCollie", "发给 Collie") : tx("doc.kindComment", "评论"), collie ? "bot" : "send", "btn primary small conv-act-btn")}</div></div></div></div>`;
+        <div class="cbar conv-cbar"><span class="spacer"></span>${button("send", collie ? tx("inbox.modeDuomu", "发给 Duomu") : tx("doc.kindComment", "评论"), collie ? "bot" : "send", "btn primary small conv-act-btn")}</div></div></div></div>`;
     }
 
     function detailHTML() {
       const it = current();
-      if (!it) return `<div class="card conv-empty-card"><div class="empty-row with-ico">${collieExt.logo("github")}<div><b>${tx("gh.pickItemTitle", "选一条事项")}</b><br><span class="muted">${tx("gh.pickItemSub", "查看为什么需要你、PR 和 CI 状态，或发给 Collie")}</span></div></div></div>`;
+      if (!it) return `<div class="card conv-empty-card"><div class="empty-row with-ico">${duomuExt.logo("github")}<div><b>${tx("gh.pickItemTitle", "选一条事项")}</b><br><span class="muted">${tx("gh.pickItemSub", "查看为什么需要你、PR 和 CI 状态，或发给 Duomu")}</span></div></div></div>`;
       const href = detail?.url || it.url;
       return `<div class="card conv-card gh-card" data-gh-current="${esc(it.id)}"><div class="card-h conv-head">${button("back", tx("gh.backList", "返回列表"), "chevron-left", "icon-btn conv-back", true)}
         <div class="conv-title">${circle(it)}<div class="conv-title-meta"><div class="conv-title-name" title="${esc(it.title)}">${esc(it.title)}</div>
@@ -209,7 +209,7 @@
         picking = false;
         if (!isSingleColumn() && !cur && matches().length) select(matches()[0].id, true);
       }
-      const drawKey = JSON.stringify([globalThis.CollieI18n?.getLang?.() || "zh", data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing, unreadHere().map((it) => it.id)]);
+      const drawKey = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing, unreadHere().map((it) => it.id)]);
       if (root.querySelector(".github-split") && (sig === drawKey || fromPoll && (reads.tracking() || root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus")))) {
         return;
       }
@@ -222,7 +222,7 @@
       const input = root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus");
       const inputSelector = input?.hasAttribute("data-gh-search") ? "[data-gh-search]"
         : input?.closest("[data-gh-current]")?.dataset.ghCurrent === cur ? "[data-gh-input]" : "";
-      const ctrlFocusSel = globalThis.collieViewState?.captureFocus(root, ["data-gh-sec", "data-gh-repo", "data-gh-mode"]) || "";
+      const ctrlFocusSel = globalThis.duomuViewState?.captureFocus(root, ["data-gh-sec", "data-gh-repo", "data-gh-mode"]) || "";
       sig = drawKey;
       root.innerHTML = `${channels.help}<div class="inbox-split github-split${current() ? " has-cur" : ""}">${channels.nav}<div class="inbox-col">${columnHTML()}</div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML()}</div></div>`;
@@ -406,7 +406,7 @@
           if (isComment) { leaveLink(); comment = ""; await loadDetail(true); }
           else task = "";
         }
-        toast(isComment ? tx("gh.commentPosted", "评论已发布到 GitHub") : tx("inbox.sentToCollie", "已带上下文发给 Collie"));
+        toast(isComment ? tx("gh.commentPosted", "评论已发布到 GitHub") : tx("inbox.sentToDuomu", "已带上下文发给 Duomu"));
         sig = "";
         redraw();
       } catch (err) {
@@ -492,11 +492,11 @@
   function connection(g, esc) {
     const view = g?.view;
     const account = view?.login && !view.unlinked ? `<span class="pill ok">${tx("bot.stConnected", "已连接")}</span> ${esc(view.login)}` : `<span class="pill off">${tx("bot.stOffline", "未连接")}</span>`;
-    return `<div class="card"><div class="card-h">${collieIcons.title("user", tx("gh.accountHeading", "账号"))}</div><div class="form">
+    return `<div class="card"><div class="card-h">${duomuIcons.title("user", tx("gh.accountHeading", "账号"))}</div><div class="form">
       <div class="gh-set-row">${account}<span class="muted">${tx("gh.syncOnHub", "同步在 hub 上运行")}</span><button type="button" class="btn small" data-gh="connect" data-enabled="${!!g?.on}">${tx("gh.loginWithGh", "用 hub 上的 gh 登录")}</button></div>
       <details><summary>${tx("gh.deviceCodeSummary", "改用设备码登录")}</summary><p class="muted">${tx("gh.deviceCodeHint", "在 hub 的终端执行 <code>gh auth login --hostname github.com --web</code>，按终端提示输入设备码。完成后点上方按钮同步。")}</p></details>
     </div></div>`;
   }
 
-  window.collieGitHubInbox = { bind, connection };
+  window.duomuGitHubInbox = { bind, connection };
 })();

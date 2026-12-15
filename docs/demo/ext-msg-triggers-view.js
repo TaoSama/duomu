@@ -3,22 +3,22 @@
 // editing and the bound filter-records ledger.
 (() => {
   "use strict";
-  const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh)
+  const tx = (key, vars, zh) => globalThis.DuomuI18n?.t(key, vars, zh)
     ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const icon = (name, cls = "") => window.collieIcons?.svg ? window.collieIcons.svg(name, cls) : "";
+  const icon = (name, cls = "") => window.duomuIcons?.svg ? window.duomuIcons.svg(name, cls) : "";
 
   function cardTitle(iconName, text) {
-    return window.collieIcons?.title ? window.collieIcons.title(iconName, esc(text)) : `<span class="h-t">${esc(text)}</span>`;
+    return window.duomuIcons?.title ? window.duomuIcons.title(iconName, esc(text)) : `<span class="h-t">${esc(text)}</span>`;
   }
 
   function protoShort(proto) {
-    return window.collieSmallModel?.protoShort ? window.collieSmallModel.protoShort(proto) : (proto || "");
+    return window.duomuSmallModel?.protoShort ? window.duomuSmallModel.protoShort(proto) : (proto || "");
   }
 
   function providerDisplayName(provider) {
-    return window.collieSmallModel?.providerDisplayName
-      ? window.collieSmallModel.providerDisplayName(provider)
+    return window.duomuSmallModel?.providerDisplayName
+      ? window.duomuSmallModel.providerDisplayName(provider)
       : (provider.name || provider.id || "");
   }
 
@@ -490,7 +490,7 @@
     const nameOf = (r) => r.name || tx("mt.unnamedRule", null, "未命名规则");
     const unbound = llmRules.filter((r) => ruleModelState(r, providers).unbound);
     if (unbound.length) {
-      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerUnbound", { n: unbound.length, names: unbound.map(nameOf).join("、") }, `有 ${unbound.length} 条规则未绑定有效小模型提供方（${unbound.map(nameOf).join("、")}），Collie 不会静默切换其他网关，请进入编辑重新绑定。`))}</div>`);
+      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerUnbound", { n: unbound.length, names: unbound.map(nameOf).join("、") }, `有 ${unbound.length} 条规则未绑定有效小模型提供方（${unbound.map(nameOf).join("、")}），Duomu 不会静默切换其他网关，请进入编辑重新绑定。`))}</div>`);
     }
     const modelIssue = rules.filter((r) => {
       if (isDirectRule(r)) return false;
@@ -584,7 +584,7 @@
       ${rules.length
         ? `<div class="mt-rule-list">${rules.map((r) => renderRuleRow(r, state)).join("")}</div>`
         : `<div class="mt-empty">
-            <div>${esc(tx("mt.emptyRules", null, "尚未配置消息回复规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Collie。"))}</div>
+            <div>${esc(tx("mt.emptyRules", null, "尚未配置消息回复规则。点击「新建规则」用小模型低成本过滤噪音，命中后再唤醒 Duomu。"))}</div>
             <button type="button" class="btn small primary" data-mt-new>${esc(tx("mt.newRule", null, "+ 新建规则"))}</button>
           </div>`}
     </section>`;
@@ -592,7 +592,7 @@
 
   function reactionTriggerFieldHTML(d) {
     const chosen = d.reaction_trigger_key || reactionTriggerDefaultKey;
-    const field = globalThis.collieFeishuEmoji?.field({
+    const field = globalThis.duomuFeishuEmoji?.field({
       value: chosen,
       esc, chevron: icon("chevron-down"), name: "reaction_trigger_key",
       label: tx("mt.reactionTriggerKeyLabel", null, "监听表情"),
@@ -602,11 +602,11 @@
   }
 
   function reactionFieldHTML(d, state) {
-    const fallback = state.defaultReaction || globalThis.collieFeishuEmoji?.defaultKey || "OnIt";
+    const fallback = state.defaultReaction || globalThis.duomuFeishuEmoji?.defaultKey || "OnIt";
     const hint = d.reaction_key
       ? tx("mt.reactionHintChosen", null, "命中后以你的身份给这条飞书消息加这个表情，0 次大模型调用。")
       : tx("mt.reactionHintDefault", { key: fallback }, `未单独选择时沿用「唤起与回复」里的回应表情（当前 ${fallback}），0 次大模型调用。`);
-    const field = globalThis.collieFeishuEmoji?.field({
+    const field = globalThis.duomuFeishuEmoji?.field({
       value: d.reaction_key || fallback,
       esc, chevron: icon("chevron-down"), name: "reaction_key",
       label: tx("mt.reactionLabel", null, "表情"),
@@ -624,9 +624,9 @@
     const prov = findProv(d.provider_id);
     const warnText = !state.smEnabled
       ? tx("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。")
-      : (!prov ? tx("mt.warnUnbound", null, "该规则绑定的小模型提供方已被删除或未选择（未绑定），Collie 不会静默切换其他网关，请重新选择提供方。") : "");
+      : (!prov ? tx("mt.warnUnbound", null, "该规则绑定的小模型提供方已被删除或未选择（未绑定），Duomu 不会静默切换其他网关，请重新选择提供方。") : "");
 
-    const chatPicker = globalThis.collieMsgTriggerChats?.pickerHTML(d, state) || "";
+    const chatPicker = globalThis.duomuMsgTriggerChats?.pickerHTML(d, state) || "";
 
     const provOpts = [];
     if (!providers.length) {
@@ -746,7 +746,7 @@
                ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
                <label class="mt-field">
                  <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
-                 <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Collie，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
+                 <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Duomu，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>
                </label>`}
       </div>
 
@@ -756,7 +756,7 @@
             ? tx("mt.step3TitleFixed", null, "固定回复内容（不调用大模型）")
             : d.exec_mode === "reaction"
               ? tx("mt.step3TitleReaction", null, "回表情（不调用大模型）")
-              : tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Collie 执行）"))}</span>
+              : tx("mt.step3Title", null, "大模型提示词（命中后直接交给 Duomu 执行）"))}</span>
           <div class="seg" role="tablist" aria-label="${esc(tx("mt.execModeAria", null, "命中后的执行方式"))}">
             <button type="button" role="tab" aria-selected="${d.exec_mode === "llm"}" class="${d.exec_mode === "llm" ? "on" : ""}" data-mt-exec-mode="llm">${esc(tx("mt.execModeLlm", null, "大模型执行"))}</button>
             <button type="button" role="tab" aria-selected="${d.exec_mode === "fixed"}" class="${d.exec_mode === "fixed" ? "on" : ""}" data-mt-exec-mode="fixed">${esc(tx("mt.execModeFixed", null, "固定回复"))}</button>
@@ -783,7 +783,7 @@
           : `<div class="mt-prompt-tip">
                <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
                <span class="mt-code-pill">memory/notes/guide.md</span>
-               <span>${esc(tx("mt.step3TipAfter", null, "— 命中后连同消息上下文一起交给 Collie 执行"))}</span>
+               <span>${esc(tx("mt.step3TipAfter", null, "— 命中后连同消息上下文一起交给 Duomu 执行"))}</span>
              </div>
              <label class="mt-field">
                <textarea class="mt-prompt-llm" data-mt-field="llm_prompt" rows="5" placeholder="${esc(tx("mt.llmPromptPh", null, "例如：先读取 memory/notes/guide.md，按最新规则整理答复并核对注意事项…"))}">${esc(d.llm_prompt)}</textarea>
@@ -843,7 +843,7 @@
                   : d.filter_mode === "reaction_count"
                     ? tx("mt.modeApprovalDescFixedReactionCount", null, "表情计数命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
                     : tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。"))
-              : tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
+              : tx("mt.modeApprovalDesc", null, "Duomu 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
           </button>
           <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeAutoTitle", null, "允许自动回复"))}</span><span class="mt-tag">${esc(tx("mt.modeAutoBadge", null, "免确认直发"))}</span></span>
@@ -855,13 +855,13 @@
                   : d.filter_mode === "reaction_count"
                     ? tx("mt.modeAutoDescFixedReactionCount", null, "表情计数命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
                     : tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。"))
-              : tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
+              : tx("mt.modeAutoDesc", null, "Duomu 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
           </button>
         </div>
         <div class="mt-safety-note" data-mt-footer-row>
           <span><b>${esc(tx("mt.footerToggleTitle", null, "附带 AI 尾标"))}</b> · ${esc(d.include_ai_footer !== false
             ? tx("mt.footerToggleOn", null, "开启：经本规则发出的自动回复与人工审批回复，均附带默认 AI 代答尾标。")
-            : tx("mt.footerToggleOff", null, "关闭：经本规则发出的自动回复和人工审批回复，均不附加 AI / Collie 尾标。"))}</span>
+            : tx("mt.footerToggleOff", null, "关闭：经本规则发出的自动回复和人工审批回复，均不附加 AI / Duomu 尾标。"))}</span>
           <button type="button" class="switch" data-mt-toggle-footer role="switch" aria-checked="${d.include_ai_footer !== false}" aria-label="${esc(tx("mt.footerSwitchAria", null, "是否带 AI 尾标"))}"></button>
         </div>`}
         <div class="mt-safety-note">
@@ -1016,7 +1016,7 @@
       <dialog class="sheet mt-sheet" data-mt-sheet aria-modal="true" aria-labelledby="mt-sheet-title">${renderRuleSheet(state)}</dialog>`;
   }
 
-  window.collieMsgTriggersView = {
+  window.duomuMsgTriggersView = {
     ruleToDraft,
     draftToPayload,
     validatePayload,

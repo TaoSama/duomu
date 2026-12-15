@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — inbox channels, filters, messages, Lark topics/docs/receipts, GitHub inbox. */
+/* Duomu i18n dictionary — inbox channels, filters, messages, Lark topics/docs/receipts, GitHub inbox. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   I.add({
@@ -34,8 +34,8 @@
     "inbox.help": ["说明", "Help"],
     "inbox.helpClose": ["收起说明", "Hide help"],
     "inbox.intro": [
-      "打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>{trigger}</b> 开头的消息，在任何会话都会交给 Collie 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认",
-      "Conversations from enabled extensions appear here. Messages you send starting with <b>{trigger}</b> are routed to Collie or a dedicated agent and replied with a footer; per-chat switches only apply to others' messages.<br>Add an alias after /ai (e.g. /ai agyn …) to pick a specific agent.",
+      "打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>{trigger}</b> 开头的消息，在任何会话都会交给 Duomu 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认",
+      "Conversations from enabled extensions appear here. Messages you send starting with <b>{trigger}</b> are routed to Duomu or a dedicated agent and replied with a footer; per-chat switches only apply to others' messages.<br>Add an alias after /ai (e.g. /ai agyn …) to pick a specific agent.",
     ],
     "inbox.filterAll": ["全部", "All"],
     "inbox.filterPinned": ["置顶", "Pinned"],
@@ -84,7 +84,7 @@
     "inbox.loadConvFail": ["读取会话失败", "Failed to load conversation"],
     "inbox.loadFailed": ["加载失败", "Failed to load"],
     "inbox.pickConvTitle": ["选一个会话", "Select a conversation"],
-    "inbox.pickConvSub": ["查看时间正序历史、直接回复、AI 帮回或带上下文发给 Collie", "View history, reply directly, draft with AI, or hand off to Collie"],
+    "inbox.pickConvSub": ["查看时间正序历史、直接回复、AI 帮回或带上下文发给 Duomu", "View history, reply directly, draft with AI, or hand off to Duomu"],
     "inbox.retryOlder": ["重试加载更早消息", "Retry loading older messages"],
     "inbox.loadOlderTopics": ["加载更早话题", "Load older topics"],
     "inbox.loadOlderMsgs": ["加载更早消息", "Load older messages"],
@@ -92,7 +92,7 @@
     "inbox.topicSuffix": ["{name} · 话题", "{name} · Topic"],
     "inbox.topicGroup": ["话题群", "Topic group"],
     "inbox.dedicatedAgent": ["专属 agent", "Dedicated agent"],
-    "inbox.collieHandling": ["Collie 处理", "Handled by Collie"],
+    "inbox.duomuHandling": ["Duomu 处理", "Handled by Duomu"],
     "inbox.closeOutAlert": ["关闭发件提示", "Dismiss delivery alert"],
     "inbox.viewChatLink": ["查看对话 →", "View chat →"],
     "inbox.closeBanner": ["关闭提示", "Dismiss notice"],
@@ -107,7 +107,7 @@
     "inbox.modeReplySelf": ["我直接回复", "Reply directly"],
     "inbox.modeNoSend": ["该扩展不支持直接发送", "This extension does not support direct sending"],
     "inbox.modeAi": ["AI 帮回", "AI draft"],
-    "inbox.modeCollie": ["发给 Collie", "Send to Collie"],
+    "inbox.modeDuomu": ["发给 Duomu", "Send to Duomu"],
     "inbox.sendAsBot": ["以机器人发送", "Send as bot"],
     "inbox.sendAsSelf": ["以本人发送", "Send as yourself"],
     "inbox.postComment": ["发表评论", "Post comment"],
@@ -123,7 +123,7 @@
     "inbox.draftTargetSend": ["确认后发往{ch}", "Sends to {ch} on confirm"],
     "inbox.markSeen": ["标为已看", "Mark seen"],
     "inbox.noReplyNeeded": ["不用回", "No reply needed"],
-    "inbox.handoffBtn": ["交给 Collie", "Hand off to Collie"],
+    "inbox.handoffBtn": ["交给 Duomu", "Hand off to Duomu"],
     "inbox.replyMethod": ["回复方式", "Reply method"],
     "inbox.recentMsg": ["最近消息", "Latest message"],
     "inbox.sentByYou": ["· 由你发送", "· Sent by you"],
@@ -163,15 +163,15 @@
     "inbox.quickResched": ["礼貌改期", "Reschedule"],
     "inbox.aiInputPh": ["输入回复意图（或直接粘贴草稿后点「直接发送」）…", "Describe what to reply (or paste a ready reply and click \"Send directly\")…"],
     "inbox.shortcutDraft": ["起草", "Draft"],
-    "inbox.watchAlertBtn": ["交给 Collie 盯着", "Ask Collie to watch"],
+    "inbox.watchAlertBtn": ["交给 Duomu 盯着", "Ask Duomu to watch"],
     "inbox.handoffCtx": ["附带「{name}」最近 {n} 条消息上下文 · ", "Includes last {n} messages from \"{name}\" · "],
-    "inbox.handoffOnly": ["仅发给 Collie，不发回{ch}", "Sent only to Collie, not back to {ch}"],
-    "inbox.collieQuickSum": ["总结要点", "Summarize"],
-    "inbox.collieQuickCode": ["查相关代码", "Check code"],
-    "inbox.collieQuickTodo": ["提取待办", "Extract todos"],
-    "inbox.collieInputPh": ["让 Collie 总结、查代码或派活处理…", "Ask Collie to summarize, investigate code, or take action…"],
+    "inbox.handoffOnly": ["仅发给 Duomu，不发回{ch}", "Sent only to Duomu, not back to {ch}"],
+    "inbox.duomuQuickSum": ["总结要点", "Summarize"],
+    "inbox.duomuQuickCode": ["查相关代码", "Check code"],
+    "inbox.duomuQuickTodo": ["提取待办", "Extract todos"],
+    "inbox.duomuInputPh": ["让 Duomu 总结、查代码或派活处理…", "Ask Duomu to summarize, investigate code, or take action…"],
     "inbox.extraNotes": ["补充说明", "Add notes"],
-    "inbox.askCollieAbout": ["用当前会话问 Collie", "Ask Collie about this chat"],
+    "inbox.askDuomuAbout": ["用当前会话问 Duomu", "Ask Duomu about this chat"],
     "inbox.handleChatTitle": ["处理这个会话：打开后自动响应 {trigger}", "Handle this chat: automatically responds to {trigger}"],
     "inbox.handleChat": ["处理这个会话", "Handle this chat"],
     "inbox.handleChatHint": ["打开后，以 {trigger} 开头的消息交给 agent，并保存会话上下文", "Routes messages starting with {trigger} to agents and saves chat context"],
@@ -206,10 +206,10 @@
     "inbox.composerChanged": ["回复框已变化，草稿未填入。可从聊天再次打开草稿。", "Composer changed; draft not inserted. Open it again from chat."],
 
     // Inbox actions, errors & delivery status
-    "inbox.needCollieNote": ["先输入要交给 Collie 处理的说明", "Enter instructions for Collie first"],
-    "inbox.sentBanner": ["已附带「{name}」最近 {n} 条消息发给 Collie（未发回{ch}）", "Sent to Collie with last {n} messages from \"{name}\" (not sent to {ch})"],
-    "inbox.sentBannerFiles": ["已附带「{name}」最近 {n} 条消息和 {files} 个附件发给 Collie（未发回{ch}）", "Sent to Collie with last {n} messages & {files} files from \"{name}\" (not sent to {ch})"],
-    "inbox.sentToCollie": ["已带上下文发给 Collie", "Sent to Collie with context"],
+    "inbox.needDuomuNote": ["先输入要交给 Duomu 处理的说明", "Enter instructions for Duomu first"],
+    "inbox.sentBanner": ["已附带「{name}」最近 {n} 条消息发给 Duomu（未发回{ch}）", "Sent to Duomu with last {n} messages from \"{name}\" (not sent to {ch})"],
+    "inbox.sentBannerFiles": ["已附带「{name}」最近 {n} 条消息和 {files} 个附件发给 Duomu（未发回{ch}）", "Sent to Duomu with last {n} messages & {files} files from \"{name}\" (not sent to {ch})"],
+    "inbox.sentToDuomu": ["已带上下文发给 Duomu", "Sent to Duomu with context"],
     "inbox.origChat": ["原会话", "original chat"],
     "inbox.personalNoFiles": ["以本人身份只发文字。请移除附件，或选择「以机器人发送」。", "Personal sends support text only. Remove attachments or choose \"Send as bot\"."],
     "inbox.emptyDraftErr": ["回复内容不能为空", "Reply cannot be empty"],
@@ -232,7 +232,7 @@
     "inbox.larkImgOnly": ["飞书仅支持 PNG、JPEG、GIF 和 WebP 图片", "Feishu only supports PNG, JPEG, GIF, and WebP images"],
     "inbox.larkNoOtherFiles": ["飞书扩展目前支持文字和图片，暂不支持发送其他文件", "Feishu currently supports text and images only"],
     "inbox.filesRefOnly": ["附件仅供 AI 起草参考，确认时只发送文字", "Attachments are for AI drafting reference only; only text will be sent"],
-    "inbox.filesUnsupported": ["{ch}扩展目前只发文字，图片或文件暂不能直接发回{ch}（可切到「发给 Collie」携带附件分析）", "{ch} currently sends text only (switch to \"Send to Collie\" to analyze attachments)"],
+    "inbox.filesUnsupported": ["{ch}扩展目前只发文字，图片或文件暂不能直接发回{ch}（可切到「发给 Duomu」携带附件分析）", "{ch} currently sends text only (switch to \"Send to Duomu\" to analyze attachments)"],
     "inbox.thisExt": ["该扩展", "This extension"],
 
     // Lark messages, emoji, reactions, topics, group receipts

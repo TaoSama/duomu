@@ -1,6 +1,6 @@
 // Workbench add/edit module dialog (#wb-edit).
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
 
   function mount({
     $, api, esc, ask, toast, busy, host, canRead, isLegacyLinkIcon,
@@ -32,7 +32,7 @@
       $("#wb-hub-f").hidden = !web || !cfg?.proxy;
     }
     function syncDynamicText() {
-      const mTitle = editing ? (globalThis.CollieI18n?.localizeWbModuleTitle?.(editing) || editing.title) : "";
+      const mTitle = editing ? (globalThis.DuomuI18n?.localizeWbModuleTitle?.(editing) || editing.title) : "";
       $("#wb-edit-title").textContent = editing
         ? tx("wb.editTitle", "设置 · {title}", { title: mTitle })
         : tx("wb.addModule", "添加模块");
@@ -44,7 +44,7 @@
       if (cfg && gSel) {
         const curG = gSel.value;
         gSel.innerHTML = (editing ? "" : `<option value="">${tx("wb.defaultGroup", "默认分组")}</option>`) +
-          cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.CollieI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
+          cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.DuomuI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
         gSel.value = curG;
         gSel.dispatchEvent(new Event("change", { bubbles: true }));
       }
@@ -78,7 +78,7 @@
       $("#wb-cookies").textContent = m?.cookies || 0;
       field("every").value = m?.every || "";
       field("group").innerHTML = (m ? "" : `<option value="">${tx("wb.defaultGroup", "默认分组")}</option>`) +
-        cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.CollieI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
+        cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(globalThis.DuomuI18n?.localizeWbGroupTitle?.(g) || g.title)}</option>`).join("");
       field("group").value = m?.group || group;
       field("group").dispatchEvent(new Event("change", { bubbles: true })); // the picker shows it
       setSeg("embed", m?.embed || "tab");
@@ -133,7 +133,7 @@
           const i = next.modules.findIndex((m) => m.id === id);
           if (editing.share !== "off" && v.share === "off" && await ask({
             title: tx("wb.purgeTitle", "同时删除它的快照和记忆？"),
-            text: tx("wb.purgeText", "不删的话，已经沉淀的内容会留在 Collie 的记忆里"),
+            text: tx("wb.purgeText", "不删的话，已经沉淀的内容会留在 Duomu 的记忆里"),
             ok: tx("common.delete", "删除"), warn: true,
           })) purge.push(id);
           next.modules[i] = { ...next.modules[i], ...v };
@@ -162,7 +162,7 @@
     }
     async function remove() {
       if (!editing) return;
-      const mTitle = globalThis.CollieI18n?.localizeWbModuleTitle?.(editing) || editing.title;
+      const mTitle = globalThis.DuomuI18n?.localizeWbModuleTitle?.(editing) || editing.title;
       if (!(await ask({ title: tx("wb.removeAsk", "移除「{title}」？", { title: mTitle }), ok: tx("common.remove", "移除"), warn: true }))) return;
       const purge = editing.share !== "off" && await ask({ title: tx("wb.purgeTitle", "同时删除它的快照和记忆？"), ok: tx("common.delete", "删除"), warn: true }) ? [editing.id] : [];
       const next = clone();
@@ -203,7 +203,7 @@
       else if (e.target === dlg) dlg.close();
     });
     field("url").addEventListener("change", () => { embedTouched = false; probe(); });
-    // Through the hub any page can be embedded: its frame headers are Collie's.
+    // Through the hub any page can be embedded: its frame headers are Duomu's.
     field("hub-login").addEventListener("change", (e) => { embedTouched = true; if (e.target.checked) setSeg("embed", "iframe"); });
     dlg.querySelector("form").addEventListener("submit", (e) => {
       if (e.submitter && e.submitter.value !== "save") return;
@@ -216,5 +216,5 @@
     };
   }
 
-  window.collieWorkbenchEdit = { mount };
+  window.duomuWorkbenchEdit = { mount };
 })();

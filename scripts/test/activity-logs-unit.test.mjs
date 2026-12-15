@@ -17,7 +17,7 @@ const machinesSource = readWeb("machines.js");
 const escSandbox = vm.createContext({});
 escSandbox.window = escSandbox;
 vm.runInContext(markdownSource, escSandbox);
-const realEsc = escSandbox.collieMarkdown.esc;
+const realEsc = escSandbox.duomuMarkdown.esc;
 
 function makeHarness(options = {}) {
   const store = new Map();
@@ -82,7 +82,7 @@ function makeHarness(options = {}) {
       const i = timers.findIndex((t) => t.id === id);
       if (i >= 0) timers.splice(i, 1);
     },
-    collieApp: { register: (gen) => { iterator = gen(shared); } },
+    duomuApp: { register: (gen) => { iterator = gen(shared); } },
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
@@ -90,7 +90,7 @@ function makeHarness(options = {}) {
   vm.runInContext(viewStateSource, sandbox);
   vm.runInContext(markdownSource, sandbox);
   vm.runInContext(machinesSource, sandbox);
-  sandbox.collieMachines.init({ esc: realEsc });
+  sandbox.duomuMachines.init({ esc: realEsc });
   vm.runInContext(logsSource, sandbox);
   const exported = iterator.next().value;
   iterator.next();

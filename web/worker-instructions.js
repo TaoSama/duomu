@@ -5,8 +5,8 @@
 
   const DELIVERY_HEADER = /^\[collie\] (\d+) new events?(?: \(batched\))?\n/;
   const EVENT_HEADER = /^#t\d+ · [^\n]*$/;
-  const esc = (value) => window.collieMarkdown.esc(value ?? "");
-  const tx = (key, zh) => globalThis.CollieI18n ? globalThis.CollieI18n.t(key, undefined, zh) : zh;
+  const esc = (value) => window.duomuMarkdown.esc(value ?? "");
+  const tx = (key, zh) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(key, undefined, zh) : zh;
 
   function parse(raw) {
     const text = String(raw || "").replace(/\r\n/g, "\n");
@@ -34,7 +34,7 @@
     let initial = false;
     const firstEnd = body.indexOf("\n");
     const first = (firstEnd < 0 ? body : body.slice(0, firstEnd)).trim();
-    if (/^You are worker .* managed by Collie \(thread .*\)\. Your task:$/.test(first)) {
+    if (/^You are worker .* managed by Duomu \(thread .*\)\. Your task:$/.test(first)) {
       initial = true;
       body = (firstEnd < 0 ? "" : body.slice(firstEnd + 1)).trim();
       const footer = body.lastIndexOf("\n\nHow this works:\n");
@@ -52,8 +52,8 @@
 
   function html(instruction, key, open) {
     const label = instruction.initial ? tx("pane.taskBackground", "任务背景") : tx("pane.followupInstruction", "追发指令");
-    return `<details class="turn machine-instruction" data-i="${esc(key)}" ${open ? "open" : ""}><summary><strong class="machine-instruction-label">${esc(label)}</strong><span class="machine-instruction-preview">${esc(instruction.preview)}</span>${window.collieIcons.svg("chevron-right", "machine-instruction-chevron")}</summary><div class="turn-body machine-instruction-body">${esc(instruction.body)}</div></details>`;
+    return `<details class="turn machine-instruction" data-i="${esc(key)}" ${open ? "open" : ""}><summary><strong class="machine-instruction-label">${esc(label)}</strong><span class="machine-instruction-preview">${esc(instruction.preview)}</span>${window.duomuIcons.svg("chevron-right", "machine-instruction-chevron")}</summary><div class="turn-body machine-instruction-body">${esc(instruction.body)}</div></details>`;
   }
 
-  window.collieWorkerInstructions = { parse, html };
+  window.duomuWorkerInstructions = { parse, html };
 })();

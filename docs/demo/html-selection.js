@@ -247,5 +247,5 @@
     template.replaceWith(template.content);
   }
 
-  window.collieHTMLSelection = { bindSwipe, bridge, headingOf, matchHTML, reportDocument, scopedImage, startScopedReader, validSelection };
+  window.duomuHTMLSelection = { bindSwipe, bridge, headingOf, matchHTML, reportDocument, scopedImage, startScopedReader, validSelection };
 })();

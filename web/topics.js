@@ -3,7 +3,7 @@
 // them. app-topics.js puts it on the page while the hub setting is on.
 (() => {
   "use strict";
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const COLORS = 12;
   const STATE_LABEL = new Proxy({ pending: "待拍板", doing: "进行中", done: "已完成" }, {
@@ -83,8 +83,8 @@
 
   const isChatEntry = (e) => !!e && (!e.role || e.role === "user" || e.role === "collie");
   const fallbackMs = (ts) => { const ms = Date.parse(ts || ""); return Number.isFinite(ms) && ms > 0 ? ms : 0; };
-  const compareExactTime = (a, b) => window.collieTime ? window.collieTime.compareExact(a, b) : (fallbackMs(a) - fallbackMs(b));
-  const maxTime = (a, b) => window.collieTime ? window.collieTime.maxExact(a, b) : (compareExactTime(b, a) > 0 ? b : a);
+  const compareExactTime = (a, b) => window.duomuTime ? window.duomuTime.compareExact(a, b) : (fallbackMs(a) - fallbackMs(b));
+  const maxTime = (a, b) => window.duomuTime ? window.duomuTime.maxExact(a, b) : (compareExactTime(b, a) > 0 ? b : a);
   const topicTimeStr = (t) => t?.last_chat_at || t?.latest || "";
   const compareTopicName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
@@ -286,7 +286,7 @@
         }
       }
     }
-    if (Array.isArray(workers) && window.collieTime?.earliestBusyInfo) {
+    if (Array.isArray(workers) && window.duomuTime?.earliestBusyInfo) {
       const byTopic = new Map();
       for (const w of workers) {
         if (!w || !w.topic || w.ended) continue;
@@ -296,8 +296,8 @@
       for (const t of topics.values()) {
         const list = byTopic.get(t.name);
         if (!list) continue;
-        t.hasBusyWorker = window.collieTime.hasActiveBusyWorker(list, workerStatus);
-        const busy = window.collieTime.earliestBusyInfo(list, workerStatus);
+        t.hasBusyWorker = window.duomuTime.hasActiveBusyWorker(list, workerStatus);
+        const busy = window.duomuTime.earliestBusyInfo(list, workerStatus);
         t.busy_since = busy.since;
         t.busy_since_fallback = busy.fallback;
       }
@@ -339,7 +339,7 @@
       const cueText = cueMap[it.state] || it.cue;
       return `<button type="button" class="ptg-kr is-${it.state}" ${act}>${ring(it)}<span class="ptg-kr-t">${esc(it.title)}</span>${t ? dot(t) : ""}<span class="pt-cue${it.state === "confirm" ? " is-pending" : ""}">${esc(cueText)}</span></button>`;
     }).join("")}</section>`).join("");
-    const empty = groups ? "" : `<div class="tp-empty">${esc(tx("topic.empty", "还没有目标"))}<span>${esc(tx("topic.emptySub", "Collie 会把你定的目标记在 memory/okr.md，一个目标一组。"))}</span></div>`;
+    const empty = groups ? "" : `<div class="tp-empty">${esc(tx("topic.empty", "还没有目标"))}<span>${esc(tx("topic.emptySub", "Duomu 会把你定的目标记在 memory/okr.md，一个目标一组。"))}</span></div>`;
     const foot = okr.exists ? `<div class="ptg-foot"><button type="button" data-pt-okr="1" class="mono">okr.md</button>${okr.doneExists ? `<span aria-hidden="true">·</span><button type="button" data-pt-okr-done class="pt-link">${esc(tx("topic.archived", "已归档"))} <span class="mono">okr-done.md</span></button>` : ""}</div>` : "";
     return `<div class="ptg">${groups}${empty}${foot}</div>`;
   }
@@ -362,7 +362,7 @@
       return `${tx("common.yesterday", "昨天")} ${hm}`;
     }
     const sameYear = d.getFullYear() === now.getFullYear();
-    const day = globalThis.CollieI18n?.isEn?.()
+    const day = globalThis.DuomuI18n?.isEn?.()
       ? `${EN_MONTHS[d.getMonth()]} ${d.getDate()}${sameYear ? "" : `, ${d.getFullYear()}`}`
       : `${sameYear ? "" : d.getFullYear() + "年"}${d.getMonth() + 1}月${d.getDate()}日`;
     return `${day} ${hm}`;
@@ -370,7 +370,7 @@
 
   // The bar above the composer: active topic chips, or completed chips with
   // dashed borders when nothing is active; the full list folds under 话题 N.
-  const icon = (name) => window.collieIcons.svg(name);
+  const icon = (name) => window.duomuIcons.svg(name);
   function topicListHTML(topics, { filter = "", formatTime = null, nowMs = null } = {}, esc) {
     if (!topics.size) return "";
     const act = activeTopics(topics).filter((t) => !t.scheduled);
@@ -382,15 +382,15 @@
       if (t.state === "pending") {
         const pill = `<span class="tp-st wait"><span class="dot blocked"></span>${esc(tx("task.st.wait", "等你"))}</span>`;
         const hasBusy = t.hasBusyWorker ?? Boolean(t.busy_since);
-        if (!hasBusy && t.pendingAt && window.collieTime?.timerGroupHTML) {
-          return window.collieTime.timerGroupHTML(pill, { kind: "wait", since: t.pendingAt, nowMs, esc });
+        if (!hasBusy && t.pendingAt && window.duomuTime?.timerGroupHTML) {
+          return window.duomuTime.timerGroupHTML(pill, { kind: "wait", since: t.pendingAt, nowMs, esc });
         }
         return pill;
       }
       if (t.state === "doing") {
         const pill = `<span class="tp-st work"><span class="dot working"></span>${esc(tx("task.st.work", "在做"))}</span>`;
-        if (t.busy_since && window.collieTime?.timerGroupHTML) {
-          return window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: t.busy_since, fallback: Boolean(t.busy_since_fallback), nowMs, esc });
+        if (t.busy_since && window.duomuTime?.timerGroupHTML) {
+          return window.duomuTime.timerGroupHTML(pill, { kind: "stopwatch", since: t.busy_since, fallback: Boolean(t.busy_since_fallback), nowMs, esc });
         }
         const waitingAt = t.has_waiting_timer && validTime(t.waiting_timer_next_run) ? t.waiting_timer_next_run : "";
         if (waitingAt) {
@@ -440,7 +440,7 @@
   function topicsTabHTML(topics, opts, esc) {
     const body = topicListHTML(topics, opts, esc);
     if (!body) {
-      return `<div class="tp-empty">${esc(tx("topic.listEmpty", "还没有话题"))}<span>${esc(tx("topic.listEmptySub", "和 Collie 聊起的事情会按话题整理在这里。"))}</span></div>`;
+      return `<div class="tp-empty">${esc(tx("topic.listEmpty", "还没有话题"))}<span>${esc(tx("topic.listEmptySub", "和 Duomu 聊起的事情会按话题整理在这里。"))}</span></div>`;
     }
     return `<div class="ptt">${body}</div>`;
   }
@@ -474,7 +474,7 @@
   // A file in memory as read-only source lines, the given one marked.
   function sourceHTML(name, text, line, esc) {
     const extra = name === "okr.md" ? tx("topic.sourceNoteOkr", " · 完成超过 3 天的条目由 Dream 归档") : "";
-    const note = esc(tx("topic.sourceNote", "memory/{name} · Collie 维护，人可以直接改{extra}", { name, extra }));
+    const note = esc(tx("topic.sourceNote", "memory/{name} · Duomu 维护，人可以直接改{extra}", { name, extra }));
     const lines = String(text || "").split("\n").map((l, i) => `<span class="pt-src-l${i + 1 === line ? " on" : ""}" data-n="${i + 1}">${esc(l) || " "}</span>`).join("");
     return `<div class="pt-run-meta">${note}</div><pre class="pt-src">${lines}</pre>`;
   }
@@ -493,14 +493,14 @@
       const at = showDates && validTime(e.at);
       if (at && at.toDateString() !== day) {
         day = at.toDateString();
-        const lang = globalThis.CollieI18n?.isEn?.() ? "en" : "zh-CN";
+        const lang = globalThis.DuomuI18n?.isEn?.() ? "en" : "zh-CN";
         html += `<time class="pt-run-date" datetime="${esc(e.at)}">${esc(at.toLocaleDateString(lang, { dateStyle: "medium" }))}</time>`;
       }
       if (e.role === "event") {
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
-        const recovery = globalThis.collieRouterRecovery;
+        const recovery = globalThis.duomuRouterRecovery;
         const switchAction = recovery?.hasSwitchRetryHint(e) ? recovery.switchRetryButton(esc) : "";
-        const origin = globalThis.collieReportSource?.originHTML(e.report_source, esc) ?? "";
+        const origin = globalThis.duomuReportSource?.originHTML(e.report_source, esc) ?? "";
         const body = switchAction
           ? `<div><span>${esc(e.text)}</span>${switchAction}${origin}</div>`
           : `<span${origin ? ' class="report-source-body"' : ""}>${esc(e.text)}${origin}</span>`;
@@ -527,5 +527,5 @@
     return html || `<div class="tp-empty">${esc(tx("topic.noMessages", "这个话题还没有消息"))}</div>`;
   }
 
-  window.collieTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, chatQuoteEntryIDs, effectiveTopics, buildTopics, activeTopics, doneTopics, newestEntryFirst, summary, dot, cue, goalsHTML, topicsTabHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
+  window.duomuTopics = { COLORS, STATE_LABEL, colorOf, validColor, parseOKR, chatQuoteEntryIDs, effectiveTopics, buildTopics, activeTopics, doneTopics, newestEntryFirst, summary, dot, cue, goalsHTML, topicsTabHTML, barHTML, sourceHTML, topicMetaHTML, topicEntriesHTML };
 })();

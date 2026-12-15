@@ -61,7 +61,7 @@ test("installation revalidates the shell before skipping waiting", async () => {
   assert.deepEqual(calls, ["precached", "skipWaiting"]);
 });
 
-const dialog = { title: "Collie", body: "readme 需要你选：Yes / No", tag: "w1:p1", hash: "#/d/e7", answer: { id: "e7" }, choices: ["Yes", "No"] };
+const dialog = { title: "Duomu", body: "readme 需要你选：Yes / No", tag: "w1:p1", hash: "#/d/e7", answer: { id: "e7" }, choices: ["Yes", "No"] };
 
 test("a push shows the decision, with buttons that answer it", async () => {
   const sw = loadSW();
@@ -94,7 +94,7 @@ test("choices that don't all fit open the page instead", async () => {
   assert.equal(sw.shown[0].data.answer, null);
 });
 
-test("notification links use the top-level Collie client, even with a viewer iframe", async () => {
+test("notification links use the top-level Duomu client, even with a viewer iframe", async () => {
   const events = [];
   const viewer = { url: "https://c.example/html-viewer.html", frameType: "nested",
     postMessage: () => assert.fail("the viewer iframe must not receive notification messages") };
@@ -146,7 +146,7 @@ test("share intake accepts top-level system and same-origin navigation only", as
   const sw = loadSW();
   let read = 0;
   const saved = [];
-  Object.assign(sw.ctx.collieShareStorage, {
+  Object.assign(sw.ctx.duomuShareStorage, {
     epoch: async () => 3,
     prune: async () => {},
     putShare: async (id, record, epoch) => { saved.push({ id, record, epoch }); return true; },
@@ -188,7 +188,7 @@ test("a share already reading when sign-out advances the epoch cannot be stored"
   const { handlers, ctx } = loadSW();
   const form = new FormData();
   form.set("text", "draft");
-  Object.assign(ctx.collieShareStorage, {
+  Object.assign(ctx.duomuShareStorage, {
     epoch: async () => 1,
     prune: async () => {},
     putShare: async (_key, _record, epoch) => { assert.equal(epoch, 1); return false; },

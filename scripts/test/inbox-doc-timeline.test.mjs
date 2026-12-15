@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const window = { collieIcons: { svg: () => "" }, addEventListener() {} };
+const window = { duomuIcons: { svg: () => "" }, addEventListener() {} };
 const context = vm.createContext({
   window, document: { addEventListener() {} }, URL, setTimeout: (fn, delay) => setTimeout(fn, delay).unref(), clearTimeout,
 });
@@ -26,7 +26,7 @@ test("document comments and notices share chat mention markup and preserve avata
   const notice = { id: "notice", sender_name: "张三", avatar: pic, at_me: true, doc_notice: { kind: "mention", parts } };
   const noticeDetail = { conv: { id: "doc:notice", name: "文档" }, msgs: [notice],
     doc: { result: { status: "notifications_only" } } };
-  const render = window.collieInboxDocs.render;
+  const render = window.duomuInboxDocs.render;
   const threadHTML = render(detail);
   for (const html of [threadHTML, render(noticeDetail)]) {
     assert.match(html, /class="conv-ava" aria-hidden="true">张<img class="inbox-pic" src="\/api\/inbox\/avatar\?id=doc&amp;doc=fixture" alt=""/);
@@ -46,12 +46,12 @@ test("the shared avatar error handler removes the picture overlay", () => {
     if (type === "error") { onError = fn; capture = useCapture; }
   } };
   const shared = { $: () => ({ addEventListener() {} }), bindTabs() {} };
-  const collieApp = { register(init) {
+  const duomuApp = { register(init) {
     const module = init(shared);
     while (!module.next().done) {}
   } };
   vm.runInNewContext(readFileSync(new URL("../../web/app-inbox-conversation.js", import.meta.url), "utf8"), {
-    document, collieApp, window: {}, collieExt: { init() {} },
+    document, duomuApp, window: {}, duomuExt: { init() {} },
   });
   const avatar = { initial: "张", image: true };
   onError({ target: {
@@ -64,7 +64,7 @@ test("the shared avatar error handler removes the picture overlay", () => {
 
 test("document panel renders bracket emoji in replies and notices and exposes a reply picker", () => {
   const lark = { emoji: [{ key: "FROWN", label: "皱眉", url: "/api/inbox/avatar?id=frown" }] };
-  const { render } = window.collieInboxDocs;
+  const { render } = window.duomuInboxDocs;
   const conv = { id: "doc:emoji", name: "文档" };
   const m = { id: "r", author: "同事", text: "[皱眉]", parts: [{ text: "[皱眉]" }, { text: "[皱眉]", literal: true }] };
   const html = render({ conv, lark, doc: { result: {

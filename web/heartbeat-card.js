@@ -4,8 +4,8 @@
 (() => {
   "use strict";
 
-  const { esc } = window.collieMarkdown;
-  const tx = (key, zh) => (globalThis.CollieI18n ? globalThis.CollieI18n.t(key, undefined, zh) : zh);
+  const { esc } = window.duomuMarkdown;
+  const tx = (key, zh) => (globalThis.DuomuI18n ? globalThis.DuomuI18n.t(key, undefined, zh) : zh);
 
   // Single-pass decode of XML entities: the five predefined named entities
   // plus decimal (&#39;) and hex (&#x27;) numeric character references. The
@@ -66,5 +66,5 @@
       + `</details></div>`;
   }
 
-  window.collieHeartbeat = { parse, html };
+  window.duomuHeartbeat = { parse, html };
 })();

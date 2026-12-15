@@ -35,13 +35,13 @@ test("context display and warning share the session window", () => {
   };
   const modules = [];
   const sandbox = vm.createContext({
-    collieApp: { register(init) { modules.push(init(shared)); } },
+    duomuApp: { register(init) { modules.push(init(shared)); } },
     window: {
-      collieMarkdown: { esc: String },
-      collieScreenCache: { createScreenCache: noop },
-      collieWheel: { tracker: noop, sender: noop },
+      duomuMarkdown: { esc: String },
+      duomuScreenCache: { createScreenCache: noop },
+      duomuWheel: { tracker: noop, sender: noop },
     },
-    collieIcons: {}, matchMedia: () => ({ matches: false }),
+    duomuIcons: {}, matchMedia: () => ({ matches: false }),
     document: { querySelector, querySelectorAll: () => [], addEventListener: noop },
     addEventListener: noop,
   });

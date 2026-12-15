@@ -294,5 +294,5 @@
     }
   });
 
-  window.collieFeishuEmoji = { defaultKey: DEFAULT_KEY, count: EMOJIS.length, imageURL, field };
+  window.duomuFeishuEmoji = { defaultKey: DEFAULT_KEY, count: EMOJIS.length, imageURL, field };
 })();

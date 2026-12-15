@@ -100,7 +100,7 @@ function referencedCssFiles() {
 // variant takes their exact base-ref text; every other stylesheet is the
 // worktree file for both variants so the A/B difference is isolated.
 const SWAPPED = ["app-chat-quotes.css", "file-quotes.css"];
-const OLD_MARKERS = ["#v-collie:has(.qd-note:focus)", "body:has(#app.has-file)"];
+const OLD_MARKERS = ["#v-duomu:has(.qd-note:focus)", "body:has(#app.has-file)"];
 
 function loadCss(variant, files) {
   const parts = [];
@@ -128,7 +128,7 @@ function loadCss(variant, files) {
 
 function rowHtml(i) {
   return `<div class="msg user mine" data-i="${i}">
-    <div class="qs"><div class="chat-quote-sent"><span class="re-who">Collie</span><span class="q-t">引用的上文消息内容 ${i}</span></div></div>
+    <div class="qs"><div class="chat-quote-sent"><span class="re-who">Duomu</span><span class="q-t">引用的上文消息内容 ${i}</span></div></div>
     <div class="bubble"><div class="md"><p>这是第 ${i} 条压测消息，包含<strong>粗体</strong>、<a href="#">链接</a>与<code>code</code>。</p><p>第二段文本，用来撑大样式树与布局树。</p></div></div>
     <div class="msg-acts"><button type="button" aria-label="回复"></button><button type="button" aria-label="引用"></button><button type="button" aria-label="更多"></button></div>
   </div>`;
@@ -148,15 +148,15 @@ function buildPageHtml(css, threads) {
 <div id="app" class="app has-file">
   <main class="main">
     <div class="decided" id="decided" role="status" hidden><span class="dot done"></span><span class="t">一条已处理的决策</span><button type="button" aria-label="关闭">×</button></div>
-    <section class="view" id="v-collie">
+    <section class="view" id="v-duomu">
       <header class="d-head">
         <button type="button" class="icon-btn sidebar-toggle" aria-label="收起会话列表"></button>
         <button type="button" class="icon-btn back" aria-label="返回"></button>
-        <div class="d-title"><div class="d-name">Collie <span class="kind"></span></div></div>
-        <div class="hdr-slots" id="collie-hdr-slots"></div>
+        <div class="d-title"><div class="d-name">Duomu <span class="kind"></span></div></div>
+        <div class="hdr-slots" id="duomu-hdr-slots"></div>
         <button type="button" class="icon-btn" id="super-search-btn" aria-label="搜索"></button>
         <div class="menu-wrap task-wrap"><button type="button" class="icon-btn" id="task-btn" aria-label="任务"></button></div>
-        <div class="menu-wrap"><button type="button" class="icon-btn" data-menu="collie-menu" aria-label="更多"></button></div>
+        <div class="menu-wrap"><button type="button" class="icon-btn" data-menu="duomu-menu" aria-label="更多"></button></div>
       </header>
       <div class="thread" id="super-thread">${rows}</div>
       <div class="working-row" id="super-working" hidden></div>
@@ -165,13 +165,13 @@ function buildPageHtml(css, threads) {
         <div class="pending-wrap" id="pending-wrap" hidden></div>
         <div class="cbox">
           <div class="chat-quotes-draft chat-quotes-open">
-            <div class="qd-head"><b class="qd-count">2 段引用</b><button type="button" class="chat-quote-toggle">2 段引用</button><span class="qd-destination">· 发到「Collie」</span><span class="spacer"></span><button type="button" data-q-remove>全部移除</button></div>
+            <div class="qd-head"><b class="qd-count">2 段引用</b><button type="button" class="chat-quote-toggle">2 段引用</button><span class="qd-destination">· 发到「Duomu」</span><span class="spacer"></span><button type="button" data-q-remove>全部移除</button></div>
             <div class="qd-rows">
-              <div class="qd-it"><div class="qd-src"><span class="n">1</span><a class="f chat-quote-source">Collie · 刚才</a></div><div class="qd-q">被引用的第一段原文，足够长以产生换行与裁剪。</div><input class="qd-note" data-id="q1" placeholder="写意见（可不填）" aria-label="对第 1 段的意见"></div>
-              <div class="qd-it"><div class="qd-src"><span class="n">2</span><a class="f chat-quote-source">Collie · 刚才</a></div><div class="qd-q">被引用的第二段原文，同样包含一些文本。</div><input class="qd-note" data-id="q2" placeholder="写意见（可不填）" aria-label="对第 2 段的意见"></div>
+              <div class="qd-it"><div class="qd-src"><span class="n">1</span><a class="f chat-quote-source">Duomu · 刚才</a></div><div class="qd-q">被引用的第一段原文，足够长以产生换行与裁剪。</div><input class="qd-note" data-id="q1" placeholder="写意见（可不填）" aria-label="对第 1 段的意见"></div>
+              <div class="qd-it"><div class="qd-src"><span class="n">2</span><a class="f chat-quote-source">Duomu · 刚才</a></div><div class="qd-q">被引用的第二段原文，同样包含一些文本。</div><input class="qd-note" data-id="q2" placeholder="写意见（可不填）" aria-label="对第 2 段的意见"></div>
             </div>
           </div>
-          <div class="composer-editor"><textarea id="super-input" rows="1" placeholder="告诉 Collie 你要做什么…"></textarea></div>
+          <div class="composer-editor"><textarea id="super-input" rows="1" placeholder="告诉 Duomu 你要做什么…"></textarea></div>
         </div>
         <div class="cbar"><button type="button" class="icon-btn attach" aria-label="添加"></button></div>
       </form>
@@ -243,8 +243,8 @@ async function correctnessProbe() {
   void dHead.offsetHeight;
   out.activeIsNote = document.activeElement === input;
   out.noteMatchesFocus = input.matches(":focus");
-  out.domRootHas = !!document.querySelector("#v-collie:has(.qd-note:focus)");
-  out.domSiblingHas = !!document.querySelector("#v-collie > .d-head:has(~ #super-composer .qd-note:focus)");
+  out.domRootHas = !!document.querySelector("#v-duomu:has(.qd-note:focus)");
+  out.domSiblingHas = !!document.querySelector("#v-duomu > .d-head:has(~ #super-composer .qd-note:focus)");
   out.dHeadDisplayFocused = getComputedStyle(dHead).display;
   out.qdHeadDisplayFocused = getComputedStyle(qdHead).display;
   input.blur();

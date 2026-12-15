@@ -25,7 +25,7 @@ test("main conversation can retry the same history page after an error", async (
     {
       initial, pendingSays: [], $: () => ({ parentElement: scroller }),
       view: "pane", scrollByRoute: new Map(), pinnedLocal: new Map(),
-      renderSuper() {}, captureCollieAnchor() {}, toast() {},
+      renderSuper() {}, captureDuomuAnchor() {}, toast() {},
       mainChatScroll: historyScrollStub(),
       api(path) {
         requests.push(path);
@@ -91,7 +91,7 @@ test("approaching older history reuses one request when the reader reaches the t
     view: "collie", pendingSays: [], AbortController,
     setTimeout(fn) { return timer = fn; },
     clearTimeout(id) { if (id === timer) timer = null; },
-    $: () => ({ parentElement: scroller }), renderSuper() {}, captureCollieAnchor() {}, console,
+    $: () => ({ parentElement: scroller }), renderSuper() {}, captureDuomuAnchor() {}, console,
     mainChatScroll: historyScrollStub(),
     api(path) { requests.push(path); return response; },
   });
@@ -159,7 +159,7 @@ test("open receipt detail follows a client ID and refreshes milestones in the sa
   const run = vm.runInNewContext(app.slice(begin, end) + "({ showReceiptDetail, refreshReceiptDetail });", {
     receiptDialog, receiptSession() {}, receiptDetailTime() {}, esc() {},
     silentAck: (e) => e.silent_ack && e.receipt.state === "delivered",
-    collieDeliveryReceipts: { detail(_dialog, entry) { draws.push(entry); } },
+    duomuDeliveryReceipts: { detail(_dialog, entry) { draws.push(entry); } },
   });
   const optimistic = { client_id: "local", receipt: { state: "sending" } };
   const accepted = { id: "e1", ...optimistic, receipt: { state: "sending", submitted: "now" } };
@@ -220,9 +220,9 @@ test("a short history window exposes both page controls and can retry a failed f
     let sup = { entries: [{ id: "e100" }], earlier: true };
     ({ loadAround, loadOlder, loadNewer, chatEntries, historyPagingHTML });
   `, {
-    pendingSays: [], collieChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    pendingSays: [], duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
     $: () => ({ parentElement: { scrollHeight: 200, clientHeight: 600, scrollTop: 0 } }),
-    renderSuper: (options) => renders.push(options), captureCollieAnchor: () => ({ anchorId: "e20" }), markProgrammaticScroll() {},
+    renderSuper: (options) => renders.push(options), captureDuomuAnchor: () => ({ anchorId: "e20" }), markProgrammaticScroll() {},
     mainChatScroll: Object.assign(historyScrollStub(), {
       captureSnapshot: () => ({ atBottom: false, anchorId: "e20", anchorOffset: 16 }),
     }),

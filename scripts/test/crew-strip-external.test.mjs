@@ -12,7 +12,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
   const dict = {};
   const i18nCtx = { globalThis: {} };
-  i18nCtx.globalThis.CollieI18n = {
+  i18nCtx.globalThis.DuomuI18n = {
     add(entries) { Object.assign(dict, entries); },
     t(key, vars, fallback) {
       const pair = dict[key];
@@ -24,7 +24,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
   };
   vm.runInNewContext(readWeb("i18n-core.js"), i18nCtx);
   vm.runInNewContext(readWeb("i18n-chat.js"), i18nCtx);
-  const i18n = i18nCtx.globalThis.CollieI18n;
+  const i18n = i18nCtx.globalThis.DuomuI18n;
   const shared = {
     esc,
     ico: (name) => `<svg data-icon="${name}"></svg>`,
@@ -41,14 +41,14 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     tilde: (p) => String(p || ""),
   };
   const ctx = {
-    window: null, globalThis: null, CollieI18n: i18n,
+    window: null, globalThis: null, DuomuI18n: i18n,
     document: { hidden: false, addEventListener() {} },
     navigator: {},
     location: { hash: "#/collie", origin: "https://crew.test" },
     addEventListener() {},
     setInterval: () => 0,
-    collieIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
-    collieApp: {
+    duomuIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
+    duomuApp: {
       register(fn) {
         const g = fn(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value));
@@ -278,8 +278,8 @@ test("headless Chromium: fold, expand, urgent promotion, whole-strip switch, the
         assert.equal(await toggle.textContent(), "外部助手1");
         await capture("blocked");
 
-        await page.locator('[data-menu="collie-menu"]').click();
-        await page.locator('#collie-menu [data-act="crew-strip"]').click();
+        await page.locator('[data-menu="duomu-menu"]').click();
+        await page.locator('#duomu-menu [data-act="crew-strip"]').click();
         assert.equal(await page.locator(".crew-strip").isHidden(), true);
         const crewStorage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("collie.crewStrip.")).map((k) => [k, localStorage.getItem(k)])));
         assert.equal(crewStorage[`collie.crewStrip.${viewport.mobile ? "mobile" : "desktop"}`], "false", `${viewport.name}/${theme}: ${JSON.stringify(crewStorage)}`);

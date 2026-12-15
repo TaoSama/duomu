@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderStatsPage() { return renderStatsPage; },
@@ -62,9 +62,9 @@ collieApp.register(function* (shared) {
   }
 
   function todayTokenShortcutHTML() {
-    if (!window.collieStats) return "";
+    if (!window.duomuStats) return "";
     const fb = sumSysmonToday();
-    return window.collieStats.renderTodayShortcut(statsData.today, {
+    return window.duomuStats.renderTodayShortcut(statsData.today, {
       ico: shared.ico,
       loading: statsData.loadingToday && !statsData.today,
       fallbackToday: fb.today,
@@ -73,8 +73,8 @@ collieApp.register(function* (shared) {
   }
 
   function renderStatsPage() {
-    if (!window.collieStats) return "";
-    return window.collieStats.renderPage(statsData, statsUI, statsOpts());
+    if (!window.duomuStats) return "";
+    return window.duomuStats.renderPage(statsData, statsUI, statsOpts());
   }
 
   function syncStatsReturnButton() {
@@ -187,7 +187,7 @@ collieApp.register(function* (shared) {
   function updateHeatmapSelectionInPlace(body, dIdx, h, moveFocus) {
     const days = statsData.summary?.heatmap_7d;
     if (!Array.isArray(days) || !days.length) return;
-    const recDays = window.collieStats.recordedDayIndices(days);
+    const recDays = window.duomuStats.recordedDayIndices(days);
     const maxD = days.length - 1;
     const nowHour = Number(statsData.today?.now_hour ?? statsData.summary?.now_hour ?? new Date().getHours());
     const curH = Math.max(0, Math.min(23, Math.floor(nowHour)));
@@ -210,7 +210,7 @@ collieApp.register(function* (shared) {
       });
     }
     const readout = body.querySelector("#tu-hm-readout");
-    if (readout) readout.textContent = window.collieStats.formatCellReadout(days, dIdx, h);
+    if (readout) readout.textContent = window.duomuStats.formatCellReadout(days, dIdx, h);
 
     const recPos = recDays.indexOf(dIdx);
     const selD = body.querySelector("#hm-sel-d");
@@ -219,7 +219,7 @@ collieApp.register(function* (shared) {
     if (selH) {
       selH.innerHTML = Array.from({ length: maxH + 1 }, (_, hr) => {
         const v = days[dIdx]?.hours?.[hr];
-        return `<option value="${hr}">${String(hr).padStart(2, "0")}:00 · ${days[dIdx].recorded === false ? "无记录" : window.collieStats.fmtTok(v || 0)}</option>`;
+        return `<option value="${hr}">${String(hr).padStart(2, "0")}:00 · ${days[dIdx].recorded === false ? "无记录" : window.duomuStats.fmtTok(v || 0)}</option>`;
       }).join("");
       selH.value = String(h);
     }
@@ -338,7 +338,7 @@ collieApp.register(function* (shared) {
       grid.onkeydown = (e) => {
         const cell = e.target.closest("button.tu-hm-cell");
         if (!cell) return;
-        const recDays = window.collieStats.recordedDayIndices(days);
+        const recDays = window.duomuStats.recordedDayIndices(days);
         const maxD = days.length - 1;
         const nowHour = Number(statsData.today?.now_hour ?? statsData.summary?.now_hour ?? new Date().getHours());
         const curH = Math.max(0, Math.min(23, Math.floor(nowHour)));
@@ -358,7 +358,7 @@ collieApp.register(function* (shared) {
     }
 
     if (days.length) {
-      const recDays = window.collieStats.recordedDayIndices(days);
+      const recDays = window.duomuStats.recordedDayIndices(days);
       const nowHour = Number(statsData.today?.now_hour ?? statsData.summary?.now_hour ?? new Date().getHours());
       const curH = Math.max(0, Math.min(23, Math.floor(nowHour)));
       const curPick = () => statsUI.selectedCell || statsUI.hmFocus || { dIdx: recDays[recDays.length - 1], h: curH };
@@ -382,14 +382,14 @@ collieApp.register(function* (shared) {
     const todayData = statsData.today;
     if (todayData && tip) {
       const pace = todayData.pace || {};
-      const pm = window.collieStats.paceMeta(pace);
-      const nowHM = window.collieStats.fmtHM(todayData.now_hour);
+      const pm = window.duomuStats.paceMeta(pace);
+      const nowHM = window.duomuStats.fmtHM(todayData.now_hour);
       if (tapBtn) {
         tapBtn.onclick = () => {
           statsUI.chartTipOpen = !statsUI.chartTipOpen;
           tip.textContent = pm.canCompare
-            ? `${nowHM}（当前）累计 · 今日 ${window.collieStats.fmtTok(pace.today || 0)} / 平时同刻 ${window.collieStats.fmtTok(pace.usual_by_now || 0)}`
-            : `${nowHM}（当前）累计 · 今日 ${window.collieStats.fmtTok(pace.today || 0)}`;
+            ? `${nowHM}（当前）累计 · 今日 ${window.duomuStats.fmtTok(pace.today || 0)} / 平时同刻 ${window.duomuStats.fmtTok(pace.usual_by_now || 0)}`
+            : `${nowHM}（当前）累计 · 今日 ${window.duomuStats.fmtTok(pace.today || 0)}`;
           tip.classList.toggle("show", statsUI.chartTipOpen);
           tapBtn.setAttribute("aria-expanded", String(statsUI.chartTipOpen));
         };
@@ -400,12 +400,12 @@ collieApp.register(function* (shared) {
             const tc = r.dataset.tc, uc = Number(r.dataset.uc), pc = r.dataset.pc;
             if (kind === "now" || kind === "past") {
               tip.textContent = pm.canCompare
-                ? `${lbl} 累计 · 今日 ${window.collieStats.fmtTok(Number(tc))} / 平时${kind === "now" ? "同刻" : ""} ${window.collieStats.fmtTok(uc)}`
-                : `${lbl} 累计 · 今日 ${window.collieStats.fmtTok(Number(tc))}`;
+                ? `${lbl} 累计 · 今日 ${window.duomuStats.fmtTok(Number(tc))} / 平时${kind === "now" ? "同刻" : ""} ${window.duomuStats.fmtTok(uc)}`
+                : `${lbl} 累计 · 今日 ${window.duomuStats.fmtTok(Number(tc))}`;
             } else if (pc !== "") {
-              tip.textContent = `${lbl} 预计累计 · 预计 ${window.collieStats.fmtTok(Number(pc))} / 平时 ${window.collieStats.fmtTok(uc)}`;
+              tip.textContent = `${lbl} 预计累计 · 预计 ${window.duomuStats.fmtTok(Number(pc))} / 平时 ${window.duomuStats.fmtTok(uc)}`;
             } else {
-              tip.textContent = pm.canCompare ? `${lbl} 平时累计 ${window.collieStats.fmtTok(uc)}` : `${lbl}（未到）`;
+              tip.textContent = pm.canCompare ? `${lbl} 平时累计 ${window.duomuStats.fmtTok(uc)}` : `${lbl}（未到）`;
             }
             tip.classList.add("show");
           };

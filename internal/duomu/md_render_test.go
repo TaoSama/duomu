@@ -346,7 +346,7 @@ function loadApp(expose, extra = {}, local = {}) {
     const name = part.trim();
     return name + ": shared." + name;
   }).join(", ");
-  boot.source = boot.source.replace(marker, "\n  globalThis.__collieTest = { " + bindings + " };\n});");
+  boot.source = boot.source.replace(marker, "\n  globalThis.__duomuTest = { " + bindings + " };\n});");
   // The scripts app.js uses go first, as on the page.
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(root, "web/icons.js"), "utf8"), ctx, { filename: "web/icons.js" });
@@ -390,10 +390,10 @@ function loadApp(expose, extra = {}, local = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/file-quotes.js"), "utf8"), ctx, { filename: "web/file-quotes.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/share-storage.js"), "utf8"), ctx, { filename: "web/share-storage.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/share.js"), "utf8"), ctx, { filename: "web/share.js" });
-  ctx.collieShareStorage.epoch = async () => 0;
+  ctx.duomuShareStorage.epoch = async () => 0;
   vm.runInContext(fs.readFileSync(path.join(root, "web/prompt-library.js"), "utf8"), ctx, { filename: "web/prompt-library.js" });
   for (const { name, source } of scripts) vm.runInContext(source, ctx, { filename: "web/" + name });
-  return { ...ctx.__collieTest, ctx, warnings };
+  return { ...ctx.__duomuTest, ctx, warnings };
 }
 
 `

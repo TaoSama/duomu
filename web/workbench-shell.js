@@ -1,8 +1,8 @@
 // The workbench's built-in pages have a path segment reserved outside module IDs.
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const modTitle = (m) => globalThis.CollieI18n?.localizeWbModuleTitle ? globalThis.CollieI18n.localizeWbModuleTitle(m) : (m?.title || "");
-  const grpTitle = (g) => globalThis.CollieI18n?.localizeWbGroupTitle ? globalThis.CollieI18n.localizeWbGroupTitle(g) : (g?.title || "");
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const modTitle = (m) => globalThis.DuomuI18n?.localizeWbModuleTitle ? globalThis.DuomuI18n.localizeWbModuleTitle(m) : (m?.title || "");
+  const grpTitle = (g) => globalThis.DuomuI18n?.localizeWbGroupTitle ? globalThis.DuomuI18n.localizeWbGroupTitle(g) : (g?.title || "");
   const messagesPage = "_/messages";
   const messagesPath = "#/wb/" + messagesPage;
   const inboxPath = "#/auto/inbox";
@@ -110,7 +110,7 @@
         `<a href="${url}"${attr} ${row(title, note, search)}</a>`;
       return results("actions", tx("wb.cmdActions", "动作"), [
         ...actions.map(({ id, title, module }) => command({ id: "module", action: id, title, note: module })),
-        command({ id: "ask", title: tx("wb.cmdAsk", "问 Collie…"), note: tx("wb.cmdAssistant", "助手") }),
+        command({ id: "ask", title: tx("wb.cmdAsk", "问 Duomu…"), note: tx("wb.cmdAssistant", "助手") }),
         command({ id: "add", title: tx("wb.addModule", "添加模块") }),
       ]) + results("jumps", tx("wb.cmdJumps", "跳转"), [
         jump(homePath, tx("wb.cmdHome", "工作台首页"), tx("wb.pageToday", "今天"), currentAttr(cur === "") + " data-wb-home"),
@@ -123,7 +123,7 @@
             return jump(href(m), mTitle, gTitle, currentAttr(cur === m.id) + linkAttr(m), [...new Set([mTitle, m.title, gTitle, g.title, moduleMeta(m)])].filter(Boolean).join(" "));
           });
         }),
-      ]) + `<p class="wb-command-empty" data-wb-search-empty hidden>${tx("wb.cmdEmpty", "没有匹配，回车编辑要问 Collie 的问题")}</p>`;
+      ]) + `<p class="wb-command-empty" data-wb-search-empty hidden>${tx("wb.cmdEmpty", "没有匹配，回车编辑要问 Duomu 的问题")}</p>`;
     }
 
     const isToday = (cur) => !cur || cur === completedTasksPage || cur.startsWith("_/item/");
@@ -192,21 +192,21 @@
       return readingHTML(metric, `<b>${esc(metric.value)}</b><span>${esc(metric.label)}</span>`, "div");
     }
 
-    function collieStatusHTML(state) {
+    function duomuStatusHTML(state) {
       const { pending, running, href } = state || {};
-      const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "，";
+      const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "，";
       const status = [
-        Number.isFinite(running) ? tx("wb.collieRunning", "正在处理 {n} 项", { n: running }) : "",
-        Number.isFinite(pending) ? tx("wb.colliePending", "待你确认 {n} 项", { n: pending }) : "",
+        Number.isFinite(running) ? tx("wb.duomuRunning", "正在处理 {n} 项", { n: running }) : "",
+        Number.isFinite(pending) ? tx("wb.duomuPending", "待你确认 {n} 项", { n: pending }) : "",
       ].filter(Boolean).join(sep);
       if (!status) return "";
-      return `<div class="wb-collie-status"><span class="wb-collie-pulse" aria-hidden="true"></span>
-        <span>${tx("wb.collieStatus", "Collie {status}", { status })}</span><a href="${internalHref(href) || homePath}">${tx("wb.view", "查看")}${chevron}</a></div>`;
+      return `<div class="wb-duomu-status"><span class="wb-duomu-pulse" aria-hidden="true"></span>
+        <span>${tx("wb.duomuStatus", "Duomu {status}", { status })}</span><a href="${internalHref(href) || homePath}">${tx("wb.view", "查看")}${chevron}</a></div>`;
     }
 
     function overviewHTML(groups, title, options) {
       const now = new Date();
-      const isEn = globalThis.CollieI18n?.isEn?.();
+      const isEn = globalThis.DuomuI18n?.isEn?.();
       const date = isEn
         ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", weekday: "short" }).format(now)
         : `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${new Intl.DateTimeFormat("zh-CN", { weekday: "short" }).format(now)}`;
@@ -227,7 +227,7 @@
             ${metrics.length ? `<div class="wb-glance-stats">${metrics.map(metricHTML).join("")}</div>` : ""}
           </div></section>`;
         }).join("") || `<p class="wb-empty">${tx("wb.emptyGroups", "还没有分组")}</p>`}
-        ${collieStatusHTML(options.collie)}`;
+        ${duomuStatusHTML(options.collie)}`;
     }
 
     function pageHTML(cfg, cur, options = {}) {
@@ -274,7 +274,7 @@
         <div class="wb-tools-menu">${content}</div></details>`;
       const shareStr = m ? `${share[m.share]}${m.sensitive ? tx("wb.sensitiveTag", " · 敏感") : ""}` : "";
       $("#wb-acts").innerHTML = m ? `<div class="wb-head-tools wb-desktop-only">
-        ${shareable ? `<button type="button" class="btn ghost wb-share" data-wb-edit="${esc(m.id)}" title="${esc(tx("wb.shareColon", "给 Agent：{share}", { share: shareStr }))}">${ico("wb-collie")}<span class="wb-share-dot" data-share="${esc(m.share)}"></span>${tx("wb.shareDot", "给 Agent · {share}", { share: `<span>${shareStr}</span>` })}</button>` : ""}
+        ${shareable ? `<button type="button" class="btn ghost wb-share" data-wb-edit="${esc(m.id)}" title="${esc(tx("wb.shareColon", "给 Agent：{share}", { share: shareStr }))}">${ico("wb-duomu")}<span class="wb-share-dot" data-share="${esc(m.share)}"></span>${tx("wb.shareDot", "给 Agent · {share}", { share: `<span>${shareStr}</span>` })}</button>` : ""}
         ${open ? action("data-wb-open", tx("wb.openInNewTab", "在新标签页打开"), "maximize-2") : ""}
         ${refresh ? action("data-wb-reload", tx("common.refresh", "刷新"), "refresh-cw") : ""}
         ${search}
@@ -282,7 +282,7 @@
         ${mobileMenu(tx("wb.moduleActions", "模块操作"), `${tool(`data-wb-edit="${esc(m.id)}"`, shareable ? tx("wb.editTitle", "设置 · {title}", { title: shareStr }) : tx("wb.pageSettings", "设置"), "settings-2")}
           ${open ? tool("data-wb-open", tx("wb.openInNewTab", "在新标签页打开"), "maximize-2") : ""}
           ${refresh ? tool("data-wb-reload", tx("common.refresh", "刷新"), "refresh-cw") : ""}
-          ${send ? tool("data-wb-send", tx("inbox.modeCollie", "发给 Collie"), "send") : ""}`)}
+          ${send ? tool("data-wb-send", tx("inbox.modeDuomu", "发给 Duomu"), "send") : ""}`)}
         ${send ? `<span class="wb-mobile-only">${assistant}</span>` : ""}`
         : cur === messagesPage ? `<div class="wb-head-tools wb-desktop-only">
           ${action("data-wb-refresh-messages", tx("wb.refreshMsgs", "刷新消息"), "refresh-cw")}${search}</div>
@@ -294,7 +294,7 @@
 
     let shellKey;
     function update(cfg, cur, m, options = {}) {
-      const key = JSON.stringify([globalThis.CollieI18n?.getLang?.() || "zh", cfg, cur, options.agenda]);
+      const key = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", cfg, cur, options.agenda]);
       if (key === shellKey) {
         updateTodayCount(options.todayCount);
         updateInboxCounts(options.inboxUnread, options.messageCount);
@@ -314,7 +314,7 @@
       $("#wb-tabs").innerHTML = routeLink(homePath, tx("wb.pageToday", "今天"), "sun", isToday(cur), "data-wb-home") +
         inboxEntry("", inboxCount(options.inboxUnread)) +
         routeLink(modulesPath, tx("wb.pageModules", "模块"), "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings" || cur === messagesPage) +
-        routeLink("#/collie", "Collie", "wb-collie", false, "data-wb-exit");
+        routeLink("#/collie", "Duomu", "wb-duomu", false, "data-wb-exit");
       head(m, cur, !!cfg, options.messageMeta || "");
     }
 
@@ -347,5 +347,5 @@
     return { update, updateTodayCount, updateInboxCounts, updateMessagesMeta, pickerHTML, pageHTML };
   }
 
-  window.collieWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };
+  window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };
 })();

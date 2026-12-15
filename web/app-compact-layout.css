@@ -31,17 +31,17 @@
   /* the status slot moves under the glyph here, so the fold button keeps the right edge alone */
   .leader-parent-line { --leader-end: 0px; --leader-rest-pad: var(--leader-pad-end); --leader-end-ms: 0px; }
   :is(.side, .sh-list) .item .sched-ico svg, :is(.side, .sh-list) .item .glyph > svg { width: 14px; height: 14px; }
-  :is(.side, .sh-list) .item .name:not(:has(.by-collie)), :is(.side, .sh-list) .item .nm {
+  :is(.side, .sh-list) .item .name:not(:has(.by-duomu)), :is(.side, .sh-list) .item .nm {
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
     white-space: normal; text-wrap: balance; overflow-wrap: anywhere;
   }
-  :is(.side, .sh-list) .item .body:has(.by-collie) {
+  :is(.side, .sh-list) .item .body:has(.by-duomu) {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 4px;
   }
-  :is(.side, .sh-list) .item .name:has(.by-collie) { display: contents; }
+  :is(.side, .sh-list) .item .name:has(.by-duomu) { display: contents; }
   :is(.side, .sh-list) .item .nm { grid-column: 1 / -1; margin-right: 0; }
-  :is(.side, .sh-list) .item .body:has(.by-collie) > .sub { grid-area: 2 / 1; }
-  :is(.side, .sh-list) .item .name .by-collie { grid-area: 2 / 2; margin-left: 0; font-size: var(--fs-tiny); }
+  :is(.side, .sh-list) .item .body:has(.by-duomu) > .sub { grid-area: 2 / 1; }
+  :is(.side, .sh-list) .item .name .by-duomu { grid-area: 2 / 2; margin-left: 0; font-size: var(--fs-tiny); }
   .side-foot { flex-wrap: wrap; gap: 2px; padding-inline: 0; }
   .foot-devices, .foot-actions { flex: 1 0 100%; }
   .foot-actions { justify-content: space-between; }
@@ -53,7 +53,7 @@
 
   /* Keep the surfaces full width and inset their controls and content. */
   .view { padding-inline: 0; }
-  .view > :is(.d-head, .tabs), #v-collie .ss-bar {
+  .view > :is(.d-head, .tabs), #v-duomu .ss-bar {
     padding-inline: max(16px, var(--view-safe-left)) max(16px, var(--view-safe-right));
   }
   .view > .d-head { gap: 4px 8px; }
@@ -80,14 +80,14 @@
     --reader-gutter: clamp(14px, 3.5vw, 36px);
     padding-inline: max(var(--reader-gutter), var(--view-safe-left)) max(var(--reader-gutter), var(--view-safe-right));
   }
-  #v-collie .d-name { white-space: nowrap; }
-  #v-collie .d-meta .ctx-n { display: none; }
-  #v-collie .crew { margin-inline: var(--view-safe-left) var(--view-safe-right); }
+  #v-duomu .d-name { white-space: nowrap; }
+  #v-duomu .d-meta .ctx-n { display: none; }
+  #v-duomu .crew { margin-inline: var(--view-safe-left) var(--view-safe-right); }
   .view > .composer {
     padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-left));
     padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-right));
   }
-  #v-collie .ss-panel { inset-inline: max(14px, var(--view-safe-left)) max(14px, var(--view-safe-right)); }
+  #v-duomu .ss-panel { inset-inline: max(14px, var(--view-safe-left)) max(14px, var(--view-safe-right)); }
 
   .view .d-head:has(.hdr-slots:not([hidden])) { flex-wrap: wrap; padding-bottom: 6px; }
   .view .hdr-slots {
@@ -108,15 +108,15 @@
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
        (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
-  #v-collie { --chat-gutter: 16px; }
-  #v-collie > .d-head, #super-composer {
+  #v-duomu { --chat-gutter: 16px; }
+  #v-duomu > .d-head, #super-composer {
     padding-inline: calc(var(--chat-gutter) + var(--view-safe-left, 0px))
                     calc(var(--chat-gutter) + var(--view-safe-right, 0px));
   }
-  #v-collie :is(.crew, #super-thread, #super-working) { padding-inline: var(--chat-gutter); }
-  #v-collie .d-meta { flex-wrap: wrap; gap: 0 8px; }
-  #v-collie .d-meta > .muted { max-width: 100%; }
-  #collie-hdr-slots .hs-trigger { margin-inline: 0; padding-inline: 0; }
+  #v-duomu :is(.crew, #super-thread, #super-working) { padding-inline: var(--chat-gutter); }
+  #v-duomu .d-meta { flex-wrap: wrap; gap: 0 8px; }
+  #v-duomu .d-meta > .muted { max-width: 100%; }
+  #duomu-hdr-slots .hs-trigger { margin-inline: 0; padding-inline: 0; }
 }
 @media (max-width: 410px) {
   .hs-mobile { font-size: var(--fs-tiny); gap: 4px; }

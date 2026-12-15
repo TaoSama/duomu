@@ -1,10 +1,10 @@
 // Picking a computer. Every place that asks which computer (派活, 新建会话,
 // 设置, an extension's 运行在) offers the same list, in the same order,
 // drawn the same way: <option>s the app's picker shows with a status dot,
-// the name Collie knows it by (the hub is "hub", its host name on hover),
+// the name Duomu knows it by (the hub is "hub", its host name on hover),
 // what kind of computer it is underneath, and which one is the default.
 (() => {
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   let esc = (s) => String(s ?? "");
   function init(h) { esc = h.esc; }
@@ -42,5 +42,5 @@
     }).join("");
   }
 
-  window.collieMachines = { init, order, choices, options };
+  window.duomuMachines = { init, order, choices, options };
 })();

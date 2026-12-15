@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
   I.add({
     "kb.tabName": ["知识库", "Knowledge base"],
@@ -41,8 +41,8 @@
     "kb.detailEmpty": ["暂无可预览档案", "No archive to preview"],
     "kb.detailEmptyDesc": ["选择任意档案查看摘要、来源与关联。", "Select an archive to see its summary, sources and links."],
     "kb.backToList": ["返回列表", "Back to list"],
-    "kb.askCollie": ["问 Collie", "Ask Collie"],
-    "kb.askCarried": ["已带上「{title}」摘要转到「和 Collie 对话」", "Opened Chat with the summary of “{title}” attached"],
+    "kb.askDuomu": ["问 Duomu", "Ask Duomu"],
+    "kb.askCarried": ["已带上「{title}」摘要转到「和 Duomu 对话」", "Opened Chat with the summary of “{title}” attached"],
     "kb.askDraftTitle": ["请参考知识库档案「{title}」：", "Please use this knowledge-base archive, “{title}”:"],
     "kb.askDraftTail": ["结合它回答我接下来的问题。", "Use it to answer my next question."],
     "kb.sourceLarkx": ["飞书", "Lark"],
@@ -119,12 +119,12 @@
     "kb.mapExpand": ["展开「{name}」", "Expand {name}"],
     "kb.mapCollapse": ["收起「{name}」", "Collapse {name}"],
     "kb.mapTopicsEmpty": ["暂无主题", "No topics yet"],
-    "kb.mapTopicsEmptyBody": ["Collie 会在后台从聊天和文档中提炼长期有用的知识并按主题归类，随着整理推进，导图将逐步丰富。", "Collie pulls lasting knowledge out of chats and documents in the background and files it by topic; the map fills in as it goes."],
+    "kb.mapTopicsEmptyBody": ["Duomu 会在后台从聊天和文档中提炼长期有用的知识并按主题归类，随着整理推进，导图将逐步丰富。", "Duomu pulls lasting knowledge out of chats and documents in the background and files it by topic; the map fills in as it goes."],
     "kb.mapTopicsTitle": ["按主题整理的知识", "Knowledge by topic"],
     "kb.mapKpiPoints": ["知识点", "Knowledge points"],
     "kb.mapKpiSources": ["来源", "Sources"],
     "kb.mapAboutTitle": ["视图说明", "What this shows"],
-    "kb.mapTopicsAbout": ["此处汇总了 Collie 从聊天和文档中提炼的知识，按主题而非项目归类，涵盖概念、决策及理由、做法、避坑经验、事实与待定问题。项目进度与状态仍保留在各项目档案中。", "Knowledge Collie pulled out of chats and documents, filed by subject rather than by project: concepts, decisions and their reasons, how-tos, pitfalls, facts and open questions. Progress and status stay in each project's archive."],
+    "kb.mapTopicsAbout": ["此处汇总了 Duomu 从聊天和文档中提炼的知识，按主题而非项目归类，涵盖概念、决策及理由、做法、避坑经验、事实与待定问题。项目进度与状态仍保留在各项目档案中。", "Knowledge Duomu pulled out of chats and documents, filed by subject rather than by project: concepts, decisions and their reasons, how-tos, pitfalls, facts and open questions. Progress and status stay in each project's archive."],
     "kb.mapTopicAbout": ["主题简介", "About this topic"],
     "kb.mapTopic": ["主题", "Topic"],
     "kb.mapPoints": ["{count} 条", "{count} points"],
@@ -152,7 +152,7 @@
     "kb.statusError": ["出错", "Error"],
     "kb.statusStopping": ["关闭中", "Stopping"],
     "kb.experimentTitle": ["知识库", "Knowledge base"],
-    "kb.experimentDesc": ["开启后，Collie 按规则从聊天和文档中沉淀项目、主题与人物档案。关闭时不读取新内容、不调用模型，已有档案保留。", "When enabled, Collie distills projects, topics and people from chats and documents under its collection rules. When off, nothing new is read or sent to a model; existing archives are kept."],
+    "kb.experimentDesc": ["开启后，Duomu 按规则从聊天和文档中沉淀项目、主题与人物档案。关闭时不读取新内容、不调用模型，已有档案保留。", "When enabled, Duomu distills projects, topics and people from chats and documents under its collection rules. When off, nothing new is read or sent to a model; existing archives are kept."],
     "kb.expSettings": ["设置", "Settings"],
     "kb.openKb": ["打开知识库", "Open knowledge base"],
     "kb.openMapShort": ["打开知识导图", "Open knowledge map"],

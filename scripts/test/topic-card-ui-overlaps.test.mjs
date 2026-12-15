@@ -32,7 +32,7 @@ test("#1 & #2: topic wash CSS clears #super-working, aligns narrow avatar, and s
     topicsCSS,
     /\.topics-on:not\(\.ptx-nowash\)\s+#super-thread\s*>\s*\[data-pt-end\]\s*\+\s*:is\(\.event,\s*\.needs,\s*\.say\.cont,\s*\.super-unread-separator\)\s*\{[^}]*margin-top:\s*22px/,
   );
-  assert.match(compactCSS, /#v-collie\s+:is\(\.crew,\s*#super-thread,\s*#super-working\)\s*\{[^}]*padding-inline:\s*var\(--chat-gutter\)/);
+  assert.match(compactCSS, /#v-duomu\s+:is\(\.crew,\s*#super-thread,\s*#super-working\)\s*\{[^}]*padding-inline:\s*var\(--chat-gutter\)/);
 });
 
 test("#3: settings sticky .set-actions keeps #auto-body bottom padding at 0 while preserving card spacing", () => {
@@ -44,7 +44,7 @@ test("#3: settings sticky .set-actions keeps #auto-body bottom padding at 0 whil
   assert.match(settingsCSS, /\.auto-body:has\(\.set-actions\)\s*>\s*\.settings\s*\{[^}]*padding-bottom:\s*max\(14px,\s*env\(safe-area-inset-bottom\)\)/);
 });
 
-test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --update-bar-h, and landscape overlay caps", () => {
+test("#4, #5, #6, #9: task dock computes popover bounds, --duomu-head-h, --update-bar-h, and landscape overlay caps", () => {
   function element(rect = {}) {
     const attrs = new Map(), style = new Map();
     return {
@@ -67,15 +67,15 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
   panel.offsetTop = 40;
   panel.offsetParent = { clientTop: 0, getBoundingClientRect: () => ({ top: 40 }) };
   const nodes = {
-    "#v-collie": element({ width: 1140, right: 1440, bottom: 960 }),
-    "#v-collie > .chatbg": { getBoundingClientRect: () => ({ top: chatTop }) },
+    "#v-duomu": element({ width: 1140, right: 1440, bottom: 960 }),
+    "#v-duomu > .chatbg": { getBoundingClientRect: () => ({ top: chatTop }) },
     ".d-head": { getBoundingClientRect: () => headRect },
     "#task-panel": panel, "#task-dock-handle": element(), "#task-btn": element(),
     "#task-dock-restore": element(),
     "#super-composer": { ...element(), getBoundingClientRect: () => ({ top: composerTop }) },
     ".cbox": { getBoundingClientRect: () => ({ top: inputBoxTop }) },
   };
-  const layout = nodes["#v-collie"].style;
+  const layout = nodes["#v-duomu"].style;
   layout.setProperty = (k, v) => layout.set(k, v);
   const shared = {
     ...withMainChatStubs(),
@@ -86,7 +86,7 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
     dismissTaskPanel() { panel.hidden = true; },
   };
   const mod = vm.runInNewContext(readWeb("app-task-dock.js"), {
-    collieApp: { register: (fn) => fn(shared) },
+    duomuApp: { register: (fn) => fn(shared) },
     innerWidth: 1440,
     document: {
       body: {},
@@ -105,7 +105,7 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
   const dock = value.taskDock;
 
   // Initial metrics & popover vs pinned height.
-  assert.equal(rootProps.get("--collie-head-h"), "61px");
+  assert.equal(rootProps.get("--duomu-head-h"), "61px");
   dock.syncPanel();
   assert.equal(layout.get("--task-panel-height"), "648px");
   dock.activate("pin");
@@ -116,7 +116,7 @@ test("#4, #5, #6, #9: task dock computes popover bounds, --collie-head-h, --upda
   ptxBar = { hidden: false, getBoundingClientRect: () => ({ top: 208, height: 28 }) };
   pendingWrap = { hidden: false, getBoundingClientRect: () => ({ top: 244, height: 36 }) };
   resizeCb();
-  assert.equal(rootProps.get("--collie-head-h"), "105px");
+  assert.equal(rootProps.get("--duomu-head-h"), "105px");
   assert.equal(layout.get("--composer-overlay-max"), "91px");
   assert.equal(layout.get("--pending-list-lift"), "36px");
   assert.ok((208 - 6) - 91 >= headRect.bottom + 6);
@@ -175,9 +175,9 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
 
   // #5 foldable 761-1000px #update-bar + dual-banner stagger + header margin reservation above .crew-strip.
   const foldableBlock = devCSS.slice(devCSS.indexOf("@media (min-width: 761px) and (max-width: 1000px)"));
-  assert.match(foldableBlock, /body:has\(#v-collie:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--collie-head-h,\s*64px\)\s*\+\s*8px/);
-  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#v-collie:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--update-bar-h,\s*48px\)\s*\+\s*16px/);
-  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+#v-collie:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*16px\)/);
+  assert.match(foldableBlock, /body:has\(#v-duomu:not\(\[hidden\]\)\)\s+#update-bar\s*\{[^}]*var\(--duomu-head-h,\s*64px\)\s*\+\s*8px/);
+  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+\.main:has\(>\s*#v-duomu:not\(\[hidden\]\)\)\s*>\s*\.decided\s*\{[^}]*var\(--update-bar-h,\s*48px\)\s*\+\s*16px/);
+  assert.match(decCSS, /body:has\(>\s*#update-bar:not\(\[hidden\]\)\)\s+#v-duomu:not\(\[hidden\]\)\s*>\s*\.d-head\s*\{[^}]*margin-bottom:\s*calc\(var\(--update-bar-h,\s*48px\)\s*\+\s*16px\)/);
   // The decided banner floats (position: absolute): showing/hiding it must
   // never reserve .d-head flow space and shift the conversation.
   assert.doesNotMatch(decCSS, /#decided:not\(\[hidden\]\)[^]*?\.d-head\s*\{[^}]*--decided-h/);
@@ -189,9 +189,9 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
   assert.match(composerCSS, /\.pending-list\s*\{[^}]*max-height:\s*min\(172px,\s*36vh,\s*var\(--composer-overlay-max,\s*36vh\)\)/);
   assert.match(composerCSS, /#super-composer:has\(#ptx-bar:not\(\[hidden\]\)\)\s+#pending-list\s*\{[^}]*var\(--pending-list-lift,\s*36px\)\s*\+\s*6px/);
 
-  // #7 narrow #v-collie .d-meta wraps without truncation.
+  // #7 narrow #v-duomu .d-meta wraps without truncation.
   const sharedBlock = compactCSS.slice(compactCSS.indexOf("@media (max-width: 760px)"));
-  assert.match(sharedBlock, /#v-collie\s+\.d-meta\s*\{[^}]*flex-wrap:\s*wrap;[^}]*gap:\s*0 8px/);
+  assert.match(sharedBlock, /#v-duomu\s+\.d-meta\s*\{[^}]*flex-wrap:\s*wrap;[^}]*gap:\s*0 8px/);
 });
 
 test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist and CSS hides squeezed summary on <=440px", () => {
@@ -276,20 +276,20 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
     });
     const page = await ctx.newPage();
     await page.goto("http://collie-test.local/#/collie", { waitUntil: "networkidle" });
-    await page.waitForSelector("#collie-hdr-slots:not([hidden])");
+    await page.waitForSelector("#duomu-hdr-slots:not([hidden])");
     return { ctx, page };
   }
   for (const [w, h] of [[820, 900], [390, 844]]) {
     const { ctx, page } = await open(w, h);
     try {
       const checkBanners = () => page.evaluate(() => {
-        const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
+        const hd = document.querySelector("#v-duomu > .d-head").getBoundingClientRect();
         const ubEl = document.querySelector("#update-bar");
         const dcEl = document.querySelector("#decided");
         const ub = ubEl && !ubEl.hidden ? ubEl.getBoundingClientRect() : null;
         const dc = dcEl && !dcEl.hidden ? dcEl.getBoundingClientRect() : null;
-        const crewStrip = document.querySelector("#v-collie .crew-strip").getBoundingClientRect();
-        const links = [...document.querySelectorAll("#v-collie .crew a.chip")].filter((el) => {
+        const crewStrip = document.querySelector("#v-duomu .crew-strip").getBoundingClientRect();
+        const links = [...document.querySelectorAll("#v-duomu .crew a.chip")].filter((el) => {
           const r = el.getBoundingClientRect();
           return r.width > 0 && r.height > 0 && r.right > 0 && r.left < innerWidth;
         });
@@ -318,7 +318,7 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
       };
       await page.evaluate(() => {
         const ub = document.createElement("button");
-        ub.id = "update-bar"; ub.type = "button"; ub.textContent = "A new version of Collie is available. Click to reload";
+        ub.id = "update-bar"; ub.type = "button"; ub.textContent = "A new version of Duomu is available. Click to reload";
         document.body.append(ub);
       });
       await settle();
@@ -340,10 +340,10 @@ test("CDP browser check: 820px/390px dual banners and 844x390 overlays never occ
   }
   const { ctx, page } = await open(844, 390);
   try {
-    const viewerH = () => page.evaluate(() => document.querySelector("#v-collie .viewer").getBoundingClientRect().height);
+    const viewerH = () => page.evaluate(() => document.querySelector("#v-duomu .viewer").getBoundingClientRect().height);
     const checkOverlay = async (sel) => page.evaluate((s) => {
-      const hd = document.querySelector("#v-collie > .d-head").getBoundingClientRect();
-      const hs = document.querySelector("#collie-hdr-slots .hs-trigger").getBoundingClientRect();
+      const hd = document.querySelector("#v-duomu > .d-head").getBoundingClientRect();
+      const hs = document.querySelector("#duomu-hdr-slots .hs-trigger").getBoundingClientRect();
       const ptx = (s === ".ptx-bar-panel"
         ? document.querySelector("#ptx-bar .ptx-bar-note, #ptx-bar .ptx-bar-row")
         : document.querySelector("#ptx-bar")).getBoundingClientRect();

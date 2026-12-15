@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield { bindMention, mentionWord };
 
@@ -34,7 +34,7 @@ collieApp.register(function* (shared) {
     pop.id = "mention-pop";
     pop.hidden = true;
     pop.setAttribute("role", "listbox");
-    pop.setAttribute("aria-label", globalThis.CollieI18n?.t("mention.choices") ?? "@ 引用候选");
+    pop.setAttribute("aria-label", globalThis.DuomuI18n?.t("mention.choices") ?? "@ 引用候选");
     let state = null, request = 0, tab = "all", blurTimer = 0, loadTimer = 0;
 
     function close() {

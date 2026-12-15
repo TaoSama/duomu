@@ -50,7 +50,7 @@ function decisionStatus({ previous = "", pane = "", current = null, waitForDecis
   vm.runInNewContext(source, {
     location, URLSearchParams, addEventListener() {}, document: { addEventListener() {} },
     history: { pushState(_state, _title, hash) { pushes.push(hash); location.hash = hash; } },
-    collieApp: {
+    duomuApp: {
       register(init) {
         const module = init(shared);
         const { value: bindings } = module.next();

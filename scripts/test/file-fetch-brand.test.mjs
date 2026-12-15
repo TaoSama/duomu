@@ -7,7 +7,7 @@ function loadFileFetch(fetchImpl) {
   let shared;
   const context = {
     AbortController, AbortSignal, URLSearchParams, fetch: fetchImpl, window: {},
-    collieApp: { register(factory) {
+    duomuApp: { register(factory) {
       const mod = factory({ routeReq: (url) => ({ url }), hubOf: () => null, IMG_FIXED: /$^/, state: { machines: [] } });
       shared = mod.next().value;
       mod.next();

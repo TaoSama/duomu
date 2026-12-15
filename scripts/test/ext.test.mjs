@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const ctx = { window: { addEventListener() {} }, document: { addEventListener() {} } };
-ctx.collieInboxMessage = ctx.window.collieInboxMessage = {
+ctx.duomuInboxMessage = ctx.window.duomuInboxMessage = {
   render: (v) => String(v?.text || ""),
   legacyPreview: (s) => String(s || ""),
   plainText: (s) => esc(s),
@@ -16,7 +16,7 @@ vm.runInNewContext(readFileSync(new URL("../../web/machines.js", import.meta.url
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-group-receipts.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-lark-render.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-lark.js", import.meta.url), "utf8"), ctx);
-ctx.collieInboxLark = ctx.window.collieInboxLark;
+ctx.duomuInboxLark = ctx.window.duomuInboxLark;
 for (const file of ["markdown.js", "inbox-emoji.js"]) {
   vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
 }
@@ -24,9 +24,9 @@ vm.runInNewContext(readFileSync(new URL("../../web/lark-doc-icons.js", import.me
 vm.runInNewContext(readFileSync(new URL("../../web/ext-conv.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/ext-inbox.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/ext.js", import.meta.url), "utf8"), ctx);
-const ext = ctx.window.collieExt;
+const ext = ctx.window.duomuExt;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-ctx.collieInboxLark.init(esc);
+ctx.duomuInboxLark.init(esc);
 ext.init({
   esc,
   hhmm: String, calendarDate: String, fullTime: (t) => String(t ?? ""),
@@ -169,7 +169,7 @@ test("inbox document rows show type icons for Feishu and the line icon for other
   assert.match(rows("larkx"), /class="inbox-ava"[^>]*><svg class="lark-doc-icon" data-doc-icon="bitable"/);
   assert.match(rows("larkx", { doc_type: undefined }), /class="inbox-ava"[^>]*><svg class="lark-doc-icon" data-doc-icon="docx"/);
   const other = rows("wechat");
-  assert.ok(other.includes(ctx.window.collieIcons.svg("file-text")));
+  assert.ok(other.includes(ctx.window.duomuIcons.svg("file-text")));
   assert.doesNotMatch(other, /lark-doc-icon/);
 });
 
@@ -247,7 +247,7 @@ test("redrawing rows during search refreshes the pin and unread counts", () => {
     workbenchInbox: () => false,
     inboxControls: () => ({ querySelector: (s) => elements[`#auto-body ${s}`] }),
     shownInboxConvs: (r) => ext.inboxShown(r, "larkx", "", "匹配"),
-    collieExt: ext, selectedInboxChannel: () => "larkx", selectedInboxFilter: () => "", inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),
+    duomuExt: ext, selectedInboxChannel: () => "larkx", selectedInboxFilter: () => "", inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),
   });
   const chat = { id: "1", chat: "1", ext: "larkx", name: "匹配", unread: 1 };
   draw({ convs: [chat] }, true);
@@ -306,7 +306,7 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
   // AI draft confirmation card shows refine buttons, footer checkbox, and shared + attach button on Feishu.
   const aiHtml = ext.convHTML(larkDetail, "/ai", {
     composerMode: "ai",
-    draft: { text: "收到，我会跟进。", footer: true, via: "Collie" },
+    draft: { text: "收到，我会跟进。", footer: true, via: "Duomu" },
   });
   assert.match(aiHtml, /data-conv-draft-refine="shorter"/);
   assert.match(aiHtml, /data-conv-draft-refine="formal"/);
@@ -337,9 +337,9 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
   // Shared + attach button also present in reply, ai prompt, and collie modes.
   assert.match(html, /class="cbox conv-cbox"/);
   assert.match(html, /class="icon-btn attach"/);
-  const collieHtml = ext.convHTML(larkDetail, "/ai", { composerMode: "collie" });
-  assert.match(collieHtml, /class="cbox conv-cbox"/);
-  assert.match(collieHtml, /class="icon-btn attach"/);
+  const duomuHtml = ext.convHTML(larkDetail, "/ai", { composerMode: "collie" });
+  assert.match(duomuHtml, /class="cbox conv-cbox"/);
+  assert.match(duomuHtml, /class="icon-btn attach"/);
 
   // WeChat bot chat omits AI 帮回 tab completely (only 2 tabs), honestly labels bot identity, and includes + attach button.
   const wxDetail = {
@@ -381,7 +381,7 @@ test("composer distinguishes reminder drafts and reveals AI direct send only wit
   assert.match(filled, /class="btn small conv-act-btn" data-conv-send-reply data-conv-ai-direct/);
   assert.equal(filled.match(/class="btn primary small conv-act-btn"/g)?.length, 1);
 
-  ctx.window.collieWorkbenchMessages = { alert: () => false };
+  ctx.window.duomuWorkbenchMessages = { alert: () => false };
   const workbench = ext.convHTML(detail, "/ai", { workbench: true, composerMode: "ai", inputText: "工作台直发" });
   assert.match(workbench, /data-conv-send-reply data-conv-ai-direct/);
 });

@@ -23,9 +23,9 @@ function reader({ singleFile } = {}) {
   });
   vm.runInContext(source, ctx);
   if (singleFile !== undefined) {
-    const script = ctx.window.collieHTMLSelection.bridge(singleFile, true, false);
+    const script = ctx.window.duomuHTMLSelection.bridge(singleFile, true, false);
     vm.runInContext(script.slice("<script>".length, -"</script>".length), ctx);
-  } else ctx.window.collieHTMLSelection.bindSwipe(pane, () => true, (dir) => moves.push(dir), (el, event) => {
+  } else ctx.window.duomuHTMLSelection.bindSwipe(pane, () => true, (dir) => moves.push(dir), (el, event) => {
     assert.ok(["touchstart", "wheel"].includes(event.type));
     return el.zoomed;
   });
@@ -113,7 +113,7 @@ test("report gestures require available history and let controls and canceled to
 test("an HTML report can open images only from its own preview lease", () => {
   const ctx = vm.createContext({ window: {}, URL, TypeError });
   vm.runInContext(source, ctx);
-  const { scopedImage } = ctx.window.collieHTMLSelection;
+  const { scopedImage } = ctx.window.duomuHTMLSelection;
   const scope = "https://collie.example/preview/our-lease/report.html";
   assert.equal(scopedImage("assets/cover.webp", scope)?.pathname, "/preview/our-lease/assets/cover.webp");
   for (const url of ["../../cover.webp", "/preview/other-lease/cover.webp", "/api/file?img=foo.png",

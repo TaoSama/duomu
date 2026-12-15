@@ -30,8 +30,8 @@ function fixture({ mobile = false, canRead = true, readBack = false, items = [it
     AbortController, URL, CSS: { escape: (s) => s }, document: {}, innerWidth: mobile ? 390 : 1440,
     matchMedia: () => ({ matches: mobile }),
     console: { debug: (...args) => debug.push(args) },
-    collieIcons: { svg: (icon) => `<svg data-icon="${icon}"></svg>` },
-    collieExt: { logo: () => "", inboxFilters: { readAll: (n) => `<button data-gh="read-all"${n ? "" : " disabled"}>全部已读</button>` } },
+    duomuIcons: { svg: (icon) => `<svg data-icon="${icon}"></svg>` },
+    duomuExt: { logo: () => "", inboxFilters: { readAll: (n) => `<button data-gh="read-all"${n ? "" : " disabled"}>全部已读</button>` } },
     setTimeout: (fn) => { timers.set(++nextTimer, fn); return nextTimer; },
     clearTimeout: (id) => timers.delete(id),
   };
@@ -40,7 +40,7 @@ function fixture({ mobile = false, canRead = true, readBack = false, items = [it
   for (const script of scripts) vm.runInContext(script, ctx);
   const channel = { on: true, ...(canRead ? { can_read: true } : {}), read_back: readBack, view: { login: "alice", at: "today", items } };
   const draw = () => inbox.draw(channel, { nav: "", help: "" });
-  const inbox = ctx.collieGitHubInbox.bind(root, {
+  const inbox = ctx.duomuGitHubInbox.bind(root, {
     api: async (path, { body }) => {
       if (path.endsWith("/detail")) return new Promise((resolve) => details.push({ body, resolve }));
       assert.equal(path, "/api/inbox/channel/github/read");

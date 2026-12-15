@@ -177,7 +177,7 @@ test("usage panel restores exact section order after failures, expiry, and repea
       currentSlot = usageSlot(82);
       responseGate = null;
       await page.goto(`${server.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-      const wrap = page.locator("#v-collie .hs-wrap[data-hs-id='usage']");
+      const wrap = page.locator("#v-duomu .hs-wrap[data-hs-id='usage']");
       const toggle = wrap.locator("[data-hs-toggle='usage']");
       const body = wrap.locator(".hs-body");
       const refreshButton = wrap.locator("[data-hs-refresh='usage']");
@@ -186,7 +186,7 @@ test("usage panel restores exact section order after failures, expiry, and repea
         await toggle.click();
         await wrap.locator(".hs-panel").waitFor({ state: "visible" });
       };
-      const waitIdle = () => page.waitForFunction(() => !document.querySelector("#v-collie [data-hs-refresh='usage']").classList.contains("spinning"));
+      const waitIdle = () => page.waitForFunction(() => !document.querySelector("#v-duomu [data-hs-refresh='usage']").classList.contains("spinning"));
       await openPanel();
 
       const snapshot = async () => ({
@@ -274,7 +274,7 @@ test("usage panel restores exact section order after failures, expiry, and repea
       assert.equal(reloaded.status(), 200);
       await reloaded.finished();
       await waitIdle();
-      await page.waitForFunction((text) => document.querySelector("#v-collie .hs-body")?.textContent.includes(text), "剩 91%");
+      await page.waitForFunction((text) => document.querySelector("#v-duomu .hs-body")?.textContent.includes(text), "剩 91%");
       await check("10-full-reload-control", SECTION_TITLES, [], "剩 91%");
 
       if (pageErrors.length) failures.push({ viewport: viewport.name, pageErrors });

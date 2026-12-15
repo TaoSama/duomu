@@ -86,7 +86,7 @@ async function checkHeatmapLayout(page, mobile) {
   const layout = await page.evaluate(mobile => {
     const fixture = document.createElement("div");
     fixture.style.cssText = "position:fixed;inset:0 auto auto 0;width:min(100vw,760px)";
-    fixture.innerHTML = window.collieStats.renderPage({
+    fixture.innerHTML = window.duomuStats.renderPage({
       today: { now_hour: 12 },
       summary: { heatmap_7d: ["2026-12-10", "2026-12-11", "2026-12-12"].map(date => ({ date })) },
     }, {}, { coarse: mobile });
@@ -159,7 +159,7 @@ async function checkReportSourceLayout(page, widths) {
       const fixture = document.createElement("div");
       fixture.style.cssText = `position:fixed;inset:0 auto auto 0;width:${width}px`;
       const titles = ["发布计划", "LongSessionTitleWithoutSpaces".repeat(4)];
-      fixture.innerHTML = titles.map(title => window.collieReportSource.originHTML({
+      fixture.innerHTML = titles.map(title => window.duomuReportSource.originHTML({
         title, agent: "Claude Code", machine: "Sample-Review-Computer",
       }, text => text)).join("");
       document.body.append(fixture);

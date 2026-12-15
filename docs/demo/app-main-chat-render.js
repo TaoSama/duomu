@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderSuper() { return renderSuper; },
@@ -7,8 +7,8 @@ collieApp.register(function* (shared) {
   };
 
   function replyOptsIn(allEntries, optWrite = null, optDraftOf = null, settledState = null) {
-    const DELEGATE_LABEL = globalThis.CollieI18n?.t("chat.delegate") ?? "交给 Collie";
-    const DELEGATE_OPT_DUP_RE = /(?:交给\s*collie|就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\b(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))\b)/i;
+    const DELEGATE_LABEL = globalThis.DuomuI18n?.t("chat.delegate") ?? "交给 Duomu";
+    const DELEGATE_OPT_DUP_RE = /(?:交给\s*(?:duomu|collie)|就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\b(?:you\s+(?:decide|choose|pick|handle\s+it|make\s+the\s+call)|your\s+(?:call|choice|judgment|discretion)|up\s+to\s+you|leave\s+it\s+to\s+you|dealer'?s\s+choice|whatever\s+you\s+(?:think|prefer|recommend))\b)/i;
     const normalizeOpt = (raw) => String(raw || "")
       .replace(/[*_`~]/g, "")
       .trim()
@@ -57,9 +57,9 @@ collieApp.register(function* (shared) {
       return record?.kind === "reply" ? record : null;
     };
     const dismissButtonHTML = (id) => {
-      const label = globalThis.CollieI18n?.t("chat.clearHintOpt") ?? "忽略提醒（不代做选择）";
-      const aria = globalThis.CollieI18n?.t("chat.replyDismissAria") ?? "忽略这条回复提醒，不代做选择";
-      const text = globalThis.CollieI18n?.t("chat.dismiss") ?? "忽略";
+      const label = globalThis.DuomuI18n?.t("chat.clearHintOpt") ?? "忽略提醒（不代做选择）";
+      const aria = globalThis.DuomuI18n?.t("chat.replyDismissAria") ?? "忽略这条回复提醒，不代做选择";
+      const text = globalThis.DuomuI18n?.t("chat.dismiss") ?? "忽略";
       return `<button type="button" class="reply-dismiss" data-reply-dismiss="${(0, shared.esc)(id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(aria)}">${DISMISS_SVG}<span class="reply-dismiss-txt">${(0, shared.esc)(text)}</span></button>`;
     };
     const pendById = new Map((0, shared.activePending)().map((p) => [p.id, p]));
@@ -75,7 +75,7 @@ collieApp.register(function* (shared) {
       return allEntries.slice(start).find((next) => next.receipt?.state !== "failed" && shared.answersPending(next, id, options)) || null;
     };
     const renderSettledOpt = (e, opts, ans, scope, dismissed = false) => {
-      const fullText = dismissed ? (globalThis.CollieI18n?.t("chat.dismissed") ?? "已忽略") : settledHumanText(ans.text);
+      const fullText = dismissed ? (globalThis.DuomuI18n?.t("chat.dismissed") ?? "已忽略") : settledHumanText(ans.text);
       if (!fullText) return "";
       const rawTrim = dismissed ? "" : String(ans.text || "").trim();
       const pickedOpt = dismissed ? "" : opts.find((o) => o.trim() === rawTrim || settledHumanText(o) === fullText) || "";
@@ -86,11 +86,11 @@ collieApp.register(function* (shared) {
       const isOpen = !!trayOpen?.has(`${scope}:${e.id}`);
       const pulseCls = justSettledMap?.has(e.id) ? " just-settled" : "";
       const timeText = fmtTime(ans.at);
-      const showOptsLabel = globalThis.CollieI18n?.t("chat.settledShowOpts") ?? "查看全部选项";
-      const hideOptsLabel = globalThis.CollieI18n?.t("chat.settledHideOpts") ?? "收起备选";
-      const trayAria = globalThis.CollieI18n?.t("chat.settledTrayAria") ?? "原全部备选项（只读）";
-      const customNote = globalThis.CollieI18n?.t("chat.settledCustomNote") ?? "未点预设按钮，已按上方自由回复处理";
-      const trayOpts = dismissed ? [...opts, globalThis.CollieI18n?.t("chat.writeOwn") ?? "自己写",
+      const showOptsLabel = globalThis.DuomuI18n?.t("chat.settledShowOpts") ?? "查看全部选项";
+      const hideOptsLabel = globalThis.DuomuI18n?.t("chat.settledHideOpts") ?? "收起备选";
+      const trayAria = globalThis.DuomuI18n?.t("chat.settledTrayAria") ?? "原全部备选项（只读）";
+      const customNote = globalThis.DuomuI18n?.t("chat.settledCustomNote") ?? "未点预设按钮，已按上方自由回复处理";
+      const trayOpts = dismissed ? [...opts, globalThis.DuomuI18n?.t("chat.writeOwn") ?? "自己写",
         ...(canDelegate(opts) ? [DELEGATE_LABEL] : [])] : opts;
       const trayChipsHTML = trayOpts.map((o) => {
         const picked = !dismissed && !isCustom && o === pickedOpt;
@@ -127,8 +127,8 @@ collieApp.register(function* (shared) {
       const isDismissed = !!dismissedReplyAt;
       const dismissedAckAt = typeof dismissedRecord === "string" ? dismissedRecord : "";
       const ackLabel = isDismissed
-        ? (globalThis.CollieI18n?.t("chat.dismissed") ?? "已忽略")
-        : (globalThis.CollieI18n?.t("chat.ack") ?? "已看");
+        ? (globalThis.DuomuI18n?.t("chat.dismissed") ?? "已忽略")
+        : (globalThis.DuomuI18n?.t("chat.ack") ?? "已看");
       const timeText = fmtTime(ans?.at || dismissedReplyAt || dismissedAckAt);
       return `<div class="settled-block"${isDismissed ? ' tabindex="-1"' : ""} data-settled-record="${(0, shared.esc)(e.id)}" data-settled-kind="${isDismissed ? "dismissed" : "check"}">`
         + `<div class="settled-line${isDismissed ? "" : " is-check"}">`
@@ -154,7 +154,7 @@ collieApp.register(function* (shared) {
         const requireChoice = e.tone === "leader-decision" || !!pendById.get(e.id)?.require_choice;
         const open = !requireChoice && optWrite?.entry === e.id && optWrite?.scope === scope;
         const savedDraft = !open && !requireChoice && typeof optDraftOf === "function" ? String(optDraftOf(e.id) || "").trim() : "";
-        const writeOwn = (0, shared.esc)(globalThis.CollieI18n?.t("chat.writeOwn") ?? "自己写");
+        const writeOwn = (0, shared.esc)(globalThis.DuomuI18n?.t("chat.writeOwn") ?? "自己写");
         const writeBody = savedDraft
           ? `<span class="draft-dot" aria-hidden="true"></span><span>${writeOwn}</span><span class="draft-preview">· ${(0, shared.esc)(clipDraft(savedDraft))}</span>`
           : `<span>${writeOwn}</span>`;
@@ -171,7 +171,7 @@ collieApp.register(function* (shared) {
       }
       if (e.check && e.id) {
         if (entryPending(idx, e.id, opts)) {
-          return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.ack") ?? "已看")}</button>${dismissButtonHTML(e.id)}</div>`;
+          return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.ack") ?? "已看")}</button>${dismissButtonHTML(e.id)}</div>`;
         }
         return renderSettledCheck(e, findSettledReply(idx, e.id, opts));
       }
@@ -187,16 +187,16 @@ collieApp.register(function* (shared) {
   }
   function routerRecoveryActions(problem = false) {
     return `<div class="router-recovery-actions">
-      ${problem ? `<button type="button" class="btn small ghost" data-act="router-restart">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.retryStart") ?? "重试启动")}</button>
-      <button type="button" class="btn small ghost" data-router-picker="recovery">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.switchRetry") ?? "换 Agent 重试")}</button>
-      <button type="button" class="btn small ghost" data-act="router-open">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.viewTerm") ?? "查看终端")}</button>` : ""}
-      <button type="button" class="btn small ghost" data-router-devices>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.checkDevices") ?? "检查设备")}</button>
-      <button type="button" class="btn small ghost" data-router-settings>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.agentSettings") ?? "Agent 设置")}</button>
+      ${problem ? `<button type="button" class="btn small ghost" data-act="router-restart">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.retryStart") ?? "重试启动")}</button>
+      <button type="button" class="btn small ghost" data-router-picker="recovery">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.switchRetry") ?? "换 Agent 重试")}</button>
+      <button type="button" class="btn small ghost" data-act="router-open">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.viewTerm") ?? "查看终端")}</button>` : ""}
+      <button type="button" class="btn small ghost" data-router-devices>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.checkDevices") ?? "检查设备")}</button>
+      <button type="button" class="btn small ghost" data-router-settings>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.agentSettings") ?? "Agent 设置")}</button>
     </div>`;
   }
   function renderRouterOnboarding(r) {
     if (r.alive || r.problem) return "";
-    const pick = globalThis.CollieI18n?.t("chat.pickAgentStart") ?? "选择 Agent 启动";
+    const pick = globalThis.DuomuI18n?.t("chat.pickAgentStart") ?? "选择 Agent 启动";
     return `<section class="router-onboarding" aria-label="${(0, shared.esc)(pick)}">
       <button type="button" class="btn" data-router-picker="start">${(0, shared.esc)(pick)}</button>
       ${routerRecoveryActions()}
@@ -218,7 +218,7 @@ collieApp.register(function* (shared) {
   function syncCrewStripVisibility() {
     const show = crewStripShown();
     if (crewStripBox) crewStripBox.hidden = !show;
-    const btn = (0, shared.$)('#collie-menu [data-act="crew-strip"]');
+    const btn = (0, shared.$)('#duomu-menu [data-act="crew-strip"]');
     if (btn?.setAttribute) btn.setAttribute("aria-checked", String(show));
     if (show) syncCrewOverflow();
   }
@@ -241,7 +241,7 @@ collieApp.register(function* (shared) {
     }
   });
   syncCrewStripVisibility();
-  function tailCollieId(entries) {
+  function tailDuomuId(entries) {
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
       if (e?.role === "collie" && !e.removed && e.id) return e.id;
@@ -279,8 +279,8 @@ collieApp.register(function* (shared) {
     // Only a genuinely new tail collie message on an already-live, caught-up
     // view reveals its start. Cold loads (empty drawn set), history-window
     // sends and explicit bottom jumps keep the normal bottom snap instead.
-    const prevTail = tailCollieId(shared.drawn.allEntries);
-    const nextTail = tailCollieId(allEntries);
+    const prevTail = tailDuomuId(shared.drawn.allEntries);
+    const nextTail = tailDuomuId(allEntries);
     const wasLive = shared.drawn.allEntries.length > 0 && !wasReadingHistory;
     const revealTailId = stickBottom && !jumping && wasLive && (!forceBottom || !!opts?.background)
       && lastTalkId(allEntries) === nextTail && nextTail && nextTail !== prevTail
@@ -292,31 +292,31 @@ collieApp.register(function* (shared) {
     // Where it runs, once there is more than one computer to run on.
     const where = (0, shared.$)("#router-where"), on = (shared.state.machines || []).length > 1 ? (0, shared.machineName)(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");
-    const whereKey = whereText + "|" + (globalThis.CollieI18n?.getLang?.() || "zh");
+    const whereKey = whereText + "|" + (globalThis.DuomuI18n?.getLang?.() || "zh");
     if (where._key !== whereKey) {
       where._key = whereKey;
       where.hidden = !whereText;
       where.innerHTML = tags.map((t) => `<span class="kind">${(0, shared.esc)(t)}</span>`).join("");
-      const detail = [on && (globalThis.CollieI18n?.t("chat.whereOn", { name: on }) ?? ("跑在 " + on + " 上")), r.alias && (globalThis.CollieI18n?.t("chat.whereAlias", { alias: r.alias }) ?? ("用 alias " + r.alias + " 启动"))].filter(Boolean).join(globalThis.CollieI18n?.isEn?.() ? ", " : "，");
-      where.title = whereText ? (globalThis.CollieI18n?.t("chat.whereTitle", { detail }) ?? `Collie 自己${detail}（自动化 → 设置 → Collie 自己）`) : "";
+      const detail = [on && (globalThis.DuomuI18n?.t("chat.whereOn", { name: on }) ?? ("跑在 " + on + " 上")), r.alias && (globalThis.DuomuI18n?.t("chat.whereAlias", { alias: r.alias }) ?? ("用 alias " + r.alias + " 启动"))].filter(Boolean).join(globalThis.DuomuI18n?.isEn?.() ? ", " : "，");
+      where.title = whereText ? (globalThis.DuomuI18n?.t("chat.whereTitle", { detail }) ?? `Duomu 自己${detail}（自动化 → 设置 → Duomu 自己）`) : "";
     }
     const st = (0, shared.$)("#router-status");
     const background = shared.quietRouterBackground(r);
-    st.className = "status " + (0, shared.collieDot)(r.status);
-    st.innerHTML = `<span class="dot ${(0, shared.esc)((0, shared.collieDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.CollieI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.CollieI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.collieStatus)(r.status, background))}`;
-    // While Collie is busy, say so where the answer will appear, as the
+    st.className = "status " + (0, shared.duomuDot)(r.status);
+    st.innerHTML = `<span class="dot ${(0, shared.esc)((0, shared.duomuDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.DuomuI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.DuomuI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.duomuStatus)(r.status, background))}`;
+    // While Duomu is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
     const busy = r.replied || background || (shared.sup.quiet_chat && r.status === "dreaming") ? null : {
-      working: globalThis.CollieI18n?.t("chat.busy.working") ?? "Collie 在想…",
-      compacting: globalThis.CollieI18n?.t("chat.busy.compacting") ?? "Collie 正在压缩上下文…",
-      starting: globalThis.CollieI18n?.t("chat.busy.starting") ?? "Collie 正在醒来…",
-      blocked: globalThis.CollieI18n?.t("chat.busy.blocked") ?? "Collie 在等你在电脑上确认",
-      dreaming: globalThis.CollieI18n?.t("chat.busy.dreaming") ?? "Collie 在做梦，整理完记忆会自己醒来",
+      working: globalThis.DuomuI18n?.t("chat.busy.working") ?? "Duomu 在想…",
+      compacting: globalThis.DuomuI18n?.t("chat.busy.compacting") ?? "Duomu 正在压缩上下文…",
+      starting: globalThis.DuomuI18n?.t("chat.busy.starting") ?? "Duomu 正在醒来…",
+      blocked: globalThis.DuomuI18n?.t("chat.busy.blocked") ?? "Duomu 在等你在电脑上确认",
+      dreaming: globalThis.DuomuI18n?.t("chat.busy.dreaming") ?? "Duomu 在做梦，整理完记忆会自己醒来",
     }[r.status];
     st.hidden = !!busy;
     if (busy) {
-      // In Collie's own column, where its next message will be.
-      wk.className = "working-row say " + (r.status === "working" ? "working" : (0, shared.collieDot)(r.status));
+      // In Duomu's own column, where its next message will be.
+      wk.className = "working-row say " + (r.status === "working" ? "working" : (0, shared.duomuDot)(r.status));
       const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
       if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="${iconSrc}" alt=""></span><span class="wk-t">${(0, shared.esc)(busy)}</span>`;
     }
@@ -324,12 +324,12 @@ collieApp.register(function* (shared) {
     const active = shared.sup.workers.filter((w) => !w.ended);
     (0, shared.$)("#router-queue").textContent = (0, shared.routerQueueSummary)(active);
     const cx = (0, shared.$)("#router-ctx");
-    const cxHTML = r.handover ? (0, shared.esc)(globalThis.CollieI18n?.t("chat.handoverCtx") ?? "正在交接记忆…") : r.alive && r.used && r.window ? (0, shared.ctxHTML)(r.context || 0, r.used, r.window) : "";
+    const cxHTML = r.handover ? (0, shared.esc)(globalThis.DuomuI18n?.t("chat.handoverCtx") ?? "正在交接记忆…") : r.alive && r.used && r.window ? (0, shared.ctxHTML)(r.context || 0, r.used, r.window) : "";
     if (cx._html !== cxHTML) cx.innerHTML = cx._html = cxHTML;
     cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.context >= r.rotate_at - 10));
-    cx.title = r.rotate_at > 0 ? (globalThis.CollieI18n?.t("chat.ctxTitleRotate", { pct: r.rotate_at }) ?? `用到 ${r.rotate_at}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.CollieI18n?.t("chat.ctxTitleOff") ?? "自动换会话已关闭（自动化 → 设置）");
+    cx.title = r.rotate_at > 0 ? (globalThis.DuomuI18n?.t("chat.ctxTitleRotate", { pct: r.rotate_at }) ?? `用到 ${r.rotate_at}% 时，Duomu 会把要记住的事写进 memory/，然后换一个新会话`) : (globalThis.DuomuI18n?.t("chat.ctxTitleOff") ?? "自动换会话已关闭（自动化 → 设置）");
     (0, shared.renderRouterModel)(r);
-    (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.CollieI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.CollieI18n?.t("collie.menuPause") ?? "暂停投递"));
+    (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = shared.sup.paused ? (globalThis.DuomuI18n?.t("collie.menuResume") ?? "恢复投递") : (globalThis.DuomuI18n?.t("collie.menuPause") ?? "暂停投递"));
 
     if (shared.view === "collie") (0, shared.renderTarget)();
     const crewHTML = (0, shared.crewStripHTML)(active);
@@ -344,7 +344,7 @@ collieApp.register(function* (shared) {
     }
     (0, shared.renderTaskPanel)();
     const banner = (0, shared.$)("#receipt-banner");
-    const bannerHTML = collieDeliveryReceipts.banner(shared.sup.offline_receipts || [], shared.esc);
+    const bannerHTML = duomuDeliveryReceipts.banner(shared.sup.offline_receipts || [], shared.esc);
     if (banner._html !== bannerHTML) banner.innerHTML = banner._html = bannerHTML;
     banner.hidden = !bannerHTML;
 
@@ -355,29 +355,29 @@ collieApp.register(function* (shared) {
     let unreadDivider = false;
     let recoveryShown = false;
     if (emptyChat) {
-      const i1 = globalThis.CollieI18n?.t("chat.idea1Prompt") ?? "看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。";
-      const i2 = globalThis.CollieI18n?.t("chat.idea2Prompt") ?? "每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。";
-      const i3 = globalThis.CollieI18n?.t("chat.idea3Prompt") ?? "以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后告诉我。";
+      const i1 = globalThis.DuomuI18n?.t("chat.idea1Prompt") ?? "看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。";
+      const i2 = globalThis.DuomuI18n?.t("chat.idea2Prompt") ?? "每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。";
+      const i3 = globalThis.DuomuI18n?.t("chat.idea3Prompt") ?? "以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后告诉我。";
       const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
       push(`<div class="hello"><img src="${iconSrc}" alt="">
-        <h3>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.helloTitle") ?? "一个入口，管一群 agent")}</h3>
-        <p>${(0, shared.esc)(globalThis.CollieI18n?.t("chat.helloDesc") ?? "把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。")}</p>
+        <h3>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.helloTitle") ?? "一个入口，管一群 agent")}</h3>
+        <p>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.helloDesc") ?? "把事情告诉 Duomu。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。")}</p>
         ${renderRouterOnboarding(r)}<div class="ideas">
-          <button data-idea="${(0, shared.esc)(i1)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.idea1Label") ?? "并行检查三个项目的测试")}</button>
-          <button data-idea="${(0, shared.esc)(i2)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.idea2Label") ?? "每天 9 点汇报进展")}</button>
-          <button data-idea="${(0, shared.esc)(i3)}">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.idea3Label") ?? "把 GitHub 评论变成任务")}</button>
+          <button data-idea="${(0, shared.esc)(i1)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.idea1Label") ?? "并行检查三个项目的测试")}</button>
+          <button data-idea="${(0, shared.esc)(i2)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.idea2Label") ?? "每天 9 点汇报进展")}</button>
+          <button data-idea="${(0, shared.esc)(i3)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.idea3Label") ?? "把 GitHub 评论变成任务")}</button>
         </div></div>`, KEYS.hello);
     } else {
       let prev = "", lastAt = 0;
       // What a reply is about shows as a quoted line, unless it is plain
       // from what is right above: the first answer to your last message, or
       // a word on the worker whose line it follows.
-      let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
+      let lastUser = "", sinceUser = 0, lastEvent = "", lastDuomu = "", sinceDuomu = 0;
       (0, shared.refreshReceiptDetail)(allEntries);
       const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === shared.ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
-      shared.runs = collieThreads.group(allEntries, shared.talkKey);
+      shared.runs = duomuThreads.group(allEntries, shared.talkKey);
       if (typeof shared.topicFilter !== "undefined" && shared.topicFilter) {
-        const eff = globalThis.collieTopics?.effectiveTopics?.(allEntries);
+        const eff = globalThis.duomuTopics?.effectiveTopics?.(allEntries);
         for (const e of allEntries) {
           if ((eff ? eff.get(e) : e.topic) === shared.topicFilter) shared.runs.folded.delete((0, shared.talkKey)(e));
         }
@@ -427,7 +427,7 @@ collieApp.register(function* (shared) {
         if (!q) return "";
         if (e.role !== "user") {
           if (q.entry && q.entry === lastUser && !sinceUser) return "";
-          if (q.entry && q.entry === lastCollie && !sinceCollie) return "";
+          if (q.entry && q.entry === lastDuomu && !sinceDuomu) return "";
           if (q.worker && q.worker === lastEvent) return "";
         }
         const pane = q.worker && (0, shared.paneOf)(q.worker), past = q.worker && !pane ? (0, shared.workerHist)(q.worker, e.at) : null;
@@ -461,9 +461,9 @@ collieApp.register(function* (shared) {
         }
         if (at) lastAt = at;
         if (!unreadDivider && talk && e.id && unread &&
-            collieChatUnread.atOrAfter(e.id, water.firstUnread)) {
+            duomuChatUnread.atOrAfter(e.id, water.firstUnread)) {
           unreadDivider = true;
-          push(`<div class="super-unread-separator" id="super-unread-separator">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.unreadSep") ?? "未读消息")} <b>${unread}</b></div>`,
+          push(`<div class="super-unread-separator" id="super-unread-separator">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.unreadSep") ?? "未读消息")} <b>${unread}</b></div>`,
             KEYS.unread);
         }
         const decor = topicDecor.get(e) || null;
@@ -489,19 +489,19 @@ collieApp.register(function* (shared) {
         if (e.role === "user") {
           push((0, shared.talkHTML)(e, { mentionEcho: true, selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e), attached: typeof shared.notifyStashContextHTML === "function" ? (0, shared.notifyStashContextHTML)(e, stashedByMessage.get(e.id)) : "" }),
             rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
-          lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
+          lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceDuomu++;
         } else if (e.role === "collie") {
           push((0, shared.talkHTML)(e, { selectable: true, quote: quote(e), cont, pinned, opts: replyOpts(e, ei), workers: workerLinks(e), more: (0, shared.runMore)(e) }),
             rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
-          sinceUser++; lastEvent = ""; lastCollie = e.id; sinceCollie = 0;
+          sinceUser++; lastEvent = ""; lastDuomu = e.id; sinceDuomu = 0;
         } else {
           lastEvent = e.ref || "";
           // Report rows carry a frozen source snapshot. Their navigation is
           // generation-safe: exact live pane id or an exact name+created_at
           // history match; never fall back to same-name/time heuristics.
           const rs = e.report_source && typeof e.report_source === "object" ? e.report_source : null;
-          const rsTarget = rs && globalThis.collieReportSource
-            ? globalThis.collieReportSource.resolve(rs, { findPane: (id) => (0, shared.find)(id), hist: shared.hist || [] })
+          const rsTarget = rs && globalThis.duomuReportSource
+            ? globalThis.duomuReportSource.resolve(rs, { findPane: (id) => (0, shared.find)(id), hist: shared.hist || [] })
             : null;
           const past = rs
             ? (rsTarget && rsTarget.kind === "history" ? { id: rsTarget.id } : null)
@@ -509,10 +509,10 @@ collieApp.register(function* (shared) {
           const pane = rs
             ? (rsTarget && rsTarget.kind === "pane" ? rsTarget.id : null)
             : e.pane_id ? (0, shared.find)(e.pane_id)?.pane_id : !hid && !past && !e.launch_failure && e.ref ? (0, shared.paneOf)(e.ref) : null;
-          const hTitle = e.text?.includes("做梦") ? (globalThis.CollieI18n?.t("chat.histDreamTitle") ?? "翻看做梦前的对话") : (globalThis.CollieI18n?.t("chat.histHandoverTitle") ?? "翻看交接前的对话");
-          const srcTitle = (globalThis.CollieI18n?.t("chat.viewSource") ?? "查看原会话");
+          const hTitle = e.text?.includes("做梦") ? (globalThis.DuomuI18n?.t("chat.histDreamTitle") ?? "翻看做梦前的对话") : (globalThis.DuomuI18n?.t("chat.histHandoverTitle") ?? "翻看交接前的对话");
+          const srcTitle = (globalThis.DuomuI18n?.t("chat.viewSource") ?? "查看原会话");
           const tag = hid ? `a href="#/h/${encodeURIComponent(hid)}" title="${(0, shared.esc)(hTitle)}"`
-            : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="${(0, shared.esc)(rs ? srcTitle : globalThis.CollieI18n?.t("chat.histFullTitle") ?? "看它的完整记录")}"`
+            : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="${(0, shared.esc)(rs ? srcTitle : globalThis.DuomuI18n?.t("chat.histFullTitle") ?? "看它的完整记录")}"`
             : pane ? `a href="#/p/${encodeURIComponent(pane)}"${e.pane_id || rs ? ` title="${(0, shared.esc)(srcTitle)}"` : ""}` : "div";
           // A spawn line spins only while that worker is still at it; history stays still.
           const w = e.tone === "spawn" ? shared.sup.workers.find((x) => x.name === e.ref && new Date(x.created_at) <= new Date(e.receipt?.received || e.at)) : null;
@@ -522,11 +522,11 @@ collieApp.register(function* (shared) {
           const tone = e.tone === "spawn" ? (st === "failed" ? "failed" : busy || stuck ? st : "unknown")
             : { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
           // A spawn line carries its worker's state, in place of a line per change.
-          const state = w ? (st === "failed" ? (globalThis.CollieI18n?.t("chat.wstate.failed") ?? "失败") : w.ended ? (globalThis.CollieI18n?.t("chat.wstate.ended") ?? "已结束") : st === "compacting" || st === "waiting" ? shared.STATUS_LABEL[st] : busy ? (globalThis.CollieI18n?.t("chat.wstate.running") ?? "还在跑") : stuck ? (globalThis.CollieI18n?.t("chat.wstate.blocked") ?? "等你确认") : "") : "";
+          const state = w ? (st === "failed" ? (globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败") : w.ended ? (globalThis.DuomuI18n?.t("chat.wstate.ended") ?? "已结束") : st === "compacting" || st === "waiting" ? shared.STATUS_LABEL[st] : busy ? (globalThis.DuomuI18n?.t("chat.wstate.running") ?? "还在跑") : stuck ? (globalThis.DuomuI18n?.t("chat.wstate.blocked") ?? "等你确认") : "") : "";
           const contents = `<span class="dot ${tone}"></span><span class="when">${(0, shared.hhmm)(e.at)}</span>`;
-          const evText = globalThis.CollieI18n?.localizeEventText?.(e.text) ?? e.text;
-          const originHTML = rs ? globalThis.collieReportSource?.originHTML(rs, (s) => (0, shared.esc)(s)) ?? "" : "";
-          const text = `<span${originHTML ? ' class="report-source-body"' : ""}>${(0, shared.esc)(evText)}${(e.pane_id || rs) && pane ? (0, shared.esc)(globalThis.CollieI18n?.t("chat.viewSourceArrow") ?? " · 查看原会话 →") : ""}${originHTML}</span>`;
+          const evText = globalThis.DuomuI18n?.localizeEventText?.(e.text) ?? e.text;
+          const originHTML = rs ? globalThis.duomuReportSource?.originHTML(rs, (s) => (0, shared.esc)(s)) ?? "" : "";
+          const text = `<span${originHTML ? ' class="report-source-body"' : ""}>${(0, shared.esc)(evText)}${(e.pane_id || rs) && pane ? (0, shared.esc)(globalThis.DuomuI18n?.t("chat.viewSourceArrow") ?? " · 查看原会话 →") : ""}${originHTML}</span>`;
           const workerState = state ? `<span class="wstate">${state}</span>` : "";
           const receipt = (0, shared.receiptHTML)(e);
           const anchor = `data-id="${(0, shared.esc)(e.id)}"`;
@@ -544,7 +544,7 @@ collieApp.register(function* (shared) {
             // Recoverable router failures keep their original terminal/history
             // anchor on the text; the shared helper places the recovery button
             // outside the link and falls back to "" for ordinary events.
-            const recoveryRow = globalThis.collieRouterRecovery?.recoveryEventRow(
+            const recoveryRow = globalThis.duomuRouterRecovery?.recoveryEventRow(
               { event: e, tag, contents, anchor, text, esc: shared.esc }) ?? "";
             if (recoveryRow) {
               push(recoveryRow, KEYS.evt(e.id), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
@@ -569,11 +569,11 @@ collieApp.register(function* (shared) {
       if (got?.a === undefined) return "";
       return `<a class="need" href="#/p/${encodeURIComponent(a.pane_id)}">
       <span class="dot blocked"></span>
-      <span class="body"><div class="name">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.needsTitle", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 等你确认`)}</div>${(0, shared.approvalMarkHTML)()}<div class="sub">${(0, shared.esc)((0, shared.isLocalRouter)(a) ? (globalThis.CollieI18n?.t("chat.needsLocalSub") ?? "它停在一个对话框上，处理后才能继续") : (shared.KIND_LABEL[a.kind] || a.kind) + " · " + (0, shared.tilde)(a.cwd))}</div></span>
-      <span class="go">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.needsGo") ?? "处理 →")}</span></a>`;
+      <span class="body"><div class="name">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.needsTitle", { name: (0, shared.title)(a) }) ?? `${(0, shared.title)(a)} 等你确认`)}</div>${(0, shared.approvalMarkHTML)()}<div class="sub">${(0, shared.esc)((0, shared.isLocalRouter)(a) ? (globalThis.DuomuI18n?.t("chat.needsLocalSub") ?? "它停在一个对话框上，处理后才能继续") : (shared.KIND_LABEL[a.kind] || a.kind) + " · " + (0, shared.tilde)(a.cwd))}</div></span>
+      <span class="go">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.needsGo") ?? "处理 →")}</span></a>`;
     }).join("");
-    const mutedText = globalThis.CollieI18n?.t("chat.askMutedText") ?? "权限审批仍在终端等待 · 已收起提醒（未自动批准）";
-    const mutedExpand = globalThis.CollieI18n?.t("chat.askMutedExpand") ?? "展开处理";
+    const mutedText = globalThis.DuomuI18n?.t("chat.askMutedText") ?? "权限审批仍在终端等待 · 已收起提醒（未自动批准）";
+    const mutedExpand = globalThis.DuomuI18n?.t("chat.askMutedExpand") ?? "展开处理";
     const mutedItems = mutedNeeds.map((a) => `<div class="ask-muted-bar" data-muted-pane="${(0, shared.esc)(a.pane_id)}">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 0 0 0-9.3-5M6 8c0 7-3 9-3 9h14M13.73 21a2 2 0 0 1-3.46 0M2 2l20 20"/></svg>
       <span class="muted-text"><b>${(0, shared.esc)((0, shared.title)(a))}</b> ${(0, shared.esc)(mutedText)}</span>

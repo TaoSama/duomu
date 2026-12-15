@@ -110,7 +110,7 @@ async function exerciseNestedTaskPanel(page, cdp, output, steps, chat) {
   const reopened = await capture(page, cdp, output, "nested-task-list", steps);
   if (narrow) {
     assert.equal(reopened.cdpIndex, chat.cdpIndex + 1, "nested task list owns a real history step");
-    assert.equal(reopened.state?.taskPanel?.layer, reopened.state?.collieIdx);
+    assert.equal(reopened.state?.taskPanel?.layer, reopened.state?.duomuIdx);
   }
   await page.evaluate(() => { window.__leaderPanelNoReload = true; });
   await page.click("#task-btn");
@@ -163,7 +163,7 @@ async function exerciseLeaderScope(page, cdp, output, steps) {
   const replaced = await capture(page, cdp, output, "scope-replaced-auto", steps);
   assert.equal(replaced.cdpIndex, chat.cdpIndex, "a page opened from the Leader conversation replaces its entry");
   assert.equal(replaced.state?.leaderChat, undefined, "the destination starts with ordinary navigation behavior");
-  assert.equal(replaced.state?.colliePrev, chat.state?.colliePrev, "replacement preserves the entry before the task panel");
+  assert.equal(replaced.state?.duomuPrev, chat.state?.duomuPrev, "replacement preserves the entry before the task panel");
   assert.equal(replaced.state?.file, undefined);
   assert.equal(replaced.state?.overlays, undefined);
   assert.equal(replaced.fileVisible, native.fileVisible, "replacement matches native cross-route preview behavior");
@@ -171,7 +171,7 @@ async function exerciseLeaderScope(page, cdp, output, steps) {
   await page.waitForFunction(() => location.hash === "#/auto/timers" && window.__leaderTestShared?.view === "auto");
   const detail = await capture(page, cdp, output, "scope-auto-detail", steps);
   assert.equal(detail.cdpIndex, replaced.cdpIndex + 1, "navigation inside another mode pushes normally");
-  assert.equal(detail.state?.collieIdx, replaced.state?.collieIdx + 1);
+  assert.equal(detail.state?.duomuIdx, replaced.state?.duomuIdx + 1);
   assert.equal(detail.state?.leaderChat, undefined);
   await page.evaluate(() => history.back());
   await page.waitForFunction(() => location.hash === "#/auto" && window.__leaderTestShared?.view === "auto");
@@ -228,7 +228,7 @@ async function backToBeforeTask(page, cdp, output, steps, before) {
     if (current.navigationIndex !== null) {
       await page.waitForFunction((index) => globalThis.navigation.currentEntry.index < index, current.navigationIndex);
     } else {
-      await page.waitForFunction((index) => history.state?.collieIdx < index, current.state?.collieIdx);
+      await page.waitForFunction((index) => history.state?.duomuIdx < index, current.state?.duomuIdx);
     }
     count++;
     await capture(page, cdp, output, `back-${count}`, steps);
@@ -278,7 +278,7 @@ test("Leader task conversation pages stay out of Back history", { skip: !playwri
         await page.waitForFunction(() => history.state?.file?.path?.includes("perf-audit-v1.4.md"));
         const ordinary = await capture(page, cdp, output, "ordinary-preview", steps);
         assert.equal(ordinary.cdpIndex, ordinaryBefore.cdpIndex + 1, `${label} ordinary preview still pushes`);
-        assert.equal(ordinary.state?.collieIdx, ordinaryBefore.state?.collieIdx + 1);
+        assert.equal(ordinary.state?.duomuIdx, ordinaryBefore.state?.duomuIdx + 1);
         assert.equal(ordinary.state?.leaderChat, undefined);
         if (!legacy) await exerciseLeaderScope(page, cdp, output, steps);
         assert.deepEqual(pageErrors, []);
@@ -349,7 +349,7 @@ const reviewScenarios = {
     const wide = await snapshot(page, cdp, "wide-file");
     assert.equal(wide.cdpIndex, chat.cdpIndex);
     assert.equal(wide.state?.leaderChat, true);
-    assert.equal(wide.state?.colliePrev, chat.state?.colliePrev);
+    assert.equal(wide.state?.duomuPrev, chat.state?.duomuPrev);
     await page.locator("#rv-body a.fpath").filter({ hasText: "internal/orders/list.go" }).first().click();
     await page.waitForFunction((hash) => location.hash !== hash && window.__leaderTestShared?.rvCur?.path?.includes("internal/orders/list.go"), wide.hash);
     const relative = await snapshot(page, cdp, "wide-relative");

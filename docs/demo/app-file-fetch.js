@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get IMG_EXT() { return IMG_EXT; },
@@ -33,7 +33,7 @@ collieApp.register(function* (shared) {
   // Main chat keeps .csv/.tsv in its text/code reader (copy, wrap, offline cache).
   const MAIN_STRUCTURED_EXT = /\.(xlsx|docx|pptx|zip|tar|tgz|tar\.gz)$/i;
   const fileLinkAttrs = (rawPath, escapedPath, titleText) => IMG_EXT.test(rawPath)
-    ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${(0, shared.esc)(globalThis.CollieI18n?.t("reader.viewImage", { name: rawPath.split("/").pop() || rawPath }) ?? ("查看大图 " + (rawPath.split("/").pop() || rawPath)))}"`
+    ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("reader.viewImage", { name: rawPath.split("/").pop() || rawPath }) ?? ("查看大图 " + (rawPath.split("/").pop() || rawPath)))}"`
     : `class="fpath" href="#" data-path="${escapedPath}" title="${titleText}"`;
   function fileLinkTarget(link) {
     const { path, fileMachine, fileFallback } = link.dataset;
@@ -72,7 +72,7 @@ collieApp.register(function* (shared) {
   }
   async function fetchHTMLPreview(path, machine, signal, reader, cacheReader) {
     const hub = (0, shared.hubOf)(machine || "");
-    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Duomu");
+    if (machine?.includes("!") && !hub) throw new Error(globalThis.DuomuI18n?.t("reader.noHub") ?? "找不到文件所在的 Duomu");
     const r = (0, shared.routeReq)("/api/file/preview", undefined, hub || false);
     const res = await fetch(r.url, {
       method: "POST", signal, redirect: "error",
@@ -94,11 +94,11 @@ collieApp.register(function* (shared) {
     }
     const data = json ? await res.json() : {};
     if (res.status === 413) return oversizedHTML(path, machine);
-    if (!res.ok) throw new Error(data.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
+    if (!res.ok) throw new Error(data.error || (globalThis.DuomuI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
     const previewPath = /^\/preview\/[a-f0-9]{48}\/[^/\\?#]+\.html?$/i;
     if (typeof data.url !== "string" || !previewPath.test(data.url) || typeof data.path !== "string" ||
         !Number.isInteger(data.size) || data.size < 0 || data.size > FILE_HTML_MAX) {
-      throw new Error(globalThis.CollieI18n?.t("reader.badHtmlPreview") ?? "HTML 预览链接无效");
+      throw new Error(globalThis.DuomuI18n?.t("reader.badHtmlPreview") ?? "HTML 预览链接无效");
     }
     const previewURL = new URL(data.url, new URL(r.url, location.href)).href;
     return { kind: "html", path: data.path, size: data.size, machine, previewURL };
@@ -110,7 +110,7 @@ collieApp.register(function* (shared) {
   function fileReadRoute(query, machine, scoped) {
     if (!scoped) return (0, shared.routeReq)("/api/file?" + query + (machine ? "&machine=" + encodeURIComponent(machine) : ""));
     const hub = (0, shared.hubOf)(machine || "");
-    if (machine?.includes("!") && !hub) throw new Error(globalThis.CollieI18n?.t("reader.noHub") ?? "找不到文件所在的 Duomu");
+    if (machine?.includes("!") && !hub) throw new Error(globalThis.DuomuI18n?.t("reader.noHub") ?? "找不到文件所在的 Duomu");
     const target = hub ? (0, shared.untag)(machine, hub) : machine ?? "";
     return { url: (hub?.url || "") + "/api/file?machine=" + encodeURIComponent(target) + "&" + query, hub };
   }
@@ -147,7 +147,7 @@ collieApp.register(function* (shared) {
     const isAV = !versionOnly && (VIDEO_EXT.test(path) || AUDIO_EXT.test(path));
     const isPDF = !versionOnly && PDF_EXT.test(path);
     const isMedia = isAV || isPDF;
-    if (isHTML && !versionOnly && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal, reader, cacheReader);
+    if (isHTML && !versionOnly && !singleHTML && !window.__duomuDemo) return fetchHTMLPreview(path, machine, signal, reader, cacheReader);
     const as = isImage ? (thumb ? "&as=thumb" : "&as=image") : isHTML ? "&as=html" : isStructured ? "&as=structured" : isMedia ? "&as=media" : "";
     const cache = cacheReader && !thumb && !versionOnly && !isMedia && !isStructured;
     const q = `path=${encodeURIComponent(sameMachine ? fileRequestPath(path) : path)}${as}${cache ? "&reader=1" : ""}`;
@@ -203,7 +203,7 @@ collieApp.register(function* (shared) {
           if (res.ok) {
             await discardBody(res);
             if (signal?.aborted) throw signal.reason;
-            throw new Error(globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件");
+            throw new Error(globalThis.DuomuI18n?.t("reader.cantOpen") ?? "打不开这个文件");
           }
         }
         let e = {};
@@ -211,7 +211,7 @@ collieApp.register(function* (shared) {
           try { e = await res.json(); } catch {}
         }
         if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
-        throw new Error(e.error || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
+        throw new Error(e.error || (globalThis.DuomuI18n?.t("reader.cantOpen") ?? "打不开这个文件"));
       }
       if (isStructured && res.headers.get("Content-Type")?.startsWith("application/json")) {
         const data = await res.json();
@@ -228,7 +228,7 @@ collieApp.register(function* (shared) {
           machine, mediaURL: route.url, mime: res.headers.get("Content-Type") || "",
         };
       }
-      // A computer on an older Collie doesn't know as=thumb: ask it for the original.
+      // A computer on an older Duomu doesn't know as=thumb: ask it for the original.
       if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) {
         await discardBody(res);
         direct?.release();
@@ -243,7 +243,7 @@ collieApp.register(function* (shared) {
       if (isHTML && kind !== "html") {
         await discardBody(res);
         if (signal?.aborted) throw signal.reason;
-        throw new Error(globalThis.CollieI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
+        throw new Error(globalThis.DuomuI18n?.t("reader.noHtmlSupport") ?? "文件所在的电脑暂不支持 HTML 预览");
       }
       const out = await readFileResponse(res, path, machine);
       if (isPDF && kind === "pdf" && !route?.hub) out.mediaURL = route?.url || "";
@@ -256,7 +256,7 @@ collieApp.register(function* (shared) {
   async function readFileResponse(res, path, machine) {
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
     const blob = await res.blob();
-    if (kind === "html" && (blob.size !== size || blob.size > FILE_HTML_MAX)) throw new Error(globalThis.CollieI18n?.t("reader.htmlIncomplete") ?? "HTML 文件读取不完整");
+    if (kind === "html" && (blob.size !== size || blob.size > FILE_HTML_MAX)) throw new Error(globalThis.DuomuI18n?.t("reader.htmlIncomplete") ?? "HTML 文件读取不完整");
     return { kind, size, version: res.headers.get("X-File-Version"), thumb: res.headers.get("X-File-Thumb") === "1",
       path: decodeURIComponent(res.headers.get("X-File-Path") || path), blob, machine,
       cached: res.headers.get("X-File-Cached") === "1" };
@@ -299,7 +299,7 @@ collieApp.register(function* (shared) {
   };
   // Every computer is asked at once (one after another took a round trip
   // each); the first in `tries` order that has the file wins, or for a name
-  // Collie made up (on one computer only), the first to answer with it. A
+  // Duomu made up (on one computer only), the first to answer with it. A
   // computer that fails only matters when none has it.
   // The computer that had it may be this one: next time, ask it directly.
   // Only once local network access is allowed (a terminal of this computer

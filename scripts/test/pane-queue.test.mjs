@@ -91,7 +91,7 @@ test("live queue renders existing message and receipt styles and clears on deque
     $: sel => sel === "#live" ? box : thread, nearBottom: () => true,
     syncWorkerStep() {}, stick() {}, flashAsk() {},
     userText: text => text.replaceAll("<", "&lt;"),
-    window: { collieDeliveryReceipts: { status: state => '<div class="delivery-receipt">' + state + "</div>" } },
+    window: { duomuDeliveryReceipts: { status: state => '<div class="delivery-receipt">' + state + "</div>" } },
   });
   vm.runInContext(section("  let lastLive = null;", "  // Terminal dialogs"), context);
   context.drawLive({ status: "working", queued: ["<message>"] });

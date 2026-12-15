@@ -6,14 +6,14 @@ import { readAppSource } from "./app-source.cjs";
 
 const hashFor = (path) => "#/collie?delivery=" + encodeURIComponent(path);
 const app = readAppSource();
-const routeSource = app.slice(app.indexOf("  const collieEntryLink"), app.indexOf("  function route()"));
+const routeSource = app.slice(app.indexOf("  const duomuEntryLink"), app.indexOf("  function route()"));
 const deliverySource = readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8");
 const tasksSource = readFileSync(new URL("../../web/tasks.js", import.meta.url), "utf8");
 
 function routeFixture() {
   const reads = [], opened = [], notices = [];
   const state = {
-    window: { collieIcons: {} },
+    window: { duomuIcons: {} },
     location: { hash: "#/collie" }, taskAuthenticated: true, active: null, panelOpen: false,
     narrow: () => false,
     history: { state: null },
@@ -32,7 +32,7 @@ function routeFixture() {
   };
   vm.createContext(state);
   vm.runInContext(deliverySource, state);
-  state.collieTaskDelivery = state.window.collieTaskDelivery;
+  state.duomuTaskDelivery = state.window.duomuTaskDelivery;
   vm.runInContext(routeSource, state);
   return {
     state, reads, opened, notices,
@@ -57,7 +57,7 @@ test("a title resolves only from the authorized task files with the exact path",
     },
   });
   vm.runInContext(tasksSource, state);
-  state.taskParseCache = state.window.collieTasks.parseCache();
+  state.taskParseCache = state.window.duomuTasks.parseCache();
   vm.runInContext(app.match(/^  const isOpenTask = .*$/m)[0] + "\n" +
     app.slice(app.indexOf("  async function findDeliveryTitle"), app.indexOf("  function clearTaskSnapshot")), state);
   const pending = state.findDeliveryTitle("tasks/review.md");
@@ -86,7 +86,7 @@ test("delivery retries immediately after task prefetch fails", async () => {
     },
   });
   vm.runInContext(tasksSource, state);
-  state.taskParseCache = state.window.collieTasks.parseCache();
+  state.taskParseCache = state.window.duomuTasks.parseCache();
   vm.runInContext(app.match(/^  const isOpenTask = .*$/m)[0] + "\n" +
     app.slice(app.indexOf("  function prefetchTasks"), app.indexOf("  function clearTaskSnapshot")) +
     app.slice(app.indexOf("  function loadTasks("), app.indexOf("  function editTaskReminder")), state);

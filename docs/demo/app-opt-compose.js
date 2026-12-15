@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get optCompose() { return optCompose; },
@@ -6,9 +6,9 @@ collieApp.register(function* (shared) {
 
   const STORAGE_KEY = "collie.optComposeDrafts.v1";
   const QUOTES_STORAGE_KEY = "collie.optComposeQuotes.v1";
-  const tx = (key, zh) => globalThis.CollieI18n?.t(key) ?? zh;
-  const txf = (key, zh, vars) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(key, vars, zh)
+  const tx = (key, zh) => globalThis.DuomuI18n?.t(key) ?? zh;
+  const txf = (key, zh, vars) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(key, vars, zh)
     : String(zh).replace(/\{(\w+)\}/g, (_, k) => vars?.[k] ?? "");
   const drafts = new Map();
   const optDrafts = new Map();
@@ -153,7 +153,7 @@ collieApp.register(function* (shared) {
     const summary = typeof shared.plainLine === "function" ? shared.plainLine(raw) : raw.replace(/\s+/g, " ").trim();
     return {
       entry: e ? e.id : entryId,
-      who: "Collie",
+      who: "Duomu",
       text: raw,
       summary: summary || raw,
       ...(topic ? { topic } : {}),
@@ -180,7 +180,7 @@ collieApp.register(function* (shared) {
       if (els.send) els.send.disabled = !!cur.sending || !hasDraftContent(cur.entry, els.input.value);
     } else {
       if (scope !== "run" || !(typeof shared.syncTopicReaderPlaceholder === "function" && shared.syncTopicReaderPlaceholder())) {
-        els.input.placeholder = scope === "run" ? tx("collie.replyPlaceholder", "回复…") : tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
+        els.input.placeholder = scope === "run" ? tx("collie.replyPlaceholder", "回复…") : tx("collie.composerPlaceholder", "告诉 Duomu 你要做什么…");
       }
       els.input.removeAttribute("aria-label");
       if (els.send) els.send.disabled = false;
@@ -398,7 +398,7 @@ collieApp.register(function* (shared) {
       return d ? `${d.submits ?? 0}\0${d.version ?? 0}\0${replyKey(d.reply)}\0${d.files?.length ?? 0}\0${d.quotes?.length ?? 0}` : "";
     };
     const originCtx = scope === "run" ? runCtx() : "main";
-    const quote = { entry: savedId, who: "Collie", text: cur.text, ...(cur.topic ? { topic: cur.topic } : {}) };
+    const quote = { entry: savedId, who: "Duomu", text: cur.text, ...(cur.topic ? { topic: cur.topic } : {}) };
     setCollapsePad(0);
     if (text) drafts.set(savedId, rawVal);
     else drafts.delete(savedId);
@@ -589,7 +589,7 @@ collieApp.register(function* (shared) {
     if (mainScroller.scrollTop <= naturalMax) setCollapsePad(0);
   }, { passive: true });
 
-  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .reply-dismiss, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .qbar, #file-view, a.fpath, .qt-menu, .toasts, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #collie-menu, #ptx-bar, dialog";
+  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .reply-dismiss, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .qbar, #file-view, a.fpath, .qt-menu, .toasts, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #duomu-menu, #ptx-bar, dialog";
 
   document.addEventListener("pointerdown", (ev) => {
     if (!shared.optWrite) { downInfo = null; return; }
@@ -642,7 +642,7 @@ collieApp.register(function* (shared) {
     if (shared.optWrite) unlink("signout", { restoreSearch: false, rerender: false, preserveScroll: false, skipSave: true });
   });
 
-  globalThis.CollieI18n?.onChange?.(() => {
+  globalThis.DuomuI18n?.onChange?.(() => {
     if (shared.optWrite) syncComposerUI(shared.optWrite.scope);
   });
 
@@ -666,7 +666,7 @@ collieApp.register(function* (shared) {
     onViewportResize: () => {
       if (shared.optWrite) ensureCardVisible(shared.optWrite.entry, shared.optWrite.scope);
     },
-    onLeaveCollie: () => {
+    onLeaveDuomu: () => {
       scopeEpoch.main++;
       setCollapsePad(0);
       suspendedSearch = null;

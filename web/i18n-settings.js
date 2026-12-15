@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — preferences, devices, upgrades, metrics, disk, diagnostics. */
+/* Duomu i18n dictionary — preferences, devices, upgrades, metrics, disk, diagnostics. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   I.add({
@@ -62,8 +62,8 @@
     "prefs.pushTestFail": ["推送失败：{err}", "Push failed: {err}"],
     "prefs.notifyNotAllowed": ["浏览器没有允许通知", "Browser did not grant notification permission"],
     "prefs.footer": [
-      'Collie 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。',
-      'Collie settings (which agent Collie runs on, default dispatch computer, notification bots) live in <a href="#/auto" data-auto-tab="settings">Automation → Settings</a>; computers and phones are in <a href="#/devices">Devices</a>.',
+      'Duomu 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。',
+      'Duomu settings (which agent Duomu runs on, default dispatch computer, notification bots) live in <a href="#/auto" data-auto-tab="settings">Automation → Settings</a>; computers and phones are in <a href="#/devices">Devices</a>.',
     ],
 
     // Device pairing & hubs

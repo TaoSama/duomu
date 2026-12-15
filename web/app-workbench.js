@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get devTimer() { return devTimer; }, set devTimer(value) { devTimer = value; },
@@ -69,12 +69,12 @@ collieApp.register(function* (shared) {
         href: "#/p/" + encodeURIComponent(pane.pane_id),
       });
     }
-    const collieExtSessions = typeof shared.collieExternalSessionSet === "function"
-      ? (0, shared.collieExternalSessionSet)()
+    const duomuExtSessions = typeof shared.duomuExternalSessionSet === "function"
+      ? (0, shared.duomuExternalSessionSet)()
       : null;
     for (const session of shared.ext) {
       if (!session.live || !(0, shared.workingStatus)(session.status) || (0, shared.readOnlyHidden)(session)) continue;
-      if (typeof shared.isCollieExternal === "function" && (0, shared.isCollieExternal)(session, collieExtSessions)) continue;
+      if (typeof shared.isDuomuExternal === "function" && (0, shared.isDuomuExternal)(session, duomuExtSessions)) continue;
       const key = (0, shared.markKey)(session.machine, session.kind, session.session);
       if (workerSessions.has((0, shared.markKey)("", session.kind, session.session)) || paneSessions.has(key)) continue;
       rows.push({
@@ -91,10 +91,10 @@ collieApp.register(function* (shared) {
       const chat = encodeURIComponent(conv.chat).replace(/[!'()*]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
       const href = "#/inbox/" + conv.ext + "/" + chat;
       const reply = conv.at_me || (conv.kind === "dm" && !conv.owner && !conv.muted && !shared.wbMessages.alert(conv));
-      const label = globalThis.CollieI18n?.localizeExtLabel?.(conv.ext, conv.label) || conv.label;
+      const label = globalThis.DuomuI18n?.localizeExtLabel?.(conv.ext, conv.label) || conv.label;
       return {
         id: conv.id, title: conv.name || label, detail: conv.preview || label,
-        tag: reply ? (globalThis.CollieI18n?.t("wb.tagReply") ?? "待回") : (globalThis.CollieI18n?.t("wb.tagWatch") ?? "关注"), at: conv.last_at,
+        tag: reply ? (globalThis.DuomuI18n?.t("wb.tagReply") ?? "待回") : (globalThis.DuomuI18n?.t("wb.tagWatch") ?? "关注"), at: conv.last_at,
         href: (0, shared.inboxLink)(href, { extension: true }) ? href : shared.legacyInboxPath,
       };
     });
@@ -107,17 +107,17 @@ collieApp.register(function* (shared) {
   function workbenchAgenda(workerProgress) {
     const snapshot = { ...workbenchAgendaInputs(), router: shared.sup.router,
       machines: shared.localState.machines, inbox: shared.autoData.inbox };
-    if (shared.view !== "wb" || (shared.current && shared.current !== window.collieWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
+    if (shared.view !== "wb" || (shared.current && shared.current !== window.duomuWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
     return {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
       inboxState: shared.autoErr.inbox ? "error" : shared.autoData.inbox ? "ready" : "loading",
       sessionReplies: (0, shared.panePrompts)().map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
-        tag: (globalThis.CollieI18n?.t("wb.tagNeedReply") ?? "待你回复"), href: (0, shared.replyHref)(p) })),
+        tag: (globalThis.DuomuI18n?.t("wb.tagNeedReply") ?? "待你回复"), href: (0, shared.replyHref)(p) })),
     };
   }
 
-  // A shortcut module opens one of Collie's pages on a given tab.
-  const workbench = window.collieWorkbench.mount({
+  // A shortcut module opens one of Duomu's pages on a given tab.
+  const workbench = window.duomuWorkbench.mount({
     narrowViewport: shared.narrowMQ,
     api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
@@ -129,7 +129,7 @@ collieApp.register(function* (shared) {
     load: shared.fetchAuto,
     review: { read: () => shared.store.get("wbReview", null), write: (records) => shared.store.set("wbReview", records) },
     exit() {
-      // On mobile the Collie tab returns to the app. Keep the session list
+      // On mobile the Duomu tab returns to the app. Keep the session list
       // immediately below the conversation for its header Back button.
       if ((0, shared.narrow)() && (0, shared.prevHistoryHash)() === "#/") { (0, shared.replaceHash)("#/collie"); (0, shared.route)(); return; }
       if ((0, shared.narrow)()) (0, shared.replaceHash)("#/");

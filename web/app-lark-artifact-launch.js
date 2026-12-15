@@ -2,7 +2,7 @@
  * This module owns only navigation UI; reader tabs and positions stay untouched. */
 (() => {
   "use strict";
-  const C = globalThis.collieLarkCore;
+  const C = globalThis.duomuLarkCore;
   if (!C) return;
 
   function create({ tx, narrow }) {
@@ -64,5 +64,5 @@
     return { app, isOpen: () => !!dialog.open };
   }
 
-  globalThis.collieLarkLauncher = { create };
+  globalThis.duomuLarkLauncher = { create };
 })();

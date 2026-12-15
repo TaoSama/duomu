@@ -14,7 +14,7 @@ const readWeb = (f) => readFileSync(new URL("../../web/" + f, import.meta.url), 
 // scroller. Everything else must go through mainChatScroll.
 const SCROLL_OWNER_FILES = new Set([
   "app-main-chat-scroll.js", // the single controller
-  "app-navigation-scroll.js", // generic, non-Collie view scrollers
+  "app-navigation-scroll.js", // generic, non-Duomu view scrollers
 ]);
 
 test("only the scroll controller writes scrollTop on the main conversation", () => {
@@ -32,7 +32,7 @@ test("only the scroll controller writes scrollTop on the main conversation", () 
   for (const file of guarded) {
     const src = readWeb(file);
     const lines = src.split("\n");
-    // scrollToAsync is a generic helper still used by non-Collie scrollers
+    // scrollToAsync is a generic helper still used by non-Duomu scrollers
     // (inbox message positioning); the main conversation never calls it.
     const genericHelperRanges = [];
     if (file === "app-main-chat-history.js") {
@@ -53,13 +53,13 @@ test("only the scroll controller writes scrollTop on the main conversation", () 
         const earlier = lines.slice(0, i).join("\n");
         if (/scope === "main"[\s\S]*requestReveal/.test(earlier)) return;
       }
-      // app.js generic pins/resize paths exclude the Collie viewer up front via
-      // isCollieViewer, so their writes can never reach the main scroller.
-      if (file === "app.js" && /isCollieViewer/.test(src)) return;
-      // Allowed: non-Collie scrollers (other views, topic bar panel).
+      // app.js generic pins/resize paths exclude the Duomu viewer up front via
+      // isDuomuViewer, so their writes can never reach the main scroller.
+      if (file === "app.js" && /isDuomuViewer/.test(src)) return;
+      // Allowed: non-Duomu scrollers (other views, topic bar panel).
       const allowedContext =
         /#ptx-bar|\.ptx-bar-panel|run-body|#run|#log|#screen|#auto-body|#devices-body|#rv-scroller|#x-thread|\.viewer, #log/.test(line) ||
-        /el\.matches\("#v-collie/.test(src.slice(Math.max(0, src.indexOf(line) - 400), src.indexOf(line)));
+        /el\.matches\("#v-duomu/.test(src.slice(Math.max(0, src.indexOf(line) - 400), src.indexOf(line)));
       assert.ok(allowedContext, `${file}:${i + 1} must route main-chat scroll writes through mainChatScroll: ${line.trim()}`);
     });
   }
@@ -70,7 +70,7 @@ test("only the scroll controller writes scrollTop on the main conversation", () 
 test("the old anchor guard module is gone and no source references it", () => {
   for (const file of ["app-main-chat-render.js", "app-main-chat-pagination.js", "app-main-chat-history.js",
     "app-main-chat-composer.js", "app-opt-compose.js", "app.js", "index.html"]) {
-    assert.doesNotMatch(readWeb(file), /collieAnchorGuard|app-main-chat-anchor-guard/);
+    assert.doesNotMatch(readWeb(file), /duomuAnchorGuard|app-main-chat-anchor-guard/);
   }
 });
 
@@ -93,12 +93,12 @@ test("SSE reconnect never increments the scroll generation", () => {
   assert.doesNotMatch(onError, /readPlacement\+\+/);
 });
 
-test("app.js resize observers skip the Collie viewer owned by the controller", () => {
+test("app.js resize observers skip the Duomu viewer owned by the controller", () => {
   const src = readWeb("app.js");
-  assert.match(src, /isCollieViewer/);
+  assert.match(src, /isDuomuViewer/);
   const pinSection = src.slice(src.indexOf("const pinObs"), src.indexOf("(0, shared.\\$\\$)"));
-  assert.match(pinSection, /if \(isCollie\) continue/);
-  assert.match(src, /!isCollieViewer\(el\)/);
+  assert.match(pinSection, /if \(isDuomu\) continue/);
+  assert.match(src, /!isDuomuViewer\(el\)/);
 });
 
 test("the chat scroller opts out of browser overflow anchoring", () => {

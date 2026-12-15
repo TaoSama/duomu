@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const C = globalThis.collieMachineMonitorCharts;
+  const C = globalThis.duomuMachineMonitorCharts;
   const { tx, DEFAULT_WATERMARKS, fmtDurationShort, fmtTime, guardCritPct, getSelectedSnap } = C;
 
   function fmtPctLabel(v) {

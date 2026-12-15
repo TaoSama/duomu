@@ -6,7 +6,7 @@
 // a stable key and a content signature: unchanged rows keep their DOM nodes
 // (rich iframes, selections, hover and open trays survive), and topic headers
 // are produced as ordinary rows in the same list.
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get chatRowKeys() { return KEYS; },
@@ -33,7 +33,7 @@ collieApp.register(function* (shared) {
   // Keyed by entry object so pending messages without a server id still get
   // their topic attributes.
   function computeTopicDecorations(entries) {
-    const T = window.collieTopics;
+    const T = window.duomuTopics;
     const byTopic = T?.effectiveTopics ? T.effectiveTopics(entries) : new Map();
     const meta = new Map();
     let prev = "";

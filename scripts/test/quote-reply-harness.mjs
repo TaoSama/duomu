@@ -15,7 +15,7 @@ const quoteSrc = [
   section("  // Markdown as one plain line, for quotes:", "  const draftStorage ="),
   section("  const FILE_RE =", "\n"),
   section("  const IMG_EXT =", "\n"),
-  section("  const quoteLine = (q, attr = \"\")", "  // One of your messages or Collie's"),
+  section("  const quoteLine = (q, attr = \"\")", "  // One of your messages or Duomu's"),
   section("  // Quoting a message: rides along with what you send next", "  function receiptSession("),
   section("  function revealMessageActions(", "  new MutationObserver("),
 ].join("\n");
@@ -88,8 +88,8 @@ function matches(el, sel) {
     return ["super-thread", "run-thread"].includes(el.parentElement?.id)
       && (el.classList.contains("say") || el.classList.contains("mine"));
   }
-  if (sel === ":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)") {
-    return el.classList.contains("msg") && !!el.closest("#v-collie, #run-view")
+  if (sel === ":is(#v-duomu, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)") {
+    return el.classList.contains("msg") && !!el.closest("#v-duomu, #run-view")
       && ("time" in el.dataset || !!el.parentElement?.closest(".say, .mine"));
   }
   for (const raw of sel.split(",").map((s) => s.trim())) {
@@ -168,7 +168,7 @@ export function createHarness() {
   const doc = {
     elementFromPoint: () => hitTarget,
     querySelectorAll(sel) {
-      assert.equal(sel, ":is(#v-collie, #run-view) .msg.show-time");
+      assert.equal(sel, ":is(#v-duomu, #run-view) .msg.show-time");
       return messages.filter((msg) => msg.classList.contains("show-time"));
     },
     addEventListener(type, cb, options) {
@@ -239,8 +239,8 @@ export function createHarness() {
     vm.runInContext(readFileSync(new URL(`../../web/${file}.js`, import.meta.url), "utf8"), ctx);
     Object.assign(ctx, ctx.window);
   }
-  Object.assign(ctx, ctx.window.collieMarkdown);
-  ctx.fileQuotes = ctx.window.collieFileQuotes;
+  Object.assign(ctx, ctx.window.duomuMarkdown);
+  ctx.fileQuotes = ctx.window.duomuFileQuotes;
   vm.runInContext(
     quoteSrc + "\nglobalThis.exports = { withQuotePrefix, userText, clipQuote, setReply };",
     ctx

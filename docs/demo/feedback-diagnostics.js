@@ -82,5 +82,5 @@
       errors: errors.map((item) => `${new Date(item.at).toISOString()} ${item.text}`),
     };
   }
-  globalThis.collieFeedbackDiagnostics = { sanitize, record, recordException, recordAPI, clear, collect, userAgentSummary };
+  globalThis.duomuFeedbackDiagnostics = { sanitize, record, recordException, recordAPI, clear, collect, userAgentSummary };
 })();

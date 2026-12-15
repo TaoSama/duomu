@@ -57,7 +57,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     replaceHash() {},
   };
   const sandbox = {
-    collieApp: { register: (fn) => { modules.push(fn); } },
+    duomuApp: { register: (fn) => { modules.push(fn); } },
     addEventListener() {},
     document: {
       addEventListener(type, fn) { if (type === "click") clickHandlers.push(fn); },
@@ -71,22 +71,22 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     setTimeout, clearTimeout, URLSearchParams,
     // Inbox renderers are exercised by their own tests; these stubs only
     // mark which shared piece drew each part of the archive.
-    collieExt: {
+    duomuExt: {
       avatar: (c, title) => `<span class="inbox-ava" data-ext="${c.ext}" data-kind="${c.kind}" title="${title}"></span>`,
       shortTime: (at) => `short(${at})`,
       dayLabel: (at) => String(at).slice(0, 10),
       archivedMessagesHTML: (c, msgs) => msgs.map((m) => `<li data-ext="${c.ext}" data-mine="${!!m.mine}">${m.view ? m.view.kind : `plain(${m.text})`}</li>`).join(""),
     },
-    collieInboxLarkRender: { summary: (m) => `lark(${m.text.replace(/\s+/g, " ")})` },
-    collieWorkbench: { moduleIcon: (m) => `[${m.icon}]`, moduleHref: (m) => `#/wb/${m.id}` },
+    duomuInboxLarkRender: { summary: (m) => `lark(${m.text.replace(/\s+/g, " ")})` },
+    duomuWorkbench: { moduleIcon: (m) => `[${m.icon}]`, moduleHref: (m) => `#/wb/${m.id}` },
   };
   shared.fullTime = (at) => `full(${at})`;
   shared.hhmm = (at) => `hhmm(${at})`;
   shared.normMsg = (t) => String(t || "").replace(/\s+/g, " ").trim();
   shared.inboxPendingHref = (c) => `#/inbox/${c.ext}/${c.id.slice(c.ext.length + 1)}`;
   const modules = [];
-  sandbox.globalThis.CollieI18n = makeI18n();
-  sandbox.window.collieI18n = sandbox.globalThis.CollieI18n;
+  sandbox.globalThis.DuomuI18n = makeI18n();
+  sandbox.window.duomuI18n = sandbox.globalThis.DuomuI18n;
   vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
   vm.runInNewContext(readWeb("kb-map-layout.js"), sandbox);
   for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-settings-page.js"]) {
@@ -515,7 +515,7 @@ test("raw entries with a bare protocol title render a readable label", () => {
   assert.equal(h.entryDisplayTitle(derived), "T", "derived archives are never rewritten");
 });
 
-test("ask Collie routes to the main chat and prefills the archive summary", async () => {
+test("ask Duomu routes to the main chat and prefills the archive summary", async () => {
   const { shared } = harness();
   const appended = [];
   let routed = false;
@@ -531,7 +531,7 @@ test("ask Collie routes to the main chat and prefills the archive summary", asyn
   });
   shared.kbState.detail.set("proj-1", { entry: sampleEntries[0], summary: "archive body", provenance: [], links: [] });
   shared.kbState.selectedId = "proj-1";
-  await shared.kbAskCollie(shared.kbState.detail.get("proj-1"));
+  await shared.kbAskDuomu(shared.kbState.detail.get("proj-1"));
   assert.equal(hashed, "#/collie");
   assert.ok(routed);
   assert.match(appended[0], /Atlas/);

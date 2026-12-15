@@ -12,12 +12,12 @@ function loadMachineModule(lang = "zh") {
   let exportsObj;
   const ctx = {
     window: {
-      collieMachineDisk: { mount: () => ({ attach() {}, detach() {} }) },
+      duomuMachineDisk: { mount: () => ({ attach() {}, detach() {} }) },
     },
     document: { documentElement: { lang, dataset: {} }, querySelectorAll: () => [] },
     navigator: { language: lang },
     localStorage: { getItem: () => lang, setItem() {} },
-    collieApp: {
+    duomuApp: {
       register(genFn) {
         const shared = {
           api: async () => ({}),
@@ -59,14 +59,14 @@ function loadMachineModule(lang = "zh") {
         gen.next();
       },
     },
-    collieMachines: {
+    duomuMachines: {
       order: (list) => list,
     },
   };
   ctx.globalThis = ctx;
   ctx.window.localStorage = ctx.localStorage;
   vm.runInNewContext(i18nSource + "\n" + i18nSettings, ctx);
-  ctx.CollieI18n.setLang(lang);
+  ctx.DuomuI18n.setLang(lang);
   vm.runInNewContext(metricsSource, ctx);
   return exportsObj;
 }

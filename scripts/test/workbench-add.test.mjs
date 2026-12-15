@@ -33,8 +33,8 @@ function picker({ extensionGroup = "生活", persist = async () => {} } = {}) {
     vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
   }
 
-  const { LINKS, freeId } = context.window.collieWorkbench;
-  const add = context.window.collieWorkbenchAdd.mount({
+  const { LINKS, freeId } = context.window.duomuWorkbench;
+  const add = context.window.duomuWorkbenchAdd.mount({
     $: (selector) => elements[selector],
     esc: (value) => String(value ?? ""),
     ico: () => "",
@@ -92,7 +92,7 @@ test("pinning an extension saves its declared ID and preserves the selected or d
   }
 });
 
-test("pinning a Collie shortcut derives its title and a free ID and respects the chosen group", async (t) => {
+test("pinning a Duomu shortcut derives its title and a free ID and respects the chosen group", async (t) => {
   for (const [name, selection, expected] of [
     ["explicit group", "life", "life"],
     ["default group", "", "fav"],

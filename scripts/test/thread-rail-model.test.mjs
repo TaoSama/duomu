@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const shared = {};
-const context = { collieApp: { register(init) {
+const context = { duomuApp: { register(init) {
   const module = init(shared);
   Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value || {}));
   module.next();

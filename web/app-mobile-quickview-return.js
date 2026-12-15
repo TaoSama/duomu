@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get captureQuickviewSource() { return captureQuickviewSource; },
@@ -234,7 +234,7 @@ collieApp.register(function* (shared) {
     const drop = [...BASE_DROP];
     if (!hash.startsWith("#/inbox/") && !hash.startsWith("#/auto/inbox")) drop.push("inboxConv", "inboxTopic");
     shared.replaceHash(hash, {
-      colliePrev: source?.sourceHash || "",
+      duomuPrev: source?.sourceHash || "",
     }, drop);
     return source;
   }

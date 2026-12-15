@@ -11,8 +11,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 const pureCtx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "time.js", "topics.js"]) vm.runInNewContext(readWeb(file), pureCtx);
-const T = pureCtx.window.collieTopics;
-const Time = pureCtx.window.collieTime;
+const T = pureCtx.window.duomuTopics;
+const Time = pureCtx.window.duomuTime;
 
 test("background worker events never raise last_chat_at or reorder active and done topics", () => {
   const views = [
@@ -228,14 +228,14 @@ test("redrawing #ptx-bar preserves .ptx-chips scrollLeft and .ptx-bar-panel scro
   }
 
   const body = new BarEl("body"), viewer = new BarEl("div"), thread = new BarEl("div");
-  const composer = new BarEl("form"), pendingWrap = new BarEl("div"), vCollie = new BarEl("section");
+  const composer = new BarEl("form"), pendingWrap = new BarEl("div"), vDuomu = new BarEl("section");
   const runView = new BarEl("aside"), runThread = new BarEl("div"), runBody = new BarEl("div");
-  vCollie.id = "v-collie"; thread.id = "super-thread"; pendingWrap.id = "pending-wrap";
-  viewer.append(thread); composer.append(pendingWrap); vCollie.append(viewer, composer);
-  body.append(vCollie, runView);
+  vDuomu.id = "v-duomu"; thread.id = "super-thread"; pendingWrap.id = "pending-wrap";
+  viewer.append(thread); composer.append(pendingWrap); vDuomu.append(viewer, composer);
+  body.append(vDuomu, runView);
 
   const byId = {
-    "#v-collie": vCollie, "#super-thread": thread, "#pending-wrap": pendingWrap,
+    "#v-duomu": vDuomu, "#super-thread": thread, "#pending-wrap": pendingWrap,
     "#run-view": runView, "#run-thread": runThread, "#run-body": runBody, "#app": new BarEl("div"),
   };
   const shared = {
@@ -267,8 +267,8 @@ test("redrawing #ptx-bar preserves .ptx-chips scrollLeft and .ptx-bar-panel scro
   };
   const modules = [];
   const win = {
-    collieTopics: T, collieIcons: pureCtx.window.collieIcons,
-    collieApp: { register: (fn) => modules.push(fn) },
+    duomuTopics: T, duomuIcons: pureCtx.window.duomuIcons,
+    duomuApp: { register: (fn) => modules.push(fn) },
     document: doc, history: { state: {}, replaceState() {} },
     getComputedStyle: () => ({ paddingLeft: "16px", paddingRight: "16px" }),
     requestAnimationFrame: (fn) => { fn(); return 1; }, cancelAnimationFrame() {}, setTimeout, clearTimeout, AbortSignal,

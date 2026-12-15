@@ -17,7 +17,7 @@ function preview(href = "about:srcdoc") {
     },
   });
   vm.runInContext(source, ctx);
-  const document = ctx.window.collieHTMLSelection.reportDocument("<!doctype html><p>Report</p>");
+  const document = ctx.window.duomuHTMLSelection.reportDocument("<!doctype html><p>Report</p>");
   vm.runInContext(document.match(/<script>([\s\S]*?)<\/script>/)[1], ctx);
 
   function click(href, { attributes = {}, ...event } = {}) {

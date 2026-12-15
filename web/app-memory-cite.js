@@ -1,9 +1,9 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
-  const { esc, unesc } = window.collieMarkdown;
-  const icon = (name) => window.collieIcons?.svg(name) || "";
-  const tx = (key, zh, vars) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(key, vars, zh)
+  const { esc, unesc } = window.duomuMarkdown;
+  const icon = (name) => window.duomuIcons?.svg(name) || "";
+  const tx = (key, zh, vars) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(key, vars, zh)
     : vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "") : zh;
   const OPEN = "&lt;oai-mem-citation&gt;", CLOSE = "&lt;/oai-mem-citation&gt;";
   const ENTRIES_OPEN = "&lt;citation_entries&gt;", ENTRIES_CLOSE = "&lt;/citation_entries&gt;";
@@ -61,7 +61,7 @@ collieApp.register(function* (shared) {
     return name.replace(/[-_]+/g, " ").trim() || name;
   }
   function detail(citation) {
-    const fixtures = window.__collieDemoCitations;
+    const fixtures = window.__duomuDemoCitations;
     const fixture = fixtures && Object.hasOwn(fixtures, key(citation)) ? fixtures[key(citation)] : null;
     const text = (value, fallback = "") => typeof value === "string" ? value : fallback;
     const title = text(fixture?.title, baseTitle(citation));
@@ -188,7 +188,7 @@ collieApp.register(function* (shared) {
     if (top + shownHeight > viewportHeight - 16) top = Math.max(12, rect.top - shownHeight - 8);
     return { left: Math.round(left), top: Math.round(top), maxHeight };
   }
-  window.collieMemoryCite = { inline, rewrite, detail, memoryDetail, place };
+  window.duomuMemoryCite = { inline, rewrite, detail, memoryDetail, place };
   yield;
 
   const pop = document.createElement("div");

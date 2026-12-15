@@ -96,8 +96,8 @@ function loadReaderHarness(options = {}) {
   ]) {
     let source = readFileSync(path.join(web, name), "utf8");
     if (name === "app-lark-artifact-reader.js") {
-      source = source.replace("globalThis.collieLarkReader = {",
-        "globalThis.__testDefaultLoadMessage = defaultLoadMessage;\n  globalThis.collieLarkReader = {");
+      source = source.replace("globalThis.duomuLarkReader = {",
+        "globalThis.__testDefaultLoadMessage = defaultLoadMessage;\n  globalThis.duomuLarkReader = {");
     }
     vm.runInContext(source, context, { filename: name });
   }
@@ -134,7 +134,7 @@ function hitWith(attr) {
 
 test("controller mounts, renders after load and retries through the exported store open", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   assert.ok(reader);
   let calls = 0;
   reader.configure({
@@ -158,7 +158,7 @@ test("controller mounts, renders after load and retries through the exported sto
 
 test("an image that fails to load is replaced by its Feishu placeholder", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   reader.configure({ api: async () => sheetResponse() });
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
   const onError = h.root.listeners.error[0];
@@ -177,7 +177,7 @@ test("an image that fails to load is replaced by its Feishu placeholder", async 
 
 test("controller close clears tabs and hides the surface", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   const visibility = [];
   reader.configure({
     api: async () => sheetResponse(),
@@ -195,7 +195,7 @@ test("controller close clears tabs and hides the surface", async () => {
 
 test("message close restores its actual scroll container only by the visible gap", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   reader.configure({ api: async () => sheetResponse() });
   const container = {
     scrollTop: 100,
@@ -222,7 +222,7 @@ test("message close restores its actual scroll container only by the visible gap
 
 test("a failed additional tab keeps the old body and shows a retryable error", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   let calls = 0;
   reader.configure({
     api: async () => {
@@ -244,7 +244,7 @@ test("a failed additional tab keeps the old body and shows a retryable error", a
 
 test("retry uses the late failed request rather than the newest successful tab", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   let rejectD, failD = true;
   reader.configure({
     api: (body) => {
@@ -267,7 +267,7 @@ test("retry uses the late failed request rather than the newest successful tab",
 
 test("empty external_artifacts gate clears the open reader through the controller", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   reader.configure({ api: async () => sheetResponse() });
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
   assert.equal(reader.applyExternalArtifacts([]), "cleared");
@@ -277,7 +277,7 @@ test("empty external_artifacts gate clears the open reader through the controlle
 
 test("live extension bundle enables, disables and uninstalls the reader gate", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   let calls = 0;
   reader.configure({ api: async () => { calls++; return sheetResponse(); } });
   const state = (id, enabled) => [{ manifest: { id }, setting: { enabled } }];
@@ -300,7 +300,7 @@ test("live extension bundle enables, disables and uninstalls the reader gate", a
 
 test("a stale non-empty task response cannot override live extension disable", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   let calls = 0;
   reader.configure({ api: async () => { calls++; return sheetResponse(); } });
   reader.applyExtensionState([{ manifest: { id: "larkx" }, setting: { enabled: false } }]);
@@ -313,7 +313,7 @@ test("a stale non-empty task response cannot override live extension disable", a
 
 test("message entry enhancement can be recreated after disable and re-enable", () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   const anchor = new FakeNode("a");
   anchor.href = "https://team.feishu.cn/docx/doc1";
   anchor.closest = () => ({ getAttribute: () => "larkx:chat" });
@@ -341,7 +341,7 @@ test("message entry enhancement can be recreated after disable and re-enable", (
 
 test("desktop web-only APP button requests the URL then asks browser choice", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   reader.configure({ api: async () => sheetResponse(), narrow: () => false });
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
   await clickHandler(h.root, hitWith("data-lk-app"));
@@ -362,7 +362,7 @@ test("desktop web-only APP button requests the URL then asks browser choice", as
 
 test("mobile APP button uses the app link, and the reader carries no browser button", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   reader.configure({ api: async () => sheetResponse(), narrow: () => true });
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
   await clickHandler(h.root, hitWith("data-lk-app"));
@@ -425,14 +425,14 @@ test("C14-05: inline enhancement watches only the inbox host", () => {
   const h = loadReaderHarness({ nodes: { "#auto-body": autoBody, "#inbox-detail": detail }, rafNow: true });
   assert.equal(h.observed.length, 1);
   assert.equal(h.observed[0].target, autoBody, "the observer must not watch the whole document body");
-  h.context.collieLarkReader.setInlineEnabled(true);
+  h.context.duomuLarkReader.setInlineEnabled(true);
   h.observed[0].fn();
   assert.equal(anchor.inserted.length, 1);
 });
 
 test("C14-05: only readable links in Feishu conversations get the inline read button", () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   const anchors = {
     larkDoc: inboxAnchor("https://team.feishu.cn/docx/doc1", "larkx:chat"),
     larkWiki: inboxAnchor("https://team.feishu.cn/wiki/w1", "larkx:chat"),
@@ -452,7 +452,7 @@ test("C14-05: only readable links in Feishu conversations get the inline read bu
 
 test("in the file reader, Escape is left to it", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   const titles = [];
   reader.configure({ api: async () => sheetResponse(), onRender: ({ title, subtitle }) => titles.push([title, subtitle]) });
   await reader.openTask({ task: "t.md", artifact: "a", share: "s" });
@@ -466,7 +466,7 @@ test("in the file reader, Escape is left to it", async () => {
 
 test("failed read keeps open-in-Feishu link in header, error body and mobile APP launcher", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   const renders = [];
   reader.configure({
     api: async () => {
@@ -507,7 +507,7 @@ test("failed read keeps open-in-Feishu link in header, error body and mobile APP
 
 test("403 permission apply submits selected level and remark, handles errors and transitions to applied state", async () => {
   const h = loadReaderHarness();
-  const reader = h.context.collieLarkReader;
+  const reader = h.context.duomuLarkReader;
   const applyCalls = [];
   let failNext = true;
   reader.configure({

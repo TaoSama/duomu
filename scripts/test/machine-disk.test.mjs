@@ -6,7 +6,7 @@ import vm from "node:vm";
 const source = fs.readFileSync(new URL("../../web/machine-disk.js", import.meta.url), "utf8");
 const context = { window: {} };
 vm.runInNewContext(source, context);
-const { squarify, makeTree, topFolders, diskView, restoreDiskTrail } = context.window.collieMachineDisk;
+const { squarify, makeTree, topFolders, diskView, restoreDiskTrail } = context.window.duomuMachineDisk;
 
 test("squarified cells fit landscape and portrait bounds and have proportional area", () => {
   const nodes = [1, 17, 90, 0, 48, 115, 6].map((bytes) => ({ bytes }));
@@ -127,7 +127,7 @@ test("the scan panel accepts late progress and waits for the 120-second report",
       return null;
     },
   };
-  const disk = browser.window.collieMachineDisk.mount({
+  const disk = browser.window.duomuMachineDisk.mount({
     async api(path, options) {
       if (!options.method) return null;
       assert.match(path, /preview=1/);

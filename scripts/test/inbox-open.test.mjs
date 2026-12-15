@@ -36,7 +36,7 @@ function fixture(ids = ["one", "two"]) {
     inboxLark: { reset() {}, close() {}, refreshTopic: () => Promise.resolve() },
     resetInboxReads() {},
     scheduleInboxReads: () => progress.push(true),
-    collieInboxLark: { isRoot: () => true },
+    duomuInboxLark: { isRoot: () => true },
     api: (path, options) => {
       if (options?.body) return new Promise((resolve) => writes.push(resolve));
       const requests = path.endsWith("&preview=1") ? previews : reads;
@@ -71,9 +71,9 @@ function fixture(ids = ["one", "two"]) {
   };
   const run = vm.runInNewContext([
     historyModule,
-    `const { collieInboxHistory } = window;
-     const merge = collieInboxHistory.merge;
-     collieInboxHistory.merge = (...args) => { onMerge(...args); return merge(...args); };`,
+    `const { duomuInboxHistory } = window;
+     const merge = duomuInboxHistory.merge;
+     duomuInboxHistory.merge = (...args) => { onMerge(...args); return merge(...args); };`,
     section("  const HISTORY_PREFETCH_MS", "  const historyURL"),
     section("  let inboxCur =", "  function switchInboxTopic"),
     "let inboxDraftSeq = 0;",

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get refreshMainRail() { return refresh; },
@@ -9,7 +9,7 @@ collieApp.register(function* (shared) {
   const model = shared.threadRailModel;
   const $ = (s, el) => (0, shared.$)(s, el);
   const tx = (key, fallback, vars) => shared.tx(key, fallback, vars), esc = shared.esc, ico = shared.ico;
-  const view = $("#v-collie"), viewer = $("#v-collie > .viewer"), thread = $("#super-thread");
+  const view = $("#v-duomu"), viewer = $("#v-duomu > .viewer"), thread = $("#super-thread");
   if (!view || !viewer || !thread) return;
   const make = (tag, className, id) => Object.assign(document.createElement(tag), { className, id });
   const state = {
@@ -30,7 +30,7 @@ collieApp.register(function* (shared) {
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const visible = () => shared.view === "collie" && !view.hidden;
   const colorOf = (name) => {
-    const color = shared.topicByName?.(name)?.color || shared.topicRuntime?.savedColors.get(name) || window.collieTopics?.colorOf(name);
+    const color = shared.topicByName?.(name)?.color || shared.topicRuntime?.savedColors.get(name) || window.duomuTopics?.colorOf(name);
     return color ? `var(--topic-${color})` : "var(--fg-3)";
   };
   const textOf = (row) => model.clean(row?.querySelector(".msg")?.textContent || row?.textContent);

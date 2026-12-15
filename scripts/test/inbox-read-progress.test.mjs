@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const window = {};
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-read-progress.js", import.meta.url), "utf8"), { window });
-const { visibleThrough, apply } = window.collieInboxReadProgress;
+const { visibleThrough, apply } = window.duomuInboxReadProgress;
 const row = (position, badge) => ({ inbox_position: { position, badge } });
 
 test("a visible native successor can bridge a badge gap", () => {

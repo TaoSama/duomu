@@ -38,7 +38,7 @@ function deliveryPanel(result, linked, reader) {
     addEventListener(name, callback) { this.events[name] = callback; },
   };
   const context = vm.createContext({
-    window: { collieIcons: ctx.window.collieIcons, collieLarkReader: reader },
+    window: { duomuIcons: ctx.window.duomuIcons, duomuLarkReader: reader },
     document: { querySelector: selector => selector === "#task-delivery" ? sheet : { classList: { contains: () => false } } },
     location: { hash: "#/collie" }, AbortController, URL, URLSearchParams, CSS: { escape: String },
     MutationObserver: class {
@@ -53,7 +53,7 @@ function deliveryPanel(result, linked, reader) {
   const trigger = { focus: () => { focused = trigger; } };
   const taskPanel = { hidden: false, querySelector: () => trigger };
   let restoredPanel;
-  const delivery = context.window.collieTaskDelivery.create(taskPanel, {
+  const delivery = context.window.duomuTaskDelivery.create(taskPanel, {
     api: async (path, options) => {
       requests.push({ path, body: options.body });
       const response = typeof result === "function" ? result() : result;
@@ -234,7 +234,7 @@ test("live diff resets the prior image controller and escapes patch text", async
     $: node, fileSeq: 0, fileImageZoom: {}, fvCur: {},
     quoteSelection: { clear() {} }, closeFeedbackMenu() {}, syncFileBar() {},
     showFilePane: (path, restore, options) => { calls.push(path, restore, options.deliveryDiff, options.inPane); },
-    collieTaskDelivery: { diffEndpoint: path => "/api/super/task/delivery/diff?path=" + path },
+    duomuTaskDelivery: { diffEndpoint: path => "/api/super/task/delivery/diff?path=" + path },
     api: async path => {
       calls.push(path);
       return { change: { title: "Changed", base: "1234567", head: "7654321" }, patch: "+<script>\n", truncated: true };

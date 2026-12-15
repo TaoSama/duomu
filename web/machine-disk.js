@@ -1,8 +1,8 @@
 (() => {
   "use strict";
 
-  const tx = (k, zh, v) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const scanLimitSeconds = 120;
   const scanRequestMs = (scanLimitSeconds + 20) * 1000;
@@ -250,8 +250,8 @@
         if (status && status.textContent !== label) status.textContent = label;
         if (bar) bar.value = elapsed;
       };
-      const treeChanged = report !== reportOnScreen || panel._lang !== (globalThis.CollieI18n?.getLang?.() || "zh");
-      panel._lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const treeChanged = report !== reportOnScreen || panel._lang !== (globalThis.DuomuI18n?.getLang?.() || "zh");
+      panel._lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       if (treeChanged) {
         reportOnScreen = report;
         root = report ? makeTree(report) : null;
@@ -272,7 +272,7 @@
         const free = { name: categoryLabels.free, category: "free", bytes: total - used };
         const entries = [...root.children, free].filter((node) => node.bytes > 0);
         const partial = report.timed_out || report.skipped || report.inode_limit;
-        const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
+        const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
         const notes = [
           report.timed_out ? tx("disk.timedOutNote", "达到扫描时限（用时 {sec} 秒），大小为已扫描的下限。", { sec: elapsedAtDeadline }) : "",
           report.inode_limit ? tx("disk.inodeLimitNote", "硬链接数量超过统计上限，部分文件的占用未计入。") : "",
@@ -309,7 +309,7 @@
           description = tx("disk.offlineDesc", "电脑连接后可以扫描。"); button = "";
         } else if (old) {
           title = tx("disk.oldTitle", "这台电脑的 Duomu 还不会扫描目录");
-          const verPart = machine.version ? tx("disk.oldVer", " 上是 {ver}，", { ver: esc(machine.version) }) : (globalThis.CollieI18n?.isEn?.() ? ". " : "，");
+          const verPart = machine.version ? tx("disk.oldVer", " 上是 {ver}，", { ver: esc(machine.version) }) : (globalThis.DuomuI18n?.isEn?.() ? ". " : "，");
           description = tx("disk.oldDesc", "{name}{ver}更新后回到这里就能看。", { name: esc(machine.name), ver: verPart });
           button = `<button class="btn" type="button" data-disk-act="update">${ico("copy")}${tx("disk.copyUpdateCmd", "复制更新命令")}</button>`;
         } else if (report?.timed_out) {
@@ -492,5 +492,5 @@
     return { attach, detach, forget };
   }
 
-  window.collieMachineDisk = { mount, squarify, makeTree, topFolders, diskView, restoreDiskTrail };
+  window.duomuMachineDisk = { mount, squarify, makeTree, topFolders, diskView, restoreDiskTrail };
 })();

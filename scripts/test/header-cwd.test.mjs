@@ -44,15 +44,15 @@ function fixture({ routing = false } = {}) {
   const context = {
     document, window, location,
     addEventListener: window.addEventListener.bind(window),
-    history: { state: { collieIdx: 0 } },
-    collieShare: { request: () => false },
-    collieTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/ },
+    history: { state: { duomuIdx: 0 } },
+    duomuShare: { request: () => false },
+    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/ },
     performance: { now: () => now },
     matchMedia(query) {
       assert.equal(query, "(hover: hover)");
       return media;
     },
-    collieApp: { register(init) { modules.push(init(shared)); } },
+    duomuApp: { register(init) { modules.push(init(shared)); } },
   };
   const sandbox = vm.createContext(context);
   if (routing) vm.runInContext(navigation, sandbox);

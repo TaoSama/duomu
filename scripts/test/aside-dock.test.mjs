@@ -33,7 +33,7 @@ function fake(init = {}) {
 function loadModule(file, shared, globals) {
   const context = vm.createContext({
     console,
-    collieApp: {
+    duomuApp: {
       register(fn) {
         const gen = fn(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
@@ -50,7 +50,7 @@ test("the side chat docks only while the task dock's measure leaves room, and fo
   const view = fake({ getBoundingClientRect: () => ({ width, right: width, top: 0, bottom: 900 }) });
   const shared = { ico: () => "", narrow: () => narrow, narrowMQ: { addEventListener() {} }, view: "collie" };
   shared.store = { get: (key, fallback) => fallback ?? null, set: () => true };
-  shared.$ = (sel) => (sel === "#v-collie" ? view : fake());
+  shared.$ = (sel) => (sel === "#v-duomu" ? view : fake());
   loadModule("app-task-dock.js", shared, { innerWidth: 1440, ResizeObserver: class { observe() {} } });
 
   const listeners = {};
@@ -109,7 +109,7 @@ test("reopening a docked side chat keeps it docked, and a closed one stays close
   const view = fake({ getBoundingClientRect: () => ({ width, right: width, top: 0, bottom: 900 }) });
   const shared = { ico: () => "", narrow: () => false, narrowMQ: { addEventListener() {} }, view: "collie" };
   shared.store = { get: (key, fallback) => fallback ?? null, set: () => true };
-  shared.$ = (sel) => (sel === "#v-collie" ? view : fake());
+  shared.$ = (sel) => (sel === "#v-duomu" ? view : fake());
   loadModule("app-task-dock.js", shared, { innerWidth: 1440, ResizeObserver: class { observe() {} } });
 
   const dialog = () => {

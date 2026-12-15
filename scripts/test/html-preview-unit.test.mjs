@@ -25,7 +25,7 @@ function viewer(options = {}) {
     feedbackFileLink: (path, machine) => ctx.wideFileHash(path, machine),
     drawFeedback() {}, initQuoteFile() {}, loadTargetDefault() {},
     readQuoteFile: async (f) => ({ text: f.blob ? await f.blob.text() : "", version: "" }),
-    collieHTMLSelection: { bridge: () => '<script>bridge</script>', reportDocument: (source, bridge) => source + bridge },
+    duomuHTMLSelection: { bridge: () => '<script>bridge</script>', reportDocument: (source, bridge) => source + bridge },
     state: { machines: [{ id: "other", online: true }] },
     URLSearchParams, AbortController, URL, IMG_FIXED: /$^/,
     window: {}, location: { href: "https://local.example/" },
@@ -151,7 +151,7 @@ test("legacy HTML fallback preserves the original bounded attachment reader", as
   ctx.findReport = (url) => url === "/api/file/preview" ? new Response(null, { status: 405 }) : documentReport();
   assert.equal(await (await ctx.fetchFile(path, "")).blob.text(), html);
   assert.deepEqual(requests.map(({url}) => url.pathname), ["/api/file/preview", "/api/file"]);
-  ctx.window.__collieDemo = true;
+  ctx.window.__duomuDemo = true;
   ctx.findReport = () => documentReport();
   assert.equal(await (await ctx.fetchFile(path, "")).blob.text(), html);
   for (const [options, error] of [
@@ -227,7 +227,7 @@ test("report bytes go only to the scripts-only sandbox of the trusted viewer", (
 test("a versionless fallback report in the file pane still installs reader interactions", () => {
   const calls = [];
   const { ctx } = viewer({
-    collieHTMLSelection: {
+    duomuHTMLSelection: {
       bridge: (...args) => { calls.push(args); return "<script>interactions</script>"; },
       reportDocument: (source, bridge) => source + bridge,
     },

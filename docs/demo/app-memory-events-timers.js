@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get isOpenTask() { return isOpenTask; },
@@ -30,7 +30,7 @@ collieApp.register(function* (shared) {
     get policyRow() { return policyRow; },
   };
 
-  // ───────────────────────────── memory: what Collie keeps between sessions
+  // ───────────────────────────── memory: what Duomu keeps between sessions
   const isOpenTask = (f) => /^tasks\/[^/]+\.md$/.test(f.name); // tasks/done/ holds finished ones
   // A task names the workers on it (a name can be reused: the newest one).
   function taskWorkers(text) {
@@ -105,7 +105,7 @@ collieApp.register(function* (shared) {
   }
   let memEditing = false;
   // Workers' states count too: the task cards show them.
-  const memSig = (r) => (globalThis.CollieI18n?.getLang?.() || "zh") + "|" + JSON.stringify(r) + shared.sup.workers.map((w) => w.name + ":" + (0, shared.workerStatus)(w)).join();
+  const memSig = (r) => (globalThis.DuomuI18n?.getLang?.() || "zh") + "|" + JSON.stringify(r) + shared.sup.workers.map((w) => w.name + ":" + (0, shared.workerStatus)(w)).join();
   // memoryHTML renders every file's markdown; the last result is kept, and
   // made while idle when the data arrives, so opening the tab only draws it.
   let memDrawn = { sig: "", html: "" };
@@ -234,7 +234,7 @@ collieApp.register(function* (shared) {
     shared.memParked = null;
     if (!onMemoryTab) return;
     const openPaths = new Set([...(body.querySelectorAll?.(".mem-fold[open][data-path]") || [])].map((d) => d.dataset.path));
-    const restoreView = globalThis.collieViewState?.captureViewState(body, {
+    const restoreView = globalThis.duomuViewState?.captureViewState(body, {
       focusAttrs: [(el) => {
         const p = el.closest?.("details[data-path]")?.dataset.path;
         return p ? `details[data-path="${CSS.escape(p)}"] > summary` : "";
@@ -292,12 +292,12 @@ collieApp.register(function* (shared) {
   };
   const memSearchActive = () => memSearch.query.trim() !== "";
   const memSearchMetaText = () => {
-    if (memSearch.pending) return globalThis.CollieI18n?.t("mem.searchPending") ?? "搜索中…";
+    if (memSearch.pending) return globalThis.DuomuI18n?.t("mem.searchPending") ?? "搜索中…";
     if (!memSearchActive()) return "";
-    const head = globalThis.CollieI18n?.t("mem.searchMeta", { files: memSearch.totalFiles, hits: memSearch.totalHits })
+    const head = globalThis.DuomuI18n?.t("mem.searchMeta", { files: memSearch.totalFiles, hits: memSearch.totalHits })
       ?? `${memSearch.totalFiles} 个文件 · ${memSearch.totalHits} 处命中`;
     return memSearch.truncated
-      ? head + (globalThis.CollieI18n?.t("mem.searchTruncatedNote") ?? "（结果过多，仅显示部分）")
+      ? head + (globalThis.DuomuI18n?.t("mem.searchTruncatedNote") ?? "（结果过多，仅显示部分）")
       : head;
   };
   // The toolbar is a persistent node: keystrokes only refresh the results
@@ -312,10 +312,10 @@ collieApp.register(function* (shared) {
         ${(0, shared.ico)("search")}
         <input type="search" data-mem-search autocomplete="off" spellcheck="false"
           value="${(0, shared.esc)(query)}"
-          placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchPh") ?? "搜索记忆和做梦日记…")}"
-          aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchAria") ?? "搜索记忆")}">
+          placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.searchPh") ?? "搜索记忆和做梦日记…")}"
+          aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.searchAria") ?? "搜索记忆")}">
         <button type="button" class="mem-search-clr" data-mem-search-clear${memSearchActive() ? "" : " hidden"}
-          aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("mem.clearSearch") ?? "清空搜索")}">${(0, shared.ico)("x")}</button>
+          aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.clearSearch") ?? "清空搜索")}">${(0, shared.ico)("x")}</button>
       </div><span class="mem-search-meta"${meta ? "" : " hidden"}>${(0, shared.esc)(meta)}</span></div>`;
   }
   function memSearchHitHTML(f) {
@@ -333,13 +333,13 @@ collieApp.register(function* (shared) {
     if (memSearch.pending) return "";
     const files = memSearch.files, dreams = memSearch.dreams;
     if (!files.length && !dreams.length) {
-      return `<div class="card"><div class="mem-search-empty">${(0, shared.esc)(globalThis.CollieI18n?.t("mem.searchEmpty") ?? "没有匹配的记忆")}</div></div>`;
+      return `<div class="card"><div class="mem-search-empty">${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.searchEmpty") ?? "没有匹配的记忆")}</div></div>`;
     }
     const group = (title, list) => list.length
       ? `<h4 class="mem-h">${(0, shared.esc)(title)}</h4><div class="card">${list.map(memSearchHitHTML).join("")}</div>`
       : "";
-    return group(globalThis.CollieI18n?.t("mem.grpSearchFiles") ?? "记忆文件", files)
-      + group(globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记", dreams);
+    return group(globalThis.DuomuI18n?.t("mem.grpSearchFiles") ?? "记忆文件", files)
+      + group(globalThis.DuomuI18n?.t("mem.dreamLogs") ?? "做梦日记", dreams);
   }
   // Patch only the toolbar status line and clear button; the input is untouched.
   function memRenderToolbarMeta() {
@@ -506,7 +506,7 @@ collieApp.register(function* (shared) {
   async function ensureLazyMemCard(cardEl, { reveal = false } = {}) {
     const path = cardEl.dataset.path;
     const hint = cardEl.querySelector(".mem-lazy-hint");
-    if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingBody") ?? "正在读取正文…";
+    if (hint) hint.textContent = globalThis.DuomuI18n?.t("mem.loadingBody") ?? "正在读取正文…";
     try {
       const listing = (shared.autoData.memory?.files || [])
         .concat(memDoneFiles)
@@ -523,7 +523,7 @@ collieApp.register(function* (shared) {
       }
     } catch (err) {
       cardEl.open = false;
-      if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
+      if (hint) hint.textContent = globalThis.DuomuI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
       (0, shared.toast)(err.message, "attn");
     }
   }
@@ -540,7 +540,7 @@ collieApp.register(function* (shared) {
     if (memDoneInflight) return memDoneInflight;
     const gen = ++memDoneGen;
     const hint = doneEl?.querySelector(".mem-lazy-hint");
-    if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingDone") ?? "正在读取已完成任务…";
+    if (hint) hint.textContent = globalThis.DuomuI18n?.t("mem.loadingDone") ?? "正在读取已完成任务…";
     memDoneInflight = (async () => {
       try {
         const full = await (0, shared.api)("/api/super/memory?full=1");
@@ -572,7 +572,7 @@ collieApp.register(function* (shared) {
         if (doneEl) doneEl.open = false;
         const mounted = (0, shared.$)('#auto-body details.mem-done[data-path="tasks/done/"]');
         if (mounted && mounted.open) mounted.open = false;
-        if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
+        if (hint) hint.textContent = globalThis.DuomuI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";
         (0, shared.toast)(err.message, "attn");
       } finally {
         if (gen === memDoneGen) memDoneInflight = null;
@@ -630,9 +630,9 @@ collieApp.register(function* (shared) {
   const dayTime = (t) => {
     const d = new Date(t), today = new Date().toDateString(), tmr = new Date(Date.now() + 864e5).toDateString();
     const hm = d.toTimeString().slice(0, 5);
-    if (d.toDateString() === today) return globalThis.CollieI18n?.t("mem.today", { hm }) ?? ("今天 " + hm);
-    if (d.toDateString() === tmr) return globalThis.CollieI18n?.t("mem.tomorrow", { hm }) ?? ("明天 " + hm);
-    if (globalThis.CollieI18n?.isEn?.()) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " + hm;
+    if (d.toDateString() === today) return globalThis.DuomuI18n?.t("mem.today", { hm }) ?? ("今天 " + hm);
+    if (d.toDateString() === tmr) return globalThis.DuomuI18n?.t("mem.tomorrow", { hm }) ?? ("明天 " + hm);
+    if (globalThis.DuomuI18n?.isEn?.()) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " + hm;
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   };
   function memoryHTML(r) {
@@ -654,10 +654,10 @@ collieApp.register(function* (shared) {
     }
     const by = (f) => files.filter(f);
     const dream = r.dreaming
-      ? (globalThis.CollieI18n?.t("mem.dreamingBanner") ?? "<b>Collie 正在做梦</b>：回顾最近的对话，整理记忆。整理完会自己醒来，期间的消息会先攒着。")
-      : (globalThis.CollieI18n?.t("mem.lastDream", {
-        last: r.last_dream ? dayTime(r.last_dream) : (globalThis.CollieI18n?.t("mem.notYet") ?? "还没有"),
-        next: r.next_dream ? (globalThis.CollieI18n?.t("mem.nextDreamCond", { time: dayTime(r.next_dream) }) ?? (dayTime(r.next_dream) + "（当天有新对话才会做）")) : (globalThis.CollieI18n?.t("mem.off") ?? "已关闭"),
+      ? (globalThis.DuomuI18n?.t("mem.dreamingBanner") ?? "<b>Duomu 正在做梦</b>：回顾最近的对话，整理记忆。整理完会自己醒来，期间的消息会先攒着。")
+      : (globalThis.DuomuI18n?.t("mem.lastDream", {
+        last: r.last_dream ? dayTime(r.last_dream) : (globalThis.DuomuI18n?.t("mem.notYet") ?? "还没有"),
+        next: r.next_dream ? (globalThis.DuomuI18n?.t("mem.nextDreamCond", { time: dayTime(r.next_dream) }) ?? (dayTime(r.next_dream) + "（当天有新对话才会做）")) : (globalThis.DuomuI18n?.t("mem.off") ?? "已关闭"),
       }) ?? `上次做梦：${r.last_dream ? dayTime(r.last_dream) : "还没有"}　·　下次：${r.next_dream ? dayTime(r.next_dream) + "（当天有新对话才会做）" : "已关闭"}`);
     const firstLine = (t, dflt) => t.split("\n").filter((l) => !/^\s*#/.test(l)).map((l) => l.replace(/^[>*\-\s]+/, "").replace(/`|\*\*/g, "").trim()).find(Boolean) || dflt;
     const crew = (f) => taskCrewHTML(taskWorkers(f.text));
@@ -668,19 +668,19 @@ collieApp.register(function* (shared) {
         const sub = f.preview || f.title || "";
         return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(f.name)}" data-lazy="1"><summary>
           <span class="mono mem-name">${(0, shared.esc)(label)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
-        <div class="mem-body muted mem-lazy-hint" data-view>${globalThis.CollieI18n?.t("mem.expandToLoad", { name: (0, shared.esc)(label) }) ?? "展开时读取正文…"}</div></details>`;
+        <div class="mem-body muted mem-lazy-hint" data-view>${globalThis.DuomuI18n?.t("mem.expandToLoad", { name: (0, shared.esc)(label) }) ?? "展开时读取正文…"}</div></details>`;
       }
       const sub = o.sub ?? firstLine(f.text, "");
       return `<details class="mem-fold" ${o.open ? "open" : ""} data-path="${(0, shared.esc)(f.name)}"><summary>
           <span class="mono mem-name">${(0, shared.esc)(o.label || f.name)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
         <div class="mem-body msg assistant" data-view>${(0, shared.md)(f.text)}</div>
-        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow">${(0, shared.esc)(globalThis.CollieI18n?.t("mem.updatedAt", { time: dayTime(f.mod) }) ?? `${dayTime(f.mod)} 更新`)}</span><div class="mem-actions"><button class="btn small" data-act="mem-edit">${globalThis.CollieI18n?.t("mem.edit") ?? "编辑"}</button><button class="btn small warn" data-act="mem-del">${globalThis.CollieI18n?.t("mem.del") ?? "删除"}</button></div></div>
+        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow">${(0, shared.esc)(globalThis.DuomuI18n?.t("mem.updatedAt", { time: dayTime(f.mod) }) ?? `${dayTime(f.mod)} 更新`)}</span><div class="mem-actions"><button class="btn small" data-act="mem-edit">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button><button class="btn small warn" data-act="mem-del">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></div>
         <form class="mem-edit" hidden><textarea name="text" spellcheck="false">${(0, shared.esc)(f.text)}</textarea>
-          <div class="form-actions"><span class="muted grow">${globalThis.CollieI18n?.t("mem.editHint") ?? "Collie 下次读这个文件时生效。"}</span><button type="button" class="btn small" data-act="mem-cancel">${globalThis.CollieI18n?.t("common.cancel") ?? "取消"}</button><button class="btn primary small">${globalThis.CollieI18n?.t("set.save") ?? "保存"}</button></div></form>` : ""}
+          <div class="form-actions"><span class="muted grow">${globalThis.DuomuI18n?.t("mem.editHint") ?? "Duomu 下次读这个文件时生效。"}</span><button type="button" class="btn small" data-act="mem-cancel">${globalThis.DuomuI18n?.t("common.cancel") ?? "取消"}</button><button class="btn primary small">${globalThis.DuomuI18n?.t("set.save") ?? "保存"}</button></div></form>` : ""}
       </details>`;
     };
     const group = (title, note, list, o = {}) => list.length || o.always ? `<h4 class="mem-h">${title}<span class="muted">${note}</span></h4>
-      <div class="card">${list.length ? list.map((f, i) => card(f, typeof o.card === "function" ? o.card(f, i) : o.card || {})).join("") : `<div class="empty-row">${o.empty || (globalThis.CollieI18n?.t("mem.empty") ?? "空")}</div>`}</div>` : "";
+      <div class="card">${list.length ? list.map((f, i) => card(f, typeof o.card === "function" ? o.card(f, i) : o.card || {})).join("") : `<div class="empty-row">${o.empty || (globalThis.DuomuI18n?.t("mem.empty") ?? "空")}</div>`}</div>` : "";
     const ins = by((f) => f.name === "instructions.md");
     const tasks = by(isOpenTask);
     const notes = by((f) => f.name.startsWith("notes/")).sort((a, b) => (a.name === "notes/index.md" ? -1 : b.name === "notes/index.md" ? 1 : a.name.localeCompare(b.name)));
@@ -693,45 +693,45 @@ collieApp.register(function* (shared) {
     const over = upFront > budget;
     if (memSearchActive()) return memSearchBodyHTML();
     const readErrors = (r.read_errors || []).map((e) => `<p class="ext-warn bad">${(0, shared.esc)(e.error)}</p>`).join("");
-    return `<p class="panel-intro">${globalThis.CollieI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Collie 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Collie 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>
+    return `<p class="panel-intro">${globalThis.DuomuI18n?.t("mem.intro", { dir: (0, shared.esc)(r.dir) }) ?? `Duomu 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。「做梦」时，Duomu 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。`}</p>
       ${readErrors}
       <div class="card"><div class="mem-dream"><span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span>
-        <button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.CollieI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.CollieI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button></div>
+        <button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? (globalThis.DuomuI18n?.t("mem.dreamingBtn") ?? "做梦中…") : (globalThis.DuomuI18n?.t("mem.dreamNowBtn") ?? "现在整理")}</button></div>
         <div class="mem-load">
           <div class="mem-load-row">
-            <span class="mem-load-main" id="mem-front-label">${globalThis.CollieI18n?.t("mem.upFront") ?? "前置记忆"} <b class="${over ? "warn" : ""}">${kbNum(upFront)}</b> / ${kbCap(budget)}${over ? `<span class="mem-warn-note">${globalThis.CollieI18n?.t("mem.overBudget") ?? "超出预算，做梦时会精简"}</span>` : ""}</span>
-            <span class="mem-load-msg">${globalThis.CollieI18n?.t("mem.recentMsgs") ?? "近期消息"} <b>${kb(msgBytes)}</b><span class="muted">${globalThis.CollieI18n?.t("mem.autoRecorded") ?? " · 自动记录"}</span></span>
+            <span class="mem-load-main" id="mem-front-label">${globalThis.DuomuI18n?.t("mem.upFront") ?? "前置记忆"} <b class="${over ? "warn" : ""}">${kbNum(upFront)}</b> / ${kbCap(budget)}${over ? `<span class="mem-warn-note">${globalThis.DuomuI18n?.t("mem.overBudget") ?? "超出预算，做梦时会精简"}</span>` : ""}</span>
+            <span class="mem-load-msg">${globalThis.DuomuI18n?.t("mem.recentMsgs") ?? "近期消息"} <b>${kb(msgBytes)}</b><span class="muted">${globalThis.DuomuI18n?.t("mem.autoRecorded") ?? " · 自动记录"}</span></span>
           </div>
           <progress class="mem-meter${over ? " warn" : ""}" max="${budget}" value="${Math.min(upFront, budget)}" aria-labelledby="mem-front-label"></progress>
-          <div class="mem-load-sub muted">${globalThis.CollieI18n?.t("mem.budgetNote", { cap: kbCap(budget) }) ?? `仅指令、笔记索引与进行中任务计入 ${kbCap(budget)} 预算；<code>messages.md</code> 由 hub 自动维护，不占预算`}</div>
+          <div class="mem-load-sub muted">${globalThis.DuomuI18n?.t("mem.budgetNote", { cap: kbCap(budget) }) ?? `仅指令、笔记索引与进行中任务计入 ${kbCap(budget)} 预算；<code>messages.md</code> 由 hub 自动维护，不占预算`}</div>
         </div></div>
-      ${legacy.length ? group(globalThis.CollieI18n?.t("mem.grpLegacy") ?? "旧版记忆", globalThis.CollieI18n?.t("mem.grpLegacyNote") ?? "等下次做梦或换会话时拆进 memory/", legacy, { card: { open: true } }) : ""}
-      ${group(globalThis.CollieI18n?.t("mem.grpTasks") ?? "进行中的任务", globalThis.CollieI18n?.t("mem.grpTasksNote") ?? "一件事一个文件，每次都读", tasks, { card: { label: undefined, crew: true }, always: true, empty: globalThis.CollieI18n?.t("mem.noTasks") ?? "没有进行中的任务" })}
-      ${group(globalThis.CollieI18n?.t("mem.grpIns") ?? "指令", globalThis.CollieI18n?.t("mem.grpInsNote") ?? "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: globalThis.CollieI18n?.t("mem.notYet") ?? "还没有" })}
-      ${group(globalThis.CollieI18n?.t("mem.grpNotes") ?? "笔记", globalThis.CollieI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) })}
-      ${group(globalThis.CollieI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.CollieI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
-      ${(r.dreams || []).length ? `<h4 class="mem-h">${globalThis.CollieI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((rawDream, i) => {
+      ${legacy.length ? group(globalThis.DuomuI18n?.t("mem.grpLegacy") ?? "旧版记忆", globalThis.DuomuI18n?.t("mem.grpLegacyNote") ?? "等下次做梦或换会话时拆进 memory/", legacy, { card: { open: true } }) : ""}
+      ${group(globalThis.DuomuI18n?.t("mem.grpTasks") ?? "进行中的任务", globalThis.DuomuI18n?.t("mem.grpTasksNote") ?? "一件事一个文件，每次都读", tasks, { card: { label: undefined, crew: true }, always: true, empty: globalThis.DuomuI18n?.t("mem.noTasks") ?? "没有进行中的任务" })}
+      ${group(globalThis.DuomuI18n?.t("mem.grpIns") ?? "指令", globalThis.DuomuI18n?.t("mem.grpInsNote") ?? "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: globalThis.DuomuI18n?.t("mem.notYet") ?? "还没有" })}
+      ${group(globalThis.DuomuI18n?.t("mem.grpNotes") ?? "笔记", globalThis.DuomuI18n?.t("mem.grpNotesNote") ?? "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) })}
+      ${group(globalThis.DuomuI18n?.t("mem.grpMsgs") ?? "最近说过的话", globalThis.DuomuI18n?.t("mem.grpMsgsNote") ?? "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
+      ${(r.dreams || []).length ? `<h4 class="mem-h">${globalThis.DuomuI18n?.t("mem.dreamLogs") ?? "做梦日记"}</h4><div class="card">${r.dreams.map((rawDream, i) => {
         const d = hydrateMemFile({ ...rawDream, name: memDreamKey(rawDream.name) });
         if (d.summary_only) {
-          return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(memDreamKey(rawDream.name))}" data-lazy="1"><summary><span class="muted mono mem-name">${(0, shared.esc)(rawDream.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(rawDream.preview || rawDream.title || rawDream.name)}</span></summary><div class="mem-body muted mem-lazy-hint" data-view>${globalThis.CollieI18n?.t("mem.expandToLoad", { name: "" }) ?? "展开时读取正文…"}</div></details>`;
+          return `<details class="mem-fold mem-lazy" data-path="${(0, shared.esc)(memDreamKey(rawDream.name))}" data-lazy="1"><summary><span class="muted mono mem-name">${(0, shared.esc)(rawDream.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(rawDream.preview || rawDream.title || rawDream.name)}</span></summary><div class="mem-body muted mem-lazy-hint" data-view>${globalThis.DuomuI18n?.t("mem.expandToLoad", { name: "" }) ?? "展开时读取正文…"}</div></details>`;
         }
         return `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/^dreams\//, "").replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${(0, shared.md)(d.text)}</div></details>`;
       }).join("")}</div>` : ""}
-      ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
-        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-path="tasks/done/" data-done-lazy="1"><summary class="mem-h">${globalThis.CollieI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.CollieI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.CollieI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
+      ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: done.length }) ?? `${done.length} 件 · 做完或放弃的任务，不再先读`}</span></summary>
+        <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, "") })).join("")}</div></details>` : (!memDoneLoaded && r.done_count ? `<details class="mem-done" data-path="tasks/done/" data-done-lazy="1"><summary class="mem-h">${globalThis.DuomuI18n?.t("mem.doneTitle") ?? "已完成"}<span class="muted">${globalThis.DuomuI18n?.t("mem.doneNote", { n: r.done_count }) ?? `${r.done_count} 件 · 做完或放弃的任务，不再先读`}</span></summary><div class="card"><div class="mem-body muted mem-lazy-hint">${globalThis.DuomuI18n?.t("mem.expandToLoadDone") ?? "展开时读取已完成任务…"}</div></div></details>` : "")}`;
   }
 
   function inboxHTML(ts) {
     const stLabel = (s) => {
       const zh = { queued: "排队", delivered: "已投递", interrupted: "处理受阻", ignored: "已忽略", failed: "未送达" }[s];
-      return zh ? (globalThis.CollieI18n?.t("evt.st." + s) ?? zh) : s;
+      return zh ? (globalThis.DuomuI18n?.t("evt.st." + s) ?? zh) : s;
     };
-    return `<p class="panel-intro">${globalThis.CollieI18n?.t("evt.intro") ?? "你的消息、外部事件、扩展会话里唤起的请求、定时器，以及派出的 agent 完成或卡住，都会进这里。先按来源策略过滤；订阅了线程的 agent 直接收到，其余交给 Collie 判断。对方正忙时事件会先攒着，空闲后一次送过去。"}</p>
+    return `<p class="panel-intro">${globalThis.DuomuI18n?.t("evt.intro") ?? "你的消息、外部事件、扩展会话里唤起的请求、定时器，以及派出的 agent 完成或卡住，都会进这里。先按来源策略过滤；订阅了线程的 agent 直接收到，其余交给 Duomu 判断。对方正忙时事件会先攒着，空闲后一次送过去。"}</p>
       <div class="card"><ul class="rows">${ts.length ? ts.map((t) => `<li class="row">
         <span class="badge ${(0, shared.esc)(t.status === "queued" ? "queued" : t.status === "ignored" ? "ignored" : (t.status === "failed" || t.status === "interrupted") ? "failed" : t.action === "candidate" ? "candidate" : "")}">${(0, shared.esc)(stLabel(t.status))}</span>
-        <div><div class="meta"><b>#${(0, shared.esc)(t.id)}</b><span class="src">${(0, shared.sourceMark)(t.source)}${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || collieExt.label(t.source) || t.source)}</span><span>${(0, shared.esc)((0, shared.wechatThreadName)(t.thread))}</span>${t.from ? `<span>from ${(0, shared.esc)(t.from === shared.ROUTER ? "Collie" : t.from)}</span>` : ""}${t.title ? `<span class="evt-title">${(0, shared.esc)(t.title)}</span>` : ""}${t.targets?.length ? `<span>→ ${(0, shared.esc)(t.targets.map((x) => x === shared.ROUTER ? "Collie" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
+        <div><div class="meta"><b>#${(0, shared.esc)(t.id)}</b><span class="src">${(0, shared.sourceMark)(t.source)}${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || duomuExt.label(t.source) || t.source)}</span><span>${(0, shared.esc)((0, shared.wechatThreadName)(t.thread))}</span>${t.from ? `<span>from ${(0, shared.esc)(t.from === shared.ROUTER ? "Duomu" : t.from)}</span>` : ""}${t.title ? `<span class="evt-title">${(0, shared.esc)(t.title)}</span>` : ""}${t.targets?.length ? `<span>→ ${(0, shared.esc)(t.targets.map((x) => x === shared.ROUTER ? "Duomu" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
-        <span class="right">${(0, shared.sepTime)(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("inbox")}<div>${globalThis.CollieI18n?.t("evt.empty") ?? "还没有事件"}</div></li>`}</ul></div>`;
+        <span class="right">${(0, shared.sepTime)(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("inbox")}<div>${globalThis.DuomuI18n?.t("evt.empty") ?? "还没有事件"}</div></li>`}</ul></div>`;
   }
 
   const mainEventThread = "chat:main";
@@ -740,37 +740,37 @@ collieApp.register(function* (shared) {
 
   function threadDeleteButton(id, label) {
     if (id === mainEventThread) return "";
-    return `<button type="button" class="icon-btn thread-delete" data-thread-delete="${(0, shared.esc)(id)}" aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("evt.delThreadAria", { label }) ?? ("删除线程 " + label))}">${(0, shared.ico)("trash-2")}</button>`;
+    return `<button type="button" class="icon-btn thread-delete" data-thread-delete="${(0, shared.esc)(id)}" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("evt.delThreadAria", { label }) ?? ("删除线程 " + label))}">${(0, shared.ico)("trash-2")}</button>`;
   }
 
   function larkThreadRow(th, count, data, links) {
     const open = shared.larkThreadOpen?.id === th.id;
     const label = larkThreadLabel(th, data);
-    const channel = th.id.startsWith("ext:lark-bot:") ? (globalThis.CollieI18n?.t("evt.chLarkBot") ?? "飞书机器人") : (globalThis.CollieI18n?.t("evt.chLark") ?? "飞书");
+    const channel = th.id.startsWith("ext:lark-bot:") ? (globalThis.DuomuI18n?.t("evt.chLarkBot") ?? "飞书机器人") : (globalThis.DuomuI18n?.t("evt.chLark") ?? "飞书");
     const detailId = "lark-thread-" + th.id;
     const subscribers = th.subscribers || [];
-    const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
+    const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     const route = subscribers.length ? subscribers.map((name, i) => links[i]
-      ? `<a href="${(0, shared.esc)(links[i])}">${(0, shared.esc)(name)}</a>` : (0, shared.esc)(name)).join(sep) : "Collie";
+      ? `<a href="${(0, shared.esc)(links[i])}">${(0, shared.esc)(name)}</a>` : (0, shared.esc)(name)).join(sep) : "Duomu";
     const messages = shared.larkThreadOpen?.messages;
     const detail = !open ? "" : shared.larkThreadOpen.error
       ? `<div role="status">${(0, shared.esc)(shared.larkThreadOpen.error)}</div>`
       : messages?.length ? messages.map((m) => `<div><div class="meta">${(0, shared.esc)(m.from)} <span>${(0, shared.fullTime)(m.at)}</span></div><div class="text">${(0, shared.esc)(m.text)}</div></div>`).join("")
-        : `<div role="status">${messages ? (globalThis.CollieI18n?.t("evt.noRecorded") ?? "暂无已记录的消息") : (globalThis.CollieI18n?.t("auto.loading") ?? "正在读取…")}</div>`;
+        : `<div role="status">${messages ? (globalThis.DuomuI18n?.t("evt.noRecorded") ?? "暂无已记录的消息") : (globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…")}</div>`;
     const id = (0, shared.esc)(th.id);
     return `<li class="row thread-row lark-thread-row" data-thread-row="${id}" data-lark-thread="${id}">
       <span class="badge">${count}</span>
       <div class="lark-thread-cell">
         <div class="meta">
-          <span class="lark-thread-name" title="${(0, shared.esc)(label)}">${channel} · ${(0, shared.esc)(label)}</span>${data.is_topic ? `<span class="pill plain lark-thread-topic">${globalThis.CollieI18n?.t("evt.topic") ?? "话题"}</span>` : ""}
+          <span class="lark-thread-name" title="${(0, shared.esc)(label)}">${channel} · ${(0, shared.esc)(label)}</span>${data.is_topic ? `<span class="pill plain lark-thread-topic">${globalThis.DuomuI18n?.t("evt.topic") ?? "话题"}</span>` : ""}
           <span class="lark-thread-route">→ ${route}</span>
         </div>
       </div>
-      <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${(0, shared.esc)(detailId)}" aria-label="${(0, shared.esc)(open ? (globalThis.CollieI18n?.t("evt.collapseAria", { label }) ?? ("收起 " + label)) : (globalThis.CollieI18n?.t("evt.expandAria", { label }) ?? ("展开 " + label)))}">${(0, shared.ico)("chevron-left")}</button>
+      <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${(0, shared.esc)(detailId)}" aria-label="${(0, shared.esc)(open ? (globalThis.DuomuI18n?.t("evt.collapseAria", { label }) ?? ("收起 " + label)) : (globalThis.DuomuI18n?.t("evt.expandAria", { label }) ?? ("展开 " + label)))}">${(0, shared.ico)("chevron-left")}</button>
       <span class="right">${(0, shared.sepTime)(data.at || th.last_at)}</span>
       ${threadDeleteButton(th.id, label)}
       <div id="${(0, shared.esc)(detailId)}" class="lark-thread-detail" ${open ? "" : "hidden"}>
-        <div class="meta">${globalThis.CollieI18n?.t("evt.recordedHeader") ?? "已记录的消息"}<span>${globalThis.CollieI18n?.t("evt.lastDispatch", { time: (0, shared.fullTime)(th.last_at) }) ?? `最近调度 ${(0, shared.fullTime)(th.last_at)}`}</span></div>${detail}
+        <div class="meta">${globalThis.DuomuI18n?.t("evt.recordedHeader") ?? "已记录的消息"}<span>${globalThis.DuomuI18n?.t("evt.lastDispatch", { time: (0, shared.fullTime)(th.last_at) }) ?? `最近调度 ${(0, shared.fullTime)(th.last_at)}`}</span></div>${detail}
       </div>
     </li>`;
   }
@@ -802,12 +802,12 @@ collieApp.register(function* (shared) {
     deletingThreads.add(id);
     try {
       const snapshot = await (0, shared.api)(path, { body: { ids: [id], preview: true }, hub: false });
-      const scope = external ? (globalThis.CollieI18n?.t("evt.delScopeCollie") ?? " Duomu 中的") : "";
-      const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
-      const details = [label, globalThis.CollieI18n?.t("evt.delThreadDetail", { scope, n: snapshot.count }) ?? `将永久删除${scope}此线程及其 ${snapshot.count} 条事件记录。`, globalThis.CollieI18n?.t("evt.delIrreversible") ?? "删除后无法恢复。"];
-      if (thread.subscribers?.length) details.push(globalThis.CollieI18n?.t("evt.delSubsNote", { subs: thread.subscribers.join(sep) }) ?? `同时移除 ${thread.subscribers.join("、")} 的订阅，不会停止 Agent 会话。`);
-      if (external) details.push(globalThis.CollieI18n?.t("evt.delExtKeep") ?? "原渠道消息会保留。", globalThis.CollieI18n?.t("evt.delExtReturn") ?? "收到新的触发事件后，此线程可重新出现。");
-      const accepted = (0, shared.ask)({ title: globalThis.CollieI18n?.t("evt.delTitle") ?? "删除线程？", text: details.join("\n"), ok: globalThis.CollieI18n?.t("evt.delOk") ?? "永久删除", warn: true });
+      const scope = external ? (globalThis.DuomuI18n?.t("evt.delScopeDuomu") ?? " Duomu 中的") : "";
+      const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
+      const details = [label, globalThis.DuomuI18n?.t("evt.delThreadDetail", { scope, n: snapshot.count }) ?? `将永久删除${scope}此线程及其 ${snapshot.count} 条事件记录。`, globalThis.DuomuI18n?.t("evt.delIrreversible") ?? "删除后无法恢复。"];
+      if (thread.subscribers?.length) details.push(globalThis.DuomuI18n?.t("evt.delSubsNote", { subs: thread.subscribers.join(sep) }) ?? `同时移除 ${thread.subscribers.join("、")} 的订阅，不会停止 Agent 会话。`);
+      if (external) details.push(globalThis.DuomuI18n?.t("evt.delExtKeep") ?? "原渠道消息会保留。", globalThis.DuomuI18n?.t("evt.delExtReturn") ?? "收到新的触发事件后，此线程可重新出现。");
+      const accepted = (0, shared.ask)({ title: globalThis.DuomuI18n?.t("evt.delTitle") ?? "删除线程？", text: details.join("\n"), ok: globalThis.DuomuI18n?.t("evt.delOk") ?? "永久删除", warn: true });
       (0, shared.$)("#ask [data-ask-cancel]").focus();
       if (!(await accepted)) { restoreFocus(); return; }
       await (0, shared.api)(path, { body: { ids: [id], snapshot }, hub: false });
@@ -834,39 +834,39 @@ collieApp.register(function* (shared) {
 
   // counts are each thread's total events from the DB; th.triggers holds only the latest.
   function threadsHTML(ths, counts, lark, links) {
-    return `<p class="panel-intro">${globalThis.CollieI18n?.t("evt.threadsIntro") ?? "同一个对话、Issue/PR 或群聊话题里的连续事件构成一条线程。Collie 派出的 agent 订阅线程后，后续事件直达它，不再经过 Collie。chat:main 始终由 Collie 自己处理。"}</p>
+    return `<p class="panel-intro">${globalThis.DuomuI18n?.t("evt.threadsIntro") ?? "同一个对话、Issue/PR 或群聊话题里的连续事件构成一条线程。Duomu 派出的 agent 订阅线程后，后续事件直达它，不再经过 Duomu。chat:main 始终由 Duomu 自己处理。"}</p>
       <div class="card"><ul class="rows">${ths.length ? ths.map((th) => {
         const count = threadEventCount(th, counts);
         if (Object.hasOwn(lark, th.id)) return larkThreadRow(th, count, lark[th.id], links.get(th.id) || []);
         const label = (0, shared.wechatThreadName)(th.id);
         return `<li class="row thread-row" data-thread-row="${(0, shared.esc)(th.id)}"><span class="badge">${count}</span>
-          <div class="thread-info"><div class="meta"><b>${(0, shared.esc)(label)}</b>${th.subscribers?.length ? `<span>${globalThis.CollieI18n?.t("evt.subs", { list: (0, shared.esc)(th.subscribers.join(", ")) }) ?? `订阅：${(0, shared.esc)(th.subscribers.join(", "))}`}</span>` : "<span>→ Collie</span>"}</div></div>
+          <div class="thread-info"><div class="meta"><b>${(0, shared.esc)(label)}</b>${th.subscribers?.length ? `<span>${globalThis.DuomuI18n?.t("evt.subs", { list: (0, shared.esc)(th.subscribers.join(", ")) }) ?? `订阅：${(0, shared.esc)(th.subscribers.join(", "))}`}</span>` : "<span>→ Duomu</span>"}</div></div>
           <span class="right">${(0, shared.sepTime)(th.last_at)}</span>${threadDeleteButton(th.id, label)}</li>`;
-      }).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("messages-square")}<div>${globalThis.CollieI18n?.t("evt.noThreads") ?? "还没有线程"}</div></li>`}</ul></div>`;
+      }).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("messages-square")}<div>${globalThis.DuomuI18n?.t("evt.noThreads") ?? "还没有线程"}</div></li>`}</ul></div>`;
   }
 
   function hooksHTML(r) {
     const base = location.origin + "/hooks/";
     const url = (src) => `${base}${src}?key=${r.hook_key}`;
-    const copyTitle = globalThis.CollieI18n?.t("common.copy") ?? "复制";
-    return `<p class="panel-intro">${globalThis.CollieI18n?.t("hook.intro") ?? "把外部事件接进来。Webhook 立即返回 202，过滤和路由在「事件」里异步完成。未经请求的事件默认是 <b>candidate</b>：只有 Collie 的记忆或你的规则覆盖到时才会行动，否则保持安静。"}</p>
-      <div class="card"><div class="card-h">${(0, shared.cardTitle)("webhook", globalThis.CollieI18n?.t("hook.urlsTitle") ?? "Webhook 地址")}</div><div class="form">
-        <label>GitHub <small>${globalThis.CollieI18n?.t("hook.githubSub") ?? "Settings → Webhooks，Content type 选 application/json"}</small><div class="code"><span>${(0, shared.esc)(url("github"))}</span><button class="icon-btn" data-copy="${(0, shared.esc)(url("github"))}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
-        <label>${globalThis.CollieI18n?.t("hook.feishu") ?? "飞书 / Lark"} <small>${globalThis.CollieI18n?.t("hook.feishuSub") ?? "事件订阅的请求地址，已支持 url_verification"}</small><div class="code"><span>${(0, shared.esc)(url("feishu"))}</span><button class="icon-btn" data-copy="${(0, shared.esc)(url("feishu"))}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
-        <label>${globalThis.CollieI18n?.t("hook.generic") ?? "通用"} <small>${globalThis.CollieI18n?.t("hook.genericSub") ?? 'POST JSON：{"text","thread","from","id"}，source 名可自取'}</small><div class="code"><span>curl -X POST '${(0, shared.esc)(url("ci"))}' -H 'Content-Type: application/json' -d '{"thread":"build-42","text":"nightly build failed"}'</span></div></label>
+    const copyTitle = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
+    return `<p class="panel-intro">${globalThis.DuomuI18n?.t("hook.intro") ?? "把外部事件接进来。Webhook 立即返回 202，过滤和路由在「事件」里异步完成。未经请求的事件默认是 <b>candidate</b>：只有 Duomu 的记忆或你的规则覆盖到时才会行动，否则保持安静。"}</p>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("webhook", globalThis.DuomuI18n?.t("hook.urlsTitle") ?? "Webhook 地址")}</div><div class="form">
+        <label>GitHub <small>${globalThis.DuomuI18n?.t("hook.githubSub") ?? "Settings → Webhooks，Content type 选 application/json"}</small><div class="code"><span>${(0, shared.esc)(url("github"))}</span><button class="icon-btn" data-copy="${(0, shared.esc)(url("github"))}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
+        <label>${globalThis.DuomuI18n?.t("hook.feishu") ?? "飞书 / Lark"} <small>${globalThis.DuomuI18n?.t("hook.feishuSub") ?? "事件订阅的请求地址，已支持 url_verification"}</small><div class="code"><span>${(0, shared.esc)(url("feishu"))}</span><button class="icon-btn" data-copy="${(0, shared.esc)(url("feishu"))}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
+        <label>${globalThis.DuomuI18n?.t("hook.generic") ?? "通用"} <small>${globalThis.DuomuI18n?.t("hook.genericSub") ?? 'POST JSON：{"text","thread","from","id"}，source 名可自取'}</small><div class="code"><span>curl -X POST '${(0, shared.esc)(url("ci"))}' -H 'Content-Type: application/json' -d '{"thread":"build-42","text":"nightly build failed"}'</span></div></label>
       </div></div>
-      <div class="card"><div class="card-h">${(0, shared.cardTitle)("shield-check", globalThis.CollieI18n?.t("hook.policyTitle") ?? "来源策略（快路径）")}<button class="btn small" id="add-policy">${globalThis.CollieI18n?.t("dev.add") ?? "添加"}</button></div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("shield-check", globalThis.DuomuI18n?.t("hook.policyTitle") ?? "来源策略（快路径）")}<button class="btn small" id="add-policy">${globalThis.DuomuI18n?.t("dev.add") ?? "添加"}</button></div>
         <div id="policies">${(r.policies || []).map(policyRow).join("")}</div>
-        <div class="form"><div class="form-actions"><button class="btn primary small" id="save-policies">${globalThis.CollieI18n?.t("hook.savePolicies") ?? "保存策略"}</button></div></div></div>`;
+        <div class="form"><div class="form-actions"><button class="btn primary small" id="save-policies">${globalThis.DuomuI18n?.t("hook.savePolicies") ?? "保存策略"}</button></div></div></div>`;
   }
 
   function policyRow(p = { source: "webhook:", action: "candidate", allow: [] }) {
-    const actLabel = (a) => globalThis.CollieI18n?.t("hook.act." + a) ?? { respond: "直接响应", candidate: "候选（Collie 判断）", ignore: "忽略" }[a];
+    const actLabel = (a) => globalThis.DuomuI18n?.t("hook.act." + a) ?? { respond: "直接响应", candidate: "候选（Duomu 判断）", ignore: "忽略" }[a];
     return `<div class="policy">
       <input data-f="source" class="mono" value="${(0, shared.esc)(p.source)}" placeholder="webhook:github" autocorrect="off" autocapitalize="off" spellcheck="false">
       <select data-f="action" data-pick="compact">${["respond", "candidate", "ignore"].map((a) => `<option value="${a}" ${p.action === a ? "selected" : ""}>${actLabel(a)}</option>`).join("")}</select>
-      <input data-f="allow" value="${(0, shared.esc)((p.allow || []).join(", "))}" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("hook.allowPh") ?? "白名单（可选，逗号分隔）")}" autocorrect="off" autocapitalize="off" spellcheck="false">
-      <button type="button" class="icon-btn" data-del-policy title="${globalThis.CollieI18n?.t("mem.del") ?? "删除"}"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
+      <input data-f="allow" value="${(0, shared.esc)((p.allow || []).join(", "))}" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("hook.allowPh") ?? "白名单（可选，逗号分隔）")}" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <button type="button" class="icon-btn" data-del-policy title="${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
   }
 
 });

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get AUTO_PICK_PRESETS() { return AUTO_PICK_PRESETS; },
@@ -31,7 +31,7 @@ collieApp.register(function* (shared) {
   const crossedNotified = new Set();
   let tickScheduled = false;
 
-  const t = (key, fallback) => globalThis.CollieI18n?.t?.(key) ?? fallback;
+  const t = (key, fallback) => globalThis.DuomuI18n?.t?.(key) ?? fallback;
   const esc = (s) => (0, shared.esc)(s);
 
   const CLOCK_SVG = '<svg class="auto-clock-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
@@ -173,20 +173,20 @@ collieApp.register(function* (shared) {
       + `<span class="settled-pill is-custom is-correction" title="${esc(corrChoice)}">${PENCIL_SVG}<span class="settled-pill-txt">${corrPrefix}${esc(corrClipped)}</span></span>`
       + `<span class="settled-meta">${corrTime ? `<span class="settled-time">${esc(corrTime)}</span><span class="settled-dot" aria-hidden="true">·</span>` : ""}<span class="auto-by">${esc(t("chat.autoPickByYou", "你"))}</span></span>`
       + `</div>` : "";
-    const note = esc(t("chat.autoPickCorrectNote", "改选会向 Collie 发出纠正请求；已经执行的部分须回读结果后处理，原自动选择仍保留在上方。"));
+    const note = esc(t("chat.autoPickCorrectNote", "改选会向 Duomu 发出纠正请求；已经执行的部分须回读结果后处理，原自动选择仍保留在上方。"));
     return `<div class="settled-block is-auto${isOpen ? " is-open" : ""}${corrOpenState ? " is-correct-open" : ""}" data-settled-record="${id}" data-settled-kind="auto">`
       + `<div class="settled-line">`
       + `<span class="settled-pill is-opt is-auto"${titleAttr}>${CHECK_SVG}<span class="settled-pill-txt">${autoPrefix}${esc(clipped)}</span></span>`
       + `<span class="settled-meta">`
       + (timeText ? `<span class="settled-time">${esc(timeText)}</span><span class="settled-dot" aria-hidden="true">·</span>` : "")
-      + `<span class="auto-by">Collie</span>`
+      + `<span class="auto-by">Duomu</span>`
       + `<button type="button" class="settled-opts-toggle" data-settled-toggle="${id}" aria-expanded="${isOpen}"><span>${isOpen ? hideOptsLabel : showOptsLabel}</span>${CHEV_SVG}</button>`
       + (canCorrect ? `<button type="button" class="auto-link-btn auto-correct-toggle" data-auto-correct-toggle="${id}" aria-expanded="${corrOpenState}">${correctLabel}</button>` : "")
       + `</span>`
       + `</div>`
       + corrHTML
       + `<div class="settled-tray-wrap" aria-hidden="${!isOpen}"><div class="settled-tray-inner"><div class="settled-tray" aria-label="${esc(t("chat.settledTrayAria", "原全部备选项（只读）"))}"><div class="settled-tray-chips">${chips}</div></div></div></div>`
-      + (canCorrect ? `<div class="auto-correct-wrap" aria-hidden="${!corrOpenState}"><div class="auto-correct-tray"><div class="auto-correct-title">${esc(t("chat.autoPickCorrectTitle", "选择新的选项，Collie 会按纠正请求处理"))}</div><div class="auto-correct-opts">${correctOpts}</div></div></div>`
+      + (canCorrect ? `<div class="auto-correct-wrap" aria-hidden="${!corrOpenState}"><div class="auto-correct-tray"><div class="auto-correct-title">${esc(t("chat.autoPickCorrectTitle", "选择新的选项，Duomu 会按纠正请求处理"))}</div><div class="auto-correct-opts">${correctOpts}</div></div></div>`
         + `<p class="auto-note">${note}</p>` : "")
       + `</div>`;
   }
@@ -244,7 +244,7 @@ collieApp.register(function* (shared) {
       correctionLocal.set(id, { choice, at });
       correctOpen.delete(`${scope}:${id}`);
       if (typeof shared.renderSuper === "function") shared.renderSuper({ preserve: true });
-      (0, shared.toast)(t("chat.autoPickCorrectedToast", "已提交改选，Collie 会按新选择处理"));
+      (0, shared.toast)(t("chat.autoPickCorrectedToast", "已提交改选，Duomu 会按新选择处理"));
       return true;
     } catch (err) {
       (0, shared.toast)(err.message || t("chat.autoPickCorrectFailed", "改选失败，请重试"), "attn");

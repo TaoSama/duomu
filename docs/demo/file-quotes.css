@@ -58,7 +58,7 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .qd-warn { margin: 4px 8px 0 22px; font-size: var(--fs-small); color: var(--attn); line-height: 1.4; }
 .qd-warn button { border: 0; background: none; padding: 0; color: inherit; text-decoration: underline; font: inherit; cursor: pointer; }
 
-/* target picker, a Collie .pick-pop-style menu */
+/* target picker, a Duomu .pick-pop-style menu */
 .qt-menu { position: fixed; z-index: 45; width: 300px; padding: 6px; border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); background: var(--bg); box-shadow: var(--shadow-lg); }
 .qt-menu[hidden] { display: none; }
 .qt-menu h5 { margin: 4px 8px 6px; font-size: var(--fs-small); font-weight: var(--fw-medium); color: var(--t-meta); }

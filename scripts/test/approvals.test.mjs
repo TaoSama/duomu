@@ -8,7 +8,7 @@ const app = readAppSource();
 const markdown = readFileSync(new URL("../../web/markdown.js", import.meta.url), "utf8");
 const window = {};
 vm.runInNewContext(markdown, { window });
-const { esc } = window.collieMarkdown;
+const { esc } = window.duomuMarkdown;
 
 function loadMarkRenderer(globals = {}) {
   const ctx = vm.createContext({

@@ -28,7 +28,7 @@ function loadTopicsWithI18n(lang = "zh") {
   for (const file of ["i18n.js", "i18n-core.js", "i18n-chat.js", "icons.js", "topics.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
-  return ctx.collieTopics;
+  return ctx.duomuTopics;
 }
 
 const sampleTopics = (T) => T.buildTopics([
@@ -222,16 +222,16 @@ function barRuntimeFixture() {
     };
   }
 
-  const root = new El("body"), appEl = new El("div"), vCollie = new El("section"), viewer = new El("div"), thread = new El("div");
+  const root = new El("body"), appEl = new El("div"), vDuomu = new El("section"), viewer = new El("div"), thread = new El("div");
   const composer = new El("form"), pendingWrap = new El("div"), runView = new El("aside"), runThread = new El("div");
   const runBody = new El("div"), runTitle = new El("div"), runComposer = new El("form"), taskPanel = new El("div");
-  appEl.id = "app"; vCollie.id = "v-collie"; viewer.className = "viewer chatbg"; thread.id = "super-thread";
+  appEl.id = "app"; vDuomu.id = "v-duomu"; viewer.className = "viewer chatbg"; thread.id = "super-thread";
   pendingWrap.id = "pending-wrap"; runView.id = "run-view"; runView.hidden = true; taskPanel.hidden = true;
-  viewer.append(thread); composer.append(pendingWrap); vCollie.append(viewer, composer);
-  root.append(appEl, vCollie, runView, taskPanel);
+  viewer.append(thread); composer.append(pendingWrap); vDuomu.append(viewer, composer);
+  root.append(appEl, vDuomu, runView, taskPanel);
 
   const idMap = {
-    "#v-collie": vCollie, "#super-thread": thread, "#pending-wrap": pendingWrap, "#run-view": runView,
+    "#v-duomu": vDuomu, "#super-thread": thread, "#pending-wrap": pendingWrap, "#run-view": runView,
     "#run-thread": runThread, "#run-body": runBody, "#run-title": runTitle, "#run-composer": runComposer,
     "#app": appEl, "#task-panel": taskPanel,
   };
@@ -278,9 +278,9 @@ function barRuntimeFixture() {
 
   const mods = [];
   const win = {
-    collieTopics: T, collieIcons: { svg: () => "" },
-    collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
-    collieApp: { register: (fn) => { mods.push(fn); } },
+    duomuTopics: T, duomuIcons: { svg: () => "" },
+    duomuRichText: { replaceThread(el, html) { el.innerHTML = html; } },
+    duomuApp: { register: (fn) => { mods.push(fn); } },
     document: doc, history: { state: {}, replaceState(st) { this.state = st; }, back() {} },
     getComputedStyle: () => ({ paddingLeft: "20px", paddingRight: "20px" }),
     addEventListener(type, fn) { if (!winListeners.has(type)) winListeners.set(type, []); winListeners.get(type).push(fn); },

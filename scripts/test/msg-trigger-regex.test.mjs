@@ -65,27 +65,27 @@ const llmRule = {
 };
 
 test("ruleToDraft maps regex rules and defaults new drafts to llm mode", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(regexRule, providers);
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(regexRule, providers);
   assert.equal(draft.filter_mode, "regex");
   assert.equal(draft.filter_pattern, "^/(help|ping)(\\s|$)");
   assert.equal(draft.filter_prompt, "");
   assert.equal(draft.provider_id, "");
 
-  const llmDraft = collieMsgTriggers.ruleToDraft(llmRule, providers);
+  const llmDraft = duomuMsgTriggers.ruleToDraft(llmRule, providers);
   assert.equal(llmDraft.filter_mode, "llm");
   assert.equal(llmDraft.filter_pattern, "");
   assert.equal(llmDraft.provider_id, "sm_1");
 
-  const fresh = collieMsgTriggers.ruleToDraft(null, providers);
+  const fresh = duomuMsgTriggers.ruleToDraft(null, providers);
   assert.equal(fresh.filter_mode, "llm");
   assert.equal(fresh.filter_pattern, "");
 });
 
 test("draftToPayload carries regex fields and drops model fields in regex mode", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(regexRule, providers);
-  const payload = collieMsgTriggers.draftToPayload(draft, "larkx");
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(regexRule, providers);
+  const payload = duomuMsgTriggers.draftToPayload(draft, "larkx");
   assert.equal(payload.semantic.filter_mode, "regex");
   assert.equal(payload.semantic.filter_pattern, "^/(help|ping)(\\s|$)");
   assert.equal("provider_id" in payload.semantic, false);
@@ -93,54 +93,54 @@ test("draftToPayload carries regex fields and drops model fields in regex mode",
   assert.equal("filter_prompt" in payload.semantic, false);
   assert.equal(payload.action, "semantic");
 
-  const llmPayload = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(llmRule, providers), "larkx");
+  const llmPayload = duomuMsgTriggers.draftToPayload(duomuMsgTriggers.ruleToDraft(llmRule, providers), "larkx");
   assert.equal("filter_mode" in llmPayload.semantic, false);
   assert.equal(llmPayload.semantic.filter_prompt, "prompt");
   assert.equal(llmPayload.semantic.provider_id, "sm_1");
 });
 
 test("validatePayload only checks emptiness in the browser, leaving RE2 syntax to the hub", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const base = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(regexRule, providers), "larkx");
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const base = duomuMsgTriggers.draftToPayload(duomuMsgTriggers.ruleToDraft(regexRule, providers), "larkx");
 
   const empty = structuredClone(base);
   empty.semantic.filter_pattern = "  ";
-  assert.match(collieMsgTriggers.validatePayload(empty, providers), /正则表达式/);
+  assert.match(duomuMsgTriggers.validatePayload(empty, providers), /正则表达式/);
 
   // JS-dialect failures must not block RE2-valid input such as named groups;
   // the hub's regexp.Compile is the authoritative syntax check.
   const namedGroup = structuredClone(base);
   namedGroup.semantic.filter_pattern = "(?P<id>\\d+)";
-  assert.equal(collieMsgTriggers.validatePayload(namedGroup, providers), "");
+  assert.equal(duomuMsgTriggers.validatePayload(namedGroup, providers), "");
 
   // A pattern JS rejects is still sent so the hub returns the real RE2 error.
   const unbalanced = structuredClone(base);
   unbalanced.semantic.filter_pattern = "^a(b";
-  assert.equal(collieMsgTriggers.validatePayload(unbalanced, providers), "");
+  assert.equal(duomuMsgTriggers.validatePayload(unbalanced, providers), "");
 
   // LLM rules still require the natural-language prompt.
-  const llmPayload = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(llmRule, providers), "larkx");
+  const llmPayload = duomuMsgTriggers.draftToPayload(duomuMsgTriggers.ruleToDraft(llmRule, providers), "larkx");
   llmPayload.semantic.filter_prompt = "";
-  assert.match(collieMsgTriggers.validatePayload(llmPayload, providers), /判别提示词/);
+  assert.match(duomuMsgTriggers.validatePayload(llmPayload, providers), /判别提示词/);
 });
 
 test("regex rules need no model provider and never show model warning pills or banners", () => {
   const ctx = loadEnv("zh");
-  const { collieMsgTriggersView } = ctx;
+  const { duomuMsgTriggersView } = ctx;
   const baseStats = { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 };
-  const reCard = collieMsgTriggersView.renderCompactCard({
+  const reCard = duomuMsgTriggersView.renderCompactCard({
     rules: [regexRule], providers, smEnabled: false, totalStats: baseStats,
   });
   assert.match(reCard, /命令正则/);
   assert.doesNotMatch(reCard, /mt-banner-warn/);
   assert.doesNotMatch(reCard, /class="pill (bad|attn|off)"/);
 
-  const llmCard = collieMsgTriggersView.renderCompactCard({
+  const llmCard = duomuMsgTriggersView.renderCompactCard({
     rules: [llmRule], providers, smEnabled: false, totalStats: baseStats,
   });
   assert.match(llmCard, /mt-banner-warn/);
 
-  const pausedCard = collieMsgTriggersView.renderCompactCard({
+  const pausedCard = duomuMsgTriggersView.renderCompactCard({
     rules: [{ ...regexRule, enabled: false }], providers, smEnabled: true, totalStats: baseStats,
   });
   assert.match(pausedCard, /class="pill off"/);
@@ -148,40 +148,40 @@ test("regex rules need no model provider and never show model warning pills or b
 });
 
 test("sheet renders mode switch, regex input and hides provider grid in regex mode", () => {
-  const { collieMsgTriggers, collieMsgTriggersView } = loadEnv("zh");
+  const { duomuMsgTriggers, duomuMsgTriggersView } = loadEnv("zh");
   const state = {
     providers,
     smEnabled: true,
     feishuNoWrites: false,
     groups: [{ id: "oc_1", name: "值班群" }],
     draft: {
-      ...collieMsgTriggers.ruleToDraft(regexRule, providers),
+      ...duomuMsgTriggers.ruleToDraft(regexRule, providers),
       isNew: false,
     },
   };
-  const body = collieMsgTriggersView.renderConfigBody(state.draft, state);
+  const body = duomuMsgTriggersView.renderConfigBody(state.draft, state);
   assert.match(body, /data-mt-filter-mode="regex"/);
   assert.match(body, /data-mt-field="filter_pattern"/);
   assert.match(body, /\^\/\(help\|ping\)/);
   assert.doesNotMatch(body, /data-mt-field="provider_id"/);
   assert.match(body, /正则表达式匹配/);
 
-  const llmState = { ...state, draft: { ...collieMsgTriggers.ruleToDraft(llmRule, providers), isNew: false } };
-  const llmBody = collieMsgTriggersView.renderConfigBody(llmState.draft, llmState);
+  const llmState = { ...state, draft: { ...duomuMsgTriggers.ruleToDraft(llmRule, providers), isNew: false } };
+  const llmBody = duomuMsgTriggersView.renderConfigBody(llmState.draft, llmState);
   assert.match(llmBody, /data-mt-field="provider_id"/);
   assert.doesNotMatch(llmBody, /data-mt-field="filter_pattern"/);
 });
 
 test("exact fixed-reply rules round trip without model fields and validate candidates", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(exactRule, providers);
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(exactRule, providers);
   assert.equal(draft.filter_mode, "exact");
   assert.equal(draft.filter_exact, "DeviceId\n/help");
   assert.equal(draft.fixed_reply, "DeviceId: 100001");
   assert.equal(draft.provider_id, "");
   assert.equal(draft.filter_prompt, "");
 
-  const payload = collieMsgTriggers.draftToPayload(draft, "larkx");
+  const payload = duomuMsgTriggers.draftToPayload(draft, "larkx");
   assert.equal(payload.semantic.filter_mode, "exact");
   assert.equal(payload.semantic.filter_exact, "DeviceId\n/help");
   assert.equal(payload.semantic.exec_mode, "fixed");
@@ -190,24 +190,24 @@ test("exact fixed-reply rules round trip without model fields and validate candi
   assert.equal("provider_id" in payload.semantic, false);
   assert.equal("model" in payload.semantic, false);
   assert.equal("filter_prompt" in payload.semantic, false);
-  assert.equal(collieMsgTriggers.validatePayload(payload, providers), "");
+  assert.equal(duomuMsgTriggers.validatePayload(payload, providers), "");
 
   const empty = structuredClone(payload);
   empty.semantic.filter_exact = " \n ";
-  assert.match(collieMsgTriggers.validatePayload(empty, providers), /完全匹配/);
+  assert.match(duomuMsgTriggers.validatePayload(empty, providers), /完全匹配/);
 });
 
 test("exact mode works with small model disabled and renders multiline fixed reply form", () => {
-  const { collieMsgTriggers, collieMsgTriggersView } = loadEnv("zh");
+  const { duomuMsgTriggers, duomuMsgTriggersView } = loadEnv("zh");
   const totalStats = { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 };
-  const card = collieMsgTriggersView.renderCompactCard({ rules: [exactRule], providers, smEnabled: false, totalStats });
+  const card = duomuMsgTriggersView.renderCompactCard({ rules: [exactRule], providers, smEnabled: false, totalStats });
   assert.match(card, /完全匹配/);
   assert.match(card, /固定回复/);
   assert.doesNotMatch(card, /mt-banner-warn/);
   assert.doesNotMatch(card, /模型关闭|未绑定/);
 
-  const draft = collieMsgTriggers.ruleToDraft(exactRule, providers);
-  const body = collieMsgTriggersView.renderConfigBody(draft, {
+  const draft = duomuMsgTriggers.ruleToDraft(exactRule, providers);
+  const body = duomuMsgTriggersView.renderConfigBody(draft, {
     providers, smEnabled: false, feishuNoWrites: false, groups: [], draft,
   });
   assert.match(body, /data-mt-filter-mode="exact"/);
@@ -216,7 +216,7 @@ test("exact mode works with small model disabled and renders multiline fixed rep
   assert.match(body, /DeviceId: 100001/);
   assert.doesNotMatch(body, /data-mt-field="provider_id"/);
 
-  const logs = collieMsgTriggersView.renderHitsPane({
+  const logs = duomuMsgTriggersView.renderHitsPane({
     draft, hits: [{ verdict: "hit", latency_ms: 0, summary: "完全匹配命中" }],
     stats: { [draft.id]: totalStats }, hitsLoading: false, logFilter: "all",
   });
@@ -224,8 +224,8 @@ test("exact mode works with small model disabled and renders multiline fixed rep
 });
 
 test("compact card meta tags show the exact marker in English", () => {
-  const { collieMsgTriggersView } = loadEnv("en");
-  const card = collieMsgTriggersView.renderCompactCard({
+  const { duomuMsgTriggersView } = loadEnv("en");
+  const card = duomuMsgTriggersView.renderCompactCard({
     rules: [exactRule], providers, smEnabled: false,
     totalStats: { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 },
   });
@@ -235,8 +235,8 @@ test("compact card meta tags show the exact marker in English", () => {
 
 test("compact card meta tags show the regex marker in zh and en", () => {
   for (const [lang, marker] of [["zh", "正则匹配"], ["en", "Regex"]]) {
-    const { collieMsgTriggersView } = loadEnv(lang);
-    const card = collieMsgTriggersView.renderCompactCard({
+    const { duomuMsgTriggersView } = loadEnv(lang);
+    const card = duomuMsgTriggersView.renderCompactCard({
       rules: [regexRule], providers, smEnabled: true,
       totalStats: { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0, saved_pct: 0 },
     });

@@ -1,4 +1,4 @@
-/* Collie Web shell — mounts sidebar and secondary views synchronously before i18n applyDOM and app startup. */
+/* Duomu Web shell — mounts sidebar and secondary views synchronously before i18n applyDOM and app startup. */
 (() => {
   "use strict";
   if (typeof document === "undefined") return;
@@ -22,13 +22,13 @@
     </header>
 
     <nav class="side-nav">
-      <div class="nav-collie-wrap">
-        <a class="nav-item" id="nav-collie" href="#/collie">
+      <div class="nav-duomu-wrap">
+        <a class="nav-item" id="nav-duomu" href="#/collie">
           <span class="nav-ico"><img src="${brandIcon}" alt=""></span>
-          <span class="body"><div class="name" data-i18n="side.chatCollie">和 Collie 对话</div><div class="sub" id="nav-collie-sub" data-i18n="collie.asleep">休眠中</div></span>
-          <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="count-pill" id="nav-queue" hidden></span><span class="dot" id="nav-collie-dot"></span></span>
+          <span class="body"><div class="name" data-i18n="side.chatDuomu">和 Duomu 对话</div><div class="sub" id="nav-duomu-sub" data-i18n="collie.asleep">休眠中</div></span>
+          <span class="nav-right"><span class="count-pill attn" id="nav-pending" hidden></span><span class="count-pill" id="nav-queue" hidden></span><span class="dot" id="nav-duomu-dot"></span></span>
         </a>
-        <div class="nav-badge-tip" id="nav-collie-tip" role="tooltip" hidden></div>
+        <div class="nav-badge-tip" id="nav-duomu-tip" role="tooltip" hidden></div>
       </div>
       <a class="nav-item" id="nav-auto" href="#/auto">
         <span class="nav-ico"><svg viewBox="0 0 24 24"><path d="M4 7h10M4 17h6M18 7h2M14 17h6"/><circle cx="16" cy="7" r="2"/><circle cx="12" cy="17" r="2"/></svg></span>
@@ -122,7 +122,7 @@
     <section class="view" id="v-auto" hidden>
       <header class="d-head">
         <button type="button" class="icon-btn back" data-i18n-aria="common.back" data-i18n-title="common.back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
-        <div class="d-title"><div class="d-name" data-i18n="auto.title">自动化</div><div class="d-meta muted" data-i18n="auto.subtitle">Always-on：事件进来，Collie 决定谁去做</div></div>
+        <div class="d-title"><div class="d-name" data-i18n="auto.title">自动化</div><div class="d-meta muted" data-i18n="auto.subtitle">Always-on：事件进来，Duomu 决定谁去做</div></div>
       </header>
       <div class="tabs" id="auto-tabs">
         <button data-tab="inbox" class="on" data-i18n="auto.tabInbox">收件箱</button>
@@ -341,7 +341,7 @@
             </button>
             <div class="chips">
             <span class="pick chip ro" id="p-kind" data-i18n-title="pane.kindReadOnly" title="这个会话的 agent，换不了" hidden></span>
-            <span class="pick chip ro" id="p-alias" data-i18n-title="pane.aliasReadOnly" title="Collie 派出它时用的 alias，换不了" hidden></span>
+            <span class="pick chip ro" id="p-alias" data-i18n-title="pane.aliasReadOnly" title="Duomu 派出它时用的 alias，换不了" hidden></span>
             <select id="p-model" data-pick="chip" data-i18n-pick-title="pane.modelTitle" data-title="换这个会话的模型" hidden></select>
             <select id="p-effort" data-pick="chip" data-i18n-pick-title="pane.effortTitle" data-title="换这个会话的思考强度" hidden></select>
             </div>
@@ -389,7 +389,7 @@
         <div class="rv-container" id="rv-body"></div>
       </div>
     </section>`);
-  main.insertAdjacentHTML("afterend", `  <!-- a run of replies in the chat with Collie, beside it -->
+  main.insertAdjacentHTML("afterend", `  <!-- a run of replies in the chat with Duomu, beside it -->
   <aside class="runpane" id="run-view" hidden>
     <div class="fv-grip" id="run-grip" data-i18n-title="common.dragResize" title="拖动调整宽度"></div>
     <div class="run-inner">

@@ -20,7 +20,7 @@ test("workbench shortcuts share the palette and pass the query to the question e
     el.click = () => clicks.push(text);
     return el;
   };
-  const results = [row("问 Collie 助手"), row("工作台首页 今天"), row("路由代理 收藏")];
+  const results = [row("问 Duomu 助手"), row("工作台首页 今天"), row("路由代理 收藏")];
   const empty = element(), group = element(), input = element(), body = element(), dialog = element(), document = element();
   group.querySelector = () => results.find((result) => !result.hidden);
   body.querySelectorAll = () => results;
@@ -33,7 +33,7 @@ test("workbench shortcuts share the palette and pass the query to the question e
   document.activeElement = { closest() { return editing; } };
   const ctx = { window: {}, document };
   vm.runInNewContext(readFileSync(new URL("../../web/workbench-tools.js", import.meta.url), "utf8"), ctx);
-  const palette = ctx.window.collieWorkbenchTools.bindSearch(dialog, {
+  const palette = ctx.window.duomuWorkbenchTools.bindSearch(dialog, {
     enabled: () => active, open: () => palette.open("contents"), ask: (text) => questions.push(text),
     command: (row, query) => commands.push([row.dataset.wbSearchResult, query]),
   });
@@ -83,9 +83,9 @@ test("workbench shortcuts share the palette and pass the query to the question e
   askRow.hasAttribute = (name) => name === "data-wb-command";
   askRow.closest = (selector) => selector === "[data-wb-search-result]" ? askRow : null;
   askRow.click = () => dialog.events.get("click")({ target: askRow, button: 0 });
-  change("  CoLLIe  ");
+  change("  DuOMu  ");
   assert.equal(key(input, "Enter"), true);
-  assert.deepEqual(commands, [["问 Collie 助手", "CoLLIe"]]);
+  assert.deepEqual(commands, [["问 Duomu 助手", "DuOMu"]]);
   assert.equal(dialog.open, false);
   assert.equal(key(document, "k", { ctrlKey: true }), true);
   assert.equal(key(document, "k", { ctrlKey: true }), true);

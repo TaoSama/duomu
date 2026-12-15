@@ -7,8 +7,8 @@ const web = (name) => readFileSync(new URL("../../web/" + name, import.meta.url)
 const ctx = vm.createContext({ URLSearchParams });
 vm.runInContext(web("share-storage.js"), ctx);
 vm.runInContext(web("share.js"), ctx);
-const { shareItems, draftKey, MAX_MB } = ctx.collieShareStorage;
-const { request, undoPosition } = ctx.collieShare;
+const { shareItems, draftKey, MAX_MB } = ctx.duomuShareStorage;
+const { request, undoPosition } = ctx.duomuShare;
 const file = (name, type, size) => ({ name, type, size });
 const form = ({ files = [], ...fields }) => ({ get: (key) => fields[key], getAll: () => files });
 
@@ -80,7 +80,7 @@ function picker(items, expires = Date.now() + 30 * 60_000) {
     setTimeout: () => 1, clearTimeout() {}, console,
   });
   vm.runInContext(web("share-storage.js") + web("share.js"), sandbox);
-  Object.assign(sandbox.collieShareStorage, {
+  Object.assign(sandbox.duomuShareStorage, {
     getShare: async (_id, consume) => {
       const found = record;
       if (consume) record = null;
@@ -93,12 +93,12 @@ function picker(items, expires = Date.now() + 30 * 60_000) {
     offline, name: "Sample", href: offline ? "#/p/off" : "#/p/on", computer: offline ? "away" : "here",
     displayDir: "~/project", sub: "", draft: { text: !offline },
   }));
-  const subject = sandbox.collieShare.createPicker({
+  const subject = sandbox.duomuShare.createPicker({
     dialog, esc: String, ico: () => "", fmtSize: String,
     renderRow: (row, { selected, nameHTML, sub, end }) =>
       `<button data-share-target="${row.href}" aria-pressed="${selected}">${nameHTML} ${sub}${end}</button>`,
     groupTitle: ({ label }) => `<h2>${label}</h2>`,
-    groups: () => [{ rows: [{ href: "#/collie", name: "和 Collie 对话", sub: "Collie 主聊天", draft: {} }] }, { label: "Projects", rows }],
+    groups: () => [{ rows: [{ href: "#/collie", name: "和 Duomu 对话", sub: "Duomu 主聊天", draft: {} }] }, { label: "Projects", rows }],
     recent: () => rows[0].href, defaultTarget: "#/collie",
     openTarget: async (target, text, files) => { merged.push({ target, text, files }); return { undo: async () => true }; },
     toast: (message) => messages.push(message),
@@ -125,7 +125,7 @@ test("the picker saves removals while signed out and consumes only remaining ite
   assert.equal(p.dialog.open, false);
   await p.auth(true);
   assert.match(p.el("share-list").innerHTML, /^<button[^>]*data-share-target="#\/collie" aria-pressed="true"/);
-  assert.match(p.el("share-list").innerHTML, /Collie 主聊天[\s\S]*刚才打开/);
+  assert.match(p.el("share-list").innerHTML, /Duomu 主聊天[\s\S]*刚才打开/);
   assert.match(p.el("share-list").innerHTML, /class="sh-tag draft">草稿里有字/);
   assert.equal([...p.el("share-list").innerHTML.matchAll(/class="sh-radio" aria-hidden="true"/g)].length, 2);
   p.choose(p.rows[1]);
@@ -172,7 +172,7 @@ test("the store releases outdated IndexedDB handles and reopens a closed one", a
   };
   const sandbox = vm.createContext({ indexedDB });
   vm.runInContext(web("share-storage.js"), sandbox);
-  const { epoch } = sandbox.collieShareStorage;
+  const { epoch } = sandbox.duomuShareStorage;
   assert.equal(await epoch(), 2);
   opened.at(-1).onversionchange();
   assert.equal(opened[0].closed, true);
@@ -235,7 +235,7 @@ test("logout cleanup waits for a blocked database open", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const db = pendingDB();
   let state = "pending";
-  const done = db.sandbox.collieShareStorage.clear().then(
+  const done = db.sandbox.duomuShareStorage.clear().then(
     () => { state = "resolved"; },
     () => { state = "rejected"; },
   );
@@ -254,7 +254,7 @@ test("logout cleanup waits for a blocked database open", async (t) => {
 
 test("sent draft cleanup is not aborted by the write deadline", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const db = pendingDB(), storage = db.sandbox.collieShareStorage;
+  const db = pendingDB(), storage = db.sandbox.duomuShareStorage;
   const empty = storage.emptyDraft();
   let state = "pending";
   const done = storage.writeDraft("draft-key", 0, empty, empty, false).then(
@@ -288,14 +288,14 @@ test("draft cleanup protects active and oversized drafts and evicts oldest orpha
     draft("active", old, 100), draft("newest", at, 130), draft("middle", at - 1, 100), draft("oldest", at - 2, 1),
   ];
   const keys = (removed) => Array.from(removed, (entry) => entry.key);
-  const remove = ctx.collieShareStorage.expiredDrafts;
+  const remove = ctx.duomuShareStorage.expiredDrafts;
   assert.deepEqual(keys(remove(candidates, (key) => key !== "active", at)), ["oldest", "middle"]);
   assert.deepEqual(keys(remove([draft("large", at, 300)], () => false, at)), []);
   assert.deepEqual(keys(remove([draft("closed", old, 1), draft("active", old, 1)], (key) => key === "closed", at)), ["closed"]);
 });
 
 test("an online node omitted from one snapshot does not lose even an expired draft", () => {
-  const { orphanDeadline, expiredDrafts } = ctx.collieShareStorage;
+  const { orphanDeadline, expiredDrafts } = ctx.duomuShareStorage;
   const key = draftKey("composer", "w2:p3@node", "node");
   const now = Date.now(), day = 86400_000, missingSince = new Map();
   const index = [{ key, at: now - 15 * day, bytes: 1 }];

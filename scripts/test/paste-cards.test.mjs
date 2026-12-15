@@ -49,7 +49,7 @@ function loadPasteCards(lang = "zh") {
   vm.runInContext(i18nChatSource, ctx);
   vm.runInContext(iconsSource, ctx);
   vm.runInContext(pasteCardsSource, ctx);
-  return { api: ctx.colliePasteCards, i18n: ctx.CollieI18n };
+  return { api: ctx.duomuPasteCards, i18n: ctx.DuomuI18n };
 }
 
 test("paste-cards thresholds, line counting, formatting, preview and bilingual labels", () => {
@@ -237,9 +237,9 @@ function createComposerHarness({
   for (const fname of ["i18n", "i18n-chat", "icons", "markdown", "rich-content", "html-selection", "file-quotes", "paste-cards"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${fname}.js`, import.meta.url), "utf8"), context);
   }
-  context.fileQuotes = context.collieFileQuotes;
+  context.fileQuotes = context.duomuFileQuotes;
   vm.runInContext(shareStorageSource + shareSource, context);
-  const disk = context.collieShareStorage;
+  const disk = context.duomuShareStorage;
   disk.epoch = async () => 0;
   disk.getDraft = async (key) => records.get(key) || null;
   disk.writeDraft = async (key, _epoch, before, next, filesChanged) => {
@@ -581,12 +581,12 @@ async function mountDemo(context) {
   const pinnedIds = [entries[1].id];`,
   );
   instrumented = instrumented.replace(
-    'if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });',
+    'if (p === "/api/super/say") return json({ ok: true, entry: duomuSay(body.text || "", body.re, body.client_id, !!body.answer) });',
     `if (p === "/api/super/say") {
       window.__sentSays = window.__sentSays || [];
       window.__sentSays.push(body);
       if (typeof window.__onSuperSay === "function") return await window.__onSuperSay(body, json);
-      return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id, !!body.answer) });
+      return json({ ok: true, entry: duomuSay(body.text || "", body.re, body.client_id, !!body.answer) });
     }`,
   );
   assert.notEqual(instrumented, demoJs, "demo.js should expose /api/super/say hook");
@@ -705,9 +705,9 @@ test("browser E2E (desktop 1280x800 & mobile 390x844): long paste collapse, expa
     assert.equal(await page.locator("#super-input").inputValue(), "请帮我对比这两段日志并查明原因");
 
     // Verify bilingual live switch on rendered paste cards
-    await page.evaluate(() => window.CollieI18n.setLang("en"));
+    await page.evaluate(() => window.DuomuI18n.setLang("en"));
     assert.match(await page.locator("#super-composer .paste-meta").first().textContent(), /Pasted text · 25 lines/);
-    await page.evaluate(() => window.CollieI18n.setLang("zh"));
+    await page.evaluate(() => window.DuomuI18n.setLang("zh"));
     assert.match(await page.locator("#super-composer .paste-meta").first().textContent(), /粘贴文本 · 25 行/);
 
     if (!cfg.isMobile) {

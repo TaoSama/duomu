@@ -1,4 +1,4 @@
-/* Feishu links in chat messages: Collie's replies (main chat, other chat
+/* Feishu links in chat messages: Duomu's replies (main chat, other chat
  * threads, the run pane) and agent session messages (managed and external).
  * With larkx on, a readable link in a message's text also gets a compact
  * reply-file card, and the card, attachment cards and the link itself open
@@ -7,7 +7,7 @@
  * Standalone like the reader; app-lark-artifact-inbox.js wires in the app. */
 (() => {
   "use strict";
-  const reader = globalThis.collieLarkReader, C = globalThis.collieLarkCore;
+  const reader = globalThis.duomuLarkReader, C = globalThis.duomuLarkCore;
   if (!reader || !C) return;
   // App hooks: the open pane and external session, the larkx state fetch, the
   // link previews and translation. Without them session links stay plain links.
@@ -16,7 +16,7 @@
     app = { ...app, ...hooks };
     rescan();
   }
-  // A Collie entry's read is checked against the entry; a session's is not
+  // A Duomu entry's read is checked against the entry; a session's is not
   // (its transcript stays on the machine that ran it).
   const ENTRY_SURFACES = "#super-thread, #run-thread";
   const SESSION_SURFACES = "#thread, #x-thread";
@@ -192,5 +192,5 @@
   }
   reader.onReadableChange(rescan);
   rescan();
-  globalThis.collieLarkChat = { configure, rescan };
+  globalThis.duomuLarkChat = { configure, rescan };
 })();

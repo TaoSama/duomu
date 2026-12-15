@@ -54,7 +54,7 @@ async function boot({ controller = null, active = controller, manifest = true, t
   };
 }
 
-test("a cached Collie page checks its existing service worker for updates once and shares the registration", async () => {
+test("a cached Duomu page checks its existing service worker for updates once and shares the registration", async () => {
   const reg = await boot({ controller: {} });
   assert.deepEqual(reg.calls, ["/sw.js", "update", "get-web-build", "offer reload"]);
   assert.ok(reg.registered, "registerSW must expose the registration to app-core");

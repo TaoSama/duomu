@@ -1,7 +1,7 @@
 (() => {
-  const { esc, createRenderer } = window.collieMarkdown;
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const loc = () => globalThis.CollieI18n?.locale?.() || "zh-CN";
+  const { esc, createRenderer } = window.duomuMarkdown;
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const loc = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
   const markdown = createRenderer({ externalContent: true, detectCodeLang: () => null });
   const marks = { bold: "strong", italic: "em", underline: "u", strike: "s" };
 
@@ -66,7 +66,7 @@
   function mediaDownloadLink(url, name) {
     const dl = `${url}${url.includes("?") ? "&" : "?"}download=1`;
     const label = esc(tx("im.downloadNamed", "下载 {name}", { name }));
-    return `<a class="im-file-dl" href="${esc(dl)}" download="${esc(name)}" aria-label="${label}" title="${esc(tx("im.downloadFile", "下载文件"))}">${window.collieIcons.svg("download")}</a>`;
+    return `<a class="im-file-dl" href="${esc(dl)}" download="${esc(name)}" aria-label="${label}" title="${esc(tx("im.downloadFile", "下载文件"))}">${window.duomuIcons.svg("download")}</a>`;
   }
 
   function media(n) {
@@ -89,12 +89,12 @@
       const poster = posterNode ? posterNode.url : "";
       const meta = [dur, size].filter(Boolean).join(" · ");
       if (!rawURL) {
-        return `<span class="im-file">${window.collieIcons.svg("video")}<span><strong>${name}</strong><small>${esc(meta || tx("im.videoUnavail", "视频暂不可用"))}</small></span></span>`;
+        return `<span class="im-file">${window.duomuIcons.svg("video")}<span><strong>${name}</strong><small>${esc(meta || tx("im.videoUnavail", "视频暂不可用"))}</small></span></span>`;
       }
       const attrs = `data-inbox-preview data-preview-url="${url}" data-preview-name="${name}" data-preview-kind="video" data-preview-size="${esc(String(n.tone || ""))}" data-preview-mime="${esc(mime)}" data-preview-duration="${esc(String(n.value || ""))}"${poster ? ` data-preview-poster="${esc(poster)}"` : ""}`;
       const stage = poster
-        ? `<span class="im-video-stage"><img class="im-video-poster" src="${esc(poster)}" alt="" loading="lazy" decoding="async"><span class="im-video-play" aria-hidden="true">${window.collieIcons.svg("play")}</span>${dur ? `<span class="im-video-dur">${esc(dur)}</span>` : ""}</span>`
-        : `<span class="im-video-stage no-poster"><span class="im-video-play" aria-hidden="true">${window.collieIcons.svg("play")}</span>${dur ? `<span class="im-video-dur">${esc(dur)}</span>` : ""}</span>`;
+        ? `<span class="im-video-stage"><img class="im-video-poster" src="${esc(poster)}" alt="" loading="lazy" decoding="async"><span class="im-video-play" aria-hidden="true">${window.duomuIcons.svg("play")}</span>${dur ? `<span class="im-video-dur">${esc(dur)}</span>` : ""}</span>`
+        : `<span class="im-video-stage no-poster"><span class="im-video-play" aria-hidden="true">${window.duomuIcons.svg("play")}</span>${dur ? `<span class="im-video-dur">${esc(dur)}</span>` : ""}</span>`;
       return `<div class="im-video-card"><button type="button" class="im-video-btn${poster ? "" : " no-poster"}" ${attrs} aria-label="${esc(tx("im.playVideo", "播放视频 {name}", { name: rawName }))}">${stage}</button><div class="im-video-foot"><span class="im-video-info"><strong>${name}</strong><small>${esc(meta || tx("im.previewVideo", "点击播放"))}</small></span>${mediaDownloadLink(rawURL, rawName)}</div></div>`;
     }
     if (n.kind === "audio") {
@@ -103,7 +103,7 @@
       const noteNode = Array.isArray(n.children) ? n.children.find((c) => c?.kind === "note" && c.text) : null;
       const transcript = noteNode ? String(noteNode.text) : "";
       const meta = [dur, size].filter(Boolean).join(" · ");
-      const icon = window.collieIcons.svg("volume-2");
+      const icon = window.duomuIcons.svg("volume-2");
       const inner = `${icon}<span><strong>${name}</strong><small>${esc(meta || (rawURL ? tx("im.playAudio", "点击播放") : tx("im.audioUnavail", "语音暂不可用")))}</small></span>`;
       const transcriptHTML = transcript ? `<p class="im-audio-transcript">${esc(transcript)}</p>` : "";
       if (!rawURL) return `<div class="im-audio-block"><span class="im-file">${inner}</span>${transcriptHTML}</div>`;
@@ -112,7 +112,7 @@
     }
     const rawName = n.text || tx("im.fileAlt", "飞书文件");
     const name = esc(rawName);
-    const icon = window.collieIcons.svg(fileIconName(rawName, mime));
+    const icon = window.duomuIcons.svg(fileIconName(rawName, mime));
     const inner = `${icon}<span><strong>${name}</strong><small>${esc(size || (rawURL ? tx("im.previewFile", "点击预览") : tx("im.fileUnavail", "文件暂不可用")))}</small></span>`;
     if (!rawURL) return `<span class="im-file">${inner}</span>`;
     const attrs = `data-inbox-preview data-preview-url="${url}" data-preview-name="${name}" data-preview-kind="file" data-preview-size="${esc(String(n.tone || ""))}" data-preview-mime="${esc(mime)}"`;
@@ -168,7 +168,7 @@
     const spec = Object.hasOwn(LINK_TYPES, n.tone) ? LINK_TYPES[n.tone] : null;
     if (!spec) return external(url, inner || esc(url));
     const [icoName, accent] = spec;
-    const ico = icoName ? window.collieIcons?.svg(icoName) || "" : window.collieLarkDocIcons.svg(n.tone);
+    const ico = icoName ? window.duomuIcons?.svg(icoName) || "" : window.duomuLarkDocIcons.svg(n.tone);
     const isMeego = String(n.tone || "").startsWith("meego");
     const prefix = isMeego && n.name ? `<span class="im-rich-link-kind">[${esc(n.name)}]</span> ` : "";
     const tags = linkTags(n.options, true);
@@ -181,8 +181,8 @@
     const url = httpURL(n.url);
     const spec = Object.hasOwn(LINK_TYPES, n.tone) ? LINK_TYPES[n.tone] : ["globe", "info"];
     const [icoName, accent] = spec;
-    const ico = icoName ? window.collieIcons?.svg(icoName) || "" : window.collieLarkDocIcons.svg(n.tone);
-    const extIco = window.collieIcons?.svg ? window.collieIcons.svg("external-link", "im-link-ext") : "";
+    const ico = icoName ? window.duomuIcons?.svg(icoName) || "" : window.duomuLarkDocIcons.svg(n.tone);
+    const extIco = window.duomuIcons?.svg ? window.duomuIcons.svg("external-link", "im-link-ext") : "";
     const title = esc(n.text || n.name || url || tx("im.link", "链接"));
     const metaParts = [n.name, n.meta, linkUpdated(n.updated_at)].filter(Boolean).map((s) => `<span class="im-link-seg">${esc(s)}</span>`);
     const tags = linkTags(n.options, false);
@@ -333,7 +333,7 @@
       const text = esc(value);
       const linkChildren = linkify && !["link", "code", "button"].includes(n.kind);
       const children = nodes(n.children, depth + 1, linkChildren, ["link", "code", "button"].includes(n.kind) ? undefined : lark, allowPanelActions);
-      const inner = (n.kind === "text" ? window.collieInboxEmoji.text(value, lark, linkify ? plainText : esc) : text) + children;
+      const inner = (n.kind === "text" ? window.duomuInboxEmoji.text(value, lark, linkify ? plainText : esc) : text) + children;
       if (Object.hasOwn(containers, n.kind)) {
         const [tag, cls] = containers[n.kind];
         const attrs = n.kind === "group" || n.kind === "columns" ? panelAttrs(n) : "";
@@ -344,7 +344,7 @@
           return String(n.tone || "").split(" ").reduce((body, mark) =>
             Object.hasOwn(marks, mark) ? `<${marks[mark]}>${body}</${marks[mark]}>` : body, inner);
         case "mention": return mention(inner, n.tone === "self");
-        case "emoji": return window.collieInboxEmoji.icon(value || tx("im.emoji", "表情"), n.url, lark);
+        case "emoji": return window.duomuInboxEmoji.icon(value || tx("im.emoji", "表情"), n.url, lark);
         case "markdown": return `<div class="im-markdown">${markdown(n.text)}</div>`;
         case "field": return `<div class="im-field${n.tone === "short" ? " short" : ""}">${inner}</div>`;
         case "table": return `<div class="im-table"><table><tbody>${inner}</tbody></table></div>`;
@@ -353,7 +353,7 @@
         case "link": return renderRichLink(n, inner);
         case "link-card": return renderLinkCard(n);
         case "disclosure": {
-          const icon = window.collieIcons.svg("chevron-down");
+          const icon = window.duomuIcons.svg("chevron-down");
           const title = text || tx("im.details", "详情");
           const labels = n.expanded_title
             ? `<span class="im-collapsed-title">${title}</span><span class="im-expanded-title">${esc(n.expanded_title)}</span>`
@@ -436,7 +436,7 @@
         ? new Intl.DateTimeFormat(loc(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(eDate)
         : format(view.end, view.all_day, false))
       : "";
-    const clock = window.collieIcons?.svg ? window.collieIcons.svg("clock") : "";
+    const clock = window.duomuIcons?.svg ? window.duomuIcons.svg("clock") : "";
     const conflict = view.conflict ? `<span class="im-conflict">${tx("im.conflict", "与已有日程冲突")}</span>` : "";
     return `<div class="im-event-row"><span class="im-event-time">${clock}<time datetime="${esc(view.start)}">${esc(start)}</time>${end && end !== start
       ? ` – <time datetime="${esc(view.end)}">${esc(end)}</time>` : ""}${view.all_day ? tx("im.allDay", " · 全天") : ""}</span>${conflict}</div>`;
@@ -479,7 +479,7 @@
     const first = items[0];
     const compact = (s) => s.replace(/\s+/g, " ");
     const excerpt = (s) => compact(String(s || "")).trim();
-    const summaryHTML = (s) => window.collieInboxEmoji.text(String(s || "").trim(), lark, (chunk) => esc(compact(chunk)));
+    const summaryHTML = (s) => window.duomuInboxEmoji.text(String(s || "").trim(), lark, (chunk) => esc(compact(chunk)));
     const introLine = String(first?.text || "").split(/\r?\n/).map(excerpt).find(Boolean) || "";
     const intro = [...introLine.replace(/^[，,：:]+\s*/, "")];
     const topicTitle = intro.length > 28 ? intro.slice(0, 28).join("") + "…" : intro.join("");
@@ -489,13 +489,13 @@
     const total = Math.max(count || 0, items.length);
     const amount = tx("im.fwdCount", "{n} 条内容", { n: total });
     const origin = topic ? forwardOrigin(first) : "";
-    const heading = title ? `<strong class="im-forward-title">${window.collieInboxEmoji.text(title, lark)}</strong>` : "";
+    const heading = title ? `<strong class="im-forward-title">${window.duomuInboxEmoji.text(title, lark)}</strong>` : "";
     if (detail) {
       return `<header class="im-forward-head"><h2>${topic ? tx("lark.topicDetailAria", "话题详情") : records ? tx("im.fwdHistoryTitle", "合并转发记录") : tx("lark.forwardDetailAria", "合并转发详情")}</h2>
-        <button type="button" class="icon-btn" data-lark-forward-close aria-label="${esc(tx("im.closeDetail", "关闭详情"))}">${window.collieIcons.svg("x")}</button></header>
-        <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? window.collieInboxEmoji.text(view.subtitle, lark) + " · " : ""}${amount}</p>
+        <button type="button" class="icon-btn" data-lark-forward-close aria-label="${esc(tx("im.closeDetail", "关闭详情"))}">${window.duomuIcons.svg("x")}</button></header>
+        <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? window.duomuInboxEmoji.text(view.subtitle, lark) + " · " : ""}${amount}</p>
           ${items.map((item, index) => `<article class="im-forward-entry">${topic && !index ? heading : forwardOrigin(item, "")}
-            <small>${topic && !index ? tx("im.topicFirst", "话题首条") : tx("im.msgIndex", "消息 {n}", { n: index + 1 })}</small>${item.view ? render(item.view, { lark }) : `<p>${window.collieInboxEmoji.text(item.text, lark)}</p>`}</article>`).join("")}
+            <small>${topic && !index ? tx("im.topicFirst", "话题首条") : tx("im.msgIndex", "消息 {n}", { n: index + 1 })}</small>${item.view ? render(item.view, { lark }) : `<p>${window.duomuInboxEmoji.text(item.text, lark)}</p>`}</article>`).join("")}
           ${total > items.length ? `<p class="im-forward-meta">${tx("im.shownCount", "已显示 {n} 条内容", { n: items.length })}</p>` : ""}</div>`;
     }
     return `<button type="button" class="im-forward" data-lark-forward-view aria-haspopup="dialog">
@@ -513,7 +513,7 @@
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
     const isCard = view.kind === "card", isEvent = view.kind === "calendar";
     const tone = cardColor(view.tone) || "blue";
-    const title = window.collieInboxEmoji.text(view.title || (isEvent ? tx("im.event", "日程") : isCard && !body ? tx("im.feishuCard", "飞书卡片") : ""), ctx.lark);
+    const title = window.duomuInboxEmoji.text(view.title || (isEvent ? tx("im.event", "日程") : isCard && !body ? tx("im.feishuCard", "飞书卡片") : ""), ctx.lark);
     const url = httpURL(view.url);
     const header = title || view.subtitle ? `<header class="im-heading"><strong>${url && title ? external(url, title) : title}</strong>${
       view.subtitle ? `<span>${esc(view.subtitle)}</span>` : ""}</header>` : "";
@@ -530,5 +530,5 @@
   const legacyPreview = (text) => String(text || "").replace(
     /^(.*?\[(?:日历|分享日程|卡片|飞书消息)\])\s+[\[{].*$/s, "$1",
   );
-  window.collieInboxMessage = { render, plainText, legacyPreview, forwardView, mention, linkCardBody };
+  window.duomuInboxMessage = { render, plainText, legacyPreview, forwardView, mention, linkCardBody };
 })();

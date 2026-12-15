@@ -1,9 +1,9 @@
 // The workbench groups conversations across channels. The inbox still owns
 // the conversation rows, search, actions and live message history.
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const { inboxFilters, shortTime, inboxPlace, inboxShown } = window.collieExt;
-  const { svg: ico } = window.collieIcons;
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const { inboxFilters, shortTime, inboxPlace, inboxShown } = window.duomuExt;
+  const { svg: ico } = window.duomuIcons;
   const { channel, aiChannel, listed, unread, atMe, filterCount, chip, chips, rail, channelMenu, search, readAll } = inboxFilters;
   const classic = (key) => inboxFilters.subs.find(([id]) => id === key).slice(1, 3);
   const alert = (c) => !!c.tags?.includes("alert");
@@ -41,7 +41,7 @@
     error: ["wb.syncError", "出错"],
   };
   const stateLabel = (s) => stateDefs[s] ? tx(stateDefs[s][0], stateDefs[s][1]) : tx("wb.syncPending", "检查中");
-  const channelName = (id) => globalThis.CollieI18n?.localizeExtLabel?.(id, channelNames[id] || id) || channelNames[id] || id;
+  const channelName = (id) => globalThis.DuomuI18n?.localizeExtLabel?.(id, channelNames[id] || id) || channelNames[id] || id;
   const activeChannels = (sync) => Object.entries(sync || {}).filter(([, status]) => status.state !== "off");
   const channelMachines = (rows) => [...new Set(rows.map(([, status]) => status.machine).filter(Boolean))].join(" / ");
   function meta(r) {
@@ -87,7 +87,7 @@
     const shown = place.github ? [] : inboxShown(r, scope, active, query, matches, true);
     const scopeLabel = place.github ? r?.channels?.github?.label || "GitHub"
       : place.on ? tx("ext.aiHandled", "已交给 AI")
-      : (place.ch ? (globalThis.CollieI18n?.localizeExtLabel?.(place.ch.id, place.ch.label) || place.ch.label) : "");
+      : (place.ch ? (globalThis.DuomuI18n?.localizeExtLabel?.(place.ch.id, place.ch.label) || place.ch.label) : "");
     const { esc } = format;
     const searchAria = esc(tx("inbox.searchAria", "搜索会话"));
     const searchButton = `<button type="button" class="icon-btn" data-wb-inbox-search-toggle aria-label="${searchAria}" aria-expanded="${searchOpen}" aria-controls="wb-messages-search-panel" title="${searchAria}">${ico("search")}</button>`;
@@ -107,5 +107,5 @@
       ${channelSync(r?.channel_sync, format)}</div>`;
   }
 
-  window.collieWorkbenchMessages = { channel, filterFor, show, countNeed, emptyText, header, meta, alert };
+  window.duomuWorkbenchMessages = { channel, filterFor, show, countNeed, emptyText, header, meta, alert };
 })();

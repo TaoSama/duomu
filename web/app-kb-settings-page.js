@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openKBSettings() { return openKBSettings; },
@@ -11,7 +11,7 @@ collieApp.register(function* (shared) {
   };
 
   const { esc, ico } = shared;
-  const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
+  const tt = (key, fallback, vars) => globalThis.DuomuI18n?.t(key, vars, fallback) ?? fallback;
   const SETTINGS_HASH = /^#\/auto\/kb\/settings\b/;
   const SETTINGS_POLL_INTERVAL_MS = 2500;
 
@@ -166,7 +166,7 @@ collieApp.register(function* (shared) {
         </div>
       </div>
     </div>`;
-    globalThis.CollieI18n?.applyDOM(body);
+    globalThis.DuomuI18n?.applyDOM(body);
     bindDelegated();
     const placement = body.querySelector("#kb-placement");
     refreshPlacement = placement ? shared.bindKBPlacement(placement, data) : null;
@@ -278,7 +278,7 @@ collieApp.register(function* (shared) {
     function drawChoices(id, name) {
       const choices = modelsFor(id);
       const providerHTML = option("", tt("kb.modelPickProvider", "选择提供方")) +
-        providers.map((entry) => option(entry.id, window.collieSmallModel?.providerDisplayName?.(entry) || entry.name || entry.id)).join("") +
+        providers.map((entry) => option(entry.id, window.duomuSmallModel?.providerDisplayName?.(entry) || entry.name || entry.id)).join("") +
         (id && !providers.some((entry) => entry.id === id) ? option(id, unavailable(id), true) : "");
       if (providerOptions !== providerHTML) {
         provider.innerHTML = providerOptions = providerHTML;

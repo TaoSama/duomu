@@ -12,13 +12,13 @@ const types = { html: "text/html", css: "text/css", js: "application/javascript"
 const initial = `[collie] 1 new event
 
 #t42 · chat:main · system · from collie · 05:12
-  You are worker "demo", managed by Collie (thread chat:main). Your task:
+  You are worker "demo", managed by Duomu (thread chat:main). Your task:
 
   修复启动等待提示
   ${"长路径/" + "x".repeat(240)}
 
   How this works:
-  Report to Collie on stdin.
+  Report to Duomu on stdin.
 `;
 const followup = "[collie] 1 new event\n\n#t43 · chat:main · chat · 05:20\n  再补一个测试\n";
 const quote = "[引用 1] 聊天消息 e42 · 你 · 05:20\n> 这是一条人工引用，必须保持原样";
@@ -121,7 +121,7 @@ test("worker instructions and startup guidance work at desktop and phone sizes",
             await hint.waitFor();
           } catch (err) {
             const debug = await page.evaluate(() => ({ url: location.href, startup: window.__startupTest,
-              hasController: !!window.colliePaneStartup, thread: document.querySelector("#thread")?.innerText,
+              hasController: !!window.duomuPaneStartup, thread: document.querySelector("#thread")?.innerText,
               state: document.querySelector("#thread")?._startupWatch ? { kind: document.querySelector("#thread")._startupWatch.kind } : null }));
             console.error("STARTUP_DEBUG=" + JSON.stringify(debug) + " PAGE_ERRORS=" + JSON.stringify(errors));
             throw err;
