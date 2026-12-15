@@ -76,7 +76,7 @@ func runSelfMigration(opts selfMigrationOptions) migrationStatus {
 
 	svcOK := true
 	pending := false
-	if !opts.SkipService && opts.Role != "" {
+	if !opts.SkipService && opts.Role != "" && !duomuHomeEnvSet() {
 		dataDir := defaultDataDir(home)
 		state, err := migrateService(opts.Role, exe, dataDir)
 		if err != nil {

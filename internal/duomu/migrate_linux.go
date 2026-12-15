@@ -11,7 +11,10 @@ import (
 	"strings"
 )
 
-func migrateService(role, exe, _ string) (serviceMigrationState, error) {
+func migrateService(role, exe, dataDir string) (serviceMigrationState, error) {
+	if duomuHomeEnvSet() {
+		return serviceNotManaged, nil
+	}
 	oldUnit := "collie-" + role + ".service"
 	newUnit := "duomu-" + role + ".service"
 
@@ -19,20 +22,21 @@ func migrateService(role, exe, _ string) (serviceMigrationState, error) {
 	if err != nil {
 		return serviceNotManaged, nil
 	}
-	activeUnit := parseSystemdCgroupUnit(string(cg))
-	if activeUnit == newUnit {
-		return serviceMigrated, nil
-	}
-	if activeUnit != oldUnit {
-		return serviceNotManaged, nil
+	state := detectSystemdServiceState(oldUnit, newUnit, string(cg), os.Getpid(), systemctlShowProp)
+	if state != servicePending {
+		return state, nil
 	}
 	if duomuEnv("NO_SERVICE_MIGRATE") != "" {
 		return serviceSkipped, nil
 	}
-	return migrateSystemdUnit(oldUnit, newUnit, role, exe)
+	return migrateSystemdUnit(oldUnit, newUnit, role, exe, dataDir)
 }
 
-func migrateSystemdUnit(oldUnit, newUnit, role, exe string) (serviceMigrationState, error) {
+func migrateSystemdUnit(oldUnit, newUnit, role, exe, dataDir string) (serviceMigrationState, error) {
+	breakerPath, tripped := serviceMigrateBreakerTripped(dataDir, role)
+	if tripped {
+		return serviceSkipped, fmt.Errorf("previous service switch failed; circuit breaker %s active", breakerPath)
+	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return serviceSkipped, fmt.Errorf("systemctl not found: %w", err)
 	}
@@ -93,7 +97,7 @@ func migrateSystemdUnit(oldUnit, newUnit, role, exe string) (serviceMigrationSta
 		return serviceSkipped, fmt.Errorf("expected %s KillMode=process before stop, got %q (%v)", oldUnit, killMode, err)
 	}
 
-	script := systemdMigrateScript(oldUnit, newUnit, oldDropInDir)
+	script := systemdMigrateScript(oldUnit, newUnit, oldDropInDir, breakerPath)
 	unitName := fmt.Sprintf("duomu-migrate-%s-%d", role, os.Getpid())
 	out, err := exec.Command(
 		"systemd-run", "--user",

@@ -273,7 +273,7 @@ func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 	}
 	m, ok := s.sup.wb.module(r.PathValue("id"))
 	if !ok {
-		writeJSON(w, 404, map[string]any{"error": "没有这个模块：" + r.PathValue("id") + "（collie wb ls 看有哪些）"})
+		writeJSON(w, 404, map[string]any{"error": "没有这个模块：" + r.PathValue("id") + "（duomu wb ls 看有哪些）"})
 		return
 	}
 	human := who == wbHuman && q.Get("human") == "1"

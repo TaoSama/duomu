@@ -5,7 +5,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -169,6 +171,206 @@ func TestInstallerNoHerdrSkipsStoppedHerdrAndPreservesUnit(t *testing.T) {
 	}
 	if calls, err := os.ReadFile(filepath.Join(home, "herdr.log")); err == nil {
 		t.Fatalf("COLLIE_NO_HERDR=1 must not invoke stopped herdr, got calls:\n%s", calls)
+	}
+}
+
+func TestLinuxInstallerMigratesLegacyCollieServiceAndDropIns(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd is Linux-only")
+	}
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	config := filepath.Join(home, "config")
+	unitDir := filepath.Join(config, "systemd", "user")
+	oldDropIn := filepath.Join(unitDir, "collie-node.service.d")
+	for _, dir := range []string{bin, filepath.Join(home, ".collie"), oldDropIn} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".collie", "node.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unitDir, "collie-node.service"), []byte("[Service]\nExecStart=/old/collie node\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wantProxy := "[Service]\nEnvironment=\"HTTPS_PROXY=http://proxy.example:8118\"\n"
+	if err := os.WriteFile(filepath.Join(oldDropIn, "proxy.conf"), []byte(wantProxy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binary := writeHerdrTestCommand(t, home, "duomu-build", "printf 'duomu test\\n'\n")
+	writeHerdrTestCommand(t, bin, "loginctl", "printf 'Linger=yes\\n'\n")
+	writeHerdrTestCommand(t, bin, "systemctl", `
+printf '%s\n' "$*" >> "$HOME/systemctl.log"
+if [ "$2" = disable ] && [ "$3" = --now ] && [ "$4" = collie-node ]; then
+	grep -qx 'KillMode=process' "$XDG_CONFIG_HOME/systemd/user/collie-node.service.d/99-duomu-migrate.conf"
+fi
+`)
+
+	cmd := exec.Command("/bin/sh", "../../docs/install.sh", "node")
+	cmd.Env = append(os.Environ(),
+		"HOME="+home, "PATH="+bin+":/usr/bin:/bin", "TMPDIR="+home,
+		"XDG_CONFIG_HOME="+config, "DUOMU_BINARY="+binary,
+		"DUOMU_BIN_DIR="+bin, "DUOMU_NO_HERDR=1", "DUOMU_NO_OPEN=1", "DUOMU_DRY_SERVICE=",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install node: %v\n%s", err, out)
+	}
+	calls, err := os.ReadFile(filepath.Join(home, "systemctl.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logStr := string(calls)
+	if !strings.Contains(logStr, "--user daemon-reload\n--user disable --now collie-node\n") {
+		t.Fatalf("installer did not reload KillMode before disabling legacy collie-node:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, "--user enable --now duomu-node\n") {
+		t.Fatalf("installer did not enable duomu-node:\n%s", logStr)
+	}
+	gotProxy, err := os.ReadFile(filepath.Join(unitDir, "duomu-node.service.d", "proxy.conf"))
+	if err != nil || string(gotProxy) != wantProxy {
+		t.Fatalf("proxy.conf not copied to duomu-node.service.d: err=%v got=%q", err, gotProxy)
+	}
+	if _, err := os.Stat(filepath.Join(oldDropIn, "99-duomu-migrate.conf")); !os.IsNotExist(err) {
+		t.Fatalf("temporary 99-duomu-migrate.conf was not cleaned up: err=%v", err)
+	}
+}
+
+func TestLinuxInstallerNohupMigratesLegacyDataDirAndStopsOldPid(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("nohup fallback test runs on Linux")
+	}
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	oldDir := filepath.Join(home, ".collie")
+	for _, dir := range []string{bin, oldDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "herd.db"), []byte("existing-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Start a dummy legacy daemon recorded in ~/.collie/hub.pid.
+	oldProc := exec.Command("sleep", "30")
+	if err := oldProc.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = oldProc.Process.Kill()
+		_ = oldProc.Wait()
+	})
+	if err := os.WriteFile(filepath.Join(oldDir, "hub.pid"), []byte(strconv.Itoa(oldProc.Process.Pid)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stub systemctl fails show-environment to enter the nohup fallback branch.
+	writeHerdrTestCommand(t, bin, "systemctl", "exit 1\n")
+	binary := writeHerdrTestCommand(t, home, "duomu-build", `
+if [ "$1" = version ]; then
+	printf 'duomu test\n'
+	exit 0
+fi
+exec sleep 30
+`)
+
+	cmd := exec.Command("/bin/sh", "../../docs/install.sh", "hub")
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + bin + ":/usr/bin:/bin",
+		"TMPDIR=" + home,
+		"DUOMU_BINARY=" + binary,
+		"DUOMU_BIN_DIR=" + bin,
+		"DUOMU_NO_HERDR=1",
+		"DUOMU_NO_OPEN=1",
+		"DUOMU_DRY_SERVICE=",
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("install hub (nohup): %v\n%s", err, out)
+	}
+
+	newPIDBytes, err := os.ReadFile(filepath.Join(home, ".duomu", "hub.pid"))
+	if err != nil {
+		t.Fatalf("read new pid file: %v", err)
+	}
+	newPID, err := strconv.Atoi(strings.TrimSpace(string(newPIDBytes)))
+	if err != nil || newPID <= 0 {
+		t.Fatalf("invalid new pid %q: %v", string(newPIDBytes), err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(newPID, syscall.SIGKILL) })
+
+	// Old process must have been stopped.
+	_ = oldProc.Wait()
+	if err := syscall.Kill(oldProc.Process.Pid, 0); err == nil {
+		t.Fatalf("legacy pid %d from ~/.collie/hub.pid was not stopped", oldProc.Process.Pid)
+	}
+	// Existing data must be preserved under ~/.duomu and ~/.collie must be a symlink.
+	gotDB, err := os.ReadFile(filepath.Join(home, ".duomu", "herd.db"))
+	if err != nil || string(gotDB) != "existing-db" {
+		t.Fatalf("existing ~/.collie/herd.db not migrated into ~/.duomu: err=%v got=%q", err, gotDB)
+	}
+	target, err := os.Readlink(oldDir)
+	if err != nil || target != filepath.Join(home, ".duomu") {
+		t.Fatalf("expected ~/.collie -> ~/.duomu symlink, got %q err=%v", target, err)
+	}
+}
+
+func TestMacInstallerBootsOutAndRenamesLegacyPlist(t *testing.T) {
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin")
+	agents := filepath.Join(home, "Library", "LaunchAgents")
+	for _, dir := range []string{bin, agents, filepath.Join(home, ".collie")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".collie", "node.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldPlist := filepath.Join(agents, "com.collie.node.plist")
+	if err := os.WriteFile(oldPlist, []byte("<plist>old</plist>\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeHerdrTestCommand(t, bin, "uname", `
+case "$1" in
+	-s) printf 'Darwin\n' ;;
+	-m) printf 'arm64\n' ;;
+	*) /usr/bin/uname "$@" ;;
+esac
+`)
+	writeHerdrTestCommand(t, bin, "launchctl", "printf '%s\\n' \"$*\" >> \"$HOME/launchctl.log\"\n")
+	binary := writeHerdrTestCommand(t, home, "duomu-build", "printf 'duomu test\\n'\n")
+
+	cmd := exec.Command("/bin/sh", "../../docs/install.sh", "node")
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + bin + ":/usr/bin:/bin",
+		"TMPDIR=" + home,
+		"DUOMU_BINARY=" + binary,
+		"DUOMU_BIN_DIR=" + bin,
+		"DUOMU_NO_HERDR=1",
+		"DUOMU_NO_OPEN=1",
+		"DUOMU_DRY_SERVICE=",
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("install node (darwin stub): %v\n%s", err, out)
+	}
+	if _, err := os.Stat(oldPlist); !os.IsNotExist(err) {
+		t.Fatalf("legacy plist %s must be renamed away, stat err=%v", oldPlist, err)
+	}
+	if _, err := os.Stat(oldPlist + ".migrated"); err != nil {
+		t.Fatalf("expected %s.migrated, err=%v", oldPlist, err)
+	}
+	if _, err := os.Stat(filepath.Join(agents, "com.duomu.node.plist")); err != nil {
+		t.Fatalf("expected com.duomu.node.plist written, err=%v", err)
+	}
+	calls, err := os.ReadFile(filepath.Join(home, "launchctl.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(calls), "bootout gui/") || !strings.Contains(string(calls), "/com.collie.node\n") || !strings.Contains(string(calls), "bootstrap gui/") {
+		t.Fatalf("unexpected launchctl calls:\n%s", calls)
 	}
 }
 

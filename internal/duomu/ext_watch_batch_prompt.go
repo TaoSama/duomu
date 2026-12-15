@@ -28,10 +28,10 @@ func formatWatchBatchWakePrompt(rule ExtWatchRule, replyMode string, items []wat
 	}
 	b.WriteString("\n【回复方式约束】\n")
 	if replyMode == watchReplyModeAuto {
-		fmt.Fprintf(&b, "- 当前规则允许自动回复：常规情形可直接用 `collie reply --thread %s --re <当前事件ID>` 回复到原会话；如涉及高风险承诺或信息不足，请改用 `collie reply --inbox <目标条目的 inbox 链接> --draft \"<草稿>\" --re <当前事件ID>` 转人工审批。\n",
+		fmt.Fprintf(&b, "- 当前规则允许自动回复：常规情形可直接用 `duomu reply --thread %s --re <当前事件ID>` 回复到原会话；如涉及高风险承诺或信息不足，请改用 `duomu reply --inbox <目标条目的 inbox 链接> --draft \"<草稿>\" --re <当前事件ID>` 转人工审批。\n",
 			items[len(items)-1].Event.Thread)
 	} else {
-		b.WriteString("- 当前规则为人工审批模式：严禁直接外发到飞书！请起草回复并通过 `collie reply --inbox <目标条目的 inbox 链接> --draft \"<草稿>\" --re <当前事件ID>` 发给账户本人审批确认后再发送。\n")
+		b.WriteString("- 当前规则为人工审批模式：严禁直接外发到飞书！请起草回复并通过 `duomu reply --inbox <目标条目的 inbox 链接> --draft \"<草稿>\" --re <当前事件ID>` 发给账户本人审批确认后再发送。\n")
 	}
 	b.WriteString("- 下列消息属于同一次批量处理，只能回复一次：把所有问题合成一条回复，第二次回复或草稿会被拒绝。默认把回复记到最新一条；起草时如果只针对其中一条，必须在命令末尾加 `--msg-key <该条的 msg_key>`。\n")
 

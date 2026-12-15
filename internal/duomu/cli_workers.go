@@ -22,7 +22,7 @@ func cliSpawn(args []string) error {
 	cwd := fs.String("cwd", "", "working directory (default from settings)")
 	thread := fs.String("thread", mainThread, "thread this work belongs to")
 	name := fs.String("name", "", "worker name (default kind-N)")
-	machine := fs.String("machine", "", "which computer (see `collie list`; default from settings)")
+	machine := fs.String("machine", "", "which computer (see `duomu list`; default from settings)")
 	model := fs.String("model", "", "model to launch with (default from settings for the default kind)")
 	effort := fs.String("effort", "", "thinking effort: low | medium | high | xhigh | max ...")
 	alias := fs.String("alias", "", "start it through this shell alias on that computer (default from settings for the default kind)")

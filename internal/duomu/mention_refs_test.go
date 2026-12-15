@@ -83,7 +83,7 @@ func TestMentionWorkerResolvedByName(t *testing.T) {
 	sp := mentionTestSuper(w)
 	ref := mentionRef{Token: "worker-a", Kind: "session", Name: "worker-a"}
 	got := sp.expandMentionRefsLocked("@worker-a 处理下", []mentionRef{ref})
-	wantLine := "会话 @worker-a = worker-a | hub | 待确认 | 最近汇报：等你确认方案 | 看全文用 collie show worker-a"
+	wantLine := "会话 @worker-a = worker-a | hub | 待确认 | 最近汇报：等你确认方案 | 看全文用 duomu show worker-a"
 	if !strings.Contains(got, wantLine) {
 		t.Fatalf("worker line missing/wrong:\n%s", got)
 	}
@@ -97,7 +97,7 @@ func TestMentionWorkerResolvedByPaneAndSession(t *testing.T) {
 		{Token: "tok-pane", Kind: "session", PaneID: "p7@node-a"},
 	})
 	if !strings.Contains(byPane, "会话 @tok-pane = w-pane | node-a | 进行中 |") ||
-		!strings.Contains(byPane, "看全文用 collie show w-pane") {
+		!strings.Contains(byPane, "看全文用 duomu show w-pane") {
 		t.Fatalf("pane resolution failed:\n%s", byPane)
 	}
 
@@ -138,7 +138,7 @@ func TestMentionSummaryTruncatedAndFolded(t *testing.T) {
 		t.Fatalf("summary must be single line: %q", line)
 	}
 	summary := strings.TrimPrefix(line, "会话 @w-long = w-long | hub | 空闲 | 最近汇报：")
-	summary = strings.TrimSuffix(summary, " | 看全文用 collie show w-long")
+	summary = strings.TrimSuffix(summary, " | 看全文用 duomu show w-long")
 	if n := utf8.RuneCountInString(summary); n > mentionSummaryRunes {
 		t.Fatalf("summary runes = %d, want <= %d", n, mentionSummaryRunes)
 	}
@@ -158,8 +158,8 @@ func TestMentionNonWorkerMetadataFallback(t *testing.T) {
 	if !strings.Contains(got, want) {
 		t.Fatalf("metadata fallback wrong:\n%s", got)
 	}
-	if strings.Contains(got, "collie show") {
-		t.Fatalf("non-worker candidate must not invent a collie show target:\n%s", got)
+	if strings.Contains(got, "duomu show") {
+		t.Fatalf("non-worker candidate must not invent a duomu show target:\n%s", got)
 	}
 }
 
@@ -180,14 +180,14 @@ func TestMentionPairedBracketsPreserveExplicitIdentity(t *testing.T) {
 			t.Errorf("expanded mention missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "live-worker-report") || strings.Contains(got, "collie show foo") {
+	if strings.Contains(got, "live-worker-report") || strings.Contains(got, "duomu show foo") {
 		t.Fatalf("explicit external identity fell back to a same-name worker:\n%s", got)
 	}
 
 	// Even an unmatched bracket in a supplied name must not authorize a shorter
 	// live-worker fallback when the exact explicit token does not match.
 	got = sp.expandMentionRefsLocked("看 @foo」bar", refs[:1])
-	if strings.Contains(got, "live-worker-report") || strings.Contains(got, "collie show foo") {
+	if strings.Contains(got, "live-worker-report") || strings.Contains(got, "duomu show foo") {
 		t.Fatalf("unresolved explicit payload bypassed external identity guard:\n%s", got)
 	}
 }
@@ -285,7 +285,7 @@ func TestMentionBlockIdempotent(t *testing.T) {
 		t.Fatalf("second expansion changed text:\n once: %q\ntwice: %q", once, twice)
 	}
 	// Hand-built block is also recognized.
-	hand := text + "\n\n" + mentionBlockOpen + "\n会话 @w-once = w-once | hub | 进行中 | 最近汇报：x | 看全文用 collie show w-once\n" + mentionBlockClose
+	hand := text + "\n\n" + mentionBlockOpen + "\n会话 @w-once = w-once | hub | 进行中 | 最近汇报：x | 看全文用 duomu show w-once\n" + mentionBlockClose
 	if got := sp.expandMentionRefsLocked(hand, nil); got != hand {
 		t.Fatalf("existing block not recognized:\n got %q\nwant %q", got, hand)
 	}
@@ -328,7 +328,7 @@ func TestSuperSayMentionsEntryTriggerAndAckText(t *testing.T) {
 		t.Fatal(err)
 	}
 	ackText, _ := ack["text"].(string)
-	if !strings.Contains(ackText, mentionBlockOpen) || !strings.Contains(ackText, "collie show worker-z") {
+	if !strings.Contains(ackText, mentionBlockOpen) || !strings.Contains(ackText, "duomu show worker-z") {
 		t.Fatalf("ack.text missing expanded block: %q", ackText)
 	}
 	entryID, _ := ack["entry"].(string)
@@ -390,7 +390,7 @@ func TestSuperSayExternalMentionIDDecodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, _ := ack["text"].(string)
-	if !strings.Contains(text, "会话 @ext-chat = 外部会话 | hub | 空闲 |") || strings.Contains(text, "collie show") {
+	if !strings.Contains(text, "会话 @ext-chat = 外部会话 | hub | 空闲 |") || strings.Contains(text, "duomu show") {
 		t.Fatalf("external mention decoded/expanded incorrectly: %q", text)
 	}
 }

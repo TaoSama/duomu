@@ -256,16 +256,116 @@ func TestTransformLaunchdPlistAndHelper(t *testing.T) {
 		}
 	}
 
-	helper := launchdMigrateHelperPlist("501", "node", "/p/com.collie.node.plist", "/p/com.duomu.node.plist", "/d/helper.plist")
+	helper := launchdMigrateHelperPlist("501", "node", "/p/com.collie.node.plist", "/p/com.duomu.node.plist", "/d/helper.plist", "/d/.duomu-service-migrate-failed-node")
 	for _, want := range []string{
 		"<string>com.duomu.migrate.node</string>",
+		"if launchctl print 'gui/501/com.duomu.node' &gt;/dev/null 2&gt;&amp;1; then",
 		"launchctl bootout 'gui/501/com.collie.node'",
 		"launchctl bootstrap 'gui/501' '/p/com.duomu.node.plist'",
 		".plist.migrated",
+		".duomu-service-migrate-failed-node",
 	} {
 		if !strings.Contains(helper, want) {
 			t.Errorf("helper plist missing %q:\n%s", want, helper)
 		}
+	}
+}
+
+func TestDetectSystemdServiceStateChecksMainPID(t *testing.T) {
+	cgOld := "1:name=systemd:/user.slice/user-1001.slice/user@1001.service/app.slice/collie-node.service\n"
+	cgNew := "0::/user.slice/user-1001.slice/user@1001.service/app.slice/duomu-node.service\n"
+	cgScope := "1:name=systemd:/user.slice/user-1001.slice/user@1001.service/app.slice/run-r123.scope\n"
+
+	show := func(pid string, err error) func(string, string) (string, error) {
+		return func(unit, prop string) (string, error) {
+			if prop != "MainPID" {
+				t.Fatalf("unexpected prop %q", prop)
+			}
+			return pid, err
+		}
+	}
+
+	if got := detectSystemdServiceState("collie-node.service", "duomu-node.service", cgOld, 4242, show("4242", nil)); got != servicePending {
+		t.Fatalf("matching MainPID: got %v, want servicePending", got)
+	}
+	if got := detectSystemdServiceState("collie-node.service", "duomu-node.service", cgOld, 9999, show("4242", nil)); got != serviceNotManaged {
+		t.Fatalf("child process in old service cgroup must be NotManaged, got %v", got)
+	}
+	if got := detectSystemdServiceState("collie-node.service", "duomu-node.service", cgOld, 4242, show("", os.ErrNotExist)); got != serviceNotManaged {
+		t.Fatalf("systemctl show error must fail closed to NotManaged, got %v", got)
+	}
+	if got := detectSystemdServiceState("collie-node.service", "duomu-node.service", cgNew, 5151, show("5151", nil)); got != serviceMigrated {
+		t.Fatalf("matching new unit MainPID: got %v, want serviceMigrated", got)
+	}
+	if got := detectSystemdServiceState("collie-node.service", "duomu-node.service", cgNew, 9999, show("5151", nil)); got != serviceNotManaged {
+		t.Fatalf("child process in new service cgroup must be NotManaged, got %v", got)
+	}
+	if got := detectSystemdServiceState("collie-node.service", "duomu-node.service", cgScope, 4242, show("4242", nil)); got != serviceNotManaged {
+		t.Fatalf("scope unit: got %v, want serviceNotManaged", got)
+	}
+}
+
+func TestDetectLaunchdServiceStateChecksPID(t *testing.T) {
+	if launchctlPrintMatchesPID("\tparent pid = 1234\n", 1234) {
+		t.Fatal("launchctlPrintMatchesPID must not match substring lines")
+	}
+	if !launchctlPrintMatchesPID("\tstate = running\n\tpid = 1234\n", 1234) {
+		t.Fatal("launchctlPrintMatchesPID should match indented pid line")
+	}
+
+	printOld := func(pid string) func(string) (string, error) {
+		return func(label string) (string, error) {
+			return "\tstate = running\n\tpid = " + pid + "\n", nil
+		}
+	}
+
+	if got := detectLaunchdServiceState("com.collie.node", "com.duomu.node", "com.collie.node", 81723, printOld("81723")); got != servicePending {
+		t.Fatalf("matching XPC + PID: got %v, want servicePending", got)
+	}
+	if got := detectLaunchdServiceState("com.collie.node", "com.duomu.node", "com.collie.node", 99999, printOld("81723")); got != serviceNotManaged {
+		t.Fatalf("inherited XPC_SERVICE_NAME with different PID must be NotManaged, got %v", got)
+	}
+	if got := detectLaunchdServiceState("com.collie.node", "com.duomu.node", "", 81723, printOld("81723")); got != servicePending {
+		t.Fatalf("empty XPC + matching PID: got %v, want servicePending", got)
+	}
+	if got := detectLaunchdServiceState("com.collie.node", "com.duomu.node", "com.duomu.node", 81723, printOld("81723")); got != serviceMigrated {
+		t.Fatalf("matching new label PID: got %v, want serviceMigrated", got)
+	}
+	if got := detectLaunchdServiceState("com.collie.node", "com.duomu.node", "com.duomu.node", 99999, printOld("81723")); got != serviceNotManaged {
+		t.Fatalf("child with inherited new XPC must be NotManaged, got %v", got)
+	}
+	called := false
+	got := detectLaunchdServiceState("com.collie.node", "com.duomu.node", "application.com.apple.Terminal.123", 100, func(string) (string, error) {
+		called = true
+		return "", nil
+	})
+	if got != serviceNotManaged || called {
+		t.Fatalf("unrelated XPC should short-circuit to NotManaged without launchctl, got=%v called=%v", got, called)
+	}
+}
+
+func TestServiceMigrateCircuitBreakerAndHomeEnvGuard(t *testing.T) {
+	dir := t.TempDir()
+	breaker, tripped := serviceMigrateBreakerTripped(dir, "node")
+	if tripped || breaker == "" {
+		t.Fatalf("fresh breaker: tripped=%v path=%q", tripped, breaker)
+	}
+	if err := os.WriteFile(breaker, []byte("failed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, tripped := serviceMigrateBreakerTripped(dir, "node"); !tripped {
+		t.Fatal("expected breaker tripped when marker exists")
+	}
+
+	script := systemdMigrateScript("collie-node.service", "duomu-node.service", "/u/collie-node.service.d", breaker)
+	if !strings.Contains(script, "rm -f '"+breaker+"'") || !strings.Contains(script, "printf 'failed\\n' > '"+breaker+"'") {
+		t.Fatalf("systemdMigrateScript missing breaker clear/trip:\n%s", script)
+	}
+
+	t.Setenv("DUOMU_HOME", dir)
+	st, err := migrateService("node", "/bin/duomu", dir)
+	if err != nil || st != serviceNotManaged {
+		t.Fatalf("explicit DUOMU_HOME must skip service migration, got state=%v err=%v", st, err)
 	}
 }
 

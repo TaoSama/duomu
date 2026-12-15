@@ -92,7 +92,7 @@ func (s *Server) readAliases(ctx context.Context, machine string) (aliasReport, 
 			err = nodeJSON(ctx, client, "GET", "/api/aliases", nil, &rep)
 			var se *nodeStatusError
 			if errors.As(err, &se) && se.Code == http.StatusNotFound {
-				err = errors.New("这台电脑上的 collie 太旧，读不了 alias")
+				err = errors.New("这台电脑上的 duomu 太旧，读不了 alias")
 			}
 		}
 	}

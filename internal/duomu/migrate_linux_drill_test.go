@@ -190,7 +190,7 @@ WantedBy=default.target
 	t.Logf("BEFORE switch: %s active, KillMode=%s, mock herdr=%d worker=%d in cgroup", oldUnit, kmBefore, herdrPID, workerPID)
 
 	// 2. Execute the EXACT production migrateSystemdUnit function.
-	st, err := migrateSystemdUnit(oldUnit, newUnit, role, newBin)
+	st, err := migrateSystemdUnit(oldUnit, newUnit, role, newBin, filepath.Join(fakeHome, ".duomu"))
 	if err != nil || st != servicePending {
 		t.Fatalf("migrateSystemdUnit: state=%v err=%v", st, err)
 	}

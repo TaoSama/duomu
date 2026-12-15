@@ -191,7 +191,7 @@ func (sp *Super) workerMentionLine(token string, w *Worker) string {
 	machine := sp.mentionMachineLabel(w.Machine)
 	status := mentionStatusLabel(workerDisplayStatus(w))
 	summary := mentionClipSummary(w.LastReport)
-	return mentionSessionLine(token, name, machine, status, summary, "看全文用 collie show "+w.Name)
+	return mentionSessionLine(token, name, machine, status, summary, "看全文用 duomu show "+w.Name)
 }
 
 func mentionSessionLine(token, name, machine, status, summary, show string) string {

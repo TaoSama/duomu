@@ -13,22 +13,19 @@ import (
 )
 
 func migrateService(role, exe, dataDir string) (serviceMigrationState, error) {
+	if duomuHomeEnvSet() {
+		return serviceNotManaged, nil
+	}
 	oldLabel := "com.collie." + role
 	newLabel := "com.duomu." + role
-	xpc := os.Getenv("XPC_SERVICE_NAME")
-	if xpc == newLabel {
-		return serviceMigrated, nil
-	}
 	uid := strconv.Itoa(os.Getuid())
-	managedLegacy := xpc == oldLabel
-	if !managedLegacy && xpc == "" {
-		out, err := exec.Command("launchctl", "print", fmt.Sprintf("gui/%s/%s", uid, oldLabel)).Output()
-		if err == nil && strings.Contains(string(out), fmt.Sprintf("pid = %d\n", os.Getpid())) {
-			managedLegacy = true
-		}
+	printLabel := func(label string) (string, error) {
+		out, err := exec.Command("launchctl", "print", fmt.Sprintf("gui/%s/%s", uid, label)).Output()
+		return string(out), err
 	}
-	if !managedLegacy {
-		return serviceNotManaged, nil
+	state := detectLaunchdServiceState(oldLabel, newLabel, os.Getenv("XPC_SERVICE_NAME"), os.Getpid(), printLabel)
+	if state != servicePending {
+		return state, nil
 	}
 	if duomuEnv("NO_SERVICE_MIGRATE") != "" {
 		return serviceSkipped, nil
@@ -41,6 +38,19 @@ func migrateService(role, exe, dataDir string) (serviceMigrationState, error) {
 	agentsDir := filepath.Join(home, "Library", "LaunchAgents")
 	oldPlist := filepath.Join(agentsDir, oldLabel+".plist")
 	newPlist := filepath.Join(agentsDir, newLabel+".plist")
+	if dataDir == "" {
+		dataDir = filepath.Join(home, ".duomu")
+	}
+	return migrateLaunchdService(uid, role, exe, oldPlist, newPlist, dataDir)
+}
+
+func migrateLaunchdService(uid, role, exe, oldPlist, newPlist, dataDir string) (serviceMigrationState, error) {
+	breakerPath, tripped := serviceMigrateBreakerTripped(dataDir, role)
+	if tripped {
+		return serviceSkipped, fmt.Errorf("previous service switch failed; circuit breaker %s active", breakerPath)
+	}
+	oldLabel := "com.collie." + role
+	newLabel := "com.duomu." + role
 
 	raw, err := os.ReadFile(oldPlist)
 	if err != nil {
@@ -50,12 +60,9 @@ func migrateService(role, exe, dataDir string) (serviceMigrationState, error) {
 		return serviceSkipped, fmt.Errorf("write %s: %w", newPlist, err)
 	}
 
-	if dataDir == "" {
-		dataDir = filepath.Join(home, ".duomu")
-	}
 	helperLabel := "com.duomu.migrate." + role
 	helperPlist := filepath.Join(dataDir, helperLabel+".plist")
-	helperContent := launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist)
+	helperContent := launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, breakerPath)
 	if err := atomicWriteFile(helperPlist, []byte(helperContent), 0o600); err != nil {
 		return serviceSkipped, fmt.Errorf("write helper plist %s: %w", helperPlist, err)
 	}

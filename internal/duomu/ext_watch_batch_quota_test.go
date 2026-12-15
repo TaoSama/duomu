@@ -237,7 +237,7 @@ func TestWatchBatchMergesEveryExecMode(t *testing.T) {
 				if triggers[0].WatchMsgKey != last || len(triggers[0].WatchBatchMsgs) != 3 || triggers[0].WatchReplyMode != tc.replyMode {
 					t.Fatalf("batch trigger anchor=%q items=%d mode=%q", triggers[0].WatchMsgKey, len(triggers[0].WatchBatchMsgs), triggers[0].WatchReplyMode)
 				}
-				if tc.replyMode == watchReplyModeAuto && !strings.Contains(triggers[0].Text, "collie reply --thread ext:fake:dm_q") {
+				if tc.replyMode == watchReplyModeAuto && !strings.Contains(triggers[0].Text, "duomu reply --thread ext:fake:dm_q") {
 					t.Fatalf("auto batch prompt lacks the direct reply route:\n%s", triggers[0].Text)
 				}
 			case len(drafts) == 1:

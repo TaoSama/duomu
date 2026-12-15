@@ -246,7 +246,7 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if parseVersion(version) == nil {
-		writeJSON(w, 400, map[string]any{"error": "这台的 collie 是从源码编译的（" + version + "），在源码里 git pull 后重新编译来更新"})
+		writeJSON(w, 400, map[string]any{"error": "这台的 duomu 是从源码编译的（" + version + "），在源码里 git pull 后重新编译来更新"})
 		return
 	}
 	// The hub's tag may be up to an hour old: only take it when it is news here.

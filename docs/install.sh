@@ -159,9 +159,13 @@ $args
 </dict>
 </plist>"
     if [ -n "$DRY_SERVICE" ]; then say "$unit"; return; fi
+    old_plist=$HOME/Library/LaunchAgents/com.collie.$name.plist
     mkdir -p "$(dirname "$plist")"
     printf '%s\n' "$unit" > "$plist"
     launchctl bootout "gui/$(id -u)/com.collie.$name" 2>/dev/null || true
+    if [ -f "$old_plist" ]; then
+      mv -f "$old_plist" "$old_plist.migrated"
+    fi
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
     step "已作为后台服务运行（launchd: ${label}）"
@@ -190,10 +194,16 @@ WantedBy=default.target"
     # Containers (cloud dev machines, sandboxes) often have systemctl but no
     # user bus; fall back to a plain background process there.
     if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
-      log=$HOME/.duomu/$name.log
-      pidf=$HOME/.duomu/$name.pid
-      mkdir -p "$HOME/.duomu"
+      old_pidf=$HOME/.collie/$name.pid
+      if [ -f "$old_pidf" ] && kill "$(cat "$old_pidf")" 2>/dev/null; then sleep 1; fi
+      data_dir=${DUOMU_HOME:-${COLLIE_HOME:-$HOME/.duomu}}
+      pidf=$data_dir/$name.pid
       if [ -f "$pidf" ] && kill "$(cat "$pidf")" 2>/dev/null; then sleep 1; fi
+      if [ -z "${DUOMU_HOME:-}${COLLIE_HOME:-}" ] && [ -d "$HOME/.collie" ] && [ ! -L "$HOME/.collie" ] && [ ! -e "$HOME/.duomu" ]; then
+        mv "$HOME/.collie" "$HOME/.duomu" && ln -s "$HOME/.duomu" "$HOME/.collie"
+      fi
+      log=$data_dir/$name.log
+      mkdir -p "$data_dir"
       PATH=$path nohup "$BIN" "$@" >>"$log" 2>&1 </dev/null &
       echo $! > "$pidf"
       sleep 2
@@ -203,8 +213,31 @@ WantedBy=default.target"
       say "    机器重启后不会自动起来，重跑这条安装命令即可"
       return
     fi
+    old_file=$unitdir/collie-$name.service
+    old_dropin=$unitdir/collie-$name.service.d
+    new_dropin=$unitdir/duomu-$name.service.d
     mkdir -p "$unitdir"
     printf '%s\n' "$unit" > "$file"
+    if [ -d "$old_dropin" ]; then
+      mkdir -p "$new_dropin"
+      for conf in "$old_dropin"/*.conf; do
+        [ -f "$conf" ] || continue
+        base=$(basename "$conf")
+        [ "$base" = "99-duomu-migrate.conf" ] && continue
+        [ -e "$new_dropin/$base" ] || cp -p "$conf" "$new_dropin/$base"
+      done
+    fi
+    # Migrate legacy collie-<name>.service safely (force KillMode=process before
+    # stopping so running herdr/worker processes in its cgroup are never killed).
+    if [ -f "$old_file" ] || [ -L "$unitdir/default.target.wants/collie-$name.service" ]; then
+      mkdir -p "$old_dropin"
+      printf '[Service]\nKillMode=process\n' > "$old_dropin/99-duomu-migrate.conf"
+      systemctl --user daemon-reload
+      systemctl --user disable --now "collie-$name" 2>/dev/null || true
+      systemctl --user reset-failed "collie-$name" 2>/dev/null || true
+      rm -f "$old_dropin/99-duomu-migrate.conf"
+      rmdir "$old_dropin" 2>/dev/null || true
+    fi
     # Apply KillMode before stopping a service installed by an older version.
     systemctl --user daemon-reload
     # The README's earlier one-off unit (systemd-run) has the same name.

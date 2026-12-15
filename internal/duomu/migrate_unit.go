@@ -2,12 +2,91 @@ package duomu
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 const systemdMigrateDropInName = "99-duomu-migrate.conf"
+
+func serviceMigrateBreakerPath(dataDir, role string) string {
+	if dataDir == "" || role == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, ".duomu-service-migrate-failed-"+role)
+}
+
+func serviceMigrateBreakerTripped(dataDir, role string) (string, bool) {
+	p := serviceMigrateBreakerPath(dataDir, role)
+	if p == "" {
+		return "", false
+	}
+	if _, err := os.Stat(p); err == nil {
+		return p, true
+	}
+	return p, false
+}
+
+// detectSystemdServiceState determines whether the current process (selfPID)
+// is the MainPID of oldUnit or newUnit. Child processes sharing a service's
+// cgroup (e.g. herdr or worker panes running a test node) have a different PID
+// and always resolve to serviceNotManaged so they never touch production units.
+func detectSystemdServiceState(oldUnit, newUnit, cgroupContent string, selfPID int, showProp func(unit, prop string) (string, error)) serviceMigrationState {
+	activeUnit := parseSystemdCgroupUnit(cgroupContent)
+	if activeUnit == "" {
+		return serviceNotManaged
+	}
+	wantPID := strconv.Itoa(selfPID)
+	if activeUnit == newUnit {
+		if mainPID, err := showProp(newUnit, "MainPID"); err == nil && mainPID == wantPID {
+			return serviceMigrated
+		}
+		return serviceNotManaged
+	}
+	if activeUnit != oldUnit {
+		return serviceNotManaged
+	}
+	mainPID, err := showProp(oldUnit, "MainPID")
+	if err != nil || mainPID != wantPID {
+		return serviceNotManaged
+	}
+	return servicePending
+}
+
+// launchctlPrintMatchesPID reports whether `launchctl print` output lists
+// selfPID as the service's active process ("pid = <selfPID>").
+func launchctlPrintMatchesPID(output string, selfPID int) bool {
+	want := fmt.Sprintf("pid = %d", selfPID)
+	for _, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// detectLaunchdServiceState verifies via launchctl print that selfPID is the
+// actual managed process of oldLabel or newLabel. Inherited XPC_SERVICE_NAME
+// values in child processes (herdr / worker panes) fail the PID check and
+// return serviceNotManaged.
+func detectLaunchdServiceState(oldLabel, newLabel, xpc string, selfPID int, printLabel func(label string) (string, error)) serviceMigrationState {
+	if xpc == newLabel {
+		if out, err := printLabel(newLabel); err == nil && launchctlPrintMatchesPID(out, selfPID) {
+			return serviceMigrated
+		}
+		return serviceNotManaged
+	}
+	if xpc != "" && xpc != oldLabel {
+		return serviceNotManaged
+	}
+	out, err := printLabel(oldLabel)
+	if err != nil || !launchctlPrintMatchesPID(out, selfPID) {
+		return serviceNotManaged
+	}
+	return servicePending
+}
 
 // parseSystemdCgroupUnit extracts the active systemd *.service unit name from
 // /proc/self/cgroup (supporting both cgroup v2 "0::..." and cgroup v1 hybrid
@@ -174,17 +253,29 @@ func shellSingleQuote(s string) string {
 
 // systemdMigrateScript builds the out-of-process shell command executed by
 // systemd-run to switch from collie-<role>.service to duomu-<role>.service
-// safely without killing other processes in the old cgroup.
-func systemdMigrateScript(oldUnit, newUnit, oldDropInDir string) string {
+// safely without killing other processes in the old cgroup. On rollback, it
+// writes breakerPath so the restarted legacy unit does not loop infinitely.
+func systemdMigrateScript(oldUnit, newUnit, oldDropInDir, breakerPath string) string {
 	tempDropIn := filepath.Join(oldDropInDir, systemdMigrateDropInName)
+	clearBreaker := ""
+	tripBreaker := ""
+	if breakerPath != "" {
+		clearBreaker = fmt.Sprintf("rm -f %s; ", shellSingleQuote(breakerPath))
+		tripBreaker = fmt.Sprintf("mkdir -p %s; printf 'failed\\n' > %s; ",
+			shellSingleQuote(filepath.Dir(breakerPath)),
+			shellSingleQuote(breakerPath),
+		)
+	}
 	return fmt.Sprintf(
 		"systemctl --user stop %s || true; "+
 			"rm -f %s; "+
 			"rmdir %s 2>/dev/null || true; "+
 			"systemctl --user daemon-reload; "+
 			"if systemctl --user enable --now %s; then "+
+			"%s"+
 			"systemctl --user disable %s || true; "+
 			"else "+
+			"%s"+
 			"systemctl --user start %s || true; "+
 			"exit 1; "+
 			"fi",
@@ -192,7 +283,9 @@ func systemdMigrateScript(oldUnit, newUnit, oldDropInDir string) string {
 		shellSingleQuote(tempDropIn),
 		shellSingleQuote(oldDropInDir),
 		shellSingleQuote(newUnit),
+		clearBreaker,
 		shellSingleQuote(oldUnit),
+		tripBreaker,
 		shellSingleQuote(oldUnit),
 	)
 }
@@ -214,29 +307,57 @@ func transformLaunchdPlist(oldContent, role, exe string) string {
 }
 
 // launchdMigrateHelperPlist builds an independent one-shot LaunchAgent plist
-// that stops com.collie.<role>, bootstraps com.duomu.<role>, disables the old
-// plist file so reboot does not launch duplicates, and cleans itself up.
-func launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist string) string {
+// that stops com.collie.<role>, bootstraps com.duomu.<role> (unless already
+// loaded), disables the old plist file so reboot does not launch duplicates,
+// trips breakerPath on rollback to prevent infinite retry loops, and cleans
+// itself up.
+func launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, breakerPath string) string {
 	helperLabel := "com.duomu.migrate." + role
 	oldDomain := fmt.Sprintf("gui/%s/com.collie.%s", uid, role)
+	newDomain := fmt.Sprintf("gui/%s/com.duomu.%s", uid, role)
 	helperDomain := fmt.Sprintf("gui/%s/%s", uid, helperLabel)
 	guiDomain := fmt.Sprintf("gui/%s", uid)
 
+	clearBreaker := ""
+	tripBreaker := ""
+	if breakerPath != "" {
+		clearBreaker = fmt.Sprintf("rm -f %s; ", shellSingleQuote(breakerPath))
+		tripBreaker = fmt.Sprintf("mkdir -p %s; printf 'failed\\n' > %s; ",
+			shellSingleQuote(filepath.Dir(breakerPath)),
+			shellSingleQuote(breakerPath),
+		)
+	}
+
 	script := fmt.Sprintf(
 		"sleep 2; "+
+			"if launchctl print %s >/dev/null 2>&1; then "+
+			"launchctl bootout %s 2>/dev/null || true; "+
+			"mv -f %s %s 2>/dev/null || true; "+
+			"%s"+
+			"else "+
 			"launchctl bootout %s 2>/dev/null || true; "+
 			"if launchctl bootstrap %s %s; then "+
 			"mv -f %s %s 2>/dev/null || true; "+
+			"%s"+
 			"else "+
+			"%s"+
 			"launchctl bootstrap %s %s 2>/dev/null || true; "+
+			"fi; "+
 			"fi; "+
 			"rm -f %s; "+
 			"launchctl bootout %s 2>/dev/null || true",
+		shellSingleQuote(newDomain),
+		shellSingleQuote(oldDomain),
+		shellSingleQuote(oldPlist),
+		shellSingleQuote(oldPlist+".migrated"),
+		clearBreaker,
 		shellSingleQuote(oldDomain),
 		shellSingleQuote(guiDomain),
 		shellSingleQuote(newPlist),
 		shellSingleQuote(oldPlist),
 		shellSingleQuote(oldPlist+".migrated"),
+		clearBreaker,
+		tripBreaker,
 		shellSingleQuote(guiDomain),
 		shellSingleQuote(oldPlist),
 		shellSingleQuote(helperPlist),
