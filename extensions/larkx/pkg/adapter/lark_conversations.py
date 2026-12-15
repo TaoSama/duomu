@@ -301,6 +301,8 @@ class FeishuConversations:
 
     def _quick(self, msg, got):
         """Your own request is marked before Collie hears of it: nothing to ask, the trigger word is enough."""
+        if msg.get("status") == self.U.L.entities.Message.DELETED:
+            return
         if not self.trigger or not self.me or str(msg.get("from_id") or "") != self.me:
             return
         # Group requests wait for the hub's routing decision.

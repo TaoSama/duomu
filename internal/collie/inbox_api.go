@@ -8,7 +8,40 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
+
+const (
+	larkShowRecalledKey  = "show_recalled"
+	recalledFallbackText = "撤回了一条消息"
+)
+
+func plainRecalledView() *extproto.MessageView {
+	return &extproto.MessageView{
+		Kind:  "recalled",
+		Nodes: []extproto.MessageNode{{Kind: "text", Text: recalledFallbackText}},
+	}
+}
+
+func (h *extHost) larkBoolConfig(key string) bool {
+	if h == nil {
+		return false
+	}
+	v, _ := h.setting(larkxID).Config[key].(bool)
+	return v
+}
+
+func (h *extHost) larkShowRecalled() bool { return h.larkBoolConfig(larkShowRecalledKey) }
+
+func sanitizeHiddenRecalled(msgs []InboxMsg) {
+	for i := range msgs {
+		if msgs[i].View != nil && msgs[i].View.Kind == "recalled" && msgs[i].View.Tone == "cached" {
+			msgs[i].Text = recalledFallbackText
+			msgs[i].View = plainRecalledView()
+		}
+	}
+}
 
 type convView struct {
 	InboxConv
@@ -30,7 +63,8 @@ type convView struct {
 	// BotName is the real name of the lark-bot application bound to this chat,
 	// resolved from its status by binding. It is distinct from the conversation
 	// name (a group's real name) and from the internal worker name.
-	BotName string `json:"bot_name,omitempty"`
+	BotName      string `json:"bot_name,omitempty"`
+	ShowRecalled bool   `json:"show_recalled,omitempty"`
 }
 
 func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +169,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 			s.inboxMessageURLs(c.ID, &page.msgs[i])
 			s.signInboxRead(c, &page.msgs[i])
 		}
+		s.ext.store.scrubConvSnapshot(&c, page.msgs, nil)
+		if c.Ext == larkxID && !s.ext.larkShowRecalled() {
+			sanitizeHiddenRecalled(page.msgs)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
 		return
 	}
@@ -164,6 +202,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		if recent.history != nil && recent.history.Read != nil {
 			s.signInboxRead(c, &msgs[i])
 		}
+	}
+	s.ext.store.scrubConvSnapshot(&c, msgs, outs)
+	if c.Ext == larkxID && !s.ext.larkShowRecalled() {
+		sanitizeHiddenRecalled(msgs)
 	}
 	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": outs, "history_unavailable": recent.unavailable}
 	if recent.connecting {
@@ -267,6 +309,9 @@ func (s *Server) convView(c InboxConv) convView {
 	v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: s.ext.personalRoute(c) != nil}
 	if c.Ext == larkxID && c.Kind == "doc" {
 		v.DocType = larkDocIconType(c)
+	}
+	if c.Ext == larkxID {
+		v.ShowRecalled = s.ext.larkShowRecalled()
 	}
 	v.Doc = nil // source token and account stay on the hub and connector
 	if c.Ext == larkBotID {

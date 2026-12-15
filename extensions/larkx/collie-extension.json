@@ -3,7 +3,7 @@
   "id": "larkx",
   "label": "飞书",
   "name": "飞书（以你本人身份）",
-  "version": "0.4.80",
+  "version": "0.4.81",
   "icon": "icon.png",
   "description": "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
   "warning": "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
@@ -884,8 +884,16 @@
         "type": "boolean",
         "title": "在 Duomu 里读过的同步为飞书已读",
         "description": "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。",
-        "default": false,
+        "default": true,
         "x-read-back": true
+      },
+      "show_recalled": {
+        "type": "boolean",
+        "title": "显示已撤回的消息",
+        "description": "开启后，本机在撤回前已缓存原文的飞书消息撤回后仍在原位置显示「原消息内容（已撤回）」；图片、文件、卡片等按摘要标注。未缓存原文的仍显示「撤回了一条消息」。",
+        "default": false,
+        "x-collie-only": true,
+        "x-after": "read_back"
       },
       "doc_read_back": {
         "type": "boolean",

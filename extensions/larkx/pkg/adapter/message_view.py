@@ -530,7 +530,8 @@ def decode(U, raw, chat=""):
             data = D.protobuf_to_dict(parsed) or data
         except DecodeError:
             log.debug("could not decode the extended fields of message %s", raw.get("id"))
-    return dict(msg_id=raw.get("id"), msg_type=kind, chat_type=D.enum_to_int(raw.get("chatType", 0)),
+    return dict(msg_id=raw.get("id"), msg_type=kind, status=D.enum_to_int(raw.get("status", 0)),
+                chat_type=D.enum_to_int(raw.get("chatType", 0)),
                 from_id=raw.get("fromId"), chat_id=raw.get("chatId") or raw.get("channelId") or chat,
                 root_id=raw.get("rootId"), parent_id=raw.get("parentId"), thread_id=raw.get("threadId"),
                 thread_message_type=raw.get("threadMessageType"), position=raw.get("position"), cid=raw.get("cid"),

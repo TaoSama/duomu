@@ -386,6 +386,9 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 		}
 		if line := inboxPreview(preview, in.SenderName, in.fromYou()); line != "" {
 			c.Preview = line
+			if in.ID != "" {
+				c.LastMsgID = in.ID
+			}
 		}
 	}
 	if !in.Updated && !in.fromYou() && in.Live && time.Since(in.At) < extFresh {

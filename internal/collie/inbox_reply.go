@@ -118,13 +118,21 @@ func (h *extHost) sendInboxReplyVia(c InboxConv, text string, aiFooter bool, ri 
 }
 
 // putInboxReplyOut holds an approved watch reply to its rule's quota.
-func (h *extHost) putInboxReplyOut(o *OutboxItem) error {
+func (h *extHost) putInboxReplyOut(o *OutboxItem, msg *InboxMsg, preview string) error {
 	if o.WatchRuleID == "" {
-		return h.store.putOut(o)
+		return h.store.putOutWithMsgAndPreview(o, msg, preview)
 	}
+	var notifyPending bool
+	defer func() {
+		if notifyPending {
+			h.store.notifyPending()
+		}
+	}()
 	h.sp.mu.Lock()
 	defer h.sp.mu.Unlock()
-	return h.sp.putWatchReplyOutLocked(o)
+	var err error
+	notifyPending, err = h.sp.putWatchReplyOutWithMsgLocked(o, h.store, msg, preview)
+	return err
 }
 
 func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute, watchRuleID, watchMsgKey string) (*OutboxItem, error) {
@@ -215,13 +223,12 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 			display += "\n" + sum
 		}
 	}
-	if err := h.putInboxReplyOut(o); err != nil {
-		return nil, err
-	}
 	// An open bot conversation will receive the owner-authored Feishu event.
 	// It provides both the real transcript entry and the usual AI trigger.
+	var localMsg *InboxMsg
 	if personal == nil || !c.On {
-		h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: c.ID, At: o.At, Mine: true, Human: human, Text: display, Ref: o.Ref})
+		m := InboxMsg{ID: "out:" + o.Ref, Conv: c.ID, At: o.At, Mine: true, Human: human, Text: display, Ref: o.Ref}
+		localMsg = &m
 	}
 	previewText := text
 	if previewText == "" {
@@ -231,7 +238,9 @@ func (h *extHost) sendInboxReplyWithWatch(c InboxConv, text string, aiFooter boo
 	if human {
 		preview = inboxPreview(previewText, "", true)
 	}
-	h.store.noteLatest(c.ID, o.At, preview)
+	if err := h.putInboxReplyOut(o, localMsg, preview); err != nil {
+		return nil, err
+	}
 	h.readConvs([]string{c.ID}) // best-effort: sending a reply clears the unread badge
 	h.trySend(r, o)
 	if cur, err := h.store.readOut(o.Ref); err == nil && cur != nil {

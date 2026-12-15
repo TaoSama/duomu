@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -144,6 +145,11 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "topic" {
+		for _, m := range res.Messages {
+			if m.ID != "" && (m.ChatID == "" || m.ChatID == c.Chat) && m.View != nil && m.View.Kind == "recalled" {
+				s.ext.store.recordRecalled(c.ID, m.ID, parseAt(m.At), m.SenderName, m.Owner != nil && *m.Owner)
+			}
+		}
 		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
 		var commentBoundary *extproto.InboxReadBoundary
 		for _, row := range msgs {
@@ -157,8 +163,14 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 			s.inboxMessageURLs(c.ID, &msgs[i])
 			s.signInboxPosition(c, &msgs[i], commentBoundary)
 		}
+		if c.Ext == larkxID && !s.ext.larkShowRecalled() {
+			sanitizeHiddenRecalled(msgs)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": msgs})
 		return
+	}
+	if req.Action == "recall" && req.MessageID != "" {
+		s.ext.store.recordRecalled(c.ID, req.MessageID, time.Time{}, "", true)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

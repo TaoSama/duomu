@@ -18,6 +18,7 @@ import lark_inbox
 from lark_send import FeishuSending
 import message_view
 import peer
+import recall_cache
 import request_context
 import richtext
 from lark_conversations import (
@@ -169,10 +170,12 @@ class _Names:
 
 
 class Feishu(FeishuConversations, FeishuSending):
-    def __init__(self, U, region, on_save):
+    def __init__(self, U, region, on_save, data_dir=""):
         self.U = U
         self.region = region
         self.on_save = on_save
+        self.recall_cache = recall_cache.RecallCache(data_dir)
+        self.show_recalled = False
         self._link_previews = None
         self.self_chat = ""
         self.qr = None
@@ -207,6 +210,7 @@ class Feishu(FeishuConversations, FeishuSending):
         self.marked = collections.OrderedDict()  # message ids already marked as being worked on
         self.msg_chat = collections.OrderedDict()  # message id -> its chat, for the unread @ list
         self.msg_meta = collections.OrderedDict()  # message id -> lightweight metadata for reaction pushes
+        self._recalled_ids = collections.OrderedDict()  # message ids seen recalled in this session
         self._primary_cal = None  # cached primary calendar id
 
     # Signing in.
@@ -217,11 +221,24 @@ class Feishu(FeishuConversations, FeishuSending):
                 self._link_previews.close()
             self.client = client
             self.me = account
+            self._cache_gen = self.recall_cache.set_account(f"{self.region}:{account}" if account else "")
+            if hasattr(self, "recent"):
+                self.recent.clear()
+            if hasattr(self, "msg_meta"):
+                self.msg_meta.clear()
+            if hasattr(self, "_recalled_ids"):
+                self._recalled_ids.clear()
             self.names = _Names()
             self._emojis = None  # (expires, {emoji_key: (label, url)})
             self._link_previews = LinkPreviews(self, client)
             self.history = history.History(self, self._link_previews)
             self.native_inbox = lark_inbox.Inbox(self)
+
+    def _session_cache_gen(self, client=None):
+        with self._mu:
+            if self.client is None or (client is not None and self.client is not client):
+                return 0
+            return self._cache_gen
 
     def link_cards(self, urls):
         """Inbox link cards for standalone Feishu links (chat artifacts), by this sign-in."""
@@ -277,19 +294,77 @@ class Feishu(FeishuConversations, FeishuSending):
         return self.restore(dump(auth))
 
     def logout(self):
+        with self._mu:
+            self._cache_gen = 0
+        self.recall_cache.clear()
         self.stop()
         self._set_client(None)
         self.self_chat, self._emojis, self._primary_cal = "", None, None
+
+    def set_show_recalled(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self.show_recalled:
+            return
+        self.show_recalled = enabled
+        with self._mu:
+            hist, native = self.history, self.native_inbox
+        hist.clear_cache()
+        native.clear_cache()
+
+    def cache_for_recall(self, chat, mid, msg, text="", view=None, preview="", *, gen=None):
+        if not self.show_recalled or not mid or not chat:
+            return
+        cache_gen = self._session_cache_gen() if gen is None else gen
+        if not cache_gen:
+            return
+        orig_kind, orig_text = recall_cache.recall_summary(msg, text=text, view=view, preview=preview)
+        if orig_text:
+            self.recall_cache.put(mid, chat, orig_kind, orig_text, gen=cache_gen)
+
+    def cache_raw_for_recall(self, chat, mid, raw, *, gen=None):
+        if not self.show_recalled or not mid or not chat or not raw:
+            return
+        cache_gen = self._session_cache_gen() if gen is None else gen
+        if not cache_gen:
+            return
+        msg = message_view.decode(self.U, raw, chat)
+        if msg.get("status") == self.U.L.entities.Message.DELETED or msg.get("msg_type") == MSG_SYSTEM:
+            return
+        view, preview = self.describe_message(msg)
+        text = preview
+        if msg.get("msg_type") in (message_view.TEXT, message_view.POST):
+            text = self._written(str(msg.get("from_id") or ""), msg.get("content_data") or {})[0]
+        self.cache_for_recall(chat, mid, msg, text=text, view=view, preview=preview, gen=cache_gen)
+
+    def recalled_display(self, chat, mid, *, gen=None):
+        """Return (text, preview, view) for a recalled message respecting show_recalled.
+
+        Preview always remains the plain recalled placeholder so conversation
+        lists and Hub storage never persist recalled originals.
+        """
+        if self.show_recalled:
+            cache_gen = self._session_cache_gen() if gen is None else gen
+            if cache_gen:
+                cached = self.recall_cache.get(mid, chat, gen=cache_gen)
+                if cached:
+                    orig_kind, orig_text = cached
+                    label = orig_text + recall_cache.RECALLED_SUFFIX
+                    return label, recall_cache.RECALLED_TEXT, recall_cache.recalled_view(orig_text, orig_kind)
+        return recall_cache.RECALLED_TEXT, recall_cache.RECALLED_TEXT, recall_cache.recalled_view()
 
     # Receiving.
 
     def listen(self, on_message, on_link, stop):
         self._pushes.listen(on_message, on_link, stop)
 
-    def _remember_meta(self, mid, meta):
+    def _remember_meta(self, mid, meta, *, client=None, cache_gen=None):
         if not mid or not meta or not meta.get("chat_id"):
-            return
+            return False
         with self._mu:
+            if mid in self._recalled_ids:
+                return False
+            if client is not None and (self.client is not client or (cache_gen is not None and self._cache_gen != cache_gen)):
+                return False
             self.msg_chat[mid] = meta["chat_id"]
             self.msg_chat.move_to_end(mid)
             while len(self.msg_chat) > RECENT_MOST:
@@ -298,6 +373,7 @@ class Feishu(FeishuConversations, FeishuSending):
             self.msg_meta.move_to_end(mid)
             while len(self.msg_meta) > RECENT_MOST:
                 self.msg_meta.popitem(last=False)
+            return True
 
     def _reaction_cfg_sig(self, watched, scope):
         w_sig = tuple(sorted(watched.items()))
@@ -608,31 +684,66 @@ class Feishu(FeishuConversations, FeishuSending):
     def _deliver_doc_comments(self, payload, on_message):
         self.doc_feed.push(payload, on_message)
 
-    def _deliver(self, msg, on_message, got=None):
+    def _deliver(self, msg, on_message, got=None, client=None):
+        cache_gen = self._session_cache_gen(client)
+        if client is not None and not cache_gen:
+            return
         try:
             self._quick(msg, got)
         except Exception as e:
             log.warning("marking %s: %s", msg.get("msg_id"), e)
         try:
-            m = self.normalize(msg)
+            m = self.normalize(msg, cache_gen=cache_gen if client is not None else None, client=client)
         except Exception as e:
             log.warning("message %s: %s", msg.get("msg_id"), e)
+            return
+        if client is not None and self._session_cache_gen(client) != cache_gen:
             return
         if m is not None:
             on_message(m)
 
-    def normalize(self, msg):
+    def normalize(self, msg, *, cache_gen=None, client=None):
         """An upstream push message as the host's channel.receive message, or None."""
         mid, chat, sender = str(msg.get("msg_id") or ""), str(msg.get("chat_id") or ""), str(msg.get("from_id") or "")
         mtype = msg.get("msg_type")
         if not mid or not chat:
             return None
+        recalled = msg.get("status") == self.U.L.entities.Message.DELETED
         with self._mu:
+            if client is None:
+                client = self.client
+            elif self.client is not client:
+                return None
             inbox = self.history
-        inbox.invalidate(chat)
+            native = self.native_inbox
+            if cache_gen is None:
+                cache_gen = self._cache_gen
+        if recalled:
+            with self._mu:
+                self.recent.pop(mid, None)
+                self.msg_meta.pop(mid, None)
+                self._recalled_ids[mid] = True
+                while len(self._recalled_ids) > RECENT_MOST:
+                    self._recalled_ids.popitem(last=False)
+            inbox.invalidate(chat, recalled_id=mid)
+            native.invalidate(chat)
+            out = {
+                "id": mid, "chat_id": chat, "sender": sender,
+                "owner": bool(self.me) and sender == self.me,
+                "updated": True,
+                "text": recall_cache.RECALLED_TEXT,
+                "preview": recall_cache.RECALLED_TEXT,
+                "view": recall_cache.recalled_view(),
+            }
+            if at := history.message_at(msg):
+                out["at"] = at
+            return out
+        inbox.invalidate(chat, recalled_id="")
         if mtype == MSG_SYSTEM:
             return None  # system notices appear in history without increasing the unread count
         with self._mu:
+            if mid in self._recalled_ids:
+                return None
             if msg.get("cid") and msg["cid"] in self.own_cids:
                 return None
             seen_before = mid in self.recent
@@ -701,8 +812,13 @@ class Feishu(FeishuConversations, FeishuSending):
         if mtype in (richtext.MSG_POST, MSG_TEXT, message_view.forward_view.MERGE_FORWARD):
             media_state = request_context.download_own_media(self, msg, out)
         if mtype in (richtext.MSG_POST, MSG_TEXT):
-            request_context.enrich(self, msg, out, media_state)
-        self._remember(mid, root, text, again=True)
+            request_context.enrich(self, msg, out, media_state,
+                                   client=client, inbox=inbox, native=native, cache_gen=cache_gen)
+        with self._mu:
+            if mid in self._recalled_ids or (client is not None and (self.client is not client or self._cache_gen != cache_gen)):
+                return None
+        self._remember(mid, root, text, again=True, client=client, cache_gen=cache_gen)
+        self.cache_for_recall(chat, mid, msg, text=text, view=view, preview=preview, gen=cache_gen)
         out["sender_name"] = self.user_name(sender, chat)
         if p2p:
             peer = self.peer(chat, "" if out["owner"] else sender)
@@ -730,7 +846,7 @@ class Feishu(FeishuConversations, FeishuSending):
             out["folded"] = folded
         if at := history.message_at(msg):
             out["at"] = at
-        self._remember_meta(mid, {
+        if not self._remember_meta(mid, {
             "chat_id": chat,
             "p2p": p2p,
             "sender": sender,
@@ -740,22 +856,35 @@ class Feishu(FeishuConversations, FeishuSending):
             "root_id": out.get("root_id") or "",
             "thread": out.get("thread") or "",
             "at": out.get("at") or "",
-        })
+        }, client=client, cache_gen=cache_gen):
+            return None
         link_msg = msg if mtype in (richtext.MSG_POST, MSG_TEXT) else None
         if (msg.get("position") or 0) < 0:
+            with self._mu:
+                if (mid in self._recalled_ids or self.history is not inbox
+                        or (client is not None and (self.client is not client or self._cache_gen != cache_gen))):
+                    return None
             entry = {k: out[k] for k in HISTORY_FIELDS if k in out}
-            inbox.saw_topic_reply(chat, link_msg, entry)
+            if not inbox.saw_topic_reply(chat, link_msg, entry):
+                return None
         if link_msg is not None:
             if out.get("view") is not None:
                 out["view"] = dict(out["view"])
             inbox.previews.enrich([(link_msg, out)])
             if inbox is not self.history:
                 return None
+        with self._mu:
+            if mid in self._recalled_ids or (client is not None and (self.client is not client or self._cache_gen != cache_gen)):
+                return None
         return out
 
-    def _remember(self, mid, root, text, again=False):
+    def _remember(self, mid, root, text, again=False, *, client=None, cache_gen=None):
         """Keeps a message's topic root and text; False when it was kept already (unless again)."""
         with self._mu:
+            if mid in self._recalled_ids:
+                return False
+            if client is not None and (self.client is not client or (cache_gen is not None and self._cache_gen != cache_gen)):
+                return False
             if mid in self.recent and not again:
                 return False
             self.recent[mid] = (root, text)
@@ -851,9 +980,16 @@ class Feishu(FeishuConversations, FeishuSending):
         client = self.client
         if not (account and self._personal_account(client) == account and chat.isdigit() and text):
             raise NotSent("飞书本人账号或私聊已变更")
+        cache_gen = self._session_cache_gen(client)
         U = self.U
         packet = U.builders.build_send_message_packet(text, chat, U.ids.generate_long_request_id())
         req = U.P.PutMessageRequest()
         req.ParseFromString(packet.payload)
         self._record_own_cid(req.cid)
-        return self._put(packet, client=client)
+        mid = self._put(packet, client=client)
+        if self.show_recalled and mid and text and cache_gen:
+            try:
+                self.recall_cache.put(mid, chat, "text", text, gen=cache_gen)
+            except Exception as e:
+                log.warning("recall cache post_bot_dm_text %s: %s", mid, e)
+        return mid

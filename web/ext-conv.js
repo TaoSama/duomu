@@ -45,15 +45,19 @@
     // One message's bubble content, shared by the conversation view and any
     // surface that shows an original inbox message (the knowledge archive).
     function messageBody(c, m, lark = null) {
-      const rich = m.view && !m.ref && (m.view.kind !== "forward" || m.view.forward);
+      const styledRecalled = m.view?.kind === "recalled" && !!c.show_recalled;
+      const rich = m.view && (!m.ref || styledRecalled) && (m.view.kind !== "forward" || m.view.forward);
       let text = c.ext === "larkx" ? collieInboxMessage.legacyPreview(m.text) : m.text;
+      if (m.view?.kind === "recalled" && !c.show_recalled) {
+        text = tx("im.recalledFallback", null, "撤回了一条消息");
+      }
       if (c.ext === "larkx" && /^\[合并转发\] [^\r\n]+ 共\d+条:\r?\n/.test(text)) {
         text = text.replace(/^ {2}\d+: \[富文本\](?:[ \t]*\r?\n|[ \t]+)(?=\S)/gm, "");
       }
       const onlyLinkCards = rich && m.view.kind === "post" && !m.view.title && Array.isArray(m.view.nodes) && m.view.nodes.length > 0 && m.view.nodes.every((n) => n && n.kind === "link-card");
       const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
-      const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id, lark })
-        : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? window.collieInboxEmoji.text(text, lark, collieInboxMessage.plainText) : esc(text);
+      const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id, lark, showRecalled: !!c.show_recalled })
+        : (m.ref && !m.human && m.view?.kind !== "recalled") ? md(m.text) : c.ext === "larkx" ? window.collieInboxEmoji.text(text, lark, collieInboxMessage.plainText) : esc(text);
       return { rich, card, body };
     }
 
@@ -68,12 +72,13 @@
         const dayEl = day && (!prev?.at || dayLabel(prev.at) !== day) ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
         if (m.view?.kind === "system") return `${dayEl}<li class="conv-sys">${collieInboxMessage.render(m.view)}</li>`;
         const { rich, card, body } = messageBody(conv, m);
+        const recalledCls = m.view?.kind === "recalled" && !!c.show_recalled ? (m.view.tone === "cached" ? " recalled" : " recalled recalled-plain") : "";
         const { ai, mine, pic, name } = messageSender(c, m);
         const head = startsRun(m, prev);
         const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}${m.at ? `<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time>` : ""}</div>` : "";
         return `${dayEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}">
           ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
-          <div class="conv-body">${meta}<div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}">${body}</div></div></li>`;
+          <div class="conv-body">${meta}<div class="msg conv-bubble${card ? " bare" : ""}${recalledCls} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}">${body}</div></div></li>`;
       }).join("");
     }
 
@@ -129,6 +134,8 @@
         const unreadEl = !topicFeed && unreadAnchor && m.id === unreadAnchor && unreadCount > 0 ? `<li class="conv-unread-line" data-unread-anchor><span>${esc(unreadLabel)}</span></li>` : "";
         if (m.view?.kind === "system") return `${dayEl}${unreadEl}<li class="conv-sys" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>${collieInboxMessage.render(m.view)}</li>`;
         const { rich, card, body } = messageBody(c, m, lark);
+        const showRecalledStyle = m.view?.kind === "recalled" && !!c.show_recalled;
+        const recalledCls = showRecalledStyle ? (m.view.tone === "cached" ? " recalled" : " recalled recalled-plain") : "";
         const { ai, mine, pic, name } = messageSender(c, m);
         const head = !!unreadEl || startsRun(m, prev);
         if (c.ext === "larkx" && m.reply_quote && indexedList !== list) { indexedList = list; quoteIndex = collieInboxLark.messageIndex(list); }
@@ -139,7 +146,7 @@
         return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
           ${mine || workbench ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
           <div class="conv-body">${metaInBubble ? "" : meta}
-            <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${metaInBubble ? meta : ""}${quote}${body}${lark ? reactions(m) : ""}${receipt}</div>
+            <div class="msg conv-bubble${card ? " bare" : ""}${recalledCls} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${metaInBubble ? meta : ""}${quote}${body}${lark ? reactions(m) : ""}${receipt}</div>
             ${lark && !topicRoot && !topicFeed ? collieInboxLark.openButton(m) : ""}${o ? outLine(o) : ""}</div></li>`;
       };
 

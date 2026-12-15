@@ -606,6 +606,9 @@ type ChannelSettings struct {
 	// reaction-count rules so the extension can skip detail pulls for
 	// chats that no rule could possibly match.
 	WatchReactionScope *ReactionWatchScope `json:"watch_reaction_scope,omitempty"`
+	// ShowRecalled lets larkx cache pre-recall message content locally and
+	// display recalled messages with their cached original text.
+	ShowRecalled bool `json:"show_recalled,omitempty"`
 }
 
 // ReactionWatchScope summarizes which chats active reaction-count rules care about.

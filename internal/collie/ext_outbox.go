@@ -374,13 +374,6 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 			o.ReplyMode = "quote"
 		}
 	}
-	wakeTimer, err := h.saveThreadReplyWithWake(o, thread, anchored, wakePlan, wakeOwner)
-	if err != nil {
-		if len(o.Files) > 0 {
-			h.dropUnsentOutboxFiles(ref)
-		}
-		return nil, nil, err
-	}
 	display := full
 	if imageOnly {
 		text = inboxFilesSummary(files)
@@ -389,10 +382,17 @@ func (h *extHost) sendOutMessageWithWake(thread, text, kind string, ri runInfo, 
 			display += "\n\n" + footer
 		}
 	}
-	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: convID, At: o.At, Mine: true, Text: display, Ref: o.Ref})
+	localMsg := InboxMsg{ID: "out:" + o.Ref, Conv: convID, At: o.At, Mine: true, Text: display, Ref: o.Ref}
 	// The chat's last line is now Collie's answer: the app keeps the echo of
 	// our own send from Collie, so nothing else would move the preview on.
-	h.store.noteLatest(convID, o.At, inboxPreview(text, aiSender, false))
+	preview := inboxPreview(text, aiSender, false)
+	wakeTimer, err := h.saveThreadReplyWithWake(o, thread, anchored, wakePlan, wakeOwner, &localMsg, preview)
+	if err != nil {
+		if len(o.Files) > 0 {
+			h.dropUnsentOutboxFiles(ref)
+		}
+		return nil, nil, err
+	}
 	// Feedback is not forwarded here: it rides the outbox item and reaches
 	// chat:main only after the send path rechecks authorization and the group
 	// reply is really delivered, so an offline-then-revoked reply can never
@@ -526,15 +526,30 @@ func (h *extHost) prepareFixedWatchReply(rule ExtWatchRule, ev IngressEvent, cfg
 	return o, nil
 }
 
-// publishFixedWatchReply starts delivery only after the outbox row is durable.
-func (h *extHost) publishFixedWatchReply(o *OutboxItem, text string) {
+// publishFixedWatchReply updates in-memory conversation state and starts
+// delivery only after the outbox row, local message row, and preview commit.
+func (h *extHost) publishFixedWatchReply(send watchFixedSend) {
+	o := send.out
+	if o == nil {
+		return
+	}
+	if send.updatedConv != nil {
+		var notify bool
+		h.store.mu.Lock()
+		if c := h.store.convs[o.Conv]; c != nil && !send.updatedConv.LastAt.Before(c.LastAt) && !h.store.isRecalledMsgLocked(o.Conv, "out:"+o.Ref) {
+			c.LastAt, c.Preview, c.LastMsgID = send.updatedConv.LastAt, send.updatedConv.Preview, send.updatedConv.LastMsgID
+			notify = larkPendingMaybeDiffers(send.beforeConv, c)
+		}
+		h.store.mu.Unlock()
+		if notify {
+			h.store.notifyPending()
+		}
+	}
 	conv, ok := h.store.conv(o.Conv)
 	if !ok {
 		log.Printf("ext: fixed reply conversation %s is unavailable", o.Conv)
 		return
 	}
-	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: o.Conv, At: o.At, Mine: true, Text: o.Text, Ref: o.Ref})
-	h.store.noteLatest(o.Conv, o.At, inboxPreview(text, aiSender, false))
 	if r := h.run(conv.Ext); r != nil {
 		go h.trySend(r, o)
 	}

@@ -1,6 +1,7 @@
 """Build and submit Feishu chat posts, including optional images and files."""
 import logging
 
+import recall_cache
 import richtext
 from lark_conversations import DOC_CHAT, NotSent, Unsure
 from lark_files import upload_files
@@ -65,10 +66,21 @@ class FeishuSending:
         uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
+        cache_gen = self._session_cache_gen(client)
         req.content.richText.CopyFrom(richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded))
         self._record_own_cid(req.cid)
         try:
-            return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
+            mid = self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
+            if self.show_recalled and mid and cache_gen:
+                try:
+                    full_text = "\n\n".join(part for part in ((markdown or "").strip(), (footer or "").strip()) if part)
+                    if full_text:
+                        self.recall_cache.put(mid, chat, "text", full_text, gen=cache_gen)
+                    elif images:
+                        self.recall_cache.put(mid, chat, "image", "[图片]", gen=cache_gen)
+                except Exception as e:
+                    log.warning("recall cache post_rich %s: %s", mid, e)
+            return mid
         finally:
             if reply_mode:
                 self.history.invalidate(chat)
@@ -88,8 +100,19 @@ class FeishuSending:
         if meta.get("mime"):
             req.content.fileMime = str(meta["mime"])
         self._record_own_cid(req.cid)
+        cache_gen = self._session_cache_gen(client)
         try:
-            return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
+            mid = self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()), client=client)
+            if self.show_recalled and mid and cache_gen:
+                try:
+                    self.recall_cache.put(
+                        mid, chat, "file",
+                        recall_cache.format_file_summary(meta.get("name"), meta.get("size")),
+                        gen=cache_gen,
+                    )
+                except Exception as e:
+                    log.warning("recall cache post_file %s: %s", mid, e)
+            return mid
         finally:
             if reply_mode:
                 self.history.invalidate(chat)

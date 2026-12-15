@@ -250,11 +250,25 @@
       ${writes ? `<div class="conv-rule"><button type="button" class="switch" role="switch" aria-checked="${!v.setting.no_writes}" aria-label="${esc(allowLabel)}" data-ext-writes></button><span>${esc(allowLabel)}</span></div>` : ""}</div></div>`;
   }
 
+  function orderedConfigEntries(props) {
+    const entries = Object.entries(props || {}).filter(([, p]) => !p["x-ui-hidden"]);
+    for (const entry of [...entries]) {
+      const after = entry[1]?.["x-after"];
+      if (!after) continue;
+      const curIdx = entries.indexOf(entry);
+      const targetIdx = entries.findIndex(([k]) => k === after);
+      if (curIdx < 0 || targetIdx < 0 || curIdx === targetIdx + 1) continue;
+      entries.splice(curIdx, 1);
+      const nextTarget = entries.findIndex(([k]) => k === after);
+      entries.splice(nextTarget + 1, 0, entry);
+    }
+    return entries;
+  }
   function configFields(v, entry) {
     const m = locManifest(v.manifest);
     const props = m.configuration?.properties || {};
     // x-ui-hidden properties are owned by a dedicated settings page, not this generic form.
-    return Object.entries(props).filter(([, p]) => !p["x-ui-hidden"]).map(([k, p]) => {
+    return orderedConfigEntries(props).map(([k, p]) => {
       const val = v.setting.config?.[k] ?? p.default;
       if (k === "signup_avatar" && m.contributes?.connector?.capabilities?.includes("signup_avatar")) {
         return signupAvatarField(val, entry);
@@ -292,7 +306,7 @@
     </details></div>`;
   }
   function configGrid(v, entry) {
-    const props = Object.entries(v.manifest.configuration?.properties || {}).filter(([, p]) => !p["x-ui-hidden"]);
+    const props = orderedConfigEntries(v.manifest.configuration?.properties || {});
     const fields = configFields(v, entry), hides = props.map(([, p]) => p.type === "boolean" && !!p["x-hide"]);
     const pick = (f) => fields.filter((_, i) => f(props[i][1], hides[i])).join("");
     const choices = pick((p) => p.type !== "boolean") + wechatAvatarField(v), switches = pick((p, h) => p.type === "boolean" && !h), hidden = pick((_, h) => h);

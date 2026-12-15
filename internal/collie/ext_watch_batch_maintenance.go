@@ -214,23 +214,65 @@ func commitWatchReplyRefusal(tx *sql.Tx, err error) error {
 // putWatchReplyOutLocked persists a send after the batch and quota checks.
 // Requires sp.mu.
 func (sp *Super) putWatchReplyOutLocked(o *OutboxItem) error {
+	_, err := sp.putWatchReplyOutWithMsgLocked(o, nil, nil, "")
+	return err
+}
+
+// putWatchReplyOutWithMsgLocked commits the outbox row, optional local message
+// row, and conversation preview in one SQLite transaction. It returns whether
+// pending-summary listeners should be notified AFTER the caller releases sp.mu.
+func (sp *Super) putWatchReplyOutWithMsgLocked(o *OutboxItem, store *extStore, msg *InboxMsg, preview string) (bool, error) {
 	batch, err := sp.watchReplyBatchLocked(o)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if batch == nil && o.WatchRuleID == "" {
-		return putOut(sp.db, o)
+		if store != nil && (msg != nil || preview != "") {
+			return store.putOutWithMsgAndPreviewNoNotify(o, msg, preview)
+		}
+		return false, putOut(sp.db, o)
+	}
+	if store != nil {
+		store.mu.Lock()
+		defer store.mu.Unlock()
 	}
 	tx, err := sp.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := sp.checkWatchReplyTx(tx, o, batch); err != nil {
-		return commitWatchReplyRefusal(tx, err)
+		return false, commitWatchReplyRefusal(tx, err)
 	}
 	if err := putOut(tx, o); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	if msg != nil {
+		added, err := putInboxMsg(tx, *msg)
+		if err != nil {
+			return false, err
+		}
+		if added {
+			if err := trimInboxMsgs(tx, msg.Conv); err != nil {
+				return false, err
+			}
+		}
+	}
+	var updatedConv, beforeConv *InboxConv
+	if store != nil && preview != "" {
+		updatedConv, beforeConv, err = store.noteLatestTxLocked(tx, o.Conv, o.At, preview, "out:"+o.Ref)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if store != nil && updatedConv != nil {
+		if c := store.convs[o.Conv]; c != nil {
+			c.LastAt, c.Preview, c.LastMsgID = updatedConv.LastAt, updatedConv.Preview, updatedConv.LastMsgID
+			return larkPendingMaybeDiffers(beforeConv, c), nil
+		}
+	}
+	return false, nil
 }

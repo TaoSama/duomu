@@ -66,6 +66,7 @@ class Extension(PendingMessages):
         self.other_trigger_enabled = False
         self.defer_group = False
         self.ignored = False
+        self.show_recalled = False
         self.starting = False
         self.restoring = False  # kept credentials, Feishu not reached yet: 正在连接, not 未登录
 
@@ -145,6 +146,7 @@ class Extension(PendingMessages):
             self.working_reaction = params.get("working_reaction") or ""
             self.other_trigger = params.get("other_trigger") or ""
             self.other_trigger_enabled, self.defer_group = bool(params.get("other_trigger_enabled")), bool(params.get("defer_group"))
+            self.show_recalled = bool(params.get("show_recalled"))
             raw_watch = params.get("watch_reactions")
             self.watch_reactions = (
                 {str(k): int(v) for k, v in raw_watch.items() if k and isinstance(v, (int, float)) and int(v) >= 1}
@@ -159,6 +161,10 @@ class Extension(PendingMessages):
                 self.backend.other_trigger_enabled, self.backend.defer_group = self.other_trigger_enabled, self.defer_group
                 self.backend.watch_reactions = dict(self.watch_reactions)
                 self.backend.watch_reaction_scope = dict(self.watch_reaction_scope) if self.watch_reaction_scope else None
+                if hasattr(self.backend, "set_show_recalled"):
+                    self.backend.set_show_recalled(self.show_recalled)
+                else:
+                    self.backend.show_recalled = self.show_recalled
             return {}
         raise peer.Error("unknown_method", method)
 
@@ -396,6 +402,10 @@ class Extension(PendingMessages):
             backend.self_mention, backend.group_topics = self.self_mention, self.group_topics
             backend.watch_reactions = dict(self.watch_reactions)
             backend.watch_reaction_scope = dict(self.watch_reaction_scope) if self.watch_reaction_scope else None
+            if hasattr(backend, "set_show_recalled"):
+                backend.set_show_recalled(self.show_recalled)
+            else:
+                backend.show_recalled = self.show_recalled
             with self.mu:
                 self.backend = backend
             self.loaded.set()
@@ -450,7 +460,7 @@ class Extension(PendingMessages):
             import fake as fake_backend
 
             return fake_backend.Fake(U, self.region, self._save)
-        return lark.Feishu(U, self.region, self._save)
+        return lark.Feishu(U, self.region, self._save, data_dir=self.data)
 
     def _saved(self, stop):
         tries = 0
@@ -486,8 +496,21 @@ class Extension(PendingMessages):
             self.starting, self.restoring = False, False
         self.stop = threading.Event()
         threading.Thread(target=self._listen, args=(self.stop,), daemon=True).start()
+        threading.Thread(target=self._prune_recall_loop, args=(self.stop,), daemon=True).start()
         self.changed()
         self.wake_outbox()
+
+    def _prune_recall_loop(self, stop):
+        backend = self.backend
+        cache = getattr(backend, "recall_cache", None)
+        if cache is None:
+            return
+        interval = max(1, int(getattr(self, "recall_prune_interval", getattr(cache, "_prune_interval", 3600))))
+        while not stop.wait(interval):
+            try:
+                cache.prune()
+            except Exception as e:
+                log.warning("recall cache periodic prune: %s", e)
 
     def _listen(self, stop):
         try:

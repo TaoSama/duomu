@@ -153,6 +153,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		msgs = nil
 	}
 	msgs = s.inboxRecent(ctx, &c, msgs, outs).msgs
+	sanitizeHiddenRecalled(msgs)
 
 	// Prefer a live, non-blocked dedicated conversation worker; otherwise Collie Router.
 	target, via := routerName, "Collie"
@@ -314,7 +315,11 @@ func (s *Server) buildDraftPrompt(c InboxConv, msgs []InboxMsg, hint, tone, curr
 		if name == "" {
 			name = "对方"
 		}
-		line := fmt.Sprintf("- %s %s: %s", name, m.At.Local().Format("15:04"), clip(oneLine(m.Text), 400))
+		text := m.Text
+		if m.View != nil && m.View.Kind == "recalled" {
+			text = recalledFallbackText
+		}
+		line := fmt.Sprintf("- %s %s: %s", name, m.At.Local().Format("15:04"), clip(oneLine(text), 400))
 		if chars += len(line); chars > draftContextChars {
 			break
 		}

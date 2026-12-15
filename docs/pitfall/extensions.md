@@ -73,3 +73,10 @@ Collie 代发飞书前对正文、尾标和附件名称做高置信凭证匹配�
 执行方式「回表情」（`exec_mode: reaction`）只用于飞书个人号：命中后不唤醒 Router、不出草稿，直接复用收件箱的表情动作（`MInboxLarkAction`）给原消息加表情，`reaction_key` 留空时用「唤起与回复」的回应表情。它不是回复：按条执行、不写出箱记录，所以不能配合批和回复额度（保存时拒收，切到回表情会清掉，界面也隐藏这两项）。多条规则给同一条消息加同一个表情只发一次，靠 `ext_watch_hits` 里 `reaction:<表情>` 这一行占坑；「允许写入」关闭时只记一条跳过（`ext_watch_reaction.go`）。
 
 触发条件「按表情计数」（`filter_mode: reaction_count`）不走新消息入口，由 hub 通过 `channel.settings` 下发 `watch_reactions`（各表情最低总人数阈值）与 `watch_reaction_scope`（所有启用规则的保守会话范围并集）；扩展侧（`larkx`）只在阈值和范围满足时拉取表情明细并经 `channel.reaction` 上报，且带并发上限与短期去重（收到取消表情推送时清除对应推送去重键），不做权威裁决。hub 侧以 `ev.At`（点赞到达时间）做新鲜度检查、以 `message_at`（原消息创建时间）做 `CreatedAt` 闸门（建规则前的老消息不追溯），先跑显式忽略规则再校验总人数（`reaction_min_count`）及限定名单内至少人数（`reaction_reactor_min_count`，留空时沿用 `reaction_min_count`）；若目标回表情与监听表情相同且 `mine=true`（本人已点过）记跳过，真正命中时同样共用 `ext_watch_hits` 的 `(rule_id, msg_key)` 与 `reaction:<表情>` 去重锁，保证每条消息最多跟赞一次。
+
+## 撤回原文缓存与账号隔离
+
+- 「显示已撤回的消息」（`show_recalled`，默认关）开启后，撤回前原文只缓存在运行 `larkx` 那台电脑的 `data/recall_cache.sqlite3`（0600，最多 5000 条，最长 14 天，按当前账号隔离，登出或切账号清空）。
+- Hub 的 `ext_msgs`、会话预览（`ext_convs.preview`）、`list_chats` 和 `search_messages` 只能落库和暴露纯占位「撤回了一条消息」；缓存原文（`view.tone = "cached"`）只能在当前登录会话的详情、翻页和话题响应里临时合成。`history.py` 的内存窗口与 `topic_replies` 也只保存纯撤回标记，在 `_shown()` / `hydrate_recalled()` 时按当前开关、登录代次和 TTL 实时查询。
+- 缓存读写全部绑定单调递增的登录代次（`gen`），在缓存锁内拒绝未登录和过期代次请求，避免登出后尚未完成的发送或历史拉取把旧账号内容迟到写进新会话。
+- 缓存建目录或读写遇到的 `OSError` / `sqlite3.Error` 必须在缓存边界消化并降级为未命中或跳过写入，绝不能把飞书已确认的发送回执变成「可能已经发出」。

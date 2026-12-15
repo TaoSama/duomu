@@ -246,8 +246,43 @@ func (b *watchBatchRecord) flushReason(now time.Time) string {
 // watchFixedSend is a fixed direct reply persisted in the current transaction
 // and published only after it commits.
 type watchFixedSend struct {
-	out  *OutboxItem
-	text string
+	out         *OutboxItem
+	text        string
+	updatedConv *InboxConv
+	beforeConv  *InboxConv
+}
+
+// persistFixedWatchSendTx commits a fixed watch reply's outbox row, local
+// out:<ref> message row, and conversation preview in the same transaction as
+// the watch rule / batch commit so background retries never observe the outbox
+// row before its local message and preview exist.
+func (sp *Super) persistFixedWatchSendTx(tx *sql.Tx, o *OutboxItem, text string) (watchFixedSend, error) {
+	send := watchFixedSend{out: o, text: text}
+	if err := putOut(tx, o); err != nil {
+		return send, err
+	}
+	msg := InboxMsg{ID: "out:" + o.Ref, Conv: o.Conv, At: o.At, Mine: true, Text: o.Text, Ref: o.Ref}
+	added, err := putInboxMsg(tx, msg)
+	if err != nil {
+		return send, err
+	}
+	if added {
+		if err := trimInboxMsgs(tx, msg.Conv); err != nil {
+			return send, err
+		}
+	}
+	if sp.s != nil && sp.s.ext != nil {
+		store := sp.s.ext.store
+		store.mu.Lock()
+		updatedConv, beforeConv, nerr := store.noteLatestTxLocked(tx, o.Conv, o.At, inboxPreview(text, aiSender, false), "out:"+o.Ref)
+		store.mu.Unlock()
+		if nerr != nil {
+			return send, nerr
+		}
+		send.updatedConv = updatedConv
+		send.beforeConv = beforeConv
+	}
+	return send, nil
 }
 
 func (sp *Super) publishWatchFixedSends(sends []watchFixedSend) {
@@ -255,7 +290,7 @@ func (sp *Super) publishWatchFixedSends(sends []watchFixedSend) {
 		return
 	}
 	for _, send := range sends {
-		sp.s.ext.publishFixedWatchReply(send.out, send.text)
+		sp.s.ext.publishFixedWatchReply(send)
 	}
 }
 
@@ -379,10 +414,11 @@ func (sp *Super) flushWatchBatchTx(tx *sql.Tx, res *ingressEvalResult, staged ma
 			res.ruleUpdates[cp.ID] = cp
 		}
 	case latestItem.FixedReply != nil:
-		if err := putOut(tx, latestItem.FixedReply); err != nil {
+		send, err := sp.persistFixedWatchSendTx(tx, latestItem.FixedReply, cfg.FixedReply)
+		if err != nil {
 			return err
 		}
-		res.fixedSends = append(res.fixedSends, watchFixedSend{out: latestItem.FixedReply, text: cfg.FixedReply})
+		res.fixedSends = append(res.fixedSends, send)
 	case cfg.isFixedReply():
 		entry := sp.buildFixedReplyDraftEntryLocked(rule, latest, cfg, fmt.Sprintf("连发 %d 条合并为一次回复", len(items)), now)
 		if err := writeStateSeq(tx, sp.st.Seq); err != nil {

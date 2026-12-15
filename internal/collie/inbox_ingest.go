@@ -58,13 +58,40 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if m.ID == larkBotID && prev != nil && prev.Kind != "" && in.ChatKind != "" && in.ChatKind != prev.Kind {
 		return InboxConv{}, nil, nil
 	}
+	if in.View != nil && in.View.Kind == "recalled" {
+		in.Text = recalledFallbackText
+		in.Preview = recalledFallbackText
+		in.View = plainRecalledView()
+	}
 	if in.Updated {
+		if in.ID != "" && store.isRecalledLocked(id, in.ID) && (in.View == nil || in.View.Kind != "recalled") {
+			return InboxConv{}, nil, nil
+		}
+		if in.View != nil && in.View.Kind == "recalled" && in.ID != "" {
+			var err error
+			pendingMaybe, err = store.recordRecalledLocked(id, in.ID, in.At, in.SenderName, in.fromYou())
+			if err != nil {
+				return InboxConv{}, nil, fmt.Errorf("record recalled message: %w", err)
+			}
+			return InboxConv{}, nil, nil
+		}
 		if prev != nil && prev.On {
 			if err := store.updateMsgViewLocked(id, in.ID, in.Text, in.View); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("update message: %w", err)
 			}
 		}
 		return InboxConv{}, nil, nil
+	}
+	if in.ID != "" && store.isRecalledLocked(id, in.ID) {
+		in.Text = recalledFallbackText
+		in.Preview = recalledFallbackText
+		in.View = plainRecalledView()
+		in.Images = nil
+		in.Files = nil
+		in.Quote = ""
+		in.Context = nil
+		in.AtMe = false
+		in.Mention = false
 	}
 	c := inboxConversation(m, in, prev)
 	// The switch is about other people's messages: your own trigger word

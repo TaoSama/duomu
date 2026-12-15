@@ -95,7 +95,7 @@ class PushStream:
                         continue
                     if packet.sid:
                         await c.send_ack(ws, packet.sid)
-                    self._pool.submit(self._push, packet.cmd, packet.payload, packet, on_message, time.monotonic())
+                    self._pool.submit(self._push, packet.cmd, packet.payload, packet, on_message, time.monotonic(), c)
             finally:
                 beat.cancel()
 
@@ -121,19 +121,31 @@ class PushStream:
             log.warning("%d websocket frame(s) could not be read, last: %r", self._bad_frames, err)
             self._bad_frames, self._bad_warned = 0, time.time()
 
-    def _push(self, cmd, payload, packet, on_message, got=None):
+    def _push(self, cmd, payload, packet, on_message, got=None, client=None):
         """One pushed packet's messages to on_message, on a worker thread."""
         try:
+            if client is not None and self._get_client() is not client:
+                return
             if cmd == CMD_PUSH_MESSAGES:
                 for msg in self._messages(payload):
-                    self._deliver(msg, on_message, got)
+                    if client is not None and self._get_client() is not client:
+                        return
+                    try:
+                        self._deliver(msg, on_message, got, client=client)
+                    except TypeError:
+                        self._deliver(msg, on_message, got)
             elif cmd == CMD_PUSH_SID:
                 sids = list(dict.fromkeys(x for x in [packet.sid] + [str(n) for n in packet.compactedSids] if x))
-                pulled = (self._get_client().api("improto.PullPacketsBySidsRequest", {"sids": sids}) or {}).get("packets") or {}
+                pull_client = client if client is not None else self._get_client()
+                if pull_client is None:
+                    return
+                pulled = (pull_client.api("improto.PullPacketsBySidsRequest", {"sids": sids}) or {}).get("packets") or {}
+                if client is not None and self._get_client() is not client:
+                    return
                 for p in pulled.values():
                     pcmd = int(p.get("cmd") or 0)
                     if pcmd in (CMD_PUSH_MESSAGES, CMD_PUSH_REACTIONS, CMD_PUSH_DOC_FEED, READ_PUSH_CMD) or pcmd in CMD_PUSH_CALENDARS:
-                        self._push(pcmd, p.get("payload") or b"", None, on_message, got)
+                        self._push(pcmd, p.get("payload") or b"", None, on_message, got, client=client)
             elif cmd == CMD_PUSH_REACTIONS and self._on_reactions is not None:
                 notice = self.U.gateway.resolve_type(REACTION_PUSH).FromString(payload)
                 self._on_reactions(self.U.decoders.protobuf_to_dict(notice))

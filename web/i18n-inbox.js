@@ -305,6 +305,8 @@
     "im.fileUnavail": ["文件暂不可用", "File unavailable"],
     "im.videoUnavail": ["视频暂不可用", "Video unavailable"],
     "im.audioUnavail": ["语音暂不可用", "Audio unavailable"],
+    "im.recalledSuffix": ["（已撤回）", " (recalled)"],
+    "im.recalledFallback": ["撤回了一条消息", "Message recalled"],
     "im.updatedAt": ["更新于 {time}", "Updated {time}"],
     "im.link": ["链接", "Link"],
     "im.useFeishu": ["需在飞书中操作", "Open in Feishu"],

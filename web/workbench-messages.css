@@ -138,8 +138,8 @@
 .wb-messages-page .conv-msgs { padding-block: 24px calc(32px + var(--inbox-history-tail, 0px)); }
 .wb-messages-page .conv-msg .conv-body:not(:has(> .conv-bubble.bare)) { max-width: min(66%, 560px); }
 .wb-messages-page .conv-msg .meta { padding-inline: 0; }
-.wb-messages-page .conv-msg.them .conv-bubble:not(.bare) { padding: 2px 0; background: transparent; }
-.wb-messages-page .conv-msg.me .conv-bubble:not(.bare) {
+.wb-messages-page .conv-msg.them .conv-bubble:not(.bare):not(.recalled) { padding: 2px 0; background: transparent; }
+.wb-messages-page .conv-msg.me .conv-bubble:not(.bare):not(.recalled) {
   border-radius: calc(12px * var(--round));
   background: color-mix(in srgb, var(--wb-accent) 7%, var(--bg));
 }

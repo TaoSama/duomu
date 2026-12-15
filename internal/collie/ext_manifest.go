@@ -202,6 +202,9 @@ type ExtConfigProp struct {
 	// hiding it from the generic extension settings form, because a dedicated
 	// settings page owns it.
 	UIHidden bool `json:"x-ui-hidden,omitempty"`
+	// After places this field immediately after the named sibling property in
+	// the extension settings form instead of relying on JSON map sort order.
+	After string `json:"x-after,omitempty"`
 }
 
 // collies: the switch is Collie's own, not the program's.

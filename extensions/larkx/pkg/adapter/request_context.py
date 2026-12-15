@@ -1,4 +1,5 @@
 """Source reads and inbound media recovery for Feishu messages."""
+import inspect
 import logging
 import time
 
@@ -152,10 +153,11 @@ def _download_own_media(adapter, msg, out):
     return seen, remaining
 
 
-def enrich(adapter, msg, out, media_state=None):
+def enrich(adapter, msg, out, media_state=None, *, client=None, inbox=None, native=None, cache_gen=None):
     """Recover a complete quote and same-topic history without losing the push on failure."""
     try:
-        _enrich(adapter, msg, out, media_state)
+        _enrich(adapter, msg, out, media_state,
+                client=client, inbox=inbox, native=native, cache_gen=cache_gen)
     except Exception as exc:
         # The read succeeded but the rows are not the expected structure.
         # Quick dedup already marked this message, so aborting normalize here
@@ -166,11 +168,38 @@ def enrich(adapter, msg, out, media_state=None):
                    str(msg.get("msg_id") or ""), type(exc).__name__)
 
 
-def _enrich(adapter, msg, out, media_state=None):
+def _same_session(adapter, client, cache_gen):
+    cur = getattr(adapter, "client", None)
+    if cur is not client:
+        return False
+    if client is not None and cache_gen is not None and hasattr(adapter, "_session_cache_gen"):
+        return adapter._session_cache_gen(client) == cache_gen
+    return True
+
+
+def _call_bound(fn, *args, **kwargs):
+    params = inspect.signature(fn).parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(*args, **kwargs)
+    return fn(*args, **{k: v for k, v in kwargs.items() if k in params})
+
+
+def _enrich(adapter, msg, out, media_state=None, *, client=None, inbox=None, native=None, cache_gen=None):
     deferred = adapter.defer_group and msg.get("chat_type") != CHAT_P2P
     if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
         return
     if is_stale(msg):
+        return
+
+    if client is None:
+        client = getattr(adapter, "client", None)
+    if inbox is None:
+        inbox = adapter.history
+    if native is None:
+        native = adapter.native_inbox
+    if cache_gen is None and client is not None and hasattr(adapter, "_session_cache_gen"):
+        cache_gen = adapter._session_cache_gen(client)
+    if not _same_session(adapter, client, cache_gen):
         return
 
     chat = str(msg.get("chat_id") or "")
@@ -181,20 +210,30 @@ def _enrich(adapter, msg, out, media_state=None):
     quoted = None
     if root and root != mid and adapter.group_topics:
         try:
-            rows = adapter.native_inbox.comments(chat, str(out.get("thread_id") or "") or root, root)
+            rows = _call_bound(native.comments, chat, str(out.get("thread_id") or "") or root, root,
+                               client=client, history=inbox, cache_gen=cache_gen)
         except Exception as exc:
             log.warning("request topic context %s: %s", mid, exc)
         else:
+            if not _same_session(adapter, client, cache_gen):
+                return
             quoted = next((row for row in rows if str(row.get("id") or "") == parent), None) if parent else None
 
     if parent and quoted is None:
+        if not _same_session(adapter, client, cache_gen):
+            return
         try:
-            raw = adapter.native_inbox.message(chat, parent)
-            quoted = next(iter(adapter.history.render_rows(chat, [raw])), None)
+            raw = _call_bound(native.message, chat, parent, client=client)
+            if not _same_session(adapter, client, cache_gen):
+                return
+            quoted = next(iter(_call_bound(inbox.render_rows, chat, [raw],
+                                           resolve_recalled=False, cache_gen=cache_gen)), None)
         except Exception as exc:
             log.warning("request quote %s: %s", mid, exc)
 
-    if quoted and not out.get("quote") and _row_text(quoted):
+    if not _same_session(adapter, client, cache_gen):
+        return
+    if quoted and (quoted.get("view") or {}).get("kind") != "recalled" and not out.get("quote") and _row_text(quoted):
         out["quote"] = _row_text(quoted)
     context = _context_rows(rows, mid, parent if out.get("quote") else "")
     if context:

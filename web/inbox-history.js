@@ -250,6 +250,23 @@
       const key = local || sourceAliases.get(native) || native;
       if (!key) continue;
       const previous = messages.get(key);
+      const prevRecalled = previous?.view?.kind === "recalled";
+      const nextRecalled = m?.view?.kind === "recalled";
+      if (prevRecalled && !nextRecalled) {
+        if (local && !outboxKey(previous)) {
+          messages.set(key, { ...previous, ref: m.ref || previous.ref, source_id: previous.source_id || m.source_id || previous.id });
+        }
+        continue;
+      }
+      if (nextRecalled && !prevRecalled) {
+        if (local && previous?.source_id && !m.source_id) messages.set(key, { ...m, source_id: previous.source_id });
+        else if (!local && previous && outboxKey(previous)) {
+          messages.set(key, { ...m, ref: previous.ref, source_id: m.source_id || m.id });
+        } else {
+          messages.set(key, m);
+        }
+        continue;
+      }
       // Keep the source alias when the raw send rolls out of the newest window.
       if (local && previous?.source_id && !m.source_id) messages.set(key, { ...m, source_id: previous.source_id });
       else if (local || !outboxKey(previous || {})) messages.set(key, m);

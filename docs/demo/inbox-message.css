@@ -656,6 +656,18 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 button.lark-message-quote:hover { text-decoration: underline; }
+.conv-msg .conv-bubble.recalled {
+  background: color-mix(in srgb, var(--danger) 9%, var(--bg));
+  border: var(--bw) solid color-mix(in srgb, var(--danger) 28%, var(--line));
+  color: var(--t-secondary);
+}
+:root[data-theme="dark"] .conv-msg .conv-bubble.recalled {
+  background: color-mix(in srgb, var(--danger) 13%, var(--bg));
+  border-color: color-mix(in srgb, var(--danger) 36%, var(--line));
+}
+.conv-msg .conv-bubble.recalled.recalled-plain { color: var(--t-meta); }
+.im-recalled { white-space: pre-wrap; overflow-wrap: anywhere; }
+.im-recalled-tag { color: var(--danger); font-size: var(--fs-meta); font-weight: var(--fw-medium); }
 .conv-msg.me:has(.lark-message-receipt) { padding-inline-end: 18px; }
 .conv-bubble:has(> .lark-message-receipt) { position: relative; }
 .lark-message-receipt {

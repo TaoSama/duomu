@@ -136,6 +136,11 @@ class Inbox:
                 if key[1] == chat:
                     del self.reads[key]
 
+    def clear_cache(self):
+        with self.lock:
+            self.read_generation += 1
+            self.reads.clear()
+
     def _cached(self, key, read):
         with self.lock:
             hit = self.reads.get(key)
@@ -155,20 +160,26 @@ class Inbox:
 
     def recent(self, chat, before=""):
         adapter = self.adapter
-        require_client(adapter)
+        client, history, cache_gen = self._snapshot_session()
         if not raw_id(chat):
-            return {"messages": adapter.history.recent(chat)}
+            messages = history.recent(chat)
+            self._check_session(client, cache_gen)
+            return {"messages": messages}
         if before:
-            messages, history, _ = adapter.history.page(chat, before)
-            self.enrich_reactions(chat, messages)
-            return {"messages": messages, "history": history}
+            messages, hist_meta, _ = history.page(chat, before)
+            self._check_session(client, cache_gen)
+            self.enrich_reactions(chat, messages, client=client)
+            self._check_session(client, cache_gen)
+            return {"messages": messages, "history": hist_meta}
         emojis = READ_POOL.submit(adapter.emojis)
         mru = READ_POOL.submit(self._recent_emoji)
         try:
-            messages, history, topic_mode = adapter.history.page(chat)
-            self.enrich_reactions(chat, messages)
-            return {"messages": messages, "history": history,
-                    "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}
+            messages, hist_meta, topic_mode = history.page(chat)
+            self._check_session(client, cache_gen)
+            self.enrich_reactions(chat, messages, client=client)
+            catalog = self.emoji_catalog(emojis.result(), mru.result(), topic_mode)
+            self._check_session(client, cache_gen)
+            return {"messages": messages, "history": hist_meta, "lark": catalog}
         except Exception:
             emojis.cancel()
             mru.cancel()
@@ -198,14 +209,51 @@ class Inbox:
             self.mru = (time.monotonic() + RECENT_EMOJI_TTL, keys)
             return list(keys)
 
-    def enrich_reactions(self, chat, messages):
+    def _snapshot_session(self, client=None, history=None, cache_gen=None):
+        mu = getattr(self.adapter, "_mu", None)
+        if mu is not None:
+            with mu:
+                cur = self.adapter.client
+                if cur is None:
+                    raise peer.Error("not_signed_in", "飞书尚未登录")
+                if client is None:
+                    client = cur
+                elif cur is not client:
+                    raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开话题")
+                if history is None:
+                    history = self.adapter.history
+                if cache_gen is None and hasattr(self.adapter, "_session_cache_gen"):
+                    cache_gen = getattr(self.adapter, "_cache_gen", None)
+                return client, history, cache_gen
+        cur = require_client(self.adapter)
+        if client is None:
+            client = cur
+        elif cur is not client:
+            raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开话题")
+        if history is None:
+            history = self.adapter.history
+        if cache_gen is None and hasattr(self.adapter, "_session_cache_gen"):
+            cache_gen = self.adapter._session_cache_gen(client)
+        return client, history, cache_gen
+
+    def _check_session(self, client, cache_gen=None):
+        if self.adapter.client is not client:
+            raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开话题")
+        if cache_gen is not None and hasattr(self.adapter, "_session_cache_gen"):
+            if self.adapter._session_cache_gen(client) != cache_gen:
+                raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开话题")
+
+    def enrich_reactions(self, chat, messages, *, client=None):
         by_id = {row["id"]: row for row in messages if raw_id(row["id"])
                  and (row.get("view") or {}).get("kind") not in ("system", "recalled")}
         ids = sorted(by_id)
         for i in range(0, len(ids), REACTION_BATCH):
             batch = ids[i:i + REACTION_BATCH]
             try:
-                rows = self._cached(("reactions", chat, tuple(batch)), lambda: self._reactions(chat, batch))
+                rows = self._cached(("reactions", chat, tuple(batch)),
+                                    lambda batch=batch: self._reactions(chat, batch, client=client))
+                if client is not None:
+                    self._check_session(client)
                 for mid, reactions in rows.items():
                     by_id[mid]["reactions"] = reactions
             except peer.Error:
@@ -213,11 +261,14 @@ class Inbox:
             except Exception as e:
                 log.warning("reactions in %s: %s", chat, e)
 
-    def _reactions(self, chat, ids):
+    def _reactions(self, chat, ids, *, client=None):
         adapter = self.adapter
-        response = require_client(adapter).api("reactions.PullReactionsRequest", {
+        c = client if client is not None else require_client(adapter)
+        response = c.api("reactions.PullReactionsRequest", {
             "messageIds": ids, "fetchUsers": True, "fetchChatters": True,
         }) or {}
+        if client is not None:
+            self._check_session(client)
         if response.get("status"):
             raise ValueError("飞书未能返回表情回应")
         own = {}
@@ -260,10 +311,11 @@ class Inbox:
         adapter.cache_chat_profiles(chat, (uid for uid in users if uid != adapter.me and not names.peek("user:" + uid)))
         return {uid: ("你" if uid == adapter.me else names.peek("user:" + uid)) for uid in users}
 
-    def message(self, chat, mid):
+    def message(self, chat, mid, *, client=None):
         if not raw_id(chat) or not raw_id(mid):
             raise ValueError("无效的飞书消息")
-        reply = require_client(self.adapter).api("messages.PullMessagesByIdsRequest", {"messageIds": [mid]}) or {}
+        c = client if client is not None else require_client(self.adapter)
+        reply = c.api("messages.PullMessagesByIdsRequest", {"messageIds": [mid]}) or {}
         raw = (reply.get("messages") or {}).get(mid)
         M = self.adapter.U.L.entities.Message
         if (not raw or str(raw.get("id") or "") != mid or not _matches_chat(raw, chat)
@@ -271,10 +323,11 @@ class Inbox:
             raise ValueError("该消息不可操作或不属于当前会话")
         return raw
 
-    def topic(self, chat, tid, mid=""):
+    def topic(self, chat, tid, mid="", *, client=None):
         if not raw_id(chat) or not raw_id(tid):
             raise ValueError("无效的飞书话题")
-        reply = require_client(self.adapter).api("thread.PullThreadsByIDsRequest", {
+        c = client if client is not None else require_client(self.adapter)
+        reply = c.api("thread.PullThreadsByIDsRequest", {
             "threadIds": [tid], "lastMessageCount": TOPIC_PREVIEW_REPLIES,
         }) or {}
         topic = (reply.get("threads") or {}).get(tid)
@@ -285,15 +338,15 @@ class Inbox:
             raise ValueError("飞书话题与所选消息不一致")
         return root, topic, reply
 
-    def comments(self, chat, tid, mid):
-        root, topic, reply = self.topic(chat, tid, mid)
-        history = self.adapter.history
+    def comments(self, chat, tid, mid, *, client=None, history=None, cache_gen=None):
+        client, history, cache_gen = self._snapshot_session(client=client, history=history, cache_gen=cache_gen)
+        root, topic, reply = self.topic(chat, tid, mid, client=client)
         rows = history.thread_rows(chat, reply, self.adapter.me)
         start = _count(topic.get("messageStartPosition"))
         last = _count(topic.get("lastVisibleMessagePosition", topic.get("lastMessagePosition")))
         positions = list(range(max(start, last - TOPIC_WINDOW + 1), last + 1))
         if positions and (_count(topic.get("replyCount")) or last > start):
-            response = require_client(self.adapter).api("thread.PullThreadMessagesByPositionsRequest", {
+            response = client.api("thread.PullThreadMessagesByPositionsRequest", {
                 "threadId": tid, "positions": positions, "channelId": chat, "channelType": 1,
             }) or {}
             if "status" in response and response["status"]:
@@ -306,12 +359,15 @@ class Inbox:
                         rows[rid] = {**raw, "_root": root, "_thread": tid,
                                      "_inbox_position": history.inbox_position("r:" + tid, position, raw)}
         if root not in rows:
-            raw = self.message(chat, root)
+            raw = self.message(chat, root, client=client)
             setting = (reply.get("settings") or {}).get(tid) or {}
             rows[root] = history.topic_root(raw, tid, root, topic, setting)
+        self._check_session(client, cache_gen)
         rows[root]["_comment_boundary"] = history.read_boundary(topic, "r:" + tid, self.adapter.me)
-        messages = history.render_rows(chat, rows.values())
-        self.enrich_reactions(chat, messages)
+        messages = history.render_rows(chat, rows.values(), resolve_recalled=False, cache_gen=cache_gen)
+        self._check_session(client, cache_gen)
+        self.enrich_reactions(chat, messages, client=client)
+        self._check_session(client, cache_gen)
         return messages
 
     def action(self, params):
@@ -323,12 +379,21 @@ class Inbox:
         if action == "recall":
             return self.recall(chat, mid)
         if action == "topic":
+            client, history, cache_gen = self._snapshot_session()
             if not tid and mid:
-                raw = self.message(chat, mid)
+                raw = self.message(chat, mid, client=client)
+                self._check_session(client, cache_gen)
                 tid = raw_id(raw.get("threadId"))
                 if not tid:
                     raise ValueError("这条消息还没有可打开的话题")
-            return {"messages": self._cached(("comments", chat, tid, mid), lambda: self.comments(chat, tid, mid))}
+            messages = self._cached(
+                ("comments", chat, tid, mid),
+                lambda: self.comments(chat, tid, mid, client=client, history=history, cache_gen=cache_gen),
+            )
+            self._check_session(client, cache_gen)
+            hydrated = history.hydrate_recalled(messages)
+            self._check_session(client, cache_gen)
+            return {"messages": hydrated}
         if action == "reaction":
             self.message(chat, mid)
             try:
@@ -372,6 +437,7 @@ class Inbox:
             raise ValueError("消息尚未从飞书回读，暂时无法撤回")
         adapter = self.adapter
         client = require_client(adapter)
+        cache_gen = adapter._session_cache_gen(client) if hasattr(adapter, "_session_cache_gen") else None
         owner = str(client.auth.user_id or "")
         history = adapter.history
         key = (chat, mid)
@@ -397,6 +463,11 @@ class Inbox:
                 raise ValueError("这条飞书消息暂不可撤回")
             if adapter.client is not client:
                 raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
+            if hasattr(adapter, "cache_raw_for_recall"):
+                try:
+                    adapter.cache_raw_for_recall(chat, mid, raw, gen=cache_gen)
+                except Exception as e:
+                    log.debug("recall pre-cache %s: %s", mid, e)
             try:
                 _request(adapter, "messages.DeleteMessageRequest", {"id": mid},
                          uncertain_message=UNCERTAIN_RECALL, client=client)

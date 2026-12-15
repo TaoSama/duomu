@@ -308,6 +308,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 			h.cat[id] = beforeManifest
 		}
 	}
+	beforeShowRecalled := id == larkxID && before.Config[larkShowRecalledKey] == true
 	change(&x)
 	x = h.pinLocked(x)
 	if upgrade {
@@ -350,6 +351,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 	h.sets[id] = x
 	h.saveSetsLocked()
 	pendingSwitched := id == larkxID && h.refreshLarkPendingLocked()
+	showRecalledChanged := id == larkxID && (x.Config[larkShowRecalledKey] == true) != beforeShowRecalled
 	old := h.runs[id]
 	if old != nil && (!x.Enabled || x.Machine != before.Machine || x.Proxy != before.Proxy || x.MemoryLimitMB != before.MemoryLimitMB || restart || !sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
 		delete(h.runs, id)
@@ -370,7 +372,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 	if x.Enabled && h.runs[id] == nil && h.ctx != nil {
 		h.startLocked(m, x)
 	}
-	if id == larkBotID && x.Enabled != before.Enabled && h.runs[larkxID] != nil {
+	if ((id == larkBotID && x.Enabled != before.Enabled) || showRecalledChanged) && h.runs[larkxID] != nil {
 		h.runs[larkxID].triggerSettingsPush()
 	}
 	if id == featureUsage && h.s != nil && !sameJSON(x.Config, before.Config) {
@@ -666,6 +668,7 @@ func (r *extRun) sendSettings(ctx context.Context) {
 		if r.h.sp != nil {
 			args.WatchReactions, args.WatchReactionScope = r.h.sp.watchReactionSettings(r.man.ID)
 		}
+		args.ShowRecalled = r.h.larkShowRecalled()
 	}
 	if err := r.call(ctx, extproto.MChannelSettings, args, nil); err != nil {
 		log.Printf("ext %s: settings: %v", r.man.ID, err)
@@ -744,7 +747,10 @@ func (r *extRun) event(name string, params json.RawMessage) {
 				r.h.flushPendingWorking()
 			}()
 		} else if st.State == extRunning && reattached {
-			go r.refreshStatus(context.Background())
+			go func() {
+				r.refreshStatus(context.Background())
+				r.sendSettings(context.Background())
+			}()
 		}
 	case extproto.EChanged:
 		var c extproto.Changed

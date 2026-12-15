@@ -66,13 +66,37 @@ func (st *extStore) putOutIf(o *OutboxItem, from ...string) error {
 }
 
 func (st *extStore) putOutIfChanged(o *OutboxItem, from ...string) (bool, error) {
-	b, err := json.Marshal(o)
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	tx, err := st.db.Begin()
+	if err != nil {
+		log.Printf("ext: save send tx: %v", err)
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	recalled := o.Conv != "" && o.MessageID != "" && isRecalledDB(tx, o.Conv, o.MessageID)
+	saved := *o
+	if recalled {
+		saved.Text = ""
+		saved.Footer = ""
+		saved.Feedback = nil
+		saved.MalformedFeedback = nil
+	}
+	b, err := json.Marshal(&saved)
 	if err != nil {
 		log.Printf("ext: save send: %v", err)
 		return false, err
 	}
-	res, err := st.db.Exec(`UPDATE ext_outbox SET state = ?, data = ? WHERE ref = ? AND state IN (?`+strings.Repeat(",?", len(from)-1)+`)`,
-		append([]any{o.State, string(b), o.Ref}, toAny(from)...)...)
+	res, err := tx.Exec(`UPDATE ext_outbox SET state = ?, data = ? WHERE ref = ? AND state IN (?`+strings.Repeat(",?", len(from)-1)+`)`,
+		append([]any{saved.State, string(b), saved.Ref}, toAny(from)...)...)
 	if err != nil {
 		log.Printf("ext: save send: %v", err)
 		return false, err
@@ -82,7 +106,53 @@ func (st *extStore) putOutIfChanged(o *OutboxItem, from ...string) (bool, error)
 		log.Printf("ext: save send rows: %v", err)
 		return false, err
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+	if saved.Conv != "" && saved.MessageID != "" {
+		if err := stampMsgSourceIDDB(tx, saved.Conv, "out:"+saved.Ref, saved.MessageID); err != nil {
+			log.Printf("ext: stamp outbox source_id: %v", err)
+			return false, err
+		}
+	}
+	var prev *InboxConv
+	var prevSnapshot *InboxConv
+	var newPreview string
+	if recalled {
+		outID := "out:" + saved.Ref
+		if err := updateMsgViewDB(tx, saved.Conv, outID, recalledFallbackText, plainRecalledView()); err != nil {
+			log.Printf("ext: scrub recalled outbox msg: %v", err)
+			return false, err
+		}
+		if prev = st.convs[saved.Conv]; prev != nil && (prev.LastMsgID == outID || prev.LastMsgID == saved.MessageID) {
+			cp := *prev
+			prevSnapshot = &cp
+			if line := inboxPreview(recalledFallbackText, "", true); line != "" && prev.Preview != line {
+				updated := *prev
+				updated.Preview = line
+				if err := putInboxConv(tx, &updated); err != nil {
+					log.Printf("ext: scrub recalled outbox preview: %v", err)
+					return false, err
+				}
+				newPreview = line
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("ext: commit send: %v", err)
+		return false, err
+	}
+	if recalled {
+		o.Text = ""
+		o.Footer = ""
+		o.Feedback = nil
+		o.MalformedFeedback = nil
+		if prev != nil && newPreview != "" {
+			prev.Preview = newPreview
+			notify = larkPendingMaybeDiffers(prevSnapshot, prev)
+		}
+	}
+	return true, nil
 }
 
 func toAny(ss []string) []any {
@@ -102,9 +172,19 @@ func (e outboxCommitError) Unwrap() error { return e.err }
 
 // Recheck the anchor under the scheduler lock before publishing a send.
 func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) error {
+	return h.saveThreadReplyWithMsg(o, thread, anchored, nil, "")
+}
+
+func (h *extHost) saveThreadReplyWithMsg(o *OutboxItem, thread string, anchored bool, msg *InboxMsg, preview string) error {
 	if !anchored && o.WatchRuleID == "" {
-		return h.store.putOut(o)
+		return h.store.putOutWithMsgAndPreview(o, msg, preview)
 	}
+	var notifyPending bool
+	defer func() {
+		if notifyPending {
+			h.store.notifyPending()
+		}
+	}()
 	h.sp.mu.Lock()
 	defer h.sp.mu.Unlock()
 	if anchored {
@@ -116,18 +196,29 @@ func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) e
 			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
 		}
 	}
-	return h.sp.putWatchReplyOutLocked(o)
+	var err error
+	notifyPending, err = h.sp.putWatchReplyOutWithMsgLocked(o, h.store, msg, preview)
+	return err
 }
 
-// saveThreadReplyWithWake commits the outbox row and optional wake-on timer in
-// a single SQLite transaction before publishing the timer or starting async send.
-func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored bool, wakePlan *replyWakePlan, wakeOwner string) (*Timer, error) {
+// saveThreadReplyWithWake commits the outbox row, local message row, preview,
+// and optional wake-on timer in a single SQLite transaction before publishing
+// the timer or starting async send.
+func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored bool, wakePlan *replyWakePlan, wakeOwner string, msg *InboxMsg, preview string) (*Timer, error) {
 	if wakePlan == nil {
-		return nil, h.saveThreadReply(o, thread, anchored)
+		return nil, h.saveThreadReplyWithMsg(o, thread, anchored, msg, preview)
 	}
+	var notifyPending bool
+	defer func() {
+		if notifyPending {
+			h.store.notifyPending()
+		}
+	}()
 	sp := h.sp
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	h.store.mu.Lock()
+	defer h.store.mu.Unlock()
 	if anchored {
 		t, err := sp.deliveryTriggerLocked(o.Trigger)
 		if err != nil {
@@ -176,6 +267,24 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 		sp.st.Seq = prevSeq
 		return nil, outboxCommitError{err}
 	}
+	if msg != nil {
+		added, err := putInboxMsg(tx, *msg)
+		if err != nil {
+			sp.st.Seq = prevSeq
+			return nil, outboxCommitError{err}
+		}
+		if added {
+			if err := trimInboxMsgs(tx, msg.Conv); err != nil {
+				sp.st.Seq = prevSeq
+				return nil, outboxCommitError{err}
+			}
+		}
+	}
+	updatedConv, beforeConv, err := h.store.noteLatestTxLocked(tx, o.Conv, o.At, preview, "out:"+o.Ref)
+	if err != nil {
+		sp.st.Seq = prevSeq
+		return nil, outboxCommitError{err}
+	}
 	if err := writeStateSeq(tx, sp.st.Seq); err != nil {
 		sp.st.Seq = prevSeq
 		return nil, outboxCommitError{err}
@@ -187,6 +296,12 @@ func (h *extHost) saveThreadReplyWithWake(o *OutboxItem, thread string, anchored
 	if err := tx.Commit(); err != nil {
 		sp.st.Seq = prevSeq
 		return nil, outboxCommitError{err}
+	}
+	if updatedConv != nil {
+		if c := h.store.convs[o.Conv]; c != nil {
+			c.LastAt, c.Preview, c.LastMsgID = updatedConv.LastAt, updatedConv.Preview, updatedConv.LastMsgID
+			notifyPending = larkPendingMaybeDiffers(beforeConv, c)
+		}
 	}
 	sp.st.Timers = append(sp.st.Timers, tm)
 	sp.changed()

@@ -2214,13 +2214,14 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 			}
 			if cfg.isFixedReply() {
 				if effectiveMode == watchReplyModeAuto {
-					if err := putOut(tx, fixedAutoSend); err != nil {
+					send, err := sp.persistFixedWatchSendTx(tx, fixedAutoSend, cfg.FixedReply)
+					if err != nil {
 						log.Printf("watch %s: persist fixed auto reply for %s: %v", cp.ID, ev.MsgKey, err)
 						rollback()
 						sp.recordWatchSemanticOutcome(cp.ID, ev.MsgKey, watchVerdictError, watchFixedReplyFailurePrefix+err.Error(), result.LatencyMs, ev, now)
 						return
 					}
-					res.fixedSends = append(res.fixedSends, watchFixedSend{out: fixedAutoSend, text: cfg.FixedReply})
+					res.fixedSends = append(res.fixedSends, send)
 				} else {
 					entry := sp.buildFixedReplyDraftEntryLocked(*cp, ev, cfg, summaryNote, now)
 					if err := writeStateSeq(tx, sp.st.Seq); err != nil {

@@ -572,8 +572,7 @@ func TestLarkxFake(t *testing.T) {
 	}
 
 	// Read state: Feishu's counts stand over Collie's;
-	// what you read here stays read, and is marked read in Feishu once
-	// read-back is on (a switch of Collie's: the program keeps running).
+	// read-back is on by default for larkx (a switch of Collie's: toggling keeps the program running).
 	waitFor(t, "@-mentioned in the group", func() bool { c, _ := h.store.conv("larkx:c_group"); return c.AtMe && c.Unread == 1 })
 	r.syncRead(ctx)
 	dm, _ := h.store.conv("larkx:c_dm")
@@ -586,12 +585,27 @@ func TestLarkxFake(t *testing.T) {
 	if len(readMarked) != 1 || len(readFailed) != 0 {
 		t.Fatal("read in Collie")
 	}
-	r.syncRead(ctx)
-	if dm, _ = h.store.conv("larkx:c_dm"); dm.Unread != 0 || dm.AppUnread != 3 {
-		t.Fatalf("read here, Feishu not told: %+v", dm)
+	waitFor(t, "marked read in Feishu by default", func() bool {
+		b, _ := os.ReadFile(readLog)
+		c, _ := h.store.conv("larkx:c_dm")
+		return strings.Contains(string(b), "c_dm") && c.AppUnread == 0 && c.ReadBase == 0
+	})
+	if _, err := h.configure("larkx", func(x *ExtSetting) { x.Config = map[string]any{"region": "feishu", "read_back": false} }); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(readLog); err == nil {
-		t.Fatal("read-back is off by default")
+	if h.run("larkx") != r {
+		t.Fatal("read-back is Collie's switch: no restart")
+	}
+	readMarked, readFailed = h.readConvs([]string{"larkx:c_group"})
+	if len(readMarked) != 1 || len(readFailed) != 0 {
+		t.Fatal("read group in Collie")
+	}
+	r.syncRead(ctx)
+	if grp, _ = h.store.conv("larkx:c_group"); grp.Unread != 0 || grp.AppUnread != 2 {
+		t.Fatalf("read here with read_back=false, Feishu not told: %+v", grp)
+	}
+	if b, _ := os.ReadFile(readLog); strings.Contains(string(b), "c_group") {
+		t.Fatalf("read-back=false must not sync c_group to Feishu: %s", string(b))
 	}
 	if _, err := h.configure("larkx", func(x *ExtSetting) { x.Config = map[string]any{"region": "feishu", "read_back": true} }); err != nil {
 		t.Fatal(err)
@@ -599,11 +613,11 @@ func TestLarkxFake(t *testing.T) {
 	if h.run("larkx") != r {
 		t.Fatal("read-back is Collie's switch: no restart")
 	}
-	h.readConvs([]string{"larkx:c_dm"})
-	waitFor(t, "marked read in Feishu", func() bool {
+	h.readConvs([]string{"larkx:c_group"})
+	waitFor(t, "group marked read in Feishu after re-enabling read_back", func() bool {
 		b, _ := os.ReadFile(readLog)
-		c, _ := h.store.conv("larkx:c_dm")
-		return strings.Contains(string(b), "c_dm") && c.AppUnread == 0 && c.ReadBase == 0
+		c, _ := h.store.conv("larkx:c_group")
+		return strings.Contains(string(b), "c_group") && c.AppUnread == 0 && c.ReadBase == 0
 	})
 
 	request := sp.Ingest(larkSource, "ext:larkx:c_inbox", "owner", "改时间", "", "worker", "8005")

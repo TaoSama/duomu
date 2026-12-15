@@ -11,6 +11,7 @@ import time
 import inbox_example
 import lark
 import peer
+import recall_cache
 import richtext
 
 ME = "u_me"
@@ -36,6 +37,8 @@ class Fake:
         self.wake = threading.Event()
         self.trigger = ""
         self.ignored = False
+        self.show_recalled = False
+        self._recalled_originals = {}
         self.marked = set()
         self.history = self
         self.lock = threading.RLock()
@@ -128,7 +131,20 @@ class Fake:
 
     def recent(self, chat):
         with self.lock:
-            return copy.deepcopy([m for m in self.inbox if m["chat_id"] == chat])
+            rows = copy.deepcopy([m for m in self.inbox if m["chat_id"] == chat])
+            for m in rows:
+                if (m.get("view") or {}).get("kind") == "recalled":
+                    orig = self._recalled_originals.get(m["id"])
+                    if self.show_recalled and orig:
+                        kind, text = orig
+                        label = text + recall_cache.RECALLED_SUFFIX
+                        m["text"] = label
+                        m["preview"] = recall_cache.RECALLED_TEXT
+                        m["view"] = recall_cache.recalled_view(text, kind)
+                    else:
+                        m["text"] = m["preview"] = recall_cache.RECALLED_TEXT
+                        m["view"] = recall_cache.recalled_view()
+            return rows
 
     def emoji_picker(self):
         return {"emoji": [{"key": k, "label": v} for k, v in EMOJI.items()],
@@ -182,6 +198,8 @@ class Fake:
                     raise lark.NotSent("只能撤回本人发送的飞书消息")
                 if (msg.get("view") or {}).get("kind") != "recalled" and not msg.get("can_recall"):
                     raise lark.NotSent("这条飞书消息暂不可撤回")
+                if (msg.get("view") or {}).get("kind") != "recalled" and self.show_recalled and msg.get("text"):
+                    self._recalled_originals[msg["id"]] = ("text", msg["text"])
                 text = "撤回了一条消息"
                 msg.update(text=text, preview=text, view={"kind": "recalled", "nodes": [{"kind": "text", "text": text}]})
                 msg.pop("can_recall", None)

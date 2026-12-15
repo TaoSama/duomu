@@ -961,7 +961,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       personal_tone: { type: "string", title: "个人口吻", description: "AI 帮回草稿和代你起草飞书消息时参考的个人表达习惯，留空则不额外约束。", default: "", "x-multiline": true, "x-placeholder": "例如：简短直接、少用感叹号、熟人偏口语…" },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true, "x-ui-hidden": true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
-      read_back: { type: "boolean", title: "在 Duomu 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。", default: false, "x-read-back": true },
+      read_back: { type: "boolean", title: "在 Duomu 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Duomu。", default: true, "x-read-back": true },
+      show_recalled: { type: "boolean", title: "显示已撤回的消息", description: "开启后，扩展在本地缓存撤回前的消息内容，被撤回后仍在原位置显示「原消息内容（已撤回）」（图片和文件显示摘要，未缓存到原文的显示「撤回了一条消息」）。关闭后只显示「撤回了一条消息」。", default: false, "x-collie-only": true, "x-after": "read_back" },
       doc_read_back: { type: "boolean", title: "允许同步飞书文档通知已读", description: "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Duomu。", default: true },
       hide_muted: { type: "boolean", title: "免打扰的会话不显示", description: "关掉后照样显示，未读数是灰色，也不提醒。", default: true, "x-hide": "muted" },
       hide_meego_story: { type: "boolean", title: "Meego 需求同步群不显示", description: "Meego 为需求建的群：群描述是需求链接，群名带「[需求同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-story", "name:[需求同步群]"] },
@@ -970,7 +971,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       main_pending_doc: { type: "boolean", title: "文档评论未读纳入主对话待回复", description: "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。", default: false, "x-collie-only": true } } } };
   const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
-    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
+    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false, show_recalled: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
       description: "在微信里和 Collie 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Collie，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
@@ -1212,10 +1213,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   }
   const canDemoPersonalSend = () => botExt.setting.enabled && botPersonal.get("default")?.enabled
     && extData.extensions.find((v) => v.manifest.id === "larkx").setting.enabled;
-  const demoConv = (c) => c && ({
-    send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : c.ext === "larkx" && c.kind !== "doc" ? "images" : "none",
-    personal_send: c === demoBotDM && !!canDemoPersonalSend(), ...c,
-  });
+  const demoLarkxCfg = () => extData.extensions.find((v) => v.manifest.id === "larkx")?.setting?.config || {};
+  const demoConv = (c) => {
+    if (!c) return c;
+    const larkCfg = c.ext === "larkx" ? demoLarkxCfg() : null;
+    return {
+      send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : c.ext === "larkx" && c.kind !== "doc" ? "images" : "none",
+      personal_send: c === demoBotDM && !!canDemoPersonalSend(),
+      ...(larkCfg ? { show_recalled: !!larkCfg.show_recalled } : {}),
+      ...c,
+    };
+  };
   const inboxMsgs = { [demoBotDM.id]: [
     { id: "bot-demo-1", conv: demoBotDM.id, at: ago(5), mine: true, human: true, text: "今天有什么要处理？" },
     { id: "bot-demo-2", conv: demoBotDM.id, at: ago(4), mine: true, bot: true, text: "今天有两条待办。需要我一起整理吗？" },
@@ -1249,6 +1257,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "r13", conv: "larkx:oc_5", at: ago(38), sender_name: "林悦", avatar: face("#be123c", "林"), text: "刚刚发现一个边界情况：已取消订单目前仍计入列表页眉 total_count，这个本次灰度先不动吧？" },
     { id: "r14", conv: "larkx:oc_5", at: ago(35), sender_name: "林悦", avatar: face("#be123c", "林"), text: "我测了下线上老版本也是这么算的，不影响现有下单和结算主链路。" },
     { id: "r15", conv: "larkx:oc_5", at: ago(28), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "同意，先把复合索引和分页稳定性灰上去，total_count 改动单独走一个 PR。" },
+    { id: "r-rec-1", conv: "larkx:oc_5", at: ago(25), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "撤回了一条消息", view: { kind: "recalled", nodes: [{ kind: "text", text: "撤回了一条消息" }] }, _demo_recalled_orig: { kind: "file", text: "[文件] 灰度回滚命令草稿.md · 12.4 KB" } },
     { id: "r16", conv: "larkx:oc_5", at: ago(22), sender_name: "孙凯", avatar: face("#047857", "孙"), text: "华东一区和华南一区两个 k8s 集群的副本数都确认好了，灰度开关已就绪。" },
     { id: "receipt-full", conv: "larkx:oc_5", at: ago(21), mine: true, human: true, text: "回滚预案已确认，我会在这里同步灰度结果。" },
     { id: "receipt-part", conv: "larkx:oc_5", at: ago(18), mine: true, human: true, text: "10% 灰度已开启，先观察 15 分钟。" },
@@ -1262,6 +1271,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "l-old-2", conv: "larkx:oc_2", at: ago(25 * 60 - 12), sender_name: "李四", avatar: face("#0f766e", "李"), text: "好，我也把接口测试的结果整理出来。" },
     { id: "l-old-3", conv: "larkx:oc_2", at: ago(25 * 60 - 20), mine: true, text: "多谢，我会放到评审材料里。" },
     { id: "l1", conv: "larkx:oc_2", at: ago(180), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的方案评审原定上午 10 点，会议室还没约到。" },
+    { id: "l-rec-1", conv: "larkx:oc_2", at: ago(120), mine: true, human: true, text: "撤回了一条消息", view: { kind: "recalled", nodes: [{ kind: "text", text: "撤回了一条消息" }] }, _demo_recalled_orig: { kind: "text", text: "会议室先订到 302，待会我发日程。" } },
     { id: "l2", conv: "larkx:oc_2", at: ago(1), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
   ];
   inboxMsgs["larkx:oc_bot1"] = [
@@ -1875,7 +1885,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             : { state: "off" }];
         }));
       const convs = inboxConvs.map(demoConv).sort((a, b) => b.last_at.localeCompare(a.last_at) || a.id.localeCompare(b.id));
-      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, doc_read_back: docReadBack(), channel_sync: channelSync,
+      return json({ convs, trigger: extData.trigger || "/ai", read_back: { larkx: demoLarkxCfg().read_back !== false }, doc_read_back: docReadBack(), channel_sync: channelSync,
         channels: { github: { label: "GitHub", on: ghExt.setting.enabled, can_read: true, read_back: !!ghExt.setting.config?.read_back, view: ghExt.setting.enabled ? ghView() : undefined } } });
     }
     if (p.startsWith("/api/inbox/channel/github/")) {
@@ -1952,8 +1962,19 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const c = inboxConvs.find((x) => x.id === q.get("id"));
       const conv = demoConv(c);
       if (!conv) return json({ error: "找不到这个会话" }, 404);
-      const msgs = inboxMsgs[c.id] || [];
-      if (q.get("preview") === "1") return json({ conv, msgs: c.on ? msgs.slice(-8).map(({ text }) => ({ text: text.slice(0, 320) })) : [], local_preview: true });
+      const rawMsgs = inboxMsgs[c.id] || [];
+      if (q.get("preview") === "1") return json({ conv, msgs: c.on ? rawMsgs.slice(-8).map(({ text }) => ({ text: text.slice(0, 320) })) : [], local_preview: true });
+      const msgs = rawMsgs.map((item) => {
+        const { _demo_recalled_orig: orig, ...rest } = item;
+        if (orig && conv.show_recalled) {
+          return {
+            ...rest,
+            text: `${orig.text}（已撤回）`,
+            view: { kind: "recalled", tone: "cached", subtitle: orig.kind || "text", nodes: [{ kind: "text", text: orig.text }] },
+          };
+        }
+        return rest;
+      });
       const history = c.id === "larkx:oc_5" ? { group_reads: groupReads }
         : c.id === "larkx:oc_2" ? { peer_reads: { "l-old-1": true, "l-old-3": false } } : undefined;
       return json({ conv, msgs, outbox: {}, history });

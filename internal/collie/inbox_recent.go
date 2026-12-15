@@ -2,7 +2,6 @@ package collie
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -110,12 +109,28 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.applyRecentChat(c, recent.Chat)
 		s.backfillInboxIdentities(*c, stored, outs, recent.Messages)
 	}
-	if c.On && c.Ext != larkBotID {
+	if c.Ext != larkBotID {
+		sawRecalled := false
 		for _, m := range recent.Messages {
-			if m.ID != "" && m.ChatID == c.Chat && m.View != nil && m.View.Kind == "recalled" {
-				s.ext.store.updateMsgView(c.ID, m.ID, cmp.Or(m.Text, "撤回了一条消息"), m.View)
+			if m.ID != "" && (m.ChatID == "" || m.ChatID == c.Chat) && m.View != nil && m.View.Kind == "recalled" {
+				sawRecalled = true
+				s.ext.store.recordRecalled(c.ID, m.ID, parseAt(m.At), m.SenderName, m.Owner != nil && *m.Owner)
+				for _, o := range outs {
+					if o != nil && o.MessageID == m.ID {
+						o.Text = ""
+						o.Footer = ""
+						o.Feedback = nil
+						o.MalformedFeedback = nil
+					}
+				}
 			}
 		}
+		if sawRecalled {
+			if cur, ok := s.ext.store.conv(c.ID); ok {
+				c.Preview = cur.Preview
+			}
+		}
+		s.ext.store.scrubKnownRecalled(c.ID, recent.Messages)
 	}
 	if before != "" {
 		// A legacy connector can ignore the cursor and return the newest page.
@@ -136,9 +151,13 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	// The chat app may have a message newer than the list shows (one that
 	// came while nothing passed it on): the list follows it.
 	if at, preview := latestLine(merged); at.After(c.LastAt) {
-		s.ext.store.noteLatest(c.ID, at, preview)
+		lastID := ""
+		if len(merged) > 0 {
+			lastID = merged[len(merged)-1].ID
+		}
+		s.ext.store.noteLatestWithID(c.ID, at, preview, lastID)
 		if cur, ok := s.ext.store.conv(c.ID); ok {
-			c.LastAt, c.Preview = cur.LastAt, cur.Preview
+			c.LastAt, c.Preview, c.LastMsgID = cur.LastAt, cur.Preview, cur.LastMsgID
 		}
 	}
 	if c.Ext == larkxID && recent.Lark != nil && run.man.has(capLarkInbox) {
@@ -170,6 +189,9 @@ func latestLine(msgs []InboxMsg) (time.Time, string) {
 		return time.Time{}, ""
 	}
 	last := msgs[len(msgs)-1]
+	if last.View != nil && last.View.Kind == "recalled" {
+		return last.At, inboxPreview(recalledFallbackText, last.SenderName, last.Mine)
+	}
 	if !last.Human && (last.Ref != "" || last.Bot) {
 		text := strings.TrimSpace(last.Text)
 		if i := strings.LastIndex(text, "\n\n"); i > 0 {
@@ -194,13 +216,17 @@ func (s *Server) repairInboxPreview(c *InboxConv, messages []extproto.Message) {
 		}
 		mine := m.Owner != nil && *m.Owner
 		link := latest && m.PreviewFallback != "" && c.Preview == inboxPreview(m.PreviewFallback, m.SenderName, mine)
-		recalled := latest && m.View != nil && m.View.Kind == "recalled"
+		recalled := latest && ((m.View != nil && m.View.Kind == "recalled") || s.ext.store.isRecalled(c.ID, m.ID))
 		latest = false
 		card := legacy && m.View != nil && (m.View.Kind == "card" || m.View.Kind == "calendar")
-		if m.Preview == "" || (!link && !card && !recalled) {
+		previewText := m.Preview
+		if recalled {
+			previewText = recalledFallbackText
+		}
+		if previewText == "" || (!link && !card && !recalled) {
 			continue
 		}
-		preview := inboxPreview(m.Preview, m.SenderName, mine)
+		preview := inboxPreview(previewText, m.SenderName, mine)
 		if preview == c.Preview {
 			return
 		}

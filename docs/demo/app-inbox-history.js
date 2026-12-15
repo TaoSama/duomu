@@ -73,6 +73,19 @@ collieApp.register(function* (shared) {
       shared.inboxOlderPrefetch.prime(inboxHistoryURL(shared.inboxCur, shared.inboxOlder.next));
     }
   }
+  function scrubHiddenRecalled(msgs) {
+    if (!Array.isArray(msgs)) return msgs;
+    const fallback = "撤回了一条消息";
+    let changed = false;
+    const out = msgs.map((m) => {
+      if (m?.view?.kind === "recalled" && m.view.tone === "cached") {
+        changed = true;
+        return { ...m, text: fallback, view: { kind: "recalled", nodes: [{ kind: "text", text: fallback }] } };
+      }
+      return m;
+    });
+    return changed ? out : msgs;
+  }
   async function loadInboxOlder() {
     const history = shared.inboxOlder, id = shared.inboxCur;
     if (!history?.next || !shared.inboxDetail) return;
@@ -99,6 +112,9 @@ collieApp.register(function* (shared) {
         history.next = page.history?.next || "";
         const older = collieInboxHistory.applyReceipts(page.msgs || [], page.history);
         history.pages = collieInboxHistory.merge(older, history.pages);
+        if (shared.inboxDetail?.conv?.ext === "larkx" && !shared.inboxDetail?.conv?.show_recalled) {
+          history.pages = scrubHiddenRecalled(history.pages);
+        }
         shared.inboxDetail = { ...shared.inboxDetail, msgs: history.pages };
         resolveInboxUnread(shared.inboxDetail);
         if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
@@ -174,6 +190,7 @@ collieApp.register(function* (shared) {
       try {
         const page = await (0, shared.api)(url);
         if (!active()) return;
+        const recalledRows = (page.msgs || []).filter((m) => m.view?.kind === "recalled");
         const refreshed = new Map((page.msgs || []).filter((m) => m.view?.kind === "post").map((m) => [m.id, m.view]));
         let changed = false;
         history.pages = history.pages.map((m) => {
@@ -186,6 +203,17 @@ collieApp.register(function* (shared) {
           changed = true;
           return row;
         });
+        if (recalledRows.length) {
+          const before = history.pages;
+          let merged = collieInboxHistory.merge(history.pages, recalledRows);
+          if (shared.inboxDetail?.conv?.ext === "larkx" && !shared.inboxDetail?.conv?.show_recalled) {
+            merged = scrubHiddenRecalled(merged);
+          }
+          if (JSON.stringify(merged) !== JSON.stringify(before)) {
+            history.pages = merged;
+            changed = true;
+          }
+        }
         if (changed) {
           shared.inboxDetail = { ...shared.inboxDetail, msgs: history.pages };
           if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
@@ -234,6 +262,9 @@ collieApp.register(function* (shared) {
           history_loaded: true,
         };
       }
+      const recalledChanged = !!shared.inboxDetail?.conv?.show_recalled !== !!d.conv?.show_recalled;
+      const hideRecalled = d.conv?.ext === "larkx" && !d.conv.show_recalled;
+      if (hideRecalled) d = { ...d, msgs: scrubHiddenRecalled(d.msgs || []) };
       if (!!shared.inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
         shared.inboxNeedBottom = true;
       }
@@ -243,6 +274,7 @@ collieApp.register(function* (shared) {
         shared.inboxDetails.set(id, { detail: d, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
         if (shared.inboxDetails.size > shared.INBOX_DETAIL_CACHE_SIZE) shared.inboxDetails.delete(shared.inboxDetails.keys().next().value);
       }
+      if (recalledChanged) shared.inboxOlderPrefetch.cancel();
       if (!shared.inboxOlder?.paged && !shared.inboxOlder?.loading && !d.history_unavailable && shared.inboxOlder?.next !== d.history?.next) {
         shared.inboxOlderPrefetch.cancel();
         shared.inboxOlder = d.history ? { ...d.history, pages: [] } : null;
@@ -250,6 +282,7 @@ collieApp.register(function* (shared) {
         const shown = shared.inboxDetail?.msgs;
         if (shared.inboxOlder.pages !== shown) shared.inboxOlder.pages = collieInboxHistory.merge(shared.inboxOlder.pages, shown || []);
         shared.inboxOlder.pages = collieInboxHistory.merge(shared.inboxOlder.pages, d.msgs || []);
+        if (hideRecalled) shared.inboxOlder.pages = scrubHiddenRecalled(shared.inboxOlder.pages);
         shared.inboxOlder.pages = collieInboxHistory.applyReceipts(shared.inboxOlder.pages, d.history);
         d = { ...d, msgs: shared.inboxOlder.pages };
       }
@@ -309,6 +342,13 @@ collieApp.register(function* (shared) {
   function clearInboxDetails(ext) {
     for (const [id, cached] of shared.inboxDetails) {
       if (cached.detail.conv.ext === ext) shared.inboxDetails.delete(id);
+    }
+    if (shared.inboxCur.startsWith(ext + ":")) {
+      shared.inboxOlderPrefetch.cancel();
+      if (shared.inboxOlder?.pages) shared.inboxOlder.pages = scrubHiddenRecalled(shared.inboxOlder.pages);
+      if (shared.inboxDetail?.conv?.ext === ext && shared.inboxDetail.msgs) {
+        shared.inboxDetail = { ...shared.inboxDetail, msgs: scrubHiddenRecalled(shared.inboxDetail.msgs) };
+      }
     }
   }
   function forgetInboxDocAccount() {

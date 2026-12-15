@@ -6,7 +6,9 @@ import (
 	"errors"
 	"log"
 	"maps"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +33,7 @@ type InboxConv struct {
 	Name       string                  `json:"name"`
 	Kind       string                  `json:"kind"` // dm | group | self
 	LastAt     time.Time               `json:"last_at"`
+	LastMsgID  string                  `json:"last_msg_id,omitempty"`
 	Preview    string                  `json:"preview,omitempty"`
 	Unread     int                     `json:"unread,omitempty"`
 	Doc        *extproto.LarkDocSource `json:"doc_source,omitempty"`
@@ -231,6 +234,12 @@ type inboxWriter interface {
 	Exec(string, ...any) (sql.Result, error)
 }
 
+type inboxDB interface {
+	inboxWriter
+	Query(string, ...any) (*sql.Rows, error)
+	QueryRow(string, ...any) *sql.Row
+}
+
 func putInboxConv(w inboxWriter, c *InboxConv) error {
 	b, err := json.Marshal(c)
 	if err != nil {
@@ -339,6 +348,10 @@ func (st *extStore) list(ext string) []InboxConv {
 
 // putInboxMsg returns false with no error only for an existing message.
 func putInboxMsg(w inboxWriter, m InboxMsg) (bool, error) {
+	if m.View != nil && m.View.Kind == "recalled" && m.View.Tone == "cached" {
+		m.Text = recalledFallbackText
+		m.View = plainRecalledView()
+	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return false, err
@@ -360,6 +373,10 @@ func trimInboxMsgs(w inboxWriter, conv string) error {
 // noteLatest moves a conversation's last message on, when at is not older
 // than the one it shows.
 func (st *extStore) noteLatest(id string, at time.Time, preview string) {
+	st.noteLatestWithID(id, at, preview, "")
+}
+
+func (st *extStore) noteLatestWithID(id string, at time.Time, preview, msgID string) {
 	if preview == "" {
 		return
 	}
@@ -372,16 +389,45 @@ func (st *extStore) noteLatest(id string, at time.Time, preview string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	c := st.convs[id]
-	if c == nil || at.Before(c.LastAt) || c.LastAt.Equal(at) && c.Preview == preview {
+	if c == nil || at.Before(c.LastAt) {
+		return
+	}
+	if msgID != "" && st.isRecalledMsgLocked(id, msgID) {
+		if !strings.Contains(preview, recalledFallbackText) {
+			if c.LastMsgID == msgID && strings.Contains(c.Preview, recalledFallbackText) {
+				return
+			}
+			preview = recalledFallbackText
+		}
+	}
+	if c.LastAt.Equal(at) && c.Preview == preview && (msgID == "" || c.LastMsgID == msgID) {
 		return
 	}
 	before := *c
 	c.LastAt, c.Preview = at, preview
+	if msgID != "" {
+		c.LastMsgID = msgID
+	}
 	st.putConvLocked(c)
 	notify = larkPendingMaybeDiffers(&before, c)
 }
 
 func (st *extStore) addMsg(m InboxMsg) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if m.Ref != "" && m.SourceID == "" {
+		var rawOut string
+		if err := st.db.QueryRow(`SELECT data FROM ext_outbox WHERE ref = ?`, m.Ref).Scan(&rawOut); err == nil && rawOut != "" {
+			var o OutboxItem
+			if json.Unmarshal([]byte(rawOut), &o) == nil && o.MessageID != "" {
+				m.SourceID = o.MessageID
+			}
+		}
+	}
+	if m.ID != "" && st.isRecalledMsgLocked(m.Conv, m.ID) {
+		m.Text = recalledFallbackText
+		m.View = plainRecalledView()
+	}
 	added, err := putInboxMsg(st.db, m)
 	if err != nil {
 		log.Printf("ext: save message: %v", err)
@@ -390,6 +436,75 @@ func (st *extStore) addMsg(m InboxMsg) {
 			log.Printf("ext: trim messages: %v", err)
 		}
 	}
+}
+
+func (st *extStore) noteLatestTxLocked(tx inboxWriter, id string, at time.Time, preview, msgID string) (*InboxConv, *InboxConv, error) {
+	if preview == "" {
+		return nil, nil, nil
+	}
+	c := st.convs[id]
+	if c == nil || at.Before(c.LastAt) {
+		return nil, nil, nil
+	}
+	if c.LastAt.Equal(at) && c.Preview == preview && (msgID == "" || c.LastMsgID == msgID) {
+		return nil, nil, nil
+	}
+	before := *c
+	updated := *c
+	updated.LastAt, updated.Preview = at, preview
+	if msgID != "" {
+		updated.LastMsgID = msgID
+	}
+	if err := putInboxConv(tx, &updated); err != nil {
+		return nil, nil, err
+	}
+	return &updated, &before, nil
+}
+
+func (st *extStore) putOutWithMsgAndPreview(o *OutboxItem, msg *InboxMsg, preview string) error {
+	notify, err := st.putOutWithMsgAndPreviewNoNotify(o, msg, preview)
+	if err == nil && notify {
+		st.notifyPending()
+	}
+	return err
+}
+
+func (st *extStore) putOutWithMsgAndPreviewNoNotify(o *OutboxItem, msg *InboxMsg, preview string) (bool, error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	tx, err := st.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := putOut(tx, o); err != nil {
+		return false, err
+	}
+	if msg != nil {
+		added, err := putInboxMsg(tx, *msg)
+		if err != nil {
+			return false, err
+		}
+		if added {
+			if err := trimInboxMsgs(tx, msg.Conv); err != nil {
+				return false, err
+			}
+		}
+	}
+	updated, before, err := st.noteLatestTxLocked(tx, o.Conv, o.At, preview, "out:"+o.Ref)
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if updated != nil {
+		if c := st.convs[o.Conv]; c != nil {
+			c.LastAt, c.Preview, c.LastMsgID = updated.LastAt, updated.Preview, updated.LastMsgID
+			return larkPendingMaybeDiffers(before, c), nil
+		}
+	}
+	return false, nil
 }
 
 func (st *extStore) updateMsgView(conv, id, text string, view *extproto.MessageView) {
@@ -401,8 +516,16 @@ func (st *extStore) updateMsgView(conv, id, text string, view *extproto.MessageV
 }
 
 func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.MessageView) error {
+	return updateMsgViewDB(st.db, conv, id, text, view)
+}
+
+func updateMsgViewDB(db inboxDB, conv, id, text string, view *extproto.MessageView) error {
+	if view != nil && view.Kind == "recalled" && view.Tone == "cached" {
+		text = recalledFallbackText
+		view = plainRecalledView()
+	}
 	var raw string
-	err := st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, id).Scan(&raw)
+	err := db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -426,8 +549,349 @@ func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.Me
 	if string(b) == raw {
 		return nil
 	}
-	_, err = st.db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, id)
+	_, err = db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, id)
 	return err
+}
+
+const (
+	recalledTombstonePrefix = "recalled:"
+	recalledTombstoneKeep   = 7 * 24 * time.Hour
+	recalledTombstoneMax    = 2000
+)
+
+func recalledTombstoneKey(conv, mid string) string {
+	return recalledTombstonePrefix + conv + ":" + mid
+}
+
+func markRecalledDB(db inboxDB, conv, mid string, at time.Time) error {
+	if conv == "" || mid == "" {
+		return nil
+	}
+	ts := time.Now().Unix()
+	if !at.IsZero() && at.Unix() > ts {
+		ts = at.Unix()
+	}
+	if _, err := db.Exec(`INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)`,
+		recalledTombstoneKey(conv, mid), json.Number(time.Unix(ts, 0).UTC().Format("20060102150405"))); err != nil {
+		return err
+	}
+	cutoff := time.Now().UTC().Add(-recalledTombstoneKeep).Format("20060102150405")
+	_, _ = db.Exec(`DELETE FROM kv WHERE k GLOB 'recalled:*' AND v < ?`, cutoff)
+	_, _ = db.Exec(`DELETE FROM kv WHERE k IN (SELECT k FROM kv WHERE k GLOB 'recalled:*' ORDER BY v DESC LIMIT -1 OFFSET ?)`, recalledTombstoneMax)
+	return nil
+}
+
+func (st *extStore) markRecalledLocked(conv, mid string, at time.Time) {
+	if err := markRecalledDB(st.db, conv, mid, at); err != nil {
+		log.Printf("ext: save recall tombstone: %v", err)
+	}
+}
+
+func isRecalledDB(db inboxDB, conv, mid string) bool {
+	if conv == "" || mid == "" {
+		return false
+	}
+	var v string
+	err := db.QueryRow(`SELECT v FROM kv WHERE k = ?`, recalledTombstoneKey(conv, mid)).Scan(&v)
+	return err == nil && v != ""
+}
+
+func (st *extStore) isRecalledLocked(conv, mid string) bool {
+	return isRecalledDB(st.db, conv, mid)
+}
+
+func (st *extStore) isRecalled(conv, mid string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.isRecalledLocked(conv, mid)
+}
+
+func (st *extStore) isRecalledMsgLocked(conv, msgID string) bool {
+	if conv == "" || msgID == "" {
+		return false
+	}
+	if isRecalledDB(st.db, conv, msgID) {
+		return true
+	}
+	if ref, ok := strings.CutPrefix(msgID, "out:"); ok && ref != "" {
+		var rawOut string
+		if err := st.db.QueryRow(`SELECT data FROM ext_outbox WHERE ref = ?`, ref).Scan(&rawOut); err == nil && rawOut != "" {
+			var o OutboxItem
+			if json.Unmarshal([]byte(rawOut), &o) == nil && o.MessageID != "" && isRecalledDB(st.db, conv, o.MessageID) {
+				return true
+			}
+		}
+		var rawMsg string
+		if err := st.db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, msgID).Scan(&rawMsg); err == nil && rawMsg != "" {
+			var m InboxMsg
+			if json.Unmarshal([]byte(rawMsg), &m) == nil {
+				if (m.View != nil && m.View.Kind == "recalled") || (m.SourceID != "" && isRecalledDB(st.db, conv, m.SourceID)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func (st *extStore) scrubKnownRecalled(conv string, msgs []extproto.Message) {
+	if conv == "" || len(msgs) == 0 {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	plain := plainRecalledView()
+	for i := range msgs {
+		m := &msgs[i]
+		if m.ID == "" || (m.View != nil && m.View.Kind == "recalled") {
+			continue
+		}
+		if st.isRecalledLocked(conv, m.ID) {
+			m.Text = recalledFallbackText
+			m.Preview = recalledFallbackText
+			m.View = plain
+		}
+	}
+}
+
+// scrubConvSnapshot rechecks a detail response snapshot (conv preview, messages,
+// and outbox items) against the latest persisted recall state right before
+// encoding, catching recalls committed while the extension RPC was in flight or
+// after RPC failure / window rollover.
+func (st *extStore) scrubConvSnapshot(c *InboxConv, msgs []InboxMsg, outs map[string]*OutboxItem) {
+	if c == nil || c.ID == "" {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if cur := st.convs[c.ID]; cur != nil {
+		c.Preview = cur.Preview
+		c.LastMsgID = cur.LastMsgID
+	}
+	plain := plainRecalledView()
+	recalledRefs := map[string]bool{}
+	for ref, o := range outs {
+		if o == nil {
+			continue
+		}
+		if o.MessageID != "" && st.isRecalledLocked(c.ID, o.MessageID) {
+			recalledRefs[ref] = true
+			o.Text = ""
+			o.Footer = ""
+			o.Feedback = nil
+			o.MalformedFeedback = nil
+		} else if o.Text == "" && o.Footer == "" && st.isRecalledMsgLocked(c.ID, "out:"+ref) {
+			recalledRefs[ref] = true
+		}
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		if m.View != nil && m.View.Kind == "recalled" {
+			continue
+		}
+		recalled := (m.ID != "" && st.isRecalledMsgLocked(c.ID, m.ID)) ||
+			(m.SourceID != "" && st.isRecalledLocked(c.ID, m.SourceID)) ||
+			(m.Ref != "" && recalledRefs[m.Ref])
+		if recalled {
+			m.Text = recalledFallbackText
+			m.View = plain
+		}
+	}
+}
+
+func stampMsgSourceIDDB(db inboxDB, conv, id, sourceID string) error {
+	if conv == "" || id == "" || sourceID == "" {
+		return nil
+	}
+	var raw string
+	err := db.QueryRow(`SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, conv, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var m InboxMsg
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return err
+	}
+	if m.SourceID == sourceID {
+		return nil
+	}
+	m.SourceID = sourceID
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, id)
+	return err
+}
+
+// scrubRecalledOutboxDB strips original text from persisted outbox rows and
+// stored out:<ref> message rows matching a recalled source message ID (both
+// via ext_outbox.message_id and via persisted ext_msgs.source_id so recall
+// scrubbing still succeeds even after outbox retention trims ext_outbox).
+func scrubRecalledOutboxDB(db inboxDB, conv, mid string) ([]string, error) {
+	if conv == "" || mid == "" {
+		return nil, nil
+	}
+	rows, err := db.Query(`SELECT ref, data FROM ext_outbox WHERE conv = ? AND json_extract(data, '$.message_id') = ?`, conv, mid)
+	if err != nil {
+		return nil, err
+	}
+	type outRow struct {
+		ref, data string
+	}
+	var found []outRow
+	for rows.Next() {
+		var r outRow
+		if err := rows.Scan(&r.ref, &r.data); err == nil && r.ref != "" {
+			found = append(found, r)
+		}
+	}
+	rows.Close()
+	var outIDs []string
+	seen := map[string]bool{}
+	plain := plainRecalledView()
+	for _, r := range found {
+		outID := "out:" + r.ref
+		if !seen[outID] {
+			seen[outID] = true
+			outIDs = append(outIDs, outID)
+		}
+		var o OutboxItem
+		if err := json.Unmarshal([]byte(r.data), &o); err == nil {
+			if o.Text != "" || o.Footer != "" || len(o.Feedback) > 0 || len(o.MalformedFeedback) > 0 {
+				o.Text = ""
+				o.Footer = ""
+				o.Feedback = nil
+				o.MalformedFeedback = nil
+				if b, err := json.Marshal(&o); err == nil {
+					if _, err := db.Exec(`UPDATE ext_outbox SET data = ? WHERE ref = ?`, string(b), r.ref); err != nil {
+						return outIDs, err
+					}
+				}
+			}
+		}
+		if err := updateMsgViewDB(db, conv, outID, recalledFallbackText, plain); err != nil {
+			return outIDs, err
+		}
+	}
+	srcRows, err := db.Query(`SELECT id FROM ext_msgs WHERE conv = ? AND json_extract(data, '$.source_id') = ?`, conv, mid)
+	if err != nil {
+		return outIDs, err
+	}
+	var srcIDs []string
+	for srcRows.Next() {
+		var id string
+		if err := srcRows.Scan(&id); err == nil && id != "" {
+			srcIDs = append(srcIDs, id)
+		}
+	}
+	srcRows.Close()
+	for _, id := range srcIDs {
+		if !seen[id] {
+			seen[id] = true
+			outIDs = append(outIDs, id)
+		}
+		if err := updateMsgViewDB(db, conv, id, recalledFallbackText, plain); err != nil {
+			return outIDs, err
+		}
+	}
+	return outIDs, nil
+}
+
+func (st *extStore) scrubRecalledOutboxLocked(conv, mid string) ([]string, error) {
+	return scrubRecalledOutboxDB(st.db, conv, mid)
+}
+
+func (st *extStore) scrubRecalledOutbox(conv, mid string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if _, err := st.scrubRecalledOutboxLocked(conv, mid); err != nil {
+		log.Printf("ext: scrub recalled outbox: %v", err)
+	}
+}
+
+// recordRecalledLocked is the unified persistence path for recalled messages
+// discovered from push events, recent/older history pages, topic detail, or
+// explicit recall actions. It records the recall tombstone, scrubs stored
+// ext_msgs and ext_outbox rows, and updates the conversation preview if the
+// recalled message is the conversation's latest line, all in one transaction.
+func (st *extStore) recordRecalledLocked(convID, msgID string, at time.Time, senderName string, mine bool) (bool, error) {
+	if convID == "" || msgID == "" {
+		return false, nil
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := markRecalledDB(tx, convID, msgID, at); err != nil {
+		return false, err
+	}
+	plain := plainRecalledView()
+	if err := updateMsgViewDB(tx, convID, msgID, recalledFallbackText, plain); err != nil {
+		return false, err
+	}
+	outIDs, err := scrubRecalledOutboxDB(tx, convID, msgID)
+	if err != nil {
+		return false, err
+	}
+
+	prev := st.convs[convID]
+	var prevSnapshot *InboxConv
+	var newPreview string
+	if prev != nil {
+		cp := *prev
+		prevSnapshot = &cp
+		matchesLatest := false
+		if prev.LastMsgID != "" {
+			matchesLatest = prev.LastMsgID == msgID || slices.Contains(outIDs, prev.LastMsgID)
+		} else if !at.IsZero() && !at.Before(prev.LastAt) {
+			matchesLatest = true
+		} else {
+			var lastID string
+			if err := tx.QueryRow(`SELECT id FROM ext_msgs WHERE conv = ? ORDER BY at DESC LIMIT 1`, convID).Scan(&lastID); err == nil && lastID != "" {
+				matchesLatest = lastID == msgID || slices.Contains(outIDs, lastID)
+			}
+		}
+		if matchesLatest {
+			if line := inboxPreview(recalledFallbackText, senderName, mine); line != "" && prev.Preview != line {
+				updated := *prev
+				updated.Preview = line
+				if err := putInboxConv(tx, &updated); err != nil {
+					return false, err
+				}
+				newPreview = line
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if prev != nil && newPreview != "" {
+		prev.Preview = newPreview
+		return larkPendingMaybeDiffers(prevSnapshot, prev), nil
+	}
+	return false, nil
+}
+
+func (st *extStore) recordRecalled(convID, msgID string, at time.Time, senderName string, mine bool) {
+	var notify bool
+	defer func() {
+		if notify {
+			st.notifyPending()
+		}
+	}()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var err error
+	notify, err = st.recordRecalledLocked(convID, msgID, at, senderName, mine)
+	if err != nil {
+		log.Printf("ext: record recalled %s/%s: %v", convID, msgID, err)
+	}
 }
 
 func (st *extStore) hasMsg(conv, id string) bool {

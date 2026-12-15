@@ -508,6 +508,21 @@
 
   function render(view, ctx = {}) {
     if (view.kind === "forward" && view.forward) return forwardView(view, false, ctx.lark);
+    if (view.kind === "recalled") {
+      const fallback = tx("im.recalledFallback", "撤回了一条消息");
+      if (ctx.showRecalled) {
+        const rawText = (Array.isArray(view.nodes) ? view.nodes : [])
+          .filter((n) => n && typeof n.text === "string")
+          .map((n) => n.text)
+          .join("");
+        if (view.tone === "cached" && rawText) {
+          const orig = window.collieInboxEmoji ? window.collieInboxEmoji.text(rawText, ctx.lark, esc) : esc(rawText);
+          return `<div class="im-recalled"><span class="im-recalled-orig">${orig}</span><span class="im-recalled-tag">${esc(tx("im.recalledSuffix", "（已撤回）"))}</span></div>`;
+        }
+        return `<div class="im-recalled im-recalled-plain">${esc(rawText || fallback)}</div>`;
+      }
+      return `<div class="im-content im-post" data-tone="blue"><div class="im-body"><div class="im-p">${esc(fallback)}</div></div></div>`;
+    }
     const body = nodes(view.nodes, 0, view.kind === "post", ctx.lark, view.kind === "card" && !!(ctx.convId && ctx.msgId));
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;

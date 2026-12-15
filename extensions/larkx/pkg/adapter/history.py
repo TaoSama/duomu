@@ -15,6 +15,7 @@ import actions
 from inbox_receipts import Receipts
 from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, raw_id, recallable, require_client
 import message_view
+import recall_cache
 import reply_view
 from peer import Error
 
@@ -28,6 +29,7 @@ MEDIA_CACHE_TTL = 24 * 3600
 MEDIA_CACHE_DIR = "media-cache"
 CHANNEL_CHAT = 1
 RECALLED_TEXT = "撤回了一条消息"
+RECALLED_IDS_MOST = 2000
 
 log = logging.getLogger("larkx")
 _SAMPLE_SOURCE = uuid.uuid4().hex
@@ -87,8 +89,8 @@ def unread_comments(topic, root):
     return 0 <= first <= read < tail and 0 <= read_badge < last_badge
 
 
-def _recalled_view():
-    return dict(kind="recalled", nodes=[message_view.node("text", RECALLED_TEXT)])
+def _recalled_view(original="", orig_kind=""):
+    return recall_cache.recalled_view(original, orig_kind)
 
 
 class History:
@@ -108,24 +110,48 @@ class History:
         # Replies inside a topic (position < 0) live in the topic, not in the chat's
         # own positions: the ones pushed since this run, by chat, newest last.
         self.topic_replies = {}
+        self.recalled_ids = collections.OrderedDict()
+        self._chat_gen = {}
+        self._global_gen = 0
 
     def saw_topic_reply(self, chat, raw, entry):
+        mid = str((entry or {}).get("id") or "")
         with self.lock:
+            if mid and mid in self.recalled_ids:
+                return False
             self.topic_replies.setdefault(chat, collections.deque(maxlen=RECENT_COUNT)).append((raw, entry))
+            return True
 
     def invalidate(self, chat, *, recalled_id=""):
         with self.lock:
+            self._chat_gen[chat] = self._chat_gen.get(chat, 0) + 1
+            if recalled_id:
+                self.recalled_ids[recalled_id] = True
+                while len(self.recalled_ids) > RECALLED_IDS_MOST:
+                    self.recalled_ids.popitem(last=False)
             if recalled_id and (replies := self.topic_replies.get(chat)):
                 # Replies from the push stream may be absent from the chat's positions.
+                # Keep only the plain recalled marker here; _shown() resolves cached
+                # originals live against the current setting, session and TTL.
                 for index, (_, entry) in enumerate(replies):
                     if entry["id"] == recalled_id:
-                        replies[index] = (None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT, view=_recalled_view()))
+                        replies[index] = (
+                            None,
+                            dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT, view=_recalled_view()),
+                        )
             self.cache.pop(chat, None)
             self.active.pop(chat, None)
             if recalled_id:
                 for key in list(self.older_previews):
                     if key[0] == chat:
                         del self.older_previews[key]
+
+    def clear_cache(self):
+        with self.lock:
+            self._global_gen += 1
+            self.cache.clear()
+            self.active.clear()
+            self.older_previews.clear()
 
     def changed_receipts(self, pairs):
         self.receipts.changed(pairs)
@@ -195,6 +221,7 @@ class History:
     def _older_page(self, chat, before):
         key = (chat, before)
         with self.lock:
+            gen = (self._global_gen, self._chat_gen.get(chat, 0))
             cached = self.older_previews.get(key)
             if cached and cached[0] <= time.monotonic():
                 del self.older_previews[key]
@@ -206,7 +233,8 @@ class History:
         response = dict(history)
         messages = self._shown(window, response)
         with self.lock:
-            if response.get("preview_pending"):
+            stale = (self._global_gen, self._chat_gen.get(chat, 0)) != gen
+            if response.get("preview_pending") and not stale:
                 if not cached:
                     self.older_previews[key] = (time.monotonic() + OLDER_PREVIEW_TTL, window, topic_mode, history)
                     self.older_previews.move_to_end(key)
@@ -214,6 +242,15 @@ class History:
                         self.older_previews.popitem(last=False)
             elif self.older_previews.get(key) is cached:
                 self.older_previews.pop(key, None)
+            recalled_now = set(self.recalled_ids) if stale and self.recalled_ids else ()
+        if recalled_now:
+            cache_gen = self.adapter._session_cache_gen() if hasattr(self.adapter, "_session_cache_gen") else None
+            for entry in messages:
+                if entry.get("id") in recalled_now and (entry.get("view") or {}).get("kind") != "recalled":
+                    entry["text"] = RECALLED_TEXT
+                    entry["preview"] = RECALLED_TEXT
+                    entry["view"] = _recalled_view()
+                    self._resolve_recalled(entry, cache_gen)
         return messages, response, topic_mode
 
     def topic_mode(self, chat):
@@ -221,18 +258,63 @@ class History:
             cached = self.cache.get(chat)
             return cached[2] if cached else False
 
-    def _shown(self, window, history=None):
-        # Cache the unadorned window so each poll can pick up newly resolved previews.
+    def _resolve_recalled(self, entry, cache_gen):
+        if (entry.get("view") or {}).get("kind") != "recalled":
+            return entry
+        if hasattr(self.adapter, "recalled_display"):
+            text, preview, view = self.adapter.recalled_display(entry.get("chat_id", ""), entry.get("id", ""), gen=cache_gen)
+            entry["text"] = text
+            entry["preview"] = preview
+            entry["view"] = view
+        return entry
+
+    def hydrate_recalled(self, messages):
+        cache_gen = self.adapter._session_cache_gen() if hasattr(self.adapter, "_session_cache_gen") else None
+        out = []
+        for entry in messages:
+            copy = dict(entry)
+            if copy.get("view") is not None:
+                copy["view"] = dict(copy["view"])
+            out.append(self._resolve_recalled(copy, cache_gen))
+        return out
+
+    def _shown(self, window, history=None, *, resolve_recalled=True):
+        # Cache the unadorned window so each poll can pick up newly resolved previews
+        # and re-check recalled originals against the current setting and TTL.
+        cache_gen = (
+            self.adapter._session_cache_gen()
+            if resolve_recalled and hasattr(self.adapter, "_session_cache_gen")
+            else None
+        )
+        with self.lock:
+            recalled_ids = set(self.recalled_ids) if self.recalled_ids else ()
         messages, pairs = [], []
         for raw, entry in window:
             entry = dict(entry)
+            if entry.get("view") is not None:
+                entry["view"] = dict(entry["view"])
+            if entry.get("id") in recalled_ids and (entry.get("view") or {}).get("kind") != "recalled":
+                raw = None
+                entry["text"] = RECALLED_TEXT
+                entry["preview"] = RECALLED_TEXT
+                entry["view"] = _recalled_view()
+            if resolve_recalled:
+                self._resolve_recalled(entry, cache_gen)
             if raw is not None:
-                if entry.get("view") is not None:
-                    entry["view"] = dict(entry["view"])
                 pairs.append((raw, entry))
             messages.append(entry)
         if self.previews.enrich(pairs, include_fallback=True) and history is not None:
             history["preview_pending"] = True
+        with self.lock:
+            recalled_after = set(self.recalled_ids) if self.recalled_ids else ()
+        if recalled_after:
+            for entry in messages:
+                if entry.get("id") in recalled_after and (entry.get("view") or {}).get("kind") != "recalled":
+                    entry["text"] = RECALLED_TEXT
+                    entry["preview"] = RECALLED_TEXT
+                    entry["view"] = _recalled_view()
+                    if resolve_recalled:
+                        self._resolve_recalled(entry, cache_gen)
         return messages
 
     @staticmethod
@@ -336,20 +418,29 @@ class History:
 
     def _read(self, chat, before=""):
         adapter = self.adapter
+        client = adapter.client
+        cache_gen = adapter._session_cache_gen(client) if hasattr(adapter, "_session_cache_gen") else None
         sample = read_sample()
         info = adapter.chats_now([chat]).get(chat) or {}
         topic_mode = adapter.U.decoders.is_thread_chat(info)
         raws, history = self._pull_raw(chat, info, topic_mode, before)
+        if client is not None and adapter.client is not client:
+            return [], False, {}
         if boundary := history.get("read"):
             boundary.update(sample)
-        window = self._render(chat, raws, topic_counts=not topic_mode)
+        window = self._render(chat, raws, topic_counts=not topic_mode, cache_gen=cache_gen)
         group = info.get("type") == adapter.U.L.entities.Chat.GROUP
         if receipts := self.receipts.fetch(chat, info, window, bool(before), group=group):
             history["group_reads" if group else "peer_reads"] = receipts
         if topic_mode or before:
             return window, topic_mode, history
         with self.lock:
-            replies = list(self.topic_replies.get(chat, ()))
+            replies = [
+                (None, dict(m, text=RECALLED_TEXT, preview=RECALLED_TEXT, view=_recalled_view()))
+                if m.get("id") in self.recalled_ids and (m.get("view") or {}).get("kind") != "recalled"
+                else (msg, m)
+                for msg, m in self.topic_replies.get(chat, ())
+            ]
         ids = {m["id"] for _, m in window}
         window += [(msg, m) for msg, m in replies if m["id"] not in ids]
         window.sort(key=lambda item: item[1]["at"])
@@ -373,10 +464,15 @@ class History:
             if root and str(thread.get("channelId")) == chat and str(thread.get("rootMessageId")) == root["id"]:
                 root["reply_count"] = int(thread.get("replyCount") or 0)
 
-    def render_rows(self, chat, raws):
-        return self._shown(self._render(chat, sorted(raws, key=_raw_time_key)))
+    def render_rows(self, chat, raws, *, resolve_recalled=True, cache_gen=None):
+        if cache_gen is None and hasattr(self.adapter, "_session_cache_gen"):
+            cache_gen = self.adapter._session_cache_gen()
+        return self._shown(
+            self._render(chat, sorted(raws, key=_raw_time_key), cache_gen=cache_gen),
+            resolve_recalled=resolve_recalled,
+        )
 
-    def _render(self, chat, raws, topic_counts=False):
+    def _render(self, chat, raws, topic_counts=False, *, cache_gen=None):
         adapter = self.adapter
         messages = []
         authors = []
@@ -397,6 +493,11 @@ class History:
                 text = preview
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]
+                if hasattr(adapter, "cache_for_recall"):
+                    adapter.cache_for_recall(
+                        chat, str(msg["msg_id"]), msg,
+                        text=text, view=view, preview=preview, gen=cache_gen,
+                    )
             is_system = msg["msg_type"] == message_view.SYSTEM
             entry = dict(id=str(msg["msg_id"]), chat_id=chat, sender=sender, text=text, preview=preview,
                          sender_name="",
