@@ -72,6 +72,8 @@ type Herdr struct {
 	onChange func()
 	closeMu  sync.Mutex
 	closes   map[string]*machineCloses // per-machine recent workspace.close/pane.close records
+	// orphanReaps tracks reapWorkerOrphans running after a worker pane closed.
+	orphanReaps sync.WaitGroup
 	// logged finds a prompt in the agent's own log (Server.promptLogged);
 	// nil leaves Prompt with the screen alone.
 	logged func(ctx context.Context, pane, probe string, since int64) (size int64, found, ok bool)

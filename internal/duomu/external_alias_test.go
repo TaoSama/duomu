@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -130,7 +132,10 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], "ext-") && builtinExts[strings.TrimPrefix(os.Args[1], "ext-")] != nil {
 		os.Exit(builtinExts[strings.TrimPrefix(os.Args[1], "ext-")](os.Args[2:])) // an extension for ext_test.go
 	}
-	if os.Getenv("COLLIE_STAND_IN") != "" {
+	if v := os.Getenv("COLLIE_STAND_IN"); v != "" {
+		if v == standInIgnoreTerm {
+			signal.Ignore(syscall.SIGTERM) // a leftover that only SIGKILL ends
+		}
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
 	}

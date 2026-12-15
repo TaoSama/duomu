@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// workerOrphansPath is the machine route that ends what a closed worker pane
+// workerOrphansPath is the node route that ends what a closed worker pane
 // left running on that machine.
 const workerOrphansPath = "/api/worker-orphans"
 
@@ -18,8 +18,13 @@ const workerOrphansPath = "/api/worker-orphans"
 // unit tests never scan the real process table.
 var reapLocalOrphans = reapPaneProcesses
 
-// orphanGrace is how long a process gets to exit on SIGTERM before SIGKILL.
-const orphanGrace = 3 * time.Second
+// orphanGrace is how long a process gets to exit on SIGTERM before SIGKILL;
+// orphanBudget bounds a whole reap, SIGKILL included, whatever its caller has
+// left. Variables so tests can shorten them.
+var (
+	orphanGrace  = 3 * time.Second
+	orphanBudget = orphanGrace + 2*orphanKillRead
+)
 
 // An agent CLI runs its tool commands in sessions of their own, away from the
 // terminal. Killed with SIGKILL it cannot end them, and closing its pane does
@@ -27,12 +32,24 @@ const orphanGrace = 3 * time.Second
 // worker's instance ID and pane ID in its environment, which no human terminal
 // and no other worker has. Only processes carrying both are ended.
 
-// reapWorkerOrphans ends the processes a just-closed worker pane left behind,
-// on the machine that ran it. Errors are logged: the pane is closed either way.
+// reapWorkerOrphans ends, in the background, the processes a just-closed
+// worker pane left behind on the machine that ran it: the tick and the
+// closing request do not wait for the grace period. Errors are logged; the
+// pane is closed either way.
 func (h *Herdr) reapWorkerOrphans(ctx context.Context, pane, instance string) {
 	if instance == "" || pane == "" {
 		return // a worker without an instance ID tags nothing
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orphanBudget)
+	h.orphanReaps.Add(1)
+	go func() {
+		defer h.orphanReaps.Done()
+		defer cancel()
+		h.reapWorkerOrphansNow(ctx, pane, instance)
+	}()
+}
+
+func (h *Herdr) reapWorkerOrphansNow(ctx context.Context, pane, instance string) {
 	local, machine := split(pane)
 	if machine == "" {
 		if n, err := reapLocalOrphans(ctx, local, instance); err != nil {
@@ -62,7 +79,8 @@ func (h *Herdr) reapWorkerOrphans(ctx context.Context, pane, instance string) {
 	}
 }
 
-// endWorkerOrphans serves workerOrphansPath on the machine that ran the pane.
+// endWorkerOrphans serves workerOrphansPath on the node, for its hub only
+// (NodeRoutes). The reap outlives a hub that stops waiting for the answer.
 func (s *Server) endWorkerOrphans(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Pane     string `json:"pane"`
@@ -75,7 +93,9 @@ func (s *Server) endWorkerOrphans(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pane and instance are required"})
 		return
 	}
-	n, err := reapLocalOrphans(r.Context(), body.Pane, body.Instance)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), orphanBudget)
+	defer cancel()
+	n, err := reapLocalOrphans(ctx, body.Pane, body.Instance)
 	if err != nil {
 		fail(w, err)
 		return
@@ -95,19 +115,26 @@ func reapPaneProcesses(ctx context.Context, pane, instance string) (int, error) 
 			log.Printf("end pid %d of pane %s: %v", pid, pane, err)
 		}
 	}
-	deadline := time.Now().Add(orphanGrace)
-	for time.Now().Before(deadline) && ctx.Err() == nil {
-		left, err := paneOrphans(ctx, pane, instance)
-		if err != nil {
-			return len(pids), err
+	// Wait on the signalled pids alone, not the whole process table.
+	waiting := pids
+	for deadline := time.Now().Add(orphanGrace); len(waiting) > 0 && time.Now().Before(deadline); {
+		time.Sleep(orphanPoll)
+		var still []int
+		for _, pid := range waiting {
+			if paneTagged(procEnv(pid), pane, instance) {
+				still = append(still, pid)
+			}
 		}
-		if len(left) == 0 {
-			return len(pids), nil
-		}
-		time.Sleep(100 * time.Millisecond)
+		waiting = still
 	}
-	// Re-read before SIGKILL: a pid that exited may have been reused.
-	left, err := paneOrphans(ctx, pane, instance)
+	if len(waiting) == 0 {
+		return len(pids), nil
+	}
+	// One full read before SIGKILL: a pid that exited may have been reused.
+	// Its own deadline: a caller out of time must not skip the SIGKILL.
+	killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orphanKillRead)
+	defer cancel()
+	left, err := paneOrphans(killCtx, pane, instance)
 	if err != nil {
 		return len(pids), err
 	}
@@ -118,6 +145,13 @@ func reapPaneProcesses(ctx context.Context, pane, instance string) (int, error) 
 	}
 	return len(pids), nil
 }
+
+// orphanPoll is how often a signalled pid is checked during the grace period;
+// orphanKillRead bounds the process table read before SIGKILL.
+const (
+	orphanPoll     = 250 * time.Millisecond
+	orphanKillRead = 5 * time.Second
+)
 
 // paneOrphans lists the processes tagged with pane and instance, never this
 // process or its ancestors (a hub started inside a worker pane carries its tags).
@@ -152,10 +186,14 @@ func taggedProcs(ps map[int]*proc, self int, pane, instance string, envOf func(i
 		if pid <= 1 || mine[pid] {
 			continue
 		}
-		env := envOf(pid)
-		if env[workerInstanceEnv] == instance && env["HERDR_PANE_ID"] == pane {
+		if paneTagged(envOf(pid), pane, instance) {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
+}
+
+// paneTagged: the environment of a process started in pane by that worker.
+func paneTagged(env map[string]string, pane, instance string) bool {
+	return env[workerInstanceEnv] == instance && env["HERDR_PANE_ID"] == pane
 }

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -40,8 +41,13 @@ func TestTaggedProcsOnlyThisWorkersPane(t *testing.T) {
 	}
 }
 
-// A real process left by a killed agent: its own session, the worker's tags.
-func TestReapPaneProcessesEndsOnlyTaggedProcesses(t *testing.T) {
+// standInIgnoreTerm makes the test binary's stand-in ignore SIGTERM.
+const standInIgnoreTerm = "ignore-term"
+
+// startTagged starts a stand-in in a session of its own, tagged like a
+// worker's tool process; done is closed once it has exited.
+func startTagged(t *testing.T, standIn, instance string) (*exec.Cmd, chan struct{}) {
+	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("no process environment here")
 	}
@@ -49,37 +55,51 @@ func TestReapPaneProcessesEndsOnlyTaggedProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	instance := "reap-test-" + strings.ReplaceAll(t.Name(), "/", "-") + "-" + time.Now().Format("150405.000000")
-	start := func(inst string) (*exec.Cmd, chan struct{}) {
-		cmd := exec.Command(self)
-		cmd.Env = []string{"COLLIE_STAND_IN=1", workerInstanceEnv + "=" + inst, "HERDR_PANE_ID=w1:p1"}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan struct{}) // closed once the process has been waited for
-		go func() { cmd.Wait(); close(done) }()
-		t.Cleanup(func() { cmd.Process.Kill(); <-done })
-		return cmd, done
+	cmd := exec.Command(self)
+	cmd.Env = []string{"COLLIE_STAND_IN=" + standIn, workerInstanceEnv + "=" + instance, "HERDR_PANE_ID=w1:p1"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	orphan, orphanDone := start(instance)
-	other, otherDone := start(instance + "-other")
-	for i := 0; i < 100; i++ { // until both have exec'd with their tags
-		if procEnv(orphan.Process.Pid)[workerInstanceEnv] == instance && procEnv(other.Process.Pid)[workerInstanceEnv] != "" {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	t.Cleanup(func() { cmd.Process.Kill(); <-done })
+	for i := 0; i < 100 && procEnv(cmd.Process.Pid)[workerInstanceEnv] != instance; i++ {
+		time.Sleep(20 * time.Millisecond) // until it has exec'd with its tags
 	}
+	return cmd, done
+}
+
+func uniqueInstance(t *testing.T) string {
+	return "reap-" + strings.ReplaceAll(t.Name(), "/", "-") + "-" + time.Now().Format("150405.000000")
+}
+
+func exited(t *testing.T, done chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s is still running", what)
+	}
+}
+
+func shortOrphanGrace(t *testing.T) {
+	prev := orphanGrace
+	orphanGrace = 300 * time.Millisecond
+	t.Cleanup(func() { orphanGrace = prev })
+}
+
+// A real process left by a killed agent: its own session, the worker's tags.
+func TestReapPaneProcessesEndsOnlyTaggedProcesses(t *testing.T) {
+	instance := uniqueInstance(t)
+	_, orphanDone := startTagged(t, "1", instance)
+	_, otherDone := startTagged(t, "1", instance+"-other")
 
 	n, err := reapPaneProcesses(context.Background(), "w1:p1", instance)
 	if err != nil || n != 1 {
 		t.Fatalf("reaped %d, %v; want 1", n, err)
 	}
-	select {
-	case <-orphanDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the tagged orphan is still running")
-	}
+	exited(t, orphanDone, "the tagged orphan")
 	select {
 	case <-otherDone:
 		t.Fatal("another worker's process was ended")
@@ -90,48 +110,77 @@ func TestReapPaneProcessesEndsOnlyTaggedProcesses(t *testing.T) {
 	}
 }
 
+// A leftover that ignores SIGTERM is killed after the grace period, even when
+// the pane was closed by a caller already out of time.
+func TestReapWorkerOrphansKillsWhatIgnoresTermAfterCallerTimesOut(t *testing.T) {
+	shortOrphanGrace(t)
+	prev := reapLocalOrphans
+	reapLocalOrphans = reapPaneProcesses
+	t.Cleanup(func() { reapLocalOrphans = prev })
+	instance := uniqueInstance(t)
+	_, done := startTagged(t, standInIgnoreTerm, instance)
+
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the closing caller has no time left
+	sp.s.herdr.reapWorkerOrphans(ctx, "w1:p1", instance)
+	sp.s.herdr.orphanReaps.Wait()
+	exited(t, done, "the leftover that ignores SIGTERM")
+}
+
 type orphanCall struct{ pane, instance string }
 
-func recordLocalReaps(t *testing.T) *[]orphanCall {
+// recordLocalReaps replaces the local reaper; the returned func lists its
+// calls once every background reap of h has finished.
+func recordLocalReaps(t *testing.T, h *Herdr) func() []orphanCall {
 	t.Helper()
+	var mu sync.Mutex
 	var calls []orphanCall
 	prev := reapLocalOrphans
 	reapLocalOrphans = func(_ context.Context, pane, instance string) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		calls = append(calls, orphanCall{pane, instance})
 		return 1, nil
 	}
 	t.Cleanup(func() { reapLocalOrphans = prev })
-	return &calls
+	return func() []orphanCall {
+		h.orphanReaps.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(calls)
+	}
 }
 
 func TestCloseWorkerPaneEndsItsLeftovers(t *testing.T) {
-	calls := recordLocalReaps(t)
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	calls := recordLocalReaps(t, sp.s.herdr)
 	w := killedWorkerPane(t, f, sp, "closed-job")
 	w.InstanceID = "inst-closed"
 	pane := w.PaneID
 	if err := sp.s.herdr.closeWorkerPane(context.Background(), pane, w.Name, w.InstanceID); err != nil {
 		t.Fatal(err)
 	}
-	if f.panes[pane] != nil || !slices.Equal(*calls, []orphanCall{{pane, "inst-closed"}}) {
-		t.Fatalf("pane left %v, reaps %v", f.panes[pane] != nil, *calls)
+	if got := calls(); f.panes[pane] != nil || !slices.Equal(got, []orphanCall{{pane, "inst-closed"}}) {
+		t.Fatalf("pane left %v, reaps %v", f.panes[pane] != nil, got)
 	}
 	// Without an instance ID nothing is tagged, so nothing is reaped.
 	other := killedWorkerPane(t, f, sp, "old-job")
 	if err := sp.s.herdr.closeWorkerPane(context.Background(), other.PaneID, other.Name, ""); err != nil {
 		t.Fatal(err)
 	}
-	if len(*calls) != 1 {
-		t.Fatalf("reaped without an instance: %v", *calls)
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("reaped without an instance: %v", got)
 	}
 }
 
 // The killed-agent path end to end: failed, its shell closed, its leftovers ended.
 func TestKilledAgentCleanupEndsItsLeftovers(t *testing.T) {
-	calls := recordLocalReaps(t)
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	calls := recordLocalReaps(t, sp.s.herdr)
 	w := killedWorkerPane(t, f, sp, "killed-tools")
 	w.InstanceID = "inst-killed"
 	pane := w.PaneID
@@ -140,19 +189,22 @@ func TestKilledAgentCleanupEndsItsLeftovers(t *testing.T) {
 		t.Fatalf("expected the worker failed: %+v", w)
 	}
 	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
-	if f.panes[pane] != nil || !slices.Equal(*calls, []orphanCall{{pane, "inst-killed"}}) {
-		t.Fatalf("pane left %v, reaps %v", f.panes[pane] != nil, *calls)
+	if got := calls(); f.panes[pane] != nil || !slices.Equal(got, []orphanCall{{pane, "inst-killed"}}) {
+		t.Fatalf("pane left %v, reaps %v", f.panes[pane] != nil, got)
 	}
 }
 
 func TestRemoteWorkerLeftoversEndOnTheirNode(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	var mu sync.Mutex
 	var got struct{ Pane, Instance string }
 	var path string
 	status := http.StatusOK
 	sp.s.herdr.attach(&Machine{ID: "box", Name: "box", Online: true, client: &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
 			path = r.Method + " " + r.URL.Path
 			b, _ := io.ReadAll(r.Body)
 			json.Unmarshal(b, &got)
@@ -165,33 +217,54 @@ func TestRemoteWorkerLeftoversEndOnTheirNode(t *testing.T) {
 			return rec.Result(), nil
 		}),
 	}})
-	calls := recordLocalReaps(t)
+	calls := recordLocalReaps(t, sp.s.herdr)
 	sp.s.herdr.reapWorkerOrphans(context.Background(), "w5:p1@box", "inst-remote")
-	if path != "POST "+workerOrphansPath || got.Pane != "w5:p1" || got.Instance != "inst-remote" || len(*calls) != 0 {
-		t.Fatalf("path %q body %+v local %v", path, got, *calls)
+	local := calls()
+	mu.Lock()
+	if path != "POST "+workerOrphansPath || got.Pane != "w5:p1" || got.Instance != "inst-remote" || len(local) != 0 {
+		t.Fatalf("path %q body %+v local %v", path, got, local)
 	}
 	// An older node without the route: nothing else happens.
 	status, path = http.StatusNotFound, ""
+	mu.Unlock()
 	sp.s.herdr.reapWorkerOrphans(context.Background(), "w6:p1@box", "inst-remote")
-	if path == "" || len(*calls) != 0 {
+	local = calls()
+	mu.Lock()
+	defer mu.Unlock()
+	if path == "" || len(local) != 0 {
 		t.Fatalf("expected one quiet request to the old node, path %q", path)
 	}
 }
 
 func TestWorkerOrphansRouteNeedsPaneAndInstance(t *testing.T) {
-	calls := recordLocalReaps(t)
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	calls := recordLocalReaps(t, sp.s.herdr)
 	post := func(body string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		sp.s.endWorkerOrphans(rec, httptest.NewRequest(http.MethodPost, workerOrphansPath, strings.NewReader(body)))
+		sp.s.NodeRoutes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, workerOrphansPath, strings.NewReader(body)))
 		return rec
 	}
-	if rec := post(`{"pane":"w1:p1"}`); rec.Code != http.StatusBadRequest || len(*calls) != 0 {
-		t.Fatalf("missing instance: %d %v", rec.Code, *calls)
+	if rec := post(`{"pane":"w1:p1"}`); rec.Code != http.StatusBadRequest || len(calls()) != 0 {
+		t.Fatalf("missing instance: %d %v", rec.Code, calls())
 	}
 	rec := post(`{"pane":"w1:p1","instance":"inst-x"}`)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ended":1`) || !slices.Equal(*calls, []orphanCall{{"w1:p1", "inst-x"}}) {
-		t.Fatalf("got %d %s %v", rec.Code, rec.Body.String(), *calls)
+	if got := calls(); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ended":1`) || !slices.Equal(got, []orphanCall{{"w1:p1", "inst-x"}}) {
+		t.Fatalf("got %d %s %v", rec.Code, rec.Body.String(), got)
+	}
+}
+
+// Only a hub reaches the route, through its node's tunnel: the routes a hub
+// also serves to browsers do not have it.
+func TestWorkerOrphansRouteIsNodeOnly(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	calls := recordLocalReaps(t, sp.s.herdr)
+	mux := http.NewServeMux()
+	sp.s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return h })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, workerOrphansPath, strings.NewReader(`{"pane":"w1:p1","instance":"inst-x"}`)))
+	if rec.Code == http.StatusOK || len(calls()) != 0 {
+		t.Fatalf("the shared machine routes serve %s: %d %v", workerOrphansPath, rec.Code, calls())
 	}
 }

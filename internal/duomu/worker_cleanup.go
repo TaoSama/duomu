@@ -360,6 +360,10 @@ func (sp *Super) cleanupFailedLaunchPane(ctx context.Context, name, kind, resume
 	cur, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
 	published := sameGen && sp.workerPanePublishedLocked(cur)
 	var snap Worker
+	var instance string
+	if sameGen {
+		instance = cur.InstanceID
+	}
 	if published {
 		snap = *cur
 		snap.PaneID = cmp.Or(snap.PaneID, pane)
@@ -378,7 +382,7 @@ func (sp *Super) cleanupFailedLaunchPane(ctx context.Context, name, kind, resume
 		}
 		return "", ""
 	}
-	if err := sp.s.herdr.closeUnpublishedWorkerPane(ctx, Worker{Name: name, Kind: kind, WorkspaceID: ws, Session: resume}); err != nil {
+	if err := sp.s.herdr.closeUnpublishedWorkerPane(ctx, Worker{Name: name, Kind: kind, WorkspaceID: ws, Session: resume, InstanceID: instance}); err != nil {
 		log.Printf("clean up failed launch %s: %v", name, err)
 		return "", ws
 	}

@@ -155,7 +155,6 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/state", wrap(s.getState))
 	mux.Handle("GET /api/ext-local", wrap(s.localExts))
 	mux.Handle("GET /api/dirs", wrap(s.listDirs))
-	mux.Handle("POST "+workerOrphansPath, wrap(s.endWorkerOrphans))
 	mux.Handle("GET "+fsCompletePath, wrap(s.fsComplete))
 	mux.Handle("GET "+fileDirectoryPath, wrap(s.listFileDirectory))
 	mux.Handle("POST /api/agents", wrap(s.launchAgent))
@@ -240,6 +239,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("GET "+nodeResourcesPath, s.nodeResources)
 	mux.HandleFunc("GET "+nodeChildProcsPath, s.nodeChildProcs)
 	mux.HandleFunc("POST "+nodeOOMAdjPath, s.nodeOOMAdj)
+	mux.HandleFunc("POST "+workerOrphansPath, s.endWorkerOrphans)
 	mux.HandleFunc("GET "+nodeSessionLivePath, s.nodeSessionLive)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	if s.kbRuntimeNode != nil {
