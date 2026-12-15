@@ -63,6 +63,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/task/delivery", s.superTaskDelivery)
 	api("GET /api/super/task/delivery/diff", s.superTaskDeliveryDiff)
 	api("POST /api/super/lark-artifact/read", s.superLarkArtifactRead)
+	api("POST /api/super/lark-artifact/apply-permission", s.superLarkArtifactApplyPerm)
 	api("POST /api/super/lark-artifact/cards", s.superLarkArtifactCards)
 	api("GET /api/super/lark-artifact/media", s.superLarkArtifactMedia)
 	api("POST /api/super/lark-artifact/lookup", s.superLarkArtifactLookup)

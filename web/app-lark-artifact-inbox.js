@@ -47,6 +47,9 @@ collieApp.register(function* (shared) {
     api(body, opts) {
       return (0, shared.api)("/api/super/lark-artifact/read", { body, signal: opts?.signal });
     },
+    applyPerm(body, opts) {
+      return (0, shared.api)("/api/super/lark-artifact/apply-permission", { body, signal: opts?.signal });
+    },
     onVisibility(visible, root) {
       if (visible) openLarkPane(root);
       else if (showing()) {

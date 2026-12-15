@@ -102,6 +102,95 @@
   border-radius: var(--btn-radius);
   background: var(--bg-2);
 }
+.lk-perm {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  text-align: center;
+  width: 100%;
+  max-width: 380px;
+  margin: 0 auto;
+  padding: 48px 4px 24px;
+  box-sizing: border-box;
+}
+.lk-error-inline.lk-perm {
+  max-width: none;
+  padding: 16px;
+}
+.lk-perm-ico {
+  display: inline-grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 14px;
+  border-radius: 50%;
+  border: var(--bw) solid var(--line);
+  background: var(--bg-2);
+  color: var(--t-icon);
+}
+.lk-perm-ico svg { width: 22px; height: 22px; }
+.lk-perm-title {
+  margin: 0 0 8px;
+  font-size: var(--fs-lead);
+  font-weight: var(--fw-strong);
+  color: var(--fg);
+  line-height: var(--lh-ui);
+}
+.lk-perm-desc {
+  margin: 0 0 20px;
+  font-size: var(--fs-meta);
+  color: var(--t-secondary);
+  line-height: var(--lh-ui);
+  max-width: 340px;
+}
+.lk-perm-desc strong { color: var(--fg); font-weight: var(--fw-strong); }
+.lk-perm-card {
+  width: 100%;
+  box-sizing: border-box;
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(12px * var(--round));
+  background: var(--bg-2);
+  text-align: left;
+}
+.lk-perm-level { display: flex; align-items: center; gap: 8px; }
+.lk-perm-label { flex: none; font-size: var(--fs-body); font-weight: var(--fw-medium); color: var(--fg); }
+.lk-perm-select { width: auto; min-width: 112px; font-weight: var(--fw-medium); }
+.lk-perm-remark { width: 100%; box-sizing: border-box; }
+.lk-perm-err { margin: 0; font-size: var(--fs-small); color: var(--danger); line-height: var(--lh-ui); }
+.lk-perm-done-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  color: var(--fg);
+}
+.lk-perm-done-head svg { width: 16px; height: 16px; flex: none; color: var(--ok); }
+.lk-perm-done-remark {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--t-secondary);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+}
+.lk-perm-done-hint {
+  margin: 0;
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  line-height: var(--lh-ui);
+}
+.lk-perm-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.lk-perm-foot .btn svg { width: 14px; height: 14px; flex: none; }
 .lk-doc [data-lk-block] { scroll-margin-top: 12px; border-radius: 6px; }
 .lk-doc [data-lk-block][data-lk-highlight="true"] { outline: 2px solid var(--info); outline-offset: 4px; }
 
@@ -277,6 +366,10 @@
   .lk-actions[hidden] { display: none; }
   .lk-actions .btn { min-height: 44px; }
   .lk-error-actions .btn { min-height: 44px; }
+  .lk-scroll { scrollbar-gutter: auto; }
+  .lk-perm { padding: 32px 0 20px; }
+  .lk-perm-select, .lk-perm-remark { height: 44px; min-height: 44px; }
+  .lk-perm-card .btn, .lk-perm-foot .btn { min-height: 44px; }
   /* The quote bar and its toast sit above the app button, as they sit above
      the reader's send-to row for files. */
   #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .qbar:not(.chat-quote-bar),

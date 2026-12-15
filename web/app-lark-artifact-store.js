@@ -93,7 +93,23 @@
         if (isStale(key, gen, token)) return null;
         inflight.delete(key);
         // Failure never commits a tab or body.
-        error = { key, status: err?.status || 0, message: err?.message || "read-failed", request: req };
+        const pa = err?.data?.permission_apply && typeof err.data.permission_apply === "object"
+          ? err.data.permission_apply : null;
+        error = {
+          key,
+          status: err?.status || 0,
+          code: err?.code || "",
+          message: err?.message || "read-failed",
+          request: req,
+          permissionApply: pa,
+          permForm: {
+            perm: pa?.applied?.perm === "edit" ? "edit" : "view",
+            remark: "",
+            submitting: false,
+            reapplying: false,
+            error: "",
+          },
+        };
         if (activeKey === key) activeKey = order[order.length - 1] || null;
         emit();
         return null;
@@ -252,13 +268,35 @@
     function enable() { enabled = true; emit(); }
     function isEnabled() { return enabled; }
 
+    function setPermDraft(patch) {
+      if (!error || !error.permForm || !patch) return;
+      if (patch.perm === "view" || patch.perm === "edit") error.permForm.perm = patch.perm;
+      if (typeof patch.remark === "string") error.permForm.remark = patch.remark;
+    }
+    function setPermState(patch) {
+      if (!error || !error.permForm || !patch) return;
+      if (typeof patch.submitting === "boolean") error.permForm.submitting = patch.submitting;
+      if (typeof patch.reapplying === "boolean") error.permForm.reapplying = patch.reapplying;
+      if (typeof patch.error === "string") error.permForm.error = patch.error;
+      if (patch.perm === "view" || patch.perm === "edit") error.permForm.perm = patch.perm;
+      if (typeof patch.remark === "string") error.permForm.remark = patch.remark;
+      if (patch.applied) {
+        error.permissionApply = { ...(error.permissionApply || { supported: true }), applied: patch.applied };
+        error.permForm.submitting = false;
+        error.permForm.reapplying = false;
+        error.permForm.error = "";
+        error.permForm.perm = patch.applied.perm === "edit" ? "edit" : "view";
+      }
+      emit();
+    }
+
     function current() { return tabs.get(activeKey) || null; }
 
     return {
       open,
       subscribe, snapshot, openTask, openMessage, openLink, openChild, openSheet, switchTo, closeTab,
       closeReader, disable, enable, isEnabled,
-      rememberView, selectCell, backToParent,
+      rememberView, selectCell, backToParent, setPermDraft, setPermState,
       current, tabs, order, children,
     };
   }

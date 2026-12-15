@@ -165,8 +165,78 @@
     const TECHNICAL_ERR = /^(?:read[- ]failed|bad-response|failed to fetch|load failed|networkerror\b.*|invalid json response|http \d{3}|bad gateway|service unavailable|gateway timeout|internal server error|forbidden|not found|unauthorized|conflict)$/i;
     const normCopy = (text) => String(text || "").trim().replace(/[。.!！]+$/, "");
 
+    function formatUserDesc(key, zh, userName) {
+      const marker = "__LK_USER__";
+      const templ = String(tx(key, zh, { user: marker })).replace("{user}", marker);
+      return C.esc(templ).replace(marker, `<strong>${C.esc(userName)}</strong>`);
+    }
+
+    function permErrorHTML(err, inline) {
+      const pa = err.permissionApply || {};
+      const form = err.permForm || { perm: "view", remark: "", submitting: false, reapplying: false, error: "" };
+      const applied = pa.applied && !form.reapplying ? pa.applied : null;
+      const userName = String(pa.user_name || "").trim();
+      const shareMeta = C.requestShareMeta?.(err.request);
+      const urls = shareMeta ? C.resolveShareURLs(null, shareMeta) : null;
+      const openURL = urls && C.isLarkURL(urls.browser || urls.url || "") ? (urls.browser || urls.url) : "";
+      const openBtn = openURL
+        ? `<a class="btn small" href="${C.esc(openURL)}" target="_blank" rel="noopener noreferrer" data-lk-error-open>${svg("external-link")}<span>${C.esc(tx("larkReader.openInLark", "在飞书中打开"))}</span></a>`
+        : "";
+      const desc = applied
+        ? (userName
+          ? formatUserDesc("larkReader.noPermAppliedDescUser", "当前飞书账号为 {user}，已向文档所有者提交权限申请", userName)
+          : C.esc(tx("larkReader.noPermAppliedDescAnon", "已向文档所有者提交权限申请")))
+        : (userName
+          ? formatUserDesc("larkReader.noPermDescUser", "当前飞书账号为 {user}，你可以向文档所有者申请权限", userName)
+          : C.esc(tx("larkReader.noPermDescAnon", "当前飞书用户无权读取此内容，你可以向文档所有者申请权限")));
+      let cardHTML = "";
+      let footHTML = "";
+      if (applied) {
+        const permDone = applied.perm === "edit"
+          ? tx("larkReader.permAppliedEdit", "已申请编辑权限")
+          : tx("larkReader.permAppliedView", "已申请阅读权限");
+        const remarkRow = applied.remark
+          ? `<p class="lk-perm-done-remark">${C.esc(tx("larkReader.permAppliedRemark", "备注：{remark}", { remark: applied.remark }))}</p>`
+          : "";
+        cardHTML = `<div class="lk-perm-card">
+          <div class="lk-perm-done-head">${svg("circle-check")}<span>${C.esc(permDone)}</span></div>
+          ${remarkRow}
+          <p class="lk-perm-done-hint">${C.esc(tx("larkReader.permAppliedHint", "审批通过后，点击下方重试即可在阅读器中打开。"))}</p>
+          <button type="button" class="btn primary block" data-lk-retry>${C.esc(tx("common.retry", "重试"))}</button>
+        </div>`;
+        footHTML = `<button type="button" class="btn small" data-lk-perm-reapply>${C.esc(tx("larkReader.permReapply", "再次申请"))}</button>${openBtn}`;
+      } else {
+        const perm = form.perm === "edit" ? "edit" : "view";
+        const busy = !!form.submitting;
+        const dis = busy ? " disabled" : "";
+        const errRow = form.error ? `<p class="lk-perm-err" role="alert">${C.esc(form.error)}</p>` : "";
+        cardHTML = `<div class="lk-perm-card">
+          <div class="lk-perm-level">
+            <label class="lk-perm-label" for="lk-perm-select">${C.esc(tx("larkReader.permApplyPrefix", "申请"))}</label>
+            <select id="lk-perm-select" class="lk-perm-select" data-lk-perm-select${dis}>
+              <option value="view"${perm === "view" ? " selected" : ""}>${C.esc(tx("larkReader.permView", "阅读权限"))}</option>
+              <option value="edit"${perm === "edit" ? " selected" : ""}>${C.esc(tx("larkReader.permEdit", "编辑权限"))}</option>
+            </select>
+          </div>
+          <input type="text" class="lk-perm-remark" data-lk-perm-remark maxlength="200" autocomplete="off"
+            placeholder="${C.esc(tx("larkReader.permRemarkPlaceholder", "添加备注（选填）"))}" value="${C.esc(form.remark || "")}"${dis}>
+          ${errRow}
+          <button type="button" class="btn primary block" data-lk-perm-submit${busy ? ' disabled aria-busy="true"' : ""}>${C.esc(busy ? tx("larkReader.permSubmitting", "申请中…") : tx("larkReader.permSubmit", "申请"))}</button>
+        </div>`;
+        footHTML = `<button type="button" class="btn small" data-lk-retry>${C.esc(tx("common.retry", "重试"))}</button>${openBtn}`;
+      }
+      return `<div class="lk-error lk-perm${inline ? " lk-error-inline" : ""}" role="${applied ? "status" : "alert"}">
+        <div class="lk-perm-ico" aria-hidden="true">${svg("lock")}</div>
+        <p class="lk-perm-title">${C.esc(tx("larkReader.noPermTitle", "没有权限访问"))}</p>
+        <p class="lk-perm-desc">${desc}</p>
+        ${cardHTML}
+        <div class="lk-perm-foot">${footHTML}</div>
+      </div>`;
+    }
+
     function errorHTML(state, inline = false) {
       const err = state.error || {};
+      if (err.status === 403) return permErrorHTML(err, inline);
       const map = {
         401: ["larkReader.errLogin", "飞书登录已失效", "larkReader.errLoginHint", "请在运行飞书扩展的电脑上重新登录飞书后再试。", false],
         403: ["larkReader.errForbidden", "当前飞书用户无权读取此内容", "larkReader.errForbiddenHint", "可在飞书中打开此内容并申请查看权限，获批后再试。", true],

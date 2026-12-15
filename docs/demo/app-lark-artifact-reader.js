@@ -11,6 +11,7 @@
     : vars ? zh.replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : zh;
 
   const READ_ENDPOINT = "/api/super/lark-artifact/read";
+  const APPLY_PERM_ENDPOINT = "/api/super/lark-artifact/apply-permission";
   const MOBILE_QUERY = "(max-width: 760px), (max-height: 500px) and (pointer: coarse)";
   const view = globalThis.collieLarkView?.createLarkView({ tx, svg });
   const createLauncher = globalThis.collieLarkLauncher?.create;
@@ -18,8 +19,8 @@
   const lookup = C.createLookup?.({ tx, lang: () => globalThis.CollieI18n?.getLang?.() || "zh",
     currentBody: () => (root && !root.hidden ? root.querySelector("[data-lk-body]") : null), currentScroller: () => scrollEl });
 
-  function defaultRequest(body, opts = {}) {
-    return fetch(READ_ENDPOINT, {
+  function postJSON(endpoint, body, opts = {}) {
+    return fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "same-origin",
@@ -30,11 +31,14 @@
       let data = {};
       try { data = await res.json(); } catch { data = {}; }
       if (!res.ok) {
-        throw Object.assign(new Error(data.error || res.statusText || "read failed"), { status: res.status });
+        throw Object.assign(new Error(data.error || res.statusText || "read failed"),
+          { status: res.status, code: data.code || data.error_code, data });
       }
       return data;
     });
   }
+  const defaultRequest = (body, opts) => postJSON(READ_ENDPOINT, body, opts);
+  const defaultApplyPerm = (body, opts) => postJSON(APPLY_PERM_ENDPOINT, body, opts);
 
   const store = C.createStore({
     request: (body, opts) => api(body, opts),
@@ -44,6 +48,7 @@
     },
   });
   let api = defaultRequest;
+  let applyPermApi = defaultApplyPerm;
   let messageLocator = null; // (conv, messageId) => {el}|null|Promise
   let narrow = () => {
     try { return globalThis.matchMedia?.(MOBILE_QUERY).matches; } catch { return false; }
@@ -53,6 +58,7 @@
 
   function configure(deps = {}) {
     if (typeof deps.api === "function") api = deps.api;
+    if (typeof deps.applyPerm === "function") applyPermApi = deps.applyPerm;
     if (typeof deps.locateMessage === "function") messageLocator = deps.locateMessage;
     if (typeof deps.narrow === "function") narrow = deps.narrow;
     if (typeof deps.onVisibility === "function") onVisibility = deps.onVisibility;
@@ -80,6 +86,8 @@
     launcher = createLauncher({ tx, narrow: () => narrow() });
 
     root.addEventListener("click", onClick);
+    root.addEventListener("input", onPermInput);
+    root.addEventListener("change", onPermInput);
     root.addEventListener("scroll", onScroll, true);
     // Capture: image errors do not bubble.
     root.addEventListener("error", onMediaError, true);
@@ -130,14 +138,21 @@
 
     if (!current) {
       const errTarget = errorLaunchTarget(state.error);
-      if (actionsBar) actionsBar.hidden = !!(state.error && !errTarget);
+      if (actionsBar) {
+        actionsBar.hidden = !!(state.error && !errTarget);
+        const appBtn = actionsBar.querySelector?.("[data-lk-app]");
+        appBtn?.classList?.toggle("primary", state.error?.status !== 403);
+      }
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
       const errTitle = state.error?.request?.title || tx("larkReader.title", "飞书阅读器");
       onRender?.({ title: errTitle, subtitle: "", tab: null, body, shareMeta: errTarget?.shareMeta || null });
       return;
     }
-    if (actionsBar) actionsBar.hidden = false;
+    if (actionsBar) {
+      actionsBar.hidden = false;
+      actionsBar.querySelector?.("[data-lk-app]")?.classList?.toggle("primary", true);
+    }
 
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
@@ -193,8 +208,18 @@
     return child ? C.childTabKey(child) : "";
   }
 
+  function onPermInput(event) {
+    const target = event.target;
+    if (!target || !root?.contains?.(target)) return;
+    if (target.hasAttribute?.("data-lk-perm-select")) {
+      store.setPermDraft({ perm: target.value });
+    } else if (target.hasAttribute?.("data-lk-perm-remark")) {
+      store.setPermDraft({ remark: target.value });
+    }
+  }
+
   function onClick(event) {
-    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-retry],[data-lk-toc],[data-lk-sheet]");
+    const hit = event.target.closest("[data-lk-tab],[data-lk-tab-x],[data-lk-cell],[data-lk-embed-open],[data-lk-source-jump],[data-lk-app],[data-lk-retry],[data-lk-toc],[data-lk-sheet],[data-lk-perm-submit],[data-lk-perm-reapply]");
     if (!hit || !root.contains(hit)) return;
     if (hit.hasAttribute("data-lk-sheet")) { store.openSheet(hit.getAttribute("data-lk-sheet")); return; }
     if (hit.hasAttribute("data-lk-toc")) {
@@ -229,6 +254,11 @@
     }
     if (hit.hasAttribute("data-lk-source-jump")) return goToSource();
     if (hit.hasAttribute("data-lk-retry")) return retry();
+    if (hit.hasAttribute("data-lk-perm-submit")) return applyPermission();
+    if (hit.hasAttribute("data-lk-perm-reapply")) {
+      store.setPermState({ reapplying: true, error: "" });
+      return;
+    }
     if (hit.hasAttribute("data-lk-app")) return launcher.app(store.current() || errorLaunchTarget(store.snapshot().error));
   }
 
@@ -251,6 +281,12 @@
   function onKeydown(event) {
     if (!root || root.hidden || !root.isConnected) return;
     if (moveTabFocus(event)) return;
+    const remarkInput = event.key === "Enter" && !event.isComposing && event.target.closest?.("[data-lk-perm-remark]");
+    if (remarkInput && root.contains(remarkInput)) {
+      event.preventDefault();
+      applyPermission();
+      return;
+    }
     const cell = (event.key === "Enter" || event.key === " ") && event.target.closest?.("[data-lk-cell]");
     if (cell && root.contains(cell)) {
       event.preventDefault();
@@ -314,6 +350,39 @@
     if (!request) return Promise.resolve(null);
     ensureDom();
     return store.open(request);
+  }
+
+  async function applyPermission() {
+    const snap = store.snapshot();
+    const err = snap.error;
+    if (!err || err.status !== 403 || !err.request?.body || err.permForm?.submitting) return null;
+    const perm = err.permForm?.perm === "edit" ? "edit" : "view";
+    const remark = String(err.permForm?.remark || "").trim();
+    const gen = snap.generation;
+    const key = err.key;
+    store.setPermState({ submitting: true, error: "", perm, remark });
+    const reqBody = { ...err.request.body, perm };
+    delete reqBody.sheet;
+    if (remark) reqBody.remark = remark;
+    let res;
+    try {
+      res = await applyPermApi(reqBody, {});
+    } catch (applyErr) {
+      const cur = store.snapshot();
+      if (cur.generation !== gen || cur.error?.key !== key) return null;
+      store.setPermState({
+        submitting: false,
+        error: applyErr?.message || tx("larkReader.permApplyFailed", "权限申请发送失败，请稍后重试"),
+      });
+      return null;
+    }
+    const cur = store.snapshot();
+    if (cur.generation !== gen || cur.error?.key !== key) return null;
+    const applied = res?.applied && typeof res.applied === "object"
+      ? res.applied
+      : { perm, remark, applied_at: Math.floor(Date.now() / 1000) };
+    store.setPermState({ applied });
+    return applied;
   }
 
   function captureReturnTo(opener) {

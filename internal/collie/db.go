@@ -124,6 +124,12 @@ CREATE TABLE IF NOT EXISTS terminal_tails (
     reason      TEXT NOT NULL DEFAULT '',
     lines       INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS lark_perm_requests (
+    canonical  TEXT PRIMARY KEY,
+    perm       TEXT NOT NULL,
+    remark     TEXT NOT NULL DEFAULT '',
+    applied_at INTEGER NOT NULL
+);
 `
 
 const searchDocumentSchema = `

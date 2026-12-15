@@ -448,19 +448,40 @@ test("reader error view shows clear reason, actionable hint and Feishu open link
   const tx = (k, zh) => zh;
   const view = V.createLarkView({ tx, svg: (n) => `<svg data-i="${n}"></svg>` });
 
-  // 403 deduplicates identical server message, explains requesting access, and offers primary open-in-Feishu link.
+  // 403 shows the native-style no-access card with inline permission request form and Feishu open link.
   const denied = view.errorHTML({
     error: {
       status: 403,
       message: "当前飞书用户无权读取此内容",
       request: { source: { kind: "message", url: "https://team.feishu.cn/docx/doc1" } },
+      permissionApply: { supported: true, user_name: "Alice <script>" },
+      permForm: { perm: "view", remark: "", submitting: false, reapplying: false, error: "" },
     },
   });
-  assert.match(denied, /class="lk-error-title">当前飞书用户无权读取此内容</);
-  assert.equal((denied.match(/当前飞书用户无权读取此内容/g) || []).length, 1, "title and detail must not duplicate");
-  assert.match(denied, /申请查看权限/);
-  assert.match(denied, /class="btn small primary"[^>]*href="https:\/\/team\.feishu\.cn\/docx\/doc1\?lk_jump_to_browser=true"[^>]*data-lk-error-open/);
+  assert.match(denied, /class="lk-perm-title">没有权限访问</);
+  assert.match(denied, /<strong>Alice &lt;script&gt;<\/strong>/);
+  assert.doesNotMatch(denied, /<script>/);
+  assert.match(denied, /data-lk-perm-select/);
+  assert.match(denied, /data-lk-perm-remark/);
+  assert.match(denied, /class="btn primary block"[^>]*data-lk-perm-submit/);
+  assert.match(denied, /class="btn small"[^>]*href="https:\/\/team\.feishu\.cn\/docx\/doc1\?lk_jump_to_browser=true"[^>]*data-lk-error-open/);
   assert.match(denied, /data-lk-retry/);
+
+  // 403 applied state renders confirmation, remark summary, retry CTA, and reapply action.
+  const txVars = (k, zh, vars) => (vars ? zh.replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : zh);
+  const viewVars = V.createLarkView({ tx: txVars, svg: (n) => `<svg data-i="${n}"></svg>` });
+  const applied = viewVars.errorHTML({
+    error: {
+      status: 403,
+      request: { source: { kind: "message", url: "https://team.feishu.cn/wiki/w1" } },
+      permissionApply: { supported: true, user_name: "Bob", applied: { perm: "view", remark: "<b>hi</b>", applied_at: 1 } },
+      permForm: { perm: "view", remark: "", submitting: false, reapplying: false, error: "" },
+    },
+  });
+  assert.match(applied, /已申请阅读权限/);
+  assert.match(applied, /备注：&lt;b&gt;hi&lt;\/b&gt;/);
+  assert.match(applied, /data-lk-perm-reapply/);
+  assert.doesNotMatch(applied, /data-lk-perm-submit/);
 
   // 404 shows not-found guidance and Feishu link from shareMeta.
   const missing = view.errorHTML({

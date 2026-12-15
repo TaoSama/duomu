@@ -58,9 +58,19 @@ func (s *Server) superLarkArtifactRead(w http.ResponseWriter, r *http.Request) {
 		err = larkReadError(http.StatusNotFound, "飞书链接产物不可用")
 	}
 	if err != nil {
+		var readErr *larkArtifactReadError
+		if errors.As(err, &readErr) && readErr.status == http.StatusForbidden && ref.canonical != "" && larkApplyPermKinds[ref.kind] {
+			writeJSON(w, readErr.status, map[string]any{
+				"error":            readErr.text,
+				"code":             "permission_denied",
+				"permission_apply": s.larkPermMetaForForbidden(r.Context(), ref.canonical),
+			})
+			return
+		}
 		writeLarkArtifactReadError(w, err)
 		return
 	}
+	s.clearLarkPermApplied(ref.canonical)
 	writeJSON(w, http.StatusOK, result)
 }
 

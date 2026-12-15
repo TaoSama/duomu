@@ -481,8 +481,11 @@ test("failed read keeps open-in-Feishu link in header, error body and mobile APP
   });
   assert.equal(reader._store.current(), null);
   const bodyHTML = h.root.querySelector("[data-lk-body]").innerHTML;
+  assert.match(bodyHTML, /没有权限访问/);
   assert.match(bodyHTML, /当前飞书用户无权读取此内容/);
-  assert.match(bodyHTML, /申请查看权限/);
+  assert.match(bodyHTML, /data-lk-perm-select/);
+  assert.match(bodyHTML, /data-lk-perm-remark/);
+  assert.match(bodyHTML, /data-lk-perm-submit/);
   assert.match(bodyHTML, /data-lk-error-open/);
   assert.match(bodyHTML, /data-lk-retry/);
 
@@ -494,4 +497,68 @@ test("failed read keeps open-in-Feishu link in header, error body and mobile APP
   const launched = h.created.filter((n) => n.tagName === "A" && n.clicked > 0).at(-1);
   assert.ok(launched, "mobile APP button opens failed doc URL");
   assert.match(launched.href, /^https:\/\/applink\.feishu\.cn\/client\/docs\/open\?url=https%3A%2F%2Fteam\.feishu\.cn%2Fdocx%2Fdoc403$/);
+});
+
+test("403 permission apply submits selected level and remark, handles errors and transitions to applied state", async () => {
+  const h = loadReaderHarness();
+  const reader = h.context.collieLarkReader;
+  const applyCalls = [];
+  let failNext = true;
+  reader.configure({
+    api: async () => {
+      throw Object.assign(new Error("当前飞书用户无权读取此内容"), {
+        status: 403,
+        code: "permission_denied",
+        data: { permission_apply: { supported: true, user_name: "测试用户" } },
+      });
+    },
+    applyPerm: async (body) => {
+      applyCalls.push(body);
+      if (failNext) {
+        failNext = false;
+        throw Object.assign(new Error("今日对此文档的权限申请已达上限"), { status: 429 });
+      }
+      return { ok: true, applied: { perm: body.perm, remark: body.remark || "", applied_at: 1700000000 } };
+    },
+  });
+
+  await reader.openLink({
+    session: "pane:1",
+    url: "https://team.feishu.cn/wiki/wiki403",
+    title: "无权限知识库",
+    kind: "wiki",
+  });
+  let bodyHTML = h.root.querySelector("[data-lk-body]").innerHTML;
+  assert.match(bodyHTML, /<strong>测试用户<\/strong>/);
+  assert.match(bodyHTML, /data-lk-perm-submit/);
+
+  // Update perm to edit and type a remark via input/change listeners.
+  const selNode = hitWith("data-lk-perm-select");
+  selNode.value = "edit";
+  h.root.listeners.change[0]({ target: selNode });
+  const remarkNode = hitWith("data-lk-perm-remark");
+  remarkNode.value = "需要协作编辑";
+  h.root.listeners.input[0]({ target: remarkNode });
+
+  // First attempt fails: inline error is rendered and draft is preserved.
+  await clickHandler(h.root, hitWith("data-lk-perm-submit"));
+  bodyHTML = h.root.querySelector("[data-lk-body]").innerHTML;
+  assert.equal(applyCalls.length, 1);
+  assert.deepEqual({ ...applyCalls[0] }, { session: "pane:1", url: "https://team.feishu.cn/wiki/wiki403", perm: "edit", remark: "需要协作编辑" });
+  assert.match(bodyHTML, /今日对此文档的权限申请已达上限/);
+  assert.match(bodyHTML, /value="需要协作编辑"/);
+
+  // Second attempt succeeds: view transitions to applied state.
+  await clickHandler(h.root, hitWith("data-lk-perm-submit"));
+  bodyHTML = h.root.querySelector("[data-lk-body]").innerHTML;
+  assert.equal(applyCalls.length, 2);
+  assert.match(bodyHTML, /已申请编辑权限/);
+  assert.match(bodyHTML, /备注：需要协作编辑/);
+  assert.match(bodyHTML, /data-lk-perm-reapply/);
+  assert.doesNotMatch(bodyHTML, /data-lk-perm-submit/);
+
+  // Clicking reapply opens the form again.
+  await clickHandler(h.root, hitWith("data-lk-perm-reapply"));
+  bodyHTML = h.root.querySelector("[data-lk-body]").innerHTML;
+  assert.match(bodyHTML, /data-lk-perm-submit/);
 });

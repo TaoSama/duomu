@@ -56,8 +56,10 @@ type Server struct {
 
 	deliveryGitHubCache deliveryGitHubCache
 	larkArtifactRun     larkCommandRunner
+	larkWhoamiRun       larkCommandRunner
 	larkMedia           larkMediaGrants
 	larkLookups         larkLookupCache
+	larkPerm            larkPermState
 	taskProjectScan     sync.Mutex
 	worktreeMu          sync.Mutex
 
@@ -231,6 +233,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
 	mux.HandleFunc("POST "+nodeLarkReadPath, s.nodeLarkReadHandler)
 	mux.HandleFunc("POST "+nodeLarkMediaPath, s.nodeLarkMediaHandler)
+	mux.HandleFunc("POST "+nodeLarkApplyPermPath, s.nodeLarkApplyPermHandler)
+	mux.HandleFunc("GET "+nodeLarkWhoamiPath, s.nodeLarkWhoamiHandler)
 	mux.HandleFunc("POST "+leaderProgressRoute+"{pane}", s.nodeLeaderProgress)
 	mux.HandleFunc("GET "+nodeResourcesPath, s.nodeResources)
 	mux.HandleFunc("GET "+nodeChildProcsPath, s.nodeChildProcs)
