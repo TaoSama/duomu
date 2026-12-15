@@ -11,6 +11,8 @@ collieApp.register(function* (shared) {
     get localShareStateReady() { return localShareStateReady; }, set localShareStateReady(value) { localShareStateReady = value; },
     get shareHubsReady() { return shareHubsReady; }, set shareHubsReady(value) { shareHubsReady = value; },
     get projectSourcesReady() { return projectSourcesReady; },
+    get collieExternalSessionSet() { return collieExternalSessionSet; },
+    get isCollieExternal() { return isCollieExternal; },
     get loadExternal() { return loadExternal; },
     get hist() { return hist; }, set hist(value) { hist = value; },
     get lifecycle() { return lifecycle; },
@@ -41,6 +43,31 @@ collieApp.register(function* (shared) {
   let ext = [], extTimer, extStream = null, extCur = null;
   let sessionListsVersion = 0;
   let localExtReady = false, localHistReady = false, localShareStateReady = false, shareHubsReady = false;
+  const isCollieExternalTitle = (title) => {
+    const t = String(title || "").trim();
+    return t.startsWith("[collie]") || t.startsWith("You are worker ") || t.startsWith("你是 Collie 派出的 worker ");
+  };
+  function collieExternalSessionSet() {
+    const sessions = new Set();
+    const workers = typeof shared.sup !== "undefined" ? (shared.sup?.workers || []) : [];
+    for (const w of workers) if (w?.session) sessions.add(w.session);
+    const agents = typeof shared.state !== "undefined" ? (shared.state?.agents || []) : [];
+    const isRouter = typeof shared.isLocalRouter === "function" ? (0, shared.isLocalRouter) : null;
+    const isW = typeof shared.isWorker === "function" ? (0, shared.isWorker) : null;
+    for (const a of agents) {
+      if (a?.session && (isRouter?.(a) || isW?.(a.name))) sessions.add(a.session);
+    }
+    const isRouterHist = typeof shared.isRouterHistory === "function" ? (0, shared.isRouterHistory) : null;
+    for (const h of (typeof hist !== "undefined" && Array.isArray(hist) ? hist : [])) {
+      if (h?.session && (isRouterHist?.(h) || h.owned)) sessions.add(h.session);
+    }
+    return sessions;
+  }
+  function isCollieExternal(item, owned = collieExternalSessionSet()) {
+    if (!item) return false;
+    if (item.session && owned.has(item.session)) return true;
+    return isCollieExternalTitle(item.title);
+  }
   async function loadExternal() {
     if (document.hidden && ext.length) return;
     const version = sessionListsVersion;
@@ -51,7 +78,9 @@ collieApp.register(function* (shared) {
       for (const key of shared.missingSince.keys()) if (!(0, shared.draftMissingFromLists)(key)) shared.missingSince.delete(key);
       return;
     }
-    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"));
+    const owned = collieExternalSessionSet();
+    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"))
+      .filter((e) => !isCollieExternal(e, owned));
     if (version !== sessionListsVersion) return;
     if (typeof shared.notifyExternalCompletions === "function") (0, shared.notifyExternalCompletions)(ext, rows);
     ext = rows;

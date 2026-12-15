@@ -98,12 +98,13 @@ func newestRows(rows []desktopRow) []desktopRow {
 }
 
 type claudeCLIMeta struct {
-	mod     time.Time
-	size    int64
-	cwd     string
-	title   string
-	created time.Time
-	collie  bool
+	mod            time.Time
+	size           int64
+	cwd            string
+	title          string
+	created        time.Time
+	collie         bool
+	nonInteractive bool
 }
 
 var claudeCLIFiles = struct {
@@ -165,7 +166,7 @@ func (s *Server) claudeCLIRows(desktop []desktopRow) []desktopRow {
 			continue
 		}
 		meta := readClaudeCLIMeta(c.path, c.mod, c.size)
-		if meta.collie || meta.cwd == "" || meta.title == "" {
+		if meta.collie || meta.nonInteractive || meta.cwd == "" || meta.title == "" {
 			continue
 		}
 		seen[c.session] = true
@@ -198,7 +199,7 @@ func readClaudeCLIMeta(path string, mod time.Time, size int64) claudeCLIMeta {
 	tr := newTranscript(path, "claude")
 	r := bufio.NewReaderSize(f, 1<<20)
 	read := 0
-	for read < titleScanBytes && (m.cwd == "" || (m.title == "" && !m.collie)) {
+	for read < titleScanBytes && !m.collie && !m.nonInteractive && (m.cwd == "" || m.title == "") {
 		line, err := r.ReadBytes('\n')
 		if err != nil && len(line) == 0 {
 			break
@@ -220,11 +221,16 @@ func readClaudeCLIMeta(path string, mod time.Time, size int64) claudeCLIMeta {
 				}
 			}
 		}
-		if m.title == "" && !m.collie {
+		if m.title == "" && !m.collie && !m.nonInteractive {
 			tr.line(line)
 			for _, msg := range tr.msgs {
 				if msg.Kind == "user" && strings.TrimSpace(msg.Text) != "" {
-					if collieSession(msg.Text) {
+					var ep struct {
+						Entrypoint string `json:"entrypoint"`
+					}
+					if json.Unmarshal(line, &ep) == nil && isNonInteractiveClaudeEntrypoint(ep.Entrypoint) {
+						m.nonInteractive = true
+					} else if collieSession(msg.Text) {
 						m.collie = true
 					} else {
 						m.title = messageTitle(msg.Text)

@@ -488,6 +488,22 @@ func (sp *seenPanes) firstSeen(pane string) time.Time {
 	return time.Time{}
 }
 
+func (sp *seenPanes) sessionsFor(panes []string) []string {
+	if len(panes) == 0 {
+		return nil
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.ensureLoadedLocked()
+	var out []string
+	for _, pane := range panes {
+		if e := sp.entries[pane]; e != nil && e.Session != "" {
+			out = append(out, e.Session)
+		}
+	}
+	return out
+}
+
 func (sp *seenPanes) mark(pane string) error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

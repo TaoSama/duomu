@@ -72,6 +72,9 @@ func (s *Server) agyDesktopRows() []desktopRow {
 		if title == "" {
 			title = preview
 		}
+		if collieSession(title) {
+			continue
+		}
 		var ws []string
 		json.Unmarshal([]byte(uris), &ws)
 		cwd := ""
@@ -102,6 +105,12 @@ func (s *Server) agyDesktopRows() []desktopRow {
 		// The CLI's own index can keep a row whose conversation is gone;
 		// nothing would open or resume it.
 		if cliOnly && d.path == "" {
+			continue
+		}
+		// Antigravity stores an AI-generated summary in title, so inspect the
+		// transcript's first user message to skip Collie-dispatched workers
+		// before they take desktopMax slots.
+		if d.path != "" && collieSession(firstUserLine(d.path, "agy")) {
 			continue
 		}
 		rows = append(rows, d)

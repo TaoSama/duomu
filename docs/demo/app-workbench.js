@@ -69,8 +69,12 @@ collieApp.register(function* (shared) {
         href: "#/p/" + encodeURIComponent(pane.pane_id),
       });
     }
+    const collieExtSessions = typeof shared.collieExternalSessionSet === "function"
+      ? (0, shared.collieExternalSessionSet)()
+      : null;
     for (const session of shared.ext) {
       if (!session.live || !(0, shared.workingStatus)(session.status) || (0, shared.readOnlyHidden)(session)) continue;
+      if (typeof shared.isCollieExternal === "function" && (0, shared.isCollieExternal)(session, collieExtSessions)) continue;
       const key = (0, shared.markKey)(session.machine, session.kind, session.session);
       if (workerSessions.has((0, shared.markKey)("", session.kind, session.session)) || paneSessions.has(key)) continue;
       rows.push({

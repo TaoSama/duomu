@@ -422,7 +422,8 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 		}
 	}
 	forgetLaunches(ps)
-	list = append(list, s.desktopSessions(regs, listed, now)...)
+	desktopRegs := filterExternalClaudeRegs(ps, regs, listed, s.headless.running)
+	list = append(list, s.desktopSessions(desktopRegs, listed, now)...)
 	// Collie's own workers (a herdr pane while they run, its history after)
 	// are listed as Collie's, not as the computer's other sessions.
 	var codexAuto, codexPin map[string]bool
@@ -440,46 +441,47 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 	}
 	kept := list[:0]
 	for _, e := range list {
-		if !collieSession(e.Title) {
-			if e.Session != "" && s.headless.running(e.Session) {
-				e.Live = true
-				e.Status = "working"
-				e.CanSend = true
-				e.SendVia = "headless"
-				e.ReadOnly = ""
-				e.CanTakeOver = false
-				e.CanStop = true
-			}
-			e.HumanAt = humanAt(e.path, e.format)
-			if e.path != "" {
-				u := contextUsage(e.path, e.format, 0)
-				e.Model, e.Effort = u.Model, u.Effort
-			}
-			if e.Session != "" {
-				switch e.Kind {
-				case "codex":
-					if !e.desktop {
-						if codexAuto == nil {
-							codexAuto = s.codexScheduledIDs()
-							codexPin = s.codexPinnedIDs()
-						}
-						e.Scheduled = codexAuto[e.Session]
-						e.Pinned = codexPin[e.Session]
-					}
-				case "claude":
-					if !e.Scheduled {
-						e.Scheduled = claudeScheduled(e.Cwd, e.Session) || claudeScheduled(e.startDir, e.Session)
-					}
-				}
-			}
-			e.ProjectPath = s.projectPath(firstNonEmpty(e.ProjectDir, e.Cwd))
-			if e.ProjectDir == "" {
-				if work := s.sessionWorkDir(e.path, e.format); work.Checkout != "" {
-					e.WorkDir, e.ProjectPath = work.Checkout, work.Repo
-				}
-			}
-			kept = append(kept, e)
+		if collieSession(e.Title) || (e.path != "" && collieSession(firstUserLine(e.path, e.format))) {
+			continue
 		}
+		if e.Session != "" && s.headless.running(e.Session) {
+			e.Live = true
+			e.Status = "working"
+			e.CanSend = true
+			e.SendVia = "headless"
+			e.ReadOnly = ""
+			e.CanTakeOver = false
+			e.CanStop = true
+		}
+		e.HumanAt = humanAt(e.path, e.format)
+		if e.path != "" {
+			u := contextUsage(e.path, e.format, 0)
+			e.Model, e.Effort = u.Model, u.Effort
+		}
+		if e.Session != "" {
+			switch e.Kind {
+			case "codex":
+				if !e.desktop {
+					if codexAuto == nil {
+						codexAuto = s.codexScheduledIDs()
+						codexPin = s.codexPinnedIDs()
+					}
+					e.Scheduled = codexAuto[e.Session]
+					e.Pinned = codexPin[e.Session]
+				}
+			case "claude":
+				if !e.Scheduled {
+					e.Scheduled = claudeScheduled(e.Cwd, e.Session) || claudeScheduled(e.startDir, e.Session)
+				}
+			}
+		}
+		e.ProjectPath = s.projectPath(firstNonEmpty(e.ProjectDir, e.Cwd))
+		if e.ProjectDir == "" {
+			if work := s.sessionWorkDir(e.path, e.format); work.Checkout != "" {
+				e.WorkDir, e.ProjectPath = work.Checkout, work.Repo
+			}
+		}
+		kept = append(kept, e)
 	}
 	list = kept
 	sortSessions(list)
@@ -603,8 +605,108 @@ func (s *Server) listExternal(w http.ResponseWriter, r *http.Request) {
 		}(m)
 	}
 	wg.Wait()
+	all = s.filterCollieExternal(all)
 	sortSessions(all)
 	writeJSON(w, 200, map[string]any{"sessions": all})
+}
+
+// filterCollieExternal removes sessions dispatched or owned by Collie (active
+// and ended workers, dedicated extension workers, Router, and Collie-owned
+// history/lifecycle rows) so /api/external only reports external sessions.
+func (s *Server) filterCollieExternal(list []*External) []*External {
+	if len(list) == 0 {
+		return list
+	}
+	owned := s.collieDispatchedSessions(list)
+	kept := make([]*External, 0, len(list))
+	for _, e := range list {
+		if e == nil || collieSession(e.Title) {
+			continue
+		}
+		if e.Session != "" && owned[e.Session] {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
+}
+
+func (s *Server) collieDispatchedSessions(candidates []*External) map[string]bool {
+	owned := map[string]bool{}
+	var panes []string
+	if s.sup != nil {
+		s.sup.mu.Lock()
+		if s.sup.st != nil {
+			for _, w := range s.sup.st.Workers {
+				if w == nil {
+					continue
+				}
+				if w.Session != "" {
+					owned[w.Session] = true
+				}
+				if w.PaneID != "" && !w.Ended {
+					panes = append(panes, w.PaneID)
+				}
+			}
+		}
+		if s.sup.s != nil && s.sup.s.herdr != nil {
+			if rp := s.sup.listedRouterPaneLocked(); rp != "" {
+				panes = append(panes, rp)
+			}
+		}
+		s.sup.mu.Unlock()
+	}
+	for _, sess := range s.seen.sessionsFor(panes) {
+		owned[sess] = true
+	}
+	if db := s.supDB(); db != nil {
+		history.Lock()
+		s.loadHistory()
+		for _, h := range history.list {
+			if h != nil && h.Session != "" && (h.WorkerOwned || (h.IsRouter != nil && *h.IsRouter)) {
+				owned[h.Session] = true
+			}
+		}
+		history.Unlock()
+
+		keyToSession := map[string]string{}
+		var keys []any
+		for _, e := range candidates {
+			if e == nil || e.Session == "" || owned[e.Session] {
+				continue
+			}
+			kind := externalKinds[e.Kind]
+			if kind == "" {
+				kind = e.Kind
+			}
+			k := sessionKey(e.Machine, kind, e.Session)
+			if _, dup := keyToSession[k]; !dup {
+				keyToSession[k] = e.Session
+				keys = append(keys, k)
+			}
+		}
+		const chunk = 500
+		for start := 0; start < len(keys); start += chunk {
+			end := min(start+chunk, len(keys))
+			batch := keys[start:end]
+			marks := strings.Repeat("?,", len(batch))
+			marks = marks[:len(marks)-1]
+			rows, err := db.Query(`SELECT key FROM session_lifecycle WHERE owned = 1 AND key IN (`+marks+`)`, batch...)
+			if err != nil {
+				break
+			}
+			for rows.Next() {
+				var k string
+				if rows.Scan(&k) == nil {
+					if sess := keyToSession[k]; sess != "" {
+						owned[sess] = true
+					}
+				}
+			}
+			rows.Close()
+		}
+	}
+	return owned
 }
 
 // remoteExternal is the hub's last copy of each computer's session list.
@@ -831,11 +933,46 @@ func lastActive(e *External) time.Time {
 	return e.Started
 }
 
+const legacyWorkerBriefStart = "你是 Collie 派出的 worker "
+
+func isNonInteractiveClaudeEntrypoint(entrypoint string) bool {
+	return strings.TrimSpace(entrypoint) == "sdk-cli"
+}
+
+// filterExternalClaudeRegs drops live Claude registrations that belong to
+// herdr's process tree (e.g. a worker pane or a review subprocess spawned by a
+// worker) or non-interactive print/SDK runs (sdk-cli). Herdr-owned sessions
+// that are not running a user headless follow-up are also added to listed so
+// desktopSessions does not surface them from disk while running.
+func filterExternalClaudeRegs(ps map[int]*proc, regs map[int]*claudeReg, listed map[string]*External, headlessRunning func(string) bool) map[int]*claudeReg {
+	out := make(map[int]*claudeReg, len(regs))
+	for pid, r := range regs {
+		if r == nil {
+			continue
+		}
+		if p := ps[pid]; p != nil {
+			if _, inHerdr := terminalApp(ps, p); inHerdr {
+				if r.SessionID != "" && (headlessRunning == nil || !headlessRunning(r.SessionID)) {
+					listed[r.SessionID] = nil
+				}
+				continue
+			}
+		}
+		if isNonInteractiveClaudeEntrypoint(r.Entrypoint) {
+			continue
+		}
+		out[pid] = r
+	}
+	return out
+}
+
 // collieSession: a conversation Collie started, recognised by its first
 // message (a worker's brief, or the event batches Collie delivers).
 func collieSession(title string) bool {
 	t := strings.TrimSpace(title)
-	return strings.HasPrefix(t, "[collie]") || strings.HasPrefix(t, workerBriefStart)
+	return strings.HasPrefix(t, "[collie]") ||
+		strings.HasPrefix(t, workerBriefStart) ||
+		strings.HasPrefix(t, legacyWorkerBriefStart)
 }
 
 // revealExternal brings the session up in the app it runs in, on this

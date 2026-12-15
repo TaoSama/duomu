@@ -154,7 +154,13 @@ collieApp.register(function* (shared) {
       if (r.mark?.unread && r.rank >= ENDED_RANK) r.bucket = "done";
       return r;
     };
-    const extRows = shared.ext.filter((e) => !readOnlyHidden(e) && !workerSessions.has(e.session)).map((e) => {
+    const collieExtSessions = typeof shared.collieExternalSessionSet === "function"
+      ? (0, shared.collieExternalSessionSet)()
+      : workerSessions;
+    const isCollieExt = (e) => typeof shared.isCollieExternal === "function"
+      ? (0, shared.isCollieExternal)(e, collieExtSessions)
+      : (!!e.session && collieExtSessions.has(e.session));
+    const extRows = shared.ext.filter((e) => !readOnlyHidden(e) && !isCollieExt(e)).map((e) => {
       const kind = (0, shared.shortKind)(e.kind), machine = e.machine || "", key = markKey(machine, e.kind, e.session), m = marks[key];
       const archived = isCollieArchived({ kind, mark: m });
       const pinned = isRowPinned(e.pinned, kind, "ext", e.surface, m);
@@ -316,7 +322,8 @@ collieApp.register(function* (shared) {
   function endedLarkRow(w) {
     const id = "larkw:" + w.name;
     const ext = shared.ext.find((e) => e.session === w.session);
-    const href = ext ? "#/x/" + encodeURIComponent(ext.id) : "";
+    const hist = !ext && w.session ? shared.hist.find((h) => h.session === w.session) : null;
+    const href = ext ? "#/x/" + encodeURIComponent(ext.id) : hist ? "#/h/" + encodeURIComponent(hist.id) : "";
     const presentation = larkEndedPresentation(w);
     const attrs = ` data-row="${(0, shared.esc)(id)}"`;
     const row = { id, src: "lark-ended", presentation, href, attrs, active: false,
@@ -357,7 +364,8 @@ collieApp.register(function* (shared) {
     const id = "larkw:" + w.name;
     const key = markKey(w.machine, w.kind, w.session);
     const ext = shared.ext.find((e) => e.session === w.session);
-    const href = ext ? "#/x/" + encodeURIComponent(ext.id) : "";
+    const hist = !ext && w.session ? shared.hist.find((h) => h.session === w.session) : null;
+    const href = ext ? "#/x/" + encodeURIComponent(ext.id) : hist ? "#/h/" + encodeURIComponent(hist.id) : "";
     const presentation = w.ended
       ? larkEndedPresentation(w, undefined, { withFade: false })
       : {

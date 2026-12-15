@@ -269,3 +269,42 @@ test("leaving the target route cancels a pending result reveal", () => {
   f.runTimers();
   assert.equal(f.toasts.length, 0, "leaving the route also cancels the timeout");
 });
+
+test("external completion notifications ignore Collie-dispatched sessions", () => {
+  const f = fixture();
+  f.shared.sup = {
+    workers: [
+      { name: "w-active", session: "s-worker", ended: false },
+      { name: "larkx-dm", session: "s-larkx", ended: true },
+    ],
+  };
+  f.shared.state = {
+    agents: [
+      { pane_id: "p-router", name: "collie", is_router: true, session: "s-router" },
+    ],
+  };
+  f.shared.hist = [
+    { id: "h1", session: "s-owned-hist", owned: true },
+  ];
+  f.shared.isLocalRouter = (a) => !!a.is_router;
+  f.shared.isWorker = (name) => f.shared.sup.workers.some((w) => w.name === name);
+  f.shared.isRouterHistory = (h) => !!h.is_router;
+
+  const working = [
+    { id: "x-user", kind: "claude", title: "用户自己的会话", session: "s-user", machine: "node-a", status: "working" },
+    { id: "x-worker", kind: "agy", title: "AI Summary", session: "s-worker", machine: "node-a", status: "working" },
+    { id: "x-larkx", kind: "claude", title: "今日会议安排", session: "s-larkx", machine: "node-a", status: "working" },
+    { id: "x-router", kind: "claude", title: "Collie", session: "s-router", machine: "node-b", status: "working" },
+    { id: "x-hist", kind: "codex", title: "Renamed Worker", session: "s-owned-hist", machine: "node-a", status: "working" },
+    { id: "x-title", kind: "claude", title: "[collie] 1 new event", session: "s-remote-collie", machine: "other", status: "working" },
+    { id: "x-legacy", kind: "claude", title: "你是 Collie 派出的 worker foo", session: "s-legacy", machine: "other", status: "working" },
+  ];
+  const idle = working.map((row) => ({ ...row, status: "idle" }));
+
+  f.shared.notifyExternalCompletions([], working);
+  assert.equal(f.toasts.length, 0);
+  const completed = f.shared.notifyExternalCompletions(working, idle);
+  assert.deepEqual(completed.map((row) => row.id), ["x-user"]);
+  assert.equal(f.toasts.length, 1);
+  assert.match(f.toasts[0].msg, /用户自己的会话/);
+});
