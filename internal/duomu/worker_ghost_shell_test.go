@@ -98,8 +98,8 @@ func TestStateMarksWorkerShellsAndKeepsUserTerminals(t *testing.T) {
 			t.Errorf("pane %s (%s): WorkerShell = %v, want %v", paneID, sh.WorkspaceLabel, sh.WorkerShell, want)
 		}
 	}
-	if byPane[routerShellPane].Title != "Collie" {
-		t.Errorf("router shell Title = %q, want Collie", byPane[routerShellPane].Title)
+	if byPane[routerShellPane].Title != "Duomu" {
+		t.Errorf("router shell Title = %q, want Duomu", byPane[routerShellPane].Title)
 	}
 }
 
