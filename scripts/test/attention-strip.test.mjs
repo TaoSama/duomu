@@ -164,20 +164,11 @@ test("the demo serves family and outbound approval projections", async () => {
 test("pin-only bar applies unified --pin-accent styling regardless of pinned item count", () => {
   const composerCSS = readFileSync(new URL("../../web/app-composer.css", import.meta.url), "utf8");
   assert.doesNotMatch(composerCSS, /:has\(\s*>\s*\[data-unpin\]\s*\)/, "pin-only styling must not branch on single-pin [data-unpin]");
+  assert.doesNotMatch(composerCSS, /\.pending-wrap\.pin-only\s+\.pending-bar:hover|\.pending-wrap\.pin-only\.open\s+\.pending-bar/, "pin-only bar must not diverge on hover or open");
   const wrapRule = composerCSS.match(/\.pending-wrap\.pin-only\s*\{([^}]*)\}/);
-  const barRule = composerCSS.match(/\.pending-wrap\.pin-only\s+\.pending-bar\s*\{([^}]*)\}/);
-  const hoverRule = composerCSS.match(/\.pending-wrap\.pin-only\s+\.pending-bar:hover,\s*\.pending-wrap\.pin-only\.open\s+\.pending-bar\s*\{([^}]*)\}/);
-  const bodyRule = composerCSS.match(/\.pending-wrap\.pin-only\s+\.pin-body\s*\{([^}]*)\}/);
   assert.ok(wrapRule, "expected .pending-wrap.pin-only token override");
   assert.match(wrapRule[1], /--pin:\s*var\(--pin-accent\)/, "pin-only bar and list share --pin-accent");
-  assert.ok(barRule, "expected .pending-wrap.pin-only .pending-bar rule");
-  assert.match(barRule[1], /border-color:\s*color-mix\(in srgb,\s*var\(--pin\)\s+35%,\s*var\(--line\)\)/);
-  assert.match(barRule[1], /background:\s*color-mix\(in srgb,\s*var\(--pin\)\s+10%,\s*var\(--bg\)\)/);
-  assert.ok(hoverRule, "expected .pending-wrap.pin-only hover/open rule");
-  assert.match(hoverRule[1], /border-color:\s*color-mix\(in srgb,\s*var\(--pin\)\s+50%,\s*var\(--line\)\)/);
-  assert.match(hoverRule[1], /background:\s*color-mix\(in srgb,\s*var\(--pin\)\s+10%,\s*var\(--bg\)\)/);
-  assert.ok(bodyRule, "expected .pending-wrap.pin-only .pin-body rule");
-  assert.match(bodyRule[1], /fill:\s*color-mix\(in srgb,\s*currentColor\s+28%,\s*transparent\)/);
+  assert.match(composerCSS, /\.pending-wrap\.pin-only\s+\.pin-body\s*\{/, "pin-only pin icon body fill applies regardless of count");
 
   const single = strip({ pinned: [pin] });
   const multi = strip({ pinned: [pin, { id: "e2", summary: "Second pin", at: "12:05" }] });

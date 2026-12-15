@@ -86,10 +86,6 @@
   border-color: color-mix(in srgb, var(--pin) 35%, var(--line));
   background: color-mix(in srgb, var(--pin) 10%, var(--bg));
 }
-.pending-wrap.pin-only .pending-bar:hover, .pending-wrap.pin-only.open .pending-bar {
-  border-color: color-mix(in srgb, var(--pin) 50%, var(--line));
-  background: color-mix(in srgb, var(--pin) 10%, var(--bg));
-}
 .pending-wrap.pin-only .pending-label { color: var(--pin); }
 .pending-wrap.pin-only .pending-x { border-left-color: color-mix(in srgb, var(--pin) 15%, var(--line)); }
 .pending-wrap.pin-only .pending-x:hover { background: color-mix(in srgb, var(--pin) 10%, var(--bg-2)); }
