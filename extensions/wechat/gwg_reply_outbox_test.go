@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // gwgPaged serves one message of chat "chat" per page, client id m<page>.

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 var gwgFairReplies = map[string]string{"m1": "AB", "m2": "C", "m3": "D", "m4": "E", "other": "Z"}

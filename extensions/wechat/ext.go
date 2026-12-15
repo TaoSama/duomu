@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const (

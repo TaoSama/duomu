@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // loginServer answers the login calls with a scripted list of statuses and

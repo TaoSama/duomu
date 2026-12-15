@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // from: gateway/tests/gateway/poll.test.ts: pollOnce deduplicates within and across pages while isolating chats${blockedEndpoint ?

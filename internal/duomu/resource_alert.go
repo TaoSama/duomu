@@ -1,0 +1,167 @@
+package duomu
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const resourceAlertMuteDuration = 2 * time.Hour
+
+type resourceAlertView struct {
+	ID         string    `json:"id"`
+	MachineID  string    `json:"machine_id"`
+	Machine    string    `json:"machine"`
+	Kind       string    `json:"kind"`
+	Severity   string    `json:"severity"`
+	Summary    string    `json:"summary"`
+	Reason     string    `json:"reason,omitempty"`
+	Since      time.Time `json:"since"`
+	MutedUntil time.Time `json:"muted_until,omitzero"`
+}
+
+func (st *machineResourceState) criticalVisibleAt(now time.Time, staleTTL time.Duration) bool {
+	return st != nil && st.valid && !st.fetchedAt.IsZero() && now.Sub(st.fetchedAt) <= staleTTL &&
+		st.level == guardLevelCritical && st.alertVisible
+}
+
+func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
+	if sp == nil {
+		return []resourceAlertView{}
+	}
+	items := []resourceAlertView{}
+	staleTTL := guardDur(sp.resGuard.staleTTL, guardStaleTTL)
+	sp.resGuard.mu.Lock()
+	for machineID, st := range sp.resGuard.machines {
+		if !st.criticalVisibleAt(now, staleTTL) {
+			continue
+		}
+		label := st.machineLabel
+		if label == "" {
+			label = orStr(machineID, "hub")
+		}
+		item := resourceAlertView{
+			ID: "resource:" + st.incidentID, MachineID: machineID, Machine: label,
+			Kind: "resource_critical", Severity: "danger", Summary: label + " 资源危险（已暂停新派活）",
+			Reason: st.reason, Since: st.criticalSince,
+		}
+		if machineID == "" {
+			item.MachineID = "hub"
+		}
+		if now.Before(st.mutedUntil) {
+			item.MutedUntil = st.mutedUntil
+		}
+		items = append(items, item)
+	}
+	sp.resGuard.mu.Unlock()
+	items = append(items, sp.nodeAlertViews(now)...)
+	items = append(items, sp.cacheAlertViews(now)...)
+	sortResourceAlerts(items)
+	machines := map[string]struct{}{}
+	for _, item := range items {
+		machines[orStr(item.MachineID, item.Machine)] = struct{}{}
+	}
+	if len(items) > 0 && len(machines) == 1 && items[0].Kind == "cache_low" {
+		// The bar uses the first summary as its title on a single machine.
+		items[0].Reason = items[0].Machine + "；" + cacheGuardAdvice
+	}
+	return items
+}
+
+func (sp *Super) expireResourceAlerts(now time.Time) bool {
+	if sp == nil {
+		return false
+	}
+	staleTTL := guardDur(sp.resGuard.staleTTL, guardStaleTTL)
+	expired := false
+	sp.resGuard.mu.Lock()
+	for _, st := range sp.resGuard.machines {
+		if st == nil || !st.valid || !st.alertVisible || st.fetchedAt.IsZero() || now.Sub(st.fetchedAt) <= staleTTL {
+			continue
+		}
+		st.resetExpired()
+		expired = true
+	}
+	sp.resGuard.mu.Unlock()
+	return expired
+}
+
+func (sp *Super) resourceAlertChanged() {
+	sp.mu.Lock()
+	sp.notifySubscribersLocked()
+	sp.mu.Unlock()
+}
+
+func (sp *Super) resourceAlertBecameVisible(text, tag string, muted bool) {
+	sp.mu.Lock()
+	if !muted && (sp.st.Settings.NotifyWebhook != "" || sp.st.Settings.NotifyLark || sp.hasPushTargets()) {
+		sp.notifyBuf = append(sp.notifyBuf, notice{tone: "error", text: text, alertTag: tag})
+	}
+	sp.notifySubscribersLocked()
+	sp.mu.Unlock()
+}
+
+func (sp *Super) setActivityLogSurfaced(ctx context.Context, dedupKey, surfaced string) error {
+	if sp == nil || sp.db == nil || dedupKey == "" {
+		return nil
+	}
+	_, err := sp.db.ExecContext(ctx, `UPDATE activity_logs SET surfaced=? WHERE id=(
+		SELECT id FROM activity_logs WHERE dedup_key=? ORDER BY at DESC,id DESC LIMIT 1)`, surfaced, dedupKey)
+	if err == nil {
+		sp.activityLogChanged()
+	}
+	return err
+}
+
+func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		MachineID string `json:"machine_id"`
+		Kind      string `json:"kind"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid mute request"})
+		return
+	}
+	if body.Kind == "" {
+		body.Kind = "resource_critical"
+	}
+	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported alert kind"})
+		return
+	}
+	machineID := strings.TrimSpace(body.MachineID)
+	if machineID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "machine_id is required"})
+		return
+	}
+	if machineID == "hub" {
+		machineID = ""
+	}
+	now := s.sup.now()
+	if body.Kind == "node_offline" {
+		if !s.sup.muteNodeAlert(machineID, now) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
+			return
+		}
+	} else if body.Kind == "cache_low" {
+		if !s.sup.muteCacheAlerts(machineID, now) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
+			return
+		}
+	} else {
+		s.sup.resGuard.mu.Lock()
+		st := s.sup.resGuard.machines[machineID]
+		staleTTL := guardDur(s.sup.resGuard.staleTTL, guardStaleTTL)
+		if !st.criticalVisibleAt(now, staleTTL) {
+			s.sup.resGuard.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
+			return
+		}
+		st.mutedUntil = now.Add(resourceAlertMuteDuration)
+		s.sup.resGuard.mu.Unlock()
+	}
+	s.sup.resourceAlertChanged()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "muted_until": now.Add(resourceAlertMuteDuration)})
+}

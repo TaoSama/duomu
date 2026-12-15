@@ -1,0 +1,1070 @@
+package duomu
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+// The hub side of extensions (extensions/README.md): which are on and where
+// they run, one connection to each (through the process side, ext_proc.go),
+// and the calls Collie makes on them. What happens to their messages is in
+// inbox.go.
+
+const (
+	extRedialWait    = 10 * time.Second
+	extStatusEvery   = time.Minute
+	extArchiveEvery  = 10 * time.Minute
+	extArchiveRetry  = time.Second
+	extInterestEvery = 30 * time.Second
+	extCallWait      = 30 * time.Second
+	extLoginWait     = 50 * time.Second // under the reverse proxy's 60 s: a slow first step is retried by the page
+	extViewLogs      = 12
+)
+
+// ExtSetting is what you chose for one extension (kv "ext_settings").
+type ExtSetting struct {
+	ID      string         `json:"id"`
+	Enabled bool           `json:"enabled"`
+	Machine string         `json:"machine"`          // machine id, "" for the hub
+	Chosen  bool           `json:"chosen,omitempty"` // you picked Machine (needed when the manifest says ask)
+	Config  map[string]any `json:"config,omitempty"`
+	// Proxy: its own proxy on that computer, "" for the computer's (ext_proxy.go).
+	Proxy string `json:"proxy,omitempty"`
+	// MemoryLimitMB optionally overrides the soft memory limit (0: default, -1: off).
+	MemoryLimitMB int `json:"memory_limit_mb,omitempty"`
+	// NoWrites refuses its actions that change something (readonly false).
+	NoWrites     bool      `json:"no_writes,omitempty"`
+	AutoUpdate   string    `json:"auto_update,omitempty"` // "" follows the market setting; "off" pauses automatic updates
+	BindingEpoch uint64    `json:"binding_epoch,omitempty"`
+	EnabledAt    time.Time `json:"enabled_at,omitzero"`
+}
+
+type extHost struct {
+	s          *Server
+	sp         *Super
+	home       string
+	store      *extStore
+	smallModel *smallModelHost
+
+	cfgMu            sync.Mutex // one configure at a time: an old program stops before a new one starts
+	marketMu         sync.Mutex // the marketplaces' list and tokens
+	marketRefresh    atomic.Bool
+	autoWake         chan struct{}
+	updateLocks      sync.Map
+	updateMu         sync.Mutex
+	updateJobs       map[string]ExtUpdateJob
+	deferredUpdates  map[string]extDeferredUpdate
+	updateStartWait  time.Duration
+	updateStableWait time.Duration
+	updatePollWait   time.Duration
+	lastActivity     sync.Map
+	logins           sync.Map
+	draftMu          sync.Mutex // in-flight AI reply drafts (never auto-sent)
+	drafts           map[string]*inboxDraft
+	draftsRestored   bool
+	draftPrunedAt    time.Time
+	deciding         sync.Map // cards whose terminal submission is in progress
+	sending          sync.Map // refs being sent right now
+	starting         sync.Map // conversation IDs with a dedicated worker launch in flight
+	mu               sync.Mutex
+	cat              map[string]*ExtManifest
+	sets             map[string]ExtSetting
+	runs             map[string]*extRun
+	ctx              context.Context
+	githubWebhook    githubWebhookState
+	botAgents        map[string]larkBotAgentSettings
+	larkBotViews     map[string][]extproto.BotStatus // last list per runtime computer, only for display
+	inboxOutages     map[string]*channelOutage
+
+	avatarBytes []byte
+	avatarType  string
+	avatarURL   string
+
+	// Cached hub-only larkx pending switches (refreshed under h.mu in
+	// configure / startup); read lock-free from SSE and snapshot paths.
+	pendingChatOn atomic.Bool
+	pendingDocOn  atomic.Bool
+	// lastPendingSig deduplicates SSE pushes: store changes that cannot move
+	// the Feishu pending summary (other channels, muted chats, switched-off
+	// categories) never reach main chat subscribers.
+	lastPendingSig atomic.Value // string
+}
+
+// extRun is one enabled extension's connection.
+type extRun struct {
+	h      *extHost
+	man    *ExtManifest
+	set    ExtSetting
+	cancel context.CancelFunc
+	wake   chan struct{}
+
+	mu                sync.Mutex
+	peer              *extproto.Peer
+	proc              extProcState
+	status            extproto.Status
+	settingsSendMu    sync.Mutex
+	settingsMu        sync.Mutex
+	settingsBusy      bool
+	settingsPending   bool
+	statusAt          time.Time
+	channelHealthyAt  time.Time
+	channelAttachedAt time.Time
+	dialErr           string
+	pull              chan struct{}
+	pulling           sync.Mutex
+}
+
+func newExtHost(s *Server, sp *Super, home string) *extHost {
+	store := newExtStore(sp.db)
+	h := &extHost{s: s, sp: sp, home: home, store: store,
+		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
+		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1),
+		updateJobs: map[string]ExtUpdateJob{}, deferredUpdates: map[string]extDeferredUpdate{},
+		updateStartWait: extUpdateStartWait, updateStableWait: extUpdateStableWait, updatePollWait: extUpdatePollWait}
+	h.lastPendingSig.Store("")
+	if sp != nil {
+		store.onPending = h.notifyPendingChanged
+	}
+	cat, err := extCatalog()
+	if err != nil {
+		log.Printf("ext: catalog: %v", err)
+	}
+	for _, m := range cat {
+		h.cat[m.ID] = m
+	}
+	if err := h.initDefaultMarket(); err != nil {
+		log.Printf("ext: initialize default market: %v", err)
+	}
+	h.loadMarketInstalled()
+	for _, m := range scanLocalExts(home) {
+		if h.cat[m.ID] == nil {
+			h.cat[m.ID] = m
+		}
+	}
+	var sets []ExtSetting
+	if raw := h.store.kv("ext_settings"); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &sets); err != nil {
+			log.Printf("ext: settings: %v", err)
+		}
+	}
+	cleaned := false
+	for _, x := range sets {
+		if x.ID == larkxID && x.Config != nil {
+			if _, ok := x.Config["rule_reaction"]; ok {
+				delete(x.Config, "rule_reaction")
+				cleaned = true
+			}
+		}
+		h.sets[x.ID] = x
+	}
+	if cleaned {
+		h.saveSetsLocked()
+	}
+	h.refreshLarkPendingLocked()
+	h.loadLarkBotViews()
+	h.loadBotAgents()
+	h.loadGitHubWebhook()
+	h.loadWechatAvatarLocked()
+	h.smallModel = newSmallModelHost(h)
+	return h
+}
+
+// Run starts the enabled extensions and keeps their housekeeping going.
+func (h *extHost) Run(ctx context.Context) {
+	h.resetUpdateJobs() // live jobs never survive a hub restart; the next sweep reconciles from installed packages
+	h.mu.Lock()
+	h.ctx = ctx
+	for id, set := range h.sets {
+		if set.Enabled && h.cat[id] != nil {
+			h.startLocked(h.cat[id], set)
+		}
+	}
+	h.mu.Unlock()
+	go h.watchInboxChannels(ctx)
+	go h.runAutoUpdates(ctx)
+	h.refreshLocal(ctx)
+	t := time.NewTicker(extLocalEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			h.housekeep()
+			h.refreshLocal(ctx)
+		}
+	}
+}
+
+func (h *extHost) saveSetsLocked() {
+	list := make([]ExtSetting, 0, len(h.sets))
+	for _, x := range h.sets {
+		list = append(list, x)
+	}
+	b, _ := json.Marshal(list)
+	h.store.setKV("ext_settings", string(b))
+}
+
+func (h *extHost) setting(id string) ExtSetting {
+	h.mu.Lock()
+	x, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	h.mu.Unlock()
+	if routerDefault {
+		x.Machine = h.sp.routerOn()
+	}
+	return x
+}
+
+func (h *extHost) settingLocked(id string) ExtSetting {
+	if x, ok := h.sets[id]; ok {
+		if m := h.cat[id]; m != nil && m.has(capInboxItems) {
+			return h.pinLocked(x)
+		}
+		return x
+	}
+	x := ExtSetting{ID: id}
+	if m := h.cat[id]; m != nil {
+		if m.Defaults.Enabled && m.Runtime.Feature != "" {
+			x.Enabled = true
+		}
+	}
+	return h.pinLocked(x)
+}
+
+func (h *extHost) routerDefaultLocked(id string) bool {
+	_, saved := h.sets[id]
+	m := h.cat[id]
+	return !saved && id != larkBotID && m != nil && !m.Local && m.Defaults.Machine == machineRouter
+}
+
+// pinLocked: a local extension runs where it was found.
+func (h *extHost) pinLocked(x ExtSetting) ExtSetting {
+	if m := h.cat[x.ID]; m != nil {
+		if m.has(capInboxItems) {
+			x.Machine, x.Chosen = "", true
+		} else if m.Local {
+			x.Machine, x.Chosen = m.LocalOn, true
+		}
+	}
+	return x
+}
+
+// configure turns an extension on or off, moves it, or changes its config.
+// Changes to program settings restart it.
+func (h *extHost) configure(id string, change func(*ExtSetting)) (ExtSetting, error) {
+	return h.configureWithRestart(id, false, change)
+}
+
+func (h *extHost) configureWithRestart(id string, restart bool, change func(*ExtSetting)) (ExtSetting, error) {
+	return h.configureWithOptions(id, restart, false, nil, change)
+}
+
+// configureForUpgrade swaps only the program manifest. Settings, secrets and
+// binding generations belong to the user session, not to the code version.
+func (h *extHost) configureForUpgrade(id string, m *ExtManifest) (ExtSetting, error) {
+	return h.configureWithOptions(id, true, true, m, func(*ExtSetting) {})
+}
+
+func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newManifest *ExtManifest, change func(*ExtSetting)) (ExtSetting, error) {
+	h.cfgMu.Lock()
+	defer h.cfgMu.Unlock()
+	h.mu.Lock()
+	beforeManifest := h.cat[id]
+	m := beforeManifest
+	before, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	if routerDefault {
+		h.mu.Unlock()
+		before.Machine = h.sp.routerOn()
+		h.mu.Lock()
+	}
+	x := before
+	if newManifest != nil {
+		m = newManifest
+		h.cat[id] = m
+		x, routerDefault = h.settingLocked(id), h.routerDefaultLocked(id)
+		if routerDefault {
+			h.mu.Unlock()
+			x.Machine = h.sp.routerOn()
+			h.mu.Lock()
+		}
+	}
+	if m == nil {
+		h.mu.Unlock()
+		return ExtSetting{}, fmt.Errorf("no extension %q", id)
+	}
+	restoreManifest := func() {
+		if newManifest != nil {
+			h.cat[id] = beforeManifest
+		}
+	}
+	change(&x)
+	x = h.pinLocked(x)
+	if upgrade {
+		x.Machine, x.Chosen = before.Machine, before.Chosen
+	}
+	if x.Enabled && !before.Enabled && m.Defaults.Machine == machineAsk && !x.Chosen {
+		restoreManifest()
+		h.mu.Unlock()
+		return before, fmt.Errorf("先选它运行在哪台电脑：它只能在一台电脑上运行")
+	}
+	if before.Enabled && !x.Enabled && m.hasManagedWebhook() {
+		h.deactivateGitHubWebhookLocked(before, h.runs[id])
+	}
+	if !before.Enabled && x.Enabled && m.hasManagedWebhook() && h.githubWebhook.Revoked {
+		state := h.githubWebhook
+		state.Revoked = false
+		if err := h.saveGitHubWebhookLocked(state); err != nil {
+			h.githubWebhook.Revoked = true
+			restoreManifest()
+			h.mu.Unlock()
+			return before, fmt.Errorf("启用 GitHub Webhook：%w", err)
+		}
+	}
+	if !upgrade {
+		x.Config = m.configWithDefaults(x.Config)
+	}
+	if m.Runtime.Builtin == "wechat" {
+		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
+	}
+	if m.ID == larkxID {
+		x.Config[larkPersonalToneKey] = normalizeLarkPersonalTone(x.Config[larkPersonalToneKey])
+	}
+	if id == larkBotID && !upgrade && (x.Enabled != before.Enabled || x.Machine != before.Machine || restart ||
+		!sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
+		x.BindingEpoch++
+		if x.Enabled || before.Enabled {
+			x.EnabledAt = time.Now()
+		}
+	}
+	h.sets[id] = x
+	h.saveSetsLocked()
+	pendingSwitched := id == larkxID && h.refreshLarkPendingLocked()
+	old := h.runs[id]
+	if old != nil && (!x.Enabled || x.Machine != before.Machine || x.Proxy != before.Proxy || x.MemoryLimitMB != before.MemoryLimitMB || restart || !sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
+		delete(h.runs, id)
+	} else {
+		old = nil
+	}
+	h.mu.Unlock()
+	// The old program stops before a new one starts: two at once would
+	// steal each other's messages.
+	if old != nil {
+		old.stop(x.Machine != before.Machine || !x.Enabled)
+	}
+	if pendingSwitched {
+		h.notifyPending(true)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if x.Enabled && h.runs[id] == nil && h.ctx != nil {
+		h.startLocked(m, x)
+	}
+	if id == larkBotID && x.Enabled != before.Enabled && h.runs[larkxID] != nil {
+		h.runs[larkxID].triggerSettingsPush()
+	}
+	if id == featureUsage && h.s != nil && !sameJSON(x.Config, before.Config) {
+		h.s.usageHub().resetCache()
+	}
+	return x, nil
+}
+
+func sameJSON(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+func (h *extHost) startLocked(m *ExtManifest, set ExtSetting) {
+	if m.declarative() {
+		return // nothing to run: on is all it takes
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	r := &extRun{h: h, man: m, set: set, cancel: cancel, wake: make(chan struct{}, 1), pull: make(chan struct{}, 1)}
+	r.proc = extProcState{State: extStarting}
+	h.runs[m.ID] = r
+	go r.loop(ctx)
+}
+
+// wakeMachine cuts extRedialWait short when a node connects to the hub.
+func (h *extHost) wakeMachine(machine string) {
+	if h == nil || machine == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.runs {
+		if r.set.Machine == machine {
+			select {
+			case r.wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+	// A node that reconnects during an update also reconciles deferred work
+	// against the manifest committed (or rolled back) by the hub.
+	if h.hasDeferredUpdates() {
+		select {
+		case h.autoWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// featureOn: that part of Collie is enabled (by default or turned on in 接入).
+func (h *extHost) featureOn(name string) bool {
+	return h != nil && h.setting(name).Enabled
+}
+
+func (h *extHost) run(id string) *extRun {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.runs[id]
+}
+
+func (h *extHost) manifest(id string) *ExtManifest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.cat[id]
+}
+
+// dial reaches the process side on the extension's computer.
+func (h *extHost) dial(ctx context.Context, machine string) (net.Conn, error) {
+	if machine == "" {
+		return localExtConn(h.home), nil
+	}
+	m, err := h.s.herdr.machine(machine)
+	if err != nil {
+		return nil, err
+	}
+	if m.ext == nil {
+		return nil, errors.New("that computer is the hub's own")
+	}
+	return m.ext(ctx)
+}
+
+// stop ends the connection; with halt the program stops too (off, or moved).
+func (r *extRun) stop(halt bool) {
+	r.mu.Lock()
+	peer := r.peer
+	r.mu.Unlock()
+	if halt && peer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := peer.Call(ctx, "$proc.stop", nil, nil); err != nil {
+			log.Printf("ext %s: stop: %v", r.man.ID, err)
+		}
+		cancel()
+	}
+	r.cancel()
+}
+
+func (r *extRun) loop(ctx context.Context) {
+	for ctx.Err() == nil {
+		err := r.session(ctx)
+		r.mu.Lock()
+		r.peer = nil
+		if err != nil && ctx.Err() == nil {
+			r.dialErr = err.Error()
+		}
+		r.mu.Unlock()
+		t := time.NewTimer(extRedialWait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-r.wake:
+			t.Stop()
+		case <-t.C:
+		}
+	}
+}
+
+// session is one connection to the process side, until it drops.
+func (r *extRun) session(ctx context.Context) error {
+	conn, err := r.h.dial(ctx, r.set.Machine)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	cfg := map[string]any{}
+	for k, v := range r.set.Config {
+		if r.man.ID == larkxID && k == larkPersonalToneKey {
+			continue
+		}
+		cfg[k] = v
+	}
+	secrets := r.h.configSecrets(r.man.ID)
+	if r.man.hasManagedWebhook() {
+		r.h.removeLegacyGitHubWebhook(secrets)
+	}
+	for k, v := range secrets {
+		if p, ok := r.man.Configuration.propertyOK(k); ok && p.Secret {
+			cfg[k] = v // to the program, never into the hub's database
+		}
+	}
+	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy, MemoryLimitMB: r.set.MemoryLimitMB})
+	if _, err := conn.Write(append(hdr, '\n')); err != nil {
+		return err
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	peer := extproto.NewPeer(bufio.NewReaderSize(conn, 64<<10), conn, "h", r.handle, r.event)
+	r.mu.Lock()
+	r.peer, r.dialErr = peer, ""
+	if inboxStatusChannel(r.man.ID) {
+		r.channelAttachedAt = time.Now()
+	}
+	r.mu.Unlock()
+	go func() { <-sctx.Done(); conn.Close() }()
+	go r.housekeep(sctx, peer)
+	err = peer.Serve(sctx)
+	return err
+}
+
+// housekeep: status now and then, the archive when told and as a fallback,
+// interest and read state for extensions that want them, and sends still pending.
+func (r *extRun) housekeep(ctx context.Context, peer *extproto.Peer) {
+	status := time.NewTicker(extStatusEvery)
+	archive := time.NewTicker(extArchiveEvery)
+	interest := time.NewTicker(extInterestEvery)
+	read := time.NewTicker(extReadEvery)
+	defer read.Stop()
+	firstRead := time.After(extReadFirst)
+	defer status.Stop()
+	defer archive.Stop()
+	defer interest.Stop()
+	var retryArchive <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-status.C:
+			r.refreshStatus(ctx)
+			r.h.retrySends(r)
+		case <-archive.C:
+			r.signalPull()
+		case <-retryArchive:
+			retryArchive = nil
+			r.signalPull()
+		case <-interest.C:
+			r.sendInterest(ctx)
+		case <-firstRead:
+			r.syncRead(ctx)
+		case <-read.C:
+			r.syncRead(ctx)
+		case <-r.pull:
+			if r.man.has(capArchive) && r.running() {
+				if r.pullArchive(ctx) {
+					retryArchive = time.After(extArchiveRetry)
+				} else {
+					retryArchive = nil
+				}
+			}
+		}
+	}
+}
+
+func (r *extRun) running() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.proc.State == extRunning
+}
+
+func (r *extRun) signalPull() {
+	select {
+	case r.pull <- struct{}{}:
+	default:
+	}
+}
+
+func (r *extRun) call(ctx context.Context, method string, params, out any) error {
+	r.mu.Lock()
+	peer := r.peer
+	r.mu.Unlock()
+	if peer == nil {
+		return extproto.Errorf(extproto.ErrHubUnavailable, "not connected to %s", r.man.ID)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, extCallWait)
+		defer cancel()
+	}
+	return peer.Call(ctx, method, params, out)
+}
+
+func (r *extRun) contribution() extproto.Contribution {
+	return extproto.Contribution{Contribution: r.man.Contributes.Connector.ID}
+}
+
+func (r *extRun) refreshStatus(ctx context.Context) {
+	if !r.running() {
+		return
+	}
+	now := time.Now()
+	var st extproto.Status
+	if err := r.call(ctx, extproto.MStatus, r.contribution(), &st); err != nil {
+		st = extproto.Status{State: extproto.StateError, Error: err.Error()}
+	}
+	r.rememberStatus(st, now)
+}
+
+func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Status {
+	r.mu.Lock()
+	if at.Before(r.statusAt) || at.Before(r.channelAttachedAt) {
+		st := r.status
+		r.mu.Unlock()
+		return st
+	}
+	previousAccount := r.status.AccountID
+	if r.man.ID == larkxID {
+		switch {
+		case st.AccountID != "" && st.AccountID != previousAccount:
+			r.h.store.purgeLarkDocSearch(st.AccountID, true)
+		case st.State == extproto.StateNotSignedIn && r.status.State != extproto.StateNotSignedIn:
+			r.h.store.purgeLarkDocSearch("", true)
+		}
+	}
+	r.status, r.statusAt = st, at
+	if inboxStatusChannel(r.man.ID) && channelHealth(true, &r.proc, &st, r.dialErr, at) == channelHealthy {
+		r.channelHealthyAt = at
+	}
+	r.mu.Unlock()
+	if r.man.ID == larkBotID && st.Bots != nil && st.State != extproto.ErrNotReady {
+		r.cacheLarkBotViews(st.Bots, at)
+	}
+	return st
+}
+
+// sendSettings: the trigger word, to an extension that marks requests.
+// Serialized per extension so concurrent updates never land out of order.
+func (r *extRun) sendSettings(ctx context.Context) {
+	r.settingsSendMu.Lock()
+	defer r.settingsSendMu.Unlock()
+	if !r.man.has(capWorking) || !r.running() {
+		return
+	}
+	set := r.h.triggerSettings()
+	mainWord, otherWord := set.triggerWords()
+	args := extproto.ChannelSettings{Contribution: r.man.Contributes.Connector.ID, Trigger: mainWord, Ignored: r.h.requestsIgnored(r.man.ID),
+		DeferGroup: r.man.ID == larkxID && r.h.setting(larkBotID).Enabled}
+	if r.man.ID == larkxID {
+		args.OtherTriggerEnabled = set.ExtOtherTriggerEnabled
+		args.WorkingReaction = set.workingReaction()
+		if args.OtherTriggerEnabled {
+			args.OtherTrigger = otherWord
+		}
+		if r.h.sp != nil {
+			args.WatchReactions, args.WatchReactionScope = r.h.sp.watchReactionSettings(r.man.ID)
+		}
+	}
+	if err := r.call(ctx, extproto.MChannelSettings, args, nil); err != nil {
+		log.Printf("ext %s: settings: %v", r.man.ID, err)
+	}
+}
+
+func (r *extRun) triggerSettingsPush() {
+	r.settingsMu.Lock()
+	if r.settingsBusy {
+		r.settingsPending = true
+		r.settingsMu.Unlock()
+		return
+	}
+	r.settingsBusy = true
+	r.settingsMu.Unlock()
+	go func() {
+		for {
+			r.sendSettings(context.Background())
+			r.settingsMu.Lock()
+			if !r.settingsPending {
+				r.settingsBusy = false
+				r.settingsMu.Unlock()
+				return
+			}
+			r.settingsPending = false
+			r.settingsMu.Unlock()
+		}
+	}()
+}
+
+// pushSettings sends every running extension the settings it follows.
+func (h *extHost) pushSettings() {
+	h.mu.Lock()
+	runs := make([]*extRun, 0, len(h.runs))
+	for _, r := range h.runs {
+		runs = append(runs, r)
+	}
+	h.mu.Unlock()
+	for _, r := range runs {
+		r.triggerSettingsPush()
+	}
+}
+
+func (r *extRun) sendInterest(ctx context.Context) {
+	if !r.man.has(capInterest) || !r.running() {
+		return
+	}
+	chats := r.h.interestChats(r.man.ID)
+	if err := r.call(ctx, extproto.MChannelInterest, extproto.Interest{Contribution: r.man.Contributes.Connector.ID, Chats: chats}, nil); err != nil {
+		log.Printf("ext %s: interest: %v", r.man.ID, err)
+	}
+}
+
+// event: the process side's state, and the extension's own events.
+func (r *extRun) event(name string, params json.RawMessage) {
+	switch name {
+	case "$proc.state":
+		var st extProcState
+		if json.Unmarshal(params, &st) != nil {
+			return
+		}
+		r.mu.Lock()
+		was := r.proc.State
+		reattached := r.statusAt.Before(r.channelAttachedAt)
+		r.proc = st
+		r.mu.Unlock()
+		if st.State == extRunning && was != extRunning {
+			go func() {
+				r.refreshStatus(context.Background())
+				r.signalPull()
+				r.h.retrySends(r)
+				r.sendInterest(context.Background())
+				r.sendSettings(context.Background())
+				// Deliver "working" hints deferred while the connector was down,
+				// including held wakes recovered during hub startup.
+				r.h.flushPendingWorking()
+			}()
+		} else if st.State == extRunning && reattached {
+			go r.refreshStatus(context.Background())
+		}
+	case extproto.EChanged:
+		var c extproto.Changed
+		json.Unmarshal(params, &c)
+		if c.Scope == "status" || c.Scope == "" {
+			go r.refreshStatus(context.Background())
+		}
+		if c.Scope == "outbox" {
+			go r.h.retrySends(r)
+		}
+		if c.Scope != "status" && c.Scope != "header_status" && c.Scope != "outbox" {
+			r.signalPull()
+		}
+	case extproto.EDelivery:
+		var d extproto.Delivery
+		if json.Unmarshal(params, &d) == nil {
+			if err := r.h.delivered(r, d); err != nil {
+				log.Printf("ext %s: delivery %s: %v", r.man.ID, d.Ref, err)
+			}
+		}
+	}
+}
+
+// handle answers the extension's requests (secrets never get here: the
+// process side keeps them on its computer).
+func (r *extRun) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	switch method {
+	case extproto.MChannelDelivery:
+		var d extproto.Delivery
+		if err := json.Unmarshal(params, &d); err != nil {
+			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad delivery")
+		}
+		return struct{}{}, r.h.delivered(r, d)
+	case extproto.MDecisionRespond:
+		r.h.rememberActivity(r.man.ID)
+		return r.respondDecision(ctx, params)
+	case extproto.MWebhookEndpoint:
+		return r.webhookEndpoint(params)
+	case extproto.MChannelReceive:
+		r.h.rememberActivity(r.man.ID)
+		if !r.man.has(capReceive) {
+			return struct{}{}, nil // it said it doesn't: Collie reads its archive instead
+		}
+		var in extproto.Receive
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad message")
+		}
+		if err := r.h.received(ctx, r, in.Message); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+	case extproto.MChannelReaction:
+		r.h.rememberActivity(r.man.ID)
+		if !r.man.has(capReceive) {
+			return struct{}{}, nil
+		}
+		var in extproto.ChannelReaction
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad reaction event")
+		}
+		if err := r.h.receivedReaction(ctx, r, in.Event); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+	}
+	return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+}
+
+// pullArchive reads every new message since the cursor. The first time
+// (no cursor yet) it only moves the cursor to now: history isn't new.
+// A storage failure asks housekeeping to retry before messages go stale.
+func (r *extRun) pullArchive(ctx context.Context) bool {
+	r.pulling.Lock()
+	defer r.pulling.Unlock()
+	key := "ext_cursor:" + r.man.ID
+	cursor, err := r.h.store.readKV(key)
+	if err != nil {
+		log.Printf("ext %s: read archive cursor: %v", r.man.ID, err)
+		return true
+	}
+	baseline := cursor == ""
+	for i := 0; i < 50 && ctx.Err() == nil; i++ {
+		var out extproto.ArchiveChanges
+		args := map[string]any{"contribution": r.man.Contributes.Connector.ID, "cursor": cursor, "limit": 50}
+		if err := r.call(ctx, extproto.MArchiveChanges, args, &out); err != nil {
+			log.Printf("ext %s: archive: %v", r.man.ID, err)
+			return false
+		}
+		for _, b := range out.Batches {
+			if err := r.h.archived(r, b, baseline); err != nil {
+				log.Printf("ext %s: store archive page: %v", r.man.ID, err)
+				return true
+			}
+		}
+		if out.Next != "" {
+			if err := r.h.store.writeKV(key, out.Next); err != nil {
+				log.Printf("ext %s: save archive cursor: %v", r.man.ID, err)
+				return true
+			}
+			cursor = out.Next
+		}
+		if !out.More {
+			break
+		}
+	}
+	if baseline && cursor == "" {
+		if err := r.h.store.writeKV(key, "0"); err != nil { // nothing yet: later messages are all new
+			log.Printf("ext %s: save initial archive cursor: %v", r.man.ID, err)
+			return true
+		}
+	}
+	return false
+}
+
+// view is what the 接入 page shows of an extension.
+type extView struct {
+	Manifest *ExtManifest  `json:"manifest"`
+	Setting  ExtSetting    `json:"setting"`
+	Proc     *extProcState `json:"proc,omitempty"`
+	// Secrets: which x-secret fields of its config are set (never their values).
+	Secrets   []string         `json:"secrets,omitempty"`
+	Status    *extproto.Status `json:"status,omitempty"`
+	Problem   string           `json:"problem,omitempty"`
+	AvatarURL string           `json:"avatar_url,omitempty"`
+}
+
+func extSortRank(m *ExtManifest) int {
+	switch {
+	case m == nil:
+		return 3
+	case m.ID == featureUsage:
+		return -1
+	case m.Market != nil:
+		return 1
+	case m.Local:
+		return 2
+	default:
+		return 0
+	}
+}
+
+func (h *extHost) views() []extView {
+	h.mu.Lock()
+	ids := make([]string, 0, len(h.cat))
+	for id := range h.cat {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		ri, rj := extSortRank(h.cat[ids[i]]), extSortRank(h.cat[ids[j]])
+		if ri != rj {
+			return ri < rj
+		}
+		return ids[i] < ids[j]
+	})
+	h.mu.Unlock()
+	out := []extView{}
+	for _, id := range ids {
+		out = append(out, h.view(id))
+	}
+	return out
+}
+
+func (h *extHost) view(id string) extView {
+	h.mu.Lock()
+	setting, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	v := extView{Manifest: h.cat[id], Setting: setting}
+	if v.Manifest != nil && v.Manifest.Runtime.Builtin == wechatBuiltin {
+		v.AvatarURL = h.avatarURL
+	}
+	r := h.runs[id]
+	h.mu.Unlock()
+	if routerDefault {
+		v.Setting.Machine = h.sp.routerOn()
+	}
+	if v.Manifest != nil {
+		for k := range h.configSecrets(id) {
+			if p, ok := v.Manifest.Configuration.propertyOK(k); ok && p.Secret {
+				v.Secrets = append(v.Secrets, k)
+			}
+		}
+	}
+	sort.Strings(v.Secrets)
+	if id == featureUsage && v.Setting.Enabled && h.s != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		v.Status = h.usageStatus(ctx)
+		cancel()
+	}
+	if id == featureSmallModel && v.Setting.Enabled && h.smallModel != nil {
+		provs := h.smallModel.listProviders()
+		models := 0
+		for _, p := range provs {
+			models += len(p.Models)
+		}
+		v.Status = &extproto.Status{
+			State:   "ok",
+			Account: fmt.Sprintf("%d 个提供方 · %d 个模型", len(provs), models),
+		}
+	}
+	if r != nil {
+		r.mu.Lock()
+		p, st := r.proc, r.status
+		if n := len(p.Logs); n > extViewLogs {
+			p.Logs = p.Logs[n-extViewLogs:]
+		}
+		v.Proc = &p
+		if !r.statusAt.IsZero() {
+			v.Status = &st
+		}
+		v.Problem = r.dialErr
+		r.mu.Unlock()
+	}
+	if id == larkBotID && v.Manifest != nil && v.Manifest.has(capMultiBot) {
+		h.projectLarkBotViews(&v)
+	}
+	return v
+}
+
+// Call makes any call on a running extension, for features built on it.
+func (h *extHost) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
+	r := h.run(id)
+	if r == nil {
+		return nil, extproto.Errorf(extproto.ErrNotRunning, "extension %s is off", id)
+	}
+	var out json.RawMessage
+	if err := r.call(ctx, method, params, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+const extHeaderStatusWait = 30 * time.Second
+
+// headerStatusSlot is one enabled header_status extension's current reading
+// for the session header bar.
+type headerStatusSlot struct {
+	ID      string                 `json:"id"`
+	Name    string                 `json:"name"`
+	Label   string                 `json:"label,omitempty"`
+	IconURL string                 `json:"icon_url,omitempty"`
+	State   string                 `json:"state"` // ok | starting | error
+	Error   string                 `json:"error,omitempty"`
+	Status  *extproto.HeaderStatus `json:"status,omitempty"`
+}
+
+func (h *extHost) headerStatuses(ctx context.Context, model string, fresh bool) []headerStatusSlot {
+	type target struct {
+		man *ExtManifest
+		run *extRun
+	}
+	h.mu.Lock()
+	var ids []string
+	for id, m := range h.cat {
+		if m.has(capHeaderStatus) && h.settingLocked(id).Enabled {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	targets := make([]target, 0, len(ids))
+	for _, id := range ids {
+		targets = append(targets, target{man: h.cat[id], run: h.runs[id]})
+	}
+	h.mu.Unlock()
+
+	slots := make([]headerStatusSlot, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		if t.man.Runtime.Feature == featureUsage {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				cctx, cancel := context.WithTimeout(ctx, extHeaderStatusWait)
+				defer cancel()
+				slots[idx] = h.usageHeaderStatus(cctx, model, fresh)
+			}(i)
+			continue
+		}
+		slot := headerStatusSlot{
+			ID:      t.man.ID,
+			Name:    t.man.Name,
+			Label:   extLabel(t.man),
+			IconURL: t.man.IconURL,
+			State:   "starting",
+		}
+		if t.run == nil {
+			slots[i] = slot
+			continue
+		}
+		t.run.mu.Lock()
+		proc, dialErr := t.run.proc, t.run.dialErr
+		t.run.mu.Unlock()
+		if proc.State != extRunning {
+			if dialErr != "" {
+				slot.State, slot.Error = "error", dialErr
+			} else if proc.State == extFailed {
+				slot.State, slot.Error = "error", proc.Error
+			}
+			slots[i] = slot
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, tgt target, base headerStatusSlot) {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, extHeaderStatusWait)
+			defer cancel()
+			var hs extproto.HeaderStatus
+			err := tgt.run.call(cctx, extproto.MHeaderStatus, extproto.HeaderStatusParams{
+				Contribution: tgt.man.Contributes.Connector.ID,
+				Model:        model,
+				Fresh:        fresh,
+			}, &hs)
+			if err != nil {
+				base.State = "error"
+				base.Error = err.Error()
+			} else {
+				base.State = "ok"
+				base.Status = &hs
+			}
+			slots[idx] = base
+		}(i, t, slot)
+	}
+	wg.Wait()
+	return slots
+}

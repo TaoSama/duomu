@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const receiptPrivateValue = "private-token-context-chat-body"

@@ -1,0 +1,686 @@
+package duomu
+
+import (
+	"context"
+	"encoding/base64"
+	"log"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+// What becomes of extension messages (extensions/README.md §4): every chat
+// shows in the inbox; only chats you opened hand messages to an agent, and
+// only those that start with the trigger word (or every message from you, for
+// extensions whose chats are yours alone). Answers go back where the request
+// came from, with the footer.
+
+const (
+	extFresh        = 10 * time.Minute // older than this, history: it shows, it doesn't trigger
+	extContextMsgs  = 10
+	extContextChars = 4000
+	defaultTrigger  = "/ai"
+	defaultFooter   = "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}"
+	// defaultWorkingReaction is Feishu's 「在做了」 reaction.
+	defaultWorkingReaction = "OnIt"
+	handlerCollie          = "collie"
+	handlerAgent           = "agent"
+	convsOwner             = "owner" // manifest defaults.conversations: the bound person's chat is on, no trigger word
+	triggerMostLen         = 16
+)
+
+// incomingMsg is a message from either way in (archive or receive).
+type incomingMsg struct {
+	Chat, ChatName, ChatKind  string
+	ID, Sender, SenderName    string
+	Mine                      bool     // sent by the signed-in account
+	Muted                     *bool    // the chat is muted in the chat app (nil: not known)
+	Folded                    *bool    // folded away in the chat app's list (nil: not known)
+	TopicGroup                *bool    // group chat uses topic/thread mode (nil: not known)
+	Tags                      []string // what the chat is besides its kind (nil: not known)
+	AtMe                      bool     // someone else @-mentioned you, or everyone
+	Avatar                    string   // the chat's picture ("" not known)
+	SenderAvatar              string   // the sender's picture ("" not known), separate from the chat picture
+	Owner                     bool     // sent by the person the bot is bound to
+	Mention                   bool     // you @-mentioned yourself: a request like the trigger word
+	Mentions                  []extproto.MessageMention
+	BindingEpoch              uint64
+	Addressed                 bool
+	OtherMention, HumanSender *bool
+	Topic                     string // a group topic that is a conversation of its own ("" none)
+	RootID                    string // Lark topic root; empty outside a topic
+	Text, Quote               string
+	Context                   []extproto.ContextMessage
+	Preview                   string
+	View                      *extproto.MessageView
+	At                        time.Time
+	Live                      bool // not history being caught up
+	Updated                   bool // in-place update of an existing message (e.g. card state changed)
+	Unsupported               []string
+	Files                     []string // saved on the hub
+	Images                    []string // larkx request images saved on the hub
+}
+
+// extThreadPrefix starts the thread of every extension conversation:
+// ext:<extension id>:<chat id>, and ext:<extension id>:<chat id>#<topic>
+// for a group topic that is a conversation of its own.
+const (
+	extThreadPrefix = "ext:"
+	extTopicSep     = "#"
+)
+
+func convID(ext, chat string) string { return ext + ":" + chat }
+
+// channelOf splits a thread ext:<ext>:<chat> into the conversation id.
+func channelOf(thread string) (ext, conv string, ok bool) {
+	rest, found := strings.CutPrefix(thread, extThreadPrefix)
+	if !found {
+		return "", "", false
+	}
+	rest, _, _ = strings.Cut(rest, extTopicSep)
+	ext, _, ok = strings.Cut(rest, ":")
+	return ext, rest, ok && ext != ""
+}
+
+// topicOf is the group topic of a thread, "" for the chat as a whole.
+func topicOf(thread string) string {
+	if _, _, ok := channelOf(thread); !ok {
+		return ""
+	}
+	_, topic, _ := strings.Cut(thread, extTopicSep)
+	return topic
+}
+
+const wechatConversationNameKey = "conversation_name"
+
+func (m *ExtManifest) wechatConversationName(cfg map[string]any) string {
+	if name, _ := cfg[wechatConversationNameKey].(string); strings.TrimSpace(name) != "" {
+		return strings.TrimSpace(name)
+	}
+	prop, _ := m.Configuration.propertyOK(wechatConversationNameKey)
+	name, _ := prop.Default.(string)
+	return name
+}
+
+// Conversation names use the current setting even for messages received
+// before it was added.
+func (h *extHost) displayConversation(c InboxConv) InboxConv {
+	if c.Ext == larkBotID && c.Kind == "dm" {
+		if bot := botStatusForChat(h.larkBotStatus(), c.Chat); bot != nil && bot.Name != "" {
+			c.Name = bot.Name
+		}
+	}
+	if c.Ext == "wechat" {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if m := h.cat[c.Ext]; m != nil && m.Runtime.Builtin == "wechat" {
+			c.Name = m.wechatConversationName(h.sets[c.Ext].Config)
+		}
+	}
+	return c
+}
+
+func parseAt(s string) time.Time {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func (h *extHost) archived(r *extRun, b extproto.ArchiveBatch, baseline bool) error {
+	msgs := append([]extproto.ArchiveMessage(nil), b.Messages...)
+	sort.SliceStable(msgs, func(i, j int) bool { return parseAt(msgs[i].At).Before(parseAt(msgs[j].At)) })
+	for _, m := range msgs {
+		if err := h.incoming(r.man, incomingMsg{
+			Chat: b.Chat.ID, ChatName: b.Chat.Name, ChatKind: b.Chat.Kind, Muted: b.Chat.Muted,
+			ID: m.ID, Sender: m.SenderID, SenderName: m.SenderName, Mine: m.Mine, Owner: m.Mine,
+			Text: m.Text, At: parseAt(m.At), Live: !baseline,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) error {
+	if m.ID == "" || m.ChatID == "" {
+		return extproto.Errorf(extproto.ErrInvalidParams, "a message needs id and chat_id")
+	}
+	if r.man.ID == larkxID && m.ChatKind == "doc" {
+		return h.receiveLarkDocNotice(m)
+	}
+	at := parseAt(m.At)
+	var bindingEpoch uint64
+	if r.man.ID == larkBotID {
+		if at.IsZero() {
+			return extproto.Errorf(extproto.ErrInvalidParams, "a bot message needs its original timestamp")
+		}
+		binding, err := r.larkBotBinding(ctx, m.ChatID)
+		if extproto.IsCode(err, extproto.ErrCannotSend) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		id, chat, ok := strings.Cut(m.ChatID, "/")
+		if !ok || chat == "" || id != binding.ID {
+			return nil
+		}
+		owner := m.Sender == binding.Owner
+		m.Owner = &owner
+		bindingEpoch = r.set.BindingEpoch
+		m.Images, m.Files = nil, nil
+	} else if at.IsZero() {
+		at = time.Now()
+	}
+	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, TopicGroup: m.TopicGroup, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
+		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, Text: m.Text, Quote: m.Quote, Context: m.Context, At: at, Live: true, Updated: m.Updated,
+		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
+		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
+	if r.man.ID == larkBotID && h.acceptLarkBotPersonalChallenge(in) {
+		return nil
+	}
+	if r.man.ID == larkxID {
+		for _, b := range m.Images {
+			p, err := saveBlob(b)
+			if err != nil {
+				log.Printf("larkx: save incoming image: %v", err)
+				in.Unsupported = append(in.Unsupported, "图片（没能保存）")
+				continue
+			}
+			in.Images = append(in.Images, p)
+		}
+		m.Images = nil
+		for _, b := range m.Files {
+			p, err := saveBlob(b)
+			if err != nil {
+				log.Printf("larkx: save incoming file: %v", err)
+				if name := strings.TrimSpace(b.Name); name != "" {
+					in.Unsupported = append(in.Unsupported, "文件 "+name+"（没能保存）")
+				} else {
+					in.Unsupported = append(in.Unsupported, "文件（没能保存）")
+				}
+				continue
+			}
+			in.Files = append(in.Files, p)
+		}
+		m.Files = nil
+	}
+	for _, b := range append(append([]extproto.Blob(nil), m.Images...), m.Files...) {
+		p, err := saveBlob(b)
+		if err != nil {
+			return extproto.Errorf(extproto.ErrInternal, "saving an attachment: %v", err)
+		}
+		in.Files = append(in.Files, p)
+	}
+	if err := h.incoming(r.man, in); err != nil {
+		log.Printf("ext %s: receive: %v", r.man.ID, err)
+		return extproto.Errorf(extproto.ErrHubUnavailable, "could not store incoming message; retry later")
+	}
+	return nil
+}
+
+func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.ReactionEvent) error {
+	if react.ChatID == "" || react.MessageID == "" || react.Key == "" || react.Count <= 0 {
+		return extproto.Errorf(extproto.ErrInvalidParams, "a reaction event needs chat_id, message_id, key, and positive count")
+	}
+	if h.sp == nil {
+		return nil
+	}
+	at := parseAt(react.At)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	id := convID(r.man.ID, react.ChatID)
+	c, ok := h.store.conv(id)
+	if !ok {
+		handler := r.man.Defaults.Handler
+		if handler != handlerAgent {
+			handler = handlerCollie
+		}
+		seed := InboxConv{
+			ID:      id,
+			Ext:     r.man.ID,
+			Chat:    react.ChatID,
+			Name:    react.Chat,
+			Kind:    react.ChatKind,
+			Handler: handler,
+			Tags:    slices.Clone(react.ChatTags),
+		}
+		if react.Muted != nil {
+			seed.Muted = *react.Muted
+		}
+		if react.Folded != nil {
+			seed.Folded = *react.Folded
+		}
+		if react.TopicGroup != nil {
+			seed.TopicGroup = *react.TopicGroup
+		}
+		c = h.store.ensureConv(seed)
+	}
+	evConv := c
+	if react.Chat != "" {
+		evConv.Name = react.Chat
+	}
+	if react.ChatKind != "" {
+		evConv.Kind = react.ChatKind
+	}
+	if react.Muted != nil {
+		evConv.Muted = *react.Muted
+	}
+	if react.Folded != nil {
+		evConv.Folded = *react.Folded
+	}
+	if react.TopicGroup != nil {
+		evConv.TopicGroup = *react.TopicGroup
+	}
+	if len(react.ChatTags) > 0 {
+		evConv.Tags = slices.Clone(react.ChatTags)
+	}
+	in := incomingMsg{
+		Chat:       react.ChatID,
+		ChatName:   evConv.Name,
+		ChatKind:   evConv.Kind,
+		Muted:      &evConv.Muted,
+		Folded:     &evConv.Folded,
+		TopicGroup: &evConv.TopicGroup,
+		Tags:       evConv.Tags,
+		ID:         react.MessageID,
+		Sender:     react.Sender,
+		SenderName: react.SenderName,
+		Owner:      react.MessageOwner,
+		Topic:      react.Thread,
+		RootID:     react.RootID,
+		Text:       react.Preview,
+		Preview:    react.Preview,
+		At:         at,
+		Live:       true,
+	}
+	var larkReq *larkRequest
+	if r.man.ID == larkxID {
+		larkReq = newLarkRequest(evConv, in)
+	}
+	ev := buildIngressEvent(evConv, in, react.Thread, false, false, false, larkReq)
+	h.sp.dispatchReactionEvent(ev, react)
+	return nil
+}
+
+// fromYou: sent by the signed-in account or the person the bot is bound to.
+func (in incomingMsg) fromYou() bool { return in.Mine || in.Owner }
+
+// incoming files one message: the conversation's line in the inbox always;
+// the message itself and maybe a trigger when the conversation is open.
+func (h *extHost) incoming(m *ExtManifest, in incomingMsg) error {
+	_, t, err := h.fileIncoming(m, in)
+	if err != nil {
+		return err
+	}
+	// The "working" hint is owned solely by the durable PendingWorking flusher:
+	// ordinary queued triggers flush now, held triggers wait for their release.
+	// Never read t.Status here directly — an async verdict flips it concurrently.
+	if t != nil {
+		h.flushPendingWorking()
+	}
+	return nil
+}
+
+// requestsIgnored: 来源策略 drops your requests from this extension, as the
+// trigger it would make would be (prepareTriggerLocked).
+func (h *extHost) requestsIgnored(ext string) bool {
+	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
+	pol := h.sp.st.policyFor("ext:" + ext)
+	return pol.Action == "ignore" || len(pol.Allow) > 0 && !slices.Contains(pol.Allow, "you")
+}
+
+func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) InboxConv {
+	c := InboxConv{ID: convID(m.ID, in.Chat), Ext: m.ID, Chat: in.Chat, Handler: m.Defaults.Handler}
+	if previous != nil {
+		c = *previous
+	} else {
+		if c.Handler != handlerAgent {
+			c.Handler = handlerCollie
+		}
+		if in.Owner && ((m.ID == larkBotID && in.ChatKind == "dm") || (m.ID != larkBotID && m.Defaults.Conversations == convsOwner)) {
+			c.On, c.Owner = true, true
+		}
+	}
+	if in.ChatName != "" {
+		c.Name = in.ChatName
+	}
+	if c.Name == "" {
+		c.Name = in.SenderName
+	}
+	if in.ChatKind != "" && (m.ID != larkBotID || c.Kind == "") {
+		c.Kind = in.ChatKind
+	}
+	if in.Muted != nil {
+		c.Muted = *in.Muted
+	}
+	if in.Folded != nil {
+		c.Folded = *in.Folded
+	}
+	if in.TopicGroup != nil {
+		c.TopicGroup = *in.TopicGroup
+	}
+	if in.Tags != nil {
+		c.Tags = in.Tags
+	}
+	if in.Avatar != "" {
+		c.Avatar = in.Avatar
+	}
+	if !in.At.Before(c.LastAt) {
+		c.LastAt = in.At
+		preview := in.Preview
+		if preview == "" {
+			preview = in.Text
+		}
+		if strings.TrimSpace(preview) == "" && (len(in.Files) > 0 || len(in.Images) > 0) {
+			preview = "[附件]"
+		}
+		if line := inboxPreview(preview, in.SenderName, in.fromYou()); line != "" {
+			c.Preview = line
+		}
+	}
+	if !in.Updated && !in.fromYou() && in.Live && time.Since(in.At) < extFresh {
+		c.Unread++    // history caught up on isn't news
+		c.AppUnread++ // until the app says how many it counts
+		c.AtMe = c.AtMe || in.AtMe
+	}
+	return c
+}
+
+// aiSender names Collie's answers, sent from your account, in previews.
+const aiSender = "AI 代答"
+
+func inboxPreview(text, sender string, mine bool) string {
+	text = oneLine(text)
+	if text == "" {
+		return ""
+	}
+	if mine {
+		sender = "你"
+	}
+	if sender != "" {
+		text = sender + ": " + text
+	}
+	return clip(text, inboxPreviewMost)
+}
+
+func (in incomingMsg) triggerRequest(m *ExtManifest, conv InboxConv, request string, triggered, otherWake bool) (string, bool) {
+	if !in.Live || time.Since(in.At) > extFresh || (!in.fromYou() && !conv.Anyone && !otherWake) {
+		return "", false
+	}
+	switch {
+	case triggered && request == "":
+		request = "（只发了触发词：看上文和引用，判断要做什么。）"
+	case !triggered && m.Defaults.Conversations == convsOwner:
+		request = in.Text // the bot's own chat needs no trigger word
+	case !triggered:
+		return "", false
+	}
+	return request, request != "" || len(in.Files) > 0 || len(in.Images) > 0 || len(in.Unsupported) > 0
+}
+
+// ours: a message Collie itself sent there, by its id, its text (the last
+// day), or the footer's fixed start as its last line.
+func (h *extHost) ours(conv, id, text, footer string) (bool, error) {
+	norm := oneLine(text)
+	outs, err := h.store.recentOuts(conv, time.Now().Add(-24*time.Hour))
+	if err != nil {
+		return false, err
+	}
+	for _, o := range outs {
+		if o.MessageID == id || oneLine(o.Text) == norm {
+			return true, nil
+		}
+	}
+	return endsInFooter(text, footer), nil
+}
+
+// endsInFooter: the text's last line starts as the footer does, as Collie's answers end.
+func endsInFooter(text, footer string) bool {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	prefix := strings.TrimSpace(footerPrefix(footer))
+	return prefix != "" && strings.HasPrefix(strings.TrimSpace(lines[len(lines)-1]), prefix)
+}
+
+func (h *extHost) trigger() string {
+	return triggerWord(h.triggerSettings().ExtTrigger)
+}
+
+func triggerWord(s string) string {
+	if s = strings.TrimSpace(s); s == "" || strings.ContainsFunc(s, unicode.IsSpace) || len([]rune(s)) > triggerMostLen {
+		return defaultTrigger
+	}
+	return s
+}
+
+// workingReaction is the Feishu reaction key sent to larkx. An absent or
+// invalid stored value keeps the original 「在做了」 behavior.
+func (s Settings) workingReaction() string {
+	if r := strings.TrimSpace(s.ExtWorkingReaction); validWorkingReaction(r) {
+		return r
+	}
+	return defaultWorkingReaction
+}
+
+func validWorkingReaction(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (h *extHost) footer() string {
+	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
+	return h.footerLocked()
+}
+
+func (h *extHost) footerLocked() string {
+	if t := strings.TrimSpace(h.sp.st.Settings.ExtFooter); t != "" {
+		return t
+	}
+	return defaultFooter
+}
+
+// afterTrigger is the request when text starts with the trigger word (case
+// aside) and then a space, a colon or nothing: "/ai x" and "/AI：x", not "/aide".
+func afterTrigger(text, word string) (string, bool) {
+	s := strings.TrimLeftFunc(text, unicode.IsSpace)
+	if len(s) < len(word) || !strings.EqualFold(s[:len(word)], word) {
+		return "", false
+	}
+	rest := s[len(word):]
+	if rest != "" {
+		r := []rune(rest)[0]
+		if !isTriggerSeparator(r) {
+			return "", false
+		}
+	}
+	return strings.TrimSpace(strings.TrimLeft(strings.TrimLeftFunc(rest, unicode.IsSpace), ":：")), true
+}
+
+func extLabel(m *ExtManifest) string {
+	if m.Label != "" {
+		return m.Label
+	}
+	return m.Name
+}
+
+// markWorking tells the extension a request was taken, for the chat app
+// to show it (only extensions with the working capability).
+func (h *extHost) markWorking(conv InboxConv, msg string) {
+	r := h.run(conv.Ext)
+	if r == nil || !r.man.has(capWorking) || !r.running() {
+		return
+	}
+	args := extproto.Working{Contribution: r.man.Contributes.Connector.ID, Chat: conv.Chat, MessageID: msg}
+	if err := r.call(context.Background(), extproto.MChannelWorking, args, nil); err != nil {
+		log.Printf("ext %s: working on %s: %v", conv.Ext, msg, err)
+	}
+}
+
+// flushPendingWorking is the single exit for the extension "working" hint. It
+// drains every trigger that still owes one, keyed on request acceptance rather
+// than router state: queued, delivered and failed triggers each fire
+// markWorking once, while an ignored/revoked trigger only clears its durable
+// debt without sending. The PendingWorking flag is cleared and persisted only
+// after that decision, so the hint fires exactly once; a connector that is
+// absent or stopped leaves the flag set for the connector-ready transition (or
+// a later flush) to retry, including wakes recovered after a hub restart.
+// Held wakes stay parked until their release or revoke settles them. It never
+// nests sp.mu with the store/extension locks.
+func (h *extHost) flushPendingWorking() {
+	sp := h.sp
+	if sp == nil {
+		return
+	}
+	type candidate struct {
+		id, ext, convID, ref string
+		send                 bool
+	}
+	sp.mu.Lock()
+	cands := make([]candidate, 0)
+	for _, t := range sp.st.Triggers {
+		if !t.PendingWorking || t.Ref == "" {
+			continue
+		}
+		ext, convID, ok := channelOf(t.Thread)
+		if !ok {
+			continue
+		}
+		switch {
+		case triggerAcceptsWorkingHint(t.Status):
+			cands = append(cands, candidate{t.ID, ext, convID, t.Ref, true})
+		case t.Status == "ignored":
+			// Ignored/revoked requests never show a hint: just drop the durable debt.
+			cands = append(cands, candidate{t.ID, ext, convID, t.Ref, false})
+		}
+		// Any other status (held) stays parked for release or revoke to settle.
+	}
+	sp.mu.Unlock()
+
+	for _, c := range cands {
+		var conv InboxConv
+		if c.send {
+			var ok bool
+			conv, ok = h.store.conv(c.convID)
+			if !ok {
+				continue
+			}
+			// Readiness gate without holding sp.mu: when the connector is not running
+			// the owed hint stays durable and is retried once it becomes ready.
+			r := h.run(c.ext)
+			if r == nil || !r.man.has(capWorking) || !r.running() {
+				continue
+			}
+		}
+		sp.mu.Lock()
+		cur := sp.triggerInMemoryLocked(c.id)
+		if cur == nil || !cur.PendingWorking {
+			sp.mu.Unlock()
+			continue
+		}
+		// Re-classify under the lock: a status change since the snapshot must
+		// neither send a hint for a now-ignored request nor clear a debt that
+		// became sendable; such a candidate is retried on the next flush.
+		if c.send {
+			if !triggerAcceptsWorkingHint(cur.Status) {
+				sp.mu.Unlock()
+				continue
+			}
+		} else if cur.Status != "ignored" {
+			sp.mu.Unlock()
+			continue
+		}
+		cur.PendingWorking = false
+		if err := sp.persistTriggerOnlyLocked(cur); err != nil {
+			// Keep the hint owed: a later flush or the connector-ready retry sends it.
+			cur.PendingWorking = true
+			sp.mu.Unlock()
+			log.Printf("ext %s: persist working flag for %s: %v", c.ext, c.ref, err)
+			continue
+		}
+		sp.mu.Unlock()
+		if c.send {
+			h.markWorking(conv, c.ref)
+		}
+	}
+}
+
+// saveBlob writes an attachment into the hub's uploads, where the agent reads it.
+func saveBlob(b extproto.Blob) (string, error) {
+	data, err := base64.StdEncoding.DecodeString(b.Data)
+	if err != nil {
+		return "", err
+	}
+	name := b.Name
+	if name == "" {
+		ext := imageExt[b.Mime]
+		if ext == "" {
+			ext = imageExt[http.DetectContentType(data)]
+		}
+		if ext != "" {
+			name = "image" + ext
+		} else {
+			name = "file"
+		}
+	}
+	f, err := newUpload(name)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return f.Name(), err
+}
+
+// housekeep: drop old sends; stop conversation agents idle for long (the
+// next request resumes them).
+func (h *extHost) housekeep() {
+	h.store.trimOutbox(time.Now())
+	h.trimStaged(time.Now())
+	h.store.expireStale(time.Now().Add(-outboxGiveUp))
+	h.store.expireWatchDeferred(time.Now().Add(-watchDeferredGiveUp))
+	for _, c := range h.store.list("") {
+		asks := []ConvAsk{c.askOf("")}
+		for _, a := range c.Topics {
+			asks = append(asks, *a)
+		}
+		for _, a := range asks {
+			if a.Worker == "" {
+				continue
+			}
+			h.sp.mu.Lock()
+			w := h.sp.st.Workers[a.Worker]
+			idle := w != nil && !w.Ended && (w.Status == "idle" || w.Status == "done") && time.Since(a.AskAt) > convWorkerIdle
+			h.sp.mu.Unlock()
+			if idle {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err := h.s.stopWorker(ctx, w.Name)
+				cancel()
+				if err != nil {
+					log.Printf("ext: stop idle %s: %v", w.Name, err)
+				}
+			}
+		}
+	}
+}
+
+const convWorkerIdle = 12 * time.Hour

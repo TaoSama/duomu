@@ -1,0 +1,699 @@
+package duomu
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func rf(s string, mod time.Time) routerFile { return routerFile{Data: []byte(s), Mod: mod} }
+
+func TestPlanRouterSync(t *testing.T) {
+	t0 := time.Now().Add(-time.Hour)
+	t1 := t0.Add(time.Minute)
+	h := func(s string) string { return hashOf(rf(s, t0), true) }
+
+	// A computer never synced with: the hub's copy is the truth, even over a
+	// newer leftover there, and what only that computer has goes.
+	push, pull, base := planRouterSync(
+		map[string]routerFile{"ROUTER.md": rf("doc", t0), "memory/a.md": rf("hub", t0)},
+		map[string]routerFile{"memory/a.md": rf("stale", t1), "memory/tasks/x.md": rf("x", t0)},
+		nil)
+	if string(push.Put["ROUTER.md"].Data) != "doc" || string(push.Put["memory/a.md"].Data) != "hub" || len(push.Del) != 1 || push.Del[0] != "memory/tasks/x.md" {
+		t.Fatalf("push: %+v", push)
+	}
+	if len(pull.Put) != 0 || len(pull.Del) != 0 {
+		t.Fatalf("pull: %+v", pull)
+	}
+	if base["memory/a.md"] != h("hub") || len(base) != 2 {
+		t.Fatalf("base: %v", base)
+	}
+
+	// Too big to mirror on either side: neither copy is touched or forgotten.
+	push, pull, base = planRouterSync(
+		map[string]routerFile{"big.log": rf("small", t0)},
+		map[string]routerFile{"big.log": {Mod: t1, Big: true}},
+		map[string]string{"big.log": h("small")})
+	if len(push.Put)+len(push.Del)+len(pull.Put)+len(pull.Del) != 0 || base["big.log"] != h("small") {
+		t.Fatalf("big file: push %+v pull %+v base %v", push, pull, base)
+	}
+
+	// Collie moved a task to done/ on its computer: the hub follows, and its
+	// stale copy must not come back.
+	prev := map[string]string{"memory/tasks/x.md": h("x"), "memory/messages.md": h("m1")}
+	push, pull, base = planRouterSync(
+		map[string]routerFile{"memory/tasks/x.md": rf("x", t0), "memory/messages.md": rf("m2", t1)},
+		map[string]routerFile{"memory/tasks/done/x.md": rf("x", t1), "memory/messages.md": rf("m1", t0)},
+		prev)
+	if len(pull.Del) != 1 || pull.Del[0] != "memory/tasks/x.md" || string(pull.Put["memory/tasks/done/x.md"].Data) != "x" {
+		t.Fatalf("pull: %+v", pull)
+	}
+	if string(push.Put["memory/messages.md"].Data) != "m2" || len(push.Del) != 0 || len(push.Put) != 1 {
+		t.Fatalf("the hub's own change should go across: %+v", push)
+	}
+	if _, ok := base["memory/tasks/x.md"]; ok || base["memory/messages.md"] != h("m2") {
+		t.Fatalf("base: %v", base)
+	}
+
+	// Changed on both sides since the last sync: the newer one wins.
+	push, pull, _ = planRouterSync(
+		map[string]routerFile{"n.md": rf("hub", t0)},
+		map[string]routerFile{"n.md": rf("node", t1)},
+		map[string]string{"n.md": h("orig")})
+	if string(pull.Put["n.md"].Data) != "node" || len(push.Put) != 0 {
+		t.Fatalf("newer should win: push %+v pull %+v", push, pull)
+	}
+}
+
+func TestRouterPathStaysInside(t *testing.T) {
+	dir := t.TempDir()
+	for _, bad := range []string{"", "../x", "/etc/passwd", "a/../../b", "a//b", "./a"} {
+		if _, err := routerPath(dir, bad); err == nil {
+			t.Errorf("%q should be refused", bad)
+		}
+	}
+	if p, err := routerPath(dir, "memory/notes/a.md"); err != nil || p != filepath.Join(dir, "memory", "notes", "a.md") {
+		t.Fatalf("good path: %q %v", p, err)
+	}
+}
+
+// remoteRig: a hub Super whose Collie runs on "mac", a node served over HTTP.
+func remoteRig(t *testing.T) (sp *Super, hubDir, nodeDir string) {
+	t.Helper()
+	return remoteRigWith(t, nil)
+}
+
+// remoteRigWith wraps the node's router file endpoints (nil: as they are).
+func remoteRigWith(t *testing.T, wrap func(http.Handler) http.Handler) (sp *Super, hubDir, nodeDir string) {
+	t.Helper()
+	nodeHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", nodeHome)
+	node := &Server{node: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/router/files", node.getRouterFiles)
+	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+	var handler http.Handler = mux
+	if wrap != nil {
+		handler = wrap(mux)
+	}
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+	target, _ := url.Parse(ts.URL)
+	client := &http.Client{Transport: rewriteHost{target.Host}}
+	h := &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
+		"mac": {ID: "mac", Name: "mac", Online: true, Bin: "/Users/me/.local/bin/collie", client: client},
+	}}
+	hub := t.TempDir()
+	db, err := openDB(filepath.Join(hub, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	st := &State{Settings: Settings{RouterMachine: "mac"}}
+	sp = &Super{s: &Server{herdr: h}, db: db, dir: hub, st: st}
+	sp.setRouterOn("mac", "")
+	return sp, filepath.Join(hub, "router"), filepath.Join(nodeHome, "router")
+}
+
+type rewriteHost struct{ host string }
+
+func (r rewriteHost) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.URL.Host = r.host
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestSyncRouterBothWays(t *testing.T) {
+	sp, hubDir, nodeDir := remoteRig(t)
+	ctx := context.Background()
+	write := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(dir, rel string) string {
+		b, err := os.ReadFile(filepath.Join(dir, rel))
+		if err != nil {
+			return "<missing>"
+		}
+		return string(b)
+	}
+
+	if dir, bin := sp.routerTarget("mac"); dir != "" || bin != "/Users/me/.local/bin/collie" {
+		t.Fatalf("before the first sync: %q %q", dir, bin)
+	}
+	write(hubDir, "ROUTER.md", "doc")
+	write(hubDir, "memory/tasks/x.md", "task")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if read(nodeDir, "ROUTER.md") != "doc" || read(nodeDir, "memory/tasks/x.md") != "task" {
+		t.Fatal("the hub's folder should reach the node")
+	}
+	if got := sp.routerCwd("mac"); got != nodeDir {
+		t.Fatalf("Collie should work in the node's folder: %q", got)
+	}
+
+	// Collie, on its computer, finishes the task and writes a note.
+	os.MkdirAll(filepath.Join(nodeDir, "memory/tasks/done"), 0o700)
+	if err := os.Rename(filepath.Join(nodeDir, "memory/tasks/x.md"), filepath.Join(nodeDir, "memory/tasks/done/x.md")); err != nil {
+		t.Fatal(err)
+	}
+	write(nodeDir, "memory/notes/n.md", "note")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if read(hubDir, "memory/tasks/x.md") != "<missing>" || read(hubDir, "memory/tasks/done/x.md") != "task" || read(hubDir, "memory/notes/n.md") != "note" {
+		t.Fatal("the node's changes should come back to the hub")
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if read(nodeDir, "memory/tasks/x.md") != "<missing>" {
+		t.Fatal("a moved file must not come back")
+	}
+
+	// A hub restart forgets the in-memory state, not the base: a file Collie
+	// removes on its computer afterwards is removed here too, not sent back.
+	sp.rsync = routerSync{}
+	os.Remove(filepath.Join(nodeDir, "memory/notes/n.md"))
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if read(hubDir, "memory/notes/n.md") != "<missing>" || read(nodeDir, "memory/notes/n.md") != "<missing>" {
+		t.Fatal("after a restart the removal should still win")
+	}
+}
+
+func TestWriteRouterFilesUsesThatComputersPaths(t *testing.T) {
+	sp, hubDir, nodeDir := remoteRig(t)
+	sp.st.Settings.ReplyChars = 200
+	sp.st.Settings.WorkerKind = "claude"
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(hubDir, "ROUTER.md")); err == nil {
+		t.Fatal("before the folder there is known, ROUTER.md should wait")
+	}
+	if err := sp.syncRouter(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := os.ReadFile(filepath.Join(hubDir, "ROUTER.md"))
+	perms, _ := os.ReadFile(filepath.Join(hubDir, ".claude", "settings.json"))
+	if !strings.Contains(string(doc), "/Users/me/.local/bin/collie") {
+		t.Fatal("ROUTER.md should name the node's collie")
+	}
+	if !strings.Contains(string(perms), nodeDir) || strings.Contains(string(perms), hubDir) {
+		t.Fatalf("permissions should be for the node's folder: %s", perms)
+	}
+}
+
+func TestDialHubThroughProxy(t *testing.T) {
+	// The "hub": answers one line.
+	hub, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	go func() {
+		c, err := hub.Accept()
+		if err == nil {
+			io.WriteString(c, "hello\n")
+			c.Close()
+		}
+	}()
+	// The proxy: CONNECT only, to that address, the way real ones answer.
+	pl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pl.Close()
+	asked := make(chan string, 1)
+	go func() {
+		c, err := pl.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		req, err := http.ReadRequest(bufio.NewReader(c))
+		if err != nil {
+			return
+		}
+		asked <- req.Method + " " + req.Host
+		up, err := net.Dial("tcp", req.Host)
+		if err != nil {
+			io.WriteString(c, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
+			return
+		}
+		io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+		io.Copy(c, up)
+	}()
+	pu := &url.URL{Scheme: "http", Host: pl.Addr().String()}
+	old := hubProxy
+	hubProxy = func(*http.Request) (*url.URL, error) { return pu, nil }
+	defer func() { hubProxy = old }()
+
+	addr := hub.Addr().String()
+	conn, err := dialHub(context.Background(), &net.Dialer{Timeout: 5 * time.Second}, &url.URL{Scheme: "http", Host: addr}, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if got := <-asked; err != nil || line != "hello\n" || got != "CONNECT "+addr {
+		t.Fatalf("got %q %v via %q", line, err, got)
+	}
+
+	hubProxy = func(*http.Request) (*url.URL, error) { return nil, nil } // NO_PROXY: straight there
+	if _, err := dialHub(context.Background(), &net.Dialer{Timeout: 5 * time.Second}, &url.URL{Scheme: "http", Host: "127.0.0.1:1"}, "127.0.0.1:1"); err == nil || strings.Contains(err.Error(), "proxy") {
+		t.Fatalf("without a proxy it should dial directly: %v", err)
+	}
+}
+
+func TestRouterLaunchRecord(t *testing.T) {
+	sp, _, _ := remoteRig(t)
+	sp.setRouterOn("mac", "ccl5")
+	sp.routerLaunched = nil // as after a hub restart
+	if got := sp.routerLaunchLocked(); got != (routerLaunch{Machine: "mac", Alias: "ccl5"}) {
+		t.Fatalf("round trip: %+v", got)
+	}
+	// What hubs before the alias stored: the bare machine id.
+	if _, err := sp.db.Exec(`UPDATE kv SET v='sample-mini' WHERE k='router_on'`); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerLaunched = nil
+	if got := sp.routerLaunchLocked(); got != (routerLaunch{Machine: "sample-mini"}) {
+		t.Fatalf("legacy value: %+v", got)
+	}
+}
+
+func TestTriggerRouterSyncAgainAndConcurrency(t *testing.T) {
+	nodeHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", nodeHome)
+	nodeDir := filepath.Join(nodeHome, "router")
+	var inFlight, maxConcurrent, calls atomic.Int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondDone := make(chan struct{})
+
+	node := &Server{node: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/router/files", func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+
+		call := calls.Add(1)
+		if call == 1 {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		node.getRouterFiles(w, r)
+		if call == 2 {
+			select {
+			case <-secondDone:
+			default:
+				close(secondDone)
+			}
+		}
+	})
+	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	target, _ := url.Parse(ts.URL)
+	client := &http.Client{Transport: rewriteHost{target.Host}}
+	h := &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
+		"mac": {ID: "mac", Name: "mac", Online: true, Bin: "/Users/me/.local/bin/collie", client: client},
+	}}
+	hub := t.TempDir()
+	db, err := openDB(filepath.Join(hub, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	srv := &Server{herdr: h}
+	st := &State{Settings: Settings{RouterMachine: "mac"}}
+	sp := &Super{s: srv, db: db, dir: hub, st: st, subs: map[chan struct{}]bool{}}
+	sp.setRouterOn("mac", "")
+
+	// Seed baseline so remote writes are recognized as new remote changes.
+	writeFile := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(hub, "router"), "ROUTER.md", "doc")
+	// Establish sync base directly without going through the gated first call.
+	sp.rsync.machine = "mac"
+	sp.rsync.minGap = 40 * time.Millisecond
+	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
+	t.Cleanup(func() {
+		sp.rsync.mu.Lock()
+		sp.rsync.stopTimerLocked()
+		sp.rsync.mu.Unlock()
+		sp.rsync.run.Lock()
+		sp.rsync.run.Unlock()
+	})
+	writeFile(nodeDir, "ROUTER.md", "doc")
+	writeFile(nodeDir, "memory/tasks/a.md", "# task a\n")
+
+	// Start sync #1 and wait until it is actively inside GET /api/router/files.
+	sp.triggerRouterSync()
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first triggerRouterSync did not start")
+	}
+
+	// Write a second task while sync #1 is still in flight and trigger again multiple times.
+	writeFile(nodeDir, "memory/tasks/b.md", "# task b\n")
+	sp.triggerRouterSync()
+	sp.triggerRouterSync()
+
+	// Release sync #1; rs.again must cause exactly one sequential follow-up sync #2.
+	close(releaseFirst)
+	select {
+	case <-secondDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("follow-up sync triggered via rs.again did not run")
+	}
+
+	// Wait for hub copy of b.md and tasksVersion bump.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/b.md")); err == nil && srv.tasksVersion.Load() > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/b.md")); err != nil {
+		t.Fatalf("b.md was not pulled on follow-up sync: %v", err)
+	}
+	if got := srv.tasksVersion.Load(); got == 0 {
+		t.Fatalf("tasksVersion was not bumped on pulled memory/tasks/ changes")
+	}
+	if got := maxConcurrent.Load(); got != 1 {
+		t.Fatalf("max concurrent router syncs = %d, want 1", got)
+	}
+	// Wait for the background loop to release rs.run cleanly before httptest.Server closes.
+	sp.rsync.run.Lock()
+	sp.rsync.run.Unlock()
+}
+
+func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
+	nodeHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", nodeHome)
+	nodeDir := filepath.Join(nodeHome, "router")
+	var inFlight, maxConcurrent, calls atomic.Int32
+
+	node := &Server{node: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/router/files", func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		calls.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		node.getRouterFiles(w, r)
+	})
+	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	target, _ := url.Parse(ts.URL)
+	client := &http.Client{Transport: rewriteHost{target.Host}}
+	h := &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
+		"mac": {ID: "mac", Name: "mac", Online: true, Bin: "/Users/me/.local/bin/collie", client: client},
+	}}
+	hub := t.TempDir()
+	db, err := openDB(filepath.Join(hub, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	srv := &Server{herdr: h}
+	st := &State{Settings: Settings{RouterMachine: "mac"}}
+	sp := &Super{s: srv, db: db, dir: hub, st: st, subs: map[chan struct{}]bool{}}
+	sp.setRouterOn("mac", "")
+	const minGap = 150 * time.Millisecond
+	sp.rsync.machine = "mac"
+	sp.rsync.minGap = minGap
+	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
+	t.Cleanup(func() {
+		sp.rsync.mu.Lock()
+		sp.rsync.stopTimerLocked()
+		sp.rsync.mu.Unlock()
+		sp.rsync.run.Lock()
+		sp.rsync.run.Unlock()
+	})
+
+	writeFile := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(hub, "router"), "ROUTER.md", "doc")
+	writeFile(nodeDir, "ROUTER.md", "doc")
+
+	// Hammer triggerRouterSync every 15ms for 450ms (~30 bursts).
+	burstEnd := time.Now().Add(450 * time.Millisecond)
+	for time.Now().Before(burstEnd) {
+		sp.triggerRouterSync()
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Mutate a task on the final burst; coalesced follow-up must still deliver it.
+	writeFile(nodeDir, "memory/tasks/tail.md", "# tail\n")
+	sp.triggerRouterSync()
+
+	// Wait for the coalesced tail sync to finish.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/tail.md")); err == nil && srv.tasksVersion.Load() > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/tail.md")); err != nil {
+		t.Fatalf("tail.md was not pulled after burst throttling: %v", err)
+	}
+	if got := maxConcurrent.Load(); got != 1 {
+		t.Fatalf("max concurrent router syncs = %d, want 1", got)
+	}
+	// Over ~450ms + 1 tail follow-up with 150ms minGap, calls must be bounded (<= 5, not ~18+).
+	if got := calls.Load(); got > 5 {
+		t.Fatalf("throttled sync count = %d, want <= 5 (minGap=%v)", got, minGap)
+	}
+	// P2-4: periodic syncRouterDue while rs.run is held still advances rs.last.
+	sp.rsync.run.Lock()
+	sp.rsync.mu.Lock()
+	sp.rsync.last = time.Time{}
+	sp.rsync.mu.Unlock()
+	sp.syncRouterDue()
+	sp.rsync.mu.Lock()
+	last := sp.rsync.last
+	sp.rsync.mu.Unlock()
+	sp.rsync.run.Unlock()
+	if last.IsZero() {
+		t.Fatal("periodic syncRouterDue must update rs.last when rs.run is busy")
+	}
+}
+
+// Collie on another computer reads that computer's ROUTER.md: a rewrite (a
+// switched setting) asks it to re-read only after a sync has sent the file.
+func TestRemoteRouterRereadWaitsForSync(t *testing.T) {
+	sp, _, nodeDir := remoteRig(t)
+	fullState(t, sp)
+	ctx := context.Background()
+	if err := sp.syncRouter(ctx); err != nil { // learn the node's folder
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh() // Collie started and read it
+	rereadAsked := func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return sp.rereadTrig != nil && sp.rereadTrig.Status == "queued"
+	}
+	nodeAsksPerm := func() bool {
+		b, _ := os.ReadFile(filepath.Join(nodeDir, "ROUTER.md"))
+		return strings.Contains(string(b), "is `ask-before-tool`.")
+	}
+
+	sp.st.Settings.AskPermissions = true
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if rereadAsked() || nodeAsksPerm() {
+		t.Fatal("before a sync the node has the old manual: asking now would have Collie re-read it")
+	}
+
+	// A failed sync sends nothing and keeps the request.
+	sp.s.herdr.remote["mac"].Online = false
+	if err := sp.syncRouter(ctx); err == nil {
+		t.Fatal("an offline computer should fail the sync")
+	}
+	if rereadAsked() {
+		t.Fatal("a failed sync must not ask for a re-read")
+	}
+	sp.s.herdr.remote["mac"].Online = true
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !nodeAsksPerm() || !rereadAsked() {
+		t.Fatalf("after the sync: node has it %v, re-read asked %v", nodeAsksPerm(), rereadAsked())
+	}
+}
+
+// fullState gives a rig a loaded state: a re-read is a queued event.
+func fullState(t *testing.T, sp *Super) {
+	t.Helper()
+	st, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Settings = sp.st.Settings
+	sp.st, sp.subs = st, map[chan struct{}]bool{}
+}
+
+func rereadQueued(sp *Super) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.rereadTrig != nil && sp.rereadTrig.Status == "queued"
+}
+
+// A sync that ran while ROUTER.md was rewritten again and a new session read
+// it must not ask about the older text, nor put it back as read.
+func TestRemoteRouterRereadSkipsWhatAFreshSessionRead(t *testing.T) {
+	var during func()
+	sp, hubDir, _ := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" && during != nil {
+				f := during
+				during = nil
+				f()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	fullState(t, sp)
+	ctx := context.Background()
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh()
+
+	sp.st.Settings.AskPermissions = true
+	if err := sp.writeRouterFiles(); err != nil { // doc1, waiting for a sync
+		t.Fatal(err)
+	}
+	during = func() { // the sync carrying doc1 is under way
+		sp.st.Settings.AskPermissions = false
+		if err := sp.writeRouterFiles(); err != nil { // doc2
+			t.Error(err)
+		}
+		sp.routerReadsFresh() // a new session read doc2
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read, _ := os.ReadFile(filepath.Join(hubDir, routerReadFile))
+	if strings.Contains(string(read), "is `ask-before-tool`.") {
+		t.Fatal("the read copy went back to the older manual")
+	}
+	if rereadQueued(sp) {
+		t.Fatal("asked to re-read what the new session already read")
+	}
+}
+
+// A re-read waiting for one computer is dropped when Collie moves.
+func TestRemoteRouterRereadDroppedOnMove(t *testing.T) {
+	sp, _, _ := remoteRig(t)
+	fullState(t, sp)
+	ctx := context.Background()
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh()
+	sp.s.herdr.remote["mac"].Online = false
+	sp.st.Settings.AskPermissions = true
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err == nil { // fails: kept for mac
+		t.Fatal("an offline computer should fail the sync")
+	}
+	m := *sp.s.herdr.remote["mac"]
+	m.ID, m.Name, m.Online = "mac2", "mac2", true
+	sp.s.herdr.remote["mac2"] = &m
+	sp.st.Settings.RouterMachine = "mac2"
+	sp.setRouterOn("mac2", "")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rereadQueued(sp) {
+		t.Fatal("a re-read meant for mac reached Collie on mac2")
+	}
+	// Back on the hub: written and asked at once, nothing left waiting.
+	sp.st.Settings.RouterMachine = ""
+	sp.setRouterOn("", "")
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	sp.rsync.rereadMu.Lock()
+	left := sp.rsync.reread
+	sp.rsync.rereadMu.Unlock()
+	if left != nil {
+		t.Fatal("a local write left a remote re-read waiting")
+	}
+}

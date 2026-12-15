@@ -1,0 +1,174 @@
+package duomu
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+func testLarkInboxActions(t *testing.T, s *Server) {
+	t.Helper()
+	const group = "larkx:c_group"
+	const topics = "larkx:c_topics"
+	waitFor(t, "topic fixture in the inbox", func() bool {
+		_, ok := s.ext.store.conv(topics)
+		return ok
+	})
+	type detail struct {
+		Msgs    []InboxMsg
+		Lark    *extproto.LarkInbox
+		History *extproto.InboxHistory
+	}
+	inbox := func(id string) detail {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.inboxConv(w, httptest.NewRequest("GET", "/api/inbox/conv?id="+id, nil))
+		var result detail
+		if err := json.Unmarshal(w.Body.Bytes(), &result); w.Code != 200 || err != nil {
+			t.Fatalf("detail HTTP %d: %s (%v)", w.Code, w.Body, err)
+		}
+		return result
+	}
+	post := func(handler http.HandlerFunc, path, body string, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest("POST", path, strings.NewReader(body)))
+		if w.Code != code {
+			t.Fatalf("POST %s HTTP %d, want %d: %s", path, w.Code, code, w.Body)
+		}
+		return w
+	}
+	action := func(body string, code int) *httptest.ResponseRecorder {
+		return post(s.inboxLarkAction, "/api/inbox/lark-action", body, code)
+	}
+	reply := func(body string) string {
+		t.Helper()
+		w := post(s.inboxReply, "/api/inbox/reply", body, 200)
+		var result struct {
+			State string
+			Ref   string
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result.State != extproto.DeliverySent || result.Ref == "" {
+			t.Fatalf("reply not sent: %s (%v)", w.Body, err)
+		}
+		return "out:" + result.Ref
+	}
+	find := func(d detail, id string) InboxMsg {
+		t.Helper()
+		for _, m := range d.Msgs {
+			if m.ID == id {
+				return m
+			}
+		}
+		t.Fatalf("missing message %q", id)
+		return InboxMsg{}
+	}
+
+	g := inbox(group)
+	if g.Lark == nil || g.Lark.TopicMode || len(g.Lark.Emoji) == 0 {
+		t.Fatalf("ordinary group metadata: %+v", g.Lark)
+	}
+	if !find(g, "9002").CanRecall || find(g, "9001").CanRecall {
+		t.Fatal("only the read-back own message should be recallable")
+	}
+	if g.History == nil {
+		t.Fatal("group receipt history missing")
+	}
+	if read := g.History.GroupReads["9002"]; read == nil || read.Read != 1 || read.Unread != 1 {
+		t.Fatalf("group receipt: %+v", read)
+	}
+	roster := action(`{"id":"larkx:c_group","action":"readers","message_id":"9002"}`, 200)
+	var result extproto.InboxLarkActionResult
+	if err := json.Unmarshal(roster.Body.Bytes(), &result); err != nil || result.GroupReaders == nil {
+		t.Fatalf("reader list missing: %s (%v)", roster.Body, err)
+	}
+	readers := result.GroupReaders
+	if len(readers.Read) != 1 || len(readers.Unread) != 1 || readers.Read[0].Name == "" {
+		t.Fatalf("reader lists: %+v", readers)
+	}
+	if readers.Unread[0].Avatar != "" {
+		t.Fatalf("non-HTTPS reader avatar should be omitted: %q", readers.Unread[0].Avatar)
+	}
+	pic, err := url.Parse(readers.Read[0].Avatar)
+	if err != nil || pic.Path != "/api/inbox/avatar" || pic.Query().Get("id") != group ||
+		pic.Query().Get("sig") != s.senderAvatarSig(group, pic.Query().Get("u")) {
+		t.Fatalf("invalid signed reader avatar: %v (%v)", pic, err)
+	}
+	action(`{"id":"larkx:c_group","action":"readers","message_id":"9001"}`, 502)
+	action(`{"id":"larkx:c_group","action":"readers","message_id":"9002","active":true}`, 400)
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"out:pending"}`, 400)
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"9001"}`, 502)
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"9002"}`, 200)
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"9002"}`, 200)
+	if row := find(inbox(group), "9002"); row.CanRecall || row.View == nil || row.View.Kind != "recalled" || row.Text != "撤回了一条消息" {
+		t.Fatalf("recall did not appear in the inbox: %+v", row)
+	}
+	if before := find(g, "9001").Reactions; len(before) < 1 || before[0].Count != 2 || before[0].Mine {
+		t.Fatalf("original reactions: %+v", before)
+	}
+	action(`{"id":"larkx:c_group","action":"reaction","message_id":"9001","key":"THUMBSUP","active":true}`, 200)
+	action(`{"id":"larkx:c_group","action":"reaction","message_id":"9001","key":"THUMBSUP","active":true}`, 200)
+	if after := find(inbox(group), "9001").Reactions[0]; after.Count != 3 || !after.Mine {
+		t.Fatalf("adding the reaction twice: %+v", after)
+	}
+	action(`{"id":"larkx:c_group","action":"reaction","message_id":"9001","key":"THUMBSUP","active":false}`, 200)
+	if after := find(inbox(group), "9001").Reactions[0]; after.Count != 2 || after.Mine {
+		t.Fatalf("removing the reaction: %+v", after)
+	}
+	action(`{"id":"larkx:c_topics","action":"reaction","message_id":"9001","key":"THUMBSUP","active":true}`, 502)
+	action(`{"id":"larkx:c_group","action":"reaction","message_id":"9001","key":"THUMBSUP"}`, 400)
+	if q := inbox(topics); q.Lark == nil || !q.Lark.TopicMode || find(q, "9101").ThreadID != "9101" {
+		t.Fatalf("topic group metadata: %+v", q)
+	}
+
+	action(`{"id":"larkx:c_topics","action":"reaction","message_id":"9101","key":"THUMBSUP","active":true}`, 200)
+	action(`{"id":"larkx:c_topics","action":"subscribe","thread_id":"9101","message_id":"9101","active":true}`, 200)
+	root := find(inbox(topics), "9101")
+	if root.Subscribed == nil || !*root.Subscribed || root.Reactions[0].Count != 4 {
+		t.Fatalf("topic state: %+v", root)
+	}
+	action(`{"id":"larkx:c_topics","action":"subscribe","thread_id":"9101","message_id":"9101","active":false}`, 200)
+	if subscribed := find(inbox(topics), "9101").Subscribed; subscribed == nil || *subscribed {
+		t.Fatalf("unsubscribe state: %v", subscribed)
+	}
+	reply(`{"id":"larkx:c_topics","reply_mode":"comment","reply_to":"9101","text":"评论测试"}`)
+	thread := action(`{"id":"larkx:c_topics","action":"topic","thread_id":"9101","message_id":"9101"}`, 200)
+	if !strings.Contains(thread.Body.String(), "评论测试") {
+		t.Fatal("the comment did not appear in the topic")
+	}
+	newRoot := reply(`{"id":"larkx:c_topics","reply_mode":"publish","text":"发布话题测试"}`)
+	if published := find(inbox(topics), newRoot); published.ThreadID == "" || published.SourceID == "" || published.ThreadID != published.SourceID {
+		t.Fatalf("local outbox post and topic root did not merge: %+v", published)
+	}
+	reply(`{"id":"larkx:c_group","reply_mode":"quote","reply_to":"9001","text":"引用回复测试"}`)
+	reply(`{"id":"larkx:c_group","reply_mode":"create_topic","reply_to":"9001","text":"创建话题测试"}`)
+	if created := find(inbox(group), "9001"); created.ThreadID != "9001" || created.ReplyCount != 1 {
+		t.Fatalf("the topic was not linked to its original message: %+v", created)
+	}
+	action(`{"id":"larkx:c_topics","action":"forward","thread_id":"9101","message_id":"9101","target":"larkx:c_group"}`, 200)
+	action(`{"id":"larkx:c_group","action":"forward","message_id":"9001","target":"larkx:c_topics"}`, 200)
+	uncertain := action(`{"id":"larkx:c_group","action":"forward","message_id":"9001","target":"larkx:c_self"}`, 502)
+	var failed struct{ Code, Error string }
+	if err := json.Unmarshal(uncertain.Body.Bytes(), &failed); err != nil ||
+		failed.Code != extproto.ErrUncertain || failed.Error != larkForwardUncertain {
+		t.Fatalf("ambiguous forward lost its status: %s (%v)", uncertain.Body, err)
+	}
+}
+
+func TestValidLarkEmojiKey(t *testing.T) {
+	for _, key := range []string{"THUMBSUP", "tenant.custom:表情", strings.Repeat("喜", 256)} {
+		if !validLarkEmojiKey(key) {
+			t.Errorf("rejected valid emoji key %q", key)
+		}
+	}
+	for _, key := range []string{"", "with space", "line\nbreak", "invalid\xff", strings.Repeat("a", 257)} {
+		if validLarkEmojiKey(key) {
+			t.Errorf("accepted invalid emoji key %q", key)
+		}
+	}
+}

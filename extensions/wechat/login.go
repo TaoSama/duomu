@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // QR login: get_bot_qrcode gives a code to scan, get_qrcode_status

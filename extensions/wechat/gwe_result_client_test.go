@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // gweResultPlan queues a result and claims it, as the dispatcher does.

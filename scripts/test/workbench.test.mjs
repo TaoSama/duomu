@@ -43,7 +43,7 @@ test("shift moves a module within its group only", () => {
 });
 
 test("shortcut targets match the hub's list", () => {
-  const go = readFileSync(new URL("../../internal/collie/workbench.go", import.meta.url), "utf8");
+  const go = readFileSync(new URL("../../internal/duomu/workbench.go", import.meta.url), "utf8");
   const hub = [...go.matchAll(/"((?:auto|devices):[a-z]+)": true/g)].map((m) => m[1]).sort();
   assert.deepEqual(Object.keys(LINKS).sort(), hub);
 });

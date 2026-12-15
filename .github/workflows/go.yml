@@ -20,7 +20,7 @@ jobs:
     outputs:
       base: ${{ steps.select.outputs.base }}
       build: ${{ steps.select.outputs.build }}
-      internal_collie: ${{ steps.select.outputs.internal_collie }}
+      internal_duomu: ${{ steps.select.outputs.internal_duomu }}
       go_other: ${{ steps.select.outputs.go_other }}
       frontend: ${{ steps.select.outputs.frontend }}
     steps:
@@ -56,7 +56,7 @@ jobs:
           {
             printf 'base=%s\n' "$base"
             printf 'build=%s\n' "$(jq -r .build "$RUNNER_TEMP/plan.json")"
-            printf 'internal_collie=%s\n' "$(jq -r .internal_collie "$RUNNER_TEMP/plan.json")"
+            printf 'internal_duomu=%s\n' "$(jq -r .internal_duomu "$RUNNER_TEMP/plan.json")"
             printf 'go_other=%s\n' "$(jq -r '.go_packages | length > 0' "$RUNNER_TEMP/plan.json")"
             printf 'frontend=%s\n' "$(jq -r .frontend "$RUNNER_TEMP/plan.json")"
           } >> "$GITHUB_OUTPUT"
@@ -83,9 +83,9 @@ jobs:
           set -euo pipefail
           python3 scripts/check.py --base "$CHECK_BASE" --component build
 
-  internal-collie:
+  internal-duomu:
     needs: plan
-    if: needs.plan.outputs.internal_collie == 'true'
+    if: needs.plan.outputs.internal_duomu == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -101,10 +101,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Test internal/collie shard ${{ matrix.shard }}
+      - name: Test internal/duomu shard ${{ matrix.shard }}
         run: |
           python3 scripts/go_test_shards.py \
-            --package ./internal/collie \
+            --package ./internal/duomu \
             --shard-index ${{ matrix.shard }} \
             --shard-count 4
 
@@ -153,7 +153,7 @@ jobs:
           python3 scripts/check.py --base "$CHECK_BASE" --component frontend
 
   verify:
-    needs: [plan, build, internal-collie, other-go-packages, frontend]
+    needs: [plan, build, internal-duomu, other-go-packages, frontend]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -163,7 +163,7 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           BUILD_RESULT: ${{ needs.build.result }}
-          INTERNAL_RESULT: ${{ needs.internal-collie.result }}
+          INTERNAL_RESULT: ${{ needs.internal-duomu.result }}
           OTHER_RESULT: ${{ needs.other-go-packages.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
         run: |

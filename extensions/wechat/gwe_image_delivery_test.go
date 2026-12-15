@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 var gwePNG = []byte{137, 80, 78, 71, 13, 10, 26, 10}

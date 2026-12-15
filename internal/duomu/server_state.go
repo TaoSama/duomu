@@ -1,0 +1,504 @@
+package duomu
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"hash/fnv"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	sseHeartbeatInterval = 10 * time.Second
+	sseHeartbeatHeader   = "X-Collie-Heartbeat"
+)
+
+type AgentView struct {
+	PaneID          string     `json:"pane_id"`
+	WorkspaceID     string     `json:"workspace_id"`
+	WorkspaceLabel  string     `json:"workspace_label"`
+	WorkspaceNumber *int       `json:"workspace_number,omitempty"`
+	Name            string     `json:"name"`
+	Kind            string     `json:"kind"`
+	Status          string     `json:"status"`
+	QuietAsk        bool       `json:"quiet_ask,omitempty"`
+	AskMuted        bool       `json:"ask_muted,omitempty"`
+	AskSig          string     `json:"ask_sig,omitempty"`
+	Cwd             string     `json:"cwd"`
+	ProjectPath     string     `json:"project_path,omitempty"`
+	WorkDir         string     `json:"work_dir,omitempty"` // the checkout its transcript last worked in
+	Title           string     `json:"title"`
+	Topic           string     `json:"topic,omitempty"`   // the session's own title
+	Session         string     `json:"session,omitempty"` // id to resume it by
+	Gen             string     `json:"gen,omitempty"`     // foreground process group (pane_guard.go)
+	IsAgent         bool       `json:"is_agent"`
+	IsRouter        bool       `json:"is_router"`
+	Machine         string     `json:"machine"`
+	Run             *[2]string `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
+	Context         *ctxUsage  `json:"context,omitempty"`
+	DoneSince       time.Time  `json:"done_since,omitzero"` // when the current unread "done" round finished
+	HumanAt         time.Time  `json:"human_at,omitzero"`   // the human's last message in it, else its start
+	StartedAt       time.Time  `json:"started_at,omitzero"` // stable start time (e.g. worker creation)
+	Archived        bool       `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
+	Scheduled       bool       `json:"scheduled,omitempty"` // has an active scheduled task / automation
+	Pinned          bool       `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
+	Fresh           bool       `json:"fresh,omitempty"`     // user-created new session with nothing sent in it yet (seen.go)
+
+	Git *sessionGit `json:"git,omitempty"`
+}
+
+type PaneState struct {
+	OK       bool        `json:"ok"`
+	Error    string      `json:"error,omitempty"`
+	Agents   []AgentView `json:"agents"`
+	Shells   []AgentView `json:"shells"`
+	Machines []Machine   `json:"machines"`
+
+	// titleVersions pairs session metadata with its successful refresh. It is
+	// local watch metadata, not part of the state API.
+	titleVersions map[string]uint64
+}
+
+func (s *Server) state(ctx context.Context) PaneState {
+	ctx, cancel := context.WithTimeout(withCachedLists(ctx), 5*time.Second)
+	defer cancel()
+	machines := s.herdr.Machines()
+	ws, err := s.herdr.Workspaces(ctx)
+	if err != nil {
+		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
+	}
+	panes, answered, sampledAt, sampleVer, passEpoch, err := s.herdr.panesSnapshotTimed(ctx)
+	if err != nil {
+		return PaneState{Error: err.Error(), Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
+	}
+	agents, agentVer, _ := s.herdr.AgentsSnapshot(ctx)
+
+	labels := map[string]string{}
+	order := map[string]int{}
+	for _, w := range ws {
+		labels[w.ID] = w.Label
+		order[w.ID] = w.Number
+	}
+	names := map[string]string{}
+	agentsByPane := map[string]Agent{}
+	var routerPane string
+	var router, machine, routerDir string
+	if s.sup != nil {
+		router = s.sup.routerAgent()
+		machine = s.sup.routerOn()
+		routerDir = s.sup.routerCwd(machine)
+	}
+	for _, a := range agents {
+		agentsByPane[a.PaneID] = a
+		names[a.PaneID] = deref(a.Name)
+		if s.sup != nil {
+			if isRouterAgent(a, router, machine, routerDir) {
+				routerPane = a.PaneID
+			}
+		} else if names[a.PaneID] == routerName {
+			routerPane = a.PaneID
+		}
+	}
+
+	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
+	topics := map[string]map[string]paneSession{}
+	st.titleVersions = map[string]uint64{}
+	topics[""], st.titleVersions[""] = s.titlesForVersion("", ctx)
+	for _, m := range machines {
+		if !m.Local && m.Online {
+			topics[m.ID], st.titleVersions[m.ID] = s.titlesForVersion(m.ID, ctx)
+		}
+	}
+	s.seen.attachDB(s.supDB())
+	projectPathsByMachine := map[string]projectPaths{}
+	gitByMachine := map[string]sessionGitDirs{}
+	for _, m := range machines {
+		projectPathsByMachine[m.ID] = cachedProjectPaths(m.ID)
+		gitByMachine[m.ID] = cachedSessionGit(m.ID)
+	}
+	for _, p := range panes {
+		cwd := p.workingDir()
+		v := AgentView{
+			PaneID: p.ID, WorkspaceID: p.WorkspaceID, WorkspaceLabel: labels[p.WorkspaceID],
+			Kind: deref(p.Agent), Status: p.AgentStatus, Cwd: cwd, Title: deref(p.Title),
+			Name: names[p.ID], IsAgent: p.Agent != nil, IsRouter: p.ID == routerPane && p.Agent != nil,
+		}
+		if num, ok := order[p.WorkspaceID]; ok {
+			n := num
+			v.WorkspaceNumber = &n
+		}
+		var local string
+		local, v.Machine = split(p.ID)
+		v.ProjectPath = projectPathsByMachine[v.Machine][cwd]
+		v.Git = gitByMachine[v.Machine][cwd]
+		if v.IsAgent {
+			ps := topics[v.Machine][local]
+			if ps.WorkDir != "" {
+				// The checkout it works in decides the branch; its repository,
+				// shared by every worktree, decides the project.
+				v.WorkDir, v.ProjectPath = ps.WorkDir, ps.WorkRepo
+				v.Git = gitByMachine[v.Machine][ps.WorkDir] // nil until that checkout is read
+			}
+			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
+			v.Gen = ps.Gen
+			v.Run = ps.Run // started by that machine's own node
+			if run, ok := s.herdr.Run(p.ID); ok {
+				// A node can confirm a Claude effort switch for a worker started by the hub.
+				if v.Kind == "claude" && ps.Run != nil && ps.Run[1] != "" {
+					run[1] = ps.Run[1]
+				}
+				v.Run = run // started from here
+			}
+			if ps.Ran != nil {
+				ran := *ps.Ran // what it last replied with, or its session-only effort
+				if v.Run != nil {
+					if ran[0] == "" {
+						ran[0] = v.Run[0]
+					}
+					if ran[1] == "" {
+						ran[1] = v.Run[1]
+					}
+				}
+				v.Run = &ran
+			}
+		}
+		if v.IsRouter || s.isWorkbenchRouterDir(cwd) || cwd != "" && v.Machine == machine && cwd == routerDir {
+			// A native title can be generated from the last prompt, including a
+			// browser-private question. The shared state uses the existing label.
+			v.Title, v.Topic = "Collie", ""
+		}
+		if v.Name == "" {
+			v.Name = v.WorkspaceLabel
+		}
+		if v.IsAgent {
+			ag, hasAgent := agentsByPane[p.ID]
+			round := seenRound{
+				Session:       v.Session,
+				CompletionSeq: ag.CompletionSeq,
+				HasAgent:      hasAgent,
+				AgentVer:      agentVer[v.Machine],
+			}
+			if round.Session == "" && ag.Session != nil && !strings.ContainsAny(ag.Session.Value, "/") {
+				round.Session = ag.Session.Value
+			}
+			v.Status, v.DoneSince = s.seen.observeAt(p.ID, v.Status, round, sampleVer[v.Machine])
+			if activity := s.paneActivity(p.ID, v.Kind, v.Status); activity != "" {
+				v.Status = activity
+				v.DoneSince = time.Time{}
+			}
+			v.Fresh = !v.IsRouter && s.seen.fresh(p.ID, v.Status, v.Context != nil)
+			st.Agents = append(st.Agents, v)
+		} else {
+			v.Status = "shell"
+			st.Shells = append(st.Shells, v)
+		}
+	}
+	less := func(list []AgentView) func(i, j int) bool {
+		return func(i, j int) bool {
+			if list[i].Machine != list[j].Machine {
+				return list[i].Machine < list[j].Machine
+			}
+			if order[list[i].WorkspaceID] != order[list[j].WorkspaceID] {
+				return order[list[i].WorkspaceID] < order[list[j].WorkspaceID]
+			}
+			return list[i].PaneID < list[j].PaneID
+		}
+	}
+	alive := map[string]bool{}
+	for _, p := range panes { // shells too: an agent may not show as one yet
+		alive[p.ID] = true
+	}
+	online := map[string]bool{"": true}
+	for _, m := range machines {
+		online[m.ID] = m.Local || m.Online
+	}
+	fresh := s.seen.finishSyncSampled(alive, answered, sampledAt, sampleVer, passEpoch, online)
+	if sp := s.sup; sp != nil {
+		// Inspect live terminal approval fingerprints for currently muted
+		// blocked panes outside sp.mu so ordinary external sessions (which have
+		// no Entry.Ask) and workers whose screen changed before workerSettled
+		// both detect new approvals immediately and fail open if unreadable.
+		var mutedBlockedPanes []string
+		if s.herdr != nil {
+			sp.mu.Lock()
+			if len(sp.st.MutedAsks) > 0 {
+				for _, a := range st.Agents {
+					if a.Status == "blocked" {
+						if _, muted := sp.st.MutedAsks[a.PaneID]; muted {
+							mutedBlockedPanes = append(mutedBlockedPanes, a.PaneID)
+						}
+					}
+				}
+			}
+			sp.mu.Unlock()
+		}
+		var liveSigs map[string]string
+		var liveChecked map[string]bool
+		if len(mutedBlockedPanes) > 0 {
+			liveSigs = s.probeLiveApprovalSigs(ctx, mutedBlockedPanes, stateAskProbeBudget)
+			liveChecked = make(map[string]bool, len(mutedBlockedPanes))
+			for _, pane := range mutedBlockedPanes {
+				liveChecked[pane] = true
+			}
+		}
+
+		sp.mu.Lock()
+		workersByPane := make(map[string]*Worker, len(sp.st.Workers))
+		for _, w := range sp.st.Workers {
+			if w != nil && w.PaneID != "" && !w.Ended {
+				workersByPane[w.PaneID] = w
+			}
+		}
+		blockedSigs := make(map[string]string)
+		for i, a := range st.Agents {
+			w := workersByPane[a.PaneID]
+			if w != nil {
+				if st.Agents[i].StartedAt.IsZero() && !w.CreatedAt.IsZero() {
+					st.Agents[i].StartedAt = w.CreatedAt
+				}
+				if a.Status == "blocked" {
+					st.Agents[i].QuietAsk = sp.workerAskQuietLocked(w)
+				}
+			}
+			if a.Status == "blocked" {
+				var sig string
+				if liveChecked[a.PaneID] {
+					sig = liveSigs[a.PaneID]
+				} else {
+					sig = sp.currentAskSigLocked(a.PaneID)
+				}
+				blockedSigs[a.PaneID] = sig
+				st.Agents[i].AskSig = sig
+				if !st.Agents[i].QuietAsk {
+					st.Agents[i].AskMuted = sp.isAskMutedLocked(a.PaneID, sig)
+				}
+			}
+		}
+		sp.pruneMutedAsksLocked(blockedSigs, fresh)
+		sp.mu.Unlock()
+	}
+	for i := range st.Agents {
+		if st.Agents[i].StartedAt.IsZero() {
+			st.Agents[i].StartedAt = s.seen.firstSeen(st.Agents[i].PaneID)
+		}
+	}
+	s.herdr.pruneRuns(alive, func(m string) bool { return fresh[m] })
+	sort.SliceStable(st.Agents, less(st.Agents))
+	sort.SliceStable(st.Shells, less(st.Shells))
+	return st
+}
+
+func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.state(r.Context()))
+}
+
+// streamState pushes the herdr session state and the super-agent view over one
+// SSE connection. Browsers allow ~6 HTTP/1.1 connections per origin, so every
+// stream a tab opens counts.
+func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(sseHeartbeatHeader, strconv.Itoa(int(sseHeartbeatInterval/time.Second)))
+	sse, ok := newSSE(w)
+	if !ok {
+		return
+	}
+	var ch chan struct{}
+	if s.sup != nil {
+		c, done := s.sup.subscribe()
+		defer done()
+		ch = c
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	wantSummary := r.URL.Query().Get("workers") == "summary"
+	allWorkers := r.URL.Query().Get("workers") == "all"
+	omitEntries := r.URL.Query().Get("entries") == "0"
+	var lastState, lastSuper, lastLifecycle, lastTasks, lastActivityLogs []byte
+	listsChanged, stopLists := s.herdr.listsUpdates()
+	defer stopLists()
+	tick := time.NewTicker(1 * time.Second)
+	defer tick.Stop()
+	beat := time.NewTicker(sseHeartbeatInterval)
+	defer beat.Stop()
+
+	stateReq := make(chan struct{}, 1)
+	stateRes := make(chan PaneState, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stateReq:
+				st := s.state(ctx)
+				select {
+				case stateRes <- st:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	requestState := func() {
+		select {
+		case stateReq <- struct{}{}:
+		default:
+		}
+	}
+	sendSuper := func() error {
+		if s.sup == nil {
+			return nil
+		}
+		var payload any
+		if omitEntries {
+			compact := s.superCompactState(allWorkers)
+			if wantSummary {
+				compact = s.summarizeCompact(compact)
+			}
+			payload = compact
+		} else {
+			view := s.superStateWindow(ctx, false, allWorkers)
+			var summarized []workerSummary
+			if wantSummary {
+				s.enrichEndedWorkerIndex(view.EndedWorkerIndex)
+				summarized = s.workerSummaries(view.Workers)
+			}
+			payload = view.wireView(wantSummary, summarized)
+		}
+		if _, err := sse.sendChangedJSON("super", payload, &lastSuper); err != nil {
+			return err
+		}
+		if _, err := sse.sendChangedJSON("tasks-version", s.tasksDigest(), &lastTasks); err != nil {
+			return err
+		}
+		if _, err := sse.sendChangedJSON("activity-logs", s.activityLogsVersion.Load(), &lastActivityLogs); err != nil {
+			return err
+		}
+		return nil
+	}
+	sendLifecycle := func() error {
+		_, err := sse.sendChangedJSON("session-lifecycle", s.lifecycleVersion.Load(), &lastLifecycle)
+		return err
+	}
+
+	// Collie's chat/decisions first: it is quick, and a message or dismiss
+	// should show before the slower look across every computer's sessions.
+	if err := sendSuper(); err != nil {
+		return
+	}
+	if err := sendLifecycle(); err != nil {
+		return
+	}
+	requestState()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-beat.C:
+			// A named event rather than an SSE comment so the browser's
+			// EventSource actually observes the heartbeat on an idle stream.
+			if err := sse.ping(); err != nil {
+				return
+			}
+		case <-ch:
+			if err := sendSuper(); err != nil {
+				return
+			}
+		case st := <-stateRes:
+			if err := sendLifecycle(); err != nil {
+				return
+			}
+			if _, err := sse.sendChangedJSON("state", st, &lastState); err != nil {
+				return
+			}
+		case <-listsChanged:
+			if err := sendSuper(); err != nil {
+				return
+			}
+			if err := sendLifecycle(); err != nil {
+				return
+			}
+			requestState()
+		case <-tick.C:
+			if err := sendSuper(); err != nil {
+				return
+			}
+			if err := sendLifecycle(); err != nil {
+				return
+			}
+			requestState()
+		}
+	}
+}
+
+// tasksDigest combines the in-memory tasksVersion counter with a 500ms shared
+// stat digest of memory/tasks and memory/tasks/done (two directory levels only;
+// deeper subdirectories are not scanned) so SSE clients observe both API
+// mutations (<500ms) and direct disk edits (~1s) without re-reading file bodies
+// on every tick.
+func (s *Server) tasksDigest() string {
+	s.tasksDigestMu.Lock()
+	defer s.tasksDigestMu.Unlock()
+	ver := s.tasksVersion.Load()
+	now := time.Now()
+	if s.tasksDigestVal != "" && s.tasksDigestVer == ver && now.Sub(s.tasksDigestAt) < 500*time.Millisecond {
+		return s.tasksDigestVal
+	}
+	h := fnv.New64a()
+	base := filepath.Join(s.sup.memDir(), "tasks")
+	var buf [8]byte
+	openNames := map[string]struct{}{}
+	doneNames := map[string]struct{}{}
+	for _, sub := range []string{"", "done"} {
+		dir := base
+		if sub != "" {
+			dir = filepath.Join(base, sub)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			if info.Mode().IsRegular() {
+				if sub == "" {
+					openNames[e.Name()] = struct{}{}
+				} else {
+					doneNames[e.Name()] = struct{}{}
+				}
+			}
+			_, _ = h.Write([]byte(sub))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(e.Name()))
+			_, _ = h.Write([]byte{0})
+			binary.LittleEndian.PutUint64(buf[:], uint64(info.Size()))
+			_, _ = h.Write(buf[:])
+			binary.LittleEndian.PutUint64(buf[:], uint64(info.ModTime().UnixNano()))
+			_, _ = h.Write(buf[:])
+		}
+	}
+	s.sup.markArchivedFromDir(openNames, doneNames, now)
+	val := fmt.Sprintf("%d:%016x", ver, h.Sum64())
+	s.tasksDigestVer = ver
+	s.tasksDigestAt = now
+	s.tasksDigestVal = val
+	return val
+}

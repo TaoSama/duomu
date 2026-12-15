@@ -131,7 +131,7 @@ def summarize(names):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", default="./internal/collie")
+    parser.add_argument("--package", default="./internal/duomu")
     parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard index")
     parser.add_argument("--shard-count", type=positive_int, default=1)
     parser.add_argument("--allow-empty", action="store_true", help="succeed when a package has no tests")

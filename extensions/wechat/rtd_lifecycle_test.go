@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // from: gateway/tests/runtime/lifecycle.test.ts: processing remains healthy through a 35s poll plus 90s model, then expires without fake successes

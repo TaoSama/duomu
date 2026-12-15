@@ -4,7 +4,7 @@ package main
 import (
 	_ "embed"
 
-	"github.com/TaoSama/collie/internal/collie"
+	"github.com/TaoSama/duomu/internal/duomu"
 )
 
 //go:embed LICENSE
@@ -20,7 +20,7 @@ var supportHTML []byte
 var version = "dev"
 
 func main() {
-	collie.SetLicense(licenseText)
-	collie.SetPublicPages(privacyHTML, supportHTML)
-	collie.Main(version)
+	duomu.SetLicense(licenseText)
+	duomu.SetPublicPages(privacyHTML, supportHTML)
+	duomu.Main(version)
 }
