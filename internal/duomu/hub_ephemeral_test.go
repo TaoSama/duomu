@@ -26,6 +26,28 @@ func TestEphemeralHomeOnlyUnderTempDir(t *testing.T) {
 	}
 }
 
+// The home is checked before it exists, and the temp dir may be a symlink
+// (macOS /tmp and /var point into /private).
+func TestEphemeralHomeThroughSymlinkedTempDir(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "tmp-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", link)
+	if got, want := resolvedPath(filepath.Join(link, "new-home", "nested")), filepath.Join(resolvedPath(real), "new-home", "nested"); got != want {
+		t.Errorf("resolvedPath through a link to a missing dir = %q, want %q", got, want)
+	}
+	for _, dir := range []string{
+		filepath.Join(link, "new-home", "nested"),
+		filepath.Join(real, "new-home"),
+	} {
+		if !ephemeralHome(dir) {
+			t.Errorf("ephemeralHome(%q) = false under symlinked TMPDIR", dir)
+		}
+	}
+}
+
 // An ephemeral hub closes exactly what its records prove it started: its
 // workers' labeled workspaces and its own Router. A user's terminal, another
 // hub's Router, and a workspace ID herdr reused under another label stay.

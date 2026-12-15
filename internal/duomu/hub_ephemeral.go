@@ -30,11 +30,22 @@ func ephemeralHome(dir string) bool {
 	return false
 }
 
+// resolvedPath resolves symlinks in the deepest part of p that exists: a new
+// COLLIE_HOME is checked before it is created, and on macOS /tmp and /var are
+// links into /private.
 func resolvedPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+	p = filepath.Clean(p)
+	for dir, rest := p, ""; ; {
+		if r, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(r, rest)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+		dir = parent
 	}
-	return filepath.Clean(p)
 }
 
 // closeOwnAgents closes the workspaces this hub's records prove it started:
