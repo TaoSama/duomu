@@ -164,7 +164,6 @@
     "mt.filterModeReactionCount": ["表情计数", "Reaction count"],
     "mt.filterReactionCountHint": ["0 次模型调用：当消息收到指定飞书表情达到设定人数时触发，每条消息最多触发一次。", "Zero model calls: triggers once per message when matching Feishu reactions reach the threshold."],
     "mt.reactionTriggerKeyLabel": ["监听表情", "Watched emoji"],
-    "mt.reactionTriggerKeyHint": ["统计消息上该飞书表情的人数。", "Counts how many people added this Feishu emoji to a message."],
     "mt.reactionTriggerGrid": ["选择要监听的飞书表情", "Pick a Feishu emoji to watch"],
     "mt.reactionMinCountLabel": ["触发人数（达到或超过）", "Minimum reactors"],
     "mt.reactionReactorsLabel": ["限定成员名单（可选，每行一人，留空不限）", "Reactor allowlist (optional, one per line; blank = anyone)"],

@@ -62,6 +62,7 @@ class Extension(PendingMessages):
         self.trigger, self.other_trigger = "", ""
         self.working_reaction = ""
         self.watch_reactions = {}
+        self.watch_reaction_scope = None
         self.other_trigger_enabled = False
         self.defer_group = False
         self.ignored = False
@@ -145,13 +146,15 @@ class Extension(PendingMessages):
                 {str(k): int(v) for k, v in raw_watch.items() if k and isinstance(v, (int, float)) and int(v) >= 1}
                 if isinstance(raw_watch, dict) else {}
             )
+            raw_scope = params.get("watch_reaction_scope")
+            self.watch_reaction_scope = dict(raw_scope) if isinstance(raw_scope, dict) else None
             if self.backend is not None:
                 self.backend.trigger, self.backend.ignored = self.trigger, self.ignored
                 self.backend.working_reaction = self.working_reaction
                 self.backend.other_trigger = self.other_trigger
                 self.backend.other_trigger_enabled, self.backend.defer_group = self.other_trigger_enabled, self.defer_group
-                with self.backend._mu if hasattr(self.backend, "_mu") else self.mu:
-                    self.backend.watch_reactions = dict(self.watch_reactions)
+                self.backend.watch_reactions = dict(self.watch_reactions)
+                self.backend.watch_reaction_scope = dict(self.watch_reaction_scope) if self.watch_reaction_scope else None
             return {}
         raise peer.Error("unknown_method", method)
 
@@ -388,6 +391,7 @@ class Extension(PendingMessages):
             backend.other_trigger_enabled, backend.defer_group = self.other_trigger_enabled, self.defer_group
             backend.self_mention, backend.group_topics = self.self_mention, self.group_topics
             backend.watch_reactions = dict(self.watch_reactions)
+            backend.watch_reaction_scope = dict(self.watch_reaction_scope) if self.watch_reaction_scope else None
             with self.mu:
                 self.backend = backend
             self.loaded.set()

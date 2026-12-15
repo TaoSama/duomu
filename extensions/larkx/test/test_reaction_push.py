@@ -1,4 +1,5 @@
 """Tests for larkx reaction push handling and channel.reaction forwarding."""
+from concurrent.futures import ThreadPoolExecutor
 import os
 import sys
 import threading
@@ -10,6 +11,7 @@ ADAPTER = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "pkg", "
 if ADAPTER not in sys.path:
     sys.path.insert(0, ADAPTER)
 
+import lark  # noqa: E402
 import lark_ws  # noqa: E402
 import main as larkx_main  # noqa: E402
 
@@ -21,6 +23,20 @@ class _FakeProto:
     @classmethod
     def FromString(cls, payload):
         return cls(payload)
+
+
+def _stub_upstream():
+    return types.SimpleNamespace(
+        L=types.SimpleNamespace(
+            entities=types.SimpleNamespace(
+                Message=types.SimpleNamespace(DELETED=2, SYSTEM=5),
+            )
+        ),
+        decoders=types.SimpleNamespace(
+            is_thread_chat=lambda info: bool(info and info.get("chatMode") == 3),
+        ),
+        gateway=types.SimpleNamespace(resolve_type=lambda name: _FakeProto),
+    )
 
 
 class ReactionPushStreamTests(unittest.TestCase):
@@ -53,17 +69,18 @@ class ReactionSettingsAndForwardTests(unittest.TestCase):
         calls = []
         ext.peer = types.SimpleNamespace(call=lambda method, params: calls.append((method, params)) or {})
         ext.backend = types.SimpleNamespace(
-            _mu=threading.Lock(),
             trigger="", ignored=False, working_reaction="",
             other_trigger="", other_trigger_enabled=False, defer_group=False,
-            watch_reactions={},
+            watch_reactions={}, watch_reaction_scope=None,
         )
         ext.handle("channel.settings", {
             "trigger": "/ai",
             "watch_reactions": {"THUMBSUP": 3, "BAD": 0},
+            "watch_reaction_scope": {"dm": True, "chats": ["Team Group"]},
         })
         self.assertEqual(ext.watch_reactions, {"THUMBSUP": 3})
         self.assertEqual(ext.backend.watch_reactions, {"THUMBSUP": 3})
+        self.assertEqual(ext.backend.watch_reaction_scope, {"dm": True, "chats": ["Team Group"]})
 
         ev = {"chat_id": "100", "message_id": "200", "key": "THUMBSUP", "count": 3}
         self.assertTrue(ext._reaction_received(ev))
@@ -75,107 +92,135 @@ class ReactionSettingsAndForwardTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
 
-UPSTREAM = os.environ.get("LARKX_UPSTREAM")
-if UPSTREAM:
-    DEPS = os.environ.get("LARKX_DEPS")
-    if DEPS and DEPS not in sys.path:
-        sys.path.insert(0, DEPS)
-    import lark  # noqa: E402
+class FeishuReactionFlowTests(unittest.TestCase):
+    def _make_feishu(self, *, chat_name="Team Group", chat_info=None, pull_count=3, self_reacted=False):
+        f = lark.Feishu(_stub_upstream(), "feishu", lambda saved: None)
+        client = MagicMock()
+        info = chat_info if chat_info is not None else {"type": 2, "name": chat_name, "isRemind": True}
+        client.get_chat_info.return_value = info
+        client.get_user_name.side_effect = lambda uid, chat: {"u1": "Alice", "u2": "Bob", "u3": "Carol", "u_pm": "PM"}.get(uid, "")
 
-    class FeishuReactionFlowTests(unittest.TestCase):
-        def _make_feishu(self):
-            U = lark.load_upstream(UPSTREAM, "/tmp", "feishu")
-            f = lark.Feishu(U, "feishu", lambda saved: None)
-            client = MagicMock()
-            client.get_chat_info.return_value = {"type": 2, "name": "Team Group", "isRemind": True}
-            client.get_user_name.side_effect = lambda uid, chat: {"u1": "Alice", "u2": "Bob", "u3": "Carol", "u_pm": "PM"}.get(uid, "")
-
-            def api(method, params):
-                if method == "reactions.PullReactionsRequest":
-                    return {
-                        "messageReactions": [{
-                            "messageId": "7001",
-                            "reactions": [{
-                                "type": "THUMBSUP",
-                                "count": 3,
-                                "userIds": ["101", "102", "103"],
-                                "chatterIds": [],
-                            }],
+        def api(method, params):
+            if method == "reactions.PullReactionsRequest":
+                return {
+                    "messageReactions": [{
+                        "messageId": "7001",
+                        "reactions": [{
+                            "type": "THUMBSUP",
+                            "count": pull_count,
+                            "userIds": ["101", "102", "103"],
+                            "chatterIds": [],
                         }],
-                        "selfReactionStatus": [],
+                    }],
+                    "selfReactionStatus": (
+                        [{"messageId": "7001", "reactionType": "THUMBSUP", "userId": "999", "isCancelled": False, "nanoUpdateTime": 1}]
+                        if self_reacted else []
+                    ),
+                }
+            if method == "chats.PullChatChattersByIDsRequest":
+                return {
+                    "chatters": {
+                        "101": {"localizedName": "Alice"},
+                        "102": {"localizedName": "Bob"},
+                        "103": {"localizedName": "Carol"},
                     }
-                if method == "chats.PullChatChattersByIDsRequest":
-                    return {
-                        "chatters": {
-                            "101": {"localizedName": "Alice"},
-                            "102": {"localizedName": "Bob"},
-                            "103": {"localizedName": "Carol"},
-                        }
-                    }
-                if method == "feed.PullFeedCardsByIdsRequest":
-                    return {"cards": {}}
-                return {}
+                }
+            if method == "feed.PullFeedCardsByIdsRequest":
+                return {"cards": {}}
+            return {}
 
-            client.api.side_effect = api
-            f._set_client(client, "999")
-            f._remember_meta("7001", {
-                "chat_id": "5001", "p2p": False, "sender": "u_pm", "sender_name": "PM",
-                "owner": False, "preview": "Release ready", "root_id": "", "thread": "7001", "at": "2026-12-15T08:00:00Z",
-            })
-            return f, client
+        client.api.side_effect = api
+        f._set_client(client, "999")
+        f._remember_meta("7001", {
+            "chat_id": "5001", "p2p": False, "sender": "u_pm", "sender_name": "PM",
+            "owner": False, "preview": "Release ready", "root_id": "", "thread": "7001", "at": "2026-12-15T08:00:00Z",
+        })
+        return f, client
 
-        def test_filters_cancelled_self_below_threshold_and_emits_on_match(self):
-            f, client = self._make_feishu()
-            emitted = []
-            f.on_reaction = emitted.append
+    def test_empty_watch_reactions_does_not_invalidate_inbox_or_pull(self):
+        f, client = self._make_feishu()
+        inbox = MagicMock()
+        f.native_inbox = inbox
+        emitted = []
+        f.on_reaction = emitted.append
 
-            # Empty watch_reactions -> zero RPCs.
-            f._on_reactions({"messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 5}]}]})
-            f._reaction_event_pool.shutdown(wait=True)
-            self.assertEqual(emitted, [])
-            client.api.assert_not_called()
+        f._on_reactions({"messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 5}]}]})
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(emitted, [])
+        client.api.assert_not_called()
+        inbox.invalidate.assert_not_called()
 
-            # Re-open pool with watch_reactions={"THUMBSUP": 3}.
-            from concurrent.futures import ThreadPoolExecutor
-            f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
-            f.watch_reactions = {"THUMBSUP": 3}
+    def test_filters_cancelled_self_below_threshold_dedups_and_emits_on_match(self):
+        f, client = self._make_feishu()
+        emitted = []
+        f.on_reaction = emitted.append
+        f.watch_reactions = {"THUMBSUP": 3}
 
-            # Cancelled -> ignored.
-            f._on_reactions({
-                "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
-                "reactionExtraInfos": {"7001": {"isCancelled": True, "type": "THUMBSUP", "reactionChatterId": "101"}},
-            })
-            # Self actor -> ignored.
-            f._on_reactions({
-                "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
-                "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "999"}},
-            })
-            # Below threshold -> ignored.
-            f._on_reactions({
-                "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 2}]}],
-                "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "102"}},
-            })
-            # Threshold reached -> emits full event with reactor names.
-            f._on_reactions({
-                "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3, "userIds": ["101"]}]}],
-                "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
-            })
-            f._reaction_event_pool.shutdown(wait=True)
+        # Cancelled -> ignored.
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": True, "type": "THUMBSUP", "reactionChatterId": "101"}},
+        })
+        # Self actor -> ignored.
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "999"}},
+        })
+        # Below threshold -> ignored.
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 2}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "102"}},
+        })
+        # Threshold reached -> emits full event with reactor names.
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3, "userIds": ["101"]}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
 
-            self.assertEqual(len(emitted), 1)
-            ev = emitted[0]
-            self.assertEqual(ev["chat_id"], "5001")
-            self.assertEqual(ev["chat"], "Team Group")
-            self.assertEqual(ev["chat_kind"], "group")
-            self.assertEqual(ev["message_id"], "7001")
-            self.assertEqual(ev["key"], "THUMBSUP")
-            self.assertEqual(ev["count"], 3)
-            self.assertFalse(ev["mine"])
-            self.assertEqual(ev["reactors"], [
-                {"id": "101", "name": "Alice"},
-                {"id": "102", "name": "Bob"},
-                {"id": "103", "name": "Carol"},
-            ])
+        self.assertEqual(len(emitted), 1)
+        ev = emitted[0]
+        self.assertEqual(ev["chat_id"], "5001")
+        self.assertEqual(ev["chat"], "Team Group")
+        self.assertEqual(ev["chat_kind"], "group")
+        self.assertEqual(ev["message_id"], "7001")
+        self.assertEqual(ev["key"], "THUMBSUP")
+        self.assertEqual(ev["count"], 3)
+        self.assertFalse(ev["mine"])
+        self.assertFalse(ev["topic_group"])
+        self.assertEqual(ev["reactors"], [
+            {"id": "101", "name": "Alice"},
+            {"id": "102", "name": "Bob"},
+            {"id": "103", "name": "Carol"},
+        ])
+
+        # Duplicate push with the same count is deduplicated without another PullReactionsRequest.
+        calls_before = client.api.call_count
+        f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(client.api.call_count, calls_before)
+
+    def test_scope_prefilter_skips_unmatched_group_without_pulling_reactions(self):
+        f, client = self._make_feishu(chat_name="Other Random Group")
+        emitted = []
+        f.on_reaction = emitted.append
+        f.watch_reactions = {"THUMBSUP": 3}
+        f.watch_reaction_scope = {"dm": True, "all_groups": False, "chats": ["Team Group"]}
+
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(emitted, [])
+        # PullReactionsRequest must never be called for an out-of-scope chat.
+        for call in client.api.call_args_list:
+            self.assertNotEqual(call.args[0], "reactions.PullReactionsRequest")
 
 
 if __name__ == "__main__":

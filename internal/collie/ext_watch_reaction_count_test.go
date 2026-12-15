@@ -298,7 +298,128 @@ func TestExtWatchReactionThresholdsPushedInChannelSettings(t *testing.T) {
 		if len(s.WatchReactions) != 0 {
 			t.Fatalf("watch_reactions after disable = %+v, want empty", s.WatchReactions)
 		}
+		if s.WatchReactionScope != nil {
+			t.Fatalf("watch_reaction_scope after disable = %+v, want nil", s.WatchReactionScope)
+		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for channel.settings after disable")
+	}
+}
+
+func TestExtWatchReactionCountRespectsIgnoreRulesAndMessageCreatedAt(t *testing.T) {
+	sp, h, calls := newReactionRuleHub(t, true, false)
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+
+	// Explicit ignore rule suppresses reactions in Blocked Group.
+	if _, _, err := sp.addWatch(watchCreateSpec{
+		Kind: watchKindRule, Name: "Ignore Blocked Group", Enabled: boolPtr(true), Action: watchActionIgnore,
+		Filter: WatchFilter{Channel: larkxID, Scopes: []string{watchScopeGroup}, Chats: []string{"Blocked Group"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.addWatch(reactionCountRuleSpec("THUMBSUP", 3, nil, []string{watchScopeGroup}, []string{"Blocked Group", "Team Group"})); err != nil {
+		t.Fatal(err)
+	}
+
+	reactors := []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_3", Name: "Carol"},
+	}
+
+	// 1. Blocked Group is suppressed by ignore rule.
+	if err := h.receivedReaction(context.Background(), h.runs[larkxID], extproto.ReactionEvent{
+		ChatID: "g_blocked", Chat: "Blocked Group", ChatKind: watchScopeGroup,
+		MessageID: "m_blk", Sender: "u_pm", SenderName: "PM", Preview: "ignore me",
+		MessageAt: now.Add(time.Minute).Format(time.RFC3339),
+		At:        now.Add(2 * time.Minute).Format(time.RFC3339),
+		Key:       "THUMBSUP", Count: 3, Mine: false, Reactors: reactors,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("expected ignore rule to suppress reaction, got %+v", got)
+	}
+
+	// 2. Message created BEFORE rule.CreatedAt does not trigger retroactively.
+	if err := h.receivedReaction(context.Background(), h.runs[larkxID], extproto.ReactionEvent{
+		ChatID: "g_team", Chat: "Team Group", ChatKind: watchScopeGroup,
+		MessageID: "m_old", Sender: "u_pm", SenderName: "PM", Preview: "old msg",
+		MessageAt: now.Add(-10 * time.Minute).Format(time.RFC3339),
+		At:        now.Add(2 * time.Minute).Format(time.RFC3339),
+		Key:       "THUMBSUP", Count: 3, Mine: false, Reactors: reactors,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("expected pre-rule message not to trigger, got %+v", got)
+	}
+
+	// 3. Message created AFTER rule.CreatedAt still triggers when liked 2 hours later.
+	now = now.Add(2 * time.Hour)
+	if err := h.receivedReaction(context.Background(), h.runs[larkxID], extproto.ReactionEvent{
+		ChatID: "g_team", Chat: "Team Group", ChatKind: watchScopeGroup,
+		MessageID: "m_late_like", Sender: "u_pm", SenderName: "PM", Preview: "fresh msg liked later",
+		MessageAt: now.Add(-90 * time.Minute).Format(time.RFC3339),
+		At:        now.Format(time.RFC3339),
+		Key:       "THUMBSUP", Count: 3, Mine: false, Reactors: reactors,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 1 || got[0].MessageID != "m_late_like" {
+		t.Fatalf("expected post-rule message liked later to trigger once, got %+v", got)
+	}
+}
+
+func TestExtWatchReactionCountLinkedTimerDeadlineAndScope(t *testing.T) {
+	sp, h, calls := newReactionRuleHub(t, true, false)
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+
+	// Active rule with DM + explicit chat -> verify conservative scope union.
+	rule, _, err := sp.addWatch(reactionCountRuleSpec("THUMBSUP", 3, nil, []string{watchScopeDM, watchScopeGroup}, []string{"Team Group"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thresholds, scope := sp.watchReactionSettings(larkxID)
+	if thresholds["THUMBSUP"] != 3 || scope == nil || !scope.DM || scope.AllGroups || len(scope.Chats) != 1 || scope.Chats[0] != "Team Group" {
+		t.Fatalf("unexpected watchReactionSettings: thresholds=%+v scope=%+v", thresholds, scope)
+	}
+
+	// Attach a linked timer whose NextRun is already past -> rule becomes ineligible.
+	sp.mu.Lock()
+	sp.st.Timers = append(sp.st.Timers, &Timer{
+		ID:            "tm_link",
+		Enabled:       true,
+		NextRun:       now.Add(-time.Minute),
+		LinkedWatchID: rule.ID,
+	})
+	for _, w := range sp.watches {
+		if w.ID == rule.ID {
+			w.LinkedTimerID = "tm_link"
+		}
+	}
+	sp.mu.Unlock()
+
+	if thresholds, scope := sp.watchReactionSettings(larkxID); len(thresholds) != 0 || scope != nil {
+		t.Fatalf("expected expired linked timer to clear watchReactionSettings, got %+v %+v", thresholds, scope)
+	}
+	if err := h.receivedReaction(context.Background(), h.runs[larkxID], extproto.ReactionEvent{
+		ChatID: "g_team", Chat: "Team Group", ChatKind: watchScopeGroup,
+		MessageID: "m_expired_timer", Sender: "u_pm", SenderName: "PM", Preview: "late",
+		MessageAt: now.Format(time.RFC3339),
+		At:        now.Format(time.RFC3339),
+		Key:       "THUMBSUP", Count: 3, Mine: false,
+		Reactors: []extproto.ReactionActor{{ID: "u_1", Name: "Alice"}, {ID: "u_2", Name: "Bob"}, {ID: "u_3", Name: "Carol"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("expected past linked timer to block reaction rule, got %+v", got)
 	}
 }

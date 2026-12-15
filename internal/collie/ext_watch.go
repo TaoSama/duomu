@@ -1116,6 +1116,52 @@ func persistStagedThreads(tx *sql.Tx, staged map[string]*Thread) error {
 	return nil
 }
 
+// watchRuleDeadlineLocked returns r's effective expiration time (tightened by
+// its linked timer's NextRun) and reports whether r is enabled and its linked
+// timer, if any, is still active. Requires sp.mu held.
+func (sp *Super) watchRuleDeadlineLocked(r *ExtWatchRule) (time.Time, bool) {
+	if r == nil || !r.Enabled {
+		return time.Time{}, false
+	}
+	deadline := r.ExpiresAt
+	if r.LinkedTimerID != "" {
+		_, tm := sp.timerByIDLocked(r.LinkedTimerID)
+		if tm == nil || !tm.Enabled {
+			return time.Time{}, false
+		}
+		if !tm.NextRun.IsZero() && (deadline.IsZero() || tm.NextRun.Before(deadline)) {
+			deadline = tm.NextRun
+		}
+	}
+	return deadline, true
+}
+
+// watchRuleEligibleLocked reports whether r passes enabled, linked-timer,
+// deadline, created-at, self-message, channel-policy, and filter checks for ev.
+// createdRef is compared against r.CreatedAt (ev.At for incoming messages; the
+// target message's creation time for reaction events). Requires sp.mu held.
+func (sp *Super) watchRuleEligibleLocked(r *ExtWatchRule, ev IngressEvent, now, createdRef time.Time, allowSelfAtMe bool) bool {
+	deadline, ok := sp.watchRuleDeadlineLocked(r)
+	if !ok {
+		return false
+	}
+	if !deadline.IsZero() && (!ev.At.Before(deadline) || !now.Before(deadline)) {
+		return false
+	}
+	if !r.CreatedAt.IsZero() && createdRef.Before(r.CreatedAt.Add(-watchCreatedSkew)) {
+		return false
+	}
+	// Self-sent messages skip rules by default; a self @-mention with the
+	// @自己唤起 switch on arrives as AtMe and must still reach the rules.
+	if ev.Ours || (ev.FromYou && !r.IncludeSelf && !(allowSelfAtMe && ev.AtMe)) {
+		return false
+	}
+	if !watchRuleAllowed(ev, r) {
+		return false
+	}
+	return r.Filter.matches(ev, r.compiledRe)
+}
+
 // evalIngressInTxLocked evaluates all active watch rules and wake-on timers
 // atomically inside the caller's SQLite transaction. Requires sp.mu held.
 // semanticGates is the transaction-free classifier snapshot built before
@@ -1133,34 +1179,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 
 	var ignoreMatches, detMatches, semMatches []*ExtWatchRule
 	for _, r := range sp.watches {
-		if !r.Enabled {
-			continue
-		}
-		deadline := r.ExpiresAt
-		if r.LinkedTimerID != "" {
-			_, tm := sp.timerByIDLocked(r.LinkedTimerID)
-			if tm == nil || !tm.Enabled {
-				continue
-			}
-			if !tm.NextRun.IsZero() && (deadline.IsZero() || tm.NextRun.Before(deadline)) {
-				deadline = tm.NextRun
-			}
-		}
-		if !deadline.IsZero() && (!ev.At.Before(deadline) || !now.Before(deadline)) {
-			continue
-		}
-		if !r.CreatedAt.IsZero() && ev.At.Before(r.CreatedAt.Add(-watchCreatedSkew)) {
-			continue
-		}
-		// Self-sent messages skip rules by default; a self @-mention with the
-		// @自己唤起 switch on arrives as AtMe and must still reach the rules.
-		if ev.Ours || (ev.FromYou && !r.IncludeSelf && !ev.AtMe) {
-			continue
-		}
-		if !watchRuleAllowed(ev, r) {
-			continue
-		}
-		if !r.Filter.matches(ev, r.compiledRe) {
+		if !sp.watchRuleEligibleLocked(r, ev, now, ev.At, true) {
 			continue
 		}
 		switch r.Action {
@@ -2311,8 +2330,12 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	// the deferred coordination releases the legacy wake instead of dropping it.
 	sp.applyCommittedHeldRevoke(revokedHeldID)
 	takenOver = true
+	disabledReactionRule := cp.Once && watchRuleUsesReactionCount(cp)
 	wake, notify, _ := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
+	if disabledReactionRule {
+		sp.notifyWatchSettingsChanged()
+	}
 	if v7Rule && verdict == watchActionWake {
 		sp.watchBatchWake()
 	}
@@ -2435,6 +2458,9 @@ func (sp *Super) fireWatchTimerTimeoutLocked(t *Timer, now time.Time) {
 		if idx, _ := sp.watchByIDLocked(linkedWatchCopy.ID); idx >= 0 {
 			sp.watches[idx] = linkedWatchCopy
 		}
+		if watchRuleUsesReactionCount(linkedWatchCopy) {
+			go sp.notifyWatchSettingsChanged()
+		}
 	}
 	sp.applyCommittedManualReopenLocked(manualReopenTopic)
 	sp.publishTriggerLocked(trig, th)
@@ -2475,12 +2501,19 @@ func (sp *Super) housekeepWatchesLocked(now time.Time) {
 				}
 			}
 			if ok && tx.Commit() == nil {
+				expiredReaction := false
 				for _, cp := range expired {
 					if idx, _ := sp.watchByIDLocked(cp.ID); idx >= 0 {
 						sp.watches[idx] = cp
 					}
+					if watchRuleUsesReactionCount(cp) {
+						expiredReaction = true
+					}
 				}
 				sp.watchBatchWake()
+				if expiredReaction {
+					go sp.notifyWatchSettingsChanged()
+				}
 			} else {
 				_ = tx.Rollback()
 			}

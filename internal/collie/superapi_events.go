@@ -371,10 +371,19 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			*t = cp
+			notifyReactionWatch := linkedWatchCopy != nil && watchRuleUsesReactionCount(linkedWatchCopy)
+			if !notifyReactionWatch && cp.LinkedWatchID != "" {
+				if _, w := sp.watchByIDLocked(cp.LinkedWatchID); watchRuleUsesReactionCount(w) {
+					notifyReactionWatch = true
+				}
+			}
 			sp.changed()
 			out := *t
 			out.Title = t.displayTitle()
 			sp.mu.Unlock()
+			if notifyReactionWatch {
+				sp.notifyWatchSettingsChanged()
+			}
 			writeJSON(w, 200, &out)
 			return
 		}
@@ -420,12 +429,17 @@ func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 			}
 			sp.st.Timers = append(sp.st.Timers[:i], sp.st.Timers[i+1:]...)
 			sp.deletedTimers = append(sp.deletedTimers, id)
+			notifyReactionWatch := false
 			if linkedWatchID != "" {
-				if widx, _ := sp.watchByIDLocked(linkedWatchID); widx >= 0 {
+				if widx, w := sp.watchByIDLocked(linkedWatchID); widx >= 0 {
+					notifyReactionWatch = watchRuleUsesReactionCount(w)
 					sp.watches = append(sp.watches[:widx], sp.watches[widx+1:]...)
 				}
 			}
 			sp.changed()
+			if notifyReactionWatch {
+				go sp.notifyWatchSettingsChanged()
+			}
 			writeJSON(w, 200, map[string]any{"ok": true})
 			return
 		}

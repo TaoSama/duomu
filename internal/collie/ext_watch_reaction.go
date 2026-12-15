@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
 	"github.com/TaoSama/collie/internal/extproto"
@@ -34,22 +35,25 @@ type watchReaction struct {
 	ev     IngressEvent
 }
 
-// watchReactionThresholds returns the minimum count per emoji key watched by
-// active reaction-count rules on channel, or nil when none are active.
-func (sp *Super) watchReactionThresholds(channel string) map[string]int {
+// watchReactionSettings returns the minimum count per emoji key and a
+// conservative chat-scope union for active reaction-count rules on channel,
+// or (nil, nil) when none are active.
+func (sp *Super) watchReactionSettings(channel string) (map[string]int, *extproto.ReactionWatchScope) {
 	if sp == nil {
-		return nil
+		return nil, nil
 	}
 	channel = strings.ToLower(strings.TrimSpace(channel))
 	now := sp.now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	var out map[string]int
+	var thresholds map[string]int
+	var scope *extproto.ReactionWatchScope
 	for _, r := range sp.watches {
-		if !r.Enabled || r.Action != watchActionSemantic {
+		if r.Action != watchActionSemantic {
 			continue
 		}
-		if !r.ExpiresAt.IsZero() && !now.Before(r.ExpiresAt) {
+		deadline, ok := sp.watchRuleDeadlineLocked(r)
+		if !ok || (!deadline.IsZero() && !now.Before(deadline)) {
 			continue
 		}
 		if r.Filter.Channel != "" && !strings.EqualFold(r.Filter.Channel, channel) {
@@ -59,14 +63,86 @@ func (sp *Super) watchReactionThresholds(channel string) map[string]int {
 		if !cfg.isReactionCountFilter() || !directFilterReady(cfg) {
 			continue
 		}
-		if out == nil {
-			out = map[string]int{}
+		if thresholds == nil {
+			thresholds = map[string]int{}
+			scope = &extproto.ReactionWatchScope{}
 		}
-		if prev, ok := out[cfg.ReactionTriggerKey]; !ok || cfg.ReactionMinCount < prev {
-			out[cfg.ReactionTriggerKey] = cfg.ReactionMinCount
+		if prev, exists := thresholds[cfg.ReactionTriggerKey]; !exists || cfg.ReactionMinCount < prev {
+			thresholds[cfg.ReactionTriggerKey] = cfg.ReactionMinCount
+		}
+		mergeReactionWatchScope(scope, r.Filter)
+	}
+	if scope != nil && scope.AllGroups {
+		scope.Chats = nil
+	}
+	return thresholds, scope
+}
+
+func mergeReactionWatchScope(dst *extproto.ReactionWatchScope, f WatchFilter) {
+	if f.IncludeMuted {
+		dst.IncludeMuted = true
+	}
+	if len(f.Scopes) > 0 {
+		for _, sc := range f.Scopes {
+			switch sc {
+			case watchScopeDM:
+				dst.DM = true
+			case watchScopeAllGroups:
+				dst.AllGroups = true
+				if f.IncludeTopicGroups {
+					dst.IncludeTopicGroups = true
+				}
+			case watchScopeGroup:
+				// Explicit group watches allow folded and topic groups too.
+				dst.IncludeFolded = true
+				dst.IncludeTopicGroups = true
+				if f.Thread != "" || len(f.Chats) == 0 {
+					dst.AllGroups = true
+				} else {
+					for _, c := range f.Chats {
+						if !slices.Contains(dst.Chats, c) {
+							dst.Chats = append(dst.Chats, c)
+						}
+					}
+				}
+			}
+		}
+		return
+	}
+	switch f.Scope {
+	case "", watchScopeAll:
+		dst.DM = true
+		dst.IncludeFolded = true
+		dst.IncludeTopicGroups = true
+		if len(f.Chats) == 0 {
+			dst.AllGroups = true
+		} else {
+			for _, c := range f.Chats {
+				if !slices.Contains(dst.Chats, c) {
+					dst.Chats = append(dst.Chats, c)
+				}
+			}
+		}
+	case watchScopeDM:
+		dst.DM = true
+	case watchScopeGroup:
+		dst.IncludeFolded = true
+		dst.IncludeTopicGroups = true
+		if len(f.Chats) == 0 {
+			dst.AllGroups = true
+		} else {
+			for _, c := range f.Chats {
+				if !slices.Contains(dst.Chats, c) {
+					dst.Chats = append(dst.Chats, c)
+				}
+			}
+		}
+	case watchScopeAllGroups:
+		dst.AllGroups = true
+		if f.IncludeTopicGroups {
+			dst.IncludeTopicGroups = true
 		}
 	}
-	return out
 }
 
 func (sp *Super) notifyWatchSettingsChanged() {
@@ -179,23 +255,32 @@ func (sp *Super) evalReactionEvent(ev IngressEvent, react extproto.ReactionEvent
 	if ev.At.IsZero() {
 		ev.At = now
 	}
+	// Freshness uses the reaction arrival time (ev.At) so reactions added hours
+	// after a message still fire; rule CreatedAt uses the message creation time
+	// (MessageAt, falling back to ev.At) so pre-rule messages do not fire retroactively.
 	if !ev.Live || ev.MsgID == "" || now.Sub(ev.At) > extFresh {
 		return
 	}
+	createdRef := parseAt(react.MessageAt)
+	if createdRef.IsZero() {
+		createdRef = ev.At
+	}
 	var cands []reactionRuleCandidate
 	sp.mu.Lock()
+	// Explicit ignore rules take precedence over reaction-count rules, matching
+	// the message ingress path in evalIngressInTxLocked.
+	for _, r := range sp.watches {
+		if r.Action != watchActionIgnore {
+			continue
+		}
+		if sp.watchRuleEligibleLocked(r, ev, now, ev.At, false) {
+			sp.mu.Unlock()
+			return
+		}
+	}
 	defaultReaction := sp.st.Settings.workingReaction()
 	for _, r := range sp.watches {
-		if !r.Enabled || r.Action != watchActionSemantic {
-			continue
-		}
-		if !r.ExpiresAt.IsZero() && (!ev.At.Before(r.ExpiresAt) || !now.Before(r.ExpiresAt)) {
-			continue
-		}
-		if !r.CreatedAt.IsZero() && ev.At.Before(r.CreatedAt.Add(-watchCreatedSkew)) {
-			continue
-		}
-		if ev.Ours || (ev.FromYou && !r.IncludeSelf) {
+		if r.Action != watchActionSemantic {
 			continue
 		}
 		cfg := parseWatchSemanticConfig(r.Semantic)
@@ -205,10 +290,7 @@ func (sp *Super) evalReactionEvent(ev IngressEvent, react extproto.ReactionEvent
 		if cfg.ReactionTriggerKey != react.Key {
 			continue
 		}
-		if !watchRuleAllowed(ev, r) {
-			continue
-		}
-		if !r.Filter.matches(ev, r.compiledRe) {
+		if !sp.watchRuleEligibleLocked(r, ev, now, createdRef, false) {
 			continue
 		}
 		matchedCount, names := matchReactionCount(cfg, react)

@@ -189,8 +189,12 @@ class Feishu(FeishuConversations, FeishuSending):
                                   on_reactions=self._on_reactions)
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
+        self._reaction_slots = threading.BoundedSemaphore(64)
+        self._reaction_seen = collections.OrderedDict()  # (mid, key) -> (count, mine)
+        self._reaction_seen_cfg = None
         self.on_reaction = None
         self.watch_reactions = {}  # emoji key -> min count threshold from channel.settings
+        self.watch_reaction_scope = None  # optional conservative chat-scope pre-filter from channel.settings
         self.trigger = ""  # Collie's trigger word (channel.settings): your own request is marked at once
         self.working_reaction = ""  # empty keeps WORKING_REACTION
         self.other_trigger_enabled = False
@@ -294,24 +298,71 @@ class Feishu(FeishuConversations, FeishuSending):
             while len(self.msg_meta) > RECENT_MOST:
                 self.msg_meta.popitem(last=False)
 
+    def _reaction_cfg_sig(self, watched, scope):
+        w_sig = tuple(sorted(watched.items()))
+        if not scope:
+            return (w_sig, None)
+        s_sig = (
+            bool(scope.get("dm")),
+            bool(scope.get("all_groups")),
+            tuple(sorted(str(c) for c in (scope.get("chats") or []))),
+            bool(scope.get("include_muted")),
+            bool(scope.get("include_folded")),
+            bool(scope.get("include_topic_groups")),
+        )
+        return (w_sig, s_sig)
+
+    def _sync_reaction_seen_locked(self, watched, scope):
+        sig = self._reaction_cfg_sig(watched, scope)
+        if sig != self._reaction_seen_cfg:
+            self._reaction_seen.clear()
+            self._reaction_seen_cfg = sig
+
+    def _chat_in_reaction_scope(self, chat, p2p, info, scope):
+        if not scope:
+            return True
+        info = info or {}
+        if not scope.get("include_muted") and "isRemind" in info and not info["isRemind"]:
+            return False
+        chats = scope.get("chats") or []
+        if p2p is True:
+            if scope.get("dm"):
+                return True
+            return bool(chats) and (chat in chats or ("larkx:" + chat) in chats)
+        if p2p is False:
+            if scope.get("all_groups"):
+                if not scope.get("include_topic_groups") and info and ("chatMode" in info or "type" in info):
+                    if self.U.decoders.is_thread_chat(info):
+                        return False
+                if not scope.get("include_folded"):
+                    if self.names.peek("feedcard:" + chat, ttl=CHAT_STATE_TTL) == "folded":
+                        return False
+                return True
+            if not chats:
+                return False
+            if chat in chats or ("larkx:" + chat) in chats:
+                return True
+            name = (info.get("name") or "").strip().lower()
+            if not name:
+                return True
+            return name in {str(c).strip().lower() for c in chats}
+        return True
+
     def _on_reactions(self, data):
         if not isinstance(data, dict):
             return
+        watched = dict(self.watch_reactions) if self.watch_reactions else {}
+        scope = dict(self.watch_reaction_scope) if isinstance(self.watch_reaction_scope, dict) else None
+        on_reaction = self.on_reaction
+        if not watched or on_reaction is None:
+            return
         with self._mu:
-            watched = dict(self.watch_reactions) if self.watch_reactions else {}
             me = self.me
-            inbox = self.native_inbox
-            on_reaction = self.on_reaction
+            self._sync_reaction_seen_locked(watched, scope)
         extra_map = data.get("reactionExtraInfos") or {}
         for entry in data.get("messageReactions") or []:
             mid = lark_inbox.raw_id(entry.get("messageId"))
             if not mid:
-                continue
-            with self._mu:
-                known_chat = self.msg_chat.get(mid)
-            if known_chat and inbox is not None:
-                inbox.invalidate(known_chat)
-            if not watched or on_reaction is None:
                 continue
             extra = extra_map.get(mid) or {}
             if extra.get("isCancelled"):
@@ -319,25 +370,53 @@ class Feishu(FeishuConversations, FeishuSending):
             actor_id = lark_inbox.raw_id(extra.get("reactionChatterId"))
             if actor_id and me and actor_id == me:
                 continue
+            if scope:
+                with self._mu:
+                    cached_meta = self.msg_meta.get(mid)
+                    known_chat = cached_meta["chat_id"] if cached_meta else self.msg_chat.get(mid)
+                if known_chat:
+                    cached_info = self.names.peek("chatinfo:" + known_chat, ttl=CHAT_STATE_TTL)
+                    p2p = cached_meta.get("p2p") if cached_meta else (
+                        cached_info.get("type") == CHAT_P2P if isinstance(cached_info, dict) and "type" in cached_info else None
+                    )
+                    if cached_info is not None and not self._chat_in_reaction_scope(known_chat, p2p, cached_info, scope):
+                        continue
             changed_type = extra.get("type") or ""
             candidates = []
-            for item in entry.get("reactions") or []:
-                key = item.get("type") or ""
-                if not key or key not in watched:
-                    continue
-                if changed_type and key != changed_type:
-                    continue
-                count = lark_inbox._count(item.get("count"))
-                if count < watched[key]:
-                    continue
-                ids_seen = list(dict.fromkeys(
-                    str(uid) for users in (item.get("userIds"), item.get("chatterIds"))
-                    for uid in users or [] if uid
-                ))
-                candidates.append((key, count, ids_seen))
+            with self._mu:
+                for item in entry.get("reactions") or []:
+                    key = item.get("type") or ""
+                    if not key or key not in watched:
+                        continue
+                    if changed_type and key != changed_type:
+                        continue
+                    count = lark_inbox._count(item.get("count"))
+                    if count < watched[key]:
+                        continue
+                    prev = self._reaction_seen.get((mid, key))
+                    if prev is not None and (prev[1] or count <= prev[0]):
+                        continue
+                    ids_seen = list(dict.fromkeys(
+                        str(uid) for users in (item.get("userIds"), item.get("chatterIds"))
+                        for uid in users or [] if uid
+                    ))
+                    candidates.append((key, count, ids_seen))
             if not candidates:
                 continue
-            self._reaction_event_pool.submit(self._emit_reactions, mid, candidates, actor_id, on_reaction)
+            if not self._reaction_slots.acquire(blocking=False):
+                log.warning("reaction push queue full, dropping %s", mid)
+                continue
+            try:
+                self._reaction_event_pool.submit(self._run_emit_reactions, mid, candidates, actor_id, on_reaction)
+            except Exception:
+                self._reaction_slots.release()
+                raise
+
+    def _run_emit_reactions(self, mid, candidates, actor_id, on_reaction):
+        try:
+            self._emit_reactions(mid, candidates, actor_id, on_reaction)
+        finally:
+            self._reaction_slots.release()
 
     def _message_meta(self, client, mid):
         with self._mu:
@@ -416,16 +495,24 @@ class Feishu(FeishuConversations, FeishuSending):
 
     def _emit_reactions(self, mid, candidates, actor_id, on_reaction):
         try:
+            watched = dict(self.watch_reactions) if self.watch_reactions else {}
+            scope = dict(self.watch_reaction_scope) if isinstance(self.watch_reaction_scope, dict) else None
             with self._mu:
                 client = self.client
                 me = self.me
-                watched = dict(self.watch_reactions) if self.watch_reactions else {}
+                self._sync_reaction_seen_locked(watched, scope)
             if client is None or not watched:
                 return
             meta = self._message_meta(client, mid)
             if not meta:
                 return
             chat = meta["chat_id"]
+            info = self.chat_info(chat)
+            p2p = meta.get("p2p")
+            if p2p is None:
+                p2p = info.get("type") == CHAT_P2P
+            if scope and not self._chat_in_reaction_scope(chat, p2p, info, scope):
+                return
             pulled = self._pull_reactions_detail(client, mid, me)
             resolved = []
             for key, count, ids_seen in candidates:
@@ -439,6 +526,14 @@ class Feishu(FeishuConversations, FeishuSending):
                     mine = bool(me) and me in ids_seen
                 if count < watched[key]:
                     continue
+                with self._mu:
+                    prev = self._reaction_seen.get((mid, key))
+                    if prev is not None and (prev[1] or count <= prev[0]):
+                        continue
+                    self._reaction_seen[(mid, key)] = (count, bool(mine))
+                    self._reaction_seen.move_to_end((mid, key))
+                    while len(self._reaction_seen) > RECENT_MOST:
+                        self._reaction_seen.popitem(last=False)
                 resolved.append((key, count, ids_seen, mine))
             if not resolved:
                 return
@@ -449,10 +544,6 @@ class Feishu(FeishuConversations, FeishuSending):
                 for uid in missing:
                     if not self.names.peek("user:" + uid):
                         self.user_name(uid, chat)
-            info = self.chat_info(chat)
-            p2p = meta.get("p2p")
-            if p2p is None:
-                p2p = info.get("type") == CHAT_P2P
             event_base = {
                 "chat_id": chat,
                 "message_id": mid,
@@ -480,6 +571,8 @@ class Feishu(FeishuConversations, FeishuSending):
             else:
                 event_base["chat_kind"] = "group"
                 event_base["chat"] = info.get("name") or ""
+                if info and ("chatMode" in info or "type" in info):
+                    event_base["topic_group"] = bool(self.U.decoders.is_thread_chat(info))
                 tags = chat_tags(info)
                 if tags:
                     event_base["chat_tags"] = tags

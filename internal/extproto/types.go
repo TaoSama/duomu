@@ -599,6 +599,20 @@ type ChannelSettings struct {
 	// and the minimum count required to forward an event to the hub. Empty or
 	// omitted disables reaction event forwarding.
 	WatchReactions map[string]int `json:"watch_reactions,omitempty"`
+	// WatchReactionScope is a conservative chat-scope union of active
+	// reaction-count rules so the extension can skip detail pulls for
+	// chats that no rule could possibly match.
+	WatchReactionScope *ReactionWatchScope `json:"watch_reaction_scope,omitempty"`
+}
+
+// ReactionWatchScope summarizes which chats active reaction-count rules care about.
+type ReactionWatchScope struct {
+	DM                 bool     `json:"dm,omitempty"`
+	AllGroups          bool     `json:"all_groups,omitempty"`
+	Chats              []string `json:"chats,omitempty"`
+	IncludeMuted       bool     `json:"include_muted,omitempty"`
+	IncludeFolded      bool     `json:"include_folded,omitempty"`
+	IncludeTopicGroups bool     `json:"include_topic_groups,omitempty"`
 }
 
 // ReactionActor identifies one person who added a reaction.
@@ -614,6 +628,7 @@ type ReactionEvent struct {
 	ChatKind     string          `json:"chat_kind,omitempty"`
 	Muted        *bool           `json:"muted,omitempty"`
 	Folded       *bool           `json:"folded,omitempty"`
+	TopicGroup   *bool           `json:"topic_group,omitempty"`
 	ChatTags     []string        `json:"chat_tags,omitempty"`
 	MessageID    string          `json:"message_id"`
 	Thread       string          `json:"thread,omitempty"`

@@ -206,7 +206,7 @@
         <summary class="emoji-current" title="${esc(selected)}">${src ? `<img data-emoji-current-img src="${esc(src)}" alt="" width="22" height="22">` : ""}<span data-emoji-current-key>${esc(selected)}</span>${chevron}</summary>
         <div class="emoji-menu"><div class="emoji-grid" data-emoji-grid role="group" aria-label="${esc(gridLabel)}">${choices}</div></div>
       </details>
-      <small class="reaction-hint">${esc(hint)}</small>
+      ${hint ? `<small class="reaction-hint">${esc(hint)}</small>` : ""}
       <input type="hidden" name="${esc(name)}" value="${esc(selected)}">
     </div>`;
   }

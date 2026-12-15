@@ -365,6 +365,7 @@
   .mt-msel-opt { min-height: 44px; }
   .mt-check { min-height: 44px; }
   .mt-pick-chip { height: 44px; min-width: 44px; }
+  .mt-step .seg { max-width: 100%; height: auto; flex-wrap: wrap; row-gap: 4px; }
   .mt-step .seg button { position: relative; }
   .mt-step .seg button::after { content: ""; position: absolute; inset: -4px 0; }
   .mt-model-chip { height: 44px; }

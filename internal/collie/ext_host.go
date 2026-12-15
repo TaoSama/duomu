@@ -113,6 +113,10 @@ type extRun struct {
 	peer              *extproto.Peer
 	proc              extProcState
 	status            extproto.Status
+	settingsSendMu    sync.Mutex
+	settingsMu        sync.Mutex
+	settingsBusy      bool
+	settingsPending   bool
 	statusAt          time.Time
 	channelHealthyAt  time.Time
 	channelAttachedAt time.Time
@@ -357,7 +361,7 @@ func (h *extHost) configureWithOptions(id string, restart, upgrade bool, newMani
 		h.startLocked(m, x)
 	}
 	if id == larkBotID && x.Enabled != before.Enabled && h.runs[larkxID] != nil {
-		go h.runs[larkxID].sendSettings(context.Background())
+		h.runs[larkxID].triggerSettingsPush()
 	}
 	if id == featureUsage && h.s != nil && !sameJSON(x.Config, before.Config) {
 		h.s.usageHub().resetCache()
@@ -632,7 +636,10 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 }
 
 // sendSettings: the trigger word, to an extension that marks requests.
+// Serialized per extension so concurrent updates never land out of order.
 func (r *extRun) sendSettings(ctx context.Context) {
+	r.settingsSendMu.Lock()
+	defer r.settingsSendMu.Unlock()
 	if !r.man.has(capWorking) || !r.running() {
 		return
 	}
@@ -647,12 +654,36 @@ func (r *extRun) sendSettings(ctx context.Context) {
 			args.OtherTrigger = otherWord
 		}
 		if r.h.sp != nil {
-			args.WatchReactions = r.h.sp.watchReactionThresholds(r.man.ID)
+			args.WatchReactions, args.WatchReactionScope = r.h.sp.watchReactionSettings(r.man.ID)
 		}
 	}
 	if err := r.call(ctx, extproto.MChannelSettings, args, nil); err != nil {
 		log.Printf("ext %s: settings: %v", r.man.ID, err)
 	}
+}
+
+func (r *extRun) triggerSettingsPush() {
+	r.settingsMu.Lock()
+	if r.settingsBusy {
+		r.settingsPending = true
+		r.settingsMu.Unlock()
+		return
+	}
+	r.settingsBusy = true
+	r.settingsMu.Unlock()
+	go func() {
+		for {
+			r.sendSettings(context.Background())
+			r.settingsMu.Lock()
+			if !r.settingsPending {
+				r.settingsBusy = false
+				r.settingsMu.Unlock()
+				return
+			}
+			r.settingsPending = false
+			r.settingsMu.Unlock()
+		}
+	}()
 }
 
 // pushSettings sends every running extension the settings it follows.
@@ -664,7 +695,7 @@ func (h *extHost) pushSettings() {
 	}
 	h.mu.Unlock()
 	for _, r := range runs {
-		go r.sendSettings(context.Background())
+		r.triggerSettingsPush()
 	}
 }
 

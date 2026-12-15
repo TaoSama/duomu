@@ -579,7 +579,6 @@
       value: chosen,
       esc, chevron: icon("chevron-down"), name: "reaction_trigger_key",
       label: tx("mt.reactionTriggerKeyLabel", null, "监听表情"),
-      hint: tx("mt.reactionTriggerKeyHint", null, "统计消息上该飞书表情的人数。"),
       gridLabel: tx("mt.reactionTriggerGrid", null, "选择要监听的飞书表情"),
     }) || "";
     return `<div class="mt-reaction mt-reaction-trigger">${field}</div>`;

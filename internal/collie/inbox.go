@@ -259,6 +259,9 @@ func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.
 		if react.Folded != nil {
 			seed.Folded = *react.Folded
 		}
+		if react.TopicGroup != nil {
+			seed.TopicGroup = *react.TopicGroup
+		}
 		c = h.store.ensureConv(seed)
 	}
 	evConv := c
@@ -274,6 +277,9 @@ func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.
 	if react.Folded != nil {
 		evConv.Folded = *react.Folded
 	}
+	if react.TopicGroup != nil {
+		evConv.TopicGroup = *react.TopicGroup
+	}
 	if len(react.ChatTags) > 0 {
 		evConv.Tags = slices.Clone(react.ChatTags)
 	}
@@ -283,6 +289,7 @@ func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.
 		ChatKind:   evConv.Kind,
 		Muted:      &evConv.Muted,
 		Folded:     &evConv.Folded,
+		TopicGroup: &evConv.TopicGroup,
 		Tags:       evConv.Tags,
 		ID:         react.MessageID,
 		Sender:     react.Sender,
