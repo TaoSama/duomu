@@ -17,11 +17,11 @@
 
 ## 构建与验证
 
-需要 Go 1.25+。启动本地开发实例前运行 herdr 服务，或用 `--socket` 指定测试用的 herdr socket。开发实例使用独立的 Duomu 数据目录和端口。
+需要 Go 1.25+。启动本地开发实例前运行 herdr 服务，或用 `--socket` 指定测试用的 herdr socket。开发实例使用独立的 Duomu 数据目录和端口，带 `-ephemeral` 让它退出时关掉自己起的 agent（`docs/pitfall/workers.md`）。
 
 ```bash
 go build -o bin/collie .
-COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789
+COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789 -ephemeral
 ```
 
 - 运行 `sh scripts/check.sh` 进行 Go 构建、vet、测试以及前端语法检查和测试。
