@@ -161,34 +161,34 @@ type ExtWatchRule struct {
 // IngressEvent is the normalized view of an incoming extension message or
 // document comment evaluated by the unified ingress pipeline.
 type IngressEvent struct {
-	Channel      string
-	ConvID       string
-	Chat         string
-	ChatName     string
+	Channel        string
+	ConvID         string
+	Chat           string
+	ChatName       string
 	ChatKind       string
 	ChatMuted      bool
 	ChatFolded     bool
 	ChatTopicGroup bool
 	ChatTags       []string
-	Topic        string
-	RootID       string `json:"RootID,omitempty"`
-	Thread       string
-	MsgID        string
-	MsgKey       string
-	Sender       string
-	SenderName   string
-	Text         string
-	Quote        string
-	Preview      string
-	AtMe         bool
-	FromYou      bool
-	Ours         bool
-	Live         bool
-	At           time.Time
-	InboxHref    string
-	BotAllowed   bool
-	BotDedicated bool
-	LarkReq      *larkRequest
+	Topic          string
+	RootID         string `json:"RootID,omitempty"`
+	Thread         string
+	MsgID          string
+	MsgKey         string
+	Sender         string
+	SenderName     string
+	Text           string
+	Quote          string
+	Preview        string
+	AtMe           bool
+	FromYou        bool
+	Ours           bool
+	Live           bool
+	At             time.Time
+	InboxHref      string
+	BotAllowed     bool
+	BotDedicated   bool
+	LarkReq        *larkRequest
 	// View is the rendered message the inbox shows; the knowledge base keeps
 	// it with the archived line. Rules and batches never serialize it.
 	View *extproto.MessageView `json:"-"`
@@ -412,7 +412,11 @@ func normalizeWatchFilter(f WatchFilter) (WatchFilter, *regexp.Regexp, error) {
 			chats = append(chats, c)
 		}
 	}
-	f.Chats = chats
+	if f.Scope == watchScopeAllGroups || slices.Contains(f.Scopes, watchScopeAllGroups) {
+		f.Chats = nil
+	} else {
+		f.Chats = chats
+	}
 
 	var re *regexp.Regexp
 	if f.Regex != "" {
@@ -831,25 +835,25 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		fromYou = in.Mine
 	}
 	ev := IngressEvent{
-		Channel:    c.Ext,
-		ConvID:     c.ID,
-		Chat:       c.Chat,
-		ChatName:   c.Name,
+		Channel:        c.Ext,
+		ConvID:         c.ID,
+		Chat:           c.Chat,
+		ChatName:       c.Name,
 		ChatKind:       c.Kind,
 		ChatMuted:      c.Muted,
 		ChatFolded:     c.Folded,
 		ChatTopicGroup: c.TopicGroup,
 		ChatTags:       slices.Clone(c.Tags),
-		Topic:      topic,
-		RootID:     in.RootID,
-		Thread:     c.threadOf(topic),
-		MsgID:      in.ID,
-		MsgKey:     c.ID + ":" + in.ID,
-		Sender:     in.Sender,
-		SenderName: in.SenderName,
-		Text:       in.Text,
-		Quote:      in.Quote,
-		Preview:    in.Preview,
+		Topic:          topic,
+		RootID:         in.RootID,
+		Thread:         c.threadOf(topic),
+		MsgID:          in.ID,
+		MsgKey:         c.ID + ":" + in.ID,
+		Sender:         in.Sender,
+		SenderName:     in.SenderName,
+		Text:           in.Text,
+		Quote:          in.Quote,
+		Preview:        in.Preview,
 		// A self @-mention (gated by the extension's @自己唤起 switch) is an
 		// @me event too, so "仅 @我" rules match the user's own self-mentions.
 		AtMe:         in.AtMe || in.Mention,

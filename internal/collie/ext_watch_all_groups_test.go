@@ -91,6 +91,19 @@ func TestWatchRuleAllGroupsValidation(t *testing.T) {
 		t.Fatalf("migrated filter = %+v", migrated.Filter)
 	}
 
+	// Non-semantic filters with Scope="all_groups" also clear Chats uniformly in normalizeWatchFilter.
+	normSingle, _, err := normalizeWatchFilter(WatchFilter{
+		Channel: larkxID,
+		Scope:   watchScopeAllGroups,
+		Chats:   []string{"oc_stale"},
+	})
+	if err != nil {
+		t.Fatalf("normalizeWatchFilter single all_groups failed: %v", err)
+	}
+	if len(normSingle.Chats) != 0 {
+		t.Fatalf("expected Chats cleared for Scope=all_groups, got %v", normSingle.Chats)
+	}
+
 	// Switching from all_groups back to dm clears include_topic_groups.
 	updated, found, err := sp.updateWatch(dmAll.ID, watchUpdateSpec{
 		Filter: &WatchFilter{

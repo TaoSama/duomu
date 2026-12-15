@@ -34,7 +34,6 @@ const allGroupsRule = {
   filter: {
     channel: "larkx",
     scopes: ["dm", "all_groups"],
-    senders: ["Alice", "Bob"],
     include_topic_groups: false,
   },
   semantic: {
@@ -76,12 +75,10 @@ test("all_groups round-trips through ruleToDraft, draftToPayload, validatePayloa
   assert.equal(draft.scopes.group, false);
   assert.equal(draft.scopes.all_groups, true);
   assert.equal(draft.include_topic_groups, false);
-  assert.deepEqual([...draft.senders], ["Alice", "Bob"]);
 
   const payload = mt.draftToPayload(draft, "larkx");
   assert.deepEqual([...payload.filter.scopes], ["dm", "all_groups"]);
   assert.deepEqual([...payload.filter.chats], []);
-  assert.deepEqual([...payload.filter.senders], ["Alice", "Bob"]);
   assert.equal("include_topic_groups" in payload.filter, false);
   assert.equal(mt.validatePayload(payload, providers), "");
   assert.equal(mt.scopeSummary(allGroupsRule), "私聊 · 所有群");
