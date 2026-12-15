@@ -511,3 +511,86 @@ test("lightbox history restores the expanded gallery at the selected slide", () 
   assert.equal(lb.lbImg.src, "blob:second");
   assert.equal(lb.nodes["#lb-count"].textContent, "2 / 2");
 });
+
+test("collectGallery excludes inbox reaction emojis, inline emojis, button images and avatars", () => {
+  const lb = makeLightbox();
+  const makeImg = (url, alt, selectors = []) => {
+    const node = el({
+      tagName: "IMG",
+      currentSrc: url,
+      dataset: {},
+      matches: () => false,
+      closest: (sel) => {
+        if (sel === ".msg") return msg;
+        if (selectors.some((s) => sel.split(/\s*,\s*/).includes(s))) return node;
+        return null;
+      },
+    });
+    if (alt) node.setAttribute("alt", alt);
+    return node;
+  };
+  const inlineEmoji = makeImg("/api/inbox/avatar?src=emoji1", "[赞]", [".im-emoji"]);
+  const photo = makeImg("/api/inbox/media?id=photo1", "附图");
+  const reactionEmoji = makeImg("/api/inbox/avatar?src=emoji2", "", ["button", ".lark-inbox-emoji"]);
+  const forwardAvatar = makeImg("/api/inbox/avatar?src=ava1", "", ["button", ".inbox-pic"]);
+  const msg = {
+    closest: () => null,
+    querySelectorAll: () => [inlineEmoji, photo, reactionEmoji, forwardAvatar],
+  };
+
+  const { items, index } = lb.api.collectGallery(photo, { url: photo.currentSrc, alt: "附图" });
+  assert.deepEqual(Array.from(items, (item) => item.url), ["/api/inbox/media?id=photo1"]);
+  assert.equal(index, 0);
+});
+
+test("clicking inbox reaction emojis, inline emojis, button images or avatars inside .msg does not open the lightbox", () => {
+  const clickStart = app.indexOf('  document.addEventListener("click", (e) => {\n    const wide = e.target.closest("#fv-wide");', start);
+  const clickEnd = app.indexOf("  // Wide screens: a panel to the right of the conversation", clickStart);
+  assert.ok(clickStart >= 0 && clickEnd > clickStart, "raw image click handler section");
+  const rawIgnoreSource = app.match(/^  const RAW_IMG_IGNORE = .*;$/m);
+  assert.ok(rawIgnoreSource, "RAW_IMG_IGNORE declaration");
+
+  const doc = el();
+  const opened = [];
+  const ctx = vm.createContext({
+    document: doc,
+    window: {},
+    navigator: {},
+    matchMedia: () => ({ matches: false }),
+    location: { hash: "" },
+    openLightbox: (items, index) => opened.push({ items, index }),
+    collectGallery: (_el, fallback) => ({ items: [fallback], index: 0 }),
+    markdownGallery: () => null,
+    thumbItem: () => ({}),
+    fileLinkTarget: () => ({}),
+    IMG_EXT: /\.(?:png|jpg)$/i,
+    view: "auto",
+  });
+  vm.runInContext(rawIgnoreSource[0] + "\n" + app.slice(clickStart, clickEnd), ctx);
+
+  const clickImg = (url, alt, extraClosest = []) => {
+    const img = el({
+      tagName: "IMG",
+      currentSrc: url,
+      dataset: {},
+      closest(sel) {
+        const parts = sel.split(/\s*,\s*/);
+        if (parts.includes(".msg img")) return img;
+        if (extraClosest.some((s) => parts.includes(s))) return img;
+        return null;
+      },
+    });
+    if (alt) img.setAttribute("alt", alt);
+    doc.emit("click", { target: img, button: 0 });
+  };
+
+  clickImg("/api/inbox/avatar?src=thumbsup", "", ["button", ".lark-inbox-emoji"]);
+  clickImg("/api/inbox/avatar?src=heart", "", ["button", ".lark-inbox-emoji"]);
+  clickImg("/api/inbox/avatar?src=inline", "[赞]", [".im-emoji"]);
+  clickImg("/api/inbox/avatar?src=ava", "", ["button", ".inbox-pic"]);
+  assert.equal(opened.length, 0);
+
+  clickImg("/api/inbox/media?id=photo1", "真实图片");
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].items[0].url, "/api/inbox/media?id=photo1");
+});

@@ -168,7 +168,7 @@ collieApp.register(function* (shared) {
       return;
     }
     const rawImg = e.target.closest(".msg img, .mem-body img, .fv-md img, .rv-md img");
-    if (rawImg && !rawImg.closest(".avatar, a[href]")) {
+    if (rawImg && !rawImg.closest(shared.RAW_IMG_IGNORE)) {
       const u = rawImg.currentSrc || rawImg.getAttribute("src") || "";
       if (u) {
         e.preventDefault();

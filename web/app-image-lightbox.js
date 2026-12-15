@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get lbImg() { return lbImg; },
+    get RAW_IMG_IGNORE() { return RAW_IMG_IGNORE; },
     get thumbItem() { return thumbItem; },
     get collectGallery() { return collectGallery; },
     get markdownGallery() { return markdownGallery; },
@@ -95,6 +96,7 @@ collieApp.register(function* (shared) {
     }
   }
   const thumbItem = ({ dataset }) => ({ path: dataset.img, machine: dataset.imgMachine, alt: dataset.imgAlt || "" });
+  const RAW_IMG_IGNORE = ".avatar, .re, .thumb, .md-img-btn, button, a[href], .lark-inbox-emoji, .im-emoji, .inbox-pic";
   const galleryControls = ".thumb[data-img], .md-img-btn[data-img-url], a.fpath[data-path]";
   const markdownGalleryControls = galleryControls + ', a.fpath[data-relative-file], a[href^="http" i]';
   function galleryItem(el, source) {
@@ -112,7 +114,7 @@ collieApp.register(function* (shared) {
     if (source && el.tagName === "A" && /^https?:$/.test(el.protocol) && shared.IMG_EXT.test(el.pathname)) {
       return { url: el.href };
     }
-    if (el.tagName === "IMG" && !el.closest(".thumb, .md-img-btn, a[href]")) {
+    if (el.tagName === "IMG" && !el.closest(RAW_IMG_IGNORE)) {
       const url = el.currentSrc || el.getAttribute("src");
       if (url) return { url, alt: el.getAttribute("alt") || "" };
     }
