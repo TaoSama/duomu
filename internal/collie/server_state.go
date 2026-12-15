@@ -252,20 +252,16 @@ func (s *Server) state(ctx context.Context) PaneState {
 
 		sp.mu.Lock()
 		workersByPane := make(map[string]*Worker, len(sp.st.Workers))
-		allWorkersByPane := make(map[string]*Worker, len(sp.st.Workers))
-		allWorkersByWS := make(map[string]*Worker, len(sp.st.Workers))
+		workersByWS := make(map[string]*Worker, len(sp.st.Workers))
 		for _, w := range sp.st.Workers {
-			if w == nil {
+			if w == nil || w.Ended {
 				continue
 			}
 			if w.PaneID != "" {
-				allWorkersByPane[w.PaneID] = w
-				if !w.Ended {
-					workersByPane[w.PaneID] = w
-				}
+				workersByPane[w.PaneID] = w
 			}
 			if w.WorkspaceID != "" {
-				allWorkersByWS[w.WorkspaceID] = w
+				workersByWS[w.WorkspaceID] = w
 			}
 		}
 		blockedSigs := make(map[string]string)
@@ -294,7 +290,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 			}
 		}
 		for i := range st.Shells {
-			if isWorkerShellLocked(st.Shells[i], sp.st.Workers, allWorkersByPane, allWorkersByWS) {
+			if isWorkerShellLocked(st.Shells[i], sp.st.Workers, workersByPane, workersByWS) {
 				st.Shells[i].WorkerShell = true
 			}
 		}
@@ -312,31 +308,19 @@ func (s *Server) state(ctx context.Context) PaneState {
 	return st
 }
 
-func isWorkerShellLocked(sh AgentView, workers map[string]*Worker, byPane, byWS map[string]*Worker) bool {
+// isWorkerShellLocked: a running worker's pane is a plain shell while its agent
+// starts, before workspace.create has even returned its IDs. An ended worker's
+// leftover shell stays visible: finishLaunchCleanup closes it, and one it could
+// not prove idle needs a human to look at it rather than being hidden.
+func isWorkerShellLocked(sh AgentView, workers, byPane, byWS map[string]*Worker) bool {
 	if sh.PaneID != "" && byPane[sh.PaneID] != nil {
 		return true
 	}
 	if sh.WorkspaceID != "" && byWS[sh.WorkspaceID] != nil {
 		return true
 	}
-	if sh.WorkspaceLabel == "" {
-		return false
-	}
 	w := workers[sh.WorkspaceLabel]
-	if w == nil || w.Machine != sh.Machine || w.PaneID != "" || w.WorkspaceID != "" || w.Stopped {
-		return false
-	}
-	// A workspace created remotely right before a transport failure (or still
-	// launching before workspace.create returns) has no recorded pane/workspace ID
-	// yet, so match it by worker name + machine.
-	if w.launching || w.ShellCleanup == shellCleanupPending {
-		return true
-	}
-	// Pre-upgrade records that failed during workspace.create before
-	// ShellCleanup existed have no pane/workspace ID; match them by
-	// workspace.create error without exact cwd equality (symlinked homes can
-	// report different logical vs physical paths).
-	return w.ShellCleanup == "" && w.Status == "failed" && strings.Contains(w.Note, "workspace.create:")
+	return sh.WorkspaceLabel != "" && w != nil && w.launching && !w.Ended && w.Machine == sh.Machine
 }
 
 func (s *Server) getState(w http.ResponseWriter, r *http.Request) {

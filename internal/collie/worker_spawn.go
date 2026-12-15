@@ -619,6 +619,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				switch {
 				case !announce && ws != "":
 					pane, ws = sp.cleanupFailedLaunchPane(cleanupCtx, name, kind, resume, pane, ws, w, createdAt)
+					if pane != "" {
+						// The guarded close already kept this pane in use.
+						shellCleanup = shellCleanupDone
+					}
 				case pane != "":
 					tail = sp.paneTail(cleanupCtx, pane)
 				}

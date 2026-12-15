@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func TestStateMarksWorkerShellsAndKeepsUserTerminals(t *testing.T) {
+func TestStateHidesOnlyRunningWorkerShells(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
 
@@ -66,6 +66,20 @@ func TestStateMarksWorkerShellsAndKeepsUserTerminals(t *testing.T) {
 	userShellPane := f.add("wUser", "my-shell", "", "", "/tmp/demo-repo")
 	f.panes[userShellPane].status = "unknown"
 
+	// 5b. A running worker whose agent has not appeared yet (pane recorded).
+	livePane := f.add("wLive", "worker-live", "", "", "/tmp/demo-repo")
+	f.panes[livePane].status = "unknown"
+	sp.st.Workers["worker-live"] = &Worker{
+		Name: "worker-live", Kind: "claude", Status: "starting", PaneID: livePane, WorkspaceID: "wLive",
+	}
+
+	// 5c. A launch whose workspace.create has not returned its IDs yet.
+	launchingPane := f.add("wLaunching", "worker-launching", "", "", "/tmp/demo-repo")
+	f.panes[launchingPane].status = "unknown"
+	sp.st.Workers["worker-launching"] = &Worker{
+		Name: "worker-launching", Kind: "claude", Status: "starting", launching: true,
+	}
+
 	// 6. Router shell pane (must remain untagged as a worker shell and keep public title).
 	routerShellPane := f.add("wRouterShell", routerLabel, "", "", sp.routerCwd(""))
 	f.panes[routerShellPane].status = "unknown"
@@ -79,12 +93,16 @@ func TestStateMarksWorkerShellsAndKeepsUserTerminals(t *testing.T) {
 		byPane[sh.PaneID] = sh
 	}
 
+	// Ended workers' leftover shells are shown so a leak is never hidden;
+	// Collie closes them through finishLaunchCleanup instead.
 	wantWorkerShell := map[string]bool{
-		failedPane:           true,
-		orphanPane:           true,
+		failedPane:           false,
+		orphanPane:           false,
 		userAfterConfigFail:  false,
 		userAfterCleanupDone: false,
-		pendingPane:          true,
+		pendingPane:          false,
+		livePane:             true,
+		launchingPane:        true,
 		userReusedLabelPane:  false,
 		userShellPane:        false,
 		routerShellPane:      false,
@@ -213,11 +231,12 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 				pending, paneID, wsID, cleanupState)
 		}
 
-		// Reconnect: state() still marks the residual shell as a worker shell before cleanup runs.
+		// Reconnect: until cleanup closes it, the ended worker's residual shell
+		// stays visible instead of being hidden as a worker shell.
 		disconnected.Store(false)
 		st := sp.s.state(context.Background())
-		if len(st.Shells) != 1 || !st.Shells[0].WorkerShell {
-			t.Fatalf("expected residual shell tagged WorkerShell while pending: %+v", st.Shells)
+		if len(st.Shells) != 1 || st.Shells[0].WorkerShell {
+			t.Fatalf("expected residual shell visible while pending: %+v", st.Shells)
 		}
 
 		// Reconnect tick cleans up the deferred empty workspace through closeFailedLaunchShell.
@@ -378,13 +397,13 @@ func TestSpawnWorkspaceCreateEOFCleansUpOrphanOnReconnect(t *testing.T) {
 			t.Fatalf("worker = pending:%v cleanup:%q pane:%q ws:%q", gotPending, gotCleanup, gotPane, gotWS)
 		}
 
-		// Before reconnect cleanup runs, state() already hides the orphan via WorkerShell.
+		// Before reconnect cleanup runs, the orphan is shown, not hidden.
 		st := sp.s.state(context.Background())
 		byPane := map[string]AgentView{}
 		for _, sh := range st.Shells {
 			byPane[sh.PaneID] = sh
 		}
-		if !byPane["wOrphan:p1"].WorkerShell || byPane[userPane].WorkerShell {
+		if byPane["wOrphan:p1"].WorkerShell || byPane[userPane].WorkerShell {
 			t.Fatalf("unexpected WorkerShell tags before cleanup: orphan=%+v user=%+v", byPane["wOrphan:p1"], byPane[userPane])
 		}
 
@@ -458,23 +477,82 @@ func TestSpawnWorkspaceCreateEOFCleansUpOrphanOnReconnect(t *testing.T) {
 	})
 }
 
-func TestStopWorkerReclaimsFailedEmptyShell(t *testing.T) {
-	f := newFakeHerdr(t)
-	sp := newRouterTestSuper(t, f)
+// exitedAgentScreen is what a pane shows after its agent CLI exited: the
+// launch command stays above the restored prompt.
+const exitedAgentScreen = "➜  demo-repo git:(main) ✗ claude --dangerously-skip-permissions --allowedTools 'Bash(collie:*)'\n" +
+	"➜  demo-repo git:(main) ✗ "
+
+func failedWorkerShell(t *testing.T, f *fakeHerdr, sp *Super, name, screen string) *Worker {
+	t.Helper()
 	w := &Worker{
-		Name: "failed-job", Kind: "agy", Status: "failed", Ended: true,
-		Thread: mainThread, WorkspaceID: "wFailed", CreatedAt: time.Now(),
+		Name: name, Kind: "claude", Status: "failed", Ended: true, Machine: "",
+		Thread: mainThread, WorkspaceID: "w" + name, CreatedAt: time.Now(),
 	}
 	w.PaneID = f.add(w.WorkspaceID, w.Name, "", "", sp.s.home)
 	p := f.panes[w.PaneID]
-	p.status, p.revision, p.screen = "unknown", 1, "➜  demo-repo git:(main) ✗"
+	p.status, p.revision, p.screen = "unknown", 1, screen
 	p.shellPID, p.foregroundPID = 100, 100
 	sp.st.Workers[w.Name] = w
+	return w
+}
 
-	if err := sp.s.stopWorker(context.Background(), w.Name); err != nil {
-		t.Fatalf("stopWorker failed on empty failed shell: %v", err)
+func TestStopWorkerReclaimsFailedEmptyShell(t *testing.T) {
+	for _, screen := range []string{"➜  demo-repo git:(main) ✗", exitedAgentScreen} {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		w := failedWorkerShell(t, f, sp, "failed-job", screen)
+		pane := w.PaneID
+		if err := sp.s.stopWorker(context.Background(), w.Name); err != nil {
+			t.Fatalf("stopWorker on empty failed shell %q: %v", screen, err)
+		}
+		if !w.Stopped || w.PaneID != "" || w.WorkspaceID != "" || f.panes[pane] != nil {
+			t.Fatalf("expected failed shell stopped and closed: w=%+v panes=%v", w, f.panes)
+		}
 	}
-	if !w.Stopped || w.PaneID != "" || w.WorkspaceID != "" || f.panes["wFailed:p1"] != nil {
-		t.Fatalf("expected failed shell stopped and closed: w=%+v panes=%v", w, f.panes)
+}
+
+func TestStopWorkerKeepsShellWithUnsentInput(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := failedWorkerShell(t, f, sp, "failed-job", exitedAgentScreen+"git push")
+	pane := w.PaneID
+	err := sp.s.stopWorker(context.Background(), w.Name)
+	if !isWorkerPaneInUse(err) || f.panes[pane] == nil {
+		t.Fatalf("stop must keep a shell with typed input: err=%v pane kept=%v", err, f.panes[pane] != nil)
+	}
+}
+
+// A worker whose CLI exited before its first report, or whose launch failed
+// for a non-transport reason, is closed by the next tick instead of leaving
+// its shell running forever.
+func TestLaunchCleanupClosesFailedWorkerShell(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := failedWorkerShell(t, f, sp, "exited-job", exitedAgentScreen)
+	pane := w.PaneID
+	if !w.launchCleanupPending() {
+		t.Fatalf("failed worker holding a pane must be pending cleanup: %+v", w)
+	}
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] != nil || w.PaneID != "" || w.WorkspaceID != "" || w.launchCleanupPending() {
+		t.Fatalf("expected failed shell closed: w=%+v panes=%v", w, f.panes)
+	}
+}
+
+func TestLaunchCleanupKeepsBusyFailedWorkerShellOnce(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := failedWorkerShell(t, f, sp, "busy-job", exitedAgentScreen)
+	pane := w.PaneID
+	f.panes[pane].foregroundPID = 200 // something still runs in the shell
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] == nil || w.PaneID != pane || w.ShellCleanup != shellCleanupDone || w.launchCleanupPending() {
+		t.Fatalf("expected busy pane kept once and no retry: w=%+v", w)
+	}
+	// The kept shell is visible, not hidden as a worker shell.
+	for _, sh := range sp.s.state(context.Background()).Shells {
+		if sh.PaneID == pane && sh.WorkerShell {
+			t.Fatalf("kept failed worker shell must stay visible: %+v", sh)
+		}
 	}
 }

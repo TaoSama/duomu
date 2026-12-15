@@ -275,6 +275,16 @@ func (s *Server) workerPaneConflict(ctx context.Context, pane, reason string) er
 // Recognize an empty prompt without accepting text following its marker.
 var restoredShellPrompt = regexp.MustCompile(`^(?:➜[ \t]+[^\s]+(?: git:\([^()\n]+\)(?: ✗)?)?|[^➜$%#❯\n]*[$%#❯])$`)
 
+// shellPromptEmpty reports whether the screen ends at an empty shell prompt.
+// An agent that exited leaves its launch command and output above the prompt;
+// only the last line can hold unsent input. The process check in
+// stopWorkerShell proves nothing else runs in the pane.
+func shellPromptEmpty(screen string) bool {
+	text := strings.TrimSpace(plainClaudeEffort(screen))
+	last := text[strings.LastIndexByte(text, '\n')+1:]
+	return restoredShellPrompt.MatchString(strings.TrimSpace(last))
+}
+
 func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen string, stillCurrent func() bool) error {
 	superseded := func() bool { return stillCurrent != nil && !stillCurrent() }
 	p, err := s.herdr.Pane(ctx, pane)
@@ -288,8 +298,7 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 		return fmt.Errorf("inspect pane %s: %w", pane, err)
 	}
 	if (w.Status != "gone" && w.Status != "starting" && w.Status != "failed") || p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
-		p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
-		!restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(screen))) {
+		p.Scroll == nil || p.Scroll.MaxOffset != 0 || !shellPromptEmpty(screen) {
 		return workerPaneInUse(pane, "窗格缺少原会话，无法确认是空 shell")
 	}
 	info, err := s.herdr.PaneProcessInfo(ctx, pane)
