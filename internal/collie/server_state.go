@@ -40,7 +40,7 @@ type AgentView struct {
 	Gen             string     `json:"gen,omitempty"`     // foreground process group (pane_guard.go)
 	IsAgent         bool       `json:"is_agent"`
 	IsRouter        bool       `json:"is_router"`
-	WorkerShell     bool       `json:"worker_shell,omitempty"` // residual or launching shell pane belonging to a Collie worker
+	WorkerShell     bool       `json:"worker_shell,omitempty"` // a running worker's shell pane while its agent starts (ended leftovers stay visible)
 	Machine         string     `json:"machine"`
 	Run             *[2]string `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
 	Context         *ctxUsage  `json:"context,omitempty"`

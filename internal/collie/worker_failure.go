@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -235,37 +236,60 @@ const (
 // root pane is closed. A retryable launch failure sets ShellCleanup="pending"
 // to reclaim either a recorded failed-launch shell via closeFailedLaunchShell
 // or an unrecorded workspace.create orphan via workspace.list once the machine
-// answers again. Any other failed worker that still holds its pane (a launch
-// error, or a CLI that exited before its first report) is closed once through
-// the guarded stop; ShellCleanup="done" marks a pane kept because it is in use.
+// answers again. An ended worker that still holds its pane (leftoverPane) is
+// closed through the guarded stop; ShellCleanup="done" marks one kept because
+// it is in use, or a gone worker's pane that is no longer there.
 func (w *Worker) launchCleanupPending() bool {
 	if w.launching || !w.Ended || (!w.Stopped && w.Status != "failed") {
 		return false
 	}
-	return (w.PaneID == "" && w.WorkspaceID != "") || w.ShellCleanup == shellCleanupPending || w.failedPaneHeld()
+	return (w.PaneID == "" && w.WorkspaceID != "") || w.ShellCleanup == shellCleanupPending
 }
 
-// failedPaneHeld: a failed worker still records a pane nobody has tried to close.
-func (w *Worker) failedPaneHeld() bool {
-	return !w.Stopped && w.Status == "failed" && w.ShellCleanup == "" && w.PaneID != ""
+// leftoverPane: an ended worker nobody stopped still records a pane no one
+// has tried to close: a failed launch, a CLI that exited before its first
+// report (failed), or one that exited after it (gone). Unlike
+// launchCleanupPending it does not hold the name: resume and respawn go on.
+func (w *Worker) leftoverPane() bool {
+	return !w.launching && w.Ended && !w.Stopped && !w.BotAgentRetiring &&
+		(w.Status == "failed" || w.Status == "gone") && w.ShellCleanup == "" && w.PaneID != ""
 }
+
+func (w *Worker) cleanupDue() bool { return w.launchCleanupPending() || w.leftoverPane() }
 
 func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bool) {
 	sp.mu.Lock()
 	var pending []*Worker
+	var goneOn []string // machines holding a gone worker's leftover pane
 	for _, w := range sp.st.Workers {
-		if w.launchCleanupPending() && answered[w.Machine] {
+		if w.cleanupDue() && answered[w.Machine] {
 			pending = append(pending, w)
+			if w.Status == "gone" && w.leftoverPane() && !slices.Contains(goneOn, machineOf(w.PaneID)) {
+				goneOn = append(goneOn, machineOf(w.PaneID))
+			}
 		}
 	}
 	sp.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, tickListWait)
 	defer cancel()
+	// A gone worker keeps its pane ID so a herdr restart can bring it back:
+	// only a pane still listed as a bare shell is a leftover to close.
+	listedPanes, listedAnswered := map[string]Pane{}, map[string]bool{}
+	if len(goneOn) > 0 {
+		panes, ans, err := sp.s.herdr.PanesListed(ctx, goneOn...)
+		if err != nil {
+			log.Printf("list panes for gone workers: %v", err)
+		}
+		for _, p := range panes {
+			listedPanes[p.ID] = p
+		}
+		listedAnswered = ans
+	}
 	for _, w := range pending {
 		sp.mu.Lock()
 		createdAt := w.CreatedAt
-		if _, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt); !ok || !w.launchCleanupPending() || w.stopping {
+		if _, ok := sp.workerMatchesGenerationLocked(w.Name, w, createdAt); !ok || !w.cleanupDue() || w.stopping {
 			sp.mu.Unlock()
 			continue
 		}
@@ -280,7 +304,7 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 			continue
 		}
 		var err error
-		keepPane := false
+		keepPane, skip := false, false
 		switch {
 		case snapshot.ShellCleanup == shellCleanupPending && (snapshot.PaneID != "" || snapshot.WorkspaceID != ""):
 			targetPane := cmp.Or(snapshot.PaneID, joinRootPane(snapshot.WorkspaceID))
@@ -292,14 +316,23 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 			}
 		case snapshot.ShellCleanup == shellCleanupPending:
 			err = sp.cleanupOrphanFailedWorkspace(ctx, snapshot)
-		case snapshot.failedPaneHeld():
+		case snapshot.leftoverPane():
+			if snapshot.Status == "gone" {
+				p, ok := listedPanes[snapshot.PaneID]
+				if !listedAnswered[machineOf(snapshot.PaneID)] || (ok && p.Agent != nil) {
+					skip = true // unknown yet, or the agent is back: the tick revives it
+					break
+				}
+				if !ok {
+					keepPane = true // nothing to close; keep the ID for a herdr restore
+					break
+				}
+			}
 			_, err = sp.s.stopWorkerSessionGuarded(ctx, snapshot, func() bool {
 				return sp.workerMatchesGeneration(snapshot.Name, w, createdAt)
 			})
-			// One attempt: a pane it cannot prove idle stays visible in the
-			// sidebar, and an explicit stop still retries the same checks.
-			if err != nil {
-				log.Printf("preserve failed worker pane %s: %v", snapshot.Name, err)
+			if isWorkerPaneInUse(err) {
+				log.Printf("preserve leftover worker pane %s: %v", snapshot.Name, err)
 				err = nil
 				keepPane = true
 			}
@@ -308,6 +341,10 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 		}
 		sp.mu.Lock()
 		w.stopping = false
+		if skip {
+			sp.mu.Unlock()
+			continue
+		}
 		if err != nil {
 			log.Printf("clean up worker launch %s: %v", w.Name, err)
 		} else if cur, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, createdAt); ok {
@@ -315,7 +352,7 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 				cur.PaneID = ""
 				cur.WorkspaceID = ""
 			}
-			if cur.ShellCleanup == shellCleanupPending || (keepPane && cur.failedPaneHeld()) {
+			if cur.ShellCleanup == shellCleanupPending || (keepPane && cur.leftoverPane()) {
 				cur.ShellCleanup = shellCleanupDone
 			}
 			sp.changed()

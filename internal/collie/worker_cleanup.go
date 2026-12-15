@@ -225,6 +225,11 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	id := workerAgentSession(agent)
 	agentName := deref(agent.Name)
 	nameOK := agentName == w.Name || (w.Status == "starting" && agentName == "")
+	if !nameOK && agentName == "" && w.Status == "failed" && w.Session == "" {
+		// A launch that failed on a login or onboarding page never got its
+		// name: its own workspace is the proof the agent belongs to w.
+		nameOK = s.workerOwnsWorkspace(ctx, w, pane) == nil
+	}
 	stopSession := w.StopSession
 	if stopSession == "" {
 		stopSession = w.Session
@@ -301,16 +306,15 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 		p.Scroll == nil || p.Scroll.MaxOffset != 0 || !shellPromptEmpty(screen) {
 		return workerPaneInUse(pane, "窗格缺少原会话，无法确认是空 shell")
 	}
-	info, err := s.herdr.PaneProcessInfo(ctx, pane)
-	if err != nil {
-		return fmt.Errorf("inspect processes in pane %s: %w", pane, err)
+	if err := s.shellOnlyPane(ctx, pane); err != nil {
+		return err
 	}
-	if info.ShellPID == 0 {
-		return workerPaneInUse(pane, "无法确认窗格的 shell 进程")
-	}
-	for _, proc := range info.ForegroundProcesses {
-		if proc.PID != 0 && proc.PID != info.ShellPID {
-			return workerPaneInUse(pane, "窗格存在前台进程")
+	// An ended worker's pane ID may be stale: herdr reuses IDs after a
+	// restart. A running worker's record is current (and a handed-over
+	// worker may live in a human's workspace under another label).
+	if w.Ended {
+		if err := s.workerOwnsWorkspace(ctx, w, pane); err != nil {
+			return err
 		}
 	}
 	if superseded() {
@@ -441,6 +445,18 @@ func (s *Server) closeFailedLaunchShell(ctx context.Context, pane, name string) 
 		p.Scroll == nil || p.Scroll.MaxOffset != 0 {
 		return workerPaneInUse(pane, "启动失败窗格已在使用中")
 	}
+	if err := s.shellOnlyPane(ctx, pane); err != nil {
+		return err
+	}
+	if err := s.workerOwnsWorkspace(ctx, Worker{Name: name}, pane); err != nil {
+		return err
+	}
+	return s.herdr.closeWorkerPane(ctx, pane, name)
+}
+
+// shellOnlyPane: the shell itself holds the terminal and nothing else runs
+// in the foreground.
+func (s *Server) shellOnlyPane(ctx context.Context, pane string) error {
 	info, err := s.herdr.PaneProcessInfo(ctx, pane)
 	if err != nil {
 		return fmt.Errorf("inspect processes in pane %s: %w", pane, err)
@@ -448,12 +464,38 @@ func (s *Server) closeFailedLaunchShell(ctx context.Context, pane, name string) 
 	if info.ShellPID == 0 {
 		return workerPaneInUse(pane, "无法确认窗格的 shell 进程")
 	}
+	if info.ForegroundGroup != nil && *info.ForegroundGroup != info.ShellPID {
+		return workerPaneInUse(pane, "窗格存在前台进程")
+	}
 	for _, proc := range info.ForegroundProcesses {
 		if proc.PID != 0 && proc.PID != info.ShellPID {
 			return workerPaneInUse(pane, "窗格存在前台进程")
 		}
 	}
-	return s.herdr.closeWorkerPane(ctx, pane, name)
+	return nil
+}
+
+// workerOwnsWorkspace: the pane's workspace is still the one Collie opened
+// for w, labeled with its name and holding only this pane. herdr reuses IDs
+// after a restart, and a reused ID must never close a human's terminal.
+func (s *Server) workerOwnsWorkspace(ctx context.Context, w Worker, pane string) error {
+	machine, id := machineOf(pane), workspaceOfPane(pane)
+	wss, answered, err := s.herdr.WorkspacesListed(ctx, machine)
+	if err != nil {
+		return fmt.Errorf("list workspaces for %s: %w", pane, err)
+	}
+	if !answered[machine] {
+		return fmt.Errorf("machine %q did not answer workspace.list", machine)
+	}
+	for _, ws := range wss {
+		if ws.ID == id {
+			if ws.Label != w.Name || ws.PaneCount != 1 {
+				return workerPaneInUse(pane, "窗格所在工作区已不是该 worker 的")
+			}
+			return nil
+		}
+	}
+	return workerPaneInUse(pane, "找不到窗格所在工作区")
 }
 
 func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name string) error {

@@ -84,6 +84,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					}
 				}
 				next.clearResume()
+				next.ShellCleanup = "" // a later exit gets its own leftover cleanup
 				// A completion while the pane was gone belongs to the old turn.
 				if a.CompletionSeq > 0 {
 					next.CompletionSeq = a.CompletionSeq

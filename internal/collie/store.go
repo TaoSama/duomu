@@ -58,7 +58,7 @@ type Worker struct {
 	ReportAt   time.Time  `json:"report_at,omitempty"`
 	Ended        bool      `json:"ended,omitempty"`
 	EndedAt      time.Time `json:"ended_at,omitzero"`
-	ShellCleanup string    `json:"shell_cleanup,omitempty"` // "" | "pending" | "done": deferred guarded cleanup of a retry-failed launch shell
+	ShellCleanup string    `json:"shell_cleanup,omitempty"` // "" | "pending" | "done": guarded cleanup of a failed or exited worker's leftover pane ("done": closed, kept in use, or gone)
 	launching    bool      // the launch has yet to publish or clean up its pane
 	stopping   bool       // pause scheduling until a stop request returns
 	Stopped    bool       `json:"stopped,omitempty"`    // explicitly stopped by the user or Router
