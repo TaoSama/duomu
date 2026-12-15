@@ -86,3 +86,8 @@ test("a late 401 from a previous auth generation cannot show login again", async
   await assert.rejects(api("/api/state"), (err) => err.status === 401);
   assert.equal(auth.loginCalls, 2, "a 401 from the current generation must still open login");
 });
+
+test("a gateway error without status text still says what failed", async () => {
+  const api = loadApi(async () => ({ ...jsonResponse(504, null, "text/html"), json: async () => { throw new SyntaxError("<html>"); } }));
+  await assert.rejects(api("/api/super/aside", { body: {} }), (err) => err.status === 504 && err.message === "HTTP 504");
+});

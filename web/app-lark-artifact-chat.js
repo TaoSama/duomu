@@ -131,7 +131,10 @@
     const linked = msgs.some((msg) => [...msg.querySelectorAll("a[href]")].some((a) => C.isLarkURL(a.getAttribute("href") || "")));
     if (!linked) return;
     stateAsked = true;
-    Promise.resolve(app.fetchExtensions()).catch(() => { stateAsked = false; });
+    // A sign-in prompt resolves the fetch without an answer: ask again after it.
+    Promise.resolve(app.fetchExtensions()).then(
+      () => { if (!reader.extensionKnown()) stateAsked = false; },
+      () => { stateAsked = false; });
   }
 
   const pending = new Set();

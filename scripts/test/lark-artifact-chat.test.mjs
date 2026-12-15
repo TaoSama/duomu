@@ -259,3 +259,27 @@ test("without an answer from the extension, chat cards stay as drawn and ask aga
   await settle();
   assert.equal(asked, 2, "the page asks again by itself after the pause");
 });
+
+test("a sign-in prompt in place of the extension state asks for it again later", async () => {
+  const { surface } = chatSurface([linkCard("https://team.feishu.cn/docx/D1")]);
+  let known = false, asked = 0;
+  const context = vm.createContext({
+    collieLarkCore: loadCore().collieLarkCore, URL, console: { warn() {} }, setTimeout: () => 0,
+    collieLarkReader: { readable: () => false, extensionKnown: () => known, onReadableChange() {}, openLink() {} },
+    document: { addEventListener() {}, querySelectorAll: () => [surface] },
+    MutationObserver: class { observe() {} },
+    requestAnimationFrame: (fn) => fn(),
+  });
+  context.globalThis = context;
+  vm.runInContext(web("app-lark-artifact-chat.js"), context);
+  // A 401 shows the sign-in box and the fetch resolves without an answer.
+  context.collieLarkChat.configure({ fetchExtensions: async () => { asked++; } });
+  await settle();
+  context.collieLarkChat.rescan();
+  await settle();
+  assert.equal(asked, 2, "asked again after signing in");
+  known = true;
+  context.collieLarkChat.rescan();
+  await settle();
+  assert.equal(asked, 2, "a known state is not asked for again");
+});
