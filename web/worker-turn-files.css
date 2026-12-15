@@ -28,13 +28,13 @@
 .worker-turn-failure strong, .worker-turn-failure svg:first-child { color: var(--danger); }
 .worker-turn-failure svg { margin-top: 2px; }
 .worker-turn .tool.err summary::before { background: var(--danger); }
-.thread > .worker-turn-failure + .msg { margin-top: 18px; }
+.thread > .worker-turn-failure + .msg, .thread > .worker-turn-failure + .ext-msg-wrap { margin-top: 18px; }
 
 .thread > .worker-turn-live {
   margin-top: 9px; background: var(--bg-2); color: var(--t-secondary);
   border-radius: calc(8px * var(--round)); font-size: var(--fs-meta);
 }
-.thread > .msg.user + .worker-turn-live { margin-top: 23px; }
+.thread > .msg.user + .worker-turn-live, .thread > .ext-msg-wrap.is-user + .worker-turn-live { margin-top: 23px; }
 .worker-turn-live > summary {
   min-height: 60px; display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
   cursor: pointer; list-style: none; border-radius: inherit;

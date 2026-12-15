@@ -258,19 +258,19 @@ duomuApp.register(function* (shared) {
         const className = m.kind === "user"
           ? `msg user${m.sending ? " sending" : ""}`
           : `msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}`;
-        const useExternalRow = el.id === "x-thread" && !String(shared.extCur || "").startsWith("h:") && typeof shared.extMessageRow === "function";
-        const share = m.kind === "assistant" && typeof shared.nonMainShare === "object" && shared.nonMainShare !== null;
-        const virtualId = share ? (0, shared.nonMainShare.virtualId)(m) : "";
-        const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
-        const shareAction = share && !useExternalRow ? (0, shared.nonMainShare.shareActHTML)(m) : "";
+        const hasNonMain = typeof shared.nonMainShare === "object" && shared.nonMainShare !== null;
+        const actionable = hasNonMain && !m.sending && (m.kind === "user" || m.kind === "assistant") && String(m.text || "").trim().length > 0;
+        const virtualId = actionable ? (0, shared.nonMainShare.virtualId)(m) : "";
         const body = m.kind === "user"
           ? (0, shared.userText)(m.text)
-          : share
-            ? (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: true }) + (shareAction ? `<div class="msg-acts">${shareAction}</div>` : "")
-            : (0, shared.md)(m.text, { session: top, rich: true });
-        html += useExternalRow
-          ? (0, shared.extMessageRow)(m, i, className, body, virtualId)
-          : `<div class="${className}"${dataId}>${body}</div>`;
+          : (0, shared.md)(m.text, { session: top, rich: true, shareBlocks: !!virtualId });
+        if (typeof shared.extMessageRow === "function") {
+          html += (0, shared.extMessageRow)(m, i, className, body, virtualId, { ext: el.id === "x-thread" });
+        } else {
+          const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
+          const shareAction = virtualId && m.kind === "assistant" ? (0, shared.nonMainShare.shareActHTML)(m) : "";
+          html += `<div class="${className}"${dataId}>${body}${shareAction ? `<div class="msg-acts">${shareAction}</div>` : ""}</div>`;
+        }
         cut();
         appendReceipt(i);
         i++;

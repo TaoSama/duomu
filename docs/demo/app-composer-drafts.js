@@ -185,7 +185,7 @@ duomuApp.register(function* (shared) {
 
   const draftFilesDiffer = (before, after) => before.length !== after.length ||
     after.some((f, i) => f.id !== before[i]?.id || f.stamp !== before[i]?.stamp);
-  const sameDraftReply = (a, b) => a?.entry === b?.entry && a?.who === b?.who && a?.text === b?.text;
+  const sameDraftReply = (a, b) => a?.entry === b?.entry && a?.who === b?.who && a?.label === b?.label && a?.text === b?.text;
 
   function bindComposer(form, input, send, machine, onEmpty, slashOf, scope = () => "", onSelect) {
     const drafts = new Map();

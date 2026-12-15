@@ -12,6 +12,9 @@ duomuApp.register(function* (shared) {
     get showThumb() { return showThumb; },
     get seedImage() { return seedImage; },
     get quoteLine() { return quoteLine; },
+    get ICON_QUOTE() { return ICON_QUOTE; },
+    get shareCardAct() { return shareCardAct; },
+    get sideMsgActs() { return sideMsgActs; },
     get talkHTML() { return talkHTML; },
     get copyText() { return copyText; },
   };
@@ -159,6 +162,10 @@ duomuApp.register(function* (shared) {
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
   const ICON_SHARE_CARD = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`;
+  const copyAct = (id) => {
+    const label = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
+    return `<button type="button" data-copy="${(0, shared.esc)(id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${ICON_COPY}</button>`;
+  };
   const pinActBtn = (id, pinned) => {
     const label = pinned ? (globalThis.DuomuI18n?.t("msg.unpin") ?? "取消钉住") : (globalThis.DuomuI18n?.t("msg.pin") ?? "钉住");
     return `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${label}" aria-label="${label}">${shared.ICON_PIN}</button>`;
@@ -166,6 +173,14 @@ duomuApp.register(function* (shared) {
   const replyAct = (e) => {
     const label = globalThis.DuomuI18n?.t("msg.quoteReply") ?? "引用回复";
     return `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="${label}" aria-label="${label}">${ICON_QUOTE}</button>`;
+  };
+  const quoteToMainAct = (id, done = false) => {
+    const label = globalThis.DuomuI18n?.t("msg.quoteToMain") ?? "引用到主会话";
+    const sub = globalThis.DuomuI18n?.t("msg.quoteToMainSub") ?? "在 Duomu 输入框里附上这段";
+    const icon = done ? shared.ico("check") : ICON_QUOTE;
+    const badge = done ? "" : `<span class="re-dest" aria-hidden="true">${shared.ico("arrow-up-right")}</span>`;
+    const tip = `<span class="nav-badge-tip re-dest-tip" role="tooltip"><span class="nav-badge-tip-hover"><strong>${(0, shared.esc)(label)}</strong><span class="tip-sub">${(0, shared.esc)(sub)}</span></span></span>`;
+    return `<button type="button" class="re-btn re-to-main${done ? " done" : ""}" data-quote-main="${(0, shared.esc)(id)}" aria-label="${(0, shared.esc)(label)}">${icon}${badge}<span class="re-dest-label">${(0, shared.esc)(label)}</span>${tip}</button>`;
   };
   const shareCardAct = (e) => {
     const label = globalThis.DuomuI18n?.t("shareCard.btnTitle", null, "生成分享图");
@@ -175,23 +190,25 @@ duomuApp.register(function* (shared) {
     const label = globalThis.DuomuI18n?.t("feedback.title") ?? "反馈问题";
     return `<button type="button" class="feedback-btn" data-feedback-entry="${(0, shared.esc)(e.id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(label)}">${shared.ico("message-square-warning")}</button>`;
   };
-  const msgActs = (e, at, pinned = false) => {
-    const copyLabel = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
-    return e.id ? `<div class="msg-acts">
-      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="${copyLabel}" aria-label="${copyLabel}">${ICON_COPY}</button>
+  const msgActs = (e, at, pinned = false) => (e.id ? `<div class="msg-acts">
+      ${copyAct(e.id)}
       ${replyAct(e)}
       ${pinActBtn(e.id, pinned)}
       ${shareCardAct(e)}
       ${feedbackAct(e)}
-      ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "";
+      ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "");
+  // Side-session messages (worker, external, history) reuse the same buttons without pin.
+  const sideMsgActs = (id, { user = false, at = 0, done = false } = {}) => {
+    if (!id) return "";
+    const time = at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : "";
+    if (user) return `<div class="msg-acts">${time}${copyAct(id)}${quoteToMainAct(id, done)}</div>`;
+    const ref = { id };
+    return `<div class="msg-acts">${copyAct(id)}${quoteToMainAct(id, done)}${shareCardAct(ref)}${feedbackAct(ref)}${time}</div>`;
   };
   // Under your own message, at its right edge.
-  const mineActs = (e, at, pinned = false, selectable = false) => {
-    const copyLabel = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
-    return e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
-      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="${copyLabel}" aria-label="${copyLabel}">${ICON_COPY}</button>
-      ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}</div>` : "";
-  };
+  const mineActs = (e, at, pinned = false, selectable = false) => (e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
+      ${copyAct(e.id)}
+      ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}</div>` : "");
   // What a message answers, as a quiet line above it; attr makes it a link.
   const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(q.who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
   // One of your messages or Duomu's, in the chat or in a run beside it.
@@ -458,28 +475,49 @@ duomuApp.register(function* (shared) {
       await openShareCard(sc, (api) => api.open(sc.dataset.shareCard, msgEl));
       return;
     }
+    const qm = ev.target.closest(".re-to-main[data-quote-main]");
+    if (qm) {
+      ev.preventDefault();
+      const found = shared.nonMainShare?.messageFor?.(qm.dataset.quoteMain, qm);
+      if (found?.msg && typeof shared.quoteMessageToMain === "function") {
+        (0, shared.quoteMessageToMain)(found.msg, found.session, qm, qm.dataset.quoteMain);
+      }
+      return;
+    }
     const pb = ev.target.closest(".pin-btn[data-pin]");
     if (pb) { ev.preventDefault(); (0, shared.togglePin)(pb.dataset.pin); return; }
     const b = ev.target.closest("[data-copy]");
     if (!b) return;
-    const e = (0, shared.chatEntries)().find((x) => x.id === b.dataset.copy);
-    if (!e) return;
+    const copyId = b.dataset.copy;
+    let text = "", richSource = null;
+    if (shared.nonMainShare?.isVirtualId?.(copyId)) {
+      const found = shared.nonMainShare.messageFor?.(copyId, b);
+      if (!found?.msg) return;
+      text = String(found.msg.text || "");
+      if (found.msg.kind === "assistant") {
+        richSource = () => (0, shared.md)(text, { session: true, rich: true });
+      }
+    } else {
+      const e = (0, shared.chatEntries)().find((x) => x.id === copyId);
+      if (!e) return;
+      text = e.text;
+      richSource = () => {
+        const resolveWorkerLinks = (0, shared.chatWorkerLinks)?.();
+        const workers = resolveWorkerLinks ? resolveWorkerLinks(e) : [];
+        return (0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers });
+      };
+    }
     const richClipboard = globalThis.duomuClipboard;
-    if (!richClipboard?.copyRich) {
-      (0, shared.toast)(await copyText(e.text) ? (globalThis.DuomuI18n?.t("common.copied") ?? "已复制") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), "");
+    if (!richClipboard?.copyRich || !richSource) {
+      (0, shared.toast)(await copyText(text) ? (globalThis.DuomuI18n?.t("common.copied") ?? "已复制") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), "");
       return;
     }
     let ok = false;
     try {
-      // Resolve worker mentions the same way the message row does, so the
-      // copied HTML carries the same session links as the visible message.
-      const resolveWorkerLinks = (0, shared.chatWorkerLinks)?.();
-      const workers = resolveWorkerLinks ? resolveWorkerLinks(e) : [];
-      const html = (0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers });
-      ok = await richClipboard.copyRich(e.text, html);
+      ok = await richClipboard.copyRich(text, richSource());
     } catch (err) {
       console.warn("rich message copy failed, falling back to plain text:", err);
-      ok = await copyText(e.text);
+      ok = await copyText(text);
     }
     (0, shared.toast)(ok ? (globalThis.DuomuI18n?.t("common.copied") ?? "已复制") : (globalThis.DuomuI18n?.t("dev.copyFail") ?? "复制失败"), "");
   });
@@ -491,8 +529,8 @@ duomuApp.register(function* (shared) {
     (0, shared.jumpToEntry)(a.dataset.goto);
   });
   function revealMessageActions(msg) {
-    const scroller = msg.closest(".viewer");
-    const actions = scroller && msg.closest(".say, .mine")?.querySelector(".msg-acts");
+    const scroller = msg.closest("#thread") || msg.closest(".viewer");
+    const actions = scroller && msg.closest(".say, .mine, .ext-msg-wrap")?.querySelector(".msg-acts");
     if (!actions) return;
     const boxes = Array.from(actions.children, (el) => el.getBoundingClientRect())
       .filter((box) => box.width && box.height);
@@ -521,9 +559,10 @@ duomuApp.register(function* (shared) {
     const target = e.target;
     if (!target?.closest) return;
     const m = target.closest(":is(#v-duomu, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)")
+      || target.closest(":is(#thread, #x-thread) .ext-msg-wrap.is-user")?.querySelector(":scope > .msg")
       || (0, shared.chatRowMessage)(target);
     if (m && target.closest(shared.MSG_ACTION_IGNORE)) return;
-    for (const x of document.querySelectorAll(":is(#v-duomu, #run-view) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
+    for (const x of document.querySelectorAll(":is(#v-duomu, #run-view, #thread, #x-thread) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
     if (m?.classList.toggle("show-time")) revealMessageActions(m);
   }, true);
   new MutationObserver(() => {

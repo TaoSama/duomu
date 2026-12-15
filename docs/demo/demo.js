@@ -418,10 +418,10 @@
       { kind: "assistant", text: "整理完了：\n\n- 合并了 6 个只加索引的小脚本，删掉 3 个从没在生产跑过的回滚脚本\n- 从空库升级到最新验证通过（41 → 33 个文件）\n- `migrations/README.md` 写了命名规则和怎么加新脚本" },
     ],
     "w5:p1": [
-      { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 collie report。" },
+      { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 collie report。", at: ago(14) },
       { ...tool("Bash", "go test -run TestOrdersPagination -count=50 ./internal/orders", "--- FAIL: 3 of 50"), error: true, tool_failure: "退出码 1" },
       tool("Read", "internal/orders/list.go", "112 lines"),
-      { kind: "assistant", text: "50 次里挂 3 次。测试在同一秒内插入多条订单，而查询只按 `created_at` 排序，同一秒的顺序数据库不保证。加上 `id` 作为第二排序键。" },
+      { kind: "assistant", text: "50 次里挂 3 次。测试在同一秒内插入多条订单，而查询只按 `created_at` 排序，同一秒的顺序数据库不保证。加上 `id` 作为第二排序键。", at: ago(11) },
       { ...tool("Edit", "internal/orders/list.go", "已加上稳定排序"), tool_files: [{
         path: "internal/orders/list.go", added: 1, removed: 1,
         lines: ["@@ -42 +42 @@", "-  ORDER BY created_at DESC", "+  ORDER BY created_at DESC, id DESC"],
@@ -430,17 +430,17 @@
       { ...tool("Bash", "go test -run TestOrdersPagination -count=200 ./internal/orders"), tool_at: Date.now() - 18000 },
     ],
     "w9:p1": [
-      { kind: "user", text: "在 Linux 上跑一遍 e2e 回归，看看暗色模式有没有影响" },
-      { kind: "assistant", text: "先装依赖，再跑全量 e2e。" },
+      { kind: "user", text: "在 Linux 上跑一遍 e2e 回归，看看暗色模式有没有影响", at: ago(25) },
+      { kind: "assistant", text: "先装依赖，再跑全量 e2e。", at: ago(24) },
       tool("Bash", "pnpm install --frozen-lockfile", "Done in 8.2s"),
       tool("Bash", "pnpm test:e2e", "42 passed"),
-      { kind: "assistant", text: "42 个 e2e 用例都过了，暗色模式的改动还没合进来，合并后再跑一次。\n\n| 套件 | 用例 | 结果 |\n|-|-|-|\n| 下单 | 18 | 通过 |\n| 购物车 | 15 | 通过 |\n| 账户 | 9 | 通过 |\n\n报告：https://ci.example.com/shop-web/pipelines/48213/jobs/e2e-linux/artifacts/report/index.html?tab=summary", turn_ms: 281000 },
+      { kind: "assistant", text: "42 个 e2e 用例都过了，暗色模式的改动还没合进来，合并后再跑一次。\n\n| 套件 | 用例 | 结果 |\n|-|-|-|\n| 下单 | 18 | 通过 |\n| 购物车 | 15 | 通过 |\n| 账户 | 9 | 通过 |\n\n报告：https://ci.example.com/shop-web/pipelines/48213/jobs/e2e-linux/artifacts/report/index.html?tab=summary", turn_ms: 281000, at: ago(19) },
     ],
     "w6:p1@macbook": [
-      { kind: "user", text: "[collie] 根据 v1.3..main 的提交写 v1.4 发布说明。完成后 collie report。" },
+      { kind: "user", text: "[collie] 根据 v1.3..main 的提交写 v1.4 发布说明。完成后 collie report。", at: ago(13) },
       tool("Bash", "git log --oneline v1.3..main", "27 commits"),
       tool("Edit", "CHANGELOG.md", "+38"),
-      { kind: "assistant", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项（配置项 `api_url` 改名为 `api_base`；最低 Node 版本升到 22）。" },
+      { kind: "assistant", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项（配置项 `api_url` 改名为 `api_base`；最低 Node 版本升到 22）。", at: ago(6) },
       { kind: "ask", name: "wrap_up", text: "接下来怎么做？", options: ["再检查一遍", "准备发布"], turn_ms: 420000 },
     ],
     "w1:p1": [
@@ -520,11 +520,11 @@
   ];
   if (workerPreview) Object.assign(history[0], { name: endedWorker.name, title: "补齐订单分页回归用例" });
   const extChats = {
-    "h:h1": [{ kind: "user", text: endedWorker.task }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。" }],
-    x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n关键修复：\n\n```go\nquery.Offset((page - 1) * size)\n```\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
-    x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。" }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。" }],
-    "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
-    "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],
+    "h:h1": [{ kind: "user", text: endedWorker.task, at: ago(60 * 23) }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。", at: ago(60 * 20) }],
+    x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。", at: ago(25) }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n关键修复：\n\n```go\nquery.Offset((page - 1) * size)\n```\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布", at: ago(20) }],
+    x3: [{ kind: "user", text: "排查 Redis 连接泄漏，确认根因后修复并跑回归。", at: ago(5) }, { kind: "assistant", text: "已定位到连接池归还路径，正在对照失败请求检查连接生命周期。", at: ago(1) }],
+    "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。", at: ago(75) }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。", at: ago(70) }],
+    "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。", at: ago(60) }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。", at: ago(55) }],
   };
   const railCurrent = (id) => Array.from({ length: 4 }, (_, i) => [
     { kind: "user", text: `${id} 当前提问 ${i + 1}：核对分页、筛选和滚动定位是否保持一致。` },

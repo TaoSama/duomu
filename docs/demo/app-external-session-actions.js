@@ -3,6 +3,8 @@ duomuApp.register(function* (shared) {
   yield {
     get extMessageRow() { return extMessageRow; },
     get quoteSelectionToDuomu() { return quoteSelectionToDuomu; },
+    get quoteMessageToMain() { return quoteMessageToMain; },
+    get isQuotedToMain() { return isQuotedToMain; },
     get completedExternalSessions() { return completedExternalSessions; },
     get notifyExternalCompletions() { return notifyExternalCompletions; },
     get showExternalResult() { return showExternalResult; },
@@ -18,16 +20,29 @@ duomuApp.register(function* (shared) {
     ? (0, shared.markKey)(item.machine || "", item.kind || "", item.session)
     : [item.hub || "", item.machine || "", item.kind || "", item.id].join("|");
 
-  // Selection quotes now live in the floating selection bar; the row only
-  // carries the share-card action.
-  function extMessageRow(msg, index, className, body, virtualId = "") {
+  const QUOTE_DONE_MS = 2200;
+  const quotedDone = new Map(); // virtualId -> timer id
+  const isQuotedToMain = (id) => !!id && quotedDone.has(id);
+
+  // Side-session messages (worker, external, history) share one wrapper and
+  // reuse the main chat's action bar without pin.
+  function extMessageRow(msg, index, className, body, virtualId = "", opts = {}) {
     const user = msg.kind === "user";
-    const share = virtualId && typeof shared.nonMainShare?.shareActHTML === "function"
-      ? (0, shared.nonMainShare.shareActHTML)(msg)
-      : "";
-    const actions = share ? `<div class="msg-acts">${share}</div>` : "";
+    const at = msg.at ? (+new Date(msg.at) || 0) : 0;
+    let actions = "";
+    if (virtualId) {
+      if (typeof shared.sideMsgActs === "function") {
+        actions = (0, shared.sideMsgActs)(virtualId, { user, at, done: isQuotedToMain(virtualId) });
+      } else if (!user && typeof shared.nonMainShare?.shareActHTML === "function") {
+        const share = (0, shared.nonMainShare.shareActHTML)(msg);
+        if (share) actions = `<div class="msg-acts">${share}</div>`;
+      }
+    }
     const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
-    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}" data-x-msg="${index}"${dataId}>${body}</div>${actions}</div>`;
+    const dataExt = opts?.ext === false ? "" : ` data-x-msg="${index}"`;
+    const fullAt = at && typeof shared.fullTime === "function" ? (0, shared.fullTime)(at) : "";
+    const tip = fullAt ? ` title="${(0, shared.esc)(fullAt)}"` : "";
+    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}"${dataExt}${dataId}${tip}>${body}</div>${actions}</div>`;
   }
 
   function cleanWho(raw) {
@@ -97,6 +112,70 @@ duomuApp.register(function* (shared) {
       return sourceWho(name);
     }
     return externalQuoteWho(shared.ext.find((row) => row.id === cur) || { id: cur });
+  }
+  function sessionQuoteSource(session) {
+    return (0, shared.nonMainShare.sessionSourceLabels)(session?.name || "");
+  }
+  function setQuoteDoneVisual(button, done) {
+    if (!button) return;
+    button.classList.toggle("done", done);
+    const svg = button.querySelector(":scope > svg");
+    if (done) {
+      if (svg) svg.outerHTML = (0, shared.ico)("check");
+      button.querySelector(":scope > .re-dest")?.remove();
+    } else {
+      if (svg && shared.ICON_QUOTE) svg.outerHTML = shared.ICON_QUOTE;
+      if (!button.querySelector(":scope > .re-dest")) {
+        const target = button.querySelector(":scope > svg");
+        target?.insertAdjacentHTML("afterend", `<span class="re-dest" aria-hidden="true">${(0, shared.ico)("arrow-up-right")}</span>`);
+      }
+    }
+  }
+  // Keep the quote destination tooltip below the action row unless the bottom
+  // viewport edge leaves too little room, in which case place it beside the
+  // button so it never obscures the message body.
+  function positionQuoteTip(event) {
+    const btn = event.target?.closest?.(".re-to-main");
+    if (!btn || btn.classList.contains("done")) return;
+    const scroller = btn.closest("#thread") || btn.closest(".viewer");
+    const limit = scroller ? Math.min(window.innerHeight || Infinity, scroller.getBoundingClientRect().bottom) : (window.innerHeight || Infinity);
+    const spaceBelow = limit - btn.getBoundingClientRect().bottom;
+    btn.classList.toggle("tip-side", spaceBelow < 72);
+  }
+  document.addEventListener("pointerover", positionQuoteTip);
+  document.addEventListener("focusin", positionQuoteTip);
+  // Action-bar quote on a non-main message: stage it in the main Duomu
+  // composer without leaving the current session, flip the button to a check,
+  // and offer a toast jump.
+  function quoteMessageToMain(msg, session, button, virtualId = "") {
+    const text = String(msg?.text || "").trim();
+    if (!text) return;
+    const { who, label } = sessionQuoteSource(session);
+    (0, shared.setReply)({ who, label, text }, { focus: false });
+    if (virtualId) {
+      clearTimeout(quotedDone.get(virtualId));
+      setQuoteDoneVisual(button, true);
+      const timer = setTimeout(() => {
+        quotedDone.delete(virtualId);
+        const current = document.querySelector?.(`.re-to-main[data-quote-main="${virtualId}"]`) || button;
+        setQuoteDoneVisual(current, false);
+      }, QUOTE_DONE_MS);
+      quotedDone.set(virtualId, timer);
+    }
+    (0, shared.toast)(tx("msg.quotedToMainToast", null, "已引用到主会话"), "", {
+      action: {
+        label: tx("msg.quotedToMainGo", null, "前往 →"),
+        onClick: () => {
+          gotoDuomu();
+          const input = (0, shared.$)("#super-input");
+          if (input) {
+            input.focus({ preventScroll: true });
+            const end = input.value.length;
+            try { input.setSelectionRange?.(end, end); } catch {}
+          }
+        },
+      },
+    });
   }
   // Non-main surfaces carry the selection to the main Duomu composer,
   // naming the session it came from; label prefixes that name (a side chat).

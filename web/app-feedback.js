@@ -20,10 +20,15 @@ duomuApp.register(function* (shared) {
   (0, shared.$)("#feedback-close").innerHTML = shared.ico("x");
   (0, shared.$)("[data-feedback-guard-icon]").innerHTML = shared.ico("shield-check");
 
+  function sessionAnchorLabel(name) {
+    return (0, shared.nonMainShare.sessionSourceLabels)(name).label;
+  }
   function renderAnchor() {
     (0, shared.$)("#feedback-anchor").hidden = !anchor;
     if (!anchor) return;
-    (0, shared.$)("#feedback-anchor-id").textContent = `${(0, shared.tx)("feedback.linked", "关联消息")} #${anchor.id}`;
+    (0, shared.$)("#feedback-anchor-id").textContent = anchor.session
+      ? sessionAnchorLabel(anchor.session.name)
+      : `${(0, shared.tx)("feedback.linked", "关联消息")} #${anchor.id}`;
     (0, shared.$)("#feedback-anchor-text").textContent = anchor.summary;
   }
   function syncToggle() {
@@ -75,10 +80,28 @@ duomuApp.register(function* (shared) {
     fileInput.value = "";
     renderAttachment();
   }
-  function openFeedback(entryID = "", messageText = "") {
-    const entry = entryID ? (0, shared.chatEntries)().find((item) => item.id === entryID) : null;
-    const summary = (0, shared.plainLine)(entry?.text || messageText).slice(0, 240);
-    anchor = entryID ? { id: entryID, summary } : null;
+  function openFeedback(entryID = "", messageText = "", triggerEl = null) {
+    if (entryID && shared.nonMainShare?.isVirtualId?.(entryID)) {
+      const found = shared.nonMainShare.messageFor?.(entryID, triggerEl);
+      const summary = (0, shared.plainLine)(found?.msg?.text || messageText).slice(0, 240);
+      anchor = {
+        id: "",
+        summary,
+        session: {
+          kind: found?.session?.kind || "",
+          id: found?.session?.id || "",
+          name: found?.session?.name || "",
+          machine: found?.session?.machine || "",
+          index: found?.index || 0,
+          role: found?.msg?.kind === "user" ? "user" : "assistant",
+          summary,
+        },
+      };
+    } else {
+      const entry = entryID ? (0, shared.chatEntries)().find((item) => item.id === entryID) : null;
+      const summary = (0, shared.plainLine)(entry?.text || messageText).slice(0, 240);
+      anchor = entryID ? { id: entryID, summary } : null;
+    }
     renderAnchor();
     syncDiagnostics();
     (0, shared.$)("#feedback-error").hidden = true;
@@ -93,7 +116,8 @@ duomuApp.register(function* (shared) {
     const message = event.target.closest("[data-feedback-entry]");
     if (message) {
       event.preventDefault();
-      openFeedback(message.dataset.feedbackEntry, message.closest(".msg")?.innerText || "");
+      const msgEl = message.closest(".msg") || message.closest(".ext-msg-wrap")?.querySelector(".msg");
+      openFeedback(message.dataset.feedbackEntry, msgEl?.innerText || "", message);
       return;
     }
     if (event.target.closest("[data-feedback-open]")) {
@@ -153,6 +177,7 @@ duomuApp.register(function* (shared) {
         body: {
           description: text,
           entry: anchor?.id || "",
+          ...(anchor?.session ? { session: anchor.session } : {}),
           screenshot: screenshot.path,
           screenshot_machine: screenshot.machine,
           client_id: feedbackClientID,

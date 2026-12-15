@@ -51,9 +51,16 @@ function fixture({ realI18n = false, lang = "zh-CN" } = {}) {
     plainLine: (value) => String(value || "").replace(/\n/g, " ").trim(),
     esc: (value) => String(value).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]),
     ico: (name) => `<i>${name}</i>`,
-    nonMainShare: { shareActHTML: (msg) => `<button type="button" class="share-card-btn" data-share-card="nm:7">${msg.text}</button>` },
+    ICON_QUOTE: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3"/></svg>`,
+    nonMainShare: {
+      shareActHTML: (msg) => `<button type="button" class="share-card-btn" data-share-card="nm:7">${msg.text}</button>`,
+    },
+    sideMsgActs: (id, { user, at, done } = {}) => user
+      ? `<div class="msg-acts">${at ? `<span class="t">22:31</span>` : ""}<button data-copy="${id}"></button><button class="re-btn re-to-main${done ? " done" : ""}" data-quote-main="${id}"></button></div>`
+      : `<div class="msg-acts"><button data-copy="${id}"></button><button class="re-btn re-to-main${done ? " done" : ""}" data-quote-main="${id}"></button><button type="button" class="share-card-btn" data-share-card="${id}"></button><button class="feedback-btn" data-feedback-entry="${id}"></button>${at ? `<span class="t">22:38</span>` : ""}</div>`,
+    fullTime: (at) => (at ? "2026-12-15 22:38" : ""),
     toast: (msg, kind, options) => toasts.push({ msg, kind, options }),
-    setReply: (value) => { reply = value; },
+    setReply: (value, opts) => { reply = { ...value, _opts: opts }; },
     replayClass: (el, name) => el.classList.add(name),
     route() {
       if (location.hash === "#/collie") { shared.view = "collie"; shared.extCur = null; return; }
@@ -73,6 +80,7 @@ function fixture({ realI18n = false, lang = "zh-CN" } = {}) {
     } },
   });
   if (realI18n) installRealI18n(context, lang);
+  vm.runInContext(readFileSync(new URL("app-share-nonmain.js", webRoot), "utf8"), context, { filename: "app-share-nonmain.js" });
   vm.runInContext(source, context);
   return {
     shared, item, pane, location, toasts, listeners,
@@ -83,30 +91,92 @@ function fixture({ realI18n = false, lang = "zh-CN" } = {}) {
 
 function classList() {
   const values = new Set();
-  return { add: (name) => values.add(name), remove: (name) => values.delete(name), contains: (name) => values.has(name) };
+  return {
+    add: (name) => values.add(name),
+    remove: (name) => values.delete(name),
+    toggle: (name, force) => (force === undefined ? (values.has(name) ? (values.delete(name), false) : (values.add(name), true)) : (force ? (values.add(name), true) : (values.delete(name), false))),
+    contains: (name) => values.has(name),
+  };
 }
 
-test("external rows no longer render the legacy copy-quote pill", () => {
+test("user rows render time, copy and quote-to-main without legacy copy-quote pill or pin", () => {
   const f = fixture();
-  const html = f.shared.extMessageRow({ kind: "user", text: "正文" }, 3, "msg user", "正文");
+  const html = f.shared.extMessageRow({ kind: "user", text: "正文", at: "2026-12-15T14:31:00Z" }, 3, "msg user", "正文", "nm:6");
   assert.match(html, /ext-msg-wrap is-user/);
   assert.match(html, /data-x-msg="3"/);
-  assert.doesNotMatch(html, /msg-acts|data-x-copy-quote|复制引用/);
+  assert.match(html, /data-copy="nm:6"/);
+  assert.match(html, /data-quote-main="nm:6"/);
+  assert.match(html, /<span class="t">/);
+  assert.doesNotMatch(html, /data-pin|data-x-copy-quote|msg-act-pill|复制引用/);
 });
 
-test("assistant rows keep only the share action in one row", () => {
+test("assistant rows render copy, quote-to-main, share, feedback and time in one row", () => {
   const f = fixture();
-  const html = f.shared.extMessageRow({ kind: "assistant", text: "正文" }, 3, "msg assistant", "正文", "nm:7");
+  const html = f.shared.extMessageRow({ kind: "assistant", text: "正文", at: "2026-12-15T14:38:00Z" }, 3, "msg assistant", "正文", "nm:7");
   assert.equal((html.match(/<div class="msg-acts">/g) || []).length, 1);
+  assert.match(html, /data-copy="nm:7"/);
+  assert.match(html, /data-quote-main="nm:7"/);
   assert.match(html, /data-share-card="nm:7"/);
-  assert.doesNotMatch(html, /data-x-copy-quote|msg-act-pill/);
+  assert.match(html, /data-feedback-entry="nm:7"/);
+  assert.match(html, /<span class="t">/);
+  assert.doesNotMatch(html, /data-pin|data-x-copy-quote|msg-act-pill|复制引用/);
 });
 
-test("rows without a share id render no action row", () => {
+test("rows without a virtual id render no action row", () => {
   const f = fixture();
   const html = f.shared.extMessageRow({ kind: "assistant", text: " \n" }, 4, "msg assistant", "");
   assert.match(html, /ext-msg-wrap/);
   assert.doesNotMatch(html, /msg-acts|data-x-copy-quote/);
+});
+
+test("quoteMessageToMain stages a source-labeled main draft without leaving the session and offers a toast jump", () => {
+  const f = fixture();
+  f.shared.view = "pane";
+  f.location.hash = "#/p/p1";
+  const btn = {
+    classes: classList(),
+    get classList() { return this.classes; },
+    querySelector: () => null,
+  };
+  f.shared.quoteMessageToMain(
+    { kind: "assistant", text: "CHANGELOG 已更新" },
+    { kind: "pane", id: "p1", name: "release-notes", machine: "macbook" },
+    btn,
+    "nm:9",
+  );
+  // Stays in current session (does NOT auto-jump)
+  assert.equal(f.location.hash, "#/p/p1");
+  assert.equal(f.shared.view, "pane");
+  // Main composer draft receives source label + quote who without stealing focus
+  assert.equal(f.reply().label, "来自 release-notes 会话");
+  assert.equal(f.reply().who, "release-notes 会话");
+  assert.equal(f.reply().text, "CHANGELOG 已更新");
+  assert.equal(f.reply()._opts.focus, false);
+  // Button turns into done state and resets after timer
+  assert.equal(f.shared.isQuotedToMain("nm:9"), true);
+  assert.equal(btn.classes.contains("done"), true);
+  // Toast offers jump action to main chat
+  assert.equal(f.toasts.length, 1);
+  assert.equal(f.toasts[0].msg, "已引用到主会话");
+  assert.equal(f.toasts[0].options.action.label, "前往 →");
+  f.toasts[0].options.action.onClick();
+  assert.equal(f.location.hash, "#/collie");
+  assert.equal(f.shared.view, "collie");
+  f.runTimers();
+  assert.equal(f.shared.isQuotedToMain("nm:9"), false);
+  assert.equal(btn.classes.contains("done"), false);
+});
+
+test("quoteMessageToMain avoids duplicating the 会话 suffix for ended history sessions", () => {
+  const f = fixture();
+  f.shared.quoteMessageToMain(
+    { kind: "assistant", text: "回归通过" },
+    { kind: "history", id: "h1", name: "已结束的会话", machine: "" },
+    null,
+    "nm:10",
+  );
+  assert.equal(f.reply().label, "来自 已结束的会话");
+  assert.equal(f.reply().who, "已结束的会话");
 });
 
 test("a pane selection is carried to the Duomu composer under its session name", () => {

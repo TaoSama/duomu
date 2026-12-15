@@ -61,6 +61,35 @@ test("message feedback follows share-image and precedes the timestamp", () => {
   assert.match(html, /\[message-square-warning\]/);
 });
 
+test("side-session action rows reuse copy, quote-to-main, share, feedback and time without pin", () => {
+  const app = readAppSource();
+  const start = app.indexOf("  const ICON_COPY");
+  const end = app.indexOf("  // What a message answers", start);
+  assert.ok(start >= 0 && end > start);
+  const context = {
+    esc: String, sepTime: () => "22:38", ico: (name) => `[${name}]`, ICON_PIN: "[pin]",
+    CollieI18n: { t: (_key, _p, fb) => fb || _key },
+  };
+  const { assistantHTML, userHTML } = vm.runInNewContext(
+    app.slice(start, end) + '\n({ assistantHTML: sideMsgActs("nm:7", { user: false, at: 1765809480000, done: false }), userHTML: sideMsgActs("nm:6", { user: true, at: 1765809480000, done: true }) })',
+    context,
+  );
+  const assistantMarkers = ["data-copy=", "data-quote-main=", "re-dest", "nav-badge-tip", "data-share-card=", "data-feedback-entry=", '<span class="t">'];
+  const assistantPos = assistantMarkers.map((m) => assistantHTML.indexOf(m));
+  assert.ok(assistantPos.every((p) => p >= 0), assistantHTML);
+  assert.deepEqual(assistantPos, [...assistantPos].sort((a, b) => a - b));
+  assert.doesNotMatch(assistantHTML, /data-pin=/);
+  assert.match(assistantHTML, /\[arrow-up-right\]/);
+  assert.match(assistantHTML, /\[message-square-warning\]/);
+
+  const userMarkers = ['<span class="t">', "data-copy=", "data-quote-main="];
+  const userPos = userMarkers.map((m) => userHTML.indexOf(m));
+  assert.ok(userPos.every((p) => p >= 0), userHTML);
+  assert.deepEqual(userPos, [...userPos].sort((a, b) => a - b));
+  assert.doesNotMatch(userHTML, /data-pin=|data-share-card=|data-feedback-entry=/);
+  assert.match(userHTML, /\[check\]/);
+});
+
 test("diagnostics uses a closed whitelist, bounded workers, and no route query", () => {
   const { diagnostics } = diagnosticsEnvironment();
   for (let i = 0; i < 7; i++) diagnostics.recordAPI(`/api/example?token=secret-${i}`, "post", 500 + i, 12.4);

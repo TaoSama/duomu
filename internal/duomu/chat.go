@@ -38,6 +38,7 @@ type Message struct {
 	ToolRunning bool         `json:"tool_running,omitempty"`
 	ToolStep    int          `json:"tool_step,omitempty"`
 	TurnFiles   *turnSummary `json:"turn_files,omitempty"`
+	LoggedAt    int64        `json:"at,omitempty"` // unix ms when the message was logged, if known
 	toolEvent   bool
 	turnFiles   []*TurnFile
 	at          int64 // where in the log its line starts
@@ -345,7 +346,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		if kind != "human" || strings.TrimSpace(text) == "" || noise(text) {
 			return false
 		}
-		t.add(&Message{Kind: "user", Text: strings.TrimSpace(text)})
+		t.add(&Message{Kind: "user", Text: strings.TrimSpace(text), LoggedAt: timestampMillis(e.Timestamp)})
 		t.lastID = ""
 		return true
 	}
@@ -354,7 +355,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 	}
 	if e.Type == "user" && e.IsCompactSummary {
 		if text := unwrapPastedContent(textOf(e.Message.Content)); !noise(text) {
-			return t.addClaudeUser(text, true)
+			return t.addClaudeUser(text, true, timestampMillis(e.Timestamp))
 		}
 		return false
 	}
@@ -367,7 +368,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		if body == "" {
 			return false
 		}
-		t.add(&Message{Kind: "user", Text: body})
+		t.add(&Message{Kind: "user", Text: body, LoggedAt: timestampMillis(e.Timestamp)})
 		t.lastID = ""
 		return true
 	}
@@ -382,7 +383,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 			if noise(s) {
 				return false
 			}
-			return t.addClaudeUser(s, false)
+			return t.addClaudeUser(s, false, timestampMillis(e.Timestamp))
 		}
 		var blocks []struct {
 			Type      string          `json:"type"`
@@ -412,7 +413,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 			}
 		}
 		if len(text) > 0 {
-			return t.addClaudeUser(strings.Join(text, "\n"), false)
+			return t.addClaudeUser(strings.Join(text, "\n"), false, timestampMillis(e.Timestamp))
 		}
 		return changed
 	case "assistant":
@@ -425,6 +426,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 		}
 		json.Unmarshal(e.Message.Content, &blocks)
 		changed := false
+		msgTime := timestampMillis(e.Timestamp)
 		for _, b := range blocks {
 			switch b.Type {
 			case "text":
@@ -434,8 +436,11 @@ func (t *transcript) claudeLine(line []byte) bool {
 				// Claude Code streams one API message as several entries; merge them.
 				if n := len(t.msgs); n > 0 && t.lastID == e.Message.ID && t.msgs[n-1].Kind == "assistant" {
 					t.msgs[n-1].Text += "\n\n" + b.Text
+					if t.msgs[n-1].LoggedAt == 0 {
+						t.msgs[n-1].LoggedAt = msgTime
+					}
 				} else {
-					t.add(&Message{Kind: "assistant", Text: b.Text})
+					t.add(&Message{Kind: "assistant", Text: b.Text, LoggedAt: msgTime})
 				}
 				changed = true
 			case "tool_use":
@@ -460,11 +465,11 @@ func (t *transcript) claudeLine(line []byte) bool {
 	return false
 }
 
-func (t *transcript) addClaudeUser(text string, markedCompact bool) bool {
+func (t *transcript) addClaudeUser(text string, markedCompact bool, msgTime int64) bool {
 	if markedCompact || isClaudeCompactContinuation(text) {
-		t.add(&Message{Kind: "compaction", Text: strings.TrimSpace(text), compact: true})
+		t.add(&Message{Kind: "compaction", Text: strings.TrimSpace(text), LoggedAt: msgTime, compact: true})
 	} else {
-		t.add(&Message{Kind: "user", Text: text})
+		t.add(&Message{Kind: "user", Text: text, LoggedAt: msgTime})
 	}
 	t.lastID = ""
 	return true
@@ -530,7 +535,7 @@ func (t *transcript) codexLine(line []byte) bool {
 		if e.Metadata.CompactionOutput {
 			kind = "compaction"
 		}
-		t.add(&Message{Kind: kind, Text: strings.Join(parts, "\n\n"), compact: e.Metadata.CompactionOutput})
+		t.add(&Message{Kind: kind, Text: strings.Join(parts, "\n\n"), LoggedAt: timestampMillis(e.Timestamp), compact: e.Metadata.CompactionOutput})
 		return true
 	case "function_call", "custom_tool_call", "local_shell_call":
 		args := p.Arguments
@@ -682,13 +687,13 @@ func (t *transcript) agyLine(line []byte) bool {
 		if strings.TrimSpace(text) == "" {
 			return false
 		}
-		t.add(&Message{Kind: "user", Text: text})
+		t.add(&Message{Kind: "user", Text: text, LoggedAt: timestampMillis(e.CreatedAt)})
 		t.asked = agyTime(e.CreatedAt)
 		return true
 	case "PLANNER_RESPONSE":
 		changed := false
 		if strings.TrimSpace(e.Content) != "" {
-			t.add(&Message{Kind: "assistant", Text: e.Content})
+			t.add(&Message{Kind: "assistant", Text: e.Content, LoggedAt: timestampMillis(e.CreatedAt)})
 			changed = true
 			// An answer that calls no tools ends the turn.
 			if len(e.ToolCalls) == 0 {

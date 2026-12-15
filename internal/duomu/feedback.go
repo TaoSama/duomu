@@ -42,13 +42,24 @@ type feedbackDiagnostics struct {
 	Errors      []string `json:"errors"`
 }
 
+type feedbackSessionAnchor struct {
+	Kind    string `json:"kind,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Machine string `json:"machine,omitempty"`
+	Index   int    `json:"index,omitempty"`
+	Role    string `json:"role,omitempty"`
+	Summary string `json:"summary,omitempty"`
+}
+
 type feedbackRequest struct {
-	Description       string               `json:"description"`
-	Entry             string               `json:"entry"`
-	Screenshot        string               `json:"screenshot"`
-	ScreenshotMachine string               `json:"screenshot_machine"`
-	ClientID          string               `json:"client_id"`
-	Diagnostics       *feedbackDiagnostics `json:"diagnostics"`
+	Description       string                 `json:"description"`
+	Entry             string                 `json:"entry"`
+	Session           *feedbackSessionAnchor `json:"session,omitempty"`
+	Screenshot        string                 `json:"screenshot"`
+	ScreenshotMachine string                 `json:"screenshot_machine"`
+	ClientID          string                 `json:"client_id"`
+	Diagnostics       *feedbackDiagnostics   `json:"diagnostics"`
 }
 
 // feedbackText is the second redaction boundary for automatic metadata. The
@@ -90,6 +101,36 @@ func feedbackNote(body feedbackRequest) string {
 - 目标仓库：` + feedbackRepository + "\n")
 	if body.Entry != "" {
 		b.WriteString("- 关联消息：#" + body.Entry + "（引用原文已随这条回复附上）\n")
+	} else if sa := body.Session; sa != nil {
+		name := feedbackText(sa.Name, 120)
+		label := "来自其他会话"
+		if name != "" {
+			label = "来自 " + name
+		}
+		var meta []string
+		if kind := feedbackText(sa.Kind, 20); kind != "" {
+			meta = append(meta, kind)
+		}
+		if id := feedbackText(sa.ID, 120); id != "" {
+			meta = append(meta, id)
+		}
+		if machine := feedbackText(sa.Machine, 80); machine != "" {
+			meta = append(meta, "电脑 "+machine)
+		}
+		if sa.Index > 0 {
+			meta = append(meta, fmt.Sprintf("第 %d 条", sa.Index))
+		}
+		if role := feedbackText(sa.Role, 20); role != "" {
+			meta = append(meta, role)
+		}
+		if len(meta) > 0 {
+			b.WriteString("- 关联会话消息：" + label + "（" + strings.Join(meta, " · ") + "）\n")
+		} else {
+			b.WriteString("- 关联会话消息：" + label + "\n")
+		}
+		if summary := feedbackText(sa.Summary, 300); summary != "" {
+			b.WriteString("- 关联消息摘要：" + summary + "\n")
+		}
 	}
 	b.WriteString("- 问题描述：\n" + body.Description + "\n")
 	if body.Screenshot != "" {
@@ -145,6 +186,33 @@ func (s *Server) superFeedback(w http.ResponseWriter, r *http.Request) {
 	if body.Entry != "" && !feedbackEntryID.MatchString(body.Entry) {
 		writeJSON(w, 400, map[string]any{"error": "invalid feedback entry"})
 		return
+	}
+	if sa := body.Session; sa != nil {
+		sa.Kind = strings.TrimSpace(sa.Kind)
+		sa.Role = strings.TrimSpace(sa.Role)
+		sa.ID = strings.TrimSpace(sa.ID)
+		sa.Name = strings.TrimSpace(sa.Name)
+		sa.Machine = strings.TrimSpace(sa.Machine)
+		sa.Summary = strings.TrimSpace(sa.Summary)
+		switch sa.Kind {
+		case "", "pane", "external", "history":
+		default:
+			writeJSON(w, 400, map[string]any{"error": "invalid feedback session"})
+			return
+		}
+		switch sa.Role {
+		case "", "user", "assistant":
+		default:
+			writeJSON(w, 400, map[string]any{"error": "invalid feedback session"})
+			return
+		}
+		if sa.Index < 0 {
+			writeJSON(w, 400, map[string]any{"error": "invalid feedback session"})
+			return
+		}
+		if sa.Kind == "" && sa.ID == "" && sa.Name == "" && sa.Summary == "" {
+			body.Session = nil
+		}
 	}
 	body.Screenshot = strings.TrimSpace(body.Screenshot)
 	if body.Screenshot != "" && !validFeedbackScreenshot(body.Screenshot) {

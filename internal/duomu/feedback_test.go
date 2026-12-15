@@ -213,3 +213,70 @@ func TestFeedbackTextRedactsCredentialsAndBoundsInput(t *testing.T) {
 		t.Fatalf("feedback text was not clipped at the rune limit: %q (%d runes)", got, utf8.RuneCountInString(got))
 	}
 }
+
+func TestSuperFeedbackSessionAnchorAndValidation(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	rec := call("POST", "/api/super/feedback", map[string]any{
+		"description": "worker 消息导出图片缺标题",
+		"session": map[string]any{
+			"kind":    "pane",
+			"id":      "w6:p1@macbook",
+			"name":    "release-notes",
+			"machine": "macbook",
+			"index":   2,
+			"role":    "assistant",
+			"summary": "CHANGELOG 已更新 Bearer secret-token-123",
+		},
+	})
+	if rec.Code != 200 {
+		t.Fatalf("session feedback status=%d body=%s", rec.Code, rec.Body)
+	}
+	trigger := sp.st.Triggers[len(sp.st.Triggers)-1]
+	for _, want := range []string{
+		"来自 release-notes",
+		"pane · w6:p1@macbook · 电脑 macbook · 第 2 条 · assistant",
+		"CHANGELOG 已更新",
+		"Bearer [REDACTED]",
+	} {
+		if !strings.Contains(trigger.PromptNote, want) {
+			t.Errorf("session PromptNote missing %q:\n%s", want, trigger.PromptNote)
+		}
+	}
+	if strings.Contains(trigger.PromptNote, "secret-token-123") {
+		t.Errorf("session feedback leaked secret:\n%s", trigger.PromptNote)
+	}
+	for _, bad := range []map[string]any{
+		{"description": "bad kind", "session": map[string]any{"kind": "unknown"}},
+		{"description": "bad role", "session": map[string]any{"role": "system"}},
+		{"description": "bad index", "session": map[string]any{"index": -1}},
+	} {
+		if badRec := call("POST", "/api/super/feedback", bad); badRec.Code != 400 {
+			t.Fatalf("expected 400 for %v, got %d %s", bad, badRec.Code, badRec.Body)
+		}
+	}
+}
+
+func TestTranscriptMessageTimestamps(t *testing.T) {
+	claude := &transcript{format: "claude"}
+	claude.line([]byte(`{"type":"user","timestamp":"2026-12-15T14:31:00.000Z","message":{"content":"hello claude"}}`))
+	claude.line([]byte(`{"type":"assistant","timestamp":"2026-12-15T14:38:00.000Z","message":{"id":"m1","content":[{"type":"text","text":"hi there"}]}}`))
+	if len(claude.msgs) != 2 || claude.msgs[0].LoggedAt == 0 || claude.msgs[1].LoggedAt == 0 {
+		t.Fatalf("claude timestamps missing: %+v", claude.msgs)
+	}
+	codex := &transcript{format: "codex"}
+	codex.line([]byte(`{"type":"response_item","timestamp":"2026-12-15T14:32:00.000Z","payload":{"type":"message","role":"user","content":[{"text":"hello codex"}]}}`))
+	codex.line([]byte(`{"type":"response_item","timestamp":"2026-12-15T14:39:00.000Z","payload":{"type":"message","role":"assistant","content":[{"text":"done"}]}}`))
+	if len(codex.msgs) != 2 || codex.msgs[0].LoggedAt == 0 || codex.msgs[1].LoggedAt == 0 {
+		t.Fatalf("codex timestamps missing: %+v", codex.msgs)
+	}
+	agy := &transcript{format: "agy"}
+	agy.line([]byte(`{"type":"USER_INPUT","created_at":"2026-12-15T14:33:00.000Z","content":"hello agy"}`))
+	agy.line([]byte(`{"type":"PLANNER_RESPONSE","created_at":"2026-12-15T14:40:00.000Z","content":"reply"}`))
+	if len(agy.msgs) != 2 || agy.msgs[0].LoggedAt == 0 || agy.msgs[1].LoggedAt == 0 {
+		t.Fatalf("agy timestamps missing: %+v", agy.msgs)
+	}
+	raw, err := json.Marshal(claude.msgs[1])
+	if err != nil || !strings.Contains(string(raw), `"at":`) {
+		t.Fatalf("serialized message missing at field: %s (%v)", raw, err)
+	}
+}

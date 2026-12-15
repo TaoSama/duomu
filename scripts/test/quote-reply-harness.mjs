@@ -168,7 +168,7 @@ export function createHarness() {
   const doc = {
     elementFromPoint: () => hitTarget,
     querySelectorAll(sel) {
-      assert.equal(sel, ":is(#v-duomu, #run-view) .msg.show-time");
+      assert.equal(sel, ":is(#v-duomu, #run-view, #thread, #x-thread) .msg.show-time");
       return messages.filter((msg) => msg.classList.contains("show-time"));
     },
     addEventListener(type, cb, options) {

@@ -86,7 +86,7 @@
 .compaction > summary { justify-content: center; margin-inline: 0; color: var(--t-meta); -webkit-user-select: none; user-select: none; }
 .compaction > .turn-body { max-height: min(calc(var(--vh) * .46), 380px); overflow: auto; overscroll-behavior: contain; }
 .turn-body { display: flex; flex-direction: column; padding: 14px 0 4px; }
-.thread > .turn + .msg { margin-top: 14px; }
+.thread > .turn + .msg, .thread > .turn + .ext-msg-wrap { margin-top: 14px; }
 
 /* sidebar groups per computer */
 .group h2 .dot { width: 6px; height: 6px; margin-right: 6px; vertical-align: 1px; }

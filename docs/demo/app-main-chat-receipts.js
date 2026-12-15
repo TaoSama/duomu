@@ -33,7 +33,7 @@ duomuApp.register(function* (shared) {
     const reply = draft?.reply;
     box.hidden = !reply;
     if (reply) {
-      (0, shared.$)(".re-who", box).textContent = reply.who || "Duomu";
+      (0, shared.$)(".re-who", box).textContent = reply.label || reply.who || "Duomu";
       (0, shared.$)(".re-t", box).textContent = reLine(reply.text);
     }
   };
@@ -51,18 +51,19 @@ duomuApp.register(function* (shared) {
     const end = input.value.length;
     try { input.setSelectionRange?.(end, end); } catch {}
   };
-  const setReply = (e) => {
+  const setReply = (e, { focus = true } = {}) => {
     if (e && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) shared.optCompose.unlink("quote");
     const draft = superDraft();
     draft.reply = e ? {
       entry: e.id || e.entry || "",
       who: e.who || (e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu"),
+      ...(e.label ? { label: e.label } : {}),
       text: e.text,
       ...(e.topic ? { topic: e.topic } : {}),
     } : null;
     drawReply(draft);
     (0, shared.$)("#super-composer")._saveDraft();
-    if (e) focusComposerInput((0, shared.$)("#super-input"));
+    if (e && focus) focusComposerInput((0, shared.$)("#super-input"));
   };
   const setComposerReply = (formSel, boxSel, inputSel, q) => {
     if (q && formSel === "#run-composer" && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("run")) shared.optCompose.unlink("quote");
