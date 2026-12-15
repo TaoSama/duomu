@@ -301,6 +301,7 @@ duomuApp.register(function* (shared) {
       el.innerHTML = sig;
     }
     el._blocks = blocks; el._last = el.lastElementChild;
+    if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(el, { msgs, shift });
     if (worker) syncWorkerStep(el.querySelector(".worker-turn-live"), el._workerLive);
     if (rest && !rest.atBottom) {
       (0, shared.restoreSimpleScroll)((0, shared.scroller)(el), rest);

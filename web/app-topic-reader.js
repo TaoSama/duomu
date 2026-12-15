@@ -149,7 +149,10 @@ duomuApp.register(function* (shared) {
       readerShut = -1;
     }
     readerIdx = history.state?.readerStart ?? shared.navCur;
-    if (!sameReader(req, reading) && typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
+    if (!sameReader(req, reading)) {
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
+      if (typeof shared.clearExpandedMsgActs === "function") (0, shared.clearExpandedMsgActs)("run-thread");
+    }
     if (reading?.kind === "topic") $("#run-composer")?._saveDraft?.();
     lender.yieldRun(); clearTimeout(readerTimer); reading = req;
     const isTopic = req.kind === "topic";
@@ -195,6 +198,7 @@ duomuApp.register(function* (shared) {
   }
   function closeReader(handover = false) {
     if (!reading) return;
+    if (typeof shared.clearExpandedMsgActs === "function") (0, shared.clearExpandedMsgActs)("run-thread");
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
     if (reading.kind === "topic") $("#run-composer")?._saveDraft?.();
     reading = null; readerEntries = []; readerBase = []; readerLoaded = ""; readerSig = "";
@@ -260,7 +264,10 @@ duomuApp.register(function* (shared) {
     if (html !== readerSig) {
       readerSig = html;
       if (typeof shared.replaceThreadPreservingOptWrite === "function") shared.replaceThreadPreservingOptWrite(runBox, html, "run");
-      else window.duomuRichText.replaceThread(runBox, html);
+      else {
+        window.duomuRichText.replaceThread(runBox, html);
+        if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(runBox);
+      }
     }
     if (t.scheduled) {
       if (scrollBottom) runBody.scrollTop = 0;

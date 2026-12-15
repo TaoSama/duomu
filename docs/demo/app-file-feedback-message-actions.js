@@ -17,6 +17,8 @@ duomuApp.register(function* (shared) {
     get sideMsgActs() { return sideMsgActs; },
     get talkHTML() { return talkHTML; },
     get copyText() { return copyText; },
+    get syncExpandedMsgActs() { return syncExpandedMsgActs; },
+    get clearExpandedMsgActs() { return clearExpandedMsgActs; },
   };
 
   function updateFeedbackVersion(file, latest) {
@@ -552,6 +554,123 @@ duomuApp.register(function* (shared) {
     (0, shared.markProgrammaticScroll)();
     scroller.scrollTop += delta;
   }
+  // Persist the mobile tap-to-reveal (.show-time) target across DOM re-renders
+  // in main chat, reply/topic drawers, and non-main sessions until the user
+  // taps elsewhere, taps another message, closes the drawer, or switches session.
+  let expandedMsg = null;
+  function msgThreadEl(msg) {
+    return msg?.closest?.("#super-thread, #run-thread, #thread, #x-thread") || null;
+  }
+  function threadSessionKey(threadId) {
+    if (threadId === "thread") return "p:" + (typeof shared.current !== "undefined" ? (shared.current || "") : "");
+    if (threadId === "x-thread") return "x:" + (typeof shared.extCur !== "undefined" ? (shared.extCur || "") : "");
+    return "";
+  }
+  function captureExpandedMsg(msg) {
+    const thread = msgThreadEl(msg);
+    const threadId = thread?.id || "";
+    const id = msg?.dataset?.id || "";
+    if (!threadId || !id) return null;
+    const state = {
+      threadId,
+      id,
+      sessionKey: threadSessionKey(threadId),
+      msgIndex: -1,
+      kind: "",
+      text: "",
+      at: "",
+    };
+    if (threadId === "thread" || threadId === "x-thread") {
+      const msgs = thread._renderedMsgs;
+      if (Array.isArray(msgs)) {
+        let idx = -1;
+        if (msg.dataset.xMsg != null && msg.dataset.xMsg !== "") {
+          const parsed = Number(msg.dataset.xMsg);
+          if (Number.isInteger(parsed) && parsed >= 0 && parsed < msgs.length) idx = parsed;
+        }
+        if (idx < 0 && typeof shared.nonMainShare?.virtualId === "function") {
+          idx = msgs.findIndex((item) => item && shared.nonMainShare.virtualId(item) === id);
+        }
+        if (idx >= 0 && msgs[idx]) {
+          state.msgIndex = idx;
+          state.kind = msgs[idx].kind || "";
+          state.text = String(msgs[idx].text || "");
+          state.at = msgs[idx].at ?? "";
+        }
+      }
+    }
+    return state;
+  }
+  function clearExpandedMsgActs(threadId = "") {
+    if (!expandedMsg) return;
+    if (threadId && expandedMsg.threadId !== threadId) return;
+    expandedMsg = null;
+  }
+  function sameSideMsg(candidate, state) {
+    if (!candidate || candidate.kind !== state.kind) return false;
+    if (state.at !== "" && candidate.at !== state.at) return false;
+    const text = String(candidate.text || "");
+    if (text === state.text) return true;
+    return state.kind === "assistant" && state.text.length > 0 && text.startsWith(state.text);
+  }
+  function queryMsgById(thread, id) {
+    if (!thread || !id) return null;
+    const escId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(id)
+      : String(id).replace(/["\\]/g, "\\$&");
+    return thread.querySelector?.(`.msg[data-id="${escId}"]`) || null;
+  }
+  function syncExpandedMsgActs(thread, opts = {}) {
+    if (!expandedMsg || !thread || thread.id !== expandedMsg.threadId) return null;
+    if (typeof matchMedia === "function" && !matchMedia("(hover: none)").matches) {
+      expandedMsg = null;
+      return null;
+    }
+    const isSide = expandedMsg.threadId === "thread" || expandedMsg.threadId === "x-thread";
+    if (isSide) {
+      const curKey = threadSessionKey(expandedMsg.threadId);
+      if (expandedMsg.sessionKey && curKey && curKey !== expandedMsg.sessionKey) {
+        expandedMsg = null;
+        return null;
+      }
+    }
+    const msgs = Array.isArray(opts.msgs) ? opts.msgs : thread._renderedMsgs;
+    const shift = Number(opts.shift) || 0;
+    let hit = queryMsgById(thread, expandedMsg.id);
+    if (hit) {
+      if (isSide && expandedMsg.msgIndex >= 0 && shift) expandedMsg.msgIndex += shift;
+    } else if (isSide && Array.isArray(msgs) && expandedMsg.kind) {
+      // Full snapshots, reconnects, and streaming append_text create fresh
+      // message objects with new virtualIds; re-match by shifted index/content.
+      const expected = expandedMsg.msgIndex >= 0 ? expandedMsg.msgIndex + shift : -1;
+      let matchedIdx = -1;
+      if (expected >= 0 && expected < msgs.length && sameSideMsg(msgs[expected], expandedMsg)) {
+        matchedIdx = expected;
+      } else {
+        let bestDist = Infinity;
+        for (let i = 0; i < msgs.length; i++) {
+          if (!sameSideMsg(msgs[i], expandedMsg)) continue;
+          const dist = expected >= 0 ? Math.abs(i - expected) : 0;
+          if (dist < bestDist) { bestDist = dist; matchedIdx = i; }
+        }
+      }
+      if (matchedIdx >= 0) {
+        const nextMsg = msgs[matchedIdx];
+        const nextId = typeof shared.nonMainShare?.virtualId === "function" ? shared.nonMainShare.virtualId(nextMsg) : "";
+        hit = (nextId && queryMsgById(thread, nextId))
+          || thread.querySelector?.(`.msg[data-x-msg="${matchedIdx}"]`)
+          || null;
+        if (hit) {
+          expandedMsg.id = hit.dataset?.id || nextId || expandedMsg.id;
+          expandedMsg.msgIndex = matchedIdx;
+          expandedMsg.text = String(nextMsg.text || "");
+          expandedMsg.at = nextMsg.at ?? "";
+        }
+      }
+    }
+    if (hit) hit.classList.add("show-time");
+    return hit;
+  }
   // Resolve the tap before other click handlers can move the message or open a drawer.
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || !matchMedia("(hover: none)").matches) return;
@@ -563,7 +682,12 @@ duomuApp.register(function* (shared) {
       || (0, shared.chatRowMessage)(target);
     if (m && target.closest(shared.MSG_ACTION_IGNORE)) return;
     for (const x of document.querySelectorAll(":is(#v-duomu, #run-view, #thread, #x-thread) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
-    if (m?.classList.toggle("show-time")) revealMessageActions(m);
+    if (m?.classList.toggle("show-time")) {
+      expandedMsg = captureExpandedMsg(m);
+      revealMessageActions(m);
+    } else {
+      expandedMsg = null;
+    }
   }, true);
   new MutationObserver(() => {
     for (const img of document.querySelectorAll(".thumb img:not([src])")) if (!img.dataset.asked) { img.dataset.asked = 1; loadThumb(img); }

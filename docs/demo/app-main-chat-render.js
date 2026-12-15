@@ -598,6 +598,7 @@ duomuApp.register(function* (shared) {
       // Decision cards already on screen should not rise again on a redraw.
       const had = new Set([...box.querySelectorAll(".ask[data-pane]")].map((x) => x.dataset.pane));
       changed = (0, shared.patchThreadRows)(box, rows);
+      if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(box);
       if (typeof shared.syncApprovalContexts === "function") (0, shared.syncApprovalContexts)(box);
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.("main");
       for (const x of box.querySelectorAll(".ask[data-pane]")) if (had.has(x.dataset.pane)) x.classList.add("still");

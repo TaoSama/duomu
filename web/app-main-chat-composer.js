@@ -146,6 +146,7 @@ duomuApp.register(function* (shared) {
   let optWriteOpening = false;
   function replaceThreadPreservingOptWrite(box, html, scope) {
     window.duomuRichText.replaceThread(box, html);
+    if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(box);
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.(scope);
   }
 

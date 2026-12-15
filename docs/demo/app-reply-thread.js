@@ -50,7 +50,10 @@ duomuApp.register(function* (shared) {
     }
     const lent = !!borrower?.isOpen();
     if (lent) borrower.close(true);
-    else if (shared.runOpen?.root !== root && typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
+    else if (shared.runOpen?.root !== root) {
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
+      if (typeof shared.clearExpandedMsgActs === "function") (0, shared.clearExpandedMsgActs)("run-thread");
+    }
     if (!fromHistory) {
       if (lent && history.state?.reader) {
         history.replaceState({ ...history.state, reader: undefined, readerStart: undefined, run: root, runStart: history.state.readerStart ?? shared.navCur, ...(yieldFile && { file: undefined }) }, "");
@@ -114,6 +117,7 @@ duomuApp.register(function* (shared) {
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
     if (borrower?.isOpen()) borrower.close(); // leaving the chat, or making room: the reader goes too
     if (!shared.runOpen) return;
+    if (typeof shared.clearExpandedMsgActs === "function") (0, shared.clearExpandedMsgActs)("run-thread");
     shared.runOpen = null;
     (0, shared.$)("#app").classList.remove("has-run");
     markRunMore();
