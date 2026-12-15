@@ -106,14 +106,14 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 	t.Run("immediate cleanup closes half-typed shell after send_text EOF", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		alias, ok := parseLauncher("agy-test", "agy")
+		alias, ok := parseLauncher("cc-test", "claude")
 		if !ok {
 			t.Fatal("parseLauncher failed")
 		}
 		sp.s.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
 		f.onCreate = func(p *fakePane) {
 			p.status = "unknown"
-			p.screen = "➜  demo-repo git:(main) ✗ agy-test"
+			p.screen = "➜  demo-repo git:(main) ✗ cc-test"
 			p.shellPID = 100
 			p.foregroundPID = 100
 		}
@@ -128,7 +128,7 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 		aliasName := alias.Name
 		w, started, err := sp.Spawn(SpawnSpec{
 			Name:  "retry-send-eof",
-			Kind:  "agy",
+			Kind:  "claude",
 			Cwd:   sp.s.home,
 			Task:  "short task",
 			Alias: &aliasName,
@@ -159,7 +159,7 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 	t.Run("unreachable machine defers retry failure cleanup until reconnect", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		alias, ok := parseLauncher("agy-test", "agy")
+		alias, ok := parseLauncher("cc-test", "claude")
 		if !ok {
 			t.Fatal("parseLauncher failed")
 		}
@@ -186,7 +186,7 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 		aliasName := alias.Name
 		w, started, err := sp.Spawn(SpawnSpec{
 			Name:  "retry-defer",
-			Kind:  "agy",
+			Kind:  "claude",
 			Cwd:   sp.s.home,
 			Task:  "short task",
 			Alias: &aliasName,
@@ -233,7 +233,7 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 	t.Run("deferred retry failure keeps busy pane on reconnect", func(t *testing.T) {
 		f := newFakeHerdr(t)
 		sp := newRouterTestSuper(t, f)
-		alias, ok := parseLauncher("agy-test", "agy")
+		alias, ok := parseLauncher("cc-test", "claude")
 		if !ok {
 			t.Fatal("parseLauncher failed")
 		}
@@ -260,7 +260,7 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 		aliasName := alias.Name
 		w, started, err := sp.Spawn(SpawnSpec{
 			Name:  "retry-defer-busy",
-			Kind:  "agy",
+			Kind:  "claude",
 			Cwd:   sp.s.home,
 			Task:  "short task",
 			Alias: &aliasName,
