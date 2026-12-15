@@ -61,9 +61,10 @@
 .mc-stat > span { white-space: nowrap; }
 .mc-quota { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; background: var(--bg-2); color: var(--t-secondary); font-size: var(--fs-tiny); font-variant-numeric: tabular-nums; }
 /* The versions wrap whole, right-aligned; each one's " · " hangs past its end
-   into the gap, so the one ending a line is cut off. A narrow card gives them
-   a line of their own under the rest. */
-.mc-ver { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: safe flex-end; column-gap: 1.5em; overflow: hidden; font-family: var(--mono); font-size: var(--fs-small); line-height: 18px; }
+   into the gap, so the one ending a line is cut off. The column never gets
+   narrower than its longest version, so a tight footer squeezes the agent
+   summary instead. A narrow card gives them a line of their own under the rest. */
+.mc-ver { flex: 1; min-width: min-content; display: flex; flex-wrap: wrap; justify-content: safe flex-end; column-gap: 1.5em; overflow: hidden; font-family: var(--mono); font-size: var(--fs-small); line-height: 18px; }
 .mc-ver:empty { display: none; }
 .mc-ver > span { white-space: nowrap; }
 .mc-ver > span::after { content: "·"; display: inline-block; width: 1.5em; margin-right: -1.5em; text-align: center; }
