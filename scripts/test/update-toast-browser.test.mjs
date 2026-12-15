@@ -53,7 +53,7 @@ async function serveRelease(t, slow) {
     res.setHeader("Cache-Control", "no-cache");
     try {
       if (path === "/api/test-build") {
-        res.setHeader("X-Collie-Web", build);
+        res.setHeader("X-Duomu-Web", build);
         res.setHeader("Content-Type", "application/json");
         return res.end("{}");
       }
@@ -238,11 +238,11 @@ test("the update toast reloads the released chat after a tap", { skip: !playwrig
         local: localStorage.getItem("update-fixture-local"),
         session: sessionStorage.getItem("update-fixture-session"),
         cached: await (await caches.match("/fixture-state")).text(),
-        shellCaches: (await caches.keys()).filter((key) => key.startsWith("collie-shell-")).sort(),
+        shellCaches: (await caches.keys()).filter((key) => key.startsWith("duomu-shell-") || key.startsWith("collie-shell-")).sort(),
       }));
       assert.deepEqual(state, {
         local: "keep", session: "keep", cached: "keep",
-        shellCaches: worker ? ["collie-shell-new"] : [],
+        shellCaches: worker ? ["duomu-shell-new"] : [],
       });
       subtest.diagnostic("Loaded the new build with local storage, session storage and unrelated cache intact.");
       await save("updated");

@@ -80,7 +80,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       isMobile: width < 1000, hasTouch: width < 1000, reducedMotion: "reduce", serviceWorkers: "block",
     });
     await context.addInitScript(() => {
-      localStorage.setItem("collie.lang", JSON.stringify("zh"));
+      localStorage.setItem("duomu.lang", JSON.stringify("zh"));
       if (localStorage.getItem("review.settings") === null) {
         localStorage.setItem("review.settings", JSON.stringify({ mobile_quickview: true }));
       }

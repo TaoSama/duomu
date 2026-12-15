@@ -314,7 +314,7 @@ test("a writable pane keeps 带回对话 even before its thread has drawn a mess
 test("the docked side chat takes the pinned task panel's place instead of squeezing the chat twice", { skip }, async () => {
   const { context, page } = await openDemoPage(browser, { width: 1440, height: 900, hash: "#/collie" });
   try {
-    await page.evaluate(() => localStorage.setItem("collie.taskDockPinned", "true"));
+    await page.evaluate(() => localStorage.setItem("duomu.taskDockPinned", "true"));
     await page.reload({ waitUntil: "networkidle" });
     await page.click("#task-btn");
     await page.waitForSelector("#v-duomu[data-task-docked] .task-panel[data-pinned]");

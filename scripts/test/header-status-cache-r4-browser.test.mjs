@@ -136,7 +136,7 @@ test("Browser R4 P1-1 full localStorage quota preserves valid 82% cache when 86%
     tabA.on("pageerror", (e) => errors.push(e.stack || e.message));
 
     await tabA.goto(`${srv.origin}/#/collie`, { waitUntil: "domcontentloaded" });
-    await tabA.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache.") && (localStorage.getItem(k) || "").includes("82%")));
+    await tabA.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("duomu.header-status-cache.") && (localStorage.getItem(k) || "").includes("82%")));
 
     // Fill remaining same-origin localStorage quota so a new cache key hits real QuotaExceededError.
     const filled = await tabA.evaluate(() => {
@@ -148,8 +148,8 @@ test("Browser R4 P1-1 full localStorage quota preserves valid 82% cache when 86%
         }
       }
       let probeFailed = false;
-      try { localStorage.setItem("collie.header-status-cache.probe", "y".repeat(600)); } catch { probeFailed = true; }
-      localStorage.removeItem("collie.header-status-cache.probe");
+      try { localStorage.setItem("duomu.header-status-cache.probe", "y".repeat(600)); } catch { probeFailed = true; }
+      localStorage.removeItem("duomu.header-status-cache.probe");
       return probeFailed;
     });
     assert.equal(filled, true, "test fixture must fill real browser localStorage quota");
@@ -161,7 +161,7 @@ test("Browser R4 P1-1 full localStorage quota preserves valid 82% cache when 86%
     await tabA.waitForTimeout(150);
 
     const remaining = await tabA.evaluate(() => Object.keys(localStorage)
-      .filter((k) => k === "collie.header-status-cache" || k.startsWith("collie.header-status-cache."))
+      .filter((k) => k === "duomu.header-status-cache" || k.startsWith("duomu.header-status-cache."))
       .map((k) => localStorage.getItem(k)));
     assert.equal(remaining.length, 1, "quota-full write failure must retain 1 valid cache record");
     assert.equal(remaining[0].includes("82%"), true);
@@ -208,12 +208,12 @@ test("Browser R4 P1-2 cold load on plain LAN HTTP re-enumerates vanished key and
 
     const seedTs = Date.now() - 60_000;
     await tabA.addInitScript(({ ts, slot }) => {
-      localStorage.setItem("collie.header-status-auth-gen", JSON.stringify("gen-r4"));
-      localStorage.setItem("collie.header-status-cache.old-82", JSON.stringify({ v: 2, authGen: "gen-r4", savedAt: ts, slot }));
+      localStorage.setItem("duomu.header-status-auth-gen", JSON.stringify("gen-r4"));
+      localStorage.setItem("duomu.header-status-cache.old-82", JSON.stringify({ v: 2, authGen: "gen-r4", savedAt: ts, slot }));
       const origGet = Storage.prototype.getItem;
       let armed = true;
       Storage.prototype.getItem = function (k) {
-        if (armed && k === "collie.header-status-cache.old-82") {
+        if (armed && k === "duomu.header-status-cache.old-82") {
           armed = false;
           debugger; // Pause Tab A right after enumerating old-82 and before reading its value.
         }
@@ -236,8 +236,8 @@ test("Browser R4 P1-2 cold load on plain LAN HTTP re-enumerates vanished key and
     const envB = await tabB.evaluate(() => ({ secure: window.isSecureContext, locks: typeof navigator.locks }));
     assert.equal(envB.secure, false);
     assert.equal(envB.locks, "undefined");
-    await tabB.waitForFunction(() => localStorage.getItem("collie.header-status-cache.old-82") === null
-      && Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache.") && (localStorage.getItem(k) || "").includes("86%")));
+    await tabB.waitForFunction(() => localStorage.getItem("duomu.header-status-cache.old-82") === null
+      && Object.keys(localStorage).some((k) => k.startsWith("duomu.header-status-cache.") && (localStorage.getItem(k) || "").includes("86%")));
 
     // Resume Tab A: must re-enumerate and hydrate 86% on its very first hydration while request stays pending!
     await cdpA.send("Debugger.resume");
@@ -280,12 +280,12 @@ test("Browser R5 snapshot key enumeration never calls Storage.key(i) and survive
 
     const seedTs = Date.now() - 60_000;
     await tabA.addInitScript(({ ts, slot }) => {
-      localStorage.setItem("collie.last", JSON.stringify("p0"));
-      localStorage.setItem("collie.test-pref-0", JSON.stringify("a"));
-      localStorage.setItem("collie.test-pref-1", JSON.stringify("b"));
-      localStorage.setItem("collie.test-pref-2", JSON.stringify("c"));
-      localStorage.setItem("collie.header-status-auth-gen", JSON.stringify("gen-r5"));
-      localStorage.setItem("collie.header-status-cache.old-82", JSON.stringify({ v: 2, authGen: "gen-r5", savedAt: ts, slot }));
+      localStorage.setItem("duomu.last", JSON.stringify("p0"));
+      localStorage.setItem("duomu.test-pref-0", JSON.stringify("a"));
+      localStorage.setItem("duomu.test-pref-1", JSON.stringify("b"));
+      localStorage.setItem("duomu.test-pref-2", JSON.stringify("c"));
+      localStorage.setItem("duomu.header-status-auth-gen", JSON.stringify("gen-r5"));
+      localStorage.setItem("duomu.header-status-cache.old-82", JSON.stringify({ v: 2, authGen: "gen-r5", savedAt: ts, slot }));
 
       window.__storageKeyCalls = 0;
       const origKey = Storage.prototype.key;
@@ -299,7 +299,7 @@ test("Browser R5 snapshot key enumeration never calls Storage.key(i) and survive
       let armed = true;
       Object.keys = function (obj) {
         const res = origKeys.call(this, obj);
-        if (armed && obj === localStorage && res.includes("collie.header-status-cache.old-82")) {
+        if (armed && obj === localStorage && res.includes("duomu.header-status-cache.old-82")) {
           armed = false;
           debugger;
         }
@@ -322,8 +322,8 @@ test("Browser R5 snapshot key enumeration never calls Storage.key(i) and survive
     const envB = await tabB.evaluate(() => ({ secure: window.isSecureContext, locks: typeof navigator.locks }));
     assert.equal(envB.secure, false);
     assert.equal(envB.locks, "undefined");
-    await tabB.waitForFunction(() => localStorage.getItem("collie.header-status-cache.old-82") === null
-      && Object.keys(localStorage).some((k) => k.startsWith("collie.header-status-cache.") && (localStorage.getItem(k) || "").includes("86%")));
+    await tabB.waitForFunction(() => localStorage.getItem("duomu.header-status-cache.old-82") === null
+      && Object.keys(localStorage).some((k) => k.startsWith("duomu.header-status-cache.") && (localStorage.getItem(k) || "").includes("86%")));
 
     // Resume Tab A: detects vanished old-82 from snapshot, takes fresh snapshot, hydrates 86% with zero Storage.key() calls!
     await cdpA.send("Debugger.resume");

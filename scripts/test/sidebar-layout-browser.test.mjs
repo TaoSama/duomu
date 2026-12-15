@@ -36,7 +36,7 @@ async function openDemo(browser, [width, height, mobile], { leaders = false } = 
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://collie-test.local/#/", { waitUntil: "networkidle" });
   await page.waitForSelector("#side-groups .item[data-row]");
-  await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); localStorage.removeItem("collie.sideProjects"); });
+  await page.evaluate(() => { document.querySelector(".demo-badge")?.remove(); localStorage.removeItem("duomu.sideProjects"); });
   return { context, page, errors };
 }
 const view = (page, v) => page.evaluate((v) => document.querySelector(`#side-view button[data-view="${v}"]`).click(), v);
