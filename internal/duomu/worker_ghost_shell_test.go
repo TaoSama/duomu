@@ -649,3 +649,58 @@ func TestLeftoverCleanupClosesUnnamedLoginAgent(t *testing.T) {
 		t.Fatalf("expected unnamed login agent closed: %+v", w)
 	}
 }
+
+// A SIGKILLed agent leaves its last frame (a spinner mid-turn) above the
+// shell's prompt; the screen still looks busy, the process table does not.
+const killedAgentScreen = "● Sleeping for 300 seconds in background\n" +
+	"✻ Envisioning… (5s · ↓ 298 tokens · thinking)\n" +
+	"────────────────────────────────────────\n" +
+	"❯ [1]    28517 killed     claude --dangerously-skip-permissions\n" +
+	"➜  demo-repo "
+
+func killedWorkerPane(t *testing.T, f *fakeHerdr, sp *Super, name string) *Worker {
+	t.Helper()
+	w := &Worker{
+		Name: name, Kind: "claude", Status: "working", Machine: "",
+		Thread: mainThread, WorkspaceID: "w" + name, CreatedAt: time.Now().Add(-time.Hour),
+	}
+	w.PaneID = f.add(w.WorkspaceID, w.Name, "", "", sp.s.home)
+	p := f.panes[w.PaneID]
+	p.status, p.revision, p.screen = "unknown", 1, killedAgentScreen
+	p.shellPID, p.fgGroup, p.foregroundPID, p.foregroundName = 100, 100, 100, "zsh"
+	sp.st.Workers[w.Name] = w
+	return w
+}
+
+func TestKilledAgentFrozenFrameFailsAndIsReclaimed(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := killedWorkerPane(t, f, sp, "killed-job")
+	pane := w.PaneID
+	now := time.Now()
+	if !sp.handleNoAgentTimeout(context.Background(), noAgentCheck{w: w, pane: pane, since: now.Add(-time.Minute)}, now) {
+		t.Fatalf("a bare shell under a frozen agent frame must fail the worker: %+v", w)
+	}
+	if w.Status != "failed" || !w.Ended || !w.cleanupDue() {
+		t.Fatalf("expected failed worker pending cleanup: %+v", w)
+	}
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] != nil || w.PaneID != "" || w.WorkspaceID != "" {
+		t.Fatalf("expected the killed worker's shell closed: w=%+v panes=%v", w, f.panes)
+	}
+}
+
+func TestLivenessKeepsAgentInForegroundDespiteMissingBinding(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := killedWorkerPane(t, f, sp, "busy-job")
+	p := f.panes[w.PaneID]
+	p.fgGroup, p.foregroundPID, p.foregroundName = 200, 200, "claude"
+	now := time.Now()
+	if sp.handleNoAgentTimeout(context.Background(), noAgentCheck{w: w, pane: w.PaneID, since: now.Add(-time.Minute)}, now) {
+		t.Fatalf("an agent still in the foreground must not fail: %+v", w)
+	}
+	if w.Status != "working" || w.Ended || f.panes[w.PaneID] == nil {
+		t.Fatalf("expected the worker kept alive: %+v", w)
+	}
+}

@@ -23,6 +23,7 @@ alias 往往自带网关，网关只认它自己的模型（`ccx` 配 Fable 会�
 - gone 的 worker 保留窗格 ID，等 herdr 重启后接回：窗格不在列表里就只标记 done，不清 ID；窗格里又有 agent 就交给 tick 复活。
 - 关之前核对工作区仍是这个 worker 的：标签等于 worker 名、只有一个窗格（`workerOwnsWorkspace`）。herdr 重启会复用 ID，旧记录不能关掉人新开的终端。
 - 空 shell 只看屏幕最后一行是不是空提示符（`shellPromptEmpty`），前台进程组必须是 shell 自己（`shellOnlyPane`）。
+- 判断 agent 还在不在先看进程，再看屏幕：被 `kill -9` 的 CLI 来不及清屏，最后一帧（转圈的 “thinking”、输入框）会一直留在 shell 提示符上方。前台只剩 shell（`paneGen` 的 bare shell）就算 agent 已退出，不再用屏幕、会话记录或标题把它判活（`checkPaneLiveness`，`internal/duomu/worker_liveness.go`）；否则 worker 会一直显示 working，窗格也不会被回收。读不到进程信息时仍按原来的屏幕判断。
 - 侧栏只隐藏还在运行的 worker 启动中的 shell（`isWorkerShellLocked`）。已结束 worker 的残留不隐藏：它该被关掉，关不掉就要让人看见。
 
 代码见 `internal/duomu/worker_spawn.go` 的 `Spawn`，`internal/duomu/worker_lifecycle.go` 的 `workerDead`，`internal/duomu/worker_failure.go` 的 `finishLaunchCleanup`，`internal/duomu/worker_cleanup.go`。

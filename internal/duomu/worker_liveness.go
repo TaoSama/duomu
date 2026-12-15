@@ -176,6 +176,12 @@ func (s *Server) checkPaneLiveness(ctx context.Context, paneID, kind, session, c
 			break
 		}
 	}
+	// A killed agent never clears its last frame: a spinner or prompt stays
+	// on screen above the shell's prompt. Only the shell in the foreground
+	// proves the agent has exited, whatever the screen and transcript show.
+	if _, bare, err := s.herdr.paneGen(ctx, paneID); err == nil && bare {
+		return false, ""
+	}
 	var screen string
 	if rr, err := s.herdr.Read(ctx, paneID, "detection", "text", 0); err == nil {
 		screen = rr.Text
