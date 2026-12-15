@@ -125,12 +125,17 @@ func (h *Herdr) paneGen(ctx context.Context, pane string) (gen string, bareShell
 	group := *pi.ForegroundGroup
 	if pi.ShellPID > 0 && group == pi.ShellPID {
 		for _, p := range pi.ForegroundProcesses {
-			if p.PID == pi.ShellPID {
+			switch p.PID {
+			case 0:
+			case pi.ShellPID:
 				name := strings.TrimSuffix(strings.TrimPrefix(strings.ToLower(filepath.Base(p.Name)), "-"), ".exe")
 				// login and tmux count as shells for titles, but a pane
 				// running them is not sitting at a prompt.
 				bareShell = shellNamesSet[name] && name != "login" && name != "tmux"
-				break
+			default:
+				// Without job control a child shares the shell's group:
+				// the shell is waiting on it, not sitting at a prompt.
+				return strconv.Itoa(group), false, nil
 			}
 		}
 	}

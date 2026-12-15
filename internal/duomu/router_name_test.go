@@ -79,6 +79,9 @@ type fakePane struct {
 	// herdr versions.
 	foregroundName string
 	foregroundArgv []string
+	// groupChildPID adds a child sharing the foreground group, as a shell
+	// without job control runs its commands.
+	groupChildPID int
 	// fgGroup is pane.process_info's foreground_process_group_id (0: absent,
 	// like older herdr); session is a reported agent_session id.
 	fgGroup       int
@@ -359,9 +362,13 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p.foregroundArgv != nil {
 			proc["argv"] = p.foregroundArgv
 		}
+		procs := []map[string]any{proc}
+		if p.groupChildPID != 0 {
+			procs = append(procs, map[string]any{"pid": p.groupChildPID, "name": "sleep"})
+		}
 		info := map[string]any{
 			"pane_id": pane, "shell_pid": p.shellPID,
-			"foreground_processes": []map[string]any{proc},
+			"foreground_processes": procs,
 		}
 		if p.fgGroup != 0 {
 			info["foreground_process_group_id"] = p.fgGroup

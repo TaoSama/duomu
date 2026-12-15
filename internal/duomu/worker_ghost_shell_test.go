@@ -704,3 +704,14 @@ func TestLivenessKeepsAgentInForegroundDespiteMissingBinding(t *testing.T) {
 		t.Fatalf("expected the worker kept alive: %+v", w)
 	}
 }
+
+func TestLivenessKeepsShellRunningAChildWithoutJobControl(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := killedWorkerPane(t, f, sp, "nojc-job")
+	f.panes[w.PaneID].groupChildPID = 300 // same group as the shell
+	now := time.Now()
+	if sp.handleNoAgentTimeout(context.Background(), noAgentCheck{w: w, pane: w.PaneID, since: now.Add(-time.Minute)}, now) {
+		t.Fatalf("a shell waiting on a child is not a bare shell: %+v", w)
+	}
+}
