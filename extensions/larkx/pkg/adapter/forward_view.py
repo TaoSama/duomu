@@ -23,15 +23,15 @@ def _body(U, message, emojis):
         return "[合并转发]", None
     msg = message_view.decode(U, message)
     summary, data = msg["content"], msg["content_data"]
-    view, _ = message_view.describe(U, msg, emojis=emojis) if kind in (M.POST, M.TEXT, M.IMAGE, M.STICKER) else (None, "")
+    view, _ = message_view.describe(U, msg, emojis=emojis) if kind in (M.POST, M.TEXT, M.IMAGE, M.STICKER, M.FILE, M.MEDIA, M.AUDIO) else (None, "")
     if kind in (M.POST, M.TEXT):
         body = richtext.to_text(U.L, data.get("richText") or {}, emojis=emojis) or data.get("text") or ""
         title = data.get("title") or ""
         return "\n".join(t for t in (title, body) if t).strip() or summary, view
-    if kind in (M.IMAGE, M.STICKER, M.MEDIA):
-        return {M.IMAGE: "[图片]", M.STICKER: "[表情包]", M.MEDIA: "[视频]"}[kind], view
+    if kind in (M.IMAGE, M.STICKER, M.MEDIA, M.AUDIO):
+        return {M.IMAGE: "[图片]", M.STICKER: "[表情包]", M.MEDIA: "[视频]", M.AUDIO: "[语音]"}[kind], view
     if kind == M.FILE:
-        return ("[文件] " + (data.get("name") or "")).rstrip(), None
+        return ("[文件] " + (data.get("name") or "")).rstrip(), view
     if kind == M.CARD:
         head = data.get("cardHeader") or {}
         title = head.get("title") or head.get("mainTitle") or data.get("cardDesc") or ""

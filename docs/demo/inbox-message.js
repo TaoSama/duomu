@@ -36,8 +36,42 @@
     return out + esc(text.slice(start));
   }
 
+  function fmtBytes(raw) {
+    const bytes = Number(raw);
+    if (!(bytes > 0 && Number.isFinite(bytes))) return "";
+    return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
+  }
+
+  function fmtDuration(raw) {
+    const sec = Math.round((Number(raw) || 0) / 1000);
+    if (!Number.isFinite(sec) || sec <= 0) return "";
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const pad = (v) => String(v).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+  }
+
+  function fileIconName(name, mime = "") {
+    const lower = String(name || "").toLowerCase();
+    const m = String(mime || "").toLowerCase();
+    if (m.startsWith("video/") || /\.(mp4|webm|mov|m4v|ogv|mkv)$/i.test(lower)) return "video";
+    if (m.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|opus|aac|flac|weba)$/i.test(lower)) return "volume-2";
+    if (m.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(lower)) return "image";
+    if (/\.(xlsx|xls|csv|tsv)$/i.test(lower)) return "table-2";
+    if (/\.(pptx|ppt)$/i.test(lower)) return "presentation";
+    if (/\.(zip|tar|gz|tgz|7z|rar)$/i.test(lower)) return "archive";
+    if (/\.(js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cpp|h|hpp|json|yaml|yml|toml|sh|bash|zsh|html|htm|css|sql|xml|rb|php|swift|kt)$/i.test(lower)) return "file-code";
+    return "file-text";
+  }
+
+  function mediaDownloadLink(url, name) {
+    const dl = `${url}${url.includes("?") ? "&" : "?"}download=1`;
+    const label = esc(tx("im.downloadNamed", "下载 {name}", { name }));
+    return `<a class="im-file-dl" href="${esc(dl)}" download="${esc(name)}" aria-label="${label}" title="${esc(tx("im.downloadFile", "下载文件"))}">${window.collieIcons.svg("download")}</a>`;
+  }
+
   function media(n) {
-    const url = typeof n.url === "string" && n.url.startsWith("/api/inbox/media?") ? esc(n.url) : "";
+    const rawURL = typeof n.url === "string" && n.url.startsWith("/api/inbox/media?") ? n.url : "";
+    const url = rawURL ? esc(rawURL) : "";
     if (n.kind === "image") {
       const alt = esc(n.text || tx("im.imageAlt", "飞书图片"));
       const cls = n.tone === "sticker" ? "im-image im-sticker" : "im-image";
@@ -45,14 +79,44 @@
       return `<figure class="im-figure"><img class="${cls}" src="${url}" alt="${alt}" loading="lazy" decoding="async">
         <figcaption class="im-note" hidden>${tx("im.imageFail", '图片暂不可用 · <a href="{url}" target="_blank" rel="noopener noreferrer">查看原因</a>', { url })}</figcaption></figure>`;
     }
-    const name = esc(n.text || tx("im.fileAlt", "飞书文件"));
-    const bytes = Number(n.tone);
-    const size = bytes > 0 && Number.isFinite(bytes)
-      ? bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`
-      : "";
-    const icon = window.collieIcons.svg("file-text");
-    const inner = `${icon}<span><strong>${name}</strong><small>${size || (url ? tx("im.downloadFile", "下载文件") : tx("im.fileUnavail", "文件暂不可用"))}</small></span>`;
-    return url ? `<a class="im-file" href="${url}" download>${inner}</a>` : `<span class="im-file">${inner}</span>`;
+    const size = fmtBytes(n.tone);
+    const dur = fmtDuration(n.value);
+    const mime = String(n.meta || "");
+    if (n.kind === "video") {
+      const rawName = n.text || tx("im.videoAlt", "飞书视频");
+      const name = esc(rawName);
+      const posterNode = Array.isArray(n.children) ? n.children.find((c) => c?.kind === "image" && typeof c.url === "string" && c.url.startsWith("/api/inbox/media?")) : null;
+      const poster = posterNode ? posterNode.url : "";
+      const meta = [dur, size].filter(Boolean).join(" · ");
+      if (!rawURL) {
+        return `<span class="im-file">${window.collieIcons.svg("video")}<span><strong>${name}</strong><small>${esc(meta || tx("im.videoUnavail", "视频暂不可用"))}</small></span></span>`;
+      }
+      const attrs = `data-inbox-preview data-preview-url="${url}" data-preview-name="${name}" data-preview-kind="video" data-preview-size="${esc(String(n.tone || ""))}" data-preview-mime="${esc(mime)}" data-preview-duration="${esc(String(n.value || ""))}"${poster ? ` data-preview-poster="${esc(poster)}"` : ""}`;
+      const stage = poster
+        ? `<span class="im-video-stage"><img class="im-video-poster" src="${esc(poster)}" alt="" loading="lazy" decoding="async"><span class="im-video-play" aria-hidden="true">${window.collieIcons.svg("play")}</span>${dur ? `<span class="im-video-dur">${esc(dur)}</span>` : ""}</span>`
+        : `<span class="im-video-stage no-poster"><span class="im-video-play" aria-hidden="true">${window.collieIcons.svg("play")}</span>${dur ? `<span class="im-video-dur">${esc(dur)}</span>` : ""}</span>`;
+      return `<div class="im-video-card"><button type="button" class="im-video-btn${poster ? "" : " no-poster"}" ${attrs} aria-label="${esc(tx("im.playVideo", "播放视频 {name}", { name: rawName }))}">${stage}</button><div class="im-video-foot"><span class="im-video-info"><strong>${name}</strong><small>${esc(meta || tx("im.previewVideo", "点击播放"))}</small></span>${mediaDownloadLink(rawURL, rawName)}</div></div>`;
+    }
+    if (n.kind === "audio") {
+      const rawName = n.text || tx("im.audioAlt", "语音消息");
+      const name = esc(rawName);
+      const noteNode = Array.isArray(n.children) ? n.children.find((c) => c?.kind === "note" && c.text) : null;
+      const transcript = noteNode ? String(noteNode.text) : "";
+      const meta = [dur, size].filter(Boolean).join(" · ");
+      const icon = window.collieIcons.svg("volume-2");
+      const inner = `${icon}<span><strong>${name}</strong><small>${esc(meta || (rawURL ? tx("im.playAudio", "点击播放") : tx("im.audioUnavail", "语音暂不可用")))}</small></span>`;
+      const transcriptHTML = transcript ? `<p class="im-audio-transcript">${esc(transcript)}</p>` : "";
+      if (!rawURL) return `<div class="im-audio-block"><span class="im-file">${inner}</span>${transcriptHTML}</div>`;
+      const attrs = `data-inbox-preview data-preview-url="${url}" data-preview-name="${name}" data-preview-kind="audio" data-preview-size="${esc(String(n.tone || ""))}" data-preview-mime="${esc(mime)}" data-preview-duration="${esc(String(n.value || ""))}"${transcript ? ` data-preview-transcript="${esc(transcript)}"` : ""}`;
+      return `<div class="im-audio-block"><div class="im-file-row"><button type="button" class="im-file im-file-preview" ${attrs}>${inner}</button>${mediaDownloadLink(rawURL, rawName)}</div>${transcriptHTML}</div>`;
+    }
+    const rawName = n.text || tx("im.fileAlt", "飞书文件");
+    const name = esc(rawName);
+    const icon = window.collieIcons.svg(fileIconName(rawName, mime));
+    const inner = `${icon}<span><strong>${name}</strong><small>${esc(size || (rawURL ? tx("im.previewFile", "点击预览") : tx("im.fileUnavail", "文件暂不可用")))}</small></span>`;
+    if (!rawURL) return `<span class="im-file">${inner}</span>`;
+    const attrs = `data-inbox-preview data-preview-url="${url}" data-preview-name="${name}" data-preview-kind="file" data-preview-size="${esc(String(n.tone || ""))}" data-preview-mime="${esc(mime)}"`;
+    return `<div class="im-file-row"><button type="button" class="im-file im-file-preview" ${attrs}>${inner}</button>${mediaDownloadLink(rawURL, rawName)}</div>`;
   }
 
   const LINK_TYPES = {
@@ -343,6 +407,8 @@
         }
         case "form": return `<form class="im-form" data-im-form>${children}</form>`;
         case "image":
+        case "video":
+        case "audio":
         case "file": return media(n);
         default: return inner;
       }

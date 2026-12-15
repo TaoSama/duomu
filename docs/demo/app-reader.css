@@ -109,6 +109,76 @@ body.dragging .app, .app.sidebar-toggling { transition: none; }
 .fv-zoom { position: absolute; bottom: calc(12px + env(safe-area-inset-bottom)); right: max(16px, env(safe-area-inset-right)); min-width: 44px; }
 @media (prefers-reduced-motion: reduce) { .fv-img img { transition: none; } }
 .fv-note { margin: 16px 0 0; font-size: var(--fs-meta); }
+.fv-body:has(> .fv-pdf-wrap) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.fv-pdf-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fv-pdf { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg-2); }
+.fv-pdf-mobile-hint { display: none; margin: 0; padding: 8px 16px; border-top: var(--bw) solid var(--line); font-size: var(--fs-small); background: var(--bg); }
+.fv-media { display: grid; place-items: center; gap: 12px; padding: 16px 0; min-height: 100%; align-content: center; }
+.fv-video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: calc(var(--vh, 100dvh) - 140px);
+  border-radius: calc(8px * var(--round));
+  background: var(--image-bg);
+}
+.fv-audio-card {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 460px);
+  padding: 16px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(10px * var(--round));
+  background: var(--bg-2);
+}
+.fv-audio-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fv-audio-head > svg { flex: none; color: var(--t-icon); }
+.fv-audio-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-lead); }
+.fv-audio-dur { flex: none; color: var(--t-meta); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.fv-audio { width: 100%; }
+.fv-audio-transcript {
+  margin: 0;
+  padding-top: 10px;
+  border-top: var(--bw) solid var(--line);
+  font-size: var(--fs-meta);
+  color: var(--t-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fv-structured { padding: 12px 0 24px; }
+.fv-structured .lk-sheet { margin-top: 0; }
+.fv-structured .lk-grid-scroll { max-height: none; }
+.fv-structured-meta { margin: 0 0 10px; font-size: var(--fs-small); }
+.fv-table-scroll { overflow-x: auto; border: var(--bw) solid var(--line); border-radius: calc(8px * var(--round)); }
+.fv-archive-table { width: 100%; border-collapse: collapse; font-size: var(--fs-small); }
+.fv-archive-table th, .fv-archive-table td {
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: var(--bw) solid var(--line);
+  vertical-align: middle;
+}
+.fv-archive-table tr:last-child td { border-bottom: 0; }
+.fv-archive-table thead th { background: var(--bg-2); color: var(--t-meta); font-weight: var(--fw-medium); }
+.fv-arch-name { display: flex; align-items: center; gap: 8px; font-family: var(--mono); word-break: break-all; }
+.fv-arch-name > svg { flex: none; width: 15px; height: 15px; color: var(--t-icon); }
+.fv-arch-num { text-align: right; white-space: nowrap; color: var(--t-meta); font-variant-numeric: tabular-nums; }
+.fv-doc { display: grid; gap: 10px; font-size: var(--fs-body); line-height: var(--lh-msg); }
+.fv-doc h2, .fv-doc h3, .fv-doc h4 { margin: 8px 0 2px; font-weight: var(--fw-strong); }
+.fv-doc p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fv-slides { display: grid; gap: 12px; }
+.fv-slide { border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); background: var(--bg-2); overflow: hidden; }
+.fv-slide-head {
+  padding: 6px 12px;
+  border-bottom: var(--bw) solid var(--line);
+  font-size: var(--fs-small);
+  font-weight: var(--fw-medium);
+  color: var(--t-meta);
+}
+.fv-slide-body { display: grid; gap: 6px; padding: 12px; font-size: var(--fs-body); line-height: var(--lh-msg); }
+.fv-slide-body p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .fv-pdf-mobile-hint { display: block; }
+}
 @media (max-width: 1000px) {
   .app.has-file, .app.has-run { grid-template-columns: var(--side-w) 1fr; }
   .filepane, .runpane { position: fixed; inset: 0; bottom: auto; height: var(--vh); z-index: 50; border-left: 0; transform: translateX(100%);

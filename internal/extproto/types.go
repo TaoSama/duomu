@@ -211,11 +211,13 @@ const (
 	LoginSecret = "secret"
 )
 
-// Blob is a picture or file, base64.
+// Blob is a picture or file, base64, or a cached file path on the extension's host.
 type Blob struct {
 	Name string `json:"name,omitempty"`
 	Mime string `json:"mime"`
-	Data string `json:"data"`
+	Data string `json:"data,omitempty"`
+	Path string `json:"path,omitempty"`
+	Size int64  `json:"size,omitempty"`
 }
 
 // MessageMention locates a structured @-mention in Message.Text. Start and End
@@ -387,9 +389,10 @@ type InboxRecentResult struct {
 }
 
 type InboxMediaRequest struct {
-	ChatID    string `json:"chat_id"`
-	MessageID string `json:"message_id"`
-	Key       string `json:"key"`
+	ChatID     string `json:"chat_id"`
+	MessageID  string `json:"message_id"`
+	Key        string `json:"key"`
+	PreferPath bool   `json:"prefer_path,omitempty"`
 }
 
 type InboxActionRequest struct {

@@ -6,15 +6,16 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -293,11 +294,14 @@ func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 		for i := range nodes {
 			n := &nodes[i]
 			switch n.Kind {
-			case "image", "file":
+			case "image", "file", "video", "audio":
 				n.URL = ""
 				if inboxMediaKey.MatchString(n.Key) {
 					q := url.Values{"id": {conv}, "message": {m.ID}, "key": {n.Key}, "kind": {n.Kind},
 						"name": {clip(n.Text, 240)}, "sig": {s.inboxMediaSig(conv, m.ID, n.Key, n.Kind)}}
+					if n.Meta != "" {
+						q.Set("mime", clip(n.Meta, 120))
+					}
 					n.URL = "/api/inbox/media?" + q.Encode()
 				}
 				n.Key = ""
@@ -417,7 +421,8 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	id, mid, key, kind := q.Get("id"), q.Get("message"), q.Get("key"), q.Get("kind")
 	c, ok := s.ext.store.conv(id)
-	if !ok || (kind != "image" && kind != "file") || !inboxMediaKey.MatchString(key) ||
+	validKind := kind == "image" || kind == "file" || kind == "video" || kind == "audio"
+	if !ok || !validKind || !inboxMediaKey.MatchString(key) ||
 		!hmac.Equal([]byte(q.Get("sig")), []byte(s.inboxMediaSig(id, mid, key, kind))) {
 		http.NotFound(w, r)
 		return
@@ -427,51 +432,97 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "飞书扩展暂不可用", http.StatusServiceUnavailable)
 		return
 	}
-	var blob extproto.Blob
-	if err := run.call(r.Context(), extproto.MInboxMedia, extproto.InboxMediaRequest{ChatID: c.Chat, MessageID: mid, Key: key}, &blob); err != nil {
-		switch {
-		case extproto.IsCode(err, "media_forbidden"):
-			http.Error(w, "当前飞书账号没有此资源的访问权限", http.StatusForbidden)
-		case extproto.IsCode(err, "media_unavailable"):
-			http.Error(w, "飞书资源已失效或已被移除", http.StatusGone)
-		default:
-			log.Printf("ext %s: inbox media: %v", c.Ext, err)
-			http.Error(w, "无法读取附件", http.StatusBadGateway)
+	f, mem, hintMIME, status, errMsg := s.inboxMediaOpen(r.Context(), c, run, mid, key, kind)
+	if status != http.StatusOK {
+		http.Error(w, errMsg, status)
+		return
+	}
+	var (
+		size    int64
+		modTime time.Time
+		rs      io.ReadSeeker
+		head    []byte
+	)
+	if f != nil {
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil || fi.Size() <= 0 {
+			http.Error(w, "附件内容无效", http.StatusBadGateway)
+			return
 		}
+		size = fi.Size()
+		modTime = fi.ModTime()
+		rs = f
+	} else {
+		size = int64(len(mem))
+		rs = bytes.NewReader(mem)
+	}
+	name := strings.TrimSpace(clip(q.Get("name"), 240))
+	if name == "" {
+		name = "飞书附件"
+	}
+	download := q.Get("download") == "1"
+	if !download && q.Get("structured") == "1" && kind == "file" {
+		w.Header().Set("X-File-Size", strconv.FormatInt(size, 10))
+		serveStructuredPreview(w, f, mem, size, name)
 		return
 	}
-	if len(blob.Data) > base64.StdEncoding.EncodedLen(inboxMediaMost) {
-		http.Error(w, "附件过大", http.StatusBadGateway)
-		return
+	if f != nil {
+		buf := make([]byte, 8192)
+		n, readErr := io.ReadFull(f, buf)
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			http.Error(w, "无法读取附件", http.StatusBadGateway)
+			return
+		}
+		if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+			http.Error(w, "无法读取附件", http.StatusBadGateway)
+			return
+		}
+		head = buf[:n]
+	} else {
+		head = mem[:min(len(mem), 8192)]
 	}
-	data, err := base64.StdEncoding.DecodeString(blob.Data)
-	if err != nil || len(data) == 0 || len(data) > inboxMediaMost {
-		http.Error(w, "附件内容无效", http.StatusBadGateway)
-		return
-	}
-	mime := http.DetectContentType(data)
-	if kind == "image" {
+	inline := !download && (q.Get("inline") == "1" || kind == "video" || kind == "audio")
+	var mime, category string
+	switch {
+	case kind == "image":
+		mime = http.DetectContentType(head)
 		if _, ok := imageExt[mime]; !ok {
 			http.Error(w, "无法显示此图片格式", http.StatusUnsupportedMediaType)
 			return
 		}
-	} else {
-		mime = "application/octet-stream"
-		name := strings.TrimSpace(clip(q.Get("name"), 240))
-		if name == "" {
-			name = "飞书附件"
+		category = "image"
+	case inline:
+		hint := q.Get("mime")
+		if hint == "" {
+			hint = hintMIME
 		}
+		mime, category = detectPreviewMIME(head, name, hint)
+		w.Header().Set("X-File-Kind", category)
+		w.Header().Set("X-File-Size", strconv.FormatInt(size, 10))
+		if category == "binary" {
+			w.Header().Set("Content-Disposition", attachmentDisposition(name))
+		} else {
+			w.Header().Set("Content-Disposition", inlineDisposition(name))
+		}
+	default:
+		mime = "application/octet-stream"
+		category = "download"
 		w.Header().Set("Content-Disposition", attachmentDisposition(name))
 	}
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Content-Security-Policy", mediaCSP(mime))
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	if kind == "image" {
+	if kind == "image" || (inline && (category == "image" || category == "video" || category == "audio")) {
 		cacheExtResponse(w.Header(), privateRevalidate)
-		w.Header().Set("ETag", extAssetTag(data))
+		if mem != nil {
+			w.Header().Set("ETag", extAssetTag(mem))
+		} else {
+			w.Header().Set("ETag", fmt.Sprintf("\"%s-%d-%d\"", inboxMediaCacheKey(c.ID, mid, key)[:16], size, modTime.UnixNano()))
+		}
 	} else {
 		w.Header().Set("Cache-Control", "private, no-store")
 	}
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
+	http.ServeContent(w, r, "", time.Time{}, rs)
 }

@@ -28,10 +28,10 @@ def _append_unsupported(out, note):
 
 
 def _node_media(nodes):
-    """Yield (kind, key, name) for non-sticker images and files in a view tree."""
+    """Yield (kind, key, name) for non-sticker/non-poster images and files in a view tree."""
     for node in nodes:
         kind = node.get("kind")
-        if kind == "image" and node.get("tone") != "sticker":
+        if kind == "image" and node.get("tone") not in ("sticker", "poster"):
             yield "image", node.get("key") or "", ""
         elif kind == "file":
             yield "file", node.get("key") or "", str(node.get("text") or "")

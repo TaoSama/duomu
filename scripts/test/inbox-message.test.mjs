@@ -113,10 +113,37 @@ test("treats HTML, URLs and images in third-party content as untrusted", () => {
   assert.match(html, /alt="图&quot; onload=&quot;f\(\)"/);
 });
 
-test("makes calendar, file, and clipped legacy previews readable", () => {
+test("makes calendar, file, video, audio, and clipped legacy previews readable", () => {
   assert.match(render({ kind: "calendar", title: "评审", start: "2026-11-27", all_day: true }), /评审.*2026-11-27.*全天/);
-  assert.match(render({ kind: "media", nodes: [{ kind: "file", text: "报告.pdf", tone: "4096", url: "/api/inbox/media?id=1" }] }),
-    /download>.*报告\.pdf.*4\.0 KB/);
+  const fileHTML = render({ kind: "media", nodes: [{ kind: "file", text: "报告.pdf", tone: "4096", url: "/api/inbox/media?id=1" }] });
+  assert.match(fileHTML, /data-inbox-preview[^>]*data-preview-kind="file"[^>]*>.*报告\.pdf.*4\.0 KB/s);
+  assert.match(fileHTML, /class="im-file-dl" href="\/api\/inbox\/media\?id=1&amp;download=1" download="报告\.pdf"/);
+
+  const videoHTML = render({
+    kind: "media",
+    nodes: [{
+      kind: "video", text: "演示.mp4", tone: "2097152", value: "12500", meta: "video/mp4",
+      url: "/api/inbox/media?id=1&kind=video",
+      children: [{ kind: "image", text: "演示.mp4", tone: "poster", url: "/api/inbox/media?id=1&kind=image" }],
+    }],
+  });
+  assert.match(videoHTML, /class="im-video-card".*data-inbox-preview[^>]*data-preview-kind="video"[^>]*data-preview-poster="\/api\/inbox\/media\?id=1&amp;kind=image"/s);
+  assert.match(videoHTML, /class="im-video-poster"/);
+  assert.match(videoHTML, /class="im-video-dur">0:13<\/span>/);
+  assert.match(videoHTML, /演示\.mp4.*0:13 · 2\.0 MB/s);
+  assert.match(videoHTML, /href="\/api\/inbox\/media\?id=1&amp;kind=video&amp;download=1" download="演示\.mp4"/);
+
+  const audioHTML = render({
+    kind: "media",
+    nodes: [{
+      kind: "audio", text: "语音", tone: "16384", value: "4300",
+      url: "/api/inbox/media?id=1&kind=audio",
+      children: [{ kind: "note", text: "请确认表格" }],
+    }],
+  });
+  assert.match(audioHTML, /data-inbox-preview[^>]*data-preview-kind="audio"[^>]*data-preview-transcript="请确认表格"/);
+  assert.match(audioHTML, /class="im-audio-transcript">请确认表格<\/p>/);
+
   assert.equal(legacyPreview('飞书日历: [日历] {"title":{"element_ids":…'), "飞书日历: [日历]");
   assert.equal(legacyPreview("正常消息 [日历] 明天上午"), "正常消息 [日历] 明天上午");
 });

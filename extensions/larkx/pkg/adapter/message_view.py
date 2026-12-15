@@ -9,13 +9,13 @@ from card_view import (CardTree, TEXT_MOST, VIEW_DEPTH, VIEW_NODES, allowed_acti
                        confirmation, content, json_obj, link_of, media_key, node, obj, seq)
 
 log = logging.getLogger("larkx")
-POST, FILE, TEXT, IMAGE, SYSTEM, STICKER, CALENDAR, CARD, SHARED_EVENT, GENERAL_EVENT = 2, 3, 4, 5, 6, 10, 12, 14, 16, 18
+POST, FILE, TEXT, IMAGE, SYSTEM, AUDIO, STICKER, CALENDAR, CARD, MEDIA, SHARED_EVENT, GENERAL_EVENT = 2, 3, 4, 5, 6, 7, 10, 12, 14, 15, 16, 18
 BODY_MOST = 36000
 INLINE_KINDS = ("text", "emoji", "mention", "link", "code")
 CONTROL_KINDS = ("button", "select", "overflow", "date", "time", "datetime")
 CAL_STATUS = {1: "needs_action", 2: "accept", 3: "tentative", 4: "decline", 5: "removed"}
-LABELS = {POST: "富文本", FILE: "文件", IMAGE: "图片", SYSTEM: "系统消息", STICKER: "表情包", CARD: "卡片",
-          CALENDAR: "日历", SHARED_EVENT: "日历", GENERAL_EVENT: "日历"}
+LABELS = {POST: "富文本", FILE: "文件", IMAGE: "图片", SYSTEM: "系统消息", AUDIO: "语音", STICKER: "表情包",
+          CARD: "卡片", MEDIA: "视频", CALENDAR: "日历", SHARED_EVENT: "日历", GENERAL_EVENT: "日历"}
 
 
 def resource_key(media, kind, data):
@@ -23,6 +23,35 @@ def resource_key(media, kind, data):
     if not key and kind == IMAGE:
         return media_key(obj(data.get("image")).get("key"))
     return key
+
+
+def _image_set_key(image):
+    """Extract the best poster key from a Feishu ImageSet dict or protobuf."""
+    if isinstance(image, dict):
+        for field in ("cover", "middle", "thumbnail", "origin"):
+            key = media_key(obj(image.get(field)).get("key"))
+            if key:
+                return key
+        return media_key(image.get("key") or image.get("imageKey"))
+    for field in ("cover", "middle", "thumbnail", "origin"):
+        sub = getattr(image, field, None)
+        key = media_key(getattr(sub, "key", ""))
+        if key:
+            return key
+    return media_key(getattr(image, "key", "") or getattr(image, "imageKey", ""))
+
+
+def _positive_str(value):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return ""
+    return str(n) if n > 0 else ""
+
+
+def _video_node(name, key, size, duration, mime, cover_key=""):
+    kids = [node("image", name or "视频封面", key=cover_key, tone="poster")] if cover_key else []
+    return node("video", name, kids, key=key, tone=_positive_str(size), meta=content(mime), value=_positive_str(duration))
 
 
 def words(nodes):
@@ -161,6 +190,9 @@ class Tree(CardTree):
         if tag == E.IMG:
             image = prop(E.ImageProperty)
             return [node("image", image.alt[:500], key=media_key(image.originKey or image.token))]
+        if tag == E.MEDIA:
+            mp = prop(E.MediaProperty)
+            return [_video_node(content(mp.name), media_key(mp.key), mp.size, mp.duration, mp.mime, _image_set_key(mp.image))]
         if tag == E.A:
             a = prop(E.AnchorProperty)
             return [node("link", content(a.textContent or a.content or a.href), children, url=content(a.pcHref or a.href))]
@@ -425,15 +457,33 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
         key = resource_key(U.media, kind, data)
         name = content(data.get("name"))
         size = data.get("size")
+        mime = content(data.get("mime")) if kind == FILE else ""
         return dict(kind="media", nodes=[node("image" if kind == IMAGE else "file", name, key=key,
-                                              tone=str(size) if isinstance(size, (str, int)) else "")]), (
+                                              tone=str(size) if isinstance(size, (str, int)) else "", meta=mime)]), (
             "[图片]" if kind == IMAGE else ("[文件] " + name).strip())
+    if kind == MEDIA:
+        key = resource_key(U.media, kind, data)
+        name = content(data.get("name"))
+        cover = _image_set_key(data.get("image"))
+        return dict(kind="media", nodes=[_video_node(name, key, data.get("size"), data.get("duration"),
+                                                     data.get("mime"), cover)]), (
+            ("[视频] " + name).strip() if name else "[视频]")
+    if kind == AUDIO:
+        key = resource_key(U.media, kind, data)
+        recog = obj(data.get("audioRecognition"))
+        transcript = "" if recog.get("isHidden") else content(recog.get("recognitionResult"))
+        kids = [node("note", tree.take(transcript))] if transcript else []
+        return dict(kind="media", nodes=[node("audio", "语音", kids, key=key,
+                                              tone=_positive_str(data.get("size")),
+                                              value=_positive_str(data.get("duration")))]), (
+            ("[语音] " + preview_text(transcript)).strip() if transcript else "[语音]")
     if kind in (POST, TEXT):
         rich = obj(data.get("richText"))
         has_em = _has_tag(rich, tree.E.EMOTION, "EMOTION")
         has_at = kind == TEXT and _has_tag(rich, tree.E.AT, "AT")
-        if (kind == TEXT and not force_post and not (has_em or has_at)
-                and not any(rich.get(k) for k in ("imageIds", "markdownIds"))):
+        has_media = _has_tag(rich, tree.E.MEDIA, "MEDIA")
+        if (kind == TEXT and not force_post and not (has_em or has_at or has_media)
+                and not any(rich.get(k) for k in ("imageIds", "markdownIds", "mediaIds"))):
             return None, ""
         title = content(data.get("title"))
         nodes = tree.rich(rich)
@@ -471,7 +521,8 @@ def decode(U, raw, chat=""):
     # The published decoder omits this type and exposes only the bytes for a shared event.
     full = {GENERAL_EVENT: U.L.entities.GeneralCalendarContent, SHARED_EVENT: U.L.entities.ShareCalendarEventContent,
             forward_view.MERGE_FORWARD: U.L.entities.MergeForwardContent,
-            CARD: U.L.entities.CardContent, TEXT: U.L.entities.TextContent, POST: U.L.entities.PostContent}.get(kind)
+            CARD: U.L.entities.CardContent, TEXT: U.L.entities.TextContent, POST: U.L.entities.PostContent,
+            FILE: U.L.entities.FileContent, MEDIA: U.L.entities.MediaContent, AUDIO: U.L.entities.AudioContent}.get(kind)
     if full is not None:
         parsed = full()
         try:

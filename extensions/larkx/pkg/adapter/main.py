@@ -121,8 +121,12 @@ class Extension(PendingMessages):
             except Exception as e:
                 raise peer.Error("internal", str(e))
         if method == "connector.inbox.media":
-            return self._backend().history.media(params.get("chat_id") or "", params.get("message_id") or "",
-                                                 params.get("key") or "")
+            chat_id = params.get("chat_id") or ""
+            mid = params.get("message_id") or ""
+            key = params.get("key") or ""
+            if params.get("prefer_path") and self.data:
+                return self._backend().history.media_to_file(chat_id, mid, key, self.data)
+            return self._backend().history.media(chat_id, mid, key)
         if method == "connector.inbox.action":
             try:
                 return self._backend().inbox_action(params)

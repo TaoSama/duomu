@@ -22,6 +22,7 @@ const (
 	fileTextMax     = 1 << 20
 	fileHTMLMax     = 20 << 20
 	fileImageMax    = 20 << 20
+	fileMediaMax    = fileDownloadMax
 	fileDownloadMax = 100 << 20
 )
 
@@ -151,6 +152,50 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
 		io.Copy(w, io.LimitReader(f, fileDownloadMax))
+		return
+	}
+
+	if !download && as == "structured" {
+		h := w.Header()
+		h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
+		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
+		fileTiming(h, "file_read", started)
+		serveStructuredPreview(w, f, nil, fi.Size(), p)
+		return
+	}
+
+	if !download && as == "media" {
+		if fi.Size() > fileMediaMax {
+			writeJSON(w, 413, map[string]any{"error": "媒体文件超过 100 MB 预览大小上限"})
+			return
+		}
+		head := make([]byte, 512)
+		n, readErr := io.ReadFull(f, head)
+		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
+			writeJSON(w, 500, map[string]any{"error": "无法读取文件"})
+			return
+		}
+		if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+			writeJSON(w, 500, map[string]any{"error": "无法读取文件"})
+			return
+		}
+		mime, category := detectPreviewMIME(head[:n], p, "")
+		if category != "video" && category != "audio" && category != "pdf" {
+			writeJSON(w, 415, map[string]any{"error": "该文件不支持直接媒体预览"})
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", mime)
+		h.Set("Content-Disposition", inlineDisposition(p))
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Security-Policy", mediaCSP(mime))
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-File-Kind", category)
+		h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
+		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
+		fileTiming(h, "file_read", started)
+		http.ServeContent(w, r, "", fi.ModTime(), f)
 		return
 	}
 

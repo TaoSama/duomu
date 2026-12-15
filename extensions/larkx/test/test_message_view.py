@@ -1055,6 +1055,90 @@ class MessageViewTest(unittest.TestCase):
         self.assertNotIn("docs.PullDocByURLsRequest", new_methods)
         self.assertNotIn("url_preview.GetPreviewRequest", new_methods)
 
+    def test_video_audio_and_embedded_media_emit_structured_nodes(self):
+        media = U.L.entities.MediaContent(
+            key="file_v3_clip", name="demo.mp4", size=2048000, mime="video/mp4", duration=12500,
+        )
+        media.image.cover.key = "img_v3_cover"
+        msg = message_view.decode(U, {"type": message_view.MEDIA, "content": media.SerializeToString()})
+        view, preview = message_view.describe(U, msg)
+        self.assertEqual(preview, "[视频] demo.mp4")
+        self.assertEqual(view, {
+            "kind": "media",
+            "nodes": [{
+                "kind": "video", "text": "demo.mp4", "key": "file_v3_clip",
+                "tone": "2048000", "meta": "video/mp4", "value": "12500",
+                "children": [{"kind": "image", "text": "demo.mp4", "key": "img_v3_cover", "tone": "poster"}],
+            }],
+        })
+
+        audio = U.L.entities.AudioContent(key="file_v3_voice", duration=4300, size=18400)
+        audio.audioRecognition.recognitionResult = "帮我查一下报表"
+        amsg = message_view.decode(U, {"type": message_view.AUDIO, "content": audio.SerializeToString()})
+        aview, apreview = message_view.describe(U, amsg)
+        self.assertEqual(apreview, "[语音] 帮我查一下报表")
+        self.assertEqual(aview, {
+            "kind": "media",
+            "nodes": [{
+                "kind": "audio", "text": "语音", "key": "file_v3_voice",
+                "tone": "18400", "value": "4300",
+                "children": [{"kind": "note", "text": "帮我查一下报表"}],
+            }],
+        })
+
+        hidden_audio = U.L.entities.AudioContent(key="file_v3_voice2", duration=2000, size=9000)
+        hidden_audio.audioRecognition.recognitionResult = "不应展示"
+        hidden_audio.audioRecognition.isHidden = True
+        hview, hpreview = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.AUDIO, "content": hidden_audio.SerializeToString()}),
+        )
+        self.assertEqual(hpreview, "[语音]")
+        self.assertNotIn("children", hview["nodes"][0])
+
+        post = U.L.entities.PostContent(title="录屏")
+        rich = post.richText
+        rich.elementIds.extend(["p1"])
+        rich.elements.dictionary["p1"].tag = E.P
+        rich.elements.dictionary["p1"].childIds.extend(["m1"])
+        mp = E.MediaProperty(key="file_v3_post_vid", name="screen.mp4", size=512000, duration=8000, mime="video/mp4")
+        mp.image.origin.key = "img_v3_post_poster"
+        rich.elements.dictionary["m1"].tag = E.MEDIA
+        rich.elements.dictionary["m1"].property = mp.SerializeToString()
+        pview, _ = message_view.describe(
+            U, message_view.decode(U, {"type": message_view.POST, "content": post.SerializeToString()}),
+        )
+        self.assertIn("file_v3_post_vid", str(pview["nodes"]))
+        self.assertIn("img_v3_post_poster", str(pview["nodes"]))
+
+    def test_merged_forward_keeps_file_video_and_audio_views(self):
+        import request_context
+
+        forward = U.L.entities.MergeForwardContent(groupChatName="素材群")
+        file_c = U.L.entities.FileContent(key="file_v3_sheet", name="report.xlsx", size=4096,
+                                          mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        media_c = U.L.entities.MediaContent(key="file_v3_mov", name="clip.mp4", size=102400, duration=6000, mime="video/mp4")
+        media_c.image.thumbnail.key = "img_v3_thumb"
+        audio_c = U.L.entities.AudioContent(key="file_v3_aud", duration=3200, size=6400)
+        forward.messages.add(id="101", fromId="3", type=message_view.FILE, content=file_c.SerializeToString())
+        forward.messages.add(id="102", fromId="3", type=message_view.MEDIA, content=media_c.SerializeToString())
+        forward.messages.add(id="103", fromId="3", type=message_view.AUDIO, content=audio_c.SerializeToString())
+
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        view, _ = f.describe_message(msg)
+        entries = view["forward"]["entries"]
+        self.assertEqual(entries[0]["text"], "[文件] report.xlsx")
+        self.assertEqual(entries[0]["view"]["nodes"][0]["kind"], "file")
+        self.assertEqual(entries[0]["view"]["nodes"][0]["key"], "file_v3_sheet")
+        self.assertEqual(entries[1]["text"], "[视频]")
+        self.assertEqual(entries[1]["view"]["nodes"][0]["kind"], "video")
+        self.assertEqual(entries[1]["view"]["nodes"][0]["key"], "file_v3_mov")
+        self.assertEqual(entries[2]["text"], "[语音]")
+        self.assertEqual(entries[2]["view"]["nodes"][0]["kind"], "audio")
+        self.assertEqual(entries[2]["view"]["nodes"][0]["key"], "file_v3_aud")
+        # Poster thumbnail inside video node must NOT be yielded as an inbound user image.
+        self.assertEqual(list(request_context._view_media(view)), [("file", "file_v3_sheet", "report.xlsx")])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -167,8 +167,28 @@ collieApp.register(function* (shared) {
       (0, shared.openLightbox)([{ path: wideImg.dataset.wideImg, machine: shared.rvCur.machine, alt: wideImg.getAttribute("alt") || "" }], 0);
       return;
     }
-    const rawImg = e.target.closest(".msg img, .mem-body img, .fv-md img, .rv-md img");
-    if (rawImg && !rawImg.closest(shared.RAW_IMG_IGNORE)) {
+    const inboxPreview = e.target.closest("[data-inbox-preview]");
+    if (inboxPreview) {
+      e.preventDefault();
+      const forwardDialog = inboxPreview.closest("dialog.im-forward-dialog[open]");
+      if (forwardDialog) forwardDialog.close();
+      const d = inboxPreview.dataset;
+      (0, shared.openInboxFile)({
+        url: d.previewUrl || "",
+        name: d.previewName || "",
+        kind: d.previewKind || "file",
+        size: Number(d.previewSize) || 0,
+        mime: d.previewMime || "",
+        duration: Number(d.previewDuration) || 0,
+        poster: d.previewPoster || "",
+        transcript: d.previewTranscript || "",
+        source: forwardDialog ? undefined : inboxPreview,
+      });
+      return;
+    }
+    const rawImg = e.target.closest(".msg img, .im-forward-dialog .im-image, .mem-body img, .fv-md img, .rv-md img");
+    const rawImgIgnore = shared.RAW_IMG_IGNORE ? `${shared.RAW_IMG_IGNORE}, .im-video-poster` : ".avatar, .re, .thumb, .md-img-btn, button, a[href], .im-video-poster";
+    if (rawImg && !rawImg.closest(rawImgIgnore)) {
       const u = rawImg.currentSrc || rawImg.getAttribute("src") || "";
       if (u) {
         e.preventDefault();
@@ -181,13 +201,18 @@ collieApp.register(function* (shared) {
       }
     }
   });
+  document.addEventListener("error", (e) => {
+    if (!e.target.matches?.(".im-video-poster")) return;
+    e.target.hidden = true;
+    e.target.closest(".im-video-btn")?.classList.add("no-poster");
+  }, true);
   // Wide screens: a panel to the right of the conversation, which stays
   // usable; its width is dragged and remembered. Narrow ones: full screen.
   const pane = (0, shared.$)("#file-view");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile, pendingCarriedClose; // as runIdx and runShut
   const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false, newStep = false, lark = false } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, inboxFile = null, imageURL, alt, line, directory, directoryRoot, cite = null, offline = false, unresolved = false, newStep = false, lark = false } = {}) {
     clearTimeout(paneTimer);
     if (!lark && typeof shared.releaseLarkPane === "function") (0, shared.releaseLarkPane)(false);
     (0, shared.clearDirectoryView)();
@@ -197,7 +222,7 @@ collieApp.register(function* (shared) {
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
     const carried = (fromHistory ? history.state.file : previous)?.carried;
-    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, lark, start, carried };
+    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, inboxFile, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, lark, start, carried };
     // Restore the file width without counting a run that this step closes.
     const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run && !history.state?.reader) || !(0, shared.roomFor)("file"));
     if (yieldRun) (0, shared.closeRun)();
@@ -265,7 +290,10 @@ collieApp.register(function* (shared) {
     shared.fileImageZoom = null;
     shared.quoteSelection.clear();
     (0, shared.closeFeedbackMenu)();
-    (0, shared.$)("#fv-body > :is(.fv-html-sandbox, .fv-img)")?.remove();
+    for (const media of (0, shared.$)("#fv-body")?.querySelectorAll?.("video, audio") || []) {
+      try { media.pause(); media.removeAttribute("src"); media.load(); } catch {}
+    }
+    (0, shared.$)("#fv-body > :is(.fv-html-sandbox, .fv-img, .fv-media, .fv-pdf-wrap)")?.remove();
     clearTimeout(paneTimer);
     paneTimer = setTimeout(() => {
       pane.hidden = true;
@@ -350,9 +378,10 @@ collieApp.register(function* (shared) {
     const citeChanged = Boolean(f.cite) !== Boolean(fileEntry.cite) ||
       (f.cite && (f.cite.version !== fileEntry.cite?.version || f.cite.a !== fileEntry.cite?.a || f.unresolved !== fileEntry.unresolved));
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
-        fileEntry.fallback !== f.fallback || fileEntry.line !== f.line || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || citeChanged || stepped) {
+        fileEntry.fallback !== f.fallback || fileEntry.line !== f.line || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || fileEntry.inboxFile?.url !== f.inboxFile?.url || citeChanged || stepped) {
       fileIdx = shared.navCur;
-      if (f.deliveryDiff) (0, shared.openDeliveryDiff)(f.deliveryTask, null, true);
+      if (f.inboxFile) (0, shared.openInboxFile)(f.inboxFile, true);
+      else if (f.deliveryDiff) (0, shared.openDeliveryDiff)(f.deliveryTask, null, true);
       else if (f.deliveryTask) (0, shared.openDeliveryPR)(f.deliveryTask, null, true);
       else (0, shared.openFile)(f.path, true, f);
     }

@@ -1,0 +1,266 @@
+package collie
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+const (
+	inboxMediaStreamMost = 100 << 20
+	inboxMediaCacheTTL   = 24 * time.Hour
+	inboxMediaShards     = 16
+)
+
+var inboxMediaMu [inboxMediaShards]sync.Mutex
+
+func (s *Server) inboxMediaCacheDir() string {
+	if s.ext == nil || s.ext.home == "" {
+		return ""
+	}
+	return filepath.Join(s.ext.home, "cache", "inbox-media")
+}
+
+func inboxMediaCacheKey(conv, mid, key string) string {
+	sum := sha256.Sum256([]byte(conv + "\n" + mid + "\n" + key))
+	return hex.EncodeToString(sum[:])
+}
+
+func inboxMediaShard(hash string) *sync.Mutex {
+	b := hash[0]
+	var idx byte
+	if b >= 'a' {
+		idx = b - 'a' + 10
+	} else {
+		idx = b - '0'
+	}
+	return &inboxMediaMu[idx%inboxMediaShards]
+}
+
+// inboxMediaOpen resolves a Feishu attachment either to an on-disk cached file
+// (supporting up to 100 MiB and zero-copy Range streaming) or to in-memory
+// bytes for legacy extensions that return inline base64 data.
+func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, mid, key, kind string) (file *os.File, mem []byte, hintMIME string, status int, errMsg string) {
+	cacheDir := s.inboxMediaCacheDir()
+	hash := inboxMediaCacheKey(c.ID, mid, key)
+	cachePath := ""
+	if cacheDir != "" {
+		cachePath = filepath.Join(cacheDir, hash)
+	}
+
+	// Fast path for non-image attachments already cached on Hub disk so repeated
+	// video/audio Range requests serve in <1ms without hitting the extension.
+	if kind != "image" && cachePath != "" {
+		if f := openFreshCacheFile(cachePath, inboxMediaStreamMost); f != nil {
+			return f, nil, "", http.StatusOK, ""
+		}
+	}
+
+	mu := inboxMediaShard(hash)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if kind != "image" && cachePath != "" {
+		if f := openFreshCacheFile(cachePath, inboxMediaStreamMost); f != nil {
+			return f, nil, "", http.StatusOK, ""
+		}
+	}
+
+	var blob extproto.Blob
+	req := extproto.InboxMediaRequest{
+		ChatID:     c.Chat,
+		MessageID:  mid,
+		Key:        key,
+		PreferPath: cacheDir != "",
+	}
+	if err := run.call(ctx, extproto.MInboxMedia, req, &blob); err != nil {
+		switch {
+		case extproto.IsCode(err, "media_forbidden"):
+			return nil, nil, "", http.StatusForbidden, "当前飞书账号没有此资源的访问权限"
+		case extproto.IsCode(err, "media_unavailable"):
+			return nil, nil, "", http.StatusGone, "飞书资源已失效或已被移除"
+		case extproto.IsCode(err, "media_too_large"):
+			return nil, nil, "", http.StatusRequestEntityTooLarge, "飞书附件超过 100 MB 大小上限"
+		default:
+			log.Printf("ext %s: inbox media: %v", c.Ext, err)
+			return nil, nil, "", http.StatusBadGateway, "无法读取附件"
+		}
+	}
+
+	if blob.Path != "" {
+		if cachePath == "" {
+			return nil, nil, "", http.StatusBadGateway, "附件缓存不可用"
+		}
+		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+			return nil, nil, "", http.StatusInternalServerError, "无法创建附件缓存目录"
+		}
+		run.mu.Lock()
+		machine := run.set.Machine
+		run.mu.Unlock()
+		if machine == "" {
+			if err := s.stageLocalExtMedia(c.Ext, blob.Path, cachePath); err != nil {
+				return nil, nil, "", http.StatusBadGateway, err.Error()
+			}
+		} else {
+			if err := s.stageRemoteExtMedia(ctx, machine, blob.Path, cachePath); err != nil {
+				return nil, nil, "", http.StatusBadGateway, err.Error()
+			}
+		}
+		pruneInboxMediaCache(cacheDir)
+		f, err := os.Open(cachePath)
+		if err != nil {
+			return nil, nil, "", http.StatusBadGateway, "无法打开已缓存的附件"
+		}
+		return f, nil, blob.Mime, http.StatusOK, ""
+	}
+
+	if len(blob.Data) > base64.StdEncoding.EncodedLen(inboxMediaMost) {
+		return nil, nil, "", http.StatusRequestEntityTooLarge, "附件超过当前大小上限"
+	}
+	data, err := base64.StdEncoding.DecodeString(blob.Data)
+	if err != nil || len(data) == 0 || len(data) > inboxMediaMost {
+		return nil, nil, "", http.StatusBadGateway, "附件内容无效"
+	}
+	return nil, data, blob.Mime, http.StatusOK, ""
+}
+
+func openFreshCacheFile(p string, limit int64) *os.File {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > limit || time.Since(fi.ModTime()) >= inboxMediaCacheTTL {
+		f.Close()
+		return nil
+	}
+	return f
+}
+
+func (s *Server) stageLocalExtMedia(extID, extPath, cachePath string) error {
+	allowedRoot := filepath.Join(extDir(s.ext.home, extID), "data", "media-cache")
+	realRoot, err := filepath.EvalSymlinks(allowedRoot)
+	if err != nil {
+		return fmt.Errorf("附件缓存目录不可用")
+	}
+	realSrc, err := filepath.EvalSymlinks(extPath)
+	if err != nil {
+		return fmt.Errorf("找不到已缓存的飞书附件")
+	}
+	rel, err := filepath.Rel(realRoot, realSrc)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return fmt.Errorf("附件路径越界")
+	}
+	fi, err := os.Stat(realSrc)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > inboxMediaStreamMost {
+		return fmt.Errorf("附件内容无效或超过 100 MB 上限")
+	}
+	// Prefer a zero-copy hardlink into the hub cache; fall back to streaming copy.
+	tmp, err := os.CreateTemp(filepath.Dir(cachePath), ".inbox-media-*")
+	if err != nil {
+		return fmt.Errorf("无法写入附件缓存")
+	}
+	tmpPath := tmp.Name()
+	tmp.Close()
+	_ = os.Remove(tmpPath)
+	if err := os.Link(realSrc, tmpPath); err == nil {
+		if err := os.Rename(tmpPath, cachePath); err == nil {
+			return nil
+		}
+		_ = os.Remove(tmpPath)
+	}
+	src, err := os.Open(realSrc)
+	if err != nil {
+		return fmt.Errorf("无法读取附件")
+	}
+	defer src.Close()
+	return writeCacheStream(src, cachePath)
+}
+
+func (s *Server) stageRemoteExtMedia(ctx context.Context, machine, remotePath, cachePath string) error {
+	if s.herdr == nil {
+		return fmt.Errorf("无法连接扩展所在电脑")
+	}
+	client, err := s.herdr.Client(machine)
+	if err != nil {
+		return fmt.Errorf("扩展所在电脑暂不在线")
+	}
+	u := "http://node/api/file?download=1&path=" + url.QueryEscape(remotePath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return fmt.Errorf("无法请求远端附件")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("拉取远端附件失败")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("拉取远端附件失败（HTTP %d）", resp.StatusCode)
+	}
+	return writeCacheStream(resp.Body, cachePath)
+}
+
+func writeCacheStream(r io.Reader, cachePath string) error {
+	tmp, err := os.CreateTemp(filepath.Dir(cachePath), ".inbox-media-*")
+	if err != nil {
+		return fmt.Errorf("无法创建临时缓存文件")
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("无法设置缓存权限")
+	}
+	n, err := io.Copy(tmp, io.LimitReader(r, inboxMediaStreamMost+1))
+	if err != nil {
+		cleanup()
+		return fmt.Errorf("写入附件缓存失败")
+	}
+	if n <= 0 || n > inboxMediaStreamMost {
+		cleanup()
+		return fmt.Errorf("附件内容无效或超过 100 MB 上限")
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("关闭附件缓存失败")
+	}
+	if err := os.Rename(tmpPath, cachePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("保存附件缓存失败")
+	}
+	return nil
+}
+
+func pruneInboxMediaCache(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		info, err := e.Info()
+		if err == nil && now.Sub(info.ModTime()) > inboxMediaCacheTTL {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
