@@ -315,6 +315,23 @@ test("fetchFile handles HEAD non-OK without JSON SyntaxError and keeps CSV/TSV a
     /这台电脑现在不在线/,
   );
 
+  // HEAD 503 followed by an unexpected ok GET discards the response stream before throwing.
+  let cancelled = false;
+  const origFetch = ctx.fetch;
+  ctx.fetch = async (url, init = {}) => {
+    if ((init.method || "GET") === "HEAD") {
+      return { ok: false, status: 503, headers: new Headers(), body: { cancel: async () => {} } };
+    }
+    return {
+      ok: true, status: 200,
+      headers: new Headers({ "Content-Type": "video/mp4" }),
+      body: { cancel: async () => { cancelled = true; } },
+    };
+  };
+  await assert.rejects(() => shared.fetchFile("/tmp/flaky.mp4", "", { reader: true }), /打不开/);
+  assert.equal(cancelled, true);
+  ctx.fetch = origFetch;
+
   // Main chat keeps .csv in text/code viewer (no as=structured).
   fetchLog.length = 0;
   await shared.fetchFile("/tmp/table.csv", "", { reader: true, structured: true });

@@ -360,3 +360,38 @@ func TestValidateRemoteExtMediaPath(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneInboxMediaCacheLRU(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	writeEntry := func(name string, size int, age time.Duration) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, bytes.Repeat([]byte("x"), size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(-age)
+		if err := os.Chtimes(p, ts, ts); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	expired := writeEntry("expired", 100, inboxMediaCacheTTL+time.Hour)
+	oldest := writeEntry("oldest", 300, 3*time.Hour)
+	middle := writeEntry("middle", 300, 2*time.Hour)
+	newest := writeEntry("newest", 300, 1*time.Hour)
+
+	pruneInboxMediaCacheLimit(dir, 650)
+
+	if _, err := os.Stat(expired); !os.IsNotExist(err) {
+		t.Fatalf("expected expired cache file to be evicted")
+	}
+	if _, err := os.Stat(oldest); !os.IsNotExist(err) {
+		t.Fatalf("expected oldest cache file to be evicted by LRU size cap")
+	}
+	if _, err := os.Stat(middle); err != nil {
+		t.Fatalf("expected middle cache file to remain: %v", err)
+	}
+	if _, err := os.Stat(newest); err != nil {
+		t.Fatalf("expected newest cache file to remain: %v", err)
+	}
+}

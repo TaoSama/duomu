@@ -200,6 +200,11 @@ collieApp.register(function* (shared) {
           await discardBody(res);
           if (signal?.aborted) throw signal.reason;
           res = await fetch(route.url, { method: "GET", headers: route.hub ? { Authorization: "Bearer " + route.hub.token } : {}, credentials: route.hub ? "omit" : "same-origin", signal });
+          if (res.ok) {
+            await discardBody(res);
+            if (signal?.aborted) throw signal.reason;
+            throw new Error(globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件");
+          }
         }
         let e = {};
         if (res.headers.get("Content-Type")?.startsWith("application/json")) {

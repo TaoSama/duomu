@@ -319,8 +319,11 @@ func TestStructuredPreviewXLSXStreamingAndSharedStringsGuard(t *testing.T) {
 	}
 	var got structuredPreview
 	_ = json.Unmarshal(w.Body.Bytes(), &got)
-	if !got.Truncated || len(got.Sheets) != 1 || !got.Sheets[0].Truncated || len(got.Sheets[0].Rows) != sheetPreviewMaxRows || got.Sheets[0].Rows[499][0] != "500" {
-		t.Fatalf("expected streaming 500-row truncation, got trunc=%v rows=%d", got.Truncated, len(got.Sheets[0].Rows))
+	if !got.Truncated || len(got.Sheets) != 1 || !got.Sheets[0].Truncated ||
+		len(got.Sheets[0].Rows) != sheetPreviewMaxRows || got.Sheets[0].TotalRows != 650 ||
+		got.Sheets[0].Rows[499][0] != "500" {
+		t.Fatalf("expected streaming 500-row truncation with TotalRows=650, got trunc=%v rows=%d total=%d",
+			got.Truncated, len(got.Sheets[0].Rows), got.Sheets[0].TotalRows)
 	}
 
 	// Corrupt sharedStrings.xml fails explicitly rather than leaving string cells blank.
@@ -339,5 +342,42 @@ func TestStructuredPreviewXLSXStreamingAndSharedStringsGuard(t *testing.T) {
 	cut := trimUTF8(s, 5)
 	if !utf8.ValidString(cut) || cut != "你" {
 		t.Fatalf("trimUTF8(%q, 5) = %q, want valid UTF-8 %q", s, cut, "你")
+	}
+}
+
+func TestStructuredPreviewTarGzAndDOCXStreamLimits(t *testing.T) {
+	// tar.gz hitting decompressLimit marks Truncated=true instead of silently omitting entries.
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	payload := bytes.Repeat([]byte("A"), 4096)
+	for i := 0; i < 4; i++ {
+		name := fmt.Sprintf("item-%d.txt", i)
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(payload))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	gotTar, err := parseTarGzPreview(bytes.NewReader(buf.Bytes()), 6000)
+	if err != nil {
+		t.Fatalf("parseTarGzPreview err=%v", err)
+	}
+	if !gotTar.Truncated || gotTar.Total == 0 || gotTar.Total >= 4 {
+		t.Fatalf("expected tar.gz stream-limit truncation, got trunc=%v total=%d", gotTar.Truncated, gotTar.Total)
+	}
+
+	// docx XML exceeding xmlEntryStreamMax marks Truncated=true even when extracted text < 1 MiB.
+	var docXML strings.Builder
+	docXML.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)
+	docXML.WriteString(`<w:p><w:r><w:t>Hello</w:t></w:r></w:p>`)
+	docXML.WriteString(strings.Repeat(`<w:p><w:r><w:t>x</w:t></w:r></w:p>`, 120))
+	docXML.WriteString(`</w:body></w:document>`)
+	gotDoc := parseDOCXDocumentXML(strings.NewReader(docXML.String()), 512)
+	if !gotDoc.Truncated || len(gotDoc.Blocks) == 0 {
+		t.Fatalf("expected docx stream-limit truncation, got trunc=%v blocks=%d", gotDoc.Truncated, len(gotDoc.Blocks))
 	}
 }

@@ -489,6 +489,12 @@ collieApp.register(function* (shared) {
     }
     body.innerHTML = `<p class="fv-note">${(0, shared.esc)(t("reader.cantOpen", "打不开这个文件"))}</p>`;
   }
+  function showInboxNotTextNotice(body) {
+    syncFileBar("fv", { downloadable: true });
+    const canDlPart = globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）";
+    body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.notText", { tooBig: "", canDl: canDlPart }) ?? `这个文件不是文本，没法在这里预览${canDlPart}。`}</p>`;
+  }
+
   function inboxStatusMessage(status) {
     const t = (k, zh) => globalThis.CollieI18n?.t(k, undefined, zh) ?? zh;
     if (status === 403) return t("reader.inboxForbidden", "当前飞书账号没有此资源的访问权限");
@@ -607,9 +613,7 @@ collieApp.register(function* (shared) {
         return;
       }
       if (hCat === "binary") {
-        syncFileBar("fv", { downloadable: true });
-        const canDlPart = globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）";
-        body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.notText", { tooBig: "", canDl: canDlPart }) ?? `这个文件不是文本，没法在这里预览${canDlPart}。`}</p>`;
+        showInboxNotTextNotice(body);
         return;
       }
       res = await fetch(inlineURL, { credentials: "same-origin", signal: ctl.signal });
@@ -684,9 +688,7 @@ collieApp.register(function* (shared) {
       body.scrollLeft = 0;
       return;
     }
-    syncFileBar("fv", { downloadable: true });
-    const canDlPart = globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）";
-    body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.notText", { tooBig: "", canDl: canDlPart }) ?? `这个文件不是文本，没法在这里预览${canDlPart}。`}</p>`;
+    showInboxNotTextNotice(body);
   }
 
   async function openDeliveryPR(task, pr, fromHistory = false) {

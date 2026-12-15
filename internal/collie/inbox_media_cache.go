@@ -140,7 +140,42 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 	if err != nil || len(data) == 0 || len(data) > inboxMediaMost {
 		return nil, nil, "", http.StatusBadGateway, "附件内容无效"
 	}
+	if cachePath != "" && os.MkdirAll(cacheDir, 0o700) == nil {
+		if writeInboxCacheBytes(cachePath, data) == nil {
+			pruneInboxMediaCache(cacheDir)
+			if f, err := os.Open(cachePath); err == nil {
+				return f, nil, blob.Mime, http.StatusOK, ""
+			}
+		}
+	}
 	return nil, data, blob.Mime, http.StatusOK, ""
+}
+
+func writeInboxCacheBytes(cachePath string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(cachePath), ".inbox-media-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, cachePath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func openFreshCacheFile(p string, limit int64) *os.File {
@@ -288,6 +323,10 @@ func writeCacheStream(r io.Reader, cachePath string) error {
 }
 
 func pruneInboxMediaCache(dir string) {
+	pruneInboxMediaCacheLimit(dir, inboxMediaCacheMaxBytes)
+}
+
+func pruneInboxMediaCacheLimit(dir string, maxBytes int64) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -316,12 +355,12 @@ func pruneInboxMediaCache(dir string) {
 		kept = append(kept, cachedFile{path: p, size: info.Size(), modTime: info.ModTime()})
 		total += info.Size()
 	}
-	if total <= inboxMediaCacheMaxBytes {
+	if total <= maxBytes {
 		return
 	}
 	slices.SortFunc(kept, func(a, b cachedFile) int { return a.modTime.Compare(b.modTime) })
 	for _, f := range kept {
-		if total <= inboxMediaCacheMaxBytes {
+		if total <= maxBytes {
 			break
 		}
 		if os.Remove(f.path) == nil {
