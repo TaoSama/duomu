@@ -79,13 +79,16 @@
   border-color: color-mix(in srgb, var(--attn) 48%, var(--line-2));
   background: color-mix(in srgb, var(--attn) 9%, var(--bg));
 }
+.pending-wrap.pin-only {
+  --pin: var(--pin-accent);
+}
 .pending-wrap.pin-only .pending-bar {
-  border-color: color-mix(in srgb, var(--pin) 24%, var(--line-2));
-  background: color-mix(in srgb, var(--pin) 5%, var(--bg));
+  border-color: color-mix(in srgb, var(--pin) 35%, var(--line));
+  background: color-mix(in srgb, var(--pin) 10%, var(--bg));
 }
 .pending-wrap.pin-only .pending-bar:hover, .pending-wrap.pin-only.open .pending-bar {
-  border-color: color-mix(in srgb, var(--pin) 42%, var(--line-2));
-  background: color-mix(in srgb, var(--pin) 8%, var(--bg));
+  border-color: color-mix(in srgb, var(--pin) 50%, var(--line));
+  background: color-mix(in srgb, var(--pin) 10%, var(--bg));
 }
 .pending-wrap.pin-only .pending-label { color: var(--pin); }
 .pending-wrap.pin-only .pending-x { border-left-color: color-mix(in srgb, var(--pin) 15%, var(--line)); }
@@ -96,12 +99,7 @@
 .pending-pin-ico svg { width: 13px; height: 13px; stroke-width: calc(1.85 * var(--stroke)); }
 .pending-both-pin svg { width: 12px; height: 12px; stroke-width: calc(1.85 * var(--stroke)); margin-left: -2px; }
 .pending-pin-ico .pin-body, .pending-both-pin .pin-body { fill: color-mix(in srgb, currentColor 20%, transparent); }
-.pending-wrap.pin-only .pending-bar:has(> [data-unpin]) {
-  --pin: var(--pin-accent);
-  border-color: color-mix(in srgb, var(--pin) 35%, var(--line));
-  background: color-mix(in srgb, var(--pin) 10%, var(--bg));
-}
-.pending-wrap.pin-only .pending-bar:has(> [data-unpin]) .pin-body {
+.pending-wrap.pin-only .pin-body {
   fill: color-mix(in srgb, currentColor 28%, transparent);
 }
 .pending-main, .receipt-banner {
