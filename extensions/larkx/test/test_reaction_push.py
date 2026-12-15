@@ -287,6 +287,51 @@ class FeishuReactionFlowTests(unittest.TestCase):
         for call in client.api.call_args_list:
             self.assertNotEqual(call.args[0], "reactions.PullReactionsRequest")
 
+    def test_cancel_clears_push_seen_so_re_react_back_to_threshold_emits(self):
+        state = {"count": 2, "users": ["101", "102"]}
+        f, client = self._make_feishu(pull_count=2)
+        base_api = client.api.side_effect
+
+        def dynamic_api(method, params):
+            if method == "reactions.PullReactionsRequest":
+                return {
+                    "messageReactions": [{
+                        "messageId": "7001",
+                        "reactions": [{"type": "THUMBSUP", "count": state["count"], "userIds": list(state["users"]), "chatterIds": []}],
+                    }],
+                    "selfReactionStatus": [],
+                }
+            return base_api(method, params)
+
+        client.api.side_effect = dynamic_api
+        emitted = []
+        f.on_reaction = emitted.append
+        f.watch_reactions = {"THUMBSUP": 2}
+
+        # 1. Push with count=2, actor=102, no userIds in push payload -> emits [101, 102].
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 2}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "102"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 1)
+
+        # 2. 101 cancels, 103 reacts, then 102 cancels and re-reacts back to count=2 ->
+        #    same push_sig (2, "102", ()) must not be swallowed because cancel cleared _reaction_seen.
+        f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 1}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": True, "type": "THUMBSUP", "reactionChatterId": "102"}},
+        })
+        state["users"] = ["103", "102"]
+        f._on_reactions({
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 2}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "102"}},
+        })
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual([r["id"] for r in emitted[1]["reactors"]], ["103", "102"])
+
 
 if __name__ == "__main__":
     unittest.main()

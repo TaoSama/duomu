@@ -52,9 +52,10 @@ type WatchSemanticConfig struct {
 	FilterMode         string   `json:"filter_mode,omitempty"`          // "llm" (default) | "exact" | "regex" | "reaction_count": deterministic modes skip the model
 	FilterExact        string   `json:"filter_exact,omitempty"`         // newline-delimited literal messages for exact matching
 	FilterPattern      string   `json:"filter_pattern,omitempty"`       // RE2 pattern for regex
-	ReactionTriggerKey string   `json:"reaction_trigger_key,omitempty"` // emoji key to watch when filter_mode == "reaction_count"
-	ReactionMinCount   int      `json:"reaction_min_count,omitempty"`   // minimum matching distinct reactors (>= 1)
-	ReactionReactors   []string `json:"reaction_reactors,omitempty"`    // optional reactor whitelist (user IDs or display names)
+	ReactionTriggerKey      string   `json:"reaction_trigger_key,omitempty"`      // emoji key to watch when filter_mode == "reaction_count"
+	ReactionMinCount        int      `json:"reaction_min_count,omitempty"`        // minimum total distinct reactors (>= 1)
+	ReactionReactorMinCount int      `json:"reaction_reactor_min_count,omitempty"` // optional minimum distinct reactors from ReactionReactors (1..ReactionMinCount; 0 defaults to ReactionMinCount when list is non-empty)
+	ReactionReactors        []string `json:"reaction_reactors,omitempty"`         // optional reactor whitelist (user IDs or display names)
 	ExecMode           string   `json:"exec_mode,omitempty"`            // "llm" (default) | "fixed" | "reaction"
 	LLMPrompt       string `json:"llm_prompt"`
 	FixedReply      string `json:"fixed_reply,omitempty"`
@@ -78,6 +79,33 @@ func (c WatchSemanticConfig) filterMode() string {
 
 func (c WatchSemanticConfig) isReactionCountFilter() bool {
 	return c.filterMode() == watchFilterModeReactionCount
+}
+
+// effectiveReactionReactorMinCount returns the minimum number of reactors that
+// must belong to ReactionReactors, or 0 when no allowlist is configured.
+// Leaving ReactionReactorMinCount unset (0) preserves legacy behavior where
+// every required reactor comes from ReactionReactors.
+func (c WatchSemanticConfig) effectiveReactionReactorMinCount() int {
+	if len(c.ReactionReactors) == 0 {
+		return 0
+	}
+	if c.ReactionReactorMinCount > 0 {
+		return c.ReactionReactorMinCount
+	}
+	return c.ReactionMinCount
+}
+
+func parsePositiveWholeInt(raw any) (int, bool) {
+	switch v := raw.(type) {
+	case int:
+		return v, v > 0
+	case int64:
+		return int(v), v > 0
+	case float64:
+		return int(v), v > 0 && v == float64(int(v))
+	default:
+		return 0, false
+	}
 }
 
 // isDirectFilter reports whether the rule bypasses the small-model classifier
@@ -157,19 +185,11 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 	if v, ok := m["reaction_trigger_key"].(string); ok {
 		cfg.ReactionTriggerKey = strings.TrimSpace(v)
 	}
-	switch v := m["reaction_min_count"].(type) {
-	case int:
-		if v > 0 {
-			cfg.ReactionMinCount = v
-		}
-	case int64:
-		if v > 0 {
-			cfg.ReactionMinCount = int(v)
-		}
-	case float64:
-		if v > 0 && v == float64(int(v)) {
-			cfg.ReactionMinCount = int(v)
-		}
+	if n, ok := parsePositiveWholeInt(m["reaction_min_count"]); ok {
+		cfg.ReactionMinCount = n
+	}
+	if n, ok := parsePositiveWholeInt(m["reaction_reactor_min_count"]); ok {
+		cfg.ReactionReactorMinCount = n
 	}
 	switch v := m["reaction_reactors"].(type) {
 	case []string:
@@ -248,6 +268,9 @@ func sanitizeWatchSemanticMap(m map[string]any) map[string]any {
 		out["reaction_min_count"] = cfg.ReactionMinCount
 		if len(cfg.ReactionReactors) > 0 {
 			out["reaction_reactors"] = cfg.ReactionReactors
+			if cfg.ReactionReactorMinCount > 0 {
+				out["reaction_reactor_min_count"] = cfg.ReactionReactorMinCount
+			}
 		}
 	}
 	if fb, ok := m["fallback"].(string); ok && strings.TrimSpace(fb) != "" {
@@ -263,7 +286,7 @@ func isV7SemanticPayload(f WatchFilter, m map[string]any) bool {
 	if m == nil {
 		return false
 	}
-	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "reaction_trigger_key", "reaction_min_count", "reaction_reactors", "exec_mode", "llm_prompt", "fixed_reply", "reaction_key", "reply_mode", "include_ai_footer"} {
+	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "reaction_trigger_key", "reaction_min_count", "reaction_reactor_min_count", "reaction_reactors", "exec_mode", "llm_prompt", "fixed_reply", "reaction_key", "reply_mode", "include_ai_footer"} {
 		if _, ok := m[k]; ok {
 			return true
 		}
@@ -300,6 +323,7 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 			return fmt.Errorf("不支持的命中执行方式 %q", s)
 		}
 	}
+	rawReactorMin, hasReactorMin := (*sem)["reaction_reactor_min_count"]
 	*sem = sanitizeWatchSemanticMap(*sem)
 	cfg := parseWatchSemanticConfig(*sem)
 	if strings.TrimSpace(name) == "" {
@@ -353,7 +377,19 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 			return fmt.Errorf("无效的飞书表情 %q", cfg.ReactionTriggerKey)
 		}
 		if cfg.ReactionMinCount < 1 {
-			return errors.New("触发所需人数须为不小于 1 的整数")
+			return errors.New("触发总人数须为不小于 1 的整数")
+		}
+		if hasReactorMin && rawReactorMin != nil {
+			n, ok := parsePositiveWholeInt(rawReactorMin)
+			if !ok {
+				return errors.New("名单内至少人数须为不小于 1 的整数")
+			}
+			if len(cfg.ReactionReactors) == 0 {
+				return errors.New("未填写限定成员名单时不能设置名单内至少人数")
+			}
+			if n > cfg.ReactionMinCount {
+				return errors.New("名单内至少人数不能大于触发总人数")
+			}
 		}
 	default:
 		if cfg.FilterPrompt == "" {

@@ -210,8 +210,35 @@ test("reaction_count filter mode round-trips, validates, and renders without req
   assert.ok(html.includes('data-mt-filter-mode="reaction_count"'));
   assert.ok(html.includes('name="reaction_trigger_key" value="THUMBSUP"'));
   assert.ok(html.includes('data-mt-field="reaction_min_count"'));
+  assert.ok(html.includes('data-mt-field="reaction_reactor_min_count"'));
   assert.ok(html.includes('data-mt-field="reaction_reactors"'));
   assert.ok(!html.includes("mt-warn-box"));
+
+  // Round-trip & validation for optional reaction_reactor_min_count (total >= 2, allowlist >= 1).
+  const splitRule = {
+    ...rcRule,
+    semantic: { ...rcRule.semantic, reaction_min_count: 2, reaction_reactor_min_count: 1 },
+  };
+  const splitDraft = mt.ruleToDraft(splitRule, []);
+  assert.equal(splitDraft.reaction_min_count, 2);
+  assert.equal(splitDraft.reaction_reactor_min_count, 1);
+  const splitPayload = mt.draftToPayload(splitDraft, "larkx");
+  assert.equal(splitPayload.semantic.reaction_min_count, 2);
+  assert.equal(splitPayload.semantic.reaction_reactor_min_count, 1);
+  assert.equal(mt.validatePayload(splitPayload, []), "");
+
+  // Blank reaction_reactor_min_count omits the field (preserves legacy semantics).
+  const omittedPayload = mt.draftToPayload({ ...splitDraft, reaction_reactor_min_count: "" }, "larkx");
+  assert.equal(omittedPayload.semantic.reaction_reactor_min_count, undefined);
+  assert.equal(mt.validatePayload(omittedPayload, []), "");
+
+  // Rejects reactor_min < 1, > total, or set without an allowlist.
+  const badListMin = mt.draftToPayload({ ...splitDraft, reaction_reactor_min_count: "0" }, "larkx");
+  assert.ok(mt.validatePayload(badListMin, []).includes("不小于 1"));
+  const tooHigh = mt.draftToPayload({ ...splitDraft, reaction_min_count: "2", reaction_reactor_min_count: "3" }, "larkx");
+  assert.ok(mt.validatePayload(tooHigh, []).includes("不能大于"));
+  const noList = mt.draftToPayload({ ...splitDraft, reaction_reactors: "", reaction_reactor_min_count: "1" }, "larkx");
+  assert.ok(mt.validatePayload(noList, []).includes("限定成员名单"));
 
   const card = mt.renderCompactCard(sheetState(draft, { rules: [rcRule], smEnabled: false }));
   assert.ok(card.includes('<span class="mt-tag">表情计数</span>'));
@@ -219,5 +246,6 @@ test("reaction_count filter mode round-trips, validates, and renders without req
 
   const en = loadEnv("en").collieMsgTriggers.renderRuleSheet(sheetState(draft, { rules: [rcRule] }));
   assert.ok(en.includes("Reaction count"));
-  assert.ok(en.includes("Minimum reactors"));
+  assert.ok(en.includes("Minimum total reactors"));
+  assert.ok(en.includes("Min from allowlist"));
 });

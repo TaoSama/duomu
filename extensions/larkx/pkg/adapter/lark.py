@@ -368,6 +368,13 @@ class Feishu(FeishuConversations, FeishuSending):
                 continue
             extra = extra_map.get(mid) or {}
             if extra.get("isCancelled"):
+                cancelled_type = extra.get("type") or ""
+                with self._mu:
+                    if cancelled_type:
+                        self._reaction_seen.pop((mid, cancelled_type), None)
+                    else:
+                        for k in [key for key in self._reaction_seen if key[0] == mid]:
+                            self._reaction_seen.pop(k, None)
                 continue
             actor_id = lark_inbox.raw_id(extra.get("reactionChatterId"))
             if actor_id and me and actor_id == me:

@@ -82,6 +82,7 @@
       const exactEl = sheetEl?.querySelector('[data-mt-field="filter_exact"]');
       const patternEl = sheetEl?.querySelector('[data-mt-field="filter_pattern"]');
       const reactMinEl = sheetEl?.querySelector('[data-mt-field="reaction_min_count"]');
+      const reactListMinEl = sheetEl?.querySelector('[data-mt-field="reaction_reactor_min_count"]');
       const reactorsEl = sheetEl?.querySelector('[data-mt-field="reaction_reactors"]');
       const llmEl = sheetEl?.querySelector('[data-mt-field="llm_prompt"]');
       const fixedEl = sheetEl?.querySelector('[data-mt-field="fixed_reply"]');
@@ -97,6 +98,7 @@
       if (exactEl) state.draft.filter_exact = exactEl.value;
       if (patternEl) state.draft.filter_pattern = patternEl.value;
       if (reactMinEl) state.draft.reaction_min_count = reactMinEl.value;
+      if (reactListMinEl) state.draft.reaction_reactor_min_count = reactListMinEl.value;
       if (reactorsEl) state.draft.reaction_reactors = reactorsEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
       if (fixedEl) state.draft.fixed_reply = fixedEl.value;

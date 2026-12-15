@@ -67,8 +67,12 @@ func (sp *Super) watchReactionSettings(channel string) (map[string]int, *extprot
 			thresholds = map[string]int{}
 			scope = &extproto.ReactionWatchScope{}
 		}
-		if prev, exists := thresholds[cfg.ReactionTriggerKey]; !exists || cfg.ReactionMinCount < prev {
-			thresholds[cfg.ReactionTriggerKey] = cfg.ReactionMinCount
+		minTotal := cfg.ReactionMinCount
+		if listMin := cfg.effectiveReactionReactorMinCount(); listMin > minTotal {
+			minTotal = listMin
+		}
+		if prev, exists := thresholds[cfg.ReactionTriggerKey]; !exists || minTotal < prev {
+			thresholds[cfg.ReactionTriggerKey] = minTotal
 		}
 		mergeReactionWatchScope(scope, r.Filter)
 	}
@@ -156,10 +160,15 @@ func watchRuleUsesReactionCount(r *ExtWatchRule) bool {
 	return r != nil && r.Action == watchActionSemantic && parseWatchSemanticConfig(r.Semantic).isReactionCountFilter()
 }
 
-// matchReactionCount counts distinct reactors on react that satisfy cfg.
-// When cfg.ReactionReactors is empty, react.Count (or distinct listed reactors,
-// whichever is larger) is used directly.
-func matchReactionCount(cfg WatchSemanticConfig, react extproto.ReactionEvent) (int, []string) {
+type reactionCountMatch struct {
+	total   int
+	matched int
+	names   []string
+}
+
+// matchReactionCount counts total distinct reactors and (when cfg.ReactionReactors
+// is non-empty) allowlist-matched distinct reactors on react.
+func matchReactionCount(cfg WatchSemanticConfig, react extproto.ReactionEvent) reactionCountMatch {
 	seen := make(map[string]struct{}, len(react.Reactors))
 	var unique []extproto.ReactionActor
 	for _, a := range react.Reactors {
@@ -178,11 +187,11 @@ func matchReactionCount(cfg WatchSemanticConfig, react extproto.ReactionEvent) (
 		seen[dedupKey] = struct{}{}
 		unique = append(unique, extproto.ReactionActor{ID: id, Name: name})
 	}
+	total := react.Count
+	if len(unique) > total {
+		total = len(unique)
+	}
 	if len(cfg.ReactionReactors) == 0 {
-		count := react.Count
-		if len(unique) > count {
-			count = len(unique)
-		}
 		names := make([]string, 0, min(len(unique), 5))
 		for _, a := range unique {
 			if len(names) >= 5 {
@@ -194,10 +203,10 @@ func matchReactionCount(cfg WatchSemanticConfig, react extproto.ReactionEvent) (
 				names = append(names, a.ID)
 			}
 		}
-		return count, names
+		return reactionCountMatch{total: total, matched: total, names: names}
 	}
 	var names []string
-	count := 0
+	matchedCount := 0
 	for _, a := range unique {
 		matched := false
 		for _, want := range cfg.ReactionReactors {
@@ -209,7 +218,7 @@ func matchReactionCount(cfg WatchSemanticConfig, react extproto.ReactionEvent) (
 		if !matched {
 			continue
 		}
-		count++
+		matchedCount++
 		if len(names) < 5 {
 			if a.Name != "" {
 				names = append(names, a.Name)
@@ -218,15 +227,28 @@ func matchReactionCount(cfg WatchSemanticConfig, react extproto.ReactionEvent) (
 			}
 		}
 	}
-	return count, names
+	return reactionCountMatch{total: total, matched: matchedCount, names: names}
 }
 
-func formatReactionMatchSummary(key string, count int, names []string) string {
-	if len(names) == 0 {
+func formatReactionMatchSummary(key string, cfg WatchSemanticConfig, m reactionCountMatch) string {
+	label := strings.Join(m.names, "、")
+	if len(cfg.ReactionReactors) > 0 && cfg.effectiveReactionReactorMinCount() < cfg.ReactionMinCount {
+		if m.matched > len(m.names) {
+			label += " 等"
+		}
+		if label == "" {
+			return fmt.Sprintf("表情 %s 共 %d 人（含名单 %d 人，0 模型消耗）", key, m.total, m.matched)
+		}
+		return fmt.Sprintf("表情 %s 共 %d 人（含名单 %d 人：%s，0 模型消耗）", key, m.total, m.matched, label)
+	}
+	count := m.matched
+	if len(cfg.ReactionReactors) == 0 {
+		count = m.total
+	}
+	if len(m.names) == 0 {
 		return fmt.Sprintf("表情 %s 达 %d 人命中（0 模型消耗）", key, count)
 	}
-	label := strings.Join(names, "、")
-	if count > len(names) {
+	if count > len(m.names) {
 		label += " 等"
 	}
 	return fmt.Sprintf("表情 %s 达 %d 人命中（%s，0 模型消耗）", key, count, label)
@@ -293,8 +315,11 @@ func (sp *Super) evalReactionEvent(ev IngressEvent, react extproto.ReactionEvent
 		if !sp.watchRuleEligibleLocked(r, ev, now, createdRef, false) {
 			continue
 		}
-		matchedCount, names := matchReactionCount(cfg, react)
-		if matchedCount < cfg.ReactionMinCount {
+		matched := matchReactionCount(cfg, react)
+		if matched.total < cfg.ReactionMinCount {
+			continue
+		}
+		if needList := cfg.effectiveReactionReactorMinCount(); needList > 0 && matched.matched < needList {
 			continue
 		}
 		if react.Mine && cfg.isReaction() {
@@ -312,7 +337,7 @@ func (sp *Super) evalReactionEvent(ev IngressEvent, react extproto.ReactionEvent
 		}
 		cands = append(cands, reactionRuleCandidate{
 			rule:   *r.clone(),
-			result: IngressSemanticResult{Verdict: watchActionWake, Summary: formatReactionMatchSummary(react.Key, matchedCount, names)},
+			result: IngressSemanticResult{Verdict: watchActionWake, Summary: formatReactionMatchSummary(react.Key, cfg, matched)},
 		})
 	}
 	sp.mu.Unlock()

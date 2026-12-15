@@ -423,3 +423,126 @@ func TestExtWatchReactionCountLinkedTimerDeadlineAndScope(t *testing.T) {
 		t.Fatalf("expected past linked timer to block reaction rule, got %+v", got)
 	}
 }
+
+func TestExtWatchReactionCountTotalAndAllowlistThreshold(t *testing.T) {
+	sp, h, calls := newReactionRuleHub(t, true, false)
+
+	// Validation: reject malformed, > total, or without allowlist.
+	invalidSpecs := []struct {
+		name string
+		mod  func(*watchCreateSpec)
+	}{
+		{"zero reactor min", func(s *watchCreateSpec) { s.Semantic["reaction_reactor_min_count"] = 0 }},
+		{"negative reactor min", func(s *watchCreateSpec) { s.Semantic["reaction_reactor_min_count"] = -1 }},
+		{"fractional reactor min", func(s *watchCreateSpec) { s.Semantic["reaction_reactor_min_count"] = 1.5 }},
+		{"string reactor min", func(s *watchCreateSpec) { s.Semantic["reaction_reactor_min_count"] = "1" }},
+		{"exceeds total", func(s *watchCreateSpec) {
+			s.Semantic["reaction_min_count"] = 2
+			s.Semantic["reaction_reactor_min_count"] = 3
+		}},
+		{"without allowlist", func(s *watchCreateSpec) {
+			delete(s.Semantic, "reaction_reactors")
+			s.Semantic["reaction_reactor_min_count"] = 1
+		}},
+	}
+	for _, tc := range invalidSpecs {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := reactionCountRuleSpec("THUMBSUP", 2, []string{"Alice", "Bob"}, []string{watchScopeDM, watchScopeAllGroups}, nil)
+			tc.mod(&spec)
+			if _, _, err := sp.addWatch(spec); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+
+	// Valid rule: total >= 2 AND at least 1 reactor in allowlist.
+	spec := reactionCountRuleSpec("THUMBSUP", 2, []string{"Alice", "Bob"}, []string{watchScopeDM, watchScopeAllGroups}, nil)
+	spec.Semantic["reaction_reactor_min_count"] = 1
+	rule, _, err := sp.addWatch(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := parseWatchSemanticConfig(rule.Semantic)
+	if cfg.ReactionMinCount != 2 || cfg.ReactionReactorMinCount != 1 || cfg.effectiveReactionReactorMinCount() != 1 || !directFilterReady(cfg) {
+		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+	thresholds, scope := sp.watchReactionSettings(larkxID)
+	if thresholds["THUMBSUP"] != 2 || scope == nil || !scope.DM || !scope.AllGroups || scope.IncludeTopicGroups {
+		t.Fatalf("unexpected watchReactionSettings: thresholds=%+v scope=%+v", thresholds, scope)
+	}
+
+	run := h.runs[larkxID]
+	send := func(msgID string, count int, mine bool, reactors []extproto.ReactionActor) {
+		t.Helper()
+		if err := h.receivedReaction(context.Background(), run, extproto.ReactionEvent{
+			ChatID: "g_any", Chat: "Any Group", ChatKind: watchScopeGroup,
+			MessageID: msgID, Sender: "u_pm", SenderName: "PM", Preview: "update",
+			At:  time.Now().UTC().Format(time.RFC3339),
+			Key: "THUMBSUP", Count: count, Mine: mine, Reactors: reactors,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		sp.semanticWg.Wait()
+	}
+
+	// 1. 1 allowlist reactor alone (total=1 < 2) -> must NOT trigger.
+	send("m_only_one_list", 1, false, []extproto.ReactionActor{{ID: "u_a", Name: "Alice"}})
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("1 allowlist reactor alone must not trigger: %+v", got)
+	}
+
+	// 2. 2 outsiders (total=2, list=0 < 1) -> must NOT trigger.
+	send("m_two_outsiders", 2, false, []extproto.ReactionActor{
+		{ID: "u_x", Name: "Outsider1"},
+		{ID: "u_y", Name: "Outsider2"},
+	})
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("2 outsiders must not trigger: %+v", got)
+	}
+
+	// 3. Same message later gets 3rd like from allowlist member -> MUST trigger once!
+	send("m_two_outsiders", 3, false, []extproto.ReactionActor{
+		{ID: "u_x", Name: "Outsider1"},
+		{ID: "u_y", Name: "Outsider2"},
+		{ID: "u_a", Name: "Alice"},
+	})
+	if got := calls(); len(got) != 1 || got[0].MessageID != "m_two_outsiders" {
+		t.Fatalf("expected trigger once allowlist member joined, got %+v", got)
+	}
+
+	// 4. 1 allowlist + 1 outsider (total=2, list=1) -> MUST trigger once, and 3rd like dedups.
+	send("m_one_plus_one", 2, false, []extproto.ReactionActor{
+		{ID: "u_b", Name: "Bob"},
+		{ID: "u_x", Name: "Outsider1"},
+	})
+	send("m_one_plus_one", 3, false, []extproto.ReactionActor{
+		{ID: "u_b", Name: "Bob"},
+		{ID: "u_x", Name: "Outsider1"},
+		{ID: "u_a", Name: "Alice"},
+	})
+	if got := calls(); len(got) != 2 || got[1].MessageID != "m_one_plus_one" {
+		t.Fatalf("expected 1 allowlist + 1 outsider to trigger once and dedup, got %+v", got)
+	}
+	hits, err := sp.listWatchHits(rule.ID, "", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundSummary := false
+	for _, h := range hits {
+		if strings.Contains(h.MsgKey, "m_one_plus_one") && strings.Contains(h.Summary, "共 2 人（含名单 1 人：Bob") {
+			foundSummary = true
+		}
+	}
+	if !foundSummary {
+		t.Fatalf("expected summary showing total and allowlist count, got %+v", hits)
+	}
+
+	// 5. Already reacted by self (mine=true) -> skipped.
+	send("m_self_reacted", 2, true, []extproto.ReactionActor{
+		{ID: "u_a", Name: "Alice"},
+		{ID: "u_me", Name: "Me"},
+	})
+	if got := calls(); len(got) != 2 {
+		t.Fatalf("mine=true must skip reaction, got %+v", got)
+	}
+}

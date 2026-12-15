@@ -134,6 +134,7 @@
         filter_prompt: "",
         reaction_trigger_key: reactionTriggerDefaultKey,
         reaction_min_count: reactionMinCountDefault,
+        reaction_reactor_min_count: "",
         reaction_reactors: "",
         exec_mode: "llm",
         llm_prompt: "",
@@ -180,6 +181,7 @@
       filter_prompt: isDirect ? "" : (sem.filter_prompt || ""),
       reaction_trigger_key: sem.reaction_trigger_key || reactionTriggerDefaultKey,
       reaction_min_count: parseReactionMinCount(sem.reaction_min_count) ?? reactionMinCountDefault,
+      reaction_reactor_min_count: parseReactionMinCount(sem.reaction_reactor_min_count) ?? "",
       reaction_reactors: Array.isArray(sem.reaction_reactors) ? sem.reaction_reactors.join("\n") : "",
       exec_mode: execModeOf(sem.exec_mode),
       llm_prompt: sem.llm_prompt || "",
@@ -227,6 +229,9 @@
       semantic.reaction_min_count = parseReactionMinCount(draft.reaction_min_count) ?? 0;
       const reactors = parseReactionReactors(draft.reaction_reactors);
       if (reactors.length) semantic.reaction_reactors = reactors;
+      if (String(draft.reaction_reactor_min_count ?? "").trim() !== "") {
+        semantic.reaction_reactor_min_count = parseReactionMinCount(draft.reaction_reactor_min_count) ?? 0;
+      }
     } else {
       semantic.provider_id = String(draft.provider_id || "").trim();
       semantic.model = String(draft.model || "").trim();
@@ -294,7 +299,19 @@
         return tx("mt.errReactionTriggerKeyRequired", null, "请选择监听的飞书表情");
       }
       if (!Number.isSafeInteger(payload.semantic?.reaction_min_count) || payload.semantic.reaction_min_count < 1) {
-        return tx("mt.errReactionMinCount", null, "触发所需人数须为不小于 1 的整数");
+        return tx("mt.errReactionMinCount", null, "触发总人数须为不小于 1 的整数");
+      }
+      if (payload.semantic?.reaction_reactor_min_count !== undefined) {
+        const listMin = payload.semantic.reaction_reactor_min_count;
+        if (!Number.isSafeInteger(listMin) || listMin < 1) {
+          return tx("mt.errReactionReactorMinCount", null, "名单内至少人数须为不小于 1 的整数");
+        }
+        if (!(payload.semantic?.reaction_reactors || []).length) {
+          return tx("mt.errReactionReactorMinNeedList", null, "未填写限定成员名单时不能设置名单内至少人数");
+        }
+        if (listMin > payload.semantic.reaction_min_count) {
+          return tx("mt.errReactionReactorMinExceedsTotal", null, "名单内至少人数不能大于触发总人数");
+        }
       }
     } else if (!payload.semantic?.filter_prompt) {
       return tx("mt.errFilterPromptRequired", null, "请填写小模型判别提示词");
@@ -708,10 +725,16 @@
             : d.filter_mode === "reaction_count"
               ? `<div class="mt-step-hint">${esc(tx("mt.filterReactionCountHint", null, "0 次模型调用：当消息收到指定飞书表情达到设定人数时触发，每条消息最多触发一次。"))}</div>
                  ${reactionTriggerFieldHTML(d)}
-                 <label class="mt-field">
-                   <span>${esc(tx("mt.reactionMinCountLabel", null, "触发人数（达到或超过）"))}</span>
-                   <input type="number" inputmode="numeric" min="1" step="1" required data-mt-field="reaction_min_count" value="${esc(d.reaction_min_count)}">
-                 </label>
+                 <div class="mt-grid-2">
+                   <label class="mt-field">
+                     <span>${esc(tx("mt.reactionMinCountLabel", null, "触发总人数（达到或超过）"))}</span>
+                     <input type="number" inputmode="numeric" min="1" step="1" required data-mt-field="reaction_min_count" value="${esc(d.reaction_min_count)}">
+                   </label>
+                   <label class="mt-field">
+                     <span>${esc(tx("mt.reactionReactorMinCountLabel", null, "名单内至少人数（选填）"))}</span>
+                     <input type="number" inputmode="numeric" min="1" step="1" data-mt-field="reaction_reactor_min_count" value="${esc(d.reaction_reactor_min_count ?? "")}" placeholder="${esc(tx("mt.reactionReactorMinCountPh", null, "留空同总人数"))}">
+                   </label>
+                 </div>
                  <label class="mt-field">
                    <span>${esc(tx("mt.reactionReactorsLabel", null, "限定成员名单（可选，每行一人，留空不限）"))}</span>
                    <textarea data-mt-field="reaction_reactors" rows="3" placeholder="${esc(tx("mt.reactionReactorsPh", null, "填写姓名或用户 ID，每行一个；留空则统计所有人"))}" autocorrect="off" autocapitalize="off" spellcheck="false">${esc(d.reaction_reactors || "")}</textarea>
