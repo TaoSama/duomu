@@ -11,9 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -138,17 +136,8 @@ func startHerdrDirectly(bin, home string) bool {
 	return true
 }
 
-// herdrProxyVars are left out of herdr's environment: Collie's proxy is how
-// it reaches the hub, and herdr hands its environment to every pane.
-var herdrProxyVars = []string{"http_proxy", "https_proxy", "all_proxy", "no_proxy",
-	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}
-
 func startDetachedHerdrCommand(cmd *exec.Cmd, home string) error {
 	cmd.Dir = home
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		name, _, _ := strings.Cut(kv, "=")
-		return slices.Contains(herdrProxyVars, name)
-	})
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives us, like the one a terminal starts
 	return cmd.Start()
 }
