@@ -6,33 +6,21 @@
   const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh)
     ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
 
-  const cssEsc = (s) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
-
-  function captureFocus(root) {
-    const active = typeof document !== "undefined" ? document.activeElement : null;
-    if (!active || !root || !root.contains?.(active)) return "";
-    const ds = active.dataset || {};
-    if (ds.mtBatchMode) return `[data-mt-batch-mode="${cssEsc(ds.mtBatchMode)}"]`;
-    if (ds.mtQuotaMode) return `[data-mt-quota-mode="${cssEsc(ds.mtQuotaMode)}"]`;
-    if (ds.mtFilterMode) return `[data-mt-filter-mode="${cssEsc(ds.mtFilterMode)}"]`;
-    if (ds.mtExecMode) return `[data-mt-exec-mode="${cssEsc(ds.mtExecMode)}"]`;
-    if (ds.mtMode) return `[data-mt-mode="${cssEsc(ds.mtMode)}"]`;
-    if (ds.mtScope) return `[data-mt-scope="${cssEsc(ds.mtScope)}"]`;
-    if (ds.mtOpt) return `[data-mt-opt="${cssEsc(ds.mtOpt)}"]`;
-    if (ds.mtField) return `[data-mt-field="${cssEsc(ds.mtField)}"]`;
-    if (ds.mtTab) return `[data-mt-tab="${cssEsc(ds.mtTab)}"]`;
-    if (ds.mtLf) return `[data-mt-lf="${cssEsc(ds.mtLf)}"]`;
-    if (ds.mtWin) return `[data-mt-win="${cssEsc(ds.mtWin)}"]`;
-    if (ds.mtInline) return `[data-mt-inline="${cssEsc(ds.mtInline)}"]`;
-    if (ds.mtOpen) return `[data-mt-open="${cssEsc(ds.mtOpen)}"]`;
-    if (ds.mtLogs) return `[data-mt-logs="${cssEsc(ds.mtLogs)}"]`;
-    if (ds.mtChat) return `[data-mt-chat="${cssEsc(ds.mtChat)}"]`;
-    for (const attr of ["data-mt-toggle-enabled", "data-mt-toggle-footer", "data-mt-toggle-reaction", "data-mt-toggle-writes", "data-mt-chat-q", "data-mt-new"]) {
-      if (active.hasAttribute?.(attr)) return `[${attr}]`;
-    }
-    if (active.closest?.(".mt-reaction")) return ".mt-reaction .emoji-current";
-    return "";
-  }
+  const MT_FOCUS_ATTRS = [
+    (el) => {
+      const open = el.getAttribute?.("data-mt-open");
+      if (!open) return "";
+      const tab = el.getAttribute?.("data-mt-tab");
+      const base = `[data-mt-open="${CSS.escape(open)}"]` + (tab ? `[data-mt-tab="${CSS.escape(tab)}"]` : "");
+      return el.classList?.contains?.("mt-rule-row-main") ? `.mt-rule-row-main${base}` : `.mt-row-ops ${base}`;
+    },
+    "data-mt-batch-mode", "data-mt-quota-mode", "data-mt-filter-mode", "data-mt-exec-mode", "data-mt-mode",
+    "data-mt-scope", "data-mt-opt", "data-mt-field", "data-mt-tab", "data-mt-lf", "data-mt-win",
+    "data-mt-inline", "data-mt-logs", "data-mt-chat",
+    "data-mt-toggle-enabled", "data-mt-toggle-footer", "data-mt-toggle-reaction", "data-mt-toggle-writes",
+    "data-mt-chat-q", "data-mt-new",
+    (el) => (el.closest?.(".mt-reaction") ? ".mt-reaction .emoji-current" : ""),
+  ];
 
   function view() {
     return window.collieMsgTriggersView || {};
@@ -72,6 +60,7 @@
     let hostEl = null;
     let sheetEl = null;
     let sheetOpener = null;
+    let sheetOpenerSel = "";
     let refreshSeq = 0;
     let hitsSeq = 0;
     let ctxSig = "";
@@ -168,10 +157,10 @@
       if (want("card")) {
         const h = view().renderCompactCard(state);
         if (slots.card._mtHtml !== h) {
-          const focusSel = captureFocus(slots.card);
+          const restore = globalThis.collieViewState?.captureViewState(slots.card, { focusAttrs: MT_FOCUS_ATTRS });
           slots.card._mtHtml = h;
           slots.card.innerHTML = h;
-          if (focusSel) slots.card.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+          restore?.();
         }
       }
       if (want("sheet") && sheetEl) {
@@ -181,22 +170,14 @@
             ? `${state.draft.isNew ? "__new" : (state.draft.id || "")}:${state.modal.tab === "logs" && !state.draft.isNew ? "logs" : "config"}`
             : "";
           const sameView = !!nextView && sheetEl._mtView === nextView;
-          const bodyTop = sameView ? (sheetEl.querySelector?.(".mt-sheet-body")?.scrollTop || 0) : 0;
-          const chipsTop = sameView ? (sheetEl.querySelector?.(".mt-chat-chips")?.scrollTop || 0) : 0;
-          const listTop = sameView ? (sheetEl.querySelector?.(".mt-msel-list")?.scrollTop || 0) : 0;
-          const focusSel = captureFocus(sheetEl);
+          const restore = globalThis.collieViewState?.captureViewState(sheetEl, {
+            scroll: sameView ? [".mt-sheet-body", ".mt-chat-chips", ".mt-msel-list"] : null,
+            focusAttrs: MT_FOCUS_ATTRS,
+          });
           sheetEl._mtHtml = h;
           sheetEl._mtView = nextView;
           sheetEl.innerHTML = h;
-          if (sameView) {
-            const bodyEl = sheetEl.querySelector?.(".mt-sheet-body");
-            if (bodyEl) bodyEl.scrollTop = bodyTop;
-            const chipsEl = sheetEl.querySelector?.(".mt-chat-chips");
-            if (chipsEl) chipsEl.scrollTop = chipsTop;
-            const listEl = sheetEl.querySelector?.(".mt-msel-list");
-            if (listEl) listEl.scrollTop = listTop;
-          }
-          if (focusSel) sheetEl.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+          restore?.();
         }
       }
     }
@@ -222,8 +203,9 @@
     }
 
     function actuallyCloseSheet() {
-      const opener = sheetOpener;
+      const opener = sheetOpener, openerSel = sheetOpenerSel;
       sheetOpener = null;
+      sheetOpenerSel = "";
       if (sheetEl && sheetEl.open) sheetEl.close();
       state.modal = null;
       state.draft = null;
@@ -232,7 +214,9 @@
       chats()?.reset(state);
       resetHits();
       draw(["sheet"]);
-      if (opener?.isConnected) opener.focus?.({ preventScroll: true });
+      const cardSlot = hostEl?.querySelector?.('[data-mt-slot="card"]');
+      const target = opener?.isConnected ? opener : (openerSel ? cardSlot?.querySelector?.(openerSel) : null);
+      target?.focus?.({ preventScroll: true });
     }
 
     function closeSheet() {
@@ -273,7 +257,11 @@
       const proceed = () => {
         const rule = ruleID ? state.rules.find((r) => r.id === ruleID) : null;
         if (ruleID && !rule) return;
-        if (!state.modal && typeof document !== "undefined") sheetOpener = document.activeElement;
+        if (!state.modal && typeof document !== "undefined") {
+          sheetOpener = document.activeElement;
+          const cardSlot = hostEl?.querySelector?.('[data-mt-slot="card"]');
+          sheetOpenerSel = globalThis.collieViewState?.captureFocus(cardSlot, MT_FOCUS_ATTRS) || "";
+        }
         syncDraftFromDOM();
         state.draft = rule ? view().ruleToDraft(rule, state.providers) : view().ruleToDraft(null, state.providers);
         state.draftDirty = false;

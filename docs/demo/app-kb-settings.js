@@ -123,21 +123,11 @@ collieApp.register(function* (shared) {
   async function redrawRulesMount() {
     const mount = shared.$("#kb-rules-mount");
     if (!mount) return;
-    const scroller = mount.closest?.(".kb-sets-scroll");
-    const prevScroll = scroller ? scroller.scrollTop : 0;
-    const active = document.activeElement;
-    let focusSel = "";
-    if (active && mount.contains?.(active)) {
-      if (active.id) focusSel = `#${CSS.escape(active.id)}`;
-      else if (active.dataset?.kbLayer && active.dataset?.dir) {
-        focusSel = `[data-kb-layer="${CSS.escape(active.dataset.kbLayer)}"][data-dir="${CSS.escape(active.dataset.dir)}"]`;
-      }
-    }
+    const restore = globalThis.collieViewState?.captureViewState(mount, { focusAttrs: ["#id", ["data-kb-layer", "data-dir"]] });
     mount.innerHTML = await renderSections();
     globalThis.CollieI18n?.applyDOM(mount);
     if (isDraftDirty()) markDirty();
-    if (scroller && prevScroll) scroller.scrollTop = prevScroll;
-    if (focusSel) mount.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+    restore?.();
   }
 
   function markDirty() {

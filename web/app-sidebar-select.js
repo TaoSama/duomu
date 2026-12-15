@@ -65,13 +65,8 @@ collieApp.register(function* (shared) {
     `<button type="button" class="btn small ssb-act" data-sel-act="${act}"${disabled || acting ? " disabled" : ""}>${(0, shared.ico)(ICON[act])}<span>${(0, shared.esc)(label)}</span></button>`;
   function renderBar(rows) {
     if (!bar) return;
-    const active = document.activeElement;
-    const hadFocus = !!(active && bar.contains?.(active));
-    let focusSel = "";
-    if (hadFocus) {
-      if (active.dataset?.sel) focusSel = `[data-sel="${CSS.escape(active.dataset.sel)}"]`;
-      else if (active.dataset?.selAct) focusSel = `[data-sel-act="${CSS.escape(active.dataset.selAct)}"]`;
-    }
+    const hadFocus = !!(document.activeElement && bar.contains?.(document.activeElement));
+    const restore = selecting ? globalThis.collieViewState?.captureViewState(bar, { focusAttrs: ["data-sel", "data-sel-act"] }) : null;
     bar.hidden = !selecting;
     if (!selecting) {
       bar.innerHTML = "";
@@ -92,7 +87,7 @@ collieApp.register(function* (shared) {
         actBtn("pin", allPinned ? t("side.unpin", "取消置顶") : t("side.pin", "置顶"), !n),
         actBtn("archive", t("side.archive", "归档"), !n),
       ].join("")}</div>`;
-    if (focusSel) bar.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+    restore?.();
   }
 
   const undoAction = (onClick) => ({ action: { label: t("ctx.undo", "撤销"), onClick } });

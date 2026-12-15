@@ -119,28 +119,19 @@ collieApp.register(function* (shared) {
 
   function renderTools() {
     const count = tab === "templates" ? store.items.length : (shared.promptHistory?.items.length || 0);
-    const active = typeof document !== "undefined" ? document.activeElement : null;
-    const focusedTab = active && tools.contains?.(active) && active.dataset?.action === "tab" ? active.dataset.tab : "";
-    const focusedSearch = active && tools.contains?.(active) && active.matches?.("[data-prompt-search]");
-    const sel = focusedSearch ? [active.selectionStart, active.selectionEnd] : null;
+    const restore = globalThis.collieViewState?.captureViewState(tools, {
+      focusAttrs: ["data-prompt-search", ["data-action", "data-tab"]],
+      preserveSelection: true,
+    });
     tools.innerHTML = `<div class="seg prompt-tabs" role="group" aria-label="${esc(tx("prompt.title"))}">
       <button type="button" class="${tab === "templates" ? "on" : ""}" data-action="tab" data-tab="templates">${esc(tx("prompt.templates"))}</button>
       <button type="button" class="${tab === "recent" ? "on" : ""}" data-action="tab" data-tab="recent">${esc(tx("prompt.recent"))}</button></div>
       ${count < 5 ? "" : `<div class="prompt-search">${icon("search")}<input type="search" data-prompt-search value="${esc(query)}" aria-label="${esc(tx("prompt.search"))}" placeholder="${esc(tx(tab === "templates" ? "prompt.searchTemplates" : "prompt.searchRecent"))}" autocomplete="off"></div>`}`;
-    if (focusedSearch) {
-      const inp = tools.querySelector?.("[data-prompt-search]");
-      inp?.focus?.({ preventScroll: true });
-      if (sel) inp?.setSelectionRange?.(...sel);
-    } else if (focusedTab) {
-      tools.querySelector?.(`[data-action="tab"][data-tab="${CSS.escape(focusedTab)}"]`)?.focus?.({ preventScroll: true });
-    }
+    restore?.();
   }
 
   function renderRows() {
     const needle = query.trim().toLowerCase();
-    const rowKey = `${tab}|${needle}`;
-    const prevScroll = body._promptRowKey === rowKey ? body.scrollTop : 0;
-    body._promptRowKey = rowKey;
     if (tab === "recent") {
       const rows = (shared.promptHistory?.items || [])
         .filter((text) => !needle || text.toLowerCase().includes(needle));
@@ -148,7 +139,6 @@ collieApp.register(function* (shared) {
         <button type="button" class="prompt-use" data-action="recent-use" data-text="${esc(text)}"><span class="prompt-preview">${esc(text)}</span></button>
         <button type="button" class="icon-btn prompt-edit" data-action="bookmark" data-text="${esc(text)}" aria-label="${esc(tx("prompt.bookmark"))}" title="${esc(tx("prompt.bookmark"))}">${icon("bookmark-plus")}</button></div>`).join("")
         || `<p class="prompt-empty">${esc(tx(needle ? "prompt.noMatch" : "prompt.emptyRecent"))}</p>`;
-      if (prevScroll) body.scrollTop = prevScroll;
       note.textContent = tx("prompt.recentHint");
       return;
     }
@@ -163,7 +153,6 @@ collieApp.register(function* (shared) {
         <button type="button" class="prompt-use" data-action="use" data-id="${esc(item.id)}"><span class="prompt-row-title">${esc(colliePromptLibrary.title(item))}${item.id === lastSaved ? `<span class="prompt-new-badge">${esc(tx("prompt.newBadge"))}</span>` : ""}</span><span class="prompt-preview">${colliePromptLibrary.highlight(item.text, esc)}</span></button>
         <button type="button" class="icon-btn prompt-edit" data-action="edit" data-id="${esc(item.id)}" aria-label="${esc(tx("prompt.edit"))}" title="${esc(tx("prompt.edit"))}">${icon("ellipsis")}</button></div>`).join("")
         || `<p class="prompt-empty">${esc(tx(needle ? "prompt.noMatch" : "prompt.emptyTemplates"))}</p>`);
-    if (prevScroll) body.scrollTop = prevScroll;
   }
 
   function renderEditor() {

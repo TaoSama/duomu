@@ -685,9 +685,7 @@ collieApp.register(function* (shared) {
         const group = (label, rows) => rows.length ? `<section class="pending-group" aria-label="${(0, shared.esc)(label)}">
           <div class="pending-group-title">${(0, shared.esc)(label)}<span>${rows.length}</span></div>${rows.join("")}</section>` : "";
         const pending = replies.length ? group(pendLabel, pendRows) + group(replyLabel, replyRows) : pendRows.join("");
-        const prevListScroll = listEl.scrollTop;
         listEl.innerHTML = pending + pinRows.join("");
-        if (prevListScroll) listEl.scrollTop = prevListScroll; // #pending-list
       }
       listEl.hidden = false;
     } else {
@@ -886,16 +884,9 @@ collieApp.register(function* (shared) {
     const reqNote = requiredCount > 0
       ? `<p class="sheet-required-note">${(0, shared.esc)(globalThis.CollieI18n?.t("chat.clearRequiredNote", { n: requiredCount }) ?? `另有 ${requiredCount} 项关键决策需在卡片上直接选择，不参与一键清除`)}</p>`
       : "";
-    const prevScroll = body.scrollTop;
-    const active = document.activeElement;
-    let focusSel = "";
-    if (active && body.contains?.(active)) {
-      if (active.dataset?.clearItem) focusSel = `input[data-clear-item="${CSS.escape(active.dataset.clearItem)}"]`;
-      else if (active.dataset?.clearGroup) focusSel = `input[data-clear-group="${CSS.escape(active.dataset.clearGroup)}"]`;
-    }
+    const restoreView = globalThis.collieViewState?.captureViewState(body, { focusAttrs: ["data-clear-item", "data-clear-group"] });
     body.innerHTML = renderGroup("confirm", confirmTitle, confirms) + renderGroup("reply", replyTitle, replies) + reqNote;
-    if (prevScroll) body.scrollTop = prevScroll; // #clear-pending-body
-    if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+    restoreView?.();
     for (const [key, items] of [["confirm", confirms], ["reply", replies]]) {
       const cb = body.querySelector(`input[data-clear-group="${key}"]`);
       if (!cb) continue;

@@ -313,29 +313,14 @@ collieApp.register(function* (shared) {
         : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: shared.INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
   }
 
-  function captureDevicesFocus(body) {
-    const active = document.activeElement;
-    if (!active || !body?.contains?.(active)) return "";
-    const escAttr = (s) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
-    if (active.id) return `#${escAttr(active.id)}`;
-    const ds = active.dataset || {};
-    if (ds.fk) return `[data-fk="${escAttr(ds.fk)}"]`;
-    if (ds.machineTab) return `[data-machine-tab="${escAttr(ds.machineTab)}"]`;
-    if (ds.diagAct) return `[data-diag-act="${escAttr(ds.diagAct)}"]`;
-    if (ds.diagCheck) return `[data-diag-check="${escAttr(ds.diagCheck)}"]`;
-    if (ds.mc !== undefined) return `[data-mc="${escAttr(ds.mc)}"]`;
-    if (ds.copy) return `[data-copy="${escAttr(ds.copy)}"]`;
-    return "";
-  }
+  const DEVICES_FOCUS_ATTRS = ["#id", "data-fk", "data-machine-tab", "data-diag-act", "data-diag-check", "data-mc", "data-copy"];
 
   function drawDevicesBody(body, html, r) {
     const changed = body._html !== html;
     if (changed) {
-      const prevScroll = body.scrollTop;
-      const focusSel = captureDevicesFocus(body);
+      const restore = globalThis.collieViewState?.captureViewState(body, { focusAttrs: DEVICES_FOCUS_ATTRS });
       body.innerHTML = body._html = html;
-      if (prevScroll) { (0, shared.markProgrammaticScroll)(); body.scrollTop = prevScroll; }
-      if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+      restore?.();
     }
     const diskPanel = body.querySelector('[data-machine-panel="disk"]');
     if (diskPanel) {

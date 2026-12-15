@@ -243,11 +243,9 @@ collieApp.register(function* (shared) {
   }
   function slashRender() {
     const { items, i } = slash;
-    const prevScroll = slashPop.scrollTop;
     slashPop.innerHTML = items.map((c, k) => `<button type="button" class="po${k === i ? " act" : ""}" role="option" aria-selected="${k === i}" data-k="${k}" tabindex="-1"${c.desc ? ` title="${(0, shared.esc)(c.desc)}"` : ""}>
       <span class="pl"><span><b class="sn">${(0, shared.esc)((c.sigil || "/") + c.name)}</b>${c.hint ? ` <i class="sh">${(0, shared.esc)(c.hint)}</i>` : ""}</span>${c.desc ? `<small>${(0, shared.esc)(c.desc)}</small>` : ""}</span>
       <span class="ss">${(0, shared.esc)(c.plugin || SLASH_SRC[c.src] || c.src || "")}</span></button>`).join("");
-    if (prevScroll) slashPop.scrollTop = prevScroll;
     (0, shared.$)(".po.act", slashPop)?.scrollIntoView({ block: "nearest" });
   }
   // The word being typed at the caret, if it is a command being started.

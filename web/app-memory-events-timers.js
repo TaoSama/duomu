@@ -233,10 +233,13 @@ collieApp.register(function* (shared) {
     memDrawn = { sig: "", html: "" };
     shared.memParked = null;
     if (!onMemoryTab) return;
-    const prevScroll = body.scrollTop || 0;
     const openPaths = new Set([...(body.querySelectorAll?.(".mem-fold[open][data-path]") || [])].map((d) => d.dataset.path));
-    const active = typeof document !== "undefined" ? document.activeElement : null;
-    const focusedPath = active && body.contains?.(active) ? active.closest?.("details[data-path]")?.dataset.path : "";
+    const restoreView = globalThis.collieViewState?.captureViewState(body, {
+      focusAttrs: [(el) => {
+        const p = el.closest?.("details[data-path]")?.dataset.path;
+        return p ? `details[data-path="${CSS.escape(p)}"] > summary` : "";
+      }],
+    });
     const sig = memSig(r);
     body._memSig = sig;
     body.innerHTML = (0, shared.memHTML)(r, sig);
@@ -252,8 +255,7 @@ collieApp.register(function* (shared) {
         if (reopened) reopened.open = true;
       }
     }
-    if (prevScroll) { (0, shared.markProgrammaticScroll)?.(); body.scrollTop = prevScroll; }
-    if (focusedPath) body.querySelector?.(`details[data-path="${CSS.escape(focusedPath)}"] > summary`)?.focus?.({ preventScroll: true });
+    restoreView?.();
   };
 
   // Production poll hook (drawAuto → memHTML), called before the memory HTML is
@@ -494,12 +496,14 @@ collieApp.register(function* (shared) {
     const card = body.querySelector(`.mem-fold[data-path="${CSS.escape(path)}"]`);
     if (card?.dataset.lazy) {
       card.open = true;
-      await ensureLazyMemCard(card);
+      await ensureLazyMemCard(card, { reveal: true });
     } else if (card) {
       card.open = true;
+      (0, shared.markProgrammaticScroll)?.();
+      card.scrollIntoView?.({ behavior: "smooth", block: "start" });
     }
   }
-  async function ensureLazyMemCard(cardEl) {
+  async function ensureLazyMemCard(cardEl, { reveal = false } = {}) {
     const path = cardEl.dataset.path;
     const hint = cardEl.querySelector(".mem-lazy-hint");
     if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadingBody") ?? "正在读取正文…";
@@ -510,7 +514,13 @@ collieApp.register(function* (shared) {
       await fetchMemFile(path, listing);
       redrawMemBody();
       const reopened = (0, shared.$)(`#auto-body .mem-fold[data-path="${CSS.escape(path)}"]`);
-      if (reopened) reopened.open = true;
+      if (reopened) {
+        reopened.open = true;
+        if (reveal) {
+          (0, shared.markProgrammaticScroll)?.();
+          reopened.scrollIntoView?.({ behavior: "smooth", block: "start" });
+        }
+      }
     } catch (err) {
       cardEl.open = false;
       if (hint) hint.textContent = globalThis.CollieI18n?.t("mem.loadBodyFail") ?? "正文读取失败，再点一次重试";

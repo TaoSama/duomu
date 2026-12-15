@@ -795,18 +795,14 @@ collieApp.register(function* (shared) {
     }
     if (box._html !== html) box.innerHTML = box._html = html;
     if (views._html !== viewHTML) {
-      const activeView = document.activeElement?.closest?.("#side-view [data-view]")?.dataset?.view || "";
-      const prevLeft = views.scrollLeft;
+      const restore = globalThis.collieViewState?.captureViewState(views, { focusAttrs: ["data-view"] });
       views.innerHTML = views._html = viewHTML;
-      if (prevLeft) views.scrollLeft = prevLeft;
-      if (activeView) views.querySelector(`[data-view="${CSS.escape(activeView)}"]`)?.focus({ preventScroll: true });
+      restore?.();
     }
     if (bar._html !== chipsHTML) {
-      const activeKind = document.activeElement?.closest?.("#side-only [data-kind]")?.dataset?.kind ?? null;
-      const prevLeft = bar.scrollLeft;
+      const restore = globalThis.collieViewState?.captureViewState(bar, { focusAttrs: ["data-kind"] });
       bar.innerHTML = bar._html = chipsHTML;
-      if (prevLeft) bar.scrollLeft = prevLeft;
-      if (activeKind !== null) bar.querySelector(`[data-kind="${CSS.escape(activeKind)}"]`)?.focus({ preventScroll: true });
+      restore?.();
     }
     bar.hidden = !chipsHTML;
     (0, shared.syncSideSelect)();

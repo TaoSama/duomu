@@ -89,10 +89,8 @@
         html ||= `<p class="empty">${esc(tx("share.noTargets", "没有可放进草稿的会话。"))}</p>`;
       }
       if (list._shareHTML !== html) {
-        const prevScroll = list.scrollTop;
         const focused = document.activeElement?.dataset.shareTarget;
         list.innerHTML = list._shareHTML = html;
-        if (prevScroll) list.scrollTop = prevScroll;
         if (focused) [...list.querySelectorAll("[data-share-target]")].find((b) => b.dataset.shareTarget === focused)?.focus({ preventScroll: true });
       }
 

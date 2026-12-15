@@ -158,20 +158,13 @@ collieApp.register(function* (shared) {
   function renderTop() {
     const old = shared.$("#kb-list-top");
     if (!old) return;
-    const chipsScroll = old.querySelector?.(".kb-chips")?.scrollLeft || 0;
-    const active = document.activeElement;
-    let focusSel = "";
-    if (active && old.contains?.(active)) {
-      if (active.dataset?.kbKind) focusSel = `[data-kb-kind="${CSS.escape(active.dataset.kbKind)}"]`;
-      else if (active.dataset?.kbScope) focusSel = `[data-kb-scope="${CSS.escape(active.dataset.kbScope)}"]`;
-      else if (active.id === "kb-search-clear") focusSel = "#kb-search-input";
-    }
+    const restore = globalThis.collieViewState?.captureViewState(old, {
+      scroll: [".kb-chips"],
+      focusAttrs: ["data-kb-kind", "data-kb-scope", (el) => (el.id === "kb-search-clear" ? "#kb-search-input" : "")],
+    });
     const frag = document.createRange().createContextualFragment(listTopHTML());
     old.replaceWith(frag);
-    const next = shared.$("#kb-list-top");
-    const nextChips = next?.querySelector?.(".kb-chips");
-    if (nextChips && chipsScroll) nextChips.scrollLeft = chipsScroll;
-    if (focusSel) next?.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+    restore?.(shared.$("#kb-list-top"));
   }
 
   async function runSearch(seq) {
@@ -203,10 +196,14 @@ collieApp.register(function* (shared) {
     const q = st.query.trim();
     const listKey = `${st.kindFilter}|${st.scope}|${q}`;
     const sameList = host._kbListKey === listKey;
-    const prevScroll = sameList ? host.scrollTop : 0;
     const foldOpen = sameList && !!host.querySelector?.("details.kb-sec-fold[open]");
-    const active = document.activeElement;
-    const focusedOpen = sameList && active && host.contains?.(active) ? (active.closest?.("[data-kb-open]")?.dataset?.kbOpen || "") : "";
+    const restore = sameList ? globalThis.collieViewState?.captureViewState(host, {
+      scroll: [host],
+      focusAttrs: [(el) => {
+        const id = el.closest?.("[data-kb-open]")?.dataset?.kbOpen;
+        return id ? `[data-kb-open="${CSS.escape(id)}"]` : "";
+      }],
+    }) : null;
     host._kbListKey = listKey;
     if (q && st.search.loading) {
       host.innerHTML = `<div class="kb-empty" role="status"><p>${esc(h().tt("common.loading", "加载中…"))}</p></div>`;
@@ -219,8 +216,7 @@ collieApp.register(function* (shared) {
       const fold = host.querySelector?.("details.kb-sec-fold");
       if (fold) fold.open = true;
     }
-    if (prevScroll) host.scrollTop = prevScroll;
-    if (focusedOpen) host.querySelector?.(`[data-kb-open="${CSS.escape(focusedOpen)}"]`)?.focus?.({ preventScroll: true });
+    restore?.();
   }
 
   function ensureSelection() {

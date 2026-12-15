@@ -296,32 +296,22 @@
       if (keyEl) state.draft.api_key = keyEl.value;
     }
 
-    const cssEsc = (s) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
-    function captureFocus(root) {
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      if (!active || !root || !root.contains?.(active)) return "";
-      const ds = active.dataset || {};
-      if (ds.smPick) return `[data-sm-pick="${cssEsc(ds.smPick)}"]`;
-      if (ds.smModelOpt) return `[data-sm-model-opt="${cssEsc(ds.smModelOpt)}"]`;
-      if (ds.smDefModel) return `[data-sm-def-model="${cssEsc(ds.smDefModel)}"]`;
-      if (ds.smField) return `[data-sm-field="${cssEsc(ds.smField)}"]`;
-      for (const attr of ["data-sm-model-toggle", "data-sm-machine", "data-sm-clear-key", "data-sm-add-model", "data-sm-new"]) {
-        if (active.hasAttribute?.(attr)) return `[${attr}]`;
-      }
-      return "";
-    }
+    const SM_FOCUS_ATTRS = [
+      "data-sm-pick", "data-sm-model-opt", "data-sm-def-model", "data-sm-field",
+      "data-sm-model-toggle", "data-sm-machine", "data-sm-clear-key", "data-sm-add-model", "data-sm-new",
+    ];
 
     function draw() {
       if (!hostEl || !hostEl.isConnected) return;
       const html = renderPanel(state);
       if (hostEl._smHtml === html) return;
-      const listTop = hostEl.querySelector?.(".mt-msel-list")?.scrollTop || 0;
-      const focusSel = captureFocus(hostEl);
+      const restore = globalThis.collieViewState?.captureViewState(hostEl, {
+        scroll: [".mt-msel-list"],
+        focusAttrs: SM_FOCUS_ATTRS,
+      });
       hostEl._smHtml = html;
       hostEl.innerHTML = html;
-      const nextList = hostEl.querySelector?.(".mt-msel-list");
-      if (nextList) nextList.scrollTop = listTop;
-      if (focusSel) hostEl.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+      restore?.();
     }
 
     async function refresh(force = false) {

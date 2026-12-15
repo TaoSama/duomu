@@ -520,6 +520,8 @@ collieApp.register(function* (shared) {
         if (restore) (0, shared.restoreSimpleScroll)(body, restore);
         return;
       }
+      // Skip replacing #auto-body while the modal rule sheet is open; _sig is
+      // left untouched so the next poll redraws once the modal closes.
       if (!newPage && !forceLang && body.querySelector("#mt-panel-mount dialog[open]")) {
         if (id === "larkx") getMtCtrl()?.updateContext?.(mtContext(v, ext, larkGroups));
         if (restore) (0, shared.restoreSimpleScroll)(body, restore);
@@ -527,22 +529,10 @@ collieApp.register(function* (shared) {
       }
       body._sig = sig;
       const prevScroll = !newPage ? body.scrollTop : 0;
-      const prevLogsScroll = logsOpen ? (body.querySelector("details.ext-logs pre")?.scrollTop || 0) : 0;
-      const prevWizardScroll = !newPage ? (body.querySelector(".lark-bot-wizard .sheet-body")?.scrollTop || 0) : 0;
-      const active = document.activeElement;
-      const cssEsc = (s) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : String(s).replace(/["\\]/g, "\\$&"));
-      let focusSel = "";
-      if (!newPage && active && body.contains?.(active)) {
-        const ds = active.dataset || {};
-        if (ds.botMethod) focusSel = `[data-bot-method="${cssEsc(ds.botMethod)}"]`;
-        else if (ds.botEdit !== undefined) focusSel = "[data-bot-edit]";
-        else if (ds.marketAuto) focusSel = `[data-market-auto="${cssEsc(ds.marketAuto)}"]`;
-        else if (ds.extAuto) focusSel = `[data-ext-auto="${cssEsc(ds.extAuto)}"]`;
-        else if (ds.extWrites) focusSel = `[data-ext-writes="${cssEsc(ds.extWrites)}"]`;
-        else if (ds.botPersonal) focusSel = `[data-bot-personal="${cssEsc(ds.botPersonal)}"]`;
-        else if (ds.extEnable) focusSel = `[data-ext-enable="${cssEsc(ds.extEnable)}"]`;
-        else if (ds.extDisable) focusSel = `[data-ext-disable="${cssEsc(ds.extDisable)}"]`;
-      }
+      const restoreView = !newPage ? globalThis.collieViewState?.captureViewState(body, {
+        scroll: [logsOpen ? "details.ext-logs pre" : null, ".lark-bot-wizard .sheet-body"].filter(Boolean),
+        focusAttrs: ["data-bot-method", "data-bot-edit", "data-market-auto", "data-ext-auto", "data-ext-writes", "data-bot-personal", "data-ext-enable", "data-ext-disable"],
+      }) : null;
       const prevSmMount = !newPage && !forceLang ? body.querySelector("#sm-panel-mount") : null;
       const prevMtMount = !newPage && !forceLang ? body.querySelector("#mt-panel-mount") : null;
       if (body.querySelector("#sm-panel-mount")) getSmCtrl()?.syncDraft();
@@ -560,14 +550,7 @@ collieApp.register(function* (shared) {
       if (reconcileFolds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
       const logFold = body.querySelector("details[data-update-log-fold]");
       if (logFold && logFoldOpen) logFold.open = true;
-      if (logsOpen) {
-        const d = body.querySelector("details.ext-logs");
-        if (d) {
-          d.open = true;
-          const pre = d.querySelector("pre");
-          if (pre && prevLogsScroll) pre.scrollTop = prevLogsScroll;
-        }
-      }
+      if (logsOpen) { const d = body.querySelector("details.ext-logs"); if (d) d.open = true; }
       const smMount = body.querySelector("#sm-panel-mount");
       if (smMount) {
         if (prevSmMount) smMount.replaceWith(prevSmMount);
@@ -582,17 +565,12 @@ collieApp.register(function* (shared) {
           getMtCtrl()?.bind(mtMount, mtContext(v, ext, larkGroups), { skipFetch: forceLang });
         }
       }
-      const wizard = body.querySelector(".lark-bot-wizard");
-      if (wizard) {
-        wizard.showModal();
-        const wizBody = wizard.querySelector(".sheet-body");
-        if (wizBody && prevWizardScroll) wizBody.scrollTop = prevWizardScroll;
-      }
+      body.querySelector(".lark-bot-wizard")?.showModal();
       const agentForm = body.querySelector("[data-bot-agent]");
       if (agentForm) (0, shared.bindAgentSettings)(agentForm, "worker");
       if (match && newPage && (0, shared.narrow)() && match[1]) body.querySelector(".lark-bot-back")?.focus({ preventScroll: true });
       if (!newPage && !restore && prevScroll) { (0, shared.markProgrammaticScroll)(); body.scrollTop = prevScroll; }
-      if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+      restoreView?.();
     }
     body._sub = sub;
     if (newPage) { (0, shared.markProgrammaticScroll)(); body.scrollTop = 0; requestAnimationFrame(() => { body.scrollTop = 0; }); } else if (restore) (0, shared.restoreSimpleScroll)(body, restore);

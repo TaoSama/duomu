@@ -111,15 +111,13 @@ collieApp.register(function* (shared) {
           ${zoom}
         </div>`;
     const sameMode = body._kbMapMode === st.map.mode;
-    const prevCanvas = sameMode ? shared.$("#kb-map-canvas") : null;
-    const prevCanvasScroll = prevCanvas ? { left: prevCanvas.scrollLeft, top: prevCanvas.scrollTop } : null;
-    const prevInspScroll = sameMode ? (shared.$("#kb-map-inspector")?.scrollTop || 0) : 0;
-    const active = document.activeElement;
-    let focusSel = "";
-    if (active && body.contains?.(active)) {
-      if (active.dataset?.kbMapMode) focusSel = `[data-kb-map-mode="${CSS.escape(st.map.mode)}"]`;
-      else if (active.id && /^kb-z-(in|out|fit)$/.test(active.id)) focusSel = `#${active.id}`;
-    }
+    const restoreView = globalThis.collieViewState?.captureViewState(body, {
+      scroll: sameMode ? ["#kb-map-canvas", "#kb-map-inspector"] : null,
+      focusAttrs: [
+        (el) => (el.dataset?.kbMapMode ? `[data-kb-map-mode="${CSS.escape(st.map.mode)}"]` : ""),
+        (el) => (/^kb-z-(in|out|fit)$/.test(el.id || "") ? `#${el.id}` : ""),
+      ],
+    });
     body._kbMapMode = st.map.mode;
     body.innerHTML = `<div class="kb-map-shell">
       <div class="kb-map-bar">
@@ -139,7 +137,7 @@ collieApp.register(function* (shared) {
     if (topics) {
       // Back and the view switch work while the map loads.
       bindDelegated();
-      if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+      restoreView?.();
       try {
         await shared.renderKBTopics(isCurrent);
       } catch (err) {
@@ -166,15 +164,7 @@ collieApp.register(function* (shared) {
     drawCanvas();
     await drawInspector();
     if (isCurrent()) {
-      if (prevCanvasScroll) {
-        const nextCanvas = shared.$("#kb-map-canvas");
-        if (nextCanvas) { nextCanvas.scrollLeft = prevCanvasScroll.left; nextCanvas.scrollTop = prevCanvasScroll.top; }
-      }
-      if (prevInspScroll) {
-        const nextInsp = shared.$("#kb-map-inspector");
-        if (nextInsp) nextInsp.scrollTop = prevInspScroll;
-      }
-      if (focusSel) body.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
+      restoreView?.();
       bindDelegated();
     }
   }

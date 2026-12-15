@@ -174,16 +174,9 @@ collieApp.register(function* (shared) {
     // The previous archive stays visible until the new one is ready. Disable
     // actions tied to the rendered entry, but keep navigation back to the list.
     const sameId = col._kbId === id;
-    const active = document.activeElement;
-    let focusSel = "";
-    if (sameId && active && col.contains?.(active)) {
-      const ds = active.dataset || {};
-      if (ds.kbVisibility) focusSel = `[data-kb-visibility="${CSS.escape(ds.kbVisibility)}"]`;
-      else if (ds.kbUnlink) focusSel = `[data-kb-unlink="${CSS.escape(ds.kbUnlink)}"]`;
-      else if (ds.kbReallow) focusSel = `[data-kb-reallow="${CSS.escape(ds.kbReallow)}"]`;
-      else if (active.hasAttribute?.("data-kb-more")) focusSel = "[data-kb-more]";
-      else if (active.hasAttribute?.("data-kb-ask")) focusSel = "[data-kb-ask]";
-    }
+    const focusSel = sameId
+      ? globalThis.collieViewState?.captureFocus(col, ["data-kb-visibility", "data-kb-unlink", "data-kb-reallow", "data-kb-more", "data-kb-ask"])
+      : "";
     col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask]")
       .forEach((b) => { b.disabled = true; });
     let bundle;
@@ -210,7 +203,7 @@ collieApp.register(function* (shared) {
     if (seq !== detailSeq) return;
     const sources = bundle.provenance;
     const materialMessages = isRaw ? materialMessagesHTML(sources) : "";
-    const prevScroll = sameId ? (col.querySelector?.(".kb-detail-scroll")?.scrollTop || 0) : 0;
+    const restoreScroll = sameId ? globalThis.collieViewState?.captureViewState(col, { scroll: [".kb-detail-scroll"] }) : null;
     col._kbId = id;
 
     col.innerHTML = `
@@ -254,10 +247,7 @@ collieApp.register(function* (shared) {
         ${linksHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionLinks", "来源与关联"))}<span class="muted">${activeLinks.length}</span></span></div><div class="card">${linksHTML}</div>` : ""}
         ${excludedHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionExcluded", "已移除的关联"))}<span class="muted">${excludedLinks.length}</span></span></div><div class="card">${excludedHTML}</div>` : ""}
       </div></div>`;
-    if (sameId && prevScroll) {
-      const scroller = col.querySelector?.(".kb-detail-scroll");
-      if (scroller) scroller.scrollTop = prevScroll;
-    }
+    restoreScroll?.();
     if (focusSel) col.querySelector?.(focusSel)?.focus?.({ preventScroll: true });
     const material = col.querySelector?.("details.kb-material");
     material?.addEventListener("toggle", async () => {

@@ -283,6 +283,7 @@ collieApp.register(function* (shared) {
         void fetchAttention(days, false).then(() => {
           redrawStats("att:" + days);
           if (keepScroll > 0 && shared.view === "devices" && shared.devTab === "stats" && body.scrollTop < keepScroll) {
+            (0, shared.markProgrammaticScroll)();
             body.scrollTop = keepScroll;
           }
         });

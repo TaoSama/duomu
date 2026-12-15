@@ -119,14 +119,11 @@
     }
     if (!state.visible) return;
     const tabsNav = root.querySelector("[data-lk-tabs]");
-    const prevTabsLeft = tabsNav.scrollLeft;
-    const active = document.activeElement;
-    const focusedTab = active && tabsNav.contains?.(active) ? (active.dataset?.lkTab || "") : "";
-    const focusedSheet = active && root.contains?.(active) && active.dataset?.lkSheet ? active.dataset.lkSheet : "";
+    const restoreTabs = globalThis.collieViewState?.captureViewState(tabsNav, { focusAttrs: ["data-lk-tab"] });
+    const focusedSheet = document.activeElement && root.contains?.(document.activeElement) ? (document.activeElement.dataset?.lkSheet || "") : "";
     tabsNav.hidden = state.keys.length === 0;
     tabsNav.innerHTML = view.tabsHTML(state);
-    if (prevTabsLeft) tabsNav.scrollLeft = prevTabsLeft;
-    if (focusedTab) tabsNav.querySelector?.(`[data-lk-tab="${CSS.escape(focusedTab)}"]`)?.focus?.({ preventScroll: true });
+    restoreTabs?.();
     const current = store.current();
     const body = root.querySelector("[data-lk-body]");
     const actionsBar = root.querySelector(".lk-actions");

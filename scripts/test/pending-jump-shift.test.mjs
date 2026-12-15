@@ -56,9 +56,9 @@ test("only the scroll controller writes scrollTop on the main conversation", () 
       // app.js generic pins/resize paths exclude the Collie viewer up front via
       // isCollieViewer, so their writes can never reach the main scroller.
       if (file === "app.js" && /isCollieViewer/.test(src)) return;
-      // Allowed: non-Collie scrollers (other views, topic bar panel, pending list/sheet).
+      // Allowed: non-Collie scrollers (other views, topic bar panel).
       const allowedContext =
-        /#ptx-bar|\.ptx-bar-panel|#pending-list|#clear-pending-body|run-body|#run|#log|#screen|#auto-body|#devices-body|#rv-scroller|#x-thread|\.viewer, #log/.test(line) ||
+        /#ptx-bar|\.ptx-bar-panel|run-body|#run|#log|#screen|#auto-body|#devices-body|#rv-scroller|#x-thread|\.viewer, #log/.test(line) ||
         /el\.matches\("#v-collie/.test(src.slice(Math.max(0, src.indexOf(line) - 400), src.indexOf(line)));
       assert.ok(allowedContext, `${file}:${i + 1} must route main-chat scroll writes through mainChatScroll: ${line.trim()}`);
     });

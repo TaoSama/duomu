@@ -119,16 +119,9 @@
 
   function replaceAround(parent, keep, nextKeep) {
     const active = document.activeElement;
-    let focusSel = "";
-    if (active && parent.contains(active) && !keep.contains(active)) {
-      const ds = active.dataset || {};
-      if (ds.convMode) focusSel = `[data-conv-mode="${CSS.escape(ds.convMode)}"]`;
-      else if (ds.convSet && ds.convVal !== undefined) focusSel = `[data-conv-set="${CSS.escape(ds.convSet)}"][data-conv-val="${CSS.escape(ds.convVal)}"]`;
-      else if (ds.convSet) focusSel = `[data-conv-set="${CSS.escape(ds.convSet)}"]`;
-      else if (active.hasAttribute("data-conv-cfg")) focusSel = "[data-conv-cfg]";
-      else if (active.hasAttribute("data-conv-on")) focusSel = "[data-conv-on]";
-      else if (active.hasAttribute("data-conv-danger")) focusSel = "[data-conv-danger]";
-    }
+    const focusSel = active && !keep.contains(active)
+      ? (globalThis.collieViewState?.captureFocus(parent, ["data-conv-mode", ["data-conv-set", "data-conv-val"], "data-conv-set", "data-conv-cfg", "data-conv-on", "data-conv-danger"]) || "")
+      : "";
     let replaced = false;
     for (const side of ["previous", "next"]) {
       const sibling = side + "Sibling";

@@ -9,6 +9,7 @@ import vm from "node:vm";
 
 const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 const logsSource = readWeb("app-activity-logs.js");
+const viewStateSource = readWeb("view-state.js");
 const markdownSource = readWeb("markdown.js");
 const machinesSource = readWeb("machines.js");
 
@@ -30,6 +31,7 @@ function makeHarness(options = {}) {
   const body = {
     innerHTML: "",
     _sig: "",
+    contains: () => true,
     addEventListener(type, fn) { handlers[type] = fn; },
     querySelector(selector) {
       if (selector === "[data-log-search]") return searchInput;
@@ -83,7 +85,9 @@ function makeHarness(options = {}) {
     collieApp: { register: (gen) => { iterator = gen(shared); } },
   };
   sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(viewStateSource, sandbox);
   vm.runInContext(markdownSource, sandbox);
   vm.runInContext(machinesSource, sandbox);
   sandbox.collieMachines.init({ esc: realEsc });

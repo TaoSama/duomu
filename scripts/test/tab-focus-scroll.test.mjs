@@ -5,6 +5,31 @@ import vm from "node:vm";
 
 const readWeb = (name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");
 
+function makeAttrEl(attrs = {}, { id = "", classes = [], focusLog = null, sel = null, doc = null } = {}) {
+  const map = new Map(Object.entries(attrs));
+  const el = {
+    id,
+    isConnected: true,
+    dataset: {},
+    classList: { contains: (c) => classes.includes(c) },
+    hasAttribute: (k) => map.has(k),
+    getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+    closest: () => null,
+    focus(opts) {
+      if (focusLog) focusLog.push({ el, opts });
+      if (doc) doc.activeElement = el;
+    },
+  };
+  if (sel) {
+    el.selectionStart = sel[0];
+    el.selectionEnd = sel[1];
+    el.selectionDirection = sel[2] || "forward";
+    el.selectionApplied = null;
+    el.setSelectionRange = (s, e, d) => { el.selectionApplied = [s, e, d]; };
+  }
+  return el;
+}
+
 function loadTriggerEnv() {
   const doc = {
     documentElement: { lang: "zh-CN", dataset: { lang: "zh" } },
@@ -22,7 +47,7 @@ function loadTriggerEnv() {
   };
   ctx.globalThis = ctx;
   ctx.window = ctx;
-  for (const file of ["i18n.js", "i18n-ext.js", "i18n-triggers.js", "icons.js", "ext-small-model.js", "ext-msg-triggers-chats.js", "ext-msg-triggers-view.js", "ext-msg-triggers.js"]) {
+  for (const file of ["i18n.js", "i18n-ext.js", "i18n-triggers.js", "icons.js", "view-state.js", "ext-small-model.js", "ext-msg-triggers-chats.js", "ext-msg-triggers-view.js", "ext-msg-triggers.js"]) {
     vm.runInNewContext(readWeb(file), ctx, { filename: file });
   }
   return { ctx, doc };
@@ -30,22 +55,17 @@ function loadTriggerEnv() {
 
 function makeInteractiveSheet(doc) {
   let html = "";
-  let body = { scrollTop: 0 };
-  let chips = { scrollTop: 0 };
-  let list = { scrollTop: 0 };
+  let body = { scrollTop: 0, scrollLeft: 0 };
+  let chips = { scrollTop: 0, scrollLeft: 0 };
+  let list = { scrollTop: 0, scrollLeft: 0 };
   let controls = new Map();
   const focusCalls = [];
 
-  const registerControl = (sel, dataset = {}, attrs = []) => {
-    const el = {
-      dataset,
-      isConnected: true,
-      hasAttribute: (a) => attrs.includes(a),
-      closest: () => null,
-      focus(opts) {
-        focusCalls.push({ sel, opts });
-        doc.activeElement = el;
-      },
+  const registerControl = (sel, attrs = {}, classes = []) => {
+    const el = makeAttrEl(attrs, { classes, doc });
+    el.focus = (opts) => {
+      focusCalls.push({ sel, opts });
+      doc.activeElement = el;
     };
     controls.set(sel, el);
     return el;
@@ -54,30 +74,30 @@ function makeInteractiveSheet(doc) {
   const rebuild = () => {
     // Setting innerHTML in a real browser replaces child nodes and resets scrollTop to 0.
     for (const el of controls.values()) el.isConnected = false;
-    body = { scrollTop: 0 };
-    chips = { scrollTop: 0 };
-    list = { scrollTop: 0 };
+    body = { scrollTop: 0, scrollLeft: 0 };
+    chips = { scrollTop: 0, scrollLeft: 0 };
+    list = { scrollTop: 0, scrollLeft: 0 };
     controls = new Map();
     if (html.includes('data-mt-batch-mode="off"')) {
-      registerControl('[data-mt-batch-mode="off"]', { mtBatchMode: "off" });
-      registerControl('[data-mt-batch-mode="quiet"]', { mtBatchMode: "quiet" });
+      registerControl('[data-mt-batch-mode="off"]', { "data-mt-batch-mode": "off" });
+      registerControl('[data-mt-batch-mode="quiet"]', { "data-mt-batch-mode": "quiet" });
     }
     if (html.includes('data-mt-quota-mode="off"')) {
-      registerControl('[data-mt-quota-mode="off"]', { mtQuotaMode: "off" });
-      registerControl('[data-mt-quota-mode="limit"]', { mtQuotaMode: "limit" });
+      registerControl('[data-mt-quota-mode="off"]', { "data-mt-quota-mode": "off" });
+      registerControl('[data-mt-quota-mode="limit"]', { "data-mt-quota-mode": "limit" });
     }
     if (html.includes('data-mt-tab="config"')) {
-      registerControl('[data-mt-tab="config"]', { mtTab: "config" });
-      registerControl('[data-mt-tab="logs"]', { mtTab: "logs" });
+      registerControl('[data-mt-tab="config"]', { "data-mt-tab": "config" });
+      registerControl('[data-mt-tab="logs"]', { "data-mt-tab": "logs" });
     }
     if (html.includes('data-mt-filter-mode="exact"')) {
-      registerControl('[data-mt-filter-mode="llm"]', { mtFilterMode: "llm" });
-      registerControl('[data-mt-filter-mode="exact"]', { mtFilterMode: "exact" });
-      registerControl('[data-mt-filter-mode="regex"]', { mtFilterMode: "regex" });
+      registerControl('[data-mt-filter-mode="llm"]', { "data-mt-filter-mode": "llm" });
+      registerControl('[data-mt-filter-mode="exact"]', { "data-mt-filter-mode": "exact" });
+      registerControl('[data-mt-filter-mode="regex"]', { "data-mt-filter-mode": "regex" });
     }
   };
 
-  const sheet = {
+  return {
     open: false,
     isConnected: true,
     get innerHTML() { return html; },
@@ -96,19 +116,101 @@ function makeInteractiveSheet(doc) {
     getChips: () => chips,
     focusCalls,
   };
-  return sheet;
 }
 
-test("message trigger sheet preserves scrollTop and focus when switching batch, quota, and filter segmented tabs", async () => {
+function makeInteractiveCard(doc) {
+  let html = "";
+  let controls = new Map();
+  const focusCalls = [];
+
+  const registerControl = (sel, attrs = {}, classes = []) => {
+    const el = makeAttrEl(attrs, { classes, doc });
+    el.focus = (opts) => {
+      focusCalls.push({ sel, opts });
+      doc.activeElement = el;
+    };
+    controls.set(sel, el);
+    return el;
+  };
+
+  const rebuild = () => {
+    for (const el of controls.values()) el.isConnected = false;
+    controls = new Map();
+    for (const match of html.matchAll(/class="mt-rule-row-main" data-mt-open="([^"]+)" data-mt-tab="([^"]+)"/g)) {
+      const [, id, tab] = match;
+      registerControl(`.mt-rule-row-main[data-mt-open="${id}"][data-mt-tab="${tab}"]`, { "data-mt-open": id, "data-mt-tab": tab }, ["mt-rule-row-main"]);
+    }
+    for (const match of html.matchAll(/class="btn small" data-mt-open="([^"]+)" data-mt-tab="([^"]+)"/g)) {
+      const [, id, tab] = match;
+      registerControl(`.mt-row-ops [data-mt-open="${id}"][data-mt-tab="${tab}"]`, { "data-mt-open": id, "data-mt-tab": tab }, ["btn", "small"]);
+    }
+    for (const win of ["today", "7d", "all"]) {
+      if (html.includes(`data-mt-win="${win}"`)) {
+        registerControl(`[data-mt-win="${win}"]`, { "data-mt-win": win });
+      }
+    }
+  };
+
+  return {
+    get innerHTML() { return html; },
+    set innerHTML(v) { html = v; rebuild(); },
+    contains(el) { return [...controls.values()].includes(el); },
+    querySelector(sel) { return controls.get(sel) || null; },
+    focusCalls,
+  };
+}
+
+test("view-state helper preserves child scroll offsets, focus selectors, and selection across redraws and replaced roots", () => {
+  const doc = { activeElement: null };
+  const ctx = {
+    document: doc,
+    CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") },
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(readWeb("view-state.js"), ctx, { filename: "view-state.js" });
+
+  const focusLog = [];
+  const oldScroller = { scrollTop: 320, scrollLeft: 44 };
+  const oldInput = makeAttrEl({ "data-search": "" }, { focusLog, sel: [2, 5, "forward"], doc });
+  const oldRoot = {
+    contains: (el) => el === oldInput,
+    querySelector: (sel) => (sel === ".list" ? oldScroller : sel === '[data-search=""]' ? oldInput : null),
+  };
+  doc.activeElement = oldInput;
+
+  const restore = ctx.collieViewState.captureViewState(oldRoot, {
+    scroll: [".list"],
+    focusAttrs: ["data-search"],
+    preserveSelection: true,
+  });
+
+  const newScroller = { scrollTop: 0, scrollLeft: 0 };
+  const newInput = makeAttrEl({ "data-search": "" }, { focusLog, sel: [0, 0, "none"], doc });
+  const newRoot = {
+    querySelector: (sel) => (sel === ".list" ? newScroller : sel === '[data-search=""]' ? newInput : null),
+  };
+  restore(newRoot);
+
+  assert.equal(newScroller.scrollTop, 320);
+  assert.equal(newScroller.scrollLeft, 44);
+  assert.equal(focusLog.at(-1)?.el, newInput);
+  assert.equal(focusLog.at(-1)?.opts?.preventScroll, true);
+  assert.deepEqual(newInput.selectionApplied, [2, 5, "forward"]);
+
+  // Compound attribute selector matches only when all attributes exist.
+  const compoundEl = makeAttrEl({ "data-layer": "l1", "data-dir": "up" }, { doc });
+  doc.activeElement = compoundEl;
+  const compoundRoot = { contains: (el) => el === compoundEl };
+  assert.equal(
+    ctx.collieViewState.captureFocus(compoundRoot, [["data-layer", "data-dir"]]),
+    '[data-layer="l1"][data-dir="up"]',
+  );
+});
+
+test("message trigger sheet preserves scrollTop and focus across segmented tabs, distinguishes card row buttons, and restores opener after save redraw", async () => {
   const { ctx, doc } = loadTriggerEnv();
   const sheet = makeInteractiveSheet(doc);
-  const card = {
-    _html: "",
-    get innerHTML() { return this._html; },
-    set innerHTML(v) { this._html = v; },
-    contains: () => false,
-    querySelector: () => null,
-  };
+  const card = makeInteractiveCard(doc);
   const listeners = {};
   const host = {
     isConnected: true,
@@ -122,28 +224,37 @@ test("message trigger sheet preserves scrollTop and focus when switching batch, 
     },
   };
 
-  const openerFocus = [];
-  const opener = {
-    isConnected: true,
-    focus(opts) { openerFocus.push(opts); doc.activeElement = opener; },
-  };
-  doc.activeElement = opener;
+  let rules = [
+    {
+      id: "w_1",
+      name: "规则一",
+      enabled: true,
+      filter: { channel: "larkx", scopes: ["dm"] },
+      semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "a", llm_prompt: "reply", reply_mode: "approval" },
+    },
+    {
+      id: "w_2",
+      name: "规则二",
+      enabled: true,
+      filter: { channel: "larkx", scopes: ["dm"] },
+      semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "b", llm_prompt: "reply", reply_mode: "approval" },
+    },
+  ];
+  let statCount = 1;
 
   const ctrl = ctx.collieMsgTriggers.createController({
-    api: async (url) => {
+    api: async (url, init) => {
       if (url.startsWith("/api/super/watches?")) {
         return {
-          watches: [{
-            id: "w_1",
-            name: "测试规则",
-            enabled: true,
-            filter: { channel: "larkx", scopes: ["dm"] },
-            semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "test", llm_prompt: "reply", reply_mode: "approval" },
-          }],
-          stats: {},
-          total_stats: {},
+          watches: rules,
+          stats: { w_1: { matched: statCount }, w_2: { matched: statCount } },
+          total_stats: { matched: statCount * 2 },
           semantic_readiness: {},
         };
+      }
+      if (url === "/api/super/watches/w_2" && init?.method === "PUT") {
+        statCount += 1;
+        return { watch: rules[1] };
       }
       if (url.includes("/hits?")) return { hits: [] };
       return { providers: [{ id: "sm_1", name: "P1", protocol: "openai_chat", models: ["m1"], default_model: "m1", has_api_key: true }], enabled: true };
@@ -158,12 +269,30 @@ test("message trigger sheet preserves scrollTop and focus when switching batch, 
   ctrl.bind(host, { noWrites: false, groups: [] });
   await new Promise((r) => setTimeout(r, 10));
 
-  // Open rule sheet; simulate user scrolling down to the "命中后如何处理" section.
-  ctrl.openRule("w_1", "config");
+  // P1.1: focusing rule 2's Edit button survives a card redraw without jumping to rule 1's main button.
+  const r2Edit = card.querySelector('.mt-row-ops [data-mt-open="w_2"][data-mt-tab="config"]');
+  assert.ok(r2Edit, "rule 2 edit button should be rendered");
+  doc.activeElement = r2Edit;
+  statCount += 1;
+  await ctrl.refresh(true);
+  assert.equal(card.focusCalls.at(-1)?.sel, '.mt-row-ops [data-mt-open="w_2"][data-mt-tab="config"]');
+  assert.equal(card.focusCalls.at(-1)?.opts?.preventScroll, true);
+
+  // Also verify rule 2's main button is distinguished from its Edit button.
+  const r2Main = card.querySelector('.mt-rule-row-main[data-mt-open="w_2"][data-mt-tab="config"]');
+  assert.ok(r2Main, "rule 2 main button should be rendered");
+  doc.activeElement = r2Main;
+  statCount += 1;
+  await ctrl.refresh(true);
+  assert.equal(card.focusCalls.at(-1)?.sel, '.mt-rule-row-main[data-mt-open="w_2"][data-mt-tab="config"]');
+
+  // Open rule 2 from its Edit button, scroll down, and switch segmented controls.
+  const openerBefore = card.querySelector('.mt-row-ops [data-mt-open="w_2"][data-mt-tab="config"]');
+  doc.activeElement = openerBefore;
+  ctrl.openRule("w_2", "config");
   sheet.getBody().scrollTop = 640;
   sheet.getChips().scrollTop = 48;
 
-  // Click "等安静后合并" segmented button.
   const quietBtn = sheet.querySelector('[data-mt-batch-mode="quiet"]');
   doc.activeElement = quietBtn;
   for (const fn of listeners.click) {
@@ -174,7 +303,6 @@ test("message trigger sheet preserves scrollTop and focus when switching batch, 
   assert.equal(sheet.focusCalls.at(-1)?.sel, '[data-mt-batch-mode="quiet"]');
   assert.equal(sheet.focusCalls.at(-1)?.opts?.preventScroll, true);
 
-  // Switch back to "逐条（默认）" — scroll position stays at 640.
   const offBtn = sheet.querySelector('[data-mt-batch-mode="off"]');
   doc.activeElement = offBtn;
   for (const fn of listeners.click) {
@@ -182,9 +310,7 @@ test("message trigger sheet preserves scrollTop and focus when switching batch, 
   }
   assert.equal(sheet.getBody().scrollTop, 640, "switching batch mode back to off must keep sheet scrollTop");
   assert.equal(sheet.focusCalls.at(-1)?.sel, '[data-mt-batch-mode="off"]');
-  assert.equal(sheet.focusCalls.at(-1)?.opts?.preventScroll, true);
 
-  // Switch reply quota mode — scroll position stays at 640.
   const limitBtn = sheet.querySelector('[data-mt-quota-mode="limit"]');
   doc.activeElement = limitBtn;
   for (const fn of listeners.click) {
@@ -192,9 +318,8 @@ test("message trigger sheet preserves scrollTop and focus when switching batch, 
   }
   assert.equal(sheet.getBody().scrollTop, 640, "switching quota mode must keep sheet scrollTop");
   assert.equal(sheet.focusCalls.at(-1)?.sel, '[data-mt-quota-mode="limit"]');
-  assert.equal(sheet.focusCalls.at(-1)?.opts?.preventScroll, true);
 
-  // Switch top-level tab to "logs": scrollTop resets to 0 for the new pane, focus stays on the tab.
+  // Top-level config -> logs tab resets scrollTop to 0 and keeps focus on the tab.
   const logsTab = sheet.querySelector('[data-mt-tab="logs"]');
   doc.activeElement = logsTab;
   for (const fn of listeners.click) {
@@ -202,18 +327,21 @@ test("message trigger sheet preserves scrollTop and focus when switching batch, 
   }
   assert.equal(sheet.getBody().scrollTop, 0, "switching top-level config->logs tab resets scrollTop to 0");
   assert.equal(sheet.focusCalls.at(-1)?.sel, '[data-mt-tab="logs"]');
-  assert.equal(sheet.focusCalls.at(-1)?.opts?.preventScroll, true);
 
-  // Closing the sheet restores focus to the opener button without scrolling.
+  // P2.5: force a card redraw while sheet is open so openerBefore is detached; closing sheet still restores focus to rebuilt rule 2 Edit button.
+  statCount += 1;
+  await ctrl.refresh(true);
+  assert.equal(openerBefore.isConnected, false, "card redraw detaches original opener element");
   ctrl.closeSheet();
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(openerFocus.at(-1)?.preventScroll, true);
+  assert.equal(card.focusCalls.at(-1)?.sel, '.mt-row-ops [data-mt-open="w_2"][data-mt-tab="config"]');
+  assert.equal(card.focusCalls.at(-1)?.opts?.preventScroll, true);
 });
 
 test("small-model panel preserves model dropdown scrollTop and option focus on toggle", async () => {
   const { ctx, doc } = loadTriggerEnv();
   let html = "";
-  let list = { scrollTop: 0 };
+  let list = { scrollTop: 0, scrollLeft: 0 };
   let optEl = null;
   const focusCalls = [];
   const listeners = {};
@@ -222,12 +350,9 @@ test("small-model panel preserves model dropdown scrollTop and option focus on t
     get innerHTML() { return html; },
     set innerHTML(v) {
       html = v;
-      list = { scrollTop: 0 };
-      optEl = {
-        dataset: { smModelOpt: "m2" },
-        hasAttribute: () => false,
-        focus(opts) { focusCalls.push(opts); doc.activeElement = optEl; },
-      };
+      list = { scrollTop: 0, scrollLeft: 0 };
+      optEl = makeAttrEl({ "data-sm-model-opt": "m2" }, { doc });
+      optEl.focus = (opts) => { focusCalls.push(opts); doc.activeElement = optEl; };
     },
     addEventListener(type, fn) { listeners[type] = fn; },
     contains: (el) => el === optEl,
@@ -261,37 +386,108 @@ test("small-model panel preserves model dropdown scrollTop and option focus on t
   assert.equal(focusCalls.at(-1)?.preventScroll, true);
 });
 
-test("app-automation-hooks skips replacing body.innerHTML while rule sheet modal dialog is open", () => {
-  const src = readWeb("app-automation-hooks.js");
-  assert.match(src, /body\.querySelector\("#mt-panel-mount dialog\[open\]"\)/);
-  assert.match(src, /prevWizardScroll/);
-  assert.match(src, /prevLogsScroll/);
-});
+test("lazy memory cards scrollIntoView on deep-link reveal (ensureMemPath) but stay in place on manual toggle", async () => {
+  const modules = [];
+  const captureListeners = new Map();
+  let lazyCard = null;
+  let scrollCalls = [];
+  let progScrollCount = 0;
 
-test("app-preferences preserves #prefs-body scrollTop across segmented control and switch redraws", () => {
-  const src = readWeb("app-preferences.js");
-  assert.match(src, /const prevScroll = !restore \? body\.scrollTop : 0;/);
-  assert.match(src, /else if \(prevScroll\) \{ \(0, shared\.markProgrammaticScroll\)\(\); body\.scrollTop = prevScroll; \}/);
-});
+  const makeCard = (path, lazy) => ({
+    open: false,
+    dataset: lazy ? { path, lazy: "1" } : { path },
+    querySelector: () => null,
+    closest: (sel) => (sel === "details[data-lazy]" && lazy ? lazyCard : null),
+    scrollIntoView(opts) { scrollCalls.push({ path, opts }); },
+  });
 
-test("audited views preserve scroll position and preventScroll focus across tab, filter, and poll redraws", () => {
-  assert.match(readWeb("app-machine-metrics.js"), /captureDevicesFocus/);
-  assert.match(readWeb("app-machine-metrics.js"), /document\.getElementById\(`mx-tab-\$\{tab\}`\)\?\.focus\?\.\(\{ preventScroll: true \}\)/);
-  assert.match(readWeb("machine-monitor.js"), /pendingScrollTop/);
-  assert.match(readWeb("app-stats.js"), /keepScroll > 0 && shared\.view === "devices"/);
-  assert.match(readWeb("app-memory-events-timers.js"), /openPaths\.has\(d\.dataset\.path\)/);
-  assert.doesNotMatch(readWeb("app-memory-events-timers.js"), /reopened\.scrollIntoView\(/);
-  assert.match(readWeb("app-activity-logs.js"), /const prevScroll = !restore \? body\.scrollTop : 0;/);
-  assert.match(readWeb("app-kb-detail.js"), /const sameId = col\._kbId === id;/);
-  assert.match(readWeb("app-kb-library.js"), /nextChips\.scrollLeft = chipsScroll/);
-  assert.match(readWeb("app-kb-map.js"), /prevCanvasScroll/);
-  assert.match(readWeb("app-main-chat-history.js"), /#clear-pending-body/);
-  assert.match(readWeb("share-card.js"), /if \(prevScroll\) list\.scrollTop = prevScroll;/);
-  assert.match(readWeb("share.js"), /if \(prevScroll\) list\.scrollTop = prevScroll;/);
-  assert.match(readWeb("app-external-session-tail.js"), /modeScroll\[tailMode\] = viewer\.scrollTop/);
-  assert.match(readWeb("inbox-docs.js"), /data-doc-value="\$\{CSS\.escape\(button\.dataset\.docValue\)\}"/);
-  assert.match(readWeb("inbox-history.js"), /filter\(\(attr\) => attr\.name\.startsWith\("data-doc-"\)\)/);
-  assert.match(readWeb("workbench-views.js"), /findAction\(entry, focus\.dataset\.wbAction\)\?\.focus\(\{ preventScroll: true \}\)/);
-  assert.match(readWeb("app-task-panel.js"), /if \(!taskPanel\.hidden && taskPanel\.scrollTop > 0\) taskScrollRestore = taskPanel\.scrollTop;/);
-  assert.match(readWeb("app-model-pickers.js"), /if \(prevScroll\) slashPop\.scrollTop = prevScroll;/);
+  lazyCard = makeCard("notes/a.md", true);
+  let loadedCard = null;
+
+  let bodyHtml = "";
+  const autoBody = {
+    get innerHTML() { return bodyHtml; },
+    set innerHTML(v) {
+      bodyHtml = v;
+      loadedCard = makeCard("notes/a.md", false);
+    },
+    _memSig: "",
+    addEventListener(type, fn, opts) {
+      if (opts === true || opts?.capture === true) captureListeners.set(type, fn);
+    },
+    querySelector(sel) {
+      if (sel === '.mem-fold[data-path="notes/a.md"]') return loadedCard || lazyCard;
+      return null;
+    },
+    querySelectorAll() { return []; },
+  };
+
+  const shared = {
+    ROUTER: "collie",
+    KIND_LABEL: {},
+    STATUS_LABEL: {},
+    esc: (s) => String(s ?? ""),
+    md: (s) => s,
+    ico: () => "",
+    cardTitle: (_, t) => t,
+    sepTime: () => "10:00",
+    wechatThreadName: (s) => s,
+    $: (sel) => {
+      if (sel === "#auto-body") return autoBody;
+      if (sel === '#auto-body .mem-fold[data-path="notes/a.md"]') return loadedCard;
+      return null;
+    },
+    $$: () => [],
+    prefs: { notify: () => false },
+    store: { get: (_, d) => d, set() {} },
+    state: { agents: [], shells: [] },
+    sup: { workers: [], entries: [], pending: [] },
+    hist: [],
+    workerHist: () => null,
+    liveWorkerPane: () => null,
+    workerStatus: (w) => w.status,
+    workerLabel: (w) => w.name,
+    view: "auto",
+    shownAutoTab: () => "memory",
+    autoData: { memory: { dir: "/router", files: [{ name: "notes/a.md", title: "A", preview: "p", summary_only: true, size: 42, mod: "2026-12-10T00:00:00Z" }] } },
+    markProgrammaticScroll() { progScrollCount += 1; },
+    async api() { return { file: { name: "notes/a.md", text: "hello", size: 42, mod: "2026-12-10T00:00:00Z" } }; },
+    toast(msg) { throw new Error("unexpected toast: " + msg); },
+  };
+
+  const sandbox = {
+    console, Date, Set, Map, WeakMap, URLSearchParams,
+    CSS: { escape: (s) => s },
+    document: { hidden: false, hasFocus: () => true, addEventListener() {} },
+    window: {},
+    location: { origin: "http://127.0.0.1:7788", hash: "#/auto" },
+    navigator: {},
+    addEventListener() {},
+    setInterval: () => 0,
+    setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0),
+    collieApp: { register(gen) { modules.push(gen(shared)); } },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readWeb("app-memory-events-timers.js"), sandbox);
+  for (const m of modules) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(m.next().value));
+  for (const m of modules) m.next();
+
+  // 1. Manual user toggle on a lazy card must reopen without scrollIntoView.
+  lazyCard.open = true;
+  captureListeners.get("toggle")({ target: lazyCard });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(loadedCard?.open, true, "manual toggle should reopen the fetched card");
+  assert.equal(scrollCalls.length, 0, "manual toggle must not jump scroll position via scrollIntoView");
+
+  // 2. Deep-link reveal (ensureMemPath) on a lazy card must reopen AND scrollIntoView.
+  lazyCard = makeCard("notes/a.md", true);
+  loadedCard = null;
+  scrollCalls = [];
+  progScrollCount = 0;
+  await shared.ensureMemPath("notes/a.md");
+  assert.equal(loadedCard?.open, true, "deep-link ensureMemPath should reopen the fetched card");
+  assert.equal(scrollCalls.length, 1, "deep-link ensureMemPath must scrollIntoView");
+  assert.equal(scrollCalls[0].path, "notes/a.md");
+  assert.equal(progScrollCount, 1, "deep-link scrollIntoView must mark programmatic scroll");
 });

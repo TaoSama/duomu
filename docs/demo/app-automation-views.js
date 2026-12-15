@@ -305,10 +305,10 @@ collieApp.register(function* (shared) {
       (0, shared.openKB)?.();
       return;
     }
-    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop } : null;
+    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
     const applyAfter = () => {
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
-      else if (keepTop && keepTop.scrollTop) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
+      else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
     };
     if (tab === "events") {
       if (shared.eventsSub === "logs") { (0, shared.activityLogsDraw)(restore); return; }
