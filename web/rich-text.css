@@ -263,9 +263,14 @@
   padding: 0;
   list-style: none;
 }
+.msg ul.reply-files:has(> li > .im-link-card) {
+  width: 100%;
+  row-gap: 8px;
+}
 .msg .reply-files > li { min-width: 0; max-width: 100%; margin: 0; padding: 0; }
-/* Feishu links are the inbox's link-card (inbox-message.css), sized for the chat column. */
-.msg .reply-files > li > .im-link-card { box-sizing: border-box; width: min(420px, 100%); }
+.msg .reply-files > li:has(> .im-link-card) { flex: 1 0 100%; width: 100%; }
+/* Feishu links are the inbox's link-card (inbox-message.css), sized to the message column. */
+.msg .reply-files > li > .im-link-card { box-sizing: border-box; width: 100%; }
 .msg a.reply-file {
   display: flex;
   align-items: center;
@@ -298,7 +303,7 @@
 .reply-file:is(:hover, :focus-visible) > .reply-file-open { color: var(--fg); transform: translate(1px, -1px); }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .msg ul.reply-files { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .msg ul.reply-files { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; }
   .msg a.reply-file { min-height: 36px; }
   .reply-file-machine { display: none; }
 }

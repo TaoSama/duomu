@@ -283,3 +283,12 @@ test("a sign-in prompt in place of the extension state asks for it again later",
   await settle();
   assert.equal(asked, 2, "a known state is not asked for again");
 });
+
+test("chat link cards fill the message column at uniform width on desktop and mobile", () => {
+  const css = web("rich-text.css");
+  assert.match(css, /\.msg\s+ul\.reply-files:has\(>\s*li\s*>\s*\.im-link-card\)\s*\{[^}]*\bwidth:\s*100%\s*;/);
+  assert.match(css, /\.msg\s+\.reply-files\s*>\s*li:has\(>\s*\.im-link-card\)\s*\{[^}]*\bflex:\s*1\s+0\s+100%\s*;[^}]*\bwidth:\s*100%\s*;/);
+  assert.match(css, /\.msg\s+\.reply-files\s*>\s*li\s*>\s*\.im-link-card\s*\{[^}]*\bwidth:\s*100%\s*;/);
+  assert.doesNotMatch(css, /\.im-link-card\s*\{[^}]*420px/);
+  assert.match(css, /@media\s*\(max-width:\s*760px\)[^]*?\.msg\s+ul\.reply-files\s*\{[^}]*\bwidth:\s*100%\s*;/);
+});

@@ -436,3 +436,12 @@ test("post and forwarded message titles and entries use the inline emoji catalog
   assert.match(full, /<strong>发布 <img[^>]+alt="\[皱眉\]"/);
   assert.match(full, /`\[皱眉\]`/);
 });
+
+test("inbox link cards and multi-file attachment groups stretch uniformly without affecting recalled or single-media rows", () => {
+  const css = readFileSync(new URL("../../web/inbox-message.css", import.meta.url), "utf8");
+  assert.match(css, /\.im-link-card\s*\{[^}]*\bwidth:\s*100%\s*;/);
+  assert.match(css, /\.conv-msg\s*>\s*\.conv-body:has\(>\s*\.conv-bubble:not\(\.recalled\)\s+\.im-link-card\)[^}]*\bwidth:\s*100%\s*;/);
+  assert.match(css, /\.im-attachments\s*\{[^}]*\bdisplay:\s*grid\s*;[^}]*\bgap:\s*8px\s*;/);
+  assert.match(css, /:where\(\.conv-msg\.me\)\s+\.im-attachments\s*\{[^}]*\bjustify-items:\s*end\s*;/);
+  assert.match(css, /\.im-attachments:has\(>\s*:is\(\.im-file-row,\s*\.im-file,\s*\.im-audio-block\)\s*~\s*:is\(\.im-file-row,\s*\.im-file,\s*\.im-audio-block\)\)\s*\{[^}]*\bjustify-items:\s*stretch\s*;/);
+});
