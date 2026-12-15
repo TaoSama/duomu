@@ -140,7 +140,7 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 	if err != nil || len(data) == 0 || len(data) > inboxMediaMost {
 		return nil, nil, "", http.StatusBadGateway, "附件内容无效"
 	}
-	if cachePath != "" && os.MkdirAll(cacheDir, 0o700) == nil {
+	if kind != "image" && cachePath != "" && os.MkdirAll(cacheDir, 0o700) == nil {
 		if writeInboxCacheBytes(cachePath, data) == nil {
 			pruneInboxMediaCache(cacheDir)
 			if f, err := os.Open(cachePath); err == nil {

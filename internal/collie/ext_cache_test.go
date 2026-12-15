@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -124,6 +126,7 @@ func TestColdAvatarFetchesCanRunTogether(t *testing.T) {
 
 func TestExtensionImagesRevalidateWhileDownloadsStayPrivate(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
+	h.home = t.TempDir()
 	m := fakeManifest(larkxID, "receive")
 	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capInboxRecent)
 	c, _, err := h.fileIncoming(m, incomingMsg{Chat: "preview", ID: "m1", At: time.Now()})
@@ -167,6 +170,9 @@ func TestExtensionImagesRevalidateWhileDownloadsStayPrivate(t *testing.T) {
 	}
 	if w := get("image", tag); w.Code != http.StatusNotModified || w.Body.Len() > 0 {
 		t.Fatalf("revalidated image: %d with %d bytes", w.Code, w.Body.Len())
+	}
+	if entries, err := os.ReadDir(filepath.Join(h.home, "inbox-media-cache")); err == nil && len(entries) > 0 {
+		t.Fatalf("expected image requests not to populate disk media cache, got %d files", len(entries))
 	}
 	if w := get("file", tag); w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("attachment: %d %v", w.Code, w.Header())
