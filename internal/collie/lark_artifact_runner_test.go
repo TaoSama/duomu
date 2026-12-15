@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -154,5 +156,96 @@ func TestCallLarkNodeClassifiesFailures(t *testing.T) {
 	node(func(w http.ResponseWriter, _ *http.Request) { cancel(); w.Write([]byte(`{`)) })
 	if err := call(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled read = %v; want context.Canceled", err)
+	}
+}
+
+func TestRunLarkCLIBinCapturesStderrOnNonZeroExit(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "fake-lark-cli")
+	body := `#!/bin/sh
+case "$1" in
+  forbidden)
+    printf '%s\n' '{"ok":false,"identity":"user","error":{"type":"api","subtype":"unknown","code":3380004,"message":"No permission to operate on this document"}}' >&2
+    exit 1
+    ;;
+  plain)
+    printf '%s\n' '/internal/bin/lark-cli docs +fetch: failed' >&2
+    exit 2
+    ;;
+  ok-with-warn)
+    printf '%s\n' 'warning: update available' >&2
+    printf '%s\n' '{"ok":true,"identity":"user","data":{"document":{"document_id":"doc1","content":"<p>ok</p>"}}}'
+    exit 0
+    ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := runLarkCLIBin(t.Context(), script, []string{"forbidden"})
+	if len(raw) != 0 || err == nil {
+		t.Fatalf("forbidden: stdout=%q err=%v", raw, err)
+	}
+	if _, decErr := decodeLarkEnvelope(raw, err); larkErrorStatus(decErr) != http.StatusForbidden {
+		t.Fatalf("forbidden decoded = %v (status %d); want 403", decErr, larkErrorStatus(decErr))
+	}
+
+	raw, err = runLarkCLIBin(t.Context(), script, []string{"plain"})
+	_, decErr := decodeLarkEnvelope(raw, err)
+	var readErr *larkArtifactReadError
+	if !errors.As(decErr, &readErr) || readErr.status != http.StatusBadGateway || strings.Contains(readErr.text, "/internal/") || strings.Contains(readErr.text, "lark-cli") {
+		t.Fatalf("plain stderr decoded = %+v; want sanitized 502", decErr)
+	}
+
+	raw, err = runLarkCLIBin(t.Context(), script, []string{"ok-with-warn"})
+	if err != nil {
+		t.Fatalf("ok-with-warn err = %v", err)
+	}
+	data, decErr := decodeLarkEnvelope(raw, err)
+	if decErr != nil || !strings.Contains(string(data), `"document_id":"doc1"`) {
+		t.Fatalf("ok-with-warn decoded = %s, %v", data, decErr)
+	}
+}
+
+func TestNodeForwardsStderrErrorToHub(t *testing.T) {
+	sp, h, call := newLarkArtifactReadAPI(t)
+	sp.s.herdr = newHerdr("", "hub", sp.s.home)
+	const rawURL = "https://team.feishu.cn/docx/doc1"
+	putLarkArtifactMessage(t, sp, "larkx:chat1", "om1", "请看 "+rawURL, nil)
+	reqBody := map[string]any{"conv": "larkx:chat1", "message_id": "om1", "url": rawURL}
+
+	nodeCLI := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
+		{raw: "", err: &larkCLIExecError{
+			err:    errors.New("exit status 1"),
+			stderr: []byte(`{"ok":false,"identity":"user","error":{"type":"api","subtype":"unknown","code":3380004,"message":"No permission"}}`),
+		}},
+		{raw: "", err: &larkCLIExecError{
+			err:    errors.New("exit status 1"),
+			stderr: []byte(`{"ok":false,"identity":"user","error":{"type":"api","subtype":"unknown","code":3380002,"message":"Invalid document_id or document not found"}}`),
+		}},
+		{raw: "", err: &larkCLIExecError{
+			err:    errors.New("exit status 1"),
+			stderr: []byte(`/private/bin/lark-cli crashed`),
+		}},
+	}}
+	sp.s.herdr.attach(&Machine{ID: "node-a", Online: true,
+		client: nodeThroughTunnel((&Server{larkArtifactRun: nodeCLI.run}).NodeRoutes())})
+	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true, Machine: "node-a"}
+	h.mu.Unlock()
+
+	for _, tc := range []struct {
+		want int
+		text string
+	}{
+		{http.StatusForbidden, "当前飞书用户无权读取此内容"},
+		{http.StatusNotFound, "飞书内容不存在或已删除"},
+		{http.StatusBadGateway, "飞书内容读取暂时不可用"},
+	} {
+		rec := call("POST", "/api/super/lark-artifact/read", reqBody)
+		if rec.Code != tc.want || !strings.Contains(rec.Body.String(), tc.text) || strings.Contains(rec.Body.String(), "/private/") {
+			t.Fatalf("read = %d %s; want %d with %q", rec.Code, rec.Body, tc.want, tc.text)
+		}
 	}
 }

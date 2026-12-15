@@ -54,12 +54,12 @@ collieApp.register(function* (shared) {
         (0, shared.dismissFile)();
       }
     },
-    onRender({ title, subtitle, tab, body }) {
+    onRender({ title, subtitle, tab, body, shareMeta }) {
       if (!showing()) return;
       (0, shared.$)("#fv-name").textContent = title;
       (0, shared.$)("#fv-path").textContent = subtitle;
       // The browser link sits in the header, as for HTML files and PRs.
-      const urls = tab && window.collieLarkCore.resolveShareURLs(tab.response, tab.shareMeta);
+      const urls = (tab || shareMeta) && window.collieLarkCore.resolveShareURLs(tab?.response, tab?.shareMeta || shareMeta);
       (0, shared.syncFileBar)("fv", { wideHref: urls?.browser || "", wideTitle: shared.tx("reader.openInBrowser", "在浏览器中打开") });
       shared.quoteSelection.clear();
       shared.fvCur = tab?.response && quoteSource(tab, body, title);

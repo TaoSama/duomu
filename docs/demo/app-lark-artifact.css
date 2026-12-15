@@ -88,8 +88,13 @@
 }
 .lk-loading svg { width: 22px; height: 22px; color: var(--t-icon); animation: lk-spin 1s linear infinite; }
 @keyframes lk-spin { to { transform: rotate(360deg); } }
-.lk-error { color: var(--attn); }
+.lk-error { color: var(--fg); }
+.lk-error p { margin: 0; }
+.lk-error .lk-error-title { color: var(--attn); font-weight: var(--fw-strong); }
 .lk-error .lk-error-msg { color: var(--t-secondary); }
+.lk-error .lk-error-hint { color: var(--t-meta); font-size: var(--fs-small); }
+.lk-error-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.lk-error-actions .btn svg { width: 14px; height: 14px; flex: none; }
 .lk-error-inline {
   margin-bottom: 16px;
   padding: 12px;
@@ -269,7 +274,9 @@
     padding-left: max(14px, env(safe-area-inset-left));
     padding-right: max(14px, env(safe-area-inset-right));
   }
+  .lk-actions[hidden] { display: none; }
   .lk-actions .btn { min-height: 44px; }
+  .lk-error-actions .btn { min-height: 44px; }
   /* The quote bar and its toast sit above the app button, as they sit above
      the reader's send-to row for files. */
   #app.has-file.has-qt-row:has(#fv-body .lk-actions) ~ .qbar:not(.chat-quote-bar),

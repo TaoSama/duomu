@@ -162,19 +162,42 @@
       return "";
     }
 
+    const TECHNICAL_ERR = /^(?:read[- ]failed|bad-response|failed to fetch|networkerror\b.*)$/i;
+    const normCopy = (text) => String(text || "").trim().replace(/[。.!！]+$/, "");
+
     function errorHTML(state, inline = false) {
       const err = state.error || {};
       const map = {
-        401: ["larkReader.errLogin", "飞书授权已失效，请重新登录飞书后重试。"],
-        403: ["larkReader.errForbidden", "当前飞书用户无权读取此内容。"],
-        404: ["larkReader.errMissing", "飞书内容不存在或已删除。"],
-        409: ["larkReader.errAuth", "飞书授权需要更新，请重新授权后重试。"],
+        401: ["larkReader.errLogin", "飞书登录已失效", "larkReader.errLoginHint", "请在运行飞书扩展的电脑上重新登录飞书后再试。", false],
+        403: ["larkReader.errForbidden", "当前飞书用户无权读取此内容", "larkReader.errForbiddenHint", "可在飞书中打开此内容并申请查看权限，获批后再试。", true],
+        404: ["larkReader.errMissing", "飞书内容不存在或已删除", "larkReader.errMissingHint", "文档可能已删除、移动或链接已失效，可在飞书中核对原链接。", true],
+        409: ["larkReader.errAuth", "飞书授权需要更新", "larkReader.errAuthHint", "请在运行飞书扩展的电脑上重新完成飞书用户授权后再试。", false],
+        413: ["larkReader.errTooLarge", "飞书内容过大，无法一次读取", "larkReader.errTooLargeHint", "可缩小分享范围后重试，或直接在飞书中打开查看。", true],
+        422: ["larkReader.errUnsupported", "暂不支持在阅读器中读取此链接", "larkReader.errUnsupportedHint", "可直接在飞书中打开查看原内容。", true],
+        503: ["larkReader.errUnavailable", "飞书内容暂时无法读取", "larkReader.errGenericHint", "请稍后重试，或直接在飞书中打开查看。", false],
       };
-      const [k, zh] = map[err.status] || ["larkReader.errGeneric", "读取飞书内容失败，请稍后重试。"];
+      const [titleKey, titleZh, hintKey, hintZh, openPrimary] = map[err.status] ||
+        ["larkReader.errGeneric", "读取飞书内容失败", "larkReader.errGenericHint", "请稍后重试，或直接在飞书中打开查看。", false];
+      const title = tx(titleKey, titleZh);
+      const hint = tx(hintKey, hintZh);
+      const rawMsg = String(err.message || "").trim();
+      const showDetail = rawMsg && !TECHNICAL_ERR.test(rawMsg) &&
+        normCopy(rawMsg) !== normCopy(title) && normCopy(rawMsg) !== normCopy(hint);
+      const shareMeta = C.requestShareMeta?.(err.request);
+      const urls = shareMeta ? C.resolveShareURLs(null, shareMeta) : null;
+      const openURL = urls && C.isLarkURL(urls.browser || urls.url || "") ? (urls.browser || urls.url) : "";
+      const openBtn = openURL
+        ? `<a class="btn small${openPrimary ? " primary" : ""}" href="${C.esc(openURL)}" target="_blank" rel="noopener noreferrer" data-lk-error-open>${svg("external-link")}<span>${C.esc(tx("larkReader.openInLark", "在飞书中打开"))}</span></a>`
+        : "";
+      const retryBtn = `<button type="button" class="btn small" data-lk-retry>${C.esc(tx("common.retry", "重试"))}</button>`;
+      const actions = openPrimary ? openBtn + retryBtn : retryBtn + openBtn;
+      const bodyCopy = showDetail
+        ? `<p class="lk-error-msg">${C.esc(rawMsg)}</p><p class="lk-error-hint">${C.esc(hint)}</p>`
+        : `<p class="lk-error-msg">${C.esc(hint)}</p>`;
       return `<div class="lk-error${inline ? " lk-error-inline" : ""}" role="alert">
-        <p>${C.esc(tx(k, zh))}</p>
-        <p class="lk-error-msg">${C.esc(err.message || "")}</p>
-        <button type="button" class="btn small" data-lk-retry>${C.esc(tx("common.retry", "重试"))}</button></div>`;
+        <p class="lk-error-title">${C.esc(title)}</p>
+        ${bodyCopy}
+        <div class="lk-error-actions">${actions}</div></div>`;
     }
 
     return { kindLabel, tabTitle, tabsHTML, sheetHTML, docHTML, sourceBox, errorHTML };

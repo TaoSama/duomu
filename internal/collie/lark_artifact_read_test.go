@@ -201,6 +201,171 @@ func TestLarkArtifactReadRejectsIdentityPermissionAndShapeFailures(t *testing.T)
 	}
 }
 
+func TestLarkArtifactReadClassifiesStderrErrors(t *testing.T) {
+	ref := mustLarkRef(t, "https://team.feishu.cn/docx/doc1")
+	execErr := func(stderr string) error {
+		return &larkCLIExecError{err: errors.New("exit status 1"), stderr: []byte(stderr)}
+	}
+	for _, tc := range []struct {
+		name     string
+		stdout   string
+		runErr   error
+		wantCode int
+		wantText string
+	}{
+		{
+			name:   "stderr permission code 3380004 with empty stdout",
+			stdout: "",
+			runErr: execErr(`{
+  "ok": false,
+  "identity": "user",
+  "error": {
+    "type": "api",
+    "subtype": "unknown",
+    "code": 3380004,
+    "message": "No permission to operate on this document: secret-doc-id",
+    "log_id": "secret-log-id",
+    "troubleshooter": "https://open.feishu.cn/search?log_id=secret"
+  },
+  "_notice": {"update": {"command": "lark-cli update"}}
+}`),
+			wantCode: http.StatusForbidden,
+			wantText: "无权读取",
+		},
+		{
+			name:     "stderr docx permission code 1770032 without keyword",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","subtype":"unknown","code":1770032,"message":"blocked"}}`),
+			wantCode: http.StatusForbidden,
+			wantText: "无权读取",
+		},
+		{
+			name:     "stderr docx not found code 3380002",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","subtype":"unknown","code":3380002,"message":"Invalid document_id or document not found."}}`),
+			wantCode: http.StatusNotFound,
+			wantText: "不存在或已删除",
+		},
+		{
+			name:   "stderr wiki invalid token code 131013 does not misclassify as auth",
+			stdout: "",
+			runErr: execErr(`{
+  "ok": false,
+  "identity": "user",
+  "error": {
+    "type": "api",
+    "subtype": "invalid_parameters",
+    "code": 131013,
+    "message": "token is invalid",
+    "hint": "The resource token is invalid. Do not retry the same token, switch identity, or reauthorize."
+  }
+}`),
+			wantCode: http.StatusNotFound,
+			wantText: "不存在或已删除",
+		},
+		{
+			name:     "stderr sheets record not found code 40400",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","subtype":"server_error","code":40400,"message":"record not found"}}`),
+			wantCode: http.StatusNotFound,
+			wantText: "不存在或已删除",
+		},
+		{
+			name:     "stderr missing scope code 99991672",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","code":99991672,"message":"missing access"}}`),
+			wantCode: http.StatusConflict,
+			wantText: "缺少读取范围",
+		},
+		{
+			name:     "stderr expired token code 99991663",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","code":99991663,"message":"invalid"}}`),
+			wantCode: http.StatusConflict,
+			wantText: "授权已失效",
+		},
+		{
+			name:     "stderr bot identity",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"bot","error":{"type":"api","code":3380004,"message":"no permission"}}`),
+			wantCode: http.StatusConflict,
+			wantText: "用户身份授权",
+		},
+		{
+			name:     "stderr rate limit code 99991400",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","code":99991400,"message":"busy"}}`),
+			wantCode: http.StatusServiceUnavailable,
+			wantText: "请求较多",
+		},
+		{
+			name:     "stderr config error does not leak profile or misclassify as 404",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"config","subtype":"not_configured","message":"profile \"secret-profile\" not found","hint":"run lark-cli profile list"}}`),
+			wantCode: http.StatusServiceUnavailable,
+			wantText: "配置异常",
+		},
+		{
+			name:     "stderr network timeout",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"network","message":"dial tcp timeout"}}`),
+			wantCode: http.StatusServiceUnavailable,
+			wantText: "超时",
+		},
+		{
+			name:     "stderr warning prefix before JSON",
+			stdout:   "",
+			runErr:   execErr("warning: {not-envelope}\n{\"ok\":false,\"identity\":\"user\",\"error\":{\"type\":\"api\",\"code\":3380004,\"message\":\"No permission\"}}"),
+			wantCode: http.StatusForbidden,
+			wantText: "无权读取",
+		},
+		{
+			name:     "empty object stdout falls back to stderr error",
+			stdout:   "{}",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","code":3380004,"message":"No permission"}}`),
+			wantCode: http.StatusForbidden,
+			wantText: "无权读取",
+		},
+		{
+			name:     "plain text stderr never leaks internal path or command",
+			stdout:   "",
+			runErr:   execErr("/home/secret/.local/bin/lark-cli docs +fetch: exit status 1"),
+			wantCode: http.StatusBadGateway,
+			wantText: "暂时不可用",
+		},
+		{
+			name:     "empty stdout and empty stderr returns 502",
+			stdout:   "",
+			runErr:   execErr(""),
+			wantCode: http.StatusBadGateway,
+			wantText: "暂时不可用",
+		},
+		{
+			name:     "ok true payload in stderr on non-zero exit is never accepted as success",
+			stdout:   "",
+			runErr:   execErr(`{"ok":true,"identity":"user","data":{"document":{"document_id":"doc1","content":"<p>forged</p>"}}}`),
+			wantCode: http.StatusBadGateway,
+			wantText: "暂时不可用",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Server{larkArtifactRun: func(context.Context, []string) ([]byte, error) {
+				return []byte(tc.stdout), tc.runErr
+			}}
+			got, err := s.readLarkArtifact(t.Context(), ref)
+			var readErr *larkArtifactReadError
+			if !errors.As(err, &readErr) || readErr.status != tc.wantCode || !strings.Contains(readErr.text, tc.wantText) || got.Content != "" {
+				t.Fatalf("result = %+v, err = %+v; want status %d containing %q", got, err, tc.wantCode, tc.wantText)
+			}
+			for _, leaked := range []string{"secret", "lark-cli", "/home/", "troubleshooter", "docs +fetch"} {
+				if strings.Contains(readErr.text, leaked) {
+					t.Fatalf("error text %q leaked internal detail %q", readErr.text, leaked)
+				}
+			}
+		})
+	}
+}
+
 func TestLarkArtifactReadRejectsUnsupportedInvalidAndOversizedInput(t *testing.T) {
 	calls := 0
 	s := &Server{larkArtifactRun: func(context.Context, []string) ([]byte, error) {

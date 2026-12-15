@@ -463,3 +463,35 @@ test("in the file reader, Escape is left to it", async () => {
   assert.equal(esc.defaultPrevented, false);
   assert.equal(reader.state().visible, true);
 });
+
+test("failed read keeps open-in-Feishu link in header, error body and mobile APP launcher", async () => {
+  const h = loadReaderHarness();
+  const reader = h.context.collieLarkReader;
+  const renders = [];
+  reader.configure({
+    api: async () => { throw Object.assign(new Error("当前飞书用户无权读取此内容"), { status: 403 }); },
+    narrow: () => true,
+    onRender: (info) => renders.push(info),
+  });
+  await reader.openLink({
+    session: "pane:1",
+    url: "https://team.feishu.cn/docx/doc403",
+    title: "权限文档",
+    kind: "docx",
+  });
+  assert.equal(reader._store.current(), null);
+  const bodyHTML = h.root.querySelector("[data-lk-body]").innerHTML;
+  assert.match(bodyHTML, /当前飞书用户无权读取此内容/);
+  assert.match(bodyHTML, /申请查看权限/);
+  assert.match(bodyHTML, /data-lk-error-open/);
+  assert.match(bodyHTML, /data-lk-retry/);
+
+  const lastRender = renders.at(-1);
+  assert.equal(lastRender.title, "权限文档");
+  assert.equal(lastRender.shareMeta?.url, "https://team.feishu.cn/docx/doc403");
+
+  await clickHandler(h.root, hitWith("data-lk-app"));
+  const launched = h.created.filter((n) => n.tagName === "A" && n.clicked > 0).at(-1);
+  assert.ok(launched, "mobile APP button opens failed doc URL");
+  assert.match(launched.href, /^https:\/\/applink\.feishu\.cn\/client\/docs\/open\?url=https%3A%2F%2Fteam\.feishu\.cn%2Fdocx%2Fdoc403$/);
+});

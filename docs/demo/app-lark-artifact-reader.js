@@ -105,6 +105,11 @@
     if (grid) store.rememberView({ scrollX: grid.scrollLeft, gridY: grid.scrollTop });
   }
 
+  function errorLaunchTarget(err) {
+    const shareMeta = C.requestShareMeta?.(err?.request);
+    return shareMeta ? { shareMeta } : null;
+  }
+
   function render(state) {
     if (!root) return;
     root.hidden = !state.visible;
@@ -118,13 +123,18 @@
     tabsNav.innerHTML = view.tabsHTML(state);
     const current = store.current();
     const body = root.querySelector("[data-lk-body]");
+    const actionsBar = root.querySelector(".lk-actions");
 
     if (!current) {
+      const errTarget = errorLaunchTarget(state.error);
+      if (actionsBar) actionsBar.hidden = !errTarget;
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
-      onRender?.({ title: tx("larkReader.title", "飞书阅读器"), subtitle: "", tab: null, body });
+      const errTitle = state.error?.request?.title || tx("larkReader.title", "飞书阅读器");
+      onRender?.({ title: errTitle, subtitle: "", tab: null, body, shareMeta: errTarget?.shareMeta || null });
       return;
     }
+    if (actionsBar) actionsBar.hidden = false;
 
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
@@ -215,7 +225,7 @@
     }
     if (hit.hasAttribute("data-lk-source-jump")) return goToSource();
     if (hit.hasAttribute("data-lk-retry")) return retry();
-    if (hit.hasAttribute("data-lk-app")) return launcher.app(store.current());
+    if (hit.hasAttribute("data-lk-app")) return launcher.app(store.current() || errorLaunchTarget(store.snapshot().error));
   }
 
   function moveTabFocus(event) {

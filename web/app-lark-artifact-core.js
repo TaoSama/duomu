@@ -171,6 +171,17 @@
     return "";
   }
 
+  // Extract share URL metadata from an open request so error states can still
+  // offer "Open in Feishu" even when no tab was committed.
+  function requestShareMeta(req) {
+    if (!req || typeof req !== "object") return null;
+    if (req.shareMeta && typeof req.shareMeta === "object" && isLarkURL(req.shareMeta.url || req.shareMeta.browser_url || "")) {
+      return req.shareMeta;
+    }
+    const url = req.source?.url || req.body?.url || "";
+    return isLarkURL(url) ? { url } : null;
+  }
+
   // Resolve the three independent open targets. A read result carries the
   // hub-built URLs; a task share meta is the fallback; the bare URL is the
   // last resort for the browser target.
@@ -395,7 +406,7 @@
   const api = {
     esc, initials, isLarkURL, colToNum, numToCol, firstCell,
     browserJumpURL, appLinkURL, desktopLaunchKind, anchorFromShareURL, anchorLabel,
-    resolveShareURLs, launchPlan,
+    resolveShareURLs, requestShareMeta, launchPlan,
     parseAnnotatedCSV, splitCsvRecords, columnItems, buildSheetModel, cellKey,
     parseXMLTree, embedSheetHTML, safeHref, returnScrollDelta, locateSourceMessage,
     taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, paintLinkPreview, larkDocRef, linkTitle, textLinkCards,

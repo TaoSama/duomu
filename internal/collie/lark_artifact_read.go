@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -71,15 +72,19 @@ func larkReadError(status int, text string) error {
 
 type larkCommandRunner func(context.Context, []string) ([]byte, error)
 
+type larkCLIError struct {
+	Type    string      `json:"type"`
+	Subtype string      `json:"subtype"`
+	Code    json.Number `json:"code"`
+	Message string      `json:"message"`
+	Hint    string      `json:"hint"`
+}
+
 type larkCLIEnvelope struct {
 	OK       bool            `json:"ok"`
 	Identity string          `json:"identity"`
 	Data     json.RawMessage `json:"data"`
-	Error    *struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		Message string `json:"message"`
-	} `json:"error"`
+	Error    *larkCLIError   `json:"error"`
 }
 
 func (s *Server) larkArtifactCommand(ctx context.Context, args ...string) (json.RawMessage, error) {
@@ -101,6 +106,9 @@ func decodeLarkEnvelope(raw []byte, runErr error) (json.RawMessage, error) {
 			if errors.As(runErr, &readErr) {
 				return nil, readErr
 			}
+			if errEnv, ok := parseLarkStderrEnvelope(runErr); ok {
+				return nil, classifyLarkFailureEnvelope(errEnv)
+			}
 			return nil, larkReadError(http.StatusBadGateway, "飞书内容读取暂时不可用")
 		}
 		return nil, larkReadError(http.StatusBadGateway, "飞书读取工具返回了无法识别的结果")
@@ -115,6 +123,11 @@ func decodeLarkEnvelope(raw []byte, runErr error) (json.RawMessage, error) {
 		return nil, larkReadError(http.StatusConflict, "请使用飞书用户身份授权后再读取")
 	}
 	if !out.OK || out.Error != nil {
+		if out.Error == nil && runErr != nil {
+			if errEnv, ok := parseLarkStderrEnvelope(runErr); ok {
+				return nil, classifyLarkFailureEnvelope(errEnv)
+			}
+		}
 		return nil, classifyLarkArtifactCLIError(out)
 	}
 	// Successful payloads must still come from the independent user OAuth.
@@ -130,26 +143,84 @@ func decodeLarkEnvelope(raw []byte, runErr error) (json.RawMessage, error) {
 	return out.Data, nil
 }
 
+func classifyLarkFailureEnvelope(out larkCLIEnvelope) error {
+	if out.Identity != "" && out.Identity != "user" {
+		return larkReadError(http.StatusConflict, "请使用飞书用户身份授权后再读取")
+	}
+	return classifyLarkArtifactCLIError(out)
+}
+
+func parseLarkStderrEnvelope(runErr error) (larkCLIEnvelope, bool) {
+	var execErr *larkCLIExecError
+	if !errors.As(runErr, &execErr) {
+		return larkCLIEnvelope{}, false
+	}
+	return parseLarkErrorEnvelope(execErr.stderr)
+}
+
+// parseLarkErrorEnvelope extracts a structured lark-cli failure envelope from
+// stderr (which may also carry non-JSON warnings around the JSON object). It
+// never returns a successful payload.
+func parseLarkErrorEnvelope(raw []byte) (larkCLIEnvelope, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return larkCLIEnvelope{}, false
+	}
+	const maxCandidates = 64
+	for offset, tries := 0, 0; offset < len(trimmed) && tries < maxCandidates; tries++ {
+		rel := bytes.IndexByte(trimmed[offset:], '{')
+		if rel < 0 {
+			return larkCLIEnvelope{}, false
+		}
+		start := offset + rel
+		dec := json.NewDecoder(bytes.NewReader(trimmed[start:]))
+		dec.UseNumber()
+		var probe struct {
+			OK       *bool         `json:"ok"`
+			Identity string        `json:"identity"`
+			Error    *larkCLIError `json:"error"`
+		}
+		if err := dec.Decode(&probe); err == nil && (probe.Error != nil || (probe.OK != nil && !*probe.OK)) {
+			ok := false
+			if probe.OK != nil {
+				ok = *probe.OK
+			}
+			return larkCLIEnvelope{OK: ok, Identity: probe.Identity, Error: probe.Error}, true
+		}
+		offset = start + 1
+	}
+	return larkCLIEnvelope{}, false
+}
+
 func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
-	detail, structured := "", ""
+	detail, structured, code, hint := "", "", "", ""
 	if out.Error != nil {
 		detail = strings.ToLower(strings.Join([]string{out.Error.Type, out.Error.Subtype, out.Error.Message}, " "))
 		structured = strings.ToLower(out.Error.Type + " " + out.Error.Subtype)
+		code = strings.TrimSpace(out.Error.Code.String())
+		hint = strings.ToLower(out.Error.Hint)
 	}
 	spaced := strings.NewReplacer("_", " ", "-", " ").Replace(detail)
 	structuredSpaced := strings.NewReplacer("_", " ", "-", " ").Replace(structured)
 	httpStatus := larkArtifactDeclaredHTTPStatus(spaced)
 	switch {
-	case strings.Contains(detail, "scope"), strings.Contains(detail, "app_scope_not_applied"):
+	case code == "99991672" || code == "99991679" ||
+		strings.Contains(detail, "scope") || strings.Contains(detail, "app_scope_not_applied"):
 		return larkReadError(http.StatusConflict, "飞书用户授权缺少读取范围，请重新授权")
-	case strings.Contains(detail, "rate_limit"), strings.Contains(spaced, "rate limit"),
-		strings.Contains(detail, "too many"), strings.Contains(spaced, "requests too frequent"), httpStatus == "429":
+	case code == "99991400" || strings.Contains(detail, "rate_limit") || strings.Contains(spaced, "rate limit") ||
+		strings.Contains(detail, "too many") || strings.Contains(spaced, "requests too frequent") || httpStatus == "429":
 		return larkReadError(http.StatusServiceUnavailable, "飞书读取请求较多，请稍后重试")
-	case (out.Error != nil && strings.EqualFold(out.Error.Type, "auth")) || httpStatus == "401":
+	case (out.Error != nil && strings.EqualFold(out.Error.Type, "auth")) || httpStatus == "401" ||
+		code == "99991663" || code == "99991664" || code == "99991668" || code == "99991677":
 		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
-	case strings.Contains(detail, "permission"), strings.Contains(detail, "forbidden"), strings.Contains(detail, "131006"), httpStatus == "403":
+	case out.Error != nil && strings.EqualFold(out.Error.Type, "config"):
+		return larkReadError(http.StatusServiceUnavailable, "飞书读取配置异常，请检查飞书登录状态后重试")
+	case code == "131006" || code == "3380004" || code == "1770032" || code == "1254302" || code == "1061004" ||
+		strings.Contains(detail, "permission") || strings.Contains(detail, "forbidden") || strings.Contains(detail, "131006") ||
+		strings.Contains(spaced, "access denied") || strings.Contains(spaced, "no access") || httpStatus == "403":
 		return larkReadError(http.StatusForbidden, "当前飞书用户无权读取此内容")
-	case larkArtifactObjectTokenInvalid(spaced):
+	case code == "131013" || code == "131005" || code == "1770002" || code == "3380002" || code == "40400" ||
+		larkArtifactObjectTokenInvalid(spaced) || strings.Contains(hint, "resource token is invalid"):
 		// Object parameters such as spreadsheet_token invalid must not fall
 		// through the broad "token invalid" OAuth marker below.
 		return larkReadError(http.StatusNotFound, "飞书内容不存在或已删除")
@@ -159,6 +230,9 @@ func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
 		return larkReadError(http.StatusConflict, "飞书用户授权已失效，请重新授权")
 	case larkArtifactObjectMissing(detail, spaced):
 		return larkReadError(http.StatusNotFound, "飞书内容不存在或已删除")
+	case (out.Error != nil && strings.EqualFold(out.Error.Type, "network")) ||
+		strings.Contains(spaced, "timeout") || strings.Contains(spaced, "timed out"):
+		return larkReadError(http.StatusServiceUnavailable, "飞书内容读取超时，请稍后重试")
 	default:
 		return larkReadError(http.StatusBadGateway, "飞书内容读取失败")
 	}

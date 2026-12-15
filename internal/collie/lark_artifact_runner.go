@@ -21,6 +21,7 @@ import (
 // in to Feishu, and the read follows the extension when it moves.
 const (
 	larkArtifactReadTimeout = 30 * time.Second
+	maxLarkArtifactStderr   = 64 << 10
 	nodeLarkReadPath        = "/api/node/lark-read"
 	// nodeLarkReadWait leaves the node's own read timeout room to answer; the
 	// caller's request budget (one read can be several commands) still bounds it.
@@ -63,9 +64,20 @@ var (
 	errLarkReadTimeout = larkReadError(http.StatusServiceUnavailable, "飞书内容读取超时，请稍后重试")
 )
 
+// larkCLIExecError carries a failing lark-cli run's stderr so envelope
+// classification can read structured errors that newer lark-cli writes there.
+type larkCLIExecError struct {
+	err    error
+	stderr []byte
+}
+
+func (e *larkCLIExecError) Error() string { return e.err.Error() }
+func (e *larkCLIExecError) Unwrap() error { return e.err }
+
 // nodeLarkRead is one lark-cli run on the extension's computer.
 type nodeLarkRead struct {
 	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr,omitempty"`
 	Failed bool   `json:"failed,omitempty"` // the command exited with an error
 	nodeLarkOutcome
 }
@@ -155,7 +167,15 @@ func (s *Server) runNodeLarkCLI(ctx context.Context, machine string, args []stri
 		return nil, err
 	}
 	if out.Failed {
-		return []byte(out.Stdout), errors.New("lark-cli failed")
+		err := errors.New("lark-cli failed")
+		if out.Stderr != "" {
+			stderr := out.Stderr
+			if len(stderr) > maxLarkArtifactStderr {
+				stderr = stderr[:maxLarkArtifactStderr]
+			}
+			err = &larkCLIExecError{err: err, stderr: []byte(stderr)}
+		}
+		return []byte(out.Stdout), err
 	}
 	return []byte(out.Stdout), nil
 }
@@ -226,6 +246,10 @@ func (s *Server) nodeLarkReadHandler(w http.ResponseWriter, r *http.Request) {
 	res := nodeLarkRead{Stdout: string(out)}
 	if outcome, ok := nodeLarkOutcomeOf(err); !ok {
 		res.Failed = true
+		var execErr *larkCLIExecError
+		if errors.As(err, &execErr) && len(execErr.stderr) > 0 {
+			res.Stderr = string(execErr.stderr)
+		}
 	} else if outcome != (nodeLarkOutcome{}) {
 		res = nodeLarkRead{nodeLarkOutcome: outcome}
 	}
@@ -241,11 +265,15 @@ func runLarkCLI(ctx context.Context, home string, args []string) ([]byte, error)
 	if profile := strings.TrimSpace(os.Getenv("LARK_PROFILE")); profile != "" {
 		args = append([]string{"--profile", profile}, args...)
 	}
+	return runLarkCLIBin(ctx, bin, args)
+}
+
+func runLarkCLIBin(ctx context.Context, bin string, args []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, larkArtifactReadTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	stdout := &larkArtifactCappedWriter{max: maxLarkArtifactOutput}
-	stderr := &larkArtifactCappedWriter{max: 16 << 10, discard: true}
+	stderr := &larkArtifactCappedWriter{max: maxLarkArtifactStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
 	if stdout.exceeded {
@@ -254,6 +282,9 @@ func runLarkCLI(ctx context.Context, home string, args []string) ([]byte, error)
 	if ctx.Err() != nil {
 		return nil, errLarkReadTimeout
 	}
+	if err != nil && len(stderr.Bytes()) > 0 {
+		return stdout.Bytes(), &larkCLIExecError{err: err, stderr: stderr.Bytes()}
+	}
 	return stdout.Bytes(), err
 }
 
@@ -261,20 +292,15 @@ type larkArtifactCappedWriter struct {
 	buf      bytes.Buffer
 	max      int
 	exceeded bool
-	discard  bool
 }
 
 func (w *larkArtifactCappedWriter) Write(p []byte) (int, error) {
 	if len(p) > w.max-w.buf.Len() {
 		w.exceeded = true
-		if !w.discard {
-			_, _ = w.buf.Write(p[:max(0, w.max-w.buf.Len())])
-		}
+		_, _ = w.buf.Write(p[:max(0, w.max-w.buf.Len())])
 		return len(p), nil
 	}
-	if !w.discard {
-		_, _ = w.buf.Write(p)
-	}
+	_, _ = w.buf.Write(p)
 	return len(p), nil
 }
 

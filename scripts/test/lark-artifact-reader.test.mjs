@@ -444,6 +444,58 @@ test("view composes the sheet grid, gap labels and safe doc body", () => {
   assert.match(inactiveTabs.split("</span>")[0], /tabindex="-1"/);
 });
 
+test("reader error view shows clear reason, actionable hint and Feishu open link", () => {
+  const tx = (k, zh) => zh;
+  const view = V.createLarkView({ tx, svg: (n) => `<svg data-i="${n}"></svg>` });
+
+  // 403 deduplicates identical server message, explains requesting access, and offers primary open-in-Feishu link.
+  const denied = view.errorHTML({
+    error: {
+      status: 403,
+      message: "当前飞书用户无权读取此内容",
+      request: { source: { kind: "message", url: "https://team.feishu.cn/docx/doc1" } },
+    },
+  });
+  assert.match(denied, /class="lk-error-title">当前飞书用户无权读取此内容</);
+  assert.equal((denied.match(/当前飞书用户无权读取此内容/g) || []).length, 1, "title and detail must not duplicate");
+  assert.match(denied, /申请查看权限/);
+  assert.match(denied, /class="btn small primary"[^>]*href="https:\/\/team\.feishu\.cn\/docx\/doc1\?lk_jump_to_browser=true"[^>]*data-lk-error-open/);
+  assert.match(denied, /data-lk-retry/);
+
+  // 404 shows not-found guidance and Feishu link from shareMeta.
+  const missing = view.errorHTML({
+    error: {
+      status: 404,
+      message: "飞书内容不存在或已删除",
+      request: { shareMeta: { url: "https://team.feishu.cn/wiki/w1" } },
+    },
+  });
+  assert.match(missing, /飞书内容不存在或已删除/);
+  assert.match(missing, /核对原链接/);
+  assert.match(missing, /data-lk-error-open/);
+
+  // 503 with specific server reason keeps detail and hint separate, and hides raw technical fallbacks.
+  const busy = view.errorHTML({
+    error: {
+      status: 503,
+      message: "飞书读取请求较多，请稍后重试",
+      request: { source: { url: "https://team.feishu.cn/docx/doc1" } },
+    },
+  });
+  assert.match(busy, /class="lk-error-msg">飞书读取请求较多，请稍后重试</);
+  assert.match(busy, /class="lk-error-hint">/);
+
+  const technical = view.errorHTML({
+    error: {
+      status: 502,
+      message: "read-failed",
+      request: { source: { url: "javascript:alert(1)" } },
+    },
+  });
+  assert.doesNotMatch(technical, /read-failed/);
+  assert.doesNotMatch(technical, /data-lk-error-open/, "non-Feishu URLs must not become open links");
+});
+
 test("reader tabs and embedded sheets use the inbox's Feishu document icons", async () => {
   const { readFileSync } = await import("node:fs");
   const vm = await import("node:vm");
