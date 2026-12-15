@@ -172,7 +172,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		if v.IsRouter || s.isWorkbenchRouterDir(cwd) || cwd != "" && v.Machine == machine && cwd == routerDir {
 			// A native title can be generated from the last prompt, including a
 			// browser-private question. The shared state uses the existing label.
-			v.Title, v.Topic = "Collie", ""
+			v.Title, v.Topic = "Duomu", ""
 		}
 		if v.Name == "" {
 			v.Name = v.WorkspaceLabel

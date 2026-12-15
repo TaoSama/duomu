@@ -290,7 +290,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				t.Fatalf("expected one handoff prompt: %q", newPane.said)
 			}
 			brief := newPane.said[0]
-			for _, s := range []string{"Session start.", event.ID, "pending work", "1 Collie replies", "partly-started", "collie show"} {
+			for _, s := range []string{"Session start.", event.ID, "pending work", "1 Duomu replies", "partly-started", "collie show"} {
 				if !strings.Contains(brief, s) {
 					t.Fatalf("handoff lacks %q: %q", s, brief)
 				}
@@ -310,7 +310,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				t.Fatalf("second handoff lost the original turn: %+v", second)
 			}
 			brief = f.panes[second.Pane].said[0]
-			if !strings.Contains(brief, "1 Collie replies") || !strings.Contains(brief, "partly-started") {
+			if !strings.Contains(brief, "1 Duomu replies") || !strings.Contains(brief, "partly-started") {
 				t.Fatalf("second handoff lost facts from the original turn: %q", brief)
 			}
 		})

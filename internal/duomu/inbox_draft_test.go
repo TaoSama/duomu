@@ -48,7 +48,7 @@ func TestInboxDraftViaRouterNeverAutoSends(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
 		t.Fatal(err)
 	}
-	if started.ID == "" || started.Status != "pending" || started.Via != "Collie" {
+	if started.ID == "" || started.Status != "pending" || started.Via != "Duomu" {
 		t.Fatalf("unexpected draft start: %+v", started)
 	}
 	// Verify trigger targets Collie Router with Action=respond and instructs draft-only reply.

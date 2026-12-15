@@ -238,7 +238,7 @@ func wbRefuse(w http.ResponseWriter, code int, text string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
-	w.Write([]byte(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Collie</title><p style="font:15px system-ui;margin:2em;color:#666">` + text + `</p>`))
+	w.Write([]byte(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Duomu</title><p style="font:15px system-ui;margin:2em;color:#666">` + text + `</p>`))
 }
 
 // serveWBProxy answers every request to a module's host.
@@ -262,7 +262,7 @@ func (s *Server) serveWBProxy(w http.ResponseWriter, r *http.Request, host strin
 		return
 	}
 	if jar == nil {
-		wbRefuse(w, 401, "登录已过期：回到 Collie 的工作台重新打开这个模块。")
+		wbRefuse(w, 401, "登录已过期：回到 Duomu 的工作台重新打开这个模块。")
 		return
 	}
 	secure := s.requestScheme(r) == "https"
@@ -273,7 +273,7 @@ func (s *Server) serveWBProxy(w http.ResponseWriter, r *http.Request, host strin
 		}
 		k, t, expires := s.wbGate.redeem(r.URL.Query().Get("t"), host, old, s.wbStillIn)
 		if k == "" {
-			wbRefuse(w, 403, "链接已失效：回到 Collie 的工作台重新打开这个模块。")
+			wbRefuse(w, 403, "链接已失效：回到 Duomu 的工作台重新打开这个模块。")
 			return
 		}
 		http.SetCookie(w, &http.Cookie{Name: wbSessCookie, Value: k, Path: "/", HttpOnly: true, Secure: secure,
@@ -284,12 +284,12 @@ func (s *Server) serveWBProxy(w http.ResponseWriter, r *http.Request, host strin
 	}
 	c, err := r.Cookie(wbSessCookie)
 	if err != nil {
-		wbRefuse(w, 401, "请从 Collie 的工作台打开这个模块。")
+		wbRefuse(w, 401, "请从 Duomu 的工作台打开这个模块。")
 		return
 	}
 	sess, ok := s.wbGate.session(c.Value, host)
 	if !ok || !s.wbStillIn(sess.device) {
-		wbRefuse(w, 401, "登录已过期：回到 Collie 的工作台重新打开这个模块。")
+		wbRefuse(w, 401, "登录已过期：回到 Duomu 的工作台重新打开这个模块。")
 		return
 	}
 	self := s.wbProxyURL(r, host)

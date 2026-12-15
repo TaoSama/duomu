@@ -242,7 +242,7 @@ func validateWBView(view *extproto.WorkbenchView, actions bool) error {
 		for j := range sec.Rows {
 			r := &sec.Rows[j]
 			if r.Kind != "text" && r.Kind != "metric" {
-				*r = extproto.WorkbenchRow{Kind: "text", Label: "此内容需要更新 Collie 后查看"}
+				*r = extproto.WorkbenchRow{Kind: "text", Label: "此内容需要更新 Duomu 后查看"}
 				continue
 			}
 			if utf8.RuneCountInString(r.Label) > 160 || utf8.RuneCountInString(r.Value) > 500 ||

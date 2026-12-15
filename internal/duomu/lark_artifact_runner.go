@@ -197,7 +197,7 @@ func (s *Server) callLarkNode(ctx context.Context, machine, path string, in, out
 			// new route, 400 for a new subcommand on an existing one.
 			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
 				resp.StatusCode == http.StatusBadRequest && strings.Contains(body, "not a reader read") {
-				return larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 上的 Collie 版本较旧，升级后即可%s", machine, doing))
+				return larkReadError(http.StatusServiceUnavailable, fmt.Sprintf("飞书扩展所在的电脑 %s 上的 Duomu 版本较旧，升级后即可%s", machine, doing))
 			}
 			log.Printf("lark reader: %s on %s: HTTP %d %s", path, machine, resp.StatusCode, strings.TrimSpace(body))
 			return larkReadError(http.StatusBadGateway, "飞书内容读取暂时不可用")

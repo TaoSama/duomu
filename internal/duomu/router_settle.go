@@ -249,7 +249,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			next.Alerted = true
 			notice = &Entry{
 				ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "error",
-				Text: fmt.Sprintf("Collie 处理消息时遇到 API 错误（%s），%s后自动重试", msg, waitText(wait)),
+				Text: fmt.Sprintf("Duomu 处理消息时遇到 API 错误（%s），%s后自动重试", msg, waitText(wait)),
 			}
 		}
 	} else {

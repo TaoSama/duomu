@@ -198,7 +198,7 @@ func (s *Server) listMarks(w http.ResponseWriter, r *http.Request) {
 
 func writeMarksSaveError(w http.ResponseWriter, err error) {
 	log.Printf("save session marks: %v", err)
-	writeJSON(w, 500, map[string]any{"error": "Collie 没能保存这次更改，请重试"})
+	writeJSON(w, 500, map[string]any{"error": "Duomu 没能保存这次更改，请重试"})
 }
 
 func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
@@ -282,7 +282,7 @@ func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 409, map[string]string{"error": err.Error()})
 		} else {
 			log.Printf("save session marks: %v", err)
-			writeJSON(w, 500, map[string]string{"error": "Collie 没能保存这次更改，请重试"})
+			writeJSON(w, 500, map[string]string{"error": "Duomu 没能保存这次更改，请重试"})
 		}
 		return
 	}

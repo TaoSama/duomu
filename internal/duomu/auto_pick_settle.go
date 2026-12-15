@@ -107,14 +107,14 @@ func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, 
 	}
 	updated.AutoPick.State = autoPickFired
 	updated.AutoPick.SettledAt = now
-	prompt := fmt.Sprintf("[Hub auto-pick settled %s]\nThe countdown expired with no human answer. Hub selected this exact option: %s\n\nOriginal question:\n%s\n\nPersisted rollback instruction:\n%s\n\nRe-read the latest human context before acting. If a newer human instruction contradicts this choice, stop and report instead of executing it. This is an automatic Collie decision, not a human message.", entry.ID, choice, clip(entry.Text, 1600), entry.AutoPick.Rollback)
+	prompt := fmt.Sprintf("[Hub auto-pick settled %s]\nThe countdown expired with no human answer. Hub selected this exact option: %s\n\nOriginal question:\n%s\n\nPersisted rollback instruction:\n%s\n\nRe-read the latest human context before acting. If a newer human instruction contradicts this choice, stop and report instead of executing it. This is an automatic Duomu decision, not a human message.", entry.ID, choice, clip(entry.Text, 1600), entry.AutoPick.Rollback)
 	trigger, thread := sp.prepareTriggerLocked(autoPickSource, mainThread, byCollie, prompt, "", routerName, entry.ID)
 	// Trigger IDs follow fire order; entry IDs only follow card creation order.
 	updated.AutoPick.ReceiptSeq = idNum(trigger.ID)
 	trigger.Entry = entry.ID
 	trigger.AutoPickTimerID = entry.AutoPick.TimerID
 	trigger.Immediate = true
-	changes.Activity = autoPickActivity("auto-pick-fired", "倒计时到期，Collie 已按推荐选择", entry, now, map[string]string{"choice": choice, "trigger_id": trigger.ID})
+	changes.Activity = autoPickActivity("auto-pick-fired", "倒计时到期，Duomu 已按推荐选择", entry, now, map[string]string{"choice": choice, "trigger_id": trigger.ID})
 	return &optionSettlement{changes: changes, trigger: trigger, thread: thread}, nil
 }
 

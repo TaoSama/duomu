@@ -235,7 +235,7 @@ func (m *memSnapshotter) writeSnapshot(at time.Time, s sysSample, pct float64) (
 	runtime.ReadMemStats(&ms)
 
 	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "# Collie High-Memory Snapshot\n")
+	fmt.Fprintf(&buf, "# Duomu High-Memory Snapshot\n")
 	fmt.Fprintf(&buf, "timestamp: %s\n", at.UTC().Format(time.RFC3339Nano))
 	fmt.Fprintf(&buf, "role: %s\n", role)
 	fmt.Fprintf(&buf, "pid: %d\n", os.Getpid())

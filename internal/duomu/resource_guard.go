@@ -192,7 +192,7 @@ func (sp *Super) runMachineResourceGuard(parent context.Context, m Machine, live
 			Summary: msg, Surfaced: surfaced, DedupKey: criticalDedup,
 			RefID: "resource:" + currentIncidentID + ":" + curLvl.String(),
 			Detail: map[string]string{
-				"source": "资源采样", "action": "已记录并检查空闲会话，未唤醒 Collie",
+				"source": "资源采样", "action": "已记录并检查空闲会话，未唤醒 Duomu",
 				"basis": "发生时采集的资源读数", "raw": msg,
 			},
 		}); err != nil {

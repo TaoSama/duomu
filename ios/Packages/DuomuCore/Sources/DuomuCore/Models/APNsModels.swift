@@ -14,7 +14,7 @@ public enum APNsEnvironment: String, Codable, Equatable, Sendable {
 }
 
 /// Request payload for `POST /api/push/apns/register`.
-/// Matches Hub `internal/collie/apnsapi.go` (`apnsRegisterBody`) verbatim.
+/// Matches Hub `internal/duomu/apnsapi.go` (`apnsRegisterBody`) verbatim.
 public struct APNsRegistrationPayload: Codable, Equatable, Sendable {
     public let deviceToken: String?
     public let activityPushToStartToken: String?

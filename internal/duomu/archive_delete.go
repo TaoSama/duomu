@@ -107,7 +107,7 @@ func (s *Server) deleteArchiveTarget(ctx context.Context, target archiveTarget) 
 	if err := nodeJSON(ctx, client, http.MethodPost, nodeArchiveDeletePath, entry, &result); err != nil {
 		var status *nodeStatusError
 		if errors.As(err, &status) && status.Code == http.StatusNotFound {
-			return archiveDeleteFailure(entry.ID, errors.New("这台电脑的 Collie 版本不支持删除归档"))
+			return archiveDeleteFailure(entry.ID, errors.New("这台电脑的 Duomu 版本不支持删除归档"))
 		}
 		log.Printf("delete archive on %q: %v", entry.Machine, err)
 		if _, down := s.herdr.machine(entry.Machine); down != nil {

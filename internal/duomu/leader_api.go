@@ -23,7 +23,7 @@ func (s *Server) humanLeaderAction(w http.ResponseWriter, r *http.Request) bool 
 	if master || d != nil && d.Kind == "browser" {
 		return true
 	}
-	writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在 Collie 页面操作"})
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在 Duomu 页面操作"})
 	return false
 }
 

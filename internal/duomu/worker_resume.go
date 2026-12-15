@@ -157,16 +157,16 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 		if quota {
 			// Waiting may be too slow for the job: the Router can decide.
 			sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf(
-				"worker %s hit a usage limit: %s\nCollie will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
+				"worker %s hit a usage limit: %s\nDuomu will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
 				w.Name, display, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name),
-				fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), "info")
+				fmt.Sprintf("%s 用完了额度，%s 额度重置后 Duomu 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), "info")
 			return nil
 		}
 		text := fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
 			w.Name, clip(display, 80), waitText(routerRetryWait[n]), w.Resumed, len(routerRetryWait))
 		return &ActivityLogInput{
 			Category: "auto", Kind: "worker_resume", Severity: "info", Machine: orStr(w.Machine, "hub"),
-			Session: w.Name, Summary: text, Surfaced: "仅留痕（无需 Collie 处理）",
+			Session: w.Name, Summary: text, Surfaced: "仅留痕（无需 Duomu 处理）",
 			RefID: fmt.Sprintf("worker-resume:%s:%d:%d", w.Name, w.CreatedAt.Unix(), w.Resumed),
 			Detail: map[string]string{
 				"source": "瞬时错误自动续跑", "action": "按退避计划自动继续",
@@ -176,7 +176,7 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 	}
 	again := ""
 	if n > 0 {
-		again = fmt.Sprintf("Collie already told it to carry on %d times; the error keeps coming back.\n", n)
+		again = fmt.Sprintf("Duomu already told it to carry on %d times; the error keeps coming back.\n", n)
 	}
 	advice := "If this is a usage limit, a login or an outage, it won't get better by itself soon: hand the job to another kind of agent (spawn a fresh one with the brief and what this one got done; --resume only works with the same agent), then tell the human in one line what happened and who carries on."
 	if classifyStop(msg) == stopPayload {
@@ -244,7 +244,7 @@ func resumedNote(n int) string {
 	if n == 0 {
 		return ""
 	}
-	return fmt.Sprintf(" (Collie auto-resumed it %d time(s) after its agent stopped on an API error or a usage limit.)", n)
+	return fmt.Sprintf(" (Duomu auto-resumed it %d time(s) after its agent stopped on an API error or a usage limit.)", n)
 }
 
 // resumeDueLocked says whether to send w its "carry on" now: it's due, w is
@@ -336,12 +336,12 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		}
 		sp.changed()
 	} else if w.Conv != "" {
-		msg := "Collie could not tell it to carry on: " + err.Error()
+		msg := "Duomu could not tell it to carry on: " + err.Error()
 		w.planStop(msg, time.Now())
-		sp.failWorkerConvTurnLocked(w, "专属助手自动续跑失败，请在 Collie 查看会话")
+		sp.failWorkerConvTurnLocked(w, "专属助手自动续跑失败，请在 Duomu 查看会话")
 		convFailure = fmt.Sprintf("专属助手 %s 自动续跑失败，未发回外部会话：%s", w.Name, clip(msg, 200))
 	} else {
-		stopActivity = sp.workerStoppedLocked(w, "Collie could not tell it to carry on: "+err.Error(), "", time.Now())
+		stopActivity = sp.workerStoppedLocked(w, "Duomu could not tell it to carry on: "+err.Error(), "", time.Now())
 	}
 }
 

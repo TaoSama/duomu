@@ -18,7 +18,7 @@ const (
 	docPushInterval     = 5 * time.Second
 	docPromptLimit      = 4500
 	docWakeMaxFailures  = 4
-	docActionEchoMarker = "AI 代发（Collie）"
+	docActionEchoMarker = "AI 代发（Duomu）"
 )
 
 type docWakeEntry struct {
@@ -417,5 +417,6 @@ func docAIEcho(comment string, reply extproto.LarkDocReply, sends []*OutboxItem,
 	}
 	return endsInFooter(reply.Text, footer) ||
 		endsInFooter(reply.Text, docEchoMarker) ||
-		endsInFooter(reply.Text, docActionEchoMarker)
+		endsInFooter(reply.Text, docActionEchoMarker) ||
+		endsInFooter(reply.Text, "AI 代发（Collie）")
 }

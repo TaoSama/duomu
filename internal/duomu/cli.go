@@ -427,7 +427,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		}
 		for _, file := range files {
 			if _, ok, _ := replyLinkFile(file); ok {
-				return nil, fmt.Errorf("飞书链接附件只用于 Collie 会话；发到扩展会话请把链接写进正文")
+				return nil, fmt.Errorf("飞书链接附件只用于 Duomu 会话；发到扩展会话请把链接写进正文")
 			}
 		}
 		blobs, err := readReplyFiles(files)

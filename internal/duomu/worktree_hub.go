@@ -744,7 +744,7 @@ func (sp *Super) evaluateAndReclaimRecord(ctx context.Context, wt ManagedWorktre
 		if sp.st.ManagedWorktrees[key] != nil {
 			sp.mu.Unlock()
 			baseRes.Gate = worktreeGateActiveUse
-			baseRes.Reason = "worktree is registered as Collie-managed"
+			baseRes.Reason = "worktree is registered as Duomu-managed"
 			return baseRes
 		}
 		if sp.hasWorktreeCreateInFlightLocked(wt.Machine) {

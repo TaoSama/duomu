@@ -220,7 +220,7 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 	if ans1.ID == cardID {
 		t.Fatalf("first answer collided with card ID %s", cardID)
 	}
-	if ans1.Re == nil || ans1.Re.Entry != cardID || ans1.Re.Who != "Collie" || ans1.Re.Text != "choose one" {
+	if ans1.Re == nil || ans1.Re.Entry != cardID || ans1.Re.Who != "Duomu" || ans1.Re.Text != "choose one" {
 		t.Fatalf("first answer quote = %+v, want Collie card %s", ans1.Re, cardID)
 	}
 
@@ -254,7 +254,7 @@ func TestTopicDoneAtDuplicateAnswerIdempotentAndAtomicRestart(t *testing.T) {
 	if ans2.ID == cardID || ans2.ID == ans1.ID {
 		t.Fatalf("second answer ID %s collided with card=%s or first=%s", ans2.ID, cardID, ans1.ID)
 	}
-	if ans2.Re == nil || ans2.Re.Entry != cardID || ans2.Re.Who != "Collie" || ans2.Re.Text != "choose one" {
+	if ans2.Re == nil || ans2.Re.Entry != cardID || ans2.Re.Who != "Duomu" || ans2.Re.Text != "choose one" {
 		t.Fatalf("second answer quote = %+v, want Collie card %s", ans2.Re, cardID)
 	}
 	sp.flush()
@@ -406,7 +406,7 @@ func TestTopicDoneAtDismissFailureThenAnswerStaysConsistentAcrossRestart(t *test
 		t.Fatal(err)
 	}
 	sp.mu.Unlock()
-	if ans.ID == checkID || ans.ID == optID || ans.ID == otherID || ans.Re == nil || ans.Re.Entry != optID || ans.Re.Who != "Collie" {
+	if ans.ID == checkID || ans.ID == optID || ans.ID == otherID || ans.Re == nil || ans.Re.Entry != optID || ans.Re.Who != "Duomu" {
 		t.Fatalf("unexpected answer entry: %+v", ans)
 	}
 

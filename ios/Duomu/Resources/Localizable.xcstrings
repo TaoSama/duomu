@@ -27,8 +27,8 @@
     },
     "pairing.subtitle" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Connect to your self-hosted Hub to handle Collie decisions and task progress on your iPhone, Widgets, and Dynamic Island." } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "连接你的自托管 Hub，在 iPhone 首页、桌面小组件与灵动岛实时处理 Collie 提报的决策与任务进度。" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Connect to your self-hosted Hub to handle Duomu decisions and task progress on your iPhone, Widgets, and Dynamic Island." } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "连接你的自托管 Hub，在 iPhone 首页、桌面小组件与灵动岛实时处理 Duomu 提报的决策与任务进度。" } }
       }
     },
     "pairing.scan_qr" : {
@@ -129,8 +129,8 @@
     },
     "decision.action.delegate" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Ask Collie" } },
-        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "交给 Collie" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Ask Duomu" } },
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "交给 Duomu" } }
       }
     },
     "settings.title" : {

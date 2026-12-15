@@ -8,7 +8,7 @@ import (
 )
 
 var (
-	errLarkCredential = errors.New("这条飞书消息可能包含凭证，Collie 已拦截发送。")
+	errLarkCredential = errors.New("这条飞书消息可能包含凭证，Duomu 已拦截发送。")
 	larkPrivateKey    = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`)
 	larkKnownToken    = regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35}|ops_eyJ[A-Za-z0-9+/=_-]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,})(?:[^A-Za-z0-9_-]|$)`)
 	larkAuthField     = regexp.MustCompile("(?i)\\b(?:(authorization[\"'`]?\\s*:\\s*[\"'`]?(?:bearer|basic)\\s+)|(?:[a-z0-9]+[_-])*(?:token|(?:access|refresh|auth|id)[_-]?token|api[_-]?key|(?:app|api|client|webhook|signing|jwt)[_-]?secret|(?:secret|private)[_-]?key|password|passwd|(?:set-)?cookie)[\"'`]?\\s*[:=]\\s*[\"'`]?)([a-z0-9_./+~@%!=-]{8,})")

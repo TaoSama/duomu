@@ -343,7 +343,7 @@ func (m *ExtManifest) validate() error {
 		return fmt.Errorf("name and version are required and version must be a single path segment")
 	case m.Runtime.Feature != "":
 		if !extFeatures[m.Runtime.Feature] || m.ID != m.Runtime.Feature || m.Local || m.Market != nil || len(m.Runtime.Command) > 0 || m.Runtime.Builtin != "" {
-			return fmt.Errorf("feature %q: only Collie's own (%v), built in, under the same id", m.Runtime.Feature, extFeatures)
+			return fmt.Errorf("feature %q: only Duomu's own (%v), built in, under the same id", m.Runtime.Feature, extFeatures)
 		}
 		for _, a := range m.Contributes.Connector.Actions {
 			if !extIDRe.MatchString(strings.ReplaceAll(a.Name, "_", "-")) || a.Description == "" {
@@ -499,7 +499,7 @@ func readExtCatalog(fsys fs.FS) ([]*ExtManifest, error) {
 			return nil, fmt.Errorf("%s: id %q is not its directory", f, m.ID)
 		}
 		if m.Local {
-			return nil, fmt.Errorf("%s: local is set by Collie, not the manifest", f)
+			return nil, fmt.Errorf("%s: local is set by Duomu, not the manifest", f)
 		}
 		pkg, err := fs.Sub(fsys, path.Dir(f))
 		if err != nil {

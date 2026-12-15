@@ -185,7 +185,7 @@ func TestCheckedLaunchRoutesToTargetNode(t *testing.T) {
 		{"node", "project", "/api/agents", nodeLaunchAgentPath, "目录不存在", node.NodeRoutes(), 400},
 		{"remote-hub", "project", nodeLaunchAgentPath, nodeLaunchAgentPath, "目录不存在", node.NodeRoutes(), 400},
 		{"offline", "project", "/api/agents", "", "不在线", nil, 503},
-		{"older", "project", "/api/agents", nodeLaunchAgentPath, "需要更新 Collie", legacy, 502},
+		{"older", "project", "/api/agents", nodeLaunchAgentPath, "需要更新 Duomu", legacy, 502},
 		{"older-home", "~", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
 		{"older-home-slash", "~/", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
 		{"older-blank", "", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},

@@ -70,7 +70,8 @@ const (
 	decisionExpired = "expired" // a --opt left unanswered past pendingMaxAge
 
 	byYou    = "你"
-	byCollie = "Collie"
+	byCollie      = "Collie"
+	assistantName = "Duomu"
 )
 
 // noticeChoiceMax keeps a choice short in a notification: the screen's
@@ -228,7 +229,7 @@ func entryTask(e *Entry) string {
 	if e.Re != nil && e.Re.Worker != "" {
 		return e.Re.Worker
 	}
-	return byCollie
+	return assistantName
 }
 
 // isDecision: the entry asks you to decide, and the page can open it.

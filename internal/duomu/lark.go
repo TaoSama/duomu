@@ -129,7 +129,7 @@ func larkSend(ns []notice, link string) error {
 	}
 	text := noticesText(ns)
 	if jumpLink != "" {
-		text += "\n\n打开 Collie：" + jumpLink
+		text += "\n\n打开 Duomu：" + jumpLink
 	}
 	if err2 := send("--text", text); err2 != nil {
 		lark.get(true) // logged out, or moved: look again next time
@@ -144,7 +144,7 @@ func larkSend(ns []notice, link string) error {
 // Markdown, and a button opens Collie.
 func larkCard(ns []notice, link string) string {
 	link = larkJumpURL(link)
-	title, color := "Collie", "default" // plain white: colour only when it needs you
+	title, color := "Duomu", "default" // plain white: colour only when it needs you
 	for _, n := range ns {
 		switch {
 		case n.needsYou():
@@ -182,7 +182,7 @@ func larkCard(ns []notice, link string) string {
 		els = append(els, map[string]any{"tag": "markdown", "content": t})
 	}
 	if link != "" && general {
-		els = append(els, larkButton("打开 Collie", "default", link))
+		els = append(els, larkButton("打开 Duomu", "default", link))
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

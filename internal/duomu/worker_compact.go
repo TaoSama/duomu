@@ -799,7 +799,7 @@ func (sp *Super) workerCompactActivityInput(job *workerCompactJob, text string) 
 	}
 	return ActivityLogInput{
 		Category: "auto", Kind: "worker_compact", Severity: "info", Machine: orStr(w.Machine, "hub"),
-		Session: job.target, Summary: text, Surfaced: "仅留痕（无需 Collie 处理）",
+		Session: job.target, Summary: text, Surfaced: "仅留痕（无需 Duomu 处理）",
 		RefID: fmt.Sprintf("worker-compact:%s:%d", job.target, started.UnixNano()),
 		Detail: map[string]string{
 			"source": "上下文自动压缩", "action": "自动执行 /compact 并记录处理结果",

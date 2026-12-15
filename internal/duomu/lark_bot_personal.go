@@ -18,7 +18,7 @@ import (
 
 const (
 	larkBotPersonalCap = "bot_dm_text"
-	personalProofCode  = "Collie-DM-"
+	personalProofCode  = "Duomu-DM-"
 	personalProofTTL   = 5 * time.Minute
 	personalSendTTL    = 5 * time.Minute
 )

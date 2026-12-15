@@ -273,7 +273,7 @@ func (sp *Super) launchAlias(ctx context.Context, machine, name, herdrKind, who 
 			return nil
 		}
 		sp.mu.Lock()
-		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 没用 alias %s 启动：%v。先直接启动 %s；检查这台电脑的 alias，或在 自动化 → 设置 → Collie 自己 里换一个", name, err, herdrKind), who, "error")
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Duomu 没用 alias %s 启动：%v。先直接启动 %s；检查这台电脑的 alias，或在 自动化 → 设置 → Duomu 自己 里换一个", name, err, herdrKind), who, "error")
 		sp.mu.Unlock()
 		return nil
 	}

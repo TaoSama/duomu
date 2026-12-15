@@ -61,7 +61,7 @@ func (s *Server) githubWebhookEndpoint(epoch uint64) (extproto.WebhookEndpoint, 
 		base.RawPath = ""
 		return extproto.WebhookEndpoint{URL: base.String(), Secret: s.managedWebhookSecret(epoch)}, nil
 	}
-	return extproto.WebhookEndpoint{}, extproto.Errorf(extproto.ErrNotReady, "请用 --url 为 Collie Hub 配置不带子路径的公网 HTTPS 地址")
+	return extproto.WebhookEndpoint{}, extproto.Errorf(extproto.ErrNotReady, "请用 --url 为 Duomu Hub 配置不带子路径的公网 HTTPS 地址")
 }
 
 func (r *extRun) webhookEndpoint(params json.RawMessage) (any, error) {

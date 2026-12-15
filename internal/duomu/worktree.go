@@ -718,7 +718,7 @@ func cleanMissingManagedAdminDir(repoCommonDir, cleanPath, gitDir, expectedID st
 	}
 	token, err := readWorktreeIdentityToken(realAdmin)
 	if err != nil || token != expectedID {
-		return errors.New("stale worktree admin dir identity does not match Collie registration")
+		return errors.New("stale worktree admin dir identity does not match Duomu registration")
 	}
 	rawGitDirPtr, err := os.ReadFile(filepath.Join(realAdmin, "gitdir"))
 	if err != nil {
@@ -757,7 +757,7 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 
 	// ---- Gate 1: Path ownership, managed root, & linked-worktree identity verification ----
 	if !req.Managed && !req.AllowUnregistered {
-		return failGate(worktreeGateOwnership, "worktree is not registered as Collie-managed")
+		return failGate(worktreeGateOwnership, "worktree is not registered as Duomu-managed")
 	}
 	if req.Repo == "" || req.Path == "" || strings.ContainsRune(req.Repo, 0) || strings.ContainsRune(req.Path, 0) ||
 		!filepath.IsAbs(req.Repo) || !filepath.IsAbs(req.Path) {
@@ -875,7 +875,7 @@ func evaluateAndReclaimWorktreeLocal(ctx context.Context, req worktreeReclaimReq
 		}
 		actualToken, err := readWorktreeIdentityToken(wtGitDir)
 		if err != nil || actualToken != req.WorktreeID {
-			return failGate(worktreeGateOwnership, "worktree identity does not match Collie registration (path may have been recreated outside Collie)")
+			return failGate(worktreeGateOwnership, "worktree identity does not match Duomu registration (path may have been recreated outside Duomu)")
 		}
 	}
 

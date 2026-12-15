@@ -185,12 +185,12 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 	}
 	sp.deliver(t.Context(), dedicated.Targets[0], []*Trigger{dedicated})
 	if len(worker.said) != 1 || !strings.Contains(worker.said[0], "actor=member mode=restricted") ||
-		!strings.Contains(worker.said[0], "最后一条消息会由 Collie 发回此会话") {
+		!strings.Contains(worker.said[0], "最后一条消息会由 Duomu 发回此会话") {
 		t.Fatal("the dedicated worker did not get the same restriction and its reply instructions")
 	}
 	dedicatedOwner := queue("dedicated-owner", true)
 	sp.deliver(t.Context(), worker.name, []*Trigger{dedicatedOwner})
-	if len(worker.said) != 2 || !strings.Contains(worker.said[1], "最后一条消息会由 Collie 发回此会话") {
+	if len(worker.said) != 2 || !strings.Contains(worker.said[1], "最后一条消息会由 Duomu 发回此会话") {
 		t.Fatal("the dedicated owner prompt should explain how its reply is sent")
 	}
 	checkOwnerPrompt(worker.said[1])

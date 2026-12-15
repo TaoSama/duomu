@@ -164,7 +164,7 @@ func TestExtWatchV7R2SemanticRulesBypassConvSwitchWithRestrictedGuard(t *testing
 	}
 	var prompt strings.Builder
 	deliv.writePrompt(&prompt, trig, routerName, "collie")
-	if !strings.Contains(prompt.String(), "Collie 飞书投递标记") || !strings.Contains(prompt.String(), "当前是受限请求") {
+	if !strings.Contains(prompt.String(), "Duomu 飞书投递标记") || !strings.Contains(prompt.String(), "当前是受限请求") {
 		sp.mu.Unlock()
 		t.Fatalf("missing restricted prompt markers: %s", prompt.String())
 	}

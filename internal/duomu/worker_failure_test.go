@@ -123,7 +123,7 @@ func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
 		t.Fatalf("initial task failed without its launch reason: %+v %+v", dispatch, dispatch.Receipt)
 	}
 	if followup.Status != "queued" || len(followup.Targets) != 1 || followup.Targets[0] != routerName ||
-		followup.Receipt.Reason != "会话启动失败，已转回 Collie" {
+		followup.Receipt.Reason != "会话启动失败，已转回 Duomu" {
 		t.Fatalf("follow-up was not routed back with the launch reason: %+v %+v", followup, followup.Receipt)
 	}
 }

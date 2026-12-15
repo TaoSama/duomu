@@ -1,5 +1,5 @@
 <!-- start -->
-[collie] Session start. If this session already has the generated Collie Router instructions from CLAUDE.md, AGENTS.md or GEMINI.md in context, use them. Otherwise read ROUTER.md now. Then read memory/instructions.md, memory/notes/index.md, memory/messages.md{{TASKS}}. Then handle the events below.
+[collie] Session start. If this session already has the generated Duomu Router instructions from CLAUDE.md, AGENTS.md or GEMINI.md in context, use them. Otherwise read ROUTER.md now. Then read memory/instructions.md, memory/notes/index.md, memory/messages.md{{TASKS}}. Then handle the events below.
 <!-- tasks -->
 and the open tasks in memory/tasks/ ({{LIST}})
 <!-- no-tasks -->

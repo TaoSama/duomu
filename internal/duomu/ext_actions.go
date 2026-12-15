@@ -130,7 +130,7 @@ func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[s
 	case !set.Enabled || (r == nil && (!hubAction || hubExtActionNeedsRun(m, name))):
 		return nil, extproto.Errorf(errRefused, "%s is off: turn it on in 自动化 → 接入", id)
 	case !a.Readonly && readOnlyCaller:
-		return nil, extproto.Errorf(errRefused, "%s.%s 会改动东西，外部会话不能执行，请本人在 Collie 主聊里发起", id, name)
+		return nil, extproto.Errorf(errRefused, "%s.%s 会改动东西，外部会话不能执行，请本人在 Duomu 主聊里发起", id, name)
 	case !a.Readonly && set.NoWrites:
 		return nil, extproto.Errorf(errRefused, "%s's actions that change something are turned off in 接入", id)
 	}

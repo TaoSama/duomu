@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Semantic color tokens aligned 1:1 with `CollieTokens.kt` and `docs/design/DESIGN_SYSTEM.md`.
+/// Semantic color tokens aligned 1:1 with `DuomuTokens.kt` and `docs/design/DESIGN_SYSTEM.md`.
 public struct DuomuPalette: Sendable {
     public let bg: Color
     public let bg2: Color

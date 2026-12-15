@@ -240,7 +240,7 @@ func (sp *Super) wbAgendaHistory(ctx context.Context, day wbAgendaDay) ([]wbAgen
 				original, _ = sp.entryLocked(entry.Re.Entry)
 			}
 			if original != nil && original.Ask == nil {
-				addWBAgendaDecision(resolved, day, original, entry.At, "Collie · 已回复")
+				addWBAgendaDecision(resolved, day, original, entry.At, "Duomu · 已回复")
 			}
 		}
 	}

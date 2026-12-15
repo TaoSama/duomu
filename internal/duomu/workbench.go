@@ -149,7 +149,7 @@ func legacyDefaultWBConfig(icons [4]string) wbConfig {
 		return WBModule{ID: id, Title: title, Icon: icon, Group: "collie", Kind: wbKindLink, URL: target, Share: wbShareOff}
 	}
 	return wbConfig{
-		Groups: []WBGroup{{ID: "fav", Title: "收藏"}, {ID: "collie", Title: "Collie"}},
+		Groups: []WBGroup{{ID: "fav", Title: "收藏"}, {ID: "collie", Title: "Duomu"}},
 		Modules: []WBModule{
 			link("inbox", "收件箱", icons[0], "auto:inbox"),
 			link("timers", "定时", icons[1], "auto:timers"),
@@ -426,7 +426,7 @@ func (wb *workbench) token(id string) (string, error) {
 func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bool, err error) {
 	who, external = s.paneCaller(r, pane, false)
 	if who == "" {
-		return "", false, errors.New("只有 Collie 和它派出的 worker 能读工作台")
+		return "", false, errors.New("只有 Duomu 和它派出的 worker 能读工作台")
 	}
 	return who, external, nil
 }

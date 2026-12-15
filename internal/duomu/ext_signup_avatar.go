@@ -166,7 +166,7 @@ func (s *Server) extLoginWithAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	token := randomToken()
 	if s.signupAvatarURL(token) == "" {
-		writeJSON(w, 400, map[string]string{"error": "Collie hub 未配置公网 HTTPS 地址（--url），飞书无法读取上传的头像。可以在高级选项填写 HTTPS 图片链接。"})
+		writeJSON(w, 400, map[string]string{"error": "Duomu hub 未配置公网 HTTPS 地址（--url），飞书无法读取上传的头像。可以在高级选项填写 HTTPS 图片链接。"})
 		return
 	}
 	var in extLoginInput

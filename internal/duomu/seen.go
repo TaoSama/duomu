@@ -634,7 +634,7 @@ func (s *Server) seenPane(w http.ResponseWriter, r *http.Request) {
 	}
 	s.seen.attachDB(s.supDB())
 	if err := s.seen.mark(body.Pane); err != nil {
-		writeJSON(w, 500, map[string]string{"error": "Collie 没能保存这次更改，请重试"})
+		writeJSON(w, 500, map[string]string{"error": "Duomu 没能保存这次更改，请重试"})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})

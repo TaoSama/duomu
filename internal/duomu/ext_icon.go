@@ -24,7 +24,7 @@ var extIconTypes = map[string]string{".png": "image/png", ".svg": "image/svg+xml
 // one keeps its letter.
 func (m *ExtManifest) loadIcon(fsys fs.FS) error {
 	if m.IconURL != "" {
-		return fmt.Errorf("icon_url is set by Collie, not the manifest")
+		return fmt.Errorf("icon_url is set by Duomu, not the manifest")
 	}
 	if m.Icon == "" {
 		return nil

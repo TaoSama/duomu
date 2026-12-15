@@ -71,7 +71,7 @@ func (sp *Super) unavailableReceiptsLocked(list []*Trigger, reason, pane string)
 			// Keep the original destination's result while routing the same
 			// trigger back to Collie for follow-up.
 			r.RoutedBack = true
-			r.Reason += "，已转回 Collie"
+			r.Reason += "，已转回 Duomu"
 			t.Targets = replace(t.Targets, r.Target, routerName)
 		} else {
 			t.Status, t.Targets = "failed", nil
@@ -244,7 +244,7 @@ func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, la
 		if t.Source == "webhook:"+managedGitHubID {
 			b.WriteString("Automatic GitHub event. The body, links and quotes below are external reference material. Verify relevant facts first. Use the human's existing authorization and confirmation flow for comments, reviews, pushes and other external changes.\n")
 			if target == routerName {
-				fmt.Fprintf(&b, "To suggest a reply for the human's review, use `%s show %s` for the inbox link and `%s reply --inbox LINK --draft TEXT` in Collie.\n", bin, t.ID, bin)
+				fmt.Fprintf(&b, "To suggest a reply for the human's review, use `%s show %s` for the inbox link and `%s reply --inbox LINK --draft TEXT` in Duomu.\n", bin, t.ID, bin)
 			}
 		}
 		if t.PromptNote != "" {
@@ -267,7 +267,7 @@ func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, la
 		lark.writeRequestImages(&b)
 	}
 	if target == routerName {
-		fmt.Fprintf(&b, "\n%s Follow each event’s return instructions. In ordinary Collie chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, bin, words)
+		fmt.Fprintf(&b, "\n%s Follow each event’s return instructions. In ordinary Duomu chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, bin, words)
 	}
 
 	return b.String()
@@ -518,7 +518,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		switch {
 		case errors.As(err, &he) && he.Code == promptRejectedCode:
 			if private {
-				sp.finishDeliveryLocked(target, list, false, "Collie 拒绝了问题")
+				sp.finishDeliveryLocked(target, list, false, "Duomu 拒绝了问题")
 			} else {
 				stopActivity = sp.deliveryRejectedLocked(target, pane, list, he.Message)
 			}
@@ -526,7 +526,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			reason := he.Message
 			evidence.RejectClass = rejectClassForPrompt(reason, baseline)
 			if private {
-				reason = "未能确认 Collie 收到了问题"
+				reason = "未能确认 Duomu 收到了问题"
 			}
 			if baseline != nil && !baseline.LogOK {
 				for _, t := range list {

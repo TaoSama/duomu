@@ -554,8 +554,8 @@ final class AppState: ObservableObject {
         await runDecisionAction(.writeReply(id: id, text: text))
     }
 
-    func delegateDecisionToCollie(id: String) async -> DecisionResult {
-        await runDecisionAction(.delegateToCollie(id: id))
+    func delegateDecisionToDuomu(id: String) async -> DecisionResult {
+        await runDecisionAction(.delegateToDuomu(id: id))
     }
 
     private func runDecisionAction(_ action: DecisionAction) async -> DecisionResult {
@@ -613,7 +613,7 @@ final class AppState: ObservableObject {
         case .acknowledged: String(localized: "decision.acknowledged", defaultValue: "已标记为已看")
         case .chosen: String(localized: "decision.chosen", defaultValue: "已提交选择")
         case .replied: String(localized: "decision.replied", defaultValue: "已发送回复")
-        case .delegated: String(localized: "decision.delegated", defaultValue: "已交给 Collie 处理")
+        case .delegated: String(localized: "decision.delegated", defaultValue: "已交给 Duomu 处理")
         case .alreadyClosed: String(localized: "decision.already_closed", defaultValue: "这条已处理完成")
         case .changed: String(localized: "decision.changed", defaultValue: "选项已更新，请重新查看")
         case .stillOpen: String(localized: "decision.still_open", defaultValue: "尚未提交成功，请重试")
@@ -698,12 +698,12 @@ final class AppState: ObservableObject {
         if receipts.count == 1, let receipt = receipts.first {
             let choice = AutoPickToastChoice.label(receipt.choice)
             showToast(String(
-                format: String(localized: "autopick.receipt.toast", defaultValue: "Collie 已按推荐选择：%@"),
+                format: String(localized: "autopick.receipt.toast", defaultValue: "Duomu 已按推荐选择：%@"),
                 choice
             ))
         } else {
             showToast(String(
-                format: String(localized: "autopick.receipt.batch_toast", defaultValue: "Collie 已按推荐完成 %d 项选择"),
+                format: String(localized: "autopick.receipt.batch_toast", defaultValue: "Duomu 已按推荐完成 %d 项选择"),
                 receipts.count
             ))
         }

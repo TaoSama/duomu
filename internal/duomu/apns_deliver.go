@@ -563,7 +563,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 		} else if latestPending != nil {
 			title := clip(latestPending.Task, 48)
 			if title == "" {
-				title = byCollie
+				title = assistantName
 			}
 			state.Title = title
 			state.Route = "#/d/" + url.PathEscape(latestPending.ID)
@@ -601,7 +601,7 @@ func (sp *Super) buildAPNSLiveState(now time.Time) apns.LiveState {
 			state.Title = clip(activeLeaders[0].Title, 48)
 		}
 		if state.Title == "" {
-			state.Title = byCollie
+			state.Title = assistantName
 		}
 		if state.Running == 1 {
 			state.Summary = "正在执行"
@@ -827,7 +827,7 @@ func apnsSafeTaskLabel(e *Entry) string {
 	if ref := strings.TrimSpace(e.Ref); ref != "" {
 		return clip(ref, 48)
 	}
-	if t := strings.TrimSpace(entryTask(e)); t != "" && t != byCollie {
+	if t := strings.TrimSpace(entryTask(e)); t != "" && t != assistantName && t != byCollie {
 		return clip(t, 48)
 	}
 	return ""

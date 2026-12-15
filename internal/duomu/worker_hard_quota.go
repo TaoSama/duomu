@@ -281,7 +281,7 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 	w.Note = errMsg
 	// A dedicated document worker must settle its pending extension turn so
 	// the external conversation is not left waiting forever.
-	sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Collie 查看会话")
+	sp.failWorkerDocTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
 	sp.ingestWorkerEventLocked(thread, name, formatWorkerHardQuotaTrigger(name, kind, msg), name+" 的额度已耗尽，已停止，请换一个引擎继续", "error")
 	sp.changed()
 	sp.mu.Unlock()

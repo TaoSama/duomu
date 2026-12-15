@@ -54,7 +54,7 @@ func (s *Server) wbBrowser(w http.ResponseWriter, r *http.Request, prepare bool)
 	sameOrigin := site == "same-origin" && origin != "" && origin != "null" && !crossSite(r) ||
 		site == "" && origin == s.requestScheme(r)+"://"+r.Host
 	if err != nil || !sameOrigin || (!master && (d == nil || d.Kind != "browser")) {
-		writeJSON(w, 403, map[string]string{"error": "请在当前 Collie 页面确认操作"})
+		writeJSON(w, 403, map[string]string{"error": "请在当前 Duomu 页面确认操作"})
 		return [32]byte{}, "", false
 	}
 	// The master login cookie can be shared by distinct browsers. Bind the

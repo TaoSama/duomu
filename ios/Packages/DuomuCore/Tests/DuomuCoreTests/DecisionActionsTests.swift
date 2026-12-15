@@ -6,21 +6,21 @@ final class DecisionActionsTests: XCTestCase {
         let ackItem = PendingDecision(id: "e1", summary: "检查完成", check: true, options: [])
         XCTAssertTrue(ackItem.canAcknowledge)
         XCTAssertFalse(ackItem.canWriteReply)
-        XCTAssertFalse(ackItem.canDelegateToCollie)
+        XCTAssertFalse(ackItem.canDelegateToDuomu)
 
         let optItem = PendingDecision(id: "e2", summary: "选择方案", check: false, options: ["方案 A", "方案 B", "方案 C"])
         XCTAssertFalse(optItem.canAcknowledge)
         XCTAssertEqual(optItem.nativeChoices.count, 3)
         XCTAssertTrue(optItem.canWriteReply)
-        XCTAssertTrue(optItem.canDelegateToCollie)
+        XCTAssertTrue(optItem.canDelegateToDuomu)
 
-        let dupDelegate = PendingDecision(id: "e3", summary: "选择", options: ["立即发布", "交给 Collie 决定"])
+        let dupDelegate = PendingDecision(id: "e3", summary: "选择", options: ["立即发布", "交给 Duomu 决定"])
         XCTAssertTrue(dupDelegate.canWriteReply)
-        XCTAssertFalse(dupDelegate.canDelegateToCollie)
+        XCTAssertFalse(dupDelegate.canDelegateToDuomu)
 
         let reqChoice = PendingDecision(id: "e4", summary: "必选", options: ["同意", "拒绝"], requireChoice: true)
         XCTAssertFalse(reqChoice.canWriteReply)
-        XCTAssertFalse(reqChoice.canDelegateToCollie)
+        XCTAssertFalse(reqChoice.canDelegateToDuomu)
     }
 
     func testChoiceLabelShapingAndDistinctFallback() {
@@ -109,7 +109,7 @@ final class DecisionActionsTests: XCTestCase {
             let r1 = try await runner.run(action: .acknowledge(id: "e-ack"), fresh: true)
             let r2 = try await runner.run(action: .choose(id: "e-opt", option: "先升主库"), fresh: true)
             let r3 = try await runner.run(action: .writeReply(id: "e-rep", text: "延迟到明天窗口"), fresh: true)
-            let r4 = try await runner.run(action: .delegateToCollie(id: "e-del"), fresh: true)
+            let r4 = try await runner.run(action: .delegateToDuomu(id: "e-del"), fresh: true)
             return [r1, r2, r3, r4]
         }.value
 

@@ -46,7 +46,7 @@ func TestMemSnapshotTriggerCooldownAndRetention(t *testing.T) {
 	}
 	text := string(body)
 	for _, want := range []string{
-		"# Collie High-Memory Snapshot",
+		"# Duomu High-Memory Snapshot",
 		"role: hub",
 		"host_memory: 76.0%",
 		"go_goroutines:",

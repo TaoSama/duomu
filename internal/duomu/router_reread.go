@@ -25,7 +25,7 @@ func (sp *Super) routerDocChanged(dir string, doc []byte) {
 	if t := sp.rereadTrig; t != nil && t.Status == "queued" {
 		return // already asked
 	}
-	sp.rereadTrig = sp.ingestLocked("system", mainThread, "collie", "ROUTER.md changed (a new Collie build or new settings). Re-read it now and work by it from here on. Nothing to tell the human.", "", "", "")
+	sp.rereadTrig = sp.ingestLocked("system", mainThread, "collie", "ROUTER.md changed (a new Duomu build or new settings). Re-read it now and work by it from here on. Nothing to tell the human.", "", "", "")
 }
 
 // routerReadsFresh: a new session is starting and reads ROUTER.md as it is.

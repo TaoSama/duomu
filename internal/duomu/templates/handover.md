@@ -8,8 +8,8 @@ Leave private Workbench questions, source data, and answers out of all memory fi
 Keep the up-front files (instructions, notes/index.md, open tasks) under ~{{BUDGET}} KB together.{{MIGRATE}}
 This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.
 <!-- context-full -->
-Your context window is {{PCT}}% full, so Collie will restart you
+Your context window is {{PCT}}% full, so Duomu will restart you
 <!-- settings-changed -->
-The human changed the agent launch settings. Collie will start a new session
+The human changed the agent launch settings. Duomu will start a new session
 <!-- restart-requested -->
-The human requested a fresh session. Collie will restart you
+The human requested a fresh session. Duomu will restart you

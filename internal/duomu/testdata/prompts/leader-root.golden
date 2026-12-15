@@ -1,4 +1,4 @@
-This is a Collie-managed task. Report progress on stdin with a single-quoted heredoc:
+This is a Duomu-managed task. Report progress on stdin with a single-quoted heredoc:
 '/opt/test tools/collie' report <<'EOF'
 Your report
 EOF

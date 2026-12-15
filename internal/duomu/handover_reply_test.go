@@ -89,7 +89,7 @@ func TestFinishHandoverLinksHistory(t *testing.T) {
 	if got.Ref == routerName || !strings.HasPrefix(got.Ref, "h:") || len(got.Ref) <= 2 {
 		t.Fatalf("ref = %q, want non-empty h:<id> (not %q)", got.Ref, routerName)
 	}
-	if got.Text != "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话" {
+	if got.Text != "Duomu 换了一个新会话，记忆已交接，点此翻看之前的对话" {
 		t.Fatalf("text = %q", got.Text)
 	}
 
@@ -249,7 +249,7 @@ func TestLarkNotifyOptionsInQuietMode(t *testing.T) {
 		t.Fatal("reply with options did not notify")
 	}
 	got := string(b)
-	for _, want := range []string{`"template":"orange"`, "Collie · 需要你", "Collie 需要你选：修并升级 / 先只改本地", "本地改好了，要现在发版升级吗？"} {
+	for _, want := range []string{`"template":"orange"`, "Duomu · 需要你", "Duomu 需要你选：修并升级 / 先只改本地", "本地改好了，要现在发版升级吗？"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in\n%s", want, got)
 		}
@@ -366,7 +366,7 @@ func TestLarkNotifyCheckInQuietMode(t *testing.T) {
 		t.Fatal("reply with --check did not notify in quiet mode")
 	}
 	got := string(b)
-	for _, want := range []string{`"template":"orange"`, "Collie · 需要你", "发现两处异常指标待你过目"} {
+	for _, want := range []string{`"template":"orange"`, "Duomu · 需要你", "发现两处异常指标待你过目"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in\n%s", want, got)
 		}

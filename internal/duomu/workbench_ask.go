@@ -100,7 +100,7 @@ func (s *Server) wbAskNonce(w http.ResponseWriter, r *http.Request, prepare bool
 func (s *Server) wbAskPost(w http.ResponseWriter, r *http.Request) {
 	owner, ok := s.wbAskBrowser(w, r, false)
 	if !ok {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在发起提问的 Collie 浏览器操作"})
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在发起提问的 Duomu 浏览器操作"})
 		return
 	}
 	var req wbAskRequest
@@ -224,7 +224,7 @@ func (sp *Super) wbAskStateLocked(trigger string, machines map[string]receiptMac
 func (s *Server) wbAskGet(w http.ResponseWriter, r *http.Request) {
 	owner, ok := s.wbAskBrowser(w, r, false)
 	if !ok {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在发起提问的 Collie 浏览器查看"})
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在发起提问的 Duomu 浏览器查看"})
 		return
 	}
 	var after int64

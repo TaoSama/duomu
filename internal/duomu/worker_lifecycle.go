@@ -236,25 +236,25 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				}
 				sp.mu.Unlock()
 			}
-			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Collie 查看会话")
+			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 			sp.markWorkerRuntimeError(w)
 			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
 			return
 		}
 		if text == "" {
 			if reply.noReply {
-				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Collie 查看会话")
-				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
+				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
+				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
 			if reply.readErr != "" {
-				sp.s.ext.failDocTurn(request, "读取会话记录失败，请在 Collie 查看会话")
+				sp.s.ext.failDocTurn(request, "读取会话记录失败，请在 Duomu 查看会话")
 				log.Printf("worker %s: read conversation transcript: %s", w.Name, reply.readErr)
-				sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
+				sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
-			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Collie 查看会话")
-			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
+			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Duomu 查看会话")
+			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
 		sp.mu.Lock()
@@ -279,10 +279,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
 			if out == nil {
-				sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Collie 查看会话")
+				sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
 			}
 			if !errors.Is(err, errLarkCredential) {
-				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Collie 中查看原会话。", w.Name))
+				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", w.Name))
 			}
 		} else {
 			sp.clearWorkerRecovery(w)
@@ -345,7 +345,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
 }
 
-const docWorkerExited = "专属助手已退出，请在 Collie 查看会话"
+const docWorkerExited = "专属助手已退出，请在 Duomu 查看会话"
 
 func (sp *Super) failWorkerConvTurnLocked(w *Worker, reason string) {
 	if w.ConvTrigger == "" {
