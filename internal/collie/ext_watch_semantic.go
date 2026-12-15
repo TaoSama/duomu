@@ -15,9 +15,10 @@ const (
 	watchReplyModeApproval = "approval"
 	watchReplyModeAuto     = "auto"
 
-	watchFilterModeLLM   = "llm"
-	watchFilterModeExact = "exact"
-	watchFilterModeRegex = "regex"
+	watchFilterModeLLM           = "llm"
+	watchFilterModeExact         = "exact"
+	watchFilterModeRegex         = "regex"
+	watchFilterModeReactionCount = "reaction_count"
 
 	watchExecModeLLM   = "llm"
 	watchExecModeFixed = "fixed"
@@ -48,10 +49,13 @@ type WatchSemanticConfig struct {
 	ProviderID      string `json:"provider_id"`
 	Model           string `json:"model"`
 	FilterPrompt    string `json:"filter_prompt"`
-	FilterMode      string `json:"filter_mode,omitempty"`    // "llm" (default) | "exact" | "regex": deterministic modes skip the model
-	FilterExact     string `json:"filter_exact,omitempty"`   // newline-delimited literal messages for exact matching
-	FilterPattern   string `json:"filter_pattern,omitempty"` // RE2 pattern for regex
-	ExecMode        string `json:"exec_mode,omitempty"`      // "llm" (default) | "fixed" | "reaction"
+	FilterMode         string   `json:"filter_mode,omitempty"`          // "llm" (default) | "exact" | "regex" | "reaction_count": deterministic modes skip the model
+	FilterExact        string   `json:"filter_exact,omitempty"`         // newline-delimited literal messages for exact matching
+	FilterPattern      string   `json:"filter_pattern,omitempty"`       // RE2 pattern for regex
+	ReactionTriggerKey string   `json:"reaction_trigger_key,omitempty"` // emoji key to watch when filter_mode == "reaction_count"
+	ReactionMinCount   int      `json:"reaction_min_count,omitempty"`   // minimum matching distinct reactors (>= 1)
+	ReactionReactors   []string `json:"reaction_reactors,omitempty"`    // optional reactor whitelist (user IDs or display names)
+	ExecMode           string   `json:"exec_mode,omitempty"`            // "llm" (default) | "fixed" | "reaction"
 	LLMPrompt       string `json:"llm_prompt"`
 	FixedReply      string `json:"fixed_reply,omitempty"`
 	ReactionKey     string `json:"reaction_key,omitempty"`      // empty follows the working reaction setting
@@ -65,9 +69,15 @@ func (c WatchSemanticConfig) filterMode() string {
 		return watchFilterModeExact
 	case watchFilterModeRegex:
 		return watchFilterModeRegex
+	case watchFilterModeReactionCount:
+		return watchFilterModeReactionCount
 	default:
 		return watchFilterModeLLM
 	}
+}
+
+func (c WatchSemanticConfig) isReactionCountFilter() bool {
+	return c.filterMode() == watchFilterModeReactionCount
 }
 
 // isDirectFilter reports whether the rule bypasses the small-model classifier
@@ -131,7 +141,7 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 	}
 	if v, ok := m["filter_mode"].(string); ok {
 		v = strings.ToLower(strings.TrimSpace(v))
-		if v == watchFilterModeLLM || v == watchFilterModeExact || v == watchFilterModeRegex {
+		if v == watchFilterModeLLM || v == watchFilterModeExact || v == watchFilterModeRegex || v == watchFilterModeReactionCount {
 			cfg.FilterMode = v
 		}
 	}
@@ -143,6 +153,35 @@ func parseWatchSemanticConfig(m map[string]any) WatchSemanticConfig {
 	}
 	if v, ok := m["filter_pattern"].(string); ok {
 		cfg.FilterPattern = strings.TrimSpace(v)
+	}
+	if v, ok := m["reaction_trigger_key"].(string); ok {
+		cfg.ReactionTriggerKey = strings.TrimSpace(v)
+	}
+	switch v := m["reaction_min_count"].(type) {
+	case int:
+		if v > 0 {
+			cfg.ReactionMinCount = v
+		}
+	case int64:
+		if v > 0 {
+			cfg.ReactionMinCount = int(v)
+		}
+	case float64:
+		if v > 0 && v == float64(int(v)) {
+			cfg.ReactionMinCount = int(v)
+		}
+	}
+	switch v := m["reaction_reactors"].(type) {
+	case []string:
+		cfg.ReactionReactors = cleanStringList(v)
+	case []any:
+		raw := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				raw = append(raw, s)
+			}
+		}
+		cfg.ReactionReactors = cleanStringList(raw)
 	}
 	if v, ok := m["exec_mode"].(string); ok {
 		v = strings.ToLower(strings.TrimSpace(v))
@@ -203,6 +242,13 @@ func sanitizeWatchSemanticMap(m map[string]any) map[string]any {
 	case watchFilterModeRegex:
 		out["filter_mode"] = watchFilterModeRegex
 		out["filter_pattern"] = cfg.FilterPattern
+	case watchFilterModeReactionCount:
+		out["filter_mode"] = watchFilterModeReactionCount
+		out["reaction_trigger_key"] = cfg.ReactionTriggerKey
+		out["reaction_min_count"] = cfg.ReactionMinCount
+		if len(cfg.ReactionReactors) > 0 {
+			out["reaction_reactors"] = cfg.ReactionReactors
+		}
 	}
 	if fb, ok := m["fallback"].(string); ok && strings.TrimSpace(fb) != "" {
 		out["fallback"] = strings.TrimSpace(fb)
@@ -217,7 +263,7 @@ func isV7SemanticPayload(f WatchFilter, m map[string]any) bool {
 	if m == nil {
 		return false
 	}
-	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "exec_mode", "llm_prompt", "fixed_reply", "reaction_key", "reply_mode", "include_ai_footer"} {
+	for _, k := range []string{"provider_id", "filter_prompt", "filter_mode", "filter_exact", "filter_pattern", "reaction_trigger_key", "reaction_min_count", "reaction_reactors", "exec_mode", "llm_prompt", "fixed_reply", "reaction_key", "reply_mode", "include_ai_footer"} {
 		if _, ok := m[k]; ok {
 			return true
 		}
@@ -295,6 +341,19 @@ func validateV7SemanticRule(kind, name, action string, f *WatchFilter, sem *map[
 		}
 		if _, err := regexp.Compile(cfg.FilterPattern); err != nil {
 			return fmt.Errorf("正则表达式无效：%w", err)
+		}
+	case watchFilterModeReactionCount:
+		if f.Channel != larkxID {
+			return errors.New("按表情计数触发只支持飞书个人号消息")
+		}
+		if cfg.ReactionTriggerKey == "" {
+			return errors.New("监听的飞书表情不能为空")
+		}
+		if !validWorkingReaction(cfg.ReactionTriggerKey) {
+			return fmt.Errorf("无效的飞书表情 %q", cfg.ReactionTriggerKey)
+		}
+		if cfg.ReactionMinCount < 1 {
+			return errors.New("触发所需人数须为不小于 1 的整数")
 		}
 	default:
 		if cfg.FilterPrompt == "" {
@@ -383,6 +442,11 @@ func (sp *Super) semanticUnavailableReasonLocked(r *ExtWatchRule) string {
 		// (compileDirectFilterRe) instead of recompiling the pattern on every
 		// inbound message's readiness snapshot.
 		if r.compiledDirectRe != nil {
+			return ""
+		}
+		return watchSemanticReasonNoFilter
+	case watchFilterModeReactionCount:
+		if directFilterReady(cfg) {
 			return ""
 		}
 		return watchSemanticReasonNoFilter

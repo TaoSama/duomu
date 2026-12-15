@@ -1,0 +1,304 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+func reactionCountRuleSpec(triggerKey string, minCount int, reactors []string, scopes, chats []string) watchCreateSpec {
+	sem := map[string]any{
+		"filter_mode":          watchFilterModeReactionCount,
+		"reaction_trigger_key": triggerKey,
+		"reaction_min_count":   minCount,
+		"exec_mode":            watchExecModeReaction,
+		"reaction_key":         triggerKey,
+		"reply_mode":           watchReplyModeAuto,
+	}
+	if len(reactors) > 0 {
+		sem["reaction_reactors"] = reactors
+	}
+	return watchCreateSpec{
+		Kind:     watchKindRule,
+		Name:     "Follow Likes",
+		Enabled:  boolPtr(true),
+		Action:   watchActionSemantic,
+		Filter:   WatchFilter{Channel: larkxID, Scopes: scopes, Chats: chats},
+		Semantic: sem,
+	}
+}
+
+func TestWatchReactionCountValidationAndReadiness(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+
+	rule, _, err := sp.addWatch(reactionCountRuleSpec("THUMBSUP", 3, []string{" Alice ", "Bob", "Alice"}, []string{watchScopeDM, watchScopeGroup}, []string{"Team Group"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := parseWatchSemanticConfig(rule.Semantic)
+	if cfg.filterMode() != watchFilterModeReactionCount || !cfg.isDirectFilter() || !directFilterReady(cfg) {
+		t.Fatalf("unexpected parsed config: %+v", cfg)
+	}
+	if cfg.ReactionTriggerKey != "THUMBSUP" || cfg.ReactionMinCount != 3 {
+		t.Fatalf("unexpected trigger config: %+v", cfg)
+	}
+	if len(cfg.ReactionReactors) != 2 || cfg.ReactionReactors[0] != "Alice" || cfg.ReactionReactors[1] != "Bob" {
+		t.Fatalf("reactors not normalized: %+v", cfg.ReactionReactors)
+	}
+	if ready := sp.semanticReadiness(); ready[rule.ID] != "" {
+		t.Fatalf("reaction_count rule must be ready without small model, got %q", ready[rule.ID])
+	}
+
+	// Reject invalid configurations.
+	badCases := []struct {
+		name string
+		spec watchCreateSpec
+	}{
+		{"missing key", reactionCountRuleSpec("", 3, nil, []string{watchScopeDM}, nil)},
+		{"invalid key", reactionCountRuleSpec("bad key", 3, nil, []string{watchScopeDM}, nil)},
+		{"zero count", reactionCountRuleSpec("THUMBSUP", 0, nil, []string{watchScopeDM}, nil)},
+		{"non-larkx channel", func() watchCreateSpec {
+			s := reactionCountRuleSpec("THUMBSUP", 3, nil, []string{watchScopeDM}, nil)
+			s.Filter.Channel = "fake"
+			return s
+		}()},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := sp.addWatch(tc.spec); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestExtWatchReactionCountTriggerDedupAndWhitelist(t *testing.T) {
+	sp, h, calls := newReactionRuleHub(t, true, false)
+	allowlist := []string{"Alice", "Bob", "Carol", "u_dave"}
+	rule, _, err := sp.addWatch(reactionCountRuleSpec("THUMBSUP", 3, allowlist, []string{watchScopeDM, watchScopeGroup}, []string{"Team Group"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := h.runs[larkxID]
+
+	// New message alone must not trigger a reaction_count rule.
+	if _, _, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+		Chat: "g_team", ChatName: "Team Group", ChatKind: watchScopeGroup,
+		ID: "m_100", Sender: "u_pm", SenderName: "PM", Text: "Release notes", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("message ingress must not fire reaction_count rule: %+v", got)
+	}
+
+	sendReact := func(chatID, chatName, chatKind, msgID, key string, count int, mine, owner bool, reactors []extproto.ReactionActor) {
+		t.Helper()
+		err := h.receivedReaction(context.Background(), run, extproto.ReactionEvent{
+			ChatID: chatID, Chat: chatName, ChatKind: chatKind,
+			MessageID: msgID, Sender: "u_pm", SenderName: "PM", MessageOwner: owner,
+			Preview: "Release notes", At: time.Now().UTC().Format(time.RFC3339),
+			Key: key, Count: count, Mine: mine, Reactors: reactors,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp.semanticWg.Wait()
+	}
+
+	// 2 allowlisted + 1 outsider = 3 total, only 2 matching -> must NOT trigger or claim hit.
+	sendReact("g_team", "Team Group", watchScopeGroup, "m_100", "THUMBSUP", 3, false, false, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_out", Name: "Outsider"},
+	})
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("below allowlist threshold must not react: %+v", got)
+	}
+
+	// Duplicate reactor entry must not be double-counted.
+	sendReact("g_team", "Team Group", watchScopeGroup, "m_100", "THUMBSUP", 3, false, false, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+	})
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("duplicate reactor must not reach threshold: %+v", got)
+	}
+
+	// 3rd allowlisted person (matched by ID u_dave) -> triggers and reacts ONCE.
+	sendReact("g_team", "Team Group", watchScopeGroup, "m_100", "THUMBSUP", 4, false, false, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_out", Name: "Outsider"},
+		{ID: "u_dave", Name: "Dave"},
+	})
+	got := calls()
+	if len(got) != 1 || got[0].ChatID != "g_team" || got[0].MessageID != "m_100" || got[0].Key != "THUMBSUP" {
+		t.Fatalf("expected 1 THUMBSUP reaction on m_100, got %+v", got)
+	}
+	waitFor(t, "reaction count hit recorded as auto reply", func() bool {
+		stats, _, err := sp.watchStatsByWindow([]string{rule.ID}, "all")
+		return err == nil && stats[rule.ID].Matched == 1 && stats[rule.ID].AutoReplied == 1
+	})
+
+	// 4th allowlisted person arrives -> dedup skips, still only 1 reaction.
+	sendReact("g_team", "Team Group", watchScopeGroup, "m_100", "THUMBSUP", 5, false, false, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_3", Name: "Carol"},
+		{ID: "u_dave", Name: "Dave"},
+		{ID: "u_out", Name: "Outsider"},
+	})
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("subsequent reactions must not duplicate, got %+v", got)
+	}
+
+	// Owner already reacted manually (mine=true) -> must skip without calling Feishu.
+	sendReact("g_team", "Team Group", watchScopeGroup, "m_101", "THUMBSUP", 4, true, false, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_3", Name: "Carol"},
+		{ID: "u_me", Name: "Me"},
+	})
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("already-liked message must not react again: %+v", got)
+	}
+	hits, err := sp.listWatchHits(rule.ID, watchVerdictSkip, "all", 10)
+	if err != nil || len(hits) != 1 || !strings.Contains(hits[0].Summary, "已点过") {
+		t.Fatalf("expected skip ledger for mine=true, got %+v err=%v", hits, err)
+	}
+
+	// Unlisted group -> ignored.
+	sendReact("g_other", "Other Group", watchScopeGroup, "m_102", "THUMBSUP", 3, false, false, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_3", Name: "Carol"},
+	})
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("unlisted group must not trigger: %+v", got)
+	}
+
+	// Owner's own message -> skipped by default (IncludeSelf=false).
+	sendReact("g_team", "Team Group", watchScopeGroup, "m_103", "THUMBSUP", 3, false, true, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_3", Name: "Carol"},
+	})
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("self-authored message must not trigger by default: %+v", got)
+	}
+
+	// DM scope works even when conversation was not previously stored in hub.
+	sendReact("dm_new", "Alice", watchScopeDM, "m_104", "THUMBSUP", 3, false, false, []extproto.ReactionActor{
+		{ID: "u_1", Name: "Alice"},
+		{ID: "u_2", Name: "Bob"},
+		{ID: "u_3", Name: "Carol"},
+	})
+	if got := calls(); len(got) != 2 || got[1].ChatID != "dm_new" || got[1].MessageID != "m_104" {
+		t.Fatalf("expected DM reaction on m_104, got %+v", got)
+	}
+}
+
+func TestExtWatchReactionCountDedupsAcrossRules(t *testing.T) {
+	sp, h, calls := newReactionRuleHub(t, true, false)
+	// Existing message-based rule reacts with THUMBSUP on "shipped".
+	if _, _, err := sp.addWatch(watchCreateSpec{
+		Kind: watchKindRule, Name: "Exact Like", Enabled: boolPtr(true), Action: watchActionSemantic,
+		Filter: WatchFilter{Channel: larkxID, Scopes: []string{watchScopeGroup}, Chats: []string{"Team Group"}},
+		Semantic: map[string]any{
+			"filter_mode": watchFilterModeExact, "filter_exact": "shipped",
+			"exec_mode": watchExecModeReaction, "reaction_key": "THUMBSUP", "reply_mode": watchReplyModeAuto,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.addWatch(reactionCountRuleSpec("THUMBSUP", 3, nil, []string{watchScopeGroup}, []string{"Team Group"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.fileIncoming(h.cat[larkxID], incomingMsg{
+		Chat: "g_team", ChatName: "Team Group", ChatKind: watchScopeGroup,
+		ID: "m_200", Sender: "u_1", SenderName: "Alice", Text: "shipped", At: time.Now(), Live: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("expected first rule to react once, got %+v", got)
+	}
+
+	// Reaction-count rule also matches m_200 -> shared reaction claim prevents second Feishu call.
+	if err := h.receivedReaction(context.Background(), h.runs[larkxID], extproto.ReactionEvent{
+		ChatID: "g_team", Chat: "Team Group", ChatKind: watchScopeGroup,
+		MessageID: "m_200", Sender: "u_1", SenderName: "Alice", Preview: "shipped",
+		At: time.Now().UTC().Format(time.RFC3339), Key: "THUMBSUP", Count: 3, Mine: false,
+		Reactors: []extproto.ReactionActor{{ID: "u_1", Name: "Alice"}, {ID: "u_2", Name: "Bob"}, {ID: "u_3", Name: "Carol"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp.semanticWg.Wait()
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("cross-rule dedup failed, got %+v", got)
+	}
+}
+
+func TestExtWatchReactionThresholdsPushedInChannelSettings(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capWorking)
+	hubConn, extConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = hubConn.Close()
+		_ = extConn.Close()
+	})
+	settingsCh := make(chan extproto.ChannelSettings, 8)
+	local := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method == extproto.MChannelSettings {
+			var s extproto.ChannelSettings
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil, err
+			}
+			settingsCh <- s
+		}
+		return struct{}{}, nil
+	}, nil)
+	go local.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: local, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	rule, _, err := sp.addWatch(reactionCountRuleSpec("THUMBSUP", 3, nil, []string{watchScopeDM}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-settingsCh:
+		if s.WatchReactions["THUMBSUP"] != 3 {
+			t.Fatalf("watch_reactions after add = %+v", s.WatchReactions)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for channel.settings after addWatch")
+	}
+
+	off := false
+	if _, _, err := sp.updateWatch(rule.ID, watchUpdateSpec{Enabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-settingsCh:
+		if len(s.WatchReactions) != 0 {
+			t.Fatalf("watch_reactions after disable = %+v, want empty", s.WatchReactions)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for channel.settings after disable")
+	}
+}

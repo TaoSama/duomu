@@ -1169,6 +1169,10 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 		case watchActionNotify, watchActionWake:
 			detMatches = append(detMatches, r)
 		case watchActionSemantic:
+			// Reaction-count rules evaluate incoming reaction events rather than new messages.
+			if parseWatchSemanticConfig(r.Semantic).isReactionCountFilter() {
+				continue
+			}
 			semMatches = append(semMatches, r)
 		}
 	}

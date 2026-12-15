@@ -26,6 +26,8 @@ func directFilterReady(cfg WatchSemanticConfig) bool {
 		}
 		_, err := regexp.Compile(cfg.FilterPattern)
 		return err == nil
+	case watchFilterModeReactionCount:
+		return cfg.ReactionTriggerKey != "" && validWorkingReaction(cfg.ReactionTriggerKey) && cfg.ReactionMinCount >= 1
 	default:
 		return false
 	}

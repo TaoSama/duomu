@@ -12,6 +12,8 @@ from inbox_receipts import READ_PUSH, READ_PUSH_CMD
 log = logging.getLogger("larkx")
 
 CMD_PUSH_MESSAGES = 6
+CMD_PUSH_REACTIONS = 27
+REACTION_PUSH = "reactions.PushReactions"
 CMD_PUSH_SID = 6000  # only sids: the packets are pulled by them
 CMD_PUSH_DOC_FEED = 14004  # comments, replies and mentions in cloud documents
 CMD_PUSH_CALENDARS = (1020003, 1020015, 1020030)  # calendar sync / shared event / RSVP attendee updates
@@ -21,7 +23,7 @@ UP_AFTER = 5  # seconds a websocket stays open before it counts as up
 
 class PushStream:
     def __init__(self, U, mu, get_client, deliver, deliver_doc_comments, signed_out=lambda: True,
-                 on_calendar_change=None, on_read_change=None):
+                 on_calendar_change=None, on_read_change=None, on_reactions=None):
         self.U = U
         self._mu = mu
         self._get_client = get_client
@@ -30,6 +32,7 @@ class PushStream:
         self._signed_out = signed_out  # Feishu confirms the session is gone (not just unreachable)
         self._on_calendar_change = on_calendar_change
         self._on_read_change = on_read_change
+        self._on_reactions = on_reactions
         self._loop = None
         self._task = None
         self._bad_frames, self._bad_warned = 0, 0.0
@@ -129,8 +132,11 @@ class PushStream:
                 pulled = (self._get_client().api("improto.PullPacketsBySidsRequest", {"sids": sids}) or {}).get("packets") or {}
                 for p in pulled.values():
                     pcmd = int(p.get("cmd") or 0)
-                    if pcmd in (CMD_PUSH_MESSAGES, CMD_PUSH_DOC_FEED, READ_PUSH_CMD) or pcmd in CMD_PUSH_CALENDARS:
+                    if pcmd in (CMD_PUSH_MESSAGES, CMD_PUSH_REACTIONS, CMD_PUSH_DOC_FEED, READ_PUSH_CMD) or pcmd in CMD_PUSH_CALENDARS:
                         self._push(pcmd, p.get("payload") or b"", None, on_message, got)
+            elif cmd == CMD_PUSH_REACTIONS and self._on_reactions is not None:
+                notice = self.U.gateway.resolve_type(REACTION_PUSH).FromString(payload)
+                self._on_reactions(self.U.decoders.protobuf_to_dict(notice))
             elif cmd == READ_PUSH_CMD and self._on_read_change is not None:
                 notice = self.U.gateway.resolve_type(READ_PUSH).FromString(payload)
                 self._on_read_change(self.U.decoders.protobuf_to_dict(notice).get("pairs") or [])

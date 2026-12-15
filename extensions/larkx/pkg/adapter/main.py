@@ -61,6 +61,7 @@ class Extension(PendingMessages):
         self.pending_wake = threading.Event()
         self.trigger, self.other_trigger = "", ""
         self.working_reaction = ""
+        self.watch_reactions = {}
         self.other_trigger_enabled = False
         self.defer_group = False
         self.ignored = False
@@ -139,11 +140,18 @@ class Extension(PendingMessages):
             self.working_reaction = params.get("working_reaction") or ""
             self.other_trigger = params.get("other_trigger") or ""
             self.other_trigger_enabled, self.defer_group = bool(params.get("other_trigger_enabled")), bool(params.get("defer_group"))
+            raw_watch = params.get("watch_reactions")
+            self.watch_reactions = (
+                {str(k): int(v) for k, v in raw_watch.items() if k and isinstance(v, (int, float)) and int(v) >= 1}
+                if isinstance(raw_watch, dict) else {}
+            )
             if self.backend is not None:
                 self.backend.trigger, self.backend.ignored = self.trigger, self.ignored
                 self.backend.working_reaction = self.working_reaction
                 self.backend.other_trigger = self.other_trigger
                 self.backend.other_trigger_enabled, self.backend.defer_group = self.other_trigger_enabled, self.defer_group
+                with self.backend._mu if hasattr(self.backend, "_mu") else self.mu:
+                    self.backend.watch_reactions = dict(self.watch_reactions)
             return {}
         raise peer.Error("unknown_method", method)
 
@@ -379,6 +387,7 @@ class Extension(PendingMessages):
             backend.other_trigger = self.other_trigger
             backend.other_trigger_enabled, backend.defer_group = self.other_trigger_enabled, self.defer_group
             backend.self_mention, backend.group_topics = self.self_mention, self.group_topics
+            backend.watch_reactions = dict(self.watch_reactions)
             with self.mu:
                 self.backend = backend
             self.loaded.set()
@@ -483,6 +492,7 @@ class Extension(PendingMessages):
                 if state == "up" and hasattr(backend, "doc_feed"):
                     threading.Thread(target=self.documents.reconcile, args=(backend, stop), daemon=True).start()
 
+            backend.on_reaction = lambda ev: self._reaction_received(ev, stop)
             backend.listen(lambda m: self._received(m, stop), linked, stop)
         except Exception as e:
             log.error("listening stopped: %s", e)
@@ -509,6 +519,16 @@ class Extension(PendingMessages):
                 log.warning("handing over message %s: %s (queued for retry)", m.get("id"), e.message)
                 return self._queue_pending(m, stop)
             log.warning("handing over message %s: %s", m.get("id"), e.message)
+            return False
+
+    def _reaction_received(self, ev, stop=None):
+        if stop is not None and stop.is_set():
+            return False
+        try:
+            self.peer.call("channel.reaction", {"contribution": ID, "event": ev})
+            return True
+        except peer.Error as e:
+            log.warning("handing over reaction %s/%s: %s", ev.get("message_id"), ev.get("key"), e.message)
             return False
 
     def changed(self):

@@ -81,6 +81,8 @@
       const filterEl = sheetEl?.querySelector('[data-mt-field="filter_prompt"]');
       const exactEl = sheetEl?.querySelector('[data-mt-field="filter_exact"]');
       const patternEl = sheetEl?.querySelector('[data-mt-field="filter_pattern"]');
+      const reactMinEl = sheetEl?.querySelector('[data-mt-field="reaction_min_count"]');
+      const reactorsEl = sheetEl?.querySelector('[data-mt-field="reaction_reactors"]');
       const llmEl = sheetEl?.querySelector('[data-mt-field="llm_prompt"]');
       const fixedEl = sheetEl?.querySelector('[data-mt-field="fixed_reply"]');
       const batchQuietEl = sheetEl?.querySelector('[data-mt-field="batch_quiet"]');
@@ -94,6 +96,8 @@
       if (filterEl) state.draft.filter_prompt = filterEl.value;
       if (exactEl) state.draft.filter_exact = exactEl.value;
       if (patternEl) state.draft.filter_pattern = patternEl.value;
+      if (reactMinEl) state.draft.reaction_min_count = reactMinEl.value;
+      if (reactorsEl) state.draft.reaction_reactors = reactorsEl.value;
       if (llmEl) state.draft.llm_prompt = llmEl.value;
       if (fixedEl) state.draft.fixed_reply = fixedEl.value;
       if (batchQuietEl) state.draft.batch_quiet = batchQuietEl.value;
@@ -403,7 +407,16 @@
             clearNotice();
             draw(["sheet"]);
             // The redraw replaces the picker; keep keyboard focus on it.
-            sheetEl?.querySelector?.(".mt-reaction .emoji-current")?.focus({ preventScroll: true });
+            sheetEl?.querySelector?.(".mt-reaction:not(.mt-reaction-trigger) .emoji-current")?.focus({ preventScroll: true });
+            return;
+          }
+          if (e.target.name === "reaction_trigger_key" && state.draft) {
+            syncDraftFromDOM();
+            state.draft.reaction_trigger_key = e.target.value;
+            state.draftDirty = true;
+            clearNotice();
+            draw(["sheet"]);
+            sheetEl?.querySelector?.(".mt-reaction-trigger .emoji-current")?.focus({ preventScroll: true });
             return;
           }
           const opt = e.target.closest("[data-mt-opt]");
@@ -535,9 +548,13 @@
           }
           if (btn.dataset.mtFilterMode && state.draft) {
             syncDraftFromDOM();
-            const next = ["exact", "regex"].includes(btn.dataset.mtFilterMode) ? btn.dataset.mtFilterMode : "llm";
+            const next = ["exact", "regex", "reaction_count"].includes(btn.dataset.mtFilterMode) ? btn.dataset.mtFilterMode : "llm";
             if (state.draft.filter_mode !== next) {
               state.draft.filter_mode = next;
+              if (next === "reaction_count") {
+                if (!state.draft.reaction_trigger_key) state.draft.reaction_trigger_key = "THUMBSUP";
+                if (!state.draft.reaction_min_count) state.draft.reaction_min_count = 3;
+              }
               state.draftDirty = true;
               clearNotice();
               draw(["sheet"]);

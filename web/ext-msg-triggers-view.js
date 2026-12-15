@@ -36,7 +36,29 @@
   }
 
   function isDirectFilterMode(mode) {
-    return mode === "exact" || mode === "regex";
+    return mode === "exact" || mode === "regex" || mode === "reaction_count";
+  }
+
+  const reactionTriggerDefaultKey = "THUMBSUP";
+  const reactionMinCountDefault = 3;
+
+  function parseReactionMinCount(value) {
+    const raw = String(value ?? "").trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const n = Number(raw);
+    return Number.isSafeInteger(n) && n >= 1 ? n : null;
+  }
+
+  function parseReactionReactors(value) {
+    const items = Array.isArray(value)
+      ? value
+      : String(value ?? "").split(/[\n,，、]+/);
+    const out = [];
+    for (const item of items) {
+      const s = String(item ?? "").trim();
+      if (s && !out.includes(s)) out.push(s);
+    }
+    return out;
   }
 
   const batchDefaultQuiet = 3;
@@ -110,6 +132,9 @@
         filter_exact: "",
         filter_pattern: "",
         filter_prompt: "",
+        reaction_trigger_key: reactionTriggerDefaultKey,
+        reaction_min_count: reactionMinCountDefault,
+        reaction_reactors: "",
         exec_mode: "llm",
         llm_prompt: "",
         fixed_reply: "",
@@ -153,6 +178,9 @@
       filter_exact: sem.filter_exact || "",
       filter_pattern: sem.filter_pattern || "",
       filter_prompt: isDirect ? "" : (sem.filter_prompt || ""),
+      reaction_trigger_key: sem.reaction_trigger_key || reactionTriggerDefaultKey,
+      reaction_min_count: parseReactionMinCount(sem.reaction_min_count) ?? reactionMinCountDefault,
+      reaction_reactors: Array.isArray(sem.reaction_reactors) ? sem.reaction_reactors.join("\n") : "",
       exec_mode: execModeOf(sem.exec_mode),
       llm_prompt: sem.llm_prompt || "",
       fixed_reply: sem.fixed_reply || "",
@@ -193,6 +221,12 @@
     } else if (draft.filter_mode === "regex") {
       semantic.filter_mode = "regex";
       semantic.filter_pattern = String(draft.filter_pattern || "").trim();
+    } else if (draft.filter_mode === "reaction_count") {
+      semantic.filter_mode = "reaction_count";
+      semantic.reaction_trigger_key = String(draft.reaction_trigger_key || "").trim();
+      semantic.reaction_min_count = parseReactionMinCount(draft.reaction_min_count) ?? 0;
+      const reactors = parseReactionReactors(draft.reaction_reactors);
+      if (reactors.length) semantic.reaction_reactors = reactors;
     } else {
       semantic.provider_id = String(draft.provider_id || "").trim();
       semantic.model = String(draft.model || "").trim();
@@ -255,6 +289,13 @@
       // is authoritative on the hub and its save error is shown inline.
       const pat = String(payload.semantic?.filter_pattern || "").trim();
       if (!pat) return tx("mt.errRegexRequired", null, "请填写正则表达式");
+    } else if (payload.semantic?.filter_mode === "reaction_count") {
+      if (!String(payload.semantic?.reaction_trigger_key || "").trim()) {
+        return tx("mt.errReactionTriggerKeyRequired", null, "请选择监听的飞书表情");
+      }
+      if (!Number.isSafeInteger(payload.semantic?.reaction_min_count) || payload.semantic.reaction_min_count < 1) {
+        return tx("mt.errReactionMinCount", null, "触发所需人数须为不小于 1 的整数");
+      }
     } else if (!payload.semantic?.filter_prompt) {
       return tx("mt.errFilterPromptRequired", null, "请填写小模型判别提示词");
     }
@@ -394,7 +435,9 @@
     const sem = ruleLike.semantic || ruleLike;
     const filterTag = sem.filter_mode === "exact"
       ? `<span class="mt-tag">${esc(tx("mt.filterModeExact", null, "完全匹配"))}</span>`
-      : (isDirectRule(ruleLike) ? `<span class="mt-tag">${esc(tx("mt.filterRegexTag", null, "正则匹配"))}</span>` : "");
+      : sem.filter_mode === "reaction_count"
+        ? `<span class="mt-tag">${esc(tx("mt.filterModeReactionCount", null, "表情计数"))}</span>`
+        : (isDirectRule(ruleLike) ? `<span class="mt-tag">${esc(tx("mt.filterRegexTag", null, "正则匹配"))}</span>` : "");
     const modeTag = `<span class="mt-tag">${esc(replyModeLabel(sem))}</span>`;
     const fixedTag = sem.exec_mode === "fixed"
       ? `<span class="mt-tag">${esc(tx("mt.execModeFixed", null, "固定回复"))}</span>`
@@ -409,6 +452,7 @@
     const sem = ruleLike.semantic || ruleLike;
     const parts = [];
     if (sem.filter_mode === "exact") parts.push(tx("mt.filterModeExact", null, "完全匹配"));
+    else if (sem.filter_mode === "reaction_count") parts.push(tx("mt.filterModeReactionCount", null, "表情计数"));
     else if (isDirectRule(ruleLike)) parts.push(tx("mt.filterRegexTag", null, "正则匹配"));
     parts.push(replyModeLabel(sem));
     if (sem.exec_mode === "fixed") parts.push(tx("mt.execModeFixed", null, "固定回复"));
@@ -529,6 +573,18 @@
     </section>`;
   }
 
+  function reactionTriggerFieldHTML(d) {
+    const chosen = d.reaction_trigger_key || reactionTriggerDefaultKey;
+    const field = globalThis.collieFeishuEmoji?.field({
+      value: chosen,
+      esc, chevron: icon("chevron-down"), name: "reaction_trigger_key",
+      label: tx("mt.reactionTriggerKeyLabel", null, "监听表情"),
+      hint: tx("mt.reactionTriggerKeyHint", null, "统计消息上该飞书表情的人数。"),
+      gridLabel: tx("mt.reactionTriggerGrid", null, "选择要监听的飞书表情"),
+    }) || "";
+    return `<div class="mt-reaction mt-reaction-trigger">${field}</div>`;
+  }
+
   function reactionFieldHTML(d, state) {
     const fallback = state.defaultReaction || globalThis.collieFeishuEmoji?.defaultKey || "OnIt";
     const hint = d.reaction_key
@@ -628,11 +684,14 @@
             ? tx("mt.step2TitleExact", null, "完全匹配（不调用小模型）")
             : d.filter_mode === "regex"
               ? tx("mt.step2TitleRegex", null, "正则表达式匹配（不调用小模型）")
-              : tx("mt.step2Title", null, "小模型判别提示词"))}</span>
+              : d.filter_mode === "reaction_count"
+                ? tx("mt.step2TitleReactionCount", null, "按表情计数触发（不调用小模型）")
+                : tx("mt.step2Title", null, "小模型判别提示词"))}</span>
           <div class="seg" role="tablist" aria-label="${esc(tx("mt.filterModeAria", null, "消息判别方式"))}">
             <button type="button" role="tab" aria-selected="${d.filter_mode === "llm"}" class="${d.filter_mode === "llm" ? "on" : ""}" data-mt-filter-mode="llm">${esc(tx("mt.filterModeLlm", null, "小模型判别"))}</button>
             <button type="button" role="tab" aria-selected="${d.filter_mode === "exact"}" class="${d.filter_mode === "exact" ? "on" : ""}" data-mt-filter-mode="exact">${esc(tx("mt.filterModeExact", null, "完全匹配"))}</button>
             <button type="button" role="tab" aria-selected="${d.filter_mode === "regex"}" class="${d.filter_mode === "regex" ? "on" : ""}" data-mt-filter-mode="regex">${esc(tx("mt.filterModeRegex", null, "正则匹配"))}</button>
+            <button type="button" role="tab" aria-selected="${d.filter_mode === "reaction_count"}" class="${d.filter_mode === "reaction_count" ? "on" : ""}" data-mt-filter-mode="reaction_count">${esc(tx("mt.filterModeReactionCount", null, "表情计数"))}</button>
           </div>
         </div>
         ${d.filter_mode === "exact"
@@ -647,7 +706,18 @@
                  <span>${esc(tx("mt.filterRegexLabel", null, "正则表达式"))}</span>
                  <input data-mt-field="filter_pattern" value="${esc(d.filter_pattern || "")}" placeholder="${esc(tx("mt.filterRegexPh", null, "^/(help|ping)(\\s|$)"))}" autocorrect="off" autocapitalize="off" spellcheck="false">
                </label>`
-            : `<div class="mt-grid-2">
+            : d.filter_mode === "reaction_count"
+              ? `<div class="mt-step-hint">${esc(tx("mt.filterReactionCountHint", null, "0 次模型调用：当消息收到指定飞书表情达到设定人数时触发，每条消息最多触发一次。"))}</div>
+                 ${reactionTriggerFieldHTML(d)}
+                 <label class="mt-field">
+                   <span>${esc(tx("mt.reactionMinCountLabel", null, "触发人数（达到或超过）"))}</span>
+                   <input type="number" inputmode="numeric" min="1" step="1" required data-mt-field="reaction_min_count" value="${esc(d.reaction_min_count)}">
+                 </label>
+                 <label class="mt-field">
+                   <span>${esc(tx("mt.reactionReactorsLabel", null, "限定成员名单（可选，每行一人，留空不限）"))}</span>
+                   <textarea data-mt-field="reaction_reactors" rows="3" placeholder="${esc(tx("mt.reactionReactorsPh", null, "填写姓名或用户 ID，每行一个；留空则统计所有人"))}" autocorrect="off" autocapitalize="off" spellcheck="false">${esc(d.reaction_reactors || "")}</textarea>
+                 </label>`
+              : `<div class="mt-grid-2">
                  <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
                  <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
                </div>
@@ -676,13 +746,17 @@
               ? tx("mt.fixedReplyHintExact", null, "完全匹配命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。")
               : d.filter_mode === "regex"
                 ? tx("mt.fixedReplyHintRegex", null, "正则命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。")
-                : tx("mt.fixedReplyHint", null, "小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。"))}</div>
+                : d.filter_mode === "reaction_count"
+                  ? tx("mt.fixedReplyHintReactionCount", null, "表情计数命中后直接发送或生成此固定文本草稿，全程 0 次模型调用。")
+                  : tx("mt.fixedReplyHint", null, "小模型判别命中后直接发送或生成此固定文本草稿，全程 0 次大模型调用。"))}</div>
              <label class="mt-field">
                <textarea data-mt-field="fixed_reply" rows="4" placeholder="${esc(d.filter_mode === "exact"
                  ? tx("mt.fixedReplyPhExact", null, "输入完全匹配命中后要发送或起草的固定回复内容…")
                  : d.filter_mode === "regex"
                    ? tx("mt.fixedReplyPhRegex", null, "输入正则命中后要发送或起草的固定回复内容…")
-                   : tx("mt.fixedReplyPh", null, "输入小模型命中后要发送或起草的固定回复内容…"))}">${esc(d.fixed_reply)}</textarea>
+                   : d.filter_mode === "reaction_count"
+                     ? tx("mt.fixedReplyPhReactionCount", null, "输入表情计数命中后要发送或起草的固定回复内容…")
+                     : tx("mt.fixedReplyPh", null, "输入小模型命中后要发送或起草的固定回复内容…"))}">${esc(d.fixed_reply)}</textarea>
              </label>`
           : `<div class="mt-prompt-tip">
                <span>${esc(tx("mt.step3TipBefore", null, "可直接写自然语言步骤或读取本地文件，如"))}</span>
@@ -749,7 +823,9 @@
                 ? tx("mt.modeApprovalDescFixedExact", null, "完全匹配命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
                 : d.filter_mode === "regex"
                   ? tx("mt.modeApprovalDescFixedRegex", null, "正则命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
-                  : tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。"))
+                  : d.filter_mode === "reaction_count"
+                    ? tx("mt.modeApprovalDescFixedReactionCount", null, "表情计数命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（全程 0 次模型调用）。")
+                    : tx("mt.modeApprovalDescFixed", null, "小模型命中后直接生成上述固定文本草稿，进收件箱 / 提醒卡等你点确认后再发出（0 次大模型调用）。"))
               : tx("mt.modeApprovalDesc", null, "Collie 执行大模型提示词并起草回复，进收件箱 / 提醒卡等你点确认后再发出。"))}</span>
           </button>
           <button type="button" class="mt-mode-card${d.reply_mode === "auto" ? " on" : ""}" data-mt-mode="auto">
@@ -759,7 +835,9 @@
                 ? tx("mt.modeAutoDescFixedExact", null, "完全匹配命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
                 : d.filter_mode === "regex"
                   ? tx("mt.modeAutoDescFixedRegex", null, "正则命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
-                  : tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。"))
+                  : d.filter_mode === "reaction_count"
+                    ? tx("mt.modeAutoDescFixedReactionCount", null, "表情计数命中后直接发出上述固定文本（全程 0 次模型调用）；写开关关闭时自动降级为人工审批草稿。")
+                    : tx("mt.modeAutoDescFixed", null, "小模型命中后直接发出上述固定文本（0 次大模型调用）；写开关关闭时自动降级为人工审批草稿。"))
               : tx("mt.modeAutoDesc", null, "Collie 按大模型提示词直接回复发出；遇到写开关关闭或高风险变更自动回退为人工审批。"))}</span>
           </button>
         </div>
@@ -787,6 +865,7 @@
     const d = state.draft;
     const isDirect = isDirectFilterMode(d?.filter_mode);
     const isExact = d?.filter_mode === "exact";
+    const isReactionCount = d?.filter_mode === "reaction_count";
     const filter = state.logFilter || "all";
     const hits = state.hits || [];
     const st = state.stats?.[d.id] || { consumed: 0, matched: 0, auto_replied: 0, manual_replied: 0 };
@@ -800,9 +879,11 @@
           const vTag = item.verdict === "hit"
             ? `<span class="mt-tag info mt-num">${esc(isExact
               ? tx("mt.verdictHitExact", { ms }, `完全匹配命中 · ${ms}ms`)
-              : isDirect
-                ? tx("mt.verdictHitRegex", { ms }, `正则命中 · ${ms}ms`)
-                : tx("mt.verdictHit", { ms }, `小模型命中 · ${ms}ms`))}</span>`
+              : isReactionCount
+                ? tx("mt.verdictHitReactionCount", { ms }, `表情计数命中 · ${ms}ms`)
+                : isDirect
+                  ? tx("mt.verdictHitRegex", { ms }, `正则命中 · ${ms}ms`)
+                  : tx("mt.verdictHit", { ms }, `小模型命中 · ${ms}ms`))}</span>`
             : item.verdict === "error"
               ? `<span class="mt-tag bad mt-num">${esc(tx("mt.verdictErr", { ms }, `判别异常 · ${ms}ms`))}</span>`
               : `<span class="mt-tag mt-num">${esc(isDirect

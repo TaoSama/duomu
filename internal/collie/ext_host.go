@@ -646,6 +646,9 @@ func (r *extRun) sendSettings(ctx context.Context) {
 		if args.OtherTriggerEnabled {
 			args.OtherTrigger = otherWord
 		}
+		if r.h.sp != nil {
+			args.WatchReactions = r.h.sp.watchReactionThresholds(r.man.ID)
+		}
 	}
 	if err := r.call(ctx, extproto.MChannelSettings, args, nil); err != nil {
 		log.Printf("ext %s: settings: %v", r.man.ID, err)
@@ -749,6 +752,19 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad message")
 		}
 		if err := r.h.received(ctx, r, in.Message); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+	case extproto.MChannelReaction:
+		r.h.rememberActivity(r.man.ID)
+		if !r.man.has(capReceive) {
+			return struct{}{}, nil
+		}
+		var in extproto.ChannelReaction
+		if err := json.Unmarshal(params, &in); err != nil {
+			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad reaction event")
+		}
+		if err := r.h.receivedReaction(ctx, r, in.Event); err != nil {
 			return nil, err
 		}
 		return struct{}{}, nil

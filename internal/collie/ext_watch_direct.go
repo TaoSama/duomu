@@ -23,6 +23,8 @@ func watchFilterSkipSummary(mode string) string {
 		return "未命中完全匹配规则，已跳过（0 模型消耗）"
 	case watchFilterModeRegex:
 		return "未命中正则规则，已跳过（0 模型消耗）"
+	case watchFilterModeReactionCount:
+		return "未命中表情计数规则，已跳过（0 模型消耗）"
 	default:
 		return "小模型判定为噪音，已跳过（0 大模型消耗）"
 	}

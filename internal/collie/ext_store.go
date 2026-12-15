@@ -258,6 +258,20 @@ func (st *extStore) conv(id string) (InboxConv, bool) {
 	return *c, true
 }
 
+// ensureConv returns the existing conversation or persists a minimal entry when
+// an event (such as a reaction push) arrives before any message was stored.
+func (st *extStore) ensureConv(c InboxConv) InboxConv {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if existing := st.conversationLocked(c.ID); existing != nil {
+		return *existing
+	}
+	cp := c
+	st.convs[cp.ID] = &cp
+	st.putConvLocked(&cp)
+	return cp
+}
+
 func (st *extStore) conversationLocked(id string) *InboxConv {
 	c := st.convs[id]
 	if c != nil && c.DocAlias != "" {

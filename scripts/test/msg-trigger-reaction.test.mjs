@@ -172,3 +172,52 @@ test("a reaction rule drops the leftover no-footer tag", () => {
   assert.ok(!mt.renderRuleSheet(sheetState(draft)).includes("无 AI 尾标"));
   assert.ok(mt.renderRuleSheet(sheetState({ ...draft, exec_mode: "llm" })).includes("无 AI 尾标"));
 });
+
+test("reaction_count filter mode round-trips, validates, and renders without requiring a small model", () => {
+  const { collieMsgTriggers: mt } = loadEnv();
+  const rcRule = {
+    id: "w_rc",
+    name: "团队点赞跟赞",
+    enabled: true,
+    filter: { channel: "larkx", scopes: ["dm", "group"], chats: ["Team Group"] },
+    semantic: {
+      filter_mode: "reaction_count",
+      reaction_trigger_key: "THUMBSUP",
+      reaction_min_count: 3,
+      reaction_reactors: ["Alice", "Bob", "Carol"],
+      exec_mode: "reaction",
+      reaction_key: "THUMBSUP",
+      reply_mode: "auto",
+    },
+  };
+  const draft = mt.ruleToDraft(rcRule, []);
+  assert.equal(draft.filter_mode, "reaction_count");
+  assert.equal(draft.reaction_trigger_key, "THUMBSUP");
+  assert.equal(draft.reaction_min_count, 3);
+  assert.equal(draft.reaction_reactors, "Alice\nBob\nCarol");
+
+  const payload = mt.draftToPayload(draft, "larkx");
+  assert.equal(payload.semantic.filter_mode, "reaction_count");
+  assert.equal(payload.semantic.reaction_trigger_key, "THUMBSUP");
+  assert.equal(payload.semantic.reaction_min_count, 3);
+  assert.deepEqual([...payload.semantic.reaction_reactors], ["Alice", "Bob", "Carol"]);
+  assert.equal(mt.validatePayload(payload, []), "");
+
+  const badCount = mt.draftToPayload({ ...draft, reaction_min_count: "0" }, "larkx");
+  assert.ok(mt.validatePayload(badCount, []).includes("不小于 1"));
+
+  const html = mt.renderRuleSheet(sheetState(draft, { rules: [rcRule], smEnabled: false }));
+  assert.ok(html.includes('data-mt-filter-mode="reaction_count"'));
+  assert.ok(html.includes('name="reaction_trigger_key" value="THUMBSUP"'));
+  assert.ok(html.includes('data-mt-field="reaction_min_count"'));
+  assert.ok(html.includes('data-mt-field="reaction_reactors"'));
+  assert.ok(!html.includes("mt-warn-box"));
+
+  const card = mt.renderCompactCard(sheetState(draft, { rules: [rcRule], smEnabled: false }));
+  assert.ok(card.includes('<span class="mt-tag">表情计数</span>'));
+  assert.ok(!card.includes("mt-banner-warn"));
+
+  const en = loadEnv("en").collieMsgTriggers.renderRuleSheet(sheetState(draft, { rules: [rcRule] }));
+  assert.ok(en.includes("Reaction count"));
+  assert.ok(en.includes("Minimum reactors"));
+});

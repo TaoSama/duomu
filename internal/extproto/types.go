@@ -42,6 +42,7 @@ const (
 	MSecretsSave     = "connector.secrets.save"
 	MSecretsDelete   = "connector.secrets.delete"
 	MChannelReceive  = "channel.receive"
+	MChannelReaction = "channel.reaction"
 	MDecisionRespond = "channel.decision.respond"
 	EChanged         = "connector.changed"
 	EDelivery        = "channel.delivery" // legacy notification
@@ -594,6 +595,46 @@ type ChannelSettings struct {
 	// Ignored: 来源策略 ignores this extension's requests, so none is taken
 	// and none may be marked as being worked on.
 	Ignored bool `json:"ignored,omitempty"`
+	// WatchReactions lists emoji keys watched by active reaction-count rules
+	// and the minimum count required to forward an event to the hub. Empty or
+	// omitted disables reaction event forwarding.
+	WatchReactions map[string]int `json:"watch_reactions,omitempty"`
+}
+
+// ReactionActor identifies one person who added a reaction.
+type ReactionActor struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
+}
+
+// ReactionEvent is one message's reaction snapshot pushed by an extension.
+type ReactionEvent struct {
+	ChatID       string          `json:"chat_id"`
+	Chat         string          `json:"chat,omitempty"`
+	ChatKind     string          `json:"chat_kind,omitempty"`
+	Muted        *bool           `json:"muted,omitempty"`
+	Folded       *bool           `json:"folded,omitempty"`
+	ChatTags     []string        `json:"chat_tags,omitempty"`
+	MessageID    string          `json:"message_id"`
+	Thread       string          `json:"thread,omitempty"`
+	RootID       string          `json:"root_id,omitempty"`
+	Sender       string          `json:"sender,omitempty"`
+	SenderName   string          `json:"sender_name,omitempty"`
+	MessageOwner bool            `json:"message_owner,omitempty"`
+	Preview      string          `json:"preview,omitempty"`
+	MessageAt    string          `json:"message_at,omitempty"`
+	At           string          `json:"at,omitempty"`
+	Key          string          `json:"key"`
+	Count        int             `json:"count"`
+	Mine         bool            `json:"mine,omitempty"`
+	ActorID      string          `json:"actor_id,omitempty"`
+	Reactors     []ReactionActor `json:"reactors,omitempty"`
+}
+
+// ChannelReaction is channel.reaction's params.
+type ChannelReaction struct {
+	Contribution string        `json:"contribution"`
+	Event        ReactionEvent `json:"event"`
 }
 
 // MChannelInterest tells the extension which chats wait for results.

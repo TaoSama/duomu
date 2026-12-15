@@ -85,7 +85,7 @@ func watchBatchExecutionPolicyChanged(cur, next *ExtWatchRule) bool {
 	return cur.Action != next.Action || cur.Target != next.Target ||
 		cur.TargetThread != next.TargetThread || cur.Once != next.Once ||
 		cur.IncludeSelf != next.IncludeSelf || !reflect.DeepEqual(cur.Filter, next.Filter) ||
-		!reflect.DeepEqual(cur.Semantic, next.Semantic) || !reflect.DeepEqual(watchBatchPolicyOf(cur), watchBatchPolicyOf(next))
+		!sameJSON(cur.Semantic, next.Semantic) || !reflect.DeepEqual(watchBatchPolicyOf(cur), watchBatchPolicyOf(next))
 }
 
 // watchBatchPolicyOf ignores the reply quota: changing a limit must not cancel

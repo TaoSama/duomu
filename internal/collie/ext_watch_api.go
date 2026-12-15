@@ -300,6 +300,12 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 		targetThread = mainThread
 	}
 
+	var notifySettings bool
+	defer func() {
+		if notifySettings {
+			sp.notifyWatchSettingsChanged()
+		}
+	}()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 
@@ -390,6 +396,7 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 	if linkedTimer != nil {
 		sp.st.Timers = append(sp.st.Timers, linkedTimer)
 	}
+	notifySettings = watchRuleUsesReactionCount(rule)
 	sp.changed()
 	var timerOut *Timer
 	if linkedTimer != nil {
@@ -446,12 +453,19 @@ func (sp *Super) listWatches(includeAll bool, channel, kind string) ([]*ExtWatch
 }
 
 func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err error) {
+	var notifySettings bool
+	defer func() {
+		if notifySettings {
+			sp.notifyWatchSettingsChanged()
+		}
+	}()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	idx, r := sp.watchByIDLocked(id)
 	if idx < 0 {
 		return "", false, nil
 	}
+	wasReactionCount := watchRuleUsesReactionCount(r)
 	linkedTimerID := r.LinkedTimerID
 	tx, err := sp.db.Begin()
 	if err != nil {
@@ -479,6 +493,7 @@ func (sp *Super) deleteWatch(id string) (deletedTimer string, found bool, err er
 		return "", true, err
 	}
 	sp.watches = append(sp.watches[:idx], sp.watches[idx+1:]...)
+	notifySettings = wasReactionCount
 	if linkedTimerID != "" {
 		if tidx, _ := sp.timerByIDLocked(linkedTimerID); tidx >= 0 {
 			sp.st.Timers = append(sp.st.Timers[:tidx], sp.st.Timers[tidx+1:]...)
@@ -509,6 +524,12 @@ type watchUpdateSpec struct {
 
 func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bool, error) {
 	now := sp.now()
+	var notifySettings bool
+	defer func() {
+		if notifySettings {
+			sp.notifyWatchSettingsChanged()
+		}
+	}()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	idx, cur := sp.watchByIDLocked(id)
@@ -639,6 +660,7 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 	if cancelReason != "" {
 		sp.watchBatchWake()
 	}
+	notifySettings = watchRuleUsesReactionCount(cur) || watchRuleUsesReactionCount(cp)
 	sp.watches[idx] = cp
 	sp.changed()
 	return cp.clone(), true, nil

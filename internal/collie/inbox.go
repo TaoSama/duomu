@@ -226,6 +226,84 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 	return nil
 }
 
+func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.ReactionEvent) error {
+	if react.ChatID == "" || react.MessageID == "" || react.Key == "" || react.Count <= 0 {
+		return extproto.Errorf(extproto.ErrInvalidParams, "a reaction event needs chat_id, message_id, key, and positive count")
+	}
+	if h.sp == nil {
+		return nil
+	}
+	at := parseAt(react.At)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	id := convID(r.man.ID, react.ChatID)
+	c, ok := h.store.conv(id)
+	if !ok {
+		handler := r.man.Defaults.Handler
+		if handler != handlerAgent {
+			handler = handlerCollie
+		}
+		seed := InboxConv{
+			ID:      id,
+			Ext:     r.man.ID,
+			Chat:    react.ChatID,
+			Name:    react.Chat,
+			Kind:    react.ChatKind,
+			Handler: handler,
+			Tags:    slices.Clone(react.ChatTags),
+		}
+		if react.Muted != nil {
+			seed.Muted = *react.Muted
+		}
+		if react.Folded != nil {
+			seed.Folded = *react.Folded
+		}
+		c = h.store.ensureConv(seed)
+	}
+	evConv := c
+	if react.Chat != "" {
+		evConv.Name = react.Chat
+	}
+	if react.ChatKind != "" {
+		evConv.Kind = react.ChatKind
+	}
+	if react.Muted != nil {
+		evConv.Muted = *react.Muted
+	}
+	if react.Folded != nil {
+		evConv.Folded = *react.Folded
+	}
+	if len(react.ChatTags) > 0 {
+		evConv.Tags = slices.Clone(react.ChatTags)
+	}
+	in := incomingMsg{
+		Chat:       react.ChatID,
+		ChatName:   evConv.Name,
+		ChatKind:   evConv.Kind,
+		Muted:      &evConv.Muted,
+		Folded:     &evConv.Folded,
+		Tags:       evConv.Tags,
+		ID:         react.MessageID,
+		Sender:     react.Sender,
+		SenderName: react.SenderName,
+		Owner:      react.MessageOwner,
+		Topic:      react.Thread,
+		RootID:     react.RootID,
+		Text:       react.Preview,
+		Preview:    react.Preview,
+		At:         at,
+		Live:       true,
+	}
+	var larkReq *larkRequest
+	if r.man.ID == larkxID {
+		larkReq = newLarkRequest(evConv, in)
+	}
+	ev := buildIngressEvent(evConv, in, react.Thread, false, false, false, larkReq)
+	h.sp.dispatchReactionEvent(ev, react)
+	return nil
+}
+
 // fromYou: sent by the signed-in account or the person the bot is bound to.
 func (in incomingMsg) fromYou() bool { return in.Mine || in.Owner }
 
