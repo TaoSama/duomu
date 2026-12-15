@@ -530,11 +530,11 @@ func TestLaunchCleanupClosesFailedWorkerShell(t *testing.T) {
 	sp := newRouterTestSuper(t, f)
 	w := failedWorkerShell(t, f, sp, "exited-job", exitedAgentScreen)
 	pane := w.PaneID
-	if !w.launchCleanupPending() {
+	if !w.cleanupDue() {
 		t.Fatalf("failed worker holding a pane must be pending cleanup: %+v", w)
 	}
 	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
-	if f.panes[pane] != nil || w.PaneID != "" || w.WorkspaceID != "" || w.launchCleanupPending() {
+	if f.panes[pane] != nil || w.PaneID != "" || w.WorkspaceID != "" || w.cleanupDue() {
 		t.Fatalf("expected failed shell closed: w=%+v panes=%v", w, f.panes)
 	}
 }
@@ -546,7 +546,7 @@ func TestLaunchCleanupKeepsBusyFailedWorkerShellOnce(t *testing.T) {
 	pane := w.PaneID
 	f.panes[pane].foregroundPID = 200 // something still runs in the shell
 	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
-	if f.panes[pane] == nil || w.PaneID != pane || w.ShellCleanup != shellCleanupDone || w.launchCleanupPending() {
+	if f.panes[pane] == nil || w.PaneID != pane || w.ShellCleanup != shellCleanupDone || w.cleanupDue() {
 		t.Fatalf("expected busy pane kept once and no retry: w=%+v", w)
 	}
 	// The kept shell is visible, not hidden as a worker shell.
@@ -554,5 +554,98 @@ func TestLaunchCleanupKeepsBusyFailedWorkerShellOnce(t *testing.T) {
 		if sh.PaneID == pane && sh.WorkerShell {
 			t.Fatalf("kept failed worker shell must stay visible: %+v", sh)
 		}
+	}
+}
+
+// herdr reuses workspace IDs after a restart: a failed worker's stale pane ID
+// can point at a human's terminal that has run commands and sits at a prompt.
+// Only a workspace still labeled with the worker's name and holding one pane
+// is the worker's.
+func TestLeftoverCleanupNeverClosesReusedHumanTerminal(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := failedWorkerShell(t, f, sp, "old-job", "")
+	pane := w.PaneID
+	f.ws[w.WorkspaceID] = "human-work-terminal"
+	f.panes[pane].screen = "➜  repo echo 'my important human terminal work'\nmy important human terminal work\n➜  repo "
+
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] == nil {
+		t.Fatal("reused human terminal was closed by leftover cleanup")
+	}
+	if w.ShellCleanup != shellCleanupDone || w.cleanupDue() {
+		t.Fatalf("expected one attempt kept as done: %+v", w)
+	}
+	if err := sp.s.stopWorker(context.Background(), w.Name); !isWorkerPaneInUse(err) || f.panes[pane] == nil {
+		t.Fatalf("explicit stop must keep a reused human terminal: err=%v", err)
+	}
+}
+
+// A transient herdr error is retried on the next tick; only a pane proven in
+// use is given up on.
+func TestLeftoverCleanupRetriesTransientErrors(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := failedWorkerShell(t, f, sp, "flaky-job", exitedAgentScreen)
+	pane := w.PaneID
+	f.processInfoError = &HerdrError{Code: "timeout", Message: "pane.process_info: i/o timeout"}
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] == nil || w.ShellCleanup != "" || !w.cleanupDue() {
+		t.Fatalf("transient error must keep cleanup pending: %+v", w)
+	}
+	f.processInfoError = nil
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] != nil || w.PaneID != "" || w.cleanupDue() {
+		t.Fatalf("expected leftover closed on the next tick: %+v", w)
+	}
+}
+
+// A worker that reported and then lost its CLI (/exit, crash, OOM) ends as
+// gone with its shell still open. That shell is closed; a gone worker whose
+// pane is no longer listed keeps its pane ID for a herdr restore.
+func TestLeftoverCleanupClosesGoneWorkerShell(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := failedWorkerShell(t, f, sp, "reported-job", exitedAgentScreen)
+	w.Status, w.ReportAt = "gone", time.Now()
+	pane := w.PaneID
+	stale := &Worker{Name: "stale-job", Kind: "claude", Status: "gone", Ended: true, PaneID: "wGone:p1", WorkspaceID: "wGone"}
+	sp.st.Workers[stale.Name] = stale
+
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] != nil || w.PaneID != "" || w.cleanupDue() {
+		t.Fatalf("expected gone worker's shell closed: %+v", w)
+	}
+	if stale.PaneID != "wGone:p1" || stale.ShellCleanup != shellCleanupDone || stale.cleanupDue() {
+		t.Fatalf("absent pane: keep ID for restore and stop checking: %+v", stale)
+	}
+}
+
+// A gone worker whose agent is listed again is left to the tick to revive.
+func TestLeftoverCleanupSkipsGoneWorkerWithAgent(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := &Worker{Name: "back-job", Kind: "claude", Status: "gone", Ended: true, WorkspaceID: "wBack", CreatedAt: time.Now()}
+	w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, "claude", sp.s.home)
+	sp.st.Workers[w.Name] = w
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[w.PaneID] == nil || w.ShellCleanup != "" {
+		t.Fatalf("a listed agent must not be closed or marked: %+v", w)
+	}
+}
+
+// A launch that failed on a login page left an agent that never got its
+// name; it sits in the worker's own workspace and is closed.
+func TestLeftoverCleanupClosesUnnamedLoginAgent(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := &Worker{Name: "login-job", Kind: "claude", Status: "failed", Ended: true, WorkspaceID: "wLogin", CreatedAt: time.Now()}
+	w.PaneID = f.add(w.WorkspaceID, w.Name, "", "claude", sp.s.home)
+	f.panes[w.PaneID].screen = "Not logged in · Please run /login"
+	sp.st.Workers[w.Name] = w
+	pane := w.PaneID
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if f.panes[pane] != nil || w.PaneID != "" {
+		t.Fatalf("expected unnamed login agent closed: %+v", w)
 	}
 }
