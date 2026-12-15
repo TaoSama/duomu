@@ -23,7 +23,7 @@ function sha256File(filePath) {
 function cleanBaseEnv(extra) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (k.startsWith('COLLIE_DARWIN_CODESIGN_')) continue;
+    if (k.startsWith('COLLIE_DARWIN_CODESIGN_') || k.startsWith('DUOMU_DARWIN_CODESIGN_')) continue;
     env[k] = v;
   }
   return { ...env, ...extra };
@@ -398,9 +398,9 @@ test('release.sh --dry signs darwin assets in isolated HOME with single-command 
 
   const signCalls = calls.filter((l) => l.startsWith('codesign ') && l.includes('--force '));
   assert.equal(signCalls.length, 2);
-  assert.match(signCalls[0], new RegExp(`--sign ${DEFAULT_LEAF_SHA1} --identifier io\\.github\\.taosama\\.collie dist/collie-darwin-amd64$`));
-  assert.match(signCalls[1], new RegExp(`--sign ${DEFAULT_LEAF_SHA1} --identifier io\\.github\\.taosama\\.collie dist/collie-darwin-arm64$`));
-  assert.equal(calls.some((l) => l.includes('codesign') && l.includes('collie-linux-')), false);
+  assert.match(signCalls[0], new RegExp(`--sign ${DEFAULT_LEAF_SHA1} --identifier io\\.github\\.taosama\\.collie dist/duomu-darwin-amd64$`));
+  assert.match(signCalls[1], new RegExp(`--sign ${DEFAULT_LEAF_SHA1} --identifier io\\.github\\.taosama\\.collie dist/duomu-darwin-arm64$`));
+  assert.equal(calls.some((l) => l.includes('codesign') && l.includes('-linux-')), false);
 
   const secStdin = fs.readFileSync(fx.secStdinLog, 'utf8');
   assert.match(secStdin, /^create-keychain -p "0123456789abcdef0123456789abcdef" /m);
@@ -408,10 +408,13 @@ test('release.sh --dry signs darwin assets in isolated HOME with single-command 
 
   assert.deepEqual(fs.readdirSync(fx.tmpDir), []);
 
-  const darwinArm = path.join(fx.repo, 'dist/collie-darwin-arm64');
+  const darwinArm = path.join(fx.repo, 'dist/duomu-darwin-arm64');
+  const legacyDarwinArm = path.join(fx.repo, 'dist/collie-darwin-arm64');
   assert.match(fs.readFileSync(darwinArm, 'utf8'), new RegExp(`signed:io\\.github\\.taosama\\.collie:${DEFAULT_LEAF_SHA1}`));
+  assert.deepEqual(fs.readFileSync(legacyDarwinArm), fs.readFileSync(darwinArm));
   const checksums = fs.readFileSync(path.join(fx.repo, 'dist/checksums.txt'), 'utf8');
-  assert.match(checksums, new RegExp(`${sha256File(darwinArm)}  collie-darwin-arm64`));
+  assert.match(checksums, new RegExp(`${sha256File(darwinArm)}  duomu-darwin-arm64`));
+  assert.match(checksums, new RegExp(`${sha256File(legacyDarwinArm)}  collie-darwin-arm64`));
 });
 
 test('sh -x and bash --posix -x never leak passwords (1Password or legacy env var)', (t) => {
@@ -692,8 +695,8 @@ test('release.sh respects explicit COLLIE_DARWIN_CODESIGN_* overrides and SKILL.
   fs.chmodSync(passFile, 0o600);
 
   const skillText = fs.readFileSync(deploySkillSrc, 'utf8');
-  const m = skillText.match(/^(COLLIE_DARWIN_CODESIGN_REQUIRED=1\s+sh scripts\/release\.sh "\$V" --dry)$/m);
-  assert.ok(m, 'SKILL.md must contain credential-agnostic COLLIE_DARWIN_CODESIGN_REQUIRED=1 release.sh --dry example');
+  const m = skillText.match(/^((?:DUOMU|COLLIE)_DARWIN_CODESIGN_REQUIRED=1\s+sh scripts\/release\.sh "\$V" --dry)$/m);
+  assert.ok(m, 'SKILL.md must contain credential-agnostic DUOMU_DARWIN_CODESIGN_REQUIRED=1 release.sh --dry example');
 
   const res = spawnSync('bash', ['-eu', '-c', `V=v2026.1207.1; ${m[1]}`], {
     cwd: fx.repo,

@@ -110,7 +110,7 @@ duomuApp.register(function* (shared) {
   async function migrateDraftText() {
     const session = await draftSession;
     if (session == null) return;
-    const prefix = "collie.draft.";
+    const prefix = "duomu.draft.";
     for (const name of Object.keys(localStorage)) {
       if (!name.startsWith(prefix)) continue;
       const oldKey = name.slice(prefix.length), key = draftStorage.draftKey(...JSON.parse(oldKey));

@@ -8,8 +8,11 @@ import { fileURLToPath } from "node:url";
 import { git, initRepo, makeCommit, makeTempRoot } from "./release-publish-harness.mjs";
 
 const entry = fileURLToPath(new URL("../release-ci.mjs", import.meta.url));
-const names = ["collie-darwin-amd64", "collie-darwin-arm64", "collie-linux-amd64",
-  "collie-linux-arm64", "LICENSE", "checksums.txt"];
+const names = [
+  "duomu-darwin-amd64", "duomu-darwin-arm64", "duomu-linux-amd64", "duomu-linux-arm64",
+  "collie-darwin-amd64", "collie-darwin-arm64", "collie-linux-amd64", "collie-linux-arm64",
+  "LICENSE", "checksums.txt",
+];
 const version = "v2026.0101.4";
 const asset = (name, index) => ({
   id: index + 1, name, size: name.length, state: "uploaded",
@@ -92,7 +95,7 @@ if (args[0] === "api" && args.includes("--include")) {
   save();
   if (state.loudUpload) console.log("x".repeat(2 * 1024 * 1024));
 } else if (args[0] === "release" && args[1] === "edit") {
-  if (args[2] !== state.item.tag_name || state.item.assets.length !== 6) fail("incomplete draft");
+  if (args[2] !== state.item.tag_name || state.item.assets.length !== 10) fail("incomplete draft");
   state.writes.push("publish:" + args[2]);
   state.item.draft = false;
   if (args.includes("--notes")) state.item.body = args[args.indexOf("--notes") + 1];
@@ -176,14 +179,14 @@ for (const [label, createFailure] of [["tag only", null], ["500 before draft", "
 for (const draft of [true, false]) {
   test(`publication repairs ${draft ? "draft" : "public"} assets and preserves matching bytes`, t => {
     const fx = fixture(t, { item: { tag_name: version, draft, assets: [
-      asset(names[0], 0), { ...asset(names[1], 1), state: "starter" }, asset(names.at(-1), 5),
+      asset(names[0], 0), { ...asset(names[1], 1), state: "starter" }, asset(names.at(-1), names.length - 1),
     ] } });
     assert.equal(fx.selected(), version);
     const result = fx.run("--publish", version, "--notes", "Install");
     assert.equal(result.status, 0, result.stderr);
     assert.equal(fx.selected(), "");
     assert.deepEqual(fx.state().writes, [
-      "delete:6", "delete:2", ...names.slice(1).map(name => "upload:" + name),
+      "delete:" + names.length, "delete:2", ...names.slice(1).map(name => "upload:" + name),
       ...(draft ? ["publish:" + version] : []),
     ]);
   });
@@ -218,7 +221,7 @@ test("publication repairs a complete release with a mismatched digest", t => {
   const result = fx.run("--publish", version, "--notes", "Install");
   assert.equal(result.status, 0, result.stderr);
   const repaired = fx.state();
-  assert.deepEqual(repaired.writes, ["delete:6", "delete:2", "upload:" + names[1], "upload:checksums.txt"]);
+  assert.deepEqual(repaired.writes, ["delete:" + names.length, "delete:2", "upload:" + names[1], "upload:checksums.txt"]);
   for (const [index, name] of names.entries()) {
     assert.equal(repaired.item.assets.find(row => row.name === name).digest, asset(name, index).digest);
   }

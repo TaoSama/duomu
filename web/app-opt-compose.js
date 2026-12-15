@@ -4,8 +4,8 @@ duomuApp.register(function* (shared) {
     get optCompose() { return optCompose; },
   };
 
-  const STORAGE_KEY = "collie.optComposeDrafts.v1";
-  const QUOTES_STORAGE_KEY = "collie.optComposeQuotes.v1";
+  const STORAGE_KEY = "duomu.optComposeDrafts.v1";
+  const QUOTES_STORAGE_KEY = "duomu.optComposeQuotes.v1";
   const tx = (key, zh) => globalThis.DuomuI18n?.t(key) ?? zh;
   const txf = (key, zh, vars) => globalThis.DuomuI18n
     ? globalThis.DuomuI18n.t(key, vars, zh)

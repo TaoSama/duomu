@@ -56,7 +56,7 @@ duomuApp.register(function* (shared) {
   const left = (p) => { const s = Math.max(0, Math.round((p.expires - Date.now()) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 
   // A newer release: the footer says so, the devices page says where and how.
-  const INSTALL = "curl -fsSL https://collie.taoai.site/install.sh | sh -s --";
+  const INSTALL = "curl -fsSL https://duomu.taoai.site/install.sh | sh -s --";
   // cmpVer orders dotted version numbers: <0, 0 or >0.
   const cmpVer = (x, y) => {
     const a = String(x).split(".").map(Number), b = String(y).split(".").map(Number);

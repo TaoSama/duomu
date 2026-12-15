@@ -29,18 +29,28 @@ if name == "sleep":
 elif name == "uname":
     print("x86_64")
 elif name == "readlink":
-    print(Path("bin/collie").resolve())
+    print(Path("bin/duomu").resolve())
 elif name == "systemctl":
     if "show" in args:
-        print(state["pid"])
+        svc = args[2] if len(args) > 2 else ""
+        if svc == state.get("service", "duomu-hub"):
+            print(state["pid"])
+        else:
+            print(0)
+    elif "cat" in args:
+        sys.exit(0 if state.get("migrating") else 1)
     else:
-        assert args == ["--user", "restart", "collie-hub"]
-        state["writes"].append("restart")
+        svc = state.get("service", "duomu-hub")
+        assert args == ["--user", "restart", svc], f"unexpected systemctl args: {args}"
+        state["writes"].append("restart:" + svc)
         save()
         if state["fail_restart"] and len(state["writes"]) == 1:
             sys.exit(1)
         state["pid"] += 1
-        state["machines"][0]["version"] = os.popen("./bin/collie version").read().strip().split()[-1]
+        state["machines"][0]["version"] = os.popen("./bin/duomu version").read().strip().split()[-1]
+        if state.get("migrating"):
+            state["service"] = "duomu-hub"
+            state["migrating"] = False
         save()
 elif name == "curl":
     url = urlsplit(args[-1] if "-o" not in args else args[args.index("-o")-1])
@@ -94,18 +104,19 @@ class DeployTest(unittest.TestCase):
             mock = self.path / "fake" / name
             mock.write_text(MOCK)
             mock.chmod(0o755)
-        for name, version in (("bin/collie", OLD), ("collie-linux-amd64", NEW)):
+        for name, version in (("bin/duomu", OLD), ("duomu-linux-amd64", NEW)):
             binary = self.path / name
-            binary.write_text(f'#!/bin/sh\nprintf "collie {version}\\n"\n')
+            binary.write_text(f'#!/bin/sh\nprintf "duomu {version}\\n"\n')
             binary.chmod(0o755)
         (self.path / "install.sh").write_text(
-            '#!/bin/sh\nset -eu\ncp "$COLLIE_BINARY" "$COLLIE_BIN_DIR/collie"\n'
+            '#!/bin/sh\nset -eu\ncp "$DUOMU_BINARY" "$DUOMU_BIN_DIR/duomu"\n'
         )
         digest = hashlib.sha256(b"asset /app.js").hexdigest()
         (self.path / "static.sha256").write_text(f"{digest}  app.js\n")
         self.statefile = self.path / "state.json"
         self.state = {
             "pid": 123, "target": NEW, "writes": [], "fail_restart": False,
+            "service": "duomu-hub", "migrating": False,
             "router_status": "idle", "reconnect": 0, "waits": 0,
             "machines": [
                 {"id": name, "local": name == "hub", "online": True, "version": OLD}
@@ -115,7 +126,7 @@ class DeployTest(unittest.TestCase):
 
     def deploy(self, dry_run=False):
         self.statefile.write_text(json.dumps(self.state))
-        env = dict(os.environ, COLLIE_HOME=str(self.path / "home"),
+        env = dict(os.environ, DUOMU_HOME=str(self.path / "home"),
                    PATH=str(self.path / "fake") + os.pathsep + os.environ["PATH"])
         result = subprocess.run(
             ["bash", str(ROOT / "scripts/deploy-hub.sh"), NEW, "127.0.0.1:17789",
@@ -139,12 +150,21 @@ class DeployTest(unittest.TestCase):
     def test_restart_once_then_update_router_last_and_resume(self):
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.state["writes"], ["restart", "worker", "router"])
+        self.assertEqual(self.state["writes"], ["restart:duomu-hub", "worker", "router"])
         self.assertIn("checking reconnect", result.stderr)
         self.assertEqual(self.state["waits"], 2)
         self.assertIn("deployment verified", result.stdout)
         self.assertEqual(self.deploy().returncode, 0)
-        self.assertEqual(self.state["writes"], ["restart", "worker", "router"])
+        self.assertEqual(self.state["writes"], ["restart:duomu-hub", "worker", "router"])
+
+    def test_legacy_collie_hub_transitions_to_duomu_hub(self):
+        self.state["service"] = "collie-hub"
+        self.state["migrating"] = True
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state["writes"], ["restart:collie-hub", "worker", "router"])
+        self.assertEqual(self.state["service"], "duomu-hub")
+        self.assertIn("(duomu-hub)", result.stdout)
 
     def test_offline_node_blocks_before_mutation(self):
         self.state["machines"][1]["online"] = False
@@ -156,7 +176,7 @@ class DeployTest(unittest.TestCase):
         result = self.deploy()
         self.assertEqual(result.returncode, 30, result.stderr)
         self.assertIn("restored the previous binary", result.stderr)
-        self.assertEqual(self.state["writes"], ["restart", "restart"])
+        self.assertEqual(self.state["writes"], ["restart:duomu-hub", "restart:duomu-hub"])
         self.assertEqual(self.state["machines"][0]["version"], OLD)
 
 

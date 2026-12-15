@@ -218,7 +218,7 @@ duomuApp.register(function* (shared) {
     shared.inboxDetail = shared.inboxPreview = null;
     if (!("caches" in window)) return;
     try {
-      for (const k of await caches.keys()) if (all ? k.startsWith("collie-") : k === shared.IMG_CACHE) await caches.delete(k);
+      for (const k of await caches.keys()) if (all ? (k.startsWith("duomu-") || k.startsWith("collie-")) : (k === shared.IMG_CACHE || k === "collie-img")) await caches.delete(k);
     } catch (err) { console.warn("clearing the app cache:", err); }
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) saveSnap(); });

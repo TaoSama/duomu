@@ -455,7 +455,7 @@ test("release.sh --publish embeds bilingual marker copy before install notes", (
   assert.ok(notes.indexOf("<!-- duomu-release:zh -->") < notes.indexOf("## 新功能"));
   assert.ok(notes.indexOf("## 新功能") < notes.indexOf("## 修复"));
   assert.ok(notes.indexOf("<!-- duomu-release:en -->") < notes.indexOf("## New features"));
-  assert.ok(notes.indexOf("<!-- duomu-release:end -->") < notes.indexOf("https://collie.taoai.site/install.sh"));
+  assert.ok(notes.indexOf("<!-- duomu-release:end -->") < notes.indexOf("https://duomu.taoai.site/install.sh"));
   assert.match(notes, /shell feature two/);
   assert.match(notes, /shell fix two/);
   assert.doesNotMatch(notes, /shell feature one/);

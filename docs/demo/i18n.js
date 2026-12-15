@@ -3,7 +3,8 @@
 (() => {
   "use strict";
 
-  const STORAGE_KEY = "collie.lang";
+  const STORAGE_KEY = "duomu.lang";
+  const LEGACY_STORAGE_KEY = "collie.lang";
   const VALID_PREFS = new Set(["auto", "zh", "en"]);
   const ZH_LOCALE_RE = /^zh(?:[-_]|$)/i;
 
@@ -45,7 +46,17 @@
 
   function readPref() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      let raw = localStorage.getItem(STORAGE_KEY);
+      if (raw == null || raw === "") {
+        const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+        if (legacy != null && legacy !== "") {
+          raw = legacy;
+          try {
+            localStorage.setItem(STORAGE_KEY, legacy);
+            localStorage.removeItem(LEGACY_STORAGE_KEY);
+          } catch {}
+        }
+      }
       if (raw == null || raw === "") return "auto";
       try {
         return normalizePref(JSON.parse(raw));

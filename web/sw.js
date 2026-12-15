@@ -9,7 +9,8 @@
 importScripts("/share-storage.js");
 const BUILD = "__BUILD__";
 const SHELL = ["__SHELL__"];
-const PREFIX = "collie-shell-";
+const PREFIX = "duomu-shell-";
+const LEGACY_PREFIX = "collie-shell-";
 const CACHE = PREFIX + BUILD;
 const MANIFEST = "/manifest.webmanifest";
 const VERSIONED_ICONS = ["/icon.svg", "/icon-dark.svg", "/icon-512.png"];
@@ -25,7 +26,7 @@ self.addEventListener("install", (e) => {
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys()
-    .then((ks) => Promise.all(ks.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
+    .then((ks) => Promise.all(ks.filter((k) => (k.startsWith(PREFIX) || k.startsWith(LEGACY_PREFIX)) && k !== CACHE).map((k) => caches.delete(k))))
     .then(() => self.clients.claim()));
 });
 

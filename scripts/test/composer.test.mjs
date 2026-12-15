@@ -157,7 +157,7 @@ function composer({
   return {
     input, box, form, quoteUI, messages, toastActions, writes, disk,
     loaded: form._selectDraft().loading,
-    change(key) { windowEvents.emit("storage", { key: "collie.compose-change", newValue: JSON.stringify({ key }) }); },
+    change(key) { windowEvents.emit("storage", { key: "duomu.compose-change", newValue: JSON.stringify({ key }) }); },
     open(id, node) { pane = id; machine = node; return form._selectDraft().loading; },
     add(f) { input.emit("paste", { clipboardData: { files: [f] } }); },
     camera() { attach.emit("click"); menu.camera(); return photo; },

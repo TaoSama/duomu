@@ -94,7 +94,16 @@
       const root = document.documentElement;
       let t, s, x, l;
       try {
-        const g = (k) => JSON.parse(localStorage.getItem("collie." + k) || "null");
+        for (const st of [localStorage, sessionStorage]) {
+          if (!st) continue;
+          for (const k of Object.keys(st)) {
+            if (!k.startsWith("collie.")) continue;
+            const nk = "duomu." + k.slice(7);
+            if (st.getItem(nk) === null) st.setItem(nk, st.getItem(k));
+            st.removeItem(k);
+          }
+        }
+        const g = (k) => JSON.parse(localStorage.getItem("duomu." + k) || "null");
         t = g("theme"); s = g("skin"); x = g("text"); l = g("lang");
       } catch { /* storage blocked or unreadable: keep the defaults */ }
       {

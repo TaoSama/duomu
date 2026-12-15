@@ -6,7 +6,7 @@
     : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const { esc } = duomuMarkdown;
   const { headingOf, matchHTML, validSelection } = duomuHTMLSelection;
-  const CHANNEL = "collie-file-quotes";
+  const CHANNEL = "duomu-file-quotes";
 
   const lineLabel = (a, b) => a === b ? tx("qt.lineSingle", "第 {a} 行", { a }) : tx("qt.lineRange", "第 {a}–{b} 行", { a, b });
   // A Feishu document is quoted by its section; a Feishu sheet by its rows.

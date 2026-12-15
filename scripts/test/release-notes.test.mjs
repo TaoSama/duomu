@@ -283,7 +283,7 @@ test("release.sh statically resolves previous tag before tagging and feeds gh no
   assert.ok(verifyAt > finalCleanAt, "asset verification must follow slow copy generation");
   assert.ok(verifyAt < script.indexOf("git tag -a"), "the exact upload set is verified before tagging");
   assert.match(script, /--notes "\$release_notes"/);
-  assert.match(src, /https:\/\/collie\.taoai\.site\/install\.sh/);
+  assert.match(src, /https:\/\/duomu\.taoai\.site\/install\.sh/);
   // Generator failures must abort the release, not degrade into an empty summary.
   assert.match(src, /\|\| fail "failed to resolve the previous date release tag/);
   assert.match(src, /\|\| fail "failed to generate bilingual release copy/);
@@ -311,7 +311,7 @@ test("release.sh --publish composes summary before install notes via the real ge
   const notes = args[notesIndex + 1];
 
   assert.ok(notes.indexOf("## 新功能") < notes.indexOf("## 修复"));
-  assert.ok(notes.indexOf("## 修复") < notes.indexOf("https://collie.taoai.site/install.sh"));
+  assert.ok(notes.indexOf("## 修复") < notes.indexOf("https://duomu.taoai.site/install.sh"));
   assert.match(notes, /shell feature two/);
   assert.match(notes, /shell fix two/);
   assert.doesNotMatch(notes, /shell feature one/);

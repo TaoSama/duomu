@@ -13,7 +13,7 @@ const I18N_FILES = [
 ];
 
 function createEnv(lang = "zh") {
-  const store = new Map([["collie.lang", JSON.stringify(lang)]]);
+  const store = new Map([["duomu.lang", JSON.stringify(lang)]]);
   const doc = {
     documentElement: { lang: lang === "en" ? "en" : "zh-CN", dataset: {} },
     body: {},
@@ -52,7 +52,7 @@ function createEnv(lang = "zh") {
 }
 
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const larkxManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "extensions/larkx/collie-extension.json"), "utf8"));
+const larkxManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "extensions/larkx/duomu-extension.json"), "utf8"));
 
 function extResp(config) {
   return {

@@ -216,7 +216,7 @@ test("reply X handler stops before option sending and preserves the caller scope
 test("dismissed timestamp hydration accepts legacy ack strings and reply records only", () => {
   const start = app.indexOf("  const DISMISSED_AT_KEY");
   const end = app.indexOf("  const settledTrayOpen", start);
-  const storage = new Map([["collie.settledAckAt.v1", JSON.stringify({
+  const storage = new Map([["duomu.settledAckAt.v1", JSON.stringify({
     old: "2026-12-10T23:00:00Z",
     ignored: { at: "2026-12-10T23:34:00Z", kind: "reply" },
     unrelated: { at: "2026-12-10T23:35:00Z", kind: "other" },
@@ -235,6 +235,6 @@ test("dismissed timestamp hydration accepts legacy ack strings and reply records
   assert.equal(dismissedAt.has("unrelated"), false);
   dismissedAt.delete("old");
   persistDismissedAt();
-  const saved = JSON.parse(storage.get("collie.settledAckAt.v1"));
+  const saved = JSON.parse(storage.get("duomu.settledAckAt.v1"));
   assert.deepEqual(saved, { ignored: { at: "2026-12-10T23:34:00Z", kind: "reply" } });
 });

@@ -140,16 +140,20 @@ exit 9
   assert.match(missingPub.stderr, /dist\/LICENSE is missing or does not match LICENSE/);
   assert.equal(fs.existsSync(ghLog), false, 'gh must not run when dist/LICENSE is missing');
 
-  // 3. Restored dist/LICENSE passes --publish and uploads all 4 binaries + LICENSE + checksums.txt.
+  // 3. Restored dist/LICENSE passes --publish and uploads all 8 binaries (4 duomu-* + 4 collie-*) + LICENSE + checksums.txt.
   fs.copyFileSync(rootLicenseSrc, path.join(repo, 'dist/LICENSE'));
   const okPub = spawnSync('sh', ['scripts/release.sh', 'v2026.1208.15', '--publish'], { cwd: repo, env, encoding: 'utf8' });
   assert.equal(okPub.status, 0, okPub.stderr);
   assert.equal(fs.existsSync(ghLog), true, 'gh release create must be invoked');
   const ghArgs = fs.readFileSync(ghLog, 'utf8').trimEnd().split('\n');
-  assert.deepEqual(ghArgs.slice(0, 13), [
+  assert.deepEqual(ghArgs.slice(0, 17), [
     'release',
     'create',
     'v2026.1208.15',
+    'duomu-darwin-amd64',
+    'duomu-darwin-arm64',
+    'duomu-linux-amd64',
+    'duomu-linux-arm64',
     'collie-darwin-amd64',
     'collie-darwin-arm64',
     'collie-linux-amd64',
@@ -161,7 +165,7 @@ exit 9
     '--verify-tag',
     '--title',
   ]);
-  assert.equal(ghArgs[13], 'Duomu v2026.1208.15');
-  assert.equal(ghArgs[14], '--notes');
-  assert.match(ghArgs[15], /https:\/\/collie\.taoai\.site\/install\.sh/);
+  assert.equal(ghArgs[17], 'Duomu v2026.1208.15');
+  assert.equal(ghArgs[18], '--notes');
+  assert.match(ghArgs[19], /https:\/\/duomu\.taoai\.site\/install\.sh/);
 });

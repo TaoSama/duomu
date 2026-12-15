@@ -184,7 +184,7 @@ duomuApp.register(function* (shared) {
           credentials: "same-origin",
           signal: ctrl.signal,
         });
-        (0, shared.noteBuild)(res.headers.get("X-Collie-Web"));
+        (0, shared.noteBuild)(res.headers.get("X-Duomu-Web") || res.headers.get("X-Collie-Web"));
         if (res.status === 401) { (0, shared.showLogin)(); return; }
         if (!res.ok) throw new Error(res.statusText);
         const data = await res.json();

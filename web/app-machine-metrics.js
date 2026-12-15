@@ -29,7 +29,7 @@ duomuApp.register(function* (shared) {
   // Only the samples after the last one held are asked for again.
   const SYS_SPAN = 3600; // seconds a card draws
   const SYS_ASK_MS = 8000; // a computer slower than this keeps its last report
-  const SUMMARY_CACHE_KEY = "collie.metricsSummary.v1";
+  const SUMMARY_CACHE_KEY = "duomu.metricsSummary.v1";
   const sysm = new Map(); // machine id ("" for the hub's own) → { r, samples, key, html, blackboxCount, lastSampleAt }
   const mcOpen = new Set(); // cards with their details open
   let sysmAt = 0, lastDevices = null, summaryRequest = null, summarySupported = true;

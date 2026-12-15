@@ -17,7 +17,7 @@ duomuApp.register(function* (shared) {
   const HDR_STATUS_EVERY_MS = 60e3;
   const HDR_HOVER_OPEN_MS = 150;
   const HDR_HOVER_CLOSE_MS = 180;
-  const hdrStatusChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("collie-header-status") : null;
+  const hdrStatusChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("duomu-header-status") : null;
   const hdrStatus = {
     slots: [], slotSavedAt: new Map(), openId: "", pinnedId: "",
     secState: {}, expandedFolds: {}, loading: false, acting: false,
@@ -107,8 +107,8 @@ duomuApp.register(function* (shared) {
   if (typeof addEventListener === "function") {
     addEventListener("storage", (ev) => {
       if (!ev || ev.key === null
-        || ev.key === "collie." + shared.hsCache.AUTH_GEN_KEY
-        || ev.key.startsWith("collie." + shared.hsCache.AUTH_PENDING_PREFIX)) clearHeaderStatusLocal();
+        || ev.key === "duomu." + shared.hsCache.AUTH_GEN_KEY
+        || ev.key.startsWith("duomu." + shared.hsCache.AUTH_PENDING_PREFIX)) clearHeaderStatusLocal();
     });
   }
   let hsIdx = -1, hsShut = -1;

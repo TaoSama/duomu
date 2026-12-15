@@ -64,7 +64,7 @@ duomuApp.register(function* (shared) {
   }
   darkMQ.addEventListener("change", applyLook);
   addEventListener("storage", (ev) => {
-    if (!ev.key || ["collie.theme", "collie.skin", "collie.text"].includes(ev.key)) applyLook();
+    if (!ev.key || ["duomu.theme", "duomu.skin", "duomu.text"].includes(ev.key)) applyLook();
   });
   applyLook();
 

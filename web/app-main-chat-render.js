@@ -236,7 +236,7 @@ duomuApp.register(function* (shared) {
   document.fonts?.ready.then(syncCrewOverflow);
   shared.touchMQ?.addEventListener?.("change", syncCrewStripVisibility);
   addEventListener("storage", (ev) => {
-    if (!ev.key || ev.key === "collie.crewStrip.desktop" || ev.key === "collie.crewStrip.mobile") {
+    if (!ev.key || ev.key === "duomu.crewStrip.desktop" || ev.key === "duomu.crewStrip.mobile") {
       syncCrewStripVisibility();
     }
   });

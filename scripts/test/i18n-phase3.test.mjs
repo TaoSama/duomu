@@ -24,7 +24,7 @@ const I18N_FILES = [
 ];
 
 function createEnv(lang = "zh") {
-  const store = new Map([["collie.lang", JSON.stringify(lang)]]);
+  const store = new Map([["duomu.lang", JSON.stringify(lang)]]);
   const storage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
     setItem: (k, v) => store.set(k, String(v)),
@@ -69,7 +69,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 
 test("Phase 3: extension manifest & label localizers switch live without mutating input", () => {
   const { I } = createEnv("zh");
-  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, "extensions/larkx/collie-extension.json"), "utf8"));
+  const raw = JSON.parse(fs.readFileSync(path.join(ROOT, "extensions/larkx/duomu-extension.json"), "utf8"));
   const before = JSON.stringify(raw);
 
   assert.equal(I.localizeExtManifest(raw).name, raw.name);
@@ -105,7 +105,7 @@ test("Phase 3: extensions list, detail, markets, and Lark bot settings render zh
   ctx.duomuInboxLark.init(esc);
   ctx.duomuExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
 
-  const usageManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "extensions/usage/collie-extension.json"), "utf8"));
+  const usageManifest = JSON.parse(fs.readFileSync(path.join(ROOT, "extensions/usage/duomu-extension.json"), "utf8"));
   const extResp = {
     trigger: "/ai",
     default_trigger: "/ai",

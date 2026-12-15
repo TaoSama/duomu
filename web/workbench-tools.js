@@ -15,7 +15,7 @@
     return options.filter(([, at]) => at > now.getTime());
   }
 
-  const askStorageKey = "collie.workbench.asks";
+  const askStorageKey = "duomu.workbench.asks";
   const answerWait = 90_000;
   const deliveryLabel = (s) => ({
     queued: tx("wb.askQueued", "已排队，等待 Duomu 回答…"),

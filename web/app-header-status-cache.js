@@ -9,7 +9,8 @@ duomuApp.register(function* (shared) {
   const HS_CACHE_PREFIX = "header-status-cache.";
   const HS_AUTH_GEN_KEY = "header-status-auth-gen";
   const HS_AUTH_PENDING_PREFIX = "header-status-auth-pending.";
-  const HS_CACHE_LOCK_NAME = "collie-header-status-cache";
+  const HS_CACHE_LOCK_NAME = "duomu-header-status-cache";
+  const HS_STORAGE_PREFIX = "duomu.";
   const HS_CACHE_TTL_MS = 30 * 60e3;
   const HS_AUTH_SWITCH_TTL_MS = 5 * 60e3;
   const HS_MAX_FOLD_DEPTH = 4;
@@ -145,8 +146,8 @@ duomuApp.register(function* (shared) {
     if (typeof store?.keys === "function") return store.keys(HS_AUTH_PENDING_PREFIX);
     try {
       if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
-        const full = "collie." + HS_AUTH_PENDING_PREFIX;
-        return Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice(7));
+        const full = HS_STORAGE_PREFIX + HS_AUTH_PENDING_PREFIX;
+        return Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice(HS_STORAGE_PREFIX.length));
       }
     } catch {}
     return [];
@@ -240,9 +241,9 @@ duomuApp.register(function* (shared) {
       try {
         if (typeof localStorage !== "undefined" && typeof localStorage.length === "number") {
           scanned = true;
-          const full = "collie." + HS_CACHE_KEY;
+          const full = HS_STORAGE_PREFIX + HS_CACHE_KEY;
           for (const k of Object.keys(localStorage)) {
-            if (k.startsWith(full)) add(k.slice(7));
+            if (k.startsWith(full)) add(k.slice(HS_STORAGE_PREFIX.length));
           }
         }
       } catch {}
@@ -254,7 +255,7 @@ duomuApp.register(function* (shared) {
   function hsHasRawKey(store, key) {
     if (typeof store?.keys === "function") return store.keys(key).includes(key);
     try {
-      if (typeof localStorage !== "undefined") return localStorage.getItem("collie." + key) !== null;
+      if (typeof localStorage !== "undefined") return localStorage.getItem(HS_STORAGE_PREFIX + key) !== null;
     } catch {}
     return false;
   }

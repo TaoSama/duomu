@@ -81,7 +81,7 @@ duomuApp.register(function* (shared) {
   // without asking any computer. Files Duomu names itself (pictures saved from
   // a transcript, uploads) never change; any other path is asked again after
   // the kept copy shows. Signing out drops the cache with the other collie-*.
-  const IMG_CACHE = "collie-img", IMG_CACHE_MAX = 400, IMG_KEEP_MAX = 5 << 20, IMG_TRIM_EVERY = 20;
+  const IMG_CACHE = "duomu-img", IMG_CACHE_MAX = 400, IMG_KEEP_MAX = 5 << 20, IMG_TRIM_EVERY = 20;
   let imgPuts = IMG_TRIM_EVERY - 1; // trim on the first put, then every 20th
   const IMG_FIXED = /\/\.collie\/(?:images|uploads)\//;
   const imgKey = (p) => "/__img?p=" + encodeURIComponent(p);

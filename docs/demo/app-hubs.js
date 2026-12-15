@@ -63,7 +63,7 @@ duomuApp.register(function* (shared) {
       throw err;
     }
     if (!res.ok) globalThis.duomuFeedbackDiagnostics?.recordAPI(path, method, res.status, now() - started);
-    if (!r.hub) (0, shared.noteBuild)(res.headers.get("X-Collie-Web"));
+    if (!r.hub) (0, shared.noteBuild)(res.headers.get("X-Duomu-Web") || res.headers.get("X-Collie-Web"));
     let data = {};
     let badJSON = false;
     if (res.ok && opts.progress && res.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {

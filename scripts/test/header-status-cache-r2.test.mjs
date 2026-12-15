@@ -162,11 +162,11 @@ test("R2#3 Web Locks serialize prune and legacy migration against concurrent Tab
 
   let releaseGate;
   const gate = new Promise((r) => { releaseGate = r; });
-  const hold = locks.request("collie-header-status-cache", () => gate);
+  const hold = locks.request("duomu-header-status-cache", () => gate);
   const bWrite = tabB.exports.fetchHeaderStatus({ fresh: true });
   const aPrune = tabA.shared.hsCache.pruneExpiredStorage(tabA.shared.store, now);
   releaseGate();
-  await Promise.all([hold, bWrite, aPrune, locks.drain("collie-header-status-cache")]);
+  await Promise.all([hold, bWrite, aPrune, locks.drain("duomu-header-status-cache")]);
 
   assert.equal(hasCache(storageA), true, "Tab A prune must NOT delete Tab B fresh 86%");
   assert.equal(getCacheRaw(storageA).includes("86%"), true);
@@ -182,12 +182,12 @@ test("R2#3 Web Locks serialize prune and legacy migration against concurrent Tab
 
   let releaseGate2;
   const gate2 = new Promise((r) => { releaseGate2 = r; });
-  const hold2 = locks.request("collie-header-status-cache", () => gate2);
+  const hold2 = locks.request("duomu-header-status-cache", () => gate2);
   const bWrite2 = tabB2.exports.fetchHeaderStatus({ fresh: true });
   // Tab A cold-hydrates legacy 82% while Tab B's write is queued ahead on the lock.
   tabA2.exports.fetchHeaderStatus();
   releaseGate2();
-  await Promise.all([hold2, bWrite2, locks.drain("collie-header-status-cache")]);
+  await Promise.all([hold2, bWrite2, locks.drain("duomu-header-status-cache")]);
 
   const finalRaw = getCacheRaw(storageB);
   assert.equal(typeof finalRaw, "string");

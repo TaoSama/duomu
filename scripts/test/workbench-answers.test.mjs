@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const storageKey = "collie.workbench.asks";
+const storageKey = "duomu.workbench.asks";
 const settle = () => new Promise(setImmediate);
 
 function harness(api, storage = new Map()) {

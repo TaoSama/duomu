@@ -65,7 +65,7 @@ test("connection details keep their original status when incoming sync is reconn
 });
 
 test("extPage shows WeChat nickname and avatar controls beside it, and not on other extensions", () => {
-  const wechatManifest = JSON.parse(readFileSync(new URL("../../extensions/wechat/collie-extension.json", import.meta.url), "utf8"));
+  const wechatManifest = JSON.parse(readFileSync(new URL("../../extensions/wechat/duomu-extension.json", import.meta.url), "utf8"));
   assert.equal(wechatManifest.configuration.properties.conversation_name.title, "昵称");
 
   const base = {

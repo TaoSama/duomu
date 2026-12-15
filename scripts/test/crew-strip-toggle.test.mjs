@@ -149,10 +149,10 @@ function createRenderHarness({ mobile = false, touch = false, stored = {}, worke
   };
   const store = {
     get(k, d) {
-      try { const v = storage.getItem("collie." + k); return v == null ? d : JSON.parse(v); } catch { return d; }
+      try { const v = storage.getItem("duomu." + k); return v == null ? d : JSON.parse(v); } catch { return d; }
     },
-    set(k, v) { storage.setItem("collie." + k, JSON.stringify(v)); },
-    del(k) { storage.removeItem("collie." + k); },
+    set(k, v) { storage.setItem("duomu." + k, JSON.stringify(v)); },
+    del(k) { storage.removeItem("duomu." + k); },
   };
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const shared = {
@@ -333,12 +333,12 @@ test("crewStrip preference persists independently per device, prevents first-pai
   assert.equal(fresh.crewBox.hidden, false);
   assert.equal(fresh.crewBtn.getAttribute("aria-checked"), "true");
 
-  // Desktop toggle writes only collie.crewStrip.desktop
+  // Desktop toggle writes only duomu.crewStrip.desktop
   fresh.shared.toggleCrewStrip();
   assert.equal(fresh.crewBox.hidden, true);
   assert.equal(fresh.crewBtn.getAttribute("aria-checked"), "false");
-  assert.equal(fresh.storage.getItem("collie.crewStrip.desktop"), "false");
-  assert.equal(fresh.storage.getItem("collie.crewStrip.mobile"), null);
+  assert.equal(fresh.storage.getItem("duomu.crewStrip.desktop"), "false");
+  assert.equal(fresh.storage.getItem("duomu.crewStrip.mobile"), null);
 
   // Mobile endpoint remains shown even when desktop is hidden
   fresh.setMobile(true);
@@ -347,22 +347,22 @@ test("crewStrip preference persists independently per device, prevents first-pai
   assert.equal(fresh.crewBtn.getAttribute("aria-checked"), "true");
 
   // First-paint hidden state applies immediately during module init when stored false
-  const preHidden = createRenderHarness({ mobile: true, stored: { "collie.crewStrip.mobile": "false" } });
+  const preHidden = createRenderHarness({ mobile: true, stored: { "duomu.crewStrip.mobile": "false" } });
   assert.equal(preHidden.crewBox.hidden, true);
   assert.equal(preHidden.crewBtn.getAttribute("aria-checked"), "false");
 
   // Cross-tab storage sync ignores the other endpoint's key and reacts to own key & clear
-  preHidden.storage.setItem("collie.crewStrip.desktop", "false");
-  preHidden.fireStorage("collie.crewStrip.desktop");
+  preHidden.storage.setItem("duomu.crewStrip.desktop", "false");
+  preHidden.fireStorage("duomu.crewStrip.desktop");
   assert.equal(preHidden.crewBox.hidden, true);
 
-  preHidden.storage.setItem("collie.crewStrip.mobile", "true");
-  preHidden.fireStorage("collie.crewStrip.mobile");
+  preHidden.storage.setItem("duomu.crewStrip.mobile", "true");
+  preHidden.fireStorage("duomu.crewStrip.mobile");
   assert.equal(preHidden.crewBox.hidden, false);
   assert.equal(preHidden.crewBtn.getAttribute("aria-checked"), "true");
 
-  preHidden.storage.setItem("collie.crewStrip.mobile", "false");
-  preHidden.fireStorage("collie.crewStrip.mobile");
+  preHidden.storage.setItem("duomu.crewStrip.mobile", "false");
+  preHidden.fireStorage("duomu.crewStrip.mobile");
   assert.equal(preHidden.crewBox.hidden, true);
 
   preHidden.storage.clear();
@@ -371,7 +371,7 @@ test("crewStrip preference persists independently per device, prevents first-pai
   assert.equal(preHidden.crewBtn.getAttribute("aria-checked"), "true");
 
   // Hybrid device switching touchMQ updates visibility to match the active device class
-  const hybrid = createRenderHarness({ mobile: false, stored: { "collie.crewStrip.desktop": "true", "collie.crewStrip.mobile": "false" } });
+  const hybrid = createRenderHarness({ mobile: false, stored: { "duomu.crewStrip.desktop": "true", "duomu.crewStrip.mobile": "false" } });
   assert.equal(hybrid.crewBox.hidden, false);
   hybrid.setMobile(true);
   hybrid.touchMQ.fireChange(true);

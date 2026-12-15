@@ -63,7 +63,7 @@ const paneSource = section("  const store =", "  const DRAFT_CHANGE") +
 const noop = () => {};
 function paneContext(initial = {}, extra = {}) {
   const localStorage = {
-    ...Object.fromEntries(Object.entries(initial).map(([key, value]) => ["collie." + key, JSON.stringify(value)])),
+    ...Object.fromEntries(Object.entries(initial).map(([key, value]) => ["duomu." + key, JSON.stringify(value)])),
     getItem(key) { return this[key] ?? null; },
     setItem(key, value) { this[key] = value; },
     removeItem(key) { delete this[key]; },
@@ -89,7 +89,7 @@ test("pane modes survive reopening and the global default applies only to panes 
   assert.equal(run('store.set("mode2", "log"); curMode()'), "log");
   assert.equal(run('current = "A"; curMode()'), "screen");
   assert.equal(run('view = "auto"; current = null; setMode("chat"); curMode()'), "log");
-  assert.deepEqual(JSON.parse(ctx.localStorage["collie.paneModes"]), [["A", "screen"]]);
+  assert.deepEqual(JSON.parse(ctx.localStorage["duomu.paneModes"]), [["A", "screen"]]);
 });
 
 test("legacy pane overrides migrate to a bounded least-recently-used list", () => {
@@ -100,9 +100,9 @@ test("legacy pane overrides migrate to a bounded least-recently-used list", () =
   const run = (js) => vm.runInContext(js, ctx);
   assert.equal(run("curMode()"), "chat");
   assert.equal(run('current = "B"; curMode()'), "log");
-  assert.equal(Object.keys(ctx.localStorage).filter((key) => key.startsWith("collie.paneMode:")).length, 0);
+  assert.equal(Object.keys(ctx.localStorage).filter((key) => key.startsWith("duomu.paneMode:")).length, 0);
   run('for (let i = 0; i < 198; i++) rememberPaneMode("pane" + i, "chat"); rememberPaneMode("B"); rememberPaneMode("new", "log");');
-  const entries = JSON.parse(ctx.localStorage["collie.paneModes"]);
+  const entries = JSON.parse(ctx.localStorage["duomu.paneModes"]);
   assert.equal(entries.length, 200);
   assert.equal(entries.some(([pane]) => pane === "A"), false);
   assert.deepEqual(entries.slice(-2), [["B", "log"], ["new", "log"]]);
@@ -118,12 +118,12 @@ test("Feishu thread link opens only its target pane in chat", async () => {
     '  $("#auto-body").addEventListener("click", (e) => {'), ctx);
   const link = { hash: "#/p/one%3Apane%40node" };
   const target = { closest: (selector) => selector === "a" ? link : selector === "[data-lark-thread]" ? {} : null };
-  const modes = () => JSON.parse(ctx.localStorage["collie.paneModes"]);
+  const modes = () => JSON.parse(ctx.localStorage["duomu.paneModes"]);
   await click({ target, ctrlKey: true });
   assert.deepEqual(modes(), [["other", "log"]]);
   await click({ target });
   assert.deepEqual(modes(), [["other", "log"], ["one:pane@node", "chat"]]);
-  assert.equal(JSON.parse(ctx.localStorage["collie.mode2"]), "screen");
+  assert.equal(JSON.parse(ctx.localStorage["duomu.mode2"]), "screen");
 });
 
 test("back and forward restore the scroll snapshot for the destination pane mode", () => {

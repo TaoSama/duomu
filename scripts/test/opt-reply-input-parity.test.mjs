@@ -613,7 +613,7 @@ test("option reply quote snippets mount without unlinking, edit notes, persist a
   // Edit per-quote remark via .qd input listener -> persisted to sessionStorage.
   h.qdEl.dispatch("input", { target: { dataset: { id: "q-opt-1" }, value: "这一步先跳过" } });
   assert.equal(optDraft.quotes[0].note, "这一步先跳过");
-  assert.match(h.storageMap.get("collie.optComposeQuotes.v1") || "", /这一步先跳过/);
+  assert.match(h.storageMap.get("duomu.optComposeQuotes.v1") || "", /这一步先跳过/);
 
   // Switch to e2 -> e1 quotes hidden; switch back to e1 -> restored.
   h.shared.optCompose.link("e2", "main");
@@ -642,7 +642,7 @@ test("option reply quote snippets mount without unlinking, edit notes, persist a
   assert.equal(h2.sends[0].flags.answer, true);
   assert.equal(h2.sends[0].flags.pick, true);
   assert.match(h2.sends[0].resolved, /^\[引用 1\] 聊天消息 e0 · Duomu · \d{2}:\d{2}\n> 先走灰度和验包流程\n意见：这一步先跳过\n\n按这个结论推进\n\n附件：\n\/home\/u\/\.collie\/uploads\/proof\.png$/);
-  assert.equal(h2.storageMap.has("collie.optComposeQuotes.v1"), false);
+  assert.equal(h2.storageMap.has("duomu.optComposeQuotes.v1"), false);
 
   // Unlink on original harness -> normal composer quote is completely intact!
   h.shared.optCompose.unlink("close");

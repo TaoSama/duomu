@@ -217,7 +217,7 @@ test("language detection, auto/zh/en switching, persistence, interpolation, fall
   // Stored preference overrides system locale
   const storedEnv = createI18nEnv({
     language: "zh-CN",
-    stored: { "collie.lang": JSON.stringify("en") },
+    stored: { "duomu.lang": JSON.stringify("en") },
   });
   assert.equal(storedEnv.I.getPref(), "en");
   assert.equal(storedEnv.I.getLang(), "en");
@@ -228,7 +228,7 @@ test("language detection, auto/zh/en switching, persistence, interpolation, fall
   storedEnv.I.setLang("zh");
   assert.equal(storedEnv.I.getLang(), "zh");
   assert.equal(storedEnv.I.getPref(), "zh");
-  assert.equal(storedEnv.storage.getItem("collie.lang"), JSON.stringify("zh"));
+  assert.equal(storedEnv.storage.getItem("duomu.lang"), JSON.stringify("zh"));
   assert.equal(storedEnv.htmlEl.lang, "zh-CN");
   assert.deepEqual(events, [["zh", "zh"]]);
 

@@ -173,7 +173,7 @@ duomuApp.register(function* (shared) {
       }
     }
   }
-  const DISMISSED_AT_KEY = "collie.settledAckAt.v1";
+  const DISMISSED_AT_KEY = "duomu.settledAckAt.v1";
   const DISMISSED_AT_MAX = 200;
   function readDismissedTimes() {
     const records = new Map();

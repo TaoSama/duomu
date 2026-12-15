@@ -133,7 +133,7 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
     await (0, shared.dropSnap)(true);
     try {
-      for (const k of Object.keys(localStorage)) if (k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
+      for (const k of Object.keys(localStorage)) if (k.startsWith("duomu.draft.") || k.startsWith("duomu.aside.") || k === "duomu.metricsSummary.v1" || k.startsWith("collie.draft.") || k.startsWith("collie.aside.") || k === "collie.metricsSummary.v1") localStorage.removeItem(k);
     } catch (err) { console.warn("clearing draft text:", err); }
     shared.store.del("share-targets");
     shared.store.del("share-recent");

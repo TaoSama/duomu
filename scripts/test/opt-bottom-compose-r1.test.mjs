@@ -78,14 +78,14 @@ test("P0: dismissPending rejection preserves unsent option draft and only confir
   let failApi = true;
   const dismissedLocal = new Set();
   const drafts = new Map([["e33", "还没发的手写草稿"]]);
-  storage.set("collie.optComposeDrafts.v1", JSON.stringify({ e33: "还没发的手写草稿" }));
+  storage.set("duomu.optComposeDrafts.v1", JSON.stringify({ e33: "还没发的手写草稿" }));
 
   const optCompose = {
     unlinkIfEntry(id, reason) { calls.push(["unlinkIfEntry", id, reason]); },
     onCardSettled(id) {
       calls.push(["onCardSettled", id]);
       drafts.delete(id);
-      storage.delete("collie.optComposeDrafts.v1");
+      storage.delete("duomu.optComposeDrafts.v1");
     },
   };
   const shared = {
@@ -115,7 +115,7 @@ test("P0: dismissPending rejection preserves unsent option draft and only confir
   await dismissPending("e33");
   assert.equal(dismissedLocal.has("e33"), false);
   assert.equal(drafts.get("e33"), "还没发的手写草稿");
-  assert.ok(storage.has("collie.optComposeDrafts.v1"));
+  assert.ok(storage.has("duomu.optComposeDrafts.v1"));
   assert.deepEqual(calls.filter(([k]) => k === "onCardSettled"), []);
 
   // Confirmed dismiss clears draft + sessionStorage.
@@ -123,7 +123,7 @@ test("P0: dismissPending rejection preserves unsent option draft and only confir
   await dismissPending("e33");
   assert.equal(dismissedLocal.has("e33"), true);
   assert.equal(drafts.has("e33"), false);
-  assert.equal(storage.has("collie.optComposeDrafts.v1"), false);
+  assert.equal(storage.has("duomu.optComposeDrafts.v1"), false);
   assert.deepEqual(calls.filter(([k]) => k === "onCardSettled"), [["onCardSettled", "e33"]]);
 });
 
@@ -187,14 +187,14 @@ test("P0: optCompose.submit preserves draft in sessionStorage on unknown receipt
   input.dispatch("input");
   await shared.optCompose.submit("main");
   assert.equal(shared.optCompose.draftOf("e33"), "先保留三天，别删");
-  assert.match(storage.get("collie.optComposeDrafts.v1") || "", /先保留三天，别删/);
+  assert.match(storage.get("duomu.optComposeDrafts.v1") || "", /先保留三天，别删/);
 
   // Retry succeeds with "queued" -> now clears draft & sessionStorage.
   receiptState = "queued";
   shared.optCompose.link("e33", "main");
   await shared.optCompose.submit("main");
   assert.equal(shared.optCompose.draftOf("e33"), "");
-  assert.equal(storage.has("collie.optComposeDrafts.v1"), false);
+  assert.equal(storage.has("duomu.optComposeDrafts.v1"), false);
 });
 
 test("P1-1: real mousedown -> click on #super-thread [data-opt-write] preserves empty search bar AND open results panel across suspend/restore", async () => {

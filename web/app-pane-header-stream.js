@@ -235,20 +235,20 @@ duomuApp.register(function* (shared) {
     shared.store.set("paneModes", [...modes].slice(-PANE_MODE_LIMIT));
   }
   function migratePaneModes() {
-    const prefix = "collie.paneMode:";
+    const prefix = "duomu.paneMode:";
     try {
       const keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix));
       if (!keys.length) return;
       const old = new Map();
       for (const key of keys) {
-        const pane = key.slice(prefix.length), mode = shared.store.get(key.slice("collie.".length));
+        const pane = key.slice(prefix.length), mode = shared.store.get(key.slice("duomu.".length));
         if (pane && pane !== "null" && ["chat", "screen", "log"].includes(mode)) old.set(pane, mode);
       }
       for (const [pane, mode] of paneModes()) {
         old.delete(pane);
         old.set(pane, mode);
       }
-      localStorage.setItem("collie.paneModes", JSON.stringify([...old].slice(-PANE_MODE_LIMIT)));
+      localStorage.setItem("duomu.paneModes", JSON.stringify([...old].slice(-PANE_MODE_LIMIT)));
       for (const key of keys) localStorage.removeItem(key);
     } catch (err) { console.warn("migrating pane view preferences:", err); }
   }

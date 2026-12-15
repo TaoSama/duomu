@@ -65,23 +65,38 @@ duomuApp.register(function* (shared) {
   const tx = (key, zh, vars) => globalThis.DuomuI18n
     ? globalThis.DuomuI18n.t(key, vars, zh)
     : vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh;
+  const STORAGE_PREFIX = "duomu.";
+  const LEGACY_STORAGE_PREFIX = "collie.";
+  (function migrateBrowserStorage() {
+    for (const st of [globalThis.localStorage, globalThis.sessionStorage]) {
+      if (!st) continue;
+      try {
+        for (const k of Object.keys(st)) {
+          if (!k.startsWith(LEGACY_STORAGE_PREFIX)) continue;
+          const nk = STORAGE_PREFIX + k.slice(LEGACY_STORAGE_PREFIX.length);
+          if (st.getItem(nk) === null) st.setItem(nk, st.getItem(k));
+          st.removeItem(k);
+        }
+      } catch {}
+    }
+  })();
   const store = {
-    get(k, d) { try { const v = localStorage.getItem("collie." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); return true; } catch { return false; } },
-    del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
+    get(k, d) { try { const v = localStorage.getItem("duomu." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("duomu." + k, JSON.stringify(v)); return true; } catch { return false; } },
+    del(k) { try { localStorage.removeItem("duomu." + k); } catch {} },
     keys(prefix = "") {
       try {
-        const full = "collie." + prefix;
-        return Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice(7));
+        const full = "duomu." + prefix;
+        return Object.keys(localStorage).filter((k) => k.startsWith(full)).map((k) => k.slice("duomu.".length));
       } catch { return []; }
     },
   };
   const DRAFT_CHANGE = "compose-change";
-  const draftChannel = window.BroadcastChannel ? new BroadcastChannel("collie-drafts") : null;
+  const draftChannel = window.BroadcastChannel ? new BroadcastChannel("duomu-drafts") : null;
   function onDraftChange(listener) {
     if (draftChannel) draftChannel.addEventListener("message", (e) => listener(e.data));
     else addEventListener("storage", (e) => {
-      if (e.key === "collie." + DRAFT_CHANGE && e.newValue) listener(JSON.parse(e.newValue));
+      if (e.key === "duomu." + DRAFT_CHANGE && e.newValue) listener(JSON.parse(e.newValue));
     });
   }
   function notifyDraftChange(key, indexOnly = false) {
@@ -308,7 +323,7 @@ duomuApp.register(function* (shared) {
     try {
       if (globalThis.caches) {
         const keys = await globalThis.caches.keys();
-        await Promise.all(keys.filter((key) => key.startsWith("collie-shell-")).map((key) => globalThis.caches.delete(key)));
+        await Promise.all(keys.filter((key) => key.startsWith("duomu-shell-") || key.startsWith("collie-shell-")).map((key) => globalThis.caches.delete(key)));
       }
     } catch (err) { console.warn("clearing static caches:", err); }
     try {

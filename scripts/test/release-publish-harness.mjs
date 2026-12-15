@@ -151,6 +151,10 @@ export function setupReleasePublish(t, options = {}) {
   const version = "v2026.1210.11";
   const revision = git(["rev-parse", "HEAD"], repo).trim();
   const assets = [
+    "duomu-darwin-amd64",
+    "duomu-darwin-arm64",
+    "duomu-linux-amd64",
+    "duomu-linux-arm64",
     "collie-darwin-amd64",
     "collie-darwin-arm64",
     "collie-linux-amd64",
@@ -158,7 +162,7 @@ export function setupReleasePublish(t, options = {}) {
   ];
   fs.mkdirSync(path.join(repo, "dist"), { recursive: true });
   for (const asset of assets) {
-    const [, target] = asset.split("collie-");
+    const target = asset.replace(/^(?:duomu|collie)-/, "");
     const osName = target.split("-")[0];
     const arch = target.split("-")[1];
     fs.writeFileSync(path.join(repo, "dist", asset), `bin:${osName}/${arch}\n`);

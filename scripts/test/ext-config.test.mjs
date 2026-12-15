@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const source = (path) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
-const manifest = JSON.parse(source("extensions/larkx/collie-extension.json"));
+const manifest = JSON.parse(source("extensions/larkx/duomu-extension.json"));
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 function extContext() {

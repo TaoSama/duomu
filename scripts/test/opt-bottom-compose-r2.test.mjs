@@ -60,7 +60,7 @@ test("r2 P1-1: server pending reconciliation prunes settled drafts from sessionS
   assert.match(presSrc, /if \(s\.livePending && typeof shared\.optCompose !== "undefined"\) shared\.optCompose\?\.reconcileServerPending\?\.\(s\.pending\);/);
   assert.match(appSrc, /shared\.sup = \(0, shared\.normSup\)\(v\.sup && typeof v\.sup === "object" \? v\.sup : \{\}, \{ live: false \}\);/);
 
-  const storage = new Map([["collie.optComposeDrafts.v1", JSON.stringify({ e71: "已由服务端结算的草稿", e72: "仍待决卡片的草稿" })]]);
+  const storage = new Map([["duomu.optComposeDrafts.v1", JSON.stringify({ e71: "已由服务端结算的草稿", e72: "仍待决卡片的草稿" })]]);
   const input = makeEl("super-input");
   const cbox = makeEl("super-cbox");
   const bar = makeEl("opt-link-bar", { hidden: true });
@@ -130,7 +130,7 @@ test("r2 P1-1: server pending reconciliation prunes settled drafts from sessionS
   shared.optCompose.syncAfterRender("main");
   assert.equal(shared.optCompose.draftOf("e71"), "");
   assert.equal(shared.optCompose.draftOf("e72"), "仍待决卡片的草稿");
-  assert.deepEqual(JSON.parse(storage.get("collie.optComposeDrafts.v1")), { e72: "仍待决卡片的草稿" });
+  assert.deepEqual(JSON.parse(storage.get("duomu.optComposeDrafts.v1")), { e72: "仍待决卡片的草稿" });
 
   // Custom submit where SSE already settled e71 before HTTP returns "unknown" does NOT resurrect draft.
   shared.sup = { hasPending: true, livePending: true, pending: [{ id: "e71" }, { id: "e72" }] };
@@ -139,16 +139,16 @@ test("r2 P1-1: server pending reconciliation prunes settled drafts from sessionS
   input.dispatch("input");
   await shared.optCompose.submit("main");
   assert.equal(shared.optCompose.draftOf("e71"), "");
-  assert.deepEqual(JSON.parse(storage.get("collie.optComposeDrafts.v1")), { e72: "仍待决卡片的草稿" });
+  assert.deepEqual(JSON.parse(storage.get("duomu.optComposeDrafts.v1")), { e72: "仍待决卡片的草稿" });
 
   // When last pending card settles, sessionStorage key is removed completely.
   shared.sup = { hasPending: true, livePending: true, pending: [] };
   shared.optCompose.reconcileServerPending(shared.sup.pending);
-  assert.equal(storage.has("collie.optComposeDrafts.v1"), false);
+  assert.equal(storage.has("duomu.optComposeDrafts.v1"), false);
 });
 
 test("r3 P0: stale launch snapshot (live=false) never prunes drafts across normSup, syncAfterRender, or unknown submit; real Hub state reconciles cleanly", async () => {
-  const storage = new Map([["collie.optComposeDrafts.v1", JSON.stringify({ e100: "新卡待发草稿", e71: "旧卡已结算草稿" })]]);
+  const storage = new Map([["duomu.optComposeDrafts.v1", JSON.stringify({ e100: "新卡待发草稿", e71: "旧卡已结算草稿" })]]);
   const input = makeEl("super-input");
   const cbox = makeEl("super-cbox");
   const bar = makeEl("opt-link-bar", { hidden: true });
@@ -222,7 +222,7 @@ test("r3 P0: stale launch snapshot (live=false) never prunes drafts across normS
   assert.equal(shared.sup.livePending, false);
   // normSup(live=false) MUST NOT prune drafts!
   assert.equal(shared.optCompose.draftOf("e100"), "新卡待发草稿");
-  assert.deepEqual(JSON.parse(storage.get("collie.optComposeDrafts.v1")), { e100: "新卡待发草稿", e71: "旧卡已结算草稿" });
+  assert.deepEqual(JSON.parse(storage.get("duomu.optComposeDrafts.v1")), { e100: "新卡待发草稿", e71: "旧卡已结算草稿" });
 
   // 2) syncAfterRender on stale snapshot MUST NOT prune unlinked OR linked drafts!
   shared.optCompose.syncAfterRender("main");
@@ -235,7 +235,7 @@ test("r3 P0: stale launch snapshot (live=false) never prunes drafts across normS
   // 3) submit returning "unknown" while only stale snapshot is present MUST NOT treat e100 as settled!
   await shared.optCompose.submit("main");
   assert.equal(shared.optCompose.draftOf("e100"), "新卡待发草稿");
-  assert.equal(JSON.parse(storage.get("collie.optComposeDrafts.v1")).e100, "新卡待发草稿");
+  assert.equal(JSON.parse(storage.get("duomu.optComposeDrafts.v1")).e100, "新卡待发草稿");
 
   // 4) Real Hub HTTP/SSE response arrives (live=true) with e100 still pending & e71 settled:
   //    e100 stays preserved while settled e71 is pruned!
@@ -243,7 +243,7 @@ test("r3 P0: stale launch snapshot (live=false) never prunes drafts across normS
   assert.equal(shared.sup.livePending, true);
   assert.equal(shared.optCompose.draftOf("e100"), "新卡待发草稿");
   assert.equal(shared.optCompose.draftOf("e71"), "");
-  assert.deepEqual(JSON.parse(storage.get("collie.optComposeDrafts.v1")), { e100: "新卡待发草稿" });
+  assert.deepEqual(JSON.parse(storage.get("duomu.optComposeDrafts.v1")), { e100: "新卡待发草稿" });
 });
 
 test("r2 P1-2: submit compensates search-restore dTop before sendSuper so at-bottom detection sees zero spurious shift", async () => {
