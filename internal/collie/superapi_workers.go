@@ -504,6 +504,9 @@ func (s *Server) stopWorkerGeneration(ctx context.Context, name string, force bo
 		wk.markEnded(time.Now())
 		wk.Stopped, wk.Status = true, "gone"
 		wk.PaneID, wk.WorkspaceID = "", ""
+		if wk.ShellCleanup == shellCleanupPending {
+			wk.ShellCleanup = shellCleanupDone
+		}
 		wk.Background, wk.BotAgentRetiring = nil, false
 		wk.clearResume()
 		wk.resumeSending = false
