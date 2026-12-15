@@ -77,6 +77,8 @@ func serve() {
 	token := flag.String("token", os.Getenv("COLLIE_TOKEN"), "access token (default: generated and stored in ~/.collie/token)")
 	publicURL := flag.String("url", os.Getenv("COLLIE_URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
 	wbDomain := flag.String("wb-domain", os.Getenv("COLLIE_WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Collie; default: off)")
+	ephemeral := flag.Bool("ephemeral", os.Getenv("COLLIE_EPHEMERAL") == "1" || ephemeralHome(dir),
+		"close the Router and workers this hub started when it exits (default: on when COLLIE_HOME is under the temp dir; a production hub keeps them across restarts)")
 	flag.Usage = func() {
 		fmt.Fprint(os.Stderr, serveUsageHeader)
 		fmt.Fprintf(os.Stderr, "collie say <<'EOF'\nYour message\nEOF\n\n%s\n\n", cliTextUsage)
@@ -170,6 +172,11 @@ func serve() {
 	if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {
 		srv.previews.close()
 		log.Fatal(err)
+	}
+	if *ephemeral {
+		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))
+		cancel()
 	}
 	sup.FlushForShutdown()
 	os.Remove(filepath.Join(dir, "addr"))
