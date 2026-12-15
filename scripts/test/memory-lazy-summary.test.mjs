@@ -72,7 +72,7 @@ function loadModule() {
     addEventListener() {},
     setInterval: () => 0,
     setTimeout, clearTimeout, requestAnimationFrame: (fn) => setTimeout(fn, 0),
-    collieApp: { register(gen) { modules.push(gen(shared)); } },
+    duomuApp: { register(gen) { modules.push(gen(shared)); } },
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);

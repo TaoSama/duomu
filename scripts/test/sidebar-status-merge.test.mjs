@@ -679,7 +679,7 @@ test("a saved filter keeps a known idle machine selected and visible with no row
   assert.match(chips, /data-view="m:host-a"[^>]*>[\s\S]*?<span class="dot offline"><\/span>/);
 });
 
-test("Collie-sent rows end their subtitle with the time, like every other session row", () => {
+test("Duomu-sent rows end their subtitle with the time, like every other session row", () => {
   const agents = [
     { pane_id: "p-w", workspace_id: "w1", workspace_number: 1, name: "fix-it", kind: "codex", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-w", topic: "Fix it" },
     { pane_id: "p-root", workspace_id: "w2", workspace_number: 2, name: "root", kind: "claude", status: "working", human_at: iso(30), cwd: "/r", is_agent: true, machine: "", session: "s-root" },
@@ -699,14 +699,14 @@ test("Collie-sent rows end their subtitle with the time, like every other sessio
   };
   // A normal row keeps its plain subtitle, time included as text.
   assert.match(subOf("h:h1"), /^<div class="sub">[^<]* · 1m<\/div>$/);
-  // A Collie-sent row ends with the same "· time", held whole after the text that may be cut.
+  // A Duomu-sent row ends with the same "· time", held whole after the text that may be cut.
   const timed = (lead) => new RegExp(`^<div class="sub sub-timed"><span class="sub-lead">${lead}</span><span class="sub-time"> · 1m</span>`);
   assert.match(subOf("p-w"), timed("[^<]*"));
   assert.match(subOf("p-root"), timed("hub · cc"));
   // A leader parent reads the same: the badge on the name line, the time last.
   assert.match(subOf("p-root"), /<span class="sub-time"> · 1m<\/span><\/div>$/);
   const nameOf = (id) => html.slice(html.indexOf(`data-row="${id}"`)).match(/<div class="name">([\s\S]*?)<\/div>/)?.[1] || "";
-  assert.match(nameOf("p-root"), /<span class="by-collie">/);
+  assert.match(nameOf("p-root"), /<span class="by-duomu">/);
   assert.doesNotMatch(html, /leader-owner/);
   assert.match(subOf("p-kid"), timed("hub · cx"));
   assert.doesNotMatch(html, /owned-ago/);

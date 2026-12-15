@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get taskAuthenticated() { return taskAuthenticated; }, set taskAuthenticated(value) { taskAuthenticated = value; },
@@ -28,7 +28,7 @@ collieApp.register(function* (shared) {
     get dismissTaskPanel() { return dismissTaskPanel; },
   };
 
-  // ───────────────────────────── task view: Collie's open tasks, one per
+  // ───────────────────────────── task view: Duomu's open tasks, one per
   // memory/tasks/*.md, with the workers on each, floating beside the chat.
   // TASK_REFRESH_MS: how stale the task files may get while the panel is open.
   const TASK_REFRESH_MS = 10e3;
@@ -36,13 +36,13 @@ collieApp.register(function* (shared) {
   let taskFollowup = {}, taskFollowupDeliveries = {}, taskTimezone = "", taskReminderEdit = null;
   let taskTab = "topics", taskScrollRestore = 0, taskPanelLayer = 0;
   const foldedTaskGroups = new Set();
-  const taskParseCache = window.collieTasks.parseCache();
-  const taskCompletions = window.collieTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
+  const taskParseCache = window.duomuTasks.parseCache();
+  const taskCompletions = window.duomuTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
     renderTaskPanel();
     if (shared.view === "wb" && shared.sup.workbench === true) shared.workbench.refreshAgenda();
   });
   const taskBtn = (0, shared.$)("#task-btn"), taskPanel = (0, shared.$)("#task-panel"), taskReminder = (0, shared.$)("#task-reminder");
-  const taskDelivery = collieTaskDelivery.create(taskPanel, { api:shared.api, busy:shared.busy, esc:shared.esc, openPR: (path, pr) => (0, shared.openDeliveryPR)(path, pr),
+  const taskDelivery = duomuTaskDelivery.create(taskPanel, { api:shared.api, busy:shared.busy, esc:shared.esc, openPR: (path, pr) => (0, shared.openDeliveryPR)(path, pr),
     openDiff: (path, change) => (0, shared.openDeliveryDiff)(path, change),
     openArtifact: (path, machine) => (0, shared.openFile)(path, false, { machine, inPane: true }),
     fileHref: (path, machine) => (0, shared.wideFileHash)(path, machine, null, true), reopenPanel: (snapshot = {}) => syncTaskPanel(snapshot) });
@@ -56,7 +56,7 @@ collieApp.register(function* (shared) {
   };
   const taskStateLabel = (k) => {
     const s = TASK_STATE[k];
-    return s ? (globalThis.CollieI18n?.t(s[0]) ?? s[1]) : "";
+    return s ? (globalThis.DuomuI18n?.t(s[0]) ?? s[1]) : "";
   };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
   function activeTaskRows() {
@@ -68,7 +68,7 @@ collieApp.register(function* (shared) {
     for (const p of pendingList) {
       if (!p?.task || !p.at) continue;
       const cur = pendingByTask.get(p.task);
-      if (!cur || (window.collieTime ? window.collieTime.compareExact(p.at, cur) < 0 : p.at < cur)) pendingByTask.set(p.task, p.at);
+      if (!cur || (window.duomuTime ? window.duomuTime.compareExact(p.at, cur) < 0 : p.at < cur)) pendingByTask.set(p.task, p.at);
     }
     const tasksFresh = typeof taskFreshness === "number" ? taskFreshness : 0;
     const supFresh = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
@@ -78,26 +78,26 @@ collieApp.register(function* (shared) {
       const t = taskParseCache.get(f.name, f.text), textWorkers = (0, shared.taskWorkers)(f.text);
       const followup = taskFollowup[f.name];
       const rawDecision = followup?.decision || "";
-      const activeDecision = window.collieTasks.activeTaskDecision(followup, pendingIds, pendingAuthoritative);
+      const activeDecision = window.duomuTasks.activeTaskDecision(followup, pendingIds, pendingAuthoritative);
       const hasSettledDecision = Boolean((followup?.waiting && followup.last_decision) || (rawDecision && !activeDecision));
-      const ws = window.collieTasks.boundTaskWorkers(followup, allWorkers ?? textWorkers, textWorkers);
+      const ws = window.duomuTasks.boundTaskWorkers(followup, allWorkers ?? textWorkers, textWorkers);
       // Ended workers remain visible as session links, but never make the
       // task look active.
       const liveWs = ws.filter((w) => !w.ended);
       const needsHuman = Boolean(activeDecision || liveWs.some((w) => (0, shared.workerStatus)(w) === "blocked"));
       const state = needsHuman || liveWs.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : liveWs.some(shared.workerBusy) ? "work"
         : t.phase === "ask" && !hasSettledDecision ? "wait" : t.phase === "ship" ? "ship" : liveWs.length ? "idle" : "";
-      const busyInfo = window.collieTime?.earliestBusyInfo?.(liveWs, shared.workerStatus) || { since: "", fallback: false };
-      const hasBusyWorker = Boolean(window.collieTime?.hasActiveBusyWorker?.(liveWs, shared.workerStatus));
+      const busyInfo = window.duomuTime?.earliestBusyInfo?.(liveWs, shared.workerStatus) || { since: "", fallback: false };
+      const hasBusyWorker = Boolean(window.duomuTime?.hasActiveBusyWorker?.(liveWs, shared.workerStatus));
       let pendingAt = activeDecision ? (pendingById.get(activeDecision)?.at || "") : "";
       if (!pendingAt) {
         for (const w of liveWs) {
           const at = pendingByTask.get(w.name) || "";
-          if (at && (!pendingAt || (window.collieTime ? window.collieTime.compareExact(at, pendingAt) < 0 : at < pendingAt))) pendingAt = at;
+          if (at && (!pendingAt || (window.duomuTime ? window.duomuTime.compareExact(at, pendingAt) < 0 : at < pendingAt))) pendingAt = at;
         }
       }
       return { f, t, ws, state, needsHuman, activeDecision, busySince: busyInfo.since, busyFallback: busyInfo.fallback, hasBusyWorker, pendingAt, followup, projects: f.projects };
-    }).sort(window.collieTasks.compareActiveTasks);
+    }).sort(window.duomuTasks.compareActiveTasks);
   }
   function taskPanelHTML() {
     const { controlsHTML, pinHTML, pinHintHTML } = shared.taskDock;
@@ -109,11 +109,11 @@ collieApp.register(function* (shared) {
     const row = ({ f, t, ws, state, activeDecision, busySince, busyFallback, hasBusyWorker, pendingAt, followup }, projectNames) => {
       const st = TASK_STATE[state];
       const pill = st ? `<span class="tp-st ${state}"><span class="dot ${st[2]}"></span>${(0, shared.esc)(taskStateLabel(state))}</span>` : "";
-      const statusHTML = !pill || !window.collieTime?.timerGroupHTML ? pill
-        : state === "work" && busySince ? window.collieTime.timerGroupHTML(pill, { kind: "stopwatch", since: busySince, fallback: busyFallback, esc: shared.esc })
-        : state === "wait" && !hasBusyWorker && pendingAt ? window.collieTime.timerGroupHTML(pill, { kind: "wait", since: pendingAt, esc: shared.esc })
+      const statusHTML = !pill || !window.duomuTime?.timerGroupHTML ? pill
+        : state === "work" && busySince ? window.duomuTime.timerGroupHTML(pill, { kind: "stopwatch", since: busySince, fallback: busyFallback, esc: shared.esc })
+        : state === "wait" && !hasBusyWorker && pendingAt ? window.duomuTime.timerGroupHTML(pill, { kind: "wait", since: pendingAt, esc: shared.esc })
         : pill;
-      const sum = t.next ? [globalThis.CollieI18n?.t("task.next") ?? "下一步", t.next] : t.goal ? [globalThis.CollieI18n?.t("task.goal") ?? "目标", t.goal] : null;
+      const sum = t.next ? [globalThis.DuomuI18n?.t("task.next") ?? "下一步", t.next] : t.goal ? [globalThis.DuomuI18n?.t("task.goal") ?? "目标", t.goal] : null;
       const meta = t.title !== t.slug ? `<span class="tp-slug mono">${(0, shared.esc)(t.slug)}</span>` : "";
       return `<div class="tp-item" data-task="${(0, shared.esc)(f.name)}">
         <div class="tp-overview"><div class="tp-top"><div class="tp-name">${(0, shared.esc)(t.title)}</div>${statusHTML}</div>
@@ -137,66 +137,66 @@ collieApp.register(function* (shared) {
     const activeTabCount = taskFiles ? tasks.length + activeLeaders.length : null;
     const doneTabCount = done?.tasks ? done.tasks.length + doneLeaders.length : null;
     const header = `<div class="tp-header">
-      <div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.CollieI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
+      <div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.DuomuI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
       ${pinHintHTML}
-      ${window.collieTasks.tabsHTML(taskTab, activeTabCount, doneTabCount, goals, topics)}
-      ${taskTab === "active" ? `<div class="tp-columns"><span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.colProgress") ?? "任务与进度")}</span><span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.colFollow") ?? "跟进与交付")}</span></div>` : ""}
+      ${window.duomuTasks.tabsHTML(taskTab, activeTabCount, doneTabCount, goals, topics)}
+      ${taskTab === "active" ? `<div class="tp-columns"><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colProgress") ?? "任务与进度")}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colFollow") ?? "跟进与交付")}</span></div>` : ""}
     </div>`;
     const activeHTML = () => {
-      if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? (0, shared.esc)(globalThis.CollieI18n?.t("task.readErr", { err: taskErr }) ?? ("读取失败：" + taskErr)) : (0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
-      const groups = window.collieTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, shared.esc);
-      return (groups || (activeLeaders.length ? "" : `<div class="tp-empty">${(0, shared.esc)(globalThis.CollieI18n?.t("task.empty") ?? "没有进行中的任务")}<span>${(0, shared.esc)(globalThis.CollieI18n?.t("task.emptySub") ?? "Collie 接下的活会列在这里，一件事一条。")}</span></div>`)) +
-        `<button type="button" class="tp-more" data-task-memory="">${(0, shared.esc)(globalThis.CollieI18n?.t("task.viewAllMem") ?? "在「记忆」里查看全部，包括已完成的")}</button>`;
+      if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: taskErr }) ?? ("读取失败：" + taskErr)) : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`;
+      const groups = window.duomuTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, shared.esc);
+      return (groups || (activeLeaders.length ? "" : `<div class="tp-empty">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.empty") ?? "没有进行中的任务")}<span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.emptySub") ?? "Duomu 接下的活会列在这里，一件事一条。")}</span></div>`)) +
+        `<button type="button" class="tp-more" data-task-memory="">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.viewAllMem") ?? "在「记忆」里查看全部，包括已完成的")}</button>`;
     };
     const doneHTML = () => {
-      const link = shared.sup.workbench === true ? `<a class="tp-workbench" href="${window.collieWorkbenchShell.completedTasksPath}">${(0, shared.esc)(globalThis.CollieI18n?.t("task.viewWorkbench") ?? "在工作台「今天」查看")}${(0, shared.ico)("arrow-up-right")}</a>` : "";
-      const delivery = collieTaskDelivery.action();
-      const doneTasks = [...(done?.tasks || [])].sort(window.collieTasks.compareCompletedTasks);
-      const groups = window.collieTasks.groupsHTML(doneTasks, taskTab, foldedTaskGroups,
-        (item, projects) => window.collieTasks.doneRow(item, projects, shared.esc, delivery), shared.esc);
-      const notice = done?.error ? (0, shared.esc)(globalThis.CollieI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.CollieI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.CollieI18n?.t("common.loading") ?? "加载中…");
+      const link = shared.sup.workbench === true ? `<a class="tp-workbench" href="${window.duomuWorkbenchShell.completedTasksPath}">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.viewWorkbench") ?? "在工作台「今天」查看")}${(0, shared.ico)("arrow-up-right")}</a>` : "";
+      const delivery = duomuTaskDelivery.action();
+      const doneTasks = [...(done?.tasks || [])].sort(window.duomuTasks.compareCompletedTasks);
+      const groups = window.duomuTasks.groupsHTML(doneTasks, taskTab, foldedTaskGroups,
+        (item, projects) => window.duomuTasks.doneRow(item, projects, shared.esc, delivery), shared.esc);
+      const notice = done?.error ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…");
       return link + (groups || (done && !done.error && doneLeaders.length ? "" : `<div class="tp-empty" role="status">${notice}</div>`));
     };
     const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : isDone ? shared.leaderListHTML(true, doneLeaders) + doneHTML() : shared.leaderListHTML(false, activeLeaders) + activeHTML();
     return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
   }
   function taskFollowupHTML(f, path, activeDecision) {
-    const delivery = collieTaskDelivery.action();
-    const memory = window.collieTasks.memoryAction(path, shared.esc,
-      globalThis.CollieI18n?.t("task.openInMem", { name: path }) ?? `在记忆里打开 ${path}`);
-    if (!f) return `<div class="tp-followup">${(0, shared.esc)(globalThis.CollieI18n?.t("task.followupNone") ?? "待补跟进")}</div><div class="tp-actions">${delivery}${memory}</div>`;
-    const owner = f.owner || "Collie";
+    const delivery = duomuTaskDelivery.action();
+    const memory = window.duomuTasks.memoryAction(path, shared.esc,
+      globalThis.DuomuI18n?.t("task.openInMem", { name: path }) ?? `在记忆里打开 ${path}`);
+    if (!f) return `<div class="tp-followup">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.followupNone") ?? "待补跟进")}</div><div class="tp-actions">${delivery}${memory}</div>`;
+    const owner = f.owner || "Duomu";
     const decision = activeDecision === undefined ? (f.decision || "") : activeDecision;
     const state = {
-      review: globalThis.CollieI18n?.t("task.followupReview", { owner }) ?? `${owner} 核查中`,
-      stalled: globalThis.CollieI18n?.t("task.followupStalled", { owner }) ?? `${owner} 核查中 · 疑似卡住`,
-      offline: globalThis.CollieI18n?.t("task.followupOffline", { owner }) ?? `${owner} 跟进 · 离线待核`,
-      waiting: decision ? (globalThis.CollieI18n?.t("task.followupWait") ?? "等你处理") : (globalThis.CollieI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`),
+      review: globalThis.DuomuI18n?.t("task.followupReview", { owner }) ?? `${owner} 核查中`,
+      stalled: globalThis.DuomuI18n?.t("task.followupStalled", { owner }) ?? `${owner} 核查中 · 疑似卡住`,
+      offline: globalThis.DuomuI18n?.t("task.followupOffline", { owner }) ?? `${owner} 跟进 · 离线待核`,
+      waiting: decision ? (globalThis.DuomuI18n?.t("task.followupWait") ?? "等你处理") : (globalThis.DuomuI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`),
     };
     const question = decision || (f.waiting && f.last_decision) || f.decision;
     // The server encodes the time with the Hub's offset. Keep its wall time.
     const when = f.next_at?.slice(0, 16).replace("T", " ");
     const whenText = when ? (f.status === "waiting" && decision
-      ? (globalThis.CollieI18n?.t("task.remindAgain", { when }) ?? `${when} 再提醒`)
-      : (globalThis.CollieI18n?.t("task.checkAgain", { when }) ?? `${when} 再查`)) : "";
-    const line = [state[f.status] || (globalThis.CollieI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`), whenText, f.detail].filter(Boolean);
+      ? (globalThis.DuomuI18n?.t("task.remindAgain", { when }) ?? `${when} 再提醒`)
+      : (globalThis.DuomuI18n?.t("task.checkAgain", { when }) ?? `${when} 再查`)) : "";
+    const line = [state[f.status] || (globalThis.DuomuI18n?.t("task.followupOwner", { owner }) ?? `${owner} 跟进`), whenText, f.detail].filter(Boolean);
     return `<div class="tp-followup">${(0, shared.esc)(line.join(" · "))}</div>
       ${taskFollowupDeliveriesHTML(path)}
       <div class="tp-actions">
-        ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${(0, shared.esc)(question)}">${(0, shared.esc)(decision ? (globalThis.CollieI18n?.t("task.openQuestion") ?? "打开原问题") : (globalThis.CollieI18n?.t("task.viewQuestion") ?? "查看原问题"))}</button>` : ""}
-        <button type="button" class="chip tp-chip" data-task-remind>${(0, shared.esc)(globalThis.CollieI18n?.t("task.changeRemind") ?? "改提醒时间")}</button>${delivery}${memory}
+        ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${(0, shared.esc)(question)}">${(0, shared.esc)(decision ? (globalThis.DuomuI18n?.t("task.openQuestion") ?? "打开原问题") : (globalThis.DuomuI18n?.t("task.viewQuestion") ?? "查看原问题"))}</button>` : ""}
+        <button type="button" class="chip tp-chip" data-task-remind>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.changeRemind") ?? "改提醒时间")}</button>${delivery}${memory}
       </div>`;
   }
   // Delivery state projected onto this task: the scheduled review handed to
-  // Collie, and nudges sent to workers (collie send --task). Reuses the chat
+  // Duomu, and nudges sent to workers (collie send --task). Reuses the chat
   // receipt visual language; the rows have no actions because some have no
   // chat entry of their own.
   function taskFollowupDeliveriesHTML(path) {
     const rows = taskFollowupDeliveries[path];
-    if (!Array.isArray(rows) || !rows.length || !window.collieDeliveryReceipts) return "";
+    if (!Array.isArray(rows) || !rows.length || !window.duomuDeliveryReceipts) return "";
     const kindLabel = (kind) => kind === "review"
-      ? (globalThis.CollieI18n?.t("task.reviewNudge") ?? "核查")
-      : (globalThis.CollieI18n?.t("task.nudge") ?? "催办");
+      ? (globalThis.DuomuI18n?.t("task.reviewNudge") ?? "核查")
+      : (globalThis.DuomuI18n?.t("task.nudge") ?? "催办");
     // The timestamp follows the latest delivery milestone, not queue time.
     // A late confirmation after an unknown receipt can land after finished,
     // so the two settle timestamps compete on actual time before falling back.
@@ -206,7 +206,7 @@ collieApp.register(function* (shared) {
       const r = d.receipt;
       if (!r?.state) return "";
       const at = stateAt(r) ? `<time class="tp-delivery-time">${(0, shared.esc)(shared.hhmm(stateAt(r)))}</time>` : "";
-      return `<div class="tp-delivery" data-delivery-trigger="${(0, shared.esc)(d.trigger_id || "")}"><span class="tp-delivery-where">${(0, shared.esc)(kindLabel(d.kind))} · ${(0, shared.esc)(d.target || "Collie")}</span>${window.collieDeliveryReceipts.status(r.state, at)}</div>`;
+      return `<div class="tp-delivery" data-delivery-trigger="${(0, shared.esc)(d.trigger_id || "")}"><span class="tp-delivery-where">${(0, shared.esc)(kindLabel(d.kind))} · ${(0, shared.esc)(d.target || "Duomu")}</span>${window.duomuDeliveryReceipts.status(r.state, at)}</div>`;
     }).join("");
     return items ? `<div class="tp-deliveries">${items}</div>` : "";
   }
@@ -253,7 +253,7 @@ collieApp.register(function* (shared) {
     // Keep d an element or null: an empty path must not collapse to "", which
     // has no dataset and would throw before the early return.
     const d = path ? (0, shared.$)("#auto-body").querySelector(`details[data-path="${CSS.escape(path)}"]`) : null;
-    if ((!d && window.collieTasks.donePath(path)) || d?.dataset.lazy) {
+    if ((!d && window.duomuTasks.donePath(path)) || d?.dataset.lazy) {
       // Summary mode omits this body; the lazy loader fetches it and reopens
       // the card on redraw.
       void shared.ensureMemPath?.(path);
@@ -278,7 +278,7 @@ collieApp.register(function* (shared) {
       const topicFilter = focused?.dataset?.ptxFilter;
       const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
       taskPanel.innerHTML = taskPanel._html = html;
-      if (typeof window !== "undefined") window.collieTime?.syncTimers?.(taskPanel);
+      if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(taskPanel);
       shared.taskDock.syncControls();
       if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
       const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]`
@@ -290,7 +290,7 @@ collieApp.register(function* (shared) {
       else if (topicFilter !== undefined)
         (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
     } else if (typeof window !== "undefined") {
-      window.collieTime?.syncTimers?.();
+      window.duomuTime?.syncTimers?.();
     }
     // A restored panel may show a loading state until its tab's data arrives.
     if (taskScrollRestore && (taskTab === "done" ? taskCompletions.snapshot() : taskTab === "active" ? taskFiles : true)) {
@@ -306,7 +306,7 @@ collieApp.register(function* (shared) {
   }
   async function findDeliveryTitle(path) {
     let file;
-    if (window.collieTasks.donePath(path)) {
+    if (window.duomuTasks.donePath(path)) {
       const { files } = await (0, shared.api)("/api/super/memory?area=closed-tasks", { signal: AbortSignal.timeout(TASK_REFRESH_MS) });
       file = files.find((f) => f.name === path);
     } else if ((0, shared.isOpenTask)({ name: path })) {
@@ -326,7 +326,7 @@ collieApp.register(function* (shared) {
     taskTimezone = taskErr = "";
   }
   function taskMemoryChanged(path) {
-    if (window.collieTasks.donePath(path)) {
+    if (window.duomuTasks.donePath(path)) {
       taskCompletions.clear();
       renderTaskPanel();
       return;
@@ -393,7 +393,7 @@ collieApp.register(function* (shared) {
     taskReminderEdit = { path, version: f.version };
     const offset = f.next_at?.match(/(Z|[+-][0-9]{2}:[0-9]{2})$/)?.[0];
     const zone = taskTimezone && taskTimezone !== "Local" ? taskTimezone : offset && `UTC${offset === "Z" ? "" : offset}`;
-    (0, shared.$)("#task-reminder-zone").textContent = zone ? (globalThis.CollieI18n?.t("task.hubTimeZone", { zone }) ?? `Hub 时间 · ${zone}`) : (globalThis.CollieI18n?.t("task.hubTime") ?? "Hub 时间");
+    (0, shared.$)("#task-reminder-zone").textContent = zone ? (globalThis.DuomuI18n?.t("task.hubTimeZone", { zone }) ?? `Hub 时间 · ${zone}`) : (globalThis.DuomuI18n?.t("task.hubTime") ?? "Hub 时间");
     (0, shared.$)("#task-reminder-at").value = f.next_at?.slice(0, 16) || "";
     (0, shared.$)("#task-reminder-error").hidden = true;
     taskReminder.showModal();
@@ -414,7 +414,7 @@ collieApp.register(function* (shared) {
       if (err.status === 409) {
         await loadTasks(true);
         if (taskReminderEdit === edit) taskReminder.close();
-        (0, shared.toast)(globalThis.CollieI18n?.t("task.remindConflict") ?? "提醒时间已有更新，请按最新时间再改", "attn");
+        (0, shared.toast)(globalThis.DuomuI18n?.t("task.remindConflict") ?? "提醒时间已有更新，请按最新时间再改", "attn");
       } else if (taskReminderEdit === edit && taskReminder.open) {
         error.textContent = err.message;
         error.hidden = false;
@@ -464,7 +464,7 @@ collieApp.register(function* (shared) {
       if (taskErr) taskAt = 0;
       renderTaskPanel();
     } else if (typeof window !== "undefined") {
-      window.collieTime?.syncTimers?.();
+      window.duomuTime?.syncTimers?.();
     }
   }
   function openTaskPanel() {
@@ -504,7 +504,7 @@ collieApp.register(function* (shared) {
       (0, shared.closeFilePane)();
       (0, shared.closeRun)();
       const leaderState = { leaderChat: true, leaderChatHash: hash };
-      if (location.hash === hash) (0, shared.replaceHash)(hash, { ...leaderState, colliePrev: history.state?.colliePrev }, [], true);
+      if (location.hash === hash) (0, shared.replaceHash)(hash, { ...leaderState, duomuPrev: history.state?.duomuPrev }, [], true);
       else (0, shared.pushHash)(hash, leaderState, true);
       (0, shared.route)();
     });
@@ -590,7 +590,7 @@ collieApp.register(function* (shared) {
     const panelIdx = shared.navCur, layer = taskPanelLayer;
     setTimeout(() => {
       // Another handler for the click may have opened a different step.
-      if (history.state?.collieIdx === panelIdx && history.state.taskPanel?.layer === layer) dismissTaskPanel();
+      if (history.state?.duomuIdx === panelIdx && history.state.taskPanel?.layer === layer) dismissTaskPanel();
     }, 0);
   }
   document.addEventListener("click", closeTaskOnOutsideClick);

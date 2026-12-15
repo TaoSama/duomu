@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openDevices() { return openDevices; },
@@ -36,7 +36,7 @@ collieApp.register(function* (shared) {
     } else if (shared.lastDevices && Date.now() - shared.lastDevicesAt < shared.DEVICE_PREVIEW_MS) {
       (0, shared.drawDevicesBody)(body, shared.DEV_VIEW[shared.devTab](shared.lastDevices), shared.lastDevices);
     } else {
-      (0, shared.drawDevicesBody)(body, `<div class="card"><p class="fv-note" role="status">${globalThis.CollieI18n?.t("dev.loading") ?? "正在读取设备…"}</p></div>`);
+      (0, shared.drawDevicesBody)(body, `<div class="card"><p class="fv-note" role="status">${globalThis.DuomuI18n?.t("dev.loading") ?? "正在读取设备…"}</p></div>`);
     }
     if (restore) (0, shared.restoreSimpleScroll)(body, restore);
     (0, shared.loadDevices)(restore);
@@ -81,12 +81,12 @@ collieApp.register(function* (shared) {
   }
   function renderVersionTip({ have, latest, outdated }) {
     const number = (v) => `<span class="mono">${(0, shared.esc)(v || "—")}</span>`;
-    if (have && have === latest && !outdated.length) return `<span>${globalThis.CollieI18n?.t("dev.upToDate") ?? "已是最新"}</span> ${number(have)}`;
+    if (have && have === latest && !outdated.length) return `<span>${globalThis.DuomuI18n?.t("dev.upToDate") ?? "已是最新"}</span> ${number(have)}`;
     const old = isOld(have, latest);
-    return `<span class="version-tip-version">${globalThis.CollieI18n?.t("dev.verCur") ?? "当前"} ${number(have)}</span>
+    return `<span class="version-tip-version">${globalThis.DuomuI18n?.t("dev.verCur") ?? "当前"} ${number(have)}</span>
       <span aria-hidden="true">${old ? "→" : "·"}</span>
-      <span class="version-tip-version">${globalThis.CollieI18n?.t("dev.verLatest") ?? "最新"} ${number(latest)}</span>
-      ${outdated.length ? `<span class="version-tip-new">${globalThis.CollieI18n?.t("dev.verNew") ?? "有新版"}</span>` : ""}`;
+      <span class="version-tip-version">${globalThis.DuomuI18n?.t("dev.verLatest") ?? "最新"} ${number(latest)}</span>
+      ${outdated.length ? `<span class="version-tip-new">${globalThis.DuomuI18n?.t("dev.verNew") ?? "有新版"}</span>` : ""}`;
   }
   async function showVersionTip() {
     if (!versionTipWanted()) return;
@@ -146,8 +146,8 @@ collieApp.register(function* (shared) {
     versionCachedAt = Date.now();
     const n = (0, shared.$)("#update-note");
     n.hidden = !outdated.length;
-    const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
-    n.title = outdated.length ? (globalThis.CollieI18n?.t("dev.updateNoteTitle", { ver: r.latest, names: outdated.join(sep) }) ?? `Duomu ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）`) : "";
+    const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
+    n.title = outdated.length ? (globalThis.DuomuI18n?.t("dev.updateNoteTitle", { ver: r.latest, names: outdated.join(sep) }) ?? `Duomu ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）`) : "";
     if (!versionTip.hidden) versionTip.innerHTML = renderVersionTip(versionCache);
   }
 
@@ -169,13 +169,13 @@ collieApp.register(function* (shared) {
     shared.scrollByRoute.delete("devices:machines");
   });
   const verTag = (have, latest, cmd) => !have ? "" : isOld(have, latest)
-    ? `<span class="tag attn" title="${(0, shared.esc)(globalThis.CollieI18n?.t("dev.verCmdTitle", { cmd }) ?? ("更新：" + cmd))}">${(0, shared.esc)(have)} → ${(0, shared.esc)(latest)}</span>` : `<span>${(0, shared.esc)(have)}</span>`;
+    ? `<span class="tag attn" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.verCmdTitle", { cmd }) ?? ("更新：" + cmd))}">${(0, shared.esc)(have)} → ${(0, shared.esc)(latest)}</span>` : `<span>${(0, shared.esc)(have)}</span>`;
   const updateRow = (have, latest, cmd, note, id, name) => isOld(have, latest)
-    ? `<div class="update-cmd"><p class="pair-hint">${(0, shared.esc)(globalThis.CollieI18n?.t("dev.updateAvailable", { ver: latest }) ?? `有新版本 ${latest}。`)}<button class="btn small primary" data-update="${(0, shared.esc)(id)}" data-name="${(0, shared.esc)(name)}">${(0, shared.esc)(globalThis.CollieI18n?.t("dev.updateTo", { ver: latest }) ?? `更新到 ${latest}`)}</button></p><p class="pair-hint muted">${globalThis.CollieI18n?.t("dev.updateManual", { note: note ? (globalThis.CollieI18n?.isEn?.() ? " (" + (0, shared.esc)(note) + ")" : "（" + (0, shared.esc)(note) + "）") : "" }) ?? `点了没反应的话，在这台电脑上运行${note ? "（" + (0, shared.esc)(note) + "）" : ""}：`}</p><div class="code"><span>${(0, shared.esc)(cmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(cmd)}" title="${globalThis.CollieI18n?.t("common.copy") ?? "复制"}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>` : "";
+    ? `<div class="update-cmd"><p class="pair-hint">${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.updateAvailable", { ver: latest }) ?? `有新版本 ${latest}。`)}<button class="btn small primary" data-update="${(0, shared.esc)(id)}" data-name="${(0, shared.esc)(name)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("dev.updateTo", { ver: latest }) ?? `更新到 ${latest}`)}</button></p><p class="pair-hint muted">${globalThis.DuomuI18n?.t("dev.updateManual", { note: note ? (globalThis.DuomuI18n?.isEn?.() ? " (" + (0, shared.esc)(note) + ")" : "（" + (0, shared.esc)(note) + "）") : "" }) ?? `点了没反应的话，在这台电脑上运行${note ? "（" + (0, shared.esc)(note) + "）" : ""}：`}</p><div class="code"><span>${(0, shared.esc)(cmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(cmd)}" title="${globalThis.DuomuI18n?.t("common.copy") ?? "复制"}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>` : "";
 
   const versionBar = (r) => {
     const have = r.hub?.version || "", latest = r.latest || "";
-    return `<div class="mc-ver-bar"><span>${globalThis.CollieI18n?.t("dev.curVersion") ?? "当前版本"}<span class="mono">${(0, shared.esc)(have || "—")}</span></span><span>${globalThis.CollieI18n?.t("dev.latestVersion") ?? "最新版本"}<span class="mono">${(0, shared.esc)(latest || "—")}</span></span>${isOld(have, latest) ? `<span class="pill attn">${globalThis.CollieI18n?.t("dev.hasNewVer") ?? "有新版本"}</span>` : ""}</div>`;
+    return `<div class="mc-ver-bar"><span>${globalThis.DuomuI18n?.t("dev.curVersion") ?? "当前版本"}<span class="mono">${(0, shared.esc)(have || "—")}</span></span><span>${globalThis.DuomuI18n?.t("dev.latestVersion") ?? "最新版本"}<span class="mono">${(0, shared.esc)(latest || "—")}</span></span>${isOld(have, latest) ? `<span class="pill attn">${globalThis.DuomuI18n?.t("dev.hasNewVer") ?? "有新版本"}</span>` : ""}</div>`;
   };
 
   // Update all: every computer behind the latest release, one at a time and
@@ -187,20 +187,20 @@ collieApp.register(function* (shared) {
   let fleetUpBusy = false; // checking, asking or updating: one run at a time
   function fleetUpBar(r) {
     const f = fleetUp;
-    if (fleetUpBusy && !f) return `<div class="fleet-up"><p class="pair-hint">${globalThis.CollieI18n?.t("dev.checkingLatest") ?? "正在查最新版本…"}</p></div>`;
+    if (fleetUpBusy && !f) return `<div class="fleet-up"><p class="pair-hint">${globalThis.DuomuI18n?.t("dev.checkingLatest") ?? "正在查最新版本…"}</p></div>`;
     if (f) {
       const m = f.order[f.i];
       const text = f.error
-        ? (globalThis.CollieI18n?.t("dev.fleetFailed", { name: (0, shared.esc)(m.name), err: (0, shared.esc)(f.error) }) ?? `更新 ${(0, shared.esc)(m.name)} 没成功：${(0, shared.esc)(f.error)}`)
-        : (globalThis.CollieI18n?.t("dev.fleetUpdating", { name: (0, shared.esc)(m.name), i: f.i + 1, total: f.order.length, ver: (0, shared.esc)(f.latest), local: m.local ? (globalThis.CollieI18n?.t("dev.fleetLocalDisconnect") ?? "页面会断开一会儿") : "" }) ?? `正在更新 ${(0, shared.esc)(m.name)}（${f.i + 1}/${f.order.length}）到 ${(0, shared.esc)(f.latest)}…${m.local ? "页面会断开一会儿" : ""}`);
+        ? (globalThis.DuomuI18n?.t("dev.fleetFailed", { name: (0, shared.esc)(m.name), err: (0, shared.esc)(f.error) }) ?? `更新 ${(0, shared.esc)(m.name)} 没成功：${(0, shared.esc)(f.error)}`)
+        : (globalThis.DuomuI18n?.t("dev.fleetUpdating", { name: (0, shared.esc)(m.name), i: f.i + 1, total: f.order.length, ver: (0, shared.esc)(f.latest), local: m.local ? (globalThis.DuomuI18n?.t("dev.fleetLocalDisconnect") ?? "页面会断开一会儿") : "" }) ?? `正在更新 ${(0, shared.esc)(m.name)}（${f.i + 1}/${f.order.length}）到 ${(0, shared.esc)(f.latest)}…${m.local ? "页面会断开一会儿" : ""}`);
       return `<div class="fleet-up${f.error ? " failed" : ""}"><p class="pair-hint">${text}</p>${f.error && !fleetUpBusy
-        ? `<button class="btn small primary" data-fleet-up="retry">${globalThis.CollieI18n?.t("dev.fleetRetry") ?? "重试"}</button><button class="btn small ghost" data-fleet-up="stop">${globalThis.CollieI18n?.t("dev.fleetStop") ?? "算了"}</button>` : ""}</div>`;
+        ? `<button class="btn small primary" data-fleet-up="retry">${globalThis.DuomuI18n?.t("dev.fleetRetry") ?? "重试"}</button><button class="btn small ghost" data-fleet-up="stop">${globalThis.DuomuI18n?.t("dev.fleetStop") ?? "算了"}</button>` : ""}</div>`;
     }
     const old = outdatedMachines(r);
     if (!old.length) return "";
-    const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
-    return `<div class="fleet-up"><p class="pair-hint">${globalThis.CollieI18n?.t("dev.fleetReady", { n: old.length, ver: (0, shared.esc)(r.latest), names: (0, shared.esc)(old.map((m) => m.name).join(sep)) }) ?? `${old.length} 台电脑可以更新到 ${(0, shared.esc)(r.latest)}：${(0, shared.esc)(old.map((m) => m.name).join("、"))}`}</p>
-      <button class="btn small primary" data-fleet-up="start">${globalThis.CollieI18n?.t("dev.fleetStart") ?? "全部更新"}</button></div>`;
+    const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
+    return `<div class="fleet-up"><p class="pair-hint">${globalThis.DuomuI18n?.t("dev.fleetReady", { n: old.length, ver: (0, shared.esc)(r.latest), names: (0, shared.esc)(old.map((m) => m.name).join(sep)) }) ?? `${old.length} 台电脑可以更新到 ${(0, shared.esc)(r.latest)}：${(0, shared.esc)(old.map((m) => m.name).join("、"))}`}</p>
+      <button class="btn small primary" data-fleet-up="start">${globalThis.DuomuI18n?.t("dev.fleetStart") ?? "全部更新"}</button></div>`;
   }
   function drawFleetUp() {
     if (shared.view !== "devices" || shared.devTab !== "machines" || !shared.lastDevices) return;
@@ -212,15 +212,15 @@ collieApp.register(function* (shared) {
     try {
       const v = await (0, shared.api)("/api/version?refresh=1");
       const behind = (v.machines || []).filter((m) => m.outdated);
-      if (!behind.length) { (0, shared.toast)(globalThis.CollieI18n?.t("dev.fleetAllLatest") ?? "都已经是最新版"); (0, shared.loadDevices)(); checkUpdates(); return; }
+      if (!behind.length) { (0, shared.toast)(globalThis.DuomuI18n?.t("dev.fleetAllLatest") ?? "都已经是最新版"); (0, shared.loadDevices)(); checkUpdates(); return; }
       const order = [...behind.filter((m) => !m.local), ...behind.filter((m) => m.local)];
       const hub = order.some((m) => m.local);
-      const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
-      const hubNote = hub ? (globalThis.CollieI18n?.t("dev.fleetAskHubNote") ?? "；hub 放在最后，那时页面会短暂断开") : "";
+      const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
+      const hubNote = hub ? (globalThis.DuomuI18n?.t("dev.fleetAskHubNote") ?? "；hub 放在最后，那时页面会短暂断开") : "";
       if (!(await (0, shared.ask)({
-        title: globalThis.CollieI18n?.t("dev.fleetAskTitle", { n: order.length, ver: v.latest }) ?? `把 ${order.length} 台电脑更新到 ${v.latest}？`,
-        ok: globalThis.CollieI18n?.t("dev.fleetStart") ?? "全部更新",
-        text: globalThis.CollieI18n?.t("dev.fleetAskText", { names: order.map((m) => m.name).join(sep), hubNote }) ?? `一台一台来：${order.map((m) => m.name).join("、")}。每台下载新版后重启，十几秒连不上，里面的 agent 不受影响${hubNote}。`,
+        title: globalThis.DuomuI18n?.t("dev.fleetAskTitle", { n: order.length, ver: v.latest }) ?? `把 ${order.length} 台电脑更新到 ${v.latest}？`,
+        ok: globalThis.DuomuI18n?.t("dev.fleetStart") ?? "全部更新",
+        text: globalThis.DuomuI18n?.t("dev.fleetAskText", { names: order.map((m) => m.name).join(sep), hubNote }) ?? `一台一台来：${order.map((m) => m.name).join("、")}。每台下载新版后重启，十几秒连不上，里面的 agent 不受影响${hubNote}。`,
       }))) return;
       fleetUp = { latest: v.latest, order, i: 0, error: "" };
       await updateFleet();
@@ -245,12 +245,12 @@ collieApp.register(function* (shared) {
       } catch (err) {
         f.error = err.message;
         drawFleetUp();
-        (0, shared.toast)(globalThis.CollieI18n?.t("dev.fleetToastFail", { name: m.name }) ?? `更新 ${m.name} 没成功`, "attn");
+        (0, shared.toast)(globalThis.DuomuI18n?.t("dev.fleetToastFail", { name: m.name }) ?? `更新 ${m.name} 没成功`, "attn");
         return;
       }
     }
     fleetUp = null;
-    (0, shared.toast)(globalThis.CollieI18n?.t("dev.fleetToastDone", { ver: f.latest }) ?? `全部更新到 ${f.latest}`);
+    (0, shared.toast)(globalThis.DuomuI18n?.t("dev.fleetToastDone", { ver: f.latest }) ?? `全部更新到 ${f.latest}`);
     (0, shared.loadDevices)(); checkUpdates();
   }
   // backOnRelease waits for m to answer again, running latest.
@@ -266,7 +266,7 @@ collieApp.register(function* (shared) {
         if (err.message === "unauthorized") throw err;
       } // else the hub itself restarting
     }
-    throw new Error(globalThis.CollieI18n?.t("dev.fleetTimeout", { mins: FLEET_UP_WAIT_MS / 60000 }) ?? `${FLEET_UP_WAIT_MS / 60000} 分钟内没回到新版本，展开它的卡片看看`);
+    throw new Error(globalThis.DuomuI18n?.t("dev.fleetTimeout", { mins: FLEET_UP_WAIT_MS / 60000 }) ?? `${FLEET_UP_WAIT_MS / 60000} 分钟内没回到新版本，展开它的卡片看看`);
   }
 
   // Returning to a backgrounded tab refreshes devices immediately instead of

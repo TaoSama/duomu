@@ -10,7 +10,7 @@ const elementStub = () => ({ addEventListener() {}, querySelectorAll: () => [] }
 
 function registerComposer(shared) {
   const ctx = vm.createContext({
-    collieApp: {
+    duomuApp: {
       register(init) {
         const gen = init(shared);
         const yielded = gen.next().value;

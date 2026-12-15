@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderKBMap() { return renderKBMap; },
@@ -111,7 +111,7 @@ collieApp.register(function* (shared) {
           ${zoom}
         </div>`;
     const sameMode = body._kbMapMode === st.map.mode;
-    const restoreView = globalThis.collieViewState?.captureViewState(body, {
+    const restoreView = globalThis.duomuViewState?.captureViewState(body, {
       scroll: sameMode ? ["#kb-map-canvas", "#kb-map-inspector"] : null,
       focusAttrs: [
         (el) => (el.dataset?.kbMapMode ? `[data-kb-map-mode="${CSS.escape(st.map.mode)}"]` : ""),

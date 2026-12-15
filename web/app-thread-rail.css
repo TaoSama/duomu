@@ -1,11 +1,11 @@
 /* Conversation position: desktop dot rails and mobile topic/query navigation. */
-#v-collie, #detail, #v-ext { position: relative; }
+#v-duomu, #detail, #v-ext { position: relative; }
 .thread-rail {
   position: absolute; right: 12px; top: 50%; transform: translateY(-50%); z-index: 14;
   display: flex; flex-direction: column; align-items: center; gap: 4px; max-height: calc(100% - 140px);
 }
 .thread-rail[hidden] { display: none; }
-#v-collie[data-task-docked] .thread-rail { right: calc(var(--task-dock-reserve, 338px) + 10px); }
+#v-duomu[data-task-docked] .thread-rail { right: calc(var(--task-dock-reserve, 338px) + 10px); }
 #detail:not(.chat-mode) .thread-rail { display: none; }
 .tr-tools {
   display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 3px;

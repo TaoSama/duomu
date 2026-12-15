@@ -89,7 +89,7 @@ function loadRenderingHarness(fetchImpl) {
   const createdURLs = [];
   const revokedURLs = [];
   const ctx = vm.createContext({
-    window: { collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
+    window: { duomuIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
     document: { createElement: (t) => makeEl(t), body: { append() {} }, documentElement: { dataset: {} } },
     URL: {
       createObjectURL: (b) => { const u = `blob:test/${createdURLs.length}`; createdURLs.push({ u, b }); return u; },
@@ -101,7 +101,7 @@ function loadRenderingHarness(fetchImpl) {
       calls.fetchLog.push({ url, method: init.method || "GET" });
       return fetchImpl(url, init);
     },
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         const exports = it.next().value;
@@ -299,7 +299,7 @@ test("fetchFile handles HEAD non-OK without JSON SyntaxError and keeps CSV/TSV a
         blob: async () => new Blob(["a,b\n1,2"]),
       };
     },
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value));

@@ -148,5 +148,5 @@
     return { capture, mount, dragging: () => !!current?.rail.isConnected && current.dragging() };
   }
 
-  window.collieInboxFilters = { bind };
+  window.duomuInboxFilters = { bind };
 })();

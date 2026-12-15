@@ -20,7 +20,7 @@ test("option card renders write and delegate chips under expected rules", () => 
   const single = { id: "e2", options: ["继续"] };
   const dupZh = { id: "e3", options: ["移到 archive", "「你来定」吧！"] };
   const dupEn = { id: "e4", options: ["Keep", "**Up to you**."] };
-  const dupCollie = { id: "e5", options: ["留档", "交给 Collie"] };
+  const dupDuomu = { id: "e5", options: ["留档", "交给 Duomu"] };
   const leader = { id: "e6", tone: "leader-decision", options: ["继续", "停止"] };
   const check = { id: "e7", check: true };
   const pending = [
@@ -28,7 +28,7 @@ test("option card renders write and delegate chips under expected rules", () => 
     single,
     dupZh,
     dupEn,
-    dupCollie,
+    dupDuomu,
     { ...leader, require_choice: true },
     check,
   ];
@@ -38,7 +38,7 @@ test("option card renders write and delegate chips under expected rules", () => 
   const twoHTML = renderOpts(two, 0);
   assert.match(twoHTML, /class="reply-opt-write" data-opt-write="e1" aria-expanded="false"/);
   assert.match(twoHTML, /<span>自己写<\/span>/);
-  assert.match(twoHTML, /class="reply-opt reply-opt-delegate" data-opt="交给 Collie" data-delegate="1"/);
+  assert.match(twoHTML, /class="reply-opt reply-opt-delegate" data-opt="交给 Duomu" data-delegate="1"/);
   assert.match(twoHTML, /class="reply-delegate-paw"/);
   assert.ok(twoHTML.indexOf("data-opt-write") < twoHTML.indexOf("reply-opt-delegate"));
 
@@ -46,7 +46,7 @@ test("option card renders write and delegate chips under expected rules", () => 
   assert.match(singleHTML, /data-opt-write="e2"/);
   assert.doesNotMatch(singleHTML, /reply-opt-delegate/);
 
-  for (const [idx, item] of [[2, dupZh], [3, dupEn], [4, dupCollie]]) {
+  for (const [idx, item] of [[2, dupZh], [3, dupEn], [4, dupDuomu]]) {
     const html = renderOpts(item, idx);
     assert.match(html, /reply-opt-write/);
     assert.doesNotMatch(html, /reply-opt-delegate/);
@@ -114,8 +114,8 @@ test("answersPending accepts answer=true for free-text and delegate replies and 
   assert.deepEqual(activePending().map((p) => p.id), ["e1"]);
   assert.match(replyOptsIn([opt])(opt, 0), /data-opt-write="e1"/);
 
-  // Delegate ("交给 Collie") with answer=true also resolves optimistically.
-  const delegated = { role: "user", text: "交给 Collie", re: { entry: "e1" }, answer: true, pending: true };
+  // Delegate ("交给 Duomu") with answer=true also resolves optimistically.
+  const delegated = { role: "user", text: "交给 Duomu", re: { entry: "e1" }, answer: true, pending: true };
   pendingSays.push(delegated);
   assert.equal(activePending().length, 0);
 });
@@ -161,11 +161,11 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
     viewScroller: () => ({ scrollTop: 0, scrollHeight: 100, clientHeight: 100 }),
     superAtBottom: () => true,
     rememberSuperJumpBack() {},
-    collieAnchorGuard: { arm() {}, disarm() {} },
+    duomuAnchorGuard: { arm() {}, disarm() {} },
     superRead: { skippedUnread: null, waterline: () => ({ firstUnread: "", unread: 0 }) },
     jumpSeq: 0,
     flashEntry: { id: "", until: 0 },
-    activeCollieRestore: null,
+    activeDuomuRestore: null,
     readPlacement: 0,
     targetNow: () => ({}),
     target: null,
@@ -220,7 +220,7 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
   assert.deepEqual(linked, [["e1", "main"], ["e1", "run"]]);
 
   // Delegate click unlinks without clearing draft before server confirms; 4xx/failure never calls onCardSettled.
-  const btn = { dataset: { opt: "交给 Collie", delegate: "1" }, disabled: false, closest: (s) => s.includes("reply-opts") ? grp : null };
+  const btn = { dataset: { opt: "交给 Duomu", delegate: "1" }, disabled: false, closest: (s) => s.includes("reply-opts") ? grp : null };
   const grp = { dataset: { entry: "e1" }, isConnected: true, querySelectorAll: () => [btn] };
   slowMode = true;
   const first = onReplyOpt({ target: { closest: (s) => s === ".reply-opt[data-opt]" ? btn : null } });
@@ -231,7 +231,7 @@ test("onReplyOpt delegates write chip to optCompose.link, sends answer=true for 
   assert.deepEqual(settled, []);
   await Promise.resolve();
   assert.equal(posts.length, 1);
-  assert.equal(posts[0][1].text, "交给 Collie");
+  assert.equal(posts[0][1].text, "交给 Duomu");
   assert.equal(posts[0][1].re, "e1");
   assert.equal(posts[0][1].answer, true);
   assert.equal(pendingSays[0].answer, true);

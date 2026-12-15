@@ -1,9 +1,9 @@
 (() => {
   "use strict";
 
-  const tx = (k, zh) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, undefined, zh) : zh;
-  const { svg: icon } = window.collieIcons;
-  const { esc } = window.collieMarkdown;
+  const tx = (k, zh) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, undefined, zh) : zh;
+  const { svg: icon } = window.duomuIcons;
+  const { esc } = window.duomuMarkdown;
   const zoomStep = 1.35;
   const narrow = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
 
@@ -21,14 +21,14 @@
       const content = frame?.contentWindow;
       if (!content) throw new Error(tx("rich.diagramFail", "无法渲染图表"));
       function receive(event) {
-        if (event.source !== content || event.origin !== "null" || event.data?.type !== "collie-diagram-svg") return;
+        if (event.source !== content || event.origin !== "null" || event.data?.type !== "duomu-diagram-svg") return;
         window.removeEventListener("message", receive);
         if (typeof event.data.svg === "string" && event.data.svg) resolve(event.data.svg);
         else reject(new Error(tx("rich.diagramFail", "无法渲染图表")));
       }
       window.addEventListener("message", receive, { signal });
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      content.postMessage({ type: "collie-diagram-export" }, "*");
+      content.postMessage({ type: "duomu-diagram-export" }, "*");
     });
   }
 
@@ -86,7 +86,7 @@
     const controller = new AbortController();
     let url, ready = false;
     const inlineSVG = canvas.querySelector(":scope > svg");
-    const zoom = window.collieImageZoom.create({
+    const zoom = window.duomuImageZoom.create({
       root: dialog, stage, image: img, percent: dialog.querySelector("output"),
       scaleLabel: (scale) => `${Math.round(scale * 100)}%`,
       narrow: () => narrow.matches,
@@ -160,5 +160,5 @@
     void load();
   }
 
-  window.collieRichViewer = { open, updateSourceButton, frameSVG };
+  window.duomuRichViewer = { open, updateSourceButton, frameSVG };
 })();

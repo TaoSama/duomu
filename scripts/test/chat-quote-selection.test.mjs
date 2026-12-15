@@ -39,7 +39,7 @@ function chatSelectionHarness() {
   const renders = [];
   let bindings;
   vm.runInNewContext(source, {
-    collieApp: { register(init) {
+    duomuApp: { register(init) {
       const module = init({ ico: () => "", narrow: () => false, view: "collie", renderSuper: (opts) => renders.push(opts), scroller: (el) => el });
       bindings = module.next().value;
       module.next();

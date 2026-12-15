@@ -1,11 +1,11 @@
 // Hydrate rich cards only after Markdown has inserted their escaped source.
 (() => {
   "use strict";
-  const tx = (k, zh, v) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
-  const { esc } = window.collieMarkdown;
-  const { svg: icon } = window.collieIcons;
+  const { esc } = window.duomuMarkdown;
+  const { svg: icon } = window.duomuIcons;
   const SVG_NS = "http://www.w3.org/2000/svg";
   const htmlTags = new Set("article section header footer h1 h2 h3 h4 p div span small strong em b i code kbd mark pre dl dt dd ul ol li table thead tbody tr th td details summary label input hr br".split(" "));
   const svgTags = new Set("svg g title desc line polyline polygon path rect circle ellipse text tspan defs linearGradient radialGradient stop clipPath marker".split(" "));
@@ -116,7 +116,7 @@
     return Object.fromEntries(paletteNames.map((name) => [`--${name}`, computed.getPropertyValue(`--${name}`).trim()]));
   }
   const bareCSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-  const frameHead = (csp) => `<!doctype html><html lang="${globalThis.CollieI18n?.isEn?.() ? "en" : "zh-CN"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  const frameHead = (csp) => `<!doctype html><html lang="${globalThis.DuomuI18n?.isEn?.() ? "en" : "zh-CN"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}">`;
   const cardStyle = `
     body{display:flow-root;margin:4px 0; color:var(--fg); font:var(--fs-body)/var(--lh-ui) var(--sans); overflow-wrap:anywhere}
     :is(h1,h2,h3,h4,p,ul,ol,dl,pre){margin:0 0 .55em}
@@ -190,12 +190,12 @@
     svg .edgeLabel :is(rect,.labelBkg){fill:var(--bg-2)!important}
     svg .edgeLabel text{fill:var(--t-meta)!important}
     svg .node :is(.state-start,.state-end){fill:var(--t-meta)!important}
-    svg#collie-diagram[aria-roledescription="gantt"] :is(.titleText,.sectionTitle,.tick text,.taskTextOutsideLeft,.taskTextOutsideRight),
-    svg#collie-diagram[aria-roledescription="pie"] :is(.pieTitleText,.legend text){fill:var(--fg)!important}
-    svg#collie-diagram[aria-roledescription="gantt"] :is(.grid .tick line,.grid .domain){stroke:var(--line-2)!important}
-    svg#collie-diagram[aria-roledescription="gantt"] :is(.section0,.section2){fill:var(--bg)!important}
-    svg#collie-diagram[aria-roledescription="gantt"] :is(.section1,.section3){fill:var(--bg-3)!important}
-    svg#collie-diagram[aria-roledescription="gantt"] .taskText, svg#collie-diagram[aria-roledescription="pie"] .slice{
+    svg#duomu-diagram[aria-roledescription="gantt"] :is(.titleText,.sectionTitle,.tick text,.taskTextOutsideLeft,.taskTextOutsideRight),
+    svg#duomu-diagram[aria-roledescription="pie"] :is(.pieTitleText,.legend text){fill:var(--fg)!important}
+    svg#duomu-diagram[aria-roledescription="gantt"] :is(.grid .tick line,.grid .domain){stroke:var(--line-2)!important}
+    svg#duomu-diagram[aria-roledescription="gantt"] :is(.section0,.section2){fill:var(--bg)!important}
+    svg#duomu-diagram[aria-roledescription="gantt"] :is(.section1,.section3){fill:var(--bg-3)!important}
+    svg#duomu-diagram[aria-roledescription="gantt"] .taskText, svg#duomu-diagram[aria-roledescription="pie"] .slice{
       fill:var(--fg)!important;stroke:var(--bg)!important;stroke-width:3px!important;
       paint-order:stroke fill!important;stroke-linejoin:round!important
     }
@@ -220,7 +220,7 @@
   const narrowDiagram = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
   function syncDiagram(frame) {
     const colors = { ...palette(), "--diagram-scheme": document.documentElement.dataset.theme === "dark" ? "dark" : "light" };
-    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: colors, narrow: narrowDiagram.matches, selectNodeHint: tx("rich.selectNode", "选择节点查看说明") }, "*");
+    frame.contentWindow?.postMessage({ type: "duomu-diagram-render", source: frame.diagramSource, palette: colors, narrow: narrowDiagram.matches, selectNodeHint: tx("rich.selectNode", "选择节点查看说明") }, "*");
   }
   function showDiagramError(canvas, source) {
     canvas.replaceChildren();
@@ -260,10 +260,10 @@
   const diagramHeights = new Map();
   const diagramKey = (source) => source + "|" + (narrowDiagram.matches ? "n" : "w");
   window.addEventListener("message", (event) => {
-    if (event.origin !== "null" || !["collie-diagram-size", "collie-diagram-error"].includes(event.data?.type)) return;
+    if (event.origin !== "null" || !["duomu-diagram-size", "duomu-diagram-error"].includes(event.data?.type)) return;
     const frame = [...document.querySelectorAll("iframe.rich-diagram")].find((element) => element.contentWindow === event.source);
     if (!frame) return;
-    if (event.data.type === "collie-diagram-error") showDiagramError(frame.parentNode, frame.diagramSource);
+    if (event.data.type === "duomu-diagram-error") showDiagramError(frame.parentNode, frame.diagramSource);
     else if (Number.isFinite(event.data.height)) {
       const maxHeight = narrowDiagram.matches ? 1200 : 390;
       const height = Math.min(maxHeight, Math.max(24, event.data.height));
@@ -391,7 +391,7 @@
     }
     thread.append(batch);
   }
-  window.collieRichText = { replaceThread };
+  window.duomuRichText = { replaceThread };
 
   const mounted = new WeakSet();
   const pending = new IntersectionObserver((entries, observer) => {
@@ -472,10 +472,10 @@
         const showSource = source.hidden;
         source.hidden = !showSource;
         canvas.hidden = showSource;
-        window.collieRichViewer.updateSourceButton(button, showSource);
+        window.duomuRichViewer.updateSourceButton(button, showSource);
       } else {
         const title = figure.querySelector("figcaption > span").textContent;
-        window.collieRichViewer.open({ title, source: source.textContent, canvas, palette: palette() });
+        window.duomuRichViewer.open({ title, source: source.textContent, canvas, palette: palette() });
       }
       return;
     }

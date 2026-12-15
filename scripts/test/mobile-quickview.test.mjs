@@ -16,7 +16,7 @@ function loadReturn(shared) {
   };
   const location = { hash: "#/collie" };
   const context = {
-    collieApp: { register: (fn) => { factory = fn; } },
+    duomuApp: { register: (fn) => { factory = fn; } },
     history, location, console,
     document: { querySelector: () => null, addEventListener() {}, removeEventListener() {} },
     setTimeout: () => 0, clearTimeout() {}, requestAnimationFrame: () => 0,
@@ -80,7 +80,7 @@ test("quickview modules load after their dependencies and the compass is distinc
 test("quickview source captures sidebar, rail and task state without draft snapshots", () => {
   const { shared } = fixture();
   const env = loadReturn(shared);
-  env.history.replaceState({ collieIdx: 2 }, "");
+  env.history.replaceState({ duomuIdx: 2 }, "");
   const snapshot = shared.captureQuickviewSource();
   assert.equal(snapshot.sourceIdx, 2);
   assert.equal(snapshot.sourceHash, "#/collie");
@@ -99,7 +99,7 @@ test("Forward recapture refreshes source details while keeping the original sour
   shared.navCur = 3;
   shared.sideQuery = "shop-api";
   const previous = { sourceIdx: 2, sourceHash: "#/collie", view: "collie" };
-  env.history.state = { collieIdx: 3, quickView: { at: 1 }, quickSource: previous };
+  env.history.state = { duomuIdx: 3, quickView: { at: 1 }, quickSource: previous };
 
   const snapshot = shared.recaptureQuickviewSource();
   assert.equal(snapshot.sourceIdx, 2);
@@ -125,7 +125,7 @@ test("return restores once per history step and target replacement drops drawer 
     viewScroll: { routeKey: "collie", anchorId: "e101", top: 280 },
     queryRails: { pane: { panelOpen: false } }, task: { tab: "done", folded: [], scrollTop: 20 },
   };
-  env.history.state = { collieIdx: 2, quickSource: source };
+  env.history.state = { duomuIdx: 2, quickSource: source };
   shared.restoreQuickviewReturn();
   assert.equal(shared.sideQuery, "订单");
   assert.equal(shared.sideView, "status");
@@ -144,7 +144,7 @@ test("return restores once per history step and target replacement drops drawer 
   assert.equal(calls.filter(([name]) => name === "render").length, 1, "popstate and hashchange share one restore");
 
   shared.navCur = 3;
-  env.history.state = { collieIdx: 3, quickView: { at: 1 } };
+  env.history.state = { duomuIdx: 3, quickView: { at: 1 } };
   shared.restoreQuickviewReturn();
   assert.equal(calls.filter(([name]) => name === "render").length, 1);
 
@@ -153,7 +153,7 @@ test("return restores once per history step and target replacement drops drawer 
   shared.restoreQuickviewReturn();
   assert.equal(calls.filter(([name]) => name === "render").length, 1, "an ordinary later Back cannot restore stale quickview state");
 
-  env.history.state = { collieIdx: 2, quickSource: { ...source } };
+  env.history.state = { duomuIdx: 2, quickSource: { ...source } };
   assert.equal(shared.takeQuickviewScroll(3, "pane"), null, "another route does not consume the saved position");
   assert.deepEqual(shared.takeQuickviewScroll(3, "collie"), source.viewScroll);
   assert.equal(env.history.state.quickSource.scrollConsumed, true, "consumption survives structured-clone history reads");
@@ -163,7 +163,7 @@ test("return restores once per history step and target replacement drops drawer 
   shared.replaceQuickviewTarget("#/auto/hooks");
   const [, hash, extra, drop] = calls.at(-1);
   assert.equal(hash, "#/auto/hooks");
-  assert.equal(extra.colliePrev, "#/collie");
+  assert.equal(extra.duomuPrev, "#/collie");
   assert.equal("quickReturn" in extra, false);
   assert.ok(drop.includes("quickView") && drop.includes("quickSource") && drop.includes("taskPanel") && drop.includes("overlays"));
 });
@@ -177,13 +177,13 @@ test("Forward-reopened quickview can arm a return source after the original was 
     viewScroll: { routeKey: "collie", anchorId: "e101", top: 280 },
   };
   shared.navCur = 3;
-  env.history.state = { collieIdx: 3, quickView: { at: 1 }, quickSource: source };
+  env.history.state = { duomuIdx: 3, quickView: { at: 1 }, quickSource: source };
   shared.replaceQuickviewTarget("#/collie");
 
   // The first Back from the drawer consumed the copy on history idx 0. Forward
   // reopening and choosing search must still carry the drawer's source home.
   shared.navCur = 2;
-  env.history.state = { collieIdx: 2 };
+  env.history.state = { duomuIdx: 2 };
   assert.deepEqual(shared.takeQuickviewScroll(3, "collie"), source.viewScroll);
   shared.restoreQuickviewReturn();
   assert.equal(calls.filter(([name]) => name === "global-search").length, 1);
@@ -199,7 +199,7 @@ test("return waits until the source view can accept it without consuming the sna
   shared.view = "auto";
   shared.current = null;
   env.history.state = {
-    collieIdx: 2,
+    duomuIdx: 2,
     quickSource: { sourceIdx: 2, sourceHash: "#/collie", view: "collie", id: "chat:main", side: {} },
   };
   shared.restoreQuickviewReturn();

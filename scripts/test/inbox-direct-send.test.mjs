@@ -95,7 +95,7 @@ function draftFixture(result) {
   const calls = [], toasts = [];
   const ctx = {
     inboxCur: "larkx:g", inboxDraftSeq: 0, inboxDetail: { conv: { id: "larkx:g" } },
-    inboxDraft: { conv: "larkx:g", text: "原始正文", loading: false, footer: false, source: "reminder", reminderId: "e41", via: "Collie" },
+    inboxDraft: { conv: "larkx:g", text: "原始正文", loading: false, footer: false, source: "reminder", reminderId: "e41", via: "Duomu" },
     selectInboxFiles: () => ({ files: [] }), inboxFileBox: null, performance: { now: () => 100 },
     setInterval: () => 1, clearInterval() {}, autoData: {}, inboxOpen: () => true, drawAuto() {},
     toast: (...args) => toasts.push(args),
@@ -119,7 +119,7 @@ test("regenerate drops current_draft but a failed request restores reminder text
 
 for (const tone of ["shorter", "regenerate"]) {
   test(`${tone} success keeps the originating reminder attached to the new draft`, async () => {
-    const f = draftFixture({ status: "done", draft: "改写正文", via: "Collie" });
+    const f = draftFixture({ status: "done", draft: "改写正文", via: "Duomu" });
     await f.run(tone);
     assert.equal(f.calls[0].body.current_draft, tone === "regenerate" ? "" : "原始正文");
     assert.equal(f.ctx.inboxDraft.text, "改写正文");
@@ -209,13 +209,13 @@ test("draft projection carries the reminder source into the renderer", () => {
     inboxLark: { opts: () => ({}) }, workbenchInbox: () => false, sendShortcut: () => "", store: { get: () => null },
   };
   const module = vm.runInNewContext(readFileSync(new URL("../../web/app-inbox-message-position.js", import.meta.url), "utf8"), {
-    collieApp: { register: (fn) => fn(shared) },
+    duomuApp: { register: (fn) => fn(shared) },
   });
   const opts = module.next().value.inboxDetailOpts();
   assert.equal(opts.draft.source, "reminder");
 });
 
-test("files for Collie from the inbox go to the Router's computer", () => {
+test("files for Duomu from the inbox go to the Router's computer", () => {
   const ctx = {
     inboxMode: "collie", inboxCur: "c1", inboxTopicContext: "", inboxDetail: null,
     sup: { router: { machine: "router-box" } }, targetNow: () => ({ machine: "worker-box" }), hubOf: () => null,

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get typeIntoPane() { return typeIntoPane; },
@@ -271,11 +271,11 @@ collieApp.register(function* (shared) {
     ["files", "pane.attachFiles", "上传文件", '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>'],
     ["prompts", "prompt.menu", "常用提示词", '<svg viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>'],
   ];
-  attachPop.innerHTML = ATTACH_ITEMS.map(([act, key, zh, icon]) => `<button type="button" class="po" role="menuitem" data-attach="${act}"><span class="pi">${icon}</span><span class="pl"><span>${globalThis.CollieI18n?.t(key) ?? zh}</span></span></button>`).join("");
-  globalThis.CollieI18n?.onChange?.(() => {
+  attachPop.innerHTML = ATTACH_ITEMS.map(([act, key, zh, icon]) => `<button type="button" class="po" role="menuitem" data-attach="${act}"><span class="pi">${icon}</span><span class="pl"><span>${globalThis.DuomuI18n?.t(key) ?? zh}</span></span></button>`).join("");
+  globalThis.DuomuI18n?.onChange?.(() => {
     for (const [act, key, zh] of ATTACH_ITEMS) {
       const span = attachPop.querySelector(`[data-attach="${act}"] .pl span`);
-      if (span) span.textContent = globalThis.CollieI18n.t(key) ?? zh;
+      if (span) span.textContent = globalThis.DuomuI18n.t(key) ?? zh;
     }
   });
   document.body.append(attachPop);
@@ -349,13 +349,13 @@ collieApp.register(function* (shared) {
       stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
     } catch (err) {
       camDone = null;
-      (0, shared.toast)(err.name === "NotAllowedError" ? (globalThis.CollieI18n?.t("pane.camDenied") ?? "浏览器没允许使用摄像头") : (globalThis.CollieI18n?.t("pane.camError", { msg: err.message }) ?? ("打不开摄像头：" + err.message)), "attn");
+      (0, shared.toast)(err.name === "NotAllowedError" ? (globalThis.DuomuI18n?.t("pane.camDenied") ?? "浏览器没允许使用摄像头") : (globalThis.DuomuI18n?.t("pane.camError", { msg: err.message }) ?? ("打不开摄像头：" + err.message)), "attn");
       return null;
     }
     try {
       camVideo.srcObject = stream;
       const shot = await new Promise((done) => { camDone = done; camDlg.showModal(); });
-      return shot && new File([shot], globalThis.CollieI18n?.t("pane.photoFilename") ?? "照片.jpg", { type: "image/jpeg" });
+      return shot && new File([shot], globalThis.DuomuI18n?.t("pane.photoFilename") ?? "照片.jpg", { type: "image/jpeg" });
     } finally {
       camDone = null;
       stream.getTracks().forEach((t) => t.stop());
@@ -418,10 +418,10 @@ collieApp.register(function* (shared) {
     const draw = () => {
       const files = visibleFiles();
       box.hidden = !files.length;
-      box.innerHTML = files.map((f, i) => `<span class="file ${f.err ? "err" : f.path ? "" : "busy"}" title="${(0, shared.esc)(f.err || f.path || (globalThis.CollieI18n?.t("pane.uploading") ?? "上传中…"))}">
-        ${f.thumb ? `<button type="button" class="fthumb" data-view="${i}" aria-label="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.previewName", { name: f.name }) ?? ("预览 " + f.name))}" title="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.preview") ?? "预览")}"><img src="${f.thumb}" alt=""></button>` : `<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`}
-        <span class="fn">${(0, shared.esc)(f.name)}</span><span class="fs">${(0, shared.esc)(f.err ? (globalThis.CollieI18n?.t("chat.wstate.failed") ?? "失败") : f.path ? fmtSize(f.size) : (globalThis.CollieI18n?.t("pane.uploadingShort") ?? "上传中"))}</span>
-        ${f.err ? `<button type="button" data-retry="${i}" title="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.reupload") ?? "重新上传")}">${RETRY_SVG}</button>` : ""}<button type="button" data-rm="${i}" title="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.remove") ?? "移除")}">×</button></span>`).join("");
+      box.innerHTML = files.map((f, i) => `<span class="file ${f.err ? "err" : f.path ? "" : "busy"}" title="${(0, shared.esc)(f.err || f.path || (globalThis.DuomuI18n?.t("pane.uploading") ?? "上传中…"))}">
+        ${f.thumb ? `<button type="button" class="fthumb" data-view="${i}" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.previewName", { name: f.name }) ?? ("预览 " + f.name))}" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.preview") ?? "预览")}"><img src="${f.thumb}" alt=""></button>` : `<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`}
+        <span class="fn">${(0, shared.esc)(f.name)}</span><span class="fs">${(0, shared.esc)(f.err ? (globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败") : f.path ? fmtSize(f.size) : (globalThis.DuomuI18n?.t("pane.uploadingShort") ?? "上传中"))}</span>
+        ${f.err ? `<button type="button" data-retry="${i}" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.reupload") ?? "重新上传")}">${RETRY_SVG}</button>` : ""}<button type="button" data-rm="${i}" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.remove") ?? "移除")}">×</button></span>`).join("");
       onDraw?.(files);
     };
     const cancelUpload = (f) => {
@@ -439,7 +439,7 @@ collieApp.register(function* (shared) {
         if ((0, shared.hubSuffix)(machine) && !(0, shared.hubOf)(machine)) await shared.hubsLoaded;
         if (ctl.signal.aborted) return null;
         const hub = (0, shared.hubOf)(machine) || f.hub;
-        if (!hub && (0, shared.hubSuffix)(machine)) throw new Error(globalThis.CollieI18n?.t("pane.hubDisconnected") ?? "该 hub 尚未连接");
+        if (!hub && (0, shared.hubSuffix)(machine)) throw new Error(globalThis.DuomuI18n?.t("pane.hubDisconnected") ?? "该 hub 尚未连接");
         const up = (0, shared.routeReq)("/api/uploads", undefined, hub);
         const query = new URLSearchParams({ name: body === file ? name : body.name });
         const node = hub ? (0, shared.untag)(machine, hub) : machine;
@@ -452,10 +452,10 @@ collieApp.register(function* (shared) {
         if (!res) return;
         const d = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(d.error || res.statusText);
-        if (typeof d.path !== "string" || !d.path) throw new Error(globalThis.CollieI18n?.t("pane.noAttachPath") ?? "电脑没有返回附件路径");
+        if (typeof d.path !== "string" || !d.path) throw new Error(globalThis.DuomuI18n?.t("pane.noAttachPath") ?? "电脑没有返回附件路径");
         if (f.abort === ctl) { f.path = d.path; (0, shared.seedImage)(d.path, file, machine); }
       }).catch((err) => { if (f.abort !== ctl) return; f.err = err.message; (0, shared.toast)(`${f.name}：${err.message}`, "attn"); }).finally(() => {
-        if (draft?.files.includes(f)) { f.stamp = collieShareStorage.newID(); saveFiles(draft); }
+        if (draft?.files.includes(f)) { f.stamp = duomuShareStorage.newID(); saveFiles(draft); }
         draw();
       });
     };
@@ -482,7 +482,7 @@ collieApp.register(function* (shared) {
     };
     const add = (list, draft) => {
       const added = list.map((file) => ({
-        id: collieShareStorage.newID(), stamp: collieShareStorage.newID(), file, name: file.name || (globalThis.CollieI18n?.t("pane.pastedImg") ?? "粘贴的图片.png"), size: file.size, thumb: thumbnail(file),
+        id: duomuShareStorage.newID(), stamp: duomuShareStorage.newID(), file, name: file.name || (globalThis.DuomuI18n?.t("pane.pastedImg") ?? "粘贴的图片.png"), size: file.size, thumb: thumbnail(file),
         machine: draft.machine, hub: draft.hub,
       }));
       draft.files.push(...added);
@@ -519,7 +519,7 @@ collieApp.register(function* (shared) {
     const pickFiles = (draft) => {
       if (!android || !window.showOpenFilePicker) { pick(picker, draft); return; }
       showOpenFilePicker({ multiple: true }).then((hs) => Promise.all(hs.map((h) => h.getFile()))).then((files) => add(files, draft), (err) => {
-        if (err.name !== "AbortError") (0, shared.toast)(globalThis.CollieI18n?.t("pane.filePickerErr", { msg: err.message }) ?? ("打不开文件管理器：" + err.message), "attn");
+        if (err.name !== "AbortError") (0, shared.toast)(globalThis.DuomuI18n?.t("pane.filePickerErr", { msg: err.message }) ?? ("打不开文件管理器：" + err.message), "attn");
       });
     };
     bindPicker(picker);
@@ -527,7 +527,7 @@ collieApp.register(function* (shared) {
       const draft = selectDraft();
       openAttach(e.currentTarget, {
         // The native file input opens a phone camera, the page handles desktops.
-        camera: () => shared.touchMQ.matches ? pick(camera, draft) : takePhoto().then((f) => f && add([f], draft), (err) => (0, shared.toast)(globalThis.CollieI18n?.t("pane.camError", { msg: err.message }) ?? ("打不开摄像头：" + err.message), "attn")),
+        camera: () => shared.touchMQ.matches ? pick(camera, draft) : takePhoto().then((f) => f && add([f], draft), (err) => (0, shared.toast)(globalThis.DuomuI18n?.t("pane.camError", { msg: err.message }) ?? ("打不开摄像头：" + err.message), "attn")),
         photos: () => pick(photos, draft),
         files: () => pickFiles(draft),
         ...(form.id === "super-composer" ? {
@@ -538,11 +538,11 @@ collieApp.register(function* (shared) {
     // A picture opens in the preview, where it can be edited: the edited one
     // takes its place (and is uploaded in its place), its source and edits
     // kept so it opens again where the editing stopped.
-    const edit = (f, draft) => window.collieImageEditor.open(f.orig?.thumb || f.thumb, f.edits, (msg) => (0, shared.toast)(msg, "attn")).then((r) => {
+    const edit = (f, draft) => window.duomuImageEditor.open(f.orig?.thumb || f.thumb, f.edits, (msg) => (0, shared.toast)(msg, "attn")).then((r) => {
         if (!r || !draft.files.includes(f)) return null;
         if (!r.blob && !f.orig) return null; // never edited, nothing done
         f.edits = r.state;
-        f.stamp = collieShareStorage.newID();
+        f.stamp = duomuShareStorage.newID();
         f.orig ||= { file: f.file, name: f.name, size: f.size, thumb: f.thumb, path: f.path };
         if (f.thumb !== f.orig.thumb) URL.revokeObjectURL(f.thumb);
         if (r.blob) {

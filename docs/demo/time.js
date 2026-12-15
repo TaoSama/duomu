@@ -48,7 +48,7 @@
   const LONG_TIMER_SEC = 30 * 60;
   const ACTIVE_BUSY_STATUSES = new Set(["working", "compacting", "starting"]);
   const pad2 = (n) => String(Math.max(0, Math.floor(n))).padStart(2, "0");
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
 
   function parseMs(value) {
@@ -247,7 +247,7 @@
     });
   }
 
-  window.collieTime = {
+  window.duomuTime = {
     parseExact, compareExact, maxExact,
     parseMs, formatStopwatch, formatCoarse, elapsedSec,
     isActiveBusyStatus, hasActiveBusyWorker, earliestBusyInfo, earliestBusySince,

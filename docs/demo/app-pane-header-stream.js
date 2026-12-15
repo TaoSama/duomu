@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderHead() { return renderHead; },
@@ -53,19 +53,19 @@ collieApp.register(function* (shared) {
     const v = pane || (worker && { ...worker, status: worker.status || "starting" });
     if (!v) return;
     (0, shared.markSeen)(v);
-    (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? (globalThis.CollieI18n?.t("pane.collieTerm") ?? "Collie 的终端") : v.is_agent ? (0, shared.title)(v) : (worker?.name || (0, shared.termName)(v));
-    (0, shared.$)("#d-name").title = v.is_agent && v.name && !(0, shared.isLocalRouter)(v) ? (globalThis.CollieI18n?.t("pane.nameTitle", { name: v.name }) ?? `名字：${v.name}`) : "";
+    (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? (globalThis.DuomuI18n?.t("pane.duomuTerm") ?? "Duomu 的终端") : v.is_agent ? (0, shared.title)(v) : (worker?.name || (0, shared.termName)(v));
+    (0, shared.$)("#d-name").title = v.is_agent && v.name && !(0, shared.isLocalRouter)(v) ? (globalThis.DuomuI18n?.t("pane.nameTitle", { name: v.name }) ?? `名字：${v.name}`) : "";
     const kind = v.kind || worker?.kind;
     const queueButton = (0, shared.$)("[data-queue-send]");
     queueButton.hidden = !pane?.is_agent || !(0, shared.queueSendKeys)(kind);
     const agyQueue = (0, shared.isAgyKind)(kind);
     queueButton.textContent = agyQueue ? "Alt+M" : "Ctrl+↵";
-    const queueLabel = agyQueue ? (globalThis.CollieI18n?.t("pane.queueToggle") ?? "切换排队或立即发送") : (globalThis.CollieI18n?.t("pane.queueSendAria") ?? "立即发送排队消息");
-    queueButton.title = (agyQueue ? "Alt+M" : "Ctrl+Enter") + (globalThis.CollieI18n?.isEn?.() ? ": " : "：") + queueLabel;
+    const queueLabel = agyQueue ? (globalThis.DuomuI18n?.t("pane.queueToggle") ?? "切换排队或立即发送") : (globalThis.DuomuI18n?.t("pane.queueSendAria") ?? "立即发送排队消息");
+    queueButton.title = (agyQueue ? "Alt+M" : "Ctrl+Enter") + (globalThis.DuomuI18n?.isEn?.() ? ": " : "：") + queueLabel;
     queueButton.setAttribute("aria-label", queueLabel);
     const kindLabel = shared.KIND_LABEL[kind] || kind || "";
     (0, shared.$)("#d-kind").textContent = kindLabel;
-    const role = worker ? (globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出") : "";
+    const role = worker ? (globalThis.DuomuI18n?.t("side.byDuomu") ?? "Duomu 派出") : "";
     (0, shared.$)("#d-worker").hidden = !role;
     (0, shared.$)("#d-worker").textContent = role;
     const status = worker ? (0, shared.workerStatus)(worker, pane) : v.status;
@@ -78,8 +78,8 @@ collieApp.register(function* (shared) {
     if (errorText) {
       const retries = Number(worker.error_retries) || 0;
       const retryLabel = retries === 1
-        ? (globalThis.CollieI18n?.t("pane.errorRetryOne") ?? "自动重试 1 次后仍失败")
-        : retries > 1 ? (globalThis.CollieI18n?.t("pane.errorRetryMany", { n: retries }) ?? `自动重试 ${retries} 次后仍失败`) : "";
+        ? (globalThis.DuomuI18n?.t("pane.errorRetryOne") ?? "自动重试 1 次后仍失败")
+        : retries > 1 ? (globalThis.DuomuI18n?.t("pane.errorRetryMany", { n: retries }) ?? `自动重试 ${retries} 次后仍失败`) : "";
       (0, shared.$)("#worker-error-title").textContent = [shared.STATUS_LABEL[status] || status, retryLabel].filter(Boolean).join(" · ");
       (0, shared.$)("#worker-error-text").textContent = errorText;
     }
@@ -101,7 +101,7 @@ collieApp.register(function* (shared) {
     // terminal): once it does, switch to the view that fits.
     if (shared.view === "pane" && stream && (0, shared.$)("#viewer").dataset.mode !== curMode()) { (0, shared.closeStream)(); (0, shared.resetChat)(); resetScreen(); (0, shared.openStream)(); }
     (0, shared.$)("#input")._slashPrefetch?.();
-    (0, shared.$)("#input").placeholder = (0, shared.isLocalRouter)(v) ? (globalThis.CollieI18n?.t("pane.inputCollie") ?? "直接在 Collie 的终端里输入…") : (v.is_agent || worker) ? (globalThis.CollieI18n?.t("pane.inputAgent", { kind: kindLabel || "Agent" }) ?? `给 ${kindLabel || "Agent"} 发消息…`) : (globalThis.CollieI18n?.t("pane.inputShell") ?? "输入命令…");
+    (0, shared.$)("#input").placeholder = (0, shared.isLocalRouter)(v) ? (globalThis.DuomuI18n?.t("pane.inputDuomu") ?? "直接在 Duomu 的终端里输入…") : (v.is_agent || worker) ? (globalThis.DuomuI18n?.t("pane.inputAgent", { kind: kindLabel || "Agent" }) ?? `给 ${kindLabel || "Agent"} 发消息…`) : (globalThis.DuomuI18n?.t("pane.inputShell") ?? "输入命令…");
   }
 
   // Claude's effort picker applies to the current session. Its model chip
@@ -129,8 +129,8 @@ collieApp.register(function* (shared) {
     const run = v.run || w?.run || ["", ""];
     const kind = (0, shared.shortKind)(v.kind), machine = v.machine || "", remote = !!(0, shared.hubOf)(v.pane_id);
     const show = v.is_agent && !(0, shared.isLocalRouter)(v) && shared.AGENT_KINDS.some(([k]) => k === kind);
-    const alias = show ? w?.alias || "" : ""; // a task Collie started through an alias
-    const key = show ? [v.pane_id, kind, machine, alias, ...run, shared.modelGen, globalThis.CollieI18n?.getLang?.() || "zh"].join("|") : "";
+    const alias = show ? w?.alias || "" : ""; // a task Duomu started through an alias
+    const key = show ? [v.pane_id, kind, machine, alias, ...run, shared.modelGen, globalThis.DuomuI18n?.getLang?.() || "zh"].join("|") : "";
     if (sess?.key === key && !refresh) return lockSession();
     const seq = ++sessSeq;
     sess = { key };
@@ -150,23 +150,23 @@ collieApp.register(function* (shared) {
     const own = !run[0], model = run[0] || info.default || "", effort = run[1] || info.default_effort || "";
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
-    const defModelLbl = globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型";
-    const agentOwnLbl = globalThis.CollieI18n?.t("pane.agentOwn") ?? "agent 自己的设置";
-    const agentDecidesLbl = globalThis.CollieI18n?.t("pane.agentDecides") ?? "agent 自己定";
-    const defLbl = globalThis.CollieI18n?.t("mach.default") ?? "默认";
+    const defModelLbl = globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型";
+    const agentOwnLbl = globalThis.DuomuI18n?.t("pane.agentOwn") ?? "agent 自己的设置";
+    const agentDecidesLbl = globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定";
+    const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
     mSel.innerHTML = (model ? "" : `<option value="" data-short="${(0, shared.esc)(defModelLbl)}" disabled>${(0, shared.esc)(agentOwnLbl)}</option>`)
       + list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)((0, shared.modelName)(m.id))}" data-sub="${(0, shared.esc)([(0, shared.modelName)(m.id) !== m.id ? m.id : "", m.id === model && own ? agentOwnLbl : ""].filter(Boolean).join(" · "))}">${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("");
     const effs = (0, shared.effortsOf)(info, list.find((m) => m.id === model));
-    const effOpt = (e, extra = "") => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[e] || e || defLbl }) ?? `思考 · ${shared.EFFORT_LABEL[e] || e || defLbl}`)}" ${extra}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || agentDecidesLbl)}</option>`;
+    const effOpt = (e, extra = "") => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[e] || e || defLbl }) ?? `思考 · ${shared.EFFORT_LABEL[e] || e || defLbl}`)}" ${extra}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || agentDecidesLbl)}</option>`;
     eSel.innerHTML = (effs.includes(effort) ? "" : effOpt(effort, effort ? "" : "disabled")) + effs.map((e) => effOpt(e, `data-sub="${(0, shared.esc)(e)}"`)).join("");
     mSel.value = model; eSel.value = effort;
     eSel.hidden = !effs.length;
     for (const s of [mSel, eSel]) (0, shared.syncPick)(s);
-    const tipEffort = run[1] ? ((globalThis.CollieI18n?.isEn?.() ? ", " : "，") + (globalThis.CollieI18n?.t("chat.effortPrefix") ?? "思考 ") + (shared.EFFORT_LABEL[run[1]] || run[1])) : "";
+    const tipEffort = run[1] ? ((globalThis.DuomuI18n?.isEn?.() ? ", " : "，") + (globalThis.DuomuI18n?.t("chat.effortPrefix") ?? "思考 ") + (shared.EFFORT_LABEL[run[1]] || run[1])) : "";
     sess = { key, pane: v.pane_id, kind, machine, model, effort: run[1], tip: own ? agentOwnLbl : (0, shared.modelName)(run[0]) + tipEffort,
-      fixed: kind === "agy" ? (globalThis.CollieI18n?.t("pane.agyModelFixed") ?? "Antigravity 在会话里换模型或思考强度会改掉以后新会话的默认，这里只显示")
-        : remote ? (globalThis.CollieI18n?.t("pane.remoteModelFixed") ?? "另一个 hub 上的会话，到那边去换")
-        : kind === "codex" && (0, shared.cmpVer)(vers.codex || "0", CODEX_INLINE_MODEL) < 0 ? (globalThis.CollieI18n?.t("pane.codexVerFixed", { min: CODEX_INLINE_MODEL, cur: vers.codex || (globalThis.CollieI18n?.t("pane.unknownVer") ?? "未知版本") }) ?? `Codex ${CODEX_INLINE_MODEL} 起才能在会话里直接换，这台是 ${vers.codex || "未知版本"}`) : "",
+      fixed: kind === "agy" ? (globalThis.DuomuI18n?.t("pane.agyModelFixed") ?? "Antigravity 在会话里换模型或思考强度会改掉以后新会话的默认，这里只显示")
+        : remote ? (globalThis.DuomuI18n?.t("pane.remoteModelFixed") ?? "另一个 hub 上的会话，到那边去换")
+        : kind === "codex" && (0, shared.cmpVer)(vers.codex || "0", CODEX_INLINE_MODEL) < 0 ? (globalThis.DuomuI18n?.t("pane.codexVerFixed", { min: CODEX_INLINE_MODEL, cur: vers.codex || (globalThis.DuomuI18n?.t("pane.unknownVer") ?? "未知版本") }) ?? `Codex ${CODEX_INLINE_MODEL} 起才能在会话里直接换，这台是 ${vers.codex || "未知版本"}`) : "",
       missing: !list.length };
     lockSession();
   }
@@ -175,12 +175,12 @@ collieApp.register(function* (shared) {
     const mSel = (0, shared.$)("#p-model"), eSel = (0, shared.$)("#p-effort");
     if (!sess?.pane) return;
     const claude = sess.kind === "claude", status = (0, shared.find)(sess.pane)?.status;
-    const why = sess.fixed || (sessBusy ? (globalThis.CollieI18n?.t("pane.switching") ?? "正在换…") : status === "blocked" || status === "waiting" ? (globalThis.CollieI18n?.t("pane.finishConfirmFirst") ?? "请先处理会话里的待确认事项")
-      : SWITCH_OK.has(status) && (!claude || status !== "unknown") ? "" : (globalThis.CollieI18n?.t("pane.busyWait") ?? "agent 正在忙，停下来再换"));
-    const noList = globalThis.CollieI18n?.t("pane.noModelList") ?? "没读到模型列表";
-    const modelWhy = claude ? (globalThis.CollieI18n?.t("pane.claudeModelReadOnly") ?? "Claude 模型在这里仅显示") : why || (sess.missing && !mSel._modelRetry ? noList : "");
-    const modelTitle = modelWhy || (globalThis.CollieI18n?.t("pane.modelTitleCur", { tip: sess.tip }) ?? `换这个会话的模型（现在用的：${sess.tip}）`);
-    const effortTitle = why || (sess.missing ? noList : "") || (claude ? (globalThis.CollieI18n?.t("pane.effortTitleClaude") ?? "切换思考强度，仅对当前会话生效") : (globalThis.CollieI18n?.t("pane.effortTitle") ?? "换这个会话的思考强度"));
+    const why = sess.fixed || (sessBusy ? (globalThis.DuomuI18n?.t("pane.switching") ?? "正在换…") : status === "blocked" || status === "waiting" ? (globalThis.DuomuI18n?.t("pane.finishConfirmFirst") ?? "请先处理会话里的待确认事项")
+      : SWITCH_OK.has(status) && (!claude || status !== "unknown") ? "" : (globalThis.DuomuI18n?.t("pane.busyWait") ?? "agent 正在忙，停下来再换"));
+    const noList = globalThis.DuomuI18n?.t("pane.noModelList") ?? "没读到模型列表";
+    const modelWhy = claude ? (globalThis.DuomuI18n?.t("pane.claudeModelReadOnly") ?? "Claude 模型在这里仅显示") : why || (sess.missing && !mSel._modelRetry ? noList : "");
+    const modelTitle = modelWhy || (globalThis.DuomuI18n?.t("pane.modelTitleCur", { tip: sess.tip }) ?? `换这个会话的模型（现在用的：${sess.tip}）`);
+    const effortTitle = why || (sess.missing ? noList : "") || (claude ? (globalThis.DuomuI18n?.t("pane.effortTitleClaude") ?? "切换思考强度，仅对当前会话生效") : (globalThis.DuomuI18n?.t("pane.effortTitle") ?? "换这个会话的思考强度"));
     const inhibitedEffort = !!why || sess.missing;
     if (mSel.title === modelTitle && eSel.title === effortTitle && mSel.disabled === !!modelWhy && eSel.disabled === inhibitedEffort) return;
     mSel.disabled = !!modelWhy; eSel.disabled = inhibitedEffort;
@@ -203,12 +203,12 @@ collieApp.register(function* (shared) {
       const v = (0, shared.find)(s.pane);
       if (s.kind === "claude") {
         if (v) v.run = [v.run?.[0] || "", result.effort];
-        (0, shared.toast)(globalThis.CollieI18n?.t("pane.switchedEffort", { effort: shared.EFFORT_LABEL[result.effort] || result.effort }) ?? `当前会话的思考强度已切到 ${shared.EFFORT_LABEL[result.effort] || result.effort}`);
+        (0, shared.toast)(globalThis.DuomuI18n?.t("pane.switchedEffort", { effort: shared.EFFORT_LABEL[result.effort] || result.effort }) ?? `当前会话的思考强度已切到 ${shared.EFFORT_LABEL[result.effort] || result.effort}`);
         return;
       }
       if (v) v.run = [to.model, to.effort];
-      const effPart = to.effort ? (globalThis.CollieI18n?.t("pane.switchedEffortPart", { effort: shared.EFFORT_LABEL[to.effort] || to.effort }) ?? (" · 思考 " + (shared.EFFORT_LABEL[to.effort] || to.effort))) : "";
-      (0, shared.toast)(globalThis.CollieI18n?.t("pane.switchedModel", { model: (0, shared.modelName)(to.model), effort: effPart }) ?? `已在会话里切到 ${(0, shared.modelName)(to.model)}${effPart}`);
+      const effPart = to.effort ? (globalThis.DuomuI18n?.t("pane.switchedEffortPart", { effort: shared.EFFORT_LABEL[to.effort] || to.effort }) ?? (" · 思考 " + (shared.EFFORT_LABEL[to.effort] || to.effort))) : "";
+      (0, shared.toast)(globalThis.DuomuI18n?.t("pane.switchedModel", { model: (0, shared.modelName)(to.model), effort: effPart }) ?? `已在会话里切到 ${(0, shared.modelName)(to.model)}${effPart}`);
     } catch (err) {
       (0, shared.toast)(err.message, "attn", err.toastOpts);
       if (sess === s) sess = { key: "" }; // show what it was again
@@ -263,7 +263,7 @@ collieApp.register(function* (shared) {
   let screenWheel = false; // the frame says: hand the wheel to the program (paneWheel)
   let screenKind = "";
   let screenCursor = false;
-  const screenCache = window.collieScreenCache.createScreenCache();
+  const screenCache = window.duomuScreenCache.createScreenCache();
   let scrollSyncTimer = null;
   let topProbeTimer = null;
   let pageUpBusy = false;
@@ -275,13 +275,13 @@ collieApp.register(function* (shared) {
   let lastWheelRtt = 80;
   let screenPrependGen = 0;
   const screenPerfLog = (window.__collieScreenPerf = []);
-  const wheelUp = window.collieWheel.tracker(); // how far that turned the program's view up
+  const wheelUp = window.duomuWheel.tracker(); // how far that turned the program's view up
   // Wheel reports go out BURST at a time, strictly one request in flight
   // (wheel.js sender), without waiting behind unrelated sendChain work. Upward
   // wheel sends ask the server to return the updated frame inline as a compact
   // diff (wait: true, diff: true, base_seq) so cold misses over remote hubs
   // finish in 1 RTT and fit in a single TCP segment.
-  const wheelOut = window.collieWheel.sender((pane, text) => {
+  const wheelOut = window.duomuWheel.sender((pane, text) => {
     const isUp = text.includes("\x1b[<64;");
     const genBefore = screenPrependGen;
     const wg = wheelGen;
@@ -393,7 +393,7 @@ collieApp.register(function* (shared) {
         script.src = "vendor/xterm.js";
         const failed = () => {
           script.remove();
-          reject(new Error(globalThis.CollieI18n?.t("pane.termLoadFailed") ?? "终端组件加载失败"));
+          reject(new Error(globalThis.DuomuI18n?.t("pane.termLoadFailed") ?? "终端组件加载失败"));
         };
         script.onload = () => window.Terminal ? resolve() : failed();
         script.onerror = failed;

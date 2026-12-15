@@ -1,5 +1,5 @@
 /* Pure selection rules for the compact quickview sections. */
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield { get quickviewModel() { return model; } };
 

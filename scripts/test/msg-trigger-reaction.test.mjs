@@ -42,7 +42,7 @@ function sheetState(draft, over = {}) {
 }
 
 test("reaction rules round-trip and an empty emoji follows the reply setting", () => {
-  const { collieMsgTriggers: mt } = loadEnv();
+  const { duomuMsgTriggers: mt } = loadEnv();
   const draft = mt.ruleToDraft(rule, []);
   assert.equal(draft.exec_mode, "reaction");
   assert.equal(draft.reaction_key, "");
@@ -58,7 +58,7 @@ test("reaction rules round-trip and an empty emoji follows the reply setting", (
 });
 
 test("reaction mode shows the emoji picker and Feishu write boundary without a separate reaction switch", () => {
-  const { collieMsgTriggers: mt } = loadEnv();
+  const { duomuMsgTriggers: mt } = loadEnv();
   const draft = mt.ruleToDraft(rule, []);
   const html = mt.renderRuleSheet(sheetState(draft));
   assert.ok(html.includes('data-mt-exec-mode="reaction"'));
@@ -82,14 +82,14 @@ test("reaction mode shows the emoji picker and Feishu write boundary without a s
   assert.ok(card.includes('<span class="mt-tag">回表情</span>'));
   assert.ok(!card.includes(`<span class="mt-tag">人工审批</span>`));
 
-  const en = loadEnv("en").collieMsgTriggers.renderRuleSheet(sheetState(draft));
+  const en = loadEnv("en").duomuMsgTriggers.renderRuleSheet(sheetState(draft));
   assert.ok(en.includes("React with emoji"));
   assert.ok(en.includes("Reacts on match—enforced by Feishu safety boundaries"));
   assert.ok(!en.includes("data-mt-toggle-reaction"));
 });
 
 test("controller picks reaction mode and stores a chosen emoji", async () => {
-  const { collieMsgTriggers: mt } = loadEnv();
+  const { duomuMsgTriggers: mt } = loadEnv();
   const listeners = {};
   const slots = {};
   const sheet = {
@@ -129,7 +129,7 @@ test("controller picks reaction mode and stores a chosen emoji", async () => {
 });
 
 test("reaction mode hides batch and quota and never sends them", () => {
-  const { collieMsgTriggers: mt } = loadEnv();
+  const { duomuMsgTriggers: mt } = loadEnv();
   const draft = { ...mt.ruleToDraft(rule, []), batch_mode: "quiet", batch_quiet: "3", batch_max_wait: "10", quota_mode: "limit", quota_max: "2", quota_window: "3600" };
   const html = mt.renderRuleSheet(sheetState(draft));
   assert.ok(!html.includes('data-mt-step="batch"'));
@@ -147,7 +147,7 @@ test("reaction mode hides batch and quota and never sends them", () => {
 });
 
 test("reaction mode write switch copy matches the skip behavior", () => {
-  const { collieMsgTriggers: mt } = loadEnv();
+  const { duomuMsgTriggers: mt } = loadEnv();
   const draft = mt.ruleToDraft(rule, []);
   const off = mt.renderRuleSheet(sheetState(draft, { feishuNoWrites: true }));
   assert.ok(off.includes("回表情规则命中只记录跳过，不加表情，也不生成草稿"));
@@ -160,7 +160,7 @@ test("reaction mode write switch copy matches the skip behavior", () => {
 });
 
 test("a reaction rule drops the leftover no-footer tag", () => {
-  const { collieMsgTriggers: mt } = loadEnv();
+  const { duomuMsgTriggers: mt } = loadEnv();
   const noFooter = { ...rule, semantic: { ...rule.semantic, include_ai_footer: false } };
   const card = mt.renderCompactCard(sheetState(mt.ruleToDraft(noFooter, []), { rules: [noFooter] }));
   assert.ok(!card.includes("无 AI 尾标"));
@@ -170,7 +170,7 @@ test("a reaction rule drops the leftover no-footer tag", () => {
 });
 
 test("reaction_count filter mode round-trips, validates, and renders without requiring a small model", () => {
-  const { collieMsgTriggers: mt } = loadEnv();
+  const { duomuMsgTriggers: mt } = loadEnv();
   const rcRule = {
     id: "w_rc",
     name: "团队点赞跟赞",
@@ -240,7 +240,7 @@ test("reaction_count filter mode round-trips, validates, and renders without req
   assert.ok(card.includes('<span class="mt-tag">表情计数</span>'));
   assert.ok(!card.includes("mt-banner-warn"));
 
-  const en = loadEnv("en").collieMsgTriggers.renderRuleSheet(sheetState(draft, { rules: [rcRule] }));
+  const en = loadEnv("en").duomuMsgTriggers.renderRuleSheet(sheetState(draft, { rules: [rcRule] }));
   assert.ok(en.includes("Reaction count"));
   assert.ok(en.includes("Minimum total reactors"));
   assert.ok(en.includes("Min from allowlist"));

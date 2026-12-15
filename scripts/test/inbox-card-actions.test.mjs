@@ -71,7 +71,7 @@ for (const kind of ["card", "calendar"]) {
         calls.push({ path: p, body: { ...opts.body } });
         return new Promise((resolve) => { respond = resolve; });
       },
-      collieInboxMessage: { render: (view) => view.title },
+      duomuInboxMessage: { render: (view) => view.title },
     });
     vm.runInContext(app.slice(start, end), ctx);
     const opts = { kind, actionId, sig: "sig", value: "accept" };

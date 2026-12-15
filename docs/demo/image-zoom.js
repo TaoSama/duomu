@@ -35,7 +35,7 @@
       if (button) {
         button.classList.toggle("zoomed", zoomed);
         button.setAttribute("aria-pressed", String(zoomed));
-        const label = zoomed ? (globalThis.CollieI18n?.t("lb.zoomFit") ?? "缩回适屏 (1x)") : (globalThis.CollieI18n?.t("lb.zoomIn") ?? "放大查看细节");
+        const label = zoomed ? (globalThis.DuomuI18n?.t("lb.zoomFit") ?? "缩回适屏 (1x)") : (globalThis.DuomuI18n?.t("lb.zoomIn") ?? "放大查看细节");
         button.title = label;
         button.setAttribute("aria-label", label);
       }
@@ -244,5 +244,5 @@
     return { get scale() { return scale; }, reset, render, key, wheel, zoomTo };
   }
 
-  window.collieImageZoom = { create };
+  window.duomuImageZoom = { create };
 })();

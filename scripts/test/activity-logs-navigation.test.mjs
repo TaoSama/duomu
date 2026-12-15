@@ -30,7 +30,7 @@ function fixture({ hash = "#/collie" } = {}) {
   const storeData = new Map([["autoTab", "events"], ["eventsSub", "logs"]]);
   const location = { hash, pathname: "/", search: "" };
   const history = {
-    state: { collieIdx: 0 },
+    state: { duomuIdx: 0 },
     replaceState(state, _t, url) {
       this.state = state;
       if (typeof url === "string" && url.includes("#")) location.hash = url.slice(url.indexOf("#"));
@@ -81,15 +81,15 @@ function fixture({ hash = "#/collie" } = {}) {
   };
   let api;
   const ctx = {
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         api = it.next().value;
         it.next();
       },
     },
-    collieShare: { request: () => false },
-    collieTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
+    duomuShare: { request: () => false },
+    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
     location, history,
     document: { body: { classList: { toggle() {} } }, addEventListener() {} },
     performance: { now: () => 1000 },

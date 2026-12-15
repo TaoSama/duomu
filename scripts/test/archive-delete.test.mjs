@@ -58,7 +58,7 @@ function fixture({ plan, remove }) {
     },
   };
   vm.runInNewContext(api + component, context);
-  const action = context.window.collieArchiveDelete({
+  const action = context.window.duomuArchiveDelete({
     api: context.api,
     busy(el, on = true, label) {
       if (on) el.attributes.set("aria-busy", "true");

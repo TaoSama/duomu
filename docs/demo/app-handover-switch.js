@@ -2,7 +2,7 @@
    external sessions and history details. It reuses the shared #router-picker
    sheet opened by app-menus.js and only owns source resolution plus the
    interrupt-confirm / submit state machine. */
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get handoverSourceForPane() { return handoverSourceForPane; },
@@ -17,7 +17,7 @@ collieApp.register(function* (shared) {
     get resolveHandoverSource() { return resolveHandoverSource; },
   };
 
-  const tx = (key, params, fallback) => globalThis.CollieI18n?.t(key, params) ?? fallback;
+  const tx = (key, params, fallback) => globalThis.DuomuI18n?.t(key, params) ?? fallback;
   // A turn is live and interruptible in these states; the backend is the
   // authority and answers 409 interrupt_required when our snapshot is stale.
   // compacting is a running turn everywhere else in the UI too.
@@ -41,9 +41,9 @@ collieApp.register(function* (shared) {
     return pane?.launch_effort || pane?.effort || run[1] || worker?.launch_effort || "";
   }
 
-  // A pane (ordinary herdr agent or a Collie-managed worker pane). Plain
-  // shells and the Collie Router itself are excluded: the Router keeps its
-  // dedicated switch flow in the Collie header.
+  // A pane (ordinary herdr agent or a Duomu-managed worker pane). Plain
+  // shells and the Duomu Router itself are excluded: the Router keeps its
+  // dedicated switch flow in the Duomu header.
   function handoverSourceForPane(id) {
     if (!id) return null;
     const pane = typeof shared.find === "function" ? shared.find(id) : null;

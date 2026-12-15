@@ -49,7 +49,7 @@ test("a palette action only executes after confirmation and announces the result
   vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
 
   const renders = [], operations = [];
-  const views = viewCtx.window.collieWorkbenchViews.mount({
+  const views = viewCtx.window.duomuWorkbenchViews.mount({
     esc: (x) => String(x ?? ""),
     api(path, opt) {
       assert.match(path, /^\/api\/wb\/example%3Apanel\//);
@@ -133,7 +133,7 @@ test("extension view consumes one prefetch and only reuses fresh, non-sensitive 
   };
   vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
   const main = { innerHTML: "", contains: () => false };
-  const views = viewCtx.window.collieWorkbenchViews.mount({
+  const views = viewCtx.window.duomuWorkbenchViews.mount({
     esc: (x) => String(x ?? ""),
     async api() {
       requestCount++;
@@ -181,7 +181,7 @@ test("extension trend refreshes reuse the default two-digit number formatter", a
     } },
   };
   vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
-  const views = viewCtx.window.collieWorkbenchViews.mount({
+  const views = viewCtx.window.duomuWorkbenchViews.mount({
     esc: (value) => String(value ?? ""),
     async api() { return { state: "ready", view: { sections: [{ rows: [{ trend: values }] }] } }; },
   });
@@ -222,7 +222,7 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
     clearTimeout() { timeout = undefined; },
   };
   vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
-  const views = viewCtx.window.collieWorkbenchViews.mount({
+  const views = viewCtx.window.duomuWorkbenchViews.mount({
     async api(path) {
       probes++;
       assert.equal(path, "/api/wb/probe");

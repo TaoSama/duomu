@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get sendSuper() { return sendSuper; },
@@ -37,7 +37,7 @@ collieApp.register(function* (shared) {
       const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
       mine.receipt = {
         state: rejected ? "failed" : "unknown", retry: true,
-        reason: err.code === "queue_write_failed" ? (globalThis.CollieI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected ? err.message : (globalThis.CollieI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
+        reason: err.code === "queue_write_failed" ? (globalThis.DuomuI18n?.t("chat.errSave") ?? "Hub 没能保存这条消息") : rejected ? err.message : (globalThis.DuomuI18n?.t("chat.errNoAck") ?? "没有收到 Hub 的确认"),
         finished: new Date().toISOString(),
       };
     }
@@ -62,10 +62,10 @@ collieApp.register(function* (shared) {
     const t = (0, shared.targetNow)(), p = shared.target || {};
     const { model, effort } = (0, shared.modelNow)(t);
     const asAnswer = !!(answer && re?.entry);
-    const chatQuoteIds = !re?.topic ? (globalThis.collieTopics?.chatQuoteEntryIDs?.(text) || []) : [];
+    const chatQuoteIds = !re?.topic ? (globalThis.duomuTopics?.chatQuoteEntryIDs?.(text) || []) : [];
     const needEntries = (re?.entry && !re?.topic) || chatQuoteIds.length > 0;
     const entries = needEntries && typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
-    const effTopics = entries.length ? globalThis.collieTopics?.effectiveTopics?.(entries) : null;
+    const effTopics = entries.length ? globalThis.duomuTopics?.effectiveTopics?.(entries) : null;
     const entryTopic = (id) => {
       if (!id) return "";
       const hit = entries.find((x) => x.id === id);
@@ -145,7 +145,7 @@ collieApp.register(function* (shared) {
   // Set while a draft-open waits for its auto-pick cancel, so a second click cannot race it.
   let optWriteOpening = false;
   function replaceThreadPreservingOptWrite(box, html, scope) {
-    window.collieRichText.replaceThread(box, html);
+    window.duomuRichText.replaceThread(box, html);
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.syncAfterRender?.(scope);
   }
 
@@ -166,8 +166,8 @@ collieApp.register(function* (shared) {
       const label = toggle.querySelector("span");
       if (label) {
         label.textContent = open
-          ? (globalThis.CollieI18n?.t("chat.settledHideOpts") ?? "收起备选")
-          : (globalThis.CollieI18n?.t("chat.settledShowOpts") ?? "查看全部选项");
+          ? (globalThis.DuomuI18n?.t("chat.settledHideOpts") ?? "收起备选")
+          : (globalThis.DuomuI18n?.t("chat.settledShowOpts") ?? "查看全部选项");
       }
       return;
     }
@@ -206,7 +206,7 @@ collieApp.register(function* (shared) {
     } else if (optWrite?.entry === id) optWrite = null;
     const sc = (0, shared.viewScroller)("collie");
     const restore = scope === "main" && shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
-      ...(0, shared.captureCollieAnchor)(sc), scrollTop: sc.scrollTop, atBottom: false,
+      ...(0, shared.captureDuomuAnchor)(sc), scrollTop: sc.scrollTop, atBottom: false,
     } : null;
     if (restore) shared.readPlacement++;
     if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
@@ -215,7 +215,7 @@ collieApp.register(function* (shared) {
     const optTopic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
     if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(id);
     try {
-      const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Collie", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, restore, { answer: delegate, pick: true });
+      const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Duomu", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, restore, { answer: delegate, pick: true });
       if (sent?.receipt?.state === "queued" && typeof shared.optCompose !== "undefined") {
         shared.optCompose?.onCardSettled?.(id);
       }

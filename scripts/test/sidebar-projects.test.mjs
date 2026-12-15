@@ -58,7 +58,7 @@ function loadModule(storeSeed = {}, rowsSeed = [], visibleSeed) {
   };
   let register;
   const fakeI18n = { t: (_key, _vars, fallback) => fallback };
-  vm.runInNewContext(source, { collieApp: { register: (fn) => { register = fn; } }, globalThis: { CollieI18n: fakeI18n } });
+  vm.runInNewContext(source, { duomuApp: { register: (fn) => { register = fn; } }, globalThis: { DuomuI18n: fakeI18n } });
   const gen = register(shared);
   const api = gen.next().value;
   gen.next();
@@ -195,7 +195,7 @@ test("resolved project paths merge live and historical rows on the same machine"
   const groupCode = lifecycle.slice(lifecycle.indexOf("  function sideRows("), lifecycle.indexOf("  const sessionGroupTitle ="));
   const { sideRows, sideGroups } = vm.runInNewContext(groupCode + "\n({ sideRows, sideGroups })", {
     shared, repoOf, groupLabel: (_key, fallback) => fallback,
-    marks: {}, markKey: () => "", isCollieArchived: () => false, isRowPinned: () => false,
+    marks: {}, markKey: () => "", isDuomuArchived: () => false, isRowPinned: () => false,
     RANK: { done: 3, idle: 4 }, ENDED_RANK: 9,
   });
   // A pinned project is listed inside 置顶.

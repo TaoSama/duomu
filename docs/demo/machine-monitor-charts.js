@@ -1,8 +1,8 @@
 (() => {
   "use strict";
 
-  const tx = (k, zh, v) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
 
   const RANGES = {
@@ -193,7 +193,7 @@
     const bbPct = Number(wm.blackbox_mem_pct) || 85;
     const loadWarn = Number(wm.guard_load_warn_per_core ?? wm.load_warn_per_core) || 1.5;
     const loadCrit = Number(wm.guard_load_crit_per_core ?? wm.load_crit_per_core) || 3.0;
-    const isEn = globalThis.CollieI18n?.isEn?.();
+    const isEn = globalThis.DuomuI18n?.isEn?.();
     const stepLabel = isEn ? spec.stepEn : spec.stepZh;
     const snaps = data.blackbox || [];
 
@@ -556,7 +556,7 @@
     return svg + markersHTML;
   }
 
-  globalThis.collieMachineMonitorCharts = {
+  globalThis.duomuMachineMonitorCharts = {
     tx, RANGES, RANGE_KEYS, DEFAULT_WATERMARKS,
     fmtDurationShort, fmtTime, levelClass, guardCritPct,
     extractGaps, clusterSnapshots, layoutGapMarkers, resolveHoverAt, getSelectedSnap,

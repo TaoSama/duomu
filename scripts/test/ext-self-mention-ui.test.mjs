@@ -17,7 +17,7 @@ function createEnv(lang = "zh") {
   const doc = {
     documentElement: { lang: lang === "en" ? "en" : "zh-CN", dataset: {} },
     body: {},
-    title: "Collie",
+    title: "Duomu",
     createTextNode: (v) => ({ nodeType: 3, nodeValue: v }),
     querySelectorAll: () => [],
     querySelector: () => null,
@@ -70,9 +70,9 @@ function extResp(config) {
 
 test("reply page hosts the @自己唤起 switch with the manifest wording and default-on state", () => {
   const ctx = createEnv("zh");
-  ctx.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  ctx.duomuExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
 
-  const onPage = ctx.collieExt.replyPage(extResp({ self_mention: true }));
+  const onPage = ctx.duomuExt.replyPage(extResp({ self_mention: true }));
   assert.match(onPage, /name="self_mention"/);
   assert.match(onPage, /@自己唤起/);
   assert.match(onPage, /你在消息里 @ 自己，也算唤起 agent。/);
@@ -82,25 +82,25 @@ test("reply page hosts the @自己唤起 switch with the manifest wording and de
   assert.match(onPage, /name="trigger"/);
 
   // No explicit stored value means the manifest default (on) applies.
-  const defaultPage = ctx.collieExt.replyPage(extResp({}));
+  const defaultPage = ctx.duomuExt.replyPage(extResp({}));
   assert.match(defaultPage, /name="self_mention"[^>]*checked/);
 
-  const offPage = ctx.collieExt.replyPage(extResp({ self_mention: false }));
+  const offPage = ctx.duomuExt.replyPage(extResp({ self_mention: false }));
   assert.doesNotMatch(offPage, /name="self_mention"[^>]*checked/);
 });
 
 test("reply page without a larkx extension does not render the switch", () => {
   const ctx = createEnv("zh");
-  ctx.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
-  const page = ctx.collieExt.replyPage({ trigger: "/ai", default_trigger: "/ai", extensions: [] });
+  ctx.duomuExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  const page = ctx.duomuExt.replyPage({ trigger: "/ai", default_trigger: "/ai", extensions: [] });
   assert.doesNotMatch(page, /self_mention/);
   assert.match(page, /name="trigger"/);
 });
 
 test("English reply page localizes the switch without Chinese glyphs", () => {
   const ctx = createEnv("en");
-  ctx.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
-  const page = ctx.collieExt.replyPage(extResp({ self_mention: false }));
+  ctx.duomuExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  const page = ctx.duomuExt.replyPage(extResp({ self_mention: false }));
   assert.match(page, /Trigger on @self/);
   assert.match(page, /Mentioning yourself in a message also triggers the agent/);
   assert.doesNotMatch(page, /[一-鿿]/);
@@ -108,13 +108,13 @@ test("English reply page localizes the switch without Chinese glyphs", () => {
 
 test("generic extension settings form hides self_mention while keeping other config fields", () => {
   const ctx = createEnv("zh");
-  ctx.collieExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
-  ctx.collieMachines = {
+  ctx.duomuExt.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
+  ctx.duomuMachines = {
     choices: (ms) => (ms || []).map((m) => ({ value: m.id, label: m.name })),
     options: (opts) => (opts || []).map((o) => `<option value="${o.value}">${o.label}</option>`).join(""),
   };
   const view = { manifest: larkxManifest, setting: { id: "larkx", enabled: true, config: {} } };
-  const html = ctx.collieExt.extPage(view, extResp({}), null, { convs: [] });
+  const html = ctx.duomuExt.extPage(view, extResp({}), null, { convs: [] });
   // The generic settings card must no longer render the moved switch.
   assert.doesNotMatch(html, /data-ext-config="self_mention"/);
   // Neighboring config stays in the generic form.

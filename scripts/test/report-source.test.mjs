@@ -36,11 +36,11 @@ function assertTarget(actual, kind, id) {
 }
 
 function loadModule(lang = "zh") {
-  const ctx = { window: {}, console, CollieI18n: i18nStub(lang) };
+  const ctx = { window: {}, console, DuomuI18n: i18nStub(lang) };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(readWeb("report-source.js"), ctx);
-  return ctx.collieReportSource;
+  return ctx.duomuReportSource;
 }
 
 const source = {
@@ -132,12 +132,12 @@ test("timestamp match is exact string equality with no time fuzzy fallback", () 
 });
 
 test("topics event rows show the source line for report_source and nothing new for legacy rows", () => {
-  const ctx = { window: {}, console, CollieI18n: i18nStub("zh") };
+  const ctx = { window: {}, console, DuomuI18n: i18nStub("zh") };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
   vm.runInContext(readWeb("report-source.js"), ctx);
   vm.runInContext(readWeb("topics.js"), ctx);
-  const topicEntriesHTML = ctx.window.collieTopics.topicEntriesHTML;
+  const topicEntriesHTML = ctx.window.duomuTopics.topicEntriesHTML;
   const opts = { esc, hhmm: () => "10:00" };
 
   const rsHTML = topicEntriesHTML([
@@ -226,12 +226,12 @@ function createRenderHarness({ entries = [], agents = [], hist = [], receipts = 
     title: (a) => a.name || "",
     holdChatQuoteRender: () => false,
     leaveHistory() {},
-    captureCollieAnchor: () => null,
-    applyCollieAnchor() {},
+    captureDuomuAnchor: () => null,
+    applyDuomuAnchor() {},
     machineName: () => "",
     quietRouterBackground: () => false,
-    collieDot: () => "idle",
-    collieStatus: () => "空闲",
+    duomuDot: () => "idle",
+    duomuStatus: () => "空闲",
     routerQueueSummary: () => "",
     ctxHTML: () => "",
     renderRouterModel() {},
@@ -284,9 +284,9 @@ function createRenderHarness({ entries = [], agents = [], hist = [], receipts = 
     performance: { now: () => 0 },
     addEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    CollieI18n: i18n,
-    collieDeliveryReceipts: { banner: () => "" },
-    collieApp: {
+    DuomuI18n: i18n,
+    duomuDeliveryReceipts: { banner: () => "" },
+    duomuApp: {
       register(fn) {
         const g = fn(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value));

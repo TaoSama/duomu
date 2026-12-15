@@ -84,7 +84,7 @@ function loadHeaderStatusTab({
     },
   };
   const sandbox = {
-    collieApp: { register(fn) { registeredFns.push(fn); } },
+    duomuApp: { register(fn) { registeredFns.push(fn); } },
     window: {}, document: doc,
     localStorage: { getItem: () => lang, setItem() {} },
     navigator: { language: lang === "en" ? "en-US" : "zh-CN" },
@@ -102,8 +102,8 @@ function loadHeaderStatusTab({
   vm.runInNewContext(i18nEn, sandbox);
   vm.runInNewContext(i18nServer, sandbox);
   vm.runInNewContext(rendererSrc, sandbox);
-  const realRender = sandbox.window.collieHeaderStatus.render;
-  sandbox.window.collieHeaderStatus = {
+  const realRender = sandbox.window.duomuHeaderStatus.render;
+  sandbox.window.duomuHeaderStatus = {
     render(slots, opts) {
       lastRenderedHTML = realRender(slots, opts);
       return lastRenderedHTML;
@@ -440,7 +440,7 @@ test("P1#6 English desktop and mobile drawers localize monthly and boost partial
   ctx.globalThis = ctx;
   vm.runInNewContext(i18nCore, ctx);
   vm.runInNewContext(i18nServer, ctx);
-  const lq = ctx.CollieI18n.localizeQuotaText;
+  const lq = ctx.DuomuI18n.localizeQuotaText;
   const extra = [
     ["部分窗口使用缓存（月 4h 前）", "Partial cache (Month 4h ago)"],
     ["部分窗口使用缓存（7D 4h 前、月 2h 前、加量 30m 前）", "Partial cache (7D 4h ago, Month 2h ago, Boost 30m ago)"],
@@ -465,8 +465,8 @@ test("P1#1 app-auth-state login() and pair() bracket fetch with pending auth swi
   const noopEl = { addEventListener() {}, hidden: true, textContent: "", value: "", focus() {} };
   const registered = [];
   const sandbox = {
-    collieApp: { register(fn) { registered.push(fn); } },
-    collieChatUnread: { create: () => ({ read: {}, receive() {}, follow: () => false, seeLatest() {} }) },
+    duomuApp: { register(fn) { registered.push(fn); } },
+    duomuChatUnread: { create: () => ({ read: {}, receive() {}, follow: () => false, seeLatest() {} }) },
     document: { hidden: false, addEventListener() {} },
     navigator: { userAgent: "Mozilla/5.0 Chrome/130.0" },
     fetch: (url) => { events.push("fetch:" + url); return new Promise((r) => { resolveFetch = r; }); },

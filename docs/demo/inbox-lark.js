@@ -1,8 +1,8 @@
 // Lark inbox message actions and topic navigation.
 (() => {
-  const { svg: ico } = window.collieIcons;
-  const R = window.collieInboxLarkRender;
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const { svg: ico } = window.duomuIcons;
+  const R = window.duomuInboxLarkRender;
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const { LIKE, rawID, availableMessage, canRecall, summary, emojiCatalog, emojiLabel, emojiIcon, button, isRoot, commentsIn } = R;
   const HOLD_MS = 470;
   const HOLD_SLOP = 10;
@@ -76,7 +76,7 @@
       if (detail) {
         dialog.classList.toggle("forward", false);
         dialog.setAttribute("aria-label", target.view.forward.type === "topic" ? tx("lark.topicDetailAria", "话题详情") : tx("lark.forwardDetailAria", "合并转发详情"));
-        dialog.innerHTML = collieInboxMessage.forwardView(target.view, true, getDetail().lark);
+        dialog.innerHTML = duomuInboxMessage.forwardView(target.view, true, getDetail().lark);
         trigger = el;
         if (!dialog.open) dialog.showModal();
         dialog.scrollTop = 0;
@@ -279,7 +279,7 @@
       if (action === "recall") { if (canRecall(target)) show("recall"); return; }
       const msg = target, id = convID, back = dismissMenu();
       if (action === "copy") {
-        const text = collieInboxMessage.legacyPreview(msg.text) || trigger?.textContent?.trim() || "";
+        const text = duomuInboxMessage.legacyPreview(msg.text) || trigger?.textContent?.trim() || "";
         if (!text) { hooks.toast(tx("lark.nothingToCopy", "没有可以复制的文字"), "attn"); return; }
         const ok = await hooks.copy(text);
         hooks.toast(ok ? tx("common.copied", "已复制") : tx("common.copyFailed", "复制失败"), ok ? "" : "attn");
@@ -417,12 +417,12 @@
     function click(b, event) {
       if (!isCurrent()) return false;
       if (Object.hasOwn(b.dataset, "inlineEmoji") && !b.closest(".doc-card")) {
-        return window.collieInboxEmoji.click(b, getDetail().lark, b.closest(".conv-cbox")?.querySelector("[data-conv-input], [data-conv-draft-text]"), event);
+        return window.duomuInboxEmoji.click(b, getDetail().lark, b.closest(".conv-cbox")?.querySelector("[data-conv-input], [data-conv-draft-text]"), event);
       }
       const data = b.dataset;
       const msg = getMessage(b.closest("[data-msg-id]")?.dataset.msgId);
       if (msg?.group_read && Object.hasOwn(data, "larkReaders")) {
-        groupReceipts ??= window.collieInboxGroupReceipts.bind({ ...hooks, esc });
+        groupReceipts ??= window.duomuInboxGroupReceipts.bind({ ...hooks, esc });
         void groupReceipts.open(b, convID, msg);
       } else if (data.larkFilter) {
         if (filter !== data.larkFilter) {
@@ -478,7 +478,7 @@
     return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, consumedForward, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
   }
 
-  window.collieInboxLark = {
+  window.duomuInboxLark = {
     init: (escape) => { esc = escape; R.init(escape); },
     bind,
     reactionRenderer: R.reactionRenderer, messageAttrs: R.messageAttrs, openButton: R.openButton,

@@ -6,7 +6,7 @@ import vm from "node:vm";
 const escapeHTML = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 function loadModule(name, shared) {
   let register;
-  const context = vm.createContext({ collieApp: { register(fn) { register = fn; } }, console, URL, URLSearchParams, Date, Map, Set, Promise });
+  const context = vm.createContext({ duomuApp: { register(fn) { register = fn; } }, console, URL, URLSearchParams, Date, Map, Set, Promise });
   vm.runInContext(readFileSync(new URL(`../../web/${name}.js`, import.meta.url), "utf8"), context);
   const iterator = register(shared);
   const bindings = iterator.next().value;

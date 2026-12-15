@@ -42,7 +42,7 @@ const rule1 = {
 };
 
 function sheetState(over = {}) {
-  const draft = over.draft ?? loadEnv("zh").collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const draft = over.draft ?? loadEnv("zh").duomuMsgTriggers.ruleToDraft(rule1, providers1);
   return {
     window: "today",
     rules: [rule1],
@@ -97,8 +97,8 @@ function makeHost() {
 }
 
 test("empty state renders zero metrics with no hardcoded prototype demo numbers", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const html = collieMsgTriggers.renderAll({
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const html = duomuMsgTriggers.renderAll({
     window: "7d",
     rules: [],
     stats: {},
@@ -118,13 +118,13 @@ test("empty state renders zero metrics with no hardcoded prototype demo numbers"
 });
 
 test("compact card renders one-line rows with inline switch, records and edit entry", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const state = sheetState();
-  const html = collieMsgTriggers.renderCompactCard(state);
+  const html = duomuMsgTriggers.renderCompactCard(state);
   assert.ok(html.includes("消息回复规则"));
   assert.ok(!html.includes("消息过滤规则"));
   assert.ok(!html.includes("消息触发规则"));
-  const englishHtml = loadEnv("en").collieMsgTriggers.renderCompactCard(state);
+  const englishHtml = loadEnv("en").duomuMsgTriggers.renderCompactCard(state);
   assert.ok(englishHtml.includes("Message Reply Rules"));
   assert.ok(html.includes('data-mt-inline="w_1"'), "row needs an inline enable switch");
   assert.ok(html.includes('data-mt-logs="w_1"'), "row needs a one-tap filter-records button");
@@ -139,20 +139,20 @@ test("compact card renders one-line rows with inline switch, records and edit en
 });
 
 test("sheet keeps all 4 editor steps, shared controls and model warning markup", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
-  const payload = collieMsgTriggers.draftToPayload(draft, "larkx");
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(rule1, providers1);
+  const payload = duomuMsgTriggers.draftToPayload(draft, "larkx");
   assert.deepEqual([...payload.filter.scopes], ["dm", "group"]);
   assert.deepEqual([...payload.filter.chats], ["oc_1"]);
   assert.equal(payload.filter.at_me, true);
   assert.equal(payload.semantic.reply_mode, "approval");
   assert.equal(payload.semantic.include_ai_footer, true);
-  assert.equal(collieMsgTriggers.validatePayload(payload), "");
+  assert.equal(duomuMsgTriggers.validatePayload(payload), "");
 
-  const badEmptyGroup = collieMsgTriggers.draftToPayload({ ...draft, scopes: { dm: false, group: true, at_me: false }, chats: [] }, "larkx");
-  assert.ok(collieMsgTriggers.validatePayload(badEmptyGroup).length > 0, "expected error for empty group chats");
+  const badEmptyGroup = duomuMsgTriggers.draftToPayload({ ...draft, scopes: { dm: false, group: true, at_me: false }, chats: [] }, "larkx");
+  assert.ok(duomuMsgTriggers.validatePayload(badEmptyGroup).length > 0, "expected error for empty group chats");
 
-  const html = collieMsgTriggers.renderRuleSheet(sheetState({ draft }));
+  const html = duomuMsgTriggers.renderRuleSheet(sheetState({ draft }));
   for (const step of ["scope", "filter", "llm", "reply"]) {
     assert.ok(html.includes(`data-mt-step="${step}"`), `missing step ${step}`);
   }
@@ -164,30 +164,30 @@ test("sheet keeps all 4 editor steps, shared controls and model warning markup",
   assert.ok(html.includes('data-mt-mode="approval"'));
   assert.ok(html.includes('data-mt-mode="auto"'));
   assert.ok(!html.includes('data-mt-scope="doc"'), "doc scope must not be offered in semantic rule editor");
-  const cardHtml = collieMsgTriggers.renderCompactCard(sheetState({ draft }));
+  const cardHtml = duomuMsgTriggers.renderCompactCard(sheetState({ draft }));
   assert.ok(cardHtml.includes("80.0%"), "saved percentage renders in the compact stats strip");
   assert.doesNotMatch(html, /允许执行的动作|24 项/);
 });
 
 test("sheet shows config and records tabs for saved rules and config-only for new drafts", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const savedHtml = collieMsgTriggers.renderRuleSheet(sheetState());
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const savedHtml = duomuMsgTriggers.renderRuleSheet(sheetState());
   assert.ok(savedHtml.includes('data-mt-tab="config"'));
   assert.ok(savedHtml.includes('data-mt-tab="logs"'));
   assert.ok(savedHtml.includes("过滤记录"));
   assert.ok(savedHtml.includes('class="btn small danger" data-mt-del'), "saved rules keep the danger delete action");
 
-  const newDraft = collieMsgTriggers.ruleToDraft(null, providers1);
-  const newHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: newDraft, modal: { tab: "config" } }));
+  const newDraft = duomuMsgTriggers.ruleToDraft(null, providers1);
+  const newHtml = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: newDraft, modal: { tab: "config" } }));
   assert.ok(!newHtml.includes('data-mt-tab='), "unsaved rules only show the config tab");
   assert.ok(!newHtml.includes("data-mt-del"), "new rules cannot be deleted before first save");
   assert.ok(newHtml.includes("新建消息回复规则"));
 });
 
 test("records pane keeps verdict filters, ledger rows and the 50-row retention note", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
-  const html = collieMsgTriggers.renderHitsPane(sheetState({
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(rule1, providers1);
+  const html = duomuMsgTriggers.renderHitsPane(sheetState({
     draft,
     logFilter: "all",
     hitsLoaded: true,
@@ -204,7 +204,7 @@ test("records pane keeps verdict filters, ledger rows and the 50-row retention n
 });
 
 test("P1-5: rapid stats window switching issues latest request and ignores stale response", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const resolvers = new Map();
   const requestedWindows = [];
   const deps = {
@@ -223,7 +223,7 @@ test("P1-5: rapid stats window switching issues latest request and ignores stale
     setNoWrites: async () => true,
   };
 
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   const { host } = makeHost();
   ctrl.bind(host, {}, { skipFetch: true });
 
@@ -249,7 +249,7 @@ test("unbound provider and disabled small-model surface explicit warnings in ZH 
     ["zh", "未绑定", "总开关已关闭"],
     ["en", "Unbound", "Small-model integration is disabled"],
   ]) {
-    const { collieMsgTriggers } = loadEnv(lang);
+    const { duomuMsgTriggers } = loadEnv(lang);
     const rule = {
       id: "w_unbound",
       name: "Rule A",
@@ -258,10 +258,10 @@ test("unbound provider and disabled small-model surface explicit warnings in ZH 
       semantic: { provider_id: "sm_deleted", model: "m1", filter_prompt: "a", llm_prompt: "b", reply_mode: "auto" },
     };
     const base = { rules: [rule], stats: {}, providers: [], feishuNoWrites: true, groups: [], totalStats: { consumed: 0 } };
-    const unboundHtml = collieMsgTriggers.renderCompactCard({ ...base, smEnabled: true });
+    const unboundHtml = duomuMsgTriggers.renderCompactCard({ ...base, smEnabled: true });
     assert.ok(unboundHtml.includes(wantUnbound), `${lang}: expected unbound warning`);
 
-    const smOffHtml = collieMsgTriggers.renderCompactCard({ ...base, smEnabled: false });
+    const smOffHtml = duomuMsgTriggers.renderCompactCard({ ...base, smEnabled: false });
     assert.ok(smOffHtml.includes(wantSmOff), `${lang}: expected small-model-off warning`);
   }
 });
@@ -271,7 +271,7 @@ test("backend semantic readiness surfaces an unavailable-model pill and banner i
     ["zh", "缺少可用模型", "缺少可用模型"],
     ["en", "No usable model", "no usable model"],
   ]) {
-    const { collieMsgTriggers } = loadEnv(lang);
+    const { duomuMsgTriggers } = loadEnv(lang);
     const rule = {
       id: "w_no_model",
       name: "Rule B",
@@ -283,19 +283,19 @@ test("backend semantic readiness surfaces an unavailable-model pill and banner i
       rules: [rule], stats: {}, providers: providers1, smEnabled: true, feishuNoWrites: true,
       groups: [], totalStats: { consumed: 0 }, readiness: { w_no_model: "model_unavailable" },
     };
-    const html = collieMsgTriggers.renderCompactCard(state);
+    const html = duomuMsgTriggers.renderCompactCard(state);
     assert.ok(html.includes(wantPill), `${lang}: expected readiness pill`);
     assert.ok(html.includes(wantBanner), `${lang}: expected readiness banner`);
   }
 });
 
 test("filter-prompt-missing readiness gets its own pill and banner copy", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const state = {
     rules: [rule1], stats: {}, providers: providers1, smEnabled: true, feishuNoWrites: false,
     groups: [], totalStats: { consumed: 0 }, readiness: { w_1: "filter_prompt_missing" },
   };
-  const html = collieMsgTriggers.renderCompactCard(state);
+  const html = duomuMsgTriggers.renderCompactCard(state);
   assert.ok(html.includes("判别词缺失"));
   assert.ok(html.includes("缺少判别提示词"), "filter reason needs its own banner, not the model one");
   assert.ok(!html.includes("缺少可用模型"), "a missing filter prompt is not a missing model");
@@ -306,7 +306,7 @@ test("disabled small-model readiness shows the switch-off pill and never a rebin
     ["zh", "模型关闭", "缺少可用模型", "缺少判别提示词"],
     ["en", "Model off", "no usable model", "no filter prompt"],
   ]) {
-    const { collieMsgTriggers } = loadEnv(lang);
+    const { duomuMsgTriggers } = loadEnv(lang);
     const rule = {
       id: "w_off",
       name: "Rule Off",
@@ -318,7 +318,7 @@ test("disabled small-model readiness shows the switch-off pill and never a rebin
       rules: [rule], stats: {}, providers: providers1, smEnabled: false, feishuNoWrites: true,
       groups: [], totalStats: { consumed: 0 }, readiness: { w_off: "small_model_disabled" },
     };
-    const html = collieMsgTriggers.renderCompactCard(state);
+    const html = duomuMsgTriggers.renderCompactCard(state);
     assert.ok(html.includes(wantPill), `${lang}: disabled reason must reuse the switch-off pill`);
     assert.ok(!html.includes(rebindPhrase), `${lang}: disabled rule must not show the rebind/model banner`);
     assert.ok(!html.includes(filterPhrase), `${lang}: disabled rule must not show the filter-prompt banner`);
@@ -326,7 +326,7 @@ test("disabled small-model readiness shows the switch-off pill and never a rebin
 });
 
 test("mixed readiness groups each render their own banner without cross-labeling", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const rules = [
     { id: "w_off", name: "Off", enabled: true, filter: { channel: "larkx", scopes: ["dm"] }, semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "a", reply_mode: "auto" } },
     { id: "w_filter", name: "NoFilter", enabled: true, filter: { channel: "larkx", scopes: ["dm"] }, semantic: { provider_id: "sm_1", model: "m1", filter_prompt: "a", reply_mode: "auto" } },
@@ -337,7 +337,7 @@ test("mixed readiness groups each render their own banner without cross-labeling
     groups: [], totalStats: { consumed: 0 },
     readiness: { w_off: "small_model_disabled", w_filter: "filter_prompt_missing", w_model: "model_unavailable" },
   };
-  const html = collieMsgTriggers.renderCompactCard(state);
+  const html = duomuMsgTriggers.renderCompactCard(state);
   // Only the model group drives the rebind banner; the disabled rule is excluded.
   const rebindMatch = html.match(/有 (\d+) 条规则缺少可用模型/);
   assert.ok(rebindMatch && rebindMatch[1] === "1", `model banner must list only the model rule, got: ${rebindMatch?.[0]}`);
@@ -347,19 +347,19 @@ test("mixed readiness groups each render their own banner without cross-labeling
 });
 
 test("ready rules without a readiness entry render no unavailable banner", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const state = {
     rules: [rule1], stats: {}, providers: providers1, smEnabled: true, feishuNoWrites: false,
     groups: [], totalStats: { consumed: 0 }, readiness: {},
   };
-  const html = collieMsgTriggers.renderCompactCard(state);
+  const html = duomuMsgTriggers.renderCompactCard(state);
   assert.ok(!html.includes("缺少可用模型"));
   assert.ok(!html.includes("判别词缺失"));
 });
 
 test("small-model panel supports 3 explicit protocols, proxy option, and never echoes API key", () => {
-  const { collieSmallModel } = loadEnv("en");
-  const draft = collieSmallModel.makeDraftProvider({
+  const { duomuSmallModel } = loadEnv("en");
+  const draft = duomuSmallModel.makeDraftProvider({
     id: "sm_1",
     name: "Fast Gateway",
     protocol: "openai_responses",
@@ -369,7 +369,7 @@ test("small-model panel supports 3 explicit protocols, proxy option, and never e
     default_model: "gpt-luna-mini",
     has_api_key: true,
   });
-  const html = collieSmallModel.renderPanel({
+  const html = duomuSmallModel.renderPanel({
     providers: [draft],
     refCounts: { sm_1: 2 },
     draft,
@@ -389,17 +389,17 @@ test("small-model panel supports 3 explicit protocols, proxy option, and never e
 });
 
 test("rule provider options fall back to id for saved generic labels", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   for (const storedName of ["自定义提供方", "Custom provider"]) {
     const providers = [{ ...providers1[0], name: storedName }];
-    const draft = collieMsgTriggers.ruleToDraft(rule1, providers);
-    const html = collieMsgTriggers.renderRuleSheet(sheetState({ draft, providers }));
+    const draft = duomuMsgTriggers.ruleToDraft(rule1, providers);
+    const html = duomuMsgTriggers.renderRuleSheet(sheetState({ draft, providers }));
     assert.ok(html.includes(">sm_1（OpenAI Chat Completions）</option>"), storedName);
   }
 });
 
 test("small-model /v1/models multi-select dropdown checks multiple models on save and surfaces fetch errors", async () => {
-  const { collieSmallModel } = loadEnv("zh");
+  const { duomuSmallModel } = loadEnv("zh");
   const savedBodies = [];
   const toasts = [];
   let fetchMode = "ok";
@@ -446,7 +446,7 @@ test("small-model /v1/models multi-select dropdown checks multiple models on sav
     },
   };
 
-  const ctrl = collieSmallModel.createController(deps);
+  const ctrl = duomuSmallModel.createController(deps);
   ctrl.bind(host, { skipFetch: true });
   await ctrl.refresh(true);
 
@@ -492,7 +492,7 @@ test("small-model /v1/models multi-select dropdown checks multiple models on sav
 });
 
 test("small-model controller forwards proxy_url on fetch-models, test, and save", async () => {
-  const { collieSmallModel } = loadEnv("zh");
+  const { duomuSmallModel } = loadEnv("zh");
   const calls = [];
   const initialProvider = {
     id: "sm_1",
@@ -539,7 +539,7 @@ test("small-model controller forwards proxy_url on fetch-models, test, and save"
     },
   };
 
-  const ctrl = collieSmallModel.createController(deps);
+  const ctrl = duomuSmallModel.createController(deps);
   ctrl.bind(host, { skipFetch: true });
   await ctrl.refresh(true);
 
@@ -561,7 +561,7 @@ test("small-model controller forwards proxy_url on fetch-models, test, and save"
 });
 
 test("message trigger rule editor restricts model selector strictly to provider checked models", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const providers = [{
     id: "sm_1",
     name: "网关 A",
@@ -577,36 +577,36 @@ test("message trigger rule editor restricts model selector strictly to provider 
     filter: { channel: "larkx", scopes: ["dm"] },
     semantic: { provider_id: "sm_1", model: "checked-a", filter_prompt: "hi", llm_prompt: "reply", reply_mode: "approval" },
   };
-  const validDraft = collieMsgTriggers.ruleToDraft(validRule, providers);
-  const validHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: validDraft, providers }));
+  const validDraft = duomuMsgTriggers.ruleToDraft(validRule, providers);
+  const validHtml = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: validDraft, providers }));
   assert.ok(validHtml.includes('value="checked-a"'));
   assert.ok(validHtml.includes('value="checked-b"'));
   assert.ok(!validHtml.includes("__manual"), "must not allow arbitrary manual model override in rule editor");
   assert.ok(!validHtml.includes("data-mt-manual-model"));
-  assert.equal(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(validDraft, "larkx"), providers), "");
+  assert.equal(duomuMsgTriggers.validatePayload(duomuMsgTriggers.draftToPayload(validDraft, "larkx"), providers), "");
 
-  const staleDraft = collieMsgTriggers.ruleToDraft({
+  const staleDraft = duomuMsgTriggers.ruleToDraft({
     ...validRule,
     semantic: { ...validRule.semantic, model: "removed-model" },
   }, providers);
-  const staleHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: staleDraft, providers }));
+  const staleHtml = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: staleDraft, providers }));
   assert.ok(staleHtml.includes("data-mt-model-warn"));
   assert.ok(staleHtml.includes("removed-model（未勾选，需重选）"));
-  assert.ok(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(staleDraft, "larkx"), providers).length > 0);
+  assert.ok(duomuMsgTriggers.validatePayload(duomuMsgTriggers.draftToPayload(staleDraft, "larkx"), providers).length > 0);
 
   const emptyProviders = [{ ...providers[0], models: [], default_model: "" }];
-  const emptyDraft = collieMsgTriggers.ruleToDraft({ ...validRule, semantic: { ...validRule.semantic, model: "" } }, emptyProviders);
-  const emptyHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: emptyDraft, providers: emptyProviders }));
+  const emptyDraft = duomuMsgTriggers.ruleToDraft({ ...validRule, semantic: { ...validRule.semantic, model: "" } }, emptyProviders);
+  const emptyHtml = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: emptyDraft, providers: emptyProviders }));
   assert.ok(emptyHtml.includes('data-mt-field="model" disabled'));
   assert.ok(emptyHtml.includes("data-mt-model-warn"));
-  assert.ok(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(emptyDraft, "larkx"), emptyProviders).length > 0);
+  assert.ok(duomuMsgTriggers.validatePayload(duomuMsgTriggers.draftToPayload(emptyDraft, "larkx"), emptyProviders).length > 0);
 });
 
 test("larkx extension page places message trigger panels below settings card", () => {
   const ctx = loadEnv("zh");
   vm.runInNewContext(readWeb("machines.js"), ctx, { filename: "machines.js" });
   vm.runInNewContext(readWeb("ext.js"), ctx, { filename: "ext.js" });
-  ctx.collieExt.init({
+  ctx.duomuExt.init({
     esc: (s) => String(s ?? ""),
     hhmm: () => "",
     calendarDate: () => "",
@@ -614,7 +614,7 @@ test("larkx extension page places message trigger panels below settings card", (
     md: (s) => String(s ?? ""),
     workerHref: () => "",
   });
-  const html = ctx.collieExt.extPage(
+  const html = ctx.duomuExt.extPage(
     {
       manifest: {
         id: "larkx",
@@ -640,13 +640,13 @@ test("larkx extension page places message trigger panels below settings card", (
 });
 
 test("group picker excludes bot and muted chats by default and preserves opt-in flags", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const groups = [
     { id: "g_ok", name: "正常群", muted: false, bot: false },
     { id: "g_muted", name: "免打扰群", muted: true, bot: false },
     { id: "g_bot", name: "机器人群", muted: false, bot: true },
   ];
-  const draft = collieMsgTriggers.ruleToDraft({
+  const draft = duomuMsgTriggers.ruleToDraft({
     id: "w_g",
     name: "群规则",
     enabled: true,
@@ -655,11 +655,11 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
   }, []);
   assert.equal(draft.include_bot, false);
   assert.equal(draft.include_muted, false);
-  const payload = collieMsgTriggers.draftToPayload(draft, "larkx");
+  const payload = duomuMsgTriggers.draftToPayload(draft, "larkx");
   assert.equal(payload.filter.include_bot, undefined);
   assert.equal(payload.filter.include_muted, undefined);
 
-  const html = collieMsgTriggers.renderRuleSheet(sheetState({ draft, providers: [], groups }));
+  const html = duomuMsgTriggers.renderRuleSheet(sheetState({ draft, providers: [], groups }));
   assert.ok(html.includes("正常群"));
   assert.ok(!html.includes("免打扰群"), "muted group must be excluded by default");
   assert.ok(!html.includes("机器人群"), "bot chat must be excluded by default");
@@ -667,7 +667,7 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
   assert.ok(html.includes('data-mt-opt="include_bot">'), "include_bot checkbox must render unchecked by default");
   assert.ok(html.includes('data-mt-opt="include_muted">'), "include_muted checkbox must render unchecked by default");
 
-  const optInDraft = collieMsgTriggers.ruleToDraft({
+  const optInDraft = duomuMsgTriggers.ruleToDraft({
     id: "w_opt",
     name: "显式包含",
     enabled: true,
@@ -676,10 +676,10 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
   }, []);
   assert.equal(optInDraft.include_bot, true);
   assert.equal(optInDraft.include_muted, true);
-  const optPayload = collieMsgTriggers.draftToPayload(optInDraft, "larkx");
+  const optPayload = duomuMsgTriggers.draftToPayload(optInDraft, "larkx");
   assert.equal(optPayload.filter.include_bot, true);
   assert.equal(optPayload.filter.include_muted, true);
-  const optHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: optInDraft, providers: [], groups }));
+  const optHtml = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: optInDraft, providers: [], groups }));
   assert.ok(optHtml.includes('data-mt-opt="include_bot" checked>'), "include_bot checkbox must echo checked");
   assert.ok(optHtml.includes('data-mt-opt="include_muted" checked>'), "include_muted checkbox must echo checked");
   assert.ok(optHtml.includes("免打扰群"), "muted group must appear when include_muted is checked");
@@ -687,7 +687,7 @@ test("group picker excludes bot and muted chats by default and preserves opt-in 
 });
 
 test("controller opens the sheet, preserves opt-in flags and quiet batch policy on save, and posts partial enabled toggles", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const savedBodies = [];
   const patchBodies = [];
   let persistedRule = {
@@ -725,7 +725,7 @@ test("controller opens the sheet, preserves opt-in flags and quiet batch policy 
     { id: "g_bot", name: "机器人群", muted: false, bot: true },
   ];
 
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, { noWrites: false, groups }, { skipFetch: true });
   await ctrl.refresh();
   ctrl.openRule("w_1", "config");
@@ -768,7 +768,7 @@ test("controller opens the sheet, preserves opt-in flags and quiet batch policy 
 });
 
 test("dirty draft is protected on close and Esc, while a clean draft closes directly", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   let askCalls = 0;
   const deps = {
     api(url) {
@@ -784,7 +784,7 @@ test("dirty draft is protected on close and Esc, while a clean draft closes dire
     setNoWrites: async () => true,
   };
   const { host, slots } = makeHost();
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, {}, { skipFetch: true });
   await ctrl.refresh();
 
@@ -813,7 +813,7 @@ test("dirty draft is protected on close and Esc, while a clean draft closes dire
 });
 
 test("records tab lazily loads hits with the selected window and verdict filter", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const requests = [];
   const deps = {
     api(url) {
@@ -833,7 +833,7 @@ test("records tab lazily loads hits with the selected window and verdict filter"
     setNoWrites: async () => true,
   };
   const { host } = makeHost();
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, {}, { skipFetch: true });
   await ctrl.refresh();
 
@@ -855,7 +855,7 @@ test("records tab lazily loads hits with the selected window and verdict filter"
 });
 
 test("controller avoids redundant redraws on unchanged context", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const rule = {
     id: "w_1",
     name: "规则1",
@@ -884,7 +884,7 @@ test("controller avoids redundant redraws on unchanged context", async () => {
   };
 
   const { host, slots } = makeHost();
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, { noWrites: false, groups: [{ id: "g1", name: "群1", muted: false }] }, { skipFetch: true });
   await ctrl.refresh();
 
@@ -901,7 +901,7 @@ test("multi-select popover uses --shadow-pop design token instead of hardcoded s
 });
 
 test("P1-2: save validation and API errors render inside the sheet instead of hidden toasts", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const deps = {
     api(url) {
       if (url.startsWith("/api/super/watches?")) {
@@ -917,7 +917,7 @@ test("P1-2: save validation and API errors render inside the sheet instead of hi
     setNoWrites: async () => true,
   };
   const { host, slots, listeners } = makeHost();
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, {}, { skipFetch: true });
   await ctrl.refresh();
   ctrl.openRule("w_1", "config");
@@ -956,7 +956,7 @@ test("P1-2: save validation and API errors render inside the sheet instead of hi
 });
 
 test("P1-3: parent redraw and context updates reopen a detached modal without losing modal state", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const deps = {
     api(url) {
       if (url.startsWith("/api/super/watches?")) {
@@ -971,7 +971,7 @@ test("P1-3: parent redraw and context updates reopen a detached modal without lo
     setNoWrites: async () => true,
   };
   const { host, slots } = makeHost();
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, { noWrites: false, groups: [] }, { skipFetch: true });
   await ctrl.refresh();
   ctrl.openRule("w_1", "config");
@@ -994,7 +994,7 @@ test("P1-3: parent redraw and context updates reopen a detached modal without lo
 });
 
 test("P2-1: typing flips the dirty indicator immediately and it persists on the records tab", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const deps = {
     api(url) {
       if (url.startsWith("/api/super/watches?")) {
@@ -1009,7 +1009,7 @@ test("P2-1: typing flips the dirty indicator immediately and it persists on the 
     setNoWrites: async () => true,
   };
   const { host, slots, listeners } = makeHost();
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, {}, { skipFetch: true });
   await ctrl.refresh();
   ctrl.openRule("w_1", "config");
@@ -1030,8 +1030,8 @@ test("P2-1: typing flips the dirty indicator immediately and it persists on the 
 });
 
 test("P2-3: dynamically created dialog carries the aria-labelledby wiring", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const ctrl = collieMsgTriggers.createController({ api: async () => ({}), toast() {}, busy() {}, ask: async () => true });
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const ctrl = duomuMsgTriggers.createController({ api: async () => ({}), toast() {}, busy() {}, ask: async () => true });
   // First ensureSlots() finds nothing and writes the slot+dialog template into
   // innerHTML; afterwards the mocked elements are discoverable, like a real DOM.
   let seeded = false;
@@ -1069,7 +1069,7 @@ test("P1-1: small-model panel shared split/editor classes remain defined in the 
 });
 
 test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, validates and preserves both inputs", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const savedBodies = [];
   let persisted = {
     ...rule1,
@@ -1097,9 +1097,9 @@ test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, val
   };
 
   // Default LLM mode renders segmented toggle and LLM prompt editor.
-  const llmDraft = collieMsgTriggers.ruleToDraft(persisted, providers1);
+  const llmDraft = duomuMsgTriggers.ruleToDraft(persisted, providers1);
   assert.equal(llmDraft.exec_mode, "llm");
-  const llmHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: llmDraft }));
+  const llmHtml = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: llmDraft }));
   assert.ok(llmHtml.includes('data-mt-exec-mode="llm"'));
   assert.ok(llmHtml.includes('data-mt-exec-mode="fixed"'));
   assert.ok(llmHtml.includes("大模型执行"));
@@ -1108,29 +1108,29 @@ test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, val
   assert.ok(!llmHtml.includes('data-mt-field="fixed_reply"'));
 
   // Fixed mode requires fixed_reply text and renders zero-LLM copy + tag.
-  const emptyFixed = collieMsgTriggers.draftToPayload({ ...llmDraft, exec_mode: "fixed", fixed_reply: "  " }, "larkx");
-  assert.ok(collieMsgTriggers.validatePayload(emptyFixed, providers1).includes("固定回复"));
+  const emptyFixed = duomuMsgTriggers.draftToPayload({ ...llmDraft, exec_mode: "fixed", fixed_reply: "  " }, "larkx");
+  assert.ok(duomuMsgTriggers.validatePayload(emptyFixed, providers1).includes("固定回复"));
 
   const validFixedDraft = { ...llmDraft, exec_mode: "fixed", fixed_reply: "DeviceId: 100001" };
-  const validFixedPayload = collieMsgTriggers.draftToPayload(validFixedDraft, "larkx");
+  const validFixedPayload = duomuMsgTriggers.draftToPayload(validFixedDraft, "larkx");
   assert.equal(validFixedPayload.semantic.exec_mode, "fixed");
   assert.equal(validFixedPayload.semantic.fixed_reply, "DeviceId: 100001");
-  assert.equal(collieMsgTriggers.validatePayload(validFixedPayload, providers1), "");
+  assert.equal(duomuMsgTriggers.validatePayload(validFixedPayload, providers1), "");
 
-  const fixedHtml = collieMsgTriggers.renderRuleSheet(sheetState({ draft: validFixedDraft }));
+  const fixedHtml = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: validFixedDraft }));
   assert.ok(fixedHtml.includes("固定回复内容（不调用大模型）"));
   assert.ok(fixedHtml.includes("全程 0 次大模型调用"));
   assert.ok(fixedHtml.includes('data-mt-field="fixed_reply"'));
   assert.ok(!fixedHtml.includes('data-mt-field="llm_prompt"'));
 
-  const cardHtml = collieMsgTriggers.renderCompactCard(sheetState({
+  const cardHtml = duomuMsgTriggers.renderCompactCard(sheetState({
     rules: [{ ...rule1, semantic: { ...rule1.semantic, exec_mode: "fixed", fixed_reply: "DeviceId: 100001" } }],
   }));
   assert.ok(cardHtml.includes('<span class="mt-tag">固定回复</span>'));
 
   // English localization renders translated copy.
   const enEnv = loadEnv("en");
-  const enFixedHtml = enEnv.collieMsgTriggers.renderRuleSheet(sheetState({ draft: validFixedDraft }));
+  const enFixedHtml = enEnv.duomuMsgTriggers.renderRuleSheet(sheetState({ draft: validFixedDraft }));
   assert.ok(enFixedHtml.includes("Fixed Reply Content (No Execution LLM Call)"));
   assert.ok(enFixedHtml.includes("Fixed reply"));
 
@@ -1142,7 +1142,7 @@ test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, val
     llm_prompt: "原始大模型指令",
     fixed_reply: "固定答复文本",
   };
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   let focusedExecMode = "";
   const toFixedBtn = { dataset: { mtExecMode: "fixed" }, hasAttribute: () => false, focus: () => { focusedExecMode = "fixed"; } };
   const toLlmBtn = { dataset: { mtExecMode: "llm" }, hasAttribute: () => false, focus: () => { focusedExecMode = "llm"; } };
@@ -1180,20 +1180,20 @@ test("fixed-reply toggle switches step 3 between LLM prompt and fixed reply, val
 });
 
 test("watch batch defaults to per-message and old rules round-trip as off", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const oldDraft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const oldDraft = duomuMsgTriggers.ruleToDraft(rule1, providers1);
   assert.equal(oldDraft.batch_mode, "off");
   assert.equal(oldDraft.batch_quiet, 3);
   assert.equal(oldDraft.batch_max_wait, 10);
-  const oldPayload = collieMsgTriggers.draftToPayload(oldDraft, "larkx");
+  const oldPayload = duomuMsgTriggers.draftToPayload(oldDraft, "larkx");
   assert.equal(oldPayload.wake_policy.batch.mode, "off");
   assert.equal(oldPayload.wake_policy.batch.quiet, undefined);
 
-  const newDraft = collieMsgTriggers.ruleToDraft(null, providers1);
+  const newDraft = duomuMsgTriggers.ruleToDraft(null, providers1);
   assert.equal(newDraft.batch_mode, "off");
-  assert.equal(collieMsgTriggers.draftToPayload(newDraft, "larkx").wake_policy.batch.mode, "off");
+  assert.equal(duomuMsgTriggers.draftToPayload(newDraft, "larkx").wake_policy.batch.mode, "off");
 
-  const saved = collieMsgTriggers.ruleToDraft({
+  const saved = duomuMsgTriggers.ruleToDraft({
     ...rule1,
     wake_policy: { batch: { mode: "quiet", quiet: "4s", max_wait: "12s" } },
   }, providers1);
@@ -1203,30 +1203,30 @@ test("watch batch defaults to per-message and old rules round-trip as off", () =
 });
 
 test("existing-rule saves omit unchanged enabled state, but explicit toggles are sent", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const consumed = collieMsgTriggers.ruleToDraft({ ...rule1, enabled: false, once: true }, providers1);
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const consumed = duomuMsgTriggers.ruleToDraft({ ...rule1, enabled: false, once: true }, providers1);
   assert.equal(consumed.persistedEnabled, false);
-  const renamePayload = collieMsgTriggers.draftToPayload({ ...consumed, name: "只改名" }, "larkx");
+  const renamePayload = duomuMsgTriggers.draftToPayload({ ...consumed, name: "只改名" }, "larkx");
   assert.equal(Object.hasOwn(renamePayload, "enabled"), false);
 
-  const reenabled = collieMsgTriggers.draftToPayload({ ...consumed, enabled: true }, "larkx");
+  const reenabled = duomuMsgTriggers.draftToPayload({ ...consumed, enabled: true }, "larkx");
   assert.equal(reenabled.enabled, true);
-  const active = collieMsgTriggers.ruleToDraft(rule1, providers1);
-  const paused = collieMsgTriggers.draftToPayload({ ...active, enabled: false }, "larkx");
+  const active = duomuMsgTriggers.ruleToDraft(rule1, providers1);
+  const paused = duomuMsgTriggers.draftToPayload({ ...active, enabled: false }, "larkx");
   assert.equal(paused.enabled, false);
-  const created = collieMsgTriggers.draftToPayload(collieMsgTriggers.ruleToDraft(null, providers1), "larkx");
+  const created = duomuMsgTriggers.draftToPayload(duomuMsgTriggers.ruleToDraft(null, providers1), "larkx");
   assert.equal(created.enabled, true);
 });
 
 test("quiet batch payload validates integer bounds and quiet <= max wait", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(rule1, providers1);
   const quietDraft = { ...draft, batch_mode: "quiet", batch_quiet: 3, batch_max_wait: 10 };
-  const payload = collieMsgTriggers.draftToPayload(quietDraft, "larkx");
+  const payload = duomuMsgTriggers.draftToPayload(quietDraft, "larkx");
   assert.equal(payload.wake_policy.batch.mode, "quiet");
   assert.equal(payload.wake_policy.batch.quiet, "3s");
   assert.equal(payload.wake_policy.batch.max_wait, "10s");
-  assert.equal(collieMsgTriggers.validatePayload(payload, providers1), "");
+  assert.equal(duomuMsgTriggers.validatePayload(payload, providers1), "");
 
   for (const [quiet, maxWait, pattern] of [
     [0, 10, /整数秒/],
@@ -1235,21 +1235,21 @@ test("quiet batch payload validates integer bounds and quiet <= max wait", () =>
     ["", 10, /整数秒/],
     [8, 5, /最长等待/],
   ]) {
-    const bad = collieMsgTriggers.draftToPayload({ ...quietDraft, batch_quiet: quiet, batch_max_wait: maxWait }, "larkx");
-    assert.match(collieMsgTriggers.validatePayload(bad, providers1), pattern, `quiet=${quiet} max=${maxWait}`);
+    const bad = duomuMsgTriggers.draftToPayload({ ...quietDraft, batch_quiet: quiet, batch_max_wait: maxWait }, "larkx");
+    assert.match(duomuMsgTriggers.validatePayload(bad, providers1), pattern, `quiet=${quiet} max=${maxWait}`);
   }
 });
 
 test("quiet batch applies to every exec and reply mode; sheet exposes only the two approved modes", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(rule1, providers1);
   const quiet = { ...draft, batch_mode: "quiet" };
-  const autoPayload = collieMsgTriggers.draftToPayload({ ...quiet, reply_mode: "auto" }, "larkx");
+  const autoPayload = duomuMsgTriggers.draftToPayload({ ...quiet, reply_mode: "auto" }, "larkx");
   assert.equal(autoPayload.wake_policy.batch.mode, "quiet");
-  const fixedPayload = collieMsgTriggers.draftToPayload({ ...quiet, exec_mode: "fixed", fixed_reply: "ok" }, "larkx");
+  const fixedPayload = duomuMsgTriggers.draftToPayload({ ...quiet, exec_mode: "fixed", fixed_reply: "ok" }, "larkx");
   assert.equal(fixedPayload.wake_policy.batch.mode, "quiet");
 
-  const offHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft }));
+  const offHTML = duomuMsgTriggers.renderRuleSheet(sheetState({ draft }));
   assert.ok(offHTML.includes('data-mt-step="batch"'));
   assert.ok(offHTML.includes('data-mt-batch-mode="off"'));
   assert.ok(offHTML.includes('data-mt-batch-mode="quiet"'));
@@ -1259,13 +1259,13 @@ test("quiet batch applies to every exec and reply mode; sheet exposes only the t
   assert.ok(!offHTML.includes("C 首条即时"));
   assert.ok(!offHTML.includes('data-mt-field="batch_quiet"'));
 
-  const quietHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: quiet }));
+  const quietHTML = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: quiet }));
   assert.ok(quietHTML.includes('data-mt-field="batch_quiet"'));
   assert.ok(quietHTML.includes('data-mt-field="batch_max_wait"'));
   assert.ok(quietHTML.includes("不同私聊、群聊和话题不会混在一起"));
 
   for (const mode of [{ reply_mode: "auto" }, { exec_mode: "fixed", fixed_reply: "ok" }]) {
-    const html = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, ...mode } }));
+    const html = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, ...mode } }));
     assert.ok(html.includes('data-mt-batch-mode="quiet">'));
     assert.ok(!html.includes("data-mt-batch-unsupported"));
     assert.ok(html.includes("每条命中单独处理、单独回复"));
@@ -1274,64 +1274,64 @@ test("quiet batch applies to every exec and reply mode; sheet exposes only the t
 });
 
 test("reply quota defaults to unlimited and round-trips a limit", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const fresh = collieMsgTriggers.ruleToDraft(null, providers1);
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const fresh = duomuMsgTriggers.ruleToDraft(null, providers1);
   assert.equal(fresh.quota_mode, "off");
-  assert.equal(Object.hasOwn(collieMsgTriggers.draftToPayload({ ...fresh, name: "n" }, "larkx").wake_policy, "quota"), false);
-  const old = collieMsgTriggers.ruleToDraft(rule1, providers1);
+  assert.equal(Object.hasOwn(duomuMsgTriggers.draftToPayload({ ...fresh, name: "n" }, "larkx").wake_policy, "quota"), false);
+  const old = duomuMsgTriggers.ruleToDraft(rule1, providers1);
   assert.equal(old.quota_mode, "off", "rules without a quota stay unlimited");
   assert.equal(old.quota_window, 86400);
   assert.equal(old.quota_max, 20);
-  assert.equal(Object.hasOwn(collieMsgTriggers.draftToPayload(old, "larkx").wake_policy, "quota"), false);
+  assert.equal(Object.hasOwn(duomuMsgTriggers.draftToPayload(old, "larkx").wake_policy, "quota"), false);
 
-  const limited = collieMsgTriggers.ruleToDraft({ ...rule1, wake_policy: { batch: { mode: "off" }, quota: { max: 5, window: "3600s" } } }, providers1);
+  const limited = duomuMsgTriggers.ruleToDraft({ ...rule1, wake_policy: { batch: { mode: "off" }, quota: { max: 5, window: "3600s" } } }, providers1);
   assert.equal(limited.quota_mode, "limit");
   assert.equal(limited.quota_window, 3600);
   assert.equal(limited.quota_max, 5);
-  assert.deepEqual({ ...collieMsgTriggers.draftToPayload({ ...limited, name: "改名" }, "larkx").wake_policy.quota }, { max: 5, window: "3600s" });
-  assert.equal(Object.hasOwn(collieMsgTriggers.draftToPayload({ ...limited, quota_mode: "off" }, "larkx").wake_policy, "quota"), false,
+  assert.deepEqual({ ...duomuMsgTriggers.draftToPayload({ ...limited, name: "改名" }, "larkx").wake_policy.quota }, { max: 5, window: "3600s" });
+  assert.equal(Object.hasOwn(duomuMsgTriggers.draftToPayload({ ...limited, quota_mode: "off" }, "larkx").wake_policy, "quota"), false,
     "switching back to unlimited drops the quota");
 });
 
 test("reply quota validates the count and window and summarizes a rolling window", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = { ...collieMsgTriggers.ruleToDraft(rule1, providers1), quota_mode: "limit" };
-  assert.equal(collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload(draft, "larkx"), providers1), "");
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = { ...duomuMsgTriggers.ruleToDraft(rule1, providers1), quota_mode: "limit" };
+  assert.equal(duomuMsgTriggers.validatePayload(duomuMsgTriggers.draftToPayload(draft, "larkx"), providers1), "");
   for (const bad of [{ quota_max: 0 }, { quota_max: "" }, { quota_max: "1.5" }, { quota_max: "99999999999999999999" }, { quota_window: 0 }, { quota_window: 8 * 86400 }]) {
-    const err = collieMsgTriggers.validatePayload(collieMsgTriggers.draftToPayload({ ...draft, ...bad }, "larkx"), providers1);
+    const err = duomuMsgTriggers.validatePayload(duomuMsgTriggers.draftToPayload({ ...draft, ...bad }, "larkx"), providers1);
     assert.match(err, /回复额度/, JSON.stringify(bad));
   }
-  assert.equal(collieMsgTriggers.quotaSummary(draft), "最近 24 小时内（滚动计算）最多回复 20 次，超限后跳过并记入命中记录，额度恢复后继续。");
-  assert.equal(collieMsgTriggers.quotaSummary({ ...draft, quota_window: 604800, quota_max: 3 }), "最近 7 天内（滚动计算）最多回复 3 次，超限后跳过并记入命中记录，额度恢复后继续。");
-  assert.equal(collieMsgTriggers.quotaSummary({ ...draft, quota_max: 0 }), "最多回复须为不小于 1 的整数。");
+  assert.equal(duomuMsgTriggers.quotaSummary(draft), "最近 24 小时内（滚动计算）最多回复 20 次，超限后跳过并记入命中记录，额度恢复后继续。");
+  assert.equal(duomuMsgTriggers.quotaSummary({ ...draft, quota_window: 604800, quota_max: 3 }), "最近 7 天内（滚动计算）最多回复 3 次，超限后跳过并记入命中记录，额度恢复后继续。");
+  assert.equal(duomuMsgTriggers.quotaSummary({ ...draft, quota_max: 0 }), "最多回复须为不小于 1 的整数。");
 });
 
 test("quota step renders unlimited by default and the window and count when limited", () => {
-  const { collieMsgTriggers } = loadEnv("zh");
-  const draft = collieMsgTriggers.ruleToDraft(rule1, providers1);
-  const offHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft }));
+  const { duomuMsgTriggers } = loadEnv("zh");
+  const draft = duomuMsgTriggers.ruleToDraft(rule1, providers1);
+  const offHTML = duomuMsgTriggers.renderRuleSheet(sheetState({ draft }));
   assert.ok(offHTML.includes('data-mt-step="quota"'));
   assert.ok(offHTML.includes("按实际发出的回复计，合并后的一条算 1 次"));
   assert.ok(offHTML.includes('aria-pressed="true" class="on" data-mt-quota-mode="off">不限（默认）'));
   assert.ok(offHTML.includes('data-mt-quota-mode="limit">限制次数'));
   assert.ok(!offHTML.includes('data-mt-field="quota_max"'));
 
-  const onHTML = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, quota_mode: "limit" } }));
+  const onHTML = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, quota_mode: "limit" } }));
   assert.ok(onHTML.includes('aria-pressed="true" class="on" data-mt-quota-mode="limit"'));
   assert.ok(onHTML.includes('<option value="3600" >1 小时</option><option value="86400" selected>24 小时</option><option value="604800" >7 天</option>'));
   assert.ok(onHTML.includes('data-mt-field="quota_max" value="20"'));
   assert.ok(onHTML.includes("（滚动计算）"));
 
-  const custom = collieMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, quota_mode: "limit", quota_window: 7200 } }));
+  const custom = duomuMsgTriggers.renderRuleSheet(sheetState({ draft: { ...draft, quota_mode: "limit", quota_window: 7200 } }));
   assert.ok(custom.includes('<option value="7200" selected>2 小时</option>'), "an API-set window stays selectable");
 
-  const en = loadEnv("en").collieMsgTriggers;
+  const en = loadEnv("en").duomuMsgTriggers;
   const enHTML = en.renderRuleSheet(sheetState({ draft: { ...en.ruleToDraft(rule1, providers1), quota_mode: "limit" } }));
   assert.ok(enHTML.includes("Reply quota") && enHTML.includes("rolling 24 h"));
 });
 
 test("controller toggles the reply quota and saves it", async () => {
-  const { collieMsgTriggers } = loadEnv("zh");
+  const { duomuMsgTriggers } = loadEnv("zh");
   const patchBodies = [];
   let persistedRule = {
     id: "w_1", name: "私聊规则", enabled: true,
@@ -1356,7 +1356,7 @@ test("controller toggles the reply quota and saves it", async () => {
     toast() {}, busy() {}, ask: async () => true, setNoWrites: async () => true,
   };
   const { host, listeners } = makeHost();
-  const ctrl = collieMsgTriggers.createController(deps);
+  const ctrl = duomuMsgTriggers.createController(deps);
   ctrl.bind(host, { noWrites: false, groups: [] }, { skipFetch: true });
   await ctrl.refresh();
   ctrl.openRule("w_1", "config");
@@ -1381,7 +1381,7 @@ test("controller toggles the reply quota and saves it", async () => {
 });
 
 test("cancelled batch hits retain the original message and a visible reason", () => {
-  const { collieMsgTriggersView: view } = loadEnv("zh");
+  const { duomuMsgTriggersView: view } = loadEnv("zh");
   for (const [replyKind, label] of [
     ["cancelled_disabled", "规则已停用，未执行"],
     ["cancelled_expired", "规则已过期，未执行"],

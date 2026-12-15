@@ -71,5 +71,5 @@
     restore();
   }
 
-  globalThis.collieViewState = { captureFocus, captureViewState, keepViewState };
+  globalThis.duomuViewState = { captureFocus, captureViewState, keepViewState };
 })();

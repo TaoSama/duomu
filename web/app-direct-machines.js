@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get DIRECT_TIMEOUT_MS() { return DIRECT_TIMEOUT_MS; },
@@ -89,7 +89,7 @@ collieApp.register(function* (shared) {
       } catch (err) {
         if (!(err instanceof TypeError) && err.name !== "TimeoutError") throw err; // the node answered: a real error
         dropDirect(id);
-        throw new Error(globalThis.CollieI18n?.t("pane.directUncertain") ?? "无法确认终端已执行这次输入，请先检查终端", { cause: err });
+        throw new Error(globalThis.DuomuI18n?.t("pane.directUncertain") ?? "无法确认终端已执行这次输入，请先检查终端", { cause: err });
       }
       dropDirect(id);
     }
@@ -100,7 +100,7 @@ collieApp.register(function* (shared) {
   let showRaw = false;
   function resetChat() {
     const th = (0, shared.$)("#thread");
-    window.colliePaneStartup?.reset(th);
+    window.duomuPaneStartup?.reset(th);
     resetEarlier(th, th._earlier?.url);
     th.innerHTML = "";
     th.classList.remove("asking");
@@ -116,7 +116,7 @@ collieApp.register(function* (shared) {
     resetEarlier(th, (c) => (0, shared.paneURL)(id, "earlier") + "?before=" + c);
     th._restore = restore && !restore.atBottom ? restore : null;
     const worker = () => (0, shared.workerAtPane)(id);
-    const startup = window.colliePaneStartup?.watch(th, {
+    const startup = window.duomuPaneStartup?.watch(th, {
       active: !!worker(),
       hasMessages: () => !!(th._msgs?.length || threadCache.get(key)?.msgs?.length),
       redraw: () => th._redraw?.(),
@@ -126,9 +126,9 @@ collieApp.register(function* (shared) {
       const w = worker();
       if (!w) return undefined;
       const status = th._workerStatus || w.status;
-      if (status === "starting" || status === "shell" || status === "working") return globalThis.CollieI18n?.t("pane.workerStarting") ?? "Worker 正在启动，正在等待会话记录…";
-      if (status === "blocked" || status === "waiting") return globalThis.CollieI18n?.t("pane.workerWaiting") ?? "Worker 正在等待确认";
-      return globalThis.CollieI18n?.t("pane.noTranscript") ?? "还没有会话记录。";
+      if (status === "starting" || status === "shell" || status === "working") return globalThis.DuomuI18n?.t("pane.workerStarting") ?? "Worker 正在启动，正在等待会话记录…";
+      if (status === "blocked" || status === "waiting") return globalThis.DuomuI18n?.t("pane.workerWaiting") ?? "Worker 正在等待确认";
+      return globalThis.DuomuI18n?.t("pane.noTranscript") ?? "还没有会话记录。";
     };
     th._workerStatus = th._drawnWorkerStatus = th._workerLive = null;
     if (!th._msgs) primeThread(th, key, (0, shared.find)(id)?.machine || paneMachine(id) || (0, shared.hubOf)(id)?.name);
@@ -399,7 +399,7 @@ collieApp.register(function* (shared) {
   const threadCache = new Map();
   const THREAD_PROGRESS_DELAY = 400;
   const SKELETON_PARTS = ["user", "a", "a short", "tools", "user short", "a", "a short"].map((c) => `<div class="sk ${c}"></div>`).join("");
-  const skeletonHTML = () => `<div class="thread-skel" aria-label="${globalThis.CollieI18n?.t("pane.readingAria") ?? "读取中"}">${SKELETON_PARTS}</div>`;
+  const skeletonHTML = () => `<div class="thread-skel" aria-label="${globalThis.DuomuI18n?.t("pane.readingAria") ?? "读取中"}">${SKELETON_PARTS}</div>`;
   function primeThread(el, key, machine) {
     el._sig = ""; el._blocks = null; el._renderedMsgs = null; el._fresh = true;
     const got = key && threadCache.get(key);
@@ -410,7 +410,7 @@ collieApp.register(function* (shared) {
     const skeleton = el.firstElementChild;
     const loading = el._loading = {
       skeleton,
-      text: machine ? (globalThis.CollieI18n?.t("pane.loadingFrom", { machine: (0, shared.machineName)(machine) }) ?? `正在从 ${(0, shared.machineName)(machine)} 读取会话…`) : (globalThis.CollieI18n?.t("pane.loadingSession") ?? "正在读取会话…"),
+      text: machine ? (globalThis.DuomuI18n?.t("pane.loadingFrom", { machine: (0, shared.machineName)(machine) }) ?? `正在从 ${(0, shared.machineName)(machine)} 读取会话…`) : (globalThis.DuomuI18n?.t("pane.loadingSession") ?? "正在读取会话…"),
     };
     loading.timer = setTimeout(() => {
       if (el._loading !== loading || el.firstElementChild !== skeleton) return;
@@ -424,7 +424,7 @@ collieApp.register(function* (shared) {
   function setThreadProgress(el, progress) {
     const loading = el._loading;
     if (!loading || el.firstElementChild !== loading.skeleton) return;
-    loading.text = globalThis.CollieI18n?.t("pane.decompressCodex") ?? "正在解压 Codex 会话…";
+    loading.text = globalThis.DuomuI18n?.t("pane.decompressCodex") ?? "正在解压 Codex 会话…";
     loading.percent = progress.total > 0 ? Math.min(100, Math.floor(progress.read * 100 / progress.total)) : null;
     if (loading.tip) drawThreadProgress(loading);
   }
@@ -456,7 +456,7 @@ collieApp.register(function* (shared) {
     const b = ev.target.closest("[data-act=ask-reveal]");
     if (!b || !shared.extCur) return;
     b.disabled = true;
-    try { await (0, shared.api)(`/api/external/${encodeURIComponent(shared.extCur)}/reveal`, { body: {} }); (0, shared.toast)(globalThis.CollieI18n?.t("pane.revealedClaude") ?? "已在电脑上的 Claude 桌面版打开这个会话"); }
+    try { await (0, shared.api)(`/api/external/${encodeURIComponent(shared.extCur)}/reveal`, { body: {} }); (0, shared.toast)(globalThis.DuomuI18n?.t("pane.revealedClaude") ?? "已在电脑上的 Claude 桌面版打开这个会话"); }
     catch (err) { (0, shared.toast)(err.message, "attn"); }
     finally { b.disabled = false; }
   });
@@ -465,7 +465,7 @@ collieApp.register(function* (shared) {
     const b = ev.target.closest("[data-act=ask-reply]");
     if (!b) return;
     const form = b.closest("section.view")?.querySelector("form.composer:not([hidden])");
-    if (!form?._sendText) { (0, shared.toast)(globalThis.CollieI18n?.t("pane.cantSendHere") ?? "这里没法发消息，去电脑上回答", "attn"); return; }
+    if (!form?._sendText) { (0, shared.toast)(globalThis.DuomuI18n?.t("pane.cantSendHere") ?? "这里没法发消息，去电脑上回答", "attn"); return; }
     b.disabled = true;
     form._sendText(b.dataset.text).finally(() => { b.disabled = false; });
   });

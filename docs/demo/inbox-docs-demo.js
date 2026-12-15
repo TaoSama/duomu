@@ -142,7 +142,7 @@
       .some((part) => part?.toLowerCase().includes(query))).map(({ conv }) => conv.id);
   }
 
-  window.collieDemoDocs = {
+  window.duomuDemoDocs = {
     convs: items.map(({ conv }) => conv), detail, action, inboxRead, search,
     draft: (id) => id === "demo-doc-draft" ? draft : null,
   };

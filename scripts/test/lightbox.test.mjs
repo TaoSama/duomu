@@ -102,7 +102,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
   });
   ctx.HTMLDialogElement.prototype.closedBy = "any";
   vm.runInContext(zoomSource, ctx);
-  ctx.collieImageZoom = ctx.window.collieImageZoom;
+  ctx.duomuImageZoom = ctx.window.duomuImageZoom;
   vm.runInContext(
     fileSource + relativePathSource + source + "\nglobalThis.__lb = { collectGallery, markdownGallery, openLightbox, updateLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
     ctx,
@@ -422,7 +422,7 @@ test("reader zoom leaves single clicks at 1x and routes 1x swipes only", () => {
   const button = el(), percent = el(), moves = [];
   const ctx = vm.createContext({ window: { matchMedia: () => ({ matches: true }) }, performance: { now: () => 1000 } });
   vm.runInContext(zoomSource, ctx);
-  const zoom = ctx.window.collieImageZoom.create({ root, stage, image, button, percent, narrow: () => true,
+  const zoom = ctx.window.duomuImageZoom.create({ root, stage, image, button, percent, narrow: () => true,
     canSwipe: () => true, canGo: () => true, onSwipe: (dir) => moves.push(dir) });
   function drag(dx, dy) {
     const mouse = { pointerId: 1, pointerType: "mouse", button: 0, target: image };

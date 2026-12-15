@@ -86,10 +86,10 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 .wb-glance [data-tone="ok"], .wb-module-status[data-tone="ok"], .wb-ext-row [data-tone="ok"] { color: var(--t-secondary); }
 #v-wb [data-tone="warn"] { color: var(--attn); }
 #v-wb [data-tone="bad"] { color: var(--danger); }
-.wb-collie-status { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: var(--bw) solid var(--line); color: var(--t-secondary); font-size: var(--fs-meta); }
-.wb-collie-status a { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; white-space: nowrap; text-decoration: none; }
-.wb-collie-status a:hover { text-decoration: underline; }
-.wb-collie-pulse { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--wb-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--wb-accent) 9%, transparent); }
+.wb-duomu-status { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 14px; border-top: var(--bw) solid var(--line); color: var(--t-secondary); font-size: var(--fs-meta); }
+.wb-duomu-status a { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; white-space: nowrap; text-decoration: none; }
+.wb-duomu-status a:hover { text-decoration: underline; }
+.wb-duomu-pulse { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--wb-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--wb-accent) 9%, transparent); }
 .wb-manage .wb-page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
 .wb-add.btn { height: 30px; min-height: 0; padding: 0 12px; border: 0; border-radius: calc(6px * var(--round)); background: var(--wb-accent-ink); color: var(--bg); }
 .wb-add.btn:hover { background: var(--wb-accent); }

@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const window = {};
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-history.js", import.meta.url), "utf8"), { window });
-const { firstUnread, unreadMention } = window.collieInboxHistory;
+const { firstUnread, unreadMention } = window.duomuInboxHistory;
 const boundary = { stream: "m", position: 10, badge: 10, last_badge: 20 };
 const row = (id, position, at_me, fields = {}) => ({
   id, at_me, inbox_position: { stream: "m", position, badge: position, badged: true }, ...fields,

@@ -1,7 +1,7 @@
-// Readouts come from existing Collie state and pinned extension Views. Today
+// Readouts come from existing Duomu state and pinned extension Views. Today
 // loads the hub's module summaries separately.
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
   const running = new Set(["starting", "working", "waiting", "compacting"]);
@@ -37,7 +37,7 @@
     m.ext_view.capabilities?.includes("render");
 
   function mount({ api, snapshot, onChange, load, isToday = (showHome) => showHome }) {
-    const { inboxPath } = window.collieWorkbenchShell;
+    const { inboxPath } = window.duomuWorkbenchShell;
     const native = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
     let home = false, moduleSummaries = {}, workerProgress = {};
@@ -197,5 +197,5 @@
     return { open, close, project, inboxUnread, workerProgress: () => workerProgress };
   }
 
-  window.collieWorkbenchReadouts = { mount };
+  window.duomuWorkbenchReadouts = { mount };
 })();

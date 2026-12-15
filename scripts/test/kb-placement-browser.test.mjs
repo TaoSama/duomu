@@ -41,13 +41,13 @@ test("knowledge base computer selection and migration fit desktop and mobile", {
         await page.evaluate(() => { location.hash = "#/auto/kb"; });
         await page.waitForSelector("#kb-shell");
         await page.evaluate(() => {
-          collieApp.register(function* (shared) {
+          duomuApp.register(function* (shared) {
             yield;
             shared.sup.kb = false;
             shared.sup.kb_status = "offline";
             shared.applyKB();
           });
-          collieApp.start();
+          duomuApp.start();
         });
         const offline = page.locator(".kb-empty[role=status]");
         await offline.waitFor({ state: "visible" });

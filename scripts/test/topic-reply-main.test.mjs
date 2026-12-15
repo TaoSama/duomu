@@ -74,7 +74,7 @@ test("Feature 2a: Plan A box-top strip, quote priority, #re-draft-topic, send pa
   const input = ids["#super-input"];
 
   assert.equal(strip.hidden, true);
-  assert.equal(input.placeholder, "告诉 Collie 你要做什么…");
+  assert.equal(input.placeholder, "告诉 Duomu 你要做什么…");
 
   // Select swatch -> Plan A top strip + dynamic placeholder.
   h.selectChip("登录改版");
@@ -162,7 +162,7 @@ test("chat fragment quotes preview destination topic, preserve quote placeholder
 
   // Unfiltered view + chat fragment quote from e1 ("登录改版"): strip shows quote-priority destination without clobbering quote placeholder.
   input.placeholder = "整体还想说的（可不填），Enter 发送";
-  mainOwner.quotes = [{ kind: "chat", entry: "e1", who: "Collie", at: "2026-12-08T01:00:00Z", text: "登录改版方案确认？", note: "" }];
+  mainOwner.quotes = [{ kind: "chat", entry: "e1", who: "Duomu", at: "2026-12-08T01:00:00Z", text: "登录改版方案确认？", note: "" }];
   shared.syncComposerTopic(mainOwner);
   assert.equal(strip.hidden, false);
   assert.match(strip.innerHTML, /随引用发到「登录改版」/);
@@ -170,7 +170,7 @@ test("chat fragment quotes preview destination topic, preserve quote placeholder
   assert.equal(input.placeholder, "整体还想说的（可不填），Enter 发送");
 
   // Conflicting fragment quotes from two topics (e1 + e3) fall back to active swatch (or hidden when unfiltered).
-  mainOwner.quotes.push({ kind: "chat", entry: "e3", who: "Collie", at: "2026-12-08T01:02:00Z", text: "数据迁移需要确认表名", note: "" });
+  mainOwner.quotes.push({ kind: "chat", entry: "e3", who: "Duomu", at: "2026-12-08T01:02:00Z", text: "数据迁移需要确认表名", note: "" });
   shared.syncComposerTopic(mainOwner);
   assert.equal(strip.hidden, true);
 
@@ -178,7 +178,7 @@ test("chat fragment quotes preview destination topic, preserve quote placeholder
   h.selectChip("数据迁移");
   assert.equal(shared.topicFilter, "数据迁移");
   mainOwner.quotes = [];
-  const quoteText = "[引用 1] 聊天消息 e1 · Collie · 01:00\n> 登录改版方案确认？\n\n就按这个来";
+  const quoteText = "[引用 1] 聊天消息 e1 · Duomu · 01:00\n> 登录改版方案确认？\n\n就按这个来";
   await mainBind.send(quoteText, Promise.resolve(quoteText), mainOwner, false);
   const sentSay = apiCalls.filter((c) => c.url === "/api/super/say").at(-1);
   assert.equal(sentSay.body.re, "");

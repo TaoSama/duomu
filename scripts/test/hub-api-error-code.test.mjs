@@ -14,7 +14,7 @@ function loadApi(fetchImpl, auth = { version: 0, loginCalls: 0 }) {
   const context = {
     console,
     fetch: fetchImpl,
-    collieApp: {
+    duomuApp: {
       register(fn) {
         const gen = fn(shared);
         const bindings = gen.next().value;

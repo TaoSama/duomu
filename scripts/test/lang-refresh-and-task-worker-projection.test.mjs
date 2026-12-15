@@ -48,7 +48,7 @@ function loadAppCore(sharedOverrides = {}, elements = new Map()) {
     URLSearchParams,
     document: doc,
     window: {
-      collieMarkdown: {
+      duomuMarkdown: {
         createRenderer: () => () => "",
         esc,
         unesc: String,
@@ -56,18 +56,18 @@ function loadAppCore(sharedOverrides = {}, elements = new Map()) {
         replaceBareLinks: String,
         replaceBareURLs: String,
       },
-      collieFileQuotes: {},
+      duomuFileQuotes: {},
     },
-    collieIcons: { svg: () => "", title: (_, t) => t },
-    collieExt: { logo: () => "" },
-    CollieI18n: i18n,
+    duomuIcons: { svg: () => "", title: (_, t) => t },
+    duomuExt: { logo: () => "" },
+    DuomuI18n: i18n,
     navigator: { userAgent: "" },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     matchMedia: () => makeMedia(false),
     addEventListener: (ev, fn) => listeners.push([ev, fn]),
     setTimeout,
     clearTimeout,
-    collieApp: { register(gen) { modules.push(gen(shared)); } },
+    duomuApp: { register(gen) { modules.push(gen(shared)); } },
   };
   vm.createContext(sandbox);
   vm.runInContext(readWeb("app-core.js"), sandbox);
@@ -100,7 +100,7 @@ test("C-N12: refreshAllForLang clears #ptx-bar and calls real collie/pane/ext re
     renderExtHead() { calls.push("renderExtHead"); },
   }, elements);
 
-  // Collie view: clears #ptx-bar._html and calls syncTopicDecor (not nonexistent renderTopicBar).
+  // Duomu view: clears #ptx-bar._html and calls syncTopicDecor (not nonexistent renderTopicBar).
   shared.refreshAllForLang();
   assert.equal(ptxBar._html, "");
   assert.ok(calls.includes("syncTopicDecor"));
@@ -193,7 +193,7 @@ test("C-N12: renderPrefs and language activation preserve keyboard focus instead
     t: (k) => k,
     setLang(v) {
       langPref = v;
-      // Simulate CollieI18n.onChange -> refreshAllForLang -> renderPrefs()
+      // Simulate DuomuI18n.onChange -> refreshAllForLang -> renderPrefs()
       shared.renderPrefs();
     },
   };
@@ -209,8 +209,8 @@ test("C-N12: renderPrefs and language activation preserve keyboard focus instead
     getComputedStyle: () => ({ getPropertyValue: () => "#ffffff" }),
     dispatchEvent() {},
     addEventListener() {},
-    CollieI18n: i18n,
-    collieApp: { register(gen) { modules.push(gen(shared)); } },
+    DuomuI18n: i18n,
+    duomuApp: { register(gen) { modules.push(gen(shared)); } },
   };
   vm.createContext(sandbox);
   vm.runInContext(readWeb("app-preferences.js"), sandbox);
@@ -327,8 +327,8 @@ test("C-N04: memory done tasks omit crew links and workerHref/paneOf reuse liveW
     setInterval: () => 0,
     setTimeout,
     clearTimeout,
-    collieExt: { label: (s) => s },
-    collieApp: { register(gen) { modules.push(gen(shared)); } },
+    duomuExt: { label: (s) => s },
+    duomuApp: { register(gen) { modules.push(gen(shared)); } },
   };
   vm.createContext(sandbox);
   vm.runInContext(readWeb("app-notifications-presence.js"), sandbox);
@@ -398,12 +398,12 @@ test("C-N04: taskPanelHTML uses generation-bound workers for state badge, tally,
     workerLinkHTML: (w, opts) => `<a class="${opts.cls}" href="#/p/${w.pane_id}">${w.name}</a>`,
     taskGoals: () => ({ count: null, html: "" }),
     esc,
-    ico: ctx.window.collieIcons.svg,
+    ico: ctx.window.duomuIcons.svg,
   };
   const panel = vm.createContext({
     shared,
-    window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
-    collieTaskDelivery: ctx.window.collieTaskDelivery,
+    window: { ...ctx.window, duomuWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    duomuTaskDelivery: ctx.window.duomuTaskDelivery,
     taskFiles: [
       { name: "tasks/old-bound.md", text: "# old-bound\n- builder handled it", projects: [] },
       { name: "tasks/unbound.md", text: "# unbound\n- builder handling", projects: [] },
@@ -417,7 +417,7 @@ test("C-N04: taskPanelHTML uses generation-bound workers for state badge, tally,
     taskTab: "active",
     taskErr: "",
     foldedTaskGroups: new Set(),
-    taskParseCache: ctx.window.collieTasks.parseCache(),
+    taskParseCache: ctx.window.duomuTasks.parseCache(),
     taskCompletions: { snapshot: () => null },
   });
   vm.runInContext(appTaskPanel.slice(start, end), panel);

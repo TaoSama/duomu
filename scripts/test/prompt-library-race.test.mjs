@@ -73,13 +73,13 @@ function boot() {
     shared,
     console,
     setTimeout, clearTimeout, Promise, Map, Set, Array, Object, String, Number, JSON, Event,
-    CollieI18n: { t: (key) => key, onChange() {} },
-    collieIcons: { svg: () => "" },
+    DuomuI18n: { t: (key) => key, onChange() {} },
+    duomuIcons: { svg: () => "" },
   };
   sandbox.globalThis = sandbox;
   const context = vm.createContext(sandbox);
   let realGenerator;
-  sandbox.collieApp = { register(gen) { realGenerator = gen(shared); } };
+  sandbox.duomuApp = { register(gen) { realGenerator = gen(shared); } };
   vm.runInContext(coreSrc, context, { filename: "prompt-library.js" });
   vm.runInContext(moduleSrc, context, { filename: "app-prompt-library.js" });
   const { value: api } = realGenerator.next();

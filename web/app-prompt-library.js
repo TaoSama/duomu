@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openPromptLibrary() { return open; },
@@ -6,9 +6,9 @@ collieApp.register(function* (shared) {
   };
 
   (0, shared.$)("#super-composer .cbox")?.insertAdjacentHTML("beforebegin", `<div class="prompt-draft-notice" id="prompt-draft-notice" role="status" hidden></div>`);
-  (0, shared.$)("#v-collie")?.insertAdjacentHTML("beforeend", `<dialog class="sheet prompt-library" id="prompt-library" aria-labelledby="prompt-library-title">
+  (0, shared.$)("#v-duomu")?.insertAdjacentHTML("beforeend", `<dialog class="sheet prompt-library" id="prompt-library" aria-labelledby="prompt-library-title">
     <div class="sheet-handle" aria-hidden="true"></div>
-    <header class="sheet-head"><h3 id="prompt-library-title" data-i18n="prompt.title">常用提示词</h3><button type="button" class="icon-btn" data-action="close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭">${globalThis.collieIcons?.svg("x") || "×"}</button></header>
+    <header class="sheet-head"><h3 id="prompt-library-title" data-i18n="prompt.title">常用提示词</h3><button type="button" class="icon-btn" data-action="close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭">${globalThis.duomuIcons?.svg("x") || "×"}</button></header>
     <div class="prompt-tools" id="prompt-library-tools"></div>
     <div class="sheet-body" id="prompt-library-body"></div>
     <p class="prompt-note" id="prompt-library-note" hidden></p>
@@ -22,10 +22,10 @@ collieApp.register(function* (shared) {
   const foot = (0, shared.$)("#prompt-library-foot");
   const errorEl = (0, shared.$)("#prompt-library-error");
   const notice = (0, shared.$)("#prompt-draft-notice");
-  const store = colliePromptLibrary.createStore((path, opts) => (0, shared.api)(path, opts));
-  const tx = (key, vars) => globalThis.CollieI18n?.t(key, vars) ?? key;
+  const store = duomuPromptLibrary.createStore((path, opts) => (0, shared.api)(path, opts));
+  const tx = (key, vars) => globalThis.DuomuI18n?.t(key, vars) ?? key;
   const esc = (value) => (0, shared.esc)(String(value ?? ""));
-  const icon = (name) => globalThis.collieIcons?.svg(name) || "";
+  const icon = (name) => globalThis.duomuIcons?.svg(name) || "";
   let context = null, view = "list", tab = "templates", query = "", current = null;
   let values = new Map(), lastSaved = "", templateState = "loading", loadEpoch = 0;
 
@@ -96,7 +96,7 @@ collieApp.register(function* (shared) {
   }
   function showUse(item) {
     current = { ...item };
-    values = new Map(colliePromptLibrary.fields(current.text).map((name) => [name, ""]));
+    values = new Map(duomuPromptLibrary.fields(current.text).map((name) => [name, ""]));
     view = values.size ? "fill" : "preview";
     setError("");
     render();
@@ -104,9 +104,9 @@ collieApp.register(function* (shared) {
 
   function render() {
     const heading = view === "editor" ? tx(current.id ? "prompt.editTemplate" : "prompt.newTemplate")
-      : view === "fill" ? tx("prompt.fillTitle", { title: colliePromptLibrary.title(current) })
-      : view === "preview" ? tx("prompt.previewTitle", { title: colliePromptLibrary.title(current) })
-      : view === "raw" ? tx("prompt.rawTitle", { title: colliePromptLibrary.title(current) })
+      : view === "fill" ? tx("prompt.fillTitle", { title: duomuPromptLibrary.title(current) })
+      : view === "preview" ? tx("prompt.previewTitle", { title: duomuPromptLibrary.title(current) })
+      : view === "raw" ? tx("prompt.rawTitle", { title: duomuPromptLibrary.title(current) })
       : tx("prompt.title");
     (0, shared.$)("#prompt-library-title").textContent = heading;
     tools.hidden = view !== "list";
@@ -119,7 +119,7 @@ collieApp.register(function* (shared) {
 
   function renderTools() {
     const count = tab === "templates" ? store.items.length : (shared.promptHistory?.items.length || 0);
-    const restore = globalThis.collieViewState?.captureViewState(tools, {
+    const restore = globalThis.duomuViewState?.captureViewState(tools, {
       focusAttrs: ["data-prompt-search", ["data-action", "data-tab"]],
       preserveSelection: true,
     });
@@ -150,7 +150,7 @@ collieApp.register(function* (shared) {
     const rows = store.items.filter((item) => !needle || (item.title + "\n" + item.text).toLowerCase().includes(needle));
     body.innerHTML = `<button type="button" class="prompt-new-template" data-action="new">${icon("bookmark-plus")}<span>${esc(tx(hasDraft() ? "prompt.saveCurrent" : "prompt.newTemplate"))}</span></button>`
       + (rows.map((item) => `<div class="prompt-row">
-        <button type="button" class="prompt-use" data-action="use" data-id="${esc(item.id)}"><span class="prompt-row-title">${esc(colliePromptLibrary.title(item))}${item.id === lastSaved ? `<span class="prompt-new-badge">${esc(tx("prompt.newBadge"))}</span>` : ""}</span><span class="prompt-preview">${colliePromptLibrary.highlight(item.text, esc)}</span></button>
+        <button type="button" class="prompt-use" data-action="use" data-id="${esc(item.id)}"><span class="prompt-row-title">${esc(duomuPromptLibrary.title(item))}${item.id === lastSaved ? `<span class="prompt-new-badge">${esc(tx("prompt.newBadge"))}</span>` : ""}</span><span class="prompt-preview">${duomuPromptLibrary.highlight(item.text, esc)}</span></button>
         <button type="button" class="icon-btn prompt-edit" data-action="edit" data-id="${esc(item.id)}" aria-label="${esc(tx("prompt.edit"))}" title="${esc(tx("prompt.edit"))}">${icon("ellipsis")}</button></div>`).join("")
         || `<p class="prompt-empty">${esc(tx(needle ? "prompt.noMatch" : "prompt.emptyTemplates"))}</p>`);
   }
@@ -182,7 +182,7 @@ collieApp.register(function* (shared) {
 
   function renderFillPreview() {
     const missing = [...values.keys()].filter((name) => !values.get(name));
-    (0, shared.$)("#prompt-live-preview").innerHTML = colliePromptLibrary.highlight(current.text, esc, values);
+    (0, shared.$)("#prompt-live-preview").innerHTML = duomuPromptLibrary.highlight(current.text, esc, values);
     (0, shared.$)("#prompt-fill-hint").textContent = missing.length ? tx("prompt.missing", { n: missing.length }) : tx("prompt.insertHint");
     const confirm = (0, shared.$)('[data-action="insert"]', foot);
     confirm.textContent = draftLabel();
@@ -219,8 +219,8 @@ collieApp.register(function* (shared) {
   async function save(button) {
     const title = current.title.trim(), text = current.text.trim();
     if (!text) { setError(tx("prompt.required")); return; }
-    if ([...title].length > colliePromptLibrary.MAX_TITLE_RUNES || [...text].length > colliePromptLibrary.MAX_TEXT_RUNES) { setError(tx("prompt.tooLong")); return; }
-    if (!current.id && store.items.length >= colliePromptLibrary.MAX_ITEMS) { setError(tx("prompt.cap")); return; }
+    if ([...title].length > duomuPromptLibrary.MAX_TITLE_RUNES || [...text].length > duomuPromptLibrary.MAX_TEXT_RUNES) { setError(tx("prompt.tooLong")); return; }
+    if (!current.id && store.items.length >= duomuPromptLibrary.MAX_ITEMS) { setError(tx("prompt.cap")); return; }
     const ctx = context, source = current, sourceView = view, id = current.id;
     const before = new Set(store.items.map((item) => item.id));
     const controls = (0, shared.$$)("#prompt-name, #prompt-text, [data-action='insert-field']", dlg);
@@ -253,7 +253,7 @@ collieApp.register(function* (shared) {
 
   async function insert(button) {
     const ctx = context, owner = ctx.owner, source = current, sourceView = view;
-    const text = view === "fill" ? colliePromptLibrary.fill(current.text, values) : current.text;
+    const text = view === "fill" ? duomuPromptLibrary.fill(current.text, values) : current.text;
     working(button, true);
     try {
       await owner.loading;
@@ -262,7 +262,7 @@ collieApp.register(function* (shared) {
       const activeOwner = ctx.form._optDraft?.() || ctx.form._selectDraft();
       if (activeOwner !== owner || owner.revoked) throw new Error(tx("prompt.ownerChanged"));
       const before = ctx.input.value, appended = before !== "";
-      ctx.input.value = colliePromptLibrary.append(before, text);
+      ctx.input.value = duomuPromptLibrary.append(before, text);
       const event = new Event("input", { bubbles: true });
       event.promptHistoryRecall = true;
       event.promptLibraryInsert = true;
@@ -302,9 +302,9 @@ collieApp.register(function* (shared) {
     else if (action === "back-fill") { view = "fill"; render(); }
     else if (action === "insert-field") {
       const input = (0, shared.$)("#prompt-text"), start = input.selectionStart, end = input.selectionEnd;
-      const existing = new Set(colliePromptLibrary.fields(input.value));
+      const existing = new Set(duomuPromptLibrary.fields(input.value));
       const selected = input.value.slice(start, end).trim();
-      const label = colliePromptLibrary.uniqueFieldName(selected || tx("prompt.fieldDefault"), existing);
+      const label = duomuPromptLibrary.uniqueFieldName(selected || tx("prompt.fieldDefault"), existing);
       if (label === null) { setError(tx("prompt.invalidField")); return; }
       input.setRangeText("{{?" + label + "}}", start, end, "end");
       current.text = input.value;
@@ -324,5 +324,5 @@ collieApp.register(function* (shared) {
   const superInput = (0, shared.$)("#super-input");
   superInput?.addEventListener("input", (event) => { if (!event.promptLibraryInsert) notice.hidden = true; });
   (0, shared.$)("#super-composer")?.addEventListener("submit", () => { notice.hidden = true; });
-  globalThis.CollieI18n?.onChange?.(() => { if (context) render(); });
+  globalThis.DuomuI18n?.onChange?.(() => { if (context) render(); });
 });

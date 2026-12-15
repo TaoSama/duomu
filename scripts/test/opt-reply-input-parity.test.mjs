@@ -138,7 +138,7 @@ function createParityHarness({
   const optClose = makeEl("button", "opt-link-close");
   optBar.append(optTarget, optText, optClose);
   const filesBox = makeEl("div", "super-files", { hidden: true });
-  const input = makeEl("textarea", "super-input", { placeholder: "告诉 Collie 你要做什么…" });
+  const input = makeEl("textarea", "super-input", { placeholder: "告诉 Duomu 你要做什么…" });
   const attachBtn = makeEl("button", "super-attach");
   const sendBtn = makeEl("button", "super-send");
   const picker = makeEl("input", "super-picker", { files: [] });
@@ -234,8 +234,8 @@ function createParityHarness({
     pendingOpen: false,
     pendingSays: [],
     superScrollRAF: 0,
-    collieRestoreRAF: 0,
-    activeCollieRestore: null,
+    duomuRestoreRAF: 0,
+    activeDuomuRestore: null,
     view: "collie",
     localShareStateReady: false,
     thumbs: new Map(),
@@ -267,7 +267,7 @@ function createParityHarness({
     jumpToEntry() { return Promise.resolve(); },
     toast(m, kind, opts) { toasts.push({ m, kind, opts }); },
     drawFeedback() { shared._feedbackDraws = (shared._feedbackDraws || 0) + 1; },
-    describeFeedback: () => ({ name: "和 Collie 对话" }),
+    describeFeedback: () => ({ name: "和 Duomu 对话" }),
     feedbackContext: () => "collie",
     openFile() {},
     onDraftChange(cb) { shared._draftChangeCbs.push(cb); },
@@ -340,13 +340,13 @@ function createParityHarness({
     getSelection: () => selectionObj,
     MutationObserver: class { observe() {} },
     ResizeObserver: class { observe() {} },
-    collieIcons: { svg: (n) => `<svg data-icon="${n}"></svg>` },
+    duomuIcons: { svg: (n) => `<svg data-icon="${n}"></svg>` },
     fetch: async (url, init) => {
       uploads.push({ url, body: init.body });
       return upload(url, init);
     },
     globalThis: {},
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         const exports = it.next().value || {};
@@ -359,19 +359,19 @@ function createParityHarness({
   ctx.globalThis = ctx;
   ctx.sessionStorage = sessionStorage;
   vm.runInContext(shareStorageSrc, ctx);
-  ctx.collieShareStorage.epoch = async () => 1;
-  ctx.collieShareStorage.draftIndex = async () => [];
-  ctx.collieShareStorage.getDraft = async (key) => records.get(key) || null;
-  ctx.collieShareStorage.writeDraft = async (key, _epoch, before, next, filesChanged) => {
-    const rec = ctx.collieShareStorage.patchDraft(records.get(key) || ctx.collieShareStorage.emptyDraft(), before, next, filesChanged);
-    if (ctx.collieShareStorage.hasDraft(rec)) records.set(key, structuredClone(rec));
+  ctx.duomuShareStorage.epoch = async () => 1;
+  ctx.duomuShareStorage.draftIndex = async () => [];
+  ctx.duomuShareStorage.getDraft = async (key) => records.get(key) || null;
+  ctx.duomuShareStorage.writeDraft = async (key, _epoch, before, next, filesChanged) => {
+    const rec = ctx.duomuShareStorage.patchDraft(records.get(key) || ctx.duomuShareStorage.emptyDraft(), before, next, filesChanged);
+    if (ctx.duomuShareStorage.hasDraft(rec)) records.set(key, structuredClone(rec));
     else records.delete(key);
     return rec;
   };
   vm.runInContext(markdownSrc, ctx);
   vm.runInContext(htmlSelSrc, ctx);
   vm.runInContext(fileQuotesSrc, ctx);
-  shared.fileQuotes = ctx.collieFileQuotes;
+  shared.fileQuotes = ctx.duomuFileQuotes;
 
   // Extract bindFiles from app-pane-input.js so we test the real attachment/paste/drop handler.
   const bfStart = paneInputSrc.indexOf("  function bindFiles(");
@@ -575,7 +575,7 @@ test("option reply quote snippets mount without unlinking, edit notes, persist a
     id: "q-normal",
     kind: "chat",
     entry: "e0",
-    who: "Collie",
+    who: "Duomu",
     at: "2026-12-09T08:15:00Z",
     text: "主输入框引用片段",
     note: "",
@@ -595,7 +595,7 @@ test("option reply quote snippets mount without unlinking, edit notes, persist a
     id: "q-opt-1",
     kind: "chat",
     entry: "e0",
-    who: "Collie",
+    who: "Duomu",
     at: "2026-12-09T08:15:00Z",
     text: "先走灰度和验包流程",
     note: "",
@@ -641,7 +641,7 @@ test("option reply quote snippets mount without unlinking, edit notes, persist a
   assert.equal(h2.sends[0].quote.entry, "e1");
   assert.equal(h2.sends[0].flags.answer, true);
   assert.equal(h2.sends[0].flags.pick, true);
-  assert.match(h2.sends[0].resolved, /^\[引用 1\] 聊天消息 e0 · Collie · \d{2}:\d{2}\n> 先走灰度和验包流程\n意见：这一步先跳过\n\n按这个结论推进\n\n附件：\n\/home\/u\/\.collie\/uploads\/proof\.png$/);
+  assert.match(h2.sends[0].resolved, /^\[引用 1\] 聊天消息 e0 · Duomu · \d{2}:\d{2}\n> 先走灰度和验包流程\n意见：这一步先跳过\n\n按这个结论推进\n\n附件：\n\/home\/u\/\.collie\/uploads\/proof\.png$/);
   assert.equal(h2.storageMap.has("collie.optComposeQuotes.v1"), false);
 
   // Unlink on original harness -> normal composer quote is completely intact!
@@ -661,7 +661,7 @@ test("option reply failure rollback preserves text, uploaded files (without revo
     id: "q-fail",
     kind: "chat",
     entry: "e0",
-    who: "Collie",
+    who: "Duomu",
     at: "2026-12-09T08:15:00Z",
     text: "回滚后要保留这段引用",
     note: "留着",
@@ -695,7 +695,7 @@ test("main composer retains zero-regression upload, paste image, quote snippet, 
     id: "q-main-1",
     kind: "chat",
     entry: "e0",
-    who: "Collie",
+    who: "Duomu",
     at: "2026-12-09T08:15:00Z",
     text: "主框原文",
     note: "主框备注",
@@ -710,7 +710,7 @@ test("main composer retains zero-regression upload, paste image, quote snippet, 
 
   assert.equal(h.normalSends.length, 1);
   assert.equal(h.normalSends[0].hasFiles, true);
-  assert.match(h.normalSends[0].resolved, /\[引用 1\] 聊天消息 e0 · Collie · \d{2}:\d{2}\n> 主框原文\n意见：主框备注\n\n主框正文\n\n附件：\n\/home\/u\/\.collie\/uploads\/main-clip\.png$/);
+  assert.match(h.normalSends[0].resolved, /\[引用 1\] 聊天消息 e0 · Duomu · \d{2}:\d{2}\n> 主框原文\n意见：主框备注\n\n主框正文\n\n附件：\n\/home\/u\/\.collie\/uploads\/main-clip\.png$/);
 });
 
 test("chat-quotes and file-reader-feedback route quotes to active optDraft instead of unlinking", () => {

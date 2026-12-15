@@ -1,10 +1,10 @@
-/* Collie Web shell — mounts Phase 2 dialogs and main chat search/composer synchronously before i18n applyDOM. */
+/* Duomu Web shell — mounts Phase 2 dialogs and main chat search/composer synchronously before i18n applyDOM. */
 (() => {
   "use strict";
   if (typeof document === "undefined") return;
-  const taskWrap = document.querySelector("#v-collie .task-wrap");
-  const collieHead = document.querySelector("#v-collie > header.d-head");
-  const collieView = document.getElementById("v-collie");
+  const taskWrap = document.querySelector("#v-duomu .task-wrap");
+  const duomuHead = document.querySelector("#v-duomu > header.d-head");
+  const duomuView = document.getElementById("v-duomu");
   const wbSw = document.getElementById("wb-switcher");
   const wbEdit = document.getElementById("wb-edit");
   const ghSet = document.getElementById("github-settings");
@@ -24,12 +24,12 @@
               </footer>
             </form>
           </dialog>`);
-  if (collieHead) collieHead.insertAdjacentHTML("afterend", `      <search class="super-search" id="super-search" hidden>
+  if (duomuHead) duomuHead.insertAdjacentHTML("afterend", `      <search class="super-search" id="super-search" hidden>
         <div class="ss-bar">
           <div class="ss-field">
             <label class="ss-ico" for="super-search-input">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
-              <span class="visually-hidden" data-i18n="collie.searchSr">搜索和 Collie 的对话或 Worker 任务</span>
+              <span class="visually-hidden" data-i18n="collie.searchSr">搜索和 Duomu 的对话或 Worker 任务</span>
             </label>
             <input id="super-search-input" name="q" type="search" data-i18n-placeholder="collie.searchPlaceholder" placeholder="搜索对话或任务…" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="super-search-list">
             <span class="ss-meta" id="super-search-meta" hidden></span>
@@ -46,7 +46,7 @@
           <div class="ss-list" id="super-search-list" role="listbox" data-i18n-aria="collie.searchResults" aria-label="搜索结果"></div>
         </div>
       </search>`);
-  if (collieView) collieView.insertAdjacentHTML("beforeend", `      <form class="composer" id="super-composer">
+  if (duomuView) duomuView.insertAdjacentHTML("beforeend", `      <form class="composer" id="super-composer">
         <button type="button" class="super-jump" id="super-jump" data-i18n-title="collie.jumpLatest" data-i18n-aria="collie.jumpLatest" title="跳到最新消息" aria-label="跳到最新消息" hidden><span id="super-unread-count" aria-hidden="true" hidden></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg><span id="super-jump-label" aria-hidden="true" hidden></span></button>
         <div class="pending-wrap notify-stash-wrap" id="notify-stash-wrap" hidden>
           <div class="pending-list" id="notify-stash-list" hidden></div>
@@ -59,7 +59,7 @@
         <div class="receipt-banner" id="receipt-banner" hidden></div>
         <div class="cbox">
           <div class="topic-draft" id="super-topic-draft" hidden></div>
-          <div class="re-draft" id="re-draft" hidden><span class="re-who">Collie</span><span class="re-topic" id="re-draft-topic" hidden></span><span class="re-t"></span><button type="button" data-i18n-title="common.cancelQuote" data-i18n-aria="common.cancelQuote" title="取消引用" aria-label="取消引用">×</button></div>
+          <div class="re-draft" id="re-draft" hidden><span class="re-who">Duomu</span><span class="re-topic" id="re-draft-topic" hidden></span><span class="re-t"></span><button type="button" data-i18n-title="common.cancelQuote" data-i18n-aria="common.cancelQuote" title="取消引用" aria-label="取消引用">×</button></div>
           <div class="opt-link-bar" id="opt-link-bar" hidden>
             <button type="button" class="opt-link-target" id="opt-link-target" data-i18n-title="chat.optLinkJumpTitle" title="定位到正在回复的选项卡片">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>
@@ -73,13 +73,13 @@
           <div class="files" hidden></div>
           <div class="composer-editor">
             <div class="composer-link-preview" aria-hidden="true" hidden></div>
-            <textarea id="super-input" rows="1" data-i18n-placeholder="collie.composerPlaceholder" placeholder="告诉 Collie 你要做什么…"></textarea>
+            <textarea id="super-input" rows="1" data-i18n-placeholder="collie.composerPlaceholder" placeholder="告诉 Duomu 你要做什么…"></textarea>
           </div>
           <div class="cbar">
             <button type="button" class="icon-btn attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
             <div class="chips">
-            <button type="button" class="pick chip" id="t-router" data-router-picker="switch" data-i18n-title="collie.switchMain" data-i18n-aria="collie.switchMain" title="切换 Collie 的 Agent" aria-label="切换 Collie 的 Agent"><span class="pv"><span class="pt">Collie</span></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
-            <span class="cbar-label" data-i18n="collie.dispatch" data-i18n-title="collie.dispatchTitle" title="Collie 把这条消息里的活派给谁：哪台电脑、哪个 agent、什么模型。Collie 自己用的模型显示在页面顶部">派活</span>
+            <button type="button" class="pick chip" id="t-router" data-router-picker="switch" data-i18n-title="collie.switchMain" data-i18n-aria="collie.switchMain" title="切换 Duomu 的 Agent" aria-label="切换 Duomu 的 Agent"><span class="pv"><span class="pt">Duomu</span></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+            <span class="cbar-label" data-i18n="collie.dispatch" data-i18n-title="collie.dispatchTitle" title="Duomu 把这条消息里的活派给谁：哪台电脑、哪个 agent、什么模型。Duomu 自己用的模型显示在页面顶部">派活</span>
             <select id="t-machine" data-pick="chip" data-i18n-pick-title="collie.pickMachine" data-i18n-title="collie.pickMachine" data-title="这次在哪台电脑上做" title="这次在哪台电脑上做"></select>
             <select id="t-kind" data-pick="chip" data-drill data-i18n-pick-title="collie.pickKind" data-i18n-title="collie.pickKind" data-title="这次派哪个 agent、用什么模型" title="这次派哪个 agent、用什么模型"></select>
             <select id="t-effort" data-pick="chip" data-i18n-pick-title="collie.pickEffort" data-i18n-title="collie.pickEffort" data-title="思考强度" title="思考强度"></select>
@@ -157,7 +157,7 @@
       <button class="icon-btn" value="cancel" formnovalidate data-i18n-title="common.close" data-i18n-aria="common.close" title="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
-      <p class="sheet-note muted" id="launch-note" data-i18n="launch.note">想让 Collie 拆解并派活？直接在「和 Collie 对话」里说就行。这里是手动启动一个独立的 agent，或开一个终端。</p>
+      <p class="sheet-note muted" id="launch-note" data-i18n="launch.note">想让 Duomu 拆解并派活？直接在「和 Duomu 对话」里说就行。这里是手动启动一个独立的 agent，或开一个终端。</p>
       <div class="field">
         <label data-i18n="launch.type">类型</label>
         <div class="kinds" id="kinds">
@@ -182,7 +182,7 @@
       <div class="field agent-only">
         <label for="l-name" data-i18n-lead="launch.name">名字 <span class="muted" data-i18n="common.optional">可选</span></label>
         <input id="l-name" pattern="[a-z][a-z0-9_\\-]{0,31}" data-i18n-placeholder="launch.namePlaceholder" placeholder="不填就用会话自己的标题" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-        <small class="muted" data-i18n="launch.nameHint">想用命令行或让 Collie 按名字找它时再起，小写字母开头，可含数字、- 和 _</small>
+        <small class="muted" data-i18n="launch.nameHint">想用命令行或让 Duomu 按名字找它时再起，小写字母开头，可含数字、- 和 _</small>
       </div>
       <div class="field">
         <label for="l-cwd" data-i18n="launch.cwd">目录</label>

@@ -17,7 +17,7 @@ function loadWorkbench(files, globals = {}) {
 }
 
 test("Today classifies pending decisions, reviews, timers and errors in time order", () => {
-  const { collieWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
   const now = new Date(2026, 10, 30, 12);
   const at = (hours) => new Date(now.getTime() + hours * hour).toISOString();
   const snapshot = {
@@ -45,7 +45,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
     { id: "m1", enabled: false, text: "已触发的定时", last_run: at(-2), next_run: at(1) },
     { enabled: true, text: "定时检查：按 /data/config/check.md 处理", next_run: at(2) },
   ];
-  const result = collieWorkbenchTodayData.agendaItems(snapshot, timers, now);
+  const result = duomuWorkbenchTodayData.agendaItems(snapshot, timers, now);
   assert.equal(result.active, 3);
   assert.deepEqual(Array.from(result.ordered, ({ kind, title }) => [kind, title]), [
     ["need", "检查配置"],
@@ -70,7 +70,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
 
 test("Today keeps routine timers on the timeline and surfaces failures and decisions", () => {
   const wb = loadWorkbench(["text", "today-data", "today-status"]);
-  wb.collieWorkbenchShell = { inboxPath: "#/auto/inbox", messagesPath: "#/wb/_/messages" };
+  wb.duomuWorkbenchShell = { inboxPath: "#/auto/inbox", messagesPath: "#/wb/_/messages" };
   const now = new Date(2026, 10, 30, 12);
   const at = now.toISOString();
   const state = {
@@ -82,10 +82,10 @@ test("Today keeps routine timers on the timeline and surfaces failures and decis
     { enabled: true, next_run: at, text: "正常预定时" },
     { enabled: false, last_run: at, text: "正常已触发" },
   ];
-  const { ordered: rows, pending } = wb.collieWorkbenchTodayData.agendaItems(state, timers, now);
+  const { ordered: rows, pending } = wb.duomuWorkbenchTodayData.agendaItems(state, timers, now);
   assert.ok(rows.some((row) => row.title === "正常预定时" && row.kind === "event"));
   assert.ok(rows.some((row) => row.title === "正常已触发" && row.kind === "done"));
-  const html = wb.collieWorkbenchTodayStatus.render({
+  const html = wb.duomuWorkbenchTodayStatus.render({
     esc: (value) => String(value), ico: () => "", rows, pending, state, now, outcomes: [],
   });
   assert.doesNotMatch(html, /正常预定时|正常已触发/);
@@ -170,7 +170,7 @@ test("Today keeps running sessions with the same ID from different agent kinds",
 });
 
 test("Today distinguishes recorded outcomes from progress and a planned release", () => {
-  const { collieWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
   const start = new Date(2026, 10, 30);
   const end = new Date(2026, 11, 1);
   const at = (hours) => new Date(start.getTime() + hours * hour).toISOString();
@@ -190,7 +190,7 @@ test("Today distinguishes recorded outcomes from progress and a planned release"
   const closed = [{
     name: "tasks/done/docs.md", text: "# 发布说明\n旧描述", detail: "已由值班人归档。", closed_at: at(12), mod: at(-3),
   }];
-  const results = collieWorkbenchTodayData.outcomeItems(state, closed, start, end);
+  const results = duomuWorkbenchTodayData.outcomeItems(state, closed, start, end);
   assert.deepEqual(Array.from(results, ({ tag, href }) => [tag, href]), [
     ["已上线", "#/collie?entry=e4"],
     ["已发布", "#/collie?entry=e7"],
@@ -201,7 +201,7 @@ test("Today distinguishes recorded outcomes from progress and a planned release"
 });
 
 test("Today renders an empty archive and ignores outcomes without text", () => {
-  const { collieWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const { duomuWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
   const start = new Date(2026, 10, 30);
   const end = new Date(2026, 11, 1);
   const at = new Date(start.getTime() + hour).toISOString();
@@ -215,14 +215,14 @@ test("Today renders an empty archive and ignores outcomes without text", () => {
     ],
   };
   const files = [{ name: "tasks/done/empty.md", mod: at, text: null }];
-  assert.deepEqual(Array.from(collieWorkbenchTodayData.outcomeItems(state, files, start, end),
+  assert.deepEqual(Array.from(duomuWorkbenchTodayData.outcomeItems(state, files, start, end),
     ({ title, detail }) => [title, detail]), [["empty", ""], ["验收已完成", "回归通过"]]);
 });
 
 test("snooze offers future times only", () => {
-  const { collieWorkbenchTools } = loadWorkbench(["tools"]);
+  const { duomuWorkbenchTools } = loadWorkbench(["tools"]);
   const monday = new Date(2026, 10, 30, 18);
-  const options = (now) => Array.from(collieWorkbenchTools.snoozeOptions(now), (option) => Array.from(option));
+  const options = (now) => Array.from(duomuWorkbenchTools.snoozeOptions(now), (option) => Array.from(option));
   assert.deepEqual(options(monday), [
     ["一小时后", new Date(2026, 10, 30, 19).getTime()],
     ["今晚", new Date(2026, 10, 30, 20).getTime()],
@@ -237,8 +237,8 @@ test("snooze offers future times only", () => {
 test("workbench readouts count visible unread conversations, today-only data and active tasks", () => {
   const now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };
-  const { collieWorkbenchReadouts, collieWorkbenchShell } = loadWorkbench(["shell", "readouts"], { Date: Clock });
-  const { project } = collieWorkbenchReadouts.mount({});
+  const { duomuWorkbenchReadouts, duomuWorkbenchShell } = loadWorkbench(["shell", "readouts"], { Date: Clock });
+  const { project } = duomuWorkbenchReadouts.mount({});
   const modules = [
     { id: "inbox", url: "auto:inbox" },
     { id: "inbox-alias", url: "auto:inbox" },
@@ -274,12 +274,12 @@ test("workbench readouts count visible unread conversations, today-only data and
     ["今日错误", "1", "bad"], ["电脑在线", "1/2", "warn"],
   ]);
   assert.equal(projected.moduleMetrics["inbox-alias"].value, "2");
-  assert.equal(projected.moduleMetrics["inbox-alias"].href, collieWorkbenchShell.inboxPath);
+  assert.equal(projected.moduleMetrics["inbox-alias"].href, duomuWorkbenchShell.inboxPath);
   assert.equal(projected.moduleMetrics["inbox-alias"].linkKey, undefined);
 });
 
 test("workbench shows extension readiness while home feeds are still loading", async () => {
-  const { collieWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
     AbortController, setInterval: () => 1, clearInterval() {},
   });
   const calls = [];
@@ -287,7 +287,7 @@ test("workbench shows extension readiness while home feeds are still loading", a
   const extensions = { "smart-home": { text: "原生视图已就绪" } };
   let finishFeed;
   const pendingFeed = new Promise((resolve) => { finishFeed = resolve; });
-  const { project, open, close } = collieWorkbenchReadouts.mount({
+  const { project, open, close } = duomuWorkbenchReadouts.mount({
     async api(path) {
       calls.push(path);
       if (path === "/api/wb/home-summaries?source=extension") return { summaries: extensions };
@@ -328,12 +328,12 @@ test("workbench shows extension readiness while home feeds are still loading", a
 test("workbench refreshes only when a home summary source changes", async () => {
   let now = 0, changes = 0;
   const Clock = class extends Date { static now() { return now; } };
-  const { collieWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
+  const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
     Date: Clock, AbortController, setInterval: () => 1,
     console: { warn() {} },
   });
   let feed = { records: { text: "地点记录", empty: true }, tracks: { text: "轨迹" } };
-  const { open, project } = collieWorkbenchReadouts.mount({
+  const { open, project } = duomuWorkbenchReadouts.mount({
     async api(path) {
       if (path.endsWith("source=extension")) return { summaries: { home: { text: "已就绪" } } };
       if (!feed) throw new Error("feed unavailable");
@@ -370,7 +370,7 @@ test("workbench refreshes only when a home summary source changes", async () => 
 test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {
   let now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };
-  const { collieWorkbenchTools } = loadWorkbench(["tools"], { Date: Clock });
+  const { duomuWorkbenchTools } = loadWorkbench(["tools"], { Date: Clock });
   const earlier = { state: "snoozed", at: now + hour };
   let records = {
     expired: { state: "done", at: now - 7 * day },
@@ -378,7 +378,7 @@ test("triage records prune expired entries, restore prior marks and ignore stale
     current: earlier,
   };
   const undo = [];
-  const tools = collieWorkbenchTools.mount({
+  const tools = duomuWorkbenchTools.mount({
     $: () => ({ addEventListener() {} }),
     viewport: { addEventListener() {} },
     storage: { read: () => records, write: (next) => { records = next; } },
@@ -406,7 +406,7 @@ test("triage records prune expired entries, restore prior marks and ignore stale
 });
 
 test("the assistant reads this page, suggests a question and sends only after submission", async () => {
-  const { collieWorkbenchTools } = loadWorkbench(["text", "tools"], {
+  const { duomuWorkbenchTools } = loadWorkbench(["text", "tools"], {
     AbortController, crypto: globalThis.crypto, setTimeout: () => 0, clearTimeout() {},
     document: { createElement: () => make() },
   });
@@ -436,7 +436,7 @@ test("the assistant reads this page, suggests a question and sends only after su
   const calls = [], toasts = [];
   let current = source;
   let response = { text: "旧接口全文", summary: "**本周读完两本**", read_at: "2026-11-30T13:00:00Z" };
-  const tools = collieWorkbenchTools.mount({
+  const tools = duomuWorkbenchTools.mount({
     $: select, viewport, share: { off: "不给" }, ico: () => "", esc: (value) => String(value ?? ""),
     storage: { read: () => ({}) },
     module: () => current,
@@ -458,7 +458,7 @@ test("the assistant reads this page, suggests a question and sends only after su
   assert.equal(trigger["aria-expanded"], "true");
   assert.equal(calls.length, 1);
   assert.equal(select("#wb-assistant-preview").textContent, "本周读完两本");
-  assert.equal(select("#wb-assistant-sharing").textContent, "给 Agent · 不给（你仍可手动发送） · 敏感模块：只在你和 Collie 的对话里可读");
+  assert.equal(select("#wb-assistant-sharing").textContent, "给 Agent · 不给（你仍可手动发送） · 敏感模块：只在你和 Duomu 的对话里可读");
   assert.match(select("time").textContent, /^读取于 /);
   const suggestion = select("#wb-assistant-suggestion");
   suggestion.listeners.get("click")({ currentTarget: suggestion });

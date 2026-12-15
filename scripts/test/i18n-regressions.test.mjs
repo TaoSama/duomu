@@ -24,7 +24,7 @@ function createEnv(stored = {}) {
   const doc = {
     documentElement: { lang: "zh-CN", dataset: {} },
     body: {},
-    title: "Collie",
+    title: "Duomu",
     querySelectorAll: () => [],
     querySelector: () => null,
     addEventListener() {},
@@ -65,11 +65,11 @@ function createEnv(stored = {}) {
   for (const file of I18N_FILES) {
     vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file });
   }
-  return { ctx, I: ctx.CollieI18n, map, listeners };
+  return { ctx, I: ctx.DuomuI18n, map, listeners };
 }
 
 function registerFile(env, shared, file) {
-  env.ctx.collieApp = {
+  env.ctx.duomuApp = {
     register(fn) {
       const g = fn(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value));
@@ -111,7 +111,7 @@ test("notifyListeners isolates failures while logging diagnostics (P2-2)", () =>
   env.I.setLang("en");
   assert.equal(secondCalled, true, "subsequent listeners must still run");
   assert.equal(logged.length, 1, "failed listener must be logged");
-  assert.match(String(logged[0][0]), /CollieI18n listener failed/);
+  assert.match(String(logged[0][0]), /DuomuI18n listener failed/);
   assert.match(String(logged[0][1]), /boom-listener/);
 });
 
@@ -210,7 +210,7 @@ test("login error re-renders when toggling language on login screen (P2-1)", asy
     dropSnap() {},
     sharePicker: { auth() {} },
   };
-  env.ctx.collieChatUnread = { create: () => ({}) };
+  env.ctx.duomuChatUnread = { create: () => ({}) };
   env.ctx.fetch = async () => ({ ok: false, json: async () => ({ error: "配对码无效或已过期" }) });
   registerFile(env, shared, "app-auth-state.js");
 
@@ -241,7 +241,7 @@ test("invalid ?pair= URL error survives subsequent 401 showLogin() and re-render
     dropSnap() {},
     sharePicker: { auth() {} },
   };
-  env.ctx.collieChatUnread = { create: () => ({}) };
+  env.ctx.duomuChatUnread = { create: () => ({}) };
   env.ctx.fetch = async () => ({ ok: false, json: async () => ({ error: "配对码无效或已过期" }) });
   registerFile(env, shared, "app-auth-state.js");
 
@@ -268,7 +268,7 @@ test("cross-tab storage language switch preserves unsaved timer draft & editing 
   const st = { focused: null, selection: [0, 0, "none"] };
   const makeSelect = (name, value = "") => ({
     name, tagName: "SELECT", value,
-    options: [{ value: "", textContent: "Collie" }],
+    options: [{ value: "", textContent: "Duomu" }],
     get selectedOptions() { return [this.options.find((o) => o.value === this.value) || { textContent: "" }]; },
     closest: () => ({ hidden: false }),
   });

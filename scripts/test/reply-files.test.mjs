@@ -19,7 +19,7 @@ test("chat file cards escape metadata and use the existing preview click handler
     openLightbox: (...args) => lightboxes.push(args),
   };
   const context = vm.createContext({
-    collieApp: { register: (fn) => {
+    duomuApp: { register: (fn) => {
       const module = fn(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
       module.next();
@@ -27,7 +27,7 @@ test("chat file cards escape metadata and use the existing preview click handler
     window: {},
     document: { addEventListener: (event, handler) => listeners.set(event, handler) },
     MutationObserver: class { observe() {} },
-    collieHTMLSelection: { bindSwipe() {} },
+    duomuHTMLSelection: { bindSwipe() {} },
     addEventListener() {},
     setInterval() {},
   });
@@ -35,9 +35,9 @@ test("chat file cards escape metadata and use the existing preview click handler
     vm.runInContext(readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"), context);
   }
   load("icons.js");
-  shared.ico = context.window.collieIcons.svg;
+  shared.ico = context.window.duomuIcons.svg;
   load("markdown.js");
-  shared.esc = context.window.collieMarkdown.esc;
+  shared.esc = context.window.duomuMarkdown.esc;
   load("app-file-fetch.js");
   load("app-file-feedback-message-actions.js");
   load("app-file-preview-controls.js");
@@ -136,7 +136,7 @@ test("Feishu link attachments render as file cards for the Feishu reader", () =>
     tx: (key, zh) => zh,
   };
   const context = vm.createContext({
-    collieApp: { register: (fn) => {
+    duomuApp: { register: (fn) => {
       const module = fn(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
       module.next();
@@ -144,21 +144,21 @@ test("Feishu link attachments render as file cards for the Feishu reader", () =>
     window: {},
     document: { addEventListener() {} },
     MutationObserver: class { observe() {} },
-    collieHTMLSelection: { bindSwipe() {} },
+    duomuHTMLSelection: { bindSwipe() {} },
     addEventListener() {},
     setInterval() {},
   });
   context.globalThis = context;
   const load = (name) => vm.runInContext(readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"), context);
   load("icons.js");
-  shared.ico = context.window.collieIcons.svg;
+  shared.ico = context.window.duomuIcons.svg;
   load("markdown.js");
-  shared.esc = context.window.collieMarkdown.esc;
-  context.collieIcons = context.window.collieIcons;
+  shared.esc = context.window.duomuMarkdown.esc;
+  context.duomuIcons = context.window.duomuIcons;
   load("lark-doc-icons.js");
-  context.collieLarkDocIcons = context.window.collieLarkDocIcons;
+  context.duomuLarkDocIcons = context.window.duomuLarkDocIcons;
   load("inbox-message.js");
-  context.collieInboxMessage = context.window.collieInboxMessage;
+  context.duomuInboxMessage = context.window.duomuInboxMessage;
   load("app-lark-artifact-core.js");
   load("app-file-fetch.js");
   load("app-file-feedback-message-actions.js");
@@ -173,13 +173,13 @@ test("Feishu link attachments render as file cards for the Feishu reader", () =>
   assert.equal(cards.length, 3);
   // The inbox's link card, titled by the message until the preview arrives.
   assert.match(cards[0], /^<a class="im-link-card reply-file-lark" href="https:\/\/team\.feishu\.cn\/docx\/doc1\?from=chat&amp;a=1" target="_blank" rel="noopener noreferrer" data-lark-url="[^"]+" data-lark-kind="docx"/);
-  assert.ok(cards[0].includes(context.collieLarkDocIcons.svg("docx")));
+  assert.ok(cards[0].includes(context.duomuLarkDocIcons.svg("docx")));
   assert.ok(cards[0].includes('<strong class="im-link-title">飞书文档</strong>'));
   assert.doesNotMatch(cards[0], /im-link-meta|fpath|data-path|data-lark-title/);
   assert.ok(cards[1].includes('<strong class="im-link-title">周报 &quot;&lt;b&gt;&quot;</strong>'));
   assert.ok(cards[1].includes('<span class="im-link-meta"><span class="im-link-seg">飞书电子表格</span></span>'));
   assert.match(cards[1], /data-lark-title="周报 &quot;&lt;b&gt;&quot;"/);
-  assert.ok(cards[1].includes(context.collieLarkDocIcons.svg("sheet")));
+  assert.ok(cards[1].includes(context.duomuLarkDocIcons.svg("sheet")));
   assert.match(cards[2], /^<a class="fpath reply-file"/);
 });
 
@@ -212,14 +212,14 @@ function codeCopyFixture(overrides = {}) {
     ...overrides,
   };
   const context = vm.createContext({
-    collieApp: { register(fn) {
+    duomuApp: { register(fn) {
       const module = fn(shared);
       module.next();
       module.next();
     } },
     document: { addEventListener: (event, handler) => listeners.set(event, handler) },
     addEventListener() {},
-    collieHTMLSelection: { bindSwipe() {} },
+    duomuHTMLSelection: { bindSwipe() {} },
     setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
     clearTimeout: (id) => timers.delete(id),
   });
@@ -368,14 +368,14 @@ test("citation clicks only trust the stable machine id and keep the raw excerpt"
     openFile: (...args) => opens.push(args),
   };
   const context = vm.createContext({
-    collieApp: { register(fn) {
+    duomuApp: { register(fn) {
       const module = fn(shared);
       module.next();
       module.next();
     } },
     window: {},
     document: { addEventListener: (event, handler) => listeners.set(event, handler) },
-    collieHTMLSelection: { bindSwipe() {} },
+    duomuHTMLSelection: { bindSwipe() {} },
     addEventListener() {},
   });
   vm.runInContext(readFileSync(new URL("../../web/app-file-preview-controls.js", import.meta.url), "utf8"), context);
@@ -451,9 +451,9 @@ test("the stale citation view always names the source machine and keeps excerpt 
     esc: (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])),
     openFile: (...args) => opened.push(args),
     wideFileHash: (path, machine, handoff, same) => `#/file?${new URLSearchParams({ path, machine, same })}`,
-    CollieI18n: { t: (k, vars, zh) => typeof vars === "object" && vars
+    DuomuI18n: { t: (k, vars, zh) => typeof vars === "object" && vars
       ? zh.replace(/\{(\w+)\}/g, (_, m) => vars[m] ?? "") : zh },
-    collieIcons: { svg: () => "" },
+    duomuIcons: { svg: () => "" },
   };
   const renderCiteStale = vm.runInNewContext(app.slice(start, end) + "\nrenderCiteStale", context);
   const cite = { node: "hub-host", excerpt: "line 4\nline 5\nline 6", note: "核对这三行" };

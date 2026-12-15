@@ -4,23 +4,23 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 let citationModule;
-const context = vm.createContext({ window: {}, URL, collieApp: { register(init) {
+const context = vm.createContext({ window: {}, URL, duomuApp: { register(init) {
   citationModule = init({});
 } } });
 for (const file of ["icons.js", "markdown.js", "rich-content.js", "app-memory-cite.js", "highlight.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 citationModule.next();
-const { createRenderer, esc } = context.window.collieMarkdown;
+const { createRenderer, esc } = context.window.duomuMarkdown;
 const rendererOptions = {
   fileLinkAttrs: (path, escaped) => `href="#" data-path="${escaped}"`,
   filePattern: /(?!)/g, imagePattern: /\.(png|jpg)$/, thumbnailURL: () => "",
-  ...context.window.collieHighlight.createHighlighter(esc),
+  ...context.window.duomuHighlight.createHighlighter(esc),
 };
 const md = createRenderer(rendererOptions);
 const baselineMd = createRenderer(rendererOptions);
 const external = createRenderer({ ...rendererOptions, externalContent: true });
-const cite = context.window.collieMemoryCite;
+const cite = context.window.duomuMemoryCite;
 const rich = (src) => md(src, { rich: true });
 const simple = (path = "settlement-retry-rules.md#L18-L34") => `<oai-mem-citation>[memory:${path}]</oai-mem-citation>`;
 const block = (entries, prefix = "") => `${prefix}<oai-mem-citation>\n<citation_entries>\n${entries}\n</citation_entries>\n<rollout_ids>\n019c6e27-e55b-73d1-87d8-4e01f1f75043\n</rollout_ids>\n</oai-mem-citation>`;
@@ -99,7 +99,7 @@ test("demo metadata enriches details without changing production fallback data",
     title: "release checklist", label: "记忆 · release checklist",
     source: "memory/release-checklist.md · L42-56", updated: "", summary: "原始摘要",
   });
-  context.window.__collieDemoCitations = {
+  context.window.__duomuDemoCitations = {
     "release-checklist.md#L42-L56": { label: "记忆 · 灰度放量清单", title: "支付通道灰度放量核对清单", updated: "3 天前", excerpt: "演示摘要" },
   };
   try {
@@ -107,7 +107,7 @@ test("demo metadata enriches details without changing production fallback data",
     assert.equal(cite.detail(citation).summary, "演示摘要");
     assert.equal(cite.detail(citation).updated, "3 天前");
   } finally {
-    delete context.window.__collieDemoCitations;
+    delete context.window.__duomuDemoCitations;
   }
 });
 
@@ -208,11 +208,11 @@ test("falls back to baseline rendering for malformed or indented blocks", () => 
   const escapedClose = "` " + compact("code") + " \\`";
   for (const src of [quoted, indented, malformed, escapedClose]) {
     const actual = rich(src);
-    delete context.window.collieMemoryCite;
+    delete context.window.duomuMemoryCite;
     try {
       assert.equal(actual, baselineMd(src, { rich: true }));
     } finally {
-      context.window.collieMemoryCite = cite;
+      context.window.duomuMemoryCite = cite;
     }
     assert.match(actual, /oai-mem-citation/);
   }

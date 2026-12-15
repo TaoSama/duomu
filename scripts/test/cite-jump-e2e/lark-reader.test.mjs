@@ -27,7 +27,7 @@ test("Feishu reader: opens in the file reader and gives focus back on close", { 
       // A chat card opens the Feishu document the way the chat does.
       await page.evaluate(() => {
         const opener = Object.assign(document.createElement("button"), { id: "lk-opener", textContent: "Doc" });
-        opener.addEventListener("click", () => window.collieLarkReader.openLink({
+        opener.addEventListener("click", () => window.duomuLarkReader.openLink({
           entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx", opener }));
         document.querySelector("#super-thread").append(opener);
       });
@@ -53,7 +53,7 @@ test("Feishu reader: selected text quotes like a file, the browser link sits in 
       await page.evaluate(() => {
         const e = window.__e2e;
         e.setEntries([e.talkEntry("collie", "收到。", { ago: 1 })]);
-        window.collieLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx" });
+        window.duomuLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx" });
       });
       await page.getByText("第一段").waitFor({ timeout: 5000 });
       const wide = page.locator("#fv-wide");
@@ -89,7 +89,7 @@ test("Feishu reader: selected sheet cells quote by their sheet rows", { skip: !p
       await h.goto(origin);
       await page.evaluate(() => {
         window.__e2e.setEntries([window.__e2e.talkEntry("collie", "收到。", { ago: 1 })]);
-        window.collieLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/sheets/S1", title: "排期", kind: "sheet" });
+        window.duomuLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/sheets/S1", title: "排期", kind: "sheet" });
       });
       await page.waitForSelector("#lark-artifact-reader [data-lk-cell='B3']", { timeout: 5000 });
       // The reader slides in; drag only once it has settled.
@@ -124,7 +124,7 @@ for (const touch of [true, false]) {
         await h.goto(origin);
         await page.evaluate(() => {
           window.__e2e.setEntries([window.__e2e.talkEntry("collie", "收到。", { ago: 1 })]);
-          window.collieLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx" });
+          window.duomuLarkReader.openLink({ entry: "e1", url: "https://team.feishu.cn/docx/D1", title: "Doc", kind: "docx" });
         });
         await page.getByText("第一段").waitFor({ timeout: 5000 });
         await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))));

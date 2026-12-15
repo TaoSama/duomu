@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const C = globalThis.collieMachineMonitorCharts;
+  const C = globalThis.duomuMachineMonitorCharts;
   const {
     tx, RANGES, RANGE_KEYS, DEFAULT_WATERMARKS,
     fmtDurationShort, fmtTime, levelClass, guardCritPct,
@@ -494,7 +494,7 @@
     return { attach, detach, forget };
   }
 
-  globalThis.collieMachineMonitor = {
+  globalThis.duomuMachineMonitor = {
     mount,
     clusterSnapshots,
     extractGaps,

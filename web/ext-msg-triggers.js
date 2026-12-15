@@ -3,7 +3,7 @@
 // ledger run inside a single-rule sheet dialog.
 (() => {
   "use strict";
-  const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh)
+  const tx = (key, vars, zh) => globalThis.DuomuI18n?.t(key, vars, zh)
     ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
 
   const MT_FOCUS_ATTRS = [
@@ -23,11 +23,11 @@
   ];
 
   function view() {
-    return window.collieMsgTriggersView || {};
+    return window.duomuMsgTriggersView || {};
   }
 
   function chats() {
-    return window.collieMsgTriggerChats || null;
+    return window.duomuMsgTriggerChats || null;
   }
 
   function createController(deps) {
@@ -162,7 +162,7 @@
       if (want("card")) {
         const h = view().renderCompactCard(state);
         if (slots.card._mtHtml !== h) {
-          const restore = globalThis.collieViewState?.captureViewState(slots.card, { focusAttrs: MT_FOCUS_ATTRS });
+          const restore = globalThis.duomuViewState?.captureViewState(slots.card, { focusAttrs: MT_FOCUS_ATTRS });
           slots.card._mtHtml = h;
           slots.card.innerHTML = h;
           restore?.();
@@ -175,7 +175,7 @@
             ? `${state.draft.isNew ? "__new" : (state.draft.id || "")}:${state.modal.tab === "logs" && !state.draft.isNew ? "logs" : "config"}`
             : "";
           const sameView = !!nextView && sheetEl._mtView === nextView;
-          const restore = globalThis.collieViewState?.captureViewState(sheetEl, {
+          const restore = globalThis.duomuViewState?.captureViewState(sheetEl, {
             scroll: sameView ? [".mt-sheet-body", ".mt-chat-chips", ".mt-msel-list"] : null,
             focusAttrs: MT_FOCUS_ATTRS,
           });
@@ -265,7 +265,7 @@
         if (!state.modal && typeof document !== "undefined") {
           sheetOpener = document.activeElement;
           const cardSlot = hostEl?.querySelector?.('[data-mt-slot="card"]');
-          sheetOpenerSel = globalThis.collieViewState?.captureFocus(cardSlot, MT_FOCUS_ATTRS) || "";
+          sheetOpenerSel = globalThis.duomuViewState?.captureFocus(cardSlot, MT_FOCUS_ATTRS) || "";
         }
         syncDraftFromDOM();
         state.draft = rule ? view().ruleToDraft(rule, state.providers) : view().ruleToDraft(null, state.providers);
@@ -695,7 +695,7 @@
     };
   }
 
-  window.collieMsgTriggers = {
+  window.duomuMsgTriggers = {
     ruleToDraft: (...a) => view().ruleToDraft(...a),
     draftToPayload: (...a) => view().draftToPayload(...a),
     validatePayload: (...a) => view().validatePayload(...a),

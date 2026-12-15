@@ -4,12 +4,12 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// Load the real module by capturing its collieApp.register generator. The
+// Load the real module by capturing its duomuApp.register generator. The
 // folder logic has no shared-state dependencies, so an empty shared is enough.
 function loadModule() {
   const src = readFileSync(join(import.meta.dirname, "../../web/app-sidebar-lark-tasks.js"), "utf8");
   let exported;
-  const collieApp = {
+  const duomuApp = {
     register(gen) {
       const it = gen({});
       exported = it.next().value;
@@ -18,7 +18,7 @@ function loadModule() {
       it.next();
     },
   };
-  vm.runInNewContext(src, { collieApp });
+  vm.runInNewContext(src, { duomuApp });
   return exported;
 }
 

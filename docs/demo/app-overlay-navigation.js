@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get trackOverlay() { return trackOverlay; },
@@ -16,7 +16,7 @@ collieApp.register(function* (shared) {
   let serial = 0, pendingBack;
   const overlayHistory = () => active.map((layer) => layer.id);
   const ownsEntry = ({ layer: { step, id }, hash }) => location.hash === hash &&
-    history.state?.collieIdx === step && history.state.overlays?.at(-1) === id;
+    history.state?.duomuIdx === step && history.state.overlays?.at(-1) === id;
   const forgetForward = () => {
     for (const [id, layer] of layers) if (layer.step > shared.navCur && !active.includes(layer)) layers.delete(id);
   };
@@ -47,8 +47,8 @@ collieApp.register(function* (shared) {
     const [layer] = active.splice(index, 1);
     const state = history.state;
     if (!state?.overlays?.includes(layer.id)) return;
-    // A replaced Leader layer intentionally has step one greater than collieIdx.
-    if (state.collieIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
+    // A replaced Leader layer intentionally has step one greater than duomuIdx.
+    if (state.duomuIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
       history.replaceState({ ...state, overlays: overlayHistory() }, "");
       return;
     }
@@ -65,7 +65,7 @@ collieApp.register(function* (shared) {
   function cancelOverlayBack() {
     const { layer, hash } = pendingBack;
     // The action already entered a new route, so skip the consumed overlay.
-    const destination = history.state?.collieIdx;
+    const destination = history.state?.duomuIdx;
     if (location.hash !== hash && (destination == null || destination > layer.step)) layer.show = null;
     pendingBack = null;
   }
@@ -108,10 +108,10 @@ collieApp.register(function* (shared) {
   }
 
   function skipClosedPane(previous) {
-    const { collieIdx, colliePrev, closedPane, overlays, ...state } = history.state || {};
-    if (!closedPane || collieIdx === previous || colliePrev !== shared.navHash || overlays?.length ||
+    const { duomuIdx, duomuPrev, closedPane, overlays, ...state } = history.state || {};
+    if (!closedPane || duomuIdx === previous || duomuPrev !== shared.navHash || overlays?.length ||
         Object.values(state).some((value) => value !== undefined)) return false;
-    history.go(Math.sign(collieIdx - previous));
+    history.go(Math.sign(duomuIdx - previous));
     return true;
   }
 

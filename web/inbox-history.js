@@ -42,8 +42,8 @@
     };
   }
 
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const escDoc = (text) => window.collieMarkdown.esc(text);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const escDoc = (text) => window.duomuMarkdown.esc(text);
   function docAISwitch(field, label, checked, disabled, description = "") {
     return `<button type="button" class="switch" role="switch" aria-checked="${!!checked}" aria-label="${label}"${description ? ` aria-describedby="${description}"` : ""} data-doc-action="ai-toggle"${field ? ` data-doc-setting="${field}"` : ""}${disabled ? " disabled" : ""}></button>`;
   }
@@ -53,7 +53,7 @@
     if (!ai?.available) return "";
     return `<div class="conv-ai-pill" title="${escDoc(tx("doc.aiHandleDoc", "处理这个文档"))}">
       <span class="conv-ai-lab">AI</span>${docAISwitch("", escDoc(tx("doc.aiAutoAria", "自动回评文档评论")), ai.enabled, state.busy)}
-    </div><button type="button" class="icon-btn conv-cfg-btn${state.settingsOpen ? " on" : ""}" aria-expanded="${!!state.settingsOpen}" aria-label="${escDoc(tx("inbox.chatSettings", "会话设置"))}" title="${escDoc(tx("inbox.chatSettingsTitle", "会话处理设置"))}" data-doc-action="ai-panel">${window.collieIcons.svg("sliders-horizontal")}</button>`;
+    </div><button type="button" class="icon-btn conv-cfg-btn${state.settingsOpen ? " on" : ""}" aria-expanded="${!!state.settingsOpen}" aria-label="${escDoc(tx("inbox.chatSettings", "会话设置"))}" title="${escDoc(tx("inbox.chatSettingsTitle", "会话处理设置"))}" data-doc-action="ai-panel">${window.duomuIcons.svg("sliders-horizontal")}</button>`;
   }
 
   function docAISettings(state) {
@@ -71,8 +71,8 @@
         ${ai.anyone ? `<div class="conv-rule"><span class="tm-lab conv-danger-label">${tx("inbox.allowDanger", "允许危险操作")}</span>
             ${docAISwitch("allow_dangerous", escDoc(tx("inbox.allowDanger", "允许危险操作")), ai.allow_dangerous, state.busy, "doc-ai-danger-desc")}</div>
           <p class="ext-warn" id="doc-ai-danger-desc">${tx("inbox.dangerDesc", "关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。")}</p>` : ""}
-        <div class="conv-rule"><span class="tm-lab">${tx("inbox.routeTo", "交给")}</span>${seg("handler", ai.handler || "agent", [["collie", "Collie"], ["agent", tx("inbox.dedicatedAgent", "专属 agent")]])}
-          <span class="muted">${ai.handler === "collie" ? tx("doc.aiCollieDesc", "由 Collie 处理并回复原评论串") : escDoc(ai.worker || tx("inbox.startOnFirst", "第一次唤起时启动"))}</span></div>` : ""}
+        <div class="conv-rule"><span class="tm-lab">${tx("inbox.routeTo", "交给")}</span>${seg("handler", ai.handler || "agent", [["collie", "Duomu"], ["agent", tx("inbox.dedicatedAgent", "专属 agent")]])}
+          <span class="muted">${ai.handler === "collie" ? tx("doc.aiDuomuDesc", "由 Duomu 处理并回复原评论串") : escDoc(ai.worker || tx("inbox.startOnFirst", "第一次唤起时启动"))}</span></div>` : ""}
       ${state.error ? `<p class="ext-warn" role="status">${escDoc(state.error)}</p>` : ""}
     </div>`;
   }
@@ -120,7 +120,7 @@
   function replaceAround(parent, keep, nextKeep) {
     const active = document.activeElement;
     const focusSel = active && !keep.contains(active)
-      ? (globalThis.collieViewState?.captureFocus(parent, ["data-conv-mode", ["data-conv-set", "data-conv-val"], "data-conv-set", "data-conv-cfg", "data-conv-on", "data-conv-danger"]) || "")
+      ? (globalThis.duomuViewState?.captureFocus(parent, ["data-conv-mode", ["data-conv-set", "data-conv-val"], "data-conv-set", "data-conv-cfg", "data-conv-on", "data-conv-danger"]) || "")
       : "";
     let replaced = false;
     for (const side of ["previous", "next"]) {
@@ -162,7 +162,7 @@
   function replaceDocumentCard(previous, next) {
     const threadList = next.querySelector(".doc-threads");
     const threadScroll = previous.querySelector(".doc-threads")?.scrollLeft || 0;
-    const docs = window.collieInboxDocs;
+    const docs = window.duomuInboxDocs;
     docs.release(previous);
     previous.replaceWith(next);
     if (threadList) threadList.scrollLeft = threadScroll;
@@ -170,7 +170,7 @@
   }
 
   function replaceContents(root, next) {
-    const docs = window.collieInboxDocs;
+    const docs = window.duomuInboxDocs;
     docs?.release(root.querySelector(".doc-card"));
     root.replaceChildren(next);
     docs?.mount(root.querySelector(".doc-card"));
@@ -308,9 +308,9 @@
     const stream = detail.history && messages[start].inbox_position?.stream;
     const first = messages.slice(start).find((m) => (!stream || m.inbox_position?.stream === stream) &&
       mentions(m) &&
-      (stream || !detail.lark?.topic_mode || window.collieInboxLark.isRoot(m)));
+      (stream || !detail.lark?.topic_mode || window.duomuInboxLark.isRoot(m)));
     return { id: first?.id };
   }
 
-  window.collieInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, docAIHeader, docAISettings, docAIStatus, refreshDocAI, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
+  window.duomuInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, docAIHeader, docAISettings, docAIStatus, refreshDocAI, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
 })();

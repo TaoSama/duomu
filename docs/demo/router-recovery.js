@@ -15,7 +15,7 @@
   }
 
   function switchRetryButton(esc) {
-    const label = globalThis.CollieI18n?.t("chat.switchRetry") ?? SWITCH_RETRY_MARKER;
+    const label = globalThis.DuomuI18n?.t("chat.switchRetry") ?? SWITCH_RETRY_MARKER;
     return `<div class="router-recovery-actions">`
       + `<button type="button" class="btn small ghost" data-router-picker="recovery">${esc(label)}</button></div>`;
   }
@@ -35,7 +35,7 @@
       + `<div>${linkEventText(tag, text)}${switchRetryButton(esc)}</div></div>`;
   }
 
-  window.collieRouterRecovery = {
+  window.duomuRouterRecovery = {
     SWITCH_RETRY_MARKER,
     hasSwitchRetryHint,
     switchRetryButton,

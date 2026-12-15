@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get resetTailView() { return resetTailView; },
@@ -16,7 +16,7 @@ collieApp.register(function* (shared) {
 
   function reasonLabel(reason) {
     const key = reason === "hibernated" ? "hist.tailReasonHibernated" : "hist.tailReasonStopped";
-    return globalThis.CollieI18n?.t(key) ?? (reason === "hibernated" ? "自动休眠回收前留存" : "停止会话前留存");
+    return globalThis.DuomuI18n?.t(key) ?? (reason === "hibernated" ? "自动休眠回收前留存" : "停止会话前留存");
   }
 
   function syncTailSeg() {
@@ -54,8 +54,8 @@ collieApp.register(function* (shared) {
     pre.textContent = data.text;
     (0, shared.$)("#x-tail-reason").textContent = reasonLabel(data.reason);
     const time = (0, shared.fullTime)(data.captured_at);
-    (0, shared.$)("#x-tail-time").textContent = globalThis.CollieI18n?.t("hist.tailCapturedAt", { time }) ?? `留存于 ${time}`;
-    (0, shared.$)("#x-tail-lines").textContent = globalThis.CollieI18n?.t("hist.tailLines", { n: data.lines }) ?? `最后 ${data.lines} 行`;
+    (0, shared.$)("#x-tail-time").textContent = globalThis.DuomuI18n?.t("hist.tailCapturedAt", { time }) ?? `留存于 ${time}`;
+    (0, shared.$)("#x-tail-lines").textContent = globalThis.DuomuI18n?.t("hist.tailLines", { n: data.lines }) ?? `最后 ${data.lines} 行`;
   }
 
   async function ensureTail(id) {

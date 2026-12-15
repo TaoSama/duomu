@@ -3,7 +3,7 @@
  * injected request sink; loaded after app-lark-artifact-core.js. */
 (() => {
   "use strict";
-  const C = globalThis.collieLarkCore;
+  const C = globalThis.duomuLarkCore;
   if (!C) return;
   const { taskTabKey, messageTabKey, linkTabKey, childTabKey, firstCell, anchorFromShareURL } = C;
 
@@ -152,7 +152,7 @@
       shareMeta: p.shareMeta || null,
     });
 
-    // A Feishu link in a chat message: the hub checks it against the Collie
+    // A Feishu link in a chat message: the hub checks it against the Duomu
     // entry, or takes it from an agent session it cannot see into.
     const openLink = (p) => {
       const scope = p.entry ? { entry: p.entry } : { session: p.session };
@@ -302,6 +302,6 @@
   }
 
   C.createStore = createStore;
-  globalThis.collieLarkCore = C;
+  globalThis.duomuLarkCore = C;
   if (typeof module !== "undefined" && module.exports) module.exports = C;
 })();

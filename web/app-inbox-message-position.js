@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get inboxDetailOpts() { return inboxDetailOpts; },
@@ -33,7 +33,7 @@ collieApp.register(function* (shared) {
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via, source: dr.source },
       inputText: shared.inboxInput,
       linkedTopicStatus: shared.activeInboxLink?.topic && !shared.inboxTopicContext
-        ? shared.activeInboxLink.topicError || (globalThis.CollieI18n?.t("inbox.openingTopic") ?? "正在打开飞书话题…") : "",
+        ? shared.activeInboxLink.topicError || (globalThis.DuomuI18n?.t("inbox.openingTopic") ?? "正在打开飞书话题…") : "",
       dismissedOutRef: shared.store.get(`inboxOutAlert:${shared.inboxCur}`),
       sentBanner: shared.inboxSentBanner,
       ...lark,
@@ -146,7 +146,7 @@ collieApp.register(function* (shared) {
       const backTop = inboxJumpBackTop(msgs);
       const back = animating ? shared.inboxJumping.get(msgs) : distance <= 4 && backTop !== null && backTop < msgs.scrollTop - 4;
       bottom.classList.toggle("points-up", !!back);
-      bottom.title = back ? (globalThis.CollieI18n?.t("inbox.jumpBack") ?? "返回上次阅读位置") : (globalThis.CollieI18n?.t("inbox.jumpBottom") ?? "跳到最新消息");
+      bottom.title = back ? (globalThis.DuomuI18n?.t("inbox.jumpBack") ?? "返回上次阅读位置") : (globalThis.DuomuI18n?.t("inbox.jumpBottom") ?? "跳到最新消息");
       bottom.setAttribute("aria-label", bottom.title);
       bottom.hidden = !animating && !back && distance <= (backTop !== null ? 4 : 72);
     }

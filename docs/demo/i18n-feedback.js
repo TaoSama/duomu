@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — agent-assisted feedback. */
+/* Duomu i18n dictionary — agent-assisted feedback. */
 (() => {
   "use strict";
-  globalThis.CollieI18n?.add({
+  globalThis.DuomuI18n?.add({
     "feedback.title": ["反馈问题", "Report a problem"],
     "feedback.linked": ["关联消息", "Linked message"],
     "feedback.detach": ["取消关联，改为通用反馈", "Unlink this message and send general feedback"],
@@ -23,7 +23,7 @@
     "feedback.footerNote": ["派只读排查 Agent · 确认前不会自动提 Issue", "A read-only agent investigates · no issue is created without confirmation"],
     "feedback.start": ["开始排查", "Investigate"],
     "feedback.dispatching": ["派发中…", "Dispatching…"],
-    "feedback.sent": ["已交给 Collie 排查 · #{id} · 查明后发来确认卡", "Collie is investigating · #{id} · you will get a confirmation card"],
+    "feedback.sent": ["已交给 Duomu 排查 · #{id} · 查明后发来确认卡", "Duomu is investigating · #{id} · you will get a confirmation card"],
     "feedback.noErrors": ["暂无", "None"],
     "feedback.noWorkers": ["无活跃 worker", "No active workers"],
     "feedback.nodes": ["{n} 台在线节点", "{n} online nodes"],

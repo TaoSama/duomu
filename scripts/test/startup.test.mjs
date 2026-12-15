@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 
 const app = readAppSource();
-const link = app.match(/^  const collieEntryLink = .*$/m)[0];
+const link = app.match(/^  const duomuEntryLink = .*$/m)[0];
 const begin = app.indexOf("  async function boot()");
 const end = app.indexOf("  // On a computer", begin);
 assert.ok(begin >= 0 && end > begin);
@@ -17,7 +17,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
   const waitForPaint = new Promise((resolve) => setImmediate(resolve));
   const appNode = { hidden: true };
   const context = {
-    window: { collieIcons: {} },
+    window: { duomuIcons: {} },
     URLSearchParams, location: { search: "", hash }, signOutVersion: 0,
     view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
     draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
@@ -60,7 +60,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
   };
   vm.createContext(context);
   vm.runInContext(readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8"), context);
-  context.collieTaskDelivery = context.window.collieTaskDelivery;
+  context.duomuTaskDelivery = context.window.duomuTaskDelivery;
   vm.runInContext(link + "\n" + app.slice(begin, end), context);
   const result = context.boot();
   return { appNode, requests, paints, receiveState, result, waitForPaint, context, historyLoads, signIn() { authorized = true; return context.boot(); } };
@@ -255,7 +255,7 @@ test("loadSnap discards a snapshot whose local state lacks pane lists", () => {
     wbOn: () => false,
     remote: new Map(),
     setLocalState(next) { appliedLocal = next; },
-    collieExt: { learn() {} },
+    duomuExt: { learn() {} },
     sup: null, ext: null, hist: null, marks: null, autoData: null,
   });
   const load = vm.runInContext(app.slice(start, finish) + "\nloadSnap;", context);

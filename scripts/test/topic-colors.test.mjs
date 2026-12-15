@@ -13,7 +13,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 function loadTopics() {
   const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
   for (const file of ["icons.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
-  return ctx.window.collieTopics;
+  return ctx.window.duomuTopics;
 }
 
 function hexToRgb(hex) {

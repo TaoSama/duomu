@@ -28,11 +28,11 @@
 .name { font-size: var(--fs-item); font-weight: var(--fw-item); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .sub { font-family: var(--mono); }
-/* a Collie-sent row's trailing "· N 分钟前" stays whole; the text before it is cut first */
+/* a Duomu-sent row's trailing "· N 分钟前" stays whole; the text before it is cut first */
 .sub.sub-timed { display: flex; }
 .sub-timed .sub-lead { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sub-timed .sub-time { flex: none; white-space: pre; }
-.nav-collie-wrap { position: relative; min-width: 0; }
+.nav-duomu-wrap { position: relative; min-width: 0; }
 .nav-right { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 /* Reserve 4px inline room for .dot.working::after (inset: -4px) so the spinning
    ring stays evenly spaced from badges and never clips the row edge. */

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get hideSearchPanel() { return hideSearchPanel; },
@@ -8,7 +8,7 @@ collieApp.register(function* (shared) {
     get restoreSuperSearch() { return restoreSuperSearch; },
   };
 
-  // ───────────────────────────── Collie conversation search
+  // ───────────────────────────── Duomu conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
   let searchQuery = "", searchHits = [], searchIdx = -1, searchSettled = false;
   let suspendSearchFn = null, restoreSearchFn = null;
@@ -18,17 +18,17 @@ collieApp.register(function* (shared) {
     const clearBtn = (0, shared.$)("#super-search-clear"), closeBtn = (0, shared.$)("#super-search-close");
     const metaEl = (0, shared.$)("#super-search-meta"), panel = (0, shared.$)("#super-search-panel");
     const headEl = (0, shared.$)("#super-search-head"), listEl = (0, shared.$)("#super-search-list");
-    const taskQuery = globalThis.collieSearchTaskQuery;
+    const taskQuery = globalThis.duomuSearchTaskQuery;
     const recentTaskLimit = 10;
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
     const syncSearchBtnTitle = () => {
       if (btn && matchMedia("(pointer: fine)").matches) {
         const key = isMac ? "⌘K" : "Ctrl+K";
-        btn.title = globalThis.CollieI18n?.t("collie.searchTitleShortcut", { key }) ?? `搜索对话或任务 (${key})`;
+        btn.title = globalThis.DuomuI18n?.t("collie.searchTitleShortcut", { key }) ?? `搜索对话或任务 (${key})`;
       }
     };
     syncSearchBtnTitle();
-    globalThis.CollieI18n?.onChange?.(syncSearchBtnTitle);
+    globalThis.DuomuI18n?.onChange?.(syncSearchBtnTitle);
     const highlightSnippet = (snippet, q) => {
       const text = String(snippet || "");
       const terms = [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
@@ -62,7 +62,7 @@ collieApp.register(function* (shared) {
       panel.hidden = false;
       input.setAttribute("aria-expanded", "true");
     }
-    window.__collieHideSearchPanel = () => {
+    window.__duomuHideSearchPanel = () => {
       if (!panel || !input) return;
       panel.hidden = true;
       input.setAttribute("aria-expanded", "false");
@@ -96,8 +96,8 @@ collieApp.register(function* (shared) {
         const worker = active.get(w.name), status = worker && (0, shared.workerStatus)(worker, live);
         const ended = w.history_id || worker?.ended;
         const state = w.history_id
-          ? ((recent || filter === "history") ? (globalThis.CollieI18n?.t("search.taskStatusArchived") ?? "已归档") : (globalThis.CollieI18n?.t("chat.wstate.ended") ?? "已结束"))
-          : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : (globalThis.CollieI18n?.t("search.taskOpen") ?? "会话打开中");
+          ? ((recent || filter === "history") ? (globalThis.DuomuI18n?.t("search.taskStatusArchived") ?? "已归档") : (globalThis.DuomuI18n?.t("chat.wstate.ended") ?? "已结束"))
+          : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : (globalThis.DuomuI18n?.t("search.taskOpen") ?? "会话打开中");
         return [{ ...w, href, status: state, bucket: taskQuery.bucket(status, ended) }];
       }).filter((task) => taskQuery.matches(filter, task));
       if (recent) {
@@ -120,15 +120,15 @@ collieApp.register(function* (shared) {
         headEl.hidden = true;
         listEl.innerHTML = "";
         searchIdx = -1;
-        window.__collieHideSearchPanel();
+        window.__duomuHideSearchPanel();
         return;
       }
       metaEl.hidden = !q || loading || failed;
       const count = tasks.length + total;
-      metaEl.textContent = hasMore ? (globalThis.CollieI18n?.t("search.countMore", { shown: hits.length, total: count }) ?? `${hits.length}/${count} 条`) : (globalThis.CollieI18n?.t("search.count", { n: count }) ?? `${count} 条`);
+      metaEl.textContent = hasMore ? (globalThis.DuomuI18n?.t("search.countMore", { shown: hits.length, total: count }) ?? `${hits.length}/${count} 条`) : (globalThis.DuomuI18n?.t("search.count", { n: count }) ?? `${count} 条`);
       if (!hits.length) {
         headEl.hidden = true;
-        listEl.innerHTML = `<div class="ss-empty">${loading ? (0, shared.esc)(globalThis.CollieI18n?.t("search.loading") ?? "正在搜索…") : failed ? (0, shared.esc)(globalThis.CollieI18n?.t("search.failed") ?? "搜索失败，请重试") : (0, shared.esc)(globalThis.CollieI18n?.t("search.empty", { q }) ?? `没有找到包含「${q}」的对话或任务`)}</div>`;
+        listEl.innerHTML = `<div class="ss-empty">${loading ? (0, shared.esc)(globalThis.DuomuI18n?.t("search.loading") ?? "正在搜索…") : failed ? (0, shared.esc)(globalThis.DuomuI18n?.t("search.failed") ?? "搜索失败，请重试") : (0, shared.esc)(globalThis.DuomuI18n?.t("search.empty", { q }) ?? `没有找到包含「${q}」的对话或任务`)}</div>`;
         searchIdx = -1;
         showSearchPanel();
         input.removeAttribute("aria-activedescendant");
@@ -136,21 +136,21 @@ collieApp.register(function* (shared) {
       }
       headEl.hidden = false;
       const headText = !q
-        ? (globalThis.CollieI18n?.t("search.recentTasks") ?? "最近已结束 / 已归档任务")
+        ? (globalThis.DuomuI18n?.t("search.recentTasks") ?? "最近已结束 / 已归档任务")
         : tasks.length
-        ? (globalThis.CollieI18n?.t("search.headTasks", {
+        ? (globalThis.DuomuI18n?.t("search.headTasks", {
             tasks: tasks.length,
-            rest: loading ? "" : failed ? (globalThis.CollieI18n?.t("search.headTasksFail") ?? " · 消息搜索失败") : (globalThis.CollieI18n?.t("search.headTasksMsgs", { n: total }) ?? ` · ${total} 条消息`),
+            rest: loading ? "" : failed ? (globalThis.DuomuI18n?.t("search.headTasksFail") ?? " · 消息搜索失败") : (globalThis.DuomuI18n?.t("search.headTasksMsgs", { n: total }) ?? ` · ${total} 条消息`),
           }) ?? `${tasks.length} 个任务${loading ? "" : failed ? " · 消息搜索失败" : ` · ${total} 条消息`}`)
-        : hasMore ? (globalThis.CollieI18n?.t("search.headMore", { total, shown: messages.length }) ?? `找到 ${total} 条，显示最近 ${messages.length} 条`)
-        : (globalThis.CollieI18n?.t("search.headFound", { total }) ?? `找到 ${total} 条相关消息`);
-      headEl.innerHTML = `<span>${(0, shared.esc)(headText)}</span><span class="ss-hint">${(0, shared.esc)(globalThis.CollieI18n?.t("search.hint") ?? "↑↓ 选择 · ↵ 定位")}</span>`;
+        : hasMore ? (globalThis.DuomuI18n?.t("search.headMore", { total, shown: messages.length }) ?? `找到 ${total} 条，显示最近 ${messages.length} 条`)
+        : (globalThis.DuomuI18n?.t("search.headFound", { total }) ?? `找到 ${total} 条相关消息`);
+      headEl.innerHTML = `<span>${(0, shared.esc)(headText)}</span><span class="ss-hint">${(0, shared.esc)(globalThis.DuomuI18n?.t("search.hint") ?? "↑↓ 选择 · ↵ 定位")}</span>`;
       searchIdx = prior ? Math.max(0, hits.findIndex((hit) => prior.href ? hit.href === prior.href : hit.id === prior.id)) : 0;
       listEl.innerHTML = hits.map((h, i) => {
-        const who = h.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie";
+        const who = h.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu";
         if (h.href) {
           return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
-            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span><span class="ss-when">${(0, shared.esc)(globalThis.CollieI18n?.t("search.taskPrefix", { status: h.status }) ?? `任务 · ${h.status}`)}</span></div>
+            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span><span class="ss-when">${(0, shared.esc)(globalThis.DuomuI18n?.t("search.taskPrefix", { status: h.status }) ?? `任务 · ${h.status}`)}</span></div>
             <div class="ss-snip">${highlightSnippet(h.snippet, parsed.textQuery)}</div>
           </button>`;
         }
@@ -235,7 +235,7 @@ collieApp.register(function* (shared) {
       if (!wrap || wrap.hidden || !btn) return null;
       const snap = { wasOpen: true, panelWasOpen: !panel?.hidden || !!searchTimer || !!searchAbort };
       cancelSearch();
-      window.__collieHideSearchPanel();
+      window.__duomuHideSearchPanel();
       wrap.hidden = true;
       btn.classList.remove("on");
       btn.setAttribute("aria-expanded", "false");
@@ -251,7 +251,7 @@ collieApp.register(function* (shared) {
     const closeSuperSearch = (refocus = false) => {
       if (!wrap || !input || !btn) return;
       cancelSearch();
-      window.__collieHideSearchPanel();
+      window.__duomuHideSearchPanel();
       wrap.hidden = true;
       btn.classList.remove("on");
       btn.setAttribute("aria-expanded", "false");
@@ -271,18 +271,18 @@ collieApp.register(function* (shared) {
       clearBtn.hidden = !input.value;
       if (!snap.open) { closeSuperSearch(false); return; }
       restoreSearchFn({ wasOpen: true, panelWasOpen: snap.panelOpen });
-      if (!snap.panelOpen) window.__collieHideSearchPanel();
+      if (!snap.panelOpen) window.__duomuHideSearchPanel();
     };
     const selectSearchHit = (hit) => {
       if (!hit || input.value.trim() !== searchQuery) return;
       cancelSearch();
       if (hit.href) {
-        window.__collieHideSearchPanel();
+        window.__duomuHideSearchPanel();
         input.blur();
         (0, shared.followHash)(hit.href);
         return;
       }
-      window.__collieHideSearchPanel();
+      window.__duomuHideSearchPanel();
       if ((0, shared.narrow)()) input?.blur();
       (0, shared.jumpToEntry)(hit.id);
     };
@@ -304,7 +304,7 @@ collieApp.register(function* (shared) {
       const raw = input.value;
       clearBtn.hidden = !raw.length;
       cancelSearch();
-      if (raw.trim() !== searchQuery) window.__collieHideSearchPanel();
+      if (raw.trim() !== searchQuery) window.__duomuHideSearchPanel();
       if (!raw.trim()) {
         runSuperSearch("");
         return;
@@ -361,7 +361,7 @@ collieApp.register(function* (shared) {
       if (!input.value.trim()) closeSuperSearch(false);
       else {
         cancelSearch();
-        window.__collieHideSearchPanel();
+        window.__duomuHideSearchPanel();
       }
     });
     document.addEventListener("keydown", (e) => {
@@ -379,7 +379,7 @@ collieApp.register(function* (shared) {
     });
   }
   function hideSearchPanel() {
-    window.__collieHideSearchPanel?.();
+    window.__duomuHideSearchPanel?.();
   }
   function captureGlobalSearch() {
     return captureGlobalSearchFn?.() || null;

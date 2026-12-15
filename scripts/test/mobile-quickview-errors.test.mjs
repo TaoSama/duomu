@@ -120,8 +120,8 @@ function mount(options = {}) {
     requestAnimationFrame: (fn) => { fn(); return 0; },
     URLSearchParams,
   };
-  sandbox.window = { collieTasks: { compareCompletedTasks: () => 0 } };
-  sandbox.collieApp = { register(fn) { factories.push(fn); } };
+  sandbox.window = { duomuTasks: { compareCompletedTasks: () => 0 } };
+  sandbox.duomuApp = { register(fn) { factories.push(fn); } };
   vm.createContext(sandbox);
   vm.runInContext(modelSource, sandbox, { filename: "app-mobile-quickview-model.js" });
   vm.runInContext(viewSource, sandbox, { filename: "app-mobile-quickview.js" });

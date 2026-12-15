@@ -22,12 +22,12 @@ function fixture() {
     window: {}, crypto: { getRandomValues: (array) => array.fill(2) },
     AbortSignal: { timeout: () => undefined }, Date,
     document: { addEventListener() {}, querySelector: () => null },
-    collieApp: { register(fn) { const module = fn(shared); exported = module.next().value; module.next(); } },
+    duomuApp: { register(fn) { const module = fn(shared); exported = module.next().value; module.next(); } },
   });
   return { exported, pendingSays, sent };
 }
 
-test("an external reference without a Collie entry is included in the sent text once", async () => {
+test("an external reference without a Duomu entry is included in the sent text once", async () => {
   const f = fixture();
   const reply = { entry: "", who: "外部会话 · Redis 排查", text: "连接泄漏已修复" };
   await f.exported.sendSuper("乐观正文", reply, Promise.resolve("最终正文"));
@@ -40,7 +40,7 @@ test("an external reference without a Collie entry is included in the sent text 
 
 test("an internal reply keeps its entry link and does not duplicate its quote in the body", async () => {
   const f = fixture();
-  const reply = { entry: "e-source", who: "Collie", text: "内部原消息" };
+  const reply = { entry: "e-source", who: "Duomu", text: "内部原消息" };
   await f.exported.sendSuper("继续处理", reply, "继续处理");
   assert.equal(f.sent[0].text, "继续处理");
   assert.equal(f.sent[0].re, "e-source");

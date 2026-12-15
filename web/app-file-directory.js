@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openFileDirectory() { return openFileDirectory; },
@@ -15,15 +15,15 @@ collieApp.register(function* (shared) {
   let active, request, pendingImage;
   let imageSeq = 0;
   const statusText = (code) => ({
-    missing: [globalThis.CollieI18n?.t("dir.missing") ?? "找不到这个文件夹"],
-    denied: [globalThis.CollieI18n?.t("dir.denied") ?? "没有权限打开这个文件夹", globalThis.CollieI18n?.t("dir.deniedDetail") ?? "请确认 Duomu 在这台电脑上有读取权限。"],
-    offline: [globalThis.CollieI18n?.t("dir.offline") ?? "这台电脑现在不在线", globalThis.CollieI18n?.t("dir.offlineDetail") ?? "电脑上线后可以重试。"],
-    unsupported: [globalThis.CollieI18n?.t("dir.unsupported") ?? "文件夹所在的 Duomu 版本暂不支持目录预览"],
-    limit: [globalThis.CollieI18n?.t("dir.limit") ?? "这个文件夹里的项目太多，请打开更具体的路径"],
-    unreadable: [globalThis.CollieI18n?.t("dir.unreadable") ?? "打不开这个文件夹"],
-    broken: [globalThis.CollieI18n?.t("dir.broken") ?? "链接目标不可用"],
-    empty: [globalThis.CollieI18n?.t("dir.empty") ?? "这个文件夹是空的"],
-    loading: [globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"],
+    missing: [globalThis.DuomuI18n?.t("dir.missing") ?? "找不到这个文件夹"],
+    denied: [globalThis.DuomuI18n?.t("dir.denied") ?? "没有权限打开这个文件夹", globalThis.DuomuI18n?.t("dir.deniedDetail") ?? "请确认 Duomu 在这台电脑上有读取权限。"],
+    offline: [globalThis.DuomuI18n?.t("dir.offline") ?? "这台电脑现在不在线", globalThis.DuomuI18n?.t("dir.offlineDetail") ?? "电脑上线后可以重试。"],
+    unsupported: [globalThis.DuomuI18n?.t("dir.unsupported") ?? "文件夹所在的 Duomu 版本暂不支持目录预览"],
+    limit: [globalThis.DuomuI18n?.t("dir.limit") ?? "这个文件夹里的项目太多，请打开更具体的路径"],
+    unreadable: [globalThis.DuomuI18n?.t("dir.unreadable") ?? "打不开这个文件夹"],
+    broken: [globalThis.DuomuI18n?.t("dir.broken") ?? "链接目标不可用"],
+    empty: [globalThis.DuomuI18n?.t("dir.empty") ?? "这个文件夹是空的"],
+    loading: [globalThis.DuomuI18n?.t("reader.loading") ?? "读取中…"],
   }[code]);
   const statuses = { missing: 1, denied: 1, offline: 1, unsupported: 1, limit: 1, unreadable: 1, broken: 1, empty: 1, loading: 1 };
   function element(tag, className, text) {
@@ -81,7 +81,7 @@ collieApp.register(function* (shared) {
       const name = nameOf(p);
       const link = button(name, className, () => (0, shared.openDirectoryCrumb)(p, machine));
       link.title = name;
-      link.setAttribute("aria-label", globalThis.CollieI18n?.t("dir.crumbBack", { name }) ?? ("返回 " + name));
+      link.setAttribute("aria-label", globalThis.DuomuI18n?.t("dir.crumbBack", { name }) ?? ("返回 " + name));
       return link;
     };
     const deep = names.length > 3;
@@ -95,7 +95,7 @@ collieApp.register(function* (shared) {
           ancestors.hidden = !ancestors.hidden;
           more.setAttribute("aria-expanded", String(!ancestors.hidden));
         });
-        more.setAttribute("aria-label", globalThis.CollieI18n?.t("dir.expandMid") ?? "展开中间目录");
+        more.setAttribute("aria-label", globalThis.DuomuI18n?.t("dir.expandMid") ?? "展开中间目录");
         more.setAttribute("aria-controls", ancestors.id);
         more.setAttribute("aria-expanded", "false");
         ancestors.append(...names.slice(1, -2).map((p) => crumb(p, "fv-ancestor")));
@@ -112,7 +112,7 @@ collieApp.register(function* (shared) {
     pathBar.title = location.textContent + " · " + path;
     pathBar.replaceChildren(location, crumbs);
     if (size !== undefined) pathBar.append(element("span", "fv-path-size", "· " + (0, shared.fmtSize)(size)));
-    if (cached) pathBar.prepend(element("span", "fv-path-size", globalThis.CollieI18n?.t("reader.cachedTag") ?? "缓存内容 ·"));
+    if (cached) pathBar.prepend(element("span", "fv-path-size", globalThis.DuomuI18n?.t("reader.cachedTag") ?? "缓存内容 ·"));
   }
 
   function renderStatus(code, retry) {
@@ -122,7 +122,7 @@ collieApp.register(function* (shared) {
     box.innerHTML = (0, shared.ico)(code === "offline" ? "wifi-off" : "folder");
     box.append(element("h4", "", heading));
     if (detail) box.append(element("p", "", detail));
-    if (retry) box.append(button(globalThis.CollieI18n?.t("auto.retry") ?? "重试", "btn", retry));
+    if (retry) box.append(button(globalThis.DuomuI18n?.t("auto.retry") ?? "重试", "btn", retry));
     directoryBody.replaceChildren(box);
   }
   function loops(view, target, location = view.location) {
@@ -193,7 +193,7 @@ collieApp.register(function* (shared) {
       const loaded = complete ?? view.items.filter(isDirectoryImage);
       const index = loaded.findIndex((image) => image.name === name);
       if (index < 0) {
-        (0, shared.toast)(globalThis.CollieI18n?.t("dir.imgMissing") ?? "这张图片已不在目录中", "attn", { nearFile: true });
+        (0, shared.toast)(globalThis.DuomuI18n?.t("dir.imgMissing") ?? "这张图片已不在目录中", "attn", { nearFile: true });
         return;
       }
       const initialItems = slides(loaded);
@@ -204,7 +204,7 @@ collieApp.register(function* (shared) {
       if (isCurrent()) (0, shared.updateLightbox)(initialItems, slides(images));
     } catch (err) {
       if (isCurrent() && err.message !== "unauthorized") {
-        const message = err.status === 503 ? statusText("offline").join(globalThis.CollieI18n?.isEn?.() ? ". " : "。") : (globalThis.CollieI18n?.t("dir.imgReadFail") ?? "无法读取目录图片，请重试");
+        const message = err.status === 503 ? statusText("offline").join(globalThis.DuomuI18n?.isEn?.() ? ". " : "。") : (globalThis.DuomuI18n?.t("dir.imgReadFail") ?? "无法读取目录图片，请重试");
         (0, shared.toast)(message, "attn", { nearFile: true });
       }
     } finally {
@@ -230,14 +230,14 @@ collieApp.register(function* (shared) {
       label.innerHTML = (0, shared.ico)(directory ? "folder" : "file-text");
       label.append(element("span", "", item.name));
       row.title = item.name;
-      row.setAttribute("aria-label", directory ? (globalThis.CollieI18n?.t("dir.itemFolder", { name: item.name }) ?? (item.name + "，文件夹")) : (globalThis.CollieI18n?.t("dir.itemFile", { name: item.name }) ?? (item.name + "，文件")));
+      row.setAttribute("aria-label", directory ? (globalThis.DuomuI18n?.t("dir.itemFolder", { name: item.name }) ?? (item.name + "，文件夹")) : (globalThis.DuomuI18n?.t("dir.itemFile", { name: item.name }) ?? (item.name + "，文件")));
       const size = element("span", "fv-directory-size", item.size === undefined ? "" : (0, shared.fmtSize)(item.size));
       const tail = element("span", "fv-directory-arrow");
       if (directory && !disabled) tail.innerHTML = (0, shared.ico)("chevron-right");
       if (disabled) {
-        const reason = unavailable ? (globalThis.CollieI18n?.t("dir.broken") ?? "链接目标不可用") : (globalThis.CollieI18n?.t("dir.unsupportedPreview") ?? "不支持预览");
+        const reason = unavailable ? (globalThis.DuomuI18n?.t("dir.broken") ?? "链接目标不可用") : (globalThis.DuomuI18n?.t("dir.unsupportedPreview") ?? "不支持预览");
         label.append(element("small", "fv-directory-reason", reason));
-        row.setAttribute("aria-label", row.getAttribute("aria-label") + (globalThis.CollieI18n?.isEn?.() ? ", " : "，") + reason);
+        row.setAttribute("aria-label", row.getAttribute("aria-label") + (globalThis.DuomuI18n?.isEn?.() ? ", " : "，") + reason);
       }
       row.append(label, size, tail);
       const li = element("li", "");
@@ -249,16 +249,16 @@ collieApp.register(function* (shared) {
     directoryBody.querySelector(".fv-directory-pagination")?.remove();
     if (!view.paged) return;
     const foot = element("div", "fv-directory-pagination");
-    const label = element("span", "", view.next ? (globalThis.CollieI18n?.t("dir.shownSome", { n: view.items.length }) ?? ("已显示 " + view.items.length + " 项")) : (globalThis.CollieI18n?.t("dir.shownAll", { n: view.items.length }) ?? ("已显示全部 " + view.items.length + " 项")));
+    const label = element("span", "", view.next ? (globalThis.DuomuI18n?.t("dir.shownSome", { n: view.items.length }) ?? ("已显示 " + view.items.length + " 项")) : (globalThis.DuomuI18n?.t("dir.shownAll", { n: view.items.length }) ?? ("已显示全部 " + view.items.length + " 项")));
     label.setAttribute("role", "status");
     foot.append(label);
     if (view.next) {
       let expired = false;
-      const more = button(globalThis.CollieI18n?.t("dir.loadMore") ?? "加载更多", "btn", async () => {
+      const more = button(globalThis.DuomuI18n?.t("dir.loadMore") ?? "加载更多", "btn", async () => {
         if (expired) { load(view); return; }
         const offset = view.items.length;
         more.disabled = true;
-        label.textContent = globalThis.CollieI18n?.t("reader.loading") ?? "读取中…";
+        label.textContent = globalThis.DuomuI18n?.t("reader.loading") ?? "读取中…";
         try {
           const cursor = view.next;
           const pages = view.galleryPages ??= new Map();
@@ -278,8 +278,8 @@ collieApp.register(function* (shared) {
           } else directoryTitle.focus({ preventScroll: true });
         } catch (err) {
           if (active !== view) return;
-          label.textContent = err.code === "expired" ? (globalThis.CollieI18n?.t("dir.expired") ?? "目录列表已过期") : (globalThis.CollieI18n?.t("dir.loadMoreFail", { n: view.items.length }) ?? ("读取失败，已保留 " + view.items.length + " 项"));
-          more.textContent = globalThis.CollieI18n?.t("auto.retry") ?? "重试";
+          label.textContent = err.code === "expired" ? (globalThis.DuomuI18n?.t("dir.expired") ?? "目录列表已过期") : (globalThis.DuomuI18n?.t("dir.loadMoreFail", { n: view.items.length }) ?? ("读取失败，已保留 " + view.items.length + " 项"));
+          more.textContent = globalThis.DuomuI18n?.t("auto.retry") ?? "重试";
           more.disabled = false;
           expired = err.code === "expired";
           more.focus();
@@ -296,7 +296,7 @@ collieApp.register(function* (shared) {
     }
     const labels = element("div", "fv-directory-columns");
     labels.setAttribute("aria-hidden", "true");
-    labels.append(element("span", "", globalThis.CollieI18n?.t("dir.colName") ?? "名称"), element("span", "fv-directory-size", globalThis.CollieI18n?.t("dir.colSize") ?? "大小"));
+    labels.append(element("span", "", globalThis.DuomuI18n?.t("dir.colName") ?? "名称"), element("span", "fv-directory-size", globalThis.DuomuI18n?.t("dir.colSize") ?? "大小"));
     const list = element("ul", "fv-directory-list");
     appendRows(list, view, view.items);
     directoryBody.replaceChildren(labels, list);

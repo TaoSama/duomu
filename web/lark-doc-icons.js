@@ -34,5 +34,5 @@
     return `<svg class="lark-doc-icon" data-doc-icon="${name}" viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
   }
 
-  window.collieLarkDocIcons = { svg };
+  window.duomuLarkDocIcons = { svg };
 })();

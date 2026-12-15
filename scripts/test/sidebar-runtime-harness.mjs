@@ -11,7 +11,7 @@ function makeI18n(lang = "zh") {
   const ctx = {
     globalThis: {},
   };
-  ctx.globalThis.CollieI18n = {
+  ctx.globalThis.DuomuI18n = {
     add(entries) { Object.assign(dict, entries); },
     t(key, vars, fallback) {
       const pair = dict[key];
@@ -24,7 +24,7 @@ function makeI18n(lang = "zh") {
   };
   vm.runInNewContext(readWeb("i18n-core.js"), ctx);
   vm.runInNewContext(readWeb("i18n-sessions.js"), ctx);
-  return ctx.globalThis.CollieI18n;
+  return ctx.globalThis.DuomuI18n;
 }
 
 // Load the real Feishu task module: the sidebar tests drive its genuine
@@ -32,7 +32,7 @@ function makeI18n(lang = "zh") {
 function loadLarkModule() {
   let exported;
   vm.runInNewContext(readWeb("app-sidebar-lark-tasks.js"), {
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen({});
         exported = it.next().value;
@@ -192,10 +192,10 @@ export function createRuntime({
     "({ sessionRowHTML, sideSessionHTML, panePresentation })",
   ].join("\n"), {
     shared,
-    collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` },
-    globalThis: { CollieI18n: i18n },
+    duomuIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` },
+    globalThis: { DuomuI18n: i18n },
     machineName: shared.machineName,
-    isCollieOwned: (v) => shared.isLocalRouter(v) || shared.isWorker(v.name),
+    isDuomuOwned: (v) => shared.isLocalRouter(v) || shared.isWorker(v.name),
   });
   Object.assign(shared, sidebarHelpers);
 
@@ -204,8 +204,8 @@ export function createRuntime({
   const registerModule = (filename) => {
     let mod;
     vm.runInNewContext(readWeb(filename), {
-      collieApp: { register: (fn) => { mod = fn; } },
-      globalThis: { CollieI18n: i18n, collieTime: timeCtx.window.collieTime },
+      duomuApp: { register: (fn) => { mod = fn; } },
+      globalThis: { DuomuI18n: i18n, duomuTime: timeCtx.window.duomuTime },
       CSS: { escape: (s) => s },
       // The Feishu task folder reads its connector logo cache from window.
       window: {},

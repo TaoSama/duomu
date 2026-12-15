@@ -29,17 +29,17 @@ function createI18n(lang = "zh") {
   vm.createContext(ctx);
   vm.runInContext(i18nCoreSrc, ctx, { filename: "i18n.js" });
   vm.runInContext(i18nChatSrc, ctx, { filename: "i18n-chat.js" });
-  ctx.CollieI18n.setLang(lang, { persist: false, notify: false });
-  return ctx.CollieI18n;
+  ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
+  return ctx.DuomuI18n;
 }
 
 function loadSettledHelpers({ sup = { hasPending: true, pending: [] }, pendingSays = [], dismissedLocal = new Set(), lang = "zh" } = {}) {
-  const CollieI18n = createI18n(lang);
+  const DuomuI18n = createI18n(lang);
   const ctx = {
     sup,
     pendingSays,
     dismissedLocal,
-    CollieI18n,
+    DuomuI18n,
     hhmm: (iso) => {
       const m = String(iso || "").match(/T(\d{2}:\d{2})/);
       return m ? m[1] : "";
@@ -51,7 +51,7 @@ function loadSettledHelpers({ sup = { hasPending: true, pending: [] }, pendingSa
     historySlice + renderSlice + "({ answersPending, activePending, replyOptsIn })",
     ctx,
   );
-  return { ...helpers, CollieI18n };
+  return { ...helpers, DuomuI18n };
 }
 
 test("settled --opt card renders solid button-black option pill, time, and read-only tray with picked item", () => {
@@ -226,7 +226,7 @@ test("settled cards switch cleanly between zh and en without '自定义' or 'Cus
   const trayOpen = new Set(["main:e30"]);
   const dismissedAt = new Map([["e34", "2026-12-08T20:40:00Z"]]);
 
-  const { replyOptsIn, CollieI18n } = loadSettledHelpers({ sup: { hasPending: true, pending: [] }, lang: "en" });
+  const { replyOptsIn, DuomuI18n } = loadSettledHelpers({ sup: { hasPending: true, pending: [] }, lang: "en" });
   const renderEn = replyOptsIn(entries, null, null, { trayOpen, dismissedAt });
 
   const enOpt = renderEn(optCard, 0);
@@ -247,7 +247,7 @@ test("settled cards switch cleanly between zh and en without '自定义' or 'Cus
   assert.doesNotMatch(enCheck, /[\u4e00-\u9fff]/);
 
   // Switch back to zh on the same i18n instance.
-  CollieI18n.setLang("zh", { persist: false, notify: false });
+  DuomuI18n.setLang("zh", { persist: false, notify: false });
   const renderZh = replyOptsIn(entries, null, null, { trayOpen, dismissedAt });
   assert.match(renderZh(optCard, 0), /<span>收起备选<\/span>/);
   assert.match(renderZh(freeCard, 2), /<span>查看全部选项<\/span>/);
@@ -266,9 +266,9 @@ test("failed user replies never falsely settle a card", () => {
 
 test("onReplyOpt toggles settled options tray in place and updates aria/label across zh and en", async () => {
   const trayState = new Set();
-  const CollieI18n = createI18n("zh");
+  const DuomuI18n = createI18n("zh");
   const ctx = vm.createContext({
-    CollieI18n,
+    DuomuI18n,
     toggleSettledTray(id, scope) {
       const k = `${scope}:${id}`;
       if (trayState.has(k)) { trayState.delete(k); return false; }
@@ -312,7 +312,7 @@ test("onReplyOpt toggles settled options tray in place and updates aria/label ac
   assert.equal(trayState.has("main:e50"), true);
 
   // Switch to EN and click again to collapse.
-  CollieI18n.setLang("en", { persist: false, notify: false });
+  DuomuI18n.setLang("en", { persist: false, notify: false });
   await onReplyOpt({
     currentTarget: { id: "super-thread" },
     preventDefault() {},

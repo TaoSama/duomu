@@ -21,7 +21,7 @@ const MIME = {
 
 const retryHarness = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"></head><body>
-<div id="v-collie"><header class="d-head"></header><div class="task-wrap"></div></div>
+<div id="v-duomu"><header class="d-head"></header><div class="task-wrap"></div></div>
 <div id="super-thread"></div>
 <div id="run-thread"></div>
 <div id="receipt-banner"></div>
@@ -33,19 +33,19 @@ const retryHarness = `<!doctype html>
 <div id="super-composer"></div>
 <textarea id="super-input"></textarea>
 <div id="re-draft" hidden><span class="re-who"></span><span class="re-t"></span></div>
-<script>window.collieIcons = { svg: () => "" };</script>
+<script>window.duomuIcons = { svg: () => "" };</script>
 <script src="/app-modules.js"></script>
 <script src="/harness/retry-stub.js"></script>
 <script src="/delivery-receipts.js"></script>
 <script src="/app-main-chat-receipts.js"></script>
 <script src="/app-main-chat-composer.js"></script>
-<script>collieApp.start();</script>
+<script>duomuApp.start();</script>
 </body></html>`;
 
 const retryStub = `
 var apiCalls = [];
 var testEntries = [];
-collieApp.register(function* () {
+duomuApp.register(function* () {
   const dummy = () => ({
     addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
     dataset: {}, classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
@@ -73,7 +73,7 @@ const shareHarness = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/share-card.css"></head><body>
-<div id="v-collie"><header class="d-head"></header><div class="task-wrap"></div></div>
+<div id="v-duomu"><header class="d-head"></header><div class="task-wrap"></div></div>
 <div id="wb-switcher"></div>
 <div id="wb-edit"></div>
 <div id="github-settings"></div>
@@ -178,10 +178,10 @@ test("C9-07 headless: manual redaction stays pinned to the reply block after swi
           re: { entry: "e-q1" },
           text: "需要打码的敏感段落。\n\n普通说明段落。",
         };
-        window.collieShareCard.init({
+        window.duomuShareCard.init({
           getContext: () => ({ target: reply, entries: [question, reply], topic: "打码验证" }),
         });
-        return window.collieShareCard.open("e-r1");
+        return window.duomuShareCard.open("e-r1");
       });
       assert.equal(await harness.page.evaluate(() => document.querySelector("#share-card-modal")?.open), true);
 
@@ -215,7 +215,7 @@ test("C9-07 headless: manual redaction stays pinned to the reply block after swi
 
       // Pixel-level check on the real canvas: mask fills stay inside the redacted op.
       const pixelReport = await harness.page.evaluate(() => {
-        const T = window.collieShareCard._test;
+        const T = window.duomuShareCard._test;
         const pal = T.resolvePalette();
         const model = T.buildRenderModel(T.state.bundle, T.state);
         const measure = document.createElement("canvas").getContext("2d");

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get syncSideSelect() { return syncSideSelect; },
@@ -7,7 +7,7 @@ collieApp.register(function* (shared) {
   // Multi-select: pick sessions in the sidebar, then mark them read or unread,
   // pin them or archive them together. Each action runs the same single-row
   // operation the row menu uses, once per picked row.
-  const t = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
+  const t = (key, zh, vars) => globalThis.DuomuI18n?.t(key, vars, zh) ?? zh;
   const picked = new Set();
   let selecting = false;
   // One batch at a time: each finished request re-renders the bar, replacing
@@ -66,7 +66,7 @@ collieApp.register(function* (shared) {
   function renderBar(rows) {
     if (!bar) return;
     const hadFocus = !!(document.activeElement && bar.contains?.(document.activeElement));
-    const restore = selecting ? globalThis.collieViewState?.captureViewState(bar, { focusAttrs: ["data-sel", "data-sel-act"] }) : null;
+    const restore = selecting ? globalThis.duomuViewState?.captureViewState(bar, { focusAttrs: ["data-sel", "data-sel-act"] }) : null;
     bar.hidden = !selecting;
     if (!selecting) {
       bar.innerHTML = "";

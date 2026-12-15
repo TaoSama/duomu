@@ -1,11 +1,11 @@
 (() => {
   "use strict";
 
-  const tx = (k, zh, v) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
-  const { esc } = collieMarkdown;
-  const { headingOf, matchHTML, validSelection } = collieHTMLSelection;
+  const { esc } = duomuMarkdown;
+  const { headingOf, matchHTML, validSelection } = duomuHTMLSelection;
   const CHANNEL = "collie-file-quotes";
 
   const lineLabel = (a, b) => a === b ? tx("qt.lineSingle", "第 {a} 行", { a }) : tx("qt.lineRange", "第 {a}–{b} 行", { a, b });
@@ -63,7 +63,7 @@
       if (note) text = text.slice(note[0].length);
       text = text.replace(/^\n/, "");
       const locLabel = (raw) => {
-        if (!globalThis.CollieI18n?.isEn?.()) return raw;
+        if (!globalThis.DuomuI18n?.isEn?.()) return raw;
         const lm = /^第 (\d+)(?:–(\d+))? 行$/.exec(raw);
         if (lm) return lm[2] ? lineLabel(lm[1], lm[2]) : lineLabel(lm[1], lm[1]);
         const sm = /^「([^\n]+)」一节$/.exec(raw);
@@ -379,7 +379,7 @@
       if (!list.length) summaryOpen = false;
       const countText = tx("qt.count", "{n} 段引用", { n: list.length });
       const removeOneLabel = esc(tx("qt.removeOneAria", "移除这段引用"));
-      box.innerHTML = list.length ? `<div class="qd-head"><b class="qd-count">${countText}</b>${mainChat ? `<button type="button" class="chat-quote-toggle" aria-controls="chat-quote-drafts">${countText} ${collieIcons.svg("chevron-down")}</button>` : ""}<span class="qd-destination">${esc(tx("qt.dest", "· 发到「{name}」", { name: name() }))}</span><span class="spacer"></span><button type="button" data-q-remove>${tx("qt.removeAll", "全部移除")}</button></div><div class="qd-rows"${mainChat ? ' id="chat-quote-drafts"' : ""}>` + list.map((q, i) => `
+      box.innerHTML = list.length ? `<div class="qd-head"><b class="qd-count">${countText}</b>${mainChat ? `<button type="button" class="chat-quote-toggle" aria-controls="chat-quote-drafts">${countText} ${duomuIcons.svg("chevron-down")}</button>` : ""}<span class="qd-destination">${esc(tx("qt.dest", "· 发到「{name}」", { name: name() }))}</span><span class="spacer"></span><button type="button" data-q-remove>${tx("qt.removeAll", "全部移除")}</button></div><div class="qd-rows"${mainChat ? ' id="chat-quote-drafts"' : ""}>` + list.map((q, i) => `
         <div class="qd-it">
           <div class="qd-src"><span class="n">${i + 1}</span>${q.kind === "chat" ?
             `<a class="f chat-quote-source" href="#" data-chat-source="${esc(q.entry)}" aria-label="${esc(tx("qt.viewOrigMsg", "查看 {who} {time} 的原消息", { who: q.who, time: timeLabel(q.at) }))}">${esc(q.who)} · ${timeLabel(q.at)}</a>` :
@@ -468,5 +468,5 @@
     };
   }
 
-  window.collieFileQuotes = { bindDraft, bindSelection, codeLineTexts, fileKey, format, mark, relay, renderSent, selectionIn, validQuote, version, versionLabel, where };
+  window.duomuFileQuotes = { bindDraft, bindSelection, codeLineTexts, fileKey, format, mark, relay, renderSent, selectionIn, validQuote, version, versionLabel, where };
 })();

@@ -35,7 +35,7 @@ function context(values = {}) {
 }
 
 test("read-position receipts cannot rewind the shared watermark", () => {
-  const read = context().window.collieChatUnread.create();
+  const read = context().window.duomuChatUnread.create();
   assert.equal(read.receive(snapshot), true);
   read.jump();
   assert.equal(read.receive({ ...snapshot, latest: "e50", unread: 4 }), true);
@@ -64,7 +64,7 @@ test("main chat rejects stale returns and keeps the arrow direction until the an
     superRead: { stage: () => unreadCount ? "unread" : "bottom", get unread() { return unreadCount; },
       waterline: () => ({ firstUnread: "", unread: unreadCount }) },
     chatEntries: () => [],
-    collieAnchorElement: () => anchor, collieAnchorTop: () => top,
+    duomuAnchorElement: () => anchor, duomuAnchorTop: () => top,
     superJumpBack: { anchorId: "e15", scrollTop: 200 }, superJumping: null,
   });
   const update = vm.runInContext(`
@@ -107,7 +107,7 @@ test("main chat rejects stale returns and keeps the arrow direction until the an
 test("a local progressive-read echo advances the cursor without resetting jumped", () => {
   const ctx = context();
   const r = runUnread(ctx, `
-    const r = window.collieChatUnread.create();
+    const r = window.duomuChatUnread.create();
     r.receive({ id: "e10", first_unread: "e11", latest: "e14", unread: 4 });
     r.jump();
     r;

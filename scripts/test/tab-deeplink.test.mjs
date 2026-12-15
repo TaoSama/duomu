@@ -11,7 +11,7 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
   const location = { hash, pathname: "/", search: "" };
   const pushCalls = [], replaceCalls = [];
   const history = {
-    state: { collieIdx: 0 },
+    state: { duomuIdx: 0 },
     replaceState(state, _title, url) {
       replaceCalls.push(url);
       this.state = state;
@@ -100,15 +100,15 @@ function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/co
   };
   let api;
   const ctx = {
-    collieApp: {
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         api = it.next().value;
         it.next();
       },
     },
-    collieShare: { request: () => false },
-    collieTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
+    duomuShare: { request: () => false },
+    duomuTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
     location,
     history,
     document: { body: { classList: { toggle() {} } }, addEventListener() {} },

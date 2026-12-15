@@ -30,7 +30,7 @@ function loadEnv(lang = "zh") {
   for (const file of ["i18n.js", "i18n-triggers.js", "machines.js", "ext-small-model.js"]) {
     vm.runInNewContext(readWeb(file), ctx, { filename: file });
   }
-  ctx.collieMachines.init({ esc });
+  ctx.duomuMachines.init({ esc });
   return ctx;
 }
 
@@ -88,7 +88,7 @@ function setup({ defaultMachine = "node-a", machineList = machines, lang = "zh",
     addEventListener(type, fn) { listeners[type] = fn; },
     querySelector() { return null; },
   };
-  const ctrl = env.collieSmallModel.createController(deps);
+  const ctrl = env.duomuSmallModel.createController(deps);
   ctrl.bind(host, { skipFetch: true });
   return { env, ctrl, host, listeners, calls, savedBodies };
 }
@@ -246,9 +246,9 @@ test("English copy explains the fetch/test scope and source-extension routing", 
 });
 
 test("renderPanel without machines still renders a hub-only picker and requests send empty machine", () => {
-  const { collieSmallModel } = loadEnv("zh");
-  const draft = collieSmallModel.makeDraftProvider(provider);
-  const html = collieSmallModel.renderPanel({ providers: [draft], draft, machines: [] });
+  const { duomuSmallModel } = loadEnv("zh");
+  const draft = duomuSmallModel.makeDraftProvider(provider);
+  const html = duomuSmallModel.renderPanel({ providers: [draft], draft, machines: [] });
   const sel = machineSelectHTML(html);
   assert.match(sel, /<option value=""[^>]*selected/);
   assert.ok(sel.includes("hub"));
@@ -272,12 +272,12 @@ test("a new provider uses the generic label only as a placeholder and submits an
 
 test("saved placeholder labels load as empty names in either language and submit empty names", async () => {
   for (const lang of ["zh", "en"]) {
-    const { collieSmallModel } = loadEnv(lang);
+    const { duomuSmallModel } = loadEnv(lang);
     const placeholder = lang === "en" ? "Custom provider" : "自定义提供方";
     for (const storedName of ["自定义提供方", "Custom provider", " 自定义提供方 "]) {
       const legacy = { ...provider, name: storedName };
-      const draft = collieSmallModel.makeDraftProvider(legacy);
-      const html = collieSmallModel.renderPanel({ providers: [legacy], draft });
+      const draft = duomuSmallModel.makeDraftProvider(legacy);
+      const html = duomuSmallModel.renderPanel({ providers: [legacy], draft });
       const nameInput = html.match(/<input data-sm-field="name"[^>]*>/)?.[0] || "";
       assert.equal(draft.name, "", `${lang}: ${storedName}`);
       assert.ok(nameInput.includes('value=""'), nameInput);
@@ -286,10 +286,10 @@ test("saved placeholder labels load as empty names in either language and submit
     }
   }
 
-  const { collieSmallModel } = loadEnv("zh");
+  const { duomuSmallModel } = loadEnv("zh");
   for (const realName of ["网关 A", "自定义提供方 A", "Custom provider 2"]) {
-    assert.equal(collieSmallModel.makeDraftProvider({ ...provider, name: realName }).name, realName);
-    assert.equal(collieSmallModel.providerDisplayName({ ...provider, name: realName }), realName);
+    assert.equal(duomuSmallModel.makeDraftProvider({ ...provider, name: realName }).name, realName);
+    assert.equal(duomuSmallModel.providerDisplayName({ ...provider, name: realName }), realName);
   }
 
   const t = setup({ initialProvider: { ...provider, name: "自定义提供方" } });

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get extAll() { return extAll; }, set extAll(value) { extAll = value; },
@@ -14,7 +14,7 @@ collieApp.register(function* (shared) {
     get machineParts() { return machineParts; },
     get markKey() { return markKey; },
     get loadMarks() { return loadMarks; },
-    get isCollieArchived() { return isCollieArchived; },
+    get isDuomuArchived() { return isDuomuArchived; },
     get setMark() { return setMark; },
     get sideGroups() { return sideGroups; },
     get sessionGroupTitle() { return sessionGroupTitle; },
@@ -38,18 +38,18 @@ collieApp.register(function* (shared) {
   // else `searched` (open unless told); otherwise the saved one.
   const foldOf = (fk, saved, query, searched = false) => (query ? (fk in searchFold ? searchFold[fk] : searched) : saved);
   const EXT_STATE_ZH = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
-  const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.CollieI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.CollieI18n?.t("side.running") ?? "正在运行");
+  const extStateLabel = (st) => EXT_STATE_ZH[st] ? (globalThis.DuomuI18n?.t("side.ext." + st) ?? EXT_STATE_ZH[st]) : (globalThis.DuomuI18n?.t("side.running") ?? "正在运行");
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
   // Waiting for its first message: a fresh pane in any other state was given
   // work. The hub only drops fresh once it sees that, so the row checks too.
   const FRESH_STATES = new Set(["idle", "unknown", "starting"]);
   const ENDED_RANK = 9; // ended and resting sessions sort after anything open
   const STATUS_GROUPS = [["attn", "需要你"], ["going", "进行中"], ["recent", "最近"], ["stopped", "已停止"], ["archived", "已归档"], ["term", "终端"]];
-  const groupLabel = (key, zh) => globalThis.CollieI18n?.t("side.grp." + key) ?? zh;
+  const groupLabel = (key, zh) => globalThis.DuomuI18n?.t("side.grp." + key) ?? zh;
   // Worktrees live inside their repository: list them under it.
   const WORKTREE_RE = /^(.+?)\/(?:\.worktrees|\.claude\/worktrees|\.herdr\/worktrees)\/./;
   const repoOf = (cwd) => { const p = (cwd || "").replace(/\/+$/, ""); return p.match(WORKTREE_RE)?.[1] || p; };
-  // Another app's session Collie can only read (no way to send to it). The
+  // Another app's session Duomu can only read (no way to send to it). The
   // one open now stays, so it doesn't vanish under you.
   const readOnlyHidden = (e) => !e.can_send && !shared.prefs.readOnly() && !(shared.view === "ext" && shared.extCur === e.id);
   function renderExt() { renderSessions(); }
@@ -73,7 +73,7 @@ collieApp.register(function* (shared) {
     renderSessions();
   }
   // Only Claude used the old hub archive field.
-  const isCollieArchived = ({ kind, mark }) => !!(mark?.collie_archived || (kind === "claude" && mark?.archived));
+  const isDuomuArchived = ({ kind, mark }) => !!(mark?.collie_archived || (kind === "claude" && mark?.archived));
   async function setMark(key, change) {
     marks = (await (0, shared.api)("/api/marks", { body: { key, ...change } })).marks || {};
     marksVersion++;
@@ -102,7 +102,7 @@ collieApp.register(function* (shared) {
   function sideRows() {
     const many = (shared.state.machines || []).length > 1;
     const rowAttrs = (id, m) => ` data-row="${(0, shared.esc)(id)}"${m?.unread ? " data-unread" : ""}`;
-    const unreadDot = `<span class="dot done" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.unread") ?? "未读")}"></span>`;
+    const unreadDot = `<span class="dot done" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("side.unread") ?? "未读")}"></span>`;
     const tsMs = (v) => {
       if (v == null || v === "" || v === 0) return 0;
       const n = typeof v === "number" ? v : Date.parse(v);
@@ -110,7 +110,7 @@ collieApp.register(function* (shared) {
     };
     const extPresentation = (e, m) => {
       const open = e.live && e.status === "idle";
-      const appName = e.app ? (globalThis.CollieI18n?.localizeServerText?.(e.app) ?? e.app) : "";
+      const appName = e.app ? (globalThis.DuomuI18n?.localizeServerText?.(e.app) ?? e.app) : "";
       const lastAt = tsMs(e.updated) ? e.updated : tsMs(e.started) ? e.started : 0;
       const sub = [appName || shared.KIND_LABEL[e.kind] || e.kind, many && e.machine ? (0, shared.machineName)(e.machine) : "", (e.live && !open) || !lastAt ? "" : (0, shared.ago)(lastAt)].filter(Boolean).join(" · ");
       const dot = e.live ? `<span class="dot ${(0, shared.esc)(e.status || "unknown")}" title="${(0, shared.esc)(extStateLabel(e.status))}"></span>` : m?.unread ? unreadDot : "";
@@ -119,7 +119,7 @@ collieApp.register(function* (shared) {
     const pane = (a, term) => {
       const kind = term ? "" : (0, shared.shortKind)(a.kind);
       const key = term || (0, shared.isLocalRouter)(a) ? "" : markKey(a.machine, a.kind, a.session), m = marks[key];
-      const archived = isCollieArchived({ kind, mark: m });
+      const archived = isDuomuArchived({ kind, mark: m });
       const pinned = !term && !(0, shared.isLocalRouter)(a) && isRowPinned(a.pinned, kind, "pane", "cli", m);
       // Marked unread, a resting agent reads as finished and not looked at.
       const askMuted = a.status === "blocked" && !a.quiet_ask && (!!a.ask_muted || !!shared.mutedAsksLocal?.has(a.pane_id));
@@ -135,46 +135,46 @@ collieApp.register(function* (shared) {
       // first message, so it doesn't sink among older rows. The mark is untouched.
       const fresh = !term && !!a.fresh && !pinned && !archived && !(0, shared.isLocalRouter)(a) && FRESH_STATES.has(v.status);
       const wsNum = typeof a.workspace_number === "number" && Number.isFinite(a.workspace_number) ? a.workspace_number : undefined;
-      return { id: a.pane_id, src: "pane", html, presentation, href, attrs, active, collieArchived: archived, bucket, kind, rank, t: 0,
+      return { id: a.pane_id, src: "pane", html, presentation, href, attrs, active, duomuArchived: archived, bucket, kind, rank, t: 0,
         human: +new Date(a.human_at || 0), humanAt: a.human_at || 0, startedAt: a.started_at || 0, doneSince: a.status === "done" ? (a.done_since || 0) : 0, endedAt: 0,
         rawStatus: a.status, quietAsk: !!a.quiet_ask, wsNum, machine: a.machine || "", cwd: a.cwd, workDir: a.work_dir, projectPath: a.project_path,
         key, mark: m, session: a.session || "", name: term ? "" : presentation.name, term: term ? presentation.name : "", status, surface: "cli", ws: a.workspace_id, live: true, archived: !!a.archived, scheduled: !!a.scheduled, pinned, fresh };
     };
     // Another app's session that is only open (kept alive in the background,
     // nothing running) is listed under 最近 by its time, its dot saying it is
-    // still open. Collie's own ended sessions are reached from its conversation.
+    // still open. Duomu's own ended sessions are reached from its conversation.
     const going = (e) => e.live && e.status !== "idle" && e.status !== "unknown";
     const workers = new Set(shared.sup.workers.map((w) => w.name));
-    // A worker's session is Collie's by its id: its title can change (Codex
+    // A worker's session is Duomu's by its id: its title can change (Codex
     // names threads, anyone can rename them).
     const workerSessions = new Set(shared.sup.workers.map((w) => w.session).filter(Boolean));
-    const collieRan = (h) => (0, shared.isRouterHistory)(h) || workers.has(h.name) || workerSessions.has(h.session);
+    const duomuRan = (h) => (0, shared.isRouterHistory)(h) || workers.has(h.name) || workerSessions.has(h.session);
     const rest = (r) => {
       // Marked unread, it waits under 完成未看 until opened.
       if (r.mark?.unread && r.rank >= ENDED_RANK) r.bucket = "done";
       return r;
     };
-    const collieExtSessions = typeof shared.collieExternalSessionSet === "function"
-      ? (0, shared.collieExternalSessionSet)()
+    const duomuExtSessions = typeof shared.duomuExternalSessionSet === "function"
+      ? (0, shared.duomuExternalSessionSet)()
       : workerSessions;
-    const isCollieExt = (e) => typeof shared.isCollieExternal === "function"
-      ? (0, shared.isCollieExternal)(e, collieExtSessions)
-      : (!!e.session && collieExtSessions.has(e.session));
-    const extRows = shared.ext.filter((e) => !readOnlyHidden(e) && !isCollieExt(e)).map((e) => {
+    const isDuomuExt = (e) => typeof shared.isDuomuExternal === "function"
+      ? (0, shared.isDuomuExternal)(e, duomuExtSessions)
+      : (!!e.session && duomuExtSessions.has(e.session));
+    const extRows = shared.ext.filter((e) => !readOnlyHidden(e) && !isDuomuExt(e)).map((e) => {
       const kind = (0, shared.shortKind)(e.kind), machine = e.machine || "", key = markKey(machine, e.kind, e.session), m = marks[key];
-      const archived = isCollieArchived({ kind, mark: m });
+      const archived = isDuomuArchived({ kind, mark: m });
       const pinned = isRowPinned(e.pinned, kind, "ext", e.surface, m);
       const presentation = extPresentation(e, m);
       const active = (shared.view === "ext" && shared.extCur === e.id) || (!shared.view && shared.lastSideRow === e.id);
       const href = "#/x/" + encodeURIComponent(e.id), attrs = rowAttrs(e.id, m);
       const html = (0, shared.sideSessionHTML)(presentation, { id: e.id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "ext", mark: m }) });
-      return rest({ id: e.id, src: "ext", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
+      return rest({ id: e.id, src: "ext", html, presentation, href, attrs, active, duomuArchived: archived, kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
         t: tsMs(e.updated) || tsMs(e.started) || 0, human: tsMs(e.human_at) || tsMs(e.started) || 0, humanAt: e.human_at || 0, startedAt: e.started || e.started_at || 0, doneSince: 0, endedAt: e.ended_at || 0,
         rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, workDir: e.work_dir, projectDir: e.project_dir, projectPath: e.project_path, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
     });
-    const histRows = shared.hist.filter((h) => !collieRan(h)).map((h) => {
+    const histRows = shared.hist.filter((h) => !duomuRan(h)).map((h) => {
       const kind = (0, shared.shortKind)(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
-      const archived = isCollieArchived({ kind, mark: m });
+      const archived = isDuomuArchived({ kind, mark: m });
       const pinned = isRowPinned(h.pinned, kind, "hist", "cli", m);
       const id = "h:" + h.id;
       const sub = [shared.KIND_LABEL[h.kind] || h.kind, many ? (0, shared.machineName)(h.machine) : "", (0, shared.ago)(h.ended)].filter(Boolean).join(" · ");
@@ -182,7 +182,7 @@ collieApp.register(function* (shared) {
       const active = (shared.view === "ext" && shared.extCur === id) || (!shared.view && shared.lastSideRow === id);
       const href = "#/h/" + encodeURIComponent(h.id), attrs = rowAttrs(id, m);
       const html = (0, shared.sideSessionHTML)(presentation, { id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "hist", mark: m }) });
-      return rest({ id, src: "hist", html, presentation, href, attrs, active, collieArchived: archived, kind, bucket: "recent", rank: ENDED_RANK, t: new Date(h.ended),
+      return rest({ id, src: "hist", html, presentation, href, attrs, active, duomuArchived: archived, kind, bucket: "recent", rank: ENDED_RANK, t: new Date(h.ended),
         human: +new Date(h.human_at || h.ended), humanAt: h.human_at || 0, startedAt: h.started_at || h.worker_created_at || 0, doneSince: 0, endedAt: h.ended || h.ended_at || 0,
         rawStatus: "ended", quietAsk: false, machine, cwd: h.cwd, workDir: h.work_dir, projectPath: h.project_path,
         key, mark: m, session: h.session || "", name: presentation.name, surface: "cli", live: false, scheduled: !!h.scheduled, pinned });
@@ -302,9 +302,9 @@ collieApp.register(function* (shared) {
   function larkEndedPresentation(w, baseGlyph, { withFade = true } = {}) {
     const failed = w.status === "failed" || w.status === "error";
     const stateText = failed
-      ? (globalThis.CollieI18n?.t("side.lark.failed") ?? "已失败")
-      : (globalThis.CollieI18n?.t("side.lark.done") ?? "已完成");
-    const fade = globalThis.CollieI18n?.t("side.lark.fading") ?? "即将自动移出";
+      ? (globalThis.DuomuI18n?.t("side.lark.failed") ?? "已失败")
+      : (globalThis.DuomuI18n?.t("side.lark.done") ?? "已完成");
+    const fade = globalThis.DuomuI18n?.t("side.lark.fading") ?? "即将自动移出";
     const title = w.title || w.name;
     const sub = [w.conv_name, stateText, (0, shared.ago)(w.ended_at), withFade ? fade : ""]
       .filter(Boolean).join(" · ");
@@ -353,7 +353,7 @@ collieApp.register(function* (shared) {
     if (!w || !w.session) return false;
     const key = markKey(w.machine, w.kind, w.session);
     if (!key) return false;
-    return isCollieArchived({ kind: (0, shared.shortKind)(w.kind), mark: marks[key] });
+    return isDuomuArchived({ kind: (0, shared.shortKind)(w.kind), mark: marks[key] });
   }
   // A live Feishu task reads "source conversation · state · sent N ago".
   const larkLiveSub = (w) => [w.conv_name, extStateLabel(w.status), (0, shared.ago)(w.created_at)].filter(Boolean).join(" · ");
@@ -376,7 +376,7 @@ collieApp.register(function* (shared) {
         };
     const attrs = ` data-row="${(0, shared.esc)(id)}"`;
     const mark = marks[key] || {};
-    const archived = isCollieArchived({ kind: (0, shared.shortKind)(w.kind), mark });
+    const archived = isDuomuArchived({ kind: (0, shared.shortKind)(w.kind), mark });
     const row = { id, src: "lark-pinned", presentation, href, attrs, active: false,
       bucket: "pinned", kind: (0, shared.shortKind)(w.kind),
       rank: w.ended ? ENDED_RANK : (RANK[w.status] ?? 3),
@@ -427,13 +427,13 @@ collieApp.register(function* (shared) {
     const down = larkConnectionDown();
     const logo = larkFolderLogoHTML();
     const conn = down
-      ? `<span class="lark-conn-label">${(0, shared.esc)(globalThis.CollieI18n?.t("side.lark.reconnecting") ?? "正在重连")}</span><span class="dot lark-conn-down" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.lark.reconnectTip") ?? "飞书实时连接中断，正在重连；重放消息按 ID 去重，不会重复派单")}"></span>`
+      ? `<span class="lark-conn-label">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.lark.reconnecting") ?? "正在重连")}</span><span class="dot lark-conn-down" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("side.lark.reconnectTip") ?? "飞书实时连接中断，正在重连；重放消息按 ID 去重，不会重复派单")}"></span>`
       : "";
     const fk = shared.LARK_TASK_FOLD_KEY;
     // While searching, a folder with a match is forced open and the stored fold
     // is ignored, matching project folder behavior.
     const folded = foldOf(fk, fk in sideFold ? sideFold[fk] : false, query);
-    const title = globalThis.CollieI18n?.t("side.lark.folder") ?? "飞书消息任务";
+    const title = globalThis.DuomuI18n?.t("side.lark.folder") ?? "飞书消息任务";
     return {
       key: "lark-tasks", lark: true, label: title, rows, folded,
       html: `<details class="group proj lark-task-fold" data-fold="${(0, shared.esc)(fk)}" data-dflt="0" ${folded ? "" : "open"}>
@@ -454,11 +454,11 @@ collieApp.register(function* (shared) {
   }
   // The connector logo is served straight by the hub (and from ext-icons/ in
   // the static demo), so the folder can render it before the lazily-loaded
-  // 接入 data has taught collieExt its icon cache.
+  // 接入 data has taught duomuExt its icon cache.
   function larkFolderLogoHTML() {
-    const cached = window.collieExt?.logo?.("larkx");
+    const cached = window.duomuExt?.logo?.("larkx");
     if (cached) return cached;
-    const src = window.__collieDemo ? "ext-icons/larkx.png" : "/api/ext/larkx/icon";
+    const src = window.__duomuDemo ? "ext-icons/larkx.png" : "/api/ext/larkx/icon";
     return `<img class="src-logo" src="${(0, shared.esc)(src)}" alt="">`;
   }
 
@@ -482,10 +482,10 @@ collieApp.register(function* (shared) {
     const subKind = inMergedStatus ? (0, shared.statusSubKind)(row) : "";
     const statusUnread = inMergedStatus && subKind === "unread";
     const presentation = statusUnread && row.src === "ext"
-      ? { ...row.presentation, dot: `<span class="dot done" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.unread") ?? "未读")}"></span>` }
+      ? { ...row.presentation, dot: `<span class="dot done" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("side.unread") ?? "未读")}"></span>` }
       : row.presentation;
     const html = (0, shared.sideSessionHTML)(presentation, {
-      id: row.id, key: row.key, pinned: row.pinned, archived: row.collieArchived ?? row.archived, tree,
+      id: row.id, key: row.key, pinned: row.pinned, archived: row.duomuArchived ?? row.archived, tree,
       href: row.href || "#/p/" + encodeURIComponent(row.id),
       attrs: row.attrs || ` data-row="${(0, shared.esc)(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
       active: row.active ?? (shared.view === "pane" && shared.current === row.id),
@@ -528,7 +528,7 @@ collieApp.register(function* (shared) {
       row.html = renderSideRowHTML(row, {
         inMergedStatus: inMerged(row),
         tree: {
-          toggle: `<button type="button" class="icon-btn leader-tree-toggle" data-leader-tree="${id}" aria-controls="${tree}" aria-expanded="${!collapsed}" aria-label="${shared.esc(collapsed ? (globalThis.CollieI18n?.t("side.expandChildren") ?? "展开子会话") : (globalThis.CollieI18n?.t("side.collapseChildren") ?? "收起子会话"))}">${shared.ico("chevron-right")}</button>`,
+          toggle: `<button type="button" class="icon-btn leader-tree-toggle" data-leader-tree="${id}" aria-controls="${tree}" aria-expanded="${!collapsed}" aria-label="${shared.esc(collapsed ? (globalThis.DuomuI18n?.t("side.expandChildren") ?? "展开子会话") : (globalThis.DuomuI18n?.t("side.collapseChildren") ?? "收起子会话"))}">${shared.ico("chevron-right")}</button>`,
           list: `<ul class="list leader-tree" id="${tree}"${collapsed ? " hidden" : ""}>${childHTML}</ul>`,
         },
       });
@@ -560,7 +560,7 @@ collieApp.register(function* (shared) {
     shared.$(`[data-leader-tree="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
   });
   function renderSessions() {
-    const all = (0, shared.withOfflineCache)(sideRows().filter((r) => !isCollieArchived(r)), renderSideRowHTML);
+    const all = (0, shared.withOfflineCache)(sideRows().filter((r) => !isDuomuArchived(r)), renderSideRowHTML);
     lastRows = all;
     readOnOpen(all);
     sideByRow = new Map(all.filter((r) => r.kind || r.term).map((r) => [r.id, r]));
@@ -668,7 +668,7 @@ collieApp.register(function* (shared) {
       const k = (0, shared.shortKind)(w.kind);
       nKind[k] = (nKind[k] || 0) + 1;
     }
-    const viewList = [["all", globalThis.CollieI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.CollieI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => {
+    const viewList = [["all", globalThis.DuomuI18n?.t("side.viewAll") ?? "全部"], ["status", globalThis.DuomuI18n?.t("side.viewStatus") ?? "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => {
       const isHub = hubIds.has(id);
       // Every hub chip reads "hub"; its real machine name survives on hover
       // and for assistive tech, so two hubs in one row stay distinguishable.
@@ -679,12 +679,12 @@ collieApp.register(function* (shared) {
       `<button type="button" data-view="${(0, shared.esc)(v)}" class="${[v === sideView ? "on" : "", color && up ? "vm" : ""].filter(Boolean).join(" ")}"${color && up ? ` style="--mc: ${color}"` : ""}${title ? ` title="${(0, shared.esc)(title)}" aria-label="${(0, shared.esc)(title)}"` : ""}>${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
     const kinds = shared.SIDE_KINDS.filter(([v]) => nKind[v] || v === sideKind);
     const chipsHTML = kinds.length < 2 && !sideKind ? "" : kinds.map(([v, label]) => {
-      const text = v === "term" ? (globalThis.CollieI18n?.t("launch.shell") ?? label) : label;
+      const text = v === "term" ? (globalThis.DuomuI18n?.t("launch.shell") ?? label) : label;
       const mark = (0, shared.sessionGlyph)(v === "term" ? "shell" : v);
       return `<button type="button" data-kind="${v}" class="${v === sideKind ? "on" : ""}" title="${(0, shared.esc)(text)}" aria-label="${(0, shared.esc)(`${text} ${nKind[v] || 0}`)}"><span class="kmark" aria-hidden="true">${mark}</span><span class="k">${nKind[v] || 0}</span></button>`;
     }).join("");
 
-    const tSide = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
+    const tSide = (key, zh, vars) => globalThis.DuomuI18n?.t(key, vars, zh) ?? zh;
     const projectCtx = { query, rows, sideFold, foldOf, endedRank: ENDED_RANK, extAll, recentN: shared.RECENT_N };
     const projectGroupHTML = (g) => (0, shared.renderProjectGroup)(g, projectCtx);
     const groupHTML = (g) => {
@@ -705,14 +705,14 @@ collieApp.register(function* (shared) {
       const busy = !mergedStatus && g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
       // A pinned project counts as one entry in 置顶, however many sessions it holds.
       const pinnedProjects = g.projects || [];
-      const count = g.count ?? (busy ? (globalThis.CollieI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.length || "");
+      const count = g.count ?? (busy ? (globalThis.DuomuI18n?.t("side.busyCount", { n: busy }) ?? `${busy} 个在跑`) : g.rows.length + pinnedProjects.length || "");
       const titleGroup = g.key === "pinned" ? { ...g, countHTML: (0, shared.pinnedCountHTML)(g.rows, pinnedProjects.length) } : g;
       const archived = g.key === "archived";
       const archiveAction = archived && (g.total || count)
-        ? `<button type="button" class="archive-delete-action" data-archive-delete>${(0, shared.esc)(globalThis.CollieI18n?.t("side.deleteAllArchived") ?? "删除全部归档")}</button>` : "";
+        ? `<button type="button" class="archive-delete-action" data-archive-delete>${(0, shared.esc)(globalThis.DuomuI18n?.t("side.deleteAllArchived") ?? "删除全部归档")}</button>` : "";
       const empty = g.key === "going" && !g.rows.length
-        ? `<li class="empty-hint">${(0, shared.esc)(globalThis.CollieI18n?.t("side.emptyGoing") ?? "没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。")}</li>`
-        : archived && !archiveAction && cold.kind === sideKind ? `<li class="empty-hint">${(0, shared.esc)(globalThis.CollieI18n?.t("side.emptyArchived") ?? "暂无已归档的会话")}</li>` : "";
+        ? `<li class="empty-hint">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.emptyGoing") ?? "没有在跑的会话。点右上角 + 新建，或让 Duomu 派一个。")}</li>`
+        : archived && !archiveAction && cold.kind === sideKind ? `<li class="empty-hint">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.emptyArchived") ?? "暂无已归档的会话")}</li>` : "";
       let visibleRows;
       if (mergedStatus) {
         const keepEnded = new Set(shown);
@@ -727,18 +727,18 @@ collieApp.register(function* (shared) {
           const curSub = (0, shared.statusSubKind)(r);
           if (curSub !== prevSub) {
             if (curSub === "running") {
-              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.CollieI18n?.t("side.running") ?? "正在运行")}</li>`;
+              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.running") ?? "正在运行")}</li>`;
             } else if (curSub === "idle") {
-              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.CollieI18n?.t("side.grp.idle") ?? "空闲")}</li>`;
+              sep = `<li class="status-sublabel" role="presentation">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.grp.idle") ?? "空闲")}</li>`;
             }
           }
         }
         return sep + (mergedStatus && !r._leaderRendered ? renderSideRowHTML(r, { inMergedStatus: true }) : r.html);
       }).join("");
       const listHTML = `${rowsHTML}${empty}${cold ? (cold.kind === sideKind && cold.next
-          ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.CollieI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
+          ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">${(0, shared.esc)(globalThis.DuomuI18n?.t("side.loadMore") ?? "加载更多")}</button></li>` : "")
           : g.key !== "pinned" && ended.length > shared.RECENT_N ?
-           `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.CollieI18n?.t("side.showLess") ?? "收起") : (globalThis.CollieI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : ""}`;
+           `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起") : (globalThis.DuomuI18n?.t("side.moreCount", { n: ended.length - shared.RECENT_N }) ?? `还有 ${ended.length - shared.RECENT_N} 个`))}</button></li>` : ""}`;
       // 置顶 holding only projects has no list of its own to leave a gap.
       const list = listHTML || !pinnedProjects.length ? `<ul class="list ${g.key === "attn" ? "attn" : ""}">${listHTML}</ul>` : "";
       return `<details class="group${pinnedProjects.length ? " has-projects" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
@@ -773,10 +773,10 @@ collieApp.register(function* (shared) {
     const groupsHTML = labelLeaderSessions(groups, regularRows, sideView).map(groupHTML).join("");
     const emptyText = query
       ? tSide("side.searchEmpty", `未找到匹配「${query}」的项目或会话。`, { q: query })
-      : sideKind === "term" ? (globalThis.CollieI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
-      : sideKind ? (globalThis.CollieI18n?.t("side.emptyKind") ?? "没有这个 agent 的会话。")
-      : on !== null ? (globalThis.CollieI18n?.t("side.emptyMachine") ?? "这台电脑上没有会话。")
-      : (globalThis.CollieI18n?.t("side.emptyAll") ?? "没有会话。点右上角 + 新建，或让 Collie 派一个。");
+      : sideKind === "term" ? (globalThis.DuomuI18n?.t("side.emptyTerm") ?? "没有开着的终端。")
+      : sideKind ? (globalThis.DuomuI18n?.t("side.emptyKind") ?? "没有这个 agent 的会话。")
+      : on !== null ? (globalThis.DuomuI18n?.t("side.emptyMachine") ?? "这台电脑上没有会话。")
+      : (globalThis.DuomuI18n?.t("side.emptyAll") ?? "没有会话。点右上角 + 新建，或让 Duomu 派一个。");
     const html = groupsHTML || `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>`;
     const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
     const searchInput = (0, shared.$)("#side-search-input"), searchClear = (0, shared.$)("#side-search-clear");
@@ -803,12 +803,12 @@ collieApp.register(function* (shared) {
     }
     if (box._html !== html) box.innerHTML = box._html = html;
     if (views._html !== viewHTML) {
-      const restore = globalThis.collieViewState?.captureViewState(views, { focusAttrs: ["data-view"] });
+      const restore = globalThis.duomuViewState?.captureViewState(views, { focusAttrs: ["data-view"] });
       views.innerHTML = views._html = viewHTML;
       restore?.();
     }
     if (bar._html !== chipsHTML) {
-      const restore = globalThis.collieViewState?.captureViewState(bar, { focusAttrs: ["data-kind"] });
+      const restore = globalThis.duomuViewState?.captureViewState(bar, { focusAttrs: ["data-kind"] });
       bar.innerHTML = bar._html = chipsHTML;
       restore?.();
     }

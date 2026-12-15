@@ -99,7 +99,7 @@ async function desktopFlow(browser) {
     assert.equal(await page.locator("#feedback-anchor").isVisible(), false);
     await page.locator("#feedback-close").click();
 
-    await page.locator('[data-menu="collie-menu"]').click();
+    await page.locator('[data-menu="duomu-menu"]').click();
     const menuLayout = await page.locator("#feedback-menu").evaluate((button) => {
       const style = getComputedStyle(button);
       const icon = button.querySelector("svg").getBoundingClientRect();
@@ -109,7 +109,7 @@ async function desktopFlow(browser) {
     await page.screenshot({ path: path.join(shots, "after-menu-desktop.png"), fullPage: true });
     await page.locator("#feedback-menu").click();
     await page.waitForSelector("#feedback-dialog[open]");
-    assert.equal(await page.locator("#collie-menu").isVisible(), false);
+    assert.equal(await page.locator("#duomu-menu").isVisible(), false);
     await page.locator("#feedback-close").click();
 
     const message = page.locator("#super-thread .msg.assistant").filter({ has: page.locator("[data-feedback-entry]") }).first();
@@ -139,7 +139,7 @@ async function desktopFlow(browser) {
     await checkInvalidImageToast(page);
     await page.locator("#feedback-file").setInputFiles({ name: "feedback.png", mimeType: "image/png", buffer: screenshot });
     await checkScreenshotPreview(page);
-    await page.evaluate(() => collieFeedbackDiagnostics.recordAPI("/api/example?token=automatic-secret", "GET", 500, 12));
+    await page.evaluate(() => duomuFeedbackDiagnostics.recordAPI("/api/example?token=automatic-secret", "GET", 500, 12));
     await checkOverflow(page);
     await page.screenshot({ path: path.join(shots, "after-dialog-desktop.png"), fullPage: true });
     await page.evaluate(() => { window.__feedbackFailOnce = true; });
@@ -176,7 +176,7 @@ async function desktopFlow(browser) {
     await checkOverflow(page);
     await page.screenshot({ path: path.join(shots, "after-result-desktop.png"), fullPage: true });
     await no.click();
-    await page.waitForFunction(() => window.__collieDemoFeedback && document.querySelector("#super-thread")?.textContent.includes("不提交"));
+    await page.waitForFunction(() => window.__duomuDemoFeedback && document.querySelector("#super-thread")?.textContent.includes("不提交"));
     const answer = (await page.evaluate(() => window.__feedbackRequests)).filter((r) => r.path === "/api/super/say").map((r) => JSON.parse(r.body)).find((body) => body.text === "不提交");
     assert.equal(answer.pick, true);
     await openSideFeedback(page);

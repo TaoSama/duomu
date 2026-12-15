@@ -111,5 +111,5 @@ select.picked { display: none; }
 .detail:not(.chat-mode) .cbar { padding: 0 5px 0 0; }
 .detail:not(.chat-mode) .cbar .spacer { display: none; }
 
-/* Collie's context gauge in its header */
+/* Duomu's context gauge in its header */
 #router-ctx.warn, #d-ctx.warn { color: var(--attn); }

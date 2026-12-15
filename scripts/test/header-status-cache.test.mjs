@@ -95,7 +95,7 @@ function loadHeaderStatusModule({
 
   const registeredFns = [];
   const sandbox = {
-    collieApp: {
+    duomuApp: {
       register(fn) {
         registeredFns.push(fn);
       },
@@ -121,8 +121,8 @@ function loadHeaderStatusModule({
   };
   sandbox.globalThis = sandbox;
   vm.runInNewContext(rendererSrc, sandbox);
-  const realRender = sandbox.window.collieHeaderStatus.render;
-  sandbox.window.collieHeaderStatus = {
+  const realRender = sandbox.window.duomuHeaderStatus.render;
+  sandbox.window.duomuHeaderStatus = {
     render(slots, opts) {
       renderCount++;
       lastRenderedHTML = realRender(slots, opts);
@@ -336,7 +336,7 @@ test("i18n localizes all cache, parse-error, and node-failure details in English
   ctx.globalThis = ctx;
   vm.runInNewContext(i18nCore, ctx);
   vm.runInNewContext(i18nServer, ctx);
-  const lq = ctx.CollieI18n.localizeQuotaText;
+  const lq = ctx.DuomuI18n.localizeQuotaText;
 
   const cases = [
     ["缓存", "Cached"],

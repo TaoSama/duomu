@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get noteScreenActivity() { return noteScreenActivity; },
@@ -146,7 +146,7 @@ collieApp.register(function* (shared) {
       if (was && !shared.screenWheel) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; (0, shared.hideJump)(); });
       else if (shared.screenWheel) requestAnimationFrame(() => { if (el.scrollHeight <= el.clientHeight + 2) el.scrollTop = 0; (0, shared.updateScreenScrollbar)(); });
     }
-    (0, shared.$)("#term-fit").textContent = overview ? (globalThis.CollieI18n?.t("pane.termZoom") ?? "放大") : (globalThis.CollieI18n?.t("pane.termFit") ?? "全览");
+    (0, shared.$)("#term-fit").textContent = overview ? (globalThis.DuomuI18n?.t("pane.termZoom") ?? "放大") : (globalThis.DuomuI18n?.t("pane.termFit") ?? "全览");
     (0, shared.$)("#term-fit").hidden = !shared.narrowScreen.matches || fitW >= 11;
   }
   addEventListener("resize", () => { if ((0, shared.curMode)() === "screen") { fitTerm(); scheduleScreenResize(); } });
@@ -160,7 +160,7 @@ collieApp.register(function* (shared) {
 
   const PANE_RETRY_START_MS = 1000, PANE_RETRY_MAX_MS = 5000;
   function setPaneRetry(retrying) {
-    const status = (0, shared.$)("#pane-reconnect"), label = retrying ? (globalThis.CollieI18n?.t("pane.reconnecting") ?? "重连中") : "";
+    const status = (0, shared.$)("#pane-reconnect"), label = retrying ? (globalThis.DuomuI18n?.t("pane.reconnecting") ?? "重连中") : "";
     if (status.textContent !== label) status.textContent = label;
   }
   function openPaneStream(source, bind) {
@@ -244,7 +244,7 @@ collieApp.register(function* (shared) {
         const retry = document.createElement("button");
         retry.type = "button";
         retry.className = "btn small";
-        retry.textContent = globalThis.CollieI18n?.t("pane.reloadTerm") ?? "重新加载终端";
+        retry.textContent = globalThis.DuomuI18n?.t("pane.reloadTerm") ?? "重新加载终端";
         retry.onclick = () => {
           retry.remove();
           termRetryButton = null;
@@ -288,7 +288,7 @@ collieApp.register(function* (shared) {
     if (typeof restoreScreenSize === "function") restoreScreenSize(false, true);
     shared.stream?.close(); shared.stream = null; setPaneRetry(false); shared.term?.blur();
     (0, shared.resetEarlier)((0, shared.$)("#thread"), null);
-    window.colliePaneStartup?.reset((0, shared.$)("#thread"));
+    window.duomuPaneStartup?.reset((0, shared.$)("#thread"));
     if (typeof shared.cancelScreenScrollTimers === "function") (0, shared.cancelScreenScrollTimers)();
     shared.wheelOut.drop();
     // Leaving the screen: an agent scrolled up from here goes back to the
@@ -306,12 +306,12 @@ collieApp.register(function* (shared) {
     const body = wait ? { text, wait, diff: true, base_seq: seq, expect } : { text, expect };
     const { frame } = await (0, shared.postPane)(pane, "text", body, { timeoutMs: 4000 });
     if (frame && es === shared.stream?.es && base === shared.sseScreenLines && (frame.base_seq ?? seq) === seq) {
-      return { ...frame, lines: window.collieScreenCache.applyFramePatch(base, frame) };
+      return { ...frame, lines: window.duomuScreenCache.applyFramePatch(base, frame) };
     }
   }
 
   function drawScreen(f, restore = null) {
-    shared.sseScreenLines = window.collieScreenCache.applyFramePatch(shared.sseScreenLines, f);
+    shared.sseScreenLines = window.duomuScreenCache.applyFramePatch(shared.sseScreenLines, f);
     shared.lastSseSeq = f.seq || 0;
     const frame = { ...f, lines: shared.sseScreenLines };
     paintScreenFrame(frame, restore);
@@ -377,7 +377,7 @@ collieApp.register(function* (shared) {
           shared.homeFollowupBusy = true;
           const pane = shared.current;
           const pages = Math.min(12, Math.max(2, Math.ceil((ing.belowLines || 80) / Math.max(10, paneRows - 8))));
-          postScreenText(pane, window.collieWheel.PAGE_DOWN.repeat(pages))
+          postScreenText(pane, window.duomuWheel.PAGE_DOWN.repeat(pages))
             .then((frame) => {
               shared.homeFollowupBusy = false;
               if (pane !== shared.current || (0, shared.curMode)() !== "screen") return;
@@ -388,7 +388,7 @@ collieApp.register(function* (shared) {
       }
     } else if (lines.length > 0) {
       lines = lines.slice();
-      lines[0] = window.collieScreenCache.polishClaudeRow0(lines[0], shared.screenKind);
+      lines[0] = window.duomuScreenCache.polishClaudeRow0(lines[0], shared.screenKind);
     }
     const painted = (0, shared.paintScreenLines)(lines, cols, paneRows, cursor, { stick, savedTop, perf });
     if (painted && perf && shared.pendingScrollPerf && shared.pendingScrollPerf.t0 === perf.t0) {

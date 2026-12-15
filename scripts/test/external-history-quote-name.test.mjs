@@ -23,7 +23,7 @@ function fixture({ historyEntry, histName } = {}) {
   const context = vm.createContext({
     document: { addEventListener() {} }, window: { addEventListener() {} }, location,
     setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {},
-    collieApp: { register(fn) {
+    duomuApp: { register(fn) {
       const module = fn(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
       module.next();
@@ -35,7 +35,7 @@ function fixture({ historyEntry, histName } = {}) {
 
 test("a missing history record names a generic source without leaking the h: route id", () => {
   const f = fixture({ historyEntry: () => undefined });
-  f.shared.quoteSelectionToCollie("边界用例");
+  f.shared.quoteSelectionToDuomu("边界用例");
   const who = f.reply().who;
   assert.match(who, /外部会话/);
   assert.doesNotMatch(who, /h1|h:|h h1/);
@@ -49,7 +49,7 @@ test("a present history record prefers the canonical histName over the ext name"
     historyEntry: (id) => (id === "h1" ? record : undefined),
     histName: (h) => h.name, // manual name wins while title is empty
   });
-  f.shared.quoteSelectionToCollie("片段");
+  f.shared.quoteSelectionToDuomu("片段");
   const who = f.reply().who;
   assert.match(who, /人工命名的会话/);
   assert.doesNotMatch(who, /shop-api|codex|h1/);
@@ -61,7 +61,7 @@ test("a titled history record quotes under its real title", () => {
     historyEntry: (id) => (id === "h1" ? record : undefined),
     histName: (h) => h.title,
   });
-  f.shared.quoteSelectionToCollie("补齐");
+  f.shared.quoteSelectionToDuomu("补齐");
   assert.match(f.reply().who, /补齐订单分页回归用例/);
   assert.doesNotMatch(f.reply().who, /h1|h:/);
 });

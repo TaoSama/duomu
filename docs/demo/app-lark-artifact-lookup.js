@@ -8,7 +8,7 @@
  * app-lark-artifact-core.js; installs createLookup on that namespace. */
 (() => {
   "use strict";
-  const C = globalThis.collieLarkCore;
+  const C = globalThis.duomuLarkCore;
   if (!C) return;
 
   const ENDPOINT = "/api/super/lark-artifact/lookup";

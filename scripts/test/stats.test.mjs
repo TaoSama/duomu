@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/stats.js", import.meta.url), "utf8"), ctx);
-const stats = ctx.window.collieStats;
+const stats = ctx.window.duomuStats;
 
 function sampleToday(overrides = {}) {
   const todayHours = Array.from({ length: 24 }, (_, h) => (h <= 14 ? (h + 1) * 2_000_000 : 0));
@@ -256,8 +256,8 @@ test("bindStatsContainer is idempotent across repeated polls so desktop heatmap 
     },
   };
   const appCtx = {
-    window: { collieStats: stats },
-    collieApp: {
+    window: { duomuStats: stats },
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         api = it.next().value;
@@ -459,8 +459,8 @@ test("bindStatsContainer toggles Top 5 expand/collapse independently per project
     },
   };
   const appCtx = {
-    window: { collieStats: stats },
-    collieApp: {
+    window: { duomuStats: stats },
+    duomuApp: {
       register(gen) {
         const it = gen(shared);
         api = it.next().value;

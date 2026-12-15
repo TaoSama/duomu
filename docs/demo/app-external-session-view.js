@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openExt() { return openExt; },
@@ -34,13 +34,13 @@ collieApp.register(function* (shared) {
         const structured = JSON.parse(ev.data).structured;
         if ((missing && structured) || !shared.ext.some((e) => e.id === id)) (0, shared.loadExternal)();
         missing = !structured;
-        if (missing && !el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.CollieI18n?.t("ext.noTranscript") ?? "还没有找到这个会话的记录。"}</div>`;
+        if (missing && !el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.DuomuI18n?.t("ext.noTranscript") ?? "还没有找到这个会话的记录。"}</div>`;
       });
       const show = (msgs, sourceUpdated = "") => {
         (0, shared.keepThread)("x:" + id, msgs);
         if (!active()) return;
         if (sourceUpdated) el._sourceUpdated = sourceUpdated;
-        (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, globalThis.CollieI18n?.t("ext.noMessages") ?? "这个会话还没有消息。");
+        (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, globalThis.DuomuI18n?.t("ext.noMessages") ?? "这个会话还没有消息。");
         (0, shared.extWorking)();
         if (typeof shared.revealExternalResultInThread === "function") (0, shared.revealExternalResultInThread)(id, el);
       };
@@ -78,7 +78,7 @@ collieApp.register(function* (shared) {
       es.onerror = () => {
         if (es.readyState !== EventSource.CLOSED || !active()) return;
         if (++tries > 20) { (0, shared.renderExtHead)(true); return; }
-        if (!el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.CollieI18n?.t("ext.retrying") ?? "连不上那台电脑，正在重试…"}</div>`;
+        if (!el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.DuomuI18n?.t("ext.retrying") ?? "连不上那台电脑，正在重试…"}</div>`;
         setTimeout(() => { if (active()) connect(); }, Math.min(1000 * tries, 5000));
       };
     };
@@ -88,14 +88,14 @@ collieApp.register(function* (shared) {
     const e = shared.ext.find((x) => x.id === shared.extCur);
     if (!e) return;
     const b = (0, shared.$)("#x-stop");
-    b.disabled = true; b.textContent = globalThis.CollieI18n?.t("ext.stopping") ?? "停止中…";
+    b.disabled = true; b.textContent = globalThis.DuomuI18n?.t("ext.stopping") ?? "停止中…";
     try {
       await (0, shared.api)(`/api/external/${encodeURIComponent(e.id)}/stop`, { body: {} });
-      (0, shared.toast)(globalThis.CollieI18n?.t("ext.stopped") ?? "已停止");
+      (0, shared.toast)(globalThis.DuomuI18n?.t("ext.stopped") ?? "已停止");
       (0, shared.loadExternal)();
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
-      b.disabled = false; b.textContent = globalThis.CollieI18n?.t("ext.stop") ?? "停止";
+      b.disabled = false; b.textContent = globalThis.DuomuI18n?.t("ext.stop") ?? "停止";
     }
   });
   (0, shared.$)("#x-takeover").addEventListener("click", async () => {
@@ -105,24 +105,24 @@ collieApp.register(function* (shared) {
     }
     const e = shared.ext.find((x) => x.id === shared.extCur);
     if (!e) return;
-    const app = e.app || (globalThis.CollieI18n?.t("ext.otherTerm") ?? "另一个终端");
-    const kind = shared.KIND_LABEL[e.kind] || e.kind, via = e.alias ? (globalThis.CollieI18n?.t("ext.viaAlias", { alias: e.alias }) ?? `用 alias ${e.alias} `) : "";
+    const app = e.app || (globalThis.DuomuI18n?.t("ext.otherTerm") ?? "另一个终端");
+    const kind = shared.KIND_LABEL[e.kind] || e.kind, via = e.alias ? (globalThis.DuomuI18n?.t("ext.viaAlias", { alias: e.alias }) ?? `用 alias ${e.alias} `) : "";
     const body = {};
     if (e.live) {
       // Started through one of several aliases that fit it equally: which one.
       const pick = e.alias_choices?.length > 1;
-      const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
-      const text = (globalThis.CollieI18n?.t("ext.takeoverPrompt", { app, kind, via: pick ? "" : via }) ?? `会先结束 ${app} 里的这个 ${kind} 进程（相当于按 Ctrl-C），然后在 herdr 里${pick ? "" : via}用同一个会话继续。${app} 那边会回到命令行。`)
-        + (pick ? (globalThis.CollieI18n?.t("ext.takeoverAliasPick", { choices: e.alias_choices.join(sep), kind: e.kind }) ?? `\n\n它可能是用 ${e.alias_choices.join("、")} 中的一个 alias 启动的，填要用的那个（留空就直接用 ${e.kind}）：`) : "");
-      const ok = await (0, shared.ask)({ title: globalThis.CollieI18n?.t("ext.takeoverTitle", { name: (0, shared.extName)(e) }) ?? `接管「${(0, shared.extName)(e)}」？`, ok: globalThis.CollieI18n?.t("ext.takeoverOk") ?? "接管", text, value: pick ? e.alias : undefined });
+      const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
+      const text = (globalThis.DuomuI18n?.t("ext.takeoverPrompt", { app, kind, via: pick ? "" : via }) ?? `会先结束 ${app} 里的这个 ${kind} 进程（相当于按 Ctrl-C），然后在 herdr 里${pick ? "" : via}用同一个会话继续。${app} 那边会回到命令行。`)
+        + (pick ? (globalThis.DuomuI18n?.t("ext.takeoverAliasPick", { choices: e.alias_choices.join(sep), kind: e.kind }) ?? `\n\n它可能是用 ${e.alias_choices.join("、")} 中的一个 alias 启动的，填要用的那个（留空就直接用 ${e.kind}）：`) : "");
+      const ok = await (0, shared.ask)({ title: globalThis.DuomuI18n?.t("ext.takeoverTitle", { name: (0, shared.extName)(e) }) ?? `接管「${(0, shared.extName)(e)}」？`, ok: globalThis.DuomuI18n?.t("ext.takeoverOk") ?? "接管", text, value: pick ? e.alias : undefined });
       if (ok === null) return;
       if (pick) body.alias = ok.trim();
     }
     const b = (0, shared.$)("#x-takeover");
-    b.disabled = true; b.textContent = globalThis.CollieI18n?.t("ext.takingOver") ?? "接管中…";
+    b.disabled = true; b.textContent = globalThis.DuomuI18n?.t("ext.takingOver") ?? "接管中…";
     try {
       const r = await (0, shared.api)(`/api/external/${encodeURIComponent(e.id)}/takeover`, { body });
-      (0, shared.toast)(r.alias ? (globalThis.CollieI18n?.t("ext.tookOverAlias", { alias: r.alias }) ?? `已在 herdr 里用 ${r.alias} 接管`) : (globalThis.CollieI18n?.t("ext.tookOver") ?? "已在 herdr 里接管"));
+      (0, shared.toast)(r.alias ? (globalThis.DuomuI18n?.t("ext.tookOverAlias", { alias: r.alias }) ?? `已在 herdr 里用 ${r.alias} 接管`) : (globalThis.DuomuI18n?.t("ext.tookOver") ?? "已在 herdr 里接管"));
       shared.ext = shared.ext.filter((x) => x.id !== e.id);
       (0, shared.renderExt)();
       (0, shared.replaceHash)("#/p/" + encodeURIComponent(r.pane_id));
@@ -130,7 +130,7 @@ collieApp.register(function* (shared) {
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
       b.disabled = false;
-    } finally { b.textContent = globalThis.CollieI18n?.t("ext.takeover") ?? "在 herdr 里接管"; }
+    } finally { b.textContent = globalThis.DuomuI18n?.t("ext.takeover") ?? "在 herdr 里接管"; }
   });
 
 });

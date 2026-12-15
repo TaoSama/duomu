@@ -1,16 +1,16 @@
 // Extensions (extensions/README.md): the Integrations page cards, detail pages,
 // marketplaces, and shared helpers. Inbox rendering lives in ext-inbox.js.
 (() => {
-  const tx = (key, vars, zh) => globalThis.CollieI18n?.t(key, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
-  const locManifest = (m) => globalThis.CollieI18n?.localizeExtManifest ? globalThis.CollieI18n.localizeExtManifest(m) : m;
-  const extLabel = (id, fb) => globalThis.CollieI18n?.localizeExtLabel ? globalThis.CollieI18n.localizeExtLabel(id, fb) : (fb || id || "");
+  const tx = (key, vars, zh) => globalThis.DuomuI18n?.t(key, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : zh);
+  const locManifest = (m) => globalThis.DuomuI18n?.localizeExtManifest ? globalThis.DuomuI18n.localizeExtManifest(m) : m;
+  const extLabel = (id, fb) => globalThis.DuomuI18n?.localizeExtLabel ? globalThis.DuomuI18n.localizeExtLabel(id, fb) : (fb || id || "");
   let esc = (s) => String(s ?? "");
   let hhmm, calendarDate, fullTime;
   let md = (s) => esc(s);
   let workerHref = () => "";
   let ago = defaultAgo;
 
-  const { svg: ico, title: cardTitle } = window.collieIcons;
+  const { svg: ico, title: cardTitle } = window.duomuIcons;
   const symTile = (name) => `<span class="ext-icon sym" aria-hidden="true">${ico(name)}</span>`;
 
   function init(h) {
@@ -215,7 +215,7 @@
   };
 
   function machineOptions(ms, cur, pick) {
-    const M = window.collieMachines;
+    const M = window.duomuMachines;
     return (pick ? `<option value="" disabled selected>${esc(tx("ext.pickMachine", null, "选一台电脑"))}</option>` : "") + M.options(M.choices(ms, { keep: cur }), { cur: pick ? undefined : cur });
   }
   function runtimeMachineSelect(attrs, options = "", label = tx("ext.runOn", null, "运行在")) {
@@ -363,7 +363,7 @@
       ? (updates ? tx("ext.marketsCountUp", { n: (markets.markets || []).length, u: updates }, `${(markets.markets || []).length} 个市场 · ${updates} 个可更新`)
         : tx("ext.marketsCountLatest", { n: (markets.markets || []).length }, `${(markets.markets || []).length} 个市场 · 均为最新`))
       : state.marketsErr ? tx("ext.marketsLoadFail", null, "读取市场失败，点进去重试") : tx("ext.marketsLoading", null, "正在读取市场…");
-    return `<p class="panel-intro">${esc(tx("ext.hooksIntro", null, "接上飞书、微信，就能在那边和 Collie 对话；有的扩展还能让 agent 多做些事。扩展默认都关着，点进去开启、登录后才生效。"))}</p>
+    return `<p class="panel-intro">${esc(tx("ext.hooksIntro", null, "接上飞书、微信，就能在那边和 Duomu 对话；有的扩展还能让 agent 多做些事。扩展默认都关着，点进去开启、登录后才生效。"))}</p>
       ${githubHookCleanup(r?.webhook_cleanup)}
       <div class="card"${!r && !state.extErr ? ' aria-busy="true"' : ""}><div class="card-h">${cardTitle("package", tx("ext.sectionTitle", null, "扩展"))}</div><div class="rows">${extBody}</div></div>
       <div class="card"><div class="rows">
@@ -415,7 +415,7 @@
   function extPageSections(v, st, autoPref = "") {
     const m = locManifest(v.manifest), on = v.setting.enabled;
     const danger = (attr, label, note) => `<button type="button" class="btn small danger" ${attr}>${esc(label)}</button><small class="muted">${esc(note)}</small>`;
-    const hostSep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
+    const hostSep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     const marketRef = marketRefOf(m.market);
     const marketSource = m.market
       ? (marketRef
@@ -456,7 +456,7 @@
     // The per-ext switch is embedded once, at the bottom of the shared notes
     // section; the multi-bot page injects that same notes block into its fold.
     const { notes, logs, management } = extPageSections(v, st, autoPref);
-    if (multiBot) return collieLarkBotSettings.page(v, r?.machines || [], qr, convs, state, {
+    if (multiBot) return duomuLarkBotSettings.page(v, r?.machines || [], qr, convs, state, {
       esc, ico, cardTitle, pageHead, extIcon, st, machineName, machine, machineNote, proxy, notes, logs, management, botProfile, actionsHTML, loginPanel, detailLine, updateBarHTML,
     });
     const convCount = convCountText(convs.length, convs.filter((c) => c.on).length);
@@ -466,7 +466,7 @@
         ${machineNote}${proxy}${loginPanel(v, qr)}
       </div></div>
       ${botProfile(v)}
-      ${m.id === "github" ? githubHookCleanup(r?.webhook_cleanup) + collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
+      ${m.id === "github" ? githubHookCleanup(r?.webhook_cleanup) + duomuGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", tx("ext.settingsTitle", null, "设置"))}</div><div class="form ext-config">${configGrid(v, { preview: state.signupAvatarPreview, scanning: qr?.id === m.id && !qr.done && (!qr.error || !!qr.kind) })}<div class="form-actions"><span class="ext-dirty muted">${esc(tx("ext.dirtyHint", null, "有改动，保存后生效"))}</span><button class="btn small" data-ext-save>${esc(tx("ext.saveSettings", null, "保存设置"))}</button></div></div></div>` : ""}
       ${m.id === "small-model" ? `<div id="sm-panel-mount" data-ext-custom="small-model"></div>` : ""}
       ${m.id === "larkx" ? `<div id="mt-panel-mount" data-ext-custom="larkx"></div>` : ""}
@@ -480,11 +480,11 @@
     if (!r && state.extErr) return pageHead(h) + `<div class="card">${errBox(tx("ext.replyLoadFail", { err: state.extErr }, "读取设置失败：" + state.extErr), "ext")}</div>`;
     if (!r && state.extLoading) return pageHead(h) + `<div class="card" aria-busy="true"><div class="rows">${skelRow()}</div>${loadStatus(tx("ext.replyLoading", null, "正在读取设置…"))}</div>`;
     const larkx = (r?.extensions || []).find((v) => v?.manifest?.id === "larkx");
-    const emoji = larkx && globalThis.collieFeishuEmoji ? globalThis.collieFeishuEmoji.field({
+    const emoji = larkx && globalThis.duomuFeishuEmoji ? globalThis.duomuFeishuEmoji.field({
       value: r?.working_reaction || r?.default_working_reaction,
       esc, chevron: ico("chevron-down"),
       label: tx("ext.workingReactionLabel", null, "回应表情"),
-      hint: tx("ext.workingReactionHint", null, "Collie 开始处理时加到飞书消息上；默认 OnIt（在做了）"),
+      hint: tx("ext.workingReactionHint", null, "Duomu 开始处理时加到飞书消息上；默认 OnIt（在做了）"),
       gridLabel: tx("ext.workingReactionGrid", null, "飞书回应表情"),
     }) : "";
     // The manifest default is on; a stored explicit false is the only off state.
@@ -500,7 +500,7 @@
           ${emoji}
           ${selfMentionRow}
           <label class="span2">${esc(tx("ext.footerLabel", null, "回复尾标"))}<input name="footer" value="${esc(r?.footer || "")}" placeholder="${esc(r?.default_footer)}" autocorrect="off" autocapitalize="off" spellcheck="false">
-            <small>${esc(tx("ext.footerHint", null, "留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Collie 自己发的消息"))}</small></label>
+            <small>${esc(tx("ext.footerHint", null, "留空用默认。可用：{agent} {model} {effort} {elapsed} 耗时 {machine} 电脑 {worker} {ctx} 上下文 {time} {by} 谁唤起的。尾标也用来认出 Duomu 自己发的消息"))}</small></label>
         </div>
         <div class="form-actions"><button class="btn primary small">${esc(tx("common.save", null, "保存"))}</button></div>
       </form></div>`;
@@ -640,12 +640,12 @@
   };
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
 
-  const inboxApi = window.collieExtInbox ? window.collieExtInbox.create({
+  const inboxApi = window.duomuExtInbox ? window.duomuExtInbox.create({
     getEnv: () => ({ esc, hhmm, calendarDate, fullTime, md, workerHref }),
     ico, logo, connectionIssue, statePill,
   }) : {};
 
-  window.collieExt = {
+  window.duomuExt = {
     usesSecretLogin, signupAvatarField, init, machineOptions, runtimeMachineSelect,
     hooksList, extPage, replyPage, marketsHTML, pageHead,
     wechatAvatarField, label, logo, learn, stateOf,

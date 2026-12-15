@@ -12,8 +12,8 @@ const ctx = { window: {}, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "time.js", "tasks.js", "task-delivery.js"]) {
   vm.runInNewContext(readWeb(file), ctx);
 }
-const tasksMod = ctx.window.collieTasks;
-const timeMod = ctx.window.collieTime;
+const tasksMod = ctx.window.duomuTasks;
+const timeMod = ctx.window.duomuTime;
 const app = readAppSource();
 
 function appSection(start, end) {
@@ -37,9 +37,9 @@ function panelContext({
     setLeaderDetail: () => false,
     taskGoals: () => ({ count: null, html: "" }),
     taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} },
-    window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
-    collieTaskDelivery: ctx.window.collieTaskDelivery,
-    ico: ctx.window.collieIcons.svg,
+    window: { ...ctx.window, duomuWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    duomuTaskDelivery: ctx.window.duomuTaskDelivery,
+    ico: ctx.window.duomuIcons.svg,
     sup: { workbench: false, ...(supWorkers ? { workers: supWorkers } : {}) },
     supFreshness,
     taskFreshness,
@@ -212,7 +212,7 @@ test("tasks-version SSE event triggers tasksVersionChanged only on version chang
   const shared = {
     $: () => ({ className: "", hidden: false, addEventListener() {}, focus() {} }),
     store: { get: () => null, set() {}, del() {} },
-    collieChatUnread: { create: () => ({ receive() {}, follow: () => false, seeLatest() {} }) },
+    duomuChatUnread: { create: () => ({ receive() {}, follow: () => false, seeLatest() {} }) },
     lifecycleChanged() {},
     tasksVersionChanged() { versionCalls++; },
     resetTaskPanel() {},
@@ -224,8 +224,8 @@ test("tasks-version SSE event triggers tasksVersionChanged only on version chang
   };
   let mod;
   vm.runInNewContext(readWeb("app-auth-state.js"), {
-    collieApp: { register: (fn) => { mod = fn; } },
-    collieChatUnread: shared.collieChatUnread,
+    duomuApp: { register: (fn) => { mod = fn; } },
+    duomuChatUnread: shared.duomuChatUnread,
     EventSource: FakeEventSource,
     document: { addEventListener() {}, hidden: false },
     navigator: { userAgent: "" },
@@ -385,8 +385,8 @@ test("decision freshness reconciles add, resolve, in-flight race, and worker dia
   const racePanel = vm.createContext({
     leaderDetailHTML: () => "", leaderListHTML: () => "", setLeaderDetail: () => false,
     taskGoals: () => ({ count: null, html: "" }), taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", syncControls() {} },
-    window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
-    collieTaskDelivery: ctx.window.collieTaskDelivery, ico: ctx.window.collieIcons.svg,
+    window: { ...ctx.window, duomuWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    duomuTaskDelivery: ctx.window.duomuTaskDelivery, ico: ctx.window.duomuIcons.svg,
     document: {}, setInterval: () => {}, AbortSignal, TASK_REFRESH_MS: 10000,
     sup: { workbench: false, workers: [wIdle] },
     get supFreshness() { return supFresh; }, nextFreshness,
@@ -412,7 +412,7 @@ test("decision freshness reconciles add, resolve, in-flight race, and worker dia
   assert.deepEqual(renderOrder(racePanel.taskPanel.innerHTML), ["tasks/z.md", "tasks/a.md", "tasks/m.md"]);
 });
 
-test("tasks share exact RFC 3339 offset and zero-value boundary behavior via collieTime", () => {
+test("tasks share exact RFC 3339 offset and zero-value boundary behavior via duomuTime", () => {
   const proj = [{ id: "p-main", name: "collie" }];
   assert.equal(timeMod.compareExact("2026-12-08T10:00:00.001000001Z", "2026-12-08T18:00:00.001000001+08:00"), 0);
   const panel = panelContext({

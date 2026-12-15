@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — core shell, login, navigation, sidebar, status, dialogs, pickers, notifications. */
+/* Duomu i18n dictionary — core shell, login, navigation, sidebar, status, dialogs, pickers, notifications. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   I.add({
@@ -88,11 +88,11 @@
 
     // Sidebar & Navigation
     "side.newAgent": ["新建 Agent", "New Agent"],
-    "side.chatCollie": ["和 Collie 对话", "Chat with Collie"],
+    "side.chatDuomu": ["和 Duomu 对话", "Chat with Duomu"],
     "side.automation": ["自动化", "Automation"],
     "side.autoSub": ["收件箱 · 定时 · 接入", "Inbox · Timers · Integrations"],
     "side.autoFollow": ["{when} 再看：{text}", "{when} follow-up: {text}"],
-    "side.autoFollowTitle": ["Collie 设的下一次跟进：{text}（点开看进行中的任务）", "Next Collie follow-up: {text} (open active tasks)"],
+    "side.autoFollowTitle": ["Duomu 设的下一次跟进：{text}（点开看进行中的任务）", "Next Duomu follow-up: {text} (open active tasks)"],
     "side.localAppOpen": ["在 Duomu app 中打开", "Open in Duomu app"],
     "side.localAppDismiss": ["不再提示", "Don't show again"],
     "side.updateNote": ["有新版", "Update"],
@@ -164,7 +164,7 @@
     "source.worker": ["派出的 agent", "Spawned agent"],
     "source.chat": ["对话", "Chat"],
     "source.timer": ["定时", "Timer"],
-    "source.system": ["Collie", "Collie"],
+    "source.system": ["Duomu", "Duomu"],
     "extState.working": ["在干活", "Working"],
     "extState.waiting": ["在等后台任务", "Waiting on background task"],
     "extState.idle": ["开着，在等你", "Open, waiting for you"],

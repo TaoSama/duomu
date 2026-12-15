@@ -17,7 +17,7 @@
 
   async function draw(source, narrow) {
     const render = async (text) => {
-      const { svg } = await mermaid.render("collie-diagram", text, host);
+      const { svg } = await mermaid.render("duomu-diagram", text, host);
       host.innerHTML = svg;
       return host.querySelector("svg");
     };
@@ -79,7 +79,7 @@
   function resize() {
     const box = host.querySelector("svg")?.viewBox?.baseVal;
     parent.postMessage({
-      type: "collie-diagram-size",
+      type: "duomu-diagram-size",
       height: Math.ceil(document.body.getBoundingClientRect().height),
       width: Math.ceil(box?.width || 0),
       diagramHeight: Math.ceil(box?.height || 0),
@@ -95,17 +95,17 @@
 
   window.addEventListener("message", async (event) => {
     if (event.source !== parent) return;
-    if (event.data?.type === "collie-diagram-export") {
+    if (event.data?.type === "duomu-diagram-export") {
       let svg = "";
       try {
         svg = exportDiagram();
       } catch (error) {
         console.warn("Mermaid export:", error);
       }
-      parent.postMessage({ type: "collie-diagram-svg", svg }, "*");
+      parent.postMessage({ type: "duomu-diagram-svg", svg }, "*");
       return;
     }
-    if (event.data?.type !== "collie-diagram-render") return;
+    if (event.data?.type !== "duomu-diagram-render") return;
     for (const [name, value] of Object.entries(event.data.palette)) document.documentElement.style.setProperty(name, value);
     if (requested) return;
     requested = true;
@@ -127,7 +127,7 @@
         link.replaceWith(...link.childNodes);
       }
       for (const node of host.querySelectorAll("g.node, g:has(> rect.actor[name])")) {
-        const id = node.getAttribute("data-id") || node.id.match(/^collie-diagram-(?:flowchart|state)-(.*)-\d+$/)?.[1] ||
+        const id = node.getAttribute("data-id") || node.id.match(/^duomu-diagram-(?:flowchart|state)-(.*)-\d+$/)?.[1] ||
           node.querySelector(":scope > rect.actor[name]")?.getAttribute("name");
         const detail = notes.get(id);
         if (!detail) continue;
@@ -145,7 +145,7 @@
       resize();
     } catch (error) {
       console.warn("Mermaid:", error);
-      parent.postMessage({ type: "collie-diagram-error" }, "*");
+      parent.postMessage({ type: "duomu-diagram-error" }, "*");
     }
   });
 })();

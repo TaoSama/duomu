@@ -31,7 +31,7 @@ function loadTasksEnv(lang) {
   }
   vm.runInNewContext(readWeb("icons.js"), ctx);
   // Browser globals live on window; the isolated vm needs them on the root too.
-  ctx.collieIcons = ctx.window.collieIcons;
+  ctx.duomuIcons = ctx.window.duomuIcons;
   for (const file of ["tasks.js", "task-delivery.js", "delivery-receipts.js"]) {
     vm.runInNewContext(readWeb(file), ctx);
   }
@@ -45,14 +45,14 @@ function makePanelCtx(ctx, overrides = {}) {
     setLeaderDetail: () => false,
     taskGoals: () => ({ count: null, html: "" }),
     taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} },
-    window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    window: { ...ctx.window, duomuWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
     globalThis: ctx,
-    collieTaskDelivery: ctx.window.collieTaskDelivery,
-    collieDeliveryReceipts: ctx.window.collieDeliveryReceipts,
-    ico: ctx.window.collieIcons.svg,
+    duomuTaskDelivery: ctx.window.duomuTaskDelivery,
+    duomuDeliveryReceipts: ctx.window.duomuDeliveryReceipts,
+    ico: ctx.window.duomuIcons.svg,
     sup: { workbench: true },
     taskFiles: [],
-    taskParseCache: ctx.window.collieTasks.parseCache(),
+    taskParseCache: ctx.window.duomuTasks.parseCache(),
     taskFollowup: {},
     taskFollowupDeliveries: {},
     taskTab: "active",

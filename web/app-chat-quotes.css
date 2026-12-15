@@ -20,11 +20,11 @@
 }
 #super-thread .msg:has(.chat-quote-body) > .msg-acts { margin-top: 5px; }
 #super-thread .mine:focus-within .msg-acts { opacity: 1; }
-#v-collie #super-thread .msg-acts,
-#v-collie #super-thread .msg-acts button { pointer-events: none; }
-#v-collie #super-thread :is(.say, .mine):is(:hover, :focus-within) .msg-acts button,
-#v-collie #super-thread .msg.show-time .msg-acts button,
-#v-collie #super-thread .msg.show-time ~ .msg-acts button { pointer-events: auto; }
+#v-duomu #super-thread .msg-acts,
+#v-duomu #super-thread .msg-acts button { pointer-events: none; }
+#v-duomu #super-thread :is(.say, .mine):is(:hover, :focus-within) .msg-acts button,
+#v-duomu #super-thread .msg.show-time .msg-acts button,
+#v-duomu #super-thread .msg.show-time ~ .msg-acts button { pointer-events: auto; }
 
 .chat-quote-bar { z-index: 40; touch-action: manipulation; user-select: none; }
 .qd-rows { display: grid; gap: 6px; }
@@ -82,7 +82,7 @@
   .chat-quotes-draft .qd-note:focus { outline: 1px solid var(--composer-focus); outline-offset: -1px; }
 }
 @media (max-height: 500px) and (pointer: coarse) {
-  #v-collie > .d-head:has(~ #super-composer .qd-note:focus) { display: none; }
+  #v-duomu > .d-head:has(~ #super-composer .qd-note:focus) { display: none; }
   .chat-quotes-draft:has(.qd-note:focus) .qd-head { display: none; }
   .chat-quotes-draft:has(.qd-note:focus) { max-height: min(calc(var(--vh) * .30), 90px); }
 }

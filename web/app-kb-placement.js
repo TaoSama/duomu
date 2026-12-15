@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get kbUnavailable() { return kbUnavailable; },
@@ -10,7 +10,7 @@ collieApp.register(function* (shared) {
   };
 
   const { esc } = shared;
-  const tt = (key, fallback, vars) => globalThis.CollieI18n?.t(key, vars, fallback) ?? fallback;
+  const tt = (key, fallback, vars) => globalThis.DuomuI18n?.t(key, vars, fallback) ?? fallback;
 
   function kbUnavailable(status = shared.kbHelpers.kbStatus()) {
     return status === "offline" || status === "moving";
@@ -103,7 +103,7 @@ collieApp.register(function* (shared) {
   function kbPlacementHTML(data) {
     const engineError = showsEngineError(data);
     const engineMessage = engineError ? data.status_error || "" : "";
-    const picker = window.collieExt.runtimeMachineSelect('id="kb-machine" disabled aria-describedby="kb-placement-desc"',
+    const picker = window.duomuExt.runtimeMachineSelect('id="kb-machine" disabled aria-describedby="kb-placement-desc"',
       "", tt("kb.runtimeMachine", "运行机器"));
     return `<div id="kb-placement">
       <div class="kb-set-status" id="kb-engine-error"${engineError ? "" : " hidden"}>
@@ -148,7 +148,7 @@ collieApp.register(function* (shared) {
       const hasPendingMove = placement.target != null || Boolean(placement.legacy_target || (moveError && placement.error));
       const available = machines();
       const listed = available.some((entry) => entry.id === chosen);
-      const html = window.collieExt.machineOptions(listed || !chosen ? available :
+      const html = window.duomuExt.machineOptions(listed || !chosen ? available :
         [...available, { id: chosen, name: chosen, online: false }], chosen, false);
       if (options !== html) machine.innerHTML = options = html;
       machine.value = chosen;

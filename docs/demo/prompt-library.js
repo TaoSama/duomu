@@ -1,4 +1,4 @@
-const colliePromptLibrary = (() => {
+const duomuPromptLibrary = (() => {
   "use strict";
   const PATH = "/api/super/saved-prompts";
   const MAX_FIELD_NAME = 48, MAX_TITLE_RUNES = 60, MAX_TEXT_RUNES = 4000, MAX_ITEMS = 32;

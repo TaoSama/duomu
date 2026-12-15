@@ -44,19 +44,19 @@ function fixture({ topicMode = false, menuHistory = false, forwardError, recallE
       return null;
     },
   });
-  const window = { collieIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null, addEventListener() {} };
+  const window = { duomuIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null, addEventListener() {} };
   const ctx = {
     window, document, TypeError, crypto: globalThis.crypto, CSS: { escape: (value) => value }, performance: { now: () => now },
     setTimeout: (fn) => { timer = fn; return 1; },
     clearTimeout: () => { timer = null; },
-    collieInboxMessage: {
+    duomuInboxMessage: {
       legacyPreview: (s) => String(s || ""),
       plainText: (s) => String(s || ""),
       forwardView: (view, detail) => detail ? view.title : "",
     },
   };
   for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark-render.js", "inbox-lark.js"]) vm.runInNewContext(source(file), ctx);
-  const lark = window.collieInboxLark;
+  const lark = window.duomuInboxLark;
   lark.init((s) => String(s ?? ""));
   const conv = { id: "larkx:g", ext: "larkx", kind: "group" };
   const detail = { conv, msgs: [message], lark: { topic_mode: topicMode, emoji: [{ key: "HEART", label: "爱心" }] } };
@@ -400,12 +400,12 @@ test("a missing or superseded linked root leaves the topic composer closed", asy
 
 
 test("conversation quotes read source IDs once and retain the first match", () => {
-  const window = { collieIcons: { svg: () => "" }, addEventListener() {} };
-  const ctx = { window, document: { addEventListener() {} }, collieInboxMessage: { legacyPreview: String, plainText: String } };
+  const window = { duomuIcons: { svg: () => "" }, addEventListener() {} };
+  const ctx = { window, document: { addEventListener() {} }, duomuInboxMessage: { legacyPreview: String, plainText: String } };
   for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark-render.js", "inbox-lark.js", "ext-conv.js", "ext-inbox.js", "ext.js"]) vm.runInNewContext(source(file), ctx);
-  ctx.collieInboxLark = window.collieInboxLark;
-  ctx.collieInboxLark.init(String);
-  const ext = window.collieExt;
+  ctx.duomuInboxLark = window.duomuInboxLark;
+  ctx.duomuInboxLark.init(String);
+  const ext = window.duomuExt;
   ext.init({ esc: String, hhmm: String, fullTime: String, calendarDate: String });
   let reads = 0;
   const msgs = Array.from({ length: 320 }, (_, i) => ({

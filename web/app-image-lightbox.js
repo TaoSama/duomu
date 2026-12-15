@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get lbImg() { return lbImg; },
@@ -51,7 +51,7 @@ collieApp.register(function* (shared) {
       URL.revokeObjectURL(u);
     }
   }
-  const cleanImgName = (raw, fallback = globalThis.CollieI18n?.t("msg.imageFallback") ?? "图片") => {
+  const cleanImgName = (raw, fallback = globalThis.DuomuI18n?.t("msg.imageFallback") ?? "图片") => {
     const s = String(raw || "").split(/[?#]/)[0].replace(/\/+$/, "");
     const n = s.split("/").pop() || "";
     try { return decodeURIComponent(n) || fallback; } catch { return n || fallback; }
@@ -155,7 +155,7 @@ collieApp.register(function* (shared) {
     return { items, index };
   }
   const lbHasSlide = (idx) => idx >= 0 && idx < lbItems.length;
-  const lbZoom = lightbox && collieImageZoom.create({
+  const lbZoom = lightbox && duomuImageZoom.create({
     root: lightbox, stage: lbStage, image: lbImg, button: lbZoomBtn, percent: lbZoomPct, narrow:shared.narrow, singleClick: true,
     canSwipe: () => lbItems.length > 1, canGo: (dir) => lbHasSlide(lbIdx + dir),
     onSwipe: (dir) => showLbSlide(lbIdx + dir), onBackdrop: closeLightbox,
@@ -179,7 +179,7 @@ collieApp.register(function* (shared) {
     lbZoom.reset(true);
     renderLbNavigation();
 
-    const name = item.name ?? cleanImgName(item.path || item.url, item.alt || (globalThis.CollieI18n?.t("msg.imageFallback") ?? "图片"));
+    const name = item.name ?? cleanImgName(item.path || item.url, item.alt || (globalThis.DuomuI18n?.t("msg.imageFallback") ?? "图片"));
     lbName.textContent = item.alt && !item.path ? item.alt : name;
     lbCurMeta = null;
     updateLbMeta();
@@ -213,7 +213,7 @@ collieApp.register(function* (shared) {
         }
         setLbReady(true, u, name);
       };
-      lbImg.onerror = () => showErr(globalThis.CollieI18n?.t("lb.loadFail") ?? "这张图片加载失败了。");
+      lbImg.onerror = () => showErr(globalThis.DuomuI18n?.t("lb.loadFail") ?? "这张图片加载失败了。");
       lbImg.src = u;
     };
 
@@ -221,7 +221,7 @@ collieApp.register(function* (shared) {
     if (!item.path && item.url) {
       lbImg.hidden = true;
       lbStatus.className = "lb-status loading";
-      lbStatus.textContent = globalThis.CollieI18n?.t("lb.loadingImg") ?? "加载图片中…";
+      lbStatus.textContent = globalThis.DuomuI18n?.t("lb.loadingImg") ?? "加载图片中…";
       lbStatus.hidden = false;
       showUrl(item.url, {});
       return;
@@ -247,7 +247,7 @@ collieApp.register(function* (shared) {
       lbImg.hidden = true;
       lbImg.removeAttribute("src");
       lbStatus.className = "lb-status loading";
-      lbStatus.textContent = globalThis.CollieI18n?.t("lb.loadingOrig") ?? "读取原图中…";
+      lbStatus.textContent = globalThis.DuomuI18n?.t("lb.loadingOrig") ?? "读取原图中…";
       lbStatus.hidden = false;
     }
     const tries = item.fallback ? (0, shared.fileTries)(item.machine) : item.machine !== undefined ? [item.machine]
@@ -260,18 +260,18 @@ collieApp.register(function* (shared) {
       f = await (0, shared.findFile)(item.path, tries, { sameMachine: item.machine !== undefined, preferFirst: item.fallback, signal: ctl.signal });
     } catch (err) {
       if (seq !== lbSeq || ctl.signal.aborted) return;
-      fail(err.message || (globalThis.CollieI18n?.t("lb.openFail") ?? "打不开这张图片。"));
+      fail(err.message || (globalThis.DuomuI18n?.t("lb.openFail") ?? "打不开这张图片。"));
       return;
     } finally {
       if (lbAbort === ctl) lbAbort = null;
     }
     if (seq !== lbSeq) return;
     if (!f) {
-      fail(tries.length > 1 ? (globalThis.CollieI18n?.t("lb.notFoundMulti") ?? "在各台电脑上都没找到这张图片。") : (globalThis.CollieI18n?.t("lb.notFoundSingle") ?? "在这台电脑上都没找到这张图片。"));
+      fail(tries.length > 1 ? (globalThis.DuomuI18n?.t("lb.notFoundMulti") ?? "在各台电脑上都没找到这张图片。") : (globalThis.DuomuI18n?.t("lb.notFoundSingle") ?? "在这台电脑上都没找到这张图片。"));
       return;
     }
     if (f.kind !== "image") {
-      fail(f.size > 20 << 20 ? (globalThis.CollieI18n?.t("lb.tooLarge", { size: (0, shared.fmtSize)(f.size) }) ?? `这张图片有 ${(0, shared.fmtSize)(f.size)}（超过 20 MB），没法直接预览。`) : (globalThis.CollieI18n?.t("lb.unsupported") ?? "这个文件不是受支持的图片格式。"));
+      fail(f.size > 20 << 20 ? (globalThis.DuomuI18n?.t("lb.tooLarge", { size: (0, shared.fmtSize)(f.size) }) ?? `这张图片有 ${(0, shared.fmtSize)(f.size)}（超过 20 MB），没法直接预览。`) : (globalThis.DuomuI18n?.t("lb.unsupported") ?? "这个文件不是受支持的图片格式。"));
       return;
     }
     let blobUrl;
@@ -392,7 +392,7 @@ collieApp.register(function* (shared) {
     lbPrevBtn?.addEventListener("click", () => showLbSlide(lbIdx - 1));
     lbNextBtn?.addEventListener("click", () => showLbSlide(lbIdx + 1));
     document.addEventListener("keydown", (ev) => {
-      if (!lightbox.open || lightbox.hasAttribute("data-closing") || window.collieImageEditor?.isOpen() || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (!lightbox.open || lightbox.hasAttribute("data-closing") || window.duomuImageEditor?.isOpen() || ev.metaKey || ev.ctrlKey || ev.altKey) return;
       if (ev.key === "ArrowLeft" && lbItems.length > 1) { ev.preventDefault(); showLbSlide(lbIdx - 1); }
       else if (ev.key === "ArrowRight" && lbItems.length > 1) { ev.preventDefault(); showLbSlide(lbIdx + 1); }
       else lbZoom.key(ev);

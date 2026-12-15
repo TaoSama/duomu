@@ -1,9 +1,9 @@
-// Reading Collie's task files (memory/tasks/<slug>.md) for the task panel.
-// Collie writes them loosely: "# slug" or "# slug · title (t123)", a 目标
+// Reading Duomu's task files (memory/tasks/<slug>.md) for the task panel.
+// Duomu writes them loosely: "# slug" or "# slug · title (t123)", a 目标
 // line, a 下一步 line and timestamped "- HH:MM …" entries, newest last.
 // Only what a file says plainly is read out of it; the rest stays unsaid.
 (() => {
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   // A trigger or event id in brackets, or bare: (t2609), （#t4109 实际已送达）.
   const REF_RE = /[（(][^（）()]*#?\bt\d+\b[^（）()]*[）)]|#t\d+\b/g;
@@ -63,8 +63,8 @@
   const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const compareLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const fallbackMs = (value) => { const ms = Date.parse(value || ""); return Number.isFinite(ms) && ms > 0 ? ms : 0; };
-  const parseExactTime = (value) => window.collieTime ? window.collieTime.parseExact(value) : (fallbackMs(value) || null);
-  const compareExactTime = (a, b) => window.collieTime ? window.collieTime.compareExact(a, b) : (fallbackMs(a) - fallbackMs(b));
+  const parseExactTime = (value) => window.duomuTime ? window.duomuTime.parseExact(value) : (fallbackMs(value) || null);
+  const compareExactTime = (a, b) => window.duomuTime ? window.duomuTime.compareExact(a, b) : (fallbackMs(a) - fallbackMs(b));
   function activeTaskDecision(followup, pendingIds, pendingAuthoritative) {
     const raw = followup?.decision || "";
     if (!raw) return "";
@@ -155,7 +155,7 @@
   }
 
   function memoryAction(path, esc, title) {
-    const icon = window.collieIcons?.svg("file-text") || "";
+    const icon = window.duomuIcons?.svg("file-text") || "";
     const label = esc(tx("task.viewMemory", "查看记忆"));
     const tip = title ? ` title="${esc(title)}"` : "";
     return `<button type="button" class="tp-mem" data-task-memory="${esc(path)}"${tip}>${icon}<span>${label}</span></button>`;
@@ -218,5 +218,5 @@
     return { clear, invalidate, refresh, snapshot: () => localDayBounds(new Date()).start.toISOString() === day ? snapshot : null };
   }
 
-  window.collieTasks = { parse, parseCache, donePath, activeTaskDecision, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };
+  window.duomuTasks = { parse, parseCache, donePath, activeTaskDecision, boundTaskWorkers, compareActiveTasks, compareCompletedTasks, projectLabels, groupsHTML, tabsHTML, memoryAction, doneRow, localDayBounds, inLocalDay, completionSource };
 })();

@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — file reader, directory, preview, quotes, feedback, lightbox, image editor, markdown, rich content, worker turns. */
+/* Duomu i18n dictionary — file reader, directory, preview, quotes, feedback, lightbox, image editor, markdown, rich content, worker turns. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   I.add({
@@ -106,8 +106,8 @@
     // File quotes & feedback
     "qt.sendTo": ["意见发到", "Send notes to"],
     "qt.menuAria": ["意见发到哪个会话", "Choose target conversation"],
-    "qt.mainChatName": ["和 Collie 对话", "Chat with Collie"],
-    "qt.mainChatSub": ["Collie 主聊天", "Collie main chat"],
+    "qt.mainChatName": ["和 Duomu 对话", "Chat with Duomu"],
+    "qt.mainChatSub": ["Duomu 主聊天", "Duomu main chat"],
     "qt.thisRun": ["这串回复", "This reply thread"],
     "qt.chooseSession": ["选择会话", "Select session"],
     "qt.quotedCount": ["已引用 <b>{cur}</b> 段{total}", "<b>{cur}</b> quote(s){total}"],

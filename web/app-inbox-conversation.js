@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openInboxConv() { return openInboxConv; },
@@ -24,7 +24,7 @@ collieApp.register(function* (shared) {
     get handleInboxToolbar() { return handleInboxToolbar; },
   };
 
-  const openDocLink = window.collieInboxDocs?.bind((...args) => (0, shared.api)(...args), markInboxReminderUsed, (...args) => (0, shared.toast)(...args));
+  const openDocLink = window.duomuInboxDocs?.bind((...args) => (0, shared.api)(...args), markInboxReminderUsed, (...args) => (0, shared.toast)(...args));
 
   function openInboxConv(id, pushStep = true, preview = false) {
     shared.inboxList.cancelRead(id);
@@ -130,11 +130,11 @@ collieApp.register(function* (shared) {
   }
   let inboxDraftSeq = 0;
   const draftDeliveryLabel = (k) => ({
-    submitting: (globalThis.CollieI18n?.t("inbox.draftSubmitting") ?? "正在提交起草请求"),
-    queued: (globalThis.CollieI18n?.t("inbox.draftQueued") ?? "等待投递"),
-    delivered: (globalThis.CollieI18n?.t("inbox.draftDelivered") ?? "已交给 AI，等待草稿"),
-    failed: (globalThis.CollieI18n?.t("inbox.draftFailed") ?? "未能确认投递"),
-    ignored: (globalThis.CollieI18n?.t("inbox.draftIgnored") ?? "请求未继续投递"),
+    submitting: (globalThis.DuomuI18n?.t("inbox.draftSubmitting") ?? "正在提交起草请求"),
+    queued: (globalThis.DuomuI18n?.t("inbox.draftQueued") ?? "等待投递"),
+    delivered: (globalThis.DuomuI18n?.t("inbox.draftDelivered") ?? "已交给 AI，等待草稿"),
+    failed: (globalThis.DuomuI18n?.t("inbox.draftFailed") ?? "未能确认投递"),
+    ignored: (globalThis.DuomuI18n?.t("inbox.draftIgnored") ?? "请求未继续投递"),
   })[k];
   function syncInboxDraftProgress() {
     const draft = shared.inboxDraft;
@@ -142,8 +142,8 @@ collieApp.register(function* (shared) {
     const label = draftDeliveryLabel(draft.deliveryStatus);
     const stage = (0, shared.$)("#inbox-detail [data-draft-stage]");
     const elapsed = (0, shared.$)("#inbox-detail [data-draft-elapsed]");
-    const title = label || (draft.text ? (globalThis.CollieI18n?.t("inbox.rewriting") ?? "改写中…") : (globalThis.CollieI18n?.t("inbox.drafting") ?? "正在起草回复…"));
-    const wait = (globalThis.CollieI18n?.t("inbox.draftElapsed", { s: Math.floor((performance.now() - draft.startedAt) / 1000) }) ?? "已等待 {s} 秒".replace(/\{(\w+)\}/g, (_, k) => ({ s: Math.floor((performance.now() - draft.startedAt) / 1000) })[k] ?? ""));
+    const title = label || (draft.text ? (globalThis.DuomuI18n?.t("inbox.rewriting") ?? "改写中…") : (globalThis.DuomuI18n?.t("inbox.drafting") ?? "正在起草回复…"));
+    const wait = (globalThis.DuomuI18n?.t("inbox.draftElapsed", { s: Math.floor((performance.now() - draft.startedAt) / 1000) }) ?? "已等待 {s} 秒".replace(/\{(\w+)\}/g, (_, k) => ({ s: Math.floor((performance.now() - draft.startedAt) / 1000) })[k] ?? ""));
     if (stage && stage.textContent !== title) stage.textContent = title;
     if (elapsed && elapsed.textContent !== wait) elapsed.textContent = wait;
   }
@@ -164,7 +164,7 @@ collieApp.register(function* (shared) {
       try {
         await shared.inboxFileBox.ready(draftFiles);
         if (!current()) return;
-        if (draftFiles.some((f) => f.err)) { (0, shared.toast)((globalThis.CollieI18n?.t("inbox.uploadDraftFailErr") ?? "有附件没传上去，点 ↻ 重传或移除后再起草"), "attn"); return; }
+        if (draftFiles.some((f) => f.err)) { (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.uploadDraftFailErr") ?? "有附件没传上去，点 ↻ 重传或移除后再起草"), "attn"); return; }
         filePaths = draftFiles.map((f) => f.path).filter(Boolean);
       } catch (err) { if (current()) (0, shared.toast)(err.message, "attn"); return; }
     }
@@ -195,7 +195,7 @@ collieApp.register(function* (shared) {
       if (!active()) return;
       if (res.status === "error" || res.error) {
         restoreDraft(res.via);
-        (0, shared.toast)(res.error || (globalThis.CollieI18n?.t("inbox.draftFail") ?? "起草失败"), "attn");
+        (0, shared.toast)(res.error || (globalThis.DuomuI18n?.t("inbox.draftFail") ?? "起草失败"), "attn");
         return;
       }
       shared.inboxDraft = { conv: id, id: res.id || "", text: res.draft || "", loading: false, footer: draft.footer, via: res.via || "", ...reminderMeta };
@@ -217,7 +217,7 @@ collieApp.register(function* (shared) {
     clearTimeout(el._idle);
     el._idle = setTimeout(() => el.classList.remove("scrolling"), shared.INBOX_SCROLLBAR_MS);
   }, true);
-  collieExt.init({ esc:shared.esc, hhmm:shared.hhmm, calendarDate:shared.calendarDate, fullTime:shared.fullTime, ago: (t) => (typeof shared.ago === "function" ? shared.ago(t) : ""), md: (t) => (0, shared.md)(t), workerHref: (n) => { const p = (0, shared.paneOf)(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
+  duomuExt.init({ esc:shared.esc, hhmm:shared.hhmm, calendarDate:shared.calendarDate, fullTime:shared.fullTime, ago: (t) => (typeof shared.ago === "function" ? shared.ago(t) : ""), md: (t) => (0, shared.md)(t), workerHref: (n) => { const p = (0, shared.paneOf)(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
   (0, shared.bindTabs)("#auto-tabs", "auto", "#auto-body", () => shared.autoTab, (t) => {
     shared.autoTab = t; shared.store.set("autoTab", t);
     shared.memReveal = "";
@@ -267,16 +267,16 @@ collieApp.register(function* (shared) {
       if (src === "settings" && r?.settings && typeof shared.applyMobileQuickviewSetting === "function") {
         shared.applyMobileQuickviewSetting(!!r.settings.mobile_quickview, authVersion);
       }
-      if (src === "ext") window.collieLarkReader?.applyExtensionState?.(r.extensions);
+      if (src === "ext") window.duomuLarkReader?.applyExtensionState?.(r.extensions);
       delete autoErr[src];
-      if (src === "ext" || src === "inbox") collieExt.learn(r);
+      if (src === "ext" || src === "inbox") duomuExt.learn(r);
       if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
       if (src === "memory") (window.requestIdleCallback || setTimeout)(() => (0, shared.memHTML)(r));
       return r;
     }, (err) => {
       if (authChanged() && autoInflight[src] === p) return autoData[src];
       if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
-      autoErr[src] = err?.message || (globalThis.CollieI18n?.t("inbox.loadFailed") ?? "加载失败");
+      autoErr[src] = err?.message || (globalThis.DuomuI18n?.t("inbox.loadFailed") ?? "加载失败");
       if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
       throw err;
     }).finally(() => {
@@ -334,7 +334,7 @@ collieApp.register(function* (shared) {
             linkedDoc = await openDocLink(shared.inboxDetail, link.topic);
             if (!linkedDoc || !active()) return;
           } else {
-            if (!(await shared.inboxLark.openLinkedTopic(link.topic, active))) throw new Error((globalThis.CollieI18n?.t("inbox.topicNotFound") ?? "找不到这个飞书话题"));
+            if (!(await shared.inboxLark.openLinkedTopic(link.topic, active))) throw new Error((globalThis.DuomuI18n?.t("inbox.topicNotFound") ?? "找不到这个飞书话题"));
             if (!active()) return;
             link.topicThread = shared.inboxTopicContext;
           }
@@ -352,22 +352,22 @@ collieApp.register(function* (shared) {
     try {
       const res = await (0, shared.api)("/api/inbox/reminder?id=" + link.draft, { hub: false });
       if (!active() || usedInboxReminders().includes(link.draft)) return;
-      if (res.href !== link.href || !res.draft) throw new Error((globalThis.CollieI18n?.t("inbox.reminderNotFound") ?? "找不到这个收件箱链接对应的草稿"));
+      if (res.href !== link.href || !res.draft) throw new Error((globalThis.DuomuI18n?.t("inbox.reminderNotFound") ?? "找不到这个收件箱链接对应的草稿"));
       if (loaded) {
         await loaded;
         if (!active() || shared.inboxCur !== conv || inboxDraftSeq !== seq) return;
       }
       if (github) shared.githubInbox.prefillLink(res.draft, link.draft);
       else if (linkedDoc && shared.inboxCur === conv && inboxDraftSeq === seq &&
-          window.collieInboxDocs.prefill(shared.inboxDetail, res.draft, link.draft)) link.prefilled = true;
+          window.duomuInboxDocs.prefill(shared.inboxDetail, res.draft, link.draft)) link.prefilled = true;
       else if (!linkedDoc && shared.inboxCur === conv && shared.inboxTopicContext === (link.topicThread || "") &&
           inboxDraftSeq === seq && shared.inboxMode !== "collie" && !shared.inboxInput && !link.edited &&
           (!shared.inboxDraft || (shared.inboxDraft.source === "reminder" && shared.inboxDraft.reminderId === link.draft))) {
         const targetConv = shared.inboxDetail?.conv?.id === conv ? shared.inboxDetail.conv : shared.inboxList.present(autoData.inbox)?.convs?.find((c) => c.id === conv);
-        const hasAI = targetConv && window.collieExtConv.sendProfile(targetConv).hasAI;
+        const hasAI = targetConv && window.duomuExtConv.sendProfile(targetConv).hasAI;
         if (hasAI) {
           shared.inboxMode = "ai";
-          shared.inboxDraft = { conv, text: res.draft, loading: false, footer: !!(res.watch_rule_id && !res.watch_no_ai_footer), via: "Collie", source: "reminder", reminderId: link.draft };
+          shared.inboxDraft = { conv, text: res.draft, loading: false, footer: !!(res.watch_rule_id && !res.watch_no_ai_footer), via: "Duomu", source: "reminder", reminderId: link.draft };
         } else {
           shared.inboxMode = "reply";
           shared.inboxInput = res.draft;
@@ -377,7 +377,7 @@ collieApp.register(function* (shared) {
         link.watchNoAIFooter = !!res.watch_no_ai_footer;
         (0, shared.drawAuto)(autoData.inbox);
       } else {
-        (0, shared.toast)((globalThis.CollieI18n?.t("inbox.composerChanged") ?? "回复框已变化，草稿未填入。可从聊天再次打开草稿。"), "attn");
+        (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.composerChanged") ?? "回复框已变化，草稿未填入。可从聊天再次打开草稿。"), "attn");
       }
     } catch (err) {
       if (active() && err.message !== "unauthorized") (0, shared.toast)(err.message, "attn");
@@ -438,15 +438,15 @@ collieApp.register(function* (shared) {
   async function markInboxShownRead(button) {
     const r = shared.inboxList.present(autoData.inbox);
     const convs = (0, shared.shownInboxConvs)(r).filter((c) => c.unread > 0);
-    const back = [...new Set(convs.filter((c) => c.kind === "doc" ? r?.doc_read_back : r?.read_back?.[c.ext]).map((c) => globalThis.CollieI18n?.localizeExtLabel?.(c.ext, c.label) || c.label))];
-    const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
+    const back = [...new Set(convs.filter((c) => c.kind === "doc" ? r?.doc_read_back : r?.read_back?.[c.ext]).map((c) => globalThis.DuomuI18n?.localizeExtLabel?.(c.ext, c.label) || c.label))];
+    const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     if (back.length && !(await (0, shared.ask)({
-      title: (globalThis.CollieI18n?.t("inbox.readAllAskTitle", { n: convs.length }) ?? "把 {n} 个会话标为已读？".replace(/\{(\w+)\}/g, (_, k) => ({ n: convs.length })[k] ?? "")),
-      text: (globalThis.CollieI18n?.t("inbox.readAllAskText", { channels: back.join(sep) }) ?? "{channels}里也会标为已读（接入里开着「同步为已读」）。".replace(/\{(\w+)\}/g, (_, k) => ({ channels: back.join(sep) })[k] ?? "")),
-      ok: (globalThis.CollieI18n?.t("inbox.readAll") ?? "全部已读"),
+      title: (globalThis.DuomuI18n?.t("inbox.readAllAskTitle", { n: convs.length }) ?? "把 {n} 个会话标为已读？".replace(/\{(\w+)\}/g, (_, k) => ({ n: convs.length })[k] ?? "")),
+      text: (globalThis.DuomuI18n?.t("inbox.readAllAskText", { channels: back.join(sep) }) ?? "{channels}里也会标为已读（接入里开着「同步为已读」）。".replace(/\{(\w+)\}/g, (_, k) => ({ channels: back.join(sep) })[k] ?? "")),
+      ok: (globalThis.DuomuI18n?.t("inbox.readAll") ?? "全部已读"),
     }))) return;
     (0, shared.busy)(button);
-    try { const res = await (0, shared.api)("/api/inbox/read-all", { body: { ids: convs.map((c) => c.id) } }); (0, shared.toast)((globalThis.CollieI18n?.t("inbox.readAllDone", { n: res.read }) ?? "{n} 个会话已读".replace(/\{(\w+)\}/g, (_, k) => ({ n: res.read })[k] ?? ""))); }
+    try { const res = await (0, shared.api)("/api/inbox/read-all", { body: { ids: convs.map((c) => c.id) } }); (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.readAllDone", { n: res.read }) ?? "{n} 个会话已读".replace(/\{(\w+)\}/g, (_, k) => ({ n: res.read })[k] ?? ""))); }
     catch (err) { (0, shared.toast)(err.message, "attn"); }
     await fetchAuto("inbox").catch(() => {});
     if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);

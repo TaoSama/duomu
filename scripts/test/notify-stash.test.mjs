@@ -36,7 +36,7 @@ function fixture(initial = []) {
     querySelector: () => null,
   };
   vm.runInNewContext(source, {
-    collieApp: { register: (fn) => { const it = fn(shared); api = it.next().value; } },
+    duomuApp: { register: (fn) => { const it = fn(shared); api = it.next().value; } },
     document, Set, JSON, String, Array,
   });
   return {

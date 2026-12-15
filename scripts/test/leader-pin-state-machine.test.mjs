@@ -31,7 +31,7 @@ function makeHarness({ leaders = [], pinned = [], apiHandler, omitLeaders = fals
   };
   const ctx = {
     console,
-    collieApp: {
+    duomuApp: {
       register(genFn) {
         const it = genFn(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(it.next().value));

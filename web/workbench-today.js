@@ -1,6 +1,6 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const timeFormat = (d) => new Intl.DateTimeFormat(globalThis.CollieI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const timeFormat = (d) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
   const busyStatuses = new Set(["starting", "working", "waiting", "compacting"]);
 
   function dayStart(now, offset) {
@@ -8,21 +8,21 @@
   }
 
   function dateText(date) {
-    if (globalThis.CollieI18n?.isEn?.()) {
+    if (globalThis.DuomuI18n?.isEn?.()) {
       return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", weekday: "short" }).format(date);
     }
     const wd = new Intl.DateTimeFormat("zh-CN", { weekday: "short" }).format(date);
     return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${wd}`;
   }
-  const shortDate = (date) => globalThis.CollieI18n?.isEn?.()
+  const shortDate = (date) => globalThis.DuomuI18n?.isEn?.()
     ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(date)
     : `${date.getMonth() + 1} 月 ${date.getDate()} 日`;
 
-  const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
-  const { agendaItems, dayRows, outcomeItems } = window.collieWorkbenchTodayData;
+  const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
+  const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
 
   function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
-    const { inboxPath } = window.collieWorkbenchShell;
+    const { inboxPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     let dateRequest = null, dateAgenda = null;
@@ -90,30 +90,30 @@
     function glanceData(state, pending) {
       const summaries = day === 0 && !detail ? state.moduleSummaries : null;
       const domain = arrange(cfg).map((group) => ({
-        title: globalThis.CollieI18n?.localizeWbGroupTitle?.(group) || group.title,
+        title: globalThis.DuomuI18n?.localizeWbGroupTitle?.(group) || group.title,
         rows: (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
           .filter((reading) => typeof reading?.label === "string" && (typeof reading.value === "string" || Number.isFinite(reading.value)))
           .map((reading) => ({
             title: compact(reading.label, 26), value: compact(String(reading.value), 30),
             href: /^#\//.test(reading.href || "") ? reading.href : "",
-            linkKey: Object.hasOwn(window.collieWorkbench.LINKS, reading.linkKey) ? reading.linkKey : "",
+            linkKey: Object.hasOwn(window.duomuWorkbench.LINKS, reading.linkKey) ? reading.linkKey : "",
             tone: reading.tone,
           }))
           .filter((reading) => reading.title && reading.value),
         summaries: summaries ? group.modules.flatMap((module) => {
           const summary = summaries[module.id];
-          return summary?.text ? [{ title: globalThis.CollieI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary.text, empty: summary.empty, summary: true }] : [];
+          return summary?.text ? [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary.text, empty: summary.empty, summary: true }] : [];
         }) : [],
       })).filter((group) => group.rows.length || group.summaries.length);
       const counts = [
-        { collieKey: "pending", title: tx("wb.glancePending", "待你确认"), value: tx("wb.glanceItems", "{n} 项", { n: pending }), href: "#/collie" },
-        { collieKey: "running", title: tx("wb.glanceRunning", "正在运行"), value: tx("wb.glanceItems", "{n} 项", { n: activeCount(state) }), href: "#/collie" },
+        { duomuKey: "pending", title: tx("wb.glancePending", "待你确认"), value: tx("wb.glanceItems", "{n} 项", { n: pending }), href: "#/collie" },
+        { duomuKey: "running", title: tx("wb.glanceRunning", "正在运行"), value: tx("wb.glanceItems", "{n} 项", { n: activeCount(state) }), href: "#/collie" },
       ];
-      const collie = domain.find((group) => group.title === "Collie");
+      const collie = domain.find((group) => (group.title === "Duomu" || group.title === "Collie"));
       if (collie) {
-        collie.rows.push(...counts.filter((count) => !collie.rows.some((reading) => reading.collieKey === count.collieKey || reading.title === count.title)));
+        collie.rows.push(...counts.filter((count) => !collie.rows.some((reading) => reading.duomuKey === count.duomuKey || reading.title === count.title)));
       } else {
-        domain.push({ title: "Collie", rows: counts, summaries: [] });
+        domain.push({ title: "Duomu", rows: counts, summaries: [] });
       }
       return domain;
     }
@@ -132,25 +132,25 @@
     }
 
     function mobileGlanceHTML(glance) {
-      const collie = glance.find((group) => group.title === "Collie");
+      const collie = glance.find((group) => (group.title === "Duomu" || group.title === "Collie"));
       const representatives = glance.filter((group) => group !== collie && group.rows.length).map((group) =>
         group.rows.find((row) => row.tone === "warn" || row.tone === "bad") || group.rows[0]
       ).slice(0, 3);
-      const collieRows = [["pending", tx("wb.glancePending", "待你确认")], ["running", tx("wb.glanceRunning", "正在运行")]].map(([k, title]) =>
-        collie.rows.find((row) => row.collieKey === k || row.title === title)
+      const duomuRows = [["pending", tx("wb.glancePending", "待你确认")], ["running", tx("wb.glanceRunning", "正在运行")]].map(([k, title]) =>
+        collie.rows.find((row) => row.duomuKey === k || row.title === title)
       ).filter(Boolean);
-      const readings = [...representatives, ...collieRows].slice(0, 4);
+      const readings = [...representatives, ...duomuRows].slice(0, 4);
       return `<section class="wb-agenda-mobile-glance" aria-label="${esc(tx("wb.glanceAria", "一眼概览"))}">${[...readings, ...glance.flatMap((group) => group.summaries)].map(readingHTML).join("")}</section>`;
     }
 
     function briefHTML(rows, pending, now, future, state, agendaState) {
-      const isEn = globalThis.CollieI18n?.isEn?.();
+      const isEn = globalThis.DuomuI18n?.isEn?.();
       const end = isEn ? "." : "。", comma = isEn ? ", " : "，", listSep = isEn ? ", " : "、";
       const needs = rows.filter((row) => row.kind === "need");
       const first = needs[0];
       const earlier = day === 0 ? Math.max(0, pending - needs.length) : 0;
       const shortLink = (row) => {
-        const label = window.collieWorkbenchText.briefTitle(row.title) || (row.kind === "event" ? tx("wb.briefViewTimer", "查看定时") : tx("wb.briefViewPending", "查看待确认事项"));
+        const label = window.duomuWorkbenchText.briefTitle(row.title) || (row.kind === "event" ? tx("wb.briefViewTimer", "查看定时") : tx("wb.briefViewPending", "查看待确认事项"));
         return `<a href="${esc(row.href)}"${row.attrs || ""}>${esc(label)}</a>`;
       };
       const least = first
@@ -179,7 +179,7 @@
       const alerts = rows.filter((row) => row.kind === "alert").length;
       const live = day === 0;
       const hasInboxCount = live && Number.isFinite(state.inbox?.unread);
-      const currentWork = live ? tx("wb.briefRunning", "Collie 当前有 {n} 项任务在运行", { n: activeCount(state) }) : "";
+      const currentWork = live ? tx("wb.briefRunning", "Duomu 当前有 {n} 项任务在运行", { n: activeCount(state) }) : "";
       const unread = hasInboxCount ? tx("wb.briefUnread", '<a href="{href}">收件箱</a>有 {n} 个未读会话', { href: inboxPath, n: state.inbox.unread }) : "";
       const done = rows.filter((row) => row.kind === "done" && row.sourceKind !== "timer_done" && row.source !== "定时 · 已触发").length;
       const followups = rows.filter((row) => row.kind === "event" && (row.sourceKind === "followup" || row.source === "任务跟进")).length;
@@ -188,8 +188,8 @@
         : day === 1 && followups ? tx("wb.briefFollowups", "另有 {n} 项任务跟进", { n: followups }) : "";
       const activitySentence = [daySummary, currentWork, unread, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
       const sources = [tx("wb.briefSrcPending", "待确认"), scheduleState === "ready" ? tx("wb.briefSrcTimers", "定时") : "", tx("wb.briefSrcTasks", "任务状态"), hasInboxCount ? tx("wb.briefSrcInbox", "收件箱") : ""].filter(Boolean).join(listSep);
-      const briefTitles = [tx("wb.briefYesterday", "Collie · 昨日简报"), tx("wb.briefToday", "Collie · 今日简报"), tx("wb.briefTomorrow", "Collie · 明日简报")];
-      return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="${esc(tx("wb.briefAria", "Collie 概况"))}">
+      const briefTitles = [tx("wb.briefYesterday", "Duomu · 昨日简报"), tx("wb.briefToday", "Duomu · 今日简报"), tx("wb.briefTomorrow", "Duomu · 明日简报")];
+      return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="${esc(tx("wb.briefAria", "Duomu 概况"))}">
         <div class="wb-agenda-brief-label">${ico("sparkles")}<span>${briefTitles[day + 1]}</span><span class="wb-agenda-brief-sources">${tx("wb.briefSources", "· 读取了{sources}", { sources })}</span></div>
         <p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
         <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>
@@ -199,7 +199,7 @@
     function completedTasksHTML(summary) {
       if (!summary) return "";
       const tasks = summary.tasks || [];
-      const projectLabel = window.collieTasks.projectLabels(tasks);
+      const projectLabel = window.duomuTasks.projectLabels(tasks);
       const rows = tasks.map((task) => rowHTML({
         title: task.title, date: new Date(task.at), kind: "done", href: "#/auto",
         source: (task.projects || []).map(projectLabel).sort((a, b) => a.localeCompare(b)).join(" / "),
@@ -232,10 +232,10 @@
               <button type="button" class="icon-btn wb-icon-btn wb-agenda-search" data-wb-switch aria-label="${esc(tx("wb.searchOrRun", "搜索或执行"))}" aria-haspopup="dialog">${ico("search")}</button>
             </header>
             <p class="wb-agenda-sub">${sub}</p>
-            ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="${esc(tx("wb.captureAria", "打开 Collie 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Collie")}</span></a>` : ""}
+            ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="${esc(tx("wb.captureAria", "打开 Duomu 对话"))}">${ico("plus")}<span>${tx("wb.captureText", "记一笔、加个待办，或者问 Duomu")}</span></a>` : ""}
             ${taskResults}
             ${briefHTML(rows, active, now, future, state, date?.state || "loading")}
-            ${day === 0 ? window.collieWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
+            ${day === 0 ? window.duomuWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
               outcomes: outcomeItems(state, outcomeFiles, start, end), filesState }) : ""}
             ${timelineHTML(rows, now)}
             ${future.length ? `<section class="wb-agenda-later">
@@ -247,12 +247,12 @@
           </div>
         </div>
         ${glanceHTML(glance)}
-        ${detail ? window.collieWorkbenchTriage.render({ esc, ico, item: pending.get(detail) }) : ""}
+        ${detail ? window.duomuWorkbenchTriage.render({ esc, ico, item: pending.get(detail) }) : ""}
       </div>`;
     }
 
     function updateMore() {
-      if (target) window.collieWorkbenchTriage.sync(target);
+      if (target) window.duomuWorkbenchTriage.sync(target);
       const button = target?.querySelector("[data-wb-agenda-brief]");
       if (!button) return;
       const text = button.previousElementSibling;
@@ -484,5 +484,5 @@
     };
   }
 
-  window.collieWorkbenchToday = { mount };
+  window.duomuWorkbenchToday = { mount };
 })();

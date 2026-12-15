@@ -383,5 +383,5 @@
     return lines;
   }
 
-  window.collieHighlight = { createHighlighter, splitHighlightedLines };
+  window.duomuHighlight = { createHighlighter, splitHighlightedLines };
 })();

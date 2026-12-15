@@ -112,7 +112,7 @@ test("connect closes the previous stream, guards stale callbacks, and observes p
   const shared = {
     $: () => ({ className: "", hidden: false, addEventListener() {}, focus() {}, querySelectorAll: () => [] }),
     store: { get: () => null, set() {}, del() {} },
-    collieChatUnread: { create: () => ({ receive() {}, follow: () => false, seeLatest() {} }) },
+    duomuChatUnread: { create: () => ({ receive() {}, follow: () => false, seeLatest() {} }) },
     lifecycleChanged() {}, tasksVersionChanged() {}, resetTaskPanel() {}, dropSnap() {},
     sharePicker: { auth() {} }, remote: new Map(), missingSince: new Map(),
     workbench: { close() {}, clearAnswers() {} },
@@ -123,8 +123,8 @@ test("connect closes the previous stream, guards stale callbacks, and observes p
   };
   let mod;
   const sandbox = {
-    collieApp: { register: (fn) => { mod = fn; } },
-    collieChatUnread: shared.collieChatUnread,
+    duomuApp: { register: (fn) => { mod = fn; } },
+    duomuChatUnread: shared.duomuChatUnread,
     EventSource: FakeEventSource,
     document: { addEventListener() {}, hidden: false },
     navigator: { userAgent: "" },

@@ -58,7 +58,7 @@ function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}
   };
 }
 
-const ordinary = ["重启 Collie", "保存"];
+const ordinary = ["重启 Duomu", "保存"];
 const launch = ["仅保存", "保存并重启"];
 
 test("all seven launch settings change the actions until reverted", () => {
@@ -91,7 +91,7 @@ test("save only applies launch settings without requesting a restart", async () 
   assert.equal(f.saved.paused, true);
   assert.deepEqual(f.calls, ["save"]);
   assert.deepEqual(f.labels(), ordinary);
-  assert.match(f.messages[0], /重启 Collie 后生效/);
+  assert.match(f.messages[0], /重启 Duomu 后生效/);
 });
 
 test("save and restart waits for confirmation and a successful save", async () => {

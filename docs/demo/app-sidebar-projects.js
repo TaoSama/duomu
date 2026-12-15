@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get sideQuery() { return sideQuery; },
@@ -36,7 +36,7 @@ collieApp.register(function* (shared) {
   let composing = false;
   const isSideComposing = () => composing;
 
-  const t = (key, fallback, params) => globalThis.CollieI18n?.t(key, params, fallback) ?? fallback;
+  const t = (key, fallback, params) => globalThis.DuomuI18n?.t(key, params, fallback) ?? fallback;
   const queryTerms = () => [...new Set(sideQuery.trim().toLowerCase().split(/\s+/).filter(Boolean))];
 
   // Escape first, then wrap the matched slices so user typing can't become HTML.
@@ -236,7 +236,7 @@ collieApp.register(function* (shared) {
     shared.store.set(DERIVED_KEY, map);
   }
 
-  const tSide = (key, zh, vars) => globalThis.CollieI18n?.t(key, vars, zh) ?? zh;
+  const tSide = (key, zh, vars) => globalThis.DuomuI18n?.t(key, vars, zh) ?? zh;
 
   // The computer a project lives on, as a dot and its name: green while it is
   // up, hollow while its sessions are only the last cached view.
@@ -310,7 +310,7 @@ collieApp.register(function* (shared) {
     // Keep the collapse entry whenever the history overflows, in both states.
     const more = ended.length > recentN
       ? `<li><button type="button" class="more-row" data-act="ext-more">${(0, shared.esc)(extAll
-        ? (globalThis.CollieI18n?.t("side.showLess") ?? "收起")
+        ? (globalThis.DuomuI18n?.t("side.showLess") ?? "收起")
         : tSide("side.moreCount", `还有 ${ended.length - recentN} 个`, { n: ended.length - recentN }))}</button></li>` : "";
     const derivedHTML = derived.length ? `<details class="derived-group" data-derived="${(0, shared.esc)(g.key)}" ${derivedExpanded ? "open" : ""}>
       <summary>${shared.ico("git-branch")}<span>${(0, shared.esc)(tSide("side.derivedBranches", `派生分支 · ${derived.length}`, { n: derived.length }))}</span>${shared.ico("chevron-right", "dg-chev")}</summary>

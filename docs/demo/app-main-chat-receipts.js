@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get withQuotePrefix() { return withQuotePrefix; },
@@ -24,8 +24,8 @@ collieApp.register(function* (shared) {
   };
   const withQuotePrefix = (text, re) => {
     if (!re || !re.text) return text;
-    const who = re.who || (globalThis.CollieI18n?.t("chat.otherParty") ?? "对方");
-    const head = `${globalThis.CollieI18n?.t("chat.quotePrefix", { who }) ?? `> 引用 ${who}：`}${clipQuote(re.text)}`;
+    const who = re.who || (globalThis.DuomuI18n?.t("chat.otherParty") ?? "对方");
+    const head = `${globalThis.DuomuI18n?.t("chat.quotePrefix", { who }) ?? `> 引用 ${who}：`}${clipQuote(re.text)}`;
     return text.trim() ? `${head}\n\n${text}` : head;
   };
   const drawDraftQuote = (box, draft) => {
@@ -33,7 +33,7 @@ collieApp.register(function* (shared) {
     const reply = draft?.reply;
     box.hidden = !reply;
     if (reply) {
-      (0, shared.$)(".re-who", box).textContent = reply.who || "Collie";
+      (0, shared.$)(".re-who", box).textContent = reply.who || "Duomu";
       (0, shared.$)(".re-t", box).textContent = reLine(reply.text);
     }
   };
@@ -56,7 +56,7 @@ collieApp.register(function* (shared) {
     const draft = superDraft();
     draft.reply = e ? {
       entry: e.id || e.entry || "",
-      who: e.who || (e.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie"),
+      who: e.who || (e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu"),
       text: e.text,
       ...(e.topic ? { topic: e.topic } : {}),
     } : null;
@@ -67,7 +67,7 @@ collieApp.register(function* (shared) {
   const setComposerReply = (formSel, boxSel, inputSel, q) => {
     if (q && formSel === "#run-composer" && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("run")) shared.optCompose.unlink("quote");
     const draft = (0, shared.$)(formSel)._selectDraft();
-    draft.reply = q ? { entry: q.entry || "", who: q.who || (globalThis.CollieI18n?.t("chat.otherParty") ?? "对方"), text: q.text, ...(q.topic ? { topic: q.topic } : {}) } : null;
+    draft.reply = q ? { entry: q.entry || "", who: q.who || (globalThis.DuomuI18n?.t("chat.otherParty") ?? "对方"), text: q.text, ...(q.topic ? { topic: q.topic } : {}) } : null;
     drawDraftQuote((0, shared.$)(boxSel), draft);
     (0, shared.$)(formSel)._saveDraft();
     if (q) focusComposerInput((0, shared.$)(inputSel));
@@ -79,7 +79,7 @@ collieApp.register(function* (shared) {
   const resolveReplyTopic = (e, entries, inReader) => {
     if (!e && !inReader) return "";
     return e?.topic
-      || (e && globalThis.collieTopics?.effectiveTopics?.(entries).get(e))
+      || (e && globalThis.duomuTopics?.effectiveTopics?.(entries).get(e))
       || (inReader && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "")
       || "";
   };
@@ -96,7 +96,7 @@ collieApp.register(function* (shared) {
     if (!e) return;
     const topic = resolveReplyTopic(e, entries, inReader);
     if (inReader && !(0, shared.$)("#run-composer")?.hidden) {
-      const who = e.who || (e.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie");
+      const who = e.who || (e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu");
       setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e.id || "", who, text: e.text, ...(topic ? { topic } : {}) });
       return;
     }
@@ -104,7 +104,7 @@ collieApp.register(function* (shared) {
     setReply(topic && !e.topic ? { ...e, topic } : e);
   });
 
-  // Long-press a message in Collie's own conversations: quote straight into the composer and focus it.
+  // Long-press a message in Duomu's own conversations: quote straight into the composer and focus it.
   const QUOTE_AGENT_NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
   function extractMsgText(msgEl) {
     const clone = msgEl.cloneNode(true);
@@ -118,8 +118,8 @@ collieApp.register(function* (shared) {
       const id = msgEl.dataset.id || "";
       const entries = (0, shared.chatEntries)();
       const e = id && entries.find((x) => x.id === id);
-      const you = globalThis.CollieI18n?.t("chat.you") ?? "你";
-      const who = e ? (e.role === "user" ? you : "Collie") : (msgEl.classList.contains("user") ? you : "Collie");
+      const you = globalThis.DuomuI18n?.t("chat.you") ?? "你";
+      const who = e ? (e.role === "user" ? you : "Duomu") : (msgEl.classList.contains("user") ? you : "Duomu");
       const text = textOverride || (e ? e.text : extractMsgText(msgEl));
       if (!text.trim()) return null;
       if (th.id === "run-thread") {
@@ -147,7 +147,7 @@ collieApp.register(function* (shared) {
       if ((0, shared.$)("#x-composer")?.hidden) return null;
       const extItem = shared.ext.find((x) => x.id === shared.extCur);
       const agentWho = extItem ? (QUOTE_AGENT_NAME[extItem.kind] || extItem.name || "Agent") : "Agent";
-      const who = msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho;
+      const who = msgEl.classList.contains("user") ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : agentWho;
       const text = textOverride || extractMsgText(msgEl);
       if (!text.trim()) return null;
       return { input: (0, shared.$)("#x-input"), apply: () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", { who, text }) };
@@ -155,7 +155,7 @@ collieApp.register(function* (shared) {
     if (th.id === "thread") {
       const v = (0, shared.find)(shared.current);
       const agentWho = v ? (QUOTE_AGENT_NAME[v.kind] || (0, shared.title)(v) || "Agent") : "Agent";
-      const who = msgEl.classList.contains("user") ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : agentWho;
+      const who = msgEl.classList.contains("user") ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : agentWho;
       const text = textOverride || extractMsgText(msgEl);
       if (!text.trim()) return null;
       return { input: (0, shared.$)("#input"), apply: () => setComposerReply("#composer", "#pane-re-draft", "#input", { who, text }) };
@@ -164,7 +164,7 @@ collieApp.register(function* (shared) {
   }
   // Selection quotes from external and managed sessions resolve to that view's
   // own reply-composer closure. Null means the view is not writable, so the
-  // caller carries the fragment to the Collie main composer.
+  // caller carries the fragment to the Duomu main composer.
   function threadQuoteInfo(msgEl, text) {
     return quoteInfoFor(msgEl, text);
   }
@@ -243,7 +243,7 @@ collieApp.register(function* (shared) {
   }, true);
 
   function receiptSession(e) {
-    const r = collieDeliveryReceipts.active?.(e)?.r || e.receipt;
+    const r = duomuDeliveryReceipts.active?.(e)?.r || e.receipt;
     if (!r) return "";
     const target = r.target || shared.ROUTER;
     const pane = r.pane_id || (0, shared.paneOf)(target);
@@ -252,21 +252,21 @@ collieApp.register(function* (shared) {
     return past ? "#/h/" + encodeURIComponent(past.id) : "";
   }
   const silentAck = (e) => !!(shared.sup.quiet_chat && e.silent_ack && e.receipt?.state === "delivered");
-  const receiptHTML = (e) => collieDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e), silentAck(e));
+  const receiptHTML = (e) => duomuDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e), silentAck(e));
   const receiptDialog = (0, shared.$)("#receipt-dialog");
   const receiptDetailTime = (at) => new Date(at).toLocaleTimeString(undefined, {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
   });
   const receiptActions = new Set();
   function receiptDetailSignature(entry) {
-    const r = collieDeliveryReceipts.active?.(entry)?.r || entry.receipt;
+    const r = duomuDeliveryReceipts.active?.(entry)?.r || entry.receipt;
     const items = (entry.failed_items || []).map((it) => `${it.trigger_id}:${it.receipt?.state || ""}:${!!it.receipt?.retry}`).join(",");
     return `${!!entry.removed}:${entry.trigger_id || ""}:${entry.text || ""}:${r?.state}:${!!r?.submitted}:${!!r?.confirmed}:${!!r?.retry}:${silentAck(entry)}:${items}`;
   }
   function showReceiptDetail(entry) {
     receiptDialog.dataset.entry = entry.id || entry.client_id;
     receiptDialog.dataset.signature = receiptDetailSignature(entry);
-    collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry), silentAck(entry));
+    duomuDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry), silentAck(entry));
   }
   function refreshReceiptDetail(entries) {
     if (!receiptDialog.open) return;

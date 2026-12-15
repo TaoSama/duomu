@@ -10,7 +10,7 @@ function loadExt() {
   vm.runInNewContext(read("web/icons.js"), ctx);
   vm.runInNewContext(read("web/machines.js"), ctx);
   vm.runInNewContext(read("web/ext.js"), ctx);
-  const ext = ctx.window.collieExt;
+  const ext = ctx.window.duomuExt;
   ext.init({ esc: (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])), hhmm: String, calendarDate: String, fullTime: String, ago: () => "刚刚" });
   return ext;
 }

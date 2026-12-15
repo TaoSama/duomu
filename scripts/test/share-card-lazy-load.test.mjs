@@ -39,7 +39,7 @@ function loadLoader() {
     document,
     shareCardBridge: {},
     shared: { toast: (msg, kind) => toasts.push([msg, kind]) },
-    CollieI18n: { t: (key, vars, fallback) => fallback, applyDOM: () => { applyDOMCalls += 1; } },
+    DuomuI18n: { t: (key, vars, fallback) => fallback, applyDOM: () => { applyDOMCalls += 1; } },
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -70,14 +70,14 @@ test("lazy loader injects css then dictionaries then script, dedupes callers, an
   await flush();
 
   let initCalls = 0;
-  ctx.collieShareCard = { init: () => { initCalls += 1; } };
+  ctx.duomuShareCard = { init: () => { initCalls += 1; } };
   assert.equal(created[2].tag, "script");
   assert.equal(created[2].src, "https://host/demo/share-card.js");
   created[2].onload();
 
   const resolved = await first;
   await second;
-  assert.equal(resolved, ctx.collieShareCard);
+  assert.equal(resolved, ctx.duomuShareCard);
   assert.equal(initCalls, 1, "bridge init runs once after the script lands");
   assert.equal(applyDOM(), 1, "the lazy dictionary triggers a DOM re-translation");
   assert.equal(created.length, 3);
@@ -101,15 +101,15 @@ test("a failed load resets the cached promise so the next click retries", async 
   await flush();
   created.at(-1).onload();
   await flush();
-  ctx.collieShareCard = { init() {} };
+  ctx.duomuShareCard = { init() {} };
   created.at(-1).onload();
-  assert.equal(await retry, ctx.collieShareCard);
+  assert.equal(await retry, ctx.duomuShareCard);
 });
 
 test("an already present share-card api resolves without injecting anything", async () => {
   const { api, created, ctx } = loadLoader();
   const fake = { init() {} };
-  ctx.collieShareCard = fake;
+  ctx.duomuShareCard = fake;
   const got = await api.ensure();
   assert.equal(got, fake);
   assert.equal(created.length, 0);

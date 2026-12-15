@@ -1,6 +1,6 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const loc = () => globalThis.CollieI18n?.locale?.() || "zh-CN";
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const loc = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
   const STATE_DEFS = {
     offline: ["wb.extOffline", "扩展离线，暂时无法加载"],
     disabled: ["wb.extDisabled", "扩展已停用，可在「接入」重新开启"],
@@ -240,7 +240,7 @@
             <span class="wb-webbar-login">${m.hub_login ? tx("wb.frameHubLogin", "Hub 保管登录") : tx("wb.frameBrowserLogin", "浏览器登录")}</span>
           </div>
           <div class="wb-frame-tools" role="group" aria-label="${esc(tx("wb.frameToolsAria", "网页显示选项"))}">
-            ${m.feed ? `<button type="button" class="btn small ghost wb-frame-send" data-wb-send>${ico("sparkles")}${tx("inbox.modeCollie", "发给 Collie")}</button>` : ""}
+            ${m.feed ? `<button type="button" class="btn small ghost wb-frame-send" data-wb-send>${ico("sparkles")}${tx("inbox.modeDuomu", "发给 Duomu")}</button>` : ""}
             <button type="button" class="btn small ghost" data-wb-fit aria-pressed="false">${tx("wb.frameFit", "适应宽度")}</button>
             <button type="button" class="btn small ghost" data-wb-full aria-pressed="false">${ico("maximize-2")}<span>${tx("wb.frameFull", "全屏")}</span></button>
             <button type="button" class="btn small ghost" data-wb-open>${ico("external-link")}${tx("wb.embedTab", "新标签打开")}</button>
@@ -402,5 +402,5 @@
       action, paletteActions: () => actionPending ? [] : current?.actions || [], paletteAction, frameHTML, mountFrame, refreshLang };
   }
 
-  window.collieWorkbenchViews = { mount };
+  window.duomuWorkbenchViews = { mount };
 })();

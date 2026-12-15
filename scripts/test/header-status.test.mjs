@@ -8,7 +8,7 @@ import vm from "node:vm";
 
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/header_status.js", import.meta.url), "utf8"), ctx);
-const hs = ctx.window.collieHeaderStatus;
+const hs = ctx.window.duomuHeaderStatus;
 
 test("empty slots render nothing", () => {
   assert.equal(hs.render([]), "");

@@ -35,7 +35,7 @@ function loadPaneInput(state = {}) {
   });
   let api;
   vm.runInNewContext(source, {
-    collieApp: { register(gen) { const it = gen(shared); api = it.next().value; it.next(); } },
+    duomuApp: { register(gen) { const it = gen(shared); api = it.next().value; it.next(); } },
     document: stub(), navigator: stub(), location: { hash: "" }, globalThis: {},
     setTimeout, clearTimeout, Promise, JSON, Object, Map, Error,
   });

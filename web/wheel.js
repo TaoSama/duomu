@@ -67,5 +67,5 @@
       drop() { gen++; owed = null; busy = false; },
     };
   }
-  window.collieWheel = { report, tracker, sender, BURST, PAGE_UP, PAGE_DOWN, HOME_SEQ: CTRL_END + PAGE_DOWN.repeat(HOME_PAGES) };
+  window.duomuWheel = { report, tracker, sender, BURST, PAGE_UP, PAGE_DOWN, HOME_SEQ: CTRL_END + PAGE_DOWN.repeat(HOME_PAGES) };
 })();

@@ -7,15 +7,15 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (char) => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;",
 }[char]));
 const ctx = {
-  window: { collieIcons: { svg: () => "" }, addEventListener() {} },
+  window: { duomuIcons: { svg: () => "" }, addEventListener() {} },
   document: { addEventListener() {} },
-  collieInboxMessage: { legacyPreview: (s) => s || "" },
+  duomuInboxMessage: { legacyPreview: (s) => s || "" },
 };
 for (const file of ["markdown.js", "inbox-emoji.js", "ext-conv.js", "ext-inbox.js", "ext.js", "workbench-messages.js"]) {
   vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
 }
-const ext = ctx.window.collieExt;
-const messages = ctx.window.collieWorkbenchMessages;
+const ext = ctx.window.duomuExt;
+const messages = ctx.window.duomuWorkbenchMessages;
 const format = { esc, when: String };
 ext.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
 
@@ -188,14 +188,14 @@ test("ordinary workbench messages place the sender line with the bubble and omit
   assert.match(legacy, /class="conv-body"><div class="meta"><b>你<\/b><time/);
 });
 
-test("workbench detail reuses the Collie action and keeps the explicit mark-read path", () => {
+test("workbench detail reuses the Duomu action and keeps the explicit mark-read path", () => {
   const opts = { workbench: true, composerMode: "collie" };
   assert.match(ext.convHTML({ conv: convs[0] }, "", opts), /data-wb-inbox-done>不用回/);
   const alarm = ext.convHTML({ conv: convs[3] }, "", opts);
   assert.match(alarm, /data-wb-inbox-done>标为已看/);
-  assert.match(alarm, /data-conv-send-collie data-wb-inbox-watch><span>交给 Collie 盯着/);
+  assert.match(alarm, /data-conv-send-collie data-wb-inbox-watch><span>交给 Duomu 盯着/);
   assert.match(alarm, /data-conv-mode="reply"/);
-  assert.doesNotMatch(ext.convHTML({ conv: convs[3] }, "", { composerMode: "collie" }), /data-wb-inbox-done|交给 Collie 盯着/);
+  assert.doesNotMatch(ext.convHTML({ conv: convs[3] }, "", { composerMode: "collie" }), /data-wb-inbox-done|交给 Duomu 盯着/);
 });
 
 test("workbench reply renders a real excerpt and leaves drafting under user control", () => {
@@ -204,7 +204,7 @@ test("workbench reply renders a real excerpt and leaves drafting under user cont
   const reply = ext.convHTML(detail, "", opts);
   assert.match(reply, /<b>最近消息<\/b>[\s\S]*class="wb-conv-summary">现有 &lt;消息&gt;/);
   assert.match(reply, /data-conv-input[^>]*><\/textarea>/);
-  assert.match(reply, /data-conv-send-reply[\s\S]*data-conv-mode="collie">交给 Collie[\s\S]*data-wb-inbox-done>不用回/);
+  assert.match(reply, /data-conv-send-reply[\s\S]*data-conv-mode="collie">交给 Duomu[\s\S]*data-wb-inbox-done>不用回/);
   assert.match(reply, /<details class="wb-conv-modes">[\s\S]*data-conv-mode="ai"/);
   assert.match(ext.convHTML(detail, "", { ...opts, inputText: "提醒所带草稿" }), /data-conv-input[^>]*>提醒所带草稿/);
   assert.match(ext.convHTML(detail, "", { ...opts, composerMode: "ai" }), /data-conv-draft-gen/);

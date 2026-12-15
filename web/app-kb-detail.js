@@ -1,10 +1,10 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderKBDetail() { return renderKBDetail; },
     get clearKBDetail() { return clearKBDetail; },
     get openKBTrash() { return openTrash; },
-    get kbAskCollie() { return askCollie; },
+    get kbAskDuomu() { return askDuomu; },
   };
 
   const { esc, ico } = shared;
@@ -73,7 +73,7 @@ collieApp.register(function* (shared) {
 
   function sourcePreview(c, m) {
     if (!m) return "";
-    const text = c?.ext === "larkx" ? collieInboxLarkRender.summary(m) : shared.normMsg(m.text);
+    const text = c?.ext === "larkx" ? duomuInboxLarkRender.summary(m) : shared.normMsg(m.text);
     const sender = m.mine ? h().tt("inbox.you", "你") : m.sender_name || "";
     return text && sender ? sender + "：" + text : text;
   }
@@ -83,10 +83,10 @@ collieApp.register(function* (shared) {
   function moduleRowHTML(p, q) {
     const m = p.module;
     const name = m?.title || h().sourceLabel(p.source);
-    const href = m ? collieWorkbench.moduleHref(m) : "";
+    const href = m ? duomuWorkbench.moduleHref(m) : "";
     const tag = href ? "a" : "div";
     return `<${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
-      <span class="inbox-ava wb-ico wb-module-icon">${m ? collieWorkbench.moduleIcon(m, esc) : ico("layout-dashboard")}</span>
+      <span class="inbox-ava wb-ico wb-module-icon">${m ? duomuWorkbench.moduleIcon(m, esc) : ico("layout-dashboard")}</span>
       <div class="kb-src-body"><div class="kb-src-head"><span class="kb-src-name">${h().highlight(name, q)}</span></div>
         ${m ? `<div class="kb-src-ref">${esc(h().sourceLabel(p.source))}</div>` : ""}</div>
     </${tag}>`;
@@ -102,10 +102,10 @@ collieApp.register(function* (shared) {
     const href = c?.id ? shared.inboxPendingHref(c) : "";
     const tag = href ? "a" : "div";
     return `<${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
-      ${c ? collieExt.avatar(c, channel) : ico("link")}
+      ${c ? duomuExt.avatar(c, channel) : ico("link")}
       <div class="kb-src-body">
         <div class="kb-src-head"><span class="kb-src-name">${h().highlight(name, q)}</span>
-          ${m?.at ? `<time class="inbox-time" title="${esc(shared.fullTime(m.at))}">${esc(collieExt.shortTime(m.at))}</time>` : ""}</div>
+          ${m?.at ? `<time class="inbox-time" title="${esc(shared.fullTime(m.at))}">${esc(duomuExt.shortTime(m.at))}</time>` : ""}</div>
         ${preview ? `<div class="kb-src-ref">${h().highlight(preview, q)}</div>` : ""}
       </div>
     </${tag}>`;
@@ -125,7 +125,7 @@ collieApp.register(function* (shared) {
       else groups.push({ ref: p.ref, c, msgs: [p.msg] });
     }
     if (!groups.length) return "";
-    return `<ul class="conv-msgs kb-material-msgs">${groups.map((g) => collieExt.archivedMessagesHTML(g.c, g.msgs)).join("")}</ul>`;
+    return `<ul class="conv-msgs kb-material-msgs">${groups.map((g) => duomuExt.archivedMessagesHTML(g.c, g.msgs)).join("")}</ul>`;
   }
 
   function askDraftText(title, summary) {
@@ -136,7 +136,7 @@ collieApp.register(function* (shared) {
   }
 
   // Leave the archive with its summary prefilled into the main chat draft.
-  async function askCollie(bundle) {
+  async function askDuomu(bundle) {
     const st = h().state;
     const t = h().tt;
     const entry = bundle?.entry || {};
@@ -153,7 +153,7 @@ collieApp.register(function* (shared) {
       shared.toast?.(err.message, "attn");
       return;
     }
-    shared.toast?.(t("kb.askCarried", "已带上「{title}」摘要转到「和 Collie 对话」", { title }));
+    shared.toast?.(t("kb.askCarried", "已带上「{title}」摘要转到「和 Duomu 对话」", { title }));
   }
 
   function renderOffline(q) {
@@ -175,7 +175,7 @@ collieApp.register(function* (shared) {
     // actions tied to the rendered entry, but keep navigation back to the list.
     const sameId = col._kbId === id;
     const focusSel = sameId
-      ? globalThis.collieViewState?.captureFocus(col, ["data-kb-visibility", "data-kb-unlink", "data-kb-reallow", "data-kb-more", "data-kb-ask"])
+      ? globalThis.duomuViewState?.captureFocus(col, ["data-kb-visibility", "data-kb-unlink", "data-kb-reallow", "data-kb-more", "data-kb-ask"])
       : "";
     col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask]")
       .forEach((b) => { b.disabled = true; });
@@ -203,7 +203,7 @@ collieApp.register(function* (shared) {
     if (seq !== detailSeq) return;
     const sources = bundle.provenance;
     const materialMessages = isRaw ? materialMessagesHTML(sources) : "";
-    const restoreScroll = sameId ? globalThis.collieViewState?.captureViewState(col, { scroll: [".kb-detail-scroll"] }) : null;
+    const restoreScroll = sameId ? globalThis.duomuViewState?.captureViewState(col, { scroll: [".kb-detail-scroll"] }) : null;
     col._kbId = id;
 
     col.innerHTML = `
@@ -228,7 +228,7 @@ collieApp.register(function* (shared) {
           </div>
         </div>
         <div class="kb-d-actions">
-          <button type="button" class="btn primary small" data-kb-ask>${ico("bot")}<span>${esc(t("kb.askCollie", "问 Collie"))}</span></button>
+          <button type="button" class="btn primary small" data-kb-ask>${ico("bot")}<span>${esc(t("kb.askDuomu", "问 Duomu"))}</span></button>
           ${isRaw
             ? `<button type="button" class="btn small" data-kb-promote="${esc(e.object_id)}">${ico("lightbulb")}<span>${esc(t("kb.promote", "提炼为档案…"))}</span></button>`
             : `<button type="button" class="btn small" data-kb-visibility="${esc(e.object_id)}" data-private="${e.private ? "false" : "true"}">${e.private ? ico("globe") : ico("lock")}<span>${e.private ? esc(t("kb.makePublic", "公开到索引")) : esc(t("kb.makePrivate", "设为仅自己"))}</span></button>`}
@@ -534,7 +534,7 @@ collieApp.register(function* (shared) {
         return;
       }
       if (b.dataset.kbAsk !== undefined) {
-        await askCollie(st.detail.get(st.selectedId));
+        await askDuomu(st.detail.get(st.selectedId));
         return;
       }
       if (b.dataset.kbMore !== undefined) {

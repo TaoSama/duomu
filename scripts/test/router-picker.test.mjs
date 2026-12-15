@@ -52,18 +52,18 @@ test("an alias owns the model field used for both the label and submission", () 
 
 test("only the chat menu shows the force restart label and warning", async () => {
   const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
-  const menu = html.match(/<div class="menu" id="collie-menu" hidden>([\s\S]*?)<\/div>/)?.[1];
-  assert.match(menu, /<button data-act="router-restart">强制重启 Collie<\/button>/);
+  const menu = html.match(/<div class="menu" id="duomu-menu" hidden>([\s\S]*?)<\/div>/)?.[1];
+  assert.match(menu, /<button data-act="router-restart">强制重启 Duomu<\/button>/);
 
   const start = app.indexOf('      if (act === "router-restart" ||');
   const restart = vm.runInNewContext(`(async (act, e, ask, api, toast) => {${app.slice(start, app.indexOf('      if (act === "pause")', start))}})`);
   const cases = [
-    { act: "router-restart", menu: true, title: "强制重启 Collie？", ok: "强制重启", text: /不会让当前会话交接记忆.*排队消息不会丢/, path: "restart" },
-    { act: "router-restart", menu: false, title: "重启 Collie？", ok: "重启", text: /读自己的记忆/, path: "restart" },
-    { act: "router-restart-with-handover", menu: false, title: "重启 Collie？", ok: "重启", text: /先整理记忆/, path: "restart-with-handover" },
+    { act: "router-restart", menu: true, title: "强制重启 Duomu？", ok: "强制重启", text: /不会让当前会话交接记忆.*排队消息不会丢/, path: "restart" },
+    { act: "router-restart", menu: false, title: "重启 Duomu？", ok: "重启", text: /读自己的记忆/, path: "restart" },
+    { act: "router-restart-with-handover", menu: false, title: "重启 Duomu？", ok: "重启", text: /先整理记忆/, path: "restart-with-handover" },
   ];
   for (const tc of cases) {
-    const e = { target: { closest: (selector) => tc.menu && selector === "#collie-menu" } };
+    const e = { target: { closest: (selector) => tc.menu && selector === "#duomu-menu" } };
     const prompts = [], calls = [];
     for (const confirm of [false, true]) {
       await restart(tc.act, e, (opts) => { prompts.push(opts); return confirm; },
@@ -113,7 +113,7 @@ test("router switch submit shows queued toast, handles errors, and never leaves 
   for (const [resp, wantToast] of [
     [{ handover: true, waiting: true }, "当前轮次完成后会自动交接并切换"],
     [{ handover: true, waiting: false }, "已请求交接，完成后切换"],
-    [{ handover: false, waiting: false }, "正在启动 Collie"],
+    [{ handover: false, waiting: false }, "正在启动 Duomu"],
   ]) {
     nextApi = async () => resp;
     await submitHandler({ preventDefault() {} });
@@ -124,7 +124,7 @@ test("router switch submit shows queued toast, handles errors, and never leaves 
   assert.equal(closed, 3);
   assert.equal(onchangeCalls, 3);
 
-  nextApi = async () => { throw new Error("Collie 正在启动、交接或已暂停，请恢复或稍后再试"); };
+  nextApi = async () => { throw new Error("Duomu 正在启动、交接或已暂停，请恢复或稍后再试"); };
   await submitHandler({ preventDefault() {} });
   assert.equal(closed, 3);
   assert.equal(errorEl.hidden, false);

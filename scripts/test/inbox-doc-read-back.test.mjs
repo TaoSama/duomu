@@ -10,7 +10,7 @@ test("opening a document replaces an in-flight preview with the explicit read re
   const ctx = {
     inboxCur: id, inboxDetail: null, inboxPreview: null, inboxOlder: null, inboxDetails: new Map(),
     INBOX_DETAIL_TTL_MS: 100, INBOX_DETAIL_CACHE_SIZE: 10,
-    collieInboxHistory: { applyReceipts: (rows) => rows },
+    duomuInboxHistory: { applyReceipts: (rows) => rows },
     refreshInboxUnread() {}, resolveInboxUnread() {}, inboxLark: { async refreshTopic() {} },
     api: (path, opts) => new Promise((resolve) => requests.push({ path, opts, resolve })),
   };

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield { get renderResourceAlerts() { return renderResourceAlerts; } };
 
@@ -9,7 +9,7 @@ collieApp.register(function* (shared) {
     const bar = (0, shared.$)("#resource-alert-bar");
     if (!bar) return;
     const alerts = Array.isArray(shared.sup.resource_alerts) ? shared.sup.resource_alerts : [];
-    const signature = JSON.stringify([alerts, globalThis.CollieI18n?.getLang?.() || "zh"]);
+    const signature = JSON.stringify([alerts, globalThis.DuomuI18n?.getLang?.() || "zh"]);
     if (signature === resourceAlertSignature) return;
     resourceAlertSignature = signature;
     if (!alerts.length) {

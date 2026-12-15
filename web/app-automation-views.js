@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get openWorkbenchInbox() { return openWorkbenchInbox; },
@@ -19,21 +19,21 @@ collieApp.register(function* (shared) {
   function leaderSettingsHTML(settings = {}) {
     const enabled = settings.experimental_leader_mode === true;
     return `<section class="card set-sec" id="leader-mode-settings" aria-labelledby="leader-settings-title">
-      <header><h4 id="leader-settings-title">${shared.ico("settings-2")}${globalThis.CollieI18n?.t("leader.title") ?? "实验性功能"}</h4></header>
-      <div class="leader-set-switch"><span id="leader-switch-label">${globalThis.CollieI18n?.t("leader.mode") ?? "Leader 模式"}</span>
+      <header><h4 id="leader-settings-title">${shared.ico("settings-2")}${globalThis.DuomuI18n?.t("leader.title") ?? "实验性功能"}</h4></header>
+      <div class="leader-set-switch"><span id="leader-switch-label">${globalThis.DuomuI18n?.t("leader.mode") ?? "Leader 模式"}</span>
         <button type="button" id="leader-mode-switch" class="switch" role="switch"
           aria-checked="${enabled}" data-saved="${enabled}" data-version="${Number(settings.version) || 0}"
           aria-labelledby="leader-switch-label" aria-describedby="leader-syntax" aria-controls="leader-limit-row"></button></div>
       <div id="leader-limit-row" ${enabled ? "" : "hidden"}>
-        <label for="leader-max-children"><span id="leader-limit-label">${globalThis.CollieI18n?.t("leader.maxChildren") ?? "单任务并发上限"}</span><small id="leader-limit-help">${globalThis.CollieI18n?.t("leader.maxHelp", { def: leaderLimit.default }) ?? `单个 Leader 同时运行的子会话数量，默认 ${leaderLimit.default}。新任务使用保存后的上限。`}</small></label>
+        <label for="leader-max-children"><span id="leader-limit-label">${globalThis.DuomuI18n?.t("leader.maxChildren") ?? "单任务并发上限"}</span><small id="leader-limit-help">${globalThis.DuomuI18n?.t("leader.maxHelp", { def: leaderLimit.default }) ?? `单个 Leader 同时运行的子会话数量，默认 ${leaderLimit.default}。新任务使用保存后的上限。`}</small></label>
         <input id="leader-max-children" type="number" min="${leaderLimit.min}" max="${leaderLimit.max}" step="1" inputmode="numeric"
           value="${Number(settings.experimental_leader_max_children) || leaderLimit.default}" ${enabled ? "" : "disabled"} aria-labelledby="leader-limit-label" aria-describedby="leader-limit-help">
       </div>
       <div id="leader-syntax">
-        <p>${globalThis.CollieI18n?.t("leader.syntaxRule") ?? "默认沿用「派活 Agent」与电脑；可在命令后加启动配置名，或直接指定电脑（如 <code>/goal 在 laptop 执行构建检查</code>）。"}</p>
-        <div class="leader-syntax-row">${globalThis.CollieI18n?.t("leader.syntaxGoal") ?? "<code>/goal 任务</code><span>围绕目标持续推进，按需派子会话直到验收</span>"}</div>
-        <div class="leader-syntax-row">${globalThis.CollieI18n?.t("leader.syntaxLoop") ?? "<code>/loop 任务</code><span>按周期自动重复执行（Antigravity 转为 <code>/schedule</code>）</span>"}</div>
-        <div class="leader-syntax-row">${globalThis.CollieI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode 任务</code><span>调用 Claude 原生工作流并行编排</span>"}</div>
+        <p>${globalThis.DuomuI18n?.t("leader.syntaxRule") ?? "默认沿用「派活 Agent」与电脑；可在命令后加启动配置名，或直接指定电脑（如 <code>/goal 在 laptop 执行构建检查</code>）。"}</p>
+        <div class="leader-syntax-row">${globalThis.DuomuI18n?.t("leader.syntaxGoal") ?? "<code>/goal 任务</code><span>围绕目标持续推进，按需派子会话直到验收</span>"}</div>
+        <div class="leader-syntax-row">${globalThis.DuomuI18n?.t("leader.syntaxLoop") ?? "<code>/loop 任务</code><span>按周期自动重复执行（Antigravity 转为 <code>/schedule</code>）</span>"}</div>
+        <div class="leader-syntax-row">${globalThis.DuomuI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode 任务</code><span>调用 Claude 原生工作流并行编排</span>"}</div>
       </div>
       <div id="kb-exp-mount">${shared.kbSettingsCardHTML ? shared.kbSettingsCardHTML(undefined) : ""}</div>
     </section>`;
@@ -56,7 +56,7 @@ collieApp.register(function* (shared) {
     const savedLimit = Number(limit.defaultValue);
     const value = enabled ? limit.valueAsNumber : savedLimit;
     if (enabled && (!Number.isInteger(value) || value < leaderLimit.min || value > leaderLimit.max)) {
-      return { dirty: true, valid: false, error: globalThis.CollieI18n?.t("leader.limitErr", { min: leaderLimit.min, max: leaderLimit.max }) ?? `单任务并发上限须为 ${leaderLimit.min} 至 ${leaderLimit.max} 的整数`, button, limit };
+      return { dirty: true, valid: false, error: globalThis.DuomuI18n?.t("leader.limitErr", { min: leaderLimit.min, max: leaderLimit.max }) ?? `单任务并发上限须为 ${leaderLimit.min} 至 ${leaderLimit.max} 的整数`, button, limit };
     }
     return { dirty: enabled !== savedEnabled || (enabled && value !== savedLimit), valid: true, enabled, value, button, limit };
   }
@@ -155,7 +155,7 @@ collieApp.register(function* (shared) {
     const body = (0, shared.$)("#auto-body");
     body._sig = body._dsig = body._place = "";
     body._inboxSearchSig = null;
-    window.collieInboxDocs?.release(body.querySelector(".doc-card"));
+    window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
     body.replaceChildren();
     (0, shared.$)("#v-auto").append(body);
     (0, shared.$)("#wb-messages").hidden = true;
@@ -194,14 +194,14 @@ collieApp.register(function* (shared) {
     const sources = (0, shared.autoSources)(tab, (0, shared.hooksSub)()), cached = shared.autoData[sources[0]];
     const missingFile = tab === "memory" && shared.memReveal && !cached?.files?.some((file) => file.name === shared.memReveal);
     const have = missingFile ? null : cached;
-    if (tab !== "inbox" || !have) window.collieInboxDocs?.release(body.querySelector(".doc-card"));
+    if (tab !== "inbox" || !have) window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
     if (tab === "memory" && have && shared.memParked?.sig === (0, shared.memSig)(have)) {
       body.replaceChildren(...shared.memParked.nodes);
       body._memSig = shared.memParked.sig;
       if (restore) (0, shared.restoreSimpleScroll)(body, restore);
       (0, shared.revealMem)();
     } else if (have || tab === "hooks") drawAuto(have, restore);
-    else body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.CollieI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`;
+    else body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`;
     const loaded = loadAuto(have ? null : restore);
     if (all && tab !== "inbox") {
       for (const k of new Set(Object.values(shared.AUTO_API))) if (!sources.includes(k)) (0, shared.fetchAuto)(k).catch(() => {});
@@ -276,16 +276,16 @@ collieApp.register(function* (shared) {
       if (stillOpen()) {
         const body = (0, shared.$)("#auto-body");
         body._sig = body._dsig = body._whSig = body._memSig = "";
-        window.collieInboxDocs?.release(body.querySelector(".doc-card"));
-        body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.CollieI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
+        window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
+        body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
       }
     }
   }
   function showLarkWho() {
     const el = (0, shared.$)("#lark-who"), l = shared.autoData.lark;
     if (el && l) el.textContent = l.ready
-      ? (globalThis.CollieI18n?.t("auto.larkSendTo", { who: l.who || (globalThis.CollieI18n?.t("auto.larkFallbackWho") ?? "lark-cli 登录的人") }) ?? `发给 ${l.who || "lark-cli 登录的人"}（以机器人身份）`)
-      : (globalThis.CollieI18n?.t("auto.larkProblem", { problem: l.problem }) ?? `${l.problem}，所以不会发`);
+      ? (globalThis.DuomuI18n?.t("auto.larkSendTo", { who: l.who || (globalThis.DuomuI18n?.t("auto.larkFallbackWho") ?? "lark-cli 登录的人") }) ?? `发给 ${l.who || "lark-cli 登录的人"}（以机器人身份）`)
+      : (globalThis.DuomuI18n?.t("auto.larkProblem", { problem: l.problem }) ?? `${l.problem}，所以不会发`);
   }
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
@@ -316,7 +316,7 @@ collieApp.register(function* (shared) {
       const links = new Map(shared.eventsSub === "threads" ? (r.threads || []).filter((th) => Object.hasOwn(lark, th.id)).map((th) => [
         th.id, (th.subscribers || []).map((name) => (0, shared.workerHref)(shared.sup.workers.find((w) => w.name === name) || { name, created_at: th.last_at })),
       ]) : []);
-      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const sig = JSON.stringify([lang, r, shared.eventsSub, shared.larkThreadOpen, [...links], (shared.autoData.inbox?.convs || []).filter((c) => c.ext === "wechat").map((c) => [c.id, c.name])]);
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
@@ -346,8 +346,8 @@ collieApp.register(function* (shared) {
       const channel = (0, shared.selectedInboxChannel)(), sub = (0, shared.selectedInboxFilter)(channel);
       if ((0, shared.showGitHubInbox)() && r?.channels?.github) {
         body._sig = body._dsig = "";
-        window.collieInboxDocs?.release(body.querySelector(".doc-card"));
-        const channels = collieExt.githubChannels(r, shared.inboxHelpOpen, (0, shared.workbenchInbox)());
+        window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
+        const channels = duomuExt.githubChannels(r, shared.inboxHelpOpen, (0, shared.workbenchInbox)());
         if (shared.githubInbox.draw(r.channels.github, channels, fromPoll)) revealInboxChannel(body);
         shared.inboxFilters.mount();
         (0, shared.syncInboxChrome)();
@@ -369,10 +369,10 @@ collieApp.register(function* (shared) {
         const busy = body.querySelector(".conv-msgs [data-inbox-older][aria-busy=true]");
         if (busy) {
           const topicFeed = busy.closest(".lark-topic-feed");
-          busy.parentElement.outerHTML = collieExt.inboxHistoryHTML(dOpts.older, topicFeed);
+          busy.parentElement.outerHTML = duomuExt.inboxHistoryHTML(dOpts.older, topicFeed);
         }
       }
-      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const sig = JSON.stringify([lang, r, channel, sub, shared.inboxQuery, shared.inboxHelpOpen]);
       const dsig = JSON.stringify([lang, shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts]);
       if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !shared.inboxList.tracking()) {
@@ -398,11 +398,11 @@ collieApp.register(function* (shared) {
         const focusedHelp = active?.hasAttribute?.("data-inbox-help");
         const neighbor = focusedRow?.parentElement.nextElementSibling || focusedRow?.parentElement.previousElementSibling;
         body._sig = sig; body._inboxSearchSig = null; body._place = place;
-        const listHTML = collieExt.inboxHTML(r, shared.inboxCur, shared.inboxDetail, channel, sub, {
+        const listHTML = duomuExt.inboxHTML(r, shared.inboxCur, shared.inboxDetail, channel, sub, {
           query: shared.inboxQuery, matches: shared.inboxSearchMatches, helpOpen: shared.inboxHelpOpen, detailOpts: dOpts, workbench: (0, shared.workbenchInbox)(),
         });
         const filterPosition = shared.inboxFilters.capture();
-        if (!collieInboxHistory.patchList(body, listHTML)) body._dsig = dsig;
+        if (!duomuInboxHistory.patchList(body, listHTML)) body._dsig = dsig;
         shared.inboxFilters.mount(filterPosition);
         const list = body.querySelector(".inbox-list");
         if (list) list.scrollTop = listTop;
@@ -430,7 +430,7 @@ collieApp.register(function* (shared) {
         }
       }
       if (detailToRedraw?.isConnected) {
-        collieInboxHistory.patchDetail(detailToRedraw, collieExt.detailHTML(shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts), body._conv === shared.inboxCur);
+        duomuInboxHistory.patchDetail(detailToRedraw, duomuExt.detailHTML(shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts), body._conv === shared.inboxCur);
         body._dsig = dsig;
       }
       body._conv = shared.inboxCur;
@@ -473,7 +473,7 @@ collieApp.register(function* (shared) {
       }
       (0, shared.revealMem)(fromPoll);
     } else {
-      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const sig = JSON.stringify([lang, r]);
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;

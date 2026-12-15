@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const ctx = { window: { collieIcons: { svg: (name) => name } } };
+const ctx = { window: { duomuIcons: { svg: (name) => name } } };
 vm.runInNewContext(readFileSync(new URL("../../web/diagnostics.js", import.meta.url), "utf8"), ctx);
-const { render, copyReport } = ctx.window.collieDiagnostics;
+const { render, copyReport } = ctx.window.duomuDiagnostics;
 
 test("diagnostic statuses outside the allowed set render with the skip class", () => {
   const checks = [

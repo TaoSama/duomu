@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get fillModels() { return fillModels; },
@@ -30,9 +30,9 @@ collieApp.register(function* (shared) {
     const sub = (m) => [(0, shared.modelName)(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
     delete modelSel.dataset.value;
     if (!(0, shared.followAlias)(modelSel, a, info)) {
-      const html = `<option value="" data-sub="${(0, shared.esc)(info.default ? (globalThis.CollieI18n?.t("set.nowIs", { val: (0, shared.modelName)(info.default) }) ?? ("现在是 " + (0, shared.modelName)(info.default))) : (globalThis.CollieI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置"))}">${globalThis.CollieI18n?.t("set.default") ?? "默认"}</option>`
+      const html = `<option value="" data-sub="${(0, shared.esc)(info.default ? (globalThis.DuomuI18n?.t("set.nowIs", { val: (0, shared.modelName)(info.default) }) ?? ("现在是 " + (0, shared.modelName)(info.default))) : (globalThis.DuomuI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置"))}">${globalThis.DuomuI18n?.t("set.default") ?? "默认"}</option>`
         + list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-sub="${(0, shared.esc)(sub(m))}" ${m.id === want ? "selected" : ""}>${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("")
-        + `<option value="__custom" data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("set.customModelSub") ?? "输入列表里没有的模型名")}">${globalThis.CollieI18n?.t("set.otherModel") ?? "其他…"}</option>`;
+        + `<option value="__custom" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.customModelSub") ?? "输入列表里没有的模型名")}">${globalThis.DuomuI18n?.t("set.otherModel") ?? "其他…"}</option>`;
       if (modelSel._html !== html) { modelSel._html = modelSel.innerHTML = html; }
       modelSel.value = want;
       (0, shared.syncPick)(modelSel);
@@ -44,7 +44,7 @@ collieApp.register(function* (shared) {
       if (form.id === "settings-form" && keepCurrent && cur && !effs.includes(cur)) {
         effs = [...effs, cur];
       }
-      effSel.innerHTML = `<option value="" data-sub="${(0, shared.esc)(info.default_effort ? (globalThis.CollieI18n?.t("set.nowIs", { val: shared.EFFORT_LABEL[info.default_effort] || info.default_effort }) ?? ("现在是 " + (shared.EFFORT_LABEL[info.default_effort] || info.default_effort))) : (globalThis.CollieI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置"))}">${globalThis.CollieI18n?.t("set.default") ?? "默认"}</option>`
+      effSel.innerHTML = `<option value="" data-sub="${(0, shared.esc)(info.default_effort ? (globalThis.DuomuI18n?.t("set.nowIs", { val: shared.EFFORT_LABEL[info.default_effort] || info.default_effort }) ?? ("现在是 " + (shared.EFFORT_LABEL[info.default_effort] || info.default_effort))) : (globalThis.DuomuI18n?.t("set.useAgentDefault") ?? "用 agent 自己的设置"))}">${globalThis.DuomuI18n?.t("set.default") ?? "默认"}</option>`
         + effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-sub="${(0, shared.esc)(e)}" ${e === cur ? "selected" : ""}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
@@ -70,7 +70,7 @@ collieApp.register(function* (shared) {
   function customModel(sel, done) {
     const b = sel._pick, input = document.createElement("input");
     input.className = "pick-input";
-    input.placeholder = globalThis.CollieI18n?.t("set.customModelPh") ?? "模型名，照 --model 参数写";
+    input.placeholder = globalThis.DuomuI18n?.t("set.customModelPh") ?? "模型名，照 --model 参数写";
     input.autocomplete = "off"; input.spellcheck = false;
     input.setAttribute("autocapitalize", "off");
     b.classList.add("editing");
@@ -104,9 +104,9 @@ collieApp.register(function* (shared) {
     showRouterArgs(form);
     return selection !== want;
   }
-  // An alias brings its own arguments: Collie's extra ones apply only without one.
+  // An alias brings its own arguments: Duomu's extra ones apply only without one.
   const showRouterArgs = (form) => { const adv = form.querySelector(".set-adv"); if (adv) adv.hidden = !!form.router_alias.value; };
-  const setT = (k, d) => globalThis.CollieI18n?.t(k) ?? d;
+  const setT = (k, d) => globalThis.DuomuI18n?.t(k) ?? d;
   const autoApproveHint = (autoCmd, paused) => !autoCmd
     ? setT("set.autoApproveOffHint", " · 已关闭，命令与权限申请将停下来等你确认")
     : paused ? setT("set.autoApprovePausedHint", " · 「暂停投递」开启时会一并暂停") : "";
@@ -148,8 +148,8 @@ collieApp.register(function* (shared) {
     const updateActions = form._updateSettingsActions = () => {
       syncAutoApproveHint(form);
       const relaunch = routerSettingsChanged(values(), saved);
-      secondary.textContent = relaunch ? (globalThis.CollieI18n?.t("set.saveOnly") ?? "仅保存") : (globalThis.CollieI18n?.t("set.restartCollie") ?? "重启 Collie");
-      primary.textContent = relaunch ? (globalThis.CollieI18n?.t("set.saveAndRestart") ?? "保存并重启") : (globalThis.CollieI18n?.t("set.save") ?? "保存");
+      secondary.textContent = relaunch ? (globalThis.DuomuI18n?.t("set.saveOnly") ?? "仅保存") : (globalThis.DuomuI18n?.t("set.restartDuomu") ?? "重启 Duomu");
+      primary.textContent = relaunch ? (globalThis.DuomuI18n?.t("set.saveAndRestart") ?? "保存并重启") : (globalThis.DuomuI18n?.t("set.save") ?? "保存");
     };
     const apply = async (submit) => {
       if (primary.disabled) return;
@@ -172,9 +172,9 @@ collieApp.register(function* (shared) {
       primary.disabled = secondary.disabled = true;
       try {
         if (restart && !(await (0, shared.ask)({
-          title: globalThis.CollieI18n?.t("set.restartTitle") ?? "重启 Collie？",
-          text: globalThis.CollieI18n?.t("set.restartText") ?? "当前会话会先整理记忆，重启后应用已保存的启动设置。",
-          ok: relaunch ? (globalThis.CollieI18n?.t("set.saveAndRestart") ?? "保存并重启") : (globalThis.CollieI18n?.t("set.restartOk") ?? "重启"),
+          title: globalThis.DuomuI18n?.t("set.restartTitle") ?? "重启 Duomu？",
+          text: globalThis.DuomuI18n?.t("set.restartText") ?? "当前会话会先整理记忆，重启后应用已保存的启动设置。",
+          ok: relaunch ? (globalThis.DuomuI18n?.t("set.saveAndRestart") ?? "保存并重启") : (globalThis.DuomuI18n?.t("set.restartOk") ?? "重启"),
         }))) return;
         if (leader.dirty) await (0, shared.saveLeaderSettings)(leaderSection, leader);
         if (saveMain) {
@@ -188,10 +188,10 @@ collieApp.register(function* (shared) {
           (0, shared.renderTarget)(true);
           (0, shared.fetchAuto)("settings").catch(() => {});
         }
-        if (save && !restart) (0, shared.toast)(relaunch ? (globalThis.CollieI18n?.t("set.savedNeedRestart") ?? "已保存。Collie 自己的启动设置在重启 Collie 后生效") : (globalThis.CollieI18n?.t("set.saved") ?? "已保存"));
+        if (save && !restart) (0, shared.toast)(relaunch ? (globalThis.DuomuI18n?.t("set.savedNeedRestart") ?? "已保存。Duomu 自己的启动设置在重启 Duomu 后生效") : (globalThis.DuomuI18n?.t("set.saved") ?? "已保存"));
         if (restart) {
           const result = await (0, shared.api)("/api/super/router/restart-with-handover", { body: {} });
-          (0, shared.toast)(result.waiting ? (globalThis.CollieI18n?.t("set.restartWaiting") ?? "当前轮次完成后会自动交接并重启") : result.handover ? (globalThis.CollieI18n?.t("set.restartHandover") ?? "已请求交接，完成后重启") : (globalThis.CollieI18n?.t("set.restarting") ?? "Collie 正在重启"));
+          (0, shared.toast)(result.waiting ? (globalThis.DuomuI18n?.t("set.restartWaiting") ?? "当前轮次完成后会自动交接并重启") : result.handover ? (globalThis.DuomuI18n?.t("set.restartHandover") ?? "已请求交接，完成后重启") : (globalThis.DuomuI18n?.t("set.restarting") ?? "Duomu 正在重启"));
         }
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
       finally {
@@ -261,7 +261,7 @@ collieApp.register(function* (shared) {
     if (!box) return;
     const name = (id) => info.machines.find((m) => m.id === id)?.name || id;
     const stale = (rc) => info.machines.filter((m) => m.stale && (m.rc || "") === rc)
-      .map((m) => `<span class="tag attn" title="${(0, shared.esc)(m.error || "")}">${(0, shared.esc)(globalThis.CollieI18n?.t("set.aliasStale", { name: m.name }) ?? `${m.name} 未更新`)}</span>`).join("");
+      .map((m) => `<span class="tag attn" title="${(0, shared.esc)(m.error || "")}">${(0, shared.esc)(globalThis.DuomuI18n?.t("set.aliasStale", { name: m.name }) ?? `${m.name} 未更新`)}</span>`).join("");
     const groups = new Map();
     for (const a of info.aliases) groups.set(a.rc, [...(groups.get(a.rc) || []), a]);
     for (const m of info.machines) if (m.stale && m.rc && !groups.has(m.rc)) groups.set(m.rc, []);
@@ -272,29 +272,29 @@ collieApp.register(function* (shared) {
       <span class="right">${a.machines.map((id) => (0, shared.esc)(name(id))).join(" · ")}</span></li>`;
     const orphan = stale("");
     box.innerHTML = (orphan ? `<div class="alias-stale">${orphan}</div>` : "")
-      + ([...groups].map(([rc, list]) => `<div class="alias-group"><h5>${globalThis.CollieI18n?.t("set.aliasFrom", { rc: (0, shared.esc)(rc) }) ?? `来自 ${(0, shared.esc)(rc)}`} <span class="count">${list.length}</span>${stale(rc)}</h5>
-        <ul class="rows">${list.map(row).join("") || `<li class="empty-row">${globalThis.CollieI18n?.t("set.aliasLastMiss") ?? "上次没读到"}</li>`}</ul></div>`).join("")
-      || `<p class="muted alias-empty">${globalThis.CollieI18n?.t("set.aliasEmpty") ?? "没在任何电脑的 shell 配置里找到启动 claude、codex 或 agy 的 alias。"}</p>`);
+      + ([...groups].map(([rc, list]) => `<div class="alias-group"><h5>${globalThis.DuomuI18n?.t("set.aliasFrom", { rc: (0, shared.esc)(rc) }) ?? `来自 ${(0, shared.esc)(rc)}`} <span class="count">${list.length}</span>${stale(rc)}</h5>
+        <ul class="rows">${list.map(row).join("") || `<li class="empty-row">${globalThis.DuomuI18n?.t("set.aliasLastMiss") ?? "上次没读到"}</li>`}</ul></div>`).join("")
+      || `<p class="muted alias-empty">${globalThis.DuomuI18n?.t("set.aliasEmpty") ?? "没在任何电脑的 shell 配置里找到启动 claude、codex 或 agy 的 alias。"}</p>`);
   }
 
   const kindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
   const modelPick = (who, model, effort, alias) => `
-        <label>Alias<select name="${who}_alias" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.aliasPickTitle") ?? "用哪个 alias 启动")}" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></label>
-        <label>${globalThis.CollieI18n?.t("set.model") ?? "模型"}<select name="${who}_model" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.model") ?? "模型")}" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || (globalThis.CollieI18n?.t("set.default") ?? "默认"))}</option></select></label>
-        <label>${globalThis.CollieI18n?.t("set.effort") ?? "思考强度"}<select name="${who}_effort" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.effort") ?? "思考强度")}" data-value="${(0, shared.esc)(effort || "")}"><option value="${(0, shared.esc)(effort || "")}" selected>${(0, shared.esc)(shared.EFFORT_LABEL[effort] || effort || (globalThis.CollieI18n?.t("set.default") ?? "默认"))}</option></select></label>`;
+        <label>Alias<select name="${who}_alias" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.aliasPickTitle") ?? "用哪个 alias 启动")}" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></label>
+        <label>${globalThis.DuomuI18n?.t("set.model") ?? "模型"}<select name="${who}_model" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.model") ?? "模型")}" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></label>
+        <label>${globalThis.DuomuI18n?.t("set.effort") ?? "思考强度"}<select name="${who}_effort" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.effort") ?? "思考强度")}" data-value="${(0, shared.esc)(effort || "")}"><option value="${(0, shared.esc)(effort || "")}" selected>${(0, shared.esc)(shared.EFFORT_LABEL[effort] || effort || (globalThis.DuomuI18n?.t("set.default") ?? "默认"))}</option></select></label>`;
   const many = (cur) => (0, shared.machineChoices)(cur || "").length > 1;
   const machinePick = (name, cur, title) => `<select name="${name}" data-title="${title}">${(0, shared.machineOptions)((0, shared.machineChoices)(cur || ""), cur || "")}</select>`;
   function agentKindHTML(who, kind, title) {
     return `<label>Agent<select name="${who}_kind" data-title="${title}">${kindOpts(kind)}</select></label>`;
   }
-  function workerAgentFields(s, { showMachine = many(s.worker_machine), machineTitle = globalThis.CollieI18n?.t("set.workerMachineTitle") ?? "派活默认在哪台电脑" } = {}) {
+  function workerAgentFields(s, { showMachine = many(s.worker_machine), machineTitle = globalThis.DuomuI18n?.t("set.workerMachineTitle") ?? "派活默认在哪台电脑" } = {}) {
     return `<div class="set-grid four">
         ${agentKindHTML("worker", s.worker_kind, "Agent")}
         ${modelPick("worker", s.worker_model, s.worker_effort, s.worker_alias)}
       </div>
       <div class="set-grid three">
-        ${showMachine ? `<label>${globalThis.CollieI18n?.t("set.computer") ?? "电脑"}${machinePick("worker_machine", s.worker_machine, machineTitle)}</label>` : ""}
-        <label class="${showMachine ? "span2" : "span3"}">${globalThis.CollieI18n?.t("set.dir") ?? "目录"}<input name="worker_cwd" class="mono" value="${(0, shared.esc)((0, shared.tilde)(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+        ${showMachine ? `<label>${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}${machinePick("worker_machine", s.worker_machine, machineTitle)}</label>` : ""}
+        <label class="${showMachine ? "span2" : "span3"}">${globalThis.DuomuI18n?.t("set.dir") ?? "目录"}<input name="worker_cwd" class="mono" value="${(0, shared.esc)((0, shared.tilde)(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
       </div>`;
   }
   function workerAgentValues(f, cur) {
@@ -306,74 +306,74 @@ collieApp.register(function* (shared) {
     };
   }
 
-  const routerMachineField = (machine, hint) => `<label>${globalThis.CollieI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.CollieI18n?.t("set.routerMachineTitle") ?? "Collie 自己在哪台电脑上运行")}<small>${(0, shared.esc)(hint || (globalThis.CollieI18n?.t("set.routerMachineHint") ?? "hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去"))}</small></label>`;
+  const routerMachineField = (machine, hint) => `<label>${globalThis.DuomuI18n?.t("set.computer") ?? "电脑"}${machinePick("router_machine", machine, globalThis.DuomuI18n?.t("set.routerMachineTitle") ?? "Duomu 自己在哪台电脑上运行")}<small>${(0, shared.esc)(hint || (globalThis.DuomuI18n?.t("set.routerMachineHint") ?? "hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去"))}</small></label>`;
 
   function settingsHTML(r) {
     const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);
     return `<div class="settings"><form class="settings" id="settings-form">
       <section class="card set-sec">
-        <header><h4>${(0, shared.ico)("bot")}${globalThis.CollieI18n?.t("set.routerTitle") ?? "Collie 自己"}</h4><p>${globalThis.CollieI18n?.t("set.routerDesc", { dir: (0, shared.esc)((0, shared.tilde)(r.router_dir)) }) ?? `只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。`}</p></header>
+        <header><h4>${(0, shared.ico)("bot")}${globalThis.DuomuI18n?.t("set.routerTitle") ?? "Duomu 自己"}</h4><p>${globalThis.DuomuI18n?.t("set.routerDesc", { dir: (0, shared.esc)((0, shared.tilde)(r.router_dir)) }) ?? `只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。`}</p></header>
         <div class="set-grid four">
-          ${agentKindHTML("router", s.router_kind, globalThis.CollieI18n?.t("set.routerKindTitle") ?? "Collie 自己用的 agent")}
+          ${agentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
           ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
         ${many(s.router_machine) ? `<div class="set-grid three">${routerMachineField(s.router_machine)}</div>` : ""}
-        <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>${globalThis.CollieI18n?.t("set.moreArgs") ?? "更多启动参数"}</summary>
-          <label><input name="router_args" class="mono" value="${(0, shared.esc)((s.router_args || []).join(" "))}" placeholder="${(0, shared.esc)(globalThis.CollieI18n?.t("set.moreArgsPh") ?? "例如 --permission-mode plan")}" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${globalThis.CollieI18n?.t("set.moreArgsHint") ?? "原样加在启动命令后面，一般不用填"}</small></label>
+        <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>${globalThis.DuomuI18n?.t("set.moreArgs") ?? "更多启动参数"}</summary>
+          <label><input name="router_args" class="mono" value="${(0, shared.esc)((s.router_args || []).join(" "))}" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.moreArgsPh") ?? "例如 --permission-mode plan")}" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${globalThis.DuomuI18n?.t("set.moreArgsHint") ?? "原样加在启动命令后面，一般不用填"}</small></label>
         </details>
       </section>
 
       <section class="card set-sec">
-        <header><h4>${(0, shared.ico)("send")}${globalThis.CollieI18n?.t("set.workerTitle") ?? "派活默认"}</h4><p>${globalThis.CollieI18n?.t("set.workerDesc") ?? "Collie 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。"}</p></header>
+        <header><h4>${(0, shared.ico)("send")}${globalThis.DuomuI18n?.t("set.workerTitle") ?? "派活默认"}</h4><p>${globalThis.DuomuI18n?.t("set.workerDesc") ?? "Duomu 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。"}</p></header>
         ${workerAgentFields(s)}
       </section>
 
       <section class="card set-sec">
-        <header><h4>${(0, shared.ico)("brain")}${globalThis.CollieI18n?.t("set.memTitle") ?? "记忆与会话"}</h4><p>${globalThis.CollieI18n?.t("set.memDesc") ?? "Collie 的对话变长后会换新会话，要记住的事通过 memory/ 交接；每晚回顾当天的对话，整理记忆。"}</p></header>
+        <header><h4>${(0, shared.ico)("brain")}${globalThis.DuomuI18n?.t("set.memTitle") ?? "记忆与会话"}</h4><p>${globalThis.DuomuI18n?.t("set.memDesc") ?? "Duomu 的对话变长后会换新会话，要记住的事通过 memory/ 交接；每晚回顾当天的对话，整理记忆。"}</p></header>
         <div class="set-grid">
-          <label>${globalThis.CollieI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话"}<select name="rotate_pct" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话")}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? (globalThis.CollieI18n?.t("set.never") ?? "从不") : p + "%"}</option>`).join("")}</select><small>${globalThis.CollieI18n?.t("set.rotateHint") ?? "窗口大小按 agent 自己的设置算"}</small></label>
-          <label>${globalThis.CollieI18n?.t("set.dreamLabel") ?? "每晚做梦"}<select name="dream_at" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.dreamLabel") ?? "每晚做梦")}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? (globalThis.CollieI18n?.t("set.dreamOff") ?? "不做") : t}</option>`).join("")}</select><small>${globalThis.CollieI18n?.t("set.dreamHint") ?? "当天没有新对话就跳过"}</small></label>
+          <label>${globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话"}<select name="rotate_pct" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.rotateLabel") ?? "上下文用到多少时换新会话")}">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? (globalThis.DuomuI18n?.t("set.never") ?? "从不") : p + "%"}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.rotateHint") ?? "窗口大小按 agent 自己的设置算"}</small></label>
+          <label>${globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦"}<select name="dream_at" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.dreamLabel") ?? "每晚做梦")}">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? (globalThis.DuomuI18n?.t("set.dreamOff") ?? "不做") : t}</option>`).join("")}</select><small>${globalThis.DuomuI18n?.t("set.dreamHint") ?? "当天没有新对话就跳过"}</small></label>
         </div>
       </section>
 
       <section class="card set-sec">
-        <header><h4>${(0, shared.ico)("bell")}${globalThis.CollieI18n?.t("set.notifyTitle") ?? "通知"}</h4></header>
+        <header><h4>${(0, shared.ico)("bell")}${globalThis.DuomuI18n?.t("set.notifyTitle") ?? "通知"}</h4></header>
         <div class="set-grid">
-          <label class="check span3"><input type="checkbox" name="notify_lark" ${s.notify_lark ? "checked" : ""}><span>${globalThis.CollieI18n?.t("set.notifyLark") ?? "用 hub 上的 lark-cli 发飞书消息给你"}<small id="lark-who" class="muted">${globalThis.CollieI18n?.t("set.notifyLarkChecking") ?? "· 正在看 hub 上的 lark-cli…"}</small></span></label>
-          <label>Webhook<input name="notify_webhook" value="${(0, shared.esc)(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${globalThis.CollieI18n?.t("set.webhookHint") ?? "飞书 / Lark 机器人或 Slack"}</small></label>
-          <label>${globalThis.CollieI18n?.t("set.notifyWhen") ?? "什么时候推送"}<select name="notify_level" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.notifyWhen") ?? "什么时候推送")}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("set.notifyQuietSub") ?? "卡住、要你确认、出错")}">${globalThis.CollieI18n?.t("set.notifyQuiet") ?? "只在需要你时"}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("set.notifyNormalSub") ?? "外加 Collie 的回复，比如做完事的汇报")}">${globalThis.CollieI18n?.t("set.notifyNormal") ?? "也推送 Collie 的回复"}</option></select><small>${globalThis.CollieI18n?.t("set.notifyActiveHint") ?? "你正开着 Duomu 的网页时不推"}</small></label>
+          <label class="check span3"><input type="checkbox" name="notify_lark" ${s.notify_lark ? "checked" : ""}><span>${globalThis.DuomuI18n?.t("set.notifyLark") ?? "用 hub 上的 lark-cli 发飞书消息给你"}<small id="lark-who" class="muted">${globalThis.DuomuI18n?.t("set.notifyLarkChecking") ?? "· 正在看 hub 上的 lark-cli…"}</small></span></label>
+          <label>Webhook<input name="notify_webhook" value="${(0, shared.esc)(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${globalThis.DuomuI18n?.t("set.webhookHint") ?? "飞书 / Lark 机器人或 Slack"}</small></label>
+          <label>${globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送"}<select name="notify_level" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyWhen") ?? "什么时候推送")}"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyQuietSub") ?? "卡住、要你确认、出错")}">${globalThis.DuomuI18n?.t("set.notifyQuiet") ?? "只在需要你时"}</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.notifyNormalSub") ?? "外加 Duomu 的回复，比如做完事的汇报")}">${globalThis.DuomuI18n?.t("set.notifyNormal") ?? "也推送 Duomu 的回复"}</option></select><small>${globalThis.DuomuI18n?.t("set.notifyActiveHint") ?? "你正开着 Duomu 的网页时不推"}</small></label>
         </div>
       </section>
 
       <section class="card set-sec">
-        <header><h4>${globalThis.CollieI18n?.t("set.otherTitle") ?? "其他"}</h4></header>
+        <header><h4>${globalThis.DuomuI18n?.t("set.otherTitle") ?? "其他"}</h4></header>
         <div class="set-grid">
-          <label>${globalThis.CollieI18n?.t("set.replyChars") ?? "聊天回复长度"}<input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"><small>${globalThis.CollieI18n?.t("set.replyCharsHint") ?? "Collie 平时每条回复大约多少字（英文按词算）；你要详细时它会写长"}</small></label>
-          <label>${globalThis.CollieI18n?.t("set.stallMin") ?? "多久没进展算卡住"}<input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"><small>${globalThis.CollieI18n?.t("set.stallMinHint") ?? "分钟；0 表示不检查"}</small></label>
-          <label>${globalThis.CollieI18n?.t("set.workerDisplay") ?? "Collie 派出的会话显示"}<select name="worker_title" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.workerDisplay") ?? "Collie 派出的会话显示")}"><option value="topic" ${s.worker_title !== "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("set.workerTopicSub") ?? "agent 给会话起的标题，还没有时显示名字")}">${globalThis.CollieI18n?.t("set.workerTopic") ?? "标题"}</option><option value="name" ${s.worker_title === "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("set.workerNameSub") ?? "Collie 派活时起的名字")}">${globalThis.CollieI18n?.t("set.workerName") ?? "名字"}</option></select></label>
-          <label>${globalThis.CollieI18n?.t("set.autoArchiveHours") ?? "自动归档时长"}<select name="auto_archive_hours" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.autoArchiveHours") ?? "自动归档时长")}" ${s.auto_archive ? "" : "disabled"}>${[1, 6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === (s.auto_archive_hours || 24) ? "selected" : ""}>${hours === 168 ? (globalThis.CollieI18n?.t("set.days7") ?? "7 天") : (globalThis.CollieI18n?.t("set.hoursN", { n: hours }) ?? (hours + " 小时"))}</option>`).join("")}</select></label>
+          <label>${globalThis.DuomuI18n?.t("set.replyChars") ?? "聊天回复长度"}<input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"><small>${globalThis.DuomuI18n?.t("set.replyCharsHint") ?? "Duomu 平时每条回复大约多少字（英文按词算）；你要详细时它会写长"}</small></label>
+          <label>${globalThis.DuomuI18n?.t("set.stallMin") ?? "多久没进展算卡住"}<input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"><small>${globalThis.DuomuI18n?.t("set.stallMinHint") ?? "分钟；0 表示不检查"}</small></label>
+          <label>${globalThis.DuomuI18n?.t("set.workerDisplay") ?? "Duomu 派出的会话显示"}<select name="worker_title" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerDisplay") ?? "Duomu 派出的会话显示")}"><option value="topic" ${s.worker_title !== "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerTopicSub") ?? "agent 给会话起的标题，还没有时显示名字")}">${globalThis.DuomuI18n?.t("set.workerTopic") ?? "标题"}</option><option value="name" ${s.worker_title === "name" ? "selected" : ""} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.workerNameSub") ?? "Duomu 派活时起的名字")}">${globalThis.DuomuI18n?.t("set.workerName") ?? "名字"}</option></select></label>
+          <label>${globalThis.DuomuI18n?.t("set.autoArchiveHours") ?? "自动归档时长"}<select name="auto_archive_hours" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.autoArchiveHours") ?? "自动归档时长")}" ${s.auto_archive ? "" : "disabled"}>${[1, 6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === (s.auto_archive_hours || 24) ? "selected" : ""}>${hours === 168 ? (globalThis.DuomuI18n?.t("set.days7") ?? "7 天") : (globalThis.DuomuI18n?.t("set.hoursN", { n: hours }) ?? (hours + " 小时"))}</option>`).join("")}</select></label>
         </div>
-        <label class="check"><input type="checkbox" name="auto_archive" ${s.auto_archive ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.autoArchive") ?? "自动归档已停止的会话"}</label>
-        <label class="auto-pick-setting">${globalThis.CollieI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选"}
-          <select name="auto_pick_seconds" data-pick="compact" data-title="${(0, shared.esc)(globalThis.CollieI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选")}">${typeof shared.autoPickSettingsOptions === "function" ? shared.autoPickSettingsOptions(s.auto_pick_seconds) : ""}</select>
-          <small>${globalThis.CollieI18n?.t("set.autoPickSecondsHint") ?? "只用于 Collie 明确标为可代选、可撤回的推荐项；手动回答或开始自己写会取消。修改时长只影响新卡片，关闭会取消所有待代选。"}</small>
+        <label class="check"><input type="checkbox" name="auto_archive" ${s.auto_archive ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.autoArchive") ?? "自动归档已停止的会话"}</label>
+        <label class="auto-pick-setting">${globalThis.DuomuI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选"}
+          <select name="auto_pick_seconds" data-pick="compact" data-title="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.autoPickSeconds") ?? "推荐项倒计时代选")}">${typeof shared.autoPickSettingsOptions === "function" ? shared.autoPickSettingsOptions(s.auto_pick_seconds) : ""}</select>
+          <small>${globalThis.DuomuI18n?.t("set.autoPickSecondsHint") ?? "只用于 Duomu 明确标为可代选、可撤回的推荐项；手动回答或开始自己写会取消。修改时长只影响新卡片，关闭会取消所有待代选。"}</small>
         </label>
-        <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}><span>${setT("set.bypass", "跳过权限确认：Collie 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Collie、新派的 agent 生效）")}</span></label>
+        <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}><span>${setT("set.bypass", "跳过权限确认：Duomu 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Duomu、新派的 agent 生效）")}</span></label>
         <label class="check"><input type="checkbox" name="auto_approve_command" ${autoCmd ? "checked" : ""}><span>${setT("set.autoApproveCmd", "自动同意权限申请（Yes and always allow）：agent 弹出命令或权限申请时自动选择 Yes and always allow，同时自动跳过 CLI 升级弹窗并安静记录到「事件」；普通提问选择题和登录弹窗仍留给你确认（默认开启，保存后立即生效）")}<small class="muted" id="auto-cmd-hint" ${autoHint ? "" : "hidden"}>${autoHint}</small></span></label>
-        <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.quietChat") ?? "安静回执：显示「已记下」，减少聊天里的后台状态和回报"}</label>
-        <label class="check"><input type="checkbox" name="notify_stash" ${s.notify_stash ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.notifyStash") ?? "后台通知暂存：普通后台进度先放在输入框上方，下次发消息时一起带入（默认关闭）"}</label>
-        <label class="check"><input type="checkbox" name="mobile_quickview" ${s.mobile_quickview ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.mobileQuickview") ?? "手机速览：在手机和平板的会话列表「+」旁显示速览入口，集中查看待处理、任务进展和已启用扩展（默认关闭，桌面不显示）"}</label>
-        <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> ${globalThis.CollieI18n?.t("set.paused") ?? "暂停投递：事件照收，先不交给 agent"}</label>
+        <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.quietChat") ?? "安静回执：显示「已记下」，减少聊天里的后台状态和回报"}</label>
+        <label class="check"><input type="checkbox" name="notify_stash" ${s.notify_stash ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.notifyStash") ?? "后台通知暂存：普通后台进度先放在输入框上方，下次发消息时一起带入（默认关闭）"}</label>
+        <label class="check"><input type="checkbox" name="mobile_quickview" ${s.mobile_quickview ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.mobileQuickview") ?? "手机速览：在手机和平板的会话列表「+」旁显示速览入口，集中查看待处理、任务进展和已启用扩展（默认关闭，桌面不显示）"}</label>
+        <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> ${globalThis.DuomuI18n?.t("set.paused") ?? "暂停投递：事件照收，先不交给 agent"}</label>
       </section>
 
       ${shared.leaderSettingsHTML(r.leader_mode)}
-      <div class="set-actions"><button type="button" class="btn small">${globalThis.CollieI18n?.t("set.restartCollie") ?? "重启 Collie"}</button><span class="grow"></span><button class="btn primary small">${globalThis.CollieI18n?.t("set.save") ?? "保存"}</button></div>
+      <div class="set-actions"><button type="button" class="btn small">${globalThis.DuomuI18n?.t("set.restartDuomu") ?? "重启 Duomu"}</button><span class="grow"></span><button class="btn primary small">${globalThis.DuomuI18n?.t("set.save") ?? "保存"}</button></div>
     </form>
 
       <section class="card set-sec">
-        <header class="set-head"><div><h4>${globalThis.CollieI18n?.t("set.aliasTitle") ?? "启动 alias"}</h4><p>${globalThis.CollieI18n?.t("set.aliasDesc") ?? "每台电脑 shell 配置里启动 claude、codex、agy 的 alias。上面选了 alias，就在那台电脑的 shell 里用它启动，带上它设的地址、密钥和模型。"}</p></div>
-          <button type="button" class="btn small" data-act="alias-refresh">${globalThis.CollieI18n?.t("set.aliasRefresh") ?? "重新读取"}</button></header>
-        <div id="alias-list" class="alias-list"><p class="muted alias-empty">${globalThis.CollieI18n?.t("set.aliasLoading") ?? "正在读取各台电脑的 alias…"}</p></div>
+        <header class="set-head"><div><h4>${globalThis.DuomuI18n?.t("set.aliasTitle") ?? "启动 alias"}</h4><p>${globalThis.DuomuI18n?.t("set.aliasDesc") ?? "每台电脑 shell 配置里启动 claude、codex、agy 的 alias。上面选了 alias，就在那台电脑的 shell 里用它启动，带上它设的地址、密钥和模型。"}</p></div>
+          <button type="button" class="btn small" data-act="alias-refresh">${globalThis.DuomuI18n?.t("set.aliasRefresh") ?? "重新读取"}</button></header>
+        <div id="alias-list" class="alias-list"><p class="muted alias-empty">${globalThis.DuomuI18n?.t("set.aliasLoading") ?? "正在读取各台电脑的 alias…"}</p></div>
       </section>
     </div>`;
   }
@@ -434,7 +434,7 @@ collieApp.register(function* (shared) {
         const r = (0, shared.timerSpec)(f);
         if (r.err) { (0, shared.toast)(r.err, "attn"); return; }
         const text = f.text.value.trim();
-        if (!text) { (0, shared.toast)(globalThis.CollieI18n?.t("tm.needText") ?? "请填写「说什么」", "attn"); return; }
+        if (!text) { (0, shared.toast)(globalThis.DuomuI18n?.t("tm.needText") ?? "请填写「说什么」", "attn"); return; }
         const editId = f.dataset.editId || "";
         if (editId) {
           const body = (0, shared.timerUpdatePayload)(f, r);
@@ -449,7 +449,7 @@ collieApp.register(function* (shared) {
               break;
             } catch (err) {
               if (err.status === 404) {
-                (0, shared.toast)(globalThis.CollieI18n?.t("tm.deletedElsewhere") ?? "这条定时已被删除", "attn");
+                (0, shared.toast)(globalThis.DuomuI18n?.t("tm.deletedElsewhere") ?? "这条定时已被删除", "attn");
                 (0, shared.resetTimerForm)(f);
                 (0, shared.loadAuto)();
                 return;
@@ -460,12 +460,12 @@ collieApp.register(function* (shared) {
             }
           }
           shared.timerEditing = "";
-          (0, shared.toast)(globalThis.CollieI18n?.t("tm.saved", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已保存：${(0, shared.describeSpec)(r.spec)}`);
+          (0, shared.toast)(globalThis.DuomuI18n?.t("tm.saved", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已保存：${(0, shared.describeSpec)(r.spec)}`);
         } else {
           const body = { spec: r.spec, text: f.text.value, title: f.title_text?.value.trim() || "", target: f.target.value, owner: "you", thread: f.channel?.value || "", ...(0, shared.timerTimezoneFields)(f) };
           if (r.at) body.at = r.at;
           await (0, shared.api)("/api/super/timers", { body });
-          (0, shared.toast)(globalThis.CollieI18n?.t("tm.added", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已添加：${(0, shared.describeSpec)(r.spec)}`);
+          (0, shared.toast)(globalThis.DuomuI18n?.t("tm.added", { spec: (0, shared.describeSpec)(r.spec) }) ?? `已添加：${(0, shared.describeSpec)(r.spec)}`);
         }
         (0, shared.loadAuto)();
       } else if (f.id === "market-form") {
@@ -514,7 +514,7 @@ collieApp.register(function* (shared) {
         (0, shared.taskMemoryChanged)(path);
         (0, shared.goalsChanged)(path);
         shared.memEditing = false;
-        (0, shared.toast)(globalThis.CollieI18n?.t("set.saved") ?? "已保存");
+        (0, shared.toast)(globalThis.DuomuI18n?.t("set.saved") ?? "已保存");
         (0, shared.loadAuto)();
       }
     } catch (err) { (0, shared.toast)(err.message, "attn"); }

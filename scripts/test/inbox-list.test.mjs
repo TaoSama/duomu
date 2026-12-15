@@ -15,7 +15,7 @@ function fixture({ sending, committing, drawing, listOptions } = {}) {
     clearTimeout: (id) => timers.delete(id),
   };
   vm.runInNewContext(code, ctx);
-  const list = ctx.window.collieInboxList.bind({
+  const list = ctx.window.duomuInboxList.bind({
     addEventListener: (type, listener) => listeners.set(type, listener),
     querySelector: () => null,
   }, {

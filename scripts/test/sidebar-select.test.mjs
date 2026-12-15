@@ -38,7 +38,7 @@ function loadSelect(row, overrides = {}) {
   };
   let register;
   vm.runInNewContext(source, {
-    collieApp: { register: (fn) => { register = fn; } },
+    duomuApp: { register: (fn) => { register = fn; } },
     globalThis: {}, addEventListener() {}, document: { querySelector: () => null },
   });
   const gen = register(shared);

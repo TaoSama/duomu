@@ -42,7 +42,7 @@ const i18nStub = {
 test("waterline counts remaining unread from the local cursor and advances one row at a time", () => {
   const ctx = baseCtx();
   const r = runUnread(ctx, `
-    const r = window.collieChatUnread.create();
+    const r = window.duomuChatUnread.create();
     r.receive({ id: "e10", first_unread: "e11", latest: "e14", unread: 4 });
     r;
   `);
@@ -62,7 +62,7 @@ test("waterline counts remaining unread from the local cursor and advances one r
 test("waterline only counts locally when the window covers the full unread range", () => {
   const ctx = baseCtx();
   const r = runUnread(ctx, `
-    const r = window.collieChatUnread.create();
+    const r = window.duomuChatUnread.create();
     r.receive({ id: "e10", first_unread: "e11", latest: "e40", unread: 12 });
     r.advanceTo("e12"); r;
   `);
@@ -81,7 +81,7 @@ test("waterline only counts locally when the window covers the full unread range
   // r1 regression: a truncated live window holding only the newest 80 of 120
   // unread rows must not undercount to 80 or move the first unread to e51.
   const truncated = runUnread(baseCtx(), `
-    const t = window.collieChatUnread.create();
+    const t = window.duomuChatUnread.create();
     t.receive({ id: "e10", first_unread: "e11", latest: "e130", unread: 120 });
     t.advanceTo("e10"); t;
   `);
@@ -90,7 +90,7 @@ test("waterline only counts locally when the window covers the full unread range
   // A history slice (e1..e20) while latest is e100 also keeps the snapshot.
   const historySlice = Array.from({ length: 20 }, (_, i) => talk("e" + (1 + i)));
   const sliced = runUnread(baseCtx(), `
-    const h = window.collieChatUnread.create();
+    const h = window.duomuChatUnread.create();
     h.receive({ id: "e10", first_unread: "e11", latest: "e100", unread: 90 });
     h.advanceTo("e12"); h;
   `);
@@ -99,7 +99,7 @@ test("waterline only counts locally when the window covers the full unread range
   // Before any local advance past the server cursor, scrolling over an
   // already-read row is rejected and the snapshot stays authoritative.
   const fresh = runUnread(baseCtx(), `
-    const q = window.collieChatUnread.create();
+    const q = window.duomuChatUnread.create();
     q.receive({ id: "e20", first_unread: "e21", latest: "e40", unread: 20 });
     q;
   `);
@@ -110,7 +110,7 @@ test("waterline only counts locally when the window covers the full unread range
   // A fresh snapshot with zero unread must never count the whole rendered
   // window as unread just because the local cursor has not advanced yet.
   const caught = runUnread(baseCtx(), `
-    const c = window.collieChatUnread.create();
+    const c = window.duomuChatUnread.create();
     c.receive({ id: "e40", first_unread: "", latest: "e40", unread: 0 });
     c;
   `);
@@ -121,7 +121,7 @@ test("waterline only counts locally when the window covers the full unread range
 test("a server cursor advanced in another tab lifts the local cursor floor", () => {
   const ctx = baseCtx();
   const r = runUnread(ctx, `
-    const r = window.collieChatUnread.create();
+    const r = window.duomuChatUnread.create();
     r.receive({ id: "e10", first_unread: "e11", latest: "e20", unread: 10 });
     r.advanceTo("e12");
     r;
@@ -139,7 +139,7 @@ test("a server cursor advanced in another tab lifts the local cursor floor", () 
 test("held skipped unread blocks seeLatest, drives unread-return, and releases on reach or zero unread", () => {
   const ctx = baseCtx();
   const r = runUnread(ctx, `
-    const r = window.collieChatUnread.create();
+    const r = window.duomuChatUnread.create();
     r.receive({ id: "e10", first_unread: "e11", latest: "e14", unread: 4 });
     r;
   `);
@@ -157,7 +157,7 @@ test("held skipped unread blocks seeLatest, drives unread-return, and releases o
 
   // A fresh server snapshot with no unread releases the hold by itself.
   const r2 = runUnread(ctx, `
-    const q = window.collieChatUnread.create();
+    const q = window.duomuChatUnread.create();
     q.receive({ id: "e10", first_unread: "e11", latest: "e14", unread: 4 });
     q;
   `);
@@ -189,8 +189,8 @@ test("jump button caps the unread-return count at 99+ and shows the pill stage",
     chatEntries: () => [],
     superJumpBack: null, superJumping: null, optCompose: undefined,
     superJumpBackTop: () => null,
-    collieAnchorElement: () => null, collieAnchorTop: () => null, readingHistory: false,
-    superAtBottom: () => false, CollieI18n: i18nStub, performance,
+    duomuAnchorElement: () => null, duomuAnchorTop: () => null, readingHistory: false,
+    superAtBottom: () => false, DuomuI18n: i18nStub, performance,
   });
   vm.runInContext(`
     ${section("  function superJumpStage(", "  function superAtBottom(")}
@@ -216,7 +216,7 @@ test("sending while off-bottom with unread holds the waterline instead of cleari
   const sc = { clientHeight: 600, scrollHeight: 2000, scrollTop: 400,
     getBoundingClientRect: () => ({ top: 0 }) };
   const superRead = runUnread(baseCtx(), `
-    const r = window.collieChatUnread.create();
+    const r = window.duomuChatUnread.create();
     r.receive({ id: "e10", first_unread: "e11", latest: "e14", unread: 4 });
     r;
   `);
@@ -228,8 +228,8 @@ test("sending while off-bottom with unread holds the waterline instead of cleari
     superAtBottom: () => false,
     rememberSuperJumpBack() {},
     jumpSeq: 0, readPlacement: 0, flashEntry: { id: "", until: 0 },
-    pendingSays: [], activeCollieRestore: null,
-    collieAnchorGuard: { arm() {}, disarm() {} },
+    pendingSays: [], activeDuomuRestore: null,
+    duomuAnchorGuard: { arm() {}, disarm() {} },
     superRead,
     chatEntries: () => [talk("e11", "user"), talk("e12"), talk("e13", "user"), talk("e14")],
     renderSide() {}, renderSuper() {},

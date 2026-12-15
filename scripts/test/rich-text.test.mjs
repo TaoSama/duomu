@@ -11,8 +11,8 @@ const context = vm.createContext({ window: {}, URL });
 for (const file of ["icons.js", "markdown.js", "rich-content.js", "highlight.js"]) {
   vm.runInContext(read("web/" + file), context);
 }
-const { createRenderer, esc } = context.window.collieMarkdown;
-const highlighter = context.window.collieHighlight.createHighlighter(esc);
+const { createRenderer, esc } = context.window.duomuMarkdown;
+const highlighter = context.window.duomuHighlight.createHighlighter(esc);
 const md = createRenderer({ ...highlighter });
 
 test("rich message syntax is opt-in and isolated from the preview cache", () => {
@@ -53,7 +53,7 @@ test("supports five callout tones and preserves ordinary quotations", () => {
 });
 
 test("renders a callout only once after collecting continuation lines", () => {
-  const rich = context.window.collieRichContent;
+  const rich = context.window.duomuRichContent;
   const render = rich.callout;
   let renders = 0;
   rich.callout = (...args) => { renders++; return render(...args); };
@@ -103,7 +103,7 @@ test("details render a native disclosure and keep normal Markdown in its body", 
     "</details>", "</details>",
   ].join("\n");
   const html = md(source, { rich: true });
-  const chevron = context.window.collieIcons.svg("chevron-right");
+  const chevron = context.window.duomuIcons.svg("chevron-right");
   const heading = (text) => `<summary>${chevron}<span>${text}</span></summary><div class="rich-details-body">`;
   assert.ok(html.includes(`<details class="rich-details" open>${heading("Check &amp; compare")}`));
   assert.match(html, /<li><strong>Ready<\/strong><\/li>/);
@@ -220,15 +220,15 @@ test("Mermaid only passes supported directives to the strict renderer", async ()
         render: async (_, input) => { rendered = input; return { svg: "<svg></svg>" }; },
       },
     });
-    await handler({ source: parent, data: { type: "collie-diagram-render", source, palette: {} } });
+    await handler({ source: parent, data: { type: "duomu-diagram-render", source, palette: {} } });
     if (index < 9) {
       assert.equal(rendered, source);
       assert.equal(config.securityLevel, "strict");
       assert.equal(config.htmlLabels, false);
-      assert.deepEqual(messages, ["collie-diagram-size"]);
+      assert.deepEqual(messages, ["duomu-diagram-size"]);
     } else {
       assert.equal(rendered, undefined);
-      assert.deepEqual(messages, ["collie-diagram-error"]);
+      assert.deepEqual(messages, ["duomu-diagram-error"]);
     }
   }
 });
@@ -243,8 +243,8 @@ test("a Mermaid export exception sends an immediate empty reply", async () => {
     parent, window: { addEventListener: (_, fn) => { handler = fn; } },
     console: { warn() {} },
   });
-  await handler({ source: parent, data: { type: "collie-diagram-export" } });
-  assert.deepEqual(messages, [["collie-diagram-svg", ""]]);
+  await handler({ source: parent, data: { type: "duomu-diagram-export" } });
+  assert.deepEqual(messages, [["duomu-diagram-svg", ""]]);
 });
 
 test("shared frameSVG export validates source and opaque origin", async () => {
@@ -252,8 +252,8 @@ test("shared frameSVG export validates source and opaque origin", async () => {
   const ctx = {
     window: null,
     globalThis: null,
-    collieIcons: { svg: () => "" },
-    collieMarkdown: { esc: (s) => String(s) },
+    duomuIcons: { svg: () => "" },
+    duomuMarkdown: { esc: (s) => String(s) },
     matchMedia: () => ({ matches: false }),
     addEventListener(type, fn) { listeners.set(type, fn); },
     removeEventListener(type) { listeners.delete(type); },
@@ -264,12 +264,12 @@ test("shared frameSVG export validates source and opaque origin", async () => {
   vm.createContext(ctx);
   vm.runInContext(read("web/rich-viewer.js"), ctx);
   const content = { postMessage(message) { this.message = message; } };
-  const promise = ctx.collieRichViewer.frameSVG({ contentWindow: content }, new AbortController().signal);
-  assert.equal(content.message?.type, "collie-diagram-export");
+  const promise = ctx.duomuRichViewer.frameSVG({ contentWindow: content }, new AbortController().signal);
+  assert.equal(content.message?.type, "duomu-diagram-export");
   const receive = listeners.get("message");
-  receive({ source: {}, origin: "null", data: { type: "collie-diagram-svg", svg: "wrong-source" } });
-  receive({ source: content, origin: "https://outside.test", data: { type: "collie-diagram-svg", svg: "wrong-origin" } });
-  receive({ source: content, origin: "null", data: { type: "collie-diagram-svg", svg: "<svg>ok</svg>" } });
+  receive({ source: {}, origin: "null", data: { type: "duomu-diagram-svg", svg: "wrong-source" } });
+  receive({ source: content, origin: "https://outside.test", data: { type: "duomu-diagram-svg", svg: "wrong-origin" } });
+  receive({ source: content, origin: "null", data: { type: "duomu-diagram-svg", svg: "<svg>ok</svg>" } });
   assert.equal(await promise, "<svg>ok</svg>");
   assert.equal(listeners.has("message"), false);
 });
@@ -279,8 +279,8 @@ test("shared frameSVG export rejects when its caller aborts", async () => {
   const ctx = {
     window: null,
     globalThis: null,
-    collieIcons: { svg: () => "" },
-    collieMarkdown: { esc: (s) => String(s) },
+    duomuIcons: { svg: () => "" },
+    duomuMarkdown: { esc: (s) => String(s) },
     matchMedia: () => ({ matches: false }),
     addEventListener(type, fn) { listeners.set(type, fn); },
     removeEventListener(type) { listeners.delete(type); },
@@ -291,7 +291,7 @@ test("shared frameSVG export rejects when its caller aborts", async () => {
   vm.createContext(ctx);
   vm.runInContext(read("web/rich-viewer.js"), ctx);
   const controller = new AbortController();
-  const pending = ctx.collieRichViewer.frameSVG({ contentWindow: { postMessage() {} } }, controller.signal);
+  const pending = ctx.duomuRichViewer.frameSVG({ contentWindow: { postMessage() {} } }, controller.signal);
   controller.abort(new Error("export timeout"));
   await assert.rejects(pending, /export timeout/);
 });
@@ -366,10 +366,10 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     '<script>window.test = false</script><a href="https://outside.test">Bad link</a>', "```",
   ].join("\n");
   await page.evaluate((text) => {
-    const md = window.collieMarkdown.createRenderer({ detectCodeLang: () => null });
+    const md = window.duomuMarkdown.createRenderer({ detectCodeLang: () => null });
     const thread = document.querySelector("#thread");
     window.redraw = (suffix = "") => {
-      window.collieRichText.replaceThread(thread, `<div class="say"><span class="avatar"></span><article class="msg assistant" data-id="t1">${md(text, { rich: true })}</article></div>${suffix}`);
+      window.duomuRichText.replaceThread(thread, `<div class="say"><span class="avatar"></span><article class="msg assistant" data-id="t1">${md(text, { rich: true })}</article></div>${suffix}`);
     };
     window.redraw();
   }, src);
@@ -541,7 +541,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await html.getByRole("checkbox", { name: "Confirm" }).isChecked(), true);
   assert.equal(await html.getByText("Read me").isVisible(), true);
   await page.evaluate(() => {
-    const md = window.collieMarkdown.createRenderer({ detectCodeLang: () => null });
+    const md = window.duomuMarkdown.createRenderer({ detectCodeLang: () => null });
     const fence = "```";
     const code = Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n");
     const block = md(`${fence}\n${code}\n${fence}`, { rich: true, copyCode: true });
@@ -565,10 +565,10 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => {
-    const md = window.collieMarkdown.createRenderer({ detectCodeLang: () => null });
+    const md = window.duomuMarkdown.createRenderer({ detectCodeLang: () => null });
     const fence = "```";
-    const flow = `${fence}mermaid Wide flow\nflowchart LR\nA[Browser client] --> B[Collie hub] --> C[Herdr socket] --> D[Agent session]\n${fence}`;
-    const sequence = `${fence}mermaid Wide sequence\nsequenceDiagram\nBrowser->>Hub: HTTP request to the Collie Hub\nHub->>Herdr: Socket request to the local Herdr daemon\nHerdr->>Agent: Read messages from the Agent session\n${fence}`;
+    const flow = `${fence}mermaid Wide flow\nflowchart LR\nA[Browser client] --> B[Duomu hub] --> C[Herdr socket] --> D[Agent session]\n${fence}`;
+    const sequence = `${fence}mermaid Wide sequence\nsequenceDiagram\nBrowser->>Hub: HTTP request to the Duomu Hub\nHub->>Herdr: Socket request to the local Herdr daemon\nHerdr->>Agent: Read messages from the Agent session\n${fence}`;
     window.redraw(`<article class="msg assistant">${md(flow + "\n\n" + sequence, { rich: true })}</article>`);
   });
   const wideFlow = page.frameLocator('iframe[title="Wide flow"]');
@@ -586,9 +586,9 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     return stage.scrollLeft > 0 && fontSize >= 12.9;
   }), true);
   await page.evaluate(() => {
-    const md = window.collieMarkdown.createRenderer({
+    const md = window.duomuMarkdown.createRenderer({
       detectCodeLang: () => ({ id: "diff", label: "Diff" }),
-      highlightCode: window.collieMarkdown.esc,
+      highlightCode: window.duomuMarkdown.esc,
     });
     const fence = "```";
     const lines = [...Array(4).fill("+" + "part ".repeat(14)), "+ninth visual line", ...Array(9).fill(" context")];
@@ -611,7 +611,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const isolatedDetails = await page.evaluate(() => {
     const thread = document.querySelector("#thread");
     const message = `<div class="say"><article class="msg assistant" data-id="standalone"><details class="rich-details"><summary>Details</summary>Body</details>`;
-    const render = (controls) => window.collieRichText.replaceThread(thread, message + controls + "</article></div>");
+    const render = (controls) => window.duomuRichText.replaceThread(thread, message + controls + "</article></div>");
     render("");
     thread.querySelector("details").open = true;
     render("<button>1 reply</button>");
@@ -619,7 +619,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   });
   assert.equal(isolatedDetails, true);
   await page.evaluate(() => {
-    const md = window.collieMarkdown.createRenderer({ detectCodeLang: () => null });
+    const md = window.duomuMarkdown.createRenderer({ detectCodeLang: () => null });
     const source = ["```svg Without viewBox", '<svg><rect width="100" height="50" fill="blue"/></svg>', "```"].join("\n");
     window.redraw(md(source, { rich: true }));
   });

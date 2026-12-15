@@ -12,7 +12,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 function pureTopics() {
   const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
   for (const file of ["icons.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
-  return ctx.window.collieTopics;
+  return ctx.window.duomuTopics;
 }
 
 const sampleTopics = (T) => T.buildTopics([
@@ -118,10 +118,10 @@ function controllerHarness({ topic = null, askResult = true, readerName = "", ap
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
-  ctx.collieIcons = { svg: (n) => `<svg data-icon="${n}"/>` };
-  ctx.CollieI18n = undefined;
+  ctx.duomuIcons = { svg: (n) => `<svg data-icon="${n}"/>` };
+  ctx.DuomuI18n = undefined;
   let registered = null;
-  ctx.collieApp = { register: (gen) => { registered = gen; } };
+  ctx.duomuApp = { register: (gen) => { registered = gen; } };
   ctx.document = {
     addEventListener: (type, fn) => clickHandlers.push([type, fn]),
     querySelector: (sel) => (sel === "#run-view" ? readerPane : null),
@@ -260,10 +260,10 @@ function readerHelperHarness() {
   const mods = [];
   const ctx = { console, setTimeout: () => 0, clearTimeout() {} };
   ctx.window = ctx;
-  ctx.collieTopics = {};
-  ctx.collieIcons = { svg: () => "" };
-  ctx.collieRichText = { replaceThread() {} };
-  ctx.collieApp = { register: (gen) => mods.push(gen) };
+  ctx.duomuTopics = {};
+  ctx.duomuIcons = { svg: () => "" };
+  ctx.duomuRichText = { replaceThread() {} };
+  ctx.duomuApp = { register: (gen) => mods.push(gen) };
   ctx.document = { addEventListener() {}, querySelector: () => null };
   vm.createContext(ctx);
   vm.runInContext(readWeb("app-topic-reader.js"), ctx);

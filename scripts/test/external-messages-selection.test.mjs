@@ -39,7 +39,7 @@ async function fixture() {
     },
     revealExternalResultInThread() {}, threadLoadError() {}, applyPatch: (_, patch) => patch.msgs,
   };
-  vm.runInNewContext(source, { collieApp: { register(fn) {
+  vm.runInNewContext(source, { duomuApp: { register(fn) {
     const module = fn(shared);
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
     module.next();

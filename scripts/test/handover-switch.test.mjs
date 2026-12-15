@@ -39,7 +39,7 @@ function fixture(overrides = {}) {
     console,
     document: documentStub,
     location: { hash: "" },
-    collieApp: {
+    duomuApp: {
       register(fn) {
         const gen = fn(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
@@ -395,7 +395,7 @@ test("i18n dictionary ships zh/en handover copy with matching placeholders", () 
   const ctx = {
     console,
     globalThis: {},
-    CollieI18n: { add: (e) => Object.assign(entries, e) },
+    DuomuI18n: { add: (e) => Object.assign(entries, e) },
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);

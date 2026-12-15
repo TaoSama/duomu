@@ -1,15 +1,15 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get extMessageRow() { return extMessageRow; },
-    get quoteSelectionToCollie() { return quoteSelectionToCollie; },
+    get quoteSelectionToDuomu() { return quoteSelectionToDuomu; },
     get completedExternalSessions() { return completedExternalSessions; },
     get notifyExternalCompletions() { return notifyExternalCompletions; },
     get showExternalResult() { return showExternalResult; },
     get revealExternalResultInThread() { return revealExternalResultInThread; },
   };
 
-  const tx = (key, params, fallback) => globalThis.CollieI18n?.t(key, params) ?? fallback;
+  const tx = (key, params, fallback) => globalThis.DuomuI18n?.t(key, params) ?? fallback;
   const externalName = (item, fallback = "") => {
     const name = item ? (0, shared.extName)(item) : "";
     return name || item?.id || item?.session || fallback;
@@ -51,10 +51,10 @@ collieApp.register(function* (shared) {
 
   function completedExternalSessions(previous, next) {
     const before = new Map(previous.map((item) => [externalKey(item), item]));
-    const owned = typeof shared.collieExternalSessionSet === "function" ? (0, shared.collieExternalSessionSet)() : null;
-    const isCollie = typeof shared.isCollieExternal === "function" ? (0, shared.isCollieExternal) : null;
+    const owned = typeof shared.duomuExternalSessionSet === "function" ? (0, shared.duomuExternalSessionSet)() : null;
+    const isDuomu = typeof shared.isDuomuExternal === "function" ? (0, shared.isDuomuExternal) : null;
     return next.filter((item) => {
-      if (isCollie && isCollie(item, owned)) return false;
+      if (isDuomu && isDuomu(item, owned)) return false;
       const beforeStatus = before.get(externalKey(item))?.status;
       return item.status === "idle" && (beforeStatus === "working" || beforeStatus === "waiting");
     });
@@ -79,7 +79,7 @@ collieApp.register(function* (shared) {
     return completed;
   }
 
-  function gotoCollie() {
+  function gotoDuomu() {
     if (shared.view !== "collie") {
       location.hash = "#/collie";
       (0, shared.route)();
@@ -98,12 +98,12 @@ collieApp.register(function* (shared) {
     }
     return externalQuoteWho(shared.ext.find((row) => row.id === cur) || { id: cur });
   }
-  // Non-main surfaces carry the selection to the main Collie composer,
+  // Non-main surfaces carry the selection to the main Duomu composer,
   // naming the session it came from; label prefixes that name (a side chat).
-  function quoteSelectionToCollie(text, label = "") {
+  function quoteSelectionToDuomu(text, label = "") {
     const source = shared.view === "pane" ? paneQuoteWho() : extSourceWho();
     const who = label ? `${label} · ${source}` : source;
-    gotoCollie();
+    gotoDuomu();
     (0, shared.setReply)({ who, text });
   }
 

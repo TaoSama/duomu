@@ -1,4 +1,4 @@
-/* Collie's service worker: keeps the app shell so an installed app opens
+/* Duomu's service worker: keeps the app shell so an installed app opens
    without waiting on the network. The hub stamps BUILD and SHELL when it
    serves this file (serviceWorker in server.go), so every release is a new
    script: the browser installs it with a fresh copy of the shell and drops the
@@ -57,7 +57,7 @@ self.addEventListener("fetch", (e) => {
 });
 
 async function receiveShare(req) {
-  const { shareItems, prune, putShare, epoch, LIFETIME } = collieShareStorage;
+  const { shareItems, prune, putShare, epoch, LIFETIME } = duomuShareStorage;
   try {
     const site = req.headers.get("Sec-Fetch-Site");
     // Fetch Metadata can be added after the worker has received the request.

@@ -98,11 +98,11 @@ test("task dock top tracks the chat top while the alert bar appears and recovers
     const pin = page.locator("[data-task-control=pin]");
     await pin.waitFor();
     await pin.click();
-    await page.waitForFunction(() => document.querySelector("#v-collie")?.hasAttribute("data-task-docked"));
+    await page.waitForFunction(() => document.querySelector("#v-duomu")?.hasAttribute("data-task-docked"));
 
     const metrics = () => page.evaluate(() => {
-      const chatTop = document.querySelector("#v-collie > .chatbg").getBoundingClientRect().top;
-      const dockTop = parseFloat(getComputedStyle(document.querySelector("#v-collie")).getPropertyValue("--task-dock-top"));
+      const chatTop = document.querySelector("#v-duomu > .chatbg").getBoundingClientRect().top;
+      const dockTop = parseFloat(getComputedStyle(document.querySelector("#v-duomu")).getPropertyValue("--task-dock-top"));
       const barH = document.querySelector("#resource-alert-bar").getBoundingClientRect().height;
       return { chatTop, dockTop, barH };
     });
@@ -114,8 +114,8 @@ test("task dock top tracks the chat top while the alert bar appears and recovers
     await page.evaluate(() => window.demoResourceAlerts(false));
     await page.waitForFunction(() => document.querySelector("#resource-alert-bar")?.hidden === true, null, { timeout: 10000 });
     await page.waitForFunction((before) => {
-      const chatTop = document.querySelector("#v-collie > .chatbg").getBoundingClientRect().top;
-      const dockTop = parseFloat(getComputedStyle(document.querySelector("#v-collie")).getPropertyValue("--task-dock-top"));
+      const chatTop = document.querySelector("#v-duomu > .chatbg").getBoundingClientRect().top;
+      const dockTop = parseFloat(getComputedStyle(document.querySelector("#v-duomu")).getPropertyValue("--task-dock-top"));
       return chatTop < before.chatTop - 1 && Math.abs(dockTop - (chatTop + 12)) < 0.6;
     }, { chatTop: withAlert.chatTop }, { timeout: 10000 });
 

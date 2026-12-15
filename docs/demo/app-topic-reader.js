@@ -1,6 +1,6 @@
 // Topic composer destination preview (Plan A box-top strip + quote pill) and
 // the beside topic/goal reader (borrows the run pane from app-reply-thread.js).
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get topicReaderEntries() { return reading?.kind === "topic" ? readerEntries : []; },
@@ -15,7 +15,7 @@ collieApp.register(function* (shared) {
     get chatTopicRevisionChanged() { return reloadTopicForRevision; },
   };
 
-  const T = window.collieTopics;
+  const T = window.duomuTopics;
   const { esc } = shared;
   const READER_W = 420;
   const PANE_CLOSE_MS = 360;
@@ -102,7 +102,7 @@ collieApp.register(function* (shared) {
         ? (quoteOverrides
           ? r.tx("topic.placeholderQuote", "随引用发到「{name}」…", { name: destT.name })
           : r.tx("topic.placeholderSend", "发到「{name}」…", { name: destT.name }))
-        : r.tx("collie.composerPlaceholder", "告诉 Collie 你要做什么…");
+        : r.tx("collie.composerPlaceholder", "告诉 Duomu 你要做什么…");
     }
   }
   // Single source of truth for the topic reader input placeholder: a manually
@@ -252,7 +252,7 @@ collieApp.register(function* (shared) {
     const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + T.topicEntriesHTML(merged, {
       esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,
       pinIds: drawn.pinIds, replyOpts: drawn.replyOpts, workerLinks: drawn.workerLinks,
-      receiptHTML: typeof globalThis.collieDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
+      receiptHTML: typeof globalThis.duomuDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
       allEntries: drawn.allEntries, showDates: t.scheduled,
     }) + older;
     if (html === readerSig && !scrollBottom) return;
@@ -260,7 +260,7 @@ collieApp.register(function* (shared) {
     if (html !== readerSig) {
       readerSig = html;
       if (typeof shared.replaceThreadPreservingOptWrite === "function") shared.replaceThreadPreservingOptWrite(runBox, html, "run");
-      else window.collieRichText.replaceThread(runBox, html);
+      else window.duomuRichText.replaceThread(runBox, html);
     }
     if (t.scheduled) {
       if (scrollBottom) runBody.scrollTop = 0;
@@ -295,11 +295,11 @@ collieApp.register(function* (shared) {
     const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: 0 };
     const meta = (n) => T.topicMetaHTML(t, n, r.okr, esc);
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
-    runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("common.loading") ?? "加载中…")}</div>`;
+    runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`;
     let entries, color, before;
     try { ({ entries, color, before } = await shared.api(topicURL(name))); }
     catch (err) {
-      if (reading === req && gen === readerLoadGen) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.CollieI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
+      if (reading === req && gen === readerLoadGen) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.DuomuI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
       return;
     }
     if (reading !== req || gen !== readerLoadGen) return;

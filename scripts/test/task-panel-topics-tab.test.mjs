@@ -23,7 +23,7 @@ function makePanelEnv({ topicsGoals = true, pinned = false, topicViews = null, t
   for (const file of ["icons.js", "tasks.js", "task-delivery.js", "topics.js"]) {
     vm.runInNewContext(readWeb(file), libCtx);
   }
-  const T = libCtx.window.collieTopics;
+  const T = libCtx.window.duomuTopics;
   let currentFilter = filter;
   const views = topicViews ?? [
     { name: "发布验收", color: 2, state: "pending", count: 3, latest: "2026-12-09T07:00:00Z" },
@@ -60,7 +60,7 @@ function makePanelEnv({ topicsGoals = true, pinned = false, topicViews = null, t
   };
   const panel = vm.createContext({
     window: libCtx.window,
-    collieTaskDelivery: libCtx.window.collieTaskDelivery,
+    duomuTaskDelivery: libCtx.window.duomuTaskDelivery,
     CSS: { escape: (s) => s },
     document: { activeElement: null },
     history: { state: null, replaceState(s) { this.state = s; }, go() {} },
@@ -76,7 +76,7 @@ function makePanelEnv({ topicsGoals = true, pinned = false, topicViews = null, t
       focus() { focused.push(sel); },
     }),
     esc,
-    ico: libCtx.window.collieIcons.svg,
+    ico: libCtx.window.duomuIcons.svg,
     leaderDetailHTML: () => "",
     leaderListHTML: () => "",
     setLeaderDetail: () => false,
@@ -104,7 +104,7 @@ function makePanelEnv({ topicsGoals = true, pinned = false, topicViews = null, t
       if (!taskPanel.hidden) panel.renderTaskPanel();
     },
     taskFiles: [{ name: "tasks/demo.md", text: "# demo · 进行中的任务\n目标：验证切换", projects: [] }],
-    taskParseCache: libCtx.window.collieTasks.parseCache(),
+    taskParseCache: libCtx.window.duomuTasks.parseCache(),
     taskFollowup: {},
     taskFollowupDeliveries: {},
     taskTimezone: "",

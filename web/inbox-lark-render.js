@@ -1,7 +1,7 @@
 // Lark inbox message and topic renderers.
 (() => {
-  const { svg: ico } = window.collieIcons;
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const { svg: ico } = window.duomuIcons;
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const LIKE = "THUMBSUP";
   const EMOJI_FALLBACK = {
     THUMBSUP: "👍", HEART: "❤️", LAUGH: "😂", THANKS: "🙏", EYES: "👀", PARTY: "🎉",
@@ -11,7 +11,7 @@
   const rawID = (m) => m.source_id || m.id;
   const availableMessage = (m) => m?.id && (!m.id.startsWith("out:") || m.source_id) && !["system", "recalled"].includes(m.view?.kind);
   const canRecall = (m) => availableMessage(m) && m.mine && m.can_recall;
-  const summary = (m) => collieInboxMessage.legacyPreview(m?.text).replace(/\s+/g, " ").trim();
+  const summary = (m) => duomuInboxMessage.legacyPreview(m?.text).replace(/\s+/g, " ").trim();
   const title = (m) => m?.view?.title || (m?.view?.forward ? m.view.subtitle : [...summary(m)].slice(0, 48).join("")) || tx("lark.topicFallback", "话题");
   const emojiCatalog = (lark) => new Map((lark?.emoji || []).map((e) => [e.key, e]));
   const emojiLabel = (e, key) => e?.label || EMOJI_FALLBACK[key] || key;
@@ -25,7 +25,7 @@
     return (m, entries = m.reactions) => {
       if (!entries?.length) return "";
       emojis ??= emojiCatalog(lark);
-      const sep = globalThis.CollieI18n?.isEn?.() ? ", " : "、";
+      const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
       return `<div class="lark-inbox-reactions">${entries.map((r) => {
         const names = (r.names || []).filter(Boolean);
         const count = Math.max(r.count || 0, names.length);
@@ -56,13 +56,13 @@
     if (detail || m.view?.forward) {
       const view = heading ? { ...m.view, title: "" } : m.view;
       body = view && (view.kind !== "forward" || view.forward)
-        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id, lark }) : window.collieInboxEmoji.text(m.text, lark, collieInboxMessage.plainText);
+        ? duomuInboxMessage.render(view, { convId: c.id, msgId: m.id, lark }) : window.duomuInboxEmoji.text(m.text, lark, duomuInboxMessage.plainText);
     } else {
-      const text = collieInboxMessage.legacyPreview(m.text).trim();
+      const text = duomuInboxMessage.legacyPreview(m.text).trim();
       const preview = heading && text.startsWith(heading) ? text.slice(heading.length).trim() : text;
-      body = window.collieInboxEmoji.text(preview.length > 240 ? preview.slice(0, 240).trimEnd() + "…" : preview, lark);
+      body = window.duomuInboxEmoji.text(preview.length > 240 ? preview.slice(0, 240).trimEnd() + "…" : preview, lark);
     }
-    const headingHTML = window.collieInboxEmoji.text(heading, lark);
+    const headingHTML = window.duomuInboxEmoji.text(heading, lark);
     const boundary = m.comment_boundary;
     const unreadComments = m.unread_comments && (!boundary || Math.max(boundary.badge, c.read_topics?.[boundary.stream]?.badge || 0) < boundary.last_badge);
     return `<li class="lark-topic-card" data-msg-id="${esc(m.id)}"${unreadAnchor ? " data-unread-anchor" : ""}>
@@ -121,7 +121,7 @@
     if (!quote) return "";
     const prefix = tx("lark.quoteReply", "回复 {name}：", { name: quote.sender_name });
     const label = esc(prefix + quote.summary);
-    const body = esc(prefix) + window.collieInboxEmoji.text(quote.summary, lark);
+    const body = esc(prefix) + window.duomuInboxEmoji.text(quote.summary, lark);
     const original = rawID(topicRoot || {}) === quote.message_id ? topicRoot
       : messages.get(quote.message_id);
     return original
@@ -131,7 +131,7 @@
 
   function messageReceipt(c, m) {
     if (c.kind === "group" && m.group_read && m.mine && !m.bot && (!m.ref || m.human) && availableMessage(m)) {
-      return window.collieInboxGroupReceipts.button(m.group_read);
+      return window.duomuInboxGroupReceipts.button(m.group_read);
     }
     if (c.kind !== "dm" || c.tags?.includes("bot") || !m.mine || typeof m.peer_read !== "boolean" ||
         !availableMessage(m)) return "";
@@ -142,11 +142,11 @@
   function quoteHTML(reply, lark) {
     const cancel = esc(tx("common.cancelQuote", "取消引用"));
     return reply?.message ? `<div class="lark-inbox-quote"><div><b>${reply.mode === "create_topic" ? tx("lark.createTopic", "创建话题") : tx("inbox.replyTitle", "回复")}${reply.message.sender_name ? ` · ${esc(reply.message.mine ? tx("inbox.you", "你") : reply.message.sender_name)}` : ""}</b>
-      <span>${window.collieInboxEmoji.text(collieInboxMessage.legacyPreview(reply.message.text).trim() || title(reply.message), lark)}</span></div>
+      <span>${window.duomuInboxEmoji.text(duomuInboxMessage.legacyPreview(reply.message.text).trim() || title(reply.message), lark)}</span></div>
       <button type="button" class="icon-btn" data-lark-cancel-reply aria-label="${cancel}" title="${cancel}">${ico("x")}</button></div>` : "";
   }
 
-  window.collieInboxLarkRender = {
+  window.duomuInboxLarkRender = {
     init: (escape) => { esc = escape; },
     LIKE, rawID, availableMessage, canRecall, summary, title, emojiCatalog, emojiLabel, emojiIcon,
     reactionRenderer, messageAttrs, button, openButton, subscribeButton, isRoot, commentsIn,

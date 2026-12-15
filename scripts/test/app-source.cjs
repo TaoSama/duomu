@@ -14,9 +14,9 @@ function readAppFiles() {
 
 function readAppSource() {
   const body = readAppFiles().slice(1)
-    // Standalone IIFE modules (no collieApp.register body) are not woven into
+    // Standalone IIFE modules (no duomuApp.register body) are not woven into
     // the app harness; load them through their own tests instead.
-    .filter(({ source }) => source.includes("collieApp.register"))
+    .filter(({ source }) => source.includes("duomuApp.register"))
     .map(({ name, source }) => {
     const start = source.indexOf("\n\n");
     const end = source.lastIndexOf("\n});");

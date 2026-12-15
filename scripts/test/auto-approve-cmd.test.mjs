@@ -18,13 +18,13 @@ function renderSettings(settings = {}, lang = "zh") {
     const ctx = { window: {}, document: { documentElement: { lang: lang === "en" ? "en" : "zh-CN", dataset: { lang, langPref: lang } } }, navigator: { language: lang === "en" ? "en-US" : "zh-CN" }, localStorage: { getItem: (k) => (k === "collie.lang" ? JSON.stringify(lang) : null), setItem() {} } };
     ctx.globalThis = ctx;
     vm.runInNewContext(readWeb("i18n.js") + "\n" + readWeb("i18n-automation.js"), ctx);
-    i18n = ctx.CollieI18n;
+    i18n = ctx.DuomuI18n;
   }
   let mod;
   const ctx = {
-    collieApp: { register: (fn) => { mod = fn; } },
+    duomuApp: { register: (fn) => { mod = fn; } },
     document: { addEventListener() {} },
-    CollieI18n: i18n,
+    DuomuI18n: i18n,
   };
   ctx.globalThis = ctx;
   vm.runInNewContext(readWeb("app-automation-settings.js"), ctx);
@@ -136,13 +136,13 @@ test("explicitly disabled auto-approve renders unchecked with an inline hint", (
 test("auto-approve saves without restart and shows off or paused hints", async () => {
   const f = bindFixture();
   assert.equal(f.hint.hidden, true);
-  assert.deepEqual(f.labels(), ["重启 Collie", "保存"]);
+  assert.deepEqual(f.labels(), ["重启 Duomu", "保存"]);
 
   f.form.auto_approve_command.checked = false;
   f.change();
   assert.equal(f.hint.hidden, false);
   assert.match(f.hint.textContent, /已关闭/);
-  assert.deepEqual(f.labels(), ["重启 Collie", "保存"]);
+  assert.deepEqual(f.labels(), ["重启 Duomu", "保存"]);
 
   await f.submit();
   assert.equal(f.saved.auto_approve_command, false);

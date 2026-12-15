@@ -1,7 +1,7 @@
 // Topics and goals (话题与目标) on the page: the topic bar above the
 // composer, each topic's run of chat washed in its color with its name on top,
 // a topic or a goal file read beside the chat, and the task panel's 目标 tab.
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get taskGoals() { return taskGoals; },
@@ -23,10 +23,10 @@ collieApp.register(function* (shared) {
     get topicRuntime() { return topicRuntime; },
   };
 
-  const T = window.collieTopics;
+  const T = window.duomuTopics;
   const { esc } = shared;
   const tx = (key, fallback, vars) => {
-    const out = globalThis.CollieI18n?.t?.(key, vars);
+    const out = globalThis.DuomuI18n?.t?.(key, vars);
     if (out != null && out !== key) return out;
     return vars ? String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : fallback;
   };
@@ -102,8 +102,8 @@ collieApp.register(function* (shared) {
       washLayer.setAttribute("aria-hidden", "true");
       box.before(washLayer);
     }
-    const vCollie = $("#v-collie");
-    if (vCollieMO && vCollie) vCollieMO.observe(vCollie, { attributes: true, attributeFilter: ["hidden"] });
+    const vDuomu = $("#v-duomu");
+    if (vDuomuMO && vDuomu) vDuomuMO.observe(vDuomu, { attributes: true, attributeFilter: ["hidden"] });
     loadGoals(true);
   }
 
@@ -165,7 +165,7 @@ collieApp.register(function* (shared) {
     shared.refreshMainRail?.();
   }
   const washObserved = new Set();
-  let washRO = null, vCollieMO = null;
+  let washRO = null, vDuomuMO = null;
   function clearWashObserver() { if (!washObserved.size) return; washRO?.disconnect(); washObserved.clear(); }
   function syncWashObserver(box, active) {
     if (!washRO) return;
@@ -237,8 +237,8 @@ collieApp.register(function* (shared) {
   const threadBox = $("#super-thread");
   if (typeof ResizeObserver === "function") washRO = new ResizeObserver(() => { if (ready && washes) placeWashes(); });
   if (typeof MutationObserver === "function") {
-    vCollieMO = new MutationObserver(() => {
-      if ($("#v-collie")?.hidden) { clearWashObserver(); closeBar(false); }
+    vDuomuMO = new MutationObserver(() => {
+      if ($("#v-duomu")?.hidden) { clearWashObserver(); closeBar(false); }
       else if (ready && washes) scheduleWashes();
     });
   }
@@ -272,12 +272,12 @@ collieApp.register(function* (shared) {
     bar.classList.toggle("has-filter", !!filter);
     const html = T.barHTML(topics, { filter, open: barOpen, washes, shown: filter ? topics.get(filter)?.ids.length || 0 : 0, formatTime: shared.sepTime }, esc);
     if (bar._html === html) {
-      if (typeof window !== "undefined") window.collieTime?.syncTimers?.();
+      if (typeof window !== "undefined") window.duomuTime?.syncTimers?.();
       return;
     }
     const prevScroll = bar.querySelector?.(".ptx-chips")?.scrollLeft || 0, prevPanelScroll = bar.querySelector?.(".ptx-bar-panel")?.scrollTop || 0, focusKey = skipFocus ? null : captureBarFocus(prevFilter);
     bar.innerHTML = bar._html = html;
-    if (typeof window !== "undefined") window.collieTime?.syncTimers?.(barOpen ? (bar.querySelector?.(".ptx-bar-panel") || null) : null);
+    if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(barOpen ? (bar.querySelector?.(".ptx-bar-panel") || null) : null);
     const panelEl = prevPanelScroll && bar.querySelector?.(".ptx-bar-panel"); if (panelEl) panelEl.scrollTop = prevPanelScroll;
     // Preserve horizontal scroll across redraws; only reveal when filter changed.
     const chips = bar.querySelector?.(".ptx-chips");

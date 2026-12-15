@@ -1,7 +1,7 @@
 // Inline emoji shared by the Feishu chat and document reply composers.
 (() => {
-  const esc = (value) => window.collieMarkdown.esc(value);
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const esc = (value) => window.duomuMarkdown.esc(value);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const proxyURL = (url) => typeof url === "string" && url.startsWith("/api/inbox/avatar?");
   const labels = new WeakMap();
 
@@ -43,7 +43,7 @@
 
   const button = (lark, disabled = false) => {
     const label = esc(tx("lark.insertEmoji", "插入表情"));
-    return `<button type="button" class="icon-btn" data-inline-emoji aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false"${disabled || !lark?.emoji?.length ? " disabled" : ""}>${window.collieIcons.svg("smile")}</button>`;
+    return `<button type="button" class="icon-btn" data-inline-emoji aria-label="${label}" title="${label}" aria-haspopup="dialog" aria-expanded="false"${disabled || !lark?.emoji?.length ? " disabled" : ""}>${window.duomuIcons.svg("smile")}</button>`;
   };
 
   function panel(lark) {
@@ -125,5 +125,5 @@
   document.addEventListener("error", (event) => {
     if (event.target.matches?.("img.im-emoji")) event.target.classList.add("failed");
   }, true);
-  window.collieInboxEmoji = { text, icon, button, click };
+  window.duomuInboxEmoji = { text, icon, button, click };
 })();

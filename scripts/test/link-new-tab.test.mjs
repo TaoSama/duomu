@@ -1,4 +1,4 @@
-// ⌘-click (macOS) / Ctrl-click (elsewhere) and middle-click open what Collie
+// ⌘-click (macOS) / Ctrl-click (elsewhere) and middle-click open what Duomu
 // would open in place in a new browser tab, with the same file, computer and
 // single-computer limit the in-place reader uses.
 import assert from "node:assert/strict";
@@ -78,7 +78,7 @@ function app({ platform = "Linux x86_64", shared: extra = {}, selection = "" } =
       addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
       open: (...args) => opened.push(args),
     },
-    collieApp: { register(factory) { const m = factory(shared); m.next(); m.next(); } },
+    duomuApp: { register(factory) { const m = factory(shared); m.next(); m.next(); } },
   };
   context.globalThis = context;
   vm.runInNewContext(source, context);

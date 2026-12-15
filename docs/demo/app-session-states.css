@@ -10,7 +10,7 @@
 .working-row { display: flex; align-items: center; gap: 8px; margin-top: -12px; padding: 0 max(20px, calc((100% - var(--col)) / 2)) 24px; font-size: var(--fs-meta); color: var(--t-meta); }
 .working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
 @keyframes workpulse { 50% { opacity: .55; } }
-/* Collie's own: under its avatar, text lined up with its messages */
+/* Duomu's own: under its avatar, text lined up with its messages */
 .working-row.say { display: grid; gap: 12px; align-items: center; }
 .working-row.say.working { animation: none; }
 .working-row.say.working .wk-t { animation: workpulse 1.6s ease-in-out infinite; }
@@ -80,7 +80,7 @@
 #super-thread > .newer-row { padding-bottom: 48px; }
 @media (pointer: coarse) { #super-thread > .newer-row { padding-bottom: 56px; } }
 
-/* "在这台电脑的 Collie app 里打开": above the sidebar footer */
+/* "在这台电脑的 Duomu app 里打开": above the sidebar footer */
 .local-app { display: flex; align-items: center; gap: 4px; margin: 0 10px 6px; padding: 4px 4px 4px 10px; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); background: var(--bg-2); }
 .local-app[hidden] { display: none; }
 .local-app a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-secondary); text-decoration: none; }
@@ -107,12 +107,12 @@
   .screen { padding: 8px 10px 44px; } /* the last line clears the hint pill */
   .viewer[data-wheel="1"] > .screen { padding: 8px 16px 8px 10px; }
 }
-/* xterm parks its input at the cursor, which Collie never places (herdr
+/* xterm parks its input at the cursor, which Duomu never places (herdr
    doesn't report it): keep it fixed in the corner so focusing or typing
    neither widens the scroll area nor jumps #screen back to the top */
 .screen .xterm-helper-textarea { position: fixed !important; left: 0 !important; top: 0 !important; pointer-events: none !important; }
 
-/* a stuck agent's dialog, answered from Collie's conversation */
+/* a stuck agent's dialog, answered from Duomu's conversation */
 .needs .ask { margin-top: 10px; }
 .needs .ask-head a { font-size: var(--fs-small); color: var(--t-meta); text-decoration: none; }
 .needs .ask-head a:hover { color: var(--fg); }
@@ -120,11 +120,11 @@
 .event:has(> .wstate) > span:nth-child(3) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .event > .wstate { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; }
 
-/* sidebar: Collie's agents among yours, scheduled clock icon, and row hover/selected actions */
+/* sidebar: Duomu's agents among yours, scheduled clock icon, and row hover/selected actions */
 /* A long name gives way, not the badge after it. */
-.item .name:has(.by-collie) { display: flex; align-items: center; }
+.item .name:has(.by-duomu) { display: flex; align-items: center; }
 .item .name .nm { min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; }
-.item .name .by-collie { flex: none; margin-left: auto; /* all badges line up at the right */ padding: 0 5px; border: var(--bw) solid var(--line-2); border-radius: calc(5px * var(--round)); font: var(--fw-medium) calc(var(--fs-micro) + 0.5px)/16px var(--sans, inherit); color: var(--t-meta); vertical-align: 1px; white-space: nowrap; }
+.item .name .by-duomu { flex: none; margin-left: auto; /* all badges line up at the right */ padding: 0 5px; border: var(--bw) solid var(--line-2); border-radius: calc(5px * var(--round)); font: var(--fw-medium) calc(var(--fs-micro) + 0.5px)/16px var(--sans, inherit); color: var(--t-meta); vertical-align: 1px; white-space: nowrap; }
 .srow, .item { --row-slot: 24px; --row-gap: 2px; }
 /* --row-acts-w: the room the hover actions take at a row's right edge */
 .srow { position: relative; --row-acts-n: 2; --row-acts-w: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }

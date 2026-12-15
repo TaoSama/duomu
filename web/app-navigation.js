@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get normHash() { return normHash; },
@@ -15,7 +15,7 @@ collieApp.register(function* (shared) {
     get goWbHome() { return goWbHome; },
     get layerStep() { return layerStep; },
     get goBack() { return goBack; },
-    get collieEntryLink() { return collieEntryLink; },
+    get duomuEntryLink() { return duomuEntryLink; },
     get openTaskDelivery() { return openTaskDelivery; },
     get clearDeliveryLink() { return clearDeliveryLink; },
     get route() { return route; },
@@ -23,10 +23,10 @@ collieApp.register(function* (shared) {
 
   // ───────────────────────────── routing & scroll restoration
   // Track in-app history depth on history.state so the header back button pops
-  // back to the exact caller view when available, and falls back inside Collie
+  // back to the exact caller view when available, and falls back inside Duomu
   // on deep links or fresh standalone PWA launches without exiting the app.
   const normHash = (h) => (!h || h === "#" ? "#/" : h === "#/wb/" ? "#/wb" : h);
-  let navCur = typeof history.state?.collieIdx === "number" ? history.state.collieIdx : 0;
+  let navCur = typeof history.state?.duomuIdx === "number" ? history.state.duomuIdx : 0;
   let navHash = normHash(location.hash);
   const navTrail = new Map([[navCur, navHash]]);
   const fileHistory = new Map();
@@ -35,18 +35,18 @@ collieApp.register(function* (shared) {
     for (const k of fileHistory.keys()) if (k > navCur) fileHistory.delete(k);
   }
   function syncHistoryIndex() {
-    if (typeof history.state?.collieIdx === "number") {
-      navCur = history.state.collieIdx;
+    if (typeof history.state?.duomuIdx === "number") {
+      navCur = history.state.duomuIdx;
     } else {
       const prev = booted ? navHash : "";
       discardForwardFiles();
       navCur = booted ? navCur + 1 : 0;
       for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
-      history.replaceState({ ...(history.state || {}), collieIdx: navCur, ...(prev ? { colliePrev: prev } : {}) }, "");
+      history.replaceState({ ...(history.state || {}), duomuIdx: navCur, ...(prev ? { duomuPrev: prev } : {}) }, "");
     }
   }
   function replaceHash(hash, extraState = {}, dropKeys = [], clean = false) {
-    const state = clean ? { ...extraState, collieIdx: navCur } : { ...(history.state || {}), ...extraState, collieIdx: navCur };
+    const state = clean ? { ...extraState, duomuIdx: navCur } : { ...(history.state || {}), ...extraState, duomuIdx: navCur };
     for (const key of dropKeys) delete state[key];
     history.replaceState(state, "", hash);
     navHash = normHash(hash);
@@ -61,7 +61,7 @@ collieApp.register(function* (shared) {
     for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
     history.pushState({
       ...(clean ? {} : (history.state || {})), ...extraState,
-      collieIdx: ++navCur, colliePrev: prev,
+      duomuIdx: ++navCur, duomuPrev: prev,
     }, "", hash);
     navHash = normHash(hash);
     navTrail.set(navCur, navHash);
@@ -75,7 +75,7 @@ collieApp.register(function* (shared) {
   function prevHistoryHash() {
     if (navCur <= 0) return "";
     if (navTrail.has(navCur - 1)) return navTrail.get(navCur - 1);
-    return history.state?.colliePrev ? normHash(history.state.colliePrev) : "";
+    return history.state?.duomuPrev ? normHash(history.state.duomuPrev) : "";
   }
   function goWbHome(forceReplace = false, fromModule = false) {
     const prev = prevHistoryHash();
@@ -96,7 +96,7 @@ collieApp.register(function* (shared) {
     if (!(0, shared.narrow)()) return "#/collie";
     if (shared.view === "pane") {
       const v = (0, shared.find)(shared.current);
-      if (v && (0, shared.isCollieOwned)(v)) return "#/collie";
+      if (v && (0, shared.isDuomuOwned)(v)) return "#/collie";
     } else if (shared.view === "ext" && shared.extCur?.startsWith("h:")) {
       const h = shared.hist.find((x) => x.id === shared.extCur.slice(2));
       if (h && ((0, shared.isRouterHistory)(h) || shared.sup.workers.some((w) => w.name === h.name || (h.session && w.session === h.session)))) return "#/collie";
@@ -124,8 +124,8 @@ collieApp.register(function* (shared) {
       // These values otherwise point at the entry a push would have created.
       if (add.file || add.delivery) (add.file || add.delivery).start = navCur;
       if (add.run || add.reader) add[add.run ? "runStart" : "readerStart"] = navCur;
-      history.replaceState({ ...st, ...add, collieIdx: navCur }, "", location.hash);
-    } else { delete st.leaderChat; delete st.leaderChatHash; history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash); }
+      history.replaceState({ ...st, ...add, duomuIdx: navCur }, "", location.hash);
+    } else { delete st.leaderChat; delete st.leaderChatHash; history.pushState({ ...st, ...add, duomuIdx: ++navCur, duomuPrev: prev }, "", location.hash); }
     navTrail.set(navCur, navHash);
     (0, shared.syncFileSwipeState)();
   }
@@ -153,8 +153,8 @@ collieApp.register(function* (shared) {
     e.preventDefault();
     followHash(a.getAttribute("href"));
   });
-  const collieEntryLink = /^#\/collie\?entry=(e\d+)$/;
-  const { deliveryLink, deliveryPath } = collieTaskDelivery;
+  const duomuEntryLink = /^#\/collie\?entry=(e\d+)$/;
+  const { deliveryLink, deliveryPath } = duomuTaskDelivery;
   let deliveryVisit = null;
   let deliveryLayer = null;
   function openTaskDelivery(path, title, panelState) {
@@ -203,26 +203,26 @@ collieApp.register(function* (shared) {
       else clearDeliveryLink();
     };
     const path = deliveryPath(hash);
-    const missing = globalThis.CollieI18n?.t("nav.deliveryMissing") ?? "找不到这项交付。任务可能已归档、已删除或不可见。";
+    const missing = globalThis.DuomuI18n?.t("nav.deliveryMissing") ?? "找不到这项交付。任务可能已归档、已删除或不可见。";
     let title;
     try {
       title = await (path && (0, shared.findDeliveryTitle)(path));
     } catch {
-      finish(globalThis.CollieI18n?.t("nav.deliveryTaskErr") ?? "暂时无法读取任务列表，请稍后重试。");
+      finish(globalThis.DuomuI18n?.t("nav.deliveryTaskErr") ?? "暂时无法读取任务列表，请稍后重试。");
       return;
     }
     if (!current()) return;
-    if (!path) finish(globalThis.CollieI18n?.t("nav.deliveryBadPath") ?? "交付链接中的任务路径无效。");
+    if (!path) finish(globalThis.DuomuI18n?.t("nav.deliveryBadPath") ?? "交付链接中的任务路径无效。");
     else if (!title) finish(missing);
     else void shared.taskDelivery.open(path, title, undefined, (err) => {
-      finish(err ? [403, 404].includes(err.status) ? missing : (globalThis.CollieI18n?.t("nav.deliveryLoadErr") ?? "暂时无法读取交付，请稍后重试。") : "");
+      finish(err ? [403, 404].includes(err.status) ? missing : (globalThis.DuomuI18n?.t("nav.deliveryLoadErr") ?? "暂时无法读取交付，请稍后重试。") : "");
     });
   }
   function route() { routeView(); shared.syncAsideEntries?.(); }
   function routeView() {
     if ((0, shared.$)("#app").hidden) return;
     const prevView = shared.view, prevId = shared.view === "ext" ? shared.extCur : shared.current, prevIdx = navCur;
-    const wasExistingIdx = typeof history.state?.collieIdx === "number";
+    const wasExistingIdx = typeof history.state?.duomuIdx === "number";
     syncHistoryIndex();
     (0, shared.syncFileSwipeState)();
     let h = location.hash;
@@ -232,21 +232,21 @@ collieApp.register(function* (shared) {
     if (inboxMenu && shared.inboxLark.consumedForward(inboxMenu) && (0, shared.skipConsumedStep)(prevIdx)) return;
     (0, shared.closeRouteOverlays)(history.state?.overlays);
     if (!history.state?.inboxMenu) shared.inboxLark.syncMenu?.();
-    const sharing = collieShare.request(h);
+    const sharing = duomuShare.request(h);
     void shared.sharePicker.sync(h);
     if (sharing) {
       void (0, shared.loadTargetDefault)().then(shared.sharePicker.refresh);
       h = (0, shared.narrow)() ? "#/" : "#/collie";
     }
     let next = null, id = null;
-    const entry = collieEntryLink.exec(h), delivery = deliveryLink.test(h);
+    const entry = duomuEntryLink.exec(h), delivery = deliveryLink.test(h);
     syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
     if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
     const autoTabs = new Set(["inbox", "events", "timers", "memory", "kb", "hooks", "settings"]), devTabs = new Set(["connect", "machines", "stats"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     // Replaced destinations start clean; only the wide reader retains Leader scope for its relative links.
-    if (history.state?.leaderChat && h !== history.state.leaderChatHash && !delivery) { history.replaceState({ collieIdx: navCur, colliePrev: history.state.colliePrev, ...((h === "#/file" || h.startsWith("#/file?")) ? { leaderChat: true, leaderChatHash: history.state.leaderChatHash } : {}) }, "", h); (0, shared.closeRouteOverlays)(); }
+    if (history.state?.leaderChat && h !== history.state.leaderChatHash && !delivery) { history.replaceState({ duomuIdx: navCur, duomuPrev: history.state.duomuPrev, ...((h === "#/file" || h.startsWith("#/file?")) ? { leaderChat: true, leaderChatHash: history.state.leaderChatHash } : {}) }, "", h); (0, shared.closeRouteOverlays)(); }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }
@@ -285,7 +285,7 @@ collieApp.register(function* (shared) {
       return;
     }
     else if (!(0, shared.narrow)()) {
-      // Desktop has no empty home: reopen where you were on fresh launch, else Collie.
+      // Desktop has no empty home: reopen where you were on fresh launch, else Duomu.
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
@@ -401,7 +401,7 @@ collieApp.register(function* (shared) {
       shared.pendingOpen = false;
       // A jump in flight must not keep firing or settle against a hidden view.
       if (typeof shared.mainChatScroll !== "undefined") shared.mainChatScroll?.cancelNavigation?.();
-      if (typeof shared.optCompose !== "undefined") shared.optCompose?.onLeaveCollie?.();
+      if (typeof shared.optCompose !== "undefined") shared.optCompose?.onLeaveDuomu?.();
       (0, shared.hideSearchPanel)();
       (0, shared.closeRun)();
     }
@@ -431,7 +431,7 @@ collieApp.register(function* (shared) {
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");
-    (0, shared.$)("#v-collie").hidden = next !== "collie";
+    (0, shared.$)("#v-duomu").hidden = next !== "collie";
     (0, shared.$)("#v-auto").hidden = next !== "auto";
     (0, shared.$)("#v-devices").hidden = next !== "devices";
     (0, shared.$)("#v-prefs").hidden = next !== "prefs";

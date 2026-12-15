@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get older() { return older; }, set older(value) { older = value; },
@@ -155,8 +155,8 @@ collieApp.register(function* (shared) {
   function joinLive() {
     const { entries, more, newer, before, after } = historyWindow;
     const first = liveEntries()[0]?.id;
-    if (newer && (!first || !collieChatUnread.atOrAfter(after, first))) return;
-    const prefix = entries.filter((e) => !first || !collieChatUnread.atOrAfter(e.id, first));
+    if (newer && (!first || !duomuChatUnread.atOrAfter(after, first))) return;
+    const prefix = entries.filter((e) => !first || !duomuChatUnread.atOrAfter(e.id, first));
     if (prefix.length) {
       older = [...prefix, ...older];
       olderMore = more;
@@ -180,7 +180,7 @@ collieApp.register(function* (shared) {
       }
       if (!current() || epoch !== historyEpoch) return false;
       if (!r.entries.length || (!nearest && !r.entries.some((e) => e.id === id))) {
-        if (!nearest) (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
+        if (!nearest) (0, shared.toast)(globalThis.DuomuI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return null;
       }
       olderPrefetch.cancel();
@@ -253,14 +253,14 @@ collieApp.register(function* (shared) {
   }
   function olderPagerHTML() {
     const rowClass = "earlier-row";
-    if (olderBusy) return `<div class="${rowClass}" role="status">${globalThis.CollieI18n?.t("common.loading") ?? "加载中…"}</div>`;
-    if (olderFailedBefore) return `<div class="${rowClass}"><button type="button" class="btn" data-load-older>${globalThis.CollieI18n?.t("chat.loadOlderFail") ?? "加载历史失败，重试"}</button></div>`;
-    if (historyWindow?.more) return `<div class="${rowClass}"><button type="button" class="btn" data-load-older>${globalThis.CollieI18n?.t("chat.loadOlder") ?? "加载更早消息"}</button></div>`;
+    if (olderBusy) return `<div class="${rowClass}" role="status">${globalThis.DuomuI18n?.t("common.loading") ?? "加载中…"}</div>`;
+    if (olderFailedBefore) return `<div class="${rowClass}"><button type="button" class="btn" data-load-older>${globalThis.DuomuI18n?.t("chat.loadOlderFail") ?? "加载历史失败，重试"}</button></div>`;
+    if (historyWindow?.more) return `<div class="${rowClass}"><button type="button" class="btn" data-load-older>${globalThis.DuomuI18n?.t("chat.loadOlder") ?? "加载更早消息"}</button></div>`;
     return "";
   }
   function newerPagerHTML() {
-    if (historyWindow?.newerBusy) return `<div class="earlier-row newer-row" role="status">${globalThis.CollieI18n?.t("common.loading") ?? "加载中…"}</div>`;
-    if (historyWindow?.newer) return `<div class="earlier-row newer-row"><button type="button" class="btn" data-load-newer>${historyWindow.newerFailed ? (globalThis.CollieI18n?.t("chat.loadNewerFail") ?? "加载更新消息失败，重试") : (globalThis.CollieI18n?.t("chat.loadNewer") ?? "加载更新消息")}</button></div>`;
+    if (historyWindow?.newerBusy) return `<div class="earlier-row newer-row" role="status">${globalThis.DuomuI18n?.t("common.loading") ?? "加载中…"}</div>`;
+    if (historyWindow?.newer) return `<div class="earlier-row newer-row"><button type="button" class="btn" data-load-newer>${historyWindow.newerFailed ? (globalThis.DuomuI18n?.t("chat.loadNewerFail") ?? "加载更新消息失败，重试") : (globalThis.DuomuI18n?.t("chat.loadNewer") ?? "加载更新消息")}</button></div>`;
     return "";
   }
   // An edge can be reached without any scroll event when most rows are folded.
@@ -299,7 +299,7 @@ collieApp.register(function* (shared) {
       m = document.querySelector(sel);
       if (!m) {
         shared.mainChatScroll.cancelNavigation(token);
-        (0, shared.toast)(globalThis.CollieI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
+        (0, shared.toast)(globalThis.DuomuI18n?.t("chat.msgGone") ?? "这条消息已经不在这里");
         return;
       }
     }

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get fileUrl() { return fileUrl; }, set fileUrl(value) { fileUrl = value; },
@@ -118,13 +118,13 @@ collieApp.register(function* (shared) {
     }
     if (!cur.reqPath) return;
     if (cur.size > FILE_DL_MAX) {
-      (0, shared.toast)(globalThis.CollieI18n?.t("reader.dlTooLarge") ?? "文件超过 100 MB，无法通过网页直接下载", "attn");
+      (0, shared.toast)(globalThis.DuomuI18n?.t("reader.dlTooLarge") ?? "文件超过 100 MB，无法通过网页直接下载", "attn");
       return;
     }
     const fileName = baseFileName(cur.path || cur.reqPath);
     const machine = cur.machine || "";
     const path = cur.sameMachine ? (0, shared.fileRequestPath)(cur.reqPath) : cur.reqPath;
-    if (window.__collieDemo && !cur.truncated && cur.blob) {
+    if (window.__duomuDemo && !cur.truncated && cur.blob) {
       triggerBlobDownload(cur.blob, fileName);
       return;
     }
@@ -135,7 +135,7 @@ collieApp.register(function* (shared) {
       (0, shared.toast)(err.message, "attn");
       return;
     }
-    if (window.__collieDemo || r.hub) {
+    if (window.__duomuDemo || r.hub) {
       try {
         const res = await fetch(r.url, {
           headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
@@ -144,11 +144,11 @@ collieApp.register(function* (shared) {
         if (!res.ok) {
           let e = {};
           try { e = await res.json(); } catch {}
-          throw new Error(e.error || (globalThis.CollieI18n?.t("reader.dlFail") ?? "下载失败"));
+          throw new Error(e.error || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"));
         }
         triggerBlobDownload(await res.blob(), fileName);
       } catch (err) {
-        (0, shared.toast)(err.message || (globalThis.CollieI18n?.t("reader.dlFail") ?? "下载失败"), "attn");
+        (0, shared.toast)(err.message || (globalThis.DuomuI18n?.t("reader.dlFail") ?? "下载失败"), "attn");
       }
       return;
     }
@@ -170,7 +170,7 @@ collieApp.register(function* (shared) {
     if (!res.ok) {
       let e = {};
       try { e = await res.json(); } catch {}
-      throw new Error(e.error || (globalThis.CollieI18n?.t("reader.copyFetchFail") ?? "拉取完整原文失败"));
+      throw new Error(e.error || (globalThis.DuomuI18n?.t("reader.copyFetchFail") ?? "拉取完整原文失败"));
     }
     const full = await res.text();
     cur.rawText = full;
@@ -210,7 +210,7 @@ collieApp.register(function* (shared) {
     syncWrapToggle();
     return on;
   }
-  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable = false, wideHref = "", wideTitle = globalThis.CollieI18n?.t("reader.openWide") ?? "宽屏阅读", wrapable = false } = {}) {
+  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", downloadable = false, wideHref = "", wideTitle = globalThis.DuomuI18n?.t("reader.openWide") ?? "宽屏阅读", wrapable = false } = {}) {
     const lEl = (0, shared.$)("#" + prefix + "-lang"), cWrap = (0, shared.$)("#" + prefix + "-copy-wrap"), cBtn = (0, shared.$)("#" + prefix + "-copy");
     const dlBtn = (0, shared.$)("#" + prefix + "-dl"), wideBtn = prefix === "fv" ? (0, shared.$)("#fv-wide") : null;
     wrapAvailable[prefix] = !!wrapable;
@@ -246,11 +246,11 @@ collieApp.register(function* (shared) {
     for (let i = 0; i < norm.length && lines <= shared.HL_MAX_LINES + 1; i++) if (norm.charCodeAt(i) === 10) lines++;
     let inner = "";
     if (lang && norm.length <= shared.HL_MAX_BYTES && lines <= shared.HL_MAX_LINES) {
-      const groupAria = globalThis.CollieI18n?.t("reader.selectLinesAria") ?? "选择代码行";
+      const groupAria = globalThis.DuomuI18n?.t("reader.selectLinesAria") ?? "选择代码行";
       const lineRows = shared.splitHighlightedLines(shared.highlightCode(norm, lang.id))
         .map((lineHtml, i) => {
           const n = i + 1;
-          const lineLabel = globalThis.CollieI18n?.t("reader.lineAria", { n }) ?? `第 ${n} 行`;
+          const lineLabel = globalThis.DuomuI18n?.t("reader.lineAria", { n }) ?? `第 ${n} 行`;
           const tabIndex = i === 0 ? "0" : "-1";
           return `<span class="fv-line" data-source-line="${n}"><span class="fv-ln"><button type="button" tabindex="${tabIndex}" aria-label="${lineLabel}">${n}</button></span><span class="fv-code-text">${lineHtml}</span></span>`;
         }).join("");
@@ -271,7 +271,7 @@ collieApp.register(function* (shared) {
   function renderHTMLFile(body, text, cur, previewURL) {
     const frame = document.createElement("iframe");
     frame.className = "fv-html-sandbox";
-    frame.title = globalThis.CollieI18n?.t("reader.htmlReportTitle") ?? "HTML 报告";
+    frame.title = globalThis.DuomuI18n?.t("reader.htmlReportTitle") ?? "HTML 报告";
     const pane = body.id === "fv-body";
     if (pane) frame.name = "collie-file-pane";
     cur.frame = frame;
@@ -289,8 +289,8 @@ collieApp.register(function* (shared) {
       const report = frame.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]');
       if (report) {
         cur.report = report;
-        report.srcdoc = collieHTMLSelection.reportDocument(text, collieHTMLSelection.bridge(true, pane, Boolean(cur.version)));
-      } else body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlViewerFail") ?? "无法加载 HTML 阅读器"}</p>`;
+        report.srcdoc = duomuHTMLSelection.reportDocument(text, duomuHTMLSelection.bridge(true, pane, Boolean(cur.version)));
+      } else body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.htmlViewerFail") ?? "无法加载 HTML 阅读器"}</p>`;
     }, { once: true });
     frame.src = "html-viewer.html";
     body.replaceChildren(frame);
@@ -309,7 +309,7 @@ collieApp.register(function* (shared) {
   }
   function renderVideoFile(body, src, { name = "", poster = "", fallbackURL = "" } = {}) {
     body.innerHTML = `<div class="fv-media fv-video-wrap">
-      <video class="fv-video" controls playsinline preload="metadata" aria-label="${(0, shared.esc)(name || (globalThis.CollieI18n?.t("reader.videoAlt") ?? "视频预览"))}"></video>
+      <video class="fv-video" controls playsinline preload="metadata" aria-label="${(0, shared.esc)(name || (globalThis.DuomuI18n?.t("reader.videoAlt") ?? "视频预览"))}"></video>
       <p class="fv-note" hidden></p>
     </div>`;
     const video = body.querySelector("video"), note = body.querySelector(".fv-note");
@@ -323,16 +323,16 @@ collieApp.register(function* (shared) {
       }
       video.hidden = true;
       note.hidden = false;
-      note.textContent = globalThis.CollieI18n?.t("reader.videoPlayFail") ?? "当前浏览器无法解码播放这个视频，可点右上角下载原件。";
+      note.textContent = globalThis.DuomuI18n?.t("reader.videoPlayFail") ?? "当前浏览器无法解码播放这个视频，可点右上角下载原件。";
     });
     video.src = src;
   }
   function renderAudioFile(body, src, { name = "", duration = 0, transcript = "" } = {}) {
     const dur = fmtMediaDuration(duration);
-    const title = name || (globalThis.CollieI18n?.t("reader.audioAlt") ?? "音频预览");
+    const title = name || (globalThis.DuomuI18n?.t("reader.audioAlt") ?? "音频预览");
     body.innerHTML = `<div class="fv-media fv-audio-wrap">
       <div class="fv-audio-card">
-        <div class="fv-audio-head">${window.collieIcons?.svg("volume-2") || ""}<strong class="fv-audio-title">${(0, shared.esc)(title)}</strong>${dur ? `<span class="fv-audio-dur">${(0, shared.esc)(dur)}</span>` : ""}</div>
+        <div class="fv-audio-head">${window.duomuIcons?.svg("volume-2") || ""}<strong class="fv-audio-title">${(0, shared.esc)(title)}</strong>${dur ? `<span class="fv-audio-dur">${(0, shared.esc)(dur)}</span>` : ""}</div>
         <audio class="fv-audio" controls preload="metadata" aria-label="${(0, shared.esc)(title)}"></audio>
         <p class="fv-note" hidden></p>
         ${transcript ? `<p class="fv-audio-transcript">${(0, shared.esc)(transcript)}</p>` : ""}
@@ -342,14 +342,14 @@ collieApp.register(function* (shared) {
     audio.addEventListener("error", () => {
       audio.hidden = true;
       note.hidden = false;
-      note.textContent = globalThis.CollieI18n?.t("reader.audioPlayFail") ?? "当前浏览器无法播放这个音频格式，可点右上角下载原件。";
+      note.textContent = globalThis.DuomuI18n?.t("reader.audioPlayFail") ?? "当前浏览器无法播放这个音频格式，可点右上角下载原件。";
     });
     audio.src = src;
   }
   function renderPDFFile(body, src, { name = "", openURL = "" } = {}) {
     body.innerHTML = `<div class="fv-pdf-wrap">
       <iframe class="fv-pdf" title="${(0, shared.esc)(name || "PDF")}"></iframe>
-      ${openURL ? `<p class="fv-pdf-mobile-hint muted">${globalThis.CollieI18n?.t("reader.pdfMobileHint") ?? "若移动端仅显示首页，可点右上角「在浏览器中打开」或下载原件。"}</p>` : ""}
+      ${openURL ? `<p class="fv-pdf-mobile-hint muted">${globalThis.DuomuI18n?.t("reader.pdfMobileHint") ?? "若移动端仅显示首页，可点右上角「在浏览器中打开」或下载原件。"}</p>` : ""}
     </div>`;
     body.querySelector("iframe").src = src;
   }
@@ -366,7 +366,7 @@ collieApp.register(function* (shared) {
     const rows = Array.isArray(sheet?.rows) ? sheet.rows : [];
     const maxCols = rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
     if (!rows.length || !maxCols) {
-      return `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.sheetEmpty") ?? "这个工作表没有内容。"}</p>`;
+      return `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.sheetEmpty") ?? "这个工作表没有内容。"}</p>`;
     }
     const cols = `<colgroup><col style="width:44px">${Array.from({ length: maxCols }, () => `<col style="width:136px">`).join("")}</colgroup>`;
     const thead = `<thead><tr><th></th>${Array.from({ length: maxCols }, (_, c) => `<th>${sheetColLabel(c)}</th>`).join("")}</tr></thead>`;
@@ -382,7 +382,7 @@ collieApp.register(function* (shared) {
     return `<div class="lk-grid-scroll"><table class="lk-grid" style="width:${width}px" aria-label="${(0, shared.esc)(sheet.name || "Sheet")}">${cols}${thead}${tbody}</table></div>`;
   }
   function renderStructuredFile(body, data, { name = "" } = {}) {
-    const t = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? zh;
+    const t = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? zh;
     if (!data || typeof data !== "object") {
       body.innerHTML = `<p class="fv-note">${(0, shared.esc)(t("reader.cantOpen", "打不开这个文件"))}</p>`;
       return;
@@ -432,7 +432,7 @@ collieApp.register(function* (shared) {
       const hasCompressed = entries.some((e) => (e.compressed || 0) > 0);
       const summary = t("reader.archiveSummary", "共 {n} 项", { n: data.total || entries.length });
       const rows = entries.map((e) => {
-        const icon = window.collieIcons?.svg(e.dir ? "folder" : "file-text") || "";
+        const icon = window.duomuIcons?.svg(e.dir ? "folder" : "file-text") || "";
         const size = e.dir ? "—" : (0, shared.fmtSize)(e.size || 0);
         const comp = hasCompressed ? `<td class="fv-arch-num">${e.dir ? "—" : (0, shared.fmtSize)(e.compressed || 0)}</td>` : "";
         return `<tr><td class="fv-arch-name">${icon}<span>${(0, shared.esc)(e.path || "")}</span></td><td class="fv-arch-num">${(0, shared.esc)(size)}</td>${comp}</tr>`;
@@ -491,12 +491,12 @@ collieApp.register(function* (shared) {
   }
   function showInboxNotTextNotice(body) {
     syncFileBar("fv", { downloadable: true });
-    const canDlPart = globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）";
-    body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.notText", { tooBig: "", canDl: canDlPart }) ?? `这个文件不是文本，没法在这里预览${canDlPart}。`}</p>`;
+    const canDlPart = globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）";
+    body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.notText", { tooBig: "", canDl: canDlPart }) ?? `这个文件不是文本，没法在这里预览${canDlPart}。`}</p>`;
   }
 
   function inboxStatusMessage(status) {
-    const t = (k, zh) => globalThis.CollieI18n?.t(k, undefined, zh) ?? zh;
+    const t = (k, zh) => globalThis.DuomuI18n?.t(k, undefined, zh) ?? zh;
     if (status === 403) return t("reader.inboxForbidden", "当前飞书账号没有此资源的访问权限");
     if (status === 410) return t("reader.inboxUnavailable", "飞书资源已失效或已被移除");
     if (status === 413) return t("reader.inboxTooLarge", "飞书附件超过 100 MB 大小上限");
@@ -509,9 +509,9 @@ collieApp.register(function* (shared) {
   async function openInboxFile(meta, fromHistory = false) {
     if (!meta || typeof meta.url !== "string" || !meta.url.startsWith("/api/inbox/media?")) return;
     const { url, name = "", kind = "file", size = 0, mime = "", duration = 0, poster = "", transcript = "", source } = meta;
-    const displayName = name || (kind === "video" ? (globalThis.CollieI18n?.t("im.videoAlt") ?? "飞书视频")
-      : kind === "audio" ? (globalThis.CollieI18n?.t("im.audioAlt") ?? "语音消息")
-        : (globalThis.CollieI18n?.t("im.fileAlt") ?? "飞书文件"));
+    const displayName = name || (kind === "video" ? (globalThis.DuomuI18n?.t("im.videoAlt") ?? "飞书视频")
+      : kind === "audio" ? (globalThis.DuomuI18n?.t("im.audioAlt") ?? "语音消息")
+        : (globalThis.DuomuI18n?.t("im.fileAlt") ?? "飞书文件"));
     const inlineURL = inboxMediaURLWith(url, "inline=1");
     const dlURL = inboxMediaURLWith(url, "download=1");
     if (!fromHistory && (kind === "image" || (kind === "file" && shared.IMG_EXT.test(displayName)))) {
@@ -534,18 +534,18 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#fv-name").textContent = displayName;
     const dur = fmtMediaDuration(duration);
     const updatePath = (sz) => {
-      const parts = [globalThis.CollieI18n?.t("im.attachmentSource") ?? "飞书附件"];
+      const parts = [globalThis.DuomuI18n?.t("im.attachmentSource") ?? "飞书附件"];
       if (sz > 0) parts.push((0, shared.fmtSize)(sz));
       if (dur) parts.push(dur);
       (0, shared.$)("#fv-path").textContent = parts.join(" · ");
     };
     updatePath(cur.size);
-    body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
+    body.innerHTML = `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.loading") ?? "读取中…"}</p>`;
     (0, shared.showFilePane)("inbox:" + displayName, fromHistory, {
       inboxFile: { url, name: displayName, kind, size: cur.size, mime, duration: Number(duration) || 0, poster, transcript },
       source,
     });
-    const openBrowserTitle = globalThis.CollieI18n?.t("reader.openInBrowser") ?? "在浏览器中打开";
+    const openBrowserTitle = globalThis.DuomuI18n?.t("reader.openInBrowser") ?? "在浏览器中打开";
     const ctl = fileAbort = new AbortController();
     const isStructuredCandidate = kind === "file" && shared.STRUCTURED_EXT.test(displayName);
     let res;
@@ -566,7 +566,7 @@ collieApp.register(function* (shared) {
           let errObj = {};
           try { errObj = await sRes.json(); } catch {}
           syncFileBar("fv", { downloadable: true });
-          body.innerHTML = `<p class="fv-note">${(0, shared.esc)(errObj.error || (globalThis.CollieI18n?.t("reader.structuredTooLarge", { canDl: globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）" }) ?? "文件超过 20 MB，暂不支持在线结构化预览（可点右上角下载原件）。"))}</p>`;
+          body.innerHTML = `<p class="fv-note">${(0, shared.esc)(errObj.error || (globalThis.DuomuI18n?.t("reader.structuredTooLarge", { canDl: globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）" }) ?? "文件超过 20 MB，暂不支持在线结构化预览（可点右上角下载原件）。"))}</p>`;
           return;
         }
         if (sRes.status === 403 || sRes.status === 410 || sRes.status === 503) {
@@ -579,7 +579,7 @@ collieApp.register(function* (shared) {
           let errObj = {};
           try { errObj = await sRes.json(); } catch {}
           syncFileBar("fv", { downloadable: true });
-          body.innerHTML = `<p class="fv-note">${(0, shared.esc)(errObj.error || (globalThis.CollieI18n?.t("reader.notText", { tooBig: "", canDl: globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）" }) ?? "这个文件没法在这里预览（可点右上角下载原件）。"))}</p>`;
+          body.innerHTML = `<p class="fv-note">${(0, shared.esc)(errObj.error || (globalThis.DuomuI18n?.t("reader.notText", { tooBig: "", canDl: globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）" }) ?? "这个文件没法在这里预览（可点右上角下载原件）。"))}</p>`;
           return;
         }
       }
@@ -620,7 +620,7 @@ collieApp.register(function* (shared) {
     } catch (err) {
       if (seq !== fileSeq || ctl.signal.aborted) return;
       syncFileBar("fv", { downloadable: true });
-      body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"))}</p>`;
+      body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message || (globalThis.DuomuI18n?.t("reader.cantOpen") ?? "打不开这个文件"))}</p>`;
       return;
     } finally {
       if (fileAbort === ctl) fileAbort = null;
@@ -630,7 +630,7 @@ collieApp.register(function* (shared) {
       const msg = (await res.text().catch(() => "")).trim();
       const canDownload = res.status !== 403 && res.status !== 410 && res.status !== 413;
       syncFileBar("fv", { downloadable: canDownload });
-      body.innerHTML = `<p class="fv-note">${(0, shared.esc)(msg || (globalThis.CollieI18n?.t("reader.cantOpen") ?? "打不开这个文件"))}</p>`;
+      body.innerHTML = `<p class="fv-note">${(0, shared.esc)(msg || (globalThis.DuomuI18n?.t("reader.cantOpen") ?? "打不开这个文件"))}</p>`;
       return;
     }
     const blob = await res.blob();
@@ -669,7 +669,7 @@ collieApp.register(function* (shared) {
       const text = await blob.text();
       if (seq !== fileSeq) return;
       cur.rawText = text;
-      syncFileBar("fv", { langLabel: "HTML", downloadable: true, copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文" });
+      syncFileBar("fv", { langLabel: "HTML", downloadable: true, copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文" });
       renderHTMLFile(body, text, cur);
       return;
     }
@@ -678,11 +678,11 @@ collieApp.register(function* (shared) {
       if (seq !== fileSeq) return;
       cur.rawText = text;
       if (shared.MD_EXT.test(displayName)) {
-        syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: true });
+        syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: true });
         body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${(0, shared.md)(text)}</div>`;
       } else {
         const lang = renderCodeBody(body, displayName, text, "", "fv-code-src", false);
-        syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: true, wrapable: true });
+        syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", downloadable: true, wrapable: true });
       }
       body.scrollTop = 0;
       body.scrollLeft = 0;
@@ -703,20 +703,20 @@ collieApp.register(function* (shared) {
     syncFileBar("fv", {});
     (0, shared.$)("#fv-name").textContent = pr?.title || "GitHub PR";
     (0, shared.$)("#fv-path").textContent = "";
-    body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
+    body.innerHTML = `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.loading") ?? "读取中…"}</p>`;
     (0, shared.showFilePane)(task, fromHistory, { deliveryTask: task });
     try {
       pr ||= (await (0, shared.api)(shared.taskDelivery.endpoint(task), { hub: false })).pr;
       if (seq !== fileSeq) return;
-      if (!pr) throw new Error(globalThis.CollieI18n?.t("reader.prCantRead") ?? "暂时无法读取此 PR");
+      if (!pr) throw new Error(globalThis.DuomuI18n?.t("reader.prCantRead") ?? "暂时无法读取此 PR");
       (0, shared.$)("#fv-name").textContent = pr.title || "GitHub PR";
       (0, shared.$)("#fv-path").textContent = `${pr.repository} #${pr.number}`;
-      syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: globalThis.CollieI18n?.t("reader.openOnGitHub") ?? "在 GitHub 上打开" });
+      syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: globalThis.DuomuI18n?.t("reader.openOnGitHub") ?? "在 GitHub 上打开" });
       if (pr.status === "unavailable") {
-        body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.prUnavailable") ?? "暂时无法读取此 PR。可在 GitHub 上打开，或返回交付重新绑定。"}</p>`;
+        body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.prUnavailable") ?? "暂时无法读取此 PR。可在 GitHub 上打开，或返回交付重新绑定。"}</p>`;
         return;
       }
-      renderHTMLFile(body, collieTaskDelivery.prHTML(pr, shared.esc, document.documentElement.dataset.theme === "dark"), {});
+      renderHTMLFile(body, duomuTaskDelivery.prHTML(pr, shared.esc, document.documentElement.dataset.theme === "dark"), {});
     } catch (err) {
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
     }
@@ -730,18 +730,18 @@ collieApp.register(function* (shared) {
     fvCur = null;
     body.classList.remove("is-code");
     syncFileBar("fv", {});
-    (0, shared.$)("#fv-name").textContent = change?.title || (globalThis.CollieI18n?.t("reader.codeChanges") ?? "代码改动");
+    (0, shared.$)("#fv-name").textContent = change?.title || (globalThis.DuomuI18n?.t("reader.codeChanges") ?? "代码改动");
     (0, shared.$)("#fv-path").textContent = "";
-    body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
+    body.innerHTML = `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.loading") ?? "读取中…"}</p>`;
     (0, shared.showFilePane)(task, fromHistory, { deliveryTask: task, deliveryDiff: true, inPane: true });
     try {
-      const { change: actual, patch, truncated } = await (0, shared.api)(collieTaskDelivery.diffEndpoint(task), { hub: false });
+      const { change: actual, patch, truncated } = await (0, shared.api)(duomuTaskDelivery.diffEndpoint(task), { hub: false });
       if (seq !== fileSeq) return;
-      (0, shared.$)("#fv-name").textContent = actual.title || (globalThis.CollieI18n?.t("reader.codeChanges") ?? "代码改动");
+      (0, shared.$)("#fv-name").textContent = actual.title || (globalThis.DuomuI18n?.t("reader.codeChanges") ?? "代码改动");
       (0, shared.$)("#fv-path").textContent = `${actual.base.slice(0, 7)} → ${actual.head.slice(0, 7)}`;
-      syncFileBar("fv", { langLabel: "Diff", copyable: !!patch, copyTitle: globalThis.CollieI18n?.t("reader.copyDiff") ?? "复制改动", wrapable: true });
+      syncFileBar("fv", { langLabel: "Diff", copyable: !!patch, copyTitle: globalThis.DuomuI18n?.t("reader.copyDiff") ?? "复制改动", wrapable: true });
       if (!patch) {
-        body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.noDiffChanges") ?? "当前提交范围没有文件改动。"}</p>`;
+        body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.noDiffChanges") ?? "当前提交范围没有文件改动。"}</p>`;
         return;
       }
       body.classList.add("is-code");
@@ -751,7 +751,7 @@ collieApp.register(function* (shared) {
         return role ? `<span class="fv-diff-${role}">${(0, shared.esc)(line)}</span>` : (0, shared.esc)(line);
       });
       body.innerHTML = `<pre class="fv-pre fv-large" id="fv-code-src">${lines.join("\n")}</pre>` +
-        (truncated ? `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.diffTruncated") ?? "改动较长，仅显示前 1 MB。"}</p>` : "");
+        (truncated ? `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.diffTruncated") ?? "改动较长，仅显示前 1 MB。"}</p>` : "");
     } catch (err) {
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
     }
@@ -816,7 +816,7 @@ collieApp.register(function* (shared) {
     // unresolved quote only proves the raw header name, never a current machine.
     const machineLabel = variant === "unresolved" ? (cite.node || "") : (0, shared.machineName)(machine || "");
     (0, shared.$)("#fv-path").textContent = (machineLabel ? machineLabel + " · " : "") + path;
-    const t = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? zh;
+    const t = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? zh;
     const title = variant === "updated" ? t("cite.updatedTitle", "文件已更新") : t("cite.goneTitle", "暂时读不到原文");
     const bodyText = variant === "updated"
       ? t("cite.updatedBody", "这个文件在你引用后换了版本，下面是当时引用的片段。打开当前文件只展示最新内容，不会套用旧行号。")
@@ -828,7 +828,7 @@ collieApp.register(function* (shared) {
     body.innerHTML = `<div class="stale-wrap">
       <div class="stale-notice"><h3>${(0, shared.esc)(title)}</h3><p>${(0, shared.esc)(bodyText)}</p></div>
       <div class="stale-excerpt"><pre>${(0, shared.esc)(cite.excerpt || "")}</pre>${note}</div>
-      ${variant === "updated" ? `<button type="button" class="open-current" data-tab-url="${(0, shared.esc)(wideFileHash(path, machine, null, machine !== undefined))}">${collieIcons.svg("external-link")}${(0, shared.esc)(t("cite.openCurrent", "打开当前文件"))}</button>` : ""}
+      ${variant === "updated" ? `<button type="button" class="open-current" data-tab-url="${(0, shared.esc)(wideFileHash(path, machine, null, machine !== undefined))}">${duomuIcons.svg("external-link")}${(0, shared.esc)(t("cite.openCurrent", "打开当前文件"))}</button>` : ""}
     </div>`;
     body.querySelector(".open-current")?.addEventListener("click", () => {
       // Keep the stale excerpt in the previous history step; back returns to it.
@@ -858,7 +858,7 @@ collieApp.register(function* (shared) {
     syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine, fallback) });
     (0, shared.$)("#fv-name").textContent = alt || (directoryRoot ? path.split("/").at(-1) : baseFileName(path));
     (0, shared.$)("#fv-path").textContent = path;
-    body.innerHTML = `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.loading") ?? "读取中…"}</p>`;
+    body.innerHTML = `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.loading") ?? "读取中…"}</p>`;
     (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot, cite, offline, unresolved, newStep });
     if (cite && unresolved) {
       renderCiteStale(path, "", cite, "unresolved");
@@ -913,7 +913,7 @@ collieApp.register(function* (shared) {
         renderCiteStale(path, initMachine, cite, offline ? "offline" : "lost");
         return;
       }
-      syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${tries.length > 1 ? (globalThis.CollieI18n?.t("reader.notFoundMulti") ?? "在各台电脑上都没找到这个文件。") : (globalThis.CollieI18n?.t("reader.notFoundSingle") ?? "在这台电脑上都没找到这个文件。")}</p>`; return;
+      syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">${tries.length > 1 ? (globalThis.DuomuI18n?.t("reader.notFoundMulti") ?? "在各台电脑上都没找到这个文件。") : (globalThis.DuomuI18n?.t("reader.notFoundSingle") ?? "在这台电脑上都没找到这个文件。")}</p>`; return;
     }
     if (f.kind === "directory") {
       if (cite) {
@@ -928,7 +928,7 @@ collieApp.register(function* (shared) {
     if (directoryRoot) {
       (0, shared.renderDirectoryPath)(f.path, f.machine, directoryRoot, { directory: false, size: f.size, cached: f.cached });
       (0, shared.$)("#fv-name").focus({ preventScroll: true });
-    } else (0, shared.$)("#fv-path").textContent = (f.cached ? (globalThis.CollieI18n?.t("reader.cachedPrefix") ?? "缓存内容 · ") : "") + where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
+    } else (0, shared.$)("#fv-path").textContent = (f.cached ? (globalThis.DuomuI18n?.t("reader.cachedPrefix") ?? "缓存内容 · ") : "") + where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size == null || f.size <= FILE_DL_MAX;
     const wHref = (0, shared.feedbackFileLink)(path, f.machine || "", sameMachine);
@@ -939,7 +939,7 @@ collieApp.register(function* (shared) {
         return;
       }
       syncFileBar("fv", { langLabel: "HTML", downloadable: canDl });
-      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 20 MB，无法预览。"}</p>`;
+      body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.htmlTooLarge") ?? "HTML 文件超过 20 MB，无法预览。"}</p>`;
       return;
     }
     if (isHTML && !line) {
@@ -950,7 +950,7 @@ collieApp.register(function* (shared) {
       const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
       if (seq !== fileSeq) return;
       (0, shared.initQuoteFile)(cur, f, body, text, version, "fv");
-      syncFileBar("fv", { langLabel: "HTML", downloadable: canDl, wideHref: wHref, wideTitle: globalThis.CollieI18n?.t("reader.openInBrowser") ?? "在浏览器中打开" });
+      syncFileBar("fv", { langLabel: "HTML", downloadable: canDl, wideHref: wHref, wideTitle: globalThis.DuomuI18n?.t("reader.openInBrowser") ?? "在浏览器中打开" });
       renderHTMLFile(body, text, cur, f.previewURL);
       (0, shared.drawFeedback)();
       return;
@@ -979,7 +979,7 @@ collieApp.register(function* (shared) {
         renderCiteStale(path, fvCur.machine, cite, "generic");
         return;
       }
-      const openBrowserTitle = globalThis.CollieI18n?.t("reader.openInBrowser") ?? "在浏览器中打开";
+      const openBrowserTitle = globalThis.DuomuI18n?.t("reader.openInBrowser") ?? "在浏览器中打开";
       const src = f.mediaURL ? f.mediaURL : (fileUrl = URL.createObjectURL(
         f.kind === "pdf" ? new Blob([f.blob], { type: "application/pdf" }) : f.blob,
       ));
@@ -996,8 +996,8 @@ collieApp.register(function* (shared) {
         return;
       }
       syncFileBar("fv", { downloadable: canDl });
-      const canDlPart = canDl ? (globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
-      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.structuredTooLarge", { canDl: canDlPart }) ?? `文件超过 20 MB，暂不支持在线结构化预览${canDlPart}。`}</p>`;
+      const canDlPart = canDl ? (globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
+      body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.structuredTooLarge", { canDl: canDlPart }) ?? `文件超过 20 MB，暂不支持在线结构化预览${canDlPart}。`}</p>`;
       return;
     }
     if (f.oversizedMedia) {
@@ -1006,8 +1006,8 @@ collieApp.register(function* (shared) {
         return;
       }
       syncFileBar("fv", { downloadable: canDl });
-      const canDlPart = canDl ? (globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
-      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.mediaTooLarge", { canDl: canDlPart }) ?? `媒体文件超过当前预览大小上限${canDlPart}。`}</p>`;
+      const canDlPart = canDl ? (globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
+      body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.mediaTooLarge", { canDl: canDlPart }) ?? `媒体文件超过当前预览大小上限${canDlPart}。`}</p>`;
       return;
     }
     if (f.kind !== "text" && !(line && f.kind === "html")) {
@@ -1016,9 +1016,9 @@ collieApp.register(function* (shared) {
         return;
       }
       syncFileBar("fv", { downloadable: canDl });
-      const tooBig = f.size > 20 << 20 ? (globalThis.CollieI18n?.t("reader.tooBigPart") ?? "，也太大了") : "";
-      const canDlPart = canDl ? (globalThis.CollieI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
-      body.innerHTML = `<p class="fv-note">${globalThis.CollieI18n?.t("reader.notText", { tooBig, canDl: canDlPart }) ?? `这个文件不是文本${tooBig}，没法在这里预览${canDlPart}。`}</p>`;
+      const tooBig = f.size > 20 << 20 ? (globalThis.DuomuI18n?.t("reader.tooBigPart") ?? "，也太大了") : "";
+      const canDlPart = canDl ? (globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）") : "";
+      body.innerHTML = `<p class="fv-note">${globalThis.DuomuI18n?.t("reader.notText", { tooBig, canDl: canDlPart }) ?? `这个文件不是文本${tooBig}，没法在这里预览${canDlPart}。`}</p>`;
       return;
     }
     const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
@@ -1038,13 +1038,13 @@ collieApp.register(function* (shared) {
     fvCur.rawText = text;
     fvCur.truncated = truncated;
     const outOfRange = !!cite && truncated && cite.a > 0 && cite.a > text.replace(/\r\n/g, "\n").split("\n").length;
-    const cut = truncated ? `<p class="fv-note muted">${globalThis.CollieI18n?.t("reader.previewTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
+    const cut = truncated ? `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.previewTruncated", { size: (0, shared.fmtSize)(f.size) }) ?? `文件有 ${(0, shared.fmtSize)(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。`}</p>` : "";
     if (shared.MD_EXT.test(path)) {
-      syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: canDl, wideHref: wHref });
+      syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyMd") ?? "复制 Markdown 源码", downloadable: canDl, wideHref: wHref });
       body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${renderFileMarkdown(text, cur)}</div>${cut}`;
     } else {
       const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
-      syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.CollieI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wideHref: wHref, wrapable: true });
+      syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: globalThis.DuomuI18n?.t("reader.copyAll") ?? "复制全文", downloadable: canDl, wideHref: wHref, wrapable: true });
     }
     (0, shared.bindQuoteRoot)(cur, "fv");
     body.scrollLeft = 0;
@@ -1052,7 +1052,7 @@ collieApp.register(function* (shared) {
       // The notice sits above the preview so it is visible without scrolling
       // past a long truncated body; the quoted rows cannot be marked anyway.
       body.scrollTop = scrollTop ?? 0;
-      body.insertAdjacentHTML("afterbegin", `<p class="fv-note cite-out-of-range">${(0, shared.esc)(globalThis.CollieI18n?.t("cite.outOfRange") ?? "引用位置不在预览范围内")}</p>`);
+      body.insertAdjacentHTML("afterbegin", `<p class="fv-note cite-out-of-range">${(0, shared.esc)(globalThis.DuomuI18n?.t("cite.outOfRange") ?? "引用位置不在预览范围内")}</p>`);
     } else if (cite && cite.a) {
       // Marking always runs, even when a saved scroll position drives the scroll.
       locateFileRange(body, cite.a, cite.b);

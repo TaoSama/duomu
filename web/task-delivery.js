@@ -1,8 +1,8 @@
 (() => {
   "use strict";
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
-  const svg = window.collieIcons.svg;
+  const svg = window.duomuIcons.svg;
   let markdown;
   const deliveryLink = /^#\/collie\?delivery=/;
   const chatRoute = () => /^#\/collie(?:\?entry=e\d+)?$/.test(location.hash) || deliveryLink.test(location.hash);
@@ -39,17 +39,17 @@
   }
 
   function larkAnchorLabel(raw, location) {
-    return window.collieLarkCore?.anchorLabel(raw, location) || "";
+    return window.duomuLarkCore?.anchorLabel(raw, location) || "";
   }
 
   function externalArtifactsSection(external, esc) {
     if (!Array.isArray(external) || !external.length) return "";
-    const kindLabel = (a) => window.collieLarkCore?.kindLabel(a.kind || a.external_type, tx)
+    const kindLabel = (a) => window.duomuLarkCore?.kindLabel(a.kind || a.external_type, tx)
       || a.name || tx("deliv.larkArtifacts", "飞书产物");
     const items = external.map((a) => {
       // The same Feishu artwork as the inbox, the chat's cards and the reader.
       const kind = String(a.kind || a.external_type || "");
-      const icon = window.collieLarkDocIcons?.svg(kind) || svg(/sheet|bitable/.test(kind) ? "table-2" : "file-text");
+      const icon = window.duomuLarkDocIcons?.svg(kind) || svg(/sheet|bitable/.test(kind) ? "table-2" : "file-text");
       const shares = (a.shares || []).map((s) => {
         const anchor = larkAnchorLabel(s.url, null);
         const label = anchor || tx("deliv.larkRead", "阅读正文");
@@ -162,7 +162,7 @@
       // An explicit empty array is the hub's disabled/uninstalled gate: drop
       // any reader body and labels immediately; null/omitted means no report.
       if (Array.isArray(result.external_artifacts)) {
-        window.collieLarkReader?.applyExternalArtifacts?.(result.external_artifacts);
+        window.duomuLarkReader?.applyExternalArtifacts?.(result.external_artifacts);
       }
     }
 
@@ -244,7 +244,7 @@
         // Close the delivery dialog first so its close handler restores focus
         // to the task list; the reader then opens beside the conversation.
         sheet.close();
-        window.collieLarkReader?.openTask({
+        window.duomuLarkReader?.openTask({
           task: taskPath, artifact: artifact.id, share: share.id, shareMeta: share,
           opener: taskRow || larkBtn,
         });
@@ -302,9 +302,9 @@
       draft: tx("deliv.pr.draft", "草稿"),
     };
     const status = statusMap[pr.status] || "";
-    const docLang = globalThis.CollieI18n?.isEn?.() ? "en" : "zh-CN";
+    const docLang = globalThis.DuomuI18n?.isEn?.() ? "en" : "zh-CN";
     const descLbl = esc(tx("deliv.pr.desc", "说明"));
-    markdown ||= window.collieMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
+    markdown ||= window.duomuMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
     const body = pr.body && markdown(pr.body.replace(/<!--[^]*?-->/g, ""))
       .replace(/<li>\[([ xX])\]\s*/g, (_, mark) => `<li class="task"><input type="checkbox" disabled${mark.trim() ? " checked" : ""}> `);
     return `<!doctype html><html lang="${docLang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
@@ -329,5 +329,5 @@
       ${body ? `<hr><section class="description" aria-label="${descLbl}"><h2>${descLbl}</h2>${body}</section>` : ""}</body></html>`;
   }
 
-  window.collieTaskDelivery = { action, create, deliveryLink, deliveryPath, diffEndpoint, prHTML };
+  window.duomuTaskDelivery = { action, create, deliveryLink, deliveryPath, diffEndpoint, prHTML };
 })();

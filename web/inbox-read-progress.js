@@ -140,5 +140,5 @@
     return { schedule, through, reset: () => { clearTimeout(timer); session = null; } };
   }
 
-  window.collieInboxReadProgress = { bind, apply, visibleThrough };
+  window.duomuInboxReadProgress = { bind, apply, visibleThrough };
 })();

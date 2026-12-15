@@ -10,8 +10,8 @@ function load(file, shared, extra = {}) {
   let register;
   const listeners = [];
   vm.runInNewContext(readWeb(file), {
-    collieApp: { register: (fn) => { register = fn; } },
-    globalThis: { CollieI18n: fakeI18n },
+    duomuApp: { register: (fn) => { register = fn; } },
+    globalThis: { DuomuI18n: fakeI18n },
     document: { addEventListener: (type, fn) => listeners.push(type) },
     ...extra,
   });
@@ -223,8 +223,8 @@ test("a reload keeps a cached session in the status section it was in, and its m
   // The real status grouping puts them where they were before the reload.
   let status;
   vm.runInNewContext(readWeb("app-sidebar-status.js"), {
-    collieApp: { register: (fn) => { const g = fn({}); status = g.next().value; g.next(); } },
-    globalThis: { CollieI18n: fakeI18n },
+    duomuApp: { register: (fn) => { const g = fn({}); status = g.next().value; g.next(); } },
+    globalThis: { DuomuI18n: fakeI18n },
   });
   assert.equal(status.statusBucket(byId.x), status.statusBucket(running));
   assert.equal(status.statusBucket(byId.x), "going");
@@ -245,8 +245,8 @@ test("a reload keeps cached sessions in the order the status view gave them", ()
 
   let status;
   vm.runInNewContext(readWeb("app-sidebar-status.js"), {
-    collieApp: { register: (fn) => { const g = fn({}); status = g.next().value; g.next(); } },
-    globalThis: { CollieI18n: fakeI18n },
+    duomuApp: { register: (fn) => { const g = fn({}); status = g.next().value; g.next(); } },
+    globalThis: { DuomuI18n: fakeI18n },
   });
   const order = (rows) => [...rows].sort(status.compareStatusRows).map((r) => r.id);
   assert.deepEqual(order(before), ["rvU", "rvB", "rvZ", "rvA"]);

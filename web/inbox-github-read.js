@@ -1,9 +1,9 @@
 // GitHub issues, PRs and releases use the same row actions as inbox conversations.
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
 
   function bind(root, { data, api, ask, toast, busy, redraw, refresh }) {
-    const { svg: ico } = collieIcons;
+    const { svg: ico } = duomuIcons;
     const pending = new Set();
     const asConv = (it, login) => ({
       ...it, login, unread: it.unread && !it.done_at ? 1 : 0, last_at: JSON.stringify([login, it.version, it.read_generation]),
@@ -22,7 +22,7 @@
       return result;
     }
 
-    const list = collieInboxList.bind(root, {
+    const list = duomuInboxList.bind(root, {
       data: conversations, draw: redraw, toast,
       row: ".gh-row:has(.inbox-unread)", rowID: (row) => row.dataset.ghItem, search: "[data-gh-search]", canPin: false,
       saveRead: (it) => save([it], it.login),
@@ -93,5 +93,5 @@
     };
   }
 
-  window.collieGitHubRead = { bind };
+  window.duomuGitHubRead = { bind };
 })();

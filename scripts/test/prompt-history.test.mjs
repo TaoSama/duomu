@@ -66,7 +66,7 @@ function boot({ get, post, input = fakeInput() } = {}) {
     grow() {},
     composing: (e) => !!e.isComposing || e.keyCode === 229,
   };
-  const context = vm.createContext({ collieApp: { register(gen) { generator = gen(shared); } }, shared, console, Event });
+  const context = vm.createContext({ duomuApp: { register(gen) { generator = gen(shared); } }, shared, console, Event });
   vm.runInContext(readFileSync(moduleURL, "utf8"), context);
   const { value: bindings } = generator.next();
   generator.next();

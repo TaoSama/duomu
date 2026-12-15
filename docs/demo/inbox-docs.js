@@ -1,12 +1,12 @@
 (() => {
   "use strict";
   let states, refreshAI, accountRevision = 0;
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const drafts = new Map();
   const modes = () => [
     ["direct", "message-square-reply", tx("inbox.modeReplySelf", "我直接回复"), tx("doc.phDirect", "回复此条文档评论…"), tx("doc.hintDirect", "本人身份 · 发送前确认")],
     ["ai", "sparkles", tx("inbox.modeAi", "AI 帮回"), tx("doc.phAi", "给 AI 的回复要求（选填）"), tx("doc.hintAi", "使用当前评论和批注原文")],
-    ["collie", "bot", tx("inbox.modeCollie", "发给 Collie"), tx("doc.phCollie", "交办要求（选填）"), tx("doc.hintCollie", "附上你选择的评论和来源")],
+    ["collie", "bot", tx("inbox.modeDuomu", "发给 Duomu"), tx("doc.phDuomu", "交办要求（选填）"), tx("doc.hintDuomu", "附上你选择的评论和来源")],
   ];
   const statusText = (k) => ({
     account_mismatch: tx("doc.stAccountMismatch", "扫码账号已变更，请重新打开文档。"),
@@ -15,8 +15,8 @@
     invalid_document_url: tx("doc.stInvalidUrl", "文档链接不可用"), unsupported: tx("doc.stUnsupported", "在飞书中查看完整评论"), rate_limited: tx("doc.stRateLimited", "评论加载过于频繁，请稍后重试"),
     notifications_only: tx("doc.stUnsupported", "在飞书中查看完整评论"), partial: tx("doc.stPartial", "部分评论暂未加载"),
   })[k];
-  const esc = (text) => window.collieMarkdown.esc(text);
-  const ico = (name) => window.collieIcons.svg(name);
+  const esc = (text) => window.duomuMarkdown.esc(text);
+  const ico = (name) => window.duomuIcons.svg(name);
   const options = (id) => states?.peek(id);
   function discardDraft(state, key) {
     state.drafts.delete(key);
@@ -61,7 +61,7 @@
   }
   function sync(detail) {
     const id = detail.conv.id;
-    states ??= window.collieInboxHistory.documentDetails();
+    states ??= window.duomuInboxHistory.documentDetails();
     const state = states.use(id, () => ({ id, accountRevision, mode: "direct", drafts: drafts.get(id) || new Map(),
       threads: new Map(), thread: "", notice: "", filter: "all", scroll: 0 }));
     if (state.detail !== detail) {
@@ -94,19 +94,19 @@
       const body = parts?.length ? parts.map((part) => {
         const label = esc(part.text);
         if (part.mention === "self" || part.mention === "person") {
-          return window.collieInboxMessage.mention(label, part.mention === "self");
+          return window.duomuInboxMessage.mention(label, part.mention === "self");
         }
         const url = webLink(part.url, ["http:", "https:"]);
         const linkLabel = part.mention === "link" && !label.startsWith("@") ? "@" + label : label;
         return openLink(url, linkLabel, "doc-inline-link") ||
-          (part.literal ? label : window.collieInboxEmoji.text(part.text, lark));
-      }).join("") : window.collieInboxEmoji.text(m.text, lark);
+          (part.literal ? label : window.duomuInboxEmoji.text(part.text, lark));
+      }).join("") : window.duomuInboxEmoji.text(m.text, lark);
       const atMeBadge = m.at_me && !parts?.some((part) => part.mention === "self");
       const avatar = m.avatar?.startsWith("/api/inbox/avatar?")
         ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : "";
       return `<li class="conv-msg head them doc-message${i ? " doc-reply" : ""}">
         <span class="conv-ava" aria-hidden="true">${esc(Array.from(author)[0])}${avatar}</span>
-        <div class="conv-body"><div class="meta"><b>${esc(author)}</b>${date ? `<time>${esc(collieExt.shortTime(date))}</time>` : ""}
+        <div class="conv-body"><div class="meta"><b>${esc(author)}</b>${date ? `<time>${esc(duomuExt.shortTime(date))}</time>` : ""}
           <span>${label}</span>${atMeBadge ? `<span class="inbox-at">${tx("im.atYou", "@你")}</span>` : ""}</div>
           <p class="msg conv-bubble">${body}</p></div></li>`;
     }).join("")}</ol>`;
@@ -121,7 +121,7 @@
     const canDraft = !!(thread && !thread.solved && state.result.can_draft);
     const canAct = mode === "collie" || (mode === "direct" ? canReply : canDraft);
     const waiting = !!draft.waiting;
-    const editorEmoji = () => window.collieInboxEmoji.button(state.detail.lark, !canReply || waiting);
+    const editorEmoji = () => window.duomuInboxEmoji.button(state.detail.lark, !canReply || waiting);
     let content;
     if (mode === "ai" && draft.generated) {
       content = `<div class="conv-draft">
@@ -149,7 +149,7 @@
   function render(detail) {
     const state = sync(detail), c = detail.conv, doc = detail.doc || {};
     const t = state.threads.get(state.thread), notice = currentNotice(state), n = notice?.doc_notice;
-    const source = webLink(doc.url), anchor = positionLink(source, t), ai = window.collieInboxHistory;
+    const source = webLink(doc.url), anchor = positionLink(source, t), ai = window.duomuInboxHistory;
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
     const status = state.result.status;
     const statusMessage = statusText(status) || (status && status !== "ok" ? statusText("unavailable") : "");
@@ -158,12 +158,12 @@
     const empty = state.linkError || statusMessage ||
       (!notice && (state.filter === "open" ? tx("doc.noOpenComments", "没有未解决的评论") : tx("doc.noReadableComments", "没有可读取的评论")));
     const choose = (kind, id, title, text, active) =>
-      `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${window.collieInboxEmoji.text(text, detail.lark)}</span></button>`;
+      `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${window.duomuInboxEmoji.text(text, detail.lark)}</span></button>`;
     const sourceTitle = openLink(source, esc(c.name), "doc-source-title") || esc(c.name);
     return `<article class="card conv-card doc-card" data-doc-card="${esc(c.id)}">
       <div class="card-h conv-head">
         <button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(tx("inbox.backList", "返回会话列表"))}">${ico("chevron-left")}</button>
-        <div class="conv-title"><span class="inbox-ava">${window.collieLarkDocIcons.svg(doc.result?.target_type || c.doc_type)}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
+        <div class="conv-title"><span class="inbox-ava">${window.duomuLarkDocIcons.svg(doc.result?.target_type || c.doc_type)}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
         <div class="conv-title-sub">${tx("doc.subTitle", "飞书 · 文档评论")}</div></div></div>
         <div class="conv-head-acts">${ai.docAIHeader(state)}${openLink(source, ico("external-link") + `<span>${tx("doc.openDoc", "打开文档")}</span>`, "btn small ghost")}</div>
       </div>
@@ -232,7 +232,7 @@
     const template = document.createElement("template");
     template.innerHTML = render(state.detail);
     const next = template.content.firstElementChild;
-    window.collieInboxHistory.replaceDocumentCard(previous, next);
+    window.duomuInboxHistory.replaceDocumentCard(previous, next);
     if (focus) next.querySelector(focus)?.focus({ preventScroll: true });
   }
   function bind(request, reminderUsed, toast) {
@@ -240,7 +240,7 @@
     const ask = (state, action, params = {}) => state.accountRevision === accountRevision
       ? request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } })
       : Promise.reject(new Error(tx("doc.accountSwitched", "飞书账号已切换")));
-    refreshAI = window.collieInboxHistory.refreshDocAI(ask);
+    refreshAI = window.duomuInboxHistory.refreshDocAI(ask);
     const readThread = async (state, id) => {
       if (!state.threads.has(id)) mergeComments(state, (await ask(state, "comment", { comment: id })).comments);
       if (!state.threads.has(id)) throw new Error(tx("doc.commentUnlocatable", "这条评论暂无法定位"));
@@ -262,7 +262,7 @@
       const dialog = document.createElement("dialog");
       dialog.className = "doc-review";
       dialog.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><p class="muted">${esc(target)}</p>
-        <blockquote>${window.collieInboxEmoji.text(text, lark)}</blockquote>
+        <blockquote>${window.duomuInboxEmoji.text(text, lark)}</blockquote>
         ${parts.length ? `<fieldset class="doc-review-parts"><legend>${tx("doc.handoffParts", "交办内容")}</legend>${parts.map(([id, label, part]) =>
           `<label><input type="checkbox" value="${id}" checked><b>${label}</b><span>${esc(part)}</span></label>`).join("")}</fieldset>` : ""}
         <div class="doc-controls"><button class="btn" value="cancel" autofocus>${tx("common.cancel", "取消")}</button>
@@ -362,7 +362,7 @@
           ["thread", tx("doc.timelineAria", "评论与回复"), threadText],
           ["link", tx("doc.sourceFeishu", "飞书来源"), state.detail.doc?.url],
         ].filter(([, , text]) => text);
-        const confirmed = await review(tx("doc.confirmHandoffTitle", "确认交办给 Collie"), title, text, tx("doc.confirmHandoff", "确认交办"), parts);
+        const confirmed = await review(tx("doc.confirmHandoffTitle", "确认交办给 Duomu"), title, text, tx("doc.confirmHandoff", "确认交办"), parts);
         if (confirmed) {
           const excerpts = parts.filter(([id]) => id !== "link" && !confirmed.omit.includes(id)).map(([, , text]) => text);
           const result = await ask(state, "handoff", { comment, notice: comment ? "" : notice?.id || "", text, excerpts,
@@ -370,8 +370,8 @@
           discardDraft(state, key);
           const href = result.href || "";
           const action = /^#\/collie(?:\?entry=e[0-9]+)?$/.test(href)
-            ? { label: tx("doc.openCollie", "打开 Collie"), onClick: () => { location.hash = href; } } : undefined;
-          toast(tx("doc.handedOff", "已交办给 Collie"), "", { action });
+            ? { label: tx("doc.openDuomu", "打开 Duomu"), onClick: () => { location.hash = href; } } : undefined;
+          toast(tx("doc.handedOff", "已交办给 Duomu"), "", { action });
         }
       }
     }
@@ -404,7 +404,7 @@
       const state = options(cardOf(button).dataset.docCard);
       const { docMode, docThread, docNotice, docAction, inlineEmoji } = button.dataset;
       if (inlineEmoji !== undefined) {
-        window.collieInboxEmoji.click(button, state.detail.lark, button.closest(".conv-dock")?.querySelector("[data-doc-input]"), event);
+        window.duomuInboxEmoji.click(button, state.detail.lark, button.closest(".conv-dock")?.querySelector("[data-doc-input]"), event);
         return;
       }
       if (docAction === "ai-panel") { state.settingsOpen = !state.settingsOpen; redraw(state, '[data-doc-action="ai-panel"]'); return; }
@@ -484,5 +484,5 @@
     drafts.clear();
     states?.clear();
   }
-  window.collieInboxDocs = { bind, clear, mount, prefill, release, render };
+  window.duomuInboxDocs = { bind, clear, mount, prefill, release, render };
 })();

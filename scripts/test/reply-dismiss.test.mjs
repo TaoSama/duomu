@@ -47,7 +47,7 @@ test("dismissed opt renders an in-place ignored record with four read-only actio
   assert.match(html, /<span class="settled-pill-txt">已忽略<\/span>/);
   assert.match(html, /<span class="settled-time">23:34<\/span>/);
   assert.match(html, /aria-expanded="true"><span>收起备选<\/span>/);
-  for (const label of ["按这版实现", "先不做", "自己写", "交给 Collie"]) assert.match(html, new RegExp(`<span class="ro-opt">${label}</span>`));
+  for (const label of ["按这版实现", "先不做", "自己写", "交给 Duomu"]) assert.match(html, new RegExp(`<span class="ro-opt">${label}</span>`));
   assert.doesNotMatch(html, /is-picked|data-opt=|data-reply-dismiss=/);
 });
 

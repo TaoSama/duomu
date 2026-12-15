@@ -15,13 +15,13 @@ function panelFixture(leaders) {
   let module;
   vm.runInNewContext(readWeb("app-leader-panel.js"), {
     window: win,
-    collieApp: { register: (fn) => { module = fn; } },
+    duomuApp: { register: (fn) => { module = fn; } },
     document: { addEventListener() {} },
   });
   const leader = module(shared);
   Object.defineProperties(shared, Object.getOwnPropertyDescriptors(leader.next().value));
   leader.next();
-  return { shared, tasks: win.collieTasks };
+  return { shared, tasks: win.duomuTasks };
 }
 
 test("Leader history follows the local-day filter and keeps active/child/tab boundaries", () => {
@@ -136,7 +136,7 @@ test("Task panel counts, tally, and empty states stay consistent with filtered L
   let leaderMod, panelMod;
   vm.runInNewContext(readWeb("app-leader-panel.js"), {
     window: win,
-    collieApp: { register: (fn) => { leaderMod = fn; } },
+    duomuApp: { register: (fn) => { leaderMod = fn; } },
     document: { addEventListener() {} },
   });
   const leaderGen = leaderMod(shared);
@@ -147,8 +147,8 @@ test("Task panel counts, tally, and empty states stay consistent with filtered L
   shared.$ = (sel) => sel === "#task-panel" ? taskPanel : { addEventListener() {}, querySelector: () => ({ addEventListener() {} }), open: false };
   vm.runInNewContext(readWeb("app-task-panel.js"), {
     window: win,
-    collieApp: { register: (fn) => { panelMod = fn; } },
-    collieTaskDelivery: win.collieTaskDelivery,
+    duomuApp: { register: (fn) => { panelMod = fn; } },
+    duomuTaskDelivery: win.duomuTaskDelivery,
     document: { addEventListener() {}, activeElement: null },
     setInterval() {},
     CSS: { escape: String },
@@ -289,7 +289,7 @@ function settingsFixture(shared = {}) {
   let module;
   const events = {};
   vm.runInNewContext(readWeb("app-automation-views.js"), {
-    collieApp: { register: (fn) => { module = fn; } },
+    duomuApp: { register: (fn) => { module = fn; } },
     document: { addEventListener(type, handler) { events[type] = handler; } },
   });
   const views = module({ ico: () => "", ...shared });
@@ -328,7 +328,7 @@ test("Leader settings give runnable syntax and reveal the current concurrency li
 test("Experimental settings sit inside the settings form above actions and only launcher aliases stay at the bottom", () => {
   let module;
   vm.runInNewContext(readWeb("app-automation-settings.js"), {
-    collieApp: { register: (fn) => { module = fn; } },
+    duomuApp: { register: (fn) => { module = fn; } },
     document: { addEventListener() {} },
   });
   const { render: leaderSettingsHTML } = settingsFixture();

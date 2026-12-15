@@ -15,7 +15,7 @@ function loadPicker() {
   for (const file of ["i18n.js", "i18n-triggers.js", "ext-msg-triggers-chats.js"]) {
     vm.runInNewContext(readWeb(file), ctx, { filename: file });
   }
-  return ctx.collieMsgTriggerChats;
+  return ctx.duomuMsgTriggerChats;
 }
 
 const groups = [

@@ -21,7 +21,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
   const dict = {};
   const i18nCtx = { globalThis: {} };
-  i18nCtx.globalThis.CollieI18n = {
+  i18nCtx.globalThis.DuomuI18n = {
     add(entries) { Object.assign(dict, entries); },
     t(key, vars, fallback) {
       const pair = dict[key];
@@ -32,7 +32,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     isEn: () => lang === "en",
   };
   vm.runInNewContext(readWeb("i18n-core.js"), i18nCtx);
-  const i18n = i18nCtx.globalThis.CollieI18n;
+  const i18n = i18nCtx.globalThis.DuomuI18n;
 
   const timeCtx = { window: {} };
   vm.runInNewContext(readWeb("time.js"), timeCtx);
@@ -68,7 +68,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
   });
   const nodes = {
     "#crew": crew,
-    '#collie-menu [data-act="crew-strip"]': { setAttribute() {} },
+    '#duomu-menu [data-act="crew-strip"]': { setAttribute() {} },
     "#super-thread": superThread,
     "#super-working": makeNode({ hidden: true }),
     "#router-kind": makeNode(),
@@ -116,12 +116,12 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     tilde: (p) => String(p || ""),
     holdChatQuoteRender: () => false,
     leaveHistory() {},
-    captureCollieAnchor: () => null,
-    applyCollieAnchor() {},
+    captureDuomuAnchor: () => null,
+    applyDuomuAnchor() {},
     machineName: () => "",
     quietRouterBackground: () => false,
-    collieDot: () => "idle",
-    collieStatus: () => "空闲",
+    duomuDot: () => "idle",
+    duomuStatus: () => "空闲",
     routerQueueSummary: () => "",
     ctxHTML: () => "",
     renderRouterModel() {},
@@ -157,10 +157,10 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     performance: { now: () => 0 },
     addEventListener() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    CollieI18n: i18n,
-    collieTime: timeCtx.window.collieTime,
-    collieDeliveryReceipts: { banner: () => "" },
-    collieApp: {
+    DuomuI18n: i18n,
+    duomuTime: timeCtx.window.duomuTime,
+    duomuDeliveryReceipts: { banner: () => "" },
+    duomuApp: {
       register(fn) {
         const g = fn(shared);
         Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value));
@@ -281,8 +281,8 @@ test("status view attn sorts by pinned then nanosecond humanAt/startedAt without
   const shared = { esc };
   let mod;
   vm.runInNewContext(readWeb("app-sidebar-status.js"), {
-    collieApp: { register: (fn) => { mod = fn; } },
-    globalThis: { collieTime: timeCtx.window.collieTime },
+    duomuApp: { register: (fn) => { mod = fn; } },
+    globalThis: { duomuTime: timeCtx.window.duomuTime },
   });
   const gen = mod(shared);
   Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
@@ -355,7 +355,7 @@ test("topic chips (.ptx-chip) never show 在做 or Working while preserving name
     for (const file of ["i18n.js", "i18n-chat.js", "icons.js", "time.js", "topics.js"]) {
       vm.runInContext(readWeb(file), ctx, { filename: file });
     }
-    const T = ctx.collieTopics;
+    const T = ctx.duomuTopics;
     const topics = T.buildTopics([
       { name: "待确认话题", state: "pending", count: 2, latest: "2026-12-08T10:10:00Z" },
       { name: "进行中话题", state: "doing", count: 3, latest: "2026-12-08T10:05:00Z" },

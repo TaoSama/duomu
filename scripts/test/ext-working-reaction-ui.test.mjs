@@ -72,7 +72,7 @@ test("Feishu working reaction picks, saves, and adapts to desktop/mobile", { ski
         if (name === "desktop-light") {
           const fallback = await page.evaluate(() => {
             const host = document.createElement("div");
-            host.innerHTML = window.collieFeishuEmoji.field({ value: "not-a-key", esc: (v) => String(v), chevron: "", label: "测试", hint: "", gridLabel: "" });
+            host.innerHTML = window.duomuFeishuEmoji.field({ value: "not-a-key", esc: (v) => String(v), chevron: "", label: "测试", hint: "", gridLabel: "" });
             return [host.querySelector('input[name="working_reaction"]').value, host.querySelector('[aria-pressed="true"]').dataset.emojiKey];
           });
           assert.deepEqual(fallback, ["OnIt", "OnIt"]);

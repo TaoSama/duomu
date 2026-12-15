@@ -1,11 +1,11 @@
-/* Collie's image editor for a picture attached to a message: Box and Pen in
+/* Duomu's image editor for a picture attached to a message: Box and Pen in
    six inks and three widths, Crop (free or a fixed shape, a quarter turn
    left, Reset), Undo / Redo over all of it and Clear. The source is never
    changed: what comes back is the picture drawn from the edits at the
    source's resolution, and the edits with their history, so the same picture
    opened again carries on where it stopped.
 
-   window.collieImageEditor.open(src, state, warn) → Promise of
+   window.duomuImageEditor.open(src, state, warn) → Promise of
    { blob, state } (blob null when nothing is left done) or null (cancelled). */
 "use strict";
 (() => {
@@ -13,7 +13,7 @@
   // Edits: { turns (quarter turns clockwise, 0–3), crop (fractions of the
   // turned picture), shape, marks }. A mark is { tool: "box" | "pen", ink,
   // width, points } in the source's pixels, before it was turned or cropped.
-  const tx = (k, zh) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, undefined, zh) : zh;
+  const tx = (k, zh) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, undefined, zh) : zh;
   const INKS = { red: "#ff3b30", yellow: "#ffcc00", green: "#34c759", blue: "#007aff", white: "#ffffff", black: "#000000" };
   const INK_NAME = { red: "红色", yellow: "黄色", green: "绿色", blue: "蓝色", white: "白色", black: "黑色" };
   const LINE_WIDTHS = [2, 3.5, 7]; // on screen; burned in as wide relative to the picture as seen
@@ -419,5 +419,5 @@
     sync();
     return p;
   }
-  window.collieImageEditor = { open, openAvatar: (src, onWarn) => open(src, null, onWarn, true), isOpen: () => dlg.open };
+  window.duomuImageEditor = { open, openAvatar: (src, onWarn) => open(src, null, onWarn, true), isOpen: () => dlg.open };
 })();

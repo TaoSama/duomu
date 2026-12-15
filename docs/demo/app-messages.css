@@ -168,25 +168,25 @@
 .msg .md-math-fallback { text-align: left; }
 
 /* collie replies carry a small avatar */
-/* hovering a message in Collie's chat shows its time beside it */
-:is(#v-collie, #run-view) .msg[data-time] { position: relative; }
-:is(#v-collie, #run-view) .msg[data-time]::after {
+/* hovering a message in Duomu's chat shows its time beside it */
+:is(#v-duomu, #run-view) .msg[data-time] { position: relative; }
+:is(#v-duomu, #run-view) .msg[data-time]::after {
   content: attr(data-time); position: absolute; bottom: 4px; white-space: nowrap; pointer-events: none;
   font-size: var(--fs-tiny); color: var(--t-meta); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity .12s;
 }
-:is(#v-collie, #run-view) .msg.user[data-time]::after { right: calc(100% + 10px); }
-:is(#v-collie, #run-view) .msg[data-time]:hover::after, :is(#v-collie, #run-view) .msg.show-time::after { opacity: 1; }
+:is(#v-duomu, #run-view) .msg.user[data-time]::after { right: calc(100% + 10px); }
+:is(#v-duomu, #run-view) .msg[data-time]:hover::after, :is(#v-duomu, #run-view) .msg.show-time::after { opacity: 1; }
 /* Phones: tap a message and its time shows on a line of its own under it. */
 @media (hover: none) {
-  :is(#v-collie, #run-view) .msg[data-time]::after, :is(#v-collie, #run-view) .say .msg[data-time]::after { position: static; display: none; width: auto; margin-top: 4px; font-size: var(--fs-tiny); text-align: inherit; opacity: 1; }
-  :is(#v-collie, #run-view) .msg.show-time::after, :is(#v-collie, #run-view) .say .msg.show-time::after { display: block; }
-  :is(#v-collie, #run-view) .msg.user.show-time::after { color: inherit; opacity: .6; }
+  :is(#v-duomu, #run-view) .msg[data-time]::after, :is(#v-duomu, #run-view) .say .msg[data-time]::after { position: static; display: none; width: auto; margin-top: 4px; font-size: var(--fs-tiny); text-align: inherit; opacity: 1; }
+  :is(#v-duomu, #run-view) .msg.show-time::after, :is(#v-duomu, #run-view) .say .msg.show-time::after { display: block; }
+  :is(#v-duomu, #run-view) .msg.user.show-time::after { color: inherit; opacity: .6; }
 }
 .mem-crew { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
 .mem-crew a { display: inline-flex; align-items: center; gap: 6px; color: var(--t-secondary); text-decoration: none; }
 .mem-crew a[href]:hover { color: var(--fg); }
 .mem-crew + .grow::before { content: "·"; margin-right: 8px; }
-/* What a reply answers: one quiet line above it (main Collie chat & agent sessions). */
+/* What a reply answers: one quiet line above it (main Duomu chat & agent sessions). */
 .thread .re {
   display: block; max-width: 100%; margin: 0 0 6px; padding: 3px 8px;
   border-left: 2px solid var(--line-2);
@@ -202,19 +202,19 @@
   border-left-color: color-mix(in srgb, var(--user-fg) 52%, transparent);
 }
 .thread .msg.user .re-who { color: var(--user-fg); opacity: .94; }
-/* Under a Collie message: copy, quote, its time. The row keeps its place
+/* Under a Duomu message: copy, quote, its time. The row keeps its place
    and shows on hover; on a phone it opens when you tap the message. */
 /* It takes no room of its own: it sits in the gap before the next item
    (and keeps its room only when a close follow-up message leaves no gap). */
 .msg-acts { display: flex; align-items: center; gap: 2px; height: 24px; margin: 0 0 -24px -6px; color: var(--t-icon); position: relative; z-index: 1;
   opacity: 0; pointer-events: none; transition: opacity .12s; }
-:is(#v-collie, #run-view) .say:is(:hover, :focus-within) .msg-acts, :is(#v-collie, #run-view) .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
+:is(#v-duomu, #run-view) .say:is(:hover, :focus-within) .msg-acts, :is(#v-duomu, #run-view) .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
 /* your own message: the row sits under the bubble's right edge */
-:is(#v-collie, #run-view) .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
-:is(#v-collie, #run-view) .mine .msg-acts { justify-content: flex-end; margin: 2px -6px -26px 0; }
-:is(#v-collie, #run-view) .say:has(+ .say.cont) .msg-acts { margin-bottom: 0; }
-:is(#v-collie, #run-view) .mine .msg-acts .t { margin: 0 6px 0 0; }
-:is(#v-collie, #run-view) .mine:is(:hover, :focus-within) .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time ~ .msg-acts { opacity: 1; pointer-events: auto; }
+:is(#v-duomu, #run-view) .mine { display: flex; flex-direction: column; align-items: flex-end; align-self: stretch; }
+:is(#v-duomu, #run-view) .mine .msg-acts { justify-content: flex-end; margin: 2px -6px -26px 0; }
+:is(#v-duomu, #run-view) .say:has(+ .say.cont) .msg-acts { margin-bottom: 0; }
+:is(#v-duomu, #run-view) .mine .msg-acts .t { margin: 0 6px 0 0; }
+:is(#v-duomu, #run-view) .mine:is(:hover, :focus-within) .msg-acts, :is(#v-duomu, #run-view) .mine .msg.show-time ~ .msg-acts { opacity: 1; pointer-events: auto; }
 .msg-acts button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: calc(6px * var(--round)); background: none; color: inherit; cursor: pointer; }
 .msg-acts button:hover { background: var(--bg-2); color: var(--fg); }
 /* Loading feedback for an action button awaiting lazy assets; keeps the
@@ -244,15 +244,15 @@
   display: inline-flex; align-items: center; gap: 4px; margin: 0 0 4px;
   font-size: calc(var(--fs-tiny) + 0.5px); line-height: 16px; color: var(--pin-accent); user-select: none;
 }
-:is(#v-collie, #run-view) .mine > .pin-ind { margin: 0 4px 3px 0; }
+:is(#v-duomu, #run-view) .mine > .pin-ind { margin: 0 4px 3px 0; }
 .pin-ind svg { width: 12.5px; height: 12.5px; stroke-width: calc(1.85 * var(--stroke)); }
 .pin-ind .pin-body { fill: color-mix(in srgb, currentColor 18%, transparent); }
 /* Pane, external and run threads reuse the same hover action row. */
 .thread .msg:is(:hover, :focus-within) .msg-acts,
 .thread .msg.show-time .msg-acts { opacity: 1; pointer-events: auto; }
 @media (hover: none) {
-  .msg-acts, :is(#v-collie, #run-view) .mine .msg-acts { display: none; margin-bottom: 0; }
-  :is(#v-collie, #run-view) .msg.show-time .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time ~ .msg-acts { display: flex; }
+  .msg-acts, :is(#v-duomu, #run-view) .mine .msg-acts { display: none; margin-bottom: 0; }
+  :is(#v-duomu, #run-view) .msg.show-time .msg-acts, :is(#v-duomu, #run-view) .mine .msg.show-time ~ .msg-acts { display: flex; }
   .thread .msg-acts { display: none; margin-bottom: 0; }
   .thread .msg.show-time .msg-acts { display: flex; }
 }
@@ -277,10 +277,10 @@
   .re-draft { margin: 10px 10px 0; padding: 6px 4px 6px 10px; font-size: var(--fs-meta); line-height: 20px; }
   .re-draft button { width: 32px; height: 32px; font-size: var(--fs-lead); }
 }
-:is(#v-collie, #run-view) a.re[href]:hover { color: var(--t-secondary); border-left-color: var(--fg-3); }
-:is(#v-collie, #run-view) .msg.user a.re[href]:hover { color: var(--user-fg); border-left-color: var(--user-fg); }
-#v-collie .event.flash, :is(#v-collie, #run-view) .msg.flash { animation: flash 1.5s ease-out; }
-:is(#v-collie, #run-view) .say .msg.flash { border-radius: calc(8px * var(--round)); animation: flash-collie 1.5s ease-out; }
+:is(#v-duomu, #run-view) a.re[href]:hover { color: var(--t-secondary); border-left-color: var(--fg-3); }
+:is(#v-duomu, #run-view) .msg.user a.re[href]:hover { color: var(--user-fg); border-left-color: var(--user-fg); }
+#v-duomu .event.flash, :is(#v-duomu, #run-view) .msg.flash { animation: flash 1.5s ease-out; }
+:is(#v-duomu, #run-view) .say .msg.flash { border-radius: calc(8px * var(--round)); animation: flash-collie 1.5s ease-out; }
 @keyframes flash {
   0%, 28% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 42%, transparent); }
   100% { box-shadow: 0 0 0 3px transparent; }
@@ -296,7 +296,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  #v-collie .event.flash, :is(#v-collie, #run-view) .msg.flash, :is(#v-collie, #run-view) .say .msg.flash { animation-duration: .8s; }
+  #v-duomu .event.flash, :is(#v-duomu, #run-view) .msg.flash, :is(#v-duomu, #run-view) .say .msg.flash { animation-duration: .8s; }
 }
 /* Under a run's latest message: how many replies, opening the run beside. */
 .run-more { display: inline-flex; align-items: center; gap: 4px; margin: 6px 0 0 -6px; padding: 3px 6px 3px 4px; border: 0; border-radius: calc(6px * var(--round));
@@ -307,7 +307,7 @@
 .run-more svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: calc(1.8 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round; }
 .run-more svg:last-child { width: 12px; height: 12px; margin-left: -1px; }
 @media (pointer: coarse) { .run-more { min-block-size: 32px; } }
-/* Quick-reply choices under a Collie question: first is the recommended pick. */
+/* Quick-reply choices under a Duomu question: first is the recommended pick. */
 .reply-opts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; min-width: 0; }
 .reply-opt {
   display: inline-flex; align-items: center; justify-content: center;

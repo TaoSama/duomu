@@ -60,7 +60,7 @@ async function openDemo(context, { width, right = 0, savedSide, withRun = false 
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right, rightMax: right } });
   }
   await page.goto(origin + "/#/collie");
-  await page.locator("#v-collie .hs-trigger").waitFor();
+  await page.locator("#v-duomu .hs-trigger").waitFor();
   await page.waitForFunction((w) => {
     const crew = document.querySelector("#crew");
     return innerWidth === w && crew.childElementCount >= 4
@@ -164,7 +164,7 @@ test("Restoring the desktop sidebar leaves room for chat and open panels", { ski
   }
 });
 
-test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { skip: !endpoint }, async (t) => {
+test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip: !endpoint }, async (t) => {
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
@@ -182,15 +182,15 @@ test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { ski
       const page = await openDemo(context, { width, right, savedSide });
       const layout = await page.evaluate(() => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
-        const meta = document.querySelector("#v-collie .d-meta");
-        const quota = document.querySelector("#v-collie .hs-mobile-t");
+        const meta = document.querySelector("#v-duomu .d-meta");
+        const quota = document.querySelector("#v-duomu .hs-mobile-t");
         return {
           side: box(".side").width, chat: box("#super-thread").width,
-          titleBottom: box("#v-collie .d-title").bottom, slotTop: box("#collie-hdr-slots").top,
+          titleBottom: box("#v-duomu .d-title").bottom, slotTop: box("#duomu-hdr-slots").top,
           metaFits: meta.scrollWidth <= meta.clientWidth,
           quotaFits: quota.clientWidth > 0 && quota.scrollWidth <= quota.clientWidth,
           shellFits: document.documentElement.scrollWidth === innerWidth,
-          rightEdges: ["#v-collie .d-head", "#v-collie .crew-strip", "#v-collie .viewer", "#super-composer"].map((s) => box(s).right),
+          rightEdges: ["#v-duomu .d-head", "#v-duomu .crew-strip", "#v-duomu .viewer", "#super-composer"].map((s) => box(s).right),
           composerContentRight: box("#super-composer .cbox").right,
         };
       });
@@ -209,10 +209,10 @@ test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { ski
       }
       await saveScreenshot(page, "after-" + name);
       if (width === 390) {
-        await page.locator("#v-collie .back").tap();
+        await page.locator("#v-duomu .back").tap();
         await page.locator(".side").waitFor();
-        await page.locator("#nav-collie").tap();
-        await page.locator("#v-collie").waitFor();
+        await page.locator("#nav-duomu").tap();
+        await page.locator("#v-duomu").waitFor();
         assert.equal(await toggle.isVisible(), false);
       }
       if (width === 900) {
@@ -259,7 +259,7 @@ test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { ski
       const owned = page.locator('.side .item[href="#/p/w6%3Ap1%40macbook"]');
       await owned.waitFor();
       const row = await owned.evaluate((el) => {
-        const title = el.querySelector(".nm"), badge = el.querySelector(".by-collie");
+        const title = el.querySelector(".nm"), badge = el.querySelector(".by-duomu");
         return {
           titleWidth: title.clientWidth, fontSize: parseFloat(getComputedStyle(title).fontSize),
           titleFits: title.scrollHeight <= title.clientHeight,
@@ -290,8 +290,8 @@ test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { ski
       await crew.evaluate((el) => { el.scrollLeft = 0; });
       await page.locator("#crew[data-more]").waitFor();
 
-      await page.locator("#v-collie .hs-trigger").tap();
-      const panel = page.locator("#v-collie .hs-panel");
+      await page.locator("#v-duomu .hs-trigger").tap();
+      const panel = page.locator("#v-duomu .hs-panel");
       await panel.waitFor();
       const panelBox = await panel.boundingBox();
       assert.ok(panelBox.x >= 0 && panelBox.x + panelBox.width <= width - right);
@@ -372,8 +372,8 @@ test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { ski
         }
       }
       await toggle.press("Enter");
-      await page.locator("#nav-collie").tap();
-      await page.locator("#v-collie .sidebar-toggle").waitFor();
+      await page.locator("#nav-duomu").tap();
+      await page.locator("#v-duomu .sidebar-toggle").waitFor();
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
     });
   }
@@ -420,7 +420,7 @@ test("Phone search stays capsule, aligned and fluid through fold transitions", {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const app = document.querySelector("#app");
       const side = box(".side"), search = box(".side-search-field"), batch = box("#side-batch-read");
-      const nav = box("#nav-collie"), navIcon = box("#nav-collie .nav-ico");
+      const nav = box("#nav-duomu"), navIcon = box("#nav-duomu .nav-ico");
       return {
         width: innerWidth, height: innerHeight, sideWidth: side.width, appScrollWidth: app.scrollWidth,
         searchRight: search.right, batchRight: batch.right, searchHeight: search.height,

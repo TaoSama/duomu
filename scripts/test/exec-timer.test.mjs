@@ -30,7 +30,7 @@ function loadEnv({ lang = "zh" } = {}) {
   for (const file of ["i18n.js", "i18n-chat.js", "icons.js", "time.js", "tasks.js", "topics.js", "task-delivery.js"]) {
     vm.runInNewContext(readWeb(file), ctx);
   }
-  ctx.CollieI18n.setLang(lang);
+  ctx.DuomuI18n.setLang(lang);
   return ctx;
 }
 
@@ -38,7 +38,7 @@ const NOW_MS = Date.parse("2026-12-08T14:45:26Z");
 const agoSec = (sec) => new Date(NOW_MS - sec * 1000).toISOString();
 
 test("formatStopwatch and formatCoarse handle seconds, minutes, hours, days, and clock skew", () => {
-  const { collieTime: tm } = loadEnv();
+  const { duomuTime: tm } = loadEnv();
   assert.equal(tm.formatStopwatch(-5), "00:00");
   assert.equal(tm.formatStopwatch(0), "00:00");
   assert.equal(tm.formatStopwatch(3 * 60 + 18), "03:18");
@@ -57,7 +57,7 @@ test("formatStopwatch and formatCoarse handle seconds, minutes, hours, days, and
 });
 
 test("earliestBusySince aggregates earliest active worker, ignores idle/waiting/ended, and guards live status race", () => {
-  const { collieTime: tm } = loadEnv();
+  const { duomuTime: tm } = loadEnv();
   const tIdle = agoSec(55 * 60);
   const tEarly = agoSec(14 * 60 + 28);
   const tLater = agoSec(3 * 60 + 18);
@@ -101,7 +101,7 @@ test("earliestBusySince aggregates earliest active worker, ignores idle/waiting/
 
 test("topics barHTML renders Proposal B stopwatch for doing and coarse 已等 for pending without busy worker", () => {
   const env = loadEnv();
-  const T = env.collieTopics;
+  const T = env.duomuTopics;
   const views = [
     { name: "等待拍板", color: 1, state: "pending", count: 2, latest: agoSec(480), pending_id: "e-p1", pending_ids: ["e-p1"] },
     { name: "等待且有工", color: 2, state: "pending", count: 2, latest: agoSec(400), pending_id: "e-p2", pending_ids: ["e-p2"], busy_since: agoSec(180) },
@@ -166,7 +166,7 @@ test("topics barHTML renders Proposal B stopwatch for doing and coarse 已等 fo
 
 test("English i18n renders Waited Xm and English exact/fallback tooltips", () => {
   const env = loadEnv({ lang: "en" });
-  const T = env.collieTopics;
+  const T = env.duomuTopics;
   const pending = [{ id: "e1", at: agoSec(8 * 60 + 14) }];
   const topics = T.buildTopics(
     [
@@ -232,9 +232,9 @@ test("taskPanelHTML renders Proposal B stopwatch, coarse 已等 Xm, idle exclusi
     taskDock: { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} },
     window: env,
     sup: { workers: allWorkers },
-    collieTaskDelivery: env.collieTaskDelivery,
+    duomuTaskDelivery: env.duomuTaskDelivery,
     taskFiles: files,
-    taskParseCache: env.collieTasks.parseCache(),
+    taskParseCache: env.duomuTasks.parseCache(),
     taskFollowup: {
       "tasks/wait-real.md": { status: "waiting", decision: "e-p1", created_at: agoSec(36 * 60) },
       "tasks/wait-busy.md": { status: "waiting", decision: "e-p2", created_at: agoSec(30 * 60) },
@@ -351,7 +351,7 @@ test("shared 1s ticker updates textContent in place, toggles is-long, and stops 
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.runInNewContext(readWeb("time.js"), ctx);
-  const tm = ctx.collieTime;
+  const tm = ctx.duomuTime;
 
   tm.syncTimers(taskPanel);
   assert.equal(intervals, 1);

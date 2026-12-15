@@ -73,12 +73,12 @@ test("desktop: the side chat docks beside the main chat and carries back as a qu
     const after = await page.evaluate(() => ({
       docked: document.body.classList.contains("aside-docked"),
       reply: document.querySelector("#super-composer")?.textContent || "",
-      resume: !document.querySelector("#v-collie [data-aside-resume]").hidden,
+      resume: !document.querySelector("#v-duomu [data-aside-resume]").hidden,
     }));
     assert.equal(after.docked, false);
     assert.match(after.reply, /侧边聊天/);
     assert.equal(after.resume, true, "the header offers to continue the side chat");
-    await page.click("#v-collie [data-aside-resume]");
+    await page.click("#v-duomu [data-aside-resume]");
     await page.waitForSelector("dialog.aside-sheet[open] [data-aside-carry]");
   } finally {
     await context.close();
@@ -154,7 +154,7 @@ test("a pane side chat folds away on leaving and carries into that pane's compos
     await page.waitForSelector("dialog.aside-sheet[open]");
     await page.evaluate(() => { location.hash = "#/collie"; });
     await page.waitForFunction(() => !document.querySelector("dialog.aside-sheet"));
-    assert.equal(await page.evaluate(() => document.querySelector("#v-collie [data-aside-resume]").hidden), true,
+    assert.equal(await page.evaluate(() => document.querySelector("#v-duomu [data-aside-resume]").hidden), true,
       "another session does not show this pane's side chat");
   } finally {
     await context.close();
@@ -205,7 +205,7 @@ test("handover preview: edit, keep turns, block an empty selection and go back",
 
     await page.click("#router-picker-go");
     await page.waitForFunction(() => /#\/p\/h/.test(location.hash), null, { timeout: 20000 });
-    const rec = await page.evaluate(() => window.__collieHandoverCalls.at(-1));
+    const rec = await page.evaluate(() => window.__duomuHandoverCalls.at(-1));
     assert.equal(rec.selection.goal, "只修分页");
     assert.deepEqual(rec.selection.turns, [step2.turns - 1]);
   } finally {
@@ -317,7 +317,7 @@ test("the docked side chat takes the pinned task panel's place instead of squeez
     await page.evaluate(() => localStorage.setItem("collie.taskDockPinned", "true"));
     await page.reload({ waitUntil: "networkidle" });
     await page.click("#task-btn");
-    await page.waitForSelector("#v-collie[data-task-docked] .task-panel[data-pinned]");
+    await page.waitForSelector("#v-duomu[data-task-docked] .task-panel[data-pinned]");
     await page.waitForSelector("#super-thread .msg.assistant .chat-quote-body");
     await selectIn(page, page.locator("#super-thread .msg.assistant", { hasText: "结论：分页重复" }));
     await page.click(".chat-quote-bar [data-aside]");
@@ -326,7 +326,7 @@ test("the docked side chat takes the pinned task panel's place instead of squeez
       const r = (s) => document.querySelector(s).getBoundingClientRect();
       return {
         panel: getComputedStyle(document.querySelector(".task-panel[data-pinned]")).visibility,
-        chatRight: r("#v-collie > .chatbg").right, aside: r("dialog.aside-sheet").left,
+        chatRight: r("#v-duomu > .chatbg").right, aside: r("dialog.aside-sheet").left,
       };
     });
     assert.equal(box.panel, "hidden");
@@ -380,7 +380,7 @@ test("a read-only session's answer lands in the main chat labelled as a side cha
     await page.waitForSelector("#x-thread .msg.assistant p", { timeout: 20000 });
     await selectIn(page, page.locator("#x-thread .msg.assistant").filter({ has: page.locator("p") }).first());
     await askAside(page, "读一下");
-    assert.match(await page.textContent("dialog.aside-sheet [data-aside-carry]"), /带回 Collie 主会话/);
+    assert.match(await page.textContent("dialog.aside-sheet [data-aside-carry]"), /带回 Duomu 主会话/);
     await page.click("dialog.aside-sheet [data-aside-carry]");
     await page.waitForFunction(() => location.hash === "#/collie" && !document.querySelector("#re-draft").hidden);
     assert.match(await page.textContent("#re-draft .re-who"), /^侧边聊天 · /);

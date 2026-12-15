@@ -86,8 +86,8 @@ function loadController() {
     console,
   });
   let exportsObj;
-  const collieApp = { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } };
-  ctx.collieApp = collieApp;
+  const duomuApp = { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } };
+  ctx.duomuApp = duomuApp;
   vm.runInContext(source, ctx);
   return { ctrl: exportsObj.mainChatScroll, sc, thread, msgs, shared, roObservations, roInstances, flushRAF, makeMsg };
 }

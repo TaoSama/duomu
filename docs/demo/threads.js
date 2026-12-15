@@ -1,5 +1,5 @@
-// Runs of replies in the chat with Collie: messages joined by their quotes
-// (re.entry), you answering Collie or Collie answering you. Three or more
+// Runs of replies in the chat with Duomu: messages joined by their quotes
+// (re.entry), you answering Duomu or Duomu answering you. Three or more
 // messages make a run. The main chat keeps its first and latest messages
 // and folds the rest; the whole run reads in a panel of its own.
 (() => {
@@ -61,5 +61,5 @@
     return { threads, member, folded, lastOf };
   }
 
-  window.collieThreads = { group };
+  window.duomuThreads = { group };
 })();

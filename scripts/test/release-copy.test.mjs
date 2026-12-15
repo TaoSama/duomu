@@ -120,7 +120,7 @@ test("validateCopy rejects SHA, real paths, branches and explicit machine refere
   for (const mutate of [
     (c) => { c.zh[0].description = "提交 abc1234def 修复。"; },
     (c) => { c.en[0].description = "See scripts/release-copy.mjs."; },
-    (c) => { c.en[0].description = "See internal/collie/releases.go."; },
+    (c) => { c.en[0].description = "See internal/duomu/releases.go."; },
     (c) => { c.zh[0].description = "路径 /home/example/Workspaces/x 泄露。"; },
     (c) => { c.en[0].description = "From feat/new-widget branch."; },
     (c) => { c.zh[0].description = "在 buildbox 机器上验证。"; }, (c) => { c.en[0].description = "Reproduced on machine buildbox."; },

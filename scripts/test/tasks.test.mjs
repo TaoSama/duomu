@@ -11,7 +11,7 @@ const ctx = { window: {}, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
   vm.runInNewContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), ctx);
 }
-const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
+const parse = (name, text) => ({ ...ctx.window.duomuTasks.parse(name, text) });
 const app = readAppSource();
 const emptyLeader = { leaderDetailHTML: () => "", leaderListHTML: () => "", setLeaderDetail: () => false, taskGoals: () => ({ count: null, html: "" }) };
 const taskDock = { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} };
@@ -41,7 +41,7 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
     location: { hash: chatHash },
     memoryHash: (file) => "#/auto/memory?" + new URLSearchParams({ file }),
     history: {
-      state: { collieIdx: 3, colliePrev: "#/collie" },
+      state: { duomuIdx: 3, duomuPrev: "#/collie" },
       replaceState(state) { this.state = state; },
     },
   });
@@ -51,8 +51,8 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
 
   panel.openTaskFile(taskPath, true);
   assert.equal(panel.taskPanel.hidden, true);
-  assert.equal(panel.history.state.collieIdx, 3);
-  assert.equal(panel.history.state.colliePrev, "#/collie");
+  assert.equal(panel.history.state.duomuIdx, 3);
+  assert.equal(panel.history.state.duomuPrev, "#/collie");
   const query = panel.location.hash.split("?")[1];
   assert.equal(new URLSearchParams(query).get("file"), taskPath);
   assert.equal(panel.scrollByRoute.has("auto:memory"), false);
@@ -81,7 +81,7 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
 });
 
 test("stopped and trimmed workers keep their exact task generation link", () => {
-  const bound = ctx.window.collieTasks.boundTaskWorkers;
+  const bound = ctx.window.duomuTasks.boundTaskWorkers;
   const createdAt = "2026-12-09T09:00:00Z";
   const stopped = { name: "builder", created_at: createdAt, ended: true, status: "done" };
   const reused = { name: "builder", created_at: "2026-12-10T09:00:00Z", ended: false, status: "working" };
@@ -149,9 +149,9 @@ test("task cards distinguish answerable decisions, decision history and new Mark
   const panel = vm.createContext({
     ...emptyLeader, taskDock,
     window: ctx.window,
-    collieTaskDelivery: ctx.window.collieTaskDelivery,
+    duomuTaskDelivery: ctx.window.duomuTaskDelivery,
     taskFiles: [file],
-    taskParseCache: ctx.window.collieTasks.parseCache(),
+    taskParseCache: ctx.window.duomuTasks.parseCache(),
     taskFollowup: {},
     taskFollowupDeliveries: {},
     taskTab: "active",
@@ -179,7 +179,7 @@ test("task cards distinguish answerable decisions, decision history and new Mark
 
   const history = render({ status: "waiting", waiting: true, last_decision: "e1" });
   assert.match(history, /tp-st idle/);
-  assert.match(history, /Collie 跟进/);
+  assert.match(history, /Duomu 跟进/);
   assert.match(history, /data-task-decision="e1">查看原问题/);
   assert.doesNotMatch(history, /等你处理|打开原问题/);
 
@@ -254,7 +254,7 @@ function taskLoader() {
     taskTimezone: "",
     taskErr: "",
     taskLoad: null,
-    taskParseCache: ctx.window.collieTasks.parseCache(),
+    taskParseCache: ctx.window.duomuTasks.parseCache(),
     taskPanel: { hidden: true }, taskDock,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskReminder: { open: false },
@@ -401,7 +401,7 @@ test("task panel reuses Markdown across redraws and clears it on edit, replaceme
   const cache = panel.taskParseCache, parsed = [];
   const worker = { name: "a", status: "working" };
   Object.assign(panel, {
-    collieTaskDelivery: ctx.window.collieTaskDelivery,
+    duomuTaskDelivery: ctx.window.duomuTaskDelivery,
     activePending: () => [],
     taskWorkers: () => [worker],
     workerStatus: (w) => w.status,
@@ -417,7 +417,7 @@ test("task panel reuses Markdown across redraws and clears it on edit, replaceme
   };
 
   await load(text);
-  panel.taskParseCache = { get: ctx.window.collieTasks.parse };
+  panel.taskParseCache = { get: ctx.window.duomuTasks.parse };
   const uncachedHTML = panel.taskPanelHTML();
   const get = cache.get;
   cache.get = (...args) => {
@@ -460,9 +460,9 @@ test("completed task links remain usable when only the Workbench link is gated",
   const result = { title: "整理文档", path: "tasks/done/docs.md", at: "2026-12-02T08:00:00Z", projects: [] };
   const panel = vm.createContext({
     ...emptyLeader, taskDock,
-    window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
-    collieTaskDelivery: ctx.window.collieTaskDelivery,
-    ico: ctx.window.collieIcons.svg,
+    window: { ...ctx.window, duomuWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    duomuTaskDelivery: ctx.window.duomuTaskDelivery,
+    ico: ctx.window.duomuIcons.svg,
     sup: {}, activePending: () => [], isOpenTask: () => true, taskFiles: [], taskTab: "done",
     foldedTaskGroups: new Set(), taskCompletions: { snapshot: () => ({ tasks: [result] }) },
     esc: String,
@@ -473,7 +473,7 @@ test("completed task links remain usable when only the Workbench link is gated",
     const html = panel.taskPanelHTML();
     assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>今日完成 1/);
     assert.match(html, /data-task="tasks\/done\/docs.md"[\s\S]*class="tp-actions"/);
-    assert.ok(html.includes(ctx.window.collieTaskDelivery.action()));
+    assert.ok(html.includes(ctx.window.duomuTaskDelivery.action()));
     assert.match(html, /data-task-delivery[^>]*>查看交付<\/button>/);
     assert.equal(html.includes('href="#/wb/_/completed/all"'), status === true);
     assert.equal(html.includes('M7 17 17 7'), status === true);
@@ -488,7 +488,7 @@ test("group identity keeps same-named repositories distinct and a cross-project 
     { title: "B", projects: [second] },
     { title: "C", projects: [first, second] },
   ];
-  const html = ctx.window.collieTasks.groupsHTML(tasks, "active", new Set(["active:multi"]),
+  const html = ctx.window.duomuTasks.groupsHTML(tasks, "active", new Set(["active:multi"]),
     ({ title }, labels) => `<p>${title} ${labels.join(" / ")}</p>`, String);
   assert.match(html, /docs · hub <small>1/);
   assert.match(html, /docs · devbox <small>1/);
@@ -497,7 +497,7 @@ test("group identity keeps same-named repositories distinct and a cross-project 
 });
 
 test("completion summary shares requests, follows the local day and ignores a cleared response", async () => {
-  const { completionSource } = ctx.window.collieTasks;
+  const { completionSource } = ctx.window.duomuTasks;
   const requests = [];
   let updates = 0;
   const source = completionSource((path, { signal }) => new Promise((resolve) => requests.push({ path, signal, resolve })),

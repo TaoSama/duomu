@@ -5,21 +5,21 @@ import { test } from "node:test";
 // Root-level :has() guard.
 //
 // A :has() selector attached to a top-level shell element (html, body,
-// #v-collie, #app) makes the browser watch the whole subtree of that shell for
+// #v-duomu, #app) makes the browser watch the whole subtree of that shell for
 // changes that could affect :has() matching. On a chat view with thousands of
 // message rows, focusing one input or appending one message can then mark the
 // whole view for style re-evaluation. Keeping :has() on a concrete component or
 // on the sibling that owns the state bounds the invalidation set.
 //
 // The detector is the agreed boundary regex: a root token directly followed by
-// :has(. A combinator form such as `#v-collie > .d-head:has(...)` is not flagged
-// because #v-collie is followed by ` >`, not `:has(`.
+// :has(. A combinator form such as `#v-duomu > .d-head:has(...)` is not flagged
+// because #v-duomu is followed by ` >`, not `:has(`.
 
 const webDir = new URL("../../web/", import.meta.url);
 
 // Root token directly followed by :has(. The leading boundary is start of
 // string or one of comma / whitespace / block-open / combinator.
-const ROOT_HAS = /(?:^|[,\s{>])(?:html|body|#v-collie|#app):has\(/;
+const ROOT_HAS = /(?:^|[,\s{>])(?:html|body|#v-duomu|#app):has\(/;
 
 function cssFiles() {
   return readdirSync(webDir, { withFileTypes: true })
@@ -77,12 +77,12 @@ function rootHasSelectors() {
 // trailing comment records why it stays; the set must only shrink.
 const BASELINE = [
   "body:has(> #update-bar:not([hidden])) .decided", // update-bar 运行时 append 到 body 直属且位于 #app 之后，.decided 在 #app 子树内，CSS 无「前置兄弟的后代」组合器；定位受 topic-card-ui-overlaps.test.mjs 折叠屏契约约束
-  "body:has(> #update-bar:not([hidden])) .main:has(> #v-collie:not([hidden])) > .decided", // topic-card-ui-overlaps.test.mjs #5 约 179 行正则锁定的双横幅叠加，改动需同步契约并折叠屏复核
-  "body:has(> #update-bar:not([hidden])) .main:has(> #v-collie:not([hidden]) > .d-head .hdr-slots:not([hidden])) > .decided", // 上一条的 .hdr-slots 高头部变体，同一折叠屏契约锁定
-  "body:has(> #update-bar:not([hidden])) #v-collie:not([hidden]) > .d-head", // topic-card-ui-overlaps.test.mjs 约 180 行锁定：update-bar 存在时为 .d-head 预留 margin-bottom
-  "body:has(#v-collie:not([hidden])) #update-bar", // topic-card-ui-overlaps.test.mjs 约 178 行锁定：折叠屏 761-1000px 下 update-bar 顶部偏移取 --collie-head-h
-  "body:has(#v-collie:not([hidden]) > .d-head .hdr-slots:not([hidden])) #update-bar", // 上一条的 .hdr-slots 高头部变体，同一折叠屏契约锁定
-  "#v-collie:has(.composer textarea:focus) .d-head", // 可等价收窄为 .d-head:has(~ #super-composer textarea:focus)，方案 A 限定本分支只改两处，刻意保留待后续
+  "body:has(> #update-bar:not([hidden])) .main:has(> #v-duomu:not([hidden])) > .decided", // topic-card-ui-overlaps.test.mjs #5 约 179 行正则锁定的双横幅叠加，改动需同步契约并折叠屏复核
+  "body:has(> #update-bar:not([hidden])) .main:has(> #v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) > .decided", // 上一条的 .hdr-slots 高头部变体，同一折叠屏契约锁定
+  "body:has(> #update-bar:not([hidden])) #v-duomu:not([hidden]) > .d-head", // topic-card-ui-overlaps.test.mjs 约 180 行锁定：update-bar 存在时为 .d-head 预留 margin-bottom
+  "body:has(#v-duomu:not([hidden])) #update-bar", // topic-card-ui-overlaps.test.mjs 约 178 行锁定：折叠屏 761-1000px 下 update-bar 顶部偏移取 --duomu-head-h
+  "body:has(#v-duomu:not([hidden]) > .d-head .hdr-slots:not([hidden])) #update-bar", // 上一条的 .hdr-slots 高头部变体，同一折叠屏契约锁定
+  "#v-duomu:has(.composer textarea:focus) .d-head", // 可等价收窄为 .d-head:has(~ #super-composer textarea:focus)，方案 A 限定本分支只改两处，刻意保留待后续
   "body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump", // 可收窄为 #super-composer:has(.ptx-bar-panel, .ptx-bar-note) #super-jump，方案 A 限定本分支只改两处，刻意保留待后续
 ];
 

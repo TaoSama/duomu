@@ -30,11 +30,11 @@ function harness({ selectedInElement }) {
   };
   vm.runInNewContext(source, {
     window: {
-      collieWorkerTurns: {},
-      collieHighlight: { createHighlighter: () => ({ detectCodeLang: () => "", highlightCode: () => "", HL_MAX_BYTES: 1, HL_MAX_LINES: 1 }) },
+      duomuWorkerTurns: {},
+      duomuHighlight: { createHighlighter: () => ({ detectCodeLang: () => "", highlightCode: () => "", HL_MAX_BYTES: 1, HL_MAX_LINES: 1 }) },
     },
     document: { querySelector: () => null, addEventListener: () => {} },
-    collieApp: { register(init) { const m = init(shared); drawThread = m.next().value.drawThread; m.next(); } },
+    duomuApp: { register(init) { const m = init(shared); drawThread = m.next().value.drawThread; m.next(); } },
   });
   return { drawThread: (...args) => drawThread(...args), el };
 }

@@ -7,7 +7,7 @@ import vm from "node:vm";
 
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/machines.js", import.meta.url), "utf8"), ctx);
-const { order, choices, options } = ctx.window.collieMachines;
+const { order, choices, options } = ctx.window.duomuMachines;
 const ids = (list) => Array.from(list, (m) => m.id);
 
 const hub = { id: "", name: "vps", local: true, online: false, agents: [] };
@@ -29,7 +29,7 @@ test("offers this hub's computers that are up, and the picked one even when not"
   assert.deepEqual(ids(choices(all, { isUp: (m) => m.online })), ["box", "mini"]);
 });
 
-test("each option: a dot, the name Collie knows it by, its kind, offline, and the default", () => {
+test("each option: a dot, the name Duomu knows it by, its kind, offline, and the default", () => {
   const html = options([hub, air, mini], { cur: "air", def: "mini" });
   assert.match(html, /<option value="" data-dot="online" title="vps">hub<\/option>/);
   assert.match(html, /<option value="air" data-dot="offline" data-sub="macOS · Apple 芯片 · 离线" selected>sample-laptop<\/option>/);

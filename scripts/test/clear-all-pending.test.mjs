@@ -98,7 +98,7 @@ function makeSheetHarness({ pending = [], pinned = [], agents = [], inboxPending
   };
   let exportsObj = null;
   const ctxObj = {
-    collieApp: {
+    duomuApp: {
       register(genFn) {
         const it = genFn(shared);
         exportsObj = it.next().value;
@@ -106,8 +106,8 @@ function makeSheetHarness({ pending = [], pinned = [], agents = [], inboxPending
         it.next();
       },
     },
-    collieThreads: { group: () => ({ folded: new Set() }) },
-    collieIcons: { svg: () => "" },
+    duomuThreads: { group: () => ({ folded: new Set() }) },
+    duomuIcons: { svg: () => "" },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     document: { activeElement: null, documentElement: { lang: lang || "zh", dataset: {} }, querySelectorAll: () => [] },
     navigator: { language: lang === "en" ? "en-US" : "zh-CN" },
@@ -119,7 +119,7 @@ function makeSheetHarness({ pending = [], pinned = [], agents = [], inboxPending
   if (lang) {
     vm.runInNewContext(readWeb("i18n.js"), ctxObj);
     vm.runInNewContext(readWeb("i18n-chat.js"), ctxObj);
-    ctxObj.CollieI18n.setLang(lang);
+    ctxObj.DuomuI18n.setLang(lang);
   }
   vm.runInNewContext(readWeb("app-main-chat-history.js"), ctxObj);
   return {

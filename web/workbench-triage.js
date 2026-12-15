@@ -1,6 +1,6 @@
 (() => {
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
-  const formatTime = (ms) => new Intl.DateTimeFormat(globalThis.CollieI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const formatTime = (ms) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ms);
 
   function sync(target) {
     for (const details of target.querySelectorAll("[data-wb-triage-quote]")) {
@@ -16,11 +16,11 @@
     </section>`;
 
     const { id, title, source, at, body, quote, href } = item;
-    const formatText = window.collieWorkbenchText;
+    const formatText = window.duomuWorkbenchText;
     const url = /^#\/d\/(?:pane\/)?[\w~.@%-]+$/.test(href || "") ? esc(href) : "";
     const when = Date.parse(at);
     const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${formatTime(when)}</time>` : esc(at);
-    const sourceName = source ? `${ico(source.startsWith("Collie") ? "wb-collie" : "message-square-text")}<span>${esc(source)}</span>` : "";
+    const sourceName = source ? `${ico((source.startsWith("Duomu") || source.startsWith("Collie")) ? "wb-duomu" : "message-square-text")}<span>${esc(source)}</span>` : "";
     const review = item.review?.state === "done" ? tx("wb.triageLocalDone", "本机已标记完成") : item.review?.state === "snoozed" ? tx("wb.triageLocalSnoozed", "本机已稍后") : "";
     const sourceLine = [sourceName, stamp, review && `<span>${review}</span>`].filter(Boolean)
       .join('<span class="wb-triage-sep" aria-hidden="true">·</span>');
@@ -56,15 +56,15 @@
         </summary></details>
       </blockquote>` : ""}
       <section class="wb-triage-judgment">
-        <h3>${ico("sparkles")}${tx("wb.triageJudgment", "Collie 的判断")}</h3><p>${esc(judgment)}</p>
+        <h3>${ico("sparkles")}${tx("wb.triageJudgment", "Duomu 的判断")}</h3><p>${esc(judgment)}</p>
       </section>
       <div class="wb-triage-draft">
-        <label for="wb-triage-draft">${tx("wb.triageDraftLabel", "交给 Collie 的草稿")}</label>
+        <label for="wb-triage-draft">${tx("wb.triageDraftLabel", "交给 Duomu 的草稿")}</label>
         <textarea id="wb-triage-draft" rows="2" data-item="${esc(id)}">${esc(draft)}</textarea>
       </div>
       ${url ? `<div class="wb-triage-actions" role="group" aria-label="${esc(tx("wb.triageActsAria", "待处理操作"))}">
         <a class="btn primary" href="${url}">${tx("wb.triageOpenDecision", "打开决策")}</a>
-        ${action("delegate", tx("inbox.handoffBtn", "交给 Collie"))}
+        ${action("delegate", tx("inbox.handoffBtn", "交给 Duomu"))}
         <span class="wb-triage-actions-spacer"></span>
         ${action("snooze", tx("wb.tagSnoozed", "稍后"))}${action("done", tx("common.done", "完成"))}
       </div>` : ""}
@@ -74,5 +74,5 @@
     </div></section>`;
   }
 
-  window.collieWorkbenchTriage = { render, sync };
+  window.duomuWorkbenchTriage = { render, sync };
 })();

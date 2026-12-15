@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get bindTabs() { return bindTabs; },
@@ -135,8 +135,8 @@ collieApp.register(function* (shared) {
   }
   // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
   let inboxChannel = shared.store.get("inboxChannel", ""), inboxSubs = shared.store.get("inboxSubs", {});
-  const { messagesPage: wbMessagesPage, inboxPath: legacyInboxPath } = window.collieWorkbenchShell;
-  const wbMessages = window.collieWorkbenchMessages;
+  const { messagesPage: wbMessagesPage, inboxPath: legacyInboxPath } = window.duomuWorkbenchShell;
+  const wbMessages = window.duomuWorkbenchMessages;
   const workbenchInbox = () => shared.view === "wb" && shared.current === wbMessagesPage;
   const inboxOpen = () => workbenchInbox() ? !(0, shared.$)("#wb-messages").hidden
     : shared.view === "auto" && autoTab === "inbox";
@@ -148,7 +148,7 @@ collieApp.register(function* (shared) {
   const workbenchNeedsAttention = () => workbenchInbox() && wbInboxChannel === wbMessages.channel && wbInboxFilter === "need";
   const inboxControls = () => workbenchInbox() ? (0, shared.$)("#wb-messages-overview") : (0, shared.$)("#auto-body");
   const shownInboxConvs = (r, channel = selectedInboxChannel()) =>
-    collieExt.inboxShown(r, channel, selectedInboxFilter(channel), inboxQuery, inboxSearchMatches, workbenchInbox());
+    duomuExt.inboxShown(r, channel, selectedInboxFilter(channel), inboxQuery, inboxSearchMatches, workbenchInbox());
   async function commitInboxConv(id, change) {
     if (shared.autoInflight.inbox) {
       try { await shared.autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
@@ -157,9 +157,9 @@ collieApp.register(function* (shared) {
     if (r?.convs) shared.autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
     if (shared.view === "wb") shared.workbench.refreshInboxCount();
   }
-  const inboxFilters = collieInboxFilters.bind((0, shared.$)("#auto-body"), shared.narrow);
-  const wbInboxFilters = collieInboxFilters.bind((0, shared.$)("#wb-messages-overview"), shared.narrow);
-  const inboxList = collieInboxList.bind((0, shared.$)("#auto-body"), {
+  const inboxFilters = duomuInboxFilters.bind((0, shared.$)("#auto-body"), shared.narrow);
+  const wbInboxFilters = duomuInboxFilters.bind((0, shared.$)("#wb-messages-overview"), shared.narrow);
+  const inboxList = duomuInboxList.bind((0, shared.$)("#auto-body"), {
     data: () => shared.autoData.inbox, api:shared.api, toast:shared.toast,
     active: () => inboxOpen() ? inboxCur : "",
     draw: (fromPoll = false) => { if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox, null, fromPoll); },
@@ -172,26 +172,26 @@ collieApp.register(function* (shared) {
   }
   async function writeInboxRead(id, message) {
     const { conv } = await (0, shared.api)("/api/inbox/read-through", { body: { id, message_id: message.id, position: message.inbox_position } });
-    const apply = (current) => collieInboxReadProgress.apply(current, conv);
+    const apply = (current) => duomuInboxReadProgress.apply(current, conv);
     if (inboxDetail?.conv.id === id) {
       inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
       (0, shared.refreshInboxUnread)(inboxDetail);
       (0, shared.resolveInboxUnread)(inboxDetail);
     }
-    await commitInboxConv(id, (current) => collieInboxReadProgress.apply(current, conv, false));
+    await commitInboxConv(id, (current) => duomuInboxReadProgress.apply(current, conv, false));
     if (inboxOpen()) {
       const listed = inboxList.present(shared.autoData.inbox)?.convs?.find((c) => c.id === id);
       const listChanged = listed && !listed.unread && !message.inbox_position.stream.startsWith("r:");
       if (listChanged) (0, shared.drawAuto)(shared.autoData.inbox, null, true);
       else {
-        if (listed) collieExt.syncInboxUnreadBadge((0, shared.$)("#auto-body"), listed);
+        if (listed) duomuExt.syncInboxUnreadBadge((0, shared.$)("#auto-body"), listed);
         if (id === inboxCur) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
       }
     }
     return conv;
   }
-  const inboxReadProgress = collieInboxReadProgress.bind({ current: inboxReadView, write: writeInboxRead, notify: shared.toast });
-  const inboxCommentProgress = collieInboxReadProgress.bind({
+  const inboxReadProgress = duomuInboxReadProgress.bind({ current: inboxReadView, write: writeInboxRead, notify: shared.toast });
+  const inboxCommentProgress = duomuInboxReadProgress.bind({
     current: () => {
       const view = inboxReadView();
       if (!view) return null;
@@ -219,8 +219,8 @@ collieApp.register(function* (shared) {
     scheduleInboxReads();
   }
   const showGitHubInbox = () => inboxOpen() && selectedInboxChannel() === "github" && !!shared.autoData.inbox?.channels?.github;
-  const githubInbox = collieGitHubInbox.bind((0, shared.$)("#auto-body"), {
-    api:shared.api, esc:shared.esc, shortTime: collieExt.shortTime, toast:shared.toast, busy:shared.busy, ask:shared.ask, active: showGitHubInbox,
+  const githubInbox = duomuGitHubInbox.bind((0, shared.$)("#auto-body"), {
+    api:shared.api, esc:shared.esc, shortTime: duomuExt.shortTime, toast:shared.toast, busy:shared.busy, ask:shared.ask, active: showGitHubInbox,
     redraw: () => { if (showGitHubInbox()) (0, shared.drawAuto)(shared.autoData.inbox); },
     refresh: async () => { await (0, shared.loadAuto)(); },
     refreshRead: async (login, items) => {
@@ -245,8 +245,8 @@ collieApp.register(function* (shared) {
   });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
-  collieInboxLark.init(shared.esc);
-  const inboxLark = collieInboxLark.bind((0, shared.$)("#auto-body"), {
+  duomuInboxLark.init(shared.esc);
+  const inboxLark = duomuInboxLark.bind((0, shared.$)("#auto-body"), {
     detail: () => inboxOpen() ? inboxDetail : null,
     convs: () => shared.autoData.inbox?.convs || [],
     draw: () => { if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox); },
@@ -303,12 +303,12 @@ collieApp.register(function* (shared) {
     return inboxMode === "ai" && inboxDetail?.conv?.send_media === "none";
   }
   function selectInboxFiles() {
-    const forCollie = inboxMode === "collie";
-    const machine = forCollie ? shared.sup?.router?.machine || "" : "";
-    const key = `${inboxCur}:${inboxTopicContext}:${forCollie ? "collie:" + machine : inboxReferenceOnly() ? "reference" : "ext"}`;
+    const forDuomu = inboxMode === "collie";
+    const machine = forDuomu ? shared.sup?.router?.machine || "" : "";
+    const key = `${inboxCur}:${inboxTopicContext}:${forDuomu ? "collie:" + machine : inboxReferenceOnly() ? "reference" : "ext"}`;
     let d = inboxFileDrafts.get(key);
     if (!d) {
-      d = { key, machine, hub: forCollie ? (0, shared.hubOf)(machine) : null, files: [] };
+      d = { key, machine, hub: forDuomu ? (0, shared.hubOf)(machine) : null, files: [] };
       inboxFileDrafts.set(key, d);
     }
     return d;
@@ -320,8 +320,8 @@ collieApp.register(function* (shared) {
       !image.test(file?.type || "") && !(extension.test(name) && (!file?.type || file.type === "application/octet-stream")));
     if (!unsupported) return "";
     return unsupported.file?.type?.startsWith("image/")
-      ? (globalThis.CollieI18n?.t("inbox.larkImgOnly") ?? "飞书仅支持 PNG、JPEG、GIF 和 WebP 图片")
-      : (globalThis.CollieI18n?.t("inbox.larkNoOtherFiles") ?? "飞书扩展目前支持文字和图片，暂不支持发送其他文件");
+      ? (globalThis.DuomuI18n?.t("inbox.larkImgOnly") ?? "飞书仅支持 PNG、JPEG、GIF 和 WebP 图片")
+      : (globalThis.DuomuI18n?.t("inbox.larkNoOtherFiles") ?? "飞书扩展目前支持文字和图片，暂不支持发送其他文件");
   }
   function syncInboxMediaWarn() {
     const box = (0, shared.$)("#inbox-detail .conv-cbox");
@@ -333,11 +333,11 @@ collieApp.register(function* (shared) {
     const imageError = box.dataset.sendMedia === "images" ? inboxImageError(files) : "";
     warn.hidden = !unsupported && !reference && !imageError;
     if (reference) {
-      warn.textContent = (globalThis.CollieI18n?.t("inbox.filesRefOnly") ?? "附件仅供 AI 起草参考，确认时只发送文字");
+      warn.textContent = (globalThis.DuomuI18n?.t("inbox.filesRefOnly") ?? "附件仅供 AI 起草参考，确认时只发送文字");
     } else if (unsupported) {
       const c = inboxDetail?.conv;
-      const ch = globalThis.CollieI18n?.localizeExtLabel?.(c?.ext, c?.label) || c?.label || (globalThis.CollieI18n?.t("inbox.thisExt") ?? "该扩展");
-      warn.textContent = (globalThis.CollieI18n?.t("inbox.filesUnsupported", { ch }) ?? "{ch}扩展目前只发文字，图片或文件暂不能直接发回{ch}（可切到「发给 Collie」携带附件分析）".replace(/\{(\w+)\}/g, (_, k) => ({ ch })[k] ?? ""));
+      const ch = globalThis.DuomuI18n?.localizeExtLabel?.(c?.ext, c?.label) || c?.label || (globalThis.DuomuI18n?.t("inbox.thisExt") ?? "该扩展");
+      warn.textContent = (globalThis.DuomuI18n?.t("inbox.filesUnsupported", { ch }) ?? "{ch}扩展目前只发文字，图片或文件暂不能直接发回{ch}（可切到「发给 Duomu」携带附件分析）".replace(/\{(\w+)\}/g, (_, k) => ({ ch })[k] ?? ""));
     } else {
       warn.textContent = imageError;
     }

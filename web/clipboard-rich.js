@@ -208,8 +208,8 @@
     stripForClipboard,
     cleanRichHtml,
   };
-  globalThis.collieClipboard = api;
+  globalThis.duomuClipboard = api;
   if (globalThis.window && globalThis.window !== globalThis) {
-    globalThis.window.collieClipboard = api;
+    globalThis.window.duomuClipboard = api;
   }
 })();

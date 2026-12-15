@@ -34,7 +34,7 @@
 }
 
 /* The chat: a run of one topic washed in its color, its name on top. */
-.topics-on #v-collie > .viewer.chatbg { isolation: isolate; }
+.topics-on #v-duomu > .viewer.chatbg { isolation: isolate; }
 .topics-on #super-thread, .topics-on #super-working { position: relative; z-index: 1; }
 .pt-washes { position: absolute; top: 0; left: 0; width: 0; height: 0; pointer-events: none; z-index: 0; }
 .pt-wash { position: absolute; margin: 0; pointer-events: none; border-radius: calc(12px * var(--round));

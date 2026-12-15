@@ -3,11 +3,11 @@
 (() => {
   "use strict";
 
-  const tx = (k, zh, v) => globalThis.CollieI18n
-    ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n
+    ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? String(zh).replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
-  const esc = (value) => window.collieMarkdown.esc(value ?? "");
-  const icon = (name, css = "") => window.collieIcons.svg(name, css);
+  const esc = (value) => window.duomuMarkdown.esc(value ?? "");
+  const icon = (name, css = "") => window.duomuIcons.svg(name, css);
   const arrow = () => icon("chevron-right", "worker-turn-chevron");
   const initialFiles = 5;
 
@@ -15,7 +15,7 @@
 
   const RETRY_WORKER_RE = /^\[collie\] 继续 \([^()\s]+\)：你上一轮被模型 API 的错误打断了（不是任务本身的问题），接着做没做完的事。$/i;
   const RETRY_ROUTER_RE = /^\[collie\] your last turn stopped on an API error\. carry on with what you were doing; the events you had are still yours to handle\.?$/i;
-  const RETRY_WATCHDOG_RE = /^\[collie\] your last turn stopped: nothing on your screen changed for \d+ min, so collie interrupted it\. carry on with what you were doing; the events you had are still yours to handle\.(?: a command that hangs is a job for a worker: hand it over\.?)?$/i;
+  const RETRY_WATCHDOG_RE = /^\[collie\] your last turn stopped: nothing on your screen changed for \d+ min, so (?:duomu|collie) interrupted it\. carry on with what you were doing; the events you had are still yours to handle\.(?: a command that hangs is a job for a worker: hand it over\.?)?$/i;
   function retryKind(m) {
     if (!m || (m.kind !== "retry" && m.kind !== "user")) return "";
     const text = String(m.text || "").replace(/\s+/g, " ").trim();
@@ -272,5 +272,5 @@
     });
   }
 
-  window.collieWorkerTurns = { pending, retryKind, isRealUserTurn, isTurnBoundary, plan, receipt, failureRows, toolLinks, live, tick, bind, diffLines, dialogHTML, reveal };
+  window.duomuWorkerTurns = { pending, retryKind, isRealUserTurn, isTurnBoundary, plan, receipt, failureRows, toolLinks, live, tick, bind, diffLines, dialogHTML, reveal };
 })();

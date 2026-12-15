@@ -7,7 +7,7 @@ const coreURL = new URL("../../web/prompt-library.js", import.meta.url);
 const indexURL = new URL("../../web/index.html", import.meta.url);
 const context = vm.createContext({ console });
 vm.runInContext(readFileSync(coreURL, "utf8"), context);
-const core = vm.runInContext("colliePromptLibrary", context);
+const core = vm.runInContext("duomuPromptLibrary", context);
 const esc = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function bootStore({ get, post } = {}) {

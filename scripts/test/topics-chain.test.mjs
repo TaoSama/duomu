@@ -13,8 +13,8 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 const pureCtx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "topics.js", "threads.js"]) vm.runInNewContext(readWeb(file), pureCtx);
-const T = pureCtx.window.collieTopics;
-const Threads = pureCtx.window.collieThreads;
+const T = pureCtx.window.duomuTopics;
+const Threads = pureCtx.window.duomuThreads;
 
 test("effectiveTopics fills untagged option picks and ancestors without crossing explicit topics", () => {
   const e1 = { id: "e1", role: "collie", text: "原问题" };
@@ -44,10 +44,10 @@ test("effectiveTopics fills untagged option picks and ancestors without crossing
 
 test("chatQuoteEntryIDs and effectiveTopics inherit topic for untagged chat fragment quotes", () => {
   const quoteText = [
-    "[引用 1] 聊天消息 e37946 · Collie · 17:47",
+    "[引用 1] 聊天消息 e37946 · Duomu · 17:47",
     "> 合规策略（入网检测）｜状态、服务端技术评审",
     "",
-    "[引用 2] 聊天消息 e37946 · Collie · 17:47",
+    "[引用 2] 聊天消息 e37946 · Duomu · 17:47",
     "> 条件任务 / 自动任务",
     "> ",
     "",
@@ -55,7 +55,7 @@ test("chatQuoteEntryIDs and effectiveTopics inherit topic for untagged chat frag
   ].join("\n");
   assert.deepEqual([...T.chatQuoteEntryIDs(quoteText)], ["e37946"]);
 
-  const mixedFileChat = "[引用 1] devbox:~/notes.md · 第 1–2 行 · 版本 3f9a1c2（17:47 读取）\n> 文本\n意见：改一下\n\n[引用 2] 聊天消息 e37946 · Collie · 17:47\n> 片段\n\n整体意见";
+  const mixedFileChat = "[引用 1] devbox:~/notes.md · 第 1–2 行 · 版本 3f9a1c2（17:47 读取）\n> 文本\n意见：改一下\n\n[引用 2] 聊天消息 e37946 · Duomu · 17:47\n> 片段\n\n整体意见";
   assert.deepEqual([...T.chatQuoteEntryIDs(mixedFileChat)], ["e37946"]);
   // The stable machine id field does not break the leading quote-block walk.
   const provenFileChat = mixedFileChat.replace("3f9a1c2（", "3f9a1c2 · 机器 devbox（");
@@ -65,7 +65,7 @@ test("chatQuoteEntryIDs and effectiveTopics inherit topic for untagged chat frag
   assert.deepEqual([...T.chatQuoteEntryIDs(crossHubFileChat)], ["e37946"]);
   const remoteLocalFileChat = mixedFileChat.replace("3f9a1c2（", "3f9a1c2 · 机器 !hub-a（");
   assert.deepEqual([...T.chatQuoteEntryIDs(remoteLocalFileChat)], ["e37946"]);
-  assert.deepEqual([...T.chatQuoteEntryIDs("正文里提到\n[引用 1] 聊天消息 e37946 · Collie · 17:47\n> 非首部引用")], []);
+  assert.deepEqual([...T.chatQuoteEntryIDs("正文里提到\n[引用 1] 聊天消息 e37946 · Duomu · 17:47\n> 非首部引用")], []);
 
   const root = { id: "e37946", role: "collie", text: "巡检提案", topic: "六方分工表巡检" };
   const other = { id: "e37950", role: "collie", text: "别的话题", topic: "别的话题" };
@@ -73,7 +73,7 @@ test("chatQuoteEntryIDs and effectiveTopics inherit topic for untagged chat frag
   const followUp = { id: "e38002", role: "collie", text: "收到", re: { entry: "e38001" } };
   const conflictUser = {
     id: "e38003", role: "user",
-    text: "[引用 1] 聊天消息 e37946 · Collie · 17:47\n> A\n\n[引用 2] 聊天消息 e37950 · Collie · 17:48\n> B\n\n对比",
+    text: "[引用 1] 聊天消息 e37946 · Duomu · 17:47\n> A\n\n[引用 2] 聊天消息 e37950 · Duomu · 17:48\n> B\n\n对比",
   };
   const eff = T.effectiveTopics([root, other, legacyUser, followUp, conflictUser]);
   assert.equal(eff.get(legacyUser), "六方分工表巡检", "untagged historical chat fragment quote inherits source entry topic");
@@ -106,13 +106,13 @@ test("sendSuper preserves topic from draft.reply.topic even for historical entri
   };
   let exportsObj;
   const ctx = vm.createContext({
-    window: { collieTopics: T },
-    collieTopics: T,
+    window: { duomuTopics: T },
+    duomuTopics: T,
     crypto: { getRandomValues: (a) => a.fill(2) },
     AbortSignal: { timeout: () => undefined },
     Date,
     document: { addEventListener() {}, querySelector: () => null },
-    collieApp: { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } },
+    duomuApp: { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } },
   });
   vm.runInContext(readWeb("app-main-chat-composer.js"), ctx);
 
@@ -122,7 +122,7 @@ test("sendSuper preserves topic from draft.reply.topic even for historical entri
   // Historical entry e0 is NOT in chatEntries(); re.topic from Topic Reader keeps optimistic bubble visible,
   // and server ACK topic is also preserved on mine.
   pendingSays.length = 0;
-  await exportsObj.sendSuper("追问历史消息", { entry: "e0", who: "Collie", text: "历史原问", topic: "开关方案" });
+  await exportsObj.sendSuper("追问历史消息", { entry: "e0", who: "Duomu", text: "历史原问", topic: "开关方案" });
   assert.equal(pendingSays[0].topic, "开关方案", "optimistic entry uses re.topic when e0 is outside chatEntries");
   assert.equal(pendingSays[0].id, "e3");
 });
@@ -132,8 +132,8 @@ test("topic reader CSS exposes .re-btn only for .is-topic and reveals .msg-acts 
   const msgCss = readWeb("app-messages.css");
   assert.match(readerCss, /#run-view:not\(\.is-topic\)\s+\.re-btn\s*\{\s*display:\s*none;/);
   assert.doesNotMatch(readerCss, /#run-view\s+\.re-btn\s*\{\s*display:\s*none;/);
-  assert.match(msgCss, /:is\(#v-collie,\s*#run-view\)\s+\.say:is\(:hover,\s*:focus-within\)\s+\.msg-acts/);
-  assert.match(msgCss, /:is\(#v-collie,\s*#run-view\)\s+\.mine:is\(:hover,\s*:focus-within\)\s+\.msg-acts/);
+  assert.match(msgCss, /:is\(#v-duomu,\s*#run-view\)\s+\.say:is\(:hover,\s*:focus-within\)\s+\.msg-acts/);
+  assert.match(msgCss, /:is\(#v-duomu,\s*#run-view\)\s+\.mine:is\(:hover,\s*:focus-within\)\s+\.msg-acts/);
 });
 
 test("topic reader quote button persists topic across close, dismisses on narrow screen, and keeps optimistic bubble visible", async () => {
@@ -187,23 +187,23 @@ test("topic reader quote button persists topic across close, dismisses on narrow
     addEventListener() {}
   }
 
-  const body = new El("body"), app = new El("div"), vCollie = new El("section"), viewer = new El("div");
+  const body = new El("body"), app = new El("div"), vDuomu = new El("section"), viewer = new El("div");
   const thread = new El("div"), composer = new El("form"), pendingWrap = new El("div"), superInput = new El("textarea");
   const reDraft = new El("div"), paneReDraft = new El("div"), xReDraft = new El("div"), runReDraft = new El("div");
   const receiptDialog = new El("dialog"), receiptBanner = new El("div");
   const runView = new El("aside"), runThread = new El("div"), runBody = new El("div"), runTitle = new El("div"), runComposer = new El("form"), runInput = new El("textarea"), taskPanel = new El("div");
-  app.id = "app"; vCollie.id = "v-collie"; thread.id = "super-thread"; pendingWrap.id = "pending-wrap";
+  app.id = "app"; vDuomu.id = "v-duomu"; thread.id = "super-thread"; pendingWrap.id = "pending-wrap";
   composer.id = "super-composer"; runView.id = "run-view"; runView.hidden = true; runThread.id = "run-thread"; taskPanel.hidden = true;
   const draftState = { reply: null }, runDraftState = { reply: null };
   composer._selectDraft = () => draftState;
   composer._saveDraft = () => {};
   runComposer._selectDraft = () => runDraftState;
   runComposer._saveDraft = () => {};
-  viewer.append(thread); composer.append(pendingWrap); vCollie.append(viewer, composer);
-  body.append(app, vCollie, runView, taskPanel);
+  viewer.append(thread); composer.append(pendingWrap); vDuomu.append(viewer, composer);
+  body.append(app, vDuomu, runView, taskPanel);
 
   const ids = {
-    "#app": app, "#v-collie": vCollie, "#super-thread": thread, "#pending-wrap": pendingWrap,
+    "#app": app, "#v-duomu": vDuomu, "#super-thread": thread, "#pending-wrap": pendingWrap,
     "#super-composer": composer, "#super-input": superInput, "#re-draft": reDraft,
     "#pane-re-draft": paneReDraft, "#x-re-draft": xReDraft, "#run-re-draft": runReDraft,
     "#receipt-dialog": receiptDialog, "#receipt-banner": receiptBanner,
@@ -211,15 +211,15 @@ test("topic reader quote button persists topic across close, dismisses on narrow
   };
   const allEntries = [
     { id: "e1", role: "collie", text: "选哪项？", options: ["方案A", "方案B"], topic: "开关方案", at: "2026-12-08T01:00:00Z" },
-    { id: "e2", role: "user", text: "方案B", re: { entry: "e1", who: "Collie", text: "选哪项？" }, topic: "开关方案", at: "2026-12-08T01:01:00Z" },
+    { id: "e2", role: "user", text: "方案B", re: { entry: "e1", who: "Duomu", text: "选哪项？" }, topic: "开关方案", at: "2026-12-08T01:01:00Z" },
     { id: "e3", role: "event", text: "派出 worker-1", tone: "spawn", topic: "开关方案", at: "2026-12-08T01:02:00Z" },
     { id: "e4", role: "collie", text: "收到，已派工", re: { entry: "e2", who: "你", text: "方案B" }, topic: "开关方案", at: "2026-12-08T01:03:00Z" },
     { id: "e5", role: "collie", text: "另一个话题", topic: "别的话题", at: "2026-12-08T01:05:00Z" },
   ];
   const topicApiEntries = [
     { id: "e0", role: "collie", text: "历史原问", at: "2026-12-07T23:00:00Z" },
-    { id: "e1", role: "collie", text: "选哪项？", re: { entry: "e0", who: "Collie", text: "历史原问" }, topic: "开关方案", at: "2026-12-08T01:00:00Z" },
-    { id: "e2", role: "user", text: "方案B", re: { entry: "e1", who: "Collie", text: "选哪项？" }, topic: "开关方案", at: "2026-12-08T01:01:00Z" },
+    { id: "e1", role: "collie", text: "选哪项？", re: { entry: "e0", who: "Duomu", text: "历史原问" }, topic: "开关方案", at: "2026-12-08T01:00:00Z" },
+    { id: "e2", role: "user", text: "方案B", re: { entry: "e1", who: "Duomu", text: "选哪项？" }, topic: "开关方案", at: "2026-12-08T01:01:00Z" },
     { id: "e3", role: "event", text: "派出 worker-1", tone: "spawn", topic: "开关方案", at: "2026-12-08T01:02:00Z" },
     { id: "e4", role: "collie", text: "收到，已派工", re: { entry: "e2", who: "你", text: "方案B" }, topic: "开关方案", at: "2026-12-08T01:03:00Z" },
   ];
@@ -304,10 +304,10 @@ test("topic reader quote button persists topic across close, dismisses on narrow
     },
   };
   const win = {
-    collieTopics: T,
-    collieIcons: pureCtx.window.collieIcons,
-    collieRichText: { replaceThread(el, html) { el.innerHTML = html; } },
-    collieApp: { register(fn) { mods.push(fn); } },
+    duomuTopics: T,
+    duomuIcons: pureCtx.window.duomuIcons,
+    duomuRichText: { replaceThread(el, html) { el.innerHTML = html; } },
+    duomuApp: { register(fn) { mods.push(fn); } },
     document: doc,
     matchMedia: () => ({ get matches() { return narrow; }, addEventListener() {} }),
     history: { state: {}, replaceState(s) { this.state = s; }, back() {} },
@@ -353,7 +353,7 @@ test("topic reader quote button persists topic across close, dismisses on narrow
   assert.equal(runView.classList.contains("is-topic"), true);
   assert.equal(shared.topicReaderName, "开关方案");
   assert.equal(shared.topicReaderEntries.length, 5);
-  assert.equal(talkCalls.every((c) => c.selectable), true, "user and Collie messages both render selectable quote buttons");
+  assert.equal(talkCalls.every((c) => c.selectable), true, "user and Duomu messages both render selectable quote buttons");
   assert.doesNotMatch(runThread.innerHTML, /data-id="e2"><a class="re"/, "adjacent e2 suppresses redundant quote of e1");
   assert.match(runThread.innerHTML, /data-id="e4"><a class="re" href="#" data-goto="e2">/, "non-adjacent e4 links back to e2");
 
@@ -388,7 +388,7 @@ test("topic reader quote button persists topic across close, dismisses on narrow
 
   // Simulate SSE confirmation frame removing pendingSays entry and inserting Hub-persisted e99.
   shared.pendingSays.length = 0;
-  allEntries.push({ id: "e99", client_id: "cid-1", role: "user", text: "追问历史", re: { entry: "e0", who: "Collie", text: "历史原问" }, topic: "开关方案", at: "2026-12-08T01:06:00Z" });
+  allEntries.push({ id: "e99", client_id: "cid-1", role: "user", text: "追问历史", re: { entry: "e0", who: "Duomu", text: "历史原问" }, topic: "开关方案", at: "2026-12-08T01:06:00Z" });
   shared.renderSuper();
   assert.deepEqual(visibleIds(), ["e1", "e2", "e3", "e4", "e99"], "confirmed server entry stays visible under single-topic filter after replacing optimistic bubble");
   assert.match(runThread.innerHTML, /data-id="e99"/, "topic reader replaces optimistic bubble with confirmed entry");

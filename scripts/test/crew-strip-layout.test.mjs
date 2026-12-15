@@ -112,22 +112,22 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
   await page.locator("#crew .chip").first().waitFor();
 
   const initialBox = await page.locator(".crew-strip").boundingBox();
-  const initialViewerTop = (await page.locator("#v-collie > .viewer").boundingBox()).y;
+  const initialViewerTop = (await page.locator("#v-duomu > .viewer").boundingBox()).y;
   assert.ok(initialBox && initialBox.height >= 40, "crew strip must be visible on 390px mobile");
 
   // Focusing the main composer textarea must not hide .crew-strip or jump .viewer
   await page.locator("#super-input").focus();
   const focusBox = await page.locator(".crew-strip").boundingBox();
-  const focusViewerTop = (await page.locator("#v-collie > .viewer").boundingBox()).y;
+  const focusViewerTop = (await page.locator("#v-duomu > .viewer").boundingBox()).y;
   assert.equal(Math.round(focusBox.height), Math.round(initialBox.height));
   assert.equal(Math.round(focusViewerTop), Math.round(initialViewerTop));
   await page.locator("#super-input").blur();
 
-  // Focusing a quote note (.qd-note) inside #v-collie must not hide .crew-strip either
+  // Focusing a quote note (.qd-note) inside #v-duomu must not hide .crew-strip either
   const qdHeight = await page.evaluate(() => {
     const note = document.createElement("textarea");
     note.className = "qd-note";
-    document.querySelector("#v-collie").appendChild(note);
+    document.querySelector("#v-duomu").appendChild(note);
     note.focus();
     const h = Math.round(document.querySelector(".crew-strip").getBoundingClientRect().height);
     note.remove();
@@ -150,11 +150,11 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
 
   // Single-line menu fit check in both zh and en at 390px
   for (const [lang, expected] of [["zh", "顶部显示派出的 Agent"], ["en", "Show spawned agents at the top"]]) {
-    await page.evaluate((l) => window.CollieI18n.setLang(l), lang);
-    await page.locator('[data-menu="collie-menu"]').click();
-    await page.locator("#collie-menu").waitFor({ state: "visible" });
+    await page.evaluate((l) => window.DuomuI18n.setLang(l), lang);
+    await page.locator('[data-menu="duomu-menu"]').click();
+    await page.locator("#duomu-menu").waitFor({ state: "visible" });
     const m = await page.evaluate(() => {
-      const menu = document.querySelector("#collie-menu");
+      const menu = document.querySelector("#duomu-menu");
       const btn = menu.querySelector('[data-act="crew-strip"]');
       const label = btn.querySelector("span");
       const mr = menu.getBoundingClientRect();
@@ -175,7 +175,7 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
     assert.ok(m.menuLeft >= 0 && m.menuRight <= 390, `${lang} menu must fit inside 390px (${m.menuLeft}..${m.menuRight})`);
     assert.equal(m.labelOverflow, false, `${lang} label must not truncate`);
     assert.ok(m.labelHeight <= 28, `${lang} label must stay single-line (got ${m.labelHeight}px)`);
-    await page.locator('[data-menu="collie-menu"]').click();
+    await page.locator('[data-menu="duomu-menu"]').click();
   }
 
   // Explicitly push identical SSE state/super events and verify zero #crew rebuilds,
@@ -256,14 +256,14 @@ test("mobile 390px: crew strip stays visible on input focus and 390x460 short he
   await page2.locator("#crew .chip").first().waitFor();
 
   // Toggle off on tab 1 -> menu closes, strip hides, mobile key saved, desktop key untouched, tab 2 syncs
-  await page.locator('[data-menu="collie-menu"]').click();
-  await page.locator('#collie-menu [data-act="crew-strip"]').click();
-  assert.equal(await page.locator("#collie-menu").isHidden(), true);
+  await page.locator('[data-menu="duomu-menu"]').click();
+  await page.locator('#duomu-menu [data-act="crew-strip"]').click();
+  assert.equal(await page.locator("#duomu-menu").isHidden(), true);
   assert.equal(await page.locator(".crew-strip").isHidden(), true);
   assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.mobile")), "false");
   assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.desktop")), null);
   await page2.locator(".crew-strip").waitFor({ state: "hidden" });
-  assert.equal(await page2.locator('#collie-menu [data-act="crew-strip"]').getAttribute("aria-checked"), "false");
+  assert.equal(await page2.locator('#duomu-menu [data-act="crew-strip"]').getAttribute("aria-checked"), "false");
 
   // Reloading keeps strip hidden immediately before paint
   await page.reload();
@@ -297,12 +297,12 @@ test("desktop 1280px and narrow 175%-zoom viewport read only desktop key and upd
   // Narrow viewport simulating 175% desktop zoom (731x457) must still use desktop key
   await page.setViewportSize({ width: 731, height: 457 });
   assert.equal(await page.locator(".crew-strip").isVisible(), true, "narrow desktop window must not switch to mobile key");
-  await page.locator('[data-menu="collie-menu"]').click();
-  await page.locator('#collie-menu [data-act="crew-strip"]').click();
+  await page.locator('[data-menu="duomu-menu"]').click();
+  await page.locator('#duomu-menu [data-act="crew-strip"]').click();
   assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.desktop")), "false");
   assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.mobile")), "false");
-  await page.locator('[data-menu="collie-menu"]').click();
-  await page.locator('#collie-menu [data-act="crew-strip"]').click();
+  await page.locator('[data-menu="duomu-menu"]').click();
+  await page.locator('#duomu-menu [data-act="crew-strip"]').click();
   assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.desktop")), "true");
   assert.equal(await page.evaluate(() => localStorage.getItem("collie.crewStrip.mobile")), "false");
 
@@ -310,25 +310,25 @@ test("desktop 1280px and narrow 175%-zoom viewport read only desktop key and upd
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.locator("#task-btn").click();
   await page.locator("#task-panel [data-task-control=pin]").click();
-  await page.locator("#v-collie[data-task-docked]").waitFor();
+  await page.locator("#v-duomu[data-task-docked]").waitFor();
 
   const dockBefore = await page.evaluate(() => ({
-    top: parseFloat(getComputedStyle(document.querySelector("#v-collie")).getPropertyValue("--task-dock-top")),
-    height: parseFloat(getComputedStyle(document.querySelector("#v-collie")).getPropertyValue("--task-panel-height")),
+    top: parseFloat(getComputedStyle(document.querySelector("#v-duomu")).getPropertyValue("--task-dock-top")),
+    height: parseFloat(getComputedStyle(document.querySelector("#v-duomu")).getPropertyValue("--task-panel-height")),
     stripHeight: Math.round(document.querySelector(".crew-strip").getBoundingClientRect().height),
   }));
   assert.ok(dockBefore.stripHeight >= 40);
 
-  await page.locator('[data-menu="collie-menu"]').click();
-  await page.locator('#collie-menu [data-act="crew-strip"]').click();
+  await page.locator('[data-menu="duomu-menu"]').click();
+  await page.locator('#duomu-menu [data-act="crew-strip"]').click();
   await page.waitForFunction((prevTop) => {
-    const nextTop = parseFloat(getComputedStyle(document.querySelector("#v-collie")).getPropertyValue("--task-dock-top"));
+    const nextTop = parseFloat(getComputedStyle(document.querySelector("#v-duomu")).getPropertyValue("--task-dock-top"));
     return nextTop < prevTop - 30;
   }, dockBefore.top);
 
   const dockAfter = await page.evaluate(() => ({
-    top: parseFloat(getComputedStyle(document.querySelector("#v-collie")).getPropertyValue("--task-dock-top")),
-    height: parseFloat(getComputedStyle(document.querySelector("#v-collie")).getPropertyValue("--task-panel-height")),
+    top: parseFloat(getComputedStyle(document.querySelector("#v-duomu")).getPropertyValue("--task-dock-top")),
+    height: parseFloat(getComputedStyle(document.querySelector("#v-duomu")).getPropertyValue("--task-panel-height")),
   }));
   assert.ok(Math.abs((dockBefore.top - dockAfter.top) - dockBefore.stripHeight) <= 2,
     `dock top should shift up by strip height (${dockBefore.top} -> ${dockAfter.top}, strip=${dockBefore.stripHeight})`);

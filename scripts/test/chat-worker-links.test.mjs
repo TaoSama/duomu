@@ -19,7 +19,7 @@ function fixture(workers, hist) {
   };
   const context = vm.createContext({
     window: {}, setInterval() {}, addEventListener() {}, document: { addEventListener() {} }, MutationObserver: class { observe() {} },
-    collieApp: { register(fn) {
+    duomuApp: { register(fn) {
       const module = fn(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(module.next().value));
       module.next();
@@ -28,8 +28,8 @@ function fixture(workers, hist) {
   for (const name of ["markdown.js", "rich-content.js"]) {
     vm.runInContext(readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"), context);
   }
-  shared.esc = context.window.collieMarkdown.esc;
-  shared.md = context.window.collieMarkdown.createRenderer({});
+  shared.esc = context.window.duomuMarkdown.esc;
+  shared.md = context.window.duomuMarkdown.createRenderer({});
   vm.runInContext(files.find(({ name }) => name === "app-memory-events-timers.js").source, context);
   vm.runInContext(files.find(({ name }) => name === "app-file-feedback-message-actions.js").source, context);
   const resolve = shared.chatWorkerLinks();

@@ -6,7 +6,7 @@
  * app-lark-artifact-core.js; installs xmlToSafeHTML on that namespace. */
 (() => {
   "use strict";
-  const C = globalThis.collieLarkCore;
+  const C = globalThis.duomuLarkCore;
   if (!C) return;
   const { esc, parseXMLTree, safeHref } = C;
 
@@ -78,7 +78,7 @@
       const kind = String(attrs["file-type"] || "").toLowerCase();
       const id = attrs["doc-id"] || attrs.token || "";
       const title = attrs.title || ctx.t("larkReader.untitled", "飞书内容");
-      const icon = globalThis.collieLarkDocIcons?.svg(kind) || "";
+      const icon = globalThis.duomuLarkDocIcons?.svg(kind) || "";
       const href = DOC_KINDS.has(kind) && MEDIA_TOKEN.test(id) && ctx.host ? safeHref(`https://${ctx.host}/${kind}/${id}`) : "";
       const inner = `${icon}<span>${esc(title)}</span>`;
       return href ? `<a class="lk-mention-doc" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`

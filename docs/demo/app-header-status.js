@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get hdrStatus() { return hdrStatus; },
@@ -215,7 +215,7 @@ collieApp.register(function* (shared) {
     return "";
   }
   function renderHeaderStatus({ anchorSelector = "" } = {}) {
-    if (!window.collieHeaderStatus) return;
+    if (!window.duomuHeaderStatus) return;
     const opts = {
       openId: hdrStatus.openId,
       pinnedId: hdrStatus.pinnedId,
@@ -230,10 +230,10 @@ collieApp.register(function* (shared) {
     (0, shared.$$)("[data-hdr-slots]").forEach((el) => {
       const inactive = !!el.closest("[hidden]");
       const viewOpts = inactive ? { ...opts, openId: "", pinnedId: "", anchorSelector: "" } : opts;
-      if (typeof window.collieHeaderStatus.patch === "function") {
-        window.collieHeaderStatus.patch(el, hdrStatus.slots, viewOpts);
+      if (typeof window.duomuHeaderStatus.patch === "function") {
+        window.duomuHeaderStatus.patch(el, hdrStatus.slots, viewOpts);
       } else {
-        const html = window.collieHeaderStatus.render(hdrStatus.slots, viewOpts);
+        const html = window.duomuHeaderStatus.render(hdrStatus.slots, viewOpts);
         if (el._html !== html) el.innerHTML = el._html = html;
         el.hidden = !html;
       }
@@ -303,7 +303,7 @@ collieApp.register(function* (shared) {
         return shared.hsCache.expireUsageSlot(s, err?.message);
       });
       scheduleUsageCacheExpiry(now);
-      if (fresh && !silent) (0, shared.toast)(err?.message || (globalThis.CollieI18n?.t("common.refreshFailed") ?? "刷新失败"), "attn");
+      if (fresh && !silent) (0, shared.toast)(err?.message || (globalThis.DuomuI18n?.t("common.refreshFailed") ?? "刷新失败"), "attn");
     }).finally(() => {
       if (seq !== hdrStatus.seq || shared.hsCache.readAuthGen(shared.store) !== reqAuthGen) return;
       hdrStatus.loading = false;
@@ -328,7 +328,7 @@ collieApp.register(function* (shared) {
         body: { action, args },
       });
     } catch (err) {
-      (0, shared.toast)(err?.message || (globalThis.CollieI18n?.t("common.actionFailed") ?? "操作失败"), "attn");
+      (0, shared.toast)(err?.message || (globalThis.DuomuI18n?.t("common.actionFailed") ?? "操作失败"), "attn");
     } finally {
       hdrStatus.acting = false;
     }
@@ -519,5 +519,5 @@ collieApp.register(function* (shared) {
     if (document.visibilityState === "visible") maybeRefreshHeaderStatus();
   }, HDR_STATUS_EVERY_MS);
 
-  // Quick-reply buttons under a Collie message still waiting on you.
+  // Quick-reply buttons under a Duomu message still waiting on you.
 });

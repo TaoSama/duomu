@@ -63,7 +63,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await page.locator("#crew .chip").filter({ hasText: "运行出错" }).locator(".dot.error").waitFor();
         await page.evaluate(() => document.fonts.ready);
         await capture("status");
-        if (mobile) await page.locator("#v-collie .back").click();
+        if (mobile) await page.locator("#v-duomu .back").click();
         const statusRow = (status, label) => page.locator(".side .item").filter({ hasText: label }).locator(".dot." + status);
         await statusRow("working", "修复订单分页").waitFor();
         await statusRow("error", "运行出错").waitFor();
@@ -71,7 +71,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         if (mobile) await statusRow("working", "修复订单分页").scrollIntoViewIfNeeded();
         await capture("sidebar");
         if (mobile) {
-          await page.locator("#nav-collie").click();
+          await page.locator("#nav-duomu").click();
         }
         const input = page.locator("#super-search-input");
         const open = async () => {
@@ -90,7 +90,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await open();
         await input.focus();
         await recent.waitFor();
-        await page.evaluate(() => window.__collieHideSearchPanel());
+        await page.evaluate(() => window.__duomuHideSearchPanel());
         await input.evaluate((el) => {
           el.value = "订单分";
           el.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
@@ -193,7 +193,7 @@ async function verifySearchRestarts(page) {
   });
   const input = page.locator("#super-search-input");
   const panel = page.locator("#super-search-panel");
-  const outside = page.locator("#v-collie .d-name");
+  const outside = page.locator("#v-duomu .d-name");
   const ended = panel.getByRole("option").filter({ hasText: "任务 · 已结束" });
   const calls = (q) => page.evaluate((q) => window.searchAttempts[q], q);
 

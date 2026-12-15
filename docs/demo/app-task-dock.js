@@ -1,11 +1,11 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield { get taskDock() { return taskDock; } };
 
   const DEFAULT_WIDTH = 314, MIN_WIDTH = 280, MAX_WIDTH = 480, TWO_COLUMNS = 400;
   const INSET = 12, MIN_CHAT = 560, KEY_STEP = 16, WIDTH_KEY = "taskDockWidth", PIN_KEY = "taskDockPinned";
   const { $, ico, store, narrow, narrowMQ } = shared;
-  const app = $("#app"), view = $("#v-collie"), chat = $("#v-collie > .chatbg");
+  const app = $("#app"), view = $("#v-duomu"), chat = $("#v-duomu > .chatbg");
   const panel = $("#task-panel"), opener = $("#task-btn");
   const composer = $("#super-composer"), inputBox = $(".cbox", composer);
   const handle = $("#task-dock-handle"), restore = $("#task-dock-restore");
@@ -15,15 +15,15 @@ collieApp.register(function* (shared) {
   let pinned = false, collapsed = false, drag = null;
   let available = 0, width = DEFAULT_WIDTH;
   const pinHintHTML = '<p class="tp-pin-hint" id="tp-pin-hint" role="status" hidden></p>';
-  const syncRestore = () => { restore.innerHTML = ico("pin") + (globalThis.CollieI18n?.t("collie.tasksLabel") ?? "任务"); };
+  const syncRestore = () => { restore.innerHTML = ico("pin") + (globalThis.DuomuI18n?.t("collie.tasksLabel") ?? "任务"); };
   syncRestore();
-  globalThis.CollieI18n?.onChange?.(syncRestore);
+  globalThis.DuomuI18n?.onChange?.(syncRestore);
 
-  const pinMarkup = () => `<button type="button" class="btn small tp-pin" data-task-control="pin">${ico("pin")}<span>${globalThis.CollieI18n?.t("task.dockPin") ?? "钉住"}</span></button>`;
+  const pinMarkup = () => `<button type="button" class="btn small tp-pin" data-task-control="pin">${ico("pin")}<span>${globalThis.DuomuI18n?.t("task.dockPin") ?? "钉住"}</span></button>`;
 
   function controlsHTML(includePin = false) {
-    const collapse = globalThis.CollieI18n?.t("task.dockCollapse") ?? "收起到右侧";
-    const closeLbl = globalThis.CollieI18n?.t("task.dockClose") ?? "关闭任务";
+    const collapse = globalThis.DuomuI18n?.t("task.dockCollapse") ?? "收起到右侧";
+    const closeLbl = globalThis.DuomuI18n?.t("task.dockClose") ?? "关闭任务";
     return `<div class="tp-controls">
       ${includePin ? pinMarkup() : ""}
       <button type="button" class="icon-btn tp-collapse" data-task-control="collapse" aria-label="${collapse}" title="${collapse}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
@@ -37,17 +37,17 @@ collieApp.register(function* (shared) {
     const canPin = available >= DEFAULT_WIDTH;
     const hint = $("#tp-pin-hint", panel);
     const narrowHint = app.classList.contains("sidebar-collapsed")
-      ? (globalThis.CollieI18n?.t("task.dockNarrowCollapsed") ?? "窗口较窄，拉宽窗口后可钉住")
-      : (globalThis.CollieI18n?.t("task.dockNarrow") ?? "窗口较窄，收起左侧列表或拉宽窗口后可钉住");
-    const unpinLbl = globalThis.CollieI18n?.t("task.dockUnpin") ?? "取消钉住";
-    const pinLbl = globalThis.CollieI18n?.t("task.dockPin") ?? "钉住";
+      ? (globalThis.DuomuI18n?.t("task.dockNarrowCollapsed") ?? "窗口较窄，拉宽窗口后可钉住")
+      : (globalThis.DuomuI18n?.t("task.dockNarrow") ?? "窗口较窄，收起左侧列表或拉宽窗口后可钉住");
+    const unpinLbl = globalThis.DuomuI18n?.t("task.dockUnpin") ?? "取消钉住";
+    const pinLbl = globalThis.DuomuI18n?.t("task.dockPin") ?? "钉住";
     button.setAttribute("aria-pressed", String(pinned));
     button.setAttribute("aria-disabled", String(!pinned && !canPin));
-    button.title = pinned ? unpinLbl : canPin ? (globalThis.CollieI18n?.t("task.dockPinTitle") ?? "将任务钉到聊天右侧") : narrowHint;
-    const label = $("span", button), pinLabel = pinned ? (globalThis.CollieI18n?.t("task.dockUnpinShort") ?? "取消") : pinLbl;
+    button.title = pinned ? unpinLbl : canPin ? (globalThis.DuomuI18n?.t("task.dockPinTitle") ?? "将任务钉到聊天右侧") : narrowHint;
+    const label = $("span", button), pinLabel = pinned ? (globalThis.DuomuI18n?.t("task.dockUnpinShort") ?? "取消") : pinLbl;
     button.setAttribute("aria-label", pinned ? unpinLbl : pinLbl);
     if (label.textContent !== pinLabel) label.textContent = pinLabel;
-    const hintText = narrowHint + (globalThis.CollieI18n?.isEn?.() ? "." : "。");
+    const hintText = narrowHint + (globalThis.DuomuI18n?.isEn?.() ? "." : "。");
     if (hint.textContent !== hintText) hint.textContent = hintText;
     if (pinned || canPin || narrow()) {
       hint.hidden = true;
@@ -87,7 +87,7 @@ collieApp.register(function* (shared) {
       view.style.setProperty("--task-dock-reserve", (width + INSET * 2) + "px");
       handle.setAttribute("aria-valuemax", available);
       handle.setAttribute("aria-valuenow", width);
-      handle.setAttribute("aria-valuetext", globalThis.CollieI18n?.t("task.dockPx", { n: width }) ?? (width + " 像素"));
+      handle.setAttribute("aria-valuetext", globalThis.DuomuI18n?.t("task.dockPx", { n: width }) ?? (width + " 像素"));
     }
     if (open) {
       const bottom = (pinned ? inputBox : composer).getBoundingClientRect().top - INSET;
@@ -199,7 +199,7 @@ collieApp.register(function* (shared) {
     const rootStyle = globalThis.document?.documentElement?.style;
     const headRect = head?.getBoundingClientRect?.();
     if (headRect && headRect.height > 0) {
-      rootStyle?.setProperty?.("--collie-head-h", Math.ceil(headRect.height) + "px");
+      rootStyle?.setProperty?.("--duomu-head-h", Math.ceil(headRect.height) + "px");
       const chatTop = chat?.getBoundingClientRect?.().top || 0;
       const topLimit = Math.max(headRect.bottom || 0, chatTop);
       const ptxBar = $("#ptx-bar"), pendingWrap = $("#pending-wrap");

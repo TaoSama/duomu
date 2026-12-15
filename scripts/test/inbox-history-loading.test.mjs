@@ -28,14 +28,14 @@ function fixture() {
       setTimer(() => controller.abort(new DOMException("Timed out", "TimeoutError")));
       return controller.signal;
     } },
-    collieApp: { register(module) {
+    duomuApp: { register(module) {
       const bindings = module(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(bindings.next().value));
       bindings.next();
     } },
   });
   vm.runInContext(readFileSync(new URL("../../web/inbox-history.js", import.meta.url), "utf8"), context);
-  context.collieInboxHistory = context.window.collieInboxHistory;
+  context.duomuInboxHistory = context.window.duomuInboxHistory;
   for (const { name, source } of readAppFiles()) {
     if (name === "app-inbox-history.js" || name === "app-main-chat-pagination.js") vm.runInContext(source, context);
   }
@@ -152,9 +152,9 @@ test("history completion updates the busy row while a card is focused", () => {
     inboxDetailOpts: () => ({ older }),
   };
   const context = vm.createContext({
-    window: { collieIcons: {} },
+    window: { duomuIcons: {} },
     document: { activeElement: { closest: (selector) => selector === ".im-card" }, addEventListener() {} },
-    collieApp: { register(module) {
+    duomuApp: { register(module) {
       const bindings = module(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(bindings.next().value));
       bindings.next();
@@ -163,7 +163,7 @@ test("history completion updates the busy row while a card is focused", () => {
   vm.runInContext(readFileSync(new URL("../../web/ext-conv.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../../web/ext-inbox.js", import.meta.url), "utf8"), context);
   vm.runInContext(readFileSync(new URL("../../web/ext.js", import.meta.url), "utf8"), context);
-  context.collieExt = context.window.collieExt;
+  context.duomuExt = context.window.duomuExt;
   vm.runInContext(readAppFiles().find(({ name }) => name === "app-automation-views.js").source, context);
   shared.drawAuto({}, null, true, false, true);
   assert.match(row.outerHTML, /重试加载更早消息/);

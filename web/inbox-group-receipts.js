@@ -1,7 +1,7 @@
 // The reading status of one outgoing group message.
 (() => {
-  const { svg: ico } = window.collieIcons;
-  const tx = (k, zh, vars) => globalThis.CollieI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const { svg: ico } = window.duomuIcons;
+  const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const avatarColors = ["#0f766e", "#7957a8", "#26769a", "#566f9d", "#a35872", "#a66c38"];
   const title = (read, unread) => tx("lark.receiptTitle", "已读 {read} · 未读 {unread}", { read, unread });
 
@@ -107,5 +107,5 @@
     return { open, close, interacting: () => panel.open };
   }
 
-  window.collieInboxGroupReceipts = { button, bind };
+  window.duomuInboxGroupReceipts = { button, bind };
 })();

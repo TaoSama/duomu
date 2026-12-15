@@ -68,7 +68,7 @@
     return new Promise((resolve, reject) => {
       let result;
       tx.oncomplete = () => resolve(result);
-      tx.onabort = () => reject(tx.error || new Error(globalThis.CollieI18n?.t("share.storageAborted") ?? "本机存储操作中断"));
+      tx.onabort = () => reject(tx.error || new Error(globalThis.DuomuI18n?.t("share.storageAborted") ?? "本机存储操作中断"));
       run((name) => tx.objectStore(name), (value) => { result = value; });
     });
   }
@@ -275,7 +275,7 @@
     });
   });
 
-  globalThis.collieShareStorage = {
+  globalThis.duomuShareStorage = {
     MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear,
     draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftQuotesDiffer, draftPastesDiffer, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
   };

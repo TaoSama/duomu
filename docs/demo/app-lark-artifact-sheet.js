@@ -5,7 +5,7 @@
  * row of sheet_style.filter. Pure helpers; loaded after app-lark-artifact-core.js. */
 (() => {
   "use strict";
-  const C = globalThis.collieLarkCore;
+  const C = globalThis.duomuLarkCore;
   if (!C) return;
   const { esc, colToNum, numToCol, safeHref } = C;
 

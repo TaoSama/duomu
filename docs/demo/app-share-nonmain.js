@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get nonMainShare() { return nonMainShare; },
@@ -29,8 +29,8 @@ collieApp.register(function* (shared) {
   const ICON_SHARE_CARD = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>`;
 
   const baseName = (path) => String(path || "").replace(/\/+$/, "").split("/").pop() || "";
-  const ASSISTANT_NAMES = { claude: "Collie", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
-  const assistantNameFor = (kind) => ASSISTANT_NAMES[kind] || "Collie";
+  const ASSISTANT_NAMES = { claude: "Duomu", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
+  const assistantNameFor = (kind) => ASSISTANT_NAMES[kind] || "Duomu";
   function threadTopic(threadEl) {
     if (threadEl?.id === "x-thread") {
       const cur = shared.extCur;
@@ -54,7 +54,7 @@ collieApp.register(function* (shared) {
         const h = shared.hist?.find?.((x) => "h:" + x.id === cur);
         if (h?.kind) return assistantNameFor(h.kind);
       }
-      return "Collie";
+      return "Duomu";
     }
     return assistantNameFor(shared.find?.(shared.current)?.kind);
   }
@@ -72,13 +72,13 @@ collieApp.register(function* (shared) {
       thread: null,
       topic: threadTopic(threadEl),
       assistantName: threadAssistantName(threadEl),
-      userLabel: globalThis.CollieI18n?.t("shareCard.userSelf") ?? "我",
+      userLabel: globalThis.DuomuI18n?.t("shareCard.userSelf") ?? "我",
       msgEl: msgEl || null,
     };
   }
 
   function shareActHTML(msg) {
-    const label = globalThis.CollieI18n?.t("shareCard.btnTitle") ?? "生成分享图";
+    const label = globalThis.DuomuI18n?.t("shareCard.btnTitle") ?? "生成分享图";
     return `<button type="button" class="share-card-btn" data-share-card="${virtualId(msg)}" title="${label}" aria-label="${label}">${ICON_SHARE_CARD}</button>`;
   }
 

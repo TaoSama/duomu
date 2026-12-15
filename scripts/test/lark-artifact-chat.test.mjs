@@ -9,16 +9,16 @@ function loadCore() {
   const context = vm.createContext({ URL, window: {} });
   context.globalThis = context;
   for (const name of ["icons.js", "lark-doc-icons.js", "markdown.js", "inbox-message.js"]) vm.runInContext(web(name), context);
-  context.collieIcons = context.window.collieIcons;
-  context.collieLarkDocIcons = context.window.collieLarkDocIcons;
-  context.collieInboxMessage = context.window.collieInboxMessage;
+  context.duomuIcons = context.window.duomuIcons;
+  context.duomuLarkDocIcons = context.window.duomuLarkDocIcons;
+  context.duomuInboxMessage = context.window.duomuInboxMessage;
   vm.runInContext(web("app-lark-artifact-core.js"), context);
   return context;
 }
 const zh = (key, text) => text;
 
 test("text links become one compact card per readable document, none for attached ones", () => {
-  const { collieLarkCore: C, collieLarkDocIcons: icons } = loadCore();
+  const { duomuLarkCore: C, duomuLarkDocIcons: icons } = loadCore();
   const doc = "https://team.feishu.cn/docx/Doc123?from=chat";
   const html = C.textLinkCards(["https://team.feishu.cn/docx/Att456"], [
     { url: doc, text: "team.feishu.cn/docx/Doc123?from=chat" },
@@ -43,7 +43,7 @@ test("text links become one compact card per readable document, none for attache
 });
 
 test("document identity and labels follow the hub's readable shapes", () => {
-  const { collieLarkCore: C } = loadCore();
+  const { duomuLarkCore: C } = loadCore();
   assert.deepEqual({ ...C.larkDocRef("https://X.larkoffice.com/sheets/S1?range=A1") },
     { canonical: "https://x.larkoffice.com/sheets/S1", kind: "sheet" });
   for (const raw of ["http://team.feishu.cn/docx/a", "https://team.feishu.cn/base/a", "https://team.feishu.cn/docx/a/b", "https://evil.com/docx/a"]) {
@@ -57,7 +57,7 @@ test("document identity and labels follow the hub's readable shapes", () => {
 
 // The inbox's link-card from the extension paints over the message's own card.
 test("a card takes the extension's preview: Feishu's title, type, owner and update time", () => {
-  const { collieLarkCore: C } = loadCore();
+  const { duomuLarkCore: C } = loadCore();
   const card = (title) => ({ dataset: title ? { larkTitle: title } : {}, innerHTML: "",
     getAttribute: (k) => k === "href" ? "https://team.feishu.cn/docx/D1?from=chat" : null });
   const found = { kind: "link-card", url: "https://team.feishu.cn/docx/D1?from=chat", text: "升级指南",
@@ -89,7 +89,7 @@ function loadChat({ readable = true, known = true, external = "claude:abc" } = {
     onReadableChange() {}, openLink: (p) => opened.push(p),
   };
   const context = vm.createContext({
-    collieLarkCore: core.collieLarkCore, collieLarkReader: reader, URL,
+    duomuLarkCore: core.duomuLarkCore, duomuLarkReader: reader, URL,
     document: {
       addEventListener: (type, fn) => { listeners[type] = fn; },
       querySelectorAll: () => [],
@@ -99,7 +99,7 @@ function loadChat({ readable = true, known = true, external = "claude:abc" } = {
   });
   context.globalThis = context;
   vm.runInContext(web("app-lark-artifact-chat.js"), context);
-  context.collieLarkChat.configure({ pane: () => "w1:p2", external: () => external, fetchExtensions: () => fetched.push("ext") });
+  context.duomuLarkChat.configure({ pane: () => "w1:p2", external: () => external, fetchExtensions: () => fetched.push("ext") });
   // surface: the thread container id; entry: the message's data-id.
   const anchor = (href, { surface = "super-thread", entry = "e7", data = {}, text = href, card = false } = {}) => {
     const msg = {
@@ -122,7 +122,7 @@ function loadChat({ readable = true, known = true, external = "claude:abc" } = {
   return { anchor, click, opened, fetched };
 }
 
-test("chat Feishu links open the reader for Collie entries and agent sessions", () => {
+test("chat Feishu links open the reader for Duomu entries and agent sessions", () => {
   const { anchor, click, opened } = loadChat();
   const doc = "https://team.feishu.cn/docx/Doc123?from=chat";
   assert.equal(click(anchor(doc, { card: true, text: "升级指南 飞书文档", data: { larkUrl: doc, larkTitle: "升级指南" } })), true);
@@ -160,11 +160,11 @@ test("without larkx confirmed on, chat Feishu links stay plain links", () => {
 
 test("the reader opens a chat link on behalf of its entry or session", async () => {
   const core = loadCore();
-  const context = vm.createContext({ collieLarkCore: core.collieLarkCore, AbortController, setTimeout, clearTimeout });
+  const context = vm.createContext({ duomuLarkCore: core.duomuLarkCore, AbortController, setTimeout, clearTimeout });
   context.globalThis = context;
   vm.runInContext(web("app-lark-artifact-store.js"), context);
   const bodies = [];
-  const store = context.collieLarkCore.createStore({ request: async (body) => { bodies.push(body); return { content: "<p>x</p>", format: "xml", title: "" }; } });
+  const store = context.duomuLarkCore.createStore({ request: async (body) => { bodies.push(body); return { content: "<p>x</p>", format: "xml", title: "" }; } });
   await store.openLink({ entry: "e7", url: "https://team.feishu.cn/docx/D1", title: "升级指南", kind: "docx" });
   await store.openLink({ session: "pane:w1:p2", url: "https://team.feishu.cn/docx/D1", kind: "docx" });
   assert.deepEqual(JSON.parse(JSON.stringify(bodies)), [
@@ -176,7 +176,7 @@ test("the reader opens a chat link on behalf of its entry or session", async () 
   assert.equal(tabs[0].title, "升级指南", "an untitled document keeps the attachment title");
 });
 
-// A Collie reply in the main chat holding the given link cards.
+// A Duomu reply in the main chat holding the given link cards.
 function chatSurface(cards) {
   const select = (sel) => sel.startsWith("a.reply-file-lark")
     ? cards.filter((a) => !sel.includes(":not([data-lk-preview])") || !a.dataset.lkPreview)
@@ -195,16 +195,16 @@ const linkCard = (url, data = {}) => ({ dataset: { larkUrl: url, ...data }, inne
 function loadChatWithCards(surface, cards, retryLater = () => 0) {
   const core = loadCore();
   const context = vm.createContext({
-    collieLarkCore: core.collieLarkCore, URL, console: { warn() {} }, setTimeout: retryLater,
-    collieLarkReader: { readable: () => true, extensionKnown: () => true, onReadableChange() {}, openLink() {} },
+    duomuLarkCore: core.duomuLarkCore, URL, console: { warn() {} }, setTimeout: retryLater,
+    duomuLarkReader: { readable: () => true, extensionKnown: () => true, onReadableChange() {}, openLink() {} },
     document: { addEventListener() {}, querySelectorAll: () => [surface] },
     MutationObserver: class { observe() {} },
     requestAnimationFrame: (fn) => fn(),
   });
   context.globalThis = context;
   vm.runInContext(web("app-lark-artifact-chat.js"), context);
-  context.collieLarkChat.configure({ cards });
-  return context.collieLarkChat;
+  context.duomuLarkChat.configure({ cards });
+  return context.duomuLarkChat;
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -264,8 +264,8 @@ test("a sign-in prompt in place of the extension state asks for it again later",
   const { surface } = chatSurface([linkCard("https://team.feishu.cn/docx/D1")]);
   let known = false, asked = 0;
   const context = vm.createContext({
-    collieLarkCore: loadCore().collieLarkCore, URL, console: { warn() {} }, setTimeout: () => 0,
-    collieLarkReader: { readable: () => false, extensionKnown: () => known, onReadableChange() {}, openLink() {} },
+    duomuLarkCore: loadCore().duomuLarkCore, URL, console: { warn() {} }, setTimeout: () => 0,
+    duomuLarkReader: { readable: () => false, extensionKnown: () => known, onReadableChange() {}, openLink() {} },
     document: { addEventListener() {}, querySelectorAll: () => [surface] },
     MutationObserver: class { observe() {} },
     requestAnimationFrame: (fn) => fn(),
@@ -273,13 +273,13 @@ test("a sign-in prompt in place of the extension state asks for it again later",
   context.globalThis = context;
   vm.runInContext(web("app-lark-artifact-chat.js"), context);
   // A 401 shows the sign-in box and the fetch resolves without an answer.
-  context.collieLarkChat.configure({ fetchExtensions: async () => { asked++; } });
+  context.duomuLarkChat.configure({ fetchExtensions: async () => { asked++; } });
   await settle();
-  context.collieLarkChat.rescan();
+  context.duomuLarkChat.rescan();
   await settle();
   assert.equal(asked, 2, "asked again after signing in");
   known = true;
-  context.collieLarkChat.rescan();
+  context.duomuLarkChat.rescan();
   await settle();
   assert.equal(asked, 2, "a known state is not asked for again");
 });

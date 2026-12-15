@@ -10,12 +10,12 @@ function loadDeliveryReceipts() {
   const ctx = {
     window: {},
     globalThis: {},
-    collieIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
+    duomuIcons: { svg: (name) => `<svg data-icon="${name}"></svg>` },
   };
   ctx.globalThis = ctx;
   ctx.window = ctx;
   vm.runInNewContext(fs.readFileSync(path.join(webDir, "delivery-receipts.js"), "utf8"), ctx);
-  return ctx.collieDeliveryReceipts;
+  return ctx.duomuDeliveryReceipts;
 }
 
 function makeDialog() {
@@ -187,8 +187,8 @@ test("app-main-chat-receipts forwards data-receipt-trigger as trigger_id in POST
     globalThis: {},
     document: { addEventListener() {} },
     location: { hash: "" },
-    collieDeliveryReceipts: loadDeliveryReceipts(),
-    collieApp: { register(gen) { registered = gen; } },
+    duomuDeliveryReceipts: loadDeliveryReceipts(),
+    duomuApp: { register(gen) { registered = gen; } },
   };
   ctx.globalThis = ctx;
   ctx.window = ctx;
@@ -249,9 +249,9 @@ function loadHistoryAndReceiptsHarness(initialEntries, detached) {
     globalThis: {},
     document: { addEventListener() {} },
     location: { hash: "" },
-    collieDeliveryReceipts: receipts,
-    collieChatUnread: { atOrAfter: () => false },
-    collieApp: { register(gen) { regs.push(gen); } },
+    duomuDeliveryReceipts: receipts,
+    duomuChatUnread: { atOrAfter: () => false },
+    duomuApp: { register(gen) { regs.push(gen); } },
   };
   ctx.globalThis = ctx;
   ctx.window = ctx;

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get EFFORT_LABEL() { return EFFORT_LABEL; },
@@ -33,7 +33,7 @@ collieApp.register(function* (shared) {
   const EFFORT_LABEL = new Proxy(EFFORT_LABEL_ZH, {
     get(target, prop) {
       if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
-        return globalThis.CollieI18n?.t("effort." + prop) ?? target[prop];
+        return globalThis.DuomuI18n?.t("effort." + prop) ?? target[prop];
       }
       return target[prop];
     },
@@ -170,18 +170,18 @@ collieApp.register(function* (shared) {
     sel.disabled = !!a;
     if (!a) { sel.title = ""; return false; }
     const id = aliasRuns(a) || info?.default || "";
-    const name = id ? modelName(id) : (globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型");
+    const name = id ? modelName(id) : (globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型");
     const html = `<option value="" data-short="${(0, shared.esc)(name)}" data-sub="${(0, shared.esc)(id)}" selected>${(0, shared.esc)(name)}</option>`;
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
     sel.value = "";
-    const idPart = id ? (globalThis.CollieI18n?.isEn?.() ? ": " : "：") + id : "";
-    sel.title = globalThis.CollieI18n?.t("picker.aliasModelTitle", { name: a.name, id: idPart }) ?? `alias ${a.name} 用的模型${idPart}，在 alias 里改`;
+    const idPart = id ? (globalThis.DuomuI18n?.isEn?.() ? ": " : "：") + id : "";
+    sel.title = globalThis.DuomuI18n?.t("picker.aliasModelTitle", { name: a.name, id: idPart }) ?? `alias ${a.name} 用的模型${idPart}，在 alias 里改`;
     (0, shared.syncPick)(sel);
     return true;
   }
   // Options for an alias picker; want stays listed when that computer doesn't have it.
   const aliasOpts = (list, want) => `<option value="">-</option>`
-    + (want && !list.some((a) => a.name === want) ? `<option value="${(0, shared.esc)(want)}" data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到")}" selected>${(0, shared.esc)(want)}</option>` : "")
+    + (want && !list.some((a) => a.name === want) ? `<option value="${(0, shared.esc)(want)}" data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到")}" selected>${(0, shared.esc)(want)}</option>` : "")
     + list.map((a) => `<option value="${(0, shared.esc)(a.name)}" data-glyph="${(0, shared.esc)(a.kind)}" data-sub="${(0, shared.esc)(aliasSub(a) || shared.KIND_LABEL[a.kind] || a.kind)}" ${a.name === want ? "selected" : ""}>${(0, shared.esc)(a.name)}</option>`).join("");
   // ───────────────────────────── slash commands
   // "/" at the start of a line or after a space lists what the agent at the
@@ -193,7 +193,7 @@ collieApp.register(function* (shared) {
   const SLASH_SRC = new Proxy(SLASH_SRC_ZH, {
     get(target, prop) {
       if (typeof prop === "string" && Object.prototype.hasOwnProperty.call(target, prop)) {
-        return globalThis.CollieI18n?.t("slash." + prop) ?? target[prop];
+        return globalThis.DuomuI18n?.t("slash." + prop) ?? target[prop];
       }
       return target[prop];
     },
@@ -425,16 +425,16 @@ collieApp.register(function* (shared) {
     sel._pick?.classList.toggle("changed", t.kind !== defaults.kind || want !== def || (!want && model !== d.model));
   }
   function agentModelOpts(t, all, have, infos) {
-    const now = modelNow(t), defLbl = globalThis.CollieI18n?.t("mach.default") ?? "默认";
-    const noAlias = globalThis.CollieI18n?.t("picker.noAlias") ?? "不用 alias";
+    const now = modelNow(t), defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
+    const noAlias = globalThis.DuomuI18n?.t("picker.noAlias") ?? "不用 alias";
     const opt = (k, attrs, value, label, short, on) => `<option value="${(0, shared.esc)(k + ":" + value)}" data-kind="${k}" data-glyph="${k}" data-short="${(0, shared.esc)(short)}" ${attrs}${on ? " selected" : ""}>${(0, shared.esc)(label)}</option>`;
     return shared.AGENT_KINDS.map(([k, l], i) => {
       const info = infos[i] || {}, own = k === t.kind;
       const missing = Array.isArray(have) && !have.includes(k), off = missing && !own ? "disabled" : "";
       const list = aliasesOfKind(all, aliasKind(k));
       if (own && t.alias && !list.some((a) => a.name === t.alias)) list.unshift({ name: t.alias, kind: k, missing: true });
-      const runs = (id) => modelName(id || info.default || "") || (globalThis.CollieI18n?.t("pane.defaultModel") ?? "默认模型");
-      const aliases = list.map((a) => opt(k, `data-alias="${(0, shared.esc)(a.name)}" data-sub="${(0, shared.esc)(a.missing ? (globalThis.CollieI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到") : aliasSub(a) || l)}"`,
+      const runs = (id) => modelName(id || info.default || "") || (globalThis.DuomuI18n?.t("pane.defaultModel") ?? "默认模型");
+      const aliases = list.map((a) => opt(k, `data-alias="${(0, shared.esc)(a.name)}" data-sub="${(0, shared.esc)(a.missing ? (globalThis.DuomuI18n?.t("launch.notFoundOn") ?? "这台电脑上没读到") : aliasSub(a) || l)}"`,
         "a:" + a.name, a.name, `${a.name} · ${runs(aliasRuns(a))}`, own && a.name === t.alias)).join("");
       // Without an alias: the agent's own default (unless a dispatch default
       // names a model), then its list; the picked model stays listed.
@@ -442,12 +442,12 @@ collieApp.register(function* (shared) {
       const ms = [...(info.models || [])];
       if (model && !ms.some((m) => m.id === model)) ms.unshift({ id: model });
       const bare = own && !t.alias, attrs = (id) => `data-alias="" data-model="${(0, shared.esc)(id)}" data-sec="${(0, shared.esc)(noAlias)}"`;
-      const models = (d.model ? "" : opt(k, `${attrs("")} data-sub="${(0, shared.esc)(globalThis.CollieI18n?.t("picker.agentOwnDefault") ?? "agent 自己的设置 · 默认")}"`, "m:",
-        info.default ? (globalThis.CollieI18n?.t("launch.defaultWith", { v: modelName(info.default) }) ?? ("默认（" + modelName(info.default) + "）")) : defLbl,
+      const models = (d.model ? "" : opt(k, `${attrs("")} data-sub="${(0, shared.esc)(globalThis.DuomuI18n?.t("picker.agentOwnDefault") ?? "agent 自己的设置 · 默认")}"`, "m:",
+        info.default ? (globalThis.DuomuI18n?.t("launch.defaultWith", { v: modelName(info.default) }) ?? ("默认（" + modelName(info.default) + "）")) : defLbl,
         `${shared.KIND_LABEL[k]} · ${runs("")}`, bare && !model))
         + ms.map((m) => opt(k, `${attrs(m.id)} data-sub="${(0, shared.esc)((modelName(m.id) !== m.id ? m.id : "") + (m.id === d.model ? " · " + defLbl : ""))}"`,
           "m:" + m.id, modelName(m.id), `${shared.KIND_LABEL[k]} · ${modelName(m.id)}`, bare && m.id === model)).join("");
-      const sub = missing ? (globalThis.CollieI18n?.t("launch.notInstalledShort") ?? "这台电脑没装")
+      const sub = missing ? (globalThis.DuomuI18n?.t("launch.notInstalledShort") ?? "这台电脑没装")
         : own ? (t.alias ? `${t.alias} · ${runs(aliasRuns(list.find((a) => a.name === t.alias)))}` : `${noAlias} · ${runs(model)}`) : "";
       return `<optgroup label="${(0, shared.esc)(l)}" data-glyph="${k}"${sub ? ` data-sub="${(0, shared.esc)(sub)}"` : ""}${off ? " disabled" : ""}>${aliases}${models}</optgroup>`;
     }).join("");
@@ -463,16 +463,16 @@ collieApp.register(function* (shared) {
     const eSel = (0, shared.$)("#t-effort");
     const [info, a] = await Promise.all([modelsFor(t.kind, t.machine), aliasNamed(t.machine, t.alias)]);
     if (seq !== chipSeq) return;
-    const defLbl = globalThis.CollieI18n?.t("mach.default") ?? "默认";
+    const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
     const cur = (info.models || []).find((m) => m.id === (a ? aliasRuns(a) : model));
     const effs = effortsOf(info, cur);
     const eff = effs.includes(effort) ? effort : "";
     const defE = d.effort || info.default_effort || "";
-    const agentDecides = globalThis.CollieI18n?.t("pane.agentDecides") ?? "agent 自己定";
-    const defEShort = globalThis.CollieI18n?.t("pane.effortShort", { v: EFFORT_LABEL[defE] || defE || defLbl }) ?? `思考 · ${EFFORT_LABEL[defE] || defE || defLbl}`;
-    const defEText = globalThis.CollieI18n?.t("launch.defaultWith", { v: EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${EFFORT_LABEL[defE] || defE || agentDecides}）`;
-    let ehtml = `<option value="" data-short="${(0, shared.esc)(defEShort)}" data-sub="${(0, shared.esc)(d.effort ? (globalThis.CollieI18n?.t("picker.dispatchDefault") ?? "派活默认") : (globalThis.CollieI18n?.t("pane.agentOwn") ?? "agent 自己的设置"))}">${(0, shared.esc)(defEText)}</option>`;
-    ehtml += effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.CollieI18n?.t("pane.effortShort", { v: EFFORT_LABEL[e] || e }) ?? `思考 · ${EFFORT_LABEL[e] || e}`)}" data-sub="${(0, shared.esc)(e)}" ${e === eff ? "selected" : ""}>${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
+    const agentDecides = globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定";
+    const defEShort = globalThis.DuomuI18n?.t("pane.effortShort", { v: EFFORT_LABEL[defE] || defE || defLbl }) ?? `思考 · ${EFFORT_LABEL[defE] || defE || defLbl}`;
+    const defEText = globalThis.DuomuI18n?.t("launch.defaultWith", { v: EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${EFFORT_LABEL[defE] || defE || agentDecides}）`;
+    let ehtml = `<option value="" data-short="${(0, shared.esc)(defEShort)}" data-sub="${(0, shared.esc)(d.effort ? (globalThis.DuomuI18n?.t("picker.dispatchDefault") ?? "派活默认") : (globalThis.DuomuI18n?.t("pane.agentOwn") ?? "agent 自己的设置"))}">${(0, shared.esc)(defEText)}</option>`;
+    ehtml += effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.effortShort", { v: EFFORT_LABEL[e] || e }) ?? `思考 · ${EFFORT_LABEL[e] || e}`)}" data-sub="${(0, shared.esc)(e)}" ${e === eff ? "selected" : ""}>${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
     if (eSel._html !== ehtml) { eSel._html = ehtml; eSel.innerHTML = ehtml; }
     eSel.value = eff === d.effort ? "" : eff;
     eSel.hidden = effs.length === 0;
@@ -513,5 +513,5 @@ collieApp.register(function* (shared) {
     return t;
   };
 
-  // Quoting a message: rides along with what you send next, in Collie's chat and agent sessions.
+  // Quoting a message: rides along with what you send next, in Duomu's chat and agent sessions.
 });

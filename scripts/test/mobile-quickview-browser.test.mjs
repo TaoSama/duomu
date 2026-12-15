@@ -129,7 +129,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
     };
   }, kind);
 
-  await t.test("new Collie messages do not replace the quickview reading anchor", async () => {
+  await t.test("new Duomu messages do not replace the quickview reading anchor", async () => {
     const { context, page, errors } = await openPage(834, "#/collie");
     try {
       await page.locator('#super-thread [data-id="e101"]').waitFor({ state: "attached" });
@@ -222,7 +222,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#super-search-input").fill("验收");
       await page.waitForTimeout(400);
       await back(page);
-      await page.waitForFunction(() => history.state.collieIdx === 0 && location.hash === "#/collie");
+      await page.waitForFunction(() => history.state.duomuIdx === 0 && location.hash === "#/collie");
       await page.locator("#super-search").waitFor({ state: "hidden" });
       assert.equal(await page.locator("#super-search-input").inputValue(), "");
       assert.equal(await page.locator("#super-search-panel").isHidden(), true);
@@ -243,7 +243,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator("#super-search").waitFor({ state: "visible" });
       await page.locator("#super-search-input").fill("回归样本");
       await back(page);
-      await page.waitForFunction(() => history.state?.collieIdx === 0 && location.hash === "#/collie");
+      await page.waitForFunction(() => history.state?.duomuIdx === 0 && location.hash === "#/collie");
       await page.locator("#super-search").waitFor({ state: "hidden" });
       assert.equal(await page.locator("#super-search-input").inputValue(), "");
       assert.equal(await page.locator("#super-search-panel").isHidden(), true);
@@ -270,7 +270,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.locator(".qv-ext").first().click();
       await page.waitForFunction(() => location.hash.startsWith("#/auto/hooks/ext/"));
       await back(page);
-      await page.waitForFunction(() => location.hash === "#/collie" && history.state?.collieIdx === 0);
+      await page.waitForFunction(() => location.hash === "#/collie" && history.state?.duomuIdx === 0);
       await page.waitForTimeout(500);
 
       assert.equal(await page.locator("#side-search-input").inputValue(), "shop-api");
@@ -350,7 +350,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
 
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.locator("#quickview-dialog").waitFor({ state: "hidden" });
-      await page.waitForFunction(() => !history.state?.quickView && history.state?.collieIdx === 0);
+      await page.waitForFunction(() => !history.state?.quickView && history.state?.duomuIdx === 0);
       assert.equal(await page.locator("#quickview-btn").isHidden(), true);
       await page.evaluate(() => history.forward());
       await page.waitForTimeout(1000);
@@ -367,7 +367,7 @@ test("mobile quickview P1 return and presentation regressions", { skip: !playwri
       await page.evaluate(() => localStorage.setItem("review.settings", JSON.stringify({ mobile_quickview: false })));
       await page.reload();
       await page.locator("#app").waitFor({ state: "visible" });
-      await page.waitForFunction(() => !history.state?.quickView && history.state?.collieIdx === 0);
+      await page.waitForFunction(() => !history.state?.quickView && history.state?.duomuIdx === 0);
       assert.equal(await page.locator("#quickview-btn").isHidden(), true);
       await page.evaluate(() => history.forward());
       await page.waitForTimeout(1000);

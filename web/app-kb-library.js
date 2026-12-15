@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderKBLibrary() { return renderKBLibrary; },
@@ -158,7 +158,7 @@ collieApp.register(function* (shared) {
   function renderTop() {
     const old = shared.$("#kb-list-top");
     if (!old) return;
-    const restore = globalThis.collieViewState?.captureViewState(old, {
+    const restore = globalThis.duomuViewState?.captureViewState(old, {
       scroll: [".kb-chips"],
       focusAttrs: ["data-kb-kind", "data-kb-scope", (el) => (el.id === "kb-search-clear" ? "#kb-search-input" : "")],
     });
@@ -197,7 +197,7 @@ collieApp.register(function* (shared) {
     const listKey = `${st.kindFilter}|${st.scope}|${q}`;
     const sameList = host._kbListKey === listKey;
     const foldOpen = sameList && !!host.querySelector?.("details.kb-sec-fold[open]");
-    const restore = sameList ? globalThis.collieViewState?.captureViewState(host, {
+    const restore = sameList ? globalThis.duomuViewState?.captureViewState(host, {
       scroll: [host],
       focusAttrs: [(el) => {
         const id = el.closest?.("[data-kb-open]")?.dataset?.kbOpen;

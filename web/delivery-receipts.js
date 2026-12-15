@@ -1,5 +1,5 @@
 (() => {
-  const tx = (k, zh, v) => globalThis.CollieI18n ? globalThis.CollieI18n.t(k, v, zh)
+  const tx = (k, zh, v) => globalThis.DuomuI18n ? globalThis.DuomuI18n.t(k, v, zh)
     : v ? zh.replace(/\{(\w+)\}/g, (_, m) => v[m] ?? "") : zh;
   const states = {
     sending: ["run", "loader-circle", "rcpt.sending", "发送中…"],
@@ -11,7 +11,7 @@
     queued: ["wait", "clock", "rcpt.queued", "排队"],
     offline: ["wait", "clock", "rcpt.offline", "等电脑上线后发送"],
   };
-  const { svg } = collieIcons;
+  const { svg } = duomuIcons;
 
   const rejectLabels = {
     network: "rcpt.reject.network",
@@ -107,16 +107,16 @@
     const steps = e.role === "user" ? [
       step(tx("rcpt.stepSent", "你发出"), e.at),
       step(tx("rcpt.stepHub", "hub 收到并存下"), r.received),
-      step(reached || !r.started ? tx("rcpt.stepToCollie", "交给 Collie") : tx("rcpt.stepDelivering", "开始投递给 Collie"), reached || r.started),
+      step(reached || !r.started ? tx("rcpt.stepToDuomu", "交给 Duomu") : tx("rcpt.stepDelivering", "开始投递给 Duomu"), reached || r.started),
       readBack,
     ] : [
-      step(tx("rcpt.stepDispatched", "Collie 派出"), r.received || e.at),
+      step(tx("rcpt.stepDispatched", "Duomu 派出"), r.received || e.at),
       step(reached ? tx("rcpt.stepMachineGot", "{name} 收到", { name: r.machine_name }) : tx("rcpt.stepMachineWait", "电脑接收"), reached),
       step(r.confirmed ? (r.pane_id ? tx("rcpt.stepWrotePane", "写入会话（窗格 {pane}）", { pane: r.pane_id }) : tx("rcpt.stepWrote", "写入会话"))
         : r.submitted ? tx("rcpt.stepHerdr", "herdr 接受输入") : r.started ? tx("rcpt.stepTrying", "尝试写入会话") : tx("rcpt.stepWrote", "写入会话"), reached || r.started),
       readBack,
     ];
-    if (r.state === "interrupted") steps.push(["bad", tx("rcpt.stepInterrupted", "Collie 处理消息时出错")]);
+    if (r.state === "interrupted") steps.push(["bad", tx("rcpt.stepInterrupted", "Duomu 处理消息时出错")]);
     const itemList = items.length > 1 ? `<ul class="receipt-failed-items">${items.map((it) => {
       const ir = it.receipt;
       const label = it.preview ? `#${it.trigger_id}「${it.preview}」` : `#${it.trigger_id}`;
@@ -130,8 +130,8 @@
     dialog.querySelector(".sheet-body").innerHTML = `<div class="receipt-quote">${esc(e.text)}</div>
       <ol class="receipt-steps">${steps.map(([tone, text, at]) => `<li class="${tone}">${svg(stepIcons[tone])}<span>${esc(text)}</span><time>${at ? esc(time(at)) : "—"}</time></li>`).join("")}</ol>
       ${itemList}
-      ${silentAck ? `<p class="receipt-note">${esc(tx("rcpt.silentNote", "Collie 已记下这条消息。"))}</p>` : ""}
-      <p class="receipt-note">${unknown ? tx("rcpt.unknownNote", "可能已经送进去了，只是确认没回来。Collie <b>不会自动重发</b>。请先去会话里核对，确实没有再重发。") : esc(tx("rcpt.normalNote", "回执只说明消息到了哪一步，任务进展请看会话和任务卡。"))}</p>`;
+      ${silentAck ? `<p class="receipt-note">${esc(tx("rcpt.silentNote", "Duomu 已记下这条消息。"))}</p>` : ""}
+      <p class="receipt-note">${unknown ? tx("rcpt.unknownNote", "可能已经送进去了，只是确认没回来。Duomu <b>不会自动重发</b>。请先去会话里核对，确实没有再重发。") : esc(tx("rcpt.normalNote", "回执只说明消息到了哪一步，任务进展请看会话和任务卡。"))}</p>`;
     dialog.querySelector(".sheet-foot").innerHTML = unknown
       ? (href ? button(esc, "check", svg("terminal") + esc(tx("rcpt.openCheck", "打开会话核对")), id, 'class="btn"') : "") +
         (r.retry ? button(esc, "resend", esc(tx("rcpt.confirmResend", "确认没送到，重发")), id, 'class="btn"', trigger) : "")
@@ -139,5 +139,5 @@
     if (!dialog.open) dialog.showModal();
   }
 
-  window.collieDeliveryReceipts = { line, banner, detail, status, active: activeReceipt };
+  window.duomuDeliveryReceipts = { line, banner, detail, status, active: activeReceipt };
 })();

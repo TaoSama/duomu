@@ -43,8 +43,8 @@ function harness(api, storage = new Map()) {
   for (const file of ["markdown.js", "rich-content.js", "workbench-tools.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
   }
-  const { collieWorkbenchTools, collieMarkdown } = context.window;
-  const answers = collieWorkbenchTools.mountAnswers({ api, $, esc: collieMarkdown.esc });
+  const { duomuWorkbenchTools, duomuMarkdown } = context.window;
+  const answers = duomuWorkbenchTools.mountAnswers({ api, $, esc: duomuMarkdown.esc });
   return { answers, storage, timers, turnNodes: () => $("#wb-assistant-turns").children,
     async poll(ms = 0) {
       now += ms;
@@ -86,10 +86,10 @@ test("workbench answers use explicit private submission and append late, safe re
   assert.equal(ui.storage.get(storageKey), '[["books",["qa","qb"]]]');
   const [a, b] = ui.turnNodes();
   assert.match(a.innerHTML, /class="say wb-ask-status" role="status"><span class="avatar"><img src="icon\.svg"/);
-  assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "已交给 Collie，等待回答…");
-  assert.equal(b.querySelector(".wb-ask-status .msg.assistant").textContent, "Collie 当前离线，已排队");
+  assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "已交给 Duomu，等待回答…");
+  assert.equal(b.querySelector(".wb-ask-status .msg.assistant").textContent, "Duomu 当前离线，已排队");
   await ui.poll(24 * 60 * 60 * 1000);
-  assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "已交给 Collie，等待回答…");
+  assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "已交给 Duomu，等待回答…");
   states.get("qa").waited_ms = 90_000;
   await ui.poll();
   assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "暂未收到回复");
@@ -128,11 +128,11 @@ test("workbench answers explain failed delivery, unknown delivery, offline, and 
   ui.answers.open("books", life.signal);
   await settle();
   const labels = () => ui.turnNodes().map((turn) => turn.querySelector(".wb-ask-status .msg.assistant").textContent);
-  assert.deepEqual(labels(), ["发送失败", "发送结果未确认", "Collie 当前离线，已排队", "暂时无法读取回复…"]);
+  assert.deepEqual(labels(), ["发送失败", "发送结果未确认", "Duomu 当前离线，已排队", "暂时无法读取回复…"]);
   assert.equal(ui.timers.size, 3);
   readFails = false;
   await ui.poll();
-  assert.equal(labels()[3], "已排队，等待 Collie 回答…");
+  assert.equal(labels()[3], "已排队，等待 Duomu 回答…");
   life.abort();
 });
 

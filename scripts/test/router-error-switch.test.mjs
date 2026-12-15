@@ -13,22 +13,22 @@ const topicsSrc = readWeb("topics.js");
 const routerCss = readWeb("app-router.css");
 
 const esc = (s) => String(s).replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const RATE_LIMIT_NOTICE = "Collie 触发了模型频率限制，自动重试 3 次后仍未恢复；可以稍后再试，或点「换 Agent 重试」。";
+const RATE_LIMIT_NOTICE = "Duomu 触发了模型频率限制，自动重试 3 次后仍未恢复；可以稍后再试，或点「换 Agent 重试」。";
 const errorEvent = (over = {}) => ({ id: "e1", role: "event", tone: "error", ref: "collie", text: RATE_LIMIT_NOTICE, ...over });
 
-function loadRecovery(CollieI18n) {
-  const ctx = vm.createContext({ window: {}, globalThis: {}, CollieI18n, console });
+function loadRecovery(DuomuI18n) {
+  const ctx = vm.createContext({ window: {}, globalThis: {}, DuomuI18n, console });
   ctx.globalThis = ctx;
-  ctx.globalThis.CollieI18n = CollieI18n;
+  ctx.globalThis.DuomuI18n = DuomuI18n;
   vm.runInContext(readWeb("router-recovery.js"), ctx);
-  return ctx.window.collieRouterRecovery;
+  return ctx.window.duomuRouterRecovery;
 }
 
 test("marker detection accepts only error events carrying the switch hint", () => {
   const recovery = loadRecovery(undefined);
   assert.equal(recovery.hasSwitchRetryHint(errorEvent()), true);
   assert.equal(recovery.hasSwitchRetryHint(errorEvent({ tone: "done" })), false);
-  assert.equal(recovery.hasSwitchRetryHint(errorEvent({ text: "Collie 处理消息时遇到 API 错误，30s后自动重试" })), false);
+  assert.equal(recovery.hasSwitchRetryHint(errorEvent({ text: "Duomu 处理消息时遇到 API 错误，30s后自动重试" })), false);
   assert.equal(recovery.hasSwitchRetryHint({ tone: "error" }), false);
   assert.equal(recovery.hasSwitchRetryHint({ tone: "error", text: "" }), false);
 });
@@ -83,26 +83,26 @@ test("recoveryEventRow renders the real row structure: div card, anchored text, 
 });
 
 test("the main chat renderer calls the shared row builder and leaves the default branch otherwise intact", () => {
-  assert.match(renderSrc, /globalThis\.collieRouterRecovery\?\.recoveryEventRow\(/);
+  assert.match(renderSrc, /globalThis\.duomuRouterRecovery\?\.recoveryEventRow\(/);
   assert.match(renderSrc, /if \(recoveryRow\) \{/);
 });
 
 test("the topic reader renders the shared button via a real vm execution", () => {
   const ctx = vm.createContext({ window: {}, console, TextEncoder });
   ctx.globalThis = ctx;
-  ctx.globalThis.collieRouterRecovery = loadRecovery(undefined);
+  ctx.globalThis.duomuRouterRecovery = loadRecovery(undefined);
   vm.runInContext(topicsSrc, ctx);
   const hhmm = () => "20:08";
   const plainEsc = (s) => String(s);
-  const html = ctx.window.collieTopics.topicEntriesHTML([errorEvent()], {
+  const html = ctx.window.duomuTopics.topicEntriesHTML([errorEvent()], {
     esc: plainEsc, hhmm, quoteLine: () => "", talkHTML: () => "",
   });
   assert.match(html, /<div class="event" data-id="e1">/);
   assert.match(html, /data-router-picker="recovery"/);
   assert.match(html, /class="btn small ghost"/);
   // A plain error without the hint renders no button.
-  const quiet = ctx.window.collieTopics.topicEntriesHTML(
-    [errorEvent({ text: "Collie 处理消息时遇到 API 错误，30s后自动重试" })],
+  const quiet = ctx.window.duomuTopics.topicEntriesHTML(
+    [errorEvent({ text: "Duomu 处理消息时遇到 API 错误，30s后自动重试" })],
     { esc: plainEsc, hhmm, quoteLine: () => "", talkHTML: () => "" },
   );
   assert.doesNotMatch(quiet, /data-router-picker/);
@@ -112,7 +112,7 @@ test("the topic reader degrades to a plain row when the shared helper is absent 
   const ctx = vm.createContext({ window: {}, console, TextEncoder });
   ctx.globalThis = ctx;
   vm.runInContext(topicsSrc, ctx);
-  const html = ctx.window.collieTopics.topicEntriesHTML([errorEvent()], {
+  const html = ctx.window.duomuTopics.topicEntriesHTML([errorEvent()], {
     esc: (s) => String(s), hhmm: () => "20:08", quoteLine: () => "", talkHTML: () => "",
   });
   assert.match(html, /<div class="event" data-id="e1">/);

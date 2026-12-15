@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get dropSnap() { return dropSnap; },
@@ -12,15 +12,15 @@ collieApp.register(function* (shared) {
   // ───────────────────────────── viewport (mobile keyboard)
   // The app fills the visible area: its height shrinks above the keyboard, and
   // it follows the visible area when the browser scrolls the page for it.
-  const selectingIn = (el) => el.matches("#v-collie > .viewer") && shared.chatSelectionActive();
-  const isCollieViewer = (el) => el.matches("#v-collie > .viewer");
+  const selectingIn = (el) => el.matches("#v-duomu > .viewer") && shared.chatSelectionActive();
+  const isDuomuViewer = (el) => el.matches("#v-duomu > .viewer");
   function setVH() {
     const v = window.visualViewport;
     const root = document.documentElement.style;
     // Chats and terminals that were showing their latest lines keep showing them as the keyboard takes space.
-    // The main Collie conversation is owned by mainChatScroll, not this generic pin.
-    const optLinked = (el) => el.matches("#v-collie > .viewer") && typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
-    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !isCollieViewer(el) && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
+    // The main Duomu conversation is owned by mainChatScroll, not this generic pin.
+    const optLinked = (el) => el.matches("#v-duomu > .viewer") && typeof shared.optCompose !== "undefined" && !!shared.optCompose?.isLinked?.("main");
+    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !isDuomuViewer(el) && !selectingIn(el) && !optLinked(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
     root.setProperty("--vh", (v ? v.height : innerHeight) + "px");
     pinned.forEach((el) => { el.scrollTop = el.scrollHeight; });
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.onViewportResize?.();
@@ -48,8 +48,8 @@ collieApp.register(function* (shared) {
       const top = r.height > 0 ? el.getBoundingClientRect().top : null;
       el._pinH = r.height;
       el._pinTop = top;
-      const isCollie = isCollieViewer(el);
-      if (isCollie) continue; // mainChatScroll owns every main-chat scroll write
+      const isDuomu = isDuomuViewer(el);
+      if (isDuomu) continue; // mainChatScroll owns every main-chat scroll write
       if (selectingIn(el) || !(was > 0 && r.height > 0)) continue;
       if (typeof shared.optCompose !== "undefined" && shared.optCompose?.suppressesPin?.()) continue;
       // Several shrinks can land in one frame, before the pin's scroll event:
@@ -75,7 +75,7 @@ collieApp.register(function* (shared) {
   // scroller's edge then pans that viewport and shakes the fixed chrome. While
   // kb-open, cancel the over-edge move only once every scrollable ancestor on
   // the gesture chain is at its edge; an ancestor that can still scroll keeps
-  // the normal chaining. The main Collie viewer is owned by mainChatScroll and
+  // the normal chaining. The main Duomu viewer is owned by mainChatScroll and
   // is excluded.
   const KB_EDGE_LOCK_PX = 8;
   const KB_EDGE_AT_PX = 1;
@@ -121,7 +121,7 @@ collieApp.register(function* (shared) {
     // overscroll-behavior. Before xterm mounts (lazy vendor script or a failed
     // load) the stopper is absent and #screen is still a possible edge surface.
     const roots = (0, shared.$$)(".viewer, #log, #screen")
-      .filter((el) => !(el.closest && el.closest("#v-collie")));
+      .filter((el) => !(el.closest && el.closest("#v-duomu")));
     for (const root of roots) {
       let x0 = 0, y0 = 0, axis = null;
       root.addEventListener("touchstart", (e) => {
@@ -164,7 +164,7 @@ collieApp.register(function* (shared) {
     history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
   }
   // ───────────────────────────── launch snapshot
-  // What this device showed last (sidebar, the Collie conversation), so a
+  // What this device showed last (sidebar, the Duomu conversation), so a
   // launch draws it at once while the hub, a few hundred milliseconds away,
   // fills in what changed. Only a signed-in page writes it; signing out or
   // being turned away drops it, along with the service worker's copy of the
@@ -193,8 +193,8 @@ collieApp.register(function* (shared) {
     shared.ext = Array.isArray(v.ext) ? v.ext : []; shared.hist = Array.isArray(v.hist) ? v.hist : [];
     shared.marks = v.marks && typeof v.marks === "object" ? v.marks : {};
     shared.autoData = v.auto && typeof v.auto === "object" ? v.auto : {};
-    collieExt.learn(shared.autoData.ext);
-    collieExt.learn(shared.autoData.inbox);
+    duomuExt.learn(shared.autoData.ext);
+    duomuExt.learn(shared.autoData.inbox);
     return true;
   }
   async function dropSnap(all) {
@@ -235,13 +235,13 @@ collieApp.register(function* (shared) {
     // Give a fresh delivery link a chat page to return to. A phone opened
     // straight into another view gets the session list underneath.
     const deep = location.hash;
-    const delivery = collieTaskDelivery.deliveryLink.test(deep);
-    if ((delivery || (0, shared.narrow)()) && typeof history.state?.collieIdx !== "number" && deep.length > 2) {
+    const delivery = duomuTaskDelivery.deliveryLink.test(deep);
+    if ((delivery || (0, shared.narrow)()) && typeof history.state?.duomuIdx !== "number" && deep.length > 2) {
       const parent = delivery ? "#/collie" : "#/";
-      history.replaceState({ collieIdx: 0 }, "", parent);
+      history.replaceState({ duomuIdx: 0 }, "", parent);
       shared.navTrail.clear();
       shared.navTrail.set(0, parent);
-      history.pushState({ collieIdx: 1, colliePrev: parent }, "", deep);
+      history.pushState({ duomuIdx: 1, duomuPrev: parent }, "", deep);
       shared.navCur = 1;
       shared.navHash = (0, shared.normHash)(deep);
       shared.navTrail.set(1, shared.navHash);
@@ -349,7 +349,7 @@ collieApp.register(function* (shared) {
   };
   const openShareTarget = async (row, text, files) => {
     if (row.src === "collie") await (0, shared.loadTargetDefault)();
-    else if (shareHostDown(row.machine) || !shareTargetLive(row)) throw new Error(globalThis.CollieI18n?.t("share.targetChanged") ?? "分享会话已变更");
+    else if (shareHostDown(row.machine) || !shareTargetLive(row)) throw new Error(globalThis.DuomuI18n?.t("share.targetChanged") ?? "分享会话已变更");
     (0, shared.replaceHash)(row.href);
     (0, shared.route)();
     if (row.src === "pane" && (0, shared.curMode)() !== "chat") (0, shared.setMode)("chat");
@@ -364,12 +364,12 @@ collieApp.register(function* (shared) {
   };
   function shareRowHTML(row, { selected, unavailable, same, nameHTML, sub, end }) {
     const presentation = row.src === "collie"
-      ? { name: row.name, navIcon: (0, shared.$)("#nav-collie .nav-ico").outerHTML }
+      ? { name: row.name, navIcon: (0, shared.$)("#nav-duomu .nav-ico").outerHTML }
       : row.presentation || { name: row.name, owned: row.worker, glyph: (0, shared.sessionGlyph)((0, shared.shortKind)(row.kind), row.surface) };
     const attrs = ` data-share-target="${(0, shared.esc)(row.href)}" aria-pressed="${selected}"${unavailable ? ' aria-disabled="true"' : ""}${same ? " data-same-name" : ""}`;
     return (0, shared.sessionRowHTML)(presentation, { attrs, active: selected, nameHTML, sub, end });
   }
-  const sharePicker = collieShare.createPicker({
+  const sharePicker = duomuShare.createPicker({
     dialog: (0, shared.$)("#share-sheet"), esc:shared.esc, ico:shared.ico, fmtSize:shared.fmtSize, groups: shareGroups, renderRow: shareRowHTML, groupTitle: shared.sessionGroupTitle,
     defaultTarget: "#/collie",
     recent: () => shared.store.get("share-recent", shared.store.get("last", "")),
@@ -413,8 +413,8 @@ collieApp.register(function* (shared) {
     // the snapshot, leaving the jump at a stale offset or the read position.
     const hash = location.hash;
     const canUseSnap = !shared.draftsSignedOut && !t && !code;
-    const fromSnap = canUseSnap && !shared.collieEntryLink.test(hash) &&
-      !/^#\/d\/e\d+$/.test(hash) && !collieTaskDelivery.deliveryLink.test(hash) && loadSnap();
+    const fromSnap = canUseSnap && !shared.duomuEntryLink.test(hash) &&
+      !/^#\/d\/e\d+$/.test(hash) && !duomuTaskDelivery.deliveryLink.test(hash) && loadSnap();
     shared.hubsLoaded = (0, shared.loadHubs)();
     if (fromSnap) showApp();
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;
@@ -451,7 +451,7 @@ collieApp.register(function* (shared) {
     const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
     if (earlyChat || offlineSnap) showApp();
     if (fromSnap) {
-      if (collieTaskDelivery.deliveryLink.test(location.hash)) (0, shared.route)();
+      if (duomuTaskDelivery.deliveryLink.test(location.hash)) (0, shared.route)();
       (0, shared.renderSide)();
       if (shared.view === "collie") {
         const freshPosition = (launchRead?.id !== shared.superRead.read?.id || launchRead?.first_unread !== shared.superRead.read?.first_unread)
@@ -495,7 +495,7 @@ collieApp.register(function* (shared) {
     setTimeout(saveSnap, 5000);
   }
 
-  // On a computer that serves Collie at 127.0.0.1 (a node, or the hub's own
+  // On a computer that serves Duomu at 127.0.0.1 (a node, or the hub's own
   // machine), offer to switch there: Chrome installs and opens it as an app
   // only on a secure origin, which the LAN address is not.
   async function offerLocalApp() {
@@ -518,4 +518,4 @@ collieApp.register(function* (shared) {
   }
   boot();
 });
-collieApp.start();
+duomuApp.start();

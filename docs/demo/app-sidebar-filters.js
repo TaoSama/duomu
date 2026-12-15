@@ -1,4 +1,4 @@
-collieApp.register(function* () {
+duomuApp.register(function* () {
   "use strict";
   yield {};
 

@@ -16,7 +16,7 @@ function loadControls({ standaloneMedia = false, iosStandalone = false } = {}) {
     followHash(hash) { location.hash = hash; },
   };
   const context = vm.createContext({
-    collieApp: {
+    duomuApp: {
       register: (fn) => {
         const module = fn(shared);
         module.next();
@@ -28,7 +28,7 @@ function loadControls({ standaloneMedia = false, iosStandalone = false } = {}) {
     location,
     navigator: { standalone: iosStandalone || undefined },
     matchMedia: (query) => ({ matches: standaloneMedia && query.includes("standalone") }),
-    collieHTMLSelection: { bindSwipe() {} },
+    duomuHTMLSelection: { bindSwipe() {} },
   });
   vm.runInContext(
     readFileSync(new URL("../../web/app-file-preview-controls.js", import.meta.url), "utf8"),

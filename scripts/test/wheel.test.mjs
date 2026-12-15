@@ -7,7 +7,7 @@ import vm from "node:vm";
 
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/wheel.js", import.meta.url), "utf8"), ctx);
-const { report, tracker, sender, BURST } = ctx.window.collieWheel;
+const { report, tracker, sender, BURST } = ctx.window.duomuWheel;
 const count = (text, button) => text.split(`\x1b[<${button};`).length - 1;
 
 test("one SGR wheel report per line, at the middle of the pane", () => {

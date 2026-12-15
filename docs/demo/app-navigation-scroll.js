@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get scrollByIdx() { return scrollByIdx; },
@@ -7,14 +7,14 @@ collieApp.register(function* (shared) {
     get markProgrammaticScroll() { return markProgrammaticScroll; },
     get routeKeyFor() { return routeKeyFor; },
     get viewScroller() { return viewScroller; },
-    get captureCollieAnchor() { return captureCollieAnchor; },
-    get collieAnchorElement() { return collieAnchorElement; },
-    get collieAnchorTop() { return collieAnchorTop; },
+    get captureDuomuAnchor() { return captureDuomuAnchor; },
+    get duomuAnchorElement() { return duomuAnchorElement; },
+    get duomuAnchorTop() { return duomuAnchorTop; },
     get captureViewScroll() { return captureViewScroll; },
     get restoreSimpleScroll() { return restoreSimpleScroll; },
   };
 
-  // Saved reading position per history entry (collieIdx) and per logical route.
+  // Saved reading position per history entry (duomuIdx) and per logical route.
   const scrollByIdx = new Map();
   const scrollByRoute = new Map();
   let programmaticScrollUntil = 0;
@@ -52,16 +52,16 @@ collieApp.register(function* (shared) {
     }
     return null;
   }
-  function collieAnchorElement(snap) {
+  function duomuAnchorElement(snap) {
     if (!snap?.anchorId) return null;
     return (0, shared.$)("#super-thread")?.querySelector(`:is(.msg, .event)[data-id="${CSS.escape(snap.anchorId)}"]`) || null;
   }
-  function collieAnchorTop(sc, snap, el = collieAnchorElement(snap)) {
+  function duomuAnchorTop(sc, snap, el = duomuAnchorElement(snap)) {
     return el ? sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - snap.anchorOffset : snap.scrollTop;
   }
   // Main-chat anchors come from the single controller; the DOM fallback only
   // covers callers that run before it has attached (early route restoration).
-  function captureCollieAnchor(sc, keepUnread = false) {
+  function captureDuomuAnchor(sc, keepUnread = false) {
     const snap = shared.mainChatScroll?.captureSnapshot?.();
     if (snap && !snap.atBottom && snap.anchorId) {
       return { anchorId: snap.anchorId, anchorOffset: snap.anchorOffset };
@@ -110,7 +110,7 @@ collieApp.register(function* (shared) {
       snap.history = history;
       snap.readId = shared.superRead.read?.id;
       snap.firstUnread = shared.superRead.read?.first_unread;
-      const anc = captureCollieAnchor(sc);
+      const anc = captureDuomuAnchor(sc);
       if (anc) {
         snap.anchorId = anc.anchorId;
         snap.anchorOffset = anc.anchorOffset;

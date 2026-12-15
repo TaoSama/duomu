@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get refreshAutoForLang() { return refreshAutoForLang; },
@@ -7,8 +7,8 @@ collieApp.register(function* (shared) {
 
   let smCtrl = null, mtCtrl = null;
   function getSmCtrl() {
-    if (!smCtrl && window.collieSmallModel) {
-      smCtrl = window.collieSmallModel.createController({
+    if (!smCtrl && window.duomuSmallModel) {
+      smCtrl = window.duomuSmallModel.createController({
         api: (...a) => (0, shared.api)(...a),
         toast: (...a) => (0, shared.toast)(...a),
         busy: (...a) => (0, shared.busy)(...a),
@@ -28,13 +28,13 @@ collieApp.register(function* (shared) {
     };
   }
   function getMtCtrl() {
-    if (!mtCtrl && window.collieMsgTriggers) {
-      mtCtrl = window.collieMsgTriggers.createController({
+    if (!mtCtrl && window.duomuMsgTriggers) {
+      mtCtrl = window.duomuMsgTriggers.createController({
         api: (...a) => (0, shared.api)(...a),
         toast: (...a) => (0, shared.toast)(...a),
         busy: (...a) => (0, shared.busy)(...a),
         ask: (...a) => (0, shared.ask)(...a),
-        setNoWrites: (noWrites) => (0, shared.extConfigure)("larkx", { no_writes: !!noWrites }, globalThis.CollieI18n?.t("common.saved") ?? "已保存"),
+        setNoWrites: (noWrites) => (0, shared.extConfigure)("larkx", { no_writes: !!noWrites }, globalThis.DuomuI18n?.t("common.saved") ?? "已保存"),
       });
     }
     return mtCtrl;
@@ -130,11 +130,11 @@ collieApp.register(function* (shared) {
       if (snap.preservedSpec) form.dataset.preservedSpec = snap.preservedSpec;
       if (snap.scheduleTouched) form.dataset.scheduleTouched = snap.scheduleTouched;
       const head = form.closest?.(".card")?.querySelector?.(".card-h");
-      if (head) head.innerHTML = (0, shared.cardTitle)("alarm-clock", globalThis.CollieI18n?.t("tm.editTitle") ?? "编辑定时");
+      if (head) head.innerHTML = (0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.editTitle") ?? "编辑定时");
       const cancel = form.querySelector("[data-cancel-edit]");
       if (cancel) cancel.hidden = false;
       const submit = form.querySelector('button[type="submit"]');
-      if (submit) submit.textContent = globalThis.CollieI18n?.t("set.save") ?? "保存";
+      if (submit) submit.textContent = globalThis.DuomuI18n?.t("set.save") ?? "保存";
       body.querySelectorAll("li.row[data-timer-id]").forEach((el) => el.classList.toggle("is-editing", el.dataset.timerId === snap.editId));
     } else if (snap.scheduleTouched) {
       form.dataset.scheduleTouched = snap.scheduleTouched;
@@ -395,7 +395,7 @@ collieApp.register(function* (shared) {
         const endedOpen = !!body.querySelector("details[data-ended-timers][open]");
         const bodyScroll = body.scrollTop;
         const r = shared.autoData.timers;
-        body._sig = JSON.stringify([globalThis.CollieI18n?.getLang?.() || "zh", r]);
+        body._sig = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", r]);
         body.innerHTML = (0, shared.timersHTML)(r.timers || []);
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
         restoreTimerForm(body, body.querySelector("#timer-form"), snap);
@@ -410,7 +410,7 @@ collieApp.register(function* (shared) {
         const snap = snapshotSettingsForm(oldForm);
         const bodyScroll = body.scrollTop;
         const r = shared.autoData.settings;
-        body._sig = JSON.stringify([globalThis.CollieI18n?.getLang?.() || "zh", r]);
+        body._sig = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", r]);
         body.innerHTML = (0, shared.settingsHTML)(r);
         const form = body.querySelector("#settings-form");
         if (form) (0, shared.bindSettings)(form, r.settings, (f2) => restoreSettingsDraft(f2, snap));
@@ -464,17 +464,17 @@ collieApp.register(function* (shared) {
       // The list redraws as extensions change; the webhook forms only
       // when their settings do, so rows added and not yet saved stay.
       if (newPage || !(0, shared.$)("#hooks-top")) { body.innerHTML = `<div id="hooks-top"></div><div id="hooks-wh"></div>`; body._sig = body._whSig = ""; }
-      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const sig = JSON.stringify([lang, shared.autoData.ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr]);
       const whSig = JSON.stringify([lang, r || null, hState.settingsErr]);
-      if (sig !== body._sig) { body._sig = sig; (0, shared.$)("#hooks-top").innerHTML = collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState); }
+      if (sig !== body._sig) { body._sig = sig; (0, shared.$)("#hooks-top").innerHTML = duomuExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState); }
       if (whSig !== body._whSig) {
         body._whSig = whSig;
-        (0, shared.$)("#hooks-wh").innerHTML = `<h3 class="hooks-h">${globalThis.CollieI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略"}</h3>` + (r
+        (0, shared.$)("#hooks-wh").innerHTML = `<h3 class="hooks-h">${globalThis.DuomuI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略"}</h3>` + (r
           ? (0, shared.hooksHTML)(r)
           : hState.settingsErr
-            ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${globalThis.CollieI18n?.t("auto.loadConfigFail", { err: (0, shared.esc)(hState.settingsErr) }) ?? `读取配置失败：${(0, shared.esc)(hState.settingsErr)}`}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.CollieI18n?.t("auto.retry") ?? "重试"}</button></div></div>`
-            : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.CollieI18n?.t("auto.loadingWebhooks") ?? "正在读取 Webhook 与策略…"}</span></div></div>`);
+            ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${globalThis.DuomuI18n?.t("auto.loadConfigFail", { err: (0, shared.esc)(hState.settingsErr) }) ?? `读取配置失败：${(0, shared.esc)(hState.settingsErr)}`}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`
+            : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.DuomuI18n?.t("auto.loadingWebhooks") ?? "正在读取 Webhook 与策略…"}</span></div></div>`);
       }
     } else {
       if (id && shared.signupAvatar?.id === id) hState.signupAvatarPreview = shared.signupAvatar.preview;
@@ -509,7 +509,7 @@ collieApp.register(function* (shared) {
         : sub === "markets" ? [shared.autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url, v.setting?.auto_update || ""]), hState.marketChecking ? 1 : 0, hState.marketUpdatingAll ? 1 : 0, phaseSig]
         : sub === "webhooks" ? [r || null, hState.settingsErr]
         : [ext, shared.autoData.inbox, shared.autoData.markets, hState.extErr, hState.marketsErr];
-      const lang = globalThis.CollieI18n?.getLang?.() || "zh";
+      const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
       const sig = JSON.stringify([lang, sub, data]);
       if (sig === body._sig && !newPage) {
         if (id === "larkx" && body.querySelector("#mt-panel-mount")) {
@@ -527,7 +527,7 @@ collieApp.register(function* (shared) {
       }
       body._sig = sig;
       const prevScroll = !newPage ? body.scrollTop : 0;
-      const restoreView = !newPage ? globalThis.collieViewState?.captureViewState(body, {
+      const restoreView = !newPage ? globalThis.duomuViewState?.captureViewState(body, {
         scroll: [logsOpen ? "details.ext-logs pre" : null, ".lark-bot-wizard .sheet-body"].filter(Boolean),
         focusAttrs: ["data-bot-method", "data-bot-edit", "data-market-auto", "data-ext-auto", "data-ext-writes", "data-bot-personal", "data-ext-enable", "data-ext-disable"],
       }) : null;
@@ -540,11 +540,11 @@ collieApp.register(function* (shared) {
       // declared defaults (e.g. the notes section hosting the auto switch).
       const reconcileFolds = !!folds && !!body.querySelector("[data-bot-section]");
       const logFoldOpen = !newPage && !!body.querySelector("details[data-update-log-fold]")?.open;
-      body.innerHTML = id ? collieExt.extPage(v, ext, shared.extLogin, shared.autoData.inbox, hState)
-        : sub === "reply" ? collieExt.replyPage(ext, hState)
-        : sub === "markets" ? collieExt.marketsHTML(shared.autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr, ext, checking: hState.marketChecking, updatingAll: hState.marketUpdatingAll, phaseOverlay: hState.phaseOverlay })
-        : sub === "webhooks" ? collieExt.pageHead(globalThis.CollieI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.CollieI18n?.t("auto.retry") ?? "重试"}</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.CollieI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`)
-        : collieExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
+      body.innerHTML = id ? duomuExt.extPage(v, ext, shared.extLogin, shared.autoData.inbox, hState)
+        : sub === "reply" ? duomuExt.replyPage(ext, hState)
+        : sub === "markets" ? duomuExt.marketsHTML(shared.autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr, ext, checking: hState.marketChecking, updatingAll: hState.marketUpdatingAll, phaseOverlay: hState.phaseOverlay })
+        : sub === "webhooks" ? duomuExt.pageHead(globalThis.DuomuI18n?.t("auto.webhooksTitle") ?? "Webhook 与来源策略") + (r ? (0, shared.hooksHTML)(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…"}</span></div></div>`)
+        : duomuExt.hooksList(ext, shared.autoData.inbox, shared.autoData.markets, hState);
       if (reconcileFolds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
       const logFold = body.querySelector("details[data-update-log-fold]");
       if (logFold && logFoldOpen) logFold.open = true;

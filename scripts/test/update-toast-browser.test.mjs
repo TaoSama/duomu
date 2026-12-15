@@ -43,7 +43,7 @@ async function serveRelease(t, slow) {
   const worker = await readFile(new URL("sw.js", web), "utf8");
   const demoJS = (await readFile(new URL("demo.js", demo), "utf8"))
     .replace('if (i < 0)', 'if (i < 0 || u.pathname === "/api/test-build")');
-  const releaseScript = `collieApp.register(function* (shared) {
+  const releaseScript = `duomuApp.register(function* (shared) {
     yield {};
     window.checkRelease = () => shared.api("/api/test-build");
   });`;

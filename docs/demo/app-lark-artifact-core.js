@@ -19,7 +19,7 @@
   const taskTabKey = (artifact, share) => `t${SEP}${artifact}${SEP}${share}`;
   const messageTabKey = (conv, messageId, url) =>
     `m${SEP}${conv}${SEP}${messageId}${SEP}${url}`;
-  // A Feishu link in a chat message, read on behalf of a Collie entry or an
+  // A Feishu link in a chat message, read on behalf of a Duomu entry or an
   // agent session (scope is "e:<entry>" or "s:<session>").
   const linkTabKey = (scope, url) => `l${SEP}${scope}${SEP}${url}`;
 
@@ -76,7 +76,7 @@
     a.innerHTML = linkCardBody({ ...card, url: a.getAttribute("href") || card.url });
     if (card.resolved && card.text) a.dataset.larkTitle = card.text;
   }
-  const linkCardBody = (node) => globalThis.collieInboxMessage?.linkCardBody?.(node) ?? esc(node.text || node.url);
+  const linkCardBody = (node) => globalThis.duomuInboxMessage?.linkCardBody?.(node) ?? esc(node.text || node.url);
 
   // A child is anchored inside its parent document block. The compound key
   // keeps several embeds of one document from overwriting each other.
@@ -365,7 +365,7 @@
     const ready = block && ctx.embedBlocks && ctx.embedBlocks.has(block);
     const range = attrs.range || attrs.cell || "";
     return `<div class="lk-embed" data-lk-embed="${esc(block)}" data-lk-embed-ready="${ready ? "1" : "0"}">` +
-      `<span class="lk-embed-ico">${globalThis.collieLarkDocIcons?.svg("sheet") || ctx.icon("table-2")}</span>` +
+      `<span class="lk-embed-ico">${globalThis.duomuLarkDocIcons?.svg("sheet") || ctx.icon("table-2")}</span>` +
       `<button type="button" class="lk-embed-open" data-lk-embed-open="${esc(block)}"${ready ? "" : " disabled"}>` +
       `${esc(ctx.t("larkReader.embedOpen", "打开内嵌表格"))}${range ? ` · ${esc(range)}` : ""}</button></div>`;
   }
@@ -411,7 +411,7 @@
     parseXMLTree, embedSheetHTML, safeHref, returnScrollDelta, locateSourceMessage,
     taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, paintLinkPreview, larkDocRef, linkTitle, textLinkCards,
   };
-  if (typeof window !== "undefined") window.collieLarkCore = api;
-  if (typeof globalThis !== "undefined") globalThis.collieLarkCore = api;
+  if (typeof window !== "undefined") window.duomuLarkCore = api;
+  if (typeof globalThis !== "undefined") globalThis.duomuLarkCore = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

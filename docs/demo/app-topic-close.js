@@ -2,14 +2,14 @@
 // topics.js. Closing commits immediately and offers a five-second undo that is
 // a real persisted rollback; reopening drops only the marker and lets the
 // ordinary derived state take over.
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   const tx = (key, fallback, vars) => {
-    const out = globalThis.CollieI18n?.t?.(key, vars);
+    const out = globalThis.DuomuI18n?.t?.(key, vars);
     if (out != null && out !== key) return out;
     return vars ? String(fallback).replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? "")) : fallback;
   };
-  const icon = (name) => window.collieIcons.svg(name);
+  const icon = (name) => window.duomuIcons.svg(name);
   const UNDO_MS = 5000;
   // One in-flight request per topic prevents double taps from racing.
   const inFlight = new Set();

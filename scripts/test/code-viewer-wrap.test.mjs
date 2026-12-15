@@ -62,8 +62,8 @@ function loadRenderingModule({ store = makeStore(), elements = new Map() } = {})
   let generator = null;
   const sandbox = {
     console,
-    CollieI18n: undefined,
-    collieApp: {
+    DuomuI18n: undefined,
+    duomuApp: {
       register(fn) { generator = fn(shared); },
     },
   };

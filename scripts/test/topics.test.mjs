@@ -11,7 +11,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 
 const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "tasks.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
-const { collieTasks: tasks, collieTopics: T } = ctx.window;
+const { duomuTasks: tasks, duomuTopics: T } = ctx.window;
 
 test("task tabs: order is 目标 → 话题 → 进行中 → 今日完成, with graceful fallback when topics disabled", () => {
   const html = tasks.tabsHTML("topics", 6, 2, { count: 9, html: "" }, { count: 3, html: "" });
@@ -126,7 +126,7 @@ test("waiting timer topics stay active without rendering zero timestamps", () =>
 function settingsFixture() {
   let module;
   vm.runInNewContext(readWeb("app-automation-views.js"), {
-    collieApp: { register: (fn) => { module = fn; } },
+    duomuApp: { register: (fn) => { module = fn; } },
     document: { addEventListener() {} },
   });
   const views = module({ ico: () => "" });
@@ -160,7 +160,7 @@ test("wash toggle button uses droplet/droplet-off icons and clear 底色 labels"
 
 test("topic card CSS tightens badge-to-message spacing and isolates wash layer", () => {
   const css = readWeb("app-topics.css");
-  assert.match(css, /\.topics-on #v-collie > \.viewer\.chatbg\s*\{[^}]*isolation:\s*isolate/);
+  assert.match(css, /\.topics-on #v-duomu > \.viewer\.chatbg\s*\{[^}]*isolation:\s*isolate/);
   assert.match(css, /\.pt-washes\s*\{[^}]*position:\s*absolute/);
   assert.match(css, /#super-thread > \.pt-seg \+ \*\s*\{[^}]*margin-top:\s*8px/);
   assert.match(css, /\.topics-on:not\(\.ptx-nowash\) #super-thread > \.mine\[data-pt-end\] \.msg-acts\s*\{[^}]*margin-bottom:\s*0/);

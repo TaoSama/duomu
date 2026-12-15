@@ -79,7 +79,7 @@ function createI18nEnv({
   const doc = {
     documentElement: htmlEl,
     body: {},
-    title: "Collie",
+    title: "Duomu",
     createTextNode(v) { return { nodeType: 3, nodeValue: v }; },
     querySelectorAll(sel) { return elementsBySelector[sel] || []; },
     querySelector(sel) {
@@ -117,7 +117,7 @@ function createI18nEnv({
   for (const file of I18N_FILES) {
     vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file });
   }
-  return { ctx, I: ctx.CollieI18n, storage, doc, htmlEl };
+  return { ctx, I: ctx.DuomuI18n, storage, doc, htmlEl };
 }
 
 test("dictionary integrity: parity, placeholders, no duplicates, no stray CJK in en, all referenced keys exist", () => {
@@ -133,7 +133,7 @@ test("dictionary integrity: parity, placeholders, no duplicates, no stray CJK in
     localStorage: makeStorage(),
     Intl,
     console,
-    CollieI18n: {
+    DuomuI18n: {
       add(entries) {
         for (const [k, v] of Object.entries(entries || {})) {
           if (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== "string" || typeof v[1] !== "string" || !v[0] || !v[1]) {
@@ -183,7 +183,7 @@ test("dictionary integrity: parity, placeholders, no duplicates, no stray CJK in
   }
   for (const fname of fs.readdirSync(WEB_DIR).filter((f) => f.endsWith(".js") && !f.startsWith("i18n"))) {
     const src = fs.readFileSync(path.join(WEB_DIR, fname), "utf8");
-    for (const m of src.matchAll(/(?:CollieI18n\??\.t|\btx)\(\s*"([a-zA-Z0-9_.-]+)"\s*[,)]/g)) {
+    for (const m of src.matchAll(/(?:DuomuI18n\??\.t|\btx)\(\s*"([a-zA-Z0-9_.-]+)"\s*[,)]/g)) {
       if (!m[1].endsWith(".")) addUse(m[1], `web/${fname}`);
     }
   }
@@ -192,7 +192,7 @@ test("dictionary integrity: parity, placeholders, no duplicates, no stray CJK in
     if (!Object.prototype.hasOwnProperty.call(dict, k)) missing.push({ k, locs: [...locs] });
   }
   assert.deepEqual(missing, [], "every referenced i18n key must exist in the dictionary");
-  assert.equal(ctx.CollieI18n.getLang(), "zh");
+  assert.equal(ctx.DuomuI18n.getLang(), "zh");
 });
 
 test("language detection, auto/zh/en switching, persistence, interpolation, fallback and onChange", () => {
@@ -253,7 +253,7 @@ test("applyDOM updates text, html, placeholder, title, aria, lead text, pick-tit
   leadEl.insertBefore({ nodeType: 3, nodeValue: "发送 " }, null);
   const pickEl = makeFakeElement("select", { "data-i18n-pick-title": "ie.width" });
   const restartEl = makeFakeElement("button", { "data-act": "router-restart" });
-  restartEl.textContent = "强制重启 Collie";
+  restartEl.textContent = "强制重启 Duomu";
   const zhRadio = makeFakeElement("button");
   zhRadio.dataset.langOpt = "zh";
   const enRadio = makeFakeElement("button");
@@ -268,7 +268,7 @@ test("applyDOM updates text, html, placeholder, title, aria, lead text, pick-tit
       "[data-i18n-aria]": [ariaEl],
       "[data-i18n-lead]": [leadEl],
       "[data-i18n-pick-title]": [pickEl],
-      '#collie-menu [data-act="router-restart"]': [restartEl],
+      '#duomu-menu [data-act="router-restart"]': [restartEl],
       ".login-lang [data-lang-opt]": [zhRadio, enRadio],
     },
   });
@@ -281,7 +281,7 @@ test("applyDOM updates text, html, placeholder, title, aria, lead text, pick-tit
   assert.equal(ariaEl.getAttribute("aria-label"), "Collapse sidebar");
   assert.equal(leadEl.firstChild.nodeValue, "Send ");
   assert.equal(pickEl.dataset.title, "Stroke width");
-  assert.equal(restartEl.textContent, "Force restart Collie");
+  assert.equal(restartEl.textContent, "Force restart Duomu");
   assert.equal(enRadio.classList.contains("on"), true);
   assert.equal(enRadio.getAttribute("aria-checked"), "true");
   assert.equal(zhRadio.getAttribute("aria-checked"), "false");
@@ -298,7 +298,7 @@ test("server localizers preserve zh and translate quota, event and server string
   assert.equal(I.localizeQuotaText("已扫描 3 台在线电脑"), "Scanned 3 online computers");
   assert.equal(I.localizeQuotaText("剩余 82%（已用 18%）"), "82% left (18% used)");
   assert.equal(I.localizeQuotaText("读 1.2M / 写 340K"), "Read 1.2M / Write 340K");
-  assert.equal(I.localizeEventText("Collie 正在重启…"), "Collie is restarting…");
+  assert.equal(I.localizeEventText("Duomu 正在重启…"), "Duomu is restarting…");
   assert.equal(I.localizeEventText("定时触发：早报"), "Timer triggered: 早报");
   assert.equal(I.localizeServerText("对话框已变化"), "The dialog has changed");
   assert.equal(I.localizeServerText("配对码无效或已过期"), "Pairing code is invalid or expired");
@@ -320,7 +320,7 @@ test("key modules render clean English copy without CJK residue when lang=en", (
   run("worker-turn-files.js");
 
   // machines.js
-  const machHtml = ctx.collieMachines.options(
+  const machHtml = ctx.duomuMachines.options(
     [
       { id: "", name: "hub", local: true, os: "darwin/arm64" },
       { id: "m2", name: "mac", online: false, os: "linux/amd64" },
@@ -333,12 +333,12 @@ test("key modules render clean English copy without CJK residue when lang=en", (
   assert.doesNotMatch(machHtml, /离线|默认|芯片/);
 
   // topics.js
-  assert.equal(ctx.collieTopics.STATE_LABEL.pending, "Needs decision");
-  assert.equal(ctx.collieTopics.STATE_LABEL.doing, "In progress");
-  assert.equal(ctx.collieTopics.STATE_LABEL.done, "Done");
+  assert.equal(ctx.duomuTopics.STATE_LABEL.pending, "Needs decision");
+  assert.equal(ctx.duomuTopics.STATE_LABEL.doing, "In progress");
+  assert.equal(ctx.duomuTopics.STATE_LABEL.done, "Done");
 
   // diagnostics.js
-  const diagHtml = ctx.collieDiagnostics.render(
+  const diagHtml = ctx.duomuDiagnostics.render(
     { id: "mac", name: "macbook" },
     {
       open: new Set(),
@@ -358,15 +358,15 @@ test("key modules render clean English copy without CJK residue when lang=en", (
   assert.doesNotMatch(diagHtml, /连通|端口可达|代理无响应/);
 
   // file-quotes.js: wire format preserved, rendered badge localized
-  const formatted = ctx.collieFileQuotes.format([
+  const formatted = ctx.duomuFileQuotes.format([
     { node: "devbox", path: "/a/b.go", a: 10, b: 12, version: "abcdef1", text: "line", at: Date.now() },
   ]);
   assert.match(formatted, /\[引用 1\]/);
-  const rendered = ctx.collieFileQuotes.renderSent(formatted);
+  const rendered = ctx.duomuFileQuotes.renderSent(formatted);
   assert.match(rendered.html, /Lines 10–12/);
 
   // worker-turn-files.js
-  const receipt = ctx.collieWorkerTurns.receipt({
+  const receipt = ctx.duomuWorkerTurns.receipt({
     files: [{ path: "web/i18n.js", added: 10, removed: 2, tool: "Edit" }],
   });
   assert.match(receipt, /Changed this turn/);
@@ -379,14 +379,14 @@ test("key modules render clean English copy without CJK residue when lang=en", (
   assert.equal(I.t("chat.pendingPinnedShort"), "Pinned");
 });
 
-test("shell brand titles use Duomu while assistant persona stays Collie", () => {
+test("shell brand titles use Duomu while assistant persona stays Duomu", () => {
   const { I, doc } = createI18nEnv({ language: "zh-CN", languages: ["zh-CN"] });
   doc.title = "Duomu";
   I.applyDOM();
   assert.equal(doc.title, "Duomu");
   assert.equal(I.t("app.title"), "Duomu");
   assert.equal(I.t("demo.title"), "Duomu 演示");
-  assert.equal(I.t("side.chatCollie"), "和 Collie 对话");
+  assert.equal(I.t("side.chatDuomu"), "和 Duomu 对话");
   assert.equal(I.t("common.updateAvailableBar"), "Duomu 有新版本，点这里刷新");
   assert.equal(I.t("dev.updateAskTitle", { name: "mac" }), "更新「mac」上的 Duomu？");
   assert.equal(I.t("dev.updateNoteTitle", { ver: "v2026.1208.15", names: "mac" }), "Duomu v2026.1208.15 已发布，可以更新：mac（看「设备」页）");
@@ -395,7 +395,7 @@ test("shell brand titles use Duomu while assistant persona stays Collie", () => 
   assert.equal(I.t("dir.unsupported"), "文件夹所在的 Duomu 版本暂不支持目录预览");
   assert.equal(I.t("dir.deniedDetail"), "请确认 Duomu 在这台电脑上有读取权限。");
   assert.equal(I.t("launch.updateTargetHub"), "目标 Duomu 需要更新后才能核对启动目录");
-  assert.equal(I.t("wb.backCollie"), "回到 Duomu");
+  assert.equal(I.t("wb.backDuomu"), "回到 Duomu");
   assert.equal(I.t("wb.srcLink"), "Duomu 页面");
   assert.equal(I.t("wb.addNoLinks"), "已有这几项 Duomu 页面。");
   assert.equal(I.t("wb.extIncompat"), "此视图需要更新 Duomu 后查看");
@@ -404,12 +404,12 @@ test("shell brand titles use Duomu while assistant persona stays Collie", () => 
   assert.equal(I.t("diag.oldTitle"), "这台电脑的 Duomu 还不会自检");
   assert.equal(I.t("diag.oldVerFallback"), "旧版 Duomu");
   assert.equal(I.t("ctx.oldVersion"), "这台电脑的 Duomu 版本可能较旧");
-  assert.equal(I.t("evt.delScopeCollie"), " Duomu 中的");
+  assert.equal(I.t("evt.delScopeDuomu"), " Duomu 中的");
 
   I.setLang("en");
   assert.equal(doc.title, "Duomu");
   assert.equal(I.t("demo.title"), "Duomu Demo");
-  assert.equal(I.t("side.chatCollie"), "Chat with Collie");
+  assert.equal(I.t("side.chatDuomu"), "Chat with Duomu");
   assert.equal(I.t("common.updateAvailableBar"), "A new version of Duomu is available. Click to reload");
   assert.equal(I.t("dev.updateAskTitle", { name: "mac" }), 'Update Duomu on "mac"?');
   assert.equal(I.t("dev.updateNoteTitle", { ver: "v2026.1208.15", names: "mac" }), "Duomu v2026.1208.15 available for: mac (see Devices)");
@@ -419,7 +419,7 @@ test("shell brand titles use Duomu while assistant persona stays Collie", () => 
   assert.equal(I.t("dir.unsupported"), "This computer's Duomu version does not support directory preview yet");
   assert.equal(I.t("dir.deniedDetail"), "Ensure Duomu has read permission on this computer.");
   assert.equal(I.t("launch.updateTargetHub"), "Target Duomu needs an update to validate the launch directory");
-  assert.equal(I.t("wb.backCollie"), "Back to Duomu");
+  assert.equal(I.t("wb.backDuomu"), "Back to Duomu");
   assert.equal(I.t("wb.srcLink"), "Duomu page");
   assert.equal(I.t("wb.addNoLinks"), "All Duomu pages are already added.");
   assert.equal(I.t("wb.extIncompat"), "Update Duomu to view this extension");
@@ -428,9 +428,9 @@ test("shell brand titles use Duomu while assistant persona stays Collie", () => 
   assert.equal(I.t("diag.oldTitle"), "Duomu on this computer doesn't support diagnostics yet");
   assert.equal(I.t("diag.oldVerFallback"), "an older Duomu");
   assert.equal(I.t("ctx.oldVersion"), "Duomu on this computer may be outdated");
-  assert.equal(I.t("evt.delScopeCollie"), " in Duomu");
-  assert.equal(I.t("set.notifyNormal"), "Also push Collie replies");
-  assert.equal(I.t("wb.askCollie"), "Ask Collie");
+  assert.equal(I.t("evt.delScopeDuomu"), " in Duomu");
+  assert.equal(I.t("set.notifyNormal"), "Also push Duomu replies");
+  assert.equal(I.t("wb.askDuomu"), "Ask Duomu");
 
   // HTML/shell markup attributes and JS fallbacks stay aligned with Duomu shell naming.
   const indexHtml = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
@@ -514,7 +514,7 @@ test("block export shareCard keys are in the preloaded chat dictionary without t
   for (const file of ["i18n.js", "i18n-chat.js"]) {
     vm.runInContext(fs.readFileSync(path.join(WEB_DIR, file), "utf8"), ctx, { filename: file });
   }
-  const I = ctx.CollieI18n;
+  const I = ctx.DuomuI18n;
   I.setLang("en");
   for (const key of ["shareCard.blockExport", "shareCard.codeModalTitle", "shareCard.diagramModalTitle", "shareCard.tableModalTitle"]) {
     assert.equal(I.has(key), true, `${key} must be preloaded`);

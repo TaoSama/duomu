@@ -1,7 +1,7 @@
-/* Collie i18n dictionary — local reply image export. */
+/* Duomu i18n dictionary — local reply image export. */
 (() => {
   "use strict";
-  const I = globalThis.CollieI18n;
+  const I = globalThis.DuomuI18n;
   if (!I) return;
 
   I.add({

@@ -3,7 +3,7 @@
 // its reason, day and sources. Ported from Persona (github.com/nwverse/persona
 // v0.17.0, MIT License, Copyright (c) 2026 nwverse; web/vendor/kb-map-LICENSE.txt):
 // web/src/views/knowledge/KnowledgeMap.tsx (Panel and its parts).
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get kbTopicsPanel() { return panel; },
@@ -11,7 +11,7 @@ collieApp.register(function* (shared) {
 
   const { esc, ico } = shared;
   const tt = (k, zh, v) => shared.kbHelpers.tt(k, zh, v);
-  const M = () => globalThis.collieKBMapLayout;
+  const M = () => globalThis.duomuKBMapLayout;
   const LIST_MAX = 12;
 
   const pill = (text, warn, strong) => `<span class="kb-badge${warn ? " p1" : ""}${strong ? " kbm-strong" : ""}">${esc(text)}</span>`;
@@ -22,7 +22,7 @@ collieApp.register(function* (shared) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
     if (!m) return day;
     const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-    const lang = globalThis.CollieI18n?.locale?.() || "zh-CN";
+    const lang = globalThis.DuomuI18n?.locale?.() || "zh-CN";
     const opts = d.getFullYear() === now.getFullYear() ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" };
     return new Intl.DateTimeFormat(lang, opts).format(d);
   }

@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get drawInboxSearchRows() { return drawInboxSearchRows; },
@@ -10,14 +10,14 @@ collieApp.register(function* (shared) {
     const ul = (0, shared.$)("#inbox-rows");
     if (!ul || !r) return;
     const channel = (0, shared.selectedInboxChannel)(), sub = (0, shared.selectedInboxFilter)(channel);
-    ul.innerHTML = collieExt.inboxListRowsHTML(r, shared.inboxCur, channel, sub, shared.inboxQuery, shared.inboxSearchMatches, (0, shared.workbenchInbox)());
+    ul.innerHTML = duomuExt.inboxListRowsHTML(r, shared.inboxCur, channel, sub, shared.inboxQuery, shared.inboxSearchMatches, (0, shared.workbenchInbox)());
     const shown = (0, shared.shownInboxConvs)(r);
     const root = (0, shared.inboxControls)();
     root.querySelector(".inbox-search-cnt").textContent = String(shown.length);
     root.querySelector(".inbox-search-meta").hidden = !shared.inboxQuery.trim();
     root.querySelector("[data-inbox-read-all]").disabled = !shown.some((c) => c.unread > 0);
     if ((0, shared.workbenchInbox)()) return;
-    const filtersHTML = syncFilters && collieExt.inboxFiltersHTML(collieExt.inboxPlace(r, channel, sub));
+    const filtersHTML = syncFilters && duomuExt.inboxFiltersHTML(duomuExt.inboxPlace(r, channel, sub));
     const filters = filtersHTML && (0, shared.$)("#auto-body .inbox-chips");
     if (filters) {
       const position = shared.inboxFilters.capture();
@@ -120,10 +120,10 @@ collieApp.register(function* (shared) {
       return;
     }
     const sel = e.target.closest("[data-ext-machine]");
-    if (sel) { (0, shared.extConfigure)(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, (globalThis.CollieI18n?.t("ext.machineChanged") ?? "已换电脑")); return; }
+    if (sel) { (0, shared.extConfigure)(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, (globalThis.DuomuI18n?.t("ext.machineChanged") ?? "已换电脑")); return; }
     const proxy = e.target.closest("[data-ext-proxy]");
     if (proxy) {
-      if (!proxy.hasAttribute("data-ext-proxy-manual")) (0, shared.extConfigure)(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, (globalThis.CollieI18n?.t("ext.proxyChanged") ?? "已改网络代理"));
+      if (!proxy.hasAttribute("data-ext-proxy-manual")) (0, shared.extConfigure)(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, (globalThis.DuomuI18n?.t("ext.proxyChanged") ?? "已改网络代理"));
       return;
     }
     const signup = e.target.closest("[data-signup-avatar-input]");
@@ -131,10 +131,10 @@ collieApp.register(function* (shared) {
       const file = signup.files?.[0], id = signup.closest("[data-ext]").dataset.ext;
       signup.value = "";
       if (!file) return;
-      if (file.size > 25 * 1024 * 1024) { (0, shared.toast)((globalThis.CollieI18n?.t("ext.avatarSizeLimit") ?? "请选择不超过 25 MiB 的图片"), "attn"); return; }
+      if (file.size > 25 * 1024 * 1024) { (0, shared.toast)((globalThis.DuomuI18n?.t("ext.avatarSizeLimit") ?? "请选择不超过 25 MiB 的图片"), "attn"); return; }
       const src = URL.createObjectURL(file);
       try {
-        const result = await window.collieImageEditor.openAvatar(src, (msg) => (0, shared.toast)(msg, "attn"));
+        const result = await window.duomuImageEditor.openAvatar(src, (msg) => (0, shared.toast)(msg, "attn"));
         if (result?.blob) (0, shared.setSignupAvatar)(id, result.blob);
       } finally { URL.revokeObjectURL(src); }
       return;
@@ -147,14 +147,14 @@ collieApp.register(function* (shared) {
     const card = input.closest("[data-ext]"), id = card?.dataset.ext;
     if (!id) return;
     const btn = card.querySelector("[data-ext-avatar-pick]");
-    if (btn) (0, shared.busy)(btn, true, (globalThis.CollieI18n?.t("ext.avatarUploading") ?? "上传中…"));
+    if (btn) (0, shared.busy)(btn, true, (globalThis.DuomuI18n?.t("ext.avatarUploading") ?? "上传中…"));
     try {
       const body = await (0, shared.shrinkImage)(file, file.name || "avatar.png");
       const res = await fetch(`/api/ext/${encodeURIComponent(id)}/avatar`, { method: "POST", body, credentials: "same-origin" });
       if (res.status === 401) { (0, shared.showLogin)(); throw new Error("unauthorized"); }
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || res.statusText);
-      (0, shared.toast)((globalThis.CollieI18n?.t("ext.avatarUpdated") ?? "已更新头像"));
+      (0, shared.toast)((globalThis.DuomuI18n?.t("ext.avatarUpdated") ?? "已更新头像"));
       await (0, shared.refreshExtAvatar)(id);
     } catch (err) { (0, shared.toast)(err.message, "attn"); }
     if (btn) (0, shared.busy)(btn, false);
@@ -177,32 +177,32 @@ collieApp.register(function* (shared) {
       const path = t.closest("[data-path]").dataset.path;
       const note = /^notes\/[^/]+\.md$/.test(path) && path !== "notes/index.md";
       if (!(await (0, shared.ask)({
-        title: globalThis.CollieI18n?.t("mem.delAskTitle", { path }) ?? `删除「${path}」？`,
-        text: note ? (globalThis.CollieI18n?.t("mem.delNoteIndexHint") ?? "notes/index.md 里对应的那一行也会删掉。") : "",
-        ok: globalThis.CollieI18n?.t("mem.del") ?? "删除", warn: true,
+        title: globalThis.DuomuI18n?.t("mem.delAskTitle", { path }) ?? `删除「${path}」？`,
+        text: note ? (globalThis.DuomuI18n?.t("mem.delNoteIndexHint") ?? "notes/index.md 里对应的那一行也会删掉。") : "",
+        ok: globalThis.DuomuI18n?.t("mem.del") ?? "删除", warn: true,
       }))) return;
       try {
         await (0, shared.api)("/api/super/memory/delete", { body: { path } });
         shared.invalidateMemText?.(path);
         (0, shared.taskMemoryChanged)(path);
-        (0, shared.toast)(globalThis.CollieI18n?.t("mem.deleted") ?? "已删除");
+        (0, shared.toast)(globalThis.DuomuI18n?.t("mem.deleted") ?? "已删除");
         (0, shared.loadAuto)();
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
       return;
     }
     if (t.dataset.act === "alias-refresh") {
-      t.disabled = true; t.textContent = globalThis.CollieI18n?.t("set.aliasRefreshing") ?? "读取中…";
+      t.disabled = true; t.textContent = globalThis.DuomuI18n?.t("set.aliasRefreshing") ?? "读取中…";
       await (0, shared.renderAliasList)(true);
       const f = (0, shared.$)("#settings-form");
       if (f) for (const who of ["router", "worker"]) {
         if (await (0, shared.fillAliases)(f, who)) await (0, shared.fillModels)(f, who);
       }
-      t.disabled = false; t.textContent = globalThis.CollieI18n?.t("set.aliasRefresh") ?? "重新读取";
+      t.disabled = false; t.textContent = globalThis.DuomuI18n?.t("set.aliasRefresh") ?? "重新读取";
       return;
     }
     if (t.dataset.act === "dream-now") {
-      t.disabled = true; t.textContent = globalThis.CollieI18n?.t("mem.dreamStarting") ?? "开始中…";
-      try { await (0, shared.api)("/api/super/dream", { body: {} }); (0, shared.toast)(globalThis.CollieI18n?.t("mem.dreamStarted") ?? "Collie 去做梦了"); }
+      t.disabled = true; t.textContent = globalThis.DuomuI18n?.t("mem.dreamStarting") ?? "开始中…";
+      try { await (0, shared.api)("/api/super/dream", { body: {} }); (0, shared.toast)(globalThis.DuomuI18n?.t("mem.dreamStarted") ?? "Duomu 去做梦了"); }
       catch (err) { (0, shared.toast)(err.message, "attn"); }
       (0, shared.loadAuto)();
       return;
@@ -214,7 +214,7 @@ collieApp.register(function* (shared) {
       await (0, shared.api)(`/api/super/timers/${t.dataset.delTimer}/delete`, { method: "POST", body: {} }).catch((err) => (0, shared.toast)(err.message));
       (0, shared.loadAuto)();
     } else if (t.dataset.copy) {
-      await (0, shared.copy)(t.dataset.copy); (0, shared.toast)(globalThis.CollieI18n?.t("common.copied") ?? "已复制");
+      await (0, shared.copy)(t.dataset.copy); (0, shared.toast)(globalThis.DuomuI18n?.t("common.copied") ?? "已复制");
     } else if (t.id === "add-policy") {
       (0, shared.$)("#policies").insertAdjacentHTML("beforeend", (0, shared.policyRow)());
     } else if (t.hasAttribute("data-del-policy")) {
@@ -227,7 +227,7 @@ collieApp.register(function* (shared) {
       try {
         await (0, shared.api)("/api/super/settings", { body: { policies } });
         (0, shared.invalidateSuperSettings)();
-        (0, shared.toast)(globalThis.CollieI18n?.t("hook.policiesSaved") ?? "策略已保存");
+        (0, shared.toast)(globalThis.DuomuI18n?.t("hook.policiesSaved") ?? "策略已保存");
         (0, shared.fetchAuto)("settings").catch(() => {});
       } catch (err) { (0, shared.toast)(err.message, "attn"); }
     }

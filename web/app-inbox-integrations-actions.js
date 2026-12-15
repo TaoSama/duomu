@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get refreshBotPersonal() { return refreshBotPersonal; },
@@ -57,7 +57,7 @@ collieApp.register(function* (shared) {
     closeBotWizard();
     if (shared.extLogin?.id === "lark-bot") shared.extLogin = null;
     shared.botWizard = { id: bot?.id || [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(16).padStart(8, "0")).join(""), reconnect: !!bot,
-      config: { login_method: collieLarkBotSettings.modeOf(bot), app_id: bot?.app_id || "",
+      config: { login_method: duomuLarkBotSettings.modeOf(bot), app_id: bot?.app_id || "",
         signup_name: "", signup_avatar: "" } };
     (0, shared.drawAuto)(shared.autoData.settings);
   }
@@ -66,10 +66,10 @@ collieApp.register(function* (shared) {
     if (!shared.extLogin?.waiting || shared.extLogin.botID) return;
     const v = (shared.autoData.ext?.extensions || []).find((x) => x.manifest.id === shared.extLogin.id);
     if (!v || !v.setting.enabled) { shared.extLogin = null; return; }
-    const state = collieExt.stateOf(v), { id, until, retrying } = shared.extLogin;
+    const state = duomuExt.stateOf(v), { id, until, retrying } = shared.extLogin;
     if (state.ok) shared.extLogin = null;
     else if (state.key === "error") shared.extLogin = { id, error: state.text };
-    else if (Date.now() >= until) shared.extLogin = { id, error: (globalThis.CollieI18n?.t("ext.loginTimeout") ?? "等待扩展启动超时，请检查扩展状态后重试") };
+    else if (Date.now() >= until) shared.extLogin = { id, error: (globalThis.DuomuI18n?.t("ext.loginTimeout") ?? "等待扩展启动超时，请检查扩展状态后重试") };
     else if (state.login && !retrying) { shared.extLogin = { id, until }; extLoginStep(id, ""); }
   }
   function setSignupAvatar(id, blob) {
@@ -81,7 +81,7 @@ collieApp.register(function* (shared) {
     preview.hidden = !blob;
     if (blob) preview.src = shared.signupAvatar.preview;
     else preview.removeAttribute("src");
-    field.querySelector("[data-signup-avatar-pick]").textContent = blob ? (globalThis.CollieI18n?.t("ext.avatarChange") ?? "更换") : (globalThis.CollieI18n?.t("ext.avatarUpload") ?? "上传");
+    field.querySelector("[data-signup-avatar-pick]").textContent = blob ? (globalThis.DuomuI18n?.t("ext.avatarChange") ?? "更换") : (globalThis.DuomuI18n?.t("ext.avatarUpload") ?? "上传");
     field.querySelector("[data-signup-avatar-clear]").hidden = !blob;
   }
   function revokeSignupAvatar(id, step, botID) {
@@ -97,7 +97,7 @@ collieApp.register(function* (shared) {
     const { botID, config } = pending;
     try {
       const v = (shared.autoData.ext?.extensions || []).find((item) => item.manifest.id === id);
-      const scanCreate = botID ? config.login_method !== "manual" && !config.app_id : v && !collieExt.usesSecretLogin(v);
+      const scanCreate = botID ? config.login_method !== "manual" && !config.app_id : v && !duomuExt.usesSecretLogin(v);
       const picture = !step && scanCreate && shared.signupAvatar?.id === id &&
         v?.manifest.contributes?.connector?.capabilities?.includes("signup_avatar") ? shared.signupAvatar.blob : null;
       const path = `/api/ext/${encodeURIComponent(id)}/login`;
@@ -125,11 +125,11 @@ collieApp.register(function* (shared) {
         registrationComplete: !!st.registration_complete,
         uploadedAvatar: !st.registration_complete && !st.done && st.kind === "qr" && (!!upload || pending.uploadedAvatar) };
       if (st.done) {
-        (0, shared.toast)((globalThis.CollieI18n?.t("ext.loggedIn") ?? "已登录"));
+        (0, shared.toast)((globalThis.DuomuI18n?.t("ext.loggedIn") ?? "已登录"));
         if (botID) {
           closeBotWizard();
           await (0, shared.fetchAuto)("ext").catch(() => {});
-          if ((0, shared.botSettingsOpen)()) location.hash = collieLarkBotSettings.href(botID);
+          if ((0, shared.botSettingsOpen)()) location.hash = duomuLarkBotSettings.href(botID);
         } else {
           setTimeout(() => { if (shared.extLogin?.id === id) { shared.extLogin = null; (0, shared.loadAuto)(); } }, 2500);
         }
@@ -173,7 +173,7 @@ collieApp.register(function* (shared) {
     const text = raw.trim();
     const fileDraft = (0, shared.selectInboxFiles)(), files = [...fileDraft.files], fileBox = shared.inboxFileBox;
     if (personal && files.length) {
-      (0, shared.toast)((globalThis.CollieI18n?.t("inbox.personalNoFiles") ?? "以本人身份只发文字。请移除附件，或选择「以机器人发送」。"), "attn");
+      (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.personalNoFiles") ?? "以本人身份只发文字。请移除附件，或选择「以机器人发送」。"), "attn");
       return;
     }
     let sendFiles = confirmDraft && (0, shared.inboxReferenceOnly)() ? [] : files;
@@ -183,7 +183,7 @@ collieApp.register(function* (shared) {
       return;
     }
     if (!text && !sendFiles.length) {
-      (0, shared.toast)(confirmDraft ? (globalThis.CollieI18n?.t("inbox.emptyDraftErr") ?? "回复内容不能为空") : (globalThis.CollieI18n?.t("inbox.emptyReplyErr") ?? "先输入回复内容或添加附件"), "attn");
+      (0, shared.toast)(confirmDraft ? (globalThis.DuomuI18n?.t("inbox.emptyDraftErr") ?? "回复内容不能为空") : (globalThis.DuomuI18n?.t("inbox.emptyReplyErr") ?? "先输入回复内容或添加附件"), "attn");
       if (!confirmDraft) ta?.focus();
       return;
     }
@@ -194,15 +194,15 @@ collieApp.register(function* (shared) {
     const composerPanel = typeof button.closest === "function" ? (confirmDraft ? button.closest(".conv-draft") : button.hasAttribute("data-conv-ai-direct") ? button.closest(".conv-dock") : null) : null;
     const composerControls = composerPanel ? [...composerPanel.querySelectorAll("textarea, button, input")] : [];
     inboxReplies.add(id);
-    (0, shared.busy)(button, true, globalThis.CollieI18n?.t("inbox.sending") ?? "发送中…");
+    (0, shared.busy)(button, true, globalThis.DuomuI18n?.t("inbox.sending") ?? "发送中…");
     for (const control of composerControls) control.disabled = true;
     button.disabled = true;
     try {
       if (sendFiles.length) {
         await fileBox.ready(sendFiles);
         sendFiles = sendFiles.filter((f) => fileDraft.files.includes(f));
-        if (sendFiles.some((f) => f.err)) throw new Error((globalThis.CollieI18n?.t("inbox.uploadFailErr") ?? "有文件没传上去，点 ↻ 重传或移除后再发"));
-        if (!text && !sendFiles.length) { (0, shared.toast)((globalThis.CollieI18n?.t("inbox.emptyBothErr") ?? "回复内容和附件不能都为空"), "attn"); return; }
+        if (sendFiles.some((f) => f.err)) throw new Error((globalThis.DuomuI18n?.t("inbox.uploadFailErr") ?? "有文件没传上去，点 ↻ 重传或移除后再发"));
+        if (!text && !sendFiles.length) { (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.emptyBothErr") ?? "回复内容和附件不能都为空"), "attn"); return; }
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
       const res = await (0, shared.api)("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}), ...(reminder ? { reminder_entry_id: reminder } : {}) } });
@@ -228,11 +228,11 @@ collieApp.register(function* (shared) {
         }
         shared.inboxLoading = null;
       }
-      const label = globalThis.CollieI18n?.localizeExtLabel?.(conv?.ext, conv?.label) || conv?.label || (globalThis.CollieI18n?.t("inbox.origChat") ?? "原会话");
+      const label = globalThis.DuomuI18n?.localizeExtLabel?.(conv?.ext, conv?.label) || conv?.label || (globalThis.DuomuI18n?.t("inbox.origChat") ?? "原会话");
       const pending = res.state === "pending" && (personal || ((conv?.send_media === "images" || conv?.send_media === "all") && sendFiles.length));
-      if (res.state === "deferred" || res.state === "uncertain" || pending) (0, shared.toast)(res.reason || (globalThis.CollieI18n?.t("inbox.submittedLater") ?? "已提交，稍后送达"), "attn");
-      else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)((globalThis.CollieI18n?.t("inbox.sentAsBot", { ch: label }) ?? "已以机器人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
-      else (0, shared.toast)(confirmDraft ? (globalThis.CollieI18n?.t("inbox.sentTo", { ch: label }) ?? "已发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")) : (globalThis.CollieI18n?.t("inbox.sentAsSelf", { ch: label }) ?? "已以你本人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
+      if (res.state === "deferred" || res.state === "uncertain" || pending) (0, shared.toast)(res.reason || (globalThis.DuomuI18n?.t("inbox.submittedLater") ?? "已提交，稍后送达"), "attn");
+      else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.sentAsBot", { ch: label }) ?? "已以机器人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
+      else (0, shared.toast)(confirmDraft ? (globalThis.DuomuI18n?.t("inbox.sentTo", { ch: label }) ?? "已发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")) : (globalThis.DuomuI18n?.t("inbox.sentAsSelf", { ch: label }) ?? "已以你本人身份发送到{ch}".replace(/\{(\w+)\}/g, (_, k) => ({ ch: label })[k] ?? "")));
       await Promise.all([id === shared.inboxCur && (0, shared.loadConv)(), (0, shared.fetchAuto)("inbox")]);
       if (res.state === "sent" && !topicContext) (0, shared.advanceAfterInboxAction)(id);
       if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
@@ -297,7 +297,7 @@ collieApp.register(function* (shared) {
       // Keep the reaction strip and its pending controls when replacing the card.
       const focused = document.activeElement;
       const restoreFocus = currentCard.contains(focused);
-      currentCard.outerHTML = collieInboxMessage.render(updated, { convId, msgId });
+      currentCard.outerHTML = duomuInboxMessage.render(updated, { convId, msgId });
       if (restoreFocus) {
         const match = [...bubble.querySelectorAll("[data-im-id]")].find((node) =>
           !node.disabled && node.dataset.imId === focused.dataset.imId && node.dataset.imVal === focused.dataset.imVal);

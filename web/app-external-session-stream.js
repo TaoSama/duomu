@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get extSoonN() { return extSoonN; }, set extSoonN(value) { extSoonN = value; },
@@ -18,8 +18,8 @@ collieApp.register(function* (shared) {
     const e = !gone && !shared.extCur?.startsWith("h:") && shared.ext.find((x) => x.id === shared.extCur);
     const st = e && e.live ? e.status : "";
     const text = {
-      working: e && e.send_via === "headless" ? (globalThis.CollieI18n?.t("ext.workingHeadless") ?? "正在原地运行…") : (globalThis.CollieI18n?.t("ext.workingIn", { app: (e && e.app ? (globalThis.CollieI18n?.localizeServerText?.(e.app) ?? e.app) : "") || (globalThis.CollieI18n?.t("ext.workingThere") ?? "那边") }) ?? `${e && e.app || "那边"}里还在跑…`),
-      blocked: globalThis.CollieI18n?.t("ext.workingBlocked") ?? "在等你在电脑上确认",
+      working: e && e.send_via === "headless" ? (globalThis.DuomuI18n?.t("ext.workingHeadless") ?? "正在原地运行…") : (globalThis.DuomuI18n?.t("ext.workingIn", { app: (e && e.app ? (globalThis.DuomuI18n?.localizeServerText?.(e.app) ?? e.app) : "") || (globalThis.DuomuI18n?.t("ext.workingThere") ?? "那边") }) ?? `${e && e.app || "那边"}里还在跑…`),
+      blocked: globalThis.DuomuI18n?.t("ext.workingBlocked") ?? "在等你在电脑上确认",
     }[st] || "";
     const prev = box.hidden ? "" : box.textContent;
     if (!text) { box.hidden = true; return; }
@@ -31,12 +31,12 @@ collieApp.register(function* (shared) {
     (0, shared.stick)((0, shared.$)("#x-thread"), was);
   }
   function extSendHint(e) {
-    if (e.send_via === "headless") return globalThis.CollieI18n?.t("ext.hintHeadless") ?? "原地继续此会话（不迁入 herdr）";
-    if (e.send_via === "queue-cli") return globalThis.CollieI18n?.t("ext.hintCodexBg") ?? "经 Codex 后台送达";
-    if (e.kind === "agy") return globalThis.CollieI18n?.t("ext.hintAgy") ?? "经 Antigravity 送达";
-    if (e.app === "Codex 桌面版") return globalThis.CollieI18n?.t("ext.hintCodexApp") ?? "经 Codex App 送达";
-    if (e.kind === "codex") return globalThis.CollieI18n?.t("ext.hintCodexBg") ?? "经 Codex 后台送达";
-    return globalThis.CollieI18n?.t("ext.hintInbox") ?? "经会话收件箱送达";
+    if (e.send_via === "headless") return globalThis.DuomuI18n?.t("ext.hintHeadless") ?? "原地继续此会话（不迁入 herdr）";
+    if (e.send_via === "queue-cli") return globalThis.DuomuI18n?.t("ext.hintCodexBg") ?? "经 Codex 后台送达";
+    if (e.kind === "agy") return globalThis.DuomuI18n?.t("ext.hintAgy") ?? "经 Antigravity 送达";
+    if (e.app === "Codex 桌面版") return globalThis.DuomuI18n?.t("ext.hintCodexApp") ?? "经 Codex App 送达";
+    if (e.kind === "codex") return globalThis.DuomuI18n?.t("ext.hintCodexBg") ?? "经 Codex 后台送达";
+    return globalThis.DuomuI18n?.t("ext.hintInbox") ?? "经会话收件箱送达";
   }
   const extEffort = new Map(); // ext id -> chosen per-turn thinking effort ("" = keep current)
   let extChipKey = "", extChipSeq = 0;
@@ -49,7 +49,7 @@ collieApp.register(function* (shared) {
       return;
     }
     const picked = extEffort.get(e.id) || "";
-    const key = [e.id, e.kind, e.machine || "", e.model || "", e.effort || "", e.send_via || "", e.live ? 1 : 0, e.status || "", picked, shared.modelGen, globalThis.CollieI18n?.getLang?.() || "zh"].join("|");
+    const key = [e.id, e.kind, e.machine || "", e.model || "", e.effort || "", e.send_via || "", e.live ? 1 : 0, e.status || "", picked, shared.modelGen, globalThis.DuomuI18n?.getLang?.() || "zh"].join("|");
     if (extChipKey === key) return;
     extChipKey = key;
     const seq = ++extChipSeq;
@@ -61,24 +61,24 @@ collieApp.register(function* (shared) {
     mSel.hidden = !model;
     if (model) {
       mSel.innerHTML = `<span class="pv"><span class="pt">${(0, shared.esc)((0, shared.modelName)(model))}</span></span>`;
-      mSel.title = globalThis.CollieI18n?.t("ext.modelReadOnly") ?? "外部 CLI 会话不支持修改模型";
+      mSel.title = globalThis.DuomuI18n?.t("ext.modelReadOnly") ?? "外部 CLI 会话不支持修改模型";
     }
     const fixed = e.kind === "claude" && e.send_via !== "headless"
-      ? (globalThis.CollieI18n?.t("ext.effortFixedClaude") ?? "这个 Claude 活会话仅通过收件箱接入，请在它的终端切换思考强度")
+      ? (globalThis.DuomuI18n?.t("ext.effortFixedClaude") ?? "这个 Claude 活会话仅通过收件箱接入，请在它的终端切换思考强度")
       : e.kind === "agy" && e.send_via !== "headless"
-      ? (globalThis.CollieI18n?.t("ext.effortFixedAgy") ?? "Antigravity 桌面版不支持从这里改思考强度")
+      ? (globalThis.DuomuI18n?.t("ext.effortFixedAgy") ?? "Antigravity 桌面版不支持从这里改思考强度")
       : e.kind === "codex" && e.live && e.status === "working"
-      ? (globalThis.CollieI18n?.t("ext.effortFixedCodexBusy") ?? "正在运行中，等这轮停下来再改思考强度")
-      : !effs.length ? (globalThis.CollieI18n?.t("ext.effortFixedUnsupported") ?? "当前模型不支持调整思考强度") : "";
-    const keepTxt = globalThis.CollieI18n?.t("ext.effortKeep") ?? "保持当前";
-    const defTxt = globalThis.CollieI18n?.t("mach.default") ?? "默认";
-    const effOpt = (lv, short, sub = "") => `<option value="${(0, shared.esc)(lv)}" data-short="${(0, shared.esc)(short)}"${sub ? ` data-sub="${(0, shared.esc)(sub)}"` : ""}>${(0, shared.esc)(lv ? (shared.EFFORT_LABEL[lv] || lv) : (globalThis.CollieI18n?.t("launch.defaultWith", { v: shared.EFFORT_LABEL[curEffort] || curEffort || keepTxt }) ?? `默认（${shared.EFFORT_LABEL[curEffort] || curEffort || keepTxt}）`))}</option>`;
-    eSel.innerHTML = effOpt("", globalThis.CollieI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[curEffort] || curEffort || defTxt }) ?? `思考 · ${shared.EFFORT_LABEL[curEffort] || curEffort || defTxt}`, e.effort ? (globalThis.CollieI18n?.t("ext.effortSessionCur") ?? "会话当前") : (globalThis.CollieI18n?.t("ext.effortAgentDef") ?? "agent 默认"))
-      + effs.map((lv) => effOpt(lv, globalThis.CollieI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[lv] || lv }) ?? `思考 · ${shared.EFFORT_LABEL[lv] || lv}`, lv)).join("");
+      ? (globalThis.DuomuI18n?.t("ext.effortFixedCodexBusy") ?? "正在运行中，等这轮停下来再改思考强度")
+      : !effs.length ? (globalThis.DuomuI18n?.t("ext.effortFixedUnsupported") ?? "当前模型不支持调整思考强度") : "";
+    const keepTxt = globalThis.DuomuI18n?.t("ext.effortKeep") ?? "保持当前";
+    const defTxt = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
+    const effOpt = (lv, short, sub = "") => `<option value="${(0, shared.esc)(lv)}" data-short="${(0, shared.esc)(short)}"${sub ? ` data-sub="${(0, shared.esc)(sub)}"` : ""}>${(0, shared.esc)(lv ? (shared.EFFORT_LABEL[lv] || lv) : (globalThis.DuomuI18n?.t("launch.defaultWith", { v: shared.EFFORT_LABEL[curEffort] || curEffort || keepTxt }) ?? `默认（${shared.EFFORT_LABEL[curEffort] || curEffort || keepTxt}）`))}</option>`;
+    eSel.innerHTML = effOpt("", globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[curEffort] || curEffort || defTxt }) ?? `思考 · ${shared.EFFORT_LABEL[curEffort] || curEffort || defTxt}`, e.effort ? (globalThis.DuomuI18n?.t("ext.effortSessionCur") ?? "会话当前") : (globalThis.DuomuI18n?.t("ext.effortAgentDef") ?? "agent 默认"))
+      + effs.map((lv) => effOpt(lv, globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[lv] || lv }) ?? `思考 · ${shared.EFFORT_LABEL[lv] || lv}`, lv)).join("");
     eSel.hidden = !effs.length && !fixed;
     eSel.disabled = !!fixed;
     eSel.value = !fixed && effs.includes(picked) ? picked : "";
-    eSel.title = fixed || (globalThis.CollieI18n?.t("ext.effortPerTurn") ?? "调整思考强度（只作用于本次发送，不改全局默认）");
+    eSel.title = fixed || (globalThis.DuomuI18n?.t("ext.effortPerTurn") ?? "调整思考强度（只作用于本次发送，不改全局默认）");
     (0, shared.syncPick)(eSel);
     eSel._pick?.classList.toggle("changed", !fixed && !!eSel.value);
     box.hidden = mSel.hidden && eSel.hidden;
@@ -100,89 +100,89 @@ collieApp.register(function* (shared) {
       renderExtChips(null);
       return (0, shared.renderHistHead)(shared.extCur.slice(2));
     }
-    (0, shared.$)("#x-tag").textContent = globalThis.CollieI18n?.t("ext.readOnly") ?? "只读";
+    (0, shared.$)("#x-tag").textContent = globalThis.DuomuI18n?.t("ext.readOnly") ?? "只读";
     (0, shared.$)("#x-forget").hidden = true;
     (0, shared.$)("#x-stop").hidden = true;
     (0, shared.$)("#x-stop").disabled = false;
-    (0, shared.$)("#x-stop").textContent = globalThis.CollieI18n?.t("ext.stop") ?? "停止";
-    (0, shared.$)("#x-takeover").textContent = globalThis.CollieI18n?.t("ext.takeover") ?? "在 herdr 里接管";
+    (0, shared.$)("#x-stop").textContent = globalThis.DuomuI18n?.t("ext.stop") ?? "停止";
+    (0, shared.$)("#x-takeover").textContent = globalThis.DuomuI18n?.t("ext.takeover") ?? "在 herdr 里接管";
     (0, shared.$)("#x-takeover").className = "btn primary small";
     (0, shared.$)("#x-composer").hidden = true;
-    (0, shared.$)("#x-input").placeholder = globalThis.CollieI18n?.t("ext.inputPlaceholder") ?? "发消息给它，它会在原来的窗口里接着做…";
+    (0, shared.$)("#x-input").placeholder = globalThis.DuomuI18n?.t("ext.inputPlaceholder") ?? "发消息给它，它会在原来的窗口里接着做…";
     const e = shared.ext.find((x) => x.id === shared.extCur);
     if (!e) {
       renderExtChips(null);
       (0, shared.renderSessionCwd)("x-cwd", "");
-      (0, shared.$)("#x-status").textContent = gone ? (globalThis.CollieI18n?.t("ext.exited") ?? "已退出") : (globalThis.CollieI18n?.t("ext.connecting") ?? "正在连接那台电脑…");
+      (0, shared.$)("#x-status").textContent = gone ? (globalThis.DuomuI18n?.t("ext.exited") ?? "已退出") : (globalThis.DuomuI18n?.t("ext.connecting") ?? "正在连接那台电脑…");
       (0, shared.$)("#x-status").className = "status " + (gone ? "ended" : "unknown");
       (0, shared.$)("#x-takeover").disabled = true;
       if (!gone) extSoon();
       return;
     }
-    const app = (e.app ? (globalThis.CollieI18n?.localizeServerText?.(e.app) ?? e.app) : "") || (globalThis.CollieI18n?.t("ext.otherTerm") ?? "另一个终端");
+    const app = (e.app ? (globalThis.DuomuI18n?.localizeServerText?.(e.app) ?? e.app) : "") || (globalThis.DuomuI18n?.t("ext.otherTerm") ?? "另一个终端");
     (0, shared.$)("#x-name").textContent = (0, shared.extName)(e);
     (0, shared.$)("#x-kind").textContent = shared.KIND_LABEL[e.kind] || e.kind;
-    (0, shared.$)("#x-status").textContent = gone ? (globalThis.CollieI18n?.t("ext.exited") ?? "已退出") : (globalThis.CollieI18n?.t("ext.runningIn", { app }) ?? `正在运行 · ${app}`);
+    (0, shared.$)("#x-status").textContent = gone ? (globalThis.DuomuI18n?.t("ext.exited") ?? "已退出") : (globalThis.DuomuI18n?.t("ext.runningIn", { app }) ?? `正在运行 · ${app}`);
     (0, shared.$)("#x-status").className = "status " + (gone ? "ended" : "unknown");
     (0, shared.renderSessionCwd)("x-cwd", (e.machine ? (0, shared.machineName)(e.machine) + " · " : "") + (0, shared.tilde)(e.cwd), e.cwd);
     const inPlace = e.send_via === "headless" || e.send_via === "queue-cli";
     if (!e.live && !gone) {
       // A resting desktop or CLI conversation that is not running right now.
-      (0, shared.$)("#x-tag").textContent = e.can_send ? (globalThis.CollieI18n?.t("ext.chatReady") ?? "可对话") : (globalThis.CollieI18n?.t("ext.readOnly") ?? "只读");
-      (0, shared.$)("#x-status").textContent = globalThis.CollieI18n?.t("ext.lastActive", { ago: (0, shared.ago)(e.updated || e.started), app }) ?? `上次活动 ${(0, shared.ago)(e.updated || e.started)} · ${app}`;
+      (0, shared.$)("#x-tag").textContent = e.can_send ? (globalThis.DuomuI18n?.t("ext.chatReady") ?? "可对话") : (globalThis.DuomuI18n?.t("ext.readOnly") ?? "只读");
+      (0, shared.$)("#x-status").textContent = globalThis.DuomuI18n?.t("ext.lastActive", { ago: (0, shared.ago)(e.updated || e.started), app }) ?? `上次活动 ${(0, shared.ago)(e.updated || e.started)} · ${app}`;
       (0, shared.$)("#x-status").className = "status ended";
       (0, shared.$)("#x-takeover").hidden = !e.can_take_over;
       (0, shared.$)("#x-takeover").disabled = false;
-      (0, shared.$)("#x-takeover").textContent = globalThis.CollieI18n?.t("ext.continueHerdr") ?? "在 herdr 里继续";
+      (0, shared.$)("#x-takeover").textContent = globalThis.DuomuI18n?.t("ext.continueHerdr") ?? "在 herdr 里继续";
       (0, shared.$)("#x-takeover").className = e.can_send ? "btn small" : "btn primary small";
       (0, shared.$)("#x-composer").hidden = !e.can_send;
       renderExtChips(e.can_send ? e : null);
       if (e.can_send) {
         (0, shared.$)("#x-input")._slashPrefetch?.();
-        (0, shared.$)("#x-input").placeholder = inPlace ? (globalThis.CollieI18n?.t("ext.inputInPlace") ?? "发消息原地继续这个会话，不迁入 herdr…") : (globalThis.CollieI18n?.t("ext.inputPlaceholder") ?? "发消息给它，它会在原来的窗口里接着做…");
+        (0, shared.$)("#x-input").placeholder = inPlace ? (globalThis.DuomuI18n?.t("ext.inputInPlace") ?? "发消息原地继续这个会话，不迁入 herdr…") : (globalThis.DuomuI18n?.t("ext.inputPlaceholder") ?? "发消息给它，它会在原来的窗口里接着做…");
         (0, shared.$)("#x-hint").textContent = extSendHint(e);
       }
       (0, shared.$)("#x-note").textContent = e.can_send ? ""
-        : (e.read_only || "") + (e.can_take_over ? (globalThis.CollieI18n?.t("ext.noteCanContinue") ?? "。也可以在 herdr 里用同一个会话继续，之后就能在这里对话。") : "");
+        : (e.read_only || "") + (e.can_take_over ? (globalThis.DuomuI18n?.t("ext.noteCanContinue") ?? "。也可以在 herdr 里用同一个会话继续，之后就能在这里对话。") : "");
       return;
     }
     (0, shared.$)("#x-takeover").hidden = !e.can_take_over;
     (0, shared.$)("#x-stop").hidden = gone || !e.can_stop;
-    const via = e.alias ? (globalThis.CollieI18n?.t("ext.viaAlias", { alias: e.alias }) ?? `用 alias ${e.alias} `) : "";
-    (0, shared.$)("#x-note").textContent = gone ? (globalThis.CollieI18n?.t("ext.noteGone") ?? "这个进程已经退出了。")
-      : !e.can_take_over ? (globalThis.CollieI18n?.t("ext.noteCantTakeover", { app }) ?? `它跑在 ${app} 里，无法确认这个进程对应的会话，只能查看。`)
-      : (globalThis.CollieI18n?.t("ext.noteTakeover", { app, via }) ?? `它跑在 ${app} 里，Duomu 只能看，不能往里面打字。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里${via}接着同一个会话继续，之后就能在这里和它对话。`);
+    const via = e.alias ? (globalThis.DuomuI18n?.t("ext.viaAlias", { alias: e.alias }) ?? `用 alias ${e.alias} `) : "";
+    (0, shared.$)("#x-note").textContent = gone ? (globalThis.DuomuI18n?.t("ext.noteGone") ?? "这个进程已经退出了。")
+      : !e.can_take_over ? (globalThis.DuomuI18n?.t("ext.noteCantTakeover", { app }) ?? `它跑在 ${app} 里，无法确认这个进程对应的会话，只能查看。`)
+      : (globalThis.DuomuI18n?.t("ext.noteTakeover", { app, via }) ?? `它跑在 ${app} 里，Duomu 只能看，不能往里面打字。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里${via}接着同一个会话继续，之后就能在这里和它对话。`);
     (0, shared.$)("#x-takeover").disabled = !!gone || !e.can_take_over;
     if (e.status && !gone) {
       const liveStMap = {
-        working: globalThis.CollieI18n?.t("ext.liveStatus.working") ?? "正在跑",
-        waiting: globalThis.CollieI18n?.t("ext.liveStatus.waiting") ?? "在等后台任务",
-        idle: globalThis.CollieI18n?.t("ext.liveStatus.idle") ?? "空闲，等你发话",
-        blocked: globalThis.CollieI18n?.t("ext.liveStatus.blocked") ?? "等电脑那边确认",
+        working: globalThis.DuomuI18n?.t("ext.liveStatus.working") ?? "正在跑",
+        waiting: globalThis.DuomuI18n?.t("ext.liveStatus.waiting") ?? "在等后台任务",
+        idle: globalThis.DuomuI18n?.t("ext.liveStatus.idle") ?? "空闲，等你发话",
+        blocked: globalThis.DuomuI18n?.t("ext.liveStatus.blocked") ?? "等电脑那边确认",
       };
-      (0, shared.$)("#x-status").textContent = `${liveStMap[e.status] || (globalThis.CollieI18n?.t("side.running") ?? "正在运行")} · ${app}`;
+      (0, shared.$)("#x-status").textContent = `${liveStMap[e.status] || (globalThis.DuomuI18n?.t("side.running") ?? "正在运行")} · ${app}`;
       (0, shared.$)("#x-status").className = "status " + e.status;
     }
     if (e.can_send && !gone) {
       // It takes messages where it runs: no need to take it over.
-      (0, shared.$)("#x-tag").textContent = globalThis.CollieI18n?.t("ext.chatReady") ?? "可对话";
+      (0, shared.$)("#x-tag").textContent = globalThis.DuomuI18n?.t("ext.chatReady") ?? "可对话";
       (0, shared.$)("#x-composer").hidden = false;
       renderExtChips(e);
       (0, shared.$)("#x-input")._slashPrefetch?.();
-      (0, shared.$)("#x-input").placeholder = e.send_via === "headless" ? (globalThis.CollieI18n?.t("ext.inputQueued") ?? "发消息排队继续这个会话…") : (globalThis.CollieI18n?.t("ext.inputPlaceholder") ?? "发消息给它，它会在原来的窗口里接着做…");
+      (0, shared.$)("#x-input").placeholder = e.send_via === "headless" ? (globalThis.DuomuI18n?.t("ext.inputQueued") ?? "发消息排队继续这个会话…") : (globalThis.DuomuI18n?.t("ext.inputPlaceholder") ?? "发消息给它，它会在原来的窗口里接着做…");
       (0, shared.$)("#x-takeover").className = "btn small";
       (0, shared.$)("#x-hint").textContent = extSendHint(e);
       (0, shared.$)("#x-note").textContent = "";
     } else {
       renderExtChips(null);
       if (!gone && e.read_only && e.session) {
-        (0, shared.$)("#x-note").textContent = e.read_only + (e.can_take_over ? (globalThis.CollieI18n?.t("ext.noteTakeoverShort") ?? "。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里接着同一个会话继续。") : "");
+        (0, shared.$)("#x-note").textContent = e.read_only + (e.can_take_over ? (globalThis.DuomuI18n?.t("ext.noteTakeoverShort") ?? "。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里接着同一个会话继续。") : "");
       }
     }
   }
   (0, shared.bindComposer)((0, shared.$)("#x-composer"), (0, shared.$)("#x-input"), async (draft, ready, owner) => {
     const e = shared.ext.find((x) => x.id === shared.extCur);
-    if (!e) throw new Error(globalThis.CollieI18n?.t("ext.sessionEndedErr") ?? "这个会话已经结束了");
+    if (!e) throw new Error(globalThis.DuomuI18n?.t("ext.sessionEndedErr") ?? "这个会话已经结束了");
     const eSel = (0, shared.$)("#x-effort");
     const effort = eSel && !eSel.hidden && !eSel.disabled ? eSel.value : "";
     const re = owner?.reply;

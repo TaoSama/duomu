@@ -130,11 +130,11 @@ function loadRows() {
     },
   };
   const shared = {};
-  const windowRef = { collieTopics: undefined };
+  const windowRef = { duomuTopics: undefined };
   const ctx = vm.createContext({ document, window: windowRef, console, CSS: { escape: String } });
   let exportsObj;
-  const collieApp = { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } };
-  ctx.collieApp = collieApp;
+  const duomuApp = { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } };
+  ctx.duomuApp = duomuApp;
   vm.runInContext(source, ctx);
   return { rows: exportsObj, builders, windowRef };
 }
@@ -333,7 +333,7 @@ test("computeTopicDecorations covers pending entries without a server id", () =>
   const { rows, windowRef } = loadRows();
   const pending = { role: "user", client_id: "c1", text: "发送中" };
   const settled = { id: "e9", role: "collie", text: "回复" };
-  windowRef.collieTopics = {
+  windowRef.duomuTopics = {
     effectiveTopics(entries) {
       const m = new Map();
       for (const e of entries) m.set(e, "话题甲");

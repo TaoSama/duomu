@@ -1,4 +1,4 @@
-collieApp.register(function* (shared) {
+duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get lastSideRow() { return lastSideRow; }, set lastSideRow(value) { lastSideRow = value; },
@@ -9,7 +9,7 @@ collieApp.register(function* (shared) {
     get machineUp() { return machineUp; },
     get machineChoices() { return machineChoices; },
     get machineOptions() { return machineOptions; },
-    get isCollieOwned() { return isCollieOwned; },
+    get isDuomuOwned() { return isDuomuOwned; },
     get renderSide() { return renderSide; },
     get dragGrip() { return dragGrip; },
     get besideW() { return besideW; },
@@ -21,30 +21,30 @@ collieApp.register(function* (shared) {
 
   // ───────────────────────────── sidebar
   let lastSideRow = "";
-  const schedIco = (on) => on ? `<span class="row-slot sched-ico" title="${(0, shared.esc)(globalThis.CollieI18n?.t("side.hasTimer") ?? "有定时任务")}">${collieIcons.svg("clock")}</span>` : "";
+  const schedIco = (on) => on ? `<span class="row-slot sched-ico" title="${(0, shared.esc)(globalThis.DuomuI18n?.t("side.hasTimer") ?? "有定时任务")}">${duomuIcons.svg("clock")}</span>` : "";
   const itemEnd = (dot, scheduled) => {
     const slots = (dot ? `<span class="row-slot">${dot}</span>` : "") + schedIco(scheduled);
     return slots ? `<span class="item-end">${slots}</span>` : "";
   };
   const rowActsHTML = (id, key, pinned, archived, canPin = true, unread = false) => {
     if (!key) return "";
-    const pinLbl = pinned ? (globalThis.CollieI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.CollieI18n?.t("side.pin") ?? "置顶");
-    const archLbl = archived ? (globalThis.CollieI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.CollieI18n?.t("side.archive") ?? "归档");
-    const readLbl = globalThis.CollieI18n?.t("ctx.markRead") ?? "标记为已读";
-    const readBtn = unread ? `<button type="button" class="row-act read-act" data-row-act="read" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(readLbl)}" aria-label="${(0, shared.esc)(readLbl)}">${collieIcons.svg("check-check")}</button>` : "";
+    const pinLbl = pinned ? (globalThis.DuomuI18n?.t("side.unpin") ?? "取消置顶") : (globalThis.DuomuI18n?.t("side.pin") ?? "置顶");
+    const archLbl = archived ? (globalThis.DuomuI18n?.t("side.unarchive") ?? "取消归档") : (globalThis.DuomuI18n?.t("side.archive") ?? "归档");
+    const readLbl = globalThis.DuomuI18n?.t("ctx.markRead") ?? "标记为已读";
+    const readBtn = unread ? `<button type="button" class="row-act read-act" data-row-act="read" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(readLbl)}" aria-label="${(0, shared.esc)(readLbl)}">${duomuIcons.svg("check-check")}</button>` : "";
     const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(pinLbl)}" aria-label="${(0, shared.esc)(pinLbl)}" aria-pressed="${pinned ? "true" : "false"}">${shared.ICON_PIN}</button>`;
     const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${(0, shared.esc)(archLbl)}" aria-label="${(0, shared.esc)(archLbl)}">${shared.CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${readBtn}${pinBtn}${archBtn}</span>`;
   };
-  // A Collie-sent row ends its subtitle with when it was sent (subTime). That
+  // A Duomu-sent row ends its subtitle with when it was sent (subTime). That
   // time stays whole at the end and the text before it gives way first.
   const splitSubTime = (row, sub = row.sub) => {
     const tail = row.subTime ? " · " + row.subTime : "";
     return tail && String(sub ?? "").endsWith(tail) ? [String(sub).slice(0, -tail.length), tail] : null;
   };
   function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subHTML = "", end = itemEnd(row.dot, row.scheduled), statusUnread = false, gitLine = false }) {
-    const byCollie = globalThis.CollieI18n?.t("side.byCollie") ?? "Collie 派出";
-    const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">${(0, shared.esc)(byCollie)}</span>` : nameHTML;
+    const byDuomu = globalThis.DuomuI18n?.t("side.byDuomu") ?? "Duomu 派出";
+    const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-duomu">${(0, shared.esc)(byDuomu)}</span>` : nameHTML;
     const tag = href ? "a" : "button";
     const gitTitle = gitLine ? "\n" + [
       "worktree " + row.git.worktree,
@@ -72,7 +72,7 @@ collieApp.register(function* (shared) {
     // A worktree named unlike its branch leads the subtitle (app-sidebar-git.js).
     const highlightedSub = subHTML ?? (worktree ? worktree + (lead ? " · " + leadHTML : "") : leadHTML);
     const git = row.git ? (0, shared.sessionGitHTML)(row.git) : "";
-    // A leader's parent row reads like any Collie-sent row: the badge on the
+    // A leader's parent row reads like any Duomu-sent row: the badge on the
     // name line, the sent time at the end of the subtitle.
     const item = sessionRowHTML(row, { href, attrs, active, statusUnread, gitLine: !!git, nameHTML: highlightedName, subHTML: highlightedSub });
     const classes = `${acts || git ? "srow" : ""}${git ? " srow-with-git" : ""}${pinned ? " is-pinned" : ""}`;
@@ -82,17 +82,17 @@ collieApp.register(function* (shared) {
   function panePresentation(v) {
     const where = (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && !(0, shared.isLocalRouter)(v) && (!(0, shared.isWorker)(v.name) || (0, shared.byTopic)()) && v.name && !(0, shared.autoName)(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
-    const sub = (0, shared.isLocalRouter)(v) ? (globalThis.CollieI18n?.t("side.collieBlocked") ?? "Collie 停在一个对话框上")
+    const sub = (0, shared.isLocalRouter)(v) ? (globalThis.DuomuI18n?.t("side.duomuBlocked") ?? "Duomu 停在一个对话框上")
       // In a linked worktree the badges name the checkout instead of its directory.
       : v.is_agent && v.git?.worktree && !v.git.main_worktree ? `${named}${shared.KIND_LABEL[v.kind] || v.kind}${where ? " · " + where.slice(0, -3) : ""}`
       : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.work_dir || v.cwd))}` : where + (0, shared.tilde)(v.cwd);
     const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
-    const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
+    const owned = isDuomuOwned(v) && !(0, shared.isLocalRouter)(v);
     const worker = v.is_agent && shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v));
     const effectiveStatus = worker ? (0, shared.workerStatus)(worker, v) : (v.status === "blocked" && !v.quiet_ask && (v.ask_muted || shared.mutedAsksLocal?.has(v.pane_id)) ? "muted-wait" : v.status);
     // Automatic retries stay quiet in the sidebar; terminal errors still surface.
     const status = effectiveStatus === "retrying" ? "working" : effectiveStatus;
-    const mutedSide = globalThis.CollieI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）";
+    const mutedSide = globalThis.DuomuI18n?.t("chat.askMutedSide") ?? "权限等待（已收起提醒）";
     const label = status === "muted-wait" ? mutedSide : (shared.STATUS_LABEL[status] || status);
     const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
     const sentAgo = owned ? (0, shared.ago)(worker?.created_at) : "";
@@ -100,22 +100,22 @@ collieApp.register(function* (shared) {
     return { name, sub: shownSub, subTime: sentAgo || undefined, glyph: (0, shared.glyph)(v), owned, dot, git: v.is_agent ? v.git : undefined, scheduled: v.scheduled };
   }
 
-  const localMachineLabel = () => globalThis.CollieI18n?.t("side.localMachine") ?? "本机";
+  const localMachineLabel = () => globalThis.DuomuI18n?.t("side.localMachine") ?? "本机";
   const machineName = (id) => (shared.state.machines || []).find((m) => m.id === (id || ""))?.name || id || localMachineLabel();
   // Every computer picker offers and draws its list the same way (machines.js).
-  collieMachines.init({ esc:shared.esc });
+  duomuMachines.init({ esc:shared.esc });
   const machineUp = (m) => m.local ? shared.state.ok !== false : !!m.online;
-  const machineChoices = (keep, others) => collieMachines.choices(shared.state.machines || [{ id: "", name: localMachineLabel(), local: true }], { keep, others, isUp: machineUp });
-  const machineOptions = (list, cur, def) => collieMachines.options(list, { cur, def, isUp: machineUp });
-  const isCollieOwned = (v) => (0, shared.isLocalRouter)(v) || (0, shared.isWorker)(v.name);
+  const machineChoices = (keep, others) => duomuMachines.choices(shared.state.machines || [{ id: "", name: localMachineLabel(), local: true }], { keep, others, isUp: machineUp });
+  const machineOptions = (list, cur, def) => duomuMachines.options(list, { cur, def, isUp: machineUp });
+  const isDuomuOwned = (v) => (0, shared.isLocalRouter)(v) || (0, shared.isWorker)(v.name);
 
   // "09:00", "明天 09:00", "11月24日 09:00".
   function whenShort(at) {
     const d = new Date(at), hm = d.toTimeString().slice(0, 5);
     const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
     if (days === 0) return hm;
-    if (days === 1) return globalThis.CollieI18n?.t("side.tomorrowTime", { hm }) ?? ("明天 " + hm);
-    if (globalThis.CollieI18n?.isEn?.()) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " + hm;
+    if (days === 1) return globalThis.DuomuI18n?.t("side.tomorrowTime", { hm }) ?? ("明天 " + hm);
+    if (globalThis.DuomuI18n?.isEn?.()) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " + hm;
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
   const NAV_BADGE_CAP = 99;
@@ -127,11 +127,11 @@ collieApp.register(function* (shared) {
     if (count <= 0) return "";
     return count > NAV_BADGE_CAP ? `${NAV_BADGE_CAP}+` : String(count);
   };
-  const pendingBadgeTitle = (n) => globalThis.CollieI18n?.t("side.pendingTitle", { n }) ?? `${n} 条待你确认`;
-  const queuedBadgeTitle = (n) => globalThis.CollieI18n?.t("side.queuedTitle", { n }) ?? `${n} 条事件排队中`;
-  const pendingTipSubText = () => globalThis.CollieI18n?.t("side.pendingTipSub") ?? "点行进入对话";
-  const queuedTipSubText = () => globalThis.CollieI18n?.t("side.queuedTipSub") ?? "等待 Collie 处理";
-  const badgeTipFootText = () => globalThis.CollieI18n?.t("side.badgeTipFoot") ?? "长按查看徽标含义 · 轻点整行进入对话";
+  const pendingBadgeTitle = (n) => globalThis.DuomuI18n?.t("side.pendingTitle", { n }) ?? `${n} 条待你确认`;
+  const queuedBadgeTitle = (n) => globalThis.DuomuI18n?.t("side.queuedTitle", { n }) ?? `${n} 条事件排队中`;
+  const pendingTipSubText = () => globalThis.DuomuI18n?.t("side.pendingTipSub") ?? "点行进入对话";
+  const queuedTipSubText = () => globalThis.DuomuI18n?.t("side.queuedTipSub") ?? "等待 Duomu 处理";
+  const badgeTipFootText = () => globalThis.DuomuI18n?.t("side.badgeTipFoot") ?? "长按查看徽标含义 · 轻点整行进入对话";
 
   const navBadgeState = { pending: 0, queued: 0, mode: "", focus: "" };
   // One touch gesture at a time. `fired` flips true once the 450ms timer elapses;
@@ -141,9 +141,9 @@ collieApp.register(function* (shared) {
   let navClickSuppressed = false;
   let navSuppressFallback = 0;
 
-  function renderNavCollieTip() {
-    const row = (0, shared.$)("#nav-collie");
-    const tip = (0, shared.$)("#nav-collie-tip");
+  function renderNavDuomuTip() {
+    const row = (0, shared.$)("#nav-duomu");
+    const tip = (0, shared.$)("#nav-duomu-tip");
     if (!tip) return;
     const { pending, queued, mode, focus } = navBadgeState;
     if (!mode) {
@@ -193,18 +193,18 @@ collieApp.register(function* (shared) {
     if (tip.id) row?.setAttribute("aria-describedby", tip.id);
   }
 
-  function hideNavCollieTip(onlyMode = "") {
+  function hideNavDuomuTip(onlyMode = "") {
     if (onlyMode && navBadgeState.mode !== onlyMode) return;
     navBadgeState.mode = "";
     navBadgeState.focus = "";
-    renderNavCollieTip();
+    renderNavDuomuTip();
   }
 
-  function bindNavCollieBadges() {
-    const row = (0, shared.$)("#nav-collie");
+  function bindNavDuomuBadges() {
+    const row = (0, shared.$)("#nav-duomu");
     const np = (0, shared.$)("#nav-pending");
     const nq = (0, shared.$)("#nav-queue");
-    const tip = (0, shared.$)("#nav-collie-tip");
+    const tip = (0, shared.$)("#nav-duomu-tip");
     if (!row || !tip) return;
     const isTouch = (e) => shared.touchMQ?.matches || e.pointerType === "touch";
     const bindHover = (el, kind) => {
@@ -213,9 +213,9 @@ collieApp.register(function* (shared) {
         if (isTouch(e)) return;
         navBadgeState.mode = "hover";
         navBadgeState.focus = kind;
-        renderNavCollieTip();
+        renderNavDuomuTip();
       });
-      el.addEventListener("pointerleave", () => hideNavCollieTip("hover"));
+      el.addEventListener("pointerleave", () => hideNavDuomuTip("hover"));
     };
     bindHover(np, "pending");
     bindHover(nq, "queued");
@@ -224,9 +224,9 @@ collieApp.register(function* (shared) {
       if (shared.touchMQ?.matches) return;
       navBadgeState.mode = "hover";
       navBadgeState.focus = "row";
-      renderNavCollieTip();
+      renderNavDuomuTip();
     });
-    row.addEventListener("blur", () => hideNavCollieTip("hover"));
+    row.addEventListener("blur", () => hideNavDuomuTip("hover"));
 
     const clearLpTimer = () => {
       if (navLp?.timer) {
@@ -251,7 +251,7 @@ collieApp.register(function* (shared) {
         gesture.fired = true;
         navBadgeState.mode = "longpress";
         navBadgeState.focus = "";
-        renderNavCollieTip();
+        renderNavDuomuTip();
       }, NAV_LONGPRESS_MS);
     });
     row.addEventListener("pointermove", (e) => {
@@ -282,23 +282,23 @@ collieApp.register(function* (shared) {
         e.preventDefault();
         return;
       }
-      hideNavCollieTip();
+      hideNavDuomuTip();
     });
-    tip.addEventListener("click", () => hideNavCollieTip("longpress"));
+    tip.addEventListener("click", () => hideNavDuomuTip("longpress"));
     document.addEventListener("pointerdown", (e) => {
       if (navBadgeState.mode !== "longpress") return;
-      if (!e.target?.closest?.(".nav-collie-wrap")) {
+      if (!e.target?.closest?.(".nav-duomu-wrap")) {
         cancelLongPress();
-        hideNavCollieTip("longpress");
+        hideNavDuomuTip("longpress");
       }
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") hideNavCollieTip();
+      if (e.key === "Escape") hideNavDuomuTip();
     });
-    globalThis.addEventListener?.("hashchange", () => hideNavCollieTip());
-    globalThis.CollieI18n?.onChange?.(() => renderNavCollieTip());
+    globalThis.addEventListener?.("hashchange", () => hideNavDuomuTip());
+    globalThis.DuomuI18n?.onChange?.(() => renderNavDuomuTip());
   }
-  bindNavCollieBadges();
+  bindNavDuomuBadges();
 
   function renderSide() {
     const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !shared.mutedAsksLocal?.has(a.pane_id));
@@ -308,24 +308,24 @@ collieApp.register(function* (shared) {
     const online = machines.filter((m) => m.local ? shared.state.ok : m.online).length;
     const waiting = shared.localState === shared.initialPaneState;
     (0, shared.$)("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
-    const statusText = waiting ? (globalThis.CollieI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.CollieI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.CollieI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.CollieI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
+    const statusText = waiting ? (globalThis.DuomuI18n?.t("side.syncing") ?? "正在同步电脑…") : !online ? (globalThis.DuomuI18n?.t("side.herdrDown") ?? "herdr 不可用") : multi ? (globalThis.DuomuI18n?.t("side.onlineComputers", { online, total: machines.length }) ?? `${online}/${machines.length} 台电脑在线`) : (globalThis.DuomuI18n?.t("side.agentCount", { n: shared.state.agents.length }) ?? `${shared.state.agents.length} 个 agent`);
     const status = (0, shared.$)("#herdr-status"), statusShort = (0, shared.$)("#herdr-status-short");
     const devicesLink = (0, shared.$)("#nav-devices");
     status.textContent = statusText;
-    statusShort.textContent = multi && online ? (globalThis.CollieI18n?.t("side.onlineShort", { online, total: machines.length }) ?? `${online}/${machines.length} 在线`) : statusText;
+    statusShort.textContent = multi && online ? (globalThis.DuomuI18n?.t("side.onlineShort", { online, total: machines.length }) ?? `${online}/${machines.length} 在线`) : statusText;
     devicesLink.title = !shared.state.ok && shared.state.error ? shared.state.error : "";
     if (shared.view !== "file") document.title = blocked.length ? `(${blocked.length}) Duomu` : "Duomu";
 
     const r = shared.sup.router || {};
     const active = shared.sup.workers.filter((w) => !w.ended);
-    (0, shared.$)("#nav-collie-sub").textContent = [(0, shared.collieStatus)(r.status, shared.quietRouterBackground(r)), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
-    // The next time Collie set itself to look again, under 自动化 where its
+    (0, shared.$)("#nav-duomu-sub").textContent = [(0, shared.duomuStatus)(r.status, shared.quietRouterBackground(r)), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
+    // The next time Duomu set itself to look again, under 自动化 where its
     // timers are: "明天 09:00 再看：复查 paper_df…".
     const f = shared.sup.follow;
-    (0, shared.$)("#nav-auto-sub").textContent = f?.next ? (globalThis.CollieI18n?.t("side.followNext", { when: whenShort(f.next), text: f.next_text || "" }) ?? `${whenShort(f.next)} 再看：${f.next_text || ""}`) : (globalThis.CollieI18n?.t("side.autoSub") ?? "收件箱 · 定时 · 接入");
-    (0, shared.$)("#nav-auto-sub").title = f?.next ? (globalThis.CollieI18n?.t("side.followTitle", { text: f.next_text || "" }) ?? `Collie 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）`) : "";
+    (0, shared.$)("#nav-auto-sub").textContent = f?.next ? (globalThis.DuomuI18n?.t("side.followNext", { when: whenShort(f.next), text: f.next_text || "" }) ?? `${whenShort(f.next)} 再看：${f.next_text || ""}`) : (globalThis.DuomuI18n?.t("side.autoSub") ?? "收件箱 · 定时 · 接入");
+    (0, shared.$)("#nav-auto-sub").title = f?.next ? (globalThis.DuomuI18n?.t("side.followTitle", { text: f.next_text || "" }) ?? `Duomu 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）`) : "";
     (0, shared.$)("#nav-auto-sub").classList.toggle("follow", !!f?.next);
-    (0, shared.$)("#nav-collie-dot").className = "dot " + (0, shared.collieDot)(r.status);
+    (0, shared.$)("#nav-duomu-dot").className = "dot " + (0, shared.duomuDot)(r.status);
     const pend = (0, shared.activePending)();
     const pendCount = pend.length;
     const queuedCount = Math.max(0, Math.floor(Number(shared.sup.queued) || 0));
@@ -347,8 +347,8 @@ collieApp.register(function* (shared) {
     }
     navBadgeState.pending = pendCount;
     navBadgeState.queued = queuedCount;
-    renderNavCollieTip();
-    (0, shared.$)("#nav-collie").classList.toggle("active", shared.view === "collie");
+    renderNavDuomuTip();
+    (0, shared.$)("#nav-duomu").classList.toggle("active", shared.view === "collie");
     (0, shared.$)("#nav-auto").classList.toggle("active", shared.view === "auto");
     devicesLink.classList.toggle("active", shared.view === "devices");
     (0, shared.$)("#nav-machines").classList.toggle("on", shared.view === "devices" && shared.devTab === "machines");
@@ -441,12 +441,12 @@ collieApp.register(function* (shared) {
   function setSidebarCollapsed(collapsed) {
     appLayout.classList.toggle("sidebar-collapsed", collapsed);
     sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
-    sidebarToggle.title = collapsed ? (globalThis.CollieI18n?.t("side.expandList") ?? "展开会话列表") : (globalThis.CollieI18n?.t("side.collapseList") ?? "收起会话列表");
+    sidebarToggle.title = collapsed ? (globalThis.DuomuI18n?.t("side.expandList") ?? "展开会话列表") : (globalThis.DuomuI18n?.t("side.collapseList") ?? "收起会话列表");
     sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
   }
   sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
   setSidebarCollapsed(shared.store.get("sidebarCollapsed", false) === true);
-  globalThis.CollieI18n?.onChange?.(() => setSidebarCollapsed(appLayout.classList.contains("sidebar-collapsed")));
+  globalThis.DuomuI18n?.onChange?.(() => setSidebarCollapsed(appLayout.classList.contains("sidebar-collapsed")));
   sidebarToggle.addEventListener("click", () => {
     const collapsed = !appLayout.classList.contains("sidebar-collapsed");
     appLayout.classList.add("sidebar-toggling");

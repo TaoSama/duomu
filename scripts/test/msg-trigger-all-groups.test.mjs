@@ -67,7 +67,7 @@ function makeSheetState(env, draft, rules = [allGroupsRule]) {
 
 test("all_groups round-trips through ruleToDraft, draftToPayload, validatePayload and scopeSummary", () => {
   const env = loadEnv("zh");
-  const mt = env.collieMsgTriggers;
+  const mt = env.duomuMsgTriggers;
 
   const draft = mt.ruleToDraft(allGroupsRule, providers);
   assert.equal(draft.scopes.dm, true);
@@ -110,7 +110,7 @@ test("editor renders all_groups chip, topic-group option, and contextual muted o
     ["en", "All groups", "Include topic groups", "Include muted DMs"],
   ]) {
     const env = loadEnv(lang);
-    const mt = env.collieMsgTriggers;
+    const mt = env.duomuMsgTriggers;
 
     // dm + all_groups: shows include_topic_groups and DM-specific muted opt-in, hides group picker.
     const dmAllDraft = mt.ruleToDraft(allGroupsRule, providers);
@@ -138,7 +138,7 @@ test("editor renders all_groups chip, topic-group option, and contextual muted o
 
 test("controller toggles group and all_groups mutually exclusively and updates include_topic_groups", () => {
   const env = loadEnv("zh");
-  const mt = env.collieMsgTriggers;
+  const mt = env.duomuMsgTriggers;
   const listeners = {};
   const sheet = {
     _html: "",

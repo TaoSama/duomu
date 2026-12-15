@@ -26,19 +26,19 @@ function createI18n(lang = "zh") {
   for (const file of ["i18n.js", "i18n-chat.js", "i18n-automation.js"]) {
     vm.runInContext(readWeb(file), ctx, { filename: file });
   }
-  ctx.CollieI18n.setLang(lang, { persist: false, notify: false });
-  return ctx.CollieI18n;
+  ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
+  return ctx.DuomuI18n;
 }
 
 // Loads app-auto-pick.js with a controllable shared stub. The generator is
 // resumed so action functions and the interval wiring are fully initialized.
 function loadAutoPick({ lang = "zh", api = async () => ({}), toast = () => {}, renderSuper = () => {}, chatEntries = () => [], activePending = () => [] } = {}) {
-  const CollieI18n = createI18n(lang);
+  const DuomuI18n = createI18n(lang);
   const calls = [];
   const timers = [];
   const shared = {
     esc,
-    CollieI18n,
+    DuomuI18n,
     api: async (path, opts) => { calls.push({ path, opts }); return api(path, opts); },
     toast,
     renderSuper,
@@ -48,13 +48,13 @@ function loadAutoPick({ lang = "zh", api = async () => ({}), toast = () => {}, r
   };
   let factory;
   const ctx = {
-    CollieI18n,
+    DuomuI18n,
     console,
     setInterval: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearInterval: () => {},
     setTimeout: (fn) => { try { fn(); } catch {} return 0; },
     document: { querySelectorAll: () => [] },
-    collieApp: { register: (fn) => { factory = fn; } },
+    duomuApp: { register: (fn) => { factory = fn; } },
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -63,7 +63,7 @@ function loadAutoPick({ lang = "zh", api = async () => ({}), toast = () => {}, r
   const bindings = gen.next().value;
   Object.defineProperties(shared, Object.getOwnPropertyDescriptors(bindings));
   gen.next();
-  return { shared, calls, timers, CollieI18n, ctx };
+  return { shared, calls, timers, DuomuI18n, ctx };
 }
 
 test("countdown formatting uses MM:SS below an hour and H:MM:SS after", () => {
@@ -199,7 +199,7 @@ test("waiting markup shows 00:00 and the Hub caveat without a cancel button", ()
   assert.doesNotMatch(html, /data-auto-pick-cancel/);
 });
 
-test("fired settled block is black-pill style with Collie attribution, correct action and tray", () => {
+test("fired settled block is black-pill style with Duomu attribution, correct action and tray", () => {
   const { shared } = loadAutoPick();
   const html = shared.renderAutoPickSettled({
     e: { id: "e9" },
@@ -213,7 +213,7 @@ test("fired settled block is black-pill style with Collie attribution, correct a
   assert.match(html, /settled-pill is-opt is-auto/);
   assert.match(html, /已按推荐自动选择：补一轮修清再合（推荐）/);
   assert.match(html, /14:50/);
-  assert.match(html, /<span class="auto-by">Collie<\/span>/);
+  assert.match(html, /<span class="auto-by">Duomu<\/span>/);
   assert.match(html, /data-settled-toggle="e9"/);
   assert.match(html, /data-auto-correct-toggle="e9"/);
   assert.match(html, /data-auto-correct-id="e9"/);
@@ -382,13 +382,13 @@ const historySlice = app.slice(app.indexOf("  function answersPending("), app.in
 const renderSlice = app.slice(app.indexOf("  function replyOptsIn("), app.indexOf("  function renderSuper(opts)"));
 
 function renderHarness({ sup = { hasPending: true, pending: [] }, lang = "zh", autoPick } = {}) {
-  const CollieI18n = createI18n(lang);
-  const ap = autoPick || loadAutoPick({ lang, CollieI18n }).shared;
+  const DuomuI18n = createI18n(lang);
+  const ap = autoPick || loadAutoPick({ lang, DuomuI18n }).shared;
   const ctx = {
     sup,
     pendingSays: [],
     dismissedLocal: new Set(),
-    CollieI18n,
+    DuomuI18n,
     esc,
     hhmm: (iso) => String(iso || "").match(/T(\d{2}:\d{2})/)?.[1] || "",
     autoPickModel: ap.autoPickModel,
@@ -400,7 +400,7 @@ function renderHarness({ sup = { hasPending: true, pending: [] }, lang = "zh", a
     historySlice + renderSlice + "({ answersPending, activePending, replyOptsIn })",
     ctx,
   );
-  return { ...helpers, CollieI18n, ap };
+  return { ...helpers, DuomuI18n, ap };
 }
 
 test("replyOpts renders the countdown line for a scheduled auto-pick card", () => {
@@ -428,10 +428,10 @@ test("replyOpts renders the fired auto block even with no human reply entry", ()
 
 test("replyOpts keeps ordinary cards unchanged when auto-pick helpers are absent", () => {
   // Mirrors the older harness: no autoPick* globals in the vm context.
-  const CollieI18n = createI18n("zh");
+  const DuomuI18n = createI18n("zh");
   const ctx = {
     sup: { hasPending: true, pending: [{ id: "e52" }] }, pendingSays: [], dismissedLocal: new Set(),
-    CollieI18n, esc, hhmm: () => "",
+    DuomuI18n, esc, hhmm: () => "",
   };
   const helpers = vm.runInNewContext(
     historySlice + renderSlice + "({ answersPending, activePending, replyOptsIn })", ctx,
@@ -445,14 +445,14 @@ test("replyOpts keeps ordinary cards unchanged when auto-pick helpers are absent
 // ── Settings form wiring ─────────────────────────────────────────────────────
 
 test("settingsHTML places auto-pick after auto-archive and before bypass with all tiers", () => {
-  const CollieI18n = createI18n("zh");
-  const ap = loadAutoPick({ CollieI18n }).shared;
+  const DuomuI18n = createI18n("zh");
+  const ap = loadAutoPick({ DuomuI18n }).shared;
   let module;
   const ctx = {
-    CollieI18n,
+    DuomuI18n,
     console,
     document: { addEventListener() {} },
-    collieApp: { register: (fn) => { module = fn; } },
+    duomuApp: { register: (fn) => { module = fn; } },
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
