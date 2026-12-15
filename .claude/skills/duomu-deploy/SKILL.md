@@ -1,12 +1,12 @@
 ---
-name: collie-deploy
+name: duomu-deploy
 description: |
-  把已推送到 origin/main 的 Collie 部署上线：构建并发布 Release，原子替换 hub 二进制后单次重启，再经 hub 逐台升级全部 node，最后核对线上版本、静态文件和 Router。
+  把已推送到 origin/main 的 Duomu 部署上线：构建并发布 Release，原子替换 hub 二进制后单次重启，再经 hub 逐台升级全部 node，最后核对线上版本、静态文件和 Router。
   用户说“部署”“上线”“发版”“升级 hub / node”“把 main 推到线上”“让所有电脑跑最新版”，或改动合并后需要让线上生效时，都用这个技能，即使只提到其中一步（只升 hub、只升某台 node、只做线上核对）。
   纯文档、skill 或 docs/ 站点的改动不需要部署，不用触发。
 ---
 
-# Collie 部署上线（hub + 全部 node）
+# Duomu 部署上线（hub + 全部 node）
 
 ## GitHub Actions 发布与单命令部署
 
@@ -27,7 +27,7 @@ sh scripts/deploy.sh "$V"
 
 ### devbox 发布说明定时任务
 
-CI 发布页先展示现有安装说明。Collie 的定时入口用于向 Router 或 worker 投递文本。这里沿用用户级 systemd oneshot，每次直接运行核对脚本，并补查机器离线期间的发布。
+CI 发布页先展示现有安装说明。Duomu 的定时入口用于向 Router 或 worker 投递文本。这里沿用用户级 systemd oneshot，每次直接运行核对脚本，并补查机器离线期间的发布。
 
 以本机实际路径填写 `~/.config/duomu/release-notes.env`。服务不会加载交互 shell。以下值为配置示例。
 
@@ -36,7 +36,7 @@ DUOMU_RELEASE_CHECKOUT=/absolute/path/to/duomu
 PATH=/absolute/path/to/node/bin:/absolute/path/to/gh/bin:/absolute/path/to/claude-and-collie/bin:/usr/bin:/bin
 ```
 
-SSH、代理和 Claude 沿用本机已验证的配置。需要代理时在该文件设置 HTTP(S)_PROXY 和 NO_PROXY。需要指定已登录 Claude 的配置目录时设置 CLAUDE_CONFIG_DIR。服务使用现有 gh 与 Claude 登录。确保 PATH 上的 Collie 含 `say --client-id`，并沿用设备配对目录或通过 COLLIE_HOME 指向它。不要把令牌写入环境文件。补写失败经该节点的已配对 CLI 投递到主对话，重试会用同一个消息 ID。安装以下两个用户级 unit。
+SSH、代理和 Claude 沿用本机已验证的配置。需要代理时在该文件设置 HTTP(S)_PROXY 和 NO_PROXY。需要指定已登录 Claude 的配置目录时设置 CLAUDE_CONFIG_DIR。服务使用现有 gh 与 Claude 登录。确保 PATH 上的 Duomu 含 `say --client-id`，并沿用设备配对目录或通过 COLLIE_HOME 指向它。不要把令牌写入环境文件。补写失败经该节点的已配对 CLI 投递到主对话，重试会用同一个消息 ID。安装以下两个用户级 unit。
 
 ```sh
 install -d "$HOME/.config/systemd/user"
@@ -76,7 +76,7 @@ systemctl --user enable --now duomu-release-notes.timer
 
 ## 1. 构建与发布 Release
 
-node 的 `/api/update` 从 GitHub Release 下载二进制（`internal/collie/updates.go` 的 `selfUpdate`），所以必须先发布 Release，node 才能升级。
+node 的 `/api/update` 从 GitHub Release 下载二进制（`internal/duomu/updates.go` 的 `selfUpdate`），所以必须先发布 Release，node 才能升级。
 
 如果执行机用 SSH 访问 GitHub 超时，在隔离构建区按本地配置选用可用的 HTTPS 远端和网络出口。分别检查 Git 拉取、推标签和 GitHub CLI 的连通性。
 
@@ -89,7 +89,7 @@ node 的 `/api/update` 从 GitHub Release 下载二进制（`internal/collie/upd
 Lane A 在 `/tmp` 下用全新 clone：
 
 ```bash
-WT=/tmp/collie-deploy-$TARGET
+WT=/tmp/duomu-deploy-$TARGET
 git clone -q . "$WT" && cd "$WT"
 git remote set-url origin "$(git -C "$OLDPWD" remote get-url origin)"   # release.sh 要把标签推到 GitHub
 git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main 可能落后于 TARGET
@@ -114,7 +114,7 @@ git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main �
 
   需要补跑受影响测试时，把 `PREV_TARGET` 设为上一发布提交，再运行 `sh scripts/check.sh --base "$PREV_TARGET"`。该入口按路径选择测试，并保留全量 build/vet；不再把本地全量门禁作为发布前置。
 
-- Go 测试统一由 `scripts/go_test_shards.py` 执行：`internal/collie` 分四片，其他包逐包单片并发；首轮失败时只对失败顶层用例自动重跑一次，两轮都失败才算失败，恢复时记录 GitHub warning 或本地 `WARNING`。panic、fatal error、超时、data race、build failure 及无可识别失败用例时不自动重试。同一测试连续两个版本触发重跑，要在报告里挂账并安排修根因。
+- Go 测试统一由 `scripts/go_test_shards.py` 执行：`internal/duomu` 分四片，其他包逐包单片并发；首轮失败时只对失败顶层用例自动重跑一次，两轮都失败才算失败，恢复时记录 GitHub warning 或本地 `WARNING`。panic、fatal error、超时、data race、build failure 及无可识别失败用例时不自动重试。同一测试连续两个版本触发重跑，要在报告里挂账并安排修根因。
 
 Lane B 在 macOS 上构建并签名（`release.sh` 会从 1Password 导入隔离临时钥匙串，给 `collie-darwin-*` 签上固定标识符和叶证书，校验 `-dvv` 与精确 DR 后删除临时钥匙串，再算 `checksums.txt`）。优先复用固定 warm builder 目录，避免每次全新 clone 踩网络波动：
 
@@ -330,10 +330,10 @@ api /api/state | jq --arg V "$V" --arg m "$router_machine" \
 
 ## 5. 上线后异步浏览器验收
 
-- 浏览器实测按 `collie-web-verify` 技能的「异步验收模式」执行（`.claude/skills/collie-web-verify/SKILL.md` 第 5 节），在部署完成后立刻开工，但**不阻塞发布队列**：不做完也允许下一版合并、构建和发布。
+- 浏览器实测按 `duomu-web-verify` 技能的「异步验收模式」执行（`.claude/skills/duomu-web-verify/SKILL.md` 第 5 节），在部署完成后立刻开工，但**不阻塞发布队列**：不做完也允许下一版合并、构建和发布。
 - 时效要求：部署完成后 30 分钟内出结论，截图与探针结果随发版报告归档。
 - 失败处理：发现 pageerror、接口异常或显示回归时，按告警处理并决定是否热修（热修本身走同一套发布流程）。静态文件 hash、`/api/state`、node 版本与 Router 核对仍在第 4 步前置阻断，异步验收只承接浏览器层问题。
-- 人明确要求「先验收再发下一版」时，按阻塞式执行，`collie-web-verify` 的配对、截图、清理规则不变。
+- 人明确要求「先验收再发下一版」时，按阻塞式执行，`duomu-web-verify` 的配对、截图、清理规则不变。
 
 ## 6. 收尾
 

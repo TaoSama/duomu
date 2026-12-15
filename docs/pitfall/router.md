@@ -1,4 +1,4 @@
-# Router（Collie 本体）的坑
+# Router（Duomu 本体）的坑
 
 ## 看不到 Router ≠ Router 没了
 
@@ -10,7 +10,7 @@ hub 的 `agent.list` 跨机器合并：没连上（或这次没答）的电脑�
 
 手动切换电脑时，已断连的旧电脑或超过离线宽限期仍未应答的旧电脑可跳过交接。Hub 用已保存的记忆启动新会话，并在聊天里提示已跳过旧机同步。旧电脑在切换前恢复应答时，仍先交接与同步记忆再切换。离线迁出后，旧电脑恢复应答时会回收旧 Router。投递和迟到回执按电脑、目录和会话名称定位当前 Router。暂停投递会取消尚未开始的交接，已经开始写记忆的交接可以继续完成。
 
-代码见 `internal/collie/router_name.go` 和 `internal/collie/super_router.go` 的 `ensureRouter`。
+代码见 `internal/duomu/router_name.go` 和 `internal/duomu/super_router.go` 的 `ensureRouter`。
 
 ## 系统错误先给能处理的一方
 
@@ -21,22 +21,22 @@ hub 的 `agent.list` 跨机器合并：没连上（或这次没答）的电脑�
 - 要判断的（worker 没起来、agent 报额度/登录错误、alias 用不了）：作为 spawn 的返回或 `ingest` 事件交给 Router，Router 重试或用一句话告诉人。
 - spawn 的名字被 herdr 里别的 agent 占了：自动换 `名字-2`…，返回里的 `worker` 是实际名字；被正在跑的 worker 占了就报错并给出可用名字。
 
-代码：`internal/collie/self_heal.go`。
+代码：`internal/duomu/self_heal.go`。
 
 ## 做梦的清理要找对电脑
 
-Collie 和做梦都跑在 `router_machine` 上，workspace ID 带 `@电脑` 后缀。清理只看 hub 本机的 herdr，就关不掉那台电脑上上一次做梦的会话：它一直占着名字 `collie-dream`，之后每次新起的做梦 agent 都改名失败，失败的 workspace 也会一个个留下（11-26）。
+Duomu 和做梦都跑在 `router_machine` 上，workspace ID 带 `@电脑` 后缀。清理只看 hub 本机的 herdr，就关不掉那台电脑上上一次做梦的会话：它一直占着名字 `collie-dream`，之后每次新起的做梦 agent 都改名失败，失败的 workspace 也会一个个留下（11-26）。
 
 - 按标签关 workspace 时带上电脑：开始做梦前关旧 Router 所在和这次要跑的那台，结束时关这次做梦跑的那台（记在 `dreamRun.machine`）。
 - 开始前再按名字清一遍：那台电脑上还叫 `collie-dream` 的 agent，不管 workspace 标签是什么都关掉。
 - agent 起来但没能启动或改名时，关掉刚建的 workspace。
 
-代码：`closeWorkspaces`、`closeOldDreams`、`StartDream`（`internal/collie/dream.go`）。
+代码：`closeWorkspaces`、`closeOldDreams`、`StartDream`（`internal/duomu/dream.go`）。
 
 ## Dream 的技能候选
 
 - 创建候选按日志短标题去重，Hub 写入 SQLite。每天本地时间 09:00–18:00 有候选才会发一张主聊卡，同一时间仅保留一张待选卡。白天跳过或批准一次即可关闭该批，随后出现的新候选等下一次发卡。
-- 后续日志的「已落地 skill」或同名的「可改进 skill」会关闭对应候选。若卡上还有待选项，只保留剩余项。候选卡不进入每天的待办提醒。实现见 `internal/collie/dream_skills.go`。
+- 后续日志的「已落地 skill」或同名的「可改进 skill」会关闭对应候选。若卡上还有待选项，只保留剩余项。候选卡不进入每天的待办提醒。实现见 `internal/duomu/dream_skills.go`。
 
 ## Worker 活动和任务索引
 
@@ -52,5 +52,5 @@ Collie 和做梦都跑在 `router_machine` 上，workspace ID 带 `@电脑` 后�
 
 ## 主对话附件
 
-- 主对话、话题、收件箱「发给 Collie」和分享到主对话的附件都传到 Router 当前所在的电脑（`sup.router.machine`），Router 直接读；不要再跟「派到」的电脑走，Router 在别的电脑时会读不到。
-- Router 用 `spawn` / `send` 把 `uploads/<日期>/` 下的路径交给别的电脑上的 worker 时，hub 先把文件复制到那台电脑的 uploads，再把路径换成那边的（`internal/collie/super_attachments.go`）。只复制对方 uploads 目录里的文件（`/api/file?uploads=1`），超过 25 MB 不复制；同一台电脑不复制；复制失败保留原路径。
+- 主对话、话题、收件箱「发给 Duomu」和分享到主对话的附件都传到 Router 当前所在的电脑（`sup.router.machine`），Router 直接读；不要再跟「派到」的电脑走，Router 在别的电脑时会读不到。
+- Router 用 `spawn` / `send` 把 `uploads/<日期>/` 下的路径交给别的电脑上的 worker 时，hub 先把文件复制到那台电脑的 uploads，再把路径换成那边的（`internal/duomu/super_attachments.go`）。只复制对方 uploads 目录里的文件（`/api/file?uploads=1`），超过 25 MB 不复制；同一台电脑不复制；复制失败保留原路径。

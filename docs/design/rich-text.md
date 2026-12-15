@@ -1,6 +1,6 @@
 # 消息富文本
 
-Collie 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示提示、指标、流程和检查卡片。代码块语言名后面的文字用作图表或卡片标题。语言名接受大小写和 `language-` 前缀，`html preview` 与 `html card` 都可写作 `html-card`。
+Duomu 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示提示、指标、流程和检查卡片。代码块语言名后面的文字用作图表或卡片标题。语言名接受大小写和 `language-` 前缀，`html preview` 与 `html card` 都可写作 `html-card`。
 
 - 在引用块首行写 `> [!NOTE]`、`> [!TIP]`、`> [!IMPORTANT]`、`> [!WARNING]` 或 `> [!CAUTION]`。标记后可写自定义标题，例如 `> [!TIP] **发布检查**`。接下来的 `>` 行可写正文、列表或表格。
 - 任务列表用 `- [ ] 待办` 和 `- [x] 已完成`，子任务用缩进。正文和表格里可以用 `~~旧值~~` 加删除线、用 `<br>` 换行。按键用 `<kbd>Enter</kbd>`，轻高亮用 `==关键结果==`。

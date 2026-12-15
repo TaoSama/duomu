@@ -1,4 +1,4 @@
-# 扩展（`internal/collie/ext*.go`、`inbox.go`，规范在 `extensions/README.md`）
+# 扩展（`internal/duomu/ext*.go`、`inbox.go`，规范在 `extensions/README.md`）
 
 ## larkx：上游不改，只调用它现成的部分
 
@@ -9,7 +9,7 @@ LarkAgentX 锁 commit、一行不改，适配层（`extensions/larkx/pkg/`）只
 - 上游的 `send_msg` 只发纯文本（`PutMessageRequest` type 4）。富文本是适配层自己拼的 type 2 post，元素结构见 `richtext.build`。
 - 自己发出的帖子会被 websocket 推回来。发之前先记下请求的 `cid`，推回来的消息 `cid` 对上就丢掉，不必等发送返回消息 id（推送可能比返回先到）。
 - 上游的 websocket 循环只处理未压缩的 cmd 6 帧：连接时声明了 gzip，压缩的推送会被当坏帧丢掉；cmd 6000（只推 sid，机器人卡片常这样）和 cmd 14004（文档评论）也不处理。适配层用 `lark_ws.py` 的 `PushStream._session` 接收推送，借用上游的地址、心跳和应答。
-- 第一次启动要装依赖（约 20 秒到 1 分钟）。协议部分只用标准库，先握手，依赖在后台装；这期间来的扫码请求最多等 40 秒（Collie 那边等 50 秒）。
+- 第一次启动要装依赖（约 20 秒到 1 分钟）。协议部分只用标准库，先握手，依赖在后台装；这期间来的扫码请求最多等 40 秒（Duomu 那边等 50 秒）。
 - 他人定向唤起只认真实 AT 元素的位置，不能在最终正文里按显示名找 `@`。`richtext.to_text_with_mentions` 的偏移必须对应剥离、换行折叠和标题前缀之后的最终 `text`，单位是 Unicode 码点；文档评论从 parts 重建后也要核对拼接结果与正文完全一致。
 - 与 `lark-bot` 共存时，定向群消息也需要确认真人发送者：只给旧 `/ai` 开头查 `human_sender`，会让 `@我 /ai` 因“发送者未知”被保守退让。
 
@@ -17,7 +17,7 @@ LarkAgentX 锁 commit、一行不改，适配层（`extensions/larkx/pkg/`）只
 
 codeload 的 tar 包是整个仓库（几十 MB），代理出口吞吐低时下载容易超时。清单改为逐个文件锁定：`source.base`（锁 commit 的 raw 地址）+ `source.files`（路径 → sha256），只列运行需要的文件。算 sha256 时排序要用 `LC_ALL=C sort`，否则中文 locale 下顺序和 Go 的字节序不同。
 
-## 扩展拿不到 Collie 的环境变量
+## 扩展拿不到 Duomu 的环境变量
 
 扩展进程只继承白名单（`extEnvKeep`），所以测试或开发要传给它的变量（比如 `COLLIE_LARKX_FAKE=1`）得写进 `COLLIE_EXT_PASS_ENV`。
 
@@ -45,7 +45,7 @@ API 的 `decode` 把请求体限在 1 MiB，base64 的文件放在 `/api/super/r
 
 ## 扩展来的请求不是 candidate
 
-没有给来源设规则时，`policyFor` 对未知来源默认 `candidate`（Router 只在规则或记忆要求时才处理），微信绑定人发的「你好」就被标成了 candidate。扩展消息在 Collie 侧已经过了触发规则才成为 Trigger，所以 `prepareConvDeliveryLocked` 把没有规则的 `ext:*` 改成 `respond`；「来源策略」里设了规则的仍按规则。
+没有给来源设规则时，`policyFor` 对未知来源默认 `candidate`（Router 只在规则或记忆要求时才处理），微信绑定人发的「你好」就被标成了 candidate。扩展消息在 Duomu 侧已经过了触发规则才成为 Trigger，所以 `prepareConvDeliveryLocked` 把没有规则的 `ext:*` 改成 `respond`；「来源策略」里设了规则的仍按规则。
 
 ## 验证码之后接着轮询
 
@@ -55,13 +55,13 @@ API 的 `decode` 把请求体限在 1 MiB，base64 的文件放在 `/api/super/r
 
 启用「处理这个会话」并选「任何人」后，才显示「允许危险操作」。权限按飞书会话保存，群话题继承。改回「只有我」或关闭处理会重置开关，并撤销尚未投递给 Agent 的旧 `/ai` 等 legacy 外部请求；消息看守与消息回复规则按自身范围和回复模式独立生效，不受这个会话开关影响。只关闭危险操作时，等待中的请求按受限模式处理，重新打开也不会恢复它们入队时的旧授权。
 
-飞书适配器给 Collie 的发送者标识用于识别本人，显示名和消息正文只用作请求资料。Router 和专属 Agent 共用 [每次投递的规则](../../internal/collie/lark_guard.go)，受限事件首次唤起 Router 时会把全局记忆初始化留到后续合适的请求。规则约束模型行为，已投递的请求仍按终端投递日志确认。
+飞书适配器给 Duomu 的发送者标识用于识别本人，显示名和消息正文只用作请求资料。Router 和专属 Agent 共用 [每次投递的规则](../../internal/duomu/lark_guard.go)，受限事件首次唤起 Router 时会把全局记忆初始化留到后续合适的请求。规则约束模型行为，已投递的请求仍按终端投递日志确认。
 
-Collie 代发飞书前对正文、尾标和附件名称做高置信凭证匹配。自动代发命中后在 Collie 主对话里显示会话 ID 和拦截提示。收件箱直接发送时，由当前页面显示拦截提示。Hub 审计日志记录会话、投递与拦截标识、策略版本和匹配类型。扫描涵盖文本，附件内容及 Agent 通过独立工具发送的数据在其范围之外。
+Duomu 代发飞书前对正文、尾标和附件名称做高置信凭证匹配。自动代发命中后在 Duomu 主对话里显示会话 ID 和拦截提示。收件箱直接发送时，由当前页面显示拦截提示。Hub 审计日志记录会话、投递与拦截标识、策略版本和匹配类型。扫描涵盖文本，附件内容及 Agent 通过独立工具发送的数据在其范围之外。
 
 ## 验证
 
-- `go test ./internal/collie -run 'TestExt|TestLarkxFake'`：测试扩展（测试二进制自己当 `ext-fake`）走完整流程；`TestLarkxFake` 用真实的 larkx 包（上游文件 + 自带适配层）和它的假飞书，要设的变量见 `extensions/larkx/README.md`。
+- `go test ./internal/duomu -run 'TestExt|TestLarkxFake'`：测试扩展（测试二进制自己当 `ext-fake`）走完整流程；`TestLarkxFake` 用真实的 larkx 包（上游文件 + 自带适配层）和它的假飞书，要设的变量见 `extensions/larkx/README.md`。
 - 界面：开发实例 + `COLLIE_EXT_PASS_ENV=COLLIE_LARKX_FAKE COLLIE_LARKX_FAKE=1`，在「接入」打开飞书扩展，扫码后收件箱出现 2 个示例会话。
 
 ## 消息回复规则的合批与额度

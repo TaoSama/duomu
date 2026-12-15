@@ -32,7 +32,7 @@
   </defs>
   <rect class="bg" width="1000" height="620" rx="14"/>
 
-  <!-- where you are, and what else talks to Collie -->
+  <!-- where you are, and what else talks to Duomu -->
   <path class="ad" d="M200,46 V24 H860 V44"/>
   <text class="m" x="530" y="18" text-anchor="middle">浏览器也能直连别的网络里的 hub，会话并进同一个侧栏</text>
 
@@ -65,7 +65,7 @@
   <text class="m" x="60" y="390">需要你时：置顶、计数、浏览器通知</text>
 
   <rect class="collie" x="322" y="208" width="400" height="202" rx="10"/>
-  <text class="ct" x="340" y="236">Collie · super-agent</text>
+  <text class="ct" x="340" y="236">Duomu · super-agent</text>
   <rect class="inner" x="340" y="252" width="112" height="54" rx="8"/>
   <text class="t2" x="354" y="275">收件箱</text>
   <text class="m" x="354" y="294">Trigger · 策略</text>

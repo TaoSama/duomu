@@ -3,7 +3,7 @@
 <h1 align="center">Duomu</h1>
 
 <p align="center"><b>Herd your coding agents from your phone or desktop</b><br>
-Claude Code · Codex · Antigravity · Built-in assistant: Collie</p>
+Claude Code · Codex · Antigravity · Built-in assistant: Duomu</p>
 
 <p align="center">
 <a href="#quick-start">Quick Start</a> ·
@@ -14,15 +14,15 @@ Claude Code · Codex · Antigravity · Built-in assistant: Collie</p>
 <b>English</b> | <a href="README.zh-CN.md">中文</a>
 </p>
 
-Duomu lets you continue Claude Code, Codex, and Antigravity sessions running on your computers straight from your phone or browser — check progress, handle terminal confirmations, and review deliveries without sitting at a terminal. Or hand goals directly to Duomu's built-in super-agent **Collie** (the Router) so it picks the right machine and agent, runs parallel workers, tracks long-running tasks, and brings back concise briefs and tap-ready decisions in one conversation.
+Duomu lets you continue Claude Code, Codex, and Antigravity sessions running on your computers straight from your phone or browser — check progress, handle terminal confirmations, and review deliveries without sitting at a terminal. Or hand goals directly to **Duomu**'s built-in super-agent (the Router) so it picks the right machine and agent, runs parallel workers, tracks long-running tasks, and brings back concise briefs and tap-ready decisions in one conversation.
 
-<p align="center"><img src="docs/img/demo.webp" alt="Choosing a computer and reasoning effort in Duomu, sending a task to Collie, reviewing worker reports, and replying with one tap" width="900"></p>
+<p align="center"><img src="docs/img/demo.webp" alt="Choosing a computer and reasoning effort in Duomu, sending a task to Duomu, reviewing worker reports, and replying with one tap" width="900"></p>
 
 ## Highlights
 
 - **Connect multiple computers, no open ports on nodes** — Run one `hub` on an always-on macOS or Linux computer (listens on `0.0.0.0:7788` by default and must be reachable by your browsers and nodes) and join other machines with `collie node` over outbound `yamux` tunnels (nodes need no open inbound ports or SSH, work behind NAT, and reconnect automatically). Monitor online status, agent counts, CPU, memory, network, tokens, and disk in *Devices → Computers*, update nodes from the UI, and federate multiple isolated hubs into one sidebar.
 - **One Web UI & PWA across phone and desktop** — Single Go binary with an embedded zero-CDN frontend. Add to Home Screen on mobile (requires HTTPS) or install as a standalone desktop app via a node's local `http://127.0.0.1:17788` proxy. Includes 4 built-in appearance themes, light/dark modes, cross-device synced read markers, collapsible delivery receipts, and Web Push alerts (requires a secure context: HTTPS, or a node's local `127.0.0.1` loopback) that jump straight to pending decision cards.
-- **Task supervision & delivery tracking** — Dock or pin the active Task Panel beside or above the main chat, inspect linked GitHub PRs side by side, and let Collie track long-running workers with evidence-backed follow-up checks (`collie task`) and stall detection across Router restarts.
+- **Task supervision & delivery tracking** — Dock or pin the active Task Panel beside or above the main chat, inspect linked GitHub PRs side by side, and let Duomu track long-running workers with evidence-backed follow-up checks (`collie task`) and stall detection across Router restarts.
 - **Rich text, diagrams, HTML cards & built-in reader** — Render callouts, `kpi` and `timeline` blocks, offline `mermaid` diagrams (with clickable `@note` annotations, pan/zoom, and SVG download), sanitized `svg` graphics, sandboxed `html-card` previews, collapsible `<details>`, and TSV/Markdown table copy. Open linked files and folders in the built-in reader with directory navigation, an image gallery, offline caching, and text-selection quoting into the composer.
 - **Direct agent control & external session takeover** — Launch agents or terminals on any machine, switch between Chat, Live Screen, and Logs, change models in place for idle Codex (0.164+) and Antigravity sessions, use `/` command and skill completion, answer terminal prompts as tap-ready cards, and take over sessions running in other terminals or desktop apps inside `herdr`.
 - **Built-in extensions, custom schedules & marketplace** — Includes Feishu/Lark (as yourself), WeChat (iLink), Workbench, and Subscription Usage out of the box, plus custom multi-time schedules (`daily 09:00,18:00`, `weekdays`, `weekly`, `every`, `in`, `at`), webhooks, and a GitHub-backed extension marketplace.
@@ -32,7 +32,7 @@ Duomu lets you continue Claude Code, Codex, and Antigravity sessions running on 
 
 <table>
 <tr>
-<td width="62%"><img src="docs/img/hero-light.webp" alt="Project-grouped sidebar, Collie dispatch picker, and worker reports"><br><sub><b>Chat with Collie</b>: find sessions by project, configure per-message dispatch, and review worker reports.</sub></td>
+<td width="62%"><img src="docs/img/hero-light.webp" alt="Project-grouped sidebar, Duomu dispatch picker, and worker reports"><br><sub><b>Chat with Duomu</b>: find sessions by project, configure per-message dispatch, and review worker reports.</sub></td>
 <td width="19%"><img src="docs/img/phone-list.webp" alt="Pending confirmation sessions in the mobile list"><br><sub><b>Mobile list</b>: jump to Needs You items or filter by computer and agent.</sub></td>
 <td width="19%"><img src="docs/img/phone-ask.webp" alt="Tap-ready decision card on mobile"><br><sub><b>Decision cards</b>: inspect a pending command and reply in one tap.</sub></td>
 </tr>
@@ -93,11 +93,11 @@ Use `COLLIE_VERSION` to pin a release version and `COLLIE_BIN_DIR` to override t
 
 ## Daily Workflows
 
-- **Chat with Collie & dispatch workers** — Describe your goal directly in main chat. Use the composer's dispatch selector to override target computer, agent kind, launch alias, model, and thinking effort for a specific message. The header displays Collie's model, thinking effort, context usage (when available), and host computer in multi-machine setups. Read state syncs across devices: tap the unread button to jump to the unread divider, then tap again to jump to the latest message and mark read. Select any passage in chat to quote and annotate it directly into the composer, and collapse delivery receipts to keep the timeline clean.
-- **Task panel, supervision & deliveries** — Open **Active Tasks** from the main chat header and dock or pin the Task Panel beside or above the composer. Open a task card's **Deliveries** view to review linked GitHub PRs side by side: automatic linking works when the worker's machine can read the repo via `gh` and Collie uniquely verifies the current run's push, branch, and PR HEAD commit (if multiple PRs match or verification is inconclusive, auto-linking is skipped; click the PR icon to paste a link manually). Collie tracks long-running tasks with `collie task`, schedules follow-up checks, and flags stalls with verified evidence. Ongoing work is grouped by **Topics & Goals**, with a topic bar above the composer and a goals view in the task panel.
+- **Chat with Duomu & dispatch workers** — Describe your goal directly in main chat. Use the composer's dispatch selector to override target computer, agent kind, launch alias, model, and thinking effort for a specific message. The header displays Duomu's model, thinking effort, context usage (when available), and host computer in multi-machine setups. Read state syncs across devices: tap the unread button to jump to the unread divider, then tap again to jump to the latest message and mark read. Select any passage in chat to quote and annotate it directly into the composer, and collapse delivery receipts to keep the timeline clean.
+- **Task panel, supervision & deliveries** — Open **Active Tasks** from the main chat header and dock or pin the Task Panel beside or above the composer. Open a task card's **Deliveries** view to review linked GitHub PRs side by side: automatic linking works when the worker's machine can read the repo via `gh` and Duomu uniquely verifies the current run's push, branch, and PR HEAD commit (if multiple PRs match or verification is inconclusive, auto-linking is skipped; click the PR icon to paste a link manually). Duomu tracks long-running tasks with `collie task`, schedules follow-up checks, and flags stalls with verified evidence. Ongoing work is grouped by **Topics & Goals**, with a topic bar above the composer and a goals view in the task panel.
 - **Rich text, diagrams, HTML cards & file reader** — Messages support callouts (`> [!NOTE]` / `TIP` / `IMPORTANT` / `WARNING` / `CAUTION`), task lists, entity pills, `kpi` and `timeline` blocks, offline `mermaid` charts (flowchart, sequence, state, ER, class, Gantt, pie with clickable `@note` annotations, zoom/pan, and SVG download), sanitized `svg` graphics, sandboxed `html-card` previews, collapsible `<details>`, long-code folding, diff stats, and one-click `TSV` / `MD` table copy (details in [docs/design/rich-text.md](docs/design/rich-text.md)). Clicking file or folder links opens the built-in reader with breadcrumb directory browsing, offline caching, and a swipeable image gallery; attach files from any computer in main chat with `collie reply --file machine:/path/report.md "Review report"` (`machine` accepts a joined computer's ID or name).
 - **Direct session control & sidebar organization** — Click `+` in the sidebar to start an agent or terminal on any computer and directory, optionally with a name and initial task. Switch freely between Chat, Screen, and Logs. Idle Codex (0.164+) and Antigravity sessions support in-place model switching. Type `/` at the start of a line or after a space for machine- and directory-aware built-in commands, skills, and custom commands (`$name` for Codex skills). Browse sessions in **All** or **Computer** views (grouped by project), use **Status** to surface *Needs You*, *Active*, and *Unread*, filter by agent kind, multi-select sessions to mark them read or unread, pin or archive them together, keep an offline computer's projects in place (read-only, also after a reload), inspect **Stopped** / **Archived** history, and optionally enable delayed auto-archive after stop (off by default, 24h default delay) under *Automation → Settings*.
-- **Decision cards & notifications** — Recognizable terminal confirmation prompts appear as interactive decision cards with a **View Terminal** toggle for raw screen verification. Browser Web Push (requires a secure context: HTTPS for remote/mobile access, or a node's local `127.0.0.1` loopback on desktop), Feishu, and webhook alerts never include raw terminal output: terminal confirmation alerts carry the task/session title and choices, while Collie `--opt` / `--check` prompts can also include the first line of the question. Browser notifications jump straight to the card (`#/d/...`), and Feishu and webhook alerts include that direct link when the hub has a usable address (`--url` or a recorded browser URL). Direct reply buttons in system notifications are available when the browser supports notification actions and can fit all choices (up to two options in Chrome; iOS/Safari opens the page when tapped). Customize light/dark mode, 4 appearance themes, font size, send key, default view, and browser notifications in **Preferences**.
+- **Decision cards & notifications** — Recognizable terminal confirmation prompts appear as interactive decision cards with a **View Terminal** toggle for raw screen verification. Browser Web Push (requires a secure context: HTTPS for remote/mobile access, or a node's local `127.0.0.1` loopback on desktop), Feishu, and webhook alerts never include raw terminal output: terminal confirmation alerts carry the task/session title and choices, while Duomu `--opt` / `--check` prompts can also include the first line of the question. Browser notifications jump straight to the card (`#/d/...`), and Feishu and webhook alerts include that direct link when the hub has a usable address (`--url` or a recorded browser URL). Direct reply buttons in system notifications are available when the browser supports notification actions and can fit all choices (up to two options in Chrome; iOS/Safari opens the page when tapped). Customize light/dark mode, 4 appearance themes, font size, send key, default view, and browser notifications in **Preferences**.
 - **Take over sessions from other terminals** — Supported sessions running outside `herdr` appear in the sidebar (enable *Show read-only sessions from other terminals* in Preferences to include read-only ones). Click **Take over in herdr** to stop the original process and resume the exact same conversation inside `herdr`, preserving the original shell alias when applicable.
 
 ## Android Companion
@@ -112,10 +112,10 @@ Duomu ships a native Android companion app (**requires Android 16+ / API 36**) p
 
 ### Events, custom schedules & memory
 
-- Inspect incoming events and threads in *Automation → Events*, configure Collie's engine and default dispatch options in *Automation → Settings* (restarting Collie consolidates memory first and syncs memory when switching machines), and review or refresh saved preferences, project notes, and tasks in *Automation → Memory*.
+- Inspect incoming events and threads in *Automation → Events*, configure Duomu's engine and default dispatch options in *Automation → Settings* (restarting Duomu consolidates memory first and syncs memory when switching machines), and review or refresh saved preferences, project notes, and tasks in *Automation → Memory*.
 - Create and inline-edit schedules in *Automation → Timers*, or create, list, and remove them via the CLI (`collie timer add`, `collie timer ls`, `collie timer rm`). Supports recurring intervals (`every 2h`), single or multi-time daily/weekday/weekly schedules (`daily 09:00,18:00`, `weekdays 09:00,18:00`, `weekly mon,thu 09:00,18:00`), and one-shot schedules (`in 30m`, `at 2026-11-18 09:00`), with optional routing to a worker, thread, or enabled inbox chat.
 - Copy GitHub (`application/json`), Feishu, or generic webhook URLs in *Automation → Integrations*. Generic webhooks accept JSON payloads containing `text`, `thread`, `from`, and `id`, plus `X-Idempotency-Key` for deduplication.
-- Message Collie from any terminal with `collie say` (use a single-quoted heredoc whenever the text contains backticks or `$`):
+- Message Duomu from any terminal with `collie say` (use a single-quoted heredoc whenever the text contains backticks or `$`):
 
   ```sh
   collie say <<'EOF'
@@ -129,9 +129,9 @@ Built-in extensions are managed in *Automation → Integrations*. All messaging 
 
 | Extension | What it does |
 | --- | --- |
-| **Feishu / Lark (as yourself)** (`larkx`) | Sign in via QR code to bring chats into *Automation → Inbox*. Messages you send starting with the trigger word (default `/ai`) in any chat are routed to Collie or a per-chat dedicated agent with a working indicator and configurable reply footer (`{agent}`, `{model}`, `{effort}`, `{elapsed}`, etc.). Supports image sending, reactions, thread replies, and optional read-back sync. |
-| **WeChat** (`wechat`) | Built-in iLink bot via QR sign-in. Direct messages from your bound account go straight to Collie and reply back in WeChat without a footer. |
-| **Workbench** (`workbench`) | Pin frequently used web pages (auto-probed iframe embed or new tab, plus optional hub-managed shared login via `--wb-domain`), Collie views, and extension views under `#/wb` (the grid icon at the bottom of the sidebar). Choose per-module agent access: `off`, `read` (`collie wb read`), or `keep` (daily snapshots distilled into memory). Includes Today / Yesterday / Tomorrow briefings; sensitive modules are blocked in external chats. See [docs/workbench/workbench.md](docs/workbench/workbench.md). |
+| **Feishu / Lark (as yourself)** (`larkx`) | Sign in via QR code to bring chats into *Automation → Inbox*. Messages you send starting with the trigger word (default `/ai`) in any chat are routed to Duomu or a per-chat dedicated agent with a working indicator and configurable reply footer (`{agent}`, `{model}`, `{effort}`, `{elapsed}`, etc.). Supports image sending, reactions, thread replies, and optional read-back sync. |
+| **WeChat** (`wechat`) | Built-in iLink bot via QR sign-in. Direct messages from your bound account go straight to Duomu and reply back in WeChat without a footer. |
+| **Workbench** (`workbench`) | Pin frequently used web pages (auto-probed iframe embed or new tab, plus optional hub-managed shared login via `--wb-domain`), Duomu views, and extension views under `#/wb` (the grid icon at the bottom of the sidebar). Choose per-module agent access: `off`, `read` (`collie wb read`), or `keep` (daily snapshots distilled into memory). Includes Today / Yesterday / Tomorrow briefings; sensitive modules are blocked in external chats. See [docs/workbench/workbench.md](docs/workbench/workbench.md). |
 | **Subscription Usage** (`usage`, on by default) | Aggregates logged-in Claude Code, Codex, and Antigravity subscription quotas across online computers (deduplicated by account with local read-only credentials) and displays remaining quota, reset times, and today's usage in the session header status slot and drawer. |
 
 ### Extension Marketplace
@@ -170,7 +170,7 @@ Browser / PWA / Android ──HTTP + SSE──▶ collie hub (single Go binary, 
 <details>
 <summary><b>Connecting multiple hubs</b></summary>
 
-When machines live in separate networks that cannot reach each other, run one hub per network. In your primary hub, open *Devices → Connect → Other hubs* and paste a phone pairing link from another hub. Its sessions merge into the same sidebar with source labels, and each hub's Collie dispatches to the computers connected to that hub. Only your browser needs network access to each hub; an HTTPS page requires HTTPS URLs for remote hubs.
+When machines live in separate networks that cannot reach each other, run one hub per network. In your primary hub, open *Devices → Connect → Other hubs* and paste a phone pairing link from another hub. Its sessions merge into the same sidebar with source labels, and each hub's Duomu dispatches to the computers connected to that hub. Only your browser needs network access to each hub; an HTTPS page requires HTTPS URLs for remote hubs.
 
 </details>
 
@@ -198,7 +198,7 @@ collie timer ls | rm <id>                                                  # lis
 collie thread rm <id>...                                                   # delete event threads (chat:main protected)
 collie wb ls | read <module>                                               # read enabled Workbench modules
 collie ext list | do <ext> <action> [--arg k=v | --json '{…}'] [--raw]     # invoke extension actions
-collie say "…"                                                             # send a message to Collie as yourself
+collie say "…"                                                             # send a message to Duomu as yourself
 collie hook <source> "…"                                                   # inject a test external event
 collie pair [--computer]                                                   # generate phone QR or computer join command
 collie node [--hub URL --code CODE] [--name NAME] [--ui ADDR|off]          # join this computer to a hub
@@ -219,7 +219,7 @@ Running `collie` (or `collie serve`) starts the hub with all web assets embedded
 | `-token` | `COLLIE_TOKEN` | Auto-generated in `~/.collie/token` | Master access token |
 | `-url` | `COLLIE_URL` | Auto-detected LAN addresses | External URL for QR codes, pairing links, and download links |
 | `-wb-domain` | `COLLIE_WB_DOMAIN` | Off | Base domain for hub-managed Workbench login proxy (`<host>.<domain>`) |
-| — | `COLLIE_HOME` | `~/.collie` | Collie data directory |
+| — | `COLLIE_HOME` | `~/.collie` | Duomu data directory |
 | `node -ui` | `COLLIE_UI` | `127.0.0.1:17788` | Local web UI proxy on a node (`off` to disable) |
 
 > Keep the master token private; pair every other browser, phone, and computer individually so each device receives its own revocable token.
@@ -273,7 +273,7 @@ node scripts/release-copy.mjs --from v2026.1210.10 --to HEAD
 
 ```text
 main.go              Entrypoint: version string + collie.Main
-internal/collie/     Hub, node, fleet routing, super-agent, CLI, extensions host, Workbench, Web Push
+internal/duomu/     Hub, node, fleet routing, super-agent, CLI, extensions host, Workbench, Web Push
 internal/extproto/   Extension JSON-line RPC protocol
 extensions/          Built-in extension manifests and implementations
 web/                 Zero-build vanilla HTML/CSS/JS frontend embedded via go:embed
@@ -294,4 +294,4 @@ Released under the [MIT License](LICENSE).
 
 ## Acknowledgments
 
-Collie's knowledge base, machine monitoring, and token usage display features were inspired by [nwverse/persona](https://github.com/nwverse/persona).
+Duomu's knowledge base, machine monitoring, and token usage display features were inspired by [nwverse/persona](https://github.com/nwverse/persona).

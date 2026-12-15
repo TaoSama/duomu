@@ -59,4 +59,4 @@
 
 ## 清理
 
-评审中启用的测试实例、配对设备、测试会话/窗格与临时目录用完即删，并在报告末尾附**清理清单**（删了什么及核对结果；未创建时写「无」）。线上配对设备与测试数据的清理步骤见 `.claude/skills/collie-web-verify/SKILL.md`，残留会话与目录清理见 `.claude/skills/cleanup/SKILL.md`。
+评审中启用的测试实例、配对设备、测试会话/窗格与临时目录用完即删，并在报告末尾附**清理清单**（删了什么及核对结果；未创建时写「无」）。线上配对设备与测试数据的清理步骤见 `.claude/skills/duomu-web-verify/SKILL.md`，残留会话与目录清理见 `.claude/skills/cleanup/SKILL.md`。

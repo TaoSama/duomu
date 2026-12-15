@@ -1,6 +1,6 @@
 # 订阅用量（usage）
 
-内置扩展，默认开启（可在「自动化 → 接入 → 订阅用量」关闭）。开启状态下，Collie 会向 hub 与所有在线 node 采集各台电脑上本机登录的 Agent 订阅额度，并在会话页顶部标题栏与展开抽屉中聚合展示。
+内置扩展，默认开启（可在「自动化 → 接入 → 订阅用量」关闭）。开启状态下，Duomu 会向 hub 与所有在线 node 采集各台电脑上本机登录的 Agent 订阅额度，并在会话页顶部标题栏与展开抽屉中聚合展示。
 
 ## 两阶段去重读取与 Token 安全
 
@@ -32,5 +32,5 @@ Claude Code 配置了 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 时，采�
 ## 测试
 
 ```sh
-go test -race -count=1 ./internal/collie -run 'TestSubUsage'
+go test -race -count=1 ./internal/duomu -run 'TestSubUsage'
 ```

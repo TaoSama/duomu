@@ -1,14 +1,14 @@
 # 工作台
 
-工作台是侧栏底部田字格图标打开的页面（`#/wb`，模块页是 `#/wb/<id>`）。人在这里钉自己关心的网页和 Collie 的页面，并为每个模块决定给不给 Agent。Collie 不在这里存业务数据。
+工作台是侧栏底部田字格图标打开的页面（`#/wb`，模块页是 `#/wb/<id>`）。人在这里钉自己关心的网页和 Duomu 的页面，并为每个模块决定给不给 Agent。Duomu 不在这里存业务数据。
 
-桌面领域栏按已保存的分组列出模块。手机点底部「模块」进入同一份分组列表。设置提供分组管理、模块设置和「添加模块」，支持网页、扩展视图和 Collie 页面。
+桌面领域栏按已保存的分组列出模块。手机点底部「模块」进入同一份分组列表。设置提供分组管理、模块设置和「添加模块」，支持网页、扩展视图和 Duomu 页面。
 
-「今天」简报和时间线使用已记录的 Collie 待确认、事件和定时。点待确认条目可展开原文、编辑交给 Collie 的草稿，或打开原决策。稍后和完成只管理当前浏览器的工作台，支持撤销。当天简报之后显示待处理、正在进行和成果。消息、决策、会话及结案记录可打开原处。常规定时留在时间线，定时产生的异常或待确认事项进入待处理区。
+「今天」简报和时间线使用已记录的 Duomu 待确认、事件和定时。点待确认条目可展开原文、编辑交给 Duomu 的草稿，或打开原决策。稍后和完成只管理当前浏览器的工作台，支持撤销。当天简报之后显示待处理、正在进行和成果。消息、决策、会话及结案记录可打开原处。常规定时留在时间线，定时产生的异常或待确认事项进入待处理区。
 
 「昨天」按完成时间归集任务结案、顶层 Leader 完成和确认结果，可在时间线展开。简报的完成数只统计任务和确认。「明天」用浏览器所在时区划分日期，周期定时按各自保存的时区预估（未指定时沿用 hub 时区），包含当天的周期定时、一次性定时和任务跟进。最多列出 200 项安排，每条定时最多列出 24 次。
 
-「一眼」和领域概览使用已固定扩展的读数，以及收件箱、定时和电脑已有的统计。已认证浏览器可读取敏感模块的首页实时摘要，摘要接口使用 `Cache-Control: no-store`。有摘要可读的模块可以在本页助手中预览摘要，或带着当前模块的上下文问 Collie。
+「一眼」和领域概览使用已固定扩展的读数，以及收件箱、定时和电脑已有的统计。已认证浏览器可读取敏感模块的首页实时摘要，摘要接口使用 `Cache-Control: no-store`。有摘要可读的模块可以在本页助手中预览摘要，或带着当前模块的上下文问 Duomu。
 
 工作台是内置扩展（`extensions/workbench/`，`runtime.feature`），在「接入」里打开才生效，默认关闭，升级也不自动打开。关闭时：侧栏入口隐藏，`#/wb` 回首页；`/api/wb*` 和 `/api/super/wb/*` 回 409，`collie wb` 跟着报错；ROUTER.md 里不写 `collie wb` 那段；keep 快照停；做梦不看工作台；其他扩展声明的模块也不显示。数据（模块、布局、token、快照、记忆笔记）一律不删，重新打开原样回来。开关一变，hub 推一次 super 事件（`workbench` 字段）并重写 ROUTER.md。
 
@@ -20,19 +20,19 @@
   - `feed` 是给 Agent 读的数据地址，返回 markdown、文本或 JSON。只读 token 存在 hub 的 `COLLIE_HOME/wb/secrets.json`（0600），接口只回 `has_token`。
   - 首页读取 read 或 keep 档的 feed。Markdown 表格可用「标题 / 更新时间」等列，JSON 可用 `records`、`rows` 或 `items` 数组，也可用 `tables` 包含多组记录。摘要优先显示日期最新的记录，数据可提供 `total` 和 `updated_at` 作为汇总。
 - **由 hub 保管登录**（`hub_login`，默认关）：在任一设备登录一次，所有设备共用，见下一节。
-- **快捷入口**（`kind: link`）：打开 Collie 自己的页面。目标只能取 `wbLinks`（`internal/collie/workbench.go`）里的值，前端的 `LINKS`（`web/workbench.js`）和它一一对应，`scripts/test/workbench.test.mjs` 会核对两边是否一致。
+- **快捷入口**（`kind: link`）：打开 Duomu 自己的页面。目标只能取 `wbLinks`（`internal/duomu/workbench.go`）里的值，前端的 `LINKS`（`web/workbench.js`）和它一一对应，`scripts/test/workbench.test.mjs` 会核对两边是否一致。
 - **扩展视图**（`kind: extension`）：在「添加模块 → 扩展视图」选择已启用扩展声明的视图。扩展停用或运行电脑离线时，模块留在原分组。
 - 网页嵌入工具栏提供适应宽度、全屏和新标签打开，加载失败时可重试。适应宽度和全屏继续使用当前 iframe。跨源页面的加载事件只说明导航结束，登录与页面可用状态由原站决定。打开或刷新时沿用浏览器登录态。等待超时或点「加载有问题」时，可参考 Hub 的匿名检测，再选「仍然显示页面」回到当前 iframe。
 - 布局（分组和模块的顺序）存在 `herd.db` 的 kv 表，键是 `workbench`，所有设备共用一份。
 
 ## 由 hub 保管登录
 
-网页的登录态默认存在各设备的浏览器里，每台设备都要登一次。打开「由 hub 保管登录」后，这个模块改为经 hub 打开，网站的 cookie 存在 hub 上，所有设备共用（`internal/collie/workbench_proxy.go`、`workbench_jar.go`）。
+网页的登录态默认存在各设备的浏览器里，每台设备都要登一次。打开「由 hub 保管登录」后，这个模块改为经 hub 打开，网站的 cookie 存在 hub 上，所有设备共用（`internal/duomu/workbench_proxy.go`、`workbench_jar.go`）。
 
-- **前提**：hub 启动时带 `-wb-domain`（或 `COLLIE_WB_DOMAIN`），例如 `wb.example.com`，并配好 `*.wb.example.com` 的 DNS、通配证书和反代（Host 原样转给 hub）。这个域名要和 Collie 同属一个站点（Collie 在 `c.example.com`），因为会话 cookie 是 `SameSite=Lax`，不同站点的 iframe 收不到它。没有设置时，设置里不显示这个开关。
-- **地址**：每个模块用自己的子域 `<随机前缀>-<id>.wb.example.com`，不挂在 Collie 的路径下。这样它和 Collie、和其他模块都不同源：网站的脚本拿不到 Collie 的 token，也用不了别的模块的登录。以 `/` 开头的绝对路径也不用改写。
+- **前提**：hub 启动时带 `-wb-domain`（或 `COLLIE_WB_DOMAIN`），例如 `wb.example.com`，并配好 `*.wb.example.com` 的 DNS、通配证书和反代（Host 原样转给 hub）。这个域名要和 Duomu 同属一个站点（Duomu 在 `c.example.com`），因为会话 cookie 是 `SameSite=Lax`，不同站点的 iframe 收不到它。没有设置时，设置里不显示这个开关。
+- **地址**：每个模块用自己的子域 `<随机前缀>-<id>.wb.example.com`，不挂在 Duomu 的路径下。这样它和 Duomu、和其他模块都不同源：网站的脚本拿不到 Duomu 的 token，也用不了别的模块的登录。以 `/` 开头的绝对路径也不用改写。
 - **进入**：页面先 `POST /api/wb/enter` 拿一张 60 秒、只能用一次的票据，iframe 或新标签打开 `/__collie/enter?t=…`，hub 种下该子域的会话 cookie `collie_wb`（HttpOnly，12 小时），再跳到模块的网址。会话和随机子域前缀只存在内存里。Hub 重启后从工作台重新打开即可，保存在 hub 的网站登录继续有效。只有已登录的浏览器能拿票据；设备在「设备」页删掉后，它的代理会话和正在使用的连接立即失效。
-- **转发**：网站发来的 `Set-Cookie` 全部存进 `COLLIE_HOME/wb/jar/<id>.json`（0600），转发请求时带上。不是 HttpOnly 的 cookie 同时发给浏览器，因为网站的脚本可能要读它（比如 CSRF token）。Collie 自己的 cookie 和 `collie_wb` 不转给网站。`Origin`、`Referer` 改成网站自己的；指向网站自己的跳转改回代理地址。去掉 `X-Frame-Options` 和 CSP 的 `frame-ancestors`，换成只允许打开它的 Collie 页面。WebSocket 和 SSE 照常转发。
+- **转发**：网站发来的 `Set-Cookie` 全部存进 `COLLIE_HOME/wb/jar/<id>.json`（0600），转发请求时带上。不是 HttpOnly 的 cookie 同时发给浏览器，因为网站的脚本可能要读它（比如 CSRF token）。Duomu 自己的 cookie 和 `collie_wb` 不转给网站。`Origin`、`Referer` 改成网站自己的；指向网站自己的跳转改回代理地址。去掉 `X-Frame-Options` 和 CSP 的 `frame-ancestors`，换成只允许打开它的 Duomu 页面。WebSocket 和 SSE 照常转发。
 - **只认模块自己的页面**：会话 cookie 是同站的，别的模块的脚本也会带上它。所以写请求要满足 `cookieAllowed`；子请求的 `Sec-Fetch-Site` 必须是 `same-origin`，跨源的只放行页面跳转；WebSocket 的 `Origin` 必须是模块自己。
 - **登录态的去留**：设置里有「清除 hub 保管的登录态」（`POST /api/wb/logout`）。清除登录、关闭开关、删除模块或更改网址的来源时，hub 删除 jar 并停用原子域。只改同源网址的路径会保留登录。Agent 读数据仍然只用数据地址和只读 token，用不到 jar。
 - **做不了的网站**：
@@ -48,37 +48,37 @@
 | 档 | 含义 |
 | --- | --- |
 | `off`（默认） | `collie wb ls` 里不出现 |
-| `read` | Collie 和它派出的 worker 用 `collie wb read ID` 现取 |
+| `read` | Duomu 和它派出的 worker 用 `collie wb read ID` 现取 |
 | `keep` | 在 `read` 的基础上，每天存一份快照到 `router/wb/<id>/<日期>.md`。内容和上一份相同时不写新文件，保留 30 天。做梦时提炼进 `memory/notes/wb-<id>.md`，敏感模块写进 `wb-private-<id>.md` |
 
-- Agent 用的两个接口在 `/api/super/wb/ls` 和 `/api/super/wb/read/<id>`：已配对的电脑的 token 只能访问 `/api/super/`，而 Collie 和 worker 可能跑在任何一台电脑上。改布局、token 和探测的接口在 `/api/wb`，电脑的 token 访问不到。
+- Agent 用的两个接口在 `/api/super/wb/ls` 和 `/api/super/wb/read/<id>`：已配对的电脑的 token 只能访问 `/api/super/`，而 Duomu 和 worker 可能跑在任何一台电脑上。改布局、token 和探测的接口在 `/api/wb`，电脑的 token 访问不到。
 - **谁能读**由 hub 判断。它按 CLI 传来的 `HERDR_PANE_ID` 认出调用者，规则如下：
   - 不在 herdr 里运行时，浏览器登录态和 hub 主令牌可以读。已配对电脑的令牌需要能识别的 pane。
-  - Collie 本身，以及它派出的 worker：可以读。
+  - Duomu 本身，以及它派出的 worker：可以读。
   - 其他 Agent：拒绝。
 - **敏感模块**不允许在「和外部的会话」里读取。外部会话指：
   - worker 所在或订阅的线程以 `ext:` 开头。
   - Router 本轮实际收到的投递包含 `ext:` 线程事件。
 - 这条规则只防误用，不是沙箱：Agent 有 shell，仍然可以直接读快照文件。
-- 页面上的「发给 Collie」按钮由人主动点击，可以读任何有 `feed` 的模块，用的是 `?human=1`。`human=1` 和不带 pane 都是调用方自报的：拿到 hub token 的进程都能这样调用，所以这条规则同样只防误用。
-- 快照在 tick 开头检查，每分钟最多检查一次，不依赖 herdr。失败后每小时重试，原因显示在模块列表上。内容没变时不写文件，也就不会因此触发做梦。`router/wb/` 跟着 router 文件夹同步到 Collie 运行的电脑（`router_remote.go`），做梦时读的就是那里。
+- 页面上的「发给 Duomu」按钮由人主动点击，可以读任何有 `feed` 的模块，用的是 `?human=1`。`human=1` 和不带 pane 都是调用方自报的：拿到 hub token 的进程都能这样调用，所以这条规则同样只防误用。
+- 快照在 tick 开头检查，每分钟最多检查一次，不依赖 herdr。失败后每小时重试，原因显示在模块列表上。内容没变时不写文件，也就不会因此触发做梦。`router/wb/` 跟着 router 文件夹同步到 Duomu 运行的电脑（`router_remote.go`），做梦时读的就是那里。
 
 ## 本页助手
 
-提交问题后可以留在抽屉里等待 Collie 回答。同一问题的多条回复按收到的顺序显示。关闭抽屉会停止读取状态，原标签页重新打开时会接着查看。等待超时后仍能收到晚到的回答。
+提交问题后可以留在抽屉里等待 Duomu 回答。同一问题的多条回复按收到的顺序显示。关闭抽屉会停止读取状态，原标签页重新打开时会接着查看。等待超时后仍能收到晚到的回答。
 
-提问沿用当前模块的人工读取和共享档。浏览器通过 `POST /api/wb/asks` 入队，再用 `GET /api/wb/asks/{id}` 读取自己的问答。Router 每次收到一条助手问题，并使用投递中给出的 `collie reply --re` 引用回到对应抽屉。主对话、通用事件历史和外部通知不会收到这段问答。「发送摘要」和「在 Collie 里继续」沿用各自的原入口。
+提问沿用当前模块的人工读取和共享档。浏览器通过 `POST /api/wb/asks` 入队，再用 `GET /api/wb/asks/{id}` 读取自己的问答。Router 每次收到一条助手问题，并使用投递中给出的 `collie reply --re` 引用回到对应抽屉。主对话、通用事件历史和外部通知不会收到这段问答。「发送摘要」和「在 Duomu 里继续」沿用各自的原入口。
 
 主密码登录的私有问答标识随浏览器会话保留，配对浏览器的标识随设备登录保留。标签页只保存问答 ID。Router 及其宿主处理问答正文，有原始终端或文件读权限的运维操作者仍能查看原始记录。
 
-Router 在远程电脑上运行时，私有问答会排队，等该电脑的 Collie 支持过滤私有转录后再投递。
+Router 在远程电脑上运行时，私有问答会排队，等该电脑的 Duomu 支持过滤私有转录后再投递。
 
 ## 安全
 
-- iframe 设置了 `sandbox`，但不带 `allow-top-navigation`，被嵌的网页不能把 Collie 页面跳走。`allow-same-origin` 指的是被嵌网页自己的源，它读不到 Collie 的 token。
-- **不要把第三方站点反代到 Collie 自己的域名下**：同源之后，那个站点的 JS 能读走 Collie 的 token。「由 hub 保管登录」因此给每个模块一个独立的子域。
-- Collie 的 cookie 是 `SameSite=Lax`，同站的其他子域（被钉的自己的网站也算）发来的请求也会带上它。所以凭 cookie 的写请求（非 GET/HEAD）必须来自 Collie 自己的页面：`Sec-Fetch-Site: same-origin`，或 `Origin` 的主机等于 `Host`，否则这个 cookie 不算数（`cookieAllowed`，`internal/collie/hub.go`）。CLI、node 和别的 hub 用 `Authorization` 里的 token，不受影响。
-- 和 Collie 同属一个站点的网页（例如 `a.example.com` 与 Collie 所在的 `c.example.com`）嵌入后，`SameSite=Strict` 的 cookie 照常发送，登录态能保持。前提是对方的 `frame-ancestors` 允许 Collie 的源。
+- iframe 设置了 `sandbox`，但不带 `allow-top-navigation`，被嵌的网页不能把 Duomu 页面跳走。`allow-same-origin` 指的是被嵌网页自己的源，它读不到 Duomu 的 token。
+- **不要把第三方站点反代到 Duomu 自己的域名下**：同源之后，那个站点的 JS 能读走 Duomu 的 token。「由 hub 保管登录」因此给每个模块一个独立的子域。
+- Duomu 的 cookie 是 `SameSite=Lax`，同站的其他子域（被钉的自己的网站也算）发来的请求也会带上它。所以凭 cookie 的写请求（非 GET/HEAD）必须来自 Duomu 自己的页面：`Sec-Fetch-Site: same-origin`，或 `Origin` 的主机等于 `Host`，否则这个 cookie 不算数（`cookieAllowed`，`internal/duomu/hub.go`）。CLI、node 和别的 hub 用 `Authorization` 里的 token，不受影响。
+- 和 Duomu 同属一个站点的网页（例如 `a.example.com` 与 Duomu 所在的 `c.example.com`）嵌入后，`SameSite=Strict` 的 cookie 照常发送，登录态能保持。前提是对方的 `frame-ancestors` 允许 Duomu 的源。
 
 ## 扩展视图协议
 

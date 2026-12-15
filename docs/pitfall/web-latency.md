@@ -1,4 +1,4 @@
-# 界面响应（`web/app.js`、`internal/collie/pane_wake.go`、`direct.go`、`node_watch.go`）
+# 界面响应（`web/app.js`、`internal/duomu/pane_wake.go`、`direct.go`、`node_watch.go`）
 
 ## 界面不要等网络
 
@@ -15,7 +15,7 @@ node 收到输入后用 `paneWake` 叫醒这个 pane 的流，马上再读一次
 2026-11 实测（Pixel 7 仿真、Fast 4G 带宽、CPU 4 倍降速，浏览器到 hub 的公网往返约 330ms），已安装的 app 冷启动要 4.4 秒才出侧栏：HTML 首字节约 1 秒（DNS、TCP、TLS），8 个静态文件逐个 304 重验证约 0.65 秒，`/api/session`、`super`、`state`、`hubs` 串行约 2.7 秒。测量时反向代理只压缩 `text/html`，130KB 的 `/api/super` 在冷 TCP 窗口下要 1.6 秒。hub 本机处理这些请求都不到 10ms，时间全花在路上。现在的做法：
 
 - **service worker**（`web/sw.js`）。缓存启动要的文件，页面和这些文件不再走网络；例外是 `/manifest.webmanifest` 虽留在安装预缓存中，但请求优先走网络、在线成功即刷新缓存，离线或服务端非 2xx 错误时再回退缓存（首页里带 `?v=` 的图标链接按带查询串的键缓存并在失败时回退到预缓存路径）。文件清单是 `server_web.go` 的 `shellFiles`，hub 发 `sw.js` 时写入清单和版本号（`webBuild`，涵盖清单里所有文件、`sw.js` 以及 `manifest.webmanifest` 引用的 PWA 图标，确保只换图标也能刷新构建指纹）。发新版后浏览器发现 `sw.js` 变了，会用 HTTP 条件请求重新验证预缓存资源，复用未变化的文件。新 Service Worker 激活时只清理旧版本的应用壳缓存。所以发版后第一次启动仍是旧代码，新的 service worker 接管后才换新。页面已有 Service Worker 控制者或活跃注册（包括跳过缓存强刷后）时，等新版装完、接管并激活才提供刷新。强刷页第一次被接管时，核对控制者报告的版本与接口返回的 `X-Collie-Web`，两者可以任意顺序到达。确认控制者已是接口所报的新版本后，同一构建号不再触发更新检查。没有控制者也没有正在安装或已注册激活的 Service Worker 时，页面仍按接口构建号判断。打开或回到前台后还没点过、没按过键，且输入框都是空的，就直接刷新；否则弹出「有新版本」，点击普通重载一次。`/api/`、`/direct/` 和 `/preview/` 请求都交给网络。往 `index.html` 加启动必需的文件时同步改 `shellFiles`，`compress_test.go` 会检查两边一致。
-- **启动快照**（`app.js` 的 `saveSnap` / `loadSnap`）。页面切到后台、关闭时，以及启动 5 秒后，把侧栏、Collie 对话最近 80 条、外部会话和历史存到 localStorage 的 `collie.snap`。启动时先画快照，再并行请求 `session`、`super`、`state`、`hubs`，回来后补齐。其他 hub 的令牌不存，它们的会话等 `/api/hubs` 回来后才能点开。
+- **启动快照**（`app.js` 的 `saveSnap` / `loadSnap`）。页面切到后台、关闭时，以及启动 5 秒后，把侧栏、Duomu 对话最近 80 条、外部会话和历史存到 localStorage 的 `collie.snap`。启动时先画快照，再并行请求 `session`、`super`、`state`、`hubs`，回来后补齐。其他 hub 的令牌不存，它们的会话等 `/api/hubs` 回来后才能点开。
 - **掉线电脑的侧栏缓存**（`app-sidebar-offline.js`）。每台在线电脑最近一次的侧栏行（只存分组、排序（含状态视图读取的精确事件时间和平局依据）、状态分组和显示要用的字段，手动未读只存标志和标记时间，不存整个 mark；每台最多 200 行）存在 localStorage 的 `collie.sideOfflineCache`。电脑掉线后，哪怕页面刷新，它的项目和会话也按这份缓存原位显示，变灰且只读：点击、右键、触屏长按和菜单打开后才掉线的操作都会被拦下，打开缓存的未读会话也不会自动标已读，飞书任务的补建行也一样；电脑重新上线后以 hub 返回的列表为准并覆盖缓存。掉线超过 30 天的电脑在每次渲染时丢弃（页面一直开着也会），在线电脑内容不变时每天刷新一次时间戳；已解除配对的电脑立即丢弃。清快照时一并清掉。
 - **退出和失效**。点退出先清快照和 `collie-*` 缓存再刷新。任何 401（`showLogin`）都会清快照。设备被移除后，下次启动会先画出上次的快照，hub 拒绝后才回到登录页，这段时间约一次往返。
 - **压缩**（`compress.go`）。hub 自己 gzip 文本响应（JSON、JS、CSS、HTML、SVG），不依赖反向代理的压缩配置。状态和主聊天共用的 `/api/events` 及 pane 对话 SSE 也协商 gzip，每帧先刷新 gzip，再刷新 HTTP 响应。压缩后 ETag 变成弱标签 `W/"…"`，`static` 比较时去掉 `W/`，304 照常生效。
@@ -34,7 +34,7 @@ node 收到输入后用 `paneWake` 叫醒这个 pane 的流，马上再读一次
 
 ## 侧栏状态用 node 推来的列表
 
-hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、agent 三个列表，还要逐个读空闲 agent 的屏幕，一次 1.5 秒以上；Collie 对话的状态（`superState`）每次也要问一遍。现在 node 每 150ms 看一次本机 herdr，列表变了才用 `GET /api/watch` 推给 hub，10 秒没变也重发一次表示还活着。
+hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、agent 三个列表，还要逐个读空闲 agent 的屏幕，一次 1.5 秒以上；Duomu 对话的状态（`superState`）每次也要问一遍。现在 node 每 150ms 看一次本机 herdr，列表变了才用 `GET /api/watch` 推给 hub，10 秒没变也重发一次表示还活着。
 
 - 只推 hub 显示用到的字段。pane 的 `revision` 和焦点一直在变，不去掉的话每次都算变化。
 - 只有展示用的调用（`state`、`superState`，带 `withCachedLists`）用推来的列表。要据此动手的代码（起 Router、找 agent 名字）仍然现问，免得用到旧列表。
@@ -42,14 +42,14 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 
 ## 打字时别让整页重新排版
 
-- `toLocaleTimeString` / `toLocaleString` 带 options 时，每次调用都会新建一个格式器。Collie 对话重绘时每条消息都要调几次，曾经占了重绘耗时的一半。格式器用模块级的 `Intl.DateTimeFormat`，只建一次。
+- `toLocaleTimeString` / `toLocaleString` 带 options 时，每次调用都会新建一个格式器。Duomu 对话重绘时每条消息都要调几次，曾经占了重绘耗时的一半。格式器用模块级的 `Intl.DateTimeFormat`，只建一次。
 - 自动长高的输入框（`grow`）先设 `height: auto` 再读 `scrollHeight`，会让整页重新排版，对话很长时每个字要几十毫秒。只在文字溢出或变短时才重新量，打字还在原来的行数里时什么也不改。
 
 测量方法：用 Playwright 打开线上页面，用 Event Timing 和 CDP `Performance.getMetrics` 看每次按键的处理时间、排版次数和长任务。
 
 ## 新界面模块也要进轻量测试
 
-`readAppFiles` 和 Go 的 `runAppJS` 只装配 `index.html` 里的 `app-*.js`。纯数据模块若使用其他文件名，真实页面能跑，轻量 harness 却会在初始化时缺依赖。新模块统一用 `app-*.js` 和 `collieApp.register(function* ...)`，模型经 shared binding 暴露；不要为了让测试通过而跳过新模块。
+`readAppFiles` 和 Go 的 `runAppJS` 只装配 `index.html` 里的 `app-*.js`。纯数据模块若使用其他文件名，真实页面能跑，轻量 harness 却会在初始化时缺依赖。新模块统一用 `app-*.js` 和 `duomuApp.register(function* ...)`，模型经 shared binding 暴露；不要为了让测试通过而跳过新模块。
 
 高频 SSE 下，导航点、展开面板这类有焦点的 DOM 不应每次整片重写。按条目内容、目标节点、当前筛选和语言做签名；输入没变时只同步几何状态，展开面板的滚动位置也要保留。
 
@@ -74,11 +74,11 @@ v2026.1125.39 测量结果（无头 Chrome，点击到内容画出，事件处�
 
 ## 聊天里的图片
 
-2026-11 实测线上（桌面和 Pixel 7 仿真，从缩略图出现在页面到图片显示），你发的附件 0.8–2.5 秒，Collie 回复里引用的截图 4–14 秒，再次打开一样慢。原因有三：
+2026-11 实测线上（桌面和 Pixel 7 仿真，从缩略图出现在页面到图片显示），你发的附件 0.8–2.5 秒，Duomu 回复里引用的截图 4–14 秒，再次打开一样慢。原因有三：
 
 - **逐台串行找文件**。路径不带电脑，页面按 hub、各台电脑的顺序一台一台问，每次 404 都是一次往返（0.35–0.7 秒），文件在列表后面的电脑上就要等五六次。现在 `findFile` 同时问所有电脑，按原来的顺序取第一个有的，其余的请求取消。
 - **原图过网**。1 MB 的照片从文件所在 node 经 hub 传到浏览器要 5.8 秒。缩略图请求 `?as=thumb`，文件所在的电脑把 PNG/JPEG 缩到 1320×780 以内（`thumb.go`，不透明的转 JPEG），450 KB 的截图变成约 100 KB，生成约 60ms。GIF、WebP、SVG 和小于 96 KB 的文件原样发。灯箱先显示缩略图，原图到了再换上。老版本 node 不认 `as=thumb` 时页面改要原图。
-- **没有缓存**。响应是 `no-store`，图片只存在内存里，刷新就全部重取。现在缩略图存进 Cache Storage 的 `collie-img`（最多 400 张），再次打开直接从本地显示。Collie 自己命名的文件（`~/.collie/images/`、`~/.collie/uploads/`）不会变，不再请求；其他路径先显示存的，再后台取一次，内容变了才换。收到 401 或退出时删掉这个缓存。
+- **没有缓存**。响应是 `no-store`，图片只存在内存里，刷新就全部重取。现在缩略图存进 Cache Storage 的 `collie-img`（最多 400 张），再次打开直接从本地显示。Duomu 自己命名的文件（`~/.collie/images/`、`~/.collie/uploads/`）不会变，不再请求；其他路径先显示存的，再后台取一次，内容变了才换。收到 401 或退出时删掉这个缓存。
 
 你发的图片：上传要经 hub 到任务所在的 node，实测一张 450 KB 的截图约需 5 秒。消息先用浏览器里的原文件显示（`withLocalFiles`，用只有本页认得的 `/collie-local/…` 路径），上传完成后换成真实路径，这时已经用本地文件填进缩略图和缓存（`seedImage`），刷新和重开都不再请求。同一台电脑上的其他浏览器、换一台设备看，才要经 hub 取。
 
@@ -90,7 +90,7 @@ v2026.1125.39 测量结果（无头 Chrome，点击到内容画出，事件处�
 
 ## 多文件 HTML 预览
 
-预览令牌有效期 10 分钟，只能读取签发时选定电脑上的 HTML 所在目录。实际读取的 hub 或 node 持有该目录的 `os.Root` 句柄，逐段读取可见路径，并在符号链接解析时检查目标。家目录、系统根目录、共享临时目录及隐藏目录中的报告走单文件预览。长时间打开原型后，重新从 Collie 打开可续发令牌。
+预览令牌有效期 10 分钟，只能读取签发时选定电脑上的 HTML 所在目录。实际读取的 hub 或 node 持有该目录的 `os.Root` 句柄，逐段读取可见路径，并在符号链接解析时检查目标。家目录、系统根目录、共享临时目录及隐藏目录中的报告走单文件预览。长时间打开原型后，重新从 Duomu 打开可续发令牌。
 
 `/preview/` 下每份 HTML 都由阅读器放入不透明源的 `srcdoc`，相对资源路径以阅读器的 URL 为基准。CSP 的 `sandbox` 保持源隔离，外层阅读器的 `frame-src` 限制原型从 iframe 内发起导航。越出令牌前缀的浏览器请求会直接被 CSP 拒绝，服务端只处理通过路径和令牌校验的请求。
 
