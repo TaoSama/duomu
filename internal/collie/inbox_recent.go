@@ -438,10 +438,9 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		size    int64
-		modTime time.Time
-		rs      io.ReadSeeker
-		head    []byte
+		size int64
+		rs   io.ReadSeeker
+		head []byte
 	)
 	if f != nil {
 		defer f.Close()
@@ -451,7 +450,6 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		size = fi.Size()
-		modTime = fi.ModTime()
 		rs = f
 	} else {
 		size = int64(len(mem))
@@ -519,7 +517,7 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 		if mem != nil {
 			w.Header().Set("ETag", extAssetTag(mem))
 		} else {
-			w.Header().Set("ETag", fmt.Sprintf("\"%s-%d-%d\"", inboxMediaCacheKey(c.ID, mid, key)[:16], size, modTime.UnixNano()))
+			w.Header().Set("ETag", fmt.Sprintf("\"%s-%d\"", inboxMediaCacheKey(c.ID, mid, key)[:16], size))
 		}
 	} else {
 		w.Header().Set("Cache-Control", "private, no-store")

@@ -90,7 +90,7 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 		ChatID:     c.Chat,
 		MessageID:  mid,
 		Key:        key,
-		PreferPath: cacheDir != "",
+		PreferPath: kind != "image" && cacheDir != "",
 	}
 	if err := run.call(ctx, extproto.MInboxMedia, req, &blob); err != nil {
 		switch {

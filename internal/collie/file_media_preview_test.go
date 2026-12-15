@@ -395,3 +395,76 @@ func TestPruneInboxMediaCacheLRU(t *testing.T) {
 		t.Fatalf("expected newest cache file to remain: %v", err)
 	}
 }
+
+func TestInboxMediaPathModeImageRevalidates304(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	man := fakeManifest("fake", "receive")
+	man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capInboxRecent)
+	c, _, err := h.fileIncoming(man, incomingMsg{Chat: "c_img", ID: "m1", At: time.Now(), Live: true, Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extCache := filepath.Join(extDir(h.home, "fake"), "data", "media-cache")
+	if err := os.MkdirAll(extCache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pngBytes := []byte("\x89PNG\r\n\x1a\npath-mode-image-fixture")
+	imgPath := filepath.Join(extCache, "cached-img")
+	if err := os.WriteFile(imgPath, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawImagePreferPath atomic.Bool
+	hubConn, sourceConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); sourceConn.Close() })
+	srvPeer := extproto.NewPeer(sourceConn, sourceConn, "p", func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		var req extproto.InboxMediaRequest
+		_ = json.Unmarshal(params, &req)
+		if req.Key == "k_img" && req.PreferPath {
+			sawImagePreferPath.Store(true)
+		}
+		// Simulate an extension returning Path with a freshly updated file each call.
+		future := time.Now().Add(time.Second)
+		_ = os.Chtimes(imgPath, future, future)
+		return extproto.Blob{Path: imgPath, Size: int64(len(pngBytes))}, nil
+	}, nil)
+	go srvPeer.Serve(t.Context())
+	h.mu.Lock()
+	h.cat["fake"] = man
+	h.runs["fake"] = &extRun{h: h, man: man, peer: extproto.NewPeer(hubConn, hubConn, "h", nil, nil), proc: extProcState{State: extRunning}}
+	go h.runs["fake"].peer.Serve(t.Context())
+	h.mu.Unlock()
+	t.Cleanup(func() {
+		h.mu.Lock()
+		delete(h.runs, "fake")
+		h.mu.Unlock()
+	})
+
+	get := func(etag string) *httptest.ResponseRecorder {
+		q := url.Values{
+			"id": {c.ID}, "message": {"m1"}, "key": {"k_img"}, "kind": {"image"},
+			"sig": {sp.s.inboxMediaSig(c.ID, "m1", "k_img", "image")},
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/inbox/media?"+q.Encode(), nil)
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		w := httptest.NewRecorder()
+		sp.s.inboxMedia(w, req)
+		return w
+	}
+
+	w1 := get("")
+	tag := w1.Header().Get("ETag")
+	if w1.Code != http.StatusOK || tag == "" {
+		t.Fatalf("first path-mode image: code=%d etag=%q", w1.Code, tag)
+	}
+	if sawImagePreferPath.Load() {
+		t.Fatalf("expected Hub not to send PreferPath=true for kind=image")
+	}
+	w2 := get(tag)
+	if w2.Code != http.StatusNotModified || w2.Body.Len() != 0 {
+		t.Fatalf("expected 304 for path-mode image revalidation, got code=%d body=%d etag2=%q",
+			w2.Code, w2.Body.Len(), w2.Header().Get("ETag"))
+	}
+}
