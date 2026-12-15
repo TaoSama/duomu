@@ -280,8 +280,12 @@ const (
 )
 
 func workerInitialBrief(t *Trigger, target string) bool {
-	return t.Source == "system" && t.From == routerName && target != routerName && t.Ref == target &&
-		strings.HasPrefix(t.Text, workerBriefHeader(target, t.Thread)+"\n")
+	if t.Source != "system" || t.From != routerName || target == routerName || t.Ref != target {
+		return false
+	}
+	head := workerBriefHeader(target, t.Thread)
+	legacyHead := strings.Replace(head, "managed by Duomu", "managed by Collie", 1)
+	return strings.HasPrefix(t.Text, head+"\n") || strings.HasPrefix(t.Text, legacyHead+"\n")
 }
 
 func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string) {

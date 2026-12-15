@@ -59,7 +59,7 @@ COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789
 
 | 路径 | 内容 |
 | --- | --- |
-| `main.go` | 入口，包含版本号和 `collie.Main` |
+| `main.go` | 入口，包含版本号和 `duomu.Main` |
 | `internal/duomu/` | hub（`hub.go`）、node（`node.go`）、herdr 客户端（`herdr.go`）与多机路由（`fleet.go`） |
 | `internal/duomu/` 会话 | HTTP 与 SSE（`server.go`）、对话（`chat.go`、`agy.go`）、外部会话与接管（`external.go`、`desktop.go`、`handover.go`）、输入框 `/` 补全（`commands*.go`，`docs/pitfall/slash-commands.md`） |
 | `internal/duomu/` 调度 | 调度（`super.go`）、API 与 Webhook（`superapi.go`）、Web Push（`webpush.go`、`push.go`、`pushapi.go`）、CLI（`cli.go`）、数据与持久化（`store.go`、`db.go`） |

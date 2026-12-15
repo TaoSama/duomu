@@ -21,7 +21,7 @@ import peer
 import actions
 import doc_comments
 
-AI_FOOTER = "AI 代发（Collie）"
+AI_FOOTER = "AI 代发（Duomu）"
 DOWNLOAD_DIR = "downloads"
 log = logging.getLogger("larkx")
 REPLY_MODES = ("quote", "comment", "create_topic", "publish")

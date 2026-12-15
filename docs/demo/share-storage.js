@@ -3,7 +3,7 @@
 (() => {
   "use strict";
 
-  const MAX_MB = 25; // maxUpload in internal/collie/upload.go
+  const MAX_MB = 25; // maxUpload in internal/duomu/upload.go
   const MAX_BYTES = MAX_MB * 1024 * 1024;
   const LIFETIME = 30 * 60 * 1000;
   const DRAFT_AGE = 14 * 24 * 60 * 60 * 1000;

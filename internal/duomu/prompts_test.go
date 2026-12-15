@@ -12,7 +12,7 @@ var updatePrompts = flag.Bool("update-prompts", false, "rewrite testdata/prompts
 
 // Prompts assembled from several pieces are compared whole, so a change to
 // a template or to the code that joins it shows up as one reviewable diff.
-// After an intended change: go test ./internal/collie -run TestPromptGolden -update-prompts
+// After an intended change: go test ./internal/duomu -run TestPromptGolden -update-prompts
 func TestPromptGolden(t *testing.T) {
 	const bin = "/opt/test tools/collie"
 	cmd := shellQuote(bin)

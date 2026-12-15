@@ -18,7 +18,7 @@ import io.github.taosama.duomu.R
 import java.io.IOException
 import kotlinx.coroutines.launch
 
-class WidgetConfigActivity : ComponentActivity() {
+open class WidgetConfigActivity : ComponentActivity() {
     private var saving = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,7 +88,7 @@ class WidgetConfigActivity : ComponentActivity() {
         private const val TAG = "MailboxSettings"
 
         fun intent(context: Context, appWidgetId: Int): Intent =
-            Intent(context, WidgetConfigActivity::class.java)
+            Intent(context, io.github.taosama.collie.widget.WidgetConfigActivity::class.java)
                 .setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
                 .setData(Uri.Builder().scheme("collie-widget").authority(context.packageName)
                     .appendPath(appWidgetId.toString()).build())

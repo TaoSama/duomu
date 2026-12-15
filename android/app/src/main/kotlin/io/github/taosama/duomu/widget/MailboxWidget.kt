@@ -64,7 +64,7 @@ class MailboxWidget : GlanceAppWidget() {
     }
 }
 
-class MailboxWidgetReceiver : GlanceAppWidgetReceiver() {
+open class MailboxWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget = MailboxWidget()
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -143,7 +143,7 @@ class MailboxWidgetReceiver : GlanceAppWidgetReceiver() {
 
     internal companion object {
         fun acknowledgeIntent(context: Context, id: Int, scope: String, decision: String): Intent =
-            Intent(context, MailboxWidgetReceiver::class.java)
+            Intent(context, io.github.taosama.collie.widget.MailboxWidgetReceiver::class.java)
                 .setAction(ACTION_ACKNOWLEDGE)
                 .setData(
                     Uri.Builder().scheme("collie-widget").authority("acknowledge")
@@ -158,7 +158,7 @@ suspend fun updateMailboxWidgets(context: Context) {
 
 internal fun ownsMailboxWidget(context: Context, id: Int): Boolean {
     val provider = AppWidgetManager.getInstance(context).getAppWidgetInfo(id)?.provider
-    return provider == ComponentName(context, MailboxWidgetReceiver::class.java)
+    return provider == ComponentName(context, io.github.taosama.collie.widget.MailboxWidgetReceiver::class.java)
 }
 
 class SelectMailboxCategory : ActionCallback {

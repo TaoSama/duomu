@@ -19,7 +19,7 @@ const (
 	defaultMarketRepo       = "TaoSama/duomu-extensions"
 	defaultMarketName       = "Duomu 扩展市场"
 	legacyDefaultMarketRepo = "TaoSama/collie-extensions"
-	legacyDefaultMarketName = "Duomu 扩展市场"
+	legacyDefaultMarketName = "Collie 扩展市场"
 )
 
 func decodeMarkets(raw string) ([]ExtMarket, error) {
