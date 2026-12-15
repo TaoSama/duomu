@@ -23,7 +23,7 @@ const (
 	watchExecModeLLM   = "llm"
 	watchExecModeFixed = "fixed"
 	// watchExecModeReaction reacts to the matched Feishu message with an
-	// emoji instead of replying; it needs the larkx rule_reaction switch.
+	// emoji instead of replying.
 	watchExecModeReaction = "reaction"
 
 	watchVerdictPending = "pending"

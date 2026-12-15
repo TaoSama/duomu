@@ -55,7 +55,6 @@ function makeSheetState(env, draft, rules = [allGroupsRule]) {
     providers,
     smEnabled: true,
     feishuNoWrites: false,
-    ruleReactionOn: true,
     defaultReaction: "OnIt",
     groups: [{ id: "oc_1", name: "Group One" }],
     draft,

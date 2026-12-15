@@ -829,15 +829,10 @@
         <div class="mt-step-title">
           <span>${esc(tx("mt.step4Title", null, "回复策略"))}</span>
           <span class="mt-step-hint">${esc(isReaction
-            ? tx("mt.step4HintReaction", null, "命中后直接回表情，受下方两个开关约束")
+            ? tx("mt.step4HintReaction", null, "命中后直接回表情，受飞书安全边界约束")
             : tx("mt.step4Hint", null, "二选一，受飞书安全边界约束"))}</span>
         </div>
-        ${isReaction ? `<div class="mt-safety-note">
-          <span>${esc(state.ruleReactionOn
-            ? tx("mt.reactionSwitchOn", null, "「规则回表情」已开启：命中后以你的身份给这条飞书消息加表情，不发文字。")
-            : tx("mt.reactionSwitchOff", null, "「规则回表情」已关闭（默认）：命中只记录，不回表情。"))}</span>
-          <button type="button" class="switch" data-mt-toggle-reaction role="switch" aria-checked="${!!state.ruleReactionOn}" aria-label="${esc(tx("mt.reactionSwitchAria", null, "允许消息回复规则回表情"))}"></button>
-        </div>` : `<div class="mt-mode-grid">
+        ${isReaction ? "" : `<div class="mt-mode-grid">
           <button type="button" class="mt-mode-card${d.reply_mode === "approval" ? " on" : ""}" data-mt-mode="approval">
             <span class="mt-mode-top"><span>${esc(tx("mt.modeApprovalTitle", null, "人工审批回复"))}</span><span class="mt-tag">${esc(tx("mt.modeApprovalBadge", null, "推荐"))}</span></span>
             <span class="mt-mode-desc">${esc(d.exec_mode === "fixed"

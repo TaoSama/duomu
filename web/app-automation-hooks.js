@@ -18,13 +18,12 @@ collieApp.register(function* (shared) {
     }
     return smCtrl;
   }
-  // Message-rule editor context: write switch, group picker, and the
-  // reaction rule switch with its default emoji from the reply settings.
+  // Message-rule editor context: write switch, group picker, and default emoji
+  // from the reply settings.
   function mtContext(v, ext, groups) {
     return {
       noWrites: !!v?.setting?.no_writes,
       groups,
-      ruleReaction: v?.setting?.config?.rule_reaction === true,
       defaultReaction: ext?.working_reaction || ext?.default_working_reaction || "",
     };
   }
@@ -36,7 +35,6 @@ collieApp.register(function* (shared) {
         busy: (...a) => (0, shared.busy)(...a),
         ask: (...a) => (0, shared.ask)(...a),
         setNoWrites: (noWrites) => (0, shared.extConfigure)("larkx", { no_writes: !!noWrites }, globalThis.CollieI18n?.t("common.saved") ?? "已保存"),
-        setRuleReaction: (on) => (0, shared.extConfigure)("larkx", { config: { rule_reaction: !!on }, merge_config: true }, globalThis.CollieI18n?.t("common.saved") ?? "已保存"),
       });
     }
     return mtCtrl;

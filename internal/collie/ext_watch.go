@@ -1921,13 +1921,11 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	// sp.mu and an open write transaction would invert the lock order against
 	// the single-connection pool and deadlock.
 	noWrites := false
-	reactionOn := false
 	convSnapshot := map[string]bool(nil)
 	if sp.s != nil && sp.s.ext != nil {
 		set := sp.s.ext.setting(ev.Channel)
 		noWrites = set.NoWrites
 		if ev.Channel == larkxID {
-			reactionOn, _ = set.Config[larkRuleReactionKey].(bool)
 			// attachWatchOrigin derives the watch thread from ev.ConvID, so the
 			// snapshot key matches channelOf(t.WatchOriginThread) inside the tx.
 			_, exists := sp.s.ext.store.conv(ev.ConvID)
@@ -2008,18 +2006,11 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 		effectiveMode = cfg.ReplyMode
 		if cfg.isReaction() {
 			// A reaction is an unconfirmed write, so it is authorized like an
-			// auto reply and skipped when its switch or writes are off.
+			// auto reply and skipped when writes are off.
 			effectiveMode = watchReplyModeAuto
-			skip := ""
-			switch {
-			case !reactionOn:
-				skip = "「规则回表情」开关未开启，未回表情"
-			case noWrites:
-				skip = "飞书允许写入已关闭，未回表情"
-			}
-			if skip != "" {
+			if noWrites {
 				sp.mu.Unlock()
-				sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictSkip, skip, result.LatencyMs, ev, now)
+				sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictSkip, "飞书允许写入已关闭，未回表情", result.LatencyMs, ev, now)
 				return
 			}
 			reactionKey = cfg.ReactionKey

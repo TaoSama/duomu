@@ -967,11 +967,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       hide_meego_story: { type: "boolean", title: "Meego 需求同步群不显示", description: "Meego 为需求建的群：群描述是需求链接，群名带「[需求同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-story", "name:[需求同步群]"] },
       hide_meego_bug: { type: "boolean", title: "Meego 缺陷同步群不显示", description: "Meego 为缺陷建的群：群描述是缺陷链接，群名带「[缺陷同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-issue", "name:[缺陷同步群]"] },
       main_pending_chat: { type: "boolean", title: "私聊和 @我 未读纳入主对话待回复", description: "开启后，飞书单聊未读与群里 @我 的未读会进入主对话顶部待办条和一键清除；普通群未读、免打扰会话不纳入。关闭时主对话不显示任何飞书待办，也不产生相关调用。", default: false, "x-collie-only": true },
-      main_pending_doc: { type: "boolean", title: "文档评论未读纳入主对话待回复", description: "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。", default: false, "x-collie-only": true },
-      rule_reaction: { type: "boolean", title: "消息回复规则可以回表情", description: "开启后，执行方式为「回表情」的消息回复规则命中时，以你的身份给这条飞书消息加表情回应。关闭时这类规则只记录命中，不回表情。", default: false, "x-collie-only": true } } } };
+      main_pending_doc: { type: "boolean", title: "文档评论未读纳入主对话待回复", description: "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。", default: false, "x-collie-only": true } } } };
   const extData = { trigger: "", other_trigger_enabled: false, other_trigger: "", default_other_trigger: "/aiq", footer: "", default_trigger: "/ai", working_reaction: "", default_working_reaction: "OnIt", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
-    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false, rule_reaction: false } },
+    extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", chosen: true, config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true, main_pending_chat: false, main_pending_doc: false } },
       proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
       description: "在微信里和 Collie 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Collie，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",

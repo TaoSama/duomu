@@ -13,7 +13,7 @@ import (
 )
 
 // newReactionRuleHub runs a larkx connector stub that records reaction calls.
-func newReactionRuleHub(t *testing.T, ruleReaction, noWrites bool) (*Super, *extHost, func() []extproto.InboxLarkActionRequest) {
+func newReactionRuleHub(t *testing.T, noWrites bool) (*Super, *extHost, func() []extproto.InboxLarkActionRequest) {
 	t.Helper()
 	sp, h, _ := newExtTestHub(t)
 	m := fakeManifest(larkxID, "receive")
@@ -50,7 +50,6 @@ func newReactionRuleHub(t *testing.T, ruleReaction, noWrites bool) (*Super, *ext
 	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
 	set := h.settingLocked(larkxID)
 	set.NoWrites = noWrites
-	set.Config = map[string]any{larkRuleReactionKey: ruleReaction}
 	h.sets[larkxID] = set
 	h.mu.Unlock()
 	return sp, h, func() []extproto.InboxLarkActionRequest {
@@ -101,20 +100,18 @@ func TestWatchReactionRuleValidation(t *testing.T) {
 func TestExtWatchReactionRuleReactsToMatchedMessage(t *testing.T) {
 	tests := []struct {
 		name               string
-		ruleReaction       bool
 		noWrites           bool
 		key, wantKey, text string
 		wantSkip           string
 	}{
-		{name: "default follows working reaction", ruleReaction: true, text: "收到", wantKey: defaultWorkingReaction},
-		{name: "rule key", ruleReaction: true, key: "THUMBSUP", text: "收到", wantKey: "THUMBSUP"},
-		{name: "switch off", ruleReaction: false, text: "收到", wantSkip: "开关未开启"},
-		{name: "writes off", ruleReaction: true, noWrites: true, text: "收到", wantSkip: "允许写入已关闭"},
-		{name: "miss", ruleReaction: true, text: "收到了吗"},
+		{name: "default follows working reaction", text: "收到", wantKey: defaultWorkingReaction},
+		{name: "rule key", key: "THUMBSUP", text: "收到", wantKey: "THUMBSUP"},
+		{name: "writes off", noWrites: true, text: "收到", wantSkip: "允许写入已关闭"},
+		{name: "miss", text: "收到了吗"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			sp, h, calls := newReactionRuleHub(t, tc.ruleReaction, tc.noWrites)
+			sp, h, calls := newReactionRuleHub(t, tc.noWrites)
 			rule, _, err := sp.addWatch(reactionRuleSpec(tc.key))
 			if err != nil {
 				t.Fatal(err)
@@ -193,7 +190,7 @@ func TestWatchReactionRuleRejectsBatchAndQuota(t *testing.T) {
 }
 
 func TestExtWatchReactionRulesAddOneEmojiPerMessage(t *testing.T) {
-	sp, h, calls := newReactionRuleHub(t, true, false)
+	sp, h, calls := newReactionRuleHub(t, false)
 	first, _, err := sp.addWatch(reactionRuleSpec(""))
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +236,7 @@ func TestExtWatchReactionRulesAddOneEmojiPerMessage(t *testing.T) {
 // A reaction that never reached Feishu (the extension was down) gives up its
 // claim: a later rule adds the emoji instead of reporting it as added.
 func TestExtWatchReactionNotSentReleasesItsClaim(t *testing.T) {
-	sp, h, calls := newReactionRuleHub(t, true, false)
+	sp, h, calls := newReactionRuleHub(t, false)
 	first, _, err := sp.addWatch(reactionRuleSpec(""))
 	if err != nil {
 		t.Fatal(err)
@@ -275,5 +272,30 @@ func TestExtWatchReactionNotSentReleasesItsClaim(t *testing.T) {
 	hits, err := sp.listWatchHits(second.ID, watchVerdictHit, "all", 10)
 	if err != nil || len(hits) != 1 || strings.Contains(hits[0].Summary, "其他规则") {
 		t.Fatalf("second rule hits = %+v err=%v", hits, err)
+	}
+}
+
+func TestExtHostStripsLegacyRuleReactionSetting(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	newExtStore(sp.db).setKV("ext_settings", `[{"id":"larkx","enabled":true,"config":{"region":"feishu","self_mention":true,"group_topics":true,"doc_read_back":true,"hide_muted":true,"rule_reaction":false}}]`)
+
+	h := newExtHost(sp.s, sp, t.TempDir())
+	man := h.manifest(larkxID)
+	if man == nil {
+		t.Fatal("larkx manifest missing from catalog")
+	}
+	if _, exists := man.Configuration.Properties["rule_reaction"]; exists {
+		t.Fatal("larkx manifest must not expose rule_reaction option")
+	}
+	if _, exists := h.setting(larkxID).Config["rule_reaction"]; exists {
+		t.Fatalf("legacy rule_reaction remained in memory: %+v", h.setting(larkxID).Config)
+	}
+	if raw := h.store.kv("ext_settings"); strings.Contains(raw, "rule_reaction") {
+		t.Fatalf("legacy rule_reaction remained in stored ext_settings: %s", raw)
+	}
+	before := h.setting(larkxID).Config
+	after := man.configWithDefaults(map[string]any{"region": "feishu", "hide_muted": false})
+	if !sameJSON(man.programConfig(before), man.programConfig(after)) {
+		t.Fatalf("programConfig diverged after stripping legacy rule_reaction: before=%+v after=%+v", man.programConfig(before), man.programConfig(after))
 	}
 }

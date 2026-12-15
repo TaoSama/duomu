@@ -17,7 +17,7 @@
     "data-mt-batch-mode", "data-mt-quota-mode", "data-mt-filter-mode", "data-mt-exec-mode", "data-mt-mode",
     "data-mt-scope", "data-mt-opt", "data-mt-field", "data-mt-tab", "data-mt-lf", "data-mt-win",
     "data-mt-inline", "data-mt-logs", "data-mt-chat",
-    "data-mt-toggle-enabled", "data-mt-toggle-footer", "data-mt-toggle-reaction", "data-mt-toggle-writes",
+    "data-mt-toggle-enabled", "data-mt-toggle-footer", "data-mt-toggle-writes",
     "data-mt-chat-q", "data-mt-new",
     (el) => (el.closest?.(".mt-reaction") ? ".mt-reaction .emoji-current" : ""),
   ];
@@ -42,7 +42,6 @@
       readiness: {},
       smEnabled: false,
       feishuNoWrites: false,
-      ruleReactionOn: false,
       defaultReaction: "",
       groups: [],
       draft: null,
@@ -332,19 +331,18 @@
     }
 
     function contextSig() {
-      return JSON.stringify([state.feishuNoWrites, state.groups, state.ruleReactionOn, state.defaultReaction]);
+      return JSON.stringify([state.feishuNoWrites, state.groups, state.defaultReaction]);
     }
 
     function applyContext(ctx) {
       state.feishuNoWrites = !!ctx.noWrites;
       state.groups = normalizeGroups(ctx.groups);
-      state.ruleReactionOn = !!ctx.ruleReaction;
       state.defaultReaction = ctx.defaultReaction || "";
     }
 
     function updateContext(ctx = {}) {
       reopenSheetIfNeeded();
-      const nextSig = JSON.stringify([!!ctx.noWrites, normalizeGroups(ctx.groups), !!ctx.ruleReaction, ctx.defaultReaction || ""]);
+      const nextSig = JSON.stringify([!!ctx.noWrites, normalizeGroups(ctx.groups), ctx.defaultReaction || ""]);
       if (nextSig === ctxSig) return;
       ctxSig = nextSig;
       syncDraftFromDOM();
@@ -612,21 +610,6 @@
             state.draftDirty = true;
             clearNotice();
             draw(["sheet"]);
-            return;
-          }
-          if (btn.hasAttribute("data-mt-toggle-reaction")) {
-            const next = !state.ruleReactionOn;
-            deps.busy(btn);
-            try {
-              const ok = await deps.setRuleReaction(next);
-              if (ok !== false) {
-                state.ruleReactionOn = next;
-                ctxSig = contextSig();
-                draw(["sheet"]);
-              }
-            } finally {
-              deps.busy(btn, false);
-            }
             return;
           }
           if (btn.hasAttribute("data-mt-toggle-writes")) {

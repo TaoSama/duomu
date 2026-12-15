@@ -263,7 +263,6 @@ test("message trigger sheet preserves scrollTop and focus across segmented tabs,
     toast() {},
     busy() {},
     setNoWrites: async () => true,
-    setRuleReaction: async () => true,
   });
 
   ctrl.bind(host, { noWrites: false, groups: [] });

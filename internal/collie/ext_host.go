@@ -158,8 +158,18 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 			log.Printf("ext: settings: %v", err)
 		}
 	}
+	cleaned := false
 	for _, x := range sets {
+		if x.ID == larkxID && x.Config != nil {
+			if _, ok := x.Config["rule_reaction"]; ok {
+				delete(x.Config, "rule_reaction")
+				cleaned = true
+			}
+		}
 		h.sets[x.ID] = x
+	}
+	if cleaned {
+		h.saveSetsLocked()
 	}
 	h.refreshLarkPendingLocked()
 	h.loadLarkBotViews()

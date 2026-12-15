@@ -11,11 +11,6 @@ import (
 	"github.com/TaoSama/collie/internal/extproto"
 )
 
-// larkRuleReactionKey is the hub-only larkx switch (collie-extension.json,
-// x-collie-only) that lets message rules react to a matched message with an
-// emoji. It defaults to off, so no rule adds a reaction until it is enabled.
-const larkRuleReactionKey = "rule_reaction"
-
 // watchReactionClaimPrefix keys the ext_watch_hits row that claims one emoji
 // on one message across all rules.
 const watchReactionClaimPrefix = "reaction:"

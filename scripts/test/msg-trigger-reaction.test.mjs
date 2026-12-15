@@ -36,7 +36,7 @@ const rule = {
 function sheetState(draft, over = {}) {
   return {
     window: "today", rules: [rule], stats: {}, totalStats: {}, providers: [], smEnabled: true,
-    feishuNoWrites: false, ruleReactionOn: false, defaultReaction: "DONE", groups: [],
+    feishuNoWrites: false, defaultReaction: "DONE", groups: [],
     draft, modal: { tab: "config" }, draftDirty: false, hits: [], hitsLoaded: false, ...over,
   };
 }
@@ -57,7 +57,7 @@ test("reaction rules round-trip and an empty emoji follows the reply setting", (
   assert.equal("reaction_key" in llm.semantic, false);
 });
 
-test("reaction mode shows the emoji picker and its switch instead of the reply strategy cards", () => {
+test("reaction mode shows the emoji picker and Feishu write boundary without a separate reaction switch", () => {
   const { collieMsgTriggers: mt } = loadEnv();
   const draft = mt.ruleToDraft(rule, []);
   const html = mt.renderRuleSheet(sheetState(draft));
@@ -65,8 +65,9 @@ test("reaction mode shows the emoji picker and its switch instead of the reply s
   assert.ok(html.includes("回表情（不调用大模型）"));
   assert.ok(html.includes('name="reaction_key" value="DONE"'));
   assert.ok(html.includes("当前 DONE"));
-  assert.ok(html.includes('data-mt-toggle-reaction role="switch" aria-checked="false"'));
-  assert.ok(html.includes("「规则回表情」已关闭（默认）"));
+  assert.ok(html.includes("命中后直接回表情，受飞书安全边界约束"));
+  assert.ok(!html.includes("data-mt-toggle-reaction"));
+  assert.ok(!html.includes("规则回表情"));
   assert.ok(html.includes("data-mt-toggle-writes"));
   assert.ok(!html.includes("mt-mode-grid"));
   assert.ok(!html.includes("data-mt-toggle-footer"));
@@ -81,14 +82,14 @@ test("reaction mode shows the emoji picker and its switch instead of the reply s
   assert.ok(card.includes('<span class="mt-tag">回表情</span>'));
   assert.ok(!card.includes(`<span class="mt-tag">人工审批</span>`));
 
-  const en = loadEnv("en").collieMsgTriggers.renderRuleSheet(sheetState(draft, { ruleReactionOn: true }));
+  const en = loadEnv("en").collieMsgTriggers.renderRuleSheet(sheetState(draft));
   assert.ok(en.includes("React with emoji"));
-  assert.ok(en.includes('aria-checked="true"'));
+  assert.ok(en.includes("Reacts on match—enforced by Feishu safety boundaries"));
+  assert.ok(!en.includes("data-mt-toggle-reaction"));
 });
 
-test("controller picks reaction mode, stores a chosen emoji, and saves the rule switch", async () => {
+test("controller picks reaction mode and stores a chosen emoji", async () => {
   const { collieMsgTriggers: mt } = loadEnv();
-  const switched = [];
   const listeners = {};
   const slots = {};
   const sheet = {
@@ -110,9 +111,8 @@ test("controller picks reaction mode, stores a chosen emoji, and saves the rule 
     api: async () => ({ watches: [], stats: {}, providers: [], hits: [] }),
     toast() {}, busy() {}, ask: async () => true,
     setNoWrites: async () => true,
-    setRuleReaction: async (on) => { switched.push(on); return true; },
   });
-  ctrl.bind(host, { ruleReaction: false, defaultReaction: "DONE" }, { skipFetch: true });
+  ctrl.bind(host, { defaultReaction: "DONE" }, { skipFetch: true });
   ctrl.state.draft = mt.ruleToDraft({ ...rule, semantic: { ...rule.semantic, exec_mode: "llm" } }, []);
   ctrl.state.modal = { tab: "config" };
 
@@ -120,16 +120,12 @@ test("controller picks reaction mode, stores a chosen emoji, and saves the rule 
   await click({ dataset: { mtExecMode: "reaction" }, hasAttribute: () => false });
   assert.equal(ctrl.state.draft.exec_mode, "reaction");
   assert.ok(sheet.innerHTML.includes('name="reaction_key" value="DONE"'));
+  assert.ok(!sheet.innerHTML.includes("data-mt-toggle-reaction"));
 
   listeners.change({ target: { name: "reaction_key", value: "THUMBSUP", closest: () => null } });
   assert.equal(ctrl.state.draft.reaction_key, "THUMBSUP");
   assert.equal(ctrl.state.draftDirty, true);
   assert.ok(sheet.innerHTML.includes('name="reaction_key" value="THUMBSUP"'));
-
-  await click({ dataset: {}, hasAttribute: (a) => a === "data-mt-toggle-reaction" });
-  assert.deepEqual(switched, [true]);
-  assert.equal(ctrl.state.ruleReactionOn, true);
-  assert.ok(sheet.innerHTML.includes('data-mt-toggle-reaction role="switch" aria-checked="true"'));
 });
 
 test("reaction mode hides batch and quota and never sends them", () => {

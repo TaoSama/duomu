@@ -78,7 +78,7 @@ func TestWatchReactionCountValidationAndReadiness(t *testing.T) {
 }
 
 func TestExtWatchReactionCountTriggerDedupAndWhitelist(t *testing.T) {
-	sp, h, calls := newReactionRuleHub(t, true, false)
+	sp, h, calls := newReactionRuleHub(t, false)
 	allowlist := []string{"Alice", "Bob", "Carol", "u_dave"}
 	rule, _, err := sp.addWatch(reactionCountRuleSpec("THUMBSUP", 3, allowlist, []string{watchScopeDM, watchScopeGroup}, []string{"Team Group"}))
 	if err != nil {
@@ -207,7 +207,7 @@ func TestExtWatchReactionCountTriggerDedupAndWhitelist(t *testing.T) {
 }
 
 func TestExtWatchReactionCountDedupsAcrossRules(t *testing.T) {
-	sp, h, calls := newReactionRuleHub(t, true, false)
+	sp, h, calls := newReactionRuleHub(t, false)
 	// Existing message-based rule reacts with THUMBSUP on "shipped".
 	if _, _, err := sp.addWatch(watchCreateSpec{
 		Kind: watchKindRule, Name: "Exact Like", Enabled: boolPtr(true), Action: watchActionSemantic,
@@ -307,7 +307,7 @@ func TestExtWatchReactionThresholdsPushedInChannelSettings(t *testing.T) {
 }
 
 func TestExtWatchReactionCountRespectsIgnoreRulesAndMessageCreatedAt(t *testing.T) {
-	sp, h, calls := newReactionRuleHub(t, true, false)
+	sp, h, calls := newReactionRuleHub(t, false)
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return now }
 
@@ -376,7 +376,7 @@ func TestExtWatchReactionCountRespectsIgnoreRulesAndMessageCreatedAt(t *testing.
 }
 
 func TestExtWatchReactionCountLinkedTimerDeadlineAndScope(t *testing.T) {
-	sp, h, calls := newReactionRuleHub(t, true, false)
+	sp, h, calls := newReactionRuleHub(t, false)
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return now }
 
@@ -425,7 +425,7 @@ func TestExtWatchReactionCountLinkedTimerDeadlineAndScope(t *testing.T) {
 }
 
 func TestExtWatchReactionCountTotalAndAllowlistThreshold(t *testing.T) {
-	sp, h, calls := newReactionRuleHub(t, true, false)
+	sp, h, calls := newReactionRuleHub(t, false)
 
 	// Validation: reject malformed, > total, or without allowlist.
 	invalidSpecs := []struct {

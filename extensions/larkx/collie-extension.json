@@ -933,13 +933,6 @@
         "description": "开启后，飞书文档评论未读会进入主对话顶部待办条和一键清除；一键清除勾选文档时只做标已读并同步飞书，不发送任何回复。关闭时不纳入。",
         "default": false,
         "x-collie-only": true
-      },
-      "rule_reaction": {
-        "type": "boolean",
-        "title": "消息回复规则可以回表情",
-        "description": "开启后，执行方式为「回表情」的消息回复规则命中时，以你的身份给这条飞书消息加表情回应。关闭时这类规则只记录命中，不回表情。",
-        "default": false,
-        "x-collie-only": true
       }
     }
   },
