@@ -1,4 +1,4 @@
-# 子进程（`internal/collie/sysmon_darwin.go`、`updates.go`、`herdr.go`、`docs/install.sh`）
+# 子进程（`internal/duomu/sysmon_darwin.go`、`updates.go`、`herdr.go`、`docs/install.sh`）
 
 ## 常规子进程随 collie 退出
 
@@ -12,8 +12,8 @@
 
 ## herdr 和 pane 跨服务重启
 
-Linux 上，Collie 自动启动的 herdr 优先进入独立的 systemd 用户 scope。单独调用 `setsid` 会更换进程组，但进程仍在原 cgroup，服务默认停止整个 cgroup 时会一起结束。用户 scope 启动失败时，Collie 仍可直接启动 herdr。安装器生成的 unit 使用 `KillMode=process`，保护直接启动的 herdr 和已在旧 unit 下运行的 pane。重装已有的持久 unit 时，先 `daemon-reload` 应用新配置，再停止服务。只换二进制时，原 unit 的停止策略仍然生效。
+Linux 上，Duomu 自动启动的 herdr 优先进入独立的 systemd 用户 scope。单独调用 `setsid` 会更换进程组，但进程仍在原 cgroup，服务默认停止整个 cgroup 时会一起结束。用户 scope 启动失败时，Duomu 仍可直接启动 herdr。安装器生成的 unit 使用 `KillMode=process`，保护直接启动的 herdr 和已在旧 unit 下运行的 pane。重装已有的持久 unit 时，先 `daemon-reload` 应用新配置，再停止服务。只换二进制时，原 unit 的停止策略仍然生效。
 
 同名的旧式 `systemd-run` 临时 unit 在首次迁移时仍按旧配置停止。用 `systemctl --user show <service> -p Transient` 检查要迁移的 `collie-node` 或 `collie-hub`。若返回 `Transient=yes`，请等旧 cgroup 里的工作结束再迁移。
 
-macOS 的 launchd 默认按进程组清理，Collie 用 `setsid` 启动的 herdr 有独立进程组。
+macOS 的 launchd 默认按进程组清理，Duomu 用 `setsid` 启动的 herdr 有独立进程组。

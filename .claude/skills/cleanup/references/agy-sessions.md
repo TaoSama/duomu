@@ -2,7 +2,7 @@
 
 `cleanup` 技能的一种对象类型。下面的第 1 步对应通用流程的盘点和备份，第 2、3 步是执行，第 4 步是核对。
 
-agy 没有删除会话的子命令。桌面应用和 CLI 各有一个数据目录，会话的痕迹散在几个文件里，漏删一处或没停掉持内存缓存的进程，Collie 或 agy 自己就还会把条目写回来：
+agy 没有删除会话的子命令。桌面应用和 CLI 各有一个数据目录，会话的痕迹散在几个文件里，漏删一处或没停掉持内存缓存的进程，Duomu 或 agy 自己就还会把条目写回来：
 
 | 数据目录 | 谁用 |
 | --- | --- |
@@ -128,7 +128,7 @@ python3 "$CLEANUP_DIR/scripts/agy_sessions.py" clean --id "${ID:-}"
 
 - 删完立刻跑一遍第 1 步的盘点，两个目录都应该什么都查不到。
 - **防回填复查**：启动一次新的 `agy`（或重开桌面应用），触发启动对账（`store_client` + `reconcile_summaries`）后再等几分钟（或等仍在运行的其它进程刷盘后），再跑一遍第 1 步的盘点。如果 `jetbox_summaries_proto.pb` 或 `conversation_summaries.db` 里又出现目标 ID，说明仍有旧的 `agy` 或 `language_server` 进程在内存里留着它——用 `ps` 找出并停掉后重跑第 3 步。
-- `/resume` 列表、桌面应用列表和 Collie 页面（`/api/state`、`/api/external`、`/api/history`）都不再出现。
+- `/resume` 列表、桌面应用列表和 Duomu 页面（`/api/state`、`/api/external`、`/api/history`）都不再出现。
 - 确认无误后删掉备份目录。备份保留原数据根名称和文件相对路径。核对不通过就用备份还原，再查原因。
 
 报告写：删了哪些会话（ID、标题、正常还是空壳），停过哪些进程、每个数据目录各删了哪些文件和行，以及复查结果。

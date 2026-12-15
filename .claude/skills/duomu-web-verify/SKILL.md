@@ -1,27 +1,27 @@
 ---
-name: collie-web-verify
+name: duomu-web-verify
 description: |
-  在线上 Collie 页面做浏览器验收：在 hub 上生成一次性配对码登录，用自动化浏览器实测并截图，测完只删自己配对出来的设备，关掉测试建的会话、终端和 herdr workspace。
+  在线上 Duomu 页面做浏览器验收：在 hub 上生成一次性配对码登录，用自动化浏览器实测并截图，测完只删自己配对出来的设备，关掉测试建的会话、终端和 herdr workspace。
   用户说“线上验收”“打开线上页面看看”“截图确认”“在浏览器里实测”“部署后看下页面”，或改完界面、部署完需要在真实线上环境确认效果时，都用这个技能，即使只要一张截图。
   本地开发实例（`COLLIE_HOME=.collie-dev`）或 `docs/demo/` 的检查不需要它。
 ---
 
-# Collie 线上页面验收
+# Duomu 线上页面验收
 
 线上是人每天在用的环境，验收要做到两点：结论有截图为证，测完不留痕迹，也不碰人的东西。
 
 本技能有两种执行模式：
 
 - **阻塞式**：人明确要求「验收完再发下一版」或单独点名做页面验收时使用，结论出来前发布流程停在验收步骤。
-- **异步式（发版默认）**：`collie-deploy` 第 5 节规定的上线后验收，部署完成即开工，不阻塞下一版发布，规则见第 5 节。
+- **异步式（发版默认）**：`duomu-deploy` 第 5 节规定的上线后验收，部署完成即开工，不阻塞下一版发布，规则见第 5 节。
 
 两种模式的配对、实测、截图、清理规则完全相同，差别只在时机和失败后的流转。
 
-主机、域名、1Password 条目写在仓库根目录的 `CLAUDE.local.md`（不提交），沿用 `collie-deploy` 技能的变量 `URL`、`HUB_VAULT`、`HUB_ITEM`、`HUB_HOST`、`HUB_PORT`、`HUB_USER`、`HUB_ADDR`。命令用 bash 跑。
+主机、域名、1Password 条目写在仓库根目录的 `CLAUDE.local.md`（不提交），沿用 `duomu-deploy` 技能的变量 `URL`、`HUB_VAULT`、`HUB_ITEM`、`HUB_HOST`、`HUB_PORT`、`HUB_USER`、`HUB_ADDR`。命令用 bash 跑。
 
 ## 1. 连上 hub
 
-按 `collie-deploy` 第 2 步「SSH」建立到 hub 的连接（`op read` 读条目、私钥写临时文件、重试建 ControlMaster），定义好 `hub` 和 `api` 两个函数。只做验收不需要切换 hub 前的那些检查。
+按 `duomu-deploy` 第 2 步「SSH」建立到 hub 的连接（`op read` 读条目、私钥写临时文件、重试建 ControlMaster），定义好 `hub` 和 `api` 两个函数。只做验收不需要切换 hub 前的那些检查。
 
 ## 2. 配对登录
 
@@ -82,7 +82,7 @@ api "/api/devices/$DEV_ID/delete" POST   # 期望 {"ok":true}
 
 触发与边界：
 
-- 由 `collie-deploy` 第 5 节在部署完成（第 4 步四项阻断式核对全过）后触发，验收期间发布队列继续推进，不等待本技能结论。
+- 由 `duomu-deploy` 第 5 节在部署完成（第 4 步四项阻断式核对全过）后触发，验收期间发布队列继续推进，不等待本技能结论。
 - 验收对象固定为刚上线的 `$V`；开工前先读 `/api/version` 记录线上当前版本，若验收途中线上又升了新版本，只对开工时记录的版本出结论，并在报告里注明被后续版本覆盖的项。
 
 流程沿用第 1–4 节，另有两条异步专属要求：

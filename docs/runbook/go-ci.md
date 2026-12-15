@@ -5,7 +5,7 @@
 在仓库任意目录运行同一个入口：
 
 ```bash
-sh scripts/check.sh                         # 全量门禁；internal/collie 本地四片并行
+sh scripts/check.sh                         # 全量门禁；internal/duomu 本地四片并行
 sh scripts/check.sh --base origin/main      # 相对目标分支的增量门禁，包含未提交改动
 sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执行检查
 ```
@@ -15,12 +15,12 @@ sh scripts/check.sh --base origin/main --plan  # 只输出 JSON 计划，不执�
 单独调试一个分片（编号从 0 开始）：
 
 ```bash
-python3 scripts/go_test_shards.py --package ./internal/collie --shard-index 0 --shard-count 4
+python3 scripts/go_test_shards.py --package ./internal/duomu --shard-index 0 --shard-count 4
 ```
 
 ## CI 结构
 
-`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/collie` 四分片、其他受影响 Go 包、前端检查各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
+`.github/workflows/go.yml` 在分支 push、PR 和手动触发时运行。`plan` 输出路径计划，build/vet、`internal/duomu` 四分片、其他受影响 Go 包、前端检查各自并行；固定 `verify` 汇总状态，只有计划成功且所有任务成功或未被选中才通过。
 
 - 主分支 push：与该次 push 的 `before` 提交比较。
 - 其他分支 push：与 `origin/<默认分支>` 的 merge-base 比较。
@@ -32,9 +32,9 @@ python3 scripts/go_test_shards.py --package ./internal/collie --shard-index 0 --
 
 ## 分片与重试
 
-`internal/collie` 通过 `go test -list .` 枚举顶层 Test、Example 和 Fuzz 用例，以测试名 SHA-256 的前 64 位对 4 取模。分片与测试枚举顺序无关，每个用例恰好属于一片；Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
+`internal/duomu` 通过 `go test -list .` 枚举顶层 Test、Example 和 Fuzz 用例，以测试名 SHA-256 的前 64 位对 4 取模。分片与测试枚举顺序无关，每个用例恰好属于一片；Benchmark 不因普通 `go test` 而运行，所以不纳入分片。
 
-其他受影响 Go 包也通过同一 runner 逐包并发执行，每包为 1/1 单片；无测试包由 other 组件显式传 `--allow-empty` 跳过。`internal/collie` 不允许空枚举，避免分片器失效时静默漏测。
+其他受影响 Go 包也通过同一 runner 逐包并发执行，每包为 1/1 单片；无测试包由 other 组件显式传 `--allow-empty` 跳过。`internal/duomu` 不允许空枚举，避免分片器失效时静默漏测。
 
 每片运行 `go test -json -count=1`。首次失败时：
 

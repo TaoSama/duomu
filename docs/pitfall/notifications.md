@@ -4,18 +4,18 @@
 
 需要人处理的通知链接到决策，不链接到首页：
 
-- `<hub>/#/d/<entry id>`：Collie 记下的决策，包括 worker 的「等你确认」事件（`Entry.Ask` 记录 pane、选项、指纹和结果）和带 `--opt` / `--check` 的消息。
+- `<hub>/#/d/<entry id>`：Duomu 记下的决策，包括 worker 的「等你确认」事件（`Entry.Ask` 记录 pane、选项、指纹和结果）和带 `--opt` / `--check` 的消息。
 - `<hub>/#/d/pane/<pane id>`：任意会话的对话框，用于浏览器通知。远端 pane 的 ID 带 `@machine`。
 
 页面的 `openDecision`（`web/app.js`）先画出底下的视图，再请求 `GET /api/super/decision`。对话框还开着时打开会话并闪一下卡片；`--opt` 和 `--check` 跳到那条消息；已经处理过的显示「已处理：选了 X」。链接的 hub 地址取 `-url`，没有设置时取最近打开的页面。未登录时 `#/d/…` 留在地址栏里，登录后照常打开。
 
-Collie 对话输入框上方的待办栏把尚未处理的 `--opt` / `--check` 消息列在「待你确认」，把等人处理的会话对话框列在「待你回复」。同一条消息也被钉住时仍计入「已钉住」，列表里只显示一行。栏内只剩一条待回复时，点整栏直接打开会话里的原对话框。
+Duomu 对话输入框上方的待办栏把尚未处理的 `--opt` / `--check` 消息列在「待你确认」，把等人处理的会话对话框列在「待你回复」。同一条消息也被钉住时仍计入「已钉住」，列表里只显示一行。栏内只剩一条待回复时，点整栏直接打开会话里的原对话框。
 
 ## 不泄露、不重复
 
-- 通知正文只写「任务名 需要你选：A / B」，`--opt` 再加上 Collie 问题的第一行。对话框的屏幕内容（命令、路径）只在登录后的页面里显示。每个选项截到 48 字节。
+- 通知正文只写「任务名 需要你选：A / B」，`--opt` 再加上 Duomu 问题的第一行。对话框的屏幕内容（命令、路径）只在登录后的页面里显示。每个选项截到 48 字节。
 - 同一个对话框（`askSig`：标题、问题和选项）还没人答又出现，或在 10 分钟内消失后又出现，算同一个决策，不再加一行，也不再推送。
-- 通知每 20 秒合并发送一次。决策在等待期间被 Collie 或你答掉，就不再发送。
+- 通知每 20 秒合并发送一次。决策在等待期间被 Duomu 或你答掉，就不再发送。
 - 浏览器通知用决策作 `tag`，同一设备上会替换而不是叠加。打开页面时已在等待的 `--opt` 不补发，发过的 ID 记在 localStorage 的 `collie.notified` 里。
 
 ## Web Push（`webpush.go`、`push.go`、`pushapi.go`）
@@ -25,7 +25,7 @@ Collie 对话输入框上方的待办栏把尚未处理的 `--opt` / `--check` �
 - hub 第一次启动时生成 VAPID 密钥（P-256），以 PKCS #8 格式存在 `herd.db` 的 `kv.vapid` 里。**不要换密钥**，换了以后所有订阅都会失效，要等各个浏览器重新打开页面、重新订阅才会恢复（页面发现 `applicationServerKey` 和 hub 的不一样时会自己重订）。
 - 只要「浏览器通知」开着并且已经授权，页面每次启动都会订阅一次，用 `POST /api/push/subscribe` 告诉 hub，订阅存进 `push_subs` 表并记在当前浏览器设备名下。关掉开关或退出登录时，页面先调用 `/api/push/unsubscribe` 再退订。在「设备」里删掉这个浏览器，它名下的订阅一起删除。推送服务返回 404 或 410 时，hub 也会删掉对应订阅。
 - 推送的内容：worker 的对话框（`Entry.Ask`，`tag` 为 pane）、`--opt` / `--check`（`tag` 为 `d:<id>`），以及其他会话的对话框（tick 里 `push.watch` 看到状态变成 `blocked`，`tag` 为 pane，链接 `#/d/pane/…`）。这些推送和飞书、Webhook 共用 `sendNotifications`：每 20 秒合并发送一次，发送前已处理的不发，你在看页面时不发。正文由 `notice.line()` 生成，不含屏幕内容。agent「完成了」不推送，仍由后台还活着的页面自己弹。
-- 其他会话的对话框，hub 等 `pushSettle`（3 秒）后再读屏取选项，Collie 自己会答的信任提示因此不会推出去。同一个对话框（`askSig`）1 分钟内又出现算闪烁，不再推送。在通知按钮或页面卡片上答过以后（`push.answered`），同一个对话框再出现算新的决策。hub 刚启动时就已经停在对话框上的会话不推送。
+- 其他会话的对话框，hub 等 `pushSettle`（3 秒）后再读屏取选项，Duomu 自己会答的信任提示因此不会推出去。同一个对话框（`askSig`）1 分钟内又出现算闪烁，不再推送。在通知按钮或页面卡片上答过以后（`push.answered`），同一个对话框再出现算新的决策。hub 刚启动时就已经停在对话框上的会话不推送。
 - 不重复弹：页面在前台时每 30 秒调用一次 `POST /api/super/seen {page, idle}`（`idle` 是距上次键盘、鼠标、触摸、滚动的秒数），切到后台或关掉时用 `keepalive` 发 `{page, away:true}`，最后一个在前台的页面离开后，hub 立刻恢复推送，不用再等 75 秒。前台页面超过 `idleAfter`（120 秒）没人用，算人已离开（窗口开着、人走了），照常推到手机；空闲后第一次操作立即上报，压制马上恢复。sw.js 收到推送时，如果有可见且有焦点的窗口就不弹（Chrome 只在没有页面在前台时，才要求每次推送都显示通知）。有订阅时，页面不再自己弹对话框和 `--opt` 的通知，别的 hub 的会话除外，那些 hub 不会推送给这个页面。
 - 链接只带 `hash`，由 sw.js 拼上自己的 origin，所以从 node 本机界面（`127.0.0.1:17788`）订阅的，点开也回到本机界面。
 - 设置 → 通知里的「后台推送」一行显示订阅状态，以及 hub 最近一次推给这个浏览器的结果（推送服务回的状态码或错误，只存在内存里）。hub 重启后这一行清空；更早的记录看日志：每次推送记一行 `push "<tag>" to <设备> (<推送服务>): <状态码>`，因为有页面在前台而没发的记 `push: N not sent…`。如果 `journalctl --user -u collie-hub` 查不到推送记录，可按服务单元在系统 journal 中筛选，例如 `journalctl _SYSTEMD_USER_UNIT=collie-hub.service --grep='push(:| )'`。
@@ -49,7 +49,7 @@ Collie 对话输入框上方的待办栏把尚未处理的 `--opt` / `--check` �
 - Playwright 默认的 headless shell 里 `Notification.permission` 始终是 `denied`，要用 `chromium.launch({ channel: "chromium" })`。
 - `clients.openWindow` 和 `WindowClient.focus` 只能在真实的通知点击中调用，headless 无法点击系统通知。测试时直接调用 `sw.js` 的 `notificationClicked(data, action)` 验证按钮作答和已打开页面收到消息；冷启动则在同一个 context 里新开窗口打开链接，看是否从 SW 缓存和启动快照起来。
 
-## 待决不丢，每天提醒一次（`internal/collie/pending_hold.go`）
+## 待决不丢，每天提醒一次（`internal/duomu/pending_hold.go`）
 
 - `--check` 只有在人点「已看」或引用回复时才算结清。紧跟着的一条无引用消息不会结清它，人经常连发几条短消息说别的事。`--opt` 仍保留这条规则，7 天过期也只对 `--opt` 生效。
 - 内存里只保留最近 `keepEntries`（600）条消息。每次保存前，快要被挤出去但还没结清的消息 ID 记进 `State.Held`（kv `held`），需要时再从 SQLite 读回原消息。被挤出去的消息靠引用回复和「已看」结清。

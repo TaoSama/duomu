@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Duomu · 在手机和桌面放牧一群 Agent（内置助手 Collie）</title>
-<meta name="description" content="Duomu 让你在手机和桌面放牧多台电脑上的一群 Agent。电脑上开着的 Claude Code、Codex、Antigravity 会话，手机上直接接着聊。活多了就交给内置助手 Collie：它派给各台电脑并行去做，盯进度、处理卡点，需要你拍板时点一下就回。">
+<title>Duomu · 在手机和桌面放牧一群 Agent</title>
+<meta name="description" content="Duomu 让你在手机和桌面放牧多台电脑上的一群 Agent。电脑上开着的 Claude Code、Codex、Antigravity 会话，手机上直接接着聊。活多了就交给 Duomu：它派给各台电脑并行去做，盯进度、处理卡点，需要你拍板时点一下就回。">
 <meta property="og:title" content="Duomu · 在手机和桌面放牧一群 Agent">
-<meta property="og:description" content="在 Duomu 里和内置助手 Collie 说一句，它把活拆给 Claude、Codex、Antigravity 在你的电脑上并行去做；确认框变成手机上一点就回的卡片。">
+<meta property="og:description" content="对 Duomu 说一句，它把活拆给 Claude、Codex、Antigravity 在你的电脑上并行去做；确认框变成手机上一点就回的卡片。">
 <meta property="og:image" content="https://collie.taoai.site/img/hero-light.webp">
 <link rel="icon" href="icon.svg" type="image/svg+xml" media="(prefers-color-scheme: light)">
 <link rel="icon" href="icon-dark.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
@@ -197,7 +197,7 @@ footer a { color: var(--fg-2); }
 <main>
   <div class="wrap hero">
     <h1>在手机上养边牧，<br>放牧<em>一群 Agent</em></h1>
-    <p class="lede">电脑上开着的 Claude Code、Codex、Antigravity 会话，手机上直接接着聊。<br>活多了就交给 Collie 这个 super agent：<br class="wide">它派给各台电脑并行去做，盯进度、处理卡点，需要你拍板时点一下就回。</p>
+    <p class="lede">电脑上开着的 Claude Code、Codex、Antigravity 会话，手机上直接接着聊。<br>活多了就交给 Duomu 这个 super agent：<br class="wide">它派给各台电脑并行去做，盯进度、处理卡点，需要你拍板时点一下就回。</p>
     <div class="cta">
       <a class="btn primary" href="demo/">
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10.5-6.5z"/></svg>在线体验</a>
@@ -207,7 +207,7 @@ footer a { color: var(--fg-2); }
 
     <div class="stage reveal">
       <div class="frame">
-        <div class="bar"><i></i><i></i><i></i><span>Duomu · 和 Collie 对话</span></div>
+        <div class="bar"><i></i><i></i><i></i><span>Duomu · 主对话</span></div>
         <video id="hero-video" autoplay muted loop playsinline preload="metadata" poster="img/hero-light.webp">
           <source src="img/demo.mp4" type="video/mp4">
           <img src="img/hero-light.webp" alt="Duomu 的对话界面">
@@ -222,11 +222,11 @@ footer a { color: var(--fg-2); }
       <div class="center reveal">
         <p class="kicker">为什么用 Duomu</p>
         <h2>agent 在干活，你不用守着屏幕</h2>
-        <p class="sub">它们跑在你自己的电脑上，Duomu 和内置助手 Collie 只负责让你随时看得到、管得到。</p>
+        <p class="sub">它们跑在你自己的电脑上，Duomu 只负责让你随时看得到、管得到。</p>
       </div>
       <div class="points">
         <div class="point reveal"><div class="ic"><svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></div>
-          <b>一个入口，派一群 agent</b><span>把事情告诉 Collie。它理解上下文，把活拆给 Claude、Codex 或 Antigravity 并行去做，结果回到同一个对话里。</span></div>
+          <b>一个入口，派一群 agent</b><span>把事情告诉 Duomu。它理解上下文，把活拆给 Claude、Codex 或 Antigravity 并行去做，结果回到同一个对话里。</span></div>
         <div class="point reveal"><div class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg></div>
           <b>确认框变成卡片</b><span>agent 停在「允许运行吗？」时，问题和选项变成一张卡片，在手机上点一下就回，不用跑回电脑前。</span></div>
         <div class="point reveal"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="12" height="9" rx="1.5"/><path d="M6 18h6M9 14v4"/><rect x="17" y="9" width="4" height="10" rx="1"/></svg></div>
@@ -242,15 +242,15 @@ footer a { color: var(--fg-2); }
       <div class="feature reveal">
         <div class="text">
           <p class="kicker">Super-agent</p>
-          <h3>说一句话，Collie 去组织</h3>
-          <p>你可以直接和 Collie 对话。它把事情拆成任务交给 worker，worker 做完或卡住时会回报，Collie 再决定下一步。</p>
+          <h3>说一句话，Duomu 去组织</h3>
+          <p>你可以直接和 Duomu 对话。它把事情拆成任务交给 worker，worker 做完或卡住时会回报，Duomu 再决定下一步。</p>
           <ul>
             <li>在输入框的「派活」为这条消息指定电脑、Agent、模型和思考强度</li>
             <li>GitHub 评论、飞书消息、定时器都能变成任务</li>
             <li>越用越会派活：记住你的偏好和每次干活的经验，下次派活直接带上</li>
           </ul>
         </div>
-        <div class="shot"><picture><img src="img/hero-light.webp" alt="Collie 对话、按项目分组的侧栏与派活设置" loading="lazy"></picture></div>
+        <div class="shot"><picture><img src="img/hero-light.webp" alt="Duomu 对话、按项目分组的侧栏与派活设置" loading="lazy"></picture></div>
       </div>
 
       <div class="feature flip reveal">
@@ -285,11 +285,11 @@ footer a { color: var(--fg-2); }
       <div class="feature flip reveal">
         <div class="text">
           <p class="kicker">Always-on</p>
-          <h3>事件进来，Collie 决定谁去做</h3>
-          <p>你的消息、webhook、定时器和 worker 的回报都进同一个收件箱。先按来源策略过滤，订阅了线程的 worker 直接收到，其余交给 Collie 判断。</p>
+          <h3>事件进来，Duomu 决定谁去做</h3>
+          <p>你的消息、webhook、定时器和 worker 的回报都进同一个收件箱。先按来源策略过滤，订阅了线程的 worker 直接收到，其余交给 Duomu 判断。</p>
           <ul>
             <li>记忆按用途分开：你的偏好、进行中的任务、按项目整理的笔记，每晚「做梦」整理一次</li>
-            <li>所有状态都在 SQLite，Collie 随时可以重启，事件不会丢</li>
+            <li>所有状态都在 SQLite，Duomu 随时可以重启，事件不会丢</li>
           </ul>
         </div>
         <div class="shot"><img src="img/memory.webp" alt="自动化 · 记忆" loading="lazy"></div>
@@ -304,7 +304,7 @@ footer a { color: var(--fg-2); }
         <h2>hub 常开，电脑连上来</h2>
         <p class="sub">一个 hub 放在常开的开发机上；其他电脑运行 <code>collie node</code> 主动连上 hub；手机、平板、浏览器只连 hub。agent 本身跑在 <a href="https://herdr.dev">herdr</a> 里，关掉网页也不停。</p>
       </div>
-      <div class="arch reveal"><img src="img/architecture-light.svg" alt="Duomu 架构：浏览器和事件进 hub，hub 里有 Web 控制台、super-agent Collie 和 herdr，其他电脑通过出站隧道连上来" loading="lazy"></div>
+      <div class="arch reveal"><img src="img/architecture-light.svg" alt="Duomu 架构：浏览器和事件进 hub，hub 里有 Web 控制台、Duomu super-agent 和 herdr，其他电脑通过出站隧道连上来" loading="lazy"></div>
       <div class="facts reveal">
         <div><b>单个二进制</b><span>Go 编写，前端和 xterm.js 内嵌，内网不需要 CDN</span></div>
         <div><b>出站隧道</b><span>yamux 长连接，断线自动重连</span></div>
@@ -357,7 +357,7 @@ sh docs/install.sh hub</pre><button class="copy">复制</button></div>
   <div class="wrap">
     <div class="final reveal">
       <h2>先看看它长什么样</h2>
-      <p class="sub" style="margin: 0 auto 24px">在线体验是真实的界面，数据是虚构的：可以给 Collie 发消息、点决策卡片、新建 agent。</p>
+      <p class="sub" style="margin: 0 auto 24px">在线体验是真实的界面，数据是虚构的：可以给 Duomu 发消息、点决策卡片、新建 agent。</p>
       <div class="cta" style="margin-top:0"><a class="btn primary" href="demo/"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10.5-6.5z"/></svg>打开在线体验</a><a class="btn" href="https://github.com/TaoSama/duomu">GitHub 上看源码</a></div>
     </div>
   </div>
@@ -365,7 +365,7 @@ sh docs/install.sh hub</pre><button class="copy">复制</button></div>
 
 <footer>
   <div class="wrap">
-    <span>Duomu · 内置助手 Collie · 基于 <a href="https://github.com/lihuanyu0w0/collie">lihuanyu0w0/collie</a>（MIT）</span>
+    <span>Duomu · 基于 <a href="https://github.com/lihuanyu0w0/collie">lihuanyu0w0/collie</a>（MIT）</span>
     <a href="https://github.com/TaoSama/duomu">源码</a>
     <a href="https://github.com/TaoSama/duomu/releases">下载</a>
     <a href="https://github.com/TaoSama/duomu#readme">文档</a>
