@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const gweMediaKey = "2b7e151628aed2a6abf7158809cf4f3c"

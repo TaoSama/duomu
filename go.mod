@@ -1,4 +1,4 @@
-module github.com/TaoSama/collie
+module github.com/TaoSama/duomu
 
 go 1.25.0
 

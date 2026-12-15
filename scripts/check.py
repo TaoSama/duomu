@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
-INTERNAL_COLLIE = MODULE + "/internal/collie"
+INTERNAL_DUOMU = MODULE + "/internal/duomu"
 SHARD_COUNT = 4
 COMPONENTS = ("all", "build", "internal", "other", "frontend")
 
@@ -71,7 +71,7 @@ def empty_plan(changed):
         "full": False,
         "changed": changed,
         "build": False,
-        "internal_collie": False,
+        "internal_duomu": False,
         "go_packages": [],
         "frontend": False,
     }
@@ -82,11 +82,11 @@ def full_plan(changed, packages):
         "full": True,
         "changed": changed,
         "build": True,
-        "internal_collie": True,
+        "internal_duomu": True,
         "go_packages": sorted(
             package["ImportPath"]
             for package in packages
-            if package["ImportPath"] != INTERNAL_COLLIE
+            if package["ImportPath"] != INTERNAL_DUOMU
         ),
         "frontend": True,
     }
@@ -154,8 +154,8 @@ def make_plan(changed, packages):
 
     plan = empty_plan(changed)
     plan["build"] = True
-    plan["internal_collie"] = INTERNAL_COLLIE in affected
-    plan["go_packages"] = sorted(affected - {INTERNAL_COLLIE})
+    plan["internal_duomu"] = INTERNAL_DUOMU in affected
+    plan["go_packages"] = sorted(affected - {INTERNAL_DUOMU})
     plan["frontend"] = any(path.startswith(FRONTEND_PATHS) for path in changed)
     return plan
 
@@ -235,11 +235,11 @@ def run_parallel_tests(jobs):
 def run_internal_shards():
     started = time.monotonic()
     jobs = [
-        (INTERNAL_COLLIE, index, SHARD_COUNT, False, f"internal/collie shard {index + 1}/{SHARD_COUNT}")
+        (INTERNAL_DUOMU, index, SHARD_COUNT, False, f"internal/duomu shard {index + 1}/{SHARD_COUNT}")
         for index in range(SHARD_COUNT)
     ]
     run_parallel_tests(jobs)
-    print(f"internal/collie sharded wall time: {time.monotonic() - started:.1f}s")
+    print(f"internal/duomu sharded wall time: {time.monotonic() - started:.1f}s")
 
 
 def run_other_packages(packages):
@@ -252,14 +252,14 @@ def execute(plan, component):
         run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_go_ci.py"])
         run(["go", "build", "./..."])
         run(["go", "vet", "./..."])
-    if component in ("all", "internal") and plan["internal_collie"]:
+    if component in ("all", "internal") and plan["internal_duomu"]:
         run_internal_shards()
     if component in ("all", "other") and plan["go_packages"]:
         run_other_packages(plan["go_packages"])
     if component in ("all", "frontend") and plan["frontend"]:
         run_frontend()
     if component == "all" and not any(
-        (plan["build"], plan["internal_collie"], plan["go_packages"], plan["frontend"])
+        (plan["build"], plan["internal_duomu"], plan["go_packages"], plan["frontend"])
     ):
         print("No changed files require this gate; nothing to run.")
 

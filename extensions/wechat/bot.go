@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // start serves c: a gateway over the data directory's state. A new login

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // gwgReopen is a restart: a new state, client and gateway over the same

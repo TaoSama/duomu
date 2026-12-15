@@ -1,0 +1,659 @@
+package duomu
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"maps"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Collie (the router) and its dreams can run on a computer that joined the
+// hub instead of on the hub itself: Settings.RouterMachine. The hub's
+// ~/.collie/router stays the copy everything here reads and writes (ROUTER.md,
+// memory/, the memory page, dreams); routerSync mirrors it both ways with the
+// same folder on that computer, where the agent works in it.
+
+// routerSyncEvery is how often the hub pulls what Collie wrote on its computer.
+const routerSyncEvery = 10 * time.Second
+
+// routerSyncMinGap bounds CLI-triggered full-directory syncs so bursts coalesce
+// instead of looping back-to-back over the tunnel.
+const routerSyncMinGap = 2 * time.Second
+
+// maxRouterFile: bigger files stay where they are; the folder holds notes, not data.
+const maxRouterFile = 1 << 20
+
+// routerFile is one file of the router folder, as it travels between hub and node.
+type routerFile struct {
+	Data    []byte    `json:"data,omitempty"`
+	Mod     time.Time `json:"mod"`
+	Replace string    `json:"replace,omitempty"` // expected old task index hash
+	Big     bool      `json:"big,omitempty"`     // over maxRouterFile: listed, not sent
+}
+
+type routerFiles struct {
+	Dir   string                `json:"dir"` // the folder's absolute path on that computer
+	Files map[string]routerFile `json:"files"`
+}
+
+type routerChanges struct {
+	Put map[string]routerFile `json:"put,omitempty"`
+	Del []string              `json:"del,omitempty"`
+}
+
+// routerSync is the hub's side of the mirror. base is what both copies held
+// after the last sync, so a file changed or removed on one side wins over the
+// other's old copy; it is kept per computer in the kv table across restarts.
+type routerSync struct {
+	run   sync.Mutex // held for a whole sync, network included: one at a time
+	write sync.Mutex
+
+	mu       sync.Mutex // the fields below; never held across I/O
+	machine  string
+	dir      string // the folder on that computer, once a sync has told us
+	base     map[string]string
+	last     time.Time // last attempt
+	again    bool      // a trigger arrived while a sync was running or within minGap
+	minGap   time.Duration
+	timer    *time.Timer
+	timerGen uint64
+
+	// A rewritten ROUTER.md Collie on another computer should re-read. It
+	// reads its own computer's copy, so the asking waits for a sync to that
+	// computer that started after the write. rereadGen counts every write
+	// and fresh read: a sync asks only if neither happened while it ran.
+	// rereadMu is taken before sp.mu, never while holding sp.mu or mu.
+	rereadMu  sync.Mutex
+	reread    []byte
+	rereadFor string // the computer it is for
+	rereadGen uint64
+	// markGen counts writes of routerReadFile; asked is the last request
+	// checked against it, once on Collie's computer.
+	markGen uint64
+	asked   []byte
+}
+
+func (rs *routerSync) minGapDuration() time.Duration {
+	if rs.minGap > 0 {
+		return rs.minGap
+	}
+	return routerSyncMinGap
+}
+
+func (rs *routerSync) armTimerLocked(wait time.Duration, fn func(uint64)) {
+	if rs.timer != nil {
+		return
+	}
+	rs.timerGen++
+	gen := rs.timerGen
+	rs.timer = time.AfterFunc(wait, func() { fn(gen) })
+}
+
+func (rs *routerSync) stopTimerLocked() {
+	if rs.timer != nil {
+		rs.timer.Stop()
+		rs.timer = nil
+	}
+	rs.timerGen++
+}
+
+// routerMachineLocked: where Collie is set to run, "" for the hub. It takes
+// effect at the next launch; until then routerOn says where it runs.
+func (sp *Super) routerMachineLocked() string { return sp.st.Settings.RouterMachine }
+
+// routerOn: the computer the router runs on (or last started on), "" for the hub.
+func (sp *Super) routerOn() string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.routerOnLocked()
+}
+
+// machineBin is the collie binary to run on m.
+func (sp *Super) machineBin(m *Machine) string {
+	switch {
+	case m.Local:
+		return sp.bin
+	case m.Bin != "":
+		return m.Bin
+	}
+	return "collie" // a node too old to say: whatever is on its PATH
+}
+
+// promptBin resolves the CLI on the computer that receives a prompt.
+func (sp *Super) promptBin(machine string) string {
+	if machine == "" && sp.bin != "" {
+		return sp.bin
+	}
+	if machine != "" {
+		if m, err := sp.s.herdr.machine(machine); err == nil {
+			return sp.machineBin(m)
+		}
+	}
+	return "collie"
+}
+
+// routerTarget: the folder Collie works in and the collie binary it runs, on
+// machine. The folder of a computer not synced with yet is "".
+func (sp *Super) routerTarget(machine string) (dir, bin string) {
+	if machine == "" {
+		return sp.routerDir(), sp.bin
+	}
+	sp.rsync.mu.Lock()
+	if sp.rsync.machine == machine {
+		dir = sp.rsync.dir
+	}
+	sp.rsync.mu.Unlock()
+	return dir, sp.promptBin(machine)
+}
+
+func (sp *Super) routerCwd(machine string) string {
+	dir, _ := sp.routerTarget(machine)
+	return dir
+}
+
+// syncRouter brings the hub's router folder and the one on Collie's computer
+// level, waiting for a sync already under way. Nothing to do on the hub.
+func (sp *Super) syncRouter(ctx context.Context) error {
+	machine := sp.routerOn()
+	if machine == "" {
+		return nil
+	}
+	rs := &sp.rsync
+	rs.run.Lock()
+	err := sp.syncRouterWith(ctx, machine)
+	rs.mu.Lock()
+	rs.last = time.Now()
+	rerun := rs.again
+	rs.again = false
+	rs.run.Unlock()
+	rs.mu.Unlock()
+	if rerun {
+		sp.triggerRouterSync()
+	}
+	return err
+}
+
+// triggerRouterSync requests a non-blocking sync after a Router CLI call;
+// bursts within routerSyncMinGap coalesce into one delayed follow-up without
+// raising concurrency above 1.
+func (sp *Super) triggerRouterSync() {
+	sp.startRouterSync(true)
+}
+
+// syncRouterDue runs from the loop: a pull every routerSyncEvery, skipped
+// while one is still going so a slow tunnel never holds the loop up.
+func (sp *Super) syncRouterDue() {
+	sp.startRouterSync(false)
+}
+
+func (sp *Super) startRouterSync(force bool) {
+	if sp.s == nil || sp.s.herdr == nil {
+		return
+	}
+	machine := sp.routerOn()
+	if machine == "" {
+		return
+	}
+	rs := &sp.rsync
+	rs.mu.Lock()
+	now := time.Now()
+	if force {
+		rs.again = true
+		if wait := rs.minGapDuration() - now.Sub(rs.last); wait > 0 {
+			rs.armTimerLocked(wait, sp.onRouterSyncTimer)
+			rs.mu.Unlock()
+			return
+		}
+		if !rs.run.TryLock() {
+			rs.mu.Unlock()
+			return
+		}
+		rs.again = false
+		rs.stopTimerLocked()
+		rs.last = now
+		rs.mu.Unlock()
+		go sp.runRouterSyncLoop(machine)
+		return
+	}
+	if now.Sub(rs.last) < routerSyncEvery {
+		rs.mu.Unlock()
+		return
+	}
+	rs.last = now
+	if !rs.run.TryLock() {
+		rs.mu.Unlock()
+		return
+	}
+	rs.again = false
+	rs.stopTimerLocked()
+	rs.mu.Unlock()
+
+	go sp.runRouterSyncLoop(machine)
+}
+
+func (sp *Super) onRouterSyncTimer(gen uint64) {
+	machine := sp.routerOn()
+	rs := &sp.rsync
+	rs.mu.Lock()
+	if rs.timerGen != gen {
+		rs.mu.Unlock()
+		return
+	}
+	rs.timer = nil
+	if !rs.again || machine == "" {
+		rs.again = false
+		rs.mu.Unlock()
+		return
+	}
+	if wait := rs.minGapDuration() - time.Since(rs.last); wait > 0 {
+		rs.armTimerLocked(wait, sp.onRouterSyncTimer)
+		rs.mu.Unlock()
+		return
+	}
+	if !rs.run.TryLock() {
+		// The active sync loop will inspect rs.again before releasing rs.run.
+		rs.mu.Unlock()
+		return
+	}
+	rs.again = false
+	rs.last = time.Now()
+	rs.mu.Unlock()
+
+	sp.runRouterSyncLoop(machine)
+}
+
+func (sp *Super) runRouterSyncLoop(machine string) {
+	rs := &sp.rsync
+	for {
+		if machine == sp.routerOn() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			known := sp.routerCwd(machine) != ""
+			err := sp.syncRouterWith(ctx, machine)
+			cancel()
+			if err != nil {
+				log.Printf("router sync with %s: %v", machine, err)
+			} else if !known { // now ROUTER.md can carry that computer's paths
+				if err := sp.writeRouterFiles(); err != nil {
+					log.Printf("router files: %v", err)
+				}
+			}
+		}
+		nextMachine := sp.routerOn()
+		rs.mu.Lock()
+		if !rs.again || nextMachine == "" {
+			rs.again = false
+			rs.run.Unlock()
+			rs.mu.Unlock()
+			return
+		}
+		if wait := rs.minGapDuration() - time.Since(rs.last); wait > 0 {
+			rs.armTimerLocked(wait, sp.onRouterSyncTimer)
+			rs.run.Unlock()
+			rs.mu.Unlock()
+			return
+		}
+		rs.again = false
+		rs.last = time.Now()
+		rs.mu.Unlock()
+		machine = nextMachine
+	}
+}
+
+// syncRouterNow: the hub changed the folder; the next tick sends it.
+func (sp *Super) syncRouterNow() {
+	sp.rsync.mu.Lock()
+	sp.rsync.last = time.Time{}
+	sp.rsync.mu.Unlock()
+}
+
+// syncRouterWith does one sync; the caller holds rsync.run. A hub write that
+// lands while it runs can lose to the node's copy of the same file, which
+// only matters for a file both sides write, and none do.
+func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error) {
+	rs := &sp.rsync
+	rs.mu.Lock()
+	if rs.machine != machine {
+		rs.machine, rs.dir, rs.base = machine, "", nil
+	}
+	base := rs.base
+	rs.mu.Unlock()
+	rs.rereadMu.Lock()
+	reread, gen := rs.reread, rs.rereadGen // stays pending until this sync is seen to send it
+	if rs.rereadFor != machine {
+		reread = nil // written for another computer: its own sync asks
+	}
+	rs.rereadMu.Unlock()
+	var next map[string]string
+	defer func() {
+		if reread == nil {
+			return
+		}
+		rs.rereadMu.Lock()
+		defer rs.rereadMu.Unlock()
+		if rs.rereadGen != gen {
+			return // rewritten or freshly read meanwhile: that one counts
+		}
+		if err != nil || next["ROUTER.md"] != hashOf(routerFile{Data: reread}, true) {
+			return // not on that computer yet: ask after a sync that sends it
+		}
+		rs.reread = nil
+		if sp.routerOn() == machine {
+			rs.asked = reread
+			sp.routerDocChanged(sp.routerDir(), reread)
+		}
+	}()
+	if base == nil {
+		base = sp.loadSyncBase(machine)
+	}
+	client, cerr := sp.s.herdr.Client(machine)
+	if cerr != nil {
+		return cerr
+	}
+	var remote routerFiles
+	if err := nodeJSON(ctx, client, "GET", "/api/router/files", nil, &remote); err != nil {
+		return err
+	}
+	local, err := readRouterFiles(sp.routerDir())
+	if err != nil {
+		return err
+	}
+	push, pull, planned := planRouterSync(local, remote.Files, base)
+	if len(push.Put) > 0 || len(push.Del) > 0 {
+		if err := nodeJSON(ctx, client, "POST", "/api/router/files", push, nil); err != nil {
+			return err
+		}
+	}
+	_, pullsIndex := pull.Put[routerTaskIndexPath]
+	serializeIndex := pullsIndex || taskIndexNameConflict(pull.Put)
+	if serializeIndex {
+		sp.mu.Lock()
+	}
+	err = applyRouterChanges(sp.routerDir(), pull)
+	if serializeIndex {
+		sp.mu.Unlock()
+	}
+	if err != nil {
+		return err
+	}
+	if routerChangesTouchTasks(pull) {
+		sp.bumpTasksVersion()
+	}
+	next = planned
+	rs.mu.Lock()
+	rs.dir, rs.base = remote.Dir, next
+	rs.mu.Unlock()
+	if base == nil || !maps.Equal(base, next) {
+		sp.saveSyncBase(machine, next)
+	}
+	return nil
+}
+
+func (sp *Super) loadSyncBase(machine string) map[string]string {
+	if sp.db == nil {
+		return nil
+	}
+	var raw string
+	err := sp.db.QueryRow(`SELECT v FROM kv WHERE k=?`, "router_sync:"+machine).Scan(&raw)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			log.Printf("router sync base: %v", err)
+		}
+		return nil
+	}
+	var base map[string]string
+	if err := json.Unmarshal([]byte(raw), &base); err != nil {
+		log.Printf("router sync base: %v", err)
+		return nil
+	}
+	return base
+}
+
+func (sp *Super) saveSyncBase(machine string, base map[string]string) {
+	if sp.db == nil {
+		return
+	}
+	b, err := json.Marshal(base)
+	if err == nil {
+		_, err = sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, "router_sync:"+machine, string(b))
+	}
+	if err != nil {
+		log.Printf("router sync base: %v", err)
+	}
+}
+
+// planRouterSync is the three-way merge of the two copies against base. With
+// no base (a computer never synced with) the hub's copy is the truth: the
+// other side may hold files Collie long since moved or removed.
+// It returns what to send to the node, what to apply here, and the new base.
+func planRouterSync(local, remote map[string]routerFile, base map[string]string) (push, pull routerChanges, next map[string]string) {
+	push.Put, pull.Put, next = map[string]routerFile{}, map[string]routerFile{}, map[string]string{}
+	seen := map[string]bool{}
+	for _, m := range []map[string]routerFile{local, remote} {
+		for p := range m {
+			seen[p] = true
+		}
+	}
+	for p := range base {
+		seen[p] = true
+	}
+	for p := range seen {
+		if p == routerReadFile { // the hub's own record of what Collie read
+			continue
+		}
+		l, lok := local[p]
+		r, rok := remote[p]
+		if l.Big || r.Big { // too big to mirror: leave both copies alone
+			if b, ok := base[p]; ok {
+				next[p] = b
+			}
+			continue
+		}
+		lh, rh := hashOf(l, lok), hashOf(r, rok)
+		b, known := base[p]
+		switch {
+		case lh == rh:
+		case !lok && rok && p != routerTaskIndexPath && strings.EqualFold(p, routerTaskIndexPath) &&
+			generatedTaskIndex(local[routerTaskIndexPath].Data) && (!known || rh != b):
+			// Preserve a remote legacy spelling of the generated path.
+			pull.take(p, r, true)
+			lh = rh
+		case p == routerTaskIndexPath && generatedTaskIndex(l.Data) && rok && !generatedTaskIndex(r.Data) && (!known || rh != b):
+			// A task file from before the index was introduced takes priority.
+			pull.take(p, r, true)
+			lh = rh
+		case p == routerTaskIndexPath && generatedTaskIndex(l.Data):
+			if taskIndexNameConflict(local) || taskIndexNameConflict(remote) {
+				if known {
+					next[p] = b
+				}
+				continue
+			}
+			if rok && !generatedTaskIndex(r.Data) {
+				l.Replace = rh // the legacy file matches base and was removed on the hub
+			}
+			push.take(p, l, true)
+			rh = lh
+		case p == routerTaskIndexPath && generatedTaskIndex(r.Data):
+			if lok {
+				push.take(p, l, true)
+			}
+			rh = lh
+		case base == nil, known && rh == b: // only the hub changed it
+			push.take(p, l, lok)
+			rh = lh
+		case known && lh == b: // only the node changed it
+			pull.take(p, r, rok)
+			lh = rh
+		case !rok || (lok && !l.Mod.Before(r.Mod)): // both did, or new on both: the newer (or only) copy
+			push.take(p, l, lok)
+			rh = lh
+		default:
+			pull.take(p, r, rok)
+			lh = rh
+		}
+		if lh != "" {
+			next[p] = lh
+		}
+	}
+	return push, pull, next
+}
+
+func (c *routerChanges) take(p string, f routerFile, ok bool) {
+	if ok {
+		c.Put[p] = f
+	} else {
+		c.Del = append(c.Del, p)
+	}
+}
+
+func hashOf(f routerFile, ok bool) string {
+	if !ok {
+		return ""
+	}
+	h := sha256.Sum256(f.Data)
+	return hex.EncodeToString(h[:])
+}
+
+// readRouterFiles lists the folder: regular files only, by slash path.
+func readRouterFiles(dir string) (map[string]routerFile, error) {
+	out := map[string]routerFile{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if !d.Type().IsRegular() || strings.HasPrefix(d.Name(), ".collie-archive-") {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		if fi.Size() > maxRouterFile {
+			out[filepath.ToSlash(rel)] = routerFile{Mod: fi.ModTime(), Big: true}
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		out[filepath.ToSlash(rel)] = routerFile{Data: b, Mod: fi.ModTime()}
+		return nil
+	})
+	return out, err
+}
+
+// routerChangesTouchTasks reports whether a pulled sync changes any task file under memory/tasks/.
+func routerChangesTouchTasks(c routerChanges) bool {
+	for p := range c.Put {
+		if strings.HasPrefix(p, "memory/tasks/") {
+			return true
+		}
+	}
+	for _, p := range c.Del {
+		if strings.HasPrefix(p, "memory/tasks/") {
+			return true
+		}
+	}
+	return false
+}
+
+// applyRouterChanges writes and removes files inside dir, keeping their times.
+func applyRouterChanges(dir string, c routerChanges) error {
+	for p, f := range c.Put {
+		full, err := routerPath(dir, p)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			return err
+		}
+		if p == routerTaskIndexPath && generatedTaskIndex(f.Data) {
+			if err := writeGeneratedTaskIndex(full, f.Data, f.Replace); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.WriteFile(full, f.Data, 0o600); err != nil {
+			return err
+		}
+		if !f.Mod.IsZero() {
+			if err := os.Chtimes(full, f.Mod, f.Mod); err != nil {
+				return err
+			}
+		}
+	}
+	for _, p := range c.Del {
+		full, err := routerPath(dir, p)
+		if err != nil {
+			return err
+		}
+		if err := os.Remove(full); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// routerPath resolves a synced path inside dir and refuses anything outside it.
+func routerPath(dir, rel string) (string, error) {
+	clean := path.Clean("/" + rel)[1:]
+	if clean == "" || clean != rel || strings.HasPrefix(rel, "/") {
+		return "", fmt.Errorf("bad router path %q", rel)
+	}
+	return filepath.Join(dir, filepath.FromSlash(clean)), nil
+}
+
+// routerContext is checkHandover's reading of Collie's context, wherever it runs.
+func (sp *Super) routerContext(ctx context.Context, machine, kind, session, pane string) ctxUsage {
+	cwd := sp.routerCwd(machine)
+	if machine == "" {
+		return sp.s.contextFor(ctx, kind, session, pane, cwd, 0)
+	}
+	client, err := sp.s.herdr.Client(machine)
+	if err != nil {
+		return ctxUsage{}
+	}
+	local, _ := split(pane)
+	q := url.Values{"kind": {kind}, "session": {session}, "pane": {local}, "cwd": {cwd}}
+	var u ctxUsage
+	if err := nodeJSON(ctx, client, "GET", "/api/context?"+q.Encode(), nil, &u); err != nil {
+		log.Printf("router context: %v", err)
+	}
+	return u
+}
+
+// remoteMessages reads an ended session of Collie's on another computer, for
+// the dream's input.
+func (sp *Super) remoteMessages(ctx context.Context, e *Ended) transcriptPage {
+	client, err := sp.s.herdr.Client(e.Machine)
+	if err != nil {
+		return transcriptPage{}
+	}
+	q := url.Values{"kind": {e.Kind}, "session": {e.Session}, "cwd": {e.Cwd}}
+	var out transcriptPage
+	if err := nodeJSON(ctx, client, "GET", "/api/transcript?"+q.Encode(), nil, &out); err != nil {
+		log.Printf("dream input from %s: %v", e.Machine, err)
+		return transcriptPage{}
+	}
+	return out
+}

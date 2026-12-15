@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // gwgImageOnly is an image item without a usable media reference: content

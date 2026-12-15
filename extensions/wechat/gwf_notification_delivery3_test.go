@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // from: gateway/tests/gateway/notification-delivery.test.ts: notification failure diagnostic is sanitized and follows permanent receipt: ${errorType}

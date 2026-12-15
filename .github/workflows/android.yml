@@ -3,10 +3,10 @@ name: Android
 on:
   push:
     branches: ['**']
-    paths: ['android/**', 'scripts/android/**', 'internal/collie/fixture_hub_test.go', '.github/workflows/android.yml']
+    paths: ['android/**', 'scripts/android/**', 'internal/duomu/fixture_hub_test.go', '.github/workflows/android.yml']
     tags: ['android-v*']
   pull_request:
-    paths: ['android/**', 'scripts/android/**', 'internal/collie/fixture_hub_test.go', '.github/workflows/android.yml']
+    paths: ['android/**', 'scripts/android/**', 'internal/duomu/fixture_hub_test.go', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:
@@ -62,7 +62,7 @@ jobs:
       - name: Record fixture and assemble emulator APKs
         run: |
           COLLIE_FIXTURE_COMPACT=1 COLLIE_FIXTURE_RECORDING="$RUNNER_TEMP/hub.jsonl" \
-            go test ./internal/collie -run '^TestRecordFixtureHub$' -count=1 -v
+            go test ./internal/duomu -run '^TestRecordFixtureHub$' -count=1 -v
           cd android
           ./gradlew --no-daemon assembleDevDebug assembleDevDebugAndroidTest
       - name: Check APK installation, startup, and HubApi SSE replay

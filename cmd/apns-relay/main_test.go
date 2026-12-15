@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/apns"
+	"github.com/TaoSama/duomu/internal/apns"
 )
 
 func newTestSender(t *testing.T, appleHandler http.HandlerFunc) *apns.DirectSender {

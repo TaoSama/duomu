@@ -62,7 +62,7 @@ sha256() {
 checkout() {
   case "$0" in *install.sh) ;; *) return 1 ;; esac
   d=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) || return 1
-  grep -q '^module github.com/TaoSama/collie$' "$d/go.mod" 2>/dev/null || return 1
+  grep -q '^module github.com/TaoSama/duomu$' "$d/go.mod" 2>/dev/null || return 1
   printf '%s\n' "$d"
 }
 

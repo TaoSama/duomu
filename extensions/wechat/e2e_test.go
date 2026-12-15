@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // fakeILink is iLink for the end-to-end test: one QR login, then a queue

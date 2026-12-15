@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // Delivery outcomes Collie is told about.

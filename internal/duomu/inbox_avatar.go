@@ -1,0 +1,418 @@
+package duomu
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// A chat's picture in 收件箱: the extension names an https URL on one of
+// its permissions.network hosts, the hub fetches it and keeps it a day, and
+// the page asks the hub. The browser never reaches the chat app's CDN.
+
+const (
+	avatarFresh       = 24 * time.Hour
+	avatarMost        = 1 << 20
+	avatarTimeout     = 10 * time.Second
+	avatarShards      = 16
+	avatarClientCache = "private, max-age=300"
+)
+
+var (
+	avatarClient = &http.Client{Timeout: avatarTimeout}
+	avatarMu     [avatarShards]sync.Mutex
+)
+
+func avatarDir() string { return filepath.Join(collieDir(), "cache", "avatars") }
+
+// avatarKey names a picture by its URL, so a new picture is a new file (and a new address).
+func avatarKey(u string) string {
+	h := sha256.Sum256([]byte(u))
+	return hex.EncodeToString(h[:])[:16]
+}
+
+// hostAllowed: the host is one the manifest says it reaches (*.example.com covers its subdomains).
+func (m *ExtManifest) hostAllowed(host string) bool {
+	for _, p := range m.Permissions.Network {
+		if suffix, ok := strings.CutPrefix(p, "*"); ok && strings.HasSuffix(host, suffix) || host == p {
+			return true
+		}
+	}
+	return false
+}
+
+// avatarURL checks a picture's address against the extension's hosts.
+func avatarURL(m *ExtManifest, raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return "", errors.New("not an https address")
+	}
+	if !m.hostAllowed(u.Hostname()) {
+		return "", fmt.Errorf("%s is not among the extension's hosts", u.Hostname())
+	}
+	return u.String(), nil
+}
+
+func avatarBucket(key string) byte {
+	first := key[0]
+	if first >= 'a' {
+		return first - 'a' + 10
+	}
+	return first - '0'
+}
+
+// avatarFile is the picture on disk, fetched again once a day; an old copy
+// stands in when the fetch fails.
+func avatarFile(m *ExtManifest, raw string) (string, error) {
+	key := avatarKey(raw)
+	path := filepath.Join(avatarDir(), key)
+	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
+		return path, nil
+	}
+	// Deduplicate a URL and allow other pictures to load concurrently. Using
+	// hash shards also bounds how many cold CDN requests can run at once.
+	mu := &avatarMu[avatarBucket(key)]
+	mu.Lock()
+	defer mu.Unlock()
+	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
+		return path, nil // fetched while this one waited
+	}
+	err := fetchAvatar(m, raw, path)
+	if err == nil {
+		return path, nil
+	}
+	if _, serr := os.Stat(path); serr == nil {
+		log.Printf("inbox avatar: %v; the old copy stays", err)
+		return path, nil
+	}
+	return "", err
+}
+
+func fetchAvatar(m *ExtManifest, raw, path string) error {
+	client := *avatarClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many avatar redirects")
+		}
+		_, err := avatarURL(m, req.URL.String())
+		return err
+	}
+	resp, err := client.Get(raw)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/") {
+		return fmt.Errorf("not a picture: %s", resp.Header.Get("Content-Type"))
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, avatarMost+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > avatarMost {
+		return errors.New("picture too large")
+	}
+	if err := os.MkdirAll(avatarDir(), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// inboxAvatar serves a conversation's picture (GET /api/inbox/avatar?id=…),
+// or with u and its sig the picture of someone who wrote in it.
+func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	c, ok := s.ext.store.conv(q.Get("id"))
+	m := s.ext.manifest(c.Ext)
+	pic := s.ext.conversationPicture(c)
+	if sealed := q.Get("doc"); sealed != "" {
+		ok = ok && c.Ext == larkxID && c.Kind == "doc" && s.ext.showLarkDoc(c)
+		pic = s.openDocAvatar(c.ID, sealed)
+	} else if u := q.Get("u"); u != "" {
+		pic = u
+		ok = ok && hmac.Equal([]byte(q.Get("sig")), []byte(s.senderAvatarSig(c.ID, u)))
+	}
+	if !ok || pic == "" || m == nil {
+		http.NotFound(w, r)
+		return
+	}
+	serveInboxPicture(w, r, m, pic)
+}
+
+func serveInboxPicture(w http.ResponseWriter, r *http.Request, m *ExtManifest, pic string) {
+	raw, err := avatarURL(m, pic)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	path, err := avatarFile(m, raw)
+	if err != nil {
+		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
+		return
+	}
+	cacheExtResponse(w.Header(), avatarClientCache)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeFile(w, r, path)
+}
+
+// avatarPath is where the page asks for a conversation's picture; "" when it has none.
+func avatarPath(c InboxConv) string {
+	if c.Avatar == "" {
+		return ""
+	}
+	return "/api/inbox/avatar?id=" + url.QueryEscape(c.ID) + "&v=" + avatarKey(c.Avatar)[:8]
+}
+
+// senderAvatarPath is where the page asks for a sender's picture: the hub
+// signs the address, so the page can't have it fetch any other.
+func (s *Server) senderAvatarPath(conv, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	return "/api/inbox/avatar?" + url.Values{"id": {conv}, "u": {raw}, "sig": {s.senderAvatarSig(conv, raw)}}.Encode()
+}
+
+// Document CDN addresses may carry access parameters. Seal them with the
+// conversation ID so the browser receives only an opaque hub URL.
+func (s *Server) docAvatarCipher() (cipher.AEAD, error) {
+	key := sha256.Sum256([]byte("collie-doc-avatar-key\n" + s.token))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func (s *Server) docAvatarPath(conv, raw string) string {
+	m := s.ext.manifest(larkxID)
+	if raw == "" || m == nil {
+		return ""
+	}
+	raw, err := avatarURL(m, raw)
+	if err != nil {
+		return ""
+	}
+	aead, err := s.docAvatarCipher()
+	if err != nil {
+		log.Printf("document avatar cipher: %v", err)
+		return ""
+	}
+	// Keep the same URL for the same picture. The nonce is keyed separately
+	// and includes both the associated data and the plaintext.
+	nonceMAC := hmac.New(sha256.New, []byte("collie-doc-avatar-nonce\n"+s.token))
+	fmt.Fprintf(nonceMAC, "%q %q", conv, raw)
+	nonce := nonceMAC.Sum(nil)[:aead.NonceSize()]
+	sealed := aead.Seal(nonce, nonce, []byte(raw), []byte(conv))
+	return "/api/inbox/avatar?" + url.Values{"id": {conv}, "doc": {base64.RawURLEncoding.EncodeToString(sealed)}}.Encode()
+}
+
+func (s *Server) openDocAvatar(conv, encoded string) string {
+	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return ""
+	}
+	aead, err := s.docAvatarCipher()
+	if err != nil {
+		log.Printf("document avatar cipher: %v", err)
+		return ""
+	}
+	size := aead.NonceSize()
+	if len(sealed) < size {
+		return ""
+	}
+	raw, err := aead.Open(nil, sealed[:size], sealed[size:], []byte(conv))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+func (s *Server) senderAvatarSig(conv, raw string) string {
+	mac := hmac.New(sha256.New, []byte("collie-inbox-avatar\n"+s.token))
+	fmt.Fprintf(mac, "%q %q", conv, raw)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+const (
+	wechatBuiltin   = "wechat"
+	wechatAvatarMax = 2 << 20
+)
+
+func allowedWechatAvatarType(b []byte) (string, bool) {
+	if len(b) == 0 {
+		return "", false
+	}
+	typ := http.DetectContentType(b)
+	switch typ {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return typ, true
+	default:
+		return "", false
+	}
+}
+
+func wechatAvatarURLFor(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "/api/ext/" + wechatBuiltin + "/avatar?v=" + hex.EncodeToString(sum[:6])
+}
+
+func (h *extHost) wechatAvatarFile() string {
+	return filepath.Join(extDir(h.home, wechatBuiltin), "avatar")
+}
+
+func (h *extHost) loadWechatAvatarLocked() {
+	b, err := os.ReadFile(h.wechatAvatarFile())
+	if err != nil || len(b) > wechatAvatarMax {
+		return
+	}
+	typ, ok := allowedWechatAvatarType(b)
+	if !ok {
+		return
+	}
+	h.avatarBytes, h.avatarType, h.avatarURL = b, typ, wechatAvatarURLFor(b)
+}
+
+func (h *extHost) setWechatAvatar(b []byte) (string, error) {
+	if len(b) > wechatAvatarMax {
+		return "", errors.New("头像图片不能超过 2 MB")
+	}
+	typ, ok := allowedWechatAvatarType(b)
+	if !ok {
+		return "", errors.New("请上传 PNG、JPEG、GIF 或 WebP 图片")
+	}
+	path := h.wechatAvatarFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	u := wechatAvatarURLFor(b)
+	h.mu.Lock()
+	h.avatarBytes, h.avatarType, h.avatarURL = append([]byte(nil), b...), typ, u
+	h.mu.Unlock()
+	return u, nil
+}
+
+func (h *extHost) clearWechatAvatar() error {
+	if err := os.Remove(h.wechatAvatarFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	h.mu.Lock()
+	h.avatarBytes, h.avatarType, h.avatarURL = nil, "", ""
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *extHost) wechatAvatar() ([]byte, string, string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.avatarBytes, h.avatarType, h.avatarURL
+}
+
+// convAvatarPath returns the picture URL for a conversation; for WeChat, a
+// custom avatar set in 接入 › 微信 takes precedence.
+func (h *extHost) convAvatarPath(c InboxConv) string {
+	if c.Ext == wechatBuiltin {
+		if m := h.manifest(c.Ext); m != nil && m.Runtime.Builtin == wechatBuiltin {
+			if _, _, u := h.wechatAvatar(); u != "" {
+				return u
+			}
+		}
+	}
+	c.Avatar = h.conversationPicture(c)
+	return avatarPath(c)
+}
+
+func (h *extHost) conversationPicture(c InboxConv) string {
+	if c.Ext == larkBotID && c.Kind == "dm" {
+		if bot := botStatusForChat(h.larkBotStatus(), c.Chat); bot != nil && bot.AvatarURL != "" {
+			return bot.AvatarURL
+		}
+	}
+	return c.Avatar
+}
+
+func (s *Server) isWechatExt(id string) bool {
+	m := s.ext.manifest(id)
+	return m != nil && m.Runtime.Builtin == wechatBuiltin
+}
+
+func (s *Server) extAvatar(w http.ResponseWriter, r *http.Request) {
+	if !s.isWechatExt(r.PathValue("id")) {
+		http.NotFound(w, r)
+		return
+	}
+	b, typ, avatarURL := s.ext.wechatAvatar()
+	if len(b) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	hdr := w.Header()
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'")
+	_, version, _ := strings.Cut(avatarURL, "?v=")
+	serveExtAsset(w, r, typ, version, b)
+}
+
+func (s *Server) extSetAvatar(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.isWechatExt(id) {
+		writeJSON(w, 404, map[string]any{"error": "no avatar setting for " + id})
+		return
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, wechatAvatarMax+1))
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": "读取图片失败"})
+		return
+	}
+	if len(b) > wechatAvatarMax {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "头像图片不能超过 2 MB"})
+		return
+	}
+	u, err := s.ext.setWechatAvatar(b)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"avatar_url": u, "view": s.ext.view(id)})
+}
+
+func (s *Server) extClearAvatar(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !s.isWechatExt(id) {
+		writeJSON(w, 404, map[string]any{"error": "no avatar setting for " + id})
+		return
+	}
+	if err := s.ext.clearWechatAvatar(); err != nil {
+		writeJSON(w, 500, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"avatar_url": "", "view": s.ext.view(id)})
+}

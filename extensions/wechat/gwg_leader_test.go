@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // from: gateway/tests/gateway/leader-engine.test.ts: Codex reply engine ${allowed ? 'handles duplicate page messages once' : 'skips duplicate unauthorized messages'}

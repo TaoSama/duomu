@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // gwePollOne makes every poll answer one message of chat (client id) with

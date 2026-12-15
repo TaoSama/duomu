@@ -25,8 +25,8 @@ def package(import_path, *imports):
 class PlanTests(unittest.TestCase):
     def setUp(self):
         self.packages = [
-            package(check.MODULE, check.INTERNAL_COLLIE),
-            package(check.INTERNAL_COLLIE, check.MODULE + "/internal/apns", check.MODULE + "/web"),
+            package(check.MODULE, check.INTERNAL_DUOMU),
+            package(check.INTERNAL_DUOMU, check.MODULE + "/internal/apns", check.MODULE + "/web"),
             package(check.MODULE + "/internal/apns"),
             package(check.MODULE + "/internal/extproto"),
             package(check.MODULE + "/web"),
@@ -36,20 +36,20 @@ class PlanTests(unittest.TestCase):
         plan = check.make_plan(["web/app.js"], self.packages)
         self.assertTrue(plan["build"])
         self.assertTrue(plan["frontend"])
-        self.assertFalse(plan["internal_collie"])
+        self.assertFalse(plan["internal_duomu"])
         self.assertEqual(plan["go_packages"], [])
 
     def test_shared_go_change_runs_reverse_dependencies(self):
         plan = check.make_plan(["internal/apns/apns.go"], self.packages)
-        self.assertTrue(plan["internal_collie"])
+        self.assertTrue(plan["internal_duomu"])
         self.assertEqual(
             plan["go_packages"],
             [check.MODULE, check.MODULE + "/internal/apns"],
         )
 
-    def test_collie_change_does_not_run_unrelated_packages(self):
-        plan = check.make_plan(["internal/collie/chat.go"], self.packages)
-        self.assertTrue(plan["internal_collie"])
+    def test_duomu_change_does_not_run_unrelated_packages(self):
+        plan = check.make_plan(["internal/duomu/chat.go"], self.packages)
+        self.assertTrue(plan["internal_duomu"])
         self.assertEqual(plan["go_packages"], [check.MODULE])
 
     def test_test_only_import_adds_reverse_dependency(self):
@@ -68,12 +68,12 @@ class PlanTests(unittest.TestCase):
     def test_embedded_web_go_file_runs_frontend_and_dependents(self):
         plan = check.make_plan(["web/embed.go"], self.packages)
         self.assertTrue(plan["frontend"])
-        self.assertTrue(plan["internal_collie"])
+        self.assertTrue(plan["internal_duomu"])
 
     def test_embedded_markdown_template_is_not_documentation(self):
-        plan = check.make_plan(["internal/collie/templates/router.md"], self.packages)
+        plan = check.make_plan(["internal/duomu/templates/router.md"], self.packages)
         self.assertTrue(plan["full"])
-        self.assertTrue(plan["internal_collie"])
+        self.assertTrue(plan["internal_duomu"])
 
     def test_documentation_and_platform_changes_skip_this_gate(self):
         for changed in (["docs/architecture.md"], ["README.md"], ["android/app/build.gradle"]):
@@ -101,7 +101,7 @@ class PlanTests(unittest.TestCase):
     def test_gate_script_change_forces_full_validation(self):
         plan = check.make_plan(["scripts/check.py"], self.packages)
         self.assertTrue(plan["full"])
-        self.assertTrue(plan["internal_collie"])
+        self.assertTrue(plan["internal_duomu"])
         self.assertTrue(plan["frontend"])
 
     def test_unknown_asset_fails_closed_to_full_validation(self):

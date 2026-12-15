@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TaoSama/collie/internal/extproto"
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // The legacy notification outbox is merged into the result queue: these

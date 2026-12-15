@@ -575,7 +575,7 @@ test("entry button renders only on Collie replies, avoids PWA share collisions, 
   assert.match(feedbackSrc, /CollieI18n\?\.applyDOM/);
 
   // Lazy assets stay in the service-worker precache via the deferred shell list.
-  const serverWeb = readFileSync(path.join(ROOT, "internal/collie/server_web.go"), "utf8");
+  const serverWeb = readFileSync(path.join(ROOT, "internal/duomu/server_web.go"), "utf8");
   assert.match(serverWeb, /"\/share-card\.css"/);
   assert.match(serverWeb, /"\/i18n-share-card\.js"/);
   assert.match(serverWeb, /"\/share-card\.js"/);

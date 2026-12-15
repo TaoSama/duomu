@@ -304,7 +304,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const refs = [...read("web/index.html").matchAll(/<(?:script|link)\b[^>]*\s(?:src|href)="(\/[^"]+)"/g)].map((m) => m[1]);
-  const deferred = read("internal/collie/server_web.go").split("var deferredShellFiles = []string{")[1].split("}")[0];
+  const deferred = read("internal/duomu/server_web.go").split("var deferredShellFiles = []string{")[1].split("}")[0];
   const assets = ["/", ...refs, ...[...deferred.matchAll(/"([^"]+)"/g)].map((m) => m[1])];
   const main = `<!doctype html><meta charset="utf-8"><link rel="icon" href="/icon.svg">${[...appStyles, "/rich-text.css"].map((path) => `<link rel="stylesheet" href="${path}">`).join("")}
     <main id="thread" style="height:100dvh;overflow-y:auto"></main>

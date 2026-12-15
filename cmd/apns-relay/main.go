@@ -28,7 +28,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/TaoSama/collie/internal/apns"
+	"github.com/TaoSama/duomu/internal/apns"
 )
 
 const (

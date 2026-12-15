@@ -139,7 +139,7 @@ test("feedback submission keeps retry id, router-scoped screenshot, and existing
   assert.doesNotMatch(hubs, /(?<![.\w])performance\.now\(\)/);
   assert.match(hubs, /recordAPI\(path, method, res\.status/);
   assert.match(hubs, /recordAPI\(path, method, 0/);
-  const go = readFileSync(new URL("../../internal/collie/feedback.go", import.meta.url), "utf8");
+  const go = readFileSync(new URL("../../internal/duomu/feedback.go", import.meta.url), "utf8");
   assert.match(go, /--opt "提交 issue" --opt "修改后提交" --opt "不提交"/);
   assert.match(go, /clientID := clip\(body\.ClientID/);
 });
