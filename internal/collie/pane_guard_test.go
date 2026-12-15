@@ -488,3 +488,54 @@ func TestChatTargetReportsAFailedProcessRead(t *testing.T) {
 		t.Fatal("a failed process read gave a target without its process group")
 	}
 }
+
+// A chat stream whose first process read fails names no target, rather than
+// a bare shell's: that would let a message for the agent run in a shell, or
+// refuse one while the agent is there. The target follows once a read works.
+func TestChatStreamNamesNoTargetBeforeAProcessRead(t *testing.T) {
+	s, f, _, pane := guardPane(t, "claude", "sess-a", 200)
+	f.mu.Lock()
+	f.processInfoError = &HerdrError{Code: "timeout"}
+	f.mu.Unlock()
+	time.AfterFunc(1200*time.Millisecond, func() {
+		f.mu.Lock()
+		f.processInfoError = nil
+		f.mu.Unlock()
+	})
+	var metas []map[string]json.RawMessage
+	for _, ev := range paneChatEvents(t, s, pane, 4*time.Second) {
+		if data, ok := strings.CutPrefix(ev, "meta "); ok {
+			var m map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(data), &m); err != nil {
+				t.Fatal(err)
+			}
+			metas = append(metas, m)
+		}
+	}
+	if len(metas) < 2 {
+		t.Fatalf("metas %v: want one before the read works and one after", metas)
+	}
+	if _, ok := metas[0]["target"]; ok {
+		t.Fatalf("first meta names target %s before any process read worked", metas[0]["target"])
+	}
+	var last paneTarget
+	if err := json.Unmarshal(metas[len(metas)-1]["target"], &last); err != nil || last.Kind != "claude" || last.Gen != "200" {
+		t.Fatalf("last target %s (%v), want claude gen 200", metas[len(metas)-1]["target"], err)
+	}
+}
+
+// Refreshing titles keeps a pane's last Gen when its process read fails,
+// rather than clearing the guard writes and closes rely on.
+func TestLocalSessionsKeepGenWhenTheProcessReadFails(t *testing.T) {
+	s, f, _, pane := guardPane(t, "claude", "sess-a", 200)
+	prev := s.localSessions(t.Context(), projectPaths{}, nil)
+	if prev[pane].Gen != "200" {
+		t.Fatalf("gen %q, want 200", prev[pane].Gen)
+	}
+	f.mu.Lock()
+	f.processInfoError = &HerdrError{Code: "timeout"}
+	f.mu.Unlock()
+	if got := s.localSessions(t.Context(), projectPaths{}, prev)[pane].Gen; got != "200" {
+		t.Fatalf("gen %q after a failed read, want the last one 200", got)
+	}
+}

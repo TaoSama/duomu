@@ -107,7 +107,8 @@ type paneSession struct {
 }
 
 // localSessions maps this machine's agent panes (local ids) to their sessions.
-func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[string]paneSession {
+// prev is the last good answer: a failed process read keeps its Gen.
+func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map[string]paneSession) map[string]paneSession {
 	out := map[string]paneSession{}
 	agents, err := s.herdr.Agents(ctx)
 	if err != nil {
@@ -176,7 +177,11 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths) map[stri
 		}
 		run, _ := s.herdr.Run(local)
 		ps := paneSession{Title: t, Session: sess, Run: run, Archived: archived[sess]}
-		ps.Gen, _, _ = s.herdr.paneGen(ctx, a.PaneID)
+		if gen, _, err := s.herdr.paneGen(ctx, a.PaneID); err == nil {
+			ps.Gen = gen
+		} else if !isPaneChanged(err) {
+			ps.Gen = prev[local].Gen
+		}
 		if sess != "" {
 			switch kind {
 			case "codex":
@@ -336,7 +341,7 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 		var gitDirs sessionGitDirs
 		if machine == "" {
 			paths = make(projectPaths)
-			got = s.localSessions(ctx, paths)
+			got = s.localSessions(ctx, paths, m)
 			gitDirs = s.gitForProjectPaths(paths)
 		} else if client, err := s.herdr.Client(machine); err == nil {
 			q := url.Values{}

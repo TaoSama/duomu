@@ -364,7 +364,7 @@ func TestRouterContextMatchesPaneAndReplyFooters(t *testing.T) {
 	sp.checkHandover(t.Context(), map[string]liveAgent{
 		routerName: {Pane: pane, Session: session, Kind: "claude", Status: "working"},
 	}, nil, false)
-	got := sp.s.localSessions(t.Context(), projectPaths{})[pane].Context
+	got := sp.s.localSessions(t.Context(), projectPaths{}, nil)[pane].Context
 	if got == nil || got.Window != 475_000 || got.Pct() != 4 || sp.routerUsage.Window != got.Window || sp.routerUsage.Pct() != got.Pct() {
 		t.Fatalf("pane usage = %+v, Router usage = %+v", got, sp.routerUsage)
 	}

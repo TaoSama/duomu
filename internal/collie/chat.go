@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -1490,8 +1491,13 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		// A new transcript is how a session switch shows up here.
 		if nextTr != tr || kind != target.Kind || time.Since(targetAt) >= chatTargetEvery {
-			if next, err := s.chatTarget(ctx, id, kind, info.Agent); err == nil {
+			next, err := s.chatTarget(ctx, id, kind, info.Agent)
+			if err == nil {
 				target, targetAt = next, time.Now()
+			} else if pc := (*paneChangedError)(nil); errors.As(err, &pc) && pc.Reason == paneChangedGone {
+				cancel()
+				send("gone", map[string]any{"error": err.Error()})
+				return
 			}
 		}
 		if nextTr != tr {
@@ -1502,10 +1508,17 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		meta := kind + "|" + status + "|" + boolStr(tr != nil) + "|" + target.Session + "|" + target.Gen
+		// Until a process read succeeds there is no target to name: the page
+		// keeps the one /api/state gave it rather than a bare shell's.
+		known := !targetAt.IsZero()
+		meta := kind + "|" + status + "|" + boolStr(tr != nil) + "|" + boolStr(known) + "|" + target.Kind + "|" + target.Session + "|" + target.Gen
 		if meta != lastMeta {
 			lastMeta = meta
-			if !send("meta", map[string]any{"kind": kind, "status": status, "structured": tr != nil, "target": target}) {
+			m := map[string]any{"kind": kind, "status": status, "structured": tr != nil}
+			if known {
+				m["target"] = target
+			}
+			if !send("meta", m) {
 				cancel()
 				return
 			}

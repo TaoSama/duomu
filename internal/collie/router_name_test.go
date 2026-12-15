@@ -764,7 +764,7 @@ func TestRouterStateUsesPublicTitle(t *testing.T) {
 	if len(state.Shells) != 1 || state.Shells[0].Title != "Collie" {
 		t.Fatalf("Router shell shared state: %+v", state.Shells)
 	}
-	sessions := sp.s.localSessions(t.Context(), projectPaths{})
+	sessions := sp.s.localSessions(t.Context(), projectPaths{}, nil)
 	if sessions[router].Title != "Collie" || sessions[worker].Title != "worker title" {
 		t.Fatalf("native session titles: %+v", sessions)
 	}
