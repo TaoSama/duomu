@@ -17,9 +17,20 @@ alias 往往自带网关，网关只认它自己的模型（`ccx` 配 Fable 会�
 
 ## 起不来的 worker 不留终端
 
-启动失败（`startAgentAs` 报错）或 agent 退回 shell（tick 判定 `workerDead`）时，先读屏幕尾部写进事件和给 Router 的消息，再关掉它的工作区。不关的话，侧栏会留一个空 shell，没人会去用它。
+启动失败（`startAgentAs` 报错）或 agent 退回 shell（tick 判定 `workerDead`）时，先读屏幕尾部写进事件和给 Router 的消息，再关掉它的工作区。不关的话，空 shell 会一直挂在那台电脑上，没人会去用它。
 
-代码见 `internal/collie/worker_spawn.go` 的 `Spawn`，以及 `internal/collie/worker_lifecycle.go` 的 `workerDead` 和 `paneTail`。
+- 启动当场关不掉的（机器断连），或 failed 后仍记着窗格的，由 `finishLaunchCleanup` 在机器应答后经 `stopWorkerSessionGuarded` 关一次。关不掉（前台还有进程、提示符后有未发送的输入）就保留，标记 `ShellCleanup=done` 不再重试。
+- 空 shell 只看屏幕最后一行是不是空提示符（`shellPromptEmpty`）：agent 退出后，上面总留着它的启动命令。
+- 侧栏只隐藏还在运行的 worker 启动中的 shell（`isWorkerShellLocked`）。已结束 worker 的残留不隐藏：它该被关掉，关不掉就要让人看见。
+
+代码见 `internal/collie/worker_spawn.go` 的 `Spawn`，`internal/collie/worker_lifecycle.go` 的 `workerDead`，`internal/collie/worker_failure.go` 的 `finishLaunchCleanup`。
+
+## 退出的 hub 不会带走它起的 agent
+
+hub 退出时不关它在 herdr 里起的 Router 和 worker，这样重启后能接回。临时或测试用的 hub 不会再回来，它起的 agent 就成了孤儿：生产 hub 不认识它们，`closeStaleRouterWorkspaces` 也不碰别的实例还活着的 Router。实例：12-06 macmini 上误起的临时 hub 留下一个「collie · router」，挂了 9 天；本地验证 hub 留下 6 个 `larkx-*` claude，约 1.8 GB。
+
+- 测试 hub 用独立的 herdr 会话（`herdr --session NAME server`，见 `docs/pitfall/delivery.md`），结束时连同会话一起停。
+- 共用真实 herdr 时，收尾按 `COLLIE_HOME` 找出该 hub 起的 workspace 逐个关掉：进程环境里的 `COLLIE_HOME` 指向它的临时目录。
 
 ## 目录在 worker 那台电脑上检查
 
