@@ -39,6 +39,14 @@
   .inbox-split:not(.has-cur) .inbox-detail { display: none; }
   .conv-back { display: inline-grid; }
 }
+@media (max-width: 1840px) {
+  .app.has-file .auto-body:has(> .inbox-split) { padding: 10px 12px 14px; }
+  .app.has-file .inbox-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .app.has-file .inbox-split.has-cur { grid-template-rows: minmax(0, 1fr); }
+  .app.has-file .inbox-split.has-cur :is(.inbox-col, .inbox-chs),
+  .app.has-file .inbox-split:not(.has-cur) .inbox-detail { display: none; }
+  .app.has-file .conv-back { display: inline-grid; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .auto-body:has(> .inbox-split) { padding: 10px 12px 14px; }
   .inbox-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
