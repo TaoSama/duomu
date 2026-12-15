@@ -176,11 +176,6 @@ class Extension(PendingMessages):
         self.self_mention = cfg.get("self_mention", True) is not False
         self.group_topics = cfg.get("group_topics", True) is not False
         self.show_recalled = cfg.get("show_recalled") is True
-        if not self.show_recalled:
-            try:
-                recall_cache.remove(self.data)  # before Feishu loads: off leaves no original behind
-            except OSError as e:
-                log.warning("recall cache: %s", e)
         self.sent = self._read_sent()
         self.pending = self._read_pending()
         threading.Thread(target=self._flush_loop, daemon=True).start()
@@ -404,11 +399,13 @@ class Extension(PendingMessages):
             backend.self_mention, backend.group_topics = self.self_mention, self.group_topics
             backend.watch_reactions = dict(self.watch_reactions)
             backend.watch_reaction_scope = dict(self.watch_reaction_scope) if self.watch_reaction_scope else None
-            if self.show_recalled:
-                try:
-                    backend.recall_cache = recall_cache.RecallCache(self.data)
-                except (OSError, sqlite3.Error) as e:
-                    log.warning("recall cache: %s", e)
+            # Kept whether or not the switch is on, so turning it back on also
+            # shows what was recalled meanwhile; the switch only gates display.
+            backend.show_recalled = self.show_recalled
+            try:
+                backend.recall_cache = recall_cache.RecallCache(self.data)
+            except (OSError, sqlite3.Error) as e:
+                log.warning("recall cache: %s", e)
             with self.mu:
                 self.backend = backend
             self.loaded.set()

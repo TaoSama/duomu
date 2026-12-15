@@ -169,7 +169,8 @@ class _Names:
 
 
 class Feishu(FeishuConversations, FeishuSending):
-    recall_cache = None  # recall_cache.RecallCache while 「显示已撤回的消息」 is on
+    recall_cache = None  # recall_cache.RecallCache: what messages showed before a recall
+    show_recalled = False  # 「显示已撤回的消息」: recalled messages carry their cached original
 
     def __init__(self, U, region, on_save):
         self.U = U

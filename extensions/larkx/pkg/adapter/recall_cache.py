@@ -1,7 +1,8 @@
 """What a message looked like before it was recalled, kept on this computer only.
 
 Used by the 「显示已撤回的消息」 switch: Feishu returns a recalled message
-without its content, so the view is saved while it is still readable. Rows are
+without its content, so the view is saved while it is still readable, with the
+switch on or off; the switch only decides whether it is shown. Rows are
 keyed by the signed-in account; the hub never receives them except as the
 response of a history read.
 """
@@ -19,15 +20,6 @@ MOST = 5000
 PRUNE_EVERY = 200  # writes between two prunes
 
 log = logging.getLogger("larkx")
-
-
-def remove(data_dir):
-    """Delete the cache when the switch is off, so no original stays behind."""
-    for suffix in ("", "-journal", "-wal", "-shm"):
-        try:
-            os.remove(Path(data_dir) / (FILE + suffix))
-        except FileNotFoundError:
-            pass
 
 
 class RecallCache:

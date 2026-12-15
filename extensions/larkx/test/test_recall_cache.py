@@ -48,11 +48,6 @@ class CacheTest(unittest.TestCase):
             cache.put("u1", "m1", {"kind": "post"})
             self.assertIsNone(cache.get("u1", "m1"))
 
-    def test_remove_deletes_the_file(self):
-        recall_cache.RecallCache(self.dir).put("u1", "m1", {"kind": "post"})
-        recall_cache.remove(self.dir)
-        self.assertFalse((Path(self.dir) / recall_cache.FILE).exists())
-        recall_cache.remove(self.dir)  # nothing left: no error
 
 
 UPSTREAM = os.environ.get("LARKX_UPSTREAM")
@@ -73,6 +68,7 @@ class HistoryTest(unittest.TestCase):
         self.adapter.chat_info = lambda chat: {}
         self.adapter.folded = lambda chat: False
         self.adapter.recall_cache = recall_cache.RecallCache(work.name)
+        self.adapter.show_recalled = True
 
     def raw(self, mid, text="原文", **fields):
         return dict(id=mid, chatId="31", fromId="19", type=4, createTime=1796112000,
@@ -95,8 +91,19 @@ class HistoryTest(unittest.TestCase):
         self.adapter.me = "13"
         self.assertNotIn("original", self.render(deleted)["view"])
         self.adapter.me = "12"
-        self.adapter.recall_cache = None
+        self.adapter.show_recalled = False
         self.assertNotIn("original", self.render(deleted)["view"])
+        self.adapter.recall_cache = None
+        self.adapter.show_recalled = True
+        self.assertNotIn("original", self.render(deleted)["view"])
+
+    def test_switched_off_keeps_caching_for_when_it_is_back_on(self):
+        self.adapter.show_recalled = False
+        self.render(self.raw("82", "关着时发的"))
+        deleted = self.raw("82", "", status=self.U.L.entities.Message.DELETED)
+        self.assertNotIn("original", self.render(deleted)["view"])
+        self.adapter.show_recalled = True
+        self.assertEqual(self.render(deleted)["view"]["original"]["nodes"][0]["text"], "关着时发的")
 
     def test_push_is_cached_and_the_recall_push_does_not_overwrite_it(self):
         self.adapter.normalize({"msg_id": "90", "chat_id": "31", "from_id": "19", "msg_type": 4, "chat_type": 1,

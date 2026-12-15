@@ -105,7 +105,8 @@ def recalled_view(adapter, mid):
     """The recalled placeholder, carrying the cached original when the switch is on.
     The original only rides in this response; the hub keeps the placeholder."""
     view = _recalled_view()
-    if (cache := adapter.recall_cache) is not None and adapter.me and (original := cache.get(adapter.me, mid)):
+    if (adapter.show_recalled and (cache := adapter.recall_cache) is not None and adapter.me
+            and (original := cache.get(adapter.me, mid))):
         view["original"] = original
     return view
 
