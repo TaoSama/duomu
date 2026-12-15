@@ -1,9 +1,9 @@
 <resources>
-    <style name="Theme.Collie" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.Duomu" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowBackground">#211F21</item>
     </style>
-    <style name="Theme.Collie.Companion">
+    <style name="Theme.Duomu.Companion">
         <item name="android:windowBackground">#0B0B0C</item>
     </style>
 </resources>

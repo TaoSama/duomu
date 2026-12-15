@@ -8,19 +8,19 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
-        android:name=".CollieApplication"
+        android:name=".DuomuApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/exclude_backup"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_collie_badge"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Collie"
+        android:theme="@style/Theme.Duomu"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:theme="@style/Theme.Collie.Companion">
+            android:theme="@style/Theme.Duomu.Companion">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -63,7 +63,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the paired Collie sync connection and the four-counter status bar active in the background" />
+                android:value="Keeps the paired Duomu sync connection and the four-counter status bar active in the background" />
         </service>
     </application>
 </manifest>
