@@ -45,7 +45,7 @@ collieApp.register(function* (shared) {
   let localExtReady = false, localHistReady = false, localShareStateReady = false, shareHubsReady = false;
   const isCollieExternalTitle = (title) => {
     const t = String(title || "").trim();
-    return t.startsWith("[collie]") || t.startsWith("You are worker ") || t.startsWith("你是 Collie 派出的 worker ");
+    return t.startsWith("[collie]") || t.startsWith("You are worker ");
   };
   function collieExternalSessionSet() {
     const sessions = new Set();
@@ -59,7 +59,7 @@ collieApp.register(function* (shared) {
     }
     const isRouterHist = typeof shared.isRouterHistory === "function" ? (0, shared.isRouterHistory) : null;
     for (const h of (typeof hist !== "undefined" && Array.isArray(hist) ? hist : [])) {
-      if (h?.session && (isRouterHist?.(h) || h.owned)) sessions.add(h.session);
+      if (h?.session && isRouterHist?.(h)) sessions.add(h.session);
     }
     return sessions;
   }

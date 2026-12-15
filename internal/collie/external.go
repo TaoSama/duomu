@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -693,6 +694,7 @@ func (s *Server) collieDispatchedSessions(candidates []*External) map[string]boo
 			marks = marks[:len(marks)-1]
 			rows, err := db.Query(`SELECT key FROM session_lifecycle WHERE owned = 1 AND key IN (`+marks+`)`, batch...)
 			if err != nil {
+				log.Printf("external owned lookup: %v", err)
 				break
 			}
 			for rows.Next() {
@@ -702,6 +704,9 @@ func (s *Server) collieDispatchedSessions(candidates []*External) map[string]boo
 						owned[sess] = true
 					}
 				}
+			}
+			if err := rows.Err(); err != nil {
+				log.Printf("external owned scan: %v", err)
 			}
 			rows.Close()
 		}
@@ -933,8 +938,6 @@ func lastActive(e *External) time.Time {
 	return e.Started
 }
 
-const legacyWorkerBriefStart = "你是 Collie 派出的 worker "
-
 func isNonInteractiveClaudeEntrypoint(entrypoint string) bool {
 	return strings.TrimSpace(entrypoint) == "sdk-cli"
 }
@@ -970,9 +973,7 @@ func filterExternalClaudeRegs(ps map[int]*proc, regs map[int]*claudeReg, listed 
 // message (a worker's brief, or the event batches Collie delivers).
 func collieSession(title string) bool {
 	t := strings.TrimSpace(title)
-	return strings.HasPrefix(t, "[collie]") ||
-		strings.HasPrefix(t, workerBriefStart) ||
-		strings.HasPrefix(t, legacyWorkerBriefStart)
+	return strings.HasPrefix(t, "[collie]") || strings.HasPrefix(t, workerBriefStart)
 }
 
 // revealExternal brings the session up in the app it runs in, on this

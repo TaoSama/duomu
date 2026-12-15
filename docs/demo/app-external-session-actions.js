@@ -49,22 +49,12 @@ collieApp.register(function* (shared) {
     return cleanWho(tx("ext.quoteSourcePane", { name }, `终端会话 · ${name}`));
   }
 
-  function isCollieExternalItem(item, owned) {
-    if (typeof shared.isCollieExternal === "function") return (0, shared.isCollieExternal)(item, owned);
-    if (!item) return false;
-    const s = item.session;
-    if (s && (shared.sup?.workers || []).some((w) => w?.session === s)) return true;
-    if (s && (shared.state?.agents || []).some((a) => a?.session === s && (shared.isLocalRouter?.(a) || shared.isWorker?.(a.name)))) return true;
-    if (s && (shared.hist || []).some((h) => h?.session === s && (shared.isRouterHistory?.(h) || h.owned))) return true;
-    const t = String(item.title || "").trim();
-    return t.startsWith("[collie]") || t.startsWith("You are worker ") || t.startsWith("你是 Collie 派出的 worker ");
-  }
-
   function completedExternalSessions(previous, next) {
     const before = new Map(previous.map((item) => [externalKey(item), item]));
     const owned = typeof shared.collieExternalSessionSet === "function" ? (0, shared.collieExternalSessionSet)() : null;
+    const isCollie = typeof shared.isCollieExternal === "function" ? (0, shared.isCollieExternal) : null;
     return next.filter((item) => {
-      if (isCollieExternalItem(item, owned)) return false;
+      if (isCollie && isCollie(item, owned)) return false;
       const beforeStatus = before.get(externalKey(item))?.status;
       return item.status === "idle" && (beforeStatus === "working" || beforeStatus === "waiting");
     });

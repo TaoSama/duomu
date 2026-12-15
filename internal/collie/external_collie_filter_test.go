@@ -37,11 +37,6 @@ func TestClaudeCLIRowsSkipSDKCLIAndKeepHeadlessResumed(t *testing.T) {
 		write(id, `{"type":"user","entrypoint":"sdk-cli","cwd":"/work","timestamp":"2026-12-15T12:00:00Z","message":{"role":"user","content":"你是独立评审人，请评审当前分支"}}`+"\n",
 			now.Add(-time.Duration(i)*time.Second))
 	}
-	// Legacy Chinese worker brief must be skipped.
-	write("20000000-0000-0000-0000-000000000001",
-		`{"type":"user","entrypoint":"cli","cwd":"/work","timestamp":"2026-12-15T11:00:00Z","message":{"role":"user","content":"你是 Collie 派出的 worker demo-worker，完成后汇报"}}`+"\n",
-		now.Add(-time.Minute))
-
 	// Interactive user session later resumed via headless `claude -p` (sdk-cli on turn 2) must stay.
 	const resumedID = "30000000-0000-0000-0000-000000000001"
 	write(resumedID,
@@ -62,7 +57,7 @@ func TestFilterExternalClaudeRegsSkipsHerdrAndSDKCLI(t *testing.T) {
 		10:  {pid: 10, ppid: 1, name: "herdr-server"},
 		11:  {pid: 11, ppid: 10, name: "zsh"},
 		12:  {pid: 12, ppid: 11, name: "claude"}, // interactive claude inside herdr
-		13:  {pid: 13, ppid: 11, name: "claude"}, // ccx -p review inside herdr
+		13:  {pid: 13, ppid: 11, name: "claude"}, // claude -p review inside herdr
 		20:  {pid: 20, ppid: 1, name: "tmux"},
 		21:  {pid: 21, ppid: 20, name: "claude"}, // real external interactive CLI
 		22:  {pid: 22, ppid: 20, name: "claude"}, // headless follow-up on user session
@@ -251,7 +246,6 @@ func TestFilterCollieExternalOnHub(t *testing.T) {
 		{ID: "cc-6", Kind: "claude", Machine: "node-b", Session: "sess-history-router", Title: "Old Router"},
 		{ID: "cx-7", Kind: "codex", Machine: "node-a", Session: "sess-history-worker", Title: "Renamed Worker"},
 		{ID: "cc-8", Kind: "claude", Machine: "node-a", Session: "sess-lifecycle-owned", Title: "Archived Worker"},
-		{ID: "cc-9", Kind: "claude", Machine: "node-b", Session: "sess-remote-legacy", Title: "你是 Collie 派出的 worker foo"},
 		{ID: "cc-ok1", Kind: "claude", Machine: "node-a", Session: "sess-user-normal", Title: "排查慢查询"},
 		{ID: "cc-ok2", Kind: "claude", Machine: "node-a", Session: "sess-user-ended", Title: "个人重构"},
 	}
