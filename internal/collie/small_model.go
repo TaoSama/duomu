@@ -94,12 +94,37 @@ type SmallModelTestResult struct {
 }
 
 type smallModelHost struct {
-	h            *extHost
-	mu           sync.Mutex
-	providers    []SmallModelProvider
-	httpClient   *http.Client
-	proxyClients map[string]*http.Client
-	classifyTO   time.Duration
+	h              *extHost
+	mu             sync.Mutex
+	providers      []SmallModelProvider
+	httpClient     *http.Client
+	proxyClients   map[string]*http.Client
+	textOnlyModels map[string]bool
+	classifyTO     time.Duration
+}
+
+func (sm *smallModelHost) isModelTextOnly(providerID, model string) bool {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	return sm.textOnlyModels[providerID+"\x00"+model]
+}
+
+func (sm *smallModelHost) markModelTextOnly(providerID, model string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.textOnlyModels == nil {
+		sm.textOnlyModels = map[string]bool{}
+	}
+	sm.textOnlyModels[providerID+"\x00"+model] = true
+}
+
+func (sm *smallModelHost) clearProviderTextOnlyLocked(providerID string) {
+	prefix := providerID + "\x00"
+	for k := range sm.textOnlyModels {
+		if strings.HasPrefix(k, prefix) {
+			delete(sm.textOnlyModels, k)
+		}
+	}
 }
 
 func newSmallModelHost(h *extHost) *smallModelHost {
@@ -333,6 +358,7 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 	if err := sm.saveProvidersLocked(); err != nil {
 		return SmallModelProvider{}, err
 	}
+	sm.clearProviderTextOnlyLocked(id)
 
 	secrets := sm.readSecretsLocked()
 	secretsChanged := false
@@ -377,6 +403,7 @@ func (sm *smallModelHost) deleteProvider(id string) (bool, error) {
 	if err := sm.saveProvidersLocked(); err != nil {
 		return false, err
 	}
+	sm.clearProviderTextOnlyLocked(id)
 	secrets := sm.readSecretsLocked()
 	if _, ok := secrets[id]; ok {
 		delete(secrets, id)

@@ -1,8 +1,14 @@
 package collie
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -677,5 +683,378 @@ func TestSmallModelEndpointURLBareHostUsesV1(t *testing.T) {
 		if err != nil || !strings.HasPrefix(got, strings.TrimSuffix(models, "/models")) {
 			t.Errorf("call %q and models %q disagree on prefix for base %q", got, models, c.base)
 		}
+	}
+}
+
+func writeTestPNG(t *testing.T, path string, w, h int) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			img.SetRGBA(x, y, color.RGBA{R: uint8((x * 7) % 255), G: uint8((y * 13) % 255), B: uint8(((x + y) * 5) % 255), A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode png: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write png: %v", err)
+	}
+}
+
+func TestSmallModelClassifyMultimodalAllProtocols(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []map[string]any
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		mu.Lock()
+		bodies = append(bodies, payload)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{"message": map[string]any{"content": `{"match":true,"reason":"saw screenshot"}`}},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"output_text": `{"match":true,"reason":"responses saw image"}`,
+			})
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []map[string]any{
+					{"type": "text", "text": `{"match":true,"reason":"anthropic saw image"}`},
+				},
+			})
+		default:
+			http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	_, h, dir := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	imgPath := filepath.Join(dir, "sample.png")
+	writeTestPNG(t, imgPath, 16, 16)
+	filePath := filepath.Join(dir, "spec.pdf")
+	if err := os.WriteFile(filePath, []byte("%PDF-1.4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	protos := []string{
+		smallModelProtoOpenAIChat,
+		smallModelProtoOpenAIResponses,
+		smallModelProtoAnthropicMessages,
+	}
+	for _, proto := range protos {
+		t.Run(proto, func(t *testing.T) {
+			p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+				Name:         "vision-" + proto,
+				Protocol:     proto,
+				BaseURL:      ts.URL + "/v1",
+				Models:       []string{"vision-mini"},
+				DefaultModel: "vision-mini",
+				APIKey:       "sk-vision",
+			})
+			if err != nil {
+				t.Fatalf("upsertProvider: %v", err)
+			}
+			res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+				ID:   "w_" + proto,
+				Name: "vision rule",
+				Semantic: map[string]any{
+					"provider_id":   p.ID,
+					"model":         "vision-mini",
+					"filter_prompt": "包含报错截图时命中",
+				},
+			}, IngressEvent{
+				Channel:    larkxID,
+				ChatKind:   "dm",
+				SenderName: "Alice",
+				Text:       "[图片] 帮看下这个报错",
+				Images:     []string{imgPath},
+				Files:      []string{filePath},
+			})
+			if err != nil {
+				t.Fatalf("classify: %v", err)
+			}
+			if res.Verdict != watchActionWake {
+				t.Fatalf("verdict = %q, want wake", res.Verdict)
+			}
+
+			mu.Lock()
+			got := bodies[len(bodies)-1]
+			mu.Unlock()
+			raw, _ := json.Marshal(got)
+			s := string(raw)
+			if !strings.Contains(s, "- images: 1") || !strings.Contains(s, "spec.pdf") {
+				t.Fatalf("payload missing attachment metadata: %s", s)
+			}
+			switch proto {
+			case smallModelProtoOpenAIChat:
+				if !strings.Contains(s, `"type":"image_url"`) || !strings.Contains(s, `"data:image/png;base64,`) {
+					t.Fatalf("openai_chat missing image_url part: %s", s)
+				}
+			case smallModelProtoOpenAIResponses:
+				if !strings.Contains(s, `"type":"input_image"`) || !strings.Contains(s, `"data:image/png;base64,`) {
+					t.Fatalf("openai_responses missing input_image part: %s", s)
+				}
+			case smallModelProtoAnthropicMessages:
+				if !strings.Contains(s, `"type":"image"`) || !strings.Contains(s, `"media_type":"image/png"`) {
+					t.Fatalf("anthropic_messages missing image source block: %s", s)
+				}
+			}
+		})
+	}
+}
+
+func TestSmallModelClassifyFallsBackWhenModelRejectsImages(t *testing.T) {
+	var mu sync.Mutex
+	var calls []map[string]any
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		mu.Lock()
+		calls = append(calls, payload)
+		mu.Unlock()
+
+		// Simulate a text-only model rejecting multimodal content array with HTTP 400.
+		if msgs, ok := payload["messages"].([]any); ok && len(msgs) >= 2 {
+			if userMsg, ok := msgs[1].(map[string]any); ok {
+				if _, isList := userMsg["content"].([]any); isList {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"message":"image input is not supported by this model","type":"invalid_request_error"}}`))
+					return
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"match":true,"reason":"matched with image note"}`}},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	_, h, dir := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	imgPath := filepath.Join(dir, "photo.png")
+	writeTestPNG(t, imgPath, 16, 16)
+
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name:         "text-only",
+		Protocol:     smallModelProtoOpenAIChat,
+		BaseURL:      ts.URL + "/v1",
+		Models:       []string{"text-only-mini"},
+		DefaultModel: "text-only-mini",
+		APIKey:       "sk-text-only",
+	})
+	if err != nil {
+		t.Fatalf("upsertProvider: %v", err)
+	}
+	res, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+		ID:   "w_fallback",
+		Name: "fallback rule",
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "text-only-mini",
+			"filter_prompt": "包含图片时命中",
+		},
+	}, IngressEvent{
+		Channel:    larkxID,
+		ChatKind:   "dm",
+		SenderName: "Bob",
+		Images:     []string{imgPath},
+	})
+	if err != nil {
+		t.Fatalf("classify fallback failed: %v", err)
+	}
+	if res.Verdict != watchActionWake {
+		t.Fatalf("verdict = %q, want wake", res.Verdict)
+	}
+
+	mu.Lock()
+	if len(calls) != 2 {
+		mu.Unlock()
+		t.Fatalf("got %d upstream calls, want 2 (multimodal + text-only fallback)", len(calls))
+	}
+	secondRaw, _ := json.Marshal(calls[1])
+	mu.Unlock()
+	second := string(secondRaw)
+	if strings.Contains(second, "image_url") {
+		t.Fatalf("fallback request should not contain image_url: %s", second)
+	}
+	if !strings.Contains(second, "- images: 1") || !strings.Contains(second, "does not support image inputs") || !strings.Contains(second, "[附件]") {
+		t.Fatalf("fallback request missing image existence note or fallback body: %s", second)
+	}
+
+	// Second classification with the same provider+model should use the text-only cache directly (1 call, not 2).
+	res2, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+		ID:   "w_fallback",
+		Name: "fallback rule",
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "text-only-mini",
+			"filter_prompt": "包含图片时命中",
+		},
+	}, IngressEvent{
+		Channel:    larkxID,
+		ChatKind:   "dm",
+		SenderName: "Bob",
+		Images:     []string{imgPath},
+	})
+	if err != nil || res2.Verdict != watchActionWake {
+		t.Fatalf("cached text-only classify failed: res=%+v err=%v", res2, err)
+	}
+	mu.Lock()
+	totalCalls := len(calls)
+	mu.Unlock()
+	if totalCalls != 3 {
+		t.Fatalf("got %d upstream calls after cache warm, want 3", totalCalls)
+	}
+}
+
+func TestSmallModelClassifyDoesNotFallbackOnModelNotFound(t *testing.T) {
+	var upstreamCalls int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"model_not_found","message":"no such model"}}`))
+	}))
+	defer ts.Close()
+
+	_, h, dir := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	imgPath := filepath.Join(dir, "m.png")
+	writeTestPNG(t, imgPath, 16, 16)
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name:         "missing-model",
+		Protocol:     smallModelProtoOpenAIChat,
+		BaseURL:      ts.URL + "/v1",
+		Models:       []string{"gone-mini"},
+		DefaultModel: "gone-mini",
+		APIKey:       "sk-missing",
+	})
+	if err != nil {
+		t.Fatalf("upsertProvider: %v", err)
+	}
+	if _, err := h.smallModel.classify(context.Background(), ExtWatchRule{
+		ID:   "w_missing",
+		Name: "missing",
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "gone-mini",
+			"filter_prompt": "命中",
+		},
+	}, IngressEvent{
+		Channel: larkxID,
+		Text:    "[图片]",
+		Images:  []string{imgPath},
+	}); err == nil {
+		t.Fatal("expected error for model_not_found")
+	}
+	if upstreamCalls != 1 {
+		t.Fatalf("got %d upstream calls, want 1 (must not fallback on model_not_found)", upstreamCalls)
+	}
+}
+
+func TestSmallModelClassifyShrinksLargeImageAndHandlesMissingImage(t *testing.T) {
+	dir := t.TempDir()
+	// Create a noisy PNG larger than smallModelMaxImageRawBytes so downscaling triggers.
+	bigPath := filepath.Join(dir, "big.png")
+	big := image.NewRGBA(image.Rect(0, 0, 800, 600))
+	var seed uint32 = 0x12345678
+	for y := range 600 {
+		for x := range 800 {
+			seed = seed*1664525 + 1013904223
+			big.SetRGBA(x, y, color.RGBA{R: uint8(seed >> 24), G: uint8(seed >> 16), B: uint8(seed >> 8), A: 255})
+		}
+	}
+	var rawBuf bytes.Buffer
+	if err := png.Encode(&rawBuf, big); err != nil {
+		t.Fatalf("encode big png: %v", err)
+	}
+	if rawBuf.Len() <= smallModelMaxImageRawBytes {
+		t.Fatalf("test fixture too small (%d bytes), want > %d", rawBuf.Len(), smallModelMaxImageRawBytes)
+	}
+	if err := os.WriteFile(bigPath, rawBuf.Bytes(), 0o600); err != nil {
+		t.Fatalf("write big png: %v", err)
+	}
+
+	loaded, omitted := loadSmallModelImages(context.Background(), []string{bigPath, filepath.Join(dir, "missing.png")})
+	if len(loaded) != 1 || omitted != 1 {
+		t.Fatalf("loaded=%d omitted=%d, want 1 and 1", len(loaded), omitted)
+	}
+	if loaded[0].mime != "image/jpeg" {
+		t.Fatalf("shrunk mime = %q, want image/jpeg", loaded[0].mime)
+	}
+	if len(loaded[0].base64Data) > (smallModelMaxImageRawBytes*4/3)+16 {
+		t.Fatalf("shrunk image base64 too large: %d bytes", len(loaded[0].base64Data))
+	}
+
+	// Decompression bomb guard: PNG header claiming 10000x10000 pixels must be rejected before decode.
+	var bomb bytes.Buffer
+	bomb.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_ = binary.Write(&bomb, binary.BigEndian, uint32(13))
+	bomb.WriteString("IHDR")
+	_ = binary.Write(&bomb, binary.BigEndian, uint32(10000))
+	_ = binary.Write(&bomb, binary.BigEndian, uint32(10000))
+	bomb.Write([]byte{8, 2, 0, 0, 0, 0, 0, 0, 0})
+	if _, _, ok := shrinkSmallModelImage(bomb.Bytes(), smallModelMaxImageRawBytes); ok {
+		t.Fatal("shrinkSmallModelImage accepted a 100MP PNG header")
+	}
+
+	// Worst-case multimodal payload inside smallModelNodeRequest must fit under decodeBody's 1 MiB limit.
+	maxRaw := bytes.Repeat([]byte{0xff}, smallModelMaxImageRawBytes)
+	b64 := base64.StdEncoding.EncodeToString(maxRaw)
+	innerBody, err := json.Marshal(map[string]any{
+		"model": "vision-mini",
+		"messages": []map[string]any{
+			{"role": "system", "content": smallModelClassifierSystemPrompt},
+			{"role": "user", "content": []map[string]any{
+				{"type": "text", "text": strings.Repeat("a", 4500)},
+				{"type": "image_url", "image_url": map[string]string{"url": "data:image/jpeg;base64," + b64}},
+			}},
+		},
+		"max_tokens": 160,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodeReq, err := json.Marshal(smallModelNodeRequest{
+		Method: http.MethodPost,
+		URL:    "https://api.example.invalid/v1/chat/completions",
+		Header: http.Header{"Authorization": {"Bearer sk-test"}, "Content-Type": {"application/json"}},
+		Body:   innerBody,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodeReq) >= smallModelMaxRespBytes {
+		t.Fatalf("worst-case node relay payload = %d bytes, want < %d", len(nodeReq), smallModelMaxRespBytes)
+	}
+}
+
+func TestSmallModelClassifyIgnoresNonLarkAttachments(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "wechat.png")
+	writeTestPNG(t, imgPath, 16, 16)
+	imgs, files := splitSmallModelAttachments(IngressEvent{
+		Channel: "wechat",
+		Images:  []string{imgPath},
+		Files:   []string{imgPath},
+	})
+	if len(imgs) != 0 || len(files) != 0 {
+		t.Fatalf("non-larkx attachments should be ignored, got imgs=%v files=%v", imgs, files)
 	}
 }

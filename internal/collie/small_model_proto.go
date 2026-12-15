@@ -129,10 +129,16 @@ func scrubSmallModelSecrets(text, apiKey, proxyURL string) string {
 	return text
 }
 
+type smallModelImage struct {
+	mime       string
+	base64Data string
+}
+
 type smallModelCall struct {
 	proto, baseURL, proxyURL, machine    string
 	apiKey, model, sysPrompt, userPrompt string
 	maxTokens                            int
+	images                               []smallModelImage
 	responseFormat                       json.RawMessage
 	responseDetails                      *smallModelResponseDetails
 }
@@ -154,19 +160,52 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 	var payload any
 	switch proto {
 	case smallModelProtoOpenAIChat:
-		payload = map[string]any{
-			"model": model,
-			"messages": []map[string]string{
-				{"role": "system", "content": sysPrompt},
-				{"role": "user", "content": userPrompt},
-			},
-			"max_tokens": maxTokens,
+		if len(call.images) == 0 {
+			payload = map[string]any{
+				"model": model,
+				"messages": []map[string]string{
+					{"role": "system", "content": sysPrompt},
+					{"role": "user", "content": userPrompt},
+				},
+				"max_tokens": maxTokens,
+			}
+		} else {
+			parts := make([]map[string]any, 0, 1+len(call.images))
+			parts = append(parts, map[string]any{"type": "text", "text": userPrompt})
+			for _, img := range call.images {
+				parts = append(parts, map[string]any{
+					"type": "image_url",
+					"image_url": map[string]string{
+						"url": "data:" + img.mime + ";base64," + img.base64Data,
+					},
+				})
+			}
+			payload = map[string]any{
+				"model": model,
+				"messages": []map[string]any{
+					{"role": "system", "content": sysPrompt},
+					{"role": "user", "content": parts},
+				},
+				"max_tokens": maxTokens,
+			}
 		}
 	case smallModelProtoOpenAIResponses:
+		var input any = userPrompt
+		if len(call.images) > 0 {
+			parts := make([]map[string]any, 0, 1+len(call.images))
+			parts = append(parts, map[string]any{"type": "input_text", "text": userPrompt})
+			for _, img := range call.images {
+				parts = append(parts, map[string]any{
+					"type":      "input_image",
+					"image_url": "data:" + img.mime + ";base64," + img.base64Data,
+				})
+			}
+			input = []map[string]any{{"role": "user", "content": parts}}
+		}
 		responses := map[string]any{
 			"model":             model,
 			"instructions":      sysPrompt,
-			"input":             userPrompt,
+			"input":             input,
 			"max_output_tokens": maxTokens,
 		}
 		if len(call.responseFormat) != 0 {
@@ -174,11 +213,32 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		}
 		payload = responses
 	case smallModelProtoAnthropicMessages:
-		payload = map[string]any{
-			"model":      model,
-			"system":     sysPrompt,
-			"messages":   []map[string]string{{"role": "user", "content": userPrompt}},
-			"max_tokens": maxTokens,
+		if len(call.images) == 0 {
+			payload = map[string]any{
+				"model":      model,
+				"system":     sysPrompt,
+				"messages":   []map[string]string{{"role": "user", "content": userPrompt}},
+				"max_tokens": maxTokens,
+			}
+		} else {
+			parts := make([]map[string]any, 0, 1+len(call.images))
+			parts = append(parts, map[string]any{"type": "text", "text": userPrompt})
+			for _, img := range call.images {
+				parts = append(parts, map[string]any{
+					"type": "image",
+					"source": map[string]string{
+						"type":       "base64",
+						"media_type": img.mime,
+						"data":       img.base64Data,
+					},
+				})
+			}
+			payload = map[string]any{
+				"model":      model,
+				"system":     sysPrompt,
+				"messages":   []map[string]any{{"role": "user", "content": parts}},
+				"max_tokens": maxTokens,
+			}
 		}
 	default:
 		return "", fmt.Errorf("不支持的协议类型 %q", proto)
