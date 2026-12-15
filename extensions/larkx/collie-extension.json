@@ -5,7 +5,7 @@
   "name": "飞书（以你本人身份）",
   "version": "0.4.81",
   "icon": "icon.png",
-  "description": "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
+  "description": "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Duomu 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
   "warning": "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
   "engines": {
@@ -88,7 +88,7 @@
         },
         {
           "name": "list_chats",
-          "description": "列出 Collie 已知的飞书私聊、群和文档会话；不是飞书全量群组目录。",
+          "description": "列出 Duomu 已知的飞书私聊、群和文档会话；不是飞书全量群组目录。",
           "readonly": true,
           "untrusted": true,
           "params": {
@@ -114,7 +114,7 @@
         },
         {
           "name": "search_messages",
-          "description": "按关键词搜索 Collie 已保存的飞书收件箱消息；不代表飞书全站搜索。",
+          "description": "按关键词搜索 Duomu 已保存的飞书收件箱消息；不代表飞书全站搜索。",
           "readonly": true,
           "untrusted": true,
           "params": {

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const releaseScriptSrc = path.join(repoRoot, 'scripts/release.sh');
-const deploySkillSrc = path.join(repoRoot, '.claude/skills/collie-deploy/SKILL.md');
+const deploySkillSrc = path.join(repoRoot, '.claude/skills/duomu-deploy/SKILL.md');
 const DEFAULT_LEAF_SHA1 = '32e2de5b44691296a57169e4e94f319cc616c9cc';
 
 function writeExec(filePath, content) {
