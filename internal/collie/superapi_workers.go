@@ -162,6 +162,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	} else if body.Machine != nil {
 		machine = s.machineByName(*body.Machine)
 	}
+	body.Task = s.localizeUploads(r.Context(), machine, body.Task)
 	actionScope := s.promiseActionScope(r)
 	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
 		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic,
@@ -213,6 +214,12 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
+	if wk := sp.st.Workers[body.To]; wk != nil && !wk.Ended {
+		machine := wk.Machine
+		sp.mu.Unlock()
+		body.Text = s.localizeUploads(r.Context(), machine, body.Text)
+		sp.mu.Lock()
+	}
 	wk := sp.st.Workers[body.To]
 	if wk == nil || wk.Ended {
 		sp.mu.Unlock()

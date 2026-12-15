@@ -233,8 +233,8 @@ cross-check local notes or a second independent source.
   (and every link without larkx) open in Feishu. With larkx on, readable
   Feishu links in the reply text also get a card (one per document, none for
   an attached one).
-  Forward any paths after “附件：” to the worker. Uploads are on the selected
-  computer or the default worker machine.
+  Files after “附件：” are on this computer; read them directly. Forward their
+  paths to the worker as they are: Collie copies them to its computer.
 - Attach 2–4 short `--opt` choices when asking for a decision. Leave
   unsolicited follow-ups, defensive hardening, non-core cleanups and re-sends
   undone and say so in one line, unless an observed recurring failure makes

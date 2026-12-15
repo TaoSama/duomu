@@ -221,7 +221,7 @@ function createHarness(opts = {}) {
       scroller._rectTop = 88;
       searchEvents.push(["restore", snap.query]);
     },
-    async sendSuper(text, quote, ready, machine, restore, flags) {
+    async sendSuper(text, quote, ready, restore, flags) {
       sends.push({ text, quote, flags });
       if (opts.failSend === "throw") throw new Error("network down");
       if (opts.failSend === "receipt") {

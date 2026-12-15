@@ -49,3 +49,8 @@ Collie 和做梦都跑在 `router_machine` 上，workspace ID 带 `@电脑` 后�
 
 - `ROUTER.md` 显示知识库和工作台当前状态；启用时指向相应 `collie help`，禁用时主题只报告未启用。状态变化走现有 Router 重读流程，远端在同步后通知。
 - `collie ledger add --re` 及 `collie ledger list --re` 通过 Hub 将可识别的聊天投递 `t…` 对齐到条目 `e…`。历史记录不迁移；若 Hub 已清理对应投递记录，账本仍可用原 ID 查找，不按编号或内容猜测关联。不带 `--re` 的列表仍只读本地账本。
+
+## 主对话附件
+
+- 主对话和话题输入框的附件传到 Router 当前所在的电脑（`sup.router.machine`），Router 直接读；不要再跟「派到」的电脑走，Router 在别的电脑时会读不到。
+- Router 用 `spawn` / `send` 把 `uploads/<日期>/` 下的路径交给别的电脑上的 worker 时，hub 先把文件复制到那台电脑的 uploads，再把路径换成那边的（`internal/collie/super_attachments.go`）。同一台电脑不复制；复制失败保留原路径。

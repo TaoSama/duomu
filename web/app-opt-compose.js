@@ -409,7 +409,7 @@ collieApp.register(function* (shared) {
       ? els.form._prepareOptSend(rawVal, files, quotes, optDraft)
       : (() => {
           const msg = quotes.length && shared.fileQuotes?.format ? shared.fileQuotes.format(quotes, text) : text;
-          return { shownText: msg, ready: msg, hasFiles: false, machine: undefined, finish() {} };
+          return { shownText: msg, ready: msg, hasFiles: false, finish() {} };
         })();
 
     unlink("send", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
@@ -441,7 +441,7 @@ collieApp.register(function* (shared) {
     const prevUnsettled = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed" || m.receipt?.state === "unknown"));
     if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(savedId);
     try {
-      const sent = await (0, shared.sendSuper)(payload.shownText, quote, payload.ready, payload.machine, null, { answer: true, pick: true, clearCrossTopic: scope === "main" });
+      const sent = await (0, shared.sendSuper)(payload.shownText, quote, payload.ready, null, { answer: true, pick: true, clearCrossTopic: scope === "main" });
       const tracked = sent || (shared.pendingSays || []).find((m) => !prevUnsettled.has(m) && m.re?.entry === savedId && m.answer && (m.text === payload.shownText || m.text === text));
       const state = tracked?.receipt?.state;
       if (state === "failed") {

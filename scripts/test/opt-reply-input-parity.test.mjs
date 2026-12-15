@@ -286,9 +286,9 @@ function createParityHarness({
     copyText: async () => true,
     store: { get() {}, set() {}, del() {} },
     state: { machines: [] },
-    async sendSuper(text, quote, ready, attachMachine, restore, flags) {
+    async sendSuper(text, quote, ready, restore, flags) {
       const resolved = await ready;
-      const entry = { text, resolved, quote, attachMachine, flags };
+      const entry = { text, resolved, quote, flags };
       sends.push(entry);
       if (failSend === "throw") throw new Error("network down");
       if (failSend === "receipt") {
@@ -506,7 +506,7 @@ test("option reply + attach upload, delete, isolation from normal draft, and sub
   assert.equal(h.sendBtn.disabled, true);
   assert.equal(h.revokedUrls.length, 1);
 
-  // Re-attach file + type reply -> submit sends attachments + re + answer=true + pick=true + machine="local".
+  // Re-attach file + type reply -> submit sends attachments + re + answer=true + pick=true.
   await h.pickFile({ name: "plan.pdf", type: "application/pdf", size: 1024 });
   h.input.value = "按这份方案留档";
   h.input.dispatch("input");
@@ -516,7 +516,6 @@ test("option reply + attach upload, delete, isolation from normal draft, and sub
   assert.equal(h.sends[0].quote.entry, "e1");
   assert.equal(h.sends[0].flags.answer, true);
   assert.equal(h.sends[0].flags.pick, true);
-  assert.equal(h.sends[0].attachMachine, "local");
   assert.equal(h.sends[0].resolved, "按这份方案留档\n\n附件：\n/home/u/.collie/uploads/plan.pdf");
 
   // After submit, normal composer draft (text + normal.txt) is restored completely untouched!

@@ -49,7 +49,7 @@ collieApp.register(function* (shared) {
     }
   }
 
-  async function sendSuper(text, re, ready = text, attachmentMachine, restore = null, opts = {}) {
+  async function sendSuper(text, re, ready = text, restore = null, opts = {}) {
     const typing = typeof shared.superTyping !== "undefined" ? shared.superTyping : null;
     const withMentions = opts?.mentions === true;
     const mentionReady = withMentions && text.includes("@") && typeof shared.prepareMentionRefs === "function" ? (0, shared.prepareMentionRefs)(text) : null;
@@ -58,7 +58,7 @@ collieApp.register(function* (shared) {
     const explicitTopic = typeof opts === "object" && opts !== null ? (opts.topic || "") : "";
     const clearCrossTopic = typeof opts === "object" && opts !== null ? !!opts.clearCrossTopic : false;
     typing?.beforeSend(isPick);
-    // The hub fills its defaults in, except files must follow the machine that has them.
+    // The hub fills its defaults in.
     const t = (0, shared.targetNow)(), p = shared.target || {};
     const { model, effort } = (0, shared.modelNow)(t);
     const asAnswer = !!(answer && re?.entry);
@@ -86,7 +86,7 @@ collieApp.register(function* (shared) {
       ...(topic ? { topic } : {}),
       ...(asAnswer ? { answer: true } : {}),
       ...(isPick ? { pick: true } : {}),
-      machine: attachmentMachine ?? ("machine" in p ? (t.machine || "local") : ""),
+      machine: "machine" in p ? (t.machine || "local") : "",
       kind: "kind" in p ? t.kind : "",
       model: "model" in p || "kind" in p ? model : "",
       effort: "effort" in p || "kind" in p ? effort : "",
@@ -215,7 +215,7 @@ collieApp.register(function* (shared) {
     const optTopic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
     if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(id);
     try {
-      const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Collie", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, undefined, restore, { answer: delegate, pick: true });
+      const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Collie", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, restore, { answer: delegate, pick: true });
       if (sent?.receipt?.state === "queued" && typeof shared.optCompose !== "undefined") {
         shared.optCompose?.onCardSettled?.(id);
       }
@@ -288,7 +288,7 @@ collieApp.register(function* (shared) {
     shared.drawReply(owner);
     try {
       const activeTopic = typeof shared.topicFilter !== "undefined" ? shared.topicFilter : "";
-      const sent = await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: activeTopic, clearCrossTopic: true, mentions: true });
+      const sent = await sendSuper(draft, re, ready, null, { topic: activeTopic, clearCrossTopic: true, mentions: true });
       // Only prompts the hub actually accepted enter the history; a rejected
       // send restores the draft instead.
       if (sent?.receipt?.state === "queued") shared.promptHistory?.record(rawText);
@@ -302,6 +302,6 @@ collieApp.register(function* (shared) {
       if ((0, shared.superDraft)() === owner) shared.drawReply(owner);
       throw err;
     }
-  }, () => (0, shared.targetNow)().machine, null, () => { if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) return null; const t = (0, shared.targetNow)(); return (0, shared.slashCtx)(t.machine, t.kind, "", false); }, undefined, shared.drawReply);
+  }, () => shared.sup?.router?.machine || "", null, () => { if (typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) return null; const t = (0, shared.targetNow)(); return (0, shared.slashCtx)(t.machine, t.kind, "", false); }, undefined, shared.drawReply);
 
 });

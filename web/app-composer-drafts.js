@@ -410,20 +410,17 @@ collieApp.register(function* (shared) {
           shownText: message,
           ready: message,
           hasFiles: false,
-          machine: undefined,
           finish() {},
         };
       }
       for (const f of files) inflightFiles.add(f);
       const shown = withLocalFiles(message, files, false);
       const ready = withFiles(fileBox, files, message, owner, false);
-      const attachMachine = files[0]?.machine || owner?.machine || "local";
       let done = false;
       return {
         shownText: shown.text,
         ready,
         hasFiles: true,
-        machine: attachMachine,
         finish(keepFiles = false) {
           if (done) return;
           done = true;

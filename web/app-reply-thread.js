@@ -181,7 +181,7 @@ collieApp.register(function* (shared) {
       if (picked) { owner.reply = null; (0, shared.drawRunReply)(owner); }
       const re = picked ? { ...picked, topic: picked.topic || topicName } : null;
       try {
-        const sending = (0, shared.sendSuper)(draft, re, ready, hasFiles ? owner.machine || "local" : undefined, null, { topic: topicName });
+        const sending = (0, shared.sendSuper)(draft, re, ready, null, { topic: topicName });
         runBody.scrollTop = runBody.scrollHeight;
         const sent = await sending;
         if (hasPastes && sent?.receipt?.state === "failed" && picked) {
@@ -204,7 +204,7 @@ collieApp.register(function* (shared) {
     const last = [...t.items].reverse().find((x) => x.id) || t.root;
     const re = picked || { entry: last.id, who: last.stub ? last.who : runWho(last), text: last.text };
     try {
-      const sent = await (0, shared.sendSuper)(draft, re, ready, hasFiles ? owner.machine || "local" : undefined);
+      const sent = await (0, shared.sendSuper)(draft, re, ready);
       if (hasPastes && sent?.receipt?.state === "failed" && picked) {
         owner.reply ||= picked;
         if ((0, shared.$)("#run-composer")._selectDraft?.() === owner) (0, shared.drawRunReply)(owner);
@@ -217,7 +217,7 @@ collieApp.register(function* (shared) {
       }
       throw err;
     }
-  }, () => (0, shared.targetNow)().machine, null, null, () => {
+  }, () => shared.sup?.router?.machine || "", null, null, () => {
     const topicName = typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "";
     return topicName ? "topic:" + topicName : (shared.runOpen?.root || "");
   }, (d) => (0, shared.drawRunReply)(d));

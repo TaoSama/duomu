@@ -83,6 +83,7 @@ function loadMainChatComposer({ appHidden = false, tabSeed = 1 } = {}) {
   };
 
   let registered;
+  const composers = [];
   const shared = {
     $: (sel, root) => (root && root !== doc ? root.querySelector(sel) : (els[sel] || makeTarget(sel))),
     $$: () => [],
@@ -102,7 +103,7 @@ function loadMainChatComposer({ appHidden = false, tabSeed = 1 } = {}) {
     renderSide: () => {},
     renderSuper: () => {},
     toast: () => {},
-    bindComposer: () => {},
+    bindComposer: (form, _input, send, machine) => { composers.push({ form, send, machine }); },
     bindComposerLinkPreview: () => {},
     slashCtx: () => null,
     esc: (s) => s,
@@ -146,7 +147,7 @@ function loadMainChatComposer({ appHidden = false, tabSeed = 1 } = {}) {
   vm.runInNewContext(srcComposer, ctx);
   vm.runInNewContext(srcTyping, ctx);
   for (const it of iterators) it.next();
-  return { registered, els, apiCalls, timers, doc, win, shared };
+  return { registered, els, apiCalls, timers, doc, win, shared, composers };
 }
 
 test("typing before any recent Web send emits zero /api/super/typing calls", () => {
@@ -185,7 +186,7 @@ test("typing after Web send pulses active and idle timer sends stop", async () =
 
 test("option pick sends pick:true and answer:true without opening typing coalesce window", async () => {
   const { registered, els, apiCalls } = loadMainChatComposer();
-  await registered.sendSuper("Option A", { entry: "e9", who: "Collie", text: "Choose?" }, "Option A", undefined, null, { answer: true, pick: true });
+  await registered.sendSuper("Option A", { entry: "e9", who: "Collie", text: "Choose?" }, "Option A", null, { answer: true, pick: true });
 
   const sayCall = apiCalls.find((c) => c.url === "/api/super/say");
   assert.ok(sayCall);
@@ -267,7 +268,7 @@ test("concurrent option pick does not cancel an active upload heartbeat timer", 
   assert.equal(activeUploadTimers().length, 1);
 
   // User clicks an option button while the image upload is still pending.
-  await registered.sendSuper("Option B", { entry: "e9", who: "Collie", text: "Choose?" }, "Option B", undefined, null, { answer: true, pick: true });
+  await registered.sendSuper("Option B", { entry: "e9", who: "Collie", text: "Choose?" }, "Option B", null, { answer: true, pick: true });
 
   assert.equal(activeUploadTimers().length, 1, "option pick must not cancel active upload heartbeat timer");
   const pickCall = apiCalls.find((c) => c.url === "/api/super/say" && c.body.pick === true);
@@ -318,4 +319,18 @@ test("separate browser tabs scope typing and say requests with distinct tab_ids"
   tabA.els["#super-composer"]._activeFiles = () => [];
   resolveA("img A\n\n附件：\n/uploads/a.png");
   await sendA;
+});
+
+test("main chat files go to the Router's computer; the picked dispatch computer still goes to the hub", async () => {
+  const { els, apiCalls, shared, composers } = loadMainChatComposer();
+  shared.target = { machine: "worker-box" };
+  shared.targetNow = () => ({ machine: "worker-box", kind: "claude", alias: "" });
+  shared.sup.router = { machine: "router-box" };
+  shared.drawReply = () => {};
+  const main = composers.find((c) => c.form === els["#super-composer"]);
+  assert.equal(main.machine(), "router-box");
+  shared.sup.router = { machine: "" };
+  assert.equal(main.machine(), "");
+  await main.send("看图\n\n附件：\n/r/.collie/uploads/20261215/abcdef-a.png", Promise.resolve("看图\n\n附件：\n/r/.collie/uploads/20261215/abcdef-a.png"), { machine: "router-box" }, true, false, "看图");
+  assert.equal(apiCalls.find((c) => c.url === "/api/super/say").body.machine, "worker-box");
 });

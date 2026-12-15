@@ -72,11 +72,11 @@ test("sendSuper prepares mentions only for the explicit main-composer opt-in", a
     prepares++;
     return [{ token: "@worker-a", kind: "session", name: "worker-a" }];
   });
-  await ctx.yielded.sendSuper("用 @scope/pkg 的实现", { entry: "e1" }, "用 @scope/pkg 的实现", undefined, null, { pick: true });
+  await ctx.yielded.sendSuper("用 @scope/pkg 的实现", { entry: "e1" }, "用 @scope/pkg 的实现", null, { pick: true });
   assert.equal(prepares, 0);
   assert.equal("mentions" in requests[0][1].body, false);
 
-  await ctx.yielded.sendSuper("看 @worker-a", null, "看 @worker-a", undefined, null, { mentions: true });
+  await ctx.yielded.sendSuper("看 @worker-a", null, "看 @worker-a", null, { mentions: true });
   assert.equal(prepares, 1);
   assert.equal(requests[1][1].body.mentions[0].name, "worker-a");
   assert.match(composerSrc, /clearCrossTopic: true, mentions: true/);
