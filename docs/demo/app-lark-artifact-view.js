@@ -162,7 +162,7 @@
       return "";
     }
 
-    const TECHNICAL_ERR = /^(?:read[- ]failed|bad-response|failed to fetch|networkerror\b.*)$/i;
+    const TECHNICAL_ERR = /^(?:read[- ]failed|bad-response|failed to fetch|load failed|networkerror\b.*|invalid json response|http \d{3}|bad gateway|service unavailable|gateway timeout|internal server error|forbidden|not found|unauthorized|conflict)$/i;
     const normCopy = (text) => String(text || "").trim().replace(/[。.!！]+$/, "");
 
     function errorHTML(state, inline = false) {
@@ -174,7 +174,7 @@
         409: ["larkReader.errAuth", "飞书授权需要更新", "larkReader.errAuthHint", "请在运行飞书扩展的电脑上重新完成飞书用户授权后再试。", false],
         413: ["larkReader.errTooLarge", "飞书内容过大，无法一次读取", "larkReader.errTooLargeHint", "可缩小分享范围后重试，或直接在飞书中打开查看。", true],
         422: ["larkReader.errUnsupported", "暂不支持在阅读器中读取此链接", "larkReader.errUnsupportedHint", "可直接在飞书中打开查看原内容。", true],
-        503: ["larkReader.errUnavailable", "飞书内容暂时无法读取", "larkReader.errGenericHint", "请稍后重试，或直接在飞书中打开查看。", false],
+        503: ["larkReader.errUnavailable", "飞书内容暂时无法读取", "larkReader.errUnavailableHint", "也可直接在飞书中打开查看。", false],
       };
       const [titleKey, titleZh, hintKey, hintZh, openPrimary] = map[err.status] ||
         ["larkReader.errGeneric", "读取飞书内容失败", "larkReader.errGenericHint", "请稍后重试，或直接在飞书中打开查看。", false];

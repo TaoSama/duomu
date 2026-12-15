@@ -240,6 +240,27 @@ func TestLarkArtifactReadClassifiesStderrErrors(t *testing.T) {
 			wantText: "无权读取",
 		},
 		{
+			name:     "stderr drive/sheet permission codes and access-denied wording",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","code":"ERR_ACCESS","message":"access denied"}}`),
+			wantCode: http.StatusForbidden,
+			wantText: "无权读取",
+		},
+		{
+			name:     "stderr drive permission code 1061004",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","code":1061004,"message":"denied"}}`),
+			wantCode: http.StatusForbidden,
+			wantText: "无权读取",
+		},
+		{
+			name:     "stderr docx not found code 1770002",
+			stdout:   "",
+			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","code":1770002,"message":"missing"}}`),
+			wantCode: http.StatusNotFound,
+			wantText: "不存在或已删除",
+		},
+		{
 			name:     "stderr docx not found code 3380002",
 			stdout:   "",
 			runErr:   execErr(`{"ok":false,"identity":"user","error":{"type":"api","subtype":"unknown","code":3380002,"message":"Invalid document_id or document not found."}}`),

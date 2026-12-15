@@ -169,11 +169,7 @@ func (s *Server) runNodeLarkCLI(ctx context.Context, machine string, args []stri
 	if out.Failed {
 		err := errors.New("lark-cli failed")
 		if out.Stderr != "" {
-			stderr := out.Stderr
-			if len(stderr) > maxLarkArtifactStderr {
-				stderr = stderr[:maxLarkArtifactStderr]
-			}
-			err = &larkCLIExecError{err: err, stderr: []byte(stderr)}
+			err = &larkCLIExecError{err: err, stderr: []byte(out.Stderr)}
 		}
 		return []byte(out.Stdout), err
 	}

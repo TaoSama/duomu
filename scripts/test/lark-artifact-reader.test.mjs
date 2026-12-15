@@ -488,11 +488,11 @@ test("reader error view shows clear reason, actionable hint and Feishu open link
   const technical = view.errorHTML({
     error: {
       status: 502,
-      message: "read-failed",
+      message: "Bad Gateway",
       request: { source: { url: "javascript:alert(1)" } },
     },
   });
-  assert.doesNotMatch(technical, /read-failed/);
+  assert.doesNotMatch(technical, /Bad Gateway/);
   assert.doesNotMatch(technical, /data-lk-error-open/, "non-Feishu URLs must not become open links");
 });
 

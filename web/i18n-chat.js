@@ -478,6 +478,7 @@
     "larkReader.errUnsupported": ["暂不支持在阅读器中读取此链接", "This Feishu link cannot be read in the reader"],
     "larkReader.errUnsupportedHint": ["可直接在飞书中打开查看原内容。", "Open it directly in Feishu to view the original content."],
     "larkReader.errUnavailable": ["飞书内容暂时无法读取", "Feishu content is temporarily unavailable"],
+    "larkReader.errUnavailableHint": ["也可直接在飞书中打开查看。", "You can also open it directly in Feishu."],
     "larkReader.errGeneric": ["读取飞书内容失败", "Failed to read Feishu content"],
     "larkReader.errGenericHint": ["请稍后重试，或直接在飞书中打开查看。", "Try again later, or open it directly in Feishu."],
     "larkReader.launchRequested": ["已请求打开飞书", "Feishu open requested"],

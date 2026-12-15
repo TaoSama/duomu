@@ -127,7 +127,7 @@
 
     if (!current) {
       const errTarget = errorLaunchTarget(state.error);
-      if (actionsBar) actionsBar.hidden = !errTarget;
+      if (actionsBar) actionsBar.hidden = !!(state.error && !errTarget);
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
       const errTitle = state.error?.request?.title || tx("larkReader.title", "飞书阅读器");

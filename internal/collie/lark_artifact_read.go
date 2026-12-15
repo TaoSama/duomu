@@ -73,11 +73,11 @@ func larkReadError(status int, text string) error {
 type larkCommandRunner func(context.Context, []string) ([]byte, error)
 
 type larkCLIError struct {
-	Type    string      `json:"type"`
-	Subtype string      `json:"subtype"`
-	Code    json.Number `json:"code"`
-	Message string      `json:"message"`
-	Hint    string      `json:"hint"`
+	Type    string          `json:"type"`
+	Subtype string          `json:"subtype"`
+	Code    json.RawMessage `json:"code"`
+	Message string          `json:"message"`
+	Hint    string          `json:"hint"`
 }
 
 type larkCLIEnvelope struct {
@@ -197,7 +197,10 @@ func classifyLarkArtifactCLIError(out larkCLIEnvelope) error {
 	if out.Error != nil {
 		detail = strings.ToLower(strings.Join([]string{out.Error.Type, out.Error.Subtype, out.Error.Message}, " "))
 		structured = strings.ToLower(out.Error.Type + " " + out.Error.Subtype)
-		code = strings.TrimSpace(out.Error.Code.String())
+		code = strings.Trim(strings.TrimSpace(string(out.Error.Code)), `"`)
+		if code == "null" {
+			code = ""
+		}
 		hint = strings.ToLower(out.Error.Hint)
 	}
 	spaced := strings.NewReplacer("_", " ", "-", " ").Replace(detail)
