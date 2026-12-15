@@ -180,3 +180,27 @@ func writeHerdrTestCommand(t *testing.T, dir, name, script string) string {
 	}
 	return path
 }
+
+// herdr hands its environment to every pane: the proxy Collie uses to reach
+// the hub must not become every worker's proxy.
+func TestHerdrServerLeavesOutCollieProxy(t *testing.T) {
+	for _, name := range herdrProxyVars {
+		t.Setenv(name, "http://hub-proxy.invalid:8118")
+	}
+	t.Setenv("COLLIE_HERDR_ENV_PROBE", "kept")
+	dir := t.TempDir()
+	cmd := exec.Command("/bin/sh", "-c", "env > env.out")
+	if err := startDetachedHerdrCommand(cmd, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	env, err := os.ReadFile(filepath.Join(dir, "env.out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(env), "hub-proxy.invalid") || !strings.Contains(string(env), "COLLIE_HERDR_ENV_PROBE=kept") {
+		t.Fatalf("herdr environment:\n%s", env)
+	}
+}
