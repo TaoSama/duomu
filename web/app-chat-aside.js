@@ -1,9 +1,9 @@
 /* Side chat about a selected passage. One read-only question at a time goes
    to the Router's model (POST /api/super/aside); the original session never
    sees it. Each session keeps its latest side chat in this browser, and the
-   answer can be carried back into that session's composer as a quote. On a
-   wide screen the panel docks beside the conversation; on a phone it is a
-   bottom sheet. */
+   answer can be carried back into that session's composer as a quote. When
+   the window has room the panel docks beside the conversation; otherwise it
+   is a modal sheet, a bottom sheet on a phone. */
 collieApp.register(function* (shared) {
   "use strict";
   yield {
@@ -20,6 +20,7 @@ collieApp.register(function* (shared) {
   const REPLY_TIMEOUT_MS = 130_000; // the server gives the model two minutes
   const THREAD_OF = { super: "#super-thread", pane: "#thread", ext: "#x-thread" };
   const VIEW_OF = { collie: "super", pane: "pane", ext: "ext" };
+  const DOCK_WIDTH = 400; // the docked panel's width when the window has room
 
   // The session a side chat belongs to: the main chat, a pane or an external
   // or history session. "" when no conversation is open.
@@ -189,9 +190,13 @@ collieApp.register(function* (shared) {
     }
     active = { dlg, chat, close };
     dlg.addEventListener("close", () => {
+      // Switching between docked and modal reopens the dialog at once.
+      if (dlg.open) return;
+      fit.disconnect();
       chat.request?.abort();
       chat.request = null;
       document.body.classList.remove("aside-docked");
+      document.body.style.removeProperty("--aside-dock-width");
       if (active?.dlg === dlg) active = null;
       dlg.remove();
       syncEntries();
@@ -239,10 +244,26 @@ collieApp.register(function* (shared) {
       }
     };
 
+    // Docks beside the conversation while the task dock's measure leaves the
+    // chat its minimum width, otherwise floats as a modal sheet; the mode
+    // follows the window and the session list as they resize.
+    function place() {
+      const view = document.querySelector(":is(#detail, #v-ext, #v-collie):not([hidden])");
+      const space = shared.taskDock.dockSpace(view.getBoundingClientRect());
+      const docked = space > 0;
+      document.body.classList.toggle("aside-docked", docked);
+      document.body.style.setProperty("--aside-dock-width", Math.min(DOCK_WIDTH, space) + "px");
+      if (dlg.open && dlg.matches(":modal") !== docked) return;
+      const focused = dlg.contains(document.activeElement) && document.activeElement;
+      if (dlg.open) dlg.close();
+      if (docked) dlg.show(); else dlg.showModal();
+      if (focused) focused.focus({ preventScroll: true });
+    }
+    const fit = new ResizeObserver(place);
+
     document.body.append(dlg);
-    const docked = !shared.narrow();
-    document.body.classList.toggle("aside-docked", docked);
-    if (docked) dlg.show(); else dlg.showModal();
+    place();
+    for (const view of views) fit.observe(view, { box: "border-box" });
     render();
     if (!shared.touchMQ.matches) input.focus({ preventScroll: true });
     syncEntries();

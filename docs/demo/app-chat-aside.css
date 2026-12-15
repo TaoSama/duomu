@@ -15,13 +15,14 @@
 .aside-status:empty { display: none; }
 /* Shared rules stretch a dialog's direct form; here the composer keeps its own height. */
 .aside-sheet > form.composer { flex: none; padding: 6px 12px 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
-/* Wide screens: docked beside the conversation like the pinned task panel. */
+/* Docked beside the conversation when app-chat-aside.js finds room by the
+   pinned task panel's measure; it sets --aside-dock-width. */
 @media (min-width: 761px) {
   .aside-sheet:not(:modal) {
-    position: fixed; inset: 12px 12px 12px auto; z-index: 19; margin: 0; width: 400px; height: auto; max-height: none;
+    position: fixed; inset: 12px 12px 12px auto; z-index: 19; margin: 0; width: var(--aside-dock-width); height: auto; max-height: none;
     border-radius: calc(14px * var(--round));
   }
-  .aside-docked :is(#detail, #v-ext, #v-collie):not([hidden]) { padding-inline-end: 424px; }
+  .aside-docked :is(#detail, #v-ext, #v-collie):not([hidden]) { padding-inline-end: calc(var(--aside-dock-width) + 24px); }
   /* The docked side chat takes the pinned task panel's place while open:
      hide that panel and release its reserve so the chat is not squeezed twice.
      The reserve is set inline by app-task-dock.js, hence !important. */

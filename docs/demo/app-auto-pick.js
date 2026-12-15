@@ -270,9 +270,10 @@ collieApp.register(function* (shared) {
   }
 
   // Opening the write box is an explicit takeover: cancel a live countdown so
-  // the Hub never auto-fires while the user is typing. No-op for plain cards.
+  // the Hub never auto-fires while the user is typing. Resolves true when the
+  // box may open: the countdown was cancelled, or there was none to cancel.
   async function cancelAutoPickOnDraft(id) {
-    if (!id || cancelledLocal.has(id)) return false;
+    if (!id || cancelledLocal.has(id)) return true;
     const entries = typeof shared.chatEntries === "function" ? (0, shared.chatEntries)() : [];
     const entry = entries.find((x) => x?.id === id)
       || (typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x?.id === id);
@@ -280,7 +281,7 @@ collieApp.register(function* (shared) {
       ? (0, shared.activePending)().find((p) => p?.id === id)
       : null;
     const model = autoPickModel(entry, pending, Date.now());
-    if (!model || (model.state !== "scheduled" && model.state !== "waiting")) return false;
+    if (!model || (model.state !== "scheduled" && model.state !== "waiting")) return true;
     return requestAutoPickCancel(id, { announce: false });
   }
 

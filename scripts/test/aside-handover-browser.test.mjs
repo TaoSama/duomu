@@ -85,6 +85,30 @@ test("desktop: the side chat docks beside the main chat and carries back as a qu
   }
 });
 
+test("a mid-width window: the side chat is modal, then docks once the window widens", { skip }, async () => {
+  const { context, page } = await openDemoPage(browser, { width: 840, height: 900, hash: "#/collie" });
+  try {
+    await page.waitForSelector("#super-thread .msg.assistant .chat-quote-body");
+    await selectIn(page, page.locator("#super-thread .msg.assistant", { hasText: "结论：分页重复" }));
+    await page.click(".chat-quote-bar [data-aside]");
+    await page.waitForSelector("dialog.aside-sheet[open]");
+    const state = () => page.evaluate(() => ({
+      modal: document.querySelector("dialog.aside-sheet[open]").matches(":modal"),
+      docked: document.body.classList.contains("aside-docked"),
+      composer: Math.round(document.querySelector("#super-composer").getBoundingClientRect().width),
+    }));
+    const narrow = await state();
+    assert.equal(narrow.modal, true, "too little room beside the chat: the side chat floats over it");
+    assert.equal(narrow.docked, false);
+    assert.ok(narrow.composer >= 560, `the main composer keeps its width (${narrow.composer})`);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForFunction(() => document.body.classList.contains("aside-docked"));
+    assert.equal((await state()).modal, false, "a wide window docks the same side chat");
+  } finally {
+    await context.close();
+  }
+});
+
 test("mobile: the side chat is a bottom sheet with 44px targets", { skip }, async () => {
   const { context, page } = await openDemoPage(browser, { width: 390, height: 844, mobile: true, hash: "#/collie" });
   try {

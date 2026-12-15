@@ -147,9 +147,15 @@
       if (anchor && before != null) scroller.scrollTop += anchor.getBoundingClientRect().top - before;
     }
 
-    function store(c, res) {
+    // What the hub could not get this time is asked for again by a later
+    // drawing; what it answered, found or not, is kept.
+    function store(c, res, pictures = false) {
       for (const [id, p] of Object.entries(res?.users || {})) c.users.set(id, { ...c.users.get(id), ...p });
       for (const [id, g] of Object.entries(res?.chats || {})) c.chats.set(id, g);
+      const retry = res?.retry || {};
+      for (const id of retry.users || []) c.asked.delete(`${pictures ? "picture" : "name"}:${id}`);
+      for (const id of retry.chats || []) c.asked.delete(`chat:${id}`);
+      return retry;
     }
 
     let queue = Promise.resolve();
@@ -184,8 +190,9 @@
         const rounds = Math.max(nameBatches.length, chatBatches.length, doc ? 1 : 0);
         for (let i = 0; i < rounds; i++) {
           const res = await post({ users: nameBatches[i] || [], chats: chatBatches[i] || [], doc: i === 0 ? doc : "", lang: language });
-          store(c, res);
+          const retry = store(c, res);
           if (res?.doc && doc) c.docs.set(doc, res.doc);
+          if (retry.doc && doc) c.asked.delete(`doc:${doc}`);
         }
         if (rounds) {
           const body = currentBody();
@@ -197,8 +204,8 @@
           .filter((id) => !c.pictured.has(id) && fresh("picture", id));
         for (const batch of chunks(unpictured, MAX_BATCH)) {
           const res = await post({ users: batch, lang: language, pictures: true });
-          store(c, res);
-          for (const id of batch) c.pictured.add(id);
+          const retry = new Set(store(c, res, true).users || []);
+          for (const id of batch) if (!retry.has(id)) c.pictured.add(id);
           const body = currentBody();
           if (body) apply(body);
         }

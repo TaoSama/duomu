@@ -181,9 +181,10 @@ collieApp.register(function* (shared) {
       if (optWrite?.sending || optWriteOpening) return;
       const id = writeBtn.dataset.optWrite;
       // Cancel the countdown before the box opens: the Hub must not auto-fire while the user types.
+      // A cancel that failed, or a card the Hub already settled, keeps the box shut.
       optWriteOpening = true;
       try {
-        if (typeof shared.cancelAutoPickOnDraft === "function") await (0, shared.cancelAutoPickOnDraft)(id);
+        if (typeof shared.cancelAutoPickOnDraft === "function" && !(await (0, shared.cancelAutoPickOnDraft)(id))) return;
       } finally {
         optWriteOpening = false;
       }

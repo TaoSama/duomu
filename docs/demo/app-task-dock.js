@@ -59,6 +59,13 @@ collieApp.register(function* (shared) {
     return narrow() ? 0 : Math.min(MAX_WIDTH, Math.floor(frame.width) - MIN_CHAT - INSET * 2);
   }
 
+  // Room for a panel docked beside a conversation of this frame; 0 when it
+  // has to float instead. The side chat docks by the same measure.
+  function dockSpace(frame) {
+    const space = availableWidth(frame);
+    return space >= MIN_WIDTH ? space : 0;
+  }
+
   function canRestore() {
     return preferredPinned && shared.view === "collie" && shared.taskAuthenticated && availableWidth() >= MIN_WIDTH;
   }
@@ -239,5 +246,5 @@ collieApp.register(function* (shared) {
   syncLayoutMetrics();
   narrowMQ.addEventListener("change", syncSize);
 
-  const taskDock = { get pinned() { return pinned; }, get pinHTML() { return pinMarkup(); }, canRestore, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
+  const taskDock = { get pinned() { return pinned; }, get pinHTML() { return pinMarkup(); }, canRestore, dockSpace, restoreSavedPin, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
 });
