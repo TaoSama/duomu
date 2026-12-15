@@ -48,7 +48,7 @@ type Ended struct {
 const maxEnded = 40
 
 const (
-	endedTranscriptRoleHeader = "X-Collie-Ended-Transcript"
+	endedTranscriptRoleHeader = "X-Duomu-Ended-Transcript"
 	endedTranscriptOrdinary   = "ordinary"
 	endedTranscriptRouter     = "router"
 )
@@ -385,7 +385,7 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 	role := s.endedTranscriptRole(kind, session, "")
 	if s.node {
 		// Only the Hub's machine tunnel serves this route on a node.
-		role = r.Header.Get(endedTranscriptRoleHeader)
+		role = getDualHeader(r.Header, endedTranscriptRoleHeader)
 	}
 	ordinary := role == endedTranscriptOrdinary
 	if before := queryOffset(r); before > 0 {

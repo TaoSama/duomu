@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-const worktreeCLIUsage = "usage: collie worktree <list|prune> [flags]"
+const worktreeCLIUsage = "usage: duomu worktree <list|prune> [flags]"
 
 func cliWorktree(args []string) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {

@@ -963,7 +963,7 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 	var init extproto.InitializeResult
 	err = p.call(ictx, prog, extproto.MInitialize, extproto.InitializeParams{
 		Protocol:  extproto.Protocol,
-		Host:      extproto.HostInfo{Name: "collie", Version: p.hdr.HostVersion, Capabilities: p.hdr.HostCapabilities},
+		Host:      extproto.HostInfo{Name: "duomu", Version: p.hdr.HostVersion, Capabilities: p.hdr.HostCapabilities},
 		Extension: extproto.ExtensionInfo{ID: m.ID, Version: m.Version, Dir: dir, DataDir: data},
 		Config:    p.hdr.Config,
 	}, &init)
@@ -1127,9 +1127,9 @@ var extEnvKeep = []string{"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDI
 func extEnv(m *ExtManifest, dir, data, proxy string, pathDirs []string) []string {
 	var env []string
 	keep := extEnvKeep
-	// For development: COLLIE_EXT_PASS_ENV names more variables to pass on
-	// (COLLIE_LARKX_FAKE=1 runs larkx without an account).
-	keep = append(keep, strings.Fields(strings.ReplaceAll(os.Getenv("COLLIE_EXT_PASS_ENV"), ",", " "))...)
+	// For development: DUOMU_EXT_PASS_ENV / COLLIE_EXT_PASS_ENV names more variables to pass on
+	// (DUOMU_LARKX_FAKE=1 / COLLIE_LARKX_FAKE=1 runs larkx without an account).
+	keep = append(keep, strings.Fields(strings.ReplaceAll(duomuEnv("EXT_PASS_ENV"), ",", " "))...)
 	for _, k := range keep {
 		if proxy != "" && extProxyVar(k) {
 			continue
@@ -1143,7 +1143,10 @@ func extEnv(m *ExtManifest, dir, data, proxy string, pathDirs []string) []string
 		}
 	}
 	env = append(env, extProxyEnv(proxy)...)
-	return append(env, "COLLIE_EXTENSION_ID="+m.ID, "COLLIE_EXTENSION_DIR="+dir, "COLLIE_EXTENSION_DATA="+data)
+	return append(env,
+		"DUOMU_EXTENSION_ID="+m.ID, "DUOMU_EXTENSION_DIR="+dir, "DUOMU_EXTENSION_DATA="+data,
+		"COLLIE_EXTENSION_ID="+m.ID, "COLLIE_EXTENSION_DIR="+dir, "COLLIE_EXTENSION_DATA="+data,
+	)
 }
 
 // secrets answers connector.secrets.* from secrets.json on this computer.

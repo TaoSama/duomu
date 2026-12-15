@@ -23,9 +23,22 @@ const extLocalEvery = time.Minute
 // scanLocalExts reads the local packages on this computer (the newest
 // version of each id).
 func scanLocalExts(home string) []*ExtManifest {
-	files, err := filepath.Glob(filepath.Join(home, "ext", "*", "pkg", "*", "collie-extension.json"))
-	if err != nil {
-		return nil
+	// Prefer duomu-extension.json, falling back to legacy collie-extension.json.
+	var files []string
+	seenDir := map[string]bool{}
+	for _, name := range []string{extManifestFile, legacyExtManifestFile} {
+		matched, err := filepath.Glob(filepath.Join(home, "ext", "*", "pkg", "*", name))
+		if err != nil {
+			continue
+		}
+		for _, f := range matched {
+			dir := filepath.Dir(f)
+			if seenDir[dir] {
+				continue
+			}
+			seenDir[dir] = true
+			files = append(files, f)
+		}
 	}
 	best := map[string]*ExtManifest{}
 	for _, f := range files {

@@ -37,9 +37,11 @@ type Machine struct {
 	// older nodes); recovery folds physical cwds back onto Home with it.
 	RealHome string    `json:"real_home,omitempty"`
 	Bin      string    `json:"-"`
-	Local    bool      `json:"local"`
-	Online   bool      `json:"online"`
-	Since    time.Time `json:"since,omitempty"`
+	Local          bool      `json:"local"`
+	Online         bool      `json:"online"`
+	Migrated       bool      `json:"migrated,omitempty"`
+	MigrationError string    `json:"migration_error,omitempty"`
+	Since          time.Time `json:"since,omitempty"`
 
 	conn   *herdrConn
 	socket string                                      // local only: herdr API socket path
@@ -109,8 +111,9 @@ func (h *Herdr) now() time.Time {
 }
 
 func newHerdr(socket, hostname, home string) *Herdr {
+	ms := currentMigrationStatus()
 	h := &Herdr{
-		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, RealHome: resolveRealHome(home), Local: true, Version: version, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
+		local:    &Machine{ID: "", Name: hostname, OS: runtime.GOOS + "/" + runtime.GOARCH, Cores: runtime.NumCPU(), Home: home, RealHome: resolveRealHome(home), Local: true, Version: version, Migrated: ms.Migrated, MigrationError: ms.Error, socket: socket, conn: &herdrConn{}, snap: &listSnap{}, epoch: machineEpoch.Add(1)},
 		remote:   map[string]*Machine{},
 		names:    map[string]string{},
 		named:    map[string]string{},

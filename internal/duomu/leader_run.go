@@ -168,8 +168,12 @@ func (sp *Super) launchLeader(ctx context.Context, run leaderRun) {
 	if run.NativeSession != "" {
 		args = append(args, "--session-id", run.NativeSession)
 	}
-	env := map[string]string{leaderCapabilityEnv: run.ID + "." + token}
+	env := map[string]string{
+		leaderCapabilityEnv:        run.ID + "." + token,
+		"COLLIE_LEADER_CAPABILITY": run.ID + "." + token,
+	}
 	if run.Machine == "" {
+		env["DUOMU_HOME"] = sp.dir
 		env["COLLIE_HOME"] = sp.dir
 	}
 	run.Pane, run.Workspace, err = s.startAgentWithEnv(ctx, run.Machine, run.Kind, run.Name, run.Cwd, run.Name, alias, args, env)

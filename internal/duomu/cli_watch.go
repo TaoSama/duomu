@@ -11,7 +11,7 @@ import (
 
 func cliWatch(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie watch add|ls|rm …")
+		return fmt.Errorf("usage: duomu watch add|ls|rm …")
 	}
 	switch args[0] {
 	case "ls", "list":
@@ -90,7 +90,7 @@ func cliWatch(args []string) error {
 
 	case "rm", "delete", "cancel":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: collie watch rm <id>")
+			return fmt.Errorf("usage: duomu watch rm <id>")
 		}
 		return cliPostResult("/api/super/watches/"+url.PathEscape(args[1])+"/delete", nil)
 
@@ -148,7 +148,7 @@ func cliWatch(args []string) error {
 			Regex:    strings.TrimSpace(*regex),
 		}
 		if _, _, err := normalizeWatchFilter(filter); err != nil {
-			return fmt.Errorf("usage: collie watch add --thread EXT_THREAD | --channel EXT [--chat ID] [--from SENDER] [--keyword KW] [--regex RE] [--action wake|notify|ignore] [--once] [--expires DUR] [--timeout SPEC] [<note>]: %w", err)
+			return fmt.Errorf("usage: duomu watch add --thread EXT_THREAD | --channel EXT [--chat ID] [--from SENDER] [--keyword KW] [--regex RE] [--action wake|notify|ignore] [--once] [--expires DUR] [--timeout SPEC] [<note>]: %w", err)
 		}
 		body := map[string]any{
 			"name":          strings.TrimSpace(*name),

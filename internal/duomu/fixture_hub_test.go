@@ -26,10 +26,10 @@ type fixtureRecord struct {
 }
 
 func TestRecordFixtureHub(t *testing.T) {
-	file := os.Getenv("COLLIE_FIXTURE_RECORDING")
-	playwright := os.Getenv("COLLIE_TEST_PLAYWRIGHT")
+	file := duomuEnv("FIXTURE_RECORDING")
+	playwright := duomuEnv("TEST_PLAYWRIGHT")
 	if file == "" && playwright == "" {
-		t.Skip("set COLLIE_FIXTURE_RECORDING or COLLIE_TEST_PLAYWRIGHT")
+		t.Skip("set DUOMU_FIXTURE_RECORDING or DUOMU_TEST_PLAYWRIGHT")
 	}
 	if file == "" {
 		file = filepath.Join(t.TempDir(), "hub.jsonl")
@@ -87,7 +87,7 @@ func TestRecordFixtureHub(t *testing.T) {
 	}
 
 	streamPath := "/api/events?workers=summary"
-	if os.Getenv("COLLIE_FIXTURE_COMPACT") == "1" {
+	if duomuEnv("FIXTURE_COMPACT") == "1" {
 		streamPath += "&entries=0"
 	}
 	stream := get(streamPath)

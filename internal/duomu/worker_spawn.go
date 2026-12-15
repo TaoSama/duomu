@@ -551,14 +551,18 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
 		}
 		if err == nil {
-			env := map[string]string{workerInstanceEnv: w.InstanceID}
+			env := map[string]string{
+				workerInstanceEnv:          w.InstanceID,
+				"COLLIE_WORKER_INSTANCE_ID": w.InstanceID,
+			}
 			if m.Local {
-				// A custom COLLIE_HOME must reach the worker's report CLI as an
+				// A custom DUOMU_HOME/COLLIE_HOME must reach the worker's report CLI as an
 				// absolute path; the worker shell starts in the project directory.
 				home, absErr := filepath.Abs(sp.dir)
 				if absErr != nil {
 					err = fmt.Errorf("resolve Duomu home: %w", absErr)
 				} else {
+					env["DUOMU_HOME"] = home
 					env["COLLIE_HOME"] = home
 				}
 			}

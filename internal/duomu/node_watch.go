@@ -309,7 +309,7 @@ func (s *Server) watchLists(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set(nodeListSeqHeader, "1")
+	setDualHeader(w.Header(), nodeListSeqHeader, "1")
 	w.WriteHeader(200)
 	f.Flush()
 	var (
@@ -423,7 +423,7 @@ func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
 	if resp.StatusCode == http.StatusNotFound {
 		return errNoWatch
 	}
-	if resp.Header.Get(nodeListSeqHeader) != "" {
+	if getDualHeader(resp.Header, nodeListSeqHeader) != "" {
 		m.snap.markHasNodeLists()
 	}
 	sc := bufio.NewScanner(resp.Body)

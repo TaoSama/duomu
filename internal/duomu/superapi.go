@@ -235,7 +235,7 @@ func (s *Server) superSearchAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.node {
-		w.Header().Set("X-Collie-Web", s.webBuild())
+		setDualHeader(w.Header(), "X-Duomu-Web", s.webBuild())
 	}
 	s.superSearch(w, r)
 }

@@ -64,9 +64,9 @@ func (s *Server) wbAskRoute(handler http.HandlerFunc) http.Handler {
 // initializes it for a login that predates private asks. Paired browser
 // logins already use distinct tokens.
 func (s *Server) wbAskBrowser(w http.ResponseWriter, r *http.Request, prepare bool) ([32]byte, bool) {
-	login, err := r.Cookie(cookieName)
+	login, _, ok := requestTokenCookie(r)
 	origin, site := r.Header.Get("Origin"), r.Header.Get("Sec-Fetch-Site")
-	if err != nil || origin == "null" || crossSite(r) || (site != "" && site != "same-origin") ||
+	if !ok || origin == "null" || crossSite(r) || (site != "" && site != "same-origin") ||
 		(r.Method == http.MethodPost && (origin == "" || (site == "" && origin != s.requestScheme(r)+"://"+r.Host))) {
 		return [32]byte{}, false
 	}

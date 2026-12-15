@@ -74,8 +74,16 @@ func TestBrowserLogoutOrigin(t *testing.T) {
 				if len(cookies) != 0 || clear != "" {
 					t.Fatal("refused logout changed cookies or cache")
 				}
-			} else if len(cookies) != 1 || cookies[0].Name != cookieName || cookies[0].MaxAge != -1 || clear != `"cache"` {
-				t.Fatal("logout must expire the session cookie and clear the HTTP cache")
+			} else {
+				expired := map[string]bool{}
+				for _, ck := range cookies {
+					if ck.MaxAge == -1 {
+						expired[ck.Name] = true
+					}
+				}
+				if !expired[cookieName] || !expired[legacyCookieName] || clear != `"cache"` {
+					t.Fatal("logout must expire the session cookies and clear the HTTP cache")
+				}
 			}
 		})
 	}

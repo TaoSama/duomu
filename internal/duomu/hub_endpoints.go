@@ -171,6 +171,8 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		Current            bool     `json:"current"`
 		Home               string   `json:"home,omitempty"`
 		Version            string   `json:"version,omitempty"`
+		Migrated           bool     `json:"migrated,omitempty"`
+		MigrationError     string   `json:"migration_error,omitempty"`
 		Agents             []string `json:"agents"`
 		Diagnostics        bool     `json:"diagnostics"`
 		DiskScan           bool     `json:"disk_scan"`
@@ -188,6 +190,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		v.Hash = ""
 		if m, ok := machines[d.ID]; ok && d.Kind == "machine" {
 			v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
+			v.Migrated, v.MigrationError = m.Migrated, m.MigrationError
 			v.Diagnostics, v.DiskScan = m.diagnostics, m.diskScan
 			v.Cores = m.Cores
 			if ci, ok := capInfo[d.ID]; ok {
@@ -200,7 +203,10 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	local := allMachines[0]
 	_, herdrErr := s.herdr.local.conn.call(r.Context(), "workspace.list", nil)
-	hubInfo := map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "agents": localAgents(local.Home, true), "cores": local.Cores}
+	hubInfo := map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "migrated": local.Migrated, "agents": localAgents(local.Home, true), "cores": local.Cores}
+	if local.MigrationError != "" {
+		hubInfo["migration_error"] = local.MigrationError
+	}
 	if ci, ok := capInfo[""]; ok {
 		hubInfo["cores"] = ci.Cores
 		hubInfo["workers_running"] = ci.Running
@@ -367,30 +373,32 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	open := func() (net.Conn, error) { return sess.Open() }
 	httpDial := streamDialer(open, nodeStreamHTTP)
-	cores, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Collie-Cores")))
+	cores, _ := strconv.Atoi(strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Cores")))
 	m := &Machine{
-		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
-		RealHome: r.Header.Get(nodeRealHomeHeader), Cores: cores,
-		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"), Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), Online: true, Since: time.Now(),
+		ID: d.ID, Name: d.Name, OS: getDualHeader(r.Header, "X-Duomu-OS"), Home: getDualHeader(r.Header, "X-Duomu-Home"),
+		RealHome: getDualHeader(r.Header, nodeRealHomeHeader), Cores: cores,
+		Bin: getDualHeader(r.Header, "X-Duomu-Bin"), Version: getDualHeader(r.Header, "X-Duomu-Version"), Agents: parseAgentsHeader(getDualHeader(r.Header, "X-Duomu-Agents")), Online: true, Since: time.Now(),
+		Migrated:         getDualHeader(r.Header, "X-Duomu-Migrated") == "1",
+		MigrationError:   strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Migration-Error")),
 		conn:             &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
 		ext:              streamDialer(open, nodeStreamExt),
 		snap:             &listSnap{},
-		diagnostics:      r.Header.Get(nodeDiagnosticsHeader) == "1",
-		diskScan:         r.Header.Get(nodeDiskScanHeader) == "1",
-		wbPrivate:        r.Header.Get(nodeWBPrivateHeader) == "1",
-		nativeArchives:   r.Header.Get(nodeNativeArchivesHeader) == "1",
-		autoArchiveCheck: r.Header.Get(autoArchiveCheckHeader) == "1",
+		diagnostics:      getDualHeader(r.Header, nodeDiagnosticsHeader) == "1",
+		diskScan:         getDualHeader(r.Header, nodeDiskScanHeader) == "1",
+		wbPrivate:        getDualHeader(r.Header, nodeWBPrivateHeader) == "1",
+		nativeArchives:   getDualHeader(r.Header, nodeNativeArchivesHeader) == "1",
+		autoArchiveCheck: getDualHeader(r.Header, autoArchiveCheckHeader) == "1",
 		client: &http.Client{Transport: &http.Transport{
 			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,
 		}},
 		close: func() { sess.Close() },
 	}
-	if n := strings.TrimSpace(r.Header.Get("X-Collie-Name")); n != "" {
+	if n := strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Name")); n != "" {
 		m.Name = n
 	}
 	m.ip = clientIP(r)
-	if u := r.Header.Get("X-Collie-UI"); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
+	if u := getDualHeader(r.Header, "X-Duomu-UI"); strings.HasPrefix(u, "http://127.0.0.1:") || strings.HasPrefix(u, "http://localhost:") {
 		m.ui = u
 	}
 	s.herdr.attach(m)

@@ -9,9 +9,9 @@ import (
 	"os"
 )
 
-const commandFamilyUsage = "usage: collie command-family ls | collie command-family rm <lark-cli:<family>>"
+const commandFamilyUsage = "usage: duomu command-family ls | duomu command-family rm <lark-cli:<family>>"
 
-const commandFamilyHelp = "collie command-family — manage pre-approved lark-cli command families\n\n" +
+const commandFamilyHelp = "duomu command-family — manage pre-approved lark-cli command families\n\n" +
 	"  ls                 list granted families\n" +
 	"  rm <key>           revoke a family grant (idempotent)\n\n" +
 	"Keys look like lark-cli:base; grants are created from the\n" +
@@ -47,7 +47,7 @@ func parseCommandFamilyArgs(args []string) (commandFamilyCLIRequest, error) {
 			return req, nil
 		}
 		if len(rest) != 0 {
-			return req, errors.New("usage: collie command-family ls")
+			return req, errors.New("usage: duomu command-family ls")
 		}
 	case "rm", "delete":
 		req.action = "rm"
@@ -60,7 +60,7 @@ func parseCommandFamilyArgs(args []string) (commandFamilyCLIRequest, error) {
 			return req, nil
 		}
 		if len(rest) != 1 {
-			return req, errors.New("usage: collie command-family rm <lark-cli:<family>>")
+			return req, errors.New("usage: duomu command-family rm <lark-cli:<family>>")
 		}
 		req.key = rest[0]
 	default:

@@ -771,7 +771,7 @@ func stableBin(exe, dir string) string {
 	if !strings.Contains(exe, "go-build") {
 		return exe
 	}
-	dst := filepath.Join(dir, "bin", "collie")
+	dst := filepath.Join(dir, "bin", "duomu")
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return exe
 	}
@@ -784,20 +784,26 @@ func stableBin(exe, dir string) string {
 		return exe
 	}
 	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
 		return exe
 	}
+	_ = atomicSymlink("duomu", filepath.Join(dir, "bin", "collie"))
 	return dst
 }
 
-// collieAllow is the Claude Code permission rule set for calling the collie
-// CLI, by its absolute path and by name.
+// collieAllow is the Claude Code permission rule set for calling the duomu
+// (and legacy collie) CLI, by its absolute path and by name.
 func collieAllow(bin string, extra ...string) []string {
-	rules := []string{"Bash(collie:*)", "Bash(collie *)", "Read(~/.collie/uploads/**)"}
+	rules := []string{
+		"Bash(duomu:*)", "Bash(duomu *)",
+		"Bash(collie:*)", "Bash(collie *)",
+		"Read(~/.duomu/uploads/**)", "Read(~/.collie/uploads/**)",
+	}
 	// Claude matches the resolved path too; home is often a symlink.
 	if up, err := filepath.EvalSymlinks(filepath.Join(collieDir(), "uploads")); err == nil {
 		rules = append(rules, "Read(/"+up+"/**)")
 	}
-	if bin != "" && bin != "collie" {
+	if bin != "" && bin != "duomu" && bin != "collie" {
 		rules = append(rules, "Bash("+bin+":*)", "Bash("+bin+" *)")
 	}
 	return append(rules, extra...)

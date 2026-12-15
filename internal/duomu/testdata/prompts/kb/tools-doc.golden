@@ -1,6 +1,6 @@
-# 知识库工具契约（collie kb）
+# 知识库工具契约（duomu kb）
 
-本文件随知识库实验开关开启时提供给 Agent。开关关闭时没有任何 `collie kb` 调用可用，命令统一返回「知识库未开启」且不读取档案目录。
+本文件随知识库实验开关开启时提供给 Agent。开关关闭时没有任何 `duomu kb` 调用可用，命令统一返回「知识库未开启」且不读取档案目录。
 
 ## 通用边界
 
@@ -10,20 +10,20 @@
 
 ## search —— 定位，不返回整库
 
-- 形式：`collie kb search QUERY [--scope all|kb] [--kind K] [--limit N] [--json]`。
+- 形式：`duomu kb search QUERY [--scope all|kb] [--kind K] [--limit N] [--json]`。
 - 查询中的每个词都必须命中，宽搜索会被 limit 占满；先给 `--kind` 缩小范围，再用更精确的词重试。
 - 默认 limit 40；结果带命中片段与来源定位（条目 ID、来源、时间），片段不包含无权字段。
 - `--scope all` 在外部会话里只覆盖公开索引；私密条目在服务端就已排除，不是返回后再遮挡。
 
 ## list —— 排序与筛选
 
-- 形式：`collie kb list [--kind K] [--tag T] [--limit N]`。
+- 形式：`duomu kb list [--kind K] [--tag T] [--limit N]`。
 - 排序：重要度 P0→P3，再按相关度降序、更新时间降序。
 - kind 取值：project（项目）、topic（知识主题）、chat（会话）、person（人）、doc（资料）。
 
 ## show —— 单实体读取
 
-- 形式：`collie kb show ID [--messages] [--day YYYY-MM-DD]`。
+- 形式：`duomu kb show ID [--messages] [--day YYYY-MM-DD]`。
 - 默认返回元数据、摘要、项目时间线、会话最近 7 天的消息与进展、主题知识点及来源；项目最多列 20 个最相关人。
 - 私密备注、推断段、原始联系方式不会出现在外部会话的返回中。
 

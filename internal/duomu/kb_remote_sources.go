@@ -19,8 +19,8 @@ import (
 )
 
 const kbSourcesPath = "/api/super/kb-source/"
-const kbSourceGrantHeader = "X-Collie-KB-Source-Grant"
-const kbEpochHeader = "X-Collie-KB-Epoch"
+const kbSourceGrantHeader = "X-Duomu-KB-Source-Grant"
+const kbEpochHeader = "X-Duomu-KB-Epoch"
 const kbWorkbenchPageSize = 8
 const kbRemoteWorkbenchInterval = time.Minute
 
@@ -56,12 +56,12 @@ func (s *kbRemoteSources) post(ctx context.Context, action string, in, out any) 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+s.node.Token)
-	req.Header.Set(kbEpochHeader, strconv.FormatUint(s.epoch.Load(), 10))
+	setDualHeader(req.Header, kbEpochHeader, strconv.FormatUint(s.epoch.Load(), 10))
 	grant := s.grant.Load()
 	if grant == nil || *grant == "" {
 		return errKBSourceReply
 	}
-	req.Header.Set(kbSourceGrantHeader, *grant)
+	setDualHeader(req.Header, kbSourceGrantHeader, *grant)
 	resp, err := kbSourceHTTPClient.Do(req)
 	if err != nil {
 		return err
@@ -127,11 +127,11 @@ func (p *kbPlacement) registerSources(mux *http.ServeMux) {
 
 func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 	_, device := p.host.identity(r)
-	epoch, err := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
+	epoch, err := strconv.ParseUint(getDualHeader(r.Header, kbEpochHeader), 10, 64)
 	state := p.view.Load()
 	if err != nil || !p.host.sup.kb.currentSettings().Enabled || device == nil || device.Kind != "machine" ||
 		state == nil || device.ID != state.Machine || epoch != state.Epoch || state.Stage != kbPlacementReady || state.Status != kbStatusOn || !time.Now().Before(state.LeaseUntil) ||
-		!hmac.Equal([]byte(r.Header.Get(kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
+		!hmac.Equal([]byte(getDualHeader(r.Header, kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
 		http.NotFound(w, r)
 		return
 	}

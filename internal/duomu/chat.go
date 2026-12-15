@@ -1739,7 +1739,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if res, err := s.herdr.Read(r.Context(), id, "detection", "text", 0); err == nil && !s.privateWorkbenchScrollback(r.Context(), id) {
 		if s.node {
-			w.Header().Set(nodeTerminalFallbackHeader, "1")
+			setDualHeader(w.Header(), nodeTerminalFallbackHeader, "1")
 		}
 		writeJSON(w, 200, map[string]any{"text": tailLines(res.Text, 14)})
 		return

@@ -14,13 +14,13 @@ import (
 	"time"
 )
 
-// `collie ext list` and `collie ext do <ext> <action> [--arg k=v]... [--json '{…}']`:
+// `collie ext list` and `duomu ext do <ext> <action> [--arg k=v]... [--json '{…}']`:
 // an agent calling an extension's actions (extensions/README.md §3.6).
 
 func init() { cliCommands["ext"] = cliExt }
 
-const extUsage = `usage: collie ext list
-       collie ext do <extension> <action> [--arg key=value]... [--json '{"key": …}'] [--re EVENT] [--raw]`
+const extUsage = `usage: duomu ext list
+       duomu ext do <extension> <action> [--arg key=value]... [--json '{"key": …}'] [--re EVENT] [--raw]`
 
 // The server enforces each action's own timeout (up to 600s). Leave a small
 // transport margin so the generic CLI deadline cannot cut off a slow action first.

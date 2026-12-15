@@ -132,7 +132,7 @@ func (s *Server) fetchRemoteHandoverMessages(ctx context.Context, machine, kind,
 			return "", nil, err
 		}
 		// Normal sessions must stay on the ordinary public view.
-		req.Header.Set(endedTranscriptRoleHeader, endedTranscriptOrdinary)
+		setDualHeader(req.Header, endedTranscriptRoleHeader, endedTranscriptOrdinary)
 		resp, err := client.Do(req)
 		if err != nil {
 			cancel()

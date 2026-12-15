@@ -12,7 +12,7 @@ import (
 
 const (
 	nodeListsPath     = "/api/lists"
-	nodeListSeqHeader = "X-Collie-List-Seq"
+	nodeListSeqHeader = "X-Duomu-List-Seq"
 )
 
 // nodeLists serves a source-ordered live list snapshot from a node over the

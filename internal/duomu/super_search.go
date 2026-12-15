@@ -876,7 +876,7 @@ func (sp *Super) hydrateSearchRows(rows []searchRawRow, terms [][]rune, mem map[
 func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bool {
 	pane := strings.TrimSpace(r.URL.Query().Get("pane"))
 	if pane == "" {
-		pane = strings.TrimSpace(r.Header.Get("X-Collie-Pane"))
+		pane = strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
 	}
 	master, device := s.identity(r)
 	if pane == "" {

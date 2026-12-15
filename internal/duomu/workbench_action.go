@@ -46,14 +46,14 @@ func (s *Server) setWBActionCookie(w http.ResponseWriter, r *http.Request, value
 // paths used by agents and paired computers.
 func (s *Server) wbBrowser(w http.ResponseWriter, r *http.Request, prepare bool) ([32]byte, string, bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	c, err := r.Cookie(cookieName)
+	c, _, ok := requestTokenCookie(r)
 	master, d := s.identity(r)
 	site, origin := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
 	// Plain HTTP on a LAN can omit Fetch Metadata. Its Origin still identifies
 	// the page that made this POST.
 	sameOrigin := site == "same-origin" && origin != "" && origin != "null" && !crossSite(r) ||
 		site == "" && origin == s.requestScheme(r)+"://"+r.Host
-	if err != nil || !sameOrigin || (!master && (d == nil || d.Kind != "browser")) {
+	if !ok || !sameOrigin || (!master && (d == nil || d.Kind != "browser")) {
 		writeJSON(w, 403, map[string]string{"error": "请在当前 Duomu 页面确认操作"})
 		return [32]byte{}, "", false
 	}

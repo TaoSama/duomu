@@ -535,7 +535,7 @@ func dig(m map[string]any, path ...string) any {
 }
 
 func genericEvent(src string, p map[string]any, raw []byte, r *http.Request) (thread, from, text, idem string) {
-	thread = r.Header.Get("X-Collie-Thread")
+	thread = getDualHeader(r.Header, "X-Duomu-Thread")
 	if thread == "" {
 		thread = str(p["thread"])
 	}

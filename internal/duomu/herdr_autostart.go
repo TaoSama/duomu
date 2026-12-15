@@ -15,7 +15,7 @@ func defaultHerdrSocket(home string) string {
 }
 
 func canAutoStartHerdr(socket string) bool {
-	if socket == "" || os.Getenv("COLLIE_NO_AUTO_HERDR") == "1" {
+	if socket == "" || duomuEnv("NO_AUTO_HERDR") == "1" {
 		return false
 	}
 	home, err := os.UserHomeDir()

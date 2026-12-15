@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -124,18 +123,18 @@ func (h *metricsHub) SetRetention(ctx context.Context, ret metricsRetention) err
 func applyRetentionEnv(base metricsRetention) metricsRetention {
 	ret := base
 	for _, item := range []struct {
-		env string
-		dst *int64
+		suffix string
+		dst    *int64
 	}{
-		{"COLLIE_METRICS_RETENTION_RAW", &ret.RawSeconds},
-		{"COLLIE_METRICS_RETENTION_1M", &ret.OneMinSeconds},
-		{"COLLIE_METRICS_RETENTION_10M", &ret.TenMinSeconds},
+		{"METRICS_RETENTION_RAW", &ret.RawSeconds},
+		{"METRICS_RETENTION_1M", &ret.OneMinSeconds},
+		{"METRICS_RETENTION_10M", &ret.TenMinSeconds},
 	} {
-		if raw := os.Getenv(item.env); raw != "" {
+		if raw := duomuEnv(item.suffix); raw != "" {
 			if sec, err := parseMetricsDuration(raw); err == nil {
 				*item.dst = sec
 			} else {
-				log.Printf("metrics: ignoring %s=%q: %v", item.env, raw, err)
+				log.Printf("metrics: ignoring DUOMU_%s=%q: %v", item.suffix, raw, err)
 			}
 		}
 	}

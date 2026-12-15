@@ -145,9 +145,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 				pr.Out.Header.Del("Accept-Encoding")
 			}
 			if path == "/api/transcript" {
-				pr.Out.Header.Del(endedTranscriptRoleHeader)
+				delDualHeader(pr.Out.Header, endedTranscriptRoleHeader)
 				if role := s.endedTranscriptRole(q.Get("kind"), q.Get("session"), machine); role != "" {
-					pr.Out.Header.Set(endedTranscriptRoleHeader, role)
+					setDualHeader(pr.Out.Header, endedTranscriptRoleHeader, role)
 				}
 			}
 			if body != nil {
@@ -216,8 +216,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 				}
 			}
 			if r.Pattern == paneLastRoute {
-				screen := resp.Header.Get(nodeTerminalFallbackHeader) == "1"
-				resp.Header.Del(nodeTerminalFallbackHeader)
+				screen := getDualHeader(resp.Header, nodeTerminalFallbackHeader) == "1"
+				delDualHeader(resp.Header, nodeTerminalFallbackHeader)
 				if screen && s.privateWorkbenchScrollback(r.Context(), pane) {
 					resp.StatusCode = http.StatusNotFound
 					b = []byte(`{"error":"no transcript"}`)
@@ -350,7 +350,7 @@ func lanAddresses(port int, extra []string) []string {
 // identity reports who made a request: the master token or a paired device.
 func (s *Server) identity(r *http.Request) (master bool, d *Device) {
 	var got string
-	if c, err := r.Cookie(cookieName); err == nil && cookieAllowed(r) {
+	if c, _, ok := requestTokenCookie(r); ok && cookieAllowed(r) {
 		got = c.Value
 	} else if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		got = strings.TrimPrefix(h, "Bearer ")

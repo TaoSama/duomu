@@ -9,7 +9,7 @@ import (
 	"os"
 )
 
-const wbUsage = "usage: collie wb ls | collie wb read <module>"
+const wbUsage = "usage: duomu wb ls | collie wb read <module>"
 
 // cliWB is `collie wb`: the workbench modules the human shares with agents.
 // The pane tells the hub which agent asks (Collie, one of its workers, or
@@ -27,7 +27,7 @@ func cliWB(args []string) error {
 	case "ls", "list":
 		fs := flag.NewFlagSet("wb ls", flag.ExitOnError)
 		fs.Usage = func() {
-			fmt.Fprintln(fs.Output(), "usage: collie wb ls\n\nLists the workbench modules shared with agents.")
+			fmt.Fprintln(fs.Output(), "usage: duomu wb ls\n\nLists the workbench modules shared with agents.")
 		}
 		fs.Parse(args[1:])
 		b, err := cliCall("GET", "/api/super/wb/ls?"+pane.Encode(), nil)
@@ -58,7 +58,7 @@ func cliWB(args []string) error {
 	case "read":
 		fs := flag.NewFlagSet("wb read", flag.ExitOnError)
 		fs.Usage = func() {
-			fmt.Fprintln(fs.Output(), "usage: collie wb read <module>\n\nPrints the module's data now, as markdown.")
+			fmt.Fprintln(fs.Output(), "usage: duomu wb read <module>\n\nPrints the module's data now, as markdown.")
 		}
 		if err := parseArgs(fs, args[1:]); err != nil {
 			return err

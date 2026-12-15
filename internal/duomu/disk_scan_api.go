@@ -11,7 +11,7 @@ import (
 const (
 	diskScanPath       = "/api/disk-scan"
 	nodeDiskScanPath   = "/api/node/disk-scan"
-	nodeDiskScanHeader = "X-Collie-Disk-Scan"
+	nodeDiskScanHeader = "X-Duomu-Disk-Scan"
 	diskScanKey        = "disk-scan:"
 	diskPreviewQuery   = "preview"
 	diskNodeGrace      = 10 * time.Second // tunnel setup and delivery of the final frame

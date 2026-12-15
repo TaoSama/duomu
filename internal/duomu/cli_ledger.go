@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const ledgerCLIUsage = "usage: collie ledger add --kind todo|decision --re ENTRY [--task TASK] [text|-] | list [--kind KIND] [--re ENTRY] [--open] [--limit N] | done ID"
+const ledgerCLIUsage = "usage: duomu ledger add --kind todo|decision --re ENTRY [--task TASK] [text|-] | list [--kind KIND] [--re ENTRY] [--open] [--limit N] | done ID"
 
 func cliLedger(args []string) error {
 	root := flag.NewFlagSet("ledger", flag.ContinueOnError)
@@ -68,7 +68,7 @@ func cliLedgerList(args []string) error {
 		return cliFlagHelpNil(err)
 	}
 	if fs.NArg() != 0 || *limit < 0 || *kind != "" && *kind != "todo" && *kind != "decision" {
-		return errors.New("usage: collie ledger list [--kind todo|decision] [--re ENTRY] [--open] [--limit N]")
+		return errors.New("usage: duomu ledger list [--kind todo|decision] [--re ENTRY] [--open] [--limit N]")
 	}
 	source := normalizeLedgerMessageID(*re)
 	reProvided := false
@@ -132,7 +132,7 @@ func cliLedgerDone(args []string) error {
 		return cliFlagHelpNil(err)
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: collie ledger done ID")
+		return errors.New("usage: duomu ledger done ID")
 	}
 	dir, err := currentRouterDir()
 	if err != nil {

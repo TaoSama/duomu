@@ -13,7 +13,7 @@ import (
 const defaultAutoArchiveHours = 24
 const autoArchiveCheckEvery = time.Minute
 const autoArchiveScanSize = 20
-const autoArchiveCheckHeader = "X-Collie-Auto-Archive-Check"
+const autoArchiveCheckHeader = "X-Duomu-Auto-Archive-Check"
 const autoArchiveCheckPath = "/api/node/session-auto-archive-check"
 
 const autoArchiveSchema = `

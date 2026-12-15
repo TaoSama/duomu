@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const maxWorkersPerNodeEnv = "COLLIE_MAX_WORKERS_PER_NODE"
+const maxWorkersPerNodeEnv = "DUOMU_MAX_WORKERS_PER_NODE"
 
 func machineLimitKey(m Machine) string {
 	if m.ID != "" {

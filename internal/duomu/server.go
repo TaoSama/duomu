@@ -114,7 +114,7 @@ func (s *Server) Routes() http.Handler {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	api("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
+		if c, _, ok := requestTokenCookie(r); ok {
 			setTokenCookie(w, r, c.Value)
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -251,7 +251,22 @@ func (s *Server) NodeRoutes() http.Handler {
 
 // ---------------------------------------------------------------- auth
 
-const cookieName = "collie_token"
+const (
+	cookieName       = "duomu_token"
+	legacyCookieName = "collie_token"
+)
+
+// requestTokenCookie reads duomu_token first, falling back to legacy collie_token.
+// legacy is true when only the legacy cookie is present.
+func requestTokenCookie(r *http.Request) (c *http.Cookie, legacy bool, ok bool) {
+	if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
+		return c, false, true
+	}
+	if c, err := r.Cookie(legacyCookieName); err == nil && c.Value != "" {
+		return c, true, true
+	}
+	return nil, false, false
+}
 
 // authed lets in the master token and paired phones/browsers everywhere, and
 // paired computers (their node and the CLI their agents run) only where the
@@ -274,9 +289,15 @@ func (s *Server) auth(h http.Handler) http.Handler {
 			writeJSON(w, 401, map[string]any{"error": "unauthorized"})
 			return
 		}
+		if cookieAllowed(r) {
+			if c, legacy, ok := requestTokenCookie(r); ok && legacy {
+				// Transparently upgrade browsers presenting legacy collie_token.
+				setTokenCookie(w, r, c.Value)
+			}
+		}
 		if !s.node {
 			// Which web app the hub serves: an open page that sees it change offers to reload.
-			w.Header().Set("X-Collie-Web", s.webBuild())
+			setDualHeader(w.Header(), "X-Duomu-Web", s.webBuild())
 		}
 		h.ServeHTTP(w, r)
 	})
@@ -309,10 +330,12 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		s.readerFiles.discard(device, "")
 	}
 	w.Header().Set("Clear-Site-Data", `"cache"`)
-	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: "", Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(0, 0), Secure: r.TLS != nil,
-	})
+	for _, name := range []string{cookieName, legacyCookieName} {
+		http.SetCookie(w, &http.Cookie{
+			Name: name, Value: "", Path: "/", HttpOnly: true,
+			SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(0, 0), Secure: r.TLS != nil,
+		})
+	}
 	if _, err := r.Cookie(wbActionCookie); err == nil {
 		s.setWBActionCookie(w, r, "", -1)
 	}
@@ -382,7 +405,7 @@ func cors(h http.Handler) http.Handler {
 			hd := w.Header()
 			hd.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			hd.Add("Vary", "Origin")
-			hd.Set("Access-Control-Expose-Headers", "X-Collie-Web, X-File-Kind, X-File-Size, X-File-Path, X-File-Thumb, X-File-Version, X-File-Cached, Content-Disposition")
+			hd.Set("Access-Control-Expose-Headers", "X-Duomu-Web, X-Collie-Web, X-File-Kind, X-File-Size, X-File-Path, X-File-Thumb, X-File-Version, X-File-Cached, Content-Disposition")
 			if r.Method == http.MethodOptions {
 				hd.Set("Access-Control-Allow-Methods", "GET, HEAD, POST")
 				hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")

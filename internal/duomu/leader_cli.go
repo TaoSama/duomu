@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	leaderCapabilityEnv = "COLLIE_LEADER_CAPABILITY"
+	leaderCapabilityEnv = "DUOMU_LEADER_CAPABILITY"
 	leaderReviewWindow  = 240 * time.Minute
 )
 
@@ -34,7 +34,7 @@ func (sp *Super) leaderActorLocked(r *http.Request) (leaderRun, bool) {
 	actor, found := sp.leaders.runs[id]
 	pane, _ := split(actor.Pane)
 	root := sp.leaders.runs[actor.RootID]
-	return actor, ok && found && token != "" && pane != "" && pane == r.Header.Get("X-Collie-Leader-Pane") &&
+	return actor, ok && found && token != "" && pane != "" && pane == getDualHeader(r.Header, "X-Duomu-Leader-Pane") &&
 		subtle.ConstantTimeCompare([]byte(actor.CapabilityHash), []byte(hashToken(token))) == 1 &&
 		time.Now().Before(root.Deadline.Add(24*time.Hour)) && !leaderRevoked(actor) && !leaderRevoked(root)
 }

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const taskCLIUsage = "usage: collie task list | <start|progress|review|wait|resolve|close> TASK [flags]"
+const taskCLIUsage = "usage: duomu task list | <start|progress|review|wait|resolve|close> TASK [flags]"
 
 func cliTask(args []string) error {
 	root := flag.NewFlagSet("task", flag.ContinueOnError)
@@ -24,7 +24,7 @@ func cliTask(args []string) error {
 	switch action {
 	case "list":
 		if root.NArg() != 1 {
-			return fmt.Errorf("usage: collie task list")
+			return fmt.Errorf("usage: duomu task list")
 		}
 		b, err := cliCall(http.MethodGet, "/api/super/task", nil)
 		if err == nil {
@@ -39,7 +39,7 @@ func cliTask(args []string) error {
 	update := TaskUpdate{Action: action}
 	fs := flag.NewFlagSet("task "+action, flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "usage: collie task %s TASK [flags]\n", action)
+		fmt.Fprintf(fs.Output(), "usage: duomu task %s TASK [flags]\n", action)
 		fs.PrintDefaults()
 	}
 	fs.Uint64Var(&update.Version, "version", 0, "task version to update")
@@ -63,7 +63,7 @@ func cliTask(args []string) error {
 		fs.StringVar(&update.Outcome, "outcome", "", "closure outcome: done or abandoned")
 		fs.BoolVar(&update.Force, "force", false, "close even if the assigned worker is still active")
 	case "wait":
-		fs.StringVar(&update.Decision, "decision", "", "ID of the open decision (entry returned by collie reply)")
+		fs.StringVar(&update.Decision, "decision", "", "ID of the open decision (entry returned by duomu reply)")
 	}
 	if err := parseArgs(fs, root.Args()[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -72,7 +72,7 @@ func cliTask(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		return fmt.Errorf("usage: collie task %s TASK [flags]", action)
+		return fmt.Errorf("usage: duomu task %s TASK [flags]", action)
 	}
 	update.Path = strings.TrimSpace(fs.Arg(0))
 	if !strings.HasPrefix(update.Path, "tasks/") {

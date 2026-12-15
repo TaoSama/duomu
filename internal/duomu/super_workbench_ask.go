@@ -12,7 +12,7 @@ import (
 
 const (
 	privateAskPaneKey   = "private_ask_pane"
-	nodeWBPrivateHeader = "X-Collie-Workbench-Private"
+	nodeWBPrivateHeader = "X-Duomu-Workbench-Private"
 )
 
 func (sp *Super) loadPrivateAskPane() error {

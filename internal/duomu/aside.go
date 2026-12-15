@@ -133,7 +133,9 @@ func asideArgs(router routerView, out string) []string {
 // asideEnv drops Collie's own variables (worker identity, hub address and
 // token) on top of the usual headless cleanup.
 func asideEnv(in []string) []string {
-	return slices.DeleteFunc(cleanHeadlessEnv(in), func(kv string) bool { return strings.HasPrefix(kv, "COLLIE_") })
+	return slices.DeleteFunc(cleanHeadlessEnv(in), func(kv string) bool {
+		return strings.HasPrefix(kv, "DUOMU_") || strings.HasPrefix(kv, "COLLIE_")
+	})
 }
 
 // asideOn runs the question on machine ("" for the hub's own), where the
@@ -185,7 +187,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		}
 		keep, via = asideAliasArgs(bin, a.launchArgs(), s.home), a.Via
 		for k, v := range a.rawEnv {
-			if !strings.HasPrefix(k, "COLLIE_") {
+			if !strings.HasPrefix(k, "DUOMU_") && !strings.HasPrefix(k, "COLLIE_") {
 				aliasEnv[k] = expandTilde(v, s.home)
 			}
 		}

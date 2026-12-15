@@ -503,7 +503,7 @@ func (s *Server) apnsUnregister(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
 	ap := s.sup.apns
 	if ap == nil || !ap.enabled() {
-		writeJSON(w, 503, map[string]any{"error": "APNs 未启用（COLLIE_APNS_RELAY=off）"})
+		writeJSON(w, 503, map[string]any{"error": "APNs 未启用（DUOMU_APNS_RELAY=off）"})
 		return
 	}
 	var body struct {

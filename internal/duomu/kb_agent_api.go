@@ -31,7 +31,7 @@ func (s *Server) kbCallerExternal(r *http.Request) bool {
 	}
 	pane := strings.TrimSpace(r.URL.Query().Get("pane"))
 	if pane == "" {
-		pane = strings.TrimSpace(r.Header.Get("X-Collie-Pane"))
+		pane = strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
 	}
 	who, external, _ := s.classifyPaneCaller(r, pane, false)
 	if who == "" {

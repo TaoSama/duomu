@@ -13,7 +13,7 @@ const cliTextUsage = "Use <<'EOF' for text with backticks or $. Avoid wrapping i
 
 func cliTextFlags(fs *flag.FlagSet, command string) *bool {
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: collie %s [flags] [text | -]\n\ncollie %s <<'EOF'\nYour message\nEOF\n\n%s\n\n", command, command, cliTextUsage)
+		fmt.Fprintf(fs.Output(), "Usage: duomu %s [flags] [text | -]\n\nduomu %s <<'EOF'\nYour message\nEOF\n\n%s\n\n", command, command, cliTextUsage)
 		fs.PrintDefaults()
 	}
 	return fs.Bool("force", false, "send positional text even if it contains a shell diagnostic")

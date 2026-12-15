@@ -4,7 +4,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -40,7 +39,7 @@ type metricsWatermarks struct {
 }
 
 func defaultMetricsWatermarks() metricsWatermarks {
-	return metricsWatermarksFor(0, os.Getenv("COLLIE_MEM_WARN_PCT"))
+	return metricsWatermarksFor(0, duomuEnv("MEM_WARN_PCT"))
 }
 
 // metricsWatermarksFor computes the exact read-only memory warning/critical
@@ -245,7 +244,7 @@ func (s *Server) getMetricsHistory(w http.ResponseWriter, r *http.Request) {
 		Gaps:           gaps,
 		Blackbox:       bb,
 		LatestBlackbox: latestBB,
-		Watermarks:     metricsWatermarksFor(memTotal, os.Getenv("COLLIE_MEM_WARN_PCT")),
+		Watermarks:     metricsWatermarksFor(memTotal, duomuEnv("MEM_WARN_PCT")),
 		Retention:      ret,
 	})
 }

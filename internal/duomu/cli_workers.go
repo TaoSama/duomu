@@ -102,7 +102,7 @@ func cliSend(args []string) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return fmt.Errorf("usage: collie send [--task tasks/<slug>.md] <worker> [<text> | -]")
+		return fmt.Errorf("usage: duomu send [--task tasks/<slug>.md] <worker> [<text> | -]")
 	}
 	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {
@@ -132,7 +132,7 @@ func cliReport(args []string) error {
 		}
 		requestID = id.String()
 	}
-	if instance := strings.TrimSpace(os.Getenv(workerInstanceEnv)); instance != "" {
+	if instance := strings.TrimSpace(duomuEnv("WORKER_INSTANCE_ID")); instance != "" {
 		return cliReportV2(reportRequest{InstanceID: instance, RequestID: requestID, Worker: *worker, Text: t, Re: *re})
 	}
 	body := map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t, "request_id": requestID, "re": *re}
@@ -163,7 +163,7 @@ func cliPostReport(payload []byte, requestID string) error {
 }
 
 func cliReportDedupSupported() bool {
-	if _, scoped := os.LookupEnv(leaderCapabilityEnv); scoped {
+	if _, scoped := lookupDuomuEnv("LEADER_CAPABILITY"); scoped {
 		// The Leader endpoint already deduplicates report IDs. A capability GET
 		// would be rewritten into an empty Leader report and rejected.
 		return true
@@ -185,7 +185,7 @@ func cliSubscribe(args []string) error {
 		return err
 	}
 	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: collie subscribe [--off] <worker> <thread>")
+		return fmt.Errorf("usage: duomu subscribe [--off] <worker> <thread>")
 	}
 	return cliPostResult("/api/super/subscribe", map[string]any{"worker": fs.Arg(0), "thread": fs.Arg(1), "off": *off})
 }
@@ -203,7 +203,7 @@ func cliStop(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: collie stop [--force] <worker>")
+		return fmt.Errorf("usage: duomu stop [--force] <worker>")
 	}
 	b, err := cliCallTimeout(http.MethodPost, "/api/super/stop", map[string]any{"worker": fs.Arg(0), "request_id": *request, "force": *force}, cliStopTimeout)
 	if err == nil {

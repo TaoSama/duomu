@@ -13,7 +13,7 @@ import (
 )
 
 const nativeArchivePath = "/api/node/native-archives"
-const nodeNativeArchivesHeader = "X-Collie-Native-Archives"
+const nodeNativeArchivesHeader = "X-Duomu-Native-Archives"
 const nativeArchiveTTL = 20 * time.Second
 const nativeArchivePageSize = 200
 

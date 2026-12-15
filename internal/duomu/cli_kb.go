@@ -13,7 +13,7 @@ import (
 // not offered here.
 func cliKB(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie kb status | list | search | show | note")
+		return fmt.Errorf("usage: duomu kb status | list | search | show | note")
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -28,7 +28,7 @@ func cliKB(args []string) error {
 	case "note":
 		return cliKBNote(rest)
 	default:
-		return fmt.Errorf("unknown collie kb subcommand %q", cmd)
+		return fmt.Errorf("unknown duomu kb subcommand %q", cmd)
 	}
 }
 
@@ -111,7 +111,7 @@ func parseKBSearchArgs(args []string) (kbSearchParams, error) {
 		return kbSearchParams{}, err
 	}
 	if fs.NArg() == 0 {
-		return kbSearchParams{}, fmt.Errorf("collie kb search needs a query")
+		return kbSearchParams{}, fmt.Errorf("duomu kb search needs a query")
 	}
 	return kbSearchParams{Kind: strings.TrimSpace(*kind), JSON: *asJSON, Query: strings.Join(fs.Args(), " ")}, nil
 }
@@ -156,7 +156,7 @@ func cliKBShow(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: collie kb show <id>")
+		return fmt.Errorf("usage: duomu kb show <id>")
 	}
 	b, err := cliCall("GET", "/api/super/kb/show/"+url.PathEscape(fs.Arg(0)), nil)
 	if err != nil {
@@ -184,7 +184,7 @@ func parseKBNoteArgs(args []string) (kbNoteParams, error) {
 		return kbNoteParams{}, err
 	}
 	if strings.TrimSpace(*id) == "" || fs.NArg() == 0 {
-		return kbNoteParams{}, fmt.Errorf("usage: collie kb note -id <object-id> <text>")
+		return kbNoteParams{}, fmt.Errorf("usage: duomu kb note -id <object-id> <text>")
 	}
 	return kbNoteParams{ObjectID: strings.TrimSpace(*id), Text: strings.Join(fs.Args(), " ")}, nil
 }

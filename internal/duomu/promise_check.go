@@ -45,7 +45,7 @@ func (s *Server) promiseActionScope(r *http.Request) promiseActionScope {
 	if s == nil || s.sup == nil || r == nil {
 		return promiseActionScope{}
 	}
-	pane := strings.TrimSpace(r.Header.Get(watchPaneHeader))
+	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
 	if pane == "" {
 		return promiseActionScope{}
 	}

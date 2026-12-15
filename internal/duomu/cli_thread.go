@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-const threadUsage = "usage: collie thread rm ID [ID...]"
+const threadUsage = "usage: duomu thread rm ID [ID...]"
 
 func cliThread(args []string) error {
 	fs := flag.NewFlagSet("thread", flag.ContinueOnError)

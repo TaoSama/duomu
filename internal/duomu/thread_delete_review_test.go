@@ -304,7 +304,7 @@ func TestThreadDeleteCLIHelpAndUsage(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{nil, {"rm"}, {"unknown", "test:thread"}} {
-		if err := cliThread(args); err == nil || !strings.Contains(err.Error(), "usage: collie thread rm") {
+		if err := cliThread(args); err == nil || !strings.Contains(err.Error(), "usage: duomu thread rm") {
 			t.Fatalf("invalid arguments %v: got %v, want usage", args, err)
 		}
 	}

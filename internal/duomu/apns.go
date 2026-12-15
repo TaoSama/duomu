@@ -13,7 +13,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -179,12 +178,12 @@ func newAPNSPush(db *sql.DB, hubID string) (*apnsPush, error) {
 }
 
 func (ap *apnsPush) configureFromEnv() error {
-	relayRaw := strings.TrimSpace(os.Getenv("COLLIE_APNS_RELAY"))
-	keyPath := strings.TrimSpace(os.Getenv("COLLIE_APNS_KEY_PATH"))
-	keyPEM := strings.TrimSpace(os.Getenv("COLLIE_APNS_KEY_PEM"))
-	keyID := strings.TrimSpace(os.Getenv("COLLIE_APNS_KEY_ID"))
-	teamID := strings.TrimSpace(os.Getenv("COLLIE_APNS_TEAM_ID"))
-	bundleID := strings.TrimSpace(os.Getenv("COLLIE_APNS_BUNDLE_ID"))
+	relayRaw := strings.TrimSpace(duomuEnv("APNS_RELAY"))
+	keyPath := strings.TrimSpace(duomuEnv("APNS_KEY_PATH"))
+	keyPEM := strings.TrimSpace(duomuEnv("APNS_KEY_PEM"))
+	keyID := strings.TrimSpace(duomuEnv("APNS_KEY_ID"))
+	teamID := strings.TrimSpace(duomuEnv("APNS_TEAM_ID"))
+	bundleID := strings.TrimSpace(duomuEnv("APNS_BUNDLE_ID"))
 	if bundleID == "" {
 		bundleID = apns.DefaultBundleID
 	}
@@ -210,7 +209,7 @@ func (ap *apnsPush) configureFromEnv() error {
 			return fmt.Errorf("direct config invalid: %w", err)
 		}
 		var extraBundles []string
-		if rawExtra := strings.TrimSpace(os.Getenv("COLLIE_APNS_ALLOWED_BUNDLE_IDS")); rawExtra != "" {
+		if rawExtra := strings.TrimSpace(duomuEnv("APNS_ALLOWED_BUNDLE_IDS")); rawExtra != "" {
 			for _, part := range strings.Split(rawExtra, ",") {
 				if part = strings.TrimSpace(part); part != "" {
 					extraBundles = append(extraBundles, part)
@@ -233,12 +232,12 @@ func (ap *apnsPush) configureFromEnv() error {
 	}
 	u, err := url.Parse(target)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("invalid COLLIE_APNS_RELAY %q", target)
+		return fmt.Errorf("invalid DUOMU_APNS_RELAY %q", target)
 	}
 	ap.mode = apnsModeRelay
 	ap.relayURL = target
-	ap.relayToken = strings.TrimSpace(os.Getenv("COLLIE_APNS_RELAY_TOKEN"))
-	ap.relaySecret = strings.TrimSpace(os.Getenv("COLLIE_APNS_RELAY_SECRET"))
+	ap.relayToken = strings.TrimSpace(duomuEnv("APNS_RELAY_TOKEN"))
+	ap.relaySecret = strings.TrimSpace(duomuEnv("APNS_RELAY_SECRET"))
 	return nil
 }
 

@@ -233,7 +233,7 @@ class Fake:
             else:
                 self.UNREAD[c] = 0
                 marked.append(c)
-        with open(os.path.join(os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-read.jsonl"), "a") as f:
+        with open(os.path.join(os.environ.get("DUOMU_EXTENSION_DATA") or os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-read.jsonl"), "a") as f:
             f.write(json.dumps({"chats": chats}) + "\n")
         return marked, failed
 
@@ -243,7 +243,7 @@ class Fake:
             self.react(message_id, getattr(self, "working_reaction", "") or lark.WORKING_REACTION)
 
     def react(self, message_id, key=lark.WORKING_REACTION):
-        with open(os.path.join(os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-reactions.jsonl"), "a") as f:
+        with open(os.path.join(os.environ.get("DUOMU_EXTENSION_DATA") or os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-reactions.jsonl"), "a") as f:
             f.write(json.dumps({"message_id": message_id, "key": key}) + "\n")
 
     def personal_account(self):
@@ -290,7 +290,7 @@ class Fake:
                     root.update(root_id=root_id, thread_id=root_id, reply_count=root.get("reply_count", 0) + 1)
                     msg.update(thread_id=root_id, root_id=root_id)
                 self.inbox.append(msg)
-            with open(os.path.join(os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-posts.jsonl"), "a") as f:
+            with open(os.path.join(os.environ.get("DUOMU_EXTENSION_DATA") or os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-posts.jsonl"), "a") as f:
                 f.write(json.dumps({"chat": chat, "text": markdown, "footer": footer, "reply_to": reply_to,
                                     "reply_mode": reply_mode, "inner": rt.innerText}, ensure_ascii=False) + "\n")
             return mid

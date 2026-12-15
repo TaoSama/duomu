@@ -386,7 +386,7 @@ func (s *Server) wbRequestCookies(pr *httputil.ProxyRequest, j *wbJar, secure bo
 	have := map[string]bool{}
 	var parts []string
 	for _, c := range pr.In.Cookies() {
-		if c.Name != wbSessCookie && c.Name != cookieName {
+		if c.Name != wbSessCookie && c.Name != cookieName && c.Name != legacyCookieName {
 			have[c.Name] = true
 			parts = append(parts, c.Name+"="+c.Value)
 		}

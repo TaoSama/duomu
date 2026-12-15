@@ -13,7 +13,7 @@ import (
 
 const (
 	wbAskScrollbackKey         = "wb_private_scrollback:"
-	nodeTerminalFallbackHeader = "X-Collie-Terminal-Fallback"
+	nodeTerminalFallbackHeader = "X-Duomu-Terminal-Fallback"
 )
 
 func (s *Server) privateWorkbenchScrollback(ctx context.Context, id string) bool {

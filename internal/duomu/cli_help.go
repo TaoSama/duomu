@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const helpCLIUsage = "usage: collie help <topic>"
+const helpCLIUsage = "usage: duomu help <topic>"
 
 func cliHelp(args []string) error {
 	fs := flag.NewFlagSet("help", flag.ContinueOnError)

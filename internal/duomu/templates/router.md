@@ -725,7 +725,7 @@ EOF
   when you can. For a BLOCKED dialog, use `answer` for an already specified
   model or choice, or to continue assigned work. The configured permission mode
   is `{{PERMS}}`. In `bypass`, handle routine directory trust and routine command-permission
-  prompts (e.g. `collie report`, `git`, or test runs) for assigned work; prefer
+  prompts (e.g. `duomu report`, `git`, or test runs) for assigned work; prefer
   the conversation-wide allow choice (“always allow in this conversation”) over
   one-shot allow so the worker does not repeatedly re-prompt. If a worker
   blocks on an unauthenticated Sign-in prompt, stop it, reassign to an

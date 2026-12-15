@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -97,25 +96,25 @@ func (a *Auth) now() time.Time {
 // Hub. By default (empty env var) it returns nil, leaving normal 10-minute
 // one-time pairing codes untouched.
 func reviewPairingFromEnv() *reviewPairing {
-	rawCode := strings.ToUpper(strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_CODE")))
+	rawCode := strings.ToUpper(strings.TrimSpace(duomuEnv("REVIEW_PAIR_CODE")))
 	if rawCode == "" {
 		return nil
 	}
 	if len(rawCode) < reviewPairMinCodeLen {
-		log.Printf("auth: ignoring COLLIE_REVIEW_PAIR_CODE shorter than %d chars", reviewPairMinCodeLen)
+		log.Printf("auth: ignoring DUOMU_REVIEW_PAIR_CODE shorter than %d chars", reviewPairMinCodeLen)
 		return nil
 	}
 	var exp time.Time
-	if rawExp := strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_EXPIRES")); rawExp != "" {
+	if rawExp := strings.TrimSpace(duomuEnv("REVIEW_PAIR_EXPIRES")); rawExp != "" {
 		t, err := time.Parse(time.RFC3339, rawExp)
 		if err != nil {
-			log.Printf("auth: ignoring COLLIE_REVIEW_PAIR_CODE because COLLIE_REVIEW_PAIR_EXPIRES is invalid RFC3339: %v", err)
+			log.Printf("auth: ignoring DUOMU_REVIEW_PAIR_CODE because DUOMU_REVIEW_PAIR_EXPIRES is invalid RFC3339: %v", err)
 			return nil
 		}
 		exp = t
 	}
 	capN := reviewPairDefaultCap
-	if rawCap := strings.TrimSpace(os.Getenv("COLLIE_REVIEW_PAIR_MAX_DEVICES")); rawCap != "" {
+	if rawCap := strings.TrimSpace(duomuEnv("REVIEW_PAIR_MAX_DEVICES")); rawCap != "" {
 		if n, err := strconv.Atoi(rawCap); err == nil && n > 0 {
 			capN = min(n, reviewPairMaxCap)
 		}

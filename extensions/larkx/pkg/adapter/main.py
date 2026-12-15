@@ -169,7 +169,7 @@ class Extension(PendingMessages):
             raise peer.Error("wrong_protocol", "this extension speaks protocol %d" % PROTOCOL)
         ext = p.get("extension") or {}
         self.version = ext.get("version", "")
-        self.data = ext.get("data_dir") or os.environ.get("COLLIE_EXTENSION_DATA", ".")
+        self.data = ext.get("data_dir") or os.environ.get("DUOMU_EXTENSION_DATA") or os.environ.get("COLLIE_EXTENSION_DATA", ".")
         cfg = p.get("config") or {}
         self.region = cfg.get("region") or "feishu"
         self.doc_config = {"doc_read_back": cfg.get("doc_read_back")}
@@ -446,8 +446,8 @@ class Extension(PendingMessages):
             self.wake_outbox()
 
     def _load(self):
-        fake = os.environ.get("COLLIE_LARKX_FAKE") == "1"
-        path = os.environ.get("COLLIE_LARKX_DEPS") or deps.ensure(os.path.join(PKG, "requirements.txt"), self.data)
+        fake = (os.environ.get("DUOMU_LARKX_FAKE") or os.environ.get("COLLIE_LARKX_FAKE")) == "1"
+        path = os.environ.get("DUOMU_LARKX_DEPS") or os.environ.get("COLLIE_LARKX_DEPS") or deps.ensure(os.path.join(PKG, "requirements.txt"), self.data)
         sys.path.insert(1, path)
         import lark
         from doc_inbox import DocumentInbox

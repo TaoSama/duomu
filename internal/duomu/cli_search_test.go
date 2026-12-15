@@ -21,7 +21,7 @@ func TestCLISearchRegistrationAndHelp(t *testing.T) {
 	if cliCommands["search"] == nil {
 		t.Fatalf("expected 'search' command registered in cliCommands")
 	}
-	if !strings.Contains(serveUsageHeader, "collie search ") || !strings.Contains(serveUsageHeader, "|search|") {
+	if !strings.Contains(serveUsageHeader, "duomu search ") || !strings.Contains(serveUsageHeader, "|search|") {
 		t.Fatalf("top-level usage header missing search command:\n%s", serveUsageHeader)
 	}
 
@@ -50,8 +50,8 @@ func TestCLISearchRegistrationAndHelp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
 		}
-		if !strings.Contains(string(body), "collie search ") {
-			t.Fatalf("%s CLI reference missing collie search", rel)
+		if !strings.Contains(string(body), "duomu search ") {
+			t.Fatalf("%s CLI reference missing duomu search", rel)
 		}
 	}
 }
@@ -164,9 +164,9 @@ func TestParseSearchCLI(t *testing.T) {
 		args    []string
 		wantSub string
 	}{
-		{"empty args", nil, "usage: collie search"},
-		{"flags only", []string{"--scope", "memory", "--limit", "5"}, "usage: collie search"},
-		{"whitespace query", []string{"   \t  "}, "usage: collie search"},
+		{"empty args", nil, "usage: duomu search"},
+		{"flags only", []string{"--scope", "memory", "--limit", "5"}, "usage: duomu search"},
+		{"whitespace query", []string{"   \t  "}, "usage: duomu search"},
 		{"invalid scope", []string{"--scope", "bogus", "foo"}, "invalid --scope"},
 		{"empty explicit scope", []string{"--scope=", "foo"}, "invalid --scope"},
 		{"limit zero", []string{"--limit", "0", "foo"}, "--limit must be between 1 and"},

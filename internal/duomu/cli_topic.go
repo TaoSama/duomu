@@ -15,9 +15,9 @@ import (
 	"time"
 )
 
-const topicUsage = `usage: collie topic ls [--limit N] [--json]
-       collie topic mv <from> <to> [--dry-run] [--json]
-       collie topic set <to> [--entry ID]... [--worker NAME]... [--timer ID]... [--dry-run] [--json]
+const topicUsage = `usage: duomu topic ls [--limit N] [--json]
+       duomu topic mv <from> <to> [--dry-run] [--json]
+       duomu topic set <to> [--entry ID]... [--worker NAME]... [--timer ID]... [--dry-run] [--json]
 
 Topic names containing spaces must be quoted. ID flags accept comma-separated lists.
 `

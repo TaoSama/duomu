@@ -69,7 +69,7 @@ type extProcMemSummary struct {
 
 func newMemSnapshotter(home, role string) *memSnapshotter {
 	threshold := memSnapDefaultThresholdPct
-	if raw, ok := os.LookupEnv("COLLIE_MEM_SNAP_THRESHOLD_PCT"); ok {
+	if raw, ok := lookupDuomuEnv("MEM_SNAP_THRESHOLD_PCT"); ok {
 		v := strings.TrimSpace(strings.ToLower(raw))
 		switch v {
 		case "":

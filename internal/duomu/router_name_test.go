@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -510,7 +511,11 @@ func (f *fakeHerdr) dial(context.Context) (net.Conn, error) {
 			Method string         `json:"method"`
 			Params map[string]any `json:"params"`
 		}
-		if err := json.NewDecoder(server).Decode(&req); err != nil {
+		line, rerr := bufio.NewReader(server).ReadBytes('\n')
+		if rerr != nil {
+			return
+		}
+		if uerr := json.Unmarshal(line, &req); uerr != nil {
 			return
 		}
 		resp := map[string]any{"id": req.ID}

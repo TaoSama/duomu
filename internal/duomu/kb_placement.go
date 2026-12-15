@@ -272,7 +272,7 @@ func kbOwnerRequest(ctx context.Context, method, path string, epoch uint64, body
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set(kbEpochHeader, strconv.FormatUint(epoch, 10))
+	setDualHeader(req.Header, kbEpochHeader, strconv.FormatUint(epoch, 10))
 	return req, nil
 }
 
@@ -326,18 +326,18 @@ func (p *kbPlacement) forwardResource(w http.ResponseWriter, r *http.Request, ag
 		return
 	}
 	req.URL.RawQuery = r.URL.RawQuery
-	req.Header.Set(kbOperationHeader, r.Pattern)
-	req.Header.Set(kbObjectHeader, r.PathValue("id"))
+	setDualHeader(req.Header, kbOperationHeader, r.Pattern)
+	setDualHeader(req.Header, kbObjectHeader, r.PathValue("id"))
 	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 	switch {
 	case caller.human && caller.internal:
-		req.Header.Set(kbCallerHeader, "human")
+		setDualHeader(req.Header, kbCallerHeader, "human")
 	case caller.human:
-		req.Header.Set(kbCallerHeader, "human-external")
+		setDualHeader(req.Header, kbCallerHeader, "human-external")
 	case caller.internal:
-		req.Header.Set(kbCallerHeader, "internal")
+		setDualHeader(req.Header, kbCallerHeader, "internal")
 	default:
-		req.Header.Set(kbCallerHeader, "external")
+		setDualHeader(req.Header, kbCallerHeader, "external")
 	}
 	resp, err := kbDoNode(client, req)
 	if err != nil {

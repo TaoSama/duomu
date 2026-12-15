@@ -36,7 +36,7 @@ func Main(v string) {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "version", "--version", "-v":
-			fmt.Println("collie", version)
+			fmt.Println("duomu", version)
 			return
 		case "license", "--license":
 			fmt.Print(licenseText)
@@ -60,36 +60,38 @@ func Main(v string) {
 	serve()
 }
 
-const serveUsageHeader = "usage: collie [serve] [flags]          run the hub\n" +
-	"       collie node --hub <addr> --code <c>   join this computer to a hub\n" +
-	"       collie pair [--computer]              new pairing code\n" +
-	"       collie version|license                print version or MIT license\n" +
-	"       collie search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread ID] [--json] <query>  search history & memory\n" +
-	"       collie reply|say|spawn|send|report|subscribe|stop|show|list|search|task|timer|thread|hook|wb|worktree|command-family|ledger|help …\n" +
-	"       collie topic ls|mv|set …                 list, merge, or reclassify topics (use collie topic --help)\n" +
-	"       collie command-family ls|rm <lark-cli:<family>>  list/revoke granted lark-cli command families\n\n"
+const serveUsageHeader = "usage: duomu [serve] [flags]          run the hub\n" +
+	"       duomu node --hub <addr> --code <c>   join this computer to a hub\n" +
+	"       duomu pair [--computer]              new pairing code\n" +
+	"       duomu version|license                print version or MIT license\n" +
+	"       duomu search [--scope all|chat|worker|topic|memory|file] [--limit 10] [--thread ID] [--json] <query>  search history & memory\n" +
+	"       duomu reply|say|spawn|send|report|subscribe|stop|show|list|search|task|timer|thread|hook|wb|worktree|command-family|ledger|help …\n" +
+	"       duomu topic ls|mv|set …                 list, merge, or reclassify topics (use duomu topic --help)\n" +
+	"       duomu command-family ls|rm <lark-cli:<family>>  list/revoke granted lark-cli command families\n\n"
 
 func serve() {
 	home, _ := os.UserHomeDir()
-	dir := collieDir()
-	addr := flag.String("addr", envOr("COLLIE_ADDR", "0.0.0.0:7788"), "listen address")
+	addr := flag.String("addr", duomuEnvOr("ADDR", "0.0.0.0:7788"), "listen address")
 	sock := flag.String("socket", envOr("HERDR_SOCKET_PATH", defaultHerdrSocket(home)), "herdr API socket")
-	token := flag.String("token", os.Getenv("COLLIE_TOKEN"), "access token (default: generated and stored in ~/.collie/token)")
-	publicURL := flag.String("url", os.Getenv("COLLIE_URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
-	wbDomain := flag.String("wb-domain", os.Getenv("COLLIE_WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Duomu; default: off)")
-	ephemeral := flag.Bool("ephemeral", os.Getenv("COLLIE_EPHEMERAL") == "1" || ephemeralHome(dir),
-		"close the Router and workers this hub started when it exits (default: on when COLLIE_HOME is under the temp dir; a production hub keeps them across restarts)")
+	token := flag.String("token", duomuEnv("TOKEN"), "access token (default: generated and stored in ~/.duomu/token)")
+	publicURL := flag.String("url", duomuEnv("URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
+	wbDomain := flag.String("wb-domain", duomuEnv("WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Duomu; default: off)")
+	ephemeral := flag.Bool("ephemeral", duomuEnv("EPHEMERAL") == "1" || ephemeralHome(collieDir()),
+		"close the Router and workers this hub started when it exits (default: on when DUOMU_HOME is under the temp dir; a production hub keeps them across restarts)")
 	flag.Usage = func() {
 		fmt.Fprint(os.Stderr, serveUsageHeader)
-		fmt.Fprintf(os.Stderr, "collie say <<'EOF'\nYour message\nEOF\n\n%s\n\n", cliTextUsage)
+		fmt.Fprintf(os.Stderr, "duomu say <<'EOF'\nYour message\nEOF\n\n%s\n\n", cliTextUsage)
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 	if flag.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "collie: unknown command %q\n", flag.Arg(0))
+		fmt.Fprintf(os.Stderr, "duomu: unknown command %q\n", flag.Arg(0))
 		flag.Usage()
 		os.Exit(2)
 	}
+
+	runSelfMigration(selfMigrationOptions{Role: "hub"})
+	dir := collieDir()
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
@@ -231,7 +233,7 @@ func loadOrCreateToken(path, legacy string) string {
 
 func printBanner(s *Server, a *net.TCPAddr, token string) {
 	fmt.Println()
-	fmt.Println("  collie · herding your agents")
+	fmt.Println("  duomu · herding your agents")
 	fmt.Println()
 	addrs := []string{fmt.Sprintf("http://127.0.0.1:%d", a.Port)}
 	if a.IP.IsUnspecified() {
@@ -249,7 +251,7 @@ func printBanner(s *Server, a *net.TCPAddr, token string) {
 	}
 	code, _ := s.auths.newCode("browser")
 	u := pairURL(addrs[0], code)
-	fmt.Println("\n  手机扫码连接（10 分钟内有效；之后用 `collie pair` 再生成）：")
+	fmt.Println("\n  手机扫码连接（10 分钟内有效；之后用 `duomu pair` 再生成）：")
 	fmt.Println()
 	printQR(os.Stdout, u)
 	fmt.Printf("\n  %s\n\n", u)

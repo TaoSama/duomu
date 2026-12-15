@@ -3,7 +3,6 @@ package duomu
 import (
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -74,7 +73,7 @@ func resolveExtIsolation(m *ExtManifest, settingMemLimitMB int) extIsolationConf
 		OOMScoreAdj:        extDefaultOOMScoreAdj,
 		MemLimitMB:         extDefaultMemLimitMB,
 	}
-	if raw, ok := os.LookupEnv("COLLIE_EXT_OOM_SCORE_ADJ"); ok {
+	if raw, ok := lookupDuomuEnv("EXT_OOM_SCORE_ADJ"); ok {
 		v := strings.TrimSpace(strings.ToLower(raw))
 		switch v {
 		case "":
@@ -97,7 +96,7 @@ func resolveExtIsolation(m *ExtManifest, settingMemLimitMB int) extIsolationConf
 	case m != nil && m.Runtime.MemoryLimitMB > 0:
 		cfg.MemLimitMB = min(m.Runtime.MemoryLimitMB, extMaxMemLimitMB)
 	default:
-		if raw, ok := os.LookupEnv("COLLIE_EXT_MEM_LIMIT_MB"); ok {
+		if raw, ok := lookupDuomuEnv("EXT_MEM_LIMIT_MB"); ok {
 			v := strings.TrimSpace(strings.ToLower(raw))
 			switch v {
 			case "":

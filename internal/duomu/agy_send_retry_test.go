@@ -119,7 +119,7 @@ func routerHasWorkerError(sp *Super, name string) bool {
 func TestRouterRetriesRejectedDelivery(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
-	sp.bin = filepath.Join(sp.dir, "bin", "collie")
+	sp.bin = filepath.Join(sp.dir, "bin", "duomu")
 	pane := f.panes[f.add("router", routerLabel, routerName, "agy", sp.routerDir())]
 	pane.screen = "❯"
 	var sent []string

@@ -45,17 +45,17 @@ var (
 	}
 )
 
-// updatedEnv marks a collie an update exec'd into its old process.
-const updatedEnv = "COLLIE_UPDATED"
+// updatedEnv marks a duomu an update exec'd into its old process.
+const updatedEnv = "DUOMU_UPDATED"
 
-// reapInherited waits for the children the collie before an update left this
+// reapInherited waits for the children the duomu before an update left this
 // process (sampling programs, herdr): nothing here knows them, so each would
-// stay a zombie once it ends. Run first, while no child is this collie's.
+// stay a zombie once it ends. Run first, while no child is this duomu's.
 func reapInherited() {
-	if os.Getenv(updatedEnv) == "" {
+	if duomuEnv("UPDATED") == "" {
 		return
 	}
-	os.Unsetenv(updatedEnv)
+	unsetDuomuEnv("UPDATED")
 	ps, err := listProcs()
 	if err != nil {
 		log.Printf("children before update: %v", err)
@@ -283,7 +283,8 @@ func (s *Server) selfUpdate(w http.ResponseWriter, r *http.Request) {
 // downloadRelease puts release tag's binary for this platform at exe,
 // checked against the release's checksums and by running it once.
 func downloadRelease(ctx context.Context, tag, exe string) error {
-	asset := "collie-" + runtime.GOOS + "-" + runtime.GOARCH
+	primary := "duomu-" + runtime.GOOS + "-" + runtime.GOARCH
+	legacy := "collie-" + runtime.GOOS + "-" + runtime.GOARCH
 	base := releaseRepoURL + "/releases/download/" + tag + "/"
 	c := &http.Client{Timeout: 5 * time.Minute}
 	get := func(name string) (*http.Response, error) {
@@ -299,23 +300,32 @@ func downloadRelease(ctx context.Context, tag, exe string) error {
 	if err != nil {
 		return err
 	}
-	want := ""
+	wantPrimary, wantLegacy := "", ""
 	sc := bufio.NewScanner(resp.Body)
 	for sc.Scan() {
-		if f := strings.Fields(sc.Text()); len(f) == 2 && f[1] == asset {
-			want = f[0]
+		if f := strings.Fields(sc.Text()); len(f) == 2 {
+			switch f[1] {
+			case primary:
+				wantPrimary = f[0]
+			case legacy:
+				wantLegacy = f[0]
+			}
 		}
 	}
 	resp.Body.Close()
+	asset, want := primary, wantPrimary
+	if want == "" && wantLegacy != "" {
+		asset, want = legacy, wantLegacy
+	}
 	if want == "" {
-		return fmt.Errorf("%s 没有 %s 的版本", tag, asset)
+		return fmt.Errorf("%s 没有 %s 的版本", tag, primary)
 	}
 	resp, err = get(asset)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	f, err := os.CreateTemp(filepath.Dir(exe), ".collie.new.*")
+	f, err := os.CreateTemp(filepath.Dir(exe), ".duomu.new.*")
 	if err != nil {
 		return err
 	}

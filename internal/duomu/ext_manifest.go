@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -472,15 +474,40 @@ func decodeExtManifest(r io.Reader) (*ExtManifest, error) {
 	return m, nil
 }
 
-// extCatalog reads the manifests compiled in (extensions/*/collie-extension.json).
+const (
+	extManifestFile       = "duomu-extension.json"
+	legacyExtManifestFile = "collie-extension.json"
+)
+
+func resolveManifestPath(dir string) string {
+	p := filepath.Join(dir, extManifestFile)
+	if _, err := os.Stat(p); err == nil {
+		return p
+	}
+	return filepath.Join(dir, legacyExtManifestFile)
+}
+
+// extCatalog reads the manifests compiled in (extensions/*/duomu-extension.json).
 func extCatalog() ([]*ExtManifest, error) {
 	return readExtCatalog(extensions.Manifests)
 }
 
 func readExtCatalog(fsys fs.FS) ([]*ExtManifest, error) {
-	files, err := fs.Glob(fsys, "*/collie-extension.json")
-	if err != nil {
-		return nil, err
+	var files []string
+	seenDir := map[string]bool{}
+	for _, name := range []string{extManifestFile, legacyExtManifestFile} {
+		matched, err := fs.Glob(fsys, "*/"+name)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range matched {
+			dir := path.Dir(f)
+			if seenDir[dir] {
+				continue
+			}
+			seenDir[dir] = true
+			files = append(files, f)
+		}
 	}
 	var out []*ExtManifest
 	for _, f := range files {

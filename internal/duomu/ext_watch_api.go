@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const watchPaneHeader = "X-Collie-Pane"
+const watchPaneHeader = "X-Duomu-Pane"
 
 // watchCaller resolves the trusted watch/wake-on authority for a request.
 // Allowed callers:
@@ -25,7 +25,7 @@ const watchPaneHeader = "X-Collie-Pane"
 // callers receive 401 Unauthorized.
 func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	master, d := s.identity(r)
-	pane := strings.TrimSpace(r.Header.Get(watchPaneHeader))
+	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
 	if master {
 		if pane != "" && s.sup != nil {
 			who, external, worker := s.classifyPaneCaller(r, pane, true)

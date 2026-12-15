@@ -17,7 +17,7 @@ import (
 
 const (
 	sseHeartbeatInterval = 10 * time.Second
-	sseHeartbeatHeader   = "X-Collie-Heartbeat"
+	sseHeartbeatHeader   = "X-Duomu-Heartbeat"
 )
 
 type AgentView struct {
@@ -331,7 +331,7 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 // SSE connection. Browsers allow ~6 HTTP/1.1 connections per origin, so every
 // stream a tab opens counts.
 func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set(sseHeartbeatHeader, strconv.Itoa(int(sseHeartbeatInterval/time.Second)))
+	setDualHeader(w.Header(), sseHeartbeatHeader, strconv.Itoa(int(sseHeartbeatInterval/time.Second)))
 	sse, ok := newSSE(w)
 	if !ok {
 		return

@@ -62,14 +62,15 @@ func runNode(args []string) {
 	hub := fs.String("hub", "", "hub address, e.g. http://10.0.0.5:7788")
 	code := fs.String("code", "", "pairing code shown by the hub (first time only)")
 	name := fs.String("name", host, "how this computer is shown on the hub")
-	pairOnly := fs.Bool("pair-only", false, "join the hub and exit (a service runs `collie node` afterwards)")
-	ui := fs.String("ui", envOr("COLLIE_UI", defaultLocalUI), "serve the hub's web UI on this computer at this address (off: don't)")
+	pairOnly := fs.Bool("pair-only", false, "join the hub and exit (a service runs `duomu node` afterwards)")
+	ui := fs.String("ui", duomuEnvOr("UI", defaultLocalUI), "serve the hub's web UI on this computer at this address (off: don't)")
 	sock := fs.String("socket", envOr("HERDR_SOCKET_PATH", defaultHerdrSocket(home)), "herdr API socket")
 	fs.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: collie node --hub <address> --code <pairing code>   (first time)\n       collie node                                          (afterwards)\n\n")
+		fmt.Fprintf(os.Stderr, "usage: duomu node --hub <address> --code <pairing code>   (first time)\n       duomu node                                          (afterwards)\n\n")
 		fs.PrintDefaults()
 	}
 	fs.Parse(args)
+	runSelfMigration(selfMigrationOptions{Role: "node", SkipService: *pairOnly})
 	os.MkdirAll(collieDir(), 0o700)
 
 	cfg, ok := loadNodeConfig()
@@ -91,7 +92,7 @@ func runNode(args []string) {
 			return
 		}
 	} else if !ok {
-		fmt.Fprintln(os.Stderr, "这台电脑还没加入 hub。先在 hub 的「设备 → 连接电脑」里拿到命令，形如：\n  collie node --hub http://<hub 地址>:7788 --code <配对码>")
+		fmt.Fprintln(os.Stderr, "这台电脑还没加入 hub。先在 hub 的「设备 → 连接电脑」里拿到命令，形如：\n  duomu node --hub http://<hub 地址>:7788 --code <配对码>")
 		os.Exit(2)
 	} else if *hub != "" {
 		cfg.Hub = strings.TrimRight(*hub, "/")
@@ -142,7 +143,7 @@ func runNode(args []string) {
 		if errors.Is(err, errRevoked) {
 			publishNodeUI("", "")
 			srv.previews.close()
-			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：collie node --hub", cfg.Hub, "--code <新配对码>")
+			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：duomu node --hub", cfg.Hub, "--code <新配对码>")
 			os.Exit(1)
 		}
 		if ctx.Err() != nil {
@@ -270,23 +271,28 @@ func nodeSessionWithConnect(ctx context.Context, cfg nodeConfig, name, home, bin
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("X-Collie-Name", name)
-	req.Header.Set("X-Collie-Home", home)
+	setDualHeader(req.Header, "X-Duomu-Name", name)
+	setDualHeader(req.Header, "X-Duomu-Home", home)
 	if realHome := resolveRealHome(home); realHome != "" {
-		req.Header.Set(nodeRealHomeHeader, realHome)
+		setDualHeader(req.Header, nodeRealHomeHeader, realHome)
 	}
-	req.Header.Set("X-Collie-OS", runtime.GOOS+"/"+runtime.GOARCH)
-	req.Header.Set("X-Collie-Cores", strconv.Itoa(runtime.NumCPU()))
-	req.Header.Set("X-Collie-Bin", bin)
-	req.Header.Set("X-Collie-Version", version)
-	req.Header.Set(nodeDiagnosticsHeader, "1")
-	req.Header.Set(nodeDiskScanHeader, "1")
-	req.Header.Set(nodeWBPrivateHeader, "1")
-	req.Header.Set(nodeNativeArchivesHeader, "1")
-	req.Header.Set(autoArchiveCheckHeader, "1")
-	req.Header.Set("X-Collie-Agents", agentsHeader(localAgents(home, true)))
+	setDualHeader(req.Header, "X-Duomu-OS", runtime.GOOS+"/"+runtime.GOARCH)
+	setDualHeader(req.Header, "X-Duomu-Cores", strconv.Itoa(runtime.NumCPU()))
+	setDualHeader(req.Header, "X-Duomu-Bin", bin)
+	setDualHeader(req.Header, "X-Duomu-Version", version)
+	if ms := currentMigrationStatus(); ms.Migrated {
+		req.Header.Set("X-Duomu-Migrated", "1")
+	} else if ms.Error != "" {
+		req.Header.Set("X-Duomu-Migration-Error", ms.Error)
+	}
+	setDualHeader(req.Header, nodeDiagnosticsHeader, "1")
+	setDualHeader(req.Header, nodeDiskScanHeader, "1")
+	setDualHeader(req.Header, nodeWBPrivateHeader, "1")
+	setDualHeader(req.Header, nodeNativeArchivesHeader, "1")
+	setDualHeader(req.Header, autoArchiveCheckHeader, "1")
+	setDualHeader(req.Header, "X-Duomu-Agents", agentsHeader(localAgents(home, true)))
 	if nodeUI != "" {
-		req.Header.Set("X-Collie-UI", nodeUI)
+		setDualHeader(req.Header, "X-Duomu-UI", nodeUI)
 	}
 	conn, err := openNodeTunnel(req, nodeWebSocketUpgrade)
 	if errors.Is(err, errNodeUpgradeRequired) {

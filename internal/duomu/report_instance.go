@@ -16,7 +16,7 @@ const (
 	reportV2Protocol      = "worker-report-v2"
 	reportRetryWindow     = 7 * 24 * time.Hour
 	reportV2MaxTextBytes  = 64 << 10
-	workerInstanceEnv     = "COLLIE_WORKER_INSTANCE_ID"
+	workerInstanceEnv     = "DUOMU_WORKER_INSTANCE_ID"
 	reportInstanceIDUsage = "instance_id must be a canonical UUID"
 )
 

@@ -33,16 +33,13 @@ var cliCommands = map[string]func([]string) error{
 }
 
 func collieDir() string {
-	if d := os.Getenv("COLLIE_HOME"); d != "" {
-		return d
-	}
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".collie")
+	return defaultDataDir(home)
 }
 
 func runCLI(cmd string, args []string) {
 	if err := cliCommands[cmd](args); err != nil {
-		fmt.Fprintln(os.Stderr, "collie "+cmd+":", err)
+		fmt.Fprintln(os.Stderr, "duomu "+cmd+":", err)
 		os.Exit(1)
 	}
 }
@@ -85,7 +82,7 @@ func (e *cliTransportError) Unwrap() error { return e.err }
 
 // errCLIPairingChanged means a dial guard found the live hub pairing no longer
 // matches the fixed target before any request body left the machine.
-var errCLIPairingChanged = errors.New("collie pairing changed before the request could be sent")
+var errCLIPairingChanged = errors.New("duomu pairing changed before the request could be sent")
 
 type cliHTTPError struct {
 	Status  int
@@ -99,12 +96,12 @@ func (e *cliHTTPError) Error() string { return e.Message }
 func cliDo(method, path string, rd io.Reader, size int64, contentType string, wait time.Duration) ([]byte, error) {
 	var base, tok string
 	var err error
-	leaderToken, scoped := os.LookupEnv(leaderCapabilityEnv)
+	leaderToken, scoped := lookupDuomuEnv("LEADER_CAPABILITY")
 	paneHeader, paneValue := watchPaneHeader, os.Getenv("HERDR_PANE_ID")
 	if scoped {
 		base, path, err = leaderCLIAddress(path, leaderToken)
 		tok, method = leaderToken, http.MethodPost
-		paneHeader = "X-Collie-Leader-Pane"
+		paneHeader = "X-Duomu-Leader-Pane"
 		if rd == nil {
 			rd = strings.NewReader("{}")
 			size = 2
@@ -139,7 +136,7 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if pane := strings.TrimSpace(paneValue); pane != "" {
-		req.Header.Set(paneHeader, pane)
+		setDualHeader(req.Header, paneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := cliConnect(req, base, localNodeProxy(base), dialGuard)
@@ -150,7 +147,7 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 		if errors.Is(err, errCLIPairingChanged) {
 			return nil, err
 		}
-		return nil, &cliTransportError{fmt.Errorf("collie server unreachable: %w", err)}
+		return nil, &cliTransportError{fmt.Errorf("duomu server unreachable: %w", err)}
 	}
 	defer resp.Body.Close()
 	out, err := io.ReadAll(resp.Body)
@@ -238,11 +235,11 @@ func cliTarget() (base, token string, err error) {
 	dir := collieDir()
 	tok, err := os.ReadFile(filepath.Join(dir, "token"))
 	if err != nil {
-		return "", "", fmt.Errorf("no token in %s (is the collie server set up?)", dir)
+		return "", "", fmt.Errorf("no token in %s (is the duomu server set up?)", dir)
 	}
 	addr, err := os.ReadFile(filepath.Join(dir, "addr"))
 	if err != nil {
-		return "", "", fmt.Errorf("collie server is not running (no %s/addr)", dir)
+		return "", "", fmt.Errorf("duomu server is not running (no %s/addr)", dir)
 	}
 	a := strings.TrimSpace(string(addr))
 	if !strings.Contains(a, "://") {
@@ -276,7 +273,7 @@ func cliPair(args []string) error {
 		return fmt.Errorf("hub has no address")
 	}
 	if *computer {
-		fmt.Printf("\n  在要加入的电脑上运行（10 分钟内有效，只能用一次）：\n\n    collie node --hub %s --code %s\n\n", r.Addresses[0], r.Code)
+		fmt.Printf("\n  在要加入的电脑上运行（10 分钟内有效，只能用一次）：\n\n    duomu node --hub %s --code %s\n\n", r.Addresses[0], r.Code)
 		if len(r.Addresses) > 1 {
 			fmt.Printf("  连不上的话换一个地址：%s\n\n", strings.Join(r.Addresses[1:], "  "))
 		}
@@ -477,7 +474,7 @@ func cliSay(args []string) error {
 
 func cliAnswer(args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: collie answer <worker> <choice number | label words | esc>")
+		return fmt.Errorf("usage: duomu answer <worker> <choice number | label words | esc>")
 	}
 	return cliPostResult("/api/super/answer", map[string]any{"worker": args[0], "choice": strings.Join(args[1:], " ")})
 }
@@ -489,7 +486,7 @@ func cliShow(args []string) error {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: collie show <trigger-id | thread | worker> [--before ID]")
+		return fmt.Errorf("usage: duomu show <trigger-id | thread | worker> [--before ID]")
 	}
 	path := "/api/super/show/" + url.PathEscape(fs.Arg(0))
 	if *before != "" {
@@ -512,7 +509,7 @@ func cliList(args []string) error {
 
 func cliTimer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: collie timer add|ls|rm|title …")
+		return fmt.Errorf("usage: duomu timer add|ls|rm|title …")
 	}
 	switch args[0] {
 	case "ls", "list":
@@ -538,13 +535,13 @@ func cliTimer(args []string) error {
 		return nil
 	case "rm", "delete":
 		if len(args) != 2 {
-			return fmt.Errorf("usage: collie timer rm <id>")
+			return fmt.Errorf("usage: duomu timer rm <id>")
 		}
 		return cliPostResult("/api/super/timers/"+args[1]+"/delete", nil)
 	case "title":
 		// Only the title changes; an empty one is derived from the text again.
 		if len(args) < 2 || len(args) > 3 {
-			return fmt.Errorf("usage: collie timer title <id> [<title>]")
+			return fmt.Errorf("usage: duomu timer title <id> [<title>]")
 		}
 		title := ""
 		if len(args) == 3 {
@@ -586,7 +583,7 @@ func cliTimer(args []string) error {
 			return err
 		}
 		if fs.NArg() == 0 {
-			return fmt.Errorf(`usage: collie timer add [--title TITLE] [--thread T] [--to worker] [--topic TITLE] [--wake-on TARGET] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
+			return fmt.Errorf(`usage: duomu timer add [--title TITLE] [--thread T] [--to worker] [--topic TITLE] [--wake-on TARGET] "<every 2h | daily 09:00[,18:00] | weekdays 09:00[,18:00] | weekly mon,thu 09:00[,18:00] | in 30m | at 2026-11-18 09:00>" [<text> | -] (separate multiple HH:MM times with commas, no spaces)`)
 		}
 		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 		if err != nil {
@@ -635,7 +632,7 @@ func cliHook(args []string) error {
 		return err
 	}
 	if fs.NArg() == 0 {
-		return fmt.Errorf("usage: collie hook <source> [<text> | -]")
+		return fmt.Errorf("usage: duomu hook <source> [<text> | -]")
 	}
 	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {

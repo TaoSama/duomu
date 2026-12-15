@@ -13,9 +13,9 @@ import (
 type kbNodeTunnelKey struct{}
 
 const (
-	kbCallerHeader    = "X-Collie-KB-Caller"
-	kbOperationHeader = "X-Collie-KB-Operation"
-	kbObjectHeader    = "X-Collie-KB-Object"
+	kbCallerHeader    = "X-Duomu-KB-Caller"
+	kbOperationHeader = "X-Duomu-KB-Operation"
+	kbObjectHeader    = "X-Duomu-KB-Object"
 )
 
 func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
@@ -25,14 +25,14 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 	}
 	action := strings.TrimPrefix(r.URL.Path, kbOwnerPath)
 	if r.URL.EscapedPath() == kbOwnerPath+"resource" {
-		epoch, err := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
+		epoch, err := strconv.ParseUint(getDualHeader(r.Header, kbEpochHeader), 10, 64)
 		if err != nil {
 			kbRuntimeError(w, errKBOwnerGeneration)
 			return
 		}
-		caller := r.Header.Get(kbCallerHeader)
-		r.Pattern = r.Header.Get(kbOperationHeader)
-		r.SetPathValue("id", r.Header.Get(kbObjectHeader))
+		caller := getDualHeader(r.Header, kbCallerHeader)
+		r.Pattern = getDualHeader(r.Header, kbOperationHeader)
+		r.SetPathValue("id", getDualHeader(r.Header, kbObjectHeader))
 		o.serve(w, r, epoch, kbResourceCaller{human: caller == "human" || caller == "human-external", internal: caller == "internal" || caller == "human"})
 		return
 	}
@@ -42,7 +42,7 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "space" && r.Method == http.MethodGet {
-		epoch, _ := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
+		epoch, _ := strconv.ParseUint(getDualHeader(r.Header, kbEpochHeader), 10, 64)
 		space, err := o.diskSpace(r.URL.Query().Get("measure") == "1", epoch)
 		if err != nil {
 			kbRuntimeError(w, err)
@@ -55,7 +55,7 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	epoch, _ := strconv.ParseUint(r.Header.Get(kbEpochHeader), 10, 64)
+	epoch, _ := strconv.ParseUint(getDualHeader(r.Header, kbEpochHeader), 10, 64)
 	ctx := r.Context()
 	var out any = map[string]bool{"ok": true}
 	var err error

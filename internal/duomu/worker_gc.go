@@ -3,7 +3,6 @@ package duomu
 import (
 	"context"
 	"log"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -12,7 +11,7 @@ import (
 )
 
 const (
-	workerIdleGCMinutesEnv           = "COLLIE_WORKER_IDLE_GC_MINUTES"
+	workerIdleGCMinutesEnv           = "DUOMU_WORKER_IDLE_GC_MINUTES"
 	defaultWorkerGCInterval          = 2 * time.Minute
 	defaultWorkerGCGracePeriod       = 2 * time.Minute
 	defaultWorkerGCIdle              = 120 * time.Minute
@@ -117,7 +116,7 @@ func (sp *Super) workerIdleGCDurationLocked() (time.Duration, bool) {
 			return time.Duration(m) * time.Minute, true
 		}
 	}
-	if raw := strings.TrimSpace(os.Getenv(workerIdleGCMinutesEnv)); raw != "" {
+	if raw := strings.TrimSpace(duomuEnv("WORKER_IDLE_GC_MINUTES")); raw != "" {
 		if strings.EqualFold(raw, "off") || strings.EqualFold(raw, "disabled") {
 			return 0, false
 		}

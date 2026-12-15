@@ -20,6 +20,7 @@ var (
 type marketFetchResult struct {
 	body           []byte
 	etag           string
+	statusCode     int
 	notModified    bool
 	rateLimited    bool
 	rateLimitReset time.Time
@@ -56,7 +57,7 @@ func marketGETConditional(ctx context.Context, endpoint, accept, token string, m
 		return marketFetchResult{}, err
 	}
 	defer resp.Body.Close()
-	result := marketFetchResult{etag: resp.Header.Get("ETag")}
+	result := marketFetchResult{etag: resp.Header.Get("ETag"), statusCode: resp.StatusCode}
 	if resp.StatusCode == http.StatusNotModified {
 		result.notModified = true
 		return result, nil

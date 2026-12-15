@@ -15,7 +15,7 @@ import (
 const (
 	diagnosticsPath       = "/api/diagnostics"
 	nodeDiagnosticsPath   = "/api/node/diagnostics"
-	nodeDiagnosticsHeader = "X-Collie-Diagnostics"
+	nodeDiagnosticsHeader = "X-Duomu-Diagnostics"
 	diagnosticsKey        = "diagnostics:"
 )
 

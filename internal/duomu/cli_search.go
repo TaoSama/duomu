@@ -15,7 +15,7 @@ const (
 	defaultCLISearchLimit    = 10
 	cliSearchSnippetMaxRunes = 120
 	cliSearchMetaMaxRunes    = 32
-	searchUsageLine          = "usage: collie search [--scope all|chat|worker|topic|memory|file] [--limit N] [--thread ID] [--cursor C] [--json] <query>"
+	searchUsageLine          = "usage: duomu search [--scope all|chat|worker|topic|memory|file] [--limit N] [--thread ID] [--cursor C] [--json] <query>"
 )
 
 type searchCLIOpts struct {

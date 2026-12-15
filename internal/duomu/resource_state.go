@@ -20,8 +20,8 @@ type superGuard struct {
 }
 
 const (
-	memWarnPctEnv    = "COLLIE_MEM_WARN_PCT"
-	workerRSSWarnEnv = "COLLIE_WORKER_RSS_WARN"
+	memWarnPctEnv    = "DUOMU_MEM_WARN_PCT"
+	workerRSSWarnEnv = "DUOMU_WORKER_RSS_WARN"
 	resourceGuardRef = "resource-guard"
 
 	guardKiB uint64 = 1024
@@ -215,10 +215,17 @@ func (rg *resourceGuardState) readTreeRSS(pids []int) map[int]uint64 {
 }
 
 func (rg *resourceGuardState) getenv(k string) string {
+	get := os.Getenv
 	if rg != nil && rg.getenvFn != nil {
-		return rg.getenvFn(k)
+		get = rg.getenvFn
 	}
-	return os.Getenv(k)
+	if v := get(k); v != "" {
+		return v
+	}
+	if rest, ok := strings.CutPrefix(k, "DUOMU_"); ok {
+		return get("COLLIE_" + rest)
+	}
+	return ""
 }
 
 func (s *Server) resGuardPtr() *resourceGuardState {

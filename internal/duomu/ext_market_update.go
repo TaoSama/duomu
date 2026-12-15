@@ -199,7 +199,7 @@ func (h *extHost) stageMarketPackage(ctx context.Context, mk ExtMarket, entry Ma
 	if err := h.fetchEntry(ctx, mk.Repo, mk.Commit, &entry, tmp); err != nil {
 		return nil, "", "", err
 	}
-	m, err := readStrictManifest(filepath.Join(tmp, "collie-extension.json"))
+	m, err := readStrictManifest(resolveManifestPath(tmp))
 	if err != nil {
 		return nil, "", "", err
 	}

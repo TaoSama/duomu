@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -26,7 +27,8 @@ import (
 // device token) and checks each file. Only the hub holds the repository token.
 
 const (
-	marketIndexFile = "collie-marketplace.json"
+	marketIndexFile       = "duomu-marketplace.json"
+	legacyMarketIndexFile = "collie-marketplace.json"
 
 	marketWait      = 2 * time.Minute
 	marketTarMost   = 256 << 20
@@ -271,15 +273,26 @@ func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 		marketIndexSucceeded(m)
 		return
 	}
-	indexURL := marketRaw + "/" + repo + "/" + url.PathEscape(commit) + "/" + marketIndexFile
-	accept := ""
-	if token != "" {
-		indexURL = api + "/contents/" + marketIndexFile + "?ref=" + url.QueryEscape(commit)
-		accept = "application/vnd.github.raw"
+	indexFile := marketIndexFile
+	fetchIndex := func(name string) (marketFetchResult, error) {
+		indexURL := marketRaw + "/" + repo + "/" + url.PathEscape(commit) + "/" + name
+		accept := ""
+		if token != "" {
+			indexURL = api + "/contents/" + name + "?ref=" + url.QueryEscape(commit)
+			accept = "application/vnd.github.raw"
+		}
+		return marketGETConditional(ctx, indexURL, accept, token, marketTarMost, "")
 	}
-	indexResult, err := marketGETConditional(ctx, indexURL, accept, token, marketTarMost, "")
+	indexResult, err := fetchIndex(indexFile)
+	if err != nil && indexResult.statusCode == http.StatusNotFound {
+		legacyResult, legacyErr := fetchIndex(legacyMarketIndexFile)
+		if legacyErr == nil {
+			indexFile = legacyMarketIndexFile
+			indexResult, err = legacyResult, nil
+		}
+	}
 	if err != nil {
-		m.Error = "读不到 " + marketIndexFile + "：" + err.Error()
+		m.Error = "读不到 " + indexFile + "：" + err.Error()
 		if !errors.Is(err, context.Canceled) {
 			h.marketIndexFailed(m, indexResult)
 		}
@@ -287,7 +300,7 @@ func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 	}
 	var idx marketIndex
 	if err := json.Unmarshal(indexResult.body, &idx); err != nil {
-		m.Error = marketIndexFile + " 不是合法的 JSON"
+		m.Error = indexFile + " 不是合法的 JSON"
 		h.marketIndexFailed(m, marketFetchResult{})
 		return
 	}
@@ -417,7 +430,7 @@ func (h *extHost) loadMarketInstalled() {
 		if marketPackageDirRank(dir) == 2 {
 			continue // interrupted staging directories are never catalog candidates
 		}
-		m, err := readStrictManifest(filepath.Join(dir, "collie-extension.json"))
+		m, err := readStrictManifest(resolveManifestPath(dir))
 		if err != nil {
 			log.Printf("ext: market %s: %v", dir, err)
 			continue
@@ -450,7 +463,7 @@ func (h *extHost) loadMarketInstalled() {
 func readStrictManifest(f string) (*ExtManifest, error) {
 	b, err := os.ReadFile(f)
 	if err != nil {
-		return nil, fmt.Errorf("包里没有 collie-extension.json")
+		return nil, fmt.Errorf("包里没有 duomu-extension.json")
 	}
 	m, err := decodeExtManifest(bytes.NewReader(b))
 	if err != nil {

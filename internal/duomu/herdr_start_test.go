@@ -92,7 +92,7 @@ func TestLinuxInstallerReloadsKillModeBeforeStoppingNode(t *testing.T) {
 	writeHerdrTestCommand(t, bin, "systemctl", `
 printf '%s\n' "$*" >> "$HOME/systemctl.log"
 if [ "$2" = daemon-reload ]; then
-	grep -qx 'KillMode=process' "$XDG_CONFIG_HOME/systemd/user/collie-node.service"
+	grep -qx 'KillMode=process' "$XDG_CONFIG_HOME/systemd/user/duomu-node.service"
 fi
 `)
 
@@ -109,7 +109,7 @@ fi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(calls), "--user daemon-reload\n--user stop collie-node\n") {
+	if !strings.Contains(string(calls), "--user daemon-reload\n--user stop duomu-node\n") {
 		t.Fatalf("installer did not apply KillMode before stopping the old service:\n%s", calls)
 	}
 }
