@@ -419,3 +419,20 @@ test("markdown render cache invalidates when the dictionary generation changes",
   // Unchanged generation reuses the cached HTML.
   assert.equal(localMd(src, { copyCode: true, shareBlocks: true }), after);
 });
+
+test("bare URLs in messages keep their scheme so http and https stay distinguishable", () => {
+  for (const [src, href, label] of [
+    ["表格 https://example.larkoffice.com/sheets/abc?sheet=1 见", "https://example.larkoffice.com/sheets/abc?sheet=1", "https://example.larkoffice.com/sheets/abc?sheet=1"],
+    ["旧站 http://example.com/docs/ 别用", "http://example.com/docs/", "http://example.com/docs"],
+  ]) {
+    const html = md(src);
+    const link = html.match(/<a class="url" href="([^"]+)"[^>]*title="([^"]+)"[^>]*>([^<]+)<\/a>/);
+    assert.ok(link, html);
+    assert.equal(link[1], href);
+    assert.equal(link[2], href);
+    assert.equal(link[3], label);
+  }
+  const { replaceBareLinks } = context.window.collieMarkdown;
+  const verbatim = replaceBareLinks(esc("旧站 http://example.com/docs/ 别用"), (html) => html, true);
+  assert.match(verbatim, />http:\/\/example\.com\/docs\/<\/a>/);
+});

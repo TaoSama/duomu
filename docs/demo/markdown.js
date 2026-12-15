@@ -25,10 +25,10 @@
   }
 
   // A bare link: ASCII URL characters up to whitespace, tags or non-ASCII text
-  // and punctuation, shown whole without its scheme ([name](url) is better
-  // still: the name shows).
+  // and punctuation, shown whole with its scheme so http and https stay
+  // distinguishable ([name](url) is better still: the name shows).
   const URL_RE = /(?<![A-Za-z0-9_\/])https?:\/\/[^\x00-\x20<>\x7f-\uffff]+/g;
-  const urlLabel = (u) => u.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const urlLabel = (u) => u.replace(/\/$/, "");
   function replaceBareURLs(text, render) {
     return text.replace(URL_RE, (m) => {
       const raw = unesc(m);
@@ -49,10 +49,10 @@
       return render(u) + esc(tail + rest);
     });
   }
-  function replaceBareLinks(text, keep, keepScheme = false, reference) {
+  function replaceBareLinks(text, keep, verbatim = false, reference) {
     return replaceBareURLs(text, (url) => {
       const eu = esc(url);
-      return keep(reference?.(url) || `<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}">${esc(keepScheme ? url : urlLabel(url))}</a>`);
+      return keep(reference?.(url) || `<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}">${esc(verbatim ? url : urlLabel(url))}</a>`);
     });
   }
 
