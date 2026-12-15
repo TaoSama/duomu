@@ -227,7 +227,28 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		out := []map[string]any{}
 		if method == "workspace.list" && !hide {
 			for id, label := range f.ws {
-				out = append(out, map[string]any{"workspace_id": id, "label": label})
+				paneCount := 0
+				status := "unknown"
+				focused := false
+				for _, p := range f.panes {
+					if p.ws != id {
+						continue
+					}
+					paneCount++
+					if p.focused {
+						focused = true
+					}
+					if p.status != "" && status == "unknown" {
+						status = p.status
+					}
+				}
+				out = append(out, map[string]any{
+					"workspace_id": id,
+					"label":        label,
+					"pane_count":   paneCount,
+					"agent_status": status,
+					"focused":      focused,
+				})
 			}
 		}
 		if method != "workspace.list" && !hide {

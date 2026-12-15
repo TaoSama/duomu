@@ -56,9 +56,10 @@ type Worker struct {
 	Note       string     `json:"note,omitempty"`
 	LastReport string     `json:"last_report,omitempty"`
 	ReportAt   time.Time  `json:"report_at,omitempty"`
-	Ended      bool       `json:"ended,omitempty"`
-	EndedAt    time.Time  `json:"ended_at,omitzero"`
-	launching  bool       // the launch has yet to publish or clean up its pane
+	Ended                  bool       `json:"ended,omitempty"`
+	EndedAt                time.Time  `json:"ended_at,omitzero"`
+	OrphanWorkspaceCleanup bool       `json:"orphan_workspace_cleanup,omitempty"` // retryable workspace.create failure may have left a workspace named w.Name
+	launching              bool       // the launch has yet to publish or clean up its pane
 	stopping   bool       // pause scheduling until a stop request returns
 	Stopped    bool       `json:"stopped,omitempty"`    // explicitly stopped by the user or Router
 	Hibernated bool       `json:"hibernated,omitempty"` // ended losslessly by idle worker GC; resumable via --resume

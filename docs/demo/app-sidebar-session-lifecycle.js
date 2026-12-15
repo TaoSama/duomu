@@ -193,7 +193,7 @@ collieApp.register(function* (shared) {
     const histKeys = new Set(histRows.map((r) => r.key).filter(Boolean));
     const paneRows = [
       ...shared.state.agents.filter((a) => !(0, shared.isLocalRouter)(a) || a.status === "blocked").map((a) => pane(a, false)),
-      ...shared.state.shells.map((a) => pane(a, true)),
+      ...shared.state.shells.filter((a) => !a.worker_shell).map((a) => pane(a, true)),
     ];
     // A pane herdr just started can still show up as a live external session
     // inside the scan window, producing two rows for one session. Pane rows
