@@ -52,5 +52,5 @@ Collie 和做梦都跑在 `router_machine` 上，workspace ID 带 `@电脑` 后�
 
 ## 主对话附件
 
-- 主对话和话题输入框的附件传到 Router 当前所在的电脑（`sup.router.machine`），Router 直接读；不要再跟「派到」的电脑走，Router 在别的电脑时会读不到。
-- Router 用 `spawn` / `send` 把 `uploads/<日期>/` 下的路径交给别的电脑上的 worker 时，hub 先把文件复制到那台电脑的 uploads，再把路径换成那边的（`internal/collie/super_attachments.go`）。同一台电脑不复制；复制失败保留原路径。
+- 主对话、话题、收件箱「发给 Collie」和分享到主对话的附件都传到 Router 当前所在的电脑（`sup.router.machine`），Router 直接读；不要再跟「派到」的电脑走，Router 在别的电脑时会读不到。
+- Router 用 `spawn` / `send` 把 `uploads/<日期>/` 下的路径交给别的电脑上的 worker 时，hub 先把文件复制到那台电脑的 uploads，再把路径换成那边的（`internal/collie/super_attachments.go`）。只复制对方 uploads 目录里的文件（`/api/file?uploads=1`），超过 25 MB 不复制；同一台电脑不复制；复制失败保留原路径。

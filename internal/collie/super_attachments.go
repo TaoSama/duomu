@@ -19,7 +19,8 @@ import (
 // on, so it reads them directly. When it hands their paths to a worker on
 // another computer, the hub copies them there and rewrites the paths.
 
-const workerUploadCopyTimeout = 60 * time.Second
+// Below the CLI's 30s request timeout, so a slow copy keeps the original path.
+const workerUploadCopyTimeout = 15 * time.Second
 
 // uploadPathRe matches a file newUpload made: <any>/uploads/<day>/<token>-<name>.
 var uploadPathRe = regexp.MustCompile(`/[^\s"'<>()\[\]` + "`" + `]*?/uploads/[0-9]{8}/[0-9a-f]{6}-[\p{L}\p{N}._-]*[\p{L}\p{N}_]`)
@@ -41,6 +42,10 @@ func (s *Server) localizeUploads(ctx context.Context, machine, text string) stri
 	copied := map[string]string{}
 	for _, p := range paths {
 		if _, done := copied[p]; done {
+			continue
+		}
+		if filepath.Clean(p) != p {
+			copied[p] = p
 			continue
 		}
 		to, err := s.copyUpload(ctx, src, machine, p)
@@ -72,7 +77,7 @@ func (s *Server) copyUpload(ctx context.Context, src, dst, p string) (string, er
 		if err != nil {
 			return "", err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://node/api/file?download=1&path="+url.QueryEscape(p), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://node/api/file?download=1&uploads=1&path="+url.QueryEscape(p), nil)
 		if err != nil {
 			return "", err
 		}
@@ -87,16 +92,20 @@ func (s *Server) copyUpload(ctx context.Context, src, dst, p string) (string, er
 		body = resp.Body
 	}
 	defer body.Close()
-	in := io.LimitReader(body, maxUpload)
+	// One byte over the limit makes a too-big file fail instead of arriving cut.
+	in := io.LimitReader(body, maxUpload+1)
 	name := filepath.Base(p)
 	if dst == "" {
 		f, err := newUpload(name)
 		if err != nil {
 			return "", err
 		}
-		_, err = io.Copy(f, in)
+		n, err := io.Copy(f, in)
 		if cerr := f.Close(); err == nil {
 			err = cerr
+		}
+		if err == nil && n > maxUpload {
+			err = fmt.Errorf("larger than %d bytes", maxUpload)
 		}
 		if err != nil {
 			os.Remove(f.Name())

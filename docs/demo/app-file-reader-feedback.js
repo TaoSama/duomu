@@ -134,14 +134,14 @@ collieApp.register(function* (shared) {
   }
   const mainChatTarget = () => ({
     id: "collie", name: globalThis.CollieI18n?.t("qt.mainChatName") ?? "和 Collie 对话", sub: globalThis.CollieI18n?.t("qt.mainChatSub") ?? "Collie 主聊天", hash: "#/collie",
-    form: (0, shared.$)("#super-composer"), scope: "", node: (0, shared.targetNow)().machine || "",
+    form: (0, shared.$)("#super-composer"), scope: "", node: shared.sup?.router?.machine || "",
   });
   function describeFeedback(id) {
     if (id === "collie") return mainChatTarget();
     const key = id.slice(id.indexOf(":") + 1);
     if (id.startsWith("run:")) {
       const run = shared.runs.threads.get(key);
-      if (run) return { id, name: globalThis.CollieI18n?.t("qt.thisRun") ?? "这串回复", sub: globalThis.CollieI18n?.t("qt.mainChatName") ?? "和 Collie 对话", hash: "#/collie", form: (0, shared.$)("#run-composer"), scope: key, node: (0, shared.targetNow)().machine || "" };
+      if (run) return { id, name: globalThis.CollieI18n?.t("qt.thisRun") ?? "这串回复", sub: globalThis.CollieI18n?.t("qt.mainChatName") ?? "和 Collie 对话", hash: "#/collie", form: (0, shared.$)("#run-composer"), scope: key, node: shared.sup?.router?.machine || "" };
     }
     if (id.startsWith("p:")) {
       const agent = (0, shared.find)(key);

@@ -304,7 +304,7 @@ collieApp.register(function* (shared) {
   }
   function selectInboxFiles() {
     const forCollie = inboxMode === "collie";
-    const machine = forCollie ? (0, shared.targetNow)().machine : "";
+    const machine = forCollie ? shared.sup?.router?.machine || "" : "";
     const key = `${inboxCur}:${inboxTopicContext}:${forCollie ? "collie:" + machine : inboxReferenceOnly() ? "reference" : "ext"}`;
     let d = inboxFileDrafts.get(key);
     if (!d) {

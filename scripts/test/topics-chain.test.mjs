@@ -116,7 +116,7 @@ test("sendSuper preserves topic from draft.reply.topic even for historical entri
   });
   vm.runInContext(readWeb("app-main-chat-composer.js"), ctx);
 
-  await exportsObj.sendSuper("继续", { entry: "e2", who: "你", text: "选A" }, "继续", undefined, null, { pick: true });
+  await exportsObj.sendSuper("继续", { entry: "e2", who: "你", text: "选A" }, "继续", null, { pick: true });
   assert.equal(pendingSays[0].topic, "开关方案", "optimistic entry inherits topic through re.entry chain");
 
   // Historical entry e0 is NOT in chatEntries(); re.topic from Topic Reader keeps optimistic bubble visible,

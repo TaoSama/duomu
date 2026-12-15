@@ -214,3 +214,18 @@ test("draft projection carries the reminder source into the renderer", () => {
   const opts = module.next().value.inboxDetailOpts();
   assert.equal(opts.draft.source, "reminder");
 });
+
+test("files for Collie from the inbox go to the Router's computer", () => {
+  const ctx = {
+    inboxMode: "collie", inboxCur: "c1", inboxTopicContext: "", inboxDetail: null,
+    sup: { router: { machine: "router-box" } }, targetNow: () => ({ machine: "worker-box" }), hubOf: () => null,
+  };
+  const { selectInboxFiles } = vm.runInNewContext(`const inboxFileDrafts = new Map();
+${slice("  function inboxReferenceOnly()", "  function selectInboxFiles()")}
+${slice("  function selectInboxFiles()", "    return d;\n  }")}    return d;
+  }
+({ selectInboxFiles })`, ctx);
+  assert.equal(selectInboxFiles().machine, "router-box");
+  ctx.inboxMode = "reply";
+  assert.equal(selectInboxFiles().machine, "");
+});

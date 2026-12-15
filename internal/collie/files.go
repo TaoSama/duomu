@@ -108,6 +108,13 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	as := q.Get("as")
 	download := q.Get("download") == "1"
 	p := s.expand(rawPath)
+	// uploads=1: only a file in this computer's uploads, for copying attachments.
+	if q.Get("uploads") == "1" {
+		if _, ok := hubUploadPath(p); !ok {
+			writeJSON(w, 404, map[string]any{"error": "找不到这个文件"})
+			return
+		}
+	}
 	if !download && as == "html" && (!isHTMLPath(rawPath) || !isHTMLPath(p)) {
 		writeJSON(w, 400, map[string]any{"error": "仅支持直接打开 .html 或 .htm 文件"})
 		return
