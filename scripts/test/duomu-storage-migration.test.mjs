@@ -79,7 +79,7 @@ test("app-core migrates legacy collie.* localStorage & sessionStorage keys idemp
 });
 
 test("service worker uses duomu-shell- prefix and cleans up legacy collie-shell-* caches on activate", async () => {
-  const swSrc = readFileSync(new URL("../../web/sw.js", import.meta.url), "utf8");
+  const swSrc = readFileSync(new URL("../../web/sw.js", import.meta.url), "utf8").replace("__BUILD__", "new123");
   const listeners = new Map();
   const deleted = [];
   const existing = ["duomu-shell-new123", "duomu-shell-old999", "collie-shell-v1", "collie-shell-abc", "unrelated-cache"];
@@ -101,6 +101,7 @@ test("service worker uses duomu-shell- prefix and cleans up legacy collie-shell-
     self: selfObj,
     caches: cachesObj,
     URL,
+    importScripts() {},
     fetch: async () => ({ ok: true, clone: () => ({}) }),
   });
 

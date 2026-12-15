@@ -51,9 +51,9 @@ func TestCLICommandDispatch(t *testing.T) {
 		{"unknown", []string{"alias"}, 2, `unknown command "alias"`, false},
 		{"unknown help", []string{"alias", "--help"}, 2, `unknown command "alias"`, false},
 		{"unknown after hub flag", []string{"--addr", "invalid-address", "alias"}, 2, `unknown command "alias"`, false},
-		{"long help", []string{"--help"}, 0, "usage: collie", false},
-		{"short help", []string{"-h"}, 0, "usage: collie", false},
-		{"serve help", []string{"serve", "--help"}, 0, "usage: collie", false},
+		{"long help", []string{"--help"}, 0, "usage: duomu", false},
+		{"short help", []string{"-h"}, 0, "usage: duomu", false},
+		{"serve help", []string{"serve", "--help"}, 0, "usage: duomu", false},
 		{"license", []string{"license"}, 0, "Copyright (c) 2026 lihuanyu0w0\nCopyright (c) 2026 TaoSama", false},
 		{"no args reaches hub startup", nil, 1, "listen tcp: address invalid-address", true},
 	} {

@@ -109,15 +109,18 @@ class ReplyLengthTests(unittest.TestCase):
 
     def test_footer_budget_3985_3986_4000_passes_real_validation(self):
         suffix = "\n\n" + fixtures.FOOTER
-        for size in (3985, 3986, 4000):
+        budget = 4000 - len(suffix)
+        for size in (budget, budget + 1, 4000):
             with self.subTest(size=size):
                 sent = self.send("字" * size, "req-doc-%d" % size)
-                self.assertEqual(sent, "字" * (4000 - len(suffix)) + suffix)
+                self.assertEqual(sent, "字" * budget + suffix)
                 self.assertEqual(len(sent), 4000)
 
     def test_truncation_removes_trailing_whitespace_before_footer(self):
-        sent = self.send("字" * 3984 + "\n尾", "req-doc-whitespace")
-        self.assertEqual(sent, "字" * 3984 + "\n\n" + fixtures.FOOTER)
+        suffix = "\n\n" + fixtures.FOOTER
+        budget = 4000 - len(suffix)
+        sent = self.send("字" * (budget - 1) + "\n尾", "req-doc-whitespace")
+        self.assertEqual(sent, "字" * (budget - 1) + suffix)
 
 
 if __name__ == "__main__":
