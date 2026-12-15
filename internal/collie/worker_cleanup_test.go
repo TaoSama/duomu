@@ -6,9 +6,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -504,5 +508,85 @@ func TestStopWorkerDuringTurnSettleOnlyKeepsObservedBackground(t *testing.T) {
 				t.Fatalf("stop = %v, stopped = %v, want kept %v", err, w.Stopped, tc.keep)
 			}
 		})
+	}
+}
+
+// A settled worker whose footer still counts a shell closes once no process
+// runs under the agent; a live child keeps the pane.
+func TestStopWorkerChecksShellFooterAgainstProcesses(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cmd     string
+		keepJob bool
+	}{
+		{name: "footer left after the shell exited", cmd: "exec sleep 30"},
+		{name: "shell still running", cmd: "sleep 30 & wait", keepJob: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := exec.Command("sh", "-c", tc.cmd)
+			agent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := agent.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				syscall.Kill(-agent.Process.Pid, syscall.SIGKILL)
+				agent.Wait()
+			})
+			// Let sh start its child before the stop reads the process table.
+			time.Sleep(200 * time.Millisecond)
+
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			w := &Worker{Name: "job", Kind: "claude", Thread: mainThread, Status: "done",
+				WorkspaceID: "w-job", Session: "original-session"}
+			jobPane := f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+			p := f.panes[jobPane]
+			p.status = "done"
+			p.screen = "────\n❯\n────\n⏵⏵ bypass permissions on · 1 shell"
+			p.shellPID, p.foregroundPID, p.fgGroup, p.foregroundName = 1, agent.Process.Pid, agent.Process.Pid, "claude"
+			w.PaneID = jobPane
+			sp.st.Workers[w.Name] = w
+
+			err := sp.s.stopWorker(t.Context(), w.Name)
+			if (err != nil) != tc.keepJob || (f.panes[jobPane] != nil) != tc.keepJob {
+				t.Fatalf("stop: %v, pane kept %v, want kept %v", err, f.panes[jobPane] != nil, tc.keepJob)
+			}
+		})
+	}
+}
+
+func TestShellOnlyFooter(t *testing.T) {
+	for footer, want := range map[string]bool{
+		"⏵⏵ bypass permissions on · 1 shell":                 true,
+		"Opus 4.6 · 2 shells · esc to interrupt":             true,
+		"⏵⏵ bypass permissions on · 1 background task":       false,
+		"⏵⏵ bypass permissions on · 1 shell · 1 local agent": false,
+		"": false,
+	} {
+		if got := shellOnlyFooter(footer); got != want {
+			t.Errorf("shellOnlyFooter(%q) = %v, want %v", footer, got, want)
+		}
+	}
+}
+
+// The hub asks a node to count the agent's children for a remote worker.
+func TestNodeChildProcessesCountsDescendants(t *testing.T) {
+	agent := exec.Command("sh", "-c", "sleep 30 & wait")
+	agent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		syscall.Kill(-agent.Process.Pid, syscall.SIGKILL)
+		agent.Wait()
+	})
+	time.Sleep(200 * time.Millisecond)
+	s := &Server{}
+	req := httptest.NewRequest(http.MethodGet, nodeChildProcsPath+"?pid="+strconv.Itoa(agent.Process.Pid), nil)
+	got := httptest.NewRecorder()
+	s.NodeRoutes().ServeHTTP(got, req)
+	var body struct{ Count int }
+	if err := json.Unmarshal(got.Body.Bytes(), &body); got.Code != http.StatusOK || err != nil || body.Count != 1 {
+		t.Fatalf("status %d body %s: want one child", got.Code, got.Body.String())
 	}
 }

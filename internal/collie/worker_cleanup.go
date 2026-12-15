@@ -79,7 +79,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 	kind := kinds[w.Kind]
 	status := agent.AgentStatus
 	plain := plainClaudeEffort(screen)
-	background := backgroundFooter(plain)
+	background := s.workerBackgroundLeft(ctx, pane, backgroundFooter(plain), status)
 	switch {
 	case workerHasDraft(screen, kind, status):
 		return session, workerPaneInUse(pane, "存在未发送草稿")
@@ -175,7 +175,7 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 		}
 	}
 	plain = plainClaudeEffort(screen)
-	background = backgroundFooter(plain)
+	background = s.workerBackgroundLeft(ctx, pane, backgroundFooter(plain), agent.AgentStatus)
 	settled := agent.AgentStatus == "idle" || agent.AgentStatus == "done"
 	waiting := status == "blocked" && agent.AgentStatus == "blocked"
 	switch {
