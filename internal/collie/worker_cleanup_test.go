@@ -561,6 +561,7 @@ func TestShellOnlyFooter(t *testing.T) {
 		"Opus 4.6 · 2 shells · esc to interrupt":             true,
 		"⏵⏵ bypass permissions on · 1 background task":       false,
 		"⏵⏵ bypass permissions on · 1 shell · 1 local agent": false,
+		"Opus 4.6 · 1 shell · 1 background shell":            true,
 		"": false,
 	} {
 		if got := shellOnlyFooter(footer); got != want {
@@ -588,5 +589,78 @@ func TestNodeChildProcessesCountsDescendants(t *testing.T) {
 	var body struct{ Count int }
 	if err := json.Unmarshal(got.Body.Bytes(), &body); got.Code != http.StatusOK || err != nil || body.Count != 1 {
 		t.Fatalf("status %d body %s: want one child", got.Code, got.Body.String())
+	}
+}
+
+// startChildless runs a process with no children to stand for a settled agent.
+func startChildless(t *testing.T) int {
+	t.Helper()
+	agent := exec.Command("sleep", "30")
+	agent.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		syscall.Kill(-agent.Process.Pid, syscall.SIGKILL)
+		agent.Wait()
+	})
+	return agent.Process.Pid
+}
+
+// The real lifecycle: a finished turn whose footer still counts a dead shell
+// starts a background wait. The wait does not take that footer for work, it
+// settles, and the worker stops — also when an earlier tick recorded it.
+func TestShellFooterOutlivingItsShellNeitherWaitsNorBlocksStop(t *testing.T) {
+	const footer = "⏵⏵ bypass permissions on · 1 shell"
+	setup := func(t *testing.T) (*Super, *fakeHerdr, *Worker, string) {
+		pid := startChildless(t)
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		w := &Worker{Name: "job", Kind: "claude", Thread: mainThread, Status: "done",
+			WorkspaceID: "w-job", Session: "original-session", CreatedAt: time.Now().Add(-time.Minute)}
+		pane := f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+		p := f.panes[pane]
+		p.status, p.screen, p.detection = "done", "────\n❯\n────\n"+footer, footer
+		p.shellPID, p.foregroundPID, p.fgGroup, p.foregroundName = 1, pid, pid, "claude"
+		w.PaneID = pane
+		sp.st.Workers[w.Name] = w
+		return sp, f, w, pane
+	}
+
+	t.Run("wait settles", func(t *testing.T) {
+		sp, _, w, _ := setup(t)
+		now := time.Now()
+		sp.nowFn = func() time.Time { return now }
+		w.Background = newWorkerBackgroundWait(w, now)
+		if !sp.workerWaiting(t.Context(), w) {
+			t.Fatal("the footer grace ended at once")
+		}
+		if w.Background.Hash != "" {
+			t.Fatalf("a dead shell's footer was recorded as background work: %+v", w.Background)
+		}
+		now = now.Add(backgroundFooterGrace + time.Second)
+		if sp.workerWaiting(t.Context(), w) {
+			t.Fatal("still waiting on a shell that is gone")
+		}
+	})
+
+	t.Run("recorded footer does not block stop", func(t *testing.T) {
+		sp, f, w, pane := setup(t)
+		w.Background = &workerBackgroundWait{Hash: progressHash(footer), Since: time.Now()}
+		if err := sp.s.stopWorker(t.Context(), w.Name); err != nil || f.panes[pane] != nil {
+			t.Fatalf("stop: %v, pane kept %v", err, f.panes[pane] != nil)
+		}
+	})
+}
+
+// A foreground program that left the process table between the two reads has
+// unknown children: the check fails rather than reporting none.
+func TestLocalChildProcsOfAMissingProcessIsUnknown(t *testing.T) {
+	gone := exec.Command("true")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := localChildProcs(t.Context(), gone.Process.Pid); err == nil {
+		t.Fatalf("children of an exited process = %d, want an error", n)
 	}
 }

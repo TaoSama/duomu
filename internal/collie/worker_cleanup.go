@@ -79,13 +79,14 @@ func (s *Server) stopWorkerSessionGuarded(ctx context.Context, w Worker, stillCu
 	kind := kinds[w.Kind]
 	status := agent.AgentStatus
 	plain := plainClaudeEffort(screen)
-	background := s.workerBackgroundLeft(ctx, pane, backgroundFooter(plain), status)
+	footer := backgroundFooter(plain)
+	background := s.workerBackgroundLeft(ctx, pane, footer, status)
 	switch {
 	case workerHasDraft(screen, kind, status):
 		return session, workerPaneInUse(pane, "存在未发送草稿")
 	case background != "":
 		return session, workerPaneInUse(pane, background)
-	case w.Background != nil && w.Background.Hash != "":
+	case footer == "" && w.Background != nil && w.Background.Hash != "":
 		// Only a footer seen earlier counts: every finished turn parks a short
 		// settle wait before any footer is observed.
 		return session, workerPaneInUse(pane, "存在后台任务")

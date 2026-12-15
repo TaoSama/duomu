@@ -15,8 +15,9 @@ import (
 // nodeChildProcsPath lists the live descendants of a process on a node.
 const nodeChildProcsPath = "/api/node/child-processes"
 
-// footerShells is a footer's count of shells an agent started.
-var footerShells = regexp.MustCompile(`(?i)·\s*[1-9]\d*\s+(?:background\s+)?shells?(?:\(s\))?(?:\s*·|$)`)
+// footerShells is a footer's count of shells an agent started. It leaves
+// the next "·" alone so a second count on the line is matched too.
+var footerShells = regexp.MustCompile(`(?i)·\s*[1-9]\d*\s+(?:background\s+)?shells?(?:\(s\))?(?:\s|$)`)
 
 // shellOnlyFooter: every line of the footer counts shells and nothing else.
 // Claude can keep "· 1 shell" there after the shell has exited.
@@ -95,6 +96,10 @@ func localChildProcs(ctx context.Context, pid int) (int, error) {
 	ps, err := listProcsContext(ctx)
 	if err != nil {
 		return 0, err
+	}
+	if ps[pid] == nil {
+		// Gone between the two reads, or never seen: its children are unknown.
+		return 0, fmt.Errorf("进程 %d 不在进程表中", pid)
 	}
 	n := 0
 	for _, p := range ps {

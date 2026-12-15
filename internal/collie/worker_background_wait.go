@@ -31,7 +31,9 @@ func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 		// strand the real final reply. The next tick retries the read.
 		return true
 	}
-	footer := backgroundFooter(r.Text)
+	// A wait only follows a finished turn, so the agent is settled: a footer
+	// that still counts a shell nothing runs under is no work to wait for.
+	footer := sp.s.workerBackgroundLeft(ctx, pane, backgroundFooter(r.Text), "idle")
 	now := sp.now()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
