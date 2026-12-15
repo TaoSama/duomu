@@ -188,9 +188,10 @@ func (p *workDirCandidates) toolArgs(name string, args map[string]any, cwd strin
 	if args == nil {
 		return
 	}
+	// A command's directory ranks the same here as in its completion event.
 	for _, key := range []string{"workdir", "cwd", "Cwd"} {
 		if dir, ok := args[key].(string); ok {
-			p.add(workDirWrite, dir)
+			p.command(dir, nil)
 		}
 	}
 	tier := workDirRead

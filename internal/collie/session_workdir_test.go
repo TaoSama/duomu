@@ -297,3 +297,24 @@ func TestSessionWorkDirCodexDefaultDirectoryCommands(t *testing.T) {
 		t.Fatalf("explicit directory: %+v", got)
 	}
 }
+
+// A status check the call names in the session's own directory does not move
+// it out of the worktree it works in, the same as its completion event.
+func TestSessionWorkDirCodexDefaultDirectoryToolCall(t *testing.T) {
+	f := newWorkDirFixture(t)
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	call := func(dir, cmd string) map[string]any {
+		args, _ := json.Marshal(map[string]any{"cmd": cmd, "workdir": dir})
+		return map[string]any{"type": "response_item", "payload": map[string]any{
+			"type": "function_call", "name": "exec_command", "arguments": string(args)}}
+	}
+	writeTranscript(t, path,
+		map[string]any{"type": "session_meta", "payload": map[string]any{"cwd": f.repo}},
+		map[string]any{"type": "turn_context", "payload": map[string]any{"cwd": f.repo}},
+		call(f.wt, "go test ./..."),
+		call(f.repo, "git status"),
+	)
+	if got := f.s.sessionWorkDir(path, "codex"); got.Checkout != f.wt {
+		t.Fatalf("got %+v", got)
+	}
+}
