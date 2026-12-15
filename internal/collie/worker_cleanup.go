@@ -374,9 +374,11 @@ func isWorkerPaneInUse(err error) bool {
 
 // cleanupRetryFailedLaunchPane closes an empty workspace left behind by a
 // retryable transport/timeout launch failure (such as pane.send_text: EOF).
-// Active agent panes with user state are preserved; unreachable machines clear
-// PaneID while keeping WorkspaceID so finishLaunchCleanup retries on reconnect.
-func (sp *Super) cleanupRetryFailedLaunchPane(ctx context.Context, name, kind, resume, pane, ws string, w *Worker, createdAt time.Time) (string, string) {
+// On any error (pane in use or unreachable machine), it preserves PaneID and
+// WorkspaceID so reconnect never falls into closeUnpublishedWorkerPane;
+// transport errors return deferCleanup=true so finishLaunchCleanup retries via
+// the guarded closeFailedLaunchShell check once the machine answers again.
+func (sp *Super) cleanupRetryFailedLaunchPane(ctx context.Context, name, kind, resume, pane, ws string, w *Worker, createdAt time.Time) (string, string, bool) {
 	sp.mu.Lock()
 	cur, sameGen := sp.workerMatchesGenerationLocked(name, w, createdAt)
 	var snap Worker
@@ -387,11 +389,12 @@ func (sp *Super) cleanupRetryFailedLaunchPane(ctx context.Context, name, kind, r
 	}
 	sp.mu.Unlock()
 	if !sameGen {
-		return "", ""
+		return "", "", false
 	}
 	targetPane := cmp.Or(snap.PaneID, joinRootPane(ws))
+	targetWS := cmp.Or(snap.WorkspaceID, ws)
 	if targetPane == "" {
-		return "", ""
+		return "", "", false
 	}
 	var info struct{ Agent Agent }
 	err := sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": targetPane}, &info)
@@ -401,24 +404,18 @@ func (sp *Super) cleanupRetryFailedLaunchPane(ctx context.Context, name, kind, r
 			return sp.workerMatchesGeneration(name, w, createdAt)
 		}); stopErr != nil {
 			log.Printf("preserve agent pane on retry launch failure %s: %v", name, stopErr)
-			if isWorkerPaneInUse(stopErr) {
-				return snap.PaneID, snap.WorkspaceID
-			}
-			return "", ws
+			return targetPane, targetWS, !isWorkerPaneInUse(stopErr)
 		}
-		return "", ""
+		return "", "", false
 	case notFound(err):
 		if closeErr := sp.s.closeFailedLaunchShell(ctx, targetPane, name); closeErr != nil {
 			log.Printf("clean up retry failed launch %s: %v", name, closeErr)
-			if isWorkerPaneInUse(closeErr) {
-				return snap.PaneID, snap.WorkspaceID
-			}
-			return "", ws
+			return targetPane, targetWS, !isWorkerPaneInUse(closeErr)
 		}
-		return "", ""
+		return "", "", false
 	default:
 		log.Printf("defer retry failed launch cleanup %s: %v", name, err)
-		return "", ws
+		return targetPane, targetWS, true
 	}
 }
 

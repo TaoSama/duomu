@@ -20,13 +20,29 @@ func TestStateMarksWorkerShellsAndKeepsUserTerminals(t *testing.T) {
 		PaneID: failedPane, WorkspaceID: "wFail", Cwd: "/tmp/demo-repo",
 	}
 
-	// 2. Failed worker whose workspace.create hit EOF after herdr created it (no recorded IDs).
+	// 2. Pre-upgrade failed worker whose workspace.create hit EOF after herdr created it (no recorded IDs).
 	orphanPane := f.add("wOrphan", "worker-orphan", "", "", "/tmp/demo-repo")
 	f.panes[orphanPane].status = "unknown"
 	sp.st.Workers["worker-orphan"] = &Worker{
 		Name: "worker-orphan", Kind: "agy", Status: "failed", Ended: true,
-		Cwd: "/tmp/demo-repo",
+		Note: "workspace.create: EOF", Cwd: "/tmp/demo-repo",
 	}
+
+	// 2b. Config-failed worker without recorded IDs must NOT hide a user terminal reusing the name.
+	sp.st.Workers["config-failed"] = &Worker{
+		Name: "config-failed", Kind: "agy", Status: "failed", Ended: true,
+		Note: "unknown alias", Cwd: "/tmp/demo-repo",
+	}
+	userAfterConfigFail := f.add("wUserCfg", "config-failed", "", "", "/tmp/demo-repo")
+	f.panes[userAfterConfigFail].status = "unknown"
+
+	// 2c. Worker whose orphan cleanup already completed must NOT hide a later user terminal reusing the name.
+	sp.st.Workers["cleanup-done"] = &Worker{
+		Name: "cleanup-done", Kind: "agy", Status: "failed", Ended: true,
+		Note: "workspace.create: EOF", ShellCleanup: shellCleanupDone, Cwd: "/tmp/demo-repo",
+	}
+	userAfterCleanupDone := f.add("wUserDone", "cleanup-done", "", "", "/tmp/demo-repo")
+	f.panes[userAfterCleanupDone].status = "unknown"
 
 	// 3. Unpublished launch waiting for cleanup (WorkspaceID only).
 	pendingPane := f.add("wPending", "worker-pending", "", "", "/tmp/demo-repo")
@@ -63,12 +79,14 @@ func TestStateMarksWorkerShellsAndKeepsUserTerminals(t *testing.T) {
 	}
 
 	wantWorkerShell := map[string]bool{
-		failedPane:          true,
-		orphanPane:          true,
-		pendingPane:         true,
-		userReusedLabelPane: false,
-		userShellPane:       false,
-		routerShellPane:     false,
+		failedPane:           true,
+		orphanPane:           true,
+		userAfterConfigFail:  false,
+		userAfterCleanupDone: false,
+		pendingPane:          true,
+		userReusedLabelPane:  false,
+		userShellPane:        false,
+		routerShellPane:      false,
 	}
 	for paneID, want := range wantWorkerShell {
 		sh, ok := byPane[paneID]
@@ -187,10 +205,11 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 
 		sp.mu.Lock()
 		pending := w.launchCleanupPending()
-		paneID, wsID := w.PaneID, w.WorkspaceID
+		paneID, wsID, cleanupState := w.PaneID, w.WorkspaceID, w.ShellCleanup
 		sp.mu.Unlock()
-		if !pending || paneID != "" || wsID == "" {
-			t.Fatalf("expected deferred cleanup pending: pending=%v pane=%q ws=%q", pending, paneID, wsID)
+		if !pending || paneID == "" || wsID == "" || cleanupState != shellCleanupPending {
+			t.Fatalf("expected deferred cleanup keeping PaneID and WorkspaceID: pending=%v pane=%q ws=%q cleanup=%q",
+				pending, paneID, wsID, cleanupState)
 		}
 
 		// Reconnect: state() still marks the residual shell as a worker shell before cleanup runs.
@@ -200,13 +219,106 @@ func TestSpawnRetryFailureCleansUpEmptyShell(t *testing.T) {
 			t.Fatalf("expected residual shell tagged WorkerShell while pending: %+v", st.Shells)
 		}
 
-		// Reconnect tick cleans up the deferred workspace.
+		// Reconnect tick cleans up the deferred empty workspace through closeFailedLaunchShell.
 		sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
 		sp.mu.Lock()
-		stillPending, finalWS := w.launchCleanupPending(), w.WorkspaceID
+		stillPending, finalPane, finalWS, finalCleanup := w.launchCleanupPending(), w.PaneID, w.WorkspaceID, w.ShellCleanup
 		sp.mu.Unlock()
-		if stillPending || finalWS != "" || len(f.panes) != 0 {
-			t.Fatalf("expected deferred workspace closed on reconnect: pending=%v ws=%q panes=%v", stillPending, finalWS, f.panes)
+		if stillPending || finalPane != "" || finalWS != "" || finalCleanup != shellCleanupDone || len(f.panes) != 0 {
+			t.Fatalf("expected deferred workspace closed on reconnect: pending=%v pane=%q ws=%q cleanup=%q panes=%v",
+				stillPending, finalPane, finalWS, finalCleanup, f.panes)
+		}
+	})
+
+	t.Run("deferred retry failure keeps busy pane on reconnect", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		alias, ok := parseLauncher("agy-test", "agy")
+		if !ok {
+			t.Fatal("parseLauncher failed")
+		}
+		sp.s.aliases.put("", aliasReport{Aliases: []LauncherAlias{alias}}, nil)
+		var disconnected atomic.Bool
+		f.onCreate = func(p *fakePane) {
+			p.status = "unknown"
+			p.screen = "➜  demo-repo git:(main) ✗"
+			p.shellPID = 100
+			p.foregroundPID = 100
+		}
+		baseDial := sp.s.herdr.local.conn.dial
+		sp.s.herdr.local.conn.dial = interceptHerdrDial(baseDial, func(method string, _ map[string]any) error {
+			if method == "pane.send_text" {
+				disconnected.Store(true)
+				return io.EOF
+			}
+			if disconnected.Load() && (method == "agent.get" || method == "pane.read") {
+				return io.EOF
+			}
+			return nil
+		})
+
+		aliasName := alias.Name
+		w, started, err := sp.Spawn(SpawnSpec{
+			Name:  "retry-defer-busy",
+			Kind:  "agy",
+			Cwd:   sp.s.home,
+			Task:  "short task",
+			Alias: &aliasName,
+		})
+		if err != nil {
+			t.Fatalf("Spawn: %v", err)
+		}
+		select {
+		case err := <-started:
+			if err == nil {
+				t.Fatal("expected retry launch error")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("spawn did not settle")
+		}
+
+		// Simulate a person or command using the pane by the time the machine reconnects.
+		sp.mu.Lock()
+		createdPaneID := w.PaneID
+		sp.mu.Unlock()
+		if createdPaneID == "" {
+			t.Fatal("expected PaneID preserved while deferred")
+		}
+		disconnected.Store(false)
+		f.mu.Lock()
+		f.panes[createdPaneID].foregroundPID = 200
+		f.mu.Unlock()
+
+		sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+		sp.mu.Lock()
+		stillPending, keptPane, keptWS, finalCleanup := w.launchCleanupPending(), w.PaneID, w.WorkspaceID, w.ShellCleanup
+		sp.mu.Unlock()
+		if f.count("pane.close") != 0 || f.panes[createdPaneID] == nil {
+			t.Fatalf("busy pane must be preserved on reconnect: closes=%d panes=%v", f.count("pane.close"), f.panes)
+		}
+		if stillPending || keptPane == "" || keptWS == "" || finalCleanup != shellCleanupDone {
+			t.Fatalf("expected busy pane IDs kept and cleanup finalized: pending=%v pane=%q ws=%q cleanup=%q",
+				stillPending, keptPane, keptWS, finalCleanup)
+		}
+	})
+
+	t.Run("deferred retry failure keeps pane when agent started during network jitter", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		pID := f.add("wJitter", "retry-jitter-agent", "agy", "retry-jitter-agent", sp.s.home)
+		f.panes[pID].status = "idle"
+		f.panes[pID].shellPID = 100
+		f.panes[pID].foregroundPID = 200
+		w := &Worker{
+			Name: "retry-jitter-agent", Kind: "agy", Status: "failed", Ended: true,
+			PaneID: pID, WorkspaceID: "wJitter", ShellCleanup: shellCleanupPending, CreatedAt: time.Now(),
+		}
+		sp.st.Workers[w.Name] = w
+
+		sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+		if f.count("pane.close") != 0 || f.panes[pID] == nil || w.PaneID != pID || w.WorkspaceID != "wJitter" || w.ShellCleanup != shellCleanupDone {
+			t.Fatalf("live agent pane must be kept on reconnect: closes=%d pane=%v w=%+v",
+				f.count("pane.close"), f.panes[pID] != nil, w)
 		}
 	})
 }
@@ -259,10 +371,10 @@ func TestSpawnWorkspaceCreateEOFCleansUpOrphanOnReconnect(t *testing.T) {
 		sp.s.herdr.local.conn.dial = baseDial
 
 		sp.mu.Lock()
-		gotPending, gotOrphan, gotPane, gotWS := w.launchCleanupPending(), w.OrphanWorkspaceCleanup, w.PaneID, w.WorkspaceID
+		gotPending, gotCleanup, gotPane, gotWS := w.launchCleanupPending(), w.ShellCleanup, w.PaneID, w.WorkspaceID
 		sp.mu.Unlock()
-		if !gotPending || !gotOrphan || gotPane != "" || gotWS != "" {
-			t.Fatalf("worker = pending:%v orphan:%v pane:%q ws:%q", gotPending, gotOrphan, gotPane, gotWS)
+		if !gotPending || gotCleanup != shellCleanupPending || gotPane != "" || gotWS != "" {
+			t.Fatalf("worker = pending:%v cleanup:%q pane:%q ws:%q", gotPending, gotCleanup, gotPane, gotWS)
 		}
 
 		// Before reconnect cleanup runs, state() already hides the orphan via WorkerShell.
@@ -278,10 +390,10 @@ func TestSpawnWorkspaceCreateEOFCleansUpOrphanOnReconnect(t *testing.T) {
 		// Reconnect cleanup closes the orphan workspace and leaves the user terminal alone.
 		sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
 		sp.mu.Lock()
-		stillPending, stillOrphan := w.launchCleanupPending(), w.OrphanWorkspaceCleanup
+		stillPending, finalCleanup := w.launchCleanupPending(), w.ShellCleanup
 		sp.mu.Unlock()
-		if stillPending || stillOrphan {
-			t.Fatalf("cleanup flag not cleared: pending=%v orphan=%v", stillPending, stillOrphan)
+		if stillPending || finalCleanup != shellCleanupDone {
+			t.Fatalf("cleanup state not finalized: pending=%v cleanup=%q", stillPending, finalCleanup)
 		}
 		if f.panes["wOrphan:p1"] != nil || f.panes[userPane] == nil {
 			t.Fatalf("expected wOrphan closed and userPane kept: panes=%v", f.panes)
@@ -298,14 +410,14 @@ func TestSpawnWorkspaceCreateEOFCleansUpOrphanOnReconnect(t *testing.T) {
 		f.panes[pID].foregroundPID = 201
 		w := &Worker{
 			Name: "worker-busy", Kind: "claude", Status: "failed", Ended: true,
-			OrphanWorkspaceCleanup: true, CreatedAt: time.Now(),
+			ShellCleanup: shellCleanupPending, CreatedAt: time.Now(),
 		}
 		sp.st.Workers[w.Name] = w
 
 		sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
-		if f.panes[pID] == nil || f.count("pane.close") != 0 || w.OrphanWorkspaceCleanup {
-			t.Fatalf("busy orphan workspace must be kept and flag cleared: pane=%v closes=%d orphan=%v",
-				f.panes[pID] != nil, f.count("pane.close"), w.OrphanWorkspaceCleanup)
+		if f.panes[pID] == nil || f.count("pane.close") != 0 || w.ShellCleanup != shellCleanupDone {
+			t.Fatalf("busy orphan workspace must be kept and cleanup finalized: pane=%v closes=%d cleanup=%q",
+				f.panes[pID] != nil, f.count("pane.close"), w.ShellCleanup)
 		}
 	})
 
@@ -314,13 +426,33 @@ func TestSpawnWorkspaceCreateEOFCleansUpOrphanOnReconnect(t *testing.T) {
 		sp := newRouterTestSuper(t, f)
 		w := &Worker{
 			Name: "worker-no-ws", Kind: "claude", Status: "failed", Ended: true,
-			OrphanWorkspaceCleanup: true, CreatedAt: time.Now(),
+			ShellCleanup: shellCleanupPending, CreatedAt: time.Now(),
 		}
 		sp.st.Workers[w.Name] = w
 
 		sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
-		if w.OrphanWorkspaceCleanup || w.launchCleanupPending() {
-			t.Fatalf("expected flag cleared when no matching workspace exists: %+v", w)
+		if w.ShellCleanup != shellCleanupDone || w.launchCleanupPending() {
+			t.Fatalf("expected cleanup finalized when no matching workspace exists: %+v", w)
+		}
+	})
+
+	t.Run("stop clears pending orphan cleanup so name is not locked on offline node", func(t *testing.T) {
+		f := newFakeHerdr(t)
+		sp := newRouterTestSuper(t, f)
+		w := &Worker{
+			Name: "worker-offline-orphan", Kind: "claude", Machine: "offline-box",
+			Status: "failed", Ended: true, Thread: mainThread,
+			ShellCleanup: shellCleanupPending, CreatedAt: time.Now(),
+		}
+		sp.st.Workers[w.Name] = w
+		if !w.launchCleanupPending() {
+			t.Fatal("expected launchCleanupPending before stop")
+		}
+		if err := sp.s.stopWorker(context.Background(), w.Name); err != nil {
+			t.Fatalf("stopWorker failed: %v", err)
+		}
+		if !w.Stopped || w.ShellCleanup != shellCleanupDone || w.launchCleanupPending() {
+			t.Fatalf("expected stop to unlock pending orphan cleanup: %+v", w)
 		}
 	})
 }

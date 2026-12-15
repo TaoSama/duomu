@@ -580,7 +580,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			go sp.s.raiseWorkerPaneOOMScoreAdj(context.Background(), pane, name)
 		}
 		var failure *workerLaunchError
-		orphanCleanup := false
+		var shellCleanup string
 		announce := true
 		if err != nil && !blocked {
 			taken := nameTaken(err)
@@ -625,9 +625,15 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				failure = classifyLaunch(err, pane, tail)
 				if announce && failure.Category == "retry" {
 					if ws != "" {
-						pane, ws = sp.cleanupRetryFailedLaunchPane(cleanupCtx, name, kind, resume, pane, ws, w, createdAt)
+						var deferCleanup bool
+						pane, ws, deferCleanup = sp.cleanupRetryFailedLaunchPane(cleanupCtx, name, kind, resume, pane, ws, w, createdAt)
+						if deferCleanup {
+							shellCleanup = shellCleanupPending
+						} else {
+							shellCleanup = shellCleanupDone
+						}
 					} else if attemptedCreate && pane == "" {
-						orphanCleanup = true
+						shellCleanup = shellCleanupPending
 					}
 				}
 				cancel()
@@ -678,7 +684,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		w.launching = false
 		w.PaneID, w.WorkspaceID = pane, ws
 		if failure != nil {
-			w.OrphanWorkspaceCleanup = orphanCleanup
+			w.ShellCleanup = shellCleanup
 			msg := sp.recordLaunchFailureLocked(w, failure, announce)
 			if initial != nil {
 				sp.failReceiptsLocked([]*Trigger{initial}, failure.Title, pane)

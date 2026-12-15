@@ -323,16 +323,21 @@ func isWorkerShellLocked(sh AgentView, workers map[string]*Worker, byPane, byWS 
 		return false
 	}
 	w := workers[sh.WorkspaceLabel]
-	if w == nil || w.Machine != sh.Machine {
+	if w == nil || w.Machine != sh.Machine || w.PaneID != "" || w.WorkspaceID != "" || w.Stopped {
 		return false
 	}
 	// A workspace created remotely right before a transport failure (or still
 	// launching before workspace.create returns) has no recorded pane/workspace ID
-	// yet, so match it by worker name + machine. Explicitly stopped workers
-	// already closed their workspace, so never hide a later user-opened terminal
-	// that happens to reuse the same label.
-	return w.PaneID == "" && w.WorkspaceID == "" && !w.Stopped &&
-		(w.launching || w.Status == "failed" || w.Status == "starting" || w.Status == "unknown")
+	// yet, so match it by worker name + machine.
+	if w.launching || w.ShellCleanup == shellCleanupPending {
+		return true
+	}
+	// Pre-upgrade records that failed during workspace.create before
+	// ShellCleanup existed have no pane/workspace ID; narrow the fallback to
+	// workspace.create errors in the same cwd so unrelated user terminals
+	// reusing a failed worker's name (such as a config failure) stay visible.
+	return w.ShellCleanup == "" && w.Status == "failed" && strings.Contains(w.Note, "workspace.create:") &&
+		(w.Cwd == "" || sh.Cwd == "" || w.Cwd == sh.Cwd)
 }
 
 func (s *Server) getState(w http.ResponseWriter, r *http.Request) {

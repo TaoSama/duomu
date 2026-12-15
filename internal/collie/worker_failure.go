@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -225,11 +226,21 @@ func (sp *Super) findAbandonedLaunchPanes(ctx context.Context, settled map[strin
 	return unconfirmed
 }
 
-// An unpublished launch keeps its workspace ID until its root pane is closed,
-// or marks OrphanWorkspaceCleanup when workspace.create itself hit a transport
-// error and may have left an unrecorded workspace labelled w.Name remotely.
+const (
+	shellCleanupPending = "pending"
+	shellCleanupDone    = "done"
+)
+
+// An unpublished launch keeps its workspace ID (with empty PaneID) until its
+// root pane is closed. A retryable launch failure sets ShellCleanup="pending"
+// to reclaim either a recorded failed-launch shell via closeFailedLaunchShell
+// or an unrecorded workspace.create orphan via workspace.list once the machine
+// answers again.
 func (w *Worker) launchCleanupPending() bool {
-	return !w.launching && w.Ended && (w.Stopped || w.Status == "failed") && w.PaneID == "" && (w.WorkspaceID != "" || w.OrphanWorkspaceCleanup)
+	if w.launching || !w.Ended || (!w.Stopped && w.Status != "failed") {
+		return false
+	}
+	return (w.PaneID == "" && w.WorkspaceID != "") || w.ShellCleanup == shellCleanupPending
 }
 
 func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bool) {
@@ -262,18 +273,33 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 			continue
 		}
 		var err error
-		if snapshot.WorkspaceID != "" {
-			err = sp.s.herdr.closeUnpublishedWorkerPane(ctx, snapshot)
-		} else if snapshot.OrphanWorkspaceCleanup {
+		keepPane := false
+		switch {
+		case snapshot.ShellCleanup == shellCleanupPending && (snapshot.PaneID != "" || snapshot.WorkspaceID != ""):
+			targetPane := cmp.Or(snapshot.PaneID, joinRootPane(snapshot.WorkspaceID))
+			err = sp.s.closeFailedLaunchShell(ctx, targetPane, snapshot.Name)
+			if isWorkerPaneInUse(err) {
+				log.Printf("preserve failed launch pane %s on reconnect: %v", snapshot.Name, err)
+				err = nil
+				keepPane = true
+			}
+		case snapshot.ShellCleanup == shellCleanupPending:
 			err = sp.cleanupOrphanFailedWorkspace(ctx, snapshot)
+		case snapshot.PaneID == "" && snapshot.WorkspaceID != "":
+			err = sp.s.herdr.closeUnpublishedWorkerPane(ctx, snapshot)
 		}
 		sp.mu.Lock()
 		w.stopping = false
 		if err != nil {
 			log.Printf("clean up worker launch %s: %v", w.Name, err)
 		} else if cur, ok := sp.workerMatchesGenerationLocked(snapshot.Name, w, createdAt); ok {
-			cur.WorkspaceID = ""
-			cur.OrphanWorkspaceCleanup = false
+			if !keepPane {
+				cur.PaneID = ""
+				cur.WorkspaceID = ""
+			}
+			if cur.ShellCleanup == shellCleanupPending {
+				cur.ShellCleanup = shellCleanupDone
+			}
 			sp.changed()
 		}
 		sp.mu.Unlock()
@@ -320,36 +346,13 @@ func (sp *Super) cleanupOrphanFailedWorkspace(ctx context.Context, w Worker) err
 		if err != nil {
 			return fmt.Errorf("read orphan pane %s: %w", pane, err)
 		}
-		p, err := sp.s.herdr.Pane(ctx, pane)
-		if notFound(err) {
+		if !restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(res.Text))) {
 			continue
 		}
-		if err != nil {
-			return fmt.Errorf("inspect orphan pane %s: %w", pane, err)
-		}
-		if p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
-			p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
-			!restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(res.Text))) {
-			continue
-		}
-		info, err := sp.s.herdr.PaneProcessInfo(ctx, pane)
-		if err != nil {
-			return fmt.Errorf("inspect orphan processes in pane %s: %w", pane, err)
-		}
-		if info.ShellPID == 0 {
-			continue
-		}
-		busy := false
-		for _, proc := range info.ForegroundProcesses {
-			if proc.PID != 0 && proc.PID != info.ShellPID {
-				busy = true
-				break
+		if err := sp.s.closeFailedLaunchShell(ctx, pane, w.Name); err != nil {
+			if isWorkerPaneInUse(err) {
+				continue
 			}
-		}
-		if busy {
-			continue
-		}
-		if err := sp.s.herdr.closeWorkerPane(ctx, pane, w.Name); err != nil {
 			return err
 		}
 	}
