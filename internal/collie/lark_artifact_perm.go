@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
@@ -20,6 +21,7 @@ const (
 	larkPermAppliedTTL     = 7 * 24 * time.Hour
 	maxLarkPermStored      = 500
 	larkWhoamiCacheTTL     = 5 * time.Minute
+	larkWhoamiMissTTL      = 1 * time.Minute
 	larkWhoamiTimeout      = 3 * time.Second
 )
 
@@ -165,9 +167,6 @@ func (s *Server) superLarkArtifactApplyPerm(w http.ResponseWriter, r *http.Reque
 	defer s.larkPerm.release(ref.canonical)
 
 	err = s.applyLarkPermission(ctx, ref, perm, remark)
-	if err == nil && !s.larkArtifactsEnabled() {
-		err = larkReadError(http.StatusNotFound, "飞书链接产物不可用")
-	}
 	if err != nil {
 		writeLarkArtifactReadError(w, err)
 		return
@@ -346,10 +345,16 @@ func (s *Server) larkWhoamiName(ctx context.Context) string {
 	useCache := s.larkWhoamiRun == nil && s.larkArtifactRun == nil
 	if useCache {
 		s.larkPerm.mu.Lock()
-		if s.larkPerm.whoamiMachine == machine && time.Since(s.larkPerm.whoamiAt) < larkWhoamiCacheTTL && s.larkPerm.whoamiName != "" {
-			name := s.larkPerm.whoamiName
-			s.larkPerm.mu.Unlock()
-			return name
+		if s.larkPerm.whoamiMachine == machine && !s.larkPerm.whoamiAt.IsZero() {
+			ttl := larkWhoamiCacheTTL
+			if s.larkPerm.whoamiName == "" {
+				ttl = larkWhoamiMissTTL
+			}
+			if time.Since(s.larkPerm.whoamiAt) < ttl {
+				name := s.larkPerm.whoamiName
+				s.larkPerm.mu.Unlock()
+				return name
+			}
 		}
 		s.larkPerm.mu.Unlock()
 	}
@@ -366,17 +371,16 @@ func (s *Server) larkWhoamiName(ctx context.Context) string {
 			return ""
 		}
 		var out nodeLarkWhoamiResp
-		if err := nodeJSON(wctx, client, http.MethodGet, nodeLarkWhoamiPath, nil, &out); err != nil {
-			return ""
+		if err := nodeJSON(wctx, client, http.MethodGet, nodeLarkWhoamiPath, nil, &out); err == nil {
+			name = strings.TrimSpace(out.UserName)
 		}
-		name = strings.TrimSpace(out.UserName)
 	} else {
 		raw, err := s.localLarkWhoami(wctx)
 		if err == nil {
 			name = parseLarkWhoamiName(raw)
 		}
 	}
-	if useCache && name != "" {
+	if useCache {
 		s.larkPerm.mu.Lock()
 		s.larkPerm.whoamiMachine = machine
 		s.larkPerm.whoamiName = name
@@ -405,10 +409,15 @@ func (s *Server) larkPermApplied(canonical string) *larkPermApplied {
 			`SELECT perm, remark, applied_at FROM lark_perm_requests WHERE canonical = ?`, canonical,
 		).Scan(&rec.Perm, &rec.Remark, &rec.AppliedAt)
 		if err != nil {
+			if !errors.Is(err, sql.ErrNoRows) {
+				log.Printf("lark perm: query %s: %v", canonical, err)
+			}
 			return nil
 		}
 		if rec.AppliedAt < cutoff {
-			_, _ = s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical)
+			if _, err := s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical); err != nil {
+				log.Printf("lark perm: expire %s: %v", canonical, err)
+			}
 			return nil
 		}
 		return &rec
@@ -437,12 +446,16 @@ func (s *Server) saveLarkPermApplied(canonical string, rec larkPermApplied) {
 			log.Printf("lark perm: save %s: %v", canonical, err)
 			return
 		}
-		_, _ = s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE applied_at < ?`, cutoff)
-		_, _ = s.sup.db.Exec(
+		if _, err := s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE applied_at < ?`, cutoff); err != nil {
+			log.Printf("lark perm: prune expired: %v", err)
+		}
+		if _, err := s.sup.db.Exec(
 			`DELETE FROM lark_perm_requests WHERE canonical NOT IN (
 				SELECT canonical FROM lark_perm_requests ORDER BY applied_at DESC LIMIT ?
 			)`, maxLarkPermStored,
-		)
+		); err != nil {
+			log.Printf("lark perm: prune overflow: %v", err)
+		}
 		return
 	}
 	s.larkPerm.mu.Lock()
@@ -463,7 +476,9 @@ func (s *Server) clearLarkPermApplied(canonical string) {
 		return
 	}
 	if s.sup != nil && s.sup.db != nil {
-		_, _ = s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical)
+		if _, err := s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical); err != nil {
+			log.Printf("lark perm: clear %s: %v", canonical, err)
+		}
 		return
 	}
 	s.larkPerm.mu.Lock()

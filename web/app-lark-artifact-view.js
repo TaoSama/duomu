@@ -236,7 +236,9 @@
 
     function errorHTML(state, inline = false) {
       const err = state.error || {};
-      if (err.status === 403) return permErrorHTML(err, inline);
+      if (err.status === 403 && (err.code === "permission_denied" || err.permissionApply?.supported)) {
+        return permErrorHTML(err, inline);
+      }
       const map = {
         401: ["larkReader.errLogin", "飞书登录已失效", "larkReader.errLoginHint", "请在运行飞书扩展的电脑上重新登录飞书后再试。", false],
         403: ["larkReader.errForbidden", "当前飞书用户无权读取此内容", "larkReader.errForbiddenHint", "可在飞书中打开此内容并申请查看权限，获批后再试。", true],

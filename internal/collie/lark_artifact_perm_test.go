@@ -109,6 +109,22 @@ func TestLarkArtifactApplyPermFlowAndPersistence(t *testing.T) {
 	if got := sp.s.larkPermApplied("https://team.feishu.cn/wiki/wikiTok403"); got != nil {
 		t.Fatalf("persisted applied record should be cleared after successful read, got %+v", got)
 	}
+
+	// Records older than 7 days expire and are deleted on lookup.
+	expiredAt := time.Now().Add(-8 * 24 * time.Hour).Unix()
+	if _, err := sp.db.Exec(
+		`INSERT INTO lark_perm_requests(canonical, perm, remark, applied_at) VALUES(?, ?, ?, ?)`,
+		"https://team.feishu.cn/wiki/expired1", "view", "old", expiredAt,
+	); err != nil {
+		t.Fatalf("insert expired row: %v", err)
+	}
+	if got := sp.s.larkPermApplied("https://team.feishu.cn/wiki/expired1"); got != nil {
+		t.Fatalf("expired record returned %+v, want nil", got)
+	}
+	var remaining int
+	if err := sp.db.QueryRow(`SELECT COUNT(*) FROM lark_perm_requests WHERE canonical = ?`, "https://team.feishu.cn/wiki/expired1").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("expired row count = %d, err=%v; want 0", remaining, err)
+	}
 }
 
 func TestLarkArtifactApplyPermAllTypesAndValidation(t *testing.T) {

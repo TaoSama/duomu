@@ -469,7 +469,13 @@ test("failed read keeps open-in-Feishu link in header, error body and mobile APP
   const reader = h.context.collieLarkReader;
   const renders = [];
   reader.configure({
-    api: async () => { throw Object.assign(new Error("当前飞书用户无权读取此内容"), { status: 403 }); },
+    api: async () => {
+      throw Object.assign(new Error("当前飞书用户无权读取此内容"), {
+        status: 403,
+        code: "permission_denied",
+        data: { permission_apply: { supported: true } },
+      });
+    },
     narrow: () => true,
     onRender: (info) => renders.push(info),
   });

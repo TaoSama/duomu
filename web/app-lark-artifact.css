@@ -116,8 +116,11 @@
 }
 .lk-error-inline.lk-perm {
   max-width: none;
-  padding: 16px;
+  padding: 12px 0 4px;
+  border: 0;
+  background: none;
 }
+.lk-error-inline.lk-perm .lk-perm-ico { display: none; }
 .lk-perm-ico {
   display: inline-grid;
   place-items: center;
@@ -366,7 +369,7 @@
   .lk-actions[hidden] { display: none; }
   .lk-actions .btn { min-height: 44px; }
   .lk-error-actions .btn { min-height: 44px; }
-  .lk-scroll { scrollbar-gutter: auto; }
+  .lk-scroll:has(.lk-perm) { scrollbar-gutter: auto; }
   .lk-perm { padding: 32px 0 20px; }
   .lk-perm-select, .lk-perm-remark { height: 44px; min-height: 44px; }
   .lk-perm-card .btn, .lk-perm-foot .btn { min-height: 44px; }

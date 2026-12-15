@@ -32,7 +32,7 @@
       try { data = await res.json(); } catch { data = {}; }
       if (!res.ok) {
         throw Object.assign(new Error(data.error || res.statusText || "read failed"),
-          { status: res.status, code: data.code || data.error_code, data });
+          { status: res.status, code: data.code, data });
       }
       return data;
     });
@@ -140,8 +140,10 @@
       const errTarget = errorLaunchTarget(state.error);
       if (actionsBar) {
         actionsBar.hidden = !!(state.error && !errTarget);
+        const isPerm403 = state.error?.status === 403 &&
+          (state.error?.code === "permission_denied" || !!state.error?.permissionApply?.supported);
         const appBtn = actionsBar.querySelector?.("[data-lk-app]");
-        appBtn?.classList?.toggle("primary", state.error?.status !== 403);
+        appBtn?.classList?.toggle("primary", !isPerm403);
       }
       body.innerHTML = state.error ? view.errorHTML(state)
         : `<div class="lk-loading" role="status">${svg("loader-circle")}<span>${C.esc(tx("larkReader.loading", "正在读取飞书内容…"))}</span></div>`;
