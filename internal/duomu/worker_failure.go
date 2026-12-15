@@ -235,12 +235,19 @@ const (
 // root pane is closed. A retryable launch failure sets ShellCleanup="pending"
 // to reclaim either a recorded failed-launch shell via closeFailedLaunchShell
 // or an unrecorded workspace.create orphan via workspace.list once the machine
-// answers again.
+// answers again. Any other failed worker that still holds its pane (a launch
+// error, or a CLI that exited before its first report) is closed once through
+// the guarded stop; ShellCleanup="done" marks a pane kept because it is in use.
 func (w *Worker) launchCleanupPending() bool {
 	if w.launching || !w.Ended || (!w.Stopped && w.Status != "failed") {
 		return false
 	}
-	return (w.PaneID == "" && w.WorkspaceID != "") || w.ShellCleanup == shellCleanupPending
+	return (w.PaneID == "" && w.WorkspaceID != "") || w.ShellCleanup == shellCleanupPending || w.failedPaneHeld()
+}
+
+// failedPaneHeld: a failed worker still records a pane nobody has tried to close.
+func (w *Worker) failedPaneHeld() bool {
+	return !w.Stopped && w.Status == "failed" && w.ShellCleanup == "" && w.PaneID != ""
 }
 
 func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bool) {
@@ -285,6 +292,17 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 			}
 		case snapshot.ShellCleanup == shellCleanupPending:
 			err = sp.cleanupOrphanFailedWorkspace(ctx, snapshot)
+		case snapshot.failedPaneHeld():
+			_, err = sp.s.stopWorkerSessionGuarded(ctx, snapshot, func() bool {
+				return sp.workerMatchesGeneration(snapshot.Name, w, createdAt)
+			})
+			// One attempt: a pane it cannot prove idle stays visible in the
+			// sidebar, and an explicit stop still retries the same checks.
+			if err != nil {
+				log.Printf("preserve failed worker pane %s: %v", snapshot.Name, err)
+				err = nil
+				keepPane = true
+			}
 		case snapshot.PaneID == "" && snapshot.WorkspaceID != "":
 			err = sp.s.herdr.closeUnpublishedWorkerPane(ctx, snapshot)
 		}
@@ -297,7 +315,7 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 				cur.PaneID = ""
 				cur.WorkspaceID = ""
 			}
-			if cur.ShellCleanup == shellCleanupPending {
+			if cur.ShellCleanup == shellCleanupPending || (keepPane && cur.failedPaneHeld()) {
 				cur.ShellCleanup = shellCleanupDone
 			}
 			sp.changed()
