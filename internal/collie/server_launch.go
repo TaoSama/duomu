@@ -28,6 +28,32 @@ func resumeArgs(agent, session string) []string {
 	return nil
 }
 
+// isResumeLaunch reports whether args open an existing conversation rather
+// than a brand-new session.
+func isResumeLaunch(kind string, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch kinds[kind] {
+	case "claude":
+		for _, a := range args {
+			if a == "--resume" || a == "-r" || a == "--continue" || a == "-c" ||
+				strings.HasPrefix(a, "--resume=") {
+				return true
+			}
+		}
+	case "codex":
+		return args[0] == "resume" || args[0] == "fork"
+	case "agy":
+		for _, a := range args {
+			if a == "--conversation" || strings.HasPrefix(a, "--conversation=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 var kinds = map[string]string{
 	"claude":      "claude",
 	"codex":       "codex",
@@ -84,7 +110,7 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		s.openShell(w, r, cwd, body.Label, fallback)
 		return
 	}
-	status, payload := s.runAgentLaunch(r.Context(), body, cwd, fallback)
+	status, payload := s.runAgentLaunch(r.Context(), body, cwd, fallback, !isResumeLaunch(body.Kind, body.Args))
 	writeJSON(w, status, payload)
 }
 
@@ -106,7 +132,7 @@ func (s *Server) resolveLaunchCwd(body agentLaunchRequest, checked bool) (cwd, f
 
 // runAgentLaunch starts a non-shell agent in an already resolved cwd and
 // returns the HTTP status and JSON payload the handler would write.
-func (s *Server) runAgentLaunch(ctx context.Context, body agentLaunchRequest, cwd, fallback string) (int, map[string]any) {
+func (s *Server) runAgentLaunch(ctx context.Context, body agentLaunchRequest, cwd, fallback string, userCreated bool) (int, map[string]any) {
 	kind, _ := kinds[body.Kind]
 	if body.Name == "" {
 		body.Name = s.freeName(ctx, body.Kind)
@@ -133,7 +159,13 @@ func (s *Server) runAgentLaunch(ctx context.Context, body agentLaunchRequest, cw
 	if paneID != "" {
 		s.herdr.RememberRun(paneID, aliasModel(alias, body.Model), body.Effort)
 		s.seen.attachDB(s.supDB())
-		s.seen.RecordStart(paneID, s.seen.clock())
+		var he *HerdrError
+		launchOK := err == nil || (errors.As(err, &he) && he.Code == "agent_not_ready")
+		if userCreated && launchOK {
+			s.seen.RecordUserStart(paneID, s.seen.clock())
+		} else {
+			s.seen.RecordStart(paneID, s.seen.clock())
+		}
 	}
 	if err != nil {
 		var he *HerdrError
@@ -155,6 +187,7 @@ func (s *Server) runAgentLaunch(ctx context.Context, body agentLaunchRequest, cw
 		if err != nil {
 			return 202, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID, "warning": "已启动，但第一个任务发送失败：" + err.Error()}, cwd, fallback)
 		}
+		s.seen.markUsed(paneID)
 	}
 	return 200, withCwd(map[string]any{"pane_id": paneID, "workspace_id": wsID}, cwd, fallback)
 }

@@ -240,7 +240,7 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 	var status int
 	var payload map[string]any
 	if targetMachine == "" {
-		status, payload = s.runAgentLaunch(ctx, launchReq, targetCwd, "")
+		status, payload = s.runAgentLaunch(ctx, launchReq, targetCwd, "", false)
 	} else {
 		status, payload, herr = s.launchHandoverRemote(ctx, targetMachine, launchReq)
 		if herr != nil {

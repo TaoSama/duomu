@@ -49,7 +49,7 @@ type AgentView struct {
 	Archived        bool       `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
 	Scheduled       bool       `json:"scheduled,omitempty"` // has an active scheduled task / automation
 	Pinned          bool       `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
-	Fresh           bool       `json:"fresh,omitempty"`     // opened while Collie watched and nothing sent in it yet (seen.go)
+	Fresh           bool       `json:"fresh,omitempty"`     // user-created new session with nothing sent in it yet (seen.go)
 
 	Git *sessionGit `json:"git,omitempty"`
 }

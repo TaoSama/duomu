@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS pane_seen (
     seen_at INTEGER NOT NULL DEFAULT 0,
     first_seen_at INTEGER NOT NULL DEFAULT 0,
     used_at INTEGER NOT NULL DEFAULT 0,
+    user_created INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS topic_colors (
@@ -240,6 +241,16 @@ func migratePaneSeen(db *sql.DB) error {
 			return err
 		}
 		if _, err := db.Exec(`UPDATE pane_seen SET used_at = CASE WHEN updated_at > 0 THEN updated_at ELSE 1 END`); err != nil {
+			return err
+		}
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('pane_seen') WHERE name='user_created'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		// Panes recorded before this column existed were not tracked as
+		// user-created new sessions, so none of them come back as fresh.
+		if _, err := db.Exec(`ALTER TABLE pane_seen ADD COLUMN user_created INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
 	}

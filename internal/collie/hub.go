@@ -239,8 +239,17 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 					PaneID string `json:"pane_id"`
 				}
 				if json.Unmarshal(b, &launched) == nil && launched.PaneID != "" {
+					var req agentLaunchRequest
+					_ = json.Unmarshal(body, &req)
 					s.seen.attachDB(s.supDB())
-					s.seen.RecordStart(launched.PaneID, s.seen.clock())
+					if _, ok := kinds[req.Kind]; ok && !isResumeLaunch(req.Kind, req.Args) {
+						s.seen.RecordUserStart(launched.PaneID, s.seen.clock())
+						if strings.TrimSpace(req.Prompt) != "" && resp.StatusCode == http.StatusOK {
+							s.seen.markUsed(launched.PaneID)
+						}
+					} else {
+						s.seen.RecordStart(launched.PaneID, s.seen.clock())
+					}
 				}
 			}
 			if len(b) >= 1024 && resp.Header.Get("Content-Encoding") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {

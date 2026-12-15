@@ -31,9 +31,10 @@ type seenPaneState struct {
 	SeenAt        time.Time
 	FirstSeenAt   time.Time
 	// UsedAt: when it was first seen running or done, or given a message from
-	// here. A pane first seen after Collie was watching its computer and not
-	// used yet has had nothing sent in it (fresh).
+	// here. Only a pane launched as a new session by the user (UserCreated)
+	// and not used yet is reported as fresh.
 	UsedAt          time.Time
+	UserCreated     bool
 	UpdatedAt       time.Time
 	startPending    bool        // created by RecordStart, not yet observed in any pane.list snapshot
 	startVer        listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
@@ -93,7 +94,7 @@ func (sp *seenPanes) ensureLoadedLocked() {
 		return
 	}
 	sp.loaded = true
-	rows, err := sp.db.Query(`SELECT pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, used_at, updated_at FROM pane_seen`)
+	rows, err := sp.db.Query(`SELECT pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, used_at, user_created, updated_at FROM pane_seen`)
 	if err != nil {
 		log.Printf("load pane_seen: %v", err)
 		return
@@ -103,11 +104,11 @@ func (sp *seenPanes) ensureLoadedLocked() {
 		var (
 			pane, session                                             string
 			compSeq                                                   int64
-			done, seen                                                int
+			done, seen, userCreated                                   int
 			doneSinceNano, seenAtNano, firstSeenAtNano, updatedAtNano int64
 			usedAtNano                                                int64
 		)
-		if err := rows.Scan(&pane, &session, &compSeq, &done, &doneSinceNano, &seen, &seenAtNano, &firstSeenAtNano, &usedAtNano, &updatedAtNano); err != nil {
+		if err := rows.Scan(&pane, &session, &compSeq, &done, &doneSinceNano, &seen, &seenAtNano, &firstSeenAtNano, &usedAtNano, &userCreated, &updatedAtNano); err != nil {
 			log.Printf("scan pane_seen: %v", err)
 			continue
 		}
@@ -115,10 +116,11 @@ func (sp *seenPanes) ensureLoadedLocked() {
 			continue
 		}
 		e := &seenPaneState{
-			Pane:    pane,
-			Session: session,
-			Done:    done != 0,
-			Seen:    seen != 0,
+			Pane:        pane,
+			Session:     session,
+			Done:        done != 0,
+			Seen:        seen != 0,
+			UserCreated: userCreated != 0,
 		}
 		if compSeq > 0 {
 			e.CompletionSeq = uint64(compSeq)
@@ -153,16 +155,19 @@ func (sp *seenPanes) saveLocked(e *seenPaneState) error {
 	if sp.db == nil || e == nil || e.Pane == "" {
 		return nil
 	}
-	done, seen := 0, 0
+	done, seen, userCreated := 0, 0, 0
 	if e.Done {
 		done = 1
 	}
 	if e.Seen {
 		seen = 1
 	}
+	if e.UserCreated {
+		userCreated = 1
+	}
 	if _, err := sp.db.Exec(
-		`INSERT INTO pane_seen(pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, used_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO pane_seen(pane, session, completion_seq, done, done_since, seen, seen_at, first_seen_at, used_at, user_created, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(pane) DO UPDATE SET
 		   session=excluded.session,
 		   completion_seq=excluded.completion_seq,
@@ -172,8 +177,9 @@ func (sp *seenPanes) saveLocked(e *seenPaneState) error {
 		   seen_at=excluded.seen_at,
 		   first_seen_at=COALESCE(NULLIF(pane_seen.first_seen_at, 0), excluded.first_seen_at),
 		   used_at=COALESCE(NULLIF(pane_seen.used_at, 0), excluded.used_at),
+		   user_created=MAX(pane_seen.user_created, excluded.user_created),
 		   updated_at=excluded.updated_at`,
-		e.Pane, e.Session, int64(e.CompletionSeq), done, timeToNano(e.DoneSince), seen, timeToNano(e.SeenAt), timeToNano(e.FirstSeenAt), timeToNano(e.UsedAt), timeToNano(e.UpdatedAt),
+		e.Pane, e.Session, int64(e.CompletionSeq), done, timeToNano(e.DoneSince), seen, timeToNano(e.SeenAt), timeToNano(e.FirstSeenAt), timeToNano(e.UsedAt), userCreated, timeToNano(e.UpdatedAt),
 	); err != nil {
 		log.Printf("save pane_seen %s: %v", e.Pane, err)
 		return err
@@ -367,14 +373,26 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	}
 	if e != nil {
 		next.SeenAt = e.SeenAt
+		next.UserCreated = e.UserCreated
 	}
 	sp.entries[pane] = next
 	sp.saveLocked(next)
 	return "done", doneSince
 }
 
-// RecordStart persists the immutable start timestamp for a UI-launched pane.
+// RecordStart persists the immutable start timestamp for a launched pane.
 func (sp *seenPanes) RecordStart(pane string, at time.Time) {
+	sp.recordStart(pane, at, false)
+}
+
+// RecordUserStart persists the start timestamp for a new session launched
+// directly by the user and marks it eligible for temporary fresh pinning until
+// its first message.
+func (sp *seenPanes) RecordUserStart(pane string, at time.Time) {
+	sp.recordStart(pane, at, true)
+}
+
+func (sp *seenPanes) recordStart(pane string, at time.Time, userCreated bool) {
 	if pane == "" {
 		return
 	}
@@ -390,6 +408,7 @@ func (sp *seenPanes) RecordStart(pane string, at time.Time) {
 		e = &seenPaneState{
 			Pane:            pane,
 			FirstSeenAt:     at,
+			UserCreated:     userCreated,
 			UpdatedAt:       at,
 			startPending:    true,
 			startVer:        sp.lastVer[machine],
@@ -399,10 +418,18 @@ func (sp *seenPanes) RecordStart(pane string, at time.Time) {
 		sp.saveLocked(e)
 		return
 	}
-	if !e.FirstSeenAt.IsZero() {
+	changed := false
+	if e.FirstSeenAt.IsZero() {
+		e.FirstSeenAt = at
+		changed = true
+	}
+	if userCreated && !e.UserCreated {
+		e.UserCreated = true
+		changed = true
+	}
+	if !changed {
 		return
 	}
-	e.FirstSeenAt = at
 	e.UpdatedAt = at
 	sp.saveLocked(e)
 }
@@ -411,15 +438,16 @@ func (sp *seenPanes) RecordStart(pane string, at time.Time) {
 // blocked is left out: a fresh Claude can stop on its folder-trust question.
 var usedStatus = map[string]bool{"working": true, "compacting": true, "waiting": true, "done": true}
 
-// fresh says whether nothing was sent in the pane yet, from what the hub has
-// seen of it, and records as used a pane now running or with context in use.
-// Panes already there when Collie first saw their computer are never fresh.
+// fresh says whether a user-created new session has had nothing sent in it yet,
+// and records as used a pane now running or with context in use. Panes not
+// launched as new sessions by the user (workers, extension agents, external
+// panes, resumed or handed-over sessions) are never fresh.
 func (sp *seenPanes) fresh(pane, status string, hasContext bool) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.ensureLoadedLocked()
 	e := sp.entries[pane]
-	if e == nil || e.FirstSeenAt.IsZero() {
+	if e == nil || e.FirstSeenAt.IsZero() || !e.UserCreated {
 		return false
 	}
 	if e.UsedAt.IsZero() && (usedStatus[status] || hasContext) {
