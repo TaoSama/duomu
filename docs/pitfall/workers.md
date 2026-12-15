@@ -29,7 +29,7 @@ alias 往往自带网关，网关只认它自己的模型（`ccx` 配 Fable 会�
 
 ## 临时 hub 退出时带走它起的 agent
 
-生产 hub 退出时不关它起的 Router 和 worker，部署和自更新后要接回它们。临时或测试用的 hub 不会再回来，它起的 agent 会在共用的 herdr 里成为孤儿：12-06 macmini 上误起的临时 hub 留下一个「collie · router」挂了 9 天，本地验证 hub 留下 6 个 `larkx-*` claude，约 1.8 GB。
+生产 hub 退出时不关它起的 Router 和 worker，部署和自更新后要接回它们。临时或测试用的 hub 不会再回来，它起的 agent 会在共用的 herdr 里成为孤儿：误起的临时 hub 留下的「collie · router」，本地验证 hub 留下的扩展 bot agent，都会一直占着内存。
 
 - `COLLIE_HOME` 在系统临时目录下（`ephemeralHome`），或带 `-ephemeral` / `COLLIE_EPHEMERAL=1` 时，hub 收到 SIGINT/SIGTERM 退出前关掉自己起的工作区（`closeOwnAgents`，`internal/collie/hub_ephemeral.go`）：只关记录里的 worker 工作区（ID 对得上且标签是 worker 名），以及按名字、电脑、目录认出的自己的 Router。人的终端、别的实例的 Router、被复用的 ID 都不碰。
 - 生产 hub 不在临时目录，默认不开，交接（handover、retire）不受影响。

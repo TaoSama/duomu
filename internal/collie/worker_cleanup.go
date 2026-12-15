@@ -228,7 +228,12 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	if !nameOK && agentName == "" && w.Status == "failed" && w.Session == "" {
 		// A launch that failed on a login or onboarding page never got its
 		// name: its own workspace is the proof the agent belongs to w.
-		nameOK = s.workerOwnsWorkspace(ctx, w, pane) == nil
+		switch err := s.workerOwnsWorkspace(ctx, w, pane); {
+		case err == nil:
+			nameOK = true
+		case !isWorkerPaneInUse(err):
+			return Agent{}, "", err // unknown yet: retry, do not give up on it
+		}
 	}
 	stopSession := w.StopSession
 	if stopSession == "" {
