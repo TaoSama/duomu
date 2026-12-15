@@ -283,4 +283,9 @@ test("write chip cancels the auto-pick countdown before the draft box opens", as
   finishCancel(true);
   await first;
   assert.deepEqual(linked, [["e1", "main"]]);
+
+  const refused = click();
+  finishCancel(false);
+  await refused;
+  assert.deepEqual(linked, [["e1", "main"]], "a failed cancel must not open the box");
 });

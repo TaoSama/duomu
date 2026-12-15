@@ -130,13 +130,23 @@ final class DecisionActionsTests: XCTestCase {
         await openDecisionDraft(item, cancelAutoPick: { id in
             await Task.yield()
             events.append("cancel:\(id)")
+            return true
         }, open: { events.append("open") })
         XCTAssertEqual(events, ["cancel:e9", "open"])
 
         events = []
         await openDecisionDraft(PendingDecision(id: "e10", summary: "选择", options: ["A"]), cancelAutoPick: { _ in
             events.append("cancel")
+            return true
         }, open: { events.append("open") })
         XCTAssertEqual(events, ["open"])
+
+        // A failed cancel, or a card the Hub already picked, keeps the sheet shut.
+        events = []
+        await openDecisionDraft(item, cancelAutoPick: { id in
+            events.append("cancel:\(id)")
+            return false
+        }, open: { events.append("open") })
+        XCTAssertEqual(events, ["cancel:e9"])
     }
 }

@@ -627,10 +627,12 @@ final class AppState: ObservableObject {
 
     /// Cancels only the Hub-side automatic execution; the decision stays open for manual choice.
     /// The Hub transaction is authoritative: 200 confirms cancellation, 409 means it already settled
-    /// (we refresh and let the receipt toast report the outcome).
-    func cancelAutoPick(id: String, silentSuccess: Bool = false) async {
-        guard let creds = activeCredentials else { return }
-        guard !autoPickCancelInFlight.contains(id) else { return }
+    /// (we refresh and let the receipt toast report the outcome). Returns true only when the
+    /// countdown was cancelled or the Hub has none to cancel, so a draft may take the card over.
+    @discardableResult
+    func cancelAutoPick(id: String, silentSuccess: Bool = false) async -> Bool {
+        guard let creds = activeCredentials else { return false }
+        guard !autoPickCancelInFlight.contains(id) else { return false }
         autoPickCancelInFlight.insert(id)
         defer { autoPickCancelInFlight.remove(id) }
 
@@ -644,16 +646,21 @@ final class AppState: ObservableObject {
                 showToast(String(localized: "autopick.cancel.done", defaultValue: "已取消代选，仍会等你手动选择"))
             }
             await syncNow(allowStartingLiveActivity: isInForeground)
+            return true
         } catch let error as HubClientError where error.isConflict {
             // The timer settled first: refresh the authoritative snapshot; receipt polling toasts it.
             await syncNow(allowStartingLiveActivity: isInForeground)
+            return false
         } catch let error as HubClientError where error.isNotFoundOrUnsupported {
             // Old Hub without the cancel route cannot schedule auto-pick either; just resync.
             await syncNow(allowStartingLiveActivity: isInForeground)
+            return true
         } catch let error as HubClientError where error.isUnauthorized {
             await handlePossibleUnauthorized(credentials: creds, generation: sessionGeneration)
+            return false
         } catch {
             showToast(String(localized: "autopick.cancel.failed", defaultValue: "取消代选失败，请检查网络后重试"))
+            return false
         }
     }
 

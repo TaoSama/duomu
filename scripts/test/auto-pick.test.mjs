@@ -330,7 +330,18 @@ test("draft-open cancel only fires for a live scheduled card", async () => {
     api: async () => { throw new Error("should not be called"); },
     chatEntries: () => [{ id: "e41", options: ["A"] }],
   });
-  await assert.doesNotReject(plain.shared.cancelAutoPickOnDraft("e41"));
+  assert.equal(await plain.shared.cancelAutoPickOnDraft("e41"), true, "a card without a countdown opens the box");
+});
+
+test("draft-open cancel keeps the box shut when the cancel fails or the Hub already picked", async () => {
+  for (const status of [409, 500]) {
+    const env = loadAutoPick({
+      api: async () => { throw Object.assign(new Error("nope"), { status }); },
+      chatEntries: () => [{ id: "e44", auto_pick: { state: "scheduled", choice: "A" } }],
+      activePending: () => [{ id: "e44", auto_pick: { deadline: Date.now() + 60000 } }],
+    });
+    assert.equal(await env.shared.cancelAutoPickOnDraft("e44"), false, `status ${status}`);
+  }
 });
 
 test("draft-open cancel finds a topic-reader card missing from the main chat", async () => {

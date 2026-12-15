@@ -2,6 +2,7 @@ package io.github.taosama.collie.ui
 
 import io.github.taosama.collie.data.AutoPick
 import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.sync.AutoPickCancelResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -28,7 +29,10 @@ class DecisionReplyTest {
             item = item,
             summaryFallback = "Fallback",
             replySubmitting = false,
-            onCancelAutoPick = { id -> events += "cancel:$id" },
+            onCancelAutoPick = { id ->
+                events += "cancel:$id"
+                AutoPickCancelResult.CANCELLED
+            },
             onOpen = { target ->
                 events += "open:${target.id}"
                 assertEquals("Choose the next step", target.summary)
@@ -46,7 +50,10 @@ class DecisionReplyTest {
             item = PendingDecision(id = "e2"),
             summaryFallback = "Fallback summary",
             replySubmitting = false,
-            onCancelAutoPick = { cancelCalled = true },
+            onCancelAutoPick = {
+                cancelCalled = true
+                AutoPickCancelResult.CANCELLED
+            },
             onOpen = { opened = it },
         )
 
@@ -73,7 +80,7 @@ class DecisionReplyTest {
 
     @Test
     fun draftSheetWaitsForTheCancelRequestToFinish() = runBlocking {
-        val cancelDone = CompletableDeferred<Unit>()
+        val cancelDone = CompletableDeferred<AutoPickCancelResult>()
         var opened = false
         val job = launch(start = CoroutineStart.UNDISPATCHED) {
             openDecisionReply(
@@ -89,8 +96,42 @@ class DecisionReplyTest {
         }
 
         assertFalse(opened)
-        cancelDone.complete(Unit)
+        cancelDone.complete(AutoPickCancelResult.CANCELLED)
         job.join()
+        assertEquals(true, opened)
+    }
+
+    @Test
+    fun draftSheetStaysShutWhenTheCancelDidNotTakeOver() = runBlocking {
+        for (result in listOf(
+            AutoPickCancelResult.ALREADY_SETTLED,
+            AutoPickCancelResult.SESSION_CHANGED,
+            AutoPickCancelResult.UNREACHABLE,
+        )) {
+            var opened = false
+            openDecisionReply(
+                item = PendingDecision(
+                    id = "e5",
+                    autoPick = AutoPick("Continue", Instant.parse("2026-12-12T00:00:30Z")),
+                ),
+                summaryFallback = "Fallback",
+                replySubmitting = false,
+                onCancelAutoPick = { result },
+                onOpen = { opened = true },
+            )
+            assertFalse("$result opened the sheet", opened)
+        }
+        var opened = false
+        openDecisionReply(
+            item = PendingDecision(
+                id = "e6",
+                autoPick = AutoPick("Continue", Instant.parse("2026-12-12T00:00:30Z")),
+            ),
+            summaryFallback = "Fallback",
+            replySubmitting = false,
+            onCancelAutoPick = { AutoPickCancelResult.NOT_SCHEDULED },
+            onOpen = { opened = true },
+        )
         assertEquals(true, opened)
     }
 }

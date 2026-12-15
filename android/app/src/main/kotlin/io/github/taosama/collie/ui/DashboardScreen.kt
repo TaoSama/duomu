@@ -92,7 +92,9 @@ internal fun DashboardScreen(
     var replyError by remember { mutableStateOf<Int?>(null) }
     var autoPickCancelId by remember { mutableStateOf<String?>(null) }
     val sheetScope = rememberCoroutineScope()
-    val cancelAutoPick: suspend (String) -> Unit = { id -> onCancelAutoPick(id).message?.let(onMessage) }
+    val cancelAutoPick: suspend (String) -> AutoPickCancelResult = { id ->
+        onCancelAutoPick(id).also { result -> result.message?.let(onMessage) }
+    }
     val runAutoPickCancel = { id: String, action: suspend () -> Unit ->
         if (autoPickCancelId == null) {
             autoPickCancelId = id
