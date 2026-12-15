@@ -2,7 +2,7 @@
 
 面向使用者的介绍、安装和用法写在 `README.md`，本文件只写给 agent 和开发者。
 
-本仓库 fork 自 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)（MIT License），remote `upstream` 指向它（只拉不推）。产品名与内置助手名已统一为 **Duomu**，Go 模块路径与包名为 `github.com/TaoSama/duomu` / `internal/duomu`；CLI（`collie`）、数据目录（`~/.collie`）、服务名与运行时协议头在二阶段批 2–4 逐步切换。同步：`git fetch upstream && git merge upstream/main`，解决冲突后照常验证。
+本仓库 fork 自 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)（MIT License），remote `upstream` 指向它（只拉不推）。产品名与内置助手名已统一为 **Duomu**，Go 模块路径与包名为 `github.com/TaoSama/duomu` / `internal/duomu`；CLI（`duomu`，保留 `collie` 过渡软链）、数据目录（`~/.duomu`，保留 `~/.duomu` 过渡软链）、服务名（`duomu-hub`/`duomu-node`/`com.duomu.*`）与运行时协议头（`X-Duomu-*` 兼容 `X-Collie-*`）已统一切换，仅 D7 macOS codesign ID（`io.github.taosama.collie`）保留至下一波。同步：`git fetch upstream && git merge upstream/main`，解决冲突后照常验证。
 
 ## 约定
 
@@ -20,14 +20,14 @@
 需要 Go 1.25+。启动本地开发实例前运行 herdr 服务，或用 `--socket` 指定测试用的 herdr socket。开发实例使用独立的 Duomu 数据目录和端口，带 `-ephemeral` 让它退出时关掉自己起的 agent（`docs/pitfall/workers.md`）。
 
 ```bash
-go build -o bin/collie .
-COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789 -ephemeral
+go build -o bin/duomu .
+DUOMU_HOME="$PWD/.duomu-dev" ./bin/duomu --addr 127.0.0.1:17789 -ephemeral
 ```
 
 - 运行 `sh scripts/check.sh` 进行 Go 构建、vet、测试以及前端语法检查和测试。
 - 改了 `web/` 后运行 `sh scripts/demo.sh` 重建 `docs/demo/`，随源码一起提交。
-- 在仓库内运行 `sh docs/install.sh hub` 会用源码构建并安装服务。安装 node 用 `sh docs/install.sh node --hub URL --code CODE`，已配对后可只传 `node`。Linux 后台服务日志用 `journalctl --user -u collie-hub -f`，node 服务名为 `collie-node`。macOS 日志在 `~/Library/Logs/collie-hub.log` 和 `~/Library/Logs/collie-node.log`。
-- 发布前在 macOS 上配置签名环境变量（`COLLIE_DARWIN_CODESIGN_OP_VAULT` / `COLLIE_DARWIN_CODESIGN_OP_ITEM` 或 `COLLIE_DARWIN_CODESIGN_P12` / `COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE`，并设 `COLLIE_DARWIN_CODESIGN_REQUIRED=1`）后运行 `sh scripts/release.sh v2026.1124.1 --dry`，脚本会用隔离临时钥匙串为 darwin 产物签名并校验 `codesign --verify -R` / `-dvv` / `-dr -`，再将四平台产物和校验和输出到 `dist/`（未配签名环境变量时 `--dry` 仍可在 Linux/macOS 本地交叉构建，但 `--publish` 会拒绝发布未签名 darwin 产物）。核对后用同一版本号和 `--publish` 发布这些产物。正式版本号格式为 `vYYYY.MMDD.N`，日期按北京时间（Asia/Shanghai，UTC+8），N 取该日期已有 tag 的下一序号。
+- 在仓库内运行 `sh docs/install.sh hub` 会用源码构建并安装服务。安装 node 用 `sh docs/install.sh node --hub URL --code CODE`，已配对后可只传 `node`。Linux 后台服务日志用 `journalctl --user -u duomu-hub -f`，node 服务名为 `duomu-node`。macOS 日志在 `~/Library/Logs/duomu-hub.log` 和 `~/Library/Logs/duomu-node.log`。
+- 发布前在 macOS 上配置签名环境变量（`DUOMU_DARWIN_CODESIGN_OP_VAULT` / `DUOMU_DARWIN_CODESIGN_OP_ITEM` 或 `DUOMU_DARWIN_CODESIGN_P12` / `DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE`，并设 `DUOMU_DARWIN_CODESIGN_REQUIRED=1`）后运行 `sh scripts/release.sh v2026.1124.1 --dry`，脚本会用隔离临时钥匙串为 darwin 产物签名并校验 `codesign --verify -R` / `-dvv` / `-dr -`，再将四平台产物和校验和输出到 `dist/`（未配签名环境变量时 `--dry` 仍可在 Linux/macOS 本地交叉构建，但 `--publish` 会拒绝发布未签名 darwin 产物）。核对后用同一版本号和 `--publish` 发布这些产物。正式版本号格式为 `vYYYY.MMDD.N`，日期按北京时间（Asia/Shanghai，UTC+8），N 取该日期已有 tag 的下一序号。
 - 部署上线（发布 Release、切换 hub、逐台升级 node、线上核对）按 `duomu-deploy` 技能做（`.claude/skills/duomu-deploy/SKILL.md`）。
 
 ## 架构与调试
@@ -35,13 +35,13 @@ COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789 -ephemeral
 浏览器通过 HTTP 和 SSE 连到 hub。hub 把前端打包进 Go 二进制，通过 Unix socket 的 NDJSON API 控制本机 herdr。node 通过出站 yamux 隧道转发远端 herdr 事件及 pane 请求。
 
 - **会话**。对话流来自 Agent 会话记录，终端请求直接走 herdr。外部会话按进程、会话 ID 或工作目录定位记录，具体方式随 Agent 和桌面应用而异。决策卡片从终端状态识别问题和选项，再把选择转换成对应的终端输入。
-- **Router 和 worker**。聊天、Webhook、定时器和 worker 状态作为 Trigger 入队。先按来源策略（`respond` / `candidate` / `ignore`）处理，再交给 Router 或订阅该线程的 worker。会话忙时排队，空闲后可批量投递。超过 700 字符的投递正文可用 `collie show ID` 取回。
-- **调度 CLI**。Router 用 `collie spawn`、`send`、`subscribe`、`stop`、`answer` 和 `reply` 分派及反馈。worker 用 `collie report` 回报，对应 pane 由 `HERDR_PANE_ID` 识别。用 `collie list` 查看 worker，用 `collie hook SOURCE TEXT` 模拟外部事件。参数和 Router 手册见 [cli.go](internal/duomu/cli.go)。
+- **Router 和 worker**。聊天、Webhook、定时器和 worker 状态作为 Trigger 入队。先按来源策略（`respond` / `candidate` / `ignore`）处理，再交给 Router 或订阅该线程的 worker。会话忙时排队，空闲后可批量投递。超过 700 字符的投递正文可用 `duomu show ID` 取回。
+- **调度 CLI**。Router 用 `duomu spawn`、`send`、`subscribe`、`stop`、`answer` 和 `reply` 分派及反馈。worker 用 `duomu report` 回报，对应 pane 由 `HERDR_PANE_ID` 识别。用 `duomu list` 查看 worker，用 `duomu hook SOURCE TEXT` 模拟外部事件。参数和 Router 手册见 [cli.go](internal/duomu/cli.go)。
 - **Web Push**。hub 用 VAPID 把需要你处理的通知推送到订阅过的浏览器，sw.js 负责显示，页面关掉也能收到（`docs/pitfall/notifications.md`）。
 - **通知直达决策**。需要人处理的通知（worker 的对话框、`--opt` / `--check`）链接到 `#/d/<entry id>`，任意会话的对话框链接到 `#/d/pane/<pane id>`，页面用 `GET /api/super/decision` 定位并高亮卡片。通知正文只写任务名和选项，不放屏幕内容（`docs/pitfall/notifications.md`）。
-- **工作台**。内置扩展，在「接入」里打开才生效（默认关）。侧栏底部田字格进 `#/wb`：钉网页（能嵌就用 iframe，否则开新标签）和 Duomu 自己的页面。每个模块按 off/read/keep 决定给不给 Agent：Agent 用 `collie wb ls/read` 读，keep 档每天存快照到 `router/wb/`，做梦时提炼进记忆（`docs/workbench/workbench.md`）。
-- **持久化**。默认数据目录是 `~/.collie`（`COLLIE_HOME` 可覆盖）。`herd.db` 保存事件、线程、worker、对话、定时器、设置和配对令牌哈希。hub 的 `token` 和 `addr` 供 CLI 发现本机服务，node 用 `node.json` 保存 hub 地址和设备令牌。Router 的 `router/` 目录保存生成的手册与 `memory/`。`go run` 启动时会写出稳定的 CLI 路径 `bin/collie`，供 Agent 调用。
-- **运行参数**。用 `collie --help` 和 `collie node --help` 查看参数。hub 支持 `COLLIE_ADDR`、`HERDR_SOCKET_PATH`、`COLLIE_TOKEN` 和 `COLLIE_URL`。node 的 `--ui` 控制本机界面监听地址，传 `off` 可关闭。
+- **工作台**。内置扩展，在「接入」里打开才生效（默认关）。侧栏底部田字格进 `#/wb`：钉网页（能嵌就用 iframe，否则开新标签）和 Duomu 自己的页面。每个模块按 off/read/keep 决定给不给 Agent：Agent 用 `duomu wb ls/read` 读，keep 档每天存快照到 `router/wb/`，做梦时提炼进记忆（`docs/workbench/workbench.md`）。
+- **持久化**。默认数据目录是 `~/.duomu`（`DUOMU_HOME` 可覆盖）。`herd.db` 保存事件、线程、worker、对话、定时器、设置和配对令牌哈希。hub 的 `token` 和 `addr` 供 CLI 发现本机服务，node 用 `node.json` 保存 hub 地址和设备令牌。Router 的 `router/` 目录保存生成的手册与 `memory/`。`go run` 启动时会写出稳定的 CLI 路径 `bin/duomu`，供 Agent 调用。
+- **运行参数**。用 `duomu --help` 和 `duomu node --help` 查看参数。hub 支持 `DUOMU_ADDR`、`HERDR_SOCKET_PATH`、`DUOMU_TOKEN` 和 `DUOMU_URL`。node 的 `--ui` 控制本机界面监听地址，传 `off` 可关闭。
 
 ## 最常见的坑
 
@@ -63,7 +63,7 @@ COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789 -ephemeral
 | `internal/duomu/` | hub（`hub.go`）、node（`node.go`）、herdr 客户端（`herdr.go`）与多机路由（`fleet.go`） |
 | `internal/duomu/` 会话 | HTTP 与 SSE（`server.go`）、对话（`chat.go`、`agy.go`）、外部会话与接管（`external.go`、`desktop.go`、`handover.go`）、输入框 `/` 补全（`commands*.go`，`docs/pitfall/slash-commands.md`） |
 | `internal/duomu/` 调度 | 调度（`super.go`）、API 与 Webhook（`superapi.go`）、Web Push（`webpush.go`、`push.go`、`pushapi.go`）、CLI（`cli.go`）、数据与持久化（`store.go`、`db.go`） |
-| `extensions/` | 扩展，一个子目录一个，`collie-extension.json` 编进二进制；规范见 `extensions/README.md` |
+| `extensions/` | 扩展，一个子目录一个，`duomu-extension.json` 编进二进制；规范见 `extensions/README.md` |
 | `internal/duomu/` 扩展 | 宿主（`ext_host.go`）、进程与安装（`ext_proc.go`、`ext_install.go`）、收件箱与触发（`inbox.go`）、回复与尾标（`ext_outbox.go`）、扩展市场（`ext_market.go`，Release 包的下载和解包在 `ext_market_pkg.go`）、大文件下载链接（`ext_links.go`）；协议在 `internal/extproto/`（`docs/pitfall/extensions.md`） |
 | `internal/duomu/` 工作台 | 模块与权限（`workbench.go`）、嵌入探测与读取（`workbench_fetch.go`）、快照（`workbench_snap.go`）、hub 保管登录的代理与 cookie（`workbench_proxy.go`、`workbench_jar.go`）、API（`workbench_api.go`）、CLI（`cli_wb.go`）（`docs/workbench/workbench.md`） |
 | `web/` | 原生 HTML/CSS/JS，由 [embed.go](web/embed.go) 打进二进制；样式变量和皮肤见 `docs/design/DESIGN_SYSTEM.md` |

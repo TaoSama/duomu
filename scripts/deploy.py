@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "TaoSama/duomu"
-ASSETS = ("collie-linux-amd64", "collie-linux-arm64")
+ASSETS = ("duomu-linux-amd64", "duomu-linux-arm64")
 STATIC = ("app.js", "app.css", "skins.css")
 VERSION = re.compile(r"v\d{4}\.\d{4}\.[1-9]\d*")
 
@@ -45,7 +45,7 @@ def stage(version, directory):
     if release.strip() != b"false":
         raise ValueError(f"{version} is not a production release")
     run("gh", "release", "download", version, "--repo", REPO, "--dir", str(directory),
-        "--pattern", "collie-linux-*", "--pattern", "checksums.txt")
+        "--pattern", "duomu-linux-*", "--pattern", "checksums.txt")
     expected = {}
     for line in (directory / "checksums.txt").read_text().splitlines():
         digest, asset = line.split()
@@ -73,12 +73,12 @@ def stage(version, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version")
-    parser.add_argument("--ssh", default=os.getenv("COLLIE_DEPLOY_SSH"),
-                        help="OpenSSH host or alias (defaults to COLLIE_DEPLOY_SSH)")
-    parser.add_argument("--hub-addr", default=os.getenv("COLLIE_DEPLOY_HUB_ADDR"),
-                        help="hub loopback listener (defaults to COLLIE_DEPLOY_HUB_ADDR)")
-    parser.add_argument("--url", default=os.getenv("COLLIE_DEPLOY_URL"),
-                        help="public HTTPS origin (defaults to COLLIE_DEPLOY_URL)")
+    parser.add_argument("--ssh", default=os.getenv("DUOMU_DEPLOY_SSH") or os.getenv("COLLIE_DEPLOY_SSH"),
+                        help="OpenSSH host or alias (defaults to DUOMU_DEPLOY_SSH)")
+    parser.add_argument("--hub-addr", default=os.getenv("DUOMU_DEPLOY_HUB_ADDR") or os.getenv("COLLIE_DEPLOY_HUB_ADDR"),
+                        help="hub loopback listener (defaults to DUOMU_DEPLOY_HUB_ADDR)")
+    parser.add_argument("--url", default=os.getenv("DUOMU_DEPLOY_URL") or os.getenv("COLLIE_DEPLOY_URL"),
+                        help="public HTTPS origin (defaults to DUOMU_DEPLOY_URL)")
     parser.add_argument("--dry-run", action="store_true", help="check readiness without restarting or updating")
     args = parser.parse_args()
     if not (args.ssh and args.hub_addr and args.url):
@@ -91,7 +91,7 @@ def main():
     if url.scheme != "https" or not url.hostname or url.username or url.path not in ("", "/") or url.query or url.fragment:
         parser.error("--url must be the public HTTPS origin")
 
-    with tempfile.TemporaryDirectory(prefix="collie-deploy-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="duomu-deploy-") as scratch:
         directory = Path(scratch)
         try:
             stage(args.version, directory)

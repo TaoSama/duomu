@@ -23,7 +23,10 @@ esac
 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-COLLIE_BIN_DIR="$scratch/bin" COLLIE_BINARY="$PWD/dist/collie-$os-$arch" \
-  COLLIE_NO_HERDR=1 COLLIE_NO_OPEN=1 sh docs/install.sh
-cmp "dist/collie-$os-$arch" "$scratch/bin/collie"
-test "$("$scratch/bin/collie" version)" = "collie $version"
+DUOMU_BIN_DIR="$scratch/bin" DUOMU_BINARY="$PWD/dist/duomu-$os-$arch" \
+  DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh docs/install.sh
+cmp "dist/duomu-$os-$arch" "$scratch/bin/duomu"
+test -L "$scratch/bin/collie"
+test "$(readlink "$scratch/bin/collie")" = "duomu"
+test "$("$scratch/bin/duomu" version)" = "duomu $version"
+test "$("$scratch/bin/collie" version)" = "duomu $version"

@@ -7,8 +7,8 @@ fail() { printf '%s\n' "$1" >&2; exit 1; }
 # the current tag and empty previous..HEAD. The bilingual, user-facing copy is
 # generated from that range and placed before the install notes; its duomu-release
 # marker block is the only structured Release data source for the changelog page.
-install_notes='安装：`curl -fsSL https://collie.taoai.site/install.sh | sh`（做 hub 加 `-s -- hub`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。'
-if [ "${COLLIE_RELEASE_INSTALL_NOTES_ONLY:-0}" = 1 ]; then
+install_notes='安装：`curl -fsSL https://duomu.taoai.site/install.sh | sh`（做 hub 加 `-s -- hub`，加入电脑见 README）。也可以直接下载下面对应平台的二进制。'
+if [ "${DUOMU_RELEASE_INSTALL_NOTES_ONLY:-${COLLIE_RELEASE_INSTALL_NOTES_ONLY:-0}}" = 1 ]; then
   printf '%s\n\n%s\n' '<!-- duomu-release:ci-install-only -->' "$install_notes"
   exit 0
 fi

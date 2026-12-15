@@ -2,9 +2,26 @@
 # Executed over SSH on the hub, inside the temporary release bundle.
 set -euo pipefail
 version=$1 addr=$2 public_url=$3 dry_run=$4
-service=collie-hub
+detect_service() {
+  local p
+  p=$(systemctl --user show duomu-hub -p MainPID --value 2>/dev/null || true)
+  if [[ "$p" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'duomu-hub\n'
+    return
+  fi
+  printf 'collie-hub\n'
+}
+service=$(detect_service)
 router_path='/api/super?workers=summary&startup=1'
-home_dir=${COLLIE_HOME:-"$HOME/.collie"}
+if [[ -n "${DUOMU_HOME:-}" ]]; then
+  home_dir=$DUOMU_HOME
+elif [[ -n "${COLLIE_HOME:-}" ]]; then
+  home_dir=$COLLIE_HOME
+elif [[ -d "$HOME/.duomu" ]]; then
+  home_dir=$HOME/.duomu
+else
+  home_dir=$HOME/.collie
+fi
 fail() {
   local code=$1
   shift
@@ -34,21 +51,35 @@ wait_router() {
   done
   fail 10 'Router did not become idle'
 }
-pid() { systemctl --user show "$service" -p MainPID --value; }
+pid() {
+  local svc
+  svc=$(detect_service)
+  systemctl --user show "$svc" -p MainPID --value
+}
 router_same() {
   api "$router_path" | jq -e --arg pane "$pane" --arg machine "$router_machine" '
     .router.alive == true and .router.pane_id == $pane and (.router.machine // "") == $machine
   ' >/dev/null
 }
 hub_ready() {
-  local deadline=$((SECONDS + 90)) current_pid
+  local deadline=$((SECONDS + 90)) current_pid svc legacy_waits=0
   while (( SECONDS < deadline )); do
-    current_pid=$(pid) || return 1
-    if [[ "$current_pid" != 0 && "$current_pid" != "$old_pid" ]] &&
+    svc=$(detect_service)
+    current_pid=$(systemctl --user show "$svc" -p MainPID --value 2>/dev/null || true)
+    if [[ "$current_pid" =~ ^[1-9][0-9]*$ && "$current_pid" != "$old_pid" ]] &&
       api /api/state | jq -e '.ok == true' >/dev/null &&
       api /api/version | jq -e --arg v "$version" '.version == $v' >/dev/null &&
       router_same; then
-      printf 'hub PID %s → %s\n' "$old_pid" "$current_pid"
+      # If transitioning from collie-hub to duomu-hub, wait briefly (up to ~12s)
+      # for the out-of-process systemd unit handoff to complete.
+      if [[ "$svc" == collie-hub && "$legacy_waits" -lt 4 ]] &&
+        systemctl --user cat duomu-hub >/dev/null 2>&1; then
+        legacy_waits=$((legacy_waits + 1))
+        sleep 3
+        continue
+      fi
+      service=$svc
+      printf 'hub PID %s → %s (%s)\n' "$old_pid" "$current_pid" "$service"
       return
     fi
     sleep 3
@@ -57,12 +88,12 @@ hub_ready() {
 }
 
 case "$(uname -m)" in
-  x86_64) asset=collie-linux-amd64 ;;
-  aarch64) asset=collie-linux-arm64 ;;
+  x86_64) asset=duomu-linux-amd64 ;;
+  aarch64) asset=duomu-linux-arm64 ;;
   *) fail 30 'unsupported hub architecture' ;;
 esac
 chmod 755 "$asset"
-[[ "$(./"$asset" version)" == "collie $version" ]] || fail 30 'candidate version mismatch'
+[[ "$(./"$asset" version)" == "duomu $version" ]] || fail 30 'candidate version mismatch'
 current_release() {
   local latest snapshot deadline=$((SECONDS + 65))
   while (( SECONDS < deadline )); do
@@ -88,7 +119,7 @@ initial_ids=$(jq -c '[.machines[] | select(.local == false) | .id] | sort' <<<"$
 old_pid=$(pid)
 [[ "$old_pid" =~ ^[1-9][0-9]*$ ]] || fail 30 'hub service is not running'
 binary=$(readlink -e "/proc/$old_pid/exe")
-[[ "${binary##*/}" == collie && -w "${binary%/*}" ]] || fail 30 'unexpected hub executable'
+[[ ("${binary##*/}" == duomu || "${binary##*/}" == collie) && -w "${binary%/*}" ]] || fail 30 'unexpected hub executable'
 router=$(wait_router)
 pane=$(jq -er '.router.pane_id | select(length > 0)' <<<"$router")
 router_machine=$(jq -r '.router.machine // ""' <<<"$router")
@@ -99,11 +130,11 @@ if [[ "$dry_run" == 1 ]]; then
 fi
 
 if [[ "$(jq -er .version <<<"$initial")" != "$version" ]]; then
-  cp -p "$binary" previous-collie
-  COLLIE_BIN_DIR="${binary%/*}" COLLIE_BINARY="$PWD/$asset" COLLIE_NO_HERDR=1 COLLIE_NO_OPEN=1 sh install.sh
+  cp -p "$binary" previous-duomu
+  DUOMU_BIN_DIR="${binary%/*}" DUOMU_BINARY="$PWD/$asset" DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh install.sh
   if ! systemctl --user restart "$service" || ! hub_ready; then
-    COLLIE_BIN_DIR="${binary%/*}" COLLIE_BINARY="$PWD/previous-collie" COLLIE_NO_HERDR=1 COLLIE_NO_OPEN=1 sh install.sh &&
-      systemctl --user restart "$service" || fail 30 'hub failed and rollback could not restart prior binary'
+    DUOMU_BIN_DIR="${binary%/*}" DUOMU_BINARY="$PWD/previous-duomu" DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh install.sh &&
+      systemctl --user restart "$(detect_service)" || fail 30 'hub failed and rollback could not restart prior binary'
     fail 30 'hub did not pass startup checks; restored the previous binary'
   fi
 fi

@@ -68,21 +68,21 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.value }}
-          COLLIE_MAC_P12_BASE64: ${{ secrets.COLLIE_MAC_P12_BASE64 }}
-          COLLIE_MAC_P12_PASSWORD: ${{ secrets.COLLIE_MAC_P12_PASSWORD }}
+          DUOMU_MAC_P12_BASE64: ${{ secrets.DUOMU_MAC_P12_BASE64 || secrets.COLLIE_MAC_P12_BASE64 }}
+          DUOMU_MAC_P12_PASSWORD: ${{ secrets.DUOMU_MAC_P12_PASSWORD || secrets.COLLIE_MAC_P12_PASSWORD }}
         run: |
           set -euo pipefail
-          : "${COLLIE_MAC_P12_BASE64:?missing certificate}" "${COLLIE_MAC_P12_PASSWORD:?missing password}"
+          : "${DUOMU_MAC_P12_BASE64:?missing certificate}" "${DUOMU_MAC_P12_PASSWORD:?missing password}"
           umask 077
           scratch=$(mktemp -d "$RUNNER_TEMP/desktop-sign.XXXXXX")
           trap 'rm -rf "$scratch"' EXIT
-          printf '%s' "$COLLIE_MAC_P12_BASE64" | base64 -D > "$scratch/sign.p12"
-          printf '%s\n' "$COLLIE_MAC_P12_PASSWORD" > "$scratch/password"
-          unset COLLIE_MAC_P12_BASE64 COLLIE_MAC_P12_PASSWORD
+          printf '%s' "$DUOMU_MAC_P12_BASE64" | base64 -D > "$scratch/sign.p12"
+          printf '%s\n' "$DUOMU_MAC_P12_PASSWORD" > "$scratch/password"
+          unset DUOMU_MAC_P12_BASE64 DUOMU_MAC_P12_PASSWORD
           source scripts/release-ci-macos.sh
           trust_release_leaf "$scratch/sign.p12" "$scratch/password"
-          COLLIE_DARWIN_CODESIGN_P12="$scratch/sign.p12" \
-            COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE="$scratch/password" \
+          DUOMU_DARWIN_CODESIGN_P12="$scratch/sign.p12" \
+            DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE="$scratch/password" \
             sh scripts/release.sh "$VERSION" --sign
       - name: Smoke-test the signed installation
         if: steps.version.outputs.value != ''
@@ -102,7 +102,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
           GH_TOKEN: ${{ github.token }}
-          COLLIE_RELEASE_REPO: ${{ github.repository }}
+          DUOMU_RELEASE_REPO: ${{ github.repository }}
         run: |
           git fetch --no-tags origin main
           if [ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]; then
@@ -112,7 +112,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config credential.helper '!gh auth git-credential'
-          COLLIE_RELEASE_NOTES_FILE="$RUNNER_TEMP/duomu-release-notes.md" sh scripts/release.sh "$VERSION" --publish
+          DUOMU_RELEASE_NOTES_FILE="$RUNNER_TEMP/duomu-release-notes.md" sh scripts/release.sh "$VERSION" --publish
       - name: Remove the public certificate file
         if: always() && steps.version.outputs.value != ''
         shell: bash

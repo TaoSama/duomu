@@ -113,6 +113,7 @@ internal fun selectOfficialApkAsset(
     rom: PhoneRom,
 ): ReleaseAsset? {
     assets.firstOrNull { it.name == UNIVERSAL_APK_NAME }?.let { return it }
+    assets.firstOrNull { it.name == LEGACY_UNIVERSAL_APK_NAME }?.let { return it }
     val xiaomiLegacy = "collie-xiaomi-release-v$version.apk"
     val vivoLegacy = "collie-vivo-release-v$version.apk"
     val preferredOrder = when {

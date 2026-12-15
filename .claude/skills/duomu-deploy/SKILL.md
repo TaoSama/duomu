@@ -12,7 +12,7 @@ description: |
 
 切换前等现有单队列完成当时的发布与部署。合并代码和本流程后，在 devbox 上准备发布说明定时任务，再开启仓库变量 `DUOMU_CI_RELEASE_ENABLED=true`。此后，同仓库 `main` 的 push 通过 Go workflow 后，由 Publish desktop release 串行构建、签名、装包核验并发布。新提交会替代尚未发布的旧提交。同一提交的公开 Release 已有六项完整资产时跳过。若只推了标签、留下草稿或资产不全，仅当该提交仍是 `main` 的最新提交时，重跑原作业才会复用该版本并补齐资产。例如创建请求返回 500 时，先查询现有草稿，再继续上传。CI 启用后停止手工打标签。单队列继续从已发布版本部署。
 
-从 devbox 仓库目录执行。预置 `COLLIE_DEPLOY_SSH`、`COLLIE_DEPLOY_HUB_ADDR` 和 `COLLIE_DEPLOY_URL`。SSH 别名用现有本机配置，地址和凭证走本地配置或授权的凭证存储。临时覆盖可传 `--ssh`、`--hub-addr`、`--url`。
+从 devbox 仓库目录执行。预置 `DUOMU_DEPLOY_SSH`、`DUOMU_DEPLOY_HUB_ADDR` 和 `DUOMU_DEPLOY_URL`。SSH 别名用现有本机配置，地址和凭证走本地配置或授权的凭证存储。临时覆盖可传 `--ssh`、`--hub-addr`、`--url`。
 
 ```sh
 sh scripts/deploy.sh "$V"
@@ -36,7 +36,7 @@ DUOMU_RELEASE_CHECKOUT=/absolute/path/to/duomu
 PATH=/absolute/path/to/node/bin:/absolute/path/to/gh/bin:/absolute/path/to/claude-and-collie/bin:/usr/bin:/bin
 ```
 
-SSH、代理和 Claude 沿用本机已验证的配置。需要代理时在该文件设置 HTTP(S)_PROXY 和 NO_PROXY。需要指定已登录 Claude 的配置目录时设置 CLAUDE_CONFIG_DIR。服务使用现有 gh 与 Claude 登录。确保 PATH 上的 Duomu 含 `say --client-id`，并沿用设备配对目录或通过 COLLIE_HOME 指向它。不要把令牌写入环境文件。补写失败经该节点的已配对 CLI 投递到主对话，重试会用同一个消息 ID。安装以下两个用户级 unit。
+SSH、代理和 Claude 沿用本机已验证的配置。需要代理时在该文件设置 HTTP(S)_PROXY 和 NO_PROXY。需要指定已登录 Claude 的配置目录时设置 CLAUDE_CONFIG_DIR。服务使用现有 gh 与 Claude 登录。确保 PATH 上的 Duomu 含 `say --client-id`，并沿用设备配对目录或通过 DUOMU_HOME 指向它。不要把令牌写入环境文件。补写失败经该节点的已配对 CLI 投递到主对话，重试会用同一个消息 ID。安装以下两个用户级 unit。
 
 ```sh
 install -d "$HOME/.config/systemd/user"
@@ -58,7 +58,7 @@ systemctl --user enable --now duomu-release-notes.timer
 | `HUB_HOST`、`HUB_PORT`、`HUB_USER` | hub 的 SSH 地址、端口和登录用户 |
 | `HUB_VAULT`、`HUB_ITEM` | 保存 SSH 字段的 1Password 保险库和条目 |
 | `HUB_ADDR`、`HUB_ARGS` | hub 本机监听地址及当前部署需要的启动参数 |
-| `COLLIE_DARWIN_CODESIGN_OP_VAULT`、`COLLIE_DARWIN_CODESIGN_OP_ITEM` | 保存 macOS 代码签名 `.p12` 与口令的 1Password 保险库和条目（也可改用 `COLLIE_DARWIN_CODESIGN_P12` 和 `COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE`） |
+| `DUOMU_DARWIN_CODESIGN_OP_VAULT`、`DUOMU_DARWIN_CODESIGN_OP_ITEM` | 保存 macOS 代码签名 `.p12` 与口令的 1Password 保险库和条目（也可改用 `DUOMU_DARWIN_CODESIGN_P12` 和 `DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE`） |
 | node 清单、执行机和目标 node 的网络配置 | 升级目标、Git 与 GitHub Release 的访问方式 |
 
 公开示例使用变量和占位符。实际主机、账号、代理地址和凭证留在本地配置或授权的凭证存储中。以下命令用 Bash 执行。用 `${TARGET}:web/…` 引用 Git 对象，避免 shell 把冒号后的内容解释成变量修饰符。
@@ -67,10 +67,10 @@ systemctl --user enable --now duomu-release-notes.timer
 
 - **只部署 `origin/main` 上已推送的提交**。`git fetch origin && TARGET=$(git rev-parse origin/main)`，本地未推送、未合并的改动不上线。
 - **同一时间只有一个 agent 部署**。多人同时改代码时，由一个 agent 在大家都推完后统一部署一次。并发部署会反复重启 hub。开始前先查两处：
-  - `collie list` 看有没有别的 worker 正在部署；
+  - `duomu list` 看有没有别的 worker 正在部署；
   - `gh release list --repo TaoSama/duomu --limit 3` 看最近有没有新发的版本。
 
-  有人在部署，或者刚发了版但线上还没升完，就由发版的人部署到底，你不要再发版或切换 hub。等它完成后，只做第 4 步的核对。你的提交如果不在它发的版本里，就告诉它（`collie send`），或在报告里写明还需要再部署一次。
+  有人在部署，或者刚发了版但线上还没升完，就由发版的人部署到底，你不要再发版或切换 hub。等它完成后，只做第 4 步的核对。你的提交如果不在它发的版本里，就告诉它（`duomu send`），或在报告里写明还需要再部署一次。
 - 只改了 `docs/`、`.claude/`、`*.md` 的提交不需要部署。
 - **发版前核对开发节点上的 worker**。按第 2 步的认证方式读取 `GET /api/super`，用 `.workers[].machine` 对照本地配置里的开发节点，必要时在节点上用 `herdr agent list` 复核。还有 worker 在跑或状态无法确认时，先告知相关人员再发版。
 
@@ -137,15 +137,15 @@ git fetch -q origin --tags
 V=$(node scripts/release-version.mjs --next)
 
 # 预先导出配置表中的 1Password 凭据变量，或本地 0600 的 .p12 与口令文件变量
-COLLIE_DARWIN_CODESIGN_REQUIRED=1 sh scripts/release.sh "$V" --dry
-go version -m dist/collie-linux-amd64 | grep -E 'vcs\.(revision|modified)'
-for b in dist/collie-darwin-amd64 dist/collie-darwin-arm64; do
+DUOMU_DARWIN_CODESIGN_REQUIRED=1 sh scripts/release.sh "$V" --dry
+go version -m dist/duomu-linux-amd64 | grep -E 'vcs\.(revision|modified)'
+for b in dist/duomu-darwin-amd64 dist/duomu-darwin-arm64; do
   codesign -dvv "$b" 2>&1 | grep -E '^(Identifier|Authority)='
   codesign -dr - "$b" 2>&1
 done
 ```
 
-- `vcs.revision` 必须等于 `$TARGET`，`vcs.modified` 必须是 `false`，`collie-darwin-amd64` 与 `collie-darwin-arm64` 的 `codesign -dvv` 与 `-dr -` 必须含固定 `Identifier`、证书 `Authority` 和锁定叶指纹的精确 DR，有一项不符或没有输出就停下。
+- `vcs.revision` 必须等于 `$TARGET`，`vcs.modified` 必须是 `false`，`duomu-darwin-amd64` 与 `duomu-darwin-arm64` 的 `codesign -dvv` 与 `-dr -` 必须含固定 `Identifier`、证书 `Authority` 和锁定叶指纹的精确 DR，有一项不符或没有输出就停下。
 - 不要在主工作区构建，那里可能有别人未提交的改动。也不要用 worktree 构建，Go 会把提交记错：
   - 在 `.claude/worktrees/` 下的 worktree 里，Go 认不出 worktree 的 `.git` 文件，会往上找到主仓库，把主工作区的 HEAD 记成 `vcs.revision`；
   - 放在 `/tmp` 下的 worktree 则完全不记录提交。
@@ -186,8 +186,8 @@ done
     ```bash
     existing=$(gh release view "$V" --repo TaoSama/duomu --json assets --jq '.assets[].name')
     missing=''
-    for f in collie-darwin-amd64 collie-darwin-arm64 collie-linux-amd64 \
-             collie-linux-arm64 LICENSE checksums.txt; do
+    for f in duomu-darwin-amd64 duomu-darwin-arm64 duomu-linux-amd64 \
+             duomu-linux-arm64 LICENSE checksums.txt; do
       printf '%s\n' "$existing" | grep -qx "$f" || missing="$missing dist/$f"
     done
     # $missing 需要按空格分词展开为多个文件参数
@@ -220,24 +220,24 @@ done
 
 ## 2. 切换 hub
 
-hub 启动横幅可能把主令牌写到标准输出。通过服务配置核对生产日志的输出方式，避免启动标准输出进入日志。例如使用 systemd 用户服务时可通过本地 drop-in 设置 `StandardOutput=null`，保留标准错误的诊断日志。用 `systemctl --user show collie-hub -p StandardOutput -p StandardError` 核对生效值。排查用状态接口，避免把历史启动日志带入会话。
+hub 启动横幅可能把主令牌写到标准输出。通过服务配置核对生产日志的输出方式，避免启动标准输出进入日志。例如使用 systemd 用户服务时可通过本地 drop-in 设置 `StandardOutput=null`，保留标准错误的诊断日志。用 `systemctl --user show duomu-hub -p StandardOutput -p StandardError` 核对生效值。排查用状态接口，避免把历史启动日志带入会话。
 
 **SSH** 从授权的 1Password 条目按字段读取所需值，例如 `op read "op://$HUB_VAULT/$HUB_ITEM/<字段>"`。读取前关闭命令跟踪（`set +x`）。将私钥写到 `mktemp` 创建的临时文件 `$KEY`，确认权限为 `600`，并用 `trap 'rm -f "$KEY"' EXIT` 清理。连接相关变量只用于本次操作。
 
 如果 SSH 在 banner 交换阶段超时（`Connection timed out during banner exchange`），可重试并建立 ControlMaster 主连接，后面的 `ssh`、`scp` 都复用它，不再每次握手：
 
 ```bash
-SSH_OPTS=(-i "$KEY" -o ConnectTimeout=20 -o ControlMaster=auto -o "ControlPath=/tmp/collie-hub-%C" -o ControlPersist=15m)
+SSH_OPTS=(-i "$KEY" -o ConnectTimeout=20 -o ControlMaster=auto -o "ControlPath=/tmp/duomu-hub-%C" -o ControlPersist=15m)
 for i in 1 2 3 4 5; do ssh "${SSH_OPTS[@]}" -p "$HUB_PORT" -fN "$HUB_USER@$HUB_HOST" && break; sleep 5; done
 hub() { ssh "${SSH_OPTS[@]}" -p "$HUB_PORT" "$HUB_USER@$HUB_HOST" "$@"; }
 # api <路径> [方法]：在 hub 本机带主令牌调用 API
-api() { hub "curl -s -H \"Authorization: Bearer \$(cat ~/.collie/token)\" ${2:+-X $2} 'http://$HUB_ADDR$1'"; }
+api() { hub "curl -s -H \"Authorization: Bearer \$(cat ~/.duomu/token)\" ${2:+-X $2} 'http://$HUB_ADDR$1'"; }
 ```
 
 **切换前**：
 
 ```bash
-hub 'systemctl --user show collie-hub -p MainPID; ~/.local/bin/collie version; uname -m; systemctl --user cat collie-hub | grep ExecStart'
+hub 'systemctl --user show duomu-hub -p MainPID; ~/.local/bin/duomu version; uname -m; systemctl --user cat duomu-hub | grep ExecStart'
 api /api/super | jq '{queued, queued_router, router: .router | {status, pane_id, machine, handover, dreaming}}'
 ```
 
@@ -246,20 +246,20 @@ api /api/super | jq '{queued, queued_router, router: .router | {status, pane_id,
   - **硬阻塞（命中就等）**：`queued_router > 0`、`handover == true`、`dreaming == true`。这三种状态下重启会丢队列或打断交接/做梦，必须等清零。
   - **允许放行**：`queued_router == 0` 且无 handover/dreaming 时，即使 Router `status == "working"` 也可切换。重启只打断当前轮次，Router 的 transient 重试会重新投递，pane 短暂 exited 后自动恢复；历史上 working 中重启未产生确认危害。该放宽的前提是快照留痕，报告里要写明切换瞬间的 status。
   - restart 前再读一次快照做最终预检：两次快照之间出现任一硬阻塞条件就回到等待，条件仍满足才执行重启。
-- `ExecStart` 要带齐 `HUB_ARGS`。缺了哪个（比如工作台代理用的 `-wb-domain`）就先备份 `~/.config/systemd/user/collie-hub.service`，在 `ExecStart` 末尾补上，再 `systemctl --user daemon-reload`。下面那次 restart 一并生效，不要单独多重启一次。补完 `-wb-domain` 后，`api /api/wb | jq .proxy` 应为 `true`。
+- `ExecStart` 要带齐 `HUB_ARGS`。缺了哪个（比如工作台代理用的 `-wb-domain`）就先备份 `~/.config/systemd/user/duomu-hub.service`，在 `ExecStart` 末尾补上，再 `systemctl --user daemon-reload`。下面那次 restart 一并生效，不要单独多重启一次。补完 `-wb-domain` 后，`api /api/wb | jq .proxy` 应为 `true`。
 - 如果 MainPID 和你开始时看到的不一样，说明有人刚部署过。先看线上版本，已经是 `$V` 或更新就不要再部署，只做第 4 步的核对。
 
-**替换并重启**，按 `uname -m` 选 `collie-linux-amd64` 或 `collie-linux-arm64`：
+**替换并重启**，按 `uname -m` 选 `duomu-linux-amd64` 或 `duomu-linux-arm64`：
 
 ```bash
-scp "${SSH_OPTS[@]}" -P "$HUB_PORT" dist/collie-linux-amd64 docs/install.sh "$HUB_USER@$HUB_HOST:/tmp/"
-hub 'COLLIE_BINARY=/tmp/collie-linux-amd64 COLLIE_NO_HERDR=1 COLLIE_NO_OPEN=1 sh /tmp/install.sh \
-  && ~/.local/bin/collie version && systemctl --user restart collie-hub \
-  && rm -f /tmp/collie-linux-amd64 /tmp/install.sh'
+scp "${SSH_OPTS[@]}" -P "$HUB_PORT" dist/duomu-linux-amd64 docs/install.sh "$HUB_USER@$HUB_HOST:/tmp/"
+hub 'DUOMU_BINARY=/tmp/duomu-linux-amd64 DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh /tmp/install.sh \
+  && ~/.local/bin/duomu version && systemctl --user restart duomu-hub \
+  && rm -f /tmp/duomu-linux-amd64 /tmp/install.sh'
 ```
 
 - 不带模式运行 `install.sh` 只安装二进制：先写到 `collie.new`，再 `mv` 到原位，替换是原子的，正在运行的 hub 不受影响。不要用 `install.sh hub`，它会重写 unit，然后先 `enable --now` 再 `restart`，hub 会重启两次。
-- 由 systemd 用户 unit 只重启一次。用 `hub 'systemctl --user is-active collie-hub && systemctl --user show collie-hub -p MainPID'` 确认返回 `active`，且新 MainPID 非零并与切换前不同。然后轮询 `/api/state` 直到 `ok: true`，用 `/api/version` 确认 `version` 为 `$V`，用 `/api/super` 确认 Router 的 `pane_id` 与切换前一致且 `alive: true`。
+- 由 systemd 用户 unit 只重启一次。用 `hub 'systemctl --user is-active duomu-hub && systemctl --user show duomu-hub -p MainPID'` 确认返回 `active`，且新 MainPID 非零并与切换前不同。然后轮询 `/api/state` 直到 `ok: true`，用 `/api/version` 确认 `version` 为 `$V`，用 `/api/super` 确认 Router 的 `pane_id` 与切换前一致且 `alive: true`。
 - 重启期间所有 pane 会短暂显示 exited，随后恢复，这是正常现象。
 
 ## 3. 逐台升级 node
@@ -303,7 +303,7 @@ api /api/state | jq --arg V "$V" --arg m "$router_machine" \
 
 - 升级后进程原地 exec 成新版本，herdr 和里面的 agent 继续运行。轮询 `/api/state`，直到这台 `online == true` 且 `version == $V`。
 - 返回 `EOF` 或空响应不一定是失败：node 可能已经升好并 exec，只是没来得及回话。先等它重新上线，看 `/api/state` 里这台的 `version`，已经是 `$V` 就算完成，不要再发一次升级。
-- **Linux node 升级禁止用 `systemctl restart/stop collie-node`（含 `--user`），也不要跑 `install.sh node`**。安装器的 node 模式会停启服务。旧 unit 若仍是 `KillMode=control-group`，停服务会连同同一 cgroup 里的 herdr 和 worker 一起结束。
+- **Linux node 升级禁止用 `systemctl restart/stop duomu-node`（含 `--user`），也不要跑 `install.sh node`**。安装器的 node 模式会停启服务。旧 unit 若仍是 `KillMode=control-group`，停服务会连同同一 cgroup 里的 herdr 和 worker 一起结束。
 - node 自更新超时或失败时，先看 `/api/state`，确认是否已经切换。确认未切换且现有 node 进程能访问 GitHub 时，再用 `/api/update` 重试原地 exec。返回 409 时等正在进行的升级结束，再查状态。
 - 自更新仍失败或返回 400（源码编译的 `dev` 版本）时，确认自更新已结束，再手装二进制。下载或传入 `$V` 中匹配目标平台的二进制，核对它的 SHA-256 与同一 Release 的 `checksums.txt` 一致，并执行候选文件的 `version` 确认版本。在 node 当前二进制的实际路径旁写入临时可执行文件，再用 `mv` 原子替换。手装只更新磁盘文件，运行中的 node 仍是旧版本。只有 `/api/state` 显示该 node 在线且版本为 `$V` 才算完成，否则报告待切换。
 - 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 collie 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。

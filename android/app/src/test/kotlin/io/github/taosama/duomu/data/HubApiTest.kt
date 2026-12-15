@@ -346,8 +346,8 @@ class HubApiTest {
         assertEquals(15_000L, sseIdleTimeoutMillis("10"))
         assertEquals(20_000L, sseIdleTimeoutMillis("15"))
 
-        // Verify the applied BufferedSource timeout for new Hub (X-Collie-Heartbeat: 10) vs old Hub (no header).
-        fun captureSourceTimeoutNanos(heartbeatHeader: String?): Long {
+        // Verify the applied BufferedSource timeout for new Hub (X-Duomu-Heartbeat / legacy X-Collie-Heartbeat: 10) vs old Hub (no header).
+        fun captureSourceTimeoutNanos(heartbeatHeader: String?, headerName: String = SSE_HEARTBEAT_HEADER): Long {
             val captured = AtomicLong(-1L)
             val pipe = Pipe(1 shl 14)
             pipe.sink.buffer().use { sink ->
@@ -360,7 +360,7 @@ class HubApiTest {
                     .protocol(Protocol.HTTP_1_1)
                     .code(200)
                     .message("OK")
-                    .apply { if (heartbeatHeader != null) header(SSE_HEARTBEAT_HEADER, heartbeatHeader) }
+                    .apply { if (heartbeatHeader != null) header(headerName, heartbeatHeader) }
                     .body(pipe.source.buffer().asResponseBody("text/event-stream".toMediaType()))
                     .build()
             }
@@ -372,7 +372,8 @@ class HubApiTest {
             return captured.get()
         }
 
-        assertEquals(TimeUnit.SECONDS.toNanos(15), captureSourceTimeoutNanos("10"))
+        assertEquals(TimeUnit.SECONDS.toNanos(15), captureSourceTimeoutNanos("10", SSE_HEARTBEAT_HEADER))
+        assertEquals(TimeUnit.SECONDS.toNanos(15), captureSourceTimeoutNanos("10", LEGACY_SSE_HEARTBEAT_HEADER))
         assertEquals(TimeUnit.SECONDS.toNanos(25), captureSourceTimeoutNanos(null))
 
         // Real Pipe timeout enforcement: old Hub (no header, wider timeout) survives a jittered

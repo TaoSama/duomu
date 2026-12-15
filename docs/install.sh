@@ -1,33 +1,39 @@
 #!/bin/sh
-# Duomu (collie CLI) installer — https://collie.taoai.site
+# Duomu CLI installer — https://duomu.taoai.site
 #
-#   安装 collie 命令：
-#     curl -fsSL https://collie.taoai.site/install.sh | sh
+#   安装 duomu 命令：
+#     curl -fsSL https://duomu.taoai.site/install.sh | sh
 #
 #   把这台电脑加入 hub，并作为后台服务常驻（macOS: launchd，Linux: systemd --user）：
-#     curl -fsSL https://collie.taoai.site/install.sh | sh -s -- node --hub http://<hub>:7788 --code <配对码>
+#     curl -fsSL https://duomu.taoai.site/install.sh | sh -s -- node --hub http://<hub>:7788 --code <配对码>
 #
 #   让这台电脑做 hub，并作为后台服务常驻：
-#     curl -fsSL https://collie.taoai.site/install.sh | sh -s -- hub [--url http://<本机内网 IP>:7788]
+#     curl -fsSL https://duomu.taoai.site/install.sh | sh -s -- hub [--url http://<本机内网 IP>:7788]
 #
 #   从源码安装（需要 Go 1.25+）：在仓库里运行这个脚本，会用本地源码编译，不下载：
 #     git clone https://github.com/TaoSama/duomu.git ~/duomu && cd ~/duomu
 #     sh docs/install.sh [hub | node …]
 #
-# 环境变量：COLLIE_BIN_DIR（默认 ~/.local/bin）、COLLIE_BINARY（直接安装这个现成的文件）、
-# COLLIE_VERSION（下载时的版本，默认 latest）、COLLIE_NO_HERDR（设为 1 跳过 herdr 检查、安装、启动和集成）、
-# COLLIE_NO_INTEGRATION（设为 1 跳过自动装 herdr 的 agent 集成）、
-# COLLIE_NO_OPEN（设为 1 不在 macOS 桌面自动打开浏览器）。
+# 环境变量：DUOMU_BIN_DIR（默认 ~/.local/bin）、DUOMU_BINARY（直接安装这个现成的文件）、
+# DUOMU_VERSION（下载时的版本，默认 latest）、DUOMU_NO_HERDR（设为 1 跳过 herdr 检查、安装、启动和集成）、
+# DUOMU_NO_INTEGRATION（设为 1 跳过自动装 herdr 的 agent 集成）、
+# DUOMU_NO_OPEN（设为 1 不在 macOS 桌面自动打开浏览器）。（兼容旧 COLLIE_* 变量名）
 set -eu
 
 REPO=TaoSama/duomu
-VERSION=${COLLIE_VERSION:-latest}
-BIN_DIR=${COLLIE_BIN_DIR:-$HOME/.local/bin}
-BIN=$BIN_DIR/collie
+VERSION=${DUOMU_VERSION:-${COLLIE_VERSION:-latest}}
+BIN_DIR=${DUOMU_BIN_DIR:-${COLLIE_BIN_DIR:-$HOME/.local/bin}}
+BINARY_OVERRIDE=${DUOMU_BINARY:-${COLLIE_BINARY:-}}
+NO_HERDR=${DUOMU_NO_HERDR:-${COLLIE_NO_HERDR:-}}
+NO_INTEGRATION=${DUOMU_NO_INTEGRATION:-${COLLIE_NO_INTEGRATION:-}}
+NO_OPEN=${DUOMU_NO_OPEN:-${COLLIE_NO_OPEN:-}}
+DRY_SERVICE=${DUOMU_DRY_SERVICE:-${COLLIE_DRY_SERVICE:-}}
+BIN=$BIN_DIR/duomu
+LEGACY_BIN=$BIN_DIR/collie
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\033[1m==>\033[0m %s\n' "$*"; }
-die() { printf '\033[31mcollie:\033[0m %s\n' "$*" >&2; exit 1; }
+die() { printf '\033[31mduomu:\033[0m %s\n' "$*" >&2; exit 1; }
 
 # ------------------------------------------------------------------ platform
 case "$(uname -s)" in
@@ -67,7 +73,8 @@ checkout() {
 }
 
 install_binary() {
-  asset=collie-$os-$arch
+  asset=duomu-$os-$arch
+  legacy_asset=collie-$os-$arch
   if [ "$VERSION" = latest ]; then
     base=https://github.com/$REPO/releases/latest/download
   else
@@ -76,8 +83,8 @@ install_binary() {
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
 
-  if [ -n "${COLLIE_BINARY:-}" ]; then # a file built elsewhere
-    cp "$COLLIE_BINARY" "$tmp/$asset"
+  if [ -n "$BINARY_OVERRIDE" ]; then # a file built elsewhere
+    cp "$BINARY_OVERRIDE" "$tmp/$asset"
   elif src=$(checkout); then
     command -v go >/dev/null 2>&1 || die "从源码安装需要 Go 1.25+：https://go.dev/dl/"
     v=$(git -C "$src" describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -85,9 +92,13 @@ install_binary() {
     (cd "$src" && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$v" -o "$tmp/$asset" .) || die "编译失败"
   else
     step "下载 ${asset}（${VERSION}）"
-    fetch "$base/$asset" "$tmp/$asset" || die "下载失败：$base/$asset"
+    picked=$asset
+    if ! fetch "$base/$asset" "$tmp/$asset" 2>/dev/null; then
+      picked=$legacy_asset
+      fetch "$base/$legacy_asset" "$tmp/$asset" || die "下载失败：$base/$asset"
+    fi
     if fetch "$base/checksums.txt" "$tmp/checksums.txt" 2>/dev/null; then
-      want=$(grep " $asset\$" "$tmp/checksums.txt" | cut -d' ' -f1)
+      want=$(grep " $picked\$" "$tmp/checksums.txt" | cut -d' ' -f1)
       [ -n "$want" ] && [ "$want" = "$(sha256 "$tmp/$asset")" ] || die "校验和对不上，没有安装"
     fi
   fi
@@ -96,7 +107,9 @@ install_binary() {
   chmod 755 "$tmp/$asset"
   # Replace atomically: a running node or hub keeps its old file until restart.
   mv -f "$tmp/$asset" "$BIN.new" && mv -f "$BIN.new" "$BIN"
-  step "已安装 $("$BIN" version 2>/dev/null || echo collie) → $BIN"
+  # Maintain transitional collie -> duomu symlink for running services/workers.
+  ln -sf duomu "$LEGACY_BIN.new" && mv -f "$LEGACY_BIN.new" "$LEGACY_BIN"
+  step "已安装 $("$BIN" version 2>/dev/null || echo duomu) → $BIN"
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
     *) say "    提示：$BIN_DIR 不在 PATH 里。把这行加到 ~/.zshrc 或 ~/.bashrc：
@@ -119,9 +132,9 @@ service() {
     esac
   done
   if [ "$os" = darwin ]; then
-    label=com.collie.$name
+    label=com.duomu.$name
     plist=$HOME/Library/LaunchAgents/$label.plist
-    log=$HOME/Library/Logs/collie-$name.log
+    log=$HOME/Library/Logs/duomu-$name.log
     args="    <string>$(xml "$BIN")</string>"
     for a in "$@"; do args="$args
     <string>$(xml "$a")</string>"; done
@@ -145,21 +158,22 @@ $args
   <key>StandardErrorPath</key><string>$(xml "$log")</string>
 </dict>
 </plist>"
-    if [ -n "${COLLIE_DRY_SERVICE:-}" ]; then say "$unit"; return; fi
+    if [ -n "$DRY_SERVICE" ]; then say "$unit"; return; fi
     mkdir -p "$(dirname "$plist")"
     printf '%s\n' "$unit" > "$plist"
+    launchctl bootout "gui/$(id -u)/com.collie.$name" 2>/dev/null || true
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$plist"
     step "已作为后台服务运行（launchd: ${label}）"
     say "    日志：tail -f $log"
   else
     unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-    file=$unitdir/collie-$name.service
+    file=$unitdir/duomu-$name.service
     quoted=""
     for a in "$@"; do quoted="$quoted \"$a\""; done
     unit_path=$(printf '%s' "$path" | sed -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
     unit="[Unit]
-Description=Collie $name
+Description=Duomu $name
 After=network-online.target
 
 [Service]
@@ -172,13 +186,13 @@ RestartSec=5
 
 [Install]
 WantedBy=default.target"
-    if [ -n "${COLLIE_DRY_SERVICE:-}" ]; then say "$unit"; return; fi
+    if [ -n "$DRY_SERVICE" ]; then say "$unit"; return; fi
     # Containers (cloud dev machines, sandboxes) often have systemctl but no
     # user bus; fall back to a plain background process there.
     if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
-      log=$HOME/.collie/$name.log
-      pidf=$HOME/.collie/$name.pid
-      mkdir -p "$HOME/.collie"
+      log=$HOME/.duomu/$name.log
+      pidf=$HOME/.duomu/$name.pid
+      mkdir -p "$HOME/.duomu"
       if [ -f "$pidf" ] && kill "$(cat "$pidf")" 2>/dev/null; then sleep 1; fi
       PATH=$path nohup "$BIN" "$@" >>"$log" 2>&1 </dev/null &
       echo $! > "$pidf"
@@ -194,13 +208,13 @@ WantedBy=default.target"
     # Apply KillMode before stopping a service installed by an older version.
     systemctl --user daemon-reload
     # The README's earlier one-off unit (systemd-run) has the same name.
-    systemctl --user stop "collie-$name" 2>/dev/null || true
-    systemctl --user reset-failed "collie-$name" 2>/dev/null || true
+    systemctl --user stop "duomu-$name" 2>/dev/null || true
+    systemctl --user reset-failed "duomu-$name" 2>/dev/null || true
     systemctl --user daemon-reload
-    systemctl --user enable --now "collie-$name" >/dev/null
-    systemctl --user restart "collie-$name"
-    step "已作为后台服务运行（systemd --user: collie-${name}）"
-    say "    日志：journalctl --user -u collie-$name -f"
+    systemctl --user enable --now "duomu-$name" >/dev/null
+    systemctl --user restart "duomu-$name"
+    step "已作为后台服务运行（systemd --user: duomu-${name}）"
+    say "    日志：journalctl --user -u duomu-$name -f"
     if command -v loginctl >/dev/null 2>&1 && ! loginctl show-user "$(id -un)" -p Linger 2>/dev/null | grep -q yes; then
       say "    提示：退出登录后也要继续跑的话，运行一次：loginctl enable-linger"
     fi
@@ -213,13 +227,13 @@ warn() { printf '\033[33m!\033[0m %s\n' "$*"; }
 # check_herdr: Collie drives agents through herdr. Install herdr, start its
 # server, and install missing agent integrations unless opted out.
 check_herdr() {
-  [ -z "${COLLIE_NO_HERDR:-}" ] || return 0
+  [ -z "$NO_HERDR" ] || return 0
   hb=$(command -v herdr 2>/dev/null || true)
   [ -z "$hb" ] && [ -x "$HOME/.local/bin/herdr" ] && hb=$HOME/.local/bin/herdr
-  # Collie talks to herdr (the CLI at herdr.dev/install.sh), not to the Herdr
+  # Duomu talks to herdr (the CLI at herdr.dev/install.sh), not to the Herdr
   # app or herdr-core that releases.herdr.dev/app/install.sh puts in.
   if [ -z "$hb" ]; then
-    step "安装 herdr（Collie 通过它看到和管理 agent；不想装就设 COLLIE_NO_HERDR=1）"
+    step "安装 herdr（Duomu 通过它看到和管理 agent；不想装就设 DUOMU_NO_HERDR=1）"
     if curl -fsSL https://herdr.dev/install.sh | HERDR_INSTALL_DIR="$HOME/.local/bin" sh >/dev/null; then
       hb=$HOME/.local/bin/herdr
     else
@@ -227,18 +241,18 @@ check_herdr() {
     fi
   fi
   if [ -z "$hb" ]; then
-    warn "没找到 herdr：没有它，这台电脑上的 agent 不会出现在 Collie 里${1:+（${1}）}。"
+    warn "没找到 herdr：没有它，这台电脑上的 agent 不会出现在 Duomu 里${1:+（${1}）}。"
     say "    安装：curl -fsSL https://herdr.dev/install.sh | sh"
     return 0
   fi
   if ! "$hb" status 2>/dev/null | grep -q "status: running"; then
-    # Collie needs herdr's server (its socket), not a terminal UI.
+    # Duomu needs herdr's server (its socket), not a terminal UI.
     nohup "$hb" server >/dev/null 2>&1 </dev/null &
     sleep 2
     if "$hb" status 2>/dev/null | grep -q "status: running"; then
       step "已在后台启动 herdr 服务端（herdr server）；之后运行 herdr 会直接接上它"
     else
-      warn "herdr 服务端没起来：运行一次 herdr 或 herdr server（Collie 连的是它的 socket）。"
+      warn "herdr 服务端没起来：运行一次 herdr 或 herdr server（Duomu 连的是它的 socket）。"
     fi
   fi
   st=$("$hb" integration status 2>/dev/null) || return 0
@@ -253,9 +267,9 @@ check_herdr() {
     esac
   done
   if [ -n "$missing" ]; then
-    if [ -z "${COLLIE_NO_INTEGRATION:-}" ]; then
+    if [ -z "$NO_INTEGRATION" ]; then
       list=${missing# }
-      step "安装 herdr 的 agent 集成：${list}（不想自动改 agent 配置可设 COLLIE_NO_INTEGRATION=1）"
+      step "安装 herdr 的 agent 集成：${list}（不想自动改 agent 配置可设 DUOMU_NO_INTEGRATION=1）"
       failed=""
       for t in $missing; do
         if ! "$hb" integration install "$t" </dev/null; then
@@ -267,7 +281,7 @@ check_herdr() {
         for t in $failed; do say "      herdr integration install $t"; done
       fi
     else
-      warn "这些 agent 还没装 herdr 集成：herdr 认不出它们在干什么，Collie 也就没法给它们发消息。运行："
+      warn "这些 agent 还没装 herdr 集成：herdr 认不出它们在干什么，Duomu 也就没法给它们发消息。运行："
       for t in $missing; do say "      herdr integration install $t"; done
     fi
   fi
@@ -319,8 +333,8 @@ detect_ip() {
 open_browser() { # open_browser <url> [probe_url]
   [ "$os" = darwin ] || return 0
   [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ] || return 0
-  [ -z "${COLLIE_NO_OPEN:-}" ] || return 0
-  [ -z "${COLLIE_DRY_SERVICE:-}" ] || return 0
+  [ -z "$NO_OPEN" ] || return 0
+  [ -z "$DRY_SERVICE" ] || return 0
   command -v open >/dev/null 2>&1 || return 0
   open_target=$1
   probe_url=${2:-$1}
@@ -333,7 +347,7 @@ open_browser() { # open_browser <url> [probe_url]
     done
   fi
   if open "$open_target" >/dev/null 2>&1; then
-    say "    已在浏览器打开 ${open_target}（不想自动打开可设 COLLIE_NO_OPEN=1）"
+    say "    已在浏览器打开 ${open_target}（不想自动打开可设 DUOMU_NO_OPEN=1）"
   fi
 }
 
@@ -346,8 +360,8 @@ case "$mode" in
     install_binary
     say ""
     say "下一步："
-    say "  让这台电脑做 hub：   collie -url http://<本机内网 IP>:7788"
-    say "  把电脑加入 hub：     collie node --hub http://<hub>:7788 --code <配对码>"
+    say "  让这台电脑做 hub：   duomu -url http://<本机内网 IP>:7788"
+    say "  把电脑加入 hub：     duomu node --hub http://<hub>:7788 --code <配对码>"
     say "  （加 node / hub 参数重跑这个脚本，会顺便装成后台服务）"
     check_herdr
     ;;
@@ -359,7 +373,7 @@ case "$mode" in
         "$BIN" node --pair-only "$@"
         ;;
       *)
-        [ -f "$HOME/.collie/node.json" ] || die "第一次要带上 hub 地址和配对码：sh -s -- node --hub http://<hub>:7788 --code <配对码>
+        [ -f "$HOME/.duomu/node.json" ] || [ -f "$HOME/.collie/node.json" ] || die "第一次要带上 hub 地址和配对码：sh -s -- node --hub http://<hub>:7788 --code <配对码>
     配对码在 hub 的「设备 → 连接一台电脑」里拿。"
         ;;
     esac
@@ -432,8 +446,8 @@ case "$mode" in
     if [ -z "${SSH_CONNECTION:-}" ] && [ -z "${SSH_TTY:-}" ] && [ "$is_loopback" -eq 0 ]; then
       say "    本机访问：${local_url}"
     fi
-    say "    手机配对：collie pair（或在「设备」页扫码）。"
-    say "    首次登录的令牌在 ~/.collie/token。"
+    say "    手机配对：duomu pair（或在「设备」页扫码）。"
+    say "    首次登录的令牌在 ~/.duomu/token。"
     check_herdr "hub 本身照常能用"
     open_browser "$open_url" "$local_url"
     ;;

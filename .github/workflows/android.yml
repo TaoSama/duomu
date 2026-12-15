@@ -36,7 +36,7 @@ jobs:
         run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: collie-android-dev-debug
+          name: duomu-android-dev-debug
           path: android/app/build/outputs/apk/dev/debug/*.apk
           if-no-files-found: error
 
@@ -61,7 +61,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Record fixture and assemble emulator APKs
         run: |
-          COLLIE_FIXTURE_COMPACT=1 COLLIE_FIXTURE_RECORDING="$RUNNER_TEMP/hub.jsonl" \
+          DUOMU_FIXTURE_COMPACT=1 DUOMU_FIXTURE_RECORDING="$RUNNER_TEMP/hub.jsonl" \
             go test ./internal/duomu -run '^TestRecordFixtureHub$' -count=1 -v
           cd android
           ./gradlew --no-daemon assembleDevDebug assembleDevDebugAndroidTest
@@ -142,7 +142,7 @@ jobs:
           export ANDROID_VERSION_NAME="${GITHUB_REF_NAME#android-v}"
           export ANDROID_VERSION_CODE="$GITHUB_RUN_NUMBER"
           signed=false
-          apk_name=collie-android-unsigned.apk
+          apk_name=duomu-android-unsigned.apk
           if [[ -n "$ANDROID_KEYSTORE_BASE64" && -n "$ANDROID_KEYSTORE_PASSWORD" &&
             -n "$ANDROID_KEY_ALIAS" && -n "$ANDROID_KEY_PASSWORD" ]]; then
             ANDROID_KEYSTORE_PATH=$(mktemp "$RUNNER_TEMP/android-signing.XXXXXX")
@@ -150,7 +150,7 @@ jobs:
             trap 'rm -f "$ANDROID_KEYSTORE_PATH"' EXIT
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
             signed=true
-            apk_name=collie-android.apk
+            apk_name=duomu-android.apk
           else
             unset ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
             echo "::notice::Android signing credentials are incomplete. The unsigned APK will be available in this workflow run."
@@ -161,6 +161,9 @@ jobs:
 
           mkdir -p "$RUNNER_TEMP/android-apk"
           cp app/build/outputs/apk/prod/release/*.apk "$RUNNER_TEMP/android-apk/$apk_name"
+          if [[ "$signed" == true ]]; then
+            cp "$RUNNER_TEMP/android-apk/$apk_name" "$RUNNER_TEMP/android-apk/collie-android.apk"
+          fi
           cp ../LICENSE "$RUNNER_TEMP/android-apk/LICENSE"
           cd "$RUNNER_TEMP/android-apk"
           unzip -tq "$apk_name"
@@ -168,12 +171,14 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk_name"
           if [[ "$signed" == true ]]; then
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk_name"
+            sha256sum "$apk_name" collie-android.apk > SHA256SUMS
+          else
+            sha256sum "$apk_name" > SHA256SUMS
           fi
-          sha256sum "$apk_name" > SHA256SUMS
           echo "signed=$signed" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: collie-android-release
+          name: duomu-android-release
           path: ${{ runner.temp }}/android-apk/
           if-no-files-found: error
 
@@ -187,14 +192,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: collie-android-release
+          name: duomu-android-release
       - name: Publish Android release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS
+          cmp -s duomu-android.apk collie-android.apk
           test -s LICENSE
-          gh release create "$GITHUB_REF_NAME" collie-android.apk SHA256SUMS LICENSE \
+          gh release create "$GITHUB_REF_NAME" duomu-android.apk collie-android.apk SHA256SUMS LICENSE \
             --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "Duomu Android ${GITHUB_REF_NAME#android-v}" \
             --notes "Signed Android APK for HyperOS 3.0 and Android 16. Verify its SHA-256 digest against SHA256SUMS."

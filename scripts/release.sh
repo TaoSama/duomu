@@ -80,14 +80,23 @@ case "$version" in v[0-9]*) ;; *) echo 'version must look like v0.1.0' >&2; exit
 tag=refs/tags/$version
 git check-ref-format "$tag" || fail "invalid release tag: $version"
 
-set -- collie-darwin-amd64 collie-darwin-arm64 collie-linux-amd64 collie-linux-arm64
+set -- duomu-darwin-amd64 duomu-darwin-arm64 duomu-linux-amd64 duomu-linux-arm64
+legacy_assets='collie-darwin-amd64 collie-darwin-arm64 collie-linux-amd64 collie-linux-arm64'
 revision=$(git rev-parse HEAD)
 
-codesign_id=${COLLIE_DARWIN_CODESIGN_ID:-io.github.taosama.collie}
-codesign_cert=${COLLIE_DARWIN_CODESIGN_CERT:-Collie Code Signing}
-codesign_leaf_sha1=$(printf '%s' "${COLLIE_DARWIN_CODESIGN_CERT_SHA1:-32e2de5b44691296a57169e4e94f319cc616c9cc}" | tr 'A-F' 'a-f')
-codesign_op_p12_field=${COLLIE_DARWIN_CODESIGN_OP_P12_FIELD:-collie-codesign.p12}
-codesign_op_password_field=${COLLIE_DARWIN_CODESIGN_OP_PASSWORD_FIELD:-p12_password}
+# D7: keep macOS codesign identifier as io.github.taosama.collie in this wave.
+codesign_id=${DUOMU_DARWIN_CODESIGN_ID:-${COLLIE_DARWIN_CODESIGN_ID:-io.github.taosama.collie}}
+codesign_cert=${DUOMU_DARWIN_CODESIGN_CERT:-${COLLIE_DARWIN_CODESIGN_CERT:-Collie Code Signing}}
+codesign_leaf_sha1=$(printf '%s' "${DUOMU_DARWIN_CODESIGN_CERT_SHA1:-${COLLIE_DARWIN_CODESIGN_CERT_SHA1:-32e2de5b44691296a57169e4e94f319cc616c9cc}}" | tr 'A-F' 'a-f')
+codesign_op_p12_field=${DUOMU_DARWIN_CODESIGN_OP_P12_FIELD:-${COLLIE_DARWIN_CODESIGN_OP_P12_FIELD:-collie-codesign.p12}}
+codesign_op_password_field=${DUOMU_DARWIN_CODESIGN_OP_PASSWORD_FIELD:-${COLLIE_DARWIN_CODESIGN_OP_PASSWORD_FIELD:-p12_password}}
+codesign_p12=${DUOMU_DARWIN_CODESIGN_P12:-${COLLIE_DARWIN_CODESIGN_P12:-}}
+codesign_p12_password_file=${DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE:-${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}}
+codesign_op_vault=${DUOMU_DARWIN_CODESIGN_OP_VAULT:-${COLLIE_DARWIN_CODESIGN_OP_VAULT:-}}
+codesign_op_item=${DUOMU_DARWIN_CODESIGN_OP_ITEM:-${COLLIE_DARWIN_CODESIGN_OP_ITEM:-}}
+codesign_required=${DUOMU_DARWIN_CODESIGN_REQUIRED:-${COLLIE_DARWIN_CODESIGN_REQUIRED:-0}}
+release_notes_file=${DUOMU_RELEASE_NOTES_FILE:-${COLLIE_RELEASE_NOTES_FILE:-}}
+release_repo=${DUOMU_RELEASE_REPO:-${COLLIE_RELEASE_REPO:-TaoSama/duomu}}
 
 case "$codesign_leaf_sha1" in
   [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
@@ -282,14 +291,14 @@ require_private_file() {
 }
 
 has_any_codesign_cred_env() {
-  [ -n "${COLLIE_DARWIN_CODESIGN_OP_VAULT:-}" ] \
-    || [ -n "${COLLIE_DARWIN_CODESIGN_OP_ITEM:-}" ] \
-    || [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] \
-    || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]
+  [ -n "$codesign_op_vault" ] \
+    || [ -n "$codesign_op_item" ] \
+    || [ -n "$codesign_p12" ] \
+    || [ -n "$codesign_p12_password_file" ]
 }
 
 should_sign_darwin() {
-  [ "$mode" != dry ] || [ "${COLLIE_DARWIN_CODESIGN_REQUIRED:-0}" = 1 ] || has_any_codesign_cred_env
+  [ "$mode" != dry ] || [ "$codesign_required" = 1 ] || has_any_codesign_cred_env
 }
 
 require_darwin_codesign_verify_tools() {
@@ -304,41 +313,41 @@ require_darwin_codesign_env() {
   command -v awk >/dev/null 2>&1 || fail 'awk not found'
   command -v mkfifo >/dev/null 2>&1 || fail 'mkfifo not found'
   command -v readlink >/dev/null 2>&1 || fail 'readlink not found'
-  if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ]; then
-    [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12'
-    [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE:-}" ] || fail 'set readable COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
-    require_private_file "$COLLIE_DARWIN_CODESIGN_P12" 'COLLIE_DARWIN_CODESIGN_P12'
-    require_private_file "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE" 'COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
-  elif [ -n "${COLLIE_DARWIN_CODESIGN_OP_VAULT:-}" ] && [ -n "${COLLIE_DARWIN_CODESIGN_OP_ITEM:-}" ]; then
+  if [ -n "$codesign_p12" ] || [ -n "$codesign_p12_password_file" ]; then
+    [ -n "$codesign_p12" ] || fail 'set readable DUOMU_DARWIN_CODESIGN_P12'
+    [ -n "$codesign_p12_password_file" ] || fail 'set readable DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE'
+    require_private_file "$codesign_p12" 'DUOMU_DARWIN_CODESIGN_P12'
+    require_private_file "$codesign_p12_password_file" 'DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE'
+  elif [ -n "$codesign_op_vault" ] && [ -n "$codesign_op_item" ]; then
     command -v op >/dev/null 2>&1 || fail '1Password CLI (op) not found'
   else
-    fail 'darwin code signing credentials not configured: set COLLIE_DARWIN_CODESIGN_OP_VAULT and COLLIE_DARWIN_CODESIGN_OP_ITEM (or COLLIE_DARWIN_CODESIGN_P12 and COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE)'
+    fail 'darwin code signing credentials not configured: set DUOMU_DARWIN_CODESIGN_OP_VAULT and DUOMU_DARWIN_CODESIGN_OP_ITEM (or DUOMU_DARWIN_CODESIGN_P12 and DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE)'
   fi
 }
 
 sign_darwin_assets() {
   sign_old_umask=$(umask)
   umask 077
-  sign_tmp=$(mktemp -d "${TMPDIR:-/tmp}/collie-codesign.XXXXXX")
+  sign_tmp=$(mktemp -d "${TMPDIR:-/tmp}/duomu-codesign.XXXXXX")
   sign_iso_home="$sign_tmp/home"
   sign_kc="$sign_iso_home/Library/Keychains/sign.keychain-db"
   sign_active=1
 
   mkdir -p "$sign_iso_home/Library/Keychains" "$sign_iso_home/Library/Preferences"
 
-  if [ -n "${COLLIE_DARWIN_CODESIGN_P12:-}" ]; then
-    p12=$COLLIE_DARWIN_CODESIGN_P12
-    IFS= read -r p12_pass < "$COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE" || true
+  if [ -n "$codesign_p12" ]; then
+    p12=$codesign_p12
+    IFS= read -r p12_pass < "$codesign_p12_password_file" || true
     cr=$(printf '\r')
     p12_pass=${p12_pass%"$cr"}
-    [ -n "$p12_pass" ] || fail 'empty COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE'
+    [ -n "$p12_pass" ] || fail 'empty DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE'
   else
     p12="$sign_tmp/cert.p12"
     run_signing_cmd op read --out-file "$p12" --force \
-      "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_p12_field}" >/dev/null \
+      "op://${codesign_op_vault}/${codesign_op_item}/${codesign_op_p12_field}" >/dev/null \
       || fail 'failed to read .p12 from 1Password'
     read_op_secret \
-      "op://${COLLIE_DARWIN_CODESIGN_OP_VAULT}/${COLLIE_DARWIN_CODESIGN_OP_ITEM}/${codesign_op_password_field}" \
+      "op://${codesign_op_vault}/${codesign_op_item}/${codesign_op_password_field}" \
       || fail 'failed to read .p12 password from 1Password'
     p12_pass=$secret_val
     unset secret_val
@@ -372,7 +381,7 @@ sign_darwin_assets() {
 
   for asset do
     case "$asset" in
-      collie-darwin-*)
+      duomu-darwin-*)
         echo "signing dist/$asset"
         run_signing_cmd env HOME="$sign_iso_home" codesign --force --timestamp=none \
           --keychain "$sign_kc" --sign "$codesign_leaf_sha1" --identifier "$codesign_id" "dist/$asset" \
@@ -412,6 +421,13 @@ verify_darwin_codesign() {
 
 . ./scripts/release-verify.sh
 
+sync_legacy_aliases() {
+  for asset do
+    target=${asset#duomu-}
+    cp -f "dist/$asset" "dist/collie-$target"
+  done
+}
+
 build_assets() {
   sign_darwin=0
   if should_sign_darwin; then
@@ -421,7 +437,7 @@ build_assets() {
   rm -rf dist
   mkdir -p dist
   for asset do
-    target=${asset#collie-}
+    target=${asset#duomu-}
     os=${target%-*} arch=${target##*-}
     echo "building dist/$asset"
     GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$version" -o "dist/$asset" .
@@ -430,14 +446,16 @@ build_assets() {
     sign_darwin_assets "$@"
     for asset do
       case "$asset" in
-        collie-darwin-*) verify_darwin_codesign "dist/$asset" ;;
+        duomu-darwin-*) verify_darwin_codesign "dist/$asset" ;;
       esac
     done
   else
     echo 'note: darwin binaries were not signed (unsigned --dry build; cannot be published)' >&2
   fi
+  sync_legacy_aliases "$@"
   [ -f LICENSE ] && cp LICENSE dist/LICENSE
-  write_checksums "$@"
+  # shellcheck disable=SC2086
+  write_checksums "$@" $legacy_assets
   printf '%s\n%s\n' "$version" "$revision" > dist/release.txt
   cat dist/checksums.txt
 }
@@ -451,21 +469,27 @@ fi
 [ "$mode" = dry ] && exit 0
 
 if [ "$mode" = verify ]; then
-  verify_assets no "$@"
+  # shellcheck disable=SC2086
+  verify_assets no "$@" $legacy_assets
   exit 0
 fi
 if [ "$mode" = sign ]; then
-  verify_assets no "$@"
+  # shellcheck disable=SC2086
+  verify_assets no "$@" $legacy_assets
   require_darwin_codesign_env
   sign_darwin_assets "$@"
-  write_checksums "$@"
-  verify_assets yes "$@"
+  sync_legacy_aliases "$@"
+  # shellcheck disable=SC2086
+  write_checksums "$@" $legacy_assets
+  # shellcheck disable=SC2086
+  verify_assets yes "$@" $legacy_assets
   exit 0
 fi
 
-verify_assets yes "$@"
-if [ -n "${COLLIE_RELEASE_NOTES_FILE:-}" ]; then
-  release_notes=$(cat "$COLLIE_RELEASE_NOTES_FILE")
+# shellcheck disable=SC2086
+verify_assets yes "$@" $legacy_assets
+if [ -n "$release_notes_file" ]; then
+  release_notes=$(cat "$release_notes_file")
   [ -n "$release_notes" ] || fail 'CI release notes are empty'
 else
   release_notes=$(sh scripts/release-notes.sh "$version" "$revision")
@@ -475,9 +499,10 @@ fi
 # after it so a concurrent build cannot replace verified assets before tagging.
 require_clean_tree
 [ "$(git rev-parse HEAD)" = "$revision" ] || fail 'HEAD changed during the release'
-verify_assets yes "$@"
+# shellcheck disable=SC2086
+verify_assets yes "$@" $legacy_assets
 
-if [ -n "${COLLIE_RELEASE_NOTES_FILE:-}" ]; then
+if [ -n "$release_notes_file" ]; then
   exec node scripts/release-ci.mjs --revision "$revision" --publish "$version" --notes "$release_notes"
 fi
 
@@ -487,7 +512,7 @@ else
   git tag -a "$version" "$revision" -m "Duomu $version"
 fi
 git push origin "$tag"
-release_repo=${COLLIE_RELEASE_REPO:-TaoSama/duomu}
-(cd dist && gh release create "$version" "$@" LICENSE checksums.txt --repo "$release_repo" --verify-tag \
+# shellcheck disable=SC2086
+(cd dist && gh release create "$version" "$@" $legacy_assets LICENSE checksums.txt --repo "$release_repo" --verify-tag \
   --title "Duomu $version" \
   --notes "$release_notes")

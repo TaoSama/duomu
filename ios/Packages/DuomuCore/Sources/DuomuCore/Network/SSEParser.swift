@@ -24,7 +24,8 @@ public enum SSEParserError: Error, Equatable, Sendable {
 public struct SSEParser: Sendable {
     public static let maxEventLength = 4 * 1024 * 1024
     private static let maxLineBufferLength = maxEventLength + 64
-    public static let heartbeatHeader = "X-Collie-Heartbeat"
+    public static let heartbeatHeader = "X-Duomu-Heartbeat"
+    public static let legacyHeartbeatHeader = "X-Collie-Heartbeat"
     public static let legacyIdleTimeoutSeconds: TimeInterval = 25
     private static let heartbeatMarginSeconds: TimeInterval = 5
     private static let maxNegotiatedHeartbeatSeconds: TimeInterval = 20

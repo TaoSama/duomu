@@ -64,10 +64,10 @@ jobs:
             -out "$scratch/sign.p12" -passout "file:$scratch/password"
           source scripts/release-ci-macos.sh
           trust_release_leaf "$scratch/sign.p12" "$scratch/password"
-          COLLIE_DARWIN_CODESIGN_CERT='Duomu Candidate Signing' \
-            COLLIE_DARWIN_CODESIGN_CERT_SHA1="$("$openssl" x509 -in "$scratch/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)" \
-            COLLIE_DARWIN_CODESIGN_P12="$scratch/sign.p12" \
-            COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE="$scratch/password" \
+          DUOMU_DARWIN_CODESIGN_CERT='Duomu Candidate Signing' \
+            DUOMU_DARWIN_CODESIGN_CERT_SHA1="$("$openssl" x509 -in "$scratch/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)" \
+            DUOMU_DARWIN_CODESIGN_P12="$scratch/sign.p12" \
+            DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE="$scratch/password" \
             sh scripts/release.sh "$VERSION" --sign
       - name: Smoke-test native installation
         env:

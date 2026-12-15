@@ -9,11 +9,14 @@ import { isDateReleaseTag } from "./release-notes.mjs";
 import { nextReleaseTag } from "./release-version.mjs";
 
 const assets = [
+  "duomu-darwin-amd64", "duomu-darwin-arm64", "duomu-linux-amd64",
+  "duomu-linux-arm64",
   "collie-darwin-amd64", "collie-darwin-arm64", "collie-linux-amd64",
-  "collie-linux-arm64", "LICENSE", "checksums.txt",
+  "collie-linux-arm64",
+  "LICENSE", "checksums.txt",
 ];
 const manifest = assets.at(-1);
-const repo = process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
+const repo = process.env.DUOMU_RELEASE_REPO || process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
 const releaseFields = '{tag_name,draft,prerelease,install_only:(.body // "" | startswith("<!-- duomu-release:ci-install-only -->\\n")),assets:[.assets[] | ' +
   `select(.name as $name | ${JSON.stringify(assets)} | index($name) != null) | {id,name,state,size,digest}]}`;
 

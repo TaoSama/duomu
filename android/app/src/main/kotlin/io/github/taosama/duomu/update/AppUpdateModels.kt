@@ -8,7 +8,8 @@ internal const val OFFICIAL_PACKAGE_NAME = "io.github.taosama.collie"
 internal const val OFFICIAL_REPO_PATH = "TaoSama/duomu"
 internal const val OFFICIAL_ANDROID_TAGS_API_URL =
     "https://api.github.com/repos/$OFFICIAL_REPO_PATH/git/matching-refs/tags/android-v"
-internal const val UNIVERSAL_APK_NAME = "collie-android.apk"
+internal const val UNIVERSAL_APK_NAME = "duomu-android.apk"
+internal const val LEGACY_UNIVERSAL_APK_NAME = "collie-android.apk"
 internal const val CHECKSUM_FILE_NAME = "SHA256SUMS"
 
 internal fun officialReleaseByTagUrl(tag: String): String =

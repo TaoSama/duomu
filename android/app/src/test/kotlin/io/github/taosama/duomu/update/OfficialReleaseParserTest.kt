@@ -104,17 +104,26 @@ class OfficialReleaseParserTest {
             "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-vivo-release-v0.1.2.apk",
             29_555_600L,
         )
+        val duomuUniversal = ReleaseAsset(
+            "duomu-android.apk",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/duomu-android.apk",
+            29_555_600L,
+        )
         val universal = ReleaseAsset(
             "collie-android.apk",
             "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-android.apk",
             29_555_600L,
         )
         val unsigned = ReleaseAsset(
-            "collie-android-unsigned.apk",
-            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/collie-android-unsigned.apk",
+            "duomu-android-unsigned.apk",
+            "https://github.com/TaoSama/duomu/releases/download/android-v0.1.2/duomu-android-unsigned.apk",
             29_000_000L,
         )
 
+        assertEquals(
+            duomuUniversal,
+            selectOfficialApkAsset(listOf(xiaomiLegacy, universal, duomuUniversal), version, PhoneRom.ORIGIN_OS),
+        )
         assertEquals(universal, selectOfficialApkAsset(listOf(xiaomiLegacy, vivoLegacy, universal), version, PhoneRom.ORIGIN_OS))
         assertEquals(xiaomiLegacy, selectOfficialApkAsset(listOf(xiaomiLegacy, vivoLegacy), version, PhoneRom.HYPER_OS))
         assertEquals(vivoLegacy, selectOfficialApkAsset(listOf(xiaomiLegacy, vivoLegacy), version, PhoneRom.ORIGIN_OS))

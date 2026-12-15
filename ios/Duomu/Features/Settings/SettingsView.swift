@@ -277,7 +277,7 @@ struct SettingsView: View {
                         DuomuDivider()
 
                         Button {
-                            if let url = URL(string: "https://collie.taoai.site/privacy/") {
+                            if let url = URL(string: "https://duomu.taoai.site/privacy/") {
                                 appState.activeWebURL = url
                             }
                         } label: {
@@ -298,7 +298,7 @@ struct SettingsView: View {
                         DuomuDivider()
 
                         Button {
-                            if let url = URL(string: "https://collie.taoai.site/support/") {
+                            if let url = URL(string: "https://duomu.taoai.site/support/") {
                                 appState.activeWebURL = url
                             }
                         } label: {

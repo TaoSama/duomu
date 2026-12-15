@@ -13,8 +13,12 @@ verify_assets() {
   fi
 
   for asset do
-    target=${asset#collie-}
+    target=${asset#duomu-}
+    target=${target#collie-}
     os=${target%-*} arch=${target##*-}
+    if [ "${asset#collie-}" != "$asset" ]; then
+      cmp -s "dist/duomu-$target" "dist/$asset" || fail "dist/$asset does not match dist/duomu-$target"
+    fi
     if ! go version -m "dist/$asset" | awk -v rev="$revision" -v os="$os" -v arch="$arch" '
       $1 == "build" && $2 == "vcs.revision=" rev { revision_matches = 1 }
       $1 == "build" && $2 == "vcs.modified=false" { clean = 1 }

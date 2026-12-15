@@ -238,7 +238,9 @@ class HubApi internal constructor(
                         }
                         val source = body.source()
                         source.timeout().timeout(
-                            streamIdleTimeoutMillis(it.header(SSE_HEARTBEAT_HEADER)),
+                            streamIdleTimeoutMillis(
+                                it.header(SSE_HEARTBEAT_HEADER) ?: it.header(LEGACY_SSE_HEARTBEAT_HEADER),
+                            ),
                             TimeUnit.MILLISECONDS,
                         )
                         readHubEvents(source) { event -> trySendBlocking(event).isSuccess }
@@ -310,7 +312,8 @@ class HubApi internal constructor(
     }
 }
 
-internal const val SSE_HEARTBEAT_HEADER = "X-Collie-Heartbeat"
+internal const val SSE_HEARTBEAT_HEADER = "X-Duomu-Heartbeat"
+internal const val LEGACY_SSE_HEARTBEAT_HEADER = "X-Collie-Heartbeat"
 internal const val STREAM_LEGACY_IDLE_TIMEOUT_SECONDS = 25L
 private const val STREAM_HEARTBEAT_MARGIN_SECONDS = 5L
 private const val MAX_NEGOTIATED_HEARTBEAT_SECONDS = 20L
