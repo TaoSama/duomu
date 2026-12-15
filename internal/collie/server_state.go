@@ -333,11 +333,10 @@ func isWorkerShellLocked(sh AgentView, workers map[string]*Worker, byPane, byWS 
 		return true
 	}
 	// Pre-upgrade records that failed during workspace.create before
-	// ShellCleanup existed have no pane/workspace ID; narrow the fallback to
-	// workspace.create errors in the same cwd so unrelated user terminals
-	// reusing a failed worker's name (such as a config failure) stay visible.
-	return w.ShellCleanup == "" && w.Status == "failed" && strings.Contains(w.Note, "workspace.create:") &&
-		(w.Cwd == "" || sh.Cwd == "" || w.Cwd == sh.Cwd)
+	// ShellCleanup existed have no pane/workspace ID; match them by
+	// workspace.create error without exact cwd equality (symlinked homes can
+	// report different logical vs physical paths).
+	return w.ShellCleanup == "" && w.Status == "failed" && strings.Contains(w.Note, "workspace.create:")
 }
 
 func (s *Server) getState(w http.ResponseWriter, r *http.Request) {

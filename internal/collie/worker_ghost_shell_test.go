@@ -20,12 +20,13 @@ func TestStateMarksWorkerShellsAndKeepsUserTerminals(t *testing.T) {
 		PaneID: failedPane, WorkspaceID: "wFail", Cwd: "/tmp/demo-repo",
 	}
 
-	// 2. Pre-upgrade failed worker whose workspace.create hit EOF after herdr created it (no recorded IDs).
-	orphanPane := f.add("wOrphan", "worker-orphan", "", "", "/tmp/demo-repo")
+	// 2. Pre-upgrade failed worker whose workspace.create hit EOF after herdr created it (no recorded IDs),
+	// including when worker Cwd (logical path) differs from herdr shell Cwd (resolved symlink path).
+	orphanPane := f.add("wOrphan", "worker-orphan", "", "", "/data/home/demo/demo-repo")
 	f.panes[orphanPane].status = "unknown"
 	sp.st.Workers["worker-orphan"] = &Worker{
 		Name: "worker-orphan", Kind: "agy", Status: "failed", Ended: true,
-		Note: "workspace.create: EOF", Cwd: "/tmp/demo-repo",
+		Note: "herdr workspace.create: EOF", Cwd: "/home/demo/demo-repo",
 	}
 
 	// 2b. Config-failed worker without recorded IDs must NOT hide a user terminal reusing the name.
