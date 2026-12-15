@@ -248,6 +248,182 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual(msg["quote"], "缓存中的引用")
         self.assertNotIn("context", msg)
 
+    def test_non_request_post_downloads_embedded_images_without_history_reads(self):
+        media_calls, history_calls = [], []
+        self.adapter.native_inbox.comments = lambda *args: history_calls.append(("comments", args)) or []
+        self.adapter.native_inbox.message = lambda *args: history_calls.append(("message", args)) or {}
+
+        def download(chat, mid, key, *, max_bytes):
+            media_calls.append((chat, mid, key))
+            return {"mime": "image/jpeg", "data": "/9j/4AAQ"}
+
+        self.adapter.history.media = download
+        raw = self.msg("提issue吗，还是直接修了哈哈哈", mid="95", root="0", parent="0", tid="0", request=False)
+        raw["chat_type"] = U.L.entities.Message.P2P
+        raw["from_id"] = "u_a"
+        raw["msg_type"] = richtext.MSG_POST
+        raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
+            U.L, "提issue吗，还是直接修了哈哈哈", images=[("img_v3_post_inline", 64, 64)],
+        ))
+        self.adapter.chatters = lambda chat: {}
+        msg = self.adapter.normalize(raw)
+        self.assertEqual(history_calls, [], "non-request must not call topic or quote RPCs")
+        self.assertEqual(media_calls, [("31", "95", "img_v3_post_inline")])
+        self.assertEqual(len(msg["images"]), 1)
+        self.assertEqual(msg["images"][0]["mime"], "image/jpeg")
+
+    def test_merge_forward_downloads_images_and_files_with_outer_message_id(self):
+        import message_view
+
+        media_calls = []
+
+        def download(chat, mid, key, *, max_bytes):
+            media_calls.append((chat, mid, key))
+            if key == "file_v3_spec":
+                return {"mime": "application/pdf", "data": "JVBERi0x"}
+            return {"mime": "image/png", "data": "iVBORw0KGgo="}
+
+        self.adapter.history.media = download
+        forward = U.L.entities.MergeForwardContent(groupChatName="讨论群", originChatId=321)
+        img_content = U.L.entities.ImageContent()
+        img_content.imageV2.imageKey = "img_v3_fwd_standalone"
+        forward.messages.add(id="201", fromId="3", type=message_view.IMAGE, content=img_content.SerializeToString())
+
+        post = U.L.entities.PostContent()
+        post.richText.CopyFrom(richtext.build(U.L, "见附图", images=[("img_v3_fwd_post", 32, 32)]))
+        forward.messages.add(id="202", fromId="3", type=message_view.POST, content=post.SerializeToString())
+
+        sticker = U.L.entities.StickerContent(key="sticker_skip")
+        forward.messages.add(id="203", fromId="3", type=message_view.STICKER, content=sticker.SerializeToString())
+
+        file_content = U.L.entities.FileContent(key="file_v3_spec", name="design.pdf", size=123)
+        forward.messages.add(id="204", fromId="3", type=message_view.FILE, content=file_content.SerializeToString())
+
+        decoded = message_view.decode(U, {
+            "id": "300", "chatId": "31", "chatType": U.L.entities.Message.P2P,
+            "fromId": "u_a", "type": message_view.forward_view.MERGE_FORWARD,
+            "content": forward.SerializeToString(),
+        }, "31")
+        self.adapter.chatters = lambda chat: {}
+        msg = self.adapter.normalize(decoded)
+        self.assertEqual(media_calls, [
+            ("31", "300", "img_v3_fwd_standalone"),
+            ("31", "300", "img_v3_fwd_post"),
+            ("31", "300", "file_v3_spec"),
+        ])
+        self.assertEqual(len(msg["images"]), 2)
+        self.assertEqual(len(msg["files"]), 1)
+        self.assertEqual(msg["files"][0]["name"], "design.pdf")
+        self.assertEqual(msg["files"][0]["mime"], "application/pdf")
+
+    def test_stale_and_updated_posts_do_not_download_embedded_images(self):
+        import time
+
+        media_calls = []
+        self.adapter.history.media = lambda chat, mid, key, *, max_bytes: (
+            media_calls.append((chat, mid, key)) or {"mime": "image/png", "data": "iVBORw0KGgo="}
+        )
+        raw = self.msg("旧消息带图", mid="96", root="0", parent="0", tid="0", request=False)
+        raw["msg_type"] = richtext.MSG_POST
+        raw["create_time"] = int(time.time()) - 3600
+        raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
+            U.L, "旧消息带图", images=[("img_stale", 32, 32)],
+        ))
+        stale = self.adapter.normalize(raw)
+        self.assertEqual(media_calls, [])
+        self.assertNotIn("images", stale)
+
+        raw["create_time"] = int(time.time())
+        updated = self.adapter.normalize(raw)
+        self.assertTrue(updated["updated"])
+        self.assertEqual(media_calls, [])
+        self.assertNotIn("images", updated)
+
+    def test_request_quoting_file_and_merge_forward_recovers_both(self):
+        media_calls = []
+
+        def download(chat, mid, key, *, max_bytes):
+            media_calls.append((chat, mid, key))
+            if key == "file_quoted":
+                return {"mime": "text/plain", "data": "aGVsbG8="}
+            return {"mime": "image/png", "data": "iVBORw0KGgo="}
+
+        self.adapter.history.media = download
+        self.adapter.native_inbox.message = lambda chat, mid: {"id": mid, "chat_id": chat}
+        self.adapter.history.render_rows = lambda chat, rows: [
+            {
+                "id": rows[0]["id"],
+                "text": "[合并转发]",
+                "view": {
+                    "kind": "forward",
+                    "forward": {"entries": [
+                        {"text": "[图片]", "view": {"kind": "media", "nodes": [{"kind": "image", "key": "img_fwd_quote"}]}},
+                    ]},
+                },
+            }
+        ]
+        msg = self.adapter.normalize(self.msg("看下转发的图", mid="97", root="0", parent="92", tid="0"))
+        self.assertEqual(media_calls, [("31", "92", "img_fwd_quote")])
+        self.assertEqual(len(msg["images"]), 1)
+
+        media_calls.clear()
+        self.adapter.history.render_rows = lambda chat, rows: [
+            {
+                "id": rows[0]["id"],
+                "text": "[文件] notes.txt",
+                "view": {"kind": "media", "nodes": [{"kind": "file", "text": "notes.txt", "key": "file_quoted"}]},
+            }
+        ]
+        msg2 = self.adapter.normalize(self.msg("总结文件", mid="98", root="0", parent="92", tid="0"))
+        self.assertEqual(media_calls, [("31", "92", "file_quoted")])
+        self.assertEqual(len(msg2["files"]), 1)
+        self.assertEqual(msg2["files"][0]["name"], "notes.txt")
+
+    def test_ignored_adapter_skips_own_media_and_budget_exhaustion_is_isolated(self):
+        rc = lark.request_context
+        media_calls = []
+        self.adapter.history.media = lambda chat, mid, key, *, max_bytes: (
+            media_calls.append((chat, mid, key)) or {"mime": "image/png", "data": "iVBORw0KGgo="}
+        )
+        # When 来源策略 ignores this extension, do not download own media.
+        self.adapter.ignored = True
+        ignored_raw = self.msg("普通带图消息", mid="100", root="0", parent="0", tid="0", request=False)
+        ignored_raw["msg_type"] = richtext.MSG_POST
+        ignored_raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
+            U.L, "普通带图消息", images=[("img_ignored", 8, 8)],
+        ))
+        ignored_msg = self.adapter.normalize(ignored_raw)
+        self.assertEqual(media_calls, [])
+        self.assertNotIn("images", ignored_msg)
+
+        # Budget exhaustion marks unsupported images without dropping the message.
+        self.adapter.ignored = False
+        big_b64 = "A" * ((rc.MEDIA_MOST // 3) * 4)
+        self.adapter.history.media = lambda chat, mid, key, *, max_bytes: {"mime": "image/png", "data": big_b64}
+        raw = self.msg("两张大图", mid="101", root="0", parent="0", tid="0", request=False)
+        raw["msg_type"] = richtext.MSG_POST
+        raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
+            U.L, "两张大图", images=[("img_big1", 8, 8), ("img_big2", 8, 8)],
+        ))
+        msg = self.adapter.normalize(raw)
+        self.assertEqual(len(msg["images"]), 1)
+        self.assertIn(rc._UNSUPPORTED_IMAGES, msg.get("unsupported", []))
+
+        # Unexpected exception inside _download_own_media must never drop the message.
+        orig = rc._download_own_media
+        try:
+            rc._download_own_media = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom"))
+            safe_raw = self.msg("异常隔离", mid="102", root="0", parent="0", tid="0", request=False)
+            safe_raw["msg_type"] = richtext.MSG_POST
+            safe_raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
+                U.L, "异常隔离", images=[("img_err", 8, 8)],
+            ))
+            safe_msg = self.adapter.normalize(safe_raw)
+            self.assertEqual(safe_msg["id"], "102")
+            self.assertNotIn("images", safe_msg)
+        finally:
+            rc._download_own_media = orig
+
 
 if __name__ == "__main__":
     unittest.main()

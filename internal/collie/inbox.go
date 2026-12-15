@@ -197,6 +197,20 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 			in.Images = append(in.Images, p)
 		}
 		m.Images = nil
+		for _, b := range m.Files {
+			p, err := saveBlob(b)
+			if err != nil {
+				log.Printf("larkx: save incoming file: %v", err)
+				if name := strings.TrimSpace(b.Name); name != "" {
+					in.Unsupported = append(in.Unsupported, "文件 "+name+"（没能保存）")
+				} else {
+					in.Unsupported = append(in.Unsupported, "文件（没能保存）")
+				}
+				continue
+			}
+			in.Files = append(in.Files, p)
+		}
+		m.Files = nil
 	}
 	for _, b := range append(append([]extproto.Blob(nil), m.Images...), m.Files...) {
 		p, err := saveBlob(b)
@@ -282,7 +296,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 		if preview == "" {
 			preview = in.Text
 		}
-		if strings.TrimSpace(preview) == "" && len(in.Files) > 0 {
+		if strings.TrimSpace(preview) == "" && (len(in.Files) > 0 || len(in.Images) > 0) {
 			preview = "[附件]"
 		}
 		if line := inboxPreview(preview, in.SenderName, in.fromYou()); line != "" {
@@ -326,7 +340,7 @@ func (in incomingMsg) triggerRequest(m *ExtManifest, conv InboxConv, request str
 	case !triggered:
 		return "", false
 	}
-	return request, request != "" || len(in.Files) > 0 || len(in.Unsupported) > 0
+	return request, request != "" || len(in.Files) > 0 || len(in.Images) > 0 || len(in.Unsupported) > 0
 }
 
 // ours: a message Collie itself sent there, by its id, its text (the last
@@ -535,7 +549,11 @@ func saveBlob(b extproto.Blob) (string, error) {
 		if ext == "" {
 			ext = imageExt[http.DetectContentType(data)]
 		}
-		name = "image" + ext
+		if ext != "" {
+			name = "image" + ext
+		} else {
+			name = "file"
+		}
 	}
 	f, err := newUpload(name)
 	if err != nil {

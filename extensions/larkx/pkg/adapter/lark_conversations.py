@@ -283,7 +283,7 @@ class FeishuConversations:
         except Exception as e:
             log.warning("download %s: %s", msg.get("msg_id"), e)
             return None
-        name = data.get("name") or ("%s.png" % msg.get("msg_id") if msg.get("msg_type") == MSG_IMAGE else "")
+        name = data.get("name") or ""
         return {"name": name, "mime": (mime or "application/octet-stream").split(";")[0],
                 "data": base64.b64encode(buf).decode()}
 

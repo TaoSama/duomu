@@ -18,10 +18,10 @@ const larkOwnerImageFallback = `如果任务需要查看图片，先读取本次
 
 func (d larkDelivery) writeRequestImages(b *strings.Builder) {
 	for _, path := range d.imagePaths {
-		fmt.Fprintf(b, "  图片附件：%s\n", larkPromptData(path))
+		fmt.Fprintf(b, "  附件：%s\n", larkPromptData(path))
 	}
 	if d.imagesUnavailable {
-		b.WriteString("  （部分飞书图片未能复制到当前执行机器）\n")
+		b.WriteString("  （部分飞书附件未能复制到当前执行机器）\n")
 	}
 }
 

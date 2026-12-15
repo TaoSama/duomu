@@ -23,8 +23,10 @@ func (h *extHost) requestText(m *ExtManifest, conv InboxConv, in incomingMsg, re
 	if quote := strings.TrimSpace(in.Quote); quote != "" {
 		fmt.Fprintf(&b, "引用：%s\n", quote)
 	}
-	for _, f := range in.Files {
-		fmt.Fprintf(&b, "附件：%s\n", f)
+	if m.ID != larkxID {
+		for _, f := range in.Files {
+			fmt.Fprintf(&b, "附件：%s\n", f)
+		}
 	}
 	if len(in.Unsupported) > 0 {
 		fmt.Fprintf(&b, "（还带了收不到的内容：%s）\n", strings.Join(in.Unsupported, "、"))

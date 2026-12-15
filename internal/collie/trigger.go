@@ -54,6 +54,7 @@ type Trigger struct {
 	LarkText               string       `json:"lark_text,omitempty"` // the request without the assembled prompt context
 	LarkRequest            *larkRequest `json:"lark_request,omitempty"`
 	LarkImages             []string     `json:"lark_images,omitempty"` // saved request images on the hub
+	LarkFiles              []string     `json:"lark_files,omitempty"`  // saved request files on the hub
 	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender
 	// record the originating external channel/thread/message when a watch or
 	// early-wake timer carries external content.

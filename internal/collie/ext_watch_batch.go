@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -417,6 +418,9 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 	}
 	trig.Immediate = true
 	attachWatchOrigin(trig, latest)
+	if latest.Channel == larkxID {
+		trig.LarkImages, trig.LarkFiles = collectWatchBatchAttachments(items)
+	}
 	trig.WatchRuleID = rule.ID
 	trig.WatchMsgKey = latest.MsgKey
 	trig.WatchReplyMode = b.ReplyMode
@@ -442,6 +446,37 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 		}
 	}
 	return trig, nil
+}
+
+const watchBatchMaxAttachments = 8
+
+func collectWatchBatchAttachments(items []watchBatchItem) (images, files []string) {
+	seen := map[string]bool{}
+	total := 0
+	for i := len(items) - 1; i >= 0 && total < watchBatchMaxAttachments; i-- {
+		ev := items[i].Event
+		for j := len(ev.Files) - 1; j >= 0 && total < watchBatchMaxAttachments; j-- {
+			p := ev.Files[j]
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			files = append(files, p)
+			total++
+		}
+		for j := len(ev.Images) - 1; j >= 0 && total < watchBatchMaxAttachments; j-- {
+			p := ev.Images[j]
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+			images = append(images, p)
+			total++
+		}
+	}
+	slices.Reverse(images)
+	slices.Reverse(files)
+	return images, files
 }
 
 // flushDueWatchBatches is driven by the independent deadline scheduler. Due

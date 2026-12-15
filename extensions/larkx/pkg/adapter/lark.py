@@ -355,11 +355,12 @@ class Feishu(FeishuConversations, FeishuSending):
                 out["at_me"] = True
         elif mtype in (MSG_IMAGE, MSG_FILE):
             text = ""
-            blob = self._download(msg)
-            if blob:
-                out["images" if mtype == MSG_IMAGE else "files"] = [blob]
-            elif data:
-                out["unsupported"] = ["图片（没能下载）" if mtype == MSG_IMAGE else "文件 %s（没能下载）" % data.get("name", "")]
+            if not out.get("updated") and not self.ignored and not request_context.is_stale(msg):
+                blob = self._download(msg)
+                if blob:
+                    out["images" if mtype == MSG_IMAGE else "files"] = [blob]
+                elif data:
+                    out["unsupported"] = ["图片（没能下载）" if mtype == MSG_IMAGE else "文件 %s（没能下载）" % data.get("name", "")]
         else:
             text = preview
         out["text"] = text
@@ -370,8 +371,11 @@ class Feishu(FeishuConversations, FeishuSending):
         if self.group_topics and not p2p:
             # A group topic is a conversation of its own: the one it is in, or the one its answer opens under it.
             out["thread"] = root or mid
+        media_state = None
+        if mtype in (richtext.MSG_POST, MSG_TEXT, message_view.forward_view.MERGE_FORWARD):
+            media_state = request_context.download_own_media(self, msg, out)
         if mtype in (richtext.MSG_POST, MSG_TEXT):
-            request_context.enrich(self, msg, out)
+            request_context.enrich(self, msg, out, media_state)
         self._remember(mid, root, text, again=True)
         out["sender_name"] = self.user_name(sender, chat)
         if p2p:

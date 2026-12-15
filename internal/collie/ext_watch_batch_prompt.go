@@ -55,7 +55,13 @@ func formatWatchBatchWakePrompt(rule ExtWatchRule, replyMode string, items []wat
 		if ev.Quote != "" {
 			fmt.Fprintf(&b, "引用：%s\n", strings.TrimSpace(ev.Quote))
 		}
+		if ev.Channel == larkxID && len(ev.Unsupported) > 0 {
+			fmt.Fprintf(&b, "（还带了收不到的内容：%s）\n", strings.Join(ev.Unsupported, "、"))
+		}
 		body := strings.TrimSpace(firstNonEmpty(ev.Text, ev.Preview))
+		if body == "" && ev.Channel == larkxID && (len(ev.Files) > 0 || len(ev.Images) > 0) {
+			body = "[附件]"
+		}
 		b.WriteString("原文：\n")
 		b.WriteString(body)
 		b.WriteString("\n")

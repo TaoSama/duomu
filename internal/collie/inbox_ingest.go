@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 )
 
@@ -222,7 +223,8 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				reqCopy := *larkReq
 				t.LarkRequest = &reqCopy
 				t.LarkText = larkText
-				t.LarkImages = in.Images
+				t.LarkImages = slices.Clone(in.Images)
+				t.LarkFiles = slices.Clone(in.Files)
 			}
 			t.Alias = reqAlias
 			h.prepareConvDeliveryLocked(c, topic, t, dedicated)

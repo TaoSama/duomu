@@ -445,7 +445,7 @@ class History:
         if not chat.isdigit() or not mid.isdigit() or not message_view.media_key(key):
             raise ValueError("无效的飞书附件")
         adapter = self.adapter
-        auth, media = adapter.client.auth, adapter.U.media
+        auth, media = require_client(adapter).auth, adapter.U.media
         url = media.message_resource_url(mid, key, chat, host=auth.region.file_host)
 
         try:

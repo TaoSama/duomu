@@ -474,8 +474,11 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			nonce = baseline.Nonce
 		}
 		machine := machineOf(pane)
-		if lark.mode != "" && len(list[0].LarkImages) != 0 {
-			lark.imagePaths, lark.imagesUnavailable = sp.larkRequestImages(ctx, machine, list[0].LarkImages)
+		if lark.mode != "" && (len(list[0].LarkImages) != 0 || len(list[0].LarkFiles) != 0) {
+			attachments := make([]string, 0, len(list[0].LarkImages)+len(list[0].LarkFiles))
+			attachments = append(attachments, list[0].LarkImages...)
+			attachments = append(attachments, list[0].LarkFiles...)
+			lark.imagePaths, lark.imagesUnavailable = sp.larkRequestImages(ctx, machine, attachments)
 			if machine != "" && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
 				return
 			}
