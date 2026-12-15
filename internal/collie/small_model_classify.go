@@ -115,7 +115,7 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	if ev.Quote != "" {
 		fmt.Fprintf(&user, "[Quote] %s\n", clip(ev.Quote, 400))
 	}
-	if len(body) > 2000 && cardURLRe.MatchString(body) {
+	if isCardIngressEvent(ev) && len(body) > 2000 && cardURLRe.MatchString(body) {
 		user.WriteString(clipLinesPreserveLinks(body, 2000, func(s string) int { return len(s) }, clipBytesPreserveLines))
 	} else {
 		user.WriteString(clip(body, 2000))

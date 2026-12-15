@@ -240,6 +240,113 @@ func clipBytesPreserveLines(s string, maxBytes int) string {
 	return trimmed + ellipsis
 }
 
+// isCardIngressEvent reports whether ev carries a card MessageView (or cached
+// card text extracted from one in buildIngressEvent).
+func isCardIngressEvent(ev IngressEvent) bool {
+	return ev.cardBodyReady || (ev.View != nil && ev.View.Kind == "card")
+}
+
+// clipLineOutsideURLs clips a single overflowing line to at most rem units
+// without ever cutting inside a URL or gluing an ellipsis onto a URL.
+func clipLineOutsideURLs(line string, rem int, measure func(string) int, clipPlain func(string, int) string) string {
+	if rem <= 0 {
+		return ""
+	}
+	locs := cardURLRe.FindAllStringIndex(line, -1)
+	if len(locs) == 0 {
+		clipped := strings.TrimSpace(clipPlain(line, rem))
+		if clipped == "…" {
+			return ""
+		}
+		return clipped
+	}
+	const ellipsis = "…"
+	ellLen := measure(ellipsis)
+	if rem <= ellLen {
+		return ""
+	}
+
+	isURLCloser := func(b byte) bool {
+		switch b {
+		case ')', ']', '>', '"', '\'':
+			return true
+		}
+		return false
+	}
+
+	// Find the rightmost URL that fits completely in rem with room for a safe
+	// ellipsis that cannot merge into the URL token.
+	prevEnd := 0
+	cutAt := len(line)
+	for _, loc := range locs {
+		s, e := loc[0], loc[1]
+		end := e
+		minSep := " "
+		if e < len(line) && isURLCloser(line[e]) {
+			end = e + 1
+			minSep = ""
+		}
+		if measure(line[:end])+measure(minSep)+ellLen > rem {
+			cutAt = s
+			break
+		}
+		prevEnd = end
+	}
+
+	// Everything in line[prevEnd:cutAt] is guaranteed URL-free.
+	prefix := line[:prevEnd]
+	rest := line[prevEnd:cutAt]
+	if cutAt < len(line) {
+		rest = strings.TrimRight(rest, "([<\"' \t\r\n")
+	}
+
+	if prevEnd == 0 {
+		before := strings.TrimSpace(rest)
+		if before == "" {
+			return ""
+		}
+		if measure(before)+ellLen <= rem {
+			return before + ellipsis
+		}
+		clipped := strings.TrimSpace(clipPlain(before, rem))
+		if clipped == ellipsis {
+			return ""
+		}
+		return clipped
+	}
+
+	prefixLen := measure(prefix)
+	tailRem := rem - prefixLen
+	trimmedRest := strings.TrimSpace(rest)
+	if trimmedRest != "" {
+		lead := ""
+		if len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
+			lead = " "
+		} else if !isURLCloser(prefix[len(prefix)-1]) {
+			lead = " "
+		}
+		if leadLen := measure(lead); tailRem > leadLen+ellLen {
+			avail := tailRem - leadLen
+			var clippedRest string
+			if cutAt == len(line) && measure(trimmedRest) <= avail {
+				clippedRest = trimmedRest
+			} else if measure(trimmedRest)+ellLen <= avail {
+				clippedRest = trimmedRest + ellipsis
+			} else {
+				clippedRest = strings.TrimSpace(clipPlain(trimmedRest, avail))
+			}
+			if clippedRest != "" && clippedRest != ellipsis {
+				return prefix + lead + clippedRest
+			}
+		}
+	}
+
+	if isURLCloser(prefix[len(prefix)-1]) {
+		return prefix + ellipsis
+	}
+	return prefix + " " + ellipsis
+}
+
 // clipLinesPreserveLinks truncates multiline text to at most limit units (runes
 // or UTF-8 bytes) without ever cutting a URL in half. When trailing lines with
 // URLs would be dropped by a plain prefix cut, it reserves up to half of limit
@@ -350,21 +457,27 @@ func clipLinesPreserveLinks(text string, limit int, measure func(string) int, cl
 			continue
 		}
 		rem := bodyBudget - headSize - sep
-		if rem > 0 {
-			if loc := cardURLRe.FindStringIndex(line); loc == nil {
-				if clipped := strings.TrimSpace(clipPlain(line, rem)); clipped != "" {
-					head = append(head, clipped)
-				}
-			} else if len(head) == 0 {
-				before := strings.TrimRight(strings.TrimSpace(line[:loc[0]]), "([<\"' ")
-				if before != "" {
-					if clipped := strings.TrimSpace(clipPlain(before, rem)); clipped != "" {
-						head = append(head, clipped)
-					}
-				}
-			}
+		if clipped := clipLineOutsideURLs(line, rem, measure, clipPlain); clipped != "" {
+			head = append(head, clipped)
 		}
 		break
+	}
+
+	if len(head) > 0 && len(tailLinks) > 0 {
+		headURLs := make(map[string]struct{})
+		for _, h := range head {
+			for _, u := range cardURLRe.FindAllString(h, -1) {
+				headURLs[u] = struct{}{}
+			}
+		}
+		filtered := tailLinks[:0]
+		for _, t := range tailLinks {
+			if _, ok := headURLs[t]; ok {
+				continue
+			}
+			filtered = append(filtered, t)
+		}
+		tailLinks = filtered
 	}
 
 	if len(head) == 0 {

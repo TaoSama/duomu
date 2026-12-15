@@ -435,6 +435,64 @@ func TestSmallModelClassifyReceivesCardBodyAndLinks(t *testing.T) {
 	if !strings.Contains(contentPart, "查看详情 (https://example.org/long/detail/8848)") {
 		t.Fatalf("small-model body dropped or broke trailing link:\n%s", contentPart)
 	}
+
+	// Title + single long markdown line with an embedded link must keep both the
+	// prose prefix and the intact link under the 2000-byte small-model limit.
+	midURL := "https://example.org/po/772"
+	midCardEv := IngressEvent{
+		Channel: larkxID, Text: "[卡片] 费用报销审批", Preview: "[卡片] 费用报销审批",
+		View: &extproto.MessageView{
+			Kind:  "card",
+			Title: "费用报销审批",
+			Nodes: []extproto.MessageNode{
+				{
+					Kind: "markdown",
+					Text: "报销事由：" + strings.Repeat("详", 360) + " [采购单](" + midURL + ") " + strings.Repeat("补", 400),
+				},
+			},
+		},
+	}
+	capturedPrompt = ""
+	if _, err := h.smallModel.classify(context.Background(), rule, midCardEv); err != nil {
+		t.Fatalf("classify title + long markdown card: %v", err)
+	}
+	idx = strings.Index(capturedPrompt, marker)
+	if idx < 0 {
+		t.Fatalf("prompt missing content marker: %s", capturedPrompt)
+	}
+	contentPart = capturedPrompt[idx+len(marker):]
+	if len(contentPart) > 2000 {
+		t.Fatalf("small-model body exceeded 2000 bytes: len=%d", len(contentPart))
+	}
+	if len(contentPart) < 1500 {
+		t.Fatalf("small-model body dropped prose instead of clipping outside URL (len=%d):\n%s", len(contentPart), contentPart)
+	}
+	if !strings.HasPrefix(contentPart, "费用报销审批\n报销事由：详详详") {
+		t.Fatalf("small-model body lost title or prose prefix: %q", contentPart[:min(60, len(contentPart))])
+	}
+	if urls := cardURLRe.FindAllString(contentPart, -1); len(urls) != 1 || urls[0] != midURL {
+		t.Fatalf("small-model body URLs = %v, want [%s]", urls, midURL)
+	}
+
+	// Non-card long text with URLs must keep exact clip(body, 2000) behavior
+	// (no inner indentation trimming, blank line removal, or link reordering).
+	plainLong := "第一行\n    缩进代码\n\n" + strings.Repeat("普通正文内容", 140) + "\n参考链接 https://example.org/plain-doc\n" + strings.Repeat("尾部文字", 120)
+	plainEv := IngressEvent{Channel: larkxID, Text: plainLong}
+	capturedPrompt = ""
+	if _, err := h.smallModel.classify(context.Background(), rule, plainEv); err != nil {
+		t.Fatalf("classify non-card long text: %v", err)
+	}
+	idx = strings.Index(capturedPrompt, marker)
+	if idx < 0 {
+		t.Fatalf("prompt missing content marker: %s", capturedPrompt)
+	}
+	contentPart = capturedPrompt[idx+len(marker):]
+	wantPlain := clip(strings.TrimSpace(plainLong), 2000)
+	if contentPart != wantPlain {
+		t.Fatalf("non-card long text diverged from clip(body, 2000):\ngot  len=%d prefix=%q\nwant len=%d prefix=%q",
+			len(contentPart), contentPart[:min(80, len(contentPart))],
+			len(wantPlain), wantPlain[:min(80, len(wantPlain))])
+	}
 }
 
 func TestCardTruncationNeverSplitsLinks(t *testing.T) {
@@ -475,11 +533,11 @@ func TestCardTruncationNeverSplitsLinks(t *testing.T) {
 				{Kind: "button", Text: "超长跳转", URL: hugeURL},
 			},
 		}, 0)
-		if strings.Contains(got, "http") || strings.Contains(got, "超长跳转") {
+		if strings.Contains(got, "http") {
 			t.Fatalf("oversized link should be dropped whole, got: %q", got)
 		}
-		if got != "短标题\n正文内容" {
-			t.Fatalf("got %q, want 短标题\\n正文内容", got)
+		if got != "短标题\n正文内容\n超长跳转…" {
+			t.Fatalf("got %q, want 短标题\\n正文内容\\n超长跳转…", got)
 		}
 	})
 
@@ -502,6 +560,84 @@ func TestCardTruncationNeverSplitsLinks(t *testing.T) {
 		for _, u := range urls {
 			if !wantSet[u] {
 				t.Fatalf("half-cut URL found in output: %q", u)
+			}
+		}
+	})
+
+	t.Run("title plus single huge markdown line with embedded link preserves prose and intact url", func(t *testing.T) {
+		u := "https://example.org/po/4500"
+		got := extractCardViewText(&extproto.MessageView{
+			Kind:  "card",
+			Title: "费用报销审批",
+			Nodes: []extproto.MessageNode{
+				{Kind: "markdown", Text: strings.Repeat("文", 2200) + " [采购单](" + u + ") " + strings.Repeat("末", 2300)},
+			},
+		}, 0)
+		if n := utf8.RuneCountInString(got); n > extContextChars {
+			t.Fatalf("runes = %d > %d", n, extContextChars)
+		}
+		if n := utf8.RuneCountInString(got); n < 3800 {
+			t.Fatalf("unexpectedly dropped prose (runes=%d):\n%s", n, got)
+		}
+		if !strings.HasPrefix(got, "费用报销审批\n文文文") {
+			t.Fatalf("lost title or leading prose: %q", got[:min(40, len(got))])
+		}
+		if urls := cardURLRe.FindAllString(got, -1); len(urls) != 1 || urls[0] != u {
+			t.Fatalf("URLs = %v, want [%s]", urls, u)
+		}
+	})
+
+	t.Run("straddling url in second line cuts before url and preserves both links intact", func(t *testing.T) {
+		u1 := "https://example.org/doc/first"
+		u2 := "https://example.org/doc/boundary-second"
+		// Craft a line where u1 fits in head and u2 straddles the 120-byte budget.
+		line := "首段 " + u1 + " " + strings.Repeat("a", 30) + " " + u2 + " tail"
+		got := clipLinesPreserveLinks("标题\n"+line, 120, func(s string) int { return len(s) }, clipBytesPreserveLines)
+		if len(got) > 120 {
+			t.Fatalf("bytes = %d > 120: %q", len(got), got)
+		}
+		if !strings.HasPrefix(got, "标题\n首段 "+u1) {
+			t.Fatalf("lost head prose or first url: %q", got)
+		}
+		urls := cardURLRe.FindAllString(got, -1)
+		if len(urls) != 2 || urls[0] != u1 || urls[1] != u2 {
+			t.Fatalf("URLs = %v, want [%s %s]; got=%q", urls, u1, u2, got)
+		}
+		// Ensure ellipsis never glues onto a bare URL.
+		if strings.Contains(got, u1+"…") || strings.Contains(got, u2+"…") {
+			t.Fatalf("ellipsis glued onto URL: %q", got)
+		}
+	})
+
+	t.Run("boundary sweep never produces partial or ellipsis-glued urls", func(t *testing.T) {
+		u1 := "https://example.org/a/12345"
+		u2 := "https://example.org/b/67890"
+		want := map[string]bool{u1: true, u2: true}
+		samples := []string{
+			"费用报销审批\n说明文字 " + u1 + " 中间内容 " + u2 + " 尾部说明",
+			"费用报销审批\n说明文字 [链接一](" + u1 + ")，中间内容 [链接二](" + u2 + ") 尾部说明",
+			"费用报销审批\n" + u1 + " " + u2,
+		}
+		for _, sample := range samples {
+			for limit := 10; limit <= len(sample)+5; limit++ {
+				gotBytes := clipLinesPreserveLinks(sample, limit, func(s string) int { return len(s) }, clipBytesPreserveLines)
+				if len(gotBytes) > limit {
+					t.Fatalf("bytes(%d): len=%d > %d: %q", limit, len(gotBytes), limit, gotBytes)
+				}
+				for _, u := range cardURLRe.FindAllString(gotBytes, -1) {
+					if !want[u] {
+						t.Fatalf("bytes(%d): corrupted URL %q in %q", limit, u, gotBytes)
+					}
+				}
+				gotRunes := clipLinesPreserveLinks(sample, limit, utf8.RuneCountInString, clipRunesPreserveLines)
+				if n := utf8.RuneCountInString(gotRunes); n > limit {
+					t.Fatalf("runes(%d): len=%d > %d: %q", limit, n, limit, gotRunes)
+				}
+				for _, u := range cardURLRe.FindAllString(gotRunes, -1) {
+					if !want[u] {
+						t.Fatalf("runes(%d): corrupted URL %q in %q", limit, u, gotRunes)
+					}
+				}
 			}
 		}
 	})
