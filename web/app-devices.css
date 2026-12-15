@@ -57,19 +57,21 @@
 .mc-acts { margin-top: 8px; }
 .mc-f { margin-top: auto; display: flex; align-items: center; gap: 12px; border-top: var(--bw) solid var(--line); padding: 10px 16px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-meta); }
 .mc-f > span:first-child:not(.mc-stat) { white-space: nowrap; }
-.mc-stat { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.mc-stat { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: min-content; }
 .mc-stat > span { white-space: nowrap; }
 .mc-quota { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; background: var(--bg-2); color: var(--t-secondary); font-size: var(--fs-tiny); font-variant-numeric: tabular-nums; }
 /* The versions wrap whole, right-aligned; each one's " · " hangs past its end
-   into the gap, so the one ending a line is cut off. The column never gets
-   narrower than its longest version, so a tight footer squeezes the agent
-   summary instead. A narrow card gives them a line of their own under the rest. */
+   into the gap, so the one ending a line is cut off. Neither the versions nor
+   the summary shrink below their longest piece, and the buttons keep one line;
+   a card too narrow to fit them side by side gives the versions a line of
+   their own under the rest. */
 .mc-ver { flex: 1; min-width: min-content; display: flex; flex-wrap: wrap; justify-content: safe flex-end; column-gap: 1.5em; overflow: hidden; font-family: var(--mono); font-size: var(--fs-small); line-height: 18px; }
 .mc-ver:empty { display: none; }
 .mc-ver > span { white-space: nowrap; }
 .mc-ver > span::after { content: "·"; display: inline-block; width: 1.5em; margin-right: -1.5em; text-align: center; }
 .mc-ver > span:last-child::after { content: none; }
-@container (max-width: 540px) {
+.mc-f > button { flex: none; white-space: nowrap; }
+@container (max-width: 640px) {
   .mc-f { flex-wrap: wrap; row-gap: 6px; }
   .mc-ver { order: 2; flex-basis: 100%; justify-content: flex-start; }
 }
