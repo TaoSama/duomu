@@ -41,7 +41,7 @@ func (s *Server) markLarkDocRead(ctx context.Context, c InboxConv, ifCurrent *in
 	return syncErr
 }
 
-var errLarkDocReadSync = errors.New("Collie 已标为已读，飞书已读尚未确认。重新打开文档可重试。")
+var errLarkDocReadSync = errors.New("Duomu 已标为已读，飞书已读尚未确认。重新打开文档可重试。")
 
 func (s *Server) writeLarkDocRead(w http.ResponseWriter, r *http.Request, c InboxConv, ifCurrent *inboxReadPosition) {
 	if !s.ext.showLarkDoc(c) {

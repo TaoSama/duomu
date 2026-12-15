@@ -84,7 +84,7 @@ func (p *kbPlacement) requestMove(ctx context.Context, target string) error {
 		resp, err := p.nodeResponse(ctx, target, http.MethodGet, "capability", 0, nil, "")
 		if err != nil {
 			if nodeErr := new(nodeStatusError); errors.As(err, &nodeErr) && nodeErr.Code == http.StatusNotFound {
-				return errors.New("目标电脑需要升级 Collie 才能运行知识库")
+				return errors.New("目标电脑需要升级 Duomu 才能运行知识库")
 			}
 			return errors.New("目标电脑离线或暂不可用")
 		}

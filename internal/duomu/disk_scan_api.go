@@ -80,7 +80,7 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !machine.diskScan {
-		machineReportError(w, 409, "这台电脑的 Collie 还不会扫描目录", "old_node")
+		machineReportError(w, 409, "这台电脑的 Duomu 还不会扫描目录", "old_node")
 		return
 	}
 	s.relayDiskScan(w, r, machine, persist)
@@ -109,7 +109,7 @@ func (s *Server) relayDiskScan(w http.ResponseWriter, r *http.Request, machine *
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusNotFound:
-		machineReportError(w, 409, "这台电脑的 Collie 还不会扫描目录", "old_node")
+		machineReportError(w, 409, "这台电脑的 Duomu 还不会扫描目录", "old_node")
 		return
 	case http.StatusConflict:
 		diskScanBusy(w)

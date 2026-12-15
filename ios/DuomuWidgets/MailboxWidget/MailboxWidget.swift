@@ -272,7 +272,7 @@ private struct MailboxWidgetView: View {
                 let headline = ChoiceLabels.decisionHeadline(summary: item.summary, taskTitle: item.taskTitle, task: item.task)
                 let sub = item.canAcknowledge
                     ? "待你查看"
-                    : "\(item.nativeChoices.count) 个选项 · 可交给 Collie"
+                    : "\(item.nativeChoices.count) 个选项 · 可交给 Duomu"
                 out.append(RowItem(
                     id: "d:\(item.id)",
                     title: headline.isEmpty ? "待你确认" : headline,

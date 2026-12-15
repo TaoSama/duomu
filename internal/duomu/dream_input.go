@@ -22,14 +22,14 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 		return since.Format("2006-01-02 15:04")
 	}())
 
-	b.WriteString("## Chat with the human and Collie's event log\n\n")
+	b.WriteString("## Chat with the human and Duomu's event log\n\n")
 	sp.mu.Lock()
 	var lines []string
 	for _, e := range sp.st.Entries {
 		if e.At.Before(since) || e.Tone == dreamSkillCard {
 			continue
 		}
-		who := map[string]string{"user": "human", "collie": "Collie"}[e.Role]
+		who := map[string]string{"user": "human", "collie": "Duomu"}[e.Role]
 		if who == "" {
 			who = "event"
 		}
@@ -40,7 +40,7 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 		lines = lines[len(lines)-500:]
 	}
 	b.WriteString(strings.Join(lines, "\n"))
-	b.WriteString("\n\n## Collie's own sessions (its reasoning and the commands it ran)\n")
+	b.WriteString("\n\n## Duomu's own sessions (its reasoning and the commands it ran)\n")
 
 	history.Lock()
 	sp.s.loadHistory()

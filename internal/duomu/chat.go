@@ -360,7 +360,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 	}
 	if e.IsMeta {
 		// A message Collie delivered through the peer inbox is logged as meta; it is the human's.
-		if e.Type != "user" || e.Origin == nil || e.Origin.Kind != "peer" || e.Origin.Name != "Collie" {
+		if e.Type != "user" || e.Origin == nil || e.Origin.Kind != "peer" || (e.Origin.Name != "Duomu" && e.Origin.Name != "Collie") {
 			return false
 		}
 		body := stripPeerHead(e.Origin.Body)

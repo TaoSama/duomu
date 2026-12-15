@@ -48,7 +48,7 @@ func (s *Server) handoverNodePost(ctx context.Context, machine, path string, bod
 	}
 	if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(string(b)) == "404 page not found" {
 		return resp.StatusCode, nil, &handoverError{status: http.StatusBadGateway, code: handoverCodeNodeUpgrade,
-			msg: "这台电脑上的 Collie 版本过旧，不支持交接切换（" + machine + "），请先升级"}
+			msg: "这台电脑上的 Duomu 版本过旧，不支持交接切换（" + machine + "），请先升级"}
 	}
 	var out map[string]any
 	if err := json.Unmarshal(b, &out); err != nil {

@@ -115,7 +115,7 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 				}
 			}
 		} else {
-			err = fmt.Errorf("没能把 Collie 的目录同步到 %s：%w", machine, err)
+			err = fmt.Errorf("没能把 Duomu 的目录同步到 %s：%w", machine, err)
 		}
 		if kept {
 			keep("") // the Router that had the name all along carries on
@@ -135,8 +135,8 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 		if failed {
 			if explicit {
 				sp.routerFailTold = true
-				sp.routerProblem = "Collie 启动失败，请检查运行它的电脑和 Agent。"
-				sp.addEntryLocked("event", mainThread, "Collie 启动失败："+err.Error(), routerName, "error")
+				sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
+				sp.addEntryLocked("event", mainThread, "Duomu 启动失败："+err.Error(), routerName, "error")
 			} else if msg := sp.routerLaunchFailedLocked(machine, err); msg != "" {
 				sp.addEntryLocked("event", mainThread, msg, routerName, "error")
 			}
@@ -154,7 +154,7 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			turn = nil
 		}
 		sp.saveRouterProgressLocked(turn, true)
-		sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
+		sp.addEntryLocked("event", mainThread, "Duomu 已唤醒（"+kind+"）", routerName, "info")
 	}()
 }
 
@@ -163,7 +163,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerBusySendingLocked() || sp.dream != nil ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		sp.mu.Unlock()
-		return errors.New("Collie 正在交接或重启，请稍后再试")
+		return errors.New("Duomu 正在交接或重启，请稍后再试")
 	}
 	sp.routerRestarting = true
 	sp.mu.Unlock()
@@ -177,7 +177,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 			case err != nil:
 				closeErr = err
 			case p.WorkspaceID == "":
-				closeErr = errors.New("无法确认 Collie 的工作区")
+				closeErr = errors.New("无法确认 Duomu 的工作区")
 			default:
 				closeErr = sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": p.WorkspaceID}, nil)
 			}

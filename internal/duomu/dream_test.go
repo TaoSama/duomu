@@ -159,7 +159,7 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 		t.Fatalf("pending options mismatch: %+v", snap.Pending)
 	}
 
-	// Lark notification in quiet mode: both option messages notify as orange "Collie · 需要你" card.
+	// Lark notification in quiet mode: both option messages notify as orange "Duomu · 需要你" card.
 	sp.notifyAt = time.Time{}
 	sp.sendNotifications()
 	larkRaw, err := os.ReadFile(sent)
@@ -169,9 +169,9 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 	larkStr := string(larkRaw)
 	for _, want := range []string{
 		`"template":"orange"`,
-		"Collie · 需要你",
-		"Collie 需要你选：做成个人 skill / 放到项目仓库 / 先不用",
-		"Collie 需要你选：派人去修 / 先不用",
+		"Duomu · 需要你",
+		"Duomu 需要你选：做成个人 skill / 放到项目仓库 / 先不用",
+		"Duomu 需要你选：派人去修 / 先不用",
 		"#/d/" + eSkill.ID,
 		"#/d/" + eFix.ID,
 	} {

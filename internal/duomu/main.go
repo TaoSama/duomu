@@ -76,7 +76,7 @@ func serve() {
 	sock := flag.String("socket", envOr("HERDR_SOCKET_PATH", defaultHerdrSocket(home)), "herdr API socket")
 	token := flag.String("token", os.Getenv("COLLIE_TOKEN"), "access token (default: generated and stored in ~/.collie/token)")
 	publicURL := flag.String("url", os.Getenv("COLLIE_URL"), "address phones and computers should use, e.g. http://10.0.0.5:7788 (default: detected LAN addresses)")
-	wbDomain := flag.String("wb-domain", os.Getenv("COLLIE_WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Collie; default: off)")
+	wbDomain := flag.String("wb-domain", os.Getenv("COLLIE_WB_DOMAIN"), "workbench modules kept by the hub open at <proxy host>.<this domain>, e.g. wb.example.com (same site as Duomu; default: off)")
 	flag.Usage = func() {
 		fmt.Fprint(os.Stderr, serveUsageHeader)
 		fmt.Fprintf(os.Stderr, "collie say <<'EOF'\nYour message\nEOF\n\n%s\n\n", cliTextUsage)

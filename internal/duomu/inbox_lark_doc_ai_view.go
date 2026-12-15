@@ -70,7 +70,7 @@ func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
 		case triggerStatus == "ignored":
 			status.State, status.Reason = extproto.DeliveryFailed, "来源策略或文档授权已停止处理"
 		case triggerStatus == "failed":
-			status.State, status.Reason = extproto.DeliveryFailed, "未能处理，请在 Collie 查看任务"
+			status.State, status.Reason = extproto.DeliveryFailed, "未能处理，请在 Duomu 查看任务"
 		default:
 			status.State = "working"
 		}

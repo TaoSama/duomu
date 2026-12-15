@@ -375,7 +375,7 @@ func (sp *Super) routerHandoffTextLocked(turn *routerTurn) (string, error) {
 		}
 	}
 	slices.Sort(workers)
-	fmt.Fprintf(&b, "Since the turn started: %d Collie replies and %d new workers", replies, len(workers))
+	fmt.Fprintf(&b, "Since the turn started: %d Duomu replies and %d new workers", replies, len(workers))
 	if len(workers) != 0 {
 		fmt.Fprintf(&b, " (%s)", clip(strings.Join(workers, ", "), 95))
 	}

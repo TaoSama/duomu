@@ -54,7 +54,7 @@ func TestWriteMessagesBidirectionalTenTurns(t *testing.T) {
 	prevIdx := -1
 	for turn := 3; turn <= 12; turn++ {
 		u := fmt.Sprintf("[Human] [chat:main] 人类问题-%02d", turn)
-		c := fmt.Sprintf("[Collie] [chat:main] Collie回复-%02d", turn)
+		c := fmt.Sprintf("[Duomu] [chat:main] Collie回复-%02d", turn)
 		ui := strings.Index(got, u)
 		ci := strings.Index(got, c)
 		if ui < 0 || ci < 0 {

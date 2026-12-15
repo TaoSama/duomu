@@ -199,10 +199,10 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 	check(call("GET", "/api/super/wb/ls?pane=worker-pane", "", ""), 200, `"modules":[]`)
 	check(call("GET", read+"?pane=worker-pane", "", ""), 403, "敏感")
 	check(call("GET", read+"?pane=worker-pane&human=1", "", ""), 403, "敏感")
-	check(call("POST", path+"/prepare", `{"action":"update"}`, ""), 403, "Collie")
+	check(call("POST", path+"/prepare", `{"action":"update"}`, ""), 403, "Duomu")
 	check(call("POST", path+"/prepare", `{"action":"missing"}`, "fixture"), 409, "不可用")
-	check(request("POST", path+"/prepare", `{"action":"update"}`, "fixture", "same-site", "http://neighbor.test", "browser-a"), 403, "Collie")
-	check(request("POST", path+"/prepare", `{"action":"update"}`, "fixture", "", "https://hub.test", "browser-a"), 403, "Collie")
+	check(request("POST", path+"/prepare", `{"action":"update"}`, "fixture", "same-site", "http://neighbor.test", "browser-a"), 403, "Duomu")
+	check(request("POST", path+"/prepare", `{"action":"update"}`, "fixture", "", "https://hub.test", "browser-a"), 403, "Duomu")
 	lan := request("POST", path+"/prepare", `{"action":"update"}`, "fixture", "", "http://hub.test", "")
 	check(lan, 200, "Sample A")
 	if cookies := lan.Result().Cookies(); len(cookies) != 1 || cookies[0].Name != wbActionCookie || cookies[0].Value == "" {

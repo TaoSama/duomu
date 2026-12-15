@@ -1,7 +1,7 @@
 import Foundation
 
 public let maxNativeChoices = 3
-public let delegateReplyText = "交给 Collie"
+public let delegateReplyText = "交给 Duomu"
 
 /// Opening a draft is a takeover: the auto-pick cancel finishes before the reply sheet opens, and
 /// the sheet stays shut unless `cancelAutoPick` reports the countdown cancelled or nothing to cancel.
@@ -146,7 +146,7 @@ public enum ChoiceLabels {
 
 public enum DecisionOptionRules {
     private static let delegateDupRegex = try! NSRegularExpression(
-        pattern: "(?:交给\\s*collie|就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\\b(?:you\\s+(?:decide|choose|pick|handle\\s+it|make\\s+the\\s+call)|your\\s+(?:call|choice|judgment|discretion)|up\\s+to\\s+you|leave\\s+it\\s+to\\s+you|dealer'?s\\s+choice|whatever\\s+you\\s+(?:think|prefer|recommend))\\b)",
+        pattern: "(?:交给\\s*(?:duomu|collie)|就决定交给你了|决定交给你|全权交给你|交给你(?:了|吧|办|来定|决定|来决定|判断|来判断|处理|安排|拿主意|看着办|定)|^(?:那|好|行|直接|还是)?交给你$|你来定|由你(?:来定|定|决定|来决定|判断|拿主意|做主|来做主)|你看着办|你看着定|看着办|你来判断|你判断|你来决定|你决定|你拿主意|你拍板|你来做主|你做主|都?听你的|听你安排|随你(?:定|决定|便)?|\\b(?:you\\s+(?:decide|choose|pick|handle\\s+it|make\\s+the\\s+call)|your\\s+(?:call|choice|judgment|discretion)|up\\s+to\\s+you|leave\\s+it\\s+to\\s+you|dealer'?s\\s+choice|whatever\\s+you\\s+(?:think|prefer|recommend))\\b)",
         options: [.caseInsensitive]
     )
     private static let markdownChars = try! NSRegularExpression(pattern: "[*_`~]")
@@ -188,7 +188,7 @@ public extension PendingDecision {
         !requireChoice && !nativeChoices.isEmpty
     }
 
-    var canDelegateToCollie: Bool {
+    var canDelegateToDuomu: Bool {
         canWriteReply && nativeChoices.count >= 2 && !DecisionOptionRules.hasDelegateDuplicate(nativeChoices)
     }
 }
@@ -218,7 +218,7 @@ public struct DecisionAction: Equatable, Sendable {
         DecisionAction(id: id, reply: text)
     }
 
-    public static func delegateToCollie(id: String) -> DecisionAction {
+    public static func delegateToDuomu(id: String) -> DecisionAction {
         DecisionAction(id: id, reply: delegateReplyText, delegated: true)
     }
 
@@ -232,7 +232,7 @@ public struct DecisionAction: Equatable, Sendable {
     public func matches(_ pending: PendingDecision) -> Bool {
         guard pending.id == id else { return false }
         if trimmedReply != nil {
-            return delegated ? pending.canDelegateToCollie : pending.canWriteReply
+            return delegated ? pending.canDelegateToDuomu : pending.canWriteReply
         }
         if let choice {
             return pending.nativeChoices.contains(choice)

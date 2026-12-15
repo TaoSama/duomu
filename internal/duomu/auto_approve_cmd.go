@@ -452,7 +452,7 @@ func (sp *Super) tryAutoDialog(ctx context.Context, pane, label string, w *Worke
 	_, machine := split(pane)
 	logInput := ActivityLogInput{
 		At: now, Category: "saved", Kind: kind, Severity: "ok", Machine: orStr(machine, "hub"),
-		Session: label, Summary: text, Surfaced: "仅留痕（未唤醒 Collie）",
+		Session: label, Summary: text, Surfaced: "仅留痕（未唤醒 Duomu）",
 		RefID: "auto-action:" + pane + ":" + sig,
 		Detail: map[string]string{
 			"source": source, "action": "已选择「" + picked + "」",

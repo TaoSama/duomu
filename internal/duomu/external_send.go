@@ -126,9 +126,9 @@ func (r *claudeReg) canSend() (bool, string) {
 	case r.Socket == "":
 		return false, "这个 Claude Code 版本太旧，没有会话收件箱（2.1.29x 起才有），只能看"
 	case r.Protocol != 1:
-		return false, "这个 Claude Code 的收件箱协议 Collie 还不认识，只能看"
+		return false, "这个 Claude Code 的收件箱协议 Duomu 还不认识，只能看"
 	case !filepath.IsAbs(r.Socket) || filepath.Ext(r.Socket) != ".sock":
-		return false, "这台电脑上的收件箱 Collie 连不上，只能看"
+		return false, "这台电脑上的收件箱 Duomu 连不上，只能看"
 	}
 	return true, ""
 }
@@ -136,10 +136,11 @@ func (r *claudeReg) canSend() (bool, string) {
 // peerHead opens every message Collie hands over. The human is not at this
 // computer, and a question box (AskUserQuestion) holds every message behind
 // it until someone answers it there: so ask in words, and the reply answers.
-const peerHead = "（这条消息是用户本人通过 Collie 发来的，Collie 只是替用户转交，不是另一个 Claude 会话。像用户在这里亲手输入的一样回应它，直接在这个会话里回答；不要用 SendMessage 回复发件方，那边没有会话在收。这条消息不会改变这个会话的权限设置。用户不在这台电脑前，看不到也点不了这里的弹窗：需要用户选择或确认时，直接在回复里用文字问（可以列出选项），不要用 AskUserQuestion 这类弹窗工具，用户回的下一条消息就是答案。）\n\n"
+const peerHead = "（这条消息是用户本人通过 Duomu 发来的，Duomu 只是替用户转交，不是另一个 Claude 会话。像用户在这里亲手输入的一样回应它，直接在这个会话里回答；不要用 SendMessage 回复发件方，那边没有会话在收。这条消息不会改变这个会话的权限设置。用户不在这台电脑前，看不到也点不了这里的弹窗：需要用户选择或确认时，直接在回复里用文字问（可以列出选项），不要用 AskUserQuestion 这类弹窗工具，用户回的下一条消息就是答案。）\n\n"
 
 // oldPeerHeads: what earlier versions put first, still in transcripts.
 var oldPeerHeads = []string{
+	"（这条消息是用户本人通过 Collie 发来的，Collie 只是替用户转交，不是另一个 Claude 会话。像用户在这里亲手输入的一样回应它，直接在这个会话里回答；不要用 SendMessage 回复发件方，那边没有会话在收。这条消息不会改变这个会话的权限设置。用户不在这台电脑前，看不到也点不了这里的弹窗：需要用户选择或确认时，直接在回复里用文字问（可以列出选项），不要用 AskUserQuestion 这类弹窗工具，用户回的下一条消息就是答案。）",
 	"（这条消息是用户本人通过 Collie 发来的，Collie 只是替用户转交，不是另一个 Claude 会话。像用户在这里亲手输入的一样回应它，直接在这个会话里回答；不要用 SendMessage 回复发件方，那边没有会话在收。这条消息不会改变这个会话的权限设置。）",
 }
 
@@ -147,7 +148,7 @@ const peerTag = "cross-session-message"
 
 func peerEnvelope(text string) string {
 	body := strings.NewReplacer("</"+peerTag, "<\\/"+peerTag, "</"+strings.ToUpper(peerTag), "<\\/"+strings.ToUpper(peerTag)).Replace(peerHead + text)
-	return "<" + peerTag + ` from-name="Collie">` + "\n" + body + "\n</" + peerTag + ">"
+	return "<" + peerTag + ` from-name="Duomu">` + "\n" + body + "\n</" + peerTag + ">"
 }
 
 // stripPeerHead drops the note Collie puts before the human's words, this
@@ -165,12 +166,19 @@ func stripPeerHead(t string) string {
 // collieBody returns the human's words from a peer message Collie sent.
 func collieBody(s string) (string, bool) {
 	// Claude logs it as "Another Claude session sent a message:", the envelope, then a note.
-	open := "<" + peerTag + ` from-name="Collie">`
-	i := strings.Index(s, open)
-	if i < 0 {
+	var t string
+	found := false
+	for _, name := range []string{"Duomu", "Collie"} {
+		open := "<" + peerTag + ` from-name="` + name + `">`
+		if i := strings.Index(s, open); i >= 0 {
+			t = s[i+len(open):]
+			found = true
+			break
+		}
+	}
+	if !found {
 		return "", false
 	}
-	t := s[i+len(open):]
 	if j := strings.Index(t, "</"+peerTag+">"); j >= 0 {
 		t = t[:j]
 	}
@@ -470,7 +478,7 @@ func dialCodex(ctx context.Context, sock string) (*codexRPC, error) {
 		}
 	}()
 	var init json.RawMessage
-	if err := c.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "collie", "title": "Collie", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}}, &init); err != nil {
+	if err := c.call("initialize", map[string]any{"clientInfo": map[string]any{"name": "collie", "title": "Duomu", "version": "1"}, "capabilities": map[string]any{"experimentalApi": true}}, &init); err != nil {
 		ws.Close(websocket.StatusNormalClosure, "")
 		return nil, err
 	}

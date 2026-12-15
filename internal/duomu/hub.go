@@ -268,7 +268,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, errNodeLaunchUnsupported) {
-				writeJSON(w, 502, map[string]any{"error": "这台电脑需要更新 Collie 才能核对启动目录（" + machine + "）"})
+				writeJSON(w, 502, map[string]any{"error": "这台电脑需要更新 Duomu 才能核对启动目录（" + machine + "）"})
 				return
 			}
 			if errors.Is(err, errMissingNodeRoute) {

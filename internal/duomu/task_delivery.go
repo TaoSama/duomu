@@ -123,7 +123,7 @@ func lookupTaskDelivery(ctx context.Context, machine string, req taskDeliveryReq
 func (s *Server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	if master, device := s.identity(r); !master && (device == nil || device.Kind != "browser") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在 Collie 网页中查看交付"})
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在 Duomu 网页中查看交付"})
 		return false
 	}
 	return true

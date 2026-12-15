@@ -273,7 +273,7 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 			}
 			if scenario == "sync failed" {
 				if old.count("workspace.close") != 0 || f.count("workspace.create") != 0 ||
-					!strings.Contains(chatEvents(sp), "未重启 Collie。无法同步原会话的记忆") {
+					!strings.Contains(chatEvents(sp), "未重启 Duomu。无法同步原会话的记忆") {
 					t.Fatal("failed sync should leave the source running and explain the failure")
 				}
 				return

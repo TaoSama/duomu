@@ -57,7 +57,7 @@ func TestUntrackedFirstDeliveryStrictReadBack(t *testing.T) {
 				if f.count("pane.send_text") != 0 {
 					t.Fatalf("%s resent on busy pane: pastes=%d", source, f.count("pane.send_text"))
 				}
-				if ev := chatEvents(sp); !strings.Contains(ev, "没能把消息送进 Collie 的终端（#"+tr.ID+"）") {
+				if ev := chatEvents(sp); !strings.Contains(ev, "没能把消息送进 Duomu 的终端（#"+tr.ID+"）") {
 					t.Fatalf("missing visible failure event for #%s:\n%s", tr.ID, ev)
 				}
 			})

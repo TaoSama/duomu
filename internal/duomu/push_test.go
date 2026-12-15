@@ -227,7 +227,7 @@ func TestPushWorkerDialog(t *testing.T) {
 	sp.notifyAt = time.Time{}
 	sp.sendNotifications()
 	n = ps.waitPush(1)[0]
-	if n.Title != "Duomu" || n.Body != "Collie 需要你看一下\n现在看一下部署？ 细节在下面" || !strings.HasPrefix(n.Tag, "d:") || len(n.Choices) != 1 || n.Choices[0] != "已看" {
+	if n.Title != "Duomu" || n.Body != "Duomu 需要你看一下\n现在看一下部署？ 细节在下面" || !strings.HasPrefix(n.Tag, "d:") || len(n.Choices) != 1 || n.Choices[0] != "已看" {
 		t.Fatalf("--check push = %+v", n)
 	}
 }

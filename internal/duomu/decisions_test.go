@@ -199,7 +199,7 @@ func TestEntryDecisions(t *testing.T) {
 
 	sp.sendNotifications()
 	sent := strings.Join(got(), "\n")
-	if !strings.Contains(sent, "Collie 需要你选：授权一并配置 / 由其他 worker 配置") || !strings.Contains(sent, "#/d/"+q) {
+	if !strings.Contains(sent, "Duomu 需要你选：授权一并配置 / 由其他 worker 配置") || !strings.Contains(sent, "#/d/"+q) {
 		t.Errorf("options notice: %s", sent)
 	}
 

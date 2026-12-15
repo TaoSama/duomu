@@ -217,11 +217,11 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		return
 	}
 	sp.mu.Lock()
-	msg := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
+	msg := fmt.Sprintf("Duomu 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
 	if target != nil && target.restart {
-		msg = "Collie 正在写入记忆，交接后重启"
+		msg = "Duomu 正在写入记忆，交接后重启"
 	} else if target != nil {
-		msg = "Collie 正在写入记忆，交接后切换到 " + agentNames[kinds[target.Kind]]
+		msg = "Duomu 正在写入记忆，交接后切换到 " + agentNames[kinds[target.Kind]]
 		if target.Alias != "" {
 			msg += " · " + target.Alias
 		}
@@ -233,7 +233,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	e := &Ended{
 		Kind: h.kind, Machine: h.machine, Cwd: sp.routerCwd(h.machine), Name: routerName, Session: h.session, Ended: time.Now(),
-		Title: "Collie · 交接前的会话（" + h.at.Format("01-02 15:04") + "）",
+		Title: "Duomu · 交接前的会话（" + h.at.Format("01-02 15:04") + "）",
 	}
 	if h.target != nil {
 		if err := sp.moveRouter(ctx, *h.target); err != nil {
@@ -256,7 +256,7 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 		log.Printf("handover restart: %v", err)
 		sp.mu.Lock()
 		sp.handover = nil
-		sp.addEntryLocked("event", mainThread, "无法在交接后重启 Collie："+err.Error(), routerName, "error")
+		sp.addEntryLocked("event", mainThread, "无法在交接后重启 Duomu："+err.Error(), routerName, "error")
 		sp.mu.Unlock()
 		return
 	}
@@ -266,12 +266,12 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.mu.Lock()
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
-	text := "Collie 换了一个新会话，记忆已交接"
+	text := "Duomu 换了一个新会话，记忆已交接"
 	if h.target != nil {
 		if h.target.sourceOffline {
-			text = "原电脑离线或未响应，已跳过原电脑的记忆交接与同步，正在用已保存的记忆启动 Collie。"
+			text = "原电脑离线或未响应，已跳过原电脑的记忆交接与同步，正在用已保存的记忆启动 Duomu。"
 		} else if h.target.skipHandover {
-			text = "Collie 正在换新会话，已同步原有记忆"
+			text = "Duomu 正在换新会话，已同步原有记忆"
 		}
 	}
 	ref := ""

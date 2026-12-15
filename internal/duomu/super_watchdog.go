@@ -80,7 +80,7 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 	sp.watchRouter(ctx, live, stall)
 }
 
-const routerStalledProblem = "Collie 再次卡住，可以查看终端或点「换 Agent 重试」。"
+const routerStalledProblem = "Duomu 再次卡住，可以查看终端或点「换 Agent 重试」。"
 
 // watchRouter catches Collie itself hanging mid-turn (a stream that never
 // ends, a tool that never returns): nothing but the timer moves on its screen.
@@ -131,7 +131,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 			interrupted, tone = "未能自动打断", "error"
 		}
 		sp.mu.Lock()
-		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，%s", mins, interrupted), "", tone)
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Duomu 卡住了 %d 分钟没有动静，%s", mins, interrupted), "", tone)
 		sp.mu.Unlock()
 		return
 	}
@@ -141,12 +141,12 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 	}
 	if sp.routerNudged {
 		sp.routerProblem = routerStalledProblem
-		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 又卡住了（%d 分钟没有动静，自动打断过一次没好）。可以查看终端或点「换 Agent 重试」。", mins), routerName, "error")
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Duomu 又卡住了（%d 分钟没有动静，自动打断过一次没好）。可以查看终端或点「换 Agent 重试」。", mins), routerName, "error")
 		sp.mu.Unlock()
 		return
 	}
 	sp.routerNudged, sp.routerSending = true, true
-	sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
+	sp.addEntryLocked("event", mainThread, fmt.Sprintf("Duomu 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
 	sp.mu.Unlock()
 	go func() {
 		defer func() {
@@ -164,7 +164,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		if sp.s.privateWorkbenchPane(a.Pane) {
 			return // a new private turn may have started after the interrupt
 		}
-		if err := sp.s.herdr.Prompt(ctx, a.Pane, fmt.Sprintf("%s: nothing on your screen changed for %d min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark, mins)); err != nil {
+		if err := sp.s.herdr.Prompt(ctx, a.Pane, fmt.Sprintf("%s: nothing on your screen changed for %d min, so Duomu interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark, mins)); err != nil {
 			log.Printf("router nudge: %v", err)
 			return
 		}

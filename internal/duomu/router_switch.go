@@ -94,7 +94,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	}
 	target.awaitSource = !answered[target.source.Machine]
 	if !target.awaitSource && sp.routerCwd(target.source.Machine) == "" {
-		fail(http.StatusServiceUnavailable, "暂时无法确认 Collie 的运行状态，请先检查设备连接")
+		fail(http.StatusServiceUnavailable, "暂时无法确认 Duomu 的运行状态，请先检查设备连接")
 		return
 	}
 	a, alive := sp.byName(list)[routerName]
@@ -109,10 +109,10 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	sourceAlive := alive
 	switch {
 	case sp.routerBusySendingLocked() || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
-		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
+		fail(http.StatusConflict, "Duomu 正在启动、交接或已暂停，请恢复或稍后再试")
 		return
 	case sp.closingRetiredRouters[target.Machine] != nil:
-		fail(http.StatusConflict, "Collie 正在清理目标电脑上的原会话，请稍后再试")
+		fail(http.StatusConflict, "Duomu 正在清理目标电脑上的原会话，请稍后再试")
 		return
 	case !sp.routerSwitchSourceLocked(target):
 		fail(http.StatusConflict, "启动设置已变更，请重试")
@@ -285,7 +285,7 @@ func (sp *Super) selectAgentLocked(target routerSelection) {
 func (sp *Super) cancelAgentSwitchLocked(reason string) {
 	action := "未切换 Agent。"
 	if sp.routerSwitch != nil && sp.routerSwitch.restart {
-		action = "未重启 Collie。"
+		action = "未重启 Duomu。"
 	}
 	sp.handover = nil
 	sp.routerSwitch = nil

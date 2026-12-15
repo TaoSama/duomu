@@ -76,7 +76,7 @@ struct PairingView: View {
 
             Text(String(
                 localized: "pairing.subtitle",
-                defaultValue: "连接你的自托管 Hub，在 iPhone 首页、桌面小组件与灵动岛实时处理 Collie 提报的决策与任务进度。"
+                defaultValue: "连接你的自托管 Hub，在 iPhone 首页、桌面小组件与灵动岛实时处理 Duomu 提报的决策与任务进度。"
             ))
             .font(.subheadline)
             .foregroundStyle(palette.fg3)
@@ -239,7 +239,7 @@ struct PairingView: View {
             }
             Text(String(
                 localized: "pairing.demo.desc",
-                defaultValue: "无需服务器或账号，离线体验全部原生能力：待确认决策、自由回复、委派 Collie、灵动岛实况与桌面小组件。"
+                defaultValue: "无需服务器或账号，离线体验全部原生能力：待确认决策、自由回复、委派 Duomu、灵动岛实况与桌面小组件。"
             ))
             .font(.caption)
             .foregroundStyle(palette.fg2)

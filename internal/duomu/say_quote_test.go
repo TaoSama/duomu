@@ -22,7 +22,7 @@ func TestSayQuotesYourOwnMessage(t *testing.T) {
 		re, who, said string
 	}{
 		{mine.ID, "你", "what the human said earlier"},
-		{theirs.ID, "Collie", "what you said earlier"},
+		{theirs.ID, "Duomu", "what you said earlier"},
 	} {
 		if rec := call("POST", "/api/super/say", map[string]any{"text": "还有排序", "re": c.re}); rec.Code != 200 {
 			t.Fatalf("%s: status %d", c.re, rec.Code)

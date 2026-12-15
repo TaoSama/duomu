@@ -80,11 +80,11 @@ func (n notice) label() string {
 	case n.watchTitle != "":
 		return n.watchTitle
 	case n.needsYou():
-		return "Collie · 需要你"
+		return "Duomu · 需要你"
 	case n.tone == "error":
-		return "Collie · 出错了"
+		return "Duomu · 出错了"
 	}
-	return "Collie"
+	return "Duomu"
 }
 
 // noticesText is the plain form (webhooks, and the card's fallback).
@@ -262,7 +262,7 @@ func (sp *Super) sendNotificationsForce(force bool) {
 			}
 		}
 		if suppressed > 0 {
-			log.Printf("push: %d not sent, a page of Collie is in front of you", suppressed)
+			log.Printf("push: %d not sent, a page of Duomu is in front of you", suppressed)
 		}
 		if len(watchPushes) == 0 && len(watchNotices) == 0 {
 			return

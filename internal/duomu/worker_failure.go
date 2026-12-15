@@ -88,7 +88,7 @@ func classifyLaunch(err error, pane, tail string) *workerLaunchError {
 	case errors.Is(err, errWorkerRestartLost):
 		e.Category = "retry"
 		e.Title = "Hub 重启后启动窗格丢失，可以重试"
-		e.Next = "目标电脑或 herdr 可能在重启期间断开；确认节点在线、herdr 正常后重新派发，Collie 会重新创建窗格。"
+		e.Next = "目标电脑或 herdr 可能在重启期间断开；确认节点在线、herdr 正常后重新派发，Duomu 会重新创建窗格。"
 		return e
 	case errors.As(err, &herdr) && herdr.Code == "machine_offline":
 		e.Category = "retry"

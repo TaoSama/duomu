@@ -775,18 +775,18 @@ func TestRouterStateUsesPublicTitle(t *testing.T) {
 		t.Fatalf("state = %+v", state)
 	}
 	for _, a := range state.Agents {
-		if a.PaneID == router && (a.Title != "Collie" || a.Topic != "") {
+		if a.PaneID == router && (a.Title != "Duomu" || a.Topic != "") {
 			t.Errorf("Router title leaked into shared state: %+v", a)
 		}
 		if a.PaneID == worker && a.Title != "worker title" {
 			t.Errorf("worker title changed: %+v", a)
 		}
 	}
-	if len(state.Shells) != 1 || state.Shells[0].Title != "Collie" {
+	if len(state.Shells) != 1 || state.Shells[0].Title != "Duomu" {
 		t.Fatalf("Router shell shared state: %+v", state.Shells)
 	}
 	sessions := sp.s.localSessions(t.Context(), projectPaths{}, nil)
-	if sessions[router].Title != "Collie" || sessions[worker].Title != "worker title" {
+	if sessions[router].Title != "Duomu" || sessions[worker].Title != "worker title" {
 		t.Fatalf("native session titles: %+v", sessions)
 	}
 }

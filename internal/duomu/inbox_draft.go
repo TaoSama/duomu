@@ -142,7 +142,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		return nil, http.StatusBadRequest, fmt.Errorf("请从文档评论详情发起草稿")
 	}
 	if c.sendsAsBot() || c.Ext == "wechat" {
-		return nil, http.StatusBadRequest, fmt.Errorf("机器人会话不支持 AI 帮回，请直接发送或发给 Collie")
+		return nil, http.StatusBadRequest, fmt.Errorf("机器人会话不支持 AI 帮回，请直接发送或发给 Duomu")
 	}
 	outs := map[string]*OutboxItem{}
 	for _, o := range s.ext.store.outs(`conv = ?`, c.ID) {
@@ -155,7 +155,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	msgs = s.inboxRecent(ctx, &c, msgs, outs).msgs
 
 	// Prefer a live, non-blocked dedicated conversation worker; otherwise Collie Router.
-	target, via := routerName, "Collie"
+	target, via := routerName, "Duomu"
 	s.sup.mu.Lock()
 	cand := s.sup.convWorkerLocked(c, "")
 	var candName string

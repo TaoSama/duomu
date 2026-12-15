@@ -246,10 +246,10 @@ func TestWriteMessagesPairingRespectsQuoteDeliveryAndThread(t *testing.T) {
 	if !(iA >= 0 && iReplyA > iA && iB > iReplyA) {
 		t.Fatalf("expected A -> replyA -> pending B order:\n%s", got)
 	}
-	if !strings.Contains(got, "[Collie] [t-worker] [worker: build-w] 构建任务已完成") {
+	if !strings.Contains(got, "[Duomu] [t-worker] [worker: build-w] 构建任务已完成") {
 		t.Fatalf("expected worker source marker in messages.md:\n%s", got)
 	}
-	if !strings.Contains(got, "[Collie] [chat:main] [timer] 晨报定时触发") {
+	if !strings.Contains(got, "[Duomu] [chat:main] [timer] 晨报定时触发") {
 		t.Fatalf("expected timer source marker in messages.md:\n%s", got)
 	}
 }

@@ -155,7 +155,7 @@ func (sp *Super) loadHistoricalAutoActions(ctx context.Context, from time.Time) 
 		}
 		item := activityBase("src_trigger_"+tr.ID, tr.At, "saved", kind)
 		item.Severity, item.Machine, item.Session = "ok", "hub", tr.From
-		item.Summary, item.Surfaced, item.RefID = tr.Text, "仅留痕（未唤醒 Collie）", tr.ID
+		item.Summary, item.Surfaced, item.RefID = tr.Text, "仅留痕（未唤醒 Duomu）", tr.ID
 		item.Detail = map[string]string{"source": source, "action": tr.Text, "basis": "事件记录中的自动处理结果", "raw": tr.Text}
 		items = append(items, item)
 	}
@@ -180,7 +180,7 @@ func (sp *Super) loadAutomaticArchives(ctx context.Context, from time.Time) ([]A
 		at := time.UnixMilli(atms)
 		item := activityBase(fmt.Sprintf("src_archive_%s_%d", id, version), at, "auto", "auto_archive")
 		item.Machine, item.Session, item.Summary = orStr(machine, "hub"), session, fmt.Sprintf("闲置会话 %s 已自动归档（可随时恢复）", session)
-		item.Surfaced, item.RefID = "仅留痕（无需 Collie 处理）", fmt.Sprintf("%s:%d", id, version)
+		item.Surfaced, item.RefID = "仅留痕（无需 Duomu 处理）", fmt.Sprintf("%s:%d", id, version)
 		item.Detail = map[string]string{"source": "闲置会话自动归档", "action": "移入归档，不删除会话", "basis": "会话状态与同版本自动归档核查记录", "raw": reason}
 		items = append(items, item)
 	}
@@ -202,7 +202,7 @@ func (sp *Super) projectAttentionLogs(window *attentionWindowEntries) []Activity
 			item.FirstAt, item.Severity, item.Machine, item.Session = e.At, "ok", orStr(e.Machine, "hub"), e.Ref
 			item.Summary = fmt.Sprintf("替 %s 完成终端确认：%s", e.Ref, choice)
 			item.Surfaced, item.RefID = "计入「节省的注意力 → 静默代答」", e.ID
-			item.Detail = map[string]string{"source": "Collie 代答的终端确认", "action": "自动选择「" + choice + "」", "basis": "对话记录中的窗格、选项、答案与作答时间", "raw": strings.Join(e.Ask.Choices, " / "), "pane": e.Ask.Pane, "sig": e.Ask.Sig}
+			item.Detail = map[string]string{"source": "Duomu 代答的终端确认", "action": "自动选择「" + choice + "」", "basis": "对话记录中的窗格、选项、答案与作答时间", "raw": strings.Join(e.Ask.Choices, " / "), "pane": e.Ask.Pane, "sig": e.Ask.Sig}
 			items = append(items, item)
 		}
 		if isSilentAckAt(e, window.from, window.to) {

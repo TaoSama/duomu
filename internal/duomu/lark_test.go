@@ -99,7 +99,7 @@ func TestLarkJumpURLAndTextFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantLine := "打开 Collie：http://hub:7788/?lk_mobile_jump_to_browser=true&lk_jump_to_browser=true#/collie"
+	wantLine := "打开 Duomu：http://hub:7788/?lk_mobile_jump_to_browser=true&lk_jump_to_browser=true#/collie"
 	if !strings.Contains(string(b), wantLine) {
 		t.Fatalf("plain-text fallback missing %q in:\n%s", wantLine, string(b))
 	}
@@ -137,7 +137,7 @@ func TestQuote(t *testing.T) {
 
 func TestSayQuote(t *testing.T) {
 	sp := &Super{st: &State{Entries: []*Entry{{ID: "e1", Role: "collie", Text: "要我开 PR 吗？"}, {ID: "e2", Role: "user", Text: "先别开"}, {ID: "e3", Role: "event", Text: "w 完成了一轮"}}}}
-	if q := sp.sayQuoteLocked("e1"); q == nil || q.line() != "Collie：要我开 PR 吗？" {
+	if q := sp.sayQuoteLocked("e1"); q == nil || q.line() != "Duomu：要我开 PR 吗？" {
 		t.Errorf("got %+v", q)
 	}
 	if q := sp.sayQuoteLocked("e2"); q == nil || q.line() != "你：先别开" {

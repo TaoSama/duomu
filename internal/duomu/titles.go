@@ -173,7 +173,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 			t = cleanTitle(tt)
 		}
 		if s.isWorkbenchRouterDir(deref(a.Cwd)) {
-			t = "Collie"
+			t = "Duomu"
 		}
 		run, _ := s.herdr.Run(local)
 		ps := paneSession{Title: t, Session: sess, Run: run, Archived: archived[sess]}

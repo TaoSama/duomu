@@ -287,7 +287,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if private || strings.HasPrefix(ref, wbAskIDPrefix) || body.Thread == wbAskThread {
-		writeJSON(w, 400, map[string]any{"error": "请用 Collie 投递时提供的私有引用回复工作台问题"})
+		writeJSON(w, 400, map[string]any{"error": "请用 Duomu 投递时提供的私有引用回复工作台问题"})
 		return
 	}
 	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)+len(body.Paths)); err != nil {

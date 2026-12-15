@@ -27,14 +27,14 @@ func (sp *Super) routerLaunchFailedLocked(machine string, err error) string {
 		return ""
 	}
 	sp.routerFailTold = true
-	sp.routerProblem = "Collie 启动失败，请检查运行它的电脑和 Agent。"
+	sp.routerProblem = "Duomu 启动失败，请检查运行它的电脑和 Agent。"
 	if missing {
-		return "Collie 起不来：" + err.Error() + "。装上它，或在 自动化 → 设置 → Collie 自己 里换一个 agent"
+		return "Duomu 起不来：" + err.Error() + "。装上它，或在 自动化 → 设置 → Duomu 自己 里换一个 agent"
 	}
 	if machineOffline(err) {
-		return fmt.Sprintf("Collie 所在的电脑 %s 一直没连上 hub，Collie 起不来；连上后会自动启动", machine)
+		return fmt.Sprintf("Duomu 所在的电脑 %s 一直没连上 hub，Duomu 起不来；连上后会自动启动", machine)
 	}
-	return fmt.Sprintf("Collie 连着 %d 次没能启动，还在自动重试：%v", sp.routerFails, err)
+	return fmt.Sprintf("Duomu 连着 %d 次没能启动，还在自动重试：%v", sp.routerFails, err)
 }
 
 // routerLaunchOKLocked ends a run of failed launches: a Router runs.

@@ -70,7 +70,7 @@ func (sp *Super) sayQuoteLocked(id string) *Quote {
 		q, _ := sp.derefReplyQuoteLocked(id)
 		return q
 	case e.Role == "collie":
-		return &Quote{Entry: e.ID, Who: "Collie", Text: clip(e.Text, 600)}
+		return &Quote{Entry: e.ID, Who: "Duomu", Text: clip(e.Text, 600)}
 	case e.Role == "user":
 		return &Quote{Entry: e.ID, Who: "你", Text: clip(humanText(e.Text), 600)}
 	}

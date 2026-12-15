@@ -400,7 +400,7 @@ func (sp *Super) failStartingOrphan(w *Worker, createdAt time.Time, cause error,
 		paneID = ""
 	}
 	delete(sp.noAgent, name)
-	sp.failWorkerDocTurnLocked(cur, "专属助手启动失败，请在 Collie 查看会话")
+	sp.failWorkerDocTurnLocked(cur, "专属助手启动失败，请在 Duomu 查看会话")
 	failure := classifyLaunch(cause, paneID, "")
 	msg := sp.recordLaunchFailureLocked(cur, failure, true)
 	var receipts []*Trigger

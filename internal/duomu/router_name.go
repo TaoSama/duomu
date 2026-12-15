@@ -99,7 +99,7 @@ func (sp *Super) settleNameTaken(ctx context.Context, machine, paneID, wsID, her
 		taken[n] = true
 		if a.PaneID != paneID && isRouterAgent(a, routerName, machine, cwd) {
 			if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": wsID}, nil); err != nil {
-				return "", false, fmt.Errorf("Collie 已经在 %s 运行，但没能关掉多起的那个：%w", a.PaneID, err)
+				return "", false, fmt.Errorf("Duomu 已经在 %s 运行，但没能关掉多起的那个：%w", a.PaneID, err)
 			}
 			return routerName, true, nil
 		}

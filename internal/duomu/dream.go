@@ -144,7 +144,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	if sp.dream != nil || sp.handover != nil || sp.routerSwitch != nil || sp.routerRestarting || sp.hasActiveRouterTurnLocked() || sp.routerBusySendingLocked() ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		sp.mu.Unlock()
-		return errors.New("Collie 正在整理记忆")
+		return errors.New("Duomu 正在整理记忆")
 	}
 	kind := sp.st.Settings.RouterKind
 	prev, machine := sp.routerOnLocked(), sp.routerMachineLocked()
@@ -153,7 +153,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	sp.setRouterOn(machine, aliasName)
 	args := sp.dreamArgsLocked()
 	at := sp.dream.at
-	entry := sp.addEntryLocked("event", mainThread, "Collie 睡一会儿，回顾最近的对话、整理记忆（做梦）", "", "info")
+	entry := sp.addEntryLocked("event", mainThread, "Duomu 睡一会儿，回顾最近的对话、整理记忆（做梦）", "", "info")
 	sp.mu.Unlock()
 
 	retryWait := dreamPromptRetryWait
@@ -175,7 +175,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 					k = "agy"
 				}
 				e := &Ended{Kind: k, Machine: prev, Cwd: sp.routerCwd(prev), Name: routerName, Session: a.Session, Ended: time.Now(),
-					Title: "Collie · 做梦前的会话（" + time.Now().Format("01-02 15:04") + "）"}
+					Title: "Duomu · 做梦前的会话（" + time.Now().Format("01-02 15:04") + "）"}
 				sp.s.rememberRouter(e)
 				sp.mu.Lock()
 				entry.Ref = "h:" + e.ID
@@ -280,7 +280,7 @@ func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]li
 			d.blockedAt = time.Now()
 		} else if !d.told && time.Since(d.blockedAt) > time.Minute {
 			d.told = true
-			sp.addEntryLocked("event", mainThread, "Collie 整理记忆时停在一个确认上，点这里看看", dreamName, "blocked")
+			sp.addEntryLocked("event", mainThread, "Duomu 整理记忆时停在一个确认上，点这里看看", dreamName, "blocked")
 		}
 		sp.mu.Unlock()
 	} else {
@@ -335,11 +335,11 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	switch {
 	case !ok:
 		sp.dreamFailAt = time.Now()
-		sp.addEntryLocked("event", mainThread, "这次整理记忆没有完成，Collie 先醒过来了，过一会儿再试", "", "info")
+		sp.addEntryLocked("event", mainThread, "这次整理记忆没有完成，Duomu 先醒过来了，过一会儿再试", "", "info")
 	case summary != "":
-		sp.addEntryLocked("event", mainThread, "Collie 醒了。整理记忆："+summary, "", "info")
+		sp.addEntryLocked("event", mainThread, "Duomu 醒了。整理记忆："+summary, "", "info")
 	default:
-		sp.addEntryLocked("event", mainThread, "Collie 醒了，记忆整理好了", "", "info")
+		sp.addEntryLocked("event", mainThread, "Duomu 醒了，记忆整理好了", "", "info")
 	}
 	if ok && fixes != "" {
 		sp.addEntryReplyLocked("collie", mainThread,

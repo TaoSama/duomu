@@ -97,7 +97,7 @@ struct DecisionCardRow: View {
                         }
                     }
 
-                    if item.canWriteReply || item.canDelegateToCollie {
+                    if item.canWriteReply || item.canDelegateToDuomu {
                         HStack(spacing: 10) {
                             if item.canWriteReply {
                                 Button(action: onWriteReply) {
@@ -119,7 +119,7 @@ struct DecisionCardRow: View {
                                 .buttonStyle(.plain)
                             }
 
-                            if item.canDelegateToCollie {
+                            if item.canDelegateToDuomu {
                                 Button(action: onDelegate) {
                                     HStack(spacing: 5) {
                                         DuomuPawMark(
@@ -127,7 +127,7 @@ struct DecisionCardRow: View {
                                             accentColor: palette.brandAccent,
                                             size: 13
                                         )
-                                        Text(String(localized: "decision.action.delegate", defaultValue: "交给 Collie"))
+                                        Text(String(localized: "decision.action.delegate", defaultValue: "交给 Duomu"))
                                             .font(.footnote)
                                             .foregroundStyle(palette.fg3)
                                     }

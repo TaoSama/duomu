@@ -332,7 +332,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				}
 				fin = append(fin, workerTickResult{w: w, draft: draft, interrupted: interrupted})
 			case docTurn && interrupted:
-				sp.failWorkerDocTurnLocked(w, "专属助手处理已中断，请在 Collie 查看会话")
+				sp.failWorkerDocTurnLocked(w, "专属助手处理已中断，请在 Duomu 查看会话")
 			case draft == "" && w.Background != nil:
 				if prevComp > 0 && a.CompletionSeq > prevComp {
 					w.Background = newWorkerBackgroundWait(w, now)

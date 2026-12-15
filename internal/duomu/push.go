@@ -461,7 +461,7 @@ var autoNameRe = regexp.MustCompile(`^(claude|codex|agy|antigravity)-\d+$`)
 func (s *Server) sessionTitle(v AgentView) string {
 	switch {
 	case v.IsRouter:
-		return byCollie
+		return assistantName
 	case v.Topic != "":
 		return v.Topic
 	case v.Name != "" && !autoNameRe.MatchString(v.Name):

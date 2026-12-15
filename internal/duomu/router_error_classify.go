@@ -296,43 +296,43 @@ func routerRetrySchedule(class routerErrorClass) []time.Duration {
 
 func formatRouterErrorNotice(rawMsg, displayMsg string, kind agentStop, class routerErrorClass, retries int, private bool) string {
 	if kind == stopPayload {
-		return "Collie " + routerPayloadStopNotice
+		return "Duomu " + routerPayloadStopNotice
 	}
 	if private {
-		return "Collie 出错了：" + displayMsg + "。可以在终端里让它继续，或点「换 Agent 重试」。"
+		return "Duomu 出错了：" + displayMsg + "。可以在终端里让它继续，或点「换 Agent 重试」。"
 	}
 	if class == routerErrRegion {
 		if retries > 0 {
-			return fmt.Sprintf("Collie 当前网络出口落在了该引擎不支持的地区（常见为代理节点波动），自动重试 %d 次后仍未恢复；可切换代理后在终端重试，或点「换 Agent 重试」。", retries)
+			return fmt.Sprintf("Duomu 当前网络出口落在了该引擎不支持的地区（常见为代理节点波动），自动重试 %d 次后仍未恢复；可切换代理后在终端重试，或点「换 Agent 重试」。", retries)
 		}
-		return "Collie 当前网络出口落在了该引擎不支持的地区（常见为代理节点波动）；可切换代理后在终端重试，或点「换 Agent 重试」。"
+		return "Duomu 当前网络出口落在了该引擎不支持的地区（常见为代理节点波动）；可切换代理后在终端重试，或点「换 Agent 重试」。"
 	}
 	if class == routerErrPermanent {
 		switch {
 		case routerNotInstalledErrRe.MatchString(rawMsg):
-			return "Collie 当前配置的引擎未安装或不可用，请检查环境或点「换 Agent 重试」。"
+			return "Duomu 当前配置的引擎未安装或不可用，请检查环境或点「换 Agent 重试」。"
 		case routerModelErrRe.MatchString(rawMsg):
-			return "Collie 当前配置的模型不可用，请检查设置或点「换 Agent 重试」。"
+			return "Duomu 当前配置的模型不可用，请检查设置或点「换 Agent 重试」。"
 		case routerContextErrRe.MatchString(rawMsg):
-			return "Collie 当前会话上下文超出模型限制，可以重启会话或点「换 Agent 重试」。"
+			return "Duomu 当前会话上下文超出模型限制，可以重启会话或点「换 Agent 重试」。"
 		case kind == stopHandOff:
-			return "Collie 当前引擎登录态或鉴权失效（" + displayMsg + "），请重新登录后重试，或点「换 Agent 重试」。"
+			return "Duomu 当前引擎登录态或鉴权失效（" + displayMsg + "），请重新登录后重试，或点「换 Agent 重试」。"
 		default:
-			return "Collie 当前请求被模型服务拒绝（" + displayMsg + "），请稍后再试，或点「换 Agent 重试」。"
+			return "Duomu 当前请求被模型服务拒绝（" + displayMsg + "），请稍后再试，或点「换 Agent 重试」。"
 		}
 	}
 	if retries <= 0 {
 		retries = 1
 	}
 	if class == routerErrQuickTransient {
-		return fmt.Sprintf("Collie 连续遇到执行中断，自动重试 %d 次后仍未恢复；可以在终端里让它继续，或点「换 Agent 重试」。", retries)
+		return fmt.Sprintf("Duomu 连续遇到执行中断，自动重试 %d 次后仍未恢复；可以在终端里让它继续，或点「换 Agent 重试」。", retries)
 	}
 	switch {
 	case kind == stopQuota || routerRateErrRe.MatchString(rawMsg):
-		return fmt.Sprintf("Collie 触发了模型频率限制，自动重试 %d 次后仍未恢复；可以稍后再试，或点「换 Agent 重试」。", retries)
+		return fmt.Sprintf("Duomu 触发了模型频率限制，自动重试 %d 次后仍未恢复；可以稍后再试，或点「换 Agent 重试」。", retries)
 	case routerNetworkErrRe.MatchString(rawMsg):
-		return fmt.Sprintf("Collie 连接模型服务超时或网络异常，自动重试 %d 次后仍未恢复；请检查网络或代理后再试，或点「换 Agent 重试」。", retries)
+		return fmt.Sprintf("Duomu 连接模型服务超时或网络异常，自动重试 %d 次后仍未恢复；请检查网络或代理后再试，或点「换 Agent 重试」。", retries)
 	default:
-		return fmt.Sprintf("Collie 遇到模型服务异常（%s），自动重试 %d 次后仍未恢复；可以在终端里让它继续，或点「换 Agent 重试」。", displayMsg, retries)
+		return fmt.Sprintf("Duomu 遇到模型服务异常（%s），自动重试 %d 次后仍未恢复；可以在终端里让它继续，或点「换 Agent 重试」。", displayMsg, retries)
 	}
 }

@@ -16,7 +16,7 @@ import (
 const (
 	taskIndexPath       = "tasks/index.md"
 	routerTaskIndexPath = "memory/" + taskIndexPath
-	taskIndexHeader     = "# Open tasks (generated from Collie's task registry)\n"
+	taskIndexHeader     = "# Open tasks (generated from Duomu's task registry)\n"
 )
 
 func generatedTaskIndex(body []byte) bool {

@@ -456,7 +456,7 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		defer s.sup.mu.Unlock()
 		heldLock = true
 		if s.sup.hasGeneratedTaskIndex(rel) {
-			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
+			writeJSON(w, 400, map[string]any{"error": "任务索引由 Duomu 生成"})
 			return
 		}
 	}
@@ -513,7 +513,7 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		defer s.sup.mu.Unlock()
 		heldLock = true
 		if s.sup.hasGeneratedTaskIndex(rel) {
-			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
+			writeJSON(w, 400, map[string]any{"error": "任务索引由 Duomu 生成"})
 			return
 		}
 	}

@@ -20,7 +20,7 @@ const (
 	recentMessagesMaxBytes = 16 << 10
 )
 
-const recentMessagesHeader = "# Recent conversation between the human and Collie (written by the hub, oldest first)\n"
+const recentMessagesHeader = "# Recent conversation between the human and Duomu (written by the hub, oldest first)\n"
 
 func clipRunesPreserveLines(s string, maxRunes int) string {
 	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
@@ -105,7 +105,7 @@ func formatConversationBullet(e *Entry, includeTopic bool, maxRunes, maxLines in
 	if e == nil {
 		return ""
 	}
-	speaker := "Collie"
+	speaker := "Duomu"
 	if e.Role == "user" {
 		speaker = "Human"
 	}

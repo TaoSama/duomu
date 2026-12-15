@@ -57,7 +57,7 @@ func textArg(args []string, in io.Reader, tty, checkArg bool) (string, error) {
 		return "", errTextRequired
 	}
 	if checkArg && !fromStdin && shellDiagnostic.MatchString(t) {
-		return "", fmt.Errorf("text contains a shell diagnostic, possibly from command substitution before Collie started. Resend the original via <<'EOF' or use --force if the text is intentional")
+		return "", fmt.Errorf("text contains a shell diagnostic, possibly from command substitution before Duomu started. Resend the original via <<'EOF' or use --force if the text is intentional")
 	}
 	return t, nil
 }

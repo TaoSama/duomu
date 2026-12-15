@@ -557,7 +557,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				// absolute path; the worker shell starts in the project directory.
 				home, absErr := filepath.Abs(sp.dir)
 				if absErr != nil {
-					err = fmt.Errorf("resolve Collie home: %w", absErr)
+					err = fmt.Errorf("resolve Duomu home: %w", absErr)
 				} else {
 					env["COLLIE_HOME"] = home
 				}

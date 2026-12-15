@@ -332,7 +332,7 @@ func TestTickResumesWorkerOnce(t *testing.T) {
 			heard += tr.Text
 		}
 	}
-	if !strings.Contains(heard, "finished a turn. (Collie auto-resumed it 1 time(s)") {
+	if !strings.Contains(heard, "finished a turn. (Duomu auto-resumed it 1 time(s)") {
 		t.Errorf("the Router hears: %q", heard)
 	}
 	if w.Resumed != 0 || !w.ResumeAt.IsZero() || w.recovery() != "" {

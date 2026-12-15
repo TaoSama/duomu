@@ -156,7 +156,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			} else {
 				who := target
 				if target == routerName {
-					who = "Collie"
+					who = "Duomu"
 				}
 				text := fmt.Sprintf("没能把消息送进 %s 的终端（%s）：%s", who, strings.Join(ids, " "), failure)
 				if target == routerName && isRouterHandoff(list[0]) {

@@ -64,7 +64,7 @@ func TestLarkReaderReadsOnTheFeishuExtensionsComputer(t *testing.T) {
 	moveTo("node-b") // not connected
 	read(503, "node-b 暂时连不上")
 	sp.s.herdr.attach(&Machine{ID: "node-b", Online: true, client: nodeThroughTunnel(http.NewServeMux())})
-	read(503, "node-b 上的 Collie 版本较旧")
+	read(503, "node-b 上的 Duomu 版本较旧")
 }
 
 func TestNodeRunsOnlyTheReadersLarkCommands(t *testing.T) {

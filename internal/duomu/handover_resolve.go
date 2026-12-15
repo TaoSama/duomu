@@ -43,7 +43,7 @@ func (s *Server) resolvePaneSwitchSource(ctx context.Context, id, explicitMachin
 		// The Router is supervised and has its own memory-handover switch
 		// state machine; a generic pane close would make Super respawn it
 		// while the new agent starts in the same directory.
-		return nil, handoverErr(409, handoverCodeUnsafeSource, "Collie Router 请用主会话的「切换 Agent」入口，它有独立的记忆交接流程")
+		return nil, handoverErr(409, handoverCodeUnsafeSource, "Duomu Router 请用主会话的「切换 Agent」入口，它有独立的记忆交接流程")
 	}
 	rawKind := deref(info.Agent.Agent)
 	kind, ok := kinds[rawKind]
@@ -258,7 +258,7 @@ func (s *Server) findRestoredSessionHolder(ctx context.Context, h *agentSwitchSo
 			continue
 		}
 		if deref(a.Name) == routerName {
-			return nil, handoverErr(http.StatusConflict, handoverCodeUnsafeSource, "当前会话是 Collie Router，请用主会话的「切换 Agent」入口")
+			return nil, handoverErr(http.StatusConflict, handoverCodeUnsafeSource, "当前会话是 Duomu Router，请用主会话的「切换 Agent」入口")
 		}
 		return s.paneHolderSource(a), nil
 	}

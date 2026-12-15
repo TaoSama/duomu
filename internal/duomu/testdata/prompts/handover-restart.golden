@@ -1,4 +1,4 @@
-[collie] Handover. The human requested a fresh session. Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
+[collie] Handover. The human requested a fresh session. Duomu will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
 - instructions.md: append any standing instruction the human gave in this session, in their words; do not merge, reword or delete existing lines.
 - tasks/: one file per piece of open work, saying where it stands and the next step. Move finished ones to tasks/done/.
 - notes/: what you learned that will matter later; keep notes/index.md in step.

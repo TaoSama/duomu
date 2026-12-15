@@ -289,7 +289,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := s.ext.store.updateLarkDocRead(c.ID, req.Notice, nil, true); err != nil {
 			log.Printf("inbox: save document read state: %v", err)
-			docError(w, http.StatusInternalServerError, "飞书已读已确认，Collie 未能保存已读状态", "")
+			docError(w, http.StatusInternalServerError, "飞书已读已确认，Duomu 未能保存已读状态", "")
 			return
 		}
 	}
@@ -409,7 +409,7 @@ func (s *Server) sendLarkDocHandoff(w http.ResponseWriter, c InboxConv, req extp
 	s.sup.mu.Lock()
 	bin := s.sup.promptBin(s.sup.routerOnLocked())
 	s.sup.mu.Unlock()
-	note := "只在 Collie 内处理；任何飞书回复都须由用户审阅后通过文档评论界面发送。"
+	note := "只在 Duomu 内处理；任何飞书回复都须由用户审阅后通过文档评论界面发送。"
 	if req.Comment != "" {
 		href := inboxLinkPrefix + larkxID + "/" + url.QueryEscape(c.Chat) + "/" + req.Comment
 		note += "\n如需返回评论回复草稿，在主对话用 " + shellQuote(bin) + " reply --inbox " + shellQuote(href) + " --draft '<草稿正文>' 附上草稿。"

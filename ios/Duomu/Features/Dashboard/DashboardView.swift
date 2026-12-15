@@ -148,7 +148,7 @@ struct DashboardView: View {
                     pendingConfirmation = nil
                     Task {
                         if chosen.delegated {
-                            _ = await appState.delegateDecisionToCollie(id: chosen.decisionId)
+                            _ = await appState.delegateDecisionToDuomu(id: chosen.decisionId)
                         } else {
                             _ = await appState.chooseDecision(id: chosen.decisionId, option: chosen.option)
                         }
@@ -161,7 +161,7 @@ struct DashboardView: View {
         } message: {
             if let selection = pendingConfirmation {
                 if selection.delegated {
-                    Text(String(format: String(localized: "decision.confirm.delegate_msg", defaultValue: "将「%@」交给 Collie 处理。"), selection.headline))
+                    Text(String(format: String(localized: "decision.confirm.delegate_msg", defaultValue: "将「%@」交给 Duomu 处理。"), selection.headline))
                 } else {
                     Text(String(format: String(localized: "decision.confirm.choice_msg", defaultValue: "为「%@」提交方案：%@"), selection.headline, selection.option))
                 }

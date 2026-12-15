@@ -270,7 +270,7 @@ func TestDraftRouterYieldsAndResumesOriginalChat(t *testing.T) {
 	origin := ingestDraftTestRequest(t, sp, "chat", mainThread, entry.ID)
 	query := installDraftRouter(t, sp, fake, origin)
 	d := decodeDraftAction(t, callDraftAction(t, sp, query, `{"action":"draft_message","args":{"chat":"chat"}}`, 750*time.Millisecond))
-	if d.Status != "pending" || d.WaitFor != "event" || d.Via != "Collie" {
+	if d.Status != "pending" || d.WaitFor != "event" || d.Via != "Duomu" {
 		t.Fatalf("want deferred Router draft, got %+v", d)
 	}
 	internal, ok := h.getDraft(d.ID)
