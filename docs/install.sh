@@ -163,11 +163,11 @@ $args
     mkdir -p "$(dirname "$plist")"
     printf '%s\n' "$unit" > "$plist"
     launchctl bootout "gui/$(id -u)/com.collie.$name" 2>/dev/null || true
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$plist"
     if [ -f "$old_plist" ]; then
       mv -f "$old_plist" "$old_plist.migrated"
     fi
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$plist"
     step "已作为后台服务运行（launchd: ${label}）"
     say "    日志：tail -f $log"
   else
@@ -224,7 +224,9 @@ WantedBy=default.target"
         [ -f "$conf" ] || continue
         base=$(basename "$conf")
         [ "$base" = "99-duomu-migrate.conf" ] && continue
-        [ -e "$new_dropin/$base" ] || cp -p "$conf" "$new_dropin/$base"
+        if [ ! -e "$new_dropin/$base" ]; then
+          sed -e '/^[[:space:]]*Environment=/s/\([^A-Za-z0-9_]\)COLLIE_\([A-Z0-9_][A-Z0-9_]*=\)/\1DUOMU_\2/g' "$conf" > "$new_dropin/$base"
+        fi
       done
     fi
     # Migrate legacy collie-<name>.service safely (force KillMode=process before
@@ -233,6 +235,12 @@ WantedBy=default.target"
       mkdir -p "$old_dropin"
       printf '[Service]\nKillMode=process\n' > "$old_dropin/99-duomu-migrate.conf"
       systemctl --user daemon-reload
+      if [ "$(systemctl --user show "collie-$name" -p KillMode --value 2>/dev/null || true)" != "process" ]; then
+        rm -f "$old_dropin/99-duomu-migrate.conf"
+        rmdir "$old_dropin" 2>/dev/null || true
+        systemctl --user daemon-reload 2>/dev/null || true
+        die "无法确认旧服务 collie-$name 已生效 KillMode=process，已中止以免影响运行中的进程"
+      fi
       systemctl --user disable --now "collie-$name" 2>/dev/null || true
       systemctl --user reset-failed "collie-$name" 2>/dev/null || true
       rm -f "$old_dropin/99-duomu-migrate.conf"

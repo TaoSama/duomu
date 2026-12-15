@@ -194,14 +194,19 @@ func TestLinuxInstallerMigratesLegacyCollieServiceAndDropIns(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(unitDir, "collie-node.service"), []byte("[Service]\nExecStart=/old/collie node\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	wantProxy := "[Service]\nEnvironment=\"HTTPS_PROXY=http://proxy.example:8118\"\n"
-	if err := os.WriteFile(filepath.Join(oldDropIn, "proxy.conf"), []byte(wantProxy), 0o644); err != nil {
+	rawProxy := "[Service]\n# comment COLLIE_KEEP=1\nEnvironment=\"HTTPS_PROXY=http://proxy.example:8118\" \"COLLIE_UI=127.0.0.1:17788\"\n"
+	wantProxy := "[Service]\n# comment COLLIE_KEEP=1\nEnvironment=\"HTTPS_PROXY=http://proxy.example:8118\" \"DUOMU_UI=127.0.0.1:17788\"\n"
+	if err := os.WriteFile(filepath.Join(oldDropIn, "proxy.conf"), []byte(rawProxy), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	binary := writeHerdrTestCommand(t, home, "duomu-build", "printf 'duomu test\\n'\n")
 	writeHerdrTestCommand(t, bin, "loginctl", "printf 'Linger=yes\\n'\n")
 	writeHerdrTestCommand(t, bin, "systemctl", `
 printf '%s\n' "$*" >> "$HOME/systemctl.log"
+if [ "$2" = show ] && [ "$3" = collie-node ]; then
+	grep -qx 'KillMode=process' "$XDG_CONFIG_HOME/systemd/user/collie-node.service.d/99-duomu-migrate.conf"
+	printf 'process\n'
+fi
 if [ "$2" = disable ] && [ "$3" = --now ] && [ "$4" = collie-node ]; then
 	grep -qx 'KillMode=process' "$XDG_CONFIG_HOME/systemd/user/collie-node.service.d/99-duomu-migrate.conf"
 fi
@@ -221,8 +226,8 @@ fi
 		t.Fatal(err)
 	}
 	logStr := string(calls)
-	if !strings.Contains(logStr, "--user daemon-reload\n--user disable --now collie-node\n") {
-		t.Fatalf("installer did not reload KillMode before disabling legacy collie-node:\n%s", logStr)
+	if !strings.Contains(logStr, "--user daemon-reload\n--user show collie-node -p KillMode --value\n--user disable --now collie-node\n") {
+		t.Fatalf("installer did not verify KillMode before disabling legacy collie-node:\n%s", logStr)
 	}
 	if !strings.Contains(logStr, "--user enable --now duomu-node\n") {
 		t.Fatalf("installer did not enable duomu-node:\n%s", logStr)
