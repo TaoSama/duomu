@@ -147,12 +147,15 @@ func TestKBAlignB4IngestPersonBidirectionalLinksAndModelFreeSummary(t *testing.T
 		t.Fatalf("bob meta = (%s, %d, %q), want (P1, 70, 负责数据迁移脚本)", bobMeta.Importance, bobMeta.Relevance, bobMeta.Note)
 	}
 
-	// Verify model-free Alice summary.md assembly.
-	aliceSumRaw, err := sp.kb.store.readText(alice.Path)
+	// Verify model-free Alice summary.md assembly at summaryPathFor(alice).
+	aliceSumRaw, err := sp.kb.store.readText(summaryPathFor(&alice))
 	if err != nil {
 		t.Fatalf("read alice summary: %v", err)
 	}
 	aliceSum := string(aliceSumRaw)
+	if strings.Contains(aliceSum, "projects/") || strings.Contains(aliceSum, "chats/") {
+		t.Fatalf("person summary must not leak internal paths:\n%s", aliceSum)
+	}
 	for _, want := range []string{
 		"# Alice",
 		"主导发布核对",

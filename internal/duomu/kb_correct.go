@@ -59,6 +59,95 @@ func (c *kbCorrect) links(fromID string, state string) ([]map[string]string, err
 	return out, rows.Err()
 }
 
+// kbLinkView is one relationship row enriched with the linked entity's true
+// kind, title and summary metadata so the UI never has to guess from a partial
+// list cache.
+type kbLinkView struct {
+	From          string `json:"from"`
+	To            string `json:"to"`
+	TargetID      string `json:"target_id"`
+	Direction     string `json:"direction"`
+	Relation      string `json:"relation"`
+	State         string `json:"state"`
+	Holder        string `json:"holder"`
+	Evidence      string `json:"evidence,omitempty"`
+	Kind          string `json:"kind"`
+	Title         string `json:"title"`
+	OneLine       string `json:"one_line,omitempty"`
+	ProjectStatus string `json:"project_status,omitempty"`
+	Importance    string `json:"importance,omitempty"`
+	Source        string `json:"source,omitempty"`
+	ChatKind      string `json:"chat_kind,omitempty"`
+}
+
+// detailedLinks returns both outgoing and incoming links for objectID, joined
+// with the linked object's true kind, title and metadata, excluding trashed or
+// expired targets. Bidirectional pairs pointing to the same target with the
+// same state collapse to one entry preferring the outgoing edge.
+func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
+	const q = `SELECT l.from_id, l.to_id, 'out' AS dir, l.relation, l.state, l.holder, l.evidence,
+			o.object_id AS target_id, o.kind, o.title, o.path,
+			COALESCE(m.one_line,''), COALESCE(m.project_status,''), COALESCE(m.importance,''),
+			o.updated_at AS updated_at
+		FROM kb_links l
+		JOIN kb_objects o ON o.object_id = l.to_id
+		LEFT JOIN kb_entity_meta m ON m.object_id = o.object_id
+		WHERE l.from_id = ? AND o.status <> 'trashed' AND (o.expire_at = 0 OR o.expire_at > unixepoch())
+		UNION ALL
+		SELECT l.from_id, l.to_id, 'in' AS dir, l.relation, l.state, l.holder, l.evidence,
+			o.object_id AS target_id, o.kind, o.title, o.path,
+			COALESCE(m.one_line,''), COALESCE(m.project_status,''), COALESCE(m.importance,''),
+			o.updated_at AS updated_at
+		FROM kb_links l
+		JOIN kb_objects o ON o.object_id = l.from_id
+		LEFT JOIN kb_entity_meta m ON m.object_id = o.object_id
+		WHERE l.to_id = ? AND o.status <> 'trashed' AND (o.expire_at = 0 OR o.expire_at > unixepoch())
+		ORDER BY dir DESC, updated_at DESC, target_id ASC`
+	rows, err := c.db.Query(q, objectID, objectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type dedupKey struct{ target, state string }
+	seen := map[dedupKey]bool{}
+	out := []kbLinkView{}
+	var chatIdx []int
+	var chatIDs []any
+	for rows.Next() {
+		var lv kbLinkView
+		var path string
+		var updatedAt int64
+		if err := rows.Scan(&lv.From, &lv.To, &lv.Direction, &lv.Relation, &lv.State, &lv.Holder, &lv.Evidence,
+			&lv.TargetID, &lv.Kind, &lv.Title, &path, &lv.OneLine, &lv.ProjectStatus, &lv.Importance, &updatedAt); err != nil {
+			return nil, err
+		}
+		k := dedupKey{lv.TargetID, lv.State}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		lv.Source = kbInferSourceFromPath(path)
+		if lv.Kind == kbKindChat {
+			chatIdx = append(chatIdx, len(out))
+			chatIDs = append(chatIDs, lv.TargetID)
+		}
+		out = append(out, lv)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(chatIDs) > 0 {
+		if kinds, err := kbLookupChatKinds(c.db, chatIDs); err == nil {
+			for _, idx := range chatIdx {
+				if ck := kinds[out[idx].TargetID]; ck != "" {
+					out[idx].ChatKind = ck
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 // setParent assigns the project tree parent while rejecting cycles.
 func (c *kbCorrect) setParent(objectID, parentID string) error {
 	if objectID == parentID {

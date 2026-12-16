@@ -31,7 +31,11 @@ duomuApp.register(function* (shared) {
 
   const state = {
     entries: [],
+    entriesTotal: 0,
+    entriesHasMore: false,
+    entriesLoadingMore: false,
     entriesLoaded: false,
+    counts: null,
     detail: new Map(),
     selectedId: "",
     // Set by cross-surface jumps (map → library): the id must survive even
@@ -57,11 +61,16 @@ duomuApp.register(function* (shared) {
       return (0, shared.api)(path, { body });
     },
     overview() { return this.get("/api/kb/overview"); },
-    entries(kind) {
-      const q = kind && kind !== "all" ? "?kind=" + encodeURIComponent(kind) : "";
-      return this.get("/api/kb/entries" + q);
+    entries(kind, { offset = 0, limit = 40 } = {}) {
+      const params = new URLSearchParams();
+      if (kind && kind !== "all") params.set("kind", kind);
+      if (offset > 0) params.set("offset", String(offset));
+      if (limit && limit !== 40) params.set("limit", String(limit));
+      const qs = params.toString();
+      return this.get("/api/kb/entries" + (qs ? "?" + qs : ""));
     },
     detail(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id)); },
+    timeline(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/timeline"); },
     material(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/material"); },
     sources(id) { return this.get("/api/kb/entries/" + encodeURIComponent(id) + "/sources"); },
     recoverSources(id, after = "") { return this.post("/api/kb/entries/" + encodeURIComponent(id) + "/sources/recover", { after }); },
@@ -204,6 +213,53 @@ duomuApp.register(function* (shared) {
     if (diff < 86400 * 7) return Math.round(diff / 86400) + " d";
     const d = new Date(unixSec * 1000);
     return (d.getMonth() + 1) + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
+  function toISO(ts) {
+    if (!ts) return "";
+    if (typeof ts === "string") return Date.parse(ts) > 0 ? ts : "";
+    const ms = ts > 1e12 ? ts : ts * 1000;
+    return ms > 0 ? new Date(ms).toISOString() : "";
+  }
+
+  // Reuse inbox's shortTime/fullTime helpers so timestamps match the rest of the app.
+  function formatTime(ts) {
+    const iso = toISO(ts);
+    if (!iso) return "";
+    if (globalThis.duomuExt?.shortTime) return globalThis.duomuExt.shortTime(iso);
+    return kbAgo(typeof ts === "number" ? ts : Date.parse(iso) / 1000);
+  }
+
+  function formatFullTime(ts) {
+    const iso = toISO(ts);
+    if (!iso) return "";
+    return shared.fullTime ? shared.fullTime(iso) : iso;
+  }
+
+  function projectStatusMeta(st) {
+    switch (st) {
+      case "active": return { text: tt("kb.statusActive", "进行中"), pill: "info", badge: "info" };
+      case "paused": return { text: tt("kb.statusPaused", "已暂停"), pill: "attn", badge: "p1" };
+      case "done": return { text: tt("kb.statusDone", "已完成"), pill: "ok", badge: "ok" };
+      default: return null;
+    }
+  }
+
+  function importanceTone(imp) {
+    switch (imp) {
+      case "P0": return { tile: "t-p0", badge: "p0" };
+      case "P1": return { tile: "t-p1", badge: "p1" };
+      case "P2": return { tile: "t-p2", badge: "" };
+      default: return { tile: "", badge: "" };
+    }
+  }
+
+  function firstAvatarChar(title) {
+    const s = String(title || "").trim();
+    for (const ch of Array.from(s)) {
+      if (/[\p{L}\p{N}]/u.test(ch)) return ch.toUpperCase();
+    }
+    return Array.from(s)[0] || "?";
   }
 
   let markdownRenderer = null;
@@ -484,6 +540,7 @@ duomuApp.register(function* (shared) {
 
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
+    formatTime, formatFullTime, projectStatusMeta, importanceTone, firstAvatarChar,
     renderMarkdown, openSheet, closeSheet, api, state, kbStatus, statusMeta, beginRender, invalidateRender, hashWantsMap,
     sourceLabel, isBareProtocolTitle, entryDisplayTitle, searchHitDisplay,
   };

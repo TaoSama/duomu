@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -105,6 +107,305 @@ func kbIsFeishuItemSource(source string) bool {
 	return source == "ext:larkx" || strings.HasPrefix(source, "ext:lark")
 }
 
+var kbGenericFeishuTitles = map[string]bool{
+	"知识库": true, "飞书文档": true, "飞书表格": true, "电子表格": true,
+	"多维表格": true, "飞书妙记": true, "飞书云文档": true, "云文档": true,
+	"在线文档": true, "文档": true, "表格": true, "表格文档": true,
+	"妙记": true, "思维笔记": true, "幻灯片": true, "演示文稿": true,
+	"画板": true, "云文件": true, "飞书页面": true, "未命名文档": true,
+	"未知文档": true, "wiki": true, "docx": true, "doc": true,
+	"docs": true, "sheet": true, "sheets": true, "bitable": true,
+	"base": true, "minutes": true, "slides": true, "mindnote": true,
+	"mindnotes": true, "board": true, "file": true, "pages": true,
+	"lark docs": true, "feishu docs": true, "lark": true, "feishu": true,
+}
+
+// kbIsGenericFeishuTitle reports whether title is a placeholder/type label
+// (such as "知识库" or "飞书文档 <token>") rather than a real document title.
+func kbIsGenericFeishuTitle(title string) bool {
+	s := strings.TrimSpace(kbOneLine(title))
+	if s == "" {
+		return true
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		return true
+	}
+	if kbGenericFeishuTitles[low] {
+		return true
+	}
+	for _, spec := range kbFeishuItemKinds {
+		if rest, ok := strings.CutPrefix(s, spec.label+" "); ok && larkObjectToken.MatchString(strings.TrimSpace(rest)) {
+			return true
+		}
+	}
+	return false
+}
+
+// kbParseFeishuDocRef extracts the Drive/Wiki type and token from a canonical
+// Feishu/Lark document URL for title lookup.
+func kbParseFeishuDocRef(rawURL string) (docType, token string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Host == "" || !larkHostAllowed(strings.ToLower(u.Hostname())) {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.EscapedPath(), "/"), "/")
+	if len(parts) >= 3 && strings.EqualFold(parts[0], "space") {
+		parts = parts[1:]
+	}
+	if len(parts) < 2 || !larkObjectToken.MatchString(parts[1]) {
+		return "", "", false
+	}
+	seg := strings.ToLower(parts[0])
+	switch seg {
+	case "wiki":
+		return "wiki", parts[1], true
+	case "docx":
+		return "docx", parts[1], true
+	case "doc", "docs":
+		return "doc", parts[1], true
+	case "sheet", "sheets":
+		return "sheet", parts[1], true
+	case "base", "bitable":
+		return "bitable", parts[1], true
+	case "mindnote", "mindnotes":
+		return "mindnote", parts[1], true
+	case "slides":
+		return "slides", parts[1], true
+	case "file":
+		return "file", parts[1], true
+	default:
+		return "", "", false
+	}
+}
+
+// kbResolveFeishuDocTitle queries lark-cli as the user to fetch the concrete
+// title of a Feishu wiki or Drive document.
+func kbResolveFeishuDocTitle(ctx context.Context, cliBin, rawURL string) (string, error) {
+	docType, token, ok := kbParseFeishuDocRef(rawURL)
+	if !ok {
+		return "", nil
+	}
+	if cliBin == "" {
+		var err error
+		cliBin, err = exec.LookPath("lark-cli")
+		if err != nil {
+			return "", nil
+		}
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	var args []string
+	if docType == "wiki" {
+		args = []string{"wiki", "+node-get", "--node-token", token, "--as", "user", "--format", "json"}
+	} else {
+		payload, _ := json.Marshal(map[string]any{
+			"request_docs": []map[string]string{{"doc_token": token, "doc_type": docType}},
+			"with_url":     false,
+		})
+		args = []string{"api", "POST", "/open-apis/drive/v1/metas/batch_query", "--data", string(payload), "--as", "user", "--format", "json"}
+	}
+	out, err := exec.CommandContext(callCtx, cliBin, args...).Output()
+	if err != nil {
+		return "", err
+	}
+	return kbParseLarkDocTitleJSON(docType, out), nil
+}
+
+// kbBuildFeishuTitleArgs constructs the allowlisted lark-cli arguments to read
+// a Feishu wiki node or Drive document title.
+func kbBuildFeishuTitleArgs(rawURL string) (docType string, args []string, ok bool) {
+	docType, token, ok := kbParseFeishuDocRef(rawURL)
+	if !ok {
+		return "", nil, false
+	}
+	if docType == "wiki" {
+		return docType, []string{"wiki", "+node-get", "--node-token", token, "--as", "user", "--format", "json"}, true
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"request_docs": []map[string]string{{"doc_token": token, "doc_type": docType}},
+		"with_url":     false,
+	})
+	return docType, []string{"api", "POST", "/open-apis/drive/v1/metas/batch_query", "--data", string(payload), "--as", "user", "--format", "json"}, true
+}
+
+func (s *Server) resolveKBFeishuDocTitle(ctx context.Context, rawURL string) (string, error) {
+	if s == nil || (s.ext == nil && s.larkArtifactRun == nil) {
+		return "", nil
+	}
+	docType, args, ok := kbBuildFeishuTitleArgs(rawURL)
+	if !ok {
+		return "", nil
+	}
+	out, err := s.runLarkArtifactCommand(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	return kbParseLarkDocTitleJSON(docType, out), nil
+}
+
+// resolveItemTitleIfGeneric fetches a concrete title for one doc item when its
+// stored title is still generic or a bare token fallback.
+func (in *kbIngest) resolveItemTitleIfGeneric(ctx context.Context, objectID string) bool {
+	if in == nil || in.engine == nil || in.engine.resolveDocTitle == nil || objectID == "" {
+		return false
+	}
+	var title, itemKind, canonURL string
+	err := in.engine.db.QueryRow(`SELECT o.title, i.item_kind, i.canonical_url
+		FROM kb_objects o JOIN kb_items i ON i.object_id=o.object_id
+		WHERE o.object_id=? AND o.status<>'trashed'`, objectID).Scan(&title, &itemKind, &canonURL)
+	if err != nil || !kbIsGenericFeishuTitle(title) {
+		return false
+	}
+	resolved, err := in.engine.resolveDocTitle(ctx, canonURL)
+	if err != nil || resolved == "" || kbIsGenericFeishuTitle(resolved) {
+		return false
+	}
+	now := in.engine.clock().Unix()
+	contentHash := kbHash(itemKind, canonURL, resolved)
+	tx, err := in.engine.db.Begin()
+	if err != nil {
+		return false
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE kb_objects SET title=?, updated_at=? WHERE object_id=?`, resolved, now, objectID); err != nil {
+		return false
+	}
+	if _, err := tx.Exec(`UPDATE kb_items SET content_hash=?,
+		tagged_at=CASE WHEN tagged_at>0 THEN 0 ELSE tagged_at END,
+		tag_attempts=CASE WHEN tagged_at>0 THEN 0 ELSE tag_attempts END,
+		next_tag_at=CASE WHEN tagged_at>0 THEN 0 ELSE next_tag_at END
+		WHERE object_id=?`, contentHash, objectID); err != nil {
+		return false
+	}
+	if err := tx.Commit(); err != nil {
+		return false
+	}
+	return true
+}
+
+// resolveGenericItemTitles upgrades all visible doc items that still carry
+// generic placeholder titles using bounded concurrency (at most 4 workers).
+func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency int) (int, error) {
+	if in == nil || in.engine == nil || in.engine.resolveDocTitle == nil {
+		return 0, nil
+	}
+	if concurrency <= 0 {
+		concurrency = 3
+	}
+	if concurrency > 4 {
+		concurrency = 4
+	}
+	rows, err := in.engine.db.Query(`SELECT o.object_id, o.title, i.canonical_url
+		FROM kb_objects o JOIN kb_items i ON i.object_id=o.object_id
+		WHERE o.kind=? AND o.status IN ('active','fading')`, kbKindDoc)
+	if err != nil {
+		return 0, err
+	}
+	type todo struct{ id, url string }
+	var todos []todo
+	for rows.Next() {
+		var id, title, u string
+		if err := rows.Scan(&id, &title, &u); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if kbIsGenericFeishuTitle(title) {
+			todos = append(todos, todo{id: id, url: u})
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(todos) == 0 {
+		return 0, err
+	}
+	type result struct {
+		id    string
+		title string
+	}
+	jobs := make(chan todo, len(todos))
+	for _, t := range todos {
+		jobs <- t
+	}
+	close(jobs)
+	resCh := make(chan result, len(todos))
+	var wg sync.WaitGroup
+	for range min(concurrency, len(todos)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				title, err := in.engine.resolveDocTitle(ctx, t.url)
+				if err == nil && title != "" && !kbIsGenericFeishuTitle(title) {
+					resCh <- result{id: t.id, title: title}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(resCh)
+	resolved := 0
+	now := in.engine.clock().Unix()
+	for r := range resCh {
+		var itemKind, canonURL string
+		if err := in.engine.db.QueryRow(`SELECT item_kind, canonical_url FROM kb_items WHERE object_id=?`, r.id).Scan(&itemKind, &canonURL); err != nil {
+			continue
+		}
+		contentHash := kbHash(itemKind, canonURL, r.title)
+		if _, err := in.engine.db.Exec(`UPDATE kb_objects SET title=?, updated_at=? WHERE object_id=?`, r.title, now, r.id); err != nil {
+			continue
+		}
+		_, _ = in.engine.db.Exec(`UPDATE kb_items SET content_hash=?,
+			tagged_at=CASE WHEN tagged_at>0 THEN 0 ELSE tagged_at END
+			WHERE object_id=?`, contentHash, r.id)
+		_ = in.writeItemSummary(r.id)
+		resolved++
+	}
+	return resolved, nil
+}
+
+func kbParseLarkDocTitleJSON(docType string, raw []byte) string {
+	var env struct {
+		Data struct {
+			Node struct {
+				Title string `json:"title"`
+			} `json:"node"`
+			Metas []struct {
+				Title string `json:"title"`
+			} `json:"metas"`
+		} `json:"data"`
+		Node struct {
+			Title string `json:"title"`
+		} `json:"node"`
+		Metas []struct {
+			Title string `json:"title"`
+		} `json:"metas"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return ""
+	}
+	var title string
+	if docType == "wiki" {
+		title = strings.TrimSpace(env.Data.Node.Title)
+		if title == "" {
+			title = strings.TrimSpace(env.Node.Title)
+		}
+	} else {
+		if len(env.Data.Metas) > 0 {
+			title = strings.TrimSpace(env.Data.Metas[0].Title)
+		} else if len(env.Metas) > 0 {
+			title = strings.TrimSpace(env.Metas[0].Title)
+		}
+	}
+	title = kbOneLine(title)
+	if kbIsGenericFeishuTitle(title) {
+		return ""
+	}
+	return clip(title, 120)
+}
+
 func kbExtractFeishuItems(ev kbEvent) []kbExtractedItem {
 	if ev.IsDoc || !kbIsFeishuItemSource(ev.Source) {
 		return nil
@@ -117,8 +418,8 @@ func kbExtractFeishuItems(ev kbEvent) []kbExtractedItem {
 			return
 		}
 		title = kbOneLine(title)
-		// Drop generic/URL-echo titles so a real title from another node wins.
-		if strings.HasPrefix(strings.ToLower(title), "http://") || strings.HasPrefix(strings.ToLower(title), "https://") {
+		// Drop generic/placeholder/URL-echo titles so a real title wins.
+		if kbIsGenericFeishuTitle(title) {
 			title = ""
 		}
 		if existing, exists := byURL[canon]; exists {
@@ -247,7 +548,7 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 			continue
 		}
 		bestTitle := it.Title
-		if exists && existingTitle != "" && existingTitle != it.FallbackTitle && it.Title == it.FallbackTitle {
+		if exists && existingTitle != "" && !kbIsGenericFeishuTitle(existingTitle) && kbIsGenericFeishuTitle(it.Title) {
 			bestTitle = existingTitle
 		}
 		// Hash only the canonical identity and persisted title so mentioning the
@@ -407,7 +708,7 @@ func (in *kbIngest) writeItemSummary(objectID string) error {
 	if len(projects) > 0 {
 		b.WriteString("## 关联项目\n")
 		for _, pr := range projects {
-			fmt.Fprintf(&b, "- %s（projects/%s）\n", pr.title, kbSafeID(pr.id))
+			fmt.Fprintf(&b, "- %s\n", pr.title)
 		}
 		b.WriteString("\n")
 	}

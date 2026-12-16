@@ -13,20 +13,80 @@ duomuApp.register(function* (shared) {
   const h = () => shared.kbHelpers;
   let searchTimer = null;
   let delegated = false;
+  let filterRail = null;
+
+  function extOf(source) {
+    return source?.startsWith("ext:") ? source.slice(4) : "";
+  }
 
   function tileHTML(e, sizeCls = "") {
-    const meta = h().KIND_META[e.kind] || h().KIND_META.doc;
-    const ch = e.kind === "person" || e.kind === "chat" ? Array.from((e.title || "").trim())[0] || "" : "";
-    return `<span class="kb-tile ${sizeCls}" aria-hidden="true">${ch ? esc(ch) : ico(meta.icon)}</span>`;
+    const kind = e?.kind || "doc";
+    const size = sizeCls ? " " + sizeCls : "";
+    if (kind === "project") {
+      const tone = h().importanceTone(e.importance).tile || "t-p2";
+      return `<span class="kb-tile ${tone}${size}" aria-hidden="true">${ico("folder")}</span>`;
+    }
+    if (kind === "topic") {
+      return `<span class="kb-tile t-topic${size}" aria-hidden="true">${ico("lightbulb")}</span>`;
+    }
+    const ext = extOf(e.source);
+    const channel = e.source ? h().sourceLabel(e.source) : "";
+    const logo = ext && globalThis.duomuExt?.logo ? globalThis.duomuExt.logo(ext) : "";
+    if (kind === "chat") {
+      const chatKind = e.chat_kind || "group";
+      if (globalThis.duomuExt?.avatar) {
+        return `<span class="kb-ava-wrap${size}${chatKind === "group" ? " kb-ava-grp" : ""}" aria-hidden="true">${globalThis.duomuExt.avatar({ ext, kind: chatKind, name: e.title || "" }, channel)}</span>`;
+      }
+      return `<span class="inbox-ava kb-ava${size}${chatKind === "group" ? " kb-ava-grp" : ""}" aria-hidden="true">${ico(chatKind === "dm" ? "user" : "users")}${logo}</span>`;
+    }
+    if (kind === "doc") {
+      return `<span class="inbox-ava sq kb-ava kb-ava-doc${size}" aria-hidden="true">${ico("file-text")}${logo}</span>`;
+    }
+    if (kind === "person") {
+      return `<span class="inbox-ava kb-ava${size}" aria-hidden="true">${esc(h().firstAvatarChar(e.title))}${logo}</span>`;
+    }
+    const meta = h().KIND_META[kind] || h().KIND_META.doc;
+    return `<span class="kb-tile${size}" aria-hidden="true">${ico(meta.icon)}</span>`;
+  }
+
+  function entrySummaryLine(e) {
+    const t = h().tt;
+    if (e.one_line) return e.one_line;
+    if (e.note) return e.note;
+    if (e.kind === "person") {
+      const p = Number(e.project_count) || 0;
+      const c = Number(e.chat_count) || 0;
+      if (p && c) return t("kb.personStats", "{p} 个项目 · {c} 个会话", { p, c });
+      if (p) return t("kb.personStatsProjects", "{p} 个项目", { p });
+      if (c) return t("kb.personStatsChats", "{c} 个会话", { c });
+    }
+    if (e.kind === "topic" && Number(e.point_count) > 0) {
+      return t("kb.pointCount", "{n} 条知识点", { n: e.point_count });
+    }
+    if (e.kind === "doc" && e.where_name) return e.where_name;
+    return "";
   }
 
   function entryBadges(e, showKind) {
     const t = h().tt;
     const parts = [];
     if (showKind) parts.push(`<span class="kb-badge">${esc(h().kindLabel(e.kind))}</span>`);
+    if (e.kind === "project" && e.project_status) {
+      const sm = h().projectStatusMeta(e.project_status);
+      if (sm) parts.push(`<span class="kb-badge ${sm.badge}">${esc(sm.text)}</span>`);
+    }
+    if (e.importance === "P0" || e.importance === "P1") {
+      const imp = h().importanceTone(e.importance);
+      parts.push(`<span class="kb-badge ${imp.badge}">${esc(e.importance)}</span>`);
+    }
     if (e.pinned) parts.push(`<span class="kb-badge">${esc(t("kb.pinnedFlag", "重点"))}</span>`);
-    if (e.private || h().isRawKind(e.kind)) parts.push(`<span class="kb-badge">${esc(t("kb.privateOnly", "仅自己"))}</span>`);
+    if (!e.private && !h().isRawKind(e.kind)) {
+      parts.push(`<span class="kb-badge ok">${esc(t("kb.publicFlag", "已公开"))}</span>`);
+    }
     if (e.status === "fading") parts.push(`<span class="kb-badge">${esc(t("kb.staleFlag", "久未用"))}</span>`);
+    for (const tag of (e.tags || []).slice(0, 2)) {
+      parts.push(`<span class="meta-tag">#${esc(tag)}</span>`);
+    }
     return parts.join("");
   }
 
@@ -37,13 +97,23 @@ duomuApp.register(function* (shared) {
   // Background mutations (visibility/restore) must keep the open archive
   // selected even when it sits outside the current kind filter or entry
   // window; only an explicit filter switch or a delete lets the selection move.
-  async function refreshEntries({ preserveSelection = false, isCurrent } = {}) {
+  async function refreshEntries({ preserveSelection = false, append = false, isCurrent } = {}) {
     const st = h().state;
-    const data = await h().api.entries(st.kindFilter);
+    const offset = append ? st.entries.length : 0;
+    const data = await h().api.entries(st.kindFilter, { offset, limit: 40 });
     if (isCurrent && !isCurrent()) return st.entries;
-    st.entries = data.entries || [];
+    if (data.counts) st.counts = data.counts;
+    const rows = data.entries || [];
+    if (append) {
+      const seen = new Set(st.entries.map((e) => e.object_id));
+      for (const r of rows) if (!seen.has(r.object_id)) st.entries.push(r);
+    } else {
+      st.entries = rows;
+    }
+    st.entriesTotal = typeof data.total === "number" ? data.total : st.entries.length;
+    st.entriesHasMore = Boolean(data.has_more);
     st.entriesLoaded = true;
-    if (!preserveSelection && !st.entries.some((e) => e.object_id === st.selectedId)) {
+    if (!append && !preserveSelection && !st.entries.some((e) => e.object_id === st.selectedId)) {
       st.selectedId = st.entries[0]?.object_id || "";
     }
     return st.entries;
@@ -53,6 +123,7 @@ duomuApp.register(function* (shared) {
   // hidden id leaves the result rows, otherwise redraw the grouped list.
   async function refreshListAfterMutation() {
     const st = h().state;
+    renderTop();
     if (st.query.trim()) {
       st.search.seq++;
       await runSearch(st.search.seq);
@@ -62,28 +133,36 @@ duomuApp.register(function* (shared) {
   }
 
   function renderEntryRow(e, selected) {
+    const sum = entrySummaryLine(e);
+    const badges = entryBadges(e, h().state.kindFilter === "all");
+    const shortT = h().formatTime(e.updated_at);
+    const fullT = h().formatFullTime(e.updated_at);
     return `<button type="button" class="kb-entry ${selected ? "sel" : ""}" data-kb-open="${esc(e.object_id)}">
       ${tileHTML(e)}
       <span class="kb-entry-body">
         <span class="kb-entry-top">
           <span class="kb-entry-title">${esc(h().entryDisplayTitle(e))}</span>
-          <span class="kb-entry-time">${esc(h().kbAgo(e.updated_at))}</span>
+          ${shortT ? `<time class="kb-entry-time"${fullT ? ` title="${esc(fullT)}"` : ""}>${esc(shortT)}</time>` : ""}
         </span>
-        <span class="kb-entry-meta">${entryBadges(e, h().state.kindFilter === "all")}</span>
+        ${sum ? `<span class="kb-entry-sum">${esc(sum)}</span>` : ""}
+        ${badges ? `<span class="kb-entry-meta">${badges}</span>` : ""}
       </span>
     </button>`;
   }
 
   function renderGroups(entries, selectedID) {
     const t = h().tt;
+    const st = h().state;
     const { pinned, active, fading } = h().groupEntries(entries);
     const sections = [];
+    const total = Math.max(st.entriesTotal || 0, entries.length);
     if (pinned.length) {
       sections.push(`<div class="kb-sec"><div class="kb-sec-head"><span>${esc(t("kb.groupPinned", "重点"))}</span><span>${pinned.length}</span></div>
         <div class="kb-sec-card">${pinned.map((e) => renderEntryRow(e, e.object_id === selectedID)).join("")}</div></div>`);
     }
     if (active.length) {
-      sections.push(`<div class="kb-sec"><div class="kb-sec-head"><span>${esc(pinned.length ? t("kb.groupOther", "其他活跃") : t("kb.groupActive", "全部"))}</span><span>${active.length}</span></div>
+      const activeTotal = !pinned.length && !fading.length && total > active.length ? total : active.length;
+      sections.push(`<div class="kb-sec"><div class="kb-sec-head"><span>${esc(pinned.length ? t("kb.groupOther", "其他活跃") : t("kb.groupActive", "全部"))}</span><span>${activeTotal}</span></div>
         <div class="kb-sec-card">${active.map((e) => renderEntryRow(e, e.object_id === selectedID)).join("")}</div></div>`);
     }
     if (fading.length) {
@@ -91,6 +170,14 @@ duomuApp.register(function* (shared) {
         <details class="kb-sec-fold"><summary><span>${esc(t("kb.groupStale", "久未用"))}</span><span class="muted">${fading.length}</span>${ico("chevron-right", "chev")}</summary>
         <div>${fading.map((e) => renderEntryRow(e, e.object_id === selectedID)).join("")}</div></details></div>
         <p class="kb-sec-foot">${esc(t("kb.groupStaleFoot", "超过 60 天未被引用的条目自动收纳于此。"))}</p></div>`);
+    }
+    if (st.entriesHasMore) {
+      const rem = Math.max(1, total - entries.length);
+      const step = Math.min(40, rem);
+      sections.push(`<div class="kb-list-foot">
+        <span class="muted">${esc(t("kb.listShown", "已显示 {shown} / {total}", { shown: entries.length, total }))}</span>
+        <button type="button" class="btn small" data-kb-load-more${st.entriesLoadingMore ? " disabled" : ""}>${esc(st.entriesLoadingMore ? t("common.loading", "加载中…") : t("kb.loadMore", "再显示 {n} 个", { n: step }))}</button>
+      </div>`);
     }
     return sections.join("");
   }
@@ -112,12 +199,14 @@ duomuApp.register(function* (shared) {
         <div class="kb-sec-head"><span>${esc(h().kindLabel(kind))}</span><span>${hits.length}</span></div>
         <div class="kb-sec-card">${hits.map((hit) => {
           const display = h().searchHitDisplay(hit);
+          const shortT = h().formatTime(hit.updated_at);
+          const fullT = h().formatFullTime(hit.updated_at);
           return `<button type="button" class="kb-entry ${hit.id === selectedID ? "sel" : ""}" data-kb-open="${esc(hit.id)}">
-          ${tileHTML({ kind, title: display.title }, "sm")}
+          ${tileHTML({ kind, title: display.title, source: hit.source?.split(" · ")[0] || "" }, "sm")}
           <span class="kb-entry-body">
             <span class="kb-entry-top">
               <span class="kb-entry-title">${h().highlight(display.title, q)}</span>
-              <span class="kb-entry-time">${esc(t("kb.hitCount", "{n} 处", { n: 1 }))}</span>
+              ${shortT ? `<time class="kb-entry-time"${fullT ? ` title="${esc(fullT)}"` : ""}>${esc(shortT)}</time>` : ""}
             </span>
             ${hit.snippet ? `<span class="hit-src">${esc(display.source)}</span><span class="hit-line">${h().highlight(hit.snippet, q)}</span>` : ""}
           </span>
@@ -129,7 +218,11 @@ duomuApp.register(function* (shared) {
     const st = h().state;
     const t = h().tt;
     const q = st.query.trim();
-    const chips = [["all", t("kb.kindAll", "全部")], ...h().KIND_ORDER.map((k) => [k, h().kindLabel(k)])];
+    const counts = st.counts;
+    const chips = [
+      ["all", t("kb.kindAll", "全部"), "", counts ? counts.all : null],
+      ...h().KIND_ORDER.map((k) => [k, h().kindLabel(k), h().KIND_META[k]?.icon || "", counts ? (counts[k] ?? 0) : null]),
+    ];
     return `<div class="kb-list-top" id="kb-list-top">
       <div class="kb-list-head">
         <h2>${esc(t("kb.navTitle", "知识库"))}</h2>
@@ -149,21 +242,34 @@ duomuApp.register(function* (shared) {
           <button type="button" class="${st.scope === "all" ? "on" : ""}" data-kb-scope="all">${esc(t("kb.scopeAll", "全部（含仅自己）"))}</button>
           <button type="button" class="${st.scope === "public" ? "on" : ""}" data-kb-scope="public">${esc(t("kb.scopePublic", "仅公开索引"))}</button>
         </div></div>`
-        : `<div class="kb-filter-row"><nav class="kb-chips" aria-label="${esc(t("kb.kindAll", "全部"))}">
-          ${chips.map(([k, label]) => `<button type="button" class="kb-chip ${st.kindFilter === k ? "on" : ""}" data-kb-kind="${k}">${esc(label)}</button>`).join("")}
-        </nav></div>`}
+        : `<div class="inbox-filter-rail kb-filter-rail" data-inbox-filters="kb">
+          <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="-1" aria-label="${esc(t("common.prev", "向左"))}" aria-disabled="true">${ico("chevron-left")}</button>
+          <div class="inbox-chips" role="tablist" aria-label="${esc(t("kb.kindAll", "全部"))}">
+            ${chips.map(([k, label, icon, count]) => `<button type="button" class="inbox-chip${st.kindFilter === k ? " on" : ""}" data-kb-kind="${k}" data-inbox-sub="${k}"${st.kindFilter === k ? ' aria-current="true"' : ""}>${icon ? ico(icon) : ""}<span>${esc(label)}</span>${count !== null && count !== undefined ? `<span class="inbox-nav-n">${count}</span>` : ""}</button>`).join("")}
+          </div>
+          <button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="1" aria-label="${esc(t("common.next", "向右"))}" aria-disabled="true">${ico("chevron-right")}</button>
+        </div>`}
     </div>`;
+  }
+
+  function mountFilterRail(previous = null) {
+    const top = shared.$("#kb-list-top");
+    if (!top || !globalThis.duomuInboxFilters?.bind) return;
+    filterRail = globalThis.duomuInboxFilters.bind(top, () => shared.narrow?.() ?? false);
+    filterRail.mount(previous);
   }
 
   function renderTop() {
     const old = shared.$("#kb-list-top");
-    if (!old) return;
+    if (!old || typeof document.createRange !== "function") return;
+    const prevRail = filterRail?.capture?.() ?? null;
     const restore = globalThis.duomuViewState?.captureViewState(old, {
-      scroll: [".kb-chips"],
+      scroll: [".inbox-chips"],
       focusAttrs: ["data-kb-kind", "data-kb-scope", (el) => (el.id === "kb-search-clear" ? "#kb-search-input" : "")],
     });
     const frag = document.createRange().createContextualFragment(listTopHTML());
     old.replaceWith(frag);
+    mountFilterRail(prevRail);
     restore?.(shared.$("#kb-list-top"));
   }
 
@@ -261,6 +367,7 @@ duomuApp.register(function* (shared) {
       <section class="kb-detail-col" aria-label="${esc(t("kb.detailEmpty", "档案详情"))}" id="kb-detail-col"></section>
     </div>`;
     shared.$("#kb-shell")?.classList.toggle("mobile-detail", keepDrill);
+    mountFilterRail();
     if (st.query.trim() && st.search.results === null && !st.search.loading) {
       clearTimeout(searchTimer);
       void runSearch(++st.search.seq);
@@ -328,6 +435,13 @@ duomuApp.register(function* (shared) {
         shared.$("#kb-shell")?.classList.add("mobile-detail");
         patchListBody();
         void (0, shared.renderKBDetail)(st.selectedId, st.query.trim());
+      } else if (b.dataset.kbLoadMore !== undefined) {
+        if (st.entriesLoadingMore || !st.entriesHasMore) return;
+        st.entriesLoadingMore = true;
+        patchListBody();
+        refreshEntries({ append: true, preserveSelection: true })
+          .catch((err) => shared.toast?.(err.message, "attn"))
+          .finally(() => { st.entriesLoadingMore = false; patchListBody(); });
       }
     });
   }

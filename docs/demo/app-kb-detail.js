@@ -25,8 +25,18 @@ duomuApp.register(function* (shared) {
       h().api.detail(id),
       h().api.summary(id).catch(() => ({ summary: "" })),
     ]);
+    const entry = data.entry || {};
+    let timeline = [];
+    if (entry.kind === "project") {
+      const tl = await h().api.timeline(id).catch(() => ({ entries: [] }));
+      timeline = tl?.entries || [];
+    }
     const bundle = {
-      entry: data.entry || {},
+      entry,
+      meta: data.meta || {},
+      item: data.item || null,
+      topic: data.topic || null,
+      timeline,
       provenance: withSendTimes(data.provenance),
       links: data.links || [],
       summary: summaryRes.summary || "",
@@ -111,7 +121,62 @@ duomuApp.register(function* (shared) {
     </${tag}>`;
   }
 
-  const sourcesCardHTML = (sources, q) => sources.map((p) => sourceRowHTML(p, q)).join("");
+  function sourcesCardHTML(sources, q) {
+    const groups = [];
+    const byKey = new Map();
+    for (const p of sources) {
+      const convKey = p.conv?.name ? `n:${p.conv.name}` : (p.ref || "");
+      const key = `${p.source || ""}\0${convKey}`;
+      if (byKey.has(key)) {
+        byKey.get(key).items.push(p);
+      } else {
+        const g = { key, items: [p] };
+        byKey.set(key, g);
+        groups.push(g);
+      }
+    }
+    return groups.map((g) => {
+      if (g.items.length === 1) return sourceRowHTML(g.items[0], q);
+      const latest = g.items[g.items.length - 1];
+      if (latest.source?.startsWith("wb:")) return g.items.map((p) => moduleRowHTML(p, q)).join("");
+      const c = sourceConv(latest);
+      if (!g.items.some((item) => sourcePreview(sourceConv(item), item.msg))) {
+        const best = g.items.find((item) => item.conv?.id && !item.conv.id.startsWith("ext-")) || g.items[0];
+        return sourceRowHTML(best, q);
+      }
+      const channel = h().sourceLabel(latest.source);
+      const name = c?.name || c?.chat || channel || "—";
+      const href = c?.id ? shared.inboxPendingHref(c) : "";
+      const tag = href ? "a" : "div";
+      const latestPreview = sourcePreview(c, latest.msg);
+      const countLabel = h().tt("kb.sourceMsgsCount", "{n} 条消息", { n: g.items.length });
+      const msgLines = g.items.map((item) => {
+        const prev = sourcePreview(c, item.msg);
+        const at = item.msg?.at;
+        return `<div class="kb-src-item">
+          ${at ? `<time class="inbox-time" title="${esc(shared.fullTime(at))}">${esc(duomuExt.shortTime(at))}</time>` : ""}
+          <span class="kb-src-item-text">${h().highlight(prev || "—", q)}</span>
+        </div>`;
+      }).join("");
+      return `<div class="kb-src-group">
+        <${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
+          ${c ? duomuExt.avatar(c, channel) : ico("link")}
+          <div class="kb-src-body">
+            <div class="kb-src-head">
+              <span class="kb-src-name">${h().highlight(name, q)}</span>
+              <span class="kb-badge">${esc(countLabel)}</span>
+              ${latest.msg?.at ? `<time class="inbox-time" title="${esc(shared.fullTime(latest.msg.at))}">${esc(duomuExt.shortTime(latest.msg.at))}</time>` : ""}
+            </div>
+            ${latestPreview ? `<div class="kb-src-ref">${h().highlight(latestPreview, q)}</div>` : ""}
+          </div>
+        </${tag}>
+        <details class="kb-src-more">
+          <summary>${esc(countLabel)}${ico("chevron-right", "chev")}</summary>
+          <div class="kb-src-items">${msgLines}</div>
+        </details>
+      </div>`;
+    }).join("");
+  }
 
   // The archived lines as the inbox thread draws them, conversation by
   // conversation in archive order.
@@ -164,6 +229,159 @@ duomuApp.register(function* (shared) {
       <h3>${esc(h().tt("kb.detailEmpty", "暂无可预览档案"))}</h3><p>${esc(h().tt("kb.detailEmptyDesc", "选择任意档案查看摘要、来源与关联。"))}</p></div>`;
   }
 
+  const EMPTY_SECTION_RE = /^(?:无|无记录|暂无|none|n\/a|—|-|–|无。|暂无。)$/i;
+  const RAW_CITE_RE = /\[((?:ext-[A-Za-z0-9_-]+|auto-(?:project|topic|person|item)-[A-Za-z0-9_-]+))\]/g;
+  const RAW_PATH_PAREN_RE = /[（(]\s*(?:projects|chats|docs|topics|people)\/[A-Za-z0-9_./-]+(?:[，,][^）)]*)?[）)]/g;
+
+  function resolveKnownTitle(id, bundle) {
+    for (const l of bundle.links || []) {
+      const tid = l.target_id || l.to;
+      if (tid === id && l.title) return l.title;
+    }
+    const local = h().state.entries.find((x) => x.object_id === id);
+    if (local?.title) return local.title;
+    return "";
+  }
+
+  function scrubSummaryText(text, bundle) {
+    if (!text) return "";
+    let s = text.replace(RAW_PATH_PAREN_RE, "");
+    s = s.replace(RAW_CITE_RE, (_, id) => {
+      const name = resolveKnownTitle(id, bundle);
+      return name ? ` · ${name}` : "";
+    });
+    return s;
+  }
+
+  function renderSummaryCard(summary, bundle) {
+    if (!summary || !summary.trim()) return "";
+    const t = h().tt;
+    // Split on H2 sections so empty sections ("无" / "无记录" / "None") fold into one quiet line.
+    const cleaned = scrubSummaryText(summary, bundle);
+    const lines = cleaned.split("\n");
+    const intro = [];
+    const sections = [];
+    let cur = null;
+    for (const line of lines) {
+      const m = /^##\s+(.+)$/.exec(line);
+      if (m) {
+        cur = { heading: m[1].trim(), lines: [] };
+        sections.push(cur);
+      } else if (cur) {
+        cur.lines.push(line);
+      } else {
+        intro.push(line);
+      }
+    }
+    if (!sections.length) {
+      return `<div class="kb-mem-h"><span>${esc(t("kb.sectionSummary", "档案摘要"))}</span></div>
+        <div class="card"><div class="kb-prose">${h().renderMarkdown(cleaned)}</div></div>`;
+    }
+    const kept = [];
+    const folded = [];
+    const introText = intro.join("\n").trim();
+    // Skip redundant top-level H1 matching the entry title.
+    const titleH1 = "# " + (bundle.entry?.title || "");
+    if (introText && introText !== titleH1) kept.push(introText);
+    for (const sec of sections) {
+      const body = sec.lines.join("\n").trim();
+      const plain = body.replace(/^[-*]\s+/, "").trim();
+      if (!plain || EMPTY_SECTION_RE.test(plain)) {
+        folded.push(sec.heading);
+      } else {
+        kept.push(`## ${sec.heading}\n${body}`);
+      }
+    }
+    if (!kept.length && !folded.length) return "";
+    return `<div class="kb-mem-h"><span>${esc(t("kb.sectionSummary", "档案摘要"))}</span></div>
+      <div class="card">
+        ${kept.length ? `<div class="kb-prose">${h().renderMarkdown(kept.join("\n\n"))}</div>` : ""}
+        ${folded.length ? `<div class="kb-folded">${esc(t("kb.unmentioned", "未提及：{items}", { items: folded.join("、") }))}</div>` : ""}
+      </div>`;
+  }
+
+  function renderFacts(e, meta, item) {
+    const t = h().tt;
+    const rows = [];
+    if (meta?.goal) rows.push([t("kb.factGoal", "目标"), esc(meta.goal)]);
+    if (meta?.my_role) rows.push([t("kb.factRole", "我的角色"), esc(meta.my_role)]);
+    if (meta?.keywords?.length) rows.push([t("kb.factKeywords", "关键词"), esc(meta.keywords.join(" · "))]);
+    if (item?.where_name) rows.push([t("kb.factWhere", "来源会话"), esc(item.where_name)]);
+    if (!rows.length) return "";
+    return `<dl class="kb-facts">${rows.map(([k, v]) => `<div class="kb-fact"><dt class="kb-fact-k">${esc(k)}</dt><dd class="kb-fact-v">${v}</dd></div>`).join("")}</dl>`;
+  }
+
+  function renderTimeline(timeline, expanded) {
+    if (!timeline?.length) return "";
+    const t = h().tt;
+    const LIMIT = 4;
+    const shown = expanded ? timeline : timeline.slice(0, LIMIT);
+    const rem = timeline.length - shown.length;
+    const rows = shown.map((row) => {
+      const shortT = h().formatTime(row.created_at);
+      const fullT = h().formatFullTime(row.created_at);
+      const srcHTML = row.source_name
+        ? (row.source_id
+          ? `<button type="button" class="kb-cite" data-kb-open-link="${esc(row.source_id)}">${esc(row.source_name)}</button>`
+          : `<span class="kb-cite">${esc(row.source_name)}</span>`)
+        : "";
+      return `<div class="kb-tl-row">
+        <time class="kb-tl-time"${fullT ? ` title="${esc(fullT)}"` : ""}>${esc(shortT || "—")}</time>
+        <span class="kb-tl-dot" aria-hidden="true"></span>
+        <div class="kb-tl-body">
+          <div class="kb-tl-text">${esc(row.entry_text)}</div>
+          ${srcHTML ? `<div class="kb-tl-src">${srcHTML}</div>` : ""}
+        </div>
+      </div>`;
+    }).join("");
+    const toggle = timeline.length > LIMIT
+      ? `<button type="button" class="kb-tl-more" data-kb-tl-toggle>${esc(rem > 0 ? t("kb.timelineMore", "展开其余 {n} 条", { n: rem }) : t("kb.timelineLess", "收起时间线"))}</button>`
+      : "";
+    return `<div class="kb-mem-h"><span>${esc(t("kb.sectionTimeline", "项目时间线"))}<span class="muted">${timeline.length}</span></span></div>
+      <div class="card kb-tl">${rows}${toggle}</div>`;
+  }
+
+  function renderTopicPoints(topic, q) {
+    const layout = globalThis.duomuKBMapLayout;
+    if (!topic?.points?.length || !layout) return "";
+    const t = h().tt;
+    const root = layout.groupPoints(topic.points);
+    const renderPoint = (p) => {
+      const warn = layout.pointWarns(p.kind);
+      const badgeCls = warn ? "p1" : (p.kind === "decision" || p.kind === "practice" ? "info" : "");
+      const srcs = layout.pointSources(p, topic.links || []);
+      const metaParts = [];
+      if (p.when) metaParts.push(`<span>${esc(p.when)}</span>`);
+      for (const s of srcs) {
+        metaParts.push(`<button type="button" class="kb-cite" data-kb-open-link="${esc(s.id)}">${esc(s.name)}</button>`);
+      }
+      return `<div class="kb-pt">
+        <span class="kb-badge ${badgeCls}">${esc(layout.pointKindLabel(p.kind))}</span>
+        <div class="kb-pt-body">
+          <div class="kb-pt-text">${h().highlight(p.text, q)}</div>
+          ${p.why ? `<div class="kb-pt-why">${esc(p.why)}</div>` : ""}
+          ${metaParts.length ? `<div class="kb-pt-meta">${metaParts.join("")}</div>` : ""}
+        </div>
+      </div>`;
+    };
+    const renderGroup = (g) => {
+      const parts = [];
+      if (g.path.length) parts.push(`<div class="kb-pt-group-h">${esc(g.path.join(" › "))}</div>`);
+      for (const p of g.points) parts.push(renderPoint(p));
+      for (const sub of g.groups) parts.push(renderGroup(sub));
+      return parts.join("");
+    };
+    return `<div class="kb-mem-h"><span>${esc(t("kb.sectionPoints", "知识点"))}<span class="muted">${topic.points.length}</span></span></div>
+      <div class="card kb-pts">${renderGroup(root)}</div>`;
+  }
+
+  function safeExternalURL(raw) {
+    try {
+      const u = new URL(raw);
+      return u.protocol === "https:" || u.protocol === "http:" ? u.href : "";
+    } catch { return ""; }
+  }
+
   async function renderKBDetail(id, q = "") {
     const seq = ++detailSeq;
     const col = shared.$("#kb-detail-col");
@@ -193,18 +411,32 @@ duomuApp.register(function* (shared) {
       return;
     }
     const e = bundle.entry;
+    const meta = bundle.meta || {};
+    const item = bundle.item || null;
     const t = h().tt;
     const isRaw = h().isRawKind(e.kind);
     const activeLinks = bundle.links.filter((l) => l.state !== "excluded");
     const excludedLinks = bundle.links.filter((l) => l.state === "excluded");
-    const linksHTML = await renderLinks(activeLinks, false, id, q);
+    const linksHTML = await renderLinks(activeLinks, false, id, q, Boolean(bundle._peopleExpanded));
     if (seq !== detailSeq) return;
-    const excludedHTML = await renderLinks(excludedLinks, true, id, q);
+    const excludedHTML = await renderLinks(excludedLinks, true, id, q, true);
     if (seq !== detailSeq) return;
     const sources = bundle.provenance;
     const materialMessages = isRaw ? materialMessagesHTML(sources) : "";
     const restoreScroll = sameId ? globalThis.duomuViewState?.captureViewState(col, { scroll: [".kb-detail-scroll"] }) : null;
     col._kbId = id;
+
+    const statusMeta = e.kind === "project" ? h().projectStatusMeta(meta.project_status || e.project_status) : null;
+    const importance = meta.importance || e.importance || "";
+    const impTone = h().importanceTone(importance);
+    const projectKind = meta.project_kind || e.project_kind || "";
+    const relevance = Number(meta.relevance ?? e.relevance) || 0;
+    const oneLine = meta.one_line || e.one_line || meta.note || e.note || "";
+    const tags = meta.tags?.length ? meta.tags : (e.tags || []);
+    const shortT = h().formatTime(e.updated_at);
+    const fullT = h().formatFullTime(e.updated_at);
+    const extURL = item?.canonical_url ? safeExternalURL(item.canonical_url) : "";
+    const hasTopicPoints = e.kind === "topic" && bundle.topic?.points?.length > 0;
 
     col.innerHTML = `
       <div class="kb-detail-bar">
@@ -214,28 +446,36 @@ duomuApp.register(function* (shared) {
       </div>
       <div class="kb-detail-scroll"><div class="kb-detail-inner">
         <div class="kb-d-head">
-          ${shared.kbTileHTML({ ...e, kind: e.kind }, "lg")}
+          ${shared.kbTileHTML({ ...e, kind: e.kind, importance }, "lg")}
           <div style="flex:1;min-width:0">
             <h1 class="kb-d-title">${esc(h().entryDisplayTitle(e, bundle.provenance))}</h1>
             <div class="kb-d-pills">
+              ${statusMeta ? `<span class="pill ${statusMeta.pill}">${esc(statusMeta.text)}</span>` : ""}
+              ${importance === "P0" || importance === "P1" ? `<span class="kb-badge ${impTone.badge}">${esc(importance)}</span>` : ""}
+              ${e.kind === "project" && projectKind ? `<span class="pill plain">${esc(projectKind === "long" ? t("kb.kindLong", "长期") : t("kb.kindShort", "短期"))}</span>` : ""}
+              ${relevance > 0 ? `<span class="pill plain">${esc(t("kb.relevance", "与我相关 {n}", { n: relevance }))}</span>` : ""}
               ${e.pinned ? `<span class="kb-badge">${esc(t("kb.pinnedFlag", "重点"))}</span>` : ""}
               ${isRaw
-                ? `<span class="pill plain">${ico("lock")} ${esc(t("kb.privateOnly", "仅自己"))} · ${esc(h().kindLabel(e.kind))}</span>`
-                : `<span class="pill plain">${e.private ? ico("lock") + " " + esc(t("kb.privateOnly", "仅自己")) : ico("globe") + " " + esc(t("kb.makePublic", "公开到索引"))}</span>`}
+                ? `<span class="pill plain">${ico("lock")} ${esc(t("kb.privateOnly", "仅自己"))}</span>`
+                : `<span class="pill ${e.private ? "plain" : "ok"}">${e.private ? ico("lock") + " " + esc(t("kb.privateOnly", "仅自己")) : ico("globe") + " " + esc(t("kb.publicFlag", "已公开"))}</span>`}
               ${e.status === "fading" ? `<span class="pill attn">${esc(t("kb.staleFlag", "久未用"))}</span>` : ""}
-              <span class="pill plain">${esc(h().kbAgo(e.updated_at))}</span>
+              ${shortT ? `<span class="pill plain"${fullT ? ` title="${esc(fullT)}"` : ""}>${esc(t("kb.updatedAt", "更新于 {when}", { when: shortT }))}</span>` : ""}
             </div>
           </div>
         </div>
+        ${oneLine ? `<p class="kb-d-one">${esc(oneLine)}</p>` : ""}
+        ${renderFacts(e, meta, item)}
+        ${tags.length ? `<div class="kb-d-tags">${tags.map((tag) => `<span class="kb-badge">#${esc(tag)}</span>`).join("")}</div>` : ""}
         <div class="kb-d-actions">
           <button type="button" class="btn primary small" data-kb-ask>${ico("bot")}<span>${esc(t("kb.askDuomu", "问 Duomu"))}</span></button>
           ${isRaw
             ? `<button type="button" class="btn small" data-kb-promote="${esc(e.object_id)}">${ico("lightbulb")}<span>${esc(t("kb.promote", "提炼为档案…"))}</span></button>`
             : `<button type="button" class="btn small" data-kb-visibility="${esc(e.object_id)}" data-private="${e.private ? "false" : "true"}">${e.private ? ico("globe") : ico("lock")}<span>${e.private ? esc(t("kb.makePublic", "公开到索引")) : esc(t("kb.makePrivate", "设为仅自己"))}</span></button>`}
+          ${extURL ? `<a class="btn small ghost" href="${esc(extURL)}" target="_blank" rel="noopener noreferrer">${ico("external-link")}<span>${esc(t("kb.openExternal", "打开原文档"))}</span></a>` : ""}
         </div>
         ${isRaw ? `<div class="kb-notice">${ico("lock")}<span>${esc(t("kb.rawNotice", "原始材料默认仅自己可见。"))}</span></div>` : ""}
-        ${bundle.summary ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSummary", "档案摘要"))}</span></div>
-          <div class="card"><div class="kb-prose">${h().renderMarkdown(bundle.summary)}</div></div>` : ""}
+        ${renderTimeline(bundle.timeline, Boolean(bundle._tlExpanded))}
+        ${hasTopicPoints ? renderTopicPoints(bundle.topic, q) : renderSummaryCard(bundle.summary, bundle)}
         ${bundle.notes ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionNotes", "笔记"))}</span></div>
           <div class="card"><div class="kb-prose kb-material-text">${esc(bundle.notes)}</div></div>` : ""}
         ${isRaw ? `<details class="kb-material"${materialMessages ? ` data-loaded="true"` : ""}>
@@ -244,7 +484,7 @@ duomuApp.register(function* (shared) {
         </details>` : ""}
         ${sources.length ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionSources", "来源"))}<span class="muted">${sources.length}</span></span></div>
           <div class="card" data-kb-sources>${sourcesCardHTML(sources, q)}</div>` : ""}
-        ${linksHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionLinks", "来源与关联"))}<span class="muted">${activeLinks.length}</span></span></div><div class="card">${linksHTML}</div>` : ""}
+        ${linksHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionLinks", "来源与关联"))}<span class="muted">${activeLinks.length}</span></span></div>${linksHTML}` : ""}
         ${excludedHTML ? `<div class="kb-mem-h"><span>${esc(t("kb.sectionExcluded", "已移除的关联"))}<span class="muted">${excludedLinks.length}</span></span></div><div class="card">${excludedHTML}</div>` : ""}
       </div></div>`;
     restoreScroll?.();
@@ -295,28 +535,100 @@ duomuApp.register(function* (shared) {
     if (card) card.innerHTML = sourcesCardHTML(bundle.provenance, q);
   }
 
-  async function renderLinks(links, excluded, currentID, q) {
+  const REL_GROUP_ORDER = [
+    ["project", "kb.relProjects", "相关项目"],
+    ["chat", "kb.relChats", "相关会话"],
+    ["doc", "kb.relDocs", "相关文档"],
+    ["topic", "kb.relTopics", "相关主题"],
+    ["person", "kb.relPeople", "相关人员"],
+  ];
+
+  async function renderLinks(links, excluded, currentID, q, peopleExpanded = false) {
     if (!links.length) return "";
-    const rows = await Promise.all(links.map(async (l) => {
-      const title = await resolveTitle(l.to);
-      const kind = h().state.entries.find((e) => e.object_id === l.to)?.kind || "topic";
-      if (excluded) {
-        return `<div class="kb-rel-row" style="padding:8px 14px;gap:10px">
-          ${shared.kbTileHTML({ kind, title }, "sm")}
-          <span class="kb-rel-info"><div class="kb-rel-name muted">${esc(title)}</div><div class="kb-rel-sub">${esc(h().tt("kb.excludedHint", "自动整理不会再重新建立这条关联"))}</div></span>
-          <button type="button" class="btn small" data-kb-reallow="${esc(l.to)}" data-kb-from="${esc(currentID)}" data-relation="${esc(l.relation)}">${esc(h().tt("kb.reallow", "重新允许"))}</button>
-        </div>`;
-      }
+    const resolved = await Promise.all(links.map(async (l) => {
+      const targetID = l.target_id || l.to;
+      const fromID = l.from || currentID;
+      const toID = l.to || targetID;
+      const local = h().state.entries.find((x) => x.object_id === targetID);
+      const title = l.title || (await resolveTitle(targetID));
+      const kind = l.kind || local?.kind || "";
+      return {
+        ...l,
+        targetID,
+        fromID,
+        toID,
+        title,
+        kind,
+        oneLine: l.one_line || local?.one_line || "",
+        source: l.source || local?.source || "",
+        chatKind: l.chat_kind || local?.chat_kind || "",
+        importance: l.importance || local?.importance || "",
+      };
+    }));
+    if (excluded) {
+      return resolved.map((l) => `<div class="kb-rel-row" style="padding:8px 14px;gap:10px">
+        ${shared.kbTileHTML({ kind: l.kind || "doc", title: l.title, source: l.source, chat_kind: l.chatKind, importance: l.importance }, "sm")}
+        <span class="kb-rel-info"><div class="kb-rel-name muted">${esc(l.title)}</div><div class="kb-rel-sub">${esc(h().tt("kb.excludedHint", "自动整理不会再重新建立这条关联"))}</div></span>
+        <button type="button" class="btn small" data-kb-reallow="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-kb-owner="${esc(currentID)}" data-relation="${esc(l.relation)}">${esc(h().tt("kb.reallow", "重新允许"))}</button>
+      </div>`).join("");
+    }
+    const t = h().tt;
+    const byKind = new Map();
+    for (const l of resolved) {
+      const k = l.kind || "other";
+      if (!byKind.has(k)) byKind.set(k, []);
+      byKind.get(k).push(l);
+    }
+    const sections = [];
+    const renderRow = (l) => {
+      const sub = l.oneLine || (l.kind ? h().kindLabel(l.kind) : "");
       return `<div class="kb-rel-row">
-        <button type="button" class="kb-rel-open" data-kb-open-link="${esc(l.to)}">
-          ${shared.kbTileHTML({ kind, title }, "sm")}
-          <span class="kb-rel-info"><div class="kb-rel-name">${h().highlight(title, q)}</div><div class="kb-rel-sub">${esc(h().kindLabel(kind))}</div></span>
+        <button type="button" class="kb-rel-open" data-kb-open-link="${esc(l.targetID)}">
+          ${shared.kbTileHTML({ kind: l.kind || "doc", title: l.title, source: l.source, chat_kind: l.chatKind, importance: l.importance }, "sm")}
+          <span class="kb-rel-info"><div class="kb-rel-name">${h().highlight(l.title, q)}</div>${sub ? `<div class="kb-rel-sub">${esc(sub)}</div>` : ""}</span>
           ${ico("chevron-right")}
         </button>
-        <button type="button" class="icon-btn kb-rel-rm" data-kb-unlink="${esc(l.to)}" data-kb-from="${esc(currentID)}" data-relation="${esc(l.relation)}" title="${esc(h().tt("kb.unlink", "解除关联"))}" aria-label="${esc(h().tt("kb.unlink", "解除关联"))}">${ico("x")}</button>
+        <button type="button" class="icon-btn kb-rel-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-kb-owner="${esc(currentID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
       </div>`;
-    }));
-    return rows.join("");
+    };
+    const renderPeopleGroup = (items, label) => {
+      const LIMIT = 12;
+      const shown = peopleExpanded ? items : items.slice(0, LIMIT);
+      const chips = shown.map((l) => `<span class="kb-person">
+        <button type="button" class="kb-person-open" data-kb-open-link="${esc(l.targetID)}">
+          ${shared.kbTileHTML({ kind: "person", title: l.title, source: l.source }, "sm")}
+          <span class="kb-person-name">${h().highlight(l.title, q)}</span>
+        </button>
+        <button type="button" class="kb-person-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-kb-owner="${esc(currentID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
+      </span>`).join("");
+      const more = items.length > LIMIT
+        ? `<button type="button" class="kb-tl-more" data-kb-people-toggle>${esc(peopleExpanded ? t("kb.peopleLess", "收起人员") : t("kb.peopleMore", "查看全部 {n} 人", { n: items.length }))}</button>`
+        : "";
+      return `<div class="card kb-rel-group">
+        <div class="kb-rel-group-h"><span>${esc(label)}</span><span class="muted">${items.length}</span></div>
+        <div class="kb-people">${chips}</div>${more}
+      </div>`;
+    };
+    const seenKinds = new Set();
+    for (const [k, i18nKey, zh] of REL_GROUP_ORDER) {
+      const items = byKind.get(k);
+      if (!items?.length) continue;
+      seenKinds.add(k);
+      const label = t(i18nKey, zh);
+      if (k === "person") {
+        sections.push(renderPeopleGroup(items, label));
+      } else {
+        sections.push(`<div class="card kb-rel-group">
+          <div class="kb-rel-group-h"><span>${esc(label)}</span><span class="muted">${items.length}</span></div>
+          ${items.map(renderRow).join("")}
+        </div>`);
+      }
+    }
+    for (const [k, items] of byKind.entries()) {
+      if (seenKinds.has(k) || !items.length) continue;
+      sections.push(`<div class="card kb-rel-group">${items.map(renderRow).join("")}</div>`);
+    }
+    return sections.join("");
   }
 
   function openMore(anchor, entry) {
@@ -492,22 +804,42 @@ duomuApp.register(function* (shared) {
         }
         return;
       }
+      if (b.dataset.kbTlToggle !== undefined) {
+        const bundle = st.detail.get(st.selectedId);
+        if (bundle) {
+          bundle._tlExpanded = !bundle._tlExpanded;
+          await renderKBDetail(st.selectedId, st.query.trim());
+        }
+        return;
+      }
+      if (b.dataset.kbPeopleToggle !== undefined) {
+        const bundle = st.detail.get(st.selectedId);
+        if (bundle) {
+          bundle._peopleExpanded = !bundle._peopleExpanded;
+          await renderKBDetail(st.selectedId, st.query.trim());
+        }
+        return;
+      }
       if (b.dataset.kbUnlink) {
         const fromID = b.dataset.kbFrom;
+        const ownerID = b.dataset.kbOwner || fromID;
         try {
           await h().api.excludeLink(fromID, b.dataset.kbUnlink, b.dataset.relation || "related");
           st.detail.delete(fromID);
-          if (st.selectedId === fromID) await renderKBDetail(fromID, st.query.trim());
+          st.detail.delete(ownerID);
+          if (st.selectedId === ownerID) await renderKBDetail(ownerID, st.query.trim());
           shared.toast?.(h().tt("kb.saved", "已保存"));
         } catch (err) { shared.toast?.(err.message, "attn"); }
         return;
       }
       if (b.dataset.kbReallow) {
         const fromID = b.dataset.kbFrom;
+        const ownerID = b.dataset.kbOwner || fromID;
         try {
           await h().api.reallowLink(fromID, b.dataset.kbReallow, b.dataset.relation || "related");
           st.detail.delete(fromID);
-          if (st.selectedId === fromID) await renderKBDetail(fromID, st.query.trim());
+          st.detail.delete(ownerID);
+          if (st.selectedId === ownerID) await renderKBDetail(ownerID, st.query.trim());
         } catch (err) { shared.toast?.(err.message, "attn"); }
         return;
       }

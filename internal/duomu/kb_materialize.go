@@ -23,13 +23,13 @@ func (in *kbIngest) renderObjectFileForObject(objectID string) (path, content st
 		}
 		return "", "", err
 	}
-	events, err := storedKBEventsForObject(in.engine.db, objectID)
+	rows, err := storedKBOutboxRowsForObject(in.engine.db, objectID)
 	if err != nil {
 		return "", "", err
 	}
 	var b strings.Builder
-	for _, stored := range events {
-		b.WriteString(kbLine(stored))
+	for _, r := range rows {
+		b.WriteString(kbLineWithFallback(r.Event, r.CreatedAt))
 	}
 	return path, b.String(), nil
 }

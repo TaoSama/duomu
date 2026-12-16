@@ -34,7 +34,12 @@ var larkAPIReads = []larkAPIRead{
 			return false
 		}
 		d := docs[0]
-		return len(d) == 2 && larkObjectToken.MatchString(d["doc_token"]) && d["doc_type"] == "docx"
+		switch d["doc_type"] {
+		case "docx", "doc", "sheet", "bitable", "mindnote", "slides", "file":
+			return len(d) == 2 && larkObjectToken.MatchString(d["doc_token"])
+		default:
+			return false
+		}
 	}},
 }
 

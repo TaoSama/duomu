@@ -17,11 +17,12 @@ type kbEngine struct {
 	db    *sql.DB
 	store *kbStore
 
-	models         func() *smallModelHost
-	modelAvailable func(kbSettings) bool
-	leaseValid     func() bool
-	workbenchDocs  func(context.Context, func(kbEvent) error) error
-	onChange       func()
+	models          func() *smallModelHost
+	modelAvailable  func(kbSettings) bool
+	leaseValid      func() bool
+	workbenchDocs   func(context.Context, func(kbEvent) error) error
+	resolveDocTitle func(context.Context, string) (string, error)
+	onChange        func()
 
 	// mu protects the in-memory settings/rules documents and the status
 	// fields. Every read and write of those documents goes through this one
@@ -62,6 +63,9 @@ func newKBEngine(sp *Super) (*kbEngine, error) {
 	}
 	e.models = func() *smallModelHost { return sp.s.kbModelHost() }
 	e.workbenchDocs = sp.readKBWorkbenchDocs
+	if sp.s != nil {
+		e.resolveDocTitle = sp.s.resolveKBFeishuDocTitle
+	}
 	e.onChange = func() {
 		sp.mu.Lock()
 		sp.changed()
@@ -278,6 +282,9 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 	}
 	if err := e.backfillB4B5Once(); err != nil {
 		log.Printf("knowledge-base: b4b5 backfill: %v", err)
+	}
+	if err := e.repairAuditV1Once(); err != nil {
+		log.Printf("knowledge-base: audit v1 repair: %v", err)
 	}
 	return nil
 }

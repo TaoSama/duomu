@@ -237,7 +237,7 @@ func (s *Server) putKBRules(w http.ResponseWriter, r *http.Request) {
 
 // kbOverview is the quiet header-line data: counts and last run status.
 // Every number comes from an aggregate SQL query, not the bounded list
-// window, so fading objects are counted regardless of page size.
+// window, so fading objects and per-kind totals are counted regardless of page size.
 func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
 	store := &kbObjectStore{db: s.kbResourceEngine().db}
 	counts, err := store.statusCounts()
@@ -246,12 +246,7 @@ func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	visible := []string{kbObjectActive, kbObjectFading}
-	projects, err := store.kindCounts(kbKindProject, visible)
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	topics, err := store.kindCounts(kbKindTopic, visible)
+	kindCounts, err := store.kindVisibleCounts(visible)
 	if err != nil {
 		fail(w, err)
 		return
@@ -260,64 +255,113 @@ func (s *Server) kbOverview(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": status, "status_error": lastErr, "rev": rev,
-		"projects": projects, "topics": topics, "fading": counts[kbObjectFading], "last_run_at": nil,
+		"projects": kindCounts[kbKindProject], "topics": kindCounts[kbKindTopic],
+		"counts": kindCounts, "fading": counts[kbObjectFading], "last_run_at": nil,
 	})
 }
 
-// kbEntries is the browser archive list with optional kind/tag filters. It
-// serves active and fading objects, never trashed ones, bounded by the
-// server-clamped limit.
+// kbEntries is the browser archive list with optional kind/query filters and
+// pagination. It serves active and fading objects, never trashed ones.
 func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var kinds []string
-	if k := strings.TrimSpace(q.Get("kind")); k != "" {
+	if k := strings.TrimSpace(q.Get("kind")); k != "" && k != "all" {
 		kinds = []string{k}
 	}
-	limit := kbQueryLimit(r, kbSearchDefaultLimit)
-	objs, err := (&kbObjectStore{db: s.kbResourceEngine().db}).listVisible(kinds, limit)
+	limit := kbSearchDefaultLimit
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = min(n, kbEntriesMaxLimit)
+		}
+	}
+	offset := 0
+	if raw := strings.TrimSpace(q.Get("offset")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			offset = n
+		}
+	}
+	store := &kbObjectStore{db: s.kbResourceEngine().db}
+	entries, total, hasMore, err := store.listVisiblePage(kinds, q.Get("q"), offset, limit)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	if tag := strings.TrimSpace(q.Get("q")); tag != "" {
-		needle := strings.ToLower(tag)
-		filtered := objs[:0]
-		for _, o := range objs {
-			if strings.Contains(strings.ToLower(o.Title), needle) {
-				filtered = append(filtered, o)
-			}
-		}
-		objs = filtered
+	kindCounts, err := store.kindVisibleCounts([]string{kbObjectActive, kbObjectFading})
+	if err != nil {
+		fail(w, err)
+		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"entries": objs})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":  entries,
+		"total":    total,
+		"offset":   offset,
+		"limit":    limit,
+		"has_more": hasMore,
+		"counts":   kindCounts,
+	})
 }
 
 func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
-	store := &kbObjectStore{db: s.kbResourceEngine().db}
-	obj, err := store.get(r.PathValue("id"))
+	db := s.kbResourceEngine().db
+	store := &kbObjectStore{db: db}
+	view, meta, item, err := store.getEntryView(r.PathValue("id"))
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	prov, err := s.kbSourceViewsContext(r.Context(), obj)
+	prov, err := s.kbSourceViewsContext(r.Context(), &view.kbObject)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	links, err := (&kbCorrect{db: s.kbResourceEngine().db}).links(obj.ID, "")
+	// When inbox conversation metadata is absent locally, fill in the human
+	// chat title from kb_objects or kb_items so provenance rows stay readable.
+	for i := range prov {
+		if prov[i].Conv != nil || !strings.HasPrefix(prov[i].Source, "ext:") {
+			continue
+		}
+		ext := strings.TrimPrefix(prov[i].Source, "ext:")
+		var name string
+		if prov[i].Ref != "" {
+			chatObjID := kbObjectIDFor(kbEvent{Source: prov[i].Source, Ref: prov[i].Ref})
+			_ = db.QueryRow(`SELECT title FROM kb_objects WHERE object_id=? AND status<>'trashed'`, chatObjID).Scan(&name)
+		}
+		if name == "" && item != nil && item.WhereName != "" {
+			name = item.WhereName
+		}
+		if name != "" && name != prov[i].Ref {
+			prov[i].Conv = &kbSourceConv{ID: prov[i].Ref, Ext: ext, Name: name}
+		}
+	}
+	links, err := (&kbCorrect{db: db}).detailedLinks(view.ID)
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	notes := ""
-	if obj.Status != kbObjectTrashed {
-		notes, err = s.kbResourceEngine().store.readNote(obj.ID)
+	if view.Status != kbObjectTrashed {
+		notes, err = s.kbResourceEngine().store.readNote(view.ID)
 		if err != nil {
 			fail(w, err)
 			return
 		}
 	}
+	resp := map[string]any{
+		"entry":      view,
+		"meta":       kbEntityMetaToView(meta),
+		"provenance": prov,
+		"links":      links,
+		"notes":      notes,
+	}
+	if item != nil {
+		resp["item"] = item
+	}
+	if view.Kind == kbKindTopic {
+		if topic, err := s.kbMapTopic(view.ID); err == nil && topic != nil {
+			resp["topic"] = topic
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"entry": obj, "provenance": prov, "links": links, "notes": notes})
+	writeJSON(w, http.StatusOK, resp)
 }

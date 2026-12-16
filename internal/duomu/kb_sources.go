@@ -182,6 +182,17 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 				row.Msg = &InboxMsg{ID: row.Locator, Conv: row.Ref, At: ev.At, Sender: ev.SenderID,
 					SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text}
 			}
+			if row.Conv == nil && row.Ref != "" {
+				if channel, ok := strings.CutPrefix(row.Source, "ext:"); ok {
+					chatObj, err := store.get(row.Ref)
+					if err != nil || chatObj == nil {
+						chatObj, _ = store.get(kbObjectIDFor(kbEvent{Source: row.Source, Ref: row.Ref}))
+					}
+					if chatObj != nil && chatObj.Kind == kbKindChat && strings.TrimSpace(chatObj.Title) != "" {
+						row.Conv = &kbSourceConv{ID: chatObj.ID, Ext: channel, Name: chatObj.Title}
+					}
+				}
+			}
 			out[start+i] = row
 		}
 	}

@@ -421,6 +421,20 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 	return topics, nil
 }
 
+func (s *Server) kbMapTopic(topicID string) (*kbMapTopic, error) {
+	topics, err := s.kbMapTopics()
+	if err != nil {
+		return nil, err
+	}
+	for i := range topics {
+		if topics[i].ID == topicID {
+			t := topics[i]
+			return &t, nil
+		}
+	}
+	return nil, nil
+}
+
 func (s *Server) kbMap(w http.ResponseWriter, _ *http.Request) {
 	topics, err := s.kbMapTopics()
 	if err != nil {

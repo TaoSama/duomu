@@ -262,7 +262,12 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 			log.Printf("knowledge-base: write ingest person summary %s: %v", ingestPersonID, err)
 		}
 	}
+	resolveCtx := in.engine.ctx
+	if resolveCtx == nil {
+		resolveCtx = context.Background()
+	}
 	for _, itemID := range ingestItemIDs {
+		in.resolveItemTitleIfGeneric(resolveCtx, itemID)
 		if err := in.writeItemSummary(itemID); err != nil {
 			log.Printf("knowledge-base: write ingest item summary %s: %v", itemID, err)
 		}
@@ -531,11 +536,23 @@ func kbTitle(ev kbEvent) string {
 }
 
 func kbLine(ev kbEvent) string {
+	return kbLineWithFallback(ev, 0)
+}
+
+func kbLineWithFallback(ev kbEvent, fallbackUnix int64) string {
 	who := ev.Sender
 	if ev.Mine {
 		who = "me"
 	}
-	return "- " + who + ": " + strings.TrimSpace(ev.Text) + "\n"
+	at := ev.At
+	if at.IsZero() && fallbackUnix > 0 {
+		at = time.Unix(fallbackUnix, 0)
+	}
+	text := strings.TrimSpace(ev.Text)
+	if !at.IsZero() {
+		return "- [" + at.Local().Format("2006-01-02 15:04") + "] " + who + ": " + text + "\n"
+	}
+	return "- " + who + ": " + text + "\n"
 }
 
 func kbRouteJSON(obj *kbObject, ev kbEvent) string {

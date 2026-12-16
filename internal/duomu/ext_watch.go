@@ -180,6 +180,7 @@ type IngressEvent struct {
 	MsgKey         string
 	Sender         string
 	SenderName     string
+	HumanSender    *bool
 	Text           string
 	Quote          string
 	Preview        string
@@ -1340,6 +1341,7 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		MsgKey:         c.ID + ":" + in.ID,
 		Sender:         in.Sender,
 		SenderName:     in.SenderName,
+		HumanSender:    in.HumanSender,
 		Text:           in.Text,
 		Quote:          in.Quote,
 		Preview:        in.Preview,

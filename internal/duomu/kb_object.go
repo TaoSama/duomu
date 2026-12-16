@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -37,6 +38,74 @@ func (o kbObject) forcedPrivate() bool {
 
 // kbObjectColumns is the single source of truth for the object column order.
 const kbObjectColumns = `object_id,kind,path,title,parent_id,status,revision,hash,input_hash,output_hash,pinned,private,sensitive,last_seen_at,last_confirmed_at,updated_at,deleted_at,expire_at`
+
+const kbObjectColumnsO = `o.object_id,o.kind,o.path,o.title,o.parent_id,o.status,o.revision,o.hash,o.input_hash,o.output_hash,o.pinned,o.private,o.sensitive,o.last_seen_at,o.last_confirmed_at,o.updated_at,o.deleted_at,o.expire_at`
+
+// kbEntityMetaView exposes the user-facing metadata fields from kb_entity_meta.
+type kbEntityMetaView struct {
+	Aliases       []string `json:"aliases,omitempty"`
+	OneLine       string   `json:"one_line,omitempty"`
+	Goal          string   `json:"goal,omitempty"`
+	MyRole        string   `json:"my_role,omitempty"`
+	Note          string   `json:"note,omitempty"`
+	ProjectKind   string   `json:"project_kind,omitempty"`
+	ProjectStatus string   `json:"project_status,omitempty"`
+	Importance    string   `json:"importance,omitempty"`
+	Relevance     int      `json:"relevance,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Keywords      []string `json:"keywords,omitempty"`
+}
+
+func kbEntityMetaToView(m kbEntityMeta) kbEntityMetaView {
+	return kbEntityMetaView{
+		Aliases:       m.Aliases,
+		OneLine:       m.OneLine,
+		Goal:          m.Goal,
+		MyRole:        m.MyRole,
+		Note:          m.Note,
+		ProjectKind:   m.ProjectKind,
+		ProjectStatus: m.ProjectStatus,
+		Importance:    m.Importance,
+		Relevance:     m.Relevance,
+		Tags:          m.Tags,
+		Keywords:      m.Keywords,
+	}
+}
+
+// kbItemView exposes structured metadata for a Feishu document or meeting item.
+type kbItemView struct {
+	ItemKind     string `json:"item_kind"`
+	CanonicalURL string `json:"canonical_url,omitempty"`
+	Source       string `json:"source,omitempty"`
+	ChatID       string `json:"chat_id,omitempty"`
+	WhereName    string `json:"where_name,omitempty"`
+	ItemAt       int64  `json:"item_at,omitempty"`
+}
+
+// kbEntryView extends kbObject with list/header metadata so the library list
+// and detail view render status, importance, summaries, tags, and counts
+// without extra round-trips.
+type kbEntryView struct {
+	kbObject
+	OneLine       string   `json:"one_line,omitempty"`
+	Goal          string   `json:"goal,omitempty"`
+	MyRole        string   `json:"my_role,omitempty"`
+	Note          string   `json:"note,omitempty"`
+	ProjectKind   string   `json:"project_kind,omitempty"`
+	ProjectStatus string   `json:"project_status,omitempty"`
+	Importance    string   `json:"importance,omitempty"`
+	Relevance     int      `json:"relevance,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Keywords      []string `json:"keywords,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	ChatKind      string   `json:"chat_kind,omitempty"`
+	WhereName     string   `json:"where_name,omitempty"`
+	ItemKind      string   `json:"item_kind,omitempty"`
+	ItemURL       string   `json:"item_url,omitempty"`
+	ProjectCount  int      `json:"project_count,omitempty"`
+	ChatCount     int      `json:"chat_count,omitempty"`
+	PointCount    int      `json:"point_count,omitempty"`
+}
 
 // kbObjectStore wraps the short SQL transactions for archive rows. The single
 // connection means callers must not hold these across file/network work.
@@ -220,6 +289,325 @@ func (store *kbObjectStore) kindCounts(kind string, statuses []string) (int, err
 	}
 	var n int
 	return n, store.db.QueryRow(q, args...).Scan(&n)
+}
+
+// kindVisibleCounts returns per-kind and total counts for the given statuses in
+// one SQL pass, so filter chips always display true database totals.
+func (store *kbObjectStore) kindVisibleCounts(statuses []string) (map[string]int, error) {
+	q := `SELECT kind, count(*) FROM kb_objects WHERE status IN (` + placeholders(len(statuses)) + `) GROUP BY kind`
+	args := make([]any, 0, len(statuses))
+	for _, st := range statuses {
+		args = append(args, st)
+	}
+	rows, err := store.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{
+		"all":         0,
+		kbKindProject: 0,
+		kbKindTopic:   0,
+		kbKindChat:    0,
+		kbKindDoc:     0,
+		kbKindPerson:  0,
+	}
+	for rows.Next() {
+		var kind string
+		var n int
+		if err := rows.Scan(&kind, &n); err != nil {
+			return nil, err
+		}
+		out[kind] = n
+		out["all"] += n
+	}
+	return out, rows.Err()
+}
+
+// kbEntriesMaxLimit caps a single browser list page while allowing larger
+// pages than the default 40.
+const kbEntriesMaxLimit = 200
+
+// listVisiblePage returns one paginated slice of active/fading entries with
+// metadata, deterministic counts and channel hints, plus the unfiltered total
+// matching kinds and query.
+func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset, limit int) ([]kbEntryView, int, bool, error) {
+	if limit <= 0 {
+		limit = kbSearchDefaultLimit
+	}
+	if limit > kbEntriesMaxLimit {
+		limit = kbEntriesMaxLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	statuses := []string{kbObjectActive, kbObjectFading}
+	where := `WHERE o.status IN (` + placeholders(len(statuses)) + `)`
+	args := make([]any, 0, len(statuses)+len(kinds)+6)
+	for _, st := range statuses {
+		args = append(args, st)
+	}
+	if len(kinds) > 0 {
+		where += ` AND o.kind IN (` + placeholders(len(kinds)) + `)`
+		for _, k := range kinds {
+			args = append(args, k)
+		}
+	}
+	if q := strings.TrimSpace(query); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		where += ` AND (LOWER(o.title) LIKE ? OR LOWER(COALESCE(m.one_line,'')) LIKE ? OR LOWER(COALESCE(m.tags_json,'')) LIKE ?)`
+		args = append(args, like, like, like)
+	}
+
+	var total int
+	countSQL := `SELECT count(*) FROM kb_objects o LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id ` + where
+	if err := store.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
+		return nil, 0, false, err
+	}
+	if total == 0 || offset >= total {
+		return []kbEntryView{}, total, false, nil
+	}
+
+	pageSQL := `SELECT ` + kbObjectColumnsO + `,
+		COALESCE(m.one_line,''), COALESCE(m.goal,''), COALESCE(m.my_role,''), COALESCE(m.note,''),
+		COALESCE(m.project_kind,''), COALESCE(m.project_status,''), COALESCE(m.importance,''), COALESCE(m.relevance,0),
+		COALESCE(m.tags_json,'[]'), COALESCE(m.keywords_json,'[]'),
+		COALESCE(it.source,''), COALESCE(it.where_name,''), COALESCE(it.item_kind,''), COALESCE(it.canonical_url,'')
+		FROM kb_objects o
+		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
+		LEFT JOIN kb_items it ON it.object_id=o.object_id ` + where + `
+		ORDER BY o.pinned DESC, CASE WHEN o.status='fading' THEN 1 ELSE 0 END ASC, o.updated_at DESC, o.object_id ASC
+		LIMIT ? OFFSET ?`
+	pageArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := store.db.Query(pageSQL, pageArgs...)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer rows.Close()
+	out := make([]kbEntryView, 0, min(limit, total-offset))
+	for rows.Next() {
+		v, err := scanKBEntryView(rows)
+		if err != nil {
+			return nil, 0, false, err
+		}
+		out = append(out, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, false, err
+	}
+	if err := store.enrichEntryViews(out); err != nil {
+		return nil, 0, false, err
+	}
+	hasMore := offset+len(out) < total
+	return out, total, hasMore, nil
+}
+
+func scanKBEntryView(row kbRowScanner) (kbEntryView, error) {
+	var v kbEntryView
+	var pinned, private, sensitive int
+	var tagsJSON, keywordsJSON string
+	if err := row.Scan(
+		&v.ID, &v.Kind, &v.Path, &v.Title, &v.ParentID, &v.Status, &v.Revision, &v.Hash,
+		&v.InputHash, &v.OutputHash, &pinned, &private, &sensitive, &v.LastSeenAt, &v.LastConfirmedAt,
+		&v.UpdatedAt, &v.DeletedAt, &v.ExpireAt,
+		&v.OneLine, &v.Goal, &v.MyRole, &v.Note,
+		&v.ProjectKind, &v.ProjectStatus, &v.Importance, &v.Relevance,
+		&tagsJSON, &keywordsJSON,
+		&v.Source, &v.WhereName, &v.ItemKind, &v.ItemURL,
+	); err != nil {
+		return v, err
+	}
+	v.Pinned, v.Private, v.Sensitive = pinned != 0, private != 0, sensitive != 0
+	_ = json.Unmarshal([]byte(tagsJSON), &v.Tags)
+	_ = json.Unmarshal([]byte(keywordsJSON), &v.Keywords)
+	if v.Source == "" {
+		v.Source = kbInferSourceFromPath(v.Path)
+	}
+	return v, nil
+}
+
+func kbInferSourceFromPath(p string) string {
+	switch {
+	case strings.HasPrefix(p, "chats/ext-larkx/") || strings.HasPrefix(p, "docs/ext-larkx/"):
+		return "ext:larkx"
+	case strings.HasPrefix(p, "chats/ext-lark/") || strings.HasPrefix(p, "docs/ext-lark/"):
+		return "ext:lark"
+	case strings.HasPrefix(p, "chats/ext-wechat/") || strings.HasPrefix(p, "docs/ext-wechat/"):
+		return "ext:wechat"
+	case strings.HasPrefix(p, "chats/ext-github/") || strings.HasPrefix(p, "docs/ext-github/"):
+		return "ext:github"
+	case strings.HasPrefix(p, "docs/wb-"):
+		return "wb"
+	}
+	return ""
+}
+
+// enrichEntryViews fills per-kind summary stats (person project/chat counts,
+// topic point counts, chat kind hints) in bounded grouped queries.
+func (store *kbObjectStore) enrichEntryViews(entries []kbEntryView) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	var personIDs, topicIDs, chatIDs []any
+	byID := make(map[string]*kbEntryView, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		byID[e.ID] = e
+		switch e.Kind {
+		case kbKindPerson:
+			personIDs = append(personIDs, e.ID)
+		case kbKindTopic:
+			topicIDs = append(topicIDs, e.ID)
+		case kbKindChat:
+			chatIDs = append(chatIDs, e.ID)
+		}
+	}
+	if len(personIDs) > 0 {
+		q := `SELECT l.from_id, o.kind, count(DISTINCT o.object_id)
+			FROM kb_links l
+			JOIN kb_objects o ON o.object_id=l.to_id
+			WHERE l.from_id IN (` + placeholders(len(personIDs)) + `) AND l.state='active'
+				AND o.status IN ('active','fading') AND o.kind IN ('project','chat')
+			GROUP BY l.from_id, o.kind`
+		rows, err := store.db.Query(q, personIDs...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var pid, kind string
+			var n int
+			if err := rows.Scan(&pid, &kind, &n); err != nil {
+				rows.Close()
+				return err
+			}
+			if e := byID[pid]; e != nil {
+				if kind == kbKindProject {
+					e.ProjectCount = n
+				} else if kind == kbKindChat {
+					e.ChatCount = n
+				}
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	if len(topicIDs) > 0 {
+		q := `SELECT topic_id, count(*) FROM kb_topic_points WHERE topic_id IN (` + placeholders(len(topicIDs)) + `) GROUP BY topic_id`
+		rows, err := store.db.Query(q, topicIDs...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var tid string
+			var n int
+			if err := rows.Scan(&tid, &n); err != nil {
+				rows.Close()
+				return err
+			}
+			if e := byID[tid]; e != nil {
+				e.PointCount = n
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	if len(chatIDs) > 0 {
+		kinds, err := kbLookupChatKinds(store.db, chatIDs)
+		if err != nil {
+			return err
+		}
+		for cid, ck := range kinds {
+			if e := byID[cid]; e != nil && ck != "" {
+				e.ChatKind = ck
+			}
+		}
+	}
+	return nil
+}
+
+// kbLookupChatKinds resolves chat_kind (dm/group/bot) for a batch of chat
+// object IDs using kb_provenance (PK prefix on object_id) + indexed lookup on
+// kb_outbox(source, ref, status), avoiding full scans of kb_outbox.
+func kbLookupChatKinds(db *sql.DB, chatIDs []any) (map[string]string, error) {
+	out := map[string]string{}
+	if len(chatIDs) == 0 {
+		return out, nil
+	}
+	q := `SELECT p.object_id,
+		COALESCE((SELECT json_extract(ob.payload_json,'$.ChatKind') FROM kb_outbox ob
+			WHERE ob.source=p.source AND ob.ref=p.ref AND ob.status IN ('stored','done') LIMIT 1), '')
+		FROM (SELECT object_id, MIN(source) AS source, MIN(ref) AS ref
+			FROM kb_provenance WHERE object_id IN (` + placeholders(len(chatIDs)) + `)
+			GROUP BY object_id) p`
+	rows, err := db.Query(q, chatIDs...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, ck string
+		if err := rows.Scan(&cid, &ck); err != nil {
+			return nil, err
+		}
+		if ck != "" {
+			out[cid] = ck
+		}
+	}
+	return out, rows.Err()
+}
+
+func (store *kbObjectStore) getEntryView(id string) (*kbEntryView, kbEntityMeta, *kbItemView, error) {
+	obj, err := store.get(id)
+	if err != nil {
+		return nil, kbEntityMeta{}, nil, err
+	}
+	meta, err := loadKBEntityMeta(store.db, id)
+	if err != nil {
+		return nil, kbEntityMeta{}, nil, err
+	}
+	var item *kbItemView
+	if obj.Kind == kbKindDoc {
+		var it kbItemView
+		err := store.db.QueryRow(`SELECT item_kind, canonical_url, source, source_chat_id, where_name, item_at
+			FROM kb_items WHERE object_id=?`, id).Scan(
+			&it.ItemKind, &it.CanonicalURL, &it.Source, &it.ChatID, &it.WhereName, &it.ItemAt)
+		if err == nil {
+			item = &it
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, kbEntityMeta{}, nil, err
+		}
+	}
+	view := kbEntryView{
+		kbObject:      *obj,
+		OneLine:       meta.OneLine,
+		Goal:          meta.Goal,
+		MyRole:        meta.MyRole,
+		Note:          meta.Note,
+		ProjectKind:   meta.ProjectKind,
+		ProjectStatus: meta.ProjectStatus,
+		Importance:    meta.Importance,
+		Relevance:     meta.Relevance,
+		Tags:          meta.Tags,
+		Keywords:      meta.Keywords,
+		Source:        kbInferSourceFromPath(obj.Path),
+	}
+	if item != nil {
+		if item.Source != "" {
+			view.Source = item.Source
+		}
+		view.WhereName = item.WhereName
+		view.ItemKind = item.ItemKind
+		view.ItemURL = item.CanonicalURL
+	}
+	slice := []kbEntryView{view}
+	if err := store.enrichEntryViews(slice); err != nil {
+		return nil, kbEntityMeta{}, nil, err
+	}
+	return &slice[0], meta, item, nil
 }
 
 // readable reports whether the archive's material may still be shown: not

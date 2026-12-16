@@ -16,9 +16,10 @@ type kbEvent struct {
 	Ref        string // conversation or document id
 	ChatName   string // human-readable conversation/document title when the origin provides one
 	MsgID      string
-	Sender     string    // display name
-	SenderID   string    `json:",omitempty"`
-	At         time.Time `json:",omitzero"` // when the message was sent
+	Sender      string    // display name
+	SenderID    string    `json:",omitempty"`
+	HumanSender *bool     `json:",omitempty"` // false when platform marks sender as a bot/app
+	At          time.Time `json:",omitzero"`  // when the message was sent
 	Mine       bool
 	Muted      bool
 	ChatKind   string // dm | group | bot | official | ...

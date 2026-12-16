@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -73,14 +74,54 @@ func (s *kbStore) recordPersonHandle(personID, source, handleHash string) error 
 	return s.writeJSON(rel, file)
 }
 
+var (
+	kbBotNameSuffixes = []string{
+		"助手", "助理", "管家", "机器人", "小助手",
+		"通知", "消息通知", "报警", "告警", "巡检", "提醒",
+		"监控", "广播", "播报", "推送", "总表", "项目管理", "客服",
+	}
+	kbBotNameContains = []string{
+		"oncall", "平台报警", "消息通知", "定期提醒", "自动提醒", "自动通知",
+		"webhook", "noreply", "no-reply", "notifier", "daemon",
+	}
+	kbBotTokenRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])bot(?:$|[^a-z0-9])|[\p{Han}]bot$`)
+)
+
+// kbIsLikelyBotName reports whether a sender display name matches structural
+// patterns of bots, automated assistants, or system notification accounts.
+func kbIsLikelyBotName(name string) bool {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	for _, sub := range kbBotNameContains {
+		if strings.Contains(low, sub) {
+			return true
+		}
+	}
+	for _, suf := range kbBotNameSuffixes {
+		if strings.HasSuffix(s, suf) {
+			return true
+		}
+	}
+	return kbBotTokenRe.MatchString(s)
+}
+
 func kbEligiblePersonEvent(ev kbEvent) bool {
 	if ev.IsDoc || ev.Mine {
+		return false
+	}
+	if ev.HumanSender != nil && !*ev.HumanSender {
 		return false
 	}
 	if ev.ChatKind == "bot" || ev.ChatKind == "official" {
 		return false
 	}
-	return strings.TrimSpace(ev.SenderID) != "" && strings.TrimSpace(ev.Sender) != ""
+	if strings.TrimSpace(ev.SenderID) == "" || strings.TrimSpace(ev.Sender) == "" {
+		return false
+	}
+	return !kbIsLikelyBotName(ev.Sender)
 }
 
 // upsertIngestPersonTx deterministically creates or refreshes a person entity
@@ -237,13 +278,12 @@ func kbPromptKindTx(q kbQuerier, obj *kbObject) string {
 	if obj.Kind != kbKindChat {
 		return obj.Kind
 	}
-	// Read only the most recent stored outbox row for this chat rather than
-	// scanning every message in the conversation on every person summary write.
-	rows, err := q.Query(`SELECT p.payload_json FROM kb_outbox p
-		WHERE p.`+storedOutboxClause+` AND EXISTS (
-			SELECT 1 FROM kb_receipts r WHERE r.object_id=? AND r.source=p.source AND r.ref=p.ref
-		)
-		ORDER BY p.created_at DESC, p.event_id DESC LIMIT 1`, obj.ID)
+	// Hit kb_outbox_source_ref_status via kb_receipts rather than scanning
+	// kb_outbox to sort by created_at (every message in a chat shares ChatKind).
+	rows, err := q.Query(`SELECT p.payload_json FROM kb_receipts r
+		JOIN kb_outbox p ON p.source=r.source AND p.ref=r.ref
+		WHERE r.object_id=? AND p.`+storedOutboxClause+`
+		LIMIT 1`, obj.ID)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -435,7 +475,7 @@ func (in *kbIngest) writePersonSummary(personID string) error {
 	if len(projects) > 0 {
 		b.WriteString("## 项目\n")
 		for _, pr := range projects {
-			fmt.Fprintf(&b, "- %s（projects/%s）\n", pr.title, kbSafeID(pr.id))
+			fmt.Fprintf(&b, "- %s\n", pr.title)
 		}
 		b.WriteString("\n")
 	}
@@ -448,9 +488,9 @@ func (in *kbIngest) writePersonSummary(personID string) error {
 				oneLine = ""
 			}
 			if oneLine != "" {
-				fmt.Fprintf(&b, "- %s（chats/%s，%s） — %s\n", ch.title, kbSafeID(ch.id), ch.kind, oneLine)
+				fmt.Fprintf(&b, "- %s — %s\n", ch.title, oneLine)
 			} else {
-				fmt.Fprintf(&b, "- %s（chats/%s，%s）\n", ch.title, kbSafeID(ch.id), ch.kind)
+				fmt.Fprintf(&b, "- %s\n", ch.title)
 			}
 		}
 		b.WriteString("\n")
@@ -473,7 +513,7 @@ func (in *kbIngest) writePersonSummary(personID string) error {
 	}
 
 	content := b.String()
-	if err := in.engine.store.writeText(obj.Path, content); err != nil {
+	if err := in.engine.store.writeText(summaryPathFor(obj), content); err != nil {
 		return err
 	}
 	doc := searchDoc{
@@ -543,7 +583,7 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 	for _, item := range people {
 		name := strings.TrimSpace(item.Name)
 		note := kbOneLine(item.Note)
-		if name == "" || note == "" {
+		if name == "" || note == "" || kbIsLikelyBotName(name) {
 			continue
 		}
 		norm := kbNormName(name)
@@ -757,6 +797,129 @@ func (e *kbEngine) backfillB4B5Once() error {
 		return err
 	}
 	return kbPutKV(e.db, kbBackfillB4B5Key, e.clock().Unix())
+}
+
+// purgeNonHumanPeople removes bot/app/system accounts previously recorded as
+// people (matched by HumanSender=false, participation in bot/official chats,
+// structural bot display names, or high-volume card-only broadcasts) and cleans
+// their links, generated rows, search documents and files.
+func (in *kbIngest) purgeNonHumanPeople() (int, error) {
+	if in == nil || in.engine == nil || in.engine.db == nil {
+		return 0, nil
+	}
+	db := in.engine.db
+	botPersonIDs := map[string]bool{}
+
+	pRows, err := db.Query(`SELECT object_id, title FROM kb_objects WHERE kind=? AND status<>'trashed'`, kbKindPerson)
+	if err != nil {
+		return 0, err
+	}
+	for pRows.Next() {
+		var id, title string
+		if err := pRows.Scan(&id, &title); err != nil {
+			pRows.Close()
+			return 0, err
+		}
+		if kbIsLikelyBotName(title) {
+			botPersonIDs[id] = true
+		}
+	}
+	pRows.Close()
+	if err := pRows.Err(); err != nil {
+		return 0, err
+	}
+
+	oRows, err := db.Query(`SELECT payload_json FROM kb_outbox WHERE status IN ('stored','done')`)
+	if err != nil {
+		return 0, err
+	}
+	type senderKey struct{ source, senderID string }
+	type senderStats struct {
+		total, cards int
+		flaggedBot   bool
+	}
+	stats := map[senderKey]*senderStats{}
+	for oRows.Next() {
+		var raw string
+		if err := oRows.Scan(&raw); err != nil {
+			oRows.Close()
+			return 0, err
+		}
+		var ev kbEvent
+		if json.Unmarshal([]byte(raw), &ev) != nil || ev.Mine {
+			continue
+		}
+		sid := strings.TrimSpace(ev.SenderID)
+		if sid == "" {
+			continue
+		}
+		k := senderKey{ev.Source, sid}
+		st := stats[k]
+		if st == nil {
+			st = &senderStats{}
+			stats[k] = st
+		}
+		st.total++
+		if ev.View != nil && ev.View.Kind == "card" {
+			st.cards++
+		}
+		if (ev.HumanSender != nil && !*ev.HumanSender) || ev.ChatKind == "bot" || ev.ChatKind == "official" || kbIsLikelyBotName(ev.Sender) {
+			st.flaggedBot = true
+		}
+	}
+	oRows.Close()
+	if err := oRows.Err(); err != nil {
+		return 0, err
+	}
+	for k, st := range stats {
+		if !st.flaggedBot && !(st.total >= 10 && st.cards == st.total) {
+			continue
+		}
+		h, err := in.engine.store.hashHandle(k.source, k.senderID)
+		if err == nil && h != "" {
+			botPersonIDs["auto-person-"+h] = true
+		}
+	}
+
+	removed := 0
+	for id := range botPersonIDs {
+		obj, err := (&kbObjectStore{db: db}).get(id)
+		if err != nil || obj.Kind != kbKindPerson {
+			continue
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			return removed, err
+		}
+		_, err = tx.Exec(`DELETE FROM kb_links WHERE from_id=? OR to_id=?`, id, id)
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM kb_generated WHERE node_id=? OR source_id=?`, id, id)
+		}
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM kb_entity_meta WHERE object_id=?`, id)
+		}
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM kb_provenance WHERE object_id=?`, id)
+		}
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM search_docs WHERE doc_id=? OR doc_id LIKE ?`, "kb:"+kbKindPerson+":"+id, "kb:generated:%:"+id)
+		}
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, id)
+		}
+		if err != nil {
+			tx.Rollback()
+			return removed, err
+		}
+		if err := tx.Commit(); err != nil {
+			return removed, err
+		}
+		_ = in.engine.store.remove(obj.Path)
+		_ = in.engine.store.remove(summaryPathFor(obj))
+		_ = in.engine.store.remove(kbPersonHandlesPath(id))
+		removed++
+	}
+	return removed, nil
 }
 
 // kbMarshalJSONArray encodes a non-nil string slice helper for tests or logs.

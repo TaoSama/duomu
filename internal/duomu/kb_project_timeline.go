@@ -109,7 +109,7 @@ func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (
 		} else if !r.Event.At.IsZero() && r.Event.At.Before(cutoff) {
 			continue
 		}
-		line := strings.TrimSpace(kbLine(r.Event))
+		line := strings.TrimSpace(kbLineWithFallback(r.Event, r.CreatedAt))
 		if line == "" {
 			continue
 		}
@@ -459,7 +459,11 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 			summary = truncateUTF8Bytes(strings.TrimSpace(string(b)), 2000)
 		}
 		if summary != "" {
-			chats = append(chats, KBChatRef{ID: cid, State: "open", Summary: summary})
+			label := strings.TrimSpace(ctitle)
+			if label == "" {
+				label = cid
+			}
+			chats = append(chats, KBChatRef{ID: label, State: "open", Summary: summary})
 		}
 	}
 	chatRows.Close()

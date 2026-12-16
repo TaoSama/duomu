@@ -27,6 +27,7 @@ func (s *Server) kbBrowserRoutes(mux *http.ServeMux) {
 	api("GET /api/kb/search", s.kbBrowserSearch)
 	api("GET /api/kb/map", s.kbMap)
 	api("GET /api/kb/entries/{id}/summary", s.kbEntrySummary)
+	api("GET /api/kb/entries/{id}/timeline", s.kbEntryTimeline)
 	api("GET /api/kb/entries/{id}/sources", s.kbGeneratedSources)
 	api("GET /api/kb/entries/{id}/material", s.kbArchivedMaterial)
 	human("POST /api/kb/entries/{id}/sources/recover", s.kbRecoverSources)
@@ -117,6 +118,63 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 		"object_id": id,
 		"summary":   summary,
 	})
+}
+
+// kbProjectLogView is one chronological update on a project's timeline.
+type kbProjectLogView struct {
+	LogID      int64  `json:"log_id"`
+	CreatedAt  int64  `json:"created_at"`
+	SourceID   string `json:"source_id,omitempty"`
+	SourceName string `json:"source_name,omitempty"`
+	SourceKind string `json:"source_kind,omitempty"`
+	SourceExt  string `json:"source_ext,omitempty"`
+	EntryText  string `json:"entry_text"`
+}
+
+// kbEntryTimeline returns the chronological progress log for a project archive,
+// newest entries first.
+func (s *Server) kbEntryTimeline(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	db := s.kbResourceEngine().db
+	obj, err := (&kbObjectStore{db: db}).get(id)
+	if err != nil || obj.Status == kbObjectTrashed {
+		http.NotFound(w, r)
+		return
+	}
+	rows, err := db.Query(`SELECT l.log_id, l.created_at, l.source_id, l.source_name, l.entry_text,
+			COALESCE(o.title,''), COALESCE(o.kind,''), COALESCE(o.path,'')
+		FROM kb_project_log l
+		LEFT JOIN kb_objects o ON o.object_id = l.source_id
+		WHERE l.project_id = ?
+		ORDER BY l.created_at DESC, l.log_id DESC
+		LIMIT 100`, id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	defer rows.Close()
+	entries := []kbProjectLogView{}
+	for rows.Next() {
+		var row kbProjectLogView
+		var objTitle, objKind, objPath string
+		if err := rows.Scan(&row.LogID, &row.CreatedAt, &row.SourceID, &row.SourceName, &row.EntryText,
+			&objTitle, &objKind, &objPath); err != nil {
+			fail(w, err)
+			return
+		}
+		if strings.TrimSpace(row.SourceName) == "" {
+			row.SourceName = objTitle
+		}
+		row.SourceKind = objKind
+		row.SourceExt = strings.TrimPrefix(kbInferSourceFromPath(objPath), "ext:")
+		entries = append(entries, row)
+	}
+	if err := rows.Err(); err != nil {
+		fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "entries": entries})
 }
 
 // Source labels and material are only served inside the existing authenticated
