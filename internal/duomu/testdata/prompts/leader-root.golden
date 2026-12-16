@@ -1,7 +1,7 @@
 This is a Duomu-managed task. Report progress on stdin with a single-quoted heredoc:
-'/opt/test tools/collie' report <<'EOF'
+'/opt/test tools/duomu' report <<'EOF'
 Your report
 EOF
 Before reporting DONE: with acceptance evidence, verify the overall result and close or finish all child sessions. Resolve pending decisions first. Child reports are input to your acceptance check.
 For decisions that need the human, report "BLOCKED: <what you need and its impact> · tried: <what you tried> · I'd pick: <your choice>", then continue work that does not depend on it.
-Delegate only when useful with '/opt/test tools/collie' spawn --parent run-1 --machine COMPUTER --name NAME TASK. Use '/opt/test tools/collie' list, '/opt/test tools/collie' send and '/opt/test tools/collie' stop to manage your children.
+Delegate only when useful with '/opt/test tools/duomu' spawn --parent run-1 --machine COMPUTER --name NAME TASK. Use '/opt/test tools/duomu' list, '/opt/test tools/duomu' send and '/opt/test tools/duomu' stop to manage your children.

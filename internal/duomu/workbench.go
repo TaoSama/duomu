@@ -22,7 +22,7 @@ import (
 // (embedded when the site allows it, else a link card) and shortcuts to
 // Collie's own pages and structured extension views. Collie holds no data
 // of its own here. A module can be shared with agents: "read" lets Collie and
-// the workers it started read the module's feed (`collie wb read`); "keep"
+// the workers it started read the module's feed (`duomu wb read`); "keep"
 // also snapshots it into the router folder, where the dream distills it into
 // memory/notes/wb-<id>.md.
 
@@ -86,12 +86,12 @@ type wbConfig struct {
 }
 
 // workbench keeps the layout (kv "workbench" in herd.db), the feed tokens
-// (COLLIE_HOME/wb/secrets.json, never sent back out) and the snapshots
+// (DUOMU_HOME/wb/secrets.json, never sent back out) and the snapshots
 // (router/wb/<id>/<date>.md).
 type workbench struct {
 	ext     *extHost
 	db      *sql.DB
-	dir     string // COLLIE_HOME/wb
+	dir     string // DUOMU_HOME/wb
 	router  string // the router folder: snapshots under wb/, notes under memory/notes/
 	client  *http.Client
 	saveMu  sync.Mutex // one layout save at a time, database and memory together

@@ -17,8 +17,8 @@ CHAT_P2P = 1
 CHATTER_USER = 1
 CHATTER_BOT = 2  # Chatter.type: a bot or app, not a person
 TAG_BOT = "bot"  # chat_tags of a direct chat with a bot
-REQUEST_FRESH = 600  # seconds: an older message is history to Collie, never a request
-WORKING_REACTION = "OnIt"  # the reaction a request gets when Collie takes it: 「在做了」
+REQUEST_FRESH = 600  # seconds: an older message is history to Duomu, never a request
+WORKING_REACTION = "OnIt"  # the reaction a request gets when Duomu takes it: 「在做了」
 DOC_CHAT = "doc:"  # a document's comments are a chat of their own
 MEDIA_MOST = 20 << 20
 CHAT_TOPICS = 3  # Chat.ChatMode THREAD_V2: a topic group, whose unread count is new topics
@@ -35,7 +35,7 @@ RECENT_MOST = 2000
 
 
 def is_request(text, word):
-    """text starts with the trigger word, as Collie reads it: then a space, a colon or nothing."""
+    """text starts with the trigger word, as Duomu reads it: then a space, a colon or nothing."""
     s = (text or "").lstrip()
     if not word or s[:len(word)].lower() != word.lower():
         return False
@@ -300,7 +300,7 @@ class FeishuConversations:
         return self.native_inbox.action(params)
 
     def _quick(self, msg, got):
-        """Your own request is marked before Collie hears of it: nothing to ask, the trigger word is enough."""
+        """Your own request is marked before Duomu hears of it: nothing to ask, the trigger word is enough."""
         if not self.trigger or not self.me or str(msg.get("from_id") or "") != self.me:
             return
         # Group requests wait for the hub's routing decision.
@@ -312,7 +312,7 @@ class FeishuConversations:
             echo = bool(msg.get("cid")) and msg["cid"] in self.own_cids
         at = int(msg.get("create_time") or 0)
         at = at / 1000 if at > 10 ** 12 else at
-        # Only what Collie will take: not ignored by 来源策略, not this adapter's own post, not history.
+        # Only what Duomu will take: not ignored by 来源策略, not this adapter's own post, not history.
         if self.ignored or echo or not at or time.time() - at > REQUEST_FRESH:
             return
         text, mention, mentions = self._written_details(self.me, msg.get("content_data") or {})
@@ -396,7 +396,7 @@ class FeishuConversations:
             forward_view.authors(self, forwards, picture_url)
 
     def _written(self, sender, data):
-        """A text or post message's text as Collie gets it, and whether it @-mentions you as a request (the @ then taken out)."""
+        """A text or post message's text as Duomu gets it, and whether it @-mentions you as a request (the @ then taken out)."""
         text, mention, _ = self._written_details(sender, data)
         return text, mention
 

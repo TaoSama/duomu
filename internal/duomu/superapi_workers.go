@@ -35,7 +35,7 @@ func (s *Server) superWorkerDetail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"worker": snapshot})
 }
 
-// spawnBody is what `collie spawn` sends.
+// spawnBody is what `duomu spawn` sends.
 type spawnBody struct {
 	Parent         string  `json:"parent"`
 	Kind           string  `json:"kind"`

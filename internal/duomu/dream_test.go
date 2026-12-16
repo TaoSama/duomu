@@ -450,11 +450,11 @@ func TestDreamRetriesRejectedPrompt(t *testing.T) {
 func TestDreamPromptOfflineScopeAndWorkbenchSnapshots(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	at := time.Date(2026, 1, 2, 3, 4, 0, 0, time.Local)
-	const bin = "/opt/test tools/collie"
+	const bin = "/opt/test tools/duomu"
 	prompt := sp.renderDreamPrompt(at, bin)
 	// The hub reads the two skill lines back out of the journal.
 	mustInclude(t, prompt, "[collie] Dream.", "可做成 skill：", "可改进 skill：",
-		"'/opt/test tools/collie' list", "dreams/2026-01-02-0304.md")
+		"'/opt/test tools/duomu' list", "dreams/2026-01-02-0304.md")
 	if strings.Contains(prompt, "wb/index.md") || strings.Contains(prompt, "{{") {
 		t.Fatalf("workbench disabled or prompt placeholders unresolved: %s", prompt)
 	}

@@ -1,4 +1,4 @@
-// Package web is Collie's browser UI: plain HTML, CSS and JS with no build
+// Package web is Duomu's browser UI: plain HTML, CSS and JS with no build
 // step, embedded into the binary.
 package web
 

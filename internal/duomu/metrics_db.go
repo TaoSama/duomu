@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// metrics.db is a separate SQLite WAL database (~/.collie/metrics.db) owned by
+// metrics.db is a separate SQLite WAL database (~/.duomu/metrics.db) owned by
 // the hub so 10s metric writes and multi-day history queries never contend with
 // herd.db's single-writer lock.
 

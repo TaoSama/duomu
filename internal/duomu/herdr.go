@@ -45,7 +45,7 @@ var startHerdrServerFn = startHerdrServer
 
 // dialHerdr connects to this computer's herdr. When the default socket has
 // nothing listening (e.g. after a restart or logout), start herdr's server in
-// the background and try again. Non-default sockets and COLLIE_NO_AUTO_HERDR=1
+// the background and try again. Non-default sockets and DUOMU_NO_AUTO_HERDR=1
 // return the original dial error without starting herdr.
 func dialHerdr(ctx context.Context, socket string) (net.Conn, error) {
 	var d net.Dialer

@@ -1,6 +1,6 @@
-// Package wechat is Collie's built-in WeChat extension: one iLink bot, bound
-// by QR code, whose owner's messages go to Collie and whose answers go back
-// within WeChat's reply window. It runs as `collie ext-wechat` and speaks
+// Package wechat is Duomu's built-in WeChat extension: one iLink bot, bound
+// by QR code, whose owner's messages go to Duomu and whose answers go back
+// within WeChat's reply window. It runs as `duomu ext-wechat` and speaks
 // extproto on stdin and stdout (extensions/README.md).
 package wechat
 

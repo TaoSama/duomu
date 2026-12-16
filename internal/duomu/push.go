@@ -357,10 +357,10 @@ func (sp *Super) pushSubjectLocked() string {
 	if b := sp.linkBaseLocked(); strings.HasPrefix(b, "https://") {
 		return strings.TrimRight(b, "/")
 	}
-	return "mailto:collie@localhost"
+	return "mailto:duomu@localhost"
 }
 
-// noticeNote is the push for a decision Collie recorded: a worker's dialog,
+// noticeNote is the push for a decision Duomu recorded: a worker's dialog,
 // a --opt or --check message. nil for anything else.
 func noticeNote(n notice) *pushNote {
 	if n.channel != "" {

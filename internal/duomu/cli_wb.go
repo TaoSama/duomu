@@ -11,8 +11,8 @@ import (
 
 const wbUsage = "usage: duomu wb ls | duomu wb read <module>"
 
-// cliWB is `collie wb`: the workbench modules the human shares with agents.
-// The pane tells the hub which agent asks (Collie, one of its workers, or
+// cliWB is `duomu wb`: the workbench modules the human shares with agents.
+// The pane tells the hub which agent asks (Duomu, one of its workers, or
 // another one it refuses).
 func cliWB(args []string) error {
 	if len(args) == 0 {

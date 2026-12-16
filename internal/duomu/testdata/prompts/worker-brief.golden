@@ -5,7 +5,7 @@ Report the cause.
 
 How this works:
 Report to Duomu on stdin with a single-quoted heredoc:
-'/opt/test tools/collie' report --worker fix-build <<'EOF'
+'/opt/test tools/duomu' report --worker fix-build <<'EOF'
 Your report
 EOF
 - Report verified milestones with evidence, the next step and its expected checkpoint. If a run records its own progress, leave it running for inspection.

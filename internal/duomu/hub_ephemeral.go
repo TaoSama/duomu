@@ -13,7 +13,7 @@ import (
 // a one-off instance) never comes back: its agents would run unowned forever
 // in the shared herdr. It closes what it started on its way out.
 
-// ephemeralHome: a COLLIE_HOME under the system temp directory belongs to a
+// ephemeralHome: a DUOMU_HOME under the system temp directory belongs to a
 // test or one-off hub. A production hub never keeps its data there.
 func ephemeralHome(dir string) bool {
 	abs, err := filepath.Abs(dir)
@@ -31,7 +31,7 @@ func ephemeralHome(dir string) bool {
 }
 
 // resolvedPath resolves symlinks in the deepest part of p that exists: a new
-// COLLIE_HOME is checked before it is created, and on macOS /tmp and /var are
+// DUOMU_HOME is checked before it is created, and on macOS /tmp and /var are
 // links into /private.
 func resolvedPath(p string) string {
 	p = filepath.Clean(p)

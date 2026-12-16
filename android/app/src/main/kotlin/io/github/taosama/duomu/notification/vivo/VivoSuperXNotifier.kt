@@ -32,7 +32,7 @@ internal enum class SuperXPublishOutcome {
 }
 
 /**
- * Mirrors the primary Collie attention [Notice] onto a vivo SuperX island card.
+ * Mirrors the primary Duomu attention [Notice] onto a vivo SuperX island card.
  *
  * This is a thin vendor adapter over the existing notification content and decision actions:
  * it never fetches data or talks to the Hub itself. [publishLive] is invoked from

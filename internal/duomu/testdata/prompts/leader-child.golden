@@ -1,5 +1,5 @@
 This is a Duomu-managed task. Report progress on stdin with a single-quoted heredoc:
-'/opt/test tools/collie' report <<'EOF'
+'/opt/test tools/duomu' report <<'EOF'
 Your report
 EOF
 Reports go to your parent. Report only for your own work. When your assigned work is complete, report DONE: followed by your acceptance evidence for the parent to verify.

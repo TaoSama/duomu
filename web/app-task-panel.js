@@ -188,7 +188,7 @@ duomuApp.register(function* (shared) {
       </div>`;
   }
   // Delivery state projected onto this task: the scheduled review handed to
-  // Duomu, and nudges sent to workers (collie send --task). Reuses the chat
+  // Duomu, and nudges sent to workers (duomu send --task). Reuses the chat
   // receipt visual language; the rows have no actions because some have no
   // chat entry of their own.
   function taskFollowupDeliveriesHTML(path) {

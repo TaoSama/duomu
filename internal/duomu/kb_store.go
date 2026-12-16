@@ -11,7 +11,7 @@ import (
 	"sync"
 )
 
-// kbStore owns the authoritative file tree under COLLIE_HOME/kb. This tree is
+// kbStore owns the authoritative file tree under DUOMU_HOME/kb. This tree is
 // never placed under router/: that directory is mirrored whole to every node,
 // which would leak raw material and bloat sync traffic. Directories are 0700
 // and files 0600; every write is a temp file plus an atomic rename.

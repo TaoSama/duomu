@@ -32,7 +32,7 @@ const (
 	// file names, MIME values, text and footer. Files past the budget go out
 	// as hub download links instead of breaking the extension's frame scanner.
 	extInlineBatchMost = 60 << 20
-	// replyFileMost bounds a file sent with `collie reply --file`.
+	// replyFileMost bounds a file sent with `duomu reply --file`.
 	replyFileMost = 512 << 20
 	// stagedKeep is how long an uploaded file waits for the reply it goes with.
 	stagedKeep = 24 * time.Hour
@@ -116,7 +116,7 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request) {
 
 func (h *extHost) stagedDir() string { return filepath.Join(h.home, "ext-outbox", "staged") }
 
-// stageReplyFile is POST /api/super/reply-files: `collie reply --file`
+// stageReplyFile is POST /api/super/reply-files: `duomu reply --file`
 // uploads each file here first, streamed, and names it in the reply by the
 // id it gets back.
 func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {

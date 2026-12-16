@@ -14,7 +14,7 @@ import (
 )
 
 // Local extensions (extensions/README.md §9): a package someone put in
-// COLLIE_HOME/ext/<id>/pkg/<version>/ on some computer, with its
+// DUOMU_HOME/ext/<id>/pkg/<version>/ on some computer, with its
 // collie-extension.json and program. Not compiled in and not checked: the
 // 接入 page says so. It runs on the computer it was found on.
 

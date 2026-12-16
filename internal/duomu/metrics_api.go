@@ -44,7 +44,7 @@ func defaultMetricsWatermarks() metricsWatermarks {
 
 // metricsWatermarksFor computes the exact read-only memory warning/critical
 // thresholds matching the resource guard formula (calcMemThresholds) for a
-// host with memTotal bytes and optional COLLIE_MEM_WARN_PCT override.
+// host with memTotal bytes and optional DUOMU_MEM_WARN_PCT override.
 func metricsWatermarksFor(memTotal uint64, warnPctEnv string) metricsWatermarks {
 	wm := metricsWatermarks{
 		BlackboxMemPct:      blackboxMemPct,

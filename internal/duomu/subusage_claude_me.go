@@ -172,7 +172,7 @@ func readClaudeEnv(ctx context.Context, home string) (map[string]string, bool) {
 	}
 	// The rc file the aliases live in exports them too; without one there is nothing to read.
 	if name, bin, _ := aliasShell(home, loginShell()); isFile(filepath.Join(home, "."+name+"rc")) {
-		script := `printf '\002collie-aliases\002%s\037%s' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN"; printf '\003collie-aliases\003'`
+		script := `printf '\002duomu-aliases\002%s\037%s' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN"; printf '\003duomu-aliases\003'`
 		out, err := runShell(ctx, home, bin, script)
 		if err != nil {
 			return nil, false

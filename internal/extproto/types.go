@@ -58,8 +58,8 @@ type InitializeParams struct {
 }
 
 type HostInfo struct {
-	Name         string   `json:"name"`    // "collie"
-	Version      string   `json:"version"` // Collie's version
+	Name         string   `json:"name"`    // "duomu"
+	Version      string   `json:"version"` // Duomu's version
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 

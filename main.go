@@ -1,4 +1,4 @@
-// Duomu (collie CLI) — a quiet web console and super-agent for coding agents in herdr.
+// Duomu — a quiet web console and super-agent for coding agents in herdr.
 package main
 
 import (

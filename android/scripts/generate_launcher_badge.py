@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Collie Android launcher and notification icon PNG assets.
+"""Generate Duomu Android launcher and notification icon PNG assets.
 
 Both the Android native app and Chrome PWA share the dark base (#111317) with a
 white five-piece geometric paw and coral-red (#E35D42) upper-right toe. To keep
@@ -242,7 +242,7 @@ def default_foreground_output() -> Path:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate Collie Android plain, badged, and adaptive-foreground launcher PNGs.",
+        description="Generate Duomu Android plain, badged, and adaptive-foreground launcher PNGs.",
     )
     parser.add_argument(
         "--plain-output",

@@ -204,7 +204,7 @@ func (s *Server) runAside(ctx context.Context, run asideRun) (string, error) {
 		file := filepath.Join(cmp.Or(os.Getenv("CODEX_HOME"), codexRoot(s.home)), "config.toml")
 		run.Model = codexConfigModel(file, readCodexConfig(file).value("", "profile"))
 	}
-	dir, err := os.MkdirTemp("", "collie-aside-*")
+	dir, err := os.MkdirTemp("", "duomu-aside-*")
 	if err != nil {
 		return "", err
 	}

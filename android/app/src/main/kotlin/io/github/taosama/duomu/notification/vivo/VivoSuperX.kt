@@ -14,7 +14,7 @@ import java.lang.reflect.InvocationTargetException
 /**
  * vivo OriginOS SuperX (原子岛/超级岛) protocol constants and pure data mapping.
  *
- * The Collie notification pipeline is vendor-neutral: [io.github.taosama.duomu.notification.LiveNotifications]
+ * The Duomu notification pipeline is vendor-neutral: [io.github.taosama.duomu.notification.LiveNotifications]
  * keeps posting its ordinary notifications and decision actions. This package only mirrors the
  * primary live [io.github.taosama.duomu.notification.Notice] onto a SuperX card on OriginOS 6+
  * devices whose applicationId is in the build-configured SuperX selfuse package list. The system
@@ -277,7 +277,7 @@ internal class SuperXCardClock {
 
 /**
  * Default capability probe for the SuperX mirror: configured selfuse package id plus OriginOS
- * generation >= 16. Standard builds (the default Collie package and every CI/release build)
+ * generation >= 16. Standard builds (the default Duomu package and every CI/release build)
  * short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
  */
 internal fun defaultSuperXScene(app: Context): String =

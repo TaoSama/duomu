@@ -34,7 +34,7 @@ class Drafts:
                 "--setting-sources", "", "--settings", '{"disableAllHooks":true}',
                 "--disable-slash-commands", "--no-session-persistence", "--system-prompt", PROMPT]
         prompt = json.dumps({"用户要求": hint[:600], "引用资料": context[:4500]}, ensure_ascii=False)
-        with tempfile.TemporaryDirectory(prefix="collie-doc-draft-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="duomu-doc-draft-") as scratch:
             with self.mu:
                 if ref in self.cancelled:
                     self.cancelled.remove(ref)

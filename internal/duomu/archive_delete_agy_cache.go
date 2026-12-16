@@ -56,7 +56,7 @@ func planAgyDeleteCaches(root *os.Root, id string) ([]agyDeleteCache, error) {
 }
 
 func (c agyDeleteCache) replace(root *os.Root) error {
-	tmp := filepath.Join(filepath.Dir(c.name), ".collie-delete-"+rand.Text())
+	tmp := filepath.Join(filepath.Dir(c.name), ".duomu-delete-"+rand.Text())
 	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err

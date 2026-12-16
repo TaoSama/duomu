@@ -68,7 +68,7 @@ func sameFileSnapshot(a, b os.FileInfo) bool {
 }
 
 func writeTempFile0600(dir string, data []byte) (string, error) {
-	tmp, err := os.CreateTemp(dir, ".collie-trust-*")
+	tmp, err := os.CreateTemp(dir, ".duomu-trust-*")
 	if err != nil {
 		return "", err
 	}

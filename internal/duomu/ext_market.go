@@ -22,7 +22,7 @@ import (
 // not, with collie-marketplace.json at its root listing the extensions in it.
 // The hub reads the index, installs a package (a directory at a pinned
 // commit, or an archive attached to a release, ext_market_pkg.go) into
-// COLLIE_HOME/market/pkgs/<id>/<version>/ with every file's sha256, and the
+// DUOMU_HOME/market/pkgs/<id>/<version>/ with every file's sha256, and the
 // computer that runs it downloads the package from the hub (with its own
 // device token) and checks each file. Only the hub holds the repository token.
 
@@ -51,7 +51,7 @@ type marketPackageMeta struct {
 }
 
 // ExtMarket is one configured marketplace (kv "ext_markets"; its token is
-// in COLLIE_HOME/market/secrets.json).
+// in DUOMU_HOME/market/secrets.json).
 type ExtMarket struct {
 	Repo           string        `json:"repo"` // owner/name
 	Ref            string        `json:"ref"`  // branch or tag, "" for the default branch

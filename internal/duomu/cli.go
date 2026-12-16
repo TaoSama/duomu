@@ -20,7 +20,7 @@ import (
 )
 
 // The same binary doubles as the tool surface for router and worker sessions:
-// `collie reply|spawn|send|report|show|list|search|task|timer|…` talk to the local server.
+// `duomu reply|spawn|send|report|show|list|search|task|timer|…` talk to the local server.
 
 var cliCommands = map[string]func([]string) error{
 	"reply": cliReply, "spawn": cliSpawn, "send": cliSend, "report": cliReport,

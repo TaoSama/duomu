@@ -59,23 +59,23 @@ const (
 	aliasReadTimeout = 8 * time.Second
 	// The shell's own output (rc files greet, warn, print fortunes) is
 	// ignored outside these markers; fields and records use ASCII separators.
-	aliasBegin = "\x02collie-aliases\x02"
-	aliasEnd   = "\x03collie-aliases\x03"
+	aliasBegin = "\x02duomu-aliases\x02"
+	aliasEnd   = "\x03duomu-aliases\x03"
 	aliasField = "\x1f"
 	aliasRec   = "\x1e"
 	hiddenVal  = "***"
 )
 
-// aliasNameRe: names Collie types into a shell as a command.
+// aliasNameRe: names Duomu types into a shell as a command.
 var aliasNameRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:+@-]{0,63}$`)
 
 // zsh hands over each alias's raw value; Go splits it like bash's.
-const zshAliasScript = `print -rn -- $'\x02collie-aliases\x02'
+const zshAliasScript = `print -rn -- $'\x02duomu-aliases\x02'
 for k v in "${(@kv)aliases}"; do print -rn -- "$k"$'\x1f'"$v"$'\x1e'; done
-print -rn -- $'\x03collie-aliases\x03'`
+print -rn -- $'\x03duomu-aliases\x03'`
 
 // bash 3.2 (macOS) has no BASH_ALIASES: read alias -p, which quotes for us.
-const bashAliasScript = `printf '\002collie-aliases\002'; alias -p; printf '\003collie-aliases\003'`
+const bashAliasScript = `printf '\002duomu-aliases\002'; alias -p; printf '\003duomu-aliases\003'`
 
 // ---------------------------------------------------------------- the shell
 
@@ -126,7 +126,7 @@ func binInShell(ctx context.Context, home, name string) (string, error) {
 	if path.Base(sh) == "zsh" {
 		lookup = "whence -p " + name
 	}
-	out, err := runShell(ctx, home, sh, lookup+"; printf '\\003collie-aliases\\003'")
+	out, err := runShell(ctx, home, sh, lookup+"; printf '\\003duomu-aliases\\003'")
 	if err != nil {
 		return "", err
 	}

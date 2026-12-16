@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// `collie ext list` and `duomu ext do <ext> <action> [--arg k=v]... [--json '{…}']`:
+// `duomu ext list` and `duomu ext do <ext> <action> [--arg k=v]... [--json '{…}']`:
 // an agent calling an extension's actions (extensions/README.md §3.6).
 
 func init() { cliCommands["ext"] = cliExt }
@@ -148,7 +148,7 @@ func cliExtDo(args []string) error {
 	return nil
 }
 
-// readReplyFiles checks the files for `collie reply --file`, on the
+// readReplyFiles checks the files for `duomu reply --file`, on the
 // computer the CLI runs on: their names and types, and the paths
 // uploadReplyFiles sends ahead of the reply.
 func readReplyFiles(paths []string) ([]map[string]string, error) {

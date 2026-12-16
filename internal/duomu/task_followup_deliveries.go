@@ -48,7 +48,7 @@ func (sp *Super) findFollowupDeliveriesLocked(machines map[string]receiptMachine
 				Receipt:   sp.receiptViewLocked(t, machines),
 			})
 		}
-		// Binding 2: a Router nudge explicitly sent for this task (collie send --task).
+		// Binding 2: a Router nudge explicitly sent for this task (duomu send --task).
 		if t.Source == "router" && t.Receipt != nil {
 			out[t.Ref] = append(out[t.Ref], taskFollowupDelivery{
 				Kind:      taskFollowupDeliveryNudge,

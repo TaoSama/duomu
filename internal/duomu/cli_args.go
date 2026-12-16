@@ -56,7 +56,7 @@ func isBoolFlag(f *flag.Flag) bool {
 }
 
 // strayFlag reports a word of text that spells a flag of fs, e.g. the
-// "--opt" in `collie reply "要发吗 --opt 发"`.
+// "--opt" in `duomu reply "要发吗 --opt 发"`.
 func strayFlag(fs *flag.FlagSet, words []string) error {
 	for _, w := range words {
 		for _, f := range strings.Fields(w) {

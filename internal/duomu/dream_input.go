@@ -76,7 +76,7 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 			case "user":
 				fmt.Fprintf(&p, "IN: %s\n\n", clip(m.Text, 1500))
 			case "assistant":
-				fmt.Fprintf(&p, "COLLIE: %s\n\n", clip(m.Text, 1500))
+				fmt.Fprintf(&p, "DUOMU: %s\n\n", clip(m.Text, 1500))
 			case "tool":
 				fmt.Fprintf(&p, "TOOL %s: %s → %s\n\n", m.Name, clip(oneLine(m.Input), 300), clip(oneLine(m.Output), 300))
 			}

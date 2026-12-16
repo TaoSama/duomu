@@ -179,7 +179,7 @@ func (r codexInput) Read(p []byte) (int, error) {
 }
 
 func (job *codexUnpacking) decode(ctx context.Context, path, key string, budget int64) (*os.File, error) {
-	// Another process sharing COLLIE_HOME may have published it while we waited.
+	// Another process sharing DUOMU_HOME may have published it while we waited.
 	if f, err := os.Open(key); err == nil {
 		return f, nil
 	}

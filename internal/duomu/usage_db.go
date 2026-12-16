@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Token usage history lives in ~/.collie/metrics.db (shared with machine
+// Token usage history lives in ~/.duomu/metrics.db (shared with machine
 // monitoring) so periodic writes and multi-day aggregations never contend with
 // herd.db's single-writer lock.
 

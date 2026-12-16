@@ -1,4 +1,4 @@
-"""larkx: your own Feishu account in Collie's 收件箱 (extensions/larkx/README.md).
+"""larkx: your own Feishu account in Duomu's 收件箱 (extensions/larkx/README.md).
 
 The protocol side needs only the standard library, so the host hears back at
 once; LarkAgentX and its packages load in the background on first start.

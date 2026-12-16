@@ -12,7 +12,7 @@ import (
 )
 
 func TestInitialWorkerPromptKeepsReportProtocol(t *testing.T) {
-	const bin = "/opt/test tools/collie"
+	const bin = "/opt/test tools/duomu"
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	w := &Worker{Name: "worker-test", Thread: mainThread, Task: strings.Repeat("查", workerTaskLimit+20) + "任务结尾"}
 	oldBrief := workerBriefHeader(w.Name, w.Thread) + "\n\n" + w.Task + workerBriefFooter +
@@ -94,7 +94,7 @@ func TestLongComposerPromptKeepsDispatchChoice(t *testing.T) {
 
 func TestLongDocumentHandoffKeepsReviewRoute(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
-	sp.bin = "/opt/test tools/collie"
+	sp.bin = "/opt/test tools/duomu"
 	w := httptest.NewRecorder()
 	req := extproto.LarkDocRequest{Text: "请整理", Comment: "comment-1"}
 	sp.s.sendLarkDocHandoff(w, InboxConv{Chat: "document-1", Name: "测试文档"}, req,
@@ -108,7 +108,7 @@ func TestLongDocumentHandoffKeepsReviewRoute(t *testing.T) {
 	}
 	tr := sp.st.trigger(res["trigger"])
 	prompt := sp.deliveryPrompt(routerName, sp.bin, []*Trigger{tr}, larkDelivery{}, false, 150)
-	mustInclude(t, prompt, "任何飞书回复都须由用户审阅", "'/opt/test tools/collie' reply --inbox", "/document-1/comment-1",
+	mustInclude(t, prompt, "任何飞书回复都须由用户审阅", "'/opt/test tools/duomu' reply --inbox", "/document-1/comment-1",
 		"--draft", "请整理", "[spilled;")
 	if strings.Contains(prompt, "文档结尾") {
 		t.Fatalf("long excerpt did not spill: %s", prompt)

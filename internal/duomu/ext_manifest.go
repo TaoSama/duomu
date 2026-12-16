@@ -58,7 +58,7 @@ type ExtManifest struct {
 			Login        string   `json:"login,omitempty"`
 			Capabilities []string `json:"capabilities"`
 			SendAction   string   `json:"send_action,omitempty"`
-			// Actions agents call with `collie ext do` (§3.6).
+			// Actions agents call with `duomu ext do` (§3.6).
 			Actions []ExtAction `json:"actions,omitempty"`
 		} `json:"connector"`
 		Channel struct {
@@ -85,8 +85,8 @@ type ExtManifest struct {
 		Conversations string `json:"conversations,omitempty"` // off | owner
 	} `json:"defaults"`
 
-	// Local: found in COLLIE_HOME/ext/<id>/pkg/<version>/ on LocalOn
-	// ("" the hub), not compiled in; Collie doesn't check what it contains.
+	// Local: found in DUOMU_HOME/ext/<id>/pkg/<version>/ on LocalOn
+	// ("" the hub), not compiled in; Duomu doesn't check what it contains.
 	Local   bool   `json:"local,omitempty"`
 	LocalOn string `json:"local_on,omitempty"`
 	// Market: installed from a marketplace repository (ext_market.go).
@@ -305,7 +305,7 @@ var extFeatures = map[string]bool{featureWorkbench: true, featureUsage: true, fe
 
 var extIDRe = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
-// builtinExts are the extensions compiled into collie: `collie ext-<name>`.
+// builtinExts are the extensions compiled into duomu: `duomu ext-<name>`.
 // A manifest naming a builtin that isn't here is left out of the catalog.
 var builtinExts = map[string]func(args []string) int{"wechat": wechat.Main}
 

@@ -162,7 +162,7 @@ func (s *Server) downloadLarkMedia(ctx context.Context, kind, token string) ([]b
 // localLarkMedia downloads into a private temporary directory and reads the
 // file back; lark-cli names the file with the extension it detects.
 func (s *Server) localLarkMedia(ctx context.Context, kind, token string) ([]byte, string, error) {
-	dir, err := os.MkdirTemp("", "collie-lark-media-")
+	dir, err := os.MkdirTemp("", "duomu-lark-media-")
 	if err != nil {
 		return nil, "", larkReadError(http.StatusInternalServerError, "无法准备图片下载目录")
 	}

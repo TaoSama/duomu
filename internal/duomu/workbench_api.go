@@ -58,7 +58,7 @@ func (s *Server) wbOnly(h http.HandlerFunc) http.HandlerFunc {
 const wbOffText = "工作台没打开：在「接入」里打开它"
 
 // workbenchToggled: the page shows or hides its entry, and ROUTER.md gains
-// or drops its lines on `collie wb`.
+// or drops its lines on `duomu wb`.
 func (s *Server) workbenchToggled() {
 	sp := s.sup
 	if sp.wb != nil && !s.workbenchOn() {
@@ -118,7 +118,7 @@ type wbModuleView struct {
 	SnapErr       string           `json:"snap_err,omitempty"`
 }
 
-// views is the layout as the page and `collie wb ls` see it.
+// views is the layout as the page and `duomu wb ls` see it.
 func (wb *workbench) views() ([]WBGroup, []wbModuleView, error) {
 	wb.mu.Lock()
 	secrets, err := wb.secrets()
@@ -233,7 +233,7 @@ func (s *Server) wbProbeURL(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, p)
 }
 
-// wbList is `collie wb ls`: the modules shared with agents.
+// wbList is `duomu wb ls`: the modules shared with agents.
 func (s *Server) wbList(w http.ResponseWriter, r *http.Request) {
 	_, external, err := s.wbCaller(r, r.URL.Query().Get("pane"))
 	if err != nil {
@@ -262,7 +262,7 @@ func (s *Server) wbList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"modules": out})
 }
 
-// wbReadModule is `collie wb read ID` for agents, and the page's 「发给
+// wbReadModule is `duomu wb read ID` for agents, and the page's 「发给
 // Collie」 (human=1): the human may send any module that has a feed.
 func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()

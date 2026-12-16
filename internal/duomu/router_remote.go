@@ -22,7 +22,7 @@ import (
 
 // Collie (the router) and its dreams can run on a computer that joined the
 // hub instead of on the hub itself: Settings.RouterMachine. The hub's
-// ~/.collie/router stays the copy everything here reads and writes (ROUTER.md,
+// ~/.duomu/router stays the copy everything here reads and writes (ROUTER.md,
 // memory/, the memory page, dreams); routerSync mirrors it both ways with the
 // same folder on that computer, where the agent works in it.
 
@@ -121,7 +121,7 @@ func (sp *Super) routerOn() string {
 	return sp.routerOnLocked()
 }
 
-// machineBin is the collie binary to run on m.
+// machineBin is the duomu binary to run on m.
 func (sp *Super) machineBin(m *Machine) string {
 	switch {
 	case m.Local:
@@ -129,7 +129,8 @@ func (sp *Super) machineBin(m *Machine) string {
 	case m.Bin != "":
 		return m.Bin
 	}
-	return "duomu" // fallback to whatever is on PATH
+	// A node too old to report X-*-Bin predates the Duomu rename and only has collie on PATH.
+	return "collie"
 }
 
 // promptBin resolves the CLI on the computer that receives a prompt.
@@ -145,7 +146,7 @@ func (sp *Super) promptBin(machine string) string {
 	return "duomu"
 }
 
-// routerTarget: the folder Collie works in and the collie binary it runs, on
+// routerTarget: the folder Duomu works in and the duomu binary it runs, on
 // machine. The folder of a computer not synced with yet is "".
 func (sp *Super) routerTarget(machine string) (dir, bin string) {
 	if machine == "" {
@@ -537,7 +538,7 @@ func readRouterFiles(dir string) (map[string]routerFile, error) {
 			}
 			return err
 		}
-		if !d.Type().IsRegular() || strings.HasPrefix(d.Name(), ".collie-archive-") {
+		if !d.Type().IsRegular() || strings.HasPrefix(d.Name(), ".duomu-archive-") || strings.HasPrefix(d.Name(), ".collie-archive-") {
 			return nil
 		}
 		fi, err := d.Info()

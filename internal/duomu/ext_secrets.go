@@ -10,7 +10,7 @@ import (
 )
 
 // Config fields marked x-secret (extensions/README.md §6): kept on the hub in
-// COLLIE_HOME/ext/<id>/config-secrets.json (0600), apart from the config in
+// DUOMU_HOME/ext/<id>/config-secrets.json (0600), apart from the config in
 // the database, never sent back to a page; a program gets them in
 // initialize.config.
 

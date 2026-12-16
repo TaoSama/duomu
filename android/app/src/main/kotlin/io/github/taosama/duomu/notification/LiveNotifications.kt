@@ -72,7 +72,7 @@ private data class Publication(
  *    `BigTextStyle` when `canPromote` is true (withdrawn when probe fails, leaving no ordinary id=1).
  * 2. Independent native `BigTextStyle` reminders (`collie-pending/<digest>`) for pending decisions,
  *    active blocked replies, and vivo 10s-window / degraded new-anomaly fallbacks.
- * 3. Native ongoing id=2 sync notification (`Collie 正在后台同步`), switching cleanly between compact
+ * 3. Native ongoing id=2 sync notification (`Duomu 正在后台同步`), switching cleanly between compact
  *    single-line (when an island is active) and full `InboxStyle` (when falling back / handed off).
  */
 class LiveNotifications internal constructor(

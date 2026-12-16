@@ -1,4 +1,4 @@
-// Package extproto is the wire protocol between Collie and its extensions:
+// Package extproto is the wire protocol between Duomu and its extensions:
 // one JSON frame a line over the extension's stdin and stdout. Both sides
 // use the same Peer: either one may call the other and wait for an answer,
 // or send an event that has none. See extensions/README.md.

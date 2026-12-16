@@ -13,7 +13,7 @@ type Entry struct {
 	PaneID  string         `json:"pane_id,omitempty"` // the original terminal for a worker error
 	Failure *launchFailure `json:"launch_failure,omitempty"`
 	Tone    string         `json:"tone,omitempty"` // event flavour: spawn | done | blocked | info | error
-	// What a reply is about, when Collie said (collie reply --re): copied at
+	// What a reply is about, when Duomu said (duomu reply --re): copied at
 	// the time, so it still reads right after the original is trimmed away.
 	Re *Quote `json:"re,omitempty"`
 	// Answer marks a quoted human reply as settling an --opt card, even when

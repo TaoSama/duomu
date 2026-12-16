@@ -17,7 +17,7 @@ import (
 )
 
 // SQLite (WAL) is the source of truth for the super-agent: the trigger inbox,
-// threads, workers, conversation, timers and settings (in ~/.collie/herd.db). The process keeps a
+// threads, workers, conversation, timers and settings (in ~/.duomu/herd.db). The process keeps a
 // recent working set in memory and upserts it back; history stays in the DB.
 
 const schema = `

@@ -21,7 +21,7 @@ import (
 // ---------------------------------------------------------------- devices and pairing
 
 // A Device is something allowed in: a phone or browser (cookie) or a computer
-// running `collie node` (bearer token, may also use the CLI).
+// running `duomu node` (bearer token, may also use the CLI).
 type Device struct {
 	ID        string    `json:"id"`
 	Kind      string    `json:"kind"` // "browser" | "machine"
@@ -92,7 +92,7 @@ func (a *Auth) now() time.Time {
 }
 
 // reviewPairingFromEnv enables a reusable browser-only pairing credential ONLY
-// when COLLIE_REVIEW_PAIR_CODE is explicitly configured on an isolated review
+// when DUOMU_REVIEW_PAIR_CODE is explicitly configured on an isolated review
 // Hub. By default (empty env var) it returns nil, leaving normal 10-minute
 // one-time pairing codes untouched.
 func reviewPairingFromEnv() *reviewPairing {

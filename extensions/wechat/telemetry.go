@@ -33,7 +33,7 @@ var (
 	instanceID  = newUUID()
 	// traceOn turns on the message_latency lines, off by default: one poll
 	// writes several, and the lines that matter (errors) would scroll out of
-	// 接入. COLLIE_EXT_PASS_ENV=WECHAT_TRACE WECHAT_TRACE=1 turns them on.
+	// 接入. DUOMU_EXT_PASS_ENV=WECHAT_TRACE WECHAT_TRACE=1 turns them on.
 	traceOn = os.Getenv("WECHAT_TRACE") == "1"
 )
 

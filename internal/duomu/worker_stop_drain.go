@@ -7,7 +7,7 @@ import (
 )
 
 // Post-report graceful stop drain. When a worker has just called
-// `collie report`, its agent CLI still needs a short window to finish
+// `duomu report`, its agent CLI still needs a short window to finish
 // streaming its closing reply. Sending Esc immediately truncates that reply
 // mid-sentence; the drain polls the pane until it settles or a bounded wait
 // expires. --force skips the wait while keeping every other stop guard.

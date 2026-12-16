@@ -1,4 +1,4 @@
-"""A Feishu with made-up people and no network, for tests (COLLIE_LARKX_FAKE=1).
+"""A Feishu with made-up people and no network, for tests (DUOMU_LARKX_FAKE=1).
 
 It builds each post with the real proto, so a test sees what would be sent.
 """
@@ -208,7 +208,7 @@ class Fake:
             return {"mime": "text/plain", "data": "ZXhhbXBsZSBpbmJveCBmaWxl"}
         raise ValueError("示例附件不存在")
 
-    # Unread counts as the fake Feishu has them: more than came while Collie ran.
+    # Unread counts as the fake Feishu has them: more than came while Duomu ran.
     UNREAD = {"c_dm": 3, "c_group": 2}
 
     def chats_now(self, chats):

@@ -208,7 +208,7 @@ func RenderKBSourceSafety(lang string) (string, error) {
 	return kbRender(kbTmplSourceSafety, KBLanguageInput{Language: kbLanguage(lang)})
 }
 
-// RenderKBToolsDoc renders the collie kb tool contract document.
+// RenderKBToolsDoc renders the duomu kb tool contract document.
 func RenderKBToolsDoc() (string, error) { return kbRender(kbTmplTools, nil) }
 
 // RenderKBContextDoc renders the bounded injection rules.

@@ -54,7 +54,7 @@ func TestHumanLedgerLifecycle(t *testing.T) {
 	if len(ledger.Entries) != 2 || ledger.Entries[0].Status != "recorded" || ledger.Entries[1].Status != "done" {
 		t.Fatalf("reloaded ledger = %+v", ledger.Entries)
 	}
-	temps, err := filepath.Glob(filepath.Join(dir, "memory", ".collie-archive-*"))
+	temps, err := filepath.Glob(filepath.Join(dir, "memory", ".duomu-archive-*"))
 	if err != nil {
 		t.Fatal(err)
 	}

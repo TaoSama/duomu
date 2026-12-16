@@ -11,7 +11,7 @@ func replaceArchiveFile(path string, contents []byte, mode os.FileMode) error {
 }
 
 func writeAtomicFile(path string, contents []byte, mode os.FileMode, publish func(string, string) error) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".collie-archive-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".duomu-archive-*")
 	if err != nil {
 		return err
 	}

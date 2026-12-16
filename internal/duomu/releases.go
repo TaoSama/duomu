@@ -196,7 +196,7 @@ func fetchReleasePage(ctx context.Context, page int) (releasesResponse, error) {
 		return releasesResponse{}, &releaseFetchError{msg: "构造 Release 请求失败：" + err.Error()}
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "collie-hub")
+	req.Header.Set("User-Agent", "duomu-hub")
 	token, err := releaseTokenProvider(ctx)
 	if err != nil {
 		return releasesResponse{}, &releaseFetchError{

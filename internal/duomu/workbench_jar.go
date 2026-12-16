@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// The login a module's site gives is kept on the hub (COLLIE_HOME/wb/jar/<id>.json,
+// The login a module's site gives is kept on the hub (DUOMU_HOME/wb/jar/<id>.json,
 // 0600) for modules whose 「由 hub 保管登录」 is on: the person signs in once
 // through the proxy (workbench_proxy.go) and every device uses it. Only the
 // module's own site is reached through its proxy, so a jar holds the cookies

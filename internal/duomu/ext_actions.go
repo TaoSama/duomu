@@ -12,7 +12,7 @@ import (
 	"github.com/TaoSama/duomu/internal/extproto"
 )
 
-// Actions agents call (extensions/README.md §3.6): `collie ext do <ext>
+// Actions agents call (extensions/README.md §3.6): `duomu ext do <ext>
 // <action>` reaches connector.actions.do of an extension that is on. Collie
 // checks the action and its params against the manifest, refuses actions
 // that change something in outside conversations or when turned off, waits
@@ -96,7 +96,7 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 
 const errRefused = "refused"
 
-// actionOut is what `collie ext do` prints: the result, and whether it is
+// actionOut is what `duomu ext do` prints: the result, and whether it is
 // someone else's content.
 type actionOut struct {
 	extproto.ActionResult

@@ -64,7 +64,7 @@ func automaticWorkerLimit(cores int) int {
 
 // machineWorkerLimitLocked resolves the max active workers for m.
 // Priority: Settings.MachineMaxWorkers[id|"hub"] > Settings.MaxWorkersPerNode >
-// COLLIE_MAX_WORKERS_PER_NODE > 2 × node CPU cores.
+// DUOMU_MAX_WORKERS_PER_NODE > 2 × node CPU cores.
 func (sp *Super) machineWorkerLimitLocked(m Machine, cachedCores int) (limit int, custom bool) {
 	if sp != nil && sp.st != nil {
 		if overrides := sp.st.Settings.MachineMaxWorkers; len(overrides) > 0 {
@@ -194,7 +194,7 @@ func spawnErrorStatus(err error) int {
 	return http.StatusBadRequest
 }
 
-// machineCapacityInfo is exposed to /api/devices and `collie list`.
+// machineCapacityInfo is exposed to /api/devices and `duomu list`.
 type machineCapacityInfo struct {
 	Cores       int
 	Running     int

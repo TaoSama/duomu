@@ -14,7 +14,7 @@ import (
 
 func TestLeaderPromptMatchesRunType(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
-	const bin = "/opt/test tools/collie"
+	const bin = "/opt/test tools/duomu"
 	sp.s.herdr.remote["node-1"] = &Machine{ID: "node-1", Bin: bin, Online: true}
 	for _, tc := range []struct {
 		name, kind, primitive, parent string

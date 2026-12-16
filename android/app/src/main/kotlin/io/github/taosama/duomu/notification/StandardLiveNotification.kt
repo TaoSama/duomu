@@ -18,7 +18,7 @@ import org.json.JSONException
  * [LIVE_CHANNEL] (`IMPORTANCE_LOW`) using native [Notification.BigTextStyle] — completely free of
  * `Notification.ProgressStyle` and custom `RemoteViews`.
  *
- * Obeys `#t23425`: the island carrier uses the paw-less Collie icons (`ic_collie_notification`
+ * Obeys `#t23425`: the island carrier uses the paw-less Duomu icons (`ic_collie_notification`
  * monochrome wolf for the status-bar/capsule icon and `ic_collie` paw-less wolf for the island
  * card large icon), while ordinary notifications (`id=2` and `collie_pending`) use the fixed App
  * icon on Xiaomi.

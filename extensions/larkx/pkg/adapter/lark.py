@@ -92,7 +92,7 @@ def load_upstream(root, data_dir, region):
 
 
 def chat_tags(info):
-    """What a group is besides a group, for Collie's 收件箱 rules: meego-story, meego-issue."""
+    """What a group is besides a group, for Duomu's 收件箱 rules: meego-story, meego-issue."""
     link = MEEGO_LINK.fullmatch((info.get("description") or "").strip())
     name = info.get("name") or ""
     return ["meego-" + kind for kind, tag in MEEGO_NAME.items() if link and link.group(1) == kind or tag in name]
@@ -199,7 +199,7 @@ class Feishu(FeishuConversations, FeishuSending):
         self.on_reaction = None
         self.watch_reactions = {}  # emoji key -> min count threshold from channel.settings
         self.watch_reaction_scope = None  # optional conservative chat-scope pre-filter from channel.settings
-        self.trigger = ""  # Collie's trigger word (channel.settings): your own request is marked at once
+        self.trigger = ""  # Duomu's trigger word (channel.settings): your own request is marked at once
         self.working_reaction = ""  # empty keeps WORKING_REACTION
         self.other_trigger_enabled = False
         self.other_trigger = ""
@@ -678,7 +678,7 @@ class Feishu(FeishuConversations, FeishuSending):
                         out["human_sender"] = sender_type == CHATTER_USER
             if mention:
                 out["mention"] = True
-                # A self @-mention is also an @me event, so Collie-side
+                # A self @-mention is also an @me event, so Duomu-side
                 # "only @me" rules match it when the switch is on.
                 out["at_me"] = True
             elif sender != self.me and self._at_me(data):

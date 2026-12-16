@@ -16,12 +16,12 @@ internal const val KEEPALIVE_CHANNEL = "collie_keepalive"
  * Pure native builder for the id=2 ongoing keep-alive notification on [KEEPALIVE_CHANNEL]
  * (`IMPORTANCE_LOW`), eliminating all custom `RemoteViews` dark cards.
  *
- * - Title is locked to `Collie 正在后台同步` across every state.
+ * - Title is locked to `Duomu 正在后台同步` across every state.
  * - When an island surface (Xiaomi `id=1` or vivo SuperX `4101`) is active, renders a compact
  *   single-line native summary.
  * - When no island surface is active (Xiaomi probe failed or vivo 4101 unavailable / 8h handoff),
  *   upgrades to native [Notification.InboxStyle] with 4-counter summary, up to 3 recent tasks,
- *   and the two R4 actions (`打开 Collie` / `看最新任务`).
+ *   and the two R4 actions (`打开 Duomu` / `看最新任务`).
  * - Each counter follows its own feed: fields without a fresh sample are omitted, idle is only
  *   inferred from a complete sample, and `待同步` remains for when no field is available.
  * - Obeys `#t23425`: omits `setLargeIcon` on Xiaomi so HyperOS renders the fixed App icon

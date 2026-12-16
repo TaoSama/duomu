@@ -85,7 +85,7 @@ func (h *extHost) sendOut(thread, text, kind string, ri runInfo, trig string) (*
 }
 
 // sendFile is a picture or file to send: in the request (Data, base64), or
-// uploaded ahead with `collie reply --file` (ID, ext_links.go).
+// uploaded ahead with `duomu reply --file` (ID, ext_links.go).
 type sendFile struct {
 	Name string `json:"name"`
 	Mime string `json:"mime"`
@@ -106,11 +106,11 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	return o, err
 }
 
-// replySettleWait bounds how long `collie reply` waits for its send's first
+// replySettleWait bounds how long `duomu reply` waits for its send's first
 // attempt; it stays under the CLI's 30-second request deadline.
 const replySettleWait = 20 * time.Second
 
-// replyOutcome is the answer to `collie reply` on an extension thread: a
+// replyOutcome is the answer to `duomu reply` on an extension thread: a
 // send the extension refused is an error, and anything not sent yet says
 // so with what happens next.
 func replyOutcome(o *OutboxItem) (int, map[string]any) {
@@ -669,7 +669,7 @@ func (h *extHost) interestChats(ext string) []string {
 	return out
 }
 
-// homeConv is where `collie reply --to <ext>` goes: the bot's chat with you,
+// homeConv is where `duomu reply --to <ext>` goes: the bot's chat with you,
 // or your chat with yourself.
 func (h *extHost) homeConv(ctx context.Context, ext string) (InboxConv, bool) {
 	prefix := ""
