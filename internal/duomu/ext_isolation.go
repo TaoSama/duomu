@@ -211,6 +211,8 @@ func classifyExtExit(exitErr error, stopReason string, mem extMemObservation, li
 		}
 	case "ping_timeout":
 		diag.ErrorCategory = "ping_timeout"
+	case "stdout_error":
+		diag.ErrorCategory = "stdout_error"
 	default:
 		if diag.ErrorCategory == "" {
 			diag.ErrorCategory = "process_error"

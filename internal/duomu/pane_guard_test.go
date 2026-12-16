@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -537,5 +539,133 @@ func TestLocalSessionsKeepGenWhenTheProcessReadFails(t *testing.T) {
 	f.mu.Unlock()
 	if got := s.localSessions(t.Context(), projectPaths{}, prev)[pane].Gen; got != "200" {
 		t.Fatalf("gen %q after a failed read, want the last one 200", got)
+	}
+}
+
+// When a pane switches from shell to agent and the process read fails,
+// streamChat must clear the stale shell target and omit target until a fresh
+// read succeeds, rather than pairing kind:"claude" with target:{kind:""}.
+func TestChatStreamClearsTargetOnKindSwitchWhenProcessReadFails(t *testing.T) {
+	s, f, p, pane := guardPane(t, "", "", 100)
+	p.fgGroup, p.foregroundPID, p.foregroundName = 100, 100, "zsh"
+
+	// After the initial shell target is sent, switch to claude while processInfo fails,
+	// then let processInfo recover on a subsequent tick.
+	time.AfterFunc(400*time.Millisecond, func() {
+		f.mu.Lock()
+		p.kind, p.session, p.status = "claude", "sess-a", "idle"
+		p.fgGroup, p.foregroundPID, p.foregroundName = 200, 200, "claude"
+		f.processInfoError = &HerdrError{Code: "timeout"}
+		f.mu.Unlock()
+	})
+	time.AfterFunc(1500*time.Millisecond, func() {
+		f.mu.Lock()
+		f.processInfoError = nil
+		f.mu.Unlock()
+	})
+
+	type metaMsg struct {
+		Kind   string      `json:"kind"`
+		Target *paneTarget `json:"target"`
+	}
+	var metas []metaMsg
+	for _, ev := range paneChatEvents(t, s, pane, 3500*time.Millisecond) {
+		if data, ok := strings.CutPrefix(ev, "meta "); ok {
+			var m metaMsg
+			if err := json.Unmarshal([]byte(data), &m); err != nil {
+				t.Fatal(err)
+			}
+			metas = append(metas, m)
+		}
+	}
+	sawClaudeWithoutTarget := false
+	sawClaudeWithTarget := false
+	for _, m := range metas {
+		if m.Kind == "claude" && m.Target != nil && m.Target.Kind != "claude" {
+			t.Fatalf("emitted mismatched target on kind switch: %+v (target=%+v)", m, *m.Target)
+		}
+		if m.Kind == "claude" && m.Target == nil {
+			sawClaudeWithoutTarget = true
+		}
+		if m.Kind == "claude" && m.Target != nil && m.Target.Kind == "claude" && m.Target.Gen == "200" {
+			sawClaudeWithTarget = true
+		}
+	}
+	if !sawClaudeWithoutTarget {
+		t.Fatalf("expected intermediate claude meta without stale target, got %+v", metas)
+	}
+	if !sawClaudeWithTarget {
+		t.Fatalf("expected recovered claude meta with gen 200, got %+v", metas)
+	}
+}
+
+// When an agent switches sessions (new transcript) and the process read fails,
+// streamChat clears the old session target, omits target, and retries on the
+// next 700ms tick instead of keeping the old session for chatTargetEvery (2s).
+func TestChatStreamClearsTargetOnSessionSwitchWhenProcessReadFails(t *testing.T) {
+	s, f, p, pane := guardPane(t, "claude", "sess-a", 200)
+	s.home = t.TempDir()
+	cwd := filepath.Join(s.home, "proj")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	slug := strings.NewReplacer("/", "-", "_", "-").Replace(cwd)
+	logDir := filepath.Join(s.home, ".claude", "projects", slug)
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"sess-a", "sess-b"} {
+		line := `{"type":"user","message":{"content":"hi ` + sid + `"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(logDir, sid+".jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.cwd = cwd
+
+	time.AfterFunc(400*time.Millisecond, func() {
+		f.mu.Lock()
+		p.session = "sess-b"
+		f.processInfoError = &HerdrError{Code: "timeout"}
+		f.mu.Unlock()
+	})
+	time.AfterFunc(1300*time.Millisecond, func() {
+		f.mu.Lock()
+		f.processInfoError = nil
+		f.mu.Unlock()
+	})
+
+	type metaMsg struct {
+		Kind   string      `json:"kind"`
+		Target *paneTarget `json:"target"`
+	}
+	resetCount := 0
+	sawOmittedAfterSwitch := false
+	sawSessB := false
+	for _, ev := range paneChatEvents(t, s, pane, 3500*time.Millisecond) {
+		if ev == "reset" {
+			resetCount++
+			continue
+		}
+		if data, ok := strings.CutPrefix(ev, "meta "); ok {
+			var m metaMsg
+			if err := json.Unmarshal([]byte(data), &m); err != nil {
+				t.Fatal(err)
+			}
+			// First reset is initial nil -> sess-a; second reset is sess-a -> sess-b.
+			if resetCount >= 2 {
+				if m.Target != nil && m.Target.Session == "sess-a" {
+					t.Fatalf("sent stale sess-a target after session switch reset: %+v", *m.Target)
+				}
+				if m.Target == nil {
+					sawOmittedAfterSwitch = true
+				}
+				if m.Target != nil && m.Target.Session == "sess-b" {
+					sawSessB = true
+				}
+			}
+		}
+	}
+	if resetCount < 2 || !sawOmittedAfterSwitch || !sawSessB {
+		t.Fatalf("session switch recovery incomplete: resets=%d omitted=%v sessB=%v", resetCount, sawOmittedAfterSwitch, sawSessB)
 	}
 }

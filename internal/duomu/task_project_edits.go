@@ -63,7 +63,7 @@ func newTaskEditCollector(s *Server, cwd string) *taskEditCollector {
 		private = append(private, s.sup.dir)
 	}
 	if s.home != "" {
-		for _, rel := range []string{".collie", ".ssh", ".aws", ".kube", ".gnupg", ".credentials", ".secrets",
+		for _, rel := range []string{".duomu", ".collie", ".ssh", ".aws", ".kube", ".gnupg", ".credentials", ".secrets",
 			".docker", ".config/gh", ".config/gcloud", ".local/share/keyrings", ".netrc",
 			".codex/auth.json", ".codex/sessions", ".codex/archived_sessions", ".claude/.credentials.json", ".claude/projects"} {
 			private = append(private, filepath.Join(s.home, rel))

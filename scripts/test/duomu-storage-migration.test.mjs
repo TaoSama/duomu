@@ -112,3 +112,40 @@ test("service worker uses duomu-shell- prefix and cleans up legacy collie-shell-
 
   assert.deepEqual(deleted.sort(), ["collie-shell-abc", "collie-shell-v1", "duomu-shell-old999"]);
 });
+
+test("app-file-feedback-message-actions matches both .duomu and legacy .collie image/upload paths", () => {
+  const src = readFileSync(new URL("../../web/app-file-feedback-message-actions.js", import.meta.url), "utf8");
+  const registered = [];
+  const sandbox = {
+    duomuApp: { register(fn) { registered.push(fn); } },
+    window: {},
+    document: { body: {}, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
+    MutationObserver: class { observe() {} },
+    URL: { createObjectURL: () => "blob:x", revokeObjectURL() {} },
+    addEventListener() {},
+    setInterval() {},
+    clearInterval() {},
+    setTimeout() {},
+    clearTimeout() {},
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  const shared = {
+    $: () => null,
+    esc: (s) => String(s),
+  };
+  const g = registered[0](shared);
+  const exp = g.next().value;
+  g.next();
+
+  assert.equal(exp.IMG_FIXED.test("/home/u/.duomu/uploads/20261216/a.png"), true);
+  assert.equal(exp.IMG_FIXED.test("/home/u/.duomu/images/0123456789abcdef0123.png"), true);
+  assert.equal(exp.IMG_FIXED.test("/home/u/.collie/uploads/20261216/a.png"), true);
+  assert.equal(exp.IMG_FIXED.test("/home/u/.collie/images/0123456789abcdef0123.png"), true);
+  assert.equal(exp.IMG_FIXED.test("/home/u/project/a.png"), false);
+
+  const duomuHtml = exp.withImages("[image:~/.duomu/images/0123456789abcdef0123.png]");
+  assert.match(duomuHtml, /data-img="~\/\.duomu\/images\/0123456789abcdef0123\.png"/);
+  const collieHtml = exp.withImages("[image:~/.collie/images/0123456789abcdef0123.png]");
+  assert.match(collieHtml, /data-img="~\/\.collie\/images\/0123456789abcdef0123\.png"/);
+});

@@ -67,14 +67,15 @@ duomuApp.register(function* (shared) {
       (0, shared.goBack)();
     }
   });
-  // Images a message carries ("[image:~/.collie/images/….png]", saved from the
-  // agent's transcript on its computer) show as thumbnails; tap for the lightbox.
-  const IMG_TOKEN = /\[image:(~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg))\]\n?/gi;
+  // Images a message carries ("[image:~/.duomu/images/….png]", or legacy
+  // "[image:~/.collie/images/….png]", saved from the agent's transcript on its
+  // computer) show as thumbnails; tap for the lightbox.
+  const IMG_TOKEN = /\[image:(~\/(?:\.duomu|\.collie)\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg))\]\n?/gi;
   // File preview images belong to one machine. Chat paths keep their existing lookup.
   const thumbKey = (path, machine) => machine === undefined ? path : JSON.stringify([machine, path]);
   const thumbs = new Map();    // key -> object URL, kept so redraws don't refetch
   const thumbMeta = new Map(); // key -> { size, machine, path, thumb }
-  const IMG_RUN = /(?:\[image:~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg)\]\n?)+/gi;
+  const IMG_RUN = /(?:\[image:~\/(?:\.duomu|\.collie)\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg)\]\n?)+/gi;
   const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${(0, shared.esc)(p)}" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("reader.viewImage", { name: p.split("/").pop() || (globalThis.DuomuI18n?.t("msg.imageFallback") ?? "图片") }) ?? ("查看大图 " + (p.split("/").pop() || "图片")))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
   const withImages = (html) => html.includes("[image:") ? html.replace(IMG_RUN, (run) => `<span class="thumbs">${run.replace(IMG_TOKEN, (_, p) => thumbBtn(p))}</span>`) : html;
   // Thumbnails are also kept in Cache Storage, so a reopened app shows them
@@ -83,7 +84,7 @@ duomuApp.register(function* (shared) {
   // the kept copy shows. Signing out drops the cache with the other collie-*.
   const IMG_CACHE = "duomu-img", IMG_CACHE_MAX = 400, IMG_KEEP_MAX = 5 << 20, IMG_TRIM_EVERY = 20;
   let imgPuts = IMG_TRIM_EVERY - 1; // trim on the first put, then every 20th
-  const IMG_FIXED = /\/\.collie\/(?:images|uploads)\//;
+  const IMG_FIXED = /\/(?:\.duomu|\.collie)\/(?:images|uploads)\//;
   const imgKey = (p) => "/__img?p=" + encodeURIComponent(p);
   const imgCache = () => (window.caches ? caches.open(IMG_CACHE) : Promise.reject(new Error("no Cache Storage")));
   async function keptImage(path, key) {

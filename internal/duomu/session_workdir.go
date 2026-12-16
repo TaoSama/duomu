@@ -251,7 +251,7 @@ func excludedWorkDir(path, home, data string) bool {
 		return true
 	}
 	if home != "" {
-		for _, name := range []string{".gemini", ".codex", ".claude", ".collie"} {
+		for _, name := range []string{".gemini", ".codex", ".claude", ".duomu", ".collie"} {
 			if pathWithin(filepath.Join(home, name), path) {
 				return true
 			}

@@ -74,7 +74,10 @@ class Peer:
                 except ValueError:
                     sys.stderr.write("larkx: a frame that is not JSON\n")
                     continue
-                if frame.get("method"):
+                method = frame.get("method")
+                if method == "ping":
+                    self._answer(frame)
+                elif method:
                     self._pool.submit(self._answer, frame)
                 elif frame.get("id"):
                     with self._wmu:
@@ -103,4 +106,7 @@ class Peer:
         except Exception as e:  # anything else is a bug here, said as such
             out = {"id": fid, "error": {"code": "internal", "message": "%s: %s" % (type(e).__name__, e)}}
         if fid:
-            self._write(out)
+            try:
+                self._write(out)
+            except OSError:
+                pass

@@ -61,7 +61,7 @@ func newDeliveryArtifacts(s *Server) *deliveryArtifacts {
 	a := &deliveryArtifacts{server: s, calls: map[string]deliveryArtifactCall{}, seen: map[string]bool{}, larkSeen: map[string]int{}}
 	data := []string{collieDir()}
 	if s.home != "" {
-		data = append(data, filepath.Join(s.home, ".collie"))
+		data = append(data, filepath.Join(s.home, ".duomu"), filepath.Join(s.home, ".collie"))
 	}
 	if s.sup != nil {
 		data = append(data, s.sup.dir)

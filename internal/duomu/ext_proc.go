@@ -43,8 +43,10 @@ const (
 	// extLease: with no hub attached this long, the program stops, so one
 	// moved to another computer never runs twice (two pollers steal messages).
 	extLease    = 10 * time.Minute
-	extLogLines = 40
-	extLogPush  = time.Second // new log lines reach 接入 within this
+	extLogLines        = 40
+	extLogPush         = time.Second // new log lines reach 接入 within this
+	extHubSendQueue    = 256
+	extNonJSONLogLimit = 5
 )
 
 // Process states, sent to the hub as "$proc.state" events.
@@ -90,10 +92,18 @@ type extProcs struct {
 
 var localExtProcs = &extProcs{byID: map[string]*extProc{}}
 
+type extHubSend struct {
+	prog *lineWriter
+	f    extproto.Frame
+	req  bool
+}
+
 // lineWriter writes frames to one side, one at a time.
 type lineWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+	mu   sync.Mutex
+	w    io.Writer
+	send chan extHubSend // optional bounded queue for async program->hub frames
+	stop chan struct{}   // closed when this hub attachment ends
 }
 
 func (l *lineWriter) frame(f extproto.Frame) error {
@@ -137,6 +147,7 @@ type extProc struct {
 	backoffMost    time.Duration
 	recoveredAfter time.Duration
 	memSampleEvery time.Duration
+	stdoutMaxFrame int
 }
 
 func extKey(h extStartHeader) string {
@@ -179,8 +190,14 @@ func (ps *extProcs) serve(conn io.ReadWriteCloser, home string) {
 		conn.Write([]byte(answer + "\n"))
 		return
 	}
-	hub := &lineWriter{w: conn}
+	hub := &lineWriter{
+		w:    conn,
+		send: make(chan extHubSend, extHubSendQueue),
+		stop: make(chan struct{}),
+	}
 	p := ps.attach(home, h, hub)
+	defer close(hub.stop)
+	go p.drainHubSend(hub)
 	sc := bufio.NewScanner(br)
 	sc.Buffer(make([]byte, 0, 64<<10), extproto.MaxFrame)
 	for sc.Scan() {
@@ -484,19 +501,63 @@ func (p *extProc) fromProgram(prog *lineWriter, f extproto.Frame) {
 		}
 		return
 	}
+	if hub.send == nil {
+		p.writeToHub(hub, prog, f, req)
+		return
+	}
+	select {
+	case <-hub.stop:
+		p.failHubReq(hub, prog, f.ID, req)
+	case hub.send <- extHubSend{prog: prog, f: f, req: req}:
+	default:
+		log.Printf("ext %s: hub send queue full (%d), dropping frame method=%q id=%q", p.id, cap(hub.send), f.Method, f.ID)
+		p.failHubReq(hub, prog, f.ID, req)
+	}
+}
+
+func (p *extProc) drainHubSend(hub *lineWriter) {
+	for {
+		select {
+		case <-hub.stop:
+			return
+		default:
+		}
+		select {
+		case <-hub.stop:
+			return
+		case item := <-hub.send:
+			p.mu.Lock()
+			attached := p.hub == hub
+			p.mu.Unlock()
+			if !attached {
+				p.failHubReq(hub, item.prog, item.f.ID, item.req)
+				continue
+			}
+			p.writeToHub(hub, item.prog, item.f, item.req)
+		}
+	}
+}
+
+func (p *extProc) writeToHub(hub, prog *lineWriter, f extproto.Frame, req bool) {
 	if hub.frame(f) == nil {
 		return
 	}
-	if req {
-		p.mu.Lock()
-		_, still := p.inflight[f.ID]
-		if p.hub == hub {
-			delete(p.inflight, f.ID)
-		}
-		p.mu.Unlock()
-		if still {
-			prog.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrHubUnavailable, "collie is not reachable right now")})
-		}
+	p.failHubReq(hub, prog, f.ID, req)
+}
+
+func (p *extProc) failHubReq(hub, prog *lineWriter, id string, req bool) {
+	if !req {
+		return
+	}
+	p.mu.Lock()
+	still := false
+	if p.hub == hub {
+		_, still = p.inflight[id]
+		delete(p.inflight, id)
+	}
+	p.mu.Unlock()
+	if still {
+		prog.frame(extproto.Frame{ID: id, Error: extproto.Errorf(extproto.ErrHubUnavailable, "collie is not reachable right now")})
 	}
 }
 
@@ -855,10 +916,15 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 	p.isolation = isoInfo
 	p.mu.Unlock()
 
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
 	var (
 		stderrLines   atomic.Int64
 		stdoutNonJSON atomic.Int64
 		oomSigs       oomSigTracker
+		stdoutErrMu   sync.Mutex
+		stdoutErr     error
+		stdoutFailed  = make(chan struct{})
 	)
 	runStdout := &ringLines{max: extStdoutTailLines}
 	var readers sync.WaitGroup
@@ -867,7 +933,11 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 	go func() {
 		defer readers.Done()
 		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64<<10), extproto.MaxFrame)
+		maxFrame := p.stdoutMaxFrame
+		if maxFrame <= 0 {
+			maxFrame = extproto.MaxFrame
+		}
+		sc.Buffer(make([]byte, 0, min(64<<10, maxFrame)), maxFrame)
 		for sc.Scan() {
 			rawBytes := sc.Bytes()
 			var f extproto.Frame
@@ -877,9 +947,22 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 				}
 				p.fromProgram(prog, f)
 			} else if len(bytes.TrimSpace(rawBytes)) > 0 {
-				stdoutNonJSON.Add(1)
-				oomSigs.observe(string(rawBytes))
+				n := stdoutNonJSON.Add(1)
+				line := string(rawBytes)
+				oomSigs.observe(line)
+				if n <= extNonJSONLogLimit {
+					log.Printf("ext %s: non-json stdout (#%d): %s", p.id, n, clip(strings.TrimSpace(line), 256))
+				}
 			}
+		}
+		if err := sc.Err(); err != nil {
+			log.Printf("ext %s: stdout read error: %v", p.id, err)
+			p.appendLogLine(fmt.Sprintf("[duomu] stdout read error: %v", err))
+			stdoutErrMu.Lock()
+			stdoutErr = err
+			stdoutErrMu.Unlock()
+			close(stdoutFailed)
+			cancelRun()
 		}
 	}()
 	go func() {
@@ -952,7 +1035,20 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 		}
 	}
 
-	ictx, icancel := context.WithTimeout(ctx, extInitWait)
+	abortStdoutErr := func() (*extCrashSnapshot, error) {
+		stopProcess(cmd, stdin, exited)
+		select {
+		case <-p.quit:
+			return nil, nil
+		default:
+		}
+		stdoutErrMu.Lock()
+		readErr := fmt.Errorf("stdout read: %w", stdoutErr)
+		stdoutErrMu.Unlock()
+		return buildCrashSnapshot(readErr, "stdout_error"), readErr
+	}
+
+	ictx, icancel := context.WithTimeout(runCtx, extInitWait)
 	go func() {
 		select {
 		case <-exited:
@@ -973,6 +1069,8 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 		case <-p.quit:
 			stopProcess(cmd, stdin, exited)
 			return nil, nil
+		case <-stdoutFailed:
+			return abortStdoutErr()
 		case <-exited:
 			return buildCrashSnapshot(exitErr, ""), errOrQuit(exitErr)
 		default:
@@ -1005,18 +1103,25 @@ func (p *extProc) once() (*extCrashSnapshot, error) {
 			default:
 			}
 			return buildCrashSnapshot(exitErr, ""), errOrQuit(exitErr)
+		case <-stdoutFailed:
+			return abortStdoutErr()
 		case <-p.quit:
 			stopProcess(cmd, stdin, exited)
 			return nil, nil
 		case <-memTick.C:
 			sampleAndTag(true)
 		case <-tick.C:
-			pctx, pcancel := context.WithTimeout(ctx, extPingWait)
+			pctx, pcancel := context.WithTimeout(runCtx, extPingWait)
 			err := p.call(pctx, prog, extproto.MPing, struct{}{}, nil)
 			pcancel()
 			if err == nil {
 				misses = 0
 				continue
+			}
+			select {
+			case <-stdoutFailed:
+				return abortStdoutErr()
+			default:
 			}
 			if misses++; misses >= extPingMisses {
 				select {

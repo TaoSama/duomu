@@ -10,8 +10,9 @@ import (
 )
 
 // Images in a transcript are base64 inside the log. Each one is written once
-// to ~/.collie/images/, named by its content, and the message carries
-// "[image:~/.collie/images/<hash>.png]" for the web app to show by path.
+// to <dataDir>/images/, named by its content, and the message carries
+// "[image:~/.duomu/images/<hash>.png]" (or "~/.collie/images/" on an
+// unmigrated legacy home) for the web app to show by path.
 
 type imageSource struct {
 	Type      string `json:"type"`
@@ -30,9 +31,13 @@ func imageToken(src imageSource) string {
 	if err != nil {
 		return "[image]"
 	}
+	dir := collieDir()
+	if dir == "" {
+		return "[image]"
+	}
 	sum := sha1.Sum([]byte(src.Data))
 	name := hex.EncodeToString(sum[:10]) + ext
-	p := filepath.Join(home, ".collie", "images", name)
+	p := filepath.Join(dir, "images", name)
 	if _, err := os.Stat(p); err != nil {
 		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(src.Data))
 		if err != nil {
@@ -45,5 +50,9 @@ func imageToken(src imageSource) string {
 			return "[image]"
 		}
 	}
-	return "[image:~/.collie/images/" + name + "]"
+	tokenDir := "~/.duomu"
+	if filepath.Clean(dir) == filepath.Clean(filepath.Join(home, ".collie")) {
+		tokenDir = "~/.collie"
+	}
+	return "[image:" + tokenDir + "/images/" + name + "]"
 }

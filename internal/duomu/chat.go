@@ -1010,8 +1010,15 @@ func approvalQuestion(lines []string, rules []approvalRule, limit int) string {
 
 	foundBoundary := false
 	for i := limit - 1; i >= from; i-- {
-		if strings.TrimSpace(lines[i]) == "• Queued follow-up inputs" {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "• Queued follow-up inputs" {
 			from = i + 1
+			ruleTitle = ""
+			foundBoundary = true
+			break
+		}
+		if strings.HasPrefix(trimmed, "Welcome to Codex") {
+			from = i
 			ruleTitle = ""
 			foundBoundary = true
 			break
@@ -1495,7 +1502,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			nextTr = s.transcriptFor(id, id, info.Agent, cache)
 		}
 		// A new transcript is how a session switch shows up here.
-		if nextTr != tr || kind != target.Kind || time.Since(targetAt) >= chatTargetEvery {
+		switched := nextTr != tr || kind != target.Kind
+		if switched || time.Since(targetAt) >= chatTargetEvery {
 			next, err := s.chatTarget(ctx, id, kind, info.Agent)
 			if err == nil {
 				target, targetAt = next, time.Now()
@@ -1503,6 +1511,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				send("gone", map[string]any{"error": err.Error()})
 				return
+			} else if switched {
+				target, targetAt = paneTarget{}, time.Time{}
 			}
 		}
 		if nextTr != tr {
@@ -1515,7 +1525,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		// Until a process read succeeds there is no target to name: the page
 		// keeps the one /api/state gave it rather than a bare shell's.
-		known := !targetAt.IsZero()
+		known := !targetAt.IsZero() && target.Kind == kind
 		meta := kind + "|" + status + "|" + boolStr(tr != nil) + "|" + boolStr(known) + "|" + target.Kind + "|" + target.Session + "|" + target.Gen
 		if meta != lastMeta {
 			lastMeta = meta
