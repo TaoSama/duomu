@@ -149,6 +149,18 @@ func runNode(args []string) {
 		}
 	}
 	for ctx.Err() == nil {
+		wasPaused := false
+		if !waitForDialResume(ctx, darkwakePollInterval, func() {
+			wasPaused = true
+			log.Printf("检测到合盖休眠/DarkWake，暂停连接 hub（等待唤醒）")
+		}, func() {
+			log.Printf("系统已唤醒，恢复连接 hub")
+		}) {
+			break
+		}
+		if wasPaused {
+			backoff = time.Second
+		}
 		start := time.Now()
 		err := nodeSessionWithConnect(ctx, cfg, *name, home, bin, *sock, api, connected)
 		srv.kbRuntimeNode.pause()
@@ -163,6 +175,11 @@ func runNode(args []string) {
 		}
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
+		}
+		if nodeDialPaused(ctx) {
+			log.Printf("hub 连接断开：%v", err)
+			backoff = time.Second
+			continue
 		}
 		log.Printf("hub 连接断开：%v；%s 后重连", err, backoff)
 		select {
