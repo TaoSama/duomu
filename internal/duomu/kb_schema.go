@@ -202,9 +202,16 @@ CREATE INDEX IF NOT EXISTS kb_topic_pending_source ON kb_topic_pending(source_id
 CREATE TRIGGER IF NOT EXISTS kb_delete_topic_pending AFTER DELETE ON kb_objects BEGIN
   DELETE FROM kb_topic_pending WHERE topic_id=OLD.object_id OR source_id=OLD.object_id;
 END;
+CREATE TABLE IF NOT EXISTS kb_dedupe_verdicts (
+  pair_key TEXT PRIMARY KEY,
+  same INTEGER NOT NULL DEFAULT 0,
+  split INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL DEFAULT '',
+  judged_at INTEGER NOT NULL
+);
 `
 
-const kbSchemaVersion = 7
+const kbSchemaVersion = 8
 
 const kbDropResponseDiagnosticTriggers = `
 DROP TRIGGER IF EXISTS kb_delete_response_diagnostics;

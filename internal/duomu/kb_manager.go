@@ -367,6 +367,9 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 				if err := e.ingest.scheduleGeneration(); err != nil && ctx.Err() == nil {
 					log.Printf("knowledge-base: schedule generation: %v", err)
 				}
+				if _, err := e.dedupeProjectsIfDue(ctx, now); err != nil && ctx.Err() == nil {
+					log.Printf("knowledge-base: project dedupe: %v", err)
+				}
 			}
 			if err := e.ingest.runDueJobs(ctx, 10); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: job run: %v", err)

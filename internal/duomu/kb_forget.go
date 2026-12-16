@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,11 @@ type kbMergeManifest struct {
 	Provenance []kbProvenanceKey `json:"provenance"`
 	Links      []kbLinkKey       `json:"links"`
 	SearchDocs []kbSearchRoute   `json:"search_docs,omitempty"`
+	// Project-specific merge deltas recorded for exact reversal.
+	AddedAliases          []string `json:"added_aliases,omitempty"`
+	MovedLogIDs           []int64  `json:"moved_log_ids,omitempty"`
+	MergeLogID            int64    `json:"merge_log_id,omitempty"`
+	OriginalProjectStatus string   `json:"original_project_status,omitempty"`
 	// Exact pre-merge object fields for a precise inverse.
 	OriginalStatus    string `json:"original_status"`
 	OriginalParentID  string `json:"original_parent_id"`
@@ -40,9 +46,10 @@ type kbReceiptKey struct {
 }
 
 type kbProvenanceKey struct {
-	Source  string `json:"source"`
-	Ref     string `json:"ref"`
-	Locator string `json:"locator"`
+	Source   string `json:"source"`
+	Ref      string `json:"ref"`
+	Locator  string `json:"locator"`
+	Collided bool   `json:"collided,omitempty"`
 }
 
 type kbLinkKey struct {
@@ -54,6 +61,10 @@ type kbLinkKey struct {
 	State    string `json:"state,omitempty"`
 	Holder   string `json:"holder,omitempty"`
 	Evidence string `json:"evidence,omitempty"`
+	// Collided records that primary already owned the post-merge link key
+	// before this merge, so unmerge restores merged's row without taking
+	// primary's original link away.
+	Collided bool `json:"collided,omitempty"`
 }
 
 // kbLinkDefaults fills fields absent from manifests written by older builds.
@@ -430,6 +441,14 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		manifest.Provenance = append(manifest.Provenance, k)
 	}
 	provRows.Close()
+	for i := range manifest.Provenance {
+		k := &manifest.Provenance[i]
+		var exists int
+		if err := db.QueryRow(`SELECT 1 FROM kb_provenance WHERE object_id=? AND source=? AND ref=? AND locator=?`,
+			primaryID, k.Source, k.Ref, k.Locator).Scan(&exists); err == nil {
+			k.Collided = true
+		}
+	}
 	linkRows, err := db.Query(`SELECT from_id,to_id,relation,state,holder,evidence FROM kb_links
 		WHERE (from_id=? OR to_id=?)
 		AND NOT (? AND to_id=? AND holder='pipeline' AND relation='derived_from')
@@ -446,6 +465,26 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		manifest.Links = append(manifest.Links, k)
 	}
 	linkRows.Close()
+	for i := range manifest.Links {
+		k := &manifest.Links[i]
+		newFrom, newTo := k.FromID, k.ToID
+		switch {
+		case k.FromID == mergedID && k.ToID == mergedID:
+			newFrom, newTo = primaryID, mergedID
+		case k.FromID == mergedID:
+			newFrom = primaryID
+		case k.ToID == mergedID:
+			newTo = primaryID
+		}
+		if newFrom == k.FromID && newTo == k.ToID {
+			continue
+		}
+		var exists int
+		if err := db.QueryRow(`SELECT 1 FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`,
+			newFrom, newTo, k.Relation).Scan(&exists); err == nil {
+			k.Collided = true
+		}
+	}
 
 	docRows, err := db.Query(`SELECT doc_id,route_json FROM search_docs WHERE json_extract(route_json, '$.id')=?`, mergedID)
 	if err != nil {
@@ -465,9 +504,7 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	}
 
 	manifestPath := "merges/" + mergeID + ".json"
-	if err := e.store.writeJSON(manifestPath, manifest); err != nil {
-		return "", err
-	}
+	now := e.clock().Unix()
 	tx, err := db.Begin()
 	if err != nil {
 		return "", err
@@ -483,22 +520,93 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	if _, err := tx.Exec(`UPDATE kb_receipts SET object_id=?, path=? WHERE object_id=?`, primaryID, primary.Path, mergedID); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`UPDATE kb_provenance SET object_id=? WHERE object_id=?`, primaryID, mergedID); err != nil {
+	if _, err := tx.Exec(`UPDATE OR IGNORE kb_provenance SET object_id=? WHERE object_id=?`, primaryID, mergedID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`DELETE FROM kb_provenance WHERE object_id=?`, mergedID); err != nil {
 		return "", err
 	}
 	// A self-referential link only moves once: applying both updates would
 	// collapse it into a primary-to-primary row that can no longer be reversed.
-	if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=? AND to_id<>?`, primaryID, mergedID, mergedID); err != nil {
+	// Colliding edges already owned by primary are dropped from merged and
+	// flagged in the manifest so unmerge restores merged without taking primary's.
+	if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET from_id=? WHERE from_id=? AND to_id<>?`, primaryID, mergedID, mergedID); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`UPDATE kb_links SET to_id=? WHERE to_id=? AND from_id<>?`, primaryID, mergedID, mergedID); err != nil {
+	if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id<>?`, mergedID, mergedID); err != nil {
 		return "", err
 	}
-	if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=? AND to_id=?`, primaryID, mergedID, mergedID); err != nil {
+	if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET to_id=? WHERE to_id=? AND from_id<>?`, primaryID, mergedID, mergedID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`DELETE FROM kb_links WHERE to_id=? AND from_id<>?`, mergedID, mergedID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET from_id=? WHERE from_id=? AND to_id=?`, primaryID, mergedID, mergedID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=?`, mergedID, mergedID); err != nil {
+		return "", err
+	}
+	if kind == kbKindProject {
+		primaryMeta, err := loadKBEntityMeta(tx, primaryID)
+		if err != nil {
+			return "", err
+		}
+		mergedMeta, err := loadKBEntityMeta(tx, mergedID)
+		if err != nil {
+			return "", err
+		}
+		manifest.OriginalProjectStatus = mergedMeta.ProjectStatus
+		incoming := append([]string{merged.Title}, mergedMeta.Aliases...)
+		before := len(primaryMeta.Aliases)
+		primaryMeta.Aliases = kbAddProjectAliases(primaryMeta.Aliases, incoming, primary.Title, nil)
+		if len(primaryMeta.Aliases) > before {
+			manifest.AddedAliases = slices.Clone(primaryMeta.Aliases[before:])
+		}
+		primaryMeta.Dirty = true
+		primaryMeta.UpdatedAt = now
+		if err := saveKBEntityMetaTx(tx, primaryMeta); err != nil {
+			return "", err
+		}
+		mergedMeta.ProjectStatus = "merged"
+		mergedMeta.UpdatedAt = now
+		if err := saveKBEntityMetaTx(tx, mergedMeta); err != nil {
+			return "", err
+		}
+		logRows, err := tx.Query(`SELECT log_id FROM kb_project_log WHERE project_id=? ORDER BY log_id`, mergedID)
+		if err != nil {
+			return "", err
+		}
+		for logRows.Next() {
+			var id int64
+			if err := logRows.Scan(&id); err != nil {
+				logRows.Close()
+				return "", err
+			}
+			manifest.MovedLogIDs = append(manifest.MovedLogIDs, id)
+		}
+		logRows.Close()
+		if err := logRows.Err(); err != nil {
+			return "", err
+		}
+		if _, err := tx.Exec(`UPDATE kb_project_log SET project_id=? WHERE project_id=?`, primaryID, mergedID); err != nil {
+			return "", err
+		}
+		res, err := tx.Exec(`INSERT INTO kb_project_log(project_id,source_id,source_name,input_hash,entry_text,created_at)
+			VALUES(?,?,?,?,?,?)`, primaryID, mergeID, "", mergeID, "合并了项目「"+merged.Title+"」", now)
+		if err != nil {
+			return "", err
+		}
+		if id, err := res.LastInsertId(); err == nil && id > 0 {
+			manifest.MergeLogID = id
+		}
+	}
+	if err := e.store.writeJSON(manifestPath, manifest); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`INSERT INTO kb_merges(merge_id,kind,primary_id,merged_id,manifest_path,created_at) VALUES(?,?,?,?,?,?)`,
-		mergeID, kind, primaryID, mergedID, manifestPath, time.Now().Unix()); err != nil {
+		mergeID, kind, primaryID, mergedID, manifestPath, now); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`UPDATE search_docs SET route_json=json_set(route_json, '$.id', ?)
@@ -506,7 +614,7 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		return "", err
 	}
 	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id=?, updated_at=? WHERE object_id=?`,
-		kbObjectTrashed, primaryID, time.Now().Unix(), mergedID); err != nil {
+		kbObjectTrashed, primaryID, now, mergedID); err != nil {
 		return "", err
 	}
 	if err := e.ingest.rebuildKBAggregateTx(tx, primary); err != nil {
@@ -521,6 +629,11 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	// rebuilds the same content from receipts idempotently.
 	if err := e.ingest.rebuildObjectFileForObject(primaryID); err != nil {
 		log.Printf("knowledge-base: rebuild primary %s after merge: %v", primaryID, err)
+	}
+	if kind == kbKindProject {
+		if err := e.ingest.materializeProjectLog(primaryID); err != nil {
+			log.Printf("knowledge-base: materialize project log %s after merge: %v", primaryID, err)
+		}
 	}
 	return mergeID, nil
 }
@@ -572,9 +685,17 @@ func (e *kbEngine) unmerge(mergeID string) error {
 			return err
 		}
 	}
+	now := e.clock().Unix()
 	for _, k := range manifest.Provenance {
-		if _, err := tx.Exec(`UPDATE kb_provenance SET object_id=? WHERE source=? AND ref=? AND locator=?`,
-			manifest.Merged, k.Source, k.Ref, k.Locator); err != nil {
+		if k.Collided {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at)
+				VALUES(?,?,?,?,?,?)`, manifest.Merged, k.Source, k.Ref, k.Locator, now, now); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE OR IGNORE kb_provenance SET object_id=? WHERE object_id=? AND source=? AND ref=? AND locator=?`,
+			manifest.Merged, primaryID, k.Source, k.Ref, k.Locator); err != nil {
 			return err
 		}
 	}
@@ -587,11 +708,13 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		if k.FromID != manifest.Merged || k.ToID != manifest.Merged {
 			continue
 		}
-		if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`, primaryID, manifest.Merged, k.Relation); err != nil {
-			return err
+		if !k.Collided {
+			if _, err := tx.Exec(`DELETE FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`, primaryID, manifest.Merged, k.Relation); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-			VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, k.linkState(), k.linkHolder(), k.Evidence, time.Now().Unix()); err != nil {
+			VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, k.linkState(), k.linkHolder(), k.Evidence, now); err != nil {
 			return err
 		}
 	}
@@ -601,22 +724,84 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		if k.FromID == manifest.Merged && k.ToID == manifest.Merged {
 			continue
 		}
+		if k.Collided {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+				VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, k.linkState(), k.linkHolder(), k.Evidence, now); err != nil {
+				return err
+			}
+			continue
+		}
 		if k.FromID == manifest.Merged {
-			if _, err := tx.Exec(`UPDATE kb_links SET from_id=? WHERE from_id=? AND to_id=? AND relation=?`,
+			if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET from_id=? WHERE from_id=? AND to_id=? AND relation=?`,
 				manifest.Merged, primaryID, k.ToID, k.Relation); err != nil {
 				return err
 			}
 		}
 		if k.ToID == manifest.Merged {
-			if _, err := tx.Exec(`UPDATE kb_links SET to_id=? WHERE to_id=? AND from_id=? AND relation=?`,
+			if _, err := tx.Exec(`UPDATE OR IGNORE kb_links SET to_id=? WHERE to_id=? AND from_id=? AND relation=?`,
 				manifest.Merged, primaryID, k.FromID, k.Relation); err != nil {
 				return err
 			}
 		}
 	}
+	if manifest.Kind == kbKindProject {
+		for _, logID := range manifest.MovedLogIDs {
+			if _, err := tx.Exec(`UPDATE kb_project_log SET project_id=? WHERE log_id=?`, manifest.Merged, logID); err != nil {
+				return err
+			}
+		}
+		if manifest.MergeLogID > 0 {
+			if _, err := tx.Exec(`DELETE FROM kb_project_log WHERE log_id=?`, manifest.MergeLogID); err != nil {
+				return err
+			}
+		}
+		primaryMeta, err := loadKBEntityMeta(tx, primaryID)
+		if err != nil {
+			return err
+		}
+		if len(manifest.AddedAliases) > 0 {
+			dropSet := make(map[string]bool, len(manifest.AddedAliases))
+			for _, a := range manifest.AddedAliases {
+				dropSet[strings.TrimSpace(a)] = true
+			}
+			var kept []string
+			for _, a := range primaryMeta.Aliases {
+				if !dropSet[strings.TrimSpace(a)] {
+					kept = append(kept, a)
+				}
+			}
+			primaryMeta.Aliases = kept
+		}
+		primaryMeta.Dirty = true
+		primaryMeta.UpdatedAt = now
+		if err := saveKBEntityMetaTx(tx, primaryMeta); err != nil {
+			return err
+		}
+		mergedMeta, err := loadKBEntityMeta(tx, manifest.Merged)
+		if err != nil {
+			return err
+		}
+		if manifest.OriginalProjectStatus != "" {
+			mergedMeta.ProjectStatus = manifest.OriginalProjectStatus
+		} else {
+			mergedMeta.ProjectStatus = "active"
+		}
+		mergedMeta.Dirty = true
+		mergedMeta.UpdatedAt = now
+		if err := saveKBEntityMetaTx(tx, mergedMeta); err != nil {
+			return err
+		}
+		pairKey := kbDedupePairKey(manifest.Primary, manifest.Merged)
+		if _, err := tx.Exec(`INSERT INTO kb_dedupe_verdicts(pair_key,same,split,reason,judged_at)
+			VALUES(?,0,1,'user unmerged',?)
+			ON CONFLICT(pair_key) DO UPDATE SET same=0, split=1, reason=excluded.reason, judged_at=excluded.judged_at`,
+			pairKey, now); err != nil {
+			return err
+		}
+	}
 	// Restore the exact pre-merge lifecycle and tree placement.
 	if _, err := tx.Exec(`UPDATE kb_objects SET status=?, parent_id=?, deleted_at=?, updated_at=? WHERE object_id=?`,
-		manifest.OriginalStatus, manifest.OriginalParentID, manifest.OriginalDeletedAt, time.Now().Unix(), manifest.Merged); err != nil {
+		manifest.OriginalStatus, manifest.OriginalParentID, manifest.OriginalDeletedAt, now, manifest.Merged); err != nil {
 		return err
 	}
 	for _, d := range manifest.SearchDocs {
@@ -646,6 +831,11 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	for _, id := range []string{manifest.Primary, manifest.Merged} {
 		if err := e.ingest.rebuildObjectFileForObject(id); err != nil {
 			log.Printf("knowledge-base: rebuild %s after unmerge: %v", id, err)
+		}
+		if manifest.Kind == kbKindProject {
+			if err := e.ingest.materializeProjectLog(id); err != nil {
+				log.Printf("knowledge-base: materialize project log %s after unmerge: %v", id, err)
+			}
 		}
 	}
 	return nil

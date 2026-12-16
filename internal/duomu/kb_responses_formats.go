@@ -110,3 +110,20 @@ var kbTopicMergeResponsesOutput = kbResponsesOutput{
   }
 }`,
 }
+
+var kbDedupeResponsesOutput = kbResponsesOutput{
+	maxTokens: 1024,
+	schema: `{
+  "type": "json_schema", "name": "knowledge_base_project_dedupe", "strict": true,
+  "schema": {
+    "type": "object", "additionalProperties": false,
+    "required": ["same", "sure", "keep", "reason"],
+    "properties": {
+      "same": {"type": "boolean"},
+      "sure": {"type": "boolean"},
+      "keep": {"type": "string", "enum": ["A", "B", ""]},
+      "reason": {"type": "string"}
+    }
+  }
+}`,
+}
