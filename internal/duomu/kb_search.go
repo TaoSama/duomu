@@ -130,7 +130,7 @@ func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, ex
 }
 
 var (
-	kbSnippetParenRefRe  = regexp.MustCompile(`[（(]\s*(?:projects|chats|docs|topics|people)/[A-Za-z0-9_./-]+(?:[，,][^）)]*)?[）)]`)
+	kbSnippetParenRefRe  = regexp.MustCompile(`[（(]\s*(?:projects|chats|docs|topics|people)/(?:auto-[a-z]+-|ext-)[A-Za-z0-9_./-]+(?:[，,][^）)]*)?[）)]`)
 	kbSnippetBracketIDRe = regexp.MustCompile(`\[(?:ext-[A-Za-z0-9_-]+|auto-(?:project|topic|person|item)-[A-Za-z0-9_-]+)\]`)
 	kbSnippetBareIDRe    = regexp.MustCompile(`\b(?:projects|chats|docs|topics|people)/(?:auto-[a-z]+-|ext-)[A-Za-z0-9_./-]+\b|\b(?:ext-[a-z]+-[A-Za-z0-9_-]{8,}|auto-(?:project|topic|person|item)-[A-Za-z0-9_-]{6,})\b`)
 	kbSnippetMDHeadingRe = regexp.MustCompile(`(?m)^\s*#{1,6}\s+`)

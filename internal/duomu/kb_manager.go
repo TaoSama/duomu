@@ -373,6 +373,9 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: ingest drain: %v", err)
 			}
+			if _, err := e.resolveItemTitlesIfDue(ctx, now); err != nil && ctx.Err() == nil {
+				log.Printf("knowledge-base: item title resolve: %v", err)
+			}
 			if e.ingest.generationBound() {
 				if err := e.ingest.scheduleGeneration(); err != nil && ctx.Err() == nil {
 					log.Printf("knowledge-base: schedule generation: %v", err)

@@ -289,6 +289,11 @@ button.kb-cite:hover { border-color: var(--line-2); color: var(--fg); background
 }
 .kb-person-rm:hover { color: var(--fg); background: var(--bg-3); }
 .kb-person-rm .ico { width: 12px; height: 12px; }
+@media (hover: hover) and (pointer: fine) {
+  .kb-person-rm { width: 0; opacity: 0; overflow: hidden; transition: width .12s, opacity .12s; }
+  .kb-person:hover .kb-person-rm,
+  .kb-person:focus-within .kb-person-rm { width: 24px; opacity: 1; }
+}
 .kb-rel-row { display: flex; align-items: center; border-bottom: var(--bw) solid var(--line); }
 .kb-rel-row:last-child { border-bottom: 0; }
 .kb-rel-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 0; background: transparent; text-align: left; }

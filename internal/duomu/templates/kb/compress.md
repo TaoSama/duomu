@@ -3,7 +3,7 @@
 
 JSON fields:
 - summary: Markdown, at most 800 characters, covering both the old context and the new messages; drop details that have lost importance. Fixed sections:
-  “## About this chat” (purpose and participants), “## Progress” (dated points in chronological order, newest last),
+  “## About this chat” (purpose and participants), “## Progress” (dated points in chronological order, newest last; only write dates present in the input, and omit the date rather than writing placeholders like “date not specified” when none is given),
   “## Tasks and open questions” (who owes what, and whether it is waiting on me), “## About me” (things concerning me and expectations others have of me). Write “None” in an empty section.
 - one_line: one sentence, at most 30 characters, describing what the conversation is doing now.
 - importance: P0 (critical: my manager, a core project, a production incident, a looming deadline), P1 (important), P2 (ordinary), P3 (ignorable: notices, small talk, promotions).
@@ -23,7 +23,7 @@ Do not invent what the input does not support. Follow the shared safety rules su
 
 JSON フィールド：
 - summary：Markdown、800 文字以内。古いコンテキストと新しいメッセージの両方をカバーし、重要度の下がった詳細は落とす。固定セクション：
-  「## この会話について」（目的と参加者）、「## 進捗」（日付付きの要点、古い順）、
+  「## この会話について」（目的と参加者）、「## 進捗」（日付付きの要点、古い順。入力にある日付だけを書き、日付がない場合は「日付未記載」などの仮表現を書かず日付を省く）、
   「## タスクと未決事項」（誰が何を抱えているか、私待ちかどうか）、「## 私について」（私に関わる事柄と他者からの期待）。空セクションには「なし」と書く。
 - one_line：会話の現状を表す30 文字以内の一文。
 - importance：P0（最重要：上司、中核プロジェクト、本番障害、期限間近）、P1（重要）、P2（通常）、P3（無視できる通知、雑談、販促）。
@@ -43,7 +43,7 @@ JSON フィールド：
 
 JSON 字段：
 - summary：Markdown，800 字以内，覆盖旧上下文和新消息，已经不重要的旧细节可以删。固定小节：
-  「## 这是什么」（会话用途、参与者）、「## 进展」（带日期的要点，按时间顺序，最近的在后）、
+  「## 这是什么」（会话用途、参与者）、「## 进展」（带日期的要点，按时间顺序，最近的在后；只写输入里实际出现的日期，没有日期就省去日期，不要写「日期未注明」「未注明日期」「日期未记录」等占位词）、
   「## 待办和未决」（谁欠着什么、是否在等我）、「## 关于我」（和我相关的事、别人对我的期待）。没有内容的小节写「无」。
 - one_line：一句话（30 字内）说这个会话现在在干什么。
 - importance：P0（关键：上级、核心项目、线上事故、截止临近）、P1（重要）、P2（一般）、P3（可忽略：通知、闲聊、推广）。

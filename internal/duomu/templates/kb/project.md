@@ -2,7 +2,7 @@
 Rewrite the record in English. Keep original names, source quotations, identifiers, dates and confirmed facts unchanged; never rewrite a source record just to match the interface language. JSON fields:
 - summary: Markdown, at most 1500 characters for a short project (kind short) or 2500 for a long-running direction (kind long).
   When the existing record exceeds the limit, bring it back inside: merge duplicates, remove outdated progress, keep the newest and most important information.
-  Fixed sections: “## Goal”, “## Current state” (latest progress with dates), “## Decisions and reasons”, “## Next steps” (who, what, when),
+  Fixed sections: “## Goal”, “## Current state” (latest progress with dates; omit the date rather than writing placeholders like “date not specified” when none is in the input), “## Decisions and reasons”, “## Next steps” (who, what, when),
   “## Risks and blockers”, “## My role”, “## People” (name plus a one-sentence role). Write “None” in an empty section.
   Under “## Decisions and reasons”, keep every effective decision with its recorded reason, its matching result and its source time. Keep distinct decision IDs separate even when they contradict each other, and mark agent_reported entries as not yet accepted by the supervisor. When a reason, result or source time is missing from the record, write “Not recorded” for that part; never infer it.
 - one_line: one sentence of at most 30 characters on the project's current state.
@@ -15,7 +15,7 @@ Do not invent what the input does not support, and follow the shared safety rule
 記録を日本語で書き直す。元の名前、出典の引用、識別子、日付、確認済みの事実は変えず、画面言語に合わせるためだけの書き換えはしない。JSON フィールド：
 - summary：Markdown。短期プロジェクト（kind short）は1500 文字以内、長期の方向性（kind long）は2500 文字以内。
   既存記録が上限を超えるなら、重複を統合し古い進捗を落として、最新で最重要の情報を残し上限内に戻す。
-  固定セクション：「## 目標」「## 現状」（日付付きの最新進捗）「## 決定と理由」「## 次のステップ」（誰が・何を・いつ）、
+  固定セクション：「## 目標」「## 現状」（日付付きの最新進捗。入力に日付がない場合は仮表現を書かず日付を省く）「## 決定と理由」「## 次のステップ」（誰が・何を・いつ）、
   「## リスクと障害」「## 私の役割」「## 関係者」（名前と一文の役割）。空セクションには「なし」。
   「## 決定と理由」では、有効な決定ごとに記録された理由・対応する結果・出典時刻を残す。ID が異なる決定は矛盾していても統合せず、agent_reported は主管未承認と明記する。理由・結果・出典時刻の記録がない部分は「記録なし」と書き、推測で補わない。
 - one_line：プロジェクトの現状を表す30 文字以内の一文。
@@ -28,7 +28,7 @@ Do not invent what the input does not support, and follow the shared safety rule
 用中文重写这份档案。原名、来源引用、标识符、日期和已确认事实保持不变，不能为贴合界面语言而改写来源记录。JSON 字段：
 - summary：Markdown。短期项目（kind 为 short）1500 字以内，长期方向（kind 为 long）2500 字以内。
   已有档案超限时，这次重写要压回限额：合并重复项、删掉过时进展，保留最新、最重要的信息。
-  固定小节：「## 目标」「## 现状」（带日期的最新进展）「## 决定和原因」「## 下一步」（谁、做什么、什么时候）、
+  固定小节：「## 目标」「## 现状」（带日期的最新进展；没有日期就省去日期，不要写「日期未注明」「日期未记录」「时间未记录」等占位词）「## 决定和原因」「## 下一步」（谁、做什么、什么时候）、
   「## 风险和阻塞」「## 我的角色」「## 相关的人」（名字加一句话角色）。没有内容的小节写「无」。
   「## 决定和原因」里，每条仍有效的决定都要带上记录中的原因、对应结果和来源时间。不同 ID 的决定即使互相矛盾也分别保留，不合并；agent_reported 条目标明主管未验收。原因、结果或来源时间没有记录的部分写「无记录」，绝不靠推测补齐。
 - one_line：一句话（30 字内）说明项目当前状态。

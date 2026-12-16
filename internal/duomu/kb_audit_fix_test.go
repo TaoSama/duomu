@@ -253,8 +253,20 @@ func TestKBAuditFix_TimestampsBotsDocTitlesAndSanitizedSnippets(t *testing.T) {
 		}
 	}
 
-	// Item ⑦: generic "知识库" label was rejected and resolved to concrete title "Q4 Release Runbook".
+	// Item ⑦ + P1③: ingest does NOT synchronously block on resolveDocTitle;
+	// the item initially carries its fallback title until async background
+	// resolveItemTitlesIfDue resolves it to "Q4 Release Runbook".
 	var docTitle string
+	if err := sp.kb.db.QueryRow(`SELECT title FROM kb_objects WHERE kind=?`, kbKindDoc).Scan(&docTitle); err != nil {
+		t.Fatal(err)
+	}
+	if !kbIsGenericFeishuTitle(docTitle) {
+		t.Fatalf("ingest must not block on synchronous doc title resolution, got %q", docTitle)
+	}
+	resolved, err := sp.kb.resolveItemTitlesIfDue(ctx, now)
+	if err != nil || resolved != 1 {
+		t.Fatalf("resolveItemTitlesIfDue = (%d, %v), want (1, nil)", resolved, err)
+	}
 	if err := sp.kb.db.QueryRow(`SELECT title FROM kb_objects WHERE kind=?`, kbKindDoc).Scan(&docTitle); err != nil {
 		t.Fatal(err)
 	}
@@ -262,14 +274,15 @@ func TestKBAuditFix_TimestampsBotsDocTitlesAndSanitizedSnippets(t *testing.T) {
 		t.Fatalf("expected resolved doc title Q4 Release Runbook, got %q", docTitle)
 	}
 
-	// Item ⑥: search snippets strip Markdown and internal paths/IDs.
-	raw := "## 目标\n- **核心进展**（projects/auto-project-abc123）来自 [ext-larkx-larkx-123456] 和（chats/ext-larkx-999，group）"
+	// Item ⑥ + P2-5: search snippets strip Markdown and KB internal paths/IDs,
+	// while preserving ordinary paths in user prose like (docs/readme.md).
+	raw := "## 目标\n- **核心进展**（projects/auto-project-abc123）参考 (docs/readme.md) 来自 [ext-larkx-larkx-123456] 和（chats/ext-larkx-999，group）"
 	snip := kbSnippet(raw, "核心进展")
 	if strings.Contains(snip, "projects/") || strings.Contains(snip, "ext-larkx") || strings.Contains(snip, "**") || strings.Contains(snip, "##") {
 		t.Fatalf("kbSnippet leaked internal id or markdown: %q", snip)
 	}
-	if !strings.Contains(snip, "核心进展") {
-		t.Fatalf("kbSnippet dropped real content: %q", snip)
+	if !strings.Contains(snip, "核心进展") || !strings.Contains(snip, "(docs/readme.md)") {
+		t.Fatalf("kbSnippet dropped real content or normal prose path: %q", snip)
 	}
 
 	// Verify larkAPIReadAllowed accepts non-docx Drive types safely.
@@ -341,9 +354,27 @@ func TestKBAuditRepairV1OnceAndChatKindLookup(t *testing.T) {
 		t.Fatalf("repairAuditV1Once: %v", err)
 	}
 
-	// Bot person should be purged; human person should live at people/<id>/summary.md with legacy file removed.
-	if _, err := objects.get(botID); err == nil {
-		t.Fatalf("expected bot person %s purged", botID)
+	// Bot person should be soft-deleted (trashed, recoverable via restore) with
+	// meta.note='非人物' and no ghost search_fts rows; human person should live at
+	// people/<id>/summary.md with legacy flat file removed.
+	botObj, err := objects.get(botID)
+	if err != nil {
+		t.Fatalf("expected bot person %s soft-deleted (still in db for restore), got err=%v", botID, err)
+	}
+	if botObj.Status != kbObjectTrashed {
+		t.Fatalf("expected bot person status=trashed, got %q", botObj.Status)
+	}
+	botMeta, err := loadKBEntityMeta(sp.kb.db, botID)
+	if err != nil || botMeta.Note != "非人物" {
+		t.Fatalf("expected bot meta note '非人物', got (%+v, %v)", botMeta, err)
+	}
+	var ghostDocs int
+	_ = sp.kb.db.QueryRow(`SELECT count(*) FROM search_docs WHERE doc_id=?`, "kb:person:"+botID).Scan(&ghostDocs)
+	if ghostDocs != 0 {
+		t.Fatalf("expected 0 search_docs for trashed bot, got %d", ghostDocs)
+	}
+	if err := (&kbCorrect{db: sp.kb.db}).restore(botID); err != nil {
+		t.Fatalf("expected trashed bot person to be recoverable via restore: %v", err)
 	}
 	if data, err := sp.kb.store.readText("people/" + humanID + "/summary.md"); err != nil || !strings.Contains(string(data), "Alice") {
 		t.Fatalf("expected canonical person summary at people/%s/summary.md, got err=%v data=%q", humanID, err, string(data))
@@ -368,5 +399,188 @@ func TestKBAuditRepairV1OnceAndChatKindLookup(t *testing.T) {
 	}
 	if kinds[chatID] != "group" {
 		t.Fatalf("expected chat_kind group, got %q", kinds[chatID])
+	}
+}
+
+func TestKBR1ReviewFixes_SoftDeleteGuardsWikiParserBackoffAndOrdering(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	now := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+	sp.kb.clock = func() time.Time { return now }
+	db := sp.kb.db
+	objects := &kbObjectStore{db: db}
+
+	// P0: purgeNonHumanPeople skips pinned, user-noted, and user-linked people.
+	pinnedBot := "auto-person-pinned-bot"
+	notedBot := "auto-person-noted-bot"
+	linkedBot := "auto-person-linked-bot"
+	plainBot := "auto-person-plain-bot"
+	for _, tc := range []struct {
+		id    string
+		title string
+	}{
+		{pinnedBot, "巡检助手"},
+		{notedBot, "告警机器人"},
+		{linkedBot, "值班小助手"},
+		{plainBot, "通知机器人"},
+	} {
+		if err := objects.upsert(&kbObject{
+			ID: tc.id, Kind: kbKindPerson, Path: "people/" + tc.id + "/summary.md",
+			Title: tc.title, Private: true, UpdatedAt: now.Unix(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE kb_objects SET pinned=1 WHERE object_id=?`, pinnedBot); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.appendNote(notedBot, "Important manual note"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at) VALUES(?,?,?,?,?,?,?)`,
+		linkedBot, "auto-project-x", "member", "active", "user", "manual", now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	// Seed FTS row for plainBot so we verify search_fts is cleaned alongside search_docs.
+	if err := upsertSearchDoc(db, searchDoc{
+		DocID: "kb:person:" + plainBot, Kind: searchKindKB, Title: "通知机器人", Body: "uniqueBotTokenXYZ", TS: now.Unix(),
+	}.withHash()); err != nil {
+		t.Fatal(err)
+	}
+	trashed, err := sp.kb.ingest.purgeNonHumanPeople()
+	if err != nil || trashed != 1 {
+		t.Fatalf("purgeNonHumanPeople = (%d, %v), want (1, nil)", trashed, err)
+	}
+	for _, keptID := range []string{pinnedBot, notedBot, linkedBot} {
+		o, err := objects.get(keptID)
+		if err != nil || o.Status != kbObjectActive {
+			t.Fatalf("expected protected person %s kept active, got (%+v, %v)", keptID, o, err)
+		}
+	}
+	if o, err := objects.get(plainBot); err != nil || o.Status != kbObjectTrashed {
+		t.Fatalf("expected plainBot trashed, got (%+v, %v)", o, err)
+	}
+	var ftsHits int
+	if err := db.QueryRow(`SELECT count(*) FROM search_fts WHERE search_fts MATCH 'uniqueBotTokenXYZ'`).Scan(&ftsHits); err != nil || ftsHits != 0 {
+		t.Fatalf("expected 0 search_fts ghost hits after bot soft-delete, got %d (err=%v)", ftsHits, err)
+	}
+
+	// P1①: wiki JSON parser reads actual lark-cli `data.title` shape (and fallbacks).
+	wikiActual := []byte(`{"code":0,"data":{"node_token":"WikiTok1","obj_type":"docx","title":"Q4 Architecture Spec"}}`)
+	if got := kbParseLarkDocTitleJSON("wiki", wikiActual); got != "Q4 Architecture Spec" {
+		t.Fatalf("wiki data.title parse = %q, want Q4 Architecture Spec", got)
+	}
+	driveActual := []byte(`{"code":0,"data":{"metas":[{"doc_token":"DocTok1","title":"智能纪要：12-11 | 模型周会"}]}}`)
+	if got := kbParseLarkDocTitleJSON("docx", driveActual); got != "智能纪要：12-11 | 模型周会" {
+		t.Fatalf("drive metas title parse = %q, want concrete meeting title", got)
+	}
+	for _, generic := range []string{"知识库", "智能纪要", "会议纪要", "文字记录", "前往确认"} {
+		if !kbIsGenericFeishuTitle(generic) {
+			t.Fatalf("expected %q to be classified as generic", generic)
+		}
+	}
+	if kbIsGenericFeishuTitle("智能纪要：12-11 | 模型周会") {
+		t.Fatalf("concrete meeting title must not be classified as generic")
+	}
+
+	// P1③: failed title resolution backs off and does not retry before next_at.
+	failDocID := "auto-item-backoff1"
+	if err := objects.upsert(&kbObject{
+		ID: failDocID, Kind: kbKindDoc, Path: "docs/items/" + failDocID + ".md",
+		Title: "智能纪要", Private: true, UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO kb_items(object_id,item_kind,canonical_url,source,source_chat_id,where_name,item_at,content_hash,tagged_at)
+		VALUES(?,?,?,?,?,?,?,?,0)`, failDocID, "docs", "https://team.feishu.cn/docx/FailTok123", "ext:larkx", "c1", "Sync", now.Unix(), "h1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	sp.kb.resolveDocTitle = func(_ context.Context, _ string) (string, error) {
+		calls++
+		return "", fmt.Errorf("970005 permission denied")
+	}
+	if _, err := sp.kb.ingest.resolveGenericItemTitles(context.Background(), 3, 10); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 attempt, got %d", calls)
+	}
+	// Immediate second run must skip failDocID due to backoff.
+	if _, err := sp.kb.ingest.resolveGenericItemTitles(context.Background(), 3, 10); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected backoff to skip retry, got %d calls", calls)
+	}
+	// Advance clock past 5m backoff -> retries once.
+	now = now.Add(6 * time.Minute)
+	if _, err := sp.kb.ingest.resolveGenericItemTitles(context.Background(), 3, 10); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected retry after backoff window, got %d calls", calls)
+	}
+
+	// P1⑤ + P2-4: listVisiblePage preserves updated_at DESC (no pinned-first jump)
+	// and escapes LIKE wildcards '%' and '_'.
+	pOldPinned := "auto-project-old-pinned"
+	pNewUnpinned := "auto-project-new-unpinned"
+	if err := objects.upsert(&kbObject{
+		ID: pOldPinned, Kind: kbKindProject, Path: "projects/" + pOldPinned + "/summary.md",
+		Title: "100% Rollout", UpdatedAt: now.Unix() - 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE kb_objects SET pinned=1 WHERE object_id=?`, pOldPinned); err != nil {
+		t.Fatal(err)
+	}
+	if err := objects.upsert(&kbObject{
+		ID: pNewUnpinned, Kind: kbKindProject, Path: "projects/" + pNewUnpinned + "/summary.md",
+		Title: "1000 Users", UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, _, _, err := objects.listVisiblePage([]string{kbKindProject}, "", 0, 10)
+	if err != nil || len(page) < 2 {
+		t.Fatalf("listVisiblePage failed: len=%d err=%v", len(page), err)
+	}
+	if page[0].ID != pNewUnpinned {
+		t.Fatalf("expected updated_at DESC ordering (newer unpinned first), got %s before %s", page[0].ID, pNewUnpinned)
+	}
+	pctPage, pctTotal, _, err := objects.listVisiblePage([]string{kbKindProject}, "100%", 0, 10)
+	if err != nil || pctTotal != 1 || pctPage[0].ID != pOldPinned {
+		t.Fatalf("expected LIKE escape for '100%%', got total=%d entries=%+v err=%v", pctTotal, pctPage, err)
+	}
+
+	// P2-6: detailedLinks preserves distinct relations to the same target.
+	if _, err := db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at) VALUES(?,?,?,?,?,?,?),(?,?,?,?,?,?,?)`,
+		pNewUnpinned, pOldPinned, "depends", "active", "auto", "e1", now.Unix(),
+		pNewUnpinned, pOldPinned, "related", "active", "auto", "e2", now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	dLinks, err := (&kbCorrect{db: db}).detailedLinks(pNewUnpinned)
+	if err != nil || len(dLinks) != 2 {
+		t.Fatalf("expected 2 distinct-relation links preserved, got %d (err=%v)", len(dLinks), err)
+	}
+
+	// P1④: repairAuditV1Once must NOT write completion marker when a step fails.
+	_, _ = db.Exec(`DELETE FROM kv WHERE k=?`, kbRepairAuditV1Key)
+	// Drop kb_items temporarily via closed/corrupt path? Simpler: create a conflicting directory at a summary file path.
+	badPerson := "auto-person-bad-write"
+	if err := objects.upsert(&kbObject{
+		ID: badPerson, Kind: kbKindPerson, Path: "people/" + badPerson + "/summary.md",
+		Title: "Broken Path", Private: true, UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.kb.store.mkdir("people/" + badPerson + "/summary.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.repairAuditV1Once(); err == nil {
+		t.Fatalf("expected repairAuditV1Once to return error when summary write fails")
+	}
+	if done, _ := kbKVString(db, kbRepairAuditV1Key); done != "" {
+		t.Fatalf("repairAuditV1Once must not mark completion on error, got %q", done)
 	}
 }

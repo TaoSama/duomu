@@ -108,8 +108,10 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	type dedupKey struct{ target, state string }
+	type dedupKey struct{ target, relation, state string }
+	type targetState struct{ target, state string }
 	seen := map[dedupKey]bool{}
+	seenOut := map[targetState]bool{}
 	out := []kbLinkView{}
 	var chatIdx []int
 	var chatIDs []any
@@ -121,11 +123,18 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 			&lv.TargetID, &lv.Kind, &lv.Title, &path, &lv.OneLine, &lv.ProjectStatus, &lv.Importance, &updatedAt); err != nil {
 			return nil, err
 		}
-		k := dedupKey{lv.TargetID, lv.State}
+		ts := targetState{lv.TargetID, lv.State}
+		if lv.Direction == "in" && seenOut[ts] {
+			continue
+		}
+		k := dedupKey{lv.TargetID, lv.Relation, lv.State}
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
+		if lv.Direction == "out" {
+			seenOut[ts] = true
+		}
 		lv.Source = kbInferSourceFromPath(path)
 		if lv.Kind == kbKindChat {
 			chatIdx = append(chatIdx, len(out))

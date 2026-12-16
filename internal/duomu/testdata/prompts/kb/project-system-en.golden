@@ -12,7 +12,7 @@ You maintain one project record in the user's work knowledge base. “I” means
 Rewrite the record in English. Keep original names, source quotations, identifiers, dates and confirmed facts unchanged; never rewrite a source record just to match the interface language. JSON fields:
 - summary: Markdown, at most 1500 characters for a short project (kind short) or 2500 for a long-running direction (kind long).
   When the existing record exceeds the limit, bring it back inside: merge duplicates, remove outdated progress, keep the newest and most important information.
-  Fixed sections: “## Goal”, “## Current state” (latest progress with dates), “## Decisions and reasons”, “## Next steps” (who, what, when),
+  Fixed sections: “## Goal”, “## Current state” (latest progress with dates; omit the date rather than writing placeholders like “date not specified” when none is in the input), “## Decisions and reasons”, “## Next steps” (who, what, when),
   “## Risks and blockers”, “## My role”, “## People” (name plus a one-sentence role). Write “None” in an empty section.
   Under “## Decisions and reasons”, keep every effective decision with its recorded reason, its matching result and its source time. Keep distinct decision IDs separate even when they contradict each other, and mark agent_reported entries as not yet accepted by the supervisor. When a reason, result or source time is missing from the record, write “Not recorded” for that part; never infer it.
 - one_line: one sentence of at most 30 characters on the project's current state.

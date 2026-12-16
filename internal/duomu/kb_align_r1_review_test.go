@@ -239,7 +239,8 @@ func TestKBR1P1_2DeployGatesBackfillModelCallsWhileIncrementalRuns(t *testing.T)
 		return json.RawMessage(`{"same":false,"sure":true,"keep":"A","reason":"diff"}`), nil
 	}}
 
-	// 1. Default settings: ZERO distill jobs for migrated project, ZERO item tag calls for backfilled doc, ZERO dedupe calls!
+	// 1. Default settings: ZERO distill jobs for migrated project, ZERO dedupe
+	// calls, while rate-limited item tagging includes backfilled docs by default!
 	if err := in.scheduleProjectTopicDistill(); err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +248,8 @@ func TestKBR1P1_2DeployGatesBackfillModelCallsWhileIncrementalRuns(t *testing.T)
 	if err := sp.kb.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE lane=? AND object_id=?`, kbLaneTopic, projID).Scan(&distillJobs); err != nil || distillJobs != 0 {
 		t.Fatalf("migrated project must not auto-distill under default settings: jobs=%d err=%v", distillJobs, err)
 	}
-	if tagged, err := sp.kb.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil || tagged != 0 || itemCalls != 0 {
-		t.Fatalf("backfilled item must not auto-tag under default settings: tagged=%d calls=%d err=%v", tagged, itemCalls, err)
+	if tagged, err := sp.kb.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil || tagged != 1 || itemCalls != 1 {
+		t.Fatalf("backfilled item must tag under default rate-limited schedule: tagged=%d calls=%d err=%v", tagged, itemCalls, err)
 	}
 
 	// 2. Incremental new data STILL runs normally under default settings!
@@ -263,7 +264,7 @@ func TestKBR1P1_2DeployGatesBackfillModelCallsWhileIncrementalRuns(t *testing.T)
 	if err := in.drainDue(ctx, 10); err != nil {
 		t.Fatal(err)
 	}
-	if tagged, err := sp.kb.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil || tagged != 1 || itemCalls != 1 {
+	if tagged, err := sp.kb.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil || tagged != 1 || itemCalls != 2 {
 		t.Fatalf("incremental new item must tag normally: tagged=%d calls=%d err=%v", tagged, itemCalls, err)
 	}
 	// Adding a new incremental log line to the migrated project triggers distill
@@ -307,8 +308,8 @@ func TestKBR1P1_2DeployGatesBackfillModelCallsWhileIncrementalRuns(t *testing.T)
 	if err := sp.kb.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE lane=? AND object_id='auto-project-mig2'`, kbLaneTopic).Scan(&mig2Jobs); err != nil || mig2Jobs != 1 {
 		t.Fatalf("enabling BackfillDistill must schedule migrated project: jobs=%d err=%v", mig2Jobs, err)
 	}
-	if tagged, err := sp.kb.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil || tagged != 1 || itemCalls != 2 {
-		t.Fatalf("enabling BackfillItemTag must tag backfilled item: tagged=%d calls=%d err=%v", tagged, itemCalls, err)
+	if tagged, err := sp.kb.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil || tagged != 0 || itemCalls != 2 {
+		t.Fatalf("already-tagged backfilled item must not re-tag: tagged=%d calls=%d err=%v", tagged, itemCalls, err)
 	}
 }
 

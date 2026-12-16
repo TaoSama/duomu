@@ -76,7 +76,7 @@ duomuApp.register(function* (shared) {
   // avatar, name and link. Without a stored conversation only the channel is
   // known, and the row stays unlinked instead of guessing a target.
   function sourceConv(p) {
-    if (p.conv) return p.conv;
+    if (p.conv) return p.conv.kind ? p.conv : { ...p.conv, kind: "group" };
     const ext = p.source?.startsWith("ext:") ? p.source.slice(4) : "";
     return ext ? { ext, kind: "group" } : null;
   }
@@ -229,9 +229,11 @@ duomuApp.register(function* (shared) {
       <h3>${esc(h().tt("kb.detailEmpty", "暂无可预览档案"))}</h3><p>${esc(h().tt("kb.detailEmptyDesc", "选择任意档案查看摘要、来源与关联。"))}</p></div>`;
   }
 
-  const EMPTY_SECTION_RE = /^(?:无|无记录|暂无|none|n\/a|—|-|–|无。|暂无。)$/i;
+  const EMPTY_SECTION_RE = /^(?:(?:原因[：:]\s*)?(?:无|无记录|暂无|none|n\/a|—|-|–)[。.]?)$/i;
+  const EMPTY_REASON_LINE_RE = /^\s*(?:[-*]\s+)?原因[：:]\s*(?:无记录|无|暂无|none)[。.]?\s*$/i;
+  const PERSON_META_LINE_RE = /^重要级\s*P[0-3]\b/;
   const RAW_CITE_RE = /\[((?:ext-[A-Za-z0-9_-]+|auto-(?:project|topic|person|item)-[A-Za-z0-9_-]+))\]/g;
-  const RAW_PATH_PAREN_RE = /[（(]\s*(?:projects|chats|docs|topics|people)\/[A-Za-z0-9_./-]+(?:[，,][^）)]*)?[）)]/g;
+  const RAW_PATH_PAREN_RE = /[（(]\s*(?:projects|chats|docs|topics|people)\/(?:auto-[a-z]+-|ext-)[A-Za-z0-9_./-]+(?:[，,][^）)]*)?[）)]/g;
 
   function resolveKnownTitle(id, bundle) {
     for (const l of bundle.links || []) {
@@ -279,12 +281,21 @@ duomuApp.register(function* (shared) {
     }
     const kept = [];
     const folded = [];
-    const introText = intro.join("\n").trim();
-    // Skip redundant top-level H1 matching the entry title.
+    const isPerson = bundle.entry?.kind === "person";
+    const hasActiveLinks = (bundle.links || []).some((l) => l.state !== "excluded");
     const titleH1 = "# " + (bundle.entry?.title || "");
-    if (introText && introText !== titleH1) kept.push(introText);
+    const oneLine = (bundle.meta?.one_line || bundle.entry?.one_line || "").trim();
+    const filteredIntro = intro.filter((line) => {
+      const s = line.trim();
+      if (!s || s === titleH1 || EMPTY_REASON_LINE_RE.test(s)) return false;
+      if (isPerson && (s === oneLine || PERSON_META_LINE_RE.test(s))) return false;
+      return true;
+    }).join("\n").trim();
+    if (filteredIntro) kept.push(filteredIntro);
     for (const sec of sections) {
-      const body = sec.lines.join("\n").trim();
+      // Person header and links section already render projects and chats.
+      if (isPerson && hasActiveLinks && (sec.heading === "项目" || sec.heading === "会话")) continue;
+      const body = sec.lines.filter((l) => !EMPTY_REASON_LINE_RE.test(l)).join("\n").trim();
       const plain = body.replace(/^[-*]\s+/, "").trim();
       if (!plain || EMPTY_SECTION_RE.test(plain)) {
         folded.push(sec.heading);

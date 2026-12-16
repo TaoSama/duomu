@@ -184,12 +184,24 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 			}
 			if row.Conv == nil && row.Ref != "" {
 				if channel, ok := strings.CutPrefix(row.Source, "ext:"); ok {
+					var name string
 					chatObj, err := store.get(row.Ref)
 					if err != nil || chatObj == nil {
 						chatObj, _ = store.get(kbObjectIDFor(kbEvent{Source: row.Source, Ref: row.Ref}))
 					}
-					if chatObj != nil && chatObj.Kind == kbKindChat && strings.TrimSpace(chatObj.Title) != "" {
-						row.Conv = &kbSourceConv{ID: chatObj.ID, Ext: channel, Name: chatObj.Title}
+					if chatObj != nil && chatObj.Kind == kbKindChat && chatObj.Status != kbObjectTrashed {
+						name = strings.TrimSpace(chatObj.Title)
+					}
+					if name == "" && obj != nil && obj.Kind == kbKindDoc {
+						_ = store.db.QueryRow(`SELECT where_name FROM kb_items WHERE object_id=?`, obj.ID).Scan(&name)
+						name = strings.TrimSpace(name)
+					}
+					if name != "" && name != row.Ref {
+						convID := row.Ref
+						if chatObj != nil {
+							convID = chatObj.ID
+						}
+						row.Conv = &kbSourceConv{ID: convID, Ext: channel, Name: name}
 					}
 				}
 			}

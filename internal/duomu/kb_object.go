@@ -354,8 +354,8 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 		}
 	}
 	if q := strings.TrimSpace(query); q != "" {
-		like := "%" + strings.ToLower(q) + "%"
-		where += ` AND (LOWER(o.title) LIKE ? OR LOWER(COALESCE(m.one_line,'')) LIKE ? OR LOWER(COALESCE(m.tags_json,'')) LIKE ?)`
+		like := "%" + kbEscapeLike(strings.ToLower(q)) + "%"
+		where += ` AND (LOWER(o.title) LIKE ? ESCAPE '\' OR LOWER(COALESCE(m.one_line,'')) LIKE ? ESCAPE '\' OR LOWER(COALESCE(m.tags_json,'')) LIKE ? ESCAPE '\')`
 		args = append(args, like, like, like)
 	}
 
@@ -376,7 +376,7 @@ func (store *kbObjectStore) listVisiblePage(kinds []string, query string, offset
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
 		LEFT JOIN kb_items it ON it.object_id=o.object_id ` + where + `
-		ORDER BY o.pinned DESC, CASE WHEN o.status='fading' THEN 1 ELSE 0 END ASC, o.updated_at DESC, o.object_id ASC
+		ORDER BY o.updated_at DESC, o.object_id ASC
 		LIMIT ? OFFSET ?`
 	pageArgs := append(append([]any(nil), args...), limit, offset)
 	rows, err := store.db.Query(pageSQL, pageArgs...)

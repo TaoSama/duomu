@@ -278,11 +278,12 @@ func kbPromptKindTx(q kbQuerier, obj *kbObject) string {
 	if obj.Kind != kbKindChat {
 		return obj.Kind
 	}
-	// Hit kb_outbox_source_ref_status via kb_receipts rather than scanning
-	// kb_outbox to sort by created_at (every message in a chat shares ChatKind).
-	rows, err := q.Query(`SELECT p.payload_json FROM kb_receipts r
-		JOIN kb_outbox p ON p.source=r.source AND p.ref=r.ref
-		WHERE r.object_id=? AND p.`+storedOutboxClause+`
+	// Hit kb_outbox_source_ref_status via DISTINCT (source, ref) from kb_provenance
+	// (avoiding N*N join multiplication on active chats) and pick the latest event.
+	rows, err := q.Query(`SELECT p.payload_json FROM kb_outbox p
+		WHERE (p.source, p.ref) IN (SELECT DISTINCT source, ref FROM kb_provenance WHERE object_id=?)
+			AND p.`+storedOutboxClause+`
+		ORDER BY p.created_at DESC
 		LIMIT 1`, obj.ID)
 	if err == nil {
 		defer rows.Close()
@@ -799,10 +800,9 @@ func (e *kbEngine) backfillB4B5Once() error {
 	return kbPutKV(e.db, kbBackfillB4B5Key, e.clock().Unix())
 }
 
-// purgeNonHumanPeople removes bot/app/system accounts previously recorded as
-// people (matched by HumanSender=false, participation in bot/official chats,
-// structural bot display names, or high-volume card-only broadcasts) and cleans
-// their links, generated rows, search documents and files.
+// purgeNonHumanPeople soft-deletes (moves to trash) bot/app/system accounts
+// previously recorded as people so they stay recoverable via Trash, while
+// skipping any person that is pinned, has user notes, or has user-owned links.
 func (in *kbIngest) purgeNonHumanPeople() (int, error) {
 	if in == nil || in.engine == nil || in.engine.db == nil {
 		return 0, nil
@@ -881,45 +881,61 @@ func (in *kbIngest) purgeNonHumanPeople() (int, error) {
 		}
 	}
 
-	removed := 0
+	now := in.engine.clock().Unix()
+	trashed := 0
 	for id := range botPersonIDs {
 		obj, err := (&kbObjectStore{db: db}).get(id)
-		if err != nil || obj.Kind != kbKindPerson {
+		if err != nil || obj.Kind != kbKindPerson || obj.Status == kbObjectTrashed {
 			continue
+		}
+		if obj.Pinned {
+			continue
+		}
+		var hasNote int
+		if err := db.QueryRow(`SELECT 1 FROM kb_note_owners WHERE object_id=? LIMIT 1`, id).Scan(&hasNote); err == nil {
+			continue
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return trashed, err
+		}
+		if noteText, err := in.engine.store.readNote(id); err == nil && strings.TrimSpace(noteText) != "" {
+			continue
+		}
+		var hasUserLink int
+		if err := db.QueryRow(`SELECT 1 FROM kb_links WHERE (from_id=? OR to_id=?) AND holder='user' LIMIT 1`, id, id).Scan(&hasUserLink); err == nil {
+			continue
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return trashed, err
 		}
 		tx, err := db.Begin()
 		if err != nil {
-			return removed, err
+			return trashed, err
 		}
-		_, err = tx.Exec(`DELETE FROM kb_links WHERE from_id=? OR to_id=?`, id, id)
+		docID := "kb:" + kbKindPerson + ":" + id
+		genPat := "kb:generated:%:" + kbEscapeLike(id)
+		_, err = tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=?, updated_at=? WHERE object_id=? AND status<>?`,
+			kbObjectTrashed, now, now, id, kbObjectTrashed)
 		if err == nil {
-			_, err = tx.Exec(`DELETE FROM kb_generated WHERE node_id=? OR source_id=?`, id, id)
-		}
-		if err == nil {
-			_, err = tx.Exec(`DELETE FROM kb_entity_meta WHERE object_id=?`, id)
-		}
-		if err == nil {
-			_, err = tx.Exec(`DELETE FROM kb_provenance WHERE object_id=?`, id)
-		}
-		if err == nil {
-			_, err = tx.Exec(`DELETE FROM search_docs WHERE doc_id=? OR doc_id LIKE ?`, "kb:"+kbKindPerson+":"+id, "kb:generated:%:"+id)
+			_, err = tx.Exec(`INSERT INTO kb_entity_meta(object_id, note, updated_at) VALUES(?, '非人物', ?)
+				ON CONFLICT(object_id) DO UPDATE SET
+				note=CASE WHEN trim(kb_entity_meta.note)='' THEN '非人物' ELSE kb_entity_meta.note END,
+				updated_at=excluded.updated_at`, id, now)
 		}
 		if err == nil {
-			_, err = tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, id)
+			_, err = tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id=? OR doc_id LIKE ? ESCAPE '\')`, docID, genPat)
+		}
+		if err == nil {
+			_, err = tx.Exec(`DELETE FROM search_docs WHERE doc_id=? OR doc_id LIKE ? ESCAPE '\'`, docID, genPat)
 		}
 		if err != nil {
 			tx.Rollback()
-			return removed, err
+			return trashed, err
 		}
 		if err := tx.Commit(); err != nil {
-			return removed, err
+			return trashed, err
 		}
-		_ = in.engine.store.remove(obj.Path)
-		_ = in.engine.store.remove(summaryPathFor(obj))
-		_ = in.engine.store.remove(kbPersonHandlesPath(id))
-		removed++
+		trashed++
 	}
-	return removed, nil
+	return trashed, nil
 }
 
 // kbMarshalJSONArray encodes a non-nil string slice helper for tests or logs.

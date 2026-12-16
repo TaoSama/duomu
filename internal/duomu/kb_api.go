@@ -315,25 +315,6 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	// When inbox conversation metadata is absent locally, fill in the human
-	// chat title from kb_objects or kb_items so provenance rows stay readable.
-	for i := range prov {
-		if prov[i].Conv != nil || !strings.HasPrefix(prov[i].Source, "ext:") {
-			continue
-		}
-		ext := strings.TrimPrefix(prov[i].Source, "ext:")
-		var name string
-		if prov[i].Ref != "" {
-			chatObjID := kbObjectIDFor(kbEvent{Source: prov[i].Source, Ref: prov[i].Ref})
-			_ = db.QueryRow(`SELECT title FROM kb_objects WHERE object_id=? AND status<>'trashed'`, chatObjID).Scan(&name)
-		}
-		if name == "" && item != nil && item.WhereName != "" {
-			name = item.WhereName
-		}
-		if name != "" && name != prov[i].Ref {
-			prov[i].Conv = &kbSourceConv{ID: prov[i].Ref, Ext: ext, Name: name}
-		}
-	}
 	links, err := (&kbCorrect{db: db}).detailedLinks(view.ID)
 	if err != nil {
 		fail(w, err)

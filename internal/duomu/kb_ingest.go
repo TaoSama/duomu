@@ -262,12 +262,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 			log.Printf("knowledge-base: write ingest person summary %s: %v", ingestPersonID, err)
 		}
 	}
-	resolveCtx := in.engine.ctx
-	if resolveCtx == nil {
-		resolveCtx = context.Background()
-	}
 	for _, itemID := range ingestItemIDs {
-		in.resolveItemTitleIfGeneric(resolveCtx, itemID)
 		if err := in.writeItemSummary(itemID); err != nil {
 			log.Printf("knowledge-base: write ingest item summary %s: %v", itemID, err)
 		}
