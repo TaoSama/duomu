@@ -400,7 +400,7 @@
     "pane.defaultModel": ["默认模型", "Default model"],
     "pane.agentOwn": ["agent 自己的设置", "Agent's own default"],
     "pane.agentDecides": ["agent 自己定", "Agent default"],
-    "pane.effortShort": ["思考 · {v}", "Effort · {v}"],
+    "pane.effortShort": ["{v}", "{v}"],
     "pane.agyModelFixed": ["Antigravity 在会话里换模型或思考强度会改掉以后新会话的默认，这里只显示", "Changing Antigravity model/effort affects future sessions — display only"],
     "pane.remoteModelFixed": ["另一个 hub 上的会话，到那边去换", "Session on another hub — change it there"],
     "pane.codexVerFixed": ["Codex {min} 起才能在会话里直接换，这台是 {cur}", "In-session switching requires Codex {min}+ (this computer has {cur})"],

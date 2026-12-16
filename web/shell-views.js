@@ -222,7 +222,7 @@
             <button type="button" class="icon-btn attach" data-i18n-title="common.attach" data-i18n-aria="common.attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
             <div class="chips" id="x-chips" hidden>
               <span class="pick chip ro" id="x-model" data-i18n-title="ext.modelReadOnly" title="外部 CLI 会话不支持修改模型" hidden></span>
-              <select id="x-effort" data-pick="chip" data-i18n-pick-title="ext.effortTitle" data-title="本次发送的思考强度" hidden></select>
+              <select id="x-effort" data-pick="chip" data-icon="gauge" data-i18n-pick-title="ext.effortTitle" data-i18n-title="ext.effortTitle" data-title="本次发送的思考强度" title="本次发送的思考强度" hidden></select>
             </div>
             <span class="muted x-hint" id="x-hint"></span>
             <span class="spacer"></span>
@@ -343,7 +343,7 @@
             <span class="pick chip ro" id="p-kind" data-i18n-title="pane.kindReadOnly" title="这个会话的 agent，换不了" hidden></span>
             <span class="pick chip ro" id="p-alias" data-i18n-title="pane.aliasReadOnly" title="Duomu 派出它时用的 alias，换不了" hidden></span>
             <select id="p-model" data-pick="chip" data-i18n-pick-title="pane.modelTitle" data-title="换这个会话的模型" hidden></select>
-            <select id="p-effort" data-pick="chip" data-i18n-pick-title="pane.effortTitle" data-title="换这个会话的思考强度" hidden></select>
+            <select id="p-effort" data-pick="chip" data-icon="gauge" data-i18n-pick-title="pane.effortTitle" data-i18n-title="pane.effortTitle" data-title="换这个会话的思考强度" title="换这个会话的思考强度" hidden></select>
             </div>
             <span class="spacer"></span>
             <button class="send" type="submit" data-i18n-title="common.send" title="发送"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>

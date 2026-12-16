@@ -82,7 +82,7 @@
             <span class="cbar-label" data-i18n="collie.dispatch" data-i18n-title="collie.dispatchTitle" title="Duomu 把这条消息里的活派给谁：哪台电脑、哪个 agent、什么模型。Duomu 自己用的模型显示在页面顶部">派活</span>
             <select id="t-machine" data-pick="chip" data-i18n-pick-title="collie.pickMachine" data-i18n-title="collie.pickMachine" data-title="这次在哪台电脑上做" title="这次在哪台电脑上做"></select>
             <select id="t-kind" data-pick="chip" data-drill data-i18n-pick-title="collie.pickKind" data-i18n-title="collie.pickKind" data-title="这次派哪个 agent、用什么模型" title="这次派哪个 agent、用什么模型"></select>
-            <select id="t-effort" data-pick="chip" data-i18n-pick-title="collie.pickEffort" data-i18n-title="collie.pickEffort" data-title="思考强度" title="思考强度"></select>
+            <select id="t-effort" data-pick="chip" data-icon="gauge" data-i18n-pick-title="collie.pickEffort" data-i18n-title="collie.pickEffort" data-title="思考强度" title="思考强度"></select>
             </div>
             <span class="spacer"></span>
             <button class="send has-circle" type="submit" data-i18n-title="common.send" data-i18n-aria="common.send" title="发送" aria-label="发送"><span class="send-circle" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
@@ -177,7 +177,7 @@
       </div>
       <div class="field agent-only">
         <label for="l-model" data-i18n-lead="launch.model">模型 <span class="muted" data-i18n="common.optional">可选</span></label>
-        <div class="model-row"><select id="l-alias" data-pick="compact" data-i18n-pick-title="launch.aliasTitle" data-title="用哪个 alias 启动" hidden></select><select id="l-model"></select><select id="l-effort" data-pick="compact"></select></div>
+        <div class="model-row"><select id="l-alias" data-pick="compact" data-i18n-pick-title="launch.aliasTitle" data-title="用哪个 alias 启动" hidden></select><select id="l-model"></select><select id="l-effort" data-pick="compact" data-icon="gauge" data-i18n-pick-title="set.effort" data-i18n-title="set.effort" data-title="思考强度" title="思考强度"></select></div>
       </div>
       <div class="field agent-only">
         <label for="l-name" data-i18n-lead="launch.name">名字 <span class="muted" data-i18n="common.optional">可选</span></label>
