@@ -16,7 +16,7 @@ Duomu 对话输入框上方的待办栏把尚未处理的 `--opt` / `--check` �
 - 通知正文只写「任务名 需要你选：A / B」，`--opt` 再加上 Duomu 问题的第一行。对话框的屏幕内容（命令、路径）只在登录后的页面里显示。每个选项截到 48 字节。
 - 同一个对话框（`askSig`：标题、问题和选项）还没人答又出现，或在 10 分钟内消失后又出现，算同一个决策，不再加一行，也不再推送。
 - 通知每 20 秒合并发送一次。决策在等待期间被 Duomu 或你答掉，就不再发送。
-- 浏览器通知用决策作 `tag`，同一设备上会替换而不是叠加。打开页面时已在等待的 `--opt` 不补发，发过的 ID 记在 localStorage 的 `collie.notified` 里。
+- 浏览器通知用决策作 `tag`，同一设备上会替换而不是叠加。打开页面时已在等待的 `--opt` 不补发，发过的 ID 记在 localStorage 的 `duomu.notified` 里。
 
 ## Web Push（`webpush.go`、`push.go`、`pushapi.go`）
 
@@ -28,7 +28,7 @@ Duomu 对话输入框上方的待办栏把尚未处理的 `--opt` / `--check` �
 - 其他会话的对话框，hub 等 `pushSettle`（3 秒）后再读屏取选项，Duomu 自己会答的信任提示因此不会推出去。同一个对话框（`askSig`）1 分钟内又出现算闪烁，不再推送。在通知按钮或页面卡片上答过以后（`push.answered`），同一个对话框再出现算新的决策。hub 刚启动时就已经停在对话框上的会话不推送。
 - 不重复弹：页面在前台时每 30 秒调用一次 `POST /api/super/seen {page, idle}`（`idle` 是距上次键盘、鼠标、触摸、滚动的秒数），切到后台或关掉时用 `keepalive` 发 `{page, away:true}`，最后一个在前台的页面离开后，hub 立刻恢复推送，不用再等 75 秒。前台页面超过 `idleAfter`（120 秒）没人用，算人已离开（窗口开着、人走了），照常推到手机；空闲后第一次操作立即上报，压制马上恢复。sw.js 收到推送时，如果有可见且有焦点的窗口就不弹（Chrome 只在没有页面在前台时，才要求每次推送都显示通知）。有订阅时，页面不再自己弹对话框和 `--opt` 的通知，别的 hub 的会话除外，那些 hub 不会推送给这个页面。
 - 链接只带 `hash`，由 sw.js 拼上自己的 origin，所以从 node 本机界面（`127.0.0.1:17788`）订阅的，点开也回到本机界面。
-- 设置 → 通知里的「后台推送」一行显示订阅状态，以及 hub 最近一次推给这个浏览器的结果（推送服务回的状态码或错误，只存在内存里）。hub 重启后这一行清空；更早的记录看日志：每次推送记一行 `push "<tag>" to <设备> (<推送服务>): <状态码>`，因为有页面在前台而没发的记 `push: N not sent…`。如果 `journalctl --user -u collie-hub` 查不到推送记录，可按服务单元在系统 journal 中筛选，例如 `journalctl _SYSTEMD_USER_UNIT=collie-hub.service --grep='push(:| )'`。
+- 设置 → 通知里的「后台推送」一行显示订阅状态，以及 hub 最近一次推给这个浏览器的结果（推送服务回的状态码或错误，只存在内存里）。hub 重启后这一行清空；更早的记录看日志：每次推送记一行 `push "<tag>" to <设备> (<推送服务>): <状态码>`，因为有页面在前台而没发的记 `push: N not sent…`。如果 `journalctl --user -u duomu-hub` 查不到推送记录，可按服务单元在系统 journal 中筛选，例如 `journalctl _SYSTEMD_USER_UNIT=duomu-hub.service --grep='push(:| )'`。
 - 「发一条试试」调用 `POST /api/push/test`，等 5 秒再只推给这个浏览器，留时间锁屏或切走。这条推送带 `always`，页面在前台也照样弹。按按钮时页面必然在前台，以前 sw.js 的「有页面在前台就不弹」会把它吞掉，结果像是推送不通。
 - 推送要经过浏览器厂商的推送服务：Chrome 走 FCM（`fcm.googleapis.com`），手机必须能连上 Google 才收得到。国内安卓手机没有 Google 服务、或者没开代理，订阅能成功，推送却一直收不到；系统设置里的「后台耗电 / 自启动」限制也会拦住推送。先用「发一条试试」区分是 hub 的问题还是手机的问题：接口返回 200 就说明推送服务已经收下了。
 
@@ -44,7 +44,7 @@ Duomu 对话输入框上方的待办栏把尚未处理的 `--opt` / `--check` �
 
 - 推送的加密有 RFC 8291 附录 A 的逐字节向量测试（`webpush_test.go`）。`push_test.go` 里的假推送服务会用浏览器的密钥解密，核对正文、tag、链接和按钮。sw.js 的 push 处理用 `node --test scripts/test/*.test.mjs` 测试。
 - 端到端测试要用带推送服务的浏览器：Playwright 的 `channel: "chrome"`（正式版 Google Chrome，headless 也行）能拿到 FCM 订阅，缺少推送服务的 Chromium（包括 Playwright 自带的 Chromium）拿不到。先用 `context.grantPermissions(["notifications"])` 授权，关掉所有页面后通过 `ctx.serviceWorkers()[0]` 读 `registration.getNotifications()`。「浏览器通知」默认开着，测试时点一下开关反而会把它关掉。
-- `collie reply` 的 `--opt` / `--check` 要放在正文前面，放在后面会被当成正文。
+- `duomu reply` 的 `--opt` / `--check` 要放在正文前面，放在后面会被当成正文。
 
 - Playwright 默认的 headless shell 里 `Notification.permission` 始终是 `denied`，要用 `chromium.launch({ channel: "chromium" })`。
 - `clients.openWindow` 和 `WindowClient.focus` 只能在真实的通知点击中调用，headless 无法点击系统通知。测试时直接调用 `sw.js` 的 `notificationClicked(data, action)` 验证按钮作答和已打开页面收到消息；冷启动则在同一个 context 里新开窗口打开链接，看是否从 SW 缓存和启动快照起来。

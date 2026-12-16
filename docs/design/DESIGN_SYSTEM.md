@@ -8,7 +8,7 @@
 
 - **主题**（浅色、深色、跟随系统）和**皮肤**（默认、Codex、Linear、Kami）互不相关，任意组合都要好看。
 - `<html>` 上的 `data-theme` 总是 `light` 或 `dark`，跟随系统时也由脚本解析好再写上；`data-skin` 在默认皮肤时不设。两者在 `web/index.html` 的内联脚本里于首次绘制前设好，之后由 `applyLook`（`web/app.js`）维护，所以切换和刷新都没有闪烁。
-- 选择按设备存在 localStorage（`collie.theme`、`collie.skin`），和其他偏好一样。
+- 选择按设备存在 localStorage（`duomu.theme`、`duomu.skin`），和其他偏好一样。
 - 浏览器和 PWA 的状态栏颜色（`theme-color`）取当前的 `--bg`。
 
 ## 变量怎么用

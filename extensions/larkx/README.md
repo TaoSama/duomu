@@ -5,21 +5,21 @@
 ## 打开前要知道
 
 - **飞书网页版接口**：底层是 [cv-cat/LarkAgentX](https://github.com/cv-cat/LarkAgentX)，用的是飞书网页版接口，飞书升级后可能失效。用哪个账号由你决定；公司账号先确认公司规定。
-- **登录态是完整的网页会话**：只保存在运行它的那台电脑的 `COLLIE_HOME/ext/larkx/secrets.json`（0600），不上传 hub。扩展不存完整的历史消息，`data/` 里有依赖包、已发送记录（`sent.json`，ref 和消息 id，保留 7 天）和 hub 不可达期间暂存的待补投队列（`pending.sqlite3`，送达后清除，最长保留 24 小时；旧版 `pending.json` 在启动时迁移）。另有撤回前的消息内容缓存（`recall.sqlite3`，0600，按登录账号区分，最多 5000 条、保留 7 天），供「显示已撤回的消息」使用；开关关着也照常记录，只是不显示。
+- **登录态是完整的网页会话**：只保存在运行它的那台电脑的 `DUOMU_HOME/ext/larkx/secrets.json`（0600），不上传 hub。扩展不存完整的历史消息，`data/` 里有依赖包、已发送记录（`sent.json`，ref 和消息 id，保留 7 天）和 hub 不可达期间暂存的待补投队列（`pending.sqlite3`，送达后清除，最长保留 24 小时；旧版 `pending.json` 在启动时迁移）。另有撤回前的消息内容缓存（`recall.sqlite3`，0600，按登录账号区分，最多 5000 条、保留 7 天），供「显示已撤回的消息」使用；开关关着也照常记录，只是不显示。
 - **跑在哪台**：在「接入」里任选。默认是 Router 所在的电脑。
 - **前提**：那台电脑有 `python3`（≥3.9，带 pip），首次启动能访问 raw.githubusercontent.com、pypi.org、files.pythonhosted.org（扩展进程继承 Duomu 的代理变量）。
 
 ## 这个目录里有什么
 
-- `collie-extension.json`：清单。`source.base` 锁定 LarkAgentX 的 commit `97ad48e`，`source.files` 只列用到的 13 个文件和 sha256，第一次打开时逐个下载并校验。上游代码一行不改，本仓库也不放它（上游没有许可证）。
-- `pkg/`：适配层，随 collie 二进制打包，安装时和下载的文件放在同一个包目录（`extensions/README.md` 第 9 节）。
+- `duomu-extension.json`：清单。`source.base` 锁定 LarkAgentX 的 commit `97ad48e`，`source.files` 只列用到的 13 个文件和 sha256，第一次打开时逐个下载并校验。上游代码一行不改，本仓库也不放它（上游没有许可证）。
+- `pkg/`：适配层，随 duomu 二进制打包，安装时和下载的文件放在同一个包目录（`extensions/README.md` 第 9 节）。
   - `bin/larkx`：找一个 ≥3.9 的 `python3` 启动 `adapter/main.py`。
   - `adapter/main.py`：协议和状态。只用标准库，所以 Duomu 立刻能握手；依赖在后台装进 `data/deps-<锁文件 hash>/`（`deps.py`，`pip --require-hashes`）。
   - `adapter/lark.py`：调用上游的扫码登录（`QrLogin`），将推送转成 Duomu 消息，经网关（`_gateway_post`、`api`）发送帖子和表情。凭据由 `connector.secrets.*` 存取。
   - `adapter/lark_ws.py`：维护 WebSocket 连接，解码并分派推送。使用上游的地址、心跳、应答（`build_ws_url`、`heartbeat_loop`、`send_ack`）和消息解码。
   - `adapter/richtext.py`：Markdown 和飞书富文本互转。
   - `adapter/history.py`、`adapter/message_view.py`：按需读取最近消息，生成正文结构和预览，以及按消息资源键读取附件。
-  - `adapter/fake.py`：不联网的假飞书，测试用（`COLLIE_LARKX_FAKE=1`）。
+  - `adapter/fake.py`：不联网的假飞书，测试用（`DUOMU_LARKX_FAKE=1`）。
   - `requirements.txt`：上游用到的包，带 hash 锁定（`uv pip compile requirements.in --generate-hashes --universal --python-version 3.9`）。
 - `test/test_adapter.py`：适配层的测试。
 
@@ -46,20 +46,20 @@
 - **收消息**：websocket 推来的每条消息都用 `channel.receive` 交给 Duomu，会话开关、谁能唤起和触发词在 Duomu 侧判定。系统消息不交；单图、单文件、富文本内嵌图以及合并转发里的图片和文件（沿用单条合计 20 MiB 上限）会下载后作为附件交过去，存到与主会话相同的 `uploads/` 目录，并在投递到处理请求的电脑时以「附件：路径」附在正文后（含触发词请求、看守规则、语义规则、批量合并和定时提前唤醒）；引用优先复用本次运行见过的原文，请求候选在缓存未命中时回源读取完整引用。真实话题里的请求候选还会回源携带话题根帖和最近 50 个位置的楼层，包括 AI 自己发出的公开回复；回源失败不影响当前消息投递，Hub 仍可用本地历史回退。请求候选的直接引用和同话题楼层里的图片/文件也会一并取回，与正文附件合计最多尝试 4 项、共用 20 MiB 预算，缺图时本人请求可用已授权的 Lark CLI 回拉。自己发出的帖子推回来时按 `cid` 认出来丢掉，不会再触发。
 - **收件箱详情**：打开会话详情时按消息位置读最近 12 条（话题群 `chatMode == 3` 的会话本身没有消息位置，按 `lastVisibleThreadPosition` / `lastThreadPosition` 调 `thread.PullThreadsByPositionsRequest` 读最近话题及回复），后台缓存 30 秒，收到新推送时刷新。加载更早消息或话题时，按最近一页返回的游标向前读，保留正在看的行。未读分隔线需要原生位置及角标证明。话题列表的未读话题和评论分别显示。评论提示仅在来源同时提供已读根帖、可见回复位置和新增未读角标时出现。判据已用协议夹具验证，真实话题群的字段覆盖率待核对。普通群话题里的回复（位置为负）不在会话自己的位置里，按位置读不到，详情把扩展这次运行以来推来的话题回复按时间并进来，所以列表预览是话题回复时，点开也能看到它；运行前的话题回复不在里面。发送者和回应者共用批量资料查询 `chats.PullChatChattersByIDsRequest`，同时缓存昵称和头像一小时；缺姓名时，历史发送者回退到单人查询，回应显示人数。Hub 代取头像。表情资源、常用表情和历史可并行读取，链接预览在后台补齐。卡片、富文本、日历和附件走同一套结构化显示，系统通知随历史显示。卡片支持链接、图片、分栏、列表和折叠面板。已提供飞书请求地址和操作 ID 的回调走当前扫码账号，带确认文案的回调在提交前会弹出确认。其余操作显示「需在飞书中操作」。未开处理的会话在 hub 仍只持久化预览。
 - **引用与消息回执**：回复引用用直接父消息 `parentId`，优先复用当前页的原消息，缺失的父消息按页批量查询 `messages.PullMessagesByIdsRequest`。原文属于当前会话且能读到发送者和摘要时才显示；加载了原消息后可以点击跳转。真人私聊里本人发出的消息，用 `messages.PullMessageReadStateRequest`（cmd 12）读取对方的明确回执。每次详情缓存刷新最多批量查询 48 条，含最近取过的历史消息。收到 `PushMessageReadCountNotice`（cmd 41）时刷新对应会话的详情缓存，页面沿用已有的详情刷新。超出追踪窗口的历史回执在重读该页时更新。普通群复用这一链路，从单条消息的完整名单中扣除发送者计算进度。点进度圈时按名单查姓名和头像，复用成员资料缓存。超大群、话题群和名单不完整的消息不显示进度。
-- **发消息**：`channel.send`。正文和尾标分开（`footer`），排成一条 post（`PutMessageRequest` type 2）。按 ref 只发一次：发之前先记下 ref，答复里拿到消息 id 才算发出；连不上或被拒收是「失败」，其余（超时、断线、答复里没有 id）是「可能已发出」，不再重发。收件箱和 `collie reply --file` 支持纯图或图文混发，也支持任意类型文件（zip、pdf、docx 等）。图片支持 PNG、JPEG、GIF、WebP，单张 10 MiB，每次合计 20 MiB，先逐张上传图片，再把正文、图片和尾标组成一条消息。其他类型作为文件消息（`PutMessageRequest` type 3）逐条发送：先在文件主机上经 `/upload/create`、`/upload/part`（4 MiB 分块、crc32 校验）、`/upload/complete` 拿到文件 key，单个文件最大 100 MiB、不接受空文件；一批里任一条发送结果不明（超时、连接中断）或被拒收，已拿到 id 的文件消息都会尝试撤回——撤回也失败时改按「可能已发出」结算并保留 ref，不自动重发，避免重复产生外部消息。话题群「发布话题」时第一条消息开话题，其余文件和正文都评论进同一话题。图片和文件都沿用会话的引用或话题位置。`result` 携带的下载链接经 `link` 字段进正文；单文件超 40 MiB 或一批附件的 base64 总量超 60 MiB（单帧上限 64 MiB，留 4 MiB 给 JSON/正文）时，不进扩展帧，按既有规则转成 hub 托管的下载链接（24 小时有效）。
+- **发消息**：`channel.send`。正文和尾标分开（`footer`），排成一条 post（`PutMessageRequest` type 2）。按 ref 只发一次：发之前先记下 ref，答复里拿到消息 id 才算发出；连不上或被拒收是「失败」，其余（超时、断线、答复里没有 id）是「可能已发出」，不再重发。收件箱和 `duomu reply --file` 支持纯图或图文混发，也支持任意类型文件（zip、pdf、docx 等）。图片支持 PNG、JPEG、GIF、WebP，单张 10 MiB，每次合计 20 MiB，先逐张上传图片，再把正文、图片和尾标组成一条消息。其他类型作为文件消息（`PutMessageRequest` type 3）逐条发送：先在文件主机上经 `/upload/create`、`/upload/part`（4 MiB 分块、crc32 校验）、`/upload/complete` 拿到文件 key，单个文件最大 100 MiB、不接受空文件；一批里任一条发送结果不明（超时、连接中断）或被拒收，已拿到 id 的文件消息都会尝试撤回——撤回也失败时改按「可能已发出」结算并保留 ref，不自动重发，避免重复产生外部消息。话题群「发布话题」时第一条消息开话题，其余文件和正文都评论进同一话题。图片和文件都沿用会话的引用或话题位置。`result` 携带的下载链接经 `link` 字段进正文；单文件超 40 MiB 或一批附件的 base64 总量超 60 MiB（单帧上限 64 MiB，留 4 MiB 给 JSON/正文）时，不进扩展帧，按既有规则转成 hub 托管的下载链接（24 小时有效）。
 - **在做了**：给 Duomu 接下的请求加一个表情回复，默认是「OnIt」（在做了），可在「唤起与回复」换成飞书回应表情目录里的其他 key；以你本人的身份（网关 `reactions.PutReactionRequest`，cmd 25），只加这个表情，不撤。你本人发的、以触发词开头的消息（触发词由 `channel.settings` 告知）在本地一收到就加，不等 Duomu 往返（从收到推送到发出请求不到 1ms）；别人发的由 Duomu 判定后用 `channel.working` 通知。每条消息只加一次。本地先加时判定和 Duomu 一样严：只认你本人 10 分钟内的新消息、按 Duomu 收到的同样文字判断触发词，不认自己发出的帖子；来源策略忽略飞书时一个也不加。他人定向唤起开启时，本人主触发词后首位紧跟真 `@他人` 的消息也不预先加，和 hub 一起让路。日志里记下每次的耗时：收到推送后多久发出请求、飞书多久答复。
 - **回复位置**：Router 在私聊里默认直发，指定 `--re` 时在主线引用对应消息。专属助手在私聊主线引用本轮请求，并从会话记录中核对本轮请求后再取回复。滚动升级期间，旧 node 的回复沿用原有取法，并在 Hub 记录缺少本轮核对的提示。Router 向群聊主线发送时默认直发，线程带话题根 `#root` 时回到对应话题。指定 `--re` 时按原消息所在话题回复。Router 直接回复按本轮开始计时，指定的请求在本轮中途到达时从该请求开始计时。专属助手自动回复和 Router 通过 worker 报告代发都从 Duomu 收到原请求起计时。代发尾标使用报告记录的 worker 和模型。拿不到模型时显示「模型未知」。
 
 ## 给 agent 的动作
 
-「接入 → 飞书」会列出全部动作，agent 用 `collie ext list` 查看参数，用 `collie ext do larkx <动作> --arg k=v` 调用。写动作受「允许会改动的动作」开关和调用方权限约束；发送、评论、撤回等会触达他人的动作带有对应标记。
+「接入 → 飞书」会列出全部动作，agent 用 `duomu ext list` 查看参数，用 `duomu ext do larkx <动作> --arg k=v` 调用。写动作受「允许会改动的动作」开关和调用方权限约束；发送、评论、撤回等会触达他人的动作带有对应标记。
 
 - 会话与消息：`list_chats`、`search_messages`、`get_chat`、`read_messages`、`read_message`、`read_topic`、`download_media`。会话列表和关键词搜索只覆盖 Duomu 已知会话及已保存的收件箱消息，不是飞书全站搜索；实时历史仍由飞书读取。
 - 发送与操作：`send_message`、`send_images`、`send_files`、`recall_message`、`react_message`、`forward_message`、`forward_topic`、`subscribe_topic`、`mark_read`、`message_readers`、`list_emojis`。图片和文件的 `paths` 是扩展所在电脑上的绝对路径，多个用换行分隔；发送统一使用 `request_id` 作为现有发送账本的 ref，并固定带「AI 代发（Duomu）」标记。
 - 草稿：`draft_message` 复用 AI 帮回，只生成、不发送；`get_draft` 查询结果。`draft_doc_reply` 复用文档评论草稿。
 - 文档与其他：`read_doc_comments`、`reply_doc_comment`、`set_doc_comment_status`、`mark_doc_read`、`card_action`、`calendar_rsvp`。文档动作所需的账号、token 和 feed ID 可从 `list_chats` 的 `doc_source` 读取；卡片回调的副作用由卡片定义，必须按可能破坏性操作确认范围。
 
-个人口吻仍由 `get_personal_tone`、`set_personal_tone` 读写。完整参数和必填项以 `collie ext list` 为准。
+个人口吻仍由 `get_personal_tone`、`set_personal_tone` 读写。完整参数和必填项以 `duomu ext list` 为准。
 
 ## 收件箱的飞书操作
 
@@ -93,10 +93,10 @@
 # 适配层：需要锁定 commit 的上游 larkx/（LARKX_UPSTREAM 指向它的上一级）和装好依赖的 Python
 LARKX_UPSTREAM=/path/to/upstream python -m unittest discover extensions/larkx/test
 # Duomu 侧完整流程：安装（下载 + 自带文件）、握手、扫码、收消息、发送和尾标
-COLLIE_LARKX_UPSTREAM=/path/to/upstream COLLIE_LARKX_DEPS=/path/to/deps go test ./internal/duomu -run TestLarkxFake -count=1
+DUOMU_LARKX_UPSTREAM=/path/to/upstream DUOMU_LARKX_DEPS=/path/to/deps go test ./internal/duomu -run TestLarkxFake -count=1
 ```
 
-开发实例里想不登录就看效果：`COLLIE_EXT_PASS_ENV=COLLIE_LARKX_FAKE COLLIE_LARKX_FAKE=1 collie ...`，扫码后收件箱出现两个示例会话。
+开发实例里想不登录就看效果：`DUOMU_EXT_PASS_ENV=DUOMU_LARKX_FAKE DUOMU_LARKX_FAKE=1 duomu ...`，扫码后收件箱出现两个示例会话。
 
 ## 实测
 

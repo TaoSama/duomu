@@ -154,11 +154,11 @@ Full extension protocol, manifest schema, and packaging guide: [extensions/READM
 ## Architecture
 
 ```text
-Browser / PWA / Android ──HTTP + SSE──▶ collie hub (single Go binary, embedded web/) ──NDJSON──▶ herdr.sock
+Browser / PWA / Android ──HTTP + SSE──▶ duomu hub (single Go binary, embedded web/) ──NDJSON──▶ herdr.sock
                                            ├─ Native JSONL session parser & live xterm.js screen
                                            ├─ Super-Agent: Trigger Inbox → Router → Workers (SQLite WAL)
                                            ├─ Built-in extensions, Marketplace host & Workbench
-                                           └─ Outbound yamux tunnel ◀── collie node + herdr (macOS / Linux)
+                                           └─ Outbound yamux tunnel ◀── duomu node + herdr (macOS / Linux)
 ```
 
 - **Hub & nodes** — One hub runs on an always-on machine; additional computers run `duomu node` and connect outbound to the hub over `yamux`, forwarding local `herdr` events, pane APIs, and node-hosted extensions. Agents live inside `herdr`, so closing your browser never interrupts running work.

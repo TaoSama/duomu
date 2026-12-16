@@ -154,11 +154,11 @@ Duomu 提供原生 Android 伴侣应用（**最低要求 Android 16+ / API 36**�
 ## 架构与工作原理
 
 ```text
-浏览器 / PWA / Android ──HTTP + SSE──▶ collie hub（单 Go 二进制，内嵌 web/）──NDJSON──▶ herdr.sock
+浏览器 / PWA / Android ──HTTP + SSE──▶ duomu hub（单 Go 二进制，内嵌 web/）──NDJSON──▶ herdr.sock
                                            ├─ 原生 JSONL 会话解析与实时 xterm.js 终端
                                            ├─ Super-Agent：Trigger 收件箱 → Router → Workers（SQLite WAL）
                                            ├─ 内置扩展、扩展市场宿主与工作台
-                                           └─ 出站 yamux 隧道 ◀── collie node + herdr（macOS / Linux）
+                                           └─ 出站 yamux 隧道 ◀── duomu node + herdr（macOS / Linux）
 ```
 
 - **Hub 与 Node** — 一台常开电脑运行 hub，其他电脑运行 `duomu node` 主动发起出站 `yamux` 隧道连向 hub，转发本机 `herdr` 事件、pane 请求和运行在 node 上的扩展。Agent 跑在 `herdr` 里，关掉浏览器也不会中断。

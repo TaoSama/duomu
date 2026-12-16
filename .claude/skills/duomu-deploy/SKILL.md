@@ -33,7 +33,7 @@ CI 发布页先展示现有安装说明。Duomu 的定时入口用于向 Router 
 
 ```ini
 DUOMU_RELEASE_CHECKOUT=/absolute/path/to/duomu
-PATH=/absolute/path/to/node/bin:/absolute/path/to/gh/bin:/absolute/path/to/claude-and-collie/bin:/usr/bin:/bin
+PATH=/absolute/path/to/node/bin:/absolute/path/to/gh/bin:/absolute/path/to/claude-and-duomu/bin:/usr/bin:/bin
 ```
 
 SSH、代理和 Claude 沿用本机已验证的配置。需要代理时在该文件设置 HTTP(S)_PROXY 和 NO_PROXY。需要指定已登录 Claude 的配置目录时设置 CLAUDE_CONFIG_DIR。服务使用现有 gh 与 Claude 登录。确保 PATH 上的 Duomu 含 `say --client-id`，并沿用设备配对目录或通过 DUOMU_HOME 指向它。不要把令牌写入环境文件。补写失败经该节点的已配对 CLI 投递到主对话，重试会用同一个消息 ID。安装以下两个用户级 unit。
@@ -116,11 +116,11 @@ git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main �
 
 - Go 测试统一由 `scripts/go_test_shards.py` 执行：`internal/duomu` 分四片，其他包逐包单片并发；首轮失败时只对失败顶层用例自动重跑一次，两轮都失败才算失败，恢复时记录 GitHub warning 或本地 `WARNING`。panic、fatal error、超时、data race、build failure 及无可识别失败用例时不自动重试。同一测试连续两个版本触发重跑，要在报告里挂账并安排修根因。
 
-Lane B 在 macOS 上构建并签名（`release.sh` 会从 1Password 导入隔离临时钥匙串，给 `collie-darwin-*` 签上固定标识符和叶证书，校验 `-dvv` 与精确 DR 后删除临时钥匙串，再算 `checksums.txt`）。优先复用固定 warm builder 目录，避免每次全新 clone 踩网络波动：
+Lane B 在 macOS 上构建并签名（`release.sh` 会从 1Password 导入隔离临时钥匙串，给 `duomu-darwin-*` 签上固定标识符和叶证书，校验 `-dvv` 与精确 DR 后删除临时钥匙串，再算 `checksums.txt`）。优先复用固定 warm builder 目录，避免每次全新 clone 踩网络波动：
 
 ```bash
 # Lane B：warm builder（首选）；目录不存在时才全新 clone
-MB=${COLLIE_MAC_BUILDER_DIR:-/tmp/collie-mac-builder}
+MB=${DUOMU_MAC_BUILDER_DIR:-/tmp/duomu-mac-builder}
 if [ -d "$MB/.git" ]; then
   git -C "$MB" fetch -q origin main
   git -C "$MB" clean -fdxq                    # 保证工作区与全新 clone 等价
@@ -258,7 +258,7 @@ hub 'DUOMU_BINARY=/tmp/duomu-linux-amd64 DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh /tm
   && rm -f /tmp/duomu-linux-amd64 /tmp/install.sh'
 ```
 
-- 不带模式运行 `install.sh` 只安装二进制：先写到 `collie.new`，再 `mv` 到原位，替换是原子的，正在运行的 hub 不受影响。不要用 `install.sh hub`，它会重写 unit，然后先 `enable --now` 再 `restart`，hub 会重启两次。
+- 不带模式运行 `install.sh` 只安装二进制：先写到 `duomu.new`，再 `mv` 到原位，替换是原子的，正在运行的 hub 不受影响。不要用 `install.sh hub`，它会重写 unit，然后先 `enable --now` 再 `restart`，hub 会重启两次。
 - 由 systemd 用户 unit 只重启一次。用 `hub 'systemctl --user is-active duomu-hub && systemctl --user show duomu-hub -p MainPID'` 确认返回 `active`，且新 MainPID 非零并与切换前不同。然后轮询 `/api/state` 直到 `ok: true`，用 `/api/version` 确认 `version` 为 `$V`，用 `/api/super` 确认 Router 的 `pane_id` 与切换前一致且 `alive: true`。
 - 重启期间所有 pane 会短暂显示 exited，随后恢复，这是正常现象。
 
@@ -281,7 +281,7 @@ ids=$(api /api/state | jq -r --arg m "$router_machine" \
 
 # 并行发起，每台机器的响应各自留日志；单个请求失败不取消其他机器
 for id in $ids; do
-  ( api "/api/update?machine=$id" POST >"/tmp/collie-update-$id.log" 2>&1 ) &
+  ( api "/api/update?machine=$id" POST >"/tmp/duomu-update-$id.log" 2>&1 ) &
 done
 wait
 
@@ -306,7 +306,7 @@ api /api/state | jq --arg V "$V" --arg m "$router_machine" \
 - **Linux node 升级禁止用 `systemctl restart/stop duomu-node`（含 `--user`），也不要跑 `install.sh node`**。安装器的 node 模式会停启服务。旧 unit 若仍是 `KillMode=control-group`，停服务会连同同一 cgroup 里的 herdr 和 worker 一起结束。
 - node 自更新超时或失败时，先看 `/api/state`，确认是否已经切换。确认未切换且现有 node 进程能访问 GitHub 时，再用 `/api/update` 重试原地 exec。返回 409 时等正在进行的升级结束，再查状态。
 - 自更新仍失败或返回 400（源码编译的 `dev` 版本）时，确认自更新已结束，再手装二进制。下载或传入 `$V` 中匹配目标平台的二进制，核对它的 SHA-256 与同一 Release 的 `checksums.txt` 一致，并执行候选文件的 `version` 确认版本。在 node 当前二进制的实际路径旁写入临时可执行文件，再用 `mv` 原子替换。手装只更新磁盘文件，运行中的 node 仍是旧版本。只有 `/api/state` 显示该 node 在线且版本为 `$V` 才算完成，否则报告待切换。
-- 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 collie 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。
+- 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 duomu 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。
 - node 掉线后自动重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
 
 ## 4. 线上核对

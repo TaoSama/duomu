@@ -59,6 +59,6 @@ Self-hosted Duomu Hubs work out of the box with the default public relay (`https
 
 Hub operators can override or disable relay delivery at any time:
 
-- **Use a self-hosted relay**: `COLLIE_APNS_RELAY=https://your-relay.example/v1/apns` (optionally with `COLLIE_APNS_RELAY_TOKEN` and/or `COLLIE_APNS_RELAY_SECRET`).
-- **Disable APNs completely**: `COLLIE_APNS_RELAY=off`.
-- **Direct APNs mode (self-built iOS app with your own `.p8` key)**: set `COLLIE_APNS_KEY_PATH` (or `COLLIE_APNS_KEY_PEM`), `COLLIE_APNS_KEY_ID`, `COLLIE_APNS_TEAM_ID`, and optionally `COLLIE_APNS_BUNDLE_ID`.
+- **Use a self-hosted relay**: `DUOMU_APNS_RELAY=https://your-relay.example/v1/apns` (optionally with `DUOMU_APNS_RELAY_TOKEN` and/or `DUOMU_APNS_RELAY_SECRET`).
+- **Disable APNs completely**: `DUOMU_APNS_RELAY=off`.
+- **Direct APNs mode (self-built iOS app with your own `.p8` key)**: set `DUOMU_APNS_KEY_PATH` (or `DUOMU_APNS_KEY_PEM`), `DUOMU_APNS_KEY_ID`, `DUOMU_APNS_TEAM_ID`, and optionally `DUOMU_APNS_BUNDLE_ID`.

@@ -68,7 +68,7 @@
   <path class="ac" d="M452,279 H464"/>
   <path class="ac" d="M578,279 H590"/>
   <path class="ac" d="M648,306 V326 H396 V308"/>
-  <text class="m" x="410" y="344">collie report：完成、阻塞都回到收件箱</text>
+  <text class="m" x="410" y="344">duomu report：完成、阻塞都回到收件箱</text>
   <text class="s" x="340" y="372">状态都在 SQLite，Router 随时可以重启</text>
   <text class="s" x="340" y="394">长期记忆 · 做梦整理 · 定时跟进</text>
 
@@ -90,14 +90,14 @@
 
   <rect class="box" x="40" y="492" width="320" height="96" rx="10"/>
   <text class="t" x="60" y="520">你的 Mac</text>
-  <text class="k" x="60" y="544">collie node + herdr</text>
+  <text class="k" x="60" y="544">duomu node + herdr</text>
   <text class="s" x="60" y="568">在 NAT 后面也行，断线自动重连</text>
   <rect class="box" x="380" y="492" width="260" height="96" rx="10"/>
   <text class="t" x="400" y="520">另一台开发机</text>
-  <text class="k" x="400" y="544">collie node + herdr</text>
+  <text class="k" x="400" y="544">duomu node + herdr</text>
   <text class="s" x="400" y="568">hub 把所有电脑的 agent 合在一起</text>
   <rect class="box" x="660" y="492" width="300" height="96" rx="10"/>
   <text class="t" x="680" y="520">云电脑 / 服务器</text>
-  <text class="k" x="680" y="544">collie node + herdr</text>
+  <text class="k" x="680" y="544">duomu node + herdr</text>
   <text class="s" x="680" y="568">在设备页一键更新到新版本</text>
 </svg>

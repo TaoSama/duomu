@@ -3,7 +3,7 @@ name: duomu-web-verify
 description: |
   在线上 Duomu 页面做浏览器验收：在 hub 上生成一次性配对码登录，用自动化浏览器实测并截图，测完只删自己配对出来的设备，关掉测试建的会话、终端和 herdr workspace。
   用户说“线上验收”“打开线上页面看看”“截图确认”“在浏览器里实测”“部署后看下页面”，或改完界面、部署完需要在真实线上环境确认效果时，都用这个技能，即使只要一张截图。
-  本地开发实例（`COLLIE_HOME=.collie-dev`）或 `docs/demo/` 的检查不需要它。
+  本地开发实例（`DUOMU_HOME=.duomu-dev`）或 `docs/demo/` 的检查不需要它。
 ---
 
 # Duomu 线上页面验收
@@ -29,8 +29,8 @@ description: |
 
 ```bash
 T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-api /api/devices | jq -r '.devices[] | [.id, .kind, .name, .created_at] | @tsv' > /tmp/collie-verify-devices.before
-CODE=$(hub '~/.local/bin/collie pair' | grep -o 'pair=[A-Za-z0-9]*' | head -1 | cut -d= -f2)
+api /api/devices | jq -r '.devices[] | [.id, .kind, .name, .created_at] | @tsv' > /tmp/duomu-verify-devices.before
+CODE=$(hub '~/.local/bin/duomu pair' | grep -o 'pair=[A-Za-z0-9]*' | head -1 | cut -d= -f2)
 echo "$URL/?pair=$CODE"
 ```
 
@@ -41,8 +41,8 @@ echo "$URL/?pair=$CODE"
 登录后立刻认出自己的设备：
 
 ```bash
-api /api/devices | jq -r '.devices[] | [.id, .kind, .name, .created_at] | @tsv' > /tmp/collie-verify-devices.after
-awk -F'\t' 'NR == FNR { seen[$1]; next } !($1 in seen)' /tmp/collie-verify-devices.before /tmp/collie-verify-devices.after
+api /api/devices | jq -r '.devices[] | [.id, .kind, .name, .created_at] | @tsv' > /tmp/duomu-verify-devices.after
+awk -F'\t' 'NR == FNR { seen[$1]; next } !($1 in seen)' /tmp/duomu-verify-devices.before /tmp/duomu-verify-devices.after
 ```
 
 - 应当**恰好多出一台** `browser` 设备，`created_at` 晚于 `T0`（`created_at` 带 hub 的时区，比较时换算一下）。把它的 `id` 记为 `DEV_ID`。
@@ -55,7 +55,7 @@ awk -F'\t' 'NR == FNR { seen[$1]; next } !($1 in seen)' /tmp/collie-verify-devic
 
 **测试数据**：
 
-- 要触发确认卡片、通知或决策时，正文开头写明「测试，无需人点」，例如 `collie reply --check "测试，无需人点：验收确认卡片显示"`。人看到就知道可以忽略。
+- 要触发确认卡片、通知或决策时，正文开头写明「测试，无需人点」，例如 `duomu reply --check "测试，无需人点：验收确认卡片显示"`。人看到就知道可以忽略。
 - 测试建的会话、终端、herdr workspace，名字带上 `verify-` 前缀，边建边记下 ID 和所在电脑。
 - 不点人的会话里的按钮，不往人的会话里发消息，不改设置。
 
@@ -72,9 +72,9 @@ api "/api/devices/$DEV_ID/delete" POST   # 期望 {"ok":true}
 
 - 删之前再核对一次：`id` 等于 `DEV_ID`，`created_at` 晚于 `T0`，两项都对上才删。
 - **不能按名字删**。自动化浏览器和人的浏览器可能同名（比如都叫「Mac · Chrome」），按名字删曾经误删过人正在用的设备。
-- 删完再列一遍设备，和 `/tmp/collie-verify-devices.before` 一致才算干净。
+- 删完再列一遍设备，和 `/tmp/duomu-verify-devices.before` 一致才算干净。
 
-**清理本机**：关掉浏览器上下文，删掉 `/tmp/collie-verify-devices.*` 和私钥临时文件，关掉 SSH 主连接。截图留在 `${EVIDENCE_DIR}`，不随本次清理删除。
+**清理本机**：关掉浏览器上下文，删掉 `/tmp/duomu-verify-devices.*` 和私钥临时文件，关掉 SSH 主连接。截图留在 `${EVIDENCE_DIR}`，不随本次清理删除。
 
 报告写：验了哪几项、每项结论和对应截图路径、删掉的 `DEV_ID`、关掉的测试会话和 workspace。
 

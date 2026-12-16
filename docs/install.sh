@@ -418,7 +418,7 @@ case "$mode" in
     配对码在 hub 的「设备 → 连接一台电脑」里拿。"
         ;;
     esac
-    # The service runs `collie node` with the saved address and token;
+    # The service runs `duomu node` with the saved address and token;
     # --name stays only if given (otherwise the name chosen when joining).
     n=$#
     i=0

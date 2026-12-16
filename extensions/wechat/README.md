@@ -2,7 +2,7 @@
 
 用腾讯官方的 iLink Bot 接口扫码绑定一个微信 bot。你私聊这个 bot 的消息交给 Duomu，Duomu 的回复、进度和定时任务结果发回微信。只处理扫码那个微信号（绑定人）的消息，其他人的消息标记已处理后静默跳过。
 
-作为 `collie ext-wechat` 子进程运行，stdin/stdout 上跑 `internal/extproto` 协议，日志写 stderr（每行一个 JSON，字段白名单，不含正文、号码和 token）。规范见 [`../README.md`](../README.md)。
+作为 `duomu ext-wechat` 子进程运行，stdin/stdout 上跑 `internal/extproto` 协议，日志写 stderr（每行一个 JSON，字段白名单，不含正文、号码和 token）。规范见 [`../README.md`](../README.md)。
 
 ## 风险：回复窗口
 
@@ -135,7 +135,7 @@ go build ./... && go vet ./extensions/wechat/... && go test -race ./extensions/w
 - **不替 Router 回话**：收不到的内容（视频等）、没有文字又下载失败的附件，原来回一段固定文案；现在照常交给 Duomu，`channel.receive` 的 `unsupported` 写明收不到什么（下载失败时正文是 `MediaFailedNote`），由 Router 决定怎么回。
 - **同一 deliveryKey 内容不同**：原来由引擎判定并回固定文案；现在扩展记录交给 Duomu 的每条消息的内容哈希（最多 1000 条），不同就当作已经交过的那条，标记已处理、记一行 `message_conflict_ignored` 日志，不回复。
 - **通知诊断和恢复证据不移植**：原来每轮通知循环的失败、恢复写成日志事件并存进 `notification-recovery.json`；它们不改变任何投递，观察的大多是原来远端服务的请求。健康看 `connector.status` 的 `detail` 和 Duomu 的健康检查；可能已发出的结果仍写一行 `notification_send_failed`。
-- **trace 默认关**：`message_latency` 每次轮询都写好几行，会把真正的报错挤出接入页的最近日志。要看时在 Duomu 侧设 `COLLIE_EXT_PASS_ENV=WECHAT_TRACE WECHAT_TRACE=1`。
+- **trace 默认关**：`message_latency` 每次轮询都写好几行，会把真正的报错挤出接入页的最近日志。要看时在 Duomu 侧设 `DUOMU_EXT_PASS_ENV=WECHAT_TRACE WECHAT_TRACE=1`。
 - **只有媒体的消息**：原来存成 Controller 的附件记录；现在存进 `pending-media.json`，和同一聊天的下一条文字一起 receive，超过回复窗口（23 小时）的不再带上。
 - **通知 outbox 并入结果队列**：一条队列，行为取并集。明确拒收的结果按结果队列的规则改为等待（`deferred`，原因「微信拒收」），不再像旧通知 outbox 那样标为 uncertain。
 - **健康不写 `health.json`**：放进 `connector.status` 的 `detail`；日志写 stderr，每行一个 JSON。
@@ -155,7 +155,7 @@ go build ./... && go vet ./extensions/wechat/... && go test -race ./extensions/w
 4. 状态变为已登录，`detail` 里有绑定人；收件箱出现「你和 bot 的私聊」，开关默认打开。
 5. 登录前发给 bot 的旧消息不处理（基线）。
 6. 给 bot 发一句普通请求：Duomu 收到（事件里来源 `ext:wechat`），回复不带尾标、Markdown 原样发回微信。
-7. 让 agent `collie reply --thread ext:wechat:… --file` 发一张图、一个小文件、一个超过 40 MiB 的文件：前两个是微信里的图片和文件，最后一个是下载链接，手机能打开下载，24 小时后链接失效。
+7. 让 agent `duomu reply --thread ext:wechat:… --file` 发一张图、一个小文件、一个超过 40 MiB 的文件：前两个是微信里的图片和文件，最后一个是下载链接，手机能打开下载，24 小时后链接失效。
 8. 进度：`--progress` 最多 3 条。
 9. 重启 Duomu（或关掉再打开扩展）：不重新要求扫码，已回复的消息不再回复，没回复的继续。
 10. 在手机上退出 bot 或等登录过期：状态变为未登录（`-14`），重新扫码后游标和额度清空重来。

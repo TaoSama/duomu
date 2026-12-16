@@ -44,7 +44,7 @@ Android 路径的变更触发单测、lint 和 Dev APK 构建，也可从 Action
 | `ANDROID_KEY_ALIAS` | 签名密钥别名 |
 | `ANDROID_KEY_PASSWORD` | 签名密钥密码 |
 
-配置完整时，发布任务验证 APK 签名并附上 `SHA256SUMS`。缺少任一签名配置时，工作流保留可核验的 `collie-android-unsigned.apk` 和校验和供下载。签名 APK 可在解压或下载后，用 `shasum -a 256 -c SHA256SUMS` 核对摘要。
+配置完整时，发布任务验证 APK 签名并附上 `SHA256SUMS`。缺少任一签名配置时，工作流保留可核验的 `duomu-android-unsigned.apk` 和校验和供下载。签名 APK 可在解压或下载后，用 `shasum -a 256 -c SHA256SUMS` 核对摘要。
 
 ## vivo OriginOS 原子岛（SuperX）适配
 

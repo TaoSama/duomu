@@ -4,7 +4,7 @@
 
 ## 盘点
 
-`collie list` 确认可用机器和 worker 状态。用已经认证的 hub API 并行读取三组 Duomu 列表。下面的 `api` 函数沿用 `duomu-web-verify` 技能。
+`duomu list` 确认可用机器和 worker 状态。用已经认证的 hub API 并行读取三组 Duomu 列表。下面的 `api` 函数沿用 `duomu-web-verify` 技能。
 
 ```bash
 for list in state external history; do api "/api/$list" > "$AUDIT_DIR/$list.json" & done

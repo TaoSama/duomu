@@ -17,11 +17,11 @@
 - 用 getattrlistbulk 一次取回名字和分配大小，就不用逐个文件 stat。压缩文件、dataless 占位文件和 firmlink 仍走 fstatat，结果与 stat 一致（`internal/duomu/disk_bulk_darwin.go`）。
 - dataless 目录（被 iCloud 或其他文件提供者移出的目录）不要打开：读它的目录项会让提供者把内容下载回来。
 
-自己写的基准跑出来的数字，与 collie node（launchd 拉起）的实际表现可能差好几倍。比较前后版本时，要在同一台机器、同一种启动方式下对比。
+自己写的基准跑出来的数字，与 duomu node（launchd 拉起）的实际表现可能差好几倍。比较前后版本时，要在同一台机器、同一种启动方式下对比。
 
 ## 隐私授权弹窗会让读取一直卡住
 
-launchd 拉起的 collie 第一次读到受 TCC 保护的目录（Desktop、Documents、Downloads、Pictures、Music、Movies、iCloud Drive、照片、其他 App 的容器）时，macOS 会弹授权框，open 要等人点完才返回，可能卡上几分钟。当扫描卡在这些目录时，后续请求可能一直返回「正在扫描」。终端里的进程沿用终端的权限，测不出这个问题。
+launchd 拉起的 duomu 第一次读到受 TCC 保护的目录（Desktop、Documents、Downloads、Pictures、Music、Movies、iCloud Drive、照片、其他 App 的容器）时，macOS 会弹授权框，open 要等人点完才返回，可能卡上几分钟。当扫描卡在这些目录时，后续请求可能一直返回「正在扫描」。终端里的进程沿用终端的权限，测不出这个问题。
 
 - 心跳判卡死：job 和 fork 各在自己的 goroutine 里跑，每处理一条和每次采样都发心跳。超过 `diskStallLimit`（10 秒）没进展就放弃这棵子树，已扫到的部分合计保留，扫描照常结束，并打一行 log。walker 会记下自己正在处理的目录，只把真正卡住的那个目录记为无法读取，记进 `diskStalledPaths`。系统调用返回之前，后续扫描都跳过这个目录，不会把整个 `~/Library` 跳掉。截止之后才放弃的（阈值 1 秒）不算无法读取。代码在 `internal/duomu/disk_scan_stall.go`。
 - 放弃时把 walker 的槽位还给本次扫描，卡住的 walker 不占并发。

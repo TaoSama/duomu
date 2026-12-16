@@ -102,15 +102,15 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space
         <li><strong>部署您自己的 Hub</strong>：在常开的 macOS 或 Linux 开发机运行安装脚本：
           <pre>curl -fsSL https://duomu.taoai.site/install.sh | sh -s -- hub</pre>
         </li>
-        <li><strong>生成一次性配对二维码</strong>：在 Hub 所在机器运行 <code>collie pair</code>，或在 Hub 网页端「设备 → 连接手机」生成 10 分钟一次性配对二维码或链接。</li>
+        <li><strong>生成一次性配对二维码</strong>：在 Hub 所在机器运行 <code>duomu pair</code>，或在 Hub 网页端「设备 → 连接手机」生成 10 分钟一次性配对二维码或链接。</li>
         <li><strong>扫码或粘贴完成配对</strong>：在 Duomu App 扫描二维码（或粘贴 <code>https://&lt;your-hub&gt;/?pair=CODE</code> 链接），即可完成绑定。</li>
       </ol>
 
       <h3>常见问题（FAQ）</h3>
       <ul>
-        <li><strong>扫码提示配对码过期怎么办？</strong> 正常用户配对码为 10 分钟一次性有效且兑付后自动作废，重新执行 <code>collie pair</code> 即可生成新码。</li>
+        <li><strong>扫码提示配对码过期怎么办？</strong> 正常用户配对码为 10 分钟一次性有效且兑付后自动作废，重新执行 <code>duomu pair</code> 即可生成新码。</li>
         <li><strong>锁屏收不到推送或灵动岛不更新？</strong> 请在「设置 → 运行自检」核对：系统通知权限已开启、实时活动（Live Activities）已允许、Hub 版本支持 APNs 接口，并点击「发送测试推送」确认链路。</li>
-        <li><strong>是否可以不使用公共 APNs 中继？</strong> 可以。在 Hub 启动环境设置 <code>COLLIE_APNS_RELAY=off</code> 可完全关闭中继，或将 <code>COLLIE_APNS_RELAY</code> 指向您基于 <code>cmd/apns-relay</code> 自建的中继服务。</li>
+        <li><strong>是否可以不使用公共 APNs 中继？</strong> 可以。在 Hub 启动环境设置 <code>DUOMU_APNS_RELAY=off</code> 可完全关闭中继，或将 <code>DUOMU_APNS_RELAY</code> 指向您基于 <code>cmd/apns-relay</code> 自建的中继服务。</li>
         <li><strong>打开完整网页终端时提示需要登录？</strong> 原生 App 凭证保存在 Keychain 中，不自动共享给 Safari；首次在应用内浏览器打开网页端时完成一次配对，后续即可自动复用会话。</li>
       </ul>
 
@@ -127,15 +127,15 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space
         <li><strong>Deploy Your Own Hub</strong>: Install Duomu Hub on a macOS or Linux development machine:
           <pre>curl -fsSL https://duomu.taoai.site/install.sh | sh -s -- hub</pre>
         </li>
-        <li><strong>Create a One-Time Pairing Code</strong>: Run <code>collie pair</code> on your Hub host (or open <em>Devices → Connect Phone</em> in the Hub web UI) to mint a 10-minute one-time pairing QR code or link.</li>
+        <li><strong>Create a One-Time Pairing Code</strong>: Run <code>duomu pair</code> on your Hub host (or open <em>Devices → Connect Phone</em> in the Hub web UI) to mint a 10-minute one-time pairing QR code or link.</li>
         <li><strong>Pair in Duomu</strong>: Scan the QR code or paste your <code>https://&lt;your-hub&gt;/?pair=CODE</code> link in the iOS app.</li>
       </ol>
 
       <h3>Frequently Asked Questions</h3>
       <ul>
-        <li><strong>Why did my pairing code expire?</strong> Standard pairing codes expire after 10 minutes and are single-use for security. Run <code>collie pair</code> to generate a fresh code.</li>
+        <li><strong>Why did my pairing code expire?</strong> Standard pairing codes expire after 10 minutes and are single-use for security. Run <code>duomu pair</code> to generate a fresh code.</li>
         <li><strong>Not receiving Lock Screen notifications or Live Activity updates?</strong> Open <em>Settings → Diagnostics</em> in Duomu to verify notification authorization, Live Activities permission, Hub reachability, and send a test APNs push.</li>
-        <li><strong>Can I opt out of the public stateless APNs relay?</strong> Yes. Set <code>COLLIE_APNS_RELAY=off</code> on your Hub to disable APNs relay forwarding, or host your own instance of <code>cmd/apns-relay</code> and set <code>COLLIE_APNS_RELAY</code> to its URL.</li>
+        <li><strong>Can I opt out of the public stateless APNs relay?</strong> Yes. Set <code>DUOMU_APNS_RELAY=off</code> on your Hub to disable APNs relay forwarding, or host your own instance of <code>cmd/apns-relay</code> and set <code>DUOMU_APNS_RELAY</code> to its URL.</li>
         <li><strong>Why does opening the full web terminal ask to sign in once?</strong> Native app credentials stay isolated in Keychain and are not injected into Safari cookies. Complete web pairing once in the in-app browser and subsequent links reuse that session.</li>
       </ul>
 

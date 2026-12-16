@@ -19,13 +19,13 @@ codeload 的 tar 包是整个仓库（几十 MB），代理出口吞吐低时下
 
 ## 扩展拿不到 Duomu 的环境变量
 
-扩展进程只继承白名单（`extEnvKeep`），所以测试或开发要传给它的变量（比如 `COLLIE_LARKX_FAKE=1`）得写进 `COLLIE_EXT_PASS_ENV`。
+扩展进程只继承白名单（`extEnvKeep`），所以测试或开发要传给它的变量（比如 `DUOMU_LARKX_FAKE=1`）得写进 `DUOMU_EXT_PASS_ENV`。
 
 代理变量也是继承来的，node 为了连 hub 配的代理和 `NO_PROXY` 会原样落到扩展上。例如，飞书域名在 node 的 `NO_PROXY` 中时，larkx 也会直连，直连出口不稳就可能频繁出现 `Read timed out`。某个扩展需要别的出口时，在「接入」里给它单独设「网络代理」（`ext_proxy.go`），不要为它去改 node 的代理。这项设置由 hub 下发，扩展所在的 node 也要升级到支持它的版本，旧 node 会忽略它。
 
 ## 会话的专属 agent 跟随扩展设置（包括 hub）
 
-`Spawn` 的 `Machine` 留空就是 hub 本机（`fleet.go` 的 `machine("")`）。Router 的 `collie spawn` 走 API，会填设置里的默认电脑；扩展会话自己起 agent 时，`convMachine` 读扩展自己的「运行在」设置（扩展的专属设置优先于 `worker_machine`），不推断、不兜底——扩展在 hub 上就在 hub 本机启动（若 hub 未安装对应 agent CLI，由 `Spawn` 返回缺 CLI 错误）。续接已有会话时也要保留原会话所在电脑（包括 `""` 即 hub），不要被后续改动的扩展电脑覆盖。启动失败的说明用 progress 发，不带尾标，免得出现「默认 · 默认 · 0秒」。
+`Spawn` 的 `Machine` 留空就是 hub 本机（`fleet.go` 的 `machine("")`）。Router 的 `duomu spawn` 走 API，会填设置里的默认电脑；扩展会话自己起 agent 时，`convMachine` 读扩展自己的「运行在」设置（扩展的专属设置优先于 `worker_machine`），不推断、不兜底——扩展在 hub 上就在 hub 本机启动（若 hub 未安装对应 agent CLI，由 `Spawn` 返回缺 CLI 错误）。续接已有会话时也要保留原会话所在电脑（包括 `""` 即 hub），不要被后续改动的扩展电脑覆盖。启动失败的说明用 progress 发，不带尾标，免得出现「默认 · 默认 · 0秒」。
 
 ## 同一个扩展只能跑一份
 
@@ -41,7 +41,7 @@ codeload 的 tar 包是整个仓库（几十 MB），代理出口吞吐低时下
 
 ## 回复带的文件不走 JSON 正文
 
-API 的 `decode` 把请求体限在 1 MiB，base64 的文件放在 `/api/super/reply` 里，超过约 750 KB 就成了「invalid JSON body」。`collie reply --file` 改为先把每个文件流式传到 `/api/super/reply-files`，回复里只带 id；hub 仍接受旧 CLI 的内联 `data`。超过 40 MiB 的文件改发签名下载链接（`extensions/README.md` 第 3.7 节）：channel.send 一帧最多 64 MiB，base64 后的大文件装不下。
+API 的 `decode` 把请求体限在 1 MiB，base64 的文件放在 `/api/super/reply` 里，超过约 750 KB 就成了「invalid JSON body」。`duomu reply --file` 改为先把每个文件流式传到 `/api/super/reply-files`，回复里只带 id；hub 仍接受旧 CLI 的内联 `data`。超过 40 MiB 的文件改发签名下载链接（`extensions/README.md` 第 3.7 节）：channel.send 一帧最多 64 MiB，base64 后的大文件装不下。
 
 ## 扩展来的请求不是 candidate
 
@@ -62,7 +62,7 @@ Duomu 代发飞书前对正文、尾标和附件名称做高置信凭证匹配�
 ## 验证
 
 - `go test ./internal/duomu -run 'TestExt|TestLarkxFake'`：测试扩展（测试二进制自己当 `ext-fake`）走完整流程；`TestLarkxFake` 用真实的 larkx 包（上游文件 + 自带适配层）和它的假飞书，要设的变量见 `extensions/larkx/README.md`。
-- 界面：开发实例 + `COLLIE_EXT_PASS_ENV=COLLIE_LARKX_FAKE COLLIE_LARKX_FAKE=1`，在「接入」打开飞书扩展，扫码后收件箱出现 2 个示例会话。
+- 界面：开发实例 + `DUOMU_EXT_PASS_ENV=DUOMU_LARKX_FAKE DUOMU_LARKX_FAKE=1`，在「接入」打开飞书扩展，扫码后收件箱出现 2 个示例会话。
 
 ## 消息回复规则的合批与额度
 

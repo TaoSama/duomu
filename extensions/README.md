@@ -6,8 +6,8 @@
 
 | 目录 | 扩展 | 形态 |
 | --- | --- | --- |
-| `larkx/` | 飞书（以你本人的身份） | 下载包：上游按锁定 commit 逐个文件下载，一行不改；适配层（Python）在 `larkx/pkg/`，随 collie 打包 |
-| `wechat/` | 微信（iLink bot） | 内置：Go 代码在本目录，编进 collie 二进制，作为 `duomu ext-wechat` 子进程运行 |
+| `larkx/` | 飞书（以你本人的身份） | 下载包：上游按锁定 commit 逐个文件下载，一行不改；适配层（Python）在 `larkx/pkg/`，随 duomu 打包 |
+| `wechat/` | 微信（iLink bot） | 内置：Go 代码在本目录，编进 duomu 二进制，作为 `duomu ext-wechat` 子进程运行 |
 
 自带的只有这两个，都**默认关闭**：在「接入」打开并登录后才收发消息。其他扩展都从扩展市场安装（第 9 节），开发时也可以放进本地目录。
 
@@ -19,11 +19,11 @@ Duomu 侧的实现在 `internal/duomu/ext*.go`（宿主、进程、安装）、`
 
 ```
 extensions/<id>/
-  duomu-extension.json   清单（必需），编进 collie 二进制，是内置目录的唯一来源
+  duomu-extension.json   清单（必需），编进 duomu 二进制，是内置目录的唯一来源
   README.md               给使用者：它做什么、风险、怎么登录；给开发者：怎么测试
   *.go                    只有内置扩展有：package <id>，入口 func Main(args []string) int
   *_test.go               内置扩展的测试
-  pkg/                    只有下载包可以有：自己的代码，随 collie 打包，装在下载的文件旁边（第 9 节）
+  pkg/                    只有下载包可以有：自己的代码，随 duomu 打包，装在下载的文件旁边（第 9 节）
 ```
 
 装到某台电脑上以后：
@@ -151,7 +151,7 @@ DUOMU_HOME/ext/<id>/
 进程启动后，Duomu 第一个调用 `initialize`：
 
 ```json
-{"protocol":1,"hub":{"name":"collie","version":"v2026.1125.40"},
+{"protocol":1,"hub":{"name":"duomu","version":"v2026.1125.40"},
  "extension":{"id":"larkx","version":"0.3.6","dir":"<包目录>","data_dir":"<DUOMU_HOME>/ext/larkx/data"},
  "config":{"region":"feishu"}}
 ```
@@ -368,7 +368,7 @@ duomu ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 
 ## 9. 打包与安装
 
-- **内置扩展**：代码在 `extensions/<id>/`，`main` 里登记子命令 `ext-<id>`，随 collie 一起发布。不需要安装。
+- **内置扩展**：代码在 `extensions/<id>/`，`main` 里登记子命令 `ext-<id>`，随 duomu 一起发布。不需要安装。
 - **市场扩展**：除了自带的飞书（larkx）和微信，其他扩展都从市场安装。市场是一个 GitHub 仓库（可以是私有的），在「接入 → 扩展市场」添加：
   - 仓库根目录放 `duomu-marketplace.json`：
 
@@ -407,7 +407,7 @@ duomu ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
       printf '"%s": "%s",\n' "${f#./}" "$(sha256sum "$f" | cut -d' ' -f1)"; done
     ```
 
-  - **自带文件**：内置目录里的下载包可以有 `extensions/<id>/pkg/`（比如调用上游的适配代码）。它编进 collie 二进制（`extensions.Bundled`），安装时按原路径写进包目录。和 `files` 里的路径重复就安装失败；它的内容也算进 `install.json` 的来源，collie 升级后内容变了会重装。
+  - **自带文件**：内置目录里的下载包可以有 `extensions/<id>/pkg/`（比如调用上游的适配代码）。它编进 duomu 二进制（`extensions.Bundled`），安装时按原路径写进包目录。和 `files` 里的路径重复就安装失败；它的内容也算进 `install.json` 的来源，duomu 升级后内容变了会重装。
   - 安装到 `DUOMU_HOME/ext/<id>/pkg/<version>/`，写 `install.json`。版本和来源不变就不重新下载。
   - 上游没有许可证的代码，**只在安装时下载，不放进本仓库或 Release**。
 
