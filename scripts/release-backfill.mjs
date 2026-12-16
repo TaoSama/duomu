@@ -63,7 +63,7 @@ function previous(releases, release, target) {
 }
 
 async function reviewedNotes(release, base, target, install) {
-  const env = { ...process.env, COLLIE_RELEASE_COPY_SKIP_SCAN: "0" };
+  const env = { ...process.env, DUOMU_RELEASE_COPY_SKIP_SCAN: "0", COLLIE_RELEASE_COPY_SKIP_SCAN: "0" };
   let summary;
   try {
     summary = run(process.execPath, [
@@ -200,14 +200,14 @@ async function main() {
     renameSync(stateFile + ".new", stateFile);
   };
   function report(clientID, message) {
-    const response = run(process.env.COLLIE_RELEASE_NOTES_REPORTER || "collie", [
+    const response = run(process.env.DUOMU_RELEASE_NOTES_REPORTER || process.env.COLLIE_RELEASE_NOTES_REPORTER || "duomu", [
       "say", "--client-id", clientID, "-",
     ], { input: message });
     const receipt = JSON.parse(response);
     if (typeof receipt.entry !== "string" || !receipt.entry) {
-      throw new Error("Collie did not acknowledge the release notes report");
+      throw new Error("Duomu did not acknowledge the release notes report");
     }
-    console.log(`Collie acknowledged release notes report: ${receipt.entry}`);
+    console.log(`Duomu acknowledged release notes report: ${receipt.entry}`);
   }
   function authBlocked(tag) {
     if (!failures.claudeAuth) {
@@ -224,7 +224,7 @@ async function main() {
   }
   let authenticated = false;
   try {
-    const status = run(process.env.COLLIE_RELEASE_CLAUDE_BIN || "claude", ["auth", "status", "--json"], {
+    const status = run(process.env.DUOMU_RELEASE_CLAUDE_BIN || process.env.COLLIE_RELEASE_CLAUDE_BIN || "claude", ["auth", "status", "--json"], {
       timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
     });
     authenticated = JSON.parse(status).loggedIn === true;
@@ -241,7 +241,7 @@ async function main() {
   if (values.release) {
     const selected = desktop.find(item => item.tag_name === values.release);
     const defaultNotes = run("sh", ["scripts/release-notes.sh"], {
-      env: { ...process.env, COLLIE_RELEASE_INSTALL_NOTES_ONLY: "1" },
+      env: { ...process.env, DUOMU_RELEASE_INSTALL_NOTES_ONLY: "1" },
     }).slice(marker.length).trim();
     if (!selected || (!pendingCopy(selected) && selected.body?.trim() !== defaultNotes)) {
       throw new Error(`${values.release} is not a published install-only desktop release`);

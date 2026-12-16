@@ -1,33 +1,37 @@
 #!/bin/sh
-# Build Collie for macOS and Linux and publish a GitHub release.
+# Build Duomu for macOS and Linux and publish a GitHub release.
 #
 # Tags are vYYYY.MMDD.N: the repository also carries upstream's v0.x tags,
 # and a date-based version is always newer than those and never collides.
 #
-# install.sh downloads releases/latest/download/collie-<os>-<arch>, so the
-# asset names below are part of the contract.
+# install.sh downloads releases/latest/download/duomu-<os>-<arch> (with legacy
+# collie-<os>-<arch> aliases), so the asset names below are part of the contract.
 #
 # Darwin binaries are signed on macOS with a pinned certificate and fixed
 # identifier so macOS TCC keeps folder/privacy grants across self-updates.
-# Configure signing credentials via 1Password:
-#   COLLIE_DARWIN_CODESIGN_OP_VAULT          1Password vault name
-#   COLLIE_DARWIN_CODESIGN_OP_ITEM           1Password item name or ID
-#   COLLIE_DARWIN_CODESIGN_OP_P12_FIELD      attachment name (default: collie-codesign.p12)
-#   COLLIE_DARWIN_CODESIGN_OP_PASSWORD_FIELD password field (default: p12_password)
+# Configure signing credentials via 1Password (legacy COLLIE_* aliases also supported):
+#   DUOMU_DARWIN_CODESIGN_OP_VAULT          1Password vault name
+#   DUOMU_DARWIN_CODESIGN_OP_ITEM           1Password item name or ID
+#   DUOMU_DARWIN_CODESIGN_OP_P12_FIELD      attachment name (default: collie-codesign.p12)
+#   DUOMU_DARWIN_CODESIGN_OP_PASSWORD_FIELD password field (default: p12_password)
 # Or via local 0600 files (plaintext password env vars are rejected):
-#   COLLIE_DARWIN_CODESIGN_P12               path to .p12 file (mode 0600/0400)
-#   COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE path to password file (mode 0600/0400)
+#   DUOMU_DARWIN_CODESIGN_P12               path to .p12 file (mode 0600/0400)
+#   DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE path to password file (mode 0600/0400)
 # Optional overrides:
-#   COLLIE_DARWIN_CODESIGN_ID                fixed identifier (default: io.github.taosama.collie)
-#   COLLIE_DARWIN_CODESIGN_CERT              signing identity / CN (default: Collie Code Signing)
-#   COLLIE_DARWIN_CODESIGN_CERT_SHA1         pinned leaf SHA-1 fingerprint (40 hex chars)
-#   COLLIE_DARWIN_CODESIGN_REQUIRED          set to 1 to require darwin signing during --dry
+#   DUOMU_DARWIN_CODESIGN_ID                fixed identifier (default: io.github.taosama.collie)
+#   DUOMU_DARWIN_CODESIGN_CERT              signing identity / CN (default: Collie Code Signing)
+#   DUOMU_DARWIN_CODESIGN_CERT_SHA1         pinned leaf SHA-1 fingerprint (40 hex chars)
+#   DUOMU_DARWIN_CODESIGN_REQUIRED          set to 1 to require darwin signing during --dry
 set -eu
 # Disable shell tracing immediately so signing secrets can never be echoed
 # to stderr even when invoked as `sh -x` or `bash --posix -x`.
 { set +x; } 2>/dev/null
+if [ -n "${DUOMU_DARWIN_CODESIGN_P12_PASSWORD:+x}" ]; then
+  echo 'DUOMU_DARWIN_CODESIGN_P12_PASSWORD is not supported; pass a 0600 file via DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE or use 1Password' >&2
+  exit 1
+fi
 if [ -n "${COLLIE_DARWIN_CODESIGN_P12_PASSWORD:+x}" ]; then
-  echo 'COLLIE_DARWIN_CODESIGN_P12_PASSWORD is not supported; pass a 0600 file via COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE or use 1Password' >&2
+  echo 'COLLIE_DARWIN_CODESIGN_P12_PASSWORD is not supported; pass a 0600 file via DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE (or legacy COLLIE_DARWIN_CODESIGN_P12_PASSWORD_FILE) or use 1Password' >&2
   exit 1
 fi
 
@@ -100,7 +104,7 @@ release_repo=${DUOMU_RELEASE_REPO:-${COLLIE_RELEASE_REPO:-TaoSama/duomu}}
 
 case "$codesign_leaf_sha1" in
   [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-  *) fail "invalid COLLIE_DARWIN_CODESIGN_CERT_SHA1 (expected 40 hex chars): $codesign_leaf_sha1" ;;
+  *) fail "invalid DUOMU_DARWIN_CODESIGN_CERT_SHA1 (expected 40 hex chars): $codesign_leaf_sha1" ;;
 esac
 
 sign_tmp=''

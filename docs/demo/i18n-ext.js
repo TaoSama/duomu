@@ -64,7 +64,7 @@
 
     // Actions, config, avatar, runtime, notes
     "ext.actionsTitle": ["给 agent 的动作", "Actions for Agents"],
-    "ext.actionsHint": ["agent 用 <code>collie ext do {id} &lt;动作&gt;</code> 调用。", "Agents call these with <code>collie ext do {id} &lt;action&gt;</code>."],
+    "ext.actionsHint": ["agent 用 <code>duomu ext do {id} &lt;动作&gt;</code> 调用。", "Agents call these with <code>duomu ext do {id} &lt;action&gt;</code>."],
     "ext.tagWrites": ["会改动", "Modifies state"],
     "ext.tagDestructive": ["破坏性", "Destructive"],
     "ext.tagPossiblyDestructive": ["可能破坏", "Possibly destructive"],

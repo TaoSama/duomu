@@ -418,7 +418,7 @@
       { kind: "assistant", text: "整理完了：\n\n- 合并了 6 个只加索引的小脚本，删掉 3 个从没在生产跑过的回滚脚本\n- 从空库升级到最新验证通过（41 → 33 个文件）\n- `migrations/README.md` 写了命名规则和怎么加新脚本" },
     ],
     "w5:p1": [
-      { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 collie report。", at: ago(14) },
+      { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 duomu report。", at: ago(14) },
       { ...tool("Bash", "go test -run TestOrdersPagination -count=50 ./internal/orders", "--- FAIL: 3 of 50"), error: true, tool_failure: "退出码 1" },
       tool("Read", "internal/orders/list.go", "112 lines"),
       { kind: "assistant", text: "50 次里挂 3 次。测试在同一秒内插入多条订单，而查询只按 `created_at` 排序，同一秒的顺序数据库不保证。加上 `id` 作为第二排序键。", at: ago(11) },
@@ -437,7 +437,7 @@
       { kind: "assistant", text: "42 个 e2e 用例都过了，暗色模式的改动还没合进来，合并后再跑一次。\n\n| 套件 | 用例 | 结果 |\n|-|-|-|\n| 下单 | 18 | 通过 |\n| 购物车 | 15 | 通过 |\n| 账户 | 9 | 通过 |\n\n报告：https://ci.example.com/shop-web/pipelines/48213/jobs/e2e-linux/artifacts/report/index.html?tab=summary", turn_ms: 281000, at: ago(19) },
     ],
     "w6:p1@macbook": [
-      { kind: "user", text: "[collie] 根据 v1.3..main 的提交写 v1.4 发布说明。完成后 collie report。", at: ago(13) },
+      { kind: "user", text: "[collie] 根据 v1.3..main 的提交写 v1.4 发布说明。完成后 duomu report。", at: ago(13) },
       tool("Bash", "git log --oneline v1.3..main", "27 commits"),
       tool("Edit", "CHANGELOG.md", "+38"),
       { kind: "assistant", text: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项（配置项 `api_url` 改名为 `api_base`；最低 Node 版本升到 22）。", at: ago(6) },
@@ -445,9 +445,9 @@
     ],
     "w1:p1": [
       { kind: "user", text: "[collie] 1 个事件 · 对话 · 订单接口的分页测试偶尔会挂……" },
-      tool("Bash", "collie spawn -kind codex -name fix-flaky-test \"…\"", "spawned fix-flaky-test on devbox"),
-      tool("Bash", "collie spawn -kind claude -machine macbook -name release-notes \"…\"", "spawned release-notes on macbook"),
-      tool("Bash", "collie reply \"好，分两路并行……\"", "ok"),
+      tool("Bash", "duomu spawn -kind codex -name fix-flaky-test \"…\"", "spawned fix-flaky-test on devbox"),
+      tool("Bash", "duomu spawn -kind claude -machine macbook -name release-notes \"…\"", "spawned release-notes on macbook"),
+      tool("Bash", "duomu reply \"好，分两路并行……\"", "ok"),
     ],
   };
   const lives = {
@@ -795,7 +795,7 @@
       const name = worker?.name || ref.name || ref.token.slice(1), machine = worker?.machine ?? ref.machine ?? "";
       const status = worker?.status || ref.status || "unknown", summary = worker?.last_report || ref.summary || "";
       const statusLabel = { working: "进行中", blocked: "待确认", idle: "空闲", done: "已完成", gone: "已离开" }[status] || status;
-      const show = worker ? `看全文用 collie show ${worker.name}` : "看全文请打开对应会话";
+      const show = worker ? `看全文用 duomu show ${worker.name}` : "看全文请打开对应会话";
       lines.push(`会话 ${ref.token} = ${name} | ${machine || "hub"} | ${statusLabel} | 最近汇报：${summary} | ${show}`);
     }
     return lines.length ? `${text}\n\n[引用上下文]\n${lines.join("\n")}\n[/引用上下文]` : text;

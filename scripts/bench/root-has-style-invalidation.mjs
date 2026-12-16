@@ -18,8 +18,8 @@
 // The harness page inlines every local stylesheet referenced by
 // web/index.html in document order. It is a manual tool only; check.sh does
 // not invoke it. Machine-specific Playwright/chromium locations are injected
-// via flags or the PLAYWRIGHT_MODULE / COLLIE_TEST_PLAYWRIGHT /
-// COLLIE_TEST_CHROMIUM environment variables.
+// via flags or the PLAYWRIGHT_MODULE / DUOMU_TEST_PLAYWRIGHT /
+// DUOMU_TEST_CHROMIUM environment variables (legacy COLLIE_TEST_* fallback).
 
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
@@ -43,11 +43,11 @@ const { values } = parseArgs({
     "base-ref": { type: "string", default: "origin/main" },
     "playwright-module": {
       type: "string",
-      default: process.env.PLAYWRIGHT_MODULE || process.env.COLLIE_TEST_PLAYWRIGHT || "playwright",
+      default: process.env.PLAYWRIGHT_MODULE || process.env.DUOMU_TEST_PLAYWRIGHT || process.env.COLLIE_TEST_PLAYWRIGHT || "playwright",
     },
     "chromium-path": {
       type: "string",
-      default: process.env.COLLIE_TEST_CHROMIUM || process.env.PLAYWRIGHT_CHROMIUM_PATH || "",
+      default: process.env.DUOMU_TEST_CHROMIUM || process.env.COLLIE_TEST_CHROMIUM || process.env.PLAYWRIGHT_CHROMIUM_PATH || "",
     },
     help: { type: "boolean", short: "h" },
   },
@@ -63,8 +63,8 @@ Options:
   --variant V      old | new | both (default both)
   --workload W     focus | mutate | all (default all)
   --base-ref R     git ref supplying the old stylesheets (default origin/main)
-  --playwright-module P  require() path/name for playwright (env PLAYWRIGHT_MODULE / COLLIE_TEST_PLAYWRIGHT)
-  --chromium-path P      chromium executable (env COLLIE_TEST_CHROMIUM / PLAYWRIGHT_CHROMIUM_PATH);
+  --playwright-module P  require() path/name for playwright (env PLAYWRIGHT_MODULE / DUOMU_TEST_PLAYWRIGHT)
+  --chromium-path P      chromium executable (env DUOMU_TEST_CHROMIUM / PLAYWRIGHT_CHROMIUM_PATH);
                          omit to use Playwright's bundled browser
   -h, --help       show this help`);
   process.exit(0);

@@ -357,7 +357,7 @@ duomuApp.register(function* (shared) {
     if (emptyChat) {
       const i1 = globalThis.DuomuI18n?.t("chat.idea1Prompt") ?? "看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。";
       const i2 = globalThis.DuomuI18n?.t("chat.idea2Prompt") ?? "每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。";
-      const i3 = globalThis.DuomuI18n?.t("chat.idea3Prompt") ?? "以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后告诉我。";
+      const i3 = globalThis.DuomuI18n?.t("chat.idea3Prompt") ?? "以后 GitHub 上有人评论 @duomu 的 issue，就派一个 agent 去复现，确认后告诉我。";
       const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
       push(`<div class="hello"><img src="${iconSrc}" alt="">
         <h3>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.helloTitle") ?? "一个入口，管一群 agent")}</h3>

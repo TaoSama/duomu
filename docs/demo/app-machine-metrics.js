@@ -466,12 +466,12 @@ duomuApp.register(function* (shared) {
       const pb = fresh("browser") ? shared.pairing.browser : null;
       const phoneURL = pb ? `${phoneAddr}/?pair=${pb.code}` : "";
       const pm = fresh("machine") ? shared.pairing.machine : null;
-      const nodeCmd = pm ? `collie node --hub ${nodeAddr} --code ${pm.code}` : "";
+      const nodeCmd = pm ? `duomu node --hub ${nodeAddr} --code ${pm.code}` : "";
       const installCmd = pm ? `${shared.INSTALL} node --hub ${nodeAddr} --code ${pm.code}` : "";
       const addrSel = addrs.length > 1 ? `<label class="addr-pick">${globalThis.DuomuI18n?.t("dev.useAddr") ?? "用这个地址"}<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === phoneAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
       const copyTitle = globalThis.DuomuI18n?.t("common.copy") ?? "复制";
       return `
-      <p class="panel-intro">${globalThis.DuomuI18n?.t("dev.pairIntro") ?? "Duomu 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。"}</p>
+      <p class="panel-intro">${globalThis.DuomuI18n?.t("dev.pairIntro") ?? "Duomu 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>duomu node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。"}</p>
 
       <div class="pair-grid">
         <div class="card pair-card">
@@ -487,7 +487,7 @@ duomuApp.register(function* (shared) {
           <div class="card-h">${(0, shared.cardTitle)("laptop", globalThis.DuomuI18n?.t("dev.pairMachine") ?? "连接一台电脑")}</div>
           <p class="pair-hint">${globalThis.DuomuI18n?.t("dev.pairMachineHint") ?? "在要加入的电脑上运行以下命令。脚本会安装 Duomu 发布版并启动后台服务。"}</p>
           ${pm ? `<div class="code big"><span>${(0, shared.esc)(installCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(installCmd)}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
-               <p class="pair-hint">${globalThis.DuomuI18n?.t("dev.alreadyInstalled") ?? "已经装了 collie 的话："}</p>
+               <p class="pair-hint">${globalThis.DuomuI18n?.t("dev.alreadyInstalled") ?? "已经装了 duomu 的话："}</p>
                <div class="code"><span>${(0, shared.esc)(nodeCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(nodeCmd)}" title="${copyTitle}"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
                <p class="pair-hint">${globalThis.DuomuI18n?.t("dev.nodeValidOnce", { left: (0, shared.left)(pm) }) ?? `<b>${(0, shared.left)(pm)}</b> 内有效，只能用一次。之后它会自动重连。`}</p>`
              : `<button class="btn primary small" id="new-node-code">${globalThis.DuomuI18n?.t("dev.genNodeCmd") ?? "生成连接命令"}</button>`}

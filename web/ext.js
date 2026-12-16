@@ -245,7 +245,7 @@
     const writes = acts.some((a) => !a.readonly);
     const allowLabel = tx("ext.allowWrites", null, "允许会改动的动作");
     return `<div class="card"><div class="card-h">${cardTitle("zap", tx("ext.actionsTitle", null, "给 agent 的动作"))}</div><div class="form">
-      <p class="ext-desc">${tx("ext.actionsHint", { id: esc(m.id) }, `agent 用 <code>collie ext do ${esc(m.id)} &lt;动作&gt;</code> 调用。`)}</p>
+      <p class="ext-desc">${tx("ext.actionsHint", { id: esc(m.id) }, `agent 用 <code>duomu ext do ${esc(m.id)} &lt;动作&gt;</code> 调用。`)}</p>
       <ul class="ext-actions">${acts.map((a) => `<li><code>${esc(a.name)}</code>${actionTags(a)} <span class="muted">${esc(a.description)}</span></li>`).join("")}</ul>
       ${writes ? `<div class="conv-rule"><button type="button" class="switch" role="switch" aria-checked="${!v.setting.no_writes}" aria-label="${esc(allowLabel)}" data-ext-writes></button><span>${esc(allowLabel)}</span></div>` : ""}</div></div>`;
   }

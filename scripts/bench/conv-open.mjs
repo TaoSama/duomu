@@ -48,7 +48,7 @@ async function run() {
       ...(values.mobile ? devices["Pixel 7"] : { viewport: { width: 1440, height: 900 } }),
       serviceWorkers: "block",
     });
-    if (token) await context.addCookies([{ name: "collie_token", value: token, url: base.origin, httpOnly: true }]);
+    if (token) await context.addCookies([{ name: "duomu_token", value: token, url: base.origin, httpOnly: true }]);
     const fixtureSource = fixture && await readFile(resolve(fixture, "demo.js"), "utf8");
     await context.route("**/*", async (route) => {
       const req = route.request(), url = new URL(req.url());

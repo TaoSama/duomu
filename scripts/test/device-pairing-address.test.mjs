@@ -27,7 +27,7 @@ test("phone pairing defaults to the configured public HTTPS address", () => {
   const html = render([vpn, publicHTTPS]);
   assert.ok(html.includes(`data-copy="${publicHTTPS}/?pair=PHONE"`));
   assert.ok(html.includes(`<option selected>${publicHTTPS}</option>`));
-  assert.ok(html.includes(`collie node --hub ${vpn} --code NODE`));
+  assert.ok(html.includes(`duomu node --hub ${vpn} --code NODE`));
 });
 
 test("phone pairing honors a saved choice and falls back without configured HTTPS", () => {

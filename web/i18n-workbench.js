@@ -55,7 +55,7 @@
     "wb.shareRead": ["按需读", "On demand"],
     "wb.shareKeep": ["沉淀", "Archive"],
     "wb.shareHintOff": ["Agent 看不到这个模块", "Agents cannot access this module"],
-    "wb.shareHintRead": ["Duomu 和它派出的 worker 可以用 collie wb read 现取", "Duomu and workers can read it on demand via collie wb read"],
+    "wb.shareHintRead": ["Duomu 和它派出的 worker 可以用 duomu wb read 现取", "Duomu and workers can read it on demand via duomu wb read"],
     "wb.shareHintKeep": ["另外每天存一份快照，做梦时提炼进 Duomu 的记忆", "Also saves daily snapshots distilled into Duomu's memory during dreams"],
     "wb.feedLabel": ["数据地址 <span class=\"muted\">给 Agent 时必填，返回 markdown、文本或 JSON</span>", "Data feed URL <span class=\"muted\">Required for agent access (markdown, text, or JSON)</span>"],
     "wb.tokenLabel": ["只读 token <span class=\"muted\">只存在 hub 上，Agent 看不到</span>", "Read-only token <span class=\"muted\">Stored on hub only; hidden from agents</span>"],

@@ -11,14 +11,15 @@
 //
 // Usage:
 //   node scripts/release-copy.mjs --from <tag> --to <ref> [--repo <dir>]
-//   COLLIE_RELEASE_CLAUDE_BIN=/path/to/claude node scripts/release-copy.mjs ...
+//   DUOMU_RELEASE_CLAUDE_BIN=/path/to/claude node scripts/release-copy.mjs ...
 
 import { spawn } from "node:child_process";
 import { parseArgs } from "node:util";
 
 import { collectReleaseEntries, dedupeTopics, isMainEntry } from "./release-notes.mjs";
 
-const SKIP_SCAN_ENV = "COLLIE_RELEASE_COPY_SKIP_SCAN";
+const SKIP_SCAN_ENV = "DUOMU_RELEASE_COPY_SKIP_SCAN";
+const LEGACY_SKIP_SCAN_ENV = "COLLIE_RELEASE_COPY_SKIP_SCAN";
 
 export const HELP_TEXT = `用法:
   node scripts/release-copy.mjs --from <ref> --to <ref> [--repo <dir>]
@@ -32,8 +33,8 @@ export const HELP_TEXT = `用法:
   -h, --help            显示本帮助
 
 环境变量:
-  COLLIE_RELEASE_CLAUDE_BIN   覆盖 Claude CLI 可执行路径（测试用）
-  COLLIE_RELEASE_COPY_TIMEOUT_MS  调用超时毫秒，默认 300000
+  DUOMU_RELEASE_CLAUDE_BIN   覆盖 Claude CLI 可执行路径（测试用）
+  DUOMU_RELEASE_COPY_TIMEOUT_MS  调用超时毫秒，默认 300000
   ${SKIP_SCAN_ENV}=1  跳过内容扫描（维护者应急，stderr 显式告警）
 
 说明:
@@ -321,8 +322,8 @@ export function claudeArgs(schema = COPY_SCHEMA) {
 // Invoke the local Claude CLI with the prompt on stdin. Never uses a network
 // client directly; the CLI owns auth and transport.
 export function invokeClaude(prompt, options = {}) {
-  const bin = options.bin ?? process.env.COLLIE_RELEASE_CLAUDE_BIN ?? "claude";
   const env = options.env ?? process.env;
+  const bin = options.bin ?? env.DUOMU_RELEASE_CLAUDE_BIN ?? env.COLLIE_RELEASE_CLAUDE_BIN ?? "claude";
   const timeoutMs = options.timeoutMs ?? resolveTimeout(env);
   const maxBuffer = 16 * 1024 * 1024;
   return new Promise((resolve, reject) => {
@@ -384,7 +385,7 @@ export function invokeClaude(prompt, options = {}) {
       if (error.code === "ENOENT") {
         finish(
           new ReleaseCopyError(
-            `找不到 Claude CLI 可执行文件: ${bin}（安装 Claude Code 或用 COLLIE_RELEASE_CLAUDE_BIN 指定）`,
+            `找不到 Claude CLI 可执行文件: ${bin}（安装 Claude Code 或用 DUOMU_RELEASE_CLAUDE_BIN 指定）`,
           ),
         );
         return;
@@ -410,7 +411,7 @@ export function invokeClaude(prompt, options = {}) {
 }
 
 function resolveTimeout(env) {
-  const raw = env.COLLIE_RELEASE_COPY_TIMEOUT_MS;
+  const raw = env.DUOMU_RELEASE_COPY_TIMEOUT_MS ?? env.COLLIE_RELEASE_COPY_TIMEOUT_MS;
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? value : LIMITS.defaultTimeoutMs;
 }
@@ -489,9 +490,12 @@ export async function main(argv = process.argv.slice(2), io = {}) {
       // Nothing user-facing to report: stay silent and never start the Agent.
       return 0;
     }
-    const skipScan = (io.env ?? process.env)[SKIP_SCAN_ENV] === "1";
+    const runEnv = io.env ?? process.env;
+    const skipScanRaw = runEnv[SKIP_SCAN_ENV] ?? runEnv[LEGACY_SKIP_SCAN_ENV];
+    const skipScan = skipScanRaw === "1";
+    const skipScanKey = runEnv[SKIP_SCAN_ENV] !== undefined ? SKIP_SCAN_ENV : LEGACY_SKIP_SCAN_ENV;
     if (skipScan) {
-      stderr.write(`release-copy: 警告：${SKIP_SCAN_ENV}=1，已跳过文案内容扫描；结构校验与 CLI 失败闭锁仍生效\n`);
+      stderr.write(`release-copy: 警告：${skipScanKey}=1，已跳过文案内容扫描；结构校验与 CLI 失败闭锁仍生效\n`);
     }
     const prompt = buildReleasePrompt(entries);
     const rawOutput = await invokeClaude(prompt, {

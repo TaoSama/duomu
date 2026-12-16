@@ -2,8 +2,11 @@ bin/
 .DS_Store
 /collie
 /collie-*
+/duomu
+/duomu-*
 dist/
 /.collie*/
+/.duomu*/
 
 # Claude Code - track settings.json, commands, rules, skills, agents
 .claude/*

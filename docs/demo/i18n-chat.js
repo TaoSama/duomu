@@ -113,7 +113,7 @@
     "chat.idea2Label": ["每天 9 点汇报进展", "Daily 9 AM progress report"],
     "chat.idea2Prompt": ["每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。", "Every morning at 9 AM, check progress on all active tasks and let me know if anything is stuck."],
     "chat.idea3Label": ["把 GitHub 评论变成任务", "Turn GitHub comments into tasks"],
-    "chat.idea3Prompt": ["以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后再告诉我。", "Whenever someone comments @collie on a GitHub issue, dispatch an agent to reproduce it and report back once verified."],
+    "chat.idea3Prompt": ["以后 GitHub 上有人评论 @duomu 的 issue，就派一个 agent 去复现，确认后再告诉我。", "Whenever someone comments @duomu on a GitHub issue, dispatch an agent to reproduce it and report back once verified."],
     "chat.unreadSep": ["未读消息", "Unread"],
     "chat.histDreamTitle": ["翻看做梦前的对话", "View chat before dreaming"],
     "chat.histHandoverTitle": ["翻看交接前的对话", "View chat before handover"],

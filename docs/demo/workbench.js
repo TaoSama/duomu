@@ -39,7 +39,7 @@
   });
   const SHARE_HINT_DEFS = {
     off: ["wb.shareHintOff", "Agent 看不到这个模块"],
-    read: ["wb.shareHintRead", "Duomu 和它派出的 worker 可以用 collie wb read 现取"],
+    read: ["wb.shareHintRead", "Duomu 和它派出的 worker 可以用 duomu wb read 现取"],
     keep: ["wb.shareHintKeep", "另外每天存一份快照，做梦时提炼进 Duomu 的记忆"],
   };
   const shareHint = (k) => SHARE_HINT_DEFS[k] ? tx(SHARE_HINT_DEFS[k][0], SHARE_HINT_DEFS[k][1]) : "";

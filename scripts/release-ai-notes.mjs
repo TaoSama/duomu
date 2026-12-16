@@ -199,7 +199,7 @@ async function main() {
     console.log("usage: node scripts/release-ai-notes.mjs --version VERSION (--revision SHA | --backfill)");
     return;
   }
-  const repo = process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
+  const repo = process.env.DUOMU_RELEASE_REPO || process.env.COLLIE_RELEASE_REPO || process.env.GITHUB_REPOSITORY;
   const { version } = values;
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !isDateReleaseTag(version)) {
     throw new Error("repository and formal desktop version required");
