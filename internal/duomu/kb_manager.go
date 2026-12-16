@@ -254,6 +254,10 @@ func (e *kbEngine) startLocked() {
 	e.bumpRev()
 	e.wg.Add(1)
 	go e.run(ctx, &e.wg)
+	if resolveFn := e.resolveDocTitle; resolveFn != nil {
+		e.wg.Add(1)
+		go e.runItemTitleResolver(ctx, &e.wg, resolveFn)
+	}
 	e.mu.Unlock()
 
 	e.notifyChanged()
@@ -373,9 +377,6 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 			if err := e.ingest.drainDue(ctx, 50); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: ingest drain: %v", err)
 			}
-			if _, err := e.resolveItemTitlesIfDue(ctx, now); err != nil && ctx.Err() == nil {
-				log.Printf("knowledge-base: item title resolve: %v", err)
-			}
 			if e.ingest.generationBound() {
 				if err := e.ingest.scheduleGeneration(); err != nil && ctx.Err() == nil {
 					log.Printf("knowledge-base: schedule generation: %v", err)
@@ -389,6 +390,30 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 			}
 			if err := e.ingest.runDueJobs(ctx, 10); err != nil && ctx.Err() == nil {
 				log.Printf("knowledge-base: job run: %v", err)
+			}
+		}
+	}
+}
+
+// runItemTitleResolver upgrades generic Feishu document titles on its own
+// goroutine so slow or offline lark-cli calls never delay ingest or generation.
+func (e *kbEngine) runItemTitleResolver(ctx context.Context, wg *sync.WaitGroup, resolveFn func(context.Context, string) (string, error)) {
+	defer wg.Done()
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !e.canRun() {
+				continue
+			}
+			batchCtx, cancel := context.WithTimeout(ctx, kbItemsTitleResolveBatchTimeout)
+			_, err := e.resolveItemTitlesIfDueWith(batchCtx, e.clock(), resolveFn)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Printf("knowledge-base: item title resolve: %v", err)
 			}
 		}
 	}

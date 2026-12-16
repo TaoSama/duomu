@@ -3,6 +3,8 @@ package duomu
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 )
@@ -186,14 +188,19 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 				if channel, ok := strings.CutPrefix(row.Source, "ext:"); ok {
 					var name string
 					chatObj, err := store.get(row.Ref)
-					if err != nil || chatObj == nil {
-						chatObj, _ = store.get(kbObjectIDFor(kbEvent{Source: row.Source, Ref: row.Ref}))
+					if errors.Is(err, sql.ErrNoRows) {
+						chatObj, err = store.get(kbObjectIDFor(kbEvent{Source: row.Source, Ref: row.Ref}))
+					}
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return nil, err
 					}
 					if chatObj != nil && chatObj.Kind == kbKindChat && chatObj.Status != kbObjectTrashed {
 						name = strings.TrimSpace(chatObj.Title)
 					}
 					if name == "" && obj != nil && obj.Kind == kbKindDoc {
-						_ = store.db.QueryRow(`SELECT where_name FROM kb_items WHERE object_id=?`, obj.ID).Scan(&name)
+						if err := store.db.QueryRow(`SELECT where_name FROM kb_items WHERE object_id=?`, obj.ID).Scan(&name); err != nil && !errors.Is(err, sql.ErrNoRows) {
+							return nil, err
+						}
 						name = strings.TrimSpace(name)
 					}
 					if name != "" && name != row.Ref {

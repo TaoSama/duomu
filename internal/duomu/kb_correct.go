@@ -13,7 +13,12 @@ import (
 // tree, fading and the private flag. Every operation is short-transaction and
 // leaves an auditable trail.
 type kbCorrect struct {
-	db *sql.DB
+	db     *sql.DB
+	engine *kbEngine
+}
+
+func (e *kbEngine) correct() *kbCorrect {
+	return &kbCorrect{db: e.db, engine: e}
 }
 
 // excludeLink marks a relationship as excluded; reallow reverses it without
@@ -248,6 +253,10 @@ func (c *kbCorrect) moveToTrash(objectID string) error {
 var errKBMergedRestore = errors.New("该档案已合并到其他档案，请通过撤销合并恢复")
 
 func (c *kbCorrect) restore(objectID string) error {
+	now := time.Now().Unix()
+	if c.engine != nil && c.engine.clock != nil {
+		now = c.engine.clock().Unix()
+	}
 	tx, err := c.db.Begin()
 	if err != nil {
 		return err
@@ -259,15 +268,52 @@ func (c *kbCorrect) restore(objectID string) error {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	var objKind, objTitle string
+	if err := tx.QueryRow(`SELECT kind, title FROM kb_objects WHERE object_id=?`, objectID).Scan(&objKind, &objTitle); err != nil {
+		return err
+	}
 	res, err := tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=0, updated_at=? WHERE object_id=?`,
-		kbObjectActive, time.Now().Unix(), objectID)
+		kbObjectActive, now, objectID)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
 		return sql.ErrNoRows
 	}
-	return tx.Commit()
+	if _, err := tx.Exec(`UPDATE kb_entity_meta SET note='', updated_at=? WHERE object_id=? AND trim(note)='非人物'`,
+		now, objectID); err != nil {
+		return err
+	}
+	if objKind == kbKindPerson && (c.engine == nil || c.engine.ingest == nil) {
+		docID := "kb:" + kbKindPerson + ":" + objectID
+		var exists int
+		if err := tx.QueryRow(`SELECT 1 FROM search_docs WHERE doc_id=? LIMIT 1`, docID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			doc := searchDoc{
+				DocID:     docID,
+				Kind:      searchKindKB,
+				Title:     objTitle,
+				Body:      "# " + objTitle,
+				TS:        now,
+				RouteJSON: kbRouteJSON(&kbObject{ID: objectID, Kind: kbKindPerson}, kbEvent{}),
+			}.withHash()
+			if err := upsertSearchDoc(tx, doc); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if objKind == kbKindPerson && c.engine != nil && c.engine.ingest != nil {
+		if err := c.engine.ingest.writePersonSummary(objectID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // trash lists soft-deleted objects, excluding live merged shells (which can

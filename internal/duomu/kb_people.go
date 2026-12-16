@@ -876,7 +876,10 @@ func (in *kbIngest) purgeNonHumanPeople() (int, error) {
 			continue
 		}
 		h, err := in.engine.store.hashHandle(k.source, k.senderID)
-		if err == nil && h != "" {
+		if err != nil {
+			return 0, fmt.Errorf("hash handle for %s: %w", k.source, err)
+		}
+		if h != "" {
 			botPersonIDs["auto-person-"+h] = true
 		}
 	}
@@ -885,7 +888,13 @@ func (in *kbIngest) purgeNonHumanPeople() (int, error) {
 	trashed := 0
 	for id := range botPersonIDs {
 		obj, err := (&kbObjectStore{db: db}).get(id)
-		if err != nil || obj.Kind != kbKindPerson || obj.Status == kbObjectTrashed {
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return trashed, err
+		}
+		if obj.Kind != kbKindPerson || obj.Status == kbObjectTrashed {
 			continue
 		}
 		if obj.Pinned {
@@ -897,7 +906,11 @@ func (in *kbIngest) purgeNonHumanPeople() (int, error) {
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return trashed, err
 		}
-		if noteText, err := in.engine.store.readNote(id); err == nil && strings.TrimSpace(noteText) != "" {
+		noteText, err := in.engine.store.readNote(id)
+		if err != nil {
+			return trashed, fmt.Errorf("read note for %s: %w", id, err)
+		}
+		if strings.TrimSpace(noteText) != "" {
 			continue
 		}
 		var hasUserLink int

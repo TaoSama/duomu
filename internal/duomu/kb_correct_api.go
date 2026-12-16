@@ -32,7 +32,10 @@ func (s *Server) kbCorrectRoutes(mux *http.ServeMux) {
 	human("POST /api/kb/entries/promote", s.kbPromote)
 }
 
-func (s *Server) kbCorrect() *kbCorrect { return &kbCorrect{db: s.kbResourceEngine().db} }
+func (s *Server) kbCorrect() *kbCorrect {
+	e := s.kbResourceEngine()
+	return &kbCorrect{db: e.db, engine: e}
+}
 
 func (s *Server) kbExcludeLink(w http.ResponseWriter, r *http.Request) {
 	var b struct {

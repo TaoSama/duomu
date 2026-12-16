@@ -28,11 +28,12 @@ const (
 	kbItemsRetryBase            = 10 * time.Minute
 	kbItemsRetryMax             = 6 * time.Hour
 	kbItemsTagInterval          = 1 * time.Minute
-	kbItemsTitleResolveInterval = 1 * time.Minute
-	kbItemsTitleResolveBatch    = 20
-	kbItemsTitleResolveWorkers  = 3
-	kbItemsTitleRetryBase       = 5 * time.Minute
-	kbItemsTitleRetryMax        = 24 * time.Hour
+	kbItemsTitleResolveInterval     = 1 * time.Minute
+	kbItemsTitleResolveBatch        = 20
+	kbItemsTitleResolveWorkers      = 3
+	kbItemsTitleResolveBatchTimeout = 30 * time.Second
+	kbItemsTitleRetryBase           = 5 * time.Minute
+	kbItemsTitleRetryMax            = 24 * time.Hour
 	kbLastItemTagKey            = "kb_last_item_tag_at"
 	kbLastItemTitleResolveKey   = "kb_last_item_title_resolve_at"
 	kbItemTitleRetryKey         = "kb_item_title_retry"
@@ -259,14 +260,19 @@ type kbItemTitleRetryState struct {
 	NextAt   int64 `json:"n"`
 }
 
-func kbLoadItemTitleRetries(db *sql.DB) map[string]kbItemTitleRetryState {
+func kbLoadItemTitleRetries(db *sql.DB) (map[string]kbItemTitleRetryState, error) {
 	out := map[string]kbItemTitleRetryState{}
 	raw, err := kbKVString(db, kbItemTitleRetryKey)
-	if err != nil || raw == "" {
-		return out
+	if err != nil {
+		return nil, fmt.Errorf("load item title retries: %w", err)
 	}
-	_ = json.Unmarshal([]byte(raw), &out)
-	return out
+	if raw == "" {
+		return out, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, fmt.Errorf("parse item title retries: %w", err)
+	}
+	return out, nil
 }
 
 func kbTitleRetryBackoff(attempts int) time.Duration {
@@ -285,7 +291,14 @@ func kbTitleRetryBackoff(attempts int) time.Duration {
 // on a bounded cadence with per-item exponential backoff so ingest never blocks
 // on external lark-cli calls.
 func (e *kbEngine) resolveItemTitlesIfDue(ctx context.Context, now time.Time) (int, error) {
-	if e == nil || e.db == nil || e.ingest == nil || e.resolveDocTitle == nil {
+	if e == nil {
+		return 0, nil
+	}
+	return e.resolveItemTitlesIfDueWith(ctx, now, e.resolveDocTitle)
+}
+
+func (e *kbEngine) resolveItemTitlesIfDueWith(ctx context.Context, now time.Time, resolveFn func(context.Context, string) (string, error)) (int, error) {
+	if e == nil || e.db == nil || e.ingest == nil || resolveFn == nil {
 		return 0, nil
 	}
 	raw, err := kbKVString(e.db, kbLastItemTitleResolveKey)
@@ -300,7 +313,7 @@ func (e *kbEngine) resolveItemTitlesIfDue(ctx context.Context, now time.Time) (i
 			}
 		}
 	}
-	resolved, err := e.ingest.resolveGenericItemTitles(ctx, kbItemsTitleResolveWorkers, kbItemsTitleResolveBatch)
+	resolved, err := e.ingest.resolveGenericItemTitlesWith(ctx, resolveFn, kbItemsTitleResolveWorkers, kbItemsTitleResolveBatch)
 	if err != nil {
 		return resolved, err
 	}
@@ -314,7 +327,14 @@ func (e *kbEngine) resolveItemTitlesIfDue(ctx context.Context, now time.Time) (i
 // placeholder titles using bounded concurrency (at most 3 workers) and
 // exponential retry backoff on failures.
 func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency, limit int) (int, error) {
-	if in == nil || in.engine == nil || in.engine.resolveDocTitle == nil {
+	if in == nil || in.engine == nil {
+		return 0, nil
+	}
+	return in.resolveGenericItemTitlesWith(ctx, in.engine.resolveDocTitle, concurrency, limit)
+}
+
+func (in *kbIngest) resolveGenericItemTitlesWith(ctx context.Context, resolveFn func(context.Context, string) (string, error), concurrency, limit int) (int, error) {
+	if in == nil || in.engine == nil || resolveFn == nil {
 		return 0, nil
 	}
 	if concurrency <= 0 {
@@ -324,7 +344,10 @@ func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency, l
 		concurrency = kbItemsTitleResolveWorkers
 	}
 	now := in.engine.clock().Unix()
-	retries := kbLoadItemTitleRetries(in.engine.db)
+	retries, err := kbLoadItemTitleRetries(in.engine.db)
+	if err != nil {
+		return 0, err
+	}
 	rows, err := in.engine.db.Query(`SELECT o.object_id, o.title, i.canonical_url
 		FROM kb_objects o JOIN kb_items i ON i.object_id=o.object_id
 		WHERE o.kind=? AND o.status IN ('active','fading')
@@ -367,7 +390,9 @@ func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency, l
 	}
 	if len(todos) == 0 {
 		if dirtyRetries {
-			_ = kbPutKV(in.engine.db, kbItemTitleRetryKey, retries)
+			if err := kbPutKV(in.engine.db, kbItemTitleRetryKey, retries); err != nil {
+				return 0, fmt.Errorf("save item title retries: %w", err)
+			}
 		}
 		return 0, nil
 	}
@@ -391,7 +416,10 @@ func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency, l
 				if ctx.Err() != nil {
 					return
 				}
-				title, err := in.engine.resolveDocTitle(ctx, t.url)
+				title, err := resolveFn(ctx, t.url)
+				if errors.Is(err, context.Canceled) {
+					return
+				}
 				if err == nil && title != "" && !kbIsGenericFeishuTitle(title) {
 					resCh <- result{id: t.id, title: title, ok: true}
 				} else {
@@ -403,6 +431,7 @@ func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency, l
 	wg.Wait()
 	close(resCh)
 	resolved := 0
+	var firstErr error
 	finishNow := in.engine.clock().Unix()
 	for r := range resCh {
 		if !r.ok {
@@ -413,16 +442,22 @@ func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency, l
 			dirtyRetries = true
 			continue
 		}
-		var itemKind, canonURL string
-		if err := in.engine.db.QueryRow(`SELECT item_kind, canonical_url FROM kb_items WHERE object_id=?`, r.id).Scan(&itemKind, &canonURL); err != nil {
+		if err := in.applyResolvedItemTitle(r.id, r.title, finishNow); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			log.Printf("knowledge-base: update resolved item title %s: %v", r.id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
-		contentHash := kbHash(itemKind, canonURL, r.title)
-		if _, err := in.engine.db.Exec(`UPDATE kb_objects SET title=?, updated_at=? WHERE object_id=?`, r.title, finishNow, r.id); err != nil {
-			continue
+		if err := in.writeItemSummary(r.id); err != nil {
+			log.Printf("knowledge-base: write resolved item summary %s: %v", r.id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
-		_, _ = in.engine.db.Exec(`UPDATE kb_items SET content_hash=?, tagged_at=0, next_tag_at=0 WHERE object_id=?`, contentHash, r.id)
-		_ = in.writeItemSummary(r.id)
 		if _, existed := retries[r.id]; existed {
 			delete(retries, r.id)
 			dirtyRetries = true
@@ -430,9 +465,31 @@ func (in *kbIngest) resolveGenericItemTitles(ctx context.Context, concurrency, l
 		resolved++
 	}
 	if dirtyRetries {
-		_ = kbPutKV(in.engine.db, kbItemTitleRetryKey, retries)
+		if err := kbPutKV(in.engine.db, kbItemTitleRetryKey, retries); err != nil {
+			return resolved, fmt.Errorf("save item title retries: %w", err)
+		}
 	}
-	return resolved, nil
+	return resolved, firstErr
+}
+
+func (in *kbIngest) applyResolvedItemTitle(objectID, title string, now int64) error {
+	tx, err := in.engine.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var itemKind, canonURL string
+	if err := tx.QueryRow(`SELECT item_kind, canonical_url FROM kb_items WHERE object_id=?`, objectID).Scan(&itemKind, &canonURL); err != nil {
+		return err
+	}
+	contentHash := kbHash(itemKind, canonURL, title)
+	if _, err := tx.Exec(`UPDATE kb_objects SET title=?, updated_at=? WHERE object_id=?`, title, now, objectID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE kb_items SET content_hash=?, tagged_at=0, next_tag_at=0 WHERE object_id=?`, contentHash, objectID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func kbParseLarkDocTitleJSON(docType string, raw []byte) string {
@@ -588,9 +645,9 @@ func kbItemSummaryPath(objectID string) string {
 
 // upsertFeishuItemsTx extracts Feishu docs and minutes links from ev and
 // persists them as kb_objects(kind='doc') + kb_items rows within tx.
-// When isBackfill is true, newly inserted items start with tagged_at = -1 so
-// deploying does not trigger model calls on historical archives until the user
-// explicitly enables BackfillItemTag.
+// When isBackfill is true, newly inserted items start with tagged_at = -1 to
+// distinguish backfilled historical items from live ones; tagDueItems processes
+// both 0 and -1 under its batch and per-tick rate limits.
 func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitle string, now int64, isBackfill bool) ([]string, error) {
 	items := kbExtractFeishuItems(ev)
 	if len(items) == 0 {

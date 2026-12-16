@@ -28,7 +28,6 @@ type kbSettings struct {
 	Machine         string `json:"machine,omitempty"`
 	AutoDedupe      bool   `json:"auto_dedupe,omitempty"`
 	BackfillDistill bool   `json:"backfill_distill,omitempty"`
-	BackfillItemTag bool   `json:"backfill_item_tag,omitempty"`
 }
 
 func defaultKBSettings() kbSettings {
@@ -195,7 +194,6 @@ type kbSettingsUpdate struct {
 	AutoFade        bool  `json:"auto_fade"`
 	AutoDedupe      *bool `json:"auto_dedupe"`
 	BackfillDistill *bool `json:"backfill_distill"`
-	BackfillItemTag *bool `json:"backfill_item_tag"`
 }
 
 // saveSettingsUpdate validates, merges omitted optional switches from the
@@ -217,9 +215,6 @@ func (e *kbEngine) saveSettingsUpdate(in kbSettingsUpdate) (saved kbSettings, tu
 	}
 	if in.BackfillDistill != nil {
 		next.BackfillDistill = *in.BackfillDistill
-	}
-	if in.BackfillItemTag != nil {
-		next.BackfillItemTag = *in.BackfillItemTag
 	}
 	return e.commitSettingsLocked(next)
 }

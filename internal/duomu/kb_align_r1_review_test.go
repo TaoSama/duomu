@@ -281,8 +281,8 @@ func TestKBR1P1_2DeployGatesBackfillModelCallsWhileIncrementalRuns(t *testing.T)
 		t.Fatalf("incremental new log line on migrated project must schedule distill: jobs=%d err=%v", distillJobs, err)
 	}
 
-	// 3. Enabling BackfillItemTag unlocks the backfilled historical item, and
-	// enabling BackfillDistill unlocks a second untouched migrated project!
+	// 3. Enabling BackfillDistill unlocks a second untouched migrated project,
+	// while the already-tagged backfilled item is not re-tagged.
 	seedAutoProject(t, sp, "auto-project-mig2", "Migrated Project 2", kbEntityMeta{
 		DistillMark: "migrated:1", DistillAt: now.Unix(),
 	})
@@ -299,7 +299,6 @@ func TestKBR1P1_2DeployGatesBackfillModelCallsWhileIncrementalRuns(t *testing.T)
 	}
 
 	sp.kb.mu.Lock()
-	sp.kb.settings.BackfillItemTag = true
 	sp.kb.settings.BackfillDistill = true
 	sp.kb.mu.Unlock()
 	if err := in.scheduleProjectTopicDistill(); err != nil {
@@ -728,31 +727,30 @@ func TestKBR1P2OutOfOrderUnmergeProvenanceAndTopicMergeBounds(t *testing.T) {
 }
 
 // TestKBR2P2_1SaveSettingsPreservesOmittedOptInSwitches locks that saving KB
-// settings from a UI payload omitting auto_dedupe / backfill_distill /
-// backfill_item_tag preserves their persisted values, while explicit false
-// values still turn them off.
+// settings from a UI payload omitting auto_dedupe / backfill_distill
+// preserves their persisted values, while explicit false values still turn them
+// off.
 func TestKBR2P2_1SaveSettingsPreservesOmittedOptInSwitches(t *testing.T) {
 	t.Parallel()
 	sp, call := newKBTestEnv(t)
 
-	// Explicitly enable all three opt-in switches via API JSON.
+	// Explicitly enable opt-in switches via API JSON.
 	res := call("POST", "/api/super/kb/settings", map[string]any{
-		"enabled":           true,
-		"auto_fade":         true,
-		"version":           0,
-		"auto_dedupe":       true,
-		"backfill_distill":  true,
-		"backfill_item_tag": true,
+		"enabled":          true,
+		"auto_fade":        true,
+		"version":          0,
+		"auto_dedupe":      true,
+		"backfill_distill": true,
 	})
 	if res.Code != http.StatusOK {
 		t.Fatalf("enable switches status = %d: %s", res.Code, res.Body.String())
 	}
 	cur := sp.kb.currentSettings()
-	if !cur.AutoDedupe || !cur.BackfillDistill || !cur.BackfillItemTag {
-		t.Fatalf("expected all three switches enabled, got %+v", cur)
+	if !cur.AutoDedupe || !cur.BackfillDistill {
+		t.Fatalf("expected opt-in switches enabled, got %+v", cur)
 	}
 
-	// Simulate UI form saving only enabled/auto_fade/version (omitting the 3 switches).
+	// Simulate UI form saving only enabled/auto_fade/version (omitting the switches).
 	res = call("POST", "/api/super/kb/settings", map[string]any{
 		"enabled":   true,
 		"auto_fade": false,
@@ -765,7 +763,7 @@ func TestKBR2P2_1SaveSettingsPreservesOmittedOptInSwitches(t *testing.T) {
 	if afterUI.AutoFade {
 		t.Fatalf("expected auto_fade=false after UI save")
 	}
-	if !afterUI.AutoDedupe || !afterUI.BackfillDistill || !afterUI.BackfillItemTag {
+	if !afterUI.AutoDedupe || !afterUI.BackfillDistill {
 		t.Fatalf("R2 P2-1 regression: UI save reset omitted switches: %+v", afterUI)
 	}
 
@@ -780,7 +778,7 @@ func TestKBR2P2_1SaveSettingsPreservesOmittedOptInSwitches(t *testing.T) {
 		t.Fatalf("explicit false save status = %d: %s", res.Code, res.Body.String())
 	}
 	afterExplicit := sp.kb.currentSettings()
-	if afterExplicit.AutoDedupe || !afterExplicit.BackfillDistill || !afterExplicit.BackfillItemTag {
+	if afterExplicit.AutoDedupe || !afterExplicit.BackfillDistill {
 		t.Fatalf("expected only auto_dedupe=false, got %+v", afterExplicit)
 	}
 }

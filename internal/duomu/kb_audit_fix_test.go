@@ -373,8 +373,17 @@ func TestKBAuditRepairV1OnceAndChatKindLookup(t *testing.T) {
 	if ghostDocs != 0 {
 		t.Fatalf("expected 0 search_docs for trashed bot, got %d", ghostDocs)
 	}
-	if err := (&kbCorrect{db: sp.kb.db}).restore(botID); err != nil {
+	if err := sp.kb.correct().restore(botID); err != nil {
 		t.Fatalf("expected trashed bot person to be recoverable via restore: %v", err)
+	}
+	if restoredMeta, err := loadKBEntityMeta(sp.kb.db, botID); err != nil || restoredMeta.Note != "" {
+		t.Fatalf("expected restored bot note cleared from '非人物', got (%+v, %v)", restoredMeta, err)
+	}
+	if data, err := sp.kb.store.readText("people/" + botID + "/summary.md"); err != nil || !strings.Contains(string(data), "CI 告警机器人") {
+		t.Fatalf("expected restored person summary rebuilt on disk, got err=%v data=%q", err, string(data))
+	}
+	if hits, err := sp.kb.kbSearch(context.Background(), "告警机器人", kbKindPerson, 10, false); err != nil || len(hits) == 0 || hits[0].ID != botID {
+		t.Fatalf("expected restored person searchable via kbSearch, got hits=%+v err=%v", hits, err)
 	}
 	if data, err := sp.kb.store.readText("people/" + humanID + "/summary.md"); err != nil || !strings.Contains(string(data), "Alice") {
 		t.Fatalf("expected canonical person summary at people/%s/summary.md, got err=%v data=%q", humanID, err, string(data))
@@ -583,4 +592,165 @@ func TestKBR1ReviewFixes_SoftDeleteGuardsWikiParserBackoffAndOrdering(t *testing
 	if done, _ := kbKVString(db, kbRepairAuditV1Key); done != "" {
 		t.Fatalf("repairAuditV1Once must not mark completion on error, got %q", done)
 	}
+}
+
+func TestKBR2ReviewFixes_RestoreRebuildsPersonAsyncResolverAndErrors(t *testing.T) {
+	sp, call := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	now := time.Date(2026, 12, 16, 16, 0, 0, 0, time.UTC)
+	sp.kb.clock = func() time.Time { return now }
+	ctx := context.Background()
+	db := sp.kb.db
+	objects := &kbObjectStore{db: db}
+
+	// P1-1: purge -> repair (deletes legacy flat file) -> HTTP restore must:
+	//  - restore status=active and clear auto-purge note '非人物'
+	//  - rebuild people/<id>/summary.md with linked project/chat
+	//  - rebuild search_docs & search_fts so kbSearch finds the person
+	//  - listVisiblePage does not display '非人物'
+	projID := "auto-project-r2-restore"
+	if err := objects.upsert(&kbObject{
+		ID: projID, Kind: kbKindProject, Path: "projects/" + projID + "/summary.md",
+		Title: "Release Pipeline", UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	botID := "auto-person-r2-restore-bot"
+	if err := objects.upsert(&kbObject{
+		ID: botID, Kind: kbKindPerson, Path: "people/" + botID + ".md",
+		Title: "构建播报助手", Private: true, UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.store.writeText("people/"+botID+".md", "# 构建播报助手\n\nLegacy summary\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at) VALUES(?,?,?,?,?,?,?)`,
+		projID, botID, kbLinkMember, kbLinkActive, "auto", "e1", now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	// Also seed a human with a real note who gets manually trashed and restored:
+	// real notes must NOT be cleared on restore.
+	humanID := "auto-person-r2-human"
+	if err := objects.upsert(&kbObject{
+		ID: humanID, Kind: kbKindPerson, Path: "people/" + humanID + "/summary.md",
+		Title: "Lin Mei", Private: true, UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO kb_entity_meta(object_id, note, updated_at) VALUES(?, '核心架构师', ?)`, humanID, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _ = db.Exec(`DELETE FROM kv WHERE k=?`, kbRepairAuditV1Key)
+	if err := sp.kb.repairAuditV1Once(); err != nil {
+		t.Fatalf("repairAuditV1Once: %v", err)
+	}
+	// Confirm bot is trashed, legacy file deleted, not searchable.
+	if _, err := sp.kb.store.readText("people/" + botID + ".md"); err == nil {
+		t.Fatalf("expected legacy flat file removed during repair")
+	}
+	if hits, err := sp.kb.kbSearch(ctx, "构建播报助手", kbKindPerson, 10, false); err != nil || len(hits) != 0 {
+		t.Fatalf("expected trashed bot unsearchable, got hits=%+v err=%v", hits, err)
+	}
+
+	// Restore via HTTP endpoint (production s.kbCorrect().restore path).
+	res := call("POST", "/api/kb/trash/restore", map[string]any{"object_id": botID})
+	if res.Code != http.StatusOK {
+		t.Fatalf("POST /api/kb/trash/restore status=%d body=%s", res.Code, res.Body.String())
+	}
+	obj, err := objects.get(botID)
+	if err != nil || obj.Status != kbObjectActive || obj.DeletedAt != 0 {
+		t.Fatalf("expected active restored person, got (%+v, %v)", obj, err)
+	}
+	meta, err := loadKBEntityMeta(db, botID)
+	if err != nil || meta.Note != "" {
+		t.Fatalf("expected '非人物' cleared after restore, got (%+v, %v)", meta, err)
+	}
+	sumBytes, err := sp.kb.store.readText("people/" + botID + "/summary.md")
+	if err != nil || !strings.Contains(string(sumBytes), "构建播报助手") || !strings.Contains(string(sumBytes), "Release Pipeline") {
+		t.Fatalf("expected regenerated person summary with linked project, got err=%v body=%q", err, string(sumBytes))
+	}
+	var searchCount int
+	if err := db.QueryRow(`SELECT count(*) FROM search_docs WHERE doc_id=?`, "kb:person:"+botID).Scan(&searchCount); err != nil || searchCount != 1 {
+		t.Fatalf("expected 1 search_docs row after restore, got %d (err=%v)", searchCount, err)
+	}
+	hits, err := sp.kb.kbSearch(ctx, "构建播报助手", kbKindPerson, 10, false)
+	if err != nil || len(hits) == 0 || hits[0].ID != botID {
+		t.Fatalf("expected kbSearch hit after restore, got hits=%+v err=%v", hits, err)
+	}
+	page, _, _, err := objects.listVisiblePage([]string{kbKindPerson}, "构建播报助手", 0, 10)
+	if err != nil || len(page) != 1 || page[0].Note == "非人物" {
+		t.Fatalf("expected restored person in list without '非人物' note, got (%+v, %v)", page, err)
+	}
+
+	// Manual trash + restore preserves a real non-auto note.
+	if err := sp.kb.correct().moveToTrash(humanID); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.correct().restore(humanID); err != nil {
+		t.Fatal(err)
+	}
+	humanMeta, err := loadKBEntityMeta(db, humanID)
+	if err != nil || humanMeta.Note != "核心架构师" {
+		t.Fatalf("expected real note preserved on restore, got (%+v, %v)", humanMeta, err)
+	}
+
+	// Bare &kbCorrect{db: db}.restore fallback (without engine) also clears note
+	// and restores searchability.
+	if _, err := sp.kb.ingest.purgeNonHumanPeople(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&kbCorrect{db: db}).restore(botID); err != nil {
+		t.Fatal(err)
+	}
+	if bareMeta, err := loadKBEntityMeta(db, botID); err != nil || bareMeta.Note != "" {
+		t.Fatalf("bare restore must clear '非人物', got (%+v, %v)", bareMeta, err)
+	}
+	if bareHits, err := sp.kb.kbSearch(ctx, "构建播报助手", kbKindPerson, 10, false); err != nil || len(bareHits) == 0 || bareHits[0].ID != botID {
+		t.Fatalf("bare restore must restore searchability, got hits=%+v err=%v", bareHits, err)
+	}
+
+	// P2-2: corrupt retry KV returns error instead of silently resetting backoff.
+	if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES(?, '{bad-json') ON CONFLICT(k) DO UPDATE SET v=excluded.v`, kbItemTitleRetryKey); err != nil {
+		t.Fatal(err)
+	}
+	sp.kb.resolveDocTitle = func(_ context.Context, _ string) (string, error) { return "Title", nil }
+	if _, err := sp.kb.ingest.resolveGenericItemTitles(ctx, 3, 10); err == nil {
+		t.Fatalf("expected corrupt retry JSON to return error instead of silently clearing backoff")
+	}
+	_, _ = db.Exec(`DELETE FROM kv WHERE k=?`, kbItemTitleRetryKey)
+
+	// P2-2: unreadable note file (directory collision) makes purgeNonHumanPeople
+	// return an error instead of assuming no note and trashing the person.
+	errBotID := "auto-person-r2-note-err"
+	if err := objects.upsert(&kbObject{
+		ID: errBotID, Kind: kbKindPerson, Path: "people/" + errBotID + "/summary.md",
+		Title: "值班机器人", Private: true, UpdatedAt: now.Unix(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.kb.store.mkdir(kbNotePath(errBotID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.kb.ingest.purgeNonHumanPeople(); err == nil {
+		t.Fatalf("expected purgeNonHumanPeople to return error when readNote fails")
+	}
+	if o, err := objects.get(errBotID); err != nil || o.Status != kbObjectActive {
+		t.Fatalf("person with unreadable note must NOT be trashed, got (%+v, %v)", o, err)
+	}
+
+	// P2-1: independent title-resolver goroutine starts when resolveDocTitle is
+	// configured and exits cleanly when engine stops without blocking ingest.
+	sp2, _ := newKBTestEnv(t)
+	sp2.kb.resolveDocTitle = func(rctx context.Context, _ string) (string, error) {
+		select {
+		case <-rctx.Done():
+			return "", rctx.Err()
+		case <-time.After(50 * time.Millisecond):
+			return "Async Resolved Title", nil
+		}
+	}
+	startKBEngine(t, sp2)
+	sp2.kb.stop()
 }
