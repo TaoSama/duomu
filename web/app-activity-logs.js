@@ -19,6 +19,7 @@ duomuApp.register(function* (shared) {
   const activityLogT = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
   const activityLogEsc = (value) => (0, shared.esc)(value);
   const activityLogKinds = ["res_warn", "res_crit", "res_ok", "worker_rss", "node_offline", "node_reconnect",
+    "small_model_fail", "small_model_ok",
     "quiet_ask", "auto_approve", "auto_trust", "auto_skip", "silent_ack", "task_done", "worker_gc",
     "worker_resume", "worker_compact", "auto_archive"];
 

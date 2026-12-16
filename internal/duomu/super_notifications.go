@@ -69,6 +69,7 @@ type notice struct {
 	watchTag        string // dedup tag for Web Push watch alerts
 	watchTitle      string // custom title for zero-token watch alerts
 	alertTag        string // a host resource guard alert (browser push + webhook/lark)
+	alertHash       string // optional deep-link hash override for alertTag notices
 }
 
 func (n notice) needsYou() bool {
@@ -111,6 +112,8 @@ func noticesText(ns []notice) string {
 		}
 		if n.watchTag != "" && n.link != "" {
 			p += "\n去查看：" + n.link
+		} else if n.alertHash != "" && n.link != "" {
+			p += "\n去换模型：" + n.link
 		}
 		parts = append(parts, p)
 	}
@@ -221,6 +224,8 @@ func (sp *Super) sendNotificationsForce(force bool) {
 			n.link = decisionLink(base, n.decision)
 		} else if n.watchHash != "" && base != "" {
 			n.link = strings.TrimRight(base, "/") + "/" + n.watchHash
+		} else if n.alertHash != "" && base != "" {
+			n.link = strings.TrimRight(base, "/") + "/" + n.alertHash
 		}
 		notices = append(notices, n)
 	}

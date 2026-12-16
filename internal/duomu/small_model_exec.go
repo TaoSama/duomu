@@ -39,15 +39,18 @@ const (
 	smallModelCallModelNotFound
 	smallModelCallMachineOffline
 	smallModelCallNetwork
+	smallModelCallCanceled
 )
 
 type smallModelCallError struct {
 	message    string
 	httpStatus int
 	failure    smallModelCallFailure
+	cause      error
 }
 
 func (e *smallModelCallError) Error() string { return e.message }
+func (e *smallModelCallError) Unwrap() error { return e.cause }
 
 func smallModelTransportError(err error, apiKey, proxyURL string) error {
 	var callErr *smallModelCallError
@@ -62,6 +65,9 @@ func smallModelTransportError(err error, apiKey, proxyURL string) error {
 	var networkErr net.Error
 	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkErr) && networkErr.Timeout() {
 		return &smallModelCallError{message: message, failure: smallModelCallTimeout}
+	}
+	if errors.Is(err, context.Canceled) {
+		return &smallModelCallError{message: message, failure: smallModelCallCanceled, cause: context.Canceled}
 	}
 	// A refused, reset, unresolvable or cut-off connection is a network
 	// fault; keep it apart from failures the service itself reported.
@@ -222,7 +228,11 @@ func (sm *smallModelHost) doNodeHTTP(req *http.Request, proxyURL, machine string
 	if out.Error != "" {
 		message := scrubSmallModelSecrets(out.Error, smallModelRequestAPIKey(req.Header), proxyURL)
 		if out.Failure != 0 {
-			return nil, &smallModelCallError{message: message, failure: out.Failure}
+			callErr := &smallModelCallError{message: message, failure: out.Failure}
+			if out.Failure == smallModelCallCanceled {
+				callErr.cause = context.Canceled
+			}
+			return nil, callErr
 		}
 		return nil, errors.New(message)
 	}

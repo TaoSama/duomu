@@ -23,20 +23,36 @@ var errKBOwnerOffline = errors.New("知识库所在电脑离线")
 var errKBOwnerMoving = errors.New("知识库正在迁移")
 
 type kbOwnerConfig struct {
-	Epoch       uint64              `json:"epoch"`
-	Settings    kbSettings          `json:"settings"`
-	Rules       kbRules             `json:"rules"`
-	Provider    *SmallModelProvider `json:"provider,omitempty"`
-	Key         string              `json:"key,omitempty"`
-	SourceGrant string              `json:"source_grant,omitempty"`
+	Epoch                uint64              `json:"epoch"`
+	Settings             kbSettings          `json:"settings"`
+	Rules                kbRules             `json:"rules"`
+	Provider             *SmallModelProvider `json:"provider,omitempty"`
+	Key                  string              `json:"key,omitempty"`
+	SourceGrant          string              `json:"source_grant,omitempty"`
+	ModelOutcomeInstance string              `json:"model_outcome_instance,omitempty"`
+	ModelOutcomeAck      uint64              `json:"model_outcome_ack,omitempty"`
 }
 
+type kbModelOutcomeEvent struct {
+	Seq          uint64 `json:"seq"`
+	ProviderID   string `json:"provider_id"`
+	ProviderName string `json:"provider_name,omitempty"`
+	Model        string `json:"model"`
+	Failed       bool   `json:"failed,omitempty"`
+	SafeError    string `json:"safe_error,omitempty"`
+	RawError     string `json:"raw_error,omitempty"`
+}
+
+const kbModelOutcomeMaxQueued = 256
+
 type kbOwnerView struct {
-	Status     string `json:"status"`
-	Error      string `json:"error,omitempty"`
-	leaseUntil time.Time
-	Rev        uint64             `json:"rev"`
-	Generation kbGenerationStatus `json:"generation"`
+	Status               string                `json:"status"`
+	Error                string                `json:"error,omitempty"`
+	leaseUntil           time.Time
+	Rev                  uint64                `json:"rev"`
+	Generation           kbGenerationStatus    `json:"generation"`
+	ModelOutcomeInstance string                `json:"model_outcome_instance,omitempty"`
+	ModelOutcomes        []kbModelOutcomeEvent `json:"model_outcomes,omitempty"`
 }
 
 type kbOwnerRuntime struct {
@@ -66,6 +82,84 @@ type kbOwnerModel struct {
 	key      string
 	client   *smallModelHost
 	hub      *smallModelHost
+
+	outcomeMu       sync.Mutex
+	outcomeInstance string
+	outcomeSeq      uint64
+	outcomes        []kbModelOutcomeEvent
+}
+
+func (m *kbOwnerModel) observeOutcome(out smallModelOutcome) {
+	if m == nil {
+		return
+	}
+	if m.hub != nil {
+		m.hub.observeCallOutcome(out)
+		return
+	}
+	if out.err != nil && isSmallModelIgnoredError(out.err) {
+		return
+	}
+	m.outcomeMu.Lock()
+	defer m.outcomeMu.Unlock()
+	if m.outcomeInstance == "" {
+		m.outcomeInstance = randomToken()
+	}
+	m.outcomeSeq++
+	ev := kbModelOutcomeEvent{
+		Seq:          m.outcomeSeq,
+		ProviderID:   out.providerID,
+		ProviderName: out.providerName,
+		Model:        out.model,
+	}
+	if out.err != nil {
+		ev.Failed = true
+		ev.SafeError = summarizeSmallModelErrorForNotice(out.err, out.apiKey, out.proxyURL)
+		ev.RawError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
+	}
+	m.outcomes = append(m.outcomes, ev)
+	if len(m.outcomes) > kbModelOutcomeMaxQueued {
+		trimmed := make([]kbModelOutcomeEvent, kbModelOutcomeMaxQueued)
+		copy(trimmed, m.outcomes[len(m.outcomes)-kbModelOutcomeMaxQueued:])
+		m.outcomes = trimmed
+	}
+}
+
+func (m *kbOwnerModel) ackOutcomes(instance string, seq uint64) {
+	if m == nil || instance == "" || seq == 0 {
+		return
+	}
+	m.outcomeMu.Lock()
+	defer m.outcomeMu.Unlock()
+	if m.outcomeInstance != instance || len(m.outcomes) == 0 {
+		return
+	}
+	keep := 0
+	for keep < len(m.outcomes) && m.outcomes[keep].Seq <= seq {
+		keep++
+	}
+	if keep == 0 {
+		return
+	}
+	if keep >= len(m.outcomes) {
+		m.outcomes = nil
+		return
+	}
+	rem := make([]kbModelOutcomeEvent, len(m.outcomes)-keep)
+	copy(rem, m.outcomes[keep:])
+	m.outcomes = rem
+}
+
+func (m *kbOwnerModel) snapshotOutcomes() (string, []kbModelOutcomeEvent) {
+	if m == nil {
+		return "", nil
+	}
+	m.outcomeMu.Lock()
+	defer m.outcomeMu.Unlock()
+	if len(m.outcomes) == 0 {
+		return m.outcomeInstance, nil
+	}
+	return m.outcomeInstance, slices.Clone(m.outcomes)
 }
 
 func (m *kbOwnerModel) providerWithSecret(id string) (SmallModelProvider, string, bool) {
@@ -161,6 +255,7 @@ func (o *kbOwnerRuntime) refreshLocked(ctx context.Context, cfg kbOwnerConfig) (
 	if !cfg.Settings.Enabled {
 		o.model.clear()
 	}
+	o.model.ackOutcomes(cfg.ModelOutcomeInstance, cfg.ModelOutcomeAck)
 	return o.viewLocked()
 }
 
@@ -358,7 +453,11 @@ func (o *kbOwnerRuntime) viewLocked() (kbOwnerView, error) {
 	status, lastErr, rev, _ := o.engine.snapshot()
 	settings := o.engine.currentSettings()
 	generation, err := o.engine.generationStatus(settings, status)
-	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation}, err
+	inst, outcomes := o.model.snapshotOutcomes()
+	return kbOwnerView{
+		Status: status, Error: lastErr, Rev: rev, Generation: generation,
+		ModelOutcomeInstance: inst, ModelOutcomes: outcomes,
+	}, err
 }
 
 func (o *kbOwnerRuntime) serve(w http.ResponseWriter, r *http.Request, epoch uint64, caller kbResourceCaller) {

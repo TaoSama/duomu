@@ -76,10 +76,10 @@ duomuApp.register(function* (shared) {
     const defE = info.default_effort || "";
     const defLbl = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
     const agentDecides = globalThis.DuomuI18n?.t("pane.agentDecides") ?? "agent 自己定";
-    const defShort = globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[defE] || defE || defLbl }) ?? `思考 · ${shared.EFFORT_LABEL[defE] || defE || defLbl}`;
+    const defShort = shared.EFFORT_LABEL[defE] || defE || defLbl;
     const defText = globalThis.DuomuI18n?.t("launch.defaultWith", { v: shared.EFFORT_LABEL[defE] || defE || agentDecides }) ?? `默认（${shared.EFFORT_LABEL[defE] || defE || agentDecides}）`;
     eSel.innerHTML = `<option value="" data-short="${(0, shared.esc)(defShort)}">${(0, shared.esc)(defText)}</option>` +
-      effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[e] || e }) ?? `思考 · ${shared.EFFORT_LABEL[e] || e}`)}">${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}</option>`).join("");
+      effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}">${(0, shared.esc)(shared.EFFORT_LABEL[e] || e)}</option>`).join("");
     eSel.value = effs.includes(want) ? want : "";
     eSel.hidden = effs.length === 0;
     (0, shared.syncPick)(eSel);

@@ -58,6 +58,7 @@ func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	sp.resGuard.mu.Unlock()
 	items = append(items, sp.nodeAlertViews(now)...)
 	items = append(items, sp.cacheAlertViews(now)...)
+	items = append(items, sp.smallModelAlertViews(now)...)
 	sortResourceAlerts(items)
 	machines := map[string]struct{}{}
 	for _, item := range items {
@@ -95,9 +96,13 @@ func (sp *Super) resourceAlertChanged() {
 }
 
 func (sp *Super) resourceAlertBecameVisible(text, tag string, muted bool) {
+	sp.resourceAlertBecameVisibleWithHash(text, tag, "", muted)
+}
+
+func (sp *Super) resourceAlertBecameVisibleWithHash(text, tag, hash string, muted bool) {
 	sp.mu.Lock()
 	if !muted && (sp.st.Settings.NotifyWebhook != "" || sp.st.Settings.NotifyLark || sp.hasPushTargets()) {
-		sp.notifyBuf = append(sp.notifyBuf, notice{tone: "error", text: text, alertTag: tag})
+		sp.notifyBuf = append(sp.notifyBuf, notice{tone: "error", text: text, alertTag: tag, alertHash: hash})
 	}
 	sp.notifySubscribersLocked()
 	sp.mu.Unlock()
@@ -127,7 +132,7 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 	if body.Kind == "" {
 		body.Kind = "resource_critical"
 	}
-	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" {
+	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" && body.Kind != smallModelAlertKind {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported alert kind"})
 		return
 	}
@@ -147,6 +152,11 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 		}
 	} else if body.Kind == "cache_low" {
 		if !s.sup.muteCacheAlerts(machineID, now) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
+			return
+		}
+	} else if body.Kind == smallModelAlertKind {
+		if !s.sup.muteSmallModelAlerts(now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}

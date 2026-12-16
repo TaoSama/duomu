@@ -264,4 +264,21 @@ test("alert strings are escaped in the bar markup", () => {
   assert.doesNotMatch(h.bar.innerHTML, /<b>x<\/b>/);
   assert.match(h.bar.innerHTML, /&lt;b&gt;x&lt;\/b&gt;/);
   assert.match(h.bar.innerHTML, /a&quot;b/);
+  assert.doesNotMatch(h.bar.innerHTML, /#\/auto\/hooks\/ext\/small-model/);
+});
+
+test("small_model_fail alert adds switch-model entry link reusing ghost small button", () => {
+  const h = loadAlerts({
+    alerts: [alert({
+      id: "small-model:prov_1:fast-mini",
+      kind: "small_model_fail",
+      summary: "小模型调用失败：gateway-a / fast-mini",
+      reason: "连续失败 3 次（16:40–16:42）",
+    })],
+  });
+  h.exported.renderResourceAlerts();
+  assert.equal(h.bar.hidden, false);
+  assert.match(h.bar.innerHTML, /<a class="btn small ghost" href="#\/auto\/hooks\/ext\/small-model">去换模型<\/a>/);
+  assert.match(h.bar.innerHTML, /href="#\/auto\/events\/logs\?cat=alert"/);
+  assert.match(h.bar.innerHTML, /data-resource-mute/);
 });

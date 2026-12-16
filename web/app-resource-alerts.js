@@ -24,8 +24,12 @@ duomuApp.register(function* (shared) {
       ? resourceAlertT("alert.many", "{n} 台电脑需要处理", { n: machineCount })
       : alerts[0].summary;
     const reason = alerts.map((alert) => alert.reason).filter(Boolean).join("；");
+    const hasSmallModel = alerts.some((alert) => alert.kind === "small_model_fail");
+    const switchModelAction = hasSmallModel
+      ? `<a class="btn small ghost" href="#/auto/hooks/ext/small-model">${resourceAlertT("alert.switchModel", "去换模型")}</a>`
+      : "";
     bar.innerHTML = `${shared.ico("triangle-alert")}<div class="resource-alert-text"><strong>${(0, shared.esc)(title)}</strong>${reason ? `<span>${(0, shared.esc)(reason)}</span>` : ""}</div>
-      <div class="resource-alert-actions"><a class="btn small ghost" href="#/auto/events/logs?cat=alert">${resourceAlertT("alert.viewLogs", "查看日志")}</a>
+      <div class="resource-alert-actions">${switchModelAction}<a class="btn small ghost" href="#/auto/events/logs?cat=alert">${resourceAlertT("alert.viewLogs", "查看日志")}</a>
         <button type="button" class="btn small ghost" data-resource-mute${muted ? " disabled" : ""}>${resourceAlertT(muted ? "alert.muted" : (alerts.length > 1 ? "alert.muteAll" : "alert.mute"), muted ? "已静音 2h" : (alerts.length > 1 ? "全部静音 2h" : "暂时静音 2h"))}</button></div>`;
     bar.hidden = false;
     shared.taskDock?.syncPanel?.();

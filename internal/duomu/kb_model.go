@@ -89,10 +89,27 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 			_, err = parseKBTopicPoints(raw)
 		}
 		if err == nil {
+			e.observeOutcome(prov, model, apiKey, nil)
 			return raw, nil
 		}
 	}
+	if !isContextCanceledOnly(ctx.Err()) {
+		e.observeOutcome(prov, model, apiKey, err)
+	}
 	return nil, withKBModelResponse(err, call.responseDetails)
+}
+
+func (e *kbSmallModelExecutor) observeOutcome(prov SmallModelProvider, model, apiKey string, err error) {
+	out := smallModelOutcome{
+		providerID: prov.ID, providerName: prov.Name, model: model,
+		caller: "知识库整理", apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
+	}
+	switch h := e.host.(type) {
+	case *smallModelHost:
+		h.observeCallOutcome(out)
+	case *kbOwnerModel:
+		h.observeOutcome(out)
+	}
 }
 
 func withKBModelResponse(err error, details *smallModelResponseDetails) error {
