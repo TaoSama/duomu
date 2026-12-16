@@ -753,4 +753,24 @@ func TestKBR2ReviewFixes_RestoreRebuildsPersonAsyncResolverAndErrors(t *testing.
 	}
 	startKBEngine(t, sp2)
 	sp2.kb.stop()
+
+	// Remote KB owner runtime wires resolveDocTitle when sources is set.
+	owner := &kbOwnerRuntime{root: t.TempDir(), sources: &kbRemoteSources{}}
+	if err := owner.createStage(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeKBOwnerRecord(owner.stagePath(), kbOwnerRecord{Epoch: 1, Frozen: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.activate(t.Context(), kbOwnerConfig{Epoch: 1, Settings: kbSettings{Enabled: true}, Rules: defaultKBRules()}, true); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		owner.mu.Lock()
+		defer owner.mu.Unlock()
+		_ = owner.closeLocked()
+	}()
+	if owner.engine == nil || owner.engine.resolveDocTitle == nil {
+		t.Fatalf("expected remote kbOwnerRuntime to wire resolveDocTitle")
+	}
 }

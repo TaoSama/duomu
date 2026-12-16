@@ -298,6 +298,11 @@ func (o *kbOwnerRuntime) openLocked(epoch uint64) error {
 	if o.host != nil {
 		model.hub = o.host.kbModelHost()
 		e.onChange = o.host.sup.kb.notifyChanged
+		e.resolveDocTitle = o.host.resolveKBFeishuDocTitle
+	} else if o.sources != nil {
+		e.resolveDocTitle = func(ctx context.Context, rawURL string) (string, error) {
+			return kbResolveFeishuDocTitle(ctx, "", rawURL)
+		}
 	}
 	api := &Server{kbOwnerEngine: e, kbSourceHost: o.host, kbRemoteSources: o.sources}
 	mux := http.NewServeMux()
