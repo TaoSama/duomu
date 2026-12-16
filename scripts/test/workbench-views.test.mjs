@@ -200,9 +200,12 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
   const listeners = {}, frameListeners = {};
   const details = {}, show = { hidden: true, hasAttribute: () => false };
   const loading = {};
+  const exit = { hidden: true, focus() {} };
+  const classes = new Set();
+  let pressed = "false", overlay, menuOpen = true;
   const fallback = { hidden: true, contains: () => false, querySelector: (selector) => selector === "p" ? details : show };
   const frame = {
-    parentElement: { clientWidth: 800, clientHeight: 600 },
+    parentElement: { clientWidth: 800, clientHeight: 600 }, style: {},
     hasAttribute: (name) => name === "src" && !!frame.src,
     addEventListener: (type, listener) => { frameListeners[type] = listener; },
     focus() {},
@@ -210,7 +213,8 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
   const page = {
     isConnected: true,
     dataset: {},
-    querySelector: (selector) => ({ iframe: frame, ".wb-frame-loading": loading, ".wb-frame-fallback": fallback })[selector] || {},
+    classList: { contains: (name) => classes.has(name), toggle: (name, on) => on ? classes.add(name) : classes.delete(name) },
+    querySelector: (selector) => ({ iframe: frame, ".wb-frame-loading": loading, ".wb-frame-fallback": fallback, ".wb-frame-exit": exit })[selector] || {},
     addEventListener: (type, listener) => { listeners[type] = listener; },
   };
   let timeout, probes = 0;
@@ -230,7 +234,19 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
     },
   });
   const url = "https://example.test/signed-in";
-  const mounted = views.mountFrame({ querySelector: () => page }, { url });
+  const mounted = views.mountFrame({ querySelector: () => page }, { url }, null, {
+    fitButton: () => ({ setAttribute: (_, value) => { pressed = value; } }),
+    menuButton: () => ({
+      focus() {},
+      getAttribute: () => String(menuOpen),
+      click: () => { menuOpen = false; },
+    }),
+    trackOverlay(key, show, hide) {
+      assert.equal(menuOpen, false);
+      overlay = { key, show, hide };
+    },
+    untrackOverlay() { overlay = null; },
+  });
   const click = (button) => listeners.click({ target: { closest: () => button } });
   try {
     assert.equal(page.dataset.state, "loading");
@@ -245,7 +261,21 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
     assert.equal(loading.hidden, true);
     assert.equal(page.dataset.state, "ready");
 
-    click({ hasAttribute: (attr) => attr === "data-wb-frame-help" });
+    mounted.fit();
+    assert.equal(pressed, "true");
+    assert.equal(frame.style.width, "960px");
+    mounted.fullscreen();
+    assert.equal(exit.hidden, false);
+    assert.equal(overlay.key, page);
+    overlay.hide();
+    assert.equal(exit.hidden, true);
+    overlay.show();
+    assert.equal(exit.hidden, false);
+    mounted.fullscreen();
+    assert.equal(exit.hidden, true);
+    assert.equal(overlay, null);
+
+    mounted.help();
     await new Promise(setImmediate);
     assert.match(details.textContent, /匿名检测.*X-Frame-Options/);
     assert.equal(probes, 1);

@@ -12,13 +12,14 @@
 .demo-badge:hover { opacity: 1; }
 body:has(.conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bottom)); }
 body:has(.doc-card) .demo-badge { bottom: auto; top: 16px; }
-body:has(#v-wb.wb-messages-open:not([hidden])) .demo-badge { bottom: 2px; padding: 3px 5px; color: var(--t-meta); background: var(--bg); }
+body:has(#v-wb.wb-messages-open:not([hidden])) .demo-badge { top: auto; bottom: 2px; padding: 3px 5px; color: var(--t-meta); background: var(--bg); }
+body:has(#v-wb:not([hidden]) :is(.menu:not([hidden]), .wb-frame-page.wb-fullscreen)) .demo-badge { display: none; }
 body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  body:has(#v-wb:not([hidden])) .demo-badge { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  body:has(#v-wb:not([hidden])) .demo-badge { top: auto; bottom: calc(68px + env(safe-area-inset-bottom)); }
   body:has(#v-wb.wb-triage-open:not([hidden])) .demo-badge { bottom: calc(120px + env(safe-area-inset-bottom)); }
   body:has(#v-wb.wb-messages-open:not(.inbox-detail-open, [hidden])) .demo-badge { bottom: calc(68px + env(safe-area-inset-bottom)); }
-  body:has(#v-wb.wb-messages-open.inbox-detail-open:not([hidden])) .demo-badge { top: calc(52px + env(safe-area-inset-top)); bottom: auto; }
+  body:has(#v-wb.wb-messages-open.inbox-detail-open:not([hidden])) .demo-badge { display: none; }
   body:has(.doc-card) .demo-badge { display: none; }
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }

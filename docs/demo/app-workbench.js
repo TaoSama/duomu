@@ -53,7 +53,7 @@ duomuApp.register(function* (shared) {
       const progress = useRecorded ? recorded.last_report : report?.text?.slice(w.name.length + " 回报：".length);
       const progressAt = useRecorded ? recorded.report_at : report?.at;
       rows.push({
-        title: task || (0, shared.workerLabel)(w), detail: progress || (pane ? (0, shared.panePresentation)(pane).sub : ""),
+        title: task || (0, shared.workerLabel)(w), detail: progress || (pane ? (0, shared.panePresentation)(pane, { includeMachine: false }).sub : ""),
         status, statusLabel: shared.STATUS_LABEL[status], at: progressAt || w.created_at,
         href: (0, shared.workerHref)(w, pane?.pane_id || "") || (launch ? "#/collie?entry=" + encodeURIComponent(launch.id) : "#/collie"),
       });
@@ -62,7 +62,7 @@ duomuApp.register(function* (shared) {
     for (const pane of shared.state.agents) {
       if (pane.session) paneSessions.add((0, shared.markKey)(pane.machine, pane.kind, pane.session));
       if (workerPanes.has(pane.pane_id) || (0, shared.isLocalRouter)(pane) || !(0, shared.workingStatus)(pane.status)) continue;
-      const presentation = (0, shared.panePresentation)(pane);
+      const presentation = (0, shared.panePresentation)(pane, { includeMachine: false });
       rows.push({
         title: presentation.name, detail: presentation.sub,
         status: pane.status, statusLabel: shared.STATUS_LABEL[pane.status],
@@ -78,7 +78,7 @@ duomuApp.register(function* (shared) {
       const key = (0, shared.markKey)(session.machine, session.kind, session.session);
       if (workerSessions.has((0, shared.markKey)("", session.kind, session.session)) || paneSessions.has(key)) continue;
       rows.push({
-        title: shared.marks[key]?.title || (0, shared.extName)(session), detail: session.app || (0, shared.machineName)(session.machine),
+        title: shared.marks[key]?.title || (0, shared.extName)(session), detail: session.app || "",
         status: session.status, statusLabel: shared.STATUS_LABEL[session.status], at: session.updated,
         href: "#/x/" + encodeURIComponent(session.id),
       });
@@ -111,7 +111,7 @@ duomuApp.register(function* (shared) {
     return {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
       inboxState: shared.autoErr.inbox ? "error" : shared.autoData.inbox ? "ready" : "loading",
-      sessionReplies: (0, shared.panePrompts)().map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
+      sessionReplies: (0, shared.panePrompts)({ includeMachine: false }).map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
         tag: (globalThis.DuomuI18n?.t("wb.tagNeedReply") ?? "待你回复"), href: (0, shared.replyHref)(p) })),
     };
   }
@@ -123,8 +123,7 @@ duomuApp.register(function* (shared) {
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (shared.taskAuthenticated && shared.sup.workbench === true) shared.taskCompletions.refresh(); },
     agendaInputs: workbenchAgendaInputs, inbox: () => shared.autoData.inbox,
-    inboxCount: () => shared.wbMessages.countNeed(shared.inboxList.present(shared.autoData.inbox)),
-    messageMeta: () => shared.wbMessages.meta(shared.autoData.inbox),
+    trackOverlay: shared.trackOverlay, untrackOverlay: shared.untrackOverlay,
     refreshMessages: () => (0, shared.loadAuto)(),
     load: shared.fetchAuto,
     review: { read: () => shared.store.get("wbReview", null), write: (records) => shared.store.set("wbReview", records) },

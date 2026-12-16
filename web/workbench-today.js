@@ -22,7 +22,7 @@
   const { agendaItems, dayRows, outcomeItems } = window.duomuWorkbenchTodayData;
 
   function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
-    const { inboxPath } = window.duomuWorkbenchShell;
+    const { messagesPath } = window.duomuWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     let dateRequest = null, dateAgenda = null;
@@ -90,7 +90,7 @@
     function glanceData(state, pending) {
       const summaries = day === 0 && !detail ? state.moduleSummaries : null;
       const domain = arrange(cfg).map((group) => ({
-        title: globalThis.DuomuI18n?.localizeWbGroupTitle?.(group) || group.title,
+        id: group.id, title: globalThis.DuomuI18n?.localizeWbGroupTitle?.(group) || group.title,
         rows: (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
           .filter((reading) => typeof reading?.label === "string" && (typeof reading.value === "string" || Number.isFinite(reading.value)))
           .map((reading) => ({
@@ -109,11 +109,11 @@
         { duomuKey: "pending", title: tx("wb.glancePending", "待你确认"), value: tx("wb.glanceItems", "{n} 项", { n: pending }), href: "#/collie" },
         { duomuKey: "running", title: tx("wb.glanceRunning", "正在运行"), value: tx("wb.glanceItems", "{n} 项", { n: activeCount(state) }), href: "#/collie" },
       ];
-      const collie = domain.find((group) => (group.title === "Duomu" || group.title === "Collie"));
+      const collie = domain.find((group) => group.id === "collie");
       if (collie) {
         collie.rows.push(...counts.filter((count) => !collie.rows.some((reading) => reading.duomuKey === count.duomuKey || reading.title === count.title)));
       } else {
-        domain.push({ title: "Duomu", rows: counts, summaries: [] });
+        domain.push({ id: "collie", title: "Duomu", rows: counts, summaries: [] });
       }
       return domain;
     }
@@ -132,7 +132,7 @@
     }
 
     function mobileGlanceHTML(glance) {
-      const collie = glance.find((group) => (group.title === "Duomu" || group.title === "Collie"));
+      const collie = glance.find((group) => group.id === "collie");
       const representatives = glance.filter((group) => group !== collie && group.rows.length).map((group) =>
         group.rows.find((row) => row.tone === "warn" || row.tone === "bad") || group.rows[0]
       ).slice(0, 3);
@@ -145,7 +145,7 @@
 
     function briefHTML(rows, pending, now, future, state, agendaState) {
       const isEn = globalThis.DuomuI18n?.isEn?.();
-      const end = isEn ? "." : "。", comma = isEn ? ", " : "，", listSep = isEn ? ", " : "、";
+      const end = isEn ? "." : "。", comma = isEn ? ", " : "，";
       const needs = rows.filter((row) => row.kind === "need");
       const first = needs[0];
       const earlier = day === 0 ? Math.max(0, pending - needs.length) : 0;
@@ -180,17 +180,16 @@
       const live = day === 0;
       const hasInboxCount = live && Number.isFinite(state.inbox?.unread);
       const currentWork = live ? tx("wb.briefRunning", "Duomu 当前有 {n} 项任务在运行", { n: activeCount(state) }) : "";
-      const unread = hasInboxCount ? tx("wb.briefUnread", '<a href="{href}">收件箱</a>有 {n} 个未读会话', { href: inboxPath, n: state.inbox.unread }) : "";
+      const unread = hasInboxCount ? tx("wb.briefUnread", '<a href="{href}">消息</a>有 {n} 个未读会话', { href: messagesPath, n: state.inbox.unread }) : "";
       const done = rows.filter((row) => row.kind === "done" && row.sourceKind !== "timer_done" && row.source !== "定时 · 已触发").length;
       const followups = rows.filter((row) => row.kind === "event" && (row.sourceKind === "followup" || row.source === "任务跟进")).length;
       const daySummary = day === -1
         ? (agendaState === "loading" ? tx("wb.briefYestLoading", "正在读取昨日完成记录") : agendaState === "error" ? tx("wb.briefYestErr", "暂时无法读取昨日完成记录") : tx("wb.briefYestDone", "完成 {n} 项任务或确认", { n: done }))
         : day === 1 && followups ? tx("wb.briefFollowups", "另有 {n} 项任务跟进", { n: followups }) : "";
       const activitySentence = [daySummary, currentWork, unread, alerts ? tx("wb.briefAlerts", "时间线记录了 {n} 条运行异常", { n: alerts }) : ""].filter(Boolean).join(comma);
-      const sources = [tx("wb.briefSrcPending", "待确认"), scheduleState === "ready" ? tx("wb.briefSrcTimers", "定时") : "", tx("wb.briefSrcTasks", "任务状态"), hasInboxCount ? tx("wb.briefSrcInbox", "收件箱") : ""].filter(Boolean).join(listSep);
       const briefTitles = [tx("wb.briefYesterday", "Duomu · 昨日简报"), tx("wb.briefToday", "Duomu · 今日简报"), tx("wb.briefTomorrow", "Duomu · 明日简报")];
       return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="${esc(tx("wb.briefAria", "Duomu 概况"))}">
-        <div class="wb-agenda-brief-label">${ico("sparkles")}<span>${briefTitles[day + 1]}</span><span class="wb-agenda-brief-sources">${tx("wb.briefSources", "· 读取了{sources}", { sources })}</span></div>
+        <div class="wb-agenda-brief-label">${briefTitles[day + 1]}</div>
         <p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + end : ""}</p>
         <button type="button" data-wb-agenda-brief aria-expanded="${briefOpen}" hidden>${tx("common.more", "更多")}</button>
       </section>`;
@@ -207,6 +206,7 @@
       })).join("");
       const notice = summary.error ? tx("wb.readFail", "读取失败：{err}", { err: esc(summary.error) }) : summary.tasks ? tx("wb.completedEmpty", "今天还没有完成的任务") : tx("common.loading", "加载中…");
       return `<section class="wb-agenda-task-results" aria-labelledby="wb-agenda-task-heading">
+        <a class="btn small wb-completed-back" href="#/wb" data-wb-home>${ico("chevron-left")}${tx("wb.pageToday", "今天")}</a>
         <div class="wb-agenda-section"><h2 id="wb-agenda-task-heading" tabindex="-1">${tx("wb.completedTitle", "今日完成的任务")}${summary.tasks ? " " + tasks.length : ""}</h2></div>
         ${rows ? `<div class="wb-agenda-timeline">${rows}</div>` : `<p class="wb-agenda-empty" role="status">${notice}</p>`}
       </section>`;
@@ -327,7 +327,7 @@
       if (focusDetail) target.querySelector(".wb-triage")?.focus({ preventScroll: true });
       else if (focusTasks) {
         const heading = target.querySelector("#wb-agenda-task-heading");
-        heading?.scrollIntoView({ block: "start" });
+        target.querySelector(".wb-agenda-task-results")?.scrollIntoView({ block: "start" });
         heading?.focus({ preventScroll: true });
       } else focused?.()?.focus({ preventScroll: true });
     }

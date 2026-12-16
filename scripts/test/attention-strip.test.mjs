@@ -31,7 +31,7 @@ function strip({ pending = [], pinned = [], agents = [], open = false } = {}) {
     jumpToEntry: (id) => jumps.push(id), location: { hash: "#/collie" },
     followHash: (hash) => { ctx.location.hash = hash; },
   });
-  vm.runInContext(section("  function panePrompts()", "  async function dismissPending("), ctx);
+  vm.runInContext(section("  function panePrompts(", "  async function dismissPending("), ctx);
   vm.runInContext(section('  $("#pending-wrap").addEventListener("click"', '  document.addEventListener("click", (ev) => {\n    if (pendingOpen'), ctx);
   ctx.renderPendingBar();
   const act = (selector, el, modifiers = {}) => {

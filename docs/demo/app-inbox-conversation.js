@@ -388,12 +388,14 @@ duomuApp.register(function* (shared) {
     const el = (0, shared.$)("#wb-messages-overview");
     const html = shared.wbMessages.header(r, shared.wbInboxFilter, { esc:shared.esc, when: shared.fullTime }, {
       scope: shared.wbInboxChannel, query: shared.inboxQuery, matches: shared.inboxSearchMatches, helpOpen: shared.inboxHelpOpen,
-      searchOpen: shared.wbInboxSearchOpen, menuOpen: !!el.querySelector(".wb-messages-tools[open]"),
+      searchOpen: shared.wbInboxSearchOpen,
     });
-    if (el._markup === html || shared.wbInboxFilters.dragging() || el.querySelector("[data-inbox-search]:focus")) return;
+    if (el._markup === html || el.querySelector("#wb-messages-menu:not([hidden])") || shared.wbInboxFilters.dragging() || el.querySelector("[data-inbox-search]:focus")) return;
     const saved = shared.wbInboxFilters.capture();
+    const restoreMenuFocus = el.contains(document.activeElement) && document.activeElement.matches("[data-menu=wb-messages-menu]");
     el.innerHTML = el._markup = html;
     shared.wbInboxFilters.mount(saved);
+    if (restoreMenuFocus) el.querySelector("[data-menu=wb-messages-menu]").focus({ preventScroll: true });
   }
   function selectWorkbenchInboxFirst(r) {
     if (!shared.wbInboxSelectFirst || !r) return;
@@ -475,13 +477,11 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (button.hasAttribute("data-wb-inbox-search-toggle")) { toggleWorkbenchInboxSearch(); return; }
-    if (button.dataset.inboxChannel != null) {
-      button.closest("details").open = false;
-      handleInboxToolbar(button);
-      wbInboxOverview.querySelector(".wb-messages-tools > summary").focus({ preventScroll: true });
-      return;
-    }
+    const menu = button.closest("#wb-messages-menu");
+    const opener = () => wbInboxOverview.querySelector('[data-menu="wb-messages-menu"]');
+    if (menu && !menu.hidden) opener().click();
     handleInboxToolbar(button);
+    if (menu && !button.matches("[data-wb-switch], [data-inbox-read-all]")) opener()?.focus({ preventScroll: true });
   });
   wbInboxOverview.addEventListener("input", (e) => {
     if (e.target.matches("[data-inbox-search]")) (0, shared.setInboxQuery)(e.target.value);

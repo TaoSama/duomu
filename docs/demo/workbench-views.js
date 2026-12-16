@@ -56,8 +56,7 @@
       const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-section">
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ""}
         ${(sec.rows || []).map((row) => rowHTML(row, ready)).join("")}</section>`).join("");
-      const source = [m.ext_view?.name || m.extension, m.ext_view?.machine && tx("wb.extRunOn", "运行在 {machine}", { machine: m.ext_view.machine })]
-        .filter(Boolean).map(esc);
+      const source = [];
       if (view?.updated_at) {
         const at = new Date(view.updated_at);
         if (Number.isFinite(at.getTime())) {
@@ -222,31 +221,12 @@
     }
 
     function frameHTML(m, sandbox, allow) {
-      let address;
-      try {
-        const url = new URL(m.url);
-        address = url.host + (url.pathname === "/" ? "" : url.pathname);
-      } catch (err) {
-        if (!(err instanceof TypeError)) throw err;
-        address = tx("wb.frameBadUrl", "网页地址不可用");
-      }
-      const helpLabel = tx("wb.frameHelp", "加载有问题");
+      const url = new URL(m.url);
+      const address = url.host + (url.pathname === "/" ? "" : url.pathname);
       return `<div class="wb-frame-page" data-state="loading">
-        <header class="wb-webbar">
-          <div class="wb-web-source">
-            ${ico("globe")}
-            <span class="wb-web-title" title="${esc(m.title)}">${esc(m.title)}</span>
-            <span class="wb-webbar-address" title="${esc(address)}">${esc(address)}</span>
-            <span class="wb-webbar-login">${m.hub_login ? tx("wb.frameHubLogin", "Hub 保管登录") : tx("wb.frameBrowserLogin", "浏览器登录")}</span>
-          </div>
-          <div class="wb-frame-tools" role="group" aria-label="${esc(tx("wb.frameToolsAria", "网页显示选项"))}">
-            ${m.feed ? `<button type="button" class="btn small ghost wb-frame-send" data-wb-send>${ico("sparkles")}${tx("inbox.modeDuomu", "发给 Duomu")}</button>` : ""}
-            <button type="button" class="btn small ghost" data-wb-fit aria-pressed="false">${tx("wb.frameFit", "适应宽度")}</button>
-            <button type="button" class="btn small ghost" data-wb-full aria-pressed="false">${ico("maximize-2")}<span>${tx("wb.frameFull", "全屏")}</span></button>
-            <button type="button" class="btn small ghost" data-wb-open>${ico("external-link")}${tx("wb.embedTab", "新标签打开")}</button>
-            <button type="button" class="btn small ghost" data-wb-frame-help aria-label="${esc(helpLabel)}" title="${esc(helpLabel)}">${ico("help-circle")}<span>${helpLabel}</span></button>
-          </div>
-        </header>
+        <button type="button" class="btn small wb-frame-exit" data-wb-full hidden>${ico("x")}${tx("wb.frameExitFull", "退出全屏")}</button>
+        <div class="wb-frame-source wb-mobile-only">${ico("globe")}<span title="${esc(address)}">${esc(address)}</span>
+          <span>${m.hub_login ? tx("wb.frameHubLogin", "共享登录") : tx("wb.frameBrowserLogin", "浏览器登录")}</span></div>
         <div class="wb-frame-area">
           <iframe class="wb-frame" sandbox="${sandbox}" allow="${allow}" referrerpolicy="no-referrer" title="${esc(m.title)}"></iframe>
           <div class="wb-link-card wb-frame-loading" role="status" tabindex="-1">
@@ -264,18 +244,17 @@
       </div>`;
     }
 
-    function mountFrame(main, m, enterURL) {
+    function mountFrame(main, m, enterURL, { fitButton, menuButton, trackOverlay, untrackOverlay }) {
       const page = main.querySelector(".wb-frame-page");
       const frame = page.querySelector("iframe"), area = frame.parentElement;
       const loading = page.querySelector(".wb-frame-loading");
       const fallback = page.querySelector(".wb-frame-fallback");
-      const fit = page.querySelector("[data-wb-fit]"), full = page.querySelector("[data-wb-full]");
+      const exit = page.querySelector(".wb-frame-exit");
       const showFrame = fallback.querySelector("[data-wb-show-frame]");
-      let timer, diagnosis, attempt = 0, navigated = false, loaded = false;
+      let timer, diagnosis, attempt = 0, navigated = false, loaded = false, fitted = false;
       function resize() {
         const width = area.clientWidth;
         if (!width) return;
-        const fitted = fit.getAttribute("aria-pressed") === "true";
         const layoutWidth = Math.max(canvasWidth, width);
         const scale = width / layoutWidth;
         frame.style.width = fitted ? layoutWidth + "px" : "";
@@ -361,21 +340,27 @@
       frame.addEventListener("error", () => {
         if (navigated) showFallback(tx("wb.frameError", "可在新标签检查网站是否能打开。"));
       });
-      function fullscreen(on) {
+      function setFullscreen(on) {
+        if (!page.isConnected) return false;
         page.classList.toggle("wb-fullscreen", on);
-        full.setAttribute("aria-pressed", String(on));
-        full.innerHTML = on ? `${ico("x")}<span>${tx("wb.frameExitFull", "退出全屏")}</span>` : `${ico("maximize-2")}<span>${tx("wb.frameFull", "全屏")}</span>`;
+        exit.hidden = !on;
         resize();
+        (on ? exit : menuButton())?.focus({ preventScroll: true });
+        return true;
+      }
+
+      function fullscreen() {
+        const on = !page.classList.contains("wb-fullscreen");
+        // Close the shared menu before registering its replacement. The
+        // ordinary document click runs after the workbench's action handler.
+        const opener = menuButton();
+        if (on && opener?.getAttribute("aria-expanded") === "true") opener.click();
+        if (!setFullscreen(on)) return;
+        if (on) trackOverlay?.(page, () => setFullscreen(true), () => setFullscreen(false));
+        else untrackOverlay?.(page);
       }
       page.addEventListener("click", (e) => {
-        const t = e.target.closest("button");
-        if (t === fit) {
-          fit.setAttribute("aria-pressed", String(fit.getAttribute("aria-pressed") !== "true"));
-          resize();
-        }
-        if (t === full) fullscreen(!page.classList.contains("wb-fullscreen"));
-        if (t?.hasAttribute("data-wb-frame-help")) diagnose(loaded ? tx("wb.frameHelpLoaded", "检查网络或登录状态，也可以在新标签打开。") : tx("wb.frameHelpPending", "正在等待网页响应，可以重试或在新标签打开。"));
-        if (t === showFrame) {
+        if (e.target.closest("button") === showFrame) {
           stopDiagnosis();
           setState("ready");
           frame.focus();
@@ -383,12 +368,30 @@
       });
       function escape(event) {
         if (event.key !== "Escape" || !page.classList.contains("wb-fullscreen") || document.querySelector("dialog[open]")) return;
-        fullscreen(false);
-        full.focus();
+        event.preventDefault();
+        fullscreen();
       }
       document.addEventListener("keydown", escape);
       reload();
-      return { reload, close() { attempt++; stopDiagnosis(); clearTimeout(timer); observer.disconnect(); document.removeEventListener("keydown", escape); } };
+      return {
+        reload, fullscreen,
+        fit() {
+          fitted = !fitted;
+          fitButton()?.setAttribute("aria-pressed", String(fitted));
+          resize();
+        },
+        help() {
+          diagnose(loaded ? tx("wb.frameHelpLoaded", "检查网络或登录状态，也可以在新标签打开。") : tx("wb.frameHelpPending", "正在等待网页响应，可以重试或在新标签打开。"));
+        },
+        close() {
+          attempt++;
+          untrackOverlay?.(page);
+          stopDiagnosis();
+          clearTimeout(timer);
+          observer.disconnect();
+          document.removeEventListener("keydown", escape);
+        },
+      };
     }
 
     function refreshLang() {

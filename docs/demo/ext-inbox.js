@@ -92,11 +92,10 @@
     }
 
     const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.duomuLarkDocIcons.svg(c.doc_type) : ico(KIND_ICON[c.kind] || "message-circle")}${c.avatar ? `<img class="inbox-pic" src="${esc(c.avatar)}" alt="" loading="lazy" decoding="async">` : ""}${logo(c.ext)}</span>`;
-    const workbenchAvatar = (c, title) => `<span class="inbox-ava wb-message-avatar${SQUARE.has(c.ext) ? " sq" : ""}" title="${esc(title)}" aria-hidden="true">${esc(firstLetter(c.name || c.chat || "?"))}<span class="wb-message-channel-mark">${esc(firstLetter(extLabel(c.ext, c.label || c.ext)))}</span></span>`;
 
     const convApi = window.duomuExtConv ? window.duomuExtConv.create({
       esc, hhmm, fullTime, md, workerHref, ico, logo,
-      extLabel, kindLabel, outLine, dayLabel, avatar, workbenchAvatar, SQUARE,
+      extLabel, kindLabel, outLine, dayLabel, avatar, SQUARE,
     }) : {};
     const detailHTML = (...args) => convApi.detailHTML ? convApi.detailHTML(...args) : "";
 
@@ -156,11 +155,11 @@
       };
       const ai = listed(r).filter((c) => c.on).length;
       return `<nav class="inbox-chs" aria-label="${esc(tx("inbox.channelsAria", null, "渠道"))}">
-        ${compact ? item(INBOX_ALL, "", tx("inbox.allChannels", null, "全部渠道"), 0, "", !p.github && !p.on && !p.ch) : ""}
-        ${p.chs.map((ch) => item(ch.id, compact ? "" : logo(ch.id) || ico("message-circle"), ch.label, unreadOf(ch.convs), !compact && ch.convs.some(atMe) ? " attn" : "", !p.github && !p.on && p.ch?.id === ch.id)).join("")}
-        ${r?.channels?.github ? item("github", compact ? "" : logo("github") || ico("git-branch"), r.channels.github.label, r.channels.github.view?.count, compact ? " plain" : " attn", p.github) : ""}
+        ${compact ? item(INBOX_ALL, ico("inbox"), tx("inbox.allChannels", null, "全部渠道"), 0, "", !p.github && !p.on && !p.ch) : ""}
+        ${p.chs.map((ch) => item(ch.id, logo(ch.id) || ico("message-circle"), ch.label, unreadOf(ch.convs), ch.convs.some(atMe) ? " attn" : "", !p.github && !p.on && p.ch?.id === ch.id)).join("")}
+        ${r?.channels?.github ? item("github", logo("github") || ico("git-branch"), r.channels.github.label, r.channels.github.view?.count, compact ? " plain" : " attn", p.github) : ""}
         <span class="inbox-chs-sep" aria-hidden="true"></span>
-        ${item(AI_ON, compact ? "" : ico("bot"), AI_HANDLED_LABEL(), ai, " plain", p.on)}
+        ${item(AI_ON, ico("bot"), AI_HANDLED_LABEL(), ai, " plain", p.on)}
         ${helpButton(helpOpen)}
       </nav>`;
     }
@@ -217,13 +216,13 @@
         const line = c.ext === "larkx" ? duomuInboxMessage.legacyPreview(c.preview) : c.preview || "";
         const preview = c.kind === "dm" && line.startsWith(name + ": ") ? line.slice(name.length + 2) : line;
         const pinLabel = c.pinned ? tx("common.unpin", null, "取消置顶") : tx("common.pin", null, "置顶");
-        const mention = atMe(c) ? `<span class="inbox-at">${esc(p.all ? tx("inbox.filterAt", null, "@我") : tx("inbox.mentionBadge", null, "[有人@我]"))}</span>` : "";
-        const alarm = p.all && window.duomuWorkbenchMessages.alert(c) ? `<span class="wb-messages-alert">${esc(tx("inbox.alertBadge", null, "告警"))}</span>` : "";
+        const mention = atMe(c) ? `<span class="inbox-at">${esc(tx("inbox.mentionBadge", null, "[有人@我]"))}</span>` : "";
+        const alarm = p.all && window.duomuWorkbenchMessages.alert(c) ? `<span class="pill plain bad wb-messages-alert">${esc(tx("inbox.alertBadge", null, "告警"))}</span>` : "";
         return `<li class="inbox-item">
           <div class="inbox-swipe pin" aria-hidden="true">${ico("pin")}<span>${esc(pinLabel)}</span></div>
           ${n ? `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>${esc(markReadText)}</span></div>` : ""}
           <div class="row inbox-row${n ? " unread" : ""}${c.id === cur ? " sel" : ""}" data-conv="${esc(c.id)}">
-            ${p.all ? workbenchAvatar(c, `${chLabel} · ${kind}`) : avatar(c, `${chLabel} · ${kind}`)}
+            ${avatar(c, `${chLabel} · ${kind}`)}
             <div class="inbox-main">
               <div class="inbox-l1"><button type="button" class="inbox-name inbox-open"${name !== c.chat ? ` title="${esc(name)}"` : ""}>${hi(name, q)}</button>${c.pinned ? `<span class="inbox-pin" role="img" aria-label="${esc(tx("common.pinned", null, "已置顶"))}" title="${esc(tx("common.pinned", null, "已置顶"))}">${ico("pin")}</span>` : ""}${c.muted ? `<span class="inbox-mute" title="${esc(tx("inbox.mutedTitle", null, "在原应用里设了免打扰"))}">${ico("bell-off")}</span>` : ""}${c.on ? `<span class="pill plain info inbox-on">AI</span>` : ""}<time class="inbox-time" datetime="${esc(c.last_at || "")}" title="${esc(fullTime(c.last_at))}">${esc(shortTime(c.last_at))}</time><span class="inbox-acts">
                 <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${esc(pinLabel)}" aria-pressed="${!!c.pinned}" title="${esc(pinLabel)}">${ico("pin")}</button>

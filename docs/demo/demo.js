@@ -235,7 +235,7 @@
   const entries = [
     entry("user", "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。\n\n附件：\n/home/alex/.collie/uploads/20261119/a1b2c3-ci-failure.png\n/home/alex/.collie/uploads/20261119/d4e5f6-query-plan.png", { at: ago(15) }),
     entry("collie", "好，分两路并行：\n\n- **fix-flaky-test**（Codex · devbox）查 `TestOrdersPagination` 为什么偶发失败\n- **release-notes**（Claude · macbook）按 v1.3 以来的提交写发布说明\n\n有结果我再告诉你。", { at: ago(14.5) }),
-    entry("event", "派出 fix-flaky-test（codex · devbox）", { tone: "spawn", ref: "fix-flaky-test", at: ago(14) }),
+    entry("event", "派出 fix-flaky-test（codex）", { tone: "spawn", ref: "fix-flaky-test", at: ago(14) }),
     entry("event", "派出 release-notes（claude · macbook）", { tone: "spawn", ref: "release-notes", at: ago(14) }),
     entry("user", "另外首页首屏好像有点慢，有空看看。", { at: ago(7.2) }),
     entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"] }),
@@ -2041,7 +2041,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             : { state: "off" }];
         }));
       const convs = inboxConvs.map(demoConv).sort((a, b) => b.last_at.localeCompare(a.last_at) || a.id.localeCompare(b.id));
-      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, doc_read_back: docReadBack(), channel_sync: channelSync,
+      const iconURLs = Object.fromEntries(extData.extensions
+        .map(({ manifest }) => [manifest.id, manifest.icon_url]).filter(([, icon]) => icon));
+      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, doc_read_back: docReadBack(),
+        icon_urls: iconURLs, channel_sync: channelSync,
         channels: { github: { label: "GitHub", on: ghExt.setting.enabled, can_read: true, read_back: !!ghExt.setting.config?.read_back, view: ghExt.setting.enabled ? ghView() : undefined } } });
     }
     if (p.startsWith("/api/inbox/channel/github/")) {

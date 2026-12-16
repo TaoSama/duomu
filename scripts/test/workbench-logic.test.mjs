@@ -274,7 +274,7 @@ test("workbench readouts count visible unread conversations, today-only data and
     ["今日错误", "1", "bad"], ["电脑在线", "1/2", "warn"],
   ]);
   assert.equal(projected.moduleMetrics["inbox-alias"].value, "2");
-  assert.equal(projected.moduleMetrics["inbox-alias"].href, duomuWorkbenchShell.inboxPath);
+  assert.equal(projected.moduleMetrics["inbox-alias"].href, duomuWorkbenchShell.messagesPath);
   assert.equal(projected.moduleMetrics["inbox-alias"].linkKey, undefined);
 });
 

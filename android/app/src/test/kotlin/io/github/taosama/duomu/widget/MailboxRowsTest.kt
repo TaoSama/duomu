@@ -2,6 +2,7 @@ package io.github.taosama.duomu.widget
 
 import io.github.taosama.duomu.R
 import io.github.taosama.duomu.data.BlockedPane
+import io.github.taosama.duomu.data.CompletedItem
 import io.github.taosama.duomu.data.Dashboard
 import io.github.taosama.duomu.data.DeliveryBranch
 import io.github.taosama.duomu.data.DeliveryItem
@@ -70,6 +71,16 @@ class MailboxRowsTest {
         val rows = dashboard.rows(config)
         assertEquals(0, rows.pendingCount)
         assertEquals("#/inbox/example/team", rows.selected.single().route)
+    }
+
+    @Test fun multipleCompletedTasksOpenWorkbenchOnlyWhenEnabled() {
+        val config = WidgetConfig(modules = setOf(WidgetModule.COMPLETED))
+        val latest = CompletedItem("tasks/done/review.md", "Review")
+        val history = Dashboard(
+            completed = listOf(latest, CompletedItem("tasks/done/build.md", "Build")),
+        )
+        assertEquals(Routes.task(latest.path), history.rows(config).selected.single().route)
+        assertEquals(Routes.completed(), history.copy(workbenchEnabled = true).rows(config).selected.single().route)
     }
 
     @Test fun archivedBlockedPanesStayOutOfMailboxRows() {

@@ -17,6 +17,14 @@ duomuApp.register(function* (shared) {
     const opener = e.target.closest("[data-menu]");
     (0, shared.$$)(".menu").forEach((m) => setMenu(m, opener?.dataset.menu === m.id && m.hidden));
   });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented || (0, shared.$)("dialog[open]")) return;
+    const menu = (0, shared.$)(".menu[data-escape-menu]:not([hidden])");
+    if (!menu) return;
+    e.preventDefault();
+    setMenu(menu, false);
+    (0, shared.$)(`[data-menu="${menu.id}"]`)?.focus({ preventScroll: true });
+  });
   const footMenu = (0, shared.$)("#foot-menu");
   const footMore = (0, shared.$)("#foot-more");
   document.addEventListener("keydown", (e) => {

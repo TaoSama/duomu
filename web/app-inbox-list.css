@@ -151,7 +151,7 @@
 .conv-title-sub { font-size: var(--fs-tiny); color: var(--t-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-head-acts { display: flex; align-items: center; gap: 6px; flex: none; }
 .conv-ai-pill {
-  display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 9px;
+  display: inline-flex; align-items: center; gap: 6px; min-height: var(--input-h); padding: 3px 6px 3px 9px;
   border: var(--bw) solid var(--line); border-radius: 999px; background: var(--bg-2);
 }
 .conv-ai-lab { font-size: var(--fs-tiny); font-weight: var(--fw-strong); color: var(--t-secondary); letter-spacing: .02em; }

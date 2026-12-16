@@ -190,8 +190,6 @@ duomuApp.register(function* (shared) {
       shared.inboxMode = b.dataset.convMode;
       (0, shared.drawAuto)(shared.autoData.inbox);
       const ta = (0, shared.$)("#inbox-detail [data-conv-input], #inbox-detail [data-conv-draft-text]");
-      const watchOptions = b.classList.contains("wb-conv-assistant") && ta?.closest(".wb-conv-watch-options");
-      if (watchOptions) watchOptions.open = true;
       if (ta && !(0, shared.narrow)()) ta.focus();
       return;
     }

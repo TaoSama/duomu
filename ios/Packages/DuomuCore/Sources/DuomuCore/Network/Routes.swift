@@ -12,6 +12,8 @@ public enum DuomuRoutes {
     public static let inbox = "#/auto/inbox"
     public static let devices = "#/devices/machines"
     public static let timers = "#/auto/timers"
+    public static let workbench = "#/wb"
+    public static let workbenchMessages = "#/wb/_/messages"
     public static let completed = "#/wb/_/completed/all"
 
     public static func decision(_ id: String) -> String? {
@@ -61,7 +63,9 @@ public enum DuomuRoutes {
 
     public static func isValid(_ route: String) -> Bool {
         guard route.count <= 6200 else { return false }
-        let staticRoutes: Set<String> = [home, inbox, devices, timers, completed, "#/devices", "#/auto"]
+        let staticRoutes: Set<String> = [
+            home, inbox, devices, timers, workbench, workbenchMessages, completed, "#/devices", "#/auto"
+        ]
         if staticRoutes.contains(route) { return true }
 
         let canonical: String?

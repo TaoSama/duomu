@@ -43,7 +43,6 @@ const ids = (items) => Array.from(items, (c) => c.id);
 test("workbench filters use visible conversations across channels and require an explicit alert tag", () => {
   const pick = (filter) => ids(ext.inboxShown(data, messages.channel, filter));
   assert.deepEqual(pick(), ["unread-dm", "unread-mention", "alarm"]);
-  assert.equal(messages.countNeed(data), pick("need").length);
   assert.deepEqual(pick("all"), ids(convs.filter((c) => !c.hidden)));
   assert.deepEqual(pick("unread"), ["unread-dm", "unread-mention", "mute", "alarm", "group", "bot", "owner", "self"]);
   assert.deepEqual(pick("at"), ["unread-mention"]);
@@ -102,18 +101,18 @@ test("workbench keeps channels and list actions in one toolbar without narrowing
   assert.match(toolbar, /data-inbox-read-all/);
   assert.match(toolbar, /data-inbox-help/);
 
-  assert.match(list, /class="inbox-ava wb-message-avatar"[^>]*>示<span class="wb-message-channel-mark">飞<\/span>/);
-  assert.doesNotMatch(list, /inbox-pic|src-logo/);
+  assert.match(list, /inbox-pic[^>]*fixture/);
+  assert.doesNotMatch(list, /wb-message-avatar/);
   assert.match(ext.inboxListRowsHTML(data, "", "larkx", "unread"), /inbox-pic[^>]*fixture/);
   assert.match(ext.inboxListRowsHTML(data, "", "larkx", "unread"), /\[有人@我\]/);
-  assert.match(list, /class="inbox-at">@我/);
-  assert.match(list, /class="wb-messages-alert">告警/);
+  assert.match(list, /class="inbox-at">\[有人@我\]/);
+  assert.match(list, /class="pill plain bad wb-messages-alert">告警/);
 });
 
 test("choosing a channel keeps the active workbench filter and provides that channel's pinned view", () => {
-  const opts = { scope: "wechat", searchOpen: true, menuOpen: true };
+  const opts = { scope: "wechat", searchOpen: true };
   const header = messages.header(data, "need", format, opts);
-  assert.match(header, /class="wb-messages-tools" open/);
+  assert.match(header, /class="menu wb-messages-menu" id="wb-messages-menu" data-escape-menu hidden/);
   assert.match(header, /data-inbox-filters="wechat"/);
   assert.match(header, /data-inbox-channel="wechat" aria-current="true"/);
   assert.match(header, /data-wb-inbox-filter="need" aria-current="true"><span>需要看<\/span><span class="inbox-nav-n">0/);
@@ -135,7 +134,7 @@ test("GitHub keeps its own needs-me badge without contributing conversation rows
   assert.doesNotMatch(ext.githubChannels(r).nav, /title="2 项需要我"/);
   assert.equal(ext.githubChannels(r, false, true).nav, "");
   assert.doesNotMatch(list, /pr-review|readback/);
-  assert.equal(messages.countNeed(r), messages.countNeed(data));
+  assert.deepEqual(ids(messages.show(r, "need")), ids(messages.show(data, "need")));
 });
 
 test("the alert filter disappears without a visible tagged conversation", () => {
@@ -147,7 +146,7 @@ test("the alert filter disappears without a visible tagged conversation", () => 
   assert.match(messages.header(data, "alarm", format), /data-wb-inbox-filter="alarm" aria-current="true"/);
 });
 
-test("workbench header counts the visible filters and displays actual channel checks and machine labels", () => {
+test("workbench header counts the visible filters and displays channel health without machine labels", () => {
   const checked = new Date(Date.now() - 125_000).toISOString();
   const header = messages.header({ ...data, channel_sync: {
     larkx: { state: "healthy", machine: "node<&", checked_at: checked },
@@ -155,24 +154,15 @@ test("workbench header counts the visible filters and displays actual channel ch
     disabled: { state: "off", machine: "not-shown", checked_at: checked },
   } }, "need", format);
   assert.match(header, /data-inbox-filters=":all".*data-inbox-filter-arrow="-1".*role="toolbar".*data-inbox-filter-arrow="1"/);
-  assert.match(header, /class="inbox-chip on" data-inbox-sub="need" data-wb-inbox-filter="need" aria-current="true"><span>需要看<\/span><span class="inbox-nav-n">3/);
+  assert.match(header, /class="inbox-chip on" data-inbox-sub="need" data-wb-inbox-filter="need" aria-current="true"><span>需要看<\/span><span class="inbox-nav-n info">3/);
   assert.match(header, /data-wb-inbox-filter="dm"><span>单聊<\/span>/);
-  assert.match(header, /data-state="healthy".+飞书 · 正常 · <time .+>2 分钟前检查/);
+  assert.match(header, /data-state="healthy"><span>飞书 · 正常<\/span> · <time .+>2 分钟前检查/);
   assert.match(header, /data-state="login".+微信 · 未登录/);
-  assert.match(header, /运行在 node&lt;&amp; \/ node-b/);
-  assert.doesNotMatch(header, /data-state="off"|not-shown/);
+  assert.doesNotMatch(header, /<h1>|data-state="off"|node-b|node&lt;|not-shown/);
   assert.doesNotMatch(messages.header(data, undefined, format), /wb-messages-channel/);
 });
 
-test("message breadcrumb lists only enabled channels and unique observed hosts", () => {
-  assert.equal(messages.meta({ channel_sync: { larkx: { state: "off", machine: "ignored" } } }), "");
-  assert.equal(messages.meta({ channel_sync: {
-    larkx: { state: "healthy", machine: "test-node" },
-    wechat: { state: "pending", machine: "test-node" },
-  } }), "飞书 + 微信扩展 · test-node");
-});
-
-test("ordinary workbench messages place the sender line with the bubble and omit decorative avatars", () => {
+test("workbench detail shares sender avatars, bubbles and conversation settings", () => {
   const conv = convs.find((c) => c.id === "read");
   const at = "2026-11-30T16:40:00+08:00";
   const detail = { conv, msgs: [
@@ -181,11 +171,12 @@ test("ordinary workbench messages place the sender line with the bubble and omit
   ] };
   const workbench = ext.convHTML(detail, "", { workbench: true });
   const legacy = ext.convHTML(detail, "");
-  assert.match(workbench, /class="conv-body"><div class="meta"><b>示例甲<\/b><span aria-hidden="true">·<\/span><time/);
-  assert.match(workbench, /class="msg conv-bubble "><div class="meta"><b>你<\/b><span aria-hidden="true">·<\/span><time/);
-  assert.doesNotMatch(workbench, /class="conv-ava/);
-  assert.match(legacy, /class="conv-ava sq".+inbox-pic/);
-  assert.match(legacy, /class="conv-body"><div class="meta"><b>你<\/b><time/);
+  for (const html of [workbench, legacy]) {
+    assert.match(html, /class="conv-ava sq".+inbox-pic/);
+    assert.match(html, /class="conv-body"><div class="meta"><b>你<\/b><time/);
+    assert.match(html, /class="conv-ai-pill"/);
+    assert.match(html, /class="icon-btn conv-cfg-btn"/);
+  }
 });
 
 test("workbench detail reuses the Duomu action and keeps the explicit mark-read path", () => {
@@ -202,10 +193,10 @@ test("workbench reply renders a real excerpt and leaves drafting under user cont
   const detail = { conv: { ...convs[0], preview: "现有 <消息>" } };
   const opts = { workbench: true };
   const reply = ext.convHTML(detail, "", opts);
-  assert.match(reply, /<b>最近消息<\/b>[\s\S]*class="wb-conv-summary">现有 &lt;消息&gt;/);
+  assert.match(reply, /class="conv-dock-hint wb-conv-recent"><b>最近消息<\/b><span>现有 &lt;消息&gt;/);
   assert.match(reply, /data-conv-input[^>]*><\/textarea>/);
-  assert.match(reply, /data-conv-send-reply[\s\S]*data-conv-mode="collie">交给 Duomu[\s\S]*data-wb-inbox-done>不用回/);
-  assert.match(reply, /<details class="wb-conv-modes">[\s\S]*data-conv-mode="ai"/);
+  assert.match(reply, /data-wb-inbox-done>不用回[\s\S]*data-conv-send-reply/);
+  assert.match(reply, /class="conv-modes"[\s\S]*data-conv-mode="ai"[\s\S]*data-conv-mode="collie"/);
   assert.match(ext.convHTML(detail, "", { ...opts, inputText: "提醒所带草稿" }), /data-conv-input[^>]*>提醒所带草稿/);
   assert.match(ext.convHTML(detail, "", { ...opts, composerMode: "ai" }), /data-conv-draft-gen/);
 });
