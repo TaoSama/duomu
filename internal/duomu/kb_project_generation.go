@@ -414,6 +414,9 @@ func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObj
 			if err := kbInsertGeneratedLink(ctx, tx, match.ID, source.ID, candidate.Evidence); err != nil {
 				return err
 			}
+			if _, err := kbLinkChatPeopleToProjectTx(ctx, tx, source.ID, match.ID, now); err != nil {
+				return err
+			}
 			keptIDs = append(keptIDs, match.ID)
 			continue
 		}
@@ -459,6 +462,9 @@ func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObj
 			}
 			meta.UpdatedAt = now
 			if err := saveKBEntityMetaTx(tx, meta); err != nil {
+				return err
+			}
+			if _, err := kbLinkChatPeopleToProjectTx(ctx, tx, source.ID, nodeID, now); err != nil {
 				return err
 			}
 		}

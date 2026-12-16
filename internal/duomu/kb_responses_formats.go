@@ -127,3 +127,31 @@ var kbDedupeResponsesOutput = kbResponsesOutput{
   }
 }`,
 }
+
+var kbItemsResponsesOutput = kbResponsesOutput{
+	maxTokens: 6000,
+	schema: `{
+  "type": "json_schema", "name": "knowledge_base_item_tags", "strict": true,
+  "schema": {
+    "type": "object", "additionalProperties": false,
+    "required": ["items"],
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["id", "importance", "relevance", "tags", "project", "note"],
+          "properties": {
+            "id": {"type": "string"},
+            "importance": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+            "relevance": {"type": "integer", "minimum": 0, "maximum": 100},
+            "tags": {"type": "array", "items": {"type": "string"}},
+            "project": {"type": "string"},
+            "note": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}`,
+}

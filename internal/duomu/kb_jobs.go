@@ -465,6 +465,10 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err != nil {
 		return err
 	}
+	syncedPeople, err := in.syncChatPeopleScoresTx(context.Background(), tx, obj, meta, now)
+	if err != nil {
+		return err
+	}
 	if err := completeKBClaim(tx, j); err != nil {
 		return err
 	}
@@ -474,9 +478,19 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	touchedPeople := map[string]bool{}
 	for _, hw := range handleWrites {
+		touchedPeople[hw.personID] = true
 		if err := in.engine.store.recordPersonHandle(hw.personID, hw.source, hw.handleHash); err != nil {
 			log.Printf("knowledge-base: record person handle %s: %v", hw.personID, err)
+		}
+	}
+	for _, pid := range syncedPeople {
+		touchedPeople[pid] = true
+	}
+	for pid := range touchedPeople {
+		if err := in.writePersonSummary(pid); err != nil {
+			log.Printf("knowledge-base: write person summary %s: %v", pid, err)
 		}
 	}
 	for _, pid := range touchedProjects {
@@ -492,6 +506,9 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 func summaryPathFor(obj *kbObject) string {
 	switch obj.Kind {
 	case kbKindChat, kbKindDoc:
+		if strings.HasSuffix(obj.Path, "/summary.md") {
+			return obj.Path
+		}
 		if strings.HasSuffix(obj.Path, "/messages.md") {
 			return strings.TrimSuffix(obj.Path, "messages.md") + "summary.md"
 		}

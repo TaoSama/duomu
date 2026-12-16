@@ -191,6 +191,17 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 		InputHash: lineHash, ExpireAt: in.expireAt(decision, now),
 	}
 
+	// Precompute HMAC handle hash before starting the SQLite transaction.
+	var personHandleHash string
+	if kind == kbKindChat && kbEligiblePersonEvent(ev) {
+		h, hErr := in.engine.store.hashHandle(ev.Source, strings.TrimSpace(ev.SenderID))
+		if hErr != nil {
+			log.Printf("knowledge-base: hash sender handle: %v", hErr)
+		} else {
+			personHandleHash = h
+		}
+	}
+
 	// One transaction covers object, receipt, provenance and both FTS docs,
 	// so a crash can never leave a receipt without its index or an object
 	// without the idempotency record.
@@ -226,8 +237,35 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	if err := in.indexObjectTx(tx, obj, ev); err != nil {
 		return kbOutcomeRetry, err
 	}
+	var ingestPersonID string
+	if personHandleHash != "" {
+		ingestPersonID, err = in.upsertIngestPersonTx(tx, ev, objectID, personHandleHash, now)
+		if err != nil {
+			return kbOutcomeRetry, err
+		}
+	}
+	var ingestItemIDs []string
+	if kind == kbKindChat {
+		ingestItemIDs, err = in.upsertFeishuItemsTx(tx, ev, objectID, title, now)
+		if err != nil {
+			return kbOutcomeRetry, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return kbOutcomeRetry, err
+	}
+	if ingestPersonID != "" {
+		if err := in.engine.store.recordPersonHandle(ingestPersonID, ev.Source, personHandleHash); err != nil {
+			log.Printf("knowledge-base: record ingest person handle %s: %v", ingestPersonID, err)
+		}
+		if err := in.writePersonSummary(ingestPersonID); err != nil {
+			log.Printf("knowledge-base: write ingest person summary %s: %v", ingestPersonID, err)
+		}
+	}
+	for _, itemID := range ingestItemIDs {
+		if err := in.writeItemSummary(itemID); err != nil {
+			log.Printf("knowledge-base: write ingest item summary %s: %v", itemID, err)
+		}
 	}
 
 	// The file tree is a derived, rebuildable materialization. A write

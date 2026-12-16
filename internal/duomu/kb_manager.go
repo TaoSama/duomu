@@ -276,6 +276,9 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 	if err := e.migrateB1B2Once(); err != nil {
 		log.Printf("knowledge-base: b1b2 migration: %v", err)
 	}
+	if err := e.backfillB4B5Once(); err != nil {
+		log.Printf("knowledge-base: b4b5 backfill: %v", err)
+	}
 	return nil
 }
 
@@ -369,6 +372,9 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 				}
 				if _, err := e.dedupeProjectsIfDue(ctx, now); err != nil && ctx.Err() == nil {
 					log.Printf("knowledge-base: project dedupe: %v", err)
+				}
+				if _, err := e.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil && ctx.Err() == nil {
+					log.Printf("knowledge-base: item tagging: %v", err)
 				}
 			}
 			if err := e.ingest.runDueJobs(ctx, 10); err != nil && ctx.Err() == nil {

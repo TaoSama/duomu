@@ -36,6 +36,7 @@ var kbLegacyDataTables = []string{
 	"kb_topic_points",
 	"kb_topic_pending",
 	"kb_dedupe_verdicts",
+	"kb_items",
 }
 
 func kbSQLiteDSN(path, mode string) (string, error) {

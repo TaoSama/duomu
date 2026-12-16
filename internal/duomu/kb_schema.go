@@ -209,9 +209,28 @@ CREATE TABLE IF NOT EXISTS kb_dedupe_verdicts (
   reason TEXT NOT NULL DEFAULT '',
   judged_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kb_items (
+  object_id TEXT PRIMARY KEY,
+  item_kind TEXT NOT NULL,
+  canonical_url TEXT NOT NULL UNIQUE,
+  source TEXT NOT NULL,
+  source_chat_id TEXT NOT NULL DEFAULT '',
+  where_name TEXT NOT NULL DEFAULT '',
+  item_at INTEGER NOT NULL DEFAULT 0,
+  tagged_at INTEGER NOT NULL DEFAULT 0,
+  tag_attempts INTEGER NOT NULL DEFAULT 0,
+  next_tag_at INTEGER NOT NULL DEFAULT 0,
+  content_hash TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS kb_items_untagged ON kb_items(tagged_at, next_tag_at);
+CREATE TRIGGER IF NOT EXISTS kb_delete_items AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_items WHERE object_id=OLD.object_id;
+  DELETE FROM kb_links WHERE holder='pipeline' AND relation IN ('participates','member','item')
+    AND (from_id=OLD.object_id OR to_id=OLD.object_id);
+END;
 `
 
-const kbSchemaVersion = 8
+const kbSchemaVersion = 9
 
 const kbDropResponseDiagnosticTriggers = `
 DROP TRIGGER IF EXISTS kb_delete_response_diagnostics;

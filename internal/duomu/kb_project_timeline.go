@@ -334,6 +334,9 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 		if err := saveKBEntityMetaTx(tx, meta); err != nil {
 			return nil, err
 		}
+		if _, err := kbLinkChatPeopleToProjectTx(ctx, tx, source.ID, projectID, now); err != nil {
+			return nil, err
+		}
 		touched = append(touched, projectID)
 	}
 	return touched, nil
