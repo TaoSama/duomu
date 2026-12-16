@@ -111,18 +111,21 @@ func (s *Server) state(ctx context.Context) PaneState {
 	st := PaneState{OK: true, Agents: []AgentView{}, Shells: []AgentView{}, Machines: machines}
 	topics := map[string]map[string]paneSession{}
 	st.titleVersions = map[string]uint64{}
-	topics[""], st.titleVersions[""] = s.titlesForVersion("", ctx)
+	titleFetched := map[string]time.Time{}
+	topics[""], st.titleVersions[""], titleFetched[""] = s.titlesForVersionAt("", ctx)
 	for _, m := range machines {
 		if !m.Local && m.Online {
-			topics[m.ID], st.titleVersions[m.ID] = s.titlesForVersion(m.ID, ctx)
+			topics[m.ID], st.titleVersions[m.ID], titleFetched[m.ID] = s.titlesForVersionAt(m.ID, ctx)
 		}
 	}
 	s.seen.attachDB(s.supDB())
 	projectPathsByMachine := map[string]projectPaths{}
 	gitByMachine := map[string]sessionGitDirs{}
+	machineSince := map[string]time.Time{}
 	for _, m := range machines {
 		projectPathsByMachine[m.ID] = cachedProjectPaths(m.ID)
 		gitByMachine[m.ID] = cachedSessionGit(m.ID)
+		machineSince[m.ID] = m.Since
 	}
 	for _, p := range panes {
 		cwd := p.workingDir()
@@ -139,6 +142,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		local, v.Machine = split(p.ID)
 		v.ProjectPath = projectPathsByMachine[v.Machine][cwd]
 		v.Git = gitByMachine[v.Machine][cwd]
+		var activityAt time.Time
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			if ps.WorkDir != "" {
@@ -148,6 +152,9 @@ func (s *Server) state(ctx context.Context) PaneState {
 				v.Git = gitByMachine[v.Machine][ps.WorkDir] // nil until that checkout is read
 			}
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
+			if since := machineSince[v.Machine]; since.IsZero() || !titleFetched[v.Machine].Before(since) {
+				activityAt = ps.ActivityAt
+			}
 			v.Gen = ps.Gen
 			v.Run = ps.Run // started by that machine's own node
 			if run, ok := s.herdr.Run(p.ID); ok {
@@ -185,6 +192,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 				CompletionSeq: ag.CompletionSeq,
 				HasAgent:      hasAgent,
 				AgentVer:      agentVer[v.Machine],
+				ActivityAt:    activityAt,
 			}
 			if round.Session == "" && ag.Session != nil && !strings.ContainsAny(ag.Session.Value, "/") {
 				round.Session = ag.Session.Value

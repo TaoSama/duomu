@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -95,6 +96,8 @@ type paneSession struct {
 	Context *ctxUsage `json:"context,omitempty"`
 	// HumanAt: when the human last wrote in it, else when it started (humanAt).
 	HumanAt time.Time `json:"human_at,omitzero"`
+	// ActivityAt: latest transcript file modification or human message time.
+	ActivityAt time.Time `json:"activity_at,omitzero"`
 	// Archived: its agent's own archive has it (archived.go).
 	Archived bool `json:"archived,omitempty"`
 	// Scheduled: has an active scheduled task / automation (session_meta.go).
@@ -202,6 +205,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 				paths[work.Checkout] = s.projectPath(work.Checkout) // its Git goes out with the pane's
 			}
 			ps.HumanAt = humanAt(path, kind)
+			ps.ActivityAt = sessionActivityAt(path, ps.HumanAt)
 			if u.Used > 0 || u.Model != "" || u.Effort != "" {
 				if u.Model != "" || u.Effort != "" {
 					ps.Ran = &[2]string{u.Model, u.Effort}
@@ -211,7 +215,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 				}
 			}
 		}
-		if t != "" || sess != "" || ps.WorkDir != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || ps.Gen != "" {
+		if t != "" || sess != "" || ps.WorkDir != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || !ps.ActivityAt.IsZero() || ps.Gen != "" {
 			out[local] = ps
 		}
 	}
@@ -274,10 +278,11 @@ func (s *Server) getTitles(w http.ResponseWriter, r *http.Request) {
 // titlesFor returns the cached titles of one machine ("" = this one) and
 // refreshes them in the background, so building the state never waits.
 type titleCache struct {
-	at      time.Time
-	version uint64 // increments only when a refresh successfully replaces m
-	m       map[string]paneSession
-	loading bool
+	at        time.Time
+	fetchedAt time.Time // when m was last successfully replaced
+	version   uint64    // increments only when a refresh successfully replaces m
+	m         map[string]paneSession
+	loading   bool
 	// archived: those of its ended sessions it says are archived (nil: it didn't say).
 	archived     map[string]bool
 	pinned       map[string]bool
@@ -302,11 +307,39 @@ func cachedPaneSession(paneID string) paneSession {
 }
 
 func forgetLocalTitles() {
+	forgetMachineTitles("")
+}
+
+func forgetMachineTitles(machine string) {
 	titles.Lock()
-	if c := titles.by[""]; c != nil {
+	if c := titles.by[machine]; c != nil {
 		c.at = time.Time{}
 	}
 	titles.Unlock()
+}
+
+func titlesFetchedAt(machine string) time.Time {
+	titles.Lock()
+	defer titles.Unlock()
+	if c := titles.by[machine]; c != nil {
+		return c.fetchedAt
+	}
+	return time.Time{}
+}
+
+func sessionActivityAt(path string, human time.Time) time.Time {
+	if path == "" {
+		return time.Time{}
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	at := fi.ModTime()
+	if human.After(at) {
+		at = human
+	}
+	return at
 }
 
 func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneSession {
@@ -317,6 +350,13 @@ func (s *Server) titlesFor(machine string, ctx context.Context) map[string]paneS
 // titlesForVersion also returns the successful metadata refresh version that
 // produced m, so consumers can tell a cached copy from a new observation.
 func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[string]paneSession, uint64) {
+	m, ver, _ := s.titlesForVersionAt(machine, ctx)
+	return m, ver
+}
+
+// titlesForVersionAt atomically returns the cached sessions, refresh version,
+// and the timestamp of the last successful refresh for that cached map.
+func (s *Server) titlesForVersionAt(machine string, ctx context.Context) (map[string]paneSession, uint64, time.Time) {
 	titles.Lock()
 	c := titles.by[machine]
 	if c == nil {
@@ -327,10 +367,10 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 	if stale {
 		c.loading = true
 	}
-	m, version := c.m, c.version
+	m, version, fetchedAt := c.m, c.version, c.fetchedAt
 	titles.Unlock()
 	if !stale {
-		return m, version
+		return m, version, fetchedAt
 	}
 	load := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -394,6 +434,7 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 		c.at = time.Now()
 		if got != nil {
 			c.m, c.archived, c.pinned, c.scheduled, c.projectPaths, c.gitDirs = got, archived, pinned, scheduled, paths, gitDirs
+			c.fetchedAt = c.at
 			c.version++
 		}
 		titles.Unlock()
@@ -408,12 +449,12 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 	if m == nil {
 		load() // first time: worth the wait
 		titles.Lock()
-		m, version = c.m, c.version
+		m, version, fetchedAt = c.m, c.version, c.fetchedAt
 		titles.Unlock()
-		return m, version
+		return m, version, fetchedAt
 	}
 	go load()
-	return m, version
+	return m, version, fetchedAt
 }
 
 // freeName picks an unused handle like "claude-2" for an agent the human

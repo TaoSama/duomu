@@ -69,6 +69,7 @@ func runNode(args []string) {
 	pairOnly := fs.Bool("pair-only", false, "join the hub and exit (a service runs `duomu node` afterwards)")
 	ui := fs.String("ui", duomuEnvOr("UI", defaultLocalUI), "serve the hub's web UI on this computer at this address (off: don't)")
 	sock := fs.String("socket", envOr("HERDR_SOCKET_PATH", defaultHerdrSocket(home)), "herdr API socket")
+	allowDarkwake := fs.Bool("allow-darkwake", allowDarkwakeEnv(), "keep dialing hub during macOS clamshell DarkWake (env: DUOMU_ALLOW_DARKWAKE)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: duomu node --hub <address> --code <pairing code>   (first time)\n       duomu node                                          (afterwards)\n\n")
 		fs.PrintDefaults()
@@ -149,6 +150,18 @@ func runNode(args []string) {
 		}
 	}
 	for ctx.Err() == nil {
+		wasPaused := false
+		if !waitForDialResume(ctx, *allowDarkwake, darkwakePollInterval, func() {
+			wasPaused = true
+			log.Printf("检测到合盖休眠/DarkWake，暂停连接 hub（等待唤醒）")
+		}, func() {
+			log.Printf("系统已唤醒，恢复连接 hub")
+		}) {
+			break
+		}
+		if wasPaused {
+			backoff = time.Second
+		}
 		start := time.Now()
 		err := nodeSessionWithConnect(ctx, cfg, *name, home, bin, *sock, api, connected)
 		srv.kbRuntimeNode.pause()
@@ -163,6 +176,11 @@ func runNode(args []string) {
 		}
 		if time.Since(start) > time.Minute {
 			backoff = time.Second
+		}
+		if !*allowDarkwake && nodeDialPaused(ctx) {
+			log.Printf("hub 连接断开：%v", err)
+			backoff = time.Second
+			continue
 		}
 		log.Printf("hub 连接断开：%v；%s 后重连", err, backoff)
 		select {

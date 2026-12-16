@@ -35,8 +35,8 @@ type Machine struct {
 	Home   string   `json:"home,omitempty"`
 	// RealHome is the symlink-resolved Home reported by the node ("" for
 	// older nodes); recovery folds physical cwds back onto Home with it.
-	RealHome string    `json:"real_home,omitempty"`
-	Bin      string    `json:"-"`
+	RealHome       string    `json:"real_home,omitempty"`
+	Bin            string    `json:"-"`
 	Local          bool      `json:"local"`
 	Online         bool      `json:"online"`
 	Migrated       bool      `json:"migrated,omitempty"`
@@ -329,6 +329,9 @@ func (h *Herdr) attach(m *Machine) {
 	h.remote[m.ID] = m
 	cb := h.onChange
 	h.mu.Unlock()
+	if m.ID != "" {
+		forgetMachineTitles(m.ID)
+	}
 	if cb != nil {
 		cb()
 	}
