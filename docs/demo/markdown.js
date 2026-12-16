@@ -142,7 +142,7 @@
     const CM_ESC_ENTITY_RE = /^(?:&amp;|&lt;|&gt;|&quot;|&#39;)/;
     const CM_ESC_PUNCT_RE = /^[!#$%()*+,\-.\/:;=?@\[\\\]^_`{|}~]/;
     function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode, shareBlocks = false, quoteDepth = 0, cwd = "", workers = [] }) {
-      const { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose } = window.duomuMarkdownMath;
+      const { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose, isInlineDollarMath } = window.duomuMarkdownMath;
       const blocks = [];
       const spans = sourceLines ? new Map() : null;
       const attrs = (a, b = a) => sourceLines
@@ -335,8 +335,7 @@
               const close = findDollarClose(s, i + 1);
               if (close > i + 1) {
                 const raw = unesc(s.slice(i + 1, close));
-                const looksLikeCurrencyProse = !raw.includes("\\") && /^\d[\d,]*(?:\.\d+)?\s+[A-Za-z\u4e00-\u9fff]{2,}/.test(raw);
-                if (!looksLikeCurrencyProse) {
+                if (isInlineDollarMath(raw)) {
                   scanned += keep(renderMath(raw, false));
                   i = close + 1;
                   continue;

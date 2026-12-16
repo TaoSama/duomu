@@ -490,6 +490,23 @@
     }
     return -1;
   };
-  window.duomuMarkdownMath = { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose };
+  const INLINE_MATH_CJK_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uff00-\uffef]/;
+  const LATEX_TEXT_CMD_RE = /\\(?:text[a-z]*|math[a-z]*|operatorname\*?|mbox|hbox)\s*\{[^{}]*\}/g;
+  const isInlineDollarMath = (raw) => {
+    const s = String(raw || "");
+    if (!s) return false;
+    let stripped = s;
+    for (let k = 0; k < 3; k++) {
+      const next = stripped.replace(LATEX_TEXT_CMD_RE, "");
+      if (next === stripped) break;
+      stripped = next;
+    }
+    if (INLINE_MATH_CJK_RE.test(stripped)) return false;
+    if (!s.includes("\\") && /^\d+(?:,\d{3})*(?:\.\d+)?/.test(s)) {
+      if (/[A-Za-z]{2,}|[–—~]|^\d+(?:,\d{3})*(?:\.\d+)?\s+\(\d/.test(s)) return false;
+    }
+    return true;
+  };
+  window.duomuMarkdownMath = { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose, isInlineDollarMath };
   window.duomuRichContent = { extractFences, fence, codeBlock, inline, highlight, references, fileLineReference, table, listItem, calloutMarker, callout, detailsBlocks };
 })();

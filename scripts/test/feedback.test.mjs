@@ -68,7 +68,7 @@ test("side-session action rows reuse copy, quote-to-main, share, feedback and ti
   assert.ok(start >= 0 && end > start);
   const context = {
     esc: String, sepTime: () => "22:38", ico: (name) => `[${name}]`, ICON_PIN: "[pin]",
-    CollieI18n: { t: (_key, _p, fb) => fb || _key },
+    DuomuI18n: { t: (_key, _p, fb) => fb || _key },
   };
   const { assistantHTML, userHTML } = vm.runInNewContext(
     app.slice(start, end) + '\n({ assistantHTML: sideMsgActs("nm:7", { user: false, at: 1765809480000, done: false }), userHTML: sideMsgActs("nm:6", { user: true, at: 1765809480000, done: true }) })',

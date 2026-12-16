@@ -377,10 +377,14 @@ func TestWorkerInputState(t *testing.T) {
 		empty        bool
 	}{
 		{"codex", workerIdleScreen("codex"), true},
+		{"codex", "› \x1b[38;2;153;153;153mAsk Codex to do anything\x1b[0m", true},
+		{"codex", "› \x1b[38;2;255;255;255mreal draft\x1b[0m", false},
 		{"codex", "› drafted input", false},
 		{"agy", "│ >                  │", true},
 		{"agy", workerIdleScreen("agy"), true},
 		{"agy", "> \x1b[2mAsk anything\x1b[0m", true},
+		{"agy", "> \x1b[38;2;95;95;95mAsk anything\x1b[0m", true},
+		{"agy", "> \x1b[38;2;95;95;120mcolored draft\x1b[0m", false},
 		{"agy", "│ > drafted input       │", false},
 		{"agy", "> Plan mode: research & plan only (shift+tab to cycle)", true},
 		{"agy", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", true},
@@ -389,6 +393,14 @@ func TestWorkerInputState(t *testing.T) {
 		{"agy", "────\n> Plan mode: research & plan only (shift+tab to cycle)\n  my draft\n────", false},
 		{"claude", "────\n❯ \x1b[7mT\x1b[0;38;5;8mry\x1b[0m\n────", true},
 		{"claude", "────\n❯ \x1b[7mT\x1b[0;90;22mry\x1b[0m\n────", true},
+		{"claude", "────\n❯\u00a0\x1b[0m\x1b[38;2;95;95;95mrun add.py with 2 and 3\x1b[0m\n────", true},
+		{"claude", "────\n❯\u00a0\x1b[38;2;153;153;153mrun tests\x1b[0m\n────", true},
+		{"claude", "────\n❯\u00a0\x1b[38:2::95:95:95mrun tests\x1b[0m\n────", true},
+		{"claude", "────\n❯\u00a0\x1b[38;5;245mrun tests\x1b[0m\n────", true},
+		{"claude", "────\n❯\u00a0\x1b[38;5;102mrun tests\x1b[0m\n────", true},
+		{"claude", "────\n❯\u00a0\x1b[38;2;255;255;255mrun tests\x1b[0m\n────", false},
+		{"claude", "────\n❯\u00a0\x1b[38;2;95;95;120mrun tests\x1b[0m\n────", false},
+		{"claude", "────\n❯\u00a0fix it\n────", false},
 		{"claude", "────\n❯ \x1b[7md\x1b[0mraft\n────", false},
 	} {
 		if got, found := workerInputState(tc.screen, tc.kind); !found || got != tc.empty {

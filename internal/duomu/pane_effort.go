@@ -20,7 +20,7 @@ const (
 )
 
 var (
-	claudeEffortSGR    = regexp.MustCompile(`\x1b\[([0-9;]*)m`)
+	claudeEffortSGR    = regexp.MustCompile(`\x1b\[([0-9:;]*)m`)
 	claudeEffortTrack  = regexp.MustCompile(`^( *─*▲─*)(?: +Ultracode +(?:off|on))?$`)
 	claudeEffortLevels = regexp.MustCompile(`\S+`)
 	claudeEffortSaved  = regexp.MustCompile(`^Set effort level to ([a-z]+) \(this session only\)(?::|$)`)
@@ -95,20 +95,29 @@ func plainClaudeEffort(screen string) string {
 	return claudeEffortSGR.ReplaceAllString(screen, "")
 }
 
-// Herdr draws the cursor as one reversed cell. A plain character at the
-// cursor can start a suggestion only when followed by dim or gray text.
+// claudeEffortSuggestion reports whether the composer holds only a cursor
+// and/or dim or gray suggestion text with no typed user input. Herdr may draw
+// the cursor as one reversed cell, or newer Claude Code releases may render a
+// gray suggestion without an inverse cursor cell.
 func claudeEffortSuggestion(raw string) bool {
-	_, input, ok := strings.Cut(raw, "❯")
-	if !ok {
+	cells := parseScreenLine(raw)
+	start := -1
+	for i, cell := range cells {
+		if raw[cell.start:cell.end] == "❯" {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
 		return false
 	}
-	cells := parseScreenLine(input)
-	var cursor, needsSuggestion bool
+	cells = cells[start:]
+	var cursor, hasFaded, needsSuggestion bool
 	for i, cell := range cells {
-		blank := strings.TrimSpace(input[cell.start:cell.end]) == ""
+		blank := strings.TrimSpace(raw[cell.start:cell.end]) == ""
 		faded := cell.dim || cell.gray
-		if !cursor && cell.inverse {
-			if i+1 < len(cells) && cells[i+1].inverse {
+		if cell.inverse {
+			if cursor || hasFaded || (i+1 < len(cells) && cells[i+1].inverse) {
 				return false
 			}
 			cursor = true
@@ -116,13 +125,14 @@ func claudeEffortSuggestion(raw string) bool {
 			continue
 		}
 		if !blank {
-			if !cursor || cell.inverse || !faded {
+			if !faded {
 				return false
 			}
+			hasFaded = true
 			needsSuggestion = false
 		}
 	}
-	return cursor && !needsSuggestion
+	return (cursor || hasFaded) && !needsSuggestion
 }
 
 func claudePromptRules(lines []string) (top, bottom int, ok bool) {

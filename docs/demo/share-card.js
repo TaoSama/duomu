@@ -335,6 +335,13 @@
       || /^(?:GET|POST|PUT|PATCH|DELETE)\s+\/\S+/.test(c);
   }
 
+  function isValidInlineDollar(str, startIdx, endIdx, inner) {
+    if (!inner || /\s/.test(inner[0]) || /\s/.test(inner[inner.length - 1])) return false;
+    if (startIdx > 0 && /[A-Za-z0-9_$\\]/.test(str[startIdx - 1])) return false;
+    if (endIdx < str.length && /[A-Za-z0-9_${]/.test(str[endIdx])) return false;
+    return window.duomuMarkdownMath.isInlineDollarMath(inner);
+  }
+
   function tokenizeInline(raw, sanitize = false) {
     const s = String(raw ?? "");
     if (!s) return [];
@@ -354,6 +361,10 @@
       }
     };
     while ((m = re.exec(s)) !== null) {
+      if (m[13] !== undefined && !isValidInlineDollar(s, m.index, re.lastIndex, m[13])) {
+        re.lastIndex = m.index + 1;
+        continue;
+      }
       const pre = m.index > last ? s.slice(last, m.index) : "";
       const isValueSlot = m[1] !== undefined || m[3] !== undefined || m[4] !== undefined || m[6] !== undefined
         || m[8] !== undefined || m[9] !== undefined || m[10] !== undefined || m[11] !== undefined

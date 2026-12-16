@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -334,5 +335,35 @@ func TestPreviewNonHTMLIsNeverRenderedAsHTML(t *testing.T) {
 	if w.Code != http.StatusOK || w.Body.String() != contents || w.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
 		w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Content-Security-Policy") != "sandbox; default-src 'none'" {
 		t.Fatalf("renderable non-HTML asset: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestPreviewReaderScriptMatchesWebGlobal(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writePreviewReader(rec, []byte("<!doctype html><h1>Preview</h1>"))
+	htmlDoc := rec.Body.String()
+
+	const marker = "</template><script>"
+	_, rest, ok := strings.Cut(htmlDoc, marker)
+	if !ok {
+		t.Fatalf("preview reader missing %q", marker)
+	}
+	script, _, ok := strings.Cut(rest, "</script>")
+	if !ok {
+		t.Fatal("preview reader missing closing </script>")
+	}
+	if !strings.HasPrefix(script, web.HTMLSelection) {
+		t.Fatal("preview reader script does not embed web.HTMLSelection")
+	}
+
+	tail := strings.TrimSpace(strings.TrimPrefix(script, web.HTMLSelection))
+	call := regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\.startScopedReader\(\);$`).FindStringSubmatch(tail)
+	if len(call) != 2 {
+		t.Fatalf("unexpected preview reader bootstrap tail: %q", tail)
+	}
+	globalName := call[1]
+	exportRe := regexp.MustCompile(`\b(?:window|globalThis|self)\.` + regexp.QuoteMeta(globalName) + `\s*=`)
+	if !exportRe.MatchString(web.HTMLSelection) {
+		t.Fatalf("preview reader calls %s.startScopedReader(), but web/html-selection.js does not export %s", globalName, globalName)
 	}
 }
