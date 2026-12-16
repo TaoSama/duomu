@@ -8,9 +8,10 @@ import io.github.taosama.duomu.notification.FRESHNESS_INPUT_SCOPE
 
 /**
  * Persisted WorkManager worker kept at its pre-rename package path so in-place
- * upgrades execute pre-upgrade freshness checks and tag-based clear() cancels them.
+ * upgrades from pre-rename installs execute queued freshness checks.
+ * Subclassed in `io.github.taosama.duomu.notification` for v0.1.16+ WorkSpecs.
  */
-class NotificationFreshnessWorker(context: Context, parameters: WorkerParameters) :
+open class NotificationFreshnessWorker(context: Context, parameters: WorkerParameters) :
     CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val scope = inputData.getString(FRESHNESS_INPUT_SCOPE) ?: return Result.failure()

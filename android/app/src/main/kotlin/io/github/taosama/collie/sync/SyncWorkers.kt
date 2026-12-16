@@ -11,10 +11,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Persisted WorkManager workers kept at their pre-rename package path so
- * in-place upgrades execute pre-upgrade queued work via reflection and
- * tag-based cancellation on unpair clears both legacy and new requests.
+ * in-place upgrades from pre-rename installs execute queued work via reflection.
+ * Subclassed in `io.github.taosama.duomu.sync` for v0.1.16+ WorkSpecs.
  */
-class HubSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+open class HubSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val scope = inputData.getString(SYNC_WORK_SCOPE) ?: return Result.failure()
         val runtime = (applicationContext as DuomuApplication).runtime
@@ -28,7 +28,7 @@ class HubSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineW
  * Self-healing retry scheduled when SyncKeepAliveService times out waiting for
  * initial CompanionRuntime restore and stops itself.
  */
-class KeepAliveRetryWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+open class KeepAliveRetryWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val runtime = (applicationContext as? DuomuApplication)?.runtime ?: return Result.failure()
         return runKeepAliveRetry(

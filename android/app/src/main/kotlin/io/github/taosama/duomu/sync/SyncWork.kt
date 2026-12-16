@@ -9,9 +9,10 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import io.github.taosama.collie.sync.HubSyncWorker
-import io.github.taosama.collie.sync.KeepAliveRetryWorker
+import io.github.taosama.collie.sync.HubSyncWorker as LegacyHubSyncWorker
+import io.github.taosama.collie.sync.KeepAliveRetryWorker as LegacyKeepAliveRetryWorker
 import java.util.concurrent.TimeUnit
 
 internal const val SYNC_WORK_SCOPE = "paired-scope"
@@ -51,8 +52,10 @@ internal class SyncWork(context: Context) {
     }
 
     fun cancelSyncWork() {
-        // WorkManager tags requests with their worker class name, including existing requests.
+        // WorkManager tags requests with their worker class name; cancel both
+        // pre-rename (collie) and v0.1.16+ (duomu) FQNs so unpair clears all queued sync work.
         manager.cancelAllWorkByTag(HubSyncWorker::class.java.name)
+        manager.cancelAllWorkByTag(LegacyHubSyncWorker::class.java.name)
         manager.cancelUniqueWork(KEEPALIVE_RETRY_WORK)
     }
 
@@ -67,6 +70,14 @@ internal class SyncWork(context: Context) {
         }
     }
 }
+
+/** Thin wrapper preserving the v0.1.16+ duomu Worker FQN while delegating to the shared implementation. */
+class HubSyncWorker(context: Context, parameters: WorkerParameters) :
+    LegacyHubSyncWorker(context, parameters)
+
+/** Thin wrapper preserving the v0.1.16+ duomu Worker FQN while delegating to the shared implementation. */
+class KeepAliveRetryWorker(context: Context, parameters: WorkerParameters) :
+    LegacyKeepAliveRetryWorker(context, parameters)
 
 internal suspend fun runKeepAliveRetry(
     attempt: Int,
