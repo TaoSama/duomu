@@ -128,7 +128,9 @@
     if (!state.visible) return;
     const tabsNav = root.querySelector("[data-lk-tabs]");
     const restoreTabs = globalThis.duomuViewState?.captureViewState(tabsNav, { focusAttrs: ["data-lk-tab"] });
-    const focusedSheet = document.activeElement && root.contains?.(document.activeElement) ? (document.activeElement.dataset?.lkSheet || "") : "";
+    const focusedSheet = globalThis.duomuSheetGrid
+      ? globalThis.duomuSheetGrid.hasSheetTabFocus(root)
+      : !!(document.activeElement && root.contains?.(document.activeElement) && document.activeElement.dataset?.lkSheet);
     tabsNav.hidden = state.keys.length === 0;
     tabsNav.innerHTML = view.tabsHTML(state);
     restoreTabs?.();
@@ -168,7 +170,11 @@
       grid.scrollLeft = current.scrollX || 0;
       grid.scrollTop = current.gridY || 0;
     }
-    if (focusedSheet) body.querySelector?.('.lk-sheet-tab.active[role="tab"]')?.focus?.({ preventScroll: true });
+    if (focusedSheet) {
+      if (!globalThis.duomuSheetGrid?.restoreSheetTabFocus(body, true)) {
+        body.querySelector?.('.lk-sheet-tab.active[role="tab"]')?.focus?.({ preventScroll: true });
+      }
+    }
     if (isSheet && current.cell) {
       const btn = body.querySelector(`[data-lk-cell="${C.esc(current.cell)}"]`);
       if (btn) btn.setAttribute("aria-pressed", "true");
@@ -283,6 +289,7 @@
   function onKeydown(event) {
     if (!root || root.hidden || !root.isConnected) return;
     if (moveTabFocus(event)) return;
+    if (globalThis.duomuSheetGrid?.handleSheetTabKeydown(event, root, (id) => store.openSheet(id))) return;
     const remarkInput = event.key === "Enter" && !event.isComposing && event.target.closest?.("[data-lk-perm-remark]");
     if (remarkInput && root.contains(remarkInput)) {
       event.preventDefault();

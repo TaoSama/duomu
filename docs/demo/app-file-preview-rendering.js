@@ -353,34 +353,6 @@ duomuApp.register(function* (shared) {
     </div>`;
     body.querySelector("iframe").src = src;
   }
-  function sheetColLabel(idx) {
-    let n = idx + 1, out = "";
-    while (n > 0) {
-      const rem = (n - 1) % 26;
-      out = String.fromCharCode(65 + rem) + out;
-      n = Math.floor((n - 1) / 26);
-    }
-    return out;
-  }
-  function renderSheetGrid(sheet) {
-    const rows = Array.isArray(sheet?.rows) ? sheet.rows : [];
-    const maxCols = rows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
-    if (!rows.length || !maxCols) {
-      return `<p class="fv-note muted">${globalThis.DuomuI18n?.t("reader.sheetEmpty") ?? "这个工作表没有内容。"}</p>`;
-    }
-    const cols = `<colgroup><col style="width:44px">${Array.from({ length: maxCols }, () => `<col style="width:136px">`).join("")}</colgroup>`;
-    const thead = `<thead><tr><th></th>${Array.from({ length: maxCols }, (_, c) => `<th>${sheetColLabel(c)}</th>`).join("")}</tr></thead>`;
-    const tbody = `<tbody>${rows.map((row, r) => {
-      const cells = Array.from({ length: maxCols }, (_, c) => {
-        const val = String((row && row[c]) ?? "");
-        const num = val !== "" && /^-?\d+(?:,\d{3})*(?:\.\d+)?%?$/.test(val.trim());
-        return `<td><div class="lk-cell${num ? " num" : ""}">${(0, shared.esc)(val)}</div></td>`;
-      }).join("");
-      return `<tr><th class="lk-coord">${r + 1}</th>${cells}</tr>`;
-    }).join("")}</tbody>`;
-    const width = 44 + maxCols * 136;
-    return `<div class="lk-grid-scroll"><table class="lk-grid" style="width:${width}px" aria-label="${(0, shared.esc)(sheet.name || "Sheet")}">${cols}${thead}${tbody}</table></div>`;
-  }
   function renderStructuredFile(body, data, { name = "" } = {}) {
     const t = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? zh;
     if (!data || typeof data !== "object") {
@@ -393,13 +365,13 @@ duomuApp.register(function* (shared) {
         body.innerHTML = `<p class="fv-note muted">${(0, shared.esc)(t("reader.sheetEmpty", "表格内容为空。"))}</p>`;
         return;
       }
+      const grid = globalThis.duomuSheetGrid;
+      const tabItems = sheets.map((item, idx) => ({ id: String(idx), title: item.name || `Sheet ${idx + 1}` }));
       let active = 0;
       const draw = () => {
+        const hadSheetFocus = !!grid?.hasSheetTabFocus(body);
         const s = sheets[active] || sheets[0];
-        const tabs = sheets.length > 1
-          ? `<div class="lk-sheet-tabs" role="tablist" aria-label="${(0, shared.esc)(t("reader.sheetsAria", "工作表"))}">${sheets.map((item, idx) =>
-            `<button type="button" class="lk-sheet-tab${idx === active ? " active" : ""}" role="tab" aria-selected="${idx === active ? "true" : "false"}" data-sheet-idx="${idx}">${(0, shared.esc)(item.name || `Sheet ${idx + 1}`)}</button>`
-          ).join("")}</div>` : "";
+        const tabs = grid.sheetTabsHTML(tabItems, String(active), { ariaLabel: t("reader.sheetsAria", "工作表"), esc: shared.esc });
         const meta = t("reader.sheetSummary", "共 {rows} 行 · {cols} 列", { rows: s.total_rows ?? (s.rows?.length || 0), cols: s.total_cols ?? 0 });
         const trunc = (s.truncated || data.sheets_truncated)
           ? `<p class="lk-truncated">${(0, shared.esc)(t("reader.sheetTruncated", "表格较大，仅预览前 20 个工作表、每表前 500 行 × 50 列，完整内容请点右上角下载原件。"))}</p>`
@@ -408,19 +380,18 @@ duomuApp.register(function* (shared) {
           <div class="lk-sheet">
             <div class="lk-sheet-name"><span>${(0, shared.esc)(s.name || name)}</span><small>${(0, shared.esc)(meta)}</small></div>
             ${tabs}
-            ${renderSheetGrid(s)}
+            ${grid.plainSheetGridHTML(s, { emptyNote: t("reader.sheetEmpty", "这个工作表没有内容。"), esc: shared.esc })}
           </div>
           ${trunc}
         </div>`;
-        for (const btn of body.querySelectorAll("[data-sheet-idx]")) {
-          btn.addEventListener("click", () => {
-            const next = Number(btn.dataset.sheetIdx);
-            if (Number.isInteger(next) && next >= 0 && next < sheets.length && next !== active) {
-              active = next;
-              draw();
-            }
-          });
-        }
+        grid.bindSheetTabs(body, (nextId) => {
+          const next = Number(nextId);
+          if (Number.isInteger(next) && next >= 0 && next < sheets.length && next !== active) {
+            active = next;
+            draw();
+          }
+        });
+        grid.restoreSheetTabFocus(body, hadSheetFocus);
       };
       draw();
       body.scrollTop = 0;
@@ -565,12 +536,14 @@ duomuApp.register(function* (shared) {
         if (sRes.status === 413) {
           let errObj = {};
           try { errObj = await sRes.json(); } catch {}
+          if (seq !== fileSeq) return;
           syncFileBar("fv", { downloadable: true });
           body.innerHTML = `<p class="fv-note">${(0, shared.esc)(errObj.error || (globalThis.DuomuI18n?.t("reader.structuredTooLarge", { canDl: globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）" }) ?? "文件超过 20 MB，暂不支持在线结构化预览（可点右上角下载原件）。"))}</p>`;
           return;
         }
         if (sRes.status === 403 || sRes.status === 410 || sRes.status === 503) {
           const msg = (await sRes.text().catch(() => "")).trim();
+          if (seq !== fileSeq) return;
           syncFileBar("fv", { downloadable: sRes.status === 503 });
           body.innerHTML = `<p class="fv-note">${(0, shared.esc)(msg || inboxStatusMessage(sRes.status))}</p>`;
           return;
@@ -578,6 +551,7 @@ duomuApp.register(function* (shared) {
         if (sRes.status === 415 && !/\.(csv|tsv)$/i.test(displayName)) {
           let errObj = {};
           try { errObj = await sRes.json(); } catch {}
+          if (seq !== fileSeq) return;
           syncFileBar("fv", { downloadable: true });
           body.innerHTML = `<p class="fv-note">${(0, shared.esc)(errObj.error || (globalThis.DuomuI18n?.t("reader.notText", { tooBig: "", canDl: globalThis.DuomuI18n?.t("reader.canDlPart") ?? "（可点右上角下载原件）" }) ?? "这个文件没法在这里预览（可点右上角下载原件）。"))}</p>`;
           return;
@@ -628,6 +602,7 @@ duomuApp.register(function* (shared) {
     if (seq !== fileSeq) return;
     if (!res.ok) {
       const msg = (await res.text().catch(() => "")).trim();
+      if (seq !== fileSeq) return;
       const canDownload = res.status !== 403 && res.status !== 410 && res.status !== 413;
       syncFileBar("fv", { downloadable: canDownload });
       body.innerHTML = `<p class="fv-note">${(0, shared.esc)(msg || (globalThis.DuomuI18n?.t("reader.cantOpen") ?? "打不开这个文件"))}</p>`;

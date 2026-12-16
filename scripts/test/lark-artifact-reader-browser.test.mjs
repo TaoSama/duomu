@@ -18,7 +18,7 @@ const pwPath = process.env.COLLIE_TEST_PLAYWRIGHT;
 const browserTest = pwPath ? test : test.skip;
 const web = (name) => readFileSync(new URL("../../web/" + name, import.meta.url));
 
-const SCRIPTS = ["icons.js", "lark-doc-icons.js", "app-lark-artifact-core.js", "app-lark-artifact-doc.js",
+const SCRIPTS = ["icons.js", "lark-doc-icons.js", "app-sheet-grid.js", "app-lark-artifact-core.js", "app-lark-artifact-doc.js",
   "app-lark-artifact-sheet.js", "app-lark-artifact-store.js", "app-lark-artifact-lookup.js",
   "app-lark-artifact-view.js", "app-lark-artifact-launch.js", "app-lark-artifact-reader.js"];
 const STYLES = ["app.css", "app-lark-artifact.css", "app-lark-artifact-doc.css"];
