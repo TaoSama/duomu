@@ -6,23 +6,28 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
 const kbProjectCandidateLimit = 3
 
 type kbProjectCandidate struct {
-	Name     string `json:"name"`
-	Kind     string `json:"kind"`
-	Evidence string `json:"evidence"`
-	Summary  string `json:"summary,omitempty"`
+	Name         string   `json:"name"`
+	Kind         string   `json:"kind"`
+	Aliases      []string `json:"aliases,omitempty"`
+	MyRole       string   `json:"my_role,omitempty"`
+	Evidence     string   `json:"evidence"`
+	Summary      string   `json:"summary,omitempty"`
+	MatchedID    string   `json:"matched_id,omitempty"`
+	FromCompress bool     `json:"from_compress,omitempty"`
 }
 
 type kbCompressedProject struct {
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	Update string `json:"update"`
+	Name    string   `json:"name"`
+	Kind    string   `json:"kind"`
+	Aliases []string `json:"aliases,omitempty"`
+	Update  string   `json:"update"`
+	MyRole  string   `json:"my_role,omitempty"`
 }
 
 func storeKBCompressedProjects(tx *sql.Tx, obj *kbObject, inputHash string, payload json.RawMessage) error {
@@ -41,7 +46,7 @@ func storeKBCompressedProjects(tx *sql.Tx, obj *kbObject, inputHash string, payl
 	return err
 }
 
-func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body string, known map[string]kbGenerationProject) ([]kbProjectCandidate, error) {
+func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body string, known *kbProjectIndex) ([]kbProjectCandidate, error) {
 	var compressed string
 	err := in.engine.db.QueryRow(`SELECT projects FROM kb_compress_projects WHERE object_id=? AND input_hash=?`,
 		obj.ID, obj.InputHash).Scan(&compressed)
@@ -55,13 +60,40 @@ func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body s
 		if err := json.Unmarshal([]byte(compressed), &candidates); err != nil {
 			return nil, err
 		}
+		meta, _ := loadKBEntityMeta(in.engine.db, obj.ID)
+		casual := kbIsCasualChat(meta.Importance, meta.Tags)
 		for _, hit := range candidates {
-			candidate := kbProjectCandidate{Name: hit.Name, Kind: hit.Kind, Evidence: hit.Update}
-			if _, matches := known[kbProjectNameKey(candidate.Name)]; matches && candidate.supportedBy(body) {
-				established = append(established, candidate)
-			} else {
-				discover = true
+			name := kbShownProjectName(hit.Name)
+			if !kbShortText(name, 100) || kbProjectNameKey(name) == "" {
+				continue
 			}
+			update := strings.TrimSpace(hit.Update)
+			if update == "" {
+				discover = true
+				continue
+			}
+			kind := hit.Kind
+			if kind != "short" && kind != "long" {
+				kind = "short"
+			}
+			candidate := kbProjectCandidate{
+				Name:         name,
+				Kind:         kind,
+				Aliases:      hit.Aliases,
+				MyRole:       kbOneLine(hit.MyRole),
+				Evidence:     update,
+				FromCompress: true,
+			}
+			if match, ok := known.find(name, hit.Aliases); ok {
+				candidate.Name = match.Title
+				candidate.MatchedID = match.ID
+				established = append(established, candidate)
+				continue
+			}
+			if casual || kbIsSinglePRorIssueFragment(name) {
+				continue
+			}
+			established = append(established, candidate)
 		}
 	}
 	if !discover {
@@ -71,9 +103,15 @@ func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body s
 	if err != nil {
 		return nil, err
 	}
+	userPrompt := body
+	if knownList, kErr := kbKnownProjects(in.engine.db, in.engine.store); kErr == nil && len(knownList) > 0 {
+		if rendered, rErr := RenderKBKnownProjectsLocalized(kbLangChinese, knownList); rErr == nil {
+			userPrompt = "已知项目：" + rendered + "\n" + body
+		}
+	}
 	var details smallModelResponseDetails
 	raw, err := in.engine.executor.CompleteJSON(ctx, kbModelRequest{
-		Lane: kbLaneProject, System: system, User: body, MaxTokens: 1500,
+		Lane: kbLaneProject, System: system, User: userPrompt, MaxTokens: 1500,
 		responsesOutput: kbProjectDiscoveryResponsesOutput, responseDetails: &details,
 	})
 	if err != nil {
@@ -91,12 +129,27 @@ func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body s
 	return append(established, (*response.Projects)...), nil
 }
 
-func (candidate kbProjectCandidate) supportedBy(body string) bool {
+func (candidate kbProjectCandidate) supportedBy(body string, matchedKnown bool) bool {
 	key := kbProjectNameKey(candidate.Name)
-	return kbShortText(candidate.Name, 100) && key != "" &&
-		(candidate.Kind == "short" || candidate.Kind == "long") &&
-		strings.Contains(body, candidate.Evidence) && strings.Contains(candidate.Evidence, candidate.Name) &&
-		kbProjectNameKey(candidate.Evidence) != key
+	if !kbShortText(candidate.Name, 100) || key == "" || (candidate.Kind != "short" && candidate.Kind != "long") {
+		return false
+	}
+	if strings.TrimSpace(candidate.Evidence) == "" {
+		return false
+	}
+	if candidate.FromCompress {
+		return true
+	}
+	// Discover candidates must still ground their evidence verbatim in the
+	// archived material so hallucinated projects are rejected. Name does not
+	// need to be an exact substring when it matches a known project.
+	if !strings.Contains(body, candidate.Evidence) {
+		return false
+	}
+	if !matchedKnown && !strings.Contains(candidate.Evidence, candidate.Name) {
+		return false
+	}
+	return kbProjectNameKey(candidate.Evidence) != key
 }
 
 func (in *kbIngest) generateProjects(ctx context.Context, obj *kbObject) (json.RawMessage, error) {
@@ -115,12 +168,22 @@ func (in *kbIngest) generateProjects(ctx context.Context, obj *kbObject) (json.R
 	seen := make(map[string]bool)
 	projects := make([]kbProjectCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
+		match, exists := known.find(candidate.Name, candidate.Aliases)
+		if exists {
+			candidate.Name = match.Title
+			candidate.MatchedID = match.ID
+		} else {
+			candidate.Name = kbShownProjectName(candidate.Name)
+		}
 		key := kbProjectNameKey(candidate.Name)
-		if seen[key] || !candidate.supportedBy(body) {
+		if exists {
+			key = "id:" + match.ID
+		}
+		if seen[key] || !candidate.supportedBy(body, exists) {
 			continue
 		}
 		seen[key] = true
-		if obj, exists := known[key]; !exists || strings.HasPrefix(obj.ID, "auto-project-") {
+		if !exists || strings.HasPrefix(match.ID, "auto-project-") {
 			summary, err := in.rewriteProject(ctx, candidate)
 			if err != nil {
 				return nil, err
@@ -141,7 +204,8 @@ func (in *kbIngest) rewriteProject(ctx context.Context, candidate kbProjectCandi
 		return "", err
 	}
 	user, err := RenderKBProjectInput(KBProjectInput{
-		Language: kbLangChinese, Name: candidate.Name, Kind: candidate.Kind, Log: []string{candidate.Evidence},
+		Language: kbLangChinese, Name: candidate.Name, Kind: candidate.Kind,
+		Aliases: candidate.Aliases, Log: []string{candidate.Evidence},
 	})
 	if err != nil {
 		return "", err
@@ -171,39 +235,159 @@ func (in *kbIngest) rewriteProject(ctx context.Context, candidate kbProjectCandi
 }
 
 func kbProjectNameKey(name string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			return unicode.ToLower(r)
-		}
-		return -1
-	}, name)
+	return kbNormName(name)
 }
 
 type kbGenerationProject struct {
-	ID    string
-	Title string
+	ID      string
+	Title   string
+	Aliases []string
 }
 
-func kbGenerationProjects(q kbQuerier) (map[string]kbGenerationProject, error) {
-	rows, err := q.Query(`SELECT object_id,title FROM kb_objects
-		WHERE kind='project' AND status IN ('active','fading') AND sensitive=0
-		ORDER BY object_id LIKE 'auto-project-%', updated_at DESC, object_id`)
+type kbProjectIndex struct {
+	byID    map[string]kbGenerationProject
+	byName  map[string]kbGenerationProject
+	byAlias map[string]kbGenerationProject
+	merged  map[string]string // normalized name/alias of merged project -> live primary ID
+}
+
+func (idx *kbProjectIndex) find(name string, aliases []string) (kbGenerationProject, bool) {
+	if idx == nil {
+		return kbGenerationProject{}, false
+	}
+	if p, ok := idx.findOne(name); ok {
+		return p, true
+	}
+	for _, base := range kbDisplayBases(name) {
+		if kbTooGenericAlias(kbNormName(base)) {
+			break
+		}
+		if p, ok := idx.findOne(base); ok {
+			return p, true
+		}
+	}
+	for _, a := range aliases {
+		if p, ok := idx.findOne(a); ok {
+			return p, true
+		}
+	}
+	return kbGenerationProject{}, false
+}
+
+func (idx *kbProjectIndex) findOne(name string) (kbGenerationProject, bool) {
+	key := kbProjectNameKey(name)
+	if key == "" {
+		return kbGenerationProject{}, false
+	}
+	if p, ok := idx.byName[key]; ok {
+		return p, true
+	}
+	if p, ok := idx.byAlias[key]; ok {
+		return p, true
+	}
+	if primaryID, ok := idx.merged[key]; ok {
+		if p, ok := idx.byID[primaryID]; ok {
+			return p, true
+		}
+	}
+	return kbGenerationProject{}, false
+}
+
+func (idx *kbProjectIndex) takenNames(skipID string) map[string]bool {
+	taken := map[string]bool{}
+	if idx == nil {
+		return taken
+	}
+	for id, p := range idx.byID {
+		if id == skipID {
+			continue
+		}
+		if n := kbNormName(p.Title); n != "" {
+			taken[n] = true
+		}
+		for _, a := range p.Aliases {
+			if n := kbNormName(a); n != "" {
+				taken[n] = true
+			}
+		}
+	}
+	return taken
+}
+
+func kbGenerationProjects(q kbQuerier) (*kbProjectIndex, error) {
+	idx := &kbProjectIndex{
+		byID:    make(map[string]kbGenerationProject),
+		byName:  make(map[string]kbGenerationProject),
+		byAlias: make(map[string]kbGenerationProject),
+		merged:  make(map[string]string),
+	}
+	rows, err := q.Query(`SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]')
+		FROM kb_objects o
+		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
+		WHERE o.kind='project' AND o.status IN ('active','fading') AND o.sensitive=0
+		ORDER BY o.object_id LIKE 'auto-project-%', o.updated_at DESC, o.object_id`)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	known := make(map[string]kbGenerationProject)
 	for rows.Next() {
 		var obj kbGenerationProject
-		if err := rows.Scan(&obj.ID, &obj.Title); err != nil {
+		var aliasesJSON string
+		if err := rows.Scan(&obj.ID, &obj.Title, &aliasesJSON); err != nil {
+			rows.Close()
 			return nil, err
 		}
+		_ = json.Unmarshal([]byte(aliasesJSON), &obj.Aliases)
+		idx.byID[obj.ID] = obj
 		key := kbProjectNameKey(obj.Title)
-		if _, exists := known[key]; !exists {
-			known[key] = obj
+		if key != "" {
+			if _, exists := idx.byName[key]; !exists {
+				idx.byName[key] = obj
+			}
+		}
+		for _, alias := range obj.Aliases {
+			akey := kbProjectNameKey(alias)
+			if akey != "" {
+				if _, exists := idx.byAlias[akey]; !exists {
+					idx.byAlias[akey] = obj
+				}
+			}
 		}
 	}
-	return known, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Map live merged project names back to their surviving primary so
+	// subsequent mentions fold into the primary instead of recreating duplicates.
+	mergeRows, err := q.Query(`SELECT m.primary_id, o.title, COALESCE(em.aliases_json,'[]')
+		FROM kb_merges m
+		JOIN kb_objects o ON o.object_id=m.merged_id
+		LEFT JOIN kb_entity_meta em ON em.object_id=m.merged_id
+		WHERE m.split=0 AND o.kind='project'`)
+	if err != nil {
+		return nil, err
+	}
+	defer mergeRows.Close()
+	for mergeRows.Next() {
+		var primaryID, mergedTitle, aliasesJSON string
+		if err := mergeRows.Scan(&primaryID, &mergedTitle, &aliasesJSON); err != nil {
+			return nil, err
+		}
+		if _, live := idx.byID[primaryID]; !live {
+			continue
+		}
+		if key := kbProjectNameKey(mergedTitle); key != "" {
+			idx.merged[key] = primaryID
+		}
+		var aliases []string
+		_ = json.Unmarshal([]byte(aliasesJSON), &aliases)
+		for _, a := range aliases {
+			if key := kbProjectNameKey(a); key != "" {
+				idx.merged[key] = primaryID
+			}
+		}
+	}
+	return idx, mergeRows.Err()
 }
 
 func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
@@ -215,24 +399,64 @@ func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObj
 	if err != nil {
 		return err
 	}
+	var keptIDs []string
+	now := in.engine.clock().Unix()
 	for _, candidate := range projects {
-		match, exists := known[kbProjectNameKey(candidate.Name)]
+		var match kbGenerationProject
+		var exists bool
+		if candidate.MatchedID != "" {
+			match, exists = known.byID[candidate.MatchedID]
+		}
+		if !exists {
+			match, exists = known.find(candidate.Name, candidate.Aliases)
+		}
 		if exists && !strings.HasPrefix(match.ID, "auto-project-") {
 			if err := kbInsertGeneratedLink(ctx, tx, match.ID, source.ID, candidate.Evidence); err != nil {
 				return err
 			}
+			keptIDs = append(keptIDs, match.ID)
 			continue
 		}
 		if candidate.Summary == "" {
 			return errors.New("project changed before generation commit")
 		}
-		title := candidate.Name
+		title := kbShownProjectName(candidate.Name)
+		existingID := ""
 		if exists {
 			title = match.Title
+			existingID = match.ID
 		}
-		if err := in.storeGenerated(ctx, tx, source, kbKindProject, title, candidate.Summary, candidate.Evidence, nil); err != nil {
+		nodeID, err := in.storeGeneratedWithID(ctx, tx, source, kbKindProject, existingID, title, candidate.Summary, candidate.Evidence, nil)
+		if err != nil {
 			return err
 		}
+		if nodeID != "" {
+			keptIDs = append(keptIDs, nodeID)
+			meta, err := loadKBEntityMeta(tx, nodeID)
+			if err != nil {
+				return err
+			}
+			if !meta.isLocked("aliases") {
+				incoming := candidate.Aliases
+				if candidate.Name != "" && kbNormName(candidate.Name) != kbNormName(title) {
+					incoming = append([]string{candidate.Name}, incoming...)
+				}
+				meta.Aliases = kbAddProjectAliases(meta.Aliases, incoming, title, known.takenNames(nodeID))
+			}
+			if !meta.isLocked("my_role") && candidate.MyRole != "" {
+				meta.MyRole = kbOneLine(candidate.MyRole)
+			}
+			if candidate.Kind == "long" || (candidate.Kind == "short" && meta.ProjectKind == "") {
+				meta.ProjectKind = candidate.Kind
+			}
+			if meta.ProjectStatus == "" {
+				meta.ProjectStatus = "active"
+			}
+			meta.UpdatedAt = now
+			if err := saveKBEntityMetaTx(tx, meta); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	return kbReplaceLaneContributionsTx(ctx, tx, source.ID, source.InputHash, kbKindProject, keptIDs)
 }

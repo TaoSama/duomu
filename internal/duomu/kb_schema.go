@@ -127,9 +127,35 @@ CREATE TABLE IF NOT EXISTS kb_note_owners (object_id TEXT PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS kb_delete_note_owner AFTER DELETE ON kb_objects BEGIN
   DELETE FROM kb_note_owners WHERE object_id=OLD.object_id;
 END;
+CREATE TABLE IF NOT EXISTS kb_entity_meta (
+  object_id TEXT PRIMARY KEY,
+  aliases_json TEXT NOT NULL DEFAULT '[]',
+  one_line TEXT NOT NULL DEFAULT '',
+  goal TEXT NOT NULL DEFAULT '',
+  my_role TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  project_kind TEXT NOT NULL DEFAULT '',
+  project_status TEXT NOT NULL DEFAULT '',
+  importance TEXT NOT NULL DEFAULT '',
+  relevance INTEGER NOT NULL DEFAULT 0,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  keywords_json TEXT NOT NULL DEFAULT '[]',
+  locked_fields_json TEXT NOT NULL DEFAULT '[]',
+  dirty INTEGER NOT NULL DEFAULT 0,
+  covered_ts INTEGER NOT NULL DEFAULT 0,
+  covered_event_id TEXT NOT NULL DEFAULT '',
+  compressed_at INTEGER NOT NULL DEFAULT 0,
+  next_point_seq INTEGER NOT NULL DEFAULT 1,
+  distill_mark TEXT NOT NULL DEFAULT '',
+  distill_at INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS kb_delete_entity_meta AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_entity_meta WHERE object_id=OLD.object_id;
+END;
 `
 
-const kbSchemaVersion = 5
+const kbSchemaVersion = 6
 
 const kbDropResponseDiagnosticTriggers = `
 DROP TRIGGER IF EXISTS kb_delete_response_diagnostics;

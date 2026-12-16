@@ -23,6 +23,9 @@ func kbJobObject(t *testing.T, sp *Super) *kbObject {
 	if err != nil || len(objs) != 1 {
 		t.Fatalf("setup object: %d err=%v", len(objs), err)
 	}
+	if err := sp.kb.ingest.enqueueJob(kbLaneCompress, objs[0].ID, objs[0].InputHash); err != nil {
+		t.Fatal(err)
+	}
 	return &objs[0]
 }
 
@@ -56,7 +59,7 @@ func TestKBJobFakeExecutorUpdatesObjectAndWritesSummary(t *testing.T) {
 	if err := sp.kb.ingest.runDueJobs(context.Background(), 10); err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.calls) != 1 || fake.calls[0].Lane != kbLaneCompress || fake.calls[0].MaxTokens != 800 {
+	if len(fake.calls) != 1 || fake.calls[0].Lane != kbLaneCompress || fake.calls[0].MaxTokens != kbCompressMaxTokens {
 		t.Fatalf("expected one bounded compress call, got %+v", fake.calls)
 	}
 	var status string

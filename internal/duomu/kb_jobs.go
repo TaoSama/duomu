@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -267,16 +268,25 @@ func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (j
 	return in.engine.executor.CompleteJSON(ctx, kbModelRequest{Lane: lane, System: system, User: user, MaxTokens: maxTokens})
 }
 
-// kbPromptKind maps an archive object kind to the compress prompt's kind set.
-func kbPromptKind(kind string) string {
-	switch kind {
-	case kbKindChat:
-		return "dm"
-	case kbKindDoc:
+// kbPromptKind maps an archive object kind and stored chat metadata to the
+// compress prompt's kind set (dm | group | bot | pr | issue).
+func (in *kbIngest) promptKindFor(obj *kbObject) string {
+	if obj.Kind == kbKindDoc {
 		return "pr"
-	default:
-		return kind
 	}
+	if obj.Kind != kbKindChat {
+		return obj.Kind
+	}
+	events, err := storedKBEventsForObject(in.engine.db, obj.ID)
+	if err == nil {
+		for i := len(events) - 1; i >= 0; i-- {
+			switch events[i].ChatKind {
+			case "group", "bot", "dm":
+				return events[i].ChatKind
+			}
+		}
+	}
+	return "dm"
 }
 
 // renderLane builds the bounded prompt pair through the stage-0 templates.
@@ -294,13 +304,35 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 		if err != nil {
 			return "", "", 0, err
 		}
+		var prevSummary string
+		if b, readErr := in.engine.store.readText(summaryPathFor(obj)); readErr == nil {
+			prevSummary = strings.TrimSpace(string(b))
+		} else if !errors.Is(readErr, os.ErrNotExist) {
+			return "", "", 0, readErr
+		}
+		knownProjects, err := kbKnownProjects(in.engine.db, in.engine.store)
+		if err != nil {
+			return "", "", 0, err
+		}
+		tags, err := kbTopTags(in.engine.db, kbTopTagsLimit)
+		if err != nil {
+			return "", "", 0, err
+		}
+		var pinned string
+		if note, noteErr := in.engine.store.readNote(obj.ID); noteErr == nil {
+			pinned = strings.TrimSpace(note)
+		}
 		user, err = RenderKBCompressInput(KBCompressInput{
 			Language: language,
 			Name:     obj.Title,
-			Kind:     kbPromptKind(obj.Kind),
+			Kind:     in.promptKindFor(obj),
+			Projects: knownProjects,
+			Tags:     tags,
+			Summary:  prevSummary,
+			Pinned:   pinned,
 			News:     news,
 		})
-		return system, user, 800, err
+		return system, user, kbCompressMaxTokens, err
 	default:
 		return "", "", 0, errors.New("unknown kb lane " + lane)
 	}
@@ -324,12 +356,13 @@ func (in *kbIngest) objectBody(obj *kbObject) (string, error) {
 // kbCompressResult matches the three-language compress prompt contract:
 // importance is a P0–P3 label and relevance is a 0–100 integer.
 type kbCompressResult struct {
-	Summary    string          `json:"summary"`
-	OneLine    string          `json:"one_line"`
-	Importance string          `json:"importance"`
-	Relevance  int             `json:"relevance"`
-	Tags       []string        `json:"tags"`
-	Projects   json.RawMessage `json:"projects"`
+	Summary    string               `json:"summary"`
+	OneLine    string               `json:"one_line"`
+	Importance string               `json:"importance"`
+	Relevance  int                  `json:"relevance"`
+	Tags       []string             `json:"tags"`
+	Projects   json.RawMessage      `json:"projects"`
+	People     []kbCompressedPerson `json:"people"`
 }
 
 var kbAllowedImportance = []string{"P0", "P1", "P2", "P3"}
@@ -364,9 +397,10 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 		return err
 	}
 	defer tx.Rollback()
+	now := in.engine.clock().Unix()
 	res, err := tx.Exec(`UPDATE kb_objects SET output_hash=?, revision=revision+1, updated_at=?
 		WHERE object_id=? AND input_hash=? AND status<>? AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`,
-		kbHash(string(raw)), time.Now().Unix(), obj.ID, j.InputHash, kbObjectTrashed)
+		kbHash(string(raw)), now, obj.ID, j.InputHash, kbObjectTrashed)
 	if err != nil {
 		return err
 	}
@@ -375,7 +409,32 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	} else if n == 0 {
 		return errors.New("object changed before lane commit")
 	}
+	meta, err := loadKBEntityMeta(tx, obj.ID)
+	if err != nil {
+		return err
+	}
+	if !meta.isLocked("one_line") && strings.TrimSpace(result.OneLine) != "" {
+		meta.OneLine = kbOneLine(result.OneLine)
+	}
+	if !meta.isLocked("importance") {
+		meta.Importance = result.Importance
+	}
+	if !meta.isLocked("relevance") {
+		meta.Relevance = result.Relevance
+	}
+	if !meta.isLocked("tags") && len(result.Tags) > 0 {
+		meta.Tags = kbAddUnique(nil, result.Tags...)
+	}
+	meta.CompressedAt = now
+	meta.UpdatedAt = now
+	if err := saveKBEntityMetaTx(tx, meta); err != nil {
+		return err
+	}
 	if err := storeKBCompressedProjects(tx, obj, j.InputHash, result.Projects); err != nil {
+		return err
+	}
+	handleWrites, err := in.applyKBCompressPeopleTx(context.Background(), tx, obj, j.InputHash, result.People)
+	if err != nil {
 		return err
 	}
 	if err := completeKBClaim(tx, j); err != nil {
@@ -384,7 +443,15 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err := in.engine.store.writeText(summaryPathFor(obj), result.Summary); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, hw := range handleWrites {
+		if err := in.engine.store.recordPersonHandle(hw.personID, hw.source, hw.handleHash); err != nil {
+			log.Printf("knowledge-base: record person handle %s: %v", hw.personID, err)
+		}
+	}
+	return nil
 }
 
 // summaryPathFor keeps the generation output next to its source material

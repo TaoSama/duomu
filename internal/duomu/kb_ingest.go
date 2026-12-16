@@ -176,7 +176,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 		return kbOutcomeStored, nil
 	}
 
-	now := time.Now().Unix()
+	now := in.engine.clock().Unix()
 	kind := kbKindChat
 	if ev.IsDoc {
 		kind = kbKindDoc
@@ -243,14 +243,28 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 		return kbOutcomeRetry, err
 	}
 
-	// Production scheduling for the deterministic compression lane: the job
-	// is keyed on the frozen input hash, so unchanged content is ignored and
-	// new content queues one bounded model task. A missing executor simply
-	// leaves the job pending.
-	if err := in.enqueueJob(kbLaneCompress, objectID, obj.InputHash); err != nil {
-		log.Printf("knowledge-base: enqueue compress job: %v", err)
+	// Debounce chat compression: docs schedule immediately, while chats wait
+	// until kbCompressBatchThreshold receipts accumulate or scheduleGeneration
+	// observes kbCompressQuietWindow of silence.
+	if obj.Kind == kbKindDoc || in.pendingReceiptsSinceCompress(objectID) >= kbCompressBatchThreshold {
+		if err := in.enqueueJob(kbLaneCompress, objectID, obj.InputHash); err != nil {
+			log.Printf("knowledge-base: enqueue compress job: %v", err)
+		}
 	}
 	return kbOutcomeStored, nil
+}
+
+func (in *kbIngest) pendingReceiptsSinceCompress(objectID string) int {
+	var count int
+	err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_receipts r
+		WHERE r.object_id=? AND r.ts > COALESCE((
+			SELECT MAX(j.updated_at) FROM kb_jobs j
+			WHERE j.object_id=? AND j.lane='compress' AND j.status='done'), 0)`,
+		objectID, objectID).Scan(&count)
+	if err != nil {
+		return 0
+	}
+	return count
 }
 
 // kbQuerier is the read side shared by *sql.DB and *sql.Tx.

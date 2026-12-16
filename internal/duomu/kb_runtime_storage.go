@@ -31,6 +31,7 @@ var kbLegacyDataTables = []string{
 	"kb_compress_projects",
 	"kb_generated",
 	"kb_note_owners",
+	"kb_entity_meta",
 }
 
 func kbSQLiteDSN(path, mode string) (string, error) {

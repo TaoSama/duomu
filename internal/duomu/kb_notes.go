@@ -87,6 +87,7 @@ CREATE TRIGGER kb_delete_contribution AFTER DELETE ON kb_generated BEGIN
   DELETE FROM kb_objects WHERE object_id=OLD.node_id AND private=1 AND pinned=0
     AND parent_id='' AND deleted_at=0
     AND NOT EXISTS (SELECT 1 FROM kb_note_owners WHERE object_id=OLD.node_id)
+    AND NOT EXISTS (SELECT 1 FROM kb_merges WHERE (primary_id=OLD.node_id OR merged_id=OLD.node_id) AND split=0)
     AND NOT EXISTS (SELECT 1 FROM kb_generated WHERE node_id=OLD.node_id);
 END;`); err != nil {
 		return err

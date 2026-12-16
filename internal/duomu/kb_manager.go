@@ -267,7 +267,13 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 	if host := e.modelHost(); e.executor == nil && host != nil {
 		e.executor = &kbSmallModelExecutor{host: host, settingsFn: e.currentSettings}
 	}
-	return e.store.ensureRoot("", 0)
+	if err := e.store.ensureRoot("", 0); err != nil {
+		return err
+	}
+	if err := e.pruneStaleOnce(); err != nil {
+		log.Printf("knowledge-base: stale node cleanup: %v", err)
+	}
+	return nil
 }
 
 func (e *kbEngine) failGeneration(gen uint64, err error) {

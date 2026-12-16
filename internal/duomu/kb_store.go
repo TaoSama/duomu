@@ -183,6 +183,9 @@ func objectProductRelPaths(obj *kbObject) []string {
 	} else {
 		add(obj.Path)
 		add(summaryPathFor(obj))
+		if obj.Kind == kbKindPerson {
+			add(kbPersonHandlesPath(obj.ID))
+		}
 	}
 	// Every kind can receive an agent note, so every kind must enumerate its
 	// own notes for forget/purge; the path never leaks outside the KB root.

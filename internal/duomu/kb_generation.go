@@ -37,9 +37,13 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 
 // Reconcile only material already stored by the collection pipeline. The
 // current input generation and terminal rows prevent re-enqueuing completed
-// work. No connector, conversation history or import service is consulted.
+// work. Chat compress jobs are debounced until the conversation is quiet for
+// kbCompressQuietWindow or has accumulated kbCompressBatchThreshold new
+// receipts; doc objects schedule immediately. No connector, conversation
+// history or import service is consulted.
 func (in *kbIngest) scheduleGeneration() error {
-	now := time.Now().Unix()
+	now := in.engine.clock().Unix()
+	quietCutoff := now - int64(kbCompressQuietWindow.Seconds())
 	_, err := in.engine.db.Exec(`INSERT OR IGNORE INTO kb_jobs
 		(job_id,lane,object_id,dedupe_key,status,input_hash,created_at,updated_at)
 		SELECT lower(hex(randomblob(16))), lanes.lane, o.object_id,
@@ -48,6 +52,11 @@ func (in *kbIngest) scheduleGeneration() error {
 		WHERE o.kind IN ('chat','doc') AND o.status IN ('active','fading') AND o.sensitive=0
 			AND (o.expire_at=0 OR o.expire_at>?) AND o.input_hash<>''
 			AND EXISTS (SELECT 1 FROM kb_receipts r WHERE r.object_id=o.object_id)
+			AND (lanes.lane<>'compress' OR o.kind='doc' OR o.last_seen_at<=? OR (
+				SELECT count(*) FROM kb_receipts r WHERE r.object_id=o.object_id
+					AND r.ts > COALESCE((SELECT MAX(j.updated_at) FROM kb_jobs j
+						WHERE j.object_id=o.object_id AND j.lane='compress' AND j.status='done'), 0)
+			) >= ?)
 			AND (lanes.lane='compress' OR EXISTS (
 				SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id AND j.input_hash=o.input_hash
 					AND j.lane='compress' AND j.status='done'))
@@ -56,7 +65,7 @@ func (in *kbIngest) scheduleGeneration() error {
 					AND c.input_hash=o.input_hash AND c.projects='[]'))
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.input_hash=o.input_hash AND j.lane=lanes.lane)
-		LIMIT 50`, now, now, now)
+		LIMIT 50`, now, now, now, quietCutoff, kbCompressBatchThreshold)
 	return err
 }
 
@@ -119,23 +128,8 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 	if err != nil {
 		return "", "", 0, err
 	}
-	rows, err := in.engine.db.Query(`SELECT DISTINCT title FROM kb_objects
-		WHERE kind='topic' AND object_id LIKE 'auto-topic-%' AND status IN ('active','fading') AND sensitive=0
-			AND EXISTS (SELECT 1 FROM kb_generated g WHERE g.node_id=kb_objects.object_id AND g.source_id=?)
-		ORDER BY updated_at DESC LIMIT 30`, obj.ID)
+	topics, err := kbKnownTopics(in.engine.db, kbTopicKnownLimit)
 	if err != nil {
-		return "", "", 0, err
-	}
-	defer rows.Close()
-	var topics []KBTopicRef
-	for rows.Next() {
-		var topic KBTopicRef
-		if err := rows.Scan(&topic.Name); err != nil {
-			return "", "", 0, err
-		}
-		topics = append(topics, topic)
-	}
-	if err := rows.Err(); err != nil {
 		return "", "", 0, err
 	}
 	user, err := RenderKBTopicDistillInput(KBDistillInput{
@@ -183,43 +177,125 @@ func parseKBTopicPoints(raw json.RawMessage) ([]kbTopicPoint, error) {
 	return *result.Points, nil
 }
 
+func kbFindTopicByNormTx(tx *sql.Tx, name string) (id, canonical string, found bool, err error) {
+	want := kbNormName(name)
+	if want == "" {
+		return "", "", false, nil
+	}
+	rows, err := tx.Query(`SELECT o.object_id, o.title, COALESCE(m.aliases_json,'[]')
+		FROM kb_objects o
+		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
+		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
+		ORDER BY o.updated_at DESC, o.object_id`)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer rows.Close()
+	var aliasID, aliasTitle string
+	for rows.Next() {
+		var oid, title, aliasesJSON string
+		if err := rows.Scan(&oid, &title, &aliasesJSON); err != nil {
+			return "", "", false, err
+		}
+		if kbNormName(title) == want {
+			return oid, title, true, nil
+		}
+		if aliasID == "" && aliasesJSON != "" && aliasesJSON != "[]" {
+			var aliases []string
+			if json.Unmarshal([]byte(aliasesJSON), &aliases) == nil {
+				for _, a := range aliases {
+					if kbNormName(a) == want {
+						aliasID, aliasTitle = oid, title
+						break
+					}
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", "", false, err
+	}
+	if aliasID != "" {
+		return aliasID, aliasTitle, true, nil
+	}
+	return "", "", false, nil
+}
+
+func kbCountLiveTopicsTx(tx *sql.Tx) (int, error) {
+	var n int
+	err := tx.QueryRow(`SELECT count(*) FROM kb_objects WHERE kind='topic' AND status IN ('active','fading') AND sensitive=0`).Scan(&n)
+	return n, err
+}
+
 func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
 	points, err := parseKBTopicPoints(raw)
 	if err != nil {
 		return err
 	}
+	// Group points by normalized topic key so casing/spacing/NFKC variants in
+	// one distill batch fold into the same topic node.
 	grouped := make(map[string][]KBPoint)
-	topics := make([]string, 0)
+	displayTitle := make(map[string]string)
+	topicKeys := make([]string, 0)
 	seen := make(map[string]bool)
 	for _, item := range points {
-		topic, point := item.Topic, item.KBPoint
-		key := kbHash(topic, strings.Join(point.Path, "/"), point.Text)
+		normTopic := kbNormName(item.Topic)
+		if normTopic == "" {
+			continue
+		}
+		point := item.KBPoint
+		key := kbHash(normTopic, strings.Join(point.Path, "/"), point.Text)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		if _, exists := grouped[topic]; !exists {
-			topics = append(topics, topic)
+		if _, exists := grouped[normTopic]; !exists {
+			topicKeys = append(topicKeys, normTopic)
+			displayTitle[normTopic] = item.Topic
 		}
-		grouped[topic] = append(grouped[topic], point)
+		grouped[normTopic] = append(grouped[normTopic], point)
 	}
-	for _, topic := range topics {
-		groups := kbTopicSummaryGroups(grouped[topic])
+	totalTopics, err := kbCountLiveTopicsTx(tx)
+	if err != nil {
+		return err
+	}
+	newCreated := 0
+	var keptIDs []string
+	for _, normTopic := range topicKeys {
+		topic := displayTitle[normTopic]
+		existingID, existingTitle, exists, err := kbFindTopicByNormTx(tx, topic)
+		if err != nil {
+			return err
+		}
+		if exists {
+			topic = existingTitle
+		} else {
+			if newCreated >= kbTopicMaxNewPerDistill || totalTopics >= kbTopicMaxTotal {
+				continue
+			}
+			newCreated++
+			totalTopics++
+		}
+		groups := kbTopicSummaryGroups(grouped[normTopic])
 		body, err := RenderKBTopicSummary(KBSummaryInput{Name: topic, Groups: groups})
 		if err != nil {
 			return err
 		}
 		// The rendering is ambiguous to read back (a text ending in a
 		// parenthesis looks like a reason), so the points are kept as well.
-		var points []KBPoint
+		var pts []KBPoint
 		for _, g := range groups {
-			points = append(points, g.Points...)
+			pts = append(pts, g.Points...)
 		}
-		if err := in.storeGenerated(ctx, tx, source, kbKindTopic, topic, body, "", points); err != nil {
+		nodeID, err := in.storeGeneratedWithID(ctx, tx, source, kbKindTopic, existingID, topic, body, "", pts)
+		if err != nil {
 			return err
 		}
+		if nodeID != "" {
+			keptIDs = append(keptIDs, nodeID)
+		}
 	}
-	return nil
+	return kbReplaceLaneContributionsTx(ctx, tx, source.ID, source.InputHash, kbKindTopic, keptIDs)
 }
 
 // kbTopicSummaryGroups groups consecutive points by path. Points without a
@@ -249,57 +325,148 @@ func kbShortText(value string, size int) bool {
 // archive keeps the source and its generated text independently removable.
 // points are a topic contribution's points, nil otherwise.
 func (in *kbIngest) storeGenerated(ctx context.Context, tx *sql.Tx, source *kbObject, kind, title, body, evidence string, points []KBPoint) error {
+	_, err := in.storeGeneratedWithID(ctx, tx, source, kind, "", title, body, evidence, points)
+	return err
+}
+
+func (in *kbIngest) storeGeneratedWithID(ctx context.Context, tx *sql.Tx, source *kbObject, kind, existingID, title, body, evidence string, points []KBPoint) (string, error) {
 	stored := ""
 	if points != nil {
 		raw, err := json.Marshal(points)
 		if err != nil {
-			return err
+			return "", err
 		}
 		stored = string(raw)
 	}
-	key := strings.ToLower(strings.Join(strings.Fields(title), " "))
-	if kind == kbKindProject {
-		key = kbProjectNameKey(title)
+	id := existingID
+	if id == "" {
+		key := kbNormName(title)
+		if key == "" {
+			key = strings.ToLower(strings.Join(strings.Fields(title), " "))
+		}
+		id = "auto-" + kind + "-" + kbHash(key)
 	}
-	id := "auto-" + kind + "-" + kbHash(key)
 	path, err := kbDerivedObjectPath(kind, id)
 	if err != nil {
-		return err
+		return "", err
 	}
 	now := time.Now().Unix()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO kb_objects
 		(object_id, kind, path, title, private, last_seen_at, updated_at)
 		VALUES(?,?,?,?,1,?,?) ON CONFLICT(object_id) DO NOTHING`,
 		id, kind, path, title, now, now); err != nil {
-		return err
+		return "", err
 	}
 	var eligible bool
 	if err := tx.QueryRow(`SELECT status<>'trashed' AND private=1 AND sensitive=0
 		FROM kb_objects WHERE object_id=?`, id).Scan(&eligible); err != nil || !eligible {
-		return err
+		return "", err
 	}
 	if err := kbInsertGeneratedLink(ctx, tx, id, source.ID, evidence); err != nil {
-		return err
+		return "", err
 	}
 	var state string
 	if err := tx.QueryRow(`SELECT state FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`,
 		id, source.ID, kbDerivedLinkRelation).Scan(&state); err != nil || state != kbLinkActive {
-		return err
+		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET last_seen_at=?,updated_at=? WHERE object_id=?`, now, now, id); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO kb_generated(node_id, source_id, input_hash, body, points)
 		VALUES(?,?,?,?,?) ON CONFLICT(node_id, source_id) DO UPDATE SET
 		input_hash=excluded.input_hash,body=excluded.body,points=excluded.points`,
 		id, source.ID, source.InputHash, body, stored); err != nil {
-		return err
+		return "", err
 	}
 	doc := searchDoc{
 		DocID: "kb:generated:" + source.ID + ":" + id, Kind: searchKindKB, Title: title, Body: body, TS: now,
 		RouteJSON: kbRouteJSON(&kbObject{ID: id, Kind: kind}, kbEvent{}),
 	}.withHash()
-	return upsertSearchDoc(tx, doc)
+	if err := upsertSearchDoc(tx, doc); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// kbReplaceLaneContributionsTx replaces older-generation contributions from
+// sourceID for a single derived kind (project/topic/person). Existing triggers
+// clean up orphaned private auto-nodes while preserving pinned nodes, manual
+// notes (kb_note_owners), tree children, excluded links, user links and merges.
+func kbReplaceLaneContributionsTx(ctx context.Context, tx *sql.Tx, sourceID, currentInputHash, kind string, keptIDs []string) error {
+	kept := make(map[string]bool, len(keptIDs))
+	for _, id := range keptIDs {
+		if id != "" {
+			kept[id] = true
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT g.node_id FROM kb_generated g
+		JOIN kb_objects o ON o.object_id=g.node_id
+		WHERE g.source_id=? AND o.kind=? AND g.input_hash<>?`,
+		sourceID, kind, currentInputHash)
+	if err != nil {
+		return err
+	}
+	var staleNodes []string
+	for rows.Next() {
+		var nodeID string
+		if err := rows.Scan(&nodeID); err != nil {
+			rows.Close()
+			return err
+		}
+		if !kept[nodeID] {
+			staleNodes = append(staleNodes, nodeID)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, nodeID := range staleNodes {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_generated WHERE node_id=? AND source_id=? AND input_hash<>?`,
+			nodeID, sourceID, currentInputHash); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_links
+			WHERE from_id=? AND to_id=? AND relation=? AND holder=? AND state=?`,
+			nodeID, sourceID, kbDerivedLinkRelation, kbWriterPipeline, kbLinkActive); err != nil {
+			return err
+		}
+	}
+	// Also drop stale pipeline-active derived_from links for this kind that were
+	// linked without a kb_generated row (e.g. manual projects) and are no longer
+	// in the current generation's result. Excluded and user links stay intact.
+	linkRows, err := tx.QueryContext(ctx, `SELECT l.from_id FROM kb_links l
+		JOIN kb_objects o ON o.object_id=l.from_id
+		WHERE l.to_id=? AND l.relation=? AND l.holder=? AND l.state=? AND o.kind=?
+			AND NOT EXISTS (SELECT 1 FROM kb_generated g WHERE g.node_id=l.from_id AND g.source_id=l.to_id AND g.input_hash=?)`,
+		sourceID, kbDerivedLinkRelation, kbWriterPipeline, kbLinkActive, kind, currentInputHash)
+	if err != nil {
+		return err
+	}
+	var staleLinks []string
+	for linkRows.Next() {
+		var fromID string
+		if err := linkRows.Scan(&fromID); err != nil {
+			linkRows.Close()
+			return err
+		}
+		if !kept[fromID] {
+			staleLinks = append(staleLinks, fromID)
+		}
+	}
+	linkRows.Close()
+	if err := linkRows.Err(); err != nil {
+		return err
+	}
+	for _, fromID := range staleLinks {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kb_links
+			WHERE from_id=? AND to_id=? AND relation=? AND holder=? AND state=?`,
+			fromID, sourceID, kbDerivedLinkRelation, kbWriterPipeline, kbLinkActive); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject, raw json.RawMessage) error {

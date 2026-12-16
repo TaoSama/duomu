@@ -63,10 +63,13 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	if err := in.drainDue(ctx, 10); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an upgrade with some old archives lacking queued work.
+	// Simulate an upgrade with some old archives lacking queued work whose
+	// quiet window has elapsed so scheduleGeneration picks them up.
 	if _, err := sp.db.Exec(`DELETE FROM kb_jobs`); err != nil {
 		t.Fatal(err)
 	}
+	future := time.Now().Add(kbCompressQuietWindow + time.Minute)
+	sp.kb.clock = func() time.Time { return future }
 	sawFailure := false
 	modelCalls := 0
 	sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
