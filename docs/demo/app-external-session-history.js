@@ -68,20 +68,26 @@ duomuApp.register(function* (shared) {
     if (item.session && owned.has(item.session)) return true;
     return isDuomuExternalTitle(item.title);
   }
+  let extLoadSeq = 0, extAppliedSeq = 0;
   async function loadExternal() {
     if (document.hidden && ext.length) return;
     const version = sessionListsVersion;
+    const seq = ++extLoadSeq;
+    const isFresh = () => seq > extAppliedSeq && version === sessionListsVersion;
     let result;
     try { result = await (0, shared.api)("/api/external"); } catch {
-      if (version !== sessionListsVersion) return;
+      if (!isFresh()) return;
+      extAppliedSeq = seq;
       localExtReady = false;
       for (const key of shared.missingSince.keys()) if (!(0, shared.draftMissingFromLists)(key)) shared.missingSince.delete(key);
       return;
     }
+    if (!isFresh()) return;
     const owned = duomuExternalSessionSet();
-    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"))
+    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext", seq, isFresh))
       .filter((e) => !isDuomuExternal(e, owned));
-    if (version !== sessionListsVersion) return;
+    if (!isFresh()) return;
+    extAppliedSeq = seq;
     if (typeof shared.notifyExternalCompletions === "function") (0, shared.notifyExternalCompletions)(ext, rows);
     ext = rows;
     localExtReady = true;
@@ -92,22 +98,34 @@ duomuApp.register(function* (shared) {
 
   // The same list from every other hub, ids tagged; a hub that doesn't
   // answer keeps what it showed last until it is marked offline.
-  async function fromHubs(path, field) {
+  async function fromHubs(path, field, seq, isFresh) {
+    const seqKey = field + "Seq";
+    const canWrite = (r) => !isFresh || (isFresh() && seq > (r[seqKey] || 0));
+    const markWritten = (r) => { if (isFresh) r[seqKey] = seq; };
     return Promise.all(shared.hubs.map(async (h) => {
       const r = shared.remote.get(h.key);
       if (!r) return [];
       if (!r.online) {
-        r[field + "Ready"] = false;
-        return (r[field] = []);
+        if (canWrite(r)) {
+          markWritten(r);
+          r[field + "Ready"] = false;
+          r[field] = [];
+        }
+        return [];
       }
       try {
         const d = await (0, shared.api)(path, { hub: h });
+        if (!canWrite(r)) return r[field] || [];
+        markWritten(r);
         r[field + "Ready"] = true;
         r[field] = (d.sessions || []).map((e) => ({
           ...(0, shared.tagIds)(e, h.key), id: (0, shared.tagged)(e.id, h.key), machine: (0, shared.tagged)(e.machine, h.key), hub: h.key,
         }));
       } catch {
-        r[field + "Ready"] = false;
+        if (canWrite(r)) {
+          markWritten(r);
+          r[field + "Ready"] = false;
+        }
       }
       return r[field] || [];
     }));

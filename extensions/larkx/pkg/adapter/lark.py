@@ -540,21 +540,12 @@ class Feishu(FeishuConversations, FeishuSending):
                     continue
                 emitted_sig = (count, tuple(sorted(ids_seen)), bool(mine))
                 with self._mu:
-                    if push_sig[1] or push_sig[2]:
-                        self._reaction_seen[(mid, key)] = push_sig
-                        self._reaction_seen.move_to_end((mid, key))
-                        while len(self._reaction_seen) > RECENT_MOST:
-                            self._reaction_seen.popitem(last=False)
                     if self._reaction_emitted.get((mid, key)) == emitted_sig:
                         continue
-                    self._reaction_emitted[(mid, key)] = emitted_sig
-                    self._reaction_emitted.move_to_end((mid, key))
-                    while len(self._reaction_emitted) > RECENT_MOST:
-                        self._reaction_emitted.popitem(last=False)
-                resolved.append((key, count, ids_seen, mine))
+                resolved.append((key, count, ids_seen, mine, push_sig, emitted_sig))
             if not resolved:
                 return
-            all_uids = {uid for _, _, ids_seen, _ in resolved for uid in ids_seen if uid and uid != me}
+            all_uids = {uid for _, _, ids_seen, _, _, _ in resolved for uid in ids_seen if uid and uid != me}
             missing = [uid for uid in all_uids if not self.names.peek("user:" + uid)]
             if missing:
                 self.cache_chat_profiles(chat, missing)
@@ -598,10 +589,20 @@ class Feishu(FeishuConversations, FeishuSending):
             folded = self.folded(chat)
             if folded is not None:
                 event_base["folded"] = folded
-            for key, count, ids_seen, mine in resolved:
+            for key, count, ids_seen, mine, push_sig, emitted_sig in resolved:
                 reactors = [{"id": uid, "name": self.names.peek("user:" + uid) or ""} for uid in ids_seen if uid]
                 ev = {**event_base, "key": key, "count": count, "mine": mine, "reactors": reactors}
-                on_reaction(ev)
+                if on_reaction(ev) is not False and pulled is not None:
+                    with self._mu:
+                        if push_sig[1] or push_sig[2]:
+                            self._reaction_seen[(mid, key)] = push_sig
+                            self._reaction_seen.move_to_end((mid, key))
+                            while len(self._reaction_seen) > RECENT_MOST:
+                                self._reaction_seen.popitem(last=False)
+                        self._reaction_emitted[(mid, key)] = emitted_sig
+                        self._reaction_emitted.move_to_end((mid, key))
+                        while len(self._reaction_emitted) > RECENT_MOST:
+                            self._reaction_emitted.popitem(last=False)
         except Exception as e:
             log.warning("reaction push %s: %s", mid, e)
 

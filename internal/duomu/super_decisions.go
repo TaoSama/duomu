@@ -60,7 +60,8 @@ func (sp *Super) trustOwnDir(ctx context.Context, pane string) {
 func isTrustChoice(label string) bool {
 	return strings.EqualFold(label, "Yes, I trust this folder") ||
 		strings.EqualFold(label, "Yes, I trust this folder and its repository") ||
-		strings.EqualFold(label, "Trust and continue")
+		strings.EqualFold(label, "Trust and continue") ||
+		strings.EqualFold(label, "Yes, continue")
 }
 
 func (sp *Super) noteAnsweredLocked(w *Worker, quiet bool) {
@@ -234,6 +235,22 @@ func trustDialogDir(a Approval) string {
 	return ""
 }
 
+func cutCodexYouAreIn(line string) (rawPath string, ok bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	leading := len(line) - len(trimmed)
+	for _, prefix := range []string{"> You are in", "› You are in"} {
+		rest, found := strings.CutPrefix(trimmed, prefix)
+		if !found || (rest != "" && rest[0] != ' ') {
+			continue
+		}
+		if strings.TrimSpace(rest) == "" {
+			return "", true
+		}
+		return strings.Repeat(" ", leading+cells(prefix)) + rest, true
+	}
+	return "", false
+}
+
 // trustDialogDirs returns the candidate folder or repository root paths parsed
 // from a trust dialog. More than one candidate is returned only when a wrapped
 // line ends at a geometrically ambiguous boundary (full margin or before a
@@ -242,6 +259,30 @@ func trustDialogDir(a Approval) string {
 func trustDialogDirs(a Approval) []string {
 	lines := strings.Split(a.Question, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
+		if rawPath, ok := cutCodexYouAreIn(lines[i]); ok {
+			var dirLines []string
+			if rawPath != "" {
+				dirLines = append(dirLines, rawPath)
+			}
+			dirDone := false
+			for j := i + 1; j < len(lines); j++ {
+				t := strings.TrimSpace(lines[j])
+				if t == "" {
+					if len(dirLines) > 0 {
+						dirDone = true
+					}
+					continue
+				}
+				if strings.HasPrefix(t, "Do you trust the contents of this directory?") {
+					return joinWrappedDirCandidates(dirLines, lines[i:], a.width)
+				}
+				if dirDone {
+					return nil
+				}
+				dirLines = append(dirLines, lines[j])
+			}
+			return nil
+		}
 		heading := strings.TrimSpace(lines[i])
 		if heading != "Folder access" && heading != "Accessing workspace:" {
 			continue

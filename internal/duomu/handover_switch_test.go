@@ -495,3 +495,60 @@ func TestHandoverLockSharesTakeoverSessionLockAcrossEntries(t *testing.T) {
 	}
 	release2()
 }
+
+func TestHandoverSwitchCompletesLaunchWhenCallerDisconnectsMidCommit(t *testing.T) {
+	s, f := newHandoverTestEnv(t)
+	proj := handoverProj(t, s)
+	pane := f.add("w1", "ws", "old", "claude", proj)
+
+	// Canceling before mutation aborts without stopping the source or launching a target.
+	canceledCtx, cancelBefore := context.WithCancel(context.Background())
+	cancelBefore()
+	_, _, he := s.switchAgentHandover(canceledCtx, agentSwitchRequest{
+		SourceKind: "pane", SourceID: pane, TargetKind: "codex", InterruptConfirmed: true,
+	})
+	if he == nil {
+		t.Fatal("expected error when request context is already canceled before commit")
+	}
+	if f.count("pane.close") != 0 || f.count("workspace.create") != 0 {
+		t.Fatalf("canceled pre-commit request mutated state: close=%d create=%d", f.count("pane.close"), f.count("workspace.create"))
+	}
+
+	// Cancel caller ctx right as pane.close runs: the detached server commit
+	// must still launch the replacement agent and record an activity log entry.
+	reqCtx, cancelMid := context.WithCancel(context.Background())
+	defer cancelMid()
+	f.beforeClose = cancelMid
+
+	status, body, he := s.switchAgentHandover(reqCtx, agentSwitchRequest{
+		SourceKind: "pane", SourceID: pane, TargetKind: "codex", InterruptConfirmed: true,
+	})
+	if he != nil {
+		t.Fatalf("mid-commit disconnect aborted handover: %+v", he)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%v", status, body)
+	}
+	newPane, _ := body["pane_id"].(string)
+	if newPane == "" || newPane == pane {
+		t.Fatalf("expected new target pane_id, got %q (body=%v)", newPane, body)
+	}
+	if f.count("pane.close") != 1 || f.count("workspace.create") != 1 {
+		t.Fatalf("expected source closed and target launched, got close=%d create=%d", f.count("pane.close"), f.count("workspace.create"))
+	}
+
+	page, err := s.sup.queryActivityLogs(t.Context(), ActivityLogQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range page.Items {
+		if item.Kind == "handover_switch" && item.Detail["pane_id"] == newPane {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("disconnected handover outcome not recorded in activity_logs: %+v", page.Items)
+	}
+}

@@ -332,6 +332,70 @@ class FeishuReactionFlowTests(unittest.TestCase):
         self.assertEqual(len(emitted), 2)
         self.assertEqual([r["id"] for r in emitted[1]["reactors"]], ["103", "102"])
 
+    def test_failed_delivery_does_not_mark_seen_or_emitted(self):
+        f, client = self._make_feishu()
+        emitted = []
+        fail_first = {"fail": True}
+
+        def on_reaction(ev):
+            if fail_first["fail"]:
+                fail_first["fail"] = False
+                return False
+            emitted.append(ev)
+            return True
+
+        f.on_reaction = on_reaction
+        f.watch_reactions = {"THUMBSUP": 3}
+
+        payload = {
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3, "userIds": ["101"]}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
+        }
+        # First delivery fails (returns False): must NOT commit _reaction_seen or _reaction_emitted.
+        f._on_reactions(payload)
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(emitted, [])
+
+        # Retry push with the identical signature must still deliver once the hub is back.
+        f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
+        f._on_reactions(payload)
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0]["count"], 3)
+
+    def test_failed_pull_detail_does_not_commit_seen_so_retry_pulls_full_reactors(self):
+        f, client = self._make_feishu()
+        base_api = client.api.side_effect
+        pull_state = {"fail": True}
+
+        def flaky_api(method, params):
+            if method == "reactions.PullReactionsRequest" and pull_state["fail"]:
+                pull_state["fail"] = False
+                raise RuntimeError("transient network error")
+            return base_api(method, params)
+
+        client.api.side_effect = flaky_api
+        emitted = []
+        f.on_reaction = lambda ev: emitted.append(ev) or True
+        f.watch_reactions = {"THUMBSUP": 3}
+
+        payload = {
+            "messageReactions": [{"messageId": "7001", "reactions": [{"type": "THUMBSUP", "count": 3, "userIds": ["101"]}]}],
+            "reactionExtraInfos": {"7001": {"isCancelled": False, "type": "THUMBSUP", "reactionChatterId": "103"}},
+        }
+        # First attempt fails PullReactionsRequest: emits fallback without locking _reaction_seen.
+        f._on_reactions(payload)
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual([r["id"] for r in emitted[0]["reactors"]], ["101"])
+
+        # Same push arriving again must retry PullReactionsRequest and emit full reactors.
+        f._reaction_event_pool = ThreadPoolExecutor(max_workers=2)
+        f._on_reactions(payload)
+        f._reaction_event_pool.shutdown(wait=True)
+        self.assertEqual(len(emitted), 2)
+        self.assertEqual([r["id"] for r in emitted[1]["reactors"]], ["101", "102", "103"])
+
 
 if __name__ == "__main__":
     unittest.main()

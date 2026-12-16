@@ -38,8 +38,8 @@ log = logging.getLogger("larkx")
 class Extension(PendingMessages):
     contribution = ID
 
-    def __init__(self):
-        self.peer = peer.Peer(self.handle)
+    def __init__(self, wr=None):
+        self.peer = peer.Peer(self.handle, wr=wr)
         self.mu = threading.Lock()
         self.write_mu = threading.Lock()
         self.version = ""
@@ -556,9 +556,20 @@ class Extension(PendingMessages):
         self.peer.notify("connector.changed", {"contribution": ID, "scope": "outbox"})
 
 
+def _isolate_protocol_stdout():
+    proto_fd = os.dup(1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return os.fdopen(proto_fd, "wb")
+
+
 def main():
+    proto_out = _isolate_protocol_stdout()
     logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(levelname)s %(message)s")
-    Extension().peer.serve()
+    try:
+        Extension(wr=proto_out).peer.serve()
+    finally:
+        proto_out.close()
 
 
 if __name__ == "__main__":

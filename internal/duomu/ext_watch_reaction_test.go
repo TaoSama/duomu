@@ -275,6 +275,85 @@ func TestExtWatchReactionNotSentReleasesItsClaim(t *testing.T) {
 	}
 }
 
+// Pre-Feishu extension error codes (not_running / not_signed_in / not_ready)
+// prove Feishu was never called and must release the shared emoji claim, while
+// an ambiguous error (timeout) keeps the claim to avoid duplicate reactions.
+func TestExtWatchReactionPreFeishuErrorCodesReleaseClaim(t *testing.T) {
+	for _, tc := range []struct {
+		code        string
+		wantRelease bool
+	}{
+		{extproto.ErrNotRunning, true},
+		{extproto.ErrNotSignedIn, true},
+		{extproto.ErrNotReady, true},
+		{extproto.ErrTimeout, false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			sp, h, _ := newExtTestHub(t)
+			m := fakeManifest(larkxID, "receive")
+			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
+			hubConn, extConn := net.Pipe()
+			t.Cleanup(func() { _ = hubConn.Close(); _ = extConn.Close() })
+
+			var mu sync.Mutex
+			failNext := true
+			succeeded := 0
+			peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+			remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if failNext {
+					failNext = false
+					return nil, extproto.Errorf(tc.code, "pre-send %s", tc.code)
+				}
+				succeeded++
+				return extproto.InboxLarkActionResult{}, nil
+			}, nil)
+			go peer.Serve(t.Context())
+			go remote.Serve(t.Context())
+
+			h.mu.Lock()
+			h.cat[larkxID] = m
+			h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
+			h.mu.Unlock()
+
+			if _, _, err := sp.addWatch(reactionRuleSpec("THUMBSUP")); err != nil {
+				t.Fatal(err)
+			}
+			msg := incomingMsg{Chat: "dm_react", ChatName: "测试用户", ChatKind: watchScopeDM,
+				ID: "7010-" + tc.code, Sender: "u_test", SenderName: "测试用户", Text: "收到", At: time.Now(), Live: true}
+			if _, _, err := h.fileIncoming(h.cat[larkxID], msg); err != nil {
+				t.Fatal(err)
+			}
+			sp.semanticWg.Wait()
+
+			second, _, err := sp.addWatch(reactionRuleSpec("THUMBSUP"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := h.fileIncoming(h.cat[larkxID], msg); err != nil {
+				t.Fatal(err)
+			}
+			sp.semanticWg.Wait()
+
+			mu.Lock()
+			got := succeeded
+			mu.Unlock()
+			if tc.wantRelease {
+				if got != 1 {
+					t.Fatalf("code=%s: succeeded=%d, want 1 (claim should have been released)", tc.code, got)
+				}
+				hits, err := sp.listWatchHits(second.ID, watchVerdictHit, "all", 10)
+				if err != nil || len(hits) != 1 || strings.Contains(hits[0].Summary, "其他规则") {
+					t.Fatalf("code=%s: second rule hits=%+v err=%v", tc.code, hits, err)
+				}
+			} else if got != 0 {
+				t.Fatalf("code=%s: succeeded=%d, want 0 (ambiguous error must keep claim)", tc.code, got)
+			}
+		})
+	}
+}
+
 func TestExtHostStripsLegacyRuleReactionSetting(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
 	newExtStore(sp.db).setKV("ext_settings", `[{"id":"larkx","enabled":true,"config":{"region":"feishu","self_mention":true,"group_topics":true,"doc_read_back":true,"show_recalled":false,"hide_muted":true,"rule_reaction":false}}]`)

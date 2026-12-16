@@ -147,8 +147,21 @@ func (c *kbCorrect) moveToTrash(objectID string) error {
 	return (&kbObjectStore{db: c.db}).softDelete(objectID, time.Now().Unix())
 }
 
+var errKBMergedRestore = errors.New("该档案已合并到其他档案，请通过撤销合并恢复")
+
 func (c *kbCorrect) restore(objectID string) error {
-	res, err := c.db.Exec(`UPDATE kb_objects SET status=?, deleted_at=0, updated_at=? WHERE object_id=?`,
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var merged int
+	if err := tx.QueryRow(`SELECT 1 FROM kb_merges WHERE merged_id=? AND split=0 LIMIT 1`, objectID).Scan(&merged); err == nil {
+		return errKBMergedRestore
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	res, err := tx.Exec(`UPDATE kb_objects SET status=?, deleted_at=0, updated_at=? WHERE object_id=?`,
 		kbObjectActive, time.Now().Unix(), objectID)
 	if err != nil {
 		return err
@@ -156,13 +169,17 @@ func (c *kbCorrect) restore(objectID string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return sql.ErrNoRows
 	}
-	return nil
+	return tx.Commit()
 }
 
-// trash lists soft-deleted objects.
+// trash lists soft-deleted objects, excluding live merged shells (which can
+// only be restored by unmerging).
 func (c *kbCorrect) trash() ([]kbObject, error) {
 	rows, err := c.db.Query(`SELECT `+kbObjectColumns+`
-		FROM kb_objects WHERE status=? ORDER BY deleted_at DESC LIMIT 100`, kbObjectTrashed)
+		FROM kb_objects
+		WHERE status=?
+		  AND NOT EXISTS (SELECT 1 FROM kb_merges m WHERE m.merged_id=kb_objects.object_id AND m.split=0)
+		ORDER BY deleted_at DESC LIMIT 100`, kbObjectTrashed)
 	if err != nil {
 		return nil, err
 	}

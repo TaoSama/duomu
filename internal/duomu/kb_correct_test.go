@@ -2,6 +2,13 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -191,5 +198,121 @@ func TestKBMergeAndUnmergeLedger(t *testing.T) {
 	sp.db.QueryRow(`SELECT count(*) FROM kb_links WHERE from_id='fold'`).Scan(&backLinks)
 	if backReceipts != 1 || backProv != 1 || backLinks != 1 {
 		t.Fatalf("associations not reversed: receipts=%d provenance=%d links=%d", backReceipts, backProv, backLinks)
+	}
+}
+
+func TestKBRestoreRejectsLiveMergedShellAndTrashHidesIt(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	kbSeedObject(t, sp, "keep", kbKindProject)
+	kbSeedObject(t, sp, "fold", kbKindProject)
+	kbSeedObject(t, sp, "deleted-normal", kbKindProject)
+
+	mergeID, err := sp.kb.mergeObjects("keep", "fold", kbKindProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &kbCorrect{db: sp.db}
+	if err := c.moveToTrash("deleted-normal"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Trash must list normally deleted objects, not live merged shells.
+	trashed, err := c.trash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trashed) != 1 || trashed[0].ID != "deleted-normal" {
+		t.Fatalf("trash() = %+v, want only deleted-normal", trashed)
+	}
+
+	// Restoring a live merged shell must fail transactionally and leave it trashed.
+	if err := c.restore("fold"); !errors.Is(err, errKBMergedRestore) {
+		t.Fatalf("restore(merged shell) = %v, want errKBMergedRestore", err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/kb/trash/restore", strings.NewReader(`{"object_id":"fold"}`))
+	sp.s.kbTrashRestore(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST /api/kb/trash/restore merged shell status = %d, want 409 (%s)", rec.Code, rec.Body.String())
+	}
+	stillFolded, err := (&kbObjectStore{db: sp.db}).get("fold")
+	if err != nil || stillFolded.Status != kbObjectTrashed || stillFolded.ParentID != "keep" {
+		t.Fatalf("merged shell modified by rejected restore: %+v err=%v", stillFolded, err)
+	}
+
+	// After unmerge + moveToTrash, the object is no longer a live merged shell and can be restored.
+	if err := sp.kb.unmerge(mergeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.moveToTrash("fold"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.restore("fold"); err != nil {
+		t.Fatalf("restore after unmerge + trash failed: %v", err)
+	}
+}
+
+func TestKBAgentListExternalFiltersVisibilityBeforeLimit(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	store := &kbObjectStore{db: sp.db}
+	base := time.Now().Unix() - 1000
+
+	// Seed 2 older public derived projects.
+	for i, id := range []string{"pub-1", "pub-2"} {
+		if err := store.upsert(&kbObject{
+			ID: id, Kind: kbKindProject, Path: id + ".md", Title: "Public " + id,
+			Status: kbObjectActive, Private: false, Sensitive: false, UpdatedAt: base + int64(i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Seed 45 newer private/raw/sensitive objects that would crowd out LIMIT 40 if filtered post-LIMIT.
+	for i := 0; i < 45; i++ {
+		id := fmt.Sprintf("priv-%02d", i)
+		kind := kbKindProject
+		priv, sens := true, false
+		if i%3 == 0 {
+			kind = kbKindChat
+			priv = true
+		} else if i%3 == 1 {
+			kind = kbKindTopic
+			priv = false
+			sens = true
+		}
+		if err := store.upsert(&kbObject{
+			ID: id, Kind: kind, Path: id + ".md", Title: "Private " + id,
+			Status: kbObjectActive, Private: priv, Sensitive: sens, UpdatedAt: base + 100 + int64(i),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// External caller (via pane header not owned by Router/Collie) must see both public objects.
+	req := httptest.NewRequest(http.MethodGet, "/api/super/kb/list", nil)
+	req.Header.Set("X-Duomu-Pane", "w-external:p1")
+	rec := httptest.NewRecorder()
+	sp.s.kbAgentList(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("kbAgentList external status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Entries  []kbObject `json:"entries"`
+		External bool       `json:"external"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.External {
+		t.Fatal("expected external=true")
+	}
+	if len(resp.Entries) != 2 {
+		t.Fatalf("external kbAgentList returned %d entries (%+v), want 2 public objects", len(resp.Entries), resp.Entries)
+	}
+	gotIDs := []string{resp.Entries[0].ID, resp.Entries[1].ID}
+	slices.Sort(gotIDs)
+	if !slices.Equal(gotIDs, []string{"pub-1", "pub-2"}) {
+		t.Fatalf("external entries = %v, want [pub-1 pub-2]", gotIDs)
 	}
 }

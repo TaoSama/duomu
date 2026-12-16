@@ -3,8 +3,11 @@ package duomu
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // Unified "switch Agent" handover: from a managed herdr pane, an external
@@ -30,6 +33,13 @@ const (
 	handoverCodeNodeUpgrade       = "node_upgrade_required"
 	handoverCodeNodeBadResponse   = "node_bad_response"
 	handoverCodeWorkerSpawnFailed = "worker_spawn_failed"
+	handoverCodeRequestCanceled   = "request_canceled"
+
+	// handoverCommitTimeout bounds the stop-source -> launch-target commit
+	// phase once detached from the caller's HTTP request context so a tab
+	// close or proxy timeout cannot leave the source stopped without starting
+	// the replacement agent.
+	handoverCommitTimeout = 180 * time.Second
 )
 
 // agentSwitchRequest is POST /api/handover/switch.
@@ -218,13 +228,22 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 	}
 	prompt, _ := renderHandoverPrompt(brief)
 
+	if ctx.Err() != nil {
+		return 0, nil, handoverErr(499, handoverCodeRequestCanceled, "交接请求已取消")
+	}
+	opCtx, cancelOp := context.WithTimeout(context.WithoutCancel(ctx), handoverCommitTimeout)
+	defer cancelOp()
+
 	// Managed Collie workers go through Super stop + spawn so the thread,
 	// report and subscription loops keep working; never a standalone pane.
 	if src.worker != nil {
-		return s.switchHandoverWorker(ctx, src, req, targetMachine, targetCwd, prompt, brief)
+		status, payload, herr := s.switchHandoverWorker(opCtx, src, req, targetMachine, targetCwd, prompt, brief)
+		s.recordDisconnectedHandover(ctx, src, targetKind, targetMachine, status, payload, herr)
+		return status, payload, herr
 	}
 
-	if herr = s.stopHandoverSource(ctx, src); herr != nil {
+	if herr = s.stopHandoverSource(opCtx, src); herr != nil {
+		s.recordDisconnectedHandover(ctx, src, targetKind, targetMachine, herr.status, nil, herr)
 		return 0, nil, herr
 	}
 
@@ -240,10 +259,11 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 	var status int
 	var payload map[string]any
 	if targetMachine == "" {
-		status, payload = s.runAgentLaunch(ctx, launchReq, targetCwd, "", false)
+		status, payload = s.runAgentLaunch(opCtx, launchReq, targetCwd, "", false)
 	} else {
-		status, payload, herr = s.launchHandoverRemote(ctx, targetMachine, launchReq)
+		status, payload, herr = s.launchHandoverRemote(opCtx, targetMachine, launchReq)
 		if herr != nil {
+			s.recordDisconnectedHandover(ctx, src, targetKind, targetMachine, herr.status, nil, herr)
 			return 0, nil, herr
 		}
 	}
@@ -272,7 +292,63 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 	payload["source_id"] = sourceID
 	payload["brief"] = handoverBriefMeta(brief)
 	setHandoverContextWarning(payload, brief)
+	s.recordDisconnectedHandover(ctx, src, targetKind, targetMachine, status, payload, nil)
 	return status, payload, nil
+}
+
+// recordDisconnectedHandover persists an inspectable outcome when the caller's
+// HTTP request disconnected during the commit phase so the user can see the
+// created pane or failure in activity logs instead of an invisible transition.
+func (s *Server) recordDisconnectedHandover(reqCtx context.Context, src *agentSwitchSource, targetKind, targetMachine string, status int, payload map[string]any, herr *handoverError) {
+	if reqCtx == nil || reqCtx.Err() == nil {
+		return
+	}
+	paneID, _ := payload["pane_id"].(string)
+	detail := map[string]string{
+		"source":      src.fullID,
+		"source_kind": src.kind,
+		"target_kind": targetKind,
+	}
+	if paneID != "" {
+		detail["pane_id"] = paneID
+	}
+	var category, severity, summary string
+	if herr != nil || status >= 400 {
+		errMsg := ""
+		if herr != nil {
+			errMsg = herr.msg
+		} else if e, _ := payload["error"].(string); e != "" {
+			errMsg = e
+		} else {
+			errMsg = fmt.Sprintf("HTTP %d", status)
+		}
+		detail["error"] = errMsg
+		category, severity = "alert", "warn"
+		summary = fmt.Sprintf("连接断开后交接切换未完成（%s → %s）：%s", src.kind, targetKind, errMsg)
+		log.Printf("handover: disconnected commit failed (%s -> %s on %s): %s", src.fullID, targetKind, orStr(targetMachine, "hub"), errMsg)
+	} else {
+		category, severity = "auto", "ok"
+		if paneID != "" {
+			summary = fmt.Sprintf("连接断开后服务端已完成交接切换（%s → %s，新窗格 %s）", src.kind, targetKind, paneID)
+		} else {
+			summary = fmt.Sprintf("连接断开后服务端已完成交接切换（%s → %s）", src.kind, targetKind)
+		}
+		log.Printf("handover: disconnected commit succeeded (%s -> %s on %s, pane=%s)", src.fullID, targetKind, orStr(targetMachine, "hub"), paneID)
+	}
+	if s.sup != nil && s.sup.db != nil {
+		if err := s.sup.recordActivityLog(ActivityLogInput{
+			Category: category,
+			Kind:     "handover_switch",
+			Severity: severity,
+			Machine:  orStr(targetMachine, "hub"),
+			Session:  orStr(paneID, src.fullID),
+			Summary:  summary,
+			Detail:   detail,
+			Surfaced: "仅留痕",
+		}); err != nil {
+			log.Printf("handover: record disconnected activity log: %v", err)
+		}
+	}
 }
 
 func handoverBriefMeta(b handoverBrief) map[string]any {

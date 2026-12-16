@@ -282,6 +282,8 @@ func formatExtCrashSummary(snap *extCrashSnapshot, window time.Duration) string 
 		base = fmt.Sprintf("suspected OOM (%s)", reason)
 	case snap.ErrorCategory == "ping_timeout":
 		base = "ping timeout"
+	case snap.ErrorCategory == "stdout_error":
+		base = "stdout read error"
 	case snap.ErrorCategory == "init_timeout":
 		base = "initialize timeout"
 	case snap.ErrorCategory == "init_error":

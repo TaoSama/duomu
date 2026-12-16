@@ -154,12 +154,10 @@ func TestKBCurrentObjectIDRejectsMergeCycle(t *testing.T) {
 	if _, err := sp.kb.mergeObjects(objects[0].ID, objects[1].ID, kbKindChat); err != nil {
 		t.Fatal(err)
 	}
-	// Restoring a merged shell is an existing independent operation. A later
-	// reverse merge can therefore create a live cycle with both objects active.
-	if err := (&kbCorrect{db: sp.db}).restore(objects[1].ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sp.kb.mergeObjects(objects[1].ID, objects[0].ID, kbKindChat); err != nil {
+	// Simulate a persisted merge cycle in SQLite directly (restore now rejects
+	// live merged shells) and verify currentObjectID terminates with an error.
+	if _, err := sp.db.Exec(`INSERT INTO kb_merges(merge_id,kind,primary_id,merged_id,manifest_path,created_at,split) VALUES(?,?,?,?,?,?,0)`,
+		"m-cycle", kbKindChat, objects[1].ID, objects[0].ID, "", time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)

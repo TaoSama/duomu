@@ -1,6 +1,9 @@
 package duomu
 
-import "net/http"
+import (
+	"errors"
+	"net/http"
+)
 
 // kbCorrectRoutes expose the human-directed corrections. Writes require a
 // browser/master identity; reads stay available to any authenticated caller
@@ -81,6 +84,10 @@ func (s *Server) kbTrashRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.kbCorrect().restore(b.ObjectID); err != nil {
+		if errors.Is(err, errKBMergedRestore) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
 		fail(w, err)
 		return
 	}

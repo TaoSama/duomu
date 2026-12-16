@@ -341,6 +341,14 @@ func (sp *Super) evalReactionEvent(ev IngressEvent, react extproto.ReactionEvent
 	}
 }
 
+func reactionClaimReleaseable(err error) bool {
+	return errors.Is(err, errReactConvMissing) ||
+		errors.Is(err, errReactExtDown) ||
+		extproto.IsCode(err, extproto.ErrNotRunning) ||
+		extproto.IsCode(err, extproto.ErrNotSignedIn) ||
+		extproto.IsCode(err, extproto.ErrNotReady)
+}
+
 // sendWatchReaction adds the rule's emoji to the matched Feishu message
 // through the same connector action as the inbox reaction button, then
 // records the outcome in the hit ledger.
@@ -349,7 +357,7 @@ func (sp *Super) sendWatchReaction(r watchReaction) {
 	if err != nil {
 		log.Printf("watch %s: reaction for %s: %v", r.ruleID, r.ev.MsgKey, err)
 		sp.recordWatchReplyFailed(r.ruleID, r.ev.MsgKey, watchReactionFailurePrefix, err.Error())
-		if errors.Is(err, errReactConvMissing) || errors.Is(err, errReactExtDown) {
+		if reactionClaimReleaseable(err) && sp.db != nil {
 			if _, err := sp.db.Exec(`DELETE FROM ext_watch_hits WHERE rule_id = ? AND msg_key = ?`,
 				watchReactionClaimPrefix+r.key, r.ev.MsgKey); err != nil {
 				log.Printf("watch %s: release reaction claim for %s: %v", r.ruleID, r.ev.MsgKey, err)

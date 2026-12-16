@@ -111,7 +111,7 @@ func turnPrivatePath(path string) bool {
 		}
 		dir, name := filepath.Dir(path), strings.ToLower(filepath.Base(path))
 		switch name {
-		case ".git", ".collie", ".secrets", ".credentials.json", "_netrc", ".env":
+		case ".git", ".collie", ".duomu", ".secrets", ".credentials.json", "_netrc", ".env":
 			return true
 		case "auth.json", "sessions", "archived_sessions":
 			if filepath.Base(dir) == ".codex" {

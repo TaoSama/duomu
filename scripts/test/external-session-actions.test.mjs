@@ -417,3 +417,204 @@ test("loadExternal and completion notifications ignore Duomu-dispatched sessions
   const completed = f.shared.notifyExternalCompletions(working, idle);
   assert.deepEqual(completed.map((row) => row.id), ["x-user"]);
 });
+
+test("out-of-order loadExternal responses do not overwrite idle state or hub cache or toast twice", async () => {
+  const f = fixture();
+  const historySource = readFileSync(new URL("app-external-session-history.js", webRoot), "utf8");
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  const calls = [];
+  const remoteState = new Map([["h1", { online: true, ext: [], extReady: false }]]);
+  Object.assign(f.shared, {
+    $: () => ({ addEventListener() {} }),
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    api: (path, opts) => {
+      const d = deferred();
+      calls.push({ path, hub: opts?.hub?.key || "local", ...d });
+      return d.promise;
+    },
+    hubs: [{ key: "h1" }],
+    remote: remoteState,
+    tagIds: (e) => e,
+    tagged: (id, key) => `${id}@${key}`,
+    missingSince: new Map(),
+    draftMissingFromLists: () => false,
+    renderExt() {},
+    renderExtHead() {},
+    workbench: { refreshAgenda() {} },
+    sup: { workers: [] },
+    state: { agents: [] },
+    isLocalRouter: () => false,
+    isWorker: () => false,
+    isRouterHistory: () => false,
+  });
+  const historyCtx = vm.createContext({
+    document: { hidden: false, addEventListener() {} },
+    window: { addEventListener() {} },
+    setInterval: () => 0,
+    clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+    Map, Set, Array, Object, String, Number, Boolean, Promise,
+    duomuApp: { register(fn) {
+      const module = fn(f.shared);
+      Object.defineProperties(f.shared, Object.getOwnPropertyDescriptors(module.next().value));
+      module.next();
+    } },
+  });
+  vm.runInContext(historySource, historyCtx, { filename: "app-external-session-history.js" });
+
+  const localWorking = [{ id: "x1", kind: "claude", title: "本地任务", session: "s1", status: "working" }];
+  const localIdle = [{ id: "x1", kind: "claude", title: "本地任务", session: "s1", status: "idle" }];
+  const remoteWorking = [{ id: "r1", kind: "claude", title: "远端任务", session: "sr1", status: "working" }];
+  const remoteIdle = [{ id: "r1", kind: "claude", title: "远端任务", session: "sr1", status: "idle" }];
+
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  // Prime with both local and remote sessions working.
+  const p0 = f.shared.loadExternal();
+  calls.shift().resolve({ sessions: localWorking });
+  await flush();
+  calls.shift().resolve({ sessions: remoteWorking });
+  await p0;
+  assert.equal(f.toasts.length, 0);
+
+  // Start req1 (slow working) and req2 (fast idle) concurrently.
+  const p1 = f.shared.loadExternal();
+  const req1Local = calls.shift();
+  const p2 = f.shared.loadExternal();
+  const req2Local = calls.shift();
+
+  // req2 finishes first with idle -> toasts once for local and once for remote.
+  req2Local.resolve({ sessions: localIdle });
+  await flush();
+  const req2Remote = calls.shift();
+  req2Remote.resolve({ sessions: remoteIdle });
+  await p2;
+  assert.equal(f.toasts.length, 2);
+  assert.equal(f.shared.ext.find((e) => e.id === "x1")?.status, "idle");
+  assert.equal(remoteState.get("h1").ext[0]?.status, "idle");
+
+  // Stale req1 resolves late with working -> must NOT overwrite ext or remoteState.get("h1").ext.
+  req1Local.resolve({ sessions: localWorking });
+  await p1;
+  assert.equal(f.shared.ext.find((e) => e.id === "x1")?.status, "idle");
+  assert.equal(remoteState.get("h1").ext[0]?.status, "idle");
+
+  // Also test stale remote response inside fromHubs after req3 succeeds and req4's remote fails.
+  const p3 = f.shared.loadExternal();
+  const req3Local = calls.shift();
+  req3Local.resolve({ sessions: localIdle });
+  await flush();
+  const req3Remote = calls.shift(); // held open (stale working)
+
+  const p4 = f.shared.loadExternal();
+  const req4Local = calls.shift();
+  req4Local.resolve({ sessions: localIdle });
+  await flush();
+  const req4Remote = calls.shift();
+  req4Remote.resolve({ sessions: remoteIdle });
+  await p4;
+
+  // Stale req3Remote resolves late with working -> must NOT poison remote cache.
+  req3Remote.resolve({ sessions: remoteWorking });
+  await p3;
+  assert.equal(remoteState.get("h1").ext[0]?.status, "idle");
+
+  // Next poll fails remote (falls back to cache) -> still idle, no duplicate toast!
+  const p5 = f.shared.loadExternal();
+  const req5Local = calls.shift();
+  req5Local.resolve({ sessions: localIdle });
+  await flush();
+  const req5Remote = calls.shift();
+  req5Remote.reject(new Error("transient hub error"));
+  await p5;
+  assert.equal(f.toasts.length, 2);
+  assert.equal(f.shared.ext.find((e) => e.id === "r1@h1")?.status, "idle");
+});
+
+test("loadExternal keeps committing when responses consistently arrive after the next poll starts", async () => {
+  const f = fixture();
+  const historySource = readFileSync(new URL("app-external-session-history.js", webRoot), "utf8");
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  const calls = [];
+  const remoteState = new Map([["h1", { online: true, ext: [], extReady: false }]]);
+  Object.assign(f.shared, {
+    $: () => ({ addEventListener() {} }),
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    api: (path, opts) => {
+      const d = deferred();
+      calls.push({ path, hub: opts?.hub?.key || "local", ...d });
+      return d.promise;
+    },
+    hubs: [{ key: "h1" }],
+    remote: remoteState,
+    tagIds: (e) => e,
+    tagged: (id, key) => `${id}@${key}`,
+    missingSince: new Map(),
+    draftMissingFromLists: () => false,
+    renderExt() {},
+    renderExtHead() {},
+    workbench: { refreshAgenda() {} },
+    sup: { workers: [] },
+    state: { agents: [] },
+    isLocalRouter: () => false,
+    isWorker: () => false,
+    isRouterHistory: () => false,
+  });
+  const historyCtx = vm.createContext({
+    document: { hidden: false, addEventListener() {} },
+    window: { addEventListener() {} },
+    setInterval: () => 0,
+    clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+    Map, Set, Array, Object, String, Number, Boolean, Promise,
+    duomuApp: { register(fn) {
+      const module = fn(f.shared);
+      Object.defineProperties(f.shared, Object.getOwnPropertyDescriptors(module.next().value));
+      module.next();
+    } },
+  });
+  vm.runInContext(historySource, historyCtx, { filename: "app-external-session-history.js" });
+
+  const flush = () => new Promise((r) => setImmediate(r));
+  let inflight = null;
+
+  // Simulate 5 consecutive polls where each response arrives strictly AFTER the next poll starts.
+  for (let round = 1; round <= 5; round++) {
+    const status = round < 4 ? "working" : "idle";
+    const p = f.shared.loadExternal();
+    const localReq = calls.shift();
+    if (inflight) {
+      inflight.localReq.resolve({ sessions: [{ id: "x1", kind: "claude", title: `本地-${inflight.round}`, session: "s1", status: inflight.status }] });
+      await flush();
+      const remoteReq = calls.shift();
+      remoteReq.resolve({ sessions: [{ id: "r1", kind: "claude", title: `远端-${inflight.round}`, session: "sr1", status: inflight.status }] });
+      await inflight.p;
+      assert.equal(f.shared.ext.length, 2, `round ${inflight.round} should commit despite newer poll in flight`);
+      assert.equal(f.shared.ext.find((e) => e.id === "x1")?.title, `本地-${inflight.round}`);
+      assert.equal(remoteState.get("h1").ext[0]?.title, `远端-${inflight.round}`);
+    }
+    inflight = { round, status, p, localReq };
+  }
+
+  // Drain the final poll as well.
+  inflight.localReq.resolve({ sessions: [{ id: "x1", kind: "claude", title: "本地-5", session: "s1", status: "idle" }] });
+  await flush();
+  calls.shift().resolve({ sessions: [{ id: "r1", kind: "claude", title: "远端-5", session: "sr1", status: "idle" }] });
+  await inflight.p;
+
+  assert.equal(f.shared.ext.find((e) => e.id === "x1")?.title, "本地-5");
+  assert.equal(f.shared.ext.find((e) => e.id === "r1@h1")?.status, "idle");
+  assert.equal(f.toasts.length, 2, "completion toasts still fire once each under sustained slow polling");
+});
