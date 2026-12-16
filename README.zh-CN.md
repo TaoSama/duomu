@@ -2,7 +2,7 @@
 
 <h1 align="center">Duomu</h1>
 
-<p align="center"><b>在手机和桌面放牧多台电脑上的一群 Agent</b><br>
+<p align="center"><b>在手机和桌面控制多台电脑上的一群 Agent</b><br>
 Claude Code · Codex · Antigravity · 内置助手：Duomu</p>
 
 <p align="center">

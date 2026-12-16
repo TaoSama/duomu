@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Duomu",
   "short_name": "Duomu",
-  "description": "在手机和桌面放牧一群 Agent",
+  "description": "在手机和桌面控制一群 Agent",
   "lang": "zh-CN",
   "start_url": "/",
   "scope": "/",

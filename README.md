@@ -2,7 +2,7 @@
 
 <h1 align="center">Duomu</h1>
 
-<p align="center"><b>Herd your coding agents from your phone or desktop</b><br>
+<p align="center"><b>Control your coding agents from your phone or desktop</b><br>
 Claude Code · Codex · Antigravity · Built-in assistant: Duomu</p>
 
 <p align="center">

@@ -268,7 +268,7 @@ public final class DemoHubClient: HubTransportProtocol, @unchecked Sendable {
         let completed: [CompletedItem] = [
             CompletedItem(
                 path: "tasks/done/icon-export.md",
-                title: "B1 爪印图标无透明 PNG 导出",
+                title: "应用图标无透明 PNG 导出",
                 at: now.addingTimeInterval(-3600),
                 projects: [ProjectItem(id: "duomu", name: "duomu")]
             ),

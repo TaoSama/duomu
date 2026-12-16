@@ -233,7 +233,7 @@ func loadOrCreateToken(path, legacy string) string {
 
 func printBanner(s *Server, a *net.TCPAddr, token string) {
 	fmt.Println()
-	fmt.Println("  duomu · herding your agents")
+	fmt.Println("  duomu · control your agents")
 	fmt.Println()
 	addrs := []string{fmt.Sprintf("http://127.0.0.1:%d", a.Port)}
 	if a.IP.IsUnspecified() {
