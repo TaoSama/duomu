@@ -71,26 +71,6 @@
     return false;
   }
 
-  function handleSheetTabKeydown(event, container, onSelect) {
-    if (!event || !container || typeof onSelect !== "function") return false;
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return false;
-    const tab = event.target?.closest?.('.lk-sheet-tab[role="tab"]');
-    if (!tab || (typeof container.contains === "function" && !container.contains(tab))) return false;
-    const tabs = [...(container.querySelectorAll?.('.lk-sheet-tab[role="tab"]') || [])];
-    if (tabs.length < 2) return false;
-    const idx = tabs.indexOf(tab);
-    if (idx < 0) return false;
-    event.preventDefault();
-    const nextIdx = event.key === "Home" ? 0
-      : event.key === "End" ? tabs.length - 1
-        : (idx + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-    if (nextIdx === idx) return true;
-    const nextTab = tabs[nextIdx];
-    const nextId = nextTab?.getAttribute?.("data-lk-sheet") ?? nextTab?.dataset?.lkSheet ?? "";
-    if (nextId !== "") onSelect(nextId);
-    return true;
-  }
-
   function bindSheetTabs(container, onSelect) {
     if (!container || typeof onSelect !== "function") return;
     const tabs = container.querySelectorAll?.('.lk-sheet-tab[role="tab"]') || [];
@@ -99,7 +79,6 @@
       if (id !== "") {
         btn.addEventListener?.("click", () => onSelect(id));
       }
-      btn.addEventListener?.("keydown", (event) => handleSheetTabKeydown(event, container, onSelect));
     }
   }
 
@@ -109,7 +88,6 @@
     plainSheetGridHTML,
     hasSheetTabFocus,
     restoreSheetTabFocus,
-    handleSheetTabKeydown,
     bindSheetTabs,
   };
   globalThis.duomuSheetGrid = api;

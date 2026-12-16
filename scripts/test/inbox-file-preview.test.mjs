@@ -444,7 +444,7 @@ test("C16-02: late error body from a superseded or closed attachment never overw
   assert.doesNotMatch(nodes["#fv-body"].innerHTML, /D 服务器错误/);
 });
 
-test("C16-08: structured XLSX sheet switch restores keyboard focus to active tab and supports arrow keys", () => {
+test("C16-08: structured XLSX sheet switch restores keyboard focus to active tab", () => {
   const { shared, ctx } = loadRenderingHarness(async () => null);
   let activeElement = null;
   ctx.document.activeElement = null;
@@ -504,7 +504,7 @@ test("C16-08: structured XLSX sheet switch restores keyboard focus to active tab
   assert.equal(tabButtons.length, 3);
   assert.match(body.innerHTML, /Alpha/);
 
-  // Focus and click the second sheet tab -> focus must stay on the newly active "Detail" tab, not drop to BODY.
+  // Focus and activate the second sheet tab -> focus must stay on the newly active "Detail" tab, not drop to BODY.
   activeElement = tabButtons[1];
   tabButtons[1].dispatch("click");
   assert.match(body.innerHTML, /Beta/);
@@ -513,16 +513,18 @@ test("C16-08: structured XLSX sheet switch restores keyboard focus to active tab
   assert.equal(activeElement?.focusCalls.length, 1);
   assert.equal(activeElement?.focusCalls[0]?.preventScroll, true);
 
-  // Press ArrowRight from the active "Detail" tab -> moves to "Notes" and preserves focus.
-  let prevented = false;
-  activeElement.dispatch("keydown", { key: "ArrowRight", target: activeElement, preventDefault() { prevented = true; } });
-  assert.equal(prevented, true);
+  // Switch again while focus is on the third tab -> focus stays on newly active "Notes" tab.
+  activeElement = tabButtons[2];
+  tabButtons[2].dispatch("click");
   assert.match(body.innerHTML, /Gamma/);
   assert.equal(activeElement?.textContent, "Notes");
   assert.equal(activeElement?.classList.contains("active"), true);
+  assert.equal(activeElement?.focusCalls.length, 1);
+  assert.equal(activeElement?.focusCalls[0]?.preventScroll, true);
 
-  // Press Home -> returns to "Summary" and preserves focus.
-  activeElement.dispatch("keydown", { key: "Home", target: activeElement, preventDefault() {} });
+  // Clicking a tab without keyboard focus inside the tablist does not steal focus.
+  activeElement = { tagName: "BODY" };
+  tabButtons[0].dispatch("click");
   assert.match(body.innerHTML, /Alpha/);
-  assert.equal(activeElement?.textContent, "Summary");
+  assert.equal(activeElement?.tagName, "BODY");
 });

@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const C = require("../../web/app-lark-artifact-core.js");
-for (const name of ["app-lark-artifact-doc.js", "app-lark-artifact-sheet.js"]) require(`../../web/${name}`);
+for (const name of ["app-sheet-grid.js", "app-lark-artifact-doc.js", "app-lark-artifact-sheet.js"]) require(`../../web/${name}`);
 const V = require("../../web/app-lark-artifact-view.js");
 const view = V.createLarkView({ tx: (k, zh) => zh, svg: () => "" });
 

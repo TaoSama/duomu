@@ -38,15 +38,8 @@
 
     function sheetTabsHTML(res) {
       const sheets = Array.isArray(res.sheets) ? res.sheets : [];
-      if (sheets.length < 2) return "";
       const current = res.location?.sheet_id || "";
-      if (globalThis.duomuSheetGrid) {
-        return globalThis.duomuSheetGrid.sheetTabsHTML(sheets, current, { esc: C.esc });
-      }
-      return `<div class="lk-sheet-tabs" role="tablist">${sheets.map((sh) => {
-        const on = sh.id === current;
-        return `<button type="button" role="tab" aria-selected="${on}" class="lk-sheet-tab${on ? " active" : ""}"${on ? "" : ` data-lk-sheet="${C.esc(sh.id)}"`}>${C.esc(sh.title || sh.id)}</button>`;
-      }).join("")}</div>`;
+      return globalThis.duomuSheetGrid.sheetTabsHTML(sheets, current, { esc: C.esc });
     }
 
     function sheetHTML(tab) {
