@@ -844,3 +844,65 @@ func TestKBR2P2_3And4RollbackPreservesUpdatedPointAndRejectsOrphanOp(t *testing.
 		t.Fatalf("R2 P2-3 regression: expected only updated p2 preserved, got %+v", remaining)
 	}
 }
+
+// TestKBBackfillB4B5RunsDuringBringUpStartingStatus locks that backfillB4B5Once
+// executes during bringUp while engine status is still kbStatusStarting (before
+// startLocked flips status to kbStatusOn), populating people and tagged_at=-1
+// Feishu doc items with zero model calls.
+func TestKBBackfillB4B5RunsDuringBringUpStartingStatus(t *testing.T) {
+	t.Parallel()
+	sp := kbB3TestSuper(t)
+	now := sp.kb.clock()
+
+	// Seed one archived outbox message containing a sender and a Feishu doc link.
+	ev := kbEvent{
+		Source: "ext:larkx", Ref: "bringup-chat", ChatName: "BringUp Chat",
+		MsgID: "m1", Sender: "Carol", SenderID: "ou_bringup_carol", ChatKind: "dm",
+		At: now, Text: "See spec https://bytedance.feishu.cn/docx/BringUpDoc123",
+	}
+	if err := sp.kb.ingest.enqueue(ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.ingest.drainDue(context.Background(), 10); err != nil {
+		t.Fatal(err)
+	}
+	// Remove people/items & kv marker to simulate an upgraded DB before first bringUp.
+	for _, stmt := range []string{
+		`DELETE FROM kb_items`,
+		`DELETE FROM kb_objects WHERE kind IN ('person','doc')`,
+		`DELETE FROM kv WHERE k=?`,
+	} {
+		var err error
+		if strings.Contains(stmt, "?") {
+			_, err = sp.kb.db.Exec(stmt, kbBackfillB4B5Key)
+		} else {
+			_, err = sp.kb.db.Exec(stmt)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate startLocked -> bringUp where status is kbStatusStarting (isOn()==false).
+	sp.kb.mu.Lock()
+	sp.kb.status = kbStatusStarting
+	sp.kb.mu.Unlock()
+	if sp.kb.isOn() {
+		t.Fatal("precondition: isOn() must be false while status is kbStatusStarting")
+	}
+	if err := sp.kb.bringUp(context.Background()); err != nil {
+		t.Fatalf("bringUp: %v", err)
+	}
+
+	done, err := kbKVString(sp.kb.db, kbBackfillB4B5Key)
+	if err != nil || done == "" {
+		t.Fatalf("expected %s marker after bringUp, got %q (err=%v)", kbBackfillB4B5Key, done, err)
+	}
+	var persons, items, pendingBackfill int
+	_ = sp.kb.db.QueryRow(`SELECT count(*) FROM kb_objects WHERE kind='person' AND status='active'`).Scan(&persons)
+	_ = sp.kb.db.QueryRow(`SELECT count(*) FROM kb_items`).Scan(&items)
+	_ = sp.kb.db.QueryRow(`SELECT count(*) FROM kb_items WHERE tagged_at=?`, kbItemBackfillPending).Scan(&pendingBackfill)
+	if persons < 1 || items < 1 || pendingBackfill != items {
+		t.Fatalf("expected backfilled person>=1 and items>=1 (all tagged_at=-1), got persons=%d items=%d pending=%d", persons, items, pendingBackfill)
+	}
+}

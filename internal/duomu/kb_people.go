@@ -740,9 +740,10 @@ func (in *kbIngest) backfillPeopleFromStoredOutbox() (int, error) {
 
 // backfillB4B5Once runs the deterministic one-time people and Feishu items
 // backfill on existing archives so upgrades surface people and docs without
-// calling any model.
+// calling any model. Called during bringUp (while status is kbStatusStarting),
+// so it guards on initialization rather than e.isOn().
 func (e *kbEngine) backfillB4B5Once() error {
-	if !e.isOn() {
+	if e == nil || e.db == nil || e.ingest == nil {
 		return nil
 	}
 	done, err := kbKVString(e.db, kbBackfillB4B5Key)
