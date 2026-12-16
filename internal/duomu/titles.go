@@ -318,15 +318,6 @@ func forgetMachineTitles(machine string) {
 	titles.Unlock()
 }
 
-func titlesFetchedAt(machine string) time.Time {
-	titles.Lock()
-	defer titles.Unlock()
-	if c := titles.by[machine]; c != nil {
-		return c.fetchedAt
-	}
-	return time.Time{}
-}
-
 func sessionActivityAt(path string, human time.Time) time.Time {
 	if path == "" {
 		return time.Time{}

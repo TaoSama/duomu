@@ -142,7 +142,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		local, v.Machine = split(p.ID)
 		v.ProjectPath = projectPathsByMachine[v.Machine][cwd]
 		v.Git = gitByMachine[v.Machine][cwd]
-		var activityAt time.Time
+		var activityAt, activityFetchedAt time.Time
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			if ps.WorkDir != "" {
@@ -154,6 +154,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
 			if since := machineSince[v.Machine]; since.IsZero() || !titleFetched[v.Machine].Before(since) {
 				activityAt = ps.ActivityAt
+				activityFetchedAt = titleFetched[v.Machine]
 			}
 			v.Gen = ps.Gen
 			v.Run = ps.Run // started by that machine's own node
@@ -188,11 +189,12 @@ func (s *Server) state(ctx context.Context) PaneState {
 		if v.IsAgent {
 			ag, hasAgent := agentsByPane[p.ID]
 			round := seenRound{
-				Session:       v.Session,
-				CompletionSeq: ag.CompletionSeq,
-				HasAgent:      hasAgent,
-				AgentVer:      agentVer[v.Machine],
-				ActivityAt:    activityAt,
+				Session:           v.Session,
+				CompletionSeq:     ag.CompletionSeq,
+				HasAgent:          hasAgent,
+				AgentVer:          agentVer[v.Machine],
+				ActivityAt:        activityAt,
+				ActivityFetchedAt: activityFetchedAt,
 			}
 			if round.Session == "" && ag.Session != nil && !strings.ContainsAny(ag.Session.Value, "/") {
 				round.Session = ag.Session.Value

@@ -14,11 +14,12 @@ func TestIsDarwinClamshellSleep(t *testing.T) {
 		want bool
 	}{
 		{
-			name: "lid closed and causes sleep (DarkWake)",
+			name: "lid closed and causes sleep",
 			out: `+-o IOPMrootDomain  <class IOPMrootDomain, id 0x100000112, registered, matched, active, busy 0 (0 ms), retain 66>
     {
       "AppleClamshellCausesSleep" = Yes
       "AppleClamshellState" = Yes
+      "SleepDisabled" = No
       "Last Sleep Reason" = "Maintenance Sleep"
     }`,
 			want: true,
@@ -30,16 +31,25 @@ func TestIsDarwinClamshellSleep(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "lid closed but SleepDisabled=Yes (pmset disablesleep 1)",
+			out: `      "AppleClamshellCausesSleep" = Yes
+      "AppleClamshellState" = Yes
+      "SleepDisabled" = Yes`,
+			want: false,
+		},
+		{
 			name: "lid open laptop",
 			out: `      "AppleClamshellCausesSleep" = Yes
       "AppleClamshellState" = No
+      "SleepDisabled" = No
       "Last Sleep Reason" = "Maintenance Sleep"`,
 			want: false,
 		},
 		{
 			name: "clamshell docked with external monitor",
 			out: `      "AppleClamshellCausesSleep" = No
-      "AppleClamshellState" = Yes`,
+      "AppleClamshellState" = Yes
+      "SleepDisabled" = No`,
 			want: false,
 		},
 		{
@@ -70,36 +80,46 @@ func TestIsDarwinClamshellSleep(t *testing.T) {
 	}
 }
 
-func TestAllowDarkwakeEnv(t *testing.T) {
-	strPtr := func(s string) *string { return &s }
-	cases := []struct {
-		name      string
-		duomuVal  *string
-		legacyVal *string
-		want      bool
+func TestIsDarwinDarkWakeState(t *testing.T) {
+	tests := []struct {
+		name string
+		out  string
+		want bool
 	}{
-		{name: "unset", want: false},
-		{name: "duomu 1", duomuVal: strPtr("1"), want: true},
-		{name: "duomu true", duomuVal: strPtr("TRUE"), want: true},
-		{name: "duomu yes", duomuVal: strPtr("yes"), want: true},
-		{name: "duomu 0", duomuVal: strPtr("0"), want: false},
-		{name: "legacy fallback", legacyVal: strPtr("1"), want: true},
-		{name: "duomu empty overrides legacy", duomuVal: strPtr(""), legacyVal: strPtr("1"), want: false},
+		{
+			name: "darkwake CPU and Network without Graphics",
+			out: `Current System Capabilities are: CPU Network
+Current Power State: 3`,
+			want: true,
+		},
+		{
+			name: "darkwake CPU only",
+			out: `Current System Capabilities are: CPU
+Current Power State: 3`,
+			want: true,
+		},
+		{
+			name: "full wake with Graphics",
+			out: `Current System Capabilities are: CPU Graphics Audio Network 
+Current Power State: 4`,
+			want: false,
+		},
+		{
+			name: "empty output fails open",
+			out:  "",
+			want: false,
+		},
+		{
+			name: "unexpected output fails open",
+			out:  "Current Power State: 4",
+			want: false,
+		},
 	}
 
-	for _, tc := range cases {
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("DUOMU_ALLOW_DARKWAKE", "")
-			t.Setenv("COLLIE_ALLOW_DARKWAKE", "")
-			unsetDuomuEnv("ALLOW_DARKWAKE")
-			if tc.legacyVal != nil {
-				t.Setenv("COLLIE_ALLOW_DARKWAKE", *tc.legacyVal)
-			}
-			if tc.duomuVal != nil {
-				t.Setenv("DUOMU_ALLOW_DARKWAKE", *tc.duomuVal)
-			}
-			if got := allowDarkwakeEnv(); got != tc.want {
-				t.Fatalf("allowDarkwakeEnv() = %v, want %v", got, tc.want)
+			if got := isDarwinDarkWakeState(tc.out); got != tc.want {
+				t.Fatalf("isDarwinDarkWakeState() = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -115,7 +135,7 @@ func TestWaitForDialResume(t *testing.T) {
 			return checks.Add(1) <= 2
 		}
 		var pauses, resumes int
-		ok := waitForDialResume(context.Background(), false, 5*time.Millisecond,
+		ok := waitForDialResume(context.Background(), 5*time.Millisecond,
 			func() { pauses++ },
 			func() { resumes++ },
 		)
@@ -130,26 +150,12 @@ func TestWaitForDialResume(t *testing.T) {
 		}
 	})
 
-	t.Run("allowDarkwake bypasses check", func(t *testing.T) {
-		var called atomic.Bool
-		nodeDialPaused = func(context.Context) bool {
-			called.Store(true)
-			return true
-		}
-		if !waitForDialResume(context.Background(), true, 5*time.Millisecond, nil, nil) {
-			t.Fatal("waitForDialResume(allowDarkwake=true) = false, want true")
-		}
-		if called.Load() {
-			t.Fatal("nodeDialPaused called despite allowDarkwake=true")
-		}
-	})
-
 	t.Run("context cancel exits cleanly while paused", func(t *testing.T) {
 		nodeDialPaused = func(context.Context) bool { return true }
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
 		var pauses, resumes int
-		ok := waitForDialResume(ctx, false, time.Second,
+		ok := waitForDialResume(ctx, time.Second,
 			func() { pauses++ },
 			func() { resumes++ },
 		)

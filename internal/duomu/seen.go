@@ -14,14 +14,13 @@ import (
 // in herd.db: a restart or node reconnect preserves done_since, never revives
 // an already-seen round, and records a fresh done_since when a new round ends.
 
-const reconnectSeenGrace = 30 * time.Second
-
 type seenRound struct {
-	Session       string
-	CompletionSeq uint64
-	HasAgent      bool
-	AgentVer      listVersion
-	ActivityAt    time.Time
+	Session           string
+	CompletionSeq     uint64
+	HasAgent          bool
+	AgentVer          listVersion
+	ActivityAt        time.Time
+	ActivityFetchedAt time.Time
 }
 
 type seenPaneState struct {
@@ -36,16 +35,14 @@ type seenPaneState struct {
 	// UsedAt: when it was first seen running or done, or given a message from
 	// here. Only a pane launched as a new session by the user (UserCreated)
 	// and not used yet is reported as fresh.
-	UsedAt                 time.Time
-	UserCreated            bool
-	UpdatedAt              time.Time
-	startPending           bool        // created by RecordStart, not yet observed in any pane.list snapshot
-	startVer               listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
-	startRecordedAt        time.Time   // host monotonic time.Now() when RecordStart ran; pre-launch samples cannot prune it
-	prevSeen               bool        // cleared non-done state came directly from a seen done round
-	prevSeenCleared        time.Time   // when prevSeen was cleared by a non-done status
-	unverifiedReconnect    bool        // carried over seen across reconnect without ActivityAt yet
-	reconnectSeenCandidate bool        // flipped seen->unseen on reconnect with higher seq while ActivityAt was missing
+	UsedAt                time.Time
+	UserCreated           bool
+	UpdatedAt             time.Time
+	startPending          bool        // created by RecordStart, not yet observed in any pane.list snapshot
+	startVer              listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
+	startRecordedAt       time.Time   // host monotonic time.Now() when RecordStart ran; pre-launch samples cannot prune it
+	lastSeenSeq           uint64      // CompletionSeq last acknowledged as seen; survives transient non-done glitches
+	reconnectSuppressedAt time.Time   // non-zero while a reconnect-suppressed round awaits fresh ActivityAt verification
 }
 
 type seenPanes struct {
@@ -140,6 +137,9 @@ func (sp *seenPanes) ensureLoadedLocked() {
 		if compSeq > 0 {
 			e.CompletionSeq = uint64(compSeq)
 		}
+		if e.Done && e.Seen && e.CompletionSeq > 0 {
+			e.lastSeenSeq = e.CompletionSeq
+		}
 		if doneSinceNano > 0 {
 			e.DoneSince = time.Unix(0, doneSinceNano)
 		}
@@ -218,10 +218,17 @@ func sameSeenRound(e *seenPaneState, round seenRound) bool {
 	if !round.HasAgent {
 		return true
 	}
-	if e.Session != "" && round.Session != "" && e.Session != round.Session {
-		return false
+	if round.CompletionSeq > 0 && e.CompletionSeq > 0 {
+		if e.CompletionSeq != round.CompletionSeq {
+			return false
+		}
+		if e.Session != "" && round.Session != "" && e.Session != round.Session &&
+			!e.SeenAt.IsZero() && round.ActivityAt.After(e.SeenAt) {
+			return false
+		}
+		return true
 	}
-	if round.CompletionSeq > 0 && e.CompletionSeq > 0 && e.CompletionSeq != round.CompletionSeq {
+	if e.Session != "" && round.Session != "" && e.Session != round.Session {
 		return false
 	}
 	return true
@@ -299,9 +306,8 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		return status, time.Time{}
 	}
 
-	if !ver.zero() && sp.baselineEpoch[machine] > 0 && ver.Epoch > sp.baselineEpoch[machine] && sp.reconnectEpoch[machine] < ver.Epoch {
-		sp.reconnectEpoch[machine] = ver.Epoch
-		sp.reconnectAt[machine] = now
+	if !ver.zero() {
+		sp.recordReconnectLocked(machine, ver.Epoch, now)
 	}
 	isBaseline := (!ver.zero() && ver.Epoch > sp.baselineEpoch[machine]) || (ver.zero() && !sp.synced[machine])
 	if status != "done" {
@@ -322,20 +328,10 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 			return status, time.Time{}
 		}
 		wasDone := e.Done
-		wasSeen := e.Seen
 		e.Done = false
 		e.DoneSince = time.Time{}
 		e.Seen = false
-		e.unverifiedReconnect = false
-		e.reconnectSeenCandidate = false
-		if wasDone {
-			e.prevSeen = wasSeen
-			if wasSeen {
-				e.prevSeenCleared = now
-			} else {
-				e.prevSeenCleared = time.Time{}
-			}
-		}
+		e.reconnectSuppressedAt = time.Time{}
 		e.startPending = false
 		e.startVer = listVersion{}
 		e.startRecordedAt = time.Time{}
@@ -354,22 +350,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 
 	fromUnverifiedReconnect := false
 	if sameSeenRound(e, round) {
-		if e.Seen && e.unverifiedReconnect && !round.ActivityAt.IsZero() {
-			if round.ActivityAt.After(e.SeenAt) {
-				fromUnverifiedReconnect = true
-			} else {
-				e.unverifiedReconnect = false
-			}
-		} else if !e.Seen && e.reconnectSeenCandidate && !round.ActivityAt.IsZero() {
-			e.reconnectSeenCandidate = false
-			if !round.ActivityAt.After(e.SeenAt) {
-				e.Seen = true
-				e.DoneSince = time.Time{}
-				e.UpdatedAt = now
-				sp.saveLocked(e)
-				return "idle", time.Time{}
-			}
-		}
+		fromUnverifiedReconnect = sp.verifyReconnectSuppressedLocked(e, round, now)
 		if !fromUnverifiedReconnect {
 			e.startPending = false
 			e.startVer = listVersion{}
@@ -381,6 +362,9 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 			}
 			if e.CompletionSeq == 0 && round.HasAgent && round.CompletionSeq > 0 {
 				e.CompletionSeq = round.CompletionSeq
+				if e.Seen {
+					e.lastSeenSeq = e.CompletionSeq
+				}
 				changed = true
 			}
 			if changed {
@@ -392,16 +376,28 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 			}
 			return "done", e.DoneSince
 		}
+	} else if sameClearedSeenSeq(e, round) {
+		e.Done = true
+		e.DoneSince = time.Time{}
+		e.Seen = true
+		e.reconnectSuppressedAt = time.Time{}
+		e.startPending = false
+		e.startVer = listVersion{}
+		e.startRecordedAt = time.Time{}
+		if e.Session == "" && round.Session != "" {
+			e.Session = round.Session
+		}
+		e.UpdatedAt = now
+		sp.saveLocked(e)
+		return "idle", time.Time{}
 	}
 
-	if !fromUnverifiedReconnect && sp.isReconnectSeenReplayLocked(machine, e, round, now) {
+	if !fromUnverifiedReconnect && sp.isReconnectSeenReplayLocked(machine, e, round, now, isBaseline) {
 		next := *e
 		next.Done = true
 		next.DoneSince = time.Time{}
 		next.Seen = true
-		next.prevSeen = false
-		next.prevSeenCleared = time.Time{}
-		next.unverifiedReconnect = round.ActivityAt.IsZero()
+		next.reconnectSuppressedAt = now
 		next.startPending = false
 		next.startVer = listVersion{}
 		next.startRecordedAt = time.Time{}
@@ -411,6 +407,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		if round.HasAgent && round.CompletionSeq > 0 {
 			next.CompletionSeq = round.CompletionSeq
 		}
+		next.lastSeenSeq = next.CompletionSeq
 		next.UpdatedAt = now
 		sp.entries[pane] = &next
 		sp.saveLocked(&next)
@@ -446,9 +443,6 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	if e != nil {
 		next.SeenAt = e.SeenAt
 		next.UserCreated = e.UserCreated
-		if !fromUnverifiedReconnect && round.ActivityAt.IsZero() && sp.isReconnectHigherSeqCandidateLocked(machine, e, round, now) {
-			next.reconnectSeenCandidate = true
-		}
 	}
 	sp.entries[pane] = next
 	sp.saveLocked(next)
@@ -598,59 +592,13 @@ func (sp *seenPanes) mark(pane string) error {
 	next.Seen = true
 	next.SeenAt = now
 	next.UpdatedAt = now
-	next.prevSeen = false
-	next.prevSeenCleared = time.Time{}
-	next.unverifiedReconnect = false
-	next.reconnectSeenCandidate = false
+	next.lastSeenSeq = next.CompletionSeq
+	next.reconnectSuppressedAt = time.Time{}
 	if err := sp.saveLocked(&next); err != nil {
 		return err
 	}
 	*e = next
 	return nil
-}
-
-// isReconnectSeenReplayLocked reports whether a done observation after a
-// machine reconnect is a replay of an already-seen round rather than new work.
-// When ActivityAt is available, old activity suppresses replays even after the
-// grace window; when ActivityAt is missing, pre-reconnect seen state is only
-// carried over inside reconnectSeenGrace when CompletionSeq did not strictly
-// advance past a known previous round.
-func (sp *seenPanes) isReconnectSeenReplayLocked(machine string, e *seenPaneState, round seenRound, now time.Time) bool {
-	if e == nil || e.SeenAt.IsZero() {
-		return false
-	}
-	reconnAt := sp.reconnectAt[machine]
-	if reconnAt.IsZero() || reconnAt.Before(e.SeenAt) {
-		return false
-	}
-	wasSeen := e.Seen || (!e.Done && e.prevSeen)
-	if !wasSeen {
-		return false
-	}
-	if !round.ActivityAt.IsZero() {
-		return !round.ActivityAt.After(e.SeenAt)
-	}
-	if now.Sub(reconnAt) > reconnectSeenGrace {
-		return false
-	}
-	if round.HasAgent && e.CompletionSeq > 0 && round.CompletionSeq > e.CompletionSeq {
-		return false
-	}
-	return e.Seen || (!e.prevSeenCleared.IsZero() && !e.prevSeenCleared.Before(reconnAt))
-}
-
-func (sp *seenPanes) isReconnectHigherSeqCandidateLocked(machine string, e *seenPaneState, round seenRound, now time.Time) bool {
-	if e == nil || e.SeenAt.IsZero() {
-		return false
-	}
-	reconnAt := sp.reconnectAt[machine]
-	if reconnAt.IsZero() || reconnAt.Before(e.SeenAt) || now.Sub(reconnAt) > reconnectSeenGrace {
-		return false
-	}
-	if !(e.Seen || (!e.Done && e.prevSeen && !e.prevSeenCleared.IsZero() && !e.prevSeenCleared.Before(reconnAt))) {
-		return false
-	}
-	return round.HasAgent && e.CompletionSeq > 0 && round.CompletionSeq > e.CompletionSeq
 }
 
 // finishSync updates per-machine sync state and prunes closed panes only on
@@ -681,10 +629,7 @@ func (sp *seenPanes) finishSyncSampled(alive map[string]bool, answered map[strin
 		fresh[m] = true
 		sp.synced[m] = true
 		if !sampleVer[m].zero() && sampleVer[m].Epoch > sp.baselineEpoch[m] {
-			if sp.baselineEpoch[m] > 0 && sp.reconnectEpoch[m] < sampleVer[m].Epoch {
-				sp.reconnectEpoch[m] = sampleVer[m].Epoch
-				sp.reconnectAt[m] = sp.clock()
-			}
+			sp.recordReconnectLocked(m, sampleVer[m].Epoch, sp.clock())
 			sp.baselineEpoch[m] = sampleVer[m].Epoch
 		}
 	}

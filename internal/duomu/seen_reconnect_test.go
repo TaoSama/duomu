@@ -40,7 +40,159 @@ func TestSessionActivityAt(t *testing.T) {
 	}
 }
 
-func TestSeenPanesReconnectSuppressesReplayWithOldActivity(t *testing.T) {
+func TestSeenPanesSameCompletionSeqToleratesSessionWobble(t *testing.T) {
+	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	sp := &seenPanes{now: func() time.Time { return now }}
+	const pane = "w1:p1@mac"
+	act := now.Add(-time.Minute)
+
+	sp.observeAt(pane, "done", seenRound{Session: "sess-a", CompletionSeq: 8860, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 1, Seq: 1})
+	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 1, Seq: 1}}, 1, map[string]bool{"mac": true})
+	now = now.Add(time.Minute)
+	if err := sp.mark(pane); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reconnect where session lookup temporarily resolves a different ID while
+	// herdr's monotonic CompletionSeq is unchanged: must stay idle.
+	now = now.Add(10 * time.Minute)
+	st, ds := sp.observeAt(pane, "done", seenRound{Session: "sess-b", CompletionSeq: 8860, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 2, Seq: 1})
+	if st != "idle" || !ds.IsZero() {
+		t.Fatalf("same CompletionSeq with session wobble = (%q, %v), want (idle, zero)", st, ds)
+	}
+	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 2, Seq: 1}}, 2, map[string]bool{"mac": true})
+
+	// If a genuinely different session has ActivityAt > SeenAt even with a colliding seq, surface done.
+	now = now.Add(2 * time.Minute)
+	st, _ = sp.observeAt(pane, "done", seenRound{Session: "sess-c", CompletionSeq: 8860, HasAgent: true, ActivityAt: now.Add(-10 * time.Second)}, listVersion{Epoch: 2, Seq: 2})
+	if st != "done" {
+		t.Fatalf("different session with newer ActivityAt = %q, want done", st)
+	}
+}
+
+func TestSeenPanesSameCompletionSeqSurvivesTransientNonDone(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	now := time.Date(2026, 12, 16, 9, 30, 0, 0, time.UTC)
+	sp := &seenPanes{now: func() time.Time { return now }}
+	sp.attachDB(db)
+
+	const seenPane = "w1:p1@mac"
+	const unseenPane = "w1:p2@mac"
+	sp.observeAt(seenPane, "done", seenRound{Session: "s1", CompletionSeq: 114, HasAgent: true}, listVersion{Epoch: 1, Seq: 1})
+	sp.observeAt(unseenPane, "done", seenRound{Session: "s2", CompletionSeq: 200, HasAgent: true}, listVersion{Epoch: 1, Seq: 1})
+	sp.finishSyncAt(
+		map[string]bool{seenPane: true, unseenPane: true},
+		map[string]bool{"mac": true},
+		map[string]listVersion{"mac": {Epoch: 1, Seq: 1}},
+		1,
+		map[string]bool{"mac": true},
+	)
+	now = now.Add(time.Minute)
+	if err := sp.mark(seenPane); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate hub restart reloading pane_seen before reconnect glitch.
+	sp = &seenPanes{now: func() time.Time { return now }}
+	sp.attachDB(db)
+
+	// Transient working/blocked (e.g. cold dialog check on reconnect) then back to done with same CompletionSeq.
+	now = now.Add(5 * time.Minute)
+	sp.observeAt(seenPane, "blocked", seenRound{Session: "s1", CompletionSeq: 114, HasAgent: true}, listVersion{Epoch: 2, Seq: 1})
+	sp.observeAt(unseenPane, "working", seenRound{Session: "s2", CompletionSeq: 200, HasAgent: true}, listVersion{Epoch: 2, Seq: 1})
+	sp.finishSyncAt(
+		map[string]bool{seenPane: true, unseenPane: true},
+		map[string]bool{"mac": true},
+		map[string]listVersion{"mac": {Epoch: 2, Seq: 1}},
+		2,
+		map[string]bool{"mac": true},
+	)
+
+	now = now.Add(2 * time.Second)
+	stSeen, dsSeen := sp.observeAt(seenPane, "done", seenRound{Session: "s1", CompletionSeq: 114, HasAgent: true}, listVersion{Epoch: 2, Seq: 2})
+	if stSeen != "idle" || !dsSeen.IsZero() {
+		t.Fatalf("seen pane returning to same CompletionSeq after transient non-done = (%q, %v), want (idle, zero)", stSeen, dsSeen)
+	}
+	stUnseen, _ := sp.observeAt(unseenPane, "done", seenRound{Session: "s2", CompletionSeq: 200, HasAgent: true}, listVersion{Epoch: 2, Seq: 2})
+	if stUnseen != "done" {
+		t.Fatalf("unseen pane returning to same CompletionSeq = %q, want done", stUnseen)
+	}
+
+	// A real new turn advances CompletionSeq -> becomes unread.
+	now = now.Add(time.Minute)
+	sp.observeAt(seenPane, "working", seenRound{Session: "s1", CompletionSeq: 114, HasAgent: true}, listVersion{Epoch: 2, Seq: 3})
+	now = now.Add(3 * time.Second)
+	stNew, dsNew := sp.observeAt(seenPane, "done", seenRound{Session: "s1", CompletionSeq: 115, HasAgent: true}, listVersion{Epoch: 2, Seq: 4})
+	if stNew != "done" || !dsNew.Equal(now) {
+		t.Fatalf("genuine new CompletionSeq = (%q, %v), want (done, %v)", stNew, dsNew, now)
+	}
+}
+
+func TestSeenPanesGenuineTurnAfterReconnectWithCachedActivity(t *testing.T) {
+	t.Run("post-grace short turn with stale cached ActivityAt", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+		sp := &seenPanes{now: func() time.Time { return now }}
+		const pane = "w1:p1@mac"
+		act := now.Add(-time.Minute)
+
+		sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 1, Seq: 1})
+		sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 1, Seq: 1}}, 1, map[string]bool{"mac": true})
+		now = now.Add(time.Minute)
+		if err := sp.mark(pane); err != nil {
+			t.Fatal(err)
+		}
+
+		// Reconnect with herdr unchanged.
+		now = now.Add(10 * time.Minute)
+		sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 2, Seq: 1})
+		sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 2, Seq: 1}}, 2, map[string]bool{"mac": true})
+
+		// 1 hour later: genuine 3s turn finishes while 4s title cache still holds old ActivityAt.
+		now = now.Add(time.Hour)
+		sp.observeAt(pane, "working", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 2, Seq: 2})
+		now = now.Add(3 * time.Second)
+		st, _ := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 7, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 2, Seq: 3})
+		now = now.Add(5 * time.Second)
+		st2, _ := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 7, HasAgent: true, ActivityAt: now.Add(-6 * time.Second)}, listVersion{Epoch: 2, Seq: 4})
+		if st != "done" || st2 != "done" {
+			t.Fatalf("genuine new completion swallowed: first=%q later=%q, want done", st, st2)
+		}
+	})
+
+	t.Run("inside-grace short turn with stale cached ActivityAt", func(t *testing.T) {
+		now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+		sp := &seenPanes{now: func() time.Time { return now }}
+		const pane = "w1:p1@mac"
+		act := now.Add(-time.Minute)
+
+		sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 1, Seq: 1})
+		sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 1, Seq: 1}}, 1, map[string]bool{"mac": true})
+		now = now.Add(time.Minute)
+		if err := sp.mark(pane); err != nil {
+			t.Fatal(err)
+		}
+
+		// Reconnect, then 5s later (still inside reconnectSeenGrace) a real 3s turn runs.
+		now = now.Add(10 * time.Minute)
+		sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 2, Seq: 1})
+		sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 2, Seq: 1}}, 2, map[string]bool{"mac": true})
+
+		now = now.Add(5 * time.Second)
+		sp.observeAt(pane, "working", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 2, Seq: 2})
+		now = now.Add(3 * time.Second)
+		st, _ := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 7, HasAgent: true, ActivityAt: act}, listVersion{Epoch: 2, Seq: 3})
+		if st != "done" {
+			t.Fatalf("genuine in-grace turn after working = %q, want done", st)
+		}
+	})
+}
+
+func TestSeenPanesReconnectSuppressesBaselineReplayAndRespectsGrace(t *testing.T) {
 	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -54,13 +206,11 @@ func TestSeenPanesReconnectSuppressesReplayWithOldActivity(t *testing.T) {
 	const pane = "w1:p1@mac"
 	actT := now.Add(-1 * time.Minute)
 
-	// Epoch 1 baseline and round 5 completion, then marked seen.
 	sp.observeAt(pane, "working", seenRound{Session: "s1", CompletionSeq: 4, HasAgent: true}, listVersion{Epoch: 1, Seq: 1})
 	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 1, Seq: 1}}, 1, map[string]bool{"mac": true})
 
 	now = now.Add(time.Minute)
-	st, _ := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 1, Seq: 2})
-	if st != "done" {
+	if st, _ := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 1, Seq: 2}); st != "done" {
 		t.Fatalf("round 5 before seen = %q, want done", st)
 	}
 	now = now.Add(time.Minute)
@@ -68,101 +218,37 @@ func TestSeenPanesReconnectSuppressesReplayWithOldActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Machine disconnects and reconnects 20m later on Epoch 2 with herdr resetting CompletionSeq to 1.
+	// Reconnect on Epoch 2 where herdr restarted and reset CompletionSeq to 1 with unchanged ActivityAt.
 	now = now.Add(20 * time.Minute)
-	st, ds := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 2, Seq: 1})
+	st, ds := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true, ActivityAt: actT, ActivityFetchedAt: now}, listVersion{Epoch: 2, Seq: 1})
 	if st != "idle" || !ds.IsZero() {
 		t.Fatalf("reconnect reset seq with old ActivityAt = (%q, %v), want (idle, zero)", st, ds)
 	}
 	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 2, Seq: 1}}, 2, map[string]bool{"mac": true})
 
-	// Even outside the grace window, a spurious CompletionSeq bump with unchanged ActivityAt stays idle.
-	now = now.Add(reconnectSeenGrace + 2*time.Minute)
-	st, ds = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 2, Seq: 2})
-	if st != "idle" || !ds.IsZero() {
-		t.Fatalf("post-grace replay with old ActivityAt = (%q, %v), want (idle, zero)", st, ds)
-	}
-
-	// Reload from SQLite: adopted CompletionSeq=2 and seen=1 persist cleanly.
+	// Reload from SQLite: adopted CompletionSeq=1 and seen=1 persist cleanly.
 	reloaded := &seenPanes{now: func() time.Time { return now.Add(time.Minute) }}
 	reloaded.attachDB(db)
-	st, ds = reloaded.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 2, Seq: 3})
+	st, ds = reloaded.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 2, Seq: 2})
 	if st != "idle" || !ds.IsZero() {
 		t.Fatalf("after reload = (%q, %v), want (idle, zero)", st, ds)
 	}
-}
 
-func TestSeenPanesReconnectSuppressesStatusFlicker(t *testing.T) {
-	now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
-	sp := &seenPanes{now: func() time.Time { return now }}
-	const pane = "w1:p1@mac"
-	actT := now.Add(-2 * time.Minute)
-
-	sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 1, Seq: 1})
-	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 1, Seq: 1}}, 1, map[string]bool{"mac": true})
-	now = now.Add(time.Minute)
-	if err := sp.mark(pane); err != nil {
-		t.Fatal(err)
-	}
-
-	// Reconnect on Epoch 2: brief idle/working flicker then done again with old ActivityAt.
-	now = now.Add(10 * time.Minute)
-	sp.observeAt(pane, "working", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 2, Seq: 1})
-	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 2, Seq: 1}}, 2, map[string]bool{"mac": true})
-
-	now = now.Add(2 * time.Second)
-	st, ds := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 6, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 2, Seq: 2})
-	if st != "idle" || !ds.IsZero() {
-		t.Fatalf("reconnect working->done flicker with old ActivityAt = (%q, %v), want (idle, zero)", st, ds)
-	}
-
-	// Reconnect on Epoch 3: flicker with missing ActivityAt and non-advancing seq inside grace stays idle.
-	now = now.Add(10 * time.Minute)
-	sp.observeAt(pane, "idle", seenRound{Session: "s1", CompletionSeq: 6, HasAgent: true}, listVersion{Epoch: 3, Seq: 1})
-	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 3, Seq: 1}}, 3, map[string]bool{"mac": true})
-
-	now = now.Add(5 * time.Second)
-	st, ds = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 6, HasAgent: true}, listVersion{Epoch: 3, Seq: 2})
-	if st != "idle" || !ds.IsZero() {
-		t.Fatalf("reconnect idle->done flicker without ActivityAt inside grace = (%q, %v), want (idle, zero)", st, ds)
-	}
-}
-
-func TestSeenPanesReconnectMissingActivityRespectsGrace(t *testing.T) {
-	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	sp := &seenPanes{now: func() time.Time { return now }}
-	const pane = "w1:p1@mac"
-
-	sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true}, listVersion{Epoch: 1, Seq: 1})
-	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 1, Seq: 1}}, 1, map[string]bool{"mac": true})
-	now = now.Add(time.Minute)
-	if err := sp.mark(pane); err != nil {
-		t.Fatal(err)
-	}
-
-	// Reconnect on Epoch 2 without ActivityAt: within grace window, herdr seq reset is suppressed.
-	now = now.Add(5 * time.Minute)
-	st, _ := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true}, listVersion{Epoch: 2, Seq: 1})
-	if st != "idle" {
-		t.Fatalf("inside grace without ActivityAt (reset seq) = %q, want idle", st)
-	}
-	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 2, Seq: 1}}, 2, map[string]bool{"mac": true})
-
-	// After grace window expires, a new CompletionSeq without ActivityAt is treated as unread.
+	// After reconnectSeenGrace expires, a new CompletionSeq is NEVER suppressed even if ActivityAt is still cached old.
 	now = now.Add(reconnectSeenGrace + time.Second)
-	st, ds := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true}, listVersion{Epoch: 2, Seq: 2})
+	st, ds = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: actT}, listVersion{Epoch: 2, Seq: 3})
 	if st != "done" || !ds.Equal(now) {
-		t.Fatalf("after grace without ActivityAt = (%q, %v), want (done, %v)", st, ds, now)
+		t.Fatalf("post-grace new CompletionSeq = (%q, %v), want (done, %v)", st, ds, now)
 	}
 }
 
-func TestSeenPanesReconnectNewActivityBecomesUnread(t *testing.T) {
+func TestSeenPanesReconnectSuppressedFlipsToUnreadOnFreshActivity(t *testing.T) {
 	now := time.Date(2026, 12, 16, 13, 0, 0, 0, time.UTC)
 	sp := &seenPanes{now: func() time.Time { return now }}
 	const pane = "w1:p1@mac"
 	act1 := now.Add(-time.Minute)
 
-	sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true, ActivityAt: act1}, listVersion{Epoch: 1, Seq: 1})
+	sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 5, HasAgent: true, ActivityAt: act1}, listVersion{Epoch: 1, Seq: 1})
 	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 1, Seq: 1}}, 1, map[string]bool{"mac": true})
 	now = now.Add(time.Minute)
 	seenAt := now
@@ -170,34 +256,48 @@ func TestSeenPanesReconnectNewActivityBecomesUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Case 1: Fresh ActivityAt > seenAt arrives immediately on reconnect -> unread.
+	// Case 1: Baseline suppressed with stale cached ActivityAt (fetched BEFORE suppression),
+	// followed by a second stale poll 1s later, then a fresh fetch 5s later with ActivityAt > SeenAt.
+	// Must NOT swallow the fresh activity!
 	now = now.Add(10 * time.Minute)
-	act2 := seenAt.Add(5 * time.Minute)
-	st, ds := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: act2}, listVersion{Epoch: 2, Seq: 1})
-	if st != "done" || !ds.IsZero() {
-		t.Fatalf("offline new activity on baseline = (%q, %v), want (done, zero)", st, ds)
+	staleFetched := now.Add(-2 * time.Second)
+	st, _ := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 6, HasAgent: true, ActivityAt: act1, ActivityFetchedAt: staleFetched}, listVersion{Epoch: 2, Seq: 1})
+	if st != "idle" {
+		t.Fatalf("baseline with stale cached ActivityAt = %q, want idle", st)
 	}
 	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 2, Seq: 1}}, 2, map[string]bool{"mac": true})
+
+	now = now.Add(time.Second)
+	st, _ = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 6, HasAgent: true, ActivityAt: act1, ActivityFetchedAt: staleFetched}, listVersion{Epoch: 2, Seq: 2})
+	if st != "idle" {
+		t.Fatalf("second poll with same stale fetch = %q, want idle", st)
+	}
+
+	now = now.Add(4 * time.Second)
+	act2 := seenAt.Add(9 * time.Minute)
+	st, ds := sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 6, HasAgent: true, ActivityAt: act2, ActivityFetchedAt: now}, listVersion{Epoch: 2, Seq: 3})
+	if st != "done" || !ds.IsZero() {
+		t.Fatalf("fresh ActivityAt > seenAt after stale suppression = (%q, %v), want (done, zero)", st, ds)
+	}
 	now = now.Add(time.Minute)
 	seenAt = now
 	if err := sp.mark(pane); err != nil {
 		t.Fatal(err)
 	}
 
-	// Case 2: On Epoch 3 pass 1, herdr seq resets (2 -> 1) while ActivityAt is missing
-	// (titles refresh still in flight), then pass 2 delivers fresh ActivityAt > seenAt -> flips to unread.
+	// Case 2: Baseline suppressed with missing ActivityAt (herdr seq reset 6 -> 1), then fresh ActivityAt > seenAt arrives.
 	now = now.Add(10 * time.Minute)
 	st, _ = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true}, listVersion{Epoch: 3, Seq: 1})
 	if st != "idle" {
-		t.Fatalf("pass 1 awaiting titles = %q, want idle", st)
+		t.Fatalf("reset seq awaiting titles = %q, want idle", st)
 	}
 	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 3, Seq: 1}}, 3, map[string]bool{"mac": true})
 
-	now = now.Add(time.Second)
+	now = now.Add(2 * time.Second)
 	act3 := seenAt.Add(3 * time.Minute)
-	st, ds = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true, ActivityAt: act3}, listVersion{Epoch: 3, Seq: 2})
+	st, ds = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true, ActivityAt: act3, ActivityFetchedAt: now}, listVersion{Epoch: 3, Seq: 2})
 	if st != "done" || !ds.IsZero() {
-		t.Fatalf("pass 2 fresh ActivityAt > seenAt = (%q, %v), want (done, zero)", st, ds)
+		t.Fatalf("fresh ActivityAt > seenAt after missing-activity suppression = (%q, %v), want (done, zero)", st, ds)
 	}
 	now = now.Add(time.Minute)
 	seenAt = now
@@ -205,19 +305,24 @@ func TestSeenPanesReconnectNewActivityBecomesUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Case 3: On Epoch 4 pass 1, spurious wake bump (1 -> 2) arrives before titles refresh
-	// (ActivityAt zero), then pass 2 delivers old ActivityAt <= seenAt -> reconciles back to idle.
+	// Case 3: Post-suppression fresh fetch confirms ActivityAt <= seenAt, clearing verification
+	// so unrelated transcript metadata touches 30 minutes later cannot falsely wake an idle pane.
 	now = now.Add(10 * time.Minute)
-	st, ds = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true}, listVersion{Epoch: 4, Seq: 1})
-	if st != "done" || !ds.IsZero() {
-		t.Fatalf("pass 1 higher seq awaiting titles = (%q, %v), want (done, zero)", st, ds)
+	st, _ = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: act3, ActivityFetchedAt: now.Add(-time.Second)}, listVersion{Epoch: 4, Seq: 1})
+	if st != "idle" {
+		t.Fatalf("baseline replay = %q, want idle", st)
 	}
 	sp.finishSyncAt(map[string]bool{pane: true}, map[string]bool{"mac": true}, map[string]listVersion{"mac": {Epoch: 4, Seq: 1}}, 4, map[string]bool{"mac": true})
 
-	now = now.Add(time.Second)
-	st, ds = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: act3}, listVersion{Epoch: 4, Seq: 2})
-	if st != "idle" || !ds.IsZero() {
-		t.Fatalf("pass 2 old ActivityAt <= seenAt = (%q, %v), want (idle, zero)", st, ds)
+	now = now.Add(5 * time.Second)
+	st, _ = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: act3, ActivityFetchedAt: now}, listVersion{Epoch: 4, Seq: 2})
+	if st != "idle" {
+		t.Fatalf("confirmed old ActivityAt = %q, want idle", st)
+	}
+	now = now.Add(30 * time.Minute)
+	st, _ = sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 2, HasAgent: true, ActivityAt: now, ActivityFetchedAt: now}, listVersion{Epoch: 4, Seq: 3})
+	if st != "idle" {
+		t.Fatalf("later metadata touch on already-verified same CompletionSeq = %q, want idle", st)
 	}
 }
 
@@ -225,12 +330,9 @@ func TestSeenPanesReconnectPreservesUnreadAndPreDisconnectWork(t *testing.T) {
 	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
 	sp := &seenPanes{now: func() time.Time { return now }}
 
-	// Pane A: round 1 read, round 2 UNREAD -> must stay unread on reconnect even if CompletionSeq resets.
-	const paneA = "w1:p1@mac"
-	// Pane B: clicked while working (never done) -> must become unread when finished after reconnect.
-	const paneB = "w1:p2@mac"
-	// Pane C: round 1 read, started working BEFORE disconnect, finishes right after reconnect without ActivityAt.
-	const paneC = "w1:p3@mac"
+	const paneA = "w1:p1@mac" // round 1 read, round 2 UNREAD -> must stay unread
+	const paneB = "w1:p2@mac" // clicked while working -> must become unread when done
+	const paneC = "w1:p3@mac" // round 1 read, working before disconnect, finishes after reconnect
 
 	act1 := now.Add(-time.Minute)
 	sp.observeAt(paneA, "done", seenRound{Session: "sa", CompletionSeq: 1, HasAgent: true, ActivityAt: act1}, listVersion{Epoch: 1, Seq: 1})
@@ -246,17 +348,15 @@ func TestSeenPanesReconnectPreservesUnreadAndPreDisconnectWork(t *testing.T) {
 
 	now = now.Add(time.Minute)
 	_ = sp.mark(paneA)
-	_ = sp.mark(paneB) // clicked while working
+	_ = sp.mark(paneB)
 	_ = sp.mark(paneC)
 
-	// Pane A finishes unread round 2; Pane C starts working before disconnect.
 	now = now.Add(time.Minute)
 	if st, _ := sp.observeAt(paneA, "done", seenRound{Session: "sa", CompletionSeq: 2, HasAgent: true, ActivityAt: now}, listVersion{Epoch: 1, Seq: 2}); st != "done" {
 		t.Fatalf("paneA round 2 = %q, want done", st)
 	}
 	sp.observeAt(paneC, "working", seenRound{Session: "sc", CompletionSeq: 1, HasAgent: true}, listVersion{Epoch: 1, Seq: 2})
 
-	// Reconnect on Epoch 2 without ActivityAt (worst case).
 	now = now.Add(2 * time.Minute)
 	if st, _ := sp.observeAt(paneA, "done", seenRound{Session: "sa", CompletionSeq: 1, HasAgent: true}, listVersion{Epoch: 2, Seq: 1}); st != "done" {
 		t.Fatalf("unread paneA suppressed on reconnect: got %q, want done", st)
@@ -289,6 +389,7 @@ func TestSeenPanesReconnectEndToEndStateAndTitles(t *testing.T) {
 		now        = time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
 		remStatus  = "done"
 		remSeq     = uint64(5)
+		remSession = "sess-1"
 		remActAt   = now.Add(-2 * time.Minute)
 		remHumanAt = now.Add(-3 * time.Minute)
 	)
@@ -327,11 +428,11 @@ func TestSeenPanesReconnectEndToEndStateAndTitles(t *testing.T) {
 			return
 		}
 		mu.Lock()
-		act, hum := remActAt, remHumanAt
+		sess, act, hum := remSession, remActAt, remHumanAt
 		mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"sessions": map[string]paneSession{
-				"w1:p1": {Title: "demo", Session: "sess-1", HumanAt: hum, ActivityAt: act},
+				"w1:p1": {Title: "demo", Session: sess, HumanAt: hum, ActivityAt: act},
 			},
 		})
 	}))
@@ -357,6 +458,19 @@ func TestSeenPanesReconnectEndToEndStateAndTitles(t *testing.T) {
 		seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
 	}
 
+	waitTitlesSince := func(since time.Time) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, _, fetched := s.titlesForVersionAt(machineID, context.Background())
+			if !fetched.Before(since) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("titles for %s did not refresh after %v", machineID, since)
+	}
+
 	paneID := "w1:p1@" + machineID
 	findPane := func(ps PaneState) AgentView {
 		for _, a := range ps.Agents {
@@ -370,10 +484,10 @@ func TestSeenPanesReconnectEndToEndStateAndTitles(t *testing.T) {
 
 	// 1. Connect, observe unread round 5, mark seen via /api/seen.
 	m1 := attachNode()
-	st := s.state(context.Background())
-	if a := findPane(st); a.Status != "done" {
+	if a := findPane(s.state(context.Background())); a.Status != "done" {
 		t.Fatalf("initial status = %q, want done", a.Status)
 	}
+	waitTitlesSince(m1.Since)
 	mu.Lock()
 	now = now.Add(time.Minute)
 	mu.Unlock()
@@ -386,53 +500,68 @@ func TestSeenPanesReconnectEndToEndStateAndTitles(t *testing.T) {
 		t.Fatalf("after seen = %q, want idle", a.Status)
 	}
 
-	// 2. Disconnect node, then reconnect with herdr CompletionSeq reset to 1 and unchanged transcript ActivityAt.
+	// 2. Reconnect with session wobble while CompletionSeq stays 5 -> stays idle.
 	herdr.detach(machineID, m1)
 	s.state(context.Background())
-
 	mu.Lock()
-	now = now.Add(15 * time.Minute)
-	remSeq = 1
+	now = now.Add(10 * time.Minute)
+	remSession = "sess-wobble"
 	mu.Unlock()
 	m2 := attachNode()
+	_ = s.state(context.Background())
+	waitTitlesSince(m2.Since)
+	if a := findPane(s.state(context.Background())); a.Status != "idle" {
+		t.Fatalf("after reconnect with session wobble = %q, want idle", a.Status)
+	}
+
+	// 3. Reconnect with herdr CompletionSeq reset (5 -> 1) and unchanged ActivityAt -> stays idle.
+	herdr.detach(machineID, m2)
+	s.state(context.Background())
+	mu.Lock()
+	now = now.Add(10 * time.Minute)
+	remSession = "sess-1"
+	remSeq = 1
+	mu.Unlock()
+	m3 := attachNode()
 	if a := findPane(s.state(context.Background())); a.Status != "idle" {
 		t.Fatalf("after reconnect with reset CompletionSeq = %q, want idle", a.Status)
 	}
+	waitTitlesSince(m3.Since)
 
-	// Wait for background /api/titles refresh to complete and re-check outside grace window.
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if !titlesFetchedAt(machineID).Before(m2.Since) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// 4. Genuine short turn after grace window with stale cached ActivityAt -> immediately done.
 	mu.Lock()
-	now = now.Add(reconnectSeenGrace + time.Minute)
+	now = now.Add(time.Hour)
+	remStatus = "working"
+	mu.Unlock()
+	_ = s.state(context.Background())
+	mu.Lock()
+	now = now.Add(3 * time.Second)
+	remStatus = "done"
 	remSeq = 2
 	mu.Unlock()
-	if a := findPane(s.state(context.Background())); a.Status != "idle" {
-		t.Fatalf("post-grace replay with unchanged ActivityAt = %q, want idle", a.Status)
+	if a := findPane(s.state(context.Background())); a.Status != "done" {
+		t.Fatalf("genuine post-grace short turn with cached ActivityAt = %q, want done", a.Status)
 	}
 
-	// 3. Disconnect again; while offline a REAL new turn modifies the transcript (ActivityAt > SeenAt).
-	herdr.detach(machineID, m2)
+	// 5. Mark seen, disconnect; while offline a REAL new turn modifies transcript (ActivityAt > SeenAt).
+	mu.Lock()
+	now = now.Add(time.Minute)
+	mu.Unlock()
+	rec = httptest.NewRecorder()
+	s.seenPane(rec, httptest.NewRequest(http.MethodPost, "/api/seen", bytes.NewBufferString(`{"pane":"`+paneID+`"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/seen = %d: %s", rec.Code, rec.Body)
+	}
+	herdr.detach(machineID, m3)
 	s.state(context.Background())
 	mu.Lock()
 	now = now.Add(10 * time.Minute)
 	remSeq = 3
 	remActAt = now.Add(-time.Minute)
 	mu.Unlock()
-	m3 := attachNode()
-	_ = s.state(context.Background()) // pass 1 triggers background titles refresh
-
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if !titlesFetchedAt(machineID).Before(m3.Since) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	m4 := attachNode()
+	_ = s.state(context.Background())
+	waitTitlesSince(m4.Since)
 	if a := findPane(s.state(context.Background())); a.Status != "done" {
 		t.Fatalf("real offline activity after titles refresh = %q, want done", a.Status)
 	}
