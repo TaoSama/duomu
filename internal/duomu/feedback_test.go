@@ -51,10 +51,10 @@ func TestSuperFeedbackInjectsReadOnlyTriageNote(t *testing.T) {
 		t.Fatalf("feedback trigger not linked: %+v %+v", entry, trigger)
 	}
 	for _, want := range []string{
-		"[collie-feedback-triage]", "bug-triage-<short_id>", "TaoSama/duomu",
+		"[duomu-feedback-triage]", "bug-triage-<short_id>", "TaoSama/duomu",
 		"#" + anchor.ID, "/tmp/.collie/uploads/20261210/abcdef-feedback.png", "电脑 router-node",
 		"#/collie", "Safari iOS 18.2", "根因", "最小复现步骤", "Issue 草稿",
-		`collie reply --opt "提交 issue" --opt "修改后提交" --opt "不提交"`,
+		`duomu reply --opt "提交 issue" --opt "修改后提交" --opt "不提交"`,
 		"明确点选「提交 issue」之前，严禁创建、评论或修改任何 GitHub Issue",
 	} {
 		if !strings.Contains(trigger.PromptNote, want) {
@@ -88,7 +88,7 @@ func TestSuperFeedbackPromptNoteSurvivesLongVisibleText(t *testing.T) {
 		t.Fatal("visible feedback was unexpectedly truncated")
 	}
 	prompt := sp.deliveryPrompt(routerName, "collie", []*Trigger{trigger}, larkDelivery{}, false, 0)
-	if !strings.Contains(prompt, "[collie-feedback-triage]") || !strings.Contains(prompt, description) {
+	if !strings.Contains(prompt, "[duomu-feedback-triage]") || !strings.Contains(prompt, description) {
 		t.Fatal("long feedback lost its PromptNote or description during delivery")
 	}
 }

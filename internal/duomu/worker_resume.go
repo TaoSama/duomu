@@ -157,7 +157,7 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 		if quota {
 			// Waiting may be too slow for the job: the Router can decide.
 			sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf(
-				"worker %s hit a usage limit: %s\nDuomu will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
+				"worker %s hit a usage limit: %s\nDuomu will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `duomu stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
 				w.Name, display, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name),
 				fmt.Sprintf("%s 用完了额度，%s 额度重置后 Duomu 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), "info")
 			return nil
@@ -180,7 +180,7 @@ func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int,
 	}
 	advice := "If this is a usage limit, a login or an outage, it won't get better by itself soon: hand the job to another kind of agent (spawn a fresh one with the brief and what this one got done; --resume only works with the same agent), then tell the human in one line what happened and who carries on."
 	if classifyStop(msg) == stopPayload {
-		advice = fmt.Sprintf("Request body too large (413). Retrying adds to the request body. Run `collie stop %s` and continue in a fresh session with a summary of the task and progress. Use smaller images if needed.", w.Name)
+		advice = fmt.Sprintf("Request body too large (413). Retrying adds to the request body. Run `duomu stop %s` and continue in a fresh session with a summary of the task and progress. Use smaller images if needed.", w.Name)
 		sp.addEntryLocked("event", w.Thread, w.Name+" "+payloadStopNotice, w.Name, "error")
 	}
 	sp.ingestLocked("worker", w.Thread, w.Name,

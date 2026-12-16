@@ -26,7 +26,7 @@ const (
 	worktreeGateBranchSafety = "branch_safety" // Gate 5: not detached HEAD, no in-progress git op, not a protected branch
 
 	worktreeRelRoot         = ".claude/worktrees"
-	worktreeBranchPrefix    = "collie/"
+	worktreeBranchPrefix    = "duomu/"
 	worktreeIdentityFile    = "collie-managed-id"
 	defaultWorktreeCooldown = 24 * time.Hour
 	worktreeSweepInterval   = 10 * time.Minute

@@ -23,7 +23,7 @@ func TestTaskCloseWorkerGuard(t *testing.T) {
 
 			if state == "stopped" {
 				r := call("POST", "/api/super/task", close)
-				if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "collie stop builder") {
+				if r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "duomu stop builder") {
 					t.Fatalf("active worker close: %d %s", r.Code, r.Body)
 				}
 				if saved := restoreTasks(t, db).TaskFollowups[task.Path]; !saved.ClosedAt.IsZero() || saved.Version != task.Version {

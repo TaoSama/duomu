@@ -362,7 +362,7 @@ func (m *ExtManifest) validate() error {
 		}
 		return nil
 	case m.Engines.CollieProtocol != extproto.Protocol:
-		return fmt.Errorf("speaks protocol %d, collie speaks %d", m.Engines.CollieProtocol, extproto.Protocol)
+		return fmt.Errorf("speaks protocol %d, duomu speaks %d", m.Engines.CollieProtocol, extproto.Protocol)
 	case m.Contributes.Connector.ID == "":
 		return fmt.Errorf("contributes.connector.id is required")
 	case !m.has(capStatus):

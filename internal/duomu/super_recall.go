@@ -72,7 +72,7 @@ func (sp *Super) listWithOptions(includeWatchTimers bool) string {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var b strings.Builder
-	b.WriteString("machines (pass the name to `collie spawn -machine`):\n")
+	b.WriteString("machines (pass the name to `duomu spawn -machine`):\n")
 	for _, m := range machines {
 		state := "online"
 		if !m.Local && !m.Online {

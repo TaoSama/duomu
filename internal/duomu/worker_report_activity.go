@@ -52,7 +52,8 @@ func isCollieReportTool(m *Message) bool {
 // assignments, wrappers and compound shell commands after report-specific
 // handling for heredoc bodies and truncated display input.
 func isCollieReportCommand(input string) bool {
-	if !strings.Contains(strings.ToLower(input), "collie") {
+	lower := strings.ToLower(input)
+	if !strings.Contains(lower, "duomu") && !strings.Contains(lower, "collie") {
 		return false
 	}
 	words, err := shellSplitForReport(input)
@@ -192,12 +193,12 @@ func isCollieReportSegment(seg []string) bool {
 		return false
 	}
 	switch cmd {
-	case "collie", "collie.exe":
+	case "duomu", "duomu.exe", "collie", "collie.exe":
 		return isCollieReportArgs(seg[i+1:])
 	case "wsl", "wsl.exe":
 		for j := i + 1; j < len(seg); j++ {
 			nested := strings.ToLower(path.Base(strings.ReplaceAll(seg[j], `\`, "/")))
-			if nested == "collie" || nested == "collie.exe" {
+			if nested == "duomu" || nested == "duomu.exe" || nested == "collie" || nested == "collie.exe" {
 				return isCollieReportArgs(seg[j+1:])
 			}
 		}

@@ -145,7 +145,7 @@ func launchError(category string, err error) *workerLaunchError {
 }
 
 func workerLaunchDetailText(name, pane string, failure *workerLaunchError) string {
-	return fmt.Sprintf("worker %s failed to start (category: %s; pane: %s; details: collie show %s)\n%s",
+	return fmt.Sprintf("worker %s failed to start (category: %s; pane: %s; details: duomu show %s)\n%s",
 		name, failure.Category, pane, name, failure.Error())
 }
 

@@ -499,7 +499,7 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	}
 	if dialog != nil && dialog.TerminalOnly {
 		sp.ingestLocked("worker", w.Thread, w.Name,
-			fmt.Sprintf("worker %s is BLOCKED on Antigravity %s in pane %s (decision entry %s). Ask the human to review the terms and any data-use options in that terminal, then select [Done] to continue the queued task or run `collie stop %s` to stop the worker.",
+			fmt.Sprintf("worker %s is BLOCKED on Antigravity %s in pane %s (decision entry %s). Ask the human to review the terms and any data-use options in that terminal, then select [Done] to continue the queued task or run `duomu stop %s` to stop the worker.",
 				w.Name, dialog.Title, pane, decision, w.Name), "", "", w.Name)
 		return
 	}

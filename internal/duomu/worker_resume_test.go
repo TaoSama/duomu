@@ -189,7 +189,7 @@ func TestWorkerStoppedOnQuotaWaitsForReset(t *testing.T) {
 		t.Fatalf("plan: %v", w.ResumeAt)
 	}
 	got := routerHeard(sp)
-	if len(got) != 1 || !strings.Contains(got[0], "after the limit resets (auto-resume 1 of 3)") || !strings.Contains(got[0], "collie stop w1") {
+	if len(got) != 1 || !strings.Contains(got[0], "after the limit resets (auto-resume 1 of 3)") || !strings.Contains(got[0], "duomu stop w1") {
 		t.Fatalf("the Router hears: %q", got)
 	}
 	// No time to read: retried like a blip, the Router not bothered.
@@ -212,7 +212,7 @@ func TestWorkerStoppedOnQuotaWaitsForReset(t *testing.T) {
 		if !w3.ResumeAt.Equal(tc.want) || w3.Resumed != 1 {
 			t.Fatalf("%q: plan %v resumed %d, want %v", tc.line, w3.ResumeAt, w3.Resumed, tc.want)
 		}
-		if heard := routerHeard(sp3); len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") || !strings.Contains(heard[0], "collie stop w1") {
+		if heard := routerHeard(sp3); len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") || !strings.Contains(heard[0], "duomu stop w1") {
 			t.Fatalf("%q: Router heard %q", tc.line, heard)
 		}
 	}

@@ -93,7 +93,7 @@ func TestWorkerScreenStopToRecoveryDecisions(t *testing.T) {
 					t.Fatalf("plan %v resumed %d, want %v (1)", w.ResumeAt, w.Resumed, wantAt)
 				}
 				heard := routerHeard(sp)
-				if len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") || !strings.Contains(heard[0], "collie stop w1") {
+				if len(heard) != 1 || !strings.Contains(heard[0], "after the limit resets") || !strings.Contains(heard[0], "duomu stop w1") {
 					t.Fatalf("Router heard %q", heard)
 				}
 				if tc.clipped && (strings.Contains(heard[0], "可于 11:02 UTC") || !strings.Contains(heard[0], "…")) {

@@ -55,7 +55,7 @@ func (sp *Super) checkMachineResourcesForSpawn(m *Machine) error {
 	}
 	label := machineDisplayLabel(*m)
 	return launchError("capacity", fmt.Errorf(
-		"machine %s resource critical (%s): refusing to spawn new worker; stop unused workers (`collie stop <name>`), wait for idle workers to hibernate, or pick another machine",
+		"machine %s resource critical (%s): refusing to spawn new worker; stop unused workers (`duomu stop <name>`), wait for idle workers to hibernate, or pick another machine",
 		label, reason,
 	))
 }

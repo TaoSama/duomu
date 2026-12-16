@@ -9,7 +9,7 @@ import (
 	"os"
 )
 
-const wbUsage = "usage: duomu wb ls | collie wb read <module>"
+const wbUsage = "usage: duomu wb ls | duomu wb read <module>"
 
 // cliWB is `collie wb`: the workbench modules the human shares with agents.
 // The pane tells the hub which agent asks (Collie, one of its workers, or

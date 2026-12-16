@@ -361,7 +361,7 @@ func (sp *Super) queueRouterHandoffLocked(pane string) error {
 
 func (sp *Super) routerHandoffTextLocked(turn *routerTurn) (string, error) {
 	var b strings.Builder
-	b.WriteString("The previous Router left these delivered events unsettled. They may have been partly handled. Check memory/, collie list and collie show <id> before acting.\n")
+	b.WriteString("The previous Router left these delivered events unsettled. They may have been partly handled. Check memory/, duomu list and duomu show <id> before acting.\n")
 	replies := 0
 	for _, e := range sp.st.Entries {
 		if e.Role == routerName && !e.At.Before(turn.StartedAt) {

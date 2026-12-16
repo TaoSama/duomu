@@ -128,7 +128,7 @@ func TestSpawnRunningWorkerSuggests(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := spawnTest(t, sp, "job")
-	if err == nil || !strings.Contains(err.Error(), "collie send job") || !strings.Contains(err.Error(), "job-2") {
+	if err == nil || !strings.Contains(err.Error(), "duomu send job") || !strings.Contains(err.Error(), "job-2") {
 		t.Errorf("err = %v, want a hint to send or use job-2", err)
 	}
 }

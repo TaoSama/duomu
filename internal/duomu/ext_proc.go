@@ -287,7 +287,7 @@ func (p *extProc) failInflight(prog *lineWriter, ids []string) {
 		return
 	}
 	for _, id := range ids {
-		prog.frame(extproto.Frame{ID: id, Error: extproto.Errorf(extproto.ErrHubUnavailable, "collie is not reachable right now")})
+		prog.frame(extproto.Frame{ID: id, Error: extproto.Errorf(extproto.ErrHubUnavailable, "duomu is not reachable right now")})
 	}
 }
 
@@ -497,7 +497,7 @@ func (p *extProc) fromProgram(prog *lineWriter, f extproto.Frame) {
 	p.mu.Unlock()
 	if hub == nil {
 		if req {
-			prog.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrHubUnavailable, "collie is not reachable right now")})
+			prog.frame(extproto.Frame{ID: f.ID, Error: extproto.Errorf(extproto.ErrHubUnavailable, "duomu is not reachable right now")})
 		}
 		return
 	}
@@ -557,7 +557,7 @@ func (p *extProc) failHubReq(hub, prog *lineWriter, id string, req bool) {
 	}
 	p.mu.Unlock()
 	if still {
-		prog.frame(extproto.Frame{ID: id, Error: extproto.Errorf(extproto.ErrHubUnavailable, "collie is not reachable right now")})
+		prog.frame(extproto.Frame{ID: id, Error: extproto.Errorf(extproto.ErrHubUnavailable, "duomu is not reachable right now")})
 	}
 }
 
@@ -656,7 +656,7 @@ func (p *extProc) run(ps *extProcs) {
 			p.mu.Unlock()
 			msg = formatExtCrashError(snap, p.oomCircuit.window)
 			if snap.SnapshotPath != "" {
-				p.appendLogLine(fmt.Sprintf("[collie] crash snapshot: %s (%s)", snap.SnapshotPath, summary))
+				p.appendLogLine(fmt.Sprintf("[duomu] crash snapshot: %s (%s)", snap.SnapshotPath, summary))
 			}
 		}
 		log.Printf("ext %s: exited: %s", p.id, msg)

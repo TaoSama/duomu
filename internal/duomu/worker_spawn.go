@@ -330,7 +330,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if w := sp.st.Workers[name]; w != nil && !w.Ended && spec.Conv == "" {
 		sp.mu.Unlock()
 		releaseSession()
-		return nil, nil, launchError("configuration", fmt.Errorf("worker %s is still running: `collie send %s …` to give it more, or spawn under another name such as %s", name, name, spareName(name, takenLocked)))
+		return nil, nil, launchError("configuration", fmt.Errorf("worker %s is still running: `duomu send %s …` to give it more, or spawn under another name such as %s", name, name, spareName(name, takenLocked)))
 	}
 	if takenLocked(name) {
 		n := spareName(name, takenLocked)

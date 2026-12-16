@@ -290,7 +290,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				t.Fatalf("expected one handoff prompt: %q", newPane.said)
 			}
 			brief := newPane.said[0]
-			for _, s := range []string{"Session start.", event.ID, "pending work", "1 Duomu replies", "partly-started", "collie show"} {
+			for _, s := range []string{"Session start.", event.ID, "pending work", "1 Duomu replies", "partly-started", "duomu show"} {
 				if !strings.Contains(brief, s) {
 					t.Fatalf("handoff lacks %q: %q", s, brief)
 				}

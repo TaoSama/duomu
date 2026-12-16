@@ -127,7 +127,7 @@ func TestManagedWorktreeSpawnBindingAndPersistence(t *testing.T) {
 		t.Fatalf("worktree worker start failed: %v", err)
 	}
 	wantWT := filepath.Join(repoDir, ".claude", "worktrees", "wt-worker")
-	if !w.WorktreeManaged || w.WorktreeRepo != repoDir || w.WorktreePath != wantWT || w.WorktreeBranch != "collie/wt-worker" {
+	if !w.WorktreeManaged || w.WorktreeRepo != repoDir || w.WorktreePath != wantWT || w.WorktreeBranch != "duomu/wt-worker" {
 		t.Fatalf("unexpected worker worktree metadata: %+v", w)
 	}
 	if w.Cwd != filepath.Join(wantWT, "sub") {
@@ -157,13 +157,13 @@ func TestManagedWorktreeSpawnBindingAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task start failed: %v", err)
 	}
-	if len(task.Worktrees) != 1 || task.Worktrees[0].Path != wantWT || task.Worktrees[0].Branch != "collie/wt-worker" {
+	if len(task.Worktrees) != 1 || task.Worktrees[0].Path != wantWT || task.Worktrees[0].Branch != "duomu/wt-worker" {
 		t.Fatalf("task worktree binding missing: %+v", task.Worktrees)
 	}
 
 	// Verify collie show displays worktree metadata.
 	shown := sp.showWorker(context.Background(), *w, time.Time{})
-	if !strings.Contains(shown, "worktree: "+wantWT) || !strings.Contains(shown, "collie/wt-worker") {
+	if !strings.Contains(shown, "worktree: "+wantWT) || !strings.Contains(shown, "duomu/wt-worker") {
 		t.Fatalf("showWorker missing worktree info:\n%s", shown)
 	}
 
@@ -174,7 +174,7 @@ func TestManagedWorktreeSpawnBindingAndPersistence(t *testing.T) {
 		t.Fatalf("loadState failed: %v", err)
 	}
 	rec := reloaded.ManagedWorktrees[worktreeKey("", wantWT)]
-	if rec == nil || !rec.Managed || rec.Repo != repoDir || rec.Branch != "collie/wt-worker" ||
+	if rec == nil || !rec.Managed || rec.Repo != repoDir || rec.Branch != "duomu/wt-worker" ||
 		rec.TaskPath != "tasks/wt-demo.md" || rec.GitDir == "" || rec.WorktreeID == "" {
 		t.Fatalf("reloaded managed_worktrees record mismatch: %+v", rec)
 	}
@@ -1165,7 +1165,7 @@ func TestManagedWorktreeSuperSpawnHTTPAndTickSweep(t *testing.T) {
 	resp.Body.Close()
 	wtPath, _ := out["worktree_path"].(string)
 	wtBranch, _ := out["worktree_branch"].(string)
-	if wtPath != filepath.Join(repoDir, ".claude", "worktrees", "http-wt") || wtBranch != "collie/http-wt" {
+	if wtPath != filepath.Join(repoDir, ".claude", "worktrees", "http-wt") || wtBranch != "duomu/http-wt" {
 		t.Fatalf("unexpected superSpawn worktree response: %+v", out)
 	}
 

@@ -297,7 +297,7 @@ func (sp *Super) updateTaskAtLocked(update TaskUpdate, now time.Time) (*TaskFoll
 			return nil, false, taskInvalid("closing needs a result or a reason")
 		}
 		if w := sp.taskWorkerLocked(current); w != nil && !w.Ended && w.Status != "gone" && !update.Force {
-			return nil, false, taskInvalid(fmt.Sprintf("worker %q is still active; run collie stop %s first or use --force to close anyway", w.Name, w.Name))
+			return nil, false, taskInvalid(fmt.Sprintf("worker %q is still active; run duomu stop %s first or use --force to close anyway", w.Name, w.Name))
 		}
 		next.Waiting, next.Manual = false, false
 		next.Outcome = update.Outcome

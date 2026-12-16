@@ -220,7 +220,7 @@ func Main(args []string) int {
 	fs := flag.NewFlagSet("ext-wechat", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: collie ext-wechat\n\nRuns Duomu's WeChat extension: extproto on stdin and stdout, logs on stderr.")
+		fmt.Fprintln(os.Stderr, "usage: duomu ext-wechat\n\nRuns Duomu's WeChat extension: extproto on stdin and stdout, logs on stderr.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

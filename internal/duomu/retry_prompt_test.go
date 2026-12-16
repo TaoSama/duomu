@@ -29,8 +29,9 @@ func retryFixtureLine(t *testing.T, format, text string) string {
 func TestSystemRetryPromptClassification(t *testing.T) {
 	worker := workerResumeText("resume-test")
 	router := routerRetryMark + " on an API error. Carry on with what you were doing; the events you had are still yours to handle."
-	watchdog := fmt.Sprintf("%s: nothing on your screen changed for 12 min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark)
-	for _, text := range []string{worker, router, watchdog} {
+	watchdog := fmt.Sprintf("%s: nothing on your screen changed for 12 min, so Duomu interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark)
+	legacyWatchdog := fmt.Sprintf("%s: nothing on your screen changed for 12 min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark)
+	for _, text := range []string{worker, router, watchdog, legacyWatchdog} {
 		if !isSystemRetryPrompt(text) {
 			t.Errorf("automatic prompt not recognized: %q", text)
 		}

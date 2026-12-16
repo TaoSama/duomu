@@ -79,7 +79,7 @@ func TestAgyTermsBlocksStartup(t *testing.T) {
 			continue
 		}
 		reports++
-		for _, want := range []string{"BLOCKED", agyTermsTitle, w.PaneID, entry.ID, "[Done]", "collie stop " + w.Name} {
+		for _, want := range []string{"BLOCKED", agyTermsTitle, w.PaneID, entry.ID, "[Done]", "duomu stop " + w.Name} {
 			if !strings.Contains(event.Text, want) {
 				t.Fatalf("blocked event misses %q: %s", want, event.Text)
 			}

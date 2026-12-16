@@ -16,7 +16,7 @@ import (
 
 func newShortHerdrHome(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "collie-herdr-*")
+	dir, err := os.MkdirTemp("", "duomu-herdr-*")
 	if err != nil {
 		t.Fatal(err)
 	}

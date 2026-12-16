@@ -49,7 +49,7 @@ func (sp *Super) showThreadLocked(id string, before int64) (string, bool) {
 		fmt.Fprintf(&b, "  #%s %s %s: %s\n", t.ID, t.At.Format("01-02 15:04"), t.Source, clip(firstLine(t.Text), 90))
 	}
 	if more {
-		fmt.Fprintf(&b, "older: collie show %s --before %s\n", id, list[0].ID)
+		fmt.Fprintf(&b, "older: duomu show %s --before %s\n", id, list[0].ID)
 	}
 	return b.String(), true
 }

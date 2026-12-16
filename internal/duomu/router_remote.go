@@ -129,7 +129,7 @@ func (sp *Super) machineBin(m *Machine) string {
 	case m.Bin != "":
 		return m.Bin
 	}
-	return "collie" // a node too old to say: whatever is on its PATH
+	return "duomu" // fallback to whatever is on PATH
 }
 
 // promptBin resolves the CLI on the computer that receives a prompt.
@@ -142,7 +142,7 @@ func (sp *Super) promptBin(machine string) string {
 			return sp.machineBin(m)
 		}
 	}
-	return "collie"
+	return "duomu"
 }
 
 // routerTarget: the folder Collie works in and the collie binary it runs, on

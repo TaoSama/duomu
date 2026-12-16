@@ -36,12 +36,16 @@ func TestWBAskRouterDelivery(t *testing.T) {
 		t.Fatalf("expected exactly one private delivery; prompts=%d, ask=%s, ordinary=%s", len(router.said), ask.Status, ordinary.Status)
 	}
 	prompt := router.said[0]
-	for _, part := range []string{"#" + ask.ID + " · " + wbAskSource, "Private Workbench question.", "collie reply --re " + wbAskReplyPrefix, "  " + strings.ReplaceAll(question, "\n", "\n  ")} {
+	for _, part := range []string{"#" + ask.ID + " · " + wbAskSource, "Private Workbench question.", "duomu reply --re " + wbAskReplyPrefix, "  " + strings.ReplaceAll(question, "\n", "\n  ")} {
 		if !strings.Contains(prompt, part) {
 			t.Fatalf("private Router prompt missing required text")
 		}
 	}
-	if strings.Contains(prompt, "collie show") || strings.Contains(prompt, ordinary.Text) {
+	legacyPrompt := strings.Replace(prompt, wbAskPromptIntro, legacyWBAskPromptIntro, 1)
+	if !isWBAskPrompt(prompt) || !isWBAskPrompt(legacyPrompt) {
+		t.Fatal("isWBAskPrompt must recognize both duomu and legacy collie private prompts")
+	}
+	if strings.Contains(prompt, "duomu show") || strings.Contains(prompt, "collie show") || strings.Contains(prompt, ordinary.Text) {
 		t.Fatal("private prompt used generic spill or batched another event")
 	}
 	if sp.routerTurn != nil || sp.privateAskPane != pane {

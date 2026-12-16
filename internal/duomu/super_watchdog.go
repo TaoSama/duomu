@@ -74,7 +74,7 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 		sp.mu.Unlock()
 		if notify {
 			sp.Ingest("system", t.thread, "watchdog",
-				fmt.Sprintf("watchdog: worker %s has shown no visible progress for %d min while 'working'. Inspect with `collie show %s`; send guidance, stop it, or tell the human.", t.name, int(stall.Minutes()), t.name), "", "", t.name)
+				fmt.Sprintf("watchdog: worker %s has shown no visible progress for %d min while 'working'. Inspect with `duomu show %s`; send guidance, stop it, or tell the human.", t.name, int(stall.Minutes()), t.name), "", "", t.name)
 		}
 	}
 	sp.watchRouter(ctx, live, stall)

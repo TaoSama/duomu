@@ -196,3 +196,63 @@ func TestWorkerReportTrackingGenerationAndFreshReport(t *testing.T) {
 		t.Fatal("a report from before the current turn must not suppress its settlement")
 	}
 }
+
+func TestDuomuReportCommandRecognitionAndSuppression(t *testing.T) {
+	for _, input := range []string{
+		`duomu report "done"`,
+		`/home/user/.local/bin/duomu report --worker fix-code <<'EOF'` + "\nall done\nEOF",
+		`DUOMU_HOME=/tmp/test /usr/local/bin/duomu --host example report "done"`,
+		`sh -c 'duomu report "done"'`,
+		`wsl /usr/local/bin/duomu report --worker w "done"`,
+		`duomu.exe report "done"`,
+		`'C:\tools\duomu.exe' report "done"`,
+	} {
+		if !isCollieReportCommand(input) {
+			t.Errorf("duomu report invocation not recognized: %s", input)
+		}
+	}
+	for _, input := range []string{
+		`git grep -n "duomu report" internal/duomu/`,
+		"cat <<'EOF'\nduomu report \"quoted prose, not a command\"\nEOF",
+		`duomu list`,
+	} {
+		if isCollieReportCommand(input) {
+			t.Errorf("non-report duomu invocation misclassified: %s", input)
+		}
+	}
+
+	now := time.Now()
+	closingReport := &Message{
+		Kind:   "tool",
+		Name:   "Bash",
+		Input:  "/home/user/.local/bin/duomu report --worker w <<'EOF'\nAll done.\nEOF",
+		ToolAt: now.UnixMilli(),
+	}
+	msgs := []*Message{reportTestMessage("user"), closingReport, {Kind: "assistant", Text: "Done."}}
+	if transcriptHasPostReportWork(msgs, now) {
+		t.Fatal("duomu closing report must not be treated as post-report work")
+	}
+	msgsWithFollowup := []*Message{reportTestMessage("user"), closingReport, {Kind: "tool", Name: "Edit", Input: "worker.go"}}
+	if !transcriptHasPostReportWork(msgsWithFollowup, now) {
+		t.Fatal("substantive tool after duomu report must be detected as post-report work")
+	}
+
+	saw, worked, last := inspectScreenPostReportTools("⏺ Bash(/home/user/.local/bin/duomu report --worker w)\n  ⎿ {\"ok\":true}\n● All done.")
+	if !saw || worked || last != "" {
+		t.Fatalf("inspectScreenPostReportTools(duomu report) = (%v, %v, %q), want (true, false, \"\")", saw, worked, last)
+	}
+	saw, worked, last = inspectScreenPostReportTools("⏺ Bash(duomu report --worker w)\n⏺ Edit(worker.go)")
+	if !saw || !worked || last != "⏺ Edit(worker.go)" {
+		t.Fatalf("inspectScreenPostReportTools(duomu report + edit) = (%v, %v, %q), want (true, true, %q)", saw, worked, last, "⏺ Edit(worker.go)")
+	}
+
+	sp := &Super{st: &State{Workers: map[string]*Worker{}}, workerReportState: map[string]workerReportTrack{}}
+	w := &Worker{Name: "w", ReportAt: now}
+	sp.st.Workers[w.Name] = w
+	sp.trackWorkerReportLocked(w, now)
+	closingScreen := "⏺ Bash(/home/user/.local/bin/duomu report --worker w)\n  ⎿ {\"ok\":true}\n● All done."
+	sp.observeWorkerPostReportScreenLocked(w.Name, closingScreen, progressHash(closingScreen), now.Add(time.Second))
+	if !sp.shouldSuppressSettledByReportLocked(w, now, workerReplyDetails{hasTranscript: true}, screenReportEvidence{sawReport: true}) {
+		t.Fatal("duomu closing report must suppress redundant settled turn event")
+	}
+}

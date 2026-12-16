@@ -6,7 +6,10 @@ import (
 	"strings"
 )
 
-const wbAskPromptIntro = "Private Workbench question. Send each answer with `collie reply --re "
+const (
+	wbAskPromptIntro       = "Private Workbench question. Send each answer with `duomu reply --re "
+	legacyWBAskPromptIntro = "Private Workbench question. Send each answer with `collie reply --re "
+)
 
 // Match the delivery envelope before the indented question and module data.
 func isWBAskPrompt(text string) bool {
@@ -30,6 +33,9 @@ func isWBAskPrompt(text string) bool {
 		return false
 	}
 	reply, ok := strings.CutPrefix(body, wbAskPromptIntro+wbAskReplyPrefix)
+	if !ok {
+		reply, ok = strings.CutPrefix(body, legacyWBAskPromptIntro+wbAskReplyPrefix)
+	}
 	ref, _, closed := strings.Cut(reply, "` and its text on stdin.")
 	if !ok || !closed || len(ref) < 26 {
 		return false

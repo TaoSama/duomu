@@ -55,7 +55,7 @@ func (sp *Super) tickTaskFollowupsLocked(now time.Time, answered map[string]bool
 		var event *Trigger
 		var thread *Thread
 		if reason != "" {
-			text := fmt.Sprintf("Internal follow-up for %s (version %d): %s. Inspect the current state and write back your finding using collie task with --version %d.",
+			text := fmt.Sprintf("Internal follow-up for %s (version %d): %s. Inspect the current state and write back your finding using duomu task with --version %d.",
 				task.Path, task.Version, taskReviewText(reason), task.Version)
 			event, thread = sp.prepareTriggerLocked(taskFollowupSource, mainThread, routerName, text, "", routerName, task.Path)
 			task.Review, task.ReviewKind, task.ReviewAt = event.ID, reason, now

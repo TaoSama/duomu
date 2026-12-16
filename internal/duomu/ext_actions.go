@@ -126,7 +126,7 @@ func (h *extHost) doAsWithDraft(ctx context.Context, id, name string, args map[s
 	hubAction := isHubExtAction(m, name)
 	switch {
 	case a == nil:
-		return nil, extproto.Errorf(errRefused, "%s has no action %q (collie ext list)", id, name)
+		return nil, extproto.Errorf(errRefused, "%s has no action %q (duomu ext list)", id, name)
 	case !set.Enabled || (r == nil && (!hubAction || hubExtActionNeedsRun(m, name))):
 		return nil, extproto.Errorf(errRefused, "%s is off: turn it on in 自动化 → 接入", id)
 	case !a.Readonly && readOnlyCaller:
