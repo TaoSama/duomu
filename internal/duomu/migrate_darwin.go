@@ -56,13 +56,22 @@ func migrateLaunchdService(uid, role, exe, oldPlist, newPlist, dataDir string) (
 	if err != nil {
 		return serviceSkipped, fmt.Errorf("read %s: %w", oldPlist, err)
 	}
-	if err := atomicWriteFile(newPlist, []byte(transformLaunchdPlist(string(raw), role, exe)), 0o644); err != nil {
+	newContent := transformLaunchdPlist(string(raw), role, exe)
+	candidateBin := extractLaunchdProgramBinary(newContent)
+	if err := verifyCandidateBinary(candidateBin); err != nil {
+		return serviceSkipped, fmt.Errorf("candidate binary %q invalid: %w", candidateBin, err)
+	}
+	readyPath := serviceReadyPath(dataDir, role)
+	if readyPath == "" {
+		return serviceSkipped, fmt.Errorf("cannot determine readiness path for %s", newLabel)
+	}
+	if err := atomicWriteFile(newPlist, []byte(newContent), 0o644); err != nil {
 		return serviceSkipped, fmt.Errorf("write %s: %w", newPlist, err)
 	}
 
 	helperLabel := "com.duomu.migrate." + role
 	helperPlist := filepath.Join(dataDir, helperLabel+".plist")
-	helperContent := launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, breakerPath)
+	helperContent := launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, breakerPath, readyPath)
 	if err := atomicWriteFile(helperPlist, []byte(helperContent), 0o600); err != nil {
 		return serviceSkipped, fmt.Errorf("write helper plist %s: %w", helperPlist, err)
 	}

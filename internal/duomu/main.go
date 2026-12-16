@@ -91,7 +91,11 @@ func serve() {
 	}
 
 	runSelfMigration(selfMigrationOptions{Role: "hub"})
-	dir := collieDir()
+	dir, err := resolveDataDir(home)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "duomu:", err)
+		os.Exit(1)
+	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
@@ -166,15 +170,19 @@ func serve() {
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
+		clearServiceReady(dir, "hub")
 		srv.auths.save()
 		sc, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		hs.Shutdown(sc)
 	}()
+	go signalHubReady(ctx, dir, tcp, *token)
 	if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {
+		clearServiceReady(dir, "hub")
 		srv.previews.close()
 		log.Fatal(err)
 	}
+	clearServiceReady(dir, "hub")
 	if *ephemeral {
 		cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))
@@ -202,6 +210,53 @@ func (s *Server) deviceActive(id, hash string) bool {
 		return true
 	}
 	return s.auths.hasDevice(id, hash)
+}
+
+func signalHubReady(ctx context.Context, dataDir string, addr *net.TCPAddr, token string) {
+	if dataDir == "" || addr == nil || addr.Port <= 0 {
+		return
+	}
+	host := "127.0.0.1"
+	if addr.IP != nil {
+		if addr.IP.IsUnspecified() {
+			if addr.IP.To4() == nil {
+				host = "::1"
+			}
+		} else if !addr.IP.IsLoopback() {
+			host = addr.IP.String()
+		} else if addr.IP.To4() == nil {
+			host = "::1"
+		}
+	}
+	probeURL := "http://" + net.JoinHostPort(host, fmt.Sprintf("%d", addr.Port)) + "/api/session"
+	client := &http.Client{
+		Timeout:   2 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+	}
+	defer client.CloseIdleConnections()
+	deadline := time.Now().Add(15 * time.Second)
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		if err != nil {
+			return
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				markServiceReady(dataDir, "hub")
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 func envOr(k, def string) string {

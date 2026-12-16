@@ -144,11 +144,13 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	if err != nil && len(loadedImages) > 0 && smallModelShouldFallbackTextOnly(err) && cctx.Err() == nil {
 		if smallModelShouldCacheTextOnly(err) {
 			sm.markModelTextOnly(prov.ID, model)
+			call.userPrompt = basePrompt + textOnlyNote
+		} else {
+			call.userPrompt = basePrompt + fmt.Sprintf("\n[Note: This message includes %d attached image(s), whose visual content could not be attached for inspection.]", len(imagePaths))
 		}
 		log.Printf("small-model classify: multimodal request rejected for %s/%s (%s), falling back to text-only",
 			prov.Protocol, model, scrubSmallModelSecrets(err.Error(), apiKey, prov.ProxyURL))
 		call.images = nil
-		call.userPrompt = basePrompt + textOnlyNote
 		reply, err = sm.callProtocol(cctx, call)
 	}
 	latency := time.Since(start).Milliseconds()
@@ -183,17 +185,62 @@ func smallModelShouldFallbackTextOnly(err error) bool {
 	}
 }
 
+// smallModelShouldCacheTextOnly reports whether err explicitly indicates that
+// the model itself lacks vision/image-input capability. Per-image rejections
+// (such as HTTP 415 invalid_image_format, unsupported image format, decode or
+// size errors) fall back for the current message only without poisoning future
+// multimodal requests for the model.
 func smallModelShouldCacheTextOnly(err error) bool {
 	var callErr *smallModelCallError
 	if !errors.As(err, &callErr) || callErr.failure == smallModelCallModelNotFound {
 		return false
 	}
-	switch callErr.httpStatus {
-	case http.StatusBadRequest, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
-		return true
-	default:
+	if callErr.httpStatus != http.StatusBadRequest && callErr.httpStatus != http.StatusUnprocessableEntity {
 		return false
 	}
+	msg := strings.ToLower(callErr.message)
+	for _, perImage := range []string{
+		"invalid_image", "image_format", "image format", "file format",
+		"media_type", "media type", "mime", "corrupt", "decode",
+		"too large", "dimension", "pixel", "resolution",
+		"webp", "png", "jpeg", "jpg", "gif",
+	} {
+		if strings.Contains(msg, perImage) {
+			return false
+		}
+	}
+	for _, capErr := range []string{
+		"does not support image",
+		"doesn't support image",
+		"not support image",
+		"image input is not supported",
+		"image inputs are not supported",
+		"images are not supported",
+		"image_url is not supported",
+		"input_image is not supported",
+		"does not support vision",
+		"doesn't support vision",
+		"not support vision",
+		"vision is not supported",
+		"not a vision",
+		"does not support multimodal",
+		"doesn't support multimodal",
+		"not support multimodal",
+		"multimodal is not supported",
+		"multimodal input is not supported",
+		"not a multimodal",
+		"not multimodal",
+		"text-only",
+		"text only",
+		"unknown variant `image_url`",
+		"unknown variant `input_image`",
+	} {
+		if strings.Contains(msg, capErr) {
+			return true
+		}
+	}
+	return strings.Contains(msg, "content") &&
+		(strings.Contains(msg, "must be a string") || strings.Contains(msg, "expected a string"))
 }
 
 func detectSmallModelImageMIME(data []byte) string {

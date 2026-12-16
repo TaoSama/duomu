@@ -65,9 +65,11 @@ func TestSystemdZeroDisruptionDrill(t *testing.T) {
 	workerPIDFile := filepath.Join(scratch, "worker.pid")
 	envDumpFile := filepath.Join(scratch, "new-unit-env.txt")
 
+	readyFile := serviceReadyPath(filepath.Join(scratch, "home", ".duomu"), role)
+
 	// The drill daemon spawns two persistent child processes (simulating herdr
 	// and a running worker agent) INSIDE the service's cgroup on first launch,
-	// then stays alive waiting for SIGTERM.
+	// signals readiness with its PID, then stays alive waiting for SIGTERM.
 	daemonScript := fmt.Sprintf(`#!/bin/sh
 set -eu
 env > %q
@@ -79,9 +81,11 @@ if [ ! -f %q ]; then
   sleep 300 >/dev/null 2>&1 &
   echo $! > %q
 fi
+mkdir -p %q
+printf '%%s\n' "$$" > %q
 trap 'exit 0' TERM INT
 while true; do sleep 1; done
-`, envDumpFile, herdrPIDFile, herdrPIDFile, workerPIDFile, workerPIDFile)
+`, envDumpFile, herdrPIDFile, herdrPIDFile, workerPIDFile, workerPIDFile, filepath.Dir(readyFile), readyFile)
 
 	if err := os.WriteFile(oldBin, []byte(daemonScript), 0o755); err != nil {
 		t.Fatal(err)

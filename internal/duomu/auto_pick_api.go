@@ -20,14 +20,24 @@ func (s *Server) superCancelAutoPick(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	entry, index := sp.entryLocked(id)
-	if entry == nil || entry.AutoPick == nil || entry.AutoPick.State != autoPickScheduled {
+	if entry == nil || entry.AutoPick == nil {
 		sp.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "倒计时已结束或不存在"})
 		return
 	}
-	if status, _, _ := sp.entryOutcomeLocked(entry, index); status != decisionOpen {
+	if status, _, err := sp.entryOutcomeLocked(entry, index); err != nil || status != decisionOpen {
 		sp.mu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "已经处理过了"})
+		return
+	}
+	if entry.AutoPick.State == autoPickCancelled {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "already_cancelled": true})
+		return
+	}
+	if entry.AutoPick.State != autoPickScheduled {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "倒计时已结束或不存在"})
 		return
 	}
 	if err := sp.cancelAutoPickLocked(id, "user-cancel", sp.now()); err != nil {

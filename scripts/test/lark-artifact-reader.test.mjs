@@ -25,8 +25,11 @@ function loadCore() {
 }
 
 function loadView() {
+  const gridPath = path.join(web, "app-sheet-grid.js");
   const viewPath = path.join(web, "app-lark-artifact-view.js");
+  delete require.cache[require.resolve(gridPath)];
   delete require.cache[require.resolve(viewPath)];
+  require(gridPath);
   return require(viewPath);
 }
 

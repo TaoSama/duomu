@@ -48,29 +48,44 @@ func resolvedPath(p string) string {
 	}
 }
 
-// closeOwnAgents closes the workspaces this hub's records prove it started:
-// a worker's recorded workspace still labeled with its name, and the Router
-// recognized by name, computer and folder. A user's terminal, another hub's
-// agents, or a workspace ID herdr reused for something else stay open.
+// closeOwnAgents closes the agents this hub's records prove it started: a
+// worker's recorded workspace still labeled with its name, and the Router
+// recognized by name, computer and folder. When a workspace holds only that
+// single pane the workspace itself is closed; when other panes share the
+// workspace (e.g. a user's shell), only the owned pane is closed.
 func (sp *Super) closeOwnAgents(ctx context.Context) int {
 	wss, err := sp.s.herdr.Workspaces(ctx)
 	if err != nil {
 		log.Printf("ephemeral hub: list workspaces: %v", err)
 		return 0
 	}
-	label := make(map[string]string, len(wss))
+	wsByID := make(map[string]Workspace, len(wss))
 	for _, ws := range wss {
-		label[ws.ID] = ws.Label
+		wsByID[ws.ID] = ws
 	}
-	own := map[string]bool{}
+	type ownedPane struct {
+		name     string
+		instance string
+	}
+	ownWS := map[string]bool{}
+	ownPanes := map[string]ownedPane{}
 	sp.mu.Lock()
 	for _, w := range sp.st.Workers {
 		if w == nil {
 			continue
 		}
 		for _, id := range []string{w.WorkspaceID, workspaceOfPane(w.PaneID)} {
-			if id != "" && label[id] == w.Name {
-				own[id] = true
+			if id == "" {
+				continue
+			}
+			ws, ok := wsByID[id]
+			if !ok || ws.Label != w.Name {
+				continue
+			}
+			if workspaceOwnedSinglePane(ws, w.Name) {
+				ownWS[id] = true
+			} else if w.PaneID != "" && workspaceOfPane(w.PaneID) == id {
+				ownPanes[w.PaneID] = ownedPane{name: w.Name, instance: w.InstanceID}
 			}
 		}
 	}
@@ -81,16 +96,35 @@ func (sp *Super) closeOwnAgents(ctx context.Context) int {
 		name, machine := sp.routerAgent(), sp.routerOn()
 		cwd := sp.routerCwd(machine)
 		for _, a := range agents {
-			if a.WorkspaceID != "" && label[a.WorkspaceID] == routerLabel && isRouterAgent(a, name, machine, cwd) {
-				own[a.WorkspaceID] = true
+			if a.WorkspaceID == "" || !isRouterAgent(a, name, machine, cwd) {
+				continue
+			}
+			ws, ok := wsByID[a.WorkspaceID]
+			if !ok || ws.Label != routerLabel {
+				continue
+			}
+			if workspaceOwnedSinglePane(ws, routerLabel) {
+				ownWS[a.WorkspaceID] = true
+			} else if a.PaneID != "" {
+				ownPanes[a.PaneID] = ownedPane{name: name}
 			}
 		}
 	}
 	closed := 0
-	for id := range own {
+	for id := range ownWS {
 		if sp.closeWorkspace(ctx, id) {
 			closed++
 		}
+	}
+	for pane, info := range ownPanes {
+		if ownWS[workspaceOfPane(pane)] {
+			continue
+		}
+		if err := sp.s.herdr.closeWorkerPane(ctx, pane, info.name, info.instance); err != nil {
+			log.Printf("ephemeral hub: close pane %s: %v", pane, err)
+			continue
+		}
+		closed++
 	}
 	return closed
 }

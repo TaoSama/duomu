@@ -170,6 +170,25 @@ func TestAutoPickCancelAndGlobalCloseSurviveReload(t *testing.T) {
 	if rec := call(http.MethodPost, "/api/super/auto-pick/cancel", map[string]string{"id": first.ID}); rec.Code != 200 {
 		t.Fatalf("cancel = %d: %s", rec.Code, rec.Body.String())
 	}
+	// Repeat cancel on an already-cancelled open decision (e.g. another device
+	// cancelled first or the first response was lost) succeeds idempotently so
+	// custom-reply takeover can open immediately.
+	if rec := call(http.MethodPost, "/api/super/auto-pick/cancel", map[string]string{"id": first.ID}); rec.Code != 200 {
+		t.Fatalf("idempotent repeat cancel = %d: %s", rec.Code, rec.Body.String())
+	}
+	if countActivityKind(t, db, "auto-pick-cancelled") != 1 {
+		t.Fatalf("repeat cancel wrote duplicate audit: %d", countActivityKind(t, db, "auto-pick-cancelled"))
+	}
+	// Once the open card is actually dismissed/settled, cancel must return 409.
+	sp.mu.Lock()
+	sp.st.Dismissed[first.ID] = true
+	sp.mu.Unlock()
+	if rec := call(http.MethodPost, "/api/super/auto-pick/cancel", map[string]string{"id": first.ID}); rec.Code != http.StatusConflict {
+		t.Fatalf("cancel settled card = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	sp.mu.Lock()
+	delete(sp.st.Dismissed, first.ID)
+	sp.mu.Unlock()
 	settings := map[string]any{"auto_pick_seconds": 0}
 	body, _ := json.Marshal(map[string]any{"settings": settings})
 	if rec := call(http.MethodPost, "/api/super/settings", json.RawMessage(body)); rec.Code != 200 {

@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -920,6 +921,94 @@ func TestSmallModelClassifyFallsBackWhenModelRejectsImages(t *testing.T) {
 	mu.Unlock()
 	if totalCalls != 3 {
 		t.Fatalf("got %d upstream calls after cache warm, want 3", totalCalls)
+	}
+}
+
+func TestSmallModelClassifyUnsupportedImageFormatDoesNotPoisonModel(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		calls []string
+	)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		mu.Lock()
+		calls = append(calls, body)
+		mu.Unlock()
+
+		// Reject WebP with 415 invalid_image_format, accept PNG and text-only.
+		if strings.Contains(body, "data:image/webp;base64,") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnsupportedMediaType)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_image_format","message":"unsupported image format: webp"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": `{"match":true,"reason":"ok"}`}},
+			},
+		})
+	}))
+	defer ts.Close()
+
+	_, h, dir := newExtTestHub(t)
+	enableSmallModelForTest(t, h)
+	webpPath := filepath.Join(dir, "photo.webp")
+	// Minimal RIFF/WEBP header recognized by http.DetectContentType as image/webp.
+	webpBytes := append([]byte("RIFF\x1a\x00\x00\x00WEBPVP8 "), make([]byte, 18)...)
+	if err := os.WriteFile(webpPath, webpBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pngPath := filepath.Join(dir, "photo.png")
+	writeTestPNG(t, pngPath, 16, 16)
+
+	p, err := h.smallModel.upsertProvider(SmallModelUpsert{
+		Name:         "vision-no-webp",
+		Protocol:     smallModelProtoOpenAIChat,
+		BaseURL:      ts.URL + "/v1",
+		Models:       []string{"vision-mini"},
+		DefaultModel: "vision-mini",
+		APIKey:       "sk-vision",
+	})
+	if err != nil {
+		t.Fatalf("upsertProvider: %v", err)
+	}
+	rule := ExtWatchRule{
+		ID:   "w_webp",
+		Name: "vision rule",
+		Semantic: map[string]any{
+			"provider_id":   p.ID,
+			"model":         "vision-mini",
+			"filter_prompt": "包含图片时命中",
+		},
+	}
+
+	// First message with WebP: rejected with 415, falls back to text-only for this message only.
+	res1, err := h.smallModel.classify(context.Background(), rule, IngressEvent{
+		Channel: larkxID, ChatKind: "dm", SenderName: "Alice", Images: []string{webpPath},
+	})
+	if err != nil || res1.Verdict != watchActionWake {
+		t.Fatalf("webp fallback classify: res=%+v err=%v", res1, err)
+	}
+	if h.smallModel.isModelTextOnly(p.ID, "vision-mini") {
+		t.Fatal("415 invalid_image_format poisoned model as text-only")
+	}
+
+	// Second message with PNG: must still send multimodal image_url payload in 1 call.
+	res2, err := h.smallModel.classify(context.Background(), rule, IngressEvent{
+		Channel: larkxID, ChatKind: "dm", SenderName: "Alice", Images: []string{pngPath},
+	})
+	if err != nil || res2.Verdict != watchActionWake {
+		t.Fatalf("png classify: res=%+v err=%v", res2, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("got %d upstream calls, want 3 (webp 415 + text fallback + png multimodal)", len(calls))
+	}
+	if !strings.Contains(calls[2], "data:image/png;base64,") {
+		t.Fatalf("subsequent PNG was omitted after WebP 415: %s", calls[2])
 	}
 }
 

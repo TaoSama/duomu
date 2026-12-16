@@ -85,6 +85,7 @@ function loadReaderHarness(options = {}) {
   };
   const context = vm.createContext(sandbox);
   for (const name of [
+    "app-sheet-grid.js",
     "app-lark-artifact-core.js",
     "app-lark-artifact-doc.js",
     "app-lark-artifact-sheet.js",

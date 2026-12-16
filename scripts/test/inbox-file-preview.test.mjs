@@ -110,8 +110,9 @@ function loadRenderingHarness(fetchImpl) {
       },
     },
   });
+  vm.runInContext(readFileSync(new URL("../../web/app-sheet-grid.js", import.meta.url), "utf8"), ctx);
   vm.runInContext(readFileSync(new URL("../../web/app-file-preview-rendering.js", import.meta.url), "utf8"), ctx);
-  return { shared, nodes, calls, createdURLs, revokedURLs };
+  return { shared, nodes, calls, createdURLs, revokedURLs, ctx };
 }
 
 test("openInboxFile streams video/audio/pdf via HEAD and routes images to lightbox and structured files to #file-view", async () => {
@@ -359,4 +360,171 @@ test("renderStructuredFile renders docx and pptx cleanly inside #file-view", () 
   }, { name: "deck.pptx" });
   assert.match(nodes["#fv-body"].innerHTML, /fv-slide/);
   assert.match(nodes["#fv-body"].innerHTML, /Deck Title/);
+});
+
+test("C16-02: late error body from a superseded or closed attachment never overwrites current preview", async () => {
+  let release413Body;
+  let release403Body;
+  let releaseGetErrBody;
+
+  const { shared, nodes } = loadRenderingHarness(async (url, init = {}) => {
+    if (url.includes("a.xlsx") && url.includes("structured=1")) {
+      return {
+        ok: false, status: 413,
+        headers: new Headers({ "Content-Type": "application/json", "X-File-Size": "25000000" }),
+        json: () => new Promise((resolve) => { release413Body = () => resolve({ error: "A 文件超过 20 MB" }); }),
+      };
+    }
+    if (url.includes("b.xlsx") && url.includes("structured=1")) {
+      return {
+        ok: true, status: 200,
+        headers: new Headers({ "Content-Type": "application/json", "X-File-Size": "4096" }),
+        json: async () => ({
+          kind: "sheet", format: "xlsx",
+          sheets: [{ name: "Budget", rows: [["Item", "Cost"], ["Server", "100"]], total_rows: 2, total_cols: 2 }],
+        }),
+      };
+    }
+    if (url.includes("c.xlsx") && url.includes("structured=1")) {
+      return {
+        ok: false, status: 403,
+        headers: new Headers({ "Content-Type": "text/plain" }),
+        text: () => new Promise((resolve) => { release403Body = () => resolve("C 无权限"); }),
+      };
+    }
+    if (url.includes("d.txt") && (init.method || "GET") === "HEAD") {
+      return { ok: true, status: 200, headers: new Headers({ "Content-Type": "text/plain", "X-File-Kind": "text" }) };
+    }
+    if (url.includes("d.txt")) {
+      return {
+        ok: false, status: 500,
+        headers: new Headers({ "Content-Type": "text/plain" }),
+        text: () => new Promise((resolve) => { releaseGetErrBody = () => resolve("D 服务器错误"); }),
+      };
+    }
+    return { ok: false, status: 404, headers: new Headers(), text: async () => "not found" };
+  });
+
+  // Start A.xlsx (suspends while awaiting 413 JSON error body).
+  const openA = shared.openInboxFile({ url: "/api/inbox/media?id=a&kind=file&name=a.xlsx", name: "a.xlsx", kind: "file" });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(typeof release413Body, "function");
+
+  // Open B.xlsx and let it finish rendering.
+  await shared.openInboxFile({ url: "/api/inbox/media?id=b&kind=file&name=b.xlsx", name: "b.xlsx", kind: "file" });
+  assert.equal(nodes["#fv-name"].textContent, "b.xlsx");
+  assert.match(nodes["#fv-body"].innerHTML, /Budget/);
+  assert.match(nodes["#fv-body"].innerHTML, /Server/);
+
+  // Now release A's late 413 body: B's preview MUST stay untouched.
+  release413Body();
+  await openA;
+  assert.equal(nodes["#fv-name"].textContent, "b.xlsx");
+  assert.equal(nodes["#fv-lang"].textContent, "XLSX");
+  assert.match(nodes["#fv-body"].innerHTML, /Budget/);
+  assert.doesNotMatch(nodes["#fv-body"].innerHTML, /A 文件超过 20 MB/);
+
+  // Start C.xlsx (403 text body), then close the reader (fileSeq++ + abortFileLoad) before body resolves.
+  const openC = shared.openInboxFile({ url: "/api/inbox/media?id=c&kind=file&name=c.xlsx", name: "c.xlsx", kind: "file" });
+  await new Promise((r) => setTimeout(r, 0));
+  shared.fileSeq++;
+  shared.abortFileLoad();
+  nodes["#fv-body"].innerHTML = "<p>closed</p>";
+  release403Body();
+  await openC;
+  assert.equal(nodes["#fv-body"].innerHTML, "<p>closed</p>");
+
+  // Start D.txt (non-ok GET text body), supersede with B.xlsx before D's text body resolves.
+  const openD = shared.openInboxFile({ url: "/api/inbox/media?id=d&kind=file&name=d.txt", name: "d.txt", kind: "file" });
+  await new Promise((r) => setTimeout(r, 0));
+  await shared.openInboxFile({ url: "/api/inbox/media?id=b&kind=file&name=b.xlsx", name: "b.xlsx", kind: "file" });
+  releaseGetErrBody();
+  await openD;
+  assert.match(nodes["#fv-body"].innerHTML, /Budget/);
+  assert.doesNotMatch(nodes["#fv-body"].innerHTML, /D 服务器错误/);
+});
+
+test("C16-08: structured XLSX sheet switch restores keyboard focus to active tab", () => {
+  const { shared, ctx } = loadRenderingHarness(async () => null);
+  let activeElement = null;
+  ctx.document.activeElement = null;
+  Object.defineProperty(ctx.document, "activeElement", {
+    get: () => activeElement,
+    set: (v) => { activeElement = v; },
+    configurable: true,
+  });
+
+  // Minimal stateful DOM stub for body that parses .lk-sheet-tab buttons on innerHTML assignment.
+  let tabButtons = [];
+  const body = {
+    _html: "",
+    scrollTop: 0,
+    scrollLeft: 0,
+    get innerHTML() { return this._html; },
+    set innerHTML(html) {
+      this._html = String(html);
+      // Detaching previous DOM drops activeElement to body (just like real browsers).
+      if (tabButtons.includes(activeElement)) activeElement = { tagName: "BODY" };
+      tabButtons = [];
+      const re = /<button[^>]*class="([^"]*lk-sheet-tab[^"]*)"[^>]*>([^<]*)<\/button>/g;
+      for (const m of this._html.matchAll(re)) {
+        const tag = m[0];
+        const cls = m[1].split(/\s+/);
+        const lkSheet = /data-lk-sheet="([^"]*)"/.exec(tag)?.[1] ?? "";
+        const listeners = new Map();
+        const btn = {
+          tagName: "BUTTON",
+          textContent: m[2],
+          dataset: lkSheet !== "" ? { lkSheet } : {},
+          classList: { contains: (c) => cls.includes(c) },
+          getAttribute: (k) => (k === "data-lk-sheet" ? (lkSheet !== "" ? lkSheet : null) : k === "role" ? "tab" : null),
+          closest: (sel) => (sel.includes(".lk-sheet-tab") ? btn : null),
+          addEventListener: (t, fn) => listeners.set(t, [...(listeners.get(t) || []), fn]),
+          dispatch(t, ev = {}) { for (const fn of listeners.get(t) || []) fn(ev); },
+          focusCalls: [],
+          focus(opts) { this.focusCalls.push(opts); activeElement = this; },
+        };
+        tabButtons.push(btn);
+      }
+    },
+    contains: (node) => tabButtons.includes(node),
+    querySelectorAll: (sel) => (sel.includes(".lk-sheet-tab") ? tabButtons : []),
+    querySelector: (sel) => (sel.includes(".lk-sheet-tab.active") ? tabButtons.find((b) => b.classList.contains("active")) || null : null),
+  };
+
+  shared.renderStructuredFile(body, {
+    kind: "sheet", format: "xlsx",
+    sheets: [
+      { name: "Summary", rows: [["K", "V"], ["Alpha", "1"]], total_rows: 2, total_cols: 2 },
+      { name: "Detail", rows: [["K", "V"], ["Beta", "2"]], total_rows: 2, total_cols: 2 },
+      { name: "Notes", rows: [["K"], ["Gamma"]], total_rows: 2, total_cols: 1 },
+    ],
+  }, { name: "multi.xlsx" });
+
+  assert.equal(tabButtons.length, 3);
+  assert.match(body.innerHTML, /Alpha/);
+
+  // Focus and activate the second sheet tab -> focus must stay on the newly active "Detail" tab, not drop to BODY.
+  activeElement = tabButtons[1];
+  tabButtons[1].dispatch("click");
+  assert.match(body.innerHTML, /Beta/);
+  assert.equal(activeElement?.textContent, "Detail");
+  assert.equal(activeElement?.classList.contains("active"), true);
+  assert.equal(activeElement?.focusCalls.length, 1);
+  assert.equal(activeElement?.focusCalls[0]?.preventScroll, true);
+
+  // Switch again while focus is on the third tab -> focus stays on newly active "Notes" tab.
+  activeElement = tabButtons[2];
+  tabButtons[2].dispatch("click");
+  assert.match(body.innerHTML, /Gamma/);
+  assert.equal(activeElement?.textContent, "Notes");
+  assert.equal(activeElement?.classList.contains("active"), true);
+  assert.equal(activeElement?.focusCalls.length, 1);
+  assert.equal(activeElement?.focusCalls[0]?.preventScroll, true);
+
+  // Clicking a tab without keyboard focus inside the tablist does not steal focus.
+  activeElement = { tagName: "BODY" };
+  tabButtons[0].dispatch("click");
+  assert.match(body.innerHTML, /Alpha/);
+  assert.equal(activeElement?.tagName, "BODY");
 });

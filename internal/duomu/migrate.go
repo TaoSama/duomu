@@ -77,21 +77,28 @@ func runSelfMigration(opts selfMigrationOptions) migrationStatus {
 	svcOK := true
 	pending := false
 	if !opts.SkipService && opts.Role != "" && !duomuHomeEnvSet() {
-		dataDir := defaultDataDir(home)
-		state, err := migrateService(opts.Role, exe, dataDir)
-		if err != nil {
+		if !dataOK || !binOK {
 			svcOK = false
-			log.Printf("duomu migrate: service: %v", err)
-			errs = append(errs, "service: "+err.Error())
+		} else if dataDir, dirErr := resolveDataDir(home); dirErr != nil {
+			svcOK = false
+			log.Printf("duomu migrate: service skipped due to data dir: %v", dirErr)
+			errs = append(errs, "service: "+dirErr.Error())
 		} else {
-			switch state {
-			case servicePending:
+			state, err := migrateService(opts.Role, exe, dataDir)
+			if err != nil {
 				svcOK = false
-				pending = true
-			case serviceSkipped:
-				svcOK = false
-			case serviceMigrated, serviceNotManaged:
-				svcOK = true
+				log.Printf("duomu migrate: service: %v", err)
+				errs = append(errs, "service: "+err.Error())
+			} else {
+				switch state {
+				case servicePending:
+					svcOK = false
+					pending = true
+				case serviceSkipped:
+					svcOK = false
+				case serviceMigrated, serviceNotManaged:
+					svcOK = true
+				}
 			}
 		}
 	}
@@ -124,8 +131,13 @@ func migrateDataDirAt(oldDir, newDir string) (bool, error) {
 
 	if newErr == nil {
 		if oldErr == nil && oldInfo.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(markerInNew)
-			return true, nil
+			newStat, nsErr := os.Stat(newDir)
+			oldStat, osErr := os.Stat(oldDir)
+			if nsErr == nil && osErr == nil && os.SameFile(newStat, oldStat) {
+				_ = os.Remove(markerInNew)
+				return true, nil
+			}
+			return false, &dataDirConflictError{OldDir: oldDir, NewDir: newDir}
 		}
 		if os.IsNotExist(oldErr) {
 			if _, merr := os.Lstat(markerInNew); merr == nil {
@@ -145,7 +157,7 @@ func migrateDataDirAt(oldDir, newDir string) (bool, error) {
 			} else if absorbed {
 				return true, nil
 			}
-			return false, fmt.Errorf("both %s and %s exist as directories", oldDir, newDir)
+			return false, &dataDirConflictError{OldDir: oldDir, NewDir: newDir}
 		}
 		return false, fmt.Errorf("unexpected existing path at %s", oldDir)
 	}

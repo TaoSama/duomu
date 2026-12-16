@@ -2,11 +2,13 @@ package duomu
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // attachTestNode gives sp a remote computer "node-1" served by a separate
@@ -141,5 +143,54 @@ func TestSuperSpawnGivesWorkerItsOwnCopyOfAnUpload(t *testing.T) {
 	}
 	if b, err := os.ReadFile(paths[0]); err != nil || string(b) != "image bytes" {
 		t.Fatalf("copy %q: %v", b, err)
+	}
+}
+
+func TestSuperSendRejectsReplacedWorkerDuringUploadCopy(t *testing.T) {
+	t.Setenv("COLLIE_HOME", t.TempDir())
+	_, sp, _ := simAgent(t)
+	orig := writeTestUpload(t, "shot.png", "image bytes")
+	t0 := time.Now().Add(-time.Minute)
+
+	replaced := make(chan struct{})
+	node1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// While copying upload to node-1, replace worker-1 with a new generation on node-2.
+		sp.mu.Lock()
+		sp.st.Workers["worker-1"] = &Worker{
+			Name:      "worker-1",
+			Thread:    mainThread,
+			PaneID:    "wB:p1@node-2",
+			Machine:   "node-2",
+			CreatedAt: t0.Add(30 * time.Second),
+		}
+		sp.mu.Unlock()
+		close(replaced)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"path":"/tmp/node1/uploads/20261216/abcdef-shot.png"}`))
+	}))
+	t.Cleanup(node1.Close)
+	sp.s.herdr.attach(&Machine{ID: "node-1", Name: "node-1", Online: true, client: rewriteHTTPClient(node1.URL, nil)})
+	setTestRouterOn(sp, "")
+
+	sp.mu.Lock()
+	sp.st.Workers["worker-1"] = &Worker{
+		Name:      "worker-1",
+		Thread:    mainThread,
+		PaneID:    "wA:p1@node-1",
+		Machine:   "node-1",
+		CreatedAt: t0,
+	}
+	sp.mu.Unlock()
+
+	w := httptest.NewRecorder()
+	sp.s.superSend(w, httptest.NewRequest("POST", "/api/super/send", strings.NewReader(`{"to":"worker-1","text":"看图 `+orig+`"}`)))
+	<-replaced
+	if w.Code != http.StatusConflict {
+		t.Fatalf("send status = %d, want 409: %s", w.Code, w.Body.String())
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 {
+		t.Fatalf("stale send enqueued task on replaced worker: entries=%d triggers=%d", len(sp.st.Entries), len(sp.st.Triggers))
 	}
 }
