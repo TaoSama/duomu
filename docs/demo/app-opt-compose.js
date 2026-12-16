@@ -589,7 +589,7 @@ duomuApp.register(function* (shared) {
     if (mainScroller.scrollTop <= naturalMax) setCollapsePad(0);
   }, { passive: true });
 
-  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .reply-dismiss, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .qbar, #file-view, a.fpath, .qt-menu, .toasts, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #duomu-menu, #ptx-bar, dialog";
+  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .reply-dismiss, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .qbar, #file-view, a.fpath, .qt-menu, .bm-pop, .toasts, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #duomu-menu, #ptx-bar, dialog";
 
   document.addEventListener("pointerdown", (ev) => {
     if (!shared.optWrite) { downInfo = null; return; }

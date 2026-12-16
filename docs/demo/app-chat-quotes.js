@@ -23,9 +23,17 @@ duomuApp.register(function* (shared) {
     const toMain = kind && kind !== "super"
       ? `<button type="button" data-quote-to-collie>${shared.ico("quote")}${globalThis.DuomuI18n?.t("chat.quoteToMain") ?? "引用到 Duomu 主会话"}</button>`
       : "";
+    // Phase 1 bookmarks only apply to the main chat, placed before Side chat.
+    const qEsc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    const bmSave = globalThis.DuomuI18n?.t("bm.save") ?? "存为书签";
+    const bmShort = globalThis.DuomuI18n?.t("bm.saveShort") ?? "书签";
+    const bmTitle = globalThis.DuomuI18n?.t("bm.saveSelTitle") ?? "把选中的内容存为书签";
+    const bookmark = !kind || kind === "super"
+      ? `<button type="button" data-bm-selection title="${qEsc(bmTitle)}" aria-label="${qEsc(bmSave)}">${shared.ico("bookmark-plus")}<span class="bm-sel-long">${qEsc(bmSave)}</span><span class="bm-sel-short">${qEsc(bmShort)}</span></button>`
+      : "";
     // Side chat comes last: it opens a panel instead of quoting (app-chat-aside.js).
     const aside = `<button type="button" data-aside>${shared.ico("message-circle")}${globalThis.DuomuI18n?.t("aside.open") ?? "侧边聊天"}</button>`;
-    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.DuomuI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.DuomuI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}${aside}`;
+    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.DuomuI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.DuomuI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}${bookmark}${aside}`;
   };
   syncQuoteBarText();
   // onChange emits a {pref, lang} detail; wrap it so the detail object is
@@ -259,7 +267,19 @@ duomuApp.register(function* (shared) {
     const maxLeft = clip.right - bar.offsetWidth - gap;
     const above = r.top - bar.offsetHeight - gap;
     bar.style.left = Math.max(minLeft, Math.min(center - bar.offsetWidth / 2, maxLeft)) + "px";
-    bar.style.top = (above >= visibleTop ? above : Math.min(r.bottom + gap, visibleBottom - bar.offsetHeight - gap)) + "px";
+    let topPx = above >= visibleTop ? above : Math.min(r.bottom + gap, visibleBottom - bar.offsetHeight - gap);
+    bar.style.top = topPx + "px";
+    if (surface.kind === "super" && typeof document.querySelectorAll === "function" && typeof bar.getBoundingClientRect === "function") {
+      const br = bar.getBoundingClientRect();
+      const nodes = document.querySelectorAll("#super-thread .pt-seg, #super-thread .pt-badge");
+      const overlapsTopic = br.width && br.height && nodes && [...nodes].some((el) => {
+        const tr = el.getBoundingClientRect();
+        return tr.width && tr.height && br.left < tr.right && br.right > tr.left && br.top < tr.bottom + 2 && br.bottom > tr.top - 2;
+      });
+      if (overlapsTopic && r.bottom + br.height + 16 < visibleBottom) {
+        bar.style.top = Math.round(r.bottom + gap) + "px";
+      }
+    }
   }
 
   function read(reposition = true) {
@@ -297,6 +317,16 @@ duomuApp.register(function* (shared) {
       clear();
       const ok = await shared.copyText(quote.text);
       shared.toast(ok ? (globalThis.DuomuI18n?.t("chat.copiedSelection") ?? "已复制选中的文字") : (globalThis.DuomuI18n?.t("chat.copyFailed") ?? "复制失败"), ok ? "" : "attn");
+      return;
+    }
+    if (button.hasAttribute("data-bm-selection")) {
+      const text = String(quote.text || "").trim();
+      const entryId = quote.entry || "";
+      getSelection().removeAllRanges();
+      clear();
+      if (text) {
+        void shared.createBookmark?.({ entryId, content: text, selectionMode: "excerpt", anchor: text.slice(0, 60) });
+      }
       return;
     }
     if (button.hasAttribute("data-aside")) {

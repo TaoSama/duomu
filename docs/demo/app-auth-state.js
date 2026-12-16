@@ -44,12 +44,14 @@ duomuApp.register(function* (shared) {
     if (typeof shared.signOutVersion === "number") shared.signOutVersion++;
     globalThis.duomuLarkReader?.close();
     lastTasksVersion = undefined;
+    lastBookmarksVersion = undefined;
     supFreshness = 0;
     const appEl = (0, shared.$)("#app");
     if (appEl && !appEl.hidden) loginError = null;
     renderLoginError();
     if (view === "wb") shared.workbench.close();
     (0, shared.resetTaskPanel)();
+    if (typeof shared.resetBookmarks === "function") shared.resetBookmarks();
     (0, shared.resetHeaderStatus)?.();
     (0, shared.dropSnap)();
     shared.resetLeaderPins?.();
@@ -237,6 +239,7 @@ duomuApp.register(function* (shared) {
   let current = null;  // pane id when view === "pane"
 
   let lastTasksVersion;
+  let lastBookmarksVersion;
   // SSE liveness: an OPEN EventSource that has not delivered anything for a
   // while is a zombie socket. Page resumes reuse a healthy stream instead of
   // tearing it down, and only reconnect when the socket is actually stale.
@@ -280,6 +283,12 @@ duomuApp.register(function* (shared) {
       if (!current()) return;
       ev._activityAt = Date.now();
       shared.activityLogsVersionChanged?.();
+    });
+    ev.addEventListener("bookmarks-version", (e) => {
+      if (!current()) return;
+      ev._activityAt = Date.now();
+      if (lastBookmarksVersion !== undefined && e.data !== lastBookmarksVersion && typeof shared.bookmarksVersionChanged === "function") shared.bookmarksVersionChanged();
+      lastBookmarksVersion = e.data;
     });
     ev.addEventListener("super", (e) => {
       if (!current()) return;

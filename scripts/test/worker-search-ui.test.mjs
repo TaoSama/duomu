@@ -78,7 +78,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
           if (!await input.isVisible()) await page.locator("#super-search-btn").click();
         };
         await open();
-        const recent = page.locator("#super-search-list").getByRole("option").filter({ hasText: "任务 · 已归档" });
+        const recent = page.locator("#super-search-list").getByRole("option").filter({ hasText: "任务" }).filter({ hasText: "已归档" });
         await recent.waitFor();
         assert.equal(await recent.count(), 1);
         assert.match(await recent.innerText(), /补齐订单分页回归用例/);
@@ -99,8 +99,8 @@ test("worker recovery is visible and chat search opens live and historical tasks
         assert.equal(await page.locator("#super-search-panel").isVisible(), false);
         await input.fill("订单分页");
         const options = page.locator("#super-search-list").getByRole("option");
-        const live = options.filter({ hasText: "任务 · 重试中" });
-        const ended = options.filter({ hasText: "任务 · 已结束" });
+        const live = options.filter({ hasText: "任务" }).filter({ hasText: "重试中" });
+        const ended = options.filter({ hasText: "任务" }).filter({ hasText: "已结束" });
         await ended.waitFor();
         assert.equal(await options.count(), 2);
         assert.equal(await live.getAttribute("aria-selected"), "true");

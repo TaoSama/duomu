@@ -6,12 +6,14 @@ duomuApp.register(function* (shared) {
     get restoreGlobalSearch() { return restoreGlobalSearch; },
     get suspendSuperSearch() { return suspendSuperSearch; },
     get restoreSuperSearch() { return restoreSuperSearch; },
+    get refreshSuperSearch() { return refreshSuperSearch; },
   };
 
   // ───────────────────────────── Duomu conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
   let searchQuery = "", searchHits = [], searchIdx = -1, searchSettled = false;
-  let suspendSearchFn = null, restoreSearchFn = null;
+  let lastSearchPayload = { messages: [], total: 0, hasMore: false, workers: [] };
+  let suspendSearchFn = null, restoreSearchFn = null, refreshSearchFn = null;
   let captureGlobalSearchFn = null, applyGlobalSearchFn = null;
   {
     const btn = (0, shared.$)("#super-search-btn"), wrap = (0, shared.$)("#super-search"), input = (0, shared.$)("#super-search-input");
@@ -106,14 +108,21 @@ duomuApp.register(function* (shared) {
       return hits;
     };
     const renderSearchResults = (q, messages, total, hasMore, { workers = [], loading = false, failed = false } = {}) => {
-      const parsed = taskQuery.parse(q);
-      const localTasks = q ? localTaskMatches(parsed.textQuery) : [];
-      const tasks = taskHits([...workers, ...localTasks], parsed);
-      const hits = [...tasks, ...messages];
+      const bmParsed = shared.parseBookmarkSearchQuery ? shared.parseBookmarkSearchQuery(q) : { onlyBookmark: false, cleanQ: q };
+      const bmMatched = shared.matchBookmarksForSearch ? shared.matchBookmarksForSearch(q) : [];
+      const bmList = (!q && !bmParsed.onlyBookmark) ? bmMatched.slice(0, 3) : bmMatched;
+      const bmHits = bmList.map((b) => ({ bookmark: b }));
+      const parsed = taskQuery.parse(bmParsed.onlyBookmark ? "" : q);
+      const localTasks = (!bmParsed.onlyBookmark && q) ? localTaskMatches(parsed.textQuery) : [];
+      const tasks = bmParsed.onlyBookmark ? [] : taskHits([...workers, ...localTasks], parsed);
+      const msgs = bmParsed.onlyBookmark ? [] : messages;
+      const msgTotal = bmParsed.onlyBookmark ? 0 : total;
+      const hits = [...bmHits, ...tasks, ...msgs];
       const prior = q === searchQuery ? searchHits[searchIdx] : null;
       searchQuery = q;
       searchHits = hits;
       searchSettled = !loading && !failed;
+      lastSearchPayload = { messages, total, hasMore, workers };
       if (!q && !hits.length) {
         metaEl.hidden = true;
         metaEl.textContent = "";
@@ -124,44 +133,84 @@ duomuApp.register(function* (shared) {
         return;
       }
       metaEl.hidden = !q || loading || failed;
-      const count = tasks.length + total;
-      metaEl.textContent = hasMore ? (globalThis.DuomuI18n?.t("search.countMore", { shown: hits.length, total: count }) ?? `${hits.length}/${count} 条`) : (globalThis.DuomuI18n?.t("search.count", { n: count }) ?? `${count} 条`);
+      const count = bmHits.length + tasks.length + msgTotal;
+      metaEl.textContent = (hasMore && !bmParsed.onlyBookmark)
+        ? (globalThis.DuomuI18n?.t("search.countMore", { shown: hits.length, total: count }) ?? `${hits.length}/${count} 条`)
+        : (globalThis.DuomuI18n?.t("search.count", { n: count }) ?? `${count} 条`);
       if (!hits.length) {
         headEl.hidden = true;
-        listEl.innerHTML = `<div class="ss-empty">${loading ? (0, shared.esc)(globalThis.DuomuI18n?.t("search.loading") ?? "正在搜索…") : failed ? (0, shared.esc)(globalThis.DuomuI18n?.t("search.failed") ?? "搜索失败，请重试") : (0, shared.esc)(globalThis.DuomuI18n?.t("search.empty", { q }) ?? `没有找到包含「${q}」的对话或任务`)}</div>`;
+        const emptyMsg = loading
+          ? (globalThis.DuomuI18n?.t("search.loading") ?? "正在搜索…")
+          : failed
+            ? (globalThis.DuomuI18n?.t("search.failed") ?? "搜索失败，请重试")
+            : bmParsed.onlyBookmark && !bmParsed.cleanQ
+              ? (globalThis.DuomuI18n?.t("search.noBookmarks") ?? "还没有书签")
+              : bmParsed.onlyBookmark
+                ? (globalThis.DuomuI18n?.t("search.emptyBookmarks", { q: bmParsed.cleanQ }) ?? `没有找到包含「${bmParsed.cleanQ}」的书签`)
+                : (globalThis.DuomuI18n?.t("search.empty", { q }) ?? `没有找到包含「${q}」的对话或任务`);
+        listEl.innerHTML = `<div class="ss-empty">${(0, shared.esc)(emptyMsg)}</div>`;
         searchIdx = -1;
         showSearchPanel();
         input.removeAttribute("aria-activedescendant");
         return;
       }
       headEl.hidden = false;
-      const headText = !q
-        ? (globalThis.DuomuI18n?.t("search.recentTasks") ?? "最近已结束 / 已归档任务")
-        : tasks.length
-        ? (globalThis.DuomuI18n?.t("search.headTasks", {
-            tasks: tasks.length,
-            rest: loading ? "" : failed ? (globalThis.DuomuI18n?.t("search.headTasksFail") ?? " · 消息搜索失败") : (globalThis.DuomuI18n?.t("search.headTasksMsgs", { n: total }) ?? ` · ${total} 条消息`),
-          }) ?? `${tasks.length} 个任务${loading ? "" : failed ? " · 消息搜索失败" : ` · ${total} 条消息`}`)
-        : hasMore ? (globalThis.DuomuI18n?.t("search.headMore", { total, shown: messages.length }) ?? `找到 ${total} 条，显示最近 ${messages.length} 条`)
-        : (globalThis.DuomuI18n?.t("search.headFound", { total }) ?? `找到 ${total} 条相关消息`);
+      let headText;
+      if (!q) {
+        headText = bmHits.length && tasks.length
+          ? (globalThis.DuomuI18n?.t("search.recentBookmarksTasks") ?? "最近书签与任务")
+          : bmHits.length
+            ? (globalThis.DuomuI18n?.t("search.recentBookmarks") ?? "最近书签")
+            : (globalThis.DuomuI18n?.t("search.recentTasks") ?? "最近已结束 / 已归档任务");
+      } else if (bmParsed.onlyBookmark && !bmParsed.cleanQ) {
+        headText = globalThis.DuomuI18n?.t("search.allBookmarks", { n: bmHits.length }) ?? `全部书签（${bmHits.length} 条）`;
+      } else if (bmHits.length) {
+        const parts = [globalThis.DuomuI18n?.t("search.partBookmarks", { n: bmHits.length }) ?? `${bmHits.length} 条书签`];
+        if (tasks.length) parts.push(globalThis.DuomuI18n?.t("search.partTasks", { n: tasks.length }) ?? `${tasks.length} 个任务`);
+        if (!loading && !failed && msgTotal) parts.push(globalThis.DuomuI18n?.t("search.partMsgs", { n: msgTotal }) ?? `${msgTotal} 条消息`);
+        const suffix = failed ? (globalThis.DuomuI18n?.t("search.headTasksFail") ?? " · 消息搜索失败") : "";
+        headText = (globalThis.DuomuI18n?.t("search.headFoundParts", { parts: parts.join(" · ") }) ?? `找到 ${parts.join(" · ")}`) + suffix;
+      } else if (tasks.length) {
+        headText = globalThis.DuomuI18n?.t("search.headTasks", {
+          tasks: tasks.length,
+          rest: loading ? "" : failed ? (globalThis.DuomuI18n?.t("search.headTasksFail") ?? " · 消息搜索失败") : (globalThis.DuomuI18n?.t("search.headTasksMsgs", { n: msgTotal }) ?? ` · ${msgTotal} 条消息`),
+        }) ?? `${tasks.length} 个任务${loading ? "" : failed ? " · 消息搜索失败" : ` · ${msgTotal} 条消息`}`;
+      } else if (hasMore) {
+        headText = globalThis.DuomuI18n?.t("search.headMore", { total: msgTotal, shown: msgs.length }) ?? `找到 ${msgTotal} 条，显示最近 ${msgs.length} 条`;
+      } else {
+        headText = globalThis.DuomuI18n?.t("search.headFound", { total: msgTotal }) ?? `找到 ${msgTotal} 条相关消息`;
+      }
       headEl.innerHTML = `<span>${(0, shared.esc)(headText)}</span><span class="ss-hint">${(0, shared.esc)(globalThis.DuomuI18n?.t("search.hint") ?? "↑↓ 选择 · ↵ 定位")}</span>`;
-      searchIdx = prior ? Math.max(0, hits.findIndex((hit) => prior.href ? hit.href === prior.href : hit.id === prior.id)) : 0;
+      searchIdx = prior ? Math.max(0, hits.findIndex((hit) => prior.bookmark ? hit.bookmark?.id === prior.bookmark.id : prior.href ? hit.href === prior.href : hit.id === prior.id)) : 0;
+      const taskKindLabel = globalThis.DuomuI18n?.t("search.kindTask") ?? "任务";
+      const chatKindLabel = globalThis.DuomuI18n?.t("search.kindChat") ?? "会话";
+      const taskBadge = `<span class="pill plain">${(0, shared.ico)("list-checks")}<span>${(0, shared.esc)(taskKindLabel)}</span></span>`;
+      const chatBadge = `<span class="pill plain">${(0, shared.ico)("message-square-text")}<span>${(0, shared.esc)(chatKindLabel)}</span></span>`;
       listEl.innerHTML = hits.map((h, i) => {
+        if (h.bookmark && shared.bookmarkSearchItemHTML) {
+          return shared.bookmarkSearchItemHTML(h.bookmark, bmParsed.cleanQ, `ss-opt-${i}`, highlightSnippet);
+        }
         const who = h.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu";
         if (h.href) {
-          return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
-            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span><span class="ss-when">${(0, shared.esc)(globalThis.DuomuI18n?.t("search.taskPrefix", { status: h.status }) ?? `任务 · ${h.status}`)}</span></div>
+          return `<button type="button" class="ss-item is-task" id="ss-opt-${i}" role="option" aria-selected="false">
+            <div class="ss-top"><span class="ss-lead">${taskBadge}<span class="ss-who user">${highlightSnippet(h.title, parsed.textQuery)}</span></span><span class="ss-when">${(0, shared.esc)(h.status)}</span></div>
             <div class="ss-snip">${highlightSnippet(h.snippet, parsed.textQuery)}</div>
           </button>`;
         }
         const at = +new Date(h.at) || 0;
-        return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${(0, shared.esc)(h.id)}">
-          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(at ? (0, shared.sepTime)(at) : "")}</span></div>
+        return `<button type="button" class="ss-item is-chat${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${(0, shared.esc)(h.id)}">
+          <div class="ss-top"><span class="ss-lead">${chatBadge}<span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span></span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(at ? (0, shared.sepTime)(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`;
       }).join("");
       showSearchPanel();
       syncSearchActive(false);
+    };
+    refreshSearchFn = () => {
+      if (!panel || panel.hidden || !wrap || wrap.hidden) return;
+      const q = input.value.trim();
+      if (q !== searchQuery) return;
+      renderSearchResults(q, lastSearchPayload.messages, lastSearchPayload.total, lastSearchPayload.hasMore, { workers: lastSearchPayload.workers });
     };
     const cancelSearch = () => {
       clearTimeout(searchTimer);
@@ -173,6 +222,11 @@ duomuApp.register(function* (shared) {
     const runSuperSearch = async (raw) => {
       const q = String(raw || "").trim();
       const seq = cancelSearch();
+      const bmParsed = shared.parseBookmarkSearchQuery ? shared.parseBookmarkSearchQuery(q) : { onlyBookmark: false, cleanQ: q };
+      if (bmParsed.onlyBookmark) {
+        renderSearchResults(q, [], 0, false, { workers: [] });
+        return;
+      }
       renderSearchResults(q, [], 0, false, { loading: !!q });
       const ctrl = new AbortController();
       searchAbort = ctrl;
@@ -276,6 +330,12 @@ duomuApp.register(function* (shared) {
     const selectSearchHit = (hit) => {
       if (!hit || input.value.trim() !== searchQuery) return;
       cancelSearch();
+      if (hit.bookmark) {
+        window.__duomuHideSearchPanel();
+        if ((0, shared.narrow)()) input?.blur();
+        void shared.jumpToBookmark?.(hit.bookmark);
+        return;
+      }
       if (hit.href) {
         window.__duomuHideSearchPanel();
         input.blur();
@@ -392,6 +452,9 @@ duomuApp.register(function* (shared) {
   }
   function restoreSuperSearch(snap) {
     restoreSearchFn?.(snap);
+  }
+  function refreshSuperSearch() {
+    refreshSearchFn?.();
   }
 
 });

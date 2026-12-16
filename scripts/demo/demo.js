@@ -302,6 +302,115 @@
     }
   }
   const pinnedIds = [entries[1].id];
+  const agoMs = (min) => Date.now() - min * 60000;
+  let bmSeq = 100;
+  const demoBookmarks = workerPreview ? [] : [
+    {
+      id: "bm-1",
+      title: "订单分页稳定排序 SQL 写法",
+      content: "同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```",
+      excerpt_anchor: "ORDER BY created_at DESC, id DESC",
+      note: "后续列表接口统一加主键兜底排序，避免翻页重复或漏行。",
+      tags: ["sql", "排查"],
+      source_entry_id: "e110",
+      source_topic: "订单分页与发布",
+      source_role: "collie",
+      source_at: agoMs(2.5),
+      source_query: "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。",
+      source_query_entry_id: "e101",
+      source_query_who: "你",
+      selection_mode: "excerpt",
+      pinned: true,
+      created_at: agoMs(2),
+      updated_at: agoMs(2),
+      source_status: "ok",
+      source_query_status: "ok",
+    },
+    {
+      id: "bm-2",
+      title: "v1.4 升级注意事项（配置改名 + Node 22）",
+      content: "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 `~/code/shop-web/CHANGELOG.md`。",
+      excerpt_anchor: "",
+      note: "",
+      tags: ["发布", "升级"],
+      source_entry_id: "e109",
+      source_topic: "订单分页与发布",
+      source_role: "collie",
+      source_at: agoMs(5.5),
+      source_query: "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。",
+      source_query_entry_id: "e101",
+      source_query_who: "你",
+      selection_mode: "full",
+      pinned: true,
+      created_at: agoMs(5),
+      updated_at: agoMs(5),
+      source_status: "ok",
+      source_query_status: "ok",
+    },
+    {
+      id: "bm-3",
+      title: "cart.ttl → cart.expire_after 压测基线",
+      content: "`cart.ttl` 统一改成 `cart.expire_after`（兼容旧字段一个版本）。1020 并发压测跑完了，P99 从 142ms 降到 89ms。",
+      excerpt_anchor: "P99 从 142ms 降到 89ms",
+      note: "灰度放量后对照 89ms 基线验收。",
+      tags: ["压测", "配置"],
+      source_entry_id: "e69",
+      source_topic: "缓存配置与压测",
+      source_role: "collie",
+      source_at: agoMs(60 * 37.5),
+      source_query: "结算页的缓存过期配置是不是要改名？顺便把压测基线跑一下。",
+      source_query_entry_id: "e68",
+      source_query_who: "你",
+      selection_mode: "excerpt",
+      pinned: false,
+      created_at: agoMs(60 * 37),
+      updated_at: agoMs(60 * 37),
+      source_status: "ok",
+      source_query_status: "ok",
+    },
+    {
+      id: "bm-4",
+      title: "COUPON_SCOPE 空购物车 400 根因",
+      content: "`coupon_validator.go` 在空购物车时跳过了 `COUPON_SCOPE` 默认值填充，导致老客户端传空串时返回 400。已经在 `~/code/shop-api/internal/coupons/validator.go` 补上兜底并加了单测。",
+      excerpt_anchor: "",
+      note: "",
+      tags: ["排查"],
+      source_entry_id: "e63",
+      source_topic: "优惠券校验",
+      source_role: "collie",
+      source_at: agoMs(60 * 51.8),
+      source_query: "帮我查一下 shop-api 里优惠券接口 COUPON_SCOPE 校验报错的栈，看看是不是上周迁移改出来的。",
+      source_query_entry_id: "e62",
+      source_query_who: "你",
+      selection_mode: "full",
+      pinned: false,
+      created_at: agoMs(60 * 51),
+      updated_at: agoMs(60 * 51),
+      source_status: "ok",
+      source_query_status: "ok",
+    },
+    {
+      id: "bm-5",
+      title: "首屏大图高优 + 折叠区图片懒加载",
+      content: "首屏大图保留高优先级，折叠区下方的商品卡片全部加上 `loading=\"lazy\"`，首屏体积少了约 30%。",
+      excerpt_anchor: "首屏体积少了约 30%",
+      note: "",
+      tags: ["性能"],
+      source_entry_id: "e75",
+      source_topic: "首页性能优化",
+      source_role: "collie",
+      source_at: agoMs(60 * 25.4),
+      source_query: "商品图片首屏加载有点慢，让 macbook 上的 Claude 改成懒加载试试。",
+      source_query_entry_id: "e74",
+      source_query_who: "你",
+      selection_mode: "excerpt",
+      pinned: false,
+      created_at: agoMs(60 * 25),
+      updated_at: agoMs(60 * 25),
+      source_status: "ok",
+      source_query_status: "ok",
+    },
+  ];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
     .map((l) => l.replace(/^\s*(?:[#>*•\-]+|\d+[.)])\s+/, "").replace(/\*\*|__|`/g, "").trim())
@@ -1580,6 +1689,63 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       else if (!body.pinned && idx >= 0) pinnedIds.splice(idx, 1);
       pushAll();
       return json({ ok: true, pinned: !!body.pinned });
+    }
+    if (p === "/api/super/bookmarks") {
+      const sortBm = () => [...demoBookmarks].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.created_at - a.created_at));
+      if (method === "GET") return json({ items: sortBm() });
+      const content = String(body.content || "").trim();
+      if (!content) return json({ error: "content is required" }, 400);
+      const mode = body.selection_mode === "excerpt" ? "excerpt" : "full";
+      const plainBm = (s) => String(s || "").replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, " $1 ").replace(/[*`#>]+/g, "").replace(/\s+/g, " ").trim();
+      const dup = body.source_entry_id && demoBookmarks.find((b) => b.source_entry_id === body.source_entry_id && b.selection_mode === mode && plainBm(b.content) === plainBm(content));
+      if (dup) return json({ item: dup, duplicate: true });
+      const now = Date.now();
+      const item = {
+        id: "bm-" + (++bmSeq),
+        title: String(body.title || "").trim() || plainBm(content).slice(0, 34) || "未命名书签",
+        content,
+        excerpt_anchor: String(body.excerpt_anchor || "").trim(),
+        note: String(body.note || "").trim(),
+        tags: Array.isArray(body.tags) ? [...new Set(body.tags.map((x) => String(x || "").replace(/^#/, "").trim()).filter(Boolean))] : [],
+        source_entry_id: String(body.source_entry_id || ""),
+        source_topic: String(body.source_topic || ""),
+        source_role: body.source_role === "user" ? "user" : "collie",
+        source_at: Number(body.source_at) || now,
+        source_query: String(body.source_query || ""),
+        source_query_entry_id: String(body.source_query_entry_id || ""),
+        source_query_who: String(body.source_query_who || ""),
+        selection_mode: mode,
+        pinned: !!body.pinned,
+        created_at: now,
+        updated_at: now,
+        source_status: body.source_entry_id ? "ok" : "missing",
+        source_query_status: body.source_query_entry_id ? "ok" : "",
+      };
+      demoBookmarks.unshift(item);
+      return json({ item, duplicate: false });
+    }
+    if (p.startsWith("/api/super/bookmarks/") && method === "POST") {
+      const rest = p.slice("/api/super/bookmarks/".length);
+      if (rest.endsWith("/delete")) {
+        const id = decodeURIComponent(rest.slice(0, -"/delete".length));
+        const idx = demoBookmarks.findIndex((b) => b.id === id);
+        if (idx < 0) return json({ error: "bookmark not found" }, 404);
+        demoBookmarks.splice(idx, 1);
+        return json({ ok: true });
+      }
+      const id = decodeURIComponent(rest);
+      const item = demoBookmarks.find((b) => b.id === id);
+      if (!item) return json({ error: "bookmark not found" }, 404);
+      if (body.title !== undefined) {
+        const t = String(body.title).trim();
+        if (!t) return json({ error: "title is required" }, 400);
+        item.title = t;
+      }
+      if (body.note !== undefined) item.note = String(body.note).trim();
+      if (Array.isArray(body.tags)) item.tags = [...new Set(body.tags.map((x) => String(x || "").replace(/^#/, "").trim()).filter(Boolean))];
+      if (body.pinned !== undefined) item.pinned = !!body.pinned;
+      item.updated_at = Date.now();
+      return json({ item });
     }
     if (p === "/api/super/read") {
       if (method === "POST" && entries.some((e) => isTalk(e) && e.id === body.id) && Number(body.id.slice(1)) > Number(readID.slice(1))) {

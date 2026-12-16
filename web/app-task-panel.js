@@ -26,6 +26,7 @@ duomuApp.register(function* (shared) {
     get openTaskLeader() { return openTaskLeader; },
     get openLeaderChat() { return openLeaderChat; },
     get dismissTaskPanel() { return dismissTaskPanel; },
+    get selectTaskTab() { return selectTaskTab; },
   };
 
   // ───────────────────────────── task view: Duomu's open tasks, one per
@@ -133,13 +134,16 @@ duomuApp.register(function* (shared) {
     const topicsEnabled = typeof shared.sup === "undefined" || shared.sup?.topics_goals !== false;
     const topics = topicsEnabled && typeof shared.taskTopics === "function" ? (0, shared.taskTopics)() : null;
     const hasTopics = topics !== null && topics !== false;
+    const bookmarks = typeof shared.taskBookmarks === "function" ? (0, shared.taskBookmarks)() : null;
+    const hasBookmarks = bookmarks !== null && bookmarks !== false;
     if (taskTab === "topics" && !hasTopics) taskTab = "active";
+    if (taskTab === "bookmarks" && !hasBookmarks) taskTab = "active";
     const activeTabCount = taskFiles ? tasks.length + activeLeaders.length : null;
     const doneTabCount = done?.tasks ? done.tasks.length + doneLeaders.length : null;
     const header = `<div class="tp-header">
       <div class="tp-h"><span class="tp-title">${(0, shared.esc)(globalThis.DuomuI18n?.t("collie.tasksLabel") ?? "任务")}</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${(0, shared.esc)(taskStateLabel(k))}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
       ${pinHintHTML}
-      ${window.duomuTasks.tabsHTML(taskTab, activeTabCount, doneTabCount, goals, topics)}
+      ${window.duomuTasks.tabsHTML(taskTab, activeTabCount, doneTabCount, goals, topics, bookmarks)}
       ${taskTab === "active" ? `<div class="tp-columns"><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colProgress") ?? "任务与进度")}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("task.colFollow") ?? "跟进与交付")}</span></div>` : ""}
     </div>`;
     const activeHTML = () => {
@@ -157,7 +161,7 @@ duomuApp.register(function* (shared) {
       const notice = done?.error ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.readErr", { err: done.error }) ?? ("读取失败：" + done.error)) : done ? (0, shared.esc)(globalThis.DuomuI18n?.t("task.doneEmpty") ?? "今天还没有完成的任务") : (0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…");
       return link + (groups || (done && !done.error && doneLeaders.length ? "" : `<div class="tp-empty" role="status">${notice}</div>`));
     };
-    const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : isDone ? shared.leaderListHTML(true, doneLeaders) + doneHTML() : shared.leaderListHTML(false, activeLeaders) + activeHTML();
+    const content = taskTab === "goals" ? goals.html : taskTab === "topics" && hasTopics ? topics.html : taskTab === "bookmarks" && hasBookmarks ? bookmarks.html : isDone ? shared.leaderListHTML(true, doneLeaders) + doneHTML() : shared.leaderListHTML(false, activeLeaders) + activeHTML();
     return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
   }
   function taskFollowupHTML(f, path, activeDecision) {
@@ -226,7 +230,7 @@ duomuApp.register(function* (shared) {
   function restoreTaskView(snapshot) {
     if (!snapshot) return;
     if (taskPanel.hidden) toggleTaskPanel(true);
-    taskTab = ["topics", "active", "done", "goals"].includes(snapshot.tab) ? snapshot.tab : "active";
+    taskTab = ["topics", "active", "done", "goals", "bookmarks"].includes(snapshot.tab) ? snapshot.tab : "active";
     foldedTaskGroups.clear();
     for (const key of snapshot.folded || []) foldedTaskGroups.add(key);
     taskScrollRestore = snapshot.scrollTop || 0;
@@ -276,19 +280,31 @@ duomuApp.register(function* (shared) {
       const focused = document.activeElement;
       const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
       const topicFilter = focused?.dataset?.ptxFilter;
+      const bmInputFocused = focused?.id === "bm-panel-q";
+      const bmSelStart = bmInputFocused ? focused.selectionStart : null;
+      const bmSelEnd = bmInputFocused ? focused.selectionEnd : null;
       const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
       taskPanel.innerHTML = taskPanel._html = html;
       if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(taskPanel);
       shared.taskDock.syncControls();
       if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
-      const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]`
-        : control ? `[data-task-control="${control}"]`
-        : topicFilter !== undefined ? `[data-ptx-filter="${CSS.escape(topicFilter)}"]` : "";
-      const refocus = selector ? taskPanel.querySelector(selector) : null;
-      if (refocus) refocus.focus({ preventScroll: true });
-      // The 全部对话 row disappears once its filter clears; keep keyboard place on the list or tab.
-      else if (topicFilter !== undefined)
-        (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
+      if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+      if (bmInputFocused) {
+        const nextIn = taskPanel.querySelector("#bm-panel-q");
+        if (nextIn) {
+          nextIn.focus({ preventScroll: true });
+          if (bmSelStart != null) nextIn.setSelectionRange(bmSelStart, bmSelEnd ?? bmSelStart);
+        }
+      } else {
+        const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]`
+          : control ? `[data-task-control="${control}"]`
+          : topicFilter !== undefined ? `[data-ptx-filter="${CSS.escape(topicFilter)}"]` : "";
+        const refocus = selector ? taskPanel.querySelector(selector) : null;
+        if (refocus) refocus.focus({ preventScroll: true });
+        // The 全部对话 row disappears once its filter clears; keep keyboard place on the list or tab.
+        else if (topicFilter !== undefined)
+          (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
+      }
     } else if (typeof window !== "undefined") {
       window.duomuTime?.syncTimers?.();
     }
@@ -463,6 +479,7 @@ duomuApp.register(function* (shared) {
     if (open) {
       if (taskErr) taskAt = 0;
       renderTaskPanel();
+      if (opening && typeof shared.syncTabRail === "function") shared.syncTabRail({ reveal: true });
     } else if (typeof window !== "undefined") {
       window.duomuTime?.syncTimers?.();
     }
@@ -522,7 +539,8 @@ duomuApp.register(function* (shared) {
     const selected = (0, shared.$)("#tp-tab-" + taskTab);
     selected?.focus({ preventScroll: true });
     // Narrow pinned docks can clip a tab; bring it back without vertical scrolling.
-    selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (typeof shared.syncTabRail === "function") shared.syncTabRail({ reveal: true });
+    else selected?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }
   taskPanel.addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;

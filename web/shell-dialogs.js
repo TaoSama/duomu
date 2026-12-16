@@ -31,7 +31,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
               <span class="visually-hidden" data-i18n="collie.searchSr">搜索和 Duomu 的对话或 Worker 任务</span>
             </label>
-            <input id="super-search-input" name="q" type="search" data-i18n-placeholder="collie.searchPlaceholder" placeholder="搜索对话或任务…" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="super-search-list">
+            <input id="super-search-input" name="q" type="search" data-i18n-placeholder="collie.searchPlaceholder" placeholder="搜索对话、书签或任务（is:bookmark 只看书签）" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="super-search-list">
             <span class="ss-meta" id="super-search-meta" hidden></span>
             <button type="button" class="ss-clear" id="super-search-clear" data-i18n-title="common.clearInput" data-i18n-aria="common.clearInput" title="清空输入" aria-label="清空输入" hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8l8 8M16 8l-8 8"/></svg>
