@@ -252,7 +252,9 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 	}
 	if source.Kind == kbKindProject {
 		var logCount int
-		_ = tx.QueryRowContext(ctx, `SELECT count(*) FROM kb_project_log WHERE project_id=?`, source.ID).Scan(&logCount)
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM kb_project_log WHERE project_id=?`, source.ID).Scan(&logCount); err != nil {
+			return err
+		}
 		srcMeta.DistillMark = fmt.Sprint(logCount)
 	} else {
 		srcMeta.DistillMark = source.OutputHash
@@ -263,7 +265,9 @@ func (in *kbIngest) fileTopicCandidatesTx(ctx context.Context, tx *sql.Tx, sourc
 }
 
 // scheduleTopicMerges enqueues kbLaneTopicMerge for up to kbTopicMergePerTick
-// dirty topics with pending candidates, oldest-updated first.
+// dirty topics with pending candidates, oldest-updated first. Any existing job
+// (including failed/done) with the exact same fingerprint blocks re-enqueue so
+// failed calls never spin indefinitely without new input or explicit retry.
 func (in *kbIngest) scheduleTopicMerges() error {
 	rows, err := in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
 		JOIN kb_entity_meta m ON m.object_id=o.object_id
@@ -273,7 +277,7 @@ func (in *kbIngest) scheduleTopicMerges() error {
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
 		ORDER BY o.updated_at ASC, o.object_id
-		LIMIT ?`, kbLaneTopicMerge, kbTopicMergePerTick)
+		LIMIT 20`, kbLaneTopicMerge)
 	if err != nil {
 		return err
 	}
@@ -290,7 +294,11 @@ func (in *kbIngest) scheduleTopicMerges() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	scheduled := 0
 	for _, id := range ids {
+		if scheduled >= kbTopicMergePerTick {
+			break
+		}
 		pts, err := loadKBTopicPoints(in.engine.db, id)
 		if err != nil {
 			return err
@@ -303,19 +311,31 @@ func (in *kbIngest) scheduleTopicMerges() error {
 			continue
 		}
 		fp := kbTopicFingerprint(pts, batch)
+		var already int
+		if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
+			WHERE object_id=? AND lane=? AND input_hash=?`, id, kbLaneTopicMerge, fp).Scan(&already); err != nil {
+			return err
+		}
+		if already > 0 {
+			continue
+		}
 		if err := in.enqueueJob(kbLaneTopicMerge, id, fp); err != nil {
 			return err
 		}
+		scheduled++
 	}
 	return nil
 }
 
 // scheduleProjectTopicDistill enqueues kbLaneTopic for active projects whose
 // timeline has grown by >= kbTopicProjectDistillMinLines or been quiet for
-// kbTopicProjectDistillQuiet since the last distill.
+// kbTopicProjectDistillQuiet since the last distill. Migrated baseline rows
+// marked "migrated:<N>" do not trigger model calls until new log lines arrive
+// or the user explicitly enables BackfillDistill.
 func (in *kbIngest) scheduleProjectTopicDistill() error {
 	now := in.engine.clock().Unix()
 	quietCutoff := now - int64(kbTopicProjectDistillQuiet.Seconds())
+	allowBackfill := in.engine.currentSettings().BackfillDistill
 	rows, err := in.engine.db.Query(`SELECT o.object_id,
 			COALESCE(m.distill_mark,''), COALESCE(m.distill_at,0),
 			(SELECT count(*) FROM kb_project_log l WHERE l.project_id=o.object_id) AS log_cnt,
@@ -327,7 +347,7 @@ func (in *kbIngest) scheduleProjectTopicDistill() error {
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
 		ORDER BY COALESCE(m.relevance,0) DESC, o.updated_at DESC
-		LIMIT 20`, kbLaneTopic)
+		LIMIT 50`, kbLaneTopic)
 	if err != nil {
 		return err
 	}
@@ -348,26 +368,43 @@ func (in *kbIngest) scheduleProjectTopicDistill() error {
 			continue
 		}
 		prev := 0
-		_, _ = fmt.Sscanf(mark, "%d", &prev)
+		if strings.HasPrefix(mark, "migrated:") {
+			if !allowBackfill {
+				_, _ = fmt.Sscanf(strings.TrimPrefix(mark, "migrated:"), "%d", &prev)
+			}
+		} else {
+			_, _ = fmt.Sscanf(mark, "%d", &prev)
+		}
 		delta := logCnt - prev
 		if delta <= 0 {
 			continue
 		}
-		if distillAt == 0 || delta >= kbTopicProjectDistillMinLines || lastLogAt <= quietCutoff {
+		if distillAt == 0 || delta >= kbTopicProjectDistillMinLines || lastLogAt <= quietCutoff || (allowBackfill && strings.HasPrefix(mark, "migrated:")) {
 			due = append(due, candidate{id: id, logCount: logCnt})
-			if len(due) >= kbTopicMergePerTick {
-				break
-			}
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	scheduled := 0
 	for _, c := range due {
-		if err := in.enqueueJob(kbLaneTopic, c.id, fmt.Sprintf("log:%d", c.logCount)); err != nil {
+		if scheduled >= kbTopicMergePerTick {
+			break
+		}
+		inputHash := fmt.Sprintf("log:%d", c.logCount)
+		var already int
+		if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
+			WHERE object_id=? AND lane=? AND input_hash=?`, c.id, kbLaneTopic, inputHash).Scan(&already); err != nil {
 			return err
 		}
+		if already > 0 {
+			continue
+		}
+		if err := in.enqueueJob(kbLaneTopic, c.id, inputHash); err != nil {
+			return err
+		}
+		scheduled++
 	}
 	return nil
 }
@@ -537,10 +574,17 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 		}
 	}
 	dropped := map[string]bool{}
+	addedCands := map[string]bool{}
 	for _, op := range ops {
 		switch op.Op {
 		case "add":
-			cs := fromCands(op.From)
+			var freshIDs []string
+			for _, id := range op.From {
+				if !addedCands[id] {
+					freshIDs = append(freshIDs, id)
+				}
+			}
+			cs := fromCands(freshIDs)
 			if len(cs) == 0 {
 				continue
 			}
@@ -557,6 +601,11 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 			cleaned, ok := kbValidTopicPoint(p)
 			if !ok {
 				continue
+			}
+			for _, id := range freshIDs {
+				if _, ok := candsByID[id]; ok {
+					addedCands[id] = true
+				}
 			}
 			attach(&cleaned, cs)
 			cleaned.ID = fmt.Sprintf("p%d", nextSeq)
@@ -596,7 +645,14 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 	out = slices.DeleteFunc(out, func(p kbStoredTopicPoint) bool { return dropped[p.ID] })
 	if over := len(out) - (kbTopicMaxPoints + kbTopicMergeSlack); over > 0 {
 		oldest := slices.Clone(out)
-		sort.SliceStable(oldest, func(i, j int) bool { return oldest[i].When < oldest[j].When })
+		pointOrderKey := func(p kbStoredTopicPoint) string {
+			if p.When != "" {
+				return "0:" + p.When
+			}
+			// Keep dateless evergreen facts after dated points when trimming.
+			return "1:" + p.ID
+		}
+		sort.SliceStable(oldest, func(i, j int) bool { return pointOrderKey(oldest[i]) < pointOrderKey(oldest[j]) })
 		gone := map[string]bool{}
 		for _, p := range oldest[:over] {
 			gone[p.ID] = true
@@ -604,6 +660,70 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 		out = slices.DeleteFunc(out, func(p kbStoredTopicPoint) bool { return gone[p.ID] })
 	}
 	return out, nextSeq
+}
+
+// kbVisibleTopicPoints filters points whose sources are all inactive, expired,
+// sensitive or explicitly excluded on kb_links, so excluded/trashed content
+// cannot surface in rendered summaries or FTS search.
+func kbVisibleTopicPoints(q kbQuerier, topicID string, points []kbStoredTopicPoint, now int64) ([]kbStoredTopicPoint, error) {
+	if len(points) == 0 {
+		return nil, nil
+	}
+	live := map[string]bool{}
+	srcRows, err := q.Query(`SELECT object_id FROM kb_objects
+		WHERE status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>?)`,
+		kbObjectActive, kbObjectFading, now)
+	if err != nil {
+		return nil, err
+	}
+	for srcRows.Next() {
+		var id string
+		if err := srcRows.Scan(&id); err != nil {
+			srcRows.Close()
+			return nil, err
+		}
+		live[id] = true
+	}
+	srcRows.Close()
+	if err := srcRows.Err(); err != nil {
+		return nil, err
+	}
+	excluded := map[string]bool{}
+	exRows, err := q.Query(`SELECT to_id FROM kb_links WHERE from_id=? AND relation=? AND state=?`,
+		topicID, kbDerivedLinkRelation, kbLinkExcluded)
+	if err != nil {
+		return nil, err
+	}
+	for exRows.Next() {
+		var id string
+		if err := exRows.Scan(&id); err != nil {
+			exRows.Close()
+			return nil, err
+		}
+		excluded[id] = true
+	}
+	exRows.Close()
+	if err := exRows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]kbStoredTopicPoint, 0, len(points))
+	for _, p := range points {
+		if len(p.Sources) == 0 {
+			out = append(out, p)
+			continue
+		}
+		hasVisible := false
+		for _, s := range p.Sources {
+			if live[s.ID] && !excluded[s.ID] {
+				hasVisible = true
+				break
+			}
+		}
+		if hasVisible {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 func renderKBTopicPointsSummary(name, note string, points []kbStoredTopicPoint) (string, error) {
@@ -676,7 +796,11 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 			return "", err
 		}
 	}
-	rendered, err := renderKBTopicPointsSummary(topic.Title, note, points)
+	visiblePoints, err := kbVisibleTopicPoints(tx, topic.ID, points, now)
+	if err != nil {
+		return "", err
+	}
+	rendered, err := renderKBTopicPointsSummary(topic.Title, note, visiblePoints)
 	if err != nil {
 		return "", err
 	}
@@ -774,19 +898,23 @@ func (in *kbIngest) applyTopicMerge(ctx context.Context, job kbJob, topic *kbObj
 	if err := completeKBClaim(tx, job); err != nil {
 		return err
 	}
-	if err := in.engine.store.writeText(kbTopicSummaryPath(topic.ID), rendered); err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := in.engine.store.writeText(kbTopicSummaryPath(topic.ID), rendered); err != nil {
+		log.Printf("knowledge-base: write topic summary %s: %v", topic.ID, err)
+	}
+	return nil
 }
 
 // kbForgetSourceDerivedTx removes a forgotten/expired source's contributions
 // from point-level topic storage (kb_topic_points, kb_topic_pending) and
-// project timelines (kb_project_log), pruning auto-nodes that lose all support.
-func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (rerenderTopics map[string]string, rerenderProjects []string, err error) {
+// project timelines (kb_project_log), pruning auto-nodes that lose all support
+// and returning pruned objects so the caller removes their files on disk.
+func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (rerenderTopics map[string]string, rerenderProjects []string, prunedObjs []*kbObject, err error) {
 	rerenderTopics = map[string]string{}
 	if len(removedSourceIDs) == 0 {
-		return rerenderTopics, nil, nil
+		return rerenderTopics, nil, nil, nil
 	}
 	removed := make(map[string]bool, len(removedSourceIDs))
 	for _, id := range removedSourceIDs {
@@ -798,7 +926,7 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 	// 1. Delete pending topic candidates from forgotten sources.
 	for srcID := range removed {
 		if _, err := tx.Exec(`DELETE FROM kb_topic_pending WHERE source_id=?`, srcID); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 
@@ -806,7 +934,7 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 	// sources become empty.
 	ptRows, err := tx.Query(`SELECT topic_id, point_id, path_json, kind, text, why, when_day, sources_json FROM kb_topic_points`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	byTopic := map[string][]kbStoredTopicPoint{}
 	touchedTopics := map[string]bool{}
@@ -816,7 +944,7 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 		var pathJSON, sourcesJSON string
 		if err := ptRows.Scan(&topicID, &p.ID, &pathJSON, &p.Kind, &p.Text, &p.Why, &p.When, &sourcesJSON); err != nil {
 			ptRows.Close()
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		_ = json.Unmarshal([]byte(pathJSON), &p.Path)
 		_ = json.Unmarshal([]byte(sourcesJSON), &p.Sources)
@@ -837,7 +965,7 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 	}
 	ptRows.Close()
 	if err := ptRows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for topicID := range touchedTopics {
 		topicObj, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, topicID))
@@ -845,36 +973,41 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 			continue
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		surviving := byTopic[topicID]
 		if len(surviving) == 0 {
 			if _, err := tx.Exec(`DELETE FROM kb_topic_points WHERE topic_id=?`, topicID); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			var pendingCnt, genCnt int
-			_ = tx.QueryRow(`SELECT count(*) FROM kb_topic_pending WHERE topic_id=?`, topicID).Scan(&pendingCnt)
-			_ = tx.QueryRow(`SELECT count(*) FROM kb_generated WHERE node_id=?`, topicID).Scan(&genCnt)
+			if err := tx.QueryRow(`SELECT count(*) FROM kb_topic_pending WHERE topic_id=?`, topicID).Scan(&pendingCnt); err != nil {
+				return nil, nil, nil, err
+			}
+			if err := tx.QueryRow(`SELECT count(*) FROM kb_generated WHERE node_id=?`, topicID).Scan(&genCnt); err != nil {
+				return nil, nil, nil, err
+			}
 			if pendingCnt == 0 && genCnt == 0 && kbCanAutoPruneNode(tx, topicObj) {
 				if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\')`, kbSuffixPattern(topicID)); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? ESCAPE '\'`, kbSuffixPattern(topicID)); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				if _, err := tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, topicID); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
+				prunedObjs = append(prunedObjs, topicObj)
 				continue
 			}
 		}
 		meta, err := loadKBEntityMeta(tx, topicID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		rendered, err := saveKBTopicPointsTx(context.Background(), tx, topicObj, surviving, meta.Note, now)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		rerenderTopics[topicID] = rendered
 	}
@@ -884,68 +1017,100 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 	for srcID := range removed {
 		pRows, err := tx.Query(`SELECT DISTINCT project_id FROM kb_project_log WHERE source_id=?`, srcID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		for pRows.Next() {
 			var pid string
 			if err := pRows.Scan(&pid); err != nil {
 				pRows.Close()
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			affectedProj[pid] = true
 		}
 		pRows.Close()
+		if err := pRows.Err(); err != nil {
+			return nil, nil, nil, err
+		}
 		if _, err := tx.Exec(`DELETE FROM kb_project_log WHERE source_id=?`, srcID); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
+	var prunedProjIDs []string
 	for pid := range affectedProj {
 		projObj, err := scanKBObject(tx.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, pid))
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		var logCnt, genCnt, linkCnt int
-		_ = tx.QueryRow(`SELECT count(*) FROM kb_project_log WHERE project_id=?`, pid).Scan(&logCnt)
-		_ = tx.QueryRow(`SELECT count(*) FROM kb_generated WHERE node_id=?`, pid).Scan(&genCnt)
-		_ = tx.QueryRow(`SELECT count(*) FROM kb_links WHERE from_id=? AND relation=? AND state=?`, pid, kbDerivedLinkRelation, kbLinkActive).Scan(&linkCnt)
+		if err := tx.QueryRow(`SELECT count(*) FROM kb_project_log WHERE project_id=?`, pid).Scan(&logCnt); err != nil {
+			return nil, nil, nil, err
+		}
+		if err := tx.QueryRow(`SELECT count(*) FROM kb_generated WHERE node_id=?`, pid).Scan(&genCnt); err != nil {
+			return nil, nil, nil, err
+		}
+		if err := tx.QueryRow(`SELECT count(*) FROM kb_links WHERE from_id=? AND relation=? AND state=?`, pid, kbDerivedLinkRelation, kbLinkActive).Scan(&linkCnt); err != nil {
+			return nil, nil, nil, err
+		}
 		if logCnt == 0 && genCnt == 0 && linkCnt == 0 && kbCanAutoPruneNode(tx, projObj) {
 			if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\')`, kbSuffixPattern(pid)); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if _, err := tx.Exec(`DELETE FROM search_docs WHERE doc_id LIKE ? ESCAPE '\'`, kbSuffixPattern(pid)); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			if _, err := tx.Exec(`DELETE FROM kb_objects WHERE object_id=?`, pid); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
+			prunedObjs = append(prunedObjs, projObj)
+			prunedProjIDs = append(prunedProjIDs, pid)
 			continue
 		}
 		meta, err := loadKBEntityMeta(tx, pid)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		meta.Dirty = true
 		meta.UpdatedAt = now
 		if err := saveKBEntityMetaTx(tx, meta); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		rerenderProjects = append(rerenderProjects, pid)
 	}
-	return rerenderTopics, rerenderProjects, nil
+	// Clean up dedupe verdicts referencing any removed or pruned project ID so
+	// forgotten project titles/reasons do not linger in kb_dedupe_verdicts.
+	for _, id := range append(removedSourceIDs, prunedProjIDs...) {
+		if id == "" {
+			continue
+		}
+		if _, err := tx.Exec(`DELETE FROM kb_dedupe_verdicts WHERE pair_key LIKE ? OR pair_key LIKE ?`,
+			id+"|%", "%|"+id); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return rerenderTopics, rerenderProjects, prunedObjs, nil
 }
 
-func (e *kbEngine) finalizeForgetDerivedFiles(rerenderTopics map[string]string, rerenderProjects []string) {
+func (e *kbEngine) finalizeForgetDerivedFiles(rerenderTopics map[string]string, rerenderProjects []string, prunedObjs []*kbObject) []string {
+	var fileErrs []string
+	for _, obj := range prunedObjs {
+		if _, err := e.store.removeObjectProducts(obj); err != nil {
+			fileErrs = append(fileErrs, obj.ID+": "+err.Error())
+		}
+	}
 	for topicID, rendered := range rerenderTopics {
 		if err := e.store.writeText(kbTopicSummaryPath(topicID), rendered); err != nil {
 			log.Printf("knowledge-base: rerender topic summary %s: %v", topicID, err)
+			fileErrs = append(fileErrs, topicID+": "+err.Error())
 		}
 	}
 	for _, pid := range rerenderProjects {
 		if err := e.ingest.materializeProjectLog(pid); err != nil {
 			log.Printf("knowledge-base: rerender project log %s: %v", pid, err)
+			fileErrs = append(fileErrs, pid+": "+err.Error())
 		}
 	}
+	return fileErrs
 }

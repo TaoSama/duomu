@@ -46,10 +46,12 @@ type kbReceiptKey struct {
 }
 
 type kbProvenanceKey struct {
-	Source   string `json:"source"`
-	Ref      string `json:"ref"`
-	Locator  string `json:"locator"`
-	Collided bool   `json:"collided,omitempty"`
+	Source      string `json:"source"`
+	Ref         string `json:"ref"`
+	Locator     string `json:"locator"`
+	FirstSeenAt int64  `json:"first_seen_at,omitempty"`
+	LastSeenAt  int64  `json:"last_seen_at,omitempty"`
+	Collided    bool   `json:"collided,omitempty"`
 }
 
 type kbLinkKey struct {
@@ -312,7 +314,7 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 	for _, shell := range shells {
 		removedSourceIDs = append(removedSourceIDs, shell.ID)
 	}
-	rerenderTopics, rerenderProjects, err := kbForgetSourceDerivedTx(tx, removedSourceIDs, e.clock().Unix())
+	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, removedSourceIDs, e.clock().Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -322,14 +324,18 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects)
 
 	// File cleanup outside the DB transaction. This covers the raw material
-	// and every derived artifact (summaries, notes); the paths live strictly
-	// under the KB root, so inbox/task/workbench files are unreachable here.
-	// Failed paths land in the durable GC log and retry on every maintenance
-	// pass, since the orphan rows can no longer be queried for a second try.
-	var fileErrs []string
+	// and every derived artifact (summaries, notes, pruned topics/projects);
+	// paths live strictly under the KB root, so inbox/task/workbench files are
+	// unreachable here. Failed paths land in the durable GC log and retry on
+	// every maintenance pass, since the orphan rows can no longer be queried.
+	fileErrs := e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects, prunedObjs)
+	allRemovedIDs := append([]string(nil), removedSourceIDs...)
+	for _, p := range prunedObjs {
+		allRemovedIDs = append(allRemovedIDs, p.ID)
+	}
+	e.scrubOpsForForgottenSource(allRemovedIDs)
 	cleanup := func(obj *kbObject) {
 		n, err := e.store.removeObjectProducts(obj)
 		if err != nil {
@@ -428,13 +434,13 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 		manifest.Receipts = append(manifest.Receipts, k)
 	}
 	receiptRows.Close()
-	provRows, err := db.Query(`SELECT source,ref,locator FROM kb_provenance WHERE object_id=?`, mergedID)
+	provRows, err := db.Query(`SELECT source,ref,locator,first_seen_at,last_seen_at FROM kb_provenance WHERE object_id=?`, mergedID)
 	if err != nil {
 		return "", err
 	}
 	for provRows.Next() {
 		var k kbProvenanceKey
-		if err := provRows.Scan(&k.Source, &k.Ref, &k.Locator); err != nil {
+		if err := provRows.Scan(&k.Source, &k.Ref, &k.Locator, &k.FirstSeenAt, &k.LastSeenAt); err != nil {
 			provRows.Close()
 			return "", err
 		}
@@ -661,6 +667,51 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	if err := e.store.readJSON(manifestPath, &manifest); err != nil {
 		return err
 	}
+	// Load other live (split=0) merge manifests pointing at the same primary so
+	// out-of-order unmerge keeps shared links and provenance owned by another
+	// still-merged sibling on primary instead of moving them away.
+	siblingLinks := map[string]bool{}
+	siblingProv := map[string]bool{}
+	otherRows, err := db.Query(`SELECT manifest_path FROM kb_merges WHERE primary_id=? AND split=0 AND merge_id<>?`, primaryID, mergeID)
+	if err != nil {
+		return err
+	}
+	var otherPaths []string
+	for otherRows.Next() {
+		var p string
+		if err := otherRows.Scan(&p); err != nil {
+			otherRows.Close()
+			return err
+		}
+		otherPaths = append(otherPaths, p)
+	}
+	otherRows.Close()
+	if err := otherRows.Err(); err != nil {
+		return err
+	}
+	for _, p := range otherPaths {
+		var om kbMergeManifest
+		if err := e.store.readJSON(p, &om); err != nil {
+			continue
+		}
+		for _, lk := range om.Links {
+			f, t := lk.FromID, lk.ToID
+			if f == om.Merged && t == om.Merged {
+				continue
+			}
+			if f == om.Merged {
+				f = primaryID
+			}
+			if t == om.Merged {
+				t = primaryID
+			}
+			siblingLinks[f+"\x00"+t+"\x00"+lk.Relation] = true
+		}
+		for _, pr := range om.Provenance {
+			siblingProv[pr.Source+"\x00"+pr.Ref+"\x00"+pr.Locator] = true
+		}
+	}
+
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -691,15 +742,22 @@ func (e *kbEngine) unmerge(mergeID string) error {
 	}
 	now := e.clock().Unix()
 	for _, k := range manifest.Provenance {
-		if k.Collided {
+		firstSeen, lastSeen := k.FirstSeenAt, k.LastSeenAt
+		if firstSeen == 0 {
+			firstSeen = now
+		}
+		if lastSeen == 0 {
+			lastSeen = now
+		}
+		if k.Collided || siblingProv[k.Source+"\x00"+k.Ref+"\x00"+k.Locator] {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at)
-				VALUES(?,?,?,?,?,?)`, manifest.Merged, k.Source, k.Ref, k.Locator, now, now); err != nil {
+				VALUES(?,?,?,?,?,?)`, manifest.Merged, k.Source, k.Ref, k.Locator, firstSeen, lastSeen); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := tx.Exec(`UPDATE OR IGNORE kb_provenance SET object_id=? WHERE object_id=? AND source=? AND ref=? AND locator=?`,
-			manifest.Merged, primaryID, k.Source, k.Ref, k.Locator); err != nil {
+		if _, err := tx.Exec(`UPDATE OR IGNORE kb_provenance SET object_id=?, first_seen_at=?, last_seen_at=? WHERE object_id=? AND source=? AND ref=? AND locator=?`,
+			manifest.Merged, firstSeen, lastSeen, primaryID, k.Source, k.Ref, k.Locator); err != nil {
 			return err
 		}
 	}
@@ -728,7 +786,14 @@ func (e *kbEngine) unmerge(mergeID string) error {
 		if k.FromID == manifest.Merged && k.ToID == manifest.Merged {
 			continue
 		}
-		if k.Collided {
+		mergedFrom, mergedTo := k.FromID, k.ToID
+		if mergedFrom == manifest.Merged {
+			mergedFrom = primaryID
+		}
+		if mergedTo == manifest.Merged {
+			mergedTo = primaryID
+		}
+		if k.Collided || siblingLinks[mergedFrom+"\x00"+mergedTo+"\x00"+k.Relation] {
 			if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 				VALUES(?,?,?,?,?,?,?)`, k.FromID, k.ToID, k.Relation, k.linkState(), k.linkHolder(), k.Evidence, now); err != nil {
 				return err

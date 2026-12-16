@@ -364,7 +364,7 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 	for _, t := range due {
 		expiredIDs = append(expiredIDs, t.id)
 	}
-	rerenderTopics, rerenderProjects, err := kbForgetSourceDerivedTx(tx, expiredIDs, now.Unix())
+	rerenderTopics, rerenderProjects, prunedObjs, err := kbForgetSourceDerivedTx(tx, expiredIDs, now.Unix())
 	if err != nil {
 		return err
 	}
@@ -374,7 +374,14 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects)
+	for _, fe := range e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects, prunedObjs) {
+		log.Printf("knowledge-base: expired derived cleanup: %s", fe)
+	}
+	allRemoved := append([]string(nil), expiredIDs...)
+	for _, p := range prunedObjs {
+		allRemoved = append(allRemoved, p.ID)
+	}
+	e.scrubOpsForForgottenSource(allRemoved)
 	for _, t := range due {
 		if _, err := e.store.removeObjectProducts(t.obj); err != nil {
 			log.Printf("knowledge-base: remove expired products for %s: %v", t.id, err)

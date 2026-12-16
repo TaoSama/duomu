@@ -246,7 +246,7 @@ func (in *kbIngest) process(eventID, payload string) (kbProcessOutcome, error) {
 	}
 	var ingestItemIDs []string
 	if kind == kbKindChat {
-		ingestItemIDs, err = in.upsertFeishuItemsTx(tx, ev, objectID, title, now)
+		ingestItemIDs, err = in.upsertFeishuItemsTx(tx, ev, objectID, title, now, false)
 		if err != nil {
 			return kbOutcomeRetry, err
 		}
@@ -300,6 +300,7 @@ func (in *kbIngest) pendingReceiptsSinceCompress(objectID string) int {
 			WHERE j.object_id=? AND j.lane='compress' AND j.status='done'), 0)`,
 		objectID, objectID).Scan(&count)
 	if err != nil {
+		log.Printf("knowledge-base: count pending receipts for %s: %v", objectID, err)
 		return 0
 	}
 	return count

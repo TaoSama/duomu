@@ -353,7 +353,7 @@ func (e *kbEngine) dedupeModelReady() bool {
 }
 
 func (e *kbEngine) dedupeProjectsIfDue(ctx context.Context, now time.Time) (int, error) {
-	if !e.dedupeModelReady() {
+	if !e.dedupeModelReady() || !e.currentSettings().AutoDedupe {
 		return 0, nil
 	}
 	raw, err := kbKVString(e.db, kbLastDedupeKey)
@@ -425,7 +425,9 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 			continue
 		}
 		if !same {
-			_ = kbSaveDedupeVerdict(e.db, key, kbDedupeVerdict{Same: false, Reason: reason, JudgedAt: now})
+			if err := kbSaveDedupeVerdict(e.db, key, kbDedupeVerdict{Same: false, Reason: reason, JudgedAt: now}); err != nil {
+				log.Printf("knowledge-base: save dedupe verdict %s: %v", key, err)
+			}
 			verdicts[key] = kbDedupeVerdict{Same: false, Reason: reason, JudgedAt: now}
 			continue
 		}
@@ -437,7 +439,9 @@ func (e *kbEngine) dedupeProjects(ctx context.Context, maxPairs int) (int, error
 			log.Printf("knowledge-base: dedupe merge %s into %s: %v", drop.ID, keep.ID, err)
 			continue
 		}
-		_ = kbSaveDedupeVerdict(e.db, key, kbDedupeVerdict{Same: true, Reason: reason, JudgedAt: now})
+		if err := kbSaveDedupeVerdict(e.db, key, kbDedupeVerdict{Same: true, Reason: reason, JudgedAt: now}); err != nil {
+			log.Printf("knowledge-base: save dedupe verdict %s: %v", key, err)
+		}
 		verdicts[key] = kbDedupeVerdict{Same: true, Reason: reason, JudgedAt: now}
 		gone[drop.ID] = true
 		merged++

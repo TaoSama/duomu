@@ -63,30 +63,70 @@ func (e *kbEngine) pruneStaleGenerationNodes() (kbPruneStaleReport, error) {
 		return report, errors.New("knowledge-base engine is not initialized")
 	}
 
-	// Collect all stale kb_generated rows (project/topic only) where the
-	// source's current input_hash differs from g.input_hash or source is gone.
-	genRows, err := e.db.Query(`SELECT g.node_id, g.source_id, g.input_hash, g.body, g.points
+	// Collect stale kb_generated rows (project/topic only):
+	// 1. Source object no longer exists.
+	// 2. Source moved to a newer input_hash AND the same (source_id, kind) has
+	//    a superseding generation (either matching s.input_hash or a newer
+	//    distinct generation). A source's sole latest generation is preserved
+	//    even when newer messages arrived before the next compress.
+	genRows, err := e.db.Query(`SELECT g.node_id, g.source_id, g.input_hash, g.body, g.points,
+			n.kind, n.updated_at, COALESCE(s.object_id, ''), COALESCE(s.input_hash, '')
 		FROM kb_generated g
 		JOIN kb_objects n ON n.object_id=g.node_id
 		LEFT JOIN kb_objects s ON s.object_id=g.source_id
 		WHERE n.kind IN ('project','topic')
-			AND (s.object_id IS NULL OR (s.input_hash<>'' AND g.input_hash<>s.input_hash))
 		ORDER BY g.node_id, g.source_id`)
 	if err != nil {
 		return report, err
 	}
-	var staleGen []kbPruneGeneratedBackup
+	type candRow struct {
+		backup      kbPruneGeneratedBackup
+		kind        string
+		nodeUpdated int64
+		srcExists   bool
+		srcHash     string
+	}
+	type groupKey struct{ sourceID, kind string }
+	type latestGen struct {
+		hash        string
+		isCurrent   bool
+		maxUpdated  int64
+	}
+	var allRows []candRow
+	latestByGroup := map[groupKey]latestGen{}
 	for genRows.Next() {
-		var row kbPruneGeneratedBackup
-		if err := genRows.Scan(&row.NodeID, &row.SourceID, &row.InputHash, &row.Body, &row.Points); err != nil {
+		var r candRow
+		var srcID string
+		if err := genRows.Scan(&r.backup.NodeID, &r.backup.SourceID, &r.backup.InputHash, &r.backup.Body, &r.backup.Points,
+			&r.kind, &r.nodeUpdated, &srcID, &r.srcHash); err != nil {
 			genRows.Close()
 			return report, err
 		}
-		staleGen = append(staleGen, row)
+		r.srcExists = srcID != ""
+		allRows = append(allRows, r)
+		if r.srcExists {
+			gk := groupKey{sourceID: r.backup.SourceID, kind: r.kind}
+			isCur := r.srcHash != "" && r.backup.InputHash == r.srcHash
+			cur, ok := latestByGroup[gk]
+			if !ok || (isCur && !cur.isCurrent) || (isCur == cur.isCurrent && (r.nodeUpdated > cur.maxUpdated || (r.nodeUpdated == cur.maxUpdated && r.backup.InputHash > cur.hash))) {
+				latestByGroup[gk] = latestGen{hash: r.backup.InputHash, isCurrent: isCur, maxUpdated: r.nodeUpdated}
+			}
+		}
 	}
 	genRows.Close()
 	if err := genRows.Err(); err != nil {
 		return report, err
+	}
+	var staleGen []kbPruneGeneratedBackup
+	for _, r := range allRows {
+		if !r.srcExists {
+			staleGen = append(staleGen, r.backup)
+			continue
+		}
+		gk := groupKey{sourceID: r.backup.SourceID, kind: r.kind}
+		if r.backup.InputHash != latestByGroup[gk].hash {
+			staleGen = append(staleGen, r.backup)
+		}
 	}
 	if len(staleGen) == 0 {
 		report.Skipped = true
@@ -180,6 +220,12 @@ func (e *kbEngine) pruneStaleGenerationNodes() (kbPruneStaleReport, error) {
 	if err := tx.Commit(); err != nil {
 		return report, err
 	}
+	for i := range removedNodes {
+		obj := removedNodes[i].Object
+		if _, err := e.store.removeObjectProducts(&obj); err != nil {
+			log.Printf("knowledge-base: remove pruned products for %s: %v", obj.ID, err)
+		}
+	}
 
 	op.Status = "committed"
 	if err := e.store.writeJSON(opPath, op); err != nil {
@@ -232,6 +278,13 @@ func (e *kbEngine) rollbackPruneStaleNodes(opPath string) error {
 		}
 	}
 	for _, lk := range op.StaleLinks {
+		var srcExists int
+		if err := tx.QueryRow(`SELECT count(*) FROM kb_objects WHERE object_id=?`, lk.ToID).Scan(&srcExists); err != nil {
+			return err
+		}
+		if srcExists == 0 {
+			continue
+		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 			VALUES(?,?,?,?,?,?,?)`,
 			lk.FromID, lk.ToID, lk.Relation, lk.State, lk.Holder, lk.Evidence, lk.UpdatedAt); err != nil {
@@ -240,6 +293,13 @@ func (e *kbEngine) rollbackPruneStaleNodes(opPath string) error {
 	}
 	now := time.Now().Unix()
 	for _, g := range op.StaleGenRows {
+		var srcExists int
+		if err := tx.QueryRow(`SELECT count(*) FROM kb_objects WHERE object_id=?`, g.SourceID).Scan(&srcExists); err != nil {
+			return err
+		}
+		if srcExists == 0 {
+			continue
+		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_generated(node_id,source_id,input_hash,body,points)
 			VALUES(?,?,?,?,?)`, g.NodeID, g.SourceID, g.InputHash, g.Body, g.Points); err != nil {
 			return err
@@ -256,7 +316,8 @@ func (e *kbEngine) rollbackPruneStaleNodes(opPath string) error {
 			}
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM kv WHERE k=?`, kbPruneStaleV1Key); err != nil {
+	if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,
+		kbPruneStaleV1Key, "rolled_back"); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

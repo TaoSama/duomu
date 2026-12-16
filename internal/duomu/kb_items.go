@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,9 @@ const (
 	kbItemsMaxTokens       = 6000
 	kbItemsRetryBase       = 10 * time.Minute
 	kbItemsRetryMax        = 6 * time.Hour
+	kbItemsTagInterval     = 1 * time.Minute
+	kbLastItemTagKey       = "kb_last_item_tag_at"
+	kbItemBackfillPending  = -1
 	kbLinkItem             = "item"
 )
 
@@ -206,7 +210,10 @@ func kbItemSummaryPath(objectID string) string {
 
 // upsertFeishuItemsTx extracts Feishu docs and minutes links from ev and
 // persists them as kb_objects(kind='doc') + kb_items rows within tx.
-func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitle string, now int64) ([]string, error) {
+// When isBackfill is true, newly inserted items start with tagged_at = -1 so
+// deploying does not trigger model calls on historical archives until the user
+// explicitly enables BackfillItemTag.
+func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitle string, now int64, isBackfill bool) ([]string, error) {
 	items := kbExtractFeishuItems(ev)
 	if len(items) == 0 {
 		return nil, nil
@@ -219,11 +226,14 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 	if !ev.At.IsZero() {
 		itemAt = ev.At.Unix()
 	}
+	initialTaggedAt := int64(0)
+	if isBackfill {
+		initialTaggedAt = kbItemBackfillPending
+	}
 	var touched []string
 	for _, it := range items {
 		objectID := kbItemObjectID(it.CanonicalURL)
 		path := kbItemSummaryPath(objectID)
-		contentHash := kbHash(it.ItemKind, it.Title, it.CanonicalURL, whereName)
 
 		var existingTitle, existingStatus string
 		var existingSensitive int
@@ -240,6 +250,9 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 		if exists && existingTitle != "" && existingTitle != it.FallbackTitle && it.Title == it.FallbackTitle {
 			bestTitle = existingTitle
 		}
+		// Hash only the canonical identity and persisted title so mentioning the
+		// same link in another chat or as a bare URL never resets tagged_at.
+		contentHash := kbHash(it.ItemKind, it.CanonicalURL, bestTitle)
 		if !exists {
 			if _, err := tx.Exec(`INSERT INTO kb_objects
 				(object_id, kind, path, title, private, last_seen_at, updated_at)
@@ -255,15 +268,25 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 		}
 		if _, err := tx.Exec(`INSERT INTO kb_items
 			(object_id, item_kind, canonical_url, source, source_chat_id, where_name, item_at, tagged_at, tag_attempts, next_tag_at, content_hash)
-			VALUES(?,?,?,?,?,?,?,0,0,0,?)
+			VALUES(?,?,?,?,?,?,?,?,0,0,?)
 			ON CONFLICT(object_id) DO UPDATE SET
 				where_name=CASE WHEN kb_items.where_name='' THEN excluded.where_name ELSE kb_items.where_name END,
 				item_at=CASE WHEN excluded.item_at>kb_items.item_at THEN excluded.item_at ELSE kb_items.item_at END,
-				tagged_at=CASE WHEN kb_items.content_hash<>excluded.content_hash THEN 0 ELSE kb_items.tagged_at END,
-				tag_attempts=CASE WHEN kb_items.content_hash<>excluded.content_hash THEN 0 ELSE kb_items.tag_attempts END,
-				next_tag_at=CASE WHEN kb_items.content_hash<>excluded.content_hash THEN 0 ELSE kb_items.next_tag_at END,
+				tagged_at=CASE
+					WHEN kb_items.tagged_at<0 AND excluded.tagged_at=0 THEN 0
+					WHEN kb_items.tagged_at>=0 AND kb_items.content_hash<>excluded.content_hash THEN 0
+					ELSE kb_items.tagged_at
+				END,
+				tag_attempts=CASE
+					WHEN (kb_items.tagged_at<0 AND excluded.tagged_at=0) OR (kb_items.tagged_at>=0 AND kb_items.content_hash<>excluded.content_hash) THEN 0
+					ELSE kb_items.tag_attempts
+				END,
+				next_tag_at=CASE
+					WHEN (kb_items.tagged_at<0 AND excluded.tagged_at=0) OR (kb_items.tagged_at>=0 AND kb_items.content_hash<>excluded.content_hash) THEN 0
+					ELSE kb_items.next_tag_at
+				END,
 				content_hash=excluded.content_hash`,
-			objectID, it.ItemKind, it.CanonicalURL, ev.Source, chatID, whereName, itemAt, contentHash); err != nil {
+			objectID, it.ItemKind, it.CanonicalURL, ev.Source, chatID, whereName, itemAt, initialTaggedAt, contentHash); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(`INSERT INTO kb_provenance(object_id,source,ref,locator,first_seen_at,last_seen_at)
@@ -439,20 +462,54 @@ type kbItemsModelResponse struct {
 	} `json:"items"`
 }
 
+// tagDueItemsIfDue runs tagDueItems on a bounded cadence so the 2-second ingest
+// ticker does not spin synchronously on every tick.
+func (e *kbEngine) tagDueItemsIfDue(ctx context.Context, now time.Time) (int, error) {
+	if !e.dedupeModelReady() {
+		return 0, nil
+	}
+	raw, err := kbKVString(e.db, kbLastItemTagKey)
+	if err != nil {
+		return 0, err
+	}
+	if raw != "" {
+		if last, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			lastTime := time.Unix(last, 0)
+			if !lastTime.After(now) && now.Before(lastTime.Add(kbItemsTagInterval)) {
+				return 0, nil
+			}
+		}
+	}
+	tagged, err := e.tagDueItems(ctx, kbItemsMaxCallsPerTick)
+	if err != nil {
+		return tagged, err
+	}
+	if err := kbPutKV(e.db, kbLastItemTagKey, now.Unix()); err != nil {
+		return tagged, err
+	}
+	return tagged, nil
+}
+
 // tagDueItems batch-tags untagged Feishu doc/minutes items via items.md
 // (up to kbItemsBatchSize per call and maxCalls per tick), links matched known
 // projects without inventing new ones, and backs off omitted or failed items.
+// Historical backfilled items (tagged_at=-1) are included only when
+// BackfillItemTag is explicitly enabled in kbSettings.
 func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 	if !e.dedupeModelReady() || maxCalls <= 0 {
 		return 0, nil
 	}
 	now := e.clock().Unix()
 	limit := kbItemsBatchSize * maxCalls
+	taggedClause := `i.tagged_at=0`
+	if e.currentSettings().BackfillItemTag {
+		taggedClause = `i.tagged_at IN (0, -1)`
+	}
 	rows, err := e.db.Query(`SELECT i.object_id, i.item_kind, i.canonical_url, i.source,
 			i.source_chat_id, i.where_name, i.item_at, i.tag_attempts, o.title
 		FROM kb_items i
 		JOIN kb_objects o ON o.object_id=i.object_id
-		WHERE o.status=? AND o.sensitive=0 AND i.tagged_at=0 AND i.next_tag_at<=?
+		WHERE o.status=? AND o.sensitive=0 AND `+taggedClause+` AND i.next_tag_at<=?
 		ORDER BY i.item_at DESC, i.object_id ASC
 		LIMIT ?`, kbObjectActive, now, limit)
 	if err != nil {
@@ -661,6 +718,7 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 func (e *kbEngine) backoffItemsBatch(batch []kbDueItem, now int64) {
 	tx, err := e.db.Begin()
 	if err != nil {
+		log.Printf("knowledge-base: item backoff begin: %v", err)
 		return
 	}
 	defer tx.Rollback()
@@ -669,10 +727,13 @@ func (e *kbEngine) backoffItemsBatch(batch []kbDueItem, now int64) {
 		nextAt := now + int64(kbItemsRetryWait(attempts).Seconds())
 		if _, err := tx.Exec(`UPDATE kb_items SET tag_attempts=?, next_tag_at=? WHERE object_id=?`,
 			attempts, nextAt, it.ObjectID); err != nil {
+			log.Printf("knowledge-base: item backoff update %s: %v", it.ObjectID, err)
 			return
 		}
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		log.Printf("knowledge-base: item backoff commit: %v", err)
+	}
 }
 
 // backfillItemsFromStoredOutbox scans already-archived ext:larkx chat messages
@@ -723,7 +784,7 @@ func (in *kbIngest) backfillItemsFromStoredOutbox() (int, error) {
 			return 0, err
 		}
 		for _, ev := range larkEvents {
-			ids, err := in.upsertFeishuItemsTx(tx, ev, ch.id, ch.title, now)
+			ids, err := in.upsertFeishuItemsTx(tx, ev, ch.id, ch.title, now, true)
 			if err != nil {
 				tx.Rollback()
 				return 0, err

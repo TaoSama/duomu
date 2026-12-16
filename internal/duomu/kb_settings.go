@@ -20,12 +20,15 @@ const (
 // kbSettings is the persisted experiment configuration. A missing row, empty
 // JSON or an absent enabled field all mean "off".
 type kbSettings struct {
-	Enabled    bool   `json:"enabled"`
-	Version    int64  `json:"version"`
-	AutoFade   bool   `json:"auto_fade"`
-	ProviderID string `json:"provider_id"`
-	Model      string `json:"model"`
-	Machine    string `json:"machine,omitempty"`
+	Enabled         bool   `json:"enabled"`
+	Version         int64  `json:"version"`
+	AutoFade        bool   `json:"auto_fade"`
+	ProviderID      string `json:"provider_id"`
+	Model           string `json:"model"`
+	Machine         string `json:"machine,omitempty"`
+	AutoDedupe      bool   `json:"auto_dedupe,omitempty"`
+	BackfillDistill bool   `json:"backfill_distill,omitempty"`
+	BackfillItemTag bool   `json:"backfill_item_tag,omitempty"`
 }
 
 func defaultKBSettings() kbSettings {

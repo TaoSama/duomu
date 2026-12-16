@@ -99,7 +99,7 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 	if _, err := tx.Exec(`INSERT INTO kb_objects
 		(object_id, kind, path, title, private, last_seen_at, updated_at)
 		VALUES(?,?,?,?,1,?,?) ON CONFLICT(object_id) DO UPDATE SET
-		title=CASE WHEN kb_objects.title='' THEN excluded.title ELSE kb_objects.title END,
+		title=CASE WHEN kb_objects.pinned=0 AND excluded.title<>'' THEN excluded.title ELSE kb_objects.title END,
 		last_seen_at=MAX(kb_objects.last_seen_at, excluded.last_seen_at),
 		updated_at=excluded.updated_at
 		WHERE kb_objects.status<>?`,
@@ -237,12 +237,25 @@ func kbPromptKindTx(q kbQuerier, obj *kbObject) string {
 	if obj.Kind != kbKindChat {
 		return obj.Kind
 	}
-	events, err := storedKBEventsForObject(q, obj.ID)
+	// Read only the most recent stored outbox row for this chat rather than
+	// scanning every message in the conversation on every person summary write.
+	rows, err := q.Query(`SELECT p.payload_json FROM kb_outbox p
+		WHERE p.`+storedOutboxClause+` AND EXISTS (
+			SELECT 1 FROM kb_receipts r WHERE r.object_id=? AND r.source=p.source AND r.ref=p.ref
+		)
+		ORDER BY p.created_at DESC, p.event_id DESC LIMIT 1`, obj.ID)
 	if err == nil {
-		for i := len(events) - 1; i >= 0; i-- {
-			switch events[i].ChatKind {
-			case "group", "bot", "dm":
-				return events[i].ChatKind
+		defer rows.Close()
+		for rows.Next() {
+			var raw string
+			if err := rows.Scan(&raw); err == nil {
+				var ev kbEvent
+				if json.Unmarshal([]byte(raw), &ev) == nil {
+					switch ev.ChatKind {
+					case "group", "bot", "dm":
+						return ev.ChatKind
+					}
+				}
 			}
 		}
 	}

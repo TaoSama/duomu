@@ -46,6 +46,11 @@ func storeKBCompressedProjects(tx *sql.Tx, obj *kbObject, inputHash string, payl
 	return err
 }
 
+// projectCandidates resolves project candidates for the legacy kbLaneProject
+// lane. For new B1 compress commits, evolveCompressedProjectsTx handles
+// compress projects directly and scheduleGeneration skips kbLaneProject once
+// kb_compress_projects holds the current input_hash; the compress-cache branch
+// below remains as a compatibility path for pre-upgrade queued project jobs.
 func (in *kbIngest) projectCandidates(ctx context.Context, obj *kbObject, body string, known *kbProjectIndex) ([]kbProjectCandidate, error) {
 	var compressed string
 	err := in.engine.db.QueryRow(`SELECT projects FROM kb_compress_projects WHERE object_id=? AND input_hash=?`,

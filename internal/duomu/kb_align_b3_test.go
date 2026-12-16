@@ -354,6 +354,18 @@ func TestKBAlignB3CadenceCooldownAndMaxPairs(t *testing.T) {
 		return json.RawMessage(`{"same":false,"sure":true,"keep":"A","reason":"不同需求"}`), nil
 	}}
 
+	// Default AutoDedupe=false must NOT invoke the model automatically.
+	if _, err := sp.kb.dedupeProjectsIfDue(context.Background(), now); err != nil {
+		t.Fatalf("dedupeProjectsIfDue default off: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("default AutoDedupe=false calls = %d, want 0", calls)
+	}
+	// Enable AutoDedupe explicitly to verify cadence, batch cap and 14d cooldown.
+	sp.kb.mu.Lock()
+	sp.kb.settings.AutoDedupe = true
+	sp.kb.mu.Unlock()
+
 	// First run: at most kbDedupeMaxPairs (4).
 	if _, err := sp.kb.dedupeProjectsIfDue(context.Background(), now); err != nil {
 		t.Fatalf("first dedupeProjectsIfDue: %v", err)

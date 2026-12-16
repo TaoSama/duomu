@@ -414,7 +414,8 @@ func TestKBAlignA7PruneStaleNodesAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Advance source to a newer input_hash without running generation (simulating legacy stale rows).
+	// Advance source to a newer input_hash. Without a superseding generation,
+	// pruning must preserve the sole latest generation (P2-1).
 	if err := in.enqueue(kbEvent{Source: "ext:larkx", Ref: "a7-chat", MsgID: "m2", ChatKind: "group", Mine: true, Text: "v2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -422,6 +423,30 @@ func TestKBAlignA7PruneStaleNodesAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := sp.db.Exec(`DELETE FROM kv WHERE k=?`, kbPruneStaleV1Key); err != nil {
+		t.Fatal(err)
+	}
+	soleRep, err := sp.kb.pruneStaleGenerationNodes()
+	if err != nil || !soleRep.Skipped {
+		t.Fatalf("sole latest generation must be preserved before replacement: %+v err=%v", soleRep, err)
+	}
+
+	// Now seed superseding v2 generation rows directly (simulating legacy
+	// multi-generation accumulation where old rows were left behind).
+	srcV2, err := (&kbObjectStore{db: sp.db}).get(src.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx2, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.storeGeneratedWithID(ctx, tx2, srcV2, kbKindProject, "", "FreshV2Proj", "## 目标\nv2", "v2", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.storeGeneratedWithID(ctx, tx2, srcV2, kbKindTopic, "", "FreshV2Topic", "# FreshV2Topic\n\n- 【事实】v2 point\n", "", []KBPoint{{Kind: "fact", Text: "v2 point"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx2.Commit(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -432,7 +457,7 @@ func TestKBAlignA7PruneStaleNodesAndRollback(t *testing.T) {
 	if rep.OpPath == "" || rep.StaleRows != 3 || rep.RemovedNodes[kbKindProject] != 1 || rep.RemovedNodes[kbKindTopic] != 1 {
 		t.Fatalf("unexpected prune report: %+v", rep)
 	}
-	// NotedStaleProj must NOT be deleted!
+	// NotedStaleProj and FreshV2* must NOT be deleted!
 	var count int
 	sp.db.QueryRow(`SELECT count(*) FROM kb_objects WHERE object_id=?`, notedID).Scan(&count)
 	if count != 1 {
@@ -447,12 +472,12 @@ func TestKBAlignA7PruneStaleNodesAndRollback(t *testing.T) {
 	if err := sp.kb.rollbackPruneStaleNodes(rep.OpPath); err != nil {
 		t.Fatal(err)
 	}
-	sp.db.QueryRow(`SELECT count(*) FROM kb_objects WHERE title IN ('StaleOnlyProj','StaleTopic','NotedStaleProj')`).Scan(&count)
-	if count != 3 {
+	sp.db.QueryRow(`SELECT count(*) FROM kb_objects WHERE title IN ('StaleOnlyProj','StaleTopic','NotedStaleProj','FreshV2Proj','FreshV2Topic')`).Scan(&count)
+	if count != 5 {
 		t.Fatalf("rollback failed to restore nodes: count=%d", count)
 	}
 	sp.db.QueryRow(`SELECT count(*) FROM kb_generated`).Scan(&count)
-	if count != 3 {
+	if count != 5 {
 		t.Fatalf("rollback failed to restore kb_generated: count=%d", count)
 	}
 }

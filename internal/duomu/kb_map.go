@@ -195,7 +195,7 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 	if len(topics) > 0 {
 		liveSources := map[string]kbMapLink{}
 		srcRows, err := s.kbResourceEngine().db.Query(`SELECT object_id, kind, title FROM kb_objects
-			WHERE status IN (?,?) AND (expire_at=0 OR expire_at>unixepoch())`, kbObjectActive, kbObjectFading)
+			WHERE status IN (?,?) AND sensitive=0 AND (expire_at=0 OR expire_at>unixepoch())`, kbObjectActive, kbObjectFading)
 		if err != nil {
 			return nil, err
 		}
@@ -211,6 +211,26 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 			return nil, err
 		}
 		if err := srcRows.Err(); err != nil {
+			return nil, err
+		}
+		excludedLinks := map[string]bool{}
+		exRows, err := s.kbResourceEngine().db.Query(`SELECT from_id, to_id FROM kb_links
+			WHERE relation=? AND state=?`, kbDerivedLinkRelation, kbLinkExcluded)
+		if err != nil {
+			return nil, err
+		}
+		for exRows.Next() {
+			var fromID, toID string
+			if err := exRows.Scan(&fromID, &toID); err != nil {
+				exRows.Close()
+				return nil, err
+			}
+			excludedLinks[fromID+"\x00"+toID] = true
+		}
+		if err := exRows.Close(); err != nil {
+			return nil, err
+		}
+		if err := exRows.Err(); err != nil {
 			return nil, err
 		}
 		ptRows, err := s.kbResourceEngine().db.Query(`SELECT p.topic_id, p.point_id, p.path_json, p.kind, p.text, p.why, p.when_day, p.sources_json
@@ -241,6 +261,9 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 			_ = json.Unmarshal([]byte(sourcesJSON), &rawSources)
 			validSources := []kbMapSourceRef{}
 			for _, ref := range rawSources {
+				if excludedLinks[topicID+"\x00"+ref.ID] {
+					continue
+				}
 				srcObj, live := liveSources[ref.ID]
 				if !live {
 					continue
@@ -253,6 +276,10 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 					mergedLinked[topicID+"\x00"+ref.ID] = true
 					topics[i].Links = append(topics[i].Links, srcObj)
 				}
+			}
+			// Hide points whose sources are all excluded, trashed, sensitive or expired.
+			if len(rawSources) > 0 && len(validSources) == 0 {
+				continue
 			}
 			topics[i].Points = append(topics[i].Points, kbMapPoint{
 				ID: pointID, Path: path, Kind: kind, Text: text, Why: why, When: whenDay, Sources: validSources,

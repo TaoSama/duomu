@@ -195,7 +195,11 @@ func (in *kbIngest) materializeProjectLog(projectID string) error {
 	if err != nil {
 		return err
 	}
+	path := kbProjectLogPath(projectID)
 	if len(rows) == 0 {
+		if in.engine.store.exists(path) {
+			return in.engine.store.remove(path)
+		}
 		return nil
 	}
 	var b strings.Builder
@@ -203,7 +207,7 @@ func (in *kbIngest) materializeProjectLog(projectID string) error {
 		b.WriteString(formatKBProjectLogLine(r))
 		b.WriteByte('\n')
 	}
-	return in.engine.store.writeText(kbProjectLogPath(projectID), b.String())
+	return in.engine.store.writeText(path, b.String())
 }
 
 // evolveCompressedProjectsTx applies project mentions returned by compress
@@ -343,7 +347,9 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 }
 
 // scheduleProjectRefresh enqueues kbLaneProjectRefresh for up to
-// kbProjectRefreshBatch dirty projects, highest relevance first.
+// kbProjectRefreshBatch dirty projects, highest relevance first. Any existing
+// job (including failed/done) for the same frozen snapshot hash blocks
+// re-enqueue until new evidence arrives or the user explicitly retries.
 func (in *kbIngest) scheduleProjectRefresh() error {
 	rows, err := in.engine.db.Query(`SELECT o.object_id FROM kb_objects o
 		JOIN kb_entity_meta m ON m.object_id=o.object_id
@@ -353,7 +359,7 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
 		ORDER BY m.relevance DESC, o.updated_at DESC, o.object_id
-		LIMIT ?`, kbLaneProjectRefresh, kbProjectRefreshBatch)
+		LIMIT 20`, kbLaneProjectRefresh)
 	if err != nil {
 		return err
 	}
@@ -370,14 +376,27 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	scheduled := 0
 	for _, id := range ids {
+		if scheduled >= kbProjectRefreshBatch {
+			break
+		}
 		snap, err := in.projectRefreshSnapshotHash(in.engine.db, id)
 		if err != nil {
 			return err
 		}
+		var already int
+		if err := in.engine.db.QueryRow(`SELECT count(*) FROM kb_jobs
+			WHERE object_id=? AND lane=? AND input_hash=?`, id, kbLaneProjectRefresh, snap).Scan(&already); err != nil {
+			return err
+		}
+		if already > 0 {
+			continue
+		}
 		if err := in.enqueueJob(kbLaneProjectRefresh, id, snap); err != nil {
 			return err
 		}
+		scheduled++
 	}
 	return nil
 }

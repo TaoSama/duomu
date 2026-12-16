@@ -373,7 +373,7 @@ func (e *kbEngine) run(ctx context.Context, wg *sync.WaitGroup) {
 				if _, err := e.dedupeProjectsIfDue(ctx, now); err != nil && ctx.Err() == nil {
 					log.Printf("knowledge-base: project dedupe: %v", err)
 				}
-				if _, err := e.tagDueItems(ctx, kbItemsMaxCallsPerTick); err != nil && ctx.Err() == nil {
+				if _, err := e.tagDueItemsIfDue(ctx, now); err != nil && ctx.Err() == nil {
 					log.Printf("knowledge-base: item tagging: %v", err)
 				}
 			}
