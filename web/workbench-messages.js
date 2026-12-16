@@ -30,7 +30,6 @@
   const filterFor = (r, key, scope = channel) => (key === "alarm" && !scopeConvs(r, scope).some(alert)) ||
     (key === "pinned" && !hasPinnedFilter(scope)) || (key === "doc" && scope !== channel && scope !== "larkx") ? "need" : filterSpec(key)[0];
   const show = (r, key, scope = channel) => scopeConvs(r, scope).filter(filterSpec(filterFor(r, key, scope))[2]);
-  const countNeed = (r) => listed(r).filter(need).length;
   const emptyText = (key) => filterSpec(key)[3];
 
   const channelNames = { larkx: "飞书", wechat: "微信" };
@@ -40,16 +39,9 @@
     login: ["wb.syncLogin", "未登录"],
     error: ["wb.syncError", "出错"],
   };
-  const stateLabel = (s) => stateDefs[s] ? tx(stateDefs[s][0], stateDefs[s][1]) : tx("wb.syncPending", "检查中");
+  const stateTone = { pending: "attn", login: "attn", error: "bad" };
   const channelName = (id) => globalThis.DuomuI18n?.localizeExtLabel?.(id, channelNames[id] || id) || channelNames[id] || id;
   const activeChannels = (sync) => Object.entries(sync || {}).filter(([, status]) => status.state !== "off");
-  const channelMachines = (rows) => [...new Set(rows.map(([, status]) => status.machine).filter(Boolean))].join(" / ");
-  function meta(r) {
-    const rows = activeChannels(r?.channel_sync);
-    if (!rows.length) return "";
-    const names = rows.map(([id]) => channelName(id)).join(" + ");
-    return [tx("wb.extSuffix", "{names}扩展", { names }), channelMachines(rows)].filter(Boolean).join(" · ");
-  }
   function channelSync(sync, { esc, when }) {
     const entries = activeChannels(sync);
     if (!entries.length) return "";
@@ -65,23 +57,23 @@
           : tx("wb.checkedAt", "检查于 {time}", { time: shortTime(checked) });
         checkedHTML = ` · <time datetime="${esc(checked)}" title="${esc(when(checked))}">${esc(age)}</time>`;
       }
-      const runTitle = status.machine ? ` title="${esc(tx("wb.channelRunsOn", "{label}运行在 {machine}", { label, machine: status.machine }))}"` : "";
-      return `<span class="wb-messages-channel" data-state="${state}"${runTitle}><span class="wb-messages-sync-dot" aria-hidden="true"></span><span>${esc(label)} · ${stateLabel(state)}${checkedHTML}</span></span>`;
+      const labelHTML = esc(`${label} · ${tx(...stateDefs[state])}`);
+      const statusHTML = stateTone[state] ? `<span class="pill ${stateTone[state]}">${labelHTML}</span>` : `<span>${labelHTML}</span>`;
+      return `<span class="wb-messages-channel" data-state="${state}">${statusHTML}${checkedHTML}</span>`;
     });
-    const machines = channelMachines(entries);
-    const machine = machines ? `<span class="wb-messages-machine">${tx("wb.extRunOn", "运行在 {machine}", { machine: esc(machines) })}</span>` : "";
-    return `<div class="wb-messages-sync" role="group" aria-label="${esc(tx("wb.syncStatusAria", "渠道同步状态"))}">${rows.join("")}${machine}</div>`;
+    return `<div class="wb-messages-sync" role="group" aria-label="${esc(tx("wb.syncStatusAria", "渠道同步状态"))}">${rows.join("")}</div>`;
   }
 
-  function header(r, key, format, { scope = channel, query = "", matches, helpOpen = false, searchOpen = false, menuOpen = false } = {}) {
+  function header(r, key, format, { scope = channel, query = "", matches, helpOpen = false, searchOpen = false } = {}) {
     const convs = scopeConvs(r, scope);
     const hasAlerts = convs.some(alert);
     const active = filterFor(r, key, scope);
+    const icons = { need: "eye", all: "message-square-text", pinned: "pin", unread: "message-square-dot", at: "at-sign", dm: "user", group: "users", doc: "file-text", alarm: "triangle-alert" };
     const buttons = getFilters()
       .filter(([id]) => (id !== "alarm" || hasAlerts) && (id !== "pinned" || hasPinnedFilter(scope)) && (id !== "doc" || scope === channel || scope === "larkx"))
       .map(([id, label, pick]) => {
         const n = filterCount(convs, id, pick);
-        return chip(id, label, n, "", id === active, id === "doc" && n ? " info" : "", true);
+        return chip(id, label, n, icons[id], id === active, n && id === "at" ? " attn" : n && !["all", "pinned"].includes(id) ? " info" : "", true);
       });
     const place = inboxPlace(r, scope, active, true);
     const shown = place.github ? [] : inboxShown(r, scope, active, query, matches, true);
@@ -94,18 +86,21 @@
     const searchPanel = `<div class="wb-messages-search-panel" id="wb-messages-search-panel" data-wb-inbox-search-panel${searchOpen ? "" : " hidden"}>${search(query, shown.length)}</div>`;
     const toolsTitle = tx("wb.msgToolsTitle", "渠道和消息操作");
     const toolsAria = scopeLabel ? tx("wb.msgToolsScopedAria", "{scope}，渠道和消息操作", { scope: scopeLabel }) : toolsTitle;
-    return `<div class="wb-messages-head"><h1>${tx("wb.pageMessages", "消息")}</h1><p>${hasAlerts ? tx("wb.msgLeadAlerts", "飞书和微信的会话在一处，线上告警单独一栏。") : tx("wb.msgLead", "飞书和微信的会话在一处。")}</p>
+    return `<div class="wb-messages-head">
       <div class="wb-messages-toolbar">
         ${place.github ? "" : rail(scope, chips(tx("wb.msgFilterAria", "筛选消息"), buttons.join("")))}
         ${place.github ? "" : searchButton}
-        <details class="wb-messages-tools"${menuOpen ? " open" : ""}>
-          <summary class="icon-btn" title="${esc(toolsTitle)}" aria-label="${esc(toolsAria)}">${scopeLabel ? `<span>${esc(scopeLabel)}</span>${ico("chevron-down")}` : ico("ellipsis")}</summary>
-          <div class="wb-messages-menu">${channelMenu(place, r, helpOpen)}${place.github ? "" : readAll(shown.some(unread))}</div>
-        </details>
+        <div class="menu-wrap wb-messages-tools">
+          <button type="button" class="icon-btn" data-menu="wb-messages-menu" aria-controls="wb-messages-menu" aria-expanded="false" title="${esc(toolsTitle)}" aria-label="${esc(toolsAria)}">${scopeLabel ? `<span>${esc(scopeLabel)}</span>${ico("chevron-down")}` : ico("ellipsis")}</button>
+          <div class="menu wb-messages-menu" id="wb-messages-menu" data-escape-menu hidden>${channelMenu(place, r, helpOpen)}${place.github ? "" : readAll(shown.some(unread))}
+            <hr>
+            <button type="button" data-wb-refresh-messages>${tx("wb.refreshMsgs", "刷新消息")}</button>
+            <button type="button" data-wb-switch>${esc(tx("wb.searchWorkbench", "搜索工作台"))}</button></div>
+        </div>
         ${place.github ? "" : searchPanel}
       </div>
       ${channelSync(r?.channel_sync, format)}</div>`;
   }
 
-  window.duomuWorkbenchMessages = { channel, filterFor, show, countNeed, emptyText, header, meta, alert };
+  window.duomuWorkbenchMessages = { channel, filterFor, show, emptyText, header, alert };
 })();

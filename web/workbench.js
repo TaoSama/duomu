@@ -67,6 +67,19 @@
     return groups;
   }
 
+  // Keep companion modules in settings and resolve their direct links by
+  // the original module ID. Remove only their duplicate navigation entries.
+  function navigationConfig(cfg) {
+    const modules = cfg.modules || [];
+    const companions = new Set(modules.map((m) => m.open_web_id).filter(Boolean));
+    const overview = modules.find((m) => m.kind === "extension" && m.extension === "homeassistant:overview" && !m.open_web_id);
+    const titleKey = (m) => m.title.trim().toLowerCase();
+    const sameTitleWeb = (m) => overview && m.kind === "web" && titleKey(m) === titleKey(overview);
+    const needsKind = modules.some(sameTitleWeb);
+    return { ...cfg, modules: modules.filter((m) => m.url !== "auto:inbox" && !companions.has(m.id))
+      .map((m) => needsKind && (m === overview || sameTitleWeb(m)) ? { ...m, showKind: true } : m) };
+  }
+
   // freeId makes an id for a new module or group from a URL's host or a
   // title, unused among taken.
   function freeId(seed, taken, fallback = "m") {
@@ -102,7 +115,7 @@
     return esc(m.icon || DEFAULT_ICON[m.kind] || "•");
   }
   const moduleHref = (m) => m.kind !== "link" ? "#/wb/" + encodeURIComponent(m.id)
-    : m.url === "auto:inbox" ? window.duomuWorkbenchShell.inboxPath : "#/" + (LINKS[m.url]?.[0] || "collie");
+    : m.url === "auto:inbox" ? window.duomuWorkbenchShell.messagesPath : "#/" + (LINKS[m.url]?.[0] || "collie");
 
   function mount(app) {
     const { toast, esc, ask, openLink } = app;
@@ -111,7 +124,7 @@
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
-    const { inboxPath, messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
+    const { messagesPage, completedTasksPage, pages, shell } = window.duomuWorkbenchShell;
     const views = window.duomuWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     $("#wb-switcher [data-wb-close-switcher]").innerHTML = ico("x");
@@ -125,9 +138,11 @@
     const icon = (m) => moduleIcon(m, esc);
     const href = moduleHref;
     const linkAttr = (m) => m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${esc(m.url)}"` : "";
-    const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead, readable });
+    const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, navigationConfig, share: SHARE, links: LINKS, states: views.states, canRead, readable });
     const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
     const onAgenda = () => !cur || !!detailID() || cur === completedTasksPage;
+    const isOverview = () => cur === "_/modules" || cur === "_/overview";
+    const overviewSummaries = () => !cur || cur === completedTasksPage || isOverview();
     const rawSnapshot = app.agenda || (() => ({}));
     const readouts = window.duomuWorkbenchReadouts.mount({
       api, snapshot: rawSnapshot, load: app.load, isToday: onAgenda, onChange: () => { if (cfg) render(); },
@@ -151,12 +166,10 @@
       send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
       confirm: views.confirm,
     });
-    function updateShell(m, todayCount, unread, messageCount = app.inboxCount()) {
+    function updateShell(m, todayCount, unread) {
       review.syncPage(readable(m) ? m : null);
       $("#v-wb").classList.toggle("wb-triage-open", !!detailID());
-      layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount,
-        inboxUnread: unread, messageCount,
-        messageMeta: cur === messagesPage ? app.messageMeta() : "" });
+      layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount, inboxUnread: unread });
     }
     // A module kept by the hub opens through a ticket (workbench_proxy.go):
     // the frame, or a new tab, gets its address when it opens.
@@ -183,11 +196,10 @@
       const page = pages[cur], m = mod(cur);
       const today = onAgenda();
       if (!today && !page && (!m || m.kind === "link")) { goHome(true); return; }
-      const overview = cur === "_/modules" || cur === "_/overview";
+      const overview = isOverview();
       const data = today || overview ? snapshot() : null;
       const prepared = agenda.prepare(data || agendaInputs(), today);
-      const messageCount = app.inboxCount();
-      updateShell(m, prepared.items.active, data ? data.inbox.unread : inboxUnread(), messageCount);
+      updateShell(m, prepared.items.active, data ? data.inbox.unread : inboxUnread());
       const main = $("#wb-main");
       if (cur === messagesPage) {
         if (main._key !== cur) { unmountView(); main.replaceChildren(); main._key = cur; }
@@ -195,11 +207,11 @@
       }
       if (today) {
         if (main._key !== "agenda") { unmountView(); main._key = "agenda"; main.scrollTop = 0; }
-        agenda.show(main, cfg, detailID(), cur === completedTasksPage, prepared);
+        agenda.show(main, cfg && navigationConfig(cfg), detailID(), cur === completedTasksPage, prepared);
         return;
       }
       const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
-      const key = m ? JSON.stringify([lang, m]) : JSON.stringify([lang, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie]);
+      const key = m ? JSON.stringify([lang, m]) : JSON.stringify([lang, cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie, overview && data?.moduleSummaries]);
       if (main._key === key) return;
       const keepScroll = main._wbPage === cur;
       unmountView();
@@ -209,8 +221,12 @@
       if (m?.kind === "extension") {
         views.showExtension(m, main, prefetched);
       } else {
-        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...data, messageCount });
-        if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL);
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, data || {});
+        if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL, {
+          fitButton: () => $("#wb-acts [data-wb-fit]"),
+          menuButton: () => $("#wb-acts [data-menu]"),
+          trackOverlay: app.trackOverlay, untrackOverlay: app.untrackOverlay,
+        });
       }
     }
     function unmountView() {
@@ -245,7 +261,7 @@
         const next = await api("/api/wb");
         if (mine === seq) {
           cfg = next;
-          if (onAgenda() || cur === "_/modules" || cur === "_/overview") readouts.open(cfg, cur === "" || cur === completedTasksPage);
+          if (onAgenda() || isOverview()) readouts.open(navigationConfig(cfg), overviewSummaries());
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
           if (!use) prefetched?.controller.abort();
@@ -283,7 +299,7 @@
     }
     const clone = () => ({
       groups: cfg.groups.map((g) => ({ ...g })),
-      modules: cfg.modules.map(({ has_token, cookies, snap_at, snap_err, ext_view, title_override, ...m }) =>
+      modules: cfg.modules.map(({ has_token, cookies, snap_at, snap_err, ext_view, title_override, open_web_id, ...m }) =>
         m.kind === "extension" ? { ...m, title: title_override || "", icon: "" } : m),
     });
     const add = window.duomuWorkbenchAdd.mount({
@@ -356,7 +372,11 @@
         goHome(false, home.hasAttribute("data-wb-module-back"));
         return;
       }
-      const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open]");
+      if (e.target.closest("[data-wb-settings]")) {
+        location.hash = "#/wb/_/settings";
+        return;
+      }
+      const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open],[data-wb-fit],[data-wb-full],[data-wb-frame-help]");
       if (!t || (t.hasAttribute("data-wb-exit") && (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) return;
       e.preventDefault();
       if (t.dataset.wbLink) openLink(LINKS[t.dataset.wbLink]);
@@ -365,7 +385,13 @@
       else if (t.dataset.wbGroup) guard(groupMenu)(t.dataset.wbGroup);
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
       else if (t.hasAttribute("data-wb-send")) guard(review.sendCurrent)();
-      else if (t.hasAttribute("data-wb-open")) { const m = mod(cur); if (m) openTab(m); }
+      else if (t.hasAttribute("data-wb-open")) {
+        const current = mod(cur);
+        const web = current?.kind === "web" ? current : mod(current?.open_web_id);
+        if (web?.kind === "web") openTab(web);
+      } else if (t.hasAttribute("data-wb-fit")) frame?.fit();
+      else if (t.hasAttribute("data-wb-full")) frame?.fullscreen();
+      else if (t.hasAttribute("data-wb-frame-help")) frame?.help();
       else if (t.hasAttribute("data-wb-reload")) {
         if (mod(cur)?.kind === "extension") views.reload();
         else frame?.reload();
@@ -379,16 +405,15 @@
       views.clearCache();
     }
     function refreshAgenda() {
-      if (cfg && (cur === "_/modules" || cur === "_/overview")) { render(); return; }
+      if (cfg && isOverview()) { render(); return; }
       const today = onAgenda();
       const prepared = agenda.prepare(today ? snapshot() : agendaInputs(), today);
       layout.updateTodayCount(prepared.items.active);
       if (today) agenda.refresh(prepared);
     }
     function refreshInboxCount() {
-      layout.updateInboxCounts(inboxUnread(), app.inboxCount());
-      if (cur === messagesPage) layout.updateMessagesMeta(app.messageMeta());
-      else if (onAgenda()) agenda.refresh();
+      layout.updateInboxCount(inboxUnread());
+      if (onAgenda()) agenda.refresh();
     }
     function refreshForLang() {
       if (cfg) {
@@ -405,5 +430,5 @@
     return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshInboxCount, refreshForLang };
   }
 
-  window.duomuWorkbench = { arrange, freeId, shift, mount, moduleIcon, moduleHref, LINKS, SHARE };
+  window.duomuWorkbench = { arrange, navigationConfig, freeId, shift, mount, moduleIcon, moduleHref, LINKS, SHARE };
 })();

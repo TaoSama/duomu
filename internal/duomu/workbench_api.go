@@ -111,6 +111,7 @@ func (s *Server) wbWorkerProgress(w http.ResponseWriter, _ *http.Request) {
 type wbModuleView struct {
 	WBModule
 	ExtView       *wbExtensionView `json:"ext_view,omitempty"`
+	OpenWebID     string           `json:"open_web_id,omitempty"` // companion module, only exposed to the browser layout
 	TitleOverride string           `json:"title_override,omitempty"`
 	HasToken      bool             `json:"has_token,omitempty"`
 	Cookies       int              `json:"cookies,omitempty"` // hub_login: cookies of the site's login kept on the hub
@@ -155,6 +156,7 @@ func (s *Server) wbGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wbAskBrowser(w, r, true)
+	setWBHomeAssistantWeb(mods, s.ext.setting(wbHomeAssistantExtension).Config["base_url"])
 	// proxy: the hub can keep logins (it has a wb domain).
 	writeJSON(w, 200, map[string]any{"groups": groups, "modules": mods, "proxy": s.wbDomain != "", "extensions": s.ext.wbAvailable()})
 }

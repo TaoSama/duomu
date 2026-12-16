@@ -65,7 +65,6 @@
   color: var(--t-meta);
   font-size: 12px;
 }
-.wb-agenda-brief-label svg { color: var(--wb-timeline-accent); }
 .wb-agenda-brief p { max-width: 600px; font-size: 15px; line-height: 1.75; margin: 0; overflow-wrap: anywhere; }
 .wb-agenda-brief p a {
   color: var(--wb-timeline-ink);
@@ -85,7 +84,8 @@
 }
 .wb-agenda-section button { font-size: 12px; }
 .wb-agenda-section button:hover { color: var(--fg); }
-.wb-agenda-task-results { margin: 14px 0 20px; }
+.wb-agenda-task-results { margin: 14px 0 20px; scroll-margin-top: 8px; }
+.wb-completed-back { margin-bottom: 6px; }
 .wb-agenda-task-results h2 { font-size: var(--fs-body); }
 
 .wb-agenda-row, .wb-agenda-now {
@@ -294,8 +294,8 @@
   }
   .wb-agenda-mobile-glance .is-module-summary > :last-child { text-align: end; }
   .wb-agenda-mobile-glance .is-module-summary > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }
-  .wb-agenda-brief-sources { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .wb-agenda-brief-label > :nth-child(2) { flex: none; }
+  .wb-agenda-task-results { scroll-margin-top: 56px; }
+  .wb-completed-back { min-height: 44px; }
   .wb-agenda-capture { height: 46px; margin-bottom: 28px; }
   .wb-agenda-brief p {
     display: -webkit-box;

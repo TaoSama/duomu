@@ -79,8 +79,8 @@ duomuApp.register(function* (shared) {
     if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${git}${acts}${tree.toggle}</div>${tree.list}</li>`;
     return `<li class="${classes}">${item}${git}${acts}</li>`;
   }
-  function panePresentation(v) {
-    const where = (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
+  function panePresentation(v, { includeMachine = true } = {}) {
+    const where = includeMachine && (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
     const named = v.is_agent && !(0, shared.isLocalRouter)(v) && (!(0, shared.isWorker)(v.name) || (0, shared.byTopic)()) && v.name && !(0, shared.autoName)(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
     const sub = (0, shared.isLocalRouter)(v) ? (globalThis.DuomuI18n?.t("side.duomuBlocked") ?? "Duomu 停在一个对话框上")
       // In a linked worktree the badges name the checkout instead of its directory.

@@ -27,7 +27,7 @@
           `<p class="muted">${tx("wb.addNoExt", "暂无可添加的视图。可以在「接入」启用支持工作台的扩展。")}</p>`;
       } else {
         const pinned = new Set(cfg.modules.filter((m) => m.kind === "link").map((m) => m.url));
-        body.innerHTML = Object.keys(links).filter((key) => !pinned.has(key)).map((key) => {
+        body.innerHTML = Object.keys(links).filter((key) => key !== "auto:inbox" && !pinned.has(key)).map((key) => {
           const [, , label] = links[key];
           return row(label.split(" · ").at(-1), label, ico("layout-dashboard"), "data-wb-pin-link", key);
         }).join("") ||

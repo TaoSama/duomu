@@ -11,17 +11,17 @@
   function create(deps) {
     const {
       esc, hhmm, fullTime, md, workerHref, ico, logo,
-      extLabel, kindLabel, outLine, dayLabel, avatar, workbenchAvatar, SQUARE,
+      extLabel, kindLabel, outLine, dayLabel, avatar, SQUARE,
     } = deps;
 
-    function convPreviewHTML(d, linkedStatus, workbench) {
+    function convPreviewHTML(d, linkedStatus) {
       const c = d?.conv, clean = c?.ext === "larkx" ? duomuInboxMessage.legacyPreview : (text) => text;
       const preview = clean(c?.preview), messages = (d?.msgs || []).map((m) => clean(m.text)).filter(Boolean);
       const backLabel = tx("inbox.backList", null, "返回会话列表");
       return `<div class="card conv-card" data-inbox-conv-preview aria-busy="true">
-        <div class="card-h conv-head${workbench ? " wb-conv-head" : ""}">
+        <div class="card-h conv-head">
           <button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(backLabel)}" title="${esc(backLabel)}">${ico("chevron-left")}</button>
-          ${c ? `<div class="conv-title">${workbench ? workbenchAvatar(c, extLabel(c.ext, c.label || c.ext)) : avatar(c)}<div class="conv-title-meta"><div class="conv-title-name">${esc(c.name || c.chat)}</div></div></div>` : ""}
+          ${c ? `<div class="conv-title">${avatar(c)}<div class="conv-title-meta"><div class="conv-title-name">${esc(c.name || c.chat)}</div></div></div>` : ""}
         </div>
         <div class="conv-stage">
           <div class="conv-preview-msgs">
@@ -85,7 +85,7 @@
       }).join("");
     }
 
-    const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus, opts.workbench)
+    const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus)
       : `<div class="card conv-empty-card"><div class="empty-row with-ico">${ico("messages-square")}<div><b>${esc(tx("inbox.pickConvTitle", null, "选一个会话"))}</b><span class="muted">${esc(tx("inbox.pickConvSub", null, "查看时间正序历史、直接回复、AI 帮回或带上下文发给 Duomu"))}</span></div></div></div>`;
 
     const inboxHistoryHTML = (older, topicFeed) => (older?.next || older?.error)
@@ -142,12 +142,11 @@
         if (c.ext === "larkx" && m.reply_quote && indexedList !== list) { indexedList = list; quoteIndex = duomuInboxLark.messageIndex(list); }
         const quote = c.ext === "larkx" && m.reply_quote ? duomuInboxLark.messageQuote(m.reply_quote, quoteIndex, topicRoot, lark) : "";
         const receipt = c.ext === "larkx" ? duomuInboxLark.messageReceipt(c, m) : "";
-        const metaInBubble = workbench && mine && !rich && (!m.ref || m.human);
-        const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}${workbench && (name || ai) ? '<span aria-hidden="true">·</span>' : ""}<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time></div>` : "";
+        const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}${esc(tx("inbox.aiReplyBadge", null, "AI 代答"))}</span>` : ""}<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time></div>` : "";
         return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
-          ${mine || workbench ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
-          <div class="conv-body">${metaInBubble ? "" : meta}
-            <div class="msg conv-bubble${card ? " bare" : ""}${recalled ? " recalled" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? duomuInboxLark.messageAttrs(m, lark) : ""}>${metaInBubble ? meta : ""}${quote}${body}${lark ? reactions(m) : ""}${receipt}</div>
+          ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
+          <div class="conv-body">${meta}
+            <div class="msg conv-bubble${card ? " bare" : ""}${recalled ? " recalled" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? duomuInboxLark.messageAttrs(m, lark) : ""}>${quote}${body}${lark ? reactions(m) : ""}${receipt}</div>
             ${lark && !topicRoot && !topicFeed ? duomuInboxLark.openButton(m) : ""}${o ? outLine(o) : ""}</div></li>`;
       };
 
@@ -171,28 +170,23 @@
         ${hasAI ? `<button type="button" role="tab" class="conv-mode${mode === "ai" ? " on" : ""}" aria-selected="${mode === "ai"}" data-conv-mode="ai">${ico("sparkles")}<span>${esc(tx("inbox.modeAi", null, "AI 帮回"))}</span></button>` : ""}
         <button type="button" role="tab" class="conv-mode${mode === "collie" ? " on" : ""}" aria-selected="${mode === "collie"}" data-conv-mode="collie">${ico("bot")}<span>${esc(tx("inbox.modeDuomu", null, "发给 Duomu"))}</span></button>
       </div>`;
-      const doneButton = !topicRoot && (c.unread > 0 || unreadCount > 0) ? `<button type="button" class="btn small ghost" data-wb-inbox-done>${esc(messageAlert ? tx("inbox.markSeen", null, "标为已看") : tx("inbox.noReplyNeeded", null, "不用回"))}</button>` : "";
-      const handoffButton = mode !== "collie" ? `<button type="button" class="btn small" data-conv-mode="collie">${esc(tx("inbox.handoffBtn", null, "交给 Duomu"))}</button>` : "";
+      const doneButton = workbench && !topicRoot && (c.unread > 0 || unreadCount > 0) ? `<button type="button" class="btn small ghost" data-wb-inbox-done>${esc(messageAlert ? tx("inbox.markSeen", null, "标为已看") : tx("inbox.noReplyNeeded", null, "不用回"))}</button>` : "";
       const shortcutHint = (action) => opts.sendShortcut ? `<span class="conv-shortcut muted">${esc(opts.sendShortcut)} ${esc(action)}</span>` : "";
-      const assistBar = (action, tools = "", shortcut = "") => `<div class="cbar conv-cbar wb-conv-actions">
-        ${action}${handoffButton}${doneButton}<span class="spacer"></span>${tools}
-        <details class="wb-conv-modes"><summary class="icon-btn" title="${esc(tx("inbox.replyMethod", null, "回复方式"))}" aria-label="${esc(tx("inbox.replyMethod", null, "回复方式"))}">${ico("ellipsis")}</summary>${modeTabs}</details>
-        ${shortcut ? shortcutHint(shortcut) : ""}
+      const composerBar = (tools, actions, shortcut = "", extraClass = "") => `<div class="cbar conv-cbar${extraClass}">
+        ${tools}<span class="spacer"></span>${doneButton}${shortcut ? shortcutHint(shortcut) : ""}${actions}
       </div>`;
       const last = workbench && (topicRoot ? topicMsgs || [] : msgs).findLast((m) => m.text?.trim() && !["recalled", "system"].includes(m.view?.kind));
       const recent = workbench ? last?.text || (topicRoot ? topicRoot.text : c.preview) || "" : "";
       const excerpt = recent && c.ext === "larkx" ? duomuInboxMessage.legacyPreview(recent) : recent;
       const chars = [...excerpt.replace(/\s+/g, " ").trim()];
-      const assistHead = !workbench ? "" : chars.length
-        ? `<div class="wb-conv-assist-head">${ico("sparkles")}<b>${esc(tx("inbox.recentMsg", null, "最近消息"))}</b>${mode !== "collie" ? `<span class="muted">${esc(tx("inbox.sentByYou", null, "· 由你发送"))}</span>` : ""}</div>
-          <div class="wb-conv-summary">${esc(chars.length <= 180 ? chars.join("") : chars.slice(0, 180).join("") + "…")}</div>`
-        : `<div class="wb-conv-assist-head">${ico("sparkles")}<b>${esc(mode === "collie" ? tx("inbox.handoffBtn", null, "交给 Duomu") : tx("inbox.replyTitle", null, "回复"))}</b></div>`;
+      const assistHead = workbench && chars.length
+        ? `<div class="conv-dock-hint wb-conv-recent"><b>${esc(tx("inbox.recentMsg", null, "最近消息"))}</b><span>${esc(chars.length <= 180 ? chars.join("") : chars.slice(0, 180).join("") + "…")}</span></div>` : "";
 
       const draftProgress = (label) => `<span class="conv-draft-title"><span class="spinner small" aria-hidden="true"></span><b data-draft-stage role="status">${esc(label)}</b><span class="muted conv-draft-elapsed" data-draft-elapsed></span></span>`;
       let dockBody = "";
       if (mode === "reply" && topicFeed && !larkPublish) {
         const pub = `<button type="button" class="btn primary small" data-lark-publish>${ico("plus")}${esc(tx("inbox.postTopic", null, "发布话题"))}</button>`;
-        dockBody = workbench ? assistBar(pub) : `<div class="lark-publish-row"><button type="button" class="btn primary" data-lark-publish>${ico("plus")}${esc(tx("inbox.postTopic", null, "发布话题"))}</button></div>`;
+        dockBody = workbench ? composerBar("", pub) : `<div class="lark-publish-row"><button type="button" class="btn primary" data-lark-publish>${ico("plus")}${esc(tx("inbox.postTopic", null, "发布话题"))}</button></div>`;
       } else if (mode === "reply") {
         // The hint names the sending bot, never the group conversation. A DM's
         // conv name is the bot itself, so keep the old fallback there; a group
@@ -204,19 +198,17 @@
             : tx("inbox.hintWechatBot", { ch: chName, name: c.name || chName }, `${chName}仅支持以机器人「${c.name || chName}」身份发到你的${chName}（不能以你本人身份发送，支持文字/图片/文件）`))
           : (sendMedia === "images" ? tx("inbox.hintSelfImg", { ch: chName }, `以你本人身份直接发送到${chName}，支持文字和图片，不带 AI 尾标`) : tx("inbox.hintSelfText", { ch: chName }, `以你本人身份直接发送到${chName}，不带 AI 尾标`));
         const topicCancel = topicFeed && larkPublish ? `<button type="button" class="btn small ghost" data-lark-cancel-reply>${esc(tx("common.cancel", null, "取消"))}</button>` : "";
-        const shortenSend = workbench && !topicRoot && !topicFeed && larkReply?.mode !== "create_topic";
-        const sendReply = `<button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply${shortenSend ? ` title="${esc(sendBtnLabel)}"` : ""}>${ico("send")}<span>${esc(shortenSend && !personalSend ? sendLabel : sendBtnLabel)}</span></button>`;
-        const sendPersonal = personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal${workbench ? ` title="${esc(tx("inbox.sendAsSelf", null, "以本人发送"))}"` : ""}>${ico("send")}<span>${esc(workbench ? sendLabel : tx("inbox.sendAsSelf", null, "以本人发送"))}</span></button>` : "";
-        const showHint = !workbench || botSend;
-        dockBody = `${showHint ? `<div class="conv-dock-hint">${workbench ? "" : logo(c.ext)}<span>${esc(replyHint)}</span></div>` : ""}
+        const sendReply = `<button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply>${ico("send")}<span>${esc(sendBtnLabel)}</span></button>`;
+        const sendPersonal = personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal>${ico("send")}<span>${esc(tx("inbox.sendAsSelf", null, "以本人发送"))}</span></button>` : "";
+        dockBody = `<div class="conv-dock-hint">${logo(c.ext)}<span>${esc(replyHint)}</span></div>
           <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
             ${larkReply ? duomuInboxLark.quoteHTML(larkReply, lark) : ""}
-            <textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
-            ${workbench ? assistBar(sendPersonal || sendReply, `${personalSend ? sendReply : ""}${attachBtn}${emojiBtn}${topicCancel}`, sendLabel) : `<div class="cbar conv-cbar">${attachBtn}${emojiBtn}<span class="spacer"></span>${shortcutHint(sendLabel)}${topicCancel}${sendReply}${sendPersonal}</div>`}
+            <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
+            ${composerBar(attachBtn + emojiBtn, topicCancel + sendReply + sendPersonal, sendLabel)}
             <input type="file" multiple hidden></div>`;
       } else if (mode === "ai") {
         if (draft && draft.loading && !draft.text) {
-          dockBody = `<div class="conv-draft conv-draft-wait"><div class="conv-draft-head"><span class="conv-draft-status">${draftProgress(tx("inbox.drafting", null, "正在起草回复…"))}<span class="muted conv-draft-context">${esc(tx("inbox.draftEditable", null, "生成后可编辑草稿"))}</span></span><button type="button" class="btn small ghost" data-conv-draft-cancel>${esc(tx("common.cancel", null, "取消"))}</button></div></div>${workbench ? assistBar("") : ""}`;
+          dockBody = `<div class="conv-draft conv-draft-wait"><div class="conv-draft-head"><span class="conv-draft-status">${draftProgress(tx("inbox.drafting", null, "正在起草回复…"))}<span class="muted conv-draft-context">${esc(tx("inbox.draftEditable", null, "生成后可编辑草稿"))}</span></span><button type="button" class="btn small ghost" data-conv-draft-cancel>${esc(tx("common.cancel", null, "取消"))}</button></div></div>${doneButton ? composerBar("", "") : ""}`;
         } else if (draft && draft.text) {
           const discard = `<button type="button" class="btn small ghost conv-draft-discard-foot" data-conv-draft-cancel>${esc(tx("inbox.discard", null, "放弃"))}</button>`;
           const confirm = `<button type="button" class="btn primary small" data-conv-draft-send ${draft.loading ? "disabled" : ""} title="${esc(directBtnTitle)}">${ico("send")}<span>${esc(directBtnLabel)}</span></button>`;
@@ -230,8 +222,8 @@
           dockBody = `<div class="conv-draft"><div class="conv-draft-head"><span class="conv-draft-status">${draft.loading ? draftProgress(tx("inbox.rewriting", null, "改写中…")) : `<span class="conv-draft-title">${ico("sparkles")}<b>${esc(title)}</b></span>`}<span class="muted conv-draft-context"${reminder ? ` data-conv-draft-context data-self-context="${esc(selfContext)}" data-footer-context="${esc(footerContext)}"` : ""}>${esc(context)}</span></span>
               <div class="conv-draft-tools"><button type="button" class="conv-chip-btn" data-conv-draft-refine="shorter" ${draft.loading ? "disabled" : ""}>${esc(draft.loading ? tx("inbox.rewriting", null, "改写中…") : tx("inbox.refineShorter", null, "更简短"))}</button><button type="button" class="conv-chip-btn" data-conv-draft-refine="formal" ${draft.loading ? "disabled" : ""}>${esc(tx("inbox.refineFormal", null, "更正式"))}</button>${regenerate}<button type="button" class="icon-btn" data-conv-draft-cancel aria-label="${esc(tx("inbox.cancelDraft", null, "取消草稿"))}" title="${esc(tx("inbox.discardDraft", null, "放弃草稿"))}">${ico("x")}</button></div></div>
               <div class="cbox conv-cbox" data-send-media="${sendMedia === "none" ? "draft" : esc(sendMedia)}"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
-                <textarea class="conv-draft-text" rows="${workbench ? 2 : 3}" data-conv-draft-text aria-label="${esc(tx("inbox.editAiDraftAria", null, "编辑 AI 起草的回复"))}" ${draft.loading ? "disabled" : ""}>${esc(draft.text)}</textarea>
-                ${workbench ? assistBar(confirm, `${footer}${attachBtn}${emojiBtn}${discard}`, sendLabel) : `<div class="cbar conv-cbar conv-draft-foot">${attachBtn}${emojiBtn}${footer}<span class="spacer"></span><div class="conv-draft-acts">${shortcutHint(sendLabel)}${discard}${confirm}</div></div>`}
+                <textarea class="conv-draft-text" rows="3" data-conv-draft-text aria-label="${esc(tx("inbox.editAiDraftAria", null, "编辑 AI 起草的回复"))}" ${draft.loading ? "disabled" : ""}>${esc(draft.text)}</textarea>
+                ${workbench ? composerBar(attachBtn + emojiBtn + footer, discard + confirm, sendLabel, " conv-draft-foot") : `<div class="cbar conv-cbar conv-draft-foot">${attachBtn}${emojiBtn}${footer}<span class="spacer"></span><div class="conv-draft-acts">${shortcutHint(sendLabel)}${discard}${confirm}</div></div>`}
                 <input type="file" multiple hidden></div></div>`;
         } else {
           const generate = `<button type="button" class="btn primary small conv-act-btn" data-conv-draft-gen ${draft?.loading ? "disabled" : ""}>${ico("sparkles")}<span>${esc(draft?.loading ? tx("inbox.genDrafting", null, "起草中…") : tx("inbox.genDraft", null, "生成草稿"))}</span></button>`;
@@ -244,8 +236,8 @@
               <button type="button" class="conv-chip-btn" data-conv-ai-quick="礼貌说明改期到明天下午">${esc(tx("inbox.quickResched", null, "礼貌改期"))}</button>
             </div>
             <div class="cbox conv-cbox" data-send-media="draft"><div class="files" hidden></div><div class="conv-media-warn" data-conv-media-warn hidden></div>
-              <textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="${esc(tx("inbox.aiInputPh", null, "输入回复意图（或直接粘贴草稿后点「直接发送」）…"))}">${esc(inputText)}</textarea>
-              ${workbench ? assistBar(`${direct}${generate}`, attachBtn, draftSc) : `<div class="cbar conv-cbar">${attachBtn}<span class="spacer"></span>${shortcutHint(draftSc)}${direct}${generate}</div>`}
+              <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(tx("inbox.aiInputPh", null, "输入回复意图（或直接粘贴草稿后点「直接发送」）…"))}">${esc(inputText)}</textarea>
+              ${composerBar(attachBtn, direct + generate, draftSc)}
               <input type="file" multiple hidden></div>`;
         }
       } else {
@@ -257,25 +249,25 @@
             <button type="button" class="conv-chip-btn" data-conv-duomu-quick="根据会话里提到的报错和需求，帮我查一下相关代码">${esc(tx("inbox.duomuQuickCode", null, "查相关代码"))}</button>
             <button type="button" class="conv-chip-btn" data-conv-duomu-quick="把会话里需要我处理的事情列个清单">${esc(tx("inbox.duomuQuickTodo", null, "提取待办"))}</button>
           </div>`;
-        const handoffInput = `<textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="${esc(tx("inbox.duomuInputPh", null, "让 Duomu 总结、查代码或派活处理…"))}">${esc(inputText)}</textarea>`;
+        const handoffInput = `<textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(tx("inbox.duomuInputPh", null, "让 Duomu 总结、查代码或派活处理…"))}">${esc(inputText)}</textarea>`;
         dockBody = `${messageAlert ? "" : handoffHint}<div class="cbox conv-cbox" data-send-media="all"><div class="files" hidden></div>
             ${messageAlert ? `<details class="wb-conv-watch-options"${inputText ? " open" : ""}><summary>${esc(tx("inbox.extraNotes", null, "补充说明"))}</summary>${handoffHint}${handoffInput}</details>` : handoffInput}
-            ${workbench ? assistBar(askBtn, attachBtn, sendLabel) : `<div class="cbar conv-cbar">${attachBtn}<span class="spacer"></span>${shortcutHint(sendLabel)}${askBtn}</div>`}
+            ${composerBar(attachBtn, askBtn, sendLabel)}
             <input type="file" multiple hidden></div>`;
       }
 
       const trig = trigger || "/ai";
       return `<div class="card conv-card${topicRoot ? " lark-topic-conv" : ""}" data-conv-id="${esc(c.id)}">
-        <div class="card-h conv-head${topicRoot ? " lark-topic-head" : ""}${workbench ? " wb-conv-head" : ""}">
+        <div class="card-h conv-head${topicRoot ? " lark-topic-head" : ""}">
           ${topicRoot ? `<button type="button" class="icon-btn conv-back lark-topic-back" data-lark-back aria-label="${esc(tx("inbox.backConv", null, "返回会话"))}" title="${esc(tx("inbox.backConv", null, "返回会话"))}">${ico("chevron-left")}</button>`
             : `<button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(tx("inbox.backList", null, "返回会话列表"))}" title="${esc(tx("inbox.backList", null, "返回会话列表"))}">${ico("chevron-left")}</button>`}
-          <div class="conv-title">${workbench ? workbenchAvatar(c, chName) : avatar(c)}<div class="conv-title-meta">
+          <div class="conv-title">${avatar(c)}<div class="conv-title-meta">
             <div class="conv-title-name"${c.name && c.name !== c.chat ? ` title="${esc(c.chat)}"` : ""}>${topicRoot ? window.duomuInboxEmoji.text(duomuInboxLark.title(topicRoot), lark) : esc(c.name || c.chat)}</div>
             <div class="conv-title-sub">${esc(subParts.join(" · "))}</div></div></div>
           <div class="conv-head-acts">
             ${topicRoot ? duomuInboxLark.subscribeButton(topicRoot, true) : ""}
-            ${workbench ? (opts.linkedTopicStatus ? "" : `<button type="button" class="icon-btn wb-conv-assistant" data-conv-mode="collie" aria-label="${esc(tx("inbox.askDuomuAbout", null, "用当前会话问 Duomu"))}" title="${esc(tx("inbox.askDuomuAbout", null, "用当前会话问 Duomu"))}">${ico("sparkles")}</button>`) : `<div class="conv-ai-pill" title="${esc(tx("inbox.handleChatTitle", { trigger: trig }, `处理这个会话：打开后自动响应 ${trig}`))}"><span class="conv-ai-lab">AI</span><button type="button" class="switch" role="switch" aria-checked="${!!c.on}" aria-label="${esc(tx("inbox.handleChat", null, "处理这个会话"))}" data-conv-on></button></div>`}
-            <button type="button" class="icon-btn conv-cfg-btn${workbench ? " wb-conv-settings" : ""}${opts.settingsOpen ? " on" : ""}" data-conv-cfg aria-expanded="${!!opts.settingsOpen}" aria-label="${esc(tx("inbox.chatSettings", null, "会话设置"))}" title="${esc(tx("inbox.chatSettingsTitle", null, "会话处理设置"))}">${ico(workbench ? "ellipsis" : "sliders-horizontal")}</button>
+            ${opts.linkedTopicStatus && workbench ? "" : `<div class="conv-ai-pill" title="${esc(tx("inbox.handleChatTitle", { trigger: trig }, `处理这个会话：打开后自动响应 ${trig}`))}"><span class="conv-ai-lab">AI</span><button type="button" class="switch" role="switch" aria-checked="${!!c.on}" aria-label="${esc(tx("inbox.handleChat", null, "处理这个会话"))}" data-conv-on></button></div>`}
+            <button type="button" class="icon-btn conv-cfg-btn${opts.settingsOpen ? " on" : ""}" data-conv-cfg aria-expanded="${!!opts.settingsOpen}" aria-label="${esc(tx("inbox.chatSettings", null, "会话设置"))}" title="${esc(tx("inbox.chatSettingsTitle", null, "会话处理设置"))}">${ico("sliders-horizontal")}</button>
           </div>
         </div>
         ${opts.settingsOpen ? `<div class="form conv-settings">
@@ -297,7 +289,7 @@
             <button type="button" class="conv-jump conv-jump-bottom" data-conv-jump-bottom aria-label="${esc(tx("inbox.jumpBottom", null, "跳到最新消息"))}" title="${esc(tx("inbox.jumpBottom", null, "跳到最新消息"))}" hidden>${ico("arrow-down")}</button>
           </div>
         </div>
-        ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock${workbench ? " wb-conv-assist" : ""}" data-mode="${esc(mode)}">${workbench ? assistHead : modeTabs}<div class="conv-dock-body">${dockBody}</div></div>`}
+        ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock" data-mode="${esc(mode)}">${modeTabs}<div class="conv-dock-body">${assistHead}${dockBody}</div></div>`}
       </div>`;
     }
 

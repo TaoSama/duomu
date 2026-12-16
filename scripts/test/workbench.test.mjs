@@ -284,6 +284,30 @@ test("workbench keeps mobile navigation, the grouped search and the add-module s
   assert.match(html, /data-wb-add-source="web"[\s\S]*data-wb-add-source="extension"[\s\S]*data-wb-add-source="link"/);
 });
 
+test("navigation projects the same legacy config for multiple devices and keeps stable routes", () => {
+  const inbox = { id: "inbox", kind: "link", url: "auto:inbox" };
+  const website = { id: "ha-web", kind: "web", title: "Home Assistant", group: "life", hub_login: true, sensitive: true };
+  const extension = { id: "ha", kind: "extension", extension: "homeassistant:overview", title: "Home Assistant", group: "fav", open_web_id: website.id };
+  const dashboard = { id: "other", kind: "web", title: "Other dashboard", group: "life" };
+  const stored = { groups: [{ id: "fav" }, { id: "life" }], modules: [extension, inbox, website, dashboard] };
+  const expected = JSON.stringify(stored);
+  for (let i = 0; i < 2; i++) {
+    const device = { window: {} };
+    for (const file of ["workbench-shell.js", "workbench.js"]) {
+      vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), device);
+    }
+    const { duomuWorkbench, duomuWorkbenchShell } = device.window;
+    const projected = duomuWorkbench.navigationConfig(stored);
+    assert.deepEqual(Array.from(projected.modules, (m) => m.id), ["ha", "other"]);
+    assert.equal(projected.modules[0].open_web_id, website.id);
+    assert.equal(duomuWorkbench.moduleHref(website), "#/wb/ha-web");
+    assert.equal(duomuWorkbench.moduleHref(inbox), duomuWorkbenchShell.messagesPath);
+    assert.equal(JSON.stringify(stored), expected);
+    const ambiguous = duomuWorkbench.navigationConfig({ ...stored, modules: [{ ...extension, open_web_id: "" }, inbox, website, dashboard] });
+    assert.deepEqual(Array.from(ambiguous.modules, (m) => [m.id, !!m.showKind]), [["ha", true], ["ha-web", true], ["other", false]]);
+  }
+});
+
 test("workbench separates domain overview from module settings and keeps all configured modules", async () => {
   const listeners = new Map(), writes = new Map();
   const makeEl = (id = "") => ({
@@ -308,16 +332,12 @@ test("workbench separates domain overview from module settings and keeps all con
   nodes["#wb-switcher"].querySelector = (s) => s === "#wb-module-query" ? commandQuery : nodes[s];
   nodes["#wb-mobile-nav"].querySelector = () => makeEl();
   const inboxBadges = [makeEl(), makeEl()];
-  const messageBadges = [
-    { ...makeEl(), hasAttribute: () => false },
-    { ...makeEl(), hasAttribute: (attribute) => attribute === "data-wb-count-label" },
-  ];
   const mctx = {
     window: { addEventListener() {}, removeEventListener() {}, duomuIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
     URL, AbortController, setInterval: () => 0, clearInterval() {},
     document: {
       querySelector: (s) => nodes[s] || makeEl(s),
-      querySelectorAll: (s) => s === "#v-wb [data-wb-inbox-count]" ? inboxBadges : s === "#v-wb [data-wb-message-count]" ? messageBadges : [],
+      querySelectorAll: (s) => s === "#v-wb [data-wb-inbox-count]" ? inboxBadges : [],
       addEventListener() {},
     },
     location: { hash: "#/wb", replace() {} },
@@ -332,7 +352,7 @@ test("workbench separates domain overview from module settings and keeps all con
   const alerts = Array.from({ length: 200 }, (_, i) => ({
     id: "alert-" + i, role: "event", tone: "error", text: "示例告警", at: stamp,
   }));
-  let needsReview = 3, refreshes = 0, progressRequests = 0, summaryRequests = 0;
+  let refreshes = 0, progressRequests = 0, summaryRequests = 0;
   const progressDetail = "已完成第一批核对";
   let pendingProgress, progressSignal;
   let groups = [{ id: "fav", title: "项目" }, { id: "collie", title: "Duomu" }];
@@ -369,8 +389,6 @@ test("workbench separates domain overview from module settings and keeps all con
       };
     },
     inbox: () => ({ convs }),
-    inboxCount: () => needsReview,
-    messageMeta: () => "飞书 + 微信扩展 · test-node",
     refreshMessages: async () => { refreshes++; },
     review: { read: () => null, write() {} },
   });
@@ -384,13 +402,14 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(today, /wb-today-attention[\s\S]*wb-today-activity[\s\S]*wb-today-outcomes/);
   assert.doesNotMatch(today, /wb-today-modules/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
-  assert.match(nodes["#wb-main"].innerHTML, /<a href="#\/auto\/inbox">收件箱<\/a>有 2 个未读会话/);
+  assert.match(nodes["#wb-main"].innerHTML, /<a href="#\/wb\/_\/messages">消息<\/a>有 2 个未读会话/);
   const nav = nodes["#wb-nav"].innerHTML;
-  assert.match(nav, /<h2>项目<\/h2>[\s\S]*href="#\/wb\/_\/messages"[^>]*>.*>消息<\/span>.*data-wb-message-count>3<[\s\S]*网关[\s\S]*<h2>Duomu<\/h2>[\s\S]*href="#\/auto\/inbox" title="收件箱快捷方式"/);
-  assert.doesNotMatch(nav, /<h2>收藏<\/h2>|data-wb-link="auto:inbox"/);
+  assert.match(nav, /href="#\/wb\/_\/messages"[^>]*>.*>消息<\/span>.*data-wb-inbox-count>2<[\s\S]*<h2>项目<\/h2>[\s\S]*网关[\s\S]*<h2>Duomu<\/h2>/);
+  assert.doesNotMatch(nav, /<h2>收藏<\/h2>|收件箱快捷方式|#\/auto\/inbox/);
   assert.equal((nav.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
   assert.match(nav, /class="wb-dot err" title="快照失败"/);
-  assert.match(nodes["#wb-side-foot"].innerHTML, /设置[\s\S]*<button[^>]*data-wb-switch[^>]*>[\s\S]*data-ico="command"[\s\S]*快捷键/);
+  assert.match(nodes["#wb-side-foot"].innerHTML, /设置/);
+  assert.doesNotMatch(nodes["#wb-side-foot"].innerHTML, /data-wb-switch|快捷键/);
 
   assert.ok(today.includes(progressDetail));
   assert.match(today, /首页模块摘要/);
@@ -419,23 +438,20 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.equal(drawerProgress.aborted, true);
   finishProgress({ workers: { job: { last_report: "旧请求" } } });
   pendingProgress = null;
-  assert.equal(nodes["#wb-meta"].textContent, "飞书 + 微信扩展 · test-node");
+  assert.equal(nodes["#wb-meta"].textContent, "");
   for (const selector of ["#wb-nav", "#wb-tabs"]) {
-    assert.match(nodes[selector].innerHTML, /class="wb-item" href="#\/auto\/inbox"[^>]*>.*data-wb-inbox-count>2</);
+    assert.match(nodes[selector].innerHTML, /class="wb-item on" aria-current="page" href="#\/wb\/_\/messages"[^>]*>.*data-wb-inbox-count>2</);
   }
   assert.match(nodes["#wb-nav"].innerHTML, /class="wb-item on" aria-current="page" href="#\/wb\/_\/messages"/);
-  assert.match(nodes["#wb-tabs"].innerHTML, /class="wb-item on" aria-current="page" href="#\/wb\/_\/modules"/);
-  assert.match(nodes["#wb-acts"].innerHTML, /data-wb-refresh-messages/);
-  assert.doesNotMatch(nodes["#wb-acts"].innerHTML, /给 Agent|data-wb-assist/);
+  assert.match(nodes["#wb-tabs"].innerHTML, /class="wb-item" href="#\/wb\/_\/modules"/);
+  assert.equal(nodes["#wb-acts"].innerHTML, "");
   const click = (selector, target) => listeners.get("v-wb:click")({ target: { closest: (s) => s === selector ? target : null } });
   click("[data-wb-refresh-messages]", { hasAttribute: () => false });
   assert.equal(refreshes, 1);
-  needsReview = 4;
   snapshots = 0;
   wb.refreshInboxCount();
   assert.equal(snapshots, 0);
   assert.deepEqual(inboxBadges.map(({ textContent, hidden }) => [textContent, hidden]), [["2", false], ["2", false]]);
-  assert.deepEqual(messageBadges.map(({ textContent }) => textContent), ["4", "4 待回"]);
   convs = [];
   wb.refreshInboxCount();
   assert.ok(inboxBadges.every((badge) => badge.hidden));
@@ -445,16 +461,16 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.doesNotMatch(picker, /data-wb-command="module"/);
   assert.equal((picker.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
   assert.match(picker, /href="#\/wb\/_\/messages" aria-current="page" class="wb-command-row" data-wb-search-result="消息"/);
-  assert.equal((picker.match(/href="#\/auto\/inbox"/g) || []).length, 1);
-  assert.doesNotMatch(picker, /data-wb-search-result="收件箱 自动化"/);
-  assert.match(picker, /data-wb-search-result="收件箱快捷方式 Duomu 自动化 · 收件箱"/);
+  assert.doesNotMatch(picker, /#\/auto\/inbox|收件箱快捷方式/);
 
   const progressBeforeOverview = progressRequests;
   await wb.open("_/modules");
+  await new Promise(setImmediate);
   assert.equal(progressRequests, progressBeforeOverview);
   assert.match(nodes["#wb-main"].innerHTML, /wb-glance-lede/);
-  assert.match(nodes["#wb-main"].innerHTML, /<a data-tone="" href="#\/auto\/inbox">未读会话 0<\/a>/);
-  assert.match(nodes["#wb-main"].innerHTML, /href="#\/wb\/_\/messages">\s*.*>消息<\/span>[\s\S]*data-wb-count-label>4 待回</);
+  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /#\/auto\/inbox|收件箱快捷方式/);
+  assert.match(nodes["#wb-main"].innerHTML, /<a data-tone="" href="#\/wb\/_\/messages">未读会话 0<\/a>/);
+  assert.match(nodes["#wb-main"].innerHTML, /首页模块摘要/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /<h2>收藏<\/h2>|data-wb-link="auto:inbox"/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /data-wb-edit/);
 
@@ -470,7 +486,7 @@ test("workbench separates domain overview from module settings and keeps all con
   groups = [{ id: "projects", title: "项目" }, { id: "collie", title: "Duomu" }];
   await wb.open("_/modules");
   assert.match(nodes["#wb-nav"].innerHTML, /href="#\/wb\/_\/messages"[^>]*>[^\n]*>消息<\/span>[\s\S]*<h2>项目<\/h2>/);
-  assert.match(nodes["#wb-main"].innerHTML, /wb-mobile-modules[^>]*>\s*<a class="wb-module" href="#\/wb\/_\/messages"/);
+  assert.match(nodes["#wb-main"].innerHTML, /wb-mobile-modules[^>]*>[\s\S]*href="#\/wb\/gw"/);
   assert.doesNotMatch(nodes["#wb-nav"].innerHTML + nodes["#wb-main"].innerHTML, /<h2>收藏<\/h2>/);
 
   const progressBeforeDetail = progressRequests;
@@ -479,5 +495,5 @@ test("workbench separates domain overview from module settings and keeps all con
   await new Promise(setImmediate);
   assert.ok(nodes["#wb-main"].innerHTML.includes(progressDetail));
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /旧请求/);
-  assert.equal(summaryRequests, homeSummaries);
+  assert.equal(summaryRequests, homeSummaries + 4);
 });

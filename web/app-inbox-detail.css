@@ -67,7 +67,7 @@
 .conv-modes.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .conv-mode {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-  height: 30px; padding: 0 8px; border: 0; border-radius: calc(7px * var(--round));
+  height: max(32px, var(--seg-h)); padding: 0 8px; border: 0; border-radius: calc(7px * var(--round));
   background: transparent; color: var(--t-secondary); font-size: var(--fs-small); font-weight: var(--fw-medium);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background .12s, color .12s, box-shadow .12s;
 }
@@ -167,9 +167,9 @@
   #v-auto.inbox-detail-open > #auto-body { padding: 0; overflow: hidden; }
   #v-auto.inbox-detail-open .inbox-help-bar { display: none; }
   #v-auto.inbox-detail-open .inbox-split { gap: 0; }
-  #v-auto.inbox-detail-open .conv-card { border: 0; border-radius: 0; }
-  #v-auto.inbox-detail-open .conv-head { padding: 8px 12px; min-height: 52px; }
-  #v-auto.inbox-detail-open .conv-dock { padding: 8px 12px max(10px, env(safe-area-inset-bottom)); }
+  :is(#v-auto, #v-wb).inbox-detail-open .conv-card { border: 0; border-radius: 0; }
+  :is(#v-auto, #v-wb).inbox-detail-open .conv-head { padding: 8px 12px; min-height: 52px; }
+  :is(#v-auto, #v-wb).inbox-detail-open .conv-dock { padding: 8px 12px max(10px, env(safe-area-inset-bottom)); }
   /* First the channel, then its filter: the channels as a row of tabs on top. */
   .inbox-chs { display: flex; gap: 4px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
   .inbox-chs::-webkit-scrollbar { display: none; }
@@ -177,6 +177,13 @@
   .inbox-ch-issue .inbox-ch-l { flex-wrap: nowrap; }
   .inbox-chs-sep { width: var(--bw); height: 20px; margin: 0 2px; flex: none; }
   .conv-back { display: inline-grid; }
+  #v-wb.inbox-detail-open :is(.conv-back, .conv-cfg-btn, .conv-cbar .icon-btn) { min-width: 44px; min-height: 44px; }
+  #v-wb.inbox-detail-open :is(.conv-mode, .conv-ai-pill, [data-wb-inbox-done], .wb-conv-watch-options > summary) { min-height: 44px; }
+  #v-wb.inbox-detail-open .wb-conv-watch-options > summary { align-content: center; cursor: pointer; }
+  #v-wb.inbox-detail-open .conv-ai-pill .switch { position: relative; }
+  #v-wb.inbox-detail-open .conv-ai-pill .switch::before {
+    content: ""; position: absolute; inset: 50% auto auto 50%; width: 52px; height: 52px; transform: translate(-50%, -50%);
+  }
   .conv-close { display: inline-flex; }
   .conv-mode { font-size: var(--fs-small); height: 32px; }
   .conv-shortcut, .conv-draft-discard-foot { display: none; }

@@ -22,7 +22,6 @@
     },
   });
   const modulesPath = "#/wb/_/modules";
-  const overviewPath = "#/wb/_/overview";
   const settingsPath = "#/wb/_/settings";
   const homePath = "#/wb";
   const completedTasksPage = "_/completed/all";
@@ -41,7 +40,7 @@
       ? `${label} ${value}` : value;
   }
 
-  function shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share, links, states, canRead, readable }) {
+  function shell({ $, esc, ico, icon, href, linkAttr, host, arrange, navigationConfig, share, links, states, canRead, readable }) {
     const currentAttr = (selected) => selected ? ' aria-current="page"' : "";
     const action = (attr, label, name) =>
       `<button type="button" class="icon-btn wb-icon-btn" ${attr} title="${esc(label)}" aria-label="${esc(label)}">${ico(name)}</button>`;
@@ -49,17 +48,6 @@
     const chevron = `<span class="wb-chevron">${ico("chevron-right")}</span>`;
     const openAdd = () => `<button type="button" class="btn wb-add" data-wb-add-module>${ico("plus")}${tx("wb.addModule", "添加模块")}</button>`;
 
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        const menu = $(".wb-mobile-tools[open]");
-        if (menu && !$("dialog[open]")) { menu.open = false; menu.querySelector("summary").focus(); }
-      }
-    });
-    document.addEventListener("click", (e) => {
-      for (const menu of document.querySelectorAll(".wb-mobile-tools[open]")) {
-        if (e.target.closest("summary") !== menu.querySelector("summary")) menu.open = false;
-      }
-    });
     $("#wb-nav").addEventListener("pointerdown", (e) => {
       if (e.pointerType !== "touch") return;
       $("#wb-nav .wb-group-touched")?.classList.remove("wb-group-touched");
@@ -70,36 +58,33 @@
       return `<a class="wb-item${selected ? " on" : ""}"${currentAttr(selected)} href="${target}" ${attrs}><span class="wb-ico">${ico(glyph)}</span><span>${title}</span>${extra}</a>`;
     }
 
+    const moduleKind = (m) => m.showKind ? ` <small class="wb-module-meta">${m.kind === "extension" ? tx("wb.kindReadings", "读数") : tx("wb.srcWeb", "网页")}</small>` : "";
+
     function navModule(m, cur) {
       const label = modTitle(m);
       return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} href="${href(m)}"${linkAttr(m)} title="${esc(label)}">
-        <span class="wb-ico wb-module-icon">${icon(m)}</span><span>${esc(label)}</span>
+        <span class="wb-ico wb-module-icon">${icon(m)}</span><span>${esc(label)}${moduleKind(m)}</span>
         ${m.share !== "off" ? `<span class="wb-dot${m.snap_err ? " err" : ""}" title="${esc(m.snap_err ? tx("wb.snapFailed", "快照失败") : tx("wb.shareColon", "给 Agent：{share}", { share: share[m.share] }))}"></span>` : ""}
         ${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link")}</span>` : ""}
       </a>`;
     }
 
-    const inboxEntry = (attrs = "", badge = "") => routeLink(inboxPath, tx("auto.tabInbox", "收件箱"), "inbox", false, attrs, badge);
-    const messageEntry = (cur, attrs = "", badge = "") =>
-      routeLink(messagesPath, tx("wb.pageMessages", "消息"), "message-square-text", cur === messagesPage, attrs, badge);
-    const favoriteGroup = (groups) => groups.find((group) => group.id === "fav") || groups.find((group) => group.title === "收藏");
+    const messageEntry = (cur, total) =>
+      routeLink(messagesPath, tx("wb.pageMessages", "消息"), "message-square-text", cur === messagesPage, "", inboxCount(total));
 
-    function moduleList(groups, cur, { message = "" } = {}) {
-      const favorite = favoriteGroup(groups);
-      return (favorite ? "" : message) + groups.map((group) => {
+    function moduleList(groups, cur) {
+      return groups.map((group) => {
         const gTitle = grpTitle(group);
         const add = action(`data-wb-add-module data-wb-group-target="${esc(group.id)}"`, tx("wb.addToGroup", "添加到{title}", { title: gTitle }), "plus");
         return `<section>
           <div class="wb-group"><h2>${esc(gTitle)}</h2>${add}</div>
-          ${group === favorite ? message : ""}
           ${group.modules.map((m) => navModule(m, cur)).join("")}
         </section>`;
       }).join("");
     }
 
     function pickerHTML(cfg, cur, actions) {
-      const groups = arrange(cfg);
-      const pinnedInbox = groups.some(({ modules }) => modules.some((m) => m.url === "auto:inbox"));
+      const groups = arrange(navigationConfig(cfg));
       const results = (id, title, rows) => `<section data-wb-search-group aria-labelledby="wb-commands-${id}">
         <h2 id="wb-commands-${id}">${title}</h2>${rows.join("")}</section>`;
       const row = (title, note, search = `${title} ${note}`.trim()) =>
@@ -114,7 +99,6 @@
         command({ id: "add", title: tx("wb.addModule", "添加模块") }),
       ]) + results("jumps", tx("wb.cmdJumps", "跳转"), [
         jump(homePath, tx("wb.cmdHome", "工作台首页"), tx("wb.pageToday", "今天"), currentAttr(cur === "") + " data-wb-home"),
-        ...(pinnedInbox ? [] : [jump(inboxPath, tx("auto.tabInbox", "收件箱"), tx("side.automation", "自动化"))]),
         jump(messagesPath, tx("wb.pageMessages", "消息"), "", currentAttr(cur === messagesPage)),
         ...groups.flatMap((g) => {
           const gTitle = grpTitle(g);
@@ -129,21 +113,17 @@
     const isToday = (cur) => !cur || cur === completedTasksPage || cur.startsWith("_/item/");
     const isOverview = (cur) => cur === "_/modules" || cur === "_/overview";
     const inboxCount = (total) => `<span class="wb-nav-count" data-wb-inbox-count${total > 0 ? "" : " hidden"}>${total > 0 ? Number(total) : ""}</span>`;
-    const messageCountText = (total, withLabel) => Number.isFinite(total)
-      ? (withLabel ? tx("wb.needReplyCount", "{n} 待回", { n: total }) : String(total)) : "";
-    const messageCount = (total, withLabel = false) =>
-      `<span class="${withLabel ? "wb-module-status" : "wb-nav-count"}" title="${esc(tx("wb.needLook", "需要看"))}" data-wb-message-count${withLabel ? " data-wb-count-label" : ""}>${messageCountText(total, withLabel)}</span>`;
     function navHTML(cfg, cur, options) {
       return `<button type="button" class="wb-item" data-wb-switch ${cfg ? "" : "disabled"}><span class="wb-ico">${ico("search")}</span><span>${tx("wb.search", "搜索")}</span>${keyboardHint}</button>
-        ${routeLink(modulesPath, tx("wb.pageOverview", "概览"), "layout-dashboard", isOverview(cur))}
         ${routeLink(homePath, tx("wb.pageToday", "今天"), "sun", isToday(cur), "data-wb-home", `<span class="wb-nav-count" data-wb-today-count ${options.todayCount ? "" : "hidden"}>${options.todayCount || ""}</span>`)}
-        ${inboxEntry("", inboxCount(options.inboxUnread))}
-        ${cfg ? moduleList(arrange(cfg), cur, { message: messageEntry(cur, "", messageCount(options.messageCount)) }) : ""}`;
+        ${messageEntry(cur, options.inboxUnread)}
+        ${routeLink(modulesPath, tx("wb.pageOverview", "概览"), "layout-dashboard", isOverview(cur))}
+        ${cfg ? moduleList(arrange(navigationConfig(cfg)), cur) : ""}`;
     }
 
     function moduleMeta(m) {
       if (m.kind === "link") return links[m.url]?.[2] || tx("wb.srcLink", "Duomu 页面");
-      if (m.kind === "extension") return [tx("wb.srcExt", "扩展视图"), m.ext_view?.name || m.extension, m.ext_view?.machine].filter(Boolean).join(" · ");
+      if (m.kind === "extension") return tx("wb.srcExt", "扩展视图");
       return `${tx("wb.srcWeb", "网页")} · ${host(m.url)}`;
     }
 
@@ -162,12 +142,12 @@
       return status.length ? `<span class="wb-module-status">${status.join("")}</span>` : "";
     }
 
-    function groupHTML(group, settings, moduleMetrics, extra = "") {
+    function groupHTML(group, settings, moduleMetrics) {
       const gTitle = grpTitle(group);
       const rows = group.modules.map((m) => {
         const mTitle = modTitle(m);
         const label = `<span class="wb-ico wb-module-icon">${icon(m)}</span>
-          <span class="wb-module-copy"><span class="wb-module-title">${esc(mTitle)}</span>
+          <span class="wb-module-copy"><span class="wb-module-title">${esc(mTitle)}${moduleKind(m)}</span>
           ${settings ? `<span class="wb-module-meta">${esc(moduleMeta(m))}</span>` : ""}</span>
           ${moduleStatus(m, settings, moduleMetrics?.[m.id])}${chevron}`;
         return settings
@@ -176,7 +156,7 @@
       }).join("");
       return `<section class="wb-sec"><div class="wb-sec-h"><h2>${esc(gTitle)}</h2>
         ${settings ? action(`data-wb-group="${esc(group.id)}"`, tx("wb.manageGroupAria", "管理分组 {title}", { title: gTitle }), "ellipsis") : ""}</div>
-        <div class="wb-module-list">${extra || rows ? extra + rows : `<p class="wb-empty">${tx("wb.emptyModules", "还没有模块")}</p>`}</div>
+        <div class="wb-module-list">${rows || `<p class="wb-empty">${tx("wb.emptyModules", "还没有模块")}</p>`}</div>
       </section>`;
     }
 
@@ -213,7 +193,12 @@
       const sep = isEn ? ", " : "，", end = isEn ? "." : "。";
       return `<header class="wb-page-heading"><p class="wb-date">${date}</p><h1>${title}</h1></header>
         ${groups.map((group) => {
-          const readings = options.metrics?.[group.id] || [];
+          const summaries = group.modules.flatMap((m) => {
+            const summary = options.moduleSummaries?.[m.id];
+            return summary?.text && !summary.empty && !options.moduleMetrics?.[m.id]
+              ? [{ kind: "status", label: modTitle(m), value: summary.text, href: href(m) }] : [];
+          });
+          const readings = [...(options.metrics?.[group.id] || []), ...summaries];
           const unavailable = group.modules.filter((m) => m.kind === "extension" && states[m.ext_view?.state]).length;
           const failed = group.modules.filter((m) => m.snap_err).length;
           const status = [
@@ -231,65 +216,62 @@
     }
 
     function pageHTML(cfg, cur, options = {}) {
-      const groups = arrange(cfg);
       if (cur === "_/settings") return `<div class="wb-page wb-manage">
         <header class="wb-page-heading"><div><h1>${tx("wb.pageSettings", "设置")}</h1><p>${tx("wb.settingsDesc", "模块、分组和给 Agent 的数据")}</p></div>${openAdd()}</header>
-        ${groups.map((group) => groupHTML(group, true)).join("") || `<p class="wb-empty">${tx("wb.emptyGroups", "还没有分组")}</p>`}
+        ${arrange(cfg).map((group) => groupHTML(group, true)).join("") || `<p class="wb-empty">${tx("wb.emptyGroups", "还没有分组")}</p>`}
         <div class="wb-foot"><button type="button" class="btn ghost" data-wb-newgroup>${ico("plus")}${tx("wb.newGroup", "新建分组")}</button></div>
       </div>`;
+      const groups = arrange(navigationConfig(cfg));
       if (cur !== "_/modules") return `<div class="wb-page wb-overview">${overviewHTML(groups, pages[cur], options)}</div>`;
-      const favorite = favoriteGroup(groups);
-      const message = `<a class="wb-module" href="${messagesPath}">
-        <span class="wb-ico">${ico("message-square-text")}</span><span class="wb-module-copy"><span class="wb-module-title">${tx("wb.pageMessages", "消息")}</span></span>
-        ${messageCount(options.messageCount, true)}${chevron}</a>`;
+      const moduleMetrics = { ...options.moduleMetrics };
+      for (const group of groups) for (const { id } of group.modules) {
+        const summary = options.moduleSummaries?.[id];
+        if (summary?.text && !summary.empty && !moduleMetrics[id]) moduleMetrics[id] = { kind: "status", value: summary.text };
+      }
       return `<div class="wb-page wb-overview wb-desktop-only">${overviewHTML(groups, tx("wb.pageOverview", "概览"), options)}</div>
         <div class="wb-page wb-mobile-modules wb-mobile-only">
-          ${favorite ? "" : message}
-          ${groups.map((group) => groupHTML(group, false, options.moduleMetrics, group === favorite ? message : "")).join("")}
+          ${groups.map((group) => groupHTML(group, false, moduleMetrics)).join("")}
         </div>`;
     }
 
-    function head(m, cur, ready, messageMeta) {
+    function head(m, cur, ready) {
       const wbTitle = tx("wb.title", "工作台");
       const title = esc(modTitle(m) || pages[cur] || wbTitle);
       const mobileTitle = cur === "_/modules" ? tx("wb.pageModules", "模块") : title;
-      const shareable = m?.kind === "web" || canRead(m);
       $("#wb-name").innerHTML =
         `${cur ? `<a class="wb-crumb wb-desktop-only" href="#/wb" data-wb-home title="${esc(tx("wb.backHome", "回到工作台首页"))}">${wbTitle}</a>` : `<span class="wb-crumb wb-desktop-only">${wbTitle}</span>`}
           <span class="wb-sep wb-desktop-only" aria-hidden="true">/</span><span class="wb-cur wb-desktop-only">${title}</span>
           <span class="wb-cur wb-mobile-only"${m ? "" : ' role="heading" aria-level="1"'}>${mobileTitle}</span>`;
-      $("#wb-meta").textContent = m ? [
-        ...(m.kind === "extension" ? [m.ext_view?.name || m.extension, m.ext_view?.machine] : [host(m.url), m.embed === "iframe" ? tx("wb.embedShort", "嵌入") : tx("wb.embedTab", "新标签打开")]),
-        ...(m.hub_login ? [tx("wb.hubLoginMeta", "hub 保管登录")] : []),
-      ].filter(Boolean).join(" · ") : messageMeta;
+      const web = m?.kind === "web";
+      $("#wb-meta").textContent = web ? [host(m.url), m.hub_login && tx("wb.hubLoginMeta", "共享登录")].filter(Boolean).join(" · ") : "";
       const searchLabel = tx("wb.searchOrRun", "搜索或执行");
       const search = ready ? `<button type="button" class="icon-btn wb-search" data-wb-switch aria-label="${esc(searchLabel)}" title="${esc(searchLabel)}" aria-haspopup="dialog">${ico("search")}<span>${searchLabel}</span>${keyboardHint}</button>` : "";
       const send = readable(m);
       const refresh = m?.embed === "iframe" || m?.kind === "extension";
-      const open = m?.kind === "web";
-      const tool = (attrs, label, glyph) => `<button type="button" class="wb-item" ${attrs}><span class="wb-ico">${ico(glyph)}</span><span>${label}</span></button>`;
+      const opensWeb = web || m?.open_web_id;
+      const openLabel = web ? tx("wb.openInNewTab", "在新标签页打开") : tx("wb.openWeb", "打开网页");
+      const refreshLabel = tx("common.refresh", "刷新");
+      const tool = (attrs, label) => `<button type="button" ${attrs}>${esc(label)}</button>`;
       const assistant = send ? `<button type="button" class="icon-btn wb-assist" data-wb-assist aria-label="${esc(tx("wb.pageAssistant", "本页助手"))}" aria-haspopup="dialog" aria-controls="wb-assistant" aria-expanded="${$("#wb-assistant").open === true}">${ico("sparkles")}<span>${tx("wb.assistant", "助手")}</span></button>` : "";
-      const mobileMenu = (label, content) => `<details class="wb-mobile-tools wb-mobile-only">
-        <summary class="icon-btn wb-icon-btn" aria-label="${esc(label)}" title="${esc(label)}">${ico("ellipsis")}</summary>
-        <div class="wb-tools-menu">${content}</div></details>`;
-      const shareStr = m ? `${share[m.share]}${m.sensitive ? tx("wb.sensitiveTag", " · 敏感") : ""}` : "";
+      const menu = (label, content, mobile = false) => `<div class="menu-wrap${mobile ? " wb-mobile-only" : ""}">
+        ${action('data-menu="wb-more-menu" aria-controls="wb-more-menu" aria-expanded="false"', label, "ellipsis")}
+        <div class="menu" id="wb-more-menu" data-escape-menu hidden>${content}</div></div>`;
+      const moduleActions = m ? `
+        ${m.embed === "iframe" ? tool('data-wb-fit aria-pressed="false"', tx("wb.frameFit", "适应宽度")) +
+          tool("data-wb-full", tx("wb.frameFull", "全屏")) + tool("data-wb-frame-help", tx("wb.frameHelp", "加载有问题")) : ""}
+        ${refresh ? tool(web ? 'class="wb-mobile-only" data-wb-reload' : "data-wb-reload", refreshLabel) : ""}
+        ${opensWeb ? tool('class="wb-mobile-only" data-wb-open', openLabel) : ""}
+        ${send ? tool("data-wb-send", tx("inbox.modeDuomu", "发给 Duomu")) : ""}
+        ${tool(`data-wb-edit="${esc(m.id)}"`, tx("wb.pageSettings", "设置"))}` : "";
       $("#wb-acts").innerHTML = m ? `<div class="wb-head-tools wb-desktop-only">
-        ${shareable ? `<button type="button" class="btn ghost wb-share" data-wb-edit="${esc(m.id)}" title="${esc(tx("wb.shareColon", "给 Agent：{share}", { share: shareStr }))}">${ico("wb-duomu")}<span class="wb-share-dot" data-share="${esc(m.share)}"></span>${tx("wb.shareDot", "给 Agent · {share}", { share: `<span>${shareStr}</span>` })}</button>` : ""}
-        ${open ? action("data-wb-open", tx("wb.openInNewTab", "在新标签页打开"), "maximize-2") : ""}
-        ${refresh ? action("data-wb-reload", tx("common.refresh", "刷新"), "refresh-cw") : ""}
-        ${search}
-        ${assistant}</div>
-        ${mobileMenu(tx("wb.moduleActions", "模块操作"), `${tool(`data-wb-edit="${esc(m.id)}"`, shareable ? tx("wb.editTitle", "设置 · {title}", { title: shareStr }) : tx("wb.pageSettings", "设置"), "settings-2")}
-          ${open ? tool("data-wb-open", tx("wb.openInNewTab", "在新标签页打开"), "maximize-2") : ""}
-          ${refresh ? tool("data-wb-reload", tx("common.refresh", "刷新"), "refresh-cw") : ""}
-          ${send ? tool("data-wb-send", tx("inbox.modeDuomu", "发给 Duomu"), "send") : ""}`)}
-        ${send ? `<span class="wb-mobile-only">${assistant}</span>` : ""}`
-        : cur === messagesPage ? `<div class="wb-head-tools wb-desktop-only">
-          ${action("data-wb-refresh-messages", tx("wb.refreshMsgs", "刷新消息"), "refresh-cw")}${search}</div>
-          ${mobileMenu(tx("wb.msgActions", "消息操作"), tool("data-wb-refresh-messages", tx("common.refresh", "刷新"), "refresh-cw") + (search ? tool("data-wb-switch", searchLabel, "search") : ""))}`
+        ${(web || canRead(m)) && m.share !== "off" ? `<button type="button" class="btn ghost wb-share" data-wb-edit="${esc(m.id)}">${tx("wb.agentReadable", "Agent 可读")}</button>` : ""}
+        ${opensWeb ? action("data-wb-open", openLabel, "external-link") : ""}
+        ${refresh && web ? action("data-wb-reload", refreshLabel, "refresh-cw") : ""}
+        </div>${menu(tx("wb.moduleActions", "模块操作"), moduleActions)}${assistant}`
+        : cur === messagesPage ? ""
         : `${search}${ready && cur === "_/modules" ? `
           <span class="wb-mobile-only">${action("data-wb-add-module", tx("wb.addModule", "添加模块"), "plus")}</span>
-          ${mobileMenu(tx("common.more", "更多"), routeLink(overviewPath, tx("wb.pageOverview", "概览"), "layout-dashboard", false) + routeLink(settingsPath, tx("wb.pageSettings", "设置"), "settings-2", false))}` : ""}`;
+          ${menu(tx("common.more", "更多"), tool('data-wb-settings', tx("wb.pageSettings", "设置")), true)}` : ""}`;
     }
 
     let shellKey;
@@ -297,8 +279,7 @@
       const key = JSON.stringify([globalThis.DuomuI18n?.getLang?.() || "zh", cfg, cur, options.agenda]);
       if (key === shellKey) {
         updateTodayCount(options.todayCount);
-        updateInboxCounts(options.inboxUnread, options.messageCount);
-        if (cur === messagesPage) updateMessagesMeta(options.messageMeta || "");
+        updateInboxCount(options.inboxUnread);
         return;
       }
       shellKey = key;
@@ -309,13 +290,12 @@
       view.classList.toggle("wb-settings", cur === "_/settings");
       view.classList.toggle("wb-overview-route", cur === "_/overview");
       $("#wb-nav").innerHTML = navHTML(cfg, cur, options);
-      $("#wb-side-foot").innerHTML = routeLink(settingsPath, tx("wb.pageSettings", "设置"), "settings-2", cur === "_/settings") +
-        `<button type="button" class="wb-item" data-wb-switch aria-haspopup="dialog" ${cfg ? "" : "disabled"}><span class="wb-ico">${ico("command")}</span><span>${tx("wb.shortcuts", "快捷键")}</span></button>`;
+      $("#wb-side-foot").innerHTML = routeLink(settingsPath, tx("wb.pageSettings", "设置"), "settings-2", cur === "_/settings");
       $("#wb-tabs").innerHTML = routeLink(homePath, tx("wb.pageToday", "今天"), "sun", isToday(cur), "data-wb-home") +
-        inboxEntry("", inboxCount(options.inboxUnread)) +
-        routeLink(modulesPath, tx("wb.pageModules", "模块"), "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings" || cur === messagesPage) +
+        messageEntry(cur, options.inboxUnread) +
+        routeLink(modulesPath, tx("wb.pageModules", "模块"), "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings") +
         routeLink("#/collie", "Duomu", "wb-duomu", false, "data-wb-exit");
-      head(m, cur, !!cfg, options.messageMeta || "");
+      head(m, cur, !!cfg);
     }
 
     function updateTodayCount(total) {
@@ -329,22 +309,11 @@
       if (badge.hidden !== !total) badge.hidden = !total;
     }
 
-    function updateInboxCounts(unread, need) {
-      for (const badge of document.querySelectorAll("#v-wb [data-wb-inbox-count]")) {
-        setCount(badge, unread);
-      }
-      for (const badge of document.querySelectorAll("#v-wb [data-wb-message-count]")) {
-        const text = messageCountText(need, badge.hasAttribute("data-wb-count-label"));
-        if (badge.textContent !== text) badge.textContent = text;
-      }
+    function updateInboxCount(unread) {
+      for (const badge of document.querySelectorAll("#v-wb [data-wb-inbox-count]")) setCount(badge, unread);
     }
 
-    function updateMessagesMeta(text) {
-      const meta = $("#wb-meta");
-      if (meta.textContent !== text) meta.textContent = text;
-    }
-
-    return { update, updateTodayCount, updateInboxCounts, updateMessagesMeta, pickerHTML, pageHTML };
+    return { update, updateTodayCount, updateInboxCount, pickerHTML, pageHTML };
   }
 
   window.duomuWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };

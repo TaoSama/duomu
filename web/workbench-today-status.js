@@ -13,7 +13,7 @@
   const compact = (raw, max) => window.duomuWorkbenchText.line(raw, max);
 
   function render({ esc, ico, rows, pending, state, now, outcomes, filesState, detail }) {
-    const { inboxPath, messagesPath } = window.duomuWorkbenchShell;
+    const { messagesPath } = window.duomuWorkbenchShell;
     const { itemPath } = window.duomuWorkbenchTodayData;
 
     function attentionItems(rows, pending, state) {
@@ -32,11 +32,12 @@
       }));
       return [
         { name: tx("wb.attConfirmReply", "确认与回复"), items: [...decisions, ...replies] },
-        { name: tx("wb.attInbox", "收件箱"), items: inbox },
+        { name: tx("wb.attInbox", "消息"), items: inbox },
         { name: tx("wb.attAlerts", "异常"), items: alerts },
       ];
     }
 
+    const pillTones = { attention: "attn", inbox: "info", activity: "info", error: "bad" };
     function itemHTML(row) {
       const date = new Date(row.at);
       const displayTime = date.toDateString() === now.toDateString()
@@ -45,38 +46,38 @@
         ? `<time datetime="${date.toISOString()}" title="${esc(dateText(date) + " " + timeFormat(date))}">${displayTime}</time>` : "";
       const text = `<span class="wb-today-item-icon">${ico(row.icon)}</span>
         <span class="wb-today-item-copy">
-          <strong>${esc(row.title)}</strong>
-          ${row.detail && row.detail !== row.title ? `<span>${esc(row.detail)}</span>` : ""}
+          <strong class="tm-title">${esc(row.title)}</strong>
+          ${row.detail && row.detail !== row.title ? `<span class="meta">${esc(row.detail)}</span>` : ""}
         </span>
-        <span class="wb-today-item-meta">${row.tag ? `<span class="wb-today-tag">${esc(row.tag)}</span>` : ""}${stamp}</span>`;
+        <span class="wb-today-item-meta">${row.tag ? `<span class="pill ${pillTones[row.tone] || "plain"}">${esc(row.tag)}</span>` : ""}${stamp}</span>`;
       return `<li class="wb-today-item"${row.tone ? ` data-tone="${row.tone}"` : ""}>
-        <a href="${esc(row.href)}"${row.attrs || ""}${row.id && row.id === detail ? ' aria-current="true"' : ""}>${text}${row.original ? "" : ico("chevron-right")}</a>
-        ${row.original ? `<a class="wb-today-original" href="${esc(row.original)}" aria-label="${esc(tx("wb.openOrigAria", "打开原决策 {title}", { title: row.title }))}" title="${esc(tx("wb.openOrigTitle", "打开原决策"))}">${ico("external-link")}</a>` : ""}
+        <a class="row" href="${esc(row.href)}"${row.attrs || ""}${row.id && row.id === detail ? ' aria-current="true"' : ""}>${text}${row.original ? "" : ico("chevron-right")}</a>
+        ${row.original ? `<a class="icon-btn wb-today-original" href="${esc(row.original)}" aria-label="${esc(tx("wb.openOrigAria", "打开原决策 {title}", { title: row.title }))}" title="${esc(tx("wb.openOrigTitle", "打开原决策"))}">${ico("external-link")}</a>` : ""}
       </li>`;
     }
 
     function itemList(rows, key, max) {
       if (!rows.length) return "";
       const visible = rows.slice(0, max), rest = rows.slice(max);
-      return `<ul class="wb-today-list">${visible.map(itemHTML).join("")}</ul>
+      return `<ul class="rows">${visible.map(itemHTML).join("")}</ul>
         ${rest.length ? `<details class="wb-today-more" data-wb-agenda-panel="${key}">
           <summary>${tx("wb.moreCount", "另有 {n} 项", { n: rest.length })}${ico("chevron-right")}</summary>
-          <ul class="wb-today-list">${rest.map(itemHTML).join("")}</ul>
+          <ul class="rows">${rest.map(itemHTML).join("")}</ul>
         </details>` : ""}`;
     }
 
     function sectionHead(title, destination) {
-      return `<div class="wb-today-section-head"><h2 tabindex="-1">${title}</h2>${destination || ""}</div>`;
+      return `<div class="card-h"><h2 tabindex="-1">${title}</h2>${destination || ""}</div>`;
     }
 
     function outcomeHTML() {
       const isReport = (item) => item.outcomeKind === "report" || (!item.outcomeKind && item.tag === "任务回报");
       const primary = outcomes.filter((item) => !isReport(item));
       const ordered = [...primary, ...outcomes.filter(isReport)];
-      return `<section class="wb-today-outcomes" id="wb-today-outcomes">
+      return `<section class="wb-today-outcomes card" id="wb-today-outcomes">
         ${sectionHead(tx("wb.secOutcomes", "今天做了什么"))}
         ${itemList(ordered, "outcomes", 3)}
-        ${outcomes.length ? "" : `<p class="wb-today-empty">${filesState === "loading" ? tx("wb.outcomesLoading", "正在读取今天的结案记录…") :
+        ${outcomes.length ? "" : `<p class="empty-row">${filesState === "loading" ? tx("wb.outcomesLoading", "正在读取今天的结案记录…") :
           filesState === "error" ? tx("wb.outcomesErr", "暂时无法读取结案记录") : tx("wb.outcomesEmpty", "今天还没有结案、发布或结论记录")}</p>`}
       </section>`;
     }
@@ -86,25 +87,25 @@
         ...item, tag: item.statusLabel, icon: "circle-dot", tone: "activity",
         title: compact(item.title, 72), detail: compact(item.detail, 120),
       }));
-      return `<section class="wb-today-activity" id="wb-today-activity">
-        ${sectionHead(tx("wb.secActivity", "我正在做的"), `<a href="#/collie">${tx("wb.sessionsLink", "会话")}</a>`)}
-        ${itemList(activity, "activity", 4) || `<p class="wb-today-empty">${tx("wb.activityEmpty", "当前没有运行中的任务或会话")}</p>`}
+      return `<section class="wb-today-activity card" id="wb-today-activity">
+        ${sectionHead(tx("wb.secActivity", "我正在做的"), `<a class="btn small" href="#/collie">${tx("wb.sessionsLink", "会话")}</a>`)}
+        ${itemList(activity, "activity", 4) || `<p class="empty-row">${tx("wb.activityEmpty", "当前没有运行中的任务或会话")}</p>`}
       </section>`;
     }
 
     function attentionHTML(groups) {
       const count = groups.reduce((sum, group) => sum + group.items.length, 0);
-      return `<section class="wb-today-attention" id="wb-today-attention">
-        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"), `<a href="${messagesPath}">${tx("wb.pageMessages", "消息")}</a>`)}
+      return `<section class="wb-today-attention card" id="wb-today-attention">
+        ${sectionHead(tx("wb.secAttention", "需要我处理或关注"), `<a class="btn small" href="${messagesPath}">${tx("wb.pageMessages", "消息")}</a>`)}
         ${!count && !["loading", "error"].includes(state.inboxState)
-          ? `<p class="wb-today-empty">${tx("wb.attentionEmpty", "当前没有需要处理的事项")}</p>` : ""}
-        ${state.inboxState === "loading" ? `<p class="wb-today-empty" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
-        ${state.inboxState === "error" ? `<p class="wb-today-empty">${tx("wb.inboxErr", '暂时无法读取收件箱，<a href="{href}">打开消息</a>查看。', { href: messagesPath })}</p>` : ""}
+          ? `<p class="empty-row">${tx("wb.attentionEmpty", "当前没有需要处理的事项")}</p>` : ""}
+        ${state.inboxState === "loading" ? `<p class="empty-row" role="status">${tx("wb.inboxLoading", "正在读取收件箱…")}</p>` : ""}
+        ${state.inboxState === "error" ? `<p class="empty-row">${tx("wb.inboxErr", '暂时无法读取收件箱，<a href="{href}">打开消息</a>查看。', { href: messagesPath })}</p>` : ""}
         ${groups.map(({ name, items }, i) => items.length ? `<div class="wb-today-attention-group">
           <h3>${name}</h3>
           ${itemList(items, "attention-" + i, 2)}
         </div>` : "").join("")}
-        ${Number.isFinite(state.inbox?.unread) ? `<p class="wb-today-inbox-link">${tx("wb.briefUnread", '<a href="{href}">收件箱</a>有 {n} 个未读会话', { href: inboxPath, n: state.inbox.unread })}</p>` : ""}
+        ${Number.isFinite(state.inbox?.unread) ? `<p class="wb-today-inbox-link">${tx("wb.briefUnread", '<a href="{href}">消息</a>有 {n} 个未读会话', { href: messagesPath, n: state.inbox.unread })}</p>` : ""}
       </section>`;
     }
 

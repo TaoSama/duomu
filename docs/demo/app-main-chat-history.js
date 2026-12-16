@@ -535,10 +535,10 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(err.message, "attn");
     }
   }
-  function panePrompts() {
+  function panePrompts({ includeMachine = true } = {}) {
     const localMuted = typeof mutedAsksLocal !== "undefined" ? mutedAsksLocal : null;
     return shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !localMuted?.has(a.pane_id)).map((a) => ({
-      pane: a.pane_id, sig: a.ask_sig || "", summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
+      pane: a.pane_id, sig: a.ask_sig || "", summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, includeMachine && (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
     }));
   }
   function inboxPendingHref(item) {

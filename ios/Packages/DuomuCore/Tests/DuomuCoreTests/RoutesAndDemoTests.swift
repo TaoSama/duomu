@@ -16,6 +16,35 @@ final class RoutesAndDemoTests: XCTestCase {
         XCTAssertEqual(webURL.absoluteString, "https://hub.example.org/#/d/e123")
     }
 
+    func testWorkbenchAndStandaloneInboxDeepLinksReachTheirPages() throws {
+        let origin = "https://hub.example.org"
+        let routes = [
+            (DuomuRoutes.workbench, "#/wb"),
+            (DuomuRoutes.workbenchMessages, "#/wb/_/messages"),
+            (DuomuRoutes.completed, "#/wb/_/completed/all"),
+            (DuomuRoutes.inbox, "#/auto/inbox")
+        ]
+        for (route, expected) in routes {
+            let deepLink = try XCTUnwrap(DuomuRoutes.deepLinkURL(route: route))
+            XCTAssertEqual(DuomuRoutes.parseDeepLink(deepLink), expected)
+            let webURL = try XCTUnwrap(DuomuRoutes.webURL(origin: origin, route: route))
+            XCTAssertEqual(webURL.absoluteString, origin + "/" + expected)
+        }
+        XCTAssertFalse(DuomuRoutes.isValid("#/wb/_/messages?redirect=https://example.org"))
+    }
+
+    func testUnreadBadgeCountsFeishuAndWeChatConversations() {
+        let dashboard = Dashboard(inbox: [
+            InboxItem(id: "larkx:team", channel: "larkx", unread: 4),
+            InboxItem(id: "wechat:direct", channel: "wechat", unread: 2),
+            InboxItem(id: "larkx:muted", channel: "larkx", unread: 7, muted: true),
+            InboxItem(id: "larkx:mention", channel: "larkx", atMe: true),
+            InboxItem(id: "github:pr_42", channel: "github", unread: 1)
+        ])
+        XCTAssertEqual(dashboard.unreadCount, 2)
+        XCTAssertEqual(dashboard.inboxCounts.attentionItems, 5)
+    }
+
     func testDemoHubClientResolvesAndResetsDecisions() async throws {
         let demo = DemoHubClient()
         let initial = try await demo.fetchDashboard(DemoHubClient.demoCredentials)

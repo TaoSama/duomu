@@ -4,11 +4,13 @@
 
 桌面领域栏按已保存的分组列出模块。手机点底部「模块」进入同一份分组列表。设置提供分组管理、模块设置和「添加模块」，支持网页、扩展视图和 Duomu 页面。
 
+手机底栏是「今天 / 消息 / 模块 / Duomu」。消息页（`#/wb/_/messages`）聚合飞书和微信，角标统计非免打扰的未读会话。旧布局里固定的收件箱快捷入口留在设置页，主应用收件箱（`#/auto/inbox`）仍可从自动化进入。
+
 「今天」简报和时间线使用已记录的 Duomu 待确认、事件和定时。点待确认条目可展开原文、编辑交给 Duomu 的草稿，或打开原决策。稍后和完成只管理当前浏览器的工作台，支持撤销。当天简报之后显示待处理、正在进行和成果。消息、决策、会话及结案记录可打开原处。常规定时留在时间线，定时产生的异常或待确认事项进入待处理区。
 
 「昨天」按完成时间归集任务结案、顶层 Leader 完成和确认结果，可在时间线展开。简报的完成数只统计任务和确认。「明天」用浏览器所在时区划分日期，周期定时按各自保存的时区预估（未指定时沿用 hub 时区），包含当天的周期定时、一次性定时和任务跟进。最多列出 200 项安排，每条定时最多列出 24 次。
 
-「一眼」和领域概览使用已固定扩展的读数，以及收件箱、定时和电脑已有的统计。已认证浏览器可读取敏感模块的首页实时摘要，摘要接口使用 `Cache-Control: no-store`。有摘要可读的模块可以在本页助手中预览摘要，或带着当前模块的上下文问 Duomu。
+「一眼」和领域概览使用已固定模块的读数，以及消息、定时和电脑已有的统计。已认证浏览器可读取敏感模块的首页实时摘要，摘要接口使用 `Cache-Control: no-store`。有摘要可读的模块可以在本页助手中预览摘要，或带着当前模块的上下文问 Duomu。
 
 工作台是内置扩展（`extensions/workbench/`，`runtime.feature`），在「接入」里打开才生效，默认关闭，升级也不自动打开。关闭时：侧栏入口隐藏，`#/wb` 回首页；`/api/wb*` 和 `/api/super/wb/*` 回 409，`duomu wb` 跟着报错；ROUTER.md 里不写 `duomu wb` 那段；keep 快照停；做梦不看工作台；其他扩展声明的模块也不显示。数据（模块、布局、token、快照、记忆笔记）一律不删，重新打开原样回来。开关一变，hub 推一次 super 事件（`workbench` 字段）并重写 ROUTER.md。
 
@@ -19,15 +21,15 @@
   - 添加时，hub 用 `POST /api/wb/probe` 读页面每一跳的 `X-Frame-Options` 和 CSP `frame-ancestors`，再预选 `embed`。探测结果只作预选：浏览器登录后看到的响应头可能不同，人可以手动改。
   - `feed` 是给 Agent 读的数据地址，返回 markdown、文本或 JSON。只读 token 存在 hub 的 `DUOMU_HOME/wb/secrets.json`（0600），接口只回 `has_token`。
   - 首页读取 read 或 keep 档的 feed。Markdown 表格可用「标题 / 更新时间」等列，JSON 可用 `records`、`rows` 或 `items` 数组，也可用 `tables` 包含多组记录。摘要优先显示日期最新的记录，数据可提供 `total` 和 `updated_at` 作为汇总。
-- **由 hub 保管登录**（`hub_login`，默认关）：在任一设备登录一次，所有设备共用，见下一节。
+- **共享登录**（`hub_login`，默认关）：在任一设备登录一次，所有设备共用，见下一节。
 - **快捷入口**（`kind: link`）：打开 Duomu 自己的页面。目标只能取 `wbLinks`（`internal/duomu/workbench.go`）里的值，前端的 `LINKS`（`web/workbench.js`）和它一一对应，`scripts/test/workbench.test.mjs` 会核对两边是否一致。
-- **扩展视图**（`kind: extension`）：在「添加模块 → 扩展视图」选择已启用扩展声明的视图。扩展停用或运行电脑离线时，模块留在原分组。
-- 网页嵌入工具栏提供适应宽度、全屏和新标签打开，加载失败时可重试。适应宽度和全屏继续使用当前 iframe。跨源页面的加载事件只说明导航结束，登录与页面可用状态由原站决定。打开或刷新时沿用浏览器登录态。等待超时或点「加载有问题」时，可参考 Hub 的匿名检测，再选「仍然显示页面」回到当前 iframe。
+- **扩展视图**（`kind: extension`）：在「添加模块 → 扩展视图」选择已启用扩展声明的视图。扩展停用或运行电脑离线时，模块留在原分组。Home Assistant 的扩展视图与唯一同名网页模块并存，且网页属于扩展配置源的入口或标准仪表盘时，导航保留扩展视图，在其中提供「打开网页」。网页模块保留自己的设置、访问权限、共享登录和原有链接。
+- 网页顶栏的「更多」提供适应宽度、全屏和加载诊断。打开新标签和刷新在电脑顶栏和手机「更多」里，加载失败时可重试。适应宽度和全屏继续使用当前 iframe。跨源页面的加载事件只说明导航结束，登录与页面可用状态由原站决定。打开或刷新时沿用浏览器登录态。等待超时或点「加载有问题」时，可参考 Hub 的匿名检测，再选「仍然显示页面」回到当前 iframe。
 - 布局（分组和模块的顺序）存在 `herd.db` 的 kv 表，键是 `workbench`，所有设备共用一份。
 
-## 由 hub 保管登录
+## 共享登录
 
-网页的登录态默认存在各设备的浏览器里，每台设备都要登一次。打开「由 hub 保管登录」后，这个模块改为经 hub 打开，网站的 cookie 存在 hub 上，所有设备共用（`internal/duomu/workbench_proxy.go`、`workbench_jar.go`）。
+网页的登录态默认存在各设备的浏览器里，每台设备都要登一次。打开「共享登录」后，这个模块改为经 hub 打开，网站的 cookie 存在 hub 上，所有设备共用（`internal/duomu/workbench_proxy.go`、`workbench_jar.go`）。
 
 - **前提**：hub 启动时带 `-wb-domain`（或 `DUOMU_WB_DOMAIN`），例如 `wb.example.com`，并配好 `*.wb.example.com` 的 DNS、通配证书和反代（Host 原样转给 hub）。这个域名要和 Duomu 同属一个站点（Duomu 在 `c.example.com`），因为会话 cookie 是 `SameSite=Lax`，不同站点的 iframe 收不到它。没有设置时，设置里不显示这个开关。
 - **地址**：每个模块用自己的子域 `<随机前缀>-<id>.wb.example.com`，不挂在 Duomu 的路径下。这样它和 Duomu、和其他模块都不同源：网站的脚本拿不到 Duomu 的 token，也用不了别的模块的登录。以 `/` 开头的绝对路径也不用改写。
@@ -76,7 +78,7 @@ Router 在远程电脑上运行时，私有问答会排队，等该电脑的 Duo
 ## 安全
 
 - iframe 设置了 `sandbox`，但不带 `allow-top-navigation`，被嵌的网页不能把 Duomu 页面跳走。`allow-same-origin` 指的是被嵌网页自己的源，它读不到 Duomu 的 token。
-- **不要把第三方站点反代到 Duomu 自己的域名下**：同源之后，那个站点的 JS 能读走 Duomu 的 token。「由 hub 保管登录」因此给每个模块一个独立的子域。
+- **不要把第三方站点反代到 Duomu 自己的域名下**：同源之后，那个站点的 JS 能读走 Duomu 的 token。「共享登录」因此给每个模块一个独立的子域。
 - Duomu 的 cookie 是 `SameSite=Lax`，同站的其他子域（被钉的自己的网站也算）发来的请求也会带上它。所以凭 cookie 的写请求（非 GET/HEAD）必须来自 Duomu 自己的页面：`Sec-Fetch-Site: same-origin`，或 `Origin` 的主机等于 `Host`，否则这个 cookie 不算数（`cookieAllowed`，`internal/duomu/hub.go`）。CLI、node 和别的 hub 用 `Authorization` 里的 token，不受影响。
 - 和 Duomu 同属一个站点的网页（例如 `a.example.com` 与 Duomu 所在的 `c.example.com`）嵌入后，`SameSite=Strict` 的 cookie 照常发送，登录态能保持。前提是对方的 `frame-ancestors` 允许 Duomu 的源。
 

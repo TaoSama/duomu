@@ -216,7 +216,7 @@ test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist an
     esc: String, sepTime: String, pinDisplaySummary: (p) => p.summary,
     ICON_PIN: "", ICON_X: "", updateSuperJump() {},
   });
-  vm.runInContext(appSection("  function panePrompts()", "  async function dismissPending("), ctx);
+  vm.runInContext(appSection("  function panePrompts(", "  async function dismissPending("), ctx);
 
   pending = [{ id: "e1", summary: "Confirm scope", at: "12:00" }];
   pinned = [{ id: "e2", summary: "Pinned note", at: "12:01" }];

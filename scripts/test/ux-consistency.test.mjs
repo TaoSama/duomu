@@ -196,10 +196,10 @@ for (const locale of ["en-US", "en-GB"]) {
     assert.match(html, /2026年12月31日/);
     assert.match(html, /Ctrl Enter 发送/);
     vm.runInContext(web("workbench-messages"), ctx);
-    const header = { querySelector: () => null };
+    const header = { querySelector: () => null, contains: () => false };
     const wbMessages = ctx.window.duomuWorkbenchMessages;
     Object.assign(ctx, {
-      $: () => header, esc: String, wbMessages, wbInboxFilter: "all", wbInboxChannel: wbMessages.channel,
+      $: () => header, document: { activeElement: null }, esc: String, wbMessages, wbInboxFilter: "all", wbInboxChannel: wbMessages.channel,
       inboxQuery: "", inboxSearchMatches: new Set(), inboxHelpOpen: false, wbInboxSearchOpen: false,
       wbInboxFilters: { dragging: () => false, capture: noop, mount: noop },
       data: { convs: [], channel_sync: { larkx: { state: "healthy", checked_at: lastYear.toISOString() } } },

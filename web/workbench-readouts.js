@@ -37,7 +37,7 @@
     m.ext_view.capabilities?.includes("render");
 
   function mount({ api, snapshot, onChange, load, isToday = (showHome) => showHome }) {
-    const { inboxPath } = window.duomuWorkbenchShell;
+    const { messagesPath } = window.duomuWorkbenchShell;
     const native = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
     let home = false, moduleSummaries = {}, workerProgress = {};
@@ -60,7 +60,7 @@
         !entry.removed && entry.role === "event" && entry.tone === "error" && onDay(entry.at)).length;
       const due = timers?.filter((timer) => timer.enabled && onDay(timer.next_run)).length;
       const builtin = {
-        "auto:inbox": Number.isFinite(unread) ? metric(tx("wb.readoutUnread", "未读会话"), unread, undefined, inboxPath) : null,
+        "auto:inbox": Number.isFinite(unread) ? metric(tx("wb.readoutUnread", "未读会话"), unread, undefined, messagesPath) : null,
         "auto:timers": due !== undefined ? metric(tx("wb.readoutTimers", "今日定时"), due, undefined, "#/auto", "auto:timers") : null,
         "auto:events": errors > 0 ? metric(tx("wb.readoutErrors", "今日错误"), errors, "bad", "#/auto", "auto:events") : null,
         "devices:machines": fetchedMachines?.length
@@ -73,6 +73,7 @@
       const metrics = Object.create(null), moduleMetrics = Object.create(null);
       const shortcuts = new Map();
 
+      let inboxPlaced = false;
       for (const module of cfg?.modules || []) {
         const group = groupIDs.has(module.group) ? module.group : groups[0]?.id;
         const known = module.kind === "link" && Object.hasOwn(builtin, module.url) && builtin[module.url];
@@ -81,6 +82,10 @@
         moduleMetrics[module.id] = readouts.find((row) => row.tone === "warn" || row.tone === "bad") ||
           readouts.find((row) => row.kind === "metric") || readouts[0];
         if (!group) continue;
+        if (module.url === "auto:inbox" && known) {
+          if (inboxPlaced) continue;
+          inboxPlaced = true;
+        }
         if (known) {
           if (!shortcuts.has(group)) shortcuts.set(group, new Set());
           const seen = shortcuts.get(group);
@@ -90,8 +95,14 @@
         (metrics[group] ||= []).push(...readouts);
       }
 
+      const summaries = { ...moduleSummaries.feed, ...moduleSummaries.extension };
+      for (const m of cfg?.modules || []) {
+        if (m.open_web_id && !summaries[m.id] && moduleSummaries.extension?.[m.open_web_id]) {
+          summaries[m.id] = moduleSummaries.extension[m.open_web_id];
+        }
+      }
       return {
-        metrics, moduleMetrics, moduleSummaries: { ...moduleSummaries.feed, ...moduleSummaries.extension }, timers,
+        metrics, moduleMetrics, moduleSummaries: summaries, timers,
         collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
           context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: "#/collie" },
         inbox: { unread },

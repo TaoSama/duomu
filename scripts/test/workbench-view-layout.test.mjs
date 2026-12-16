@@ -32,7 +32,8 @@ test("workbench view renders a plain-text summary before sections and displays v
   };
 
   const content = await render();
-  assert.match(content, /<h1 class="wb-ext-title">家庭<\/h1>[\s\S]*Home Assistant · 运行在 sample-mini · 数据时间 <time datetime="2026-11-30T12:41:00\+08:00"/);
+  assert.match(content, /<h1 class="wb-ext-title">家庭<\/h1>[\s\S]*数据时间 <time datetime="2026-11-30T12:41:00\+08:00"/);
+  assert.doesNotMatch(content, /Home Assistant|sample-mini/);
   assert.match(content, /<\/time>[\s\S]*<p class="wb-ext-summary">&lt;b&gt;今日概况&lt;\/b&gt;<\/p>[\s\S]*<h2>设备<\/h2>/);
   assert.match(content, /class="wb-ext-reading wb-metric" data-tone="ok">4/);
   assert.match(content, /class="wb-ext-label" data-tone="warn">低电量/);

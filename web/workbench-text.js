@@ -14,6 +14,7 @@
     .replace(/^[ \t]*```[^\n]*$/gm, "")
     .replace(/\bfile:\/\/(?:localhost(?=\/))?\/(?=[A-Za-z]:\/)/gi, "")
     .replace(/\bfile:\/\/(?:localhost(?=\/))?(?=\/)/gi, "")
+    .replace(/<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/gi, "")
     .replace(/\[image:[^\]\n]+\]/g, "")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
     .replace(/^[ \t]*(?:[#>*•+-]+|\d+[.)])[ \t]+/gm, "")

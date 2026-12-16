@@ -11,6 +11,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RoutesTest {
+    @Test fun acceptsWorkbenchEntryRoutesAlongsideTheStandaloneInbox() {
+        val routes = listOf(
+            Routes.workbench() to "#/wb",
+            Routes.workbenchMessages() to "#/wb/_/messages",
+            Routes.completed() to "#/wb/_/completed/all",
+            Routes.inbox() to "#/auto/inbox",
+        )
+        for ((route, expected) in routes) {
+            assertEquals(expected, route)
+            assertTrue(Routes.valid(route))
+        }
+        assertFalse(Routes.valid("#/wb/_/messages?redirect=https://example.org"))
+    }
+
     @Test fun encodesPaneDeliveryAndInboxSeparately() {
         assertEquals("#/devices/machines", Routes.devices())
         assertEquals("#/auto/timers", Routes.timers())
