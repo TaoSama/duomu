@@ -53,6 +53,10 @@ func TestClaudeEffortPromptSuggestion(t *testing.T) {
 	}{
 		{"startup placeholder", styledIdleClaude(), true},
 		{"next prompt suggestion", strings.Replace(claudeEffortTestPrompt, "❯", "❯ \x1b[2m\x1b[7mT\x1b[27mest the change\x1b[0m", 1), true},
+		{"truecolor light gray suggestion without caret", "\x1b[0m\x1b[38;2;138;138;138m──────────────────\x1b[0m\n❯\u00a0\x1b[0m\x1b[38;2;95;95;95mrun add.py with 2 and 3\x1b[0m\n\x1b[0m\x1b[38;2;138;138;138m──────────────────\x1b[0m\n  ◐ medium · /effort\n", true},
+		{"truecolor dark gray suggestion with colon rules", "\x1b[38:2::138:138:138m──────────────────\x1b[0m\n❯\u00a0\x1b[38:2::153:153:153mrun add.py with 2 and 3\x1b[0m\n\x1b[38:2::138:138:138m──────────────────\x1b[0m\n  ◐ medium · /effort\n", true},
+		{"256-color gray ramp suggestion", strings.Replace(claudeEffortTestPrompt, "❯", "❯ \x1b[38;5;245mrun tests\x1b[0m", 1), true},
+		{"accepted suggestion is draft", "\x1b[0m\x1b[38;2;138;138;138m──────────────────\x1b[0m\n❯\u00a0run add.py with 2 and 3\n\x1b[0m\x1b[38;2;138;138;138m──────────────────\x1b[0m\n  ◐ medium · /effort\n", false},
 		{"empty", claudeEffortTestPrompt, true},
 		{"uncolored draft", idleClaude, false},
 		{"draft before cursor", strings.Replace(claudeEffortTestPrompt, "❯", "❯ draft\x1b[7m \x1b[0m", 1), false},
@@ -87,12 +91,36 @@ func TestClaudeEffortSuggestionSGR(t *testing.T) {
 		{"foreground reset ends gray", "\x1b[7mx\x1b[0;90;39mrest", false},
 		{"color arguments are not attributes", "\x1b[7mx\x1b[0;38;2;2;7;90;48;5;2;58;5;7mrest", false},
 		{"dim survives color arguments", "\x1b[7mT\x1b[0;2;38;2;22;0;27;48;5;0;58;5;22mry", true},
+		{"truecolor light gray without cursor", "\x1b[0m\x1b[38;2;95;95;95mrun add.py with 2 and 3\x1b[0m", true},
+		{"truecolor dark gray without cursor", "\x1b[0m\x1b[38;2;153;153;153mrun tests\x1b[0m", true},
+		{"truecolor gray with cursor on first char", "\x1b[7mr\x1b[0m\x1b[38;2;95;95;95mun tests\x1b[0m", true},
+		{"colon truecolor gray with colorspace", "\x1b[38:2::95:95:95mrun tests\x1b[0m", true},
+		{"colon truecolor gray without colorspace", "\x1b[38:2:153:153:153mrun tests\x1b[0m", true},
+		{"256-color gray ramp without cursor", "\x1b[38;5;245mrun tests\x1b[0m", true},
+		{"colon 256-color gray ramp", "\x1b[38:5:245mrun tests\x1b[0m", true},
+		{"256-color cube gray without cursor", "\x1b[38;5;102mrun tests\x1b[0m", true},
+		{"bright black without cursor", "\x1b[90mrun tests\x1b[0m", true},
+		{"truecolor white is draft", "\x1b[38;2;255;255;255mrun tests\x1b[0m", false},
+		{"truecolor black is draft", "\x1b[38;2;0;0;0mrun tests\x1b[0m", false},
+		{"truecolor hue is draft", "\x1b[38;2;95;95;120mrun tests\x1b[0m", false},
+		{"256-color system blue is draft", "\x1b[38;5;4mrun tests\x1b[0m", false},
+		{"256-color system white is draft", "\x1b[38;5;7mrun tests\x1b[0m", false},
+		{"gray reset mid-row is draft", "\x1b[38;2;95;95;95mrun\x1b[39m tests", false},
+		{"typed text before gray is draft", "fix \x1b[38;2;95;95;95mthe build\x1b[0m", false},
+		{"inverse cursor after gray is draft", "\x1b[38;2;95;95;95mrun \x1b[7m \x1b[0m", false},
+		{"two separate inverse cells are draft", "\x1b[7m \x1b[0m\x1b[7m \x1b[0m", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := claudeEffortSuggestion("❯ " + tc.input); got != tc.want {
 				t.Fatalf("suggestion = %v, want %v", got, tc.want)
 			}
 		})
+	}
+	if !claudeEffortSuggestion("\x1b[38;2;95;95;95m❯\u00a0run tests\x1b[0m") {
+		t.Fatal("gray opened before prompt glyph should remain a suggestion")
+	}
+	if claudeEffortSuggestion("\x1b[38;2;95;95;95m❯\u00a0\x1b[0mrun tests") {
+		t.Fatal("unstyled draft after gray prompt glyph should not be a suggestion")
 	}
 }
 

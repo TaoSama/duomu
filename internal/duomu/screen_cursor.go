@@ -13,7 +13,7 @@ import (
 //  1. in Claude Code, a single inverse-video character in the visible rows:
 //     the caret it paints itself (it hides the real cursor);
 //  2. the last prompt line (`❯ `, `› `, `> `), at the end of what's typed, or
-//     before a dimmed placeholder (Codex's empty composer);
+//     before a dimmed or gray placeholder/suggestion;
 //  3. the end of the last non-blank row (a shell prompt).
 //
 // The spot is marked in the ANSI text with DECSC (ESC 7), so the browser's
@@ -100,11 +100,18 @@ func markScreenCursor(text string, rows int, kind string) (string, bool) {
 		prompt := k
 		for k++; k < len(rs) && rs[k].space; k++ {
 		}
-		if k < len(rs) && rs[k].dim {
-			return mark(i, rs[k].start, nil)
-		}
-		if at, ok := endOfTyped(rs, k); ok {
-			return mark(i, at, nil)
+		if n := trimmedContentEnd(rs, k); n > k {
+			faded := true
+			for j := k; j < n; j++ {
+				if !rs[j].space && !rs[j].dim && !rs[j].gray {
+					faded = false
+					break
+				}
+			}
+			if faded {
+				return mark(i, rs[k].start, nil)
+			}
+			return mark(i, rs[n-1].end, nil)
 		}
 		// Nothing typed yet: one space after the mark.
 		if prompt+1 < len(rs) && rs[prompt+1].space {
@@ -129,9 +136,9 @@ func markScreenCursor(text string, rows int, kind string) (string, bool) {
 	return head + text, false
 }
 
-// endOfTyped is the byte just past the last non-space character at or after
-// rune k, ignoring a closing box border.
-func endOfTyped(rs []screenRune, k int) (int, bool) {
+// trimmedContentEnd returns the exclusive index past the last non-space
+// character at or after rune k, ignoring a closing box border.
+func trimmedContentEnd(rs []screenRune, k int) int {
 	n := len(rs)
 	for n > k && rs[n-1].space {
 		n--
@@ -142,6 +149,13 @@ func endOfTyped(rs []screenRune, k int) (int, bool) {
 			n--
 		}
 	}
+	return n
+}
+
+// endOfTyped is the byte just past the last non-space character at or after
+// rune k, ignoring a closing box border.
+func endOfTyped(rs []screenRune, k int) (int, bool) {
+	n := trimmedContentEnd(rs, k)
 	if n <= k {
 		return 0, false
 	}
@@ -198,6 +212,11 @@ func parseScreenLine(line string) []screenRune {
 	return out
 }
 
+const (
+	sgrGrayLow  = 64
+	sgrGrayHigh = 192
+)
+
 // applySGR tracks reverse video, dim intensity, and gray foreground separately.
 // Color arguments are consumed together so component values cannot change attributes.
 func applySGR(params string, inverse, dim, gray bool) (bool, bool, bool) {
@@ -205,6 +224,10 @@ func applySGR(params string, inverse, dim, gray bool) (bool, bool, bool) {
 	for k := 0; k < len(ps); k++ {
 		p := ps[k]
 		if strings.Contains(p, ":") {
+			subs := strings.Split(p, ":")
+			if code, err := strconv.Atoi(subs[0]); err == nil && code == 38 {
+				gray = isMidGraySGR(subs[1:])
+			}
 			continue
 		}
 		n := 0
@@ -237,15 +260,94 @@ func applySGR(params string, inverse, dim, gray bool) (bool, bool, bool) {
 			if k+1 < len(ps) {
 				switch ps[k+1] {
 				case "5":
-					if n == 38 && k+2 < len(ps) {
-						gray = ps[k+2] == "8"
+					if n == 38 {
+						gray = isMidGraySGR(ps[k+1 : min(k+3, len(ps))])
 					}
 					k += 2
 				case "2":
+					if n == 38 {
+						gray = isMidGraySGR(ps[k+1 : min(k+5, len(ps))])
+					}
 					k += 4
 				}
 			}
 		}
 	}
 	return inverse, dim, gray
+}
+
+// isMidGraySGR reports whether extended foreground parameters following SGR 38
+// (2;r;g;b, 2:<cs>:r:g:b, or 5;n) resolve to a neutral mid-gray with equal RGB
+// channels in [sgrGrayLow, sgrGrayHigh]. Pure black, pure white, hues, and
+// standard non-gray system colors return false so typed text is never mistaken
+// for a suggestion.
+func isMidGraySGR(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	mode, err := strconv.Atoi(args[0])
+	if err != nil {
+		return false
+	}
+	var r, g, b int
+	switch mode {
+	case 2:
+		rgb := args[1:]
+		if len(rgb) == 4 {
+			rgb = rgb[1:] // optional color space parameter in 38:2:<cs>:r:g:b
+		}
+		if len(rgb) != 3 {
+			return false
+		}
+		var errR, errG, errB error
+		r, errR = strconv.Atoi(rgb[0])
+		g, errG = strconv.Atoi(rgb[1])
+		b, errB = strconv.Atoi(rgb[2])
+		if errR != nil || errG != nil || errB != nil {
+			return false
+		}
+	case 5:
+		if len(args) != 2 {
+			return false
+		}
+		idx, err := strconv.Atoi(args[1])
+		if err != nil {
+			return false
+		}
+		var ok bool
+		r, g, b, ok = xterm256RGB(idx)
+		if !ok {
+			return false
+		}
+	default:
+		return false
+	}
+	return r == g && g == b && r >= sgrGrayLow && r <= sgrGrayHigh
+}
+
+// xterm256RGB maps an xterm 256-color index to RGB. Among the 16 standard
+// system colors (0-15), only index 8 (bright black, matching SGR 90) maps to
+// mid-gray; index 7 (standard white, matching SGR 37) and other system colors
+// return ok=false.
+func xterm256RGB(n int) (r, g, b int, ok bool) {
+	switch {
+	case n == 8:
+		return 128, 128, 128, true
+	case n >= 0 && n < 16:
+		return 0, 0, 0, false
+	case n >= 16 && n < 232:
+		level := func(v int) int {
+			if v == 0 {
+				return 0
+			}
+			return 55 + 40*v
+		}
+		n -= 16
+		return level(n / 36), level((n / 6) % 6), level(n % 6), true
+	case n >= 232 && n < 256:
+		v := 8 + 10*(n-232)
+		return v, v, v, true
+	default:
+		return 0, 0, 0, false
+	}
 }
