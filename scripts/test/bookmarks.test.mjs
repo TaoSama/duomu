@@ -204,7 +204,9 @@ test("app-bookmarks.css has zero desktop 44px violations, zero color literals, a
   const violations = findDesktopTouchSizes(css, "web/app-bookmarks.css");
   assert.deepEqual(violations, []);
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/, "no color literals in app-bookmarks.css");
-  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar button\[data-bm-selection\] \{[^}]*min-width: 44px;[^}]*justify-content: center;[^}]*\}/);
+  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar button\[data-bm-selection\] \{[^}]*width: 32px;[^}]*min-width: 32px;[^}]*justify-content: center;[^}]*position: relative;[^}]*\}/);
+  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar button\[data-bm-selection\]::after \{ content: ""; position: absolute; inset: 0 -6px; \}/);
+  assert.doesNotMatch(css, /\.qbar\.chat-quote-bar\b/, "must not override native quote bar container or sibling buttons");
   // Ensure mobile topic pill height: 28px is not overwritten by a duplicate 24px rule inside mobile media query.
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));
   assert.match(mobileBlock, /button\.ptx-pill\.bm-topic-btn \{ max-width: 148px; height: 28px; position: relative; \}/);

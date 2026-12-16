@@ -287,26 +287,76 @@ func TestBookmarksSourceStatusDegradation(t *testing.T) {
 }
 
 func TestBookmarksStatusQueryErrorReturns500(t *testing.T) {
-	sp, _, call := newBookmarkTestEnv(t)
-
-	rec := call("POST", "/api/super/bookmarks", map[string]any{
-		"title":           "待测错误传播",
-		"content":         "正文快照",
-		"source_entry_id": "e500",
-		"source_topic":    "某话题",
+	t.Run("list_entry_query_error", func(t *testing.T) {
+		sp, _, call := newBookmarkTestEnv(t)
+		rec := call("POST", "/api/super/bookmarks", map[string]any{
+			"title":           "仅触发 entry 查询",
+			"content":         "正文快照",
+			"source_entry_id": "e500",
+			"source_topic":    "",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("seed create status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if _, err := sp.db.Exec(`DROP TABLE entries`); err != nil {
+			t.Fatal(err)
+		}
+		if rec := call("GET", "/api/super/bookmarks", nil); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("GET bookmarks on entry query error status = %d, want 500 body=%s", rec.Code, rec.Body.String())
+		}
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("seed create status = %d body=%s", rec.Code, rec.Body.String())
-	}
 
-	// Drop the entries table so enrichBookmarkStatuses hits a real DB query error.
-	if _, err := sp.db.Exec(`DROP TABLE entries`); err != nil {
-		t.Fatal(err)
-	}
-	rec = call("GET", "/api/super/bookmarks", nil)
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("GET bookmarks on DB error status = %d, want 500 body=%s", rec.Code, rec.Body.String())
-	}
+	t.Run("list_topic_query_error", func(t *testing.T) {
+		sp, _, call := newBookmarkTestEnv(t)
+		rec := call("POST", "/api/super/bookmarks", map[string]any{
+			"title":           "仅触发 topic 查询",
+			"content":         "正文快照",
+			"source_entry_id": "",
+			"source_topic":    "某归档话题",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("seed create status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if _, err := sp.db.Exec(`DROP TABLE entries`); err != nil {
+			t.Fatal(err)
+		}
+		if rec := call("GET", "/api/super/bookmarks", nil); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("GET bookmarks on topic query error status = %d, want 500 body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("create_and_update_enrich_error", func(t *testing.T) {
+		sp, _, call := newBookmarkTestEnv(t)
+		rec := call("POST", "/api/super/bookmarks", map[string]any{
+			"title":           "待更新书签",
+			"content":         "正文快照",
+			"source_entry_id": "e501",
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("seed create status = %d body=%s", rec.Code, rec.Body.String())
+		}
+		var created struct {
+			Item Bookmark `json:"item"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.db.Exec(`DROP TABLE entries`); err != nil {
+			t.Fatal(err)
+		}
+		if rec := call("POST", "/api/super/bookmarks", map[string]any{
+			"title":           "新建时查询失败",
+			"content":         "另一段正文",
+			"source_entry_id": "e502",
+		}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("POST create on DB error status = %d, want 500 body=%s", rec.Code, rec.Body.String())
+		}
+		if rec := call("POST", "/api/super/bookmarks/"+created.Item.ID, map[string]any{
+			"title": "更新时查询失败",
+		}); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("POST update on DB error status = %d, want 500 body=%s", rec.Code, rec.Body.String())
+		}
+	})
 }
 
 func TestBookmarksConcurrentCreateAndSubscribeRace(t *testing.T) {
