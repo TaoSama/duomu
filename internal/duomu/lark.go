@@ -164,7 +164,6 @@ func larkCard(ns []notice, link string) string {
 			general = general || n.link == ""
 			continue
 		}
-		general = true
 		t := clip(n.text, 1500)
 		if n.re != nil {
 			t = "<font color='grey'>↩ " + larkEscape(n.re.line()) + "</font>\n" + t
@@ -180,6 +179,11 @@ func larkCard(ns []notice, link string) string {
 			t += "\n<font color='grey'>可选：" + strings.Join(qs, " · ") + "</font>"
 		}
 		els = append(els, map[string]any{"tag": "markdown", "content": t})
+		if n.alertHash != "" && n.link != "" {
+			els = append(els, larkButton("去换模型", "primary", larkJumpURL(n.link)))
+		} else {
+			general = true
+		}
 	}
 	if link != "" && general {
 		els = append(els, larkButton("打开 Duomu", "default", link))

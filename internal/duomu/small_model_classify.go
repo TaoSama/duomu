@@ -156,10 +156,12 @@ func (sm *smallModelHost) classify(ctx context.Context, rule ExtWatchRule, ev In
 	latency := time.Since(start).Milliseconds()
 	caller := watchRuleUsageLabel(rule)
 	if err != nil {
-		sm.observeCallOutcome(smallModelOutcome{
-			providerID: prov.ID, providerName: prov.Name, model: model,
-			caller: caller, apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
-		})
+		if !isContextCanceledOnly(cctx.Err()) {
+			sm.observeCallOutcome(smallModelOutcome{
+				providerID: prov.ID, providerName: prov.Name, model: model,
+				caller: caller, apiKey: apiKey, proxyURL: prov.ProxyURL, err: err,
+			})
+		}
 		return IngressSemanticResult{LatencyMs: latency}, errors.New(scrubSmallModelSecrets(err.Error(), apiKey, prov.ProxyURL))
 	}
 	matched, reason, err := parseBinaryClassifierVerdict(reply)

@@ -96,9 +96,13 @@ func (sp *Super) resourceAlertChanged() {
 }
 
 func (sp *Super) resourceAlertBecameVisible(text, tag string, muted bool) {
+	sp.resourceAlertBecameVisibleWithHash(text, tag, "", muted)
+}
+
+func (sp *Super) resourceAlertBecameVisibleWithHash(text, tag, hash string, muted bool) {
 	sp.mu.Lock()
 	if !muted && (sp.st.Settings.NotifyWebhook != "" || sp.st.Settings.NotifyLark || sp.hasPushTargets()) {
-		sp.notifyBuf = append(sp.notifyBuf, notice{tone: "error", text: text, alertTag: tag})
+		sp.notifyBuf = append(sp.notifyBuf, notice{tone: "error", text: text, alertTag: tag, alertHash: hash})
 	}
 	sp.notifySubscribersLocked()
 	sp.mu.Unlock()

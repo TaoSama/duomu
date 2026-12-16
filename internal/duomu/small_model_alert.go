@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ const (
 	smallModelAlertLogOK     = "small_model_ok"
 	smallModelAlertTagPrefix = "small-model:"
 	smallModelOKTagPrefix    = "small-model-ok:"
+	smallModelSwitchHash     = "#/auto/hooks/ext/small-model"
 
 	smallModelAlertMaxSamples   = 4096
 	smallModelAlertNoticeErrMax = 56
@@ -72,7 +74,8 @@ type smallModelAlertState struct {
 	incidentFirstFailAt time.Time
 	incidentFailCount   int
 	lastFailureAt       time.Time
-	lastError           string
+	lastSafeError       string
+	lastRawError        string
 
 	alerting         bool
 	lastAlertAt      time.Time
@@ -224,14 +227,125 @@ func isSmallModelCapabilityError(err error) bool {
 	return false
 }
 
+type smallModelRemoteError struct {
+	safe string
+	raw  string
+}
+
+func (e *smallModelRemoteError) Error() string {
+	if e.raw != "" {
+		return e.raw
+	}
+	return e.safe
+}
+
+func isContextCanceledOnly(err error) bool {
+	return err != nil && errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
 func isSmallModelIgnoredError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+	if isContextCanceledOnly(err) {
+		return true
+	}
+	var callErr *smallModelCallError
+	if errors.As(err, &callErr) && callErr.failure == smallModelCallCanceled {
 		return true
 	}
 	return isSmallModelCapabilityError(err)
+}
+
+func smallModelHTTPStatusSummary(code int) string {
+	switch code {
+	case http.StatusBadRequest:
+		return "上游返回 HTTP 400（请求参数错误）"
+	case http.StatusUnauthorized:
+		return "上游返回 HTTP 401（鉴权失败）"
+	case http.StatusPaymentRequired:
+		return "上游返回 HTTP 402（余额不足）"
+	case http.StatusForbidden:
+		return "上游返回 HTTP 403（无权限或被拒绝）"
+	case http.StatusNotFound:
+		return "上游返回 HTTP 404（接口或模型不存在）"
+	case http.StatusRequestTimeout:
+		return "上游返回 HTTP 408（请求超时）"
+	case http.StatusTooManyRequests:
+		return "上游返回 HTTP 429（请求限流或额度不足）"
+	case http.StatusInternalServerError:
+		return "上游返回 HTTP 500（上游内部错误）"
+	case http.StatusBadGateway:
+		return "上游返回 HTTP 502（上游网关异常）"
+	case http.StatusServiceUnavailable:
+		return "上游返回 HTTP 503（上游服务不可用）"
+	case http.StatusGatewayTimeout:
+		return "上游返回 HTTP 504（上游网关超时）"
+	default:
+		return fmt.Sprintf("上游返回 HTTP %d", code)
+	}
+}
+
+// summarizeSmallModelErrorForNotice produces a privacy-safe error category
+// (HTTP status or failure class) for push notifications, webhooks and the
+// status bar without echoing upstream response bodies or prompt text.
+func summarizeSmallModelErrorForNotice(err error, apiKey, proxyURL string) string {
+	if err == nil {
+		return ""
+	}
+	var remoteErr *smallModelRemoteError
+	if errors.As(err, &remoteErr) {
+		return orStr(strings.TrimSpace(remoteErr.safe), "调用失败")
+	}
+	var callErr *smallModelCallError
+	if errors.As(err, &callErr) {
+		switch callErr.failure {
+		case smallModelCallTimeout:
+			return "请求超时"
+		case smallModelCallNetwork:
+			return "网络连接失败"
+		case smallModelCallMachineOffline:
+			return "执行电脑离线"
+		case smallModelCallModelNotFound:
+			return "模型不存在（model_not_found）"
+		case smallModelCallInvalidJSON:
+			return "返回不是合法 JSON"
+		case smallModelCallInvalidReply:
+			return "返回内容无法解析"
+		}
+		if callErr.httpStatus != 0 {
+			return smallModelHTTPStatusSummary(callErr.httpStatus)
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "请求超时"
+	}
+	if errors.Is(err, errKBInvalidJSON) {
+		return "返回不是合法 JSON"
+	}
+	msg := sanitizeSmallModelError(err, apiKey, proxyURL, 0)
+	if rest, ok := strings.CutPrefix(msg, "上游返回 HTTP "); ok {
+		end := 0
+		for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+			end++
+		}
+		if end > 0 {
+			if code, parseErr := strconv.Atoi(rest[:end]); parseErr == nil {
+				return smallModelHTTPStatusSummary(code)
+			}
+		}
+	}
+	if strings.Contains(msg, "无法解析") || strings.Contains(msg, "返回空内容") || strings.Contains(msg, "解析 ") || strings.Contains(msg, "缺少") {
+		return "返回内容无法解析"
+	}
+	return "调用失败"
+}
+
+func smallModelProviderLabel(name string) string {
+	if s := strings.TrimSpace(name); s != "" {
+		return s
+	}
+	return "未命名提供方"
 }
 
 func sanitizeSmallModelError(err error, apiKey, proxyURL string, maxBytes int) string {
@@ -301,7 +415,8 @@ type smallModelAlertTransition struct {
 	windowFails         int
 	firstFailAt         time.Time
 	lastFailAt          time.Time
-	lastError           string
+	lastSafeError       string
+	lastRawError        string
 	muted               bool
 }
 
@@ -355,7 +470,8 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 			st.incidentFirstFailAt = time.Time{}
 			st.incidentFailCount = 0
 			st.lastFailureAt = time.Time{}
-			st.lastError = ""
+			st.lastSafeError = ""
+			st.lastRawError = ""
 		}
 	}
 
@@ -368,7 +484,8 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 		}
 		st.incidentFailCount++
 		st.lastFailureAt = now
-		st.lastError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
+		st.lastSafeError = summarizeSmallModelErrorForNotice(out.err, out.apiKey, out.proxyURL)
+		st.lastRawError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
 
 		winTotal, winFails, winFirstFail := countSmallModelWindow(st.samples)
 		byStreak := st.consecutiveFailures >= smallModelAlertConsecutiveFailures
@@ -389,7 +506,7 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 		return &smallModelAlertTransition{
 			kind:                "fail",
 			key:                 key,
-			providerName:        orStr(st.providerName, key.providerID),
+			providerName:        smallModelProviderLabel(st.providerName),
 			caller:              strings.TrimSpace(out.caller),
 			byStreak:            byStreak,
 			consecutiveFailures: st.consecutiveFailures,
@@ -398,7 +515,8 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 			windowFails:         winFails,
 			firstFailAt:         firstAt,
 			lastFailAt:          now,
-			lastError:           st.lastError,
+			lastSafeError:       st.lastSafeError,
+			lastRawError:        st.lastRawError,
 			muted:               now.Before(st.mutedUntil),
 		}
 	}
@@ -412,7 +530,8 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 			st.incidentFirstFailAt = time.Time{}
 			st.incidentFailCount = 0
 			st.lastFailureAt = time.Time{}
-			st.lastError = ""
+			st.lastSafeError = ""
+			st.lastRawError = ""
 		}
 		return nil
 	}
@@ -423,7 +542,7 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 	tr := &smallModelAlertTransition{
 		kind:              "recover",
 		key:               key,
-		providerName:      orStr(st.providerName, key.providerID),
+		providerName:      smallModelProviderLabel(st.providerName),
 		caller:            strings.TrimSpace(out.caller),
 		incidentFailCount: st.incidentFailCount,
 		firstFailAt:       st.incidentFirstFailAt,
@@ -435,7 +554,8 @@ func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOu
 	st.incidentFirstFailAt = time.Time{}
 	st.incidentFailCount = 0
 	st.lastFailureAt = time.Time{}
-	st.lastError = ""
+	st.lastSafeError = ""
+	st.lastRawError = ""
 	st.lastAlertSummary = ""
 	st.lastAlertReason = ""
 	return tr
@@ -507,10 +627,6 @@ func (u smallModelUsageInfo) advice() string {
 }
 
 func watchRuleUsageLabel(rule ExtWatchRule) string {
-	name := strings.TrimSpace(rule.Name)
-	if name == "" {
-		name = rule.ID
-	}
 	prefix := "消息规则"
 	switch rule.Filter.Channel {
 	case larkxID, larkBotID:
@@ -518,6 +634,7 @@ func watchRuleUsageLabel(rule ExtWatchRule) string {
 	case wechatBuiltin:
 		prefix = "微信规则"
 	}
+	name := strings.TrimSpace(rule.Name)
 	if name == "" {
 		return prefix
 	}
@@ -646,13 +763,13 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 	summary := "小模型调用失败：" + target
 	shortUsage := usage.text(smallModelAlertUsageMax)
 	fullUsage := usage.text(0)
-	shortErr := clip(tr.lastError, smallModelAlertNoticeErrMax)
+	shortErr := clip(tr.lastSafeError, smallModelAlertNoticeErrMax)
 	if shortErr == "" {
-		shortErr = "未知错误"
+		shortErr = "调用失败"
 	}
-	fullErr := tr.lastError
+	fullErr := tr.lastRawError
 	if fullErr == "" {
-		fullErr = "未知错误"
+		fullErr = shortErr
 	}
 
 	barReason := fmt.Sprintf("%s；使用方：%s；最近报错：%s；建议：%s", stats, shortUsage, shortErr, advice)
@@ -690,7 +807,7 @@ func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now ti
 		}
 	}
 
-	sp.resourceAlertBecameVisible(noticeText, smallModelAlertTag(tr.key), tr.muted)
+	sp.resourceAlertBecameVisibleWithHash(noticeText, smallModelAlertTag(tr.key), smallModelSwitchHash, tr.muted)
 }
 
 func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now time.Time) {
@@ -759,7 +876,7 @@ func (sp *Super) smallModelAlertViews(now time.Time) []resourceAlertView {
 		}
 		summary := st.lastAlertSummary
 		if summary == "" {
-			summary = "小模型调用失败：" + orStr(st.providerName, key.providerID) + " / " + key.model
+			summary = "小模型调用失败：" + smallModelProviderLabel(st.providerName) + " / " + key.model
 		}
 		item := resourceAlertView{
 			ID:        smallModelAlertTag(key),

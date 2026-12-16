@@ -248,6 +248,7 @@
     "log.kind.auto_archive": ["自动归档", "Auto-archived"],
     "stats.viewFacts": ["查看事实记录", "View activity logs"],
     "alert.many": ["{n} 台电脑需要处理", "{n} computers need attention"],
+    "alert.switchModel": ["去换模型", "Switch model"],
     "alert.viewLogs": ["查看日志", "View logs"],
     "alert.mute": ["暂时静音 2h", "Mute for 2h"],
     "alert.muteAll": ["全部静音 2h", "Mute all for 2h"],

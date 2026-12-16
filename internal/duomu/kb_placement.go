@@ -58,10 +58,12 @@ type kbPlacement struct {
 
 	ingressMu sync.Mutex
 	wake      chan struct{}
-	mu        sync.Mutex
-	record    kbPlacementRecord
-	view      atomic.Pointer[kbPlacementView]
-	lastPrune time.Time
+	mu              sync.Mutex
+	record          kbPlacementRecord
+	view            atomic.Pointer[kbPlacementView]
+	lastPrune       time.Time
+	outcomeInstance string
+	outcomeAck      uint64
 }
 
 func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
@@ -105,6 +107,7 @@ func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 	// Response is a fresh pointer on every local read; it never leaves the owner,
 	// and comparing it would publish a change on every heartbeat.
 	owner.Generation.Response = nil
+	owner.ModelOutcomes = nil
 	next := &kbPlacementView{kbPlacementRecord: p.record, Status: status, Owner: owner, LeaseUntil: owner.leaseUntil, Rev: last.Rev}
 	if next.Status != last.Status || next.Owner.Rev != last.Owner.Rev || next.Owner.Generation != last.Owner.Generation ||
 		next.Epoch != last.Epoch || next.Stage != last.Stage || next.Error != last.Error {
@@ -123,7 +126,10 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 	} else {
 		settings.Machine = ""
 	}
-	cfg := kbOwnerConfig{Epoch: epoch, Settings: settings, Rules: p.host.sup.kb.currentRules()}
+	cfg := kbOwnerConfig{
+		Epoch: epoch, Settings: settings, Rules: p.host.sup.kb.currentRules(),
+		ModelOutcomeInstance: p.outcomeInstance, ModelOutcomeAck: p.outcomeAck,
+	}
 	if host := p.host.kbModelHost(); settings.Enabled && host != nil {
 		if provider, key, ok := host.providerWithSecret(settings.ProviderID); ok {
 			cfg.Provider = &provider
@@ -220,8 +226,35 @@ func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
 		p.publishUnavailable(p.record.Machine, err, kbOwnerView{})
 		return owner, err
 	}
+	p.observeRemoteModelOutcomes(owner)
 	p.publish(owner.Status, owner)
 	return owner, nil
+}
+
+func (p *kbPlacement) observeRemoteModelOutcomes(owner kbOwnerView) {
+	if p == nil || p.host == nil || p.host.sup == nil || owner.ModelOutcomeInstance == "" || len(owner.ModelOutcomes) == 0 {
+		return
+	}
+	if p.outcomeInstance != owner.ModelOutcomeInstance {
+		p.outcomeInstance = owner.ModelOutcomeInstance
+		p.outcomeAck = 0
+	}
+	for _, ev := range owner.ModelOutcomes {
+		if ev.Seq <= p.outcomeAck {
+			continue
+		}
+		p.outcomeAck = ev.Seq
+		out := smallModelOutcome{
+			providerID:   ev.ProviderID,
+			providerName: ev.ProviderName,
+			model:        ev.Model,
+			caller:       "知识库整理",
+		}
+		if ev.Failed {
+			out.err = &smallModelRemoteError{safe: ev.SafeError, raw: ev.RawError}
+		}
+		p.host.sup.observeSmallModelOutcome(out)
+	}
 }
 
 // publishUnavailable reports offline only when a remote owner could not be
