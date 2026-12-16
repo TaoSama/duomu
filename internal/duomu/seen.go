@@ -332,6 +332,9 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		e.DoneSince = time.Time{}
 		e.Seen = false
 		e.reconnectSuppressedAt = time.Time{}
+		if round.HasAgent && round.CompletionSeq != e.lastSeenSeq {
+			e.lastSeenSeq = 0
+		}
 		e.startPending = false
 		e.startVer = listVersion{}
 		e.startRecordedAt = time.Time{}

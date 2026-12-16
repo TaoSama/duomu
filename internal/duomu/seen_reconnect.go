@@ -18,14 +18,14 @@ func (sp *seenPanes) recordReconnectLocked(machine string, epoch uint64, now tim
 }
 
 // sameClearedSeenSeq reports whether a pane that transiently left "done"
-// (for example, a dialog or status check glitch) returned to "done" with the
-// exact same monotonic CompletionSeq that was already acknowledged as seen.
+// (for example, a dialog or status check glitch while CompletionSeq stayed
+// unchanged) returned to "done" with the exact same monotonic CompletionSeq
+// that was already acknowledged as seen.
 func sameClearedSeenSeq(e *seenPaneState, round seenRound) bool {
 	if e == nil || e.Done || !round.HasAgent || round.CompletionSeq == 0 || e.lastSeenSeq != round.CompletionSeq {
 		return false
 	}
-	if e.Session != "" && round.Session != "" && e.Session != round.Session &&
-		!e.SeenAt.IsZero() && round.ActivityAt.After(e.SeenAt) {
+	if !e.SeenAt.IsZero() && round.ActivityAt.After(e.SeenAt) {
 		return false
 	}
 	return true
@@ -33,10 +33,11 @@ func sameClearedSeenSeq(e *seenPaneState, round seenRound) bool {
 
 // isReconnectSeenReplayLocked reports whether a done observation during a
 // machine's reconnect baseline or grace window is a replay of an already-seen
-// round rather than new work. It never applies once the grace window expires
-// or after the pane has already left "done" for a new turn.
+// round rather than new work. It requires a non-zero ActivityAt (fail-open
+// when transcript activity is unavailable) and never applies once the grace
+// window expires or after the pane has already left "done" for a new turn.
 func (sp *seenPanes) isReconnectSeenReplayLocked(machine string, e *seenPaneState, round seenRound, now time.Time, isBaseline bool) bool {
-	if e == nil || !e.Done || !e.Seen || e.SeenAt.IsZero() {
+	if e == nil || !e.Done || !e.Seen || e.SeenAt.IsZero() || round.ActivityAt.IsZero() {
 		return false
 	}
 	reconnAt := sp.reconnectAt[machine]
@@ -46,13 +47,7 @@ func (sp *seenPanes) isReconnectSeenReplayLocked(machine string, e *seenPaneStat
 	if !isBaseline && now.Sub(reconnAt) > reconnectSeenGrace {
 		return false
 	}
-	if !round.ActivityAt.IsZero() {
-		return !round.ActivityAt.After(e.SeenAt)
-	}
-	if round.HasAgent && e.CompletionSeq > 0 && round.CompletionSeq > e.CompletionSeq {
-		return false
-	}
-	return true
+	return !round.ActivityAt.After(e.SeenAt)
 }
 
 // verifyReconnectSuppressedLocked re-evaluates a reconnect-suppressed seen
