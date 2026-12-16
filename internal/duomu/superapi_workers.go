@@ -214,16 +214,30 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
-	if wk := sp.st.Workers[body.To]; wk != nil && !wk.Ended {
-		machine := wk.Machine
-		sp.mu.Unlock()
-		body.Text = s.localizeUploads(r.Context(), machine, body.Text)
-		sp.mu.Lock()
-	}
 	wk := sp.st.Workers[body.To]
 	if wk == nil || wk.Ended {
 		sp.mu.Unlock()
 		writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
+		return
+	}
+	if wk.stopping {
+		sp.mu.Unlock()
+		writeJSON(w, 409, map[string]any{"error": "worker " + body.To + " is stopping or hibernating; retry or resume once stopped"})
+		return
+	}
+	origWk, origCreatedAt, origMachine := wk, wk.CreatedAt, wk.Machine
+	sp.mu.Unlock()
+	body.Text = s.localizeUploads(r.Context(), origMachine, body.Text)
+	sp.mu.Lock()
+	wk = sp.st.Workers[body.To]
+	if wk == nil || wk.Ended {
+		sp.mu.Unlock()
+		writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
+		return
+	}
+	if _, ok := sp.workerMatchesGenerationLocked(body.To, origWk, origCreatedAt); !ok || wk.Machine != origMachine {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "worker " + body.To + " was replaced while preparing delivery; retry"})
 		return
 	}
 	if wk.stopping {

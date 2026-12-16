@@ -484,6 +484,10 @@ func (s *Server) shellOnlyPane(ctx context.Context, pane string) error {
 	return nil
 }
 
+func workspaceOwnedSinglePane(ws Workspace, label string) bool {
+	return ws.Label == label && ws.PaneCount == 1
+}
+
 // workerOwnsWorkspace: the pane's workspace is still the one Collie opened
 // for w, labeled with its name and holding only this pane. herdr reuses IDs
 // after a restart, and a reused ID must never close a human's terminal.
@@ -498,7 +502,7 @@ func (s *Server) workerOwnsWorkspace(ctx context.Context, w Worker, pane string)
 	}
 	for _, ws := range wss {
 		if ws.ID == id {
-			if ws.Label != w.Name || ws.PaneCount != 1 {
+			if !workspaceOwnedSinglePane(ws, w.Name) {
 				return workerPaneInUse(pane, "窗格所在工作区已不是该 worker 的")
 			}
 			return nil

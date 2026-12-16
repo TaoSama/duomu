@@ -81,3 +81,36 @@ func TestCloseOwnAgentsClosesOnlyWhatThisHubStarted(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseOwnAgentsPreservesUserPaneInSharedWorkspace(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+
+	workerPane := f.add("wShared", "job-shared", "job-shared", "claude", "/tmp/repo")
+	userShellInWorkerWS := "wShared:p2"
+	f.panes[userShellInWorkerWS] = &fakePane{ws: "wShared", cwd: "/tmp/repo"}
+	sp.st.Workers["job-shared"] = &Worker{Name: "job-shared", Kind: "claude", Status: "working", PaneID: workerPane, WorkspaceID: "wShared"}
+
+	routerPane := f.add("wRouterShared", routerLabel, routerName, "claude", sp.routerCwd(""))
+	userShellInRouterWS := "wRouterShared:p2"
+	f.panes[userShellInRouterWS] = &fakePane{ws: "wRouterShared", cwd: "/tmp/repo"}
+
+	if n := sp.closeOwnAgents(context.Background()); n != 2 {
+		t.Fatalf("closed %d, want 2 owned panes", n)
+	}
+	if f.panes[workerPane] != nil {
+		t.Errorf("owned worker pane %s left open", workerPane)
+	}
+	if f.panes[routerPane] != nil {
+		t.Errorf("owned router pane %s left open", routerPane)
+	}
+	if f.panes[userShellInWorkerWS] == nil {
+		t.Errorf("plain shell pane %s in worker workspace was closed", userShellInWorkerWS)
+	}
+	if f.panes[userShellInRouterWS] == nil {
+		t.Errorf("plain shell pane %s in router workspace was closed", userShellInRouterWS)
+	}
+	if f.count("workspace.close") != 0 {
+		t.Errorf("workspace.close called %d times on multi-pane workspaces, want 0", f.count("workspace.close"))
+	}
+}
