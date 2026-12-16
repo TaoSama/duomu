@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -14,8 +15,14 @@ import (
 const kbMigrateB1B2V1Key = "kb_migrate_b1b2_v1_done"
 
 type kbMigratedPointKey struct {
-	TopicID string `json:"topic_id"`
-	PointID string `json:"point_id"`
+	TopicID     string `json:"topic_id"`
+	PointID     string `json:"point_id"`
+	MigratedAt  int64  `json:"migrated_at,omitempty"`
+	ContentHash string `json:"content_hash,omitempty"`
+}
+
+func kbTopicPointContentHash(kind string, path []string, text, why, when string) string {
+	return kbHash(kind, strings.Join(path, "\x1f"), text, why, when)
 }
 
 type kbSearchDocBackup struct {
@@ -277,7 +284,12 @@ func (e *kbEngine) migrateLegacyContributionsToB1B2() (kbMigrateB1B2Report, erro
 			return rep, err
 		}
 		for _, p := range pts {
-			op.InsertedPoints = append(op.InsertedPoints, kbMigratedPointKey{TopicID: topicID, PointID: p.ID})
+			op.InsertedPoints = append(op.InsertedPoints, kbMigratedPointKey{
+				TopicID:     topicID,
+				PointID:     p.ID,
+				MigratedAt:  now,
+				ContentHash: kbTopicPointContentHash(p.Kind, p.Path, p.Text, p.Why, p.When),
+			})
 		}
 		renderedTopics[topicID] = rendered
 		op.MigratedTopics = append(op.MigratedTopics, topicID)
@@ -406,6 +418,14 @@ func (e *kbEngine) rollbackLegacyContributionsB1B2(opPath string) error {
 	if op.Status == "rolled_back" {
 		return nil
 	}
+	// Refuse to roll back an orphan manifest left behind by a crash between
+	// writeJSON and tx.Commit; its AUTOINCREMENT log IDs could collide with a
+	// subsequent migration.
+	if cur, err := kbKVString(e.db, kbMigrateB1B2V1Key); err != nil {
+		return err
+	} else if cur != opPath {
+		return fmt.Errorf("b1b2 migrate op %s is not the active committed migration (%q)", opPath, cur)
+	}
 	now := e.clock().Unix()
 	tx, err := e.db.Begin()
 	if err != nil {
@@ -414,6 +434,26 @@ func (e *kbEngine) rollbackLegacyContributionsB1B2(opPath string) error {
 	defer tx.Rollback()
 
 	for _, pk := range op.InsertedPoints {
+		if pk.ContentHash != "" || pk.MigratedAt != 0 {
+			var kind, pathJSON, text, why, whenDay string
+			var updatedAt int64
+			err := tx.QueryRow(`SELECT kind, path_json, text, why, when_day, updated_at
+				FROM kb_topic_points WHERE topic_id=? AND point_id=?`, pk.TopicID, pk.PointID).
+				Scan(&kind, &pathJSON, &text, &why, &whenDay, &updatedAt)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			var path []string
+			_ = json.Unmarshal([]byte(pathJSON), &path)
+			if (pk.ContentHash != "" && kbTopicPointContentHash(kind, path, text, why, whenDay) != pk.ContentHash) ||
+				(pk.MigratedAt != 0 && updatedAt != pk.MigratedAt) {
+				// Point was updated by a post-migration topic merge; preserve it.
+				continue
+			}
+		}
 		if _, err := tx.Exec(`DELETE FROM kb_topic_points WHERE topic_id=? AND point_id=?`, pk.TopicID, pk.PointID); err != nil {
 			return err
 		}

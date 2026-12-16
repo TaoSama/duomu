@@ -130,7 +130,7 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	var in kbSettings
+	var in kbSettingsUpdate
 	if !decode(w, r, &in) {
 		return
 	}
@@ -139,7 +139,7 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
 		return
 	}
-	next, turningOn, turningOff, err := sp.kb.saveSettings(in)
+	next, turningOn, turningOff, err := sp.kb.saveSettingsUpdate(in)
 	if errors.Is(err, errKBSettingsConflict) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "知识库设置已更新，请重试", "kb_settings": next})
 		return

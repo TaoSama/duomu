@@ -186,6 +186,44 @@ func kbPutKV(db kbTxExecer, key string, value any) error {
 	return err
 }
 
+// kbSettingsUpdate is the JSON payload accepted by POST /api/super/kb/settings.
+// Optional pipeline switches use *bool so saving settings from a UI form that
+// omits them preserves their persisted values instead of resetting them to false.
+type kbSettingsUpdate struct {
+	Enabled         bool  `json:"enabled"`
+	Version         int64 `json:"version"`
+	AutoFade        bool  `json:"auto_fade"`
+	AutoDedupe      *bool `json:"auto_dedupe"`
+	BackfillDistill *bool `json:"backfill_distill"`
+	BackfillItemTag *bool `json:"backfill_item_tag"`
+}
+
+// saveSettingsUpdate validates, merges omitted optional switches from the
+// current settings document, persists and publishes the result inside one
+// engine-lock critical section.
+func (e *kbEngine) saveSettingsUpdate(in kbSettingsUpdate) (saved kbSettings, turningOn, turningOff bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current := e.settings
+	if in.Version != current.Version {
+		return current, false, false, errKBSettingsConflict
+	}
+	next := current
+	next.Enabled = in.Enabled
+	next.AutoFade = in.AutoFade
+	next.Version = current.Version + 1
+	if in.AutoDedupe != nil {
+		next.AutoDedupe = *in.AutoDedupe
+	}
+	if in.BackfillDistill != nil {
+		next.BackfillDistill = *in.BackfillDistill
+	}
+	if in.BackfillItemTag != nil {
+		next.BackfillItemTag = *in.BackfillItemTag
+	}
+	return e.commitSettingsLocked(next)
+}
+
 // saveSettings validates, persists and publishes one settings document inside
 // a single engine-lock critical section. Holding the lock across the version
 // check, DB write and memory publish means two requests carrying the same
@@ -206,6 +244,11 @@ func (e *kbEngine) saveSettings(in kbSettings) (saved kbSettings, turningOn, tur
 	next.ProviderID = current.ProviderID
 	next.Model = current.Model
 	next.Machine = current.Machine
+	return e.commitSettingsLocked(next)
+}
+
+func (e *kbEngine) commitSettingsLocked(next kbSettings) (saved kbSettings, turningOn, turningOff bool, err error) {
+	current := e.settings
 	if err = kbPutKV(e.db, kbSettingsKey, next); err != nil {
 		return current, false, false, err
 	}

@@ -70,12 +70,18 @@ func (e *kbEngine) pruneStaleGenerationNodes() (kbPruneStaleReport, error) {
 	//    distinct generation). A source's sole latest generation is preserved
 	//    even when newer messages arrived before the next compress.
 	genRows, err := e.db.Query(`SELECT g.node_id, g.source_id, g.input_hash, g.body, g.points,
-			n.kind, n.updated_at, COALESCE(s.object_id, ''), COALESCE(s.input_hash, '')
+			n.kind,
+			COALESCE(
+				(SELECT MAX(j.updated_at) FROM kb_jobs j WHERE j.object_id=g.source_id AND j.input_hash=g.input_hash AND j.status='done'),
+				(SELECT MAX(l.updated_at) FROM kb_links l WHERE l.from_id=g.node_id AND l.to_id=g.source_id AND l.relation=?),
+				n.updated_at
+			),
+			COALESCE(s.object_id, ''), COALESCE(s.input_hash, '')
 		FROM kb_generated g
 		JOIN kb_objects n ON n.object_id=g.node_id
 		LEFT JOIN kb_objects s ON s.object_id=g.source_id
 		WHERE n.kind IN ('project','topic')
-		ORDER BY g.node_id, g.source_id`)
+		ORDER BY g.node_id, g.source_id`, kbDerivedLinkRelation)
 	if err != nil {
 		return report, err
 	}
@@ -264,6 +270,11 @@ func (e *kbEngine) rollbackPruneStaleNodes(opPath string) error {
 	}
 	if op.Status == "rolled_back" {
 		return nil
+	}
+	if cur, err := kbKVString(e.db, kbPruneStaleV1Key); err != nil {
+		return err
+	} else if cur != opPath {
+		return fmt.Errorf("prune op %s is not the active committed prune (%q)", opPath, cur)
 	}
 	tx, err := e.db.Begin()
 	if err != nil {

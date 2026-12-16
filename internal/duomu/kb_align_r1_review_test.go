@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -722,5 +723,124 @@ func TestKBR1P2OutOfOrderUnmergeProvenanceAndTopicMergeBounds(t *testing.T) {
 	var newTopics int
 	if err := sp.kb.db.QueryRow(`SELECT count(*) FROM kb_objects WHERE kind='topic' AND title LIKE 'NewCap%'`).Scan(&newTopics); err != nil || newTopics != kbTopicMaxNewPerDistill {
 		t.Fatalf("new topics per distill = %d (err=%v), want %d", newTopics, err, kbTopicMaxNewPerDistill)
+	}
+}
+
+// TestKBR2P2_1SaveSettingsPreservesOmittedOptInSwitches locks that saving KB
+// settings from a UI payload omitting auto_dedupe / backfill_distill /
+// backfill_item_tag preserves their persisted values, while explicit false
+// values still turn them off.
+func TestKBR2P2_1SaveSettingsPreservesOmittedOptInSwitches(t *testing.T) {
+	t.Parallel()
+	sp, call := newKBTestEnv(t)
+
+	// Explicitly enable all three opt-in switches via API JSON.
+	res := call("POST", "/api/super/kb/settings", map[string]any{
+		"enabled":           true,
+		"auto_fade":         true,
+		"version":           0,
+		"auto_dedupe":       true,
+		"backfill_distill":  true,
+		"backfill_item_tag": true,
+	})
+	if res.Code != http.StatusOK {
+		t.Fatalf("enable switches status = %d: %s", res.Code, res.Body.String())
+	}
+	cur := sp.kb.currentSettings()
+	if !cur.AutoDedupe || !cur.BackfillDistill || !cur.BackfillItemTag {
+		t.Fatalf("expected all three switches enabled, got %+v", cur)
+	}
+
+	// Simulate UI form saving only enabled/auto_fade/version (omitting the 3 switches).
+	res = call("POST", "/api/super/kb/settings", map[string]any{
+		"enabled":   true,
+		"auto_fade": false,
+		"version":   cur.Version,
+	})
+	if res.Code != http.StatusOK {
+		t.Fatalf("ui save status = %d: %s", res.Code, res.Body.String())
+	}
+	afterUI := sp.kb.currentSettings()
+	if afterUI.AutoFade {
+		t.Fatalf("expected auto_fade=false after UI save")
+	}
+	if !afterUI.AutoDedupe || !afterUI.BackfillDistill || !afterUI.BackfillItemTag {
+		t.Fatalf("R2 P2-1 regression: UI save reset omitted switches: %+v", afterUI)
+	}
+
+	// Explicit false for one switch turns only that switch off.
+	res = call("POST", "/api/super/kb/settings", map[string]any{
+		"enabled":     true,
+		"auto_fade":   false,
+		"version":     afterUI.Version,
+		"auto_dedupe": false,
+	})
+	if res.Code != http.StatusOK {
+		t.Fatalf("explicit false save status = %d: %s", res.Code, res.Body.String())
+	}
+	afterExplicit := sp.kb.currentSettings()
+	if afterExplicit.AutoDedupe || !afterExplicit.BackfillDistill || !afterExplicit.BackfillItemTag {
+		t.Fatalf("expected only auto_dedupe=false, got %+v", afterExplicit)
+	}
+}
+
+// TestKBR2P2_3And4RollbackPreservesUpdatedPointAndRejectsOrphanOp locks that:
+// (a) rolling back an orphan/uncommitted .ops manifest not referenced by kv is rejected;
+// (b) a migrated topic point updated post-migration (same point_id, new text) is
+//     preserved during rollback while unmodified migrated points are removed.
+func TestKBR2P2_3And4RollbackPreservesUpdatedPointAndRejectsOrphanOp(t *testing.T) {
+	t.Parallel()
+	sp := kbB3TestSuper(t)
+	now := sp.kb.clock().Unix()
+	store := &kbObjectStore{db: sp.kb.db}
+
+	for _, obj := range []*kbObject{
+		{ID: "chat-r2", Kind: kbKindChat, Path: "chats/chat-r2", Title: "R2 Chat", Status: "active", UpdatedAt: now},
+		{ID: "top-r2", Kind: kbKindTopic, Path: "topics/top-r2", Title: "R2 Topic", Private: true, Status: "active", UpdatedAt: now},
+	} {
+		if err := store.upsert(obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := sp.kb.db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at) VALUES('top-r2','chat-r2','derived_from','active','pipeline','ev',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	ptsJSON := `[{"path":["A"],"kind":"fact","text":"Unmodified point","when":"2026-12-10"},{"path":["B"],"kind":"fact","text":"Will be updated","when":"2026-12-10"}]`
+	if _, err := sp.kb.db.Exec(`INSERT INTO kb_generated(node_id,source_id,input_hash,body,points) VALUES('top-r2','chat-r2','h1','body',?)`, ptsJSON); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write an orphan manifest not pointed to by kv; rollback must reject it.
+	orphanPath := ".ops/migrate-b1b2-orphan.json"
+	if err := sp.kb.store.writeJSON(orphanPath, kbMigrateB1B2Op{
+		OpID:           "migrate-b1b2-orphan",
+		Action:         "migrate_b1b2",
+		Status:         "committed",
+		InsertedLogIDs: []int64{1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.rollbackLegacyContributionsB1B2(orphanPath); err == nil {
+		t.Fatalf("R2 P2-4 regression: rollback accepted orphan manifest not referenced by kv")
+	}
+
+	rep, err := sp.kb.migrateLegacyContributionsToB1B2()
+	if err != nil || rep.MigratedPoints != 2 {
+		t.Fatalf("migrate rep=%+v err=%v", rep, err)
+	}
+	// Simulate a post-migration topic merge updating p2 in place (same point_id).
+	if _, err := sp.kb.db.Exec(`UPDATE kb_topic_points SET text='Updated by merge', updated_at=? WHERE topic_id='top-r2' AND point_id='p2'`, now+60); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sp.kb.rollbackLegacyContributionsB1B2(rep.OpPath); err != nil {
+		t.Fatalf("rollback failed: %v", err)
+	}
+	remaining, err := loadKBTopicPoints(sp.kb.db, "top-r2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 1 || remaining[0].ID != "p2" || remaining[0].Text != "Updated by merge" {
+		t.Fatalf("R2 P2-3 regression: expected only updated p2 preserved, got %+v", remaining)
 	}
 }
