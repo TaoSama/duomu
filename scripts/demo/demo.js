@@ -2041,7 +2041,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             : { state: "off" }];
         }));
       const convs = inboxConvs.map(demoConv).sort((a, b) => b.last_at.localeCompare(a.last_at) || a.id.localeCompare(b.id));
-      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, doc_read_back: docReadBack(), channel_sync: channelSync,
+      const iconURLs = Object.fromEntries(extData.extensions
+        .map(({ manifest }) => [manifest.id, manifest.icon_url]).filter(([, icon]) => icon));
+      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, doc_read_back: docReadBack(),
+        icon_urls: iconURLs, channel_sync: channelSync,
         channels: { github: { label: "GitHub", on: ghExt.setting.enabled, can_read: true, read_back: !!ghExt.setting.config?.read_back, view: ghExt.setting.enabled ? ghView() : undefined } } });
     }
     if (p.startsWith("/api/inbox/channel/github/")) {

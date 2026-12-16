@@ -308,7 +308,7 @@ test("navigation projects the same legacy config for multiple devices and keeps 
   }
 });
 
-test("workbench separates domain overview from module settings and keeps all configured modules", async () => {
+test("workbench separates domain overview from module settings and keeps all configured modules", async (t) => {
   const listeners = new Map(), writes = new Map();
   const makeEl = (id = "") => ({
     id, html: "", textContent: "", hidden: false, open: false, disabled: false,
@@ -473,6 +473,20 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(nodes["#wb-main"].innerHTML, /首页模块摘要/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /<h2>收藏<\/h2>|data-wb-link="auto:inbox"/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /data-wb-edit/);
+
+  await t.test("module menu closes on its current history entry before opening settings", () => {
+    const modulesHash = "#/wb/_/modules";
+    const settingsHash = "#/wb/_/settings";
+    const selector = "#wb-acts [data-menu][aria-expanded='true']";
+    mctx.location.hash = modulesHash;
+    nodes[selector] = { click() {
+      assert.equal(mctx.location.hash, modulesHash);
+      delete nodes[selector];
+    } };
+    click("[data-wb-settings]", {});
+    assert.equal(nodes[selector], undefined);
+    assert.equal(mctx.location.hash, settingsHash);
+  });
 
   await wb.open("_/settings");
   const settings = nodes["#wb-main"].innerHTML;

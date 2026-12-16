@@ -373,6 +373,7 @@
         return;
       }
       if (e.target.closest("[data-wb-settings]")) {
+        $("#wb-acts [data-menu][aria-expanded='true']")?.click();
         location.hash = "#/wb/_/settings";
         return;
       }
