@@ -329,7 +329,6 @@
     "bm.emptyNoneSub": ["在对话里点消息下方的书签图标，或划选一段文字存为书签。", "Tap the bookmark icon under a message, or select text and bookmark it."],
     "bm.emptyNoMatchSub": ["试试切换筛选条件或清空关键词。", "Try another filter or clear the keywords."],
     "bm.badge": ["书签", "Bookmark"],
-    "bm.searchPlaceholder": ["搜索对话、书签或任务（is:bookmark 只看书签）", "Search chats, bookmarks or tasks (is:bookmark)"],
     "bm.tabsBack": ["向左滚动页签", "Scroll tabs left"],
     "bm.tabsForward": ["向右滚动页签", "Scroll tabs right"],
     "bm.entryBanner": ["当前仅看该消息下的 {n} 条书签", "Showing {n} bookmark(s) from this message"],

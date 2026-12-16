@@ -416,7 +416,7 @@ duomuApp.register(function* (shared) {
     </div>`;
 
     const entryBanner = bmFilter.entry
-      ? `<div class="bm-entry-banner"><span>${esc(L("entryBanner", { n: items.length }, `当前仅看该消息下的 ${items.length} 条书签`))}</span><button type="button" data-bm-clear-entry>${esc(L("viewAll", null, "查看全部"))}</button></div>`
+      ? `<div class="bm-entry-banner"><span>${esc(L("entryBanner", { n: items.length }, `当前仅看该消息下的 ${items.length} 条书签`))}</span><button type="button" class="btn small" data-bm-clear-entry>${esc(L("viewAll", null, "查看全部"))}</button></div>`
       : "";
 
     const rows = items.length

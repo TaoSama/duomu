@@ -57,18 +57,7 @@
   font-size: var(--fs-small);
   color: var(--t-secondary);
 }
-.bm-entry-banner button {
-  flex: none;
-  height: 24px;
-  padding: 0 8px;
-  border: var(--bw) solid var(--line-2);
-  border-radius: calc(6px * var(--round));
-  background: var(--bg);
-  color: var(--t-secondary);
-  font-size: var(--fs-tiny);
-  cursor: pointer;
-}
-.bm-entry-banner button:hover { color: var(--fg); border-color: var(--fg-4); }
+.bm-entry-banner .btn.small { flex: none; }
 
 .bm-list { padding: 4px 0 8px; }
 .bm-item { cursor: pointer; gap: 5px; }
@@ -507,14 +496,12 @@ mark.bm-jump-mark.is-fading {
   .chat-quote-bar button[data-bm-selection] .bm-sel-long { display: none; }
   .chat-quote-bar button[data-bm-selection] .bm-sel-short { display: inline; }
   :root[lang|="en"] .chat-quote-bar button[data-bm-selection] .bm-sel-short { display: none; }
-  :root[lang|="en"] .qbar.chat-quote-bar:has(button[data-bm-selection]) { padding-inline: 4px; gap: 2px; }
-  :root[lang|="en"] .qbar.chat-quote-bar:has(button[data-bm-selection]) button { padding-inline: 6px; gap: 4px; }
   :root[lang|="en"] .chat-quote-bar button[data-bm-selection] { min-width: 44px; padding-inline: 0; justify-content: center; }
   .inbox-search-actions .inbox-search.bm-search { height: 44px; }
   .inbox-search.bm-search .inbox-search-clr { width: 32px; height: 32px; }
   #bm-edit-sheet input, #bm-edit-sheet textarea { min-height: 44px; font-size: var(--fs-lead); }
   #bm-edit-sheet .bm-tag-picks .inbox-chip { height: 44px; }
-  .bm-entry-banner button { min-height: 44px; padding-inline: 10px; }
+  .bm-entry-banner .btn.small { min-height: 44px; }
   .bm-item { padding: 11px 8px; gap: 6px; }
   .bm-title-btn { font-size: var(--fs-body); }
   .bm-src-q { min-height: 36px; padding: 6px 8px; font-size: var(--fs-small); position: relative; }

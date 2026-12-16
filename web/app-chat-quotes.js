@@ -267,19 +267,7 @@ duomuApp.register(function* (shared) {
     const maxLeft = clip.right - bar.offsetWidth - gap;
     const above = r.top - bar.offsetHeight - gap;
     bar.style.left = Math.max(minLeft, Math.min(center - bar.offsetWidth / 2, maxLeft)) + "px";
-    let topPx = above >= visibleTop ? above : Math.min(r.bottom + gap, visibleBottom - bar.offsetHeight - gap);
-    bar.style.top = topPx + "px";
-    if (surface.kind === "super" && typeof document.querySelectorAll === "function" && typeof bar.getBoundingClientRect === "function") {
-      const br = bar.getBoundingClientRect();
-      const nodes = document.querySelectorAll("#super-thread .pt-seg, #super-thread .pt-badge");
-      const overlapsTopic = br.width && br.height && nodes && [...nodes].some((el) => {
-        const tr = el.getBoundingClientRect();
-        return tr.width && tr.height && br.left < tr.right && br.right > tr.left && br.top < tr.bottom + 2 && br.bottom > tr.top - 2;
-      });
-      if (overlapsTopic && r.bottom + br.height + 16 < visibleBottom) {
-        bar.style.top = Math.round(r.bottom + gap) + "px";
-      }
-    }
+    bar.style.top = (above >= visibleTop ? above : Math.min(r.bottom + gap, visibleBottom - bar.offsetHeight - gap)) + "px";
   }
 
   function read(reposition = true) {

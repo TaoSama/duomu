@@ -414,7 +414,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		if _, err := sse.sendChangedJSON("activity-logs", s.activityLogsVersion.Load(), &lastActivityLogs); err != nil {
 			return err
 		}
-		if _, err := sse.sendChangedJSON("bookmarks-version", s.bookmarksVersion.Load(), &lastBookmarks); err != nil {
+		if _, err := sse.sendChangedJSON("bookmarks-version", s.bookmarksVer(), &lastBookmarks); err != nil {
 			return err
 		}
 		return nil

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Bookmarks are the human's saved messages and text excerpts from the main
@@ -158,7 +160,9 @@ func scanBookmarkRow(scan func(dest ...any) error) (Bookmark, error) {
 	}
 	b.Pinned = pinned != 0
 	if tagsJSON != "" {
-		_ = json.Unmarshal([]byte(tagsJSON), &b.Tags)
+		if err := json.Unmarshal([]byte(tagsJSON), &b.Tags); err != nil {
+			log.Printf("bookmarks: invalid tags_json for %s: %v", b.ID, err)
+		}
 	}
 	if b.Tags == nil {
 		b.Tags = []string{}
@@ -166,11 +170,44 @@ func scanBookmarkRow(scan func(dest ...any) error) (Bookmark, error) {
 	return b, nil
 }
 
-func (sp *Super) listBookmarksLocked() ([]Bookmark, error) {
-	if sp.db == nil {
+type bookmarkSourceSnap struct {
+	db           *sql.DB
+	liveEntries  map[string]bool
+	liveTopics   map[string]bool
+	closedTopics map[string]bool
+}
+
+func (sp *Super) bookmarkSourceSnapshotLocked() bookmarkSourceSnap {
+	liveEntries := make(map[string]bool)
+	liveTopics := make(map[string]bool)
+	for _, e := range sp.st.Entries {
+		if e == nil || e.Removed || !isMainThread(e.Thread) {
+			continue
+		}
+		liveEntries[e.ID] = true
+		if e.Topic != "" {
+			liveTopics[e.Topic] = true
+		}
+	}
+	closedTopics := make(map[string]bool, len(sp.topicManualClosed))
+	for name := range sp.topicManualClosed {
+		if name != "" {
+			closedTopics[name] = true
+		}
+	}
+	return bookmarkSourceSnap{
+		db:           sp.db,
+		liveEntries:  liveEntries,
+		liveTopics:   liveTopics,
+		closedTopics: closedTopics,
+	}
+}
+
+func listBookmarksWithSnap(snap bookmarkSourceSnap) ([]Bookmark, error) {
+	if snap.db == nil {
 		return []Bookmark{}, nil
 	}
-	rows, err := sp.db.Query(`SELECT id, title, content, excerpt_anchor, note, tags_json,
+	rows, err := snap.db.Query(`SELECT id, title, content, excerpt_anchor, note, tags_json,
 		source_entry_id, source_topic, source_role, source_at,
 		source_query, source_query_entry_id, source_query_who,
 		selection_mode, pinned, created_at, updated_at
@@ -192,7 +229,9 @@ func (sp *Super) listBookmarksLocked() ([]Bookmark, error) {
 		return nil, err
 	}
 	rows.Close()
-	sp.enrichBookmarkStatusesLocked(items)
+	if err := enrichBookmarkStatuses(items, snap); err != nil {
+		return nil, err
+	}
 	return items, nil
 }
 
@@ -210,7 +249,9 @@ func (sp *Super) getBookmarkLocked(id string) (*Bookmark, error) {
 		return nil, err
 	}
 	items := []Bookmark{b}
-	sp.enrichBookmarkStatusesLocked(items)
+	if err := enrichBookmarkStatuses(items, sp.bookmarkSourceSnapshotLocked()); err != nil {
+		return nil, err
+	}
 	return &items[0], nil
 }
 
@@ -246,28 +287,22 @@ func (sp *Super) findDuplicateBookmarkLocked(entryID, mode, content string) (*Bo
 		return nil, err
 	}
 	items := []Bookmark{*found}
-	sp.enrichBookmarkStatusesLocked(items)
+	if err := enrichBookmarkStatuses(items, sp.bookmarkSourceSnapshotLocked()); err != nil {
+		return nil, err
+	}
 	return &items[0], nil
 }
 
-// enrichBookmarkStatusesLocked resolves whether each bookmark's original entry
-// (and source query entry) still exists in chat:main, or whether its topic can
-// still be opened in the archive reader.
-func (sp *Super) enrichBookmarkStatusesLocked(items []Bookmark) {
+// enrichBookmarkStatuses resolves whether each bookmark's original entry
+// (and source query entry) still exists in chat:main, or whether its topic
+// is closed/archived or can still be opened in the archive reader.
+func enrichBookmarkStatuses(items []Bookmark, snap bookmarkSourceSnap) error {
 	if len(items) == 0 {
-		return
+		return nil
 	}
-	liveEntries := make(map[string]bool)
-	liveTopics := make(map[string]bool)
-	for _, e := range sp.st.Entries {
-		if e == nil || e.Removed || !isMainThread(e.Thread) {
-			continue
-		}
-		liveEntries[e.ID] = true
-		if e.Topic != "" {
-			liveTopics[e.Topic] = true
-		}
-	}
+	liveEntries := snap.liveEntries
+	liveTopics := snap.liveTopics
+	closedTopics := snap.closedTopics
 	needEntryIDs := make([]string, 0)
 	seenEntryID := make(map[string]struct{})
 	addEntry := func(id string) {
@@ -284,7 +319,7 @@ func (sp *Super) enrichBookmarkStatusesLocked(items []Bookmark) {
 		addEntry(items[i].SourceEntryID)
 		addEntry(items[i].SourceQueryEntryID)
 	}
-	if sp.db != nil && len(needEntryIDs) > 0 {
+	if snap.db != nil && len(needEntryIDs) > 0 {
 		// Batch query in chunks to stay well below SQLite variable limits.
 		const chunk = 200
 		for start := 0; start < len(needEntryIDs); start += chunk {
@@ -297,16 +332,23 @@ func (sp *Super) enrichBookmarkStatusesLocked(items []Bookmark) {
 			for _, id := range part {
 				args = append(args, id)
 			}
-			rows, err := sp.db.Query(`SELECT id FROM entries WHERE thread = ? AND id IN (`+placeholders+`) AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, args...)
-			if err == nil {
-				for rows.Next() {
-					var id string
-					if rows.Scan(&id) == nil {
-						liveEntries[id] = true
-					}
-				}
-				rows.Close()
+			rows, err := snap.db.Query(`SELECT id FROM entries WHERE thread = ? AND id IN (`+placeholders+`) AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, args...)
+			if err != nil {
+				return err
 			}
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					rows.Close()
+					return err
+				}
+				liveEntries[id] = true
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
 		}
 	}
 	needTopics := make([]string, 0)
@@ -325,7 +367,7 @@ func (sp *Super) enrichBookmarkStatusesLocked(items []Bookmark) {
 		seenTopic[t] = struct{}{}
 		needTopics = append(needTopics, t)
 	}
-	if sp.db != nil && len(needTopics) > 0 {
+	if snap.db != nil && len(needTopics) > 0 {
 		const chunk = 200
 		for start := 0; start < len(needTopics); start += chunk {
 			end := min(start+chunk, len(needTopics))
@@ -337,24 +379,38 @@ func (sp *Super) enrichBookmarkStatusesLocked(items []Bookmark) {
 			for _, name := range part {
 				args = append(args, name)
 			}
-			rows, err := sp.db.Query(`SELECT DISTINCT data->>'topic' FROM entries WHERE thread = ? AND data->>'topic' IN (`+placeholders+`) AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, args...)
-			if err == nil {
-				for rows.Next() {
-					var name string
-					if rows.Scan(&name) == nil && name != "" {
-						liveTopics[name] = true
-					}
-				}
-				rows.Close()
+			rows, err := snap.db.Query(`SELECT DISTINCT data->>'topic' FROM entries WHERE thread = ? AND data->>'topic' IN (`+placeholders+`) AND COALESCE(json_extract(data, '$.removed'), 0) = 0`, args...)
+			if err != nil {
+				return err
 			}
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					rows.Close()
+					return err
+				}
+				if name != "" {
+					liveTopics[name] = true
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
 		}
 	}
 	for i := range items {
 		b := &items[i]
+		entryLive := b.SourceEntryID != "" && liveEntries[b.SourceEntryID]
+		topicLive := b.SourceTopic != "" && liveTopics[b.SourceTopic]
+		topicClosed := b.SourceTopic != "" && closedTopics[b.SourceTopic]
 		switch {
-		case b.SourceEntryID != "" && liveEntries[b.SourceEntryID]:
+		case topicClosed && (entryLive || topicLive):
+			b.SourceStatus = "archived"
+		case entryLive:
 			b.SourceStatus = "ok"
-		case b.SourceTopic != "" && liveTopics[b.SourceTopic]:
+		case topicLive:
 			b.SourceStatus = "archived"
 		default:
 			b.SourceStatus = "missing"
@@ -367,28 +423,56 @@ func (sp *Super) enrichBookmarkStatusesLocked(items []Bookmark) {
 			}
 		}
 	}
+	return nil
 }
 
 // authorizeBookmarks enforces that bookmarks remain private to the human's
 // Web/PWA clients. Requests from agent panes (Router, workers, external
-// sessions) or non-browser paired nodes are rejected with 403 Forbidden.
+// sessions), CLI Bearer tokens, or non-browser paired nodes are rejected
+// with 403 Forbidden.
 func (s *Server) authorizeBookmarks(w http.ResponseWriter, r *http.Request) bool {
 	if strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader)) != "" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "书签默认不对 Agent 开放"})
 		return false
 	}
 	master, device := s.identity(r)
-	if master || (device != nil && device.Kind == "browser") {
+	if device != nil && device.Kind == "browser" {
 		return true
+	}
+	if master {
+		if _, _, ok := requestTokenCookie(r); ok && cookieAllowed(r) {
+			return true
+		}
 	}
 	writeJSON(w, http.StatusForbidden, map[string]string{"error": "书签默认不对 Agent 开放"})
 	return false
 }
 
-func (s *Server) notifyBookmarksChanged() {
+// bookmarksVer returns the current monotonically increasing bookmarks version,
+// lazily seeded from the current wall-clock epoch so a hub restart always
+// produces a fresh version even if the prior counter was small.
+func (s *Server) bookmarksVer() uint64 {
+	if v := s.bookmarksVersion.Load(); v != 0 {
+		return v
+	}
+	seed := uint64(time.Now().UnixNano())
+	if seed == 0 {
+		seed = 1
+	}
+	if s.bookmarksVersion.CompareAndSwap(0, seed) {
+		return seed
+	}
+	return s.bookmarksVersion.Load()
+}
+
+// notifyBookmarksChangedLocked requires sp.mu to be held. It advances the
+// bookmarks version and wakes SSE subscribers without marking Super state
+// dirty or broadcasting an unrelated full super snapshot.
+func (s *Server) notifyBookmarksChangedLocked(sp *Super) {
+	s.bookmarksVer()
 	s.bookmarksVersion.Add(1)
-	if s.sup != nil {
-		s.sup.changed()
+	if sp != nil {
+		sp.notifySubscribersLocked()
 	}
 }
 
@@ -398,8 +482,9 @@ func (s *Server) superBookmarksList(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
-	items, err := sp.listBookmarksLocked()
+	snap := sp.bookmarkSourceSnapshotLocked()
 	sp.mu.Unlock()
+	items, err := listBookmarksWithSnap(snap)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -525,11 +610,15 @@ func (s *Server) superBookmarkCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items := []Bookmark{b}
-	sp.enrichBookmarkStatusesLocked(items)
+	if err := enrichBookmarkStatuses(items, sp.bookmarkSourceSnapshotLocked()); err != nil {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	b = items[0]
+	s.notifyBookmarksChangedLocked(sp)
 	sp.mu.Unlock()
 
-	s.notifyBookmarksChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"item": b, "duplicate": false})
 }
 
@@ -597,11 +686,15 @@ func (s *Server) superBookmarkUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	items := []Bookmark{*cur}
-	sp.enrichBookmarkStatusesLocked(items)
+	if err := enrichBookmarkStatuses(items, sp.bookmarkSourceSnapshotLocked()); err != nil {
+		sp.mu.Unlock()
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
 	updated := items[0]
+	s.notifyBookmarksChangedLocked(sp)
 	sp.mu.Unlock()
 
-	s.notifyBookmarksChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"item": updated})
 }
 
@@ -624,13 +717,19 @@ func (s *Server) superBookmarkDelete(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		affected, _ = res.RowsAffected()
+		affected, err = res.RowsAffected()
+		if err != nil {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 	}
-	sp.mu.Unlock()
 	if affected == 0 {
+		sp.mu.Unlock()
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "bookmark not found"})
 		return
 	}
-	s.notifyBookmarksChanged()
+	s.notifyBookmarksChangedLocked(sp)
+	sp.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
