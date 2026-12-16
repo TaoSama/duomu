@@ -467,10 +467,14 @@ func (e *kbEngine) mergeObjects(primaryID, mergedID, kind string) (string, error
 	linkRows.Close()
 	for i := range manifest.Links {
 		k := &manifest.Links[i]
+		// A self-link (merged, merged) moves to (primary, merged) only after
+		// any incoming (primary, merged) has already moved to (primary, primary),
+		// so it never collides with an immobile primary-owned row.
+		if k.FromID == mergedID && k.ToID == mergedID {
+			continue
+		}
 		newFrom, newTo := k.FromID, k.ToID
 		switch {
-		case k.FromID == mergedID && k.ToID == mergedID:
-			newFrom, newTo = primaryID, mergedID
 		case k.FromID == mergedID:
 			newFrom = primaryID
 		case k.ToID == mergedID:
