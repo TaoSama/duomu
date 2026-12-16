@@ -58,6 +58,7 @@ func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	sp.resGuard.mu.Unlock()
 	items = append(items, sp.nodeAlertViews(now)...)
 	items = append(items, sp.cacheAlertViews(now)...)
+	items = append(items, sp.smallModelAlertViews(now)...)
 	sortResourceAlerts(items)
 	machines := map[string]struct{}{}
 	for _, item := range items {
@@ -127,7 +128,7 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 	if body.Kind == "" {
 		body.Kind = "resource_critical"
 	}
-	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" {
+	if body.Kind != "resource_critical" && body.Kind != "node_offline" && body.Kind != "cache_low" && body.Kind != smallModelAlertKind {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported alert kind"})
 		return
 	}
@@ -147,6 +148,11 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 		}
 	} else if body.Kind == "cache_low" {
 		if !s.sup.muteCacheAlerts(machineID, now) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
+			return
+		}
+	} else if body.Kind == smallModelAlertKind {
+		if !s.sup.muteSmallModelAlerts(now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}

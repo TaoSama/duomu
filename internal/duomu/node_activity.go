@@ -263,6 +263,9 @@ func (sp *Super) alertTagStillLive(tag string, now time.Time) bool {
 		g.mu.Unlock()
 		return live
 	default:
+		if live, matched := sp.smallModelAlertTagLive(tag, now); matched {
+			return live
+		}
 		return true
 	}
 }

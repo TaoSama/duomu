@@ -1,0 +1,841 @@
+package duomu
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// Default small-model failure alert thresholds.
+	smallModelAlertConsecutiveFailures = 3
+	smallModelAlertWindow              = 10 * time.Minute
+	smallModelAlertWindowMinCalls      = 5
+	smallModelAlertWindowFailureRate   = 0.50
+	smallModelAlertCooldown            = time.Hour
+	smallModelAlertRecoverySuccesses   = 3
+
+	smallModelAlertKind      = "small_model_fail"
+	smallModelAlertLogFail   = "small_model_fail"
+	smallModelAlertLogOK     = "small_model_ok"
+	smallModelAlertTagPrefix = "small-model:"
+	smallModelOKTagPrefix    = "small-model-ok:"
+
+	smallModelAlertMaxSamples   = 4096
+	smallModelAlertNoticeErrMax = 56
+	smallModelAlertRawErrMax    = 240
+	smallModelAlertUsageMax     = 54
+)
+
+var (
+	smallModelInlineSecretRe = regexp.MustCompile(`(?i)\b(api[_-]?key|x-api-key|authorization|access[_-]?token|secret|password)\s*[:=]\s*["']?([^\s"',;}{]+)["']?`)
+	smallModelURLCredRe      = regexp.MustCompile(`(https?://)([^/\s:@]+):([^/\s@]+)@`)
+)
+
+type smallModelAlertKey struct {
+	providerID string
+	model      string
+}
+
+type smallModelCallSample struct {
+	at     time.Time
+	failed bool
+}
+
+type smallModelOutcome struct {
+	providerID   string
+	providerName string
+	model        string
+	caller       string
+	apiKey       string
+	proxyURL     string
+	err          error
+}
+
+type smallModelAlertState struct {
+	key          smallModelAlertKey
+	providerName string
+
+	samples              []smallModelCallSample
+	consecutiveFailures  int
+	consecutiveSuccesses int
+
+	incidentFirstFailAt time.Time
+	incidentFailCount   int
+	lastFailureAt       time.Time
+	lastError           string
+
+	alerting         bool
+	lastAlertAt      time.Time
+	mutedUntil       time.Time
+	lastAlertSummary string
+	lastAlertReason  string
+}
+
+type smallModelAlertTracker struct {
+	mu     sync.Mutex
+	states map[smallModelAlertKey]*smallModelAlertState
+}
+
+func smallModelAlertTag(key smallModelAlertKey) string {
+	return smallModelAlertTagPrefix + key.providerID + ":" + key.model
+}
+
+func smallModelRecoveredTag(key smallModelAlertKey) string {
+	return smallModelOKTagPrefix + key.providerID + ":" + key.model
+}
+
+func parseSmallModelAlertTag(tag string) (smallModelAlertKey, bool) {
+	rest, ok := strings.CutPrefix(tag, smallModelAlertTagPrefix)
+	if !ok {
+		return smallModelAlertKey{}, false
+	}
+	sep := strings.IndexByte(rest, ':')
+	if sep <= 0 || sep+1 >= len(rest) {
+		return smallModelAlertKey{}, false
+	}
+	return smallModelAlertKey{providerID: rest[:sep], model: rest[sep+1:]}, true
+}
+
+func parseSmallModelRecoveredTag(tag string) (smallModelAlertKey, bool) {
+	rest, ok := strings.CutPrefix(tag, smallModelOKTagPrefix)
+	if !ok {
+		return smallModelAlertKey{}, false
+	}
+	sep := strings.IndexByte(rest, ':')
+	if sep <= 0 || sep+1 >= len(rest) {
+		return smallModelAlertKey{}, false
+	}
+	return smallModelAlertKey{providerID: rest[:sep], model: rest[sep+1:]}, true
+}
+
+// isSmallModelCapabilityError reports whether err indicates an unsupported model
+// capability (e.g. text-only model rejecting images, unsupported tools or
+// response_format). Such errors reflect feature/model capability mismatch rather
+// than provider outage and are excluded from failure alerting.
+func isSmallModelCapabilityError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if smallModelShouldCacheTextOnly(err) {
+		return true
+	}
+	var callErr *smallModelCallError
+	if errors.As(err, &callErr) {
+		switch callErr.failure {
+		case smallModelCallTimeout, smallModelCallInvalidJSON, smallModelCallInvalidReply,
+			smallModelCallModelNotFound, smallModelCallMachineOffline, smallModelCallNetwork:
+			return false
+		}
+		if callErr.httpStatus != 0 &&
+			callErr.httpStatus != http.StatusBadRequest &&
+			callErr.httpStatus != http.StatusUnsupportedMediaType &&
+			callErr.httpStatus != http.StatusUnprocessableEntity {
+			return false
+		}
+	}
+	low := strings.ToLower(err.Error())
+
+	for _, phrase := range []string{
+		"does not support image",
+		"doesn't support image",
+		"not support image",
+		"images are not supported",
+		"image input is not supported",
+		"image inputs are not supported",
+		"unsupported image",
+		"not a vision model",
+		"does not support vision",
+		"doesn't support vision",
+		"vision is not supported",
+		"vision not supported",
+		"does not support multimodal",
+		"multimodal is not supported",
+		"does not support audio",
+		"audio input is not supported",
+		"does not support video",
+		"video input is not supported",
+		"does not support file",
+		"does not support pdf",
+		"does not support tool",
+		"tools are not supported",
+		"does not support function",
+		"function calling is not supported",
+		"does not support system",
+		"system role is not supported",
+		"unsupported media type",
+		"unsupported content type",
+		"unsupported mime",
+		"unsupported file type",
+		"capability not supported",
+		"not supported by this model",
+		"not supported for this model",
+		"text-only model",
+		"only supports text",
+		"only support text",
+		"不支持图片",
+		"不支持图像",
+		"不支持视觉",
+		"不支持多模态",
+		"不支持输入图片",
+		"不支持音频",
+		"不支持视频",
+		"不支持文件",
+		"不支持工具",
+		"不支持函数调用",
+		"不支持结构化输出",
+		"仅支持文本",
+		"只支持文本",
+	} {
+		if strings.Contains(low, phrase) {
+			return true
+		}
+	}
+
+	hasUnsupported := strings.Contains(low, "not support") ||
+		strings.Contains(low, "unsupported") ||
+		strings.Contains(low, "does not support") ||
+		strings.Contains(low, "doesn't support") ||
+		strings.Contains(low, "不支持") ||
+		strings.Contains(low, "仅支持")
+	if !hasUnsupported {
+		return false
+	}
+	for _, capTerm := range []string{
+		"image_url", "input_image", "image_input", "image content", "image",
+		"vision", "multimodal", "multi-modal",
+		"audio", "video",
+		"response_format", "json_schema", "structured output", "reasoning_effort",
+		"tool_choice", "function_call",
+	} {
+		if strings.Contains(low, capTerm) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSmallModelIgnoredError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return isSmallModelCapabilityError(err)
+}
+
+func sanitizeSmallModelError(err error, apiKey, proxyURL string, maxBytes int) string {
+	if err == nil {
+		return ""
+	}
+	s := scrubSmallModelSecrets(err.Error(), apiKey, proxyURL)
+	s = smallModelURLCredRe.ReplaceAllString(s, "$1[REDACTED]@")
+	s = secretBearerRe.ReplaceAllString(s, "$1 [REDACTED]")
+	s = secretPrefixRe.ReplaceAllString(s, "[REDACTED]")
+	s = smallModelInlineSecretRe.ReplaceAllString(s, "$1=[REDACTED]")
+	s = oneLine(s)
+	if maxBytes > 0 {
+		s = clip(s, maxBytes)
+	}
+	return s
+}
+
+func pruneSmallModelSamples(samples []smallModelCallSample, cutoff time.Time) []smallModelCallSample {
+	keep := 0
+	for keep < len(samples) && samples[keep].at.Before(cutoff) {
+		keep++
+	}
+	if keep == 0 {
+		if len(samples) > smallModelAlertMaxSamples {
+			trimmed := make([]smallModelCallSample, smallModelAlertMaxSamples)
+			copy(trimmed, samples[len(samples)-smallModelAlertMaxSamples:])
+			return trimmed
+		}
+		return samples
+	}
+	rem := len(samples) - keep
+	if rem == 0 {
+		return nil
+	}
+	if rem > smallModelAlertMaxSamples {
+		keep = len(samples) - smallModelAlertMaxSamples
+		rem = smallModelAlertMaxSamples
+	}
+	out := make([]smallModelCallSample, rem)
+	copy(out, samples[keep:])
+	return out
+}
+
+func countSmallModelWindow(samples []smallModelCallSample) (total, fails int, firstFail time.Time) {
+	total = len(samples)
+	for _, s := range samples {
+		if s.failed {
+			fails++
+			if firstFail.IsZero() {
+				firstFail = s.at
+			}
+		}
+	}
+	return total, fails, firstFail
+}
+
+type smallModelAlertTransition struct {
+	kind                string // "fail" | "recover"
+	key                 smallModelAlertKey
+	providerName        string
+	caller              string
+	byStreak            bool
+	consecutiveFailures int
+	incidentFailCount   int
+	windowTotal         int
+	windowFails         int
+	firstFailAt         time.Time
+	lastFailAt          time.Time
+	lastError           string
+	muted               bool
+}
+
+func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
+	if sp == nil {
+		return
+	}
+	key := smallModelAlertKey{
+		providerID: strings.TrimSpace(out.providerID),
+		model:      strings.TrimSpace(out.model),
+	}
+	if key.providerID == "" || key.model == "" {
+		return
+	}
+	if out.err != nil && isSmallModelIgnoredError(out.err) {
+		return
+	}
+
+	now := sp.now()
+	tr := sp.smallModelAlerts.record(key, out, now)
+	if tr == nil {
+		return
+	}
+	switch tr.kind {
+	case "fail":
+		sp.emitSmallModelFailureAlert(*tr, now)
+	case "recover":
+		sp.emitSmallModelRecoveryAlert(*tr, now)
+	}
+}
+
+func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOutcome, now time.Time) *smallModelAlertTransition {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.states == nil {
+		t.states = map[smallModelAlertKey]*smallModelAlertState{}
+	}
+	st := t.states[key]
+	if st == nil {
+		st = &smallModelAlertState{key: key}
+		t.states[key] = st
+	}
+	if name := strings.TrimSpace(out.providerName); name != "" {
+		st.providerName = name
+	}
+
+	cutoff := now.Add(-smallModelAlertWindow)
+	st.samples = pruneSmallModelSamples(st.samples, cutoff)
+	if !st.alerting && st.consecutiveFailures == 0 {
+		if _, prevWinFails, _ := countSmallModelWindow(st.samples); prevWinFails == 0 {
+			st.incidentFirstFailAt = time.Time{}
+			st.incidentFailCount = 0
+			st.lastFailureAt = time.Time{}
+			st.lastError = ""
+		}
+	}
+
+	if out.err != nil {
+		st.samples = append(st.samples, smallModelCallSample{at: now, failed: true})
+		st.consecutiveFailures++
+		st.consecutiveSuccesses = 0
+		if st.incidentFirstFailAt.IsZero() {
+			st.incidentFirstFailAt = now
+		}
+		st.incidentFailCount++
+		st.lastFailureAt = now
+		st.lastError = sanitizeSmallModelError(out.err, out.apiKey, out.proxyURL, smallModelAlertRawErrMax)
+
+		winTotal, winFails, winFirstFail := countSmallModelWindow(st.samples)
+		byStreak := st.consecutiveFailures >= smallModelAlertConsecutiveFailures
+		byWindow := winTotal >= smallModelAlertWindowMinCalls &&
+			float64(winFails)/float64(winTotal) >= smallModelAlertWindowFailureRate
+		if !byStreak && !byWindow {
+			return nil
+		}
+		if !st.lastAlertAt.IsZero() && now.Sub(st.lastAlertAt) < smallModelAlertCooldown {
+			return nil
+		}
+		st.alerting = true
+		st.lastAlertAt = now
+		firstAt := st.incidentFirstFailAt
+		if !byStreak && !winFirstFail.IsZero() {
+			firstAt = winFirstFail
+		}
+		return &smallModelAlertTransition{
+			kind:                "fail",
+			key:                 key,
+			providerName:        orStr(st.providerName, key.providerID),
+			caller:              strings.TrimSpace(out.caller),
+			byStreak:            byStreak,
+			consecutiveFailures: st.consecutiveFailures,
+			incidentFailCount:   st.incidentFailCount,
+			windowTotal:         winTotal,
+			windowFails:         winFails,
+			firstFailAt:         firstAt,
+			lastFailAt:          now,
+			lastError:           st.lastError,
+			muted:               now.Before(st.mutedUntil),
+		}
+	}
+
+	// Successful invocation.
+	st.samples = append(st.samples, smallModelCallSample{at: now, failed: false})
+	st.consecutiveFailures = 0
+	st.consecutiveSuccesses++
+	if !st.alerting {
+		if _, winFails, _ := countSmallModelWindow(st.samples); winFails == 0 {
+			st.incidentFirstFailAt = time.Time{}
+			st.incidentFailCount = 0
+			st.lastFailureAt = time.Time{}
+			st.lastError = ""
+		}
+		return nil
+	}
+	if st.consecutiveSuccesses < smallModelAlertRecoverySuccesses {
+		return nil
+	}
+
+	tr := &smallModelAlertTransition{
+		kind:              "recover",
+		key:               key,
+		providerName:      orStr(st.providerName, key.providerID),
+		caller:            strings.TrimSpace(out.caller),
+		incidentFailCount: st.incidentFailCount,
+		firstFailAt:       st.incidentFirstFailAt,
+		lastFailAt:        st.lastFailureAt,
+		muted:             now.Before(st.mutedUntil),
+	}
+	st.alerting = false
+	st.mutedUntil = time.Time{}
+	st.incidentFirstFailAt = time.Time{}
+	st.incidentFailCount = 0
+	st.lastFailureAt = time.Time{}
+	st.lastError = ""
+	st.lastAlertSummary = ""
+	st.lastAlertReason = ""
+	return tr
+}
+
+type smallModelUsageInfo struct {
+	labels   []string
+	hasRules bool
+	hasLark  bool
+	hasKB    bool
+}
+
+func (u smallModelUsageInfo) text(maxBytes int) string {
+	if len(u.labels) == 0 {
+		return "小模型调用"
+	}
+	full := strings.Join(u.labels, "、")
+	if maxBytes <= 0 || len(full) <= maxBytes {
+		return full
+	}
+	var kept []string
+	for i, lbl := range u.labels {
+		candidate := strings.Join(append(kept, lbl), "、")
+		if len(u.labels)-i-1 > 0 {
+			candidate = fmt.Sprintf("%s等 %d 项", candidate, len(u.labels))
+		}
+		if i > 0 && len(candidate) > maxBytes {
+			break
+		}
+		kept = append(kept, lbl)
+		if len(kept) >= 3 {
+			break
+		}
+	}
+	if len(kept) < len(u.labels) {
+		return clip(fmt.Sprintf("%s等 %d 项", strings.Join(kept, "、"), len(u.labels)), maxBytes)
+	}
+	return clip(strings.Join(kept, "、"), maxBytes)
+}
+
+func (u smallModelUsageInfo) shortAdvice() string {
+	switch {
+	case u.hasRules && u.hasKB:
+		return "到「接入 → 小模型」、回复规则或知识库设置换模型"
+	case u.hasLark:
+		return "到「接入 → 小模型」或飞书回复规则换模型"
+	case u.hasRules:
+		return "到「接入 → 小模型」或对应回复规则换模型"
+	case u.hasKB:
+		return "到「接入 → 小模型」或知识库设置换模型"
+	default:
+		return "到「接入 → 小模型」检查或换模型"
+	}
+}
+
+func (u smallModelUsageInfo) advice() string {
+	switch {
+	case u.hasRules && u.hasKB:
+		return "到「自动化 → 接入 → 小模型」、对应消息回复规则或「自动化 → 知识库 → 设置」切换模型"
+	case u.hasLark:
+		return "到「自动化 → 接入 → 小模型」或「接入 → 飞书 → 消息回复规则」切换模型"
+	case u.hasRules:
+		return "到「自动化 → 接入 → 小模型」或对应消息回复规则切换模型"
+	case u.hasKB:
+		return "到「自动化 → 接入 → 小模型」或「自动化 → 知识库 → 设置」切换模型"
+	default:
+		return "到「自动化 → 接入 → 小模型」检查配置或切换模型"
+	}
+}
+
+func watchRuleUsageLabel(rule ExtWatchRule) string {
+	name := strings.TrimSpace(rule.Name)
+	if name == "" {
+		name = rule.ID
+	}
+	prefix := "消息规则"
+	switch rule.Filter.Channel {
+	case larkxID, larkBotID:
+		prefix = "飞书规则"
+	case wechatBuiltin:
+		prefix = "微信规则"
+	}
+	if name == "" {
+		return prefix
+	}
+	return fmt.Sprintf("%s「%s」", prefix, clip(oneLine(name), 36))
+}
+
+func smallModelResolvedRuleModel(cfg WatchSemanticConfig, prov *SmallModelProvider) string {
+	model := strings.TrimSpace(cfg.Model)
+	if model != "" || prov == nil {
+		return model
+	}
+	if prov.DefaultModel != "" && (len(prov.Models) == 0 || slices.Contains(prov.Models, prov.DefaultModel)) {
+		return prov.DefaultModel
+	}
+	if len(prov.Models) > 0 {
+		return prov.Models[0]
+	}
+	return ""
+}
+
+func (sp *Super) smallModelUsageInfo(providerID, model, fallbackCaller string) smallModelUsageInfo {
+	var info smallModelUsageInfo
+	var prov *SmallModelProvider
+	if sp.s != nil && sp.s.ext != nil && sp.s.ext.smallModel != nil {
+		if p, _, ok := sp.s.ext.smallModel.providerWithSecret(providerID); ok {
+			prov = &p
+		}
+	}
+
+	var rules []ExtWatchRule
+	sp.mu.Lock()
+	for _, w := range sp.watches {
+		if w != nil && w.Enabled && w.Action == watchActionSemantic {
+			rules = append(rules, *w)
+		}
+	}
+	kb := sp.kb
+	sp.mu.Unlock()
+
+	var ruleLabels []string
+	for _, w := range rules {
+		cfg := parseWatchSemanticConfig(w.Semantic)
+		if cfg.isDirectFilter() || cfg.ProviderID != providerID {
+			continue
+		}
+		if smallModelResolvedRuleModel(cfg, prov) != model {
+			continue
+		}
+		info.hasRules = true
+		if w.Filter.Channel == larkxID || w.Filter.Channel == larkBotID {
+			info.hasLark = true
+		}
+		ruleLabels = append(ruleLabels, watchRuleUsageLabel(w))
+	}
+	sort.Strings(ruleLabels)
+	for _, lbl := range ruleLabels {
+		if !slices.Contains(info.labels, lbl) {
+			info.labels = append(info.labels, lbl)
+		}
+	}
+
+	if kb != nil {
+		kbCfg := kb.currentSettings()
+		if kbCfg.Enabled && kbCfg.ProviderID == providerID && strings.TrimSpace(kbCfg.Model) == model {
+			info.hasKB = true
+			info.labels = append(info.labels, "知识库整理")
+		}
+	}
+
+	if len(info.labels) == 0 && fallbackCaller != "" {
+		info.labels = append(info.labels, fallbackCaller)
+		if strings.HasPrefix(fallbackCaller, "飞书规则") {
+			info.hasRules = true
+			info.hasLark = true
+		} else if strings.HasPrefix(fallbackCaller, "微信规则") || strings.HasPrefix(fallbackCaller, "消息规则") {
+			info.hasRules = true
+		} else if fallbackCaller == "知识库整理" {
+			info.hasKB = true
+		}
+	}
+	return info
+}
+
+func formatSmallModelTimeRange(start, end time.Time) string {
+	if start.IsZero() && end.IsZero() {
+		return ""
+	}
+	if start.IsZero() {
+		return end.Format("15:04")
+	}
+	if end.IsZero() || !end.After(start) {
+		return start.Format("15:04")
+	}
+	s := start
+	e := end.In(s.Location())
+	if s.Year() == e.Year() && s.Month() == e.Month() && s.Day() == e.Day() {
+		sHM, eHM := s.Format("15:04"), e.Format("15:04")
+		if sHM == eHM {
+			return sHM
+		}
+		return sHM + "–" + eHM
+	}
+	return s.Format("01-02 15:04") + "–" + e.Format("01-02 15:04")
+}
+
+func formatSmallModelFailureStats(tr smallModelAlertTransition) string {
+	span := formatSmallModelTimeRange(tr.firstFailAt, tr.lastFailAt)
+	if tr.byStreak {
+		if tr.incidentFailCount > tr.consecutiveFailures {
+			return fmt.Sprintf("连续失败 %d 次（累计 %d 次，%s）", tr.consecutiveFailures, tr.incidentFailCount, span)
+		}
+		return fmt.Sprintf("连续失败 %d 次（%s）", tr.consecutiveFailures, span)
+	}
+	pct := 0
+	if tr.windowTotal > 0 {
+		pct = int(math.Round(float64(tr.windowFails) * 100 / float64(tr.windowTotal)))
+	}
+	return fmt.Sprintf("近 10 分钟失败 %d/%d 次（%d%%，%s）", tr.windowFails, tr.windowTotal, pct, span)
+}
+
+func (sp *Super) emitSmallModelFailureAlert(tr smallModelAlertTransition, now time.Time) {
+	usage := sp.smallModelUsageInfo(tr.key.providerID, tr.key.model, tr.caller)
+	stats := formatSmallModelFailureStats(tr)
+	advice := usage.advice()
+	target := tr.providerName + " / " + tr.key.model
+	summary := "小模型调用失败：" + target
+	shortUsage := usage.text(smallModelAlertUsageMax)
+	fullUsage := usage.text(0)
+	shortErr := clip(tr.lastError, smallModelAlertNoticeErrMax)
+	if shortErr == "" {
+		shortErr = "未知错误"
+	}
+	fullErr := tr.lastError
+	if fullErr == "" {
+		fullErr = "未知错误"
+	}
+
+	barReason := fmt.Sprintf("%s；使用方：%s；最近报错：%s；建议：%s", stats, shortUsage, shortErr, advice)
+	noticeText := fmt.Sprintf("小模型失败：%s\n影响：%s\n失败：%s\n报错：%s\n建议：%s",
+		target, shortUsage, stats, shortErr, usage.shortAdvice())
+	fullText := fmt.Sprintf("%s\n提供方：%s\n模型：%s\n正在使用：%s\n失败情况：%s\n最近报错：%s\n处理建议：%s",
+		summary, tr.providerName, tr.key.model, fullUsage, stats, fullErr, advice)
+
+	sp.smallModelAlerts.mu.Lock()
+	if st := sp.smallModelAlerts.states[tr.key]; st != nil && st.alerting {
+		st.lastAlertSummary = summary
+		st.lastAlertReason = barReason
+	}
+	sp.smallModelAlerts.mu.Unlock()
+
+	if sp.db != nil {
+		if err := sp.recordActivityLog(ActivityLogInput{
+			At:       now,
+			Category: "alert",
+			Kind:     smallModelAlertLogFail,
+			Severity: "danger",
+			Machine:  "hub",
+			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
+			Surfaced: "已升级提示主会话状态条并推送",
+			DedupKey: smallModelAlertTag(tr.key),
+			RefID:    fmt.Sprintf("small-model-fail:%s:%s:%d", tr.key.providerID, tr.key.model, now.UnixNano()),
+			Detail: map[string]string{
+				"source": "小模型调用监测",
+				"action": advice,
+				"basis":  fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
+				"raw":    fullText,
+			},
+		}); err != nil {
+			log.Printf("record small-model failure alert: %v", err)
+		}
+	}
+
+	sp.resourceAlertBecameVisible(noticeText, smallModelAlertTag(tr.key), tr.muted)
+}
+
+func (sp *Super) emitSmallModelRecoveryAlert(tr smallModelAlertTransition, now time.Time) {
+	usage := sp.smallModelUsageInfo(tr.key.providerID, tr.key.model, tr.caller)
+	target := tr.providerName + " / " + tr.key.model
+	summary := "小模型已恢复：" + target
+	shortUsage := usage.text(smallModelAlertUsageMax)
+	fullUsage := usage.text(0)
+	span := formatSmallModelTimeRange(tr.firstFailAt, tr.lastFailAt)
+
+	stats := fmt.Sprintf("已连续成功 %d 次", smallModelAlertRecoverySuccesses)
+	if tr.incidentFailCount > 0 && span != "" {
+		stats = fmt.Sprintf("已连续成功 %d 次（此前共失败 %d 次，%s）", smallModelAlertRecoverySuccesses, tr.incidentFailCount, span)
+	}
+	noticeText := fmt.Sprintf("%s\n影响：%s\n恢复：%s", summary, shortUsage, stats)
+	fullText := fmt.Sprintf("%s\n提供方：%s\n模型：%s\n正在使用：%s\n恢复情况：%s",
+		summary, tr.providerName, tr.key.model, fullUsage, stats)
+
+	if sp.db != nil {
+		if err := sp.recordActivityLog(ActivityLogInput{
+			At:       now,
+			Category: "alert",
+			Kind:     smallModelAlertLogOK,
+			Severity: "ok",
+			Machine:  "hub",
+			Summary:  fmt.Sprintf("%s（%s）", summary, stats),
+			Surfaced: "主会话状态条已自动收起并推送恢复",
+			RefID:    fmt.Sprintf("small-model-ok:%s:%s:%d", tr.key.providerID, tr.key.model, now.UnixNano()),
+			Detail: map[string]string{
+				"source": "小模型调用监测",
+				"action": "已恢复正常调用",
+				"basis":  fmt.Sprintf("%s；使用方：%s", stats, fullUsage),
+				"raw":    fullText,
+			},
+		}); err != nil {
+			log.Printf("record small-model recovery alert: %v", err)
+		}
+	}
+
+	sp.smallModelAlertRecovered(noticeText, smallModelRecoveredTag(tr.key), tr.muted)
+}
+
+func (sp *Super) smallModelAlertRecovered(text, tag string, muted bool) {
+	sp.mu.Lock()
+	if !muted && (sp.st.Settings.NotifyWebhook != "" || sp.st.Settings.NotifyLark || sp.hasPushTargets()) {
+		sp.notifyBuf = append(sp.notifyBuf, notice{tone: "", text: text, alertTag: tag})
+	}
+	sp.notifySubscribersLocked()
+	sp.mu.Unlock()
+}
+
+func (sp *Super) smallModelAlertViews(now time.Time) []resourceAlertView {
+	if sp == nil {
+		return nil
+	}
+	sp.smallModelAlerts.mu.Lock()
+	defer sp.smallModelAlerts.mu.Unlock()
+	items := []resourceAlertView{}
+	for key, st := range sp.smallModelAlerts.states {
+		if st == nil || !st.alerting {
+			continue
+		}
+		since := st.incidentFirstFailAt
+		if since.IsZero() {
+			since = st.lastAlertAt
+		}
+		summary := st.lastAlertSummary
+		if summary == "" {
+			summary = "小模型调用失败：" + orStr(st.providerName, key.providerID) + " / " + key.model
+		}
+		item := resourceAlertView{
+			ID:        smallModelAlertTag(key),
+			MachineID: "hub",
+			Machine:   "hub",
+			Kind:      smallModelAlertKind,
+			Severity:  "danger",
+			Summary:   summary,
+			Reason:    st.lastAlertReason,
+			Since:     since,
+		}
+		if now.Before(st.mutedUntil) {
+			item.MutedUntil = st.mutedUntil
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func (sp *Super) muteSmallModelAlerts(now time.Time) bool {
+	if sp == nil {
+		return false
+	}
+	sp.smallModelAlerts.mu.Lock()
+	defer sp.smallModelAlerts.mu.Unlock()
+	found := false
+	for _, st := range sp.smallModelAlerts.states {
+		if st != nil && st.alerting {
+			st.mutedUntil = now.Add(resourceAlertMuteDuration)
+			found = true
+		}
+	}
+	return found
+}
+
+func (sp *Super) forgetSmallModelProviderAlerts(providerID string) {
+	if sp == nil || providerID == "" {
+		return
+	}
+	sp.smallModelAlerts.mu.Lock()
+	hadVisible := false
+	for key, st := range sp.smallModelAlerts.states {
+		if key.providerID == providerID {
+			if st != nil && st.alerting {
+				hadVisible = true
+			}
+			delete(sp.smallModelAlerts.states, key)
+		}
+	}
+	sp.smallModelAlerts.mu.Unlock()
+	if hadVisible {
+		sp.resourceAlertChanged()
+	}
+}
+
+func (sp *Super) smallModelAlertTagLive(tag string, now time.Time) (live bool, matched bool) {
+	if key, ok := parseSmallModelAlertTag(tag); ok {
+		sp.smallModelAlerts.mu.Lock()
+		st := sp.smallModelAlerts.states[key]
+		live = st != nil && st.alerting && !now.Before(st.mutedUntil)
+		sp.smallModelAlerts.mu.Unlock()
+		return live, true
+	}
+	if key, ok := parseSmallModelRecoveredTag(tag); ok {
+		sp.smallModelAlerts.mu.Lock()
+		st := sp.smallModelAlerts.states[key]
+		live = st == nil || !st.alerting
+		sp.smallModelAlerts.mu.Unlock()
+		return live, true
+	}
+	return false, false
+}
+
+func (sm *smallModelHost) observeCallOutcome(out smallModelOutcome) {
+	if sm == nil || sm.h == nil || sm.h.sp == nil {
+		return
+	}
+	sm.h.sp.observeSmallModelOutcome(out)
+}

@@ -50,6 +50,7 @@ type Super struct {
 	pruneBatchHook        func() // test hook invoked after each prune batch releases sp.mu
 	st                    *State
 	cacheGuard            cacheGuard
+	smallModelAlerts      smallModelAlertTracker
 	dirty                 bool
 	deletedTimers         []string
 	subs                  map[chan struct{}]bool

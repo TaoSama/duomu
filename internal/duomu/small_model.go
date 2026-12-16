@@ -388,7 +388,6 @@ func (sm *smallModelHost) upsertProvider(in SmallModelUpsert) (SmallModelProvide
 // reassigned to another gateway.
 func (sm *smallModelHost) deleteProvider(id string) (bool, error) {
 	sm.mu.Lock()
-	defer sm.mu.Unlock()
 	idx := -1
 	for i := range sm.providers {
 		if sm.providers[i].ID == id {
@@ -397,10 +396,12 @@ func (sm *smallModelHost) deleteProvider(id string) (bool, error) {
 		}
 	}
 	if idx < 0 {
+		sm.mu.Unlock()
 		return false, nil
 	}
 	sm.providers = slices.Delete(sm.providers, idx, idx+1)
 	if err := sm.saveProvidersLocked(); err != nil {
+		sm.mu.Unlock()
 		return false, err
 	}
 	sm.clearProviderTextOnlyLocked(id)
@@ -408,8 +409,13 @@ func (sm *smallModelHost) deleteProvider(id string) (bool, error) {
 	if _, ok := secrets[id]; ok {
 		delete(secrets, id)
 		if err := sm.writeSecretsLocked(secrets); err != nil {
+			sm.mu.Unlock()
 			return false, err
 		}
+	}
+	sm.mu.Unlock()
+	if sm.h != nil && sm.h.sp != nil {
+		sm.h.sp.forgetSmallModelProviderAlerts(id)
 	}
 	return true, nil
 }

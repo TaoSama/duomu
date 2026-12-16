@@ -234,6 +234,8 @@
     "log.kind.worker_rss": ["会话内存", "Session memory"],
     "log.kind.node_offline": ["节点离线", "Node offline"],
     "log.kind.node_reconnect": ["节点重连", "Node reconnected"],
+    "log.kind.small_model_fail": ["小模型异常", "Small model error"],
+    "log.kind.small_model_ok": ["小模型恢复", "Small model recovered"],
     "log.kind.quiet_ask": ["静默代答", "Handled for you"],
     "log.kind.auto_approve": ["自动同意", "Auto-approved"],
     "log.kind.auto_trust": ["自动信任", "Auto-trusted"],
