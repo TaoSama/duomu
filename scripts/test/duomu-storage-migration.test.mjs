@@ -148,4 +148,9 @@ test("app-file-feedback-message-actions matches both .duomu and legacy .collie i
   assert.match(duomuHtml, /data-img="~\/\.duomu\/images\/0123456789abcdef0123\.png"/);
   const collieHtml = exp.withImages("[image:~/.collie/images/0123456789abcdef0123.png]");
   assert.match(collieHtml, /data-img="~\/\.collie\/images\/0123456789abcdef0123\.png"/);
+  const devHomeHtml = exp.withImages("[image:~/work/.collie-dev/images/0123456789abcdef0123.png]");
+  assert.match(devHomeHtml, /data-img="~\/work\/\.collie-dev\/images\/0123456789abcdef0123\.png"/);
+  const absHomeHtml = exp.withImages("[image:/tmp/custom-home/images/0123456789abcdef0123.jpg]");
+  assert.match(absHomeHtml, /data-img="\/tmp\/custom-home\/images\/0123456789abcdef0123\.jpg"/);
+  assert.equal(exp.withImages("[image:review.png]"), "[image:review.png]");
 });

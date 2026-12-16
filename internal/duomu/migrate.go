@@ -140,6 +140,11 @@ func migrateDataDirAt(oldDir, newDir string) (bool, error) {
 			return false, oldErr
 		}
 		if oldInfo.IsDir() && newInfo.IsDir() {
+			if absorbed, err := absorbLegacyImagesShell(oldDir, newDir, markerInNew); err != nil {
+				return false, err
+			} else if absorbed {
+				return true, nil
+			}
 			return false, fmt.Errorf("both %s and %s exist as directories", oldDir, newDir)
 		}
 		return false, fmt.Errorf("unexpected existing path at %s", oldDir)
@@ -177,6 +182,94 @@ func migrateDataDirAt(oldDir, newDir string) (bool, error) {
 	_ = os.Remove(markerInNew)
 	log.Printf("duomu migrate: moved data dir %s → %s (symlink preserved)", oldDir, newDir)
 	return true, nil
+}
+
+// absorbLegacyImagesShell cleans up a residual ~/.collie directory created on
+// fresh Duomu installs by older imageToken code that hardcoded ~/.collie/images.
+// It only acts when oldDir contains solely a real images/ directory with zero
+// or more cached transcript image files (<20 hex>.<ext>[.tmp]), moving any
+// cached images into newDir/images/ and removing the empty shell so dual-dir
+// checks do not falsely trip.
+func absorbLegacyImagesShell(oldDir, newDir, markerInNew string) (bool, error) {
+	entries, err := os.ReadDir(oldDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "images" {
+		return false, nil
+	}
+	imgDir := filepath.Join(oldDir, "images")
+	imgInfo, err := os.Lstat(imgDir)
+	if err != nil || !imgInfo.IsDir() || imgInfo.Mode()&os.ModeSymlink != 0 {
+		return false, nil
+	}
+	imgEntries, err := os.ReadDir(imgDir)
+	if err != nil {
+		return false, nil
+	}
+	for _, e := range imgEntries {
+		fi, err := os.Lstat(filepath.Join(imgDir, e.Name()))
+		if err != nil || !fi.Mode().IsRegular() || !isLegacyCachedImageName(e.Name()) {
+			return false, nil
+		}
+	}
+	if len(imgEntries) > 0 {
+		dstImgDir := filepath.Join(newDir, "images")
+		if err := os.MkdirAll(dstImgDir, 0o700); err != nil {
+			return false, fmt.Errorf("create %s: %w", dstImgDir, err)
+		}
+		for _, e := range imgEntries {
+			src := filepath.Join(imgDir, e.Name())
+			if strings.HasSuffix(e.Name(), ".tmp") {
+				if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
+					return false, err
+				}
+				continue
+			}
+			dst := filepath.Join(dstImgDir, e.Name())
+			if _, err := os.Stat(dst); err == nil {
+				if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
+					return false, err
+				}
+				continue
+			}
+			if err := os.Rename(src, dst); err != nil {
+				return false, fmt.Errorf("move cached image %s -> %s: %w", src, dst, err)
+			}
+		}
+	}
+	if err := os.Remove(imgDir); err != nil {
+		return false, fmt.Errorf("remove %s: %w", imgDir, err)
+	}
+	if err := os.Remove(oldDir); err != nil {
+		return false, fmt.Errorf("remove %s: %w", oldDir, err)
+	}
+	if _, merr := os.Lstat(markerInNew); merr == nil {
+		if err := os.Symlink(newDir, oldDir); err != nil {
+			return false, fmt.Errorf("create symlink %s -> %s: %w", oldDir, newDir, err)
+		}
+		_ = os.Remove(markerInNew)
+	}
+	log.Printf("duomu migrate: absorbed legacy images shell %s into %s", oldDir, newDir)
+	return true, nil
+}
+
+func isLegacyCachedImageName(name string) bool {
+	base := strings.TrimSuffix(name, ".tmp")
+	ext := filepath.Ext(base)
+	switch ext {
+	case ".png", ".jpg", ".gif", ".webp":
+	default:
+		return false
+	}
+	stem := strings.TrimSuffix(base, ext)
+	if len(stem) != 20 {
+		return false
+	}
+	for i := 0; i < len(stem); i++ {
+		c := stem[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 const binMigrateMarker = ".duomu-bin-migrating"

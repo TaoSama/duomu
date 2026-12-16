@@ -110,6 +110,95 @@ func TestMigrateDataDirBothRealDirsNonFatalError(t *testing.T) {
 	}
 }
 
+func TestMigrateDataDirAbsorbsLegacyImagesOnlyShell(t *testing.T) {
+	t.Run("moves cached images and removes shell dir", func(t *testing.T) {
+		home := t.TempDir()
+		oldDir := filepath.Join(home, ".collie")
+		newDir := filepath.Join(home, ".duomu")
+		if err := os.MkdirAll(filepath.Join(oldDir, "images"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(newDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		imgName := "0123456789abcdef0123.png"
+		if err := os.WriteFile(filepath.Join(oldDir, "images", imgName), []byte("png-data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(oldDir, "images", imgName+".tmp"), []byte("partial"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ok, err := migrateDataDirAt(oldDir, newDir)
+		if !ok || err != nil {
+			t.Fatalf("migrateDataDirAt(legacy images shell): ok=%v err=%v", ok, err)
+		}
+		if _, err := os.Lstat(oldDir); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", oldDir, err)
+		}
+		got, err := os.ReadFile(filepath.Join(newDir, "images", imgName))
+		if err != nil || string(got) != "png-data" {
+			t.Fatalf("moved image = %q err=%v, want png-data", got, err)
+		}
+		if _, err := os.Lstat(filepath.Join(newDir, "images", imgName+".tmp")); !os.IsNotExist(err) {
+			t.Fatalf("expected .tmp not moved into %s/images, err=%v", newDir, err)
+		}
+	})
+
+	t.Run("removes empty images shell dir", func(t *testing.T) {
+		home := t.TempDir()
+		oldDir := filepath.Join(home, ".collie")
+		newDir := filepath.Join(home, ".duomu")
+		if err := os.MkdirAll(filepath.Join(oldDir, "images"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(newDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		ok, err := migrateDataDirAt(oldDir, newDir)
+		if !ok || err != nil {
+			t.Fatalf("migrateDataDirAt(empty images shell): ok=%v err=%v", ok, err)
+		}
+		if _, err := os.Lstat(oldDir); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", oldDir, err)
+		}
+	})
+
+	t.Run("does not absorb non-cached file or real data", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			rel  string
+		}{
+			{"unknown file in images", filepath.Join("images", "notes.txt")},
+			{"real database beside images", "herd.db"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				oldDir := filepath.Join(home, ".collie")
+				newDir := filepath.Join(home, ".duomu")
+				if err := os.MkdirAll(filepath.Join(oldDir, "images"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(newDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(oldDir, tc.rel), []byte("keep"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				ok, err := migrateDataDirAt(oldDir, newDir)
+				if ok || err == nil {
+					t.Fatalf("expected conflict error for %s, got ok=%v err=%v", tc.name, ok, err)
+				}
+				if _, statErr := os.Stat(filepath.Join(oldDir, tc.rel)); statErr != nil {
+					t.Fatalf("unexpectedly removed %s: %v", tc.rel, statErr)
+				}
+			})
+		}
+	})
+}
+
 func TestMigrateBinaryAtomicAndKill9Recovery(t *testing.T) {
 	binDir := t.TempDir()
 	oldBin := filepath.Join(binDir, "collie")
