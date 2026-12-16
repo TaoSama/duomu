@@ -87,13 +87,22 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	if obj.OutputHash != kbSummaryInvalidated && (obj.Kind == kbKindProject || obj.Kind == kbKindTopic || obj.Kind == kbKindPerson) {
+		if b, readErr := s.kbResourceEngine().store.readText(summaryPathFor(obj)); readErr == nil && strings.TrimSpace(string(b)) != "" {
+			writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "summary": string(b)})
+			return
+		} else if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			fail(w, readErr)
+			return
+		}
+	}
 	generated, err := s.kbGeneratedSummary(id)
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	summary := generated
-	w.Header().Set("Cache-Control", "no-store")
 	if generated != "" || obj.OutputHash == kbSummaryInvalidated {
 		writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "summary": summary})
 		return

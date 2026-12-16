@@ -80,3 +80,33 @@ var kbProjectRewriteResponsesOutput = kbResponsesOutput{
   }
 }`,
 }
+
+var kbTopicMergeResponsesOutput = kbResponsesOutput{
+	maxTokens: 12000,
+	schema: `{
+  "type": "json_schema", "name": "knowledge_base_topic_merge", "strict": true,
+  "schema": {
+    "type": "object", "additionalProperties": false,
+    "required": ["note", "ops"],
+    "properties": {
+      "note": {"type": "string"},
+      "ops": {
+        "type": "array",
+        "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["op", "id", "from", "path", "kind", "text", "why"],
+          "properties": {
+            "op": {"type": "string", "enum": ["add", "update", "drop"]},
+            "id": {"type": "string"},
+            "from": {"type": "array", "items": {"type": "string"}},
+            "path": {"type": ["array", "null"], "items": {"type": "string"}},
+            "kind": {"type": "string"},
+            "text": {"type": "string"},
+            "why": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}`,
+}

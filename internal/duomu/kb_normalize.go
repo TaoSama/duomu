@@ -456,7 +456,8 @@ func kbKnownTopics(q kbQuerier, limit int) ([]KBTopicRef, error) {
 		FROM kb_objects o
 		LEFT JOIN kb_entity_meta m ON m.object_id=o.object_id
 		WHERE o.kind='topic' AND o.status IN ('active','fading') AND o.sensitive=0
-		ORDER BY (SELECT count(*) FROM kb_generated g WHERE g.node_id=o.object_id) DESC,
+		ORDER BY ((SELECT count(*) FROM kb_topic_points p WHERE p.topic_id=o.object_id) +
+			(SELECT count(*) FROM kb_generated g WHERE g.node_id=o.object_id)) DESC,
 			o.updated_at DESC, o.object_id
 		LIMIT ?`, limit)
 	if err != nil {

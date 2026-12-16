@@ -297,12 +297,21 @@ func (e *kbEngine) forgetSource(source string) (map[string]int, error) {
 			return nil, err
 		}
 	}
+	removedSourceIDs := append([]string(nil), orphans...)
+	for _, shell := range shells {
+		removedSourceIDs = append(removedSourceIDs, shell.ID)
+	}
+	rerenderTopics, rerenderProjects, err := kbForgetSourceDerivedTx(tx, removedSourceIDs, e.clock().Unix())
+	if err != nil {
+		return nil, err
+	}
 	if _, err := bumpSearchDeleteGenTx(tx); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects)
 
 	// File cleanup outside the DB transaction. This covers the raw material
 	// and every derived artifact (summaries, notes); the paths live strictly

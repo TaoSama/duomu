@@ -32,6 +32,9 @@ var kbLegacyDataTables = []string{
 	"kb_generated",
 	"kb_note_owners",
 	"kb_entity_meta",
+	"kb_project_log",
+	"kb_topic_points",
+	"kb_topic_pending",
 }
 
 func kbSQLiteDSN(path, mode string) (string, error) {

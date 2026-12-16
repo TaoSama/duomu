@@ -51,7 +51,8 @@ func migrateKBNoteRetention(db *sql.DB, store *kbStore) error {
 		return err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT DISTINCT node_id FROM kb_generated`)
+	rows, err := tx.Query(`SELECT DISTINCT node_id FROM kb_generated
+		UNION SELECT object_id FROM kb_objects WHERE kind IN ('project','topic','person')`)
 	if err != nil {
 		return err
 	}

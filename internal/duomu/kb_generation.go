@@ -30,6 +30,12 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 		obj.ID, kbDerivedLinkRelation, kbWriterPipeline); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`UPDATE kb_entity_meta SET covered_ts=0, covered_event_id='', distill_mark='', distill_at=0 WHERE object_id=?`, obj.ID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kb_topic_pending WHERE source_id=?`, obj.ID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`UPDATE kb_objects SET input_hash=?, output_hash=? WHERE object_id=?`,
 		kbHash(obj.InputHash, randomToken()), kbSummaryInvalidated, obj.ID)
 	return err
@@ -44,11 +50,13 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 func (in *kbIngest) scheduleGeneration() error {
 	now := in.engine.clock().Unix()
 	quietCutoff := now - int64(kbCompressQuietWindow.Seconds())
+	topicCooldownCutoff := now - int64(kbTopicChatDistillCooldown.Seconds())
 	_, err := in.engine.db.Exec(`INSERT OR IGNORE INTO kb_jobs
 		(job_id,lane,object_id,dedupe_key,status,input_hash,created_at,updated_at)
 		SELECT lower(hex(randomblob(16))), lanes.lane, o.object_id,
 			lanes.lane || ':' || o.object_id || ':' || o.input_hash, 'pending', o.input_hash, ?, ?
 		FROM kb_objects o CROSS JOIN (SELECT 'compress' AS lane UNION ALL SELECT 'topic' UNION ALL SELECT 'project') lanes
+		LEFT JOIN kb_entity_meta em ON em.object_id=o.object_id
 		WHERE o.kind IN ('chat','doc') AND o.status IN ('active','fading') AND o.sensitive=0
 			AND (o.expire_at=0 OR o.expire_at>?) AND o.input_hash<>''
 			AND EXISTS (SELECT 1 FROM kb_receipts r WHERE r.object_id=o.object_id)
@@ -60,13 +68,23 @@ func (in *kbIngest) scheduleGeneration() error {
 			AND (lanes.lane='compress' OR EXISTS (
 				SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id AND j.input_hash=o.input_hash
 					AND j.lane='compress' AND j.status='done'))
+			AND (lanes.lane<>'topic' OR COALESCE(em.distill_at,0)=0 OR (COALESCE(em.distill_mark,'')<>o.output_hash AND em.distill_at<=?))
 			AND (lanes.lane<>'project' OR NOT EXISTS (
 				SELECT 1 FROM kb_compress_projects c WHERE c.object_id=o.object_id
-					AND c.input_hash=o.input_hash AND c.projects='[]'))
+					AND c.input_hash=o.input_hash))
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.input_hash=o.input_hash AND j.lane=lanes.lane)
-		LIMIT 50`, now, now, now, quietCutoff, kbCompressBatchThreshold)
-	return err
+		LIMIT 50`, now, now, now, quietCutoff, kbCompressBatchThreshold, topicCooldownCutoff)
+	if err != nil {
+		return err
+	}
+	if err := in.scheduleProjectRefresh(); err != nil {
+		return err
+	}
+	if err := in.scheduleProjectTopicDistill(); err != nil {
+		return err
+	}
+	return in.scheduleTopicMerges()
 }
 
 func (in *kbIngest) retryGeneration() error {
@@ -124,17 +142,48 @@ func (in *kbIngest) renderTopic(obj *kbObject) (string, string, int, error) {
 	if err != nil {
 		return "", "", 0, err
 	}
-	summary, err := in.engine.store.readText(summaryPathFor(obj))
+	topics, err := kbKnownTopics(in.engine.db, kbTopicKnownLimit)
 	if err != nil {
 		return "", "", 0, err
 	}
-	topics, err := kbKnownTopics(in.engine.db, kbTopicKnownLimit)
+	if obj.Kind == kbKindProject {
+		meta, err := loadKBEntityMeta(in.engine.db, obj.ID)
+		if err != nil {
+			return "", "", 0, err
+		}
+		logRows, err := kbProjectLogRows(in.engine.db, obj.ID)
+		if err != nil {
+			return "", "", 0, err
+		}
+		start := 0
+		_, _ = fmt.Sscanf(meta.DistillMark, "%d", &start)
+		if start < 0 || start > len(logRows) {
+			start = 0
+		}
+		var lines []string
+		usedBytes := 0
+		for _, r := range logRows[start:] {
+			line := clip(formatKBProjectLogLine(r), kbTopicDistillLineMaxRunes)
+			if usedBytes > 0 && usedBytes+len(line)+1 > kbTopicDistillInputMaxBytes {
+				break
+			}
+			lines = append(lines, line)
+			usedBytes += len(line) + 1
+		}
+		user, err := RenderKBTopicDistillInput(KBDistillInput{
+			Language: kbLangChinese, Project: true, Name: obj.Title, Goal: meta.Goal,
+			From: start + 1, To: start + len(lines), Total: len(logRows),
+			Lines: lines, Topics: topics, MaxPoints: kbTopicPointLimit,
+		})
+		return system, user, 1000, err
+	}
+	summary, err := in.engine.store.readText(summaryPathFor(obj))
 	if err != nil {
 		return "", "", 0, err
 	}
 	user, err := RenderKBTopicDistillInput(KBDistillInput{
 		Language: kbLangChinese, Name: obj.Title,
-		Summary: truncateUTF8Bytes(string(summary), kbJobInputMaxBytes), Topics: topics,
+		Summary: truncateUTF8Bytes(string(summary), kbTopicDistillInputMaxBytes), Topics: topics,
 	})
 	return system, user, 1000, err
 }
@@ -228,74 +277,7 @@ func kbCountLiveTopicsTx(tx *sql.Tx) (int, error) {
 }
 
 func (in *kbIngest) applyTopics(ctx context.Context, tx *sql.Tx, source *kbObject, raw json.RawMessage) error {
-	points, err := parseKBTopicPoints(raw)
-	if err != nil {
-		return err
-	}
-	// Group points by normalized topic key so casing/spacing/NFKC variants in
-	// one distill batch fold into the same topic node.
-	grouped := make(map[string][]KBPoint)
-	displayTitle := make(map[string]string)
-	topicKeys := make([]string, 0)
-	seen := make(map[string]bool)
-	for _, item := range points {
-		normTopic := kbNormName(item.Topic)
-		if normTopic == "" {
-			continue
-		}
-		point := item.KBPoint
-		key := kbHash(normTopic, strings.Join(point.Path, "/"), point.Text)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if _, exists := grouped[normTopic]; !exists {
-			topicKeys = append(topicKeys, normTopic)
-			displayTitle[normTopic] = item.Topic
-		}
-		grouped[normTopic] = append(grouped[normTopic], point)
-	}
-	totalTopics, err := kbCountLiveTopicsTx(tx)
-	if err != nil {
-		return err
-	}
-	newCreated := 0
-	var keptIDs []string
-	for _, normTopic := range topicKeys {
-		topic := displayTitle[normTopic]
-		existingID, existingTitle, exists, err := kbFindTopicByNormTx(tx, topic)
-		if err != nil {
-			return err
-		}
-		if exists {
-			topic = existingTitle
-		} else {
-			if newCreated >= kbTopicMaxNewPerDistill || totalTopics >= kbTopicMaxTotal {
-				continue
-			}
-			newCreated++
-			totalTopics++
-		}
-		groups := kbTopicSummaryGroups(grouped[normTopic])
-		body, err := RenderKBTopicSummary(KBSummaryInput{Name: topic, Groups: groups})
-		if err != nil {
-			return err
-		}
-		// The rendering is ambiguous to read back (a text ending in a
-		// parenthesis looks like a reason), so the points are kept as well.
-		var pts []KBPoint
-		for _, g := range groups {
-			pts = append(pts, g.Points...)
-		}
-		nodeID, err := in.storeGeneratedWithID(ctx, tx, source, kbKindTopic, existingID, topic, body, "", pts)
-		if err != nil {
-			return err
-		}
-		if nodeID != "" {
-			keptIDs = append(keptIDs, nodeID)
-		}
-	}
-	return kbReplaceLaneContributionsTx(ctx, tx, source.ID, source.InputHash, kbKindTopic, keptIDs)
+	return in.fileTopicCandidatesTx(ctx, tx, source, raw)
 }
 
 // kbTopicSummaryGroups groups consecutive points by path. Points without a
@@ -479,7 +461,7 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 	if err != nil {
 		return err
 	}
-	if fresh.InputHash != job.InputHash || fresh.Status == kbObjectTrashed || fresh.Sensitive ||
+	if (kbRawKinds[fresh.Kind] && fresh.InputHash != job.InputHash) || fresh.Status == kbObjectTrashed || fresh.Sensitive ||
 		(fresh.ExpireAt > 0 && fresh.ExpireAt <= time.Now().Unix()) {
 		return errKBGenerationIneligible
 	}

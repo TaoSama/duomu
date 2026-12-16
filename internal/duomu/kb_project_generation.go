@@ -452,6 +452,11 @@ func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObj
 			if meta.ProjectStatus == "" {
 				meta.ProjectStatus = "active"
 			}
+			if strings.TrimSpace(candidate.Evidence) != "" {
+				if _, logErr := kbAppendProjectLogTx(tx, nodeID, source.ID, source.Title, source.InputHash, candidate.Evidence, now); logErr != nil {
+					return logErr
+				}
+			}
 			meta.UpdatedAt = now
 			if err := saveKBEntityMetaTx(tx, meta); err != nil {
 				return err

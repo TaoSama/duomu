@@ -190,13 +190,23 @@ func TestKBMapKeepsParenthesizedTextsApart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw := `{"points":[
-				{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持（安卓）"},
-				{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持（苹果）"},
-				{"topic":"平台","kind":"fact","path":["客户端"],"text":"支持","why":"苹果"},
-				{"topic":"平台","kind":"fact","path":["客户端"],"text":"兼容","why":"旧版"},
-				{"topic":"平台","kind":"decision","text":"发布 · 2026-12-01","when":"2026-12-02"}]}`
-			if err := sp.kb.ingest.applyTopics(t.Context(), tx, source, json.RawMessage(raw)); err != nil {
+			pts := []KBPoint{
+				{Kind: "fact", Path: []string{"客户端"}, Text: "支持（安卓）"},
+				{Kind: "fact", Path: []string{"客户端"}, Text: "支持（苹果）"},
+				{Kind: "fact", Path: []string{"客户端"}, Text: "支持", Why: "苹果"},
+				{Kind: "fact", Path: []string{"客户端"}, Text: "兼容", Why: "旧版"},
+				{Kind: "decision", Text: "发布 · 2026-12-01", When: "2026-12-02"},
+			}
+			groups := kbTopicSummaryGroups(pts)
+			body, err := RenderKBTopicSummary(KBSummaryInput{Name: "平台", Groups: groups})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ordered []KBPoint
+			for _, g := range groups {
+				ordered = append(ordered, g.Points...)
+			}
+			if _, err := sp.kb.ingest.storeGeneratedWithID(t.Context(), tx, source, kbKindTopic, "", "平台", body, "", ordered); err != nil {
 				t.Fatal(err)
 			}
 			if err := tx.Commit(); err != nil {

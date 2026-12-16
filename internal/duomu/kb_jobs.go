@@ -39,10 +39,14 @@ const (
 // Project discovery and candidate rewrites run serially within one job.
 // Derive the generation deadline from the lease to leave time to settle.
 func kbJobLeaseSecondsForLane(lane string) int64 {
-	if lane == kbLaneProject {
+	switch lane {
+	case kbLaneProject, kbLaneProjectRefresh:
 		return kbProjectJobLeaseSeconds
+	case kbLaneTopicMerge:
+		return kbTopicMergeLeaseSeconds
+	default:
+		return kbJobLeaseSeconds
 	}
-	return kbJobLeaseSeconds
 }
 
 // kbJob is one unit of model-driven work with a frozen input fingerprint.
@@ -153,8 +157,9 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.backoffJob(j, err)
 		return
 	}
-	// Frozen-commit guard: the world this job was built for must still match.
-	if obj.InputHash != "" && j.InputHash != "" && obj.InputHash != j.InputHash {
+	// Frozen-commit guard for raw-source lanes: the world this job was built for must still match.
+	isRawLane := j.Lane == kbLaneCompress || j.Lane == kbLaneProject || (j.Lane == kbLaneTopic && kbRawKinds[obj.Kind])
+	if isRawLane && obj.InputHash != "" && j.InputHash != "" && obj.InputHash != j.InputHash {
 		in.finishJob(j.ID, kbJobFailed, "stale input", time.Now().Unix())
 		return
 	}
@@ -177,12 +182,17 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.deferJob(j.ID, kbUnboundBackoff)
 		return
 	}
-	if err := in.generationEligible(obj, rules); err != nil {
-		if errors.Is(err, errKBGenerationIneligible) {
-			in.skipJob(j.ID, rules.Version)
-		} else {
-			in.backoffJob(j, err)
+	if isRawLane {
+		if err := in.generationEligible(obj, rules); err != nil {
+			if errors.Is(err, errKBGenerationIneligible) {
+				in.skipJob(j.ID, rules.Version)
+			} else {
+				in.backoffJob(j, err)
+			}
+			return
 		}
+	} else if obj.Sensitive {
+		in.skipJob(j.ID, rules.Version)
 		return
 	}
 	if jobCtx.Err() != nil || !cfg.Enabled {
@@ -220,9 +230,14 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.deferJob(j.ID, 0)
 		return
 	}
-	if j.Lane == kbLaneCompress {
+	switch j.Lane {
+	case kbLaneCompress:
 		err = in.applyLaneResult(j, obj, raw)
-	} else {
+	case kbLaneProjectRefresh:
+		err = in.applyProjectRefresh(jobCtx, j, obj, raw)
+	case kbLaneTopicMerge:
+		err = in.applyTopicMerge(jobCtx, j, obj, raw)
+	default:
 		err = in.applyGenerated(jobCtx, j, obj, raw)
 	}
 	e.mu.Unlock()
@@ -258,8 +273,13 @@ func (in *kbIngest) skipJob(id string, rulesVersion int64) {
 }
 
 func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (json.RawMessage, error) {
-	if lane == kbLaneProject {
+	switch lane {
+	case kbLaneProject:
 		return in.generateProjects(ctx, obj)
+	case kbLaneProjectRefresh:
+		return in.generateProjectRefresh(ctx, obj)
+	case kbLaneTopicMerge:
+		return in.generateTopicMerge(ctx, obj)
 	}
 	system, user, maxTokens, err := in.renderLane(lane, obj)
 	if err != nil {
@@ -300,7 +320,7 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 		if err != nil {
 			return "", "", 0, err
 		}
-		news, err := in.objectBody(obj)
+		news, _, _, err := in.rollingCompressNews(in.engine.db, obj)
 		if err != nil {
 			return "", "", 0, err
 		}
@@ -426,11 +446,19 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 		meta.Tags = kbAddUnique(nil, result.Tags...)
 	}
 	meta.CompressedAt = now
+	if _, lastTS, lastEventID, rErr := in.rollingCompressNews(tx, obj); rErr == nil && (lastTS > 0 || lastEventID != "") {
+		meta.CoveredTS = lastTS
+		meta.CoveredEventID = lastEventID
+	}
 	meta.UpdatedAt = now
 	if err := saveKBEntityMetaTx(tx, meta); err != nil {
 		return err
 	}
 	if err := storeKBCompressedProjects(tx, obj, j.InputHash, result.Projects); err != nil {
+		return err
+	}
+	touchedProjects, err := in.evolveCompressedProjectsTx(context.Background(), tx, obj, j.InputHash, result.Projects, result.Importance, result.Tags)
+	if err != nil {
 		return err
 	}
 	handleWrites, err := in.applyKBCompressPeopleTx(context.Background(), tx, obj, j.InputHash, result.People)
@@ -451,6 +479,11 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 			log.Printf("knowledge-base: record person handle %s: %v", hw.personID, err)
 		}
 	}
+	for _, pid := range touchedProjects {
+		if err := in.materializeProjectLog(pid); err != nil {
+			log.Printf("knowledge-base: materialize project log %s: %v", pid, err)
+		}
+	}
 	return nil
 }
 
@@ -463,6 +496,10 @@ func summaryPathFor(obj *kbObject) string {
 			return strings.TrimSuffix(obj.Path, "messages.md") + "summary.md"
 		}
 		return strings.TrimSuffix(obj.Path, ".md") + "-summary.md"
+	case kbKindTopic:
+		return kbTopicSummaryPath(obj.ID)
+	case kbKindPerson:
+		return "people/" + kbSafeID(obj.ID) + "/summary.md"
 	default:
 		return "projects/" + kbSafeID(obj.ID) + "/summary.md"
 	}

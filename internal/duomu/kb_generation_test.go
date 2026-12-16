@@ -89,6 +89,10 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 				return json.RawMessage(`{"points":[]}`), nil
 			}
 			return json.RawMessage(`{"points":[{"topic":"构建缓存","path":["迁移"],"kind":"practice","text":"迁移共享构建缓存"}]}`), nil
+		case kbLaneTopicMerge:
+			return json.RawMessage(`{"note":"构建缓存实践","ops":[{"op":"add","from":["c1","c2"],"path":["迁移"],"kind":"practice","text":"迁移共享构建缓存"}]}`), nil
+		case kbLaneProjectRefresh:
+			return json.RawMessage(`{"summary":"## 目标\n迁移共享构建缓存","one_line":"迁移缓存","goal":"迁移共享构建缓存","kind":"short","status":"active","importance":"P1","relevance":90,"tags":["cache"],"keywords":["灯塔迁移"]}`), nil
 		default:
 			if strings.Contains(req.System, "从一份已归档材料中识别") {
 				if !strings.Contains(req.User, evidence) {
@@ -117,15 +121,17 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	}
 	run()
 	run()
+	run()
 	checkCount("SELECT count(*) FROM kb_jobs WHERE status='pending' AND last_error<>''", 1)
 	checkCount("SELECT count(*) FROM kb_objects WHERE kind IN ('project','topic') AND private=1", 2)
-	checkCount("SELECT count(*) FROM kb_generated", 4)
+	checkCount("SELECT count(*) FROM kb_topic_points", 1)
 	if err := in.retryGeneration(); err != nil {
 		t.Fatal(err)
 	}
 	run()
 	run()
-	checkCount("SELECT count(*) FROM kb_jobs WHERE status='done'", 9)
+	run()
+	checkCount("SELECT count(*) FROM kb_jobs WHERE status='done'", 11)
 	checkCount("SELECT count(*) FROM kb_objects WHERE kind='project' AND title='虚构项目'", 0)
 	before := modelCalls
 	run()
@@ -146,11 +152,12 @@ func TestKBGenerationReconcilesArchivedMaterialsAndTracksSources(t *testing.T) {
 	if _, err := sp.kb.forgetSource("ext:larkx"); err != nil {
 		t.Fatal(err)
 	}
-	checkCount("SELECT count(*) FROM kb_generated", 2)
+	checkCount("SELECT count(*) FROM kb_topic_points", 1)
 	if _, err := sp.kb.forgetSource("ext:wechat"); err != nil {
 		t.Fatal(err)
 	}
 	checkCount("SELECT count(*) FROM kb_generated", 0)
+	checkCount("SELECT count(*) FROM kb_topic_points", 0)
 	checkCount("SELECT count(*) FROM kb_objects WHERE kind IN ('project','topic')", 0)
 	checkCount("SELECT count(*) FROM search_docs WHERE doc_id LIKE 'kb:generated:%'", 0)
 }
@@ -269,12 +276,16 @@ func TestKBNotedGeneratedNodeSurvivesLastSourceRemoval(t *testing.T) {
 			sp, call := newKBTestEnv(t)
 			startKBEngine(t, sp)
 			source := kbJobObject(t, sp)
-			raw := json.RawMessage(`{"points":[{"topic":"Retained topic","kind":"fact","text":"Synthetic generated words"}]}`)
-			if err := sp.kb.ingest.applyGenerated(context.Background(), kbJob{Lane: kbLaneTopic, InputHash: source.InputHash}, source, raw); err != nil {
+			tx, err := sp.db.Begin()
+			if err != nil {
 				t.Fatal(err)
 			}
-			var id string
-			if err := sp.db.QueryRow(`SELECT node_id FROM kb_generated WHERE source_id=?`, source.ID).Scan(&id); err != nil {
+			id, err := sp.kb.ingest.storeGeneratedWithID(context.Background(), tx, source, kbKindTopic, "", "Retained topic",
+				"# Retained topic\n\n- 【事实】Synthetic generated words\n", "", []KBPoint{{Kind: "fact", Text: "Synthetic generated words"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
 			const note = "Keep this manual reminder."

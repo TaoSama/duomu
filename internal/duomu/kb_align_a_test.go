@@ -396,8 +396,14 @@ func TestKBAlignA7PruneStaleNodesAndRollback(t *testing.T) {
 	if err := in.applyGenerated(ctx, kbJob{Lane: kbLaneProject, InputHash: src.InputHash}, src, gen1); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.applyGenerated(ctx, kbJob{Lane: kbLaneTopic, InputHash: src.InputHash}, src,
-		json.RawMessage(`{"points":[{"topic":"StaleTopic","path":[],"kind":"fact","text":"old point"}]}`)); err != nil {
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.storeGeneratedWithID(ctx, tx, src, kbKindTopic, "", "StaleTopic", "# StaleTopic\n\n- 【事实】old point\n", "", []KBPoint{{Kind: "fact", Text: "old point"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	var notedID string

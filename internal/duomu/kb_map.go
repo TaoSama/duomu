@@ -187,6 +187,85 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 	if err := topicRows.Err(); err != nil {
 		return nil, err
 	}
+
+	// Prefer merged point-level storage (kb_topic_points) for topics that have
+	// been migrated or merged via B2; fall back to legacy kb_generated below
+	// only for topics with zero rows in kb_topic_points.
+	hasMergedPoints := map[string]bool{}
+	if len(topics) > 0 {
+		liveSources := map[string]kbMapLink{}
+		srcRows, err := s.kbResourceEngine().db.Query(`SELECT object_id, kind, title FROM kb_objects
+			WHERE status IN (?,?) AND (expire_at=0 OR expire_at>unixepoch())`, kbObjectActive, kbObjectFading)
+		if err != nil {
+			return nil, err
+		}
+		for srcRows.Next() {
+			var l kbMapLink
+			if err := srcRows.Scan(&l.ID, &l.Kind, &l.Name); err != nil {
+				srcRows.Close()
+				return nil, err
+			}
+			liveSources[l.ID] = l
+		}
+		if err := srcRows.Close(); err != nil {
+			return nil, err
+		}
+		if err := srcRows.Err(); err != nil {
+			return nil, err
+		}
+		ptRows, err := s.kbResourceEngine().db.Query(`SELECT p.topic_id, p.point_id, p.path_json, p.kind, p.text, p.why, p.when_day, p.sources_json
+			FROM kb_topic_points p
+			WHERE p.topic_id IN (SELECT object_id FROM kb_objects WHERE `+kbMapTopicsWhere+`)
+			ORDER BY p.topic_id, p.created_at ASC, p.point_id ASC`, kbMapTopicsArgs...)
+		if err != nil {
+			return nil, err
+		}
+		mergedLinked := map[string]bool{}
+		for ptRows.Next() {
+			var topicID, pointID, pathJSON, kind, text, why, whenDay, sourcesJSON string
+			if err := ptRows.Scan(&topicID, &pointID, &pathJSON, &kind, &text, &why, &whenDay, &sourcesJSON); err != nil {
+				ptRows.Close()
+				return nil, err
+			}
+			i, ok := index[topicID]
+			if !ok {
+				continue
+			}
+			hasMergedPoints[topicID] = true
+			var path []string
+			_ = json.Unmarshal([]byte(pathJSON), &path)
+			if path == nil {
+				path = []string{}
+			}
+			var rawSources []kbMapSourceRef
+			_ = json.Unmarshal([]byte(sourcesJSON), &rawSources)
+			validSources := []kbMapSourceRef{}
+			for _, ref := range rawSources {
+				srcObj, live := liveSources[ref.ID]
+				if !live {
+					continue
+				}
+				if ref.Kind == "" {
+					ref.Kind = srcObj.Kind
+				}
+				validSources = append(validSources, ref)
+				if kbRawKinds[srcObj.Kind] && !mergedLinked[topicID+"\x00"+ref.ID] {
+					mergedLinked[topicID+"\x00"+ref.ID] = true
+					topics[i].Links = append(topics[i].Links, srcObj)
+				}
+			}
+			topics[i].Points = append(topics[i].Points, kbMapPoint{
+				ID: pointID, Path: path, Kind: kind, Text: text, Why: why, When: whenDay, Sources: validSources,
+			})
+		}
+		if err := ptRows.Close(); err != nil {
+			return nil, err
+		}
+		if err := ptRows.Err(); err != nil {
+			return nil, err
+		}
+	}
+
 	window, args := kbContributionWindow(`SELECT object_id FROM kb_objects WHERE `+kbMapTopicsWhere, kbMapTopicsArgs...)
 	rows, err := s.kbResourceEngine().db.Query(window+`SELECT node_id, source_id, kind, title, body, points FROM windowed
 		ORDER BY node_id, rn, updated_at DESC, source_id`, args...)
@@ -208,7 +287,7 @@ func (s *Server) kbMapTopics() ([]kbMapTopic, error) {
 			return nil, err
 		}
 		i, ok := index[nodeID]
-		if !ok {
+		if !ok || hasMergedPoints[nodeID] {
 			continue
 		}
 		// Only archives the sources list names are cited, as there.

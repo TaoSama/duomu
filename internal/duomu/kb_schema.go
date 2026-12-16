@@ -153,9 +153,58 @@ CREATE TABLE IF NOT EXISTS kb_entity_meta (
 CREATE TRIGGER IF NOT EXISTS kb_delete_entity_meta AFTER DELETE ON kb_objects BEGIN
   DELETE FROM kb_entity_meta WHERE object_id=OLD.object_id;
 END;
+CREATE TABLE IF NOT EXISTS kb_project_log (
+  log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  source_id TEXT NOT NULL DEFAULT '',
+  source_name TEXT NOT NULL DEFAULT '',
+  input_hash TEXT NOT NULL DEFAULT '',
+  entry_text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS kb_project_log_project ON kb_project_log(project_id, created_at, log_id);
+CREATE INDEX IF NOT EXISTS kb_project_log_source ON kb_project_log(source_id);
+CREATE TRIGGER IF NOT EXISTS kb_delete_project_log AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_project_log WHERE project_id=OLD.object_id;
+END;
+CREATE TABLE IF NOT EXISTS kb_topic_points (
+  topic_id TEXT NOT NULL,
+  point_id TEXT NOT NULL,
+  path_json TEXT NOT NULL DEFAULT '[]',
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '',
+  when_day TEXT NOT NULL DEFAULT '',
+  sources_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(topic_id, point_id)
+);
+CREATE INDEX IF NOT EXISTS kb_topic_points_topic ON kb_topic_points(topic_id, updated_at);
+CREATE TRIGGER IF NOT EXISTS kb_delete_topic_points AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_topic_points WHERE topic_id=OLD.object_id;
+END;
+CREATE TABLE IF NOT EXISTS kb_topic_pending (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  topic_id TEXT NOT NULL,
+  path_json TEXT NOT NULL DEFAULT '[]',
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  why TEXT NOT NULL DEFAULT '',
+  when_day TEXT NOT NULL DEFAULT '',
+  source_kind TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL DEFAULT '',
+  source_day TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS kb_topic_pending_topic ON kb_topic_pending(topic_id, id);
+CREATE INDEX IF NOT EXISTS kb_topic_pending_source ON kb_topic_pending(source_id);
+CREATE TRIGGER IF NOT EXISTS kb_delete_topic_pending AFTER DELETE ON kb_objects BEGIN
+  DELETE FROM kb_topic_pending WHERE topic_id=OLD.object_id OR source_id=OLD.object_id;
+END;
 `
 
-const kbSchemaVersion = 6
+const kbSchemaVersion = 7
 
 const kbDropResponseDiagnosticTriggers = `
 DROP TRIGGER IF EXISTS kb_delete_response_diagnostics;

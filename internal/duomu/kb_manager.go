@@ -273,6 +273,9 @@ func (e *kbEngine) bringUp(ctx context.Context) error {
 	if err := e.pruneStaleOnce(); err != nil {
 		log.Printf("knowledge-base: stale node cleanup: %v", err)
 	}
+	if err := e.migrateB1B2Once(); err != nil {
+		log.Printf("knowledge-base: b1b2 migration: %v", err)
+	}
 	return nil
 }
 

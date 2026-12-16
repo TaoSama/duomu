@@ -360,12 +360,21 @@ func (e *kbEngine) purgeExpiredKBObjects(now time.Time) error {
 			return err
 		}
 	}
+	expiredIDs := make([]string, 0, len(due))
+	for _, t := range due {
+		expiredIDs = append(expiredIDs, t.id)
+	}
+	rerenderTopics, rerenderProjects, err := kbForgetSourceDerivedTx(tx, expiredIDs, now.Unix())
+	if err != nil {
+		return err
+	}
 	if _, err := bumpSearchDeleteGenTx(tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	e.finalizeForgetDerivedFiles(rerenderTopics, rerenderProjects)
 	for _, t := range due {
 		if _, err := e.store.removeObjectProducts(t.obj); err != nil {
 			log.Printf("knowledge-base: remove expired products for %s: %v", t.id, err)
