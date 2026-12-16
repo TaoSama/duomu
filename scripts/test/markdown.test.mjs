@@ -436,3 +436,18 @@ test("bare URLs in messages keep their scheme so http and https stay distinguish
   const verbatim = replaceBareLinks(esc("旧站 http://example.com/docs/ 别用"), (html) => html, true);
   assert.match(verbatim, />http:\/\/example\.com\/docs\/<\/a>/);
 });
+
+test("inline dollar math rejects currency pairs while keeping genuine formulas", () => {
+  const currency = reply([
+    "- Opus 5.5：约 $452，表里写的约 400$，高 13%",
+    "- Sol：约 $226，表里写的约 240$，低 6%",
+  ].join("\n"));
+  assert.doesNotMatch(currency, /md-math/);
+  assert.match(currency, /约 \$452，表里写的约 400\$，高 13%/);
+  assert.match(currency, /约 \$226，表里写的约 240\$，低 6%/);
+
+  const mixed = reply("约 $452，表里写的约 400$，公式 $x^2$ 与 $\\alpha + \\beta$ 和 $2^n + 1$\n\n$$a^2 + b^2 = c^2$$");
+  assert.match(mixed, /约 \$452，表里写的约 400\$/);
+  assert.equal((mixed.match(/<span class="md-math(?:\s|")/g) || []).length, 3);
+  assert.match(mixed, /<div class="md-math-block\b/);
+});

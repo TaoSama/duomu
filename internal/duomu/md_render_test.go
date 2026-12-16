@@ -179,16 +179,32 @@ const stripTags = (h) => h.replace(/<[^>]+>/g, "");
     "费用 US$100 和 US$200，合计 $300。",
     "检查环境变量 $HOME 和 $PATH，路径 $HOME/$USER 与 $HOME:$PATH，以及 ${HOME}/${PATH}。",
     "价格 $10，运行 \x60echo $HOME\x60 与 \x60a$\x60，完成。",
+    "- Opus 5.5：约 $452，表里写的约 400$，高 13%",
+    "- Sol：约 $226，表里写的约 240$，低 6%",
+    "区间 $100～200$，变量 $foo 约 400$。",
+    "Cost ~$452, listed as ~400$, +13%; alt $452 (400$ in table); range $100–200$; rate $452/mo vs 400$.",
   ];
   for (const s of negatives) {
     const html = mdRender(s);
     assert.ok(!html.includes("katex"), "must NOT trigger math on: " + s + "\nGOT: " + html);
   }
+  const currencyList = mdRender([
+    "- Opus 5.5：约 $452，表里写的约 400$，高 13%",
+    "- Sol：约 $226，表里写的约 240$，低 6%",
+  ].join("\n"));
+  assert.ok(!currencyList.includes("md-math") && !currencyList.includes("katex"), "currency lines must render as plain text: " + currencyList);
+  assert.ok(currencyList.includes("$452") && currencyList.includes("400$"), "first line must preserve both $ signs: " + currencyList);
+  assert.ok(currencyList.includes("$226") && currencyList.includes("240$"), "second line must preserve both $ signs: " + currencyList);
+
+  // Genuine math formulas (including leading-digit inline math and block $$) still render
+  const realMath = mdRender("公式 $x^2$、$\\alpha + \\beta$、$2^n + 1$、$0 < x < 1$、$1, 2, 3$、$2(x+1)$ 与 $\\text{费用} = \\$10$\n\n$$\\frac{a}{b} = c$$");
+  assert.equal((realMath.match(/class="md-math"/g) || []).length, 7, "expected 7 inline math spans: " + realMath);
+  assert.ok(realMath.includes('class="md-math-block"'), "block $$ formula must still render: " + realMath);
 
   // Mixed currency / shell vars AND genuine math on the SAME line
-  const mixed = mdRender("环境变量 $HOME 与单价 $9.99，公式 $E=mc^2$ 和 $a + b = c$ 混排。");
+  const mixed = mdRender("环境变量 $HOME 与单价 $9.99，约 $452，表里写的约 400$，公式 $E=mc^2$ 和 $a + b = c$ 混排。");
   assert.equal((mixed.match(/class="md-math"/g) || []).length, 2, "expected exactly 2 math spans in mixed line: " + mixed);
-  assert.ok(mixed.includes("$HOME") && mixed.includes("$9.99"), "env var and currency preserved verbatim: " + mixed);
+  assert.ok(mixed.includes("$HOME") && mixed.includes("$9.99") && mixed.includes("$452") && mixed.includes("400$"), "env var and currency preserved verbatim: " + mixed);
 
   // Code fence protects $, $$, and \ escapes completely
   const fenced = mdRender([

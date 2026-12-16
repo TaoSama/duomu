@@ -82,7 +82,7 @@ function loadShareCard({ lang = "zh", skin = "default", theme = "light", isSecur
   ctx.window = ctx;
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-share-card.js", "i18n-settings.js", "i18n-reader.js", "share-card.js"]) {
+  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-share-card.js", "i18n-settings.js", "i18n-reader.js", "markdown.js", "rich-content.js", "share-card.js"]) {
     vm.runInContext(readWeb(f), ctx, { filename: f });
   }
   ctx.DuomuI18n.setLang(lang, { persist: false, notify: false });
@@ -919,4 +919,26 @@ test("restoring trimmed media recaptures bitmaps after cache eviction", async ()
   T.resetTrim();
   await waitForCapture(2);
   assert.match(decodeURIComponent(T.state.mediaCache.get(cacheKey).src), /restored/);
+});
+
+test("share-card tokenizeInline keeps currency dollar pairs as plain text and preserves inline math", () => {
+  const { T } = loadShareCard();
+  for (const line of [
+    "Opus 5.5：约 $452，表里写的约 400$，高 13%",
+    "Sol：约 $226，表里写的约 240$，低 6%",
+  ]) {
+    const tokens = JSON.parse(JSON.stringify(T.tokenizeInline(line, false)));
+    assert.deepEqual(tokens, [{ kind: "text", text: line }]);
+  }
+  const mixed = JSON.parse(JSON.stringify(T.tokenizeInline("约 $452，**高 13%**，约 400$，公式 $x^2$、$\\alpha + \\beta$ 与 $\\text{费用} = 10$", false)));
+  assert.deepEqual(mixed, [
+    { kind: "text", text: "约 $452，" },
+    { kind: "bold", text: "高 13%" },
+    { kind: "text", text: "，约 400$，公式 " },
+    { kind: "code", text: "x^2" },
+    { kind: "text", text: "、" },
+    { kind: "code", text: "\\alpha + \\beta" },
+    { kind: "text", text: " 与 " },
+    { kind: "code", text: "\\text{费用} = 10" },
+  ]);
 });
