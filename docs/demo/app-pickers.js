@@ -25,7 +25,7 @@ duomuApp.register(function* (shared) {
   const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${shared.GLYPHS[o.dataset.glyph] || ""}</span>`
     : o.dataset.dot ? `<span class="pi"><span class="dot ${(0, shared.esc)(o.dataset.dot)}"></span></span>` : "";
   const selIcon = (sel) => {
-    const svg = sel.dataset.icon ? shared.ico?.(sel.dataset.icon) : "";
+    const svg = sel.dataset.icon ? (0, shared.ico)(sel.dataset.icon) : "";
     return svg ? `<span class="pi">${svg}</span>` : "";
   };
   function syncPick(sel) {

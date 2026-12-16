@@ -157,7 +157,7 @@ duomuApp.register(function* (shared) {
     mSel.innerHTML = (model ? "" : `<option value="" data-short="${(0, shared.esc)(defModelLbl)}" disabled>${(0, shared.esc)(agentOwnLbl)}</option>`)
       + list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)((0, shared.modelName)(m.id))}" data-sub="${(0, shared.esc)([(0, shared.modelName)(m.id) !== m.id ? m.id : "", m.id === model && own ? agentOwnLbl : ""].filter(Boolean).join(" · "))}">${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("");
     const effs = (0, shared.effortsOf)(info, list.find((m) => m.id === model));
-    const effOpt = (e, extra = "") => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[e] || e || defLbl }) ?? (shared.EFFORT_LABEL[e] || e || defLbl))}" ${extra}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || agentDecidesLbl)}</option>`;
+    const effOpt = (e, extra = "") => `<option value="${(0, shared.esc)(e)}" data-short="${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || defLbl)}" ${extra}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || agentDecidesLbl)}</option>`;
     eSel.innerHTML = (effs.includes(effort) ? "" : effOpt(effort, effort ? "" : "disabled")) + effs.map((e) => effOpt(e, `data-sub="${(0, shared.esc)(e)}"`)).join("");
     mSel.value = model; eSel.value = effort;
     eSel.hidden = !effs.length;

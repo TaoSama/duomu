@@ -73,8 +73,8 @@ duomuApp.register(function* (shared) {
     const keepTxt = globalThis.DuomuI18n?.t("ext.effortKeep") ?? "保持当前";
     const defTxt = globalThis.DuomuI18n?.t("mach.default") ?? "默认";
     const effOpt = (lv, short, sub = "") => `<option value="${(0, shared.esc)(lv)}" data-short="${(0, shared.esc)(short)}"${sub ? ` data-sub="${(0, shared.esc)(sub)}"` : ""}>${(0, shared.esc)(lv ? (shared.EFFORT_LABEL[lv] || lv) : (globalThis.DuomuI18n?.t("launch.defaultWith", { v: shared.EFFORT_LABEL[curEffort] || curEffort || keepTxt }) ?? `默认（${shared.EFFORT_LABEL[curEffort] || curEffort || keepTxt}）`))}</option>`;
-    eSel.innerHTML = effOpt("", globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[curEffort] || curEffort || defTxt }) ?? (shared.EFFORT_LABEL[curEffort] || curEffort || defTxt), e.effort ? (globalThis.DuomuI18n?.t("ext.effortSessionCur") ?? "会话当前") : (globalThis.DuomuI18n?.t("ext.effortAgentDef") ?? "agent 默认"))
-      + effs.map((lv) => effOpt(lv, globalThis.DuomuI18n?.t("pane.effortShort", { v: shared.EFFORT_LABEL[lv] || lv }) ?? (shared.EFFORT_LABEL[lv] || lv), lv)).join("");
+    eSel.innerHTML = effOpt("", shared.EFFORT_LABEL[curEffort] || curEffort || defTxt, e.effort ? (globalThis.DuomuI18n?.t("ext.effortSessionCur") ?? "会话当前") : (globalThis.DuomuI18n?.t("ext.effortAgentDef") ?? "agent 默认"))
+      + effs.map((lv) => effOpt(lv, shared.EFFORT_LABEL[lv] || lv, lv)).join("");
     eSel.hidden = !effs.length && !fixed;
     eSel.disabled = !!fixed;
     eSel.value = !fixed && effs.includes(picked) ? picked : "";

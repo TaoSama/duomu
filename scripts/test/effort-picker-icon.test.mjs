@@ -145,20 +145,24 @@ test("only the four composer/launcher effort pickers opt into the gauge icon and
   const settings = readWeb("app-automation-settings.js");
   const header = readWeb("app-main-chat-history.js");
 
-  for (const [src, id, i18nKey] of [
-    [dialogs, "t-effort", "collie.pickEffort"],
-    [dialogs, "l-effort", "set.effort"],
-    [views, "p-effort", "pane.effortTitle"],
-    [views, "x-effort", "ext.effortTitle"],
+  for (const [src, id, i18nKey, staticTitle] of [
+    [dialogs, "t-effort", "collie.pickEffort", true],
+    [dialogs, "l-effort", "set.effort", true],
+    [views, "p-effort", "pane.effortTitle", false],
+    [views, "x-effort", "ext.effortTitle", false],
   ]) {
     const m = src.match(new RegExp(`<select id="${id}"[^>]*>`));
     assert.ok(m, `missing <select id="${id}">`);
     const tag = m[0];
     assert.match(tag, /data-icon="gauge"/, `${id} should set data-icon="gauge"`);
     assert.match(tag, new RegExp(`data-i18n-pick-title="${i18nKey}"`), `${id} should set data-i18n-pick-title`);
-    assert.match(tag, new RegExp(`data-i18n-title="${i18nKey}"`), `${id} should set data-i18n-title`);
     assert.match(tag, /data-title="[^"]+"/, `${id} should set data-title`);
-    assert.match(tag, /title="[^"]+"/, `${id} should set title`);
+    if (staticTitle) {
+      assert.match(tag, new RegExp(`data-i18n-title="${i18nKey}"`), `${id} should set data-i18n-title`);
+      assert.match(tag, /title="[^"]+"/, `${id} should set title`);
+    } else {
+      assert.doesNotMatch(tag, /data-i18n-title=/, `${id} manages title dynamically in JS`);
+    }
   }
 
   // Labeled form selectors and read-only header status stay text-only.
@@ -166,15 +170,17 @@ test("only the four composer/launcher effort pickers opt into the gauge icon and
   assert.doesNotMatch(header, /gauge/);
 });
 
-test("effortShort drops the text prefix across i18n and all four fallbacks", () => {
-  assert.match(readWeb("i18n-sessions.js"), /"pane\.effortShort": \["\{v\}", "\{v\}"\]/);
+test("pane.effortShort is removed and all four effort pickers drop the text prefix", () => {
+  assert.doesNotMatch(readWeb("i18n-sessions.js"), /"pane\.effortShort"/);
   for (const file of [
     "app-model-pickers.js",
     "app-pane-header-stream.js",
     "app-external-session-stream.js",
     "app-launcher.js",
   ]) {
-    assert.doesNotMatch(readWeb(file), /思考 · /, `${file} should not keep the text prefix fallback`);
+    const src = readWeb(file);
+    assert.doesNotMatch(src, /pane\.effortShort/, `${file} should not reference pane.effortShort`);
+    assert.doesNotMatch(src, /思考 · /, `${file} should not keep the text prefix fallback`);
   }
 });
 
