@@ -346,7 +346,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	wantSummary := r.URL.Query().Get("workers") == "summary"
 	allWorkers := r.URL.Query().Get("workers") == "all"
 	omitEntries := r.URL.Query().Get("entries") == "0"
-	var lastState, lastSuper, lastLifecycle, lastTasks, lastActivityLogs []byte
+	var lastState, lastSuper, lastLifecycle, lastTasks, lastActivityLogs, lastBookmarks []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
 	defer stopLists()
 	tick := time.NewTicker(1 * time.Second)
@@ -412,6 +412,9 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if _, err := sse.sendChangedJSON("activity-logs", s.activityLogsVersion.Load(), &lastActivityLogs); err != nil {
+			return err
+		}
+		if _, err := sse.sendChangedJSON("bookmarks-version", s.bookmarksVersion.Load(), &lastBookmarks); err != nil {
 			return err
 		}
 		return nil

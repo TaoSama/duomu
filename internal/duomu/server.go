@@ -81,6 +81,7 @@ type Server struct {
 	marks               sessionMarks
 	lifecycleVersion    atomic.Uint64
 	activityLogsVersion atomic.Uint64
+	bookmarksVersion    atomic.Uint64
 	tasksVersion        atomic.Uint64
 	tasksDigestMu       sync.Mutex
 	tasksDigestVer      uint64
