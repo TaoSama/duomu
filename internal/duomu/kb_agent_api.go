@@ -61,21 +61,24 @@ func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
 		kinds = []string{k}
 	}
 	limit := kbQueryLimit(r, kbSearchDefaultLimit)
-	objs, err := store.list(kinds, limit)
+	var (
+		objs []kbObject
+		err  error
+	)
+	if external {
+		objs, err = store.listPublic(kinds, limit)
+	} else {
+		objs, err = store.list(kinds, limit)
+	}
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	// External callers only see non-private derived objects.
-	out := []kbObject{}
-	for _, o := range objs {
-		if external && o.forcedPrivate() {
-			continue
-		}
-		out = append(out, o)
+	if objs == nil {
+		objs = []kbObject{}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "external": external})
+	writeJSON(w, http.StatusOK, map[string]any{"entries": objs, "external": external})
 }
 
 func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {

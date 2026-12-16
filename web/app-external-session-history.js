@@ -68,20 +68,24 @@ duomuApp.register(function* (shared) {
     if (item.session && owned.has(item.session)) return true;
     return isDuomuExternalTitle(item.title);
   }
+  let extLoadSeq = 0;
   async function loadExternal() {
     if (document.hidden && ext.length) return;
     const version = sessionListsVersion;
+    const seq = ++extLoadSeq;
+    const isCurrent = () => seq === extLoadSeq && version === sessionListsVersion;
     let result;
     try { result = await (0, shared.api)("/api/external"); } catch {
-      if (version !== sessionListsVersion) return;
+      if (!isCurrent()) return;
       localExtReady = false;
       for (const key of shared.missingSince.keys()) if (!(0, shared.draftMissingFromLists)(key)) shared.missingSince.delete(key);
       return;
     }
+    if (!isCurrent()) return;
     const owned = duomuExternalSessionSet();
-    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"))
+    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext", isCurrent))
       .filter((e) => !isDuomuExternal(e, owned));
-    if (version !== sessionListsVersion) return;
+    if (!isCurrent()) return;
     if (typeof shared.notifyExternalCompletions === "function") (0, shared.notifyExternalCompletions)(ext, rows);
     ext = rows;
     localExtReady = true;
@@ -92,22 +96,26 @@ duomuApp.register(function* (shared) {
 
   // The same list from every other hub, ids tagged; a hub that doesn't
   // answer keeps what it showed last until it is marked offline.
-  async function fromHubs(path, field) {
+  async function fromHubs(path, field, isCurrent) {
     return Promise.all(shared.hubs.map(async (h) => {
       const r = shared.remote.get(h.key);
       if (!r) return [];
       if (!r.online) {
-        r[field + "Ready"] = false;
-        return (r[field] = []);
+        if (!isCurrent || isCurrent()) {
+          r[field + "Ready"] = false;
+          r[field] = [];
+        }
+        return [];
       }
       try {
         const d = await (0, shared.api)(path, { hub: h });
+        if (isCurrent && !isCurrent()) return r[field] || [];
         r[field + "Ready"] = true;
         r[field] = (d.sessions || []).map((e) => ({
           ...(0, shared.tagIds)(e, h.key), id: (0, shared.tagged)(e.id, h.key), machine: (0, shared.tagged)(e.machine, h.key), hub: h.key,
         }));
       } catch {
-        r[field + "Ready"] = false;
+        if (!isCurrent || isCurrent()) r[field + "Ready"] = false;
       }
       return r[field] || [];
     }));
