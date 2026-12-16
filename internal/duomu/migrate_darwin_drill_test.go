@@ -84,6 +84,8 @@ func TestLaunchdZeroDisruptionDrill(t *testing.T) {
 		}
 	})
 
+	readyFile := serviceReadyPath(fakeNewData, role)
+
 	// Spawn a detached mock herdr (Setsid=true, matching startDetachedHerdrCommand
 	// in herdr.go) which spawns a mock worker process underneath it.
 	daemonScript := fmt.Sprintf(`#!/bin/sh
@@ -103,9 +105,11 @@ if [ ! -f %q ]; then
     sleep 300;
   ' %q %q
 fi
+mkdir -p %q
+printf '%%s\n' "$$" > %q
 trap 'exit 0' TERM INT
 while true; do sleep 1; done
-`, envDumpFile, herdrPIDFile, herdrPIDFile, workerPIDFile)
+`, envDumpFile, herdrPIDFile, herdrPIDFile, workerPIDFile, filepath.Dir(readyFile), readyFile)
 
 	if err := os.WriteFile(oldBin, []byte(daemonScript), 0o755); err != nil {
 		t.Fatal(err)
@@ -351,7 +355,7 @@ while true; do sleep 1; done
 	breakerPath := serviceMigrateBreakerPath(fakeOldData, role)
 	badNewPlist := filepath.Join(scratch, "does-not-exist.plist")
 	helperPlist := filepath.Join(fakeOldData, helperLabel+".plist")
-	if err := atomicWriteFile(helperPlist, []byte(launchdMigrateHelperPlist(uid, role, oldPlist, badNewPlist, helperPlist, breakerPath)), 0o600); err != nil {
+	if err := atomicWriteFile(helperPlist, []byte(launchdMigrateHelperPlist(uid, role, oldPlist, badNewPlist, helperPlist, breakerPath, serviceReadyPath(fakeOldData, role))), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_ = exec.Command("launchctl", "bootout", helperDomain).Run()

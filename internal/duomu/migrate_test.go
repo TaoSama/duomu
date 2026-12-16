@@ -1,10 +1,19 @@
 package duomu
 
 import (
+	"context"
+	"encoding/xml"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMigrateDataDirAtomicAndIdempotent(t *testing.T) {
@@ -256,13 +265,15 @@ func TestTransformLaunchdPlistAndHelper(t *testing.T) {
 		}
 	}
 
-	helper := launchdMigrateHelperPlist("501", "node", "/p/com.collie.node.plist", "/p/com.duomu.node.plist", "/d/helper.plist", "/d/.duomu-service-migrate-failed-node")
+	helper := launchdMigrateHelperPlist("501", "node", "/p/com.collie.node.plist", "/p/com.duomu.node.plist", "/d/helper.plist", "/d/.duomu-service-migrate-failed-node", "/d/.duomu-ready-node")
 	for _, want := range []string{
 		"<string>com.duomu.migrate.node</string>",
-		"if launchctl print 'gui/501/com.duomu.node' &gt;/dev/null 2&gt;&amp;1; then",
+		"launchctl print 'gui/501/com.duomu.node'",
 		"launchctl bootout 'gui/501/com.collie.node'",
 		"launchctl bootstrap 'gui/501' '/p/com.duomu.node.plist'",
 		".plist.migrated",
+		".plist.failed",
+		".duomu-ready-node",
 		".duomu-service-migrate-failed-node",
 	} {
 		if !strings.Contains(helper, want) {
@@ -357,7 +368,7 @@ func TestServiceMigrateCircuitBreakerAndHomeEnvGuard(t *testing.T) {
 		t.Fatal("expected breaker tripped when marker exists")
 	}
 
-	script := systemdMigrateScript("collie-node.service", "duomu-node.service", "/u/collie-node.service.d", breaker)
+	script := systemdMigrateScript("collie-node.service", "duomu-node.service", "/u/collie-node.service.d", breaker, serviceReadyPath(dir, "node"))
 	if !strings.Contains(script, "rm -f '"+breaker+"'") || !strings.Contains(script, "printf 'failed\\n' > '"+breaker+"'") {
 		t.Fatalf("systemdMigrateScript missing breaker clear/trip:\n%s", script)
 	}
@@ -382,5 +393,406 @@ func TestDuomuEnvFallback(t *testing.T) {
 	t.Setenv("DUOMU_TEST_SAMPLE", "new")
 	if got := duomuEnv("TEST_SAMPLE"); got != "new" {
 		t.Fatalf("primary got %q, want new", got)
+	}
+}
+
+func TestResolveDataDirUnifiedAndConflictHalt(t *testing.T) {
+	t.Setenv("DUOMU_HOME", "")
+	t.Setenv("COLLIE_HOME", "")
+	os.Unsetenv("DUOMU_HOME")
+	os.Unsetenv("COLLIE_HOME")
+
+	home := t.TempDir()
+	oldDir := filepath.Join(home, ".collie")
+	newDir := filepath.Join(home, ".duomu")
+
+	// Fresh install -> ~/.duomu.
+	if got, err := resolveDataDir(home); err != nil || got != newDir {
+		t.Fatalf("fresh install: got=%q err=%v, want %q", got, err, newDir)
+	}
+
+	// Legacy only -> ~/.collie.
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveDataDir(home); err != nil || got != oldDir {
+		t.Fatalf("legacy only: got=%q err=%v, want %q", got, err, oldDir)
+	}
+
+	// Both real directories exist (e.g. empty shell ~/.duomu created alongside ~/.collie) -> conflict error.
+	if err := os.MkdirAll(newDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveDataDir(home); err == nil {
+		t.Fatal("expected conflict error when both ~/.collie and ~/.duomu exist as real dirs")
+	} else {
+		var conflict *dataDirConflictError
+		if !errors.As(err, &conflict) {
+			t.Fatalf("expected dataDirConflictError, got %T: %v", err, err)
+		}
+	}
+
+	// CLI target must also fail closed on the same conflict instead of opening ~/.duomu.
+	t.Setenv("HOME", home)
+	if _, _, err := cliTarget(); err == nil {
+		t.Fatal("cliTarget must fail closed on data directory conflict")
+	} else {
+		var conflict *dataDirConflictError
+		if !errors.As(err, &conflict) {
+			t.Fatalf("cliTarget error = %T (%v), want dataDirConflictError", err, err)
+		}
+	}
+
+	// Explicit DUOMU_HOME resolves conflict cleanly.
+	t.Setenv("DUOMU_HOME", oldDir)
+	if got, err := resolveDataDir(home); err != nil || got != oldDir {
+		t.Fatalf("explicit DUOMU_HOME: got=%q err=%v, want %q", got, err, oldDir)
+	}
+	os.Unsetenv("DUOMU_HOME")
+
+	// Normal migrated layout (~/.collie symlink -> ~/.duomu) resolves to ~/.duomu.
+	if err := os.RemoveAll(oldDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(newDir, oldDir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveDataDir(home); err != nil || got != newDir {
+		t.Fatalf("migrated symlink: got=%q err=%v, want %q", got, err, newDir)
+	}
+
+	// Symlink ~/.collie pointing elsewhere while ~/.duomu exists -> conflict.
+	otherDir := filepath.Join(home, "elsewhere")
+	os.MkdirAll(otherDir, 0o700)
+	os.Remove(oldDir)
+	os.Symlink(otherDir, oldDir)
+	if _, err := resolveDataDir(home); err == nil {
+		t.Fatal("expected conflict error when ~/.collie links elsewhere")
+	}
+}
+
+func TestVerifyCandidateBinaryAndExtraction(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "duomu")
+	if err := os.WriteFile(good, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nonExec := filepath.Join(dir, "not-exec")
+	if err := os.WriteFile(nonExec, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	brokenLink := filepath.Join(dir, "broken")
+	if err := os.Symlink(filepath.Join(dir, "missing"), brokenLink); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := verifyCandidateBinary(good); err != nil {
+		t.Fatalf("valid binary rejected: %v", err)
+	}
+	for name, path := range map[string]string{
+		"missing":     filepath.Join(dir, "nope"),
+		"directory":   dir,
+		"non-exec":    nonExec,
+		"broken-link": brokenLink,
+		"empty":       "",
+	} {
+		if err := verifyCandidateBinary(path); err == nil {
+			t.Errorf("verifyCandidateBinary(%s=%q) unexpectedly succeeded", name, path)
+		}
+	}
+
+	unit := "[Service]\nExecStart=-\"" + good + "\" node --ui off\n"
+	if got := extractSystemdExecStartBinary(unit); got != good {
+		t.Fatalf("extractSystemdExecStartBinary = %q, want %q", got, good)
+	}
+	plist := "<dict><key>ProgramArguments</key><array><string>" + good + "</string><string>node</string></array></dict>"
+	if got := extractLaunchdProgramBinary(plist); got != good {
+		t.Fatalf("extractLaunchdProgramBinary = %q, want %q", got, good)
+	}
+}
+
+func TestSystemdMigrateScriptReadinessGateAndRollback(t *testing.T) {
+	runCase := func(t *testing.T, mode string) (int, string, bool) {
+		t.Helper()
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		os.MkdirAll(binDir, 0o755)
+		logPath := filepath.Join(tmp, "systemctl.log")
+		breakerPath := serviceMigrateBreakerPath(tmp, "node")
+		readyPath := serviceReadyPath(tmp, "node")
+		oldDropIn := filepath.Join(tmp, "collie-node.service.d")
+		os.MkdirAll(oldDropIn, 0o755)
+		os.WriteFile(filepath.Join(oldDropIn, systemdMigrateDropInName), []byte("[Service]\nKillMode=process\n"), 0o644)
+
+		fakeSystemctl := `#!/bin/sh
+printf '%s\n' "$*" >> ` + shellSingleQuote(logPath) + `
+# strip leading --user
+if [ "$1" = "--user" ]; then shift; fi
+cmd="$1"; shift
+case "$cmd" in
+  start)
+    if [ "$1" = "duomu-node.service" ] && [ "` + mode + `" = "ready" -o "` + mode + `" = "enable-fail" ]; then
+      printf '4242\n' > ` + shellSingleQuote(readyPath) + `
+    fi
+    exit 0
+    ;;
+  show)
+    unit="$1"; shift
+    prop=""
+    while [ $# -gt 0 ]; do
+      if [ "$1" = "-p" ]; then prop="$2"; shift 2; else shift; fi
+    done
+    if [ "` + mode + `" = "early-exit" ]; then
+      if [ "$prop" = "ActiveState" ]; then echo "failed"; else echo "0"; fi
+      exit 0
+    fi
+    if [ "$prop" = "ActiveState" ]; then echo "active"; else echo "4242"; fi
+    exit 0
+    ;;
+  enable)
+    if [ "$1" = "duomu-node.service" ] && [ "` + mode + `" = "enable-fail" ]; then
+      exit 1
+    fi
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, "systemctl"), []byte(fakeSystemctl), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := systemdMigrateScript("collie-node.service", "duomu-node.service", oldDropIn, breakerPath, readyPath)
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"DUOMU_MIGRATE_READY_CHECKS=3",
+			"DUOMU_MIGRATE_READY_INTERVAL=0.05",
+		)
+		err := cmd.Run()
+		exitCode := 0
+		if err != nil {
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				exitCode = ee.ExitCode()
+			} else {
+				t.Fatalf("exec sh: %v", err)
+			}
+		}
+		logBytes, _ := os.ReadFile(logPath)
+		_, breakerTripped := serviceMigrateBreakerTripped(tmp, "node")
+		return exitCode, string(logBytes), breakerTripped
+	}
+
+	t.Run("ready-commits-and-disables-old", func(t *testing.T) {
+		code, logOut, tripped := runCase(t, "ready")
+		if code != 0 || tripped {
+			t.Fatalf("ready case failed: code=%d tripped=%v\nlog:\n%s", code, tripped, logOut)
+		}
+		if strings.Contains(logOut, "enable --now duomu-node.service") {
+			t.Fatalf("must not enable --now before readiness check:\n%s", logOut)
+		}
+		if !strings.Contains(logOut, "--user start duomu-node.service") ||
+			!strings.Contains(logOut, "--user enable duomu-node.service") ||
+			!strings.Contains(logOut, "--user disable collie-node.service") {
+			t.Fatalf("missing expected commit sequence:\n%s", logOut)
+		}
+	})
+
+	t.Run("early-exit-revokes-new-and-restores-old", func(t *testing.T) {
+		code, logOut, tripped := runCase(t, "early-exit")
+		if code == 0 || !tripped {
+			t.Fatalf("early-exit should fail and trip breaker: code=%d tripped=%v\nlog:\n%s", code, tripped, logOut)
+		}
+		if strings.Contains(logOut, "--user disable collie-node.service") {
+			t.Fatalf("early-exit disabled old unit:\n%s", logOut)
+		}
+		if !strings.Contains(logOut, "--user disable --now duomu-node.service") {
+			t.Fatalf("early-exit did not revoke new unit autostart:\n%s", logOut)
+		}
+		if !strings.Contains(logOut, "--user enable --now collie-node.service") {
+			t.Fatalf("early-exit did not restore old unit:\n%s", logOut)
+		}
+	})
+
+	t.Run("enable-fail-revokes-new-and-restores-old", func(t *testing.T) {
+		code, logOut, tripped := runCase(t, "enable-fail")
+		if code == 0 || !tripped {
+			t.Fatalf("enable-fail should fail and trip breaker: code=%d tripped=%v\nlog:\n%s", code, tripped, logOut)
+		}
+		if strings.Contains(logOut, "--user disable collie-node.service") {
+			t.Fatalf("enable-fail disabled old unit:\n%s", logOut)
+		}
+		if !strings.Contains(logOut, "--user disable --now duomu-node.service") ||
+			!strings.Contains(logOut, "--user enable --now collie-node.service") {
+			t.Fatalf("enable-fail rollback incomplete:\n%s", logOut)
+		}
+	})
+}
+
+func TestLaunchdMigrateHelperReadinessGateAndRollback(t *testing.T) {
+	extractScript := func(t *testing.T, plistXML string) string {
+		t.Helper()
+		var doc struct {
+			Dict struct {
+				Array struct {
+					Strings []string `xml:"string"`
+				} `xml:"array"`
+			} `xml:"dict"`
+		}
+		if err := xml.Unmarshal([]byte(plistXML), &doc); err != nil {
+			t.Fatalf("parse helper plist XML: %v", err)
+		}
+		if len(doc.Dict.Array.Strings) < 3 {
+			t.Fatalf("unexpected ProgramArguments: %v", doc.Dict.Array.Strings)
+		}
+		return doc.Dict.Array.Strings[2]
+	}
+
+	runCase := func(t *testing.T, ready bool) (tmp, oldPlist, newPlist, logOut string, tripped bool) {
+		t.Helper()
+		tmp = t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		os.MkdirAll(binDir, 0o755)
+		logPath := filepath.Join(tmp, "launchctl.log")
+		oldPlist = filepath.Join(tmp, "com.collie.node.plist")
+		newPlist = filepath.Join(tmp, "com.duomu.node.plist")
+		helperPlist := filepath.Join(tmp, "com.duomu.migrate.node.plist")
+		breakerPath := serviceMigrateBreakerPath(tmp, "node")
+		readyPath := serviceReadyPath(tmp, "node")
+		os.WriteFile(oldPlist, []byte("<plist>old</plist>"), 0o644)
+		os.WriteFile(newPlist, []byte("<plist>new</plist>"), 0o644)
+		os.WriteFile(helperPlist, []byte("<plist>helper</plist>"), 0o600)
+
+		readyFlag := "0"
+		if ready {
+			readyFlag = "1"
+		}
+		stateFile := filepath.Join(tmp, "bootstrapped")
+		fakeLaunchctl := `#!/bin/sh
+printf '%s\n' "$*" >> ` + shellSingleQuote(logPath) + `
+case "$1" in
+  bootstrap)
+    if [ "$3" = ` + shellSingleQuote(newPlist) + ` ]; then
+      touch ` + shellSingleQuote(stateFile) + `
+      if [ "` + readyFlag + `" = "1" ]; then
+        printf '5151\n' > ` + shellSingleQuote(readyPath) + `
+      fi
+    fi
+    exit 0
+    ;;
+  print)
+    if [ "$2" = "gui/501/com.duomu.node" ] && [ -f ` + shellSingleQuote(stateFile) + ` ]; then
+      if [ "` + readyFlag + `" = "1" ]; then
+        printf '\tstate = running\n\tpid = 5151\n'
+      else
+        printf '\tstate = not running\n'
+      fi
+      exit 0
+    fi
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, "launchctl"), []byte(fakeLaunchctl), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		plistXML := launchdMigrateHelperPlist("501", "node", oldPlist, newPlist, helperPlist, breakerPath, readyPath)
+		script := extractScript(t, plistXML)
+		cmd := exec.Command("/bin/sh", "-c", script)
+		cmd.Env = append(os.Environ(),
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"DUOMU_MIGRATE_START_DELAY=0",
+			"DUOMU_MIGRATE_READY_CHECKS=3",
+			"DUOMU_MIGRATE_READY_INTERVAL=0.05",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("helper script error: %v\n%s", err, out)
+		}
+		b, _ := os.ReadFile(logPath)
+		_, tripped = serviceMigrateBreakerTripped(tmp, "node")
+		return tmp, oldPlist, newPlist, string(b), tripped
+	}
+
+	t.Run("ready-commits-and-retires-old-plist", func(t *testing.T) {
+		_, oldPlist, newPlist, logOut, tripped := runCase(t, true)
+		if tripped {
+			t.Fatalf("breaker tripped on ready case\nlog:\n%s", logOut)
+		}
+		if _, err := os.Stat(oldPlist + ".migrated"); err != nil {
+			t.Fatalf("expected old plist moved to .migrated: %v", err)
+		}
+		if _, err := os.Stat(newPlist); err != nil {
+			t.Fatalf("expected new plist kept: %v", err)
+		}
+	})
+
+	t.Run("early-exit-revokes-new-plist-and-restores-old", func(t *testing.T) {
+		_, oldPlist, newPlist, logOut, tripped := runCase(t, false)
+		if !tripped {
+			t.Fatalf("expected breaker tripped on failed readiness\nlog:\n%s", logOut)
+		}
+		if _, err := os.Stat(oldPlist); err != nil {
+			t.Fatalf("expected old plist preserved on rollback: %v", err)
+		}
+		if _, err := os.Stat(oldPlist + ".migrated"); !os.IsNotExist(err) {
+			t.Fatalf("old plist must not be renamed to .migrated on failure")
+		}
+		if _, err := os.Stat(newPlist); !os.IsNotExist(err) {
+			t.Fatalf("new plist must be moved aside on failure so reboot does not autostart it")
+		}
+		if _, err := os.Stat(newPlist + ".failed"); err != nil {
+			t.Fatalf("expected new plist moved to .failed: %v", err)
+		}
+		if !strings.Contains(logOut, "bootstrap gui/501 "+oldPlist) {
+			t.Fatalf("rollback did not re-bootstrap old plist:\n%s", logOut)
+		}
+	})
+}
+
+func TestSignalHubReadyMarksPIDOnlyAfterHTTP200(t *testing.T) {
+	dir := t.TempDir()
+	ready := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/session" || r.Header.Get("Authorization") != "Bearer tok-123" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		select {
+		case <-ready:
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer ts.Close()
+
+	addr := ts.Listener.Addr().(*net.TCPAddr)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		signalHubReady(ctx, dir, addr, "tok-123")
+		close(done)
+	}()
+
+	time.Sleep(150 * time.Millisecond)
+	if _, err := os.Stat(serviceReadyPath(dir, "hub")); !os.IsNotExist(err) {
+		t.Fatal("ready file created before HTTP 200")
+	}
+
+	close(ready)
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("signalHubReady did not complete after HTTP 200")
+	}
+	got, err := os.ReadFile(serviceReadyPath(dir, "hub"))
+	if err != nil || strings.TrimSpace(string(got)) != strconv.Itoa(os.Getpid()) {
+		t.Fatalf("ready file = %q (err=%v), want pid %d", string(got), err, os.Getpid())
 	}
 }

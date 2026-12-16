@@ -1,6 +1,8 @@
 package duomu
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -42,21 +44,67 @@ func duomuHomeEnvSet() bool {
 	return duomuEnv("HOME") != ""
 }
 
-// defaultDataDir returns the data directory for Duomu:
-// explicit DUOMU_HOME / COLLIE_HOME wins; otherwise ~/.duomu, falling back to
-// ~/.collie only when ~/.duomu does not exist yet and ~/.collie is a directory
-// (e.g. a CLI command run before the daemon migrates, or if migration failed).
+// dataDirConflictError reports that both ~/.collie and ~/.duomu exist as
+// separate entries without one pointing to the other. Hub, Node, and CLI stop
+// with this diagnostic instead of silently opening a split-brain directory.
+type dataDirConflictError struct {
+	OldDir string
+	NewDir string
+}
+
+func (e *dataDirConflictError) Error() string {
+	return fmt.Sprintf("data directory conflict: both %s and %s exist as separate directories; merge or remove one, or set DUOMU_HOME explicitly", e.OldDir, e.NewDir)
+}
+
+// resolveDataDir is the unified data-root selector for Hub, Node, and CLI.
+// Explicit DUOMU_HOME / COLLIE_HOME always wins. Otherwise ~/.duomu is used
+// when ~/.collie is absent or links to ~/.duomu, ~/.collie is used when
+// ~/.duomu does not exist yet, and distinct coexisting directories fail closed
+// with dataDirConflictError.
+func resolveDataDir(home string) (string, error) {
+	if d := duomuEnv("HOME"); d != "" {
+		return d, nil
+	}
+	if home == "" {
+		return "", errors.New("cannot determine home directory; set DUOMU_HOME explicitly")
+	}
+	newDir := filepath.Join(home, ".duomu")
+	oldDir := filepath.Join(home, ".collie")
+	_, newErr := os.Lstat(newDir)
+	_, oldErr := os.Lstat(oldDir)
+	if newErr != nil && !os.IsNotExist(newErr) {
+		return "", newErr
+	}
+	if oldErr != nil && !os.IsNotExist(oldErr) {
+		return "", oldErr
+	}
+	if newErr == nil && oldErr == nil {
+		newStat, nsErr := os.Stat(newDir)
+		oldStat, osErr := os.Stat(oldDir)
+		if nsErr == nil && osErr == nil && os.SameFile(newStat, oldStat) {
+			return newDir, nil
+		}
+		return "", &dataDirConflictError{OldDir: oldDir, NewDir: newDir}
+	}
+	if newErr == nil {
+		return newDir, nil
+	}
+	if oldErr == nil {
+		if fi, err := os.Stat(oldDir); err == nil && fi.IsDir() {
+			return oldDir, nil
+		}
+	}
+	return newDir, nil
+}
+
+// defaultDataDir returns the data directory for Duomu when a caller cannot
+// surface an error directly (startup entry points validate with resolveDataDir).
 func defaultDataDir(home string) string {
+	if d, err := resolveDataDir(home); err == nil {
+		return d
+	}
 	if d := duomuEnv("HOME"); d != "" {
 		return d
 	}
-	newDir := filepath.Join(home, ".duomu")
-	if _, err := os.Lstat(newDir); err == nil {
-		return newDir
-	}
-	oldDir := filepath.Join(home, ".collie")
-	if fi, err := os.Stat(oldDir); err == nil && fi.IsDir() {
-		return oldDir
-	}
-	return newDir
+	return filepath.Join(home, ".duomu")
 }

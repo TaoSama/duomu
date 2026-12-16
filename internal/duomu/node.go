@@ -45,13 +45,17 @@ type nodeConfig struct {
 
 func nodeConfigPath() string { return filepath.Join(collieDir(), "node.json") }
 
-func loadNodeConfig() (nodeConfig, bool) {
+func loadNodeConfigFrom(dir string) (nodeConfig, bool) {
 	var c nodeConfig
-	b, err := os.ReadFile(nodeConfigPath())
+	b, err := os.ReadFile(filepath.Join(dir, "node.json"))
 	if err != nil || json.Unmarshal(b, &c) != nil || c.Hub == "" || c.Token == "" {
 		return c, false
 	}
 	return c, true
+}
+
+func loadNodeConfig() (nodeConfig, bool) {
+	return loadNodeConfigFrom(collieDir())
 }
 
 func runNode(args []string) {
@@ -71,9 +75,14 @@ func runNode(args []string) {
 	}
 	fs.Parse(args)
 	runSelfMigration(selfMigrationOptions{Role: "node", SkipService: *pairOnly})
-	os.MkdirAll(collieDir(), 0o700)
+	dir, err := resolveDataDir(home)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "duomu node:", err)
+		os.Exit(1)
+	}
+	os.MkdirAll(dir, 0o700)
 
-	cfg, ok := loadNodeConfig()
+	cfg, ok := loadNodeConfigFrom(dir)
 	if *code != "" {
 		if *hub == "" {
 			*hub = cfg.Hub
@@ -131,10 +140,13 @@ func runNode(args []string) {
 	defer publishNodeUI("", "")
 	srv.sysmon = startSysmon(ctx, home)
 	srv.sysmon.enableMemSnapshots(collieDir(), "node")
+	defer clearServiceReady(dir, "node")
 	backoff := time.Second
-	var connected func()
-	if reportService != nil {
-		connected = reportService.kick
+	connected := func() {
+		markServiceReady(dir, "node")
+		if reportService != nil {
+			reportService.kick()
+		}
 	}
 	for ctx.Err() == nil {
 		start := time.Now()

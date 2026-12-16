@@ -3,6 +3,7 @@ package duomu
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -16,6 +17,100 @@ func serviceMigrateBreakerPath(dataDir, role string) string {
 		return ""
 	}
 	return filepath.Join(dataDir, ".duomu-service-migrate-failed-"+role)
+}
+
+func serviceReadyPath(dataDir, role string) string {
+	if dataDir == "" || role == "" {
+		return ""
+	}
+	return filepath.Join(dataDir, ".duomu-ready-"+role)
+}
+
+func markServiceReady(dataDir, role string) {
+	p := serviceReadyPath(dataDir, role)
+	if p == "" {
+		return
+	}
+	_ = atomicWriteFile(p, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+}
+
+func clearServiceReady(dataDir, role string) {
+	if p := serviceReadyPath(dataDir, role); p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+func verifyCandidateBinary(bin string) error {
+	bin = strings.TrimSpace(bin)
+	if bin == "" {
+		return fmt.Errorf("empty executable path")
+	}
+	if !strings.Contains(bin, "/") {
+		resolved, err := exec.LookPath(bin)
+		if err != nil {
+			return fmt.Errorf("lookup %q: %w", bin, err)
+		}
+		bin = resolved
+	}
+	fi, err := os.Stat(bin)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", bin)
+	}
+	if fi.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%s is not executable", bin)
+	}
+	return nil
+}
+
+func extractSystemdExecStartBinary(unitContent string) string {
+	section := ""
+	for _, line := range strings.Split(strings.ReplaceAll(unitContent, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
+			section = strings.TrimSuffix(strings.TrimPrefix(trimmed, "["), "]")
+			continue
+		}
+		if section != "Service" || !strings.HasPrefix(trimmed, "ExecStart=") {
+			continue
+		}
+		val := strings.TrimSpace(strings.TrimPrefix(trimmed, "ExecStart="))
+		if val == "" {
+			continue
+		}
+		prefixEnd := 0
+		for prefixEnd < len(val) && strings.ContainsRune("-@+!:", rune(val[prefixEnd])) {
+			prefixEnd++
+		}
+		rest := val[prefixEnd:]
+		if strings.HasPrefix(rest, `"`) {
+			if end := strings.IndexByte(rest[1:], '"'); end >= 0 {
+				return rest[1 : 1+end]
+			}
+		}
+		if split := strings.IndexAny(rest, " \t"); split >= 0 {
+			return rest[:split]
+		}
+		return rest
+	}
+	return ""
+}
+
+var (
+	plistProgramArgsRE = regexp.MustCompile(`(?s)<key>ProgramArguments</key>\s*<array>.*?<string>([^<]+)</string>`)
+	plistProgramRE     = regexp.MustCompile(`(?s)<key>Program</key>\s*<string>([^<]+)</string>`)
+)
+
+func extractLaunchdProgramBinary(plistContent string) string {
+	for _, re := range []*regexp.Regexp{plistProgramArgsRE, plistProgramRE} {
+		if m := re.FindStringSubmatch(plistContent); len(m) == 2 {
+			r := strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")
+			return strings.TrimSpace(r.Replace(m[1]))
+		}
+	}
+	return ""
 }
 
 func serviceMigrateBreakerTripped(dataDir, role string) (string, bool) {
@@ -253,9 +348,12 @@ func shellSingleQuote(s string) string {
 
 // systemdMigrateScript builds the out-of-process shell command executed by
 // systemd-run to switch from collie-<role>.service to duomu-<role>.service
-// safely without killing other processes in the old cgroup. On rollback, it
-// writes breakerPath so the restarted legacy unit does not loop infinitely.
-func systemdMigrateScript(oldUnit, newUnit, oldDropInDir, breakerPath string) string {
+// safely without killing other processes in the old cgroup. It starts the new
+// unit without enabling it first, waits for application readiness (live MainPID
+// matching readyPath), only then enables the new unit and disables the old one.
+// On failure, it revokes new-unit autostart, trips breakerPath, and restores
+// the legacy unit.
+func systemdMigrateScript(oldUnit, newUnit, oldDropInDir, breakerPath, readyPath string) string {
 	tempDropIn := filepath.Join(oldDropInDir, systemdMigrateDropInName)
 	clearBreaker := ""
 	tripBreaker := ""
@@ -268,24 +366,50 @@ func systemdMigrateScript(oldUnit, newUnit, oldDropInDir, breakerPath string) st
 	}
 	return fmt.Sprintf(
 		"systemctl --user stop %s || true; "+
-			"rm -f %s; "+
+			"rm -f %s %s; "+
 			"rmdir %s 2>/dev/null || true; "+
 			"systemctl --user daemon-reload; "+
-			"if systemctl --user enable --now %s; then "+
+			"ready=0; "+
+			"if systemctl --user start %s; then "+
+			"i=0; "+
+			"while [ \"$i\" -lt \"${DUOMU_MIGRATE_READY_CHECKS:-40}\" ]; do "+
+			"state=$(systemctl --user show %s -p ActiveState --value 2>/dev/null || true); "+
+			"pid=$(systemctl --user show %s -p MainPID --value 2>/dev/null || true); "+
+			"if [ \"$state\" = \"failed\" ]; then break; fi; "+
+			"if [ \"$state\" = \"active\" ] && [ -n \"$pid\" ] && [ \"$pid\" != \"0\" ] && [ -f %s ] && [ \"$(cat %s 2>/dev/null)\" = \"$pid\" ]; then "+
+			"ready=1; break; "+
+			"fi; "+
+			"i=$((i + 1)); "+
+			"sleep \"${DUOMU_MIGRATE_READY_INTERVAL:-0.5}\"; "+
+			"done; "+
+			"fi; "+
+			"if [ \"$ready\" = \"1\" ] && systemctl --user enable %s; then "+
 			"%s"+
 			"systemctl --user disable %s || true; "+
 			"else "+
+			"systemctl --user disable --now %s 2>/dev/null || systemctl --user stop %s 2>/dev/null || true; "+
+			"rm -f %s; "+
 			"%s"+
-			"systemctl --user start %s || true; "+
+			"systemctl --user enable --now %s 2>/dev/null || systemctl --user start %s || true; "+
 			"exit 1; "+
 			"fi",
 		shellSingleQuote(oldUnit),
 		shellSingleQuote(tempDropIn),
+		shellSingleQuote(readyPath),
 		shellSingleQuote(oldDropInDir),
+		shellSingleQuote(newUnit),
+		shellSingleQuote(newUnit),
+		shellSingleQuote(newUnit),
+		shellSingleQuote(readyPath),
+		shellSingleQuote(readyPath),
 		shellSingleQuote(newUnit),
 		clearBreaker,
 		shellSingleQuote(oldUnit),
+		shellSingleQuote(newUnit),
+		shellSingleQuote(newUnit),
+		shellSingleQuote(readyPath),
 		tripBreaker,
+		shellSingleQuote(oldUnit),
 		shellSingleQuote(oldUnit),
 	)
 }
@@ -307,11 +431,11 @@ func transformLaunchdPlist(oldContent, role, exe string) string {
 }
 
 // launchdMigrateHelperPlist builds an independent one-shot LaunchAgent plist
-// that stops com.collie.<role>, bootstraps com.duomu.<role> (unless already
-// loaded), disables the old plist file so reboot does not launch duplicates,
-// trips breakerPath on rollback to prevent infinite retry loops, and cleans
-// itself up.
-func launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, breakerPath string) string {
+// that verifies com.duomu.<role> is actually running and ready (live launchd
+// PID matching readyPath) before disabling com.collie.<role>. On failure, it
+// boots out the new service, moves newPlist aside so reboot does not launch it,
+// trips breakerPath, and restores com.collie.<role>.
+func launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, breakerPath, readyPath string) string {
 	helperLabel := "com.duomu.migrate." + role
 	oldDomain := fmt.Sprintf("gui/%s/com.collie.%s", uid, role)
 	newDomain := fmt.Sprintf("gui/%s/com.duomu.%s", uid, role)
@@ -329,17 +453,36 @@ func launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, break
 	}
 
 	script := fmt.Sprintf(
-		"sleep 2; "+
-			"if launchctl print %s >/dev/null 2>&1; then "+
+		"sleep \"${DUOMU_MIGRATE_START_DELAY:-2}\"; "+
+			"ready=0; "+
+			"check_ready() { "+
+			"out=$(launchctl print %s 2>/dev/null) || return 1; "+
+			"pid=$(printf '%%s\\n' \"$out\" | awk '/^[[:space:]]*pid = [0-9]+[[:space:]]*$/ { print $3; exit }'); "+
+			"[ -n \"$pid\" ] && [ -f %s ] && [ \"$(cat %s 2>/dev/null)\" = \"$pid\" ]; "+
+			"}; "+
+			"if check_ready; then "+
 			"launchctl bootout %s 2>/dev/null || true; "+
 			"mv -f %s %s 2>/dev/null || true; "+
 			"%s"+
 			"else "+
 			"launchctl bootout %s 2>/dev/null || true; "+
+			"launchctl bootout %s 2>/dev/null || true; "+
+			"rm -f %s; "+
 			"if launchctl bootstrap %s %s; then "+
+			"i=0; "+
+			"while [ \"$i\" -lt \"${DUOMU_MIGRATE_READY_CHECKS:-40}\" ]; do "+
+			"if check_ready; then ready=1; break; fi; "+
+			"i=$((i + 1)); "+
+			"sleep \"${DUOMU_MIGRATE_READY_INTERVAL:-0.5}\"; "+
+			"done; "+
+			"fi; "+
+			"if [ \"$ready\" = \"1\" ]; then "+
 			"mv -f %s %s 2>/dev/null || true; "+
 			"%s"+
 			"else "+
+			"launchctl bootout %s 2>/dev/null || true; "+
+			"mv -f %s %s 2>/dev/null || rm -f %s 2>/dev/null || true; "+
+			"rm -f %s; "+
 			"%s"+
 			"launchctl bootstrap %s %s 2>/dev/null || true; "+
 			"fi; "+
@@ -347,16 +490,25 @@ func launchdMigrateHelperPlist(uid, role, oldPlist, newPlist, helperPlist, break
 			"rm -f %s; "+
 			"launchctl bootout %s 2>/dev/null || true",
 		shellSingleQuote(newDomain),
+		shellSingleQuote(readyPath),
+		shellSingleQuote(readyPath),
 		shellSingleQuote(oldDomain),
 		shellSingleQuote(oldPlist),
 		shellSingleQuote(oldPlist+".migrated"),
 		clearBreaker,
+		shellSingleQuote(newDomain),
 		shellSingleQuote(oldDomain),
+		shellSingleQuote(readyPath),
 		shellSingleQuote(guiDomain),
 		shellSingleQuote(newPlist),
 		shellSingleQuote(oldPlist),
 		shellSingleQuote(oldPlist+".migrated"),
 		clearBreaker,
+		shellSingleQuote(newDomain),
+		shellSingleQuote(newPlist),
+		shellSingleQuote(newPlist+".failed"),
+		shellSingleQuote(newPlist),
+		shellSingleQuote(readyPath),
 		tripBreaker,
 		shellSingleQuote(guiDomain),
 		shellSingleQuote(oldPlist),

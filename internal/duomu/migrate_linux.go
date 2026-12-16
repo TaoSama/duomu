@@ -65,6 +65,14 @@ func migrateSystemdUnit(oldUnit, newUnit, role, exe, dataDir string) (serviceMig
 		return serviceSkipped, fmt.Errorf("read %s: %w", oldPath, err)
 	}
 	newContent := transformSystemdUnit(string(raw), role, exe)
+	candidateBin := extractSystemdExecStartBinary(newContent)
+	if err := verifyCandidateBinary(candidateBin); err != nil {
+		return serviceSkipped, fmt.Errorf("candidate binary %q invalid: %w", candidateBin, err)
+	}
+	readyPath := serviceReadyPath(dataDir, role)
+	if readyPath == "" {
+		return serviceSkipped, fmt.Errorf("cannot determine readiness path for %s", newUnit)
+	}
 	if err := atomicWriteFile(newPath, []byte(newContent), 0o644); err != nil {
 		return serviceSkipped, fmt.Errorf("write %s: %w", newPath, err)
 	}
@@ -97,7 +105,7 @@ func migrateSystemdUnit(oldUnit, newUnit, role, exe, dataDir string) (serviceMig
 		return serviceSkipped, fmt.Errorf("expected %s KillMode=process before stop, got %q (%v)", oldUnit, killMode, err)
 	}
 
-	script := systemdMigrateScript(oldUnit, newUnit, oldDropInDir, breakerPath)
+	script := systemdMigrateScript(oldUnit, newUnit, oldDropInDir, breakerPath, readyPath)
 	unitName := fmt.Sprintf("duomu-migrate-%s-%d", role, os.Getpid())
 	out, err := exec.Command(
 		"systemd-run", "--user",

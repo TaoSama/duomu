@@ -38,6 +38,13 @@ func collieDir() string {
 }
 
 func runCLI(cmd string, args []string) {
+	if cmd != "help" {
+		home, _ := os.UserHomeDir()
+		if _, err := resolveDataDir(home); err != nil {
+			fmt.Fprintln(os.Stderr, "duomu "+cmd+":", err)
+			os.Exit(1)
+		}
+	}
 	if err := cliCommands[cmd](args); err != nil {
 		fmt.Fprintln(os.Stderr, "duomu "+cmd+":", err)
 		os.Exit(1)
@@ -228,11 +235,15 @@ func cliConnect(req *http.Request, hub, local string, dialGuard func() bool) (*h
 
 // cliTarget finds the paired hub, or the hub on this machine.
 func cliTarget() (base, token string, err error) {
-	if c, ok := loadNodeConfig(); ok {
+	home, _ := os.UserHomeDir()
+	dir, err := resolveDataDir(home)
+	if err != nil {
+		return "", "", err
+	}
+	if c, ok := loadNodeConfigFrom(dir); ok {
 		hub := strings.TrimRight(c.Hub, "/")
 		return hub, c.Token, nil
 	}
-	dir := collieDir()
 	tok, err := os.ReadFile(filepath.Join(dir, "token"))
 	if err != nil {
 		return "", "", fmt.Errorf("no token in %s (is the duomu server set up?)", dir)
