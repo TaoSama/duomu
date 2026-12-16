@@ -274,7 +274,7 @@ duomuApp.register(function* (shared) {
   let pendingScrollPerf = null;
   let lastWheelRtt = 80;
   let screenPrependGen = 0;
-  const screenPerfLog = (window.__collieScreenPerf = []);
+  const screenPerfLog = (window.__duomuScreenPerf = []);
   const wheelUp = window.duomuWheel.tracker(); // how far that turned the program's view up
   // Wheel reports go out BURST at a time, strictly one request in flight
   // (wheel.js sender), without waiting behind unrelated sendChain work. Upward
