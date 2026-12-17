@@ -359,17 +359,6 @@
     return "";
   }
 
-  // An embedded sheet inside a document: a button that opens it as a child tab.
-  function embedSheetHTML(attrs, ctx) {
-    const block = attrs.id || "";
-    const ready = block && ctx.embedBlocks && ctx.embedBlocks.has(block);
-    const range = attrs.range || attrs.cell || "";
-    return `<div class="lk-embed" data-lk-embed="${esc(block)}" data-lk-embed-ready="${ready ? "1" : "0"}">` +
-      `<span class="lk-embed-ico">${globalThis.duomuLarkDocIcons?.svg("sheet") || ctx.icon("table-2")}</span>` +
-      `<button type="button" class="lk-embed-open" data-lk-embed-open="${esc(block)}"${ready ? "" : " disabled"}>` +
-      `${esc(ctx.t("larkReader.embedOpen", "打开内嵌表格"))}${range ? ` · ${esc(range)}` : ""}</button></div>`;
-  }
-
   /* ── return-to-source geometry: only fill the gap, never over-scroll ── */
   function returnScrollDelta(openerRect, viewRect) {
     if (!openerRect || !viewRect) return 0;
@@ -408,7 +397,7 @@
     browserJumpURL, appLinkURL, desktopLaunchKind, anchorFromShareURL, anchorLabel,
     resolveShareURLs, requestShareMeta, launchPlan,
     parseAnnotatedCSV, splitCsvRecords, columnItems, buildSheetModel, cellKey,
-    parseXMLTree, embedSheetHTML, safeHref, returnScrollDelta, locateSourceMessage,
+    parseXMLTree, safeHref, returnScrollDelta, locateSourceMessage,
     taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, paintLinkPreview, larkDocRef, linkTitle, textLinkCards,
   };
   if (typeof window !== "undefined") window.duomuLarkCore = api;

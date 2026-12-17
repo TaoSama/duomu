@@ -2,11 +2,17 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"io"
+	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
+	"slices"
 	"strings"
 )
 
@@ -14,6 +20,7 @@ const maxLarkEmbeddedSheets = 8
 
 type larkEmbeddedSheetRef struct {
 	token, sheetID, blockID, cellRange string
+	inline                             bool
 }
 
 func parseLarkEmbeddedSheets(content string) ([]larkEmbeddedSheetRef, error) {
@@ -54,7 +61,7 @@ func parseLarkEmbeddedSheets(content string) ([]larkEmbeddedSheetRef, error) {
 				blockID != "" && !larkArtifactBlockID.MatchString(blockID) || cellRange != "" && !larkArtifactA1Range.MatchString(cellRange) {
 				return nil, errInvalidLarkEmbeddedSheet
 			}
-			refs = append(refs, larkEmbeddedSheetRef{objectToken, sheetID, blockID, cellRange})
+			refs = append(refs, larkEmbeddedSheetRef{objectToken, sheetID, blockID, cellRange, node.Name.Local == "sheet"})
 		case xml.EndElement:
 			if len(blocks) > 0 {
 				blocks = blocks[:len(blocks)-1]
@@ -102,10 +109,17 @@ func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifa
 		}
 		child, err := s.readLarkSheet(ctx, childRef, childRef.share.URL, embedded.token)
 		if err != nil {
-			return larkArtifactReadResult{}, err
+			if ctx.Err() != nil {
+				return larkArtifactReadResult{}, err
+			}
+			log.Printf("lark reader: embedded sheet: %v", err)
+			continue
 		}
 		if s.ext != nil && !s.larkArtifactsEnabled() {
 			return larkArtifactReadResult{}, larkReadError(http.StatusNotFound, "飞书链接产物不可用")
+		}
+		if embedded.inline {
+			child.SheetStyle = s.readLarkSheetStyle(ctx, childRef.share.URL, child.Location.SheetID, child.Location.ActualRange, len(child.ColIndices))
 		}
 		child.Location.BlockID = embedded.blockID
 		child.Parent = &larkArtifactReadParent{ArtifactID: parentRef.id, ShareID: parentRef.share.ID,
@@ -113,4 +127,68 @@ func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifa
 		parent.EmbeddedSheets = append(parent.EmbeddedSheets, child)
 	}
 	return parent, nil
+}
+
+// lark-cli exports HTML5 blocks as sidecar files beneath its working
+// directory. Resolve them where the command ran, before returning over yamux.
+const maxLarkHTMLBlocksSize = 500_000
+
+type larkHTMLBlockResource struct {
+	Data string `json:"data,omitempty"`
+	Path string `json:"path,omitempty"`
+}
+
+type larkDocumentPayload struct {
+	Document struct {
+		DocumentID string `json:"document_id"`
+		RevisionID int64  `json:"revision_id"`
+		Content    string `json:"content"`
+		References struct {
+			HTML map[string]larkHTMLBlockResource `json:"html5-block"`
+		} `json:"reference_map"`
+	} `json:"document"`
+}
+
+func resolveLarkHTMLSidecars(raw []byte, dir string) ([]byte, error) {
+	var envelope struct {
+		OK       bool                `json:"ok"`
+		Identity string              `json:"identity"`
+		Data     larkDocumentPayload `json:"data"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil || !envelope.OK || envelope.Identity != "user" {
+		return raw, nil
+	}
+	resources := envelope.Data.Document.References.HTML
+	if len(resources) == 0 {
+		return raw, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	remaining := maxLarkHTMLBlocksSize
+	for _, ref := range slices.Sorted(maps.Keys(resources)) {
+		resource := resources[ref]
+		if resource.Data != "" || remaining == 0 {
+			continue
+		}
+		name := strings.TrimPrefix(resource.Path, "@")
+		if !strings.HasPrefix(name, "doc-fetch-resources/") || path.Clean(name) != name || path.Ext(name) != ".html" {
+			continue
+		}
+		info, err := root.Stat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > int64(remaining) {
+			continue
+		}
+		body, err := root.ReadFile(name)
+		if err != nil {
+			log.Printf("lark reader: could not read HTML block: %v", err)
+			continue
+		}
+		remaining -= len(body)
+		resources[ref] = larkHTMLBlockResource{Data: string(body)}
+	}
+	// Only these document fields and resources are consumed by the reader.
+	return json.Marshal(envelope)
 }

@@ -38,6 +38,7 @@ type larkArtifactReadResult struct {
 	RowIndices     []int                    `json:"row_indices,omitempty"`
 	ColIndices     []string                 `json:"col_indices,omitempty"`
 	Truncated      bool                     `json:"truncated,omitempty"`
+	HTMLBlocks     map[string]string        `json:"html_blocks,omitempty"`
 	EmbeddedSheets []larkArtifactReadResult `json:"embedded_sheets,omitempty"`
 	Sheets         []larkSheetTab           `json:"sheets,omitempty"`
 	SheetStyle     *larkSheetStyle          `json:"sheet_style,omitempty"`
@@ -356,13 +357,7 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 	if err != nil {
 		return larkArtifactReadResult{}, err
 	}
-	var payload struct {
-		Document struct {
-			DocumentID string `json:"document_id"`
-			RevisionID int64  `json:"revision_id"`
-			Content    string `json:"content"`
-		} `json:"document"`
-	}
+	var payload larkDocumentPayload
 	if json.Unmarshal(data, &payload) != nil || payload.Document.DocumentID == "" {
 		return larkArtifactReadResult{}, larkReadError(http.StatusBadGateway, "文档正文读取结果不完整")
 	}
@@ -374,6 +369,17 @@ func (s *Server) readLarkDocument(ctx context.Context, ref larkArtifactRef, docU
 		BrowserURL: ref.share.BrowserURL, AppURL: ref.share.AppURL, DesktopAppURL: ref.share.DesktopAppURL,
 		Format: "xml", Content: payload.Document.Content, RevisionID: payload.Document.RevisionID,
 		Location: location, DocumentID: token,
+	}
+	remaining := maxLarkHTMLBlocksSize
+	for ref, resource := range payload.Document.References.HTML {
+		if !larkArtifactBlockID.MatchString(ref) || resource.Data == "" || len(resource.Data) > remaining {
+			continue
+		}
+		if result.HTMLBlocks == nil {
+			result.HTMLBlocks = make(map[string]string)
+		}
+		result.HTMLBlocks[ref] = resource.Data
+		remaining -= len(resource.Data)
 	}
 	s.larkMedia.grant(payload.Document.Content)
 	s.larkMedia.grantKeys("doc:" + token)

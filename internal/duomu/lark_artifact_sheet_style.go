@@ -133,9 +133,7 @@ func (s *Server) readLarkSheetStyle(ctx context.Context, sheetURL, sheetID, actu
 	return style
 }
 
-// addLarkSheetStyle adds the look of a sheet the reader opened directly.
-// Sheets embedded in a document keep the plain grid so reading a document
-// stays a handful of calls.
+// addLarkSheetStyle keeps the plain grid if optional formatting is unavailable.
 func (s *Server) addLarkSheetStyle(ctx context.Context, sheetURL string, result larkArtifactReadResult, err error) (larkArtifactReadResult, error) {
 	if err == nil {
 		result.SheetStyle = s.readLarkSheetStyle(ctx, sheetURL, result.Location.SheetID, result.Location.ActualRange, len(result.ColIndices))

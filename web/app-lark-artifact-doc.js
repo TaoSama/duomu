@@ -173,21 +173,36 @@
     return `<li${blockAttr(attrs)}${seq}><div class="lk-li">${own || "<br>"}</div>${kids}</li>`;
   }
 
-  function renderChildren(node, ctx) {
-    return node.children.map((c) => renderNode(c, ctx)).join("");
+  function renderNodes(nodes, ctx) {
+    let afterSheet = false;
+    return nodes.map((node) => {
+      const spacer = afterSheet && node.tag === "p" &&
+        node.children.every((child) => isBlank(child) || child.tag === "br");
+      if (!spacer && !isBlank(node)) afterSheet = node.tag === "sheet";
+      return renderNode(node, ctx, spacer);
+    }).join("");
   }
 
-  function renderNode(node, ctx) {
+  function renderChildren(node, ctx) {
+    return renderNodes(node.children, ctx);
+  }
+
+  function renderNode(node, ctx, spacer = false) {
     if (node.type === "text") return esc(node.text);
     const { tag, attrs } = node;
     if (DROP.has(tag)) return "";
-    if (tag === "sheet" || (tag === "cite" && attrs["file-type"] === "sheets" && attrs.type !== "doc")) return C.embedSheetHTML(attrs, ctx);
     switch (tag) {
+      case "sheet": {
+        const sheet = ctx.embeddedSheet?.(attrs.id);
+        return sheet
+          ? `<div class="lk-embed" data-lk-embed="${esc(attrs.id)}"${blockAttr(attrs)}>${sheet}</div>`
+          : placeholder(ctx, attrs, { icon: "table-2", title: ctx.t("larkReader.sheet", "工作表") });
+      }
       case "br": return "<br>";
       case "p": {
         const inner = renderChildren(node, ctx);
         const align = ["center", "right"].includes(attrs.align) ? ` style="text-align:${attrs.align}"` : "";
-        return `<p${blockAttr(attrs)}${align}>${inner || "<br>"}</p>`;
+        return `<p${spacer ? ' class="lk-embed-spacer"' : ""}${blockAttr(attrs)}${align}>${inner || "<br>"}</p>`;
       }
       case "a": {
         const href = safeHref(attrs.href || attrs.url);
@@ -203,7 +218,8 @@
       }
       case "b": case "strong": case "i": case "em": case "u": case "s": case "del":
         return `<${tag}>${renderChildren(node, ctx)}</${tag}>`;
-      case "cite": return mention(attrs, ctx);
+      case "cite":
+        return mention(attrs["file-type"] === "sheets" ? { ...attrs, type: "doc" } : attrs, ctx);
       case "ul": case "ol":
         return `<${tag}${blockAttr(attrs)}>${node.children.filter((c) => c.tag === "li").map((li) => listItem(li, ctx, tag === "ol")).join("")}</${tag}>`;
       case "li": return `<ul>${listItem(node, ctx, false)}</ul>`;
@@ -233,12 +249,27 @@
       case "img": return figure(attrs, ctx, "image");
       case "whiteboard": return figure(attrs, ctx, "whiteboard");
       case "chat_card": return chatCard(attrs, ctx);
-      case "html5-block":
-        return placeholder(ctx, attrs, { icon: "globe", title: ctx.t("larkReader.webBlock", "网页内容块"), body: attrs.alt || "" });
-      case "readonly-block":
-        return placeholder(ctx, attrs, { icon: "globe", title: ctx.t("larkReader.appBlock", "应用内容块"), body: "" });
-      case "synced-source": case "synced-reference":
-        return `<div class="lk-synced"${blockAttr(attrs)}>${renderChildren(node, ctx)}</div>`;
+      case "html5-block": {
+        const ref = attrs["data-ref"];
+        const html = ctx.htmlBlocks && Object.hasOwn(ctx.htmlBlocks, ref) && ctx.htmlBlocks[ref];
+        const title = ctx.t("larkReader.webBlock", "网页内容块");
+        const fallback = placeholder(ctx, attrs, { icon: "globe", title, body: attrs.alt || "" });
+        return html
+          ? `<div class="lk-html-block"${blockAttr(attrs)}><iframe class="lk-html-frame" sandbox="allow-same-origin" referrerpolicy="no-referrer" title="${esc(attrs.alt || title)}"></iframe><template data-lk-html>${esc(html)}</template><template data-lk-html-fallback>${fallback}</template></div>`
+          : fallback;
+      }
+      case "readonly-block": {
+        const content = renderChildren(node, ctx).trim();
+        return content ? `<div${blockAttr(attrs)}>${content}</div>`
+          : placeholder(ctx, attrs, { icon: "globe", title: ctx.t("larkReader.appBlock", "应用内容块") });
+      }
+      case "bitable": case "base_ref": case "base-ref":
+        return placeholder(ctx, attrs, { icon: "table-2", title: ctx.t("larkReader.kindBitable", "多维表格") });
+      case "synced-source": case "synced-reference": case "synced_source": case "synced_reference": {
+        const synced = renderChildren(node, ctx).trim();
+        return synced ? `<div class="lk-synced"${blockAttr(attrs)}>${synced}</div>`
+          : placeholder(ctx, attrs, { icon: "link", title: ctx.t("larkReader.syncedBlock", "同步块") });
+      }
       default:
         if (Object.hasOwn(PLAIN_BLOCK, tag)) {
           return tag === "hr" ? `<hr${blockAttr(attrs)}>` : `<${tag}${blockAttr(attrs)}>${renderChildren(node, ctx)}</${tag}>`;
@@ -250,7 +281,7 @@
   }
 
   function xmlToSafeHTML(xml, ctx) {
-    return parseXMLTree(xml).filter((n) => !isBlank(n)).map((n) => renderNode(n, ctx)).join("");
+    return renderNodes(parseXMLTree(xml).filter((n) => !isBlank(n)), ctx);
   }
 
   // The document's own title (<title>), shown once in the reader's header.
@@ -275,5 +306,37 @@
     return out;
   }
 
-  Object.assign(C, { xmlToSafeHTML, docTitle, docOutline });
+  function mountHTMLBlocks(body) {
+    for (const source of body.querySelectorAll("template[data-lk-html]")) {
+      const frame = source.previousElementSibling;
+      const markup = document.createElement("template");
+      markup.innerHTML = source.content.textContent;
+      // Keep authored HTML and SVG styling inside a read-only document.
+      markup.content.querySelectorAll("script, iframe, frame, object, embed, base, link, meta, title, form").forEach((el) => el.remove());
+      markup.content.querySelectorAll("a").forEach((el) => {
+        el.removeAttribute("href");
+        el.removeAttribute("xlink:href");
+      });
+      frame.addEventListener("load", () => {
+        const doc = frame.contentDocument;
+        if (!doc?.body || doc.URL !== "about:srcdoc") return;
+        const size = () => {
+          const height = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height));
+          if (height > 0 && Number(frame.height) !== height) frame.height = height;
+        };
+        if (!doc.body.scrollHeight && !doc.body.getBoundingClientRect().height) {
+          frame.parentElement.replaceWith(source.nextElementSibling.content.cloneNode(true));
+          return;
+        }
+        const observer = new frame.contentWindow.ResizeObserver(size);
+        observer.observe(doc.body);
+        size();
+      });
+      frame.srcdoc = '<!doctype html><meta charset="utf-8">' +
+        `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">` +
+        '<style>body{display:flow-root;margin:0}</style>' + markup.innerHTML;
+    }
+  }
+
+  Object.assign(C, { xmlToSafeHTML, docTitle, docOutline, mountHTMLBlocks });
 })();

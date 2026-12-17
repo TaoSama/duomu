@@ -41,7 +41,7 @@
   gap: 6px;
   min-width: 0;
   padding: 0 4px 0 10px;
-  height: 32px;
+  height: var(--seg-h);
   border: 0;
   background: transparent;
   font-size: var(--fs-small);
@@ -66,7 +66,8 @@
 .lk-tab-x svg { width: 14px; height: 14px; }
 
 .lk-scroll {
-  flex: 1;
+  flex: 1 1 0;
+  contain: paint;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
@@ -197,31 +198,9 @@
 .lk-doc [data-lk-block] { scroll-margin-top: 12px; border-radius: 6px; }
 .lk-doc [data-lk-block][data-lk-highlight="true"] { outline: 2px solid var(--info); outline-offset: 4px; }
 
-.lk-embed {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 14px 0;
-  padding: 10px 12px;
-  border: var(--bw) solid var(--line);
-  border-radius: var(--btn-radius);
-  background: var(--bg-2);
-}
-.lk-embed-ico { display: inline-grid; place-items: center; width: 30px; height: 30px; flex: none; border: var(--bw) solid var(--line); border-radius: calc(8px * var(--round)); background: var(--bg); color: var(--t-icon); }
-.lk-embed-ico svg { width: 16px; height: 16px; }
-.lk-embed-open {
-  display: inline-flex; align-items: center; gap: 6px;
-  min-height: var(--seg-h);
-  padding: 0 10px;
-  border: 0; background: transparent;
-  color: var(--accent);
-  font-size: var(--fs-small);
-  font-weight: var(--fw-medium);
-  text-align: left;
-  cursor: pointer;
-}
-.lk-embed-open:hover:not(:disabled) { background: var(--bg-3); border-radius: var(--btn-radius); }
-.lk-embed-open:disabled { color: var(--t-hint); cursor: default; }
+.lk-embed { margin: 0 0 8px; min-width: 0; }
+.lk-embed > .lk-sheet { margin: 0; }
+.lk-embed .lk-grid-scroll { max-height: min(52vh, 440px); overscroll-behavior-x: contain; }
 
 .lk-sheet { margin-top: 16px; border: var(--bw) solid var(--line-2); border-radius: var(--btn-radius); overflow: hidden; }
 .lk-sheet-name { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-bottom: var(--bw) solid var(--line); font-weight: var(--fw-strong); font-size: var(--fs-meta); }

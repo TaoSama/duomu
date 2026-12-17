@@ -133,7 +133,7 @@ test("annotated CSV parses quoted commas and [row=n] markers", () => {
 });
 
 test("XML rendering escapes all dynamic content and drops dangerous markup", () => {
-  const ctx = { icon: () => "", t: (k, zh) => zh, embedBlocks: new Set(["embed-one"]) };
+  const ctx = { icon: () => "", t: (k, zh) => zh, embeddedSheet: () => "<table><tr><td>Cell</td></tr></table>" };
   const html = C.xmlToSafeHTML(
     '<p id="b1">hi <script>alert(1)</script><img src=x onerror="alert(2)"></p>' +
     '<a href="javascript:alert(3)">x</a><a href="https://ok.example/a">ok</a>' +
@@ -152,7 +152,7 @@ test("XML rendering escapes all dynamic content and drops dangerous markup", () 
   assert.doesNotMatch(html, /href="javascript:/i);
   assert.match(html, /href="https:\/\/ok\.example\/a"/);
   assert.match(html, /data-lk-block="b1"/);
-  assert.match(html, /data-lk-embed="embed-one"[^>]*data-lk-embed-ready="1"/);
+  assert.match(html, /data-lk-embed="embed-one"[^>]*><table>/);
   // Entity text is decoded then safely re-escaped.
   assert.match(C.xmlToSafeHTML("<p>a &lt; b &amp; c</p>", ctx), /a &lt; b &amp; c/);
 });
@@ -432,7 +432,9 @@ test("view composes the sheet grid, gap labels and safe doc body", () => {
   const doc = { key: "d", title: "分工文档", format: "xml", kind: "docx", response: docResponse() };
   const docHtml = view.docHTML(doc);
   assert.match(docHtml, /data-lk-block="heading"/);
-  assert.match(docHtml, /data-lk-embed-open="embed-one"/);
+  assert.match(docHtml, /data-lk-embed="embed-one"[\s\S]*data-lk-embed-open="embed-one"[\s\S]*class="lk-grid"/);
+  assert.equal((docHtml.match(/class="lk-grid"/g) || []).length, 1, "document mentions remain inline links");
+  assert.doesNotMatch(docHtml, /id="lk-cell-/);
   assert.doesNotMatch(docHtml, /<script/i);
   assert.doesNotMatch(docHtml, /lk-doc-meta/);
   assert.equal(view.sourceBox({ source: { kind: "task", task: "t" } }), "");
@@ -520,7 +522,7 @@ test("reader error view shows clear reason, actionable hint and Feishu open link
   assert.doesNotMatch(technical, /data-lk-error-open/, "non-Feishu URLs must not become open links");
 });
 
-test("reader tabs and embedded sheets use the inbox's Feishu document icons", async () => {
+test("reader tabs use the inbox's Feishu document icons", async () => {
   const { readFileSync } = await import("node:fs");
   const vm = await import("node:vm");
   globalThis.window = globalThis;
@@ -533,8 +535,6 @@ test("reader tabs and embedded sheets use the inbox's Feishu document icons", as
     const html = view.tabsHTML({ keys: kinds, activeKey: "docx", tabs });
     for (const kind of kinds) assert.match(html, new RegExp(`data-lk-tab="${kind}"[^>]*><svg class="lark-doc-icon" data-doc-icon="${kind}"`));
     assert.doesNotMatch(html, /class="lk-tab-name"[^>]*><svg lucide/);
-    const doc = view.docHTML({ key: "d", title: "文档", format: "xml", kind: "docx", response: docResponse() });
-    assert.match(doc, /class="lk-embed-ico"><svg class="lark-doc-icon" data-doc-icon="sheet"/);
   } finally {
     delete globalThis.duomuLarkDocIcons;
     delete globalThis.window;
@@ -630,4 +630,17 @@ test("lookup asks again for what the hub could not answer, and keeps what it did
   await settle();
   const names = asked.filter((r) => !r.pictures);
   assert.deepEqual(names.map((r) => [r.users, r.chats]), [[["ou_1", "ou_2"], ["oc_1"]], [["ou_1"], ["oc_1"]]]);
+});
+
+test("unsupported embeds keep compact links while returned synced content renders", () => {
+  const html = C.xmlToSafeHTML('<synced_reference id="sync"><p>Synced text</p></synced_reference>' +
+    '<synced-reference id="missing"></synced-reference><bitable id="base"></bitable>' +
+    '<readonly-block id="app"><p>Readable app text</p></readonly-block><sheet id="unavailable"></sheet>', {
+    icon: () => "", t: (k, zh) => zh, docURL: "https://team.feishu.cn/docx/D1",
+  });
+  assert.match(html, /class="lk-synced" data-lk-block="sync"><p>Synced text<\/p>/);
+  assert.match(html, /class="lk-ph" data-lk-block="missing"[^>]*>.*#missing/);
+  assert.match(html, /class="lk-ph" data-lk-block="base"[^>]*>.*#base/);
+  assert.match(html, /data-lk-block="app"><p>Readable app text<\/p>/);
+  assert.match(html, /class="lk-ph" data-lk-block="unavailable"[^>]*>.*#unavailable/);
 });

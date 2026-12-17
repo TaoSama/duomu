@@ -82,7 +82,7 @@ const readJSON = (req) => new Promise((resolve) => {
 });
 
 async function setup(t, { width = 900, height = 900, lang = "en", owner = "ou_owner", modifier = "ou_one",
-  modifiedAt = Math.floor(Date.now() / 1000), timezoneId, now } = {}) {
+  modifiedAt = Math.floor(Date.now() / 1000), timezoneId, now, docResult = DOC } = {}) {
   const { chromium } = createRequire(import.meta.url)(pwPath);
   const avatar = png(8, 8, [51, 112, 255]);
   const board = png(410, 356, [200, 220, 250]);
@@ -100,7 +100,7 @@ async function setup(t, { width = 900, height = 900, lang = "en", owner = "ou_ow
       `<script>globalThis.DuomuI18n={getLang:()=>${JSON.stringify(lang)},t:(k,v,zh)=>({"larkReader.groupCardJoined":"Group card (Joined)","larkReader.groupCard":"Group card","larkReader.modified":"Modified {when}","common.today":"Today","common.yesterday":"Yesterday"}[k]||zh||k).replace(/\\{(\\w+)\\}/g,(_,m)=>v?.[m]??"")}</script>` +
       `${SCRIPTS.map((s) => `<script src="/${s}"></script>`).join("")}</body></html>`);
     if (url.pathname === "/api/super/lark-artifact/read") {
-      readJSON(req).then((q) => send(200, "application/json", JSON.stringify(q.share === "s2" ? SHEET : DOC)));
+      readJSON(req).then((q) => send(200, "application/json", JSON.stringify(q.share === "s2" ? SHEET : docResult)));
       return;
     }
     if (url.pathname === "/api/super/lark-artifact/lookup") {
@@ -294,5 +294,66 @@ browserTest("a sheet shows filter buttons on its filter's header row and note co
   assert.deepEqual(marks.buttons, ["absolute", "absolute"]);
   assert.deepEqual(marks.noted, ["C2"]);
   assert.equal(marks.corner, "6.5px");
+  assert.deepEqual(errors, []);
+});
+
+browserTest("anchored callouts and independently scrollable embeds fit the phone reader", async (t) => {
+  const child = {
+    ...SHEET,
+    content: Array.from({ length: 40 }, (_, i) => `[row=${i+1}] Name,Area,Note`).join("\n"),
+    row_indices: Array.from({ length: 40 }, (_, i) => i + 1),
+    location: { ...SHEET.location, actual_range: "A1:C40", block_id: "sheet1" },
+    parent: { artifact: DOC.artifact, share: DOC.share, block_id: "sheet1", url: DOC.url },
+    sheet_style: {
+      layout: { column_widths: [{ cols: "A:C", width: 200 }], merged_cells: [{ range: "A1:B1" }] },
+      cells: { ranges: [{ row_indices: [1], col_indices: ["A"], cells: [[{
+        bg: "#ffdddd", rt: [["link", "Name", "https://example.com/name"]],
+      }]] }] },
+    },
+  };
+  const { page, errors, release } = await setup(t, {
+    width: 390, height: 844,
+    docResult: {
+      ...DOC,
+      location: { block_id: "anchor" },
+      content: '<callout id="call"><p>Opening text</p><p id="anchor">Anchored text</p></callout>' +
+        '<html5-block data-ref="timeline" alt="Timeline"></html5-block>' +
+        '<sheet id="sheet1" sheet-id="t" token="S1"></sheet><p id="blank1"></p><p id="blank2"></p><p>After the grid</p>',
+      html_blocks: { timeline: '<script>window.bad=true</script><svg width="240" height="77"><text x="0" y="21">Rendered timeline</text></svg>' },
+      embedded_sheets: [child],
+    },
+  });
+  release();
+  await open(page, "s");
+  await page.waitForSelector('[data-lk-highlight="true"]');
+  const frame = page.frameLocator(".lk-html-frame");
+  await frame.getByText("Rendered timeline").waitFor();
+  assert.equal(await frame.locator("script").count(), 0);
+  await page.waitForFunction(() => document.querySelector(".lk-html-frame").offsetHeight < 150);
+  const layout = await page.evaluate(() => {
+    const tabs = document.querySelector(".lk-tabs").getBoundingClientRect();
+    const callout = document.querySelector(".lk-callout").getBoundingClientRect();
+    const grid = document.querySelector(".lk-embed .lk-grid-scroll");
+    const scroller = document.querySelector(".lk-scroll");
+    return {
+      offset: callout.top - tabs.bottom,
+      outerOverflow: scroller.scrollWidth - scroller.clientWidth,
+      horizontal: grid.scrollWidth > grid.clientWidth,
+      vertical: grid.scrollHeight > grid.clientHeight,
+      blankHeight: document.querySelector('[data-lk-block="blank1"]').offsetHeight,
+    };
+  });
+  assert.ok(layout.offset >= 0);
+  assert.equal(layout.outerOverflow, 0);
+  assert.equal(layout.blankHeight, 0);
+  assert.ok(layout.horizontal && layout.vertical);
+  assert.equal(await page.locator(".lk-embed td.lk-tint").getAttribute("colspan"), "2");
+  assert.equal(await page.locator(".lk-embed td.lk-tint a").getAttribute("href"), "https://example.com/name");
+  await page.locator('.lk-embed [data-lk-cell="C2"]').press("Enter");
+  assert.equal(await page.locator(".lk-embed [data-lk-current-cell]").textContent(), "C2");
+  await page.locator("[data-lk-embed-open]").click();
+  await page.waitForSelector(".lk-inner > .lk-sheet");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".lk-embed .lk-grid");
   assert.deepEqual(errors, []);
 });
