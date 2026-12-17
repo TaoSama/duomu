@@ -12,8 +12,7 @@ duomuApp.register(function* (shared) {
   let savedSnapshot = "";
   let delegated = false;
 
-  const CHAT_RULES = ["mentions", "mine", "dm", "group", "bot", "official", "muted", "collapsed", "done"];
-  const DOC_RULES = ["mentions", "comment_mentions", "authored", "viewed"];
+  const RETENTION_DAYS_MAX = 36500;
   const MODES = [["skip", "kb.overrideModeSkip", "跳过"], ["personal", "kb.overrideModePersonal", "仅自己保存"], ["keep", "kb.overrideModeKeep", "全部保存"]];
 
   // Rule ids are snake_case protocol keys; i18n keys are camelCase, so
@@ -36,6 +35,11 @@ duomuApp.register(function* (shared) {
       </div>`).join("");
   }
 
+  function retentionInput(days, attrs) {
+    return `<input type="number" min="1" max="${RETENTION_DAYS_MAX}" value="${Number(days) || ""}"
+      placeholder="${esc(h().tt("kb.useGlobalRetention", "沿用全局"))}" data-kb-retention-days ${attrs}>`;
+  }
+
   function ruleRow(rule, kind, name) {
     const enabled = rule.enabled === true;
     return `<div class="kb-rule-item">
@@ -48,7 +52,7 @@ duomuApp.register(function* (shared) {
       ${name === "mine" ? `<label class="kb-rule-param"><span>${esc(h().tt("kb.ruleContext", "上下文条数"))}</span>
         <input type="number" min="0" max="200" value="${Number(rule.context) || 0}" data-kb-rule-context="${kind}:${name}"></label>` : ""}
       <label class="kb-rule-param"><span>${esc(h().tt("kb.ruleDays", "保留天数"))}</span>
-        <input type="number" min="0" max="36500" value="${Number(rule.days) || 0}" data-kb-rule-days="${kind}:${name}"></label>
+        ${retentionInput(rule.days, `data-kb-rule-days="${kind}:${name}"`)}</label>
     </div>`;
   }
 
@@ -64,7 +68,7 @@ duomuApp.register(function* (shared) {
       <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
         <select data-kb-override-mode="${i}">${MODES.map(([m, key, zh]) => `<option value="${m}" ${ov.mode === m ? "selected" : ""}>${esc(h().tt(key, zh))}</option>`).join("")}</select>
         <label class="kb-rule-param"><span>${esc(h().tt("kb.overrideDays", "天数", { n: "" }))}</span>
-          <input type="number" min="0" max="36500" value="${Number(ov.days) || 0}" data-kb-override-days="${i}"></label>
+          ${retentionInput(ov.days, `data-kb-override-days="${i}"`)}</label>
         <button type="button" class="btn small danger" data-kb-override-del="${i}">${esc(h().tt("kb.remove", "移除"))}</button>
       </div></div>`).join("");
   }
@@ -91,8 +95,8 @@ duomuApp.register(function* (shared) {
     <section class="card set-sec">
       <header><div><h4>${ico("clock")}${esc(t("kb.secRetention", "留存与遗忘"))}</h4></div></header>
       <div class="set-grid">
-        <label>${esc(t("kb.textDays", "文本保留天数"))}<input type="number" min="1" max="36500" id="kb-text-days" value="${Number(draft.retention.text_days) || 365}"></label>
-        <label>${esc(t("kb.attachmentDays", "附件保留天数"))}<input type="number" min="1" max="36500" id="kb-attachment-days" value="${Number(draft.retention.attachment_days) || 30}"></label>
+        <label>${esc(t("kb.textDays", "文本保留天数"))}<input type="number" min="1" max="${RETENTION_DAYS_MAX}" id="kb-text-days" value="${Number(draft.retention.text_days) || 365}"></label>
+        <label>${esc(t("kb.attachmentDays", "附件保留天数"))}<input type="number" min="1" max="${RETENTION_DAYS_MAX}" id="kb-attachment-days" value="${Number(draft.retention.attachment_days) || 30}"></label>
       </div>
     </section>
     <div class="kb-set-actions">
@@ -189,18 +193,20 @@ duomuApp.register(function* (shared) {
         </select></div>` : `<p class="muted" style="margin:0">${esc(t("kb.overridesEmpty", "暂无可添加的来源。"))}</p>`}
         <div class="kb-field"><label>策略</label><select id="kb-override-mode">
           ${MODES.map(([m, key, zh]) => `<option value="${m}">${esc(t(key, zh))}</option>`).join("")}</select></div>
-        <div class="kb-field"><label>${esc(t("kb.overrideDays", "天数"))}</label><input type="number" min="0" max="36500" value="0" id="kb-override-days"></div>
+        <div class="kb-field"><label for="kb-override-days">${esc(t("kb.overrideDays", "天数"))}</label>${retentionInput(0, 'id="kb-override-days"')}</div>
       </div>
       <div class="sheet-foot"><button type="button" class="btn small ghost" data-kb-sheet-close>${esc(t("kb.close", "关闭"))}</button>
         <button type="button" class="btn small primary" id="kb-override-go" ${candidates.length ? "" : "disabled"}>${esc(t("kb.addOverride", "添加聊天/文档"))}</button></div>`);
     dlg.querySelector("#kb-override-go")?.addEventListener("click", () => {
       const pick = dlg.querySelector("#kb-override-pick")?.value;
       if (!pick) return;
+      const days = dlg.querySelector("#kb-override-days");
+      if (!days.reportValidity()) return;
       const [source, ref] = pick.split("|");
       draft.overrides.push({
         source, ref,
         mode: dlg.querySelector("#kb-override-mode").value,
-        days: Number(dlg.querySelector("#kb-override-days").value) || 0,
+        days: Number(days.value) || 0,
       });
       dlg.close();
       markDirty();
@@ -247,9 +253,13 @@ duomuApp.register(function* (shared) {
         await redrawRulesMount();
         shared.toast?.(h().tt("kb.rulesReloaded", "已恢复到上次保存的规则"));
       } else if (b.id === "kb-rules-save") {
+        const invalid = root.querySelector("[data-kb-retention-days]:invalid");
+        if (invalid) {
+          invalid.reportValidity();
+          return;
+        }
         b.disabled = true;
         try {
-          syncDraftFromDOM();
           const data = await h().api.saveRules(savedVersion, draft);
           draft = structuredClone(data.kb_rules);
           savedVersion = Number(draft.version) || 0;

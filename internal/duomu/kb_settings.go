@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -101,6 +102,7 @@ const (
 	kbRuleBot             = "bot"
 	kbRuleOfficial        = "official"
 	kbRuleMuted           = "muted"
+	kbRuleTopicGroup      = "topic_group"
 	kbRuleCollapsed       = "collapsed"
 	kbRuleDone            = "done"
 	kbRuleCommentMentions = "comment_mentions"
@@ -113,21 +115,22 @@ func defaultKBRules() kbRules {
 		Version: 0,
 		ChatLayers: [][]string{
 			{kbRuleMentions, kbRuleMine}, {kbRuleDM}, {kbRuleGroup}, {kbRuleBot},
-			{kbRuleOfficial}, {kbRuleMuted}, {kbRuleCollapsed}, {kbRuleDone},
+			{kbRuleOfficial}, {kbRuleMuted}, {kbRuleTopicGroup}, {kbRuleCollapsed}, {kbRuleDone},
 		},
 		DocLayers: [][]string{
 			{kbRuleMentions, kbRuleCommentMentions}, {kbRuleAuthored}, {kbRuleViewed},
 		},
 		ChatRules: map[string]kbChatRule{
-			kbRuleMentions:  {Enabled: true, IncludeAll: true},
-			kbRuleMine:      {Enabled: true, Context: kbMineContextDefault},
-			kbRuleDM:        {Enabled: true},
-			kbRuleGroup:     {Enabled: false},
-			kbRuleBot:       {Enabled: false},
-			kbRuleOfficial:  {Enabled: false},
-			kbRuleMuted:     {Enabled: false},
-			kbRuleCollapsed: {Enabled: false},
-			kbRuleDone:      {Enabled: false},
+			kbRuleMentions:   {Enabled: true, IncludeAll: true},
+			kbRuleMine:       {Enabled: true, Context: kbMineContextDefault},
+			kbRuleDM:         {Enabled: true},
+			kbRuleGroup:      {Enabled: false},
+			kbRuleBot:        {Enabled: false},
+			kbRuleOfficial:   {Enabled: false},
+			kbRuleMuted:      {Enabled: false},
+			kbRuleTopicGroup: {Enabled: false},
+			kbRuleCollapsed:  {Enabled: false},
+			kbRuleDone:       {Enabled: false},
 		},
 		DocRules: map[string]kbDocRule{
 			kbRuleMentions:        {Enabled: true},
@@ -155,6 +158,7 @@ func loadKBRules(db *sql.DB) (kbRules, error) {
 	if rules.ChatRules == nil || rules.DocRules == nil || len(rules.ChatLayers) == 0 || len(rules.DocLayers) == 0 {
 		return defaultKBRules(), fmt.Errorf("knowledge-base rules are missing layers or rules")
 	}
+	rules.addTopicGroupRule()
 	if rules.Retention.TextDays <= 0 {
 		rules.Retention.TextDays = kbDefaultTextDays
 	}
@@ -162,6 +166,21 @@ func loadKBRules(db *sql.DB) (kbRules, error) {
 		rules.Retention.AttachmentDays = kbDefaultAttachmentDays
 	}
 	return rules, nil
+}
+
+// addTopicGroupRule inserts the new layer between the two legacy anchors
+// even when their priority was reversed. Existing layers keep their order.
+func (r *kbRules) addTopicGroupRule() {
+	index := len(r.ChatLayers)
+	for i, layer := range r.ChatLayers {
+		if slices.Contains(layer, kbRuleTopicGroup) {
+			return
+		}
+		if index == len(r.ChatLayers) && (slices.Contains(layer, kbRuleMuted) || slices.Contains(layer, kbRuleCollapsed)) {
+			index = i + 1
+		}
+	}
+	r.ChatLayers = slices.Insert(r.ChatLayers, index, []string{kbRuleTopicGroup})
 }
 
 func kbKVString(db *sql.DB, key string) (string, error) {
