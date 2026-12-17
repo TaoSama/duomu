@@ -226,8 +226,8 @@ duomuApp.register(function* (shared) {
     return `<div class="kb-list-top" id="kb-list-top">
       <div class="kb-list-head">
         <h2>${esc(t("kb.navTitle", "知识库"))}</h2>
+        <button type="button" class="btn small" id="kb-open-map" title="${esc(t("kb.openMap", "导图"))}">${ico("network")}<span>${esc(t("kb.openMap", "导图"))}</span></button>
         <div class="kb-list-acts">
-          <button type="button" class="btn small" id="kb-open-map" title="${esc(t("kb.openMap", "导图"))}">${ico("network")}<span>${esc(t("kb.openMap", "导图"))}</span></button>
           <button type="button" class="icon-btn" id="kb-open-rules" title="${esc(t("kb.rulesEntry", "采集规则与设置"))}" aria-label="${esc(t("kb.rulesEntry", "采集规则与设置"))}">${ico("sliders-horizontal")}</button>
           <button type="button" class="icon-btn" id="kb-open-trash" title="${esc(t("kb.trash", "回收站"))}" aria-label="${esc(t("kb.trash", "回收站"))}">${ico("trash-2")}</button>
         </div>
