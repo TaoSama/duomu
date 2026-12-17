@@ -78,3 +78,21 @@ func TestKBRemoteHeartbeatRenewsDuringRecoveryAndCatalogWrites(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestKBRemoteActivationStartsAfterSynchronousDisable(t *testing.T) {
+	o, cfg := makeKBActiveRuntime(t, 5)
+	disabled := cfg
+	disabled.Settings.Enabled = false
+	view, err := o.activate(t.Context(), disabled, false)
+	if err != nil || view.Status != kbStatusOff {
+		t.Fatalf("synchronous disable: status = %q, err = %v", view.Status, err)
+	}
+
+	// Keep recovery in flight until the remote activation has returned its view.
+	o.engine.lifeMu.Lock()
+	defer o.engine.lifeMu.Unlock()
+	view, err = o.activateWithRefresh(t.Context(), cfg, false, true)
+	if err != nil || view.Status != kbStatusStarting {
+		t.Fatalf("remote activation after disable: status = %q, want %q, err = %v", view.Status, kbStatusStarting, err)
+	}
+}

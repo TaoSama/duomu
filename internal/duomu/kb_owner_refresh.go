@@ -83,7 +83,7 @@ func (o *kbOwnerRuntime) refreshLocked(ctx context.Context, cfg kbOwnerConfig, a
 			return kbOwnerView{}, err
 		}
 		o.leaseMu.Lock()
-		if o.leaseCtx == lease {
+		if lease != nil && o.leaseCtx == lease {
 			o.view = view
 		}
 		o.leaseMu.Unlock()
