@@ -12,26 +12,27 @@ import (
 // It is built after an origin event has already committed, so a KB decision
 // can never block or roll back that commit.
 type kbEvent struct {
-	Source     string
-	Ref        string // conversation or document id
-	ChatName   string // human-readable conversation/document title when the origin provides one
-	MsgID      string
+	Source      string
+	Ref         string // conversation or document id
+	ChatName    string // human-readable conversation/document title when the origin provides one
+	MsgID       string
 	Sender      string    // display name
 	SenderID    string    `json:",omitempty"`
 	HumanSender *bool     `json:",omitempty"` // false when platform marks sender as a bot/app
 	At          time.Time `json:",omitzero"`  // when the message was sent
-	Mine       bool
-	Muted      bool
-	ChatKind   string // dm | group | bot | official | ...
-	Collapsed  bool
-	Done       bool
-	Mentioned  bool
-	MentionAll bool
-	NearMine   bool // inside the mine-rule context window
-	IsDoc      bool
-	DocSignals map[string]bool
-	Text       string
-	Attachment bool
+	Mine        bool
+	Muted       bool
+	ChatKind    string // dm | group | bot | official | ...
+	TopicGroup  bool   `json:",omitempty"`
+	Collapsed   bool
+	Done        bool
+	Mentioned   bool
+	MentionAll  bool
+	NearMine    bool // inside the mine-rule context window
+	IsDoc       bool
+	DocSignals  map[string]bool
+	Text        string
+	Attachment  bool
 	// View keeps the message as the inbox renders it, so the archive can
 	// show the original formatting after the inbox window drops the line.
 	View *extproto.MessageView `json:",omitempty"`
@@ -123,17 +124,17 @@ func (sel *kbSelection) matchingChatRules(ev kbEvent) []string {
 	add(kbRuleMentions, ev.Mentioned && (!ev.MentionAll || mentions.IncludeAll))
 	add(kbRuleMine, ev.Mine || ev.NearMine)
 	add(kbRuleDM, ev.ChatKind == "dm")
-	add(kbRuleGroup, ev.ChatKind == "group" && !ev.Muted && !ev.Collapsed)
+	add(kbRuleGroup, ev.ChatKind == "group" && !ev.TopicGroup && !ev.Muted && !ev.Collapsed)
 	add(kbRuleBot, ev.ChatKind == "bot")
 	add(kbRuleOfficial, ev.ChatKind == "official")
 	add(kbRuleMuted, ev.Muted)
+	add(kbRuleTopicGroup, ev.TopicGroup)
 	add(kbRuleCollapsed, ev.Collapsed)
 	add(kbRuleDone, ev.Done)
 	return out
 }
 
-// EvaluateDoc decides one document event; doc rules never auto-expire unless
-// an explicit positive day is configured.
+// EvaluateDoc decides one document event and returns its retention override.
 func (sel *kbSelection) EvaluateDoc(ev kbEvent) kbDecision {
 	if ov := sel.overrideFor(ev.Source, ev.Ref); ov != nil {
 		switch ov.Mode {

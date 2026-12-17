@@ -7,7 +7,7 @@ import (
 
 var kbKnownChatRules = []string{
 	kbRuleMentions, kbRuleMine, kbRuleDM, kbRuleGroup, kbRuleBot,
-	kbRuleOfficial, kbRuleMuted, kbRuleCollapsed, kbRuleDone,
+	kbRuleOfficial, kbRuleMuted, kbRuleTopicGroup, kbRuleCollapsed, kbRuleDone,
 }
 
 var kbKnownDocRules = []string{

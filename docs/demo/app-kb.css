@@ -423,6 +423,7 @@ a.kb-src-row:hover { background: var(--bg-2); }
 .kb-rule-name { display: inline-flex; align-items: center; gap: 8px; min-width: 156px; font-weight: var(--fw-medium); }
 .kb-rule-param { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--t-secondary); }
 .kb-rule-param input[type="number"] { width: 72px; height: var(--input-h); padding: 0 7px; font-size: var(--fs-small); }
+.kb-rule-param input[data-kb-retention-days] { width: 104px; }
 .kb-override-item {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 8px 14px; padding: 10px 12px;
