@@ -42,6 +42,7 @@ duomuApp.register(function* (shared) {
       entry: { ...entry, portrait: data.portraits?.[entry.object_id] },
       meta: data.meta || {},
       item: data.item || null,
+      documentSource: data.document_source || null,
       topic: data.topic || null,
       timeline,
       provenance: withSendTimes(data.provenance),
@@ -145,7 +146,8 @@ duomuApp.register(function* (shared) {
     return groups.map((g) => {
       if (g.items.length === 1) {
         const row = sourceRowHTML(g.items[0], q);
-        return row + (g.items[0].msg ? sourceMessagesHTML(g.items, h().tt("kb.archivedMaterial", "原始档案摘录")) : "");
+        if (!g.items[0].msg) return row;
+        return `<div class="kb-src-group">${row}${sourceMessagesHTML(g.items, h().tt("kb.archivedMaterial", "原始档案摘录"))}</div>`;
       }
       const latest = g.items[g.items.length - 1];
       if (latest.source?.startsWith("wb:")) return g.items.map((p) => moduleRowHTML(p, q)).join("");
@@ -401,13 +403,11 @@ duomuApp.register(function* (shared) {
     } catch { return ""; }
   }
 
-  function archiveDocumentCard(url, title, sources) {
-    const ref = globalThis.duomuLarkCore?.larkDocRef(url);
-    const bitable = globalThis.duomuLarkCore?.isLarkURL?.(url) && /^\/base\//.test(new URL(url).pathname);
-    if (!ref && !bitable) return "";
-    const source = ref && sources.find((p) => p.reader_links?.[ref.canonical] && p.conv?.id && p.msg?.id);
-    const attrs = source ? ` data-conv-id="${esc(source.conv.id)}" data-msg-id="${esc(source.msg.id)}" data-kb-reader-links="${esc(JSON.stringify(source.reader_links))}"` : "";
-    const view = { kind: "post", nodes: [{ kind: "link-card", tone: ref?.kind || "bitable", text: title, url }] };
+  function archiveDocumentCard(url, title, source) {
+    const ref = globalThis.duomuLarkCore?.larkDocRef(url, { includeBitable: true });
+    if (!ref) return "";
+    const attrs = source?.reader_links?.[ref.canonical] ? ` data-conv-id="${esc(source.conv)}" data-msg-id="${esc(source.message_id)}" data-kb-reader-links="${esc(JSON.stringify(source.reader_links))}"` : "";
+    const view = { kind: "post", nodes: [{ kind: "link-card", tone: ref.kind, text: title, url }] };
     return `<div class="kb-document-card"${attrs}>${duomuInboxMessage.render(view)}</div>`;
   }
 
@@ -466,7 +466,7 @@ duomuApp.register(function* (shared) {
     const shortT = h().formatTime(e.updated_at);
     const fullT = h().formatFullTime(e.updated_at);
     const extURL = item?.canonical_url ? safeExternalURL(item.canonical_url) : "";
-    const documentCard = extURL ? archiveDocumentCard(extURL, e.title, sources) : "";
+    const documentCard = extURL ? archiveDocumentCard(extURL, e.title, bundle.documentSource) : "";
     const hasTopicPoints = e.kind === "topic" && bundle.topic?.points?.length > 0;
 
     col.innerHTML = `

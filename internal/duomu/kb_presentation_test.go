@@ -2,7 +2,9 @@ package duomu
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -50,6 +52,10 @@ func TestKBPortraitsUseSenderHandleAndConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		targets = append(targets, kbPortraitTarget{"auto-person-" + hash, kbKindPerson})
+	}
+	// Compression writes the archive ID rather than the upstream conversation ID.
+	if _, err := sp.db.Exec("UPDATE kb_provenance SET ref=? WHERE object_id=?", obj.ID, targets[1].id); err != nil {
+		t.Fatal(err)
 	}
 	portraits, err := sp.s.loadKBPortraits(context.Background(), targets)
 	if err != nil {
@@ -109,5 +115,103 @@ func TestKBArchivedMediaServesCacheWhileConnectorOffline(t *testing.T) {
 	file, _, _, status, _ = sp.s.inboxMediaOpen(context.Background(), c, nil, mid, "img_v3_uncached", "image")
 	if status != http.StatusServiceUnavailable || file != nil {
 		t.Fatalf("uncached read while offline = %d %v", status, file)
+	}
+}
+
+func TestKBPortraitSourcesPreferRecentConversations(t *testing.T) {
+	sp, _, _ := kbSourcesEnv(t)
+	const id = "person-by-recency"
+	if _, err := sp.db.Exec("INSERT INTO kb_objects (object_id,kind,path,title,updated_at) VALUES(?,?,?,?,unixepoch())", id, kbKindPerson, "people/person-by-recency", "成员"); err != nil {
+		t.Fatal(err)
+	}
+	for i, ref := range []string{"larkx:a", "larkx:b", "larkx:c", "larkx:d", "larkx:z"} {
+		if _, err := sp.db.Exec(`INSERT INTO kb_provenance (object_id,source,ref,locator,first_seen_at,last_seen_at)
+			VALUES(?,?,?,?,?,?)`, id, "ext:"+larkxID, ref, "sender:person", 1, i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := kbPortraitSources(context.Background(), sp.db, []any{id})
+	if err != nil || len(got) != 4 || got[0].ref != "larkx:z" || got[3].ref != "larkx:b" {
+		t.Fatalf("recent sources = %+v, %v", got, err)
+	}
+}
+
+func TestKBExtractedDocumentKeepsIconAndReadsOwnedSource(t *testing.T) {
+	sp, h, _ := kbSourcesEnv(t)
+	src := "ext:" + larkxID
+	now := time.Now()
+	chat, _, err := h.fileIncoming(fakeManifest(larkxID, "receive"), incomingMsg{
+		Chat: "docs-team", ChatName: "文档协作群", ChatKind: "group", Avatar: "https://img.example.com/group.png",
+		ID: "seed-group", At: now, Live: true, Text: "seed",
+	})
+	if err != nil || sp.s.convView(chat).Avatar == "" {
+		t.Fatalf("fixture group avatar: %+v, %v", chat, err)
+	}
+	const doc = "https://team.feishu.cn/docx/ReleaseRunbook"
+	const base = "https://team.feishu.cn/base/ReleaseChecklist"
+	ev := kbEvent{Source: src, Ref: chat.ID, MsgID: "share-1", ChatKind: "group", Mentioned: true, At: now,
+		Text: "文档和检查表", View: &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{
+			{Kind: "link-card", URL: doc, Text: "发布说明"},
+			{Kind: "link-card", URL: base, Text: "检查清单"},
+		}}}
+	if err := sp.kb.ingest.enqueue(ev); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.kb.ingest.drainDue(context.Background(), 100); err != nil {
+		t.Fatal(err)
+	}
+	docID, baseID := kbItemObjectID(doc), kbItemObjectID(base)
+	portraits, err := sp.s.loadKBPortraits(context.Background(), []kbPortraitTarget{{docID, kbKindDoc}, {baseID, kbKindDoc}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if portraits[docID] != (kbPortrait{DocType: "docx"}) || portraits[baseID] != (kbPortrait{DocType: "bitable"}) {
+		t.Fatalf("document portraits = %+v", portraits)
+	}
+
+	type documentDetail struct {
+		DocumentSource *kbDocumentReaderSource `json:"document_source"`
+		Provenance     []kbSourceView          `json:"provenance"`
+	}
+	detail := func(id string) documentDetail {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/kb/entries/"+id, nil)
+		req.SetPathValue("id", id)
+		rec := httptest.NewRecorder()
+		sp.s.kbEntryDetail(rec, req)
+		var out documentDetail
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("detail = %d %s", rec.Code, rec.Body.String())
+		}
+		return out
+	}
+	got := detail(docID)
+	source := got.DocumentSource
+	if source == nil || source.Conv != chat.ID || source.MessageID != ev.MsgID || source.Links[doc] == "" {
+		t.Fatalf("document reader source = %+v", source)
+	}
+	if len(got.Provenance) != 1 || !strings.HasPrefix(got.Provenance[0].Locator, "url:") || got.Provenance[0].Msg != nil {
+		t.Fatalf("document provenance should remain URL-level: %+v", got.Provenance)
+	}
+	req := larkArtifactReadRequest{Conv: source.Conv, MessageID: source.MessageID, URL: doc, ArchiveProof: source.Links[doc]}
+	if _, err := sp.s.resolveLarkArtifactSource(context.Background(), req); err != nil {
+		t.Fatalf("read from the archive after inbox eviction: %v", err)
+	}
+	req.URL = "https://team.feishu.cn/docx/AnotherDocument"
+	if _, err := sp.s.resolveLarkArtifactSource(context.Background(), req); err == nil {
+		t.Fatal("the proof authorized a different document")
+	}
+	if detail(baseID).DocumentSource != nil {
+		t.Fatal("Base should keep its browser link without an in-app read proof")
+	}
+	chats, err := (&kbObjectStore{db: sp.db}).list([]string{kbKindChat}, 10)
+	if err != nil || len(chats) != 1 {
+		t.Fatalf("chat archives = %+v, %v", chats, err)
+	}
+	if err := (&kbCorrect{db: sp.db}).excludeLink(docID, chats[0].ID, kbDerivedLinkRelation, "user", ""); err != nil {
+		t.Fatal(err)
+	}
+	if detail(docID).DocumentSource != nil {
+		t.Fatal("excluded source still issued a proof")
 	}
 }

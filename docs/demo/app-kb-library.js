@@ -31,7 +31,7 @@ duomuApp.register(function* (shared) {
     }
     if (["chat", "doc", "person"].includes(kind)) {
       const portrait = e.portrait || {};
-      const docType = portrait.doc_type || globalThis.duomuLarkCore?.larkDocRef(e.item_url)?.kind;
+      const docType = portrait.doc_type || globalThis.duomuLarkCore?.larkDocRef(e.item_url, { includeBitable: true })?.kind;
       const ext = extOf(e.source) || (portrait.avatar || portrait.chat_kind || docType ? "larkx" : "");
       const chatKind = portrait.chat_kind || e.chat_kind || "group";
       const av = duomuExt.avatar({ ext, kind: kind === "chat" ? chatKind : kind, name: e.title, avatar: portrait.avatar, doc_type: docType }, h().sourceLabel(e.source));

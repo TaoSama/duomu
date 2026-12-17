@@ -347,6 +347,12 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	if item != nil {
 		resp["item"] = item
+		source, err := s.kbDocumentReader(r.Context(), &view.kbObject, item, prov, links)
+		if err != nil {
+			log.Printf("knowledge-base: document reader source: %v", err)
+		} else if source != nil {
+			resp["document_source"] = source
+		}
 	}
 	if view.Kind == kbKindTopic {
 		if topic, err := s.kbMapTopic(view.ID); err == nil && topic != nil {

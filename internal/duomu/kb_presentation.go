@@ -34,7 +34,7 @@ func (s *Server) kbPortraits(ctx context.Context, targets []kbPortraitTarget) ma
 }
 
 type kbPortraitSource struct {
-	id, ref, locator string
+	id, ref, locator, itemURL string
 }
 
 func (s *Server) loadKBPortraits(ctx context.Context, targets []kbPortraitTarget) (map[string]kbPortrait, error) {
@@ -78,7 +78,12 @@ func (s *Server) loadKBPortraits(ctx context.Context, targets []kbPortraitTarget
 			if !ok {
 				continue
 			}
-			lookup.Locator, lookup.Line = ev.MsgID, &ev
+			lookup.Ref, lookup.Locator, lookup.Line = ev.Ref, ev.MsgID, &ev
+		}
+		if kinds[src.id] == kbKindDoc {
+			if ref, ok := parseLarkArtifact(src.itemURL); ok {
+				out[src.id] = kbPortrait{DocType: ref.kind}
+			}
 		}
 		lookups = append(lookups, lookup)
 		owners = append(owners, src)
@@ -98,7 +103,7 @@ func (s *Server) loadKBPortraits(ctx context.Context, targets []kbPortraitTarget
 				if row.Msg != nil && row.Msg.Avatar != "" {
 					out[id] = kbPortrait{Avatar: row.Msg.Avatar}
 				}
-			} else {
+			} else if kinds[id] != kbKindDoc || row.Conv.Kind == "doc" {
 				out[id] = kbPortrait{Avatar: row.Conv.Avatar, Kind: row.Conv.Kind, DocType: row.Conv.DocType}
 			}
 		}
@@ -108,17 +113,19 @@ func (s *Server) loadKBPortraits(ctx context.Context, targets []kbPortraitTarget
 
 func kbPortraitSources(ctx context.Context, db *sql.DB, ids []any) ([]kbPortraitSource, error) {
 	rows, err := db.QueryContext(ctx, `WITH ranked AS (
-		SELECT p.object_id, p.ref, p.locator, ROW_NUMBER() OVER (
+		SELECT p.object_id, p.ref, p.locator, p.last_seen_at, ROW_NUMBER() OVER (
 			PARTITION BY p.object_id, CASE WHEN o.kind='person' THEN p.ref ELSE '' END
 			ORDER BY p.last_seen_at DESC, p.ref, p.locator) AS latest
 		FROM kb_provenance p JOIN kb_objects o ON o.object_id=p.object_id
 		WHERE p.object_id IN (`+placeholders(len(ids))+`) AND p.source='ext:larkx'
 			AND o.status IN ('active','fading') AND (o.expire_at=0 OR o.expire_at>unixepoch())
 	), recent AS (
-		SELECT object_id, ref, locator, ROW_NUMBER() OVER (PARTITION BY object_id ORDER BY latest, ref) AS n
+		SELECT object_id, ref, locator, ROW_NUMBER() OVER (PARTITION BY object_id ORDER BY last_seen_at DESC, ref) AS n
 		FROM ranked WHERE latest=1
 	)
-	SELECT object_id, ref, locator FROM recent WHERE n<=4 ORDER BY object_id, n`, ids...)
+	SELECT recent.object_id, ref, locator, COALESCE(i.canonical_url, '')
+	FROM recent LEFT JOIN kb_items i ON i.object_id=recent.object_id
+	WHERE n<=4 ORDER BY recent.object_id, n`, ids...)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +133,7 @@ func kbPortraitSources(ctx context.Context, db *sql.DB, ids []any) ([]kbPortrait
 	var sources []kbPortraitSource
 	for rows.Next() {
 		var src kbPortraitSource
-		if err := rows.Scan(&src.id, &src.ref, &src.locator); err != nil {
+		if err := rows.Scan(&src.id, &src.ref, &src.locator, &src.itemURL); err != nil {
 			return nil, err
 		}
 		sources = append(sources, src)
