@@ -28,6 +28,7 @@ func TestPromptGolden(t *testing.T) {
 		"dream":                     dreamText("2026-01-02-0304", bin, false, false),
 		"dream-workbench":           dreamText("2026-01-02-0304", bin, false, true),
 		"dream-legacy":              dreamText("2026-01-02-0304", bin, true, false),
+		"router-help-kb":            routerKBSection(true, cmd),
 		"worker-brief":              workerBrief(bin, &Worker{Name: "fix-build", Thread: "chat:main", Task: "  Investigate the failed build.\nReport the cause.  "}),
 		"leader-root":               leaderBrief(cmd, "run-1", false, false, true),
 		"leader-loop":               leaderBrief(cmd, "run-1", false, true, true),

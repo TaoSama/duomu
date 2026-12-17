@@ -39,6 +39,7 @@ DUOMU_HOME="$PWD/.duomu-dev" ./bin/duomu --addr 127.0.0.1:17789 -ephemeral
 - **调度 CLI**。Router 用 `duomu spawn`、`send`、`subscribe`、`stop`、`answer` 和 `reply` 分派及反馈。worker 用 `duomu report` 回报，对应 pane 由 `HERDR_PANE_ID` 识别。用 `duomu list` 查看 worker，用 `duomu hook SOURCE TEXT` 模拟外部事件。参数和 Router 手册见 [cli.go](internal/duomu/cli.go)。
 - **Web Push**。hub 用 VAPID 把需要你处理的通知推送到订阅过的浏览器，sw.js 负责显示，页面关掉也能收到（`docs/pitfall/notifications.md`）。
 - **通知直达决策**。需要人处理的通知（worker 的对话框、`--opt` / `--check`）链接到 `#/d/<entry id>`，任意会话的对话框链接到 `#/d/pane/<pane id>`，页面用 `GET /api/super/decision` 定位并高亮卡片。通知正文只写任务名和选项，不放屏幕内容（`docs/pitfall/notifications.md`）。
+- **知识库**。在「接入」启停和配置，开启后从「自动化 → 知识库」查档案和导图。主会话按需用 `duomu kb` 检索，运行电脑及迁移由知识库管理（`docs/knowledge-base/knowledge-base.md`）。
 - **工作台**。内置扩展，在「接入」里打开才生效（默认关）。侧栏底部田字格进 `#/wb`：钉网页（能嵌就用 iframe，否则开新标签）和 Duomu 自己的页面。每个模块按 off/read/keep 决定给不给 Agent：Agent 用 `duomu wb ls/read` 读，keep 档每天存快照到 `router/wb/`，做梦时提炼进记忆（`docs/workbench/workbench.md`）。
 - **持久化**。默认数据目录是 `~/.duomu`（`DUOMU_HOME` 可覆盖）。`herd.db` 保存事件、线程、worker、对话、定时器、设置和配对令牌哈希。hub 的 `token` 和 `addr` 供 CLI 发现本机服务，node 用 `node.json` 保存 hub 地址和设备令牌。Router 的 `router/` 目录保存生成的手册与 `memory/`。`go run` 启动时会写出稳定的 CLI 路径 `bin/duomu`，供 Agent 调用。
 - **运行参数**。用 `duomu --help` 和 `duomu node --help` 查看参数。hub 支持 `DUOMU_ADDR`、`HERDR_SOCKET_PATH`、`DUOMU_TOKEN` 和 `DUOMU_URL`。node 的 `--ui` 控制本机界面监听地址，传 `off` 可关闭。

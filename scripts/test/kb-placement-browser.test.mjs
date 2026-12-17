@@ -56,6 +56,7 @@ test("knowledge base computer selection and migration fit desktop and mobile", {
         assert.equal((await unavailableSettings.boundingBox()).height, size.mobile ? 44 : 32);
         await unavailableSettings.click();
         await general.waitFor({ state: "visible" });
+        assert.equal(new URL(page.url()).hash, "#/auto/hooks/ext/kb");
         assert.deepEqual(errors, []);
       } finally {
         await context.close();

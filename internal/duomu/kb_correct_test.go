@@ -398,6 +398,12 @@ func TestKBAgentListExternalFiltersVisibilityBeforeLimit(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if err := (&kbCorrect{db: sp.db}).setPrivate(id, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sp.db.Exec("UPDATE kb_objects SET updated_at=? WHERE object_id=?", base+int64(i), id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Seed 45 newer private/raw/sensitive objects that would crowd out LIMIT 40 if filtered post-LIMIT.
 	for i := 0; i < 45; i++ {

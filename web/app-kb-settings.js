@@ -278,14 +278,5 @@ duomuApp.register(function* (shared) {
       }
       markDirty();
     });
-    // The mount lives inside the settings form; an Enter in a number input
-    // would otherwise submit the whole form and fire an unrelated save/restart.
-    document.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Enter") return;
-      const root = shared.$("#kb-settings-page");
-      if (root && root.contains(ev.target) && ev.target.matches?.("input[type='number']")) {
-        ev.preventDefault();
-      }
-    });
   }
 });

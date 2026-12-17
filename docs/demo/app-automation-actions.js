@@ -407,10 +407,23 @@ duomuApp.register(function* (shared) {
       section.classList.remove("dirty");
       if (!(await (0, shared.extConfigure)(id, { proxy: input.value }, (globalThis.DuomuI18n?.t("ext.proxyChanged") ?? "已改网络代理")))) section.classList.add("dirty");
       (0, shared.busy)(b, false);
+    } else if (b.hasAttribute("data-ext-kb-retry")) {
+      shared.busy(b);
+      try {
+        shared.acceptKBSettings(await shared.kbAPI.retry());
+        await shared.loadAuto();
+      } catch (err) {
+        shared.toast(err.message, "attn");
+      } finally {
+        shared.busy(b, false);
+      }
     } else if (b.hasAttribute("data-ext-enable")) {
       if (await turnOn()) (0, shared.toast)((globalThis.DuomuI18n?.t("ext.enabled") ?? "已开启"));
     } else if (b.hasAttribute("data-ext-disable")) {
-      if (!(await (0, shared.ask)({ title: (globalThis.DuomuI18n?.t("ext.disableAskTitle", { name: mv?.name || "" }) ?? "关闭{name}？".replace(/\{(\w+)\}/g, (_, k) => ({ name: mv?.name || "" })[k] ?? "")), text: (globalThis.DuomuI18n?.t("ext.disableAskText") ?? "关闭只是暂停收发，数据和登录都还在，随时可以再开启。"), ok: (globalThis.DuomuI18n?.t("ext.disableBtn") ?? "关闭") }))) return;
+      const text = id === "kb" ? tx("kb.disableExtension", null, "关闭后暂停采集和整理，已有档案与规则会保留。")
+        : mv?.runtime?.feature ? tx("ext.disableFeatureNote", null, "关闭后立即停用该功能，配置会保留。")
+        : tx("ext.disableAskText", null, "关闭只是暂停收发，数据和登录都还在，随时可以再开启。");
+      if (!(await shared.ask({ title: tx("ext.disableAskTitle", { name: mv?.name || "" }, "关闭{name}？"), text, ok: tx("ext.disableBtn", null, "关闭") }))) return;
       shared.extLogin = null;
       (0, shared.extConfigure)(id, { enabled: false }, (globalThis.DuomuI18n?.t("ext.disabled") ?? "已关闭"));
     } else if (b.hasAttribute("data-ext-login-cancel")) {

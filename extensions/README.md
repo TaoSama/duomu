@@ -1,15 +1,17 @@
 # Duomu 扩展规范
 
-扩展让 Duomu 收发外部消息（飞书、微信……）。每个扩展是一个独立的常驻程序，和 Duomu 之间只走本文定义的协议。Duomu 负责决定哪些消息交给 agent、交给谁、回复带什么尾标；扩展只负责登录、收消息、发消息。
-
-本文是规范，两个现有扩展都按它实现：
+Duomu 在「接入」管理内置功能与连接器。连接器负责登录、收消息和发消息，通过本文定义的协议与 Duomu 通信。Duomu 决定将哪些消息交给哪个 agent，以及回复使用的尾标。
 
 | 目录 | 扩展 | 形态 |
 | --- | --- | --- |
 | `larkx/` | 飞书（以你本人的身份） | 下载包：上游按锁定 commit 逐个文件下载，一行不改；适配层（Python）在 `larkx/pkg/`，随 duomu 打包 |
 | `wechat/` | 微信（iLink bot） | 内置：Go 代码在本目录，编进 duomu 二进制，作为 `duomu ext-wechat` 子进程运行 |
+| `kb/` | 知识库 | 内置功能，采集、整理和检索由原生引擎执行 |
+| `small-model/` | 小模型 | 内置功能，管理用于采集与消息处理的模型提供方 |
+| `usage/` | 用量 | 内置功能，读取各设备的订阅用量 |
+| `workbench/` | 工作台 | 内置功能，归集网页和 Duomu 页面 |
 
-自带的只有这两个，都**默认关闭**：在「接入」打开并登录后才收发消息。其他扩展都从扩展市场安装（第 9 节），开发时也可以放进本地目录。
+飞书与微信在「接入」打开并登录后开始收发消息。也可从扩展市场安装其他连接器，或从本地目录开发（第 9 节）。
 
 Duomu 侧的实现在 `internal/duomu/ext*.go`（宿主、进程、安装）、`internal/duomu/inbox.go`（收件箱和触发）和 `internal/extproto/`（协议）。界面在「自动化 → 接入」和「自动化 → 收件箱」。
 
@@ -79,8 +81,9 @@ DUOMU_HOME/ext/<id>/
 | `warning` | 否 | 打开前必须看到的风险说明（比如用的是网页版接口、升级后可能失效） |
 | `engines.collie_protocol` | 是 | `1`。和 Duomu 的协议版本不同就不能打开 |
 | `contributes.workbench` | 否 | 扩展的结构化视图声明，见[工作台协议](../docs/workbench/workbench.md#扩展视图协议)。无运行程序的声明式扩展仍可加载清单，结构化视图需要 RPC 运行程序 |
-| `runtime.command` | 是（二选一） | 包内相对路径，或 `{"<GOOS>-<GOARCH>": 路径}`。不能是绝对路径，不能用 `..` 逃出包目录 |
-| `runtime.builtin` | 是（二选一） | 内置扩展的名字：Duomu 用自己的二进制运行 `duomu ext-<builtin>` |
+| `runtime.command` | 按运行形态选用 | 包内相对路径，或 `{"<GOOS>-<GOARCH>": 路径}`。不能是绝对路径，不能用 `..` 逃出包目录 |
+| `runtime.builtin` | 按运行形态选用 | 内置扩展的名字：Duomu 用自己的二进制运行 `duomu ext-<builtin>` |
+| `runtime.feature` | 按运行形态选用 | Duomu 原生内置功能，值为同名扩展 ID。由宿主直接提供，可在「接入」配置 |
 | `runtime.args` | 否 | 追加的参数 |
 | `runtime.memory_limit_mb` | 否 | 可选，覆盖该扩展默认的 Go 内存软上限（单位 MiB，范围 `-1` 到 `65536`；`0` 沿用默认 `512`，`-1` 关闭）。也可通过 `POST /api/ext/<id>` 的 `memory_limit_mb` 覆盖 |
 | `source` | 下载包必需 | 见第 9 节 |
@@ -368,7 +371,7 @@ duomu ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 
 ## 9. 打包与安装
 
-- **内置扩展**：代码在 `extensions/<id>/`，`main` 里登记子命令 `ext-<id>`，随 duomu 一起发布。不需要安装。
+- **内置扩展**：清单在 `extensions/<id>/`，随 duomu 一起发布。用 `runtime.builtin` 运行的扩展需要登记子命令 `ext-<id>`，用 `runtime.feature` 的内置功能由宿主执行。
 - **市场扩展**：除了自带的飞书（larkx）和微信，其他扩展都从市场安装。市场是一个 GitHub 仓库（可以是私有的），在「接入 → 扩展市场」添加：
   - 仓库根目录放 `duomu-marketplace.json`：
 
@@ -452,7 +455,7 @@ larkx 声明 `bot_dm_text` 后，宿主可以用两端私聊的同一条短期�
 
 ## 11. 新增一个扩展
 
-1. 建 `extensions/<id>/duomu-extension.json` 和 `README.md`。内置扩展再写 `package <id>`，并在 `internal/duomu/ext_manifest.go` 的 `builtinExts` 登记（`duomu ext-<id>` 由 `internal/duomu/main.go` 分派）。没登记的内置清单不进目录。
+1. 建 `extensions/<id>/duomu-extension.json` 和 `README.md`。进程型内置扩展编写 `package <id>`，并在 `internal/duomu/ext_manifest.go` 的 `builtinExts` 登记。原生内置功能在同文件的 `extFeatures` 注册。
 2. 选定收消息的方式（`archive` 或 `receive`）和发消息的方式（`actions` 或 `send`），照第 3 节实现。
 3. 按第 10 节写测试。
 4. `sh scripts/check.sh` 通过后提交。清单通过 `extensions/embed.go` 自动进入内置目录。

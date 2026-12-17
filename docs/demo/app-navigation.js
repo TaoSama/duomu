@@ -226,6 +226,12 @@ duomuApp.register(function* (shared) {
     syncHistoryIndex();
     (0, shared.syncFileSwipeState)();
     let h = location.hash;
+    const kbSettings = "#/auto/hooks/ext/kb";
+    const kbLegacySettings = (hash) => /^#\/(?:auto\/)?kb\/(?:settings|rules|review)\b/.test(hash);
+    if (kbLegacySettings(h)) {
+      replaceHash(kbSettings);
+      h = kbSettings;
+    }
     navHash = normHash(h);
     navTrail.set(navCur, navHash);
     const inboxMenu = history.state?.inboxMenu;
@@ -261,19 +267,7 @@ duomuApp.register(function* (shared) {
     else if (h === "#/changelog") next = "changelog";
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
     else if (h === "#/kb" || h.startsWith("#/kb/")) {
-      // The KB lives inside Automation as a conditional tab; send every legacy
-      // top-level KB link to its new home. The rules/settings sub-page is not
-      // gated, so it stays reachable while the engine is off.
       const sub = h === "#/kb" ? "" : decodeURIComponent(h.slice(5).replace(/^\/+/, ""));
-      if (sub === "rules" || sub === "review") {
-        // Canonicalize the legacy address in place: leaving the old hash as its
-        // own history entry would let browser back re-enter this branch and
-        // push the sub-page a second time. The direct source tags the rewritten
-        // entry so its back button still has an explicit, gated target.
-        replaceHash("#/auto/kb/settings", { kbSettingsReturn: "direct" });
-        route();
-        return;
-      }
       if (shared.kbTabAvailable?.()) {
         const dest = sub === "map" ? "#/auto/kb/map" : "#/auto/kb";
         replaceHash(dest);
@@ -288,8 +282,9 @@ duomuApp.register(function* (shared) {
       // Desktop has no empty home: reopen where you were on fresh launch, else Duomu.
       let dest = "#/collie";
       if (!booted && !h) {
-        const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/(?:map|settings))?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (!shared.kbTabAvailable || shared.kbTabAvailable() || !last.startsWith("#/auto/kb") || last === "#/auto/kb/settings");
+        let last = shared.store.get("last", "#/collie");
+        if (kbLegacySettings(last)) last = kbSettings;
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events(?:\/(?:events|threads|logs)(?:\?[^#]*)?)?|timers|memory|kb(?:\/map)?|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines|stats))?|prefs|changelog|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb")) && (!shared.kbTabAvailable || shared.kbTabAvailable() || !last.startsWith("#/auto/kb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -306,17 +301,12 @@ duomuApp.register(function* (shared) {
       ? (id?.startsWith("memory?") ? "memory"
         : h === shared.legacyInboxPath ? "inbox"
         : activityRoute ? "events"
-        : id?.startsWith("kb") ? (id === "kb/settings" || (shared.kbTabAvailable?.()) ? "kb" : "inbox")
+        : id?.startsWith("kb") ? (shared.kbTabAvailable?.() ? "kb" : "inbox")
         : id && autoTabs.has(id) ? id
         : id?.startsWith("hooks/") ? "hooks"
         : "")
       : "";
-    // Canonical KB deep links bypassed the legacy #/kb gate: library and map
-    // land on the inbox while the engine is off, but the settings sub-page is
-    // intentionally ungated so the experiment switch and rules stay reachable.
-    if (next === "auto" && typeof id === "string" && id.startsWith("kb") &&
-      id !== "kb/settings" &&
-      !shared.kbTabAvailable?.()) {
+    if (next === "auto" && id?.startsWith("kb") && !shared.kbTabAvailable?.()) {
       id = "inbox";
       replaceHash("#/auto");
     }

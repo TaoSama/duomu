@@ -61,15 +61,17 @@ func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
 		kinds = []string{k}
 	}
 	limit := kbQueryLimit(r, kbSearchDefaultLimit)
-	var (
-		objs []kbObject
-		err  error
-	)
+	w.Header().Set("Cache-Control", "no-store")
 	if external {
-		objs, err = store.listPublic(kinds, limit)
-	} else {
-		objs, err = store.list(kinds, limit)
+		entries, err := store.listPublic(kinds, limit)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entries": entries, "external": true})
+		return
 	}
+	objs, err := store.list(kinds, limit)
 	if err != nil {
 		fail(w, err)
 		return
@@ -77,25 +79,72 @@ func (s *Server) kbAgentList(w http.ResponseWriter, r *http.Request) {
 	if objs == nil {
 		objs = []kbObject{}
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"entries": objs, "external": external})
+	writeJSON(w, http.StatusOK, map[string]any{"entries": objs, "external": false})
 }
 
 func (s *Server) kbAgentShow(w http.ResponseWriter, r *http.Request) {
-	store := &kbObjectStore{db: s.kbResourceEngine().db}
+	kb := s.kbResourceEngine()
+	store := &kbObjectStore{db: kb.db}
 	obj, err := store.get(r.PathValue("id"))
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.NotFound(w, r)
 		return
 	}
-	external := s.kbCallerExternal(r)
-	if external && obj.forcedPrivate() {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权读取该私密档案"})
+	if err != nil {
+		fail(w, err)
 		return
 	}
-	prov, _ := store.provenance(obj.ID)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"entry": obj, "provenance": prov, "external": external})
+	if s.kbCallerExternal(r) {
+		if obj.forcedPrivate() {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权读取该私密档案"})
+			return
+		}
+		entry, err := store.getPublic(obj.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entry": entry, "provenance": nil, "external": true})
+		return
+	}
+
+	meta, err := loadKBEntityMeta(kb.db, obj.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	prov, err := store.provenance(obj.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	links, err := (&kbCorrect{db: kb.db}).detailedLinks(obj.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	summary, notes := "", ""
+	if obj.readable() {
+		summary, err = s.kbReadSummary(obj)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		notes, err = kb.store.readNote(obj.ID)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entry": obj, "meta": kbEntityMetaToView(meta), "provenance": prov,
+		"summary": summary, "notes": notes, "links": links, "external": false,
+	})
 }
 
 // kbAgentNote appends a human/agent note. External panes can never write.

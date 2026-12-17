@@ -75,6 +75,10 @@ func (e *kbEngine) kbSearch(_ context.Context, query, kind string, limit int, ex
 					AND o.status IN ('active','fading') AND (o.expire_at=0 OR o.expire_at>unixepoch())
 			))`
 	args := []any{match, wantKind, kbObjectTrashed}
+	if external {
+		sqlQ += ` AND EXISTS (SELECT 1 FROM kb_objects o WHERE
+			o.object_id=json_extract(d.route_json, '$.id') AND ` + kbPublicVisibility + `)`
+	}
 	if kind != "" {
 		sqlQ += ` AND json_extract(d.route_json, '$.kind') = ?`
 		args = append(args, kind)

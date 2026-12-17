@@ -35,6 +35,7 @@ func newKBTestEnv(t *testing.T) (*Super, func(method, path string, body any) *ht
 	sp.kb = engine
 	t.Cleanup(engine.stop)
 	mux := http.NewServeMux()
+	srv.extRoutes(mux)
 	srv.kbRoutes(mux)
 	srv.superRoutes(mux)
 

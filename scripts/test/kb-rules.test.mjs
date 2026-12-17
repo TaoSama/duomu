@@ -32,13 +32,13 @@ function makeEl(id) {
   };
 }
 
-function rulesFixture({ schedule = setTimeout } = {}) {
+function rulesFixture({ schedule = () => 0 } = {}) {
   const calls = [];
   const hosts = new Map();
   const listeners = { click: [], change: [], keydown: [] };
   const shared = {
     sup: { kb: true, kb_status: "on" },
-    autoTab: "kb",
+    autoTab: "hooks",
     view: "auto",
     esc: String,
     ico: (name) => `<i data-ico="${name}"></i>`,
@@ -51,7 +51,7 @@ function rulesFixture({ schedule = setTimeout } = {}) {
     store: { get: () => null, set() {} },
     toast() {},
     ask: async () => true,
-    location: { hash: "#/auto/kb/settings" },
+    location: { hash: "#/auto/hooks/ext/kb" },
     replaceHash() {},
   };
   const history = { state: {}, back() {} };
@@ -110,13 +110,19 @@ function rulesFixture({ schedule = setTimeout } = {}) {
     for (const fn of listeners.click) fn(ev);
     return b;
   };
-  return { shared, calls, hosts, history, click };
+  const panel = shared.$("#kb-panel-mount");
+  panel.querySelector = (selector) => shared.$(selector);
+  const model = shared.$("#kb-model-card");
+  model.querySelector = (selector) => shared.$(selector);
+  const placement = shared.$("#kb-placement");
+  placement.querySelector = (selector) => shared.$(selector);
+  return { shared, calls, hosts, history, click, panel };
 }
 
 test("the rules mount renders every layered rule and the retention inputs", async () => {
-  const { shared, hosts } = rulesFixture();
-  const mount = makeEl("kb-rules-mount");
-  await shared.hydrateKBRules(mount);
+  const { shared, panel } = rulesFixture();
+  const mount = shared.$("#kb-rules-mount");
+  await shared.mountKBSettingsPanel(panel);
   const html = mount.innerHTML;
   for (const name of ["mentions", "mine", "dm", "group", "bot", "official", "muted", "collapsed", "done"]) {
     assert.match(html, new RegExp(`data-kb-rule-switch="chat:${name}"`), `missing chat rule ${name}`);
@@ -126,8 +132,7 @@ test("the rules mount renders every layered rule and the retention inputs", asyn
   }
   assert.match(html, /id="kb-text-days"[^>]*value="365"/);
   assert.match(html, /id="kb-attachment-days"[^>]*value="30"/);
-  await shared.renderKBSettingsPage();
-  const page = hosts.get("auto-body").innerHTML;
+  const page = panel.innerHTML;
   assert.match(page, /id="kb-model-provider"/);
   assert.match(page, /id="kb-model-name"/);
   assert.match(page, /id="kb-machine" disabled[^>]*data-pick="compact"/);
@@ -201,50 +206,10 @@ test("override removal renders with the danger button semantics", async () => {
 
 test("rule events are delegated from the sub-page container and redraws stay inside the rules mount", () => {
   const source = readFileSync(new URL("../../web/app-kb-settings.js", import.meta.url), "utf8");
-  assert.match(source, /#kb-settings-page/);
   // The mount stays as the render target, but no rule action may replace the
   // whole sub-page shell anymore.
   assert.match(source, /#kb-rules-mount/);
   assert.doesNotMatch(source, /root\.innerHTML/);
-});
-
-test("the sub-page bar shows no steady-state badge but keeps the auto-fade control", async () => {
-  const { shared, hosts } = rulesFixture();
-  await shared.renderKBSettingsPage();
-  const html = hosts.get("auto-body").innerHTML;
-  // Steady on carries no green pill; the status slot stays mounted so a later
-  // off/error frame can insert the single status point without a rebuild.
-  assert.doesNotMatch(html, /id="kb-sets-pill"/, "the running state renders no green badge");
-  assert.match(html, /id="kb-sets-pill-slot"/);
-  assert.match(html, /id="kb-auto-fade"/);
-  assert.match(html, /id="kb-sets-back"/);
-  assert.doesNotMatch(html, /id="kb-switch"/, "the engine switch is not duplicated on the sub-page");
-});
-
-test("an error state keeps the single pill in the bar and puts only text plus retry in the card", async () => {
-  const f = rulesFixture();
-  // The live frame is the authoritative status source for the bar pill.
-  f.shared.sup.kb_status = "error";
-  f.shared.api = async (path) => {
-    if (path === "/api/super/kb/settings") {
-      return { settings: { enabled: false, version: 2, auto_fade: true }, status: "error", status_error: "engine boom" };
-    }
-    if (path === "/api/super/kb/rules") {
-      return { kb_rules: {
-        version: 0,
-        chat_layers: [["mentions"]], doc_layers: [["mentions"]],
-        chat_rules: { mentions: { enabled: true } }, doc_rules: { mentions: { enabled: true } },
-        overrides: [], retention: { text_days: 365, attachment_days: 30 },
-      } };
-    }
-    return {};
-  };
-  await f.shared.renderKBSettingsPage();
-  const html = f.shared.$("#auto-body").innerHTML;
-  assert.match(html, /<span class="pill bad" id="kb-sets-pill">Error<\/span>/);
-  assert.equal((html.match(/class="pill /g) || []).length, 1, "the general card adds no second pill");
-  assert.match(html, /engine boom/);
-  assert.match(html, /id="kb-retry"/);
 });
 
 test("rule operations repaint only the rules mount and never replace the sub-page shell", async () => {
@@ -253,7 +218,7 @@ test("rule operations repaint only the rules mount and never replace the sub-pag
   // the object under test instead of a detached look-alike.
   const mount = shared.$("#kb-rules-mount");
   await shared.hydrateKBRules(mount);
-  const page = shared.$("#kb-settings-page");
+  const page = shared.$("#kb-panel-mount");
   assert.equal(page.innerHTML, "");
   const before = mount.innerHTML.length;
   assert.ok(before > 0, "the initial hydrate painted the rules mount");
@@ -309,51 +274,38 @@ test("a dirty draft restores the dirty action bar after a history-driven re-pain
   assert.equal(writes, 2, "no dirty marking after the draft is reset");
 });
 
-test("a frame patch skips the auto-fade switch while its save is in flight, then adopts the echo", async () => {
-  const { shared, click } = rulesFixture();
-  shared.autoTab = "kb";
-  shared.location.hash = "#/auto/kb/settings";
-  await shared.renderKBSettingsPage();
+test("the poll preserves an optimistic auto-fade save and adopts newer settings", async () => {
+  const { shared, panel, pollers, settle } = modelCardFixture();
   let resolvePost;
+  let current = { settings: { enabled: true, auto_fade: true, version: 7 }, status: "on" };
   const orig = shared.api;
   shared.api = (path, opts) => {
-    if (path === "/api/super/kb/settings" && opts?.body) {
-      return new Promise((resolve) => { resolvePost = resolve; });
-    }
-    if (path === "/api/super/kb/settings") {
-      // A stale pre-POST document still carrying the old auto_fade value.
-      return Promise.resolve({ settings: { enabled: true, auto_fade: true, version: 7 }, status: "on" });
-    }
-    return orig(path, opts);
+    if (path !== "/api/super/kb/settings") return orig(path, opts);
+    if (!opts?.body) return Promise.resolve(current);
+    return new Promise((resolve) => { resolvePost = resolve; });
   };
-  // Use the same host the light patch writes to: the click wrapper borrows
-  // this element's setAttribute/getAttribute, so both paths are observable.
-  const fadeHost = shared.$("#kb-auto-fade");
-  fadeHost.attrs["aria-checked"] = "true";
-  const fadeBtn = click(fadeHost);
-  await new Promise((r) => setImmediate(r));
-  assert.equal(fadeHost.attrs["aria-checked"], "false", "optimistic flip applied");
-  assert.equal(fadeBtn.disabled, true);
+  const fade = shared.$("#kb-auto-fade");
+  fade.addEventListener = (event, callback) => { fade[event] = callback; };
+  await shared.mountKBSettingsPanel(panel);
+  await settle();
 
-  // The frame-driven light patch must not overwrite the in-flight switch.
-  await shared.refreshKBSettingsPage();
-  assert.equal(fadeHost.attrs["aria-checked"], "false");
-  assert.equal(fadeBtn.disabled, true);
+  const save = fade.click();
+  assert.equal(fade.getAttribute("aria-checked"), "false");
+  assert.equal(fade.disabled, true);
+  await pollers.shift()();
+  assert.equal(fade.getAttribute("aria-checked"), "false");
+  assert.equal(fade.disabled, true);
 
-  // Resolving with the POST echo settles the switch and releases the guard.
   resolvePost({ settings: { enabled: true, auto_fade: false, version: 8 }, status: "on" });
-  await new Promise((r) => setImmediate(r));
-  assert.equal(fadeBtn.disabled, false);
-  assert.equal(fadeHost.attrs["aria-checked"], "false", "echo value written back");
-
-  // The in-flight GET can still return an older version after the POST.
-  await shared.refreshKBSettingsPage();
-  assert.equal(fadeHost.attrs["aria-checked"], "false");
-  shared.api = async () => ({ settings: { enabled: true, auto_fade: true, version: 9 }, status: "on" });
-  await shared.refreshKBSettingsPage();
-  assert.equal(fadeHost.attrs["aria-checked"], "true");
+  await save;
+  assert.equal(fade.disabled, false);
+  assert.equal(fade.getAttribute("aria-checked"), "false");
+  await pollers.shift()();
+  assert.equal(fade.getAttribute("aria-checked"), "false");
+  current = { settings: { enabled: true, auto_fade: true, version: 9 }, status: "on" };
+  await pollers.shift()();
+  assert.equal(fade.getAttribute("aria-checked"), "true");
 });
-
 
 function modelCardFixture() {
   const pollers = [];
@@ -366,7 +318,8 @@ function modelCardFixture() {
   }
   const modelCard = makeEl("kb-model-card");
   modelCard.querySelector = (selector) => fields.get(selector);
-  f.shared.$("#auto-body").querySelector = (selector) => selector === "#kb-model-card" ? modelCard : null;
+  const lookup = f.panel.querySelector;
+  f.panel.querySelector = (selector) => selector === "#kb-model-card" ? modelCard : lookup(selector);
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   return { ...f, fields, pollers, settle };
 }
@@ -375,20 +328,19 @@ function placementFixture() {
   const f = modelCardFixture();
   const placement = makeEl("kb-placement");
   const fields = new Map();
-  for (const selector of ["#kb-machine", "#kb-machine-move", "#kb-placement-status", "#kb-engine-error", "#kb-engine-error-text"]) {
+  for (const selector of ["#kb-machine", "#kb-machine-move", "#kb-placement-status"]) {
     const field = makeEl(selector);
     field.addEventListener = (event, callback) => { field[event] = callback; };
     fields.set(selector, field);
   }
   placement.querySelector = (selector) => fields.get(selector);
-  const body = f.shared.$("#auto-body");
-  const originalQuery = body.querySelector;
-  body.querySelector = (selector) => selector === "#kb-placement" ? placement : originalQuery(selector);
+  const originalQuery = f.panel.querySelector;
+  f.panel.querySelector = (selector) => selector === "#kb-placement" ? placement : originalQuery(selector);
   return { ...f, placementFields: fields };
 }
 
 test("changing the knowledge base computer posts only on the migration action", async () => {
-  const { shared, placementFields, settle, pollers } = placementFixture();
+  const { shared, panel, placementFields, settle, pollers } = placementFixture();
   let response = {
     settings: { version: 1, enabled: true, machine: "" },
     placement: { machine: "", state: "ready", legacy_target: "node" },
@@ -405,7 +357,7 @@ test("changing the knowledge base computer posts only on the migration action", 
     }
     return originalAPI(path, opts);
   };
-  await shared.renderKBSettingsPage();
+  await shared.mountKBSettingsPanel(panel);
   await settle();
 
   const machine = placementFields.get("#kb-machine");
@@ -453,7 +405,7 @@ for (const { name, original, expected } of [
   { name: "cancels a failed migration back to the hub", original: { machine: "node", target: "", state: "error", error: "move failed" }, expected: "Cancel migration" },
 ]) {
   test(name, async () => {
-    const { shared, placementFields, settle } = placementFixture();
+    const { shared, panel, placementFields, settle } = placementFixture();
     const originalAPI = shared.api;
     let response = {
       settings: { enabled: true, version: 1, machine: original.machine },
@@ -471,7 +423,7 @@ for (const { name, original, expected } of [
       }
       return originalAPI(path, opts);
     };
-    await shared.renderKBSettingsPage();
+    await shared.mountKBSettingsPanel(panel);
     await settle();
     const machine = placementFields.get("#kb-machine");
     const move = placementFields.get("#kb-machine-move");
@@ -490,32 +442,27 @@ for (const { name, original, expected } of [
 }
 
 test("engine errors appear once while an actual migration error stays on the machine field", async () => {
-  const { shared, placementFields, settle, pollers } = placementFixture();
+  const { shared, panel, placementFields, settle, pollers } = placementFixture();
   const originalAPI = shared.api;
   let response = {
     settings: { enabled: true, version: 1, machine: "" }, status: "error", status_error: "engine failure",
     placement: { machine: "", state: "error", error: "engine failure" },
   };
   shared.api = (path, opts) => path === "/api/super/kb/settings" ? Promise.resolve(response) : originalAPI(path, opts);
-  await shared.renderKBSettingsPage();
+  await shared.mountKBSettingsPanel(panel);
   await settle();
-  const engine = placementFields.get("#kb-engine-error");
-  const engineText = placementFields.get("#kb-engine-error-text");
   const migration = placementFields.get("#kb-placement-status");
-  assert.equal(engine.hidden, false);
-  assert.equal(engineText.textContent, "engine failure");
   assert.equal(migration.hidden, true);
   assert.equal(placementFields.get("#kb-machine-move").disabled, true);
 
   response = { ...response, placement: { machine: "", target: "node", state: "error", error: "migration failure" } };
   await pollers.shift()();
-  assert.equal(engine.hidden, true);
   assert.equal(migration.hidden, false);
   assert.equal(migration.textContent, "migration failure");
 });
 
 test("a model save conflict bypasses an older GET and the next save keeps the draft", async () => {
-  const { shared, fields, pollers, settle } = modelCardFixture();
+  const { shared, panel, fields, pollers, settle } = modelCardFixture();
   const originalAPI = shared.api;
   const response = (version, model = "first", machine = "") => ({
     settings: { version, enabled: true, provider_id: "example", model, machine },
@@ -543,7 +490,7 @@ test("a model save conflict bypasses an older GET and the next save keeps the dr
     }
     return originalAPI(path, opts);
   };
-  await shared.renderKBSettingsPage();
+  await shared.mountKBSettingsPanel(panel);
   await settle();
   const field = fields.get("#kb-model-name");
   field.value = "second";
@@ -573,7 +520,7 @@ test("a model save conflict bypasses an older GET and the next save keeps the dr
 });
 
 test("an off engine shows paused before a missing-model hint", async () => {
-  const { shared, fields, settle } = modelCardFixture();
+  const { shared, panel, fields, settle } = modelCardFixture();
   const originalAPI = shared.api;
   shared.sup.kb = false;
   shared.sup.kb_status = "off";
@@ -584,13 +531,13 @@ test("an off engine shows paused before a missing-model hint", async () => {
     if (path === "/api/ext/small-model/providers") return { providers: [] };
     return originalAPI(path, opts);
   };
-  await shared.renderKBSettingsPage();
+  await shared.mountKBSettingsPanel(panel);
   await settle();
   assert.equal(fields.get(".kb-model-status").textContent, "Organization paused");
 });
 
 test("organization status renders only localized diagnostics and updates them while polling", async () => {
-  const { shared, fields, pollers, settle } = modelCardFixture();
+  const { shared, panel, fields, pollers, settle } = modelCardFixture();
   const originalAPI = shared.api;
   const errorTime = 1797132420;
   shared.fullTime = (ms) => `time(${ms})`;
@@ -606,7 +553,7 @@ test("organization status renders only localized diagnostics and updates them wh
     if (path === "/api/ext/small-model/providers") return { providers: [{ id: "example", models: ["first"] }] };
     return originalAPI(path, opts);
   };
-  await shared.renderKBSettingsPage();
+  await shared.mountKBSettingsPanel(panel);
   await settle();
   const status = fields.get(".kb-model-status");
   const retry = fields.get("#kb-model-retry");

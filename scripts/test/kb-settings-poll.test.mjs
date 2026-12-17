@@ -64,14 +64,21 @@ function makeRichEl(id) {
 function settingsHarness() {
   const clock = makeFakeTimers();
   const f = harness({ kb: true, kb_status: "on" }, { timers: clock.timers });
-  f.shared.autoTab = "kb";
-  f.shared.location.hash = "#/auto/kb/settings";
+  f.shared.autoTab = "hooks";
+  f.shared.location.hash = "#/auto/hooks/ext/kb";
   const card = makeRichEl("kb-model-card");
   for (const sel of ["#kb-model-provider", "#kb-model-name", "#kb-model-save", "#kb-model-retry", ".kb-model-status"]) {
     card.register(sel, makeRichEl(sel));
   }
-  const body = f.shared.$("#auto-body");
-  body.querySelector = (sel) => (sel === "#kb-model-card" ? card : null);
+  const mount = makeRichEl("kb-panel-mount");
+  mount.register("#kb-model-card", card);
+  mount.register("#kb-auto-fade", makeRichEl("kb-auto-fade"));
+  const placement = makeRichEl("kb-placement");
+  for (const sel of ["#kb-machine", "#kb-machine-move", "#kb-placement-status"]) {
+    placement.register(sel, makeRichEl(sel));
+  }
+  mount.register("#kb-placement", placement);
+  f.mount = mount;
   f.card = card;
   f.clock = clock;
   const status = card.querySelector(".kb-model-status");
@@ -122,7 +129,7 @@ function settingsHarness() {
 }
 
 async function renderOnce(f) {
-  await f.shared.renderKBSettingsPage();
+  await f.shared.mountKBSettingsPanel(f.mount);
   for (let i = 0; i < 5; i++) await microtask();
 }
 
@@ -131,6 +138,8 @@ test("the model card poll keeps the 2.5s cadence while the sub-page stays open",
   await renderOnce(f);
   assert.equal(f.settingsGets(), 1, "entry renders with one immediate settings GET");
   assert.equal(f.clock.pendingCount(), 1, "exactly one poll loop is scheduled");
+  await renderOnce(f);
+  assert.equal(f.settingsGets(), 1, "redrawing around the same mount does not reload the panel");
 
   await f.clock.flush(3);
   assert.equal(f.settingsGets(), 4, "each tick issues one more settings GET");
@@ -200,7 +209,7 @@ test("a response landing after the card root is detached is dropped without resc
 test("stopping while the provider list is in flight leaves no timer and no dead-card refresh", async () => {
   const f = settingsHarness();
   const resolveProviders = f.deferNextProviders();
-  const render = f.shared.renderKBSettingsPage();
+  const render = f.shared.mountKBSettingsPanel(f.mount);
   await microtask();
   await microtask();
   assert.equal(f.providerGets(), 1, "hydration is parked on the provider GET");
@@ -266,6 +275,8 @@ test("the poll lifecycle is wired through shared and the auto-view leave hook", 
   assert.doesNotMatch(page, /setTimeout\(poll,\s*2500\)/, "the interval is a named constant, not a bare literal");
   assert.match(page, /await loadProviders\(\);[\s\S]{0,260}?if \(!live\(\)\) return;/,
     "hydration must bail before the first tick when stopped during the provider GET");
-  assert.match(page, /!root\.isConnected \|\| shared\.view !== "auto" \|\| !hashWantsSettings\(\)/,
-    "a frame GET settling after navigation must not patch the hidden card");
+  const hooks = readFileSync(new URL("../../web/app-automation-hooks.js", import.meta.url), "utf8");
+  assert.match(hooks, /kbMount\.replaceWith\(prevKBMount\)/, "poll redrawing the extension shell keeps the same panel");
+  const views = readFileSync(new URL("../../web/app-automation-views.js", import.meta.url), "utf8");
+  assert.match(views, /"ext\/kb"\) shared\.stopKBSettingsPoll/, "switching automation tabs stops the poll");
 });

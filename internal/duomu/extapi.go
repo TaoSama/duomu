@@ -232,6 +232,10 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		body.Proxy = &proxy
 	}
 	id := r.PathValue("id")
+	if id == featureKB {
+		s.configureKBExtension(w, r, body.Enabled)
+		return
+	}
 	if id == larkxID && body.Config != nil {
 		if raw, ok := body.Config[larkPersonalToneKey]; ok {
 			if _, ok := raw.(string); ok {

@@ -1087,6 +1087,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       configuration: { type: "object", properties: { conversation_name: { type: "string", title: "昵称", default: "微信ClawBot", description: "显示在 Duomu 的微信会话中。留空恢复默认。" } } } },
       setting: { id: "wechat", enabled: true, machine: "" }, proc: { state: "running", pid: 4343 },
       status: { state: "ok", account: "你的微信", account_id: "demo00123456789abcdefghijklm@im.wechat", detail: { "绑定人": "demo00…jklm@im.wechat", "剩余额度": 9, "回复窗口剩余": "22h41m" } } },
+    { manifest: { manifest_version: 1, id: "kb", label: "知识库", name: "知识库", version: "1.0.0", icon_url: "ext-icons/kb.svg", runtime: { feature: "kb" },
+      description: "按规则从聊天、文档与工作台整理档案、导图和项目脉络。开启后可在「自动化 › 知识库」查阅，主会话也可用 duomu kb 按需检索。" }, setting: { id: "kb", enabled: true, machine: "" }, status: { state: "ok", detail: { phase: "on" } } },
     { manifest: { manifest_version: 1, id: "workbench", label: "工作台", name: "工作台", version: "1.0.0", icon_url: "ext-icons/workbench.svg", runtime: { feature: "workbench" },
       description: "把常用网页和 Duomu 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Duomu 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } },
     { manifest: { manifest_version: 1, id: "small-model", label: "小模型接入", name: "小模型接入", version: "1.0.0", icon_url: "ext-icons/small-model.svg", runtime: { feature: "small-model" },

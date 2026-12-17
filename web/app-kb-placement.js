@@ -26,15 +26,10 @@ duomuApp.register(function* (shared) {
       <p>${esc(statusMeta(kbStatus()).text)}</p>
       <button type="button" class="btn small" data-kb-unavailable-settings>${esc(tt("kb.expSettings", "设置"))}</button>
     </div>`;
-    body.querySelector("[data-kb-unavailable-settings]")?.addEventListener("click", () => shared.openKBSettings?.("library"));
+    body.querySelector("[data-kb-unavailable-settings]")?.addEventListener("click", () => shared.openKBSettings());
   }
 
-  // Fall back to the inbox if the feature is switched off while the library
-  // or map is open. A placement outage keeps the tab and clears its data. The
-  // settings sub-page stays mounted with the engine off; there a frame flip
-  // only patches the highlight/banner, never rebuilds the rules draft. Frame
-  // status changes (starting → on, on → stopping …) also drive repaints so
-  // controls cannot stay stuck in a waiting state.
+  // Going offline keeps the tab visible, while switching off returns to inbox.
   let lastFrameOn = shared.kbOn();
   let lastFrameStatus = shared.kbHelpers.kbStatus();
   let lastFrameRev = shared.sup?.kb_rev;
@@ -73,11 +68,7 @@ duomuApp.register(function* (shared) {
     const btn = shared.$("#auto-tab-kb");
     if (btn) btn.hidden = !kbTabAvailable();
     if (shared.autoTab !== "kb") {
-      if (statusChanged) shared.refreshKBExperimentRow();
-      return;
-    }
-    if (shared.hashWantsKBSettings()) {
-      if ((flipped || statusChanged) && shared.view === "auto") void shared.refreshKBSettingsPage?.();
+      if (statusChanged && shared.view === "auto" && shared.autoTab === "hooks") void shared.loadAuto?.();
       return;
     }
     if (on || kbUnavailable(status)) {
@@ -96,20 +87,10 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  function showsEngineError(data) {
-    return data?.status === "error" && data.placement?.target == null;
-  }
-
-  function kbPlacementHTML(data) {
-    const engineError = showsEngineError(data);
-    const engineMessage = engineError ? data.status_error || "" : "";
+  function kbPlacementHTML() {
     const picker = window.duomuExt.runtimeMachineSelect('id="kb-machine" disabled aria-describedby="kb-placement-desc"',
       "", tt("kb.runtimeMachine", "运行机器"));
     return `<div id="kb-placement">
-      <div class="kb-set-status" id="kb-engine-error"${engineError ? "" : " hidden"}>
-        <small class="kb-set-err" id="kb-engine-error-text"${engineMessage ? "" : " hidden"}>${esc(engineMessage)}</small>
-        <button type="button" class="btn small" id="kb-retry">${esc(tt("kb.retry", "重试"))}</button>
-      </div>
       <div class="kb-set-status">${picker}
         <button type="button" class="btn small primary" id="kb-machine-move" disabled>${esc(tt("kb.moveLibrary", "迁移知识库"))}</button>
       </div>
@@ -124,8 +105,6 @@ duomuApp.register(function* (shared) {
     const machine = root.querySelector("#kb-machine");
     const move = root.querySelector("#kb-machine-move");
     const status = root.querySelector("#kb-placement-status");
-    const engineRow = root.querySelector("#kb-engine-error");
-    const engineMessage = root.querySelector("#kb-engine-error-text");
     let draft, options, error = "", submitting = false;
     const current = () => data?.placement?.machine ?? data?.settings?.machine ?? "";
     const getPlacement = () => data?.placement || {};
@@ -142,8 +121,7 @@ duomuApp.register(function* (shared) {
       data = next;
       const placement = getPlacement();
       const chosen = selected();
-      const engineError = showsEngineError(data);
-      const moveError = placement.state === "error" && !engineError;
+      const moveError = placement.state === "error" && (data?.status !== "error" || placement.target != null);
       const stays = chosen === current();
       const hasPendingMove = placement.target != null || Boolean(placement.legacy_target || (moveError && placement.error));
       const available = machines();
@@ -160,10 +138,6 @@ duomuApp.register(function* (shared) {
         : tt("kb.moveLibrary", "迁移知识库");
       if (move.textContent !== action) move.textContent = action;
 
-      engineRow.hidden = !engineError;
-      const engineText = engineError ? data.status_error || placement.error || "" : "";
-      if (engineMessage.textContent !== engineText) engineMessage.textContent = engineText;
-      engineMessage.hidden = !engineText;
       shared.enhance?.(machine);
       shared.syncPick?.(machine);
       if (machine._pick) {

@@ -168,6 +168,15 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 		}
 		h.sets[x.ID] = x
 	}
+	if sp.kb != nil {
+		// The engine owns the switch, including changes made by older binaries.
+		set, exists := h.sets[featureKB]
+		enabled := sp.kb.currentSettings().Enabled
+		if !exists || set.Enabled != enabled {
+			set.ID, set.Enabled = featureKB, enabled
+			h.sets[featureKB], cleaned = set, true
+		}
+	}
 	if cleaned {
 		h.saveSetsLocked()
 	}
@@ -208,12 +217,20 @@ func (h *extHost) Run(ctx context.Context) {
 }
 
 func (h *extHost) saveSetsLocked() {
+	b, err := json.Marshal(h.settingsListLocked())
+	if err != nil {
+		log.Printf("ext: encode settings: %v", err)
+		return
+	}
+	h.store.setKV("ext_settings", string(b))
+}
+
+func (h *extHost) settingsListLocked() []ExtSetting {
 	list := make([]ExtSetting, 0, len(h.sets))
 	for _, x := range h.sets {
 		list = append(list, x)
 	}
-	b, _ := json.Marshal(list)
-	h.store.setKV("ext_settings", string(b))
+	return list
 }
 
 func (h *extHost) setting(id string) ExtSetting {
@@ -931,6 +948,9 @@ func (h *extHost) view(id string) extView {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		v.Status = h.usageStatus(ctx)
 		cancel()
+	}
+	if id == featureKB {
+		h.projectKBView(&v)
 	}
 	if id == featureSmallModel && v.Setting.Enabled && h.smallModel != nil {
 		provs := h.smallModel.listProviders()

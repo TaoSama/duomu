@@ -1,0 +1,10 @@
+{
+  "manifest_version": 1,
+  "id": "kb",
+  "label": "知识库",
+  "name": "知识库",
+  "version": "1.0.0",
+  "icon": "icon.svg",
+  "description": "按规则从聊天、文档与工作台整理档案、导图和项目脉络。开启后可在「自动化 › 知识库」查阅，主会话也可用 duomu kb 按需检索。",
+  "runtime": {"feature": "kb"}
+}

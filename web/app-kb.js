@@ -7,13 +7,9 @@ duomuApp.register(function* (shared) {
     get kbAPI() { return api; },
     get kbHelpers() { return helpers; },
     get kbNavigate() { return kbNavigate; },
-    get kbSettingsCardHTML() { return kbSettingsCardHTML; },
     get loadKBSettingsCard() { return loadKBSettingsCard; },
-    get hydrateKBSettings() { return hydrateKBSettings; },
     get postKBSettings() { return postKBSettings; },
     get acceptKBSettings() { return acceptKBSettings; },
-    get hashWantsKBSettings() { return hashWantsSettings; },
-    get refreshKBExperimentRow() { return refreshExperimentRow; },
   };
 
   const { esc } = shared;
@@ -293,12 +289,6 @@ duomuApp.register(function* (shared) {
     return /^#\/auto\/kb\/map\b/.test(location.hash);
   }
 
-  // The settings sub-page is a third KB sub-view alongside library and map,
-  // but unlike those two it is not gated on the engine switch.
-  function hashWantsSettings() {
-    return /^#\/auto\/kb\/settings\b/.test(location.hash);
-  }
-
   // Internal KB navigation uses replaceState (no hashchange event), so moves
   // must redraw explicitly. popstate (browser back/forward) is the only case
   // the hash changes underneath us, and it also needs a redraw when the
@@ -309,11 +299,6 @@ duomuApp.register(function* (shared) {
   }
   function onKBHistory() {
     if (shared.view !== "auto" || shared.autoTab !== "kb") return;
-    if (hashWantsSettings()) {
-      // Shared select menus add a same-hash history entry.
-      if (!shared.$("#kb-settings-page")?.isConnected) void openKB();
-      return;
-    }
     if (!kbOn()) return;
     const wantsMap = hashWantsMap();
     if ((wantsMap ? "map" : "list") !== state.view) void openKB();
@@ -339,19 +324,6 @@ duomuApp.register(function* (shared) {
     if (!body) return;
     const isCurrent = beginRender();
     body.classList.add("kb-full");
-    if (hashWantsSettings()) {
-      try {
-        await shared.renderKBSettingsPage?.();
-      } catch (err) {
-        if (!isCurrent()) return;
-        body.innerHTML = `<div class="kb-empty"><div class="kb-empty-ico">${shared.ico("circle-alert")}</div>
-          <h3>${esc(tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>
-          <button type="button" class="btn small primary" data-kb-reload>${esc(tt("kb.retry", "重试"))}</button></div>`;
-        body.querySelector("[data-kb-reload]")?.addEventListener("click", () => void openKB());
-      }
-      if (isCurrent()) globalThis.DuomuI18n?.applyDOM(body);
-      return;
-    }
     if (shared.kbUnavailable()) {
       shared.renderKBUnavailable(body);
       return;
@@ -375,7 +347,7 @@ duomuApp.register(function* (shared) {
     if (isCurrent()) globalThis.DuomuI18n?.applyDOM(body);
   }
 
-  // ---- experiment row (automation → settings → experiment card) ----
+  // Settings documents are shared by the extension panel and its controls.
   let settingsReq, settingsSeq = 0, acceptedSettingsSeq = 0;
   function statusMeta(status) {
     const map = {
@@ -389,47 +361,6 @@ duomuApp.register(function* (shared) {
     };
     const [key, zh, tone] = map[status] || map.off;
     return { text: tt(key, zh), tone };
-  }
-
-  // Slim experiment row rendered inside the shared experiment card. Stable
-  // on/off states show no pill: the switch itself carries that state.
-  function kbSettingsCardHTML(data) {
-    state.settingsData = data ?? state.settingsData;
-    const settings = data?.settings || {};
-    const enabled = settings.enabled === true;
-    const status = data?.status || "off";
-    const busy = status === "starting" || status === "stopping" || status === "moving";
-    const meta = statusMeta(status);
-    const pill = busy || status === "error" || status === "offline"
-      ? `<span class="pill ${meta.tone}">${esc(meta.text)}</span>` : "";
-    const shortcuts = status === "on" ? `
-          <div class="kb-set-status kb-exp-links">
-            <button type="button" class="btn ghost small" id="kb-open-tab">${esc(tt("kb.openKb", "打开知识库"))}</button>
-            <button type="button" class="btn ghost small" id="kb-open-map">${esc(tt("kb.openMapShort", "打开知识导图"))}</button>
-          </div>` : "";
-    return `<div class="kb-exp-divider" role="separator"></div>
-      <div class="kb-exp-row" id="kb-exp-row" aria-labelledby="kb-exp-title">
-        <div class="kb-exp-info">
-          <h4 id="kb-exp-title">${shared.ico("library")}${esc(tt("kb.experimentTitle", "知识库"))}</h4>
-          <p>${esc(tt("kb.experimentDesc", "开启后，Duomu 按规则从聊天和文档中沉淀档案。"))}</p>
-        </div>
-        ${shortcuts}
-        <div class="kb-exp-acts">
-          ${pill}
-          <button type="button" class="btn ghost small" id="kb-exp-settings">${esc(tt("kb.expSettings", "设置"))}</button>
-          <button type="button" id="kb-switch" class="switch" role="switch"
-            aria-checked="${enabled}" data-saved="${enabled}" data-version="${Number(settings.version) || 0}"
-            aria-labelledby="kb-exp-title"${busy ? " disabled" : ""}></button>
-        </div>
-      </div>`;
-  }
-
-  function paintKBSettings(data) {
-    const expMount = shared.$("#kb-exp-mount");
-    if (!expMount?.isConnected) return;
-    const restore = globalThis.duomuViewState?.captureViewState(expMount, { focusAttrs: ["#id"] });
-    expMount.innerHTML = kbSettingsCardHTML(data);
-    restore?.();
   }
 
   function acceptKBSettings(data, seq = ++settingsSeq) {
@@ -451,26 +382,6 @@ duomuApp.register(function* (shared) {
     return request;
   }
 
-  async function hydrateKBSettings() {
-    let data;
-    try {
-      data = await loadKBSettingsCard();
-    } catch (err) {
-      if (err.status === 401) return;
-    }
-    paintKBSettings(data);
-  }
-
-  // A POST echo is fresher than the last SSE frame (the engine flips to
-  // starting/stopping before answering); otherwise the live frame wins.
-  function refreshExperimentRow(echo) {
-    const expMount = shared.$("#kb-exp-mount");
-    if (!expMount?.isConnected) return;
-    const data = echo ?? state.settingsData;
-    if (!data) return void hydrateKBSettings();
-    paintKBSettings({ ...data, status: echo?.status || kbStatus() });
-  }
-
   // The settings document is replaced whole on the server, so every save
   // echoes the full document and only patches its own field. The engine
   // switch and auto-fade therefore cannot reset each other, and provider/model
@@ -488,55 +399,6 @@ duomuApp.register(function* (shared) {
     acceptKBSettings(data);
     return data;
   }
-
-  // Experiment-row interactions live outside the KB tab, so they use their
-  // own document-level delegation guarded by the row container.
-  let rowDelegated = false;
-  function bindExperimentRow() {
-    if (rowDelegated) return;
-    rowDelegated = true;
-    document.addEventListener("click", async (ev) => {
-      const row = ev.target.closest?.("#kb-exp-row");
-      if (!row) return;
-      const button = ev.target.closest("button");
-      if (!button) return;
-      if (button.id === "kb-exp-settings") {
-        shared.openKBSettings?.("settings");
-        return;
-      }
-      if (button.id === "kb-open-tab" || button.id === "kb-open-map") {
-        const target = button.id === "kb-open-map" ? "#/auto/kb/map" : "#/auto/kb";
-        shared.replaceHash?.(target);
-        shared.route?.();
-        return;
-      }
-      if (button.id !== "kb-switch" || button.disabled) return;
-      const next = button.getAttribute("aria-checked") !== "true";
-      const previous = button.getAttribute("aria-checked");
-      button.setAttribute("aria-checked", String(next));
-      button.disabled = true;
-      try {
-        const data = await postKBSettings({ enabled: next });
-        shared.toast?.(next ? tt("kb.statusOn", "运行中") : tt("kb.statusOff", "已关闭"));
-        // The echo carries the fresh starting/stopping status, so paint it
-        // directly instead of waiting for the next SSE frame.
-        refreshExperimentRow(data);
-      } catch (err) {
-        if (err.status !== 409) {
-          button.setAttribute("aria-checked", previous);
-          shared.toast?.(err.message, "attn");
-          button.disabled = false;
-          return;
-        }
-        shared.toast?.(err.message, "attn");
-        try { await loadKBSettingsCard(); } catch { /* the row keeps its last document */ }
-        refreshExperimentRow();
-      }
-      shared.invalidateSuperSettings?.();
-      shared.loadAuto?.();
-    });
-  }
-  bindExperimentRow();
 
   const helpers = {
     tt, KIND_META, KIND_ORDER, kindLabel, isRawKind, highlight, groupEntries, kbAgo,
