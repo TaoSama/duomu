@@ -372,7 +372,7 @@ duomuApp.register(function* (shared) {
   function goSettings() {
     // Push a dedicated history entry tagged with this source so the sub-page
     // back button returns to the library; works even while the engine is off.
-    shared.openKBSettings?.("library");
+    shared.openKBSettings();
   }
 
   // Delegated once: rows and the filter bar are re-created on every keystroke.

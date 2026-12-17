@@ -179,8 +179,22 @@
   }
   function stateOf(v) {
     const m = v.manifest;
+    const phase = v.status?.detail?.phase;
+    if (m.id === "kb" && (phase === "moving" || phase === "stopping")) {
+      const label = phase === "moving" ? tx("kb.placementMovingStatus", null, "正在迁移知识库") : tx("kb.statusStopping", null, "关闭中");
+      return { key: "starting", dot: "starting", label, text: label, busy: true };
+    }
     if (!v.setting.enabled) return { key: "off", dot: "asleep", label: tx("ext.stOff", null, "未开启"), text: tx("ext.stOff", null, "未开启") };
     if (declarative(m)) {
+      if (v.status?.state === "starting") {
+        return { key: "starting", dot: "starting", label: tx("ext.procStarting", null, "启动中"), text: tx("ext.stStarting", null, "正在启动…"), busy: true };
+      }
+      if (v.status?.state === "error") {
+        if (m.id === "kb" && phase === "offline") {
+          return { ...connectionIssue("error", tx("kb.placementOffline", null, "知识库所在电脑离线")), label: tx("kb.extOffline", null, "离线") };
+        }
+        return connectionIssue("error", v.status.error);
+      }
       if (v.status?.state === "ok") {
         return { key: "on", dot: "online", label: tx("ext.stRunning", null, "运行中"), text: v.status.account ? tx("ext.stEnabledAccount", { account: v.status.account }, "已开启 · " + v.status.account) : tx("ext.stEnabled", null, "已开启"), ok: true };
       }
@@ -352,9 +366,9 @@
         updateVer.has(m.id) ? tx("ext.upAvailableTo", { ver: updateVer.get(m.id) }, "可更新至 " + updateVer.get(m.id)) : ""].filter(Boolean).join(" · ");
       return `<a class="row ext-row" href="#/auto/hooks/ext/${encodeURIComponent(m.id)}">${extIcon(m, st)}
         <div><div class="meta"><b>${esc(m.name)}</b></div><div class="text">${esc(sub)}</div></div>
-        <span class="right ext-row-state"><span class="ext-st">${statePill(st)}${v.setting.enabled && !declarative(m) ? `<span class="ext-st-on">${esc(machineName(ms, v.setting.machine))}</span>` : ""}</span><span class="chev" aria-hidden="true">›</span></span></a>`;
+        <span class="right ext-row-state"><span class="ext-st">${statePill(st)}${v.setting.enabled && (!declarative(m) || m.id === "kb") ? `<span class="ext-st-on">${esc(machineName(ms, v.setting.machine))}</span>` : ""}</span><span class="chev" aria-hidden="true">›</span></span></a>`;
     };
-    const nav = (href, title, sub, iconURL) => `<a class="row ext-row" href="${href}">${extIcon({ label: title, icon_url: iconURL })}<div><div class="meta"><b>${esc(title)}</b></div><div class="text">${esc(sub)}</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a>`;
+    const nav = (href, title, sub, iconURL) => extNavRow(href, title, extIcon({ label: title, icon_url: iconURL }), sub);
     const updates = updateModel.count;
     const extBody = r
       ? (list.map(row).join("") || `<div class="empty-row with-ico">${ico("package")}<div>${esc(tx("ext.emptyList", null, "没有可用的扩展"))}</div></div>`)
@@ -412,9 +426,14 @@
     return (mk.commit || "").slice(0, 7);
   }
 
+  const extNavRow = (href, label, tile, sub = "", attrs = "") =>
+    `<a class="row ext-row" href="${esc(href)}"${attrs}>${tile}<div><div class="meta"><b>${esc(label)}</b></div>${sub ? `<div class="text">${esc(sub)}</div>` : ""}</div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a>`;
+  const kbDisableNote = () => tx("kb.disableExtension", null, "关闭后暂停采集和整理，已有档案与规则会保留。");
+
   function extPageSections(v, st, autoPref = "") {
     const m = locManifest(v.manifest), on = v.setting.enabled;
-    const danger = (attr, label, note) => `<button type="button" class="btn small danger" ${attr}>${esc(label)}</button><small class="muted">${esc(note)}</small>`;
+    const kbBusy = m.id === "kb" && st.busy;
+    const danger = (attr, label, note, disabled = false) => `<button type="button" class="btn small danger" ${attr}${disabled ? " disabled" : ""}>${esc(label)}</button><small class="muted">${esc(note)}</small>`;
     const hostSep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
     const marketRef = marketRefOf(m.market);
     const marketSource = m.market
@@ -431,7 +450,7 @@
       </div>${autoPref}</div>`;
     const logs = v.proc?.logs?.length ? `<div class="card"><details class="ext-logs"><summary class="card-h">${cardTitle("scroll-text", tx("ext.recentLogs", null, "最近日志"))}</summary><pre>${esc(v.proc.logs.join("\n"))}</pre></details></div>` : "";
     const management = `<div class="card" data-ext="${esc(m.id)}"><div class="form ext-danger">
-        ${on ? danger("data-ext-disable", tx("ext.disableExt", null, "关闭扩展"), m.runtime?.feature ? tx("ext.disableFeatureNote", null, "关闭后立即停用该功能，配置会保留。") : tx("ext.disableConnectorNote", null, "只是暂停收发，数据和登录都还在。")) : `<button type="button" class="btn small" data-ext-enable>${esc(tx("ext.enable", null, "开启"))}</button><small class="muted">${esc(m.runtime?.feature ? tx("ext.enableFeatureNote", null, "开启后立即生效。") : tx("ext.enableConnectorNote", null, "开启后开始收发。"))}</small>`}
+        ${on ? danger("data-ext-disable", tx("ext.disableExt", null, "关闭扩展"), m.id === "kb" ? kbDisableNote() : m.runtime?.feature ? tx("ext.disableFeatureNote", null, "关闭后立即停用该功能，配置会保留。") : tx("ext.disableConnectorNote", null, "只是暂停收发，数据和登录都还在。"), kbBusy) : `<button type="button" class="btn small" data-ext-enable${kbBusy ? " disabled" : ""}>${esc(tx("ext.enable", null, "开启"))}</button>${m.id === "kb" ? "" : `<small class="muted">${esc(m.runtime?.feature ? tx("ext.enableFeatureNote", null, "开启后立即生效。") : tx("ext.enableConnectorNote", null, "开启后开始收发。"))}</small>`}`}
         ${on && st.ok && needsLogin(m) ? danger("data-ext-logout", tx("ext.logout", null, "退出登录"), tx("ext.logoutNote", null, "会清掉登录状态，之后要重新登录。")) : ""}
         ${m.market ? danger("data-ext-uninstall", tx("ext.uninstall", null, "卸载"), tx("ext.uninstallNote", null, "停掉它，删掉它的设置和安装包。")) : ""}
       </div></div>`;
@@ -446,7 +465,15 @@
       return pageHead(h) + `<div class="card"><div class="empty-row">${esc(tx("ext.notFound", null, "没有这个扩展"))}</div></div>` + githubHookCleanup(r?.webhook_cleanup);
     }
     const m = locManifest(v.manifest), st = stateOf(v);
+    const kb = m.id === "kb";
+    const kbPhase = kb && v.status?.detail?.phase;
+    const ms = r?.machines || [];
+    const stateText = kbPhase === "moving" && v.status.detail.target != null
+      ? tx("kb.placementMoving", { name: machineName(ms, v.status.detail.target) }, "正在迁移到 {name}")
+      : kb && st.ok ? machineName(ms, v.setting.machine) : st.text;
+    const kbRetry = kbPhase === "error" && v.status.detail.target == null;
     const primary = st.key === "off" ? (needsLogin(m) ? `<button class="btn primary" data-ext-login>${esc(loginWord(v))}</button>` : `<button class="btn primary" data-ext-enable>${esc(tx("ext.enable", null, "开启"))}</button>`)
+      : kbRetry ? `<button type="button" class="btn small" id="kb-retry" data-ext-kb-retry>${esc(tx("common.retry", null, "重试"))}</button>`
       : st.login && needsLogin(m) && !(qr && qr.id === m.id) ? `<button class="btn primary" data-ext-login>${esc(loginWord(v))}</button>` : "";
     const convs = (inbox?.convs || []).filter((c) => c.ext === m.id);
     const multiBot = m.id === "lark-bot" && m.contributes?.connector?.capabilities?.includes("multi_bot");
@@ -462,16 +489,22 @@
     const convCount = convCountText(convs.length, convs.filter((c) => c.on).length);
     return `${pageHead(esc(m.name), `<span class="muted">${esc(m.version)} · ${esc(sourceLabel(m))}</span>`, extIcon(m, st, true))}
       <div class="card ext-card" data-ext="${esc(m.id)}">${updateBar}<div class="form">
-        <div class="ext-status">${statePill(st)}<div><b${st.title ? ` title="${esc(st.title)}"` : ""}>${esc(st.text)}</b>${st.busy ? `<span class="spinner small" aria-hidden="true"></span>` : ""}${detailLine(v.status)}</div>${machine}${primary}</div>
+        <div class="ext-status">${statePill(st)}<div>${kb && stateText === st.label ? "" : `<b${st.title ? ` title="${esc(st.title)}"` : ""}>${esc(stateText)}</b>`}${st.busy ? `<span class="spinner small" aria-hidden="true"></span>` : ""}${kb ? "" : detailLine(v.status)}</div>${machine}${primary}</div>
         ${machineNote}${proxy}${loginPanel(v, qr)}
       </div></div>
       ${botProfile(v)}
       ${m.id === "github" ? githubHookCleanup(r?.webhook_cleanup) + duomuGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", tx("ext.settingsTitle", null, "设置"))}</div><div class="form ext-config">${configGrid(v, { preview: state.signupAvatarPreview, scanning: qr?.id === m.id && !qr.done && (!qr.error || !!qr.kind) })}<div class="form-actions"><span class="ext-dirty muted">${esc(tx("ext.dirtyHint", null, "有改动，保存后生效"))}</span><button class="btn small" data-ext-save>${esc(tx("ext.saveSettings", null, "保存设置"))}</button></div></div></div>` : ""}
+      ${kb && st.ok ? `<div class="card"><div class="rows">
+        ${extNavRow("#/auto/kb", tx("kb.extLibrary", null, "档案库"), symTile("library"))}
+        ${extNavRow("#/auto/kb/map", tx("kb.mapTitle", null, "知识导图"), symTile("network"))}
+      </div></div>` : ""}
+      ${kb && !v.setting.enabled ? `<p class="kb-sets-off">${esc(tx("kb.offBanner", null, "关闭时也可编辑和保存采集规则。"))}</p>` : ""}
+      ${kb ? `<div id="kb-panel-mount" data-ext-custom="kb"></div>` : ""}
       ${m.id === "small-model" ? `<div id="sm-panel-mount" data-ext-custom="small-model"></div>` : ""}
       ${m.id === "larkx" ? `<div id="mt-panel-mount" data-ext-custom="larkx"></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>
-      ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows"><a class="row ext-row" href="#/auto" data-auto-tab="inbox">${symTile("inbox")}<div><div class="meta"><b>${esc(tx("ext.convsCardTitle", null, "会话"))}</b></div><div class="text">${esc(tx("ext.convsCardSub", { count: convCount }, `${convCount}，在收件箱里打开要处理的`))}</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a></div></div>` : ""}
+      ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows">${extNavRow("#/auto", tx("ext.convsCardTitle", null, "会话"), symTile("inbox"), tx("ext.convsCardSub", { count: convCount }, `${convCount}，在收件箱里打开要处理的`), ' data-auto-tab="inbox"')}</div></div>` : ""}
       ${notes}${logs}${management}`;
   }
 

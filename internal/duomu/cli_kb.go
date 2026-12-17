@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -162,13 +163,12 @@ func cliKBShow(args []string) error {
 	if err != nil {
 		return err
 	}
-	var data map[string]any
-	if err := json.Unmarshal(b, &data); err != nil {
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, b, "", "  "); err != nil {
 		return err
 	}
-	pretty, _ := json.MarshalIndent(data, "", "  ")
-	fmt.Println(string(pretty))
-	return nil
+	_, err = fmt.Println(strings.TrimSpace(pretty.String()))
+	return err
 }
 
 // kbNoteParams is the parsed form of `collie kb note` arguments.

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { makeEl, rulesFixture } from "./kb-rules-fixture.mjs";
 
 test("the rules mount renders every layered rule and the retention inputs", async () => {
-  const { shared, hosts } = rulesFixture();
+  const { shared, panel } = rulesFixture();
   const mount = makeEl("kb-rules-mount");
   await shared.hydrateKBRules(mount);
   const html = mount.innerHTML;
@@ -16,8 +16,8 @@ test("the rules mount renders every layered rule and the retention inputs", asyn
   }
   assert.match(html, /id="kb-text-days"[^>]*value="365"/);
   assert.match(html, /id="kb-attachment-days"[^>]*value="30"/);
-  await shared.renderKBSettingsPage();
-  const page = hosts.get("auto-body").innerHTML;
+  await shared.mountKBSettingsPanel(panel);
+  const page = panel.innerHTML;
   assert.match(page, /id="kb-model-provider"/);
   assert.match(page, /id="kb-model-name"/);
   assert.match(page, /id="kb-machine" disabled[^>]*data-pick="compact"/);
@@ -131,7 +131,6 @@ test("override removal renders with the danger button semantics", async () => {
 
 test("rule events are delegated from the sub-page container and redraws stay inside the rules mount", () => {
   const source = readFileSync(new URL("../../web/app-kb-settings.js", import.meta.url), "utf8");
-  assert.match(source, /#kb-settings-page/);
   // The mount stays as the render target, but no rule action may replace the
   // whole sub-page shell anymore.
   assert.match(source, /#kb-rules-mount/);

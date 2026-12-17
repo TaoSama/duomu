@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// kbRoutes registers the knowledge-base experiment endpoints. The settings
+// kbRoutes registers the knowledge base endpoints. The settings
 // endpoint deliberately stays outside kbOnly, otherwise the experiment could
 // never be switched back on; every resource endpoint is gated.
 func (s *Server) kbRoutes(mux *http.ServeMux) {
@@ -59,7 +59,7 @@ func (s *Server) kbResourceRoute(h http.HandlerFunc, agent bool) http.Handler {
 	}))
 }
 
-const kbOffText = "知识库未开启：在「自动化 → 设置 → 实验性功能」里打开它"
+const kbOffText = "知识库未开启：在「自动化 → 接入 → 知识库」里打开它"
 
 // kbQueryLimit parses an optional bound and clamps it into the supported
 // range, so a client can never ask the server to materialize an unbounded
@@ -75,7 +75,7 @@ func kbQueryLimit(r *http.Request, fallback int) int {
 	return n
 }
 
-// kbOnly answers 409 while the experiment is off or still starting, so no
+// kbOnly answers 409 while the extension is off or still starting, so no
 // archive content is ever reachable through a closed switch.
 func (s *Server) kbOnly(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -134,28 +134,8 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	sp := s.sup
-	if sp.kb == nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
+	if !s.updateKBSettings(w, r, in.Enabled, &in) {
 		return
-	}
-	next, turningOn, turningOff, err := sp.kb.saveSettingsUpdate(in)
-	if errors.Is(err, errKBSettingsConflict) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "知识库设置已更新，请重试", "kb_settings": next})
-		return
-	}
-	if err != nil {
-		queuedWriteError(w, err)
-		return
-	}
-	if s.kbPlacement != nil {
-		s.kbPlacement.syncConfiguration(r.Context())
-	}
-	if turningOn || turningOff {
-		if s.kbPlacement == nil {
-			sp.kb.applyEnabled()
-		}
-		sp.refreshKBRouterFiles()
 	}
 
 	s.getKBSettings(w, r)

@@ -492,7 +492,7 @@ duomuApp.register(function* (shared) {
           ? extConvs
           : [extConvs.length, extConvs.filter((c) => c.on).length];
       const extDeclarative = !!(v?.manifest?.runtime?.feature || (!v?.manifest?.runtime?.command && !v?.manifest?.runtime?.builtin && !v?.manifest?.contributes?.connector?.id));
-      const extMachinesSig = extDeclarative ? null : (ext?.machines || null);
+      const extMachinesSig = extDeclarative && id !== "kb" ? null : (ext?.machines || null);
       const extCleanupSig = (!v || id === "github") ? (ext?.webhook_cleanup || null) : null;
       const extLoginSig = shared.extLogin?.id === id ? shared.extLogin : null;
       const logsOpen = !newPage && !!body.querySelector("details.ext-logs[open]");
@@ -531,6 +531,7 @@ duomuApp.register(function* (shared) {
         scroll: [logsOpen ? "details.ext-logs pre" : null, ".lark-bot-wizard .sheet-body"].filter(Boolean),
         focusAttrs: ["data-bot-method", "data-bot-edit", "data-market-auto", "data-ext-auto", "data-ext-writes", "data-bot-personal", "data-ext-enable", "data-ext-disable"],
       }) : null;
+      const prevKBMount = !newPage && !forceLang ? body.querySelector("#kb-panel-mount") : null;
       const prevSmMount = !newPage && !forceLang ? body.querySelector("#sm-panel-mount") : null;
       const prevMtMount = !newPage && !forceLang ? body.querySelector("#mt-panel-mount") : null;
       if (body.querySelector("#sm-panel-mount")) getSmCtrl()?.syncDraft();
@@ -549,6 +550,11 @@ duomuApp.register(function* (shared) {
       const logFold = body.querySelector("details[data-update-log-fold]");
       if (logFold && logFoldOpen) logFold.open = true;
       if (logsOpen) { const d = body.querySelector("details.ext-logs"); if (d) d.open = true; }
+      const kbMount = body.querySelector("#kb-panel-mount");
+      if (kbMount) {
+        if (prevKBMount) kbMount.replaceWith(prevKBMount);
+        void shared.mountKBSettingsPanel(prevKBMount || kbMount);
+      }
       const smMount = body.querySelector("#sm-panel-mount");
       if (smMount) {
         if (prevSmMount) smMount.replaceWith(prevSmMount);

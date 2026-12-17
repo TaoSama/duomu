@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 )
@@ -197,12 +196,6 @@ func (store *kbObjectStore) list(kinds []string, limit int) ([]kbObject, error) 
 	return store.listWithStatus(kinds, limit, []string{kbObjectActive})
 }
 
-// listPublic returns active non-private, non-sensitive derived objects for
-// external callers, applying the visibility predicate before LIMIT.
-func (store *kbObjectStore) listPublic(kinds []string, limit int) ([]kbObject, error) {
-	return store.listQuery(kinds, limit, []string{kbObjectActive}, true)
-}
-
 // listVisible is the browser archive view: active and fading objects, never
 // trashed or merged-away rows.
 func (store *kbObjectStore) listVisible(kinds []string, limit int) ([]kbObject, error) {
@@ -210,15 +203,12 @@ func (store *kbObjectStore) listVisible(kinds []string, limit int) ([]kbObject, 
 }
 
 func (store *kbObjectStore) listWithStatus(kinds []string, limit int, statuses []string) ([]kbObject, error) {
-	return store.listQuery(kinds, limit, statuses, false)
-}
 
-func (store *kbObjectStore) listQuery(kinds []string, limit int, statuses []string, publicOnly bool) ([]kbObject, error) {
 	if limit <= 0 || limit > kbFolderMaxEntries {
 		limit = kbSearchDefaultLimit
 	}
 	q := `SELECT ` + kbObjectColumns + ` FROM kb_objects WHERE status IN (` + placeholders(len(statuses)) + `)`
-	args := make([]any, 0, len(statuses)+len(kinds)+len(kbRawKinds)+2)
+	args := make([]any, 0, len(statuses)+len(kinds)+1)
 	for _, st := range statuses {
 		args = append(args, st)
 	}
@@ -226,20 +216,6 @@ func (store *kbObjectStore) listQuery(kinds []string, limit int, statuses []stri
 		q += ` AND kind IN (` + placeholders(len(kinds)) + `)`
 		for _, k := range kinds {
 			args = append(args, k)
-		}
-	}
-	if publicOnly {
-		rawKinds := make([]string, 0, len(kbRawKinds))
-		for k := range kbRawKinds {
-			rawKinds = append(rawKinds, k)
-		}
-		slices.Sort(rawKinds)
-		q += ` AND private=0 AND sensitive=0`
-		if len(rawKinds) > 0 {
-			q += ` AND kind NOT IN (` + placeholders(len(rawKinds)) + `)`
-			for _, k := range rawKinds {
-				args = append(args, k)
-			}
 		}
 	}
 	q += ` ORDER BY updated_at DESC LIMIT ?`

@@ -30,14 +30,14 @@ export function makeEl(id) {
   };
 }
 
-export function rulesFixture({ schedule = setTimeout, lang = "en" } = {}) {
+export function rulesFixture({ schedule = () => 0, lang = "en" } = {}) {
   const calls = [];
   const hosts = new Map();
   const ruleDays = [];
   const listeners = { click: [], change: [], keydown: [] };
   const shared = {
     sup: { kb: true, kb_status: "on" },
-    autoTab: "kb",
+    autoTab: "hooks",
     view: "auto",
     esc: String,
     ico: (name) => `<i data-ico="${name}"></i>`,
@@ -50,7 +50,7 @@ export function rulesFixture({ schedule = setTimeout, lang = "en" } = {}) {
     store: { get: () => null, set() {} },
     toast() {},
     ask: async () => true,
-    location: { hash: "#/auto/kb/settings" },
+    location: { hash: "#/auto/hooks/ext/kb" },
     replaceHash() {},
   };
   const history = { state: {}, back() {} };
@@ -115,5 +115,10 @@ export function rulesFixture({ schedule = setTimeout, lang = "en" } = {}) {
     for (const fn of listeners.change) fn({ target });
   };
   const settle = () => new Promise((resolve) => setImmediate(resolve));
-  return { shared, calls, hosts, history, click, change, ruleDays, settle };
+  const panel = shared.$("#kb-panel-mount");
+  panel.querySelector = (selector) => shared.$(selector);
+  for (const selector of ["#kb-model-card", "#kb-placement"]) {
+    shared.$(selector).querySelector = (child) => shared.$(child);
+  }
+  return { shared, calls, hosts, history, click, change, ruleDays, settle, panel };
 }

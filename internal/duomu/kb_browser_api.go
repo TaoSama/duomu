@@ -10,7 +10,7 @@ import (
 
 // kbBrowserRoutes registers the browser-facing archive routes added for the
 // knowledge-base UI redo. Every route stays behind kbOnly, so while the
-// experiment is off, starting or in error state they answer 409 like the
+// knowledge base is off, starting or in error state they answer 409 like the
 // rest of the resource surface.
 func (s *Server) kbBrowserRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.kbResourceRoute(h, false)) }
@@ -93,36 +93,33 @@ func (s *Server) kbEntrySummary(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	if obj.OutputHash != kbSummaryInvalidated && (obj.Kind == kbKindProject || obj.Kind == kbKindTopic || obj.Kind == kbKindPerson) {
-		if b, readErr := s.kbResourceEngine().store.readText(summaryPathFor(obj)); readErr == nil && strings.TrimSpace(string(b)) != "" {
-			writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "summary": string(b)})
-			return
-		} else if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			fail(w, readErr)
-			return
-		}
-	}
-	generated, err := s.kbGeneratedSummary(id)
+	summary, err := s.kbReadSummary(obj)
 	if err != nil {
 		fail(w, err)
 		return
 	}
-	summary := generated
-	if generated != "" || obj.OutputHash == kbSummaryInvalidated {
-		writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "summary": summary})
-		return
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"object_id": id, "summary": summary})
+}
+
+func (s *Server) kbReadSummary(obj *kbObject) (string, error) {
+	store := s.kbResourceEngine().store
+	if obj.OutputHash != kbSummaryInvalidated && (obj.Kind == kbKindProject || obj.Kind == kbKindTopic || obj.Kind == kbKindPerson) {
+		if b, err := store.readText(summaryPathFor(obj)); err == nil && strings.TrimSpace(string(b)) != "" {
+			return string(b), nil
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
-	if b, err := s.kbResourceEngine().store.readText(summaryPathFor(obj)); err == nil {
-		summary = string(b)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		fail(w, err)
-		return
+	generated, err := s.kbGeneratedSummary(obj.ID)
+	if err != nil || generated != "" || obj.OutputHash == kbSummaryInvalidated {
+		return generated, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"object_id": id,
-		"summary":   summary,
-	})
+	b, err := store.readText(summaryPathFor(obj))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(b), err
 }
 
 // kbProjectLogView is one chronological update on a project's timeline.

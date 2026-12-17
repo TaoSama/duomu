@@ -85,7 +85,7 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
   const modules = [];
   sandbox.globalThis.DuomuI18n = makeI18n();
   sandbox.window.duomuI18n = sandbox.globalThis.DuomuI18n;
-  sandbox.window.duomuIcons = { svg: shared.ico };
+  sandbox.window.duomuIcons = { svg: shared.ico, title: (_icon, label) => label };
   for (const file of ["i18n-kb.js", "machines.js", "ext.js", "kb-map-layout.js"]) vm.runInNewContext(readWeb(file), sandbox);
   for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
@@ -95,5 +95,5 @@ export function harness(sup = { kb: true, kb_status: "on" }, opts = {}) {
     Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value));
     gen.next();
   }
-  return { shared, calls, hosts, history: sandbox.history, historyBacks, dispatch, globals: sandbox.globalThis };
+  return { shared, calls, hosts, ext: sandbox.window.duomuExt, history: sandbox.history, historyBacks, dispatch, globals: sandbox.globalThis };
 }

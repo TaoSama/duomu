@@ -523,12 +523,12 @@ test("a post-mutation refresh re-runs the active search instead of keeping stale
   assert.equal(calls.length, patched, "without a query the list only repaints, no search request");
 });
 
-test("the library reaches the settings sub-page through an internal push, with no shared go-settings export", () => {
+test("the library delegates settings navigation to the knowledge base extension route", () => {
   const { shared } = harness();
   assert.equal(shared.kbGoSettings, undefined, "the unused shared export is removed");
   const src = readWeb("app-kb-library.js");
   assert.match(src, /function goSettings\(\)/);
-  assert.match(src, /shared\.openKBSettings\?\.\("library"\)/);
+  assert.match(src, /shared\.openKBSettings\(\)/);
   assert.doesNotMatch(src, /get kbGoSettings/);
 });
 

@@ -20,6 +20,17 @@ test("knowledge base computer selection and migration fit desktop and mobile", {
         const picker = general.getByRole("button", { name: "运行机器 hub", exact: true });
         const move = general.getByRole("button", { name: "迁移知识库", exact: true });
         await picker.waitFor({ state: "visible" });
+        const bottomGap = await page.locator(".kb-set-actions").evaluate(async (bar) => {
+          const scroller = bar.closest(".auto-body");
+          const rules = bar.parentElement.getBoundingClientRect();
+          const viewport = scroller.getBoundingClientRect();
+          scroller.scrollTop += rules.top - viewport.top;
+          await new Promise(requestAnimationFrame);
+          const gap = scroller.getBoundingClientRect().bottom - bar.getBoundingClientRect().bottom;
+          scroller.scrollTop = 0;
+          return gap;
+        });
+        assert.ok(Math.abs(bottomGap) <= 1, `the sticky action bar reaches the scroll viewport's bottom (gap: ${bottomGap}px)`);
         assert.equal(await select.inputValue(), "");
         assert.equal(await move.isDisabled(), true);
         assert.equal(await page.locator("#kb-model-card #kb-machine").count(), 0);
@@ -56,6 +67,7 @@ test("knowledge base computer selection and migration fit desktop and mobile", {
         assert.equal((await unavailableSettings.boundingBox()).height, size.mobile ? 44 : 32);
         await unavailableSettings.click();
         await general.waitFor({ state: "visible" });
+        assert.equal(new URL(page.url()).hash, "#/auto/hooks/ext/kb");
         assert.deepEqual(errors, []);
       } finally {
         await context.close();

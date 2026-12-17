@@ -35,7 +35,6 @@ duomuApp.register(function* (shared) {
         <div class="leader-syntax-row">${globalThis.DuomuI18n?.t("leader.syntaxLoop") ?? "<code>/loop 任务</code><span>按周期自动重复执行（Antigravity 转为 <code>/schedule</code>）</span>"}</div>
         <div class="leader-syntax-row">${globalThis.DuomuI18n?.t("leader.syntaxUltra") ?? "<code>/ultracode 任务</code><span>调用 Claude 原生工作流并行编排</span>"}</div>
       </div>
-      <div id="kb-exp-mount">${shared.kbSettingsCardHTML ? shared.kbSettingsCardHTML(undefined) : ""}</div>
     </section>`;
   }
 
@@ -169,6 +168,7 @@ duomuApp.register(function* (shared) {
     const link = (0, shared.inboxLink)(shared.current || "", { extension: true }), embedded = (0, shared.workbenchInbox)();
     if (link && !shared.activeInboxLink) (0, shared.openInboxLink)(link);
     const tab = (0, shared.shownAutoTab)();
+    if (tab !== "hooks" || (0, shared.hooksSub)() !== "ext/kb") shared.stopKBSettingsPoll?.();
     // The KB tab opts the shared body into edge-to-edge layout; every other
     // tab restores the standard centered reading column.
     body.classList?.toggle?.("kb-full", tab === "kb");
@@ -178,7 +178,7 @@ duomuApp.register(function* (shared) {
     if (body._memSig && !shared.memEditing) shared.memParked = { sig: body._memSig, nodes: [...body.childNodes] };
     shared.memEditing = false;
     body._memSig = ""; body._sig = "";
-    if (!embedded) (0, shared.markTab)("#auto-tabs", shared.kbTabHighlight ? shared.kbTabHighlight() : shared.autoTab);
+    if (!embedded) (0, shared.markTab)("#auto-tabs", shared.autoTab);
     (0, shared.syncInboxChrome)();
     clearInterval(shared.autoTimer);
     if (tab === "events" && shared.eventsSub === "logs") {
@@ -487,17 +487,10 @@ duomuApp.register(function* (shared) {
         body.innerHTML = (0, shared.settingsHTML)(r);
         const form = (0, shared.$)("#settings-form", body);
         setTimeout(() => { if (form.isConnected) (0, shared.bindSettings)(form, r.settings); });
-        (0, shared.hydrateKBSettings)?.();
         showLarkWho();
       }
       applyAfter();
-      if (tab === "settings") {
-        focusLeaderSettings();
-        if (shared.kbReturnScroll) {
-          shared.kbReturnScroll = false;
-          shared.scrollToExperimentCard?.();
-        }
-      }
+      if (tab === "settings") focusLeaderSettings();
     }
   }
 

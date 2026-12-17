@@ -337,6 +337,11 @@
 
   // Frontend localization for built-in and well-known extension manifests (zero Go API changes).
   const EXT_MANIFEST_EN = {
+    kb: {
+      label: "Knowledge Base",
+      name: "Knowledge Base",
+      description: "Organize chats, documents and Workbench material into archives, maps and project history. Open it under Automation › Knowledge Base or look up entries from the main conversation with duomu kb.",
+    },
     usage: {
       label: "Usage",
       name: "Subscription Usage",

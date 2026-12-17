@@ -1,17 +1,17 @@
-/* Demo-only fixture for the knowledge-base experiment.
+/* Demo-only fixture for the knowledge base.
    It wraps the fake EventSource and fetch so the browser-only demo can show
    populated KB views without a hub. Every record here is made-up mock data
    and mirrors a state the real API can legally produce. */
 (() => {
   "use strict";
+  let demoStream;
   const BaseES = window.EventSource;
   if (BaseES?.prototype?.emit) {
     const origEmit = BaseES.prototype.emit;
     BaseES.prototype.emit = function (type, data) {
       if (type === "super" && data && typeof data === "object") {
-        data.kb = true;
-        data.kb_status = "on";
-        data.kb_rev = 1;
+        demoStream = this;
+        Object.assign(data, kbFrame());
       }
       return origEmit.call(this, type, data);
     };
@@ -71,7 +71,7 @@
     retention: { text_days: 365, attachment_days: 30 },
   };
   const demoFetch = window.fetch.bind(window);
-
+  const kbFrame = () => ({ kb: mockSettings.enabled, kb_status: mockSettings.enabled ? "on" : "off", kb_rev: mockSettings.version });
   // Topic points for the knowledge map, as GET /api/kb/map serves them.
   const pt = (id, path, kind, text, extra = {}) => ({ id, path, kind, text, sources: [{ kind: "chat", id: "chat-weekly" }], ...extra });
   const mockMap = { topics: [
@@ -105,17 +105,27 @@
     if (p === "/api/super") {
       const res = await demoFetch(input, init);
       const data = await res.clone().json();
-      data.kb = true;
-      data.kb_status = "on";
-      data.kb_rev = 1;
-      return kbJSON(data);
+      return kbJSON(Object.assign(data, kbFrame()));
+    }
+    if (p === "/api/ext" || (p === "/api/ext/kb" && init?.method === "POST")) {
+      const bundle = await (await demoFetch("/api/ext")).json();
+      const view = bundle.extensions.find((ext) => ext.manifest.id === "kb");
+      if (p === "/api/ext/kb") {
+        mockSettings.enabled = JSON.parse(init.body).enabled;
+        mockSettings.version++;
+        const frame = await (await demoFetch("/api/super")).json();
+        demoStream?.emit("super", frame);
+      }
+      view.setting = { id: "kb", enabled: mockSettings.enabled, machine: mockSettings.machine };
+      view.status = { state: mockSettings.enabled ? "ok" : "off", detail: { phase: kbFrame().kb_status } };
+      return kbJSON(p === "/api/ext" ? bundle : { view, setting: view.setting });
     }
     if (p === "/api/super/kb/settings" || p === "/api/super/kb/model" || p === "/api/super/kb/machine") {
       if (init?.method === "POST") Object.assign(mockSettings, JSON.parse(init.body), { version: mockSettings.version + 1 });
       const { machines } = await (await demoFetch("/api/ext/small-model/providers")).json();
-      return kbJSON({ settings: mockSettings, machines, status: "on", status_error: "", rev: 1,
+      return kbJSON({ settings: mockSettings, machines, status: kbFrame().kb_status, status_error: "", rev: mockSettings.version,
         placement: { machine: mockSettings.machine, state: "ready" },
-        generation: { state: mockSettings.model ? "ready" : "unbound" } });
+        generation: { state: !mockSettings.enabled ? "paused" : mockSettings.model ? "ready" : "unbound" } });
     }
     if (p === "/api/super/kb/retry") {
       return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "starting", rev: 2 });
