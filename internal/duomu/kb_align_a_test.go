@@ -41,6 +41,11 @@ func TestKBAlignA1ReplacesStaleLaneContributionsAndProtectsUserData(t *testing.T
 		t.Fatal(err)
 	}
 
+	// Exercise orphan cleanup with a legacy project that has no timeline row.
+	if _, err := sp.db.Exec(`DELETE FROM kb_project_log WHERE project_id=(SELECT object_id FROM kb_objects WHERE title='Alpha Stale')`); err != nil {
+		t.Fatal(err)
+	}
+
 	// Add a manual note to Noted Project and pin Pinned Project.
 	var notedID, pinnedID string
 	if err := sp.db.QueryRow(`SELECT object_id FROM kb_objects WHERE kind='project' AND title='Noted Project'`).Scan(&notedID); err != nil {
@@ -277,7 +282,7 @@ func TestKBAlignA4CompressContextAndAliasMatching(t *testing.T) {
 	if err := sp.kb.store.writeText(summaryPathFor(c2), "## 这是什么\n之前的压缩上下文"); err != nil {
 		t.Fatal(err)
 	}
-	_, userPrompt, _, err := in.renderLane(kbLaneCompress, c2)
+	_, userPrompt, _, _, err := in.renderLane(kbLaneCompress, c2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,6 +416,11 @@ func TestKBAlignA7PruneStaleNodesAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := sp.kb.appendNote(notedID, "- keep me\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The stale-project rollback fixture represents an unanchored legacy node.
+	if _, err := sp.db.Exec(`DELETE FROM kb_project_log WHERE project_id=(SELECT object_id FROM kb_objects WHERE title='StaleOnlyProj')`); err != nil {
 		t.Fatal(err)
 	}
 

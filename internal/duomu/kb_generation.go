@@ -43,10 +43,11 @@ func kbInvalidateGenerationTx(tx *sql.Tx, obj *kbObject) error {
 
 // Reconcile only material already stored by the collection pipeline. The
 // current input generation and terminal rows prevent re-enqueuing completed
-// work. Chat compress jobs are debounced until the conversation is quiet for
-// kbCompressQuietWindow or has accumulated kbCompressBatchThreshold new
-// receipts; doc objects schedule immediately. No connector, conversation
-// history or import service is consulted.
+// work. A partial compress keeps its job pending, withholding raw distillation
+// and project discovery until that generation's final batch. Chat compress jobs
+// are debounced until the conversation is quiet for kbCompressQuietWindow or
+// has accumulated kbCompressBatchThreshold new receipts. Doc objects schedule
+// immediately. No connector, conversation history or import service is consulted.
 func (in *kbIngest) scheduleGeneration() error {
 	now := in.engine.clock().Unix()
 	quietCutoff := now - int64(kbCompressQuietWindow.Seconds())
@@ -65,9 +66,9 @@ func (in *kbIngest) scheduleGeneration() error {
 					AND r.ts > COALESCE((SELECT MAX(j.updated_at) FROM kb_jobs j
 						WHERE j.object_id=o.object_id AND j.lane='compress' AND j.status='done'), 0)
 			) >= ?)
-			AND (lanes.lane='compress' OR EXISTS (
-				SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id AND j.input_hash=o.input_hash
-					AND j.lane='compress' AND j.status='done'))
+			AND (lanes.lane='compress' OR (
+				SELECT j.status FROM kb_jobs j WHERE j.object_id=o.object_id AND j.input_hash=o.input_hash
+					AND j.lane='compress' ORDER BY j.rowid DESC LIMIT 1)='done')
 			AND (lanes.lane<>'topic' OR COALESCE(em.distill_at,0)=0 OR (COALESCE(em.distill_mark,'')<>o.output_hash AND em.distill_at<=?))
 			AND (lanes.lane<>'project' OR NOT EXISTS (
 				SELECT 1 FROM kb_compress_projects c WHERE c.object_id=o.object_id

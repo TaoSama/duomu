@@ -120,6 +120,137 @@ func TestKBLinkExcludeAndReallow(t *testing.T) {
 	}
 }
 
+func TestKBCoupledLinkCorrection(t *testing.T) {
+	for _, tc := range []struct {
+		fromKind, toKind string
+		edges            [][3]string
+	}{
+		{kbKindProject, kbKindDoc, [][3]string{{"a", "b", kbDerivedLinkRelation}, {"a", "b", kbLinkItem}, {"b", "a", kbLinkItem}}},
+		{kbKindPerson, kbKindProject, [][3]string{{"a", "b", kbLinkMember}, {"b", "a", kbLinkMember}}},
+		{kbKindPerson, kbKindChat, [][3]string{{"a", "b", kbDerivedLinkRelation}, {"b", "a", kbLinkParticipates}}},
+	} {
+		t.Run(tc.fromKind+"/"+tc.toKind, func(t *testing.T) {
+			sp, call := newKBTestEnv(t)
+			startKBEngine(t, sp)
+			kbSeedObject(t, sp, "a", tc.fromKind)
+			kbSeedObject(t, sp, "b", tc.toKind)
+			c := &kbCorrect{db: sp.db}
+			for _, edge := range tc.edges {
+				if err := c.upsertLink(edge[0], edge[1], edge[2], kbLinkActive, kbWriterPipeline, "fixture"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkViews := func(want string) {
+				t.Helper()
+				for _, pair := range [][2]string{{"a", "b"}, {"b", "a"}} {
+					rec := call(http.MethodGet, "/api/kb/entries/"+pair[0], nil)
+					if rec.Code != http.StatusOK {
+						t.Fatalf("detail: %d %s", rec.Code, rec.Body)
+					}
+					var response struct{ Links []kbLinkView }
+					if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+						t.Fatal(err)
+					}
+					if ls := response.Links; len(ls) != 1 || ls[0].TargetID != pair[1] || ls[0].State != want {
+						t.Fatalf("%s detail links: %+v, want one %s link to %s", pair[0], ls, want, pair[1])
+					}
+				}
+			}
+			checkRows := func(want string) {
+				t.Helper()
+				var matching int
+				if err := sp.db.QueryRow(`SELECT count(*) FROM kb_links WHERE state=?`, want).Scan(&matching); err != nil || matching != len(tc.edges) {
+					t.Fatalf("%s rows = %d, want %d, err = %v", want, matching, len(tc.edges), err)
+				}
+			}
+			post := func(action string, edge [3]string) {
+				t.Helper()
+				rec := call(http.MethodPost, "/api/kb/links/"+action, map[string]string{"from_id": edge[0], "to_id": edge[1], "relation": edge[2]})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s: %d %s", action, rec.Code, rec.Body)
+				}
+			}
+			checkViews(kbLinkActive)
+			// An older hub changed one edge and left the other direction visible.
+			if err := c.upsertLink("b", "a", tc.edges[len(tc.edges)-1][2], kbLinkExcluded, kbWriterUser, "old correction"); err != nil {
+				t.Fatal(err)
+			}
+			checkViews(kbLinkExcluded)
+			post("reallow", tc.edges[len(tc.edges)-1])
+			checkRows(kbLinkActive)
+			post("exclude", tc.edges[0])
+			checkRows(kbLinkExcluded)
+			checkViews(kbLinkExcluded)
+			post("reallow", tc.edges[len(tc.edges)-1])
+			checkRows(kbLinkActive)
+			checkViews(kbLinkActive)
+		})
+	}
+}
+
+func TestKBLinkExclusionsV10Migration(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	c := &kbCorrect{db: sp.db}
+	kbSeedObject(t, sp, "person", kbKindPerson)
+	kbSeedObject(t, sp, "chat", kbKindChat)
+	if err := c.upsertLink("person", "chat", kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.upsertLink("chat", "person", kbLinkParticipates, kbLinkExcluded, kbWriterUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.upsertLink("person", "other-chat", kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`UPDATE kv SET v='9' WHERE k=?`, kbSchemaKey); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := ensureKBSchema(sp.db, sp.kb.store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var active int
+	if err := sp.db.QueryRow(`SELECT count(*) FROM kb_links WHERE state=? AND to_id='chat'`, kbLinkActive).Scan(&active); err != nil || active != 0 {
+		t.Fatalf("legacy active aliases = %d, err = %v", active, err)
+	}
+	if err := sp.db.QueryRow(`SELECT count(*) FROM kb_links WHERE state=? AND to_id='other-chat'`, kbLinkActive).Scan(&active); err != nil || active != 1 {
+		t.Fatalf("unrelated active edges = %d, err = %v", active, err)
+	}
+	people, err := kbChatPeopleIDs(sp.db, "chat")
+	if err != nil || len(people) != 0 {
+		t.Fatalf("excluded participant still active: %+v, err = %v", people, err)
+	}
+}
+
+func TestKBExcludedPairPreventsMissingEdgesFromBeingRecreated(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	c := &kbCorrect{db: sp.db}
+	if err := c.excludeLink("doc", "project", kbLinkItem, kbWriterUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.excludeLink("project", "person", kbLinkMember, kbWriterUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := kbLinkItemProjectTx(context.Background(), tx, "project", "doc", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := kbLinkPersonProjectTx(tx, "person", "project", 1); err != nil {
+		t.Fatal(err)
+	}
+	var active int
+	if err := tx.QueryRow(`SELECT count(*) FROM kb_links WHERE state=?`, kbLinkActive).Scan(&active); err != nil || active != 0 {
+		t.Fatalf("pipeline recreated %d active edges for excluded pairs, err = %v", active, err)
+	}
+}
+
 func TestKBForgetSourcePurgesDerivedDataOnly(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)

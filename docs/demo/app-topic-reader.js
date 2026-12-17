@@ -17,7 +17,6 @@ duomuApp.register(function* (shared) {
 
   const T = window.duomuTopics;
   const { esc } = shared;
-  const READER_W = 420;
   const PANE_CLOSE_MS = 360;
   const $ = (s, el) => (0, shared.$)(s, el);
   const rt = () => shared.topicRuntime;
@@ -140,16 +139,11 @@ duomuApp.register(function* (shared) {
     r.closePending();
     r.closeBar(false);
     if (!fromHistory) {
-      const st = history.state || {}, fileGone = yieldFile ? { file: undefined } : {};
-      if ((shared.runOpen && st.run) || (reading && st.reader)) {
-        history.replaceState({ ...st, ...fileGone, run: undefined, runStart: undefined, reader: req, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
-      } else if (panelStep) {
-        history.replaceState({ ...st, ...fileGone, reader: req, readerStart: shared.navCur }, "");
-      } else (0, shared.layerStep)({ reader: req, readerStart: shared.navCur + 1 });
+      lender.stepReader(req, yieldFile, panelStep);
       readerShut = -1;
     }
     readerIdx = history.state?.readerStart ?? shared.navCur;
-    if (!sameReader(req, reading)) {
+    if (!shared.runOpen && !sameReader(req, reading)) {
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
       if (typeof shared.clearExpandedMsgActs === "function") (0, shared.clearExpandedMsgActs)("run-thread");
     }
@@ -169,7 +163,7 @@ duomuApp.register(function* (shared) {
         runInput.placeholder = topicReaderPlaceholder(r, req.name);
       }
     }
-    (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
+    lender.setWidth();
     pane.hidden = false; pane.classList.toggle("is-topic", isTopic);
     $("#app").classList.add("has-run"); runBody.scrollTop = 0;
     const closeBtn = [...(pane.querySelectorAll?.("[data-run-close]") || [])].find((b) => b.offsetParent !== null) || pane.querySelector?.("[data-run-close]");
@@ -186,7 +180,7 @@ duomuApp.register(function* (shared) {
   }
   function syncReader(st) {
     const req = st?.reader;
-    if (!req) { closeReader(); return false; }
+    if (!req || (req.kind !== "topic" && req.kind !== "file")) return false;
     if ((st.readerStart ?? shared.navCur) === readerShut) {
       history.replaceState({ ...st, reader: undefined, readerStart: undefined, closedPane: true }, "");
       closeReader();
@@ -207,13 +201,13 @@ duomuApp.register(function* (shared) {
     if (runComposer) runComposer.hidden = false;
     const runInput = $("#run-input"), r = rt();
     if (runInput && r) runInput.placeholder = r.tx("collie.replyPlaceholder", "回复…");
+    const back = readerBackFocus; readerBackFocus = null;
     if (handover) return;
     $("#app").classList.remove("has-run");
-    const back = readerBackFocus; readerBackFocus = null;
     if (back?.isConnected && back.offsetParent !== null) back.focus?.({ preventScroll: true });
     else if (back && r?.bar && !r.bar.hidden) r.bar.querySelector?.("[data-ptx-bar-toggle]")?.focus?.({ preventScroll: true });
     clearTimeout(readerTimer);
-    readerTimer = setTimeout(() => { if (reading || shared.runOpen) return; pane.hidden = true; runBox.innerHTML = ""; }, PANE_CLOSE_MS);
+    readerTimer = setTimeout(() => { if (lender.isBorrowed() || shared.runOpen) return; pane.hidden = true; runBox.innerHTML = ""; }, PANE_CLOSE_MS);
   }
   function renderTopicReader({ scrollBottom = false } = {}) {
     const r = rt();

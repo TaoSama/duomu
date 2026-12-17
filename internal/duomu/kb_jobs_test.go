@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+// applyLaneResult simulates a compress response against the current prompt
+// batch for tests that do not launch the model worker.
+func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage) error {
+	batch, err := in.rollingCompressNews(in.engine.db, obj)
+	if err != nil {
+		return err
+	}
+	return in.applyCompressBatch(j, obj, raw, batch)
+}
+
 func kbJobObject(t *testing.T, sp *Super) *kbObject {
 	t.Helper()
 	if err := sp.kb.ingest.enqueue(kbEvent{Source: "ext:larkx", Ref: "job-conv", MsgID: "m1", ChatKind: "dm", Text: "source body text"}); err != nil {

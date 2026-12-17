@@ -33,11 +33,10 @@ func sameClearedSeenSeq(e *seenPaneState, round seenRound) bool {
 
 // isReconnectSeenReplayLocked reports whether a done observation during a
 // machine's reconnect baseline or grace window is a replay of an already-seen
-// round rather than new work. It requires a non-zero ActivityAt (fail-open
-// when transcript activity is unavailable) and never applies once the grace
-// window expires or after the pane has already left "done" for a new turn.
+// round rather than new work. Pending titles temporarily preserve the read
+// state. A completed lookup must provide transcript activity to keep it read.
 func (sp *seenPanes) isReconnectSeenReplayLocked(machine string, e *seenPaneState, round seenRound, now time.Time, isBaseline bool) bool {
-	if e == nil || !e.Done || !e.Seen || e.SeenAt.IsZero() || round.ActivityAt.IsZero() {
+	if e == nil || !e.Done || !e.Seen || e.SeenAt.IsZero() {
 		return false
 	}
 	reconnAt := sp.reconnectAt[machine]
@@ -47,17 +46,31 @@ func (sp *seenPanes) isReconnectSeenReplayLocked(machine string, e *seenPaneStat
 	if !isBaseline && now.Sub(reconnAt) > reconnectSeenGrace {
 		return false
 	}
-	return !round.ActivityAt.After(e.SeenAt)
+	if round.ActivityPending {
+		return now.Sub(reconnAt) < reconnectVerifyWindow
+	}
+	return !round.ActivityAt.IsZero() && !round.ActivityAt.After(e.SeenAt)
 }
 
 // verifyReconnectSuppressedLocked re-evaluates a reconnect-suppressed seen
-// round as fresh ActivityAt arrives. It returns true when newer transcript
-// activity proves the round is actually unread, and clears the verification
-// marker only once an ActivityAt fetched strictly after suppression (or after
-// reconnectVerifyWindow when no fetch timestamp was provided) confirms no new
-// activity occurred.
-func (sp *seenPanes) verifyReconnectSuppressedLocked(e *seenPaneState, round seenRound, now time.Time) bool {
-	if e == nil || !e.Seen || e.reconnectSuppressedAt.IsZero() || round.ActivityAt.IsZero() {
+// round as fresh activity arrives. It returns true for new activity, or
+// when the initial lookup times out or finishes without transcript activity.
+func (sp *seenPanes) verifyReconnectSuppressedLocked(machine string, e *seenPaneState, round seenRound, now time.Time) bool {
+	if e == nil || !e.Seen || e.reconnectSuppressedAt.IsZero() {
+		return false
+	}
+	if e.reconnectWaitingTitles {
+		if round.ActivityPending {
+			return now.Sub(sp.reconnectAt[machine]) >= reconnectVerifyWindow
+		}
+		if round.ActivityAt.IsZero() || round.ActivityAt.After(e.SeenAt) {
+			return true
+		}
+		e.reconnectWaitingTitles = false
+		e.reconnectSuppressedAt = time.Time{}
+		return false
+	}
+	if round.ActivityAt.IsZero() {
 		return false
 	}
 	if round.ActivityAt.After(e.SeenAt) {

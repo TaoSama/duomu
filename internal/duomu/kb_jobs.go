@@ -102,7 +102,9 @@ func (in *kbIngest) runDueJobs(ctx context.Context, limit int) error {
 		return err
 	}
 	rows, err := in.engine.db.Query(`SELECT job_id,lane,object_id,dedupe_key,status,attempt,next_run_at,lease_until,input_hash,last_error,created_at,updated_at
-		FROM kb_jobs WHERE status=? AND next_run_at<=? ORDER BY created_at, lane, job_id LIMIT ?`, kbJobPending, now, limit)
+		FROM kb_jobs WHERE status=? AND next_run_at<=?
+			AND (lane<>'project_refresh' OR NOT EXISTS (`+kbProjectPartialSummary+` AND l.from_id=kb_jobs.object_id))
+		ORDER BY created_at, lane, job_id LIMIT ?`, kbJobPending, now, limit)
 	if err != nil {
 		return err
 	}
@@ -199,13 +201,17 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 		in.deferJob(j.ID, 0)
 		return
 	}
-	raw, err := in.generate(jobCtx, j.Lane, obj)
+	raw, batch, err := in.generate(jobCtx, j.Lane, obj)
 	if jobCtx.Err() != nil {
 		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
 			in.backoffJob(j, jobCtx.Err())
 		} else {
 			in.deferJob(j.ID, 0)
 		}
+		return
+	}
+	if errors.Is(err, errKBProjectCompressPending) {
+		in.deferJob(j.ID, 0)
 		return
 	}
 	if errors.Is(err, errKBModelUnbound) {
@@ -232,7 +238,7 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	}
 	switch j.Lane {
 	case kbLaneCompress:
-		err = in.applyLaneResult(j, obj, raw)
+		err = in.applyCompressBatch(j, obj, raw, batch)
 	case kbLaneProjectRefresh:
 		err = in.applyProjectRefresh(jobCtx, j, obj, raw)
 	case kbLaneTopicMerge:
@@ -242,6 +248,10 @@ func (in *kbIngest) processJob(ctx context.Context, j kbJob) {
 	}
 	e.mu.Unlock()
 	if errors.Is(err, errKBStaleClaim) {
+		return
+	}
+	if errors.Is(err, errKBProjectCompressPending) {
+		in.deferJob(j.ID, 0)
 		return
 	}
 	if errors.Is(err, errKBGenerationIneligible) {
@@ -272,20 +282,26 @@ func (in *kbIngest) skipJob(id string, rulesVersion int64) {
 	in.finishJob(id, kbJobSkipped, "", time.Now().Unix())
 }
 
-func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (json.RawMessage, error) {
+func (in *kbIngest) generate(ctx context.Context, lane string, obj *kbObject) (json.RawMessage, kbCompressBatch, error) {
+	var raw json.RawMessage
+	var batch kbCompressBatch
+	var err error
 	switch lane {
 	case kbLaneProject:
-		return in.generateProjects(ctx, obj)
+		raw, err = in.generateProjects(ctx, obj)
 	case kbLaneProjectRefresh:
-		return in.generateProjectRefresh(ctx, obj)
+		raw, err = in.generateProjectRefresh(ctx, obj)
 	case kbLaneTopicMerge:
-		return in.generateTopicMerge(ctx, obj)
+		raw, err = in.generateTopicMerge(ctx, obj)
+	default:
+		var system, user string
+		var maxTokens int
+		system, user, maxTokens, batch, err = in.renderLane(lane, obj)
+		if err == nil {
+			raw, err = in.engine.executor.CompleteJSON(ctx, kbModelRequest{Lane: lane, System: system, User: user, MaxTokens: maxTokens})
+		}
 	}
-	system, user, maxTokens, err := in.renderLane(lane, obj)
-	if err != nil {
-		return nil, err
-	}
-	return in.engine.executor.CompleteJSON(ctx, kbModelRequest{Lane: lane, System: system, User: user, MaxTokens: maxTokens})
+	return raw, batch, err
 }
 
 // kbPromptKind maps an archive object kind and stored chat metadata to the
@@ -310,33 +326,34 @@ func (in *kbIngest) promptKindFor(obj *kbObject) string {
 }
 
 // renderLane builds the bounded prompt pair through the stage-0 templates.
-func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string, maxTokens int, err error) {
+func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string, maxTokens int, batch kbCompressBatch, err error) {
 	switch lane {
 	case kbLaneTopic:
-		return in.renderTopic(obj)
+		system, user, maxTokens, err = in.renderTopic(obj)
+		return system, user, maxTokens, batch, err
 	case kbLaneCompress:
 		const language = kbLangChinese
 		system, err = RenderKBCompressSystem(language)
 		if err != nil {
-			return "", "", 0, err
+			return "", "", 0, batch, err
 		}
-		news, _, _, err := in.rollingCompressNews(in.engine.db, obj)
+		batch, err = in.rollingCompressNews(in.engine.db, obj)
 		if err != nil {
-			return "", "", 0, err
+			return "", "", 0, batch, err
 		}
 		var prevSummary string
 		if b, readErr := in.engine.store.readText(summaryPathFor(obj)); readErr == nil {
 			prevSummary = strings.TrimSpace(string(b))
 		} else if !errors.Is(readErr, os.ErrNotExist) {
-			return "", "", 0, readErr
+			return "", "", 0, batch, readErr
 		}
 		knownProjects, err := kbKnownProjects(in.engine.db, in.engine.store)
 		if err != nil {
-			return "", "", 0, err
+			return "", "", 0, batch, err
 		}
 		tags, err := kbTopTags(in.engine.db, kbTopTagsLimit)
 		if err != nil {
-			return "", "", 0, err
+			return "", "", 0, batch, err
 		}
 		var pinned string
 		if note, noteErr := in.engine.store.readNote(obj.ID); noteErr == nil {
@@ -350,11 +367,11 @@ func (in *kbIngest) renderLane(lane string, obj *kbObject) (system, user string,
 			Tags:     tags,
 			Summary:  prevSummary,
 			Pinned:   pinned,
-			News:     news,
+			News:     batch.news,
 		})
-		return system, user, kbCompressMaxTokens, err
+		return system, user, kbCompressMaxTokens, batch, err
 	default:
-		return "", "", 0, errors.New("unknown kb lane " + lane)
+		return "", "", 0, batch, errors.New("unknown kb lane " + lane)
 	}
 }
 
@@ -404,7 +421,7 @@ func parseKBCompressResult(raw json.RawMessage) (kbCompressResult, error) {
 	return result, nil
 }
 
-func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage) error {
+func (in *kbIngest) applyCompressBatch(j kbJob, obj *kbObject, raw json.RawMessage, batch kbCompressBatch) error {
 	result, err := parseKBCompressResult(raw)
 	if err != nil {
 		return err
@@ -446,12 +463,13 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 		meta.Tags = kbAddUnique(nil, result.Tags...)
 	}
 	meta.CompressedAt = now
-	if _, lastTS, lastEventID, rErr := in.rollingCompressNews(tx, obj); rErr == nil && (lastTS > 0 || lastEventID != "") {
-		meta.CoveredTS = lastTS
-		meta.CoveredEventID = lastEventID
-	}
+	meta.CoveredTS = batch.lastTS
+	meta.CoveredEventID = batch.lastEventID
 	meta.UpdatedAt = now
 	if err := saveKBEntityMetaTx(tx, meta); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE kb_entity_meta SET compress_partial=? WHERE object_id=?`, batch.hasMore, obj.ID); err != nil {
 		return err
 	}
 	if err := storeKBCompressedProjects(tx, obj, j.InputHash, result.Projects); err != nil {
@@ -469,7 +487,11 @@ func (in *kbIngest) applyLaneResult(j kbJob, obj *kbObject, raw json.RawMessage)
 	if err != nil {
 		return err
 	}
-	if err := completeKBClaim(tx, j); err != nil {
+	status := kbJobDone
+	if batch.hasMore {
+		status = kbJobPending
+	}
+	if err := settleKBClaim(tx, j, status); err != nil {
 		return err
 	}
 	if err := in.engine.store.writeText(summaryPathFor(obj), result.Summary); err != nil {
@@ -572,13 +594,20 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 var errKBStaleClaim = errors.New("knowledge-base task claim has expired")
 
 func completeKBClaim(tx *sql.Tx, j kbJob) error {
+	return settleKBClaim(tx, j, kbJobDone)
+}
+
+// Settle a partial compress as pending in the same transaction as its cursor.
+// The same job is leased again on the next tick, with a fresh attempt budget.
+func settleKBClaim(tx *sql.Tx, j kbJob, status string) error {
 	if j.LeaseUntil == 0 {
 		return nil
 	}
 	now := time.Now().Unix()
-	res, err := tx.Exec(`UPDATE kb_jobs SET status=?, last_error='', lease_until=0, updated_at=?
+	res, err := tx.Exec(`UPDATE kb_jobs SET status=?, attempt=CASE WHEN ?='pending' THEN 0 ELSE attempt END,
+		next_run_at=CASE WHEN ?='pending' THEN 0 ELSE next_run_at END, last_error='', lease_until=0, updated_at=?
 		WHERE job_id=? AND input_hash=? AND status=? AND lease_until=? AND lease_until>?`,
-		kbJobDone, now, j.ID, j.InputHash, kbJobRunning, j.LeaseUntil, now)
+		status, status, status, now, j.ID, j.InputHash, kbJobRunning, j.LeaseUntil, now)
 	if err != nil {
 		return err
 	}

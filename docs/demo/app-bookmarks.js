@@ -761,29 +761,63 @@ duomuApp.register(function* (shared) {
   const runComposer = (0, shared.$)("#run-composer");
   const lender = shared.lendRunPane?.({
     isOpen: () => !!readerItem,
-    dismiss: () => closeBookmarkReader(false),
-    close: () => closeBookmarkReader(false),
-    sync: () => { if (readerItem) renderBookmarkReader(); },
+    dismiss: dismissBookmarkReader,
+    close: (handover) => closeBookmarkReader(false, handover),
+    sync: syncBookmarkReader,
   });
 
-  function openBookmarkReader(item) {
+  let readerIdx = -1, readerShut = -1;
+  function openBookmarkReader(item, fromHistory = false) {
     if (!runPane || !runBox || !lender) return;
-    if (shared.roomFor && !shared.roomFor("run")) shared.closeFilePane?.();
-    if (taskPanel && !taskPanel.hidden && (!shared.taskDock?.pinned || shared.narrow())) {
-      shared.toggleTaskPanel?.(false);
+    const yieldFile = shared.roomFor && !shared.roomFor("run");
+    if (yieldFile) shared.closeFilePane?.();
+    const taskPopover = taskPanel && !taskPanel.hidden && (!shared.taskDock?.pinned || shared.narrow());
+    const panelStep = taskPopover && !!history.state?.taskPanel?.layer;
+    if (taskPopover) shared.toggleTaskPanel?.(false);
+    if (!fromHistory) {
+      lender.stepReader({ kind: "bookmark", id: item.id }, yieldFile, panelStep);
+      readerShut = -1;
     }
+    readerIdx = history.state?.readerStart ?? shared.navCur;
     lender.yieldRun();
     readerItem = item;
+    lender.setWidth();
+    runPane.classList.remove("is-topic");
     if (runComposer) runComposer.hidden = true;
     runPane.hidden = false;
     (0, shared.$)("#app")?.classList.add("has-run");
     renderBookmarkReader();
   }
 
-  function closeBookmarkReader(restorePanel = false) {
+  function dismissBookmarkReader() {
+    const st = history.state || {};
+    if (st.reader?.kind === "bookmark" && shared.navCur === readerIdx && !st.leaderChat) {
+      history.back();
+      return;
+    }
+    closeBookmarkReader(false);
+    readerShut = readerIdx;
+    if (st.reader?.kind === "bookmark") history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
+  }
+
+  function syncBookmarkReader(st) {
+    if (st?.reader?.kind !== "bookmark") return false;
+    if ((st.readerStart ?? shared.navCur) === readerShut) {
+      history.replaceState({ ...st, reader: undefined, readerStart: undefined, closedPane: true }, "");
+      return false;
+    }
+    const item = bookmarks.find((b) => b.id === st.reader.id);
+    if (!item) return false;
+    if (readerItem?.id !== item.id) openBookmarkReader(item, true);
+    readerIdx = st.readerStart ?? readerIdx;
+    return true;
+  }
+
+  function closeBookmarkReader(restorePanel = false, handover = false) {
     if (!readerItem) return;
     readerItem = null;
     if (runComposer) runComposer.hidden = false;
+    if (handover) return;
     if (runPane) runPane.hidden = true;
     (0, shared.$)("#app")?.classList.remove("has-run");
     if (restorePanel) openBookmarksPanel();
@@ -842,12 +876,6 @@ duomuApp.register(function* (shared) {
 
   runPane?.addEventListener("click", async (ev) => {
     if (!readerItem) return;
-    if (ev.target.closest?.("[data-run-close]")) {
-      ev.preventDefault();
-      ev.stopImmediatePropagation();
-      closeBookmarkReader(false);
-      return;
-    }
     const jumpBtn = ev.target.closest?.("[data-bm-r-jump]");
     if (jumpBtn) {
       if (!jumpBtn.disabled) await jumpToBookmark(readerItem);
@@ -865,7 +893,7 @@ duomuApp.register(function* (shared) {
     if (ev.target.closest?.("[data-bm-r-pin]")) { await toggleBookmarkPin(readerItem); return; }
     if (ev.target.closest?.("[data-bm-r-edit]")) { openEditSheet(readerItem); return; }
     if (ev.target.closest?.("[data-bm-r-del]")) { await removeBookmark(readerItem); return; }
-  }, true);
+  });
 
   // ─── 7. 编辑书签弹层（dialog.sheet；来源提问只读；标签快选复用 .inbox-chip） ───
   function openEditSheet(item) {

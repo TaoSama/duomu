@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS kb_entity_meta (
   covered_ts INTEGER NOT NULL DEFAULT 0,
   covered_event_id TEXT NOT NULL DEFAULT '',
   compressed_at INTEGER NOT NULL DEFAULT 0,
+  compress_partial INTEGER NOT NULL DEFAULT 0,
   next_point_seq INTEGER NOT NULL DEFAULT 1,
   distill_mark TEXT NOT NULL DEFAULT '',
   distill_at INTEGER NOT NULL DEFAULT 0,
@@ -230,7 +231,7 @@ CREATE TRIGGER IF NOT EXISTS kb_delete_items AFTER DELETE ON kb_objects BEGIN
 END;
 `
 
-const kbSchemaVersion = 9
+const kbSchemaVersion = 10
 
 const kbDropResponseDiagnosticTriggers = `
 DROP TRIGGER IF EXISTS kb_delete_response_diagnostics;

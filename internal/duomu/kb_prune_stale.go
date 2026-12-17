@@ -94,9 +94,9 @@ func (e *kbEngine) pruneStaleGenerationNodes() (kbPruneStaleReport, error) {
 	}
 	type groupKey struct{ sourceID, kind string }
 	type latestGen struct {
-		hash        string
-		isCurrent   bool
-		maxUpdated  int64
+		hash       string
+		isCurrent  bool
+		maxUpdated int64
 	}
 	var allRows []candRow
 	latestByGroup := map[groupKey]latestGen{}
@@ -176,7 +176,11 @@ func (e *kbEngine) pruneStaleGenerationNodes() (kbPruneStaleReport, error) {
 		if err != nil {
 			return report, err
 		}
-		if !kbCanAutoPruneNode(e.db, obj) {
+		canPrune, err := kbCanAutoPruneNode(e.db, obj)
+		if err != nil {
+			return report, err
+		}
+		if !canPrune {
 			continue
 		}
 		removedNodes = append(removedNodes, kbPruneObjectBackup{Object: *obj})
@@ -245,17 +249,14 @@ func (e *kbEngine) pruneStaleGenerationNodes() (kbPruneStaleReport, error) {
 // kbCanAutoPruneNode checks all preservation guards so manual notes, pins,
 // hierarchy placements, public items, user links and merge participants are
 // never auto-removed.
-func kbCanAutoPruneNode(q kbRowQuerier, obj *kbObject) bool {
+func kbCanAutoPruneNode(q kbRowQuerier, obj *kbObject) (bool, error) {
 	if obj == nil || !obj.Private || obj.Pinned || obj.ParentID != "" || obj.DeletedAt != 0 {
-		return false
+		return false, nil
 	}
-	var protected int
-	err := q.QueryRow(`SELECT
-		EXISTS(SELECT 1 FROM kb_note_owners WHERE object_id=?)
-		OR EXISTS(SELECT 1 FROM kb_merges WHERE (primary_id=? OR merged_id=?) AND split=0)
-		OR EXISTS(SELECT 1 FROM kb_links WHERE (from_id=? OR to_id=?) AND holder='user')`,
-		obj.ID, obj.ID, obj.ID, obj.ID, obj.ID).Scan(&protected)
-	return err == nil && protected == 0
+	var canPrune bool
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM kb_objects WHERE object_id=?`+kbAutoPruneGuards+`)`,
+		obj.ID).Scan(&canPrune)
+	return canPrune, err
 }
 
 // rollbackPruneStaleNodes reverses a committed prune-stale operation from its
