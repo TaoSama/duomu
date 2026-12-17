@@ -10,6 +10,10 @@ const maxDeliveryBatch = 20
 // Give external events, private Workbench questions, and dedicated drafts
 // their own turns. Keep other receipt-backed prompts on their own retry policy.
 func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
+	return selectDeliveryBatch(list, target, false)
+}
+
+func selectDeliveryBatch(list []*Trigger, target string, skippedExternal bool) ([]*Trigger, bool) {
 	for _, t := range list {
 		if routerHandoffDelivery(t, target) {
 			return []*Trigger{t}, true
@@ -66,17 +70,26 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 		return nil, false
 	}
 	if isolatedDelivery(first, target) {
-		return list[:1], tracked
+		return list[:1:1], tracked
 	}
 	batch := make([]*Trigger, 0, min(len(list), maxDeliveryBatch))
+	hasChat := false
 	for _, t := range list {
-		if target == routerName && (t.HoldForHuman || externalDelivery(t)) {
-			continue
+		if target == routerName {
+			if t.HoldForHuman {
+				continue
+			}
+			if externalDelivery(t) && !hasChat {
+				skippedExternal = true
+				continue
+			}
 		}
-		if isolatedDelivery(t, target) || tracksDelivery(t, target) != tracked {
+		// Legacy chat keeps its queue position relative to external events.
+		if (skippedExternal && t.Source == "chat") || isolatedDelivery(t, target) || tracksDelivery(t, target) != tracked {
 			break
 		}
 		batch = append(batch, t)
+		hasChat = hasChat || t.Source == "chat"
 		if len(batch) == maxDeliveryBatch {
 			break
 		}
@@ -108,7 +121,7 @@ func (sp *Super) routerDeliveryBatchLocked(list []*Trigger, retrying bool) ([]*T
 		// Only background work gets this slot. A legacy chat trigger
 		// without a receipt keeps its existing queue position.
 		if t.Source != "chat" && !isolatedDelivery(t, routerName) {
-			return deliveryBatch(list[i:], routerName)
+			return selectDeliveryBatch(list[i:], routerName, true)
 		}
 		break
 	}

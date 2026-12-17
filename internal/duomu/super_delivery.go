@@ -297,13 +297,6 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 	if !sp.beginDeliveryLocked(target, pane, list, fresh, baseline...) {
 		return larkDelivery{}, false, 0, false
 	}
-	if target == routerName && first.Source != "chat" && !first.HoldForHuman && !isRouterHandoff(first) {
-		if externalDelivery(first) {
-			sp.routerPreferOrdinary = true
-		} else if !isolatedDelivery(first, target) {
-			sp.routerPreferOrdinary = false
-		}
-	}
 	if lark.mode != "" {
 		t := list[0]
 		log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",

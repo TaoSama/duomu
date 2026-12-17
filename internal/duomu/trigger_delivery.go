@@ -220,6 +220,11 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}
 	stashRows, commitStash := sp.notifyStashDeliveryRowsLocked(target, list, retry, failure)
 	rows = append(rows, stashRows...)
+	first := list[0]
+	// Settlement releases held notices and clears the attempt. Use the
+	// pre-settlement state when deciding if this was a background dispatch.
+	updateFairness := target == routerName && !retry && first.Deliveries[target].Pane != "" &&
+		first.Source != "chat" && !first.HoldForHuman && !isRouterHandoff(first)
 	if !sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, rows, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
@@ -267,6 +272,13 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}) {
 		return
+	}
+	if updateFairness {
+		if externalDelivery(first) {
+			sp.routerPreferOrdinary = true
+		} else if !isolatedDelivery(first, target) {
+			sp.routerPreferOrdinary = false
+		}
 	}
 	for _, b := range settledBases {
 		sp.clearLogBaselineBrokenLocked(b.id, b.base)

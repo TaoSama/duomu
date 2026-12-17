@@ -73,6 +73,42 @@ func TestDeliveryBatchHumanChatWithHeldNotice(t *testing.T) {
 	}
 }
 
+func TestDeliveryBatchLegacyChatKeepsExternalBoundary(t *testing.T) {
+	ext := &Trigger{Source: larkSource}
+	worker := &Trigger{Source: "worker"}
+	timer := &Trigger{Source: "timer"}
+	chat := &Trigger{Source: "chat", Thread: mainThread}
+	for _, tc := range []struct {
+		name           string
+		queued, want   []*Trigger
+		preferOrdinary bool
+	}{
+		{"fairness skips leading external", []*Trigger{ext, worker, chat}, []*Trigger{worker}, true},
+		{"ordinary skips interleaved external", []*Trigger{worker, ext, chat}, []*Trigger{worker}, false},
+		{"legacy chat leads", []*Trigger{chat, ext, worker}, []*Trigger{chat}, false},
+		{"legacy chat joins the prefix", []*Trigger{worker, chat, ext, timer}, []*Trigger{worker, chat}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp := &Super{routerPreferOrdinary: tc.preferOrdinary}
+			batch, tracked := sp.routerDeliveryBatchLocked(tc.queued, false)
+			if tracked || !slices.Equal(batch, tc.want) {
+				t.Fatalf("batch = %v, want %v in queue order", batch, tc.want)
+			}
+		})
+	}
+}
+
+func TestDeliveryBatchSingletonAppendPreservesQueue(t *testing.T) {
+	external := &Trigger{Source: larkSource}
+	next := &Trigger{Source: "timer"}
+	queue := []*Trigger{external, next}
+	batch, _ := deliveryBatch(queue, routerName)
+	batch = append(batch, &Trigger{Source: "worker"})
+	if queue[1] != next || batch[0] != external {
+		t.Fatal("appending to the singleton batch overwrote the pending queue")
+	}
+}
+
 func TestDeliveryBatchPreservesReceiptAndWorkerBriefBoundaries(t *testing.T) {
 	ordinary := &Trigger{Source: "timer"}
 	ext := &Trigger{Source: larkSource}
@@ -171,5 +207,70 @@ func TestDeliveryBatchRouterDispatchAndQueueCount(t *testing.T) {
 		if got := sp.s.superState(t.Context()).QueuedRouter; got != len(all)-delivered {
 			t.Fatalf("after turn %d queued_router = %d, want %d", i+1, got, len(all)-delivered)
 		}
+	}
+}
+
+func TestDeliveryBatchRouterRetryPreservesFairness(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		preferOrdinary bool
+	}{
+		{"external attempt leaves ordinary slot closed", false},
+		{"ordinary attempt keeps its slot", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			pane := f.panes[f.add("router", routerLabel, routerName, "claude", sp.routerDir())]
+			pane.sim = true
+			sp.routerPreferOrdinary = tc.preferOrdinary
+			f.promptError = &HerdrError{Code: "agent_blocked", Message: "agent is blocked"}
+
+			external := sp.Ingest(extThreadPrefix+"example", "", "test", "external", "", routerName, "")
+			ordinary := sp.Ingest("worker", mainThread, "test", "ordinary", "", routerName, "")
+			queue := []*Trigger{external, ordinary}
+			want := external
+			if tc.preferOrdinary {
+				want = ordinary
+			}
+			sp.deliver(t.Context(), routerName, queue)
+			f.mu.Lock()
+			calls := slices.Clone(f.calls)
+			f.promptError = nil
+			f.mu.Unlock()
+			if !slices.Contains(calls, "agent.prompt") {
+				t.Fatal("test did not reach the temporary prompt failure")
+			}
+			if sp.routerPreferOrdinary != tc.preferOrdinary || want.Status != "queued" || len(want.Deliveries) != 0 {
+				t.Fatal("a temporary failure changed the fairness slot or lost the queued event")
+			}
+			sp.deliver(t.Context(), routerName, queue)
+			if want.Status != "delivered" || sp.routerPreferOrdinary == tc.preferOrdinary {
+				t.Fatal("successful retry did not deliver the selected event and advance the fairness slot")
+			}
+		})
+	}
+}
+
+func TestDeliveryBatchRouterAttachmentRecheckPreservesFairness(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
+	external := sp.Ingest(larkSource, larkSource+":example", "test", "external", "", routerName, "")
+	external.LarkRequest = &larkRequest{Actor: larkOwner}
+	lark, _, _, prepared := sp.prepareDelivery(routerName, pane, []*Trigger{external})
+	if !prepared || external.Deliveries[routerName].Pane == "" {
+		t.Fatal("test did not prepare and journal the external request")
+	}
+	if sp.routerPreferOrdinary {
+		t.Fatal("preparing the request advanced the fairness slot before submission")
+	}
+	// Simulate the request changing permissions during remote attachment upload.
+	external.LarkRequest = nil
+	if sp.larkImageDeliveryCurrent(routerName, external, lark) {
+		t.Fatal("test did not reach the pre-submit attachment rejection")
+	}
+	if sp.routerPreferOrdinary || external.Status != "queued" || len(external.Deliveries) != 0 {
+		t.Fatal("aborting before submission changed the fairness slot or lost the queued event")
 	}
 }
