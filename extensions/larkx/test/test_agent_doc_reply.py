@@ -65,6 +65,11 @@ class DocTests(unittest.TestCase):
         execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "101,102\n103"})
         self.assertEqual((self.req()["action"], self.req()["notices"]),
                          ("read_many", ["101", "102", "103"]))
+    def test_reply_without_footer(self):
+        execute(self.ext, "reply_doc_comment",
+                {"token": "TOK", "feed_id": "1", "comment": "c1", "text": "字" * 4000, "ai_footer": False})
+        self.assertEqual(self.req()["text"], "字" * 4000)
+
     def test_default_account_no_feed_not_ready_and_preserved_error(self):
         self.backend.client, self.backend.doc_feed = None, None
         execute(self.ext, "mark_doc_read", {"token": "T", "feed_id": "1", "notices": "1"})

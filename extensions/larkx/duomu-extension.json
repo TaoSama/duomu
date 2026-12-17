@@ -3,7 +3,7 @@
   "id": "larkx",
   "label": "飞书",
   "name": "飞书（以你本人身份）",
-  "version": "0.4.83",
+  "version": "0.4.84",
   "icon": "icon.png",
   "description": "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Duomu 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
   "warning": "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
@@ -289,7 +289,7 @@
         },
         {
           "name": "send_message",
-          "description": "以本人身份向已有私聊或群发送 Markdown 消息，支持引用、话题评论和发布；固定带 AI 代发标记。",
+          "description": "以本人身份向已有私聊或群发送 Markdown 消息，支持引用、话题评论和发布；默认带 AI 代发标记。",
           "readonly": false,
           "destructive": false,
           "open_world": true,
@@ -316,6 +316,10 @@
                 "create_topic",
                 "publish"
               ]
+            },
+            "ai_footer": {
+              "type": "boolean",
+              "title": "附 AI 代发标记（默认 true；本人授权时可设 false）"
             }
           },
           "required": [
@@ -325,7 +329,7 @@
         },
         {
           "name": "send_images",
-          "description": "以本人身份发送本地图片，支持图文、引用和话题；路径位于扩展所在电脑，固定带 AI 代发标记。",
+          "description": "以本人身份发送本地图片，支持图文、引用和话题；路径位于扩展所在电脑，默认带 AI 代发标记。",
           "readonly": false,
           "destructive": false,
           "open_world": true,
@@ -357,6 +361,10 @@
                 "create_topic",
                 "publish"
               ]
+            },
+            "ai_footer": {
+              "type": "boolean",
+              "title": "附 AI 代发标记（默认 true；本人授权时可设 false）"
             }
           },
           "required": [
@@ -366,7 +374,7 @@
         },
         {
           "name": "send_files",
-          "description": "以本人身份发送本地文件，支持说明、引用和话题；路径位于扩展所在电脑，固定带 AI 代发标记。",
+          "description": "以本人身份发送本地文件，支持说明、引用和话题；路径位于扩展所在电脑，默认带 AI 代发标记。",
           "readonly": false,
           "destructive": false,
           "open_world": true,
@@ -398,11 +406,46 @@
                 "create_topic",
                 "publish"
               ]
+            },
+            "ai_footer": {
+              "type": "boolean",
+              "title": "附 AI 代发标记（默认 true；本人授权时可设 false）"
             }
           },
           "required": [
             "chat",
             "paths"
+          ]
+        },
+        {
+          "name": "edit_message",
+          "description": "原地编辑本人 24 小时内发送的文本或富文本消息，保留消息类型；默认带 AI 代发标记。",
+          "readonly": false,
+          "destructive": true,
+          "open_world": true,
+          "timeout_s": 60,
+          "params": {
+            "chat": {
+              "type": "string",
+              "title": "原消息所在的飞书会话 ID"
+            },
+            "message_id": {
+              "type": "string",
+              "title": "要编辑的飞书消息 ID"
+            },
+            "text": {
+              "type": "string",
+              "title": "完整的新正文（原消息为富文本时支持 Markdown，如 ~~删除线~~）"
+            },
+            "ai_footer": {
+              "type": "boolean",
+              "title": "附 AI 代发标记（默认 true；本人授权时可设 false）"
+            }
+          },
+          "required": [
+            "chat",
+            "message_id",
+            "text"
           ]
         },
         {
@@ -727,7 +770,7 @@
         },
         {
           "name": "reply_doc_comment",
-          "description": "以本人身份回复一条既有文档评论，附 AI 代发标识；自动防重，重复调用不会重复回复。",
+          "description": "以本人身份回复一条既有文档评论，默认带 AI 代发标记；自动防重，重复调用不会重复回复。",
           "readonly": false,
           "destructive": false,
           "open_world": true,
@@ -752,6 +795,10 @@
             "text": {
               "type": "string",
               "title": "回复正文"
+            },
+            "ai_footer": {
+              "type": "boolean",
+              "title": "附 AI 代发标记（默认 true；本人授权时可设 false）"
             }
           },
           "required": [

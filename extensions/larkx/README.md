@@ -55,9 +55,17 @@
 「接入 → 飞书」会列出全部动作，agent 用 `duomu ext list` 查看参数，用 `duomu ext do larkx <动作> --arg k=v` 调用。写动作受「允许会改动的动作」开关和调用方权限约束；发送、评论、撤回等会触达他人的动作带有对应标记。
 
 - 会话与消息：`list_chats`、`search_messages`、`get_chat`、`read_messages`、`read_message`、`read_topic`、`download_media`。会话列表和关键词搜索只覆盖 Duomu 已知会话及已保存的收件箱消息，不是飞书全站搜索；实时历史仍由飞书读取。
-- 发送与操作：`send_message`、`send_images`、`send_files`、`recall_message`、`react_message`、`forward_message`、`forward_topic`、`subscribe_topic`、`mark_read`、`message_readers`、`list_emojis`。图片和文件的 `paths` 是扩展所在电脑上的绝对路径，多个用换行分隔；发送统一使用 `request_id` 作为现有发送账本的 ref，并固定带「AI 代发（Duomu）」标记。
+- 发送与操作：`send_message`、`send_images`、`send_files`、`edit_message`、`recall_message`、`react_message`、`forward_message`、`forward_topic`、`subscribe_topic`、`mark_read`、`message_readers`、`list_emojis`。图片和文件的 `paths` 是扩展所在电脑上的绝对路径，多个用换行分隔；发送统一使用 `request_id` 作为现有发送账本的 ref。
 - 草稿：`draft_message` 复用 AI 帮回，只生成、不发送；`get_draft` 查询结果。`draft_doc_reply` 复用文档评论草稿。
 - 文档与其他：`read_doc_comments`、`reply_doc_comment`、`set_doc_comment_status`、`mark_doc_read`、`card_action`、`calendar_rsvp`。文档动作所需的账号、token 和 feed ID 可从 `list_chats` 的 `doc_source` 读取；卡片回调的副作用由卡片定义，必须按可能破坏性操作确认范围。
+
+`send_message`、`send_images`、`send_files`、`reply_doc_comment` 和 `edit_message` 默认附「AI 代发（Duomu）」。本人授权的调用可传 `--arg ai_footer=false`，沿用扫码账号，与在收件箱里手动直发一样省略尾标。外部会话依然只能调用只读动作。
+
+编辑只针对 24 小时内由当前扫码账号发送的原消息。`chat` 和 `message_id` 可从消息读取结果取得，`text` 是完整的新正文，会替换原正文及其中的元素。原消息的 ID、类型、所在会话和富文本标题保留。文本消息按字面写入，富文本消息支持 Markdown 格式（如 `~~删除线~~`）。
+
+```sh
+duomu ext do larkx edit_message --arg chat=123 --arg message_id=456 --arg 'text=~~已取消~~' --arg ai_footer=false
+```
 
 个人口吻仍由 `get_personal_tone`、`set_personal_tone` 读写。完整参数和必填项以 `duomu ext list` 为准。
 
