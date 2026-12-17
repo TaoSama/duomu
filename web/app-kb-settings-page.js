@@ -225,6 +225,8 @@ duomuApp.register(function* (shared) {
     ["upstream_http_error", ["kb.generationFailureUpstreamHTTP", "模型服务返回错误"]],
     ["invalid_json", ["kb.generationFailureInvalidJSON", "模型服务返回的 JSON 无效"]],
     ["invalid_result", ["kb.generationFailureInvalidResult", "模型结果未通过校验"]],
+    ["project_refresh_invalid_fields", ["kb.projectRefreshInvalidFields", "模型返回的项目字段格式不正确"]],
+    ["project_refresh_empty_summary", ["kb.projectRefreshEmptySummary", "模型返回的项目摘要为空"]],
   ]);
 
   function recentGenerationFailure(generation) {

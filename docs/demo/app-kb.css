@@ -492,10 +492,10 @@ a.kb-src-row:hover { background: var(--bg-2); }
      touch hot zone to a centered 44px box on phones and coarse pointers. */
   .kb-exp-acts .btn.small, .kb-exp-acts .switch,
   .kb-sets-bar .btn.small, #kb-auto-fade,
-  .kb-set-actions .btn.small, .kb-exp-links .btn.small { position: relative; }
+  .kb-set-actions .btn.small, .kb-exp-links .btn.small, [data-kb-detail-retry] { position: relative; }
   .kb-exp-acts .btn.small::before, .kb-exp-acts .switch::before,
   .kb-sets-bar .btn.small::before, #kb-auto-fade::before,
-  .kb-set-actions .btn.small::before, .kb-exp-links .btn.small::before {
+  .kb-set-actions .btn.small::before, .kb-exp-links .btn.small::before, [data-kb-detail-retry]::before {
     content: ""; position: absolute;
     left: 50%; top: 50%;
     width: 44px; height: 44px;

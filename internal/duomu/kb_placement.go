@@ -221,7 +221,7 @@ func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
 		}
 		return kbOwnerView{Status: kbStatusOff}, nil
 	}
-	owner, err := p.activate(ctx, p.record.Machine, p.configuration(p.record.Epoch), false)
+	owner, err := p.activate(ctx, p.record.Machine, kbOwnerActivation{Config: p.configuration(p.record.Epoch), AsyncRefresh: true})
 	if err != nil {
 		p.publishUnavailable(p.record.Machine, err, kbOwnerView{})
 		return owner, err
@@ -275,17 +275,18 @@ func (p *kbPlacement) poke() {
 	}
 }
 
-func (p *kbPlacement) activate(ctx context.Context, machine string, cfg kbOwnerConfig, promote bool) (kbOwnerView, error) {
+func (p *kbPlacement) activate(ctx context.Context, machine string, request kbOwnerActivation) (kbOwnerView, error) {
+	cfg := &request.Config
 	var owner kbOwnerView
 	var err error
 	deadline := time.Now().Add(kbOwnerLease)
 	if machine == "" {
-		owner, err = p.local.activate(ctx, cfg, promote)
+		owner, err = p.local.activate(ctx, *cfg, request.Promote)
 	} else {
 		if cfg.Settings.Enabled {
 			cfg.SourceGrant = p.sourceGrant(machine, cfg.Epoch)
 		}
-		err = p.nodeControl(ctx, machine, "activate", cfg.Epoch, map[string]any{"config": cfg, "promote": promote}, &owner)
+		err = p.nodeControl(ctx, machine, "activate", cfg.Epoch, request, &owner)
 	}
 	if err == nil && owner.Status == kbStatusOn && cfg.Settings.Enabled {
 		owner.leaseUntil = deadline

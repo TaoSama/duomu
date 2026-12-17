@@ -20,6 +20,13 @@ const (
 	kbJobErrorInvalidResult  = "invalid_result"
 	kbJobErrorModelAbsent    = "model_not_found"
 	kbJobErrorNetwork        = "network_error"
+	kbJobErrorProjectFields  = "project_refresh_invalid_fields"
+	kbJobErrorProjectSummary = "project_refresh_empty_summary"
+)
+
+var (
+	errKBProjectRefreshFields       = errors.New("project refresh has invalid fields")
+	errKBProjectRefreshEmptySummary = errors.New("project refresh summary is empty")
 )
 
 // kbInvalidResult marks a response that violates a lane's output contract.
@@ -54,6 +61,10 @@ func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 		d.Code = kbJobErrorTimeout
 	case errors.Is(cause, errKBInvalidJSON):
 		d.Code = kbJobErrorInvalidJSON
+	case errors.Is(cause, errKBProjectRefreshFields):
+		d.Code = kbJobErrorProjectFields
+	case errors.Is(cause, errKBProjectRefreshEmptySummary):
+		d.Code = kbJobErrorProjectSummary
 	case errors.As(cause, &resultErr):
 		d.Code = kbJobErrorInvalidResult
 	case errors.As(cause, &callErr):
@@ -132,7 +143,8 @@ func decodeKBJobDiagnostic(value string) kbJobDiagnostic {
 	code := parts[1]
 	if status == 0 {
 		switch code {
-		case kbJobErrorGeneric, kbJobErrorTimeout, kbJobErrorMachineOffline, kbJobErrorInvalidJSON, kbJobErrorInvalidResult, kbJobErrorNetwork:
+		case kbJobErrorGeneric, kbJobErrorTimeout, kbJobErrorMachineOffline, kbJobErrorInvalidJSON, kbJobErrorInvalidResult, kbJobErrorNetwork,
+			kbJobErrorProjectFields, kbJobErrorProjectSummary:
 		default:
 			return legacy
 		}

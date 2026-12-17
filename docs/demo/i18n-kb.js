@@ -269,6 +269,8 @@
     "kb.generationFailureUpstreamNotFound": ["模型服务地址或资源不存在", "Model service endpoint or resource not found"],
     "kb.generationFailureUpstreamHTTP": ["模型服务返回错误", "Model service returned an error"],
     "kb.generationFailureInvalidJSON": ["模型服务返回的 JSON 无效", "Model service returned invalid JSON"],
+    "kb.projectRefreshInvalidFields": ["模型返回的项目字段格式不正确", "The model returned invalid project fields"],
+    "kb.projectRefreshEmptySummary": ["模型返回的项目摘要为空", "The model returned an empty project summary"],
     "kb.generationFailureInvalidResult": ["模型结果未通过校验", "Model result failed validation"],
     "kb.generationFailureNetwork": ["与模型服务的网络连接失败", "Network connection to the model service failed"],
     "kb.generationFailureUnknown": ["原因未记录", "Reason unavailable"],

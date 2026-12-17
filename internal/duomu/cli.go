@@ -146,7 +146,8 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 		setDualHeader(req.Header, paneHeader, pane)
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := cliConnect(req, base, localNodeProxy(base), dialGuard)
+	local := localNodeProxy(base)
+	resp, err := cliConnect(req, base, local, dialGuard)
 	if err != nil {
 		// A blocked pairing guard is a generation decision, not a transport
 		// failure: keep it unwrapped so the sender freezes the lease instead
@@ -160,6 +161,11 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 	out, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, &cliTransportError{err}
+	}
+	if resp.StatusCode == http.StatusBadGateway &&
+		local != "" && resp.Request.URL.Host == strings.TrimPrefix(local, "http://") &&
+		resp.Header.Get(localProxyErrorHeader) == "1" {
+		return nil, &cliTransportError{errors.New(strings.TrimSpace(string(out)))}
 	}
 	if resp.StatusCode >= 300 {
 		var e struct {

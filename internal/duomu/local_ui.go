@@ -1,9 +1,11 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -17,6 +19,28 @@ import (
 
 // defaultLocalUI is where a node serves the hub's web UI on its own computer.
 const defaultLocalUI = "127.0.0.1:17788"
+
+const localProxyErrorHeader = "X-Duomu-Proxy-Error"
+
+// Only the report endpoints need replayable bodies, and their JSON is capped
+// at 1 MiB by the hub decoder. Leave other requests streaming.
+func bufferLocalReport(r *http.Request) error {
+	if r.Method != http.MethodPost || r.ContentLength <= 0 || r.ContentLength > 1<<20 {
+		return nil
+	}
+	switch r.URL.Path {
+	case "/api/super/report", "/api/super/report/v2", "/api/leader/report":
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return err
+		}
+		r.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(body)), nil
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	return nil
+}
 
 // nodeUI is this node's local UI address, told to the hub when connecting.
 var nodeUI string
@@ -71,11 +95,16 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 			r.Out.Header.Del("X-Forwarded-For")
 		},
 		FlushInterval: -1, // event streams (SSE) pass through as they come
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del(localProxyErrorHeader)
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set(localProxyErrorHeader, "1")
 			w.WriteHeader(http.StatusBadGateway)
 			w.Write([]byte("连不上 hub（" + hub + "）：" + err.Error() + "\n"))
 		},
@@ -108,6 +137,10 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 				return
 			}
 			proxy.ServeHTTP(w, r)
+			return
+		}
+		if err := bufferLocalReport(r); err != nil {
+			http.Error(w, "无法读取汇报内容", http.StatusBadRequest)
 			return
 		}
 		mux.ServeHTTP(w, r)

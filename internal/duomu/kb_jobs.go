@@ -63,6 +63,11 @@ type kbJob struct {
 	LastError  string
 }
 
+// Only the newest project refresh represents the current attempt. The
+// project's snapshot hash is independent of the object's raw-source hash.
+const kbLatestProjectRefreshJob = `NOT EXISTS (SELECT 1 FROM kb_jobs newer
+	WHERE newer.lane=j.lane AND newer.object_id=j.object_id AND newer.rowid>j.rowid)`
+
 // enqueueJob inserts a job unless an identical live job (same lane, object
 // and frozen input hash) is already pending or running. Terminal jobs never
 // block a new input.
