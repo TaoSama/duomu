@@ -27,7 +27,7 @@ const (
 	// topicColors is how many topic colors the browser has (--topic-1…12).
 	topicColors = 12
 	// topicReadLimit bounds the messages one topic read returns.
-	topicReadLimit = 300
+	topicReadLimit = chatHistoryPageSize
 )
 
 // Topic states shown in the browser.
@@ -373,14 +373,6 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var entries []*Entry
-	err := loadRows(sp.db, `SELECT data FROM entries WHERE data->>'topic' = ? AND (thread = ? OR thread = '')
-		AND n < ? AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
-		func(e *Entry) { entries = append(entries, e) }, name, mainThread, before, topicReadLimit+1)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "无法读取话题"})
-		return
-	}
 	// Memory is newer than the DB: its copy of an entry wins, removed or not.
 	sp.mu.Lock()
 	mem := map[string]*Entry{}
@@ -399,14 +391,35 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 	color := sp.topicColorForReadLocked(name)
 	sp.mu.Unlock()
 	byID := map[string]*Entry{}
-	for _, e := range entries {
-		if m := mem[e.ID]; m != nil {
-			if m.Removed || m.Topic != name {
-				continue
-			}
-			e = m
+	const batch = topicReadLimit + 1
+	for cursor := before; ; {
+		var entries []*Entry
+		err := loadRows(sp.db, `SELECT data FROM entries WHERE data->>'topic' = ? AND (thread = ? OR thread = '')
+			AND n < ? AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
+			func(e *Entry) { entries = append(entries, e) }, name, mainThread, cursor, batch)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "无法读取话题"})
+			return
 		}
-		byID[e.ID] = e
+		for _, e := range entries {
+			if m := mem[e.ID]; m != nil {
+				if m.Removed || m.Topic != name {
+					continue
+				}
+				e = m
+			}
+			byID[e.ID] = e
+		}
+		if len(entries) < batch || len(byID) >= batch {
+			break
+		}
+		// A complete DB batch can still be short after applying the in-memory
+		// changes. Find another visible entry before advertising a last page.
+		next := idNum(entries[len(entries)-1].ID)
+		if next <= 0 || next >= cursor {
+			break
+		}
+		cursor = next
 	}
 	for _, m := range mem {
 		if m.Topic == name && !m.Removed && idNum(m.ID) < before {
@@ -414,7 +427,7 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	expandTopicQuoteChain(sp, name, byID, mem, workerTopics)
-	entries = make([]*Entry, 0, len(byID))
+	entries := make([]*Entry, 0, len(byID))
 	for _, e := range byID {
 		if idNum(e.ID) < before {
 			entries = append(entries, e)

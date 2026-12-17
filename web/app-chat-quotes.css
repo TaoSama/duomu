@@ -1,16 +1,16 @@
-#super-thread .chat-quote-body,
+:is(#super-thread, #run-view.is-topic #run-thread) .chat-quote-body,
 #x-thread .msg,
 #thread .msg { -webkit-user-select: text; user-select: text; }
-#super-thread .chat-quote-body > :first-child { margin-top: 0; }
-#super-thread .chat-quote-body > :last-child { margin-bottom: 0; }
-#super-thread .chat-quote-body::selection,
-#super-thread .chat-quote-body *::selection,
+:is(#super-thread, #run-view.is-topic #run-thread) .chat-quote-body > :first-child { margin-top: 0; }
+:is(#super-thread, #run-view.is-topic #run-thread) .chat-quote-body > :last-child { margin-bottom: 0; }
+:is(#super-thread, #run-view.is-topic #run-thread) .chat-quote-body::selection,
+:is(#super-thread, #run-view.is-topic #run-thread) .chat-quote-body *::selection,
 #x-thread .msg::selection,
 #x-thread .msg *::selection,
 #thread .msg::selection,
 #thread .msg *::selection { background: color-mix(in srgb, var(--info) 27%, transparent); }
-#super-thread .msg.user .chat-quote-body::selection,
-#super-thread .msg.user .chat-quote-body *::selection,
+:is(#super-thread, #run-view.is-topic #run-thread) .msg.user .chat-quote-body::selection,
+:is(#super-thread, #run-view.is-topic #run-thread) .msg.user .chat-quote-body *::selection,
 #x-thread .msg.user::selection,
 #x-thread .msg.user *::selection,
 #thread .msg.user::selection,
@@ -27,6 +27,10 @@
 #v-duomu #super-thread .msg.show-time ~ .msg-acts button { pointer-events: auto; }
 
 .chat-quote-bar { z-index: 40; touch-action: manipulation; user-select: none; }
+.qbar.topic-quote-bar { flex-wrap: wrap; }
+.qbar.topic-quote-bar button { height: calc(var(--btn-h) - 2px); }
+.qbar.topic-quote-compact button { min-inline-size: calc(var(--btn-h) - 2px); justify-content: center; }
+.qbar.topic-quote-compact button > span { display: none; }
 .qd-rows { display: grid; gap: 6px; }
 .chat-quote-toggle { display: none; }
 .qd .chat-quote-source, .thread .msg.user .qs .chat-quote-sent .re-who {
@@ -59,6 +63,7 @@
     row-gap: 2px;
   }
   .qbar.chat-quote-bar button { padding-inline: 8px; }
+  .qbar.topic-quote-bar button { height: 44px; min-inline-size: 44px; }
   .chat-quote-dock .cbox { visibility: hidden; }
   .chat-quote-above::before { content: ""; display: block; height: 56px; }
   .thread.chat-quote-clearance::after { content: ""; display: block; height: 96px; }

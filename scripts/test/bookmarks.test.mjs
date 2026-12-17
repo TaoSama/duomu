@@ -98,13 +98,12 @@ test("task tabsHTML appends 5th Bookmarks tab wrapped in .inbox-filter-rail.bm-t
 
 test("quote bar places Bookmark button before Side chat on main chat and omits it on side sessions", () => {
   const src = readWeb("app-chat-quotes.js");
-  assert.match(src, /\$\{toMain\}\$\{bookmark\}\$\{aside\}/, "bookmark must sit immediately before aside (侧边聊天)");
-  assert.match(src, /const bookmark = !kind \|\| kind === "super"/, "bookmark only renders for main chat surface");
 
   // Execute app-chat-quotes.js against a lightweight DOM to verify rendered button order per surface.
   const bar = {
     className: "", hidden: true, style: {}, innerHTML: "",
     offsetWidth: 200, offsetHeight: 30,
+    classList: { toggle() {} },
     attrs: new Map(),
     setAttribute(k, v) { this.attrs.set(k, v); },
     addEventListener() {},
@@ -131,7 +130,7 @@ test("quote bar places Bookmark button before Side chat on main chat and omits i
     setTimeout: (fn) => { fn(); return 1; },
     clearTimeout: () => {},
     addEventListener: () => {},
-    getSelection: () => ({ rangeCount: 1, isCollapsed: false, anchorNode: bodyNode, getRangeAt: () => selRange, toString: () => "selected text", removeAllRanges() {} }),
+    getSelection: () => ({ rangeCount: 1, isCollapsed: false, anchorNode: bodyNode, focusNode: bodyNode, getRangeAt: () => selRange, toString: () => "selected text", removeAllRanges() {} }),
     document: {
       hidden: false,
       body: { append() {} },

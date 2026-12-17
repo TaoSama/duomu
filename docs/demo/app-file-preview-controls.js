@@ -372,9 +372,9 @@ duomuApp.register(function* (shared) {
       return;
     }
     const stepped = shared.navCur !== fileIdx && (f.scrollTop != null || shared.fileHistory.has(shared.navCur));
-    const citeChanged = Boolean(f.cite) !== Boolean(fileEntry.cite) ||
-      (f.cite && (f.cite.version !== fileEntry.cite?.version || f.cite.a !== fileEntry.cite?.a || f.unresolved !== fileEntry.unresolved));
-    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
+    const citeChanged = fileEntry && (Boolean(f.cite) !== Boolean(fileEntry.cite) ||
+      (f.cite && (f.cite.version !== fileEntry.cite?.version || f.cite.a !== fileEntry.cite?.a || f.unresolved !== fileEntry.unresolved)));
+    if (!open || !fileEntry || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
         fileEntry.fallback !== f.fallback || fileEntry.line !== f.line || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || fileEntry.inboxFile?.url !== f.inboxFile?.url || citeChanged || stepped) {
       fileIdx = shared.navCur;
       if (f.inboxFile) (0, shared.openInboxFile)(f.inboxFile, true);

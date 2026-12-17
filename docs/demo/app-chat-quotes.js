@@ -18,22 +18,27 @@ duomuApp.register(function* (shared) {
   let lastSurface = null;
   const syncQuoteBarText = (kind = lastSurface?.kind) => {
     bar.setAttribute("aria-label", globalThis.DuomuI18n?.t("chat.quoteBarAria") ?? "选中的原文");
-    // The main chat cannot quote to itself; external and managed surfaces get
-    // a direct route into the Duomu main composer beside the local quote.
-    const toMain = kind && kind !== "super"
-      ? `<button type="button" data-quote-to-collie>${shared.ico("quote")}${globalThis.DuomuI18n?.t("chat.quoteToMain") ?? "引用到 Duomu 主会话"}</button>`
-      : "";
-    // Phase 1 bookmarks only apply to the main chat, placed before Side chat.
     const qEsc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    const topic = kind === "topic";
+    const action = (attrs, icon, key, fallback) => {
+      const label = qEsc(globalThis.DuomuI18n?.t(key) ?? fallback);
+      const accessible = topic ? ` aria-label="${label}" title="${label}"` : "";
+      return `<button type="button" ${attrs}${accessible}>${shared.ico(icon)}<span>${label}</span></button>`;
+    };
+    const toMain = kind && kind !== "super"
+      ? action("data-quote-to-collie", "quote", "chat.quoteToMain", "引用到 Duomu 主会话") : "";
+    // Main chat and topic rows both carry a durable entry ID.
     const bmSave = globalThis.DuomuI18n?.t("bm.save") ?? "存为书签";
     const bmShort = globalThis.DuomuI18n?.t("bm.saveShort") ?? "书签";
     const bmTitle = globalThis.DuomuI18n?.t("bm.saveSelTitle") ?? "把选中的内容存为书签";
-    const bookmark = !kind || kind === "super"
+    const bookmark = !kind || kind === "super" || kind === "topic"
       ? `<button type="button" data-bm-selection title="${qEsc(bmTitle)}" aria-label="${qEsc(bmSave)}">${shared.ico("bookmark-plus")}<span class="bm-sel-long">${qEsc(bmSave)}</span><span class="bm-sel-short">${qEsc(bmShort)}</span></button>`
       : "";
-    // Side chat comes last: it opens a panel instead of quoting (app-chat-aside.js).
-    const aside = `<button type="button" data-aside>${shared.ico("message-circle")}${globalThis.DuomuI18n?.t("aside.open") ?? "侧边聊天"}</button>`;
-    bar.innerHTML = `<button type="button" data-copy-fragment>${shared.ico("copy")}${globalThis.DuomuI18n?.t("common.copy") ?? "复制"}</button><button type="button" class="q-main">${shared.ico("quote")}${globalThis.DuomuI18n?.t("chat.quoteToInput") ?? "引用到输入框"}</button>${toMain}${bookmark}${aside}`;
+    const copy = action("data-copy-fragment", "copy", "common.copy", "复制");
+    const quote = action('class="q-main"', "quote", "chat.quoteToInput", "引用到输入框");
+    const aside = action("data-aside", "message-circle", "aside.open", "侧边聊天");
+    bar.classList.toggle("topic-quote-bar", topic);
+    bar.innerHTML = copy + quote + toMain + bookmark + aside;
   };
   syncQuoteBarText();
   // onChange emits a {pref, lang} detail; wrap it so the detail object is
@@ -61,6 +66,7 @@ duomuApp.register(function* (shared) {
   // quote at the message boundary and reuse their reply composer.
   const SURFACES = [
     { kind: "super", threadSel: "#super-thread", formSel: "#super-composer", selectable: ".chat-quote-body" },
+    { kind: "topic", threadSel: "#run-thread", formSel: "#run-composer", selectable: ".chat-quote-body" },
     { kind: "ext", threadSel: "#x-thread", formSel: "#x-composer", selectable: ".msg" },
     { kind: "pane", threadSel: "#thread", formSel: "#composer", selectable: ".msg" },
   ];
@@ -68,6 +74,7 @@ duomuApp.register(function* (shared) {
   // other two scroll their .viewer.chatbg, so resolve the scroller per surface.
   function* visibleSurfaces() {
     for (const item of SURFACES) {
+      if (item.kind === "topic" && !shared.topicReaderName) continue;
       const thread = document.querySelector(item.threadSel);
       if (thread && !thread.closest("[hidden]")) {
         yield { ...item, thread, form: document.querySelector(item.formSel), scroller: shared.scroller(thread) };
@@ -84,13 +91,13 @@ duomuApp.register(function* (shared) {
   // uses the same predicate so the redraw-suspension rule stays in one place.
   function selectionWithin(el) {
     const selection = getSelection();
-    return !!el && !!selection && !selection.isCollapsed && el.contains(selection.anchorNode);
+    return !!el && !!selection && !selection.isCollapsed && el.contains(selection.anchorNode) && el.contains(selection.focusNode);
   }
 
   function selectionRange() {
     const selection = getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return null;
-    const surface = activeSurface();
+    const surface = surfaceOf(selection.anchorNode);
     if (!surface) return null;
     const range = selection.getRangeAt(0);
     const body = element(range.startContainer)?.closest(surface.selectable);
@@ -126,8 +133,7 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  function activeView() {
-    const surface = activeSurface();
+  function activeView(surface = activeSurface()) {
     if (!surface) return false;
     return !(surface.kind === "super" && shared.narrow() && app.classList.contains("has-file"));
   }
@@ -135,16 +141,16 @@ duomuApp.register(function* (shared) {
   // Render suspension only ever guarded the main chat's renderSuper; keep that
   // scope exact. Other surfaces protect their DOM via the drawThread gate.
   function holdingSelection() {
-    const surface = activeSurface();
+    const surface = surfaceOf(getSelection()?.anchorNode) || activeSurface();
     if (!surface || surface.kind !== "super") return false;
     if (shared.narrow() && app.classList.contains("has-file")) return false;
-    return touch != null || press || chatSelectionActive();
+    return touch?.kind === "super" || press?.kind === "super" || chatSelectionActive();
   }
 
   function holdRender(opts) {
     if (opts === true || opts?.force || (opts?.scrollBottom && !opts.background)) {
       skippedRender = undefined;
-      if (pending || holdingSelection()) abandonSelection();
+      if (pending?.surface.kind === "super" || holdingSelection()) abandonSelection();
       return false;
     }
     if (!holdingSelection()) return false;
@@ -216,7 +222,7 @@ duomuApp.register(function* (shared) {
 
   function position() {
     if (!pending || press) return;
-    if (!pending.body.isConnected || !activeView()) {
+    if (!pending.body.isConnected || !activeView(surfaceOf(pending.body))) {
       clear();
       return;
     }
@@ -224,6 +230,8 @@ duomuApp.register(function* (shared) {
     const scroller = surface.scroller;
     const r = pending.range.getBoundingClientRect();
     const clip = scroller.getBoundingClientRect();
+    const topicLabelWidth = 640;
+    bar.classList.toggle("topic-quote-compact", surface.kind === "topic" && clip.width < topicLabelWidth);
     const viewport = window.visualViewport;
     const gap = 8;
     const visibleTop = Math.max(clip.top, viewport?.offsetTop || 0);
@@ -234,6 +242,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     bar.style.height = "";
+    bar.style.maxWidth = "";
     if (shared.narrow()) {
       // Keep the native handles and menu clear around a bottom-edge selection.
       // The other side of the reading area is the fallback when it has room.
@@ -262,6 +271,7 @@ duomuApp.register(function* (shared) {
     }
     showMode("desktop");
     bar.style.width = "";
+    bar.style.maxWidth = surface.kind === "topic" ? Math.max(0, clip.width - 2 * gap) + "px" : "";
     const center = (r.left + r.right) / 2;
     const minLeft = clip.left + gap;
     const maxLeft = clip.right - bar.offsetWidth - gap;
@@ -273,7 +283,7 @@ duomuApp.register(function* (shared) {
   function read(reposition = true) {
     if (press) return;
     const picked = selectionRange();
-    if (!picked || !activeView()) return clear();
+    if (!picked || !activeView(picked.surface)) return clear();
     const { selection, range, body, surface } = picked;
     const text = selection.toString();
     if (!text.trim() || [...body.querySelectorAll(excluded)].some((node) => range.intersectsNode(node))) return clear();
@@ -285,7 +295,12 @@ duomuApp.register(function* (shared) {
         quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu", at: entry.at, text, note: "" },
       };
     } else {
-      pending = { surface, body, range: range.cloneRange(), mobileMode: "", quote: { text } };
+      const entry = surface.kind === "topic" && body.closest(".msg");
+      const quote = entry ? {
+        entry: entry.dataset.id, topic: shared.topicReaderName, text,
+        who: entry.classList.contains("user") ? globalThis.DuomuI18n?.t("chat.you") ?? "你" : "Duomu",
+      } : { text };
+      pending = { surface, body, range: range.cloneRange(), mobileMode: "", quote };
     }
     // Rebuild the buttons only when the surface kind changes; rewriting innerHTML
     // on every read would detach the button a pointer press is landing on.
@@ -318,7 +333,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (button.hasAttribute("data-aside")) {
-      const kind = lastSurface?.kind;
+      const kind = lastSurface?.kind === "topic" ? "super" : lastSurface?.kind;
       getSelection().removeAllRanges();
       clear();
       shared.openAside?.({ text: quote.text, kind });
@@ -327,7 +342,10 @@ duomuApp.register(function* (shared) {
     if (button.hasAttribute("data-quote-to-collie")) {
       getSelection().removeAllRanges();
       clear();
-      shared.quoteSelectionToDuomu?.(quote.text);
+      if (quote.topic) {
+        if (matchMedia("(max-width: 1000px)").matches) shared.dismissRun?.();
+        shared.setReply?.({ id: quote.entry, who: quote.who, text: quote.text, topic: quote.topic });
+      } else shared.quoteSelectionToDuomu?.(quote.text);
       return;
     }
     if (msgEl) {
@@ -367,17 +385,15 @@ duomuApp.register(function* (shared) {
   }
 
   function snapshotPress(event, button) {
-    return { id: event.pointerId, button, quote: pending.quote, msgEl: pressMsgEl() };
+    return { id: event.pointerId, kind: pending.surface.kind, button, quote: pending.quote, msgEl: pressMsgEl() };
   }
 
   document.addEventListener("selectionchange", () => {
     clearTimeout(timer);
     timer = setTimeout(read, 90);
-    const selection = getSelection();
-    if (!selection || selection.isCollapsed) {
-      for (const item of SURFACES) {
-        flushDeferredThreadDraw(document.querySelector(item.threadSel));
-      }
+    for (const item of SURFACES) {
+      const thread = document.querySelector(item.threadSel);
+      if (thread?._deferredThreadDraw && !selectionWithin(thread)) flushDeferredThreadDraw(thread);
     }
     if (!chatSelectionActive()) requestAnimationFrame(flushRender);
   });
@@ -404,7 +420,7 @@ duomuApp.register(function* (shared) {
         dismissClick = !!(selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(surface.thread));
       }
       if (event.pointerType === "touch") {
-        touch = event.pointerId;
+        touch = { id: event.pointerId, kind: surface.kind };
         gestureTimer = setTimeout(expireGesture, pointerTimeout);
       }
     }
@@ -425,7 +441,7 @@ duomuApp.register(function* (shared) {
         void apply(button, quote, msgEl);
       } else expireGesture();
     }
-    if (touch === event.pointerId) {
+    if (touch?.id === event.pointerId) {
       resetGesture();
       requestAnimationFrame(flushRender);
     }
@@ -447,7 +463,7 @@ duomuApp.register(function* (shared) {
   }, true);
   document.addEventListener("pointercancel", (event) => {
     if (press?.id === event.pointerId) expireGesture();
-    if (touch === event.pointerId) {
+    if (touch?.id === event.pointerId) {
       resetGesture();
       setTimeout(flushRender, 120);
     }

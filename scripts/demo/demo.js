@@ -1758,7 +1758,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/topic") {
       const name = q.get("name") || "", meta = topicMeta[name];
-      return json({ name, color: meta?.color, entries: allDemoEntries.filter((e) => e.topic === name) });
+      const cursor = Number(q.get("before")?.slice(1)) || Infinity;
+      const entries = allDemoEntries.filter((e) => e.topic === name && Number(e.id?.slice(1)) < cursor);
+      const page = entries.slice(-120);
+      return json({ name, color: meta?.color, entries: page, before: entries.length > page.length ? page[0].id : "" });
     }
     if (p === "/api/super/earlier") {
       const idN = (id) => Number(id?.slice(1)) || 0;
