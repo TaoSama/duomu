@@ -18,7 +18,7 @@ import (
 // out-of-window held decision must not panic on a nil map.
 func TestR3_UndoWithNilHeldCacheRestoresWithoutPanic(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	heldOnlyDecision(t, sp, "e-held", "冷启动话题", base)
 
 	sp.mu.Lock()
@@ -53,7 +53,7 @@ func TestR3_UndoWithNilHeldCacheRestoresWithoutPanic(t *testing.T) {
 // hub keeps serving requests instead of deadlocking.
 func TestR3_HTTPUndoWithNilHeldCacheReleasesLock(t *testing.T) {
 	s, sp, _ := newWatchTestServer(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.nowFn = func() time.Time { return base }
 
 	sp.mu.Lock()
@@ -98,7 +98,7 @@ func TestR3_HTTPUndoWithNilHeldCacheReleasesLock(t *testing.T) {
 // flush retries instead of silently dropping the pending state.
 func TestR3_SaveTopicChatAtKeepsDirtyFlagsOnTxFailure(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -139,7 +139,7 @@ func TestR3_SaveTopicChatAtKeepsDirtyFlagsOnTxFailure(t *testing.T) {
 // triggers a pointless second KV flush.
 func TestR3_TriggerCommitPredicateAndOrdering(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
@@ -191,7 +191,7 @@ func TestR3_TriggerCommitPredicateAndOrdering(t *testing.T) {
 // mirrors the marker removal into memory.
 func TestR3_WakeOnTimerEarlyHitReopensManualCloseInTx(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 
 	sp.mu.Lock()
@@ -254,7 +254,7 @@ func TestR3_WakeOnTimerEarlyHitReopensManualCloseInTx(t *testing.T) {
 // the same transaction rather than waiting for a later router report.
 func TestR3_WakeOnTimerReopensEvenWhenLegacyTriggerSuppressed(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	now := time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC)
+	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 
 	sp.mu.Lock()
