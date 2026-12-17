@@ -12,6 +12,12 @@ import (
 
 type kbNodeTunnelKey struct{}
 
+type kbOwnerActivation struct {
+	Config       kbOwnerConfig `json:"config"`
+	Promote      bool          `json:"promote"`
+	AsyncRefresh bool          `json:"async_refresh,omitempty"`
+}
+
 const (
 	kbCallerHeader    = "X-Duomu-KB-Caller"
 	kbOperationHeader = "X-Duomu-KB-Operation"
@@ -61,14 +67,11 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch action {
 	case "activate":
-		var in struct {
-			Config  kbOwnerConfig `json:"config"`
-			Promote bool          `json:"promote"`
-		}
+		var in kbOwnerActivation
 		if !decode(w, r, &in) {
 			return
 		}
-		out, err = o.activate(ctx, in.Config, in.Promote)
+		out, err = o.activateWithRefresh(ctx, in.Config, in.Promote, in.AsyncRefresh && !in.Promote)
 	case "resume":
 		var in struct {
 			Previous uint64 `json:"previous"`

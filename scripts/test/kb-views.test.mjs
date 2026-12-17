@@ -693,3 +693,38 @@ test("detail renders typed links grouped by kind without topic fallback and stru
   assert.match(html, /Related people/);
   assert.match(html, /View all 14 people/, "large people group folds at 12");
 });
+
+test("project detail retries transient summary and timeline errors and caches 404 as empty", async () => {
+  for (const resource of ["summary", "timeline"]) {
+    const { shared, hosts, routes, click } = harness();
+    const id = "proj-1";
+    const base = "/api/kb/entries/" + id;
+    shared.kbState.selectedId = id;
+    routes[base] = () => ({ entry: sampleEntries[0], provenance: [], links: [] });
+    let attempts = 0;
+    routes[base + "/" + resource] = () => {
+      attempts++;
+      if (attempts === 1) {
+        const err = new Error("temporarily unavailable");
+        if (resource === "summary") err.status = 503;
+        throw err;
+      }
+      if (resource === "summary") return { summary: "Recovered summary" };
+      throw Object.assign(new Error("not found"), { status: 404 });
+    };
+    await shared.renderKBDetail(id, "");
+    const col = hosts.get("kb-detail-col");
+    assert.match(col.innerHTML, /temporarily unavailable/);
+    assert.match(col.innerHTML, /data-kb-detail-retry/);
+    assert.equal(shared.kbState.detail.has(id), false);
+
+    await click({ closest: () => ({ dataset: { kbDetailRetry: "" } }) });
+    assert.equal(shared.kbState.detail.has(id), true);
+    assert.doesNotMatch(col.innerHTML, /temporarily unavailable|data-kb-detail-retry/);
+    assert.match(col.innerHTML, /Atlas/);
+    if (resource === "summary") assert.equal(shared.kbState.detail.get(id).summary, "Recovered summary");
+    else assert.equal(shared.kbState.detail.get(id).timeline.length, 0);
+    await shared.renderKBDetail(id, "");
+    assert.equal(attempts, 2);
+  }
+});

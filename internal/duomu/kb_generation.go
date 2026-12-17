@@ -89,16 +89,18 @@ func (in *kbIngest) scheduleGeneration() error {
 }
 
 func (in *kbIngest) retryGeneration() error {
-	_, err := in.engine.db.Exec(`UPDATE kb_jobs SET status='pending', attempt=0, next_run_at=0, last_error=''
+	_, err := in.engine.db.Exec(`UPDATE kb_jobs AS j
+		SET status='pending', attempt=0, next_run_at=0, last_error=''
 		WHERE status IN ('pending','failed') AND last_error<>''
-			AND (status='pending' OR rowid=(
+			AND ((lane=?1 AND `+kbLatestProjectRefreshJob+`) OR (lane<>?1 AND (status='pending' OR rowid=(
 				SELECT MAX(other.rowid) FROM kb_jobs other
-				WHERE other.object_id=kb_jobs.object_id AND other.input_hash=kb_jobs.input_hash
-					AND other.lane=kb_jobs.lane AND other.status IN ('failed','pending','running')
-				HAVING SUM(other.status IN ('pending','running'))=0))
-			AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=kb_jobs.object_id AND o.input_hash=kb_jobs.input_hash
-				AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?))`,
-		time.Now().Unix())
+				WHERE other.object_id=j.object_id AND other.input_hash=j.input_hash
+					AND other.lane=j.lane AND other.status IN ('failed','pending','running')
+				HAVING SUM(other.status IN ('pending','running'))=0))))
+			AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=j.object_id
+				AND ((j.lane=?1 AND o.kind='project') OR (j.lane<>?1 AND o.input_hash=j.input_hash))
+				AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?2))`,
+		kbLaneProjectRefresh, time.Now().Unix())
 	return err
 }
 

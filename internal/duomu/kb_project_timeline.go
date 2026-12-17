@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 // B1 rolling compress and project timeline constants.
@@ -492,10 +491,6 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 		return kbProjectRefreshPayload{}, err
 	}
 
-	tags, err := kbTopTags(q, kbTopTagsLimit)
-	if err != nil {
-		return kbProjectRefreshPayload{}, err
-	}
 	prevSummary := ""
 	if b, rErr := in.engine.store.readText(summaryPathFor(obj)); rErr == nil {
 		prevSummary = strings.TrimSpace(string(b))
@@ -515,7 +510,7 @@ func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID s
 		Name:     obj.Title,
 		Kind:     kind,
 		Aliases:  meta.Aliases,
-		Tags:     tags,
+		Tags:     meta.Tags,
 		Summary:  prevSummary,
 		Pinned:   pinned,
 		Log:      recentLogs,
@@ -566,25 +561,26 @@ func (in *kbIngest) generateProjectRefresh(ctx context.Context, proj *kbObject) 
 	if err != nil {
 		return nil, err
 	}
-	var details smallModelResponseDetails
 	raw, err := in.engine.executor.CompleteJSON(ctx, kbModelRequest{
 		Lane: kbLaneProjectRefresh, System: system, User: user, MaxTokens: kbProjectRewriteMaxTokens,
-		responsesOutput: kbProjectRewriteResponsesOutput, responseDetails: &details,
+		responsesOutput: kbProjectRewriteResponsesOutput,
 	})
 	if err != nil {
 		return nil, err
 	}
 	var res kbProjectRefreshResult
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, withKBModelResponse(kbInvalidResult{err}, &details)
+		return nil, kbInvalidResult{errKBProjectRefreshFields}
 	}
 	limit := 1500
 	if res.Kind == "long" || payload.Input.Kind == "long" {
 		limit = 2500
 	}
-	if strings.TrimSpace(res.Summary) == "" || utf8.RuneCountInString(res.Summary) > limit {
-		return nil, withKBModelResponse(kbInvalidResult{errors.New("invalid project refresh summary")}, &details)
+	res.Summary = strings.TrimSpace(res.Summary)
+	if res.Summary == "" {
+		return nil, kbInvalidResult{errKBProjectRefreshEmptySummary}
 	}
+	res.Summary = clipRunesPreserveLines(res.Summary, limit)
 	envelope := struct {
 		SnapshotHash string                 `json:"snapshot_hash"`
 		Result       kbProjectRefreshResult `json:"result"`
@@ -600,7 +596,7 @@ func (in *kbIngest) applyProjectRefresh(ctx context.Context, job kbJob, proj *kb
 		Result       kbProjectRefreshResult `json:"result"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return kbInvalidResult{err}
+		return kbInvalidResult{errKBProjectRefreshFields}
 	}
 	tx, err := in.engine.db.BeginTx(ctx, nil)
 	if err != nil {

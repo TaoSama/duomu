@@ -111,7 +111,7 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 		if placementGeneration != nil {
 			out["generation"] = *placementGeneration
 		} else {
-			generation, err := kb.generationStatus(settings, status)
+			generation, err := kb.generationStatus(r.Context(), settings, status)
 			if err != nil {
 				fail(w, err)
 				return

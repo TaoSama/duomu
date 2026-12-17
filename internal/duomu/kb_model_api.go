@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -97,7 +98,7 @@ type kbGenerationStatus struct {
 	kbJobDiagnostic
 }
 
-func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (kbGenerationStatus, error) {
+func (e *kbEngine) generationStatus(ctx context.Context, settings kbSettings, engineStatus string) (kbGenerationStatus, error) {
 	view := kbGenerationStatus{State: "paused"}
 	switch {
 	case engineStatus != kbStatusOn:
@@ -111,10 +112,14 @@ func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (k
 	}
 	var running, retrying int
 	var lastError string
-	err := e.db.QueryRow(`WITH jobs AS (
+	err := e.db.QueryRowContext(ctx, `WITH jobs AS (
 		SELECT j.status, j.last_error, j.updated_at, j.rowid
-		FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id AND o.input_hash=j.input_hash
+		FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id
 		WHERE o.status IN ('active','fading') AND o.sensitive=0
+		AND ((j.lane<>?2 AND o.input_hash=j.input_hash) OR (
+			j.lane=?2 AND o.kind='project' AND (o.expire_at=0 OR o.expire_at>unixepoch())
+			AND `+kbLatestProjectRefreshJob+`
+		))
 	)
 	SELECT
 		COALESCE(SUM(status='pending'),0),
@@ -130,7 +135,7 @@ func (e *kbEngine) generationStatus(settings kbSettings, engineStatus string) (k
 				updated_at DESC, rowid DESC
 			LIMIT 1
 		),'')
-	FROM jobs`, kbJobDiagnosticPrefix).
+	FROM jobs`, kbJobDiagnosticPrefix, kbLaneProjectRefresh).
 		Scan(&view.Pending, &running, &view.Failed, &retrying, &view.LastRun, &lastError)
 	view.kbJobDiagnostic = decodeKBJobDiagnostic(lastError)
 	switch {

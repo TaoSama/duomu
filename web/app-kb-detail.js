@@ -18,17 +18,24 @@ duomuApp.register(function* (shared) {
     titleCache.clear();
   }
 
+  function emptyOn404(fallback) {
+    return (err) => {
+      if (err.status === 404) return fallback;
+      throw err;
+    };
+  }
+
   async function loadDetail(id, seq) {
     const detail = h().state.detail;
     if (detail.has(id)) return detail.get(id);
     const [data, summaryRes] = await Promise.all([
       h().api.detail(id),
-      h().api.summary(id).catch(() => ({ summary: "" })),
+      h().api.summary(id).catch(emptyOn404({ summary: "" })),
     ]);
     const entry = data.entry || {};
     let timeline = [];
     if (entry.kind === "project") {
-      const tl = await h().api.timeline(id).catch(() => ({ entries: [] }));
+      const tl = await h().api.timeline(id).catch(emptyOn404({ entries: [] }));
       timeline = tl?.entries || [];
     }
     const bundle = {
@@ -406,7 +413,7 @@ duomuApp.register(function* (shared) {
     const focusSel = sameId
       ? globalThis.duomuViewState?.captureFocus(col, ["data-kb-visibility", "data-kb-unlink", "data-kb-reallow", "data-kb-more", "data-kb-ask"])
       : "";
-    col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask]")
+    col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask],[data-kb-detail-retry]")
       .forEach((b) => { b.disabled = true; });
     let bundle;
     try {
@@ -418,7 +425,8 @@ duomuApp.register(function* (shared) {
         <button type="button" class="icon-btn back-btn" data-kb-back aria-label="${esc(h().tt("kb.backToList", "返回列表"))}" title="${esc(h().tt("kb.backToList", "返回列表"))}">${ico("chevron-left")}</button>
         <span class="kb-detail-kind">${esc(h().tt("kb.detailEmpty", "档案详情"))}</span></div>
         <div class="kb-empty" style="flex:1"><div class="kb-empty-ico">${ico("circle-alert")}</div>
-        <h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p></div>`;
+        <h3>${esc(h().tt("kb.loadFailedTitle", "加载失败"))}</h3><p>${esc(err.message)}</p>
+        <button type="button" class="btn small" data-kb-detail-retry>${esc(h().tt("kb.retry", "重试"))}</button></div>`;
       return;
     }
     const e = bundle.entry;
@@ -789,6 +797,11 @@ duomuApp.register(function* (shared) {
       if (b.id === "kb-detail-back" || b.dataset.kbBack !== undefined) {
         st.mobileDetail = false;
         shared.$("#kb-shell")?.classList.remove("mobile-detail");
+        return;
+      }
+      if (b.dataset.kbDetailRetry !== undefined) {
+        b.disabled = true;
+        await renderKBDetail(st.selectedId, st.query.trim());
         return;
       }
       if (b.dataset.kbOpenLink) {

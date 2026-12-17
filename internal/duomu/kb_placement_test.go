@@ -133,7 +133,17 @@ func TestKBWholeMachineMigratesAndResumes(t *testing.T) {
 
 	machine.Online = true
 	sp.s.herdr.attach(machine)
-	stepKBPlacement(t, placement)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		stepKBPlacement(t, placement)
+		if placement.view.Load().Status == kbStatusOn {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reconnected owner did not become ready: %+v", placement.view.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	checkSearch(http.StatusOK)
 	epoch := placement.view.Load().Epoch
 	move = callKBPlacement(mux, http.MethodPost, "/api/super/kb/machine", "test-tok", `{"machine":""}`)

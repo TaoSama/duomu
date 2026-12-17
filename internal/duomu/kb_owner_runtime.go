@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -46,8 +45,8 @@ type kbModelOutcomeEvent struct {
 const kbModelOutcomeMaxQueued = 256
 
 type kbOwnerView struct {
-	Status               string                `json:"status"`
-	Error                string                `json:"error,omitempty"`
+	Status               string `json:"status"`
+	Error                string `json:"error,omitempty"`
 	leaseUntil           time.Time
 	Rev                  uint64                `json:"rev"`
 	Generation           kbGenerationStatus    `json:"generation"`
@@ -63,7 +62,11 @@ type kbOwnerRuntime struct {
 	engine      *kbEngine
 	model       *kbOwnerModel
 	resource    *http.ServeMux
+	configMu    sync.Mutex
 	leaseMu     sync.Mutex
+	applied     *kbOwnerConfig
+	view        kbOwnerView
+	viewPending bool
 	timer       *time.Timer
 	leaseCtx    context.Context
 	leaseCancel context.CancelFunc
@@ -201,64 +204,6 @@ func createKBStageDB(ctx context.Context, stage, legacyPath string) (err error) 
 	return nil
 }
 
-func (o *kbOwnerRuntime) activate(ctx context.Context, cfg kbOwnerConfig, promote bool) (kbOwnerView, error) {
-	if !promote {
-		o.mu.RLock()
-		if o.engine != nil && o.epoch == cfg.Epoch {
-			defer o.mu.RUnlock()
-			return o.refreshLocked(ctx, cfg)
-		}
-		o.mu.RUnlock()
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return kbOwnerView{}, err
-	}
-	if o.epoch > cfg.Epoch {
-		return kbOwnerView{}, errKBOwnerGeneration
-	}
-	if promote {
-		if err := o.promoteStageLocked(cfg.Epoch); err != nil {
-			return kbOwnerView{}, err
-		}
-	}
-	if err := o.openLocked(cfg.Epoch); err != nil {
-		return kbOwnerView{}, err
-	}
-	return o.refreshLocked(ctx, cfg)
-}
-
-// Regular refreshes share the engine lifecycle lock with resource requests.
-// Only opening, freezing and closing the database require it exclusively.
-func (o *kbOwnerRuntime) refreshLocked(ctx context.Context, cfg kbOwnerConfig) (kbOwnerView, error) {
-	o.leaseMu.Lock()
-	defer o.leaseMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return kbOwnerView{}, err
-	}
-	if !cfg.Settings.Enabled {
-		cfg.Provider, cfg.Key, cfg.SourceGrant = nil, "", ""
-	}
-	if err := o.applyConfigLocked(cfg); err != nil {
-		return kbOwnerView{}, err
-	}
-	if cfg.Settings.Enabled {
-		if o.sources != nil {
-			o.sources.grant.Store(&cfg.SourceGrant)
-		}
-		o.renewLeaseLocked()
-	} else {
-		o.invalidateLeaseLocked()
-	}
-	o.engine.applyEnabled()
-	if !cfg.Settings.Enabled {
-		o.model.clear()
-	}
-	o.model.ackOutcomes(cfg.ModelOutcomeInstance, cfg.ModelOutcomeAck)
-	return o.viewLocked()
-}
-
 func (o *kbOwnerRuntime) openLocked(epoch uint64) error {
 	if o.engine != nil {
 		if o.epoch != epoch {
@@ -311,60 +256,6 @@ func (o *kbOwnerRuntime) openLocked(epoch uint64) error {
 	return nil
 }
 
-func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {
-	e := o.engine
-	if o.host == nil {
-		cfg.Settings.Machine = ""
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var provider SmallModelProvider
-	if cfg.Provider != nil {
-		provider = *cfg.Provider
-	}
-	o.model.mu.RLock()
-	providerChanged := !reflect.DeepEqual(o.model.provider, provider) || o.model.key != cfg.Key
-	o.model.mu.RUnlock()
-	if e.settings == cfg.Settings && e.rules.Version == cfg.Rules.Version && !providerChanged {
-		return nil
-	}
-	tx, err := e.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := kbPutKV(tx, kbSettingsKey, cfg.Settings); err != nil {
-		return err
-	}
-	if err := kbPutKV(tx, kbRulesKey, cfg.Rules); err != nil {
-		return err
-	}
-	if e.rules.Version != cfg.Rules.Version {
-		if _, err := tx.Exec("DELETE FROM kb_jobs WHERE status=?", kbJobSkipped); err != nil {
-			return err
-		}
-	}
-	if cfg.Settings.ProviderID != "" && (providerChanged ||
-		e.settings.ProviderID != cfg.Settings.ProviderID || e.settings.Model != cfg.Settings.Model) {
-		if _, err := tx.Exec(`UPDATE kb_jobs SET next_run_at=0
-			WHERE status='pending' AND attempt=0 AND last_error=''`); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	if e.cancelModel != nil {
-		e.cancelModel()
-	}
-	e.settings, e.rules = cfg.Settings, cfg.Rules
-	o.model.mu.Lock()
-	o.model.provider = provider
-	o.model.key = cfg.Key
-	o.model.mu.Unlock()
-	return nil
-}
-
 func (o *kbOwnerRuntime) renewLeaseLocked() {
 	if o.timer != nil {
 		o.timer.Stop()
@@ -396,6 +287,8 @@ func (o *kbOwnerRuntime) renewLeaseLocked() {
 
 func (o *kbOwnerRuntime) invalidateLeaseLocked() {
 	o.expires = time.Time{}
+	o.applied = nil
+	o.view = kbOwnerView{}
 	o.expiry.Store(nil)
 	if o.sources != nil {
 		o.sources.grant.Store(nil)
@@ -452,17 +345,6 @@ func (o *kbOwnerRuntime) closeLocked() error {
 	db := o.engine.db
 	o.engine, o.resource, o.model = nil, nil, nil
 	return db.Close()
-}
-
-func (o *kbOwnerRuntime) viewLocked() (kbOwnerView, error) {
-	status, lastErr, rev, _ := o.engine.snapshot()
-	settings := o.engine.currentSettings()
-	generation, err := o.engine.generationStatus(settings, status)
-	inst, outcomes := o.model.snapshotOutcomes()
-	return kbOwnerView{
-		Status: status, Error: lastErr, Rev: rev, Generation: generation,
-		ModelOutcomeInstance: inst, ModelOutcomes: outcomes,
-	}, err
 }
 
 func (o *kbOwnerRuntime) serve(w http.ResponseWriter, r *http.Request, epoch uint64, caller kbResourceCaller) {
@@ -522,6 +404,9 @@ func (o *kbOwnerRuntime) ingest(epoch uint64, events []kbIngressDelivery) (int64
 }
 
 func kbRuntimeError(w http.ResponseWriter, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	code := http.StatusServiceUnavailable
 	if !errors.Is(err, errKBOwnerMoving) && !errors.Is(err, errKBOwnerOffline) && !errors.Is(err, errKBOwnerGeneration) {
 		log.Printf("knowledge-base runtime: %v", err)

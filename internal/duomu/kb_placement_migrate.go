@@ -57,7 +57,7 @@ func (p *kbPlacement) finishActivation(ctx context.Context) error {
 	defer cancel()
 	record := p.record
 	p.publish("moving", kbOwnerView{})
-	owner, err := p.activate(ctx, record.Machine, p.configuration(record.Epoch), true)
+	owner, err := p.activate(ctx, record.Machine, kbOwnerActivation{Config: p.configuration(record.Epoch), Promote: true})
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func (p *kbPlacement) resumeSource(ctx context.Context) error {
 		p.publishUnavailable(record.Machine, err, kbOwnerView{Error: record.Error})
 		return err
 	}
-	owner, err := p.activate(ctx, record.Machine, p.configuration(record.Epoch), false)
+	owner, err := p.activate(ctx, record.Machine, kbOwnerActivation{Config: p.configuration(record.Epoch)})
 	if err != nil {
 		return err
 	}
