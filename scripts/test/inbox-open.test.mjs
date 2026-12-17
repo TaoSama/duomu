@@ -84,7 +84,7 @@ function fixture(ids = ["one", "two"]) {
     section("  const inboxBottomDistance =", "  function bindConvMsgs("),
     section("  function engageInboxPreview(", "  const showGitHubInbox"),
     "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll, inboxPreview); }",
-    section("  function openInboxConv(", "  function syncInboxConv("),
+    section("  let inboxOpenSeq", "  function syncInboxConv("),
     section("  function closeWorkbenchInbox(", "  // Warm the other tabs"),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),

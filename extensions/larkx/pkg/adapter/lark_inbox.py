@@ -285,7 +285,7 @@ class Inbox:
             raise ValueError("飞书话题与所选消息不一致")
         return root, topic, reply
 
-    def comments(self, chat, tid, mid):
+    def comments(self, chat, tid, mid, comment_id=""):
         root, topic, reply = self.topic(chat, tid, mid)
         history = self.adapter.history
         rows = history.thread_rows(chat, reply, self.adapter.me)
@@ -305,6 +305,15 @@ class Inbox:
                     if rid != root:
                         rows[rid] = {**raw, "_root": root, "_thread": tid,
                                      "_inbox_position": history.inbox_position("r:" + tid, position, raw)}
+        if comment_id and comment_id != root and comment_id not in rows:
+            try:
+                raw = self.message(chat, comment_id)
+            except ValueError as err:
+                log.debug("topic target %s: %s", comment_id, err)
+                raw = {}
+            raw_tid, raw_root = raw_id(raw.get("threadId")), raw_id(raw.get("rootId"))
+            if raw_tid == tid or (not raw_tid and raw_root == root and int(raw.get("position") or 0) < 0):
+                rows[comment_id] = {**raw, "_root": root, "_thread": tid}
         if root not in rows:
             raw = self.message(chat, root)
             setting = (reply.get("settings") or {}).get(tid) or {}
@@ -328,7 +337,9 @@ class Inbox:
                 tid = raw_id(raw.get("threadId"))
                 if not tid:
                     raise ValueError("这条消息还没有可打开的话题")
-            return {"messages": self._cached(("comments", chat, tid, mid), lambda: self.comments(chat, tid, mid))}
+            comment_id = params.get("comment_id") or ""
+            return {"messages": self._cached(("comments", chat, tid, mid, comment_id),
+                                             lambda: self.comments(chat, tid, mid, comment_id))}
         if action == "reaction":
             self.message(chat, mid)
             try:
@@ -466,11 +477,11 @@ class Inbox:
         root = raw_id(raw.get("rootId"))
         M = adapter.U.L.entities.Message
         thread_type = raw.get("threadMessageType")
-        topic_root = message_view.topic_root(M, mid, root, thread_type, topic_mode=topic_mode)
+        topic_root = message_view.topic_root(M, mid, root, thread_type, topic_mode=topic_mode, position=raw.get("position"))
         if mode == "create_topic":
             if topic_mode or raw.get("chatType") == M.P2P:
                 raise ValueError("请在普通群消息上创建话题")
-            if thread_type in (M.THREAD_ROOT_MESSAGE, M.THREAD_REPLY_MESSAGE):
+            if topic_root:
                 raise ValueError("该消息已属于话题，请进入话题发表评论")
         # PutMessage accepts message ids rather than the separately assigned thread id.
         req.rootId = (root if mode == "quote" else topic_root) or mid

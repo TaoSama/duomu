@@ -69,6 +69,7 @@ type InboxLarkActionRequest struct {
 	ChatID    string `json:"chat_id"`
 	Action    string `json:"action"`
 	MessageID string `json:"message_id,omitempty"`
+	CommentID string `json:"comment_id,omitempty"`
 	ThreadID  string `json:"thread_id,omitempty"`
 	Key       string `json:"key,omitempty"`
 	Active    *bool  `json:"active,omitempty"`

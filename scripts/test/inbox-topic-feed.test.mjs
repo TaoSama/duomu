@@ -169,33 +169,14 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   try {
     const viewport = { width: 390, height: 844 };
-    const context = await browser.newContext({ viewport, isMobile: true, hasTouch: true, reducedMotion: "reduce", serviceWorkers: "block" });
+    const context = await browser.newContext({ viewport, locale: "zh-CN", isMobile: true, hasTouch: true, reducedMotion: "reduce", serviceWorkers: "block" });
     try {
-      await context.route("**/*", async (route) => {
-        const url = new URL(route.request().url());
-        if (url.origin !== origin) return route.abort();
-        if (url.pathname === "/api/inbox/media") return route.fulfill({
-          contentType: "image/svg+xml",
-          body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120"><rect width="320" height="120" fill="#edf3fc"/><text x="20" y="66" font-size="18" fill="#164a98">示例图片</text></svg>',
-        });
-        const path = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
-        const contentType = contentTypes[path.split(".").pop()];
-        if (!/^[-\w./]+$/.test(path) || path.includes("..") || !contentType) return route.fulfill({ status: 404 });
-        try {
-          const body = await readFile(new URL("../../docs/demo/" + path, import.meta.url));
-          return route.fulfill({
-            contentType,
-            body: path === "demo.js" ? body.toString() + "\n(" + mockTopicGroup.toString() + ")();" : body,
-          });
-        } catch (error) {
-          if (error.code !== "ENOENT") throw error;
-          return route.fulfill({ status: 404 });
-        }
-      });
+      await routeDemo(context, mockTopicGroup);
       const page = await context.newPage();
       const cdp = await context.newCDPSession(page);
       const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
       await page.goto(origin + "/#/auto");
+      await page.addStyleTag({ content: ".demo-badge { display: none; }" });
       const closeConversation = () => page.getByRole("button", { name: "返回会话列表", exact: true }).tap();
       const holdList = async () => {
         await page.evaluate(() => { window.releaseInboxList = null; window.holdNextInboxList = true; });
@@ -638,3 +619,116 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
     await browser.close();
   }
 });
+
+async function routeDemo(context, mock) {
+  await context.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api/inbox/media") return route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120"><rect width="320" height="120" fill="#edf3fc"/><text x="20" y="66" font-size="18" fill="#164a98">示例图片</text></svg>',
+    });
+    const path = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+    const contentType = contentTypes[path.split(".").pop()];
+    if (!/^[-\w./]+$/.test(path) || path.includes("..") || !contentType) return route.fulfill({ status: 404 });
+    try {
+      const body = await readFile(new URL("../../docs/demo/" + path, import.meta.url));
+      return route.fulfill({
+        contentType,
+        body: path === "demo.js" ? body.toString() + "\n(" + mock.toString() + ")();" : body,
+      });
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return route.fulfill({ status: 404 });
+    }
+  });
+}
+
+function mockLatestTopic() {
+  const demoFetch = window.fetch;
+  const root = { id: "101", root_id: "101", thread_id: "201", text: "发布计划与风险确认", reply_count: 29,
+    at: "2026-12-16T06:00:00Z", sender: "12", sender_name: "示例成员" };
+  const rows = Array.from({ length: 29 }, (_, i) => ({ id: String(300 + i), thread_id: "201", root_id: "101",
+    sender: String(10 + i % 2), sender_name: "示例成员 " + (i % 2 + 1),
+    at: new Date(Date.UTC(2026, 11, 17, 6, i)).toISOString(),
+    text: "评论 " + (i + 1) + "。已更新回归清单，新版本可以开始核对。".repeat(3),
+  }));
+  const target = rows[19];
+  target.text = "最新提醒：回归完成，请核对发布窗口。";
+  const base = { ext: "larkx", kind: "group", label: "飞书", last_at: target.at, send_as: "self" };
+  const ordinary = { ...base, id: "larkx:plain", chat: "plain", name: "示例普通群", preview: "普通群消息" };
+  const comment = { ...base, id: "larkx:comment", chat: "comment", name: "示例评论群", preview: target.text, unread: 1,
+    latest_topic: { thread_id: root.thread_id, root_id: root.id, message_id: target.id } };
+  const topic = { ...comment, id: "larkx:topic", chat: "topic", name: "示例话题群", topic_group: true };
+  const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+  window.fetch = async (input, init) => {
+    const url = new URL(input, location.href);
+    if (url.pathname === "/api/inbox") return json({ convs: [comment, topic, ordinary] });
+    if (url.pathname === "/api/inbox/conv") {
+      const id = url.searchParams.get("id") || JSON.parse(init.body).id;
+      const conv = [comment, topic, ordinary].find((row) => row.id === id);
+      const plain = { id: "500", at: root.at, sender_name: "示例成员", text: "普通群消息" };
+      // In the topic group the root is older than the first page.
+      const msgs = conv === ordinary ? [plain] : conv === comment ? [root, plain, target] : [plain, target];
+      return json({ conv, msgs, lark: { topic_mode: !!conv.topic_group } });
+    }
+    if (url.pathname === "/api/inbox/lark-action") {
+      const query = JSON.parse(init.body);
+      if (query.thread_id !== root.thread_id || query.message_id !== root.id ||
+          (query.comment_id && query.comment_id !== target.id)) return json({ msgs: [] });
+      return json({ msgs: [root, ...rows] });
+    }
+    return demoFetch(input, init);
+  };
+}
+
+for (const mobile of [false, true]) {
+  test(`latest Feishu comment opens and scrolls to the specified row on ${mobile ? "mobile" : "desktop"}`, { skip: !endpoint }, async () => {
+    const require = createRequire(import.meta.url);
+    const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+    const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+    const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 };
+    const context = await browser.newContext({ viewport, locale: "zh-CN", isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 2, serviceWorkers: "block" });
+    try {
+      await routeDemo(context, mockLatestTopic);
+      const page = await context.newPage();
+      const pageErrors = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.goto(origin + "/#/auto");
+      await page.addStyleTag({ content: ".demo-badge { display: none; }" });
+      for (const group of ["comment", "topic"]) {
+        const row = page.locator(`[data-conv="larkx:${group}"]`);
+        await (mobile ? row.tap() : row.click());
+        const list = page.locator("#inbox-detail .lark-topic-list");
+        const target = list.locator('[data-msg-id="319"].flash');
+        await target.waitFor();
+        await page.waitForFunction(() => {
+          const list = document.querySelector("#inbox-detail .lark-topic-list");
+          const row = list?.querySelector('[data-msg-id="319"]');
+          if (!row) return false;
+          const box = list.getBoundingClientRect(), comment = row.getBoundingClientRect();
+          return list.scrollTop > 0 && comment.top >= box.top && comment.bottom <= box.bottom;
+        });
+        assert.equal(await page.evaluate(() => devicePixelRatio), 2);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width);
+        if (screenshots) await page.screenshot({ path: join(screenshots, `latest-comment-${group}-${mobile ? "mobile" : "desktop"}@2x.png`) });
+        await page.locator("[data-lark-back]").click();
+        await page.locator("#inbox-detail .conv-msgs").waitFor();
+        await page.locator("#inbox-detail .conv-msgs").getByText("普通群消息").waitFor();
+        assert.equal(await page.locator('#inbox-detail [data-msg-id="319"]').count(), 0);
+        if (group === "comment") {
+          assert.match(await page.locator("#inbox-detail .lark-topic-link").innerText(), /29/);
+          assert.match(await page.locator("#inbox-detail .lark-topic-link").getAttribute("title"), /回归完成/);
+        }
+        if (mobile) await page.getByRole("button", { name: "返回会话列表", exact: true }).tap();
+      }
+      await page.locator('[data-conv="larkx:plain"]').click();
+      await page.locator("#inbox-detail .conv-msgs").getByText("普通群消息").waitFor();
+      assert.equal(await page.locator("#inbox-detail .lark-topic-conv").count(), 0);
+      assert.deepEqual(pageErrors, []);
+    } finally {
+      await context.close();
+      await browser.close();
+    }
+  });
+}

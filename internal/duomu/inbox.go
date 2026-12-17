@@ -54,6 +54,7 @@ type incomingMsg struct {
 	OtherMention, HumanSender *bool
 	Topic                     string // a group topic that is a conversation of its own ("" none)
 	RootID                    string // Lark topic root; empty outside a topic
+	LarkMessage               extproto.LarkMessage
 	Text, Quote               string
 	Context                   []extproto.ContextMessage
 	Preview                   string
@@ -180,7 +181,7 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 		at = time.Now()
 	}
 	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, TopicGroup: m.TopicGroup, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
-		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, Text: m.Text, Quote: m.Quote, Context: m.Context, At: at, Live: true, Updated: m.Updated,
+		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, LarkMessage: m.LarkMessage, Text: m.Text, Quote: m.Quote, Context: m.Context, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
 	if r.man.ID == larkBotID && h.acceptLarkBotPersonalChallenge(in) {
@@ -377,6 +378,9 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 	}
 	if !in.At.Before(c.LastAt) {
 		c.LastAt = in.At
+		if m.ID == larkxID {
+			c.LatestTopic = latestTopicTarget(in.ID, in.LarkMessage)
+		}
 		preview := in.Preview
 		if preview == "" {
 			preview = in.Text

@@ -26,7 +26,10 @@ duomuApp.register(function* (shared) {
 
   const openDocLink = window.duomuInboxDocs?.bind((...args) => (0, shared.api)(...args), markInboxReminderUsed, (...args) => (0, shared.toast)(...args));
 
+  let inboxOpenSeq = 0;
   function openInboxConv(id, pushStep = true, preview = false) {
+    const seq = ++inboxOpenSeq;
+    const active = () => seq === inboxOpenSeq && shared.inboxCur === id && (0, shared.inboxOpen)();
     shared.inboxList.cancelRead(id);
     shared.inboxPreviewSelection = preview;
     const prevConv = shared.inboxList.forOpen(shared.inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id));
@@ -71,8 +74,8 @@ duomuApp.register(function* (shared) {
     if (legacySeen) shared.inboxList.seen(id);
     (0, shared.drawAuto)(autoData.inbox);
     const openDoc = !preview && (!prevConv || prevConv.kind === "doc");
-    return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(() => {
-      if (shared.inboxCur !== id || !(0, shared.inboxOpen)()) return;
+    return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(async () => {
+      if (!active()) return;
       (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
       if (!shared.inboxPreviewSelection && !legacySeen && shared.inboxDetail && shared.inboxDetail.conv.kind !== "doc" && !shared.inboxDetail.history_unavailable &&
           (!shared.inboxDetail.history?.read || !shared.inboxDetail.conv.read_source)) shared.inboxList.seen(id);
@@ -84,6 +87,19 @@ duomuApp.register(function* (shared) {
       if ((0, shared.narrow)() && history.state?.inboxTopic && !activeInboxLink?.topic) shared.inboxLark.syncTopic(history.state.inboxTopic);
       (0, shared.drawAuto)(autoData.inbox, null, true);
       if (history.state?.inboxMenu) shared.inboxLark.syncMenu(history.state.inboxMenu);
+      const target = shared.inboxDetail?.conv.latest_topic;
+      if (!target || !pushStep || preview || activeInboxLink) return;
+      const context = shared.inboxTopicContext;
+      const keptContext = () => active() && shared.inboxTopicContext === context;
+      try {
+        const opened = await shared.inboxLark.openLinkedTopic(target.root_id, keptContext, target, false);
+        if (!opened || !active() || shared.inboxTopicContext !== target.thread_id) return;
+        const list = (0, shared.$)("#inbox-detail .conv-msgs");
+        const comment = list?.querySelector(`[data-msg-id="${CSS.escape(target.message_id)}"]`);
+        if (comment) (0, shared.highlightInboxMessage)(list, comment);
+      } catch (err) {
+        if (keptContext()) (0, shared.toast)(err.message, "attn");
+      }
     });
   }
   function refreshInboxAfterBlur(e) {
@@ -101,6 +117,7 @@ duomuApp.register(function* (shared) {
       history.back();
       return;
     }
+    inboxOpenSeq++;
     inboxDraftSeq++;
     shared.inboxPreviewSelection = false;
     shared.inboxJumpBack = null;

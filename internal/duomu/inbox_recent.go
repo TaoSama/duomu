@@ -137,10 +137,19 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	merged := mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
 	// The chat app may have a message newer than the list shows (one that
 	// came while nothing passed it on): the list follows it.
-	if at, preview := latestLine(merged); at.After(c.LastAt) {
-		s.ext.store.noteLatest(c.ID, at, preview)
-		if cur, ok := s.ext.store.conv(c.ID); ok {
-			c.LastAt, c.Preview = cur.LastAt, cur.Preview
+	if at, preview := latestLine(merged); !at.IsZero() && !at.Before(c.LastAt) {
+		var topic *inboxTopicTarget
+		if c.Ext == larkxID {
+			last := merged[len(merged)-1]
+			topic = latestTopicTarget(cmp.Or(last.SourceID, last.ID), last.LarkMessage)
+		}
+		// At the same timestamp, only repair topic metadata for the preview
+		// already on the list. Native message timestamps have second precision.
+		if at.After(c.LastAt) || c.LatestTopic == nil && topic != nil && preview == c.Preview {
+			s.ext.store.noteLatestTopic(c.ID, at, preview, topic)
+			if cur, ok := s.ext.store.conv(c.ID); ok {
+				c.LastAt, c.Preview, c.LatestTopic = cur.LastAt, cur.Preview, cur.LatestTopic
+			}
 		}
 	}
 	if c.Ext == larkxID && recent.Lark != nil && run.man.has(capLarkInbox) {
@@ -241,6 +250,9 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 			}
 			stored[i].AtMe = m.AtMe
 			stored[i].Avatar = m.SenderAvatar
+			if m.ThreadID == "" && m.RootID == "" {
+				m.ThreadID, m.RootID = stored[i].ThreadID, stored[i].RootID
+			}
 			stored[i].LarkMessage = m.LarkMessage
 			if c.Ext == larkxID && stored[i].ID != m.ID {
 				stored[i].SourceID = m.ID

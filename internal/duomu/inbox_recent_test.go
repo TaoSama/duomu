@@ -424,3 +424,55 @@ func TestInboxConvDistinguishesConnectingFromFailure(t *testing.T) {
 		t.Fatalf("before page while connecting = %d, want 502", code)
 	}
 }
+
+func TestLarkInboxLatestTopicFromPushAndHistory(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest(larkxID, "receive")
+	at := time.Now().Truncate(time.Second)
+	push := extproto.Message{ID: "106", ChatID: "31", ChatKind: "group", At: at.Format(time.RFC3339),
+		Text: "new comment", SenderName: "Example", LarkMessage: extproto.LarkMessage{ThreadID: "91", RootID: "90"}}
+	id := convID(larkxID, push.ChatID)
+	h.store.ensureConv(InboxConv{ID: id, Ext: larkxID, Chat: push.ChatID, Kind: "group", On: true})
+	if err := h.received(t.Context(), &extRun{h: h, man: m}, push); err != nil {
+		t.Fatal(err)
+	}
+	want := inboxTopicTarget{ThreadID: "91", RootID: "90", MessageID: "106"}
+	saved := newExtStore(sp.db)
+	c, _ := saved.conv(id)
+	if c.LatestTopic == nil || *c.LatestTopic != want || c.Preview != "Example: new comment" {
+		t.Fatalf("latest list entry = %+v", c)
+	}
+	rows := saved.msgs(id, time.Time{})
+	if len(rows) != 1 || rows[0].RootID != "90" || rows[0].ThreadID != "91" {
+		t.Fatalf("stored pushed comment = %+v", rows)
+	}
+	history := push
+	history.LarkMessage = extproto.LarkMessage{}
+	rows = mergeInboxRecent(c, rows, []extproto.Message{history}, nil, "")
+	if len(rows) != 1 || rows[0].RootID != "90" || rows[0].ThreadID != "91" {
+		t.Fatalf("history merge lost the existing relation: %+v", rows)
+	}
+	plain := push
+	plain.ID, plain.At, plain.Text, plain.LarkMessage = "107", at.Add(time.Second).Format(time.RFC3339), "ordinary message", extproto.LarkMessage{}
+	if err := h.received(t.Context(), &extRun{h: h, man: m}, plain); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = h.store.conv(id)
+	if c.LatestTopic != nil || c.Preview != "Example: ordinary message" {
+		t.Fatalf("ordinary message left a stale topic: %+v", c)
+	}
+	// A late or equal-time history response must not retarget a different preview.
+	h.store.noteLatestTopic(id, at, "Example: new comment", &want)
+	h.store.noteLatestTopic(id, c.LastAt, "Example: new comment", &want)
+	c, _ = h.store.conv(id)
+	if c.LatestTopic != nil {
+		t.Fatalf("history retargeted an unrelated preview: %+v", c.LatestTopic)
+	}
+	// An older hub stored only the conversation's time and preview.
+	h.store.noteLatest(id, at.Add(2*time.Second), "Example: new comment")
+	h.store.noteLatestTopic(id, at.Add(2*time.Second), "Example: new comment", &want)
+	c, _ = h.store.conv(id)
+	if c.LatestTopic == nil || *c.LatestTopic != want {
+		t.Fatalf("history did not fill the missing target: %+v", c.LatestTopic)
+	}
+}

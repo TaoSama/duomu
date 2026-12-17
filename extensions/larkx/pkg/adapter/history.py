@@ -125,22 +125,27 @@ class History:
         self.active = {}
         self.receipt_reads = set()
         self.receipts = Receipts(adapter)
-        # Replies inside a topic (position < 0) live in the topic, not in the chat's
-        # own positions: the ones pushed since this run, by chat, newest last.
+        # Recent pushed comments can be newer than the last replies returned by a
+        # thread pull, or absent from a normal group's positional history.
         self.topic_replies = {}
 
     def saw_topic_reply(self, chat, raw, entry):
         with self.lock:
-            self.topic_replies.setdefault(chat, collections.deque(maxlen=RECENT_COUNT)).append((raw, entry))
+            replies = self.topic_replies.setdefault(chat, collections.OrderedDict())
+            replies[entry["id"]] = (raw, entry)
+            replies.move_to_end(entry["id"])
+            if len(replies) > RECENT_COUNT:
+                replies.popitem(last=False)
+            self.cache.pop(chat, None)
+            self.active.pop(chat, None)
 
     def invalidate(self, chat, *, recalled_id=""):
         with self.lock:
-            if recalled_id and (replies := self.topic_replies.get(chat)):
-                # Replies from the push stream may be absent from the chat's positions.
-                for index, (_, entry) in enumerate(replies):
-                    if entry["id"] == recalled_id:
-                        replies[index] = (None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
-                                                     view=recalled_view(self.adapter, recalled_id)))
+            if recalled_id and (reply := self.topic_replies.get(chat, {}).get(recalled_id)):
+                _, entry = reply
+                self.topic_replies[chat][recalled_id] = (
+                    None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
+                               view=recalled_view(self.adapter, recalled_id)))
             self.cache.pop(chat, None)
             self.active.pop(chat, None)
             if recalled_id:
@@ -312,10 +317,15 @@ class History:
                 raw["_inbox_position"] = inbox_position("t", topic.get("position"), topic)
                 raw["_comment_boundary"] = read_boundary(topic, "r:" + tid, account)
                 raw["_unread_comments"] = unread_comments(topic, raw)
+        roots_by_thread = {tid: mid for mid, tid in by_root.items()}
         for mid, raw in rows.items():
-            root = raw.get("_root")
+            if mid in by_root:
+                continue
+            tid = raw.get("_thread")
+            root = roots_by_thread.get(tid) or raw.get("_root")
             if root and root != mid:
-                raw["_thread"] = by_root.get(root) or raw.get("_thread") or root
+                raw["_root"] = root
+                raw["_thread"] = by_root.get(root) or tid or root
         return rows
 
     def _pull_raw(self, chat, info, topic_mode, before):
@@ -363,41 +373,45 @@ class History:
         raws, history = self._pull_raw(chat, info, topic_mode, before)
         if boundary := history.get("read"):
             boundary.update(sample)
-        window = self._render(chat, raws, topic_counts=not topic_mode)
+        window = self._render(chat, raws, topic_counts=not topic_mode, topic_mode=topic_mode)
         group = info.get("type") == adapter.U.L.entities.Chat.GROUP
         if receipts := self.receipts.fetch(chat, info, window, bool(before), group=group):
             history["group_reads" if group else "peer_reads"] = receipts
-        if topic_mode or before:
+        if before:
             return window, topic_mode, history
         with self.lock:
-            replies = list(self.topic_replies.get(chat, ()))
+            replies = list(self.topic_replies.get(chat, {}).values())
         ids = {m["id"] for _, m in window}
         window += [(msg, m) for msg, m in replies if m["id"] not in ids]
         window.sort(key=lambda item: item[1]["at"])
         # Keep the full positional window so pushed replies cannot open a gap.
-        return window, False, history
+        return window, topic_mode, history
 
     def _normal_topic_counts(self, chat, window):
         roots = {m["thread_id"]: m for _, m in window
                  if m.get("thread_id") and m.get("root_id") == m["id"]}
         if not roots:
-            return
+            return []
         try:
             result = require_client(self.adapter).api("thread.PullThreadsByIDsRequest", {
                 "threadIds": list(roots), "lastMessageCount": TOPIC_PREVIEW_REPLIES,
             }) or {}
         except Exception as e:
             log.warning("ordinary chat topic metadata: %s", e)
-            return
+            return []
+        verified = {}
         for tid, thread in (result.get("threads") or {}).items():
             root = roots.get(str(tid))
             if root and str(thread.get("channelId")) == chat and str(thread.get("rootMessageId")) == root["id"]:
                 root["reply_count"] = int(thread.get("replyCount") or 0)
+                verified[root["id"]] = str(tid)
+        return [raw for mid, raw in self.thread_rows(chat, result).items()
+                if (root := raw.get("_root")) and root != mid and verified.get(root) == raw.get("_thread")]
 
     def render_rows(self, chat, raws):
         return self._shown(self._render(chat, sorted(raws, key=_raw_time_key)))
 
-    def _render(self, chat, raws, topic_counts=False):
+    def _render(self, chat, raws, topic_counts=False, topic_mode=False):
         adapter = self.adapter
         messages = []
         authors = []
@@ -443,7 +457,8 @@ class History:
                 authors.append(entry)
             M = adapter.U.L.entities.Message
             thread_type = msg["thread_message_type"]
-            root = raw_id(raw.get("_root")) or message_view.topic_root(M, entry["id"], raw_id(msg["root_id"]), thread_type)
+            root = raw_id(raw.get("_root")) or message_view.topic_root(
+                M, entry["id"], raw_id(msg["root_id"]), thread_type, topic_mode=topic_mode, position=msg["position"])
             if root:
                 entry["root_id"] = root
                 entry["thread_id"] = raw_id(raw.get("_thread")) or raw_id(msg["thread_id"]) or root
@@ -468,7 +483,10 @@ class History:
         if calendars is not None:
             calendars.result()
         if topics is not None:
-            topics.result()
+            ids = {entry["id"] for _, entry in messages}
+            replies = [row for row in topics.result() if str(row.get("id")) not in ids]
+            messages.extend(self._render(chat, replies) if replies else [])
+            messages.sort(key=lambda item: item[1]["at"])
         for mid, view, text in seen:
             remember(adapter, mid, view, text)
         return messages

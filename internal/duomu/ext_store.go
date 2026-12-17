@@ -25,21 +25,22 @@ const (
 
 // InboxConv is one chat of an extension.
 type InboxConv struct {
-	ID         string                  `json:"id"` // <ext>:<chat>
-	Ext        string                  `json:"ext"`
-	Chat       string                  `json:"chat"`
-	Name       string                  `json:"name"`
-	Kind       string                  `json:"kind"` // dm | group | self
-	LastAt     time.Time               `json:"last_at"`
-	Preview    string                  `json:"preview,omitempty"`
-	Unread     int                     `json:"unread,omitempty"`
-	Doc        *extproto.LarkDocSource `json:"doc_source,omitempty"`
-	DocReadAt  time.Time               `json:"doc_read_at,omitzero"`
-	DocAIEpoch uint64                  `json:"doc_ai_epoch,omitempty"`
-	DocAIAll   bool                    `json:"doc_ai_all,omitempty"`
-	DocAI      *larkDocWatch           `json:"doc_ai,omitempty"`
-	DocAlias   string                  `json:"doc_alias,omitempty"`
-	Pinned     bool                    `json:"pinned,omitempty"`
+	ID          string                  `json:"id"` // <ext>:<chat>
+	Ext         string                  `json:"ext"`
+	Chat        string                  `json:"chat"`
+	Name        string                  `json:"name"`
+	Kind        string                  `json:"kind"` // dm | group | self
+	LastAt      time.Time               `json:"last_at"`
+	Preview     string                  `json:"preview,omitempty"`
+	Unread      int                     `json:"unread,omitempty"`
+	Doc         *extproto.LarkDocSource `json:"doc_source,omitempty"`
+	DocReadAt   time.Time               `json:"doc_read_at,omitzero"`
+	DocAIEpoch  uint64                  `json:"doc_ai_epoch,omitempty"`
+	DocAIAll    bool                    `json:"doc_ai_all,omitempty"`
+	DocAI       *larkDocWatch           `json:"doc_ai,omitempty"`
+	DocAlias    string                  `json:"doc_alias,omitempty"`
+	Pinned      bool                    `json:"pinned,omitempty"`
+	LatestTopic *inboxTopicTarget       `json:"latest_topic,omitempty"`
 	// AtMe: an unread message @-mentions you, or everyone.
 	AtMe bool `json:"at_me,omitempty"`
 	// AppUnread: the chat app's own unread count (capability read), counted
@@ -80,6 +81,20 @@ type InboxConv struct {
 	Topics map[string]*ConvAsk `json:"topics,omitempty"`
 	// The messages handed over so far (the next request carries what came after).
 	Handed time.Time `json:"handed,omitempty"`
+}
+
+// inboxTopicTarget identifies the comment shown in the conversation's latest preview.
+type inboxTopicTarget struct {
+	ThreadID  string `json:"thread_id"`
+	RootID    string `json:"root_id"`
+	MessageID string `json:"message_id"`
+}
+
+func latestTopicTarget(id string, message extproto.LarkMessage) *inboxTopicTarget {
+	if id == "" || message.ThreadID == "" || message.RootID == "" || message.RootID == id {
+		return nil
+	}
+	return &inboxTopicTarget{ThreadID: message.ThreadID, RootID: message.RootID, MessageID: id}
 }
 
 func (c *InboxConv) thread() string { return extThreadPrefix + c.ID }
@@ -220,7 +235,7 @@ func newExtStore(db *sql.DB) *extStore {
 	// Saved before Collie's answers moved a chat's last message on: catch up with them.
 	for id, c := range st.convs {
 		if at, line := latestLine(st.msgs(id, c.LastAt)); at.After(c.LastAt) && line != "" {
-			c.LastAt, c.Preview = at, line
+			c.LastAt, c.Preview, c.LatestTopic = at, line, nil
 			st.putConvLocked(c)
 		}
 	}
@@ -360,6 +375,15 @@ func trimInboxMsgs(w inboxWriter, conv string) error {
 // noteLatest moves a conversation's last message on, when at is not older
 // than the one it shows.
 func (st *extStore) noteLatest(id string, at time.Time, preview string) {
+	st.setLatest(id, at, preview, nil, false)
+}
+
+// noteLatestTopic records the latest preview found by a history read.
+func (st *extStore) noteLatestTopic(id string, at time.Time, preview string, topic *inboxTopicTarget) {
+	st.setLatest(id, at, preview, topic, true)
+}
+
+func (st *extStore) setLatest(id string, at time.Time, preview string, topic *inboxTopicTarget, fromHistory bool) {
 	if preview == "" {
 		return
 	}
@@ -372,11 +396,19 @@ func (st *extStore) noteLatest(id string, at time.Time, preview string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	c := st.convs[id]
-	if c == nil || at.Before(c.LastAt) || c.LastAt.Equal(at) && c.Preview == preview {
+	if c == nil || at.Before(c.LastAt) {
 		return
 	}
+	if c.LastAt.Equal(at) {
+		if fromHistory && (topic == nil || c.LatestTopic != nil || c.Preview != preview) {
+			return
+		}
+		if topic == nil && c.LatestTopic == nil && c.Preview == preview {
+			return
+		}
+	}
 	before := *c
-	c.LastAt, c.Preview = at, preview
+	c.LastAt, c.Preview, c.LatestTopic = at, preview, topic
 	st.putConvLocked(c)
 	notify = larkPendingMaybeDiffers(&before, c)
 }

@@ -305,7 +305,8 @@
       const query = topic, id = convID;
       const request = { topic: query };
       topicRequest = request;
-      request.promise = hooks.action({ id, action: "topic", thread_id: query.root.thread_id, message_id: query.root.id })
+      request.promise = hooks.action({ id, action: "topic", thread_id: query.root.thread_id, message_id: query.root.id,
+        ...(query.commentID && { comment_id: query.commentID }) })
         .then((res) => { if (topicRequest === request && topic === query && isCurrent()) query.msgs = res.msgs || []; })
         .catch((err) => { if (notify && topicRequest === request && topic === query && isCurrent()) hooks.toast(err.message, "attn"); })
         .finally(() => { if (topicRequest === request) topicRequest = null; });
@@ -330,22 +331,23 @@
       if (fromHistory) syncMenu(hooks.menuSnapshot());
       if (comment) focusInput();
     }
-    async function openLinkedTopic(rootID, active) {
+    async function openLinkedTopic(rootID, active, target = null, fromHistory = true) {
       if (!isCurrent() || !getDetail().lark || !active()) return false;
       const matches = (m) => isRoot(m) && rawID(m) === rootID;
       const known = getDetail().msgs?.find(matches);
       const res = await hooks.action({
         id: convID, action: "topic", message_id: rootID,
-        ...(known && { thread_id: known.thread_id }),
+        ...(target ? { thread_id: target.thread_id, comment_id: target.message_id } : known && { thread_id: known.thread_id }),
       });
       if (!isCurrent() || !active()) return false;
       const msgs = res.msgs || [];
       const found = msgs.find(matches);
       if (!found) return false;
-      topic = { root: found, msgs };
+      const changed = topic?.root.thread_id !== found.thread_id;
+      topic = { root: found, msgs, commentID: target?.message_id };
       reply = null;
       publish = false;
-      hooks.topicChanged(found.thread_id, true, found.id, "title");
+      if (changed) hooks.topicChanged(found.thread_id, fromHistory, found.id, "title");
       hooks.replyMode();
       redraw();
       syncMenu(hooks.menuSnapshot());
@@ -413,6 +415,14 @@
       if (!threadID) { leaveTopic(); return; }
       const m = getDetail().msgs?.find((m) => isRoot(m) && m.thread_id === threadID);
       if (m) openTopic(m, false, true);
+      else {
+        const target = getDetail().conv.latest_topic;
+        const current = topic;
+        if (target?.thread_id === threadID) {
+          void openLinkedTopic(target.root_id, () => topic === current && history.state?.inboxTopic === threadID, target)
+            .catch((err) => hooks.toast(err.message, "attn"));
+        }
+      }
     }
     function click(b, event) {
       if (!isCurrent()) return false;
@@ -482,7 +492,7 @@
     init: (escape) => { esc = escape; R.init(escape); },
     bind,
     reactionRenderer: R.reactionRenderer, messageAttrs: R.messageAttrs, openButton: R.openButton,
-    isRoot: R.isRoot, topicFeed: R.topicFeed, topicDetail: R.topicDetail, messageIndex: R.messageIndex,
+    isRoot: R.isRoot, isComment: R.isComment, commentSummaries: R.commentSummaries, topicFeed: R.topicFeed, topicDetail: R.topicDetail, messageIndex: R.messageIndex,
     messageQuote: R.messageQuote, messageReceipt: R.messageReceipt, quoteHTML: R.quoteHTML,
     title: R.title, subscribeButton: R.subscribeButton,
   };

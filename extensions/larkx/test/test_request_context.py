@@ -33,7 +33,7 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.user_name = lambda uid, chat: {"u_me": "你", "u_a": "甲", "u_b": "乙"}.get(uid, "")
         self.adapter.chat_info = lambda chat: {"name": "产品讨论群", "isRemind": True}
         self.adapter.folded = lambda chat: False
-        self.adapter.native_inbox = types.SimpleNamespace(message=lambda chat, mid: {})
+        self.adapter.native_inbox = types.SimpleNamespace(message=lambda chat, mid: {}, invalidate=lambda chat: None)
 
     def msg(self, text, *, mid="93", root="77", parent="92", tid="79", request=True):
         body = ("/ai " if request else "") + text
