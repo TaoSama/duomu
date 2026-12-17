@@ -300,9 +300,11 @@ browserTest("a sheet shows filter buttons on its filter's header row and note co
 browserTest("anchored callouts and independently scrollable embeds fit the phone reader", async (t) => {
   const child = {
     ...SHEET,
+    title: "",
+    sheets: [{ id: "t", title: "t" }, { id: "named", title: "Schedule" }],
     content: Array.from({ length: 40 }, (_, i) => `[row=${i+1}] Name,Area,Note`).join("\n"),
     row_indices: Array.from({ length: 40 }, (_, i) => i + 1),
-    location: { ...SHEET.location, actual_range: "A1:C40", block_id: "sheet1" },
+    location: { ...SHEET.location, actual_range: "A1:C40", block_id: "sheet1", sheet_title: "t" },
     parent: { artifact: DOC.artifact, share: DOC.share, block_id: "sheet1", url: DOC.url },
     sheet_style: {
       layout: { column_widths: [{ cols: "A:C", width: 200 }], merged_cells: [{ range: "A1:B1" }] },
@@ -353,7 +355,88 @@ browserTest("anchored callouts and independently scrollable embeds fit the phone
   assert.equal(await page.locator(".lk-embed [data-lk-current-cell]").textContent(), "C2");
   await page.locator("[data-lk-embed-open]").click();
   await page.waitForSelector(".lk-inner > .lk-sheet");
+  assert.equal(await page.locator(".lk-tab.active .lk-tab-label").textContent(), "工作表");
+  assert.deepEqual(await page.locator(".lk-sheet-tab").allTextContents(), ["工作表", "Schedule"]);
+  assert.equal(await page.evaluate(() => duomuLarkView.createLarkView({ tx: (_, zh) => zh }).tabSubtitle({
+    kind: "sheet", response: { location: { sheet_title: "t", sheet_id: "t" } },
+  })), "飞书电子表格");
   await page.keyboard.press("Escape");
   await page.waitForSelector(".lk-embed .lk-grid");
+  assert.deepEqual(errors, []);
+});
+
+browserTest("a desktop HTML block expands beyond the viewport cap and reveals its final SVG node", async (t) => {
+  const { page, errors, release } = await setup(t, {
+    width: 1280, height: 960,
+    docResult: {
+      ...DOC,
+      content: '<html5-block id="tall" data-ref="timeline"></html5-block><p id="next">After the timeline</p>',
+      html_blocks: {
+        timeline: '<svg style="display:block" width="800" height="780" viewBox="0 0 800 780">' +
+          '<text x="20" y="760">Final milestone</text></svg>',
+      },
+    },
+  });
+  release();
+  await open(page, "s");
+  const frame = page.locator(".lk-html-frame");
+  await page.waitForFunction(() => Number(document.querySelector(".lk-html-frame")?.height) === 780);
+  const fit = await frame.evaluate((el) => ({
+    visible: el.clientHeight,
+    content: el.contentDocument.body.scrollHeight,
+  }));
+  assert.ok(fit.visible >= fit.content, `iframe clips ${fit.content - fit.visible}px of authored content`);
+  await page.locator('[data-lk-block="next"]').scrollIntoViewIfNeeded();
+  const milestone = await page.frameLocator(".lk-html-frame").getByText("Final milestone").boundingBox();
+  const scroller = await page.locator(".lk-scroll").boundingBox();
+  assert.ok(milestone.y >= scroller.y && milestone.y + milestone.height <= scroller.y + scroller.height);
+  assert.deepEqual(errors, []);
+});
+
+browserTest("a folded HTML block sizes after opening and keeps a paper background in dark mode", async (t) => {
+  const { page, errors, release } = await setup(t, {
+    docResult: {
+      ...DOC,
+      content: '<ul><li folded="true">Show chart<html5-block data-ref="chart"></html5-block></li></ul>',
+      html_blocks: {
+        chart: '<svg style="display:block" width="240" height="180"><text x="10" y="30">Chart</text></svg>' +
+          '<map name="map"><area href="https://example.com/" shape="rect" coords="0,0,10,10"></map>',
+      },
+    },
+  });
+  release();
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await open(page, "s");
+  await page.waitForFunction(() => document.querySelector(".lk-html-frame")?.contentDocument?.URL === "about:srcdoc");
+  await page.getByText("Show chart").click();
+  const frame = page.locator(".lk-html-frame");
+  await page.waitForFunction(() => document.querySelector(".lk-html-frame")?.clientHeight === 180);
+  const paper = await frame.evaluate((el) => {
+    const reference = document.createElement("span");
+    reference.style.backgroundColor = "var(--lark-board)";
+    el.after(reference);
+    return { frame: getComputedStyle(el).backgroundColor, token: getComputedStyle(reference).backgroundColor };
+  });
+  assert.equal(paper.frame, paper.token);
+  assert.equal(await page.frameLocator(".lk-html-frame").locator("area[href]").count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+
+browserTest("an exceptionally tall HTML block keeps its own bounded scroller", async (t) => {
+  const { page, errors, release } = await setup(t, {
+    docResult: {
+      ...DOC,
+      content: '<html5-block data-ref="oversize"></html5-block>',
+      html_blocks: { oversize: '<div style="height:5000px">Tall block</div>' },
+    },
+  });
+  release();
+  await open(page, "s");
+  await page.waitForSelector(".lk-html-overflow");
+  const heights = await page.locator(".lk-html-frame").evaluate((frame) => ({
+    frame: frame.clientHeight, content: frame.contentDocument.documentElement.scrollHeight,
+  }));
+  assert.deepEqual(heights, { frame: 4000, content: 5000 });
   assert.deepEqual(errors, []);
 });

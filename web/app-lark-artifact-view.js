@@ -11,9 +11,23 @@
       return C.kindLabel(tab.format === "csv" ? "sheet" : tab.kind, tx) || tx("larkReader.kindDoc", "飞书文档");
     }
 
+    function readableSheetTitle(title, id) {
+      return title && title !== id ? title : "";
+    }
+
     function tabTitle(tab) {
-      return tab.title || tab.response?.title || tab.response?.location?.sheet_title ||
-        tx("larkReader.untitled", "飞书内容");
+      const res = tab.response;
+      const loc = res?.location;
+      if (tab.kind === "sheet" || tab.format === "csv") {
+        return [tab.title, res?.title].find((title) => title && title !== loc?.sheet_id) ||
+          readableSheetTitle(loc?.sheet_title, loc?.sheet_id) || tx("larkReader.sheet", "工作表");
+      }
+      return tab.title || res?.title || tx("larkReader.untitled", "飞书内容");
+    }
+
+    function tabSubtitle(tab) {
+      const sheet = readableSheetTitle(tab.response?.location?.sheet_title, tab.response?.location?.sheet_id);
+      return kindLabel(tab) + (sheet ? ` · ${sheet}` : "");
     }
 
     function tabsHTML(state) {
@@ -37,7 +51,10 @@
       merge: () => null, covered: () => false, cell: () => null, filtered: () => false };
 
     function sheetTabsHTML(res) {
-      const sheets = Array.isArray(res.sheets) ? res.sheets : [];
+      const sheets = (Array.isArray(res.sheets) ? res.sheets : []).map((sheet) => ({
+        ...sheet,
+        title: readableSheetTitle(sheet.title, sheet.id) || tx("larkReader.sheet", "工作表"),
+      }));
       const current = res.location?.sheet_id || "";
       return globalThis.duomuSheetGrid.sheetTabsHTML(sheets, current, { esc: C.esc });
     }
@@ -83,8 +100,7 @@
       }).join("");
       const loc = res.location || {};
       const rangeText = loc.actual_range || loc.requested_range || "";
-      const sheetTitle = loc.sheet_title && loc.sheet_title !== loc.sheet_id
-        ? loc.sheet_title : tx("larkReader.sheet", "工作表");
+      const sheetTitle = readableSheetTitle(loc?.sheet_title, loc?.sheet_id) || tx("larkReader.sheet", "工作表");
       const expand = embedBlock
         ? `<button type="button" class="btn small lk-embed-open" data-lk-embed-open="${C.esc(embedBlock)}">${C.esc(tx("larkReader.embedOpen", "展开表格"))}</button>`
         : "";
@@ -277,7 +293,7 @@
         <div class="lk-error-actions">${actions}</div></div>`;
     }
 
-    return { kindLabel, tabTitle, tabsHTML, sheetHTML, docHTML, sourceBox, errorHTML };
+    return { kindLabel, tabTitle, tabSubtitle, tabsHTML, sheetHTML, docHTML, sourceBox, errorHTML };
   }
 
   globalThis.duomuLarkView = { createLarkView };

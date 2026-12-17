@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -190,5 +191,11 @@ func resolveLarkHTMLSidecars(raw []byte, dir string) ([]byte, error) {
 		resources[ref] = larkHTMLBlockResource{Data: string(body)}
 	}
 	// Only these document fields and resources are consumed by the reader.
-	return json.Marshal(envelope)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(envelope); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

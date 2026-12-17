@@ -164,7 +164,7 @@ func TestLarkHTMLSidecarsResolveOnlyExportedFiles(t *testing.T) {
 		}},
 	}})
 	resolved, err := resolveLarkHTMLSidecars([]byte(raw), dir)
-	if err != nil || strings.Contains(string(resolved), "private") {
+	if err != nil || strings.Contains(string(resolved), "private") || !strings.Contains(string(resolved), html) {
 		t.Fatalf("sidecar resolution: %s, %v", resolved, err)
 	}
 	var envelope struct {

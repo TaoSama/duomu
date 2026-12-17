@@ -10,6 +10,7 @@
   if (!C) return;
   const { esc, parseXMLTree, safeHref } = C;
 
+  const MAX_HTML_FRAME_HEIGHT = 4000;
   const BLOCK_ID = /^[A-Za-z0-9_-]{1,160}$/;
   const MEDIA_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
   const CHAT_ID = /^oc_[A-Za-z0-9]{1,64}$/;
@@ -313,24 +314,33 @@
       markup.innerHTML = source.content.textContent;
       // Keep authored HTML and SVG styling inside a read-only document.
       markup.content.querySelectorAll("script, iframe, frame, object, embed, base, link, meta, title, form").forEach((el) => el.remove());
-      markup.content.querySelectorAll("a").forEach((el) => {
+      markup.content.querySelectorAll("a, area").forEach((el) => {
         el.removeAttribute("href");
         el.removeAttribute("xlink:href");
       });
       frame.addEventListener("load", () => {
         const doc = frame.contentDocument;
         if (!doc?.body || doc.URL !== "about:srcdoc") return;
-        const size = () => {
+        const observer = new ResizeObserver(() => {
+          if (!frame.isConnected) {
+            observer.disconnect();
+            return;
+          }
+          // A closed disclosure has no layout. Measure once its frame is visible.
+          if (!frame.clientWidth) return;
           const height = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height));
-          if (height > 0 && Number(frame.height) !== height) frame.height = height;
-        };
-        if (!doc.body.scrollHeight && !doc.body.getBoundingClientRect().height) {
-          frame.parentElement.replaceWith(source.nextElementSibling.content.cloneNode(true));
-          return;
-        }
-        const observer = new frame.contentWindow.ResizeObserver(size);
+          if (!height) {
+            observer.disconnect();
+            frame.parentElement.replaceWith(source.nextElementSibling.content.cloneNode(true));
+            return;
+          }
+          // Viewport-relative author styles can grow as the iframe grows.
+          const fittedHeight = Math.min(height, MAX_HTML_FRAME_HEIGHT);
+          frame.classList.toggle("lk-html-overflow", height > fittedHeight);
+          if (Number(frame.height) !== fittedHeight) frame.height = fittedHeight;
+        });
+        observer.observe(frame);
         observer.observe(doc.body);
-        size();
       });
       frame.srcdoc = '<!doctype html><meta charset="utf-8">' +
         `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">` +

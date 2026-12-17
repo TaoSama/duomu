@@ -179,8 +179,7 @@
       if (cur) cur.textContent = current.cell;
     }
     revealBlock(current, body);
-    onRender?.({ title: view.tabTitle(current), tab: current, body, subtitle: view.kindLabel(current) +
-      (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : "") });
+    onRender?.({ title: view.tabTitle(current), tab: current, body, subtitle: view.tabSubtitle(current) });
   }
 
   function revealBlock(tab, body) {

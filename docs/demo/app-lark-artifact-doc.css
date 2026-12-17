@@ -36,7 +36,8 @@
 .lk-doc p, .lk-doc .lk-li, .lk-doc .lk-todo { margin: 0 0 8px; }
 .lk-doc p.lk-embed-spacer { margin: 0; line-height: 0; }
 .lk-html-block { margin: 0 0 8px; }
-.lk-html-frame { display: block; width: 100%; max-height: 62vh; border: 0; }
+.lk-html-frame { display: block; width: 100%; border: 0; color-scheme: light; background: var(--lark-board); }
+.lk-html-overflow { outline: var(--bw) solid var(--lark-line); }
 .lk-doc h1, .lk-doc h2, .lk-doc h3, .lk-doc h4, .lk-doc h5, .lk-doc h6 {
   font-weight: var(--fw-medium);
   letter-spacing: 0;
