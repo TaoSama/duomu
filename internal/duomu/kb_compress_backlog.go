@@ -7,7 +7,8 @@ import (
 
 // Partial summaries persist across worker restarts and newer source hashes.
 // Project refresh consumes them directly, so wait while any eligible linked
-// archive is still catching up.
+// archive is still catching up. A current skip lifts the wait without
+// dropping the backlog marker, so changing the rules can rearm it.
 var errKBProjectCompressPending = errors.New("linked archive is still compressing")
 
 const kbProjectPartialSummary = `SELECT 1 FROM kb_links l
@@ -15,7 +16,10 @@ const kbProjectPartialSummary = `SELECT 1 FROM kb_links l
 	JOIN kb_entity_meta m ON m.object_id=c.object_id
 	WHERE m.compress_partial=1 AND l.relation='derived_from' AND l.state='active'
 		AND c.kind IN ('chat','doc') AND c.status IN ('active','fading') AND c.sensitive=0
-		AND (c.expire_at=0 OR c.expire_at>unixepoch())`
+		AND (c.expire_at=0 OR c.expire_at>unixepoch())
+		AND COALESCE((SELECT j.status FROM kb_jobs j
+			WHERE j.object_id=c.object_id AND j.input_hash=c.input_hash AND j.lane='compress'
+			ORDER BY j.rowid DESC LIMIT 1),'')<>'skipped'`
 
 // repairKBCompressBacklogTx reopens current legacy completions that still
 // have archived input after their watermark. Use the owned receipt check

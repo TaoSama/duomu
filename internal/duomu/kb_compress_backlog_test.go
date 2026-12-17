@@ -17,12 +17,17 @@ func TestKBCompressBacklogDrainsBeforeDownstream(t *testing.T) {
 			name = "legacy"
 		}
 		t.Run(name, func(t *testing.T) {
-			testKBCompressBacklog(t, legacy)
+			testKBCompressBacklog(t, legacy, false)
 		})
 	}
 }
 
-func testKBCompressBacklog(t *testing.T, legacy bool) {
+func TestKBCompressBacklogSkippedUnblocksProjectRefresh(t *testing.T) {
+	t.Run("live", func(t *testing.T) { testKBCompressBacklog(t, false, true) })
+	t.Run("legacy", func(t *testing.T) { testKBCompressBacklog(t, true, true) })
+}
+
+func testKBCompressBacklog(t *testing.T, legacy, skip bool) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngine(t, sp)
 	// Drive ticks explicitly so the test controls when downstream jobs can run.
@@ -132,6 +137,42 @@ func testKBCompressBacklog(t *testing.T, legacy bool) {
 	}
 	if _, err := in.buildProjectRefreshInput(sp.db, project.ID); !errors.Is(err, errKBProjectCompressPending) {
 		t.Fatalf("project refresh read an incomplete summary: %v", err)
+	}
+	if skip {
+		allowed := sp.kb.currentRules()
+		excluded := allowed
+		excluded.Overrides = []kbOverride{{Source: ev.Source, Ref: ev.Ref, Mode: "skip"}}
+		saved, err := sp.kb.saveRules(excluded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run()
+		checkCursor(1)
+		checkJobs(kbJobSkipped, 0)
+		if err := sp.db.QueryRow(`SELECT count(*) FROM kb_jobs WHERE object_id=? AND lane=? AND status=?`,
+			project.ID, kbLaneProjectRefresh, kbJobPending).Scan(&refreshJobs); err != nil || refreshJobs != 1 {
+			t.Fatalf("project refresh after skipped compress = %d, %v; want one pending job", refreshJobs, err)
+		}
+		sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
+			if req.Lane != kbLaneProjectRefresh {
+				t.Fatalf("unexpected model lane after skip: %s", req.Lane)
+			}
+			return json.RawMessage(`{"summary":"Project refreshed","one_line":"Project refreshed"}`), nil
+		})
+		run()
+		meta, err := loadKBEntityMeta(sp.db, project.ID)
+		if err != nil || meta.Dirty || meta.OneLine != "Project refreshed" {
+			t.Fatalf("refresh did not finish after skipped compress: %+v, %v", meta, err)
+		}
+		allowed.Version = saved.Version
+		if _, err := sp.kb.saveRules(allowed); err != nil {
+			t.Fatal(err)
+		}
+		checkJobs(kbJobPending, 0)
+		if _, err := in.buildProjectRefreshInput(sp.db, project.ID); !errors.Is(err, errKBProjectCompressPending) {
+			t.Fatalf("project refresh must wait when rules rearm compression: %v", err)
+		}
+		return
 	}
 	// Simulate a project refresh already pending when compression began.
 	if err := in.enqueueJob(kbLaneProjectRefresh, project.ID, "old-snapshot"); err != nil {
