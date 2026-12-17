@@ -107,7 +107,7 @@ function surfacesHarness() {
   };
   const calls = { toDuomu: [], threadQuote: [], threadApply: [], copy: [], toast: [] };
   const shared = {
-    ico: () => "", narrow: () => false, view: "collie",
+    ico: (name) => `<svg data-icon="${name}"></svg>`, narrow: () => false, view: "collie",
     renderSuper: noop,
     get topicReaderName() { return active === "topic" ? "Release" : ""; },
     scroller: (el) => el,
@@ -375,6 +375,8 @@ test("a topic selection wins over the visible main chat and flushes after the se
   h.selectIn("topic", h.topicMsg.body, "Topic fragment");
   assert.equal(h.bindings.selectionWithin(h.topicThread), true);
   assert.equal(h.bar.hidden, false);
+  assert.match(h.bar.innerHTML, /class="q-main"[^>]*><svg data-icon="quote"><\/svg>.*class="topic-quote-destination">chat.quoteTopicShort/);
+  assert.match(h.bar.innerHTML, /data-quote-to-collie[^>]*><svg data-icon="forward"><\/svg>.*class="topic-quote-destination">chat.quoteMainShort/);
   assert.match(h.bar.innerHTML, /data-bm-selection/);
   let redraws = 0;
   h.topicThread._deferredThreadDraw = true;

@@ -30,7 +30,8 @@
 .qbar.topic-quote-bar { flex-wrap: wrap; }
 .qbar.topic-quote-bar button { height: calc(var(--btn-h) - 2px); }
 .qbar.topic-quote-compact button { min-inline-size: calc(var(--btn-h) - 2px); justify-content: center; }
-.qbar.topic-quote-compact button > span { display: none; }
+.qbar.topic-quote-compact button > span,
+.qbar.topic-quote-bar .topic-quote-destination { display: none; }
 .qd-rows { display: grid; gap: 6px; }
 .chat-quote-toggle { display: none; }
 .qd .chat-quote-source, .thread .msg.user .qs .chat-quote-sent .re-who {
@@ -64,6 +65,8 @@
   }
   .qbar.chat-quote-bar button { padding-inline: 8px; }
   .qbar.topic-quote-bar button { height: 44px; min-inline-size: 44px; }
+  .qbar.topic-quote-bar button > span { display: none; }
+  .qbar.topic-quote-bar button > .topic-quote-destination { display: inline; }
   .chat-quote-dock .cbox { visibility: hidden; }
   .chat-quote-above::before { content: ""; display: block; height: 56px; }
   .thread.chat-quote-clearance::after { content: ""; display: block; height: 96px; }

@@ -493,11 +493,11 @@ mark.bm-jump-mark.is-fading {
 
 /* 9. 移动端触控断点的触控热区规则（严格限制在移动/粗指针媒体查询内） */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .chat-quote-bar button[data-bm-selection] .bm-sel-long { display: none; }
-  .chat-quote-bar button[data-bm-selection] .bm-sel-short { display: inline; }
-  :root[lang|="en"] .chat-quote-bar button[data-bm-selection] .bm-sel-short { display: none; }
-  :root[lang|="en"] .chat-quote-bar button[data-bm-selection] { width: 32px; min-width: 32px; padding-inline: 0; justify-content: center; position: relative; }
-  :root[lang|="en"] .chat-quote-bar button[data-bm-selection]::after { content: ""; position: absolute; inset: 0 -2px; z-index: -1; }
+  .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection] .bm-sel-long { display: none; }
+  .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection] .bm-sel-short { display: inline; }
+  :root[lang|="en"] .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection] .bm-sel-short { display: none; }
+  :root[lang|="en"] .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection] { width: 32px; min-width: 32px; padding-inline: 0; justify-content: center; position: relative; }
+  :root[lang|="en"] .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection]::after { content: ""; position: absolute; inset: 0 -2px; z-index: -1; }
   .inbox-search-actions .inbox-search.bm-search { height: 44px; }
   .inbox-search.bm-search .inbox-search-clr { width: 32px; height: 32px; }
   #bm-edit-sheet input, #bm-edit-sheet textarea { min-height: 44px; font-size: var(--fs-lead); }
