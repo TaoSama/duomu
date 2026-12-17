@@ -9,7 +9,7 @@
 .gh-empty .empty-big .ei { position: relative; }
 .gh-empty .empty-big .ei .src-logo { position: static; }
 .gh-sync .btn { height: 28px; padding-inline: 5px; }
-.gh-why span:last-child, .gh-meta .mono, .gh-tl span { overflow-wrap: anywhere; }
+.gh-why span:last-child, .gh-meta .mono, .gh-tl-body { overflow-wrap: anywhere; }
 .gh-ava > b { font-size: var(--fs-meta); font-weight: var(--fw-strong); color: var(--t-secondary); }
 .gh-kind { flex: none; display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: calc(5px * var(--round)); font-size: var(--fs-tiny); font-weight: var(--fw-medium); white-space: nowrap; background: var(--bg-3); color: var(--t-secondary); }
 .gh-kind.info { background: color-mix(in srgb, var(--info) 10%, var(--bg)); color: var(--info); }
@@ -43,8 +43,9 @@
 .gh-body .msg > :first-child { margin-block-start: 0; }
 .gh-body .msg > :last-child { margin-block-end: 0; }
 .gh-body .md-table :is(th, td) { font-size: var(--fs-meta); }
-.gh-body .msg a { color: var(--accent); text-decoration: underline; }
+:is(.gh-body .msg, .gh-tl-body) a { color: var(--accent); text-decoration: underline; }
 .gh-body .gh-load { margin-block-start: 8px; }
+.gh-stage .md-img-btn { max-width: min(440px, 100%); }
 .gh-checks { list-style: none; margin: 0 0 8px; padding: 0; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); }
 .gh-checks li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 12px; font-size: var(--fs-meta); border-bottom: var(--bw) solid var(--line); }
 .gh-checks li:last-child { border-bottom: 0; }
@@ -54,11 +55,13 @@
 .gh-checks .muted { font-size: var(--fs-small); }
 .gh-revs { display: flex; gap: 6px; flex-wrap: wrap; }
 .gh-tl { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--line); display: grid; gap: 10px; }
-.gh-tl li { position: relative; display: flex; gap: 8px; font-size: var(--fs-meta); align-items: baseline; flex-wrap: wrap; }
-.gh-tl li::before { content: ""; position: absolute; left: -19px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--bg); box-shadow: 0 0 0 2px var(--line-2); }
-.gh-tl li b { font-weight: var(--fw-medium); }
-.gh-tl li span { color: var(--t-secondary); flex: 1; min-width: 0; }
-.gh-tl li time { color: var(--t-meta); font-size: var(--fs-small); }
+.gh-tl > li { position: relative; display: flex; gap: 8px; font-size: var(--fs-meta); align-items: baseline; flex-wrap: wrap; }
+.gh-tl > li::before { content: ""; position: absolute; left: -19px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--bg); box-shadow: 0 0 0 2px var(--line-2); }
+.gh-tl > li b { font-weight: var(--fw-medium); }
+.gh-tl-body.msg { color: var(--t-secondary); flex: 1; min-width: 0; font: inherit; }
+.gh-tl-body.msg > :first-child { margin-block-start: 0; }
+.gh-tl-body.msg > :last-child { margin-block-end: 0; }
+.gh-tl > li time { color: var(--t-meta); font-size: var(--fs-small); }
 .gh-open { text-decoration: none; color: var(--fg); }
 .gh-done-bar { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-top: var(--bw) solid var(--line); font-size: var(--fs-meta); color: var(--t-secondary); }
 .gh-done-bar svg { color: var(--ok); width: 15px; height: 15px; }

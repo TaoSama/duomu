@@ -35,7 +35,7 @@
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
-    const markdown = window.duomuMarkdown.createRenderer({ externalContent: true, hideComments: true, detectCodeLang: () => null });
+    const markdown = window.duomuMarkdown.createRenderer({ externalContent: true, externalImages: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
     let linked = null, preview = false, readOnLoad = "";
     const reads = duomuGitHubRead.bind(root, { data: () => data, api, ask, toast, busy, redraw, refresh: refreshRead });
@@ -159,7 +159,7 @@
         return `<li class="${esc(c.tone)}">${ico(c.tone === "ok" ? "check" : c.tone === "bad" ? "x" : "clock")}<span class="mono">${name}</span><span class="muted">${esc(c.text)}</span></li>`;
       }).join("")}</ul>${checks.filter((c) => c.log).map((c) => `<pre class="gh-log mono" aria-label="${esc(tx("gh.logTailAria", "{name} 日志尾部", { name: c.name }))}">${esc(c.log)}</pre>`).join("")}` : `<span class="muted">${tx("gh.noChecks", "没有检查记录")}</span>`;
       const reviews = reviewers?.length ? `<div class="gh-revs">${reviewers.map((r) => `<span class="pill ${esc(r.tone)}">${esc(r.name)} · ${esc(r.state)}</span>`).join("")}</div>` : `<span class="muted">${tx("gh.noReviews", "没有 Review 记录")}</span>`;
-      const timeline = activity?.length ? `<section class="gh-sec"><h5>${tx("gh.recentActivity", "最近动态")}</h5><ol class="gh-tl">${activity.map((a) => `<li><b>${esc(a.actor)}</b><span>${esc(a.text)}</span><time>${a.at?.startsWith("0001-") ? "" : esc(shortTime(a.at))}</time></li>`).join("")}</ol></section>` : "";
+      const timeline = activity?.length ? `<section class="gh-sec"><h5>${tx("gh.recentActivity", "最近动态")}</h5><ol class="gh-tl">${activity.map((a) => `<li><b>${esc(a.actor)}</b><div class="gh-tl-body msg">${markdown(a.text)}</div><time>${a.at?.startsWith("0001-") ? "" : esc(shortTime(a.at))}</time></li>`).join("")}</ol></section>` : "";
       const pr = it.type === "PullRequest" ? `<section class="gh-sec"><h5>${tx("gh.checksHeading", "检查")}${checks?.length ? `<span class="muted">${tx("gh.checksPassed", "{ok}/{total} 通过", { ok: checks.filter((c) => c.tone === "ok").length, total: checks.length })}</span>` : ""}</h5>${checked}</section><section class="gh-sec"><h5>Review</h5>${reviews}</section>` : "";
       return why + meta + tags + description + pr + timeline;
     }

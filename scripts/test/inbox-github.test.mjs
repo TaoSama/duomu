@@ -15,9 +15,9 @@ for (const file of ["markdown.js", "rich-content.js", "inbox-list.js", "inbox-gi
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 
-async function renderDetail(detail) {
+async function renderDetail(detail, type = "Issue") {
   const item = {
-    id: "example/shop/issues/7", repo: "example/shop", number: 7, type: "Issue",
+    id: "example/shop/issues/7", repo: "example/shop", number: 7, type,
     title: "Example", why: "仓库有新建的 Issue", kind: "new_issue", version: "1", needs_me: true,
   };
   const stage = { closest: () => null };
@@ -84,17 +84,53 @@ test("GitHub hides prose comments and preserves code with HTML comment delimiter
   assert.doesNotMatch(html, /hidden template|hidden inline/);
 });
 
-test("GitHub renders public links and image labels without internal or unsupported links", async () => {
+test("GitHub renders web links without internal or unsupported links", async () => {
   const html = await renderDetail({ state: "open", body: [
     "[Script URI](javascript:void(0)) [Data URI](data:text/plain,example)",
     "[Inbox](#/inbox/github/example%237) [Local file](/example/file.md)",
-    "![Screenshot](https://example.com/screenshot.png)",
     "[Reproduction](https://example.com/repro)",
   ].join("\n\n") });
   const links = html.match(/<a\b[^>]*>/g);
   assert.deepEqual(links, ['<a href="https://example.com/repro" target="_blank" rel="noopener noreferrer">']);
-  assert.match(html, /<p>Screenshot<\/p>/);
-  assert.doesNotMatch(html, /<img\b|screenshot\.png/);
+
+});
+
+test("GitHub Issue and PR bodies and comments render multiple images with lightbox controls", async () => {
+  for (const type of ["Issue", "PullRequest"]) {
+    const html = await renderDetail({
+      state: "open",
+      body: '<img width="868" height="188" alt="body &amp; detail" src="https://example.com/attachment" />'
+        + '\n\n![second](http://example.org/second.png)',
+      activity: [{ actor: "alice", text: 'Screenshot\n\n![comment](https://example.com/comment.png)' }],
+    }, type);
+    assert.equal([...html.matchAll(/class="md-img-btn"/g)].length, 3);
+    assert.match(html, /<img class="md-img" src="https:\/\/example\.com\/attachment" alt="body &amp; detail" width="868" height="188" loading="lazy">/);
+    assert.match(html, /data-img-url="http:\/\/example\.org\/second\.png" data-img-alt="second"/);
+    assert.match(html, /class="gh-tl-body msg"[^]*<img class="md-img" src="https:\/\/example\.com\/comment\.png" alt="comment"/);
+  }
+});
+
+test("GitHub image rendering accepts only HTTP(S) URLs and allowed attributes", async () => {
+  const html = await renderDetail({
+    state: "open",
+    body: [
+      "<img src='https://example.com/ok?a=1&amp;b=2' ALT='&quot; onerror=&quot;evil' onerror=evil style='position:fixed' srcset='https://example.org/ignored' width='100%' height='-5'>",
+      "<img src='javascript:evil()'>",
+      "<img src='java&#x73;cript:evil()'>",
+      "<img src='//example.com/no-scheme'>",
+      "<img src='/local.png'>",
+      "<img src='data:image/png;base64,AAA'>",
+      "<img src='https://user:password@example.com/credentials'>",
+      "![bad](javascript:evil()) ![local](/local.png)",
+      "`<img src='https://example.com/inline-code'>`",
+      "<script>alert(1)</script>",
+    ].join("\n\n"),
+  });
+  const images = html.match(/<img\b[^>]*>/g);
+  assert.deepEqual(images, [
+    '<img class="md-img" src="https://example.com/ok?a=1&amp;b=2" alt="&quot; onerror=&quot;evil" loading="lazy">',
+  ]);
+  assert.doesNotMatch(html, /<script|data-path=|href="javascript:/);
 });
 
 test("GitHub shows truncation while polling without serializing the detail", async () => {

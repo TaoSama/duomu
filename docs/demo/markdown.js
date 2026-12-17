@@ -87,7 +87,7 @@
   }
   const imageSize = (name, value) => /^[1-9][0-9]{0,5}$/.test(value) ? ` ${name}="${value}"` : "";
 
-  function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false, hideComments = false }) {
+  function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false, externalImages = false, hideComments = false }) {
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
@@ -175,6 +175,16 @@
       text = esc(text);
       if (rich) text = window.duomuMemoryCite?.rewrite(text) ?? text;
       function remoteImage(url, alt, size = "") {
+        if (externalImages) {
+          if (!/^https?:\/\/[^\s<>"'\\\x00-\x1f]+$/i.test(url)) return "";
+          try {
+            const parsed = new URL(url);
+            if (parsed.username || parsed.password) return "";
+          } catch (err) {
+            if (err instanceof TypeError) return "";
+            throw err;
+          }
+        }
         const eu = esc(url);
         return `<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || esc(tx("reader.viewImagePlain", "查看大图"))}"><img class="md-img" src="${eu}" alt="${alt}"${size} loading="lazy"></button>`;
       }
@@ -188,6 +198,7 @@
         raw = raw.trim();
         if (!raw || /[\\\x00-\x1f]/.test(raw)) return "";
         if (/^https?:\/\/[^\s<>"']+$/i.test(raw)) return remoteImage(raw, alt, size);
+        if (!fileImage || externalContent) return "";
         const target = raw.split(/[?#]/, 1)[0];
         const relative = relativeFileTarget(target);
         const path = relative ? fileImage.resolve(relative) : /^(?:\/(?!\/)|~\/)/.test(target) ? target : "";
@@ -213,7 +224,7 @@
         let scanned = "";
         for (let i = 0; i < s.length; ) {
           const ch = s[i];
-          if (fileImage && !externalContent && ch === "&" && /^&lt;img(?=\s)/i.test(s.slice(i, i + 8))) {
+          if ((externalImages || (fileImage && !externalContent)) && ch === "&" && /^&lt;img(?=\s)/i.test(s.slice(i, i + 8))) {
             // Stop at the next opening bracket even if this tag is malformed.
             const end = imageTagEnd(s, i + "&lt;img".length, tagTokens);
             const tag = end >= 0 && HTML_IMG.exec(unesc(s.slice(i, end)));
@@ -348,8 +359,8 @@
         }
         let r = (rich?.inline(scanned, keep) ?? scanned)
           .replace(/!\[([^\]\n\u0001]*)\]\((https?:\/\/(?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (_, alt, u) => {
-            if (externalContent) return alt || tx("msg.imageFallback", "图片");
-            return keep(remoteImage(unesc(u), alt));
+            const image = !externalContent || externalImages ? remoteImage(unesc(u), alt) : "";
+            return image ? keep(image) : alt || tx("msg.imageFallback", "图片");
           })
           .replace(/!\[([^\]\n\u0001]*)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#\u0001]+)(?:#[^)\s"\u0001]*)?\)/g, (_, alt, p) => {
             if (externalContent) return alt || tx("msg.imageFallback", "图片");
