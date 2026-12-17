@@ -12,6 +12,9 @@ const SHELL = ["__SHELL__"];
 const PREFIX = "duomu-shell-";
 const LEGACY_PREFIX = "collie-shell-";
 const CACHE = PREFIX + BUILD;
+// Give the entry page its own build URL so an older HTTP cache cannot
+// seed a new worker with HTML referencing a different set of assets.
+const SHELL_PAGE = "/?__shell=" + encodeURIComponent(BUILD);
 const MANIFEST = "/manifest.webmanifest";
 const VERSIONED_ICONS = ["/icon.svg", "/icon-dark.svg", "/icon-512.png"];
 const isPreview = (url) => url.pathname.startsWith("/preview/");
@@ -20,7 +23,7 @@ self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE)
     // Revalidate each asset so unchanged bundles can reuse their HTTP cache
     // entries across releases while changed assets still come from the hub.
-    .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "no-cache" }))))
+    .then((c) => c.addAll(SHELL.map((u) => new Request(u === "/" ? SHELL_PAGE : u, { cache: u === "/" ? "reload" : "no-cache" }))))
     .then(() => self.skipWaiting()));
 });
 
@@ -40,7 +43,7 @@ function shellKey(req) {
   if (req.method !== "GET") return null;
   const u = new URL(req.url);
   if (u.origin !== location.origin || isPreview(u)) return null;
-  if (req.mode === "navigate") return u.pathname === "/" || u.pathname === "/index.html" ? "/" : null;
+  if (req.mode === "navigate") return u.pathname === "/" || u.pathname === "/index.html" ? SHELL_PAGE : null;
   if (u.pathname === MANIFEST) return MANIFEST;
   if (!SHELL.includes(u.pathname) && !u.pathname.startsWith("/vendor/")) return null;
   return VERSIONED_ICONS.includes(u.pathname) && u.searchParams.has("v") ? u.pathname + u.search : u.pathname;

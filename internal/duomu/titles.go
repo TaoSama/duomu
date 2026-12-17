@@ -200,7 +200,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 		}
 		if sess != "" && (kind == "claude" || kind == "codex" || kind == "agy") {
 			path, u := s.paneContext(ctx, kind, sess, local, deref(a.Cwd), 0)
-			if work := s.sessionWorkDir(path, kind); work.Checkout != "" {
+			if work := s.sidebarWorkDir(path, kind, deref(a.Cwd), time.Now()); work.Checkout != "" {
 				ps.WorkDir, ps.WorkRepo = work.Checkout, work.Repo
 				paths[work.Checkout] = s.projectPath(work.Checkout) // its Git goes out with the pane's
 			}

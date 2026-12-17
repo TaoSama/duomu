@@ -185,3 +185,19 @@ func TestLocateExternalChecksWritableCodexLog(t *testing.T) {
 		t.Fatalf("session=%q path=%q, want no binding with two writable logs", x.Session, x.path)
 	}
 }
+
+func TestExternalProcessStartsIgnoreElapsedTimeJitter(t *testing.T) {
+	start := time.Now()
+	prev := []*External{{ID: "claude-11", PID: 11, Live: true, Started: start}, {ID: "codex-12", PID: 12, Live: true, Started: start}}
+	next := []*External{
+		{ID: "claude-11", PID: 11, Live: true, Started: start.Add(-time.Second)},
+		{ID: "codex-12", PID: 12, Live: true, Started: start.Add(3 * time.Second)},
+		{ID: "codex-13", PID: 13, Live: true, Started: start.Add(time.Second)},
+	}
+	stabilizeProcessStarts(next, prev)
+	for i, offset := range []time.Duration{0, 3 * time.Second, time.Second} {
+		if !next[i].Started.Equal(start.Add(offset)) {
+			t.Errorf("session %s started at %v, want %v", next[i].ID, next[i].Started, start.Add(offset))
+		}
+	}
+}

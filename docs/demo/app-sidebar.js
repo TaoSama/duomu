@@ -11,6 +11,8 @@ duomuApp.register(function* (shared) {
     get machineOptions() { return machineOptions; },
     get isDuomuOwned() { return isDuomuOwned; },
     get renderSide() { return renderSide; },
+    get scheduleRouteSidebar() { return scheduleRouteSidebar; },
+    get replaceSessionGroups() { return replaceSessionGroups; },
     get dragGrip() { return dragGrip; },
     get besideW() { return besideW; },
     get besideMax() { return besideMax; },
@@ -299,6 +301,49 @@ duomuApp.register(function* (shared) {
     globalThis.DuomuI18n?.onChange?.(() => renderNavDuomuTip());
   }
   bindNavDuomuBadges();
+
+  // Update selection before a regroup. The destination can paint while the
+  // sidebar still shows the same projects and status buckets.
+  let sideFrame = 0;
+  function scheduleRouteSidebar(id) {
+    const groups = (0, shared.$)("#side-groups");
+    for (const row of groups?.querySelectorAll?.("[data-row].active") || []) row.classList.remove("active");
+    if (id) {
+      for (const row of groups?.querySelectorAll?.(`[data-row="${CSS.escape(id)}"]`) || []) row.classList.add("active");
+    }
+    if (sideFrame) return;
+    sideFrame = requestAnimationFrame(() => {
+      sideFrame = setTimeout(() => {
+        sideFrame = 0;
+        renderSide();
+      }, 0);
+    });
+  }
+
+  function replaceSessionGroups(box, html) {
+    const doc = box.ownerDocument;
+    if (!doc || !box.childElementCount) {
+      box.innerHTML = html;
+      return;
+    }
+    const template = doc.createElement("template");
+    template.innerHTML = html;
+    const previous = new Map();
+    for (const item of box.querySelectorAll("[data-row]")) {
+      const row = item.closest("li");
+      if (row && !row.classList.contains("leader-parent")) previous.set(item.dataset.row, row);
+    }
+    const restore = globalThis.duomuViewState?.captureViewState(box, { focusAttrs: ["data-row", "data-rowmenu"] });
+    for (const item of template.content.querySelectorAll("[data-row]")) {
+      const next = item.closest("li"), current = previous.get(item.dataset.row);
+      if (next && current?.isEqualNode(next)) {
+        next.replaceWith(current);
+        previous.delete(item.dataset.row);
+      }
+    }
+    box.replaceChildren(template.content);
+    restore?.();
+  }
 
   function renderSide() {
     const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !shared.mutedAsksLocal?.has(a.pane_id));
