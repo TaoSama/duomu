@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -15,11 +16,11 @@ func TestLarkActionManifestContract(t *testing.T) {
 	_, h, _ := newExtTestHub(t)
 	m := loadBuiltinLarkxManifest(t, h)
 	actions := m.Contributes.Connector.Actions
-	if len(actions) != 29 {
-		t.Fatalf("larkx action count = %d, want 29", len(actions))
+	if len(actions) != 30 {
+		t.Fatalf("larkx action count = %d, want 30", len(actions))
 	}
 	openWorld := map[string]bool{
-		"send_message": true, "send_images": true, "send_files": true, "recall_message": true,
+		"send_message": true, "send_images": true, "send_files": true, "edit_message": true, "recall_message": true,
 		"react_message": true, "forward_message": true, "forward_topic": true, "card_action": true,
 		"calendar_rsvp": true, "reply_doc_comment": true, "set_doc_comment_status": true,
 	}
@@ -48,14 +49,14 @@ func TestLarkActionManifestContract(t *testing.T) {
 			t.Errorf("%s must declare destructive explicitly", a.Name)
 		}
 	}
-	for _, name := range []string{"send_message", "send_images", "send_files", "download_media", "recall_message", "react_message",
+	for _, name := range []string{"send_message", "send_images", "send_files", "download_media", "edit_message", "recall_message", "react_message",
 		"forward_message", "forward_topic", "subscribe_topic", "mark_read", "card_action", "calendar_rsvp",
 		"reply_doc_comment", "set_doc_comment_status", "mark_doc_read"} {
 		if a := m.action(name); a == nil || a.Readonly {
 			t.Errorf("%s must be a write action", name)
 		}
 	}
-	for _, name := range []string{"recall_message", "download_media"} {
+	for _, name := range []string{"edit_message", "recall_message", "download_media"} {
 		if a := m.action(name); a == nil || a.Destructive == nil || !*a.Destructive {
 			t.Errorf("%s must be destructive", name)
 		}
@@ -214,4 +215,123 @@ func TestLarkDraftActionCompletesWithoutSending(t *testing.T) {
 	if err != nil || !strings.Contains(out.Text, "收到，我来处理。") {
 		t.Fatalf("get_draft = %+v, %v", out, err)
 	}
+}
+
+func TestLarkActionFooterCallerPermissions(t *testing.T) {
+	sp, h, f := newExtActionCLITest(t)
+	m := loadBuiltinLarkxManifest(t, h)
+	const chat, thread = "31", "ext:larkx:31"
+	putLarkActionConv(t, sp, h, InboxConv{ID: "larkx:31", Ext: larkxID, Chat: chat, Kind: chatGroup,
+		On: true, Anyone: true, Handler: handlerCollie, LarkPublicEpoch: 1})
+
+	hubConn, extConn := net.Pipe()
+	defer hubConn.Close()
+	defer extConn.Close()
+	calls := make(chan extproto.ActionsDo, 32)
+	hubPeer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	extPeer := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MActionsDo {
+			t.Errorf("unexpected extension request %q", method)
+		}
+		var call extproto.ActionsDo
+		if err := json.Unmarshal(raw, &call); err != nil {
+			return nil, err
+		}
+		calls <- call
+		return extproto.ActionResult{Text: "ok"}, nil
+	}, nil)
+	go hubPeer.Serve(t.Context())
+	go extPeer.Serve(t.Context())
+
+	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: hubPeer, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	var list bytes.Buffer
+	if err := cliExtList(&list); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(list.String(), "edit_message [writes, destructive, reaches others]") ||
+		strings.Count(list.String(), "--arg ai_footer=<boolean>") != 5 {
+		t.Fatalf("unexpected CLI action list:\n%s", &list)
+	}
+
+	router := f.add("router", "Router", sp.routerAgent(), "claude", sp.routerCwd(""))
+	const worker, dispatched = "restricted:p1", "dispatched:p1"
+	trigger := &Trigger{ID: "t1", Source: larkSource, Thread: thread, Status: "delivered",
+		LarkRequest: &larkRequest{Actor: larkMember, PublicEpoch: 1}}
+	sp.mu.Lock()
+	sp.st.Triggers = []*Trigger{trigger}
+	sp.routerTurn = &routerTurn{Pane: router, Triggers: []string{trigger.ID}}
+	sp.st.Workers["restricted"] = &Worker{Name: "restricted", PaneID: worker, Thread: thread, ConvTrigger: trigger.ID}
+	sp.st.Workers["dispatched"] = &Worker{Name: "dispatched", PaneID: dispatched, Thread: mainThread, LarkRequestTrigger: trigger.ID}
+	delivery, deliverable := sp.larkDeliveryLocked(trigger)
+	sp.mu.Unlock()
+	if !deliverable || delivery.mode != larkRestricted {
+		t.Fatalf("test requires a deliverable restricted request, got %+v (deliverable %t)", delivery, deliverable)
+	}
+
+	for _, action := range []struct {
+		name string
+		args []string
+	}{
+		{"edit_message", []string{"chat=31", "message_id=90", "text=edited"}},
+		{"send_message", []string{"chat=31", "text=hello"}},
+		{"send_images", []string{"chat=31", "paths=/mock/image.png"}},
+		{"send_files", []string{"chat=31", "paths=/mock/file.zip"}},
+		{"reply_doc_comment", []string{"account=feishu:12", "token=T", "feed_id=1", "comment=c", "text=reply"}},
+	} {
+		t.Run(action.name, func(t *testing.T) {
+			base := []string{"do", larkxID, action.name}
+			for _, arg := range action.args {
+				base = append(base, "--arg", arg)
+			}
+			for _, pane := range []string{router, worker, dispatched} {
+				t.Setenv("HERDR_PANE_ID", pane)
+				for _, call := range [][]string{base, append(base, "--arg", "ai_footer=false")} {
+					if err := cliExt(call); err == nil || !strings.Contains(err.Error(), "外部会话") {
+						t.Fatalf("restricted pane %q: %v", pane, err)
+					}
+				}
+			}
+			select {
+			case call := <-calls:
+				t.Fatalf("restricted action reached the extension: %+v", call)
+			default:
+			}
+
+			t.Setenv("HERDR_PANE_ID", "")
+			if err := cliExt(append(base, "--arg", "ai_footer=false")); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case call := <-calls:
+				if call.Name != action.name || call.Args["ai_footer"] != false || call.RequestID == "" {
+					t.Fatalf("unexpected authorized action: %+v", call)
+				}
+			default:
+				t.Fatal("authorized action did not reach the extension")
+			}
+		})
+	}
+
+	t.Run("owner Feishu turn", func(t *testing.T) {
+		sp.mu.Lock()
+		trigger.LarkRequest = &larkRequest{Actor: larkOwner}
+		sp.mu.Unlock()
+		t.Setenv("HERDR_PANE_ID", router)
+		if err := cliExt([]string{"do", larkxID, "edit_message", "--arg", "chat=31", "--arg",
+			"message_id=90", "--arg", "text=edited", "--arg", "ai_footer=false"}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case call := <-calls:
+			if call.Name != "edit_message" || call.Args["ai_footer"] != false {
+				t.Fatalf("unexpected owner action: %+v", call)
+			}
+		default:
+			t.Fatal("owner action did not reach the extension")
+		}
+	})
 }

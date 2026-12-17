@@ -54,15 +54,16 @@ def _request(adapter, method, data, *, forwarding=False, uncertain_message="", c
     U = adapter.U
     gateway = U.gateway
     cmd, req, response = gateway.resolve_cmd(method)
-    pkt = gateway.build_packet(cmd, U.ids.generate_long_request_id(), req_msg=gateway.request_from_dict(req, data))
-    uncertain_message = UNCERTAIN_FORWARD if forwarding else uncertain_message
-    uncertain = (peer.Error("uncertain", uncertain_message) if uncertain_message
+    message = data if isinstance(data, req) else gateway.request_from_dict(req, data)
+    pkt = gateway.build_packet(cmd, U.ids.generate_long_request_id(), req_msg=message)
+    message_if_uncertain = UNCERTAIN_FORWARD if forwarding else uncertain_message
+    uncertain = (peer.Error("uncertain", message_if_uncertain) if message_if_uncertain
                  else ValueError("飞书网关没有确认操作"))
     try:
         raw = client._gateway_post(pkt)
     except requests.exceptions.HTTPError as e:
         status = e.response.status_code if e.response is not None else 0
-        if 400 <= status < 500 and not (uncertain_message == UNCERTAIN_RECALL and status == 408):
+        if 400 <= status < 500 and not (message_if_uncertain and status == 408):
             if forwarding and status == 403:
                 raise ValueError("飞书拒绝转发，请检查这条消息和目标会话的转发权限（HTTP 403）") from e
             raise ValueError("飞书拒绝操作（HTTP %s）" % status) from e
@@ -87,6 +88,14 @@ def _request(adapter, method, data, *, forwarding=False, uncertain_message="", c
 def _matches_chat(raw, chat):
     ids = [str(raw[key]) for key in ("chatId", "channelId") if raw.get(key) not in (None, "", 0, "0")]
     return bool(ids) and all(value == chat for value in ids)
+
+
+def pull_message(adapter, client, chat, mid):
+    reply = _request(adapter, "messages.PullMessagesByIdsRequest", {"messageIds": [mid]}, client=client)
+    raw = (reply.get("messages") or {}).get(mid)
+    if not raw or str(raw.get("id") or "") != mid or not _matches_chat(raw, chat):
+        raise ValueError("找不到当前会话里的这条飞书消息")
+    return raw
 
 
 def recallable(adapter, raw, owner):
@@ -371,13 +380,6 @@ class Inbox:
             raise ValueError("未知的飞书收件箱操作")
         return {}
 
-    def _recall_message(self, client, chat, mid):
-        reply = _request(self.adapter, "messages.PullMessagesByIdsRequest", {"messageIds": [mid]}, client=client)
-        raw = (reply.get("messages") or {}).get(mid)
-        if not raw or str(raw.get("id") or "") != mid or not _matches_chat(raw, chat):
-            raise ValueError("找不到当前会话里的这条飞书消息")
-        return raw
-
     def recall(self, chat, mid):
         if not raw_id(chat) or not raw_id(mid):
             raise ValueError("消息尚未从飞书回读，暂时无法撤回")
@@ -395,7 +397,7 @@ class Inbox:
         write_may_have_arrived = already_requested
         confirmed = False
         try:
-            raw = self._recall_message(client, chat, mid)
+            raw = pull_message(adapter, client, chat, mid)
             if not owner or str(raw.get("fromId") or "") != owner:
                 raise ValueError("只能撤回本人发送的飞书消息")
             deleted = adapter.U.L.entities.Message.DELETED
@@ -418,7 +420,7 @@ class Inbox:
             for delay in RECALL_READBACK_WAITS:
                 if delay:
                     time.sleep(delay)
-                if self._recall_message(client, chat, mid).get("status") == deleted:
+                if pull_message(adapter, client, chat, mid).get("status") == deleted:
                     confirmed = True
                     return {}
             raise peer.Error("uncertain", UNCERTAIN_RECALL)

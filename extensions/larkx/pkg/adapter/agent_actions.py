@@ -1,11 +1,10 @@
-"""Agent-facing larkx actions #5-27 (get_chat .. mark_doc_read).
+"""Agent-facing larkx chat and document actions.
 
 Entry for the host's ``connector.actions.do`` frame:
 ``execute(ext, name, args, request_id) -> {"text", "items", "files"}`` mirroring
 extproto.ActionResult; the result is JSON safe. Sends go through ``ext.send``
-with request_id as the durable ref and the fixed AI footer. Reads reuse the
-signed-in backend; one message uses ``actions._render_message``; docs use
-``DocumentInbox.action``.
+with request_id as the durable ref and an AI footer enabled by default. Reads
+reuse the signed-in backend. Documents use ``DocumentInbox.action``.
 """
 import base64
 import binascii
@@ -20,6 +19,7 @@ import tempfile
 import peer
 import actions
 import doc_comments
+import lark_edit
 
 AI_FOOTER = "AI 代发（Duomu）"
 DOWNLOAD_DIR = "downloads"
@@ -215,12 +215,15 @@ def _download_media(ext, args, rid):
                    items=[{"name": name, "size": len(content), "mime": mime, "path": path}],
                    files=[{"path": path, "mime": mime}])
 
+def _ai_footer(args):
+    return AI_FOOTER if _bool(args, "ai_footer", default=True) else ""
+
 def _send_params(args, request_id):
     chat = _require(args, "chat")
     mode = _text(args, "reply_mode")
     if mode and mode not in REPLY_MODES:
         raise ValueError("无效的 reply_mode：%s" % mode)
-    params = {"ref": request_id, "chat": chat, "footer": AI_FOOTER}
+    params = {"ref": request_id, "chat": chat, "footer": _ai_footer(args)}
     if _text(args, "reply_to"):
         params["reply_to"] = _text(args, "reply_to")
     if mode:
@@ -239,13 +242,18 @@ def _send_media(ext, args, request_id, kind):
     blobs = _read_blobs(_split_paths(args.get("paths")), kind)
     # Media-only sends keep the fixed AI mark in the body; ext.send dedups it
     # against the footer so the mark is rendered once.
-    params["text"] = _text(args, "text") or AI_FOOTER
+    params["text"] = _text(args, "text") or params["footer"]
     params["images" if kind == "images" else "files"] = blobs
     result = ext.send(params) or {}
     mid = str(result.get("message_id") or "")
     noun = "图片" if kind == "images" else "文件"
     return _result("已发送 %d 个%s到会话 %s%s" % (len(blobs), noun, chat, ("（消息 %s）" % mid) if mid else ""),
                    items=[result])
+
+def _edit_message(ext, args, rid):
+    chat, mid, text = (_require(args, key) for key in ("chat", "message_id", "text"))
+    lark_edit.edit(ext._backend(), chat, mid, text, _ai_footer(args))
+    return _result("已编辑消息 %s" % mid, items=[{"message_id": mid}])
 
 def _native_action(backend, payload, ok_text):
     return _result(ok_text, items=[backend.inbox_lark_action(payload) or {}])
@@ -431,9 +439,10 @@ def _draft_doc_reply(ext, args, rid):
 
 def _reply_doc_comment(ext, args, rid):
     comment, text = _require(args, "comment"), _require(args, "text")
-    if not text.endswith(AI_FOOTER):
-        footer = "\n\n" + AI_FOOTER
-        text = text[:doc_comments.MAX_REPLY_TEXT - len(footer)].rstrip() + footer
+    footer = _ai_footer(args)
+    if footer and not text.endswith(footer):
+        suffix = "\n\n" + footer
+        text = text[:doc_comments.MAX_REPLY_TEXT - len(suffix)].rstrip() + suffix
     payload = _doc_call(ext, args, "reply", comment=comment, text=text, ref=rid)
     return _result("已回复文档评论 %s" % comment, items=[payload])
 
@@ -453,7 +462,7 @@ HANDLERS = {
     "read_topic": _read_topic, "download_media": _download_media, "send_message": _send_message,
     "send_images": lambda e, a, r: _send_media(e, a, r, "images"),
     "send_files": lambda e, a, r: _send_media(e, a, r, "files"),
-    "recall_message": _recall_message, "react_message": _react_message,
+    "edit_message": _edit_message, "recall_message": _recall_message, "react_message": _react_message,
     "forward_message": _forward_message, "forward_topic": _forward_topic,
     "subscribe_topic": _subscribe_topic, "mark_read": _mark_read,
     "message_readers": _message_readers, "list_emojis": _list_emojis,

@@ -334,13 +334,16 @@ class NativeInbox(unittest.TestCase):
         self.assertTrue(unfollow.setting.HasField("isFollowV2"))
 
     def test_forward_uncertainty_reaches_extension_caller(self):
-        from requests.exceptions import ReadTimeout
+        from requests import Response
+        from requests.exceptions import HTTPError, ReadTimeout
 
         extension = main.Extension()
         extension.backend, extension.account = self.adapter, "用户"
         params = {"chat_id": "31", "action": "forward", "message_id": "90", "target": "32"}
         method = "connector.inbox.lark_action"
-        for error in (None, ReadTimeout()):
+        timeout = Response()
+        timeout.status_code = 408
+        for error in (None, ReadTimeout(), HTTPError(response=timeout)):
             with self.subTest(error=error), patch.object(self, "_gateway_post", return_value=b"", side_effect=error):
                 with self.assertRaises(peer.Error) as result:
                     extension.handle(method, params)

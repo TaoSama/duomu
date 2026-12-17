@@ -633,11 +633,12 @@ class Feishu(FeishuConversations, FeishuSending):
             return None
         with self._mu:
             inbox = self.history
-        inbox.invalidate(chat)
+        edited = msg.get("status") == self.U.L.entities.Message.MODIFIED
+        inbox.invalidate(chat, edited_id=mid if edited else "")
         if mtype == MSG_SYSTEM:
             return None  # system notices appear in history without increasing the unread count
         with self._mu:
-            if msg.get("cid") and msg["cid"] in self.own_cids:
+            if not edited and msg.get("cid") and msg["cid"] in self.own_cids:
                 return None
             seen_before = mid in self.recent
         p2p = msg.get("chat_type") == CHAT_P2P
@@ -650,7 +651,7 @@ class Feishu(FeishuConversations, FeishuSending):
             out["root_id"] = root
             out["thread_id"] = lark_inbox.raw_id(msg.get("thread_id")) or root
         created, updated = int(msg.get("create_time") or 0), int(msg.get("update_time") or 0)
-        if seen_before or (mtype == message_view.CARD and created and updated > created):
+        if edited or seen_before or (mtype == message_view.CARD and created and updated > created):
             out["updated"] = True
         data = msg.get("content_data") or {}
         view, preview = self.describe_message(msg)
