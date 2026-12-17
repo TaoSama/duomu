@@ -278,11 +278,12 @@ func (s *Server) getTitles(w http.ResponseWriter, r *http.Request) {
 // titlesFor returns the cached titles of one machine ("" = this one) and
 // refreshes them in the background, so building the state never waits.
 type titleCache struct {
-	at        time.Time
-	fetchedAt time.Time // when m was last successfully replaced
-	version   uint64    // increments only when a refresh successfully replaces m
-	m         map[string]paneSession
-	loading   bool
+	at           time.Time
+	fetchedAt    time.Time // when m was last successfully replaced on the current connection
+	version      uint64    // increments only when a refresh successfully replaces m
+	invalidation uint64    // invalidates a refresh started before a node attachment
+	m            map[string]paneSession
+	loading      bool
 	// archived: those of its ended sessions it says are archived (nil: it didn't say).
 	archived     map[string]bool
 	pinned       map[string]bool
@@ -314,6 +315,10 @@ func forgetMachineTitles(machine string) {
 	titles.Lock()
 	if c := titles.by[machine]; c != nil {
 		c.at = time.Time{}
+		if machine != "" {
+			c.fetchedAt = time.Time{}
+			c.invalidation++
+		}
 	}
 	titles.Unlock()
 }
@@ -346,7 +351,7 @@ func (s *Server) titlesForVersion(machine string, ctx context.Context) (map[stri
 }
 
 // titlesForVersionAt atomically returns the cached sessions, refresh version,
-// and the timestamp of the last successful refresh for that cached map.
+// and the timestamp of the last successful refresh on this connection.
 func (s *Server) titlesForVersionAt(machine string, ctx context.Context) (map[string]paneSession, uint64, time.Time) {
 	titles.Lock()
 	c := titles.by[machine]
@@ -358,7 +363,7 @@ func (s *Server) titlesForVersionAt(machine string, ctx context.Context) (map[st
 	if stale {
 		c.loading = true
 	}
-	m, version, fetchedAt := c.m, c.version, c.fetchedAt
+	m, version, fetchedAt, invalidation := c.m, c.version, c.fetchedAt, c.invalidation
 	titles.Unlock()
 	if !stale {
 		return m, version, fetchedAt
@@ -422,6 +427,11 @@ func (s *Server) titlesForVersionAt(machine string, ctx context.Context) (map[st
 			}
 		}
 		titles.Lock()
+		if c.invalidation != invalidation {
+			c.loading = false
+			titles.Unlock()
+			return
+		}
 		c.at = time.Now()
 		if got != nil {
 			c.m, c.archived, c.pinned, c.scheduled, c.projectPaths, c.gitDirs = got, archived, pinned, scheduled, paths, gitDirs

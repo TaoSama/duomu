@@ -229,6 +229,12 @@ test("topic reader quote button persists topic across close, dismisses on narrow
   let lenderApi = null;
   const talkCalls = [];
   const mods = [];
+  const readerLender = {
+    yieldRun() {},
+    setWidth() {},
+    isBorrowed: () => false,
+    stepReader(reader) { win.history.state = { reader }; },
+  };
   const shared = {
     ...withMainChatStubs(),
     $: (s, el) => (el ? el.querySelector(s) : s.includes(" ") ? ids[s.split(" ")[0]]?.querySelector(s.split(" ")[1]) : ids[s]) || null,
@@ -249,9 +255,7 @@ test("topic reader quote button persists topic across close, dismisses on narrow
     roomFor: () => true,
     closeFilePane() {},
     toggleTaskPanel() {},
-    setBesideW() {},
-    layerStep(st) { win.history.state = st; },
-    lendRunPane(api) { lenderApi = api; return { yieldRun() {} }; },
+    lendRunPane(api) { lenderApi = api; return readerLender; },
     dismissRun() { dismissed++; lenderApi?.close?.(); },
     renderTaskPanel() {},
     markProgrammaticScroll() {},

@@ -21,23 +21,80 @@ func (e *kbEngine) correct() *kbCorrect {
 	return &kbCorrect{db: e.db, engine: e}
 }
 
-// excludeLink marks a relationship as excluded; reallow reverses it without
-// deleting the audit row.
+// The pipeline stores lineage, membership and reciprocal edges for the
+// same relationship. User corrections must keep those edges in sync.
+const kbLinkPair = `((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))`
+const kbCoupledRelations = "('" + kbDerivedLinkRelation + "','" + kbLinkItem + "','" + kbLinkMember + "','" + kbLinkParticipates + "')"
+
+func kbIsCoupledRelation(relation string) bool {
+	switch relation {
+	case kbDerivedLinkRelation, kbLinkItem, kbLinkMember, kbLinkParticipates:
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *kbCorrect) excludeLink(fromID, toID, relation, holder, evidence string) error {
-	return c.upsertLink(fromID, toID, relation, kbLinkExcluded, holder, evidence)
+	return c.setLinkState(fromID, toID, relation, kbLinkExcluded, holder, evidence)
 }
 
 func (c *kbCorrect) reallowLink(fromID, toID, relation string) error {
-	return c.upsertLink(fromID, toID, relation, kbLinkActive, kbWriterPipeline, "")
+	return c.setLinkState(fromID, toID, relation, kbLinkActive, kbWriterPipeline, "")
+}
+
+func (c *kbCorrect) setLinkState(fromID, toID, relation, state, holder, evidence string) error {
+	if fromID == "" || toID == "" || relation == "" {
+		return errors.New("link requires from, to and relation")
+	}
+	tx, err := c.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Unix()
+	if err := kbUpsertLink(tx, fromID, toID, relation, state, holder, evidence, now); err != nil {
+		return err
+	}
+	if kbIsCoupledRelation(relation) {
+		if _, err := tx.Exec(`UPDATE kb_links SET state=?,holder=?,evidence=?,updated_at=?
+			WHERE state<>? AND relation IN `+kbCoupledRelations+` AND `+kbLinkPair,
+			state, holder, evidence, now, state, fromID, toID, toID, fromID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (c *kbCorrect) upsertLink(fromID, toID, relation, state, holder, evidence string) error {
 	if fromID == "" || toID == "" || relation == "" {
 		return errors.New("link requires from, to and relation")
 	}
-	_, err := c.db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+	return kbUpsertLink(c.db, fromID, toID, relation, state, holder, evidence, time.Now().Unix())
+}
+
+func kbUpsertLink(q kbTxExecer, fromID, toID, relation, state, holder, evidence string, at int64) error {
+	_, err := q.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 		VALUES(?,?,?,?,?,?,?) ON CONFLICT(from_id,to_id,relation) DO UPDATE SET state=excluded.state,holder=excluded.holder,evidence=excluded.evidence,updated_at=excluded.updated_at`,
-		fromID, toID, relation, state, holder, evidence, time.Now().Unix())
+		fromID, toID, relation, state, holder, evidence, at)
+	return err
+}
+
+func kbLinkPairExcluded(q kbRowQuerier, fromID, toID string) (bool, error) {
+	var excluded bool
+	err := q.QueryRow(`SELECT EXISTS (SELECT 1 FROM kb_links WHERE state=? AND relation IN `+kbCoupledRelations+` AND `+kbLinkPair+`)`,
+		kbLinkExcluded, fromID, toID, toID, fromID).Scan(&excluded)
+	return excluded, err
+}
+
+// Before v10 a correction could leave another edge of the pair active.
+func migrateKBLinkExclusions(tx *sql.Tx) error {
+	_, err := tx.Exec(`UPDATE kb_links AS live SET state=?, holder=?
+		WHERE live.state=? AND live.relation IN `+kbCoupledRelations+` AND EXISTS (
+			SELECT 1 FROM kb_links AS blocked WHERE blocked.state=? AND blocked.holder=? AND blocked.relation IN `+kbCoupledRelations+`
+				AND ((blocked.from_id=live.from_id AND blocked.to_id=live.to_id)
+					OR (blocked.from_id=live.to_id AND blocked.to_id=live.from_id)))`,
+		kbLinkExcluded, kbWriterUser, kbLinkActive, kbLinkExcluded, kbWriterUser)
 	return err
 }
 
@@ -87,8 +144,8 @@ type kbLinkView struct {
 
 // detailedLinks returns both outgoing and incoming links for objectID, joined
 // with the linked object's true kind, title and metadata, excluding trashed or
-// expired targets. Bidirectional pairs pointing to the same target with the
-// same state collapse to one entry preferring the outgoing edge.
+// expired targets. Collapse coupled edges to one entry per target, preferring
+// exclusion and then the outgoing direction. Keep distinct custom relations.
 func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 	const q = `SELECT l.from_id, l.to_id, 'out' AS dir, l.relation, l.state, l.holder, l.evidence,
 			o.object_id AS target_id, o.kind, o.title, o.path,
@@ -107,16 +164,14 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 		JOIN kb_objects o ON o.object_id = l.from_id
 		LEFT JOIN kb_entity_meta m ON m.object_id = o.object_id
 		WHERE l.to_id = ? AND o.status <> 'trashed' AND (o.expire_at = 0 OR o.expire_at > unixepoch())
-		ORDER BY dir DESC, updated_at DESC, target_id ASC`
+		ORDER BY dir DESC, updated_at DESC, target_id ASC, relation ASC`
 	rows, err := c.db.Query(q, objectID, objectID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	type dedupKey struct{ target, relation, state string }
-	type targetState struct{ target, state string }
-	seen := map[dedupKey]bool{}
-	seenOut := map[targetState]bool{}
+	type linkKey struct{ target, relation, state string }
+	indexByLink := map[linkKey]int{}
 	out := []kbLinkView{}
 	var chatIdx []int
 	var chatIDs []any
@@ -128,19 +183,18 @@ func (c *kbCorrect) detailedLinks(objectID string) ([]kbLinkView, error) {
 			&lv.TargetID, &lv.Kind, &lv.Title, &path, &lv.OneLine, &lv.ProjectStatus, &lv.Importance, &updatedAt); err != nil {
 			return nil, err
 		}
-		ts := targetState{lv.TargetID, lv.State}
-		if lv.Direction == "in" && seenOut[ts] {
-			continue
-		}
-		k := dedupKey{lv.TargetID, lv.Relation, lv.State}
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		if lv.Direction == "out" {
-			seenOut[ts] = true
-		}
 		lv.Source = kbInferSourceFromPath(path)
+		key := linkKey{lv.TargetID, lv.Relation, lv.State}
+		if kbIsCoupledRelation(lv.Relation) {
+			key = linkKey{target: lv.TargetID}
+		}
+		if idx, ok := indexByLink[key]; ok {
+			if lv.State == kbLinkExcluded && out[idx].State != kbLinkExcluded {
+				out[idx] = lv
+			}
+			continue
+		}
+		indexByLink[key] = len(out)
 		if lv.Kind == kbKindChat {
 			chatIdx = append(chatIdx, len(out))
 			chatIDs = append(chatIDs, lv.TargetID)

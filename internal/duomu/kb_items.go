@@ -925,6 +925,21 @@ func (e *kbEngine) tagDueItemsIfDue(ctx context.Context, now time.Time) (int, er
 	return tagged, nil
 }
 
+func kbLinkItemProjectTx(ctx context.Context, tx *sql.Tx, projectID, itemID, evidence string, now int64) error {
+	excluded, err := kbLinkPairExcluded(tx, projectID, itemID)
+	if err != nil || excluded {
+		return err
+	}
+	for _, pair := range [][2]string{{projectID, itemID}, {itemID, projectID}} {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+			VALUES(?,?,?,?,?,?,?)`, pair[0], pair[1], kbLinkItem, kbLinkActive, kbWriterPipeline, evidence, now); err != nil {
+			return err
+		}
+	}
+	// The project's existing Sources view follows lineage.
+	return kbInsertGeneratedLink(ctx, tx, projectID, itemID, evidence)
+}
+
 // tagDueItems batch-tags untagged Feishu doc/minutes items via items.md
 // (up to kbItemsBatchSize per call and maxCalls per tick), links matched known
 // projects without inventing new ones, and backs off omitted or failed items.
@@ -1088,20 +1103,7 @@ func (e *kbEngine) tagDueItems(ctx context.Context, maxCalls int) (int, error) {
 			// Link to a matching known project ONLY (never invent new projects).
 			if projName := strings.TrimSpace(res.Project); projName != "" {
 				if match, exists := genProjects.find(projName, nil); exists {
-					if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-						VALUES(?,?,?,?,?,?,?)`,
-						match.ID, item.ObjectID, kbLinkItem, kbLinkActive, kbWriterPipeline, kbOneLine(res.Note), now); err != nil {
-						tx.Rollback()
-						return totalTagged, err
-					}
-					if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
-						VALUES(?,?,?,?,?,?,?)`,
-						item.ObjectID, match.ID, kbLinkItem, kbLinkActive, kbWriterPipeline, kbOneLine(res.Note), now); err != nil {
-						tx.Rollback()
-						return totalTagged, err
-					}
-					// Also record derived_from so the project's existing Sources view lists the linked doc.
-					if err := kbInsertGeneratedLink(ctx, tx, match.ID, item.ObjectID, kbOneLine(res.Note)); err != nil {
+					if err := kbLinkItemProjectTx(ctx, tx, match.ID, item.ObjectID, kbOneLine(res.Note), now); err != nil {
 						tx.Rollback()
 						return totalTagged, err
 					}

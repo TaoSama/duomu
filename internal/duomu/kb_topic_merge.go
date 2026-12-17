@@ -555,7 +555,9 @@ func applyKBTopicMergeOps(points []kbStoredTopicPoint, batch []kbTopicPendingRow
 		candsByID[fmt.Sprintf("c%d", i+1)] = c
 	}
 	out := slices.Clone(points)
-	at := func(id string) int { return slices.IndexFunc(out, func(p kbStoredTopicPoint) bool { return p.ID == id }) }
+	at := func(id string) int {
+		return slices.IndexFunc(out, func(p kbStoredTopicPoint) bool { return p.ID == id })
+	}
 	fromCands := func(ids []string) []kbTopicPendingRow {
 		var got []kbTopicPendingRow
 		for _, id := range ids {
@@ -980,14 +982,15 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 			if _, err := tx.Exec(`DELETE FROM kb_topic_points WHERE topic_id=?`, topicID); err != nil {
 				return nil, nil, nil, err
 			}
-			var pendingCnt, genCnt int
-			if err := tx.QueryRow(`SELECT count(*) FROM kb_topic_pending WHERE topic_id=?`, topicID).Scan(&pendingCnt); err != nil {
-				return nil, nil, nil, err
-			}
+			var genCnt int
 			if err := tx.QueryRow(`SELECT count(*) FROM kb_generated WHERE node_id=?`, topicID).Scan(&genCnt); err != nil {
 				return nil, nil, nil, err
 			}
-			if pendingCnt == 0 && genCnt == 0 && kbCanAutoPruneNode(tx, topicObj) {
+			canPrune, err := kbCanAutoPruneNode(tx, topicObj)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if genCnt == 0 && canPrune {
 				if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\')`, kbSuffixPattern(topicID)); err != nil {
 					return nil, nil, nil, err
 				}
@@ -1044,17 +1047,18 @@ func kbForgetSourceDerivedTx(tx *sql.Tx, removedSourceIDs []string, now int64) (
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		var logCnt, genCnt, linkCnt int
-		if err := tx.QueryRow(`SELECT count(*) FROM kb_project_log WHERE project_id=?`, pid).Scan(&logCnt); err != nil {
-			return nil, nil, nil, err
-		}
+		var genCnt, linkCnt int
 		if err := tx.QueryRow(`SELECT count(*) FROM kb_generated WHERE node_id=?`, pid).Scan(&genCnt); err != nil {
 			return nil, nil, nil, err
 		}
 		if err := tx.QueryRow(`SELECT count(*) FROM kb_links WHERE from_id=? AND relation=? AND state=?`, pid, kbDerivedLinkRelation, kbLinkActive).Scan(&linkCnt); err != nil {
 			return nil, nil, nil, err
 		}
-		if logCnt == 0 && genCnt == 0 && linkCnt == 0 && kbCanAutoPruneNode(tx, projObj) {
+		canPrune, err := kbCanAutoPruneNode(tx, projObj)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if genCnt == 0 && linkCnt == 0 && canPrune {
 			if _, err := tx.Exec(`DELETE FROM search_fts WHERE rowid IN (SELECT id FROM search_docs WHERE doc_id LIKE ? ESCAPE '\')`, kbSuffixPattern(pid)); err != nil {
 				return nil, nil, nil, err
 			}

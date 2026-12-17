@@ -37,6 +37,19 @@ func (e *kbEngine) appendNote(id, line string) error {
 	return nil
 }
 
+// Used by both contribution cleanup and its stale-prune backup manifest.
+const kbAutoPruneGuards = `
+    AND kind<>'person'
+    AND NOT EXISTS (SELECT 1 FROM kb_note_owners WHERE object_id=kb_objects.object_id)
+    AND NOT EXISTS (SELECT 1 FROM kb_merges WHERE (primary_id=kb_objects.object_id OR merged_id=kb_objects.object_id) AND split=0)
+    AND NOT EXISTS (SELECT 1 FROM kb_objects child WHERE child.parent_id=kb_objects.object_id)
+    AND NOT EXISTS (SELECT 1 FROM kb_topic_points WHERE topic_id=kb_objects.object_id)
+    AND NOT EXISTS (SELECT 1 FROM kb_topic_pending WHERE topic_id=kb_objects.object_id OR source_id=kb_objects.object_id)
+    AND NOT EXISTS (SELECT 1 FROM kb_project_log WHERE project_id=kb_objects.object_id)
+    AND NOT EXISTS (SELECT 1 FROM kb_items WHERE object_id=kb_objects.object_id)
+    AND NOT EXISTS (SELECT 1 FROM kb_links WHERE (from_id=kb_objects.object_id OR to_id=kb_objects.object_id)
+      AND (holder='user' OR relation IN ('participates','member','item')))`
+
 func migrateKBNoteRetention(db *sql.DB, store *kbStore) error {
 	version, err := kbKVString(db, kbSchemaKey)
 	if err != nil {
@@ -87,15 +100,21 @@ CREATE TRIGGER kb_delete_contribution AFTER DELETE ON kb_generated BEGIN
   DELETE FROM search_docs WHERE doc_id='kb:generated:' || OLD.source_id || ':' || OLD.node_id;
   DELETE FROM kb_objects WHERE object_id=OLD.node_id AND private=1 AND pinned=0
     AND parent_id='' AND deleted_at=0
-    AND NOT EXISTS (SELECT 1 FROM kb_note_owners WHERE object_id=OLD.node_id)
-    AND NOT EXISTS (SELECT 1 FROM kb_merges WHERE (primary_id=OLD.node_id OR merged_id=OLD.node_id) AND split=0)
-    AND NOT EXISTS (SELECT 1 FROM kb_generated WHERE node_id=OLD.node_id);
+    AND NOT EXISTS (SELECT 1 FROM kb_generated WHERE node_id=OLD.node_id)` + kbAutoPruneGuards + `;
 END;`); err != nil {
 		return err
 	}
 	// Old skips did not record which rules excluded them. Reconsider them
 	// once on upgrade with the same eligibility check as any queued job.
-	if _, err := tx.Exec(`DELETE FROM kb_jobs WHERE status=?`, kbJobSkipped); err != nil {
+	if version != "9" {
+		if _, err := tx.Exec(`DELETE FROM kb_jobs WHERE status=?`, kbJobSkipped); err != nil {
+			return err
+		}
+	}
+	if err := migrateKBLinkExclusions(tx); err != nil {
+		return err
+	}
+	if err := repairKBCompressBacklogTx(tx); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`,

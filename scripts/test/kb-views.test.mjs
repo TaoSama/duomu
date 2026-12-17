@@ -192,6 +192,7 @@ test("a stale detail response cannot overwrite the newest selected entry", async
   const html = hosts.get("kb-detail-col").innerHTML;
   assert.match(html, /Latest B/);
   assert.doesNotMatch(html, /Stale A/);
+  assert.equal(shared.kbState.detail.has(stale.object_id), false, "an older detail request cannot repopulate the cache");
 });
 
 function kbArchiveSwitchHarness() {
@@ -236,8 +237,15 @@ test("unlink and reallow stay bound to the rendered archive after selection move
   const renderingB = ctx.renderB();
   ctx.shared.kbState.selectedId = "b";
   await renderingB;
+  const { detail } = ctx.shared.kbState;
+  detail.set("c", { links: [] });
+  detail.set("d", { links: [] });
   await ctx.click(oldUnlink);
   await ctx.click(oldReallow);
+  assert.equal(detail.has("a"), false, "both corrections evict the rendered endpoint");
+  assert.equal(detail.has("c"), false, "unlink evicts the opposite endpoint");
+  assert.equal(detail.has("d"), false, "reallow evicts the opposite endpoint");
+  assert.equal(detail.has("b"), true, "a different selected archive keeps its cache");
 
   const exclude = ctx.calls.find(([path]) => path === "/api/kb/links/exclude");
   assert.ok(exclude, "unlink request was sent");

@@ -167,6 +167,12 @@ test("out-of-window pending row jumps to historical decision instead of opening 
   };
   let activePendingList = [{ id: "e-old-1", summary: "窗外旧决策1" }, { id: "e-old-2", summary: "窗外旧决策2" }];
   let foldTarget = "", runOpt = null;
+  const readerLender = {
+    yieldRun() {},
+    setWidth() {},
+    isBorrowed: () => false,
+    stepReader(reader) { win.history.state = { reader }; },
+  };
   const shared = {
     ...withMainChatStubs(),
     $: (s) => byId[s] || null,
@@ -175,8 +181,7 @@ test("out-of-window pending row jumps to historical decision instead of opening 
     esc, view: "collie", AT_BOTTOM_PX: 40, navCur: 1, runOpen: null, pendingOpen: false,
     taskPanel, taskDock: { pinned: false }, hdrStatus: { openId: "" }, composing: () => false,
     store: { get: (_, d) => d, set() {} }, roomFor: () => true, closeFilePane() {}, toggleTaskPanel() {},
-    setBesideW() {}, layerStep(st) { win.history.state = st; },
-    lendRunPane: (cb) => { lenderCb = cb; return { yieldRun() {} }; },
+    lendRunPane: (cb) => { lenderCb = cb; return readerLender; },
     activePending: () => activePendingList,
     renderPendingBar() {}, renderTaskPanel() {}, markProgrammaticScroll() {},
     jumpToEntry: async (id) => {

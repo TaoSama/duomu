@@ -20,6 +20,7 @@ type seenRound struct {
 	HasAgent          bool
 	AgentVer          listVersion
 	ActivityAt        time.Time
+	ActivityPending   bool // remote titles have yet to refresh after attachment
 	ActivityFetchedAt time.Time
 }
 
@@ -35,14 +36,16 @@ type seenPaneState struct {
 	// UsedAt: when it was first seen running or done, or given a message from
 	// here. Only a pane launched as a new session by the user (UserCreated)
 	// and not used yet is reported as fresh.
-	UsedAt                time.Time
-	UserCreated           bool
-	UpdatedAt             time.Time
-	startPending          bool        // created by RecordStart, not yet observed in any pane.list snapshot
-	startVer              listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
-	startRecordedAt       time.Time   // host monotonic time.Now() when RecordStart ran; pre-launch samples cannot prune it
-	lastSeenSeq           uint64      // CompletionSeq last acknowledged as seen; survives transient non-done glitches
-	reconnectSuppressedAt time.Time   // non-zero while a reconnect-suppressed round awaits fresh ActivityAt verification
+	UsedAt          time.Time
+	UserCreated     bool
+	UpdatedAt       time.Time
+	startPending    bool        // created by RecordStart, not yet observed in any pane.list snapshot
+	startVer        listVersion // lastVer[machine] when RecordStart ran; only a strictly newer snapshot may prune it
+	startRecordedAt time.Time   // host monotonic time.Now() when RecordStart ran; pre-launch samples cannot prune it
+	lastSeenSeq     uint64      // CompletionSeq last acknowledged as seen; survives transient non-done glitches
+
+	reconnectSuppressedAt  time.Time // non-zero while a reconnect-suppressed round awaits fresh ActivityAt verification
+	reconnectWaitingTitles bool      // the disputed round has not replaced the persisted acknowledgement
 }
 
 type seenPanes struct {
@@ -167,7 +170,9 @@ func timeToNano(t time.Time) int64 {
 }
 
 func (sp *seenPanes) saveLocked(e *seenPaneState) error {
-	if sp.db == nil || e == nil || e.Pane == "" {
+	// Keep the persisted acknowledgement until titles verify the new
+	// sequence or the user explicitly marks the current round read.
+	if sp.db == nil || e == nil || e.Pane == "" || e.reconnectWaitingTitles {
 		return nil
 	}
 	done, seen, userCreated := 0, 0, 0
@@ -332,6 +337,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		e.DoneSince = time.Time{}
 		e.Seen = false
 		e.reconnectSuppressedAt = time.Time{}
+		e.reconnectWaitingTitles = false
 		if round.HasAgent && round.CompletionSeq != e.lastSeenSeq {
 			e.lastSeenSeq = 0
 		}
@@ -351,14 +357,15 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		return status, time.Time{}
 	}
 
+	waitedForTitles := e != nil && e.reconnectWaitingTitles
 	fromUnverifiedReconnect := false
 	if sameSeenRound(e, round) {
-		fromUnverifiedReconnect = sp.verifyReconnectSuppressedLocked(e, round, now)
+		fromUnverifiedReconnect = sp.verifyReconnectSuppressedLocked(machine, e, round, now)
 		if !fromUnverifiedReconnect {
 			e.startPending = false
 			e.startVer = listVersion{}
 			e.startRecordedAt = time.Time{}
-			changed := false
+			changed := waitedForTitles && !e.reconnectWaitingTitles
 			if e.Session == "" && round.Session != "" {
 				e.Session = round.Session
 				changed = true
@@ -384,6 +391,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		e.DoneSince = time.Time{}
 		e.Seen = true
 		e.reconnectSuppressedAt = time.Time{}
+		e.reconnectWaitingTitles = false
 		e.startPending = false
 		e.startVer = listVersion{}
 		e.startRecordedAt = time.Time{}
@@ -401,6 +409,10 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 		next.DoneSince = time.Time{}
 		next.Seen = true
 		next.reconnectSuppressedAt = now
+		next.reconnectWaitingTitles = round.ActivityPending
+		if waitedForTitles && !next.reconnectWaitingTitles {
+			next.reconnectSuppressedAt = time.Time{}
+		}
 		next.startPending = false
 		next.startVer = listVersion{}
 		next.startRecordedAt = time.Time{}
@@ -421,7 +433,7 @@ func (sp *seenPanes) observeAt(pane, status string, round seenRound, ver listVer
 	// deterministic fallback timestamps instead of stamping startup/reconnect time.
 	var doneSince, firstSeenAt time.Time
 	usedAt := now // finishing a round means something was sent in it
-	if !isBaseline && !fromUnverifiedReconnect {
+	if !isBaseline && !fromUnverifiedReconnect && !waitedForTitles {
 		doneSince = now
 	}
 	if e != nil {
@@ -597,6 +609,7 @@ func (sp *seenPanes) mark(pane string) error {
 	next.UpdatedAt = now
 	next.lastSeenSeq = next.CompletionSeq
 	next.reconnectSuppressedAt = time.Time{}
+	next.reconnectWaitingTitles = false
 	if err := sp.saveLocked(&next); err != nil {
 		return err
 	}

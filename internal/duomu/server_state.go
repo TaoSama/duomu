@@ -121,11 +121,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 	s.seen.attachDB(s.supDB())
 	projectPathsByMachine := map[string]projectPaths{}
 	gitByMachine := map[string]sessionGitDirs{}
-	machineSince := map[string]time.Time{}
+	machinesByID := map[string]Machine{}
 	for _, m := range machines {
 		projectPathsByMachine[m.ID] = cachedProjectPaths(m.ID)
 		gitByMachine[m.ID] = cachedSessionGit(m.ID)
-		machineSince[m.ID] = m.Since
+		machinesByID[m.ID] = m
 	}
 	for _, p := range panes {
 		cwd := p.workingDir()
@@ -143,6 +143,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		v.ProjectPath = projectPathsByMachine[v.Machine][cwd]
 		v.Git = gitByMachine[v.Machine][cwd]
 		var activityAt, activityFetchedAt time.Time
+		var activityPending bool
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			if ps.WorkDir != "" {
@@ -152,7 +153,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 				v.Git = gitByMachine[v.Machine][ps.WorkDir] // nil until that checkout is read
 			}
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
-			if since := machineSince[v.Machine]; since.IsZero() || !titleFetched[v.Machine].Before(since) {
+			m := machinesByID[v.Machine]
+			// The node may have attached since Machines() was sampled.
+			activityPending = v.Machine != "" && (titleFetched[v.Machine].Before(m.Since) ||
+				sampleVer[v.Machine].Epoch > m.epoch || agentVer[v.Machine].Epoch > m.epoch)
+			if !activityPending {
 				activityAt = ps.ActivityAt
 				activityFetchedAt = titleFetched[v.Machine]
 			}
@@ -194,6 +199,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 				HasAgent:          hasAgent,
 				AgentVer:          agentVer[v.Machine],
 				ActivityAt:        activityAt,
+				ActivityPending:   activityPending,
 				ActivityFetchedAt: activityFetchedAt,
 			}
 			if round.Session == "" && ag.Session != nil && !strings.ContainsAny(ag.Session.Value, "/") {

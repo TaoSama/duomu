@@ -18,7 +18,7 @@ duomuApp.register(function* (shared) {
     titleCache.clear();
   }
 
-  async function loadDetail(id) {
+  async function loadDetail(id, seq) {
     const detail = h().state.detail;
     if (detail.has(id)) return detail.get(id);
     const [data, summaryRes] = await Promise.all([
@@ -42,7 +42,7 @@ duomuApp.register(function* (shared) {
       summary: summaryRes.summary || "",
       notes: data.notes || "",
     };
-    if (detail === h().state.detail) {
+    if (seq === detailSeq && detail === h().state.detail) {
       detail.set(id, bundle);
       titleCache.set(id, bundle.entry.title || id);
     }
@@ -410,7 +410,7 @@ duomuApp.register(function* (shared) {
       .forEach((b) => { b.disabled = true; });
     let bundle;
     try {
-      bundle = await loadDetail(id);
+      bundle = await loadDetail(id, seq);
       if (seq !== detailSeq) return;
     } catch (err) {
       if (seq !== detailSeq) return;
@@ -580,7 +580,7 @@ duomuApp.register(function* (shared) {
       return resolved.map((l) => `<div class="kb-rel-row" style="padding:8px 14px;gap:10px">
         ${shared.kbTileHTML({ kind: l.kind || "doc", title: l.title, source: l.source, chat_kind: l.chatKind, importance: l.importance }, "sm")}
         <span class="kb-rel-info"><div class="kb-rel-name muted">${esc(l.title)}</div><div class="kb-rel-sub">${esc(h().tt("kb.excludedHint", "自动整理不会再重新建立这条关联"))}</div></span>
-        <button type="button" class="btn small" data-kb-reallow="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-kb-owner="${esc(currentID)}" data-relation="${esc(l.relation)}">${esc(h().tt("kb.reallow", "重新允许"))}</button>
+        <button type="button" class="btn small" data-kb-reallow="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-relation="${esc(l.relation)}">${esc(h().tt("kb.reallow", "重新允许"))}</button>
       </div>`).join("");
     }
     const t = h().tt;
@@ -599,7 +599,7 @@ duomuApp.register(function* (shared) {
           <span class="kb-rel-info"><div class="kb-rel-name">${h().highlight(l.title, q)}</div>${sub ? `<div class="kb-rel-sub">${esc(sub)}</div>` : ""}</span>
           ${ico("chevron-right")}
         </button>
-        <button type="button" class="icon-btn kb-rel-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-kb-owner="${esc(currentID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
+        <button type="button" class="icon-btn kb-rel-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
       </div>`;
     };
     const renderPeopleGroup = (items, label) => {
@@ -610,7 +610,7 @@ duomuApp.register(function* (shared) {
           ${shared.kbTileHTML({ kind: "person", title: l.title, source: l.source }, "sm")}
           <span class="kb-person-name">${h().highlight(l.title, q)}</span>
         </button>
-        <button type="button" class="kb-person-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-kb-owner="${esc(currentID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
+        <button type="button" class="kb-person-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
       </span>`).join("");
       const more = items.length > LIMIT
         ? `<button type="button" class="kb-tl-more" data-kb-people-toggle>${esc(peopleExpanded ? t("kb.peopleLess", "收起人员") : t("kb.peopleMore", "查看全部 {n} 人", { n: items.length }))}</button>`
@@ -831,26 +831,17 @@ duomuApp.register(function* (shared) {
         }
         return;
       }
-      if (b.dataset.kbUnlink) {
-        const fromID = b.dataset.kbFrom;
-        const ownerID = b.dataset.kbOwner || fromID;
+      const { kbUnlink, kbReallow, kbFrom: fromID } = b.dataset;
+      const toID = kbUnlink || kbReallow;
+      if (toID) {
         try {
-          await h().api.excludeLink(fromID, b.dataset.kbUnlink, b.dataset.relation || "related");
+          const relation = b.dataset.relation || "related";
+          if (kbUnlink) await h().api.excludeLink(fromID, toID, relation);
+          else await h().api.reallowLink(fromID, toID, relation);
           st.detail.delete(fromID);
-          st.detail.delete(ownerID);
-          if (st.selectedId === ownerID) await renderKBDetail(ownerID, st.query.trim());
-          shared.toast?.(h().tt("kb.saved", "已保存"));
-        } catch (err) { shared.toast?.(err.message, "attn"); }
-        return;
-      }
-      if (b.dataset.kbReallow) {
-        const fromID = b.dataset.kbFrom;
-        const ownerID = b.dataset.kbOwner || fromID;
-        try {
-          await h().api.reallowLink(fromID, b.dataset.kbReallow, b.dataset.relation || "related");
-          st.detail.delete(fromID);
-          st.detail.delete(ownerID);
-          if (st.selectedId === ownerID) await renderKBDetail(ownerID, st.query.trim());
+          st.detail.delete(toID);
+          if (st.selectedId === fromID || st.selectedId === toID) await renderKBDetail(st.selectedId, st.query.trim());
+          if (kbUnlink) shared.toast?.(h().tt("kb.saved", "已保存"));
         } catch (err) { shared.toast?.(err.message, "attn"); }
         return;
       }

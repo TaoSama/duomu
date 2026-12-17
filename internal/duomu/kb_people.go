@@ -160,6 +160,10 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 		personID, ev.Source, ev.Ref, "sender:"+handleHash, now, now); err != nil {
 		return "", err
 	}
+	excluded, err := kbLinkPairExcluded(tx, personID, chatID)
+	if err != nil || excluded {
+		return personID, err
+	}
 	// Bidirectional person <-> chat links.
 	if err := kbInsertGeneratedLink(context.Background(), tx, personID, chatID, ""); err != nil {
 		return "", err
@@ -202,12 +206,16 @@ func kbLinkPersonProjectTx(tx *sql.Tx, personID, projectID string, now int64) er
 	if personID == "" || projectID == "" {
 		return nil
 	}
+	excluded, err := kbLinkPairExcluded(tx, personID, projectID)
+	if err != nil || excluded {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 		VALUES(?,?,?,?,?,?,?)`,
 		personID, projectID, kbLinkMember, kbLinkActive, kbWriterPipeline, "", now); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+	_, err = tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 		VALUES(?,?,?,?,?,?,?)`,
 		projectID, personID, kbLinkMember, kbLinkActive, kbWriterPipeline, "", now)
 	return err
@@ -566,6 +574,7 @@ type kbPendingHandleWrite struct {
 
 // applyKBCompressPeopleTx upserts person objects for compress people entries
 // that match an archived sender in source, storing only the HMAC-hashed handle.
+// Omitted people retain their contributions: compression only sees one window.
 func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, source *kbObject, inputHash string, people []kbCompressedPerson) ([]kbPendingHandleWrite, error) {
 	if len(people) == 0 || source == nil || source.Kind != kbKindChat {
 		return nil, nil
@@ -579,7 +588,6 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 	}
 	now := in.engine.clock().Unix()
 	var handleWrites []kbPendingHandleWrite
-	var keptIDs []string
 	seen := map[string]bool{}
 	for _, item := range people {
 		name := strings.TrimSpace(item.Name)
@@ -601,7 +609,6 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 			continue
 		}
 		seen[personID] = true
-		keptIDs = append(keptIDs, personID)
 		path, err := kbDerivedObjectPath(kbKindPerson, personID)
 		if err != nil {
 			return nil, err
@@ -630,6 +637,13 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 			last_seen_at=MAX(kb_provenance.last_seen_at, excluded.last_seen_at)`,
 			personID, sender.Source, source.ID, "sender:"+handleHash, now, now); err != nil {
 			return nil, err
+		}
+		excluded, err := kbLinkPairExcluded(tx, personID, source.ID)
+		if err != nil {
+			return nil, err
+		}
+		if excluded {
+			continue
 		}
 		if err := kbInsertGeneratedLink(ctx, tx, personID, source.ID, note); err != nil {
 			return nil, err
@@ -675,9 +689,6 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		handleWrites = append(handleWrites, kbPendingHandleWrite{
 			personID: personID, source: sender.Source, handleHash: handleHash,
 		})
-	}
-	if err := kbReplaceLaneContributionsTx(ctx, tx, source.ID, inputHash, kbKindPerson, keptIDs); err != nil {
-		return nil, err
 	}
 	return handleWrites, nil
 }

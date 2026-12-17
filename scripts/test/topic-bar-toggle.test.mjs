@@ -247,6 +247,12 @@ function barRuntimeFixture() {
     },
   };
   let jumpedId = "", activePendingList = [{ id: "e1", summary: "待拍板" }];
+  const readerLender = {
+    yieldRun() {},
+    setWidth() {},
+    isBorrowed: () => false,
+    stepReader(reader) { win.history.state = { reader }; },
+  };
   const shared = {
     ...withMainChatStubs(),
     $: (s) => idMap[s] || null,
@@ -255,7 +261,7 @@ function barRuntimeFixture() {
     esc, view: "collie", AT_BOTTOM_PX: 40, navCur: 1, runOpen: null, pendingOpen: false,
     taskPanel, taskDock: { pinned: false }, hdrStatus: { openId: "" }, composing: () => false,
     store: { get: (_, d) => d, set() {} }, roomFor: () => true, closeFilePane() {}, toggleTaskPanel() {},
-    setBesideW() {}, layerStep(st) { win.history.state = st; }, lendRunPane: () => ({ yieldRun() {} }),
+    lendRunPane: () => readerLender,
     activePending: () => activePendingList,
     jumpToEntry: (id) => { jumpedId = id; },
     renderPendingBar() {},

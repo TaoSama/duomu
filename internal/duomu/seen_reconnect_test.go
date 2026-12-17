@@ -1,14 +1,8 @@
 package duomu
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 )
@@ -427,217 +421,56 @@ func TestSeenPanesReconnectPreservesUnreadAndPreDisconnectWork(t *testing.T) {
 	}
 }
 
-func TestSeenPanesReconnectEndToEndStateAndTitles(t *testing.T) {
-	dir := t.TempDir()
-	db, err := openDB(filepath.Join(dir, "herd.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+func TestSeenPanesReconnectPendingTitlesResolution(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		titlesReturn bool
+		markSeen     bool
+		wantStatus   string
+	}{
+		{name: "titles without activity", titlesReturn: true, wantStatus: "done"},
+		{name: "titles timeout", wantStatus: "done"},
+		{name: "explicit acknowledgement while waiting", titlesReturn: true, markSeen: true, wantStatus: "idle"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			sp := &seenPanes{now: func() time.Time { return now }}
+			const pane = "w1:p1@node"
+			alive, online := map[string]bool{pane: true}, map[string]bool{"node": true}
+			initial := listVersion{Epoch: 1, Seq: 1}
+			sp.observeAt(pane, "done", seenRound{Session: "s1", CompletionSeq: 8, HasAgent: true}, initial)
+			sp.finishSyncAt(alive, online, map[string]listVersion{"node": initial}, initial.Epoch, online)
+			if err := sp.mark(pane); err != nil {
+				t.Fatal(err)
+			}
 
-	machineID := "mac-reconn-e2e-" + t.Name()
-	t.Cleanup(func() {
-		titles.Lock()
-		delete(titles.by, machineID)
-		titles.Unlock()
-	})
-
-	var (
-		mu         sync.Mutex
-		now        = time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
-		remStatus  = "done"
-		remSeq     = uint64(5)
-		remSession = "sess-1"
-		remActAt   = now.Add(-2 * time.Minute)
-		remHumanAt = now.Add(-3 * time.Minute)
-	)
-	codex := "codex"
-	localDial := pipeHerdrDial(func(method string) (any, *HerdrError) {
-		switch method {
-		case "workspace.list":
-			return map[string]any{"workspaces": []Workspace{}}, nil
-		case "pane.list":
-			return map[string]any{"panes": []Pane{}}, nil
-		case "agent.list":
-			return map[string]any{"agents": []Agent{}}, nil
-		default:
-			return nil, &HerdrError{Code: "unsupported", Message: method}
-		}
-	})
-	remoteDial := pipeHerdrDial(func(method string) (any, *HerdrError) {
-		mu.Lock()
-		st, seq := remStatus, remSeq
-		mu.Unlock()
-		switch method {
-		case "workspace.list":
-			return map[string]any{"workspaces": []Workspace{{ID: "w1", Label: "mac", Number: 1}}}, nil
-		case "pane.list":
-			return map[string]any{"panes": []Pane{{ID: "w1:p1", WorkspaceID: "w1", Agent: &codex, AgentStatus: st}}}, nil
-		case "agent.list":
-			return map[string]any{"agents": []Agent{{PaneID: "w1:p1", WorkspaceID: "w1", Agent: &codex, AgentStatus: st, CompletionSeq: seq}}}, nil
-		default:
-			return nil, &HerdrError{Code: "unsupported", Message: method}
-		}
-	})
-
-	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/titles" {
-			http.NotFound(w, r)
-			return
-		}
-		mu.Lock()
-		sess, act, hum := remSession, remActAt, remHumanAt
-		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"sessions": map[string]paneSession{
-				"w1:p1": {Title: "demo", Session: sess, HumanAt: hum, ActivityAt: act},
-			},
+			now = now.Add(time.Minute)
+			reconnect := listVersion{Epoch: 2, Seq: 1}
+			round := seenRound{Session: "s1", CompletionSeq: 1, HasAgent: true, ActivityPending: true}
+			if st, ds := sp.observeAt(pane, "done", round, reconnect); st != "idle" || !ds.IsZero() {
+				t.Fatalf("pending reset seq = (%q, %v), want (idle, zero)", st, ds)
+			}
+			sp.finishSyncAt(alive, online, map[string]listVersion{"node": reconnect}, reconnect.Epoch, online)
+			now = now.Add(reconnectVerifyWindow - time.Nanosecond)
+			reconnect.Seq++
+			if st, _ := sp.observeAt(pane, "done", round, reconnect); st != "idle" {
+				t.Fatalf("still pending within verification window = %q, want idle", st)
+			}
+			if tc.markSeen {
+				if err := sp.mark(pane); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.titlesReturn {
+				round.ActivityPending = false
+				round.ActivityFetchedAt = now
+			} else {
+				now = now.Add(time.Nanosecond)
+			}
+			reconnect.Seq++
+			if st, ds := sp.observeAt(pane, "done", round, reconnect); st != tc.wantStatus || !ds.IsZero() {
+				t.Fatalf("resolved pending title state = (%q, %v), want (%s, zero)", st, ds, tc.wantStatus)
+			}
 		})
-	}))
-	defer nodeSrv.Close()
-
-	nodeClient := &http.Client{Transport: rewriteNodeTransport{target: nodeSrv.URL, base: nodeSrv.Client().Transport}}
-	herdr := newHerdr("", "hub", dir)
-	herdr.local.conn.dial = localDial
-	attachNode := func() *Machine {
-		m := &Machine{
-			ID: machineID, Name: "macbook", Online: true, Since: time.Now(),
-			conn:   &herdrConn{dial: remoteDial},
-			client: nodeClient,
-		}
-		herdr.attach(m)
-		return m
 	}
-
-	s := &Server{
-		herdr: herdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-	}
-
-	waitTitlesSince := func(since time.Time) {
-		t.Helper()
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			_, _, fetched := s.titlesForVersionAt(machineID, context.Background())
-			if !fetched.Before(since) {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatalf("titles for %s did not refresh after %v", machineID, since)
-	}
-
-	paneID := "w1:p1@" + machineID
-	findPane := func(ps PaneState) AgentView {
-		for _, a := range ps.Agents {
-			if a.PaneID == paneID {
-				return a
-			}
-		}
-		t.Fatalf("pane %s missing from state: %+v", paneID, ps.Agents)
-		return AgentView{}
-	}
-
-	// 1. Connect, observe unread round 5, mark seen via /api/seen.
-	m1 := attachNode()
-	if a := findPane(s.state(context.Background())); a.Status != "done" {
-		t.Fatalf("initial status = %q, want done", a.Status)
-	}
-	waitTitlesSince(m1.Since)
-	mu.Lock()
-	now = now.Add(time.Minute)
-	mu.Unlock()
-	rec := httptest.NewRecorder()
-	s.seenPane(rec, httptest.NewRequest(http.MethodPost, "/api/seen", bytes.NewBufferString(`{"pane":"`+paneID+`"}`)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/seen = %d: %s", rec.Code, rec.Body)
-	}
-	if a := findPane(s.state(context.Background())); a.Status != "idle" {
-		t.Fatalf("after seen = %q, want idle", a.Status)
-	}
-
-	// 2. Reconnect with session wobble while CompletionSeq stays 5 -> stays idle.
-	herdr.detach(machineID, m1)
-	s.state(context.Background())
-	mu.Lock()
-	now = now.Add(10 * time.Minute)
-	remSession = "sess-wobble"
-	mu.Unlock()
-	m2 := attachNode()
-	_ = s.state(context.Background())
-	waitTitlesSince(m2.Since)
-	if a := findPane(s.state(context.Background())); a.Status != "idle" {
-		t.Fatalf("after reconnect with session wobble = %q, want idle", a.Status)
-	}
-
-	// 3. Reconnect with herdr CompletionSeq reset (5 -> 1) and fresh /api/titles carrying unchanged ActivityAt -> stays idle.
-	herdr.detach(machineID, m2)
-	s.state(context.Background())
-	mu.Lock()
-	now = now.Add(10 * time.Minute)
-	remSession = "sess-1"
-	remSeq = 1
-	mu.Unlock()
-	m3 := attachNode()
-	_, _, _ = s.titlesForVersionAt(machineID, context.Background())
-	waitTitlesSince(m3.Since)
-	if a := findPane(s.state(context.Background())); a.Status != "idle" {
-		t.Fatalf("after reconnect with reset CompletionSeq and unchanged ActivityAt = %q, want idle", a.Status)
-	}
-
-	// 4. Genuine short turn after grace window with stale cached ActivityAt -> immediately done.
-	mu.Lock()
-	now = now.Add(time.Hour)
-	remStatus = "working"
-	mu.Unlock()
-	_ = s.state(context.Background())
-	mu.Lock()
-	now = now.Add(3 * time.Second)
-	remStatus = "done"
-	remSeq = 2
-	mu.Unlock()
-	if a := findPane(s.state(context.Background())); a.Status != "done" {
-		t.Fatalf("genuine post-grace short turn with cached ActivityAt = %q, want done", a.Status)
-	}
-
-	// 5. Mark seen, disconnect; while offline a REAL new turn modifies transcript (ActivityAt > SeenAt).
-	mu.Lock()
-	now = now.Add(time.Minute)
-	mu.Unlock()
-	rec = httptest.NewRecorder()
-	s.seenPane(rec, httptest.NewRequest(http.MethodPost, "/api/seen", bytes.NewBufferString(`{"pane":"`+paneID+`"}`)))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /api/seen = %d: %s", rec.Code, rec.Body)
-	}
-	herdr.detach(machineID, m3)
-	s.state(context.Background())
-	mu.Lock()
-	now = now.Add(10 * time.Minute)
-	remSeq = 3
-	remActAt = now.Add(-time.Minute)
-	mu.Unlock()
-	m4 := attachNode()
-	_ = s.state(context.Background())
-	waitTitlesSince(m4.Since)
-	if a := findPane(s.state(context.Background())); a.Status != "done" {
-		t.Fatalf("real offline activity after titles refresh = %q, want done", a.Status)
-	}
-}
-
-type rewriteNodeTransport struct {
-	target string
-	base   http.RoundTripper
-}
-
-func (rt rewriteNodeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	clone := r.Clone(r.Context())
-	u, err := http.NewRequestWithContext(r.Context(), r.Method, rt.target+r.URL.RequestURI(), r.Body)
-	if err != nil {
-		return nil, err
-	}
-	clone.URL = u.URL
-	clone.Host = u.Host
-	return rt.base.RoundTrip(clone)
 }

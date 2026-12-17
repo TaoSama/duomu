@@ -85,18 +85,25 @@ func storedKBOutboxRowsForObject(q kbQuerier, objectID string) ([]kbStoredOutbox
 	return out, rows.Err()
 }
 
+type kbCompressBatch struct {
+	news        string
+	lastTS      int64
+	lastEventID string
+	hasMore     bool
+}
+
 // rollingCompressNews returns the bounded incremental message batch since
-// covered_ts/covered_event_id (or the last 30 days on first compress), along
-// with the watermark of the last included outbox row.
-func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (news string, lastTS int64, lastEventID string, err error) {
+// covered_ts/covered_event_id (or the last 30 days on first compress).
+func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (kbCompressBatch, error) {
 	meta, err := loadKBEntityMeta(q, obj.ID)
 	if err != nil {
-		return "", 0, "", err
+		return kbCompressBatch{}, err
 	}
 	rows, err := storedKBOutboxRowsForObject(q, obj.ID)
 	if err != nil {
-		return "", 0, "", err
+		return kbCompressBatch{}, err
 	}
+	batch := kbCompressBatch{lastTS: meta.CoveredTS, lastEventID: meta.CoveredEventID}
 	hasCursor := meta.CoveredTS > 0 || meta.CoveredEventID != ""
 	cutoff := in.engine.clock().AddDate(0, 0, -kbCompressFirstLookbackDays)
 	var lines []string
@@ -113,25 +120,31 @@ func (in *kbIngest) rollingCompressNews(q kbRowAndMultiQuerier, obj *kbObject) (
 		if line == "" {
 			continue
 		}
-		if totalBytes > 0 && totalBytes+len(line)+1 > kbJobInputMaxBytes {
+		if len(lines) > 0 && totalBytes+len(line)+1 > kbJobInputMaxBytes {
+			batch.hasMore = true
 			break
 		}
+		if len(lines) > 0 {
+			totalBytes++
+		}
 		lines = append(lines, line)
-		totalBytes += len(line) + 1
-		lastTS = r.CreatedAt
-		lastEventID = r.EventID
+		totalBytes += len(line)
+		batch.lastTS = r.CreatedAt
+		batch.lastEventID = r.EventID
 	}
 	if len(lines) == 0 {
 		// Fallback when search_docs was updated directly (e.g. unit fixtures)
 		// or no messages fall within the incremental slice.
 		var body string
-		bodyErr := q.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+obj.Kind+":"+obj.ID).Scan(&body)
-		if errors.Is(bodyErr, sql.ErrNoRows) {
-			bodyErr = nil
+		err := q.QueryRow(`SELECT body FROM search_docs WHERE doc_id=?`, "kb:"+obj.Kind+":"+obj.ID).Scan(&body)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = nil
 		}
-		return truncateUTF8Bytes(body, kbJobInputMaxBytes), meta.CoveredTS, meta.CoveredEventID, bodyErr
+		batch.news = truncateUTF8Bytes(body, kbJobInputMaxBytes)
+		return batch, err
 	}
-	return truncateUTF8Bytes(strings.Join(lines, "\n"), kbJobInputMaxBytes), lastTS, lastEventID, nil
+	batch.news = truncateUTF8Bytes(strings.Join(lines, "\n"), kbJobInputMaxBytes)
+	return batch, nil
 }
 
 // kbAppendProjectLogTx appends one timeline entry to kb_project_log unless an
@@ -356,6 +369,7 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 		WHERE o.kind='project' AND o.status IN ('active','fading') AND o.sensitive=0
 			AND m.dirty=1 AND COALESCE(m.project_status,'active') NOT IN ('ignored','merged')
 			AND (o.object_id LIKE 'auto-project-%' OR o.pinned=0)
+			AND NOT EXISTS (`+kbProjectPartialSummary+` AND l.from_id=o.object_id)
 			AND NOT EXISTS (SELECT 1 FROM kb_jobs j WHERE j.object_id=o.object_id
 				AND j.lane=? AND j.status IN ('pending','running'))
 		ORDER BY m.relevance DESC, o.updated_at DESC, o.object_id
@@ -412,6 +426,13 @@ type kbRowAndMultiQuerier interface {
 }
 
 func (in *kbIngest) buildProjectRefreshInput(q kbRowAndMultiQuerier, projectID string) (kbProjectRefreshPayload, error) {
+	var partial bool
+	if err := q.QueryRow(`SELECT EXISTS (`+kbProjectPartialSummary+` AND l.from_id=?)`, projectID).Scan(&partial); err != nil {
+		return kbProjectRefreshPayload{}, err
+	}
+	if partial {
+		return kbProjectRefreshPayload{}, errKBProjectCompressPending
+	}
 	obj, err := scanKBObject(q.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, projectID))
 	if err != nil {
 		return kbProjectRefreshPayload{}, err

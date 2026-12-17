@@ -326,12 +326,12 @@ func (h *Herdr) attach(m *Machine) {
 		old.close()
 	}
 	initMachineListStateLocked(m, true)
-	h.remote[m.ID] = m
-	cb := h.onChange
-	h.mu.Unlock()
 	if m.ID != "" {
 		forgetMachineTitles(m.ID)
 	}
+	h.remote[m.ID] = m
+	cb := h.onChange
+	h.mu.Unlock()
 	if cb != nil {
 		cb()
 	}
