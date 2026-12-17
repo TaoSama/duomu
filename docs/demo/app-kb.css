@@ -399,12 +399,15 @@ a.kb-src-row:hover { background: var(--bg-2); }
 .kb-rule-name { display: inline-flex; align-items: center; gap: 8px; min-width: 156px; font-weight: var(--fw-medium); }
 .kb-rule-param { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-small); color: var(--t-secondary); }
 .kb-rule-param input[type="number"] { width: 72px; height: var(--input-h); padding: 0 7px; font-size: var(--fs-small); }
+.kb-rule-param input[data-kb-retention-days] { width: 104px; }
 .kb-override-item {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: 8px 14px; padding: 10px 12px;
   border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); background: var(--bg-2);
 }
 .kb-override-item + .kb-override-item { margin-top: 8px; }
+.auto-body:has(.kb-set-actions) { padding-bottom: 0; }
+.auto-body:has(.kb-set-actions) > :last-child { margin-bottom: max(40px, env(safe-area-inset-bottom)); }
 .kb-set-actions {
   position: sticky; bottom: 0; z-index: 4;
   display: flex; align-items: center; justify-content: space-between; gap: 10px;

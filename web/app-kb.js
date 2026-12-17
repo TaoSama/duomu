@@ -8,6 +8,8 @@ duomuApp.register(function* (shared) {
     get kbHelpers() { return helpers; },
     get kbNavigate() { return kbNavigate; },
     get loadKBSettingsCard() { return loadKBSettingsCard; },
+    get configureKBEnabled() { return configureKBEnabled; },
+    get kbSettingsForWrite() { return kbSettingsForWrite; },
     get postKBSettings() { return postKBSettings; },
     get acceptKBSettings() { return acceptKBSettings; },
   };
@@ -382,12 +384,34 @@ duomuApp.register(function* (shared) {
     return request;
   }
 
+  let settingsToggle;
+  function configureKBEnabled(enabled) {
+    const toggle = async () => {
+      const result = await api.post("/api/ext/kb", { enabled });
+      await loadKBSettingsCard({ fresh: true });
+      return result;
+    };
+    const request = (settingsToggle ?? Promise.resolve()).then(toggle, toggle);
+    const pending = request.finally(() => {
+      if (settingsToggle === pending) settingsToggle = null;
+    });
+    settingsToggle = pending;
+    return pending;
+  }
+
+  async function kbSettingsForWrite() {
+    // An extension switch increments the same configuration version used by
+    // the fade and model controls, even when their DOM is kept mounted.
+    while (settingsToggle) await settingsToggle;
+    return state.settingsData?.settings;
+  }
+
   // The settings document is replaced whole on the server, so every save
   // echoes the full document and only patches its own field. The engine
   // switch and auto-fade therefore cannot reset each other, and provider/model
   // survive every save. A 409 bubbles to the caller, which re-GETs and redraws.
   async function postKBSettings(patch) {
-    const cur = state.settingsData?.settings || {};
+    const cur = await kbSettingsForWrite() || {};
     const payload = {
       enabled: cur.enabled === true,
       auto_fade: cur.auto_fade !== false,

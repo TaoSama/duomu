@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -222,4 +224,97 @@ func TestKBRulesRejectUnknownAndDuplicateRules(t *testing.T) {
 		t.Fatalf("default rules must be valid: %v", err)
 	}
 	_ = sp
+}
+
+func TestKBRulesTopicGroupMigration(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	rules := defaultKBRules()
+	if !reflect.DeepEqual(rules.ChatLayers[5:8], [][]string{{kbRuleMuted}, {kbRuleTopicGroup}, {kbRuleCollapsed}}) ||
+		rules.ChatRules[kbRuleTopicGroup] != (kbChatRule{}) {
+		t.Fatalf("unexpected default topic group rule: %+v", rules)
+	}
+	rules.ChatLayers = slices.Delete(rules.ChatLayers, 6, 7)
+	delete(rules.ChatRules, kbRuleTopicGroup)
+	rules.Version = 18
+	rules.ChatRules[kbRuleGroup] = kbChatRule{Enabled: true, Days: 15}
+	rules.ChatRules[kbRuleMuted] = kbChatRule{Enabled: true, Days: 2}
+	// Simulate an older user moving collapsed earlier than muted.
+	rules.ChatLayers[4], rules.ChatLayers[6] = rules.ChatLayers[6], rules.ChatLayers[4]
+	if err := kbPutKV(sp.db, kbRulesKey, rules); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadKBRules(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules.ChatLayers = slices.Insert(rules.ChatLayers, 5, []string{kbRuleTopicGroup})
+	rules.ChatRules[kbRuleTopicGroup] = kbChatRule{}
+	if !reflect.DeepEqual(loaded, rules) {
+		t.Fatalf("migrated rules = %+v, want %+v", loaded, rules)
+	}
+	if err := validateKBRules(loaded); err != nil {
+		t.Fatal(err)
+	}
+
+	// A newer config retains the user's chosen location, switch and days.
+	rules.ChatLayers[1], rules.ChatLayers[5] = rules.ChatLayers[5], rules.ChatLayers[1]
+	rules.ChatRules[kbRuleTopicGroup] = kbChatRule{Enabled: true, Days: 21}
+	if err := kbPutKV(sp.db, kbRulesKey, rules); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = loadKBRules(sp.db)
+	if err != nil || !reflect.DeepEqual(loaded, rules) {
+		t.Fatalf("loading saved topic group settings = %+v, %v; want %+v", loaded, err, rules)
+	}
+}
+
+func TestKBRulesRetentionBoundaries(t *testing.T) {
+	sp, call := newKBTestEnv(t)
+	const path = "/api/super/kb/rules"
+	const now = 1000
+	version := int64(0)
+	for _, days := range []int{-1, 0, 1, kbRetentionDaysMax, kbRetentionDaysMax + 1} {
+		rules := defaultKBRules()
+		rules.Version = version
+		rules.ChatRules[kbRuleTopicGroup] = kbChatRule{Enabled: true, Days: days}
+		rules.DocRules[kbRuleViewed] = kbDocRule{Enabled: true, Days: days}
+		rules.Overrides = []kbOverride{{Source: "ext:larkx", Ref: "kept", Mode: "keep", Days: days}}
+		if days < 0 || days > kbRetentionDaysMax {
+			for _, field := range []string{"chat", "doc", "override"} {
+				invalid := defaultKBRules()
+				invalid.Version = version
+				switch field {
+				case "chat":
+					invalid.ChatRules = rules.ChatRules
+				case "doc":
+					invalid.DocRules = rules.DocRules
+				case "override":
+					invalid.Overrides = rules.Overrides
+				}
+				if res := call("POST", path, map[string]any{"version": version, "kb_rules": invalid}); res.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("%s days %d = %d, want 422", field, days, res.Code)
+				}
+			}
+			continue
+		}
+		res := call("POST", path, map[string]any{"version": version, "kb_rules": rules})
+		if res.Code != http.StatusOK {
+			t.Fatalf("save rules with days %d: %d %s", days, res.Code, res.Body)
+		}
+		version++
+		sel := newKBSelection(sp.kb.currentRules())
+		wantDays := days
+		if wantDays == 0 {
+			wantDays = rules.Retention.TextDays
+		}
+		for _, decision := range []kbDecision{
+			sel.Evaluate(kbEvent{ChatKind: chatGroup, TopicGroup: true}),
+			sel.EvaluateDoc(kbEvent{DocSignals: map[string]bool{kbRuleViewed: true}}),
+			sel.Evaluate(kbEvent{Source: "ext:larkx", Ref: "kept"}),
+		} {
+			if !decision.Store || decision.Days != days || sp.kb.ingest.expireAt(decision, now) != now+int64(wantDays)*86400 {
+				t.Fatalf("days %d, decision %+v did not expire after %d days", days, decision, wantDays)
+			}
+		}
+	}
 }

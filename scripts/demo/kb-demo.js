@@ -56,6 +56,20 @@
 
   const kbJSON = (obj) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
   const mockSettings = { enabled: true, version: 1, auto_fade: true, provider_id: "", model: "", machine: "" };
+  let mockRules = {
+    version: 0,
+    chat_layers: [["mentions", "mine"], ["dm"], ["group"], ["bot"], ["official"], ["muted"], ["topic_group"], ["collapsed"], ["done"]],
+    doc_layers: [["mentions", "comment_mentions"], ["authored"], ["viewed"]],
+    chat_rules: {
+      mentions: { enabled: true, include_all: true }, mine: { enabled: true, context: 50 },
+      dm: { enabled: true }, group: { enabled: false }, bot: { enabled: false },
+      official: { enabled: false }, muted: { enabled: false }, topic_group: { enabled: false },
+      collapsed: { enabled: false }, done: { enabled: false },
+    },
+    doc_rules: { mentions: { enabled: true }, comment_mentions: { enabled: true }, authored: { enabled: true }, viewed: { enabled: true } },
+    overrides: [],
+    retention: { text_days: 365, attachment_days: 30 },
+  };
   const demoFetch = window.fetch.bind(window);
   const kbFrame = () => ({ kb: mockSettings.enabled, kb_status: mockSettings.enabled ? "on" : "off", kb_rev: mockSettings.version });
   // Topic points for the knowledge map, as GET /api/kb/map serves them.
@@ -117,19 +131,11 @@
       return kbJSON({ settings: { enabled: true, version: 1, auto_fade: true }, status: "starting", rev: 2 });
     }
     if (p === "/api/super/kb/rules") {
-      return kbJSON({ kb_rules: {
-        version: 0,
-        chat_layers: [["mentions", "mine"], ["dm"], ["group"], ["bot"], ["official"], ["muted"], ["collapsed"], ["done"]],
-        doc_layers: [["mentions", "comment_mentions"], ["authored"], ["viewed"]],
-        chat_rules: {
-          mentions: { enabled: true, include_all: true }, mine: { enabled: true, context: 50 },
-          dm: { enabled: true }, group: { enabled: false }, bot: { enabled: false },
-          official: { enabled: false }, muted: { enabled: false }, collapsed: { enabled: false }, done: { enabled: false },
-        },
-        doc_rules: { mentions: { enabled: true }, comment_mentions: { enabled: true }, authored: { enabled: true }, viewed: { enabled: true } },
-        overrides: [],
-        retention: { text_days: 365, attachment_days: 30 },
-      } });
+      if (init?.method === "POST") {
+        const { kb_rules } = JSON.parse(init.body);
+        mockRules = { ...kb_rules, version: mockRules.version + 1 };
+      }
+      return kbJSON({ kb_rules: mockRules });
     }
     if (p === "/api/kb/overview") {
       if (url.searchParams.get("fault") === "1") {

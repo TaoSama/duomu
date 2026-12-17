@@ -196,10 +196,6 @@
         return connectionIssue("error", v.status.error);
       }
       if (v.status?.state === "ok") {
-        if (m.id === "kb") {
-          const label = tx("ext.stRunning", null, "运行中");
-          return { key: "on", dot: "online", label, text: label, ok: true, tone: "plain" };
-        }
         return { key: "on", dot: "online", label: tx("ext.stRunning", null, "运行中"), text: v.status.account ? tx("ext.stEnabledAccount", { account: v.status.account }, "已开启 · " + v.status.account) : tx("ext.stEnabled", null, "已开启"), ok: true };
       }
       return { key: "on", dot: "online", label: tx("ext.stEnabled", null, "已开启"), text: tx("ext.stEnabledNoProc", null, "已开启（不需要运行程序）"), ok: true };
@@ -219,7 +215,7 @@
     return connectionIssue("error", s.error);
   }
   const TONE_OF = { on: "ok", login: "attn", error: "bad", starting: "info busy", off: "off" };
-  const statePill = (st) => `<span class="pill ${st.tone || TONE_OF[st.key] || "off"}">${esc(st.label)}</span>`;
+  const statePill = (st) => `<span class="pill ${TONE_OF[st.key] || "off"}">${esc(st.label)}</span>`;
   const TONE = { asleep: "off", blocked: "bad" };
   const extIcon = (m, st, big) => `<span class="ext-icon ${TONE[st?.dot] || ""}${m.icon_url ? " logo" : ""}${big ? " big" : ""}" aria-hidden="true">${m.icon_url ? `<img src="${esc(m.icon_url)}" alt="">` : esc((m.label || m.name || m.id).slice(0, 1))}</span>`;
   function usesSecretLogin(v) {

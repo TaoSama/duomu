@@ -119,7 +119,7 @@ func kbIngressEvent(ev IngressEvent, near bool) kbEvent {
 		Source: "ext:" + ev.Channel, Ref: ev.ConvID, ChatName: ev.ChatName,
 		MsgID: ev.MsgID, Sender: ev.SenderName, SenderID: ev.Sender, HumanSender: ev.HumanSender,
 		At: ev.At, Mine: ev.FromYou, Muted: ev.ChatMuted, Collapsed: ev.ChatFolded,
-		ChatKind: kind, Mentioned: ev.AtMe, MentionAll: kbDetectMentionAll(ev.Text),
+		ChatKind: kind, TopicGroup: ev.ChatKind == chatGroup && ev.ChatTopicGroup, Mentioned: ev.AtMe, MentionAll: kbDetectMentionAll(ev.Text),
 		NearMine: near, Text: ev.Text, View: ev.View,
 	}
 }

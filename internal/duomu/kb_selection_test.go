@@ -99,3 +99,46 @@ func TestKBSelectionNearMineDrivesMineRule(t *testing.T) {
 		t.Fatalf("a message inside the mine window must match the mine rule, got %+v", got)
 	}
 }
+
+func TestKBSelectionTopicGroupUsesConversationMode(t *testing.T) {
+	rules := defaultKBRules()
+	rules.ChatRules[kbRuleGroup] = kbChatRule{Enabled: true, Days: 12}
+	sel := newKBSelection(rules)
+	m := fakeManifest(larkxID, "receive")
+	markedTopicGroup := true
+	for _, tc := range []struct {
+		name string
+		in   incomingMsg
+		want kbDecision
+	}{
+		{
+			name: "topic reply in regular group",
+			in:   incomingMsg{Chat: "regular", ChatKind: chatGroup, Topic: "thread", RootID: "root"},
+			want: kbDecision{Rule: kbRuleGroup, Read: true, Store: true, Days: 12},
+		},
+		{
+			name: "topic group without a thread id",
+			in:   incomingMsg{Chat: "topics", ChatKind: chatGroup, TopicGroup: &markedTopicGroup},
+			want: kbDecision{Rule: kbRuleTopicGroup + ":off"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conv := inboxConversation(m, tc.in, nil)
+			ingress := buildIngressEvent(conv, tc.in, tc.in.Topic, false, true, false, nil)
+			ev := kbIngressEvent(ingress, false)
+			if got := sel.Evaluate(ev); got != tc.want {
+				t.Fatalf("decision = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	rules.ChatRules[kbRuleTopicGroup] = kbChatRule{Enabled: true}
+	topic := kbEvent{ChatKind: chatGroup, TopicGroup: true, Collapsed: true}
+	if got := sel.Evaluate(topic); got != (kbDecision{Rule: kbRuleTopicGroup, Read: true, Store: true}) {
+		t.Fatalf("topic rule should win before folded, got %+v", got)
+	}
+	topic.Muted = true
+	if got := sel.Evaluate(topic); got != (kbDecision{Rule: kbRuleMuted + ":off"}) {
+		t.Fatalf("muted rule should win before topic group, got %+v", got)
+	}
+}

@@ -155,7 +155,7 @@ duomuApp.register(function* (shared) {
     let providers = [], loadingProviders = false, saving = false, error = "", pollError = "";
     let providersLoaded = false;
     let cfg = data?.settings || {};
-    let editing = false, editVersion = cfg.version;
+    let editSettings;
     let providerOptions, modelOptions;
     const option = (value, label, disabled = false) =>
       `<option value="${esc(value)}"${disabled ? " disabled" : ""}>${esc(label)}</option>`;
@@ -238,26 +238,31 @@ duomuApp.register(function* (shared) {
 
     function refresh(current) {
       if (current?.settings) cfg = current.settings;
-      drawChoices(editing ? provider.value : cfg.provider_id || "", editing ? model.value : cfg.model || "");
+      drawChoices(editSettings ? provider.value : cfg.provider_id || "", editSettings ? model.value : cfg.model || "");
       drawStatus(current);
     }
 
     async function submit(retryFailed) {
       if (saving) return;
-      const version = editing ? editVersion : cfg.version;
-      const selection = { version, provider_id: provider.value, model: model.value };
+      const base = editSettings || cfg;
+      const selection = { provider_id: provider.value, model: model.value };
       saving = true;
       error = "";
       refresh(data);
       try {
-        data = shared.acceptKBSettings(await (retryFailed ? api.retryModel() : api.saveModel(selection)));
-        editing = false;
+        const latest = await shared.kbSettingsForWrite();
+        // A change to the switch can advance the version while a selection
+        // is being edited. Keep the conflict if the saved selection changed.
+        const version = latest && latest.provider_id === base.provider_id && latest.model === base.model
+          ? latest.version : base.version;
+        data = shared.acceptKBSettings(await (retryFailed ? api.retryModel() : api.saveModel({ ...selection, version })));
+        editSettings = undefined;
         if (!retryFailed) shared.toast?.(tt("kb.saved", "已保存"));
       } catch (err) {
         error = err.message;
         try {
           data = await shared.loadKBSettingsCard({ fresh: err.status === 409 });
-          if (err.status === 409) editVersion = data?.settings?.version;
+          if (err.status === 409) editSettings = data?.settings || editSettings;
         } catch (loadErr) {
           error += " · " + loadErr.message;
         }
@@ -268,15 +273,13 @@ duomuApp.register(function* (shared) {
       }
     }
     provider.addEventListener("change", () => {
-      if (!editing) editVersion = cfg.version;
-      editing = true;
+      editSettings ??= cfg;
       error = "";
       drawChoices(provider.value, "");
       drawStatus(data);
     });
     model.addEventListener("change", () => {
-      if (!editing) editVersion = cfg.version;
-      editing = true;
+      editSettings ??= cfg;
       error = "";
       refresh(data);
     });

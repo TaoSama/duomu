@@ -150,9 +150,10 @@ test("knowledge base uses the shared extension row and detail renderer", () => {
   const on = view(true, "ok", "on");
   const row = ext.hooksList({ ...bundle, extensions: [on] });
   assert.match(row, /class="row ext-row" href="#\/auto\/hooks\/ext\/kb"/);
-  assert.match(row, /class="pill plain"[^>]*>运行中/);
+  assert.match(row, /class="pill ok"[^>]*>运行中/);
   assert.match(row, /Laptop/);
   const html = page(on);
+  assert.match(html, /class="pill ok"[^>]*>运行中/);
   assert.match(html, /href="#\/auto\/kb"/);
   assert.match(html, /href="#\/auto\/kb\/map"/);
   assert.match(html, /btn small danger" data-ext-disable/);
