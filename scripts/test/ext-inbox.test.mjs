@@ -464,7 +464,8 @@ test("archived messages reuse the thread's bubbles without live conversation act
   for (const part of ["rich body", "&lt;b&gt;raw&lt;/b&gt;", "conv-msg them head", "conv-msg me head", "<b>Lin</b>", "<b>你</b>"]) {
     assert.ok(thread.includes(part) && archived.includes(part), `both draw ${part}`);
   }
-  assert.doesNotMatch(archived, /data-msg-id|data-im-conv|lark-message-open/, "the archive carries no live message hooks");
+  assert.match(archived, /data-conv-id="larkx:g1" data-msg-id="m1"/, "the shared reader can resolve the archive message");
+  assert.doesNotMatch(archived, /data-lark-message|data-im-conv|lark-message-open/, "the archive carries no live write hooks");
   assert.match(ext.archivedMessagesHTML({ ...conv, ext: "wechat" }, [later]), /class="conv-ava sq"/, "square-avatar channels keep their shape");
   assert.match(ext.avatar(conv, "Lark"), /^<span class="inbox-ava" title="Lark">/);
   const undated = ext.archivedMessagesHTML(conv, [{ id: "m9", sender_name: "Lin", text: "old line" }]);

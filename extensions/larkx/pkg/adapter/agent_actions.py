@@ -381,7 +381,11 @@ def _read_messages(ext, args, rid):
 def _read_message(ext, args, rid):
     b = ext._backend()
     chat, mid = _require(args, "chat"), _require(args, "message_id")
-    message = actions._render_message(b, actions._pull_message(b, chat, mid), chat)
+    raw = actions._pull_message(b, chat, mid)
+    messages = b.history.render_rows(chat, [raw])
+    if not messages:
+        raise ValueError("找不到可读取的消息")
+    message = messages[0]
     sender = message.get("sender_name") or message.get("sender") or ""
     return _result("%s：%s" % (sender, _clip(message.get("text") or message.get("preview"), 500)), items=[message])
 

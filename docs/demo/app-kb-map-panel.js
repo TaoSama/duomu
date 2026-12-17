@@ -73,7 +73,7 @@ duomuApp.register(function* (shared) {
       <div class="kbm-crumbs kbm-crumbs-point">${esc(crumbs.join(" › "))}</div>
       ${p.why ? callout(p.kind === "pitfall" ? tt("kb.mapCause", "原因") : tt("kb.mapReason", "理由"), p.why) : ""}
       ${sources.length ? `<section><div class="kbm-section-h">${esc(tt("kb.mapFrom", "来自"))}<span>${sources.length}</span></div>
-        <div class="kbm-sources">${sources.map((s) => `<button type="button" data-kb-map-source="${esc(s.id)}">${ico(s.kind === "chat" ? "message-square-text" : "file-text")}<span>${esc(s.name)}</span>${ico("chevron-right")}</button>`).join("")}</div></section>` : ""}`;
+        <div class="kbm-sources">${sources.map((s) => `<button type="button" data-kb-map-source="${esc(s.id)}">${s.portrait ? shared.kbTileHTML({ kind: s.kind, title: s.name, portrait: s.portrait }, "sm") : ico(s.kind === "chat" ? "message-square-text" : "file-text")}<span>${esc(s.name)}</span>${ico("chevron-right")}</button>`).join("")}</div></section>` : ""}`;
   }
 
   function panel(node, root, parents) {

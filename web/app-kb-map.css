@@ -121,8 +121,8 @@
 }
 .kbm-sources button:first-child { border-top: 0; }
 .kbm-sources button:hover { background: var(--bg-3); }
-.kbm-sources button span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kbm-sources svg { width: 13px; height: 13px; color: var(--t-icon); }
+.kbm-sources button > span:not(.kb-ava-wrap) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kbm-sources button > svg { width: 13px; height: 13px; color: var(--t-icon); }
 /* The details panel needs a wide window: below 1024px the map takes the whole width. */
 @media (max-width: 1023px) { .kb-map-inspector.kbm-panel { display: none; } }
 

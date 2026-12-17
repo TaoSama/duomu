@@ -18,6 +18,7 @@ import lark_inbox
 from lark_send import FeishuSending
 import message_view
 import peer
+import reply_view
 import request_context
 import richtext
 from lark_conversations import (
@@ -36,7 +37,7 @@ CARD_HISTORY_COMMANDS = {"8", "43", "8108", "8109", "8111"}  # Message and threa
 CARD_HISTORY_VERSION = "7.20.0"
 SIGNED_OUT_RECHECK = 2  # seconds before asking Feishu again whether a session is really gone
 HISTORY_FIELDS = ("id", "chat_id", "sender", "text", "preview", "sender_name", "owner", "at", "view",
-                  "thread_id", "root_id")  # a history.recent entry
+                  "thread_id", "root_id", "sender_avatar", "reply_quote")  # a history.recent entry
 DM_LOOKUPS_A_SYNC = 10  # direct chats whose people one read-state answer may look up
 NAME_TTL = 3600
 # A group Meego (飞书项目) opened for one story or issue: its description is the
@@ -701,6 +702,14 @@ class Feishu(FeishuConversations, FeishuSending):
             quoted = self.recent.get(str(msg.get("parent_id") or ""))
         if quoted:
             out["quote"] = quoted[1]
+        parent = reply_view.parent_id(msg, {"threadMessageType": msg.get("thread_message_type")}, self.U.L.entities.Message)
+        if parent and quoted:
+            with self._mu:
+                original = self.msg_meta.get(parent)
+            if original and original["chat_id"] == chat:
+                quote = reply_view.quotation(parent, original["sender_name"], quoted[1], original["preview"])
+                if quote:
+                    out["reply_quote"] = quote
         if self.group_topics and not p2p:
             # A group topic is a conversation of its own: the one it is in, or the one its answer opens under it.
             out["thread"] = root or mid
@@ -710,6 +719,8 @@ class Feishu(FeishuConversations, FeishuSending):
         if mtype in (richtext.MSG_POST, MSG_TEXT):
             request_context.enrich(self, msg, out, media_state)
         self._remember(mid, root, text, again=True)
+        if sender and (avatar := self.user_pictures(chat, [sender]).get(sender)):
+            out["sender_avatar"] = avatar
         out["sender_name"] = self.user_name(sender, chat)
         if p2p:
             peer = self.peer(chat, "" if out["owner"] else sender)

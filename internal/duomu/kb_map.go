@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -53,9 +54,10 @@ type kbMapPoint struct {
 }
 
 type kbMapLink struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Kind     string     `json:"kind"`
+	ID       string     `json:"id"`
+	Name     string     `json:"name"`
+	Portrait kbPortrait `json:"portrait,omitzero"`
 }
 
 type kbMapTopic struct {
@@ -435,12 +437,28 @@ func (s *Server) kbMapTopic(topicID string) (*kbMapTopic, error) {
 	return nil, nil
 }
 
-func (s *Server) kbMap(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) kbMap(w http.ResponseWriter, r *http.Request) {
 	topics, err := s.kbMapTopics()
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	s.decorateKBMapSources(r.Context(), topics)
 	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
+}
+
+func (s *Server) decorateKBMapSources(ctx context.Context, topics []kbMapTopic) {
+	var targets []kbPortraitTarget
+	for _, topic := range topics {
+		for _, link := range topic.Links {
+			targets = append(targets, kbPortraitTarget{link.ID, link.Kind})
+		}
+	}
+	portraits := s.kbPortraits(ctx, targets)
+	for _, topic := range topics {
+		for i := range topic.Links {
+			topic.Links[i].Portrait = portraits[topic.Links[i].ID]
+		}
+	}
 }

@@ -5,8 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"slices"
 	"strings"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // kbSourceModule names the workbench module a snapshot came from, so the
@@ -40,13 +43,15 @@ type kbSourceModule struct {
 // link. Recoverable marks a Feishu line kept only as text whose original
 // can still be read back on demand.
 type kbSourceView struct {
-	Source      string          `json:"source"`
-	Ref         string          `json:"ref"`
-	Locator     string          `json:"locator"`
-	Conv        *kbSourceConv   `json:"conv,omitempty"`
-	Module      *kbSourceModule `json:"module,omitempty"`
-	Msg         *InboxMsg       `json:"msg,omitempty"`
-	Recoverable bool            `json:"recoverable,omitempty"`
+	Source      string            `json:"source"`
+	Ref         string            `json:"ref"`
+	Locator     string            `json:"locator"`
+	Conv        *kbSourceConv     `json:"conv,omitempty"`
+	Module      *kbSourceModule   `json:"module,omitempty"`
+	Msg         *InboxMsg         `json:"msg,omitempty"`
+	ReaderLinks map[string]string `json:"reader_links,omitempty"`
+	Href        string            `json:"href,omitempty"`
+	Recoverable bool              `json:"recoverable,omitempty"`
 
 	firstSeen int64
 	line      *kbEvent // the archived line backing Msg
@@ -153,22 +158,13 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 	}
 	for start := 0; start < len(inputs); start += kbSourceLookupLimit {
 		end := min(start+kbSourceLookupLimit, len(inputs))
-		var enriched []kbSourceView
-		var err error
-		if s.kbRemoteSources != nil {
-			enriched, err = s.kbRemoteSources.describe(ctx, inputs[start:end])
-		} else {
-			host := s
-			if s.kbSourceHost != nil {
-				host = s.kbSourceHost
-			}
-			enriched, err = host.describeKBSourceViews(inputs[start:end])
-		}
+		enriched, err := s.lookupKBSources(ctx, inputs[start:end])
 		if err != nil {
-			return nil, err
-		}
-		if len(enriched) != end-start {
-			return nil, errKBSourceReply
+			if s.kbRemoteSources == nil || ctx.Err() != nil {
+				return nil, err
+			}
+			log.Printf("knowledge-base: source description: %v", err)
+			enriched = slices.Clone(out[start:end])
 		}
 		for i, row := range enriched {
 			input := inputs[start+i]
@@ -181,8 +177,11 @@ func (s *Server) kbSourceViewsContext(ctx context.Context, obj *kbObject) ([]kbS
 				row.owner = archived[kbSourceKey{row.Source, row.Ref, row.Locator}].owner
 			}
 			if ev := input.Line; row.Msg == nil && ev != nil && strings.HasPrefix(row.Source, "ext:") {
-				row.Msg = &InboxMsg{ID: row.Locator, Conv: row.Ref, At: ev.At, Sender: ev.SenderID,
-					SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text}
+				row.Msg = kbArchivedMessage(*ev)
+				// Without the hub, keep rich text and ordinary links. Strip
+				// connector URLs and resource metadata that need the hub.
+				row.Msg.Avatar = ""
+				s.kbArchivedMessageURLs("", row.Msg)
 			}
 			if row.Conv == nil && row.Ref != "" {
 				if channel, ok := strings.CutPrefix(row.Source, "ext:"); ok {
@@ -239,10 +238,36 @@ func kbSameText(a, b string) bool {
 const kbSourceLookupLimit = 40
 
 type kbSourceLookup struct {
-	Source  string   `json:"source"`
-	Ref     string   `json:"ref"`
-	Locator string   `json:"locator"`
-	Line    *kbEvent `json:"line,omitempty"`
+	Source   string   `json:"source"`
+	Ref      string   `json:"ref"`
+	Locator  string   `json:"locator"`
+	Line     *kbEvent `json:"line,omitempty"`
+	Portrait bool     `json:"portrait,omitempty"`
+}
+
+func (s *Server) lookupKBSources(ctx context.Context, inputs []kbSourceLookup) ([]kbSourceView, error) {
+	var rows []kbSourceView
+	var err error
+	if s.kbRemoteSources != nil {
+		rows, err = s.kbRemoteSources.describe(ctx, inputs)
+	} else if s.kbSourceHost != nil {
+		rows, err = s.kbSourceHost.describeKBSourceViews(inputs)
+	} else {
+		rows, err = s.describeKBSourceViews(inputs)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) != len(inputs) {
+		return nil, errKBSourceReply
+	}
+	for i, row := range rows {
+		in := inputs[i]
+		if row.Source != in.Source || row.Ref != in.Ref || row.Locator != in.Locator {
+			return nil, errKBSourceReply
+		}
+	}
+	return rows, nil
 }
 
 func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, error) {
@@ -255,14 +280,14 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 		}
 	}
 	modules := map[string]*kbSourceModule{}
-	if s.sup.wb != nil {
+	if s.sup != nil && s.sup.wb != nil {
 		for _, m := range s.sup.wb.config().Modules {
 			if !m.Sensitive && m.Share == wbShareKeep {
 				modules[m.ID] = &kbSourceModule{ID: m.ID, Title: m.Title, Icon: m.Icon, Kind: m.Kind, URL: m.URL}
 			}
 		}
 	}
-	convs := map[string]*kbSourceConv{}
+	convs := map[[2]string]*kbSourceConv{}
 	locators := map[string][]any{}
 	for i := range out {
 		v := &out[i]
@@ -274,16 +299,17 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 		if !ok || s.ext == nil || s.ext.store == nil {
 			continue
 		}
-		if _, seen := convs[v.Ref]; !seen {
+		convKey := [2]string{channel, v.Ref}
+		if _, seen := convs[convKey]; !seen {
 			var cv *kbSourceConv
 			if c, found := s.ext.store.conv(v.Ref); found && c.Ext == channel {
 				view := s.convView(c)
 				cv = &kbSourceConv{ID: view.ID, Ext: view.Ext, Chat: view.Chat, Name: view.Name, Kind: view.Kind,
 					Label: view.Label, DocType: view.DocType, Avatar: view.Avatar, Owner: view.Owner}
 			}
-			convs[v.Ref] = cv
+			convs[convKey] = cv
 		}
-		v.Conv = convs[v.Ref]
+		v.Conv = convs[convKey]
 		if v.Conv != nil && v.Conv.Ext != channel {
 			continue
 		}
@@ -308,13 +334,47 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 		}
 		v.line = &ev
 		m := kept[[2]string{v.Ref, v.Locator}]
+		if in[i].Portrait {
+			if v.Conv == nil || ev.SenderID == "" {
+				continue
+			}
+			avatar := ev.SenderAvatar
+			if m != nil && m.Sender == ev.SenderID && m.Avatar != "" {
+				avatar = m.Avatar
+			}
+			if avatar == "" {
+				if err := s.ext.store.db.QueryRow(`SELECT COALESCE(json_extract(data,'$.avatar'),'')
+					FROM ext_msgs WHERE conv=? AND json_extract(data,'$.sender')=?
+					AND json_extract(data,'$.avatar')<>'' ORDER BY at DESC LIMIT 1`, v.Ref, ev.SenderID).Scan(&avatar); err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, err
+				}
+			}
+			v.Msg = &InboxMsg{Avatar: s.senderAvatarPath(v.Ref, avatar)}
+			continue
+		}
 		// The archived line is what the archive holds. The inbox copy stands
 		// in only while its text is the same and the archive kept no view of
 		// its own; an edited inbox copy still lends its time and picture.
 		if m == nil || ev.View != nil || !kbSameText(m.Text, ev.Text) {
-			line := &InboxMsg{ID: v.Locator, Conv: v.Ref, At: ev.At, Sender: ev.SenderID, SenderName: ev.Sender, Mine: ev.Mine, Text: ev.Text, View: ev.View}
+			line := kbArchivedMessage(ev)
 			if m != nil {
-				line.Avatar = m.Avatar
+				if m.Avatar != "" && (line.Sender == "" || line.Sender == m.Sender) {
+					line.Avatar = m.Avatar
+				}
+				if kbSameText(m.Text, ev.Text) {
+					if line.ReplyQuote == nil {
+						line.ReplyQuote = m.ReplyQuote
+					}
+					if line.RootID == "" {
+						line.RootID = m.RootID
+					}
+					if m.ThreadID != "" {
+						line.ThreadID = m.ThreadID
+					}
+					if m.Reactions != nil {
+						line.Reactions = m.Reactions
+					}
+				}
 				if line.At.IsZero() {
 					line.At = m.At
 				}
@@ -323,10 +383,55 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 				}
 			}
 			m = line
-			v.Recoverable = m.View == nil && v.Conv != nil && v.Conv.Ext == larkxID
 		}
-		s.inboxMessageURLs(v.Ref, m)
+		v.Recoverable = m.View == nil && v.Conv != nil && v.Conv.Ext == larkxID
+		convID := ""
+		if v.Conv != nil {
+			convID = v.Conv.ID
+			topic := ev.Topic
+			if topic == "" && m.ThreadID != "" {
+				topic = m.RootID
+				if topic == "" {
+					topic = m.ID
+				}
+			}
+			if v.Conv.Ext == larkxID {
+				v.Href = inboxHrefForEvent(IngressEvent{Channel: v.Conv.Ext, Chat: v.Conv.Chat, Topic: topic})
+				v.ReaderLinks = s.kbReaderLinks(convID, m)
+			}
+		}
+		s.kbArchivedMessageURLs(convID, m)
 		v.Msg = m
 	}
 	return out, nil
+}
+
+func kbArchivedMessage(ev kbEvent) *InboxMsg {
+	return &InboxMsg{
+		ID: ev.MsgID, Conv: ev.Ref, At: ev.At, Sender: ev.SenderID,
+		SenderName: ev.Sender, Avatar: ev.SenderAvatar, Mine: ev.Mine, Text: ev.Text, View: ev.View,
+		LarkMessage: extproto.LarkMessage{ReplyQuote: ev.ReplyQuote, RootID: ev.Topic,
+			ThreadID: ev.ThreadID, Reactions: ev.Reactions},
+	}
+}
+
+func (s *Server) kbArchivedMessageURLs(conv string, m *InboxMsg) {
+	if m.View != nil {
+		m.View = cloneKBMessageView(m.View)
+	}
+	if conv == "" {
+		m.Avatar = ""
+	} else {
+		m.Avatar = s.senderAvatarPath(conv, m.Avatar)
+	}
+	s.inboxViewURLs(conv, m, false)
+}
+
+func cloneKBMessageView(src *extproto.MessageView) *extproto.MessageView {
+	view := *src
+	view.Nodes = cloneInboxNodes(src.Nodes)
+	if src.Original != nil {
+		view.Original = cloneKBMessageView(src.Original)
+	}
+	return &view
 }

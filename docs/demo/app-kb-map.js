@@ -281,7 +281,7 @@ duomuApp.register(function* (shared) {
       if (!sourceSlot.isConnected || !data.sources?.length) return;
       sourceSlot.innerHTML = `<details class="kb-material">
         <summary>${esc(t("kb.sectionSources", "来源"))} <span class="muted">${data.sources.length}</span></summary>
-        ${data.sources.map((source) => `<button type="button" class="kb-map-list-btn" data-kb-map-source="${esc(source.id)}">${ico("link")}<span>${esc(source.title)}</span></button>
+        ${data.sources.map((source) => `<button type="button" class="kb-map-list-btn" data-kb-map-source="${esc(source.id)}">${data.portraits?.[source.id] ? shared.kbTileHTML({ kind: source.kind, title: source.title, portrait: data.portraits[source.id] }, "sm") : ico("link")}<span>${esc(source.title)}</span></button>
           ${source.evidence ? `<blockquote class="kb-source-evidence">${esc(source.evidence)}</blockquote>` : ""}`).join("")}</details>`;
     } catch (err) {
       if (sourceSlot.isConnected) sourceSlot.textContent = err.message;

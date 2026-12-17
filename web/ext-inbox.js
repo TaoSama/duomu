@@ -91,11 +91,12 @@
       return calendarDate(d, now);
     }
 
-    const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.duomuLarkDocIcons.svg(c.doc_type) : ico(KIND_ICON[c.kind] || "message-circle")}${c.avatar ? `<img class="inbox-pic" src="${esc(c.avatar)}" alt="" loading="lazy" decoding="async">` : ""}${logo(c.ext)}</span>`;
+    const avatarImage = (pic) => pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : "";
+    const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.duomuLarkDocIcons.svg(c.doc_type) : c.kind === "person" ? esc([...(c.name || "?")][0]) : ico(c.kind === "bot" || c.tags?.includes("bot") ? "bot" : KIND_ICON[c.kind] || "message-circle")}${avatarImage(c.avatar)}${logo(c.ext)}</span>`;
 
     const convApi = window.duomuExtConv ? window.duomuExtConv.create({
       esc, hhmm, fullTime, md, workerHref, ico, logo,
-      extLabel, kindLabel, outLine, dayLabel, avatar, SQUARE,
+      extLabel, kindLabel, outLine, dayLabel, avatar, avatarImage, SQUARE,
     }) : {};
     const detailHTML = (...args) => convApi.detailHTML ? convApi.detailHTML(...args) : "";
 

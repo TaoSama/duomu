@@ -417,7 +417,7 @@ test("detail sources draw each original message with its conversation avatar and
   assert.equal(rows.length, 1, "multiple messages from one conversation fold into one conversation header");
   assert.match(html, /2 messages/);
   assert.match(html, /<span class="inbox-ava" data-ext="larkx" data-kind="group" title="Lark"><\/span>/);
-  assert.match(html, /Lin：lark\(cut the branch - step one\)/, "the grouped details list preserves sender and content with the inbox summary");
+  assert.match(html, /<details class="kb-src-more">[\s\S]*<li data-ext="larkx" data-mine="false">post<\/li>/, "the grouped details reuse the rich message renderer");
   assert.match(html, /short\(2026-12-11T10:05:00Z\)/);
   assert.doesNotMatch(html, /data-ico="link"/, "the generic link icon is gone");
   // The excerpt is drawn by the inbox thread renderer, one conversation run.
@@ -473,6 +473,17 @@ test("search hits map bare protocol titles and meta to readable labels", () => {
   const derived = h.searchHitDisplay({ id: "t1", kind: "topic", title: "T", source: "", snippet: "" });
   assert.equal(derived.title, "T");
   assert.equal(derived.source, h.kindLabel("topic"));
+});
+
+test("selecting an existing archive after an engine revision keeps the displayed list", async () => {
+  const { shared, routes, hosts } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  await shared.renderKBLibrary();
+  const list = hosts.get("kb-list-scroll");
+  assert.match(list.innerHTML, /data-kb-open="proj-1"/);
+  shared.kbState.entriesLoaded = false;
+  shared.patchKBListBody();
+  assert.match(list.innerHTML, /data-kb-open="proj-1"/);
 });
 
 test("refreshEntries keeps a filter-outside selection only when preservation is requested", async () => {
@@ -591,7 +602,8 @@ test("a line archived without its send time shows no time, and a promoted entry 
   assert.match(html, /<a class="kb-src-row" href="#\/inbox\/larkx\/g1">/);
   assert.match(html, /Lin：lark\(legacy line\)/);
   assert.doesNotMatch(html, /<time/, "no archive time is passed off as the send time");
-  assert.doesNotMatch(html, /kb-material/, "derived entries have no raw excerpt of their own");
+  assert.match(html, /kb-src-more[\s\S]*kb-material-msgs[\s\S]*plain\(legacy line\)/, "derived entries draw the archived source as a message");
+  assert.doesNotMatch(html, /<details class="kb-material"/, "derived entries have no raw excerpt of their own");
 });
 
 test("opening the excerpt reads back text-only Feishu lines once and redraws them", async () => {

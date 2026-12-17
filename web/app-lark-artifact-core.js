@@ -409,7 +409,7 @@
     resolveShareURLs, requestShareMeta, launchPlan,
     parseAnnotatedCSV, splitCsvRecords, columnItems, buildSheetModel, cellKey,
     parseXMLTree, embedSheetHTML, safeHref, returnScrollDelta, locateSourceMessage,
-    taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, paintLinkPreview, larkDocRef, linkTitle, textLinkCards,
+    taskTabKey, messageTabKey, linkTabKey, childTabKey, kindLabel, linkCardHTML, paintLinkPreview, isLarkURL, larkDocRef, linkTitle, textLinkCards,
   };
   if (typeof window !== "undefined") window.duomuLarkCore = api;
   if (typeof globalThis !== "undefined") globalThis.duomuLarkCore = api;

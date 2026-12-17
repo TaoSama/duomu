@@ -346,10 +346,11 @@ class ReadMappingTests(unittest.TestCase):
     def test_read_message_uses_render(self):
         rendered = {"id": "m1", "sender_name": "乙", "text": "正文", "preview": "正文"}
         with patch.object(aa.actions, "_pull_message", return_value={"id": "m1"}) as pull, \
-                patch.object(aa.actions, "_render_message", return_value=rendered) as render:
+                patch.object(self.backend, "history", create=True) as history:
+            history.render_rows.return_value = [rendered]
             out = execute(self.ext, "read_message", {"chat": "41", "message_id": "m1"})
         pull.assert_called_once_with(self.backend, "41", "m1")
-        render.assert_called_once_with(self.backend, {"id": "m1"}, "41")
+        history.render_rows.assert_called_once_with("41", [{"id": "m1"}])
         self.assertEqual(out["items"][0]["text"], "正文")
         self.assertIn("乙", out["text"])
     def test_topic_readers_emojis(self):
@@ -449,7 +450,7 @@ class SmokeTests(unittest.TestCase):
                 "set_doc_comment_status": {"token": "T", "feed_id": "1", "comment": "c", "solved": True},
                 "mark_doc_read": {"token": "T", "feed_id": "1", "notices": "1"}}
             with patch.object(aa.lark_edit, "edit"), patch.object(aa.actions, "_pull_message", return_value={}), \
-                    patch.object(aa.actions, "_render_message", return_value={"id": "m", "text": "x"}):
+                    patch.object(backend.history, "render_rows", create=True, return_value=[{"id": "m", "text": "x"}]):
                 for name, arg in args.items():
                     with self.subTest(name=name):
                         out = execute(ext, name, arg, "smoke-" + name)

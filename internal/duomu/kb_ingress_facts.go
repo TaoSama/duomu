@@ -121,5 +121,7 @@ func kbIngressEvent(ev IngressEvent, near bool) kbEvent {
 		At: ev.At, Mine: ev.FromYou, Muted: ev.ChatMuted, Collapsed: ev.ChatFolded,
 		ChatKind: kind, Mentioned: ev.AtMe, MentionAll: kbDetectMentionAll(ev.Text),
 		NearMine: near, Text: ev.Text, View: ev.View,
+		SenderAvatar: ev.senderAvatar, ReplyQuote: ev.larkMessage.ReplyQuote, Topic: ev.larkMessage.RootID,
+		ThreadID: ev.larkMessage.ThreadID, Reactions: ev.larkMessage.Reactions,
 	}
 }

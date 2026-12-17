@@ -12,29 +12,34 @@ import (
 // It is built after an origin event has already committed, so a KB decision
 // can never block or roll back that commit.
 type kbEvent struct {
-	Source     string
-	Ref        string // conversation or document id
-	ChatName   string // human-readable conversation/document title when the origin provides one
-	MsgID      string
+	Source      string
+	Ref         string // conversation or document id
+	ChatName    string // human-readable conversation/document title when the origin provides one
+	MsgID       string
 	Sender      string    // display name
 	SenderID    string    `json:",omitempty"`
 	HumanSender *bool     `json:",omitempty"` // false when platform marks sender as a bot/app
 	At          time.Time `json:",omitzero"`  // when the message was sent
-	Mine       bool
-	Muted      bool
-	ChatKind   string // dm | group | bot | official | ...
-	Collapsed  bool
-	Done       bool
-	Mentioned  bool
-	MentionAll bool
-	NearMine   bool // inside the mine-rule context window
-	IsDoc      bool
-	DocSignals map[string]bool
-	Text       string
-	Attachment bool
+	Mine        bool
+	Muted       bool
+	ChatKind    string // dm | group | bot | official | ...
+	Collapsed   bool
+	Done        bool
+	Mentioned   bool
+	MentionAll  bool
+	NearMine    bool // inside the mine-rule context window
+	IsDoc       bool
+	DocSignals  map[string]bool
+	Text        string
+	Attachment  bool
 	// View keeps the message as the inbox renders it, so the archive can
 	// show the original formatting after the inbox window drops the line.
-	View *extproto.MessageView `json:",omitempty"`
+	View         *extproto.MessageView    `json:",omitempty"`
+	SenderAvatar string                   `json:",omitempty"`
+	ReplyQuote   *extproto.LarkReplyQuote `json:",omitempty"`
+	Topic        string                   `json:",omitempty"`
+	ThreadID     string                   `json:",omitempty"`
+	Reactions    []extproto.LarkReaction  `json:",omitempty"`
 }
 
 // kbDecision is the outcome of evaluating one event.
