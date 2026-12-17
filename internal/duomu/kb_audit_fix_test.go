@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -246,9 +247,21 @@ func TestKBAuditFix_TimestampsBotsDocTitlesAndSanitizedSnippets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	followUp := events[len(events)-1]
+	var receivedAt int64
+	if err := sp.kb.db.QueryRow("SELECT created_at FROM kb_outbox WHERE event_id=?",
+		followUp.Source+":"+followUp.Ref+":"+followUp.MsgID).Scan(&receivedAt); err != nil {
+		t.Fatal(err)
+	}
+	wantFallback := fmt.Sprintf("- [%s] %s: %s", time.Unix(receivedAt, 0).Local().Format("2006-01-02 15:04"),
+		followUp.Sender, followUp.Text)
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	if !slices.Contains(lines, wantFallback) {
+		t.Fatalf("archived follow-up missing its received timestamp: want %q", wantFallback)
+	}
 	wantDay := now.Local().Format("2006-01-02")
-	for _, line := range strings.Split(strings.TrimSpace(content), "\n") {
-		if !strings.Contains(line, "["+wantDay) {
+	for _, line := range lines {
+		if line != wantFallback && !strings.Contains(line, "["+wantDay) {
 			t.Fatalf("archived chat line missing timestamp: %q", line)
 		}
 	}
