@@ -321,7 +321,7 @@ func (s *Server) inboxViewURLs(conv string, m *InboxMsg, interactive bool) {
 			switch n.Kind {
 			case "image", "file", "video", "audio":
 				n.URL = ""
-				if inboxMediaKey.MatchString(n.Key) {
+				if conv != "" && inboxMediaKey.MatchString(n.Key) {
 					q := url.Values{"id": {conv}, "message": {m.ID}, "key": {n.Key}, "kind": {n.Kind},
 						"name": {clip(n.Text, 240)}, "sig": {s.inboxMediaSig(conv, m.ID, n.Key, n.Kind)}}
 					if n.Meta != "" {
@@ -331,7 +331,7 @@ func (s *Server) inboxViewURLs(conv string, m *InboxMsg, interactive bool) {
 				}
 				n.Key = ""
 			case "emoji":
-				if strings.HasPrefix(n.URL, "https://") {
+				if conv != "" && strings.HasPrefix(n.URL, "https://") {
 					n.URL = s.senderAvatarPath(conv, n.URL)
 				} else {
 					n.URL = ""
@@ -360,7 +360,7 @@ func (s *Server) inboxViewURLs(conv string, m *InboxMsg, interactive bool) {
 		forward.Entries = slices.Clone(forward.Entries)
 		for i := range forward.Entries {
 			entry := &forward.Entries[i]
-			if strings.HasPrefix(entry.SenderAvatar, "https://") {
+			if conv != "" && strings.HasPrefix(entry.SenderAvatar, "https://") {
 				entry.SenderAvatar = s.senderAvatarPath(conv, entry.SenderAvatar)
 			} else {
 				entry.SenderAvatar = ""
@@ -453,10 +453,6 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run := s.ext.run(c.Ext)
-	if run == nil || !run.man.has(capInboxRecent) || !run.running() {
-		http.Error(w, "飞书扩展暂不可用", http.StatusServiceUnavailable)
-		return
-	}
 	f, mem, hintMIME, status, errMsg := s.inboxMediaOpen(r.Context(), c, run, mid, key, kind)
 	if status != http.StatusOK {
 		http.Error(w, errMsg, status)

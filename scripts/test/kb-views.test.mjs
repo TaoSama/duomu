@@ -68,15 +68,16 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     location: shared.location,
     window: {},
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
-    setTimeout, clearTimeout, URLSearchParams,
+    setTimeout, clearTimeout, URLSearchParams, URL,
     // Inbox renderers are exercised by their own tests; these stubs only
     // mark which shared piece drew each part of the archive.
     duomuExt: {
-      avatar: (c, title) => `<span class="inbox-ava" data-ext="${c.ext}" data-kind="${c.kind}" title="${title}"></span>`,
+      avatar: (c, title) => `<span class="inbox-ava" data-ext="${c.ext}" data-kind="${c.kind}"${c.doc_type ? ` data-doc-type="${c.doc_type}"` : ""} title="${title}"></span>`,
       shortTime: (at) => `short(${at})`,
       dayLabel: (at) => String(at).slice(0, 10),
       archivedMessagesHTML: (c, msgs) => msgs.map((m) => `<li data-ext="${c.ext}" data-mine="${!!m.mine}">${m.view ? m.view.kind : `plain(${m.text})`}</li>`).join(""),
     },
+    duomuInboxMessage: { render: (view) => `<a class="im-link-card" data-tone="${view.nodes[0].tone}" href="${view.nodes[0].url}">${view.nodes[0].text}</a>` },
     duomuInboxLarkRender: { summary: (m) => `lark(${m.text.replace(/\s+/g, " ")})` },
     duomuWorkbench: { moduleIcon: (m) => `[${m.icon}]`, moduleHref: (m) => `#/wb/${m.id}` },
   };
@@ -89,6 +90,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
   sandbox.window.duomuI18n = sandbox.globalThis.DuomuI18n;
   vm.runInNewContext(readWeb("i18n-kb.js"), sandbox);
   vm.runInNewContext(readWeb("kb-map-layout.js"), sandbox);
+  vm.runInNewContext(readWeb("app-lark-artifact-core.js"), sandbox);
   for (const file of ["app-kb.js", "app-kb-library.js", "app-kb-detail.js", "app-kb-map.js", "app-kb-map-panel.js", "app-kb-map-topics.js", "app-kb-settings.js", "app-kb-placement.js", "app-kb-settings-page.js"]) {
     vm.runInNewContext(readWeb(file), sandbox);
   }
@@ -425,7 +427,7 @@ test("detail sources draw each original message with its conversation avatar and
   assert.equal(rows.length, 1, "multiple messages from one conversation fold into one conversation header");
   assert.match(html, /2 messages/);
   assert.match(html, /<span class="inbox-ava" data-ext="larkx" data-kind="group" title="Lark"><\/span>/);
-  assert.match(html, /Lin：lark\(cut the branch - step one\)/, "the grouped details list preserves sender and content with the inbox summary");
+  assert.match(html, /<details class="kb-src-more">[\s\S]*<li data-ext="larkx" data-mine="false">post<\/li>/, "the grouped details reuse the rich message renderer");
   assert.match(html, /short\(2026-12-11T10:05:00Z\)/);
   assert.doesNotMatch(html, /data-ico="link"/, "the generic link icon is gone");
   // The excerpt is drawn by the inbox thread renderer, one conversation run.
@@ -481,6 +483,17 @@ test("search hits map bare protocol titles and meta to readable labels", () => {
   const derived = h.searchHitDisplay({ id: "t1", kind: "topic", title: "T", source: "", snippet: "" });
   assert.equal(derived.title, "T");
   assert.equal(derived.source, h.kindLabel("topic"));
+});
+
+test("selecting an existing archive after an engine revision keeps the displayed list", async () => {
+  const { shared, routes, hosts } = harness();
+  routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
+  await shared.renderKBLibrary();
+  const list = hosts.get("kb-list-scroll");
+  assert.match(list.innerHTML, /data-kb-open="proj-1"/);
+  shared.kbState.entriesLoaded = false;
+  shared.patchKBListBody();
+  assert.match(list.innerHTML, /data-kb-open="proj-1"/);
 });
 
 test("refreshEntries keeps a filter-outside selection only when preservation is requested", async () => {
@@ -599,7 +612,8 @@ test("a line archived without its send time shows no time, and a promoted entry 
   assert.match(html, /<a class="kb-src-row" href="#\/inbox\/larkx\/g1">/);
   assert.match(html, /Lin：lark\(legacy line\)/);
   assert.doesNotMatch(html, /<time/, "no archive time is passed off as the send time");
-  assert.doesNotMatch(html, /kb-material/, "derived entries have no raw excerpt of their own");
+  assert.match(html, /class="kb-src-group">[\s\S]*kb-src-more[\s\S]*kb-material-msgs[\s\S]*plain\(legacy line\)/, "derived entries draw the archived source as a message");
+  assert.doesNotMatch(html, /<details class="kb-material"/, "derived entries have no raw excerpt of their own");
 });
 
 test("opening the excerpt reads back text-only Feishu lines once and redraws them", async () => {
@@ -735,4 +749,32 @@ test("project detail retries transient summary and timeline errors and caches 40
     await shared.renderKBDetail(id, "");
     assert.equal(attempts, 2);
   }
+});
+
+test("document cards use the resolved message proof even with URL-only provenance", async () => {
+  const { shared, hosts, routes } = harness();
+  const url = "https://team.feishu.cn/docx/release";
+  const entry = { object_id: "doc-from-chat", kind: "doc", title: "Review notes" };
+  const evidence = { source: "ext:larkx", ref: "larkx:chat", locator: "url:0123456789012345" };
+  routes["/api/kb/entries/doc-from-chat"] = () => ({
+    entry, item: { canonical_url: url }, provenance: [evidence],
+    document_source: { conv: "larkx:chat", message_id: "m1", reader_links: { [url]: "proof" } },
+  });
+  await shared.renderKBDetail(entry.object_id);
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /class="kb-document-card" data-conv-id="larkx:chat" data-msg-id="m1" data-kb-reader-links=/);
+  assert.match(html, /data-tone="docx"/);
+  assert.doesNotMatch(html, /data-msg-id="url:/);
+});
+
+test("Base items use the Bitable icon and keep the document card as an external link", async () => {
+  const { shared, hosts, routes } = harness();
+  const url = "https://team.feishu.cn/base/checklist";
+  const entry = { object_id: "doc-base", kind: "doc", title: "Checklist", item_url: url };
+  routes["/api/kb/entries/doc-base"] = () => ({ entry, item: { canonical_url: url } });
+  await shared.renderKBDetail(entry.object_id);
+  const html = hosts.get("kb-detail-col").innerHTML;
+  assert.match(html, /class="kb-document-card"><a class="im-link-card" data-tone="bitable"/);
+  assert.match(html, /data-ext="larkx" data-kind="doc" data-doc-type="bitable"/);
+  assert.doesNotMatch(html, /data-kb-reader-links=/);
 });

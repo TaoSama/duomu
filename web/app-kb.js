@@ -359,6 +359,15 @@ duomuApp.register(function* (shared) {
     if (!kbOn()) return;
     const wantMap = hashWantsMap();
     state.view = wantMap ? "map" : "list";
+    if (!window.duomuLarkReader?.extensionKnown?.() && shared.fetchAuto) {
+      try {
+        const extensions = shared.autoData?.ext?.extensions ?? (await (0, shared.fetchAuto)("ext"))?.extensions;
+        window.duomuLarkReader?.applyExtensionState(extensions);
+      } catch (err) {
+        console.debug("loading archive source icons:", err.message);
+      }
+      if (!isCurrent()) return;
+    }
     try {
       if (state.view === "map") {
         if (state.mapDirty) state.map.snapshot = state.map.topics = null;

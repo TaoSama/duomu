@@ -49,26 +49,28 @@ def enrich(adapter, chat, links, rows):
         original = by_id.get(mid)
         if not original or (original.get("view") or {}).get("kind") == "recalled":
             continue
-        name = original["sender_name"]
-        # Keep line breaks and code delimiters for inline emoji rendering.
-        text = original["text"]
-        if "`" in text or "~~~" in text:
-            summary = text.strip()
-        else:
-            summary = " ".join((original["preview"] or text).split())
-        if name and summary:
-            if len(summary) > SUMMARY_LIMIT:
-                summary = summary[:SUMMARY_LIMIT - 1] + "…"
-            row["reply_quote"] = {"message_id": mid, "sender_name": name, "summary": summary}
+        quote = quotation(mid, original["sender_name"], original["text"], original["preview"])
+        if quote:
+            row["reply_quote"] = quote
+
+
+def quotation(mid, name, text, preview):
+    # Preserve line breaks inside inline code and fences.
+    summary = text.strip() if "`" in text or "~~~" in text else " ".join((preview or text).split())
+    if name and summary:
+        if len(summary) > SUMMARY_LIMIT:
+            summary = summary[:SUMMARY_LIMIT - 1] + "…"
+        return {"message_id": mid, "sender_name": name, "summary": summary}
+    return None
 
 
 def parent_id(msg, raw, message_type):
-    mid = raw_id(msg["parent_id"])
+    mid = raw_id(msg.get("parent_id"))
     # A direct child of a topic is an ordinary comment on the root. A reply
     # to another comment can still quote that comment.
     if (not mid or mid == str(msg["msg_id"]) or
             (raw.get("threadMessageType") == message_type.THREAD_REPLY_MESSAGE or raw.get("_thread")
              or int(msg.get("position") or 0) < 0)
-            and mid == str(raw.get("_root") or msg["root_id"])):
+            and mid == str(raw.get("_root") or msg.get("root_id"))):
         return ""
     return mid

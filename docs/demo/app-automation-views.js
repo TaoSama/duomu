@@ -210,7 +210,8 @@ duomuApp.register(function* (shared) {
     if (tab === "inbox" || tab === "events" || tab === "hooks") shared.autoTimer = setInterval(() => loadAuto(), tab === "hooks" ? 3000 : 4000);
     // Events may reference an extension with no inbox conversation.
     const logoTab = () => embedded ? (0, shared.workbenchInbox)() : shared.view === "auto" && ((0, shared.inboxOpen)() || shared.autoTab === "events");
-    const logosLoaded = () => shared.autoData.ext || ((0, shared.shownAutoTab)() === "inbox" && shared.autoData.inbox?.icon_urls);
+    const logosLoaded = () => shared.autoData.ext || ((0, shared.shownAutoTab)() === "inbox" &&
+      shared.autoData.inbox?.icon_urls && (window.duomuLarkReader?.extensionKnown() ?? true));
     if (logoTab() && !logosLoaded()) loaded.then(() => {
       const source = shared.AUTO_API[(0, shared.shownAutoTab)()];
       if (!logoTab() || logosLoaded() || shared.autoErr[source] || !shared.autoData[source]) return;

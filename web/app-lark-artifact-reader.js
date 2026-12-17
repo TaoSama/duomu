@@ -463,13 +463,16 @@
 
   function enhanceInline(root) {
     if (!inlineEnabled) return;
-    const scope = root || document.querySelector("#inbox-detail");
-    if (!scope) return;
-    const anchors = scope.querySelectorAll("a.im-rich-link[href], a.im-link-card[href], a.url[href], .im-content a[href]");
+    const scopes = root ? [root] : [
+      document.querySelector("#inbox-detail"),
+      ...document.querySelectorAll(".kb-material-msgs, .kb-document-card"),
+    ];
+    const anchors = scopes.flatMap((scope) =>
+      Array.from(scope?.querySelectorAll("a.im-rich-link[href], a.im-link-card[href], a.url[href], .im-content a[href]") || []));
     anchors.forEach((a) => {
       if (enhancedAnchors.has(a) || a.dataset.larkEnhanced === "1") return;
-      // The server verifies the source message only in Feishu (larkx) conversations.
-      if (!a.closest(".conv-card")?.getAttribute("data-conv-id")?.startsWith("larkx:")) return;
+      const conv = a.closest(".conv-card") || a.closest("[data-conv-id]");
+      if (!conv?.getAttribute("data-conv-id")?.startsWith("larkx:")) return;
       const href = readableLarkHref(a.href || a.getAttribute("href"));
       if (!href) return;
       enhancedAnchors.add(a);
@@ -508,11 +511,14 @@
   function resolveMessageSource(btn) {
     const row = btn.closest("[data-msg-id]");
     const messageId = row?.getAttribute("data-msg-id") || "";
-    const card = btn.closest(".conv-card");
+    const card = btn.closest(".conv-card") || btn.closest("[data-conv-id]");
     const conv = card?.getAttribute("data-conv-id")
       || document.querySelector("#inbox-rows .inbox-row.sel")?.getAttribute("data-conv")
       || (history.state && history.state.inboxConv) || "";
-    return { conv: conv || "", messageId: messageId || "", url: btn.dataset.larkUrl || "" };
+    const url = btn.dataset.larkUrl || "";
+    const proofs = row?.dataset.kbReaderLinks;
+    const archiveProof = proofs ? JSON.parse(proofs)[C.larkDocRef(url)?.canonical] : undefined;
+    return { conv: conv || "", messageId: messageId || "", url, archiveProof };
   }
 
   document.addEventListener("click", (event) => {
@@ -521,6 +527,7 @@
     event.preventDefault();
     event.stopPropagation();
     const source = resolveMessageSource(btn);
+    btn.closest("dialog.im-forward-dialog[open]")?.close();
     openMessage(source);
   }, true);
 

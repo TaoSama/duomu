@@ -70,10 +70,15 @@ func (s *Server) kbBrowserSearch(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	targets := make([]kbPortraitTarget, len(hits))
+	for i, hit := range hits {
+		targets[i] = kbPortraitTarget{hit.ID, hit.Kind}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"query":   q,
-		"results": hits,
-		"scope":   map[bool]string{true: "public", false: "all"}[external],
+		"query":     q,
+		"results":   hits,
+		"portraits": s.kbPortraits(r.Context(), targets),
+		"scope":     map[bool]string{true: "public", false: "all"}[external],
 	})
 }
 
@@ -154,6 +159,7 @@ func (s *Server) kbEntryTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	entries := []kbProjectLogView{}
+	var targets []kbPortraitTarget
 	for rows.Next() {
 		var row kbProjectLogView
 		var objTitle, objKind, objPath string
@@ -168,13 +174,14 @@ func (s *Server) kbEntryTimeline(w http.ResponseWriter, r *http.Request) {
 		row.SourceKind = objKind
 		row.SourceExt = strings.TrimPrefix(kbInferSourceFromPath(objPath), "ext:")
 		entries = append(entries, row)
+		targets = append(targets, kbPortraitTarget{row.SourceID, row.SourceKind})
 	}
 	if err := rows.Err(); err != nil {
 		fail(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "entries": entries})
+	writeJSON(w, http.StatusOK, map[string]any{"object_id": id, "entries": entries, "portraits": s.kbPortraits(r.Context(), targets)})
 }
 
 // Source labels and material are only served inside the existing authenticated
@@ -202,6 +209,7 @@ func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
 		Evidence string `json:"evidence,omitempty"`
 	}
 	sources := []source{}
+	var targets []kbPortraitTarget
 	for rows.Next() {
 		var entry source
 		if err := rows.Scan(&entry.ID, &entry.Title, &entry.Kind, &entry.Evidence); err != nil {
@@ -209,13 +217,14 @@ func (s *Server) kbGeneratedSources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sources = append(sources, entry)
+		targets = append(targets, kbPortraitTarget{entry.ID, entry.Kind})
 	}
 	if err := rows.Err(); err != nil {
 		fail(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"sources": sources})
+	writeJSON(w, http.StatusOK, map[string]any{"sources": sources, "portraits": s.kbPortraits(r.Context(), targets)})
 }
 
 func (s *Server) kbArchivedMaterial(w http.ResponseWriter, r *http.Request) {

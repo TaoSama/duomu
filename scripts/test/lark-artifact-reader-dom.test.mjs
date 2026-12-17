@@ -451,6 +451,32 @@ test("C14-05: only readable links in Feishu conversations get the inline read bu
   assert.deepEqual(withButton, ["larkDoc", "larkWiki"]);
 });
 
+test("the extracted document card sends its own archived message proof to the reader", async () => {
+  const h = loadReaderHarness();
+  const reader = h.context.duomuLarkReader;
+  const url = "https://team.feishu.cn/sheets/s1";
+  const source = new FakeNode("div");
+  source.setAttribute("data-conv-id", "larkx:archive");
+  source.setAttribute("data-msg-id", "saved-message");
+  source.dataset.kbReaderLinks = JSON.stringify({ [url]: "signed-proof" });
+  const anchor = inboxAnchor(url, "");
+  anchor.closest = (selector) => selector === "[data-conv-id]" ? source : null;
+  source.querySelectorAll = () => [anchor];
+  const reads = [];
+  reader.configure({ api: async (body) => { reads.push(body); return sheetResponse(); } });
+  reader.applyExtensionState([{ manifest: { id: "larkx" }, setting: { enabled: true } }]);
+  reader.enhanceInline(source);
+  assert.equal(anchor.inserted.length, 1);
+  const [button] = anchor.inserted;
+  button.closest = (selector) => selector === "[data-msg-id]" || selector === "[data-conv-id]" ? source : null;
+  const event = { target: { closest: () => button }, preventDefault() {}, stopPropagation() {} };
+  h.document.listeners.click[0](event);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual({ ...reads[0] }, {
+    conv: "larkx:archive", message_id: "saved-message", url, archive_proof: "signed-proof",
+  });
+});
+
 test("in the file reader, Escape is left to it", async () => {
   const h = loadReaderHarness();
   const reader = h.context.duomuLarkReader;

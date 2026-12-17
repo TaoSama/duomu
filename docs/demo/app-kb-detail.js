@@ -36,16 +36,17 @@ duomuApp.register(function* (shared) {
     let timeline = [];
     if (entry.kind === "project") {
       const tl = await h().api.timeline(id).catch(emptyOn404({ entries: [] }));
-      timeline = tl?.entries || [];
+      timeline = (tl?.entries || []).map((row) => ({ ...row, portrait: tl?.portraits?.[row.source_id] }));
     }
     const bundle = {
-      entry,
+      entry: { ...entry, portrait: data.portraits?.[entry.object_id] },
       meta: data.meta || {},
       item: data.item || null,
+      documentSource: data.document_source || null,
       topic: data.topic || null,
       timeline,
       provenance: withSendTimes(data.provenance),
-      links: data.links || [],
+      links: (data.links || []).map((link) => ({ ...link, portrait: data.portraits?.[link.target_id] })),
       summary: summaryRes.summary || "",
       notes: data.notes || "",
     };
@@ -116,7 +117,7 @@ duomuApp.register(function* (shared) {
     const m = p.msg;
     const name = c?.name || c?.chat || channel || "—";
     const preview = sourcePreview(c, m);
-    const href = c?.id ? shared.inboxPendingHref(c) : "";
+    const href = p.href || (c?.id?.startsWith(c.ext + ":") ? shared.inboxPendingHref(c) : "");
     const tag = href ? "a" : "div";
     return `<${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
       ${c ? duomuExt.avatar(c, channel) : ico("link")}
@@ -132,7 +133,7 @@ duomuApp.register(function* (shared) {
     const groups = [];
     const byKey = new Map();
     for (const p of sources) {
-      const convKey = p.conv?.name ? `n:${p.conv.name}` : (p.ref || "");
+      const convKey = p.conv?.id || p.ref || "";
       const key = `${p.source || ""}\0${convKey}`;
       if (byKey.has(key)) {
         byKey.get(key).items.push(p);
@@ -143,7 +144,11 @@ duomuApp.register(function* (shared) {
       }
     }
     return groups.map((g) => {
-      if (g.items.length === 1) return sourceRowHTML(g.items[0], q);
+      if (g.items.length === 1) {
+        const row = sourceRowHTML(g.items[0], q);
+        if (!g.items[0].msg) return row;
+        return `<div class="kb-src-group">${row}${sourceMessagesHTML(g.items, h().tt("kb.archivedMaterial", "原始档案摘录"))}</div>`;
+      }
       const latest = g.items[g.items.length - 1];
       if (latest.source?.startsWith("wb:")) return g.items.map((p) => moduleRowHTML(p, q)).join("");
       const c = sourceConv(latest);
@@ -153,18 +158,10 @@ duomuApp.register(function* (shared) {
       }
       const channel = h().sourceLabel(latest.source);
       const name = c?.name || c?.chat || channel || "—";
-      const href = c?.id ? shared.inboxPendingHref(c) : "";
+      const href = c?.id?.startsWith(c.ext + ":") ? shared.inboxPendingHref(c) : "";
       const tag = href ? "a" : "div";
       const latestPreview = sourcePreview(c, latest.msg);
       const countLabel = h().tt("kb.sourceMsgsCount", "{n} 条消息", { n: g.items.length });
-      const msgLines = g.items.map((item) => {
-        const prev = sourcePreview(c, item.msg);
-        const at = item.msg?.at;
-        return `<div class="kb-src-item">
-          ${at ? `<time class="inbox-time" title="${esc(shared.fullTime(at))}">${esc(duomuExt.shortTime(at))}</time>` : ""}
-          <span class="kb-src-item-text">${h().highlight(prev || "—", q)}</span>
-        </div>`;
-      }).join("");
       return `<div class="kb-src-group">
         <${tag} class="kb-src-row"${href ? ` href="${esc(href)}"` : ""}>
           ${c ? duomuExt.avatar(c, channel) : ico("link")}
@@ -177,12 +174,17 @@ duomuApp.register(function* (shared) {
             ${latestPreview ? `<div class="kb-src-ref">${h().highlight(latestPreview, q)}</div>` : ""}
           </div>
         </${tag}>
-        <details class="kb-src-more">
-          <summary>${esc(countLabel)}${ico("chevron-right", "chev")}</summary>
-          <div class="kb-src-items">${msgLines}</div>
-        </details>
+        ${sourceMessagesHTML(g.items, countLabel)}
       </div>`;
     }).join("");
+  }
+
+  function sourceMessagesHTML(sources, label) {
+    const messages = materialMessagesHTML(sources);
+    return messages ? `<details class="kb-src-more">
+      <summary>${esc(label)}${ico("chevron-right", "chev")}</summary>
+      ${messages}
+    </details>` : "";
   }
 
   // The archived lines as the inbox thread draws them, conversation by
@@ -193,8 +195,9 @@ duomuApp.register(function* (shared) {
       const c = p.msg && sourceConv(p);
       if (!c) continue;
       const last = groups.at(-1);
-      if (last?.ref === p.ref) last.msgs.push(p.msg);
-      else groups.push({ ref: p.ref, c, msgs: [p.msg] });
+      const msg = { ...p.msg, readerLinks: p.reader_links };
+      if (last?.ref === p.ref) last.msgs.push(msg);
+      else groups.push({ ref: p.ref, c, msgs: [msg] });
     }
     if (!groups.length) return "";
     return `<ul class="conv-msgs kb-material-msgs">${groups.map((g) => duomuExt.archivedMessagesHTML(g.c, g.msgs)).join("")}</ul>`;
@@ -340,7 +343,7 @@ duomuApp.register(function* (shared) {
       const fullT = h().formatFullTime(row.created_at);
       const srcHTML = row.source_name
         ? (row.source_id
-          ? `<button type="button" class="kb-cite" data-kb-open-link="${esc(row.source_id)}">${esc(row.source_name)}</button>`
+          ? `<button type="button" class="kb-cite" data-kb-open-link="${esc(row.source_id)}">${row.portrait ? shared.kbTileHTML({ kind: row.source_kind, title: row.source_name, source: row.source_ext ? "ext:" + row.source_ext : "", portrait: row.portrait }, "sm") : ""}${esc(row.source_name)}</button>`
           : `<span class="kb-cite">${esc(row.source_name)}</span>`)
         : "";
       return `<div class="kb-tl-row">
@@ -371,7 +374,7 @@ duomuApp.register(function* (shared) {
       const metaParts = [];
       if (p.when) metaParts.push(`<span>${esc(p.when)}</span>`);
       for (const s of srcs) {
-        metaParts.push(`<button type="button" class="kb-cite" data-kb-open-link="${esc(s.id)}">${esc(s.name)}</button>`);
+        metaParts.push(`<button type="button" class="kb-cite" data-kb-open-link="${esc(s.id)}">${s.portrait ? shared.kbTileHTML({ kind: s.kind, title: s.name, portrait: s.portrait }, "sm") : ""}${esc(s.name)}</button>`);
       }
       return `<div class="kb-pt">
         <span class="kb-badge ${badgeCls}">${esc(layout.pointKindLabel(p.kind))}</span>
@@ -398,6 +401,14 @@ duomuApp.register(function* (shared) {
       const u = new URL(raw);
       return u.protocol === "https:" || u.protocol === "http:" ? u.href : "";
     } catch { return ""; }
+  }
+
+  function archiveDocumentCard(url, title, source) {
+    const ref = globalThis.duomuLarkCore?.larkDocRef(url, { includeBitable: true });
+    if (!ref) return "";
+    const attrs = source?.reader_links?.[ref.canonical] ? ` data-conv-id="${esc(source.conv)}" data-msg-id="${esc(source.message_id)}" data-kb-reader-links="${esc(JSON.stringify(source.reader_links))}"` : "";
+    const view = { kind: "post", nodes: [{ kind: "link-card", tone: ref.kind, text: title, url }] };
+    return `<div class="kb-document-card"${attrs}>${duomuInboxMessage.render(view)}</div>`;
   }
 
   async function renderKBDetail(id, q = "") {
@@ -455,6 +466,7 @@ duomuApp.register(function* (shared) {
     const shortT = h().formatTime(e.updated_at);
     const fullT = h().formatFullTime(e.updated_at);
     const extURL = item?.canonical_url ? safeExternalURL(item.canonical_url) : "";
+    const documentCard = extURL ? archiveDocumentCard(extURL, e.title, bundle.documentSource) : "";
     const hasTopicPoints = e.kind === "topic" && bundle.topic?.points?.length > 0;
 
     col.innerHTML = `
@@ -490,8 +502,9 @@ duomuApp.register(function* (shared) {
           ${isRaw
             ? `<button type="button" class="btn small" data-kb-promote="${esc(e.object_id)}">${ico("lightbulb")}<span>${esc(t("kb.promote", "提炼为档案…"))}</span></button>`
             : `<button type="button" class="btn small" data-kb-visibility="${esc(e.object_id)}" data-private="${e.private ? "false" : "true"}">${e.private ? ico("globe") : ico("lock")}<span>${e.private ? esc(t("kb.makePublic", "公开到索引")) : esc(t("kb.makePrivate", "设为仅自己"))}</span></button>`}
-          ${extURL ? `<a class="btn small ghost" href="${esc(extURL)}" target="_blank" rel="noopener noreferrer">${ico("external-link")}<span>${esc(t("kb.openExternal", "打开原文档"))}</span></a>` : ""}
+          ${extURL && !documentCard ? `<a class="btn small ghost" href="${esc(extURL)}" target="_blank" rel="noopener noreferrer">${ico("external-link")}<span>${esc(t("kb.openExternal", "打开原文档"))}</span></a>` : ""}
         </div>
+        ${documentCard}
         ${isRaw ? `<div class="kb-notice">${ico("lock")}<span>${esc(t("kb.rawNotice", "原始材料默认仅自己可见。"))}</span></div>` : ""}
         ${renderTimeline(bundle.timeline, Boolean(bundle._tlExpanded))}
         ${hasTopicPoints ? renderTopicPoints(bundle.topic, q) : renderSummaryCard(bundle.summary, bundle)}
@@ -582,11 +595,12 @@ duomuApp.register(function* (shared) {
         source: l.source || local?.source || "",
         chatKind: l.chat_kind || local?.chat_kind || "",
         importance: l.importance || local?.importance || "",
+        portrait: l.portrait || local?.portrait,
       };
     }));
     if (excluded) {
       return resolved.map((l) => `<div class="kb-rel-row" style="padding:8px 14px;gap:10px">
-        ${shared.kbTileHTML({ kind: l.kind || "doc", title: l.title, source: l.source, chat_kind: l.chatKind, importance: l.importance }, "sm")}
+        ${shared.kbTileHTML({ kind: l.kind || "doc", title: l.title, source: l.source, chat_kind: l.chatKind, importance: l.importance, portrait: l.portrait }, "sm")}
         <span class="kb-rel-info"><div class="kb-rel-name muted">${esc(l.title)}</div><div class="kb-rel-sub">${esc(h().tt("kb.excludedHint", "自动整理不会再重新建立这条关联"))}</div></span>
         <button type="button" class="btn small" data-kb-reallow="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-relation="${esc(l.relation)}">${esc(h().tt("kb.reallow", "重新允许"))}</button>
       </div>`).join("");
@@ -603,7 +617,7 @@ duomuApp.register(function* (shared) {
       const sub = l.oneLine || (l.kind ? h().kindLabel(l.kind) : "");
       return `<div class="kb-rel-row">
         <button type="button" class="kb-rel-open" data-kb-open-link="${esc(l.targetID)}">
-          ${shared.kbTileHTML({ kind: l.kind || "doc", title: l.title, source: l.source, chat_kind: l.chatKind, importance: l.importance }, "sm")}
+          ${shared.kbTileHTML({ kind: l.kind || "doc", title: l.title, source: l.source, chat_kind: l.chatKind, importance: l.importance, portrait: l.portrait }, "sm")}
           <span class="kb-rel-info"><div class="kb-rel-name">${h().highlight(l.title, q)}</div>${sub ? `<div class="kb-rel-sub">${esc(sub)}</div>` : ""}</span>
           ${ico("chevron-right")}
         </button>
@@ -615,7 +629,7 @@ duomuApp.register(function* (shared) {
       const shown = peopleExpanded ? items : items.slice(0, LIMIT);
       const chips = shown.map((l) => `<span class="kb-person">
         <button type="button" class="kb-person-open" data-kb-open-link="${esc(l.targetID)}">
-          ${shared.kbTileHTML({ kind: "person", title: l.title, source: l.source }, "sm")}
+          ${shared.kbTileHTML({ kind: "person", title: l.title, source: l.source, portrait: l.portrait }, "sm")}
           <span class="kb-person-name">${h().highlight(l.title, q)}</span>
         </button>
         <button type="button" class="kb-person-rm" data-kb-unlink="${esc(l.toID)}" data-kb-from="${esc(l.fromID)}" data-relation="${esc(l.relation)}" title="${esc(t("kb.unlink", "解除关联"))}" aria-label="${esc(t("kb.unlink", "解除关联"))}">${ico("x")}</button>
@@ -792,6 +806,31 @@ duomuApp.register(function* (shared) {
       if (!shared.$("#auto-body.kb-full") && !ev.target.closest?.("dialog.kb-dialog")) return;
       const b = ev.target.closest("button");
       if (!b) return;
+      const thread = b.closest?.(".kb-material-msgs");
+      if (thread && b.hasAttribute("data-lark-forward-view")) {
+        const row = b.closest("[data-kb-forward]");
+        if (row) duomuInboxLark.showArchivedForward(JSON.parse(row.dataset.kbForward), b, row);
+        return;
+      }
+      if (thread && b.dataset.convJumpQuote) {
+        const conv = b.closest("[data-conv-id]")?.dataset.convId || "";
+        const selector = `[data-conv-id="${CSS.escape(conv)}"][data-msg-id="${CSS.escape(b.dataset.convJumpQuote)}"]`;
+        const row = thread.querySelector(selector);
+        row?.scrollIntoView({ block: "center" });
+        return;
+      }
+      if (thread && b.hasAttribute("data-kb-locate-message")) {
+        const row = b.closest("[data-conv-id]");
+        try {
+          const topic = b.dataset.kbTopicRoot ? { root: b.dataset.kbTopicRoot, thread: b.dataset.kbTopicThread } : null;
+          const target = await shared.locateInboxMessage(row.dataset.convId, row.dataset.msgId, topic);
+          if (target) target.scrollIntoView({ block: "center" });
+          else shared.toast?.(h().tt("larkReader.sourceMissing", "找不到这条来源消息。"), "attn");
+        } catch {
+          shared.toast?.(h().tt("larkReader.sourceUnavailable", "来源消息未加载或暂不可定位。"), "attn");
+        }
+        return;
+      }
       const st = h().state;
       if (b.dataset.kbSheetClose !== undefined) { h().closeSheet(); return; }
       if (b.id === "kb-detail-back" || b.dataset.kbBack !== undefined) {

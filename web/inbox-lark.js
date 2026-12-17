@@ -8,6 +8,31 @@
   const HOLD_SLOP = 10;
   let esc;
 
+  function openForwardDialog(dialog, view, lark) {
+    dialog.setAttribute("aria-label", view.forward.type === "topic" ? tx("lark.topicDetailAria", "话题详情") : tx("lark.forwardDetailAria", "合并转发详情"));
+    dialog.innerHTML = duomuInboxMessage.forwardView(view, true, lark);
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+
+  function showArchivedForward(view, trigger, row) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "lark-inbox-menu im-forward-dialog";
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog || event.target.closest("[data-lark-forward-close]")) dialog.close();
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      trigger.focus({ preventScroll: true });
+    }, { once: true });
+    dialog.dataset.convId = row.dataset.convId;
+    dialog.dataset.msgId = row.dataset.msgId;
+    if (row.dataset.kbReaderLinks) dialog.dataset.kbReaderLinks = row.dataset.kbReaderLinks;
+    document.body.append(dialog);
+    openForwardDialog(dialog, view);
+    window.duomuLarkReader?.enhanceInline(dialog);
+  }
+
   function bind(root, hooks) {
     const dialog = document.createElement("dialog");
     dialog.className = "lark-inbox-menu";
@@ -75,11 +100,8 @@
       dialog.classList.toggle("im-forward-dialog", detail);
       if (detail) {
         dialog.classList.toggle("forward", false);
-        dialog.setAttribute("aria-label", target.view.forward.type === "topic" ? tx("lark.topicDetailAria", "话题详情") : tx("lark.forwardDetailAria", "合并转发详情"));
-        dialog.innerHTML = duomuInboxMessage.forwardView(target.view, true, getDetail().lark);
+        openForwardDialog(dialog, target.view, getDetail().lark);
         trigger = el;
-        if (!dialog.open) dialog.showModal();
-        dialog.scrollTop = 0;
         return;
       }
       const d = getDetail(), emojis = emojiCatalog(d.lark);
@@ -489,6 +511,7 @@
   }
 
   window.duomuInboxLark = {
+    showArchivedForward,
     init: (escape) => { esc = escape; R.init(escape); },
     bind,
     reactionRenderer: R.reactionRenderer, messageAttrs: R.messageAttrs, openButton: R.openButton,

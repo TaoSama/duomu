@@ -45,6 +45,13 @@ func inboxMediaCacheKey(conv, mid, key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func inboxMediaCacheResource(kind, key string) string {
+	if kind == "image" {
+		return "image:" + key
+	}
+	return key
+}
+
 func inboxMediaShard(hash string) *sync.Mutex {
 	b := hash[0]
 	var idx byte
@@ -61,16 +68,21 @@ func inboxMediaShard(hash string) *sync.Mutex {
 // bytes for legacy extensions that return inline base64 data.
 func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, mid, key, kind string) (file *os.File, mem []byte, hintMIME string, status int, errMsg string) {
 	cacheDir := s.inboxMediaCacheDir()
-	hash := inboxMediaCacheKey(c.ID, mid, key)
+	hash := inboxMediaCacheKey(c.ID, mid, inboxMediaCacheResource(kind, key))
 	cachePath := ""
 	if cacheDir != "" {
 		cachePath = filepath.Join(cacheDir, hash)
 	}
 
-	// Fast path for non-image attachments already cached on Hub disk so repeated
-	// video/audio Range requests serve in <1ms without hitting the extension.
-	if kind != "image" && cachePath != "" {
-		if f := openFreshCacheFile(cachePath, inboxMediaStreamMost); f != nil {
+	// The hub can serve visited attachments even while the connector is offline.
+	cacheLimit := int64(inboxMediaStreamMost)
+	if kind == "image" {
+		cacheLimit = inboxMediaMost
+	}
+	online := run != nil && run.man.has(capInboxRecent) && run.running()
+	useCache := cachePath != "" && (kind != "image" || !online)
+	if useCache {
+		if f := openFreshCacheFile(cachePath, cacheLimit); f != nil {
 			return f, nil, "", http.StatusOK, ""
 		}
 	}
@@ -79,12 +91,15 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 	mu.Lock()
 	defer mu.Unlock()
 
-	if kind != "image" && cachePath != "" {
-		if f := openFreshCacheFile(cachePath, inboxMediaStreamMost); f != nil {
+	if useCache {
+		if f := openFreshCacheFile(cachePath, cacheLimit); f != nil {
 			return f, nil, "", http.StatusOK, ""
 		}
 	}
 
+	if !online {
+		return nil, nil, "", http.StatusServiceUnavailable, "飞书扩展暂不可用"
+	}
 	var blob extproto.Blob
 	req := extproto.InboxMediaRequest{
 		ChatID:     c.Chat,
@@ -93,6 +108,11 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 		PreferPath: kind != "image" && cacheDir != "",
 	}
 	if err := run.call(ctx, extproto.MInboxMedia, req, &blob); err != nil {
+		if kind == "image" && cachePath != "" && (extproto.IsCode(err, "media_forbidden") || extproto.IsCode(err, "media_unavailable")) {
+			if removeErr := os.Remove(cachePath); removeErr != nil && !os.IsNotExist(removeErr) {
+				log.Printf("ext %s: remove unavailable cached inbox image: %v", c.Ext, removeErr)
+			}
+		}
 		switch {
 		case extproto.IsCode(err, "media_forbidden"):
 			return nil, nil, "", http.StatusForbidden, "当前飞书账号没有此资源的访问权限"
@@ -140,7 +160,7 @@ func (s *Server) inboxMediaOpen(ctx context.Context, c InboxConv, run *extRun, m
 	if err != nil || len(data) == 0 || len(data) > inboxMediaMost {
 		return nil, nil, "", http.StatusBadGateway, "附件内容无效"
 	}
-	if kind != "image" && cachePath != "" && os.MkdirAll(cacheDir, 0o700) == nil {
+	if cachePath != "" && os.MkdirAll(cacheDir, 0o700) == nil {
 		if writeInboxCacheBytes(cachePath, data) == nil {
 			pruneInboxMediaCache(cacheDir)
 			if f, err := os.Open(cachePath); err == nil {

@@ -25,13 +25,17 @@ const (
 // kbRecoveredMessage is the part of a larkx read_message item the archive
 // keeps: enough to prove it is the same line and to draw it natively.
 type kbRecoveredMessage struct {
-	ID         string                `json:"id"`
-	ChatID     string                `json:"chat_id"`
-	Sender     string                `json:"sender"`
-	SenderName string                `json:"sender_name"`
-	Text       string                `json:"text"`
-	At         string                `json:"at"`
-	View       *extproto.MessageView `json:"view"`
+	ID         string                   `json:"id"`
+	ChatID     string                   `json:"chat_id"`
+	Sender     string                   `json:"sender"`
+	SenderName string                   `json:"sender_name"`
+	Avatar     string                   `json:"sender_avatar"`
+	ReplyQuote *extproto.LarkReplyQuote `json:"reply_quote"`
+	RootID     string                   `json:"root_id"`
+	ThreadID   string                   `json:"thread_id"`
+	Text       string                   `json:"text"`
+	At         string                   `json:"at"`
+	View       *extproto.MessageView    `json:"view"`
 }
 
 // kbRecoverSources reads back the originals of Feishu lines the archive kept
@@ -126,6 +130,15 @@ func (s *Server) kbRecoverLine(ctx context.Context, object *kbObject, v kbSource
 	}
 	ev := *v.line
 	ev.View, ev.SenderID = got.View, got.Sender
+	if got.Avatar != "" {
+		ev.SenderAvatar = got.Avatar
+	}
+	if got.ReplyQuote != nil {
+		ev.ReplyQuote = got.ReplyQuote
+	}
+	if got.ThreadID != "" {
+		ev.Topic, ev.ThreadID = got.RootID, got.ThreadID
+	}
 	if at, err := time.Parse(time.RFC3339, got.At); err == nil {
 		ev.At = at
 	}

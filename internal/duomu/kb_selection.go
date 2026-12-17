@@ -35,7 +35,12 @@ type kbEvent struct {
 	Attachment  bool
 	// View keeps the message as the inbox renders it, so the archive can
 	// show the original formatting after the inbox window drops the line.
-	View *extproto.MessageView `json:",omitempty"`
+	View         *extproto.MessageView    `json:",omitempty"`
+	SenderAvatar string                   `json:",omitempty"`
+	ReplyQuote   *extproto.LarkReplyQuote `json:",omitempty"`
+	Topic        string                   `json:",omitempty"`
+	ThreadID     string                   `json:",omitempty"`
+	Reactions    []extproto.LarkReaction  `json:",omitempty"`
 }
 
 // kbDecision is the outcome of evaluating one event.

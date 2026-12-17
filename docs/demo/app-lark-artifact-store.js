@@ -147,7 +147,7 @@
     });
     const openMessage = (p) => open({
       key: messageTabKey(p.conv, p.messageId, p.url),
-      body: { conv: p.conv, message_id: p.messageId, url: p.url },
+      body: { conv: p.conv, message_id: p.messageId, url: p.url, archive_proof: p.archiveProof || undefined },
       source: { kind: "message", conv: p.conv, messageId: p.messageId, url: p.url },
       shareMeta: p.shareMeta || null,
     });

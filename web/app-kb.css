@@ -125,18 +125,17 @@
 
 /* Reused inbox avatars sized for KB list, detail header and relation rows */
 .kb-ava-wrap { display: inline-flex; flex: none; }
-.kb-ava, .kb-ava-wrap .inbox-ava {
+.kb-ava-wrap .inbox-ava {
   width: 34px; height: 34px;
   font-size: var(--fs-meta); font-weight: var(--fw-strong);
 }
-.kb-ava > svg, .kb-ava-wrap .inbox-ava > svg { width: 16px; height: 16px; }
-.kb-ava.lg, .kb-ava-wrap.lg .inbox-ava { width: 40px; height: 40px; font-size: var(--fs-lead); }
-.kb-ava.lg > svg, .kb-ava-wrap.lg .inbox-ava > svg { width: 20px; height: 20px; }
-.kb-ava.sm, .kb-ava-wrap.sm .inbox-ava { width: 28px; height: 28px; font-size: var(--fs-tiny); }
-.kb-ava.sm > svg, .kb-ava-wrap.sm .inbox-ava > svg { width: 14px; height: 14px; }
-.kb-ava.sm > .src-logo, .kb-ava-wrap.sm .inbox-ava > .src-logo { width: 13px; height: 13px; right: -2px; bottom: -2px; }
-.kb-ava-grp .inbox-ava, .kb-ava.kb-ava-grp { background: color-mix(in srgb, var(--info) 11%, var(--bg)); color: var(--info); }
-.kb-ava.kb-ava-doc { background: var(--attn-soft); color: var(--attn); }
+.kb-ava-wrap .inbox-ava > svg { width: 16px; height: 16px; }
+.kb-ava-wrap.lg .inbox-ava { width: 40px; height: 40px; font-size: var(--fs-lead); }
+.kb-ava-wrap.lg .inbox-ava > svg { width: 20px; height: 20px; }
+.kb-ava-wrap.sm .inbox-ava { width: 28px; height: 28px; font-size: var(--fs-tiny); }
+.kb-ava-wrap.sm .inbox-ava > svg { width: 14px; height: 14px; }
+.kb-ava-wrap.sm .inbox-ava > .src-logo { width: 13px; height: 13px; right: -2px; bottom: -2px; }
+.kb-ava-grp .inbox-ava { background: color-mix(in srgb, var(--info) 11%, var(--bg)); color: var(--info); }
 .kb-entry.sel .inbox-ava > .src-logo { box-shadow: 0 0 0 2px var(--bg-3); }
 
 .kb-list-foot {
@@ -319,14 +318,7 @@ a.kb-src-row:hover { background: var(--bg-2); }
 .kb-src-more > summary::-webkit-details-marker { display: none; }
 .kb-src-more .chev { width: 12px; height: 12px; color: var(--t-icon); transition: transform .15s; }
 .kb-src-more[open] .chev { transform: rotate(90deg); }
-.kb-src-items { border-top: var(--bw) solid var(--line); background: var(--bg); }
-.kb-src-item {
-  display: flex; align-items: baseline; gap: 10px;
-  padding: 7px 14px; border-bottom: var(--bw) solid var(--line);
-  font-size: var(--fs-small); color: var(--t-secondary);
-}
-.kb-src-item:last-child { border-bottom: 0; }
-.kb-src-item-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.kb-src-more .kb-material-msgs.conv-msgs { border-top: var(--bw) solid var(--line); padding: 8px 14px; }
 .kb-src-body { display: grid; gap: 3px; min-width: 0; flex: 1; }
 .kb-src-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .kb-src-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-body); color: var(--fg); }
@@ -449,6 +441,11 @@ a.kb-src-row:hover { background: var(--bg-2); }
 /* The excerpt reuses the inbox thread; inside the archive it grows with its
    content instead of being a scroll pane. */
 .kb-material-msgs.conv-msgs { flex: none; overflow: visible; padding: 0 0 8px; }
+.kb-document-card { margin-top: 12px; }
+.kb-material-msgs .conv-chip-btn {
+  display: inline-flex; align-items: center; gap: 4px; min-height: var(--input-h);
+}
+.kb-material-msgs .conv-chip-btn > svg { width: 13px; height: 13px; }
 
 /* ─── mobile: single-column drill-in, 44px touch targets only here ─── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
@@ -472,7 +469,7 @@ a.kb-src-row:hover { background: var(--bg-2); }
   .kb-set-actions { flex-wrap: wrap; row-gap: 8px; }
   #kb-model-card .set-grid { grid-template-columns: minmax(0, 1fr); }
   :is(#kb-model-card, #kb-placement) :is(select, .pick, .btn),
-  .kb-material > summary, [data-kb-unavailable-settings] { min-height: 44px; }
+  .kb-material-msgs .conv-chip-btn, .kb-material > summary, [data-kb-unavailable-settings] { min-height: 44px; }
   /* The button group never shrinks below its visual size and stays
      right-aligned; when the row cannot fit it wraps whole, leaving the
      status text to occupy the line above by itself. */

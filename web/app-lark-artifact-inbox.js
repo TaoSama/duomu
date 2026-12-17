@@ -5,6 +5,7 @@
 duomuApp.register(function* (shared) {
   "use strict";
   yield {
+    get locateInboxMessage() { return locateMessage; },
     get releaseLarkPane() { return releaseLarkPane; },
   };
   const reader = window.duomuLarkReader;
@@ -130,10 +131,16 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  async function locateMessage(conv, messageId) {
+  async function locateMessage(conv, messageId, topic = null) {
     if (!conv?.startsWith("larkx:") || !messageId) return null;
     await openInboxRoute();
     await (0, shared.openInboxConv)(conv, false);
+    if (topic) {
+      const active = () => shared.inboxCur === conv;
+      const target = topic.thread && messageId !== topic.root ? { thread_id: topic.thread, message_id: messageId } : null;
+      if (!(await shared.inboxLark.openLinkedTopic(topic.root, active, target, false))) throw new Error("source topic unavailable");
+      return mountedMessage(conv, messageId);
+    }
     for (let page = 0; page < 12; page++) {
       if (shared.inboxCur !== conv) throw new Error("source conversation changed before history was searched");
       const mounted = mountedMessage(conv, messageId);

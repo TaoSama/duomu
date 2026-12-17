@@ -49,9 +49,9 @@ const (
 	watchCardViewMaxDepth = 32
 	watchCardViewMaxNodes = 1024
 	watchRegexMaxLen      = 512
-	watchCreatedSkew   = 2 * time.Second
-	watchHitsKeep      = 14 * 24 * time.Hour
-	watchPruneInterval = 5 * time.Minute
+	watchCreatedSkew      = 2 * time.Second
+	watchHitsKeep         = 14 * 24 * time.Hour
+	watchPruneInterval    = 5 * time.Minute
 )
 
 const extWatchSchema = `
@@ -199,6 +199,9 @@ type IngressEvent struct {
 	// View is the rendered message the inbox shows; the knowledge base keeps
 	// it with the archived line. Rules and batches never serialize it.
 	View *extproto.MessageView `json:"-"`
+
+	senderAvatar string
+	larkMessage  extproto.LarkMessage
 
 	// Cached card text extracted once in buildIngressEvent; unexported so it is
 	// never serialized.
@@ -1356,6 +1359,8 @@ func buildIngressEvent(c InboxConv, in incomingMsg, topic string, ours, botAllow
 		BotDedicated: botDedicated,
 		LarkReq:      larkReq,
 		View:         in.View,
+		senderAvatar: in.SenderAvatar,
+		larkMessage:  in.LarkMessage,
 	}
 	if c.Ext == larkxID {
 		ev.Files = slices.Clone(in.Files)

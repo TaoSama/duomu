@@ -20,7 +20,7 @@
     const url = e?.url || "";
     return `<span class="lark-inbox-emoji" aria-hidden="true">${url.startsWith("/api/inbox/avatar?") ? `<img src="${esc(url)}" alt=""><span>${text}</span>` : text}</span>`;
   };
-  function reactionRenderer(lark) {
+  function reactionRenderer(lark, readOnly = false) {
     let emojis;
     return (m, entries = m.reactions) => {
       if (!entries?.length) return "";
@@ -32,10 +32,14 @@
         const label = names.length === count && count > 0 && count <= 2 ? names.join(sep) : tx("lark.peopleCount", "{n} 人", { n: count });
         const emoji = emojis.get(r.key);
         const name = emojiLabel(emoji, r.key);
+        const content = `${emojiIcon(emoji, r.key)}<span>${esc(label)}</span>`;
+        if (readOnly) {
+          return `<span class="lark-inbox-reaction" aria-label="${esc(name)}，${esc(label)}" title="${esc(names.join(sep) || name)}">${content}</span>`;
+        }
         const ariaAct = r.mine ? tx("lark.reactUndo", "撤销") : tx("lark.reactAdd", "回应");
         return `<button type="button" class="lark-inbox-reaction" data-lark-reaction="${esc(r.key)}"
           aria-pressed="${!!r.mine}" aria-label="${esc(ariaAct)}${esc(name)}，${esc(label)}" title="${esc(names.join(sep) || name)}">
-          ${emojiIcon(emoji, r.key)}<span>${esc(label)}</span></button>`;
+          ${content}</button>`;
       }).join("")}</div>`;
     };
   }

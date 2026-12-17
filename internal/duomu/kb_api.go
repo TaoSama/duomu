@@ -286,6 +286,10 @@ func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	targets := make([]kbPortraitTarget, len(entries))
+	for i, entry := range entries {
+		targets[i] = kbPortraitTarget{entry.ID, entry.Kind}
+	}
 	kindCounts, err := store.kindVisibleCounts([]string{kbObjectActive, kbObjectFading})
 	if err != nil {
 		fail(w, err)
@@ -293,12 +297,13 @@ func (s *Server) kbEntries(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"entries":  entries,
-		"total":    total,
-		"offset":   offset,
-		"limit":    limit,
-		"has_more": hasMore,
-		"counts":   kindCounts,
+		"entries":   entries,
+		"portraits": s.kbPortraits(r.Context(), targets),
+		"total":     total,
+		"offset":    offset,
+		"limit":     limit,
+		"has_more":  hasMore,
+		"counts":    kindCounts,
 	})
 }
 
@@ -328,19 +333,31 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	targets := []kbPortraitTarget{{view.ID, view.Kind}}
+	for _, link := range links {
+		targets = append(targets, kbPortraitTarget{link.TargetID, link.Kind})
+	}
 	resp := map[string]any{
 		"entry":      view,
 		"meta":       kbEntityMetaToView(meta),
 		"provenance": prov,
+		"portraits":  s.kbPortraits(r.Context(), targets),
 		"links":      links,
 		"notes":      notes,
 	}
 	if item != nil {
 		resp["item"] = item
+		source, err := s.kbDocumentReader(r.Context(), &view.kbObject, item, prov, links)
+		if err != nil {
+			log.Printf("knowledge-base: document reader source: %v", err)
+		} else if source != nil {
+			resp["document_source"] = source
+		}
 	}
 	if view.Kind == kbKindTopic {
 		if topic, err := s.kbMapTopic(view.ID); err == nil && topic != nil {
 			resp["topic"] = topic
+			s.decorateKBMapSources(r.Context(), []kbMapTopic{*topic})
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

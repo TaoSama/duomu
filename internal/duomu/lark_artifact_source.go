@@ -15,14 +15,15 @@ import (
 )
 
 type larkArtifactReadRequest struct {
-	Task      string `json:"task,omitempty"`
-	Artifact  string `json:"artifact,omitempty"`
-	Share     string `json:"share,omitempty"`
-	Conv      string `json:"conv,omitempty"`
-	MessageID string `json:"message_id,omitempty"`
-	Entry     string `json:"entry,omitempty"`   // a Collie chat entry that attached or linked URL
-	Session   string `json:"session,omitempty"` // an agent session whose message linked URL
-	URL       string `json:"url,omitempty"`
+	Task         string `json:"task,omitempty"`
+	Artifact     string `json:"artifact,omitempty"`
+	Share        string `json:"share,omitempty"`
+	Conv         string `json:"conv,omitempty"`
+	MessageID    string `json:"message_id,omitempty"`
+	ArchiveProof string `json:"archive_proof,omitempty"`
+	Entry        string `json:"entry,omitempty"`   // a Collie chat entry that attached or linked URL
+	Session      string `json:"session,omitempty"` // an agent session whose message linked URL
+	URL          string `json:"url,omitempty"`
 	// Sheet reads another worksheet of the same workbook the source shares.
 	Sheet string `json:"sheet,omitempty"`
 }
@@ -125,8 +126,10 @@ func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifact
 	if !ok {
 		return larkArtifactRef{}, larkReadError(http.StatusUnprocessableEntity, "不是可读取的飞书链接")
 	}
-	if err := s.verifyLarkArtifactMessage(req.Conv, req.MessageID, ref.share.URL); err != nil {
-		return larkArtifactRef{}, err
+	if !s.validKBReaderLink(req, ref) {
+		if err := s.verifyLarkArtifactMessage(req.Conv, req.MessageID, ref.share.URL); err != nil {
+			return larkArtifactRef{}, err
+		}
 	}
 	return ref, nil
 }
