@@ -1,4 +1,5 @@
 """Edit the signed-in user's messages through the Feishu Web Gateway."""
+import base64
 import time
 
 import lark_inbox
@@ -56,7 +57,20 @@ def _content(U, raw, request, text, footer, emojis):
     request.content.richText.CopyFrom(richtext.build(U.L, text, footer, emojis=emojis))
 
 
+def _json_proto_bytes(value):
+    """The gateway reader returns raw bytes, while ParseDict expects base64."""
+    if isinstance(value, bytes):
+        return base64.b64encode(value).decode("ascii")
+    if isinstance(value, dict):
+        return {key: _json_proto_bytes(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_proto_bytes(item) for item in value]
+    return value
+
+
 def edit(adapter, chat, mid, text, footer):
+    from google.protobuf.json_format import ParseError
+
     if not lark_inbox.raw_id(chat) or not lark_inbox.raw_id(mid) or int(mid) >= 1 << 63:
         raise ValueError("无效的飞书会话或消息 ID")
     client = lark_inbox.require_client(adapter)
@@ -67,8 +81,11 @@ def edit(adapter, chat, mid, text, footer):
 
     params = {"msgId": mid, "type": raw["type"], "cid": U.ids.generate_request_cid()}
     if raw.get("partialReplyInfo"):
-        params["partialReplyInfo"] = raw["partialReplyInfo"]
-    request = U.gateway.request_from_dict(U.L.messages.EditMessageRequest, params)
+        params["partialReplyInfo"] = _json_proto_bytes(raw["partialReplyInfo"])
+    try:
+        request = U.gateway.request_from_dict(U.L.messages.EditMessageRequest, params)
+    except ParseError as exc:
+        raise ValueError("无法保留原消息的划词引用") from exc
     _content(U, raw, request, text, footer, adapter.emojis)
 
     if adapter.client is not client or str(client.auth.user_id or "") != owner:

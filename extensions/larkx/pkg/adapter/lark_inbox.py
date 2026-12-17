@@ -63,7 +63,7 @@ def _request(adapter, method, data, *, forwarding=False, uncertain_message="", c
         raw = client._gateway_post(pkt)
     except requests.exceptions.HTTPError as e:
         status = e.response.status_code if e.response is not None else 0
-        if 400 <= status < 500 and not (uncertain_message and status == 408):
+        if 400 <= status < 500 and not (message_if_uncertain and status == 408):
             if forwarding and status == 403:
                 raise ValueError("飞书拒绝转发，请检查这条消息和目标会话的转发权限（HTTP 403）") from e
             raise ValueError("飞书拒绝操作（HTTP %s）" % status) from e

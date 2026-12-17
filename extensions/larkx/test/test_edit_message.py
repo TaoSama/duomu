@@ -36,6 +36,7 @@ class EditMessage(unittest.TestCase):
         self.adapter.client = self
         self.ext = SimpleNamespace(_backend=lambda: self.adapter)
         self.writes = []
+        self.partial_reply = None
         self.ack = {"message": {"id": MID}}
         self.status = 0
         self.on_pull = lambda: None
@@ -54,9 +55,11 @@ class EditMessage(unittest.TestCase):
             _, request, response = self.U.gateway.resolve_cmd(lark_edit.EDIT_REQUEST)
             self.writes.append(request.FromString(packet.payload))
             data = self.ack
-        payload = self.U.gateway.request_from_dict(response, data).SerializeToString()
+        reply = self.U.gateway.request_from_dict(response, data)
+        if packet.cmd == 8 and self.partial_reply is not None:
+            reply.messages[MID].partialReplyInfo.CopyFrom(self.partial_reply)
         return self.U.P.Packet(cmd=packet.cmd, status=self.status if packet.cmd != 8 else 0,
-                               payload=payload).SerializeToString()
+                               payload=reply.SerializeToString()).SerializeToString()
 
     def edit(self, **params):
         args = {"chat": CHAT, "message_id": MID, "text": "改到周一", **params}
@@ -75,6 +78,21 @@ class EditMessage(unittest.TestCase):
         self.assertEqual(node.tag, richtext.TAG_TEXT)
         self.assertEqual(self.U.L.entities.RichTextElement.TextProperty.FromString(node.property).content, rt.innerText)
         self.assertIn(req.cid, self.adapter.own_cids)
+
+    def test_edit_preserves_binary_partial_reply(self):
+        self.partial_reply = self.U.L.entities.PartialReplyInfo()
+        rich = richtext.build_plain(self.U.L, "引用的原文")
+        element = rich.elements.dictionary[rich.elementIds[0]]
+        element.upgradeElement = b"QUJD"
+        self.partial_reply.content.CopyFrom(rich)
+
+        self.edit(ai_footer=False)
+
+        reply = self.writes[0].partialReplyInfo
+        self.assertEqual(reply, self.partial_reply)
+        actual = reply.content.elements.dictionary[rich.elementIds[0]]
+        self.assertEqual(actual.property, element.property)
+        self.assertEqual(actual.upgradeElement, b"QUJD")
 
     def test_post_preserves_type_and_title_and_encodes_native_strike(self):
         old = self.U.L.entities.PostContent(title="原来的标题")
@@ -145,8 +163,17 @@ class EditMessage(unittest.TestCase):
         self.adapter.trigger = "/ai"
         self.raw.update(status=self.M.MODIFIED, chatType=self.M.P2P,
                         content=self.U.L.entities.TextContent(text="/ai 变更正文").SerializeToString())
+        history = self.adapter.history
+        history.saw_topic_reply(CHAT, None, {"id": MID, "text": "旧正文"})
+        history.saw_topic_reply(CHAT, None, {"id": "91", "text": "另一条回复"})
+        old_preview, other_preview = (CHAT, "cursor"), ("32", "cursor")
+        history.older_previews[old_preview] = ()
+        history.older_previews[other_preview] = ()
         push = []
         with patch.object(self.adapter, "mark_working") as mark:
             self.adapter._deliver(lark.message_view.decode(self.U, self.raw), push.append)
             mark.assert_not_called()
         self.assertTrue(push[0]["updated"])
+        self.assertEqual(list(history.topic_replies[CHAT]), ["91"])
+        self.assertNotIn(old_preview, history.older_previews)
+        self.assertIn(other_preview, history.older_previews)

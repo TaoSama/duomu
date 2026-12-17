@@ -633,10 +633,10 @@ class Feishu(FeishuConversations, FeishuSending):
             return None
         with self._mu:
             inbox = self.history
-        inbox.invalidate(chat)
+        edited = msg.get("status") == self.U.L.entities.Message.MODIFIED
+        inbox.invalidate(chat, edited_id=mid if edited else "")
         if mtype == MSG_SYSTEM:
             return None  # system notices appear in history without increasing the unread count
-        edited = msg.get("status") == self.U.L.entities.Message.MODIFIED
         with self._mu:
             if not edited and msg.get("cid") and msg["cid"] in self.own_cids:
                 return None
