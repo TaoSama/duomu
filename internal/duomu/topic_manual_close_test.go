@@ -27,7 +27,7 @@ func topicViewByName(sp *Super, name string) topicView {
 
 func TestManualCloseKeepsBusyTopicInDoneGroupAndPersists(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "改版", Text: "开工", At: base},
@@ -61,7 +61,7 @@ func TestManualCloseKeepsBusyTopicInDoneGroupAndPersists(t *testing.T) {
 
 func TestManualCloseDismissesDecisionsAndUndoRestores(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "评审", Text: "选个方案", At: base, Options: []string{"A", "B"}},
@@ -117,7 +117,7 @@ func TestManualCloseDismissesDecisionsAndUndoRestores(t *testing.T) {
 
 func TestManualCloseReopenDropsMarkerButKeepsDecisionsDismissed(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "评审", Text: "选个方案", At: base, Options: []string{"A"}},
@@ -153,7 +153,7 @@ func TestManualCloseReopenDropsMarkerButKeepsDecisionsDismissed(t *testing.T) {
 }
 
 func TestManualCloseAutoReopensOnFreshActivity(t *testing.T) {
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	cases := []struct {
 		name  string
 		entry *Entry
@@ -190,7 +190,7 @@ func TestManualCloseAutoReopensOnFreshActivity(t *testing.T) {
 
 func TestManualCloseReopenDerivesDoingWhileWorkerRuns(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "改版", Text: "开工", At: base},

@@ -1,7 +1,7 @@
 """Markdown to a Feishu post's rich text, and a received one back to text.
 
 Blocks become paragraphs, quotes and code blocks; inside a line, `code`,
-**bold**, *italic* and [links](https://…) keep their look. Anything else
+**bold**, *italic*, ~~strikethrough~~ and [links](https://…) keep their look. Anything else
 (tables, HTML) stays as the text it was written as.
 """
 import re
@@ -14,6 +14,7 @@ MSG_POST = 2
 
 BOLD = {"fontWeight": "bold"}
 ITALIC = {"fontStyle": "italic"}
+STRIKE = {"textDecoration": "line-through"}
 
 # Code block languages by the name after ```; the rest show as plain text.
 LANGUAGES = {
@@ -34,12 +35,13 @@ _QUOTE = re.compile(r"^\s{0,3}>\s?")
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+")
 _BULLET = re.compile(r"^(\s*)[-*+]\s+(\[[ xX]\]\s+)?")
 _RULE = re.compile(r"^\s{0,3}([-*_])(\s*\1){2,}\s*$")
-# One inline piece: `code`, a [link](url), **bold**/__bold__, *italic*/_italic_, or a bare url.
+# One inline piece: `code`, a [link](url), **bold**/__bold__, *italic*/_italic_, ~~strike~~, or a bare url.
 _INLINE = re.compile(
     r"(`+)(.+?)\1"
     r"|\[([^\]\n]+)\]\((https?://[^\s)]+)\)"
     r"|\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__"
     r"|(?<![\w*])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?!\w)|(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w])"
+    r"|~~(?=[^\s~])(.+?)(?<=[^\s~])~~"
     r"|(https?://[^\s<>()\[\]]*[^\s<>()\[\].,;:!?。，；：！？、）】」』])"
 )
 
@@ -64,8 +66,10 @@ def inline(text, style=None):
             out.extend(inline(m.group(5) or m.group(6), dict(style, **BOLD)))
         elif m.group(7) is not None or m.group(8) is not None:
             out.extend(inline(m.group(7) or m.group(8), dict(style, **ITALIC)))
+        elif m.group(9) is not None:
+            out.extend(inline(m.group(9), dict(style, **STRIKE)))
         else:
-            out.append(("a", m.group(9), m.group(9)))
+            out.append(("a", m.group(10), m.group(10)))
     plain(text[at:])
     return out
 
@@ -143,6 +147,16 @@ def inner_text(bl):
 
 
 EMOJI_TOKEN = re.compile(r"\[([^\[\]\r\n]+)\]")
+
+
+def build_plain(L, text):
+    """One literal TEXT element, matching the gateway's plain message shape."""
+    rt = L.entities.RichText(innerText=text)
+    rt.elementIds.append("1")
+    element = rt.elements.dictionary["1"]
+    element.tag = TAG_TEXT
+    element.property = L.entities.RichTextElement.TextProperty(content=text).SerializeToString()
+    return rt
 
 
 def build(L, markdown, footer="", emojis=None, images=()):

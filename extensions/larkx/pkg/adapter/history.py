@@ -139,16 +139,18 @@ class History:
             self.cache.pop(chat, None)
             self.active.pop(chat, None)
 
-    def invalidate(self, chat, *, recalled_id=""):
+    def invalidate(self, chat, *, recalled_id="", edited_id=""):
         with self.lock:
             if recalled_id and (reply := self.topic_replies.get(chat, {}).get(recalled_id)):
                 _, entry = reply
                 self.topic_replies[chat][recalled_id] = (
                     None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT,
                                view=recalled_view(self.adapter, recalled_id)))
+            if edited_id and chat in self.topic_replies:
+                self.topic_replies[chat].pop(edited_id, None)
             self.cache.pop(chat, None)
             self.active.pop(chat, None)
-            if recalled_id:
+            if recalled_id or edited_id:
                 for key in list(self.older_previews):
                     if key[0] == chat:
                         del self.older_previews[key]

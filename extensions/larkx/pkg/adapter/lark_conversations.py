@@ -306,7 +306,8 @@ class FeishuConversations:
         # Group requests wait for the hub's routing decision.
         if self.defer_group and msg.get("chat_type") != CHAT_P2P:
             return
-        if msg.get("msg_type") not in (richtext.MSG_POST, MSG_TEXT):
+        if (msg.get("msg_type") not in (richtext.MSG_POST, MSG_TEXT)
+                or msg.get("status") == self.U.L.entities.Message.MODIFIED):
             return
         with self._mu:
             echo = bool(msg.get("cid")) and msg["cid"] in self.own_cids
