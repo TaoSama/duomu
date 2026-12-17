@@ -31,13 +31,13 @@
   margin: 0;
   font-size: var(--fs-body);
   font-weight: var(--fw-strong);
-  flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.kb-list-acts { display: flex; align-items: center; gap: 4px; flex: none; }
+.kb-list-head > .btn { flex: none; }
+.kb-list-acts { display: flex; align-items: center; gap: 4px; flex: none; margin-inline-start: auto; }
 
 .inbox-search.kb-search { height: var(--input-h); }
 .kb-search .search-clr {
@@ -458,7 +458,7 @@ a.kb-src-row:hover { background: var(--bg-2); }
   .kb-entry { padding: 12px 14px; min-height: 44px; }
   .kb-scope-seg button { min-height: 44px; }
   .inbox-search.kb-search { height: 44px; }
-  .kb-list-acts .btn, .kb-list-acts .icon-btn, .kb-d-actions .btn { min-height: 44px; }
+  .kb-list-head > .btn, .kb-list-acts .icon-btn, .kb-d-actions .btn { min-height: 44px; }
   .kb-rel-rm, .kb-rel-open, .kb-tl-more, .kb-person-open, .kb-list-foot .btn { min-height: 44px; }
   .kb-person-rm { width: 34px; height: 44px; }
   .kb-fact { grid-template-columns: minmax(0, 1fr); gap: 2px; }

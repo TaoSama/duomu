@@ -131,6 +131,14 @@ test("the library renders pinned, active and stale groups without internal ids",
   assert.doesNotMatch(html, /chat-1</);
 });
 
+test("the library places Map next to the heading and keeps settings before trash", async () => {
+  const { shared, hosts } = harness();
+  await shared.renderKBLibrary();
+  const header = hosts.get("auto-body").innerHTML.match(/class="kb-list-head">([\s\S]*?)<\/div>\s*<\/div>/)?.[1];
+  assert.match(header, /<h2>Knowledge base<\/h2>\s*<button[^>]*id="kb-open-map" title="Map"/);
+  assert.match(header, /class="kb-list-acts">\s*<button[^>]*id="kb-open-rules"[^>]*>[\s\S]*?<\/button>\s*<button[^>]*id="kb-open-trash"/);
+});
+
 test("search uses the browser endpoint with scope and renders grouped hits", async () => {
   const { shared, hosts, calls, routes } = harness();
   routes["/api/kb/entries"] = () => ({ entries: sampleEntries });
