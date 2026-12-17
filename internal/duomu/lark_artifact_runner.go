@@ -268,6 +268,20 @@ func runLarkCLIBin(ctx context.Context, bin string, args []string) ([]byte, erro
 	ctx, cancel := context.WithTimeout(ctx, larkArtifactReadTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	// docs +fetch may write sidecars to its working directory even without
+	// output flags. Give each invocation its own directory.
+	if slices.Contains(args, "+fetch") {
+		dir, err := os.MkdirTemp("", "duomu-lark-doc-")
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("lark reader: clean up document resources: %v", err)
+			}
+		}()
+		cmd.Dir = dir
+	}
 	stdout := &larkArtifactCappedWriter{max: maxLarkArtifactOutput}
 	stderr := &larkArtifactCappedWriter{max: maxLarkArtifactStderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -280,6 +294,14 @@ func runLarkCLIBin(ctx context.Context, bin string, args []string) ([]byte, erro
 	}
 	if err != nil && len(stderr.Bytes()) > 0 {
 		return stdout.Bytes(), &larkCLIExecError{err: err, stderr: stderr.Bytes()}
+	}
+	if err == nil && cmd.Dir != "" {
+		resolved, resolveErr := resolveLarkHTMLSidecars(stdout.Bytes(), cmd.Dir)
+		if resolveErr != nil || len(resolved) > maxLarkArtifactOutput {
+			log.Printf("lark reader: HTML sidecars unavailable (size %d): %v", len(resolved), resolveErr)
+			return stdout.Bytes(), nil
+		}
+		return resolved, nil
 	}
 	return stdout.Bytes(), err
 }

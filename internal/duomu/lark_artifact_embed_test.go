@@ -1,7 +1,11 @@
 package duomu
 
 import (
+	"context"
+	"encoding/json"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -25,13 +29,37 @@ func TestLarkArtifactReadEmbeddedSheetsPreserveABHAndCompoundAnchors(t *testing.
 		{raw: fakeLarkEnvelope(t, "user", map[string]any{"spreadsheet_token": "embedded2", "sheet_id": "tab2",
 			"annotated_csv": "[row=5] H5后续", "actual_range": "H5", "row_indices": []int{5}, "col_indices": []string{"H"}})},
 	}}
-	s := &Server{larkArtifactRun: cli.run}
+	layout := fakeLarkEnvelope(t, "user", map[string]any{"merged_cells": []map[string]string{{"range": "A4:B4"}}})
+	cells := fakeLarkEnvelope(t, "user", map[string]any{"ranges": []map[string]any{{
+		"row_indices": []int{1}, "col_indices": []string{"A"},
+		"cells": [][]map[string]any{{{"bg": "#eef", "rt": [][]string{{"link", "module", "https://example.com"}}}}},
+	}}})
+	filter := fakeLarkEnvelope(t, "user", map[string]any{"sheets": []map[string]any{}})
+	s := &Server{larkArtifactRun: func(ctx context.Context, args []string) ([]byte, error) {
+		switch args[1] {
+		case "+sheet-info":
+			return []byte(layout), nil
+		case "+cells-get":
+			if larkFlag(args, "--sheet-id") != "tab1" || larkFlag(args, "--range") != "A1:H5" {
+				t.Errorf("style arguments = %v", args)
+			}
+			return []byte(cells), nil
+		case "+filter-list":
+			return []byte(filter), nil
+		default:
+			return cli.run(ctx, args)
+		}
+	}}
 	parentRef := mustLarkRef(t, "https://team.feishu.cn/docx/doc1#embed-one")
 	got, err := s.readLarkArtifact(t.Context(), parentRef)
 	if err != nil || len(got.EmbeddedSheets) != 2 || got.Content != documentXML {
 		t.Fatalf("embedded document = %+v, %v", got, err)
 	}
 	first := got.EmbeddedSheets[0]
+	if first.SheetStyle == nil || !strings.Contains(string(first.SheetStyle.Layout), "A4:B4") ||
+		!strings.Contains(string(first.SheetStyle.Cells), "https://example.com") {
+		t.Fatalf("embedded sheet format = %+v", first.SheetStyle)
+	}
 	if first.Location.BlockID != "embed-one" || first.Location.SheetID != "tab1" || first.Location.RequestedRange != "A1:H5" ||
 		first.Location.ActualRange != "A1:H5" || first.Parent == nil || first.Parent.ArtifactID != parentRef.id ||
 		first.Parent.ShareID != parentRef.share.ID || first.Parent.BlockID != "embed-one" || first.Parent.URL != parentRef.share.URL {
@@ -62,7 +90,7 @@ func TestLarkArtifactReadEmbeddedSheetsPreserveABHAndCompoundAnchors(t *testing.
 	}
 }
 
-func TestLarkArtifactReadEmbeddedSheetPermissionFailureDropsDocument(t *testing.T) {
+func TestLarkArtifactReadEmbeddedSheetPermissionFailureKeepsParent(t *testing.T) {
 	cli := &fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{
 		{raw: fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
 			"document_id": "doc1", "content": `<sheet id="embed" token="embedded1" sheet-id="tab1"></sheet>`}})},
@@ -70,7 +98,7 @@ func TestLarkArtifactReadEmbeddedSheetPermissionFailureDropsDocument(t *testing.
 	}}
 	s := &Server{larkArtifactRun: cli.run}
 	got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
-	if larkErrorStatus(err) != 403 || got.Content != "" || len(got.EmbeddedSheets) != 0 || strings.Contains(err.Error(), "private workbook") {
+	if err != nil || !strings.Contains(got.Content, "embed") || len(got.EmbeddedSheets) != 0 {
 		t.Fatalf("embedded permission failure = %+v, %v", got, err)
 	}
 }
@@ -106,5 +134,52 @@ func TestLarkArtifactReadRejectsForgedOrExcessiveEmbeddedReferences(t *testing.T
 	s := &Server{larkArtifactRun: cli.run}
 	if got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1")); larkErrorStatus(err) != 413 || got.Content != "" || len(cli.allCalls()) != 1 {
 		t.Fatalf("excessive embedded references = %+v, %v", got, err)
+	}
+}
+
+func TestLarkHTMLSidecarsResolveOnlyExportedFiles(t *testing.T) {
+	dir := t.TempDir()
+	resources := filepath.Join(dir, "doc-fetch-resources")
+	if err := os.Mkdir(resources, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const html = "<svg><text>Timeline</text></svg>"
+	if err := os.WriteFile(filepath.Join(resources, "block.html"), []byte(html), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.html")
+	if err := os.WriteFile(outside, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(resources, "escape.html")); err != nil {
+		t.Fatal(err)
+	}
+	content := `<html5-block id="block" data-ref="html5_1"></html5-block>`
+	raw := fakeLarkEnvelope(t, "user", map[string]any{"document": map[string]any{
+		"document_id": "doc1", "content": content, "revision_id": 3,
+		"reference_map": map[string]any{"html5-block": map[string]larkHTMLBlockResource{
+			"html5_1": {Path: "@doc-fetch-resources/block.html"},
+			"html5_2": {Path: "@doc-fetch-resources/escape.html"},
+			"html5_3": {Path: "@doc-fetch-resources/../outside.html"},
+		}},
+	}})
+	resolved, err := resolveLarkHTMLSidecars([]byte(raw), dir)
+	if err != nil || strings.Contains(string(resolved), "private") || !strings.Contains(string(resolved), html) {
+		t.Fatalf("sidecar resolution: %s, %v", resolved, err)
+	}
+	var envelope struct {
+		Data larkDocumentPayload `json:"data"`
+	}
+	if err := json.Unmarshal(resolved, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Data.Document.References.HTML["html5_1"].Data != html {
+		t.Fatal("HTML sidecar was not forwarded")
+	}
+	s := &Server{larkArtifactRun: (&fakeLarkArtifactCLI{replies: []fakeLarkArtifactReply{{raw: string(resolved)}}}).run}
+	got, err := s.readLarkArtifact(t.Context(), mustLarkRef(t, "https://team.feishu.cn/docx/doc1"))
+	if err != nil || got.Content != content || got.RevisionID != 3 ||
+		len(got.HTMLBlocks) != 1 || got.HTMLBlocks["html5_1"] != html {
+		t.Fatalf("read result = %+v, %v", got, err)
 	}
 }

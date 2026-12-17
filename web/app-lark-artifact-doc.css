@@ -34,6 +34,10 @@
 .lk-doc { font-size: 16px; line-height: 26px; overflow-wrap: anywhere; }
 .lk-doc > :first-child { margin-top: 0; }
 .lk-doc p, .lk-doc .lk-li, .lk-doc .lk-todo { margin: 0 0 8px; }
+.lk-doc p.lk-embed-spacer { margin: 0; line-height: 0; }
+.lk-html-block { margin: 0 0 8px; }
+.lk-html-frame { display: block; width: 100%; border: 0; color-scheme: light; background: var(--lark-board); }
+.lk-html-overflow { outline: var(--bw) solid var(--lark-line); }
 .lk-doc h1, .lk-doc h2, .lk-doc h3, .lk-doc h4, .lk-doc h5, .lk-doc h6 {
   font-weight: var(--fw-medium);
   letter-spacing: 0;
@@ -211,7 +215,7 @@
   font-size: 14px;
   line-height: 22px;
 }
-.lk-ph .lk-open { max-width: 100%; }
+.lk-ph .lk-open { display: inline-grid; place-items: center; min-height: var(--seg-h); max-width: 100%; }
 .lk-doc .lk-chat-open:hover, .lk-ph .lk-open:hover { background: var(--lark-bg-3); text-decoration: none; }
 
 /* Blocks the reader cannot draw: what Feishu says about them, and a way there */

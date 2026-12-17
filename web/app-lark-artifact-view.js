@@ -11,9 +11,23 @@
       return C.kindLabel(tab.format === "csv" ? "sheet" : tab.kind, tx) || tx("larkReader.kindDoc", "飞书文档");
     }
 
+    function readableSheetTitle(title, id) {
+      return title && title !== id ? title : "";
+    }
+
     function tabTitle(tab) {
-      return tab.title || tab.response?.title || tab.response?.location?.sheet_title ||
-        tx("larkReader.untitled", "飞书内容");
+      const res = tab.response;
+      const loc = res?.location;
+      if (tab.kind === "sheet" || tab.format === "csv") {
+        return [tab.title, res?.title].find((title) => title && title !== loc?.sheet_id) ||
+          readableSheetTitle(loc?.sheet_title, loc?.sheet_id) || tx("larkReader.sheet", "工作表");
+      }
+      return tab.title || res?.title || tx("larkReader.untitled", "飞书内容");
+    }
+
+    function tabSubtitle(tab) {
+      const sheet = readableSheetTitle(tab.response?.location?.sheet_title, tab.response?.location?.sheet_id);
+      return kindLabel(tab) + (sheet ? ` · ${sheet}` : "");
     }
 
     function tabsHTML(state) {
@@ -37,12 +51,15 @@
       merge: () => null, covered: () => false, cell: () => null, filtered: () => false };
 
     function sheetTabsHTML(res) {
-      const sheets = Array.isArray(res.sheets) ? res.sheets : [];
+      const sheets = (Array.isArray(res.sheets) ? res.sheets : []).map((sheet) => ({
+        ...sheet,
+        title: readableSheetTitle(sheet.title, sheet.id) || tx("larkReader.sheet", "工作表"),
+      }));
       const current = res.location?.sheet_id || "";
       return globalThis.duomuSheetGrid.sheetTabsHTML(sheets, current, { esc: C.esc });
     }
 
-    function sheetHTML(tab) {
+    function sheetHTML(tab, embedBlock = "") {
       const res = tab.response;
       const model = C.buildSheetModel(res);
       const look = C.sheetLook ? C.sheetLook(res) : plainLook;
@@ -76,28 +93,32 @@
           const content = C.sheetCellContent ? C.sheetCellContent(value, st) : C.esc(value);
           const clip = height ? ` style="max-height:${height}px"` : "";
           // A button-like cell rather than a <button>, so its text can be selected and quoted.
-          return `<td${spans}${own.cls ? ` class="${own.cls}"` : ""}${own.style ? ` style="${own.style}"` : ""}><div role="button" tabindex="0" class="lk-cell${numeric && !st?.ha ? " num" : ""}" id="lk-cell-${C.esc(key)}"
+          return `<td${spans}${own.cls ? ` class="${own.cls}"` : ""}${own.style ? ` style="${own.style}"` : ""}><div role="button" tabindex="0" class="lk-cell${numeric && !st?.ha ? " num" : ""}" ${embedBlock ? "" : `id="lk-cell-${C.esc(key)}"`}
             data-lk-cell="${C.esc(key)}" aria-pressed="${isSel}" aria-label="${C.esc(`${key} ${value}`)}"${clip}>${content}</div>${filtered ? `<span class="lk-filter-btn" aria-hidden="true"></span>` : ""}</td>`;
         }).join("");
         return `<tr class="${frozen.trim()}"${height ? ` style="height:${height}px"` : ""}><th scope="row" class="lk-coord">${row.num}</th>${cells}</tr>`;
       }).join("");
       const loc = res.location || {};
       const rangeText = loc.actual_range || loc.requested_range || "";
+      const sheetTitle = readableSheetTitle(loc?.sheet_title, loc?.sheet_id) || tx("larkReader.sheet", "工作表");
+      const expand = embedBlock
+        ? `<button type="button" class="btn small lk-embed-open" data-lk-embed-open="${C.esc(embedBlock)}">${C.esc(tx("larkReader.embedOpen", "展开表格"))}</button>`
+        : "";
       const truncated = res.truncated
         ? `<p class="lk-truncated">${tx("larkReader.truncated", "内容较长，仅显示已返回的范围，请缩小分享范围后重新读取。")}</p>` : "";
       return `<section class="lk-sheet${look.styled ? " lk-sheet-styled" : ""}">
-        <div class="lk-sheet-name"><span>${C.esc(loc.sheet_title || model.sheetTitle || tx("larkReader.sheet", "工作表"))}</span>
-          <small>${C.esc(rangeText)} · ${tx("larkReader.readonly", "只读")}</small></div>
-        ${sheetTabsHTML(res)}
+        <div class="lk-sheet-name"><span>${C.esc(sheetTitle)}</span>
+          <small>${C.esc(rangeText)} · ${tx("larkReader.readonly", "只读")}</small>${expand}</div>
+        ${embedBlock ? "" : sheetTabsHTML(res)}
         <div class="lk-sheet-location"><strong class="lk-coord" data-lk-current-cell>${C.esc(selected || "—")}</strong>
           <small class="lk-coord" data-lk-cell-value></small></div>
-        <div class="lk-grid-scroll" data-lk-grid>
-          <table class="lk-grid" style="width:${tableWidth}px" aria-label="${C.esc(loc.sheet_title || "sheet")}">
+        <div class="lk-grid-scroll" data-lk-grid${embedBlock ? ` tabindex="0" role="region" aria-label="${C.esc(sheetTitle)}"` : ""}>
+          <table class="lk-grid" style="width:${tableWidth}px" aria-label="${C.esc(sheetTitle)}">
             ${colgroup}<thead><tr><th aria-label="row"></th>${head}</tr></thead>
             <tbody>${body}</tbody>
           </table>
         </div></section>
-        <p class="lk-sheet-note">${tx("larkReader.coordNote", "按分享中的真实行列坐标渲染，省略的列以间隔标记表示。")}</p>${truncated}`;
+        ${embedBlock ? "" : `<p class="lk-sheet-note">${tx("larkReader.coordNote", "按分享中的真实行列坐标渲染，省略的列以间隔标记表示。")}</p>`}${truncated}`;
     }
 
     // Images and whiteboards come through the hub, which only serves media
@@ -125,17 +146,21 @@
 
     function docHTML(tab) {
       const res = tab.response;
-      const embedBlocks = new Set();
+      const embedBlocks = new Map();
       for (const child of res.embedded_sheets || []) {
         const block = child.location?.block_id || child.parent?.block_id;
-        if (block) embedBlocks.add(block);
+        if (block) embedBlocks.set(block, child);
       }
       let host = "";
       try { host = new URL(res.url || "").hostname; } catch { host = ""; }
       const html = C.xmlToSafeHTML(res.content, {
         icon: svg,
         t: (k, zh) => tx(k, zh),
-        embedBlocks,
+        embeddedSheet(block) {
+          const child = embedBlocks.get(block);
+          return child ? sheetHTML({ response: child }, block) : "";
+        },
+        htmlBlocks: res.html_blocks,
         host,
         docURL: res.browser_url || res.url || "",
         media: mediaURL,
@@ -268,7 +293,7 @@
         <div class="lk-error-actions">${actions}</div></div>`;
     }
 
-    return { kindLabel, tabTitle, tabsHTML, sheetHTML, docHTML, sourceBox, errorHTML };
+    return { kindLabel, tabTitle, tabSubtitle, tabsHTML, sheetHTML, docHTML, sourceBox, errorHTML };
   }
 
   globalThis.duomuLarkView = { createLarkView };

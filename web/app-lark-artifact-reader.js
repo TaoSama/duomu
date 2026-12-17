@@ -43,7 +43,7 @@
   const store = C.createStore({
     request: (body, opts) => api(body, opts),
     readView: () => {
-      const grid = root?.querySelector("[data-lk-grid]");
+      const grid = root?.querySelector(".lk-inner > .lk-sheet [data-lk-grid]");
       return { scrollY: scrollEl?.scrollTop || 0, scrollX: grid?.scrollLeft || 0, gridY: grid?.scrollTop || 0 };
     },
   });
@@ -110,7 +110,7 @@
 
   function onScroll(event) {
     const grid = event.target.closest?.(".lk-grid-scroll");
-    if (grid) store.rememberView({ scrollX: grid.scrollLeft, gridY: grid.scrollTop });
+    if (grid && !grid.closest("[data-lk-embed]")) store.rememberView({ scrollX: grid.scrollLeft, gridY: grid.scrollTop });
   }
 
   function errorLaunchTarget(err) {
@@ -159,11 +159,14 @@
     const isSheet = current.format === "csv" || current.kind === "sheet";
     const loadError = state.error && state.error.key !== current.key ? view.errorHTML(state, true) : "";
     body.innerHTML = loadError + (isSheet ? view.sheetHTML(current) : view.docHTML(current)) + view.sourceBox(current);
-    if (!isSheet) lookup?.fill();
+    if (!isSheet) {
+      C.mountHTMLBlocks(body);
+      lookup?.fill();
+    }
 
     // Restore per-tab scroll / cell after the new tree is attached.
     scrollEl.scrollTop = current.scrollY || 0;
-    const grid = body.querySelector("[data-lk-grid]");
+    const grid = isSheet && body.querySelector("[data-lk-grid]");
     if (grid) {
       grid.scrollLeft = current.scrollX || 0;
       grid.scrollTop = current.gridY || 0;
@@ -176,8 +179,7 @@
       if (cur) cur.textContent = current.cell;
     }
     revealBlock(current, body);
-    onRender?.({ title: view.tabTitle(current), tab: current, body, subtitle: view.kindLabel(current) +
-      (current.response?.location?.sheet_title ? ` · ${current.response.location.sheet_title}` : "") });
+    onRender?.({ title: view.tabTitle(current), tab: current, body, subtitle: view.tabSubtitle(current) });
   }
 
   function revealBlock(tab, body) {
@@ -194,7 +196,12 @@
   function scrollToTarget(target) {
     requestAnimationFrame(() => {
       const container = scrollEl;
-      const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 12;
+      if (!target.isConnected || !container.contains(target)) return;
+      const viewport = container.getBoundingClientRect();
+      const callout = target.closest(".lk-callout");
+      const start = callout && target.getBoundingClientRect().bottom - callout.getBoundingClientRect().top < viewport.height - 24
+        ? callout : target;
+      const top = start.getBoundingClientRect().top - viewport.top + container.scrollTop - 12;
       container.scrollTo({ top: Math.max(0, top), behavior: "auto" });
       target.setAttribute("data-lk-highlight", "true");
       setTimeout(() => target.removeAttribute("data-lk-highlight"), 2400);
@@ -237,8 +244,9 @@
     if (hit.hasAttribute("data-lk-tab")) { store.switchTo(hit.getAttribute("data-lk-tab")); return; }
     if (hit.hasAttribute("data-lk-cell")) {
       const cell = hit.getAttribute("data-lk-cell");
-      store.selectCell(cell);
-      const body = root.querySelector("[data-lk-body]");
+      if (event.target.closest?.("a[href]")) return;
+      const body = hit.closest(".lk-sheet");
+      if (!body.closest("[data-lk-embed]")) store.selectCell(cell);
       body.querySelectorAll("[data-lk-cell]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lkCell === cell)));
       const cur = body.querySelector("[data-lk-current-cell]");
       if (cur) cur.textContent = cell;
@@ -289,7 +297,7 @@
       applyPermission();
       return;
     }
-    const cell = (event.key === "Enter" || event.key === " ") && event.target.closest?.("[data-lk-cell]");
+    const cell = (event.key === "Enter" || event.key === " ") && event.target.matches?.("[data-lk-cell]") && event.target;
     if (cell && root.contains(cell)) {
       event.preventDefault();
       cell.click();
