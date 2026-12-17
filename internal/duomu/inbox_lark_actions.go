@@ -167,6 +167,9 @@ func validLarkInboxAction(req extproto.InboxLarkActionRequest) bool {
 	if req.ThreadID != "" && !larkInboxID.MatchString(req.ThreadID) {
 		return false
 	}
+	if req.CommentID != "" && (req.Action != "topic" || !larkInboxID.MatchString(req.CommentID)) {
+		return false
+	}
 	switch req.Action {
 	case "recall", "readers":
 		return larkInboxNumericID.MatchString(req.MessageID) && req.ThreadID == "" && req.Target == "" && req.Key == "" && req.Active == nil

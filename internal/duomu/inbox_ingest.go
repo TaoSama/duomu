@@ -175,7 +175,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}()
 	if keep {
-		added, err := putInboxMsg(tx, InboxMsg{ID: in.ID, Conv: id, At: in.At, Sender: in.Sender, SenderName: in.SenderName, Avatar: in.SenderAvatar, Mine: in.fromYou(), AtMe: in.AtMe, Text: in.Text, View: in.View})
+		added, err := putInboxMsg(tx, InboxMsg{ID: in.ID, Conv: id, At: in.At, Sender: in.Sender, SenderName: in.SenderName, Avatar: in.SenderAvatar, Mine: in.fromYou(), AtMe: in.AtMe, Text: in.Text, View: in.View, LarkMessage: in.LarkMessage})
 		if err != nil {
 			return InboxConv{}, nil, fmt.Errorf("save message: %w", err)
 		}

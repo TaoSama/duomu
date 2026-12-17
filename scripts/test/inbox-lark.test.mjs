@@ -485,3 +485,24 @@ test("Feishu image-only conversations use the same attachment rules for direct r
     }
   }
 });
+
+test("a comment with no root in the current window stays out of the topic feed", () => {
+  const f = fixture({ topicMode: true });
+  const orphan = { id: "orphan", root_id: "older-root", thread_id: "older-thread", text: "orphan comment" };
+  const plain = { id: "plain", text: "ordinary message" };
+  const comment = { id: "comment", root_id: topic.id, thread_id: topic.thread_id, text: "new comment" };
+  const html = f.lark.topicFeed([topic, orphan, plain, comment], f.detail.conv, f.detail.lark, () => "", () => "",
+    (m) => `<li data-msg-id="${m.id}">${m.text}</li>`, "all");
+  assert.match(html, /data-msg-id="plain"/);
+  assert.doesNotMatch(html, /data-msg-id="orphan"|data-msg-id="comment"/);
+  assert.match(html, /title="new comment"[^>]*><span>评论 1/);
+});
+
+test("the latest comment target opens a topic outside the window", async () => {
+  const target = { root_id: "root", thread_id: "thread", message_id: "latest" };
+  const comment = { ...target, id: target.message_id, text: "latest comment" };
+  const f = fixture({ message: { id: "recent" }, topicRows: [topic, comment] });
+  assert.equal(await f.binding.openLinkedTopic(target.root_id, () => true, target, false), true);
+  assert.deepEqual({ ...f.calls[0] }, { id: "larkx:g", action: "topic", message_id: "root", thread_id: "thread", comment_id: "latest" });
+  assert.equal(f.binding.opts().topicMsgs[1], comment);
+});

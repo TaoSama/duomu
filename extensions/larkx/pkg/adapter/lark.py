@@ -450,7 +450,7 @@ class Feishu(FeishuConversations, FeishuSending):
         info = self.chat_info(chat)
         topic_mode = not p2p and self.U.decoders.is_thread_chat(info)
         root = message_view.topic_root(M, mid, lark_inbox.raw_id(decoded.get("root_id")),
-                                       decoded.get("thread_message_type"), topic_mode=topic_mode)
+                                       decoded.get("thread_message_type"), topic_mode=topic_mode, position=decoded.get("position"))
         _, preview = self.describe_message(decoded)
         if not preview and decoded.get("msg_type") in (richtext.MSG_POST, MSG_TEXT):
             preview, _, _ = self._written_details(sender, decoded.get("content_data") or {})
@@ -644,7 +644,7 @@ class Feishu(FeishuConversations, FeishuSending):
         info = self.chat_info(chat)
         topic_mode = not p2p and self.U.decoders.is_thread_chat(info)
         root = message_view.topic_root(self.U.L.entities.Message, mid, lark_inbox.raw_id(msg.get("root_id")),
-                                       msg.get("thread_message_type"), topic_mode=topic_mode)
+                                       msg.get("thread_message_type"), topic_mode=topic_mode, position=msg.get("position"))
         out = {"id": mid, "chat_id": chat, "sender": sender, "owner": bool(self.me) and sender == self.me}
         if root:
             out["root_id"] = root
@@ -748,9 +748,10 @@ class Feishu(FeishuConversations, FeishuSending):
             "at": out.get("at") or "",
         })
         link_msg = msg if mtype in (richtext.MSG_POST, MSG_TEXT) else None
-        if (msg.get("position") or 0) < 0:
+        if root and root != mid:
             entry = {k: out[k] for k in HISTORY_FIELDS if k in out}
             inbox.saw_topic_reply(chat, link_msg, entry)
+            self.native_inbox.invalidate(chat)
         if link_msg is not None:
             if out.get("view") is not None:
                 out["view"] = dict(out["view"])

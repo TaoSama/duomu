@@ -501,11 +501,13 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
     return view, cleaned or "[" + LABELS.get(kind, "飞书消息") + "]"
 
 
-def topic_root(message, mid, root, thread_type, *, topic_mode=False):
+def topic_root(message, mid, root, thread_type, *, topic_mode=False, position=None):
     """Return the actual topic root. Ordinary quote replies also carry rootId."""
     if thread_type == message.THREAD_ROOT_MESSAGE:
         return mid
-    if topic_mode or thread_type == message.THREAD_REPLY_MESSAGE:
+    # Comments live outside the group's message positions, even on payloads
+    # that omit the thread message type. A normal quote has a chat position.
+    if topic_mode or thread_type == message.THREAD_REPLY_MESSAGE or int(position or 0) < 0:
         return root
     return ""
 

@@ -279,7 +279,7 @@ duomuApp.register(function* (shared) {
     },
     topicChanged: (threadID, fromHistory, rootID, opener) => {
       if (threadID && !inboxTopicContext) {
-        inboxParentScroll = (0, shared.captureInboxMessagePosition)((0, shared.$)("#inbox-detail .lark-topic-feed"));
+        inboxParentScroll = (0, shared.captureInboxMessagePosition)((0, shared.$)("#inbox-detail .conv-msgs"));
         inboxTopicFocus = { id: rootID, opener };
       }
       switchInboxTopic(threadID);

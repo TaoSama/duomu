@@ -41,16 +41,29 @@
   }
   const messageAttrs = (m, lark) => lark && availableMessage(m) ? ' data-lark-message tabindex="0" aria-keyshortcuts="Shift+F10 ContextMenu"' : "";
   const button = (attr, icon, text, attrs = "") => `<button type="button" ${attr} ${attrs}>${ico(icon)}<span>${esc(text)}</span></button>`;
-  const openButton = (m) => m.thread_id && (!m.root_id || m.root_id === rawID(m))
-    ? button("data-lark-open-topic", "message-square-text", tx("lark.commentsCount", "{n} 条评论", { n: m.reply_count || 0 }), 'class="conv-chip-btn lark-topic-link"')
+  const commentHint = (comments) => comments?.preview ? ` title="${esc(comments.preview)}" aria-description="${esc(comments.preview)}"` : "";
+  const commentCount = (root, comments) => Math.max(root.reply_count || 0, comments?.count || 0);
+  const openButton = (m, comments) => isRoot(m)
+    ? button("data-lark-open-topic", "message-square-text", tx("lark.commentsCount", "{n} 条评论", { n: commentCount(m, comments) }), 'class="conv-chip-btn lark-topic-link"' + commentHint(comments))
     : "";
   const subscribeButton = (m, head = false) => button("data-lark-subscribe", m.subscribed ? "check" : "bookmark-plus", m.subscribed ? tx("lark.subscribed", "已订阅") : tx("lark.subscribe", "订阅"),
     `aria-pressed="${!!m.subscribed}"${head ? ` class="btn small lark-topic-follow" data-msg-id="${esc(m.id)}"` : ""}`);
-  const isRoot = (m) => availableMessage(m) && m.thread_id && (!m.root_id || m.root_id === rawID(m));
+  const isComment = (m) => !!m.root_id && m.root_id !== rawID(m);
+  const isRoot = (m) => availableMessage(m) && m.thread_id && !isComment(m);
   const commentsIn = (msgs, root) => msgs.filter((m) => rawID(m) !== rawID(root) && (m.thread_id === root.thread_id || m.root_id === rawID(root)));
 
-  function topicCard(m, c, lark, reactions, clock, detail = false, unreadAnchor = false) {
-    const like = m.reactions?.find((r) => r.key === LIKE);
+  function commentSummaries(msgs) {
+    const summaries = new Map();
+    for (const m of msgs) {
+      if (!isComment(m)) continue;
+      const previous = summaries.get(m.root_id);
+      summaries.set(m.root_id, { count: (previous?.count || 0) + 1, preview: [...summary(m)].slice(0, 80).join("") });
+    }
+    return summaries;
+  }
+
+  function topicCard(m, c, lark, reactions, clock, detail = false, unreadAnchor = false, comments) {
+    const like = m.reactions?.find((r) => r.key === LIKE), count = commentCount(m, comments);
     const heading = m.view?.kind === "post" ? m.view.title : "";
     let body;
     if (detail || m.view?.forward) {
@@ -75,7 +88,7 @@
       </div>
       <div class="lark-topic-acts">
         ${button("data-lark-like", "thumbs-up", `${like?.mine ? tx("lark.liked", "已赞") : tx("lark.like", "点赞")}${like?.count ? ` ${like.count}` : ""}`, `aria-pressed="${!!like?.mine}"`)}
-        ${button("data-lark-open-topic data-lark-comment", "message-square-text", `${tx("lark.comment", "评论")}${m.reply_count ? ` ${m.reply_count}` : ""}`)}
+        ${button("data-lark-open-topic data-lark-comment", "message-square-text", `${tx("lark.comment", "评论")}${count ? ` ${count}` : ""}`, commentHint(comments))}
         ${button("data-lark-forward data-lark-topic-forward", "forward", tx("lark.forward", "转发"))}
         ${subscribeButton(m)}
       </div>
@@ -83,17 +96,15 @@
   }
   function topicFeed(msgs, c, lark, reactions, clock, renderMessage, filter, unreadID, unreadCount, history = "", unreadExact = false) {
     const roots = msgs.filter(isRoot);
-    const rootIDs = new Set(roots.map(rawID));
-    const threadIDs = new Set(roots.map((m) => m.thread_id));
-    const orphan = (m) => !rootIDs.has(m.root_id) && !threadIDs.has(m.thread_id);
-    const records = filter === "subscribed" ? roots.filter((m) => m.subscribed) : msgs.filter((m) => isRoot(m) || orphan(m));
+    const records = filter === "subscribed" ? roots.filter((m) => m.subscribed) : msgs.filter((m) => !isComment(m));
     const tabs = [["all", tx("inbox.filterAll", "全部")], ["subscribed", tx("lark.tabSubscribed", "我订阅的")]].map(([key, text]) =>
       `<button type="button" data-lark-filter="${key}" aria-pressed="${filter === key}">${text}</button>`).join("");
     const unread = msgs.find((m) => m.id === unreadID);
+    const summaries = commentSummaries(msgs);
     const cards = records.map((m, i, list) => {
       const anchor = unread && unreadCount > 0 && (m === unread ||
         (isRoot(m) && (m.thread_id === unread.thread_id || rawID(m) === unread.root_id)));
-      return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor && (unreadExact ? "exact" : true)) : renderMessage(m, i, list, anchor);
+      return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor && (unreadExact ? "exact" : true), summaries.get(rawID(m))) : renderMessage(m, i, list, anchor);
     }).join("");
     return `<div class="lark-topic-tabs" aria-label="${esc(tx("lark.filterTopicsAria", "筛选话题"))}">${tabs}</div>
       <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="${esc(tx("lark.topicListAria", "话题列表"))}">${history}${cards || `<li class="empty-row">${filter === "subscribed" ? tx("lark.emptySubscribed", "暂无订阅的话题") : tx("lark.emptyTopics", "暂无话题")}</li>`}</ul>`;
@@ -102,7 +113,7 @@
     const comments = commentsIn(msgs, root);
     return `<ul class="conv-msgs lark-topic-list" aria-label="${esc(tx("lark.topicDetailAria", "话题详情"))}">
       ${topicCard(root, c, lark, reactions, clock, true)}
-      <li class="lark-topic-comments">${tx("lark.commentsHeading", "评论")} <span>${root.reply_count ?? comments.length}</span></li>
+      <li class="lark-topic-comments">${tx("lark.commentsHeading", "评论")} <span>${Math.max(root.reply_count || 0, comments.length)}</span></li>
       ${comments.map(renderMessage).join("")}
       ${comments.length ? "" : `<li class="empty-row">${tx("lark.noComments", "暂无评论")}</li>`}
     </ul>`;
@@ -149,7 +160,7 @@
   window.duomuInboxLarkRender = {
     init: (escape) => { esc = escape; },
     LIKE, rawID, availableMessage, canRecall, summary, title, emojiCatalog, emojiLabel, emojiIcon,
-    reactionRenderer, messageAttrs, button, openButton, subscribeButton, isRoot, commentsIn,
+    reactionRenderer, messageAttrs, button, openButton, subscribeButton, isRoot, isComment, commentsIn, commentSummaries,
     topicCard, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML,
   };
 })();

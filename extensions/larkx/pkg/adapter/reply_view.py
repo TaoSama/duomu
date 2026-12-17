@@ -67,7 +67,8 @@ def parent_id(msg, raw, message_type):
     # A direct child of a topic is an ordinary comment on the root. A reply
     # to another comment can still quote that comment.
     if (not mid or mid == str(msg["msg_id"]) or
-            (raw.get("threadMessageType") == message_type.THREAD_REPLY_MESSAGE or raw.get("_thread"))
+            (raw.get("threadMessageType") == message_type.THREAD_REPLY_MESSAGE or raw.get("_thread")
+             or int(msg.get("position") or 0) < 0)
             and mid == str(raw.get("_root") or msg["root_id"])):
         return ""
     return mid

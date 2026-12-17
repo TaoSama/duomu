@@ -215,6 +215,8 @@ class Mentions(unittest.TestCase):
             ("real topic follow-up", M.GROUP, False,
              {"rootId": "77", "parentId": "78", "threadId": "79", "position": -3,
               "threadMessageType": M.THREAD_REPLY_MESSAGE}, "77", "77", "79"),
+            ("comment outside chat positions without type", M.GROUP, False,
+             {"rootId": "77", "parentId": "78", "threadId": "79", "position": -3}, "77", "77", "79"),
             ("topic opened on a quote", M.GROUP, False,
              {"rootId": "77", "parentId": "78", "threadId": "79",
               "threadMessageType": M.THREAD_ROOT_MESSAGE}, "100", "100", "79"),
@@ -243,7 +245,8 @@ class Mentions(unittest.TestCase):
                 self.assertEqual((msg.get("thread"), msg.get("root_id"), msg.get("thread_id")), (thread, root, tid))
                 self.assertEqual(msg.get("quote"), "被引用的内容" if fields.get("parentId") else None)
                 if fields.get("position") == -3:
-                    (cached_raw, cached), = f.history.topic_replies["31"]
+                    f.normalize(decoded)  # A repeat delivery should update the same cached reply.
+                    (cached_raw, cached), = f.history.topic_replies["31"].values()
                     self.assertEqual((cached_raw["position"], cached["root_id"]), (-3, "77"))
                 if thread:
                     f.client = FakeClient(answer("101"))

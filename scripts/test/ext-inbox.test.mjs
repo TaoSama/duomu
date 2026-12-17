@@ -80,7 +80,13 @@ test("Feishu reactions render inside private, group, and topic reply bubbles", (
   for (const kind of ["dm", "group", "topic"]) {
     const conv = { id: "larkx:1", ext: "larkx", chat: "1", label: "飞书", name: "会话", kind: kind === "dm" ? "dm" : "group" };
     const html = ext.convHTML({ conv, msgs: [root, reply], lark: {} }, "/ai", kind === "topic" ? { topicRoot: root } : {});
-    assert.match(html, /class="msg conv-bubble [^"]*"[^>]*>带表情的正文<div class="lark-inbox-reactions">\s*<button[^>]*data-lark-reaction="HEART"/);
+    if (kind === "group") {
+      assert.doesNotMatch(html, /data-msg-id="reply"/);
+      assert.match(html, /话题首条<div class="lark-inbox-reactions">\s*<button[^>]*data-lark-reaction="HEART"/);
+      assert.match(html, /class="conv-chip-btn lark-topic-link" title="带表情的正文"[^>]*>.*1 条评论/);
+    } else {
+      assert.match(html, /class="msg conv-bubble [^"]*"[^>]*>带表情的正文<div class="lark-inbox-reactions">\s*<button[^>]*data-lark-reaction="HEART"/);
+    }
     if (kind === "topic") {
       assert.match(html, /class="lark-topic-body[^"]*"[^>]*>.*话题首条.*class="lark-inbox-reactions".*<div class="lark-topic-acts"/s);
     } else {

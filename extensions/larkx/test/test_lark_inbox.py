@@ -478,3 +478,35 @@ class NativeInbox(unittest.TestCase):
                          [("90", "92", "90"), ("96", None, None), ("97", None, None)])
         with self.assertRaisesRegex(lark.NotSent, "已属于话题"):
             self.adapter.post("31", "测试内容", reply_to="90", reply_mode="create_topic")
+
+    def test_history_merges_positional_and_pushed_comments_by_id(self):
+        history = self.adapter.history
+        for chat in ("31", "32"):
+            with self.subTest(chat=chat):
+                comment = self.raw_message("93", chat=chat, thread="92", root="90")
+                comment.update(position=-3, parentId="90")
+                quote = self.raw_message("96", chat=chat, thread="96", root="90")
+                quote.update(position=6, parentId="90")
+                history.saw_topic_reply(chat, None, {"id": "93", "at": "2026-01-01", "text": "push"})
+                history.saw_topic_reply(chat, None, {"id": "94", "at": "2026-01-02", "root_id": "90", "thread_id": "92"})
+                raws = [comment, quote] if chat == "31" else [comment]
+                with patch.object(history, "_pull_raw", return_value=(raws, {})):
+                    rows = history.recent(chat)
+                by_id = {row["id"]: row for row in rows}
+                self.assertEqual(len(by_id), len(rows))
+                self.assertEqual((by_id["93"]["root_id"], by_id["93"]["thread_id"]), ("90", "92"))
+                self.assertEqual((by_id["94"]["root_id"], by_id["94"]["thread_id"]), ("90", "92"))
+                self.assertNotIn("reply_quote", by_id["93"])
+                if chat == "31":
+                    self.assertNotIn("thread_id", by_id["96"])
+
+    def test_topic_target_outside_recent_comments_is_verified(self):
+        pull = self.inbox.message
+        target = self.raw_message("95", chat="31", thread="92", root="90")
+        target["position"] = -3
+        for thread, visible in (("92", True), ("98", False)):
+            with self.subTest(thread=thread), patch.object(self.inbox, "message", side_effect=lambda chat, mid: (
+                    dict(target, threadId=thread) if mid == "95" else pull(chat, mid))):
+                rows = self.inbox.comments("31", "92", "90", "95")
+                self.assertEqual(any(row["id"] == "95" for row in rows), visible)
+                self.assertTrue(any(row["id"] == "93" for row in rows))
