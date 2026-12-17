@@ -293,21 +293,40 @@ func (t *transcript) publicMessages() []*Message {
 	return view
 }
 
+// A folded tool run can contain hundreds of entries and occupy just a few
+// lines. Keep intervening tool records for rendering while budgeting by text.
+func transcriptPageStart(view []*Message, want, userTurns int) int {
+	floor := max(0, len(view)-max(maxTailTurnMessages, want))
+	start := max(floor, len(view)-want)
+	for i := len(view) - 1; i >= floor; i-- {
+		m := view[i]
+		if m.compact || (m.Kind != "user" && m.Kind != "assistant") || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+		if want > 0 || (userTurns > 0 && m.Kind == "user") {
+			start = min(start, i)
+		}
+		want--
+		if m.Kind == "user" {
+			userTurns--
+		}
+		if want <= 0 && userTurns <= 0 {
+			break
+		}
+	}
+	// If no text budget was met, retain the bounded window so intervening
+	// steps remain available and the cursor can continue further back.
+	if want > 0 {
+		return floor
+	}
+	return start
+}
+
 func (t *transcript) publicPage() (transcriptPage, int) {
 	view := t.publicMessages()
 	skip := max(0, len(view)-maxMessages)
-	if skip > 0 && !t.wbTurn {
-		floor := max(0, len(view)-maxTailTurnMessages)
-		users := 0
-		for i := len(view) - 1; i >= floor; i-- {
-			if view[i].Kind == "user" && !view[i].compact {
-				users++
-				skip = min(skip, i)
-				if users == minInitialUserTurns {
-					break
-				}
-			}
-		}
+	if !t.wbTurn {
+		skip = transcriptPageStart(view, maxMessages, minInitialUserTurns)
 	}
 	base := t.visibleDropped + skip
 	view = view[skip:]
@@ -360,8 +379,10 @@ func earlierFile(f *os.File, format string, size, before int64, want int, ordina
 		}
 		// Read from the top of the log: nothing is older than what we have.
 		top := t.began == 0
-		if len(keep) > want {
-			keep = keep[len(keep)-want:]
+		if skip := transcriptPageStart(keep, want, 0); skip > 0 {
+			return keep[skip:], keep[skip].at, nil
+		}
+		if !top && win >= maxTailTurnBytes && len(keep) >= want {
 			return keep, keep[0].at, nil
 		}
 		if top {

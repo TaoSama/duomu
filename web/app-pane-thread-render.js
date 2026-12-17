@@ -16,6 +16,7 @@ duomuApp.register(function* (shared) {
     get HL_MAX_LINES() { return HL_MAX_LINES; },
   };
 
+  const AUTO_HISTORY_PAGES = 3, MIN_HISTORY_MESSAGES = 5;
   const ICON_STEPS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5"/><path d="M3.5 16l8.5 4.5 8.5-4.5"/></svg>`;
   const ICON_MORE = `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
   const retryNoticeKind = (m) => window.duomuWorkerTurns.retryKind(m);
@@ -282,12 +283,20 @@ duomuApp.register(function* (shared) {
     if (earlier?.loading) {
       blocks.unshift(`<div class="earlier-row">${(0, shared.esc)(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`);
       blockMessages.unshift(null);
+    } else if (earlier?.url && (earlier.failed || earlier.autoPages >= AUTO_HISTORY_PAGES) && (0, shared.earlierCursor)(el) > 0) {
+      const key = earlier.failed ? "chat.loadOlderFail" : "chat.loadOlder";
+      const label = globalThis.DuomuI18n?.t(key) ?? (earlier.failed ? "加载历史失败，重试" : "加载更早消息");
+      blocks.unshift(`<div class="earlier-row"><button type="button" class="btn small" data-thread-older>${(0, shared.esc)(label)}</button></div>`);
+      blockMessages.unshift(null);
     }
     const sig = blocks.join("");
     const anchor = worker && !was && !rest ? workerScrollAnchor(el, blockMessages) : null;
     el._renderedMsgs = msgs;
     el._blockMessages = worker ? blockMessages : null;
-    if (sig === el._sig) return;
+    if (sig === el._sig) {
+      fillShortHistory(el, earlier);
+      return;
+    }
     el._sig = sig;
     const old = el._blocks;
     if (old && el.children.length === old.length && el.lastElementChild === el._last) {
@@ -313,12 +322,27 @@ duomuApp.register(function* (shared) {
     } else {
       (0, shared.stick)(el, was);
     }
-    // Too short to scroll, with more before it: there is no top to scroll
-    // to, so bring the earlier page in now.
-    if (earlier?.url && !earlier.loading && !earlier.failed && (0, shared.earlierCursor)(el) > 0) {
-      const s = (0, shared.scroller)(el);
-      if (s.scrollHeight <= s.clientHeight + 100) setTimeout(() => (0, shared.loadEarlier)(el, earlier));
-    }
+    fillShortHistory(el, earlier);
+  }
+
+  // A page can collapse into the same folded block as the previous page.
+  // Continue from the new cursor even if the rendered markup did not change.
+  function fillShortHistory(el, earlier) {
+    if (!earlier?.url || earlier.loading || earlier.failed || earlier.fillTimer ||
+        earlier.autoPages >= AUTO_HISTORY_PAGES) return;
+    const cursor = (0, shared.earlierCursor)(el);
+    if (!cursor) return;
+    const scroll = (0, shared.scroller)(el);
+    const needsPage = () => scroll.clientHeight > 0 && (scroll.scrollHeight <= scroll.clientHeight + 100 ||
+      el.querySelectorAll(":scope > .msg, :scope > .ext-msg-wrap > .msg").length < MIN_HISTORY_MESSAGES);
+    if (!needsPage()) return;
+    earlier.fillTimer = setTimeout(() => {
+      earlier.fillTimer = 0;
+      if (earlier === el._earlier && (0, shared.earlierCursor)(el) === cursor && needsPage()) {
+        earlier.autoPages = (earlier.autoPages || 0) + 1;
+        (0, shared.loadEarlier)(el, earlier);
+      }
+    });
   }
 
   // Retain the reader's current message when pages are prepended or a
@@ -377,9 +401,10 @@ duomuApp.register(function* (shared) {
     let html = "";
     const step = th.querySelector(".worker-turn-live");
     syncWorkerStep(step, l);
-    if (l.status === "working" && l.tail && !step) {
-      html = `<div class="live-working"><span class="dot working"></span><pre>${(0, shared.esc)(l.tail)}</pre><span class="meta"></span></div>`;
-    } else if (l.status === "blocked" && l.approval) {
+    const working = l.status === "working" && !step;
+    const workingMarkup = working ? `<div class="live-working"><span class="dot working"></span><pre></pre><span class="meta"></span></div>` : "";
+    html = workingMarkup;
+    if (!working && l.status === "blocked" && l.approval) {
       const v = (0, shared.find)(shared.current);
       html = askHTML(l.approval, v ? (0, shared.title)(v) : "agent", l.approval_sig);
     }
@@ -392,9 +417,20 @@ duomuApp.register(function* (shared) {
     const htmlChanged = html !== box._html;
     if (htmlChanged) {
       box._html = html;
+      const running = working && box.querySelector(".live-working");
       const had = !!box.querySelector(".ask");
-      box.innerHTML = html;
+      if (running) {
+        while (running.nextElementSibling) running.nextElementSibling.remove();
+        running.insertAdjacentHTML("afterend", html.slice(workingMarkup.length));
+      } else {
+        box.innerHTML = html;
+      }
       if (had) box.querySelector(".ask")?.classList.add("still");
+    }
+    if (working) {
+      const tail = box.querySelector(".live-working pre");
+      const text = l.tail?.trim() ? l.tail : globalThis.DuomuI18n?.t("status.working") ?? "工作中";
+      if (tail && tail.textContent !== text) tail.textContent = text;
     }
     // The counters tick every second: only their text changes.
     const meta = box.querySelector(".live-working .meta");

@@ -206,7 +206,7 @@ func TestWorkerTurnCompletedFilesInPaneStream(t *testing.T) {
 		}
 	}
 	must(t, scanner.Err())
-	if len(patch.Msgs) != maxMessages || patch.Earlier == 0 || slices.ContainsFunc(patch.Msgs, func(m *Message) bool { return m.ToolStep == 1 }) {
+	if len(patch.Msgs) != maxMessages+toolCalls-1 || patch.Earlier == 0 || slices.ContainsFunc(patch.Msgs, func(m *Message) bool { return m.ToolStep == 1 }) {
 		t.Fatalf("expected a paged turn, got %d messages at %d", len(patch.Msgs), patch.Earlier)
 	}
 	if want := []planStep{{Text: "Edit the workspace", Status: "in_progress"}}; !slices.Equal(patch.Plan, want) {
