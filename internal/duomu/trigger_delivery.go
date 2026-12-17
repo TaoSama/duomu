@@ -45,9 +45,8 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
 		// A Feishu answer is read and queued using the current trigger ID.
 		// Keep that anchor until settlement so a newer request cannot replace it
-		// or suppress an automatic retry. Other extensions retain their usual
-		// batching until they enter the same retry lifecycle. A non-Lark
-		// extension still holds while a completed turn is parked in the
+		// or suppress an automatic retry. A non-Lark extension also holds
+		// while a completed turn is parked in the
 		// background wait, so a new delivery cannot strand that turn's answer.
 		ext := strings.SplitN(w.Conv, ":", 2)[0]
 		selfDelivery := len(list) == 1 && list[0].ID == w.ConvTrigger
@@ -221,6 +220,11 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}
 	stashRows, commitStash := sp.notifyStashDeliveryRowsLocked(target, list, retry, failure)
 	rows = append(rows, stashRows...)
+	first := list[0]
+	// Settlement releases held notices and clears the attempt. Use the
+	// pre-settlement state when deciding if this was a background dispatch.
+	updateFairness := target == routerName && !retry && first.Deliveries[target].Pane != "" &&
+		first.Source != "chat" && !first.HoldForHuman && !isRouterHandoff(first)
 	if !sp.updateDeliveryStateWithRowsLocked(list, notice, worker, progress, rows, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
@@ -268,6 +272,13 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}) {
 		return
+	}
+	if updateFairness {
+		if externalDelivery(first) {
+			sp.routerPreferOrdinary = true
+		} else if !isolatedDelivery(first, target) {
+			sp.routerPreferOrdinary = false
+		}
 	}
 	for _, b := range settledBases {
 		sp.clearLogBaselineBrokenLocked(b.id, b.base)
