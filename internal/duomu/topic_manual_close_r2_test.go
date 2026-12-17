@@ -32,7 +32,7 @@ func heldOnlyDecision(t *testing.T, sp *Super, id, topic string, at time.Time) {
 // P1-1: a held-only decision dismissed by close must come back on undo.
 func TestR2_HeldDecisionRestoredOnUndo(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	heldOnlyDecision(t, sp, "e-held", "仅Held话题", base)
 
 	sp.mu.Lock()
@@ -63,7 +63,7 @@ func TestR2_HeldDecisionRestoredOnUndo(t *testing.T) {
 // decision IDs so undo still works.
 func TestR2_CloseIsIdempotentAndPreservesPendingIDs(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "评审", Text: "选方案", At: base, Options: []string{"A"}},
@@ -101,7 +101,7 @@ func TestR2_CloseIsIdempotentAndPreservesPendingIDs(t *testing.T) {
 // removal in memory; flushLocked has to write the manual KV.
 func TestR2_ReopenFlushedThroughUnrelatedDismiss(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "改版", Text: "开工", At: base},
@@ -174,7 +174,7 @@ func TestR2_RealTimerFireReopensAndResolvesTopic(t *testing.T) {
 // P1-5: a topic backed only by a held decision is closeable.
 func TestR2_HeldOnlyTopicIsCloseable(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	heldOnlyDecision(t, sp, "e-held", "仅Held话题", base)
 
 	sp.mu.Lock()
@@ -198,7 +198,7 @@ func TestR2_HeldOnlyTopicIsCloseable(t *testing.T) {
 // P2-1: an informational stop-worker event must not reopen the closed topic.
 func TestR2_StopWorkerInfoEventDoesNotReopen(t *testing.T) {
 	sp := manualCloseTestSuper(t)
-	base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	base := time.Now().Add(-2 * time.Minute)
 	sp.mu.Lock()
 	sp.st.Entries = []*Entry{
 		{ID: "e1", Role: "collie", Thread: mainThread, Topic: "改版", Text: "开工", At: base},
