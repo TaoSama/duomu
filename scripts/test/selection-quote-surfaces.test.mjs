@@ -66,12 +66,13 @@ function surfacesHarness() {
   scroller.addEventListener = noop;
   const superThread = makeEl({ id: "super-thread", parent: scroller });
   const xThread = makeEl({ id: "x-thread", parent: scroller });
+  const topicThread = makeEl({ id: "run-thread", parent: scroller });
   const paneThread = makeEl({ id: "thread", parent: scroller });
   // Hidden-ancestor checks: only the active view reports no hidden ancestor.
   let active = "super";
   const activeThreadId = { super: "super-thread", x: "x-thread", pane: "thread" };
   for (const t of [superThread, xThread, paneThread]) {
-    t.closestSelf = (sel) => sel === "[hidden]" && t.id !== activeThreadId[active];
+    t.closestSelf = (sel) => sel === "[hidden]" && t.id !== activeThreadId[active] && !(active === "topic" && t === superThread);
   }
   let cboxHidden = false;
   const cbox = makeEl({ id: "cbox" });
@@ -79,12 +80,13 @@ function surfacesHarness() {
   const liveRect = () => ({ height: 120, left: 300, right: 1400, width: 1100, top: 760, bottom: 880, toJSON() { return this; } });
   cbox.getBoundingClientRect = () => (cboxHidden ? zeroRect() : liveRect());
   const forms = {};
-  for (const id of ["super-composer", "x-composer", "composer"]) {
+  for (const id of ["super-composer", "run-composer", "x-composer", "composer"]) {
     const form = makeEl({ id });
     form.querySelector = (s) => (s === ".cbox" ? cbox : form._qs?.[s] ?? null);
     forms[id] = form;
   }
   const nodes = {
+    "#run-thread": topicThread, "#run-composer": forms["run-composer"],
     "#super-thread": superThread, "#x-thread": xThread, "#thread": paneThread,
     "#super-composer": forms["super-composer"], "#x-composer": forms["x-composer"], "#composer": forms["composer"],
     "#app": makeEl({ id: "app" }),
@@ -105,8 +107,9 @@ function surfacesHarness() {
   };
   const calls = { toDuomu: [], threadQuote: [], threadApply: [], copy: [], toast: [] };
   const shared = {
-    ico: () => "", narrow: () => false, view: "collie",
+    ico: (name) => `<svg data-icon="${name}"></svg>`, narrow: () => false, view: "collie",
     renderSuper: noop,
+    get topicReaderName() { return active === "topic" ? "Release" : ""; },
     scroller: (el) => el,
     chatEntries: () => [{ id: "e1", role: "collie", at: "2026-12-11T00:00:00Z" }],
     copyText: async (t) => { calls.copy.push(t); return true; },
@@ -114,7 +117,7 @@ function surfacesHarness() {
     // Returns a reply closure for writable surfaces, null for read-only ones.
     threadQuoteInfo: (msgEl, text) => {
       calls.threadQuote.push(text);
-      if (active === "pane") return { apply: () => calls.threadApply.push(text) };
+      if (active === "pane" || active === "topic") return { apply: () => calls.threadApply.push(text) };
       if (active === "x") return forms["x-composer"].hidden ? null : { apply: () => calls.threadApply.push(text) };
       return null;
     },
@@ -148,7 +151,7 @@ function surfacesHarness() {
   };
   vm.runInNewContext(source, context);
 
-  const threadByKey = { super: superThread, x: xThread, pane: paneThread };
+  const threadByKey = { super: superThread, topic: topicThread, x: xThread, pane: paneThread };
   function selectIn(key, body, text) {
     active = key;
     const thread = threadByKey[key];
@@ -160,7 +163,7 @@ function surfacesHarness() {
     };
     selection.isCollapsed = false;
     selection.rangeCount = 1;
-    selection.anchorNode = body;
+    selection.anchorNode = selection.focusNode = body;
     selection._range = range;
     events.selectionchange();
     for (const fn of [...timers.values()]) fn();
@@ -193,6 +196,7 @@ function surfacesHarness() {
     bindings, events, emit, selection, bar, forms, calls, shared,
     buttons: { copy: copyButton, main: mainButton, toDuomu: toDuomuButton },
     superMsg,
+    topicThread, topicMsg: makeMessage(topicThread, { selectableClass: ".chat-quote-body" }),
     xMsg: makeMessage(xThread),
     paneMsg: makeMessage(paneThread),
     selectIn, clickMain, clickButton, clickEvent, emitLangChange, setClock,
@@ -363,4 +367,22 @@ test("a language change in the main chat never reveals the quote-to-Duomu button
   h.setExtWritable(true);
   h.selectIn("x", h.xMsg.body, "外部片段");
   assert.match(h.bar._html, /data-quote-to-collie/);
+});
+
+test("a topic selection wins over the visible main chat and flushes after the selection ends", async () => {
+  const h = surfacesHarness();
+  // On desktop the topic reader and its source conversation are both visible.
+  h.selectIn("topic", h.topicMsg.body, "Topic fragment");
+  assert.equal(h.bindings.selectionWithin(h.topicThread), true);
+  assert.equal(h.bar.hidden, false);
+  assert.match(h.bar.innerHTML, /class="q-main"[^>]*><svg data-icon="quote"><\/svg>.*class="topic-quote-destination">chat.quoteTopicShort/);
+  assert.match(h.bar.innerHTML, /data-quote-to-collie[^>]*><svg data-icon="forward"><\/svg>.*class="topic-quote-destination">chat.quoteMainShort/);
+  assert.match(h.bar.innerHTML, /data-bm-selection/);
+  let redraws = 0;
+  h.topicThread._deferredThreadDraw = true;
+  h.topicThread._redraw = () => redraws++;
+  await h.clickMain();
+  assert.deepEqual(h.calls.threadApply, ["Topic fragment"]);
+  assert.equal(redraws, 1);
+  assert.equal(h.bar.hidden, true);
 });

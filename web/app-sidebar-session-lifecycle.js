@@ -801,7 +801,11 @@ duomuApp.register(function* (shared) {
       if (sideView === "status") side.dataset.sideView = "status";
       else delete side.dataset.sideView;
     }
-    if (box._html !== html) box.innerHTML = box._html = html;
+    if (box._html !== html) {
+      box._html = html;
+      if (typeof shared.replaceSessionGroups === "function") (0, shared.replaceSessionGroups)(box, html);
+      else box.innerHTML = html;
+    }
     if (views._html !== viewHTML) {
       const restore = globalThis.duomuViewState?.captureViewState(views, { focusAttrs: ["data-view"] });
       views.innerHTML = views._html = viewHTML;

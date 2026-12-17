@@ -325,3 +325,29 @@ func mapsKeys(m map[string]json.RawMessage) []string {
 	}
 	return keys
 }
+
+func TestTranscriptPageCountsVisibleTextAcrossFoldedTools(t *testing.T) {
+	tr := newTranscript("", "codex")
+	for i := range maxMessages + 5 {
+		tr.lineAt = int64(i + 1)
+		tr.add(&Message{Kind: "assistant", Text: "Earlier answer"})
+	}
+	for i := range maxMessages + 20 {
+		tr.lineAt = int64(maxMessages + 6 + i)
+		tr.add(&Message{Kind: "tool", Name: "Read"})
+	}
+	tr.add(&Message{Kind: "assistant", Text: " \n "})
+	tr.add(&Message{Kind: "assistant", Text: "Final answer"})
+	page, base := tr.publicPage()
+	if base != 6 || page.Earlier != 7 || len(page.Messages) != maxMessages*2+21 ||
+		page.Messages[0].Text != "Earlier answer" || page.Messages[len(page.Messages)-1].Text != "Final answer" {
+		t.Fatalf("folded tail displaced visible prose: base=%d earlier=%d rows=%d", base, page.Earlier, len(page.Messages))
+	}
+
+	for range maxTailTurnMessages {
+		tr.add(&Message{Kind: "tool", Name: "Read"})
+	}
+	if latest, _ := tr.publicPage(); len(latest.Messages) != maxTailTurnMessages {
+		t.Fatalf("tool-only tail exceeded its bound: %d", len(latest.Messages))
+	}
+}

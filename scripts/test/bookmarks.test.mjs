@@ -98,13 +98,12 @@ test("task tabsHTML appends 5th Bookmarks tab wrapped in .inbox-filter-rail.bm-t
 
 test("quote bar places Bookmark button before Side chat on main chat and omits it on side sessions", () => {
   const src = readWeb("app-chat-quotes.js");
-  assert.match(src, /\$\{toMain\}\$\{bookmark\}\$\{aside\}/, "bookmark must sit immediately before aside (侧边聊天)");
-  assert.match(src, /const bookmark = !kind \|\| kind === "super"/, "bookmark only renders for main chat surface");
 
   // Execute app-chat-quotes.js against a lightweight DOM to verify rendered button order per surface.
   const bar = {
     className: "", hidden: true, style: {}, innerHTML: "",
     offsetWidth: 200, offsetHeight: 30,
+    classList: { toggle() {} },
     attrs: new Map(),
     setAttribute(k, v) { this.attrs.set(k, v); },
     addEventListener() {},
@@ -131,7 +130,7 @@ test("quote bar places Bookmark button before Side chat on main chat and omits i
     setTimeout: (fn) => { fn(); return 1; },
     clearTimeout: () => {},
     addEventListener: () => {},
-    getSelection: () => ({ rangeCount: 1, isCollapsed: false, anchorNode: bodyNode, getRangeAt: () => selRange, toString: () => "selected text", removeAllRanges() {} }),
+    getSelection: () => ({ rangeCount: 1, isCollapsed: false, anchorNode: bodyNode, focusNode: bodyNode, getRangeAt: () => selRange, toString: () => "selected text", removeAllRanges() {} }),
     document: {
       hidden: false,
       body: { append() {} },
@@ -204,8 +203,8 @@ test("app-bookmarks.css has zero desktop 44px violations, zero color literals, a
   const violations = findDesktopTouchSizes(css, "web/app-bookmarks.css");
   assert.deepEqual(violations, []);
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/, "no color literals in app-bookmarks.css");
-  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar button\[data-bm-selection\] \{[^}]*width: 32px;[^}]*min-width: 32px;[^}]*justify-content: center;[^}]*position: relative;[^}]*\}/);
-  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar button\[data-bm-selection\]::after \{ content: ""; position: absolute; inset: 0 -2px; z-index: -1; \}/);
+  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar:where\(:not\(\.topic-quote-bar\)\) button\[data-bm-selection\] \{[^}]*width: 32px;[^}]*min-width: 32px;[^}]*justify-content: center;[^}]*position: relative;[^}]*\}/);
+  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar:where\(:not\(\.topic-quote-bar\)\) button\[data-bm-selection\]::after \{ content: ""; position: absolute; inset: 0 -2px; z-index: -1; \}/);
   assert.doesNotMatch(css, /\.qbar\.chat-quote-bar\b/, "must not override native quote bar container or sibling buttons");
   // Ensure mobile topic pill height: 28px is not overwritten by a duplicate 24px rule inside mobile media query.
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));

@@ -323,3 +323,18 @@ test("an explicit empty external_artifacts array clears the reader but null does
   await untouched.start();
   assert.deepEqual(gates, [[]]); // no new gate call for omitted field
 });
+
+test("reader history opens a cited file when the current file entry is null", () => {
+  const opened = [];
+  const file = { path: "notes/review.md", cite: { version: "v1", a: 4 } };
+  const reader = vm.createContext({
+    history: { state: { file } },
+    fileEntry: null, fileIdx: 0, navCur: 1, fileShut: -1, fileHistory: new Map(),
+    pendingCarriedClose: null,
+    $: () => ({ classList: { contains: () => true } }),
+    openFile: (...args) => opened.push(args),
+  });
+  vm.runInContext(appSection("  function syncFile(", "  function openReaderLink("), reader);
+  reader.syncFile();
+  assert.deepEqual(opened, [[file.path, true, file]]);
+});

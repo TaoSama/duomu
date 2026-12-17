@@ -49,8 +49,11 @@ test("installation revalidates the shell before skipping waiting", async () => {
   });
   sw.ctx.caches.open = async () => ({
     async addAll(requests) {
+      const root = new URL(requests[0].url);
+      assert.ok(root.searchParams.get("__shell"));
       assert.deepEqual(Array.from(requests, (req) => [new URL(req.url).pathname, req.cache]),
-        shell.map((path) => [path, "no-cache"]));
+        [["/", "reload"], ["/app-core.js", "no-cache"]]);
+      assert.equal(sw.ctx.shellKey({ method: "GET", mode: "navigate", url: "https://c.example/?pair=code" }), root.pathname + root.search);
       calls.push("precached");
     },
   });

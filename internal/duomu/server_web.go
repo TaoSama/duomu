@@ -24,8 +24,11 @@ const htmlViewerCSP = "default-src 'none'; script-src 'unsafe-inline'; style-src
 const manifestContentType = "application/manifest+json; charset=utf-8"
 
 type webBuildCache struct {
-	once sync.Once
-	v    string
+	once    sync.Once
+	v       string
+	page    []byte
+	bundles map[string][]byte
+	err     error
 }
 
 // These on-demand assets are kept alongside the page's linked startup files.
@@ -176,12 +179,15 @@ func (s *Server) webBuild() string {
 		if s.web == nil {
 			return
 		}
-		page, err := fs.ReadFile(s.web, "index.html")
+		page, err := versionedIndex(s.web)
 		if err != nil {
+			s.webBuildCache.err = err
 			log.Printf("fingerprinting web shell: %v", err)
 			return
 		}
+		s.webBuildCache.page, s.webBuildCache.bundles = bundleWebShell(s.web, page)
 		h := sha256.New()
+		h.Write(s.webBuildCache.page)
 		files := append([]string{"/sw.js", "/html-viewer.html", xtermScript}, shellFiles(page)...)
 		files = append(files, manifestIconFiles(s.web)...)
 		for _, p := range files {
@@ -253,8 +259,23 @@ func (s *Server) static() http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := strings.TrimPrefix(r.URL.Path, "/")
-		if p == "" {
-			if index.serve(w, r, "index.html", "text/html; charset=utf-8", func() ([]byte, error) { return versionedIndex(s.web) }) {
+		if strings.HasPrefix(p, "_shell-") {
+			s.webBuild()
+			if body, ok := s.webBuildCache.bundles[p]; ok {
+				serveWebBundle(w, r, p, body)
+				return
+			}
+		}
+		if p == "" || p == "index.html" {
+			build := s.webBuild()
+			if expected := r.URL.Query().Get("__shell"); expected != "" && expected != build {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Error(w, "web build changed", http.StatusConflict)
+				return
+			}
+			if index.serve(w, r, "index.html", "text/html; charset=utf-8", func() ([]byte, error) {
+				return s.webBuildCache.page, s.webBuildCache.err
+			}) {
 				return
 			}
 			p = "index.html"
@@ -296,17 +317,17 @@ func (s *Server) serviceWorker(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	page, err := fs.ReadFile(s.web, "index.html")
+	build := s.webBuild()
+	if s.webBuildCache.err != nil {
+		http.Error(w, s.webBuildCache.err.Error(), 500)
+		return
+	}
+	list, err := json.Marshal(shellFiles(s.webBuildCache.page))
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	list, err := json.Marshal(shellFiles(page))
-	if err != nil {
-		http.Error(w, err.Error(), 500)
-		return
-	}
-	b = bytes.Replace(b, []byte(`"__BUILD__"`), []byte(`"`+s.webBuild()+`"`), 1)
+	b = bytes.Replace(b, []byte(`"__BUILD__"`), []byte(`"`+build+`"`), 1)
 	b = bytes.Replace(b, []byte(`["__SHELL__"]`), list, 1)
 	sum := sha256.Sum256(b)
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")

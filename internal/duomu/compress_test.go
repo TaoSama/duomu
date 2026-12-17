@@ -272,18 +272,16 @@ func TestServiceWorkerStamp(t *testing.T) {
 	}
 	// One missing file fails the whole install, leaving the app uncached.
 	for _, p := range shell {
-		if p == "/" {
-			p = "/index.html"
-		}
-		if _, err := fs.Stat(web.FS, p[1:]); err != nil {
-			t.Errorf("shell file %s: %v", p, err)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("shell file %s: HTTP %d", p, rec.Code)
 		}
 	}
 	// Every linked asset and each deferred diagram asset must be in the shell.
-	page, err := fs.ReadFile(web.FS, "index.html")
-	if err != nil {
-		t.Fatal(err)
-	}
+	index := httptest.NewRecorder()
+	h.ServeHTTP(index, httptest.NewRequest(http.MethodGet, "/", nil))
+	page := index.Body.Bytes()
 	refs := regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*\s(?:src|href)\s*=\s*["'](/[^/"'?#][^"'?#]*)(?:[?#][^"']*)?["']`)
 	linked := []string{"/", "/rich-diagram.js", "/vendor/mermaid/mermaid.min.js",
 		"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",

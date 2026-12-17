@@ -102,3 +102,27 @@ test("live queue renders existing message and receipt styles and clears on deque
   assert.equal(box.innerHTML, "");
   assert.equal(box.hidden, true);
 });
+
+test("terminal tail changes update the working row without replacing its DOM", () => {
+  const tail = { textContent: "" }, meta = { textContent: "" };
+  let rebuilds = 0;
+  const box = {
+    set innerHTML(_) { rebuilds++; },
+    querySelector: (selector) => selector === ".live-working pre" ? tail : selector === ".live-working .meta" ? meta : null,
+  };
+  const thread = { querySelector: () => null, classList: { toggle() {} } };
+  const context = vm.createContext({
+    $: sel => sel === "#live" ? box : thread, nearBottom: () => true,
+    syncWorkerStep() {}, stick() {}, flashAsk() {},
+  });
+  vm.runInContext(section("  let lastLive = null;", "  // Terminal dialogs"), context);
+  context.drawLive({ status: "working", tail: "Read started", meta: "1s" });
+  assert.equal(tail.textContent, "Read started");
+  context.drawLive({ status: "working", tail: "", meta: "2s" });
+  assert.equal(box.hidden, false);
+  assert.equal(tail.textContent, "工作中");
+  context.drawLive({ status: "working", tail: "Read finished", meta: "3s" });
+  assert.equal(tail.textContent, "Read finished");
+  assert.equal(meta.textContent, "3s");
+  assert.equal(rebuilds, 1);
+});

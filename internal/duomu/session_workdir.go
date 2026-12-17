@@ -38,9 +38,63 @@ const (
 )
 
 type sessionWorkDirCache struct {
-	mu    sync.Mutex
-	files map[string]workDirScan
-	dirs  map[string]workDirLookup
+	mu      sync.Mutex
+	files   map[string]workDirScan
+	dirs    map[string]workDirLookup
+	sidebar map[sidebarWorkDirKey]sidebarWorkDirSample
+}
+
+type sidebarWorkDirKey struct{ path, kind, launchDir string }
+
+type sidebarWorkDirSample struct {
+	shown, candidate workDir
+	next             time.Time
+}
+
+const (
+	sidebarWorkDirInterval = 20 * time.Second
+	sidebarWorkDirConfirm  = 10 * time.Second
+)
+
+// Keep the project, checkout and branch together when a command briefly
+// works in another repository. Other session fields retain their usual cadence.
+func (s *Server) sidebarWorkDir(path, kind, launchDir string, now time.Time) workDir {
+	if path == "" {
+		return workDir{}
+	}
+	key := sidebarWorkDirKey{path, kind, launchDir}
+	c := &s.sessionWorkDirs
+	c.mu.Lock()
+	sample := c.sidebar[key]
+	c.mu.Unlock()
+	if now.Before(sample.next) {
+		return sample.shown
+	}
+	got := s.sessionWorkDir(path, kind)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sample = c.sidebar[key]
+	if now.Before(sample.next) {
+		return sample.shown
+	}
+	if sample.next.IsZero() {
+		if got.Checkout == "" {
+			return workDir{}
+		}
+		// Present the first known checkout without delaying discovery.
+		sample.shown = got
+	}
+	if got == sample.candidate {
+		sample.shown = got
+	}
+	sample.candidate = got
+	delay := sidebarWorkDirInterval
+	if got != sample.shown {
+		delay = sidebarWorkDirConfirm
+	}
+	sample.next = now.Add(delay)
+	cacheSessionGit(&c.sidebar, key, sample)
+	return sample.shown
 }
 
 type workDirScan struct {

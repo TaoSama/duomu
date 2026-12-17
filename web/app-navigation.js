@@ -432,7 +432,11 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#v-file").hidden = next !== "file";
     const head = (0, shared.$)(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
     if (next !== "wb" && head && shared.sidebarToggle.parentElement !== head) head.prepend(shared.sidebarToggle);
-    (0, shared.renderSide)();
+    if (prevView && typeof shared.scheduleRouteSidebar === "function") {
+      (0, shared.scheduleRouteSidebar)(next === "ext" || next === "pane" ? id : "");
+    } else {
+      (0, shared.renderSide)();
+    }
     if (next === "collie") {
       (0, shared.prefetchTasks)();
       shared.superRead.reopen();

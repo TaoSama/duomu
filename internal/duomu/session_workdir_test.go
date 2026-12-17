@@ -318,3 +318,30 @@ func TestSessionWorkDirCodexDefaultDirectoryToolCall(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestSidebarWorkDirConfirmsCheckoutAcrossSamples(t *testing.T) {
+	f := newWorkDirFixture(t)
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	stage := func(dir string) {
+		writeTranscript(t, path, claudeTool(dir, "Edit", map[string]any{"file_path": filepath.Join(dir, "source.go")}))
+	}
+	now := time.Now()
+	assertAt := func(after time.Duration, checkout string) {
+		t.Helper()
+		if got := f.s.sidebarWorkDir(path, "claude", f.repo, now.Add(after)); got.Checkout != checkout {
+			t.Fatalf("checkout at %v = %q, want %q", after, got.Checkout, checkout)
+		}
+	}
+	stage(f.repo)
+	assertAt(0, f.repo)
+	stage(f.other)
+	assertAt(time.Second, f.repo)
+	assertAt(sidebarWorkDirInterval, f.repo)
+	stage(f.repo)
+	assertAt(sidebarWorkDirInterval+sidebarWorkDirConfirm, f.repo)
+	stage(f.wt)
+	second := 2*sidebarWorkDirInterval + sidebarWorkDirConfirm
+	assertAt(second, f.repo)
+	assertAt(second+sidebarWorkDirConfirm-time.Second, f.repo)
+	assertAt(second+sidebarWorkDirConfirm, f.wt)
+}

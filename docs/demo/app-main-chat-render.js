@@ -303,7 +303,8 @@ duomuApp.register(function* (shared) {
     const st = (0, shared.$)("#router-status");
     const background = shared.quietRouterBackground(r);
     st.className = "status " + (0, shared.duomuDot)(r.status);
-    st.innerHTML = `<span class="dot ${(0, shared.esc)((0, shared.duomuDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.DuomuI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.DuomuI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.duomuStatus)(r.status, background))}`;
+    const statusHTML = `<span class="dot ${(0, shared.esc)((0, shared.duomuDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.DuomuI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.DuomuI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.duomuStatus)(r.status, background))}`;
+    if (st._html !== statusHTML) st.innerHTML = st._html = statusHTML;
     // While Duomu is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
     const busy = r.replied || background || (shared.sup.quiet_chat && r.status === "dreaming") ? null : {

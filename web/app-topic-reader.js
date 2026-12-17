@@ -22,7 +22,7 @@ duomuApp.register(function* (shared) {
   const rt = () => shared.topicRuntime;
 
   let reading = null, readerEntries = [], readerBase = [], readerLoaded = "", readerSig = "";
-  let readerBefore = "", loadingOlder = false, readerLoadGen = 0;
+  let readerBefore = "", readerFloor = 0, loadingOlder = false, readerLoadGen = 0;
   let readerIdx = -1, readerShut = -1, readerTimer = 0, readerBackFocus = null;
 
   // ───────── Plan A composer destination preview (#super-topic-draft + #re-draft-topic)
@@ -148,7 +148,10 @@ duomuApp.register(function* (shared) {
       if (typeof shared.clearExpandedMsgActs === "function") (0, shared.clearExpandedMsgActs)("run-thread");
     }
     if (reading?.kind === "topic") $("#run-composer")?._saveDraft?.();
-    lender.yieldRun(); clearTimeout(readerTimer); reading = req;
+    lender.yieldRun(); clearTimeout(readerTimer);
+    if (!sameReader(req, reading) && shared.selectionWithin?.(runBox)) getSelection().removeAllRanges();
+    runBox._deferredThreadDraw = false;
+    reading = req;
     const isTopic = req.kind === "topic";
     const runComposer = $("#run-composer");
     if (runComposer) {
@@ -195,6 +198,9 @@ duomuApp.register(function* (shared) {
     if (typeof shared.clearExpandedMsgActs === "function") (0, shared.clearExpandedMsgActs)("run-thread");
     if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCloseRun?.();
     if (reading.kind === "topic") $("#run-composer")?._saveDraft?.();
+    if (shared.selectionWithin?.(runBox)) getSelection().removeAllRanges();
+    runBox._deferredThreadDraw = false;
+    runBox._redraw = null;
     reading = null; readerEntries = []; readerBase = []; readerLoaded = ""; readerSig = "";
     pane.classList.remove("is-topic");
     const runComposer = $("#run-composer");
@@ -209,6 +215,13 @@ duomuApp.register(function* (shared) {
     clearTimeout(readerTimer);
     readerTimer = setTimeout(() => { if (lender.isBorrowed() || shared.runOpen) return; pane.hidden = true; runBox.innerHTML = ""; }, PANE_CLOSE_MS);
   }
+  function readerAnchor() {
+    const top = runBody.getBoundingClientRect().top;
+    const row = [...runBox.querySelectorAll(":is(.msg, .event)[data-id]")]
+      .find((el) => el.getBoundingClientRect().bottom > top);
+    return row && { id: row.dataset.id, top: row.getBoundingClientRect().top };
+  }
+  const entryNumber = (id) => /^e\d+$/.test(id || "") ? Number(id.slice(1)) : 0;
   function renderTopicReader({ scrollBottom = false } = {}) {
     const r = rt();
     if (!r || reading?.kind !== "topic" || readerLoaded !== reading.name) return;
@@ -229,13 +242,16 @@ duomuApp.register(function* (shared) {
     for (const e of live) {
       if (!e || e.removed || e.receipt?.state === "removed") continue;
       if (eff.get(e) !== name) continue;
+      const n = entryNumber(e.id);
+      if (n && n < readerFloor) continue;
       if ((e.id && seenId.has(e.id)) || (e.client_id && seenClient.has(e.client_id))) continue;
       merged.push(e);
       record(e);
     }
     readerEntries = merged;
     const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: merged.length };
-    $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    const title = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    if ($("#run-title").innerHTML !== title) $("#run-title").innerHTML = title;
     const runComposer = $("#run-composer");
     const runInput = $("#run-input");
     // Don't fight the option-compose flow: while a decision draft is linked,
@@ -245,16 +261,23 @@ duomuApp.register(function* (shared) {
     }
     if (t.scheduled) merged.sort(T.newestEntryFirst);
     const drawn = shared.drawn || {};
-    const older = t.scheduled && readerBefore
+    const older = readerBefore
       ? `<button type="button" class="btn small" data-topic-older ${loadingOlder ? 'disabled aria-busy="true"' : ""}>${esc(r.tx("chat.loadOlder", "加载更早消息"))}</button>` : "";
-    const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + T.topicEntriesHTML(merged, {
+    const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + (t.scheduled ? "" : older) + T.topicEntriesHTML(merged, {
       esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,
       pinIds: drawn.pinIds, replyOpts: drawn.replyOpts, workerLinks: drawn.workerLinks,
       receiptHTML: typeof globalThis.duomuDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
       allEntries: drawn.allEntries, showDates: t.scheduled,
-    }) + older;
+    }) + (t.scheduled ? older : "");
+    if (shared.selectionWithin?.(runBox)) {
+      runBox._deferredThreadDraw = true;
+      runBox._redraw = () => renderTopicReader({ scrollBottom: false });
+      return;
+    }
+    runBox._deferredThreadDraw = false;
     if (html === readerSig && !scrollBottom) return;
     const atBottom = runBody.scrollHeight - runBody.scrollTop - runBody.clientHeight <= (shared.AT_BOTTOM_PX || 40);
+    const anchor = !scrollBottom && (t.scheduled || !atBottom) ? readerAnchor() : null;
     if (html !== readerSig) {
       readerSig = html;
       if (typeof shared.replaceThreadPreservingOptWrite === "function") shared.replaceThreadPreservingOptWrite(runBox, html, "run");
@@ -263,7 +286,10 @@ duomuApp.register(function* (shared) {
         if (typeof shared.syncExpandedMsgActs === "function") (0, shared.syncExpandedMsgActs)(runBox);
       }
     }
-    if (t.scheduled) {
+    const row = anchor && runBox.querySelector(`:is(.msg, .event)[data-id="${CSS.escape(anchor.id)}"]`);
+    if (row) {
+      runBody.scrollTop += row.getBoundingClientRect().top - anchor.top;
+    } else if (t.scheduled) {
       if (scrollBottom) runBody.scrollTop = 0;
     } else if (scrollBottom || atBottom) runBody.scrollTop = runBody.scrollHeight;
   }
@@ -271,17 +297,20 @@ duomuApp.register(function* (shared) {
   async function loadOlderTopicEntries() {
     if (!reading || !readerBefore || loadingOlder) return;
     const req = reading;
+    const gen = readerLoadGen;
+    const cursor = readerBefore;
     loadingOlder = true;
     renderTopicReader();
     try {
-      const { entries, before } = await shared.api(topicURL(req.name) + "&before=" + encodeURIComponent(readerBefore));
-      if (reading !== req) return;
+      const { entries, before } = await shared.api(topicURL(req.name) + "&before=" + encodeURIComponent(cursor));
+      if (reading !== req || gen !== readerLoadGen) return;
       readerBase = [...(entries || []), ...readerBase];
-      readerBefore = before || "";
+      readerBefore = before && before !== cursor ? before : "";
+      readerFloor = entryNumber(readerBefore);
     } catch (err) {
-      if (reading === req) shared.toast(rt().tx("task.readErr", "读取失败：{err}", { err: err.message || String(err) }), "attn");
+      if (reading === req && gen === readerLoadGen) shared.toast(rt().tx("task.readErr", "读取失败：{err}", { err: err.message || String(err) }), "attn");
     } finally {
-      if (reading === req) {
+      if (reading === req && gen === readerLoadGen) {
         loadingOlder = false;
         renderTopicReader();
       }
@@ -290,17 +319,25 @@ duomuApp.register(function* (shared) {
   async function drawTopic(name) {
     const r = rt();
     const gen = ++readerLoadGen;
-    readerBase = []; readerEntries = []; readerLoaded = ""; readerSig = "";
-    readerBefore = ""; loadingOlder = false;
+    const refresh = readerLoaded === name;
+    loadingOlder = false;
+    if (!refresh) {
+      readerBase = []; readerEntries = []; readerLoaded = ""; readerSig = "";
+      readerBefore = ""; readerFloor = 0;
+    }
     const req = reading;
     const t = r.topics.get(name) || { name, color: r.savedColors?.get(name) || T.colorOf(name), state: "done", count: 0 };
     const meta = (n) => T.topicMetaHTML(t, n, r.okr, esc);
     $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
-    runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`;
+    if (!refresh) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.DuomuI18n?.t("common.loading") ?? "加载中…")}</div>`;
     let entries, color, before;
     try { ({ entries, color, before } = await shared.api(topicURL(name))); }
     catch (err) {
-      if (reading === req && gen === readerLoadGen) runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(globalThis.DuomuI18n?.t("task.readErr", { err: err.message || String(err) }) ?? `读取失败：${err.message || String(err)}`)}</div>`;
+      if (reading === req && gen === readerLoadGen) {
+        const message = r.tx("task.readErr", "读取失败：{err}", { err: err.message || String(err) });
+        if (refresh) shared.toast(message, "attn");
+        else runBox.innerHTML = meta(t.count) + `<div class="tp-empty" role="status">${esc(message)}</div>`;
+      }
       return;
     }
     if (reading !== req || gen !== readerLoadGen) return;
@@ -312,8 +349,9 @@ duomuApp.register(function* (shared) {
     }
     readerBase = Array.isArray(entries) ? entries : [];
     readerBefore = before || "";
+    readerFloor = entryNumber(readerBefore);
     readerLoaded = name;
-    renderTopicReader({ scrollBottom: true });
+    renderTopicReader({ scrollBottom: !refresh });
   }
   function drawFile(name, line) {
     const r = rt();

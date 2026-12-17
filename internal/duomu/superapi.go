@@ -160,6 +160,8 @@ func (s *Server) superSeen(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+const chatHistoryPageSize = 120
+
 // superEarlier pages through Collie's chat, oldest first. Around starts
 // a bounded window at a jump target; before and after extend either edge.
 func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +173,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.flush() // what memory has but the DB not yet
-	const page, contextRows = 120, 24
+	const contextRows = 24
 	read := func(cursor int64, newer, inclusive bool, limit int) ([]*Entry, bool, error) {
 		es, err := mainEntryPage(sp.db, cursor, newer, inclusive, limit+1)
 		more := len(es) > limit
@@ -195,9 +197,9 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 			es = append(es, next...)
 		}
 	case after > 0:
-		es, newer, err = read(after, true, false, page)
+		es, newer, err = read(after, true, false, chatHistoryPageSize)
 	default:
-		es, more, err = read(before, false, false, page)
+		es, more, err = read(before, false, false, chatHistoryPageSize)
 	}
 	if err != nil {
 		log.Printf("duomu: read chat history: %v", err)

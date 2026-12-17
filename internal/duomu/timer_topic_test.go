@@ -224,3 +224,33 @@ func TestTopicReadPagesByEntryID(t *testing.T) {
 		t.Fatalf("last page = %+v, cursor = %q", last, before)
 	}
 }
+
+func TestTopicReadFillsPageAfterUnflushedRemovals(t *testing.T) {
+	sp := topicsTestSuper(t)
+	const topic = "Audit"
+	sp.mu.Lock()
+	sp.st.Entries = nil
+	for n := 1; n <= topicReadLimit+4; n++ {
+		sp.st.Entries = append(sp.st.Entries, &Entry{ID: fmt.Sprintf("e%d", n), Thread: mainThread, Topic: topic, Role: "collie"})
+	}
+	if err := saveState(sp.db, sp.st, nil); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.st.Entries = sp.st.Entries[len(sp.st.Entries)-2:]
+	sp.st.Entries[0].Removed = true
+	sp.st.Entries[1].Topic = "Other"
+	sp.mu.Unlock()
+
+	call := topicsAPI(t, sp)
+	res := call("GET", "/api/super/topic?name="+topic, nil)
+	var got struct {
+		Entries []Entry
+		Before  string
+	}
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil ||
+		len(got.Entries) != chatHistoryPageSize || got.Before != "e3" ||
+		got.Entries[len(got.Entries)-1].ID != fmt.Sprintf("e%d", topicReadLimit+2) {
+		t.Fatalf("topic page lost visible entries: HTTP %d length=%d before=%q", res.Code, len(got.Entries), got.Before)
+	}
+}

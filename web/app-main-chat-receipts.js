@@ -134,12 +134,12 @@ duomuApp.register(function* (shared) {
             input: (0, shared.$)("#super-input"),
             apply: () => {
               dismissNarrowReader();
-              setReply({ id: src?.id || id, who, text: src ? src.text : text, ...(topic ? { topic } : {}) });
+              setReply({ id: src?.id || id, who, text: textOverride ?? src?.text ?? text, ...(topic ? { topic } : {}) });
             },
           };
         }
         const topic = resolveReplyTopic(src, entries, true);
-        return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: src?.id || id, who, text: src ? src.text : text, ...(topic ? { topic } : {}) }) };
+        return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: src?.id || id, who, text: textOverride ?? src?.text ?? text, ...(topic ? { topic } : {}) }) };
       }
       const topic = resolveReplyTopic(e, entries, false);
       return { input: (0, shared.$)("#super-input"), apply: () => setReply({ id: e?.id || "", who, text, ...(topic ? { topic } : {}) }) };

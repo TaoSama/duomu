@@ -15,7 +15,7 @@ function chatSelectionHarness() {
   const selection = {
     isCollapsed: true,
     rangeCount: 0,
-    anchorNode: inside,
+    anchorNode: inside, focusNode: inside,
     removeAllRanges() { this.isCollapsed = true; },
   };
   const thread = {
@@ -33,7 +33,7 @@ function chatSelectionHarness() {
   const document = {
     addEventListener: (event, handler) => { events[event] = handler; },
     body: { append: noop },
-    createElement: () => ({ setAttribute: noop, addEventListener: noop }),
+    createElement: () => ({ setAttribute: noop, addEventListener: noop, classList: { toggle: noop } }),
     querySelector: (selector) => nodes[selector],
   };
   const renders = [];

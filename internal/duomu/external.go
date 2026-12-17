@@ -311,6 +311,13 @@ func (s *Server) externalSessions() []*External {
 			externalCache.Unlock()
 		}()
 		list, ok = s.discoverExternalSessions()
+		if ok {
+			externalCache.Lock()
+			previous := externalCache.list
+			externalCache.Unlock()
+			stabilizeProcessStarts(list, previous)
+			sortSessions(list)
+		}
 		if !ok {
 			return []*External{}
 		}
@@ -322,6 +329,22 @@ func (s *Server) externalSessions() []*External {
 	// snapshot may already have aged out; re-entering either takes the fresh
 	// snapshot or starts the next refresh.
 	return s.externalSessions()
+}
+
+// ps reports elapsed time in whole seconds. Reuse the prior start for
+// the same running PID while the difference fits that sampling jitter.
+func stabilizeProcessStarts(current, previous []*External) {
+	starts := make(map[string]time.Time, len(previous))
+	for _, e := range previous {
+		if e.Live && e.PID > 0 && !e.desktop {
+			starts[e.ID] = e.Started
+		}
+	}
+	for _, e := range current {
+		if start := starts[e.ID]; e.Live && e.PID > 0 && !e.desktop && !start.IsZero() && e.Started.Sub(start).Abs() <= 2*time.Second {
+			e.Started = start
+		}
+	}
 }
 
 // discoverExternalSessions scans the machine's processes and sessions. It does
@@ -491,15 +514,13 @@ func (s *Server) discoverExternalSessions() ([]*External, bool) {
 		}
 		e.ProjectPath = s.projectPath(firstNonEmpty(e.ProjectDir, e.Cwd))
 		if e.ProjectDir == "" {
-			if work := s.sessionWorkDir(e.path, e.format); work.Checkout != "" {
+			if work := s.sidebarWorkDir(e.path, e.format, e.Cwd, now); work.Checkout != "" {
 				e.WorkDir, e.ProjectPath = work.Checkout, work.Repo
 			}
 		}
 		kept = append(kept, e)
 	}
-	list = kept
-	sortSessions(list)
-	return list, true
+	return kept, true
 }
 
 // reachable works out whether a message can reach e where it runs.

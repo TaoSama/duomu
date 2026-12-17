@@ -336,6 +336,7 @@ duomuApp.register(function* (shared) {
   const earlierCursor = (el) => (el._older ? el._olderEarlier : el._liveEarlier) || 0;
   function resetEarlier(el, url) {
     el._earlier?.abort?.abort();
+    if (el._earlier?.fillTimer) clearTimeout(el._earlier.fillTimer);
     if (el._loading) {
       clearTimeout(el._loading.timer);
       el._loading = null;
@@ -362,7 +363,7 @@ duomuApp.register(function* (shared) {
       const r = await (0, shared.api)(url);
       if (matches() && (!generation || r.generation === generation)) {
         el._older = (r.messages || []).concat(el._older || []);
-        el._olderEarlier = r.earlier || 0;
+        el._olderEarlier = r.earlier > 0 && r.earlier < cursor ? r.earlier : 0;
       }
     } catch (err) {
       if (matches()) {
@@ -392,6 +393,10 @@ duomuApp.register(function* (shared) {
     const el = s._loadMore ? s : [...s.querySelectorAll(".thread")].find((t) => t._loadMore && (t.parentElement === s || scroller(t) === s));
     el?._loadMore();
   }, { capture: true, passive: true });
+
+  document.addEventListener("click", (ev) => {
+    ev.target.closest("[data-thread-older]")?.closest(".thread")?._loadMore?.();
+  });
 
   // Opening a thread: what was on screen last time shows at once and the live
   // stream updates it; a thread never opened shows a skeleton of a
