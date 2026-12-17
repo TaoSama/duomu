@@ -2,7 +2,6 @@ package duomu
 
 import (
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -145,12 +144,12 @@ func (sp *Super) routerDebounceRemaining(list []*Trigger, now time.Time) time.Du
 		return 0
 	}
 	sorted := slices.Clone(list)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].At.Before(sorted[j].At) })
+	slices.SortStableFunc(sorted, func(a, b *Trigger) int { return a.At.Compare(b.At) })
 	batch, retrying := sp.pendingRejectedDeliveryLocked(routerName, sorted)
 	if retrying {
 		return 0
 	}
-	batch, _ = deliveryBatch(batch, routerName)
+	batch, _ = sp.routerDeliveryBatchLocked(batch, false)
 	return routerDeliveryWait(batch, sp.webTypingUntilLocked(now), now)
 }
 

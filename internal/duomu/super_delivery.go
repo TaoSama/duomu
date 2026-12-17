@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 )
@@ -97,83 +96,6 @@ func replace(list []string, from, to string) []string {
 
 func withoutLarkRequests(list []*Trigger) []*Trigger {
 	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.effectiveExtSource()) })
-}
-
-const maxDeliveryBatch = 20
-
-// Give Feishu requests, private Workbench questions, and dedicated drafts
-// their own turns. Keep other receipt-backed prompts on their own retry policy.
-func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
-	for _, t := range list {
-		if routerHandoffDelivery(t, target) {
-			return []*Trigger{t}, true
-		}
-	}
-	hasHuman := target == routerName && slices.ContainsFunc(list, func(t *Trigger) bool {
-		return t.Source == "chat" && tracksDelivery(t, target)
-	})
-	if target == routerName && !hasHuman {
-		// A held notice may only travel with a human chat batch, even if a
-		// future caller accidentally hands this helper a held-only list.
-		list = slices.DeleteFunc(list, func(t *Trigger) bool { return t.HoldForHuman })
-	}
-	if hasHuman {
-		// Keep human chat and held notices in arrival order. When notices are
-		// present, one human turn reserves a slot and releases at most one full
-		// batch; other human turns and overflow remain queued for the next tick.
-		hasHeld := slices.ContainsFunc(list, func(t *Trigger) bool { return t.HoldForHuman })
-		chatLimit := maxDeliveryBatch
-		if hasHeld {
-			chatLimit = 1
-		}
-		chats := map[*Trigger]bool{}
-		for _, t := range list {
-			if t.Source != "chat" || hasHeld && !tracksDelivery(t, target) {
-				continue
-			}
-			if len(chats) < chatLimit {
-				chats[t] = true
-			}
-		}
-		heldLimit := maxDeliveryBatch - len(chats)
-		chat, held := make([]*Trigger, 0, maxDeliveryBatch), 0
-		tracked := false
-		for _, t := range list {
-			if chats[t] {
-				chat = append(chat, t)
-			} else if t.HoldForHuman && held < heldLimit {
-				chat = append(chat, t)
-				held++
-			} else {
-				continue
-			}
-			tracked = tracked || tracksDelivery(t, target)
-		}
-		return chat, tracked
-	}
-	list = list[:min(len(list), maxDeliveryBatch)]
-	if len(list) == 0 {
-		return nil, false
-	}
-	tracked := tracksDelivery(list[0], target)
-	for i, t := range list {
-		if workerInitialBrief(t, target) {
-			return list[:max(1, i)], tracked
-		}
-		if isLarkSource(t.Source) || t.WatchOriginSource != "" || t.Source == wbAskSource || t.Source == inboxDraftResultSource || (target != routerName && t.Source == inboxDraftSource) {
-			if i == 0 {
-				if t.Source == wbAskSource && target != routerName {
-					return nil, false
-				}
-				return list[:1], tracked
-			}
-			return list[:i], tracked
-		}
-		if tracksDelivery(t, target) != tracked {
-			return list[:i], tracked
-		}
-	}
-	return list, tracked
 }
 
 func routerHandoffDelivery(t *Trigger, target string) bool {
@@ -375,6 +297,13 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 	if !sp.beginDeliveryLocked(target, pane, list, fresh, baseline...) {
 		return larkDelivery{}, false, 0, false
 	}
+	if target == routerName && first.Source != "chat" && !first.HoldForHuman && !isRouterHandoff(first) {
+		if externalDelivery(first) {
+			sp.routerPreferOrdinary = true
+		} else if !isolatedDelivery(first, target) {
+			sp.routerPreferOrdinary = false
+		}
+	}
 	if lark.mode != "" {
 		t := list[0]
 		log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",
@@ -393,7 +322,7 @@ func (sp *Super) deliverWithoutCompact(ctx context.Context, target string, list 
 }
 
 func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*Trigger, checkCompact bool) {
-	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
+	slices.SortStableFunc(list, func(a, b *Trigger) int { return a.At.Compare(b.At) })
 	sp.mu.Lock()
 	// Hold the reservation across the whole dispatch, including the attempt
 	// journal write and the blocking prompt/read-back, so recoverDeliveries
@@ -405,7 +334,12 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		return
 	}
 	list, retrying := sp.pendingRejectedDeliveryLocked(target, list)
-	list, tracked := deliveryBatch(list, target)
+	var tracked bool
+	if target == routerName {
+		list, tracked = sp.routerDeliveryBatchLocked(list, retrying)
+	} else {
+		list, tracked = deliveryBatch(list, target)
+	}
 	sp.mu.Unlock()
 	h := sp.s.herdr
 	var pane string

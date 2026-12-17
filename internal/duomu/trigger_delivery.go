@@ -45,9 +45,8 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
 		// A Feishu answer is read and queued using the current trigger ID.
 		// Keep that anchor until settlement so a newer request cannot replace it
-		// or suppress an automatic retry. Other extensions retain their usual
-		// batching until they enter the same retry lifecycle. A non-Lark
-		// extension still holds while a completed turn is parked in the
+		// or suppress an automatic retry. A non-Lark extension also holds
+		// while a completed turn is parked in the
 		// background wait, so a new delivery cannot strand that turn's answer.
 		ext := strings.SplitN(w.Conv, ":", 2)[0]
 		selfDelivery := len(list) == 1 && list[0].ID == w.ConvTrigger

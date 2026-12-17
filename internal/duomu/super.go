@@ -95,6 +95,7 @@ type Super struct {
 	// auto-compact handoffs). recoverDeliveries leaves their ReadBack-less
 	// journal attempts alone until the dispatch settles.
 	delivering             map[string]int
+	routerPreferOrdinary   bool // an external prompt had the last background dispatch
 	routerWakeCh           chan struct{}
 	watchBatchWakeCh       chan struct{}
 	routerDebounceTimer    *time.Timer
