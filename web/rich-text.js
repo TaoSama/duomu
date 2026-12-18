@@ -25,13 +25,23 @@
   };
   const paletteNames = ["bg", "bg-2", "bg-3", "line", "line-2", "fg", "t-meta", "t-secondary",
     "accent", "info", "ok", "attn", "danger", "sans", "mono", "fs-body", "fs-meta", "fs-small", "lh-ui", "round"];
-  const validPaint = /^(?:[a-z]+|#[\da-f]{3,8}|(?:rgb|hsl)a?\([\d.,%/ +\-]+\)|var\(--(?:bg|bg-2|bg-3|fg|t-meta|accent|info|ok|attn|danger|line|line-2)\))$/i;
+  const literalPaint = /^(?:[a-z]+|#[\da-f]{3,8}|(?:rgb|hsl)a?\([\d.,%/ +\-]+\))$/i;
+  const themePaint = /^var\(\s*--(?:bg|bg-2|bg-3|fg|t-meta|accent|info|ok|attn|danger|line|line-2)\s*(,|(?=\)))/i;
   const numbers = /^[\dEe.,% +\-]+$/;
   const transforms = /^(?:(?:translate|scale|rotate|skewX|skewY|matrix)\([\dEe., +\-]+\)[ ,]*)+$/;
   const fragment = /^url\(#([A-Za-z_][\w.-]*)\)$/;
   const localId = /^[A-Za-z_][\w.-]*$/;
   const limit = 100000;
   let svgSequence = 0;
+
+  function validPaint(value) {
+    let variable;
+    while ((variable = themePaint.exec(value)) && value.endsWith(")")) {
+      if (!variable[1]) return variable[0].length === value.length - 1;
+      value = value.slice(variable[0].length, -1).trim();
+    }
+    return literalPaint.test(value);
+  }
 
   function safeSVG(source) {
     if (source.length > limit || /<!DOCTYPE/i.test(source)) return null;
@@ -57,7 +67,7 @@
           el.id = ids.get(value);
         } else if ((svgPaint.has(key) || svgReferences.has(key)) && ids.has(ref)) {
           el.setAttribute(key, `url(#${ids.get(ref)})`);
-        } else if ((svgPaint.has(key) && validPaint.test(value))
+        } else if ((svgPaint.has(key) && validPaint(value))
           || (svgGeometry.has(key) && numbers.test(value))
           || (key === "points" && numbers.test(value))
           || (key === "d" && /^[\dEeMmZzLlHhVvCcSsQqTtAa., +\-]+$/.test(value))
@@ -79,7 +89,10 @@
       return el;
     }
     const svg = copy(root);
-    if (svg && !svg.querySelector("[data-note]")) svg.setAttribute("role", "img");
+    if (svg) {
+      if (!svg.querySelector("[data-note]")) svg.setAttribute("role", "img");
+      svg.classList.toggle("rich-svg-light", svgNeedsLightBackground(svg));
+    }
     return svg;
   }
 
@@ -111,8 +124,7 @@
     return content.innerHTML;
   }
 
-  function palette() {
-    const computed = getComputedStyle(document.documentElement);
+  function palette(computed = getComputedStyle(document.documentElement)) {
     return Object.fromEntries(paletteNames.map((name) => [`--${name}`, computed.getPropertyValue(`--${name}`).trim()]));
   }
   const bareCSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
@@ -299,7 +311,6 @@
       return;
     }
     if (!svg.hasAttribute("aria-label")) svg.setAttribute("aria-label", title);
-    svg.classList.toggle("rich-svg-light", svgNeedsLightBackground(svg));
     canvas.append(svg);
     canvas.closest(".rich-card").querySelector("[data-rich-expand]").disabled = false;
     if (!svg.querySelector("[data-note]")) return;
@@ -391,7 +402,7 @@
     }
     thread.append(batch);
   }
-  window.duomuRichText = { replaceThread };
+  window.duomuRichText = { replaceThread, safeSVG, palette };
 
   const mounted = new WeakSet();
   const pending = new IntersectionObserver((entries, observer) => {
@@ -475,7 +486,7 @@
         window.duomuRichViewer.updateSourceButton(button, showSource);
       } else {
         const title = figure.querySelector("figcaption > span").textContent;
-        window.duomuRichViewer.open({ title, source: source.textContent, canvas, palette: palette() });
+        window.duomuRichViewer.open({ title, source: source.textContent, canvas });
       }
       return;
     }

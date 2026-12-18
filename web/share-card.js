@@ -1193,34 +1193,6 @@
     return isSafeSvgMarkup(out) ? out : "";
   }
 
-  function svgElementToDataUrl(svgEl, sanitize = false) {
-    if (!svgEl || typeof XMLSerializer !== "function") return "";
-    try {
-      const clone = svgEl.cloneNode(true);
-      const rect = svgEl.getBoundingClientRect?.();
-      const vb = clone.getAttribute("viewBox");
-      let w = Math.round(rect?.width || 0);
-      let h = Math.round(rect?.height || 0);
-      if ((!w || !h) && vb) {
-        const parts = vb.trim().split(/[\s,]+/).map(Number);
-        if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
-          w = Math.round(parts[2]);
-          h = Math.round(parts[3]);
-        }
-      }
-      if (!w || !h) { w = 520; h = 240; }
-      clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
-      clone.setAttribute("width", String(w));
-      clone.setAttribute("height", String(h));
-      let xml = new XMLSerializer().serializeToString(clone);
-      if (sanitize) xml = sanitizeSvgMarkup(xml);
-      if (!xml || !isSafeSvgMarkup(xml)) return "";
-      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
-    } catch {
-      return "";
-    }
-  }
-
   function svgSourceToDataUrl(source, sanitize = false) {
     const raw = String(source || "").trim();
     if (!isSafeSvgMarkup(raw)) return "";
@@ -2671,7 +2643,7 @@
         || (typeof document !== "undefined" ? document.querySelector(`.msg[data-id="${CSS.escape ? CSS.escape(msg.id) : msg.id}"]`) : null);
       const topLevelOnly = (el) => !el.closest(".rich-details, .rich-callout");
       const mermaidFrames = msgEl ? $$('figure.rich-card[data-rich-card="mermaid"] .rich-canvas > iframe.rich-diagram', msgEl).filter(topLevelOnly) : [];
-      const inlineSvgs = msgEl ? $$('figure.rich-card[data-rich-card="svg"] .rich-canvas > svg', msgEl).filter(topLevelOnly) : [];
+      const svgCards = msgEl ? $$('figure.rich-card[data-rich-card="svg"]', msgEl).filter(topLevelOnly) : [];
 
       for (const blk of msg.blocks) {
         if (blk.type === "media") {
@@ -2699,7 +2671,12 @@
           }
           let src = "";
           if (blk.mediaKind === "svg") {
-            src = svgElementToDataUrl(inlineSvgs[blk.mediaIndex], san) || svgSourceToDataUrl(blk.source, san);
+            const inline = svgCards[blk.mediaIndex]?.querySelector(".rich-canvas > svg");
+            const svg = inline || globalThis.duomuRichText.safeSVG(blk.source);
+            if (svg) {
+              const context = inline || msgEl || document.body;
+              src = svgSourceToDataUrl(globalThis.duomuRichViewer.staticSVG(svg, context), san);
+            }
           }
           if (src) {
             tasks.push(loadSafeImage(src).then((cap) => {
@@ -3245,6 +3222,7 @@
       });
       window.addEventListener("collie:theme", () => {
         if (!modal.open) return;
+        state.mediaCaptureSeq++;
         state.mediaCache.clear();
         raf(() => {
           if (modal.open) renderPreview();

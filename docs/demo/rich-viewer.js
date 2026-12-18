@@ -32,26 +32,52 @@
     });
   }
 
-  function staticSVG(svg, palette, lightCanvas) {
+  function staticSVG(svg, context = svg) {
     const copy = svg.cloneNode(true);
-    for (const [name, value] of Object.entries(palette)) copy.style.setProperty(name, value);
-    copy.style.color = getComputedStyle(svg).color;
-    if (lightCanvas) copy.style.backgroundColor = getComputedStyle(svg).backgroundColor;
-    let { width, height } = svg.viewBox.baseVal;
-    if (width <= 0 || height <= 0) {
-      const canvas = svg.parentElement;
-      const wasHidden = canvas.hidden;
-      canvas.hidden = false;
-      ({ width, height } = svg.getBoundingClientRect());
-      canvas.hidden = wasHidden;
-      if (width > 0 && height > 0) copy.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const computed = getComputedStyle(context);
+    // SVG images have a separate document and cannot inherit from the chat.
+    for (const [name, value] of Object.entries(window.duomuRichText.palette(computed))) {
+      copy.style.setProperty(name, value);
+    }
+    for (const property of ["color", "font-family", "font-size", "font-weight", "font-style", "letter-spacing"]) {
+      copy.style.setProperty(property, computed.getPropertyValue(property));
+    }
+    if (svg.classList.contains("rich-svg-light") && document.documentElement.dataset.theme === "dark") {
+      copy.style.backgroundColor = computed.getPropertyValue("--logo-bg").trim();
+    }
+
+    const box = svg.viewBox.baseVal;
+    const absoluteLength = (name) => {
+      const length = svg[name].baseVal;
+      return svg.hasAttribute(name) && [SVGLength.SVG_LENGTHTYPE_NUMBER, SVGLength.SVG_LENGTHTYPE_PX].includes(length.unitType)
+        ? length.value : 0;
+    };
+    let width = absoluteLength("width");
+    let height = absoluteLength("height");
+    if (box.width > 0 && box.height > 0) {
+      width ||= height ? height * box.width / box.height : box.width;
+      height ||= width * box.height / box.width;
+    } else {
+      if (!width || !height) {
+        const canvas = svg.parentElement;
+        const hidden = canvas?.hidden;
+        if (hidden) canvas.hidden = false;
+        try {
+          const rect = svg.getBoundingClientRect();
+          width ||= rect.width || 300;
+          height ||= rect.height || 150;
+        } finally {
+          if (hidden) canvas.hidden = true;
+        }
+      }
+      copy.setAttribute("viewBox", `0 0 ${width} ${height}`);
     }
     copy.setAttribute("width", width);
     copy.setAttribute("height", height);
     return new XMLSerializer().serializeToString(copy);
   }
 
-  function open({ title, source, canvas, palette }) {
+  function open({ title, source, canvas }) {
     const dialog = document.createElement("dialog");
     dialog.id = "rich-viewer-modal";
     dialog.className = "rich-dialog rich-viewer";
@@ -133,10 +159,9 @@
     dialog.showModal();
 
     async function load() {
-      const lightCanvas = inlineSVG?.classList.contains("rich-svg-light") && document.documentElement.dataset.theme === "dark";
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
       try {
-        const markup = inlineSVG ? staticSVG(inlineSVG, palette, lightCanvas) : await frameSVG(canvas.querySelector("iframe"), signal);
+        const markup = inlineSVG ? staticSVG(inlineSVG) : await frameSVG(canvas.querySelector("iframe"), signal);
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml" }));
         img.src = url;
@@ -160,5 +185,5 @@
     void load();
   }
 
-  window.duomuRichViewer = { open, updateSourceButton, frameSVG };
+  window.duomuRichViewer = { open, updateSourceButton, frameSVG, staticSVG };
 })();

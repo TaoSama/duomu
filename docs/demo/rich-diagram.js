@@ -31,11 +31,11 @@
     svg.style.minWidth = `${Math.ceil(viewBox().width * textScale(svg))}px`;
   }
 
-  const exportStyles = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
+  const exportStyles = ["color", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
     "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
     "opacity", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "text-anchor",
     "dominant-baseline", "alignment-baseline", "stop-color", "stop-opacity", "paint-order", "filter",
-    "flood-color", "flood-opacity"];
+    "flood-color", "flood-opacity", "marker-start", "marker-mid", "marker-end", "clip-path"];
   const localReference = /^(?:#[\w:.-]+|url\(["']?#[\w:.-]+["']?\))$/i;
   const excluded = "script, style, foreignObject, image, animate, animateMotion, animateTransform, set";
   function exportDiagram() {
