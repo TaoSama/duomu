@@ -32,7 +32,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     const muted = alerts.every((alert) => alert.muted_until && Date.parse(alert.muted_until) > Date.now());
-    const hasSmallModel = alerts.some((alert) => alert.kind === "small_model_fail");
+    const hasSmallModel = visible.some((alert) => alert.kind === "small_model_fail");
     const switchModelAction = hasSmallModel
       ? `<a class="btn small ghost" href="#/auto/hooks/ext/small-model">${resourceAlertT("alert.switchModel", "去换模型")}</a>`
       : "";

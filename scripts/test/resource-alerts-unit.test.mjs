@@ -157,6 +157,25 @@ test("a failed dismiss leaves the row visible and enables retry", async () => {
   assert.equal(button.getAttribute("aria-busy"), null);
 });
 
+test("dismissing the small model alert hides its switch-model link while another alert remains", async () => {
+  const model = alert({
+    id: "model-alert", dismiss_id: "model-incident", kind: "small_model_fail", summary: "小模型调用失败",
+  });
+  const other = alert({ dismiss_id: "resource-incident" });
+  const h = loadAlerts({ alerts: [model, other] });
+  const switchModelLink = /href="#\/auto\/hooks\/ext\/small-model">去换模型<\/a>/;
+  h.exported.renderResourceAlerts();
+  assert.match(h.bar.innerHTML, switchModelLink);
+
+  await h.clickDismiss("model-incident");
+  h.shared.sup.resource_alerts = [{ ...model, dismissed: true }, other];
+  h.exported.renderResourceAlerts();
+  assert.equal(h.bar.hidden, false);
+  assert.match(h.bar.innerHTML, /data-resource-dismiss="resource-incident"/);
+  assert.doesNotMatch(h.bar.innerHTML, /data-resource-dismiss="model-incident"/);
+  assert.doesNotMatch(h.bar.innerHTML, switchModelLink);
+});
+
 const cacheAlert = (over = {}) => {
   const view = alert({
     kind: "cache_low",
