@@ -23,7 +23,8 @@ duomuApp.register(function* (shared) {
 
   let reading = null, readerEntries = [], readerBase = [], readerLoaded = "", readerSig = "";
   let readerBefore = "", readerFloor = 0, loadingOlder = false, readerLoadGen = 0;
-  let readerIdx = -1, readerShut = -1, readerTimer = 0, readerBackFocus = null;
+  let readerIdx = -1, readerTimer = 0, readerBackFocus = null, pendingReaderClose = null;
+  const readerShut = new Map();
 
   // ───────── Plan A composer destination preview (#super-topic-draft + #re-draft-topic)
   function chatQuotesTopic(quotes, r) {
@@ -139,8 +140,9 @@ duomuApp.register(function* (shared) {
     r.closePending();
     r.closeBar(false);
     if (!fromHistory) {
+      pendingReaderClose?.finish();
       lender.stepReader(req, yieldFile, panelStep);
-      readerShut = -1;
+      readerShut.delete(history.state?.readerStart ?? shared.navCur);
     }
     readerIdx = history.state?.readerStart ?? shared.navCur;
     if (!shared.runOpen && !sameReader(req, reading)) {
@@ -175,20 +177,58 @@ duomuApp.register(function* (shared) {
   }
   function dismissReader() {
     if (!reading) return;
-    const st = history.state || {};
-    // Dismiss the pane even if the browser does not deliver a Back traversal.
+    pendingReaderClose?.finish();
+    const st = history.state || {}, index = readerIdx, req = reading;
     closeReader();
-    if (st.reader && shared.navCur === readerIdx && !st.leaderChat && window.navigation?.canGoBack !== false) {
+    const forgetReader = () => {
+      readerShut.set(index, req);
+      const current = history.state;
+      if ((current?.readerStart ?? shared.navCur) === index && sameReader(current?.reader, req)) {
+        history.replaceState({ ...current, reader: undefined, readerStart: undefined }, "");
+      }
+    };
+    if (!st.reader || shared.navCur !== index || st.leaderChat) { forgetReader(); return; }
+
+    // Joint history can include steps taken inside a file iframe. Prefer the
+    // preceding top-level entry and only preserve Forward after a real Back.
+    const nav = window.navigation;
+    const previous = nav?.canGoBack && nav.entries()[nav.currentEntry.index - 1];
+    if (nav ? !previous?.sameDocument : history.length <= 1) { forgetReader(); return; }
+
+    let timer = 0;
+    const onBack = (event) => {
+      if (event.state?.duomuIdx === index - 1) finish(true);
+    };
+    const finish = (traversed = false) => {
+      if (pendingReaderClose !== pending) return;
+      pendingReaderClose = null;
+      clearTimeout(timer);
+      if (!previous) window.removeEventListener("popstate", onBack);
+      if (!traversed) forgetReader();
+    };
+    const pending = { index, req, finish };
+    pendingReaderClose = pending;
+    if (previous) {
+      nav.traverseTo(previous.key).finished.then(
+        () => finish(nav.currentEntry?.key === previous.key),
+        (err) => {
+          finish();
+          if (err.name !== "AbortError") console.warn("关闭话题面板：", err);
+        },
+      );
+    } else {
+      // A child-frame Back can leave the app entry in place.
+      window.addEventListener("popstate", onBack);
+      timer = setTimeout(finish, PANE_CLOSE_MS);
       history.back();
-      return;
     }
-    readerShut = readerIdx;
-    if (st.reader) history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
   }
   function syncReader(st) {
     const req = st?.reader;
     if (!req || (req.kind !== "topic" && req.kind !== "file")) return false;
-    if ((st.readerStart ?? shared.navCur) === readerShut) {
+    const index = st.readerStart ?? shared.navCur;
+    if (pendingReaderClose?.index === index && sameReader(req, pendingReaderClose.req)) return true;
+    if (sameReader(req, readerShut.get(index))) {
       history.replaceState({ ...st, reader: undefined, readerStart: undefined, closedPane: true }, "");
       closeReader();
       return false;
