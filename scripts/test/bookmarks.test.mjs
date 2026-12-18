@@ -198,16 +198,69 @@ test("Cmd+K search renders consistent .pill.plain icons for bookmarks, tasks, an
   assert.match(src, /bookmarkSearchItemHTML/);
 });
 
-test("app-bookmarks.css has zero desktop 44px violations, zero color literals, and closes R2 P2-1/P2-2", () => {
+test("bookmarks keep the mobile short label and scope 44px to touch breakpoints", () => {
   const css = readWeb("app-bookmarks.css");
   const violations = findDesktopTouchSizes(css, "web/app-bookmarks.css");
   assert.deepEqual(violations, []);
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/, "no color literals in app-bookmarks.css");
-  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar:where\(:not\(\.topic-quote-bar\)\) button\[data-bm-selection\] \{[^}]*width: 32px;[^}]*min-width: 32px;[^}]*justify-content: center;[^}]*position: relative;[^}]*\}/);
-  assert.match(css, /:root\[lang\|="en"\] \.chat-quote-bar:where\(:not\(\.topic-quote-bar\)\) button\[data-bm-selection\]::after \{ content: ""; position: absolute; inset: 0 -2px; z-index: -1; \}/);
   assert.doesNotMatch(css, /\.qbar\.chat-quote-bar\b/, "must not override native quote bar container or sibling buttons");
   // Ensure mobile topic pill height: 28px is not overwritten by a duplicate 24px rule inside mobile media query.
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));
+  assert.match(mobileBlock, /button\[data-bm-selection\] \.bm-sel-long \{ display: none; \}/);
+  assert.match(mobileBlock, /button\[data-bm-selection\] \.bm-sel-short \{ display: inline; \}/);
   assert.match(mobileBlock, /button\.ptx-pill\.bm-topic-btn \{ max-width: 148px; height: 28px; position: relative; \}/);
   assert.doesNotMatch(mobileBlock, /height:\s*24px/);
+});
+
+test("bookmark reload toggles both copies of a message action", async () => {
+  const makeButton = () => {
+    const attrs = new Map();
+    return {
+      attrs,
+      title: "存为书签",
+      dataset: { bmEntry: "e1", bmSaved: "false" },
+      classList: { toggle: (name, on) => attrs.set(name, on) },
+      setAttribute: (name, value) => attrs.set(name, value),
+    };
+  };
+  const main = makeButton(), topic = makeButton();
+  let items = [{ id: "b1", source_entry_id: "e1" }];
+  let bindings;
+  const shared = {
+    $: () => null,
+    ico: (name) => name,
+    api: async () => ({ items }),
+  };
+  vm.runInNewContext(readWeb("app-bookmarks.js"), {
+    duomuBookmarks: B,
+    document: {
+      addEventListener() {},
+      querySelectorAll(selector) {
+        assert.match(selector, /\.bm-btn\[data-bm-entry\]/);
+        return [["#super-thread", main], ["#run-thread", topic]]
+          .filter(([thread]) => selector.includes(thread))
+          .map(([, button]) => button);
+      },
+    },
+    duomuApp: { register(init) {
+      const module = init(shared);
+      bindings = module.next().value;
+      module.next();
+    } },
+  });
+  await bindings.loadBookmarks();
+  for (const button of [main, topic]) {
+    assert.equal(button.attrs.get("aria-pressed"), "true");
+    assert.equal(button.attrs.get("on"), true);
+    assert.equal(button.title, "已存书签");
+    assert.equal(button.innerHTML, "bookmark-check");
+  }
+  items = [];
+  await bindings.loadBookmarks();
+  for (const button of [main, topic]) {
+    assert.equal(button.attrs.get("aria-pressed"), "false");
+    assert.equal(button.attrs.get("on"), false);
+    assert.equal(button.title, "存为书签");
+    assert.equal(button.innerHTML, "bookmark");
+  }
 });

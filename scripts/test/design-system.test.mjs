@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import {
   findDesktopTouchSizes,
   isTouchMediaQuery,
   withoutBaseline,
 } from "../check-design-system.mjs";
 
+const readWebCSS = (name) => readFileSync(new URL(`../../web/${name}`, import.meta.url), "utf8");
 const narrow = "(max-width: 760px), (max-height: 500px) and (pointer: coarse)";
 
 test("rejects every supported desktop control size property", () => {
@@ -147,4 +149,17 @@ test("malformed CSS cannot hide desktop rules", () => {
     () => findDesktopTouchSizes(")\n.control { min-height: 44px; }"),
     /unmatched closing parenthesis/,
   );
+});
+
+test("chat selection buttons share a 32px desktop token and a touch-only 44px height", () => {
+  const app = readWebCSS("app.css");
+  const skins = readWebCSS("skins.css");
+  const quotes = readWebCSS("app-chat-quotes.css");
+  assert.match(app, /--qbar-btn-h:\s*32px;/);
+  assert.equal([...app.matchAll(/--qbar-btn-h\s*:/g)].length, 1);
+  assert.doesNotMatch(skins, /--qbar-btn-h\s*:/, "Codex, Linear and Kami inherit the base value");
+  assert.match(quotes, /\.qbar\.chat-quote-bar button\s*\{\s*height: var\(--qbar-btn-h\)/);
+  const mobile = quotes.split(`@media ${narrow}`)[1];
+  assert.match(mobile, /\.qbar\.chat-quote-bar button\s*\{\s*height: 44px;/);
+  assert.deepEqual(findDesktopTouchSizes(quotes), []);
 });

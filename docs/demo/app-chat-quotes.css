@@ -26,12 +26,9 @@
 #v-duomu #super-thread .msg.show-time .msg-acts button,
 #v-duomu #super-thread .msg.show-time ~ .msg-acts button { pointer-events: auto; }
 
-.chat-quote-bar { z-index: 40; touch-action: manipulation; user-select: none; }
-.qbar.topic-quote-bar { flex-wrap: wrap; }
-.qbar.topic-quote-bar button { height: calc(var(--btn-h) - 2px); }
-.qbar.topic-quote-compact button { min-inline-size: calc(var(--btn-h) - 2px); justify-content: center; }
-.qbar.topic-quote-compact button > span,
-.qbar.topic-quote-bar .topic-quote-destination { display: none; }
+.qbar.chat-quote-bar { flex-wrap: wrap; touch-action: manipulation; user-select: none; }
+.qbar.chat-quote-bar button { height: var(--qbar-btn-h); padding-inline: 7px; }
+.qbar.chat-quote-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .qd-rows { display: grid; gap: 6px; }
 .chat-quote-toggle { display: none; }
 .qd .chat-quote-source, .thread .msg.user .qs .chat-quote-sent .re-who {
@@ -55,18 +52,15 @@
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .qbar.chat-quote-bar {
+    z-index: 49; /* Clear the full-screen conversation drawer, below the file viewer. */
     right: auto;
     bottom: auto;
-    padding: 4px 8px;
+    padding: 4px;
     justify-content: center;
     max-width: calc(100vw - 16px);
-    flex-wrap: wrap;
-    row-gap: 2px;
+    border-radius: calc(12px * var(--round));
   }
-  .qbar.chat-quote-bar button { padding-inline: 8px; }
-  .qbar.topic-quote-bar button { height: 44px; min-inline-size: 44px; }
-  .qbar.topic-quote-bar button > span { display: none; }
-  .qbar.topic-quote-bar button > .topic-quote-destination { display: inline; }
+  .qbar.chat-quote-bar button { height: 44px; }
   .chat-quote-dock .cbox { visibility: hidden; }
   .chat-quote-above::before { content: ""; display: block; height: 56px; }
   .thread.chat-quote-clearance::after { content: ""; display: block; height: 96px; }

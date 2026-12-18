@@ -151,6 +151,7 @@
   --stroke: 1; /* icon stroke multiplier */
   /* Component sizes. */
   --btn-h: 34px;
+  --qbar-btn-h: 32px;
   --btn-px: 14px;
   --btn-small-px: 12px;
   --btn-fs: var(--fs-meta);

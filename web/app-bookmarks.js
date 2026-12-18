@@ -142,9 +142,7 @@ duomuApp.register(function* (shared) {
   }
 
   function syncMsgBookmarkButtons() {
-    const thread = (0, shared.$)("#super-thread");
-    if (!thread) return;
-    for (const btn of thread.querySelectorAll(".bm-btn[data-bm-entry]")) {
+    for (const btn of document.querySelectorAll(":is(#super-thread, #run-thread) .bm-btn[data-bm-entry]")) {
       const entryId = btn.dataset.bmEntry;
       if (!entryId) continue;
       const saved = bookmarksForEntry(entryId).length > 0;

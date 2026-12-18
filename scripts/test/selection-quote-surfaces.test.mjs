@@ -127,7 +127,7 @@ function surfacesHarness() {
   const context = {
     duomuApp: { register(init) { const module = init(shared); bindings = module.next().value; module.next(); } },
     DuomuI18n: {
-      t: (key) => key,
+      t: () => undefined,
       onChange: (fn) => { i18nListeners.push(fn); },
     },
     document: {
@@ -375,9 +375,6 @@ test("a topic selection wins over the visible main chat and flushes after the se
   h.selectIn("topic", h.topicMsg.body, "Topic fragment");
   assert.equal(h.bindings.selectionWithin(h.topicThread), true);
   assert.equal(h.bar.hidden, false);
-  assert.match(h.bar.innerHTML, /class="q-main"[^>]*><svg data-icon="quote"><\/svg>.*class="topic-quote-destination">chat.quoteTopicShort/);
-  assert.match(h.bar.innerHTML, /data-quote-to-collie[^>]*><svg data-icon="forward"><\/svg>.*class="topic-quote-destination">chat.quoteMainShort/);
-  assert.match(h.bar.innerHTML, /data-bm-selection/);
   let redraws = 0;
   h.topicThread._deferredThreadDraw = true;
   h.topicThread._redraw = () => redraws++;
@@ -385,4 +382,21 @@ test("a topic selection wins over the visible main chat and flushes after the se
   assert.deepEqual(h.calls.threadApply, ["Topic fragment"]);
   assert.equal(redraws, 1);
   assert.equal(h.bar.hidden, true);
+});
+
+test("topic toolbar renders the shared icons and full labels in action order", () => {
+  const h = surfacesHarness();
+  h.selectIn("topic", h.topicMsg.body, "Topic fragment");
+  const buttons = [...h.bar.innerHTML.matchAll(/<button type="button" ([^>]+)><svg data-icon="([^"]+)"><\/svg>(.*?)<\/button>/g)];
+  assert.deepEqual(buttons.map(([, attrs, icon, labels]) => [
+    attrs.split(/ (?:title|aria-label)=/)[0],
+    icon,
+    [...labels.matchAll(/<span[^>]*>([^<]+)<\/span>/g)].map(([, label]) => label),
+  ]), [
+    ["data-copy-fragment", "copy", ["复制"]],
+    ['class="q-main"', "quote", ["引用到输入框"]],
+    ["data-quote-to-collie", "quote", ["引用到 Duomu 主会话"]],
+    ["data-bm-selection", "bookmark-plus", ["存为书签", "书签"]],
+    ["data-aside", "message-circle", ["侧边聊天"]],
+  ]);
 });

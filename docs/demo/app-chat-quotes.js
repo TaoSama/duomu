@@ -19,16 +19,12 @@ duomuApp.register(function* (shared) {
   const syncQuoteBarText = (kind = lastSurface?.kind) => {
     bar.setAttribute("aria-label", globalThis.DuomuI18n?.t("chat.quoteBarAria") ?? "选中的原文");
     const qEsc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-    const topic = kind === "topic";
-    const action = (attrs, icon, key, fallback, destination) => {
+    const action = (attrs, icon, key, fallback) => {
       const label = qEsc(globalThis.DuomuI18n?.t(key) ?? fallback);
-      const accessible = topic ? ` aria-label="${label}" title="${label}"` : "";
-      const short = topic && destination
-        ? `<span class="topic-quote-destination">${qEsc(globalThis.DuomuI18n?.t(destination[0]) ?? destination[1])}</span>` : "";
-      return `<button type="button" ${attrs}${accessible}>${shared.ico(icon)}<span>${label}</span>${short}</button>`;
+      return `<button type="button" ${attrs}>${shared.ico(icon)}<span>${label}</span></button>`;
     };
     const toMain = kind && kind !== "super"
-      ? action("data-quote-to-collie", topic ? "forward" : "quote", "chat.quoteToMain", "引用到 Duomu 主会话", ["chat.quoteMainShort", "主会话"]) : "";
+      ? action("data-quote-to-collie", "quote", "chat.quoteToMain", "引用到 Duomu 主会话") : "";
     // Main chat and topic rows both carry a durable entry ID.
     const bmSave = globalThis.DuomuI18n?.t("bm.save") ?? "存为书签";
     const bmShort = globalThis.DuomuI18n?.t("bm.saveShort") ?? "书签";
@@ -37,9 +33,8 @@ duomuApp.register(function* (shared) {
       ? `<button type="button" data-bm-selection title="${qEsc(bmTitle)}" aria-label="${qEsc(bmSave)}">${shared.ico("bookmark-plus")}<span class="bm-sel-long">${qEsc(bmSave)}</span><span class="bm-sel-short">${qEsc(bmShort)}</span></button>`
       : "";
     const copy = action("data-copy-fragment", "copy", "common.copy", "复制");
-    const quote = action('class="q-main"', "quote", "chat.quoteToInput", "引用到输入框", ["chat.quoteTopicShort", "本话题"]);
+    const quote = action('class="q-main"', "quote", "chat.quoteToInput", "引用到输入框");
     const aside = action("data-aside", "message-circle", "aside.open", "侧边聊天");
-    bar.classList.toggle("topic-quote-bar", topic);
     bar.innerHTML = copy + quote + toMain + bookmark + aside;
   };
   syncQuoteBarText();
@@ -232,8 +227,6 @@ duomuApp.register(function* (shared) {
     const scroller = surface.scroller;
     const r = pending.range.getBoundingClientRect();
     const clip = scroller.getBoundingClientRect();
-    const topicLabelWidth = 640;
-    bar.classList.toggle("topic-quote-compact", surface.kind === "topic" && clip.width < topicLabelWidth);
     const viewport = window.visualViewport;
     const gap = 8;
     const visibleTop = Math.max(clip.top, viewport?.offsetTop || 0);
@@ -273,7 +266,7 @@ duomuApp.register(function* (shared) {
     }
     showMode("desktop");
     bar.style.width = "";
-    bar.style.maxWidth = surface.kind === "topic" ? Math.max(0, clip.width - 2 * gap) + "px" : "";
+    bar.style.maxWidth = Math.max(0, clip.width - 2 * gap) + "px";
     const center = (r.left + r.right) / 2;
     const minLeft = clip.left + gap;
     const maxLeft = clip.right - bar.offsetWidth - gap;
@@ -345,7 +338,7 @@ duomuApp.register(function* (shared) {
       getSelection().removeAllRanges();
       clear();
       if (quote.topic) {
-        if (matchMedia("(max-width: 1000px)").matches) shared.dismissRun?.();
+        if (shared.narrow() || matchMedia("(max-width: 1000px)").matches) shared.dismissRun?.();
         shared.setReply?.({ id: quote.entry, who: quote.who, text: quote.text, topic: quote.topic });
       } else shared.quoteSelectionToDuomu?.(quote.text);
       return;

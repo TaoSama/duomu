@@ -223,8 +223,6 @@
     "chat.loadNewer": ["加载更新消息", "Load newer messages"],
     "chat.quoteBarAria": ["选中的原文", "Selected text"],
     "chat.quoteToInput": ["引用到输入框", "Quote to input"],
-    "chat.quoteTopicShort": ["本话题", "This topic"],
-    "chat.quoteMainShort": ["主会话", "Main chat"],
     "chat.quoteToMain": ["引用到 Duomu 主会话", "Quote to Duomu main chat"],
     "chat.copiedSelection": ["已复制选中的文字", "Copied selected text"],
     "chat.copyFailed": ["复制失败", "Copy failed"],
