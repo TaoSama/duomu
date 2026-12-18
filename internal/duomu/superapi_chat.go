@@ -220,7 +220,15 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 	} else {
 		trackReceipt(e, t, routerName, sp.routerOnLocked())
 	}
-	if err := sp.commitTriggerReportReceiptLocked(t, th, e, nil, nil, settlement.changes, nil, skillChoice); err != nil {
+	var checks *topicCheckAcks
+	// Explicit card actions keep the existing single-card settlement path.
+	if !skipSkill && !answer && !immediate && e.Topic != "" {
+		checks, err = sp.prepareTopicCheckAcksLocked(e)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := sp.commitTriggerReportReceiptLocked(t, th, e, nil, nil, settlement.changes, nil, skillChoice, checks); err != nil {
 		return nil, nil, err
 	}
 	if skipSkill {

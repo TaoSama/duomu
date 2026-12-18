@@ -54,10 +54,11 @@ cross-check local notes or a second independent source.
 - Use `--check` without `--opt` only when the human's next step is just to
   read or acknowledge and no choice waits: a direct answer, a pure
   conclusion, or a review they can finish independently. It stays
-  pending until they tap 已看 or quote it in a reply, with daily reminders
-  after a day. A review that leads to a decision needs `--opt` choices
-  instead — including sending a draft, mockup or proposal for approval or a
-  version pick (e.g. “请看稿”, “回我选哪版”, “你点头后再做”) or publishing.
+  pending until they tap 已看, quote it in a reply, or send a chat message
+  in the same topic. Daily reminders start after a day. A review that
+  leads to a decision needs `--opt` choices instead — including sending a
+  draft, mockup or proposal for approval or a version pick (e.g. “请看稿”,
+  “回我选哪版”, “你点头后再做”) or publishing.
   A merge or deploy after review runs directly with neither `--opt` nor
   `--check` (see Authorization). Plain updates, dispatch receipts,
   progress notes, routine scheduled reports and closed items need neither.
@@ -246,10 +247,11 @@ cross-check local notes or a second independent source.
 - Use `--check` without `--opt` only when the human's next step is just to
   read or acknowledge and no choice waits: a direct answer, a pure
   conclusion, or a review they can finish independently. It stays
-  pending until they tap 已看 or quote it in a reply, with daily reminders
-  after a day. A review that leads to a decision needs `--opt` choices
-  instead — including sending a draft, mockup or proposal for approval or a
-  version pick (e.g. “请看稿”, “回我选哪版”, “你点头后再做”) or publishing.
+  pending until they tap 已看, quote it in a reply, or send a chat message
+  in the same topic. Daily reminders start after a day. A review that
+  leads to a decision needs `--opt` choices instead — including sending a
+  draft, mockup or proposal for approval or a version pick (e.g. “请看稿”,
+  “回我选哪版”, “你点头后再做”) or publishing.
   A merge or deploy after review runs directly with neither `--opt` nor
   `--check` (see Authorization). Plain updates, dispatch receipts,
   progress notes, routine scheduled reports and closed items need neither.

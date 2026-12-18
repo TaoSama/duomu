@@ -127,3 +127,10 @@ func TestReplyLengthWarningIsForPlainUpdates(t *testing.T) {
 		t.Fatalf("reply with a report attached: warning = %q", warn)
 	}
 }
+
+func TestRouterDocTopicCheckAcknowledgement(t *testing.T) {
+	const rule = "quote it in a reply, or send a chat message\n  in the same topic"
+	if count := strings.Count(routerDoc, rule); count != 2 {
+		t.Fatalf("topic acknowledgement rule occurs %d times, want quick and full rules", count)
+	}
+}

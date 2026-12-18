@@ -100,16 +100,19 @@ func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entr
 }
 
 func (sp *Super) commitTriggerProgressAutoPickLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, replacements ...*Entry) error {
-	return sp.commitTriggerReportReceiptLocked(t, th, entry, worker, progress, changes, nil, nil, replacements...)
+	return sp.commitTriggerReportReceiptLocked(t, th, entry, worker, progress, changes, nil, nil, nil, replacements...)
 }
 
 func (sp *Super) commitWorkerReportLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, receipt *reportReceipt) error {
-	return sp.commitTriggerReportReceiptLocked(t, th, entry, worker, nil, nil, receipt, nil)
+	return sp.commitTriggerReportReceiptLocked(t, th, entry, worker, nil, nil, receipt, nil, nil)
 }
 
-func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, receipt *reportReceipt, skillChoice *dreamSkillChoice, replacements ...*Entry) error {
+func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, receipt *reportReceipt, skillChoice *dreamSkillChoice, checks *topicCheckAcks, replacements ...*Entry) error {
 	sp.tagEntryLocked(entry) // saved with its topic
 	doneTopic, doneAt, closesTopic, reopenTopic := sp.topicDoneTransitionLocked(entry, worker)
+	if checks != nil && checks.closesTopic {
+		doneTopic, doneAt, closesTopic = entry.Topic, entry.At, true
+	}
 	topicDoneJSON, hasTopicDoneKV, err := sp.prepareTopicDoneKVLocked(doneTopic, doneAt, closesTopic, reopenTopic)
 	if err != nil {
 		return err
@@ -174,12 +177,16 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 	if err := changes.writeTx(tx); err != nil {
 		return err
 	}
+	if err := checks.writeTx(tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if hasTopicDoneKV {
 		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, closesTopic, reopenTopic)
 	}
+	sp.applyTopicCheckAcksLocked(checks)
 	sp.applyAutoPickChangesLocked(changes)
 	if progress != nil {
 		progress.publish(sp)
