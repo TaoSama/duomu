@@ -456,7 +456,7 @@ func (sp *Super) cacheAlertViews(now time.Time) []resourceAlertView {
 		item := resourceAlertView{
 			ID: "cache:" + key.Machine + ":" + key.Session, MachineID: machineID,
 			Machine: label, Kind: "cache_low", Severity: "warn",
-			Summary: summary, Reason: label + " · " + summary + "；" + cacheGuardAdvice, Since: since,
+			Summary: summary, Reason: label + "；" + cacheGuardAdvice, Since: since,
 		}
 		if now.Before(st.mutedUntil) {
 			item.MutedUntil = st.mutedUntil

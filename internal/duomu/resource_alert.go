@@ -20,6 +20,8 @@ type resourceAlertView struct {
 	Reason     string    `json:"reason,omitempty"`
 	Since      time.Time `json:"since"`
 	MutedUntil time.Time `json:"muted_until,omitzero"`
+	DismissID  string    `json:"dismiss_id"`
+	Dismissed  bool      `json:"dismissed,omitempty"`
 }
 
 func (st *machineResourceState) criticalVisibleAt(now time.Time, staleTTL time.Duration) bool {
@@ -60,14 +62,7 @@ func (sp *Super) resourceAlertViews(now time.Time) []resourceAlertView {
 	items = append(items, sp.cacheAlertViews(now)...)
 	items = append(items, sp.smallModelAlertViews(now)...)
 	sortResourceAlerts(items)
-	machines := map[string]struct{}{}
-	for _, item := range items {
-		machines[orStr(item.MachineID, item.Machine)] = struct{}{}
-	}
-	if len(items) > 0 && len(machines) == 1 && items[0].Kind == "cache_low" {
-		// The bar uses the first summary as its title on a single machine.
-		items[0].Reason = items[0].Machine + "；" + cacheGuardAdvice
-	}
+	sp.applyResourceAlertDismissals(items)
 	return items
 }
 

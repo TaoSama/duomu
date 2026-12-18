@@ -123,7 +123,10 @@
 /* live resource incidents stay outside the conversation and disappear on recovery */
 .resource-alert-bar { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 16px; border-bottom: var(--bw) solid color-mix(in srgb, var(--danger) 30%, var(--line)); background: color-mix(in srgb, var(--danger) 6%, var(--bg)); color: var(--danger); flex: none; }
 .resource-alert-bar[hidden] { display: none; }
-.resource-alert-bar > svg { width: 15px; height: 15px; flex: none; }
+.resource-alert-list { flex: 1; min-width: 0; max-height: min(24vh, 160px); overflow-y: auto; }
+.resource-alert-row { display: flex; align-items: center; gap: 8px; padding: 0 3px; }
+.resource-alert-row + .resource-alert-row { border-top: var(--bw) solid var(--line); }
+.resource-alert-row > svg { width: 15px; height: 15px; flex: none; }
 .resource-alert-text { display: flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; font-size: var(--fs-meta); }
 .resource-alert-text strong, .resource-alert-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .resource-alert-text strong { flex: none; max-width: 60%; font-weight: var(--fw-medium); }
@@ -131,7 +134,10 @@
 .resource-alert-actions { display: flex; align-items: center; gap: 2px; flex: none; }
 .resource-alert-actions .btn { color: var(--danger); text-decoration: none; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .resource-alert-bar { padding-inline: 10px; gap: 6px; }
+  .resource-alert-bar { padding-inline: 10px; flex-direction: column; align-items: stretch; gap: 0; }
+  .resource-alert-row { gap: 6px; }
+  .resource-alert-row .icon-btn { width: 44px; height: 44px; }
+  .resource-alert-actions { justify-content: flex-end; }
   .resource-alert-text { display: block; }
   .resource-alert-text strong { display: block; max-width: 100%; }
   .resource-alert-text span { display: none; }
