@@ -237,6 +237,9 @@ def build(L, markdown, footer="", emojis=None, images=()):
 
 
 PLACEHOLDERS = {TAG_IMG: "[图片]", TAG_EMOTION: "[表情]", TAG_MEDIA: "[视频]"}
+_LEADING_MEDIA = re.compile(
+    r"(?:[\s:：]*(?:%s))+[\s:：]*" % "|".join(re.escape(PLACEHOLDERS[tag]) for tag in (TAG_IMG, TAG_MEDIA))
+)
 
 
 def at_users(L, rich, *, complete=False):
@@ -395,6 +398,12 @@ def to_text_with_mentions(L, rich, drop_at="", emojis=None):
     return text, mentions
 
 
+def trim_leading_media(text):
+    """Skip leading media placeholders in the trigger matcher only."""
+    match = _LEADING_MEDIA.match(text)
+    return text[match.end():] if match else text
+
+
 def mention_after_trigger(text, mentions, word, target="other"):
     """A real target mention immediately follows the trigger and separators."""
     if not word:
@@ -403,7 +412,7 @@ def mention_after_trigger(text, mentions, word, target="other"):
         start = mention.get("start", -1)
         if mention.get("target") != target or not 0 <= start <= len(text):
             continue
-        before = text[:start].lstrip()
+        before = trim_leading_media(text[:start]).lstrip()
         if before[:len(word)].lower() == word.lower() and all(
                 ch.isspace() or ch in ":：" for ch in before[len(word):]):
             return True

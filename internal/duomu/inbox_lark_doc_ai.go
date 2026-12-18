@@ -309,7 +309,7 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unse
 				continue
 			}
 			mentions := docReplyMentions(reply)
-			request, triggered := afterTrigger(reply.Text, word)
+			request, triggered := afterTrigger(trimLeadingLarkMedia(reply.Text), word)
 			otherTrigger := false
 			switch {
 			case !docAIOn:

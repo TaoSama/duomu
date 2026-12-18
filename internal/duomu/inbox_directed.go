@@ -68,7 +68,7 @@ func (in incomingMsg) requestWithSettings(ext string, set Settings) (request str
 		if other == "" {
 			return "", false, false
 		}
-		req, ok := afterTrigger(in.Text, other)
+		req, ok := afterTrigger(trimLeadingLarkMedia(in.Text), other)
 		return req, ok, ok
 	}
 	return directedMentionRequest(in.Text, in.Mentions, main, other)
@@ -85,6 +85,7 @@ func directedMentionRequest(text string, mentions []extproto.MessageMention, mai
 		if !ok {
 			continue
 		}
+		before = trimLeadingLarkMedia(before)
 		for _, entry := range []struct {
 			word  string
 			other bool
@@ -121,7 +122,7 @@ func mentionAfterTrigger(text string, mentions []extproto.MessageMention, word, 
 			continue
 		}
 		before, _, ok := textAroundMention(text, mention)
-		if ok && triggerBeforeMention(before, word) {
+		if ok && triggerBeforeMention(trimLeadingLarkMedia(before), word) {
 			return true
 		}
 	}
@@ -142,6 +143,25 @@ func triggerBeforeMention(before, word string) bool {
 		return false
 	}
 	return onlyDirectedSeparators(before[len(word):])
+}
+
+// trimLeadingLarkMedia skips the adapter's leading media placeholders only
+// for matching. Keep the original text and mention offsets for storage.
+func trimLeadingLarkMedia(text string) string {
+	const image, video = "[图片]", "[视频]"
+	s := strings.TrimLeftFunc(text, isTriggerSeparator)
+	for {
+		switch {
+		case strings.HasPrefix(s, image):
+			s = s[len(image):]
+		case strings.HasPrefix(s, video):
+			s = s[len(video):]
+		default:
+			return text
+		}
+		s = strings.TrimLeftFunc(s, isTriggerSeparator)
+		text = s
+	}
 }
 
 func onlyDirectedSeparators(s string) bool {

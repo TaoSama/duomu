@@ -36,7 +36,7 @@ RECENT_MOST = 2000
 
 def is_request(text, word):
     """text starts with the trigger word, as Duomu reads it: then a space, a colon or nothing."""
-    s = (text or "").lstrip()
+    s = richtext.trim_leading_media(text or "").lstrip()
     if not word or s[:len(word)].lower() != word.lower():
         return False
     rest = s[len(word):]

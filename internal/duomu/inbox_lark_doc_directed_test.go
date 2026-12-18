@@ -55,7 +55,10 @@ func TestLarkDocDirectedTriggerRules(t *testing.T) {
 		docFloor("typed", "2002", "@我 /ai 手打", at),
 		directedDocFloor("everyone", "2002", "", "@所有人", "all", " /ai 不应触发", at),
 		docFloor("plain", "2002", "普通评论", at),
-		docFloor("owner", "1001", "/ai 自己", at),
+		docFloor("owner", "1001", "[图片] /ai 自己", at),
+		directedDocFloor("media-directed", "2002", "[图片]\n[视频]：", "@我", "self", " /aiq 有图", at),
+		directedDocFloor("media-other-person", "2002", "[图片]", "@同事", "person", " /aiq", at),
+		docFloor("media-prose", "1001", "[图片] 随便说句 /ai", at),
 		directedDocFloor("owner-yield", "1001", "/ai ", "@同事", "person", " 问题", at),
 		directedDocFloor("owner-mid", "1001", "/ai 帮我回 ", "@同事", "person", "", at),
 	}
@@ -64,7 +67,7 @@ func TestLarkDocDirectedTriggerRules(t *testing.T) {
 	}
 	want := map[string]string{
 		"main-first": "问题", "main-reverse": "问题", "other-first": "别人词", "other-reverse": "别人词",
-		"owner": "自己", "owner-mid": "帮我回 @同事",
+		"owner": "自己", "owner-mid": "帮我回 @同事", "media-directed": "有图",
 	}
 	if len(sp.st.Triggers) != len(want) {
 		t.Fatalf("got %d document triggers, want %d: %+v", len(sp.st.Triggers), len(want), sp.st.Triggers)
