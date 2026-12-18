@@ -223,6 +223,15 @@ func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
 	}
 	owner, err := p.activate(ctx, p.record.Machine, kbOwnerActivation{Config: p.configuration(p.record.Epoch), AsyncRefresh: true})
 	if err != nil {
+		// A failed renewal does not revoke an unexpired lease on a connected node.
+		last := p.view.Load()
+		var statusErr *nodeStatusError
+		if p.record.Machine != "" && last.Machine == p.record.Machine && last.Epoch == p.record.Epoch &&
+			last.hasSourceLease() && !errors.As(err, &statusErr) {
+			if _, clientErr := p.client(p.record.Machine); clientErr == nil {
+				return owner, err
+			}
+		}
 		p.publishUnavailable(p.record.Machine, err, kbOwnerView{})
 		return owner, err
 	}
@@ -288,7 +297,8 @@ func (p *kbPlacement) activate(ctx context.Context, machine string, request kbOw
 		}
 		err = p.nodeControl(ctx, machine, "activate", cfg.Epoch, request, &owner)
 	}
-	if err == nil && owner.Status == kbStatusOn && cfg.Settings.Enabled {
+	if err == nil && cfg.Settings.Enabled &&
+		(owner.Status == kbStatusOn || (machine != "" && request.AsyncRefresh && owner.Status == kbStatusStarting)) {
 		owner.leaseUntil = deadline
 	}
 	return owner, err

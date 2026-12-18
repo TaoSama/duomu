@@ -317,27 +317,36 @@ func (s *Server) kbEntryDetail(w http.ResponseWriter, r *http.Request) {
 	for _, link := range links {
 		targets = append(targets, kbPortraitTarget{link.TargetID, link.Kind})
 	}
+	portraits, err := s.loadKBPortraits(r.Context(), targets)
 	resp := map[string]any{
 		"entry":      view,
 		"meta":       kbEntityMetaToView(meta),
 		"provenance": prov,
-		"portraits":  s.kbPortraits(r.Context(), targets),
+		"portraits":  portraits,
 		"links":      links,
 		"notes":      notes,
 	}
+	markPartial := func(part string, err error) {
+		if err != nil {
+			resp["partial"] = true
+			logKBPresentationError(part, err)
+		}
+	}
+	markPartial("portraits", err)
 	if item != nil {
 		resp["item"] = item
 		source, err := s.kbDocumentReader(r.Context(), &view.kbObject, item, prov, links)
-		if err != nil {
-			log.Printf("knowledge-base: document reader source: %v", err)
-		} else if source != nil {
+		markPartial("document reader source", err)
+		if source != nil {
 			resp["document_source"] = source
 		}
 	}
 	if view.Kind == kbKindTopic {
-		if topic, err := s.kbMapTopic(view.ID); err == nil && topic != nil {
+		topic, err := s.kbMapTopic(view.ID)
+		markPartial("topic", err)
+		if topic != nil {
 			resp["topic"] = topic
-			s.decorateKBMapSources(r.Context(), []kbMapTopic{*topic})
+			markPartial("topic portraits", s.decorateKBMapSources(r.Context(), []kbMapTopic{*topic}))
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")

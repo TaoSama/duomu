@@ -23,14 +23,17 @@ const kbSourceGrantHeader = "X-Duomu-KB-Source-Grant"
 const kbEpochHeader = "X-Duomu-KB-Epoch"
 const kbWorkbenchPageSize = 8
 const kbRemoteWorkbenchInterval = time.Minute
+const kbRemoteWorkbenchRetryDelay = 250 * time.Millisecond
+const kbRemoteWorkbenchBackoff = 5 * time.Second
 
 var errKBSourceReply = errors.New("知识库来源不可用")
+var errKBSourceNotFound = fmt.Errorf("%w (HTTP %d)", errKBSourceReply, http.StatusNotFound)
 
 type kbRemoteSources struct {
 	node          nodeConfig
 	epoch         atomic.Uint64
 	grant         atomic.Pointer[string]
-	workbenchLast atomic.Int64
+	workbenchNext atomic.Int64
 }
 
 var kbSourceHTTPClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -67,6 +70,9 @@ func (s *kbRemoteSources) post(ctx context.Context, action string, in, out any) 
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errKBSourceNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w (HTTP %d)", errKBSourceReply, resp.StatusCode)
 	}
@@ -96,13 +102,30 @@ type kbWorkbenchPage struct {
 }
 
 func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEvent) error) error {
-	last := s.workbenchLast.Load()
-	if last != 0 && time.Since(time.Unix(0, last)) < kbRemoteWorkbenchInterval {
+	if time.Now().Before(time.Unix(0, s.workbenchNext.Load())) {
 		return nil
 	}
+	retried := false
 	for after := ""; ; {
 		var page kbWorkbenchPage
-		if err := s.post(ctx, "workbench", map[string]string{"after": after}, &page); err != nil {
+		input := map[string]string{"after": after}
+		err := s.post(ctx, "workbench", input, &page)
+		if errors.Is(err, errKBSourceNotFound) && !retried {
+			// The owner can start scanning before the hub receives its activation reply.
+			retried = true
+			timer := time.NewTimer(kbRemoteWorkbenchRetryDelay)
+			defer timer.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+			}
+			err = s.post(ctx, "workbench", input, &page)
+		}
+		if err != nil {
+			if errors.Is(err, errKBSourceNotFound) {
+				s.workbenchNext.Store(time.Now().Add(kbRemoteWorkbenchBackoff).UnixNano())
+			}
 			return err
 		}
 		for _, event := range page.Events {
@@ -111,7 +134,7 @@ func (s *kbRemoteSources) workbenchDocs(ctx context.Context, consume func(kbEven
 			}
 		}
 		if page.Next == "" {
-			s.workbenchLast.Store(time.Now().UnixNano())
+			s.workbenchNext.Store(time.Now().Add(kbRemoteWorkbenchInterval).UnixNano())
 			return nil
 		}
 		if page.Next <= after {
@@ -125,12 +148,17 @@ func (p *kbPlacement) registerSources(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+kbSourcesPath+"{action}", p.serveSource)
 }
 
+func (v *kbPlacementView) hasSourceLease() bool {
+	return v.Stage == kbPlacementReady && (v.Status == kbStatusOn || v.Status == kbStatusStarting) &&
+		time.Now().Before(v.LeaseUntil)
+}
+
 func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 	_, device := p.host.identity(r)
 	epoch, err := strconv.ParseUint(getDualHeader(r.Header, kbEpochHeader), 10, 64)
 	state := p.view.Load()
 	if err != nil || !p.host.sup.kb.currentSettings().Enabled || device == nil || device.Kind != "machine" ||
-		state == nil || device.ID != state.Machine || epoch != state.Epoch || state.Stage != kbPlacementReady || state.Status != kbStatusOn || !time.Now().Before(state.LeaseUntil) ||
+		state == nil || device.ID != state.Machine || epoch != state.Epoch || !state.hasSourceLease() ||
 		!hmac.Equal([]byte(getDualHeader(r.Header, kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
 		http.NotFound(w, r)
 		return
@@ -207,8 +235,7 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := p.view.Load()
-	if current.Machine != device.ID || current.Epoch != epoch || current.Stage != kbPlacementReady ||
-		current.Status != kbStatusOn || !time.Now().Before(current.LeaseUntil) || !p.host.sup.kb.currentSettings().Enabled {
+	if current.Machine != device.ID || current.Epoch != epoch || !current.hasSourceLease() || !p.host.sup.kb.currentSettings().Enabled {
 		http.NotFound(w, r)
 		return
 	}

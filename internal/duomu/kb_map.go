@@ -444,21 +444,22 @@ func (s *Server) kbMap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	s.decorateKBMapSources(r.Context(), topics)
+	logKBPresentationError("portraits", s.decorateKBMapSources(r.Context(), topics))
 	writeJSON(w, http.StatusOK, map[string]any{"topics": topics})
 }
 
-func (s *Server) decorateKBMapSources(ctx context.Context, topics []kbMapTopic) {
+func (s *Server) decorateKBMapSources(ctx context.Context, topics []kbMapTopic) error {
 	var targets []kbPortraitTarget
 	for _, topic := range topics {
 		for _, link := range topic.Links {
 			targets = append(targets, kbPortraitTarget{link.ID, link.Kind})
 		}
 	}
-	portraits := s.kbPortraits(ctx, targets)
+	portraits, err := s.loadKBPortraits(ctx, targets)
 	for _, topic := range topics {
 		for i := range topic.Links {
 			topic.Links[i].Portrait = portraits[topic.Links[i].ID]
 		}
 	}
+	return err
 }

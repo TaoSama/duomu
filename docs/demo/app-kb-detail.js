@@ -51,7 +51,7 @@ duomuApp.register(function* (shared) {
       notes: data.notes || "",
     };
     if (seq === detailSeq && detail === h().state.detail) {
-      detail.set(id, bundle);
+      if (!data.partial) detail.set(id, bundle);
       titleCache.set(id, bundle.entry.title || id);
     }
     return bundle;

@@ -1,8 +1,10 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -170,6 +172,7 @@ func TestKBExtractedDocumentKeepsIconAndReadsOwnedSource(t *testing.T) {
 	}
 
 	type documentDetail struct {
+		Partial        bool                    `json:"partial"`
 		DocumentSource *kbDocumentReaderSource `json:"document_source"`
 		Provenance     []kbSourceView          `json:"provenance"`
 	}
@@ -187,7 +190,7 @@ func TestKBExtractedDocumentKeepsIconAndReadsOwnedSource(t *testing.T) {
 	}
 	got := detail(docID)
 	source := got.DocumentSource
-	if source == nil || source.Conv != chat.ID || source.MessageID != ev.MsgID || source.Links[doc] == "" {
+	if got.Partial || source == nil || source.Conv != chat.ID || source.MessageID != ev.MsgID || source.Links[doc] == "" {
 		t.Fatalf("document reader source = %+v", source)
 	}
 	if len(got.Provenance) != 1 || !strings.HasPrefix(got.Provenance[0].Locator, "url:") || got.Provenance[0].Msg != nil {
@@ -204,6 +207,40 @@ func TestKBExtractedDocumentKeepsIconAndReadsOwnedSource(t *testing.T) {
 	if detail(baseID).DocumentSource != nil {
 		t.Fatal("Base should keep its browser link without an in-app read proof")
 	}
+	// Fail one optional source query at a time while base provenance stays available.
+	for _, part := range []string{"portraits", "document_source"} {
+		t.Run(part, func(t *testing.T) {
+			hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var lookups []kbSourceLookup
+				if !decode(w, r, &lookups) {
+					return
+				}
+				for _, lookup := range lookups {
+					if part == "portraits" && lookup.Portrait || part == "document_source" && lookup.Locator == ev.MsgID && !lookup.Portrait {
+						http.NotFound(w, r)
+						return
+					}
+				}
+				rows, err := sp.s.describeKBSourceViews(lookups)
+				if err != nil {
+					t.Error(err)
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				writeJSON(w, http.StatusOK, rows)
+			}))
+			defer hub.Close()
+			grant := "fixture"
+			sources := &kbRemoteSources{node: nodeConfig{Hub: hub.URL}}
+			sources.grant.Store(&grant)
+			sp.s.kbRemoteSources = sources
+			defer func() { sp.s.kbRemoteSources = nil }()
+			got := detail(docID)
+			if !got.Partial || len(got.Provenance) != 1 || (got.DocumentSource == nil) != (part == "document_source") {
+				t.Fatalf("partial document detail: %+v", got)
+			}
+		})
+	}
 	chats, err := (&kbObjectStore{db: sp.db}).list([]string{kbKindChat}, 10)
 	if err != nil || len(chats) != 1 {
 		t.Fatalf("chat archives = %+v, %v", chats, err)
@@ -213,5 +250,52 @@ func TestKBExtractedDocumentKeepsIconAndReadsOwnedSource(t *testing.T) {
 	}
 	if detail(docID).DocumentSource != nil {
 		t.Fatal("excluded source still issued a proof")
+	}
+}
+
+func TestKBDetailReportsPartialTopic(t *testing.T) {
+	sp, call := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	if _, err := sp.db.Exec("INSERT INTO kb_objects (object_id,kind,path,title,updated_at) VALUES('topic-fixture',?,'topics/fixture','Topic',unixepoch())", kbKindTopic); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantPartial bool) {
+		t.Helper()
+		rec := call(http.MethodGet, "/api/kb/entries/topic-fixture", nil)
+		var out struct {
+			Partial bool        `json:"partial"`
+			Topic   *kbMapTopic `json:"topic"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK ||
+			out.Partial != wantPartial || (out.Topic == nil) != wantPartial {
+			t.Fatalf("detail (partial=%v): %d %s, %v", wantPartial, rec.Code, rec.Body, err)
+		}
+	}
+	check(false)
+	if _, err := sp.db.Exec("ALTER TABLE kb_topic_points RENAME COLUMN sources_json TO unavailable_sources"); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}
+
+func TestKBDetailCanceledPortraitIsPartialWithoutErrorLog(t *testing.T) {
+	sp, _ := newKBTestEnv(t)
+	startKBEngine(t, sp)
+	if _, err := sp.db.Exec("INSERT INTO kb_objects (object_id,kind,path,title,updated_at) VALUES('person-fixture',?,'people/fixture','Person',unixepoch())", kbKindPerson); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/kb/entries/person-fixture", nil)
+	req.SetPathValue("id", "person-fixture")
+	rec := httptest.NewRecorder()
+	sp.s.kbEntryDetail(rec, req)
+	log.SetOutput(previous)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"partial":true`) || strings.Contains(logs.String(), "knowledge-base: portraits:") {
+		t.Fatalf("canceled portrait: %d %s, logs: %s", rec.Code, rec.Body, &logs)
 	}
 }

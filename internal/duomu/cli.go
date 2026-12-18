@@ -177,6 +177,10 @@ func cliDoRequest(base, tok, method, path string, rd io.Reader, size int64, cont
 			httpErr.Code, httpErr.Message = e.Code, e.Error
 		} else {
 			httpErr.Message = strings.TrimSpace(string(out))
+			switch resp.StatusCode {
+			case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				return nil, &cliTransportError{fmt.Errorf("duomu gateway returned %s: %s", resp.Status, httpErr.Message)}
+			}
 		}
 		return nil, httpErr
 	}

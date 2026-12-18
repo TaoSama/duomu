@@ -18,11 +18,15 @@ func TestCLIReportRetriesLocalProxyFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		drops     int32
+		gateway   int
 		hubError  bool
 		wantPosts int32
 	}{
 		{name: "replays the same ID", drops: 1, wantPosts: 2},
 		{name: "gives recovery ID after retry fails", drops: 2, wantPosts: 2},
+		{name: "retries upstream HTML 502", gateway: http.StatusBadGateway, drops: 1, wantPosts: 2},
+		{name: "retries upstream HTML 503", gateway: http.StatusServiceUnavailable, drops: 1, wantPosts: 2},
+		{name: "gives recovery ID after upstream HTML 504", gateway: http.StatusGatewayTimeout, drops: 2, wantPosts: 2},
 		{name: "preserves hub 502", hubError: true, wantPosts: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,7 +46,15 @@ func TestCLIReportRetriesLocalProxyFailure(t *testing.T) {
 					t.Errorf("report body = %q, err = %v", body, err)
 				}
 				if posts.Add(1) <= tc.drops {
-					panic(http.ErrAbortHandler)
+					if tc.gateway == 0 {
+						panic(http.ErrAbortHandler)
+					}
+					w.Header().Set("Content-Type", "text/html")
+					w.WriteHeader(tc.gateway)
+					if _, err := io.WriteString(w, "<html>gateway unavailable</html>"); err != nil {
+						t.Error(err)
+					}
+					return
 				}
 				if tc.hubError {
 					w.Header().Set(localProxyErrorHeader, "1")

@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
 	"strings"
 )
@@ -23,14 +24,15 @@ type kbPortrait struct {
 // kbPortraits looks up only archives on the current browser surface. A person
 // is matched by the hashed sender handle kept in provenance, never by name.
 func (s *Server) kbPortraits(ctx context.Context, targets []kbPortraitTarget) map[string]kbPortrait {
-	if len(targets) == 0 {
-		return nil
-	}
 	out, err := s.loadKBPortraits(ctx, targets)
-	if err != nil {
-		log.Printf("knowledge-base: portraits: %v", err)
-	}
+	logKBPresentationError("portraits", err)
 	return out
+}
+
+func logKBPresentationError(part string, err error) {
+	if err != nil && !errors.Is(err, context.Canceled) {
+		log.Printf("knowledge-base: %s: %v", part, err)
+	}
 }
 
 type kbPortraitSource struct {

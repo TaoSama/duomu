@@ -767,6 +767,26 @@ test("document cards use the resolved message proof even with URL-only provenanc
   assert.doesNotMatch(html, /data-msg-id="url:/);
 });
 
+test("reopening a partial document fetches the reader proof and caches the complete detail", async () => {
+  const { shared, hosts, routes } = harness();
+  const url = "https://team.feishu.cn/docx/release";
+  const entry = { object_id: "doc-recovery", kind: "doc", title: "Review notes" };
+  let requests = 0;
+  routes["/api/kb/entries/doc-recovery"] = () => {
+    const detail = { entry, item: { canonical_url: url } };
+    if (++requests === 1) return { ...detail, partial: true };
+    return { ...detail, document_source: { conv: "larkx:chat", message_id: "m1", reader_links: { [url]: "proof" } } };
+  };
+  const html = () => hosts.get("kb-detail-col").innerHTML;
+  await shared.renderKBDetail(entry.object_id);
+  assert.match(html(), /Review notes/);
+  assert.doesNotMatch(html(), /data-kb-reader-links=/);
+  await shared.renderKBDetail(entry.object_id);
+  assert.match(html(), /data-msg-id="m1" data-kb-reader-links=/);
+  await shared.renderKBDetail(entry.object_id);
+  assert.equal(requests, 2);
+});
+
 test("Base items use the Bitable icon and keep the document card as an external link", async () => {
   const { shared, hosts, routes } = harness();
   const url = "https://team.feishu.cn/base/checklist";
