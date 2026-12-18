@@ -19,7 +19,11 @@ func isLarkExtension(id string) bool  { return id == larkxID || id == larkBotID 
 func isLarkSource(source string) bool { return source == larkSource || source == larkBotSource }
 
 func (in incomingMsg) addressedRequest(ext, word string) (string, bool) {
-	request, triggered := afterTrigger(in.Text, word)
+	text := in.Text
+	if ext == larkxID {
+		text = trimLeadingLarkMedia(text)
+	}
+	request, triggered := afterTrigger(text, word)
 	if ext == larkBotID {
 		if !triggered {
 			request = strings.TrimSpace(in.Text)

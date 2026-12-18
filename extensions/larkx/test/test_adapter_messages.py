@@ -182,6 +182,26 @@ class Mentions(unittest.TestCase):
                         create_time=int(time.time())), None)
         self.assertIn("legacy", reacted)
 
+    def test_quick_reaction_with_leading_media(self):
+        import time
+
+        f = self.feishu()
+        f.trigger, f.other_trigger_enabled = "/ai", True
+        reacted = []
+        f.mark_working = lambda message, got: reacted.append(message)
+        for mid, text in (
+            ("request", "： [图片]\n[视频]：/AI 问题"),
+            ("prose", "[图片] 随便说句 /ai"),
+            ("no-trigger", "[图片] 哈哈"),
+            ("longer-word", "[图片] /aiq 问题"),
+            ("colon-only", "：/ai 问题"),
+        ):
+            rich = protobuf_to_dict(richtext.build_plain(U.L, text))
+            f._quick(dict(self.msg(mid, "u_me", rich, chat_type=1), create_time=int(time.time())), None)
+        other = at_between("[图片] /ai ", "u_b", "乙", " 问题")
+        f._quick(dict(self.msg("other", "u_me", other, chat_type=1), create_time=int(time.time())), None)
+        self.assertEqual(reacted, ["request"])
+
     def test_group_quick_reaction_waits_in_coexistence(self):
         import time
 

@@ -171,10 +171,11 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.history.render_rows = lambda chat, rows: [
             {"id": row["id"], "text": LONG_QUOTE, "sender_name": "甲"} for row in rows
         ]
-        raw = self.msg("/aiq 继续分析长引用", root="0", tid="0", request=False)
+        raw = self.msg("[图片] /aiq 继续分析长引用", root="0", tid="0", request=False)
         raw["chat_type"] = U.L.entities.Message.P2P
         msg = self.adapter.normalize(raw)
         self.assertEqual(msg["quote"], LONG_QUOTE)
+        self.assertEqual(msg["text"], "[图片] /aiq 继续分析长引用")
         self.assertNotIn("context", msg)
 
     def test_deferred_group_request_does_not_read_context(self):
