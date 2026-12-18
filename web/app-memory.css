@@ -1,19 +1,7 @@
 
 /* memory tab */
 .mem-search-bar { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; }
-.mem-search {
-  position: relative; display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 160px; height: 36px; padding: 0 10px;
-  border: var(--bw) solid var(--line-2); border-radius: calc(10px * var(--round)); background: var(--bg);
-  transition: border-color .12s, box-shadow .12s;
-}
-.mem-search:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 12%, transparent); }
-.mem-search > svg { width: 15px; height: 15px; color: var(--t-icon); flex: none; }
-.mem-search input {
-  flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: transparent; color: var(--fg);
-  font-size: var(--fs-meta); outline: none;
-}
-.mem-search input::placeholder { color: var(--t-hint); }
-.mem-search input::-webkit-search-cancel-button { display: none; }
+.mem-search { flex: 1 1 auto; min-width: 160px; }
 .mem-search-clr {
   display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%;
   background: transparent; color: var(--t-meta); cursor: pointer; flex: none;

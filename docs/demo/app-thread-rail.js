@@ -174,7 +174,7 @@ duomuApp.register(function* (shared) {
   function openSearch(focus = true) {
     clearTimeout(tipTimer); state.searchOpen = true; syncTools();
     tip.classList.add("is-group", "is-search");
-    tip.innerHTML = `<div class="tr-search-head"><input type="search" class="tr-search-in" placeholder="${esc(tx("rail.searchPlaceholder", "搜索话题或提问…"))}" aria-label="${esc(tx("rail.searchPlaceholder", "搜索话题或提问…"))}"></div><div class="tr-tip-list tr-search-list"></div>`;
+    tip.innerHTML = `<div class="tr-search-head"><div class="input-group"><input type="search" class="tr-search-in native-search-clear" placeholder="${esc(tx("rail.searchPlaceholder", "搜索话题或提问…"))}" aria-label="${esc(tx("rail.searchPlaceholder", "搜索话题或提问…"))}"></div></div><div class="tr-tip-list tr-search-list"></div>`;
     tip.hidden = false; renderSearch(""); if (focus) tip.querySelector(".tr-search-in")?.focus({ preventScroll: true });
   }
   function captureMainRail() {

@@ -26,7 +26,7 @@
           </dialog>`);
   if (duomuHead) duomuHead.insertAdjacentHTML("afterend", `      <search class="super-search" id="super-search" hidden>
         <div class="ss-bar">
-          <div class="ss-field">
+          <div class="ss-field input-group">
             <label class="ss-ico" for="super-search-input">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.2 4.2"/></svg>
               <span class="visually-hidden" data-i18n="collie.searchSr">搜索和 Duomu 的对话或 Worker 任务</span>
@@ -321,9 +321,9 @@
   <p class="sheet-note sh-note" id="share-note"></p>
   <div class="sh-items" id="share-items"></div>
   <div class="sh-main" id="share-main">
-    <label class="sh-search">
+    <label class="sh-search input-group">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
-      <input id="share-search" type="search" data-i18n-aria="share.searchPlaceholder" data-i18n-placeholder="share.searchPlaceholder" aria-label="搜索会话、项目或电脑" placeholder="搜索会话、项目或电脑" autocomplete="off">
+      <input class="native-search-clear" id="share-search" type="search" data-i18n-aria="share.searchPlaceholder" data-i18n-placeholder="share.searchPlaceholder" aria-label="搜索会话、项目或电脑" placeholder="搜索会话、项目或电脑" autocomplete="off">
     </label>
     <div class="sh-list" id="share-list" role="group" data-i18n-aria="share.selectSession" aria-label="选择会话"></div>
   </div>

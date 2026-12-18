@@ -224,7 +224,7 @@ duomuApp.register(function* (shared) {
           <button type="button" class="icon-btn" id="kb-open-trash" title="${esc(t("kb.trash", "回收站"))}" aria-label="${esc(t("kb.trash", "回收站"))}">${ico("trash-2")}</button>
         </div>
       </div>
-      <label class="inbox-search kb-search">
+      <label class="inbox-search kb-search input-group">
         ${ico("search")}
         <input type="search" id="kb-search-input" value="${esc(st.query)}" placeholder="${esc(t("kb.searchPh", "搜索…"))}" autocomplete="off">
         ${st.query ? `<button type="button" class="search-clr" id="kb-search-clear" aria-label="${esc(t("kb.clear", "清空"))}">${ico("x")}</button>` : ""}

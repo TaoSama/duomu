@@ -39,7 +39,7 @@
     <div class="side-scroll">
       <div class="side-tools">
         <div class="side-search-row">
-          <div class="side-search-field" id="side-search-field">
+          <div class="side-search-field input-group" id="side-search-field">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
             <input id="side-search-input" type="search" autocomplete="off" spellcheck="false" placeholder="搜索项目或会话…" data-i18n-placeholder="side.searchPlaceholder" aria-label="搜索项目或会话" data-i18n-aria="side.searchPlaceholder">
             <button type="button" class="side-search-clear" id="side-search-clear" title="清空搜索" data-i18n-title="side.searchClear" data-i18n-aria="side.searchClear" aria-label="清空搜索" hidden>

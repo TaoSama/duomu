@@ -17,48 +17,9 @@
 }
 .side-batch-read .unread-dot[hidden] { display: none; }
 
-.side-search-field {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--input-h);
-  /* Keep the icon --row-px from the field's outer edge despite the border. */
-  padding: 0 calc(var(--row-px) - var(--bw));
-  border: var(--bw) solid var(--line-2);
-  border-radius: var(--btn-radius);
-  background: var(--bg);
-  transition: border-color .12s, box-shadow .12s;
-}
-.side-search-field:focus-within {
-  border-color: var(--composer-focus);
-  box-shadow: var(--sel-ring);
-}
-.side-search-field > svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--t-icon);
-  pointer-events: none;
-}
-.side-search-field input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  font-size: var(--fs-meta);
-  color: var(--fg);
-}
-/* The wrapping field owns the focus border and ring; the global input focus
-   shadow would draw a second bubble inside it. Scoped to :focus so it wins on
-   specificity rather than depending on stylesheet load order. */
-.side-search-field input:focus { box-shadow: none; }
+/* Keep the icon --row-px from the field's outer edge despite the border. */
+.side-search-field { padding-inline: calc(var(--row-px) - var(--bw)); }
 .side-search-field input::placeholder { color: var(--fg-4); }
-/* The field carries its own clear button; never show the WebKit native one. */
-.side-search-field input::-webkit-search-cancel-button,
-.side-search-field input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 .side-search-clear {
   flex: none;
   display: grid;
@@ -235,11 +196,9 @@
 }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .side-search-field { height: 44px; border-radius: 999px; }
+  .side-search-field { border-radius: 999px; }
   .side-search-clear { width: 44px; height: 44px; }
   .side-batch-read { width: 44px; height: 44px; }
-  /* Match the global 16px mobile input rule so focusing never zooms iOS. */
-  .side-search-field input { font-size: var(--fs-lead); }
   .derived-group > summary { min-height: 44px; }
 }
 

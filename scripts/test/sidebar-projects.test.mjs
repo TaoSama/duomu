@@ -442,18 +442,6 @@ test("sidebar search outer field starts at the navigation icon column", () => {
   assert.match(rule[1], /padding-inline:\s*var\(--row-px\)/);
 });
 
-test("sidebar search input keeps no border, outline or focus shadow so only the field shows one bubble", () => {
-  const css = readFileSync(new URL("../../web/app-sidebar-projects.css", import.meta.url), "utf8");
-  const rule = css.match(/\.side-search-field input\s*\{([^}]*)\}/);
-  assert.ok(rule, ".side-search-field input rule must exist");
-  assert.match(rule[1], /border:\s*0/);
-  assert.match(rule[1], /outline:\s*0/);
-  // A :focus-scoped reset beats the global input focus ring on specificity.
-  assert.match(css, /\.side-search-field input:focus\s*\{\s*box-shadow:\s*none/);
-  // The wrapping field still owns the visible focus state.
-  assert.match(css, /\.side-search-field:focus-within\s*\{[^}]*box-shadow:\s*var\(--sel-ring\)/);
-});
-
 test("a project or derived fold made during a search holds for the search only", () => {
   const { api, shared, saved, boxListeners } = loadModule();
   const derived = { id: "d1", html: "<a></a>", machine: "", cwd: "/repo/.worktrees/x" };

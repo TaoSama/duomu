@@ -355,15 +355,40 @@ input:where(:not([type=checkbox], [type=radio])), textarea, select {
 input:where(:not([type=checkbox], [type=radio])), select { height: var(--input-h); padding: 0 10px; }
 textarea { padding: 7px 10px; resize: vertical; line-height: var(--lh-ui); }
 input::placeholder, textarea::placeholder { color: var(--t-hint); font-weight: var(--fw-normal); opacity: 1; }
-input:where(:not([type=checkbox], [type=radio])):not(:disabled):hover, textarea:not(:disabled):hover, select:not(:disabled):hover { border-color: var(--fg-4); }
-input:where(:not([type=checkbox], [type=radio])):focus, textarea:focus, select:focus {
+input:where(:not([type=checkbox], [type=radio], .input-group > input)):not(:disabled):hover, textarea:not(:disabled):hover, select:not(:disabled):hover { border-color: var(--fg-4); }
+input:where(:not([type=checkbox], [type=radio], .input-group > input)):focus, textarea:focus, select:focus {
   border-color: var(--fg-2); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 8%, transparent);
 }
-input:where(:not([type=range], [type=checkbox], [type=radio])):user-invalid, textarea:user-invalid {
+input:where(:not([type=range], [type=checkbox], [type=radio], .input-group > input)):user-invalid, textarea:user-invalid {
   border-color: color-mix(in srgb, var(--attn) 65%, var(--line-2));
 }
 input[type=checkbox] { width: 15px; height: 15px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
 input[type=number] { font-variant-numeric: tabular-nums; padding: 0 8px 0 10px; }
+/* A field with inline controls draws its surface and focus on the wrapper. */
+.input-group {
+  display: flex; align-items: center; gap: 7px; min-width: 0; height: var(--input-h); padding: 0 10px;
+  border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round)); background: var(--bg);
+  transition: border-color .12s, box-shadow .12s;
+}
+.input-group:focus-within {
+  border-color: var(--fg-2);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 12%, transparent);
+}
+.input-group > input {
+  flex: 1; min-width: 0; height: 100%; padding: 0;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none;
+}
+.input-group > input[type=search] { appearance: none; }
+.input-group > input::-webkit-search-decoration { display: none; }
+.input-group > input:not(.native-search-clear)::-webkit-search-cancel-button { display: none; }
+.input-group > svg { flex: none; width: 15px; height: 15px; color: var(--t-icon); pointer-events: none; }
+@media (max-width: 760px), (pointer: coarse) {
+  .input-group { height: 44px; }
+  .input-group > input { font-size: var(--fs-lead); }
+}
+@media (forced-colors: active) {
+  .input-group:focus-within { border-color: Highlight; }
+}
 /* Native <select> fallback when unenhanced: compact arrow, sized to active option */
 select:not(.picked) {
   appearance: none; field-sizing: content; width: auto; max-inline-size: 100%; padding-right: 28px; cursor: pointer;

@@ -41,7 +41,6 @@
   border-bottom: var(--bw) solid var(--line);
   background: var(--bg);
 }
-.inbox-search.bm-search { height: var(--input-h); }
 
 .bm-panel-tools .inbox-filter-rail .inbox-chip .pt-dot { width: 6px; height: 6px; }
 .bm-panel-tools .inbox-filter-rail .inbox-chip > svg { width: 13px; height: 13px; }
@@ -498,7 +497,6 @@ mark.bm-jump-mark.is-fading {
   :root[lang|="en"] .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection] .bm-sel-short { display: none; }
   :root[lang|="en"] .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection] { width: 32px; min-width: 32px; padding-inline: 0; justify-content: center; position: relative; }
   :root[lang|="en"] .chat-quote-bar:where(:not(.topic-quote-bar)) button[data-bm-selection]::after { content: ""; position: absolute; inset: 0 -2px; z-index: -1; }
-  .inbox-search-actions .inbox-search.bm-search { height: 44px; }
   .inbox-search.bm-search .inbox-search-clr { width: 32px; height: 32px; }
   #bm-edit-sheet input, #bm-edit-sheet textarea { min-height: 44px; font-size: var(--fs-lead); }
   #bm-edit-sheet .bm-tag-picks .inbox-chip { height: 44px; }

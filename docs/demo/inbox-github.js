@@ -133,7 +133,7 @@
       const syncLine = syncing || data.syncing ? `<span>${tx("gh.syncing", "正在同步…")}</span>` : data.error
         ? `<span>${tx("gh.syncFail", "{at}同步失败（{err}）{last}", { at: data.attempted ? `${esc(shortTime(data.attempted))} ` : "", err: esc(data.error), last: data.at ? tx("gh.syncFailLast", "，显示 {time} 的结果", { time: esc(shortTime(data.at)) }) : "" })}</span>${button("sync", tx("common.retry", "重试"), "refresh-cw", "btn small ghost")}`
         : `<span>${data.at ? tx("gh.syncedAt", "同步于 {time} · 每 5 分钟", { time: esc(shortTime(data.at)) }) : tx("gh.waitFirstSync", "等待首次同步")}</span>${button("sync", tx("gh.syncNow", "立即同步"), "refresh-cw", "icon-btn gh-mini", true)}`;
-      const search = `<div class="inbox-search">${ico("search")}<input type="search" value="${esc(query)}" placeholder="${esc(tx("gh.searchPh", "搜索标题、仓库、发起人…"))}" aria-label="${esc(tx("gh.searchAria", "搜索 GitHub 事项"))}" data-gh-search></div>`;
+      const search = `<div class="inbox-search input-group">${ico("search")}<input type="search" value="${esc(query)}" placeholder="${esc(tx("gh.searchPh", "搜索标题、仓库、发起人…"))}" aria-label="${esc(tx("gh.searchAria", "搜索 GitHub 事项"))}" data-gh-search></div>`;
       return `${data.canRead ? '<div class="inbox-search-actions">' + search + duomuExt.inboxFilters.readAll(unreadHere().length, true) + '</div>' : search}
         <div class="inbox-head"><div class="inbox-chips" role="toolbar" aria-label="${esc(tx("gh.filterAria", "筛选 GitHub 事项"))}">${chips}</div></div>
         <div class="gh-bar"><label class="gh-repo">${ico("folder")}<select aria-label="${esc(tx("gh.repoFilterAria", "按仓库筛选"))}" data-native data-gh-repo><option value="">${tx("gh.allRepos", "全部仓库")}</option>${opts}</select></label>

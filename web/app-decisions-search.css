@@ -157,23 +157,9 @@
   display: flex; align-items: center; gap: 6px;
   padding: 8px max(16px, calc((100% - var(--col)) / 2));
 }
-.ss-field {
-  flex: 1; min-width: 0; height: 34px; display: flex; align-items: center; gap: 6px;
-  padding: 0 5px 0 10px; border: var(--bw) solid var(--line-2); border-radius: calc(10px * var(--round));
-  background: var(--bg-2); transition: border-color .15s, background .15s, box-shadow .15s;
-}
-.ss-field:focus-within {
-  background: var(--bg); border-color: var(--fg-2);
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 8%, transparent);
-}
+.ss-field { flex: 1; padding-inline-end: 5px; }
 .ss-ico { display: inline-grid; place-items: center; color: var(--t-icon); cursor: text; flex: none; }
 .ss-ico svg { width: 15px; height: 15px; stroke-width: calc(1.75 * var(--stroke)); }
-.ss-field input {
-  flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; border-radius: 0;
-  background: transparent; box-shadow: none; font-size: calc(var(--fs-meta) + 0.5px); color: var(--fg);
-}
-.ss-field input:hover, .ss-field input:focus { border-color: transparent; box-shadow: none; }
-.ss-field input::-webkit-search-cancel-button, .ss-field input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; }
 .ss-meta {
   flex: none; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums;
   white-space: nowrap; padding: 0 2px; user-select: none;
@@ -229,8 +215,6 @@
   .ss-hint { display: none; }
 }
 @media (pointer: coarse) {
-  .ss-field { height: 38px; }
-  .ss-field input { font-size: var(--fs-lead); height: 100%; }
   .ss-clear { min-inline-size: 30px; min-block-size: 30px; width: 30px; height: 30px; }
   .ss-item { padding: 10px; }
   .ss-hint { display: none; }

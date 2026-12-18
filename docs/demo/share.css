@@ -28,9 +28,7 @@
 .sh-it.bad .th { opacity: .55; }
 
 .sh-main { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: var(--bw) solid var(--line); }
-.sh-search { position: relative; display: block; margin: 12px 8px 4px; flex: none; }
-.sh-search svg { position: absolute; left: 15px; top: 50%; width: 15px; height: 15px; transform: translateY(-50%); fill: none; stroke: var(--t-icon); stroke-width: calc(1.8 * var(--stroke)); pointer-events: none; }
-.sh-search input { width: 100%; padding-left: 46px; text-indent: calc(-1 * var(--bw)); border-radius: calc(10px * var(--round)); background: var(--bg-2); }
+.sh-search { margin: 12px 8px 4px; flex: none; }
 .sh-list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 12px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .sh-list > .nav-item { margin-top: 4px; }
 .sh-list > .nav-item + .group { margin-top: 8px; }
@@ -80,7 +78,6 @@
   .sh-head { padding-top: 8px; }
   .sh-items { padding-inline: 16px; }
   .sh-it { width: 196px; }
-  .sh-search input { font-size: var(--fs-lead); }
   .sh-it button::after { content: ""; position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
   .sh-go { height: 44px; padding: 0 18px; }
 }

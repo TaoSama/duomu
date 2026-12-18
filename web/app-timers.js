@@ -72,7 +72,7 @@ duomuApp.register(function* (shared) {
     return `${localStamp(d)}:00${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
   };
   const defaultSoon = () => { const d = new Date(Date.now() + 60 * 60 * 1000); d.setMinutes(0); return d; };
-  const clockItemHTML = (val, idx, removable) => `<span class="tm-clock-item"><input type="time" data-custom-clock value="${(0, shared.esc)(val)}" aria-label="${globalThis.DuomuI18n?.t("tm.clockAria", { n: idx + 1 }) ?? `触发时间 ${idx + 1}`}"><button type="button" class="tm-clock-rm" data-rm-clock aria-label="${globalThis.DuomuI18n?.t("tm.rmClockAria") ?? "移除时间"}"${removable ? "" : " hidden"}>${(0, shared.ico)("x")}</button></span>`;
+  const clockItemHTML = (val, idx, removable) => `<span class="tm-clock-item input-group"><input type="time" data-custom-clock value="${(0, shared.esc)(val)}" aria-label="${globalThis.DuomuI18n?.t("tm.clockAria", { n: idx + 1 }) ?? `触发时间 ${idx + 1}`}"><button type="button" class="tm-clock-rm" data-rm-clock aria-label="${globalThis.DuomuI18n?.t("tm.rmClockAria") ?? "移除时间"}"${removable ? "" : " hidden"}>${(0, shared.ico)("x")}</button></span>`;
   function renderCustomClocks(f, clocks) {
     const box = f.querySelector(".tm-clocks"), add = f.querySelector("[data-add-clock]");
     if (!box || !add) return;

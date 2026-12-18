@@ -211,15 +211,10 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 }
 .wb-command-palette::backdrop { background: color-mix(in srgb, var(--scrim) 65%, transparent); backdrop-filter: none; }
 .wb-command-search {
-  display: flex; align-items: center; flex: none; min-height: 52px; padding-inline-end: 8px;
+  display: flex; align-items: center; gap: 6px; flex: none; padding: 8px;
   border-bottom: var(--bw) solid var(--line);
 }
-.wb-command-search input {
-  flex: 1; min-width: 0; min-height: 51px; padding: 0 8px 0 18px;
-  border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: calc(var(--fs-body) + 1px);
-}
-.wb-command-search input::placeholder { color: var(--t-meta); }
-.wb-command-search input::-webkit-search-cancel-button { display: none; }
+.wb-command-search > .input-group { flex: 1; }
 .wb-command-search .wb-icon-btn { display: none; }
 .wb-command-results { min-height: 0; max-height: 360px; padding-bottom: 8px; overflow: auto; }
 .wb-command-results h2, .wb-command-empty {
@@ -239,7 +234,6 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .wb-picker .wb-item, .wb-picker .sheet-head .btn { min-height: 44px; }
   .wb-command-search .wb-icon-btn { display: inline-grid; width: 44px; height: 44px; }
-  .wb-command-search input { font-size: max(16px, var(--fs-lead)); }
   .wb-command-row { min-height: 44px; }
 }
 .wb-picker .sheet-body, .wb-confirm-detail { padding-inline: 20px; }

@@ -51,19 +51,7 @@
 .inbox-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; height: 100%; }
 .inbox-search-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .inbox-search-actions > .inbox-search { flex: 1; min-width: 0; }
-.inbox-search {
-  position: relative; display: flex; align-items: center; gap: 7px; height: 36px; padding: 0 10px; flex: none;
-  border: var(--bw) solid var(--line-2); border-radius: calc(10px * var(--round)); background: var(--bg);
-  transition: border-color .12s, box-shadow .12s;
-}
-.inbox-search:focus-within { border-color: var(--composer-focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--info) 12%, transparent); }
-.inbox-search > svg { width: 15px; height: 15px; color: var(--t-icon); flex: none; }
-.inbox-search input {
-  flex: 1; min-width: 0; height: 100%; border: 0; padding: 0; background: transparent; color: var(--fg);
-  font-size: var(--fs-meta); outline: none;
-}
-.inbox-search input::placeholder { color: var(--t-hint); }
-.inbox-search input::-webkit-search-cancel-button { display: none; }
+.inbox-search { flex: none; }
 .inbox-search-meta { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .inbox-search-meta[hidden] { display: none; }
 .inbox-search-cnt {
@@ -91,7 +79,7 @@
 .inbox-nav-n { flex: none; min-width: 17px; padding: 0 4px; border-radius: 999px; color: var(--t-meta); font-size: var(--fs-small); line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
 .inbox-nav-n.info { background: var(--info); color: var(--on-info); font-size: var(--fs-tiny); font-weight: var(--fw-strong); }
 .inbox-nav-n.attn { background: var(--attn); color: var(--on-attn); font-size: var(--fs-tiny); font-weight: var(--fw-strong); }
-.inbox-search-actions .inbox-read-all { flex: none; height: 36px; padding: 0 9px; border-color: var(--line); }
+.inbox-search-actions .inbox-read-all { flex: none; height: var(--input-h); padding: 0 9px; border-color: var(--line); }
 .inbox-read-all > svg { width: 15px; height: 15px; }
 @media (max-width: 1180px) {
   .inbox-help-btn { width: auto; margin-top: 0; margin-left: auto; padding: 0 8px; }

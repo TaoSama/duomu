@@ -308,7 +308,7 @@ duomuApp.register(function* (shared) {
   function memSearchToolbarHTML() {
     const query = memSearch.query;
     const meta = memSearchMetaText();
-    return `<div class="mem-search-bar"><div class="mem-search">
+    return `<div class="mem-search-bar"><div class="mem-search input-group">
         ${(0, shared.ico)("search")}
         <input type="search" data-mem-search autocomplete="off" spellcheck="false"
           value="${(0, shared.esc)(query)}"

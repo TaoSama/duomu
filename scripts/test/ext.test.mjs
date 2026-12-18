@@ -194,7 +194,7 @@ test("bulk read sits next to search and is enabled only for unread search result
     { id: "2", ext: "larkx", name: "未读群", kind: "group", unread: 1 },
   ] };
   const html = (query) => ext.inboxHTML(data, "", null, "larkx", "", { query });
-  assert.match(html(""), /class="inbox-search-actions"><div class="inbox-search">[\s\S]*?<\/div><button[^>]+data-inbox-read-all[^>]*><svg[^>]*[\s\S]*?<span>全部已读<\/span><\/button><\/div>/);
+  assert.match(html(""), /class="inbox-search-actions"><div class="inbox-search input-group">[\s\S]*?<\/div><button[^>]+data-inbox-read-all[^>]*><svg[^>]*[\s\S]*?<span>全部已读<\/span><\/button><\/div>/);
   assert.match(html(""), /data-inbox-filters="larkx"[\s\S]*data-inbox-filter-arrow="-1"[\s\S]*data-inbox-filter-arrow="1"/);
   assert.doesNotMatch(html("未读群"), /data-inbox-read-all[^>]* disabled/);
   assert.match(html("已读会话"), /data-inbox-read-all[^>]* disabled/);

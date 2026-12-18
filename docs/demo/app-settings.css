@@ -89,10 +89,8 @@
 .chip-btn.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: var(--fw-medium); }
 .chip-btn:not(.on):hover, .tm-days button:not(.on):hover { border-color: var(--fg-4); background: var(--bg-2); color: var(--fg); }
 .tm-clocks { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.tm-clock-item { display: inline-flex; align-items: center; gap: 2px; border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round)); background: var(--bg); padding-right: 2px; }
-.tm-clock-item input[type=time] { border: 0; background: transparent; height: calc(var(--input-h) - 2px); padding-right: 6px; box-shadow: none; }
-.tm-clock-item input[type=time]:focus { box-shadow: none; }
-.tm-clock-item:focus-within { border-color: var(--fg-2); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 8%, transparent); }
+.tm-clock-item { display: inline-flex; gap: 2px; padding-inline-end: 2px; }
+.tm-clock-item input { padding-inline-end: 6px; }
 .tm-clock-rm { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; background: transparent; color: var(--t-meta); border-radius: calc(6px * var(--round)); }
 .tm-clock-rm[hidden] { display: none; }
 .tm-clock-rm:hover { background: var(--bg-3); color: var(--fg); }

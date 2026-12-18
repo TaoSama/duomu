@@ -126,7 +126,7 @@ duomuApp.register(function* (shared) {
     tools.innerHTML = `<div class="seg prompt-tabs" role="group" aria-label="${esc(tx("prompt.title"))}">
       <button type="button" class="${tab === "templates" ? "on" : ""}" data-action="tab" data-tab="templates">${esc(tx("prompt.templates"))}</button>
       <button type="button" class="${tab === "recent" ? "on" : ""}" data-action="tab" data-tab="recent">${esc(tx("prompt.recent"))}</button></div>
-      ${count < 5 ? "" : `<div class="prompt-search">${icon("search")}<input type="search" data-prompt-search value="${esc(query)}" aria-label="${esc(tx("prompt.search"))}" placeholder="${esc(tx(tab === "templates" ? "prompt.searchTemplates" : "prompt.searchRecent"))}" autocomplete="off"></div>`}`;
+      ${count < 5 ? "" : `<div class="prompt-search input-group">${icon("search")}<input class="native-search-clear" type="search" data-prompt-search value="${esc(query)}" aria-label="${esc(tx("prompt.search"))}" placeholder="${esc(tx(tab === "templates" ? "prompt.searchTemplates" : "prompt.searchRecent"))}" autocomplete="off"></div>`}`;
     restore?.();
   }
 

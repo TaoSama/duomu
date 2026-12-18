@@ -28,13 +28,7 @@
   z-index: 18;
   inset: calc(100% + 4px) 0 auto auto;
   width: min(320px, calc(100vw - 32px));
-  padding: 6px;
-  border: var(--bw) solid var(--line);
-  border-radius: calc(12px * var(--round));
-  background: var(--bg);
-  box-shadow: var(--shadow);
 }
-.wb-messages-search-panel .inbox-search { height: 34px; }
 .wb-messages-alert { margin-inline-end: 6px; }
 .wb-messages-sync {
   display: flex;
@@ -75,9 +69,7 @@
   .wb-messages-toolbar > .icon-btn, .wb-messages-tools > [data-menu] { min-width: 44px; min-height: 44px; }
   .wb-messages-menu { max-height: 65dvh; }
   .wb-messages-menu button { min-height: 44px; }
-  .wb-messages-search-panel .inbox-search { min-height: calc(44px + 2 * var(--bw)); }
   .wb-messages-search-panel .inbox-search-clr, .wb-messages-page .inbox-help-bar .icon-btn { min-width: 44px; min-height: 44px; }
-  .wb-messages-search-panel .inbox-search input { min-height: 44px; font-size: var(--fs-lead); }
   .wb-messages-page .inbox-split { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
   .wb-messages-page .inbox-row { content-visibility: visible; }
 }

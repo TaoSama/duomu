@@ -65,7 +65,7 @@ test("desktop log chips are 30px and the mobile breakpoint raises them to 44px",
   assert.match(chip[1], /height:\s*30px/);
   const mobile = mediaBlockContaining(automationCSS, "@media (max-width: 760px)", ".log-chip { height: 44px");
   assert.match(mobile, /\.log-chip\s*\{[^}]*height:\s*44px/);
-  assert.match(mobile, /\.log-machine,\s*\.log-search-wrap input\s*\{[^}]*height:\s*44px/);
+  assert.match(mobile, /\.log-machine\s*\{[^}]*height:\s*44px/);
 });
 
 test("resource alert bar keeps a 34px desktop minimum and declares the mobile 44 action target", () => {

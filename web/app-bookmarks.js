@@ -467,7 +467,7 @@ duomuApp.register(function* (shared) {
 
     return `<div class="bm-panel-tools">
       <div class="inbox-search-actions">
-        <label class="inbox-search bm-search">
+        <label class="inbox-search bm-search input-group">
           ${ico("search")}
           <input type="search" id="bm-panel-q" value="${esc(bmFilter.q)}" placeholder="${esc(L("filterPh", null, "筛选书签、提问或标签…"))}" aria-label="${esc(L("filterAria", null, "筛选书签"))}" autocomplete="off">
           <button type="button" class="inbox-search-clr" data-bm-q-clear aria-label="${esc(L("clearFilter", null, "清空筛选"))}" title="${esc(L("clearFilter", null, "清空筛选"))}"${bmFilter.q ? "" : " hidden"}>${ico("x")}</button>

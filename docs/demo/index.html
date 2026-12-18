@@ -260,7 +260,9 @@
 
 <dialog class="sheet wb-command-palette" id="wb-switcher" data-i18n-aria="wb.searchOrRun" aria-label="搜索或执行">
   <div class="wb-command-search">
-    <input type="search" id="wb-module-query" data-i18n-aria="wb.searchPh" data-i18n-placeholder="wb.searchPh" aria-label="搜模块、执行动作或问 Duomu" placeholder="搜模块、执行动作或问 Duomu" autocomplete="off" autofocus>
+    <div class="input-group">
+      <input type="search" id="wb-module-query" data-i18n-aria="wb.searchPh" data-i18n-placeholder="wb.searchPh" aria-label="搜模块、执行动作或问 Duomu" placeholder="搜模块、执行动作或问 Duomu" autocomplete="off" autofocus>
+    </div>
     <button type="button" class="icon-btn wb-icon-btn" data-wb-close-switcher data-i18n-aria="common.close" aria-label="关闭"></button>
   </div>
   <nav class="wb-command-results" id="wb-mobile-nav" data-i18n-aria="wb.searchResultsAria" aria-label="搜索结果"></nav>
