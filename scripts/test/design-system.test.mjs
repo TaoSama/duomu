@@ -163,3 +163,9 @@ test("chat selection buttons share a 32px desktop token and a touch-only 44px he
   assert.match(mobile, /\.qbar\.chat-quote-bar button\s*\{\s*height: 44px;/);
   assert.deepEqual(findDesktopTouchSizes(quotes), []);
 });
+
+test("the chat selection toolbar uses the full-screen drawer layer at tablet and touch widths", () => {
+  const quotes = readWebCSS("app-chat-quotes.css");
+  assert.match(quotes, /@media \(max-width: 1000px\), \(max-height: 500px\) and \(pointer: coarse\) \{\s*(?:\/\*[^*]*\*\/\s*)?\.qbar\.chat-quote-bar \{ z-index: 49; \}\s*\}/);
+  assert.equal([...quotes.matchAll(/z-index:/g)].length, 1, "desktop inherits the base toolbar layer");
+});

@@ -50,9 +50,12 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+@media (max-width: 1000px), (max-height: 500px) and (pointer: coarse) {
+  /* The toolbar follows the full-screen conversation drawer in the DOM. */
+  .qbar.chat-quote-bar { z-index: 49; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .qbar.chat-quote-bar {
-    z-index: 49; /* Clear the full-screen conversation drawer, below the file viewer. */
     right: auto;
     bottom: auto;
     padding: 4px;

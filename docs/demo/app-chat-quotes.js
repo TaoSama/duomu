@@ -236,7 +236,7 @@ duomuApp.register(function* (shared) {
       else showMode("");
       return;
     }
-    bar.style.height = "";
+    bar.style.minHeight = "";
     bar.style.maxWidth = "";
     if (shared.narrow()) {
       // Keep the native handles and menu clear around a bottom-edge selection.
@@ -259,8 +259,9 @@ duomuApp.register(function* (shared) {
       if (mode === "top") bar.style.top = visibleTop + gap + "px";
       else if (mode === "above") bar.style.top = clip.bottom + "px";
       else {
-        bar.style.top = cboxRect.top + "px";
-        bar.style.height = cboxRect.height + "px";
+        // Keep the composer footprint when it fits and grow upwards for extra rows.
+        bar.style.minHeight = cboxRect.height + "px";
+        bar.style.top = Math.max(visibleTop + gap, cboxRect.bottom - bar.getBoundingClientRect().height) + "px";
       }
       return;
     }

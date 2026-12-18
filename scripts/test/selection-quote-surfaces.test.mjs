@@ -193,7 +193,7 @@ function surfacesHarness() {
   const superMsg = makeMessage(superThread, { selectableClass: ".chat-quote-body" });
   superMsg.msg.dataset.id = "e1";
   return {
-    bindings, events, emit, selection, bar, forms, calls, shared,
+    bindings, events, emit, selection, bar, cbox, forms, calls, shared,
     buttons: { copy: copyButton, main: mainButton, toDuomu: toDuomuButton },
     superMsg,
     topicThread, topicMsg: makeMessage(topicThread, { selectableClass: ".chat-quote-body" }),
@@ -399,4 +399,32 @@ test("topic toolbar renders the shared icons and full labels in action order", (
     ["data-bm-selection", "bookmark-plus", ["存为书签", "书签"]],
     ["data-aside", "message-circle", ["侧边聊天"]],
   ]);
+});
+
+test("a docked mobile toolbar keeps the composer footprint and grows upward for a third row", () => {
+  const h = surfacesHarness();
+  h.shared.narrow = () => true;
+  h.cbox.getBoundingClientRect = () => ({
+    left: 12, right: 378, width: 366, top: 730, bottom: 832, height: 102,
+  });
+  let contentHeight = 100;
+  // The browser measures the lower bound from the composer and the natural
+  // height from wrapped content after the toolbar width is set.
+  h.bar.getBoundingClientRect = () => ({
+    height: Math.max(contentHeight, parseFloat(h.bar.style.minHeight) || 0),
+  });
+  h.selectIn("topic", h.topicMsg.body, "Two rows");
+  assert.equal(h.forms["run-composer"].classList.contains("chat-quote-dock"), true);
+  assert.equal(h.bar.style.top, "730px");
+  assert.equal(h.bar.style.minHeight, "102px");
+  assert.equal(h.bar.style.height, undefined);
+  contentHeight = 146;
+  h.selectIn("topic", h.topicMsg.body, "Three rows");
+  assert.equal(h.bar.style.top, "686px");
+  assert.equal(parseFloat(h.bar.style.top) + h.bar.getBoundingClientRect().height, 832);
+
+  h.shared.narrow = () => false;
+  h.selectIn("topic", h.topicMsg.body, "Desktop");
+  assert.equal(h.bar.style.minHeight, "");
+  assert.equal(h.forms["run-composer"].classList.contains("chat-quote-dock"), false);
 });
