@@ -67,6 +67,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
     globalThis: {},
     location: shared.location,
     window: {},
+    innerHeight: 800, innerWidth: 1280,
     structuredClone: (v) => JSON.parse(JSON.stringify(v)),
     setTimeout, clearTimeout, URLSearchParams, URL,
     // Inbox renderers are exercised by their own tests; these stubs only
@@ -102,7 +103,7 @@ function harness(sup = { kb: true, kb_status: "on" }) {
   shared.api = async (path, opts) => { calls.push([path, opts]); return routes[path]?.(path, opts) ?? {}; };
   const routes = {};
   return {
-    shared, calls, hosts, routes,
+    shared, calls, hosts, routes, document: sandbox.document,
     async click(target) {
       for (const fn of clickHandlers) await fn({ target });
     },
@@ -279,14 +280,18 @@ test("loading the next archive disables old entry actions but leaves back naviga
   const col = ctx.hosts.get("kb-detail-col");
   const oldMore = { disabled: false, dataset: { kbMore: "" } };
   const oldBack = { disabled: false, dataset: { kbBack: "" } };
+  const oldTimeline = { disabled: false, dataset: { kbTlToggle: "" } };
+  const oldPeople = { disabled: false, dataset: { kbPeopleToggle: "" } };
   col.querySelectorAll = (selector) => {
     const attrs = [...selector.matchAll(/data-([a-z-]+)/g)]
       .map((match) => match[1].replace(/-([a-z])/g, (_, ch) => ch.toUpperCase()));
-    return [oldMore, oldBack].filter((el) => attrs.some((attr) => Object.hasOwn(el.dataset, attr)));
+    return [oldMore, oldBack, oldTimeline, oldPeople].filter((el) => attrs.some((attr) => Object.hasOwn(el.dataset, attr)));
   };
   const renderingB = ctx.renderB();
   try {
     assert.equal(oldMore.disabled, true);
+    assert.equal(oldTimeline.disabled, true);
+    assert.equal(oldPeople.disabled, true);
     assert.equal(oldBack.disabled, false);
   } finally {
     await renderingB;
@@ -765,6 +770,90 @@ test("document cards use the resolved message proof even with URL-only provenanc
   assert.match(html, /class="kb-document-card" data-conv-id="larkx:chat" data-msg-id="m1" data-kb-reader-links=/);
   assert.match(html, /data-tone="docx"/);
   assert.doesNotMatch(html, /data-msg-id="url:/);
+});
+
+test("a partial project keeps timeline and people controls working during a detail outage", async () => {
+  const { shared, hosts, routes, click } = harness();
+  const entry = { object_id: "partial-project", kind: "project", title: "Partial project" };
+  const path = "/api/kb/entries/partial-project";
+  const links = Array.from({ length: 13 }, (_, i) => ({ to: `person-${i}`, kind: "person", title: `Person ${i + 1}` }));
+  const timeline = Array.from({ length: 5 }, (_, i) => ({ entry_text: `Milestone ${i + 1}` }));
+  let requests = 0;
+  routes[path] = () => {
+    requests++;
+    if (requests === 2) throw new Error("detail unavailable");
+    return { entry, links, partial: requests === 1 };
+  };
+  routes[path + "/timeline"] = () => ({ entries: timeline });
+  shared.kbState.selectedId = entry.object_id;
+  const html = () => hosts.get("kb-detail-col").innerHTML;
+  const toggle = async (key) => {
+    const button = { dataset: { [key]: "" }, closest: (sel) => sel === "button" ? button : null };
+    await click(button);
+  };
+
+  await shared.renderKBDetail(entry.object_id);
+  assert.match(html(), /data-kb-tl-toggle/);
+  assert.match(html(), /data-kb-people-toggle/);
+  assert.doesNotMatch(html(), /Milestone 5|Person 13/);
+  await toggle("kbTlToggle");
+  await toggle("kbPeopleToggle");
+  assert.match(html(), /Milestone 5/);
+  assert.match(html(), /Person 13/);
+  assert.equal(requests, 1, "local controls keep working without fetching details");
+
+  await shared.renderKBDetail(entry.object_id);
+  assert.match(html(), /detail unavailable/);
+  await shared.renderKBDetail(entry.object_id);
+  assert.match(html(), /Milestone 5/);
+  assert.match(html(), /Person 13/);
+  await shared.renderKBDetail(entry.object_id);
+  assert.equal(requests, 3, "only the complete response satisfies subsequent opens");
+});
+
+test("a partial document keeps promote, ask, and more actions wired to the displayed archive", async () => {
+  const { shared, hosts, routes, document, click } = harness();
+  const entry = { object_id: "partial-document", kind: "doc", title: "Document notes" };
+  const path = "/api/kb/entries/partial-document";
+  routes[path] = () => ({ entry, partial: true });
+  routes[path + "/summary"] = () => ({ summary: "The archive summary." });
+  shared.kbState.selectedId = entry.object_id;
+  const prompts = [];
+  shared.mainChatTarget = () => ({
+    form: { _appendShare: async (text) => prompts.push(text) },
+  });
+  let promotion;
+  shared.kbHelpers.openSheet = (id, html) => {
+    promotion = { id, html };
+    return { querySelectorAll: () => [], querySelector: () => ({ addEventListener() {} }) };
+  };
+  const menu = {
+    style: {},
+    addEventListener() {},
+    querySelector: () => ({ addEventListener() {} }),
+  };
+  document.createElement = () => menu;
+  const press = async (dataset) => {
+    const button = {
+      dataset,
+      closest: (sel) => sel === "button" ? button : null,
+      getBoundingClientRect: () => ({ bottom: 50, left: 80 }),
+    };
+    await click(button);
+  };
+
+  await shared.renderKBDetail(entry.object_id);
+  assert.match(hosts.get("kb-detail-col").innerHTML, /data-kb-promote="partial-document"/);
+  await press({ kbPromote: entry.object_id });
+  assert.equal(promotion?.id, "kb-promote-dialog");
+  assert.match(promotion.html, /Document notes/);
+  await press({ kbMore: "" });
+  assert.equal(document.body._last, menu);
+  assert.match(menu.innerHTML, /data-kb-menu-map/);
+  assert.match(menu.innerHTML, /data-kb-menu-delete/);
+  await press({ kbAsk: "" });
+  assert.match(prompts[0], /Document notes/);
+  assert.match(prompts[0], /The archive summary/);
 });
 
 test("reopening a partial document fetches the reader proof and caches the complete detail", async () => {

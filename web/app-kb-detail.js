@@ -27,7 +27,8 @@ duomuApp.register(function* (shared) {
 
   async function loadDetail(id, seq) {
     const detail = h().state.detail;
-    if (detail.has(id)) return detail.get(id);
+    const cached = detail.get(id);
+    if (cached && !cached.partial) return cached;
     const [data, summaryRes] = await Promise.all([
       h().api.detail(id),
       h().api.summary(id).catch(emptyOn404({ summary: "" })),
@@ -49,9 +50,12 @@ duomuApp.register(function* (shared) {
       links: (data.links || []).map((link) => ({ ...link, portrait: data.portraits?.[link.target_id] })),
       summary: summaryRes.summary || "",
       notes: data.notes || "",
+      partial: Boolean(data.partial),
+      _tlExpanded: Boolean(cached?._tlExpanded),
+      _peopleExpanded: Boolean(cached?._peopleExpanded),
     };
     if (seq === detailSeq && detail === h().state.detail) {
-      if (!data.partial) detail.set(id, bundle);
+      detail.set(id, bundle);
       titleCache.set(id, bundle.entry.title || id);
     }
     return bundle;
@@ -411,7 +415,7 @@ duomuApp.register(function* (shared) {
     return `<div class="kb-document-card"${attrs}>${duomuInboxMessage.render(view)}</div>`;
   }
 
-  async function renderKBDetail(id, q = "") {
+  async function renderKBDetail(id, q = "", currentBundle) {
     const seq = ++detailSeq;
     const col = shared.$("#kb-detail-col");
     if (!col) return;
@@ -424,11 +428,11 @@ duomuApp.register(function* (shared) {
     const focusSel = sameId
       ? globalThis.duomuViewState?.captureFocus(col, ["data-kb-visibility", "data-kb-unlink", "data-kb-reallow", "data-kb-more", "data-kb-ask"])
       : "";
-    col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask],[data-kb-detail-retry]")
+    col.querySelectorAll?.("[data-kb-unlink],[data-kb-reallow],[data-kb-visibility],[data-kb-promote],[data-kb-more],[data-kb-ask],[data-kb-tl-toggle],[data-kb-people-toggle],[data-kb-detail-retry]")
       .forEach((b) => { b.disabled = true; });
     let bundle;
     try {
-      bundle = await loadDetail(id, seq);
+      bundle = currentBundle ?? await loadDetail(id, seq);
       if (seq !== detailSeq) return;
     } catch (err) {
       if (seq !== detailSeq) return;
@@ -871,7 +875,7 @@ duomuApp.register(function* (shared) {
         const bundle = st.detail.get(st.selectedId);
         if (bundle) {
           bundle._tlExpanded = !bundle._tlExpanded;
-          await renderKBDetail(st.selectedId, st.query.trim());
+          await renderKBDetail(st.selectedId, st.query.trim(), bundle);
         }
         return;
       }
@@ -879,7 +883,7 @@ duomuApp.register(function* (shared) {
         const bundle = st.detail.get(st.selectedId);
         if (bundle) {
           bundle._peopleExpanded = !bundle._peopleExpanded;
-          await renderKBDetail(st.selectedId, st.query.trim());
+          await renderKBDetail(st.selectedId, st.query.trim(), bundle);
         }
         return;
       }
