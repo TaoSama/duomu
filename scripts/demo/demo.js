@@ -701,11 +701,11 @@
     }),
   ];
   let demoResourceAlerts = new URLSearchParams(location.search).has("resource-alert") ? [{
-    id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
+    id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger",
     summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: ago(3),
   }] : [];
   window.demoResourceAlerts = (visible) => {
-    demoResourceAlerts = visible ? [{ id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger", summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString() }] : [];
+    demoResourceAlerts = visible ? [{ id: "resource:demo", dismiss_id: "resource:demo", machine_id: "hub", machine: "hub", kind: "resource_critical", severity: "danger", summary: "hub 资源危险（已暂停新派活）", reason: "可用内存 2.1 GiB / 32.0 GiB (6.6%)", since: new Date().toISOString() }] : [];
     pushAll();
   };
 
@@ -1839,6 +1839,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       demoResourceAlerts = demoResourceAlerts.map((alert) => ({ ...alert, muted_until: until }));
       pushAll();
       return json({ ok: true, muted_until: until });
+    }
+    if (p === "/api/super/resource-alert/dismiss" && method === "POST") {
+      demoResourceAlerts = demoResourceAlerts.map((alert) => alert.dismiss_id === body.id ? { ...alert, dismissed: true } : alert);
+      pushAll();
+      return json({ ok: true });
     }
     if (p === "/api/super/activity-logs") {
       const cat = q.get("cat") || "all", machine = q.get("machine") || "", query = (q.get("q") || "").toLowerCase();

@@ -1,4 +1,4 @@
-// web/app-resource-alerts.js regression: appearance, multi-alert copy,
+// web/app-resource-alerts.js regression: appearance, single-alert dismissal,
 // all-muted state, mute API fan-out/optimistic update, failure toast, and
 // automatic recovery disappearance with task-dock relayout.
 // node --test scripts/test/resource-alerts-unit.test.mjs
@@ -60,19 +60,22 @@ function loadAlerts(options = {}) {
   vm.runInContext(source, sandbox);
   const exported = iterator.next().value;
   iterator.next();
-  const clickMute = async () => {
+  const click = async (target, id) => {
     const button = {
       disabled: false,
+      dataset: { resourceDismiss: id },
       attrs: new Map(),
       setAttribute(k, v) { this.attrs.set(k, v); },
       removeAttribute(k) { this.attrs.delete(k); },
       getAttribute(k) { return this.attrs.get(k) ?? null; },
     };
-    const event = { target: { closest: (selector) => (selector === "[data-resource-mute]" ? button : null) } };
+    const event = { target: { closest: (selector) => (selector === target ? button : null) } };
     await bar.listeners.click(event);
     return button;
   };
-  return { exported, shared, bar, dockSyncs, toasts, busyCalls, apiCalls, clickMute };
+  const clickMute = () => click("[data-resource-mute]");
+  const clickDismiss = (id) => click("[data-resource-dismiss]", id);
+  return { exported, shared, bar, dockSyncs, toasts, busyCalls, apiCalls, clickMute, clickDismiss };
 }
 
 const alert = (over = {}) => ({
@@ -101,20 +104,20 @@ test("a single alert shows summary, reason, log deep link, and mute action", () 
   assert.equal(h.dockSyncs.length, 1);
 });
 
-test("multiple alerts use the count title and join reasons with the Chinese separator", () => {
+test("multiple alerts show their own summaries, reasons and close buttons with shared mute", () => {
   const h = loadAlerts({
     alerts: [
-      alert({ machine_id: "hub", reason: "内存不足" }),
-      alert({ id: "ra-2", machine_id: "mac", kind: "disk_full", summary: "mac 磁盘满", reason: "磁盘 99%" }),
+      alert({ dismiss_id: "first", machine_id: "hub", reason: "内存不足" }),
+      alert({ dismiss_id: "second", id: "ra-2", machine_id: "mac", kind: "disk_full", summary: "mac 磁盘满", reason: "磁盘 99%" }),
     ],
   });
   h.exported.renderResourceAlerts();
-  assert.match(h.bar.innerHTML, /2 台电脑需要处理/);
-  assert.match(h.bar.innerHTML, /内存不足；磁盘 99%/);
+  assert.match(h.bar.innerHTML, /内存不足.*data-resource-dismiss="first"/s);
+  assert.match(h.bar.innerHTML, /磁盘 99%.*data-resource-dismiss="second"/s);
   assert.match(h.bar.innerHTML, /全部静音 2h/);
 });
 
-test("multiple incidents on one machine do not inflate the machine count", () => {
+test("multiple incidents on one machine render separately", () => {
   const h = loadAlerts({
     alerts: [
       alert({ id: "resource-1", reason: "内存不足" }),
@@ -122,9 +125,36 @@ test("multiple incidents on one machine do not inflate the machine count", () =>
     ],
   });
   h.exported.renderResourceAlerts();
-  assert.doesNotMatch(h.bar.innerHTML, /2 台电脑需要处理/);
-  assert.match(h.bar.innerHTML, /hub 资源危险/);
-  assert.match(h.bar.innerHTML, /内存不足；已离线 3m/);
+  assert.match(h.bar.innerHTML, /hub 资源危险.*内存不足/s);
+  assert.match(h.bar.innerHTML, /hub 离线.*已离线 3m/s);
+});
+
+test("dismiss posts only the selected incident and applies visibility from the next snapshot", async () => {
+  const first = alert({ dismiss_id: "first" });
+  const second = alert({ id: "ra-2", dismiss_id: "second", summary: "另一条告警" });
+  const h = loadAlerts({ alerts: [first, second] });
+  h.exported.renderResourceAlerts();
+  await h.clickDismiss("first");
+  assert.equal(h.apiCalls.length, 1);
+  assert.equal(h.apiCalls[0].url, "/api/super/resource-alert/dismiss");
+  assert.deepEqual({ ...h.apiCalls[0].opts.body }, { id: "first" });
+  h.shared.sup.resource_alerts = [{ ...first, dismissed: true }, second];
+  h.exported.renderResourceAlerts();
+  assert.doesNotMatch(h.bar.innerHTML, /data-resource-dismiss="first"/);
+  assert.match(h.bar.innerHTML, /data-resource-dismiss="second"/);
+  assert.match(h.bar.innerHTML, /全部静音 2h/);
+  h.shared.sup.resource_alerts[1] = { ...second, dismissed: true };
+  h.exported.renderResourceAlerts();
+  assert.equal(h.bar.hidden, true);
+});
+
+test("a failed dismiss leaves the row visible and enables retry", async () => {
+  const h = loadAlerts({ alerts: [alert({ dismiss_id: "first" })], apiError: new Error("dismiss failed") });
+  h.exported.renderResourceAlerts();
+  const button = await h.clickDismiss("first");
+  assert.match(h.bar.innerHTML, /data-resource-dismiss="first"/);
+  assert.deepEqual(h.toasts, ["dismiss failed"]);
+  assert.equal(button.getAttribute("aria-busy"), null);
 });
 
 const cacheAlert = (over = {}) => {
@@ -135,22 +165,15 @@ const cacheAlert = (over = {}) => {
     reason: "建议手动检查网关或账号",
     ...over,
   });
-  // When the title is an aggregate machine count, every reason must carry
-  // its own session details.
-  return { ...view, reason: `${view.machine || view.machine_id} · ${view.summary}；${view.reason}` };
-};
-
-const cacheAlertWithoutRepeatedSummary = (over = {}) => {
-  const view = cacheAlert(over);
-  return { ...view, reason: `${view.machine || view.machine_id}；建议手动检查网关或账号` };
+  return { ...view, reason: `${view.machine || view.machine_id}；${view.reason}` };
 };
 
 test("a single cache alert shows its summary once and keeps machine and advice", () => {
-  const view = cacheAlertWithoutRepeatedSummary();
+  const view = cacheAlert();
   const h = loadAlerts({ alerts: [view] });
   h.exported.renderResourceAlerts();
   const html = h.bar.innerHTML;
-  assert.equal(html.split(view.summary).length - 1, 1, html);
+  assert.equal(html.split(`<strong>${view.summary}</strong>`).length - 1, 1, html);
   assert.match(html, /hub；建议手动检查网关或账号/);
 });
 
@@ -166,7 +189,6 @@ test("cache alerts on multiple machines retain every session, machine and hit ra
   });
   h.exported.renderResourceAlerts();
   const html = h.bar.innerHTML;
-  assert.match(html, /2 台电脑需要处理/);
   for (const text of ["node-a", "node-b", "Router 会话 sess-rou", "10%", "Worker worker-1", "sess-wor", "45%"]) {
     assert.ok(html.includes(text), `resource bar lost ${text}: ${html}`);
   }
@@ -175,7 +197,7 @@ test("cache alerts on multiple machines retain every session, machine and hit ra
 test("multiple cache sessions on one machine retain the non-first session details", () => {
   const h = loadAlerts({
     alerts: [
-      cacheAlertWithoutRepeatedSummary(),
+      cacheAlert(),
       cacheAlert({
         id: "cache-2",
         summary: "Worker worker-1 会话 sess-wor 提示词缓存命中率 45%，连续 20 次低于 80%",
