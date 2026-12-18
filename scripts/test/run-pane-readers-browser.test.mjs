@@ -25,6 +25,32 @@ for (const viewport of [
         const topicAction = reader.locator(".pt-topic-state");
         const bookmark = page.locator("#task-panel [data-bm-open]").first();
 
+        const filtered = "首页性能优化";
+        await page.locator("[data-ptx-bar-toggle]").click();
+        await page.locator(`.ptx-bar-panel [data-ptx-filter="${filtered}"]`).click();
+        const readInPanel = page.locator(`.ptx-bar-note [data-pt-open="${filtered}"]`);
+        await readInPanel.click();
+        await topicAction.waitFor({ state: "visible" });
+
+        // Hold the history traversal to verify that the close button works
+        // even before (or without) the browser dispatching popstate.
+        await page.evaluate(() => {
+          history.back = () => {};
+        });
+        await close.click();
+        await reader.waitFor({ state: "hidden" });
+        await page.evaluate(() => {
+          delete history.back;
+          history.back();
+        });
+        await page.waitForFunction(() => !history.state?.reader);
+        assert.equal(await readInPanel.isVisible(), true);
+        await page.goForward();
+        await topicAction.waitFor({ state: "visible" });
+        await close.click();
+        await reader.waitFor({ state: "hidden" });
+        await page.locator(`.ptx-chip.on[data-ptx-filter="${filtered}"]`).click();
+
         await topic.click();
         await reader.waitFor({ state: "visible" });
         await topicAction.waitFor({ state: "visible" });

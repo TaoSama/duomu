@@ -176,8 +176,12 @@ duomuApp.register(function* (shared) {
   function dismissReader() {
     if (!reading) return;
     const st = history.state || {};
-    if (st.reader && shared.navCur === readerIdx && !st.leaderChat) { history.back(); return; }
+    // Dismiss the pane even if the browser does not deliver a Back traversal.
     closeReader();
+    if (st.reader && shared.navCur === readerIdx && !st.leaderChat && window.navigation?.canGoBack !== false) {
+      history.back();
+      return;
+    }
     readerShut = readerIdx;
     if (st.reader) history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
   }
