@@ -612,22 +612,30 @@ duomuApp.register(function* (shared) {
         }
       });
     }
-    form.addEventListener("submit", () => {
+    const resetColon = () => {
       closePop();
       guide = null;
       drawGuide();
       if (notice && form.contains?.(notice)) notice.hidden = true;
-    });
+    };
+    form._resetPromptColon = resetColon;
+
+    form.addEventListener("submit", resetColon);
 
     colonControllers.add({
       input,
       onLoaded() { if (typeof document !== "undefined" && document.activeElement === input) update(); },
       syncGuide() {
+        if (!guide) return;
         const spans = duomuPromptLibrary.fieldSpans(input.value);
         if (!spans.length) { guide = null; drawGuide(); }
-        else { guide = { name: spans[0].name, index: 1, total: spans.length }; drawGuide(); }
+        else {
+          const idx = Math.min(Math.max(0, guide.index - 1), spans.length - 1);
+          guide = { name: spans[idx].name, index: idx + 1, total: spans.length };
+          drawGuide();
+        }
       },
-      reset() { closePop(); guide = null; drawGuide(); },
+      reset: resetColon,
     });
   }
   attachColonImpl = initPromptColon;

@@ -193,8 +193,10 @@ duomuApp.register(function* (shared) {
     let active;
     const draw = (draft) => {
       if (draft !== active || form._isOptLinked?.()) return;
-      if (input.value !== draft.text) input.value = draft.text;
+      const textChanged = input.value !== draft.text;
+      if (textChanged) input.value = draft.text;
       (0, shared.grow)(input);
+      if (textChanged) form._resetPromptColon?.();
       fileBox?.draw();
       onSelect?.(draft);
       quoteBox.draw(draft);
@@ -288,6 +290,7 @@ duomuApp.register(function* (shared) {
       if (active === next) { active.hub = (0, shared.hubOf)(node); return active; }
       if (active && !form._isOptLinked?.() && active.text !== input.value) save(active);
       active = next;
+      form._resetPromptColon?.();
       if (!active.loading) active.loading = reload(active);
       active.hub = (0, shared.hubOf)(node);
       draw(active);
@@ -353,6 +356,7 @@ duomuApp.register(function* (shared) {
     form._syncOptDraft = () => {
       const opt = form._optDraft?.();
       if (!opt) return;
+      form._resetPromptColon?.();
       fileBox?.draw();
       quoteBox.draw(opt);
       if (form.id === "super-composer") shared.syncComposerTopic?.();
@@ -461,6 +465,7 @@ duomuApp.register(function* (shared) {
       if (owner === active) {
         input.value = owner.text;
         (0, shared.grow)(input);
+        form._resetPromptColon?.();
         fileBox?.draw();
         quoteBox.draw(owner);
         pasteBox?.draw(owner);

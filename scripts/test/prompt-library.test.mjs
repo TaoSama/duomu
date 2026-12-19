@@ -237,3 +237,257 @@ test("fieldSpans, filterItems and replaceColonToken locate placeholders for auto
   assert.equal(spans[1].name, "复现步骤");
   assert.equal(res.value.slice(spans[1].start, spans[1].end), "{{?复现步骤}}");
 });
+
+test("switching shared composer drafts resets colon popover, placeholder guide bar, and Tab handling", async () => {
+  const makeEl = (tag, id = "") => {
+    const listeners = new Map();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      className: "",
+      hidden: false,
+      value: "",
+      disabled: false,
+      readOnly: false,
+      selectionStart: 0,
+      selectionEnd: 0,
+      dataset: {},
+      style: {},
+      children,
+      parentNode: null,
+      _html: "",
+      get innerHTML() { return this._html; },
+      set innerHTML(v) { this._html = String(v); },
+      get textContent() { return this._html; },
+      set textContent(v) { this._html = String(v); },
+      setAttribute(k, v) { this[k] = v; },
+      getAttribute(k) { return this[k] ?? null; },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      prepend(...nodes) { for (const n of nodes) { n.parentNode = this; children.unshift(n); } },
+      appendChild(n) { n.parentNode = this; children.push(n); return n; },
+      insertAdjacentHTML() {},
+      insertAdjacentElement(pos, n) {
+        n.parentNode = this.parentNode || this;
+        if (this.parentNode) {
+          const i = this.parentNode.children.indexOf(this);
+          this.parentNode.children.splice(pos === "beforebegin" ? Math.max(0, i) : i + 1, 0, n);
+        }
+        return n;
+      },
+      replaceChildren(...nodes) { children.length = 0; this.append(...nodes); },
+      contains(node) {
+        if (node === this) return true;
+        return children.some((c) => c === node || c.contains?.(node));
+      },
+      querySelector(sel) {
+        const match = (n) => {
+          if (sel.startsWith("#")) return n.id === sel.slice(1);
+          if (sel.startsWith(".")) return (n.className || "").split(/\s+/).includes(sel.slice(1));
+          return false;
+        };
+        for (const part of sel.split(",").map((s) => s.trim())) {
+          const walk = (node) => {
+            for (const c of node.children) {
+              if (match(c, part) || (part.startsWith(".") && (c.className || "").split(/\s+/).includes(part.slice(1))) || (part.startsWith("#") && c.id === part.slice(1))) return c;
+              const hit = walk(c);
+              if (hit) return hit;
+            }
+            return null;
+          };
+          const found = walk(this);
+          if (found) return found;
+        }
+        return null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        ev.target ??= this;
+        ev.defaultPrevented ??= false;
+        ev.preventDefault ??= () => { ev.defaultPrevented = true; };
+        ev.stopImmediatePropagation ??= () => { ev._stopped = true; };
+        for (const fn of listeners.get(ev.type) || []) {
+          fn(ev);
+          if (ev._stopped) break;
+        }
+        return !ev.defaultPrevented;
+      },
+      focus() { doc.activeElement = this; },
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+      close() { this.open = false; },
+      showModal() { this.open = true; },
+      classList: { add() {}, remove() {}, toggle() {} },
+    };
+    return el;
+  };
+
+  const body = makeEl("body");
+  const form = makeEl("form", "composer");
+  const cbox = makeEl("div"); cbox.className = "cbox";
+  const editor = makeEl("div"); editor.className = "composer-editor";
+  const input = makeEl("textarea", "input");
+  const send = makeEl("button"); send.className = "send";
+  const superForm = makeEl("form", "super-composer");
+  const superInput = makeEl("textarea", "super-input");
+  const superCbox = makeEl("div"); superCbox.className = "cbox";
+  superForm.appendChild(superCbox);
+  editor.appendChild(input);
+  cbox.appendChild(editor);
+  form.appendChild(cbox);
+  form.appendChild(send);
+  body.appendChild(form);
+  body.appendChild(superForm);
+
+  const promptNotice = makeEl("div", "prompt-draft-notice");
+  promptNotice.hidden = true;
+  cbox.appendChild(promptNotice);
+  const byId = new Map([
+    ["login", { hidden: true }],
+    ["composer", form], ["input", input],
+    ["super-composer", superForm], ["super-input", superInput],
+    ["prompt-library", makeEl("dialog", "prompt-library")],
+    ["prompt-library-title", makeEl("h2", "prompt-library-title")],
+    ["prompt-library-note", makeEl("p", "prompt-library-note")],
+    ["prompt-library-tools", makeEl("div", "prompt-library-tools")],
+    ["prompt-library-body", makeEl("div", "prompt-library-body")],
+    ["prompt-library-notice", makeEl("p", "prompt-library-notice")],
+    ["prompt-library-error", makeEl("p", "prompt-library-error")],
+    ["prompt-library-foot", makeEl("footer", "prompt-library-foot")],
+    ["prompt-draft-notice", promptNotice],
+  ]);
+  const doc = {
+    body,
+    activeElement: null,
+    visibilityState: "visible",
+    addEventListener() {},
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => (sel.startsWith("#") ? byId.get(sel.slice(1)) || null : body.querySelector(sel)),
+  };
+
+  const toasts = [];
+  const i18nListeners = [];
+  const modules = [];
+  const shared = {
+    $: (sel, root) => (root ? root.querySelector(sel) : doc.querySelector(sel)),
+    esc,
+    ico: () => "<svg/>",
+    grow: () => {},
+    hubOf: () => null,
+    notifyDraftChange: () => {},
+    onDraftChange: () => {},
+    feedbackContext: () => ({}),
+    drawFeedback: () => {},
+    isSendKey: () => false,
+    composing: (e) => !!(e.isComposing || e.keyCode === 229),
+    trackOverlay: () => {},
+    untrackOverlay: () => {},
+    toast: (msg) => toasts.push(msg),
+    taskAuthenticated: true,
+    current: "pane-a",
+    paneDraftMachine: () => "",
+    drawPaneReply: () => {},
+    touchMQ: { matches: false, addEventListener() {} },
+    narrowMQ: { matches: false, addEventListener() {} },
+    bindFiles: () => ({ draw() {}, restore() {}, clear() {} }),
+    bindSlash: () => {},
+    fileQuotes: { bindDraft: () => ({ draw() {}, reveal() {}, focus() {} }) },
+    describeFeedback: () => null,
+    api: async (path) => {
+      if (path === "/api/super/saved-prompts") {
+        return {
+          items: [
+            { id: "p1", title: "排查线上问题", text: "定位 {{?服务名}} 在 {{?时间范围}} 的错误" },
+          ],
+        };
+      }
+      return { items: [] };
+    },
+  };
+
+  const env = vm.createContext({
+    console,
+    document: doc,
+    window: { addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {}, length: 0, key: () => null },
+    addEventListener() {},
+    Event: class { constructor(type) { this.type = type; } },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    DuomuI18n: { t: (k) => k, onChange: (fn) => i18nListeners.push(fn) },
+    duomuApp: { register: (gen) => modules.push(gen) },
+    duomuShareStorage: {
+      epoch: async () => 1,
+      draftKey: (f, id, node) => `${f}:${node}:${id}`,
+      emptyDraft: () => ({ text: "", reply: null, files: [], quotes: [], pastes: [] }),
+      getDraft: async () => null,
+      writeDraft: async (_k, _s, _b, next) => next,
+      hasDraft: (r) => !!(r && r.text),
+      draftMeta: (r) => r,
+      draftQuotesDiffer: () => false,
+      draftPastesDiffer: () => false,
+      init: async () => 1,
+      listDrafts: async () => [],
+      deleteDraft: async () => {},
+      clearDrafts: async () => {},
+      pruneDrafts: async () => {},
+      newID: () => "id1",
+    },
+    duomuPromptLibrary: core,
+  });
+
+  vm.runInContext(readFileSync(new URL("../../web/app-composer-drafts.js", import.meta.url), "utf8"), env);
+  vm.runInContext(readFileSync(new URL("../../web/app-prompt-library.js", import.meta.url), "utf8"), env);
+
+  const gens = modules.map((g) => g(shared));
+  for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
+  for (const g of gens) g.next();
+
+  form._selectDraft();
+  await shared.preloadPromptLibrary();
+
+  const pop = cbox.querySelector(".prompt-colon-pop");
+  const guideBar = cbox.querySelector(".prompt-placeholder-bar");
+  assert.ok(pop && guideBar, "colon popover and placeholder guide bar must mount");
+
+  // 1. In pane-a, type `:` and select parameterized template -> guide bar appears & auto-selects 1st field.
+  input.focus();
+  input.value = ":";
+  input.setSelectionRange(1, 1);
+  input.dispatchEvent({ type: "input" });
+  assert.equal(pop.hidden, false, "colon popover opens in pane-a");
+
+  const enterEv = { type: "keydown", key: "Enter", shiftKey: false };
+  input.dispatchEvent(enterEv);
+  assert.equal(enterEv.defaultPrevented, true);
+  assert.equal(pop.hidden, true);
+  assert.equal(guideBar.hidden, false, "placeholder guide bar visible in pane-a");
+  assert.equal(input.value.slice(input.selectionStart, input.selectionEnd), "{{?服务名}}");
+
+  // 2. Also open `:` popover and show #prompt-draft-notice in pane-a to verify switching clears all three.
+  promptNotice.hidden = false;
+  input.value += " :";
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.dispatchEvent({ type: "input" });
+  assert.equal(pop.hidden, false, "colon popover re-opened in pane-a");
+
+  // 3. Switch shared #composer to empty session pane-b via _selectDraft().
+  shared.current = "pane-b";
+  form._selectDraft();
+  assert.equal(input.value, "", "pane-b starts with empty draft");
+  assert.equal(pop.hidden, true, "switching to pane-b must close colon popover");
+  assert.equal(guideBar.hidden, true, "switching to pane-b must hide placeholder guide bar");
+  assert.equal(promptNotice.hidden, true, "switching to pane-b must hide prompt draft notice");
+
+  // 4. Pressing Tab in pane-b must NOT be hijacked by pane-a's old placeholder guide.
+  const tabEv = { type: "keydown", key: "Tab", shiftKey: false };
+  input.dispatchEvent(tabEv);
+  assert.equal(tabEv.defaultPrevented, false, "Tab in pane-b must not be hijacked after switching sessions");
+  assert.equal(toasts.length, 0, "no stale placeholder toast may fire in pane-b");
+
+  // 5. Language change after reset must not resurrect the hidden guide bar.
+  for (const fn of i18nListeners) fn();
+  assert.equal(guideBar.hidden, true, "i18n change must not reopen reset guide bar");
+});
