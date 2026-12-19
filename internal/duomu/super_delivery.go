@@ -405,26 +405,34 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			nonce = baseline.Nonce
 		}
 		machine := machineOf(pane)
-		if lark.mode != "" && (len(list[0].LarkImages) != 0 || len(list[0].LarkFiles) != 0 || len(list[0].LarkMediaRefs) != 0 || list[0].LarkMediaUnavailable) {
-			var (
-				imgs, fls        []string
-				fetchUnavailable bool
-				fetchedRefs      bool
-			)
-			if len(list[0].LarkMediaRefs) != 0 {
-				fetchedRefs = true
-				imgs, fls, fetchUnavailable = sp.ensureTriggerMedia(ctx, list[0].ID)
-			} else {
-				imgs, fls, fetchUnavailable = list[0].LarkImages, list[0].LarkFiles, list[0].LarkMediaUnavailable
-			}
-			attachments := make([]string, 0, len(imgs)+len(fls))
-			attachments = append(attachments, imgs...)
-			attachments = append(attachments, fls...)
-			var copyUnavailable bool
-			lark.imagePaths, copyUnavailable = sp.larkRequestImages(ctx, machine, attachments)
-			lark.imagesUnavailable = fetchUnavailable || copyUnavailable
-			if (machine != "" || fetchedRefs) && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
+		if lark.mode != "" {
+			imgs, fls, fetchUnavailable, pending, hadRefs := sp.ensureTriggerMedia(ctx, list[0].ID)
+			if pending {
+				sp.mu.Lock()
+				expired := !errors.Is(ctx.Err(), context.Canceled) &&
+					!list[0].At.IsZero() && sp.now().Sub(list[0].At) >= larkMediaRetryWindow
+				if expired {
+					if cur := sp.triggerInMemoryLocked(list[0].ID); cur != nil {
+						cur.LarkMediaRefs = nil
+						cur.LarkMediaUnavailable = true
+					}
+					sp.finishDeliveryLocked(target, list, false, "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽")
+				} else {
+					sp.finishDeliveryLocked(target, list, true, "")
+				}
+				sp.mu.Unlock()
 				return
+			}
+			if len(imgs) != 0 || len(fls) != 0 || fetchUnavailable {
+				attachments := make([]string, 0, len(imgs)+len(fls))
+				attachments = append(attachments, imgs...)
+				attachments = append(attachments, fls...)
+				var copyUnavailable bool
+				lark.imagePaths, copyUnavailable = sp.larkRequestImages(ctx, machine, attachments)
+				lark.imagesUnavailable = fetchUnavailable || copyUnavailable
+				if (machine != "" || hadRefs) && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
+					return
+				}
 			}
 		}
 		text = sp.deliveryPromptWithNonce(target, sp.promptBin(machine), list, lark, fresh, words, nonce)

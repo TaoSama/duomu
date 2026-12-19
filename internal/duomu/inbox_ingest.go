@@ -256,9 +256,11 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				reqCopy := *larkReq
 				t.LarkRequest = &reqCopy
 				t.LarkText = larkText
-				t.LarkImages = slices.Clone(in.Images)
-				t.LarkFiles = slices.Clone(in.Files)
-				t.LarkMediaRefs = slices.Clone(in.MediaRefs)
+				if t.Status != "ignored" {
+					t.LarkImages = slices.Clone(in.Images)
+					t.LarkFiles = slices.Clone(in.Files)
+					t.LarkMediaRefs = slices.Clone(in.MediaRefs)
+				}
 			}
 			t.Alias = reqAlias
 			h.prepareConvDeliveryLocked(c, topic, t, dedicated)
@@ -303,14 +305,19 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return InboxConv{}, nil, err
 	}
 	committed = true
-	attachmentsKept = t != nil || len(watchRes.triggers) > 0 || len(watchRes.semantic) > 0
-	if t != nil && len(t.LarkMediaRefs) > 0 {
-		prefetchTriggerIDs = append(prefetchTriggerIDs, t.ID)
-	}
+	keptTrigger := t != nil && t.Status != "ignored"
+	var keptWatchTrigger bool
 	for _, wt := range watchRes.triggers {
-		if wt != nil && len(wt.LarkMediaRefs) > 0 {
-			prefetchTriggerIDs = append(prefetchTriggerIDs, wt.ID)
+		if wt != nil && wt.Status != "ignored" {
+			keptWatchTrigger = true
+			if len(wt.LarkMediaRefs) > 0 {
+				prefetchTriggerIDs = append(prefetchTriggerIDs, wt.ID)
+			}
 		}
+	}
+	attachmentsKept = keptTrigger || keptWatchTrigger || len(watchRes.semantic) > 0
+	if keptTrigger && len(t.LarkMediaRefs) > 0 {
+		prefetchTriggerIDs = append(prefetchTriggerIDs, t.ID)
 	}
 	if kbPlacement == nil {
 		kbEvent = &ev

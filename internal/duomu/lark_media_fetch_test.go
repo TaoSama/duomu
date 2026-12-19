@@ -70,10 +70,8 @@ func countFilesUnder(t *testing.T, root string) int {
 }
 
 func TestLarkMediaRefsUnopenedUnwatchedGroupSkipsMediaFetch(t *testing.T) {
-	sp, host, _ := newExtTestHub(t)
-	home := t.TempDir()
+	sp, host, home := newExtTestHub(t)
 	t.Setenv("DUOMU_HOME", home)
-	host.home = home
 
 	var mediaCalls atomic.Int32
 	run := attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
@@ -108,10 +106,8 @@ func TestLarkMediaRefsUnopenedUnwatchedGroupSkipsMediaFetch(t *testing.T) {
 }
 
 func TestLarkMediaRefsAiTriggerFetchesAsyncViaNodeFileAndDeliversToWorker(t *testing.T) {
-	sp, host, _ := newExtTestHub(t)
-	hubHome := t.TempDir()
+	sp, host, hubHome := newExtTestHub(t)
 	t.Setenv("DUOMU_HOME", hubHome)
-	host.home = hubHome
 
 	imgBytes := []byte("\x89PNG\r\n\x1a\nfake-png-payload")
 	pdfBytes := append([]byte("%PDF-1.4\n"), bytes.Repeat([]byte("A"), 256<<10)...)
@@ -158,7 +154,13 @@ func TestLarkMediaRefsAiTriggerFetchesAsyncViaNodeFileAndDeliversToWorker(t *tes
 		},
 	}
 	defer transport.CloseIdleConnections()
-	sp.s.herdr.attach(&Machine{ID: "ext-node", Online: true, client: &http.Client{Transport: transport}})
+	nodeHerdr := newFakeHerdr(t)
+	sp.s.herdr.attach(&Machine{
+		ID:     "ext-node",
+		Online: true,
+		conn:   &herdrConn{dial: nodeHerdr.dial},
+		client: &http.Client{Transport: transport},
+	})
 
 	// Gate connector.inbox.media to prove channel.receive returns immediately
 	// without waiting for slow attachment downloads, and concurrent messages are unblocked.
@@ -239,9 +241,9 @@ func TestLarkMediaRefsAiTriggerFetchesAsyncViaNodeFileAndDeliversToWorker(t *tes
 	trigID := triggers[0].ID
 
 	// ensureTriggerMedia joins the in-flight prefetch and returns materialized hub uploads.
-	imgs, fls, unavail := sp.ensureTriggerMedia(t.Context(), trigID)
-	if unavail || len(imgs) != 1 || len(fls) != 1 {
-		t.Fatalf("ensureTriggerMedia = imgs:%v fls:%v unavail:%v, want 1 image + 1 file", imgs, fls, unavail)
+	imgs, fls, unavail, pending, _ := sp.ensureTriggerMedia(t.Context(), trigID)
+	if unavail || pending || len(imgs) != 1 || len(fls) != 1 {
+		t.Fatalf("ensureTriggerMedia = imgs:%v fls:%v unavail:%v pending:%v, want 1 image + 1 file", imgs, fls, unavail, pending)
 	}
 	if filepath.Ext(imgs[0]) != ".png" {
 		t.Fatalf("unexpected image path %q", imgs[0])
@@ -301,10 +303,8 @@ func TestLarkMediaRefsAiTriggerFetchesAsyncViaNodeFileAndDeliversToWorker(t *tes
 }
 
 func TestLarkMediaRefsDirectedAiqTriggerFetchesAttachments(t *testing.T) {
-	sp, host, _ := newExtTestHub(t)
-	home := t.TempDir()
+	sp, host, home := newExtTestHub(t)
 	t.Setenv("DUOMU_HOME", home)
-	host.home = home
 
 	sp.mu.Lock()
 	sp.st.Settings.ExtOtherTriggerEnabled = true
@@ -335,9 +335,9 @@ func TestLarkMediaRefsDirectedAiqTriggerFetchesAttachments(t *testing.T) {
 	if len(trigs) != 1 {
 		t.Fatalf("got %d triggers, want 1", len(trigs))
 	}
-	imgs, fls, unavail := sp.ensureTriggerMedia(t.Context(), trigs[0].ID)
-	if unavail || len(imgs) != 1 || len(fls) != 0 {
-		t.Fatalf("ensureTriggerMedia = imgs:%v fls:%v unavail:%v", imgs, fls, unavail)
+	imgs, fls, unavail, pending, _ := sp.ensureTriggerMedia(t.Context(), trigs[0].ID)
+	if unavail || pending || len(imgs) != 1 || len(fls) != 0 {
+		t.Fatalf("ensureTriggerMedia = imgs:%v fls:%v unavail:%v pending:%v", imgs, fls, unavail, pending)
 	}
 	if got, err := os.ReadFile(imgs[0]); err != nil || !bytes.Equal(got, jpeg) {
 		t.Fatalf("fetched /aiq image mismatch: err=%v", err)
@@ -345,10 +345,8 @@ func TestLarkMediaRefsDirectedAiqTriggerFetchesAttachments(t *testing.T) {
 }
 
 func TestLarkMediaRefsSemanticWatchResolvesAsyncBeforeHook(t *testing.T) {
-	sp, host, _ := newExtTestHub(t)
-	home := t.TempDir()
+	sp, host, home := newExtTestHub(t)
 	t.Setenv("DUOMU_HOME", home)
-	host.home = home
 
 	png := []byte("\x89PNG\r\n\x1a\nsemantic-shot")
 	gate := make(chan struct{})
@@ -419,10 +417,8 @@ func TestLarkMediaRefsSemanticWatchResolvesAsyncBeforeHook(t *testing.T) {
 }
 
 func TestLarkMediaRefsPartialOfflineFailureRetriesOnlyRemaining(t *testing.T) {
-	sp, host, _ := newExtTestHub(t)
-	home := t.TempDir()
+	sp, host, home := newExtTestHub(t)
 	t.Setenv("DUOMU_HOME", home)
-	host.home = home
 
 	var phase atomic.Int32
 	var calls []string
@@ -456,15 +452,15 @@ func TestLarkMediaRefsPartialOfflineFailureRetriesOnlyRemaining(t *testing.T) {
 	sp.mu.Unlock()
 	_ = run
 
-	imgs1, _, unavail1 := sp.ensureTriggerMedia(t.Context(), "t-retry")
-	if !unavail1 || len(imgs1) != 1 {
-		t.Fatalf("first attempt = imgs:%v unavail:%v, want 1 img + unavail", imgs1, unavail1)
+	imgs1, _, unavail1, pending1, _ := sp.ensureTriggerMedia(t.Context(), "t-retry")
+	if !unavail1 || !pending1 || len(imgs1) != 1 {
+		t.Fatalf("first attempt = imgs:%v unavail:%v pending:%v, want 1 img + unavail + pending", imgs1, unavail1, pending1)
 	}
 
 	phase.Store(1)
-	imgs2, _, unavail2 := sp.ensureTriggerMedia(t.Context(), "t-retry")
-	if unavail2 || len(imgs2) != 2 {
-		t.Fatalf("second attempt = imgs:%v unavail:%v, want 2 imgs + ok", imgs2, unavail2)
+	imgs2, _, unavail2, pending2, _ := sp.ensureTriggerMedia(t.Context(), "t-retry")
+	if unavail2 || pending2 || len(imgs2) != 2 {
+		t.Fatalf("second attempt = imgs:%v unavail:%v pending:%v, want 2 imgs + ok", imgs2, unavail2, pending2)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -474,10 +470,8 @@ func TestLarkMediaRefsPartialOfflineFailureRetriesOnlyRemaining(t *testing.T) {
 }
 
 func TestInboxSaveBlobSkippedWhenNotKeptAndCleanedOnDuplicateOrIgnore(t *testing.T) {
-	sp, host, _ := newExtTestHub(t)
-	home := t.TempDir()
+	sp, host, home := newExtTestHub(t)
 	t.Setenv("DUOMU_HOME", home)
-	host.home = home
 	man := fakeManifest(larkxID, "receive")
 	man.Defaults.Conversations = ""
 	run := &extRun{h: host, man: man}
@@ -538,10 +532,8 @@ func TestInboxSaveBlobSkippedWhenNotKeptAndCleanedOnDuplicateOrIgnore(t *testing
 }
 
 func TestLarkMediaRefsDirectExactWatchNonMatchSkipsMediaFetch(t *testing.T) {
-	sp, host, _ := newExtTestHub(t)
-	home := t.TempDir()
+	sp, host, home := newExtTestHub(t)
 	t.Setenv("DUOMU_HOME", home)
-	host.home = home
 
 	var mediaCalls atomic.Int32
 	run := attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
@@ -581,5 +573,380 @@ func TestLarkMediaRefsDirectExactWatchNonMatchSkipsMediaFetch(t *testing.T) {
 	sp.semanticWg.Wait()
 	if got := mediaCalls.Load(); got != 0 {
 		t.Fatalf("direct exact watch miss fetched media %d times, want 0", got)
+	}
+}
+
+func newLarkDeliveryTestHub(t *testing.T) (*fakeHerdr, *Super, *extHost, *fakePane) {
+	t.Helper()
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	t.Setenv("DUOMU_HOME", sp.dir)
+	host := newExtHost(sp.s, sp, sp.dir)
+	sp.s.ext = host
+	pane := f.panes[f.add("router", routerLabel, routerName, "claude", sp.routerDir())]
+	pane.sim = true
+	return f, sp, host, pane
+}
+
+func TestLarkMediaRefsDeliverDefersWhenFetchExceedsDeliverWaitAndCompletesNextTick(t *testing.T) {
+	_, sp, host, pane := newLarkDeliveryTestHub(t)
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\nslow-attachment-payload")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	var calls atomic.Int32
+	attachFakeLarkxMediaPeer(t, host, "", func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		calls.Add(1)
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+			return extproto.Blob{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(pngBytes)}, nil
+		case <-ctx.Done():
+			return nil, extproto.Errorf(extproto.ErrTimeout, "aborted by caller ctx")
+		}
+	})
+
+	trig := sp.Ingest(larkSource, larkSource+":g-slow", "you", "/ai 看慢图", "", routerName, "m-slow")
+	sp.mu.Lock()
+	trig.LarkRequest = &larkRequest{Actor: larkOwner}
+	trig.LarkText = "看慢图"
+	trig.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-slow", MessageID: "m-slow", Kind: "image", Key: "img_slow"}}
+	if err := sp.persistTriggerOnlyLocked(trig); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	// Simulate deliverWait expiring while the detached 90s fetch is still downloading.
+	shortCtx, cancel := context.WithTimeout(t.Context(), 60*time.Millisecond)
+	defer cancel()
+	sp.deliver(shortCtx, routerName, []*Trigger{trig})
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("expected background media fetch to start")
+	}
+
+	// Must NOT have delivered a partial prompt or marked the trigger delivered.
+	if len(pane.said) != 0 {
+		t.Fatalf("partial prompt delivered before media arrived: %q", pane.said)
+	}
+	sp.mu.Lock()
+	statusAfterFirst := trig.Status
+	deliveriesAfterFirst := len(trig.Deliveries)
+	refsAfterFirst := len(trig.LarkMediaRefs)
+	sp.mu.Unlock()
+	if statusAfterFirst != "queued" || deliveriesAfterFirst != 0 || refsAfterFirst != 1 {
+		t.Fatalf("after timeout defer: status=%q deliveries=%d refs=%d, want queued/0/1",
+			statusAfterFirst, deliveriesAfterFirst, refsAfterFirst)
+	}
+
+	// Release the in-flight detached fetch: it must still be running (not cancelled by shortCtx).
+	close(release)
+	sp.deliver(t.Context(), routerName, []*Trigger{trig})
+
+	sp.mu.Lock()
+	statusFinal := trig.Status
+	imgsFinal := append([]string(nil), trig.LarkImages...)
+	refsFinal := len(trig.LarkMediaRefs)
+	sp.mu.Unlock()
+	if statusFinal != "delivered" || len(imgsFinal) != 1 || refsFinal != 0 {
+		t.Fatalf("after retry deliver: status=%q imgs=%v refs=%d, want delivered/1/0", statusFinal, imgsFinal, refsFinal)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("detached fetch was unexpectedly restarted: calls=%d, want 1", calls.Load())
+	}
+	if len(pane.said) != 1 || !strings.Contains(pane.said[0], "附件："+imgsFinal[0]) {
+		t.Fatalf("delivered prompt missing attachment path %q: %q", imgsFinal[0], pane.said)
+	}
+	if strings.Contains(pane.said[0], "部分飞书附件未能复制") {
+		t.Fatalf("delivered prompt unexpectedly marked attachments unavailable: %q", pane.said[0])
+	}
+}
+
+func TestLarkMediaRefsDeliverDefersOnTransientRemoteFileFailureAndRetriesCleanly(t *testing.T) {
+	_, sp, host, pane := newLarkDeliveryTestHub(t)
+
+	pdfBytes := []byte("%PDF-1.4\nremote-retry-body")
+	sum := sha256.Sum256([]byte("g-rem\nm-rem\nfile_rem"))
+	remotePath := "/home/node/.duomu/ext/larkx/data/media-cache/" + hex.EncodeToString(sum[:])
+
+	var fileAttempts atomic.Int32
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/file" {
+			http.NotFound(w, r)
+			return
+		}
+		attempt := fileAttempts.Add(1)
+		switch attempt {
+		case 1:
+			http.Error(w, "node tunnel hiccup", http.StatusServiceUnavailable)
+			return
+		case 2:
+			// Simulate truncated stream mid-transfer (Content-Length mismatch -> unexpected EOF).
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(pdfBytes[:5])
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+				}
+			}
+			return
+		default:
+			w.Header().Set("Content-Type", "application/pdf")
+			_, _ = w.Write(pdfBytes)
+		}
+	}))
+	defer nodeSrv.Close()
+
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, nodeSrv.Listener.Addr().String())
+		},
+	}
+	defer transport.CloseIdleConnections()
+	nodeHerdr := newFakeHerdr(t)
+	sp.s.herdr.attach(&Machine{
+		ID:     "ext-node",
+		Online: true,
+		conn:   &herdrConn{dial: nodeHerdr.dial},
+		client: &http.Client{Transport: transport},
+	})
+
+	attachFakeLarkxMediaPeer(t, host, "ext-node", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		return extproto.Blob{Mime: "application/pdf", Path: remotePath, Size: int64(len(pdfBytes))}, nil
+	})
+
+	trig := sp.Ingest(larkSource, larkSource+":g-rem", "you", "/ai 看远端文件", "", routerName, "m-rem")
+	sp.mu.Lock()
+	trig.LarkRequest = &larkRequest{Actor: larkOwner}
+	trig.LarkText = "看远端文件"
+	trig.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-rem", MessageID: "m-rem", Kind: "file", Key: "file_rem", Name: "doc.pdf"}}
+	if err := sp.persistTriggerOnlyLocked(trig); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	// Attempt 1 (HTTP 503) and Attempt 2 (truncated EOF) must both defer without dropping the attachment.
+	for attempt := 1; attempt <= 2; attempt++ {
+		sp.deliver(t.Context(), routerName, []*Trigger{trig})
+		if len(pane.said) != 0 {
+			t.Fatalf("attempt %d delivered partial prompt: %q", attempt, pane.said)
+		}
+		sp.mu.Lock()
+		st, rem := trig.Status, len(trig.LarkMediaRefs)
+		sp.mu.Unlock()
+		if st != "queued" || rem != 1 {
+			t.Fatalf("attempt %d: status=%q remRefs=%d, want queued/1", attempt, st, rem)
+		}
+	}
+	// No truncated orphan file should have been saved on attempt 2.
+	if got := countFilesUnder(t, filepath.Join(sp.dir, "uploads")); got != 0 {
+		t.Fatalf("transient remote failures left %d orphan upload(s), want 0", got)
+	}
+
+	// Attempt 3 succeeds and delivers the complete file attachment.
+	sp.deliver(t.Context(), routerName, []*Trigger{trig})
+	sp.mu.Lock()
+	st := trig.Status
+	fls := append([]string(nil), trig.LarkFiles...)
+	sp.mu.Unlock()
+	if st != "delivered" || len(fls) != 1 {
+		t.Fatalf("attempt 3: status=%q files=%v, want delivered/1", st, fls)
+	}
+	if got, err := os.ReadFile(fls[0]); err != nil || !bytes.Equal(got, pdfBytes) {
+		t.Fatalf("delivered remote file mismatch: err=%v got=%q", err, got)
+	}
+	if len(pane.said) != 1 || !strings.Contains(pane.said[0], "附件："+fls[0]) {
+		t.Fatalf("delivered prompt missing remote attachment %q: %q", fls[0], pane.said)
+	}
+}
+
+func TestLarkMediaRefsDeliverTimeoutErrorRetriesAndBoundedWindowFailsVisibly(t *testing.T) {
+	_, sp, host, pane := newLarkDeliveryTestHub(t)
+
+	attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		return nil, extproto.Errorf(extproto.ErrTimeout, "upstream feishu timeout")
+	})
+
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+
+	trig := sp.Ingest(larkSource, larkSource+":g-to", "you", "/ai 看图", "", routerName, "m-to")
+	sp.mu.Lock()
+	trig.At = now
+	trig.LarkRequest = &larkRequest{Actor: larkOwner}
+	trig.LarkText = "看图"
+	trig.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-to", MessageID: "m-to", Kind: "image", Key: "img_to"}}
+	if err := sp.persistTriggerOnlyLocked(trig); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	// Within the 3-minute retry window, ErrTimeout must defer (stay queued, 0 prompts sent).
+	sp.deliver(t.Context(), routerName, []*Trigger{trig})
+	sp.mu.Lock()
+	st1, refs1 := trig.Status, len(trig.LarkMediaRefs)
+	sp.mu.Unlock()
+	if st1 != "queued" || refs1 != 1 || len(pane.said) != 0 {
+		t.Fatalf("within retry window: status=%q refs=%d said=%d, want queued/1/0", st1, refs1, len(pane.said))
+	}
+
+	// Once the bounded retry window expires, delivery fails visibly instead of silently dropping the attachment.
+	now = now.Add(larkMediaRetryWindow + time.Second)
+	sp.deliver(t.Context(), routerName, []*Trigger{trig})
+	sp.mu.Lock()
+	st2 := trig.Status
+	refs2 := len(trig.LarkMediaRefs)
+	unavail2 := trig.LarkMediaUnavailable
+	var errNotice *Entry
+	for _, e := range sp.st.Entries {
+		if e.Thread == trig.Thread && e.Tone == "error" {
+			errNotice = e
+		}
+	}
+	sp.mu.Unlock()
+	if len(pane.said) != 0 {
+		t.Fatalf("exhausted retry window must not send partial prompt: %q", pane.said)
+	}
+	if st2 != "failed" || refs2 != 0 || !unavail2 {
+		t.Fatalf("exhausted retry window: status=%q refs=%d unavail=%v, want failed/0/true", st2, refs2, unavail2)
+	}
+	if errNotice == nil || !strings.Contains(errNotice.Text, "飞书附件拉取超时") {
+		t.Fatalf("expected visible error entry on thread, got %+v", errNotice)
+	}
+}
+
+func TestLarkMediaRefsDeliverConcurrentWithPrefetchNoRace(t *testing.T) {
+	_, sp, host, pane := newLarkDeliveryTestHub(t)
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\nconcurrent-race-check")
+	attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		time.Sleep(15 * time.Millisecond)
+		return extproto.Blob{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(pngBytes)}, nil
+	})
+
+	trig := sp.Ingest(larkSource, larkSource+":g-race", "you", "/ai 并发", "", routerName, "m-race")
+	sp.mu.Lock()
+	trig.LarkRequest = &larkRequest{Actor: larkOwner}
+	trig.LarkText = "并发"
+	trig.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-race", MessageID: "m-race", Kind: "image", Key: "img_race"}}
+	if err := sp.persistTriggerOnlyLocked(trig); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		sp.prefetchTriggerMedia(trig.ID)
+	}()
+	go func() {
+		defer wg.Done()
+		sp.deliver(t.Context(), routerName, []*Trigger{trig})
+	}()
+	wg.Wait()
+
+	sp.mu.Lock()
+	st := trig.Status
+	imgs := append([]string(nil), trig.LarkImages...)
+	sp.mu.Unlock()
+	if st != "delivered" || len(imgs) != 1 {
+		t.Fatalf("concurrent prefetch+deliver: status=%q imgs=%v, want delivered/1", st, imgs)
+	}
+	if len(pane.said) != 1 || !strings.Contains(pane.said[0], "附件："+imgs[0]) {
+		t.Fatalf("delivered prompt missing attachment %q: %q", imgs[0], pane.said)
+	}
+}
+
+func TestInboxIgnoredTriggerSkipsPrefetchAndCleansUpOrphans(t *testing.T) {
+	sp, host, home := newExtTestHub(t)
+	t.Setenv("DUOMU_HOME", home)
+
+	sp.mu.Lock()
+	sp.st.Policies = []Policy{{Source: larkSource, Action: "ignore"}}
+	sp.mu.Unlock()
+
+	var mediaCalls atomic.Int32
+	run := attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == extproto.MInboxMedia {
+			mediaCalls.Add(1)
+		}
+		return nil, extproto.Errorf(extproto.ErrInternal, "unexpected call %s", method)
+	})
+
+	owner := true
+	// 1. Policy-ignored trigger with MediaRefs must not prefetch or retain LarkMediaRefs.
+	refMsg := extproto.Message{
+		ID: "pol-ign-ref", ChatID: "g-pol", Chat: "策略忽略群", ChatKind: chatGroup,
+		Sender: "u_me", Owner: &owner, Text: "/ai 忽略的引用图",
+		MediaRefs: []extproto.MediaRef{{MessageID: "pol-ign-ref", Kind: "image", Key: "img_ign"}},
+	}
+	if err := host.received(t.Context(), run, refMsg); err != nil {
+		t.Fatalf("received refMsg: %v", err)
+	}
+	// 2. Policy-ignored trigger with legacy inline Images must clean up materialized uploads.
+	img := extproto.Blob{Mime: "image/png", Data: base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nign"))}
+	inlineMsg := extproto.Message{
+		ID: "pol-ign-blob", ChatID: "g-pol", Chat: "策略忽略群", ChatKind: chatGroup,
+		Sender: "u_me", Owner: &owner, Text: "/ai 忽略的内联图",
+		Images: []extproto.Blob{img},
+	}
+	if err := host.received(t.Context(), run, inlineMsg); err != nil {
+		t.Fatalf("received inlineMsg: %v", err)
+	}
+
+	// Allow any stray background goroutine a brief window if a bug existed.
+	time.Sleep(50 * time.Millisecond)
+
+	if got := mediaCalls.Load(); got != 0 {
+		t.Fatalf("policy-ignored trigger called connector.inbox.media %d times, want 0", got)
+	}
+	if got := countFilesUnder(t, filepath.Join(home, "uploads")); got != 0 {
+		t.Fatalf("policy-ignored triggers left %d orphan upload(s), want 0", got)
+	}
+	trigs := extTriggers(sp, larkSource)
+	if len(trigs) != 2 {
+		t.Fatalf("got %d triggers, want 2 ignored triggers", len(trigs))
+	}
+	for _, tr := range trigs {
+		if tr.Status != "ignored" {
+			t.Fatalf("trigger %s status=%q, want ignored", tr.ID, tr.Status)
+		}
+		if len(tr.LarkMediaRefs) != 0 || len(tr.LarkImages) != 0 || len(tr.LarkFiles) != 0 {
+			t.Fatalf("ignored trigger %s retained attachments: refs=%v imgs=%v fls=%v",
+				tr.ID, tr.LarkMediaRefs, tr.LarkImages, tr.LarkFiles)
+		}
 	}
 }

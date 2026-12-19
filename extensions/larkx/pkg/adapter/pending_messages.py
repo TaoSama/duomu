@@ -220,13 +220,16 @@ class PendingMessages:
             self.pending_wake.clear()
             with self.pending_mu:
                 has_pending = bool(self.pending)
-                retry_at = getattr(self, "pending_retry_at", 0.0)
-                retry_reason = getattr(self, "pending_retry_reason", "")
-            if not has_pending:
-                tries = 0
-                with self.pending_mu:
+                if not has_pending:
                     self.pending_retry_at = 0.0
                     self.pending_retry_reason = ""
+                    retry_at = 0.0
+                    retry_reason = ""
+                else:
+                    retry_at = getattr(self, "pending_retry_at", 0.0)
+                    retry_reason = getattr(self, "pending_retry_reason", "")
+            if not has_pending:
+                tries = 0
                 self.pending_wake.wait()
                 continue
             rem = retry_at - time.monotonic()
@@ -239,8 +242,9 @@ class PendingMessages:
             if self._flush_pending():
                 tries = 0
                 with self.pending_mu:
-                    self.pending_retry_at = 0.0
-                    self.pending_retry_reason = ""
+                    if not self.pending or getattr(self, "pending_retry_at", 0.0) <= time.monotonic():
+                        self.pending_retry_at = 0.0
+                        self.pending_retry_reason = ""
                 continue
             reason = getattr(self, "_last_flush_error", "") or retry_reason
             waits = TIMEOUT_WAITS if reason == "timeout" else PENDING_WAITS
@@ -249,5 +253,7 @@ class PendingMessages:
             wait = waits[tries] if tries < len(waits) else waits[-1]
             tries += 1
             with self.pending_mu:
-                self.pending_retry_at = time.monotonic() + wait
+                deadline = time.monotonic() + wait
+                if deadline > getattr(self, "pending_retry_at", 0.0):
+                    self.pending_retry_at = deadline
                 self.pending_retry_reason = reason

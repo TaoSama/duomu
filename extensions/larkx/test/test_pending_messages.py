@@ -352,3 +352,67 @@ class PendingQueue(unittest.TestCase):
         self.assertEqual(res2["mime"], "image/png")
         self.assertEqual(seen["mode"], "mem")
         self.assertEqual(seen["max_bytes"], 2048)
+
+    def test_flush_loop_preserves_concurrent_timeout_backoff_after_flush_succeeds(self):
+        import time
+
+        ext = self.extension()
+        calls = []
+        flushed_first = threading.Event()
+
+        def call_with_concurrent_timeout_enqueue(method, params):
+            mid = params["message"]["id"]
+            calls.append((time.monotonic(), mid))
+            if mid == "first":
+                # While _flush_pending is finishing "first", another thread hits a
+                # channel.receive timeout and enqueues "second" with a 0.3s backoff.
+                ext._queue_pending({"id": "second", "text": "delayed"}, delay=0.3, reason="timeout")
+                flushed_first.set()
+
+        ext.peer.call = call_with_concurrent_timeout_enqueue
+        self.assertTrue(ext._queue_pending({"id": "first", "text": "ok"}))
+        t = threading.Thread(target=ext._flush_loop, daemon=True)
+        t.start()
+        try:
+            self.assertTrue(flushed_first.wait(2))
+            # _flush_loop must NOT wipe the concurrent 0.3s timeout backoff for "second".
+            time.sleep(0.1)
+            self.assertEqual([mid for _, mid in calls], ["first"],
+                             "concurrent timeout backoff was wiped after successful flush")
+            deadline = time.monotonic() + 1.5
+            while len(calls) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual([mid for _, mid in calls], ["first", "second"])
+            self.assertGreaterEqual(calls[1][0] - calls[0][0], 0.25)
+        finally:
+            ext.peer.closed.set()
+            ext.pending_wake.set()
+            t.join(timeout=2)
+
+    def test_flush_loop_empty_idle_reset_does_not_wipe_concurrent_timeout_backoff(self):
+        import time
+
+        ext = self.extension()
+        calls = []
+        ext.peer.call = lambda method, params: calls.append((time.monotonic(), params["message"]["id"]))
+
+        # Start _flush_loop while empty so it executes the idle reset path, then enqueue
+        # a timed-out message with a backoff window and ensure it waits the full backoff.
+        t = threading.Thread(target=ext._flush_loop, daemon=True)
+        t.start()
+        try:
+            time.sleep(0.05)
+            enqueued_at = time.monotonic()
+            self.assertTrue(ext._queue_pending({"id": "after-idle", "text": "slow"}, delay=0.25, reason="timeout"))
+            time.sleep(0.08)
+            self.assertEqual(calls, [], "timeout backoff enqueued from idle was bypassed")
+            deadline = time.monotonic() + 1.5
+            while not calls and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], "after-idle")
+            self.assertGreaterEqual(calls[0][0] - enqueued_at, 0.2)
+        finally:
+            ext.peer.closed.set()
+            ext.pending_wake.set()
+            t.join(timeout=2)
