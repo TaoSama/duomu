@@ -316,15 +316,15 @@ api /api/state | jq --arg V "$V" --arg m "$router_machine" \
 - node 自更新超时或失败时，先看 `/api/state`，确认是否已经切换。确认未切换且现有 node 进程能访问 GitHub 时，再用 `/api/update` 重试原地 exec。返回 409 时等正在进行的升级结束，再查状态。
 - **自更新遇 GitHub 超时 / HTTP 502，或重试仍失败 / 返回 400（源码编译 `dev` 版本）时的签名资产补升**：
   1. 确认没有进行中的自更新且 `/api/state` 仍为旧版本。
-  2. 从同一 Release `$V`（可由部署机经已验证代理下载后再 `scp` 到目标 node）准备匹配目标平台的二进制与 `checksums.txt`，校验全部通过后再替换：
-     - `shasum -a 256 -c`（或 `sha256sum -c`）与同一 Release 的 `checksums.txt` 一致；
-     - macOS（`duomu-darwin-*`）必须额外验签：`codesign --verify --strict -R='identifier "<id>" and certificate leaf = H"<sha1>"' "$bin"`（与 `scripts/release.sh` 相同要求），且 `codesign -dvv "$bin"` 与 `codesign -dr - "$bin"` 含预期 `Identifier` 与 `Authority`；
-     - 执行 `"$bin" version` 确认输出为 `duomu $V`。
-  3. 在目标 node 当前二进制所在目录写入临时可执行文件（权限 `0755`），再用 `mv` 原子替换原路径（如 `~/.local/bin/duomu`）。
+  2. 从同一 Release `$V`（可由部署机经已验证代理下载后再 `scp` 到目标 node 当前二进制所在目录的临时文件，如 `~/.local/bin/duomu-darwin-arm64`，权限 `0755`）准备匹配目标平台的二进制与 `checksums.txt`，**在目标 node 上 `scp` 后、`mv` 前**完成全部校验：
+     - `checksums.txt` 含全部资产，单资产校验先过滤对应行再核对 SHA-256（如 `grep "  $(basename "$bin")$" checksums.txt | shasum -a 256 -c -`，Linux 可用 `sha256sum -c -`；跨机传输前也可先在部署机过滤单行校验一次）；
+     - macOS（`duomu-darwin-*`）必须在目标 macOS node 上额外验签：`codesign --verify --strict -R='identifier "<id>" and certificate leaf = H"<sha1>"' "$bin"`（与 `scripts/release.sh` 相同要求），且 `codesign -dvv "$bin"` 与 `codesign -dr - "$bin"` 含预期 `Identifier` 与 `Authority`；
+     - 在目标 node 上执行 `"$bin" version` 确认输出为 `duomu $V`。
+  3. 校验全部通过后，在同一目录用 `mv` 将该临时可执行文件原子替换到原路径（如 `~/.local/bin/duomu`）。
   4. **仅重启 node 进程，绝不杀 `herdr` PID**：
      - 先记录目标机 `herdr` PID（`pgrep -x herdr`）与 `duomu node` PID，确认两者不同；
      - macOS（`launchd` `com.duomu.node`，plist 带 `KeepAlive=true`）：不要跑 `install.sh node`，仅向旧 `duomu node` PID 发 `kill -TERM <node-pid>`，由 `launchd` 自动拉起新二进制（`ThrottleInterval=30`）；
-     - Linux：仍严禁直接 `systemctl restart/stop`（除非已核实 `systemctl --user show duomu-node -p KillMode --value` 为 `process` 且 `Restart=always`）；否则仅停旧 `duomu node` PID 或在报告中标注待切换，绝不触碰 `herdr` 进程；
+     - Linux：始终严禁 `systemctl restart/stop duomu-node` 与 `install.sh node`；仅当已核实 `systemctl --user show duomu-node -p KillMode --value` 为 `process`、`Restart=always` 且 `Transient=no` 时，才可向旧 `duomu node` PID 发 `kill -TERM <node-pid>` 由 systemd 自动拉起（`RestartSec=5`）；否则不杀进程，保留磁盘已替换的新二进制并在报告中标注待切换，绝不触碰 `herdr` 进程；
      - 拉起后核对目标机 `herdr` PID 未变，并轮询 hub `/api/state` 与 `/api/version` 确认该 node `online == true` 且 `version == $V` 才算完成。
 - 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 duomu 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。
 - node 掉线后自动重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
