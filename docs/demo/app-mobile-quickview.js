@@ -270,6 +270,7 @@ duomuApp.register(function* (shared) {
       const href = taskHref(row) || (row.activeDecision ? "" : "#/auto/memory?file=" + encodeURIComponent(row.f.name));
       return {
         key: row.f.name, href, title: row.t.title, sub: row.t.next || row.t.goal || "",
+        eng: shared.summarizeTaskEng?.(row.ws) || null,
         state: row.state || "", status: (0, shared.taskStateLabel)(row.state || ""),
         icon: { wait: "list-checks", work: "play", ship: "arrow-up-right", idle: "clock" }[row.state] || "circle-dot",
       };
@@ -300,13 +301,27 @@ duomuApp.register(function* (shared) {
     });
   }
 
+  function quickviewEngHTML(eng) {
+    if (!eng) return "";
+    const parts = [];
+    if (eng.machine) parts.push(`<span class="qv-eng-mach">${esc(eng.machine)}</span>`);
+    if (eng.pr) parts.push(`<span class="qv-eng-pr git-pr-${esc(eng.pr.state)}">#${esc(eng.pr.number)}</span>`);
+    if (eng.ci) parts.push(`<span class="qv-eng-ci ${esc(eng.ci.state)}">${esc(eng.ci.label)}</span>`);
+    if (eng.extra > 0) parts.push(`<span class="qv-eng-more">+${eng.extra}</span>`);
+    const head = parts.join('<span aria-hidden="true">·</span>');
+    const diff = eng.hasDiff
+      ? `<span class="qv-eng-diff">${parts.length ? '<span class="qv-eng-sep" aria-hidden="true">·</span>' : ""}+${eng.add} -${eng.del}</span>`
+      : "";
+    return head || diff ? `<span class="qv-row-eng">${head}${diff}</span>` : "";
+  }
+
   function rowHTML(item, cls) {
     const tag = item.href ? "a" : "div";
     const attrs = item.href ? ` href="${esc(item.href)}" data-qv-link` : "";
     const icon = item.icon ? `<span class="qv-row-icon">${shared.ico(item.icon)}</span>` : "";
     const status = item.status ? `<span class="qv-state ${esc(item.state)}">${item.state === "done" ? "" : `<span class="qv-dot"></span>`}${esc(item.status)}</span>` : "";
     const arrow = item.href ? `<span class="qv-chevron">${shared.ico("chevron-right")}</span>` : "";
-    return `<${tag} class="qv-item ${cls}"${attrs}>${icon}<span class="qv-row-body"><span class="qv-row-title">${esc(item.title)}</span>${item.sub ? `<span class="qv-row-sub">${esc(item.sub)}</span>` : ""}${item.meta?.length ? `<span class="qv-row-meta">${esc(item.meta.join(" · "))}</span>` : ""}</span>${status}${arrow}</${tag}>`;
+    return `<${tag} class="qv-item ${cls}"${attrs}>${icon}<span class="qv-row-body"><span class="qv-row-title">${esc(item.title)}</span>${item.sub ? `<span class="qv-row-sub">${esc(item.sub)}</span>` : ""}${item.eng ? quickviewEngHTML(item.eng) : ""}${item.meta?.length ? `<span class="qv-row-meta">${esc(item.meta.join(" · "))}</span>` : ""}</span>${status}${arrow}</${tag}>`;
   }
 
   function section(title, id, count, content, action = "") {

@@ -33,7 +33,12 @@ duomuApp.register(function* (shared) {
     if (!b) return;
     const o = sel.selectedOptions[0];
     const label = o ? (o.dataset.short || o.textContent) : "";
-    b.querySelector(".pv").innerHTML = o ? (optIcon(o) || selIcon(sel)) + `<span class="pt">${(0, shared.esc)(label)}</span>` : "";
+    if (sel._pickDisplayHTML !== undefined && sel._pickDisplayHTML !== null) {
+      b.querySelector(".pv").innerHTML = sel._pickDisplayHTML;
+    } else {
+      b.querySelector(".pv").innerHTML = o ? (optIcon(o) || selIcon(sel)) + `<span class="pt">${(0, shared.esc)(label)}</span>` : "";
+    }
+    b.classList.toggle("queued", !!sel._pickQueued);
     b.disabled = sel.disabled;
     b.hidden = sel.hidden;
     if (sel.title) b.title = sel.title;
@@ -84,10 +89,19 @@ duomuApp.register(function* (shared) {
     if (pickPop.parentNode !== host) host.append(pickBack, pickPop);
     // Options without an icon keep its place when others have one, so the names line up.
     const iconGap = [...sel.options].some((o) => o.dataset.glyph || o.dataset.dot) ? `<span class="pi"></span>` : "";
-    const row = (o) => `<button type="button" class="po${o.selected ? " on" : ""}" role="option" aria-selected="${o.selected}" data-i="${o.index}" ${o.disabled ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
+    const curVal = sel._pickCurrentValue;
+    const badges = sel._pickBadges;
+    const row = (o) => {
+      const isCur = curVal !== undefined ? o.value === curVal : o.selected;
+      const badge = badges?.get(o.value);
+      const cls = `po${isCur ? " on" : ""}${badge?.cls ? " " + badge.cls : ""}`;
+      const badgeHTML = badge ? `<span class="opt-badge">${(0, shared.esc)(badge.text)}</span>` : "";
+      return `<button type="button" class="${cls}" role="option" aria-selected="${isCur}" data-i="${o.index}" ${o.disabled ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
       ${optIcon(o) || iconGap}<span class="pl"><span>${(0, shared.esc)(o.textContent)}</span>${o.dataset.sub ? `<small>${(0, shared.esc)(o.dataset.sub)}</small>` : ""}</span>
-      <svg class="ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
-    let html = sel.dataset.title && sel._group === null ? `<div class="ph">${(0, shared.esc)(sel.dataset.title)}</div>` : "";
+      ${badgeHTML}<svg class="ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
+    };
+    const headerTitle = sel._pickHeader || sel.dataset.title;
+    let html = headerTitle && sel._group === null ? `<div class="ph">${(0, shared.esc)(headerTitle)}</div>` : "";
     const groups = [...sel.children].filter((c) => c.tagName === "OPTGROUP");
     if (drill && sel._group === null) {
       html += groups.map((g, gi) => `<button type="button" class="po${g.contains(sel.selectedOptions[0]) ? " on" : ""}" data-g="${gi}" aria-haspopup="listbox" ${g.disabled ? "disabled" : ""}>
@@ -164,7 +178,7 @@ duomuApp.register(function* (shared) {
     }
     closePick(true);
     // By position: a placeholder may share its value with a real option.
-    if (sel.selectedIndex === +o.dataset.i) return;
+    if (sel.selectedIndex === +o.dataset.i && !sel._allowReselect) return;
     sel.selectedIndex = +o.dataset.i;
     syncPick(sel);
     sel.dispatchEvent(new Event("input", { bubbles: true }));

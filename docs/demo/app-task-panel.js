@@ -214,10 +214,35 @@ duomuApp.register(function* (shared) {
     }).join("");
     return items ? `<div class="tp-deliveries">${items}</div>` : "";
   }
-  // A worker on a task by the name the file uses, its session title after.
+  function taskWorkerCIHTML(ci) {
+    if (!ci) return "";
+    const esc = shared.esc;
+    if (ci.state === "ok") return `<span class="tp-ci ok">${(0, shared.ico)("circle-check")}<span>${esc(ci.label)}</span></span>`;
+    if (ci.state === "running") return `<span class="tp-ci running"><span class="ci-pulse" aria-hidden="true"></span><span>${esc(ci.label)}</span></span>`;
+    if (ci.state === "fail") return `<span class="tp-ci fail">${(0, shared.ico)("circle-x")}<span>${esc(ci.label)}</span></span>`;
+    return `<span class="tp-ci unknown"><span>${esc(ci.label)}</span></span>`;
+  }
+  // A worker on a task by the name the file uses, with read-only machine/PR/CI/diff metadata.
   function taskChipHTML(w) {
     const label = (0, shared.workerLabel)(w);
-    return (0, shared.workerLinkHTML)(w, { cls: "chip tp-chip", name: w.name, more: label !== w.name ? label : "" });
+    const eng = shared.workerEngMeta?.(w);
+    if (!eng) {
+      return (0, shared.workerLinkHTML)(w, { cls: "chip tp-chip", name: w.name, more: label !== w.name ? label : "" });
+    }
+    const esc = shared.esc;
+    const chip = (0, shared.workerLinkHTML)(w, { cls: "chip tp-chip", name: w.name, more: "" });
+    const parts = [];
+    if (eng.machine) {
+      parts.push(`<span class="tp-wmach">${(0, shared.ico)(eng.machIcon || "server")}<span>${esc(eng.machine)}</span></span>`);
+    }
+    if (eng.pr) {
+      const draftTag = eng.pr.state === "draft" ? " " + (globalThis.DuomuI18n?.t("pr.draft") ?? "草稿") : "";
+      const tip = [eng.pr.title, eng.ci?.label, eng.hasDiff ? `+${eng.add} -${eng.del}` : ""].filter(Boolean).join(" · ");
+      parts.push(`<a class="tp-pr-link git-pr-${esc(eng.pr.state)}" href="${esc(eng.pr.url)}" target="_blank" rel="noopener" title="${esc(tip || `#${eng.pr.number}`)}">${(0, shared.ico)(eng.pr.icon)}#${esc(eng.pr.number)}${esc(draftTag)}</a>`);
+    }
+    if (eng.ci) parts.push(taskWorkerCIHTML(eng.ci));
+    if (eng.hasDiff) parts.push(`<span class="tp-diff"><span class="add">+${eng.add}</span><span class="del">-${eng.del}</span></span>`);
+    return `<div class="tp-worker-row">${chip}<span class="tp-wmeta">${parts.join('<span class="tp-wmeta-sep" aria-hidden="true">·</span>')}</span></div>`;
   }
   // 自动化 › 记忆, scrolled to a task file and unfolded (or at the top).
   let memReveal = "";

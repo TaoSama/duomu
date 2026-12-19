@@ -9,6 +9,48 @@ const duomuPromptLibrary = (() => {
     return [...new Set([...textOf(text).matchAll(FIELD_RE)].map((match) => match[1].trim()).filter(Boolean))];
   }
 
+  function fieldSpans(text) {
+    const spans = [];
+    for (const match of textOf(text).matchAll(FIELD_RE)) {
+      const name = match[1].trim();
+      if (!name) continue;
+      spans.push({ raw: match[0], name, start: match.index, end: match.index + match[0].length });
+    }
+    return spans;
+  }
+
+  function colonQuery(value, cursor, selectionEnd = cursor) {
+    const src = textOf(value);
+    const pos = typeof cursor === "number" ? cursor : src.length;
+    const end = typeof selectionEnd === "number" ? selectionEnd : pos;
+    if (pos !== end || pos < 1) return null;
+    let start = pos;
+    while (start > 0 && pos - start <= 40 && !/\s/.test(src[start - 1])) start--;
+    if (start > 0 && !/\s/.test(src[start - 1])) return null;
+    const sig = src[start];
+    if (sig !== ":" && sig !== "：") return null;
+    const q = src.slice(start + 1, pos);
+    if (q.includes(":") || q.includes("：")) return null;
+    return { start, end: pos, sig, q };
+  }
+
+  function filterItems(items, query) {
+    const needle = textOf(query).trim().toLowerCase();
+    const list = Array.isArray(items) ? items : [];
+    if (!needle) return list;
+    return list.filter((item) => (title(item) + "\n" + textOf(item?.text)).toLowerCase().includes(needle));
+  }
+
+  function replaceColonToken(value, start, cursor, text) {
+    const src = textOf(value);
+    let end = typeof cursor === "number" ? cursor : src.length;
+    while (end < src.length && !/\s/.test(src[end])) end++;
+    const before = src.slice(0, start);
+    const after = src.slice(end);
+    const inserted = textOf(text);
+    return { value: before + inserted + after, insertStart: before.length, insertEnd: before.length + inserted.length };
+  }
+
   function uniqueFieldName(base, existing) {
     base = textOf(base).trim();
     if (!base || /[{}\r\n]/.test(base) || [...base].length > MAX_FIELD_NAME) return null;
@@ -72,5 +114,9 @@ const duomuPromptLibrary = (() => {
     return { get items() { return items; }, load, mutate, clear };
   }
 
-  return { PATH, MAX_TITLE_RUNES, MAX_TEXT_RUNES, MAX_ITEMS, fields, uniqueFieldName, fill, append, title, highlight, createStore };
+  return {
+    PATH, MAX_TITLE_RUNES, MAX_TEXT_RUNES, MAX_ITEMS,
+    fields, fieldSpans, colonQuery, filterItems, replaceColonToken,
+    uniqueFieldName, fill, append, title, highlight, createStore,
+  };
 })();

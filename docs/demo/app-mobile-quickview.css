@@ -69,6 +69,26 @@ a.qv-item:hover, a.qv-item:focus-visible { background: var(--bg-3); }
 .qv-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-item); font-weight: var(--fw-medium); line-height: 1.35; }
 .qv-row-sub, .qv-row-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t-meta); font-size: var(--fs-small); line-height: 1.35; }
 .qv-row-meta { color: var(--t-hint); }
+.qv-row-eng {
+  display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 2px;
+  font-size: var(--fs-tiny); font-family: var(--mono); color: var(--t-meta); overflow: hidden; white-space: nowrap;
+}
+.qv-row-eng .qv-eng-mach { font-family: var(--sans); color: var(--t-secondary); flex: none; }
+.qv-row-eng .qv-eng-pr { font-weight: var(--fw-medium); flex: none; }
+.qv-row-eng .qv-eng-ci { font-family: var(--sans); font-weight: var(--fw-medium); flex: none; }
+.qv-row-eng .qv-eng-ci.ok { color: var(--ok); }
+.qv-row-eng .qv-eng-ci.running { color: var(--info); }
+.qv-row-eng .qv-eng-ci.fail { color: var(--danger); }
+.qv-row-eng .qv-eng-ci.unknown { color: var(--t-meta); font-weight: var(--fw-normal); }
+.qv-row-eng .qv-eng-more {
+  flex: none; padding: 0 4px; border-radius: 999px;
+  background: var(--bg-3); color: var(--t-secondary); font-family: var(--sans); font-weight: var(--fw-medium);
+}
+.qv-row-eng .qv-eng-diff { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.qv-row-eng .qv-eng-diff .qv-eng-sep { margin-right: 4px; color: var(--t-hint); }
+@media (max-width: 430px) {
+  .qv-row-eng:has(.qv-eng-more) .qv-eng-diff { display: none; }
+}
 .qv-state { grid-column: 3; display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--t-meta); font-size: var(--fs-micro); white-space: nowrap; }
 .qv-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .qv-state.wait { color: var(--attn); }

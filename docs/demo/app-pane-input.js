@@ -530,7 +530,7 @@ duomuApp.register(function* (shared) {
         camera: () => shared.touchMQ.matches ? pick(camera, draft) : takePhoto().then((f) => f && add([f], draft), (err) => (0, shared.toast)(globalThis.DuomuI18n?.t("pane.camError", { msg: err.message }) ?? ("打不开摄像头：" + err.message), "attn")),
         photos: () => pick(photos, draft),
         files: () => pickFiles(draft),
-        ...(form.id === "super-composer" ? {
+        ...(typeof shared.openPromptLibrary === "function" ? {
           prompts: () => (0, shared.openPromptLibrary)({ form, input: (0, shared.$)("textarea", form), owner: draft }),
         } : {}),
       });
