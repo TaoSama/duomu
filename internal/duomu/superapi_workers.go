@@ -601,6 +601,7 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 		cp.LarkText = ""
 		cp.LarkImages = nil
 		cp.LarkFiles = nil
+		cp.LarkMediaRefs = nil
 		out = append(out, cp)
 	}
 	ths := make([]Thread, 0, len(sp.st.Threads))

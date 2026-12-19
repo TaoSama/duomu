@@ -19,7 +19,7 @@ sys.path.insert(0, HERE)
 import deps  # noqa: E402
 import peer  # noqa: E402
 import recall_cache  # noqa: E402
-from pending_messages import RETRYABLE_RECEIVE, PendingMessages  # noqa: E402
+from pending_messages import PENDING_WAITS, RETRYABLE_RECEIVE, TIMEOUT_WAITS, PendingMessages  # noqa: E402
 
 ID = "larkx"
 DOC_METHOD = "connector.inbox.lark_doc"
@@ -61,6 +61,8 @@ class Extension(PendingMessages):
         self.pending_mu = threading.Lock()
         self.pending_db = None
         self.pending_wake = threading.Event()
+        self.pending_retry_at = 0.0
+        self.pending_retry_reason = ""
         self.trigger, self.other_trigger = "", ""
         self.working_reaction = ""
         self.watch_reactions = {}
@@ -126,9 +128,16 @@ class Extension(PendingMessages):
             chat_id = params.get("chat_id") or ""
             mid = params.get("message_id") or ""
             key = params.get("key") or ""
-            if params.get("prefer_path") and self.data:
-                return self._backend().history.media_to_file(chat_id, mid, key, self.data)
-            return self._backend().history.media(chat_id, mid, key)
+            raw_max = params.get("max_bytes")
+            max_bytes = int(raw_max) if isinstance(raw_max, int) and raw_max > 0 else None
+            hist = self._backend().history
+            if params.get("prefer_path") and self.data and hasattr(hist, "media_to_file"):
+                if max_bytes is not None:
+                    return hist.media_to_file(chat_id, mid, key, self.data, max_bytes=min(max_bytes, 100 << 20))
+                return hist.media_to_file(chat_id, mid, key, self.data)
+            if max_bytes is not None:
+                return hist.media(chat_id, mid, key, max_bytes=min(max_bytes, 20 << 20))
+            return hist.media(chat_id, mid, key)
         if method == "connector.inbox.action":
             try:
                 return self._backend().inbox_action(params)
@@ -535,7 +544,8 @@ class Extension(PendingMessages):
         except peer.Error as e:
             if e.code in RETRYABLE_RECEIVE:
                 log.warning("handing over message %s: %s (queued for retry)", m.get("id"), e.message)
-                return self._queue_pending(m, stop)
+                delay = TIMEOUT_WAITS[0] if e.code == "timeout" else PENDING_WAITS[0]
+                return self._queue_pending(m, stop, delay=delay, reason=e.code)
             log.warning("handing over message %s: %s", m.get("id"), e.message)
             return False
 

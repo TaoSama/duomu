@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"log"
 	"net/http"
 	"slices"
@@ -63,8 +64,15 @@ type incomingMsg struct {
 	Live                      bool // not history being caught up
 	Updated                   bool // in-place update of an existing message (e.g. card state changed)
 	Unsupported               []string
-	Files                     []string // saved on the hub
-	Images                    []string // larkx request images saved on the hub
+	Files                     []string            // saved on the hub
+	Images                    []string            // larkx request images saved on the hub
+	MediaRefs                 []extproto.MediaRef // lazy larkx attachments fetched via connector.inbox.media
+	rawImages                 []extproto.Blob     // inline images materialized lazily inside fileIncoming
+	rawFiles                  []extproto.Blob     // inline files materialized lazily inside fileIncoming
+}
+
+func (in incomingMsg) hasAttachments() bool {
+	return len(in.Files) > 0 || len(in.Images) > 0 || len(in.rawFiles) > 0 || len(in.rawImages) > 0 || len(in.MediaRefs) > 0
 }
 
 // extThreadPrefix starts the thread of every extension conversation:
@@ -180,47 +188,31 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 	} else if at.IsZero() {
 		at = time.Now()
 	}
+	var mediaRefs []extproto.MediaRef
+	if r.man.ID == larkxID && len(m.MediaRefs) > 0 {
+		mediaRefs = make([]extproto.MediaRef, 0, len(m.MediaRefs))
+		for _, ref := range m.MediaRefs {
+			if ref.MessageID == "" || ref.Key == "" || (ref.Kind != "image" && ref.Kind != "file") {
+				continue
+			}
+			if ref.ChatID == "" {
+				ref.ChatID = m.ChatID
+			}
+			mediaRefs = append(mediaRefs, ref)
+		}
+	}
 	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, TopicGroup: m.TopicGroup, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, SenderAvatar: m.SenderAvatar, ID: m.ID, Sender: m.Sender,
 		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Mentions: m.Mentions, Topic: m.Thread, RootID: m.RootID, LarkMessage: m.LarkMessage, Text: m.Text, Quote: m.Quote, Context: m.Context, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
-		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
+		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View, MediaRefs: mediaRefs, rawImages: m.Images, rawFiles: m.Files}
 	if r.man.ID == larkBotID && h.acceptLarkBotPersonalChallenge(in) {
 		return nil
 	}
-	if r.man.ID == larkxID {
-		for _, b := range m.Images {
-			p, err := saveBlob(b)
-			if err != nil {
-				log.Printf("larkx: save incoming image: %v", err)
-				in.Unsupported = append(in.Unsupported, "图片（没能保存）")
-				continue
-			}
-			in.Images = append(in.Images, p)
-		}
-		m.Images = nil
-		for _, b := range m.Files {
-			p, err := saveBlob(b)
-			if err != nil {
-				log.Printf("larkx: save incoming file: %v", err)
-				if name := strings.TrimSpace(b.Name); name != "" {
-					in.Unsupported = append(in.Unsupported, "文件 "+name+"（没能保存）")
-				} else {
-					in.Unsupported = append(in.Unsupported, "文件（没能保存）")
-				}
-				continue
-			}
-			in.Files = append(in.Files, p)
-		}
-		m.Files = nil
-	}
-	for _, b := range append(append([]extproto.Blob(nil), m.Images...), m.Files...) {
-		p, err := saveBlob(b)
-		if err != nil {
-			return extproto.Errorf(extproto.ErrInternal, "saving an attachment: %v", err)
-		}
-		in.Files = append(in.Files, p)
-	}
 	if err := h.incoming(r.man, in); err != nil {
+		var protoErr *extproto.Error
+		if errors.As(err, &protoErr) {
+			return protoErr
+		}
 		log.Printf("ext %s: receive: %v", r.man.ID, err)
 		return extproto.Errorf(extproto.ErrHubUnavailable, "could not store incoming message; retry later")
 	}
@@ -385,7 +377,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 		if preview == "" {
 			preview = in.Text
 		}
-		if strings.TrimSpace(preview) == "" && (len(in.Files) > 0 || len(in.Images) > 0) {
+		if strings.TrimSpace(preview) == "" && in.hasAttachments() {
 			preview = "[附件]"
 		}
 		if line := inboxPreview(preview, in.SenderName, in.fromYou()); line != "" {
@@ -429,7 +421,7 @@ func (in incomingMsg) triggerRequest(m *ExtManifest, conv InboxConv, request str
 	case !triggered:
 		return "", false
 	}
-	return request, request != "" || len(in.Files) > 0 || len(in.Images) > 0 || len(in.Unsupported) > 0
+	return request, request != "" || in.hasAttachments() || len(in.Unsupported) > 0
 }
 
 // ours: a message Collie itself sent there, by its id, its text (the last

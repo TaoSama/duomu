@@ -12,6 +12,7 @@ log = logging.getLogger("larkx")
 PENDING_KEEP = 86400
 PENDING_MOST = 500
 PENDING_WAITS = (2, 5, 10, 30)  # seconds between flush retries while the hub is away
+TIMEOUT_WAITS = (5, 10, 20, 30)  # seconds between retries after a channel.receive timeout
 # "closed" is the host tearing down the extension pipe (node restart or
 # self-update): the call did not reach the hub, so the message stays on disk
 # and is replayed by the next extension process; channel.receive is idempotent
@@ -95,6 +96,8 @@ class PendingMessages:
     def _clear_pending(self):
         with self.pending_mu:
             self.pending.clear()
+            self.pending_retry_at = 0.0
+            self.pending_retry_reason = ""
             if not self.data:
                 return
             try:
@@ -103,7 +106,7 @@ class PendingMessages:
             except (OSError, sqlite3.Error) as e:
                 log.error("clearing pending messages: %s", e)
 
-    def _queue_pending(self, m, stop=None):
+    def _queue_pending(self, m, stop=None, *, delay=0.0, reason=""):
         mid = m.get("id") or ""
         if not mid:
             return False
@@ -134,6 +137,12 @@ class PendingMessages:
                 for key in removed:
                     del self.pending[key]
                 self.pending[mid] = {"at": now, "message": m}
+                if delay > 0:
+                    deadline = time.monotonic() + delay
+                    if deadline > getattr(self, "pending_retry_at", 0.0):
+                        self.pending_retry_at = deadline
+                    if reason and (was_empty or reason == "timeout"):
+                        self.pending_retry_reason = reason
         except (OSError, sqlite3.Error) as e:
             log.error("saving pending message: %s", e)
             return False
@@ -146,10 +155,20 @@ class PendingMessages:
             return bool(self.pending)
 
     def _wake_pending(self):
-        if self._has_pending():
-            self.pending_wake.set()
+        with self.pending_mu:
+            if not self.pending:
+                return
+            # A host RPC proves the hub is reachable (clearing hub_unavailable
+            # backoff), but a channel.receive timeout means the link is busy,
+            # so routine status/read polls must not cut short timeout backoff.
+            if getattr(self, "pending_retry_reason", "") == "timeout":
+                return
+            self.pending_retry_at = 0.0
+            self.pending_retry_reason = ""
+        self.pending_wake.set()
 
     def _flush_pending(self):
+        self._last_flush_error = ""
         try:
             with self.pending_mu:
                 with self._pending_db_locked() as db:
@@ -177,6 +196,7 @@ class PendingMessages:
             except peer.Error as e:
                 if e.code in RETRYABLE_RECEIVE:
                     log.warning("retrying message %s: %s", mid, e.message)
+                    self._last_flush_error = e.code
                     ok = False
                     break
                 log.warning("dropping message %s: %s", mid, e.message)
@@ -197,16 +217,37 @@ class PendingMessages:
     def _flush_loop(self):
         tries = 0
         while not self.peer.closed.is_set():
-            if not self._has_pending():
-                tries = 0
-                self.pending_wake.wait()
-                self.pending_wake.clear()
-                continue
             self.pending_wake.clear()
+            with self.pending_mu:
+                has_pending = bool(self.pending)
+                retry_at = getattr(self, "pending_retry_at", 0.0)
+                retry_reason = getattr(self, "pending_retry_reason", "")
+            if not has_pending:
+                tries = 0
+                with self.pending_mu:
+                    self.pending_retry_at = 0.0
+                    self.pending_retry_reason = ""
+                self.pending_wake.wait()
+                continue
+            rem = retry_at - time.monotonic()
+            if rem > 0:
+                if self.pending_wake.wait(rem):
+                    with self.pending_mu:
+                        if getattr(self, "pending_retry_at", 0.0) <= time.monotonic():
+                            tries = 0
+                continue
             if self._flush_pending():
                 tries = 0
+                with self.pending_mu:
+                    self.pending_retry_at = 0.0
+                    self.pending_retry_reason = ""
                 continue
-            wait = PENDING_WAITS[tries] if tries < len(PENDING_WAITS) else PENDING_WAITS[-1]
+            reason = getattr(self, "_last_flush_error", "") or retry_reason
+            waits = TIMEOUT_WAITS if reason == "timeout" else PENDING_WAITS
+            if reason == "timeout" and retry_reason == "timeout" and tries == 0:
+                tries = 1  # initial enqueue already waited TIMEOUT_WAITS[0]
+            wait = waits[tries] if tries < len(waits) else waits[-1]
             tries += 1
-            if self.pending_wake.wait(wait):
-                tries = 0
+            with self.pending_mu:
+                self.pending_retry_at = time.monotonic() + wait
+                self.pending_retry_reason = reason

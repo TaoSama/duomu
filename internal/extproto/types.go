@@ -220,6 +220,16 @@ type Blob struct {
 	Size int64  `json:"size,omitempty"`
 }
 
+// MediaRef points to an inbound attachment that the hub can fetch on demand
+// through connector.inbox.media instead of inlining base64 in channel.receive.
+type MediaRef struct {
+	ChatID    string `json:"chat_id,omitempty"`
+	MessageID string `json:"message_id"`
+	Kind      string `json:"kind"` // "image" | "file"
+	Key       string `json:"key"`
+	Name      string `json:"name,omitempty"`
+}
+
 // MessageMention locates a structured @-mention in Message.Text. Start and End
 // are Unicode code-point offsets, with End exclusive. Target is self, other or
 // all relative to the signed-in account; display names are not identities.
@@ -271,6 +281,7 @@ type Message struct {
 	Context     []ContextMessage `json:"context,omitempty"`
 	Images      []Blob           `json:"images,omitempty"`
 	Files       []Blob           `json:"files,omitempty"`
+	MediaRefs   []MediaRef       `json:"media_refs,omitempty"`
 	Unsupported []string         `json:"unsupported,omitempty"`
 	Preview     string           `json:"preview,omitempty"`
 	View        *MessageView     `json:"view,omitempty"`
@@ -397,6 +408,7 @@ type InboxMediaRequest struct {
 	MessageID  string `json:"message_id"`
 	Key        string `json:"key"`
 	PreferPath bool   `json:"prefer_path,omitempty"`
+	MaxBytes   int    `json:"max_bytes,omitempty"`
 }
 
 type InboxActionRequest struct {

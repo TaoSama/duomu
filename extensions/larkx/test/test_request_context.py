@@ -80,22 +80,17 @@ class RequestContextTests(unittest.TestCase):
         self.assertNotIn("context", msg)
 
     def test_inline_quote_and_topic_images_use_their_own_message_ids(self):
-        calls = []
-
-        def download(chat, mid, key, *, max_bytes):
-            calls.append((chat, mid, key))
-            if key == "img_missing":
-                raise OSError("unavailable")
-            return {"mime": "image/png", "data": "iVBORw0KGgo="}
+        def fail_download(*args, **kwargs):
+            raise AssertionError("normalize must not download media synchronously")
 
         def image(mid, key):
             return {"id": mid, "text": "[图片]", "view": {
                 "nodes": [{"kind": "image", "key": key}],
             }}
 
-        self.adapter.history.media = download
+        self.adapter.history.media = fail_download
         self.adapter.native_inbox.comments = lambda *args: [
-            image("77", "img_root"), image("90", "img_old"), image("91", "img_missing"),
+            image("77", "img_root"), image("90", "img_old"), image("91", "img_recent"),
             image("92", "img_quote"), image("93", "img_inline"),
         ]
         raw = self.msg("查看截图")
@@ -104,11 +99,13 @@ class RequestContextTests(unittest.TestCase):
             U.L, "/ai 查看截图", images=[("img_inline", 32, 32)],
         ))
         msg = self.adapter.normalize(raw)
-        self.assertEqual(calls, [
-            ("31", "93", "img_inline"), ("31", "92", "img_quote"),
-            ("31", "91", "img_missing"), ("31", "90", "img_old"),
+        self.assertNotIn("images", msg)
+        self.assertEqual(msg["media_refs"], [
+            {"message_id": "93", "kind": "image", "key": "img_inline"},
+            {"message_id": "92", "kind": "image", "key": "img_quote"},
+            {"message_id": "91", "kind": "image", "key": "img_recent"},
+            {"message_id": "90", "kind": "image", "key": "img_old"},
         ])
-        self.assertEqual(len(msg["images"]), 3)
         self.assertEqual(msg["quote"], "[图片]")
         self.assertIn("部分飞书图片未能读取", msg["unsupported"])
 
@@ -121,12 +118,13 @@ class RequestContextTests(unittest.TestCase):
                 "nodes": [{"kind": "image", "key": "img_quote"}],
             }},
         ]
-        self.adapter.history.media = lambda chat, mid, key, **args: {
-            "mime": "application/octet-stream", "data": "iVBORw0KGgo=",
-        }
+        self.adapter.history.media = lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("normalize must not pre-download quoted media")
+        )
         msg = self.adapter.normalize(self.msg("继续分析"))
         self.assertEqual(msg["quote"], "缓存引用")
-        self.assertEqual(len(msg["images"]), 1)
+        self.assertNotIn("images", msg)
+        self.assertEqual(msg["media_refs"], [{"message_id": "92", "kind": "image", "key": "img_quote"}])
 
     def test_zero_thread_id_falls_back_to_topic_root(self):
         calls = []
@@ -249,16 +247,12 @@ class RequestContextTests(unittest.TestCase):
         self.assertEqual(msg["quote"], "缓存中的引用")
         self.assertNotIn("context", msg)
 
-    def test_non_request_post_downloads_embedded_images_without_history_reads(self):
+    def test_non_request_post_emits_media_refs_without_downloading_or_history_reads(self):
         media_calls, history_calls = [], []
         self.adapter.native_inbox.comments = lambda *args: history_calls.append(("comments", args)) or []
         self.adapter.native_inbox.message = lambda *args: history_calls.append(("message", args)) or {}
+        self.adapter.history.media = lambda *args, **kwargs: media_calls.append((args, kwargs))
 
-        def download(chat, mid, key, *, max_bytes):
-            media_calls.append((chat, mid, key))
-            return {"mime": "image/jpeg", "data": "/9j/4AAQ"}
-
-        self.adapter.history.media = download
         raw = self.msg("提issue吗，还是直接修了哈哈哈", mid="95", root="0", parent="0", tid="0", request=False)
         raw["chat_type"] = U.L.entities.Message.P2P
         raw["from_id"] = "u_a"
@@ -269,22 +263,34 @@ class RequestContextTests(unittest.TestCase):
         self.adapter.chatters = lambda chat: {}
         msg = self.adapter.normalize(raw)
         self.assertEqual(history_calls, [], "non-request must not call topic or quote RPCs")
-        self.assertEqual(media_calls, [("31", "95", "img_v3_post_inline")])
-        self.assertEqual(len(msg["images"]), 1)
-        self.assertEqual(msg["images"][0]["mime"], "image/jpeg")
+        self.assertEqual(media_calls, [], "non-request must not pre-download images during channel.receive")
+        self.assertNotIn("images", msg)
+        self.assertEqual(msg["media_refs"], [{"message_id": "95", "kind": "image", "key": "img_v3_post_inline"}])
 
-    def test_merge_forward_downloads_images_and_files_with_outer_message_id(self):
+    def test_unselected_group_large_file_never_downloads_during_normalize(self):
+        import json
+
+        media_calls = []
+        self.adapter.history.media = lambda *args, **kwargs: media_calls.append((args, kwargs))
+        raw = {
+            "msg_id": "199", "chat_id": "999", "from_id": "u_a",
+            "msg_type": lark.MSG_FILE, "chat_type": U.L.entities.Message.GROUP,
+            "content_data": {"key": "file_v3_huge_20mb", "name": "archive.zip", "size": 20 << 20},
+        }
+        msg = self.adapter.normalize(raw)
+        self.assertEqual(media_calls, [])
+        self.assertNotIn("files", msg)
+        self.assertNotIn("images", msg)
+        self.assertEqual(msg["media_refs"], [
+            {"message_id": "199", "kind": "file", "key": "file_v3_huge_20mb", "name": "archive.zip"},
+        ])
+        self.assertLess(len(json.dumps(msg, ensure_ascii=False)), 2048)
+
+    def test_merge_forward_collects_media_refs_with_outer_message_id_without_downloading(self):
         import message_view
 
         media_calls = []
-
-        def download(chat, mid, key, *, max_bytes):
-            media_calls.append((chat, mid, key))
-            if key == "file_v3_spec":
-                return {"mime": "application/pdf", "data": "JVBERi0x"}
-            return {"mime": "image/png", "data": "iVBORw0KGgo="}
-
-        self.adapter.history.media = download
+        self.adapter.history.media = lambda *args, **kwargs: media_calls.append((args, kwargs))
         forward = U.L.entities.MergeForwardContent(groupChatName="讨论群", originChatId=321)
         img_content = U.L.entities.ImageContent()
         img_content.imageV2.imageKey = "img_v3_fwd_standalone"
@@ -307,23 +313,18 @@ class RequestContextTests(unittest.TestCase):
         }, "31")
         self.adapter.chatters = lambda chat: {}
         msg = self.adapter.normalize(decoded)
-        self.assertEqual(media_calls, [
-            ("31", "300", "img_v3_fwd_standalone"),
-            ("31", "300", "img_v3_fwd_post"),
-            ("31", "300", "file_v3_spec"),
+        self.assertEqual(media_calls, [])
+        self.assertNotIn("images", msg)
+        self.assertNotIn("files", msg)
+        self.assertEqual(msg["media_refs"], [
+            {"message_id": "300", "kind": "image", "key": "img_v3_fwd_standalone"},
+            {"message_id": "300", "kind": "image", "key": "img_v3_fwd_post"},
+            {"message_id": "300", "kind": "file", "key": "file_v3_spec", "name": "design.pdf"},
         ])
-        self.assertEqual(len(msg["images"]), 2)
-        self.assertEqual(len(msg["files"]), 1)
-        self.assertEqual(msg["files"][0]["name"], "design.pdf")
-        self.assertEqual(msg["files"][0]["mime"], "application/pdf")
 
-    def test_stale_and_updated_posts_do_not_download_embedded_images(self):
+    def test_stale_and_updated_posts_do_not_emit_media_refs(self):
         import time
 
-        media_calls = []
-        self.adapter.history.media = lambda chat, mid, key, *, max_bytes: (
-            media_calls.append((chat, mid, key)) or {"mime": "image/png", "data": "iVBORw0KGgo="}
-        )
         raw = self.msg("旧消息带图", mid="96", root="0", parent="0", tid="0", request=False)
         raw["msg_type"] = richtext.MSG_POST
         raw["create_time"] = int(time.time()) - 3600
@@ -331,25 +332,19 @@ class RequestContextTests(unittest.TestCase):
             U.L, "旧消息带图", images=[("img_stale", 32, 32)],
         ))
         stale = self.adapter.normalize(raw)
-        self.assertEqual(media_calls, [])
         self.assertNotIn("images", stale)
+        self.assertNotIn("media_refs", stale)
 
         raw["create_time"] = int(time.time())
         updated = self.adapter.normalize(raw)
         self.assertTrue(updated["updated"])
-        self.assertEqual(media_calls, [])
         self.assertNotIn("images", updated)
+        self.assertNotIn("media_refs", updated)
 
-    def test_request_quoting_file_and_merge_forward_recovers_both(self):
-        media_calls = []
-
-        def download(chat, mid, key, *, max_bytes):
-            media_calls.append((chat, mid, key))
-            if key == "file_quoted":
-                return {"mime": "text/plain", "data": "aGVsbG8="}
-            return {"mime": "image/png", "data": "iVBORw0KGgo="}
-
-        self.adapter.history.media = download
+    def test_request_quoting_file_and_merge_forward_recovers_refs(self):
+        self.adapter.history.media = lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("normalize must not pre-download quoted media")
+        )
         self.adapter.native_inbox.message = lambda chat, mid: {"id": mid, "chat_id": chat}
         self.adapter.history.render_rows = lambda chat, rows: [
             {
@@ -364,10 +359,8 @@ class RequestContextTests(unittest.TestCase):
             }
         ]
         msg = self.adapter.normalize(self.msg("看下转发的图", mid="97", root="0", parent="92", tid="0"))
-        self.assertEqual(media_calls, [("31", "92", "img_fwd_quote")])
-        self.assertEqual(len(msg["images"]), 1)
+        self.assertEqual(msg["media_refs"], [{"message_id": "92", "kind": "image", "key": "img_fwd_quote"}])
 
-        media_calls.clear()
         self.adapter.history.render_rows = lambda chat, rows: [
             {
                 "id": rows[0]["id"],
@@ -376,17 +369,13 @@ class RequestContextTests(unittest.TestCase):
             }
         ]
         msg2 = self.adapter.normalize(self.msg("总结文件", mid="98", root="0", parent="92", tid="0"))
-        self.assertEqual(media_calls, [("31", "92", "file_quoted")])
-        self.assertEqual(len(msg2["files"]), 1)
-        self.assertEqual(msg2["files"][0]["name"], "notes.txt")
+        self.assertEqual(msg2["media_refs"], [
+            {"message_id": "92", "kind": "file", "key": "file_quoted", "name": "notes.txt"},
+        ])
 
-    def test_ignored_adapter_skips_own_media_and_budget_exhaustion_is_isolated(self):
+    def test_ignored_adapter_skips_own_media_refs_and_exception_is_isolated(self):
         rc = lark.request_context
-        media_calls = []
-        self.adapter.history.media = lambda chat, mid, key, *, max_bytes: (
-            media_calls.append((chat, mid, key)) or {"mime": "image/png", "data": "iVBORw0KGgo="}
-        )
-        # When 来源策略 ignores this extension, do not download own media.
+        # When 来源策略 ignores this extension, do not emit own media refs.
         self.adapter.ignored = True
         ignored_raw = self.msg("普通带图消息", mid="100", root="0", parent="0", tid="0", request=False)
         ignored_raw["msg_type"] = richtext.MSG_POST
@@ -394,36 +383,25 @@ class RequestContextTests(unittest.TestCase):
             U.L, "普通带图消息", images=[("img_ignored", 8, 8)],
         ))
         ignored_msg = self.adapter.normalize(ignored_raw)
-        self.assertEqual(media_calls, [])
+        self.assertNotIn("media_refs", ignored_msg)
         self.assertNotIn("images", ignored_msg)
 
-        # Budget exhaustion marks unsupported images without dropping the message.
+        # Unexpected exception inside _collect_own_media_refs must never drop the message.
         self.adapter.ignored = False
-        big_b64 = "A" * ((rc.MEDIA_MOST // 3) * 4)
-        self.adapter.history.media = lambda chat, mid, key, *, max_bytes: {"mime": "image/png", "data": big_b64}
-        raw = self.msg("两张大图", mid="101", root="0", parent="0", tid="0", request=False)
-        raw["msg_type"] = richtext.MSG_POST
-        raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
-            U.L, "两张大图", images=[("img_big1", 8, 8), ("img_big2", 8, 8)],
-        ))
-        msg = self.adapter.normalize(raw)
-        self.assertEqual(len(msg["images"]), 1)
-        self.assertIn(rc._UNSUPPORTED_IMAGES, msg.get("unsupported", []))
-
-        # Unexpected exception inside _download_own_media must never drop the message.
-        orig = rc._download_own_media
+        orig = rc._collect_own_media_refs
         try:
-            rc._download_own_media = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom"))
+            rc._collect_own_media_refs = lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom"))
             safe_raw = self.msg("异常隔离", mid="102", root="0", parent="0", tid="0", request=False)
             safe_raw["msg_type"] = richtext.MSG_POST
             safe_raw["content_data"]["richText"] = protobuf_to_dict(richtext.build(
                 U.L, "异常隔离", images=[("img_err", 8, 8)],
             ))
-            safe_msg = self.adapter.normalize(safe_raw)
+            with self.assertLogs("larkx", level="WARNING"):
+                safe_msg = self.adapter.normalize(safe_raw)
             self.assertEqual(safe_msg["id"], "102")
-            self.assertNotIn("images", safe_msg)
+            self.assertNotIn("media_refs", safe_msg)
         finally:
-            rc._download_own_media = orig
+            rc._collect_own_media_refs = orig
 
 
 if __name__ == "__main__":

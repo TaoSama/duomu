@@ -3,6 +3,8 @@ package duomu
 import (
 	"slices"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // triggerStatusHeld marks a fully formed extension trigger that is durably
@@ -51,10 +53,12 @@ type Trigger struct {
 	// FirstDeliveryAttemptAt is permanent: Deliveries may be cleared by completion or retry.
 	FirstDeliveryAttemptAt time.Time    `json:"first_delivery_attempt_at,omitzero"`
 	AutoPickTimerID        string       `json:"auto_pick_timer_id,omitempty"`
-	LarkText               string       `json:"lark_text,omitempty"` // the request without the assembled prompt context
-	LarkRequest            *larkRequest `json:"lark_request,omitempty"`
-	LarkImages             []string     `json:"lark_images,omitempty"` // saved request images on the hub
-	LarkFiles              []string     `json:"lark_files,omitempty"`  // saved request files on the hub
+	LarkText               string              `json:"lark_text,omitempty"` // the request without the assembled prompt context
+	LarkRequest            *larkRequest        `json:"lark_request,omitempty"`
+	LarkImages             []string            `json:"lark_images,omitempty"`            // saved request images on the hub
+	LarkFiles              []string            `json:"lark_files,omitempty"`             // saved request files on the hub
+	LarkMediaRefs          []extproto.MediaRef `json:"lark_media_refs,omitempty"`        // lazy request attachments fetched via connector.inbox.media
+	LarkMediaUnavailable   bool                `json:"lark_media_unavailable,omitempty"` // at least one lazy attachment could not be fetched
 	// WatchOriginSource, WatchOriginThread, WatchOriginMsgID, and WatchOriginSender
 	// record the originating external channel/thread/message when a watch or
 	// early-wake timer carries external content.

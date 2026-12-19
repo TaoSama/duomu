@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 const (
@@ -421,6 +423,7 @@ func (sp *Super) flushWatchBatchTriggerTx(tx *sql.Tx, staged map[string]*Thread,
 	attachWatchOrigin(trig, latest)
 	if latest.Channel == larkxID {
 		trig.LarkImages, trig.LarkFiles = collectWatchBatchAttachments(items)
+		trig.LarkMediaRefs = collectWatchBatchMediaRefs(items, len(trig.LarkImages)+len(trig.LarkFiles))
 	}
 	trig.WatchRuleID = rule.ID
 	trig.WatchMsgKey = latest.MsgKey
@@ -478,6 +481,33 @@ func collectWatchBatchAttachments(items []watchBatchItem) (images, files []strin
 	slices.Reverse(images)
 	slices.Reverse(files)
 	return images, files
+}
+
+func collectWatchBatchMediaRefs(items []watchBatchItem, already int) []extproto.MediaRef {
+	if already >= watchBatchMaxAttachments {
+		return nil
+	}
+	seen := map[larkMediaRefKey]bool{}
+	var refs []extproto.MediaRef
+	total := already
+	for i := len(items) - 1; i >= 0 && total < watchBatchMaxAttachments; i-- {
+		ev := items[i].Event
+		for j := len(ev.MediaRefs) - 1; j >= 0 && total < watchBatchMaxAttachments; j-- {
+			r := ev.MediaRefs[j]
+			if r.MessageID == "" || r.Key == "" {
+				continue
+			}
+			k := larkMediaRefKey{chatID: r.ChatID, msgID: r.MessageID, key: r.Key}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			refs = append(refs, r)
+			total++
+		}
+	}
+	slices.Reverse(refs)
+	return refs
 }
 
 // flushDueWatchBatches is driven by the independent deadline scheduler. Due

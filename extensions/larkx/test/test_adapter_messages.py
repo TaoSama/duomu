@@ -48,24 +48,29 @@ class Names(unittest.TestCase):
         f = self.feishu({})
         f.client.auth = types.SimpleNamespace(region=types.SimpleNamespace(file_host="https://files.example.test"))
         msg = {"msg_id": "1", "chat_id": "2", "from_id": "3", "msg_type": 5, "chat_type": 1}
-        with patch.object(U.media, "download", return_value=(b"picture", "image/png")) as download:
+        with patch.object(U.media, "download", side_effect=AssertionError("must not pre-download")) as download:
             received = f.normalize({**msg, "content_data": {"image": {"key": "img_nested"}}})
-            self.assertEqual(received["images"][0]["data"], "cGljdHVyZQ==")
-            self.assertIn("/keys/img_nested?chat_id=2", download.call_args.args[1])
+            self.assertNotIn("images", received)
+            self.assertEqual(received["media_refs"], [{"message_id": "1", "kind": "image", "key": "img_nested"}])
             update = f.normalize({**msg, "content_data": {}})
             self.assertTrue(update["updated"])
             self.assertNotIn("unsupported", update)
             self.assertNotIn("images", update)
-            f.normalize({**msg, "content_data": {"image": {"key": "invalid/key"}}})
-            self.assertEqual(download.call_count, 1)
+            self.assertNotIn("media_refs", update)
+            bad = f.normalize({**msg, "msg_id": "2", "content_data": {"image": {"key": "invalid/key"}}})
+            self.assertNotIn("media_refs", bad)
+            self.assertEqual(bad["unsupported"], ["图片（没能下载）"])
+            self.assertEqual(download.call_count, 0)
 
-    def test_real_download_failure_keeps_unsupported_message(self):
+    def test_missing_key_keeps_unsupported_message_without_downloading(self):
         f = self.feishu({})
         f.client.auth = types.SimpleNamespace(region=types.SimpleNamespace(file_host="https://files.example.test"))
         msg = {"msg_id": "1", "chat_id": "2", "from_id": "3", "msg_type": 5, "chat_type": 1,
-               "content_data": {"imageV2": {"imageKey": "img_valid"}}}
-        with patch.object(U.media, "download", side_effect=OSError("offline")):
-            self.assertEqual(f.normalize(msg)["unsupported"], ["图片（没能下载）"])
+               "content_data": {"imageV2": {"imageKey": "bad/key"}}}
+        with patch.object(U.media, "download", side_effect=AssertionError("must not pre-download")):
+            out = f.normalize(msg)
+            self.assertEqual(out["unsupported"], ["图片（没能下载）"])
+            self.assertNotIn("media_refs", out)
 
 
 class Mentions(unittest.TestCase):

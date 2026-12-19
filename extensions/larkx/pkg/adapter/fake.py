@@ -201,7 +201,7 @@ class Fake:
             return {}
 
 
-    def media(self, chat, mid, key):
+    def media(self, chat, mid, key, max_bytes=None):
         if (chat, mid, key) == (inbox_example.CHAT, "8002", "img_v3_example"):
             return {"mime": "image/png", "data": inbox_example.PIXEL}
         if (chat, mid, key) == (inbox_example.CHAT, "8003", "file_example"):

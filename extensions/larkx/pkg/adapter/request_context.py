@@ -6,7 +6,6 @@ import forward_view
 import lark_inbox
 import message_view
 import richtext
-from history import MEDIA_MOST
 from lark_conversations import CHAT_P2P, MSG_FILE, REQUEST_FRESH, is_request
 
 log = logging.getLogger("larkx")
@@ -75,87 +74,69 @@ def _forward_files(adapter, msg):
     return files
 
 
-def download_own_media(adapter, msg, out):
-    """Download embedded images and merged-forward media belonging to msg itself.
+def _make_media_ref(mid, kind, key, name=""):
+    ref = {"message_id": mid, "kind": kind, "key": key}
+    if name:
+        ref["name"] = name
+    return ref
 
-    Returns (seen_keys, remaining_bytes) so request_context.enrich can continue
-    into quoted/topic rows without re-downloading or exceeding MEDIA_MOST.
+
+def collect_own_media_refs(adapter, msg, out):
+    """Collect lightweight media descriptors for msg itself without downloading bytes.
+
+    The hub fetches attachments on demand via connector.inbox.media only when
+    the message triggers a request or matches a rule, preventing unselected
+    chats from blocking channel.receive with multi-megabyte base64 frames.
     """
     try:
-        return _download_own_media(adapter, msg, out)
+        return _collect_own_media_refs(adapter, msg, out)
     except Exception as exc:
-        log.warning("inbound media failed mid=%s: %s",
+        log.warning("inbound media refs failed mid=%s: %s",
                     str(msg.get("msg_id") or ""), type(exc).__name__)
-        return set(), MEDIA_MOST
+        return set()
 
 
-def _download_own_media(adapter, msg, out):
+def _collect_own_media_refs(adapter, msg, out):
     seen = set()
-    remaining = MEDIA_MOST
     if out.get("updated") or adapter.ignored or is_stale(msg):
-        return seen, remaining
+        return seen
     chat = str(msg.get("chat_id") or "")
     mid = str(msg.get("msg_id") or "")
     if not chat or not mid:
-        return seen, remaining
+        return seen
     view = out.get("view") or {}
     items = list(_view_media(view))
     if msg.get("msg_type") == forward_view.MERGE_FORWARD:
         items.extend(_forward_files(adapter, msg))
     if not items:
-        return seen, remaining
-    images = list(out.get("images") or [])
-    files = list(out.get("files") or [])
+        return seen
+    refs = list(out.get("media_refs") or [])
     incomplete_images = False
     incomplete_files = False
     for kind, key, name in items:
         if (mid, key) in seen and key:
             continue
-        if not key or remaining < 3:
+        if not key:
             if kind == "image":
                 incomplete_images = True
             else:
                 incomplete_files = True
             continue
         seen.add((mid, key))
-        try:
-            blob = adapter.history.media(chat, mid, key, max_bytes=remaining)
-            data = blob["data"]
-            mime = blob["mime"]
-            if not data:
-                raise ValueError("empty media")
-            if kind == "image" and not (mime.startswith("image/") or mime == "application/octet-stream"):
-                incomplete_images = True
-                continue
-        except Exception as exc:
-            log.warning("inbound %s %s: %s", kind, mid, exc)
-            if kind == "image":
-                incomplete_images = True
-            else:
-                incomplete_files = True
-            continue
-        remaining -= (len(data) // 4) * 3
-        if kind == "image":
-            images.append(blob)
-        else:
-            if name:
-                blob = {**blob, "name": name}
-            files.append(blob)
-    if images:
-        out["images"] = images
-    if files:
-        out["files"] = files
+        refs.append(_make_media_ref(mid, kind, key, name if kind == "file" else ""))
+    if refs:
+        out["media_refs"] = refs
     if incomplete_images:
         _append_unsupported(out, _UNSUPPORTED_IMAGES)
     if incomplete_files:
         _append_unsupported(out, _UNSUPPORTED_FILES)
-    return seen, remaining
+    return seen
 
 
-def enrich(adapter, msg, out, media_state=None):
+def enrich(adapter, msg, out, media_seen=None):
     """Recover a complete quote and same-topic history without losing the push on failure."""
     try:
-        _enrich(adapter, msg, out, media_state)
+        _enrich(adapter, msg, out, media_seen)
     except Exception as exc:
         # The read succeeded but the rows are not the expected structure.
         # Quick dedup already marked this message, so aborting normalize here
@@ -166,7 +147,7 @@ def enrich(adapter, msg, out, media_state=None):
                    str(msg.get("msg_id") or ""), type(exc).__name__)
 
 
-def _enrich(adapter, msg, out, media_state=None):
+def _enrich(adapter, msg, out, media_seen=None):
     deferred = adapter.defer_group and msg.get("chat_type") != CHAT_P2P
     if out.get("updated") or adapter.ignored or deferred or not _candidate(adapter, out):
         return
@@ -199,16 +180,14 @@ def _enrich(adapter, msg, out, media_state=None):
     context = _context_rows(rows, mid, parent if out.get("quote") else "")
     if context:
         out["context"] = context
-    _recover_media(adapter, chat, out, [out, quoted, *reversed(rows)], media_state)
+    _collect_context_media_refs(out, [out, quoted, *reversed(rows)], media_seen)
 
 
-def _recover_media(adapter, chat, out, rows, media_state=None):
-    # Prioritize the request and its quote. Bound both network work and the
-    # combined base64 attachment data in the single channel.receive frame.
-    seen = set(media_state[0]) if media_state else set()
-    remaining = media_state[1] if media_state else MEDIA_MOST
-    images = list(out.get("images") or [])
-    files = list(out.get("files") or [])
+def _collect_context_media_refs(out, rows, media_seen=None):
+    # Prioritize the request and its quote. Bound context media references to
+    # REQUEST_IMAGES so the hub's on-demand fetch stays bounded too.
+    seen = set(media_seen) if media_seen else set()
+    refs = list(out.get("media_refs") or [])
     incomplete_images = False
     incomplete_files = False
     for row in rows:
@@ -219,40 +198,16 @@ def _recover_media(adapter, chat, out, rows, media_state=None):
         for kind, key, name in _view_media(view):
             if (source, key) in seen and key:
                 continue
-            if not key or len(seen) >= REQUEST_IMAGES or remaining < 3:
+            if not source or not key or len(seen) >= REQUEST_IMAGES:
                 if kind == "image":
                     incomplete_images = True
                 else:
                     incomplete_files = True
                 continue
             seen.add((source, key))
-            try:
-                blob = adapter.history.media(chat, source, key, max_bytes=remaining)
-                data = blob["data"]
-                mime = blob["mime"]
-                if not data:
-                    raise ValueError("empty media")
-                if kind == "image" and not (mime.startswith("image/") or mime == "application/octet-stream"):
-                    incomplete_images = True
-                    continue
-            except Exception as exc:
-                log.warning("request %s %s: %s", kind, source, exc)
-                if kind == "image":
-                    incomplete_images = True
-                else:
-                    incomplete_files = True
-                continue
-            remaining -= (len(data) // 4) * 3
-            if kind == "image":
-                images.append(blob)
-            else:
-                if name:
-                    blob = {**blob, "name": name}
-                files.append(blob)
-    if images:
-        out["images"] = images
-    if files:
-        out["files"] = files
+            refs.append(_make_media_ref(source, kind, key, name if kind == "file" else ""))
+    if refs:
+        out["media_refs"] = refs
     if incomplete_images:
         _append_unsupported(out, _UNSUPPORTED_IMAGES)
     if incomplete_files:

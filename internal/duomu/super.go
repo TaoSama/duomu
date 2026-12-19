@@ -75,6 +75,8 @@ type Super struct {
 	semanticSem               chan struct{}
 	semanticWg                sync.WaitGroup
 	selfMentionTakeovers      map[string]*selfMentionTakeover
+	mediaFetchMu              sync.Mutex
+	mediaFetching             map[string]chan struct{}
 
 	searchBackfillFirstDone chan struct{}                // first attempt finished; retries may still be running
 	searchBackfillRetryBase time.Duration                // test override; zero uses the production default

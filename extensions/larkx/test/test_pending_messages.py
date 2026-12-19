@@ -257,3 +257,98 @@ class PendingQueue(unittest.TestCase):
         ext.backend.logout.assert_called_once_with()
         ext.documents.clear_web_session.assert_called_once_with()
         ext.peer.call.assert_called_once_with("connector.secrets.delete", {"contribution": ext.contribution})
+
+    def test_timeout_backoff_prevents_immediate_retry_and_ignores_routine_wake(self):
+        import time
+
+        ext = self.extension()
+        calls = []
+
+        def slow_then_ok(method, params):
+            calls.append((time.monotonic(), params["message"]["id"]))
+            if len(calls) == 1:
+                raise Error("timeout", "the host did not answer channel.receive")
+
+        ext.peer.call = slow_then_ok
+        with patch.object(pending_messages, "TIMEOUT_WAITS", (0.25, 0.5)), \
+                patch("main.TIMEOUT_WAITS", (0.25, 0.5)):
+            t = threading.Thread(target=ext._flush_loop, daemon=True)
+            t.start()
+            try:
+                with self.assertLogs("larkx", level="WARNING"):
+                    self.assertTrue(ext._received({"id": "slow-1", "text": "hello"}))
+                # Routine host RPCs while cooling down from a timeout must not bypass backoff.
+                ext._wake_pending()
+                time.sleep(0.08)
+                self.assertEqual(len(calls), 1, "must not resend at 0ms or on routine wake during timeout backoff")
+                deadline = time.monotonic() + 1.5
+                while len(calls) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(len(calls), 2)
+                self.assertGreaterEqual(calls[1][0] - calls[0][0], 0.2)
+            finally:
+                ext.peer.closed.set()
+                ext.pending_wake.set()
+                t.join(timeout=2)
+
+    def test_hub_unavailable_wakes_immediately_on_host_rpc(self):
+        import time
+
+        ext = self.extension()
+        calls = []
+
+        def offline_then_ok(method, params):
+            calls.append((time.monotonic(), params["message"]["id"]))
+            if len(calls) == 1:
+                raise Error("hub_unavailable", "offline")
+
+        ext.peer.call = offline_then_ok
+        with patch.object(pending_messages, "PENDING_WAITS", (5.0, 10.0)), \
+                patch("main.PENDING_WAITS", (5.0, 10.0)):
+            t = threading.Thread(target=ext._flush_loop, daemon=True)
+            t.start()
+            try:
+                with self.assertLogs("larkx", level="WARNING"):
+                    self.assertTrue(ext._received({"id": "off-1", "text": "hello"}))
+                time.sleep(0.05)
+                self.assertEqual(len(calls), 1, "must respect initial backoff before host reconnects")
+                # Host RPC signals hub is back online: clears hub_unavailable backoff immediately.
+                ext._wake_pending()
+                deadline = time.monotonic() + 1.0
+                while len(calls) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(len(calls), 2)
+                self.assertLess(calls[1][0] - calls[0][0], 1.0)
+            finally:
+                ext.peer.closed.set()
+                ext.pending_wake.set()
+                t.join(timeout=2)
+
+    def test_inbox_media_respects_max_bytes_parameter(self):
+        ext = self.extension()
+        seen = {}
+        hist = SimpleNamespace(
+            media_to_file=lambda chat, mid, key, data, max_bytes=None: seen.update(
+                {"mode": "file", "args": (chat, mid, key, data), "max_bytes": max_bytes}
+            ) or {"mime": "application/pdf", "path": "/tmp/x", "size": 10},
+            media=lambda chat, mid, key, max_bytes=None: seen.update(
+                {"mode": "mem", "args": (chat, mid, key), "max_bytes": max_bytes}
+            ) or {"mime": "image/png", "data": "iVBORw0KGgo="},
+        )
+        ext.backend = SimpleNamespace(history=hist)
+        ext.account = "示例账号"
+        res = ext.handle("connector.inbox.media", {
+            "chat_id": "31", "message_id": "93", "key": "file_v3_x",
+            "prefer_path": True, "max_bytes": 1024,
+        })
+        self.assertEqual(res["size"], 10)
+        self.assertEqual(seen["mode"], "file")
+        self.assertEqual(seen["max_bytes"], 1024)
+
+        res2 = ext.handle("connector.inbox.media", {
+            "chat_id": "31", "message_id": "93", "key": "img_v3_x",
+            "prefer_path": False, "max_bytes": 2048,
+        })
+        self.assertEqual(res2["mime"], "image/png")
+        self.assertEqual(seen["mode"], "mem")
+        self.assertEqual(seen["max_bytes"], 2048)

@@ -5,8 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
 )
 
 // fileIncoming commits the message, conversation and any resulting trigger
@@ -25,9 +29,21 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		withTrigger  bool
 		// kbEvent is parked for the knowledge-base pipeline after commit; a KB
 		// failure can never touch this transaction or its in-memory publish.
-		kbEvent *IngressEvent
+		kbEvent            *IngressEvent
+		prefetchTriggerIDs []string
+		savedUploads       []string
+		attachmentsKept    bool
+		committed          bool
 	)
 	defer func() {
+		if !committed || !attachmentsKept {
+			for _, p := range savedUploads {
+				_ = os.Remove(p)
+			}
+		}
+		for _, trigID := range prefetchTriggerIDs {
+			go sp.prefetchTriggerMedia(trigID)
+		}
 		sp.dispatchIngressPostUnlock(watchWake, watchNotify, watchSem)
 		if kbEvent != nil {
 			sp.kbEnqueueFromIngress(*kbEvent)
@@ -123,18 +139,6 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}
 
-	var text, larkText string
-	if keep && !deferToBot && (c.Ext != larkBotID || triggered) {
-		if request, ok := in.triggerRequest(m, c, request, triggered, otherWake); ok {
-			var err error
-			text, err = h.requestText(m, c, in, request)
-			if err != nil {
-				return InboxConv{}, nil, fmt.Errorf("read conversation context: %w", err)
-			}
-			larkText = request
-		}
-	}
-
 	var larkReq *larkRequest
 	if isLarkExtension(c.Ext) {
 		larkReq = newLarkRequest(c, in)
@@ -147,11 +151,40 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		}
 	}
 
+	var reqStr string
+	var requestCandidate bool
+	if keep && !deferToBot && (c.Ext != larkBotID || triggered) {
+		reqStr, requestCandidate = in.triggerRequest(m, c, request, triggered, otherWake)
+	}
+	if len(in.rawImages) > 0 || len(in.rawFiles) > 0 {
+		needSave := requestCandidate
+		if !needSave && c.Ext == larkxID {
+			probeEv := buildIngressEvent(c, in, topic, ours, botAllowed, botDedicated, larkReq)
+			needSave = sp.mayMatchIngressWatchLocked(probeEv, now)
+		}
+		if needSave {
+			saved, err := materializeIncomingBlobs(c.Ext, &in)
+			savedUploads = append(savedUploads, saved...)
+			if err != nil {
+				return InboxConv{}, nil, err
+			}
+		}
+	}
+
+	var text, larkText string
+	if requestCandidate {
+		var err error
+		text, err = h.requestText(m, c, in, reqStr)
+		if err != nil {
+			return InboxConv{}, nil, fmt.Errorf("read conversation context: %w", err)
+		}
+		larkText = reqStr
+	}
+
 	prevSeq := sp.st.Seq
 	// Resolve classifier gates before opening the transaction: hook lookup
 	// takes extension/provider locks whose holders may need this DB connection.
 	semanticGates := sp.semanticGatesLocked()
-	committed := false
 	var kbPlacement *kbPlacement
 	var kbIngressEnabled bool
 	var kbSourceRules kbRules
@@ -225,6 +258,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				t.LarkText = larkText
 				t.LarkImages = slices.Clone(in.Images)
 				t.LarkFiles = slices.Clone(in.Files)
+				t.LarkMediaRefs = slices.Clone(in.MediaRefs)
 			}
 			t.Alias = reqAlias
 			h.prepareConvDeliveryLocked(c, topic, t, dedicated)
@@ -269,6 +303,15 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return InboxConv{}, nil, err
 	}
 	committed = true
+	attachmentsKept = t != nil || len(watchRes.triggers) > 0 || len(watchRes.semantic) > 0
+	if t != nil && len(t.LarkMediaRefs) > 0 {
+		prefetchTriggerIDs = append(prefetchTriggerIDs, t.ID)
+	}
+	for _, wt := range watchRes.triggers {
+		if wt != nil && len(wt.LarkMediaRefs) > 0 {
+			prefetchTriggerIDs = append(prefetchTriggerIDs, wt.ID)
+		}
+	}
 	if kbPlacement == nil {
 		kbEvent = &ev
 	}
@@ -283,4 +326,50 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 	watchWake, watchNotify, watchSem = sp.applyIngressEvalLocked(watchRes, stagedThreads)
 	return c, t, nil
+}
+
+// materializeIncomingBlobs persists inline channel.receive attachments into
+// hub uploads only after fileIncoming confirms a trigger or watch rule needs
+// them. Returned paths are tracked by the caller so rollback or duplicate
+// delivery never leaves orphan files behind.
+func materializeIncomingBlobs(extID string, in *incomingMsg) ([]string, error) {
+	var saved []string
+	if extID == larkxID {
+		for _, b := range in.rawImages {
+			p, err := saveBlob(b)
+			if err != nil {
+				log.Printf("larkx: save incoming image: %v", err)
+				in.Unsupported = append(in.Unsupported, "图片（没能保存）")
+				continue
+			}
+			in.Images = append(in.Images, p)
+			saved = append(saved, p)
+		}
+		for _, b := range in.rawFiles {
+			p, err := saveBlob(b)
+			if err != nil {
+				log.Printf("larkx: save incoming file: %v", err)
+				if name := strings.TrimSpace(b.Name); name != "" {
+					in.Unsupported = append(in.Unsupported, "文件 "+name+"（没能保存）")
+				} else {
+					in.Unsupported = append(in.Unsupported, "文件（没能保存）")
+				}
+				continue
+			}
+			in.Files = append(in.Files, p)
+			saved = append(saved, p)
+		}
+		in.rawImages, in.rawFiles = nil, nil
+		return saved, nil
+	}
+	for _, b := range append(append([]extproto.Blob(nil), in.rawImages...), in.rawFiles...) {
+		p, err := saveBlob(b)
+		if err != nil {
+			return saved, extproto.Errorf(extproto.ErrInternal, "saving an attachment: %v", err)
+		}
+		in.Files = append(in.Files, p)
+		saved = append(saved, p)
+	}
+	in.rawImages, in.rawFiles = nil, nil
+	return saved, nil
 }

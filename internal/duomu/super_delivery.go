@@ -405,12 +405,25 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			nonce = baseline.Nonce
 		}
 		machine := machineOf(pane)
-		if lark.mode != "" && (len(list[0].LarkImages) != 0 || len(list[0].LarkFiles) != 0) {
-			attachments := make([]string, 0, len(list[0].LarkImages)+len(list[0].LarkFiles))
-			attachments = append(attachments, list[0].LarkImages...)
-			attachments = append(attachments, list[0].LarkFiles...)
-			lark.imagePaths, lark.imagesUnavailable = sp.larkRequestImages(ctx, machine, attachments)
-			if machine != "" && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
+		if lark.mode != "" && (len(list[0].LarkImages) != 0 || len(list[0].LarkFiles) != 0 || len(list[0].LarkMediaRefs) != 0 || list[0].LarkMediaUnavailable) {
+			var (
+				imgs, fls        []string
+				fetchUnavailable bool
+				fetchedRefs      bool
+			)
+			if len(list[0].LarkMediaRefs) != 0 {
+				fetchedRefs = true
+				imgs, fls, fetchUnavailable = sp.ensureTriggerMedia(ctx, list[0].ID)
+			} else {
+				imgs, fls, fetchUnavailable = list[0].LarkImages, list[0].LarkFiles, list[0].LarkMediaUnavailable
+			}
+			attachments := make([]string, 0, len(imgs)+len(fls))
+			attachments = append(attachments, imgs...)
+			attachments = append(attachments, fls...)
+			var copyUnavailable bool
+			lark.imagePaths, copyUnavailable = sp.larkRequestImages(ctx, machine, attachments)
+			lark.imagesUnavailable = fetchUnavailable || copyUnavailable
+			if (machine != "" || fetchedRefs) && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
 				return
 			}
 		}

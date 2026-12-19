@@ -1,0 +1,409 @@
+package duomu
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/TaoSama/duomu/internal/extproto"
+)
+
+const (
+	larkInboundMediaBudget = 20 << 20
+	larkMediaFetchTimeout  = 90 * time.Second
+)
+
+type larkMediaRefKey struct {
+	chatID, msgID, key string
+}
+
+// fetchLarkMediaRefs pulls inbound Feishu attachments referenced by channel.receive
+// on demand via connector.inbox.media (preferring streamed file paths over an
+// independent HTTP/yamux stream rather than inline base64 over the ext stream).
+// retryRefs holds only refs that failed due to transient connector unavailability
+// or context cancellation so partial progress is never re-downloaded.
+func (h *extHost) fetchLarkMediaRefs(ctx context.Context, refs []extproto.MediaRef) (images, files []string, hadFailure bool, retryRefs []extproto.MediaRef) {
+	if len(refs) == 0 {
+		return nil, nil, false, nil
+	}
+	if h == nil {
+		return nil, nil, true, slices.Clone(refs)
+	}
+	run := h.run(larkxID)
+	if run == nil || !run.man.has(capInboxRecent) || !run.running() {
+		return nil, nil, true, slices.Clone(refs)
+	}
+
+	remaining := larkInboundMediaBudget
+	seen := make(map[larkMediaRefKey]struct{}, len(refs))
+	preferPath := h.s != nil && h.home != ""
+
+	for i, ref := range refs {
+		if ctx.Err() != nil {
+			hadFailure = true
+			for _, rem := range refs[i:] {
+				k := larkMediaRefKey{chatID: rem.ChatID, msgID: rem.MessageID, key: rem.Key}
+				if _, dup := seen[k]; !dup {
+					seen[k] = struct{}{}
+					retryRefs = append(retryRefs, rem)
+				}
+			}
+			break
+		}
+		if ref.ChatID == "" || ref.MessageID == "" || ref.Key == "" || (ref.Kind != "image" && ref.Kind != "file") {
+			hadFailure = true
+			continue
+		}
+		k := larkMediaRefKey{chatID: ref.ChatID, msgID: ref.MessageID, key: ref.Key}
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		seen[k] = struct{}{}
+		if remaining <= 0 {
+			hadFailure = true
+			continue
+		}
+
+		var blob extproto.Blob
+		req := extproto.InboxMediaRequest{
+			ChatID:     ref.ChatID,
+			MessageID:  ref.MessageID,
+			Key:        ref.Key,
+			PreferPath: preferPath,
+			MaxBytes:   remaining,
+		}
+		if err := run.call(ctx, extproto.MInboxMedia, req, &blob); err != nil {
+			log.Printf("larkx: fetch inbound %s %s/%s: %v", ref.Kind, ref.MessageID, ref.Key, err)
+			hadFailure = true
+			if ctx.Err() != nil || extproto.IsCode(err, extproto.ErrNotRunning) || extproto.IsCode(err, extproto.ErrClosed) || extproto.IsCode(err, extproto.ErrHubUnavailable) {
+				retryRefs = append(retryRefs, ref)
+			}
+			continue
+		}
+
+		var (
+			saved   string
+			written int64
+			err     error
+		)
+		switch {
+		case blob.Path != "":
+			if blob.Size > 0 && blob.Size > int64(remaining) {
+				log.Printf("larkx: inbound %s %s exceeds remaining budget (%d > %d)", ref.Kind, ref.MessageID, blob.Size, remaining)
+				hadFailure = true
+				continue
+			}
+			run.mu.Lock()
+			machine := run.set.Machine
+			run.mu.Unlock()
+			saved, written, err = h.saveLarkMediaFromPath(ctx, machine, blob.Path, ref, blob.Mime, remaining)
+		case blob.Data != "":
+			saved, written, err = saveLarkMediaFromBase64(blob.Data, ref, blob.Mime, remaining)
+		default:
+			err = errors.New("empty media response")
+		}
+		if err != nil {
+			log.Printf("larkx: save fetched %s %s: %v", ref.Kind, ref.MessageID, err)
+			hadFailure = true
+			if ctx.Err() != nil {
+				retryRefs = append(retryRefs, ref)
+			}
+			continue
+		}
+		remaining -= int(written)
+		if ref.Kind == "image" {
+			images = append(images, saved)
+		} else {
+			files = append(files, saved)
+		}
+	}
+	return images, files, hadFailure, retryRefs
+}
+
+func (h *extHost) saveLarkMediaFromPath(ctx context.Context, machine, extPath string, ref extproto.MediaRef, hintMIME string, maxBytes int) (string, int64, error) {
+	if machine == "" {
+		allowedRoot := filepath.Join(extDir(h.home, larkxID), "data", "media-cache")
+		realRoot, err := filepath.EvalSymlinks(allowedRoot)
+		if err != nil {
+			return "", 0, fmt.Errorf("media cache dir unavailable: %w", err)
+		}
+		realSrc, err := filepath.EvalSymlinks(extPath)
+		if err != nil {
+			return "", 0, fmt.Errorf("cached media missing: %w", err)
+		}
+		rel, err := filepath.Rel(realRoot, realSrc)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return "", 0, errors.New("cached media path escapes cache root")
+		}
+		fi, err := os.Stat(realSrc)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > int64(maxBytes) {
+			return "", 0, errors.New("cached media invalid or too large")
+		}
+		f, err := os.Open(realSrc)
+		if err != nil {
+			return "", 0, err
+		}
+		defer f.Close()
+		return saveUploadStream(f, ref, hintMIME, maxBytes)
+	}
+
+	if err := validateRemoteExtMediaPath(larkxID, extPath); err != nil {
+		return "", 0, err
+	}
+	if h.s == nil || h.s.herdr == nil {
+		return "", 0, errors.New("node tunnel unavailable")
+	}
+	client, err := h.s.herdr.Client(machine)
+	if err != nil {
+		return "", 0, err
+	}
+	u := "http://node/api/file?download=1&path=" + url.QueryEscape(extPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, fmt.Errorf("remote media fetch HTTP %d", resp.StatusCode)
+	}
+	return saveUploadStream(resp.Body, ref, hintMIME, maxBytes)
+}
+
+func saveLarkMediaFromBase64(encoded string, ref extproto.MediaRef, hintMIME string, maxBytes int) (string, int64, error) {
+	if len(encoded) > base64.StdEncoding.EncodedLen(maxBytes) {
+		return "", 0, errors.New("media exceeds remaining budget")
+	}
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", 0, err
+	}
+	if len(data) == 0 || len(data) > maxBytes {
+		return "", 0, errors.New("media empty or exceeds budget")
+	}
+	return saveUploadStream(bytes.NewReader(data), ref, hintMIME, maxBytes)
+}
+
+func saveUploadStream(r io.Reader, ref extproto.MediaRef, hintMIME string, maxBytes int) (string, int64, error) {
+	if maxBytes <= 0 {
+		return "", 0, errors.New("no media budget remaining")
+	}
+	headBuf := make([]byte, min(512, maxBytes+1))
+	nHead, headErr := io.ReadFull(r, headBuf)
+	if headErr != nil && !errors.Is(headErr, io.EOF) && !errors.Is(headErr, io.ErrUnexpectedEOF) {
+		return "", 0, headErr
+	}
+	head := headBuf[:nHead]
+	if len(head) == 0 {
+		return "", 0, errors.New("empty media")
+	}
+	if len(head) > maxBytes {
+		return "", 0, errors.New("media exceeds budget")
+	}
+
+	mime := strings.TrimSpace(strings.Split(hintMIME, ";")[0])
+	if mime == "" || mime == "application/octet-stream" {
+		detected := strings.TrimSpace(strings.Split(http.DetectContentType(head), ";")[0])
+		if detected != "" {
+			mime = detected
+		}
+	}
+	if ref.Kind == "image" && !strings.HasPrefix(mime, "image/") && mime != "application/octet-stream" {
+		return "", 0, fmt.Errorf("unexpected image mime %q", mime)
+	}
+
+	name := strings.TrimSpace(ref.Name)
+	if name == "" {
+		if ext := imageExt[mime]; ext != "" {
+			name = "image" + ext
+		} else {
+			name = "file"
+		}
+	}
+	f, err := newUpload(name)
+	if err != nil {
+		return "", 0, err
+	}
+	dst := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(dst)
+	}
+
+	if _, err := f.Write(head); err != nil {
+		cleanup()
+		return "", 0, err
+	}
+	total := int64(len(head))
+	if headErr == nil {
+		restLimit := int64(maxBytes) - total
+		copied, err := io.Copy(f, io.LimitReader(r, restLimit+1))
+		if err != nil {
+			cleanup()
+			return "", 0, err
+		}
+		total += copied
+		if total > int64(maxBytes) {
+			cleanup()
+			return "", 0, errors.New("media exceeds budget")
+		}
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(dst)
+		return "", 0, err
+	}
+	return dst, total, nil
+}
+
+// prefetchTriggerMedia pulls a newly queued trigger's lazy Feishu attachments
+// in the background so channel.receive returns immediately while attachments
+// are already staged by the time delivery runs.
+func (sp *Super) prefetchTriggerMedia(trigID string) {
+	if sp == nil || trigID == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), larkMediaFetchTimeout)
+	defer cancel()
+	_, _, _ = sp.ensureTriggerMedia(ctx, trigID)
+}
+
+// ensureTriggerMedia materializes any pending LarkMediaRefs on trigID into
+// hub uploads, deduplicating concurrent calls (e.g. background prefetch and
+// delivery). It never holds sp.mu or mediaFetchMu across network I/O.
+func (sp *Super) ensureTriggerMedia(ctx context.Context, trigID string) (images, files []string, unavailable bool) {
+	if sp == nil || trigID == "" {
+		return nil, nil, false
+	}
+	for {
+		sp.mu.Lock()
+		t := sp.triggerInMemoryLocked(trigID)
+		if t == nil {
+			sp.mu.Unlock()
+			return nil, nil, false
+		}
+		if len(t.LarkMediaRefs) == 0 {
+			imgs := slices.Clone(t.LarkImages)
+			fls := slices.Clone(t.LarkFiles)
+			unavail := t.LarkMediaUnavailable
+			sp.mu.Unlock()
+			return imgs, fls, unavail
+		}
+		refs := slices.Clone(t.LarkMediaRefs)
+		sp.mu.Unlock()
+
+		sp.mediaFetchMu.Lock()
+		if sp.mediaFetching == nil {
+			sp.mediaFetching = map[string]chan struct{}{}
+		}
+		if waitCh, busy := sp.mediaFetching[trigID]; busy {
+			sp.mediaFetchMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				sp.mu.Lock()
+				var imgs, fls []string
+				if cur := sp.triggerInMemoryLocked(trigID); cur != nil {
+					imgs = slices.Clone(cur.LarkImages)
+					fls = slices.Clone(cur.LarkFiles)
+				}
+				sp.mu.Unlock()
+				return imgs, fls, true
+			}
+		}
+		doneCh := make(chan struct{})
+		sp.mediaFetching[trigID] = doneCh
+		sp.mediaFetchMu.Unlock()
+
+		fetchCtx, cancel := context.WithTimeout(ctx, larkMediaFetchTimeout)
+		var ext *extHost
+		if sp.s != nil {
+			ext = sp.s.ext
+		}
+		newImgs, newFiles, failed, retryRefs := ext.fetchLarkMediaRefs(fetchCtx, refs)
+		cancel()
+
+		sp.mu.Lock()
+		var outImgs, outFiles []string
+		outUnavail := failed
+		if cur := sp.triggerInMemoryLocked(trigID); cur != nil {
+			if len(cur.LarkMediaRefs) > 0 {
+				if len(newImgs) > 0 {
+					cur.LarkImages = append(cur.LarkImages, newImgs...)
+				}
+				if len(newFiles) > 0 {
+					cur.LarkFiles = append(cur.LarkFiles, newFiles...)
+				}
+				cur.LarkMediaRefs = retryRefs
+				if failed && len(retryRefs) == 0 {
+					cur.LarkMediaUnavailable = true
+				}
+				if err := sp.persistTriggerOnlyLocked(cur); err != nil {
+					log.Printf("larkx: persist fetched trigger media for %s: %v", trigID, err)
+				}
+			}
+			outImgs = slices.Clone(cur.LarkImages)
+			outFiles = slices.Clone(cur.LarkFiles)
+			outUnavail = outUnavail || cur.LarkMediaUnavailable
+		}
+		sp.mu.Unlock()
+
+		sp.mediaFetchMu.Lock()
+		delete(sp.mediaFetching, trigID)
+		close(doneCh)
+		sp.mediaFetchMu.Unlock()
+
+		return outImgs, outFiles, outUnavail
+	}
+}
+
+// resolveIngressEventMedia fetches lazy Feishu attachments for an asynchronous
+// semantic watch event before the small-model classifier or downstream wake
+// inspects ev.Images / ev.Files.
+func (sp *Super) resolveIngressEventMedia(ctx context.Context, ev *IngressEvent) {
+	if sp == nil || ev == nil || ev.Channel != larkxID || len(ev.MediaRefs) == 0 {
+		return
+	}
+	var ext *extHost
+	if sp.s != nil {
+		ext = sp.s.ext
+	}
+	imgs, fls, failed, _ := ext.fetchLarkMediaRefs(ctx, ev.MediaRefs)
+	if len(imgs) > 0 {
+		ev.Images = append(ev.Images, imgs...)
+	}
+	if len(fls) > 0 {
+		ev.Files = append(ev.Files, fls...)
+	}
+	if failed {
+		var wantImg, wantFile bool
+		for _, r := range ev.MediaRefs {
+			if r.Kind == "image" {
+				wantImg = true
+			} else if r.Kind == "file" {
+				wantFile = true
+			}
+		}
+		if wantImg && len(imgs) == 0 && !slices.Contains(ev.Unsupported, "部分飞书图片未能读取") {
+			ev.Unsupported = append(ev.Unsupported, "部分飞书图片未能读取")
+		}
+		if wantFile && len(fls) == 0 && !slices.Contains(ev.Unsupported, "部分飞书文件未能读取") {
+			ev.Unsupported = append(ev.Unsupported, "部分飞书文件未能读取")
+		}
+	}
+	ev.MediaRefs = nil
+}
