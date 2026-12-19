@@ -411,3 +411,95 @@ func TestPendingModelSwitchCancelRequeueMonotonicGen(t *testing.T) {
 		t.Fatalf("recorded run = %v (ok=%v), want [gpt-5.6 xhigh]", run, ok)
 	}
 }
+
+func TestPendingModelSwitchOverwriteMidReadKeepsSoleWatcherAlive(t *testing.T) {
+	prevPoll := pendingSwitchPollInterval
+	pendingSwitchPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { pendingSwitchPollInterval = prevPoll })
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-1", "codex", "/")
+	p := f.panes[pane]
+	p.status = "working"
+	p.screen = "working...\n"
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	s := &Server{herdr: h}
+	t.Cleanup(func() { s.clearPendingSwitch(pane) })
+
+	// 1. Queue A (gpt-5.4 / medium) while working -> starts the sole watcher.
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"medium","from":["gpt-5.3","medium"],"queue":true}`))
+	req.SetPathValue("id", pane)
+	w := httptest.NewRecorder()
+	s.switchModel(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("queue A failed: %d %s", w.Code, w.Body.String())
+	}
+	s.pendingSwitches.mu.Lock()
+	gen1 := s.pendingSwitches.by[pane].gen
+	stop1 := s.pendingSwitches.by[pane].stop
+	s.pendingSwitches.mu.Unlock()
+
+	// 2. Trap the sole watcher mid-read when the pane turns idle.
+	readEntered := make(chan struct{}, 8)
+	readGate := make(chan struct{})
+	gateClosed := false
+	closeGate := func() {
+		if !gateClosed {
+			gateClosed = true
+			close(readGate)
+		}
+	}
+	t.Cleanup(closeGate)
+
+	f.mu.Lock()
+	f.readEntered = readEntered
+	f.readGate = readGate
+	p.status = "idle"
+	p.screen = "› \n"
+	f.mu.Unlock()
+	h.listsChanged()
+
+	select {
+	case <-readEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for sole watcher to enter read")
+	}
+
+	// 3. Overwrite in-place with B (gpt-5.5 / high) while watcher is mid-read:
+	//    reuses the same entry & stopCh (startStop == nil) and bumps gen.
+	_, startStop := s.setPendingSwitch(pane, pendingModelSwitch{
+		Kind:   "codex",
+		Model:  "gpt-5.5",
+		Effort: "high",
+		From:   [2]string{"gpt-5.3", "medium"},
+	})
+	if startStop != nil {
+		t.Fatal("in-place overwrite unexpectedly spawned a second watcher")
+	}
+	s.pendingSwitches.mu.Lock()
+	gen2 := s.pendingSwitches.by[pane].gen
+	stop2 := s.pendingSwitches.by[pane].stop
+	s.pendingSwitches.mu.Unlock()
+	if gen2 <= gen1 || stop2 != stop1 {
+		t.Fatalf("overwrite state mismatch: gen1=%d gen2=%d sameStop=%v", gen1, gen2, stop2 == stop1)
+	}
+
+	// 4. Unblock read: the sole watcher must NOT send A and must NOT exit;
+	//    it must loop to pick up gen2 and apply B.
+	closeGate()
+	h.listsChanged()
+
+	waitFor(t, "sole watcher applied overwritten switch B", func() bool {
+		return s.pendingSwitch(pane) == nil
+	})
+	f.mu.Lock()
+	said := slices.Clone(p.said)
+	f.mu.Unlock()
+	if !slices.Equal(said, []string{"/model gpt-5.5 --reasoning=high"}) {
+		t.Fatalf("said = %v, want only overwritten switch B", said)
+	}
+	if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.5", "high"} {
+		t.Fatalf("recorded run = %v (ok=%v), want [gpt-5.5 high]", run, ok)
+	}
+}

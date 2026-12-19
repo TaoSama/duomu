@@ -373,40 +373,41 @@ func (s *Server) watchPendingSwitch(id string, stopCh chan struct{}) {
 			if sw.Expect != nil {
 				if err := s.checkPane(ctx, id, *sw.Expect, false); err != nil {
 					if isPaneChanged(err) || notFound(err) {
-						s.clearPendingSwitchIfGen(id, gen)
-						return true
+						return s.clearPendingSwitchIfGen(id, gen)
 					}
 					return false
 				}
 			}
 			readiness, err := s.paneSwitchReadiness(ctx, id, sw.Kind)
 			if err != nil && readiness == "gone" {
-				s.clearPendingSwitchIfGen(id, gen)
-				return true
+				return s.clearPendingSwitchIfGen(id, gen)
 			}
 			if readiness != "ready" {
 				return false
 			}
 
 			// Re-verify the entry was not cancelled or superseded while checking readiness.
+			// Only exit when cancelled or replaced by a new watcher (stopCh changed);
+			// an in-place overwrite shares stopCh and increments gen, so loop to pick it up.
 			st.mu.Lock()
-			stillValid := st.by[id] != nil && st.by[id].gen == gen && st.by[id].stop == stopCh
+			cur := st.by[id]
+			exitWatcher := cur == nil || !cur.watching || cur.stop != stopCh
+			superseded := !exitWatcher && cur.gen != gen
 			st.mu.Unlock()
-			if !stillValid {
+			if exitWatcher {
 				return true
+			}
+			if superseded {
+				return false
 			}
 
 			applyCtx := s.withPaneTarget(ctx, id, sw.Expect)
 			_, err = s.executeModelSwitch(applyCtx, id, sw.Kind, sw.From, [2]string{sw.Model, sw.Effort})
 			if err == nil {
-				if s.clearPendingSwitchIfGen(id, gen) {
-					return true
-				}
-				return false
+				return s.clearPendingSwitchIfGen(id, gen)
 			}
 			if isPaneChanged(err) || notFound(err) {
-				s.clearPendingSwitchIfGen(id, gen)
-				return true
+				return s.clearPendingSwitchIfGen(id, gen)
 			}
 			var he *HerdrError
 			if errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_busy") {
@@ -414,8 +415,7 @@ func (s *Server) watchPendingSwitch(id string, stopCh chan struct{}) {
 			}
 			retries++
 			if retries >= pendingSwitchMaxRetries {
-				s.clearPendingSwitchIfGen(id, gen)
-				return true
+				return s.clearPendingSwitchIfGen(id, gen)
 			}
 			return false
 		}()
