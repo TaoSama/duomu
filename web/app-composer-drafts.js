@@ -435,6 +435,7 @@ duomuApp.register(function* (shared) {
       || !!(form._optHasDraft?.());
     form._activeFiles = () => [...(active?.files || []), ...(form._optDraft?.()?.files || []), ...inflightFiles];
     if (slashOf) input._slashPrefetch = (0, shared.bindSlash)(input, slashOf);
+    if (typeof shared.bindPromptColon === "function") (0, shared.bindPromptColon)(form, input, selectDraft);
     input.addEventListener("input", () => {
       if (form._isOptLinked?.()) { (0, shared.grow)(input); return; }
       form._saveDraft();

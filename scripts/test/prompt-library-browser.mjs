@@ -173,15 +173,10 @@ try {
   await setDraft(page, " \n\t");
   await openLibrary(page);
   await saveTemplate(page, { title: "发布检查", text: "跑一遍检查并汇报结果。" });
+  const beforeDirect = await page.locator("#super-input").inputValue();
   await useTemplate(page, "发布检查");
-  assert.equal(await page.locator("[data-fill-field]").count(), 0);
-  await shot(page, "desktop-plain-preview");
-  const beforeCancel = await page.locator("#super-input").inputValue();
-  await page.locator('[data-action="cancel"]').click();
-  await useTemplate(page, "发布检查");
-  await confirm.click();
   await page.locator("#prompt-library").waitFor({ state: "hidden" });
-  assert.equal(await page.locator("#super-input").inputValue(), beforeCancel + "\n\n跑一遍检查并汇报结果。");
+  assert.equal(await page.locator("#super-input").inputValue(), beforeDirect + "\n\n跑一遍检查并汇报结果。");
 
   await openLibrary(page);
   await templateRow(page, "发布检查").locator(".prompt-edit").click();
@@ -247,7 +242,6 @@ try {
   assert.deepEqual(history.items, [...recent].reverse());
 
   await openLibrary(page);
-  await useTemplate(page, "固定模板 1");
   await page.evaluate(() => {
     const owner = document.querySelector("#super-composer")._selectDraft();
     const previous = owner.loading;
@@ -255,14 +249,13 @@ try {
       window.__releasePromptInsert = () => { owner.loading = previous; resolve(); };
     });
   });
-  await confirm.click();
-  await page.waitForFunction(() => document.querySelector('#prompt-library-foot [data-action="insert"]')?.getAttribute("aria-busy") === "true");
+  await useTemplate(page, "固定模板 1");
+  await page.waitForFunction(() => document.querySelector('#prompt-library-body [data-action="use"][aria-busy="true"]') !== null);
   await page.locator('#prompt-library [data-action="close"]').click();
   await page.evaluate(() => window.__releasePromptInsert());
   await page.waitForTimeout(30);
   assert.equal(await page.locator("#super-input").inputValue(), "会话 A 原稿");
-  await page.locator("#prompt-library").waitFor({ state: "visible" });
-  await closeLibrary(page);
+  await page.locator("#prompt-library").waitFor({ state: "hidden" });
   await assertQuiet(page);
 
   await openLibrary(page);
@@ -345,12 +338,6 @@ try {
 
   await openLibrary(phone);
   await useTemplate(phone, "固定模板 1");
-  assert.equal(await phone.locator("[data-fill-field]").count(), 0);
-  alignments.mobilePlainPreview = await viewLefts(phone);
-  await shot(phone, "mobile-plain-preview");
-  await phone.locator('[data-action="cancel"]').tap();
-  await useTemplate(phone, "固定模板 1");
-  await mobileConfirm.tap();
   await phone.locator("#prompt-library").waitFor({ state: "hidden" });
   assert.ok((await phone.locator("#super-input").inputValue()).endsWith("\n\n固定文本 1"));
   assert.ok(Object.values(metrics.mobile).every((height) => height >= 44), JSON.stringify(metrics.mobile));

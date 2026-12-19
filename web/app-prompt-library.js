@@ -3,10 +3,13 @@ duomuApp.register(function* (shared) {
   yield {
     get openPromptLibrary() { return open; },
     get clearPromptLibrary() { return clear; },
+    get preloadPromptLibrary() { return preload; },
+    get bindPromptColon() { return bindPromptColon; },
   };
 
   (0, shared.$)("#super-composer .cbox")?.insertAdjacentHTML("beforebegin", `<div class="prompt-draft-notice" id="prompt-draft-notice" role="status" hidden></div>`);
-  (0, shared.$)("#v-duomu")?.insertAdjacentHTML("beforeend", `<dialog class="sheet prompt-library" id="prompt-library" aria-labelledby="prompt-library-title">
+  const modalHost = (typeof document !== "undefined" && document.body) ? document.body : (0, shared.$)("#v-duomu");
+  modalHost?.insertAdjacentHTML("beforeend", `<dialog class="sheet prompt-library" id="prompt-library" aria-labelledby="prompt-library-title">
     <div class="sheet-handle" aria-hidden="true"></div>
     <header class="sheet-head"><h3 id="prompt-library-title" data-i18n="prompt.title">常用提示词</h3><button type="button" class="icon-btn" data-action="close" data-i18n-aria="common.close" data-i18n-title="common.close" aria-label="关闭" title="关闭">${globalThis.duomuIcons?.svg("x") || "×"}</button></header>
     <div class="prompt-tools" id="prompt-library-tools"></div>
@@ -27,10 +30,11 @@ duomuApp.register(function* (shared) {
   const esc = (value) => (0, shared.esc)(String(value ?? ""));
   const icon = (name) => globalThis.duomuIcons?.svg(name) || "";
   let context = null, view = "list", tab = "templates", query = "", current = null;
-  let values = new Map(), lastSaved = "", templateState = "loading", loadEpoch = 0;
+  let values = new Map(), lastSaved = "", templateState = "loading", loadEpoch = 0, preloadPromise = null;
+  const colonControllers = new Set();
 
   const hasDraft = () => !!context?.input.value;
-  const draftLabel = () => tx(hasDraft() ? "prompt.appendDraft" : "prompt.fillDraft");
+  const draftLabel = () => tx(context?.replaceAll ? "prompt.fillDraft" : hasDraft() ? "prompt.appendDraft" : "prompt.fillDraft");
   function setError(message) {
     errorEl.textContent = message || "";
     errorEl.hidden = !message;
@@ -40,6 +44,18 @@ duomuApp.register(function* (shared) {
     button.disabled = on;
     (0, shared.busy)(button, on);
   }
+  function attachNoticeTo(form) {
+    if (!notice || !form?.querySelector) return;
+    const cbox = form.querySelector(".cbox");
+    if (cbox && notice.nextElementSibling !== cbox) {
+      cbox.insertAdjacentElement("beforebegin", notice);
+    }
+  }
+  function syncGuideForInput(input) {
+    for (const ctrl of colonControllers) {
+      if (ctrl.input === input) ctrl.syncGuide();
+    }
+  }
 
   async function load() {
     const epoch = ++loadEpoch;
@@ -48,6 +64,7 @@ duomuApp.register(function* (shared) {
       if (epoch !== loadEpoch) return;
       templateState = "ready";
       setError("");
+      for (const ctrl of colonControllers) ctrl.onLoaded();
     } catch (err) {
       if (epoch !== loadEpoch) return;
       templateState = "error";
@@ -55,13 +72,20 @@ duomuApp.register(function* (shared) {
     }
     if (context && view === "list") render();
   }
+  function preload() {
+    if (templateState === "ready") return Promise.resolve(store.items);
+    if (preloadPromise) return preloadPromise;
+    preloadPromise = load().finally(() => { preloadPromise = null; });
+    return preloadPromise;
+  }
   function clear() {
     store.clear();
-    loadEpoch++; templateState = "loading";
+    loadEpoch++; templateState = "loading"; preloadPromise = null;
     context = null; current = null; values = new Map(); query = ""; lastSaved = "";
     body.replaceChildren(); tools.replaceChildren(); foot.replaceChildren();
     note.hidden = true; notice.hidden = true;
     setError("");
+    for (const ctrl of colonControllers) ctrl.reset();
     if (dlg.open) dlg.close();
   }
   async function open(ctx) {
@@ -76,6 +100,22 @@ duomuApp.register(function* (shared) {
       (0, shared.trackOverlay)(dlg, null, () => dlg.close());
     }
     await load();
+  }
+  function openFill(ctx, text) {
+    const names = duomuPromptLibrary.fields(text);
+    if (!names.length) return;
+    context = { ...ctx, replaceAll: true };
+    current = { id: "", title: tx("prompt.title"), text };
+    values = new Map(names.map((name) => [name, ""]));
+    view = "fill";
+    notice.hidden = true;
+    setError("");
+    render();
+    if (!dlg.open) {
+      dlg.showModal();
+      (0, shared.trackOverlay)(dlg, null, () => dlg.close());
+    }
+    if (!shared.touchMQ.matches) setTimeout(() => (0, shared.$)("#prompt-field-0", dlg)?.focus(), 0);
   }
   function showList(nextTab = tab) {
     view = "list"; tab = nextTab; query = ""; current = null;
@@ -169,7 +209,9 @@ duomuApp.register(function* (shared) {
     if (view === "fill") {
       body.innerHTML = `<div class="prompt-fill-fields">${[...values.keys()].map((name, index) => `<div><label for="prompt-field-${index}">${esc(name)}</label><input id="prompt-field-${index}" data-fill-field="${esc(name)}" type="text" value="${esc(values.get(name))}" autocomplete="off"></div>`).join("")}</div>
         <p class="prompt-preview-cap">${esc(tx("prompt.preview"))}</p><div class="prompt-preview-box" id="prompt-live-preview"></div><p class="prompt-hint" id="prompt-fill-hint"></p>`;
-      foot.innerHTML = `<button type="button" class="btn ghost" data-action="raw">${esc(tx("prompt.useRaw"))}</button><button type="button" class="btn primary" data-action="insert"></button>`;
+      foot.innerHTML = context?.replaceAll
+        ? `<button type="button" class="btn ghost" data-action="close">${esc(tx("common.cancel"))}</button><button type="button" class="btn primary" data-action="insert"></button>`
+        : `<button type="button" class="btn ghost" data-action="raw">${esc(tx("prompt.useRaw"))}</button><button type="button" class="btn primary" data-action="insert"></button>`;
       renderFillPreview();
       return;
     }
@@ -251,25 +293,34 @@ duomuApp.register(function* (shared) {
     finally { working(button, false); }
   }
 
-  async function insert(button) {
-    const ctx = context, owner = ctx.owner, source = current, sourceView = view;
-    const text = view === "fill" ? duomuPromptLibrary.fill(current.text, values) : current.text;
+  async function insert(button, opts = {}) {
+    const ctx = context, owner = ctx.owner, source = opts.item || current, sourceView = opts.direct ? "list" : view;
+    const text = view === "fill" ? duomuPromptLibrary.fill(source.text, values) : source.text;
     working(button, true);
     try {
       await owner.loading;
       await owner.writing;
-      if (!isCurrent(ctx, source, sourceView)) return;
-      const activeOwner = ctx.form._optDraft?.() || ctx.form._selectDraft();
-      if (activeOwner !== owner || owner.revoked) throw new Error(tx("prompt.ownerChanged"));
-      const before = ctx.input.value, appended = before !== "";
-      ctx.input.value = duomuPromptLibrary.append(before, text);
+      if (opts.direct ? !isListCurrent(ctx) : !isCurrent(ctx, source, sourceView)) return;
+      const activeOwner = ctx.form._optDraft?.() || ctx.form._selectDraft?.();
+      if (activeOwner && owner && (activeOwner !== owner || owner.revoked)) throw new Error(tx("prompt.ownerChanged"));
+      const before = ctx.input.value;
+      const appended = !ctx.replaceAll && before !== "";
+      ctx.input.value = ctx.replaceAll ? text : duomuPromptLibrary.append(before, text);
       const event = new Event("input", { bubbles: true });
       event.promptHistoryRecall = true;
       event.promptLibraryInsert = true;
       ctx.input.dispatchEvent(event);
       dlg.close();
       ctx.input.focus({ preventScroll: true });
-      ctx.input.setSelectionRange(ctx.input.value.length, ctx.input.value.length);
+      const spans = duomuPromptLibrary.fieldSpans(ctx.input.value);
+      if (view === "raw" && spans.length) {
+        ctx.input.setSelectionRange(spans[0].start, spans[0].end);
+        syncGuideForInput(ctx.input);
+      } else {
+        ctx.input.setSelectionRange(ctx.input.value.length, ctx.input.value.length);
+        syncGuideForInput(ctx.input);
+      }
+      attachNoticeTo(ctx.form);
       notice.innerHTML = `${icon("check")}<span>${esc(tx(appended ? "prompt.appended" : "prompt.inserted"))}</span>`;
       notice.hidden = false;
     } catch (err) { setError(err.message); }
@@ -290,11 +341,16 @@ duomuApp.register(function* (shared) {
     const button = event.target.closest("[data-action]");
     if (!button) return;
     const action = button.dataset.action;
-    if (action === "close") { if (view === "list") dlg.close(); else showList(); }
+    if (action === "close") { if (view === "list" || context?.replaceAll) dlg.close(); else showList(); }
     else if (action === "tab") showList(button.dataset.tab);
     else if (action === "new") showEditor({ text: context.input.value.trim() });
     else if (action === "edit") showEditor(store.items.find((item) => item.id === button.dataset.id));
-    else if (action === "use") showUse(store.items.find((item) => item.id === button.dataset.id));
+    else if (action === "use") {
+      const item = store.items.find((row) => row.id === button.dataset.id);
+      if (!item) return;
+      if (!duomuPromptLibrary.fields(item.text).length) await insert(button, { item, direct: true });
+      else showUse(item);
+    }
     else if (action === "recent-use") showUse({ text: button.dataset.text });
     else if (action === "bookmark") showEditor({ text: button.dataset.text });
     else if (action === "cancel") showList();
@@ -321,8 +377,249 @@ duomuApp.register(function* (shared) {
     (0, shared.untrackOverlay)(dlg);
     context = null;
   });
+
+  function bindPromptColon(form, input, selectDraft) {
+    if (!form || !input) return;
+    const cbox = form.querySelector?.(".cbox");
+    const pop = typeof document !== "undefined" ? document.createElement("div") : null;
+    const guideBar = typeof document !== "undefined" ? document.createElement("div") : null;
+    if (pop) {
+      pop.className = "pick-pop slash-pop prompt-colon-pop";
+      pop.setAttribute("role", "listbox");
+      pop.hidden = true;
+      cbox?.append(pop);
+    }
+    if (guideBar) {
+      guideBar.className = "prompt-placeholder-bar";
+      guideBar.setAttribute("role", "status");
+      guideBar.hidden = true;
+      const anchor = cbox?.querySelector(".files, .composer-editor");
+      if (anchor) anchor.insertAdjacentElement("beforebegin", guideBar);
+      else cbox?.prepend(guideBar);
+    }
+
+    let state = null; // { start, q, items, idx }
+    let guide = null; // { name, index, total }
+    let imeComposing = false;
+
+    const currentOwner = () => form._optDraft?.() || form._selectDraft?.() || selectDraft?.() || null;
+    const isIme = (e) => imeComposing || !!(shared.composing ? shared.composing(e) : (e.isComposing || e.keyCode === 229));
+
+    const closePop = () => {
+      state = null;
+      if (pop) { pop.hidden = true; pop.replaceChildren(); }
+    };
+
+    const drawGuide = () => {
+      if (!guideBar) return;
+      if (!guide) {
+        guideBar.hidden = true;
+        guideBar.innerHTML = "";
+        return;
+      }
+      guideBar.hidden = false;
+      const tag = tx("prompt.guideTag", { index: guide.index, total: guide.total });
+      const desc = tx("prompt.guideSelected", { name: guide.name });
+      guideBar.innerHTML = `<span class="bar-ico">${icon("library")}</span>
+        <span class="bar-text"><span class="bar-tag">${esc(tag)}</span>${esc(desc)}</span>
+        <button type="button" class="bar-btn" data-guide-next>${esc(tx("prompt.guideNext"))}</button>
+        <button type="button" class="bar-btn" data-guide-form>${esc(tx("prompt.guideForm"))}</button>
+        <button type="button" class="bar-close" data-guide-close aria-label="${esc(tx("common.close"))}" title="${esc(tx("common.close"))}">${icon("x")}</button>`;
+    };
+
+    const syncGuide = (selectIndex = -1) => {
+      const spans = duomuPromptLibrary.fieldSpans(input.value);
+      if (!spans.length) {
+        guide = null;
+        drawGuide();
+        return;
+      }
+      if (selectIndex >= 0 && spans[selectIndex]) {
+        const sp = spans[selectIndex];
+        guide = { name: sp.name, index: selectIndex + 1, total: spans.length };
+        drawGuide();
+        return;
+      }
+      if (!guide) return;
+      const curPos = input.selectionStart ?? 0;
+      let idx = spans.findIndex((s) => curPos >= s.start && curPos <= s.end);
+      if (idx < 0) idx = 0;
+      guide = { name: spans[idx].name, index: idx + 1, total: spans.length };
+      drawGuide();
+    };
+
+    const jumpNext = () => {
+      const spans = duomuPromptLibrary.fieldSpans(input.value);
+      if (!spans.length) {
+        guide = null;
+        drawGuide();
+        (0, shared.toast)(tx("prompt.guideDone"));
+        return false;
+      }
+      const curEnd = input.selectionEnd ?? 0;
+      let nextIdx = spans.findIndex((s) => s.start >= curEnd);
+      if (nextIdx < 0) nextIdx = 0;
+      const sp = spans[nextIdx];
+      guide = { name: sp.name, index: nextIdx + 1, total: spans.length };
+      drawGuide();
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(sp.start, sp.end);
+      return true;
+    };
+
+    const drawPop = () => {
+      if (!pop || !state) return;
+      const head = `<div class="ph"><span>${esc(tx("prompt.colonHeading"))}</span><span class="ph-key">${esc(tx("prompt.colonKeys"))}</span></div>`;
+      const rows = state.items.map((item, i) => {
+        const fields = duomuPromptLibrary.fields(item.text);
+        const badge = fields.length ? tx("prompt.colonFields", { n: fields.length }) : tx("prompt.colonDirect");
+        return `<button type="button" class="po${i === state.idx ? " act" : ""}" role="option" aria-selected="${i === state.idx}" data-colon-pick="${i}">
+          <span class="pl"><span class="sn">${esc(duomuPromptLibrary.title(item))}</span><small>${duomuPromptLibrary.highlight(item.text.replace(/\n/g, " "), esc)}</small></span>
+          <span class="ss${fields.length ? " has-fields" : ""}">${esc(badge)}</span>
+        </button>`;
+      }).join("");
+      const footer = `<div class="slash-pop-foot"><span>${esc(tx("prompt.colonFooter"))}</span><button type="button" data-colon-manage>${esc(tx("prompt.colonManage"))}</button></div>`;
+      pop.innerHTML = head + rows + footer;
+      pop.hidden = false;
+      pop.querySelector(".po.act")?.scrollIntoView?.({ block: "nearest" });
+    };
+
+    const update = () => {
+      if (!pop || input.disabled || input.readOnly) { closePop(); return; }
+      const q = duomuPromptLibrary.colonQuery(input.value, input.selectionStart, input.selectionEnd);
+      if (!q) { closePop(); return; }
+      if (templateState === "loading") {
+        void preload();
+        return;
+      }
+      const items = duomuPromptLibrary.filterItems(store.items, q.q);
+      if (!items.length) { closePop(); return; }
+      const idx = state && state.q === q.q ? Math.min(state.idx, items.length - 1) : 0;
+      state = { start: q.start, q: q.q, items, idx };
+      drawPop();
+    };
+
+    const pickItem = (index) => {
+      if (!state || !state.items[index]) return;
+      const item = state.items[index];
+      const res = duomuPromptLibrary.replaceColonToken(input.value, state.start, input.selectionStart, item.text);
+      closePop();
+      input.value = res.value;
+      const ev = new Event("input", { bubbles: true });
+      ev.promptHistoryRecall = true;
+      ev.promptLibraryInsert = true;
+      input.dispatchEvent(ev);
+      const allSpans = duomuPromptLibrary.fieldSpans(input.value);
+      const insertedIdx = allSpans.findIndex((s) => s.start >= res.insertStart && s.end <= res.insertEnd);
+      input.focus({ preventScroll: true });
+      if (insertedIdx >= 0) {
+        const first = allSpans[insertedIdx];
+        input.setSelectionRange(first.start, first.end);
+        guide = { name: first.name, index: insertedIdx + 1, total: allSpans.length };
+        drawGuide();
+      } else {
+        guide = allSpans.length ? guide : null;
+        drawGuide();
+        input.setSelectionRange(res.insertEnd, res.insertEnd);
+        (0, shared.toast)(tx("prompt.directToast", { title: duomuPromptLibrary.title(item) }));
+      }
+    };
+
+    input.addEventListener("focus", () => {
+      if (templateState === "loading" && shared.taskAuthenticated) void preload();
+    });
+    input.addEventListener("compositionstart", () => { imeComposing = true; });
+    input.addEventListener("compositionend", () => {
+      imeComposing = false;
+      update();
+    });
+    input.addEventListener("input", (event) => {
+      if (!event.promptLibraryInsert && notice && form.contains?.(notice)) notice.hidden = true;
+      if (!imeComposing) update();
+      if (guide) syncGuide();
+    });
+    input.addEventListener("click", () => { if (!imeComposing) update(); });
+    input.addEventListener("blur", () => { setTimeout(closePop, 120); });
+    input.addEventListener("keydown", (e) => {
+      if (isIme(e)) return;
+      if (state) {
+        const n = state.items.length;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          state.idx = (state.idx + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+          drawPop();
+          return;
+        }
+        if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          pickItem(state.idx);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closePop();
+          return;
+        }
+      } else if (e.key === "Tab" && !e.shiftKey && guide) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        jumpNext();
+      }
+    });
+
+    if (pop) {
+      pop.addEventListener("mousedown", (e) => e.preventDefault());
+      pop.addEventListener("click", (e) => {
+        if (e.target.closest("[data-colon-manage]")) {
+          closePop();
+          void open({ form, input, owner: currentOwner() });
+          return;
+        }
+        const btn = e.target.closest("[data-colon-pick]");
+        if (btn) pickItem(Number(btn.dataset.colonPick));
+      });
+    }
+    if (guideBar) {
+      guideBar.addEventListener("click", (e) => {
+        if (e.target.closest("[data-guide-next]")) { jumpNext(); return; }
+        if (e.target.closest("[data-guide-form]")) {
+          openFill({ form, input, owner: currentOwner() }, input.value);
+          return;
+        }
+        if (e.target.closest("[data-guide-close]")) {
+          guide = null;
+          drawGuide();
+          input.focus({ preventScroll: true });
+        }
+      });
+    }
+    form.addEventListener("submit", () => {
+      closePop();
+      guide = null;
+      drawGuide();
+      if (notice && form.contains?.(notice)) notice.hidden = true;
+    });
+
+    colonControllers.add({
+      input,
+      onLoaded() { if (typeof document !== "undefined" && document.activeElement === input) update(); },
+      syncGuide() {
+        const spans = duomuPromptLibrary.fieldSpans(input.value);
+        if (!spans.length) { guide = null; drawGuide(); }
+        else { guide = { name: spans[0].name, index: 1, total: spans.length }; drawGuide(); }
+      },
+      reset() { closePop(); guide = null; drawGuide(); },
+    });
+  }
+
   const superInput = (0, shared.$)("#super-input");
   superInput?.addEventListener("input", (event) => { if (!event.promptLibraryInsert) notice.hidden = true; });
   (0, shared.$)("#super-composer")?.addEventListener("submit", () => { notice.hidden = true; });
-  globalThis.DuomuI18n?.onChange?.(() => { if (context) render(); });
+  globalThis.DuomuI18n?.onChange?.(() => {
+    if (context) render();
+    for (const ctrl of colonControllers) ctrl.syncGuide();
+  });
 });

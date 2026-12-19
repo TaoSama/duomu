@@ -203,3 +203,37 @@ test("public demo saved prompt API supports snapshots and CRUD in memory", async
   const cleared = await post({ action: "delete", expected: removed.data.items, id: firstID });
   assert.deepEqual(cleared.data.items, []);
 });
+
+test("colonQuery matches leading and post-whitespace ASCII/fullwidth colons without URL/time false triggers", () => {
+  assert.deepEqual({ ...core.colonQuery(":", 1) }, { start: 0, end: 1, sig: ":", q: "" });
+  assert.deepEqual({ ...core.colonQuery("：", 1) }, { start: 0, end: 1, sig: "：", q: "" });
+  assert.deepEqual({ ...core.colonQuery("前文 :定位", 6) }, { start: 3, end: 6, sig: ":", q: "定位" });
+  assert.deepEqual({ ...core.colonQuery("前文 ：检查", 6) }, { start: 3, end: 6, sig: "：", q: "检查" });
+  // Must NOT trigger inside URLs, timestamps, or double colons.
+  assert.equal(core.colonQuery("https://example.com", 8), null);
+  assert.equal(core.colonQuery("12:30", 5), null);
+  assert.equal(core.colonQuery("foo:bar", 7), null);
+  assert.equal(core.colonQuery("::", 2), null);
+  assert.equal(core.colonQuery(":a:b", 4), null);
+  // Selection range (non-collapsed) must not trigger.
+  assert.equal(core.colonQuery(":foo", 1, 4), null);
+});
+
+test("fieldSpans, filterItems and replaceColonToken locate placeholders for auto-selection", () => {
+  const items = [
+    { id: "1", title: "自检并总结改动", text: "跑验证脚本并汇报。" },
+    { id: "2", title: "定位报错根因", text: "现象：{{?报错现象}}\n复现：{{?复现步骤}}" },
+  ];
+  assert.deepEqual(core.filterItems(items, "根因").map((x) => x.id), ["2"]);
+  assert.deepEqual(core.filterItems(items, "验证").map((x) => x.id), ["1"]);
+  assert.equal(core.filterItems(items, "").length, 2);
+
+  const res = core.replaceColonToken("先看看 :定位 后文", 4, 7, items[1].text);
+  assert.equal(res.value, "先看看 现象：{{?报错现象}}\n复现：{{?复现步骤}} 后文");
+  const spans = core.fieldSpans(res.value).map((s) => ({ ...s }));
+  assert.equal(spans.length, 2);
+  assert.equal(spans[0].name, "报错现象");
+  assert.equal(res.value.slice(spans[0].start, spans[0].end), "{{?报错现象}}");
+  assert.equal(spans[1].name, "复现步骤");
+  assert.equal(res.value.slice(spans[1].start, spans[1].end), "{{?复现步骤}}");
+});
