@@ -293,15 +293,11 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 		if status == kbObjectTrashed || sensitive != 0 {
 			continue
 		}
-		if err := kbInsertGeneratedLink(ctx, tx, projectID, source.ID, update); err != nil {
+		active, err := kbInsertGeneratedLink(ctx, tx, projectID, source.ID, update)
+		if err != nil {
 			return nil, err
 		}
-		var linkState string
-		if err := tx.QueryRowContext(ctx, `SELECT state FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`,
-			projectID, source.ID, kbDerivedLinkRelation).Scan(&linkState); err != nil {
-			return nil, err
-		}
-		if linkState != kbLinkActive {
+		if !active {
 			continue
 		}
 		if !strings.HasPrefix(projectID, "auto-project-") && pinned != 0 {

@@ -63,9 +63,10 @@ type kbJob struct {
 	LastError  string
 }
 
-// Only the newest project refresh represents the current attempt. The
-// project's snapshot hash is independent of the object's raw-source hash.
-const kbLatestProjectRefreshJob = `NOT EXISTS (SELECT 1 FROM kb_jobs newer
+// Only the newest derived-object job represents the current attempt:
+// project_refresh, topic_merge and project->topic distill carry a snapshot
+// hash rather than a raw-source o.input_hash.
+const kbLatestDerivedJob = `NOT EXISTS (SELECT 1 FROM kb_jobs newer
 	WHERE newer.lane=j.lane AND newer.object_id=j.object_id AND newer.rowid>j.rowid)`
 
 // enqueueJob inserts a job unless an identical live job (same lane, object
@@ -583,11 +584,13 @@ func (in *kbIngest) backoffJob(j kbJob, cause error) {
 	stored := failure.encode()
 	failure.Response = nil
 	// The archive may be forgotten or invalidated while a model call is in
-	// flight. Write its response excerpt only if the same input still exists.
+	// flight. Write its response excerpt only if the same input still exists
+	// (derived objects use snapshot hashes rather than o.input_hash).
 	if _, err := in.engine.db.Exec(`UPDATE kb_jobs
 		SET status=?, attempt=?, next_run_at=?, lease_until=0, updated_at=?,
 		last_error=CASE WHEN EXISTS(SELECT 1 FROM kb_objects o
-			WHERE o.object_id=kb_jobs.object_id AND o.input_hash=kb_jobs.input_hash
+			WHERE o.object_id=kb_jobs.object_id
+			AND (o.kind NOT IN ('chat','doc') OR o.input_hash=kb_jobs.input_hash)
 			AND o.status IN ('active','fading') AND o.sensitive=0
 			AND (o.expire_at=0 OR o.expire_at>?))
 		THEN ? ELSE ? END WHERE job_id=?`,

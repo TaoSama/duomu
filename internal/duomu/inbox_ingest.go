@@ -59,7 +59,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		return InboxConv{}, nil, nil
 	}
 	if in.Updated {
-		if prev != nil && prev.On {
+		if prev != nil {
 			if err := store.updateMsgViewLocked(id, in.ID, in.Text, in.View); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("update message: %w", err)
 			}

@@ -731,7 +731,7 @@ func (in *kbIngest) upsertFeishuItemsTx(tx *sql.Tx, ev kbEvent, chatID, chatTitl
 			return nil, err
 		}
 		if chatID != "" {
-			if err := kbInsertGeneratedLink(context.Background(), tx, objectID, chatID, it.CanonicalURL); err != nil {
+			if _, err := kbInsertGeneratedLink(context.Background(), tx, objectID, chatID, it.CanonicalURL); err != nil {
 				return nil, err
 			}
 		}
@@ -937,7 +937,8 @@ func kbLinkItemProjectTx(ctx context.Context, tx *sql.Tx, projectID, itemID, evi
 		}
 	}
 	// The project's existing Sources view follows lineage.
-	return kbInsertGeneratedLink(ctx, tx, projectID, itemID, evidence)
+	_, err = kbInsertGeneratedLink(ctx, tx, projectID, itemID, evidence)
+	return err
 }
 
 // tagDueItems batch-tags untagged Feishu doc/minutes items via items.md

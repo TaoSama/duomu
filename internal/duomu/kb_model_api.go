@@ -116,9 +116,9 @@ func (e *kbEngine) generationStatus(ctx context.Context, settings kbSettings, en
 		SELECT j.status, j.last_error, j.updated_at, j.rowid
 		FROM kb_jobs j JOIN kb_objects o ON o.object_id=j.object_id
 		WHERE o.status IN ('active','fading') AND o.sensitive=0
-		AND ((j.lane<>?2 AND o.input_hash=j.input_hash) OR (
-			j.lane=?2 AND o.kind='project' AND (o.expire_at=0 OR o.expire_at>unixepoch())
-			AND `+kbLatestProjectRefreshJob+`
+		AND ((o.kind IN ('chat','doc') AND o.input_hash=j.input_hash) OR (
+			o.kind NOT IN ('chat','doc') AND (o.expire_at=0 OR o.expire_at>unixepoch())
+			AND `+kbLatestDerivedJob+`
 		))
 	)
 	SELECT
@@ -135,7 +135,7 @@ func (e *kbEngine) generationStatus(ctx context.Context, settings kbSettings, en
 				updated_at DESC, rowid DESC
 			LIMIT 1
 		),'')
-	FROM jobs`, kbJobDiagnosticPrefix, kbLaneProjectRefresh).
+	FROM jobs`, kbJobDiagnosticPrefix).
 		Scan(&view.Pending, &running, &view.Failed, &retrying, &view.LastRun, &lastError)
 	view.kbJobDiagnostic = decodeKBJobDiagnostic(lastError)
 	switch {

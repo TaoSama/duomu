@@ -466,10 +466,17 @@ func (e *kbEngine) judgeDuplicateProject(ctx context.Context, c kbDedupeCandidat
 			}
 		}
 		summary := ""
-		if raw, err := e.store.readText(p.Path); err == nil {
+		summaryPath := summaryPathFor(&kbObject{ID: p.ID, Kind: kbKindProject, Path: p.Path})
+		if raw, err := e.store.readText(summaryPath); err == nil {
 			summary = kbDedupeClip(string(raw), kbDedupeSummaryClipRunes)
 		} else if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("knowledge-base: dedupe read %s: %v", p.Path, err)
+			log.Printf("knowledge-base: dedupe read %s: %v", summaryPath, err)
+		} else if p.Path != "" && p.Path != summaryPath {
+			if raw, err := e.store.readText(p.Path); err == nil {
+				summary = kbDedupeClip(string(raw), kbDedupeSummaryClipRunes)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				log.Printf("knowledge-base: dedupe read %s: %v", p.Path, err)
+			}
 		}
 		return KBDedupeSide{
 			Language: lang,

@@ -105,10 +105,15 @@ func TestKBMapServesTopicPointsWithTheirArchives(t *testing.T) {
 		t.Fatalf("merged point: %+v", first)
 	}
 	// Stored points come first (chat-new, then chat-old), then project-x's rendering.
-	if a.Points[1].Kind != "pitfall" || a.Points[2].Kind != "question" || len(a.Points[2].Sources) != 0 || a.Points[2].Path == nil {
+	if a.Points[1].Kind != "pitfall" || a.Points[2].Kind != "question" ||
+		!reflect.DeepEqual(a.Points[2].Sources, []kbMapSourceRef{{Kind: kbKindProject, ID: "project-x"}}) || a.Points[2].Path == nil {
 		t.Fatalf("other points: %+v", a.Points[1:])
 	}
-	if !reflect.DeepEqual(a.Links, []kbMapLink{{Kind: kbKindChat, ID: "chat-new", Name: "新群"}, {Kind: kbKindChat, ID: "chat-old", Name: "旧群"}}) {
+	if !reflect.DeepEqual(a.Links, []kbMapLink{
+		{Kind: kbKindChat, ID: "chat-new", Name: "新群"},
+		{Kind: kbKindProject, ID: "project-x", Name: "项目"},
+		{Kind: kbKindChat, ID: "chat-old", Name: "旧群"},
+	}) {
 		t.Fatalf("links: %+v", a.Links)
 	}
 }

@@ -416,8 +416,12 @@ func (in *kbIngest) applyProjects(ctx context.Context, tx *sql.Tx, source *kbObj
 			match, exists = known.find(candidate.Name, candidate.Aliases)
 		}
 		if exists && !strings.HasPrefix(match.ID, "auto-project-") {
-			if err := kbInsertGeneratedLink(ctx, tx, match.ID, source.ID, candidate.Evidence); err != nil {
+			active, err := kbInsertGeneratedLink(ctx, tx, match.ID, source.ID, candidate.Evidence)
+			if err != nil {
 				return err
+			}
+			if !active {
+				continue
 			}
 			if _, err := kbLinkChatPeopleToProjectTx(ctx, tx, source.ID, match.ID, now); err != nil {
 				return err

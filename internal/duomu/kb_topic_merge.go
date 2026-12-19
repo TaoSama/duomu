@@ -766,7 +766,7 @@ func saveKBTopicPointsTx(ctx context.Context, tx *sql.Tx, topic *kbObject, point
 	// Sync pipeline-active derived_from links to the exact set of point sources
 	// while never touching user links or excluded links.
 	for srcID := range activeSources {
-		if err := kbInsertGeneratedLink(ctx, tx, topic.ID, srcID, ""); err != nil {
+		if _, err := kbInsertGeneratedLink(ctx, tx, topic.ID, srcID, ""); err != nil {
 			return "", err
 		}
 	}

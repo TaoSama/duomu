@@ -427,6 +427,7 @@ class History:
                 continue
             sender = str(msg["from_id"] or "")
             recalled = raw.get("status") == adapter.U.L.entities.Message.DELETED
+            edited = raw.get("status") == adapter.U.L.entities.Message.MODIFIED
             is_system = msg["msg_type"] == message_view.SYSTEM
             if recalled:
                 text = preview = RECALLED_TEXT
@@ -442,6 +443,8 @@ class History:
                          sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,
                          at=message_at(msg), view=view)
+            if edited:
+                entry["updated"] = True
             if not recalled and not is_system and (parent := reply_view.parent_id(msg, raw, adapter.U.L.entities.Message)):
                 links[entry["id"]] = parent
             link_msg = msg if not recalled and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None

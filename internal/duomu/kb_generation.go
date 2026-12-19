@@ -92,15 +92,17 @@ func (in *kbIngest) retryGeneration() error {
 	_, err := in.engine.db.Exec(`UPDATE kb_jobs AS j
 		SET status='pending', attempt=0, next_run_at=0, last_error=''
 		WHERE status IN ('pending','failed') AND last_error<>''
-			AND ((lane=?1 AND `+kbLatestProjectRefreshJob+`) OR (lane<>?1 AND (status='pending' OR rowid=(
-				SELECT MAX(other.rowid) FROM kb_jobs other
-				WHERE other.object_id=j.object_id AND other.input_hash=j.input_hash
-					AND other.lane=j.lane AND other.status IN ('failed','pending','running')
-				HAVING SUM(other.status IN ('pending','running'))=0))))
 			AND EXISTS (SELECT 1 FROM kb_objects o WHERE o.object_id=j.object_id
-				AND ((j.lane=?1 AND o.kind='project') OR (j.lane<>?1 AND o.input_hash=j.input_hash))
-				AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?2))`,
-		kbLaneProjectRefresh, time.Now().Unix())
+				AND o.status IN ('active','fading') AND o.sensitive=0 AND (o.expire_at=0 OR o.expire_at>?1)
+				AND (
+					(o.kind NOT IN ('chat','doc') AND `+kbLatestDerivedJob+`)
+					OR (o.kind IN ('chat','doc') AND o.input_hash=j.input_hash AND (j.status='pending' OR j.rowid=(
+						SELECT MAX(other.rowid) FROM kb_jobs other
+						WHERE other.object_id=j.object_id AND other.input_hash=j.input_hash
+							AND other.lane=j.lane AND other.status IN ('failed','pending','running')
+						HAVING SUM(other.status IN ('pending','running'))=0)))
+				))`,
+		time.Now().Unix())
 	return err
 }
 
@@ -347,12 +349,8 @@ func (in *kbIngest) storeGeneratedWithID(ctx context.Context, tx *sql.Tx, source
 		FROM kb_objects WHERE object_id=?`, id).Scan(&eligible); err != nil || !eligible {
 		return "", err
 	}
-	if err := kbInsertGeneratedLink(ctx, tx, id, source.ID, evidence); err != nil {
-		return "", err
-	}
-	var state string
-	if err := tx.QueryRow(`SELECT state FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`,
-		id, source.ID, kbDerivedLinkRelation).Scan(&state); err != nil || state != kbLinkActive {
+	active, err := kbInsertGeneratedLink(ctx, tx, id, source.ID, evidence)
+	if err != nil || !active {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE kb_objects SET last_seen_at=?,updated_at=? WHERE object_id=?`, now, now, id); err != nil {
@@ -484,11 +482,22 @@ func (in *kbIngest) applyGenerated(ctx context.Context, job kbJob, obj *kbObject
 	return tx.Commit()
 }
 
-func kbInsertGeneratedLink(ctx context.Context, tx *sql.Tx, from, to, evidence string) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+func kbInsertGeneratedLink(ctx context.Context, tx *sql.Tx, from, to, evidence string) (bool, error) {
+	excluded, err := kbLinkPairExcluded(tx, from, to)
+	if err != nil || excluded {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
 		VALUES(?,?,?,?,?,?,?) ON CONFLICT(from_id,to_id,relation) DO UPDATE
 		SET evidence=excluded.evidence,updated_at=excluded.updated_at
 		WHERE kb_links.holder=excluded.holder AND kb_links.state=excluded.state`,
-		from, to, kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, evidence, time.Now().Unix())
-	return err
+		from, to, kbDerivedLinkRelation, kbLinkActive, kbWriterPipeline, evidence, time.Now().Unix()); err != nil {
+		return false, err
+	}
+	var state string
+	if err := tx.QueryRowContext(ctx, `SELECT state FROM kb_links WHERE from_id=? AND to_id=? AND relation=?`,
+		from, to, kbDerivedLinkRelation).Scan(&state); err != nil {
+		return false, err
+	}
+	return state == kbLinkActive, nil
 }

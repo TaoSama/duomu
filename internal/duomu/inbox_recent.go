@@ -110,12 +110,17 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.applyRecentChat(c, recent.Chat)
 		s.backfillInboxIdentities(*c, stored, outs, recent.Messages)
 	}
-	if c.On && c.Ext != larkBotID {
+	if c.Ext != larkBotID {
 		for _, m := range recent.Messages {
-			if m.ID != "" && m.ChatID == c.Chat && m.View != nil && m.View.Kind == "recalled" {
+			if m.ID == "" || m.ChatID != c.Chat {
+				continue
+			}
+			if m.View != nil && m.View.Kind == "recalled" {
 				view := *m.View
 				view.Original = nil // the recalled content stays with the extension
 				s.ext.store.updateMsgView(c.ID, m.ID, cmp.Or(m.Text, "撤回了一条消息"), &view)
+			} else if m.Updated && (m.View != nil || m.Text != "") {
+				s.ext.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
 			}
 		}
 	}
@@ -242,7 +247,16 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 			continue
 		}
 		if i, ok := ids[m.ID]; ok {
-			if m.View != nil && (stored[i].Ref == "" || m.View.Kind == "recalled") {
+			if m.Updated {
+				if m.View != nil {
+					stored[i].View = m.View
+				} else if m.Text != "" && stored[i].View != nil && stored[i].View.Kind == "post" {
+					stored[i].View = nil
+				}
+				if m.Text != "" {
+					stored[i].Text = m.Text
+				}
+			} else if m.View != nil && (stored[i].Ref == "" || m.View.Kind == "recalled") {
 				stored[i].View = m.View
 				if m.Text != "" {
 					stored[i].Text = m.Text

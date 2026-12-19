@@ -165,7 +165,7 @@ func (in *kbIngest) upsertIngestPersonTx(tx *sql.Tx, ev kbEvent, chatID, handleH
 		return personID, err
 	}
 	// Bidirectional person <-> chat links.
-	if err := kbInsertGeneratedLink(context.Background(), tx, personID, chatID, ""); err != nil {
+	if _, err := kbInsertGeneratedLink(context.Background(), tx, personID, chatID, ""); err != nil {
 		return "", err
 	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
@@ -645,7 +645,7 @@ func (in *kbIngest) applyKBCompressPeopleTx(ctx context.Context, tx *sql.Tx, sou
 		if excluded {
 			continue
 		}
-		if err := kbInsertGeneratedLink(ctx, tx, personID, source.ID, note); err != nil {
+		if _, err := kbInsertGeneratedLink(ctx, tx, personID, source.ID, note); err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
