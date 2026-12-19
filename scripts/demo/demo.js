@@ -2712,9 +2712,31 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       answerApproval(body.pane);
       return json({ ok: true, picked: body.choice });
     }
+    if ((m = /^\/api\/panes\/([^/]+)\/model\/pending$/.exec(p)) && method === "DELETE") {
+      const a = agents.find((x) => x.pane_id === decodeURIComponent(m[1]));
+      const had = !!a?.pending_switch;
+      if (a) delete a.pending_switch;
+      pushAll();
+      return json({ ok: true, cancelled: had });
+    }
     if ((m = /^\/api\/panes\/([^/]+)\/model$/.exec(p))) {
       const a = agents.find((x) => x.pane_id === decodeURIComponent(m[1]));
-      if (a) a.run = [body.model || "", body.effort || ""];
+      if (body.cancel) {
+        const had = !!a?.pending_switch;
+        if (a) delete a.pending_switch;
+        pushAll();
+        return json({ ok: true, cancelled: had });
+      }
+      if (a && body.queue && a.status === "working") {
+        a.pending_switch = { kind: body.kind || a.kind, model: body.model || "", effort: body.effort || "", from: body.from || a.run || ["", ""] };
+        pushAll();
+        return json({ ok: true, queued: true, pending_switch: a.pending_switch });
+      }
+      if (a) {
+        delete a.pending_switch;
+        a.run = [body.model || "", body.effort || ""];
+        pushAll();
+      }
       return json({ ok: true, effort: body.effort });
     }
     if ((m = /^\/api\/panes\/([^/]+)\/(keys|text)$/.exec(p))) {

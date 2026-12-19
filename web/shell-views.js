@@ -328,6 +328,7 @@
 
       <form class="composer" id="composer">
         <div class="cbox">
+          <div class="composer-queue-bar" id="pane-model-queue-bar" role="status" hidden></div>
           <div class="re-draft" id="pane-re-draft" hidden><span class="re-who"></span><span class="re-t"></span><button type="button" data-i18n-title="common.cancelQuote" data-i18n-aria="common.cancelQuote" title="取消引用" aria-label="取消引用">×</button></div>
           <div class="files" hidden></div>
           <div class="composer-editor">

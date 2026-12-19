@@ -33,6 +33,20 @@ select.picked { display: none; }
 .pick.chip .pv { flex: 0 1 auto; gap: 5px; }
 .pick.chip:hover, .pick.chip[aria-expanded="true"] { background: var(--bg-2); color: var(--fg); border-color: transparent; box-shadow: none; }
 .pick.chip.changed { color: var(--fg); background: var(--bg-2); border-color: var(--line); }
+.pick.chip.queued {
+  color: var(--info);
+  background: color-mix(in srgb, var(--info) 9%, var(--bg));
+  border-color: color-mix(in srgb, var(--info) 32%, var(--line));
+  font-weight: var(--fw-medium);
+}
+.pick.chip.queued:hover, .pick.chip.queued[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--info) 14%, var(--bg));
+  border-color: color-mix(in srgb, var(--info) 48%, var(--line));
+  color: var(--info);
+}
+.pick.chip.queued .q-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--info); flex: none; }
+.pick.chip.queued .q-arrow { color: color-mix(in srgb, var(--info) 65%, var(--fg)); font-weight: var(--fw-normal); margin: 0 3px; }
+.pick.chip.queued .q-cur { opacity: .72; font-weight: var(--fw-normal); }
 .pick.chip.ro, .pick.chip.ro:hover { cursor: default; background: transparent; color: var(--t-secondary); }
 .pick.chip .pc { width: 13px; height: 13px; }
 .pick.chip .pi { width: 15px; height: 15px; }
@@ -59,6 +73,14 @@ select.picked { display: none; }
 .po .ck.pn { color: var(--t-icon); }
 .po.pk { color: var(--t-secondary); }
 .po.on { font-weight: var(--fw-medium); }
+.po.queued-opt { color: var(--info); font-weight: var(--fw-medium); }
+.po .opt-badge {
+  flex: none; font-size: var(--fs-tiny); padding: 1px 6px; border-radius: 999px;
+  background: var(--bg-3); color: var(--t-meta); font-weight: var(--fw-normal); white-space: nowrap;
+}
+.po.queued-opt .opt-badge {
+  background: color-mix(in srgb, var(--info) 12%, var(--bg)); color: var(--info); font-weight: var(--fw-medium);
+}
 .pick-back { position: fixed; inset: 0; z-index: 69; background: var(--scrim); animation: pick-fade .15s; }
 @keyframes pick-fade { from { opacity: 0; } }
 .pick-pop.sheet {
@@ -77,7 +99,11 @@ select.picked { display: none; }
 .slash-pop small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .slash-pop .sh { font-style: normal; font-size: var(--fs-small); color: var(--t-desc); }
 .slash-pop .ss { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .slash-pop .po { padding: 9px 10px; } .slash-pop .sn { font-size: var(--fs-body); } }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .slash-pop .po { padding: 9px 10px; } .slash-pop .sn { font-size: var(--fs-body); }
+  .pick.chip.queued .q-dot, .pick.chip.queued .q-cur { display: none; }
+  .pick.chip.queued .q-arrow { margin: 0 1px 0 0; }
+}
 /* a session's menu: the picker's look; archiving is the warning colour */
 .ctx-menu .po.danger, .ctx-menu .po.danger .pi { color: var(--danger); }
 .ctx-menu .pi svg { fill: none; stroke: currentColor; stroke-width: calc(1.7 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round; }

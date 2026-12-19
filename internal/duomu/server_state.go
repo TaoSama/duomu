@@ -41,9 +41,10 @@ type AgentView struct {
 	IsAgent         bool       `json:"is_agent"`
 	IsRouter        bool       `json:"is_router"`
 	WorkerShell     bool       `json:"worker_shell,omitempty"` // a running worker's shell pane while its agent starts (ended leftovers stay visible)
-	Machine         string     `json:"machine"`
-	Run             *[2]string `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
-	Context         *ctxUsage  `json:"context,omitempty"`
+	Machine         string              `json:"machine"`
+	Run             *[2]string          `json:"run,omitempty"` // model, effort: its latest reply's, else what Collie started it with
+	PendingSwitch   *pendingModelSwitch `json:"pending_switch,omitempty"`
+	Context         *ctxUsage           `json:"context,omitempty"`
 	DoneSince       time.Time  `json:"done_since,omitzero"` // when the current unread "done" round finished
 	HumanAt         time.Time  `json:"human_at,omitzero"`   // the human's last message in it, else its start
 	StartedAt       time.Time  `json:"started_at,omitzero"` // stable start time (e.g. worker creation)
@@ -181,6 +182,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 					}
 				}
 				v.Run = &ran
+			}
+			if v.Machine == "" {
+				v.PendingSwitch = s.pendingSwitch(local)
+			} else {
+				v.PendingSwitch = ps.PendingSwitch
 			}
 		}
 		if v.IsRouter || s.isWorkbenchRouterDir(cwd) || cwd != "" && v.Machine == machine && cwd == routerDir {

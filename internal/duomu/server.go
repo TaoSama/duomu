@@ -49,6 +49,7 @@ type Server struct {
 	leaderObservers leaderNodeProgress
 	contextLaunches sync.Map // local pane id → cached contextLaunch
 	effortSwitches  sync.Map // pane ids with a Claude effort switch in progress
+	pendingSwitches pendingSwitchStore
 	diagnosticRuns  sync.Map // machine ID → active self-check
 
 	diskScanRuns    sync.Map    // machine ID → active hub request
@@ -172,6 +173,7 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("POST /api/panes/{id}/keys", s.wrapLeaderInput(wrap, s.sendKeys))
 	mux.Handle("POST /api/panes/{id}/resize", wrap(s.resizePane))
 	mux.Handle("POST /api/panes/{id}/model", wrap(s.switchModel))
+	mux.Handle("DELETE /api/panes/{id}/model/pending", wrap(s.cancelPendingModel))
 	mux.Handle("POST /api/panes/{id}/close", wrap(s.closePane))
 	mux.Handle("POST /api/workspaces/{id}/close", wrap(s.closeWorkspace))
 	mux.Handle("POST /api/uploads", wrap(s.upload))

@@ -107,6 +107,8 @@ type paneSession struct {
 	// Gen: the pane's foreground process group, which a write names as its
 	// target along with Session (pane_guard.go).
 	Gen string `json:"gen,omitempty"`
+	// PendingSwitch: model/effort switch queued while this session is busy.
+	PendingSwitch *pendingModelSwitch `json:"pending_switch,omitempty"`
 }
 
 // localSessions maps this machine's agent panes (local ids) to their sessions.
@@ -128,6 +130,7 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 		}
 		s.herdr.pruneRuns(alive, func(m string) bool { return m == "" })
 		s.agy.prune(alive)
+		s.prunePendingSwitches(alive)
 		s.contextLaunches.Range(func(key, _ any) bool {
 			if !alive[key.(string)] {
 				s.contextLaunches.Delete(key)
@@ -215,7 +218,8 @@ func (s *Server) localSessions(ctx context.Context, paths projectPaths, prev map
 				}
 			}
 		}
-		if t != "" || sess != "" || ps.WorkDir != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || !ps.ActivityAt.IsZero() || ps.Gen != "" {
+		ps.PendingSwitch = s.pendingSwitch(local)
+		if t != "" || sess != "" || ps.WorkDir != "" || run != nil || ps.Context != nil || !ps.HumanAt.IsZero() || !ps.ActivityAt.IsZero() || ps.Gen != "" || ps.PendingSwitch != nil {
 			out[local] = ps
 		}
 	}

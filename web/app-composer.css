@@ -438,4 +438,37 @@ a.pending-jump { padding-right: 10px; }
 }
 .kbd-toggle { display: none; align-self: center; }
 .detail.chat-mode .kbd-toggle { display: inline-grid; }
+
+/* Queued model / thinking effort switch notice bar inside #composer .cbox */
+.composer-queue-bar {
+  display: flex; align-items: center; gap: 7px; min-height: var(--input-h);
+  margin: 8px 10px 0; padding: 3px 6px 3px 10px;
+  border-left: 2.5px solid var(--info);
+  border-radius: 0 calc(8px * var(--round)) calc(8px * var(--round)) 0;
+  background: color-mix(in srgb, var(--info) 7%, var(--bg));
+  font-size: var(--fs-small); color: var(--t-secondary); min-width: 0;
+}
+.composer-queue-bar[hidden] { display: none; }
+.composer-queue-bar.attn {
+  border-left-color: var(--attn);
+  background: color-mix(in srgb, var(--attn) 7%, var(--bg));
+}
+.composer-queue-bar .bar-ico { color: var(--info); display: inline-grid; place-items: center; flex: none; }
+.composer-queue-bar.attn .bar-ico { color: var(--attn); }
+.composer-queue-bar .bar-ico svg { width: 14px; height: 14px; }
+.composer-queue-bar .bar-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-queue-bar .bar-text strong { color: var(--fg); font-weight: var(--fw-medium); }
+.composer-queue-bar .bar-tag { color: var(--info); font-weight: var(--fw-medium); margin-right: 4px; }
+.composer-queue-bar.attn .bar-tag { color: var(--attn); }
+.composer-queue-bar .bar-close {
+  flex: none; display: inline-grid; place-items: center; height: 24px; padding: 0 7px;
+  border: 0; border-radius: calc(6px * var(--round)); background: transparent;
+  color: var(--t-secondary); font-size: var(--fs-small); font-weight: var(--fw-medium); white-space: nowrap;
+}
+.composer-queue-bar .bar-close:hover { background: color-mix(in srgb, var(--info) 12%, var(--bg-2)); color: var(--fg); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .composer-queue-bar { min-height: 44px; margin: 6px 8px 0; }
+  .composer-queue-bar .bar-sub { display: none; }
+  .composer-queue-bar .bar-close { min-height: 36px; padding: 0 10px; }
+}
 .kbd-toggle.on { background: var(--bg-3); color: var(--fg); }

@@ -622,6 +622,7 @@ func (s *Server) submitPane(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case pane.ID == id && deref(pane.Agent) != "":
+		s.flushPendingSwitchBeforeSubmit(ctx, id, body.Expect)
 		err = s.herdr.Prompt(ctx, id, body.Text)
 	case pane.ID == id && pane.Agent == nil && pane.DisplayAgent == nil && pane.AgentStatus == "unknown":
 		// herdr represents a plain terminal with no agent and status unknown.
