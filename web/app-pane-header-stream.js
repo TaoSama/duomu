@@ -147,7 +147,7 @@ duomuApp.register(function* (shared) {
     if (!pending || !sess?.pane || sess.pane !== pane) {
       bar.hidden = true;
       bar.innerHTML = "";
-      bar.classList.remove("attn");
+      bar.classList?.remove?.("attn");
       return;
     }
     const blocked = status === "blocked" || status === "waiting";
@@ -157,7 +157,7 @@ duomuApp.register(function* (shared) {
     const sub = adapted || (blocked ? txPane("pane.queueBlockedNote", "（待确认处理后自动执行）") : txPane("pane.queueAutoNote", "（当前回合完成后自动执行）"));
     const body = txPane("pane.queueWillSwitch", "将切换至 {target}", { target: `<strong>${(0, shared.esc)(target)}</strong>` });
     const cancelLabel = globalThis.DuomuI18n?.t("common.cancel") ?? "取消";
-    bar.classList.toggle("attn", blocked);
+    bar.classList?.toggle?.("attn", blocked);
     bar.innerHTML = `<span class="bar-ico">${(0, shared.ico)("clock")}</span><span class="bar-text"><span class="bar-tag">${(0, shared.esc)(tag)}</span>${body}<span class="bar-sub">${(0, shared.esc)(sub)}</span></span><button type="button" class="bar-close" data-cancel-model-queue>${(0, shared.esc)(cancelLabel)}</button>`;
     bar.hidden = false;
   }

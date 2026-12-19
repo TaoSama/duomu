@@ -101,8 +101,10 @@ select.picked { display: none; }
 .slash-pop .ss { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .slash-pop .po { padding: 9px 10px; } .slash-pop .sn { font-size: var(--fs-body); }
+  .pick.chip.queued { padding: 0 7px; gap: 3px; font-size: var(--fs-tiny); }
   .pick.chip.queued .q-dot, .pick.chip.queued .q-cur { display: none; }
   .pick.chip.queued .q-arrow { margin: 0 1px 0 0; }
+  .pick.chip.queued .q-next { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 /* a session's menu: the picker's look; archiving is the warning colour */
 .ctx-menu .po.danger, .ctx-menu .po.danger .pi { color: var(--danger); }

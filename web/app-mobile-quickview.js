@@ -308,8 +308,11 @@ duomuApp.register(function* (shared) {
     if (eng.pr) parts.push(`<span class="qv-eng-pr git-pr-${esc(eng.pr.state)}">#${esc(eng.pr.number)}</span>`);
     if (eng.ci) parts.push(`<span class="qv-eng-ci ${esc(eng.ci.state)}">${esc(eng.ci.label)}</span>`);
     if (eng.extra > 0) parts.push(`<span class="qv-eng-more">+${eng.extra}</span>`);
-    if (eng.hasDiff) parts.push(`<span class="qv-eng-diff">+${eng.add} -${eng.del}</span>`);
-    return parts.length ? `<span class="qv-row-eng">${parts.join('<span aria-hidden="true">·</span>')}</span>` : "";
+    const head = parts.join('<span aria-hidden="true">·</span>');
+    const diff = eng.hasDiff
+      ? `<span class="qv-eng-diff">${parts.length ? '<span class="qv-eng-sep" aria-hidden="true">·</span>' : ""}+${eng.add} -${eng.del}</span>`
+      : "";
+    return head || diff ? `<span class="qv-row-eng">${head}${diff}</span>` : "";
   }
 
   function rowHTML(item, cls) {

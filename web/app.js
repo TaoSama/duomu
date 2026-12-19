@@ -443,7 +443,7 @@ duomuApp.register(function* (shared) {
     // at module load (an unauthenticated GET would 401 and fight the login
     // flow), so this is the first safe moment to fetch the shared history.
     if (ses.status === "fulfilled") (0, shared.promptHistory)?.load?.();
-    if (ses.status === "fulfilled") (0, shared.preloadPromptLibrary)?.();
+    if (ses.status === "fulfilled" && typeof shared.preloadPromptLibrary === "function") (0, shared.preloadPromptLibrary)();
     if (ses.status === "fulfilled" && typeof shared.loadBookmarks === "function") shared.loadBookmarks(true);
     if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); if (typeof shared.markSupFresh === "function") shared.markSupFresh(); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); shared.syncLeaderPins?.(shared.sup, { firstFrame: true }); }
     if (ses.status === "fulfilled" && shared.draftsSignedOut) {

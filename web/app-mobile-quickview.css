@@ -85,6 +85,10 @@ a.qv-item:hover, a.qv-item:focus-visible { background: var(--bg-3); }
   background: var(--bg-3); color: var(--t-secondary); font-family: var(--sans); font-weight: var(--fw-medium);
 }
 .qv-row-eng .qv-eng-diff { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.qv-row-eng .qv-eng-diff .qv-eng-sep { margin-right: 4px; color: var(--t-hint); }
+@media (max-width: 430px) {
+  .qv-row-eng:has(.qv-eng-more) .qv-eng-diff { display: none; }
+}
 .qv-state { grid-column: 3; display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--t-meta); font-size: var(--fs-micro); white-space: nowrap; }
 .qv-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .qv-state.wait { color: var(--attn); }

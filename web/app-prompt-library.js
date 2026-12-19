@@ -1,5 +1,16 @@
 duomuApp.register(function* (shared) {
   "use strict";
+  // Queue composer bindings registered during startup before this module resumes,
+  // while attaching the keydown listener immediately so it runs ahead of isSendKey.
+  const earlyColonBindings = [];
+  let attachColonImpl = null;
+  function bindPromptColon(form, input, selectDraft) {
+    if (!form || !input) return;
+    const slot = { form, input, selectDraft, onKeydown: null };
+    input.addEventListener("keydown", (e) => { slot.onKeydown?.(e); });
+    if (attachColonImpl) attachColonImpl(slot);
+    else earlyColonBindings.push(slot);
+  }
   yield {
     get openPromptLibrary() { return open; },
     get clearPromptLibrary() { return clear; },
@@ -378,24 +389,27 @@ duomuApp.register(function* (shared) {
     context = null;
   });
 
-  function bindPromptColon(form, input, selectDraft) {
+  function initPromptColon(slot) {
+    const { form, input, selectDraft } = slot;
     if (!form || !input) return;
     const cbox = form.querySelector?.(".cbox");
     const pop = typeof document !== "undefined" ? document.createElement("div") : null;
     const guideBar = typeof document !== "undefined" ? document.createElement("div") : null;
     if (pop) {
       pop.className = "pick-pop slash-pop prompt-colon-pop";
-      pop.setAttribute("role", "listbox");
+      pop.setAttribute?.("role", "listbox");
       pop.hidden = true;
-      cbox?.append(pop);
+      if (typeof cbox?.append === "function") cbox.append(pop);
+      else cbox?.appendChild?.(pop);
     }
     if (guideBar) {
       guideBar.className = "prompt-placeholder-bar";
-      guideBar.setAttribute("role", "status");
+      guideBar.setAttribute?.("role", "status");
       guideBar.hidden = true;
-      const anchor = cbox?.querySelector(".files, .composer-editor");
-      if (anchor) anchor.insertAdjacentElement("beforebegin", guideBar);
-      else cbox?.prepend(guideBar);
+      const anchor = cbox?.querySelector?.(".files, .composer-editor");
+      if (typeof anchor?.insertAdjacentElement === "function") anchor.insertAdjacentElement("beforebegin", guideBar);
+      else if (typeof cbox?.prepend === "function") cbox.prepend(guideBar);
+      else cbox?.appendChild?.(guideBar);
     }
 
     let state = null; // { start, q, items, idx }
@@ -489,7 +503,9 @@ duomuApp.register(function* (shared) {
       const q = duomuPromptLibrary.colonQuery(input.value, input.selectionStart, input.selectionEnd);
       if (!q) { closePop(); return; }
       if (templateState === "loading") {
-        void preload();
+        void preload().then(() => {
+          if (typeof document !== "undefined" && document.activeElement === input) update();
+        });
         return;
       }
       const items = duomuPromptLibrary.filterItems(store.items, q.q);
@@ -540,7 +556,7 @@ duomuApp.register(function* (shared) {
     });
     input.addEventListener("click", () => { if (!imeComposing) update(); });
     input.addEventListener("blur", () => { setTimeout(closePop, 120); });
-    input.addEventListener("keydown", (e) => {
+    slot.onKeydown = (e) => {
       if (isIme(e)) return;
       if (state) {
         const n = state.items.length;
@@ -568,7 +584,7 @@ duomuApp.register(function* (shared) {
         e.stopImmediatePropagation();
         jumpNext();
       }
-    });
+    };
 
     if (pop) {
       pop.addEventListener("mousedown", (e) => e.preventDefault());
@@ -614,6 +630,8 @@ duomuApp.register(function* (shared) {
       reset() { closePop(); guide = null; drawGuide(); },
     });
   }
+  attachColonImpl = initPromptColon;
+  for (const slot of earlyColonBindings.splice(0)) initPromptColon(slot);
 
   const superInput = (0, shared.$)("#super-input");
   superInput?.addEventListener("input", (event) => { if (!event.promptLibraryInsert) notice.hidden = true; });
