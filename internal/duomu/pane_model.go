@@ -36,8 +36,10 @@ type pendingSwitchEntry struct {
 }
 
 type pendingSwitchStore struct {
-	mu sync.Mutex
-	by map[string]*pendingSwitchEntry
+	mu       sync.Mutex
+	nextGen  uint64
+	by       map[string]*pendingSwitchEntry
+	applying map[string]chan struct{}
 }
 
 func clonePaneTarget(t *paneTarget) *paneTarget {
@@ -61,38 +63,73 @@ func (s *Server) pendingSwitch(id string) *pendingModelSwitch {
 	return &cp
 }
 
-func (s *Server) setPendingSwitch(id string, sw pendingModelSwitch) (pendingModelSwitch, bool) {
+func (s *Server) setPendingSwitch(id string, sw pendingModelSwitch) (pendingModelSwitch, chan struct{}) {
 	st := &s.pendingSwitches
 	st.mu.Lock()
 	if st.by == nil {
 		st.by = make(map[string]*pendingSwitchEntry)
 	}
+	st.nextGen++
+	gen := st.nextGen
 	sw.Expect = clonePaneTarget(sw.Expect)
 	sw.UpdatedAt = time.Now()
 	e := st.by[id]
-	startWatcher := false
+	var startStop chan struct{}
 	if e == nil {
+		startStop = make(chan struct{})
 		e = &pendingSwitchEntry{
 			sw:       sw,
-			gen:      1,
-			stop:     make(chan struct{}),
+			gen:      gen,
+			stop:     startStop,
 			watching: true,
 		}
 		st.by[id] = e
-		startWatcher = true
 	} else {
 		e.sw = sw
-		e.gen++
+		e.gen = gen
 		if !e.watching {
-			e.stop = make(chan struct{})
+			startStop = make(chan struct{})
+			e.stop = startStop
 			e.watching = true
-			startWatcher = true
 		}
 	}
 	snap := e.sw
 	st.mu.Unlock()
 	s.notifyPendingSwitchChanged()
-	return snap, startWatcher
+	return snap, startStop
+}
+
+func (s *Server) claimApplyingSwitch(ctx context.Context, id string) (chan struct{}, bool) {
+	st := &s.pendingSwitches
+	for {
+		st.mu.Lock()
+		if inFlight := st.applying[id]; inFlight != nil {
+			st.mu.Unlock()
+			select {
+			case <-inFlight:
+				continue
+			case <-ctx.Done():
+				return nil, false
+			}
+		}
+		done := make(chan struct{})
+		if st.applying == nil {
+			st.applying = make(map[string]chan struct{})
+		}
+		st.applying[id] = done
+		st.mu.Unlock()
+		return done, true
+	}
+}
+
+func (s *Server) finishApplyingSwitch(id string, done chan struct{}) {
+	st := &s.pendingSwitches
+	st.mu.Lock()
+	if st.applying[id] == done {
+		delete(st.applying, id)
+	}
+	st.mu.Unlock()
+	close(done)
 }
 
 func (s *Server) clearPendingSwitch(id string) bool {
@@ -253,7 +290,7 @@ func (s *Server) executeModelSwitch(ctx context.Context, id, kind string, from, 
 	return map[string]any{"ok": true, "sent": cmds}, nil
 }
 
-func (s *Server) watchPendingSwitch(id string) {
+func (s *Server) watchPendingSwitch(id string, stopCh chan struct{}) {
 	var updates <-chan struct{}
 	var stopUpdates func()
 	if s.herdr != nil {
@@ -269,14 +306,11 @@ func (s *Server) watchPendingSwitch(id string) {
 		st := &s.pendingSwitches
 		st.mu.Lock()
 		e := st.by[id]
-		if e == nil || !e.watching {
+		if e == nil || !e.watching || e.stop != stopCh {
 			st.mu.Unlock()
 			return
 		}
 		gen := e.gen
-		sw := e.sw
-		sw.Expect = clonePaneTarget(e.sw.Expect)
-		stopCh := e.stop
 		st.mu.Unlock()
 
 		if gen != lastGen {
@@ -291,61 +325,101 @@ func (s *Server) watchPendingSwitch(id string) {
 		case <-ticker.C:
 		}
 
-		// Re-check entry after wakeup before issuing any RPC.
-		st.mu.Lock()
-		e = st.by[id]
-		if e == nil || !e.watching {
-			st.mu.Unlock()
-			return
-		}
-		if e.gen != gen {
-			st.mu.Unlock()
-			continue
-		}
-		st.mu.Unlock()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		if sw.Expect != nil {
-			if err := s.checkPane(ctx, id, *sw.Expect, false); err != nil {
-				cancel()
-				if isPaneChanged(err) || notFound(err) {
-					s.clearPendingSwitchIfGen(id, gen)
-					return
-				}
-				continue
-			}
-		}
-		readiness, err := s.paneSwitchReadiness(ctx, id, sw.Kind)
-		if err != nil && readiness == "gone" {
-			cancel()
-			s.clearPendingSwitchIfGen(id, gen)
-			return
-		}
-		if readiness != "ready" {
-			cancel()
-			continue
-		}
-
-		applyCtx := s.withPaneTarget(ctx, id, sw.Expect)
-		_, err = s.executeModelSwitch(applyCtx, id, sw.Kind, sw.From, [2]string{sw.Model, sw.Effort})
-		cancel()
-		if err == nil {
-			if s.clearPendingSwitchIfGen(id, gen) {
+		// Re-check entry and atomically claim the per-pane applying barrier so
+		// watcher and submit-time flush never execute concurrently on the same pane.
+		var sw pendingModelSwitch
+		var done chan struct{}
+		for {
+			st.mu.Lock()
+			e = st.by[id]
+			if e == nil || !e.watching || e.stop != stopCh {
+				st.mu.Unlock()
 				return
 			}
+			if e.gen != gen {
+				st.mu.Unlock()
+				done = nil
+				break
+			}
+			if inFlight := st.applying[id]; inFlight != nil {
+				st.mu.Unlock()
+				select {
+				case <-stopCh:
+					return
+				case <-inFlight:
+					continue
+				}
+			}
+			sw = e.sw
+			sw.Expect = clonePaneTarget(e.sw.Expect)
+			done = make(chan struct{})
+			if st.applying == nil {
+				st.applying = make(map[string]chan struct{})
+			}
+			st.applying[id] = done
+			st.mu.Unlock()
+			break
+		}
+		if done == nil {
 			continue
 		}
-		if isPaneChanged(err) || notFound(err) {
-			s.clearPendingSwitchIfGen(id, gen)
-			return
-		}
-		var he *HerdrError
-		if errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_busy") {
-			continue
-		}
-		retries++
-		if retries >= pendingSwitchMaxRetries {
-			s.clearPendingSwitchIfGen(id, gen)
+
+		shouldReturn := func() bool {
+			defer s.finishApplyingSwitch(id, done)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			if sw.Expect != nil {
+				if err := s.checkPane(ctx, id, *sw.Expect, false); err != nil {
+					if isPaneChanged(err) || notFound(err) {
+						s.clearPendingSwitchIfGen(id, gen)
+						return true
+					}
+					return false
+				}
+			}
+			readiness, err := s.paneSwitchReadiness(ctx, id, sw.Kind)
+			if err != nil && readiness == "gone" {
+				s.clearPendingSwitchIfGen(id, gen)
+				return true
+			}
+			if readiness != "ready" {
+				return false
+			}
+
+			// Re-verify the entry was not cancelled or superseded while checking readiness.
+			st.mu.Lock()
+			stillValid := st.by[id] != nil && st.by[id].gen == gen && st.by[id].stop == stopCh
+			st.mu.Unlock()
+			if !stillValid {
+				return true
+			}
+
+			applyCtx := s.withPaneTarget(ctx, id, sw.Expect)
+			_, err = s.executeModelSwitch(applyCtx, id, sw.Kind, sw.From, [2]string{sw.Model, sw.Effort})
+			if err == nil {
+				if s.clearPendingSwitchIfGen(id, gen) {
+					return true
+				}
+				return false
+			}
+			if isPaneChanged(err) || notFound(err) {
+				s.clearPendingSwitchIfGen(id, gen)
+				return true
+			}
+			var he *HerdrError
+			if errors.As(err, &he) && (he.Code == "agent_blocked" || he.Code == "agent_busy") {
+				return false
+			}
+			retries++
+			if retries >= pendingSwitchMaxRetries {
+				s.clearPendingSwitchIfGen(id, gen)
+				return true
+			}
+			return false
+		}()
+		if shouldReturn {
 			return
 		}
 	}
@@ -353,43 +427,63 @@ func (s *Server) watchPendingSwitch(id string) {
 
 // flushPendingSwitchBeforeSubmit executes a queued switch at a turn boundary
 // right before a new human prompt is sent, if the pane is idle and the session
-// identity matches.
+// identity matches. If a watcher is already applying a switch on this pane, it
+// waits for the in-flight switch to finish before letting submitPane send.
 func (s *Server) flushPendingSwitchBeforeSubmit(ctx context.Context, id string, expect *paneTarget) {
 	st := &s.pendingSwitches
-	st.mu.Lock()
-	e := st.by[id]
-	if e == nil {
-		st.mu.Unlock()
-		return
-	}
-	gen := e.gen
-	sw := e.sw
-	sw.Expect = clonePaneTarget(e.sw.Expect)
-	st.mu.Unlock()
-
-	if sw.Expect != nil && expect != nil && sw.Expect.changedFrom(paneLook{paneTarget: *expect}) != "" {
-		s.clearPendingSwitchIfGen(id, gen)
-		return
-	}
-	readiness, err := s.paneSwitchReadiness(ctx, id, sw.Kind)
-	if err != nil && readiness == "gone" {
-		s.clearPendingSwitchIfGen(id, gen)
-		return
-	}
-	if readiness != "ready" {
-		return
-	}
-	target := sw.Expect
-	if target == nil {
-		target = expect
-	}
-	applyCtx := s.withPaneTarget(ctx, id, target)
-	if _, err := s.executeModelSwitch(applyCtx, id, sw.Kind, sw.From, [2]string{sw.Model, sw.Effort}); err == nil {
-		s.clearPendingSwitchIfGen(id, gen)
-	} else {
-		if isPaneChanged(err) || notFound(err) {
-			s.clearPendingSwitchIfGen(id, gen)
+	for {
+		st.mu.Lock()
+		if inFlight := st.applying[id]; inFlight != nil {
+			st.mu.Unlock()
+			select {
+			case <-inFlight:
+				continue
+			case <-ctx.Done():
+				return
+			}
 		}
+		e := st.by[id]
+		if e == nil {
+			st.mu.Unlock()
+			return
+		}
+		gen := e.gen
+		sw := e.sw
+		sw.Expect = clonePaneTarget(e.sw.Expect)
+		done := make(chan struct{})
+		if st.applying == nil {
+			st.applying = make(map[string]chan struct{})
+		}
+		st.applying[id] = done
+		st.mu.Unlock()
+
+		func() {
+			defer s.finishApplyingSwitch(id, done)
+
+			if sw.Expect != nil && expect != nil && sw.Expect.changedFrom(paneLook{paneTarget: *expect}) != "" {
+				s.clearPendingSwitchIfGen(id, gen)
+				return
+			}
+			readiness, err := s.paneSwitchReadiness(ctx, id, sw.Kind)
+			if err != nil && readiness == "gone" {
+				s.clearPendingSwitchIfGen(id, gen)
+				return
+			}
+			if readiness != "ready" {
+				return
+			}
+			target := sw.Expect
+			if target == nil {
+				target = expect
+			}
+			applyCtx := s.withPaneTarget(ctx, id, target)
+			if _, err := s.executeModelSwitch(applyCtx, id, sw.Kind, sw.From, [2]string{sw.Model, sw.Effort}); err == nil {
+				s.clearPendingSwitchIfGen(id, gen)
+			} else if isPaneChanged(err) || notFound(err) {
+				s.clearPendingSwitchIfGen(id, gen)
+			}
+		}()
+		return
 	}
 }
 
@@ -458,15 +552,15 @@ func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 409, map[string]any{"error": "请先处理会话里的待确认事项"})
 			return
 		case "busy":
-			snap, startWatcher := s.setPendingSwitch(id, pendingModelSwitch{
+			snap, startStop := s.setPendingSwitch(id, pendingModelSwitch{
 				Kind:   kind,
 				Model:  body.Model,
 				Effort: body.Effort,
 				From:   body.From,
 				Expect: body.Expect,
 			})
-			if startWatcher {
-				go s.watchPendingSwitch(id)
+			if startStop != nil {
+				go s.watchPendingSwitch(id, startStop)
 			}
 			writeJSON(w, 200, map[string]any{"ok": true, "queued": true, "pending_switch": snap})
 			return
@@ -476,6 +570,13 @@ func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.clearPendingSwitch(id)
 	}
+
+	done, ok := s.claimApplyingSwitch(ctx, id)
+	if !ok {
+		fail(w, ctx.Err())
+		return
+	}
+	defer s.finishApplyingSwitch(id, done)
 
 	resp, err := s.executeModelSwitch(ctx, id, kind, body.From, to)
 	if err != nil {

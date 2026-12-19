@@ -199,3 +199,215 @@ func TestPendingModelSwitchFlushesBeforeSubmit(t *testing.T) {
 		t.Fatalf("order = %v, want model switch before user message", said)
 	}
 }
+
+func TestPendingModelSwitchConcurrentWatchAndSubmitNoDuplicate(t *testing.T) {
+	prevPoll := pendingSwitchPollInterval
+	pendingSwitchPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { pendingSwitchPollInterval = prevPoll })
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-1", "codex", "/")
+	p := f.panes[pane]
+	p.status = "working"
+	p.screen = "working...\n"
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	s := &Server{herdr: h}
+	t.Cleanup(func() { s.clearPendingSwitch(pane) })
+
+	// Queue while working.
+	qReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"],"queue":true}`))
+	qReq.SetPathValue("id", pane)
+	qW := httptest.NewRecorder()
+	s.switchModel(qW, qReq)
+	if qW.Code != http.StatusOK {
+		t.Fatalf("queue failed: %d %s", qW.Code, qW.Body.String())
+	}
+
+	// Gate pane.read so watchPendingSwitch pauses while holding the per-pane applying barrier.
+	readEntered := make(chan struct{}, 8)
+	readGate := make(chan struct{})
+	gateClosed := false
+	closeGate := func() {
+		if !gateClosed {
+			gateClosed = true
+			close(readGate)
+		}
+	}
+	t.Cleanup(closeGate)
+
+	f.mu.Lock()
+	f.readEntered = readEntered
+	f.readGate = readGate
+	p.status = "idle"
+	p.screen = "› \n"
+	f.mu.Unlock()
+	h.listsChanged()
+
+	select {
+	case <-readEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for watcher to enter readiness read")
+	}
+
+	// Concurrently submit a human prompt while the watcher is applying.
+	subDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		subReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"text":"human turn"}`))
+		subReq.SetPathValue("id", pane)
+		subW := httptest.NewRecorder()
+		s.submitPane(subW, subReq)
+		subDone <- subW
+	}()
+
+	// submitPane must wait for the in-flight watcher instead of racing ahead.
+	select {
+	case w := <-subDone:
+		t.Fatalf("submitPane completed before in-flight switch finished: status=%d body=%s", w.Code, w.Body.String())
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// Release the gate; watcher finishes /model, then submitPane sends the user message.
+	closeGate()
+
+	select {
+	case subW := <-subDone:
+		if subW.Code != http.StatusOK {
+			t.Fatalf("submit status %d: %s", subW.Code, subW.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for submitPane to complete after switch")
+	}
+
+	waitFor(t, "pending switch cleared after concurrent watch+submit", func() bool {
+		return s.pendingSwitch(pane) == nil
+	})
+
+	f.mu.Lock()
+	said := slices.Clone(p.said)
+	f.mu.Unlock()
+	if !slices.Equal(said, []string{"/model gpt-5.4 --reasoning=high", "human turn"}) {
+		t.Fatalf("said = %v, want exactly one /model followed by human turn", said)
+	}
+}
+
+func TestPendingModelSwitchCancelRequeueMonotonicGen(t *testing.T) {
+	prevPoll := pendingSwitchPollInterval
+	pendingSwitchPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { pendingSwitchPollInterval = prevPoll })
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-1", "codex", "/")
+	p := f.panes[pane]
+	p.status = "working"
+	p.screen = "working...\n"
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	s := &Server{herdr: h}
+	t.Cleanup(func() { s.clearPendingSwitch(pane) })
+
+	postModel := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		req.SetPathValue("id", pane)
+		w := httptest.NewRecorder()
+		s.switchModel(w, req)
+		return w
+	}
+	cancelModel := func() {
+		delReq := httptest.NewRequest(http.MethodDelete, "/", nil)
+		delReq.SetPathValue("id", pane)
+		delW := httptest.NewRecorder()
+		s.cancelPendingModel(delW, delReq)
+		if delW.Code != http.StatusOK {
+			t.Fatalf("cancel failed: %d %s", delW.Code, delW.Body.String())
+		}
+	}
+
+	// 1. Queue gen1 while working, cancel, and re-queue gen2 -> gen must be monotonic (never reset to 1).
+	if w := postModel(`{"kind":"codex","model":"gpt-5.4","effort":"medium","from":["gpt-5.3","medium"],"queue":true}`); w.Code != http.StatusOK {
+		t.Fatalf("first queue failed: %d %s", w.Code, w.Body.String())
+	}
+	s.pendingSwitches.mu.Lock()
+	gen1 := s.pendingSwitches.by[pane].gen
+	s.pendingSwitches.mu.Unlock()
+
+	cancelModel()
+
+	if w := postModel(`{"kind":"codex","model":"gpt-5.5","effort":"high","from":["gpt-5.3","medium"],"queue":true}`); w.Code != http.StatusOK {
+		t.Fatalf("re-queue failed: %d %s", w.Code, w.Body.String())
+	}
+	s.pendingSwitches.mu.Lock()
+	gen2 := s.pendingSwitches.by[pane].gen
+	s.pendingSwitches.mu.Unlock()
+	if gen2 <= gen1 {
+		t.Fatalf("generation did not increase monotonically after cancel+requeue: gen1=%d gen2=%d", gen1, gen2)
+	}
+	// Late cleanup from stale gen1 must NOT delete gen2.
+	if s.clearPendingSwitchIfGen(pane, gen1) {
+		t.Fatal("stale gen1 cleared newer queued switch gen2")
+	}
+	if ps := s.pendingSwitch(pane); ps == nil || ps.Model != "gpt-5.5" || ps.Effort != "high" {
+		t.Fatalf("gen2 switch corrupted after stale gen1 clear: %+v", ps)
+	}
+
+	// 2. Trap live watcher for gen2 mid-read, cancel gen2 and immediately re-queue gen3.
+	readEntered := make(chan struct{}, 8)
+	readGate := make(chan struct{})
+	gateClosed := false
+	closeGate := func() {
+		if !gateClosed {
+			gateClosed = true
+			close(readGate)
+		}
+	}
+	t.Cleanup(closeGate)
+
+	f.mu.Lock()
+	f.readEntered = readEntered
+	f.readGate = readGate
+	p.status = "idle"
+	p.screen = "› \n"
+	f.mu.Unlock()
+	h.listsChanged()
+
+	select {
+	case <-readEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for gen2 watcher to enter read")
+	}
+
+	// Cancel gen2 and re-queue gen3 directly while gen2 watcher is mid-read (fakeHerdr holds f.mu during readGate).
+	cancelModel()
+	_, stop3 := s.setPendingSwitch(pane, pendingModelSwitch{
+		Kind:   "codex",
+		Model:  "gpt-5.6",
+		Effort: "xhigh",
+		From:   [2]string{"gpt-5.3", "medium"},
+	})
+	if stop3 != nil {
+		go s.watchPendingSwitch(pane, stop3)
+	}
+	s.pendingSwitches.mu.Lock()
+	gen3 := s.pendingSwitches.by[pane].gen
+	s.pendingSwitches.mu.Unlock()
+	if gen3 <= gen2 {
+		t.Fatalf("gen3=%d must be > gen2=%d", gen3, gen2)
+	}
+
+	// Unblock gen2 watcher: it must NOT send gpt-5.5 and must NOT clear gen3; gen3 applies cleanly.
+	closeGate()
+	h.listsChanged()
+
+	waitFor(t, "re-queued gen3 switch applied", func() bool {
+		return s.pendingSwitch(pane) == nil
+	})
+	f.mu.Lock()
+	said := slices.Clone(p.said)
+	f.mu.Unlock()
+	if !slices.Equal(said, []string{"/model gpt-5.6 --reasoning=xhigh"}) {
+		t.Fatalf("said = %v, want only gen3 switch (cancelled gen2 must not run)", said)
+	}
+	if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.6", "xhigh"} {
+		t.Fatalf("recorded run = %v (ok=%v), want [gpt-5.6 xhigh]", run, ok)
+	}
+}
