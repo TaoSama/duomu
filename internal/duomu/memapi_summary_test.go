@@ -561,3 +561,39 @@ func TestMemoryETagMatchesWeakValidatorThroughGzip(t *testing.T) {
 		t.Fatalf("stale validator = %d, want 200", miss.Code)
 	}
 }
+
+func TestSuperMemoryMetaOnlyFiltersGeneratedTaskIndexHeaders(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		wantFound bool
+	}{
+		{name: "new Duomu generated header", body: taskIndexHeader + "\n(no open tasks)\n", wantFound: false},
+		{name: "legacy Collie generated header", body: legacyTaskIndexHeader + "\n(no open tasks)\n", wantFound: false},
+		{name: "handwritten task named index", body: "# 手写任务 index\n这是用户手写的任务。\n", wantFound: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp := newSummaryTestSuper(t)
+			writeMemFixture(t, sp)
+			indexPath := filepath.Join(sp.memDir(), taskIndexPath)
+			if err := os.WriteFile(indexPath, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, endpoint := range []string{"/api/super/memory?meta=1", "/api/super/memory", "/api/super/memory?full=1"} {
+				rec := memSummaryReq(t, sp, endpoint, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("%s = %d %s", endpoint, rec.Code, rec.Body.String())
+				}
+				var resp memSummaryResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("%s decode: %v", endpoint, err)
+				}
+				found := findMemFile(resp.Files, taskIndexPath) != nil
+				if found != tc.wantFound {
+					t.Errorf("%s found %s = %v, want %v", endpoint, taskIndexPath, found, tc.wantFound)
+				}
+			}
+		})
+	}
+}

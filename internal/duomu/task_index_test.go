@@ -168,3 +168,72 @@ func TestTaskIndexPreservesRegisteredCaseVariant(t *testing.T) {
 		t.Fatal("the index should appear after closing the legacy task")
 	}
 }
+
+func TestTaskIndexLegacyCollieHeaderUpgradesAndSyncs(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	legacyBody := legacyTaskIndexHeader + "\n- \"tasks/old.md\" · active\n"
+	writeFiles(t, sp.memDir(), map[string]string{taskIndexPath: legacyBody})
+
+	// Legacy Collie header must be recognized as an official generated index everywhere.
+	if !generatedTaskIndex([]byte(legacyBody)) {
+		t.Fatal("generatedTaskIndex rejected legacy Collie header")
+	}
+	if !isGeneratedTaskIndex(taskIndexPath, legacyBody) {
+		t.Fatal("isGeneratedTaskIndex rejected legacy Collie header")
+	}
+	if !sp.hasGeneratedTaskIndex(taskIndexPath) {
+		t.Fatal("hasGeneratedTaskIndex rejected legacy Collie header")
+	}
+	if got := sp.openTasks(); slices.Contains(got, "index.md") {
+		t.Fatalf("legacy Collie index leaked into openTasks: %v", got)
+	}
+	for _, f := range sp.taskMemFiles() {
+		if f.Name == taskIndexPath {
+			t.Fatal("legacy Collie index leaked into taskMemFiles")
+		}
+	}
+	files, _, err := sp.memFiles()
+	must(t, err)
+	for _, f := range files {
+		if f.Name == taskIndexPath {
+			t.Fatal("legacy Collie index leaked into memFiles")
+		}
+	}
+
+	// Refreshing must automatically overwrite and upgrade the legacy Collie header to Duomu.
+	sp.refreshTaskIndex()
+	upgraded, err := os.ReadFile(filepath.Join(sp.memDir(), taskIndexPath))
+	must(t, err)
+	if !strings.HasPrefix(string(upgraded), taskIndexHeader) {
+		t.Fatalf("expected upgraded Duomu header, got:\n%s", string(upgraded))
+	}
+	if !strings.Contains(string(upgraded), "(no open tasks)") {
+		t.Fatalf("expected refreshed index content, got:\n%s", string(upgraded))
+	}
+
+	// Remote node still carrying legacy Collie header must be pushed the new Duomu header, not pulled back.
+	path := routerTaskIndexPath
+	localDuomu := routerFile{Data: []byte(taskIndexHeader + "\n(no open tasks)\n")}
+	remoteCollie := routerFile{Data: []byte(legacyBody)}
+	push, pull, _ := planRouterSync(map[string]routerFile{path: localDuomu}, map[string]routerFile{path: remoteCollie}, nil)
+	if len(pull.Put) != 0 {
+		t.Fatalf("planRouterSync pulled legacy Collie index back as manual task: %+v", pull.Put)
+	}
+	if got := string(push.Put[path].Data); got != string(localDuomu.Data) {
+		t.Fatalf("planRouterSync did not push Duomu index over legacy Collie index: got %q", got)
+	}
+
+	// Genuine handwritten conflict file must still be preserved and never overwritten.
+	manualBody := "# My handwritten index task\nKeep this untouched.\n"
+	manualSp, _, _ := newPendingTestEnv(t)
+	writeFiles(t, manualSp.memDir(), map[string]string{taskIndexPath: manualBody})
+	manualSp.refreshTaskIndex()
+	gotManual, err := os.ReadFile(filepath.Join(manualSp.memDir(), taskIndexPath))
+	must(t, err)
+	if string(gotManual) != manualBody {
+		t.Fatalf("handwritten tasks/index.md was overwritten: %q", string(gotManual))
+	}
+	if !slices.Contains(manualSp.openTasks(), "index.md") {
+		t.Fatalf("handwritten tasks/index.md missing from openTasks: %v", manualSp.openTasks())
+	}
+}

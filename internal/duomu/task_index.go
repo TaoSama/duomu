@@ -14,17 +14,19 @@ import (
 )
 
 const (
-	taskIndexPath       = "tasks/index.md"
-	routerTaskIndexPath = "memory/" + taskIndexPath
-	taskIndexHeader     = "# Open tasks (generated from Duomu's task registry)\n"
+	taskIndexPath         = "tasks/index.md"
+	routerTaskIndexPath   = "memory/" + taskIndexPath
+	taskIndexHeader       = "# Open tasks (generated from Duomu's task registry)\n"
+	legacyTaskIndexHeader = "# Open tasks (generated from Collie's task registry)\n"
 )
 
 func generatedTaskIndex(body []byte) bool {
-	return bytes.HasPrefix(body, []byte(taskIndexHeader))
+	return bytes.HasPrefix(body, []byte(taskIndexHeader)) || bytes.HasPrefix(body, []byte(legacyTaskIndexHeader))
 }
 
 func isGeneratedTaskIndex(path, text string) bool {
-	return strings.EqualFold(filepath.ToSlash(path), taskIndexPath) && strings.HasPrefix(text, taskIndexHeader)
+	return strings.EqualFold(filepath.ToSlash(path), taskIndexPath) &&
+		(strings.HasPrefix(text, taskIndexHeader) || strings.HasPrefix(text, legacyTaskIndexHeader))
 }
 
 func (sp *Super) hasGeneratedTaskIndex(path string) bool {

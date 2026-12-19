@@ -177,6 +177,9 @@ func (sp *Super) memSummaryFiles(metaOnly, includeDone bool) (files []*memFile, 
 			}
 			return nil
 		}
+		if strings.EqualFold(rel, taskIndexPath) && sp.hasGeneratedTaskIndex(rel) {
+			return nil
+		}
 		fi, err := d.Info()
 		if err != nil {
 			return err
