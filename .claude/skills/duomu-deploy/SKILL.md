@@ -10,13 +10,21 @@ description: |
 
 ## GitHub Actions 发布与单命令部署
 
-切换前等现有单队列完成当时的发布与部署。合并代码和本流程后，在 devbox 上准备发布说明定时任务，再开启仓库变量 `DUOMU_CI_RELEASE_ENABLED=true`。此后，同仓库 `main` 的 push 通过 Go workflow 后，由 Publish desktop release 串行构建、签名、装包核验并发布。新提交会替代尚未发布的旧提交。同一提交的公开 Release 已有六项完整资产时跳过。若只推了标签、留下草稿或资产不全，仅当该提交仍是 `main` 的最新提交时，重跑原作业才会复用该版本并补齐资产。例如创建请求返回 500 时，先查询现有草稿，再继续上传。CI 启用后停止手工打标签。单队列继续从已发布版本部署。
+切换前等现有单队列完成当时的发布与部署。合并代码和本流程后，在 Linux 部署机上准备发布说明定时任务，再开启仓库变量 `DUOMU_CI_RELEASE_ENABLED=true`。此后，同仓库 `main` 的 push 通过 Go workflow 后，由 Publish desktop release 串行构建、签名、装包核验并发布。新提交会替代尚未发布的旧提交。同一提交的公开 Release 已有六项完整资产时跳过。若只推了标签、留下草稿或资产不全，仅当该提交仍是 `main` 的最新提交时，重跑原作业才会复用该版本并补齐资产。例如创建请求返回 500 时，先查询现有草稿，再继续上传。CI 启用后停止手工打标签。单队列继续从已发布版本部署。
 
-从 devbox 仓库目录执行。预置 `DUOMU_DEPLOY_SSH`、`DUOMU_DEPLOY_HUB_ADDR` 和 `DUOMU_DEPLOY_URL`。SSH 别名用现有本机配置，地址和凭证走本地配置或授权的凭证存储。临时覆盖可传 `--ssh`、`--hub-addr`、`--url`。
+从部署机仓库目录执行。预置 `DUOMU_DEPLOY_SSH`、`DUOMU_DEPLOY_HUB_ADDR` 和 `DUOMU_DEPLOY_URL`。SSH 别名用现有本机配置，地址和凭证走本地配置或授权的凭证存储。临时覆盖可传 `--ssh`、`--hub-addr`、`--url`。
 
 ```sh
 sh scripts/deploy.sh "$V"
 ```
+
+部署机直连 GitHub 下载 Release 资产（`gh release download`）缓慢、卡顿或以退出码 20 失败时，从本地 `CLAUDE.local.md` 读取该部署机已验证的代理配置，以环境变量前缀显式走代理重试：
+
+```sh
+HTTP_PROXY="$DEPLOY_PROXY" HTTPS_PROXY="$DEPLOY_PROXY" NO_PROXY="${NO_PROXY:-127.0.0.1,localhost}" sh scripts/deploy.sh "$V"
+```
+
+（`scripts/deploy-hub.sh` 调用 hub 回环 API 已固定带 `--noproxy '*'`，上述代理仅作用于部署机本机的 `git` / `gh` 拉取。）
 
 追加 `--dry-run` 可核对待部署版本、全机在线、hub 可执行文件和 Router 空闲（`idle` 或 `done`）。正常部署固定使用该版本，校验来源提交、下载摘要和已安装版本。hub 的锁覆盖整个过程，Router 等待上限 10 分钟，hub 正常只重启一次，Router 节点最后处理。若 hub 启动核验失败，脚本恢复旧二进制后返回非零。
 
@@ -25,7 +33,7 @@ sh scripts/deploy.sh "$V"
 - 退出 20 时核对网络、Release 发现及节点重连。确认状态后重跑同一命令。
 - 退出 30 时核对版本与降级门禁、摘要、构建元数据、hub 启动和静态资源。若已恢复旧二进制，先排查启动故障。
 
-### devbox 发布说明定时任务
+### Linux 部署机发布说明定时任务
 
 CI 发布页先展示现有安装说明。Duomu 的定时入口用于向 Router 或 worker 投递文本。这里沿用用户级 systemd oneshot，每次直接运行核对脚本，并补查机器离线期间的发布。
 
@@ -45,7 +53,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now duomu-release-notes.timer
 ```
 
-每五分钟检查新 Release，按实际发布区间生成中英文并核对行为、平台与禁词，通过才写回。若收到失败事件，查看 devbox 的 `journalctl --user -u duomu-release-notes` 和用户状态目录的 `rejected.json`，保留原安装说明直至人工核对。
+每五分钟检查新 Release，按实际发布区间生成中英文并核对行为、平台与禁词，通过才写回。若收到失败事件，查看该部署机的 `journalctl --user -u duomu-release-notes` 和用户状态目录的 `rejected.json`，保留原安装说明直至人工核对。
 
 回退时关闭仓库变量并停用上述 timer，等正在发布的作业结束，核对已有 tag 与 Release，再按下文恢复本地签名发布。
 
@@ -60,6 +68,7 @@ systemctl --user enable --now duomu-release-notes.timer
 | `HUB_ADDR`、`HUB_ARGS` | hub 本机监听地址及当前部署需要的启动参数 |
 | `DUOMU_DARWIN_CODESIGN_OP_VAULT`、`DUOMU_DARWIN_CODESIGN_OP_ITEM` | 保存 macOS 代码签名 `.p12` 与口令的 1Password 保险库和条目（也可改用 `DUOMU_DARWIN_CODESIGN_P12` 和 `DUOMU_DARWIN_CODESIGN_P12_PASSWORD_FILE`） |
 | node 清单、执行机和目标 node 的网络配置 | 升级目标、Git 与 GitHub Release 的访问方式 |
+| `DEPLOY_PROXY`（本地配置） | 部署机直连 GitHub Release 下载缓慢时传给 `HTTP_PROXY`/`HTTPS_PROXY` 的代理地址 |
 
 公开示例使用变量和占位符。实际主机、账号、代理地址和凭证留在本地配置或授权的凭证存储中。以下命令用 Bash 执行。用 `${TARGET}:web/…` 引用 Git 对象，避免 shell 把冒号后的内容解释成变量修饰符。
 
@@ -82,7 +91,7 @@ node 的 `/api/update` 从 GitHub Release 下载二进制（`internal/duomu/upda
 
 ### 1.1 两条构建 lane（并行开工，Go 全量由 CI 承接）
 
-- **Lane A 验证 lane（devbox，`/tmp` 全新 clone）**：目标提交的 GitHub Go CI 成功是唯一 Go 全量门禁；本地只做可编译、vet 和需要的受影响包增量检查，不再重复跑全量 `go test`。
+- **Lane A 验证 lane（Linux 执行机，`/tmp` 全新 clone）**：目标提交的 GitHub Go CI 成功是唯一 Go 全量门禁；本地只做可编译、vet 和需要的受影响包增量检查，不再重复跑全量 `go test`。
 - **Lane B 签名 lane（macOS）**：只做 `go build ./...` 可编译确认、四平台构建与 codesign/DR 校验，**不跑 `go test`**。Mac 的 `/private/var` 符号链接、CJK 临时目录长度等环境差异与发布正确性无关，Go 逻辑覆盖以 GitHub Go CI 为准；darwin 专属构建与签名在本 lane 校验。
 - 两条 lane 都禁止用 worktree 构建（下面的 vcs 记错教训不变），可以同时开工，互不等待。
 
@@ -305,7 +314,18 @@ api /api/state | jq --arg V "$V" --arg m "$router_machine" \
 - 返回 `EOF` 或空响应不一定是失败：node 可能已经升好并 exec，只是没来得及回话。先等它重新上线，看 `/api/state` 里这台的 `version`，已经是 `$V` 就算完成，不要再发一次升级。
 - **Linux node 升级禁止用 `systemctl restart/stop duomu-node`（含 `--user`），也不要跑 `install.sh node`**。安装器的 node 模式会停启服务。旧 unit 若仍是 `KillMode=control-group`，停服务会连同同一 cgroup 里的 herdr 和 worker 一起结束。
 - node 自更新超时或失败时，先看 `/api/state`，确认是否已经切换。确认未切换且现有 node 进程能访问 GitHub 时，再用 `/api/update` 重试原地 exec。返回 409 时等正在进行的升级结束，再查状态。
-- 自更新仍失败或返回 400（源码编译的 `dev` 版本）时，确认自更新已结束，再手装二进制。下载或传入 `$V` 中匹配目标平台的二进制，核对它的 SHA-256 与同一 Release 的 `checksums.txt` 一致，并执行候选文件的 `version` 确认版本。在 node 当前二进制的实际路径旁写入临时可执行文件，再用 `mv` 原子替换。手装只更新磁盘文件，运行中的 node 仍是旧版本。只有 `/api/state` 显示该 node 在线且版本为 `$V` 才算完成，否则报告待切换。
+- **自更新遇 GitHub 超时 / HTTP 502，或重试仍失败 / 返回 400（源码编译 `dev` 版本）时的签名资产补升**：
+  1. 确认没有进行中的自更新且 `/api/state` 仍为旧版本。
+  2. 从同一 Release `$V`（可由部署机经已验证代理下载后再 `scp` 到目标 node）准备匹配目标平台的二进制与 `checksums.txt`，校验全部通过后再替换：
+     - `shasum -a 256 -c`（或 `sha256sum -c`）与同一 Release 的 `checksums.txt` 一致；
+     - macOS（`duomu-darwin-*`）必须额外验签：`codesign --verify --strict -R='identifier "<id>" and certificate leaf = H"<sha1>"' "$bin"`（与 `scripts/release.sh` 相同要求），且 `codesign -dvv "$bin"` 与 `codesign -dr - "$bin"` 含预期 `Identifier` 与 `Authority`；
+     - 执行 `"$bin" version` 确认输出为 `duomu $V`。
+  3. 在目标 node 当前二进制所在目录写入临时可执行文件（权限 `0755`），再用 `mv` 原子替换原路径（如 `~/.local/bin/duomu`）。
+  4. **仅重启 node 进程，绝不杀 `herdr` PID**：
+     - 先记录目标机 `herdr` PID（`pgrep -x herdr`）与 `duomu node` PID，确认两者不同；
+     - macOS（`launchd` `com.duomu.node`，plist 带 `KeepAlive=true`）：不要跑 `install.sh node`，仅向旧 `duomu node` PID 发 `kill -TERM <node-pid>`，由 `launchd` 自动拉起新二进制（`ThrottleInterval=30`）；
+     - Linux：仍严禁直接 `systemctl restart/stop`（除非已核实 `systemctl --user show duomu-node -p KillMode --value` 为 `process` 且 `Restart=always`）；否则仅停旧 `duomu node` PID 或在报告中标注待切换，绝不触碰 `herdr` 进程；
+     - 拉起后核对目标机 `herdr` PID 未变，并轮询 hub `/api/state` 与 `/api/version` 确认该 node `online == true` 且 `version == $V` 才算完成。
 - 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 duomu 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。
 - node 掉线后自动重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
 
