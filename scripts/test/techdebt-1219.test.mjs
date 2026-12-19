@@ -23,7 +23,6 @@ test("C18-02 + C17-08 + C17-13: createBookmark resolves archived topicReaderEntr
   const docListeners = {};
   const shared = {
     esc: (s) => String(s ?? ""),
-    ico: () => "<svg/>",
     reEsc: (s) => String(s ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
     ico: (name) => `<svg data-ico="${name}"></svg>`,
     $: () => null,
@@ -499,7 +498,6 @@ test("C17-07: bookmark search ignores input/periodic render during IME compositi
   let renderCount = 0;
   const shared = {
     esc: (s) => String(s ?? ""),
-    ico: () => "<svg/>",
     reEsc: (s) => String(s ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
     ico: (name) => `<svg data-ico="${name}"></svg>`,
     $: (sel) => (sel === "#task-panel" ? taskPanel : null),
@@ -545,8 +543,8 @@ test("C17-07: bookmark search ignores input/periodic render during IME compositi
 
   // Seed two bookmarks directly into local store
   shared.bookmarks.push(
-    { id: "b1", title: "中文书签标题", content: "正文甲", tags: [], created_at: 100 },
-    { id: "b2", title: "English Note", content: "正文乙", tags: [], created_at: 200 },
+    { id: "b1", title: "中文书签标题", content: "正文甲", tags: [], source_entry_id: "e-1", created_at: 100 },
+    { id: "b2", title: "English Note", content: "正文乙", tags: [], source_entry_id: "e-2", created_at: 200 },
   );
   taskPanel._html = shared.taskBookmarks().html;
   resultsEl.innerHTML = "initial";
@@ -569,6 +567,30 @@ test("C17-07: bookmark search ignores input/periodic render during IME compositi
   assert.match(resultsEl.innerHTML, /<mark>中文<\/mark>书签标题/);
   assert.doesNotMatch(resultsEl.innerHTML, /English Note/);
   assert.equal(clearBtnEl.hidden, false);
+
+  // 3. P1-2 regression: clicking [data-bm-q-clear] while #bm-panel-q stays focused (Safari/WebKit)
+  //    clears bmComposing and syncs inputEl.value back to "" in place.
+  for (const fn of panelListeners.compositionstart || []) fn({ target: inputEl });
+  assert.equal(shared.bmInputComposing, true);
+  const clearTarget = { closest: (sel) => (sel === "[data-bm-q-clear]" ? clearBtnEl : null) };
+  for (const fn of panelListeners.click || []) fn({ target: clearTarget, stopPropagation() {} });
+  assert.equal(shared.bmInputComposing, false);
+  assert.equal(inputEl.value, "", "clear button must sync focused #bm-panel-q input.value to empty");
+  assert.equal(clearBtnEl.hidden, true);
+  assert.equal(innerHTMLWrites, 0);
+  assert.match(resultsEl.innerHTML, /English Note/);
+
+  // 4. P1-2 regression: external openBookmarksPanel({ entryFilter }) while #bm-panel-q stays focused
+  //    resets bmFilter.q and syncs inputEl.value to "" via patchBookmarkPanel.
+  inputEl.value = "中文";
+  for (const fn of panelListeners.input || []) fn({ target: inputEl, isComposing: false });
+  assert.equal(clearBtnEl.hidden, false);
+  shared.openBookmarksPanel({ entryFilter: "e-2" });
+  assert.equal(inputEl.value, "", "openBookmarksPanel({ entryFilter }) must clear stale text from focused #bm-panel-q");
+  assert.equal(clearBtnEl.hidden, true);
+  assert.equal(innerHTMLWrites, 0);
+  assert.match(resultsEl.innerHTML, /English Note/);
+  assert.doesNotMatch(resultsEl.innerHTML, /中文书签标题/);
 });
 
 // ─── C17-12: KB refreshEntries discards stale filter/load-more responses via monotonic entriesSeq ───
@@ -625,8 +647,8 @@ test("C17-12: rapid KB kind filter switch and load-more discard stale slow respo
 
   deferred[3].resolve({
     entries: [{ object_id: "proj-1", kind: "project", title: "项目1", status: "active", updated_at: 30 }],
-    total: 1,
-    has_more: false,
+    total: 2,
+    has_more: true,
   });
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(shared.kbHelpers.state.entries.map((e) => e.object_id), ["proj-1"]);
@@ -639,4 +661,38 @@ test("C17-12: rapid KB kind filter switch and load-more discard stale slow respo
   });
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(shared.kbHelpers.state.entries.map((e) => e.object_id), ["proj-1"]);
+
+  // 3. P1-1 regression: in-flight load-more preempted by a non-filter !append refreshKBEntries()
+  //    (e.g. SSE kb_rev or detail mutation) must reset entriesLoadingMore so load-more stays clickable.
+  dispatch("click", { closest: (sel) => (sel === "button" ? { dataset: { kbLoadMore: "" } } : null) });
+  assert.equal(shared.kbHelpers.state.entriesLoadingMore, true);
+  assert.equal(deferred.length, 5);
+
+  const bgRefresh = shared.refreshKBEntries({ preserveSelection: true });
+  assert.equal(shared.kbHelpers.state.entriesLoadingMore, false, "non-append refreshEntries must clear entriesLoadingMore");
+  assert.equal(deferred.length, 6);
+
+  // Resolve the preempting !append refresh first, then the stale load-more late.
+  deferred[5].resolve({
+    entries: [{ object_id: "proj-1-fresh", kind: "project", title: "项目1新", status: "active", updated_at: 40 }],
+    total: 3,
+    has_more: true,
+  });
+  await bgRefresh;
+  shared.patchKBListBody();
+  assert.doesNotMatch(shared.$("#kb-list-scroll").innerHTML, /data-kb-load-more[^>]*disabled/);
+
+  deferred[4].resolve({
+    entries: [{ object_id: "proj-stale-page", kind: "project", title: "过期分页", status: "active", updated_at: 12 }],
+    total: 2,
+    has_more: false,
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(shared.kbHelpers.state.entriesLoadingMore, false);
+  assert.deepEqual(shared.kbHelpers.state.entries.map((e) => e.object_id), ["proj-1-fresh"]);
+
+  // Clicking load-more again must work and dispatch a fresh append request.
+  dispatch("click", { closest: (sel) => (sel === "button" ? { dataset: { kbLoadMore: "" } } : null) });
+  assert.equal(shared.kbHelpers.state.entriesLoadingMore, true);
+  assert.equal(deferred.length, 7);
 });

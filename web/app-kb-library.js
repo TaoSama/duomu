@@ -92,6 +92,7 @@ duomuApp.register(function* (shared) {
   async function refreshEntries({ preserveSelection = false, append = false, isCurrent } = {}) {
     const st = h().state;
     const seq = (st.entriesSeq = (st.entriesSeq || 0) + 1);
+    if (!append) st.entriesLoadingMore = false;
     const kind = st.kindFilter;
     const offset = append ? st.entries.length : 0;
     const data = await h().api.entries(kind, { offset, limit: 40 });

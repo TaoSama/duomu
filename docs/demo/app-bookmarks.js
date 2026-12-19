@@ -501,6 +501,7 @@ duomuApp.register(function* (shared) {
     const results = panel.querySelector("[data-bm-results]");
     const input = panel.querySelector("#bm-panel-q");
     if (!results || !input) return false;
+    if (!bmComposing && input.value !== bmFilter.q) input.value = bmFilter.q;
     const tmp = panel.ownerDocument.createElement("div");
     tmp.innerHTML = bookmarksPanelHTML();
     const nextResults = tmp.querySelector("[data-bm-results]");
@@ -569,6 +570,7 @@ duomuApp.register(function* (shared) {
   function openBookmarksPanel({ entryFilter = "", focusId = "", dock = null } = {}) {
     bmFilter.entry = entryFilter || "";
     if (entryFilter) {
+      bmComposing = false;
       bmFilter.q = "";
       bmFilter.pinned = false;
       bmFilter.topic = "";
@@ -612,6 +614,7 @@ duomuApp.register(function* (shared) {
       if (clearQ) {
         ev.stopPropagation();
         railScrollState = bmFilterRail?.capture();
+        bmComposing = false;
         bmFilter.q = "";
         shared.renderTaskPanel?.();
         taskPanel.querySelector("#bm-panel-q")?.focus({ preventScroll: true });
