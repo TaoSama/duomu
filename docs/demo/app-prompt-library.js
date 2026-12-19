@@ -62,9 +62,9 @@ duomuApp.register(function* (shared) {
       cbox.insertAdjacentElement("beforebegin", notice);
     }
   }
-  function syncGuideForInput(input) {
+  function syncGuideForInput(input, force = false) {
     for (const ctrl of colonControllers) {
-      if (ctrl.input === input) ctrl.syncGuide();
+      if (ctrl.input === input) ctrl.syncGuide(force);
     }
   }
 
@@ -326,10 +326,10 @@ duomuApp.register(function* (shared) {
       const spans = duomuPromptLibrary.fieldSpans(ctx.input.value);
       if (view === "raw" && spans.length) {
         ctx.input.setSelectionRange(spans[0].start, spans[0].end);
-        syncGuideForInput(ctx.input);
+        syncGuideForInput(ctx.input, true);
       } else {
         ctx.input.setSelectionRange(ctx.input.value.length, ctx.input.value.length);
-        syncGuideForInput(ctx.input);
+        syncGuideForInput(ctx.input, false);
       }
       attachNoticeTo(ctx.form);
       notice.innerHTML = `${icon("check")}<span>${esc(tx(appended ? "prompt.appended" : "prompt.inserted"))}</span>`;
@@ -625,12 +625,12 @@ duomuApp.register(function* (shared) {
     colonControllers.add({
       input,
       onLoaded() { if (typeof document !== "undefined" && document.activeElement === input) update(); },
-      syncGuide() {
-        if (!guide) return;
+      syncGuide(force = false) {
+        if (!guide && !force) return;
         const spans = duomuPromptLibrary.fieldSpans(input.value);
         if (!spans.length) { guide = null; drawGuide(); }
         else {
-          const idx = Math.min(Math.max(0, guide.index - 1), spans.length - 1);
+          const idx = guide ? Math.min(Math.max(0, guide.index - 1), spans.length - 1) : 0;
           guide = { name: spans[idx].name, index: idx + 1, total: spans.length };
           drawGuide();
         }
@@ -646,6 +646,6 @@ duomuApp.register(function* (shared) {
   (0, shared.$)("#super-composer")?.addEventListener("submit", () => { notice.hidden = true; });
   globalThis.DuomuI18n?.onChange?.(() => {
     if (context) render();
-    for (const ctrl of colonControllers) ctrl.syncGuide();
+    for (const ctrl of colonControllers) ctrl.syncGuide(false);
   });
 });

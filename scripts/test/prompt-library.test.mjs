@@ -341,6 +341,12 @@ test("switching shared composer drafts resets colon popover, placeholder guide b
   body.appendChild(form);
   body.appendChild(superForm);
 
+  const promptFoot = makeEl("footer", "prompt-library-foot");
+  const promptInsertBtn = makeEl("button");
+  promptInsertBtn.dataset = { action: "insert" };
+  promptFoot.appendChild(promptInsertBtn);
+  const origQuerySelector = promptFoot.querySelector.bind(promptFoot);
+  promptFoot.querySelector = (sel) => (sel === '[data-action="insert"]' ? promptInsertBtn : origQuerySelector(sel));
   const promptNotice = makeEl("div", "prompt-draft-notice");
   promptNotice.hidden = true;
   cbox.appendChild(promptNotice);
@@ -355,7 +361,9 @@ test("switching shared composer drafts resets colon popover, placeholder guide b
     ["prompt-library-body", makeEl("div", "prompt-library-body")],
     ["prompt-library-notice", makeEl("p", "prompt-library-notice")],
     ["prompt-library-error", makeEl("p", "prompt-library-error")],
-    ["prompt-library-foot", makeEl("footer", "prompt-library-foot")],
+    ["prompt-library-foot", promptFoot],
+    ["prompt-live-preview", makeEl("div", "prompt-live-preview")],
+    ["prompt-fill-hint", makeEl("p", "prompt-fill-hint")],
     ["prompt-draft-notice", promptNotice],
   ]);
   const doc = {
@@ -490,4 +498,31 @@ test("switching shared composer drafts resets colon popover, placeholder guide b
   // 5. Language change after reset must not resurrect the hidden guide bar.
   for (const fn of i18nListeners) fn();
   assert.equal(guideBar.hidden, true, "i18n change must not reopen reset guide bar");
+
+  // 6. Inserting a template via '+' menu "raw" mode activates the placeholder guide bar,
+  //    and dismissing it stays closed across i18n language switches.
+  shared.busy = () => {};
+  const dlg = byId.get("prompt-library");
+  await shared.openPromptLibrary({ form, input, owner: form._selectDraft() });
+  const clickAction = (action, id) => {
+    const btn = makeEl("button");
+    btn.dataset = id ? { action, id } : { action };
+    btn.closest = (sel) => (sel === "[data-action]" ? btn : null);
+    dlg.dispatchEvent({ type: "click", target: btn });
+    return btn;
+  };
+  clickAction("use", "p1");
+  clickAction("raw");
+  clickAction("insert");
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(input.value, "定位 {{?服务名}} 在 {{?时间范围}} 的错误", "raw insert fills template verbatim");
+  assert.equal(input.value.slice(input.selectionStart, input.selectionEnd), "{{?服务名}}", "raw insert selects first placeholder");
+  assert.equal(guideBar.hidden, false, "raw insert via '+' menu must activate placeholder guide bar");
+
+  const closeGuideBtn = makeEl("button");
+  closeGuideBtn.closest = (sel) => (sel === "[data-guide-close]" ? closeGuideBtn : null);
+  guideBar.dispatchEvent({ type: "click", target: closeGuideBtn });
+  assert.equal(guideBar.hidden, true, "manual close hides guide bar");
+  for (const fn of i18nListeners) fn();
+  assert.equal(guideBar.hidden, true, "i18n change must not resurrect manually closed guide bar");
 });
