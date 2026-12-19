@@ -412,11 +412,10 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				expired := !errors.Is(ctx.Err(), context.Canceled) &&
 					!list[0].At.IsZero() && sp.now().Sub(list[0].At) >= larkMediaRetryWindow
 				if expired {
-					if cur := sp.triggerInMemoryLocked(list[0].ID); cur != nil {
-						cur.LarkMediaRefs = nil
-						cur.LarkMediaUnavailable = true
-					}
-					sp.finishDeliveryLocked(target, list, false, "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽")
+					sp.failPreSubmitDeliveryLocked(target, list, "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽", func(t *Trigger) {
+						t.LarkMediaRefs = nil
+						t.LarkMediaUnavailable = true
+					})
 				} else {
 					sp.finishDeliveryLocked(target, list, true, "")
 				}

@@ -950,3 +950,134 @@ func TestInboxIgnoredTriggerSkipsPrefetchAndCleansUpOrphans(t *testing.T) {
 		}
 	}
 }
+
+func TestLarkMediaRefsDedicatedConvWorkerExpiresAndAcceptsNextMessage(t *testing.T) {
+	f, sp, host, _ := newLarkDeliveryTestHub(t)
+
+	workerName := "conv-w1"
+	workerCwd := t.TempDir()
+	workerPaneID := f.add("worker", "conv", workerName, "claude", workerCwd)
+	workerPane := f.panes[workerPaneID]
+	workerPane.sim = true
+
+	convID := larkxID + ":g-conv"
+	threadID := extThreadPrefix + convID
+	w := &Worker{
+		Name:   workerName,
+		Kind:   "claude",
+		Cwd:    workerCwd,
+		PaneID: workerPaneID,
+		Thread: threadID,
+		Conv:   convID,
+		Status: "idle",
+	}
+	sp.mu.Lock()
+	sp.st.Workers[workerName] = w
+	tx, err := sp.db.Begin()
+	if err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := writeWorker(tx, w); err != nil {
+		_ = tx.Rollback()
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\nconv-worker-next-img")
+	attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		var req extproto.InboxMediaRequest
+		_ = json.Unmarshal(raw, &req)
+		if req.Key == "img_t1_timeout" {
+			return nil, extproto.Errorf(extproto.ErrTimeout, "feishu media timeout")
+		}
+		return extproto.Blob{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(pngBytes)}, nil
+	})
+
+	now := time.Now()
+	sp.nowFn = func() time.Time { return now }
+
+	// T1 targets the dedicated Feishu conversation worker and keeps timing out on media fetch.
+	t1 := sp.Ingest(larkSource, threadID, "you", "/ai 看第一张图", "", workerName, "m-conv-1")
+	sp.mu.Lock()
+	t1.At = now
+	t1.LarkRequest = &larkRequest{Actor: larkOwner}
+	t1.LarkText = "看第一张图"
+	t1.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-conv", MessageID: "m-conv-1", Kind: "image", Key: "img_t1_timeout"}}
+	if err := sp.persistTriggerOnlyLocked(t1); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	// Within the retry window: T1 defers and releases ConvTrigger.
+	sp.deliver(t.Context(), workerName, []*Trigger{t1})
+	sp.mu.Lock()
+	if t1.Status != "queued" || sp.st.Workers[workerName].ConvTrigger != "" {
+		st, ct := t1.Status, sp.st.Workers[workerName].ConvTrigger
+		sp.mu.Unlock()
+		t.Fatalf("within window: status=%q ConvTrigger=%q, want queued/empty", st, ct)
+	}
+	sp.mu.Unlock()
+
+	// Past the bounded retry window: T1 fails visibly AND releases w.ConvTrigger in memory and SQLite.
+	now = now.Add(larkMediaRetryWindow + time.Second)
+	sp.deliver(t.Context(), workerName, []*Trigger{t1})
+	sp.mu.Lock()
+	t1Status := t1.Status
+	t1Refs := len(t1.LarkMediaRefs)
+	t1Unavail := t1.LarkMediaUnavailable
+	convTrigMem := sp.st.Workers[workerName].ConvTrigger
+	sp.mu.Unlock()
+	if len(workerPane.said) != 0 {
+		t.Fatalf("expired T1 must not deliver partial prompt: %q", workerPane.said)
+	}
+	if t1Status != "failed" || t1Refs != 0 || !t1Unavail {
+		t.Fatalf("expired T1: status=%q refs=%d unavail=%v, want failed/0/true", t1Status, t1Refs, t1Unavail)
+	}
+	if convTrigMem != "" {
+		t.Fatalf("dedicated conv worker leaked ConvTrigger=%q after expired pre-submit failure", convTrigMem)
+	}
+	persistedState, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw := persistedState.Workers[workerName]; pw == nil || pw.ConvTrigger != "" {
+		t.Fatalf("persisted worker leaked ConvTrigger=%+v", pw)
+	}
+
+	// Subsequent message T2 to the same dedicated worker must NOT be deadlocked by anchorBusy.
+	t2 := sp.Ingest(larkSource, threadID, "you", "/ai 看第二张图", "", workerName, "m-conv-2")
+	sp.mu.Lock()
+	t2.At = now
+	t2.LarkRequest = &larkRequest{Actor: larkOwner}
+	t2.LarkText = "看第二张图"
+	t2.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-conv", MessageID: "m-conv-2", Kind: "image", Key: "img_t2_ok"}}
+	if err := sp.persistTriggerOnlyLocked(t2); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	sp.deliver(t.Context(), workerName, []*Trigger{t2})
+	sp.mu.Lock()
+	t2Status := t2.Status
+	t2Imgs := append([]string(nil), t2.LarkImages...)
+	convTrigAfterT2 := sp.st.Workers[workerName].ConvTrigger
+	sp.mu.Unlock()
+	if t2Status != "delivered" || len(t2Imgs) != 1 || convTrigAfterT2 != t2.ID {
+		t.Fatalf("T2 delivery after T1 expiry failed: status=%q imgs=%v ConvTrigger=%q (want delivered/1/%q)",
+			t2Status, t2Imgs, convTrigAfterT2, t2.ID)
+	}
+	if len(workerPane.said) != 1 || !strings.Contains(workerPane.said[0], "附件："+t2Imgs[0]) {
+		t.Fatalf("worker prompt for T2 missing attachment %q: %q", t2Imgs[0], workerPane.said)
+	}
+}
