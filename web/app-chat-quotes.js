@@ -321,10 +321,11 @@ duomuApp.register(function* (shared) {
     if (button.hasAttribute("data-bm-selection")) {
       const text = String(quote.text || "").trim();
       const entryId = quote.entry || "";
+      const topic = quote.topic || "";
       getSelection().removeAllRanges();
       clear();
       if (text) {
-        void shared.createBookmark?.({ entryId, content: text, selectionMode: "excerpt", anchor: text.slice(0, 60) });
+        void shared.createBookmark?.({ entryId, content: text, topic, selectionMode: "excerpt", anchor: text.slice(0, 60) });
       }
       return;
     }

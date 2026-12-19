@@ -275,35 +275,40 @@ duomuApp.register(function* (shared) {
   }
   function renderTaskPanel() {
     if (taskPanel.hidden) return;
+    const focused = document.activeElement;
+    const bmInputFocused = focused?.id === "bm-panel-q";
+    if (bmInputFocused && shared.bmInputComposing) return;
     const html = taskPanelHTML();
     if (taskPanel._html !== html) {
-      const focused = document.activeElement;
-      const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
-      const topicFilter = focused?.dataset?.ptxFilter;
-      const bmInputFocused = focused?.id === "bm-panel-q";
-      const bmSelStart = bmInputFocused ? focused.selectionStart : null;
-      const bmSelEnd = bmInputFocused ? focused.selectionEnd : null;
-      const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
-      taskPanel.innerHTML = taskPanel._html = html;
-      if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(taskPanel);
-      shared.taskDock.syncControls();
-      if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
-      if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
-      if (bmInputFocused) {
-        const nextIn = taskPanel.querySelector("#bm-panel-q");
-        if (nextIn) {
-          nextIn.focus({ preventScroll: true });
-          if (bmSelStart != null) nextIn.setSelectionRange(bmSelStart, bmSelEnd ?? bmSelStart);
-        }
+      if (bmInputFocused && taskTab === "bookmarks" && typeof shared.patchBookmarkPanel === "function" && shared.patchBookmarkPanel(taskPanel)) {
+        taskPanel._html = html;
       } else {
-        const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]`
-          : control ? `[data-task-control="${control}"]`
-          : topicFilter !== undefined ? `[data-ptx-filter="${CSS.escape(topicFilter)}"]` : "";
-        const refocus = selector ? taskPanel.querySelector(selector) : null;
-        if (refocus) refocus.focus({ preventScroll: true });
-        // The 全部对话 row disappears once its filter clears; keep keyboard place on the list or tab.
-        else if (topicFilter !== undefined)
-          (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
+        const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
+        const topicFilter = focused?.dataset?.ptxFilter;
+        const bmSelStart = bmInputFocused ? focused.selectionStart : null;
+        const bmSelEnd = bmInputFocused ? focused.selectionEnd : null;
+        const segScroll = taskPanel.querySelector?.(".tp-tabs .seg")?.scrollLeft || 0;
+        taskPanel.innerHTML = taskPanel._html = html;
+        if (typeof window !== "undefined") window.duomuTime?.syncTimers?.(taskPanel);
+        shared.taskDock.syncControls();
+        if (segScroll) taskPanel.querySelector?.(".tp-tabs .seg")?.scrollTo({ left: segScroll });
+        if (typeof shared.syncBookmarkTabUI === "function") shared.syncBookmarkTabUI(taskPanel, { revealTab: false });
+        if (bmInputFocused) {
+          const nextIn = taskPanel.querySelector("#bm-panel-q");
+          if (nextIn) {
+            nextIn.focus({ preventScroll: true });
+            if (bmSelStart != null) nextIn.setSelectionRange(bmSelStart, bmSelEnd ?? bmSelStart);
+          }
+        } else {
+          const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]`
+            : control ? `[data-task-control="${control}"]`
+            : topicFilter !== undefined ? `[data-ptx-filter="${CSS.escape(topicFilter)}"]` : "";
+          const refocus = selector ? taskPanel.querySelector(selector) : null;
+          if (refocus) refocus.focus({ preventScroll: true });
+          // The 全部对话 row disappears once its filter clears; keep keyboard place on the list or tab.
+          else if (topicFilter !== undefined)
+            (taskPanel.querySelector(".pt-row") || taskPanel.querySelector("[data-task-tab]"))?.focus({ preventScroll: true });
+        }
       }
     } else if (typeof window !== "undefined") {
       window.duomuTime?.syncTimers?.();

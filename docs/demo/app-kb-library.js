@@ -91,9 +91,11 @@ duomuApp.register(function* (shared) {
   // window; only an explicit filter switch or a delete lets the selection move.
   async function refreshEntries({ preserveSelection = false, append = false, isCurrent } = {}) {
     const st = h().state;
+    const seq = (st.entriesSeq = (st.entriesSeq || 0) + 1);
+    const kind = st.kindFilter;
     const offset = append ? st.entries.length : 0;
-    const data = await h().api.entries(st.kindFilter, { offset, limit: 40 });
-    if (isCurrent && !isCurrent()) return st.entries;
+    const data = await h().api.entries(kind, { offset, limit: 40 });
+    if (seq !== st.entriesSeq || kind !== st.kindFilter || (isCurrent && !isCurrent())) return null;
     if (data.counts) st.counts = data.counts;
     const rows = (data.entries || []).map((entry) => ({ ...entry, portrait: data.portraits?.[entry.object_id] }));
     if (append) {
@@ -411,9 +413,20 @@ duomuApp.register(function* (shared) {
       } else if (b.dataset.kbKind) {
         st.kindFilter = b.dataset.kbKind;
         st.entriesLoaded = false;
+        st.entriesLoadingMore = false;
         st.explicitSelect = "";
         renderTop();
-        refreshEntries().then(() => { patchListBody(); return ensureSelection(); }).then((id) => (0, shared.renderKBDetail)(id, "")).catch((err) => shared.toast?.(err.message, "attn"));
+        const expectedSeq = (st.entriesSeq || 0) + 1;
+        refreshEntries().then((rows) => {
+          if (!rows || st.entriesSeq !== expectedSeq) return;
+          patchListBody();
+          return ensureSelection();
+        }).then((id) => {
+          if (id === undefined || st.entriesSeq !== expectedSeq) return;
+          return (0, shared.renderKBDetail)(id, "");
+        }).catch((err) => {
+          if (st.entriesSeq === expectedSeq) shared.toast?.(err.message, "attn");
+        });
       } else if (b.id === "kb-open-map") {
         st.map.selected = "root";
         void shared.kbNavigate?.("#/auto/kb/map");
@@ -431,9 +444,17 @@ duomuApp.register(function* (shared) {
         if (st.entriesLoadingMore || !st.entriesHasMore) return;
         st.entriesLoadingMore = true;
         patchListBody();
+        const seqBefore = st.entriesSeq || 0;
         refreshEntries({ append: true, preserveSelection: true })
-          .catch((err) => shared.toast?.(err.message, "attn"))
-          .finally(() => { st.entriesLoadingMore = false; patchListBody(); });
+          .catch((err) => {
+            if (st.entriesSeq === seqBefore + 1) shared.toast?.(err.message, "attn");
+          })
+          .finally(() => {
+            if (st.entriesSeq === seqBefore + 1) {
+              st.entriesLoadingMore = false;
+              patchListBody();
+            }
+          });
       }
     });
   }

@@ -15,6 +15,8 @@ duomuApp.register(function* (shared) {
     get bookmarkActBtn() { return bookmarkActBtn; },
     get createBookmark() { return createBookmark; },
     get taskBookmarks() { return taskBookmarks; },
+    get bmInputComposing() { return bmComposing; },
+    get patchBookmarkPanel() { return patchBookmarkPanel; },
     get syncBookmarkTabUI() { return syncBookmarkTabUI; },
     get syncTabRail() { return syncTabRail; },
     get openBookmarksPanel() { return openBookmarksPanel; },
@@ -41,6 +43,7 @@ duomuApp.register(function* (shared) {
   let bookmarks = [];
   let loadPromise = null;
   let loaded = false;
+  let bmComposing = false;
   const bmFilter = { q: "", pinned: false, topic: "", tag: "", entry: "" };
   let popMenu = null;
   let editDialog = null;
@@ -183,12 +186,29 @@ duomuApp.register(function* (shared) {
     }
   }
 
-  async function createBookmark({ entryId = "", content = "", selectionMode = "full", anchor = "" } = {}) {
-    const list = shared.chatEntries?.() || [];
-    const entry = entryId ? list.find((e) => e.id === entryId) : null;
+  function findBookmarkEntryContext(entryId, topicHint = "") {
+    const chatList = shared.chatEntries?.() || [];
+    const topicList = shared.topicReaderEntries || [];
+    const runList = shared.runOpen?.root ? (shared.runs?.threads?.get?.(shared.runOpen.root)?.items || []) : [];
+    if (!entryId) return { entry: null, list: topicHint && topicList.length ? topicList : chatList };
+    if (topicHint && topicList.length) {
+      const hit = topicList.find((e) => e.id === entryId);
+      if (hit) return { entry: hit, list: topicList };
+    }
+    const inChat = chatList.find((e) => e.id === entryId);
+    if (inChat) return { entry: inChat, list: chatList };
+    const inTopic = topicList.find((e) => e.id === entryId);
+    if (inTopic) return { entry: inTopic, list: topicList };
+    const inRun = runList.find((e) => e.id === entryId);
+    if (inRun) return { entry: inRun, list: runList };
+    return { entry: null, list: chatList };
+  }
+
+  async function createBookmark({ entryId = "", content = "", topic = "", selectionMode = "full", anchor = "" } = {}) {
+    const { entry, list } = findBookmarkEntryContext(entryId, topic);
     const body = String(content || entry?.text || "").trim();
     if (!body) return null;
-    const effTopic = entry?.topic || globalThis.duomuTopics?.effectiveTopics?.(list)?.get?.(entryId) || "";
+    const effTopic = entry?.topic || (entry ? globalThis.duomuTopics?.effectiveTopics?.(list)?.get?.(entry) : "") || topic || "";
     const sq = B.findSourceQuery(entry, list, L("you", null, "你"));
     const payload = {
       title: B.extractTitle(body, L("untitled", null, "未命名书签")),
@@ -368,16 +388,17 @@ duomuApp.register(function* (shared) {
     const entryId = btn.dataset.bmEntry;
     const sel = window.getSelection?.();
     const msg = btn.closest(".msg") || btn.closest(".mine")?.querySelector(".msg");
+    const topicHint = btn.closest("#run-thread") ? (shared.topicReaderName || "") : "";
     if (sel && !sel.isCollapsed && msg && msg.contains(sel.anchorNode) && sel.toString().trim()) {
       const text = sel.toString().trim();
       sel.removeAllRanges();
-      void createBookmark({ entryId, content: text, selectionMode: "excerpt", anchor: text.slice(0, 60) });
+      void createBookmark({ entryId, content: text, topic: topicHint, selectionMode: "excerpt", anchor: text.slice(0, 60) });
       return;
     }
     if (bookmarksForEntry(entryId).length) {
       openMsgBookmarkMenu(entryId, btn, { focus: ev.detail === 0 });
     } else {
-      void createBookmark({ entryId, selectionMode: "full" });
+      void createBookmark({ entryId, topic: topicHint, selectionMode: "full" });
     }
   }, true);
 
@@ -472,7 +493,30 @@ duomuApp.register(function* (shared) {
         </label>
       </div>
       ${filterRail}
-    </div>${entryBanner}${rows}`;
+    </div><div class="bm-results" data-bm-results>${entryBanner}${rows}</div>`;
+  }
+
+  function patchBookmarkPanel(panel = taskPanel) {
+    if (!panel || panel.hidden) return false;
+    const results = panel.querySelector("[data-bm-results]");
+    const input = panel.querySelector("#bm-panel-q");
+    if (!results || !input) return false;
+    const tmp = panel.ownerDocument.createElement("div");
+    tmp.innerHTML = bookmarksPanelHTML();
+    const nextResults = tmp.querySelector("[data-bm-results]");
+    if (!nextResults) return false;
+    if (results.innerHTML !== nextResults.innerHTML) results.innerHTML = nextResults.innerHTML;
+    const clearBtn = panel.querySelector("[data-bm-q-clear]");
+    if (clearBtn) clearBtn.hidden = !bmFilter.q;
+    const curRail = panel.querySelector("[data-inbox-filters='bookmarks']");
+    const nextRail = tmp.querySelector("[data-inbox-filters='bookmarks']");
+    if (curRail && nextRail && curRail.innerHTML !== nextRail.innerHTML) {
+      railScrollState = bmFilterRail?.capture();
+      curRail.innerHTML = nextRail.innerHTML;
+      bmFilterRail?.mount(railScrollState);
+      railScrollState = null;
+    }
+    return true;
   }
 
   function taskBookmarks() {
@@ -652,9 +696,21 @@ duomuApp.register(function* (shared) {
       }
     });
 
+    taskPanel.addEventListener("compositionstart", (ev) => {
+      if (ev.target?.id === "bm-panel-q") bmComposing = true;
+    });
+    taskPanel.addEventListener("compositionend", (ev) => {
+      if (ev.target?.id !== "bm-panel-q") return;
+      bmComposing = false;
+      bmFilter.q = ev.target.value;
+      shared.renderTaskPanel?.();
+    });
+    taskPanel.addEventListener("focusout", (ev) => {
+      if (ev.target?.id === "bm-panel-q" && bmComposing) bmComposing = false;
+    });
     taskPanel.addEventListener("input", (ev) => {
       if (ev.target?.id !== "bm-panel-q") return;
-      railScrollState = bmFilterRail?.capture();
+      if (bmComposing || ev.isComposing) return;
       bmFilter.q = ev.target.value;
       shared.renderTaskPanel?.();
     });

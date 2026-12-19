@@ -323,10 +323,12 @@
     try {
       result = await C.locateSourceMessage(src, {
         findLoaded: async (conv, id) => {
-          const node = document.querySelector(`[data-msg-id="${cssEscape(id)}"]`);
-          if (node) {
-            const cardConv = node.closest(".conv-card")?.getAttribute("data-conv-id");
-            if (conv && cardConv && cardConv !== conv) return null;
+          const escId = cssEscape(id);
+          for (const node of document.querySelectorAll(`.conv-card [data-msg-id="${escId}"]`)) {
+            const card = node.closest(".conv-card");
+            if (!card || card.closest("[hidden]")) continue;
+            const cardConv = card.getAttribute("data-conv-id");
+            if (conv && cardConv !== conv) continue;
             return node;
           }
           // App seam may open the conversation and resolve the mounted node.

@@ -302,14 +302,25 @@ duomuApp.register(function* (shared) {
   }
   bindNavDuomuBadges();
 
+  function syncNavActive() {
+    (0, shared.$)("#nav-duomu").classList.toggle("active", shared.view === "collie");
+    (0, shared.$)("#nav-auto").classList.toggle("active", shared.view === "auto");
+    (0, shared.$)("#nav-devices").classList.toggle("active", shared.view === "devices");
+    (0, shared.$)("#nav-machines").classList.toggle("on", shared.view === "devices" && shared.devTab === "machines");
+    (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "prefs");
+    (0, shared.$)("#nav-changelog").classList.toggle("on", shared.view === "changelog");
+    (0, shared.$)("#nav-wb").classList.toggle("active", shared.view === "wb");
+  }
+
   // Update selection before a regroup. The destination can paint while the
   // sidebar still shows the same projects and status buckets.
   let sideFrame = 0;
   function scheduleRouteSidebar(id) {
+    syncNavActive();
     const groups = (0, shared.$)("#side-groups");
-    for (const row of groups?.querySelectorAll?.("[data-row].active") || []) row.classList.remove("active");
+    for (const row of groups?.querySelectorAll?.(".item[data-row].active") || []) row.classList.remove("active");
     if (id) {
-      for (const row of groups?.querySelectorAll?.(`[data-row="${CSS.escape(id)}"]`) || []) row.classList.add("active");
+      for (const row of groups?.querySelectorAll?.(`.item[data-row="${CSS.escape(id)}"]`) || []) row.classList.add("active");
     }
     if (sideFrame) return;
     sideFrame = requestAnimationFrame(() => {
@@ -329,12 +340,12 @@ duomuApp.register(function* (shared) {
     const template = doc.createElement("template");
     template.innerHTML = html;
     const previous = new Map();
-    for (const item of box.querySelectorAll("[data-row]")) {
+    for (const item of box.querySelectorAll(".item[data-row]")) {
       const row = item.closest("li");
       if (row && !row.classList.contains("leader-parent")) previous.set(item.dataset.row, row);
     }
-    const restore = globalThis.duomuViewState?.captureViewState(box, { focusAttrs: ["data-row", "data-rowmenu"] });
-    for (const item of template.content.querySelectorAll("[data-row]")) {
+    const restore = globalThis.duomuViewState?.captureViewState(box, { focusAttrs: [["data-row-act", "data-row"], "data-row", "data-rowmenu"] });
+    for (const item of template.content.querySelectorAll(".item[data-row]")) {
       const next = item.closest("li"), current = previous.get(item.dataset.row);
       if (next && current?.isEqualNode(next)) {
         next.replaceWith(current);
@@ -393,13 +404,7 @@ duomuApp.register(function* (shared) {
     navBadgeState.pending = pendCount;
     navBadgeState.queued = queuedCount;
     renderNavDuomuTip();
-    (0, shared.$)("#nav-duomu").classList.toggle("active", shared.view === "collie");
-    (0, shared.$)("#nav-auto").classList.toggle("active", shared.view === "auto");
-    devicesLink.classList.toggle("active", shared.view === "devices");
-    (0, shared.$)("#nav-machines").classList.toggle("on", shared.view === "devices" && shared.devTab === "machines");
-    (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "prefs");
-    (0, shared.$)("#nav-changelog").classList.toggle("on", shared.view === "changelog");
-    (0, shared.$)("#nav-wb").classList.toggle("active", shared.view === "wb");
+    syncNavActive();
     (0, shared.renderSessions)();
   }
 
