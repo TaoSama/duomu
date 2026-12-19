@@ -17,11 +17,22 @@ type sessionGit struct {
 	Pulls        []sessionPR `json:"prs,omitempty"`
 }
 
+type sessionPRCI struct {
+	State   string `json:"state"`
+	Passed  int    `json:"passed,omitempty"`
+	Total   int    `json:"total,omitempty"`
+	Failed  int    `json:"failed,omitempty"`
+	Running int    `json:"running,omitempty"`
+}
+
 type sessionPR struct {
-	Number int    `json:"number"`
-	URL    string `json:"url"`
-	State  string `json:"state"`
-	Title  string `json:"title"`
+	Number    int          `json:"number"`
+	URL       string       `json:"url"`
+	State     string       `json:"state"`
+	Title     string       `json:"title"`
+	CI        *sessionPRCI `json:"ci,omitempty"`
+	Additions int          `json:"additions,omitempty"`
+	Deletions int          `json:"deletions,omitempty"`
 }
 
 type sessionGitDirs map[string]*sessionGit
@@ -56,10 +67,11 @@ const (
 	sessionGitWorkers    = 4
 	sessionGitCacheSize  = 1024
 	sessionGitTTL        = 15 * time.Second
-	sessionPRTTL         = 5 * time.Minute
-	sessionPRRetry       = time.Minute
+	sessionPRTTL         = 60 * time.Second
+	sessionPRRetry       = 30 * time.Second
 	sessionPRInterval    = 2 * time.Second
 	sessionPRLimit       = 10
+	sessionPRDetailLimit = 4
 	sessionGitTimeout    = 3 * time.Second
 	sessionGitHubTimeout = 8 * time.Second
 )
@@ -250,7 +262,12 @@ func (s *Server) querySessionPRs(ctx context.Context, key sessionPRKey) ([]sessi
 	if err != nil {
 		return nil, err
 	}
-	var pulls []sessionPR
+	type candidate struct {
+		pr      sessionPR
+		repo    string
+		headSHA string
+	}
+	var cands []candidate
 	for _, pr := range found {
 		if pr.Head.Ref != key.branch || !strings.EqualFold(pr.Head.Repo.Name, key.headRepo) {
 			continue
@@ -268,9 +285,128 @@ func (s *Server) querySessionPRs(ctx context.Context, key sessionPRKey) ([]sessi
 		case state != "open" && state != "closed":
 			continue
 		}
-		pulls = append(pulls, sessionPR{ref.number, ref.URL(), state, pr.Title})
+		cands = append(cands, candidate{
+			pr:      sessionPR{Number: ref.number, URL: ref.URL(), State: state, Title: pr.Title, Additions: pr.Additions, Deletions: pr.Deletions},
+			repo:    ref.repo,
+			headSHA: strings.TrimSpace(pr.Head.SHA),
+		})
+	}
+	// Enrich active (open/draft) PRs first, then remaining PRs up to sessionPRDetailLimit.
+	enriched := 0
+	for pass := 0; pass < 2 && enriched < sessionPRDetailLimit; pass++ {
+		for i := range cands {
+			if enriched >= sessionPRDetailLimit {
+				break
+			}
+			active := cands[i].pr.State == "open" || cands[i].pr.State == "draft"
+			if (pass == 0) != active {
+				continue
+			}
+			if cands[i].headSHA != "" {
+				s.enrichSessionPR(ctx, cands[i].repo, &cands[i].pr, cands[i].headSHA)
+				enriched++
+			}
+		}
+	}
+	pulls := make([]sessionPR, len(cands))
+	for i := range cands {
+		pulls[i] = cands[i].pr
 	}
 	return pulls, nil
+}
+
+type githubCheckRuns struct {
+	CheckRuns []struct {
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+	} `json:"check_runs"`
+}
+
+type githubCommitStatus struct {
+	Statuses []struct {
+		State string `json:"state"`
+	} `json:"statuses"`
+}
+
+func (s *Server) enrichSessionPR(ctx context.Context, repo string, pr *sessionPR, headSHA string) {
+	if pr.Additions == 0 && pr.Deletions == 0 {
+		var detail githubPull
+		if err := s.deliveryGitHub(ctx, fmt.Sprintf("repos/%s/pulls/%d", repo, pr.Number), &detail); err == nil {
+			pr.Additions = detail.Additions
+			pr.Deletions = detail.Deletions
+			if headSHA == "" {
+				headSHA = strings.TrimSpace(detail.Head.SHA)
+			}
+		}
+	}
+	if headSHA != "" {
+		pr.CI = s.queryPRCI(ctx, repo, headSHA)
+	}
+}
+
+func (s *Server) queryPRCI(ctx context.Context, repo, sha string) *sessionPRCI {
+	var checks githubCheckRuns
+	checksErr := s.deliveryGitHub(ctx, fmt.Sprintf("repos/%s/commits/%s/check-runs", repo, sha), &checks, "-f", "per_page=100")
+	var status githubCommitStatus
+	statusErr := s.deliveryGitHub(ctx, fmt.Sprintf("repos/%s/commits/%s/status", repo, sha), &status)
+	return summarizePRCI(checks, checksErr, status, statusErr)
+}
+
+func summarizePRCI(checks githubCheckRuns, checksErr error, status githubCommitStatus, statusErr error) *sessionPRCI {
+	if checksErr != nil && statusErr != nil {
+		return &sessionPRCI{State: "unknown"}
+	}
+	var passed, failed, running int
+	if checksErr == nil {
+		for _, run := range checks.CheckRuns {
+			if run.Status != "completed" {
+				running++
+				continue
+			}
+			switch run.Conclusion {
+			case "success":
+				passed++
+			case "failure", "timed_out", "cancelled", "action_required", "stale", "startup_failure":
+				failed++
+			case "neutral", "skipped", "":
+				// Do not count neutral/skipped checks as failed or inflate active checks.
+			default:
+				failed++
+			}
+		}
+	}
+	if statusErr == nil {
+		for _, st := range status.Statuses {
+			switch st.State {
+			case "success":
+				passed++
+			case "failure", "error":
+				failed++
+			case "pending":
+				running++
+			}
+		}
+	}
+	total := passed + failed + running
+	if total == 0 {
+		if checksErr != nil || statusErr != nil {
+			return &sessionPRCI{State: "unknown"}
+		}
+		return nil
+	}
+	state := "ok"
+	if failed > 0 {
+		state = "fail"
+	} else if running > 0 {
+		state = "running"
+	}
+	return &sessionPRCI{
+		State:   state,
+		Passed:  passed,
+		Total:   total,
+		Failed:  failed,
+		Running: running,
+	}
 }
 
 func (s *Server) gitForProjectPaths(paths projectPaths) sessionGitDirs {

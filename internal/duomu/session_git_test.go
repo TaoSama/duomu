@@ -206,3 +206,116 @@ func TestSessionWorkDirStateDoesNotKeepLaunchGit(t *testing.T) {
 		t.Fatalf("agent kept its launch directory's Git: %+v", a)
 	}
 }
+
+func TestSummarizePRCI(t *testing.T) {
+	errBoom := fmt.Errorf("boom")
+	if got := summarizePRCI(githubCheckRuns{}, errBoom, githubCommitStatus{}, errBoom); got == nil || got.State != "unknown" {
+		t.Fatalf("both failed = %+v, want unknown", got)
+	}
+	if got := summarizePRCI(githubCheckRuns{}, nil, githubCommitStatus{}, nil); got != nil {
+		t.Fatalf("0 checks = %+v, want nil", got)
+	}
+	if got := summarizePRCI(githubCheckRuns{}, errBoom, githubCommitStatus{}, nil); got == nil || got.State != "unknown" {
+		t.Fatalf("partial error with 0 checks = %+v, want unknown", got)
+	}
+
+	okChecks := githubCheckRuns{CheckRuns: []struct {
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+	}{
+		{Status: "completed", Conclusion: "success"},
+		{Status: "completed", Conclusion: "skipped"},
+		{Status: "completed", Conclusion: "success"},
+	}}
+	okStatus := githubCommitStatus{Statuses: []struct {
+		State string `json:"state"`
+	}{{State: "success"}}}
+	if got := summarizePRCI(okChecks, nil, okStatus, nil); !reflect.DeepEqual(got, &sessionPRCI{State: "ok", Passed: 3, Total: 3}) {
+		t.Fatalf("all passed = %+v", got)
+	}
+
+	runningChecks := githubCheckRuns{CheckRuns: []struct {
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+	}{
+		{Status: "completed", Conclusion: "success"},
+		{Status: "in_progress", Conclusion: ""},
+	}}
+	if got := summarizePRCI(runningChecks, nil, githubCommitStatus{}, nil); !reflect.DeepEqual(got, &sessionPRCI{State: "running", Passed: 1, Total: 2, Running: 1}) {
+		t.Fatalf("running = %+v", got)
+	}
+
+	failBeatsRunning := githubCheckRuns{CheckRuns: []struct {
+		Status     string `json:"status"`
+		Conclusion string `json:"conclusion"`
+	}{
+		{Status: "completed", Conclusion: "success"},
+		{Status: "in_progress", Conclusion: ""},
+		{Status: "completed", Conclusion: "failure"},
+	}}
+	if got := summarizePRCI(failBeatsRunning, nil, githubCommitStatus{}, nil); !reflect.DeepEqual(got, &sessionPRCI{State: "fail", Passed: 1, Total: 3, Failed: 1, Running: 1}) {
+		t.Fatalf("fail priority = %+v", got)
+	}
+}
+
+func TestSessionPRsEnrichCIAndDiffStats(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script := `#!/bin/sh
+endpoint=""
+for a in "$@"; do
+  case "$a" in
+    repos/*) endpoint="$a" ;;
+  esac
+done
+case "$endpoint" in
+  repos/project/repo/pulls)
+    echo '[{"number":418,"html_url":"https://github.com/project/repo/pull/418","state":"open","title":"Fix pool","head":{"sha":"abc111","ref":"fix/pool","repo":{"full_name":"example/fork"}}},{"number":419,"html_url":"https://github.com/project/repo/pull/419","state":"open","draft":true,"title":"Draft check","head":{"sha":"def222","ref":"fix/pool","repo":{"full_name":"example/fork"}}}]'
+    ;;
+  repos/project/repo/pulls/418)
+    echo '{"number":418,"additions":142,"deletions":38,"changed_files":4,"head":{"sha":"abc111"}}'
+    ;;
+  repos/project/repo/pulls/419)
+    echo '{"number":419,"additions":19,"deletions":4,"changed_files":1,"head":{"sha":"def222"}}'
+    ;;
+  repos/project/repo/commits/abc111/check-runs)
+    echo '{"check_runs":[{"status":"completed","conclusion":"success"},{"status":"completed","conclusion":"failure"},{"status":"in_progress","conclusion":""}]}'
+    ;;
+  repos/project/repo/commits/abc111/status)
+    echo '{"statuses":[{"state":"success"}]}'
+    ;;
+  repos/project/repo/commits/def222/check-runs|repos/project/repo/commits/def222/status)
+    echo "forbidden" >&2
+    exit 1
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	key := sessionPRKey{"example/fork", "project/repo", "fix/pool"}
+	s := &Server{}
+	pulls, err := s.querySessionPRs(t.Context(), key)
+	if err != nil {
+		t.Fatalf("querySessionPRs: %v", err)
+	}
+	if len(pulls) != 2 {
+		t.Fatalf("pulls len = %d, want 2: %+v", len(pulls), pulls)
+	}
+	if pulls[0].Additions != 142 || pulls[0].Deletions != 38 {
+		t.Fatalf("pr #418 diff = +%d -%d", pulls[0].Additions, pulls[0].Deletions)
+	}
+	wantCI0 := &sessionPRCI{State: "fail", Passed: 2, Total: 4, Failed: 1, Running: 1}
+	if !reflect.DeepEqual(pulls[0].CI, wantCI0) {
+		t.Fatalf("pr #418 CI = %+v, want %+v", pulls[0].CI, wantCI0)
+	}
+	if pulls[1].State != "draft" || pulls[1].Additions != 19 || pulls[1].Deletions != 4 {
+		t.Fatalf("pr #419 = %+v", pulls[1])
+	}
+	if pulls[1].CI == nil || pulls[1].CI.State != "unknown" {
+		t.Fatalf("pr #419 CI = %+v, want unknown on fetch error", pulls[1].CI)
+	}
+}
