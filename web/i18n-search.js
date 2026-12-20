@@ -33,6 +33,7 @@
     "tsearch.headAll": ["找到 {total} 条命中 · {sessions} 个会话", "{total} matches · {sessions} sessions"],
     "tsearch.headCoverage": ["已覆盖 {indexed} 个", "{indexed} indexed"],
     "tsearch.headOffline": ["{n} 台离线未纳入", "{n} offline excluded"],
+    "tsearch.headOfflineCached": ["{n} 台离线仅搜已缓存", "{n} offline (cached only)"],
     "tsearch.headHint": ["点选查看原文上下文", "Select to view context"],
     "tsearch.loading": ["正在搜索会话原文…", "Searching session transcripts…"],
     "tsearch.cancelSearch": ["取消", "Cancel"],

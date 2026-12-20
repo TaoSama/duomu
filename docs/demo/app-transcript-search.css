@@ -763,6 +763,10 @@ dialog.sheet.transcriptpane:not([open]) {
   .ts-notice .btn {
     min-height: 44px;
   }
+  .tr-tool-box > summary {
+    min-height: 44px;
+    padding: 10px 12px;
+  }
   .ts-res-head {
     padding: 6px 12px;
   }
@@ -822,7 +826,8 @@ dialog.sheet.transcriptpane:not([open]) {
   .tr-chunk-acts .btn,
   .ts-load-more .btn,
   .ts-empty-acts .btn,
-  .ts-notice .btn {
+  .ts-notice .btn,
+  .tr-tool-box > summary {
     height: auto;
     min-height: 44px;
   }

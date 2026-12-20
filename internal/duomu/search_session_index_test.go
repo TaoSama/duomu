@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +20,11 @@ import (
 func newTestSessionSearchServer(t *testing.T) (*Server, *Super) {
 	t.Helper()
 	dir := t.TempDir()
+	// Isolate host agent directories so local ~/.codex / ~/.claude logs never
+	// pollute deterministic session coverage counts in unit tests.
+	t.Setenv("HOME", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude-home"))
 	srv := &Server{token: "secret-test-token", home: dir}
 	sp, err := newSuper(srv, dir)
 	if err != nil {
@@ -678,5 +684,284 @@ func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
 	}
 	if cs2.Total != 2 || cs2.HasMore || cs2.Coverage.MatchedSessions != 2 || len(cs2.Results) != 1 {
 		t.Fatalf("case-sensitive page 2 counts wrong: total=%d hasMore=%v matchedSess=%d len=%d", cs2.Total, cs2.HasMore, cs2.Coverage.MatchedSessions, len(cs2.Results))
+	}
+}
+
+func TestSessionSearchNoDeadlockWithMarksAndSuperMu(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	key := sessionKey("", "claude", "deadlock-stress-1")
+	p := writeTempJSONL(t, "deadlock.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"deadlock stress token alpha"}}`, now),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"a1","content":[{"type":"text","text":"deadlock stress reply beta"}]}}`, now),
+	})
+	cand := sessionIndexCandidate{
+		SessionKey: key,
+		Kind:       "claude",
+		SessionID:  "deadlock-stress-1",
+		SourceType: "pane",
+		PaneID:     "p-dl",
+		Title:      "deadlock test",
+		Cwd:        "/projects/dl",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	const iters = 80
+
+	// Worker 1: repeatedly indexes (opens SQLite tx).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			_, _ = idx.indexSessionCandidate(ctx, sp.db, cand, 0, false, srv)
+		}
+	}()
+
+	// Worker 2: holds Super.mu while writing SQLite DB (Super.mu -> DB order).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			sp.mu.Lock()
+			_, _ = sp.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('dl_probe',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, fmt.Sprintf("%d", i))
+			sp.mu.Unlock()
+		}
+	}()
+
+	// Worker 3: holds marks.Lock while toggling archive in SQLite DB (marks.Lock -> DB order).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			srv.marks.Lock()
+			tx, err := sp.db.BeginTx(ctx, nil)
+			if err == nil {
+				at := int64(0)
+				if i%2 == 0 {
+					at = time.Now().UnixMilli()
+				}
+				_ = writeLocalArchive(ctx, tx, key, &sessionArchive{Name: "dl"}, at)
+				if at > 0 {
+					_ = deleteSessionSearchStateTx(ctx, tx, key)
+				}
+				_ = tx.Commit()
+				srv.lifecycleVersion.Add(1)
+			}
+			srv.marks.Unlock()
+		}
+	}()
+
+	// Worker 4: concurrent SearchSessions queries.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			_, _ = srv.SearchSessions(ctx, sessionSearchRequest{Query: "deadlock"})
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("deadlock detected: concurrent indexing, Super.mu->DB, and marks.Lock->DB timed out")
+	}
+}
+
+func TestSessionSearchCrossBatchToolResultAndMidScanYield(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Part A: Pass 1 indexes tool_use before tool_result is written.
+	// Pass 2 appends tool_result and must pair & index the tool output.
+	toolCallLine, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": now,
+		"message": map[string]any{
+			"id": "m-cb-1",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-cross-batch", "name": "Bash", "input": map[string]any{"command": "go test ./pkg"}},
+			},
+		},
+	})
+	toolResultLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": now,
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-cross-batch", "content": "CROSS_BATCH_RESULT_TOKEN_99 PASS"},
+			},
+		},
+	})
+	p := filepath.Join(t.TempDir(), "cross-batch.jsonl")
+	if err := os.WriteFile(p, append(toolCallLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|cross-batch-1",
+		Kind:       "claude",
+		SessionID:  "cross-batch-1",
+		SourceType: "pane",
+		PaneID:     "p-cb",
+		Title:      "cross batch tool",
+		Cwd:        "/projects/cb",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 1 tool_use: %v", err)
+	}
+	// Append tool_result in batch 2.
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(append(toolResultLine, '\n'))
+	f.Close()
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 2 tool_result: %v", err)
+	}
+	singleRes, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: "CROSS_BATCH_RESULT_TOKEN_99"})
+	if err != nil || len(singleRes.Hits) != 1 {
+		t.Fatalf("single-session search missed cross-batch tool result: err=%v res=%+v", err, singleRes)
+	}
+	crossRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_BATCH_RESULT_TOKEN_99"})
+	if err != nil || len(crossRes.Results) != 1 {
+		t.Fatalf("cross-session index missed cross-batch tool result: err=%v res=%+v", err, crossRes)
+	}
+
+	// Part B: Mid-scan yield after committing some messages must resume without skipping any message.
+	var midLines []string
+	for i := 1; i <= 250; i++ {
+		midLines = append(midLines, fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"mid_yield_token_%03d %s"}}`, now, i, strings.Repeat("pad ", 20)))
+	}
+	pMid := writeTempJSONL(t, "mid-yield.jsonl", midLines)
+	candMid := sessionIndexCandidate{
+		SessionKey: "|claude|mid-yield-1",
+		Kind:       "claude",
+		SessionID:  "mid-yield-1",
+		SourceType: "pane",
+		PaneID:     "p-my",
+		Title:      "mid yield",
+		Cwd:        "/projects/my",
+		Path:       pMid,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	// Run with a tiny 1ms budget so it yields mid-scan after committing >0 docs, then resume to completion.
+	for step := 0; step < 50; step++ {
+		_, err := idx.indexSessionCandidate(context.Background(), sp.db, candMid, 1*time.Millisecond, false, srv)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errSessionIndexYielded) {
+			t.Fatalf("unexpected error during sliced mid-yield indexing: %v", err)
+		}
+	}
+	// Finish with full budget in case 50x1ms wasn't enough on a slow runner.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, candMid, 0, false, srv); err != nil {
+		t.Fatalf("final resume: %v", err)
+	}
+	for _, want := range []string{"mid_yield_token_001", "mid_yield_token_100", "mid_yield_token_101", "mid_yield_token_250"} {
+		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: want})
+		if err != nil || len(r.Results) != 1 {
+			t.Fatalf("mid-scan yield dropped %s: err=%v res=%+v", want, err, r)
+		}
+	}
+}
+
+func TestSessionSearchRemotePatchStreamAndZeroOffset(t *testing.T) {
+	srv, _ := newTestSessionSearchServer(t)
+
+	// 1. Verify valid byte offset 0 is preserved (never rewritten to 1).
+	meta := remoteSessionMeta{
+		Machine:    "macbook",
+		Kind:       "claude",
+		SessionID:  "remote-zero-off",
+		SourceType: "external",
+		ExtID:      "claude-zero@macbook",
+		Title:      "Zero Offset Session",
+		Cwd:        "/Users/alex/zero",
+	}
+	srv.indexRemoteSessionPage(context.Background(), meta, "gen-zero", []*Message{
+		{
+			Kind:     "user",
+			Text:     "ZERO_OFFSET_FIRST_RECORD_TOKEN",
+			LoggedAt: time.Now().UnixMilli(),
+			Location: &TranscriptLoc{At: 0, Part: 0},
+		},
+	})
+	zRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "ZERO_OFFSET_FIRST_RECORD_TOKEN"})
+	if err != nil || len(zRes.Results) != 1 {
+		t.Fatalf("expected 1 hit for offset 0 remote record, got err=%v res=%+v", err, zRes)
+	}
+	if zRes.Results[0].Loc.At != 0 {
+		t.Fatalf("valid offset 0 was overwritten: got %d want 0", zRes.Results[0].Loc.At)
+	}
+
+	// 2. Verify SSE "event: patch" (including append_text delta) is ingested by newRemoteChatSearchTap.
+	p1, _ := json.Marshal(msgPatch{
+		Generation: "gen-patch-1",
+		Base:       0,
+		From:       0,
+		Msgs: []*Message{
+			{
+				Kind:     "assistant",
+				Text:     "SSE_PATCH_INITIAL_TOKEN ",
+				LoggedAt: time.Now().UnixMilli(),
+				Location: &TranscriptLoc{At: 0, Part: 0},
+			},
+		},
+	})
+	p2, _ := json.Marshal(msgPatch{
+		Generation: "gen-patch-1",
+		Base:       0,
+		From:       1,
+		AppendText: "SSE_PATCH_APPENDED_DELTA_TOKEN",
+	})
+	ssePayload := "event: patch\ndata: " + string(p1) + "\n\nevent: patch\ndata: " + string(p2) + "\n\n"
+	tap := srv.newRemoteChatSearchTap(context.Background(), io.NopCloser(strings.NewReader(ssePayload)), remoteSessionMeta{
+		Machine:    "devbox-remote",
+		Kind:       "codex",
+		SessionID:  "remote-patch-1",
+		SourceType: "pane",
+		PaneID:     "w8:p1@devbox-remote",
+		Title:      "Remote Patch Stream",
+		Cwd:        "/srv/app",
+	})
+	outBytes, err := io.ReadAll(tap)
+	_ = tap.Close()
+	if err != nil || string(outBytes) != ssePayload {
+		t.Fatalf("tap mutated SSE stream: err=%v len=%d/%d", err, len(outBytes), len(ssePayload))
+	}
+
+	// Wait briefly for async patch ingestion goroutine to commit.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "SSE_PATCH_APPENDED_DELTA_TOKEN"})
+		if err == nil && len(r.Results) == 1 && r.Results[0].Loc.At == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("remote SSE patch + append_text not indexed: err=%v res=%+v", err, r)
+		}
+		time.Sleep(30 * time.Millisecond)
 	}
 }

@@ -135,7 +135,8 @@ func clipSearchToolOutput(s string, maxBytes int) string {
 func (m *Message) setToolResult(output string, failed bool) {
 	m.Output = clip(output, maxOutput)
 	if m.keepFullOut {
-		m.fullOutput = strings.TrimSpace(output)
+		// Preserve leading blank lines and exact line boundaries for 1-based match_line.
+		m.fullOutput = strings.TrimRight(output, "\r\n")
 	}
 	m.Error = failed
 	m.ToolDone = m.Kind == "tool"

@@ -47,13 +47,30 @@ test("formatToolOutputLines numbers lines from startLine and marks matched line"
   assert.ok(chunked.includes('data-line="1501"'));
 });
 
-test("matchRelocatedHit re-confirms hits after 409 conflict and rejects replaced logs", () => {
-  const prev = { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20" };
+test("matchRelocatedHit re-confirms unique hits after 409 conflict and rejects replaced or ambiguous logs", () => {
+  const prev = { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20", at: 1700000002000, turn: 8 };
   const moved = model.matchRelocatedHit(prev, [
     { role: "assistant", snippet: "other text", loc: { at: 100, part: 0 } },
     { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20", loc: { at: 880, part: 1 } },
   ]);
   assert.deepEqual(moved?.loc, { at: 880, part: 1 });
+
+  // Ambiguous duplicate snippets without unique timestamp/turn MUST return null (do not guess first).
+  const dupNoTime = model.matchRelocatedHit(
+    { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20" },
+    [
+      { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20", loc: { at: 999, part: 0 } },
+      { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20", loc: { at: 1820, part: 0 } },
+    ],
+  );
+  assert.equal(dupNoTime, null);
+
+  // Duplicate snippets uniquely disambiguated by exact timestamp select the right record.
+  const dupByAt = model.matchRelocatedHit(prev, [
+    { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20", at: 1700000001000, turn: 4, loc: { at: 999, part: 0 } },
+    { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20", at: 1700000002000, turn: 8, loc: { at: 1820, part: 0 } },
+  ]);
+  assert.deepEqual(dupByAt?.loc, { at: 1820, part: 0 });
 
   // Replaced log with unrelated content must NOT match.
   const replaced = model.matchRelocatedHit(prev, [
@@ -63,12 +80,24 @@ test("matchRelocatedHit re-confirms hits after 409 conflict and rejects replaced
   assert.equal(model.matchRelocatedHit(prev, []), null);
 });
 
-test("formatCoverageSummary reports indexed sessions and offline machines transparently", () => {
+test("formatCoverageSummary distinguishes cached offline machines from excluded offline machines", () => {
   const summary = model.formatCoverageSummary(
     { indexed_sessions: 18, matched_sessions: 3, offline_machines: 1 },
     6,
   );
   assert.equal(summary, "找到 6 条命中 · 3 个会话（已覆盖 18 个 · 1 台离线未纳入）");
+
+  const cachedOnly = model.formatCoverageSummary(
+    { indexed_sessions: 18, matched_sessions: 3, offline_machines: 1, offline_cached_machines: 1 },
+    6,
+  );
+  assert.equal(cachedOnly, "找到 6 条命中 · 3 个会话（已覆盖 18 个 · 1 台离线仅搜已缓存）");
+
+  const mixed = model.formatCoverageSummary(
+    { indexed_sessions: 18, matched_sessions: 3, offline_machines: 2, offline_cached_machines: 1 },
+    6,
+  );
+  assert.equal(mixed, "找到 6 条命中 · 3 个会话（已覆盖 18 个 · 1 台离线仅搜已缓存 · 1 台离线未纳入）");
 
   const allOnline = model.formatCoverageSummary(
     { indexed_sessions: 5, matched_sessions: 2, offline_machines: 0 },

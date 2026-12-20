@@ -574,7 +574,7 @@ func (t *transcript) codexLine(line []byte) bool {
 				if m.Output == "" && output != "" {
 					m.Output = clip(output, maxOutput)
 					if m.keepFullOut && m.fullOutput == "" {
-						m.fullOutput = strings.TrimSpace(output)
+						m.fullOutput = strings.TrimRight(output, "\r\n")
 					}
 					return true
 				}
@@ -583,7 +583,7 @@ func (t *transcript) codexLine(line []byte) bool {
 			if running {
 				m.Output = clip(output, maxOutput)
 				if m.keepFullOut {
-					m.fullOutput = strings.TrimSpace(output)
+					m.fullOutput = strings.TrimRight(output, "\r\n")
 				}
 				m.ToolRunning = true
 			} else {

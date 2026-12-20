@@ -385,11 +385,23 @@ func TestWalkTranscriptBoundedLineSkipsOversizedWithoutCorruptingOffsets(t *test
 	defer func() { maxWalkLineBytes = origMax }()
 
 	line1 := `{"type":"user","timestamp":"2026-12-20T16:00:00Z","message":{"content":"BEFORE_OVERSIZED_NEEDLE"}}`
-	giantPayload := strings.Repeat("X", 20<<10)
+	giantPayload := "OVERSIZED_HEAD_TOKEN " + strings.Repeat("X", 20<<10) + " OVERSIZED_TAIL_TOKEN"
 	line2 := fmt.Sprintf(`{"type":"user","timestamp":"2026-12-20T16:00:01Z","message":{"content":%q}}`, giantPayload)
 	line3 := `{"type":"user","timestamp":"2026-12-20T16:00:02Z","message":{"content":"AFTER_OVERSIZED_NEEDLE"}}`
 	p := writeTempJSONL(t, "oversized.jsonl", []string{line1, line2, line3})
 
+	// Both head and tail of the >maxWalkLineBytes valid record must remain searchable.
+	for _, needle := range []string{"OVERSIZED_HEAD_TOKEN", "OVERSIZED_TAIL_TOKEN"} {
+		hitRes, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: needle})
+		if err != nil || len(hitRes.Hits) != 1 {
+			t.Fatalf("oversized record token %s must remain searchable, got err=%v resp=%+v", needle, err, hitRes)
+		}
+		if hitRes.Hits[0].Loc.At != int64(len(line1)+1) {
+			t.Fatalf("oversized record Loc.At wrong: got %d want %d", hitRes.Hits[0].Loc.At, len(line1)+1)
+		}
+	}
+
+	// Following record's byte offset must remain exact.
 	res, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
 		Query: "AFTER_OVERSIZED_NEEDLE",
 	})
@@ -399,5 +411,43 @@ func TestWalkTranscriptBoundedLineSkipsOversizedWithoutCorruptingOffsets(t *test
 	wantAt := int64(len(line1) + 1 + len(line2) + 1)
 	if res.Hits[0].Loc.At != wantAt {
 		t.Fatalf("offset after oversized line drifted: got %d want %d", res.Hits[0].Loc.At, wantAt)
+	}
+}
+
+func TestReadTranscriptContextPreservesLeadingBlankLinesForMatchLine(t *testing.T) {
+	toolCall, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": "2026-12-20T17:00:00Z",
+		"message": map[string]any{
+			"id": "msg-blank-lines",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-blanks", "name": "Bash", "input": map[string]any{"command": "echo test"}},
+			},
+		},
+	})
+	toolResult, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": "2026-12-20T17:00:01Z",
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-blanks", "content": "\n\nLINE3_AFTER_LEADING_BLANKS\nline4\n"},
+			},
+		},
+	})
+	p := writeTempJSONL(t, "leading-blanks.jsonl", []string{string(toolCall), string(toolResult)})
+
+	sr, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: "LINE3_AFTER_LEADING_BLANKS"})
+	if err != nil || len(sr.Hits) != 1 {
+		t.Fatalf("search failed: err=%v sr=%+v", err, sr)
+	}
+	cr, err := readTranscriptContext(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Around: &sr.Hits[0].Loc,
+		Query:  "LINE3_AFTER_LEADING_BLANKS",
+	})
+	if err != nil || len(cr.Items) != 1 {
+		t.Fatalf("context failed: err=%v cr=%+v", err, cr)
+	}
+	if cr.Items[0].MatchLine != 3 {
+		t.Fatalf("leading blank lines stripped! want MatchLine=3, got %d (out=%q)", cr.Items[0].MatchLine, cr.Items[0].ToolOut)
 	}
 }

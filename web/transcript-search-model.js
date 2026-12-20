@@ -71,26 +71,48 @@
   }
 
   // Re-confirm a hit in fresh search results after a 409 generation conflict so
-  // the context reader never fetches an unrelated record at a stale byte offset.
+  // the context reader never fetches an unrelated or ambiguous record at a stale
+  // byte offset. Returns null whenever there is zero match OR ambiguity.
   function matchRelocatedHit(prevHit, freshHits) {
     if (!Array.isArray(freshHits) || !freshHits.length) return null;
     const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
     const prevRole = prevHit?.role || "";
     const prevTool = prevHit?.tool_name || "";
     const prevSnip = norm(prevHit?.snippet);
+    const prevAt = Number(prevHit?.at || 0);
+    const prevTurn = Number(prevHit?.turn || 0);
     const sameRoleTool = (h) => (!prevRole || h.role === prevRole) && (!prevTool || (h.tool_name || "") === prevTool);
+
+    const pickUnique = (candidates) => {
+      if (candidates.length === 1) return candidates[0];
+      if (candidates.length <= 1) return null;
+      // Disambiguate strictly by timestamp and/or turn only if it yields a unique match.
+      if (prevAt > 0) {
+        const byAt = candidates.filter((h) => Number(h.at || 0) === prevAt);
+        if (byAt.length === 1) return byAt[0];
+        if (byAt.length > 1 && prevTurn > 0) {
+          const byAtTurn = byAt.filter((h) => Number(h.turn || 0) === prevTurn);
+          if (byAtTurn.length === 1) return byAtTurn[0];
+        }
+      } else if (prevTurn > 0) {
+        const byTurn = candidates.filter((h) => Number(h.turn || 0) === prevTurn);
+        if (byTurn.length === 1) return byTurn[0];
+      }
+      return null;
+    };
+
     if (prevSnip) {
-      const exact = freshHits.find((h) => sameRoleTool(h) && norm(h.snippet) === prevSnip);
-      if (exact) return exact;
+      const exact = freshHits.filter((h) => sameRoleTool(h) && norm(h.snippet) === prevSnip);
+      if (exact.length > 0) return pickUnique(exact);
       const prefix = prevSnip.slice(0, 32);
       if (prefix.length >= 8) {
-        const partial = freshHits.find((h) => sameRoleTool(h) && norm(h.snippet).includes(prefix));
-        if (partial) return partial;
+        const partial = freshHits.filter((h) => sameRoleTool(h) && norm(h.snippet).includes(prefix));
+        if (partial.length > 0) return pickUnique(partial);
       }
       return null;
     }
-    const byRole = freshHits.find(sameRoleTool);
-    return byRole || null;
+    const byRole = freshHits.filter(sameRoleTool);
+    return pickUnique(byRole);
   }
 
   function formatCoverageSummary(coverage, totalHits, tx) {
@@ -102,6 +124,8 @@
     const matched = Number(coverage?.matched_sessions || 0);
     const indexed = Number(coverage?.indexed_sessions || 0);
     const offline = Number(coverage?.offline_machines || 0);
+    const offlineCached = Math.min(offline, Math.max(0, Number(coverage?.offline_cached_machines || 0)));
+    const offlineUncached = Math.max(0, offline - offlineCached);
     let head = t("tsearch.headAll", "找到 {total} 条命中 · {sessions} 个会话", {
       total: Number(totalHits || 0),
       sessions: matched,
@@ -110,8 +134,11 @@
     if (indexed > 0) {
       notes.push(t("tsearch.headCoverage", "已覆盖 {indexed} 个", { indexed }));
     }
-    if (offline > 0) {
-      notes.push(t("tsearch.headOffline", "{n} 台离线未纳入", { n: offline }));
+    if (offlineCached > 0) {
+      notes.push(t("tsearch.headOfflineCached", "{n} 台离线仅搜已缓存", { n: offlineCached }));
+    }
+    if (offlineUncached > 0) {
+      notes.push(t("tsearch.headOffline", "{n} 台离线未纳入", { n: offlineUncached }));
     }
     if (notes.length) head += `（${notes.join(" · ")}）`;
     return head;

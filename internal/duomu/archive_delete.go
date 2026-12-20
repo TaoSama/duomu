@@ -269,6 +269,8 @@ func (s *Server) finishArchiveDeletion(ctx context.Context, entry sessionLifecyc
 	defer cancel()
 	s.archiveEndingsMu.Lock()
 	defer s.archiveEndingsMu.Unlock()
+	delKey := sessionKey(entry.Machine, entry.Kind, entry.Session)
+	s.markSessionSearchDeleted(delKey)
 	if err := s.removeArchiveMetadata(save, entry); err != nil {
 		log.Printf("remove deleted archive metadata: %v", err)
 		return archiveDeleteFailure(entry.ID, errors.New("文件已删除，但列表更新失败，请重试"))

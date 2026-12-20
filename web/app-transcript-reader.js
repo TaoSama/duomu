@@ -121,13 +121,16 @@ duomuApp.register(function* (shared) {
     if (!readerEl || !readerState.open) return;
     const modal = shouldUseModalReader();
     const isModal = readerEl.open && readerEl.matches(":modal");
-    if (readerEl.open && isModal === modal) return;
+    if (readerEl.open && isModal === modal) {
+      if (!readerEl.contains(document.activeElement)) trTitle?.focus({ preventScroll: true });
+      return;
+    }
     const focused = readerEl.contains(document.activeElement) ? document.activeElement : null;
     if (readerEl.open) readerEl.close();
     if (modal) readerEl.showModal();
     else readerEl.show();
     if (focused) focused.focus({ preventScroll: true });
-    else if (modal) trTitle?.focus({ preventScroll: true });
+    else trTitle?.focus({ preventScroll: true });
   }
   readerModalMQ.addEventListener("change", placeTranscriptReader);
 
@@ -541,7 +544,7 @@ duomuApp.register(function* (shared) {
     if (e.target === readerEl && readerEl.matches(":modal")) closeTranscriptReader();
   });
   readerEl?.addEventListener("keydown", (e) => {
-    if (e.key !== "Tab" || !readerEl.matches(":modal")) return;
+    if (e.key !== "Tab" || !readerEl.open) return;
     const focusables = [...readerEl.querySelectorAll('button:not([disabled]):not([hidden]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
       .filter((el) => el.offsetParent !== null);
     if (!focusables.length) return;
@@ -550,7 +553,7 @@ duomuApp.register(function* (shared) {
     if (!e.shiftKey && document.activeElement === last) {
       e.preventDefault();
       first.focus({ preventScroll: true });
-    } else if (e.shiftKey && (document.activeElement === first || document.activeElement === readerEl)) {
+    } else if (e.shiftKey && (document.activeElement === first || document.activeElement === readerEl || document.activeElement === trTitle)) {
       e.preventDefault();
       last.focus({ preventScroll: true });
     }
