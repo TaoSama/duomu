@@ -349,3 +349,127 @@ test("suppressesPin still blocks reconcile while the linked composer is active",
   flushRAF();
   assert.equal(sc.scrollTop, 0, "suppress window blocks the anchor correction");
 });
+
+test("history window bottom is never captured as live atBottom and stays anchored after loadNewer appends", () => {
+  const { ctrl, sc, msgs, shared } = loadController();
+  shared.readingHistory = true;
+  sc.scrollHeight = 1020;
+  sc.clientHeight = 500;
+  sc.scrollTop = 500; // 20px from physical bottom (< AT_BOTTOM_PX 36)
+  msgs.set("e60", { dataset: { id: "e60" }, isConnected: true, getBoundingClientRect: () => ({ top: 120, bottom: 220 }) });
+
+  const snap = ctrl.captureSnapshot();
+  assert.equal(snap.atBottom, false, "detached history page bottom is not live following-bottom");
+  assert.equal(snap.anchorId, "e60");
+  assert.equal(snap.anchorOffset, 20);
+
+  // loadNewer appends 4000px of newer history below e60.
+  sc.scrollHeight = 5020;
+  ctrl.restoreSnapshot(snap);
+  assert.equal(sc.scrollTop, 500, "reading position stays on e60 instead of jumping to 4520");
+  assert.equal(ctrl.mode, "reading-anchored");
+});
+
+test("prepending older history during active user scroll compensates synchronously without losing the anchor", () => {
+  const sc = makeScroller();
+  const msgs = new Map();
+  const thread = {
+    parentElement: sc,
+    querySelector(sel) {
+      const m = /data-id="([^"]+)"/.exec(sel);
+      return m ? msgs.get(m[1]) || null : null;
+    },
+    querySelectorAll: () => [...msgs.values()],
+  };
+  let idleCb = null;
+  const shared = {
+    view: "collie",
+    AT_BOTTOM_PX: 36,
+    readingHistory: false,
+    superRead: { unread: 0 },
+    chatSelectionActive: () => false,
+    markProgrammaticScroll() {},
+    $: (sel) => (sel === "#super-thread" ? thread : null),
+    $$: () => [],
+  };
+  const ctx = vm.createContext({
+    shared,
+    document: { documentElement: {} },
+    window: { visualViewport: { addEventListener() {} } },
+    addEventListener() {},
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame() {},
+    setTimeout: (fn) => { idleCb = fn; return 1; },
+    clearTimeout() { idleCb = null; },
+    performance: { now: () => 0 },
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    CSS: { escape: (s) => String(s) },
+    matchMedia: () => ({ matches: false }),
+    console,
+  });
+  let exportsObj;
+  ctx.duomuApp = { register(fn) { const g = fn(shared); exportsObj = g.next().value; g.next(); } };
+  vm.runInContext(source, ctx);
+  const ctrl = exportsObj.mainChatScroll;
+
+  sc.scrollHeight = 2000;
+  sc.clientHeight = 500;
+  sc.scrollTop = 0;
+  let anchorTop = 120; // scroller top is 100 -> anchorOffset 20
+  msgs.set("e20", {
+    dataset: { id: "e20" },
+    isConnected: true,
+    getBoundingClientRect: () => ({ top: anchorTop - sc.scrollTop, bottom: anchorTop - sc.scrollTop + 80 }),
+  });
+  ctrl.start();
+
+  // User actively scrolls to top; idle timer has NOT fired yet (userActive === true).
+  sc.dispatch("wheel");
+  sc.dispatch("scroll");
+  assert.equal(ctrl.userInteracting, true);
+
+  // Fast prefetch hit captures snapshot and prepends 4800px above e20.
+  const snap = ctrl.captureSnapshot({ allowBottom: false });
+  assert.equal(snap.atBottom, false);
+  assert.equal(snap.anchorId, "e20");
+  assert.equal(snap.anchorOffset, 20);
+
+  sc.scrollHeight = 6800;
+  anchorTop += 4800; // DOM prepend pushes e20 down by 4800px
+  ctrl.restoreSnapshot(snap);
+  assert.equal(sc.scrollTop, 4800, "scrollTop shifts by +4800px synchronously despite userActive");
+  assert.equal(msgs.get("e20").getBoundingClientRect().top, 120, "e20 stays at exact viewport Y=120");
+
+  // Once the 200ms idle timer fires, settling keeps e20 at viewport Y=120.
+  idleCb?.();
+  assert.equal(ctrl.userInteracting, false);
+  assert.equal(msgs.get("e20").getBoundingClientRect().top, 120);
+});
+
+test("captureSnapshot ignores an off-screen stale anchor and non-programmatic scroll updates anchor", () => {
+  const { ctrl, sc, msgs } = loadController();
+  sc.scrollHeight = 5000;
+  sc.clientHeight = 500;
+  sc.scrollTop = 1000;
+  let e10Top = 150;
+  let e90Top = 4150;
+  msgs.set("e10", { dataset: { id: "e10" }, isConnected: true, getBoundingClientRect: () => ({ top: e10Top, bottom: e10Top + 80 }) });
+  msgs.set("e90", { dataset: { id: "e90" }, isConnected: true, getBoundingClientRect: () => ({ top: e90Top, bottom: e90Top + 80 }) });
+  ctrl.start();
+
+  // Land on e10 first.
+  const token = ctrl.beginNavigation("entry", "e10");
+  ctrl.land(token, { mode: "anchor", id: "e10", viewportY: 150 });
+  assert.equal(ctrl.captureSnapshot().anchorId, "e10");
+
+  // Even before scroll settles, if anchor e10 is off-screen, captureSnapshot picks the visible card e90.
+  sc.scrollTop = 4000;
+  e10Top = -2850;
+  e90Top = 150;
+  assert.equal(ctrl.captureSnapshot({ allowBottom: false }).anchorId, "e90", "off-screen anchor e10 is ignored in favor of visible card e90");
+
+  // Non-programmatic scroll (e.g. keyboard/scrollbar without wheel) schedules idle settle onto e90 instead of snapping back to e10.
+  sc.dispatch("scroll");
+  assert.equal(ctrl.captureSnapshot({ allowBottom: false }).anchorId, "e90");
+  assert.equal(sc.scrollTop, 4000, "reconcile does not snap back to stale e10");
+});

@@ -86,6 +86,15 @@
     "login.pairFailed": ["配对失败", "Pairing failed"],
     "login.langLabel": ["界面语言", "Language"],
 
+    // Cold-start boot screen
+    "boot.loading": ["正在连接 Duomu…", "Connecting to Duomu…"],
+    "boot.retryingTitle": ["暂时无法连接", "Unable to connect"],
+    "boot.retryingDetail": ["服务或网络暂时不可用，将自动重试。", "Service or network is temporarily unavailable. Retrying automatically."],
+    "boot.offlineTitle": ["当前已离线", "You're offline"],
+    "boot.offlineDetail": ["网络已断开，恢复联网后将自动重连。", "Connection lost. Will reconnect automatically when back online."],
+    "boot.failedTitle": ["暂时无法连接", "Unable to connect"],
+    "boot.failedDetail": ["请检查网络或服务状态后重试。", "Check your connection or service status, then retry."],
+
     // Sidebar & Navigation
     "side.newAgent": ["新建 Agent", "New Agent"],
     "side.chatDuomu": ["和 Duomu 对话", "Chat with Duomu"],

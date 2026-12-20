@@ -253,3 +253,32 @@ test("a short history window exposes both page controls and can retry a failed f
   assert.doesNotMatch(html(), /data-load-newer/);
   assert.equal(renders.at(-1).restore.anchorId, "e20");
 });
+
+test("loadOlder and loadNewer always request non-bottom anchor snapshots for pagination", async () => {
+  const captureOpts = [];
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: [{ id: "e100" }], earlier: true };
+    ({ loadAround, loadOlder, loadNewer });
+  `, {
+    pendingSays: [], duomuChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 520, clientHeight: 500, scrollTop: 500 } }),
+    renderSuper() {}, markProgrammaticScroll() {},
+    mainChatScroll: Object.assign(historyScrollStub(), {
+      captureSnapshot: (opts) => {
+        captureOpts.push(opts);
+        return { atBottom: false, anchorId: "e20", anchorOffset: 16 };
+      },
+    }),
+    api(path) {
+      if (path.includes("around=")) return { entries: [{ id: "e20" }], before: "e10", after: "e30", more: true, newer: true };
+      if (path.includes("before=")) return { entries: [{ id: "e9" }], before: "e9", more: false };
+      return { entries: [{ id: "e31" }], after: "e31", newer: true };
+    },
+  });
+  await run.loadAround("e20", () => true);
+  await run.loadOlder();
+  await run.loadNewer();
+  assert.ok(captureOpts.length >= 2);
+  assert.ok(captureOpts.every((opts) => opts && opts.allowBottom === false),
+    `pagination captureSnapshot must pass { allowBottom: false }, got ${JSON.stringify(captureOpts)}`);
+});

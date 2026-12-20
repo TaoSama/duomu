@@ -87,14 +87,16 @@ duomuApp.register(function* (shared) {
   function firstVisibleRow() {
     const b = thread(), el = sc();
     if (!b || !el || el.clientHeight <= 0) return null;
-    const msgs = b.querySelectorAll(".msg[data-id]");
+    let msgs = b.querySelectorAll(".msg[data-id]");
+    if (!msgs.length) msgs = b.querySelectorAll(":is(.msg, .event)[data-id]");
     if (!msgs.length) return null;
     const edge = el.getBoundingClientRect().top + ANCHOR_EDGE;
     let lo = 0, hi = msgs.length - 1, pick = msgs[msgs.length - 1];
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       const mr = msgs[mid].getBoundingClientRect();
-      if (mr.bottom > edge) { pick = msgs[mid]; hi = mid - 1; }
+      const bottom = typeof mr.bottom === "number" ? mr.bottom : mr.top + 1;
+      if (bottom > edge) { pick = msgs[mid]; hi = mid - 1; }
       else lo = mid + 1;
     }
     return pick.dataset.id ? { id: pick.dataset.id, viewportY: pick.getBoundingClientRect().top } : null;
@@ -413,19 +415,35 @@ duomuApp.register(function* (shared) {
     if (anchor && entryEl(anchor.id)) anchor.viewportY = entryEl(anchor.id).getBoundingClientRect().top;
   }
 
-  function captureSnapshot() {
+  function captureSnapshot({ allowBottom = true } = {}) {
     const el = sc();
     if (!el || el.clientHeight <= 0) return null;
-    if (mode === "following-bottom" || atBottom()) return { atBottom: true, anchorId: "", anchorOffset: 0 };
-    if (mode === "reading-anchored" && anchor) {
-      const top = entryEl(anchor.id)?.getBoundingClientRect().top;
-      if (typeof top === "number") {
-        return {
-          atBottom: false,
-          anchorId: anchor.id,
-          anchorOffset: top - el.getBoundingClientRect().top,
-        };
+    if (allowBottom && !shared.readingHistory && !userActive && (mode === "following-bottom" || atBottom())) {
+      return { atBottom: true, anchorId: "", anchorOffset: 0 };
+    }
+    if (!userActive && mode === "reading-anchored" && anchor) {
+      const target = entryEl(anchor.id);
+      if (target) {
+        const sr = el.getBoundingClientRect();
+        const srBottom = typeof sr.bottom === "number" ? sr.bottom : sr.top + el.clientHeight;
+        const mr = target.getBoundingClientRect();
+        const bottom = typeof mr.bottom === "number" ? mr.bottom : mr.top + 1;
+        if (typeof mr.top === "number" && bottom > sr.top && mr.top < srBottom) {
+          return {
+            atBottom: false,
+            anchorId: anchor.id,
+            anchorOffset: mr.top - sr.top,
+          };
+        }
       }
+    }
+    const row = firstVisibleRow();
+    if (row) {
+      return {
+        atBottom: false,
+        anchorId: row.id,
+        anchorOffset: row.viewportY - el.getBoundingClientRect().top,
+      };
     }
     return { atBottom: false, anchorId: "", anchorOffset: 0, scrollTop: el.scrollTop };
   }
@@ -433,19 +451,29 @@ duomuApp.register(function* (shared) {
   function restoreSnapshot(snap) {
     const el = sc();
     if (!el || !snap) return;
-    if (snap.atBottom) { followBottom(); return; }
-    if (snap.anchorId && entryEl(snap.anchorId)) {
-      mode = "reading-anchored";
-      anchor = {
-        id: snap.anchorId,
-        viewportY: el.getBoundingClientRect().top + snap.anchorOffset,
-        pinnedByJump: false,
-      };
-      reconcile();
-      return;
+    if (snap.atBottom && !shared.readingHistory) { followBottom(); return; }
+    if (snap.anchorId) {
+      const target = entryEl(snap.anchorId);
+      if (target) {
+        mode = "reading-anchored";
+        anchor = {
+          id: snap.anchorId,
+          viewportY: el.getBoundingClientRect().top + snap.anchorOffset,
+          pinnedByJump: false,
+        };
+        if (userActive && !shared.chatSelectionActive?.()) {
+          // Compensate a synchronous DOM mutation (such as history prepend) in
+          // one relative write while preserving the active gesture state.
+          const delta = target.getBoundingClientRect().top - anchor.viewportY;
+          if (Math.abs(delta) >= 0.5) writeTop(el.scrollTop + delta);
+        } else {
+          reconcile();
+        }
+        return;
+      }
     }
     writeTop(snap.scrollTop || 0);
-    settleFromCurrent();
+    if (!userActive) settleFromCurrent();
   }
 
   function addFrameListener(fn) { frameListeners.add(fn); return () => frameListeners.delete(fn); }
@@ -472,10 +500,13 @@ duomuApp.register(function* (shared) {
       }
     });
     el.addEventListener("scroll", () => {
-      if (userActive && !nav) scheduleIdle();
       // Smooth navigation scrolls are programmatic too; instant writes arm
       // the flag directly in writeTop.
       const programmatic = programmaticPending > 0 || !!nav;
+      if (!programmatic && !nav) {
+        userActive = true;
+        scheduleIdle();
+      }
       for (const fn of frameListeners) {
         try { fn(programmatic); } catch (err) { console.warn("main chat scroll listener:", err); }
       }

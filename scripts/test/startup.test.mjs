@@ -332,3 +332,379 @@ test("api rejects malformed JSON on 200 responses while preserving 204 and HTTP 
   };
   await assert.rejects(api("/api/state"), /Bad Gateway/);
 });
+
+function startupWithBootRuntime({
+  hash = "",
+  fromSnap = false,
+  online = true,
+  apiImpl,
+  loadHubsImpl = async () => {},
+} = {}) {
+  const requests = [], paints = [], bootScreens = [], timers = [];
+  let timerSeq = 0;
+  let nextOnline = online;
+  const appNode = { hidden: true };
+  const loginNode = { hidden: true };
+  const bootBegin = app.indexOf("  let bootSeq =");
+  assert.ok(bootBegin >= 0, "expected boot state machine before boot()");
+  const context = {
+    window: { duomuIcons: {} },
+    navigator: { get onLine() { return nextOnline; } },
+    AbortController, URLSearchParams, location: { search: "", hash }, signOutVersion: 0,
+    view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
+    draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
+    readOpenPending: false, supFreshness: 0,
+    promptHistory: { load() {}, clear() {} },
+    loadSnap() {
+      if (fromSnap) context.sup = { entries: ["cached"] };
+      return fromSnap;
+    },
+    registerSW() {}, stripLarkJumpParams() {},
+    draftStorage: { prune: async () => {} }, legacyDrafts: Promise.resolve(), syncDraftIndex() {},
+    sharePicker: { refresh() {}, auth() {} },
+    loadHubs: loadHubsImpl,
+    $: (sel) => sel === "#login" ? loginNode : appNode,
+    setBootScreen(state, detail) { bootScreens.push({ state, detail }); },
+    showApp() {
+      paints.push([context.location.hash, context.sup?.entries]);
+      appNode.hidden = false;
+      context.setBootScreen("hidden");
+      context.view = hash === "#/collie" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane";
+    },
+    api: async (path, opts) => {
+      requests.push(path);
+      return apiImpl(path, opts);
+    },
+    sup: null,
+    normSup: (data) => data,
+    markSupFresh() { context.supFreshness++; return context.supFreshness; },
+    syncLeaderPins() {}, resetLeaderPins() {},
+    applyWorkbench() {},
+    setLocalState(data) { context.localState = data; },
+    renderSide() {}, renderHead() {}, renderSuper() {}, taskAuthenticated: false, prefetchTasks() {},
+    taskDock: { restoreSavedPin() {} },
+    hubOf: () => false, current: null,
+    scheduleDraftPrune() {}, connect() { context.connected = (context.connected || 0) + 1; },
+    loadExternal() {}, fetchHeaderStatus() {},
+    clearInterval() {}, setInterval() {}, loadHistory() {}, offerLocalApp() {}, syncPush() {},
+    setTimeout(fn, ms) {
+      const id = ++timerSeq;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    saveSnap() {},
+    console: { warn() {} },
+  };
+  vm.createContext(context);
+  vm.runInContext(readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8"), context);
+  context.duomuTaskDelivery = context.window.duomuTaskDelivery;
+  vm.runInContext(link + "\n" + app.slice(bootBegin, end), context);
+  const run = context.boot();
+  return {
+    appNode, loginNode, requests, paints, bootScreens, timers, run, context,
+    setOnline(v) { nextOnline = v; },
+    fireNextTimer() {
+      const next = timers.find((t) => !t.cleared);
+      if (!next) return null;
+      next.cleared = true;
+      next.fn();
+      return next;
+    },
+  };
+}
+
+test("cold start with no snapshot recovers from transient 503 with bounded retry and never stays blank", async () => {
+  let sessionCalls = 0;
+  const run = startupWithBootRuntime({
+    hash: "",
+    apiImpl: async (path) => {
+      if (path === "/api/session") {
+        sessionCalls++;
+        if (sessionCalls === 1) throw Object.assign(new Error("Service Unavailable"), { status: 503 });
+        return { ok: true };
+      }
+      if (path.startsWith("/api/super") && sessionCalls === 1) {
+        return new Promise(() => {}); // hung /api/super must not block 503 retry UI
+      }
+      if (path === "/api/state") return { ok: true, agents: [], shells: [] };
+      return { entries: [] };
+    },
+  });
+  await run.run;
+  assert.equal(run.appNode.hidden, true);
+  assert.equal(run.bootScreens[0].state, "loading", "cold start immediately shows loading state");
+  assert.equal(run.bootScreens.at(-1).state, "retrying", "transient 503 enters retry state without waiting on hung /api/super");
+  assert.equal(run.context.connected, undefined, "no SSE stream before app mounts");
+
+  const retryTimer = run.fireNextTimer();
+  assert.ok(retryTimer && retryTimer.ms > 0, "bounded backoff retry is scheduled");
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.appNode.hidden, false, "app mounts automatically once session recovers");
+  assert.equal(run.bootScreens.at(-1).state, "hidden");
+  assert.equal(run.context.connected, 1);
+});
+
+test("cold start offline waits for online resumeBoot without spinning timers and recovers when online", async () => {
+  let onlineNow = false;
+  const run = startupWithBootRuntime({
+    hash: "",
+    online: false,
+    apiImpl: async (path) => {
+      if (!onlineNow) throw new TypeError("Failed to fetch");
+      if (path === "/api/state") return { ok: true, agents: [], shells: [] };
+      return { entries: [] };
+    },
+  });
+  await run.run;
+  assert.equal(run.bootScreens.at(-1).state, "offline");
+  assert.equal(run.timers.filter((t) => !t.cleared).length, 0, "offline cold start waits for online event instead of busy-retrying");
+
+  onlineNow = true;
+  run.setOnline(true);
+  assert.equal(run.context.resumeBoot(), true, "resumeBoot handles incomplete cold start");
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.appNode.hidden, false);
+  assert.equal(run.context.connected, 1);
+  assert.equal(run.context.resumeBoot(), false, "resumeBoot becomes a no-op once booted");
+});
+
+test("cold start default route does not hang behind a stalled /api/hubs request", async () => {
+  const run = startupWithBootRuntime({
+    hash: "",
+    loadHubsImpl: () => new Promise(() => {}),
+    apiImpl: async (path) => {
+      if (path === "/api/state") return { ok: true, agents: [], shells: [] };
+      return { entries: [] };
+    },
+  });
+  await run.run;
+  assert.equal(run.appNode.hidden, false, "default route mounts without waiting for /api/hubs");
+  assert.equal(run.context.connected, 1);
+});
+
+test("cold start stops automatic retries after bounded attempts and keeps manual retry available", async () => {
+  const run = startupWithBootRuntime({
+    hash: "",
+    apiImpl: async () => { throw Object.assign(new Error("Bad Gateway"), { status: 502 }); },
+  });
+  await run.run;
+  let fired = 0;
+  while (fired < 12) {
+    const t = run.fireNextTimer();
+    if (!t) break;
+    fired++;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.ok(fired >= 3 && fired <= 8, `expected bounded automatic retries, got ${fired}`);
+  assert.equal(run.bootScreens.at(-1).state, "failed", "after bounded retries, stay in explicit failed/retryable state");
+});
+
+test("cold start aborts a hung /api/session request after timeout and enters retryable state", async () => {
+  let aborted = false;
+  let calls = 0;
+  const run = startupWithBootRuntime({
+    hash: "",
+    apiImpl: (path, opts) => {
+      if (path === "/api/session") {
+        calls++;
+        if (calls === 1) {
+          return new Promise((_, reject) => {
+            opts?.signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+            });
+          });
+        }
+        return Promise.resolve({ ok: true });
+      }
+      if (path === "/api/state") return Promise.resolve({ ok: true, agents: [], shells: [] });
+      return Promise.resolve({ entries: [] });
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const timeoutTimer = run.fireNextTimer();
+  assert.ok(timeoutTimer && timeoutTimer.ms > 0, "session request schedules an abort timeout");
+  await run.run;
+  assert.equal(aborted, true, "hung /api/session is aborted on timeout");
+  assert.equal(run.bootScreens.at(-1).state, "retrying", "aborted /api/session transitions to retrying UI");
+  run.fireNextTimer();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.appNode.hidden, false, "recovers cleanly on retry");
+});
+
+test("cold start caps stalled /api/super and ignores late response once SSE updates freshness", async () => {
+  let resolveSuper;
+  const run = startupWithBootRuntime({
+    hash: "#/collie",
+    apiImpl: async (path) => {
+      if (path.startsWith("/api/super")) {
+        return new Promise((resolve) => { resolveSuper = resolve; });
+      }
+      if (path === "/api/state") return { ok: true, agents: [], shells: [] };
+      return { ok: true };
+    },
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  const stepTimeout = run.fireNextTimer();
+  assert.ok(stepTimeout && stepTimeout.ms > 0, "stalled /api/super hits bounded wait cap");
+  await run.run;
+  assert.equal(run.appNode.hidden, false, "app mounts even when /api/super stalls past cap");
+  // Simulate SSE delivering fresher state before the stalled /api/super finally resolves.
+  run.context.sup = { entries: ["from-sse"] };
+  run.context.markSupFresh();
+  resolveSuper({ entries: ["stale-http"] });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(run.context.sup.entries, ["from-sse"], "late /api/super must not overwrite fresher SSE data");
+});
+
+test("warm start from snapshot never shows #boot-screen and 401 unauthorized hides it immediately", async () => {
+  const warm = startupWithBootRuntime({
+    hash: "#/collie",
+    fromSnap: true,
+    apiImpl: async (path) => {
+      if (path === "/api/state") return { ok: true, agents: [], shells: [] };
+      return { entries: ["live"] };
+    },
+  });
+  await warm.run;
+  assert.ok(!warm.bootScreens.some((x) => x.state !== "hidden"), "warm start never flashes #boot-screen");
+
+  const unauth = startupWithBootRuntime({
+    hash: "",
+    apiImpl: async (path) => {
+      if (path === "/api/session") throw new Error("unauthorized");
+      return { entries: [] };
+    },
+  });
+  await unauth.run;
+  assert.equal(unauth.bootScreens.at(-1).state, "hidden", "401 hides #boot-screen for login");
+  assert.equal(unauth.timers.filter((t) => !t.cleared).length, 0, "401 schedules no retry timers");
+});
+
+test("failed cold start aborts hung /api/super and /api/state so retries are not cache-locked", async () => {
+  let superAborted = false, stateAborted = false, sessionCalls = 0, stateCalls = 0, superCalls = 0;
+  const run = startupWithBootRuntime({
+    hash: "",
+    apiImpl: (path, opts) => {
+      if (path === "/api/session") {
+        sessionCalls++;
+        if (sessionCalls === 1) return Promise.reject(Object.assign(new Error("503"), { status: 503 }));
+        return Promise.resolve({ ok: true });
+      }
+      if (path.startsWith("/api/super") && ++superCalls === 1) {
+        return new Promise((_, reject) => {
+          opts?.signal?.addEventListener("abort", () => {
+            superAborted = true;
+            reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+          });
+        });
+      }
+      if (path === "/api/state" && ++stateCalls === 1) {
+        return new Promise((_, reject) => {
+          opts?.signal?.addEventListener("abort", () => {
+            stateAborted = true;
+            reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+          });
+        });
+      }
+      if (path === "/api/state") return Promise.resolve({ ok: true, agents: [], shells: [] });
+      return Promise.resolve({ entries: [] });
+    },
+  });
+  await run.run;
+  assert.equal(superAborted, true, "hung /api/super from failed attempt is aborted immediately");
+  assert.equal(stateAborted, true, "hung /api/state from failed attempt is aborted immediately");
+  run.context.retryBoot();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.appNode.hidden, false, "manual retry boots cleanly after aborting stale fetches");
+});
+
+test("stale boot-attempt /api/hubs is aborted on failure and late 401 from an older boot generation never forces login", async () => {
+  const hubsCalls = [];
+  let sessionCalls = 0;
+  const run = startupWithBootRuntime({
+    hash: "",
+    loadHubsImpl: (opts) => {
+      hubsCalls.push(opts);
+      return new Promise(() => {});
+    },
+    apiImpl: (path) => {
+      if (path === "/api/session") {
+        sessionCalls++;
+        if (sessionCalls === 1) return Promise.reject(Object.assign(new Error("503"), { status: 503 }));
+        return Promise.resolve({ ok: true });
+      }
+      if (path === "/api/state") return Promise.resolve({ ok: true, agents: [], shells: [] });
+      return Promise.resolve({ entries: [] });
+    },
+  });
+  await run.run;
+  assert.equal(hubsCalls.length, 1);
+  assert.equal(hubsCalls[0]?.bootGen, 1, "first boot passes bootGen 1 to loadHubs");
+  assert.equal(hubsCalls[0]?.signal?.aborted, true, "failed first boot aborts its /api/hubs signal immediately");
+
+  run.context.retryBoot();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(hubsCalls.length, 2);
+  assert.equal(hubsCalls[1]?.bootGen, 2, "retry advances bootGen to 2");
+  assert.equal(run.appNode.hidden, false);
+
+  // Verify web/app-hubs.js api() ignores a late 401 from bootGen 1 or an aborted signal while bootGeneration is 2.
+  let loginCalls = 0;
+  let apiExports;
+  const shared = {
+    signOutVersion: 0,
+    bootGeneration: 2,
+    noteBuild() {},
+    showLogin() { loginCalls++; },
+  };
+  const hubsCtx = vm.createContext({
+    shared,
+    fetch: async () => ({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      headers: { get: () => "application/json" },
+      json: async () => ({ error: "unauthorized" }),
+    }),
+    duomuApp: {
+      register(fn) {
+        const g = fn(shared);
+        apiExports = g.next().value;
+        g.next();
+      },
+    },
+    globalThis: {},
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-hubs.js", import.meta.url), "utf8"), hubsCtx);
+
+  // Stale bootGen 1 returning 401 must NOT trigger showLogin().
+  await assert.rejects(() => apiExports.api("/api/hubs", { bootGen: 1 }), /unauthorized/);
+  assert.equal(loginCalls, 0, "stale bootGen 401 must not kick recovered app to login");
+
+  // Aborted signal returning 401 must NOT trigger showLogin().
+  const abortedCtrl = new AbortController();
+  abortedCtrl.abort();
+  await assert.rejects(() => apiExports.api("/api/hubs", { signal: abortedCtrl.signal, bootGen: 2 }), /unauthorized/);
+  assert.equal(loginCalls, 0, "aborted request 401 must not trigger login");
+
+  // Current bootGen 2 returning genuine 401 MUST trigger showLogin().
+  await assert.rejects(() => apiExports.api("/api/hubs", { bootGen: 2 }), /unauthorized/);
+  assert.equal(loginCalls, 1, "genuine current-generation 401 still transitions to login");
+});
+
+test("boot retry button enforces desktop 32-34px floor across all skins and 44px on mobile", () => {
+  const css = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
+  assert.match(css, /\.boot-actions\s+\.btn\s*\{\s*height:\s*clamp\(32px,\s*var\(--btn-h\),\s*34px\);/, "desktop boot retry height clamps --btn-h to 32-34px (Linear included)");
+  assert.match(css, /@media\s*\(max-width:\s*760px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)\s*\{[^}]*\.boot-actions\s+\.btn\s*\{[^}]*min-height:\s*44px;/, "mobile boot retry keeps 44px touch target");
+});

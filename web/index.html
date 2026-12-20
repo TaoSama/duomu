@@ -153,6 +153,20 @@
   </form>
 </section>
 
+<!-- ───────────── cold-start recovery ───────────── -->
+<section id="boot-screen" class="boot-screen" role="status" aria-live="polite" hidden>
+  <div class="boot-panel">
+    <div class="boot-head">
+      <span class="spinner" id="boot-spinner" aria-hidden="true"></span>
+      <h1 class="boot-title" id="boot-title" data-i18n="boot.loading">正在连接 Duomu…</h1>
+    </div>
+    <p class="boot-detail" id="boot-detail" hidden></p>
+    <div class="boot-actions" id="boot-actions" hidden>
+      <button type="button" class="btn primary" id="boot-retry" data-i18n="common.retry">重试</button>
+    </div>
+  </div>
+</section>
+
 <!-- ───────────── app ───────────── -->
 <div id="app" class="app" hidden>
 

@@ -344,7 +344,7 @@ duomuApp.register(function* (shared) {
       const row = item.closest("li");
       if (row && !row.classList.contains("leader-parent")) previous.set(item.dataset.row, row);
     }
-    const restore = globalThis.duomuViewState?.captureViewState(box, { focusAttrs: [["data-row-act", "data-row"], "data-row", "data-rowmenu"] });
+    const restore = globalThis.duomuViewState?.captureViewState(box, { focusAttrs: [["data-row-act", "data-row"], "data-row", "data-rowmenu", "data-lifecycle-more"] });
     for (const item of template.content.querySelectorAll(".item[data-row]")) {
       const next = item.closest("li"), current = previous.get(item.dataset.row);
       if (next && current?.isEqualNode(next)) {
