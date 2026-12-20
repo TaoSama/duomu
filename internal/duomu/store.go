@@ -194,6 +194,8 @@ type Timer struct {
 	NextRun       time.Time    `json:"next_run"`
 	LastRun       *time.Time   `json:"last_run,omitempty"`
 	Enabled       bool         `json:"enabled"`
+	Paused        bool         `json:"paused,omitempty"`
+	PausedAt      *time.Time   `json:"paused_at,omitempty"`
 	Owner         string       `json:"owner,omitempty"`
 	Timezone      string       `json:"timezone,omitempty"`
 	CreatedAt     time.Time    `json:"created_at,omitzero"`
@@ -203,6 +205,11 @@ type Timer struct {
 	WakeGen       int          `json:"wake_gen,omitempty"`
 
 	wakeOnRe *regexp.Regexp
+}
+
+// isActive reports whether t is enabled and not paused (eligible to fire or wake).
+func (t *Timer) isActive() bool {
+	return t != nil && t.Enabled && !t.Paused
 }
 
 // Policy is the deterministic fast-path filter for one trigger source.

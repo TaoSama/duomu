@@ -1284,12 +1284,12 @@ func (sp *Super) timerByIDLocked(id string) (int, *Timer) {
 
 func (sp *Super) hasActiveWatchOrWakeTimerLocked(now time.Time) bool {
 	for _, r := range sp.watches {
-		if r.Enabled && (r.ExpiresAt.IsZero() || now.Before(r.ExpiresAt)) {
+		if deadline, ok := sp.watchRuleDeadlineLocked(r); ok && (deadline.IsZero() || now.Before(deadline)) {
 			return true
 		}
 	}
 	for _, t := range sp.st.Timers {
-		if t.Enabled && t.WakeOn != nil {
+		if t.isActive() && t.WakeOn != nil {
 			return true
 		}
 	}
@@ -1298,7 +1298,10 @@ func (sp *Super) hasActiveWatchOrWakeTimerLocked(now time.Time) bool {
 
 func (sp *Super) hasIncludeSelfWatchLocked(now time.Time) bool {
 	for _, r := range sp.watches {
-		if r.Enabled && r.IncludeSelf && (r.ExpiresAt.IsZero() || now.Before(r.ExpiresAt)) {
+		if !r.IncludeSelf {
+			continue
+		}
+		if deadline, ok := sp.watchRuleDeadlineLocked(r); ok && (deadline.IsZero() || now.Before(deadline)) {
 			return true
 		}
 	}
@@ -1623,7 +1626,7 @@ func (sp *Super) watchRuleDeadlineLocked(r *ExtWatchRule) (time.Time, bool) {
 	deadline := r.ExpiresAt
 	if r.LinkedTimerID != "" {
 		_, tm := sp.timerByIDLocked(r.LinkedTimerID)
-		if tm == nil || !tm.Enabled {
+		if !tm.isActive() {
 			return time.Time{}, false
 		}
 		if !tm.NextRun.IsZero() && (deadline.IsZero() || tm.NextRun.Before(deadline)) {
@@ -1631,6 +1634,24 @@ func (sp *Super) watchRuleDeadlineLocked(r *ExtWatchRule) (time.Time, bool) {
 		}
 	}
 	return deadline, true
+}
+
+// wakeTimerEligibleLocked reports whether a one-shot --wake-on timer is active
+// (enabled and not paused) and matches ev before its deadline. Requires sp.mu held.
+func wakeTimerEligibleLocked(tm *Timer, ev IngressEvent, now time.Time) bool {
+	if !tm.isActive() || tm.WakeOn == nil {
+		return false
+	}
+	if !tm.NextRun.IsZero() && (!ev.At.Before(tm.NextRun) || !now.Before(tm.NextRun)) {
+		return false
+	}
+	if !tm.CreatedAt.IsZero() && ev.At.Before(tm.CreatedAt.Add(-watchCreatedSkew)) {
+		return false
+	}
+	if !watchWakeTargetAllowed(ev, tm.Target) {
+		return false
+	}
+	return tm.WakeOn.matches(ev, tm.wakeOnRe)
 }
 
 // watchRuleEligibleLocked reports whether r passes enabled, linked-timer,
@@ -1690,19 +1711,7 @@ func (sp *Super) mayMatchIngressWatchLocked(ev IngressEvent, now time.Time) bool
 	}
 	if !ev.FromYou && !ev.Ours {
 		for _, tm := range sp.st.Timers {
-			if !tm.Enabled || tm.WakeOn == nil {
-				continue
-			}
-			if !tm.NextRun.IsZero() && (!ev.At.Before(tm.NextRun) || !now.Before(tm.NextRun)) {
-				continue
-			}
-			if !tm.CreatedAt.IsZero() && ev.At.Before(tm.CreatedAt.Add(-watchCreatedSkew)) {
-				continue
-			}
-			if !watchWakeTargetAllowed(ev, tm.Target) {
-				continue
-			}
-			if tm.WakeOn.matches(ev, tm.wakeOnRe) {
+			if wakeTimerEligibleLocked(tm, ev, now) {
 				return true
 			}
 		}
@@ -1904,19 +1913,7 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 		// several hits never re-introduce each other's manual-close marker.
 		var wakeReopenTopics map[string]bool
 		for _, tm := range sp.st.Timers {
-			if !tm.Enabled || tm.WakeOn == nil {
-				continue
-			}
-			if !tm.NextRun.IsZero() && (!ev.At.Before(tm.NextRun) || !now.Before(tm.NextRun)) {
-				continue
-			}
-			if !tm.CreatedAt.IsZero() && ev.At.Before(tm.CreatedAt.Add(-watchCreatedSkew)) {
-				continue
-			}
-			if !watchWakeTargetAllowed(ev, tm.Target) {
-				continue
-			}
-			if !tm.WakeOn.matches(ev, tm.wakeOnRe) {
+			if !wakeTimerEligibleLocked(tm, ev, now) {
 				continue
 			}
 			consumedKey := timerConsumedKey(tm.ID, tm.WakeGen)

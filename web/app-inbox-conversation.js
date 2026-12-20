@@ -12,6 +12,7 @@ duomuApp.register(function* (shared) {
     get autoErr() { return autoErr; },
     get autoInflight() { return autoInflight; },
     get autoSources() { return autoSources; },
+    get invalidateAuto() { return invalidateAuto; },
     get fetchAuto() { return fetchAuto; },
     get activeInboxLink() { return activeInboxLink; }, set activeInboxLink(value) { activeInboxLink = value; },
     get endInboxLink() { return endInboxLink; },
@@ -252,6 +253,12 @@ duomuApp.register(function* (shared) {
   let autoData = {}, autoErr = {};
   const autoInflight = {};
   let inboxDocAccount;
+  function invalidateAuto(src) {
+    const autoVersion = autoInflight._ver || (autoInflight._ver = {});
+    autoVersion[src] = (autoVersion[src] || 0) + 1;
+    delete autoData[src];
+    delete autoInflight[src];
+  }
   function autoSources(tab, sub) {
     if (tab === "events") return ["triggers", "inbox"];
     if (tab === "kb") return [];
@@ -262,15 +269,27 @@ duomuApp.register(function* (shared) {
     if (sub === "webhooks") return ["settings"];
     return ["settings", "ext", "inbox"];
   }
-  function fetchAuto(src) {
+  function fetchAuto(src, opts = {}) {
+    const autoVersion = autoInflight._ver || (autoInflight._ver = {});
+    const autoStartedVersion = autoInflight._started || (autoInflight._started = {});
     const authVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
-    if (autoInflight[src]?.authVersion === authVersion) return autoInflight[src];
+    if (opts.force) autoVersion[src] = (autoVersion[src] || 0) + 1;
+    const reqVersion = autoVersion[src] || 0;
+    if (!opts.force && autoInflight[src]?.authVersion === authVersion && autoInflight[src]?.reqVersion === reqVersion) {
+      return autoInflight[src];
+    }
     if (autoInflight[src]) delete autoInflight[src];
+    autoStartedVersion[src] = Math.max(autoStartedVersion[src] || 0, reqVersion);
     const request = src === "settings" ? (0, shared.readSuperSettings)() : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
     const authChanged = () => authVersion !== (typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0);
+    const superseded = () => (autoVersion[src] || 0) !== reqVersion || autoInflight[src] !== p;
     const p = request.then((r) => {
       if (authChanged() && autoInflight[src] === p) return autoData[src];
-      if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
+      if (superseded()) {
+        if (autoInflight[src] && autoInflight[src] !== p) return autoInflight[src];
+        if ((autoStartedVersion[src] || 0) < (autoVersion[src] || 0) && !authChanged()) return fetchAuto(src);
+        return autoData[src];
+      }
       if (src === "inbox") {
         const status = r.channel_sync?.larkx;
         const account = status?.state === "login" ? "" : status?.account_key;
@@ -292,7 +311,11 @@ duomuApp.register(function* (shared) {
       return r;
     }, (err) => {
       if (authChanged() && autoInflight[src] === p) return autoData[src];
-      if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
+      if (superseded()) {
+        if (autoInflight[src] && autoInflight[src] !== p) return autoInflight[src];
+        if ((autoStartedVersion[src] || 0) < (autoVersion[src] || 0) && !authChanged()) return fetchAuto(src);
+        return autoData[src];
+      }
       autoErr[src] = err?.message || (globalThis.DuomuI18n?.t("inbox.loadFailed") ?? "加载失败");
       if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
       throw err;
@@ -301,6 +324,7 @@ duomuApp.register(function* (shared) {
     });
     // The generation is checked when the response arrives, even without a replacement request.
     p.authVersion = authVersion;
+    p.reqVersion = reqVersion;
     autoInflight[src] = p;
     return p;
   }

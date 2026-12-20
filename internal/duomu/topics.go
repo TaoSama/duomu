@@ -162,7 +162,7 @@ func topicStateRank(state string) int {
 }
 
 func isWaitingTopicTimer(t *Timer) bool {
-	return t != nil && t.Enabled && !t.NextRun.IsZero() && isMainThread(t.Thread) && isOneShotTimerSpec(t.Spec)
+	return t != nil && t.Enabled && !t.Paused && !t.NextRun.IsZero() && isMainThread(t.Thread) && isOneShotTimerSpec(t.Spec)
 }
 
 // topicViewsLocked summarises the topics of the main chat entries in memory.

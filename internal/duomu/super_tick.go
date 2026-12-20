@@ -200,14 +200,14 @@ func (sp *Super) tick(parent context.Context) {
 	// 1. Timers → triggers.
 	for _, t := range sp.st.Timers {
 		if t.DecisionID != "" {
-			if t.Enabled && !t.NextRun.After(now) {
+			if t.isActive() && !t.NextRun.After(now) {
 				if err := sp.fireAutoPickTimerLocked(t, now); err != nil {
 					log.Printf("auto-pick timer %s: %v", t.ID, err)
 				}
 			}
 			continue
 		}
-		if t.Enabled && !t.NextRun.After(now) {
+		if t.isActive() && !t.NextRun.After(now) {
 			if t.WakeOn != nil || t.LinkedWatchID != "" {
 				sp.fireWatchTimerTimeoutLocked(t, now)
 				continue

@@ -68,7 +68,7 @@ func timerLastActivity(t *Timer) time.Time {
 // when cancelled before firing. Enabled timers, user-paused recurring timers,
 // unfired user one-shots and timers without timestamp evidence are preserved.
 func isStaleDisabledTimer(t *Timer, cutoff time.Time) bool {
-	if t == nil || t.Enabled {
+	if t == nil || t.Enabled || t.Paused {
 		return false
 	}
 	if t.DecisionID != "" {

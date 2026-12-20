@@ -261,7 +261,7 @@ duomuApp.register(function* (shared) {
     const iconSrc = typeof document !== "undefined" && document.documentElement?.dataset?.theme === "dark" ? "icon-dark.svg" : "icon.svg";
     return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="${iconSrc}" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, shareBlocks: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
-  async function copyText(t) {
+  async function copyText(t, container = document.body) {
     if (navigator.clipboard && window.isSecureContext) {
       try { await navigator.clipboard.writeText(t); return true; } catch {}
     }
@@ -269,7 +269,7 @@ duomuApp.register(function* (shared) {
     const ta = Object.assign(document.createElement("textarea"), { value: t });
     ta.setAttribute("readonly", "");
     ta.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
-    document.body.append(ta);
+    container.append(ta);
     ta.select();
     try { return document.execCommand("copy"); } catch { return false; } finally { ta.remove(); }
   }

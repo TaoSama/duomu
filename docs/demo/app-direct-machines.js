@@ -138,8 +138,8 @@ duomuApp.register(function* (shared) {
       (0, shared.drawThread)(withSending(key, msgs, th._workerLive?.queued), th, empty());
       startup.render();
     };
-    const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat?patch=append")) }), ({ listen, ready, retrying }) => {
-      let received = false, unstructured = false;
+    const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat?patch=append" + (worker() ? "" : "&delegated=1"))) }), ({ listen, ready, retrying }) => {
+      let received = false, unstructured = false, target;
       const drawn = () => { received = true; ready(); };
       // The server starts each connection with a reset before the snapshot.
       // Keep the previous frame until the snapshot can replace or extend it.
@@ -147,6 +147,7 @@ duomuApp.register(function* (shared) {
       listen("meta", (e) => {
         const meta = JSON.parse(e.data);
         unstructured = meta.structured === false;
+        target = meta.target;
         if (meta.target) (0, shared.notePaneTarget)(id, "chat", meta.target, shared.stream);
         if (meta.status) th._workerStatus = meta.status;
       });
@@ -176,6 +177,7 @@ duomuApp.register(function* (shared) {
       listen("log", (e) => fallback(JSON.parse(e.data).text));
       listen("live", (e) => {
         const l = JSON.parse(e.data);
+        typeof shared.delegated !== "undefined" && shared.delegated.signal(id, l.delegated_sig, target);
         th._workerStatus = l.status;
         if (!received && unstructured) fallback("");
         if (th._drawnWorkerStatus !== th._workerStatus) {
@@ -187,7 +189,8 @@ duomuApp.register(function* (shared) {
         if (received && changedQueue) th._redraw?.();
         if (l.approval && l.approval_sig === undefined) (0, shared.refreshChatAsk)(id); // an older computer
       });
-      listen("gone", () => { (0, shared.$)("#gone").hidden = false; (0, shared.closeStream)(); });
+      listen("error", () => typeof shared.delegated !== "undefined" && shared.delegated.disconnected(id));
+      listen("gone", () => { typeof shared.delegated !== "undefined" && shared.delegated.leave(); (0, shared.$)("#gone").hidden = false; (0, shared.closeStream)(); });
     });
     th._redraw = () => {
       if (shared.stream === pane) {

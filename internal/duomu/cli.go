@@ -549,7 +549,7 @@ func cliList(args []string) error {
 
 func cliTimer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: duomu timer add|ls|rm|title …")
+		return fmt.Errorf("usage: duomu timer add|ls|pause|resume|rm|title …")
 	}
 	switch args[0] {
 	case "ls", "list":
@@ -561,7 +561,9 @@ func cliTimer(args []string) error {
 		json.Unmarshal(b, &r)
 		for _, t := range r.Timers {
 			state := "off"
-			if t.Enabled {
+			if t.Enabled && t.Paused {
+				state = "paused"
+			} else if t.Enabled {
 				state = "next " + t.NextRun.Format("01-02 15:04")
 			}
 			extra := ""
@@ -573,6 +575,16 @@ func cliTimer(args []string) error {
 			fmt.Printf("%-5s %-18s %-18s → %s%s  「%s」 %s\n", t.ID, t.Spec, state, orStr(t.Target, "router"), extra, t.displayTitle(), clip(t.Text, 70))
 		}
 		return nil
+	case "pause":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: duomu timer pause <id>")
+		}
+		return cliPostResult("/api/super/timers/"+url.PathEscape(args[1])+"/pause", nil)
+	case "resume":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: duomu timer resume <id>")
+		}
+		return cliPostResult("/api/super/timers/"+url.PathEscape(args[1])+"/resume", nil)
 	case "rm", "delete":
 		if len(args) != 2 {
 			return fmt.Errorf("usage: duomu timer rm <id>")

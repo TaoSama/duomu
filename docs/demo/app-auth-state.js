@@ -45,6 +45,7 @@ duomuApp.register(function* (shared) {
     globalThis.duomuLarkReader?.close();
     lastTasksVersion = undefined;
     lastBookmarksVersion = undefined;
+    lastTimersVersion = undefined;
     supFreshness = 0;
     const appEl = (0, shared.$)("#app");
     if (appEl && !appEl.hidden) loginError = null;
@@ -240,6 +241,7 @@ duomuApp.register(function* (shared) {
 
   let lastTasksVersion;
   let lastBookmarksVersion;
+  let lastTimersVersion;
   // SSE liveness: an OPEN EventSource that has not delivered anything for a
   // while is a zombie socket. Page resumes reuse a healthy stream instead of
   // tearing it down, and only reconnect when the socket is actually stale.
@@ -289,6 +291,12 @@ duomuApp.register(function* (shared) {
       ev._activityAt = Date.now();
       if (lastBookmarksVersion !== undefined && e.data !== lastBookmarksVersion && typeof shared.bookmarksVersionChanged === "function") shared.bookmarksVersionChanged();
       lastBookmarksVersion = e.data;
+    });
+    ev.addEventListener("timers-version", (e) => {
+      if (!current()) return;
+      ev._activityAt = Date.now();
+      if (lastTimersVersion !== undefined && e.data !== lastTimersVersion) shared.timersVersionChanged?.();
+      lastTimersVersion = e.data;
     });
     ev.addEventListener("super", (e) => {
       if (!current()) return;

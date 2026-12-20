@@ -24,7 +24,7 @@ duomuApp.register(function* (shared) {
     if (on) b.setAttribute("aria-busy", "true"); else b.removeAttribute("aria-busy");
     if (label) b.textContent = label;
   }
-  function ask({ title, text = "", value, ok = globalThis.DuomuI18n?.t("common.ok") ?? "确定", warn = false }) {
+  function ask({ title, text = "", value, ok = globalThis.DuomuI18n?.t("common.ok") ?? "确定", warn = false, compact = false }) {
     askEnd?.("");
     if (askDlg.open) askDlg.close("");
     (0, shared.$)("#ask-title").textContent = title;
@@ -35,13 +35,14 @@ duomuApp.register(function* (shared) {
     input.value = value ?? "";
     okBtn.textContent = ok;
     okBtn.classList.toggle("warn", warn);
+    askDlg.classList.toggle("ask-compact", compact);
     askDlg.returnValue = "";
     askDlg.showModal();
     if (value === undefined) okBtn.focus(); else { input.focus(); input.select(); }
     return new Promise((resolve) => askEnd = (rv) => { askEnd = null; resolve(rv !== "ok" ? null : value === undefined ? true : input.value); });
   }
   // A close queued by replacing an ask arrives once the new one is open: not its answer.
-  askDlg.addEventListener("close", () => { if (!askDlg.open) askEnd?.(askDlg.returnValue); });
+  askDlg.addEventListener("close", () => { if (!askDlg.open) { askDlg.classList.remove("ask-compact"); askEnd?.(askDlg.returnValue); } });
   askDlg.addEventListener("click", (e) => { if (e.target.closest("[data-ask-cancel]") || e.target === askDlg) askDlg.close(""); });
   // Enter that picks an input-method word must not submit.
   (0, shared.$)("#ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (0, shared.composing)(e)) e.preventDefault(); });

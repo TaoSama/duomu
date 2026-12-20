@@ -6,6 +6,7 @@ duomuApp.register(function* (shared) {
     get openAuto() { return openAuto; },
     get loadAuto() { return loadAuto; },
     get drawAuto() { return drawAuto; },
+    get timersVersionChanged() { return timersVersionChanged; },
     get showLarkWho() { return showLarkWho; },
     get leaderSettingsHTML() { return leaderSettingsHTML; },
     get focusLeaderSettings() { return focusLeaderSettings; },
@@ -225,7 +226,7 @@ duomuApp.register(function* (shared) {
     if (tab === "memory") shared.autoTimer = setInterval(() => { if (!shared.memEditing) loadAuto(); }, 5000);
   }
 
-  async function loadAuto(restore = null) {
+  async function loadAuto(restore = null, opts = {}) {
     const tab = (0, shared.shownAutoTab)(), sub = (0, shared.hooksSub)(), embedded = (0, shared.workbenchInbox)();
     if (tab === "events" && shared.eventsSub === "logs") return (0, shared.activityLogsLoad)();
     if (tab === "kb") return (0, shared.openKB)?.();
@@ -277,12 +278,43 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       if (stillOpen()) {
         const body = (0, shared.$)("#auto-body");
+        const hasTimerForm = tab === "timers" && !!body.querySelector("#timer-form");
+        const region = hasTimerForm ? body.querySelector("#tm-list-region") : null;
+        if (hasTimerForm && region) {
+          body._sig = "";
+          const retryHtml = `<div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div>`;
+          if (opts.background) {
+            let banner = region.querySelector("[data-tm-refresh-err]");
+            if (!banner && typeof document !== "undefined" && document.createElement) {
+              banner = document.createElement("div");
+              banner.className = "card";
+              banner.setAttribute("data-tm-refresh-err", "1");
+              region.prepend?.(banner);
+            }
+            if (banner) banner.innerHTML = retryHtml;
+          } else {
+            region.innerHTML = `<div class="card">${retryHtml}</div>`;
+          }
+          return;
+        }
         body._sig = body._dsig = body._whSig = body._memSig = "";
         window.duomuInboxDocs?.release(body.querySelector(".doc-card"));
         body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">${globalThis.DuomuI18n?.t("auto.retry") ?? "重试"}</button></div></div>`;
       }
     }
   }
+  function timersVersionChanged() {
+    if (typeof shared.invalidateAuto === "function") shared.invalidateAuto("timers");
+    else delete shared.autoData.timers;
+    if (shared.view === "wb") {
+      if (typeof shared.workbench?.refreshTimers === "function") shared.workbench.refreshTimers();
+      else shared.workbench?.refreshAgenda?.();
+    }
+    if (shared.view === "auto" && (0, shared.shownAutoTab)() === "timers") {
+      void loadAuto(null, { background: true });
+    }
+  }
+
   function showLarkWho() {
     const el = (0, shared.$)("#lark-who"), l = shared.autoData.lark;
     if (el && l) el.textContent = l.ready
@@ -480,9 +512,13 @@ duomuApp.register(function* (shared) {
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
       if (tab === "timers") {
-        if (fromPoll && shared.timerEditing) return;
+        const ts = r.timers || [];
+        if (fromPoll && body.querySelector("#timer-form") && body.querySelector("#tm-list-region") && shared.patchTimersList?.(ts)) {
+          applyAfter();
+          return;
+        }
         const endedOpen = !!body.querySelector("details[data-ended-timers][open]");
-        body.innerHTML = (0, shared.timersHTML)(r.timers || []);
+        body.innerHTML = (0, shared.timersHTML)(ts);
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
       } else {
         body.innerHTML = (0, shared.settingsHTML)(r);

@@ -79,6 +79,8 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/timers/{id}/history", s.superTimerHistory)
 	api("POST /api/super/timers", s.superAddTimer)
 	api("POST /api/super/timers/{id}", s.superUpdateTimer)
+	api("POST /api/super/timers/{id}/pause", s.superPauseTimer)
+	api("POST /api/super/timers/{id}/resume", s.superResumeTimer)
 	api("POST /api/super/timers/{id}/delete", s.superDeleteTimer)
 	api("GET /api/super/watches", s.superWatches)
 	api("GET /api/super/watches/{id}/hits", s.superWatchHits)

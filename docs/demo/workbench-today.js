@@ -359,8 +359,12 @@
       }
     }
 
-    async function loadTimers() {
-      if (request) return;
+    async function loadTimers(force = false) {
+      if (request && !force) return;
+      if (force && request) {
+        request.abort();
+        request = null;
+      }
       const controller = request = new AbortController();
       try {
         const data = await api("/api/super/timers", { signal: controller.signal });
@@ -377,7 +381,7 @@
       paint();
     }
 
-    async function loadDateAgenda() {
+    async function loadDateAgenda(force = false) {
       if (day === 0) {
         dateRequest?.abort();
         dateRequest = null;
@@ -385,7 +389,7 @@
       }
       const now = new Date(), start = dayStart(now, day), end = dayStart(now, day + 1);
       const from = start.getTime();
-      if (dateRequest && dateAgenda?.from === from) return;
+      if (dateRequest && dateAgenda?.from === from && !force) return;
       dateRequest?.abort();
       const controller = dateRequest = new AbortController();
       if (dateAgenda?.from !== from) dateAgenda = { from, state: "loading" };
@@ -477,7 +481,13 @@
     }
 
     return {
-      show, hide, prepare, refresh(prepared) {
+      show, hide, prepare,
+      reloadTimers() {
+        if (!target) return;
+        void loadTimers(true);
+        if (day !== 0) void loadDateAgenda(true);
+      },
+      refresh(prepared) {
         paint({ prepared });
         if (target && completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       },

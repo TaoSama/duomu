@@ -595,6 +595,36 @@
     });
   }
   const approvals = { "w3:p1": demoApproval };
+  const delegatedFixture = [
+    { id: "claude-migration", source: "claude_agent", title: "校验数据库迁移脚本回滚路径", status: "blocked", status_note: "等确认 · 请求执行临时库 dry-run 命令", duration_ms: 78000 },
+    { id: "claude-orders", source: "claude_agent", title: "核对订单回调与幂等边界", status: "running", duration_ms: 102000 },
+    { id: "proc-100", source: "process", title: "增量静态检查监听（gopls-check --watch）", status: "running", command: "gopls-check --watch", pid: 100, log_reason: "process_only" },
+    { id: "task-300", source: "agy_command", title: "采样索引目录磁盘写入延迟", status: "failed", status_note: "退出码 137 · 进程内存超限终止", duration_ms: 43000 },
+    { id: "codex-api", source: "codex_agent", title: "校验 OpenAPI 响应契约兼容性", status: "done", duration_ms: 92000 },
+  ].map((task) => ({ ...task, updated_at: ago(1), has_log: !task.log_reason, log_size: task.log_reason ? 0 : 470 }));
+  const delegatedSteps = {
+    "claude-orders": [
+      { kind: "tool", time: "18:12:20", text: "读取订单回调处理器源码\n检查回调解析入口与请求归一化流程" },
+      { kind: "output", time: "18:13:04", text: "确认两处重试入口\n对照测试与旧版迁移说明" },
+      { kind: "tool", time: "18:13:47", text: "定位共享的幂等键路径\n对照重试队列与回调处理器的测试数据" },
+      { kind: "message", time: "18:14:01", text: "核对 Redis 过期与并发释放边界\n正在分析并发释放的续期条件…" },
+    ],
+    "claude-migration": [
+      { kind: "tool", time: "18:12:44", text: "解析正向与逆向迁移 SQL" },
+      { kind: "output", time: "18:13:12", text: "检查存量记录的外键关系" },
+      { kind: "message", time: "18:13:52", text: "等待确认临时库回滚验证" },
+    ],
+    "task-300": [
+      { kind: "output", time: "18:11:32", text: "已启动 200 批磁盘写入采样" },
+      { kind: "error", time: "18:12:19", text: "分片合并阶段内存超限退出（exit code 137）" },
+    ],
+    "codex-api": [
+      { kind: "tool", time: "18:11:02", text: "导出当前分支 OpenAPI 规范" },
+      { kind: "output", time: "18:11:28", text: "契约校验通过，无破坏性字段变更" },
+    ],
+  };
+  const delegatedDemo = (id) => id === "w2:p1@macbook" || id === "x3";
+
   const demoLogLines = Array.from({ length: 58 }, (_, i) => {
     const mm = String(Math.floor(i / 4)).padStart(2, "0"), ss = String((i * 13) % 60).padStart(2, "0");
     if (i % 9 === 0) return `12:${mm}:${ss} \x1b[33mWARN\x1b[0m  slow query orders_by_created_at (${110 + i}ms)`;
@@ -746,8 +776,18 @@
     { id: "tm1", spec: "weekdays 09:00", title: "每日进展检查", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
     { id: "tm4", spec: "weekly tue,fri 10:10,16:10", title: "测试回归核对", text: "核对周中与周末前的测试回归进展", target: "", enabled: true, next_run: later(60 * 6), owner: "you" },
     { id: "tm2", spec: "in 30m", title: "订单分页复查", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "Duomu" },
+    { id: "tm5", spec: "daily 08:30,20:30", title: "多机同步与磁盘巡检", text: "检查各在线节点工作区同步状态与磁盘使用率，超过 85% 再报我", target: "", enabled: true, paused: true, paused_at: ago(120), next_run: later(60 * 4), last_run: ago(60 * 10), owner: "you" },
     { id: "tm3", spec: "once 15:30", title: "发布验收摘要", text: "生成发布验收摘要", target: "", enabled: false, last_run: ago(50), owner: "you" },
   ];
+  const summarizeDemoTimers = (list) => {
+    let active = 0, paused = 0, closed = 0;
+    for (const item of list) {
+      if (!item.enabled) closed++;
+      else if (item.paused) paused++;
+      else active++;
+    }
+    return { total: list.length, active, paused, closed };
+  };
   const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
     dir: "~/.duomu", up_front: 5734, messages: 2867, loaded: 8601, budget: 10240, dreaming: false, last_dream: ago(60 * 9), next_dream: later(60 * 15), dreams: [
@@ -847,6 +887,7 @@
       if (!m) return;
       const id = decodeURIComponent(m[2]);
       const prior = railHistory[id] ? { earlier: railHistory[id].length * 1024, generation: `demo-rail-${id}` } : {};
+      if (delegatedDemo(id) && m[3] === "chat") this.emit("live", { ...liveOf(id), delegated_sig: "demo-delegated" });
       if (m[1] === "external") { const item = external.find((row) => row.id === id); this.emit("patch", { base: 0, from: 0, msgs: extChats[id] || [], source_updated: item?.updated || "", ...prior }); return; }
       if (m[3] === "chat") { this.emit("patch", { base: 0, from: 0, msgs: chats[id] || [], ...prior }); this.emit("live", liveOf(id)); return; }
       const text = screenOf(id); // the cursor marked (ESC 7) as the hub does
@@ -2234,7 +2275,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/timers") {
       if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, title: body.title || demoTimerTitle(body.text), text: body.text, target: body.target || "", thread: body.thread || "", enabled: true, next_run: later(60), owner: "you" });
-      return json({ timers });
+      return json({ timers, summary: summarizeDemoTimers(timers) });
     }
     if (p.startsWith("/api/super/timers/") && method === "POST") {
       const rest = p.slice("/api/super/timers/".length);
@@ -2243,6 +2284,27 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const idx = timers.findIndex((x) => x.id === id);
         if (idx >= 0) timers.splice(idx, 1);
         return json({ ok: true });
+      }
+      if (rest.endsWith("/pause")) {
+        const id = decodeURIComponent(rest.slice(0, -"/pause".length));
+        const item = timers.find((x) => x.id === id);
+        if (!item) return json({ error: "no timer " + id }, 404);
+        if (!item.enabled) return json({ error: "已关闭的定时无法暂停" }, 400);
+        if (!item.paused) {
+          item.paused = true;
+          item.paused_at = new Date().toISOString();
+        }
+        return json(item);
+      }
+      if (rest.endsWith("/resume")) {
+        const id = decodeURIComponent(rest.slice(0, -"/resume".length));
+        const item = timers.find((x) => x.id === id);
+        if (!item) return json({ error: "no timer " + id }, 404);
+        if (!item.enabled) return json({ error: "已关闭的定时无法恢复" }, 400);
+        item.paused = false;
+        delete item.paused_at;
+        item.next_run = later(60);
+        return json(item);
       }
       const id = decodeURIComponent(rest);
       const item = timers.find((x) => x.id === id);
@@ -2420,6 +2482,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ id: m?.id, title: m?.title, text, summary, read_at: new Date().toISOString() });
     }
     if ((m = /^\/api\/external\/([^/]+)\/earlier$/.exec(p))) return json(railEarlier(decodeURIComponent(m[1]), q));
+    if (p === "/api/delegated" || p === "/api/delegated/log") {
+      const id = q.get("pane") || q.get("external");
+      if (p === "/api/delegated") return json({
+        rev: "demo-delegated", observed_at: ago(1), tasks: delegatedDemo(id) ? delegatedFixture : [],
+      });
+      const task = delegatedDemo(id) && delegatedFixture.find((item) => item.id === q.get("task"));
+      if (!task) return json({ error: "子任务已结束" }, 404);
+      const steps = delegatedSteps[task.id] || [];
+      const append = q.get("cursor") === "470";
+      return json({
+        mode: append ? "append" : "replace", next_cursor: 470, bookmark: "demo-log",
+        steps: append ? [] : steps, text: append ? "" : steps.map((step) => `${step.time} [${step.kind}] ${step.text}`).join("\n"),
+      });
+    }
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });
     if (p === "/api/transcript" && workerPreview && q.get("session") === endedWorker.session) {
