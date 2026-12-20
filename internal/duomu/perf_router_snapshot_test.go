@@ -218,3 +218,67 @@ func TestTickDeliversAfterSlowMachineReturnsItsList(t *testing.T) {
 		t.Fatalf("next tick did not deliver the pending task to the recovered node: %q", got)
 	}
 }
+
+func TestTickDiscardsLateAgentListStartedBeforeWorkerSettled(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	f := newFakeHerdr(t)
+	dir := t.TempDir()
+	pane := f.add("w1", "worker workspace", "", "", dir)
+	sampled := make(chan struct{})
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	f.afterList = sync.OnceFunc(func() {
+		close(sampled)
+		<-gate
+	})
+	const machine, name = "target", "worker"
+	addOnlineRemoteMachine(sp.s.herdr, machine, dir, f.dial)
+
+	w := &Worker{
+		Name: name, Kind: "claude", Thread: mainThread, Status: "starting",
+		Machine: machine, PaneID: join(pane, machine),
+		CreatedAt: time.Now().Add(-2 * workerStartGrace),
+	}
+	sp.mu.Lock()
+	sp.st.Workers[name] = w
+	sp.mu.Unlock()
+	sp.tick(t.Context())
+	select {
+	case <-sampled:
+	case <-time.After(time.Second):
+		t.Fatal("slow node did not sample the list during startup")
+	}
+	sp.tickAgentPolls.mu.Lock()
+	pending := sp.tickAgentPolls.poll[machine]
+	sp.tickAgentPolls.mu.Unlock()
+	if pending == nil {
+		t.Fatal("startup list did not remain in flight")
+	}
+
+	// The workspace callback already bound the pane. Finishing startup only
+	// changes the worker's eligibility to settle a missing-list entry.
+	sp.mu.Lock()
+	w.Status = "idle"
+	sp.mu.Unlock()
+	release()
+	select {
+	case <-pending.done:
+	case <-time.After(time.Second):
+		t.Fatal("startup list did not return after unblocking")
+	}
+	if !pending.answered {
+		t.Fatal("precondition: startup list must have returned successfully")
+	}
+	f.mu.Lock()
+	f.panes[pane].name, f.panes[pane].kind = name, w.Kind
+	f.mu.Unlock()
+
+	sp.tick(t.Context())
+	sp.mu.Lock()
+	misses := sp.workerMissed[name]
+	sp.mu.Unlock()
+	if misses != 0 {
+		t.Fatalf("list sampled before startup finished counted %d misses against the settled worker", misses)
+	}
+}

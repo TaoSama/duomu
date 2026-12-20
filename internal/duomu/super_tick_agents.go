@@ -18,6 +18,7 @@ type tickAgentWorker struct {
 	pane, session string
 	createdAt     time.Time
 	completion    uint64
+	starting      bool
 }
 
 type tickAgentFence struct {
@@ -45,7 +46,12 @@ func (sp *Super) tickAgentFencesLocked(observed map[string]*Worker) tickAgentFen
 		if m.workers == nil {
 			m.workers = make(map[string]tickAgentWorker)
 		}
-		m.workers[name] = tickAgentWorker{w, w.PaneID, w.Session, w.CreatedAt, w.CompletionSeq}
+		// A pane can be bound while its worker is still starting. A list
+		// taken then cannot establish absence once the worker settles.
+		m.workers[name] = tickAgentWorker{
+			worker: w, pane: w.PaneID, session: w.Session, createdAt: w.CreatedAt,
+			completion: w.CompletionSeq, starting: w.Status == "starting",
+		}
 		f.machines[w.Machine] = m
 	}
 	for id, retired := range sp.st.retiredRouters {
