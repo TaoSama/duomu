@@ -82,7 +82,7 @@ func (sp *Super) sayQuoteLocked(id string) *Quote {
 // past weeks never pile up as stale badges.
 const pendingMaxAge = 7 * 24 * time.Hour
 
-// PendingItem is one Collie message in chat:main (--opt or --check) that still
+// PendingItem is a chat message (--opt or --check) that still
 // awaits the human's answer, acknowledgement or dismissal.
 type PendingItem struct {
 	dreamSkill    bool
@@ -97,15 +97,18 @@ type PendingItem struct {
 	AutoPick      *AutoPickPending `json:"auto_pick,omitempty"`
 }
 
-// PinnedItem is one message in chat:main pinned by the human or by leader
-// auto-pin. Unlike PendingItem, pins never expire on a 7-day timer and stay
-// until unpinned; Auto pins carry an ownership mark the client reconciles.
+// PinnedItem projects ordinary pins and open chat cards pinned for later.
+// A card can have both kinds of ownership at once.
 type PinnedItem struct {
-	ID      string    `json:"id"`
-	At      time.Time `json:"at"`
-	Summary string    `json:"summary"`
-	Role    string    `json:"role"`
-	Auto    bool      `json:"auto,omitempty"`
+	ID       string    `json:"id"`
+	At       time.Time `json:"at"`
+	Summary  string    `json:"summary"`
+	Role     string    `json:"role"`
+	Auto     bool      `json:"auto,omitempty"`
+	Deferred bool      `json:"deferred,omitempty"`
+	Regular  bool      `json:"regular,omitempty"` // also pinned independently while deferred
+	Options  []string  `json:"options,omitempty"`
+	Check    bool      `json:"check,omitempty"`
 }
 
 const (
@@ -168,7 +171,8 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 	changed := false
 	if pinned {
 		if idx < 0 {
-			if source == pinSourceAuto && len(sp.st.Pinned) >= maxPinned {
+			full := sp.st.pinCount() >= maxPinned && !sp.st.isDeferred(id)
+			if full && source == pinSourceAuto {
 				sp.mu.Unlock()
 				return true, nil
 			}
@@ -176,14 +180,18 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 				sp.mu.Unlock()
 				return false, errors.New("找不到这条可钉住的消息")
 			}
-			sp.st.Pinned = append(sp.st.Pinned, id)
-			if n := len(sp.st.Pinned); n > maxPinned {
-				for _, drop := range sp.st.Pinned[:n-maxPinned] {
-					delete(sp.pinnedCache, drop)
-					delete(sp.st.PinAuto, drop)
+			if full {
+				drop := slices.IndexFunc(sp.st.Pinned, func(id string) bool { return !sp.st.isDeferred(id) })
+				if drop < 0 {
+					sp.mu.Unlock()
+					return false, errors.New("钉住数量已达上限")
 				}
-				sp.st.Pinned = append([]string(nil), sp.st.Pinned[n-maxPinned:]...)
+				old := sp.st.Pinned[drop]
+				sp.st.Pinned = slices.Delete(sp.st.Pinned, drop, drop+1)
+				delete(sp.pinnedCache, old)
+				delete(sp.st.PinAuto, old)
 			}
+			sp.st.Pinned = append(sp.st.Pinned, id)
 			// Ownership is decided at creation: a later auto request must never
 			// overwrite a pin the human (or another device) made manually.
 			if source == pinSourceAuto {
@@ -217,12 +225,21 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 }
 
 func (sp *Super) pinnedLocked() []PinnedItem {
-	if len(sp.st.Pinned) == 0 {
-		return []PinnedItem{}
+	out := make([]PinnedItem, 0, sp.st.pinCount())
+	ids := slices.Clone(sp.st.Pinned)
+	for _, id := range sp.st.Deferred {
+		if !slices.Contains(sp.st.Pinned, id) {
+			ids = append(ids, id)
+		}
 	}
-	out := make([]PinnedItem, 0, len(sp.st.Pinned))
-	for _, id := range sp.st.Pinned {
-		e := sp.entryForPinLocked(id)
+	for _, id := range ids {
+		deferred := sp.st.isDeferred(id)
+		var e *Entry
+		if deferred {
+			e = sp.heldEntryLocked(id)
+		} else {
+			e = sp.entryForPinLocked(id)
+		}
 		if e == nil {
 			continue
 		}
@@ -230,13 +247,12 @@ func (sp *Super) pinnedLocked() []PinnedItem {
 		if e.Role == "user" {
 			sum = pendingSummary(humanText(e.Text), nil)
 		}
-		out = append(out, PinnedItem{
-			ID:      e.ID,
-			At:      e.At,
-			Summary: sum,
-			Role:    e.Role,
-			Auto:    sp.st.PinAuto[e.ID],
-		})
+		item := PinnedItem{ID: e.ID, At: e.At, Summary: sum, Role: e.Role, Auto: sp.st.PinAuto[id], Deferred: deferred}
+		if deferred {
+			item.Regular = slices.Contains(sp.st.Pinned, id)
+			item.Options, item.Check = cleanOptions(e.Options), e.Check
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -270,6 +286,7 @@ func (sp *Super) dismissLocked(id string) error {
 		sp.st.Dismissed = map[string]bool{}
 	}
 	sp.st.Dismissed[id] = true
+	sp.applyDeferredLocked(sp.st.withoutDeferred(func(key string) bool { return key == id }))
 	if closesTopic {
 		sp.recordTopicDoneAtLocked(doneTopic, now)
 	}
@@ -304,12 +321,17 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
+	nextDeferred := sp.st.withoutDeferred(func(key string) bool { return key == id })
+	if nextDeferred != nil {
+		nextState.Deferred = nextDeferred
+	}
 	autoChanges := sp.autoPickCancellationChangesLocked(id, "dismiss", doneAt)
 	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
 	sp.st.Held = nextHeld
+	sp.applyDeferredLocked(nextDeferred)
 	for _, dropID := range dropHeld {
 		delete(sp.heldCache, dropID)
 	}
@@ -325,15 +347,19 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 	return nil
 }
 
-// pendingLocked computes unanswered --opt and --check Collie messages in chat:main.
+// pendingLocked computes unanswered chat cards eligible for reminders.
 // An item resolves when the human dismisses it, quotes it with an answer,
 // or when its associated task ends the wait.
 // Ones older than the entries in memory are held (pending_hold.go).
 func (sp *Super) pendingLocked(now time.Time) []PendingItem {
+	return sp.pendingForScopeLocked(now, true)
+}
+
+func (sp *Super) pendingForScopeLocked(now time.Time, main bool) []PendingItem {
 	var out []PendingItem
 	seen := map[string]bool{}
 	for i, e := range sp.st.Entries {
-		if sp.waitsLocked(i, now) {
+		if isMainThread(e.Thread) == main && !sp.st.isDeferred(e.ID) && sp.waitsLocked(i, now) {
 			out = append(out, sp.pendingItemLocked(e))
 			seen[e.ID] = true
 		}
@@ -344,7 +370,10 @@ func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 		quoted = sp.quotesLocked()
 	}
 	for _, id := range sp.st.Held {
-		if e := sp.heldEntryLocked(id); e != nil && !seen[id] && sp.heldWaitsLocked(e, now, quoted) {
+		if sp.st.isDeferred(id) || seen[id] {
+			continue
+		}
+		if e := sp.heldEntryLocked(id); e != nil && isMainThread(e.Thread) == main && sp.heldWaitsLocked(e, now, quoted) {
 			held = append(held, sp.pendingItemLocked(e))
 		}
 	}

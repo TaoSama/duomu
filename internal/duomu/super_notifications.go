@@ -64,6 +64,8 @@ type notice struct {
 	pane            string // a dialog's pane
 	sig             string // the dialog shown when the notice was made
 	remind          string // the daily reminder: the oldest thing it lists
+	reminderItems   []PendingItem
+	reminderAt      time.Time
 	channel         string // a disconnected inbox channel (browser push)
 	channelDetected time.Time
 	watchHash       string // direct inbox deep link for zero-token watch alerts
@@ -221,6 +223,16 @@ func (sp *Super) sendNotificationsForce(force bool) {
 		}
 		if n.pane != "" && sp.suppressAskNotifyLocked(n.pane, n.sig) {
 			continue
+		}
+		if slices.ContainsFunc(n.reminderItems, func(p PendingItem) bool { return sp.st.isDeferred(p.ID) }) {
+			items := slices.DeleteFunc(n.reminderItems, func(p PendingItem) bool { return sp.st.isDeferred(p.ID) })
+			if len(items) == 0 {
+				continue
+			}
+			n.remind = items[0].ID
+			n.text = reminderText(items, slices.ContainsFunc(items, func(p PendingItem) bool {
+				return n.reminderAt.Sub(p.At) < remindAge
+			}))
 		}
 		if n.decision != "" {
 			if !sp.decisionOpenLocked(n.decision) {

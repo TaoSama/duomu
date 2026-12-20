@@ -28,7 +28,7 @@ func (sp *Super) prepareTopicCheckAcksLocked(reply *Entry) (*topicCheckAcks, err
 			hasPending = hasPending || decisionReply(e, []*Entry{reply}) == nil
 			return
 		}
-		if e.Check && len(e.Options) == 0 && e.Ask == nil && !e.requiresChoice() {
+		if !sp.st.isDeferred(e.ID) && e.Check && len(e.Options) == 0 && e.Ask == nil && !e.requiresChoice() {
 			ids[e.ID] = true
 		} else {
 			hasPending = true

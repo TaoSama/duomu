@@ -55,11 +55,11 @@ type superView struct {
 	// it to discard paged history and reload an open topic.
 	ChatRevision int `json:"chat_revision,omitempty"`
 	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
-	Pending []PendingItem `json:"pending"`
+	Pending      []PendingItem `json:"pending"`
+	OtherPending []PendingItem `json:"other_pending,omitempty"` // chat cards rendered outside the main thread
 	// InboxPending: unread, unmuted external conversations still awaiting review.
 	InboxPending []InboxPendingItem `json:"inbox_pending,omitempty"`
-	// Pinned: messages in chat:main pinned by the human or leader auto-pin
-	// (Auto marks the latter); they stay until unpinned.
+	// Pinned: ordinary pins and chat decisions pinned for later.
 	Pinned          []PinnedItem                `json:"pinned"`
 	Workers         []*Worker                   `json:"workers"`
 	ResourceAlerts  []resourceAlertView         `json:"resource_alerts,omitempty"`
@@ -461,7 +461,8 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
 	v.LateSummaries = sp.lateSummaryViewsLocked(time.Now(), machines)
 	v.Read = sp.mainRead
-	v.Pending = sp.pendingLocked(time.Now())
+	v.Pending = sp.pendingLocked(now)
+	v.OtherPending = sp.pendingForScopeLocked(now, false)
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
 	}

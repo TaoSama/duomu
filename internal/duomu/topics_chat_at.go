@@ -194,6 +194,16 @@ func (sp *Super) pendingClosesTopicLocked(targetID, topic string, now time.Time)
 		}
 	}
 	foundTarget := false
+	for _, id := range sp.st.Deferred {
+		e := sp.heldEntryLocked(id)
+		if e == nil || !isMainThread(e.Thread) || e.Topic != topic {
+			continue
+		}
+		if id != targetID {
+			return false
+		}
+		foundTarget = true
+	}
 	seen := map[string]bool{}
 	for i, e := range sp.st.Entries {
 		if !sp.waitsLocked(i, now) {

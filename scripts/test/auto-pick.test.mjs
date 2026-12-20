@@ -333,6 +333,25 @@ test("draft-open cancel only fires for a live scheduled card", async () => {
   assert.equal(await plain.shared.cancelAutoPickOnDraft("e41"), true, "a card without a countdown opens the box");
 });
 
+test("a parked or restored card never displays the cached countdown or cancels again", async () => {
+  const card = { id: "e40", auto_pick: { state: "scheduled", choice: "A" } };
+  let pending = [];
+  const { shared } = loadAutoPick({
+    chatEntries: () => [card],
+    activePending: () => pending,
+    api: async () => { throw new Error("the transfer already cancelled this countdown"); },
+  });
+  shared.sup = { livePending: true, pinned: [{ id: card.id, deferred: true }] };
+  assert.equal(shared.autoPickModel(card, null).state, "cancelled");
+  assert.equal(await shared.cancelAutoPickOnDraft(card.id), true);
+  shared.sup.pinned = [];
+  pending = [{ id: card.id }];
+  assert.equal(shared.autoPickModel(card, pending[0]).state, "cancelled");
+  assert.equal(await shared.cancelAutoPickOnDraft(card.id), true);
+  shared.sup.livePending = false;
+  assert.equal(shared.autoPickModel(card, null).state, "scheduled");
+});
+
 test("draft-open cancel keeps the box shut when the cancel fails or the Hub already picked", async () => {
   for (const status of [409, 500]) {
     const env = loadAutoPick({

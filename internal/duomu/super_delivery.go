@@ -257,7 +257,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for _, t := range list {
-		if t.Status != "queued" || t.Source == wbAskSource || !sp.taskTriggerCurrentLocked(t) {
+		if t.Status != "queued" || t.Source == wbAskSource || !sp.taskTriggerCurrentLocked(t) || sp.taskTriggerDeferredLocked(t) {
 			return larkDelivery{}, false, 0, false
 		}
 	}

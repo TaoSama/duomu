@@ -228,7 +228,7 @@ func (sp *Super) deleteEntryMarkers(tx *sql.Tx, entries map[string]bool) error {
 		}
 	}
 	slices.Sort(dismissed)
-	for key, ids := range map[string][]string{"dismissed": dismissed, "held": sp.st.Held, "pinned": sp.st.Pinned} {
+	for key, ids := range map[string][]string{"dismissed": dismissed, "held": sp.st.Held, "pinned": sp.st.Pinned, deferredPendingKey: sp.st.Deferred} {
 		kept := make([]string, 0, len(ids))
 		for _, id := range ids {
 			if !entries[id] {

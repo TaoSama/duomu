@@ -63,9 +63,11 @@ duomuApp.register(function* (shared) {
       const text = globalThis.DuomuI18n?.t("chat.dismiss") ?? "忽略";
       return `<button type="button" class="reply-dismiss" data-reply-dismiss="${(0, shared.esc)(id)}" title="${(0, shared.esc)(label)}" aria-label="${(0, shared.esc)(aria)}">${DISMISS_SVG}<span class="reply-dismiss-txt">${(0, shared.esc)(text)}</span></button>`;
     };
-    const pendById = new Map((0, shared.activePending)().map((p) => [p.id, p]));
+    const pendById = new Map((0, shared.activePending)(true).map((p) => [p.id, p]));
+    const deferredIDs = new Set((shared.sup.pinned || []).filter((p) => p.deferred).map((p) => p.id));
     const entryPending = (idx, id, options) => {
       if (!id) return false;
+      if (deferredIDs.has(id)) return !shared.dismissedLocal.has(id) && !findSettledReply(idx, id, options);
       if (shared.sup.hasPending) return pendById.has(id);
       if (shared.dismissedLocal.has(id) || replyDismissRecord(id)) return false;
       return !allEntries.slice(idx + 1).some((next) => next.receipt?.state !== "failed" && shared.answersPending(next, id, options));
@@ -138,9 +140,12 @@ duomuApp.register(function* (shared) {
         + `</div></div>`;
     };
     const replyOpts = (e, idx, scope = "main") => {
+      if (e.ask || e.removed) return "";
+      const deferred = deferredIDs.has(e.id);
+      const deferBtn = typeof shared.deferPinButton === "function" ? (0, shared.deferPinButton)(e.id, deferred) : "";
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
       if (opts.length) {
-        const autoPick = typeof shared.autoPickModel === "function"
+        const autoPick = !deferred && typeof shared.autoPickModel === "function"
           ? (0, shared.autoPickModel)(e, pendById.get(e.id), Date.now())
           : null;
         if (autoPick?.state === "fired" && typeof shared.renderAutoPickSettled === "function") {
@@ -152,7 +157,7 @@ duomuApp.register(function* (shared) {
           const dismissedAt = replyDismissRecord(e.id)?.at || "";
           return dismissedAt ? renderSettledOpt(e, opts, { at: dismissedAt }, scope, true) : "";
         }
-        const requireChoice = e.tone === "leader-decision" || !!pendById.get(e.id)?.require_choice;
+        const requireChoice = ["leader-decision", "dream-skill"].includes(e.tone) || !!pendById.get(e.id)?.require_choice;
         const open = !requireChoice && optWrite?.entry === e.id && optWrite?.scope === scope;
         const savedDraft = !open && !requireChoice && typeof optDraftOf === "function" ? String(optDraftOf(e.id) || "").trim() : "";
         const writeOwn = (0, shared.esc)(globalThis.DuomuI18n?.t("chat.writeOwn") ?? "自己写");
@@ -164,7 +169,7 @@ duomuApp.register(function* (shared) {
           : `<button type="button" class="reply-opt reply-opt-delegate" data-opt="${(0, shared.esc)(DELEGATE_LABEL)}" data-delegate="1">${PAW_SVG}<span>${(0, shared.esc)(DELEGATE_LABEL)}</span></button>`;
         const dismissBtn = requireChoice ? "" : dismissButtonHTML(e.id);
         const optsHTML = `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}${dismissBtn}</div>`;
+          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}${writeBtn}${delegateBtn}${deferBtn}${dismissBtn}</div>`;
         const autoPickLine = autoPick && (autoPick.state === "scheduled" || autoPick.state === "waiting") && typeof shared.autoPickCountdownHTML === "function"
           ? (0, shared.autoPickCountdownHTML)(autoPick)
           : "";
@@ -172,7 +177,7 @@ duomuApp.register(function* (shared) {
       }
       if (e.check && e.id) {
         if (entryPending(idx, e.id, opts)) {
-          return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.ack") ?? "已看")}</button>${dismissButtonHTML(e.id)}</div>`;
+          return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.ack") ?? "已看")}</button>${deferBtn}${dismissButtonHTML(e.id)}</div>`;
         }
         return renderSettledCheck(e, findSettledReply(idx, e.id, opts));
       }
@@ -407,7 +412,7 @@ duomuApp.register(function* (shared) {
       if (restore?.anchorId) shared.runs.folded.delete(restore.anchorId);
       if (shared.superJumpBack?.anchorId) shared.runs.folded.delete(shared.superJumpBack.anchorId);
       if (controller.jumpPinId) shared.runs.folded.delete(controller.jumpPinId);
-      const pinIds = new Set((0, shared.activePinned)().map((p) => p.id));
+      const pinIds = new Set((0, shared.activePinned)().filter((p) => !p.deferred || p.regular).map((p) => p.id));
       const replyOpts = replyOptsIn(
         allEntries,
         shared.optWrite,

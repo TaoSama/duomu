@@ -250,6 +250,14 @@ duomuApp.register(function* (shared) {
     else host.style.removeProperty("--toast-x");
     if (maxW != null) host.style.setProperty("--toast-max", `${maxW}px`);
     else host.style.removeProperty("--toast-max");
+
+    const deferToasts = (0, shared.$$)(".pending-defer-toast", host);
+    if (deferToasts.length) {
+      const list = (0, shared.$)("#pending-list");
+      const top = list?.offsetParent ? list.getBoundingClientRect().top : innerHeight;
+      const offset = Math.max(0, innerHeight - top + 8 - (bottom > 0 ? bottom + 12 : 24));
+      for (const toast of deferToasts) toast.style.bottom = offset ? `${offset}px` : "";
+    }
   }
 
   function toast(msg, kind = "", { action, ms, nearFile } = {}) {

@@ -45,6 +45,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/stop", s.superStop)
 	api("POST /api/super/answer", s.superAnswer)
 	api("GET /api/super/decision", s.superDecision)
+	api("POST /api/super/defer-pending", s.superDeferPending)
 	api("POST /api/super/decide", s.superDecide)
 	api("POST /api/super/decided", s.superDecided)
 	api("POST /api/super/auto-pick/cancel", s.superCancelAutoPick)
@@ -211,6 +212,25 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		log.Printf("duomu: read chat history: %v", err)
 		writeJSON(w, 500, map[string]string{"error": "读取聊天记录失败"})
 		return
+	}
+	// Non-main chat cards also appear in the live tray. Include an explicit
+	// jump target after it leaves the main chat's history window.
+	if around > 0 {
+		sp.mu.Lock()
+		target, _, lookupErr := sp.lookupEntryLocked(q.Get("around"))
+		sp.mu.Unlock()
+		if lookupErr != nil {
+			log.Printf("duomu: read chat jump target: %v", lookupErr)
+			writeJSON(w, 500, map[string]string{"error": "读取聊天记录失败"})
+			return
+		}
+		if askEntry(target) && !isMainThread(target.Thread) {
+			at := slices.IndexFunc(es, func(e *Entry) bool { return idNum(e.ID) > around })
+			if at < 0 {
+				at = len(es)
+			}
+			es = slices.Insert(es, at, target)
+		}
 	}
 	// Use the queried edges even if a private row is filtered out below.
 	var first, last string

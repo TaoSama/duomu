@@ -211,6 +211,7 @@
   for (const worker of workers) worker.searchable = true;
   let seq = 100;
   const dismissed = new Set();
+  const deferredIds = new Set();
   const mutedAsks = new Set();
   const promptHistory = [];
   const savedPrompts = [];
@@ -433,15 +434,20 @@
   };
   function computePinned() {
     const all = [...earlierEntries, ...entries];
-    return pinnedIds.map((id) => all.find((e) => e.id === id)).filter(Boolean)
-      .map((e) => ({ id: e.id, at: e.at, role: e.role, summary: humanSummary(e) }));
+    return [...new Set([...pinnedIds, ...deferredIds])].map((id) => all.find((e) => e.id === id)).filter(Boolean)
+      .map((e) => ({ id: e.id, at: e.at, role: e.role, summary: humanSummary(e),
+        ...(deferredIds.has(e.id) ? { deferred: true, regular: pinnedIds.includes(e.id), options: e.options, check: e.check } : {}),
+      }));
   }
-  function computePending() {
+  function computePending(includeDeferred = false, main = true) {
     const all = [...earlierEntries, ...entries];
     const out = [];
     for (let i = 0; i < all.length; i++) {
       const e = all[i];
-      if (e.role !== "collie" || (!e.options?.length && !e.check) || dismissed.has(e.id)) continue;
+      if (((e.thread || "chat:main") === "chat:main") !== main) continue;
+      if (e.role !== "collie" || e.ask || e.removed || (!e.options?.length && !e.check) || dismissed.has(e.id)) continue;
+      const deferred = deferredIds.has(e.id);
+      if (deferred && !includeDeferred) continue;
       // A fired auto-pick is settled in place and must leave the pending list.
       if (e.auto_pick?.state === "fired") continue;
       let resolved = false, otherDuomu = false;
@@ -450,7 +456,7 @@
         if (next.role === "user") {
           const reId = next.re?.entry || "";
           if (reId === e.id && (!e.options?.length || next.answer || e.options.includes((next.text || "").trim()))) { resolved = true; break; }
-          if (!reId && !otherDuomu && !e.options?.length) { resolved = true; break; }
+          if (!deferred && !reId && !otherDuomu && !e.options?.length) { resolved = true; break; }
         } else if (next.role === "collie") {
           otherDuomu = true;
         }
@@ -545,11 +551,22 @@
     return { kind: fallback.current.kind, alias: fallback.current.alias, machine: fallback.current.machine, fallback };
   }
 
+  const topicViews = () => {
+    if (!deferredIds.size) return demoTopics;
+    const chat = new Map([...earlierEntries, ...entries].map((e) => [e.id, e]));
+    const deferredTopics = new Set([...deferredIds].map((id) => chat.get(id)?.topic));
+    const pending = computePending();
+    return demoTopics.map((topic) => {
+      if (!deferredTopics.has(topic.name)) return topic;
+      const pendingIDs = pending.filter((p) => chat.get(p.id)?.topic === topic.name).map((p) => p.id);
+      return { ...topic, state: pendingIDs.length ? "pending" : "doing", pending_ids: pendingIDs };
+    });
+  };
   const sup = () => ({
     router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
-    entries, read: readPosition(), pending: computePending(),
+    entries, read: readPosition(), pending: computePending(), other_pending: failoverDemo ? [] : computePending(false, false),
     inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
-    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : demoTopics, queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true,
+    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : topicViews(), queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
     resource_alerts: failoverDemo ? [] : demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
@@ -1022,10 +1039,11 @@
     return lines.length ? `${text}\n\n[引用上下文]\n${lines.join("\n")}\n[/引用上下文]` : text;
   }
   function duomuSay(text, re, client_id, answer) {
-    const q = re && entries.find((e) => e.id === re);
+    const q = re && [...earlierEntries, ...entries].find((e) => e.id === re);
     const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Duomu", text: q.text }, ...(answer ? { answer: true } : {}) } : {}) });
     mine.receipt = { state: "sending", received: mine.at };
     entries.push(mine);
+    if (q && (!q.options?.length || answer || q.options.includes(String(text).trim()))) deferredIds.delete(q.id);
     pushAll();
     setTimeout(() => {
       mine.receipt = delivered(mine.at, "macbook", "w1:p1");
@@ -1749,7 +1767,37 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true });
     }
     if (p === "/api/super/typing") return json({ ok: true });
-    if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
+    if (p === "/api/super/dismiss") {
+      if (body.id) {
+        dismissed.add(body.id);
+        deferredIds.delete(body.id);
+      }
+      pushAll();
+      return json({ ok: true });
+    }
+    if (p === "/api/super/defer-pending" && method === "POST") {
+      const id = String(body.id || "").trim();
+      const target = [...earlierEntries, ...entries].find((e) => e.id === id);
+      if (id === "pane" || id.startsWith("pane:") || Object.hasOwn(body, "pane") || typeof body.deferred !== "boolean" ||
+          !target || target.ask || target.removed || target.role !== "collie" || (!target.check && !target.options?.length)) {
+        return json({ error: "请选择一条对话确认卡" }, 400);
+      }
+      if (!computePending(true, (target.thread || "chat:main") === "chat:main").some((p) => p.id === id)) return json({ error: "这条确认已经处理" }, 409);
+      if (body.deferred) {
+        if (!pinnedIds.includes(id) && !deferredIds.has(id) && computePinned().length >= 200) {
+          return json({ error: "钉住数量已达上限" }, 422);
+        }
+        deferredIds.add(id);
+        if (target.auto_pick?.state === "scheduled") {
+          target.auto_pick = { ...target.auto_pick, state: "cancelled" };
+          autoPickDeadlines.delete(id);
+        }
+      } else {
+        deferredIds.delete(id);
+      }
+      pushAll();
+      return json({ ok: true, deferred: body.deferred });
+    }
     if (p === "/api/super/auto-pick/cancel" && method === "POST") {
       const target = entries.find((e) => e.id === body.id && e.auto_pick);
       if (!target) return json({ error: "没有这条代选记录" }, 404);
@@ -1831,7 +1879,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/pin") {
       const idx = pinnedIds.indexOf(body.id);
-      if (body.pinned && body.id && idx < 0) pinnedIds.push(body.id);
+      if (body.pinned && body.id && idx < 0) {
+        if (!deferredIds.has(body.id) && computePinned().length >= 200) {
+          if (body.source === "auto") return json({ ok: true, skipped: true });
+          const drop = pinnedIds.findIndex((id) => !deferredIds.has(id));
+          if (drop < 0) return json({ error: "钉住数量已达上限" }, 422);
+          pinnedIds.splice(drop, 1);
+        }
+        pinnedIds.push(body.id);
+      }
       else if (!body.pinned && idx >= 0) pinnedIds.splice(idx, 1);
       pushAll();
       return json({ ok: true, pinned: !!body.pinned });
@@ -2421,8 +2477,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/decision") {
       const id = q.get("id"), pane = q.get("pane");
       if (id === taskDecision.id) {
-        const open = computePending().some((e) => e.id === id);
+        const open = computePending(true).some((e) => e.id === id);
         return json({ id, kind: "options", status: open ? "open" : "done", options: taskDecision.options });
+      }
+      const prompt = id && [...earlierEntries, ...entries].find((e) => e.id === id);
+      if (prompt?.role === "collie" && !prompt.ask && (prompt.check || prompt.options?.length)) {
+        const open = computePending(true, (prompt.thread || "chat:main") === "chat:main").some((e) => e.id === id);
+        return json({ id, kind: prompt.options?.length ? "options" : "check", status: open ? "open" : "done", options: prompt.options });
       }
       if (!id && pane && liveOf(pane).approval) return json({ kind: "dialog", pane, status: "open", origin: liveOf(pane).approval.origin });
       return json({ error: "没有这个决策" }, 404);

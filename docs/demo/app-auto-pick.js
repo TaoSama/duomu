@@ -109,6 +109,10 @@ duomuApp.register(function* (shared) {
     }
     if (effective.state === "cancelled") return { state: "cancelled", id, choice: String(effective.choice || "") };
     if (effective.state !== "scheduled") return null;
+    if (shared.sup?.livePending && ((pendingItem && !pendingItem.auto_pick) ||
+        shared.sup.pinned?.some((p) => p?.id === id && p.deferred))) {
+      return { state: "cancelled", id, choice: String(effective.choice || "") };
+    }
     const deadline = parseAutoPickDeadline(pendingItem?.auto_pick?.deadline)
       ?? parseAutoPickDeadline(effective.deadline);
     const remainingMs = deadline == null ? null : deadline - now;

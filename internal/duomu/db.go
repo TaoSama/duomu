@@ -721,6 +721,11 @@ func loadState(db *sql.DB) (*State, error) {
 		}
 	}
 
+	if v := kv[deferredPendingKey]; v != "" {
+		if err := json.Unmarshal([]byte(v), &st.Deferred); err != nil {
+			return nil, fmt.Errorf("load deferred pending: %w", err)
+		}
+	}
 	if v, ok := kv["held"]; ok {
 		if err := json.Unmarshal([]byte(v), &st.Held); err != nil {
 			log.Printf("load held pending: %v", err)
@@ -875,6 +880,7 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		}
 	}
 	put(`INSERT INTO kv(k,v) VALUES('pin_auto',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinAuto))
+	put(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, deferredPendingKey, js(st.Deferred))
 	held := st.Held
 	if held == nil {
 		held = []string{}
