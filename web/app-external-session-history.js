@@ -229,8 +229,14 @@ duomuApp.register(function* (shared) {
     };
     const prevRows = sameKind ? page.rows.slice() : [];
     const prevCount = prevRows.length;
+    const curChangeGen = page.changeGen || 0;
     const query = more ? buildQuery(page.next, 20) : buildQuery("", Math.min(MAX_LIMIT, prevCount));
-    if (page[reqField] && page[reqField].query === query && (more || page[reqField].depth === prevCount)) return;
+    if (
+      page[reqField] &&
+      page[reqField].query === query &&
+      page[reqField].changeGen === curChangeGen &&
+      (more || page[reqField].depth === prevCount)
+    ) return;
     page[reqField]?.abort();
     if (!more && !sameKind) {
       page.moreRequest?.abort();
@@ -240,16 +246,60 @@ duomuApp.register(function* (shared) {
     request.query = query;
     request.kind = kind;
     request.depth = prevCount;
+    request.changeGen = curChangeGen;
+    let resolveRefresh;
+    if (!more) {
+      request.done = new Promise((resolve) => { resolveRefresh = resolve; });
+      page.refreshPromise = request.done;
+    }
     page[reqField] = request;
-    const startRefreshGen = page.refreshGen || 0;
+    let startRefreshGen = page.refreshGen || 0;
+    let startChangeGen = curChangeGen;
     const startMoreGen = page.moreGen || 0;
+    const mergeVerifiedWithTail = (verifiedMap, cursor) => {
+      const cut = parseCursor(cursor);
+      const merged = new Map(verifiedMap);
+      let keptTail = false;
+      for (const row of page.rows) {
+        const fresh = merged.get(row.id);
+        if (fresh) {
+          merged.set(row.id, pickNewerRow(row, fresh, true));
+          continue;
+        }
+        if (cut && isStrictlyOlder(row, cut)) {
+          merged.set(row.id, row);
+          keptTail = true;
+        }
+      }
+      page.kind = kind;
+      page.rows = sortRowsDesc([...merged.values()]);
+      page.next = keptTail ? olderCursor(page.next, cursor) : cursor;
+    };
     try {
       const result = await (0, shared.api)("/api/session-lifecycle?" + query, { signal: request.signal });
       if (page[reqField] !== request || shared.sideKind !== kind) return;
-      const incoming = result.sessions || [];
-      const nextCursor = result.next || "";
+      let incoming = result.sessions || [];
+      let nextCursor = result.next || "";
       if (more) {
         if (page.kind !== kind) return;
+        // If a server session-lifecycle change event arrived while this page
+        // was in flight, its snapshot may include deleted rows. Wait for any
+        // triggered refresh to settle and re-fetch from the current cursor.
+        for (let retry = 0; retry < 3 && (page.changeGen || 0) !== startChangeGen; retry++) {
+          const pendingRefresh = page.refreshPromise;
+          if (pendingRefresh) await pendingRefresh;
+          if (page.moreRequest !== request || shared.sideKind !== kind || page.kind !== kind || !page.next) return;
+          startChangeGen = page.changeGen || 0;
+          startRefreshGen = page.refreshGen || 0;
+          const refreshedPage = await (0, shared.api)(
+            "/api/session-lifecycle?" + buildQuery(page.next, 20),
+            { signal: request.signal },
+          );
+          if (page.moreRequest !== request || shared.sideKind !== kind || page.kind !== kind) return;
+          incoming = refreshedPage.sessions || [];
+          nextCursor = refreshedPage.next || "";
+        }
+        if ((page.changeGen || 0) !== startChangeGen) return;
         const refreshAdvanced = (page.refreshGen || 0) !== startRefreshGen;
         const refreshCut = refreshAdvanced ? parseCursor(page.refreshCursor || "") : null;
         const rowsMap = new Map(page.rows.map((h) => [h.id, h]));
@@ -274,15 +324,32 @@ duomuApp.register(function* (shared) {
         const collected = new Map();
         for (const h of incoming) collected.set(h.id, h);
         let cursor = nextCursor;
-        // Revalidate every visited page beyond the server's 200-row cap so
-        // deleted or unarchived tail rows are removed authoritatively.
+        let partialTail = false;
+        // Revalidate every visited page beyond the server's 200-row cap in
+        // bounded batches, committing verified prefixes progressively without
+        // ever truncating unverified tail rows or rewinding the cursor.
         if (sameKind && prevCount > MAX_LIMIT && cursor) {
-          for (let round = 0; cursor && round < 20; round++) {
-            const cut = parseCursor(cursor);
-            const remaining = cut
-              ? prevRows.filter((row) => !collected.has(row.id) && isStrictlyOlder(row, cut)).length
-              : Math.max(0, prevCount - collected.size);
+          const CHUNK_BATCH = 20;
+          const MAX_CHUNKS = 500;
+          const prevCursors = prevRows.map((row) => ({ id: row.id, ms: rowTimeMs(row) }));
+          const countRemaining = (cur) => {
+            const cut = parseCursor(cur);
+            if (!cut) return Math.max(0, prevCount - collected.size);
+            let n = 0;
+            for (const entry of prevCursors) {
+              if (!collected.has(entry.id) && entry.ms > 0 && (entry.ms < cut.ms || (entry.ms === cut.ms && entry.id < cut.id))) n++;
+            }
+            return n;
+          };
+          let totalChunks = 0;
+          let batchChunks = 0;
+          while (cursor) {
+            const remaining = countRemaining(cursor);
             if (remaining <= 0) break;
+            if (totalChunks >= MAX_CHUNKS) {
+              partialTail = true;
+              break;
+            }
             const chunkLimit = Math.min(MAX_LIMIT, Math.max(20, remaining));
             const chunk = await (0, shared.api)("/api/session-lifecycle?" + buildQuery(cursor, chunkLimit), { signal: request.signal });
             if (page.refreshRequest !== request || shared.sideKind !== kind) return;
@@ -292,14 +359,31 @@ duomuApp.register(function* (shared) {
               const existing = collected.get(h.id);
               collected.set(h.id, existing ? pickNewerRow(existing, h, false) : h);
             }
-            if (!chunkRows.length || !chunkNext || chunkNext === cursor) {
-              cursor = chunkNext === cursor ? "" : chunkNext;
+            totalChunks++;
+            batchChunks++;
+            if (!chunkRows.length || !chunkNext) {
+              cursor = chunkNext;
+              break;
+            }
+            const prevCur = parseCursor(cursor);
+            const nextCur = parseCursor(chunkNext);
+            if (chunkNext === cursor || (prevCur && nextCur && cmpCursorDesc(nextCur, prevCur) <= 0)) {
+              partialTail = true;
               break;
             }
             cursor = chunkNext;
+            if (batchChunks >= CHUNK_BATCH && countRemaining(cursor) > 0) {
+              // Commit the verified prefix while keeping the unverified tail
+              // and cursor intact before continuing with the next batch.
+              mergeVerifiedWithTail(collected, cursor);
+              page.refreshCursor = cursor;
+              page.refreshGen = (page.refreshGen || 0) + 1;
+              (0, shared.renderSessions)();
+              batchChunks = 0;
+            }
           }
         }
-        if (!cursor) {
+        if (!cursor && !partialTail) {
           if (page.moreRequest) {
             page.moreRequest.abort();
             page.moreRequest = null;
@@ -307,26 +391,10 @@ duomuApp.register(function* (shared) {
           page.kind = kind;
           page.rows = sortRowsDesc([...collected.values()]);
           page.next = "";
-        } else if (sameKind && (page.moreGen || 0) > startMoreGen) {
-          // A concurrent load-more appended deeper rows while this refresh ran:
-          // keep those strictly older rows alongside the refreshed window.
-          const cut = parseCursor(cursor);
-          const merged = new Map(collected);
-          let keptTail = false;
-          for (const row of page.rows) {
-            const fresh = merged.get(row.id);
-            if (fresh) {
-              merged.set(row.id, pickNewerRow(row, fresh, true));
-              continue;
-            }
-            if (cut && isStrictlyOlder(row, cut)) {
-              merged.set(row.id, row);
-              keptTail = true;
-            }
-          }
-          page.kind = kind;
-          page.rows = sortRowsDesc([...merged.values()]);
-          page.next = keptTail ? olderCursor(page.next, cursor) : cursor;
+        } else if (partialTail || (sameKind && (page.moreGen || 0) > startMoreGen)) {
+          // Either a chunk cap / non-monotonic cursor left an unverified tail,
+          // or a concurrent load-more appended deeper rows while refresh ran.
+          mergeVerifiedWithTail(collected, cursor);
         } else {
           page.kind = kind;
           page.rows = sortRowsDesc([...collected.values()]);
@@ -339,6 +407,10 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       if (err.name !== "AbortError" && page[reqField] === request) (0, shared.toast)(err.message, "attn");
     } finally {
+      if (!more) {
+        if (page.refreshPromise === request.done) page.refreshPromise = null;
+        resolveRefresh?.();
+      }
       if (page[reqField] === request) {
         page[reqField] = null;
         (0, shared.renderSessions)();
@@ -375,6 +447,7 @@ duomuApp.register(function* (shared) {
     if (!document.hidden && shared.sideView === "status" && shared.sideFold["status:archived"] === false) loadLifecycle("archived");
   }, 20000);
   async function lifecycleChanged() {
+    for (const p of Object.values(lifecycle)) p.changeGen = (p.changeGen || 0) + 1;
     (0, shared.loadMarks)();
     loadVisibleLifecycle();
     if (shared.view !== "ext" || !extCur?.startsWith("h:s-")) return;
@@ -395,6 +468,7 @@ duomuApp.register(function* (shared) {
         collie_archived: false, expected_version: h.version,
       });
       if (typeof lifecycle !== "undefined" && lifecycle.archived?.rows) {
+        lifecycle.archived.changeGen = (lifecycle.archived.changeGen || 0) + 1;
         lifecycle.archived.refreshRequest?.abort();
         lifecycle.archived.refreshRequest = null;
         lifecycle.archived.rows = lifecycle.archived.rows.filter((row) => row.id !== h.id);

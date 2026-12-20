@@ -62,6 +62,7 @@ duomuApp.register(function* (shared) {
           shared.hist = shared.hist.filter((row) => !matches(row));
         }
         const page = shared.lifecycle.archived;
+        page.changeGen = (page.changeGen || 0) + 1;
         page.request?.abort();
         page.request = null;
         page.refreshRequest?.abort();

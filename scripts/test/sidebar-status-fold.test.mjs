@@ -935,3 +935,164 @@ test("late load-more response cannot overwrite a newer re-archived head record o
   }
   assert.equal(page.next, `${staleS250.ms}:${staleS250.id}`, "cursor advances to the deeper boundary");
 });
+
+test("deep archived refresh beyond 4,200 rows continues across batches without truncating or rewinding cursor", async () => {
+  const baseMs = 1_800_000_000_000;
+  const mkArchived = (i) => {
+    const ms = baseMs - i * 1000;
+    return {
+      id: `s-${String(i).padStart(5, "0")}`,
+      kind: "codex",
+      archived_at: new Date(ms).toISOString(),
+      version: 1,
+      ms,
+    };
+  };
+  let db = Array.from({ length: 4250 }, (_, idx) => mkArchived(idx + 1));
+  let reqCount = 0;
+  const api = async (path) => {
+    if (path.startsWith("/api/session-lifecycle/counts")) return { stopped: 0, archived: db.length, archived_total: db.length };
+    reqCount++;
+    const q = new URLSearchParams(path.split("?")[1] || "");
+    const limit = Math.min(200, Math.max(20, Number(q.get("limit")) || 20));
+    let startIdx = 0;
+    const before = q.get("before");
+    if (before) {
+      const [stamp, id] = before.split(":");
+      const ms = Number(stamp);
+      startIdx = db.findIndex((row) => row.ms < ms || (row.ms === ms && row.id < id));
+      if (startIdx < 0) return { sessions: [], next: "" };
+    }
+    const slice = db.slice(startIdx, startIdx + limit);
+    const hasMore = startIdx + limit < db.length;
+    const last = slice.at(-1);
+    return { sessions: slice, next: hasMore && last ? `${last.ms}:${last.id}` : "" };
+  };
+  const origCursor = `${db[4219].ms}:s-04220`;
+  const page = { rows: db.slice(0, 4220), kind: "", next: origCursor };
+  const loader = vm.runInNewContext([
+    groupsCode,
+    sideGroupsCode,
+    "function readOnOpen() {}",
+    loaderCode,
+    "({ loadLifecycle })",
+  ].join("\n"), {
+    lifecycle: { stopped: { rows: [], kind: null, next: "" }, archived: page },
+    lifecycleCounts: { kind: "", counts: { stopped: 0, archived: db.length, archived_total: db.length } },
+    sideView: "status",
+    sideKind: "",
+    sideFold: { "status:archived": false },
+    api,
+    AbortController, URLSearchParams,
+    document: { hidden: false },
+    setInterval() {},
+    console: { warn() {} },
+    toast() {},
+    renderSessions() {},
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    store: { get: (k, d) => ({ sideView: "status", sideKind: "", sideFold: { "status:archived": false } }[k] ?? d), set() {} },
+  });
+
+  await loader.loadLifecycle("archived", false);
+  assert.equal(page.rows.length, 4220, "all 4,220 visited rows survive refresh past the 20-chunk batch boundary");
+  assert.equal(page.rows[4219].id, "s-04220");
+  assert.equal(page.next, origCursor, "cursor stays at s-04220 and never rewinds to s-04200");
+  assert.equal(reqCount, 22, "head 200 + 20 chunks of 200 + final chunk of 20 = 22 requests");
+
+  // Deleting s-04210 in the deep >4,200 tail is also revalidated and removed cleanly.
+  db = db.filter((row) => row.id !== "s-04210");
+  await loader.loadLifecycle("archived", false);
+  assert.equal(page.rows.some((row) => row.id === "s-04210"), false, "deleted deep tail row s-04210 is removed");
+  assert.equal(page.rows.some((row) => row.id === "s-04220"), true, "live deep tail row s-04220 stays visible");
+  assert.ok(page.rows.length >= 4219);
+});
+
+test("in-flight load-more spanning a session-lifecycle event discards stale deleted rows and refetches from current cursor", async () => {
+  const baseMs = 1_800_000_000_000;
+  const mkArchived = (i) => {
+    const ms = baseMs - i * 1000;
+    return {
+      id: `s-${String(i).padStart(5, "0")}`,
+      kind: "codex",
+      archived_at: new Date(ms).toISOString(),
+      version: 1,
+      ms,
+    };
+  };
+  let db = Array.from({ length: 260 }, (_, idx) => mkArchived(idx + 1));
+  let holdFirstMore = true;
+  let releaseHeldMore = null;
+  const queryServer = (path) => {
+    const q = new URLSearchParams(path.split("?")[1] || "");
+    const limit = Math.min(200, Math.max(20, Number(q.get("limit")) || 20));
+    let list = db;
+    const before = q.get("before");
+    if (before) {
+      const [stamp, id] = before.split(":");
+      const ms = Number(stamp);
+      list = db.filter((row) => row.ms < ms || (row.ms === ms && row.id < id));
+    }
+    const slice = list.slice(0, limit);
+    const hasMore = list.length > limit;
+    const last = slice.at(-1);
+    return { sessions: slice, next: hasMore && last ? `${last.ms}:${last.id}` : "" };
+  };
+  const api = (path) => {
+    if (path.startsWith("/api/session-lifecycle/counts")) {
+      return Promise.resolve({ stopped: 0, archived: db.length, archived_total: db.length });
+    }
+    const snap = queryServer(path);
+    if (path.includes("before=") && holdFirstMore) {
+      holdFirstMore = false;
+      return new Promise((resolve) => { releaseHeldMore = () => resolve(snap); });
+    }
+    return Promise.resolve(snap);
+  };
+  const lifecycleChangedCode = sliceBetween("  async function lifecycleChanged()", "  async function unarchiveLifecycle(");
+  const page = { rows: db.slice(0, 220), kind: "", next: `${db[219].ms}:s-00220` };
+  const runner = vm.runInNewContext([
+    groupsCode,
+    sideGroupsCode,
+    "function readOnOpen() {}",
+    loaderCode,
+    lifecycleChangedCode,
+    "({ loadLifecycle, lifecycleChanged })",
+  ].join("\n"), {
+    lifecycle: { stopped: { rows: [], kind: null, next: "" }, archived: page },
+    lifecycleCounts: { kind: "", counts: { stopped: 0, archived: db.length, archived_total: db.length } },
+    sideView: "status",
+    sideKind: "",
+    sideFold: { "status:archived": false },
+    view: "collie",
+    extCur: "",
+    loadMarks() {},
+    api,
+    AbortController, URLSearchParams,
+    document: { hidden: false },
+    setInterval() {},
+    console: { warn() {} },
+    toast() {},
+    renderSessions() {},
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    store: { get: (k, d) => ({ sideView: "status", sideKind: "", sideFold: { "status:archived": false } }[k] ?? d), set() {} },
+  });
+
+  // 1. Start load-more which captures pre-deletion s-00221..s-00240 (including s-00230) and suspends.
+  const morePromise = runner.loadLifecycle("archived", true);
+  assert.ok(releaseHeldMore, "pre-deletion load-more snapshot is captured and held");
+
+  // 2. Delete s-00230 on another device, emit session-lifecycle event, wait for refresh to finish.
+  db = db.filter((row) => row.id !== "s-00230");
+  await runner.lifecycleChanged();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(page.rows.length, 220);
+
+  // 3. Release stale pre-deletion load-more response (which still contains s-00230).
+  releaseHeldMore();
+  await morePromise;
+
+  assert.equal(page.rows.some((row) => row.id === "s-00230"), false, "deleted s-00230 must NEVER resurrect from stale pre-event load-more");
+  assert.equal(page.rows.length, 240, "post-event refetch loads 20 live rows beyond 220");
+  assert.equal(page.rows.at(-1).id, "s-00241", "replacement page advances past deleted s-00230 to s-00241");
+});
