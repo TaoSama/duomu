@@ -182,29 +182,9 @@ func (sp *Super) addAskLocked(w *Worker, a *Approval, grace time.Duration) *Entr
 	if grace > 0 {
 		ask.GraceUntil = now.Add(grace)
 	}
-	if ma, ok := sp.st.MutedAsks[w.PaneID]; !ok || ask.Sig == "" || ma.Sig != ask.Sig {
-		sp.clearMutedAskLocked(w.PaneID)
-	}
+	sp.clearMutedAskLocked(w.PaneID)
 	return sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: w.Name + " 等你确认",
 		At: now, Ref: w.Name, Tone: "blocked", Ask: ask})
-}
-
-// settleAskForNewSigLocked closes an older open dialog entry when the worker
-// screen has already advanced to newSig, preserving a live-verified mute/pin
-// that already belongs to newSig.
-func (sp *Super) settleAskForNewSigLocked(pane, newSig string) {
-	e := sp.lastAskLocked(pane)
-	if e == nil {
-		return
-	}
-	delete(sp.picked, pane)
-	if ma, ok := sp.st.MutedAsks[pane]; !ok || newSig == "" || ma.Sig != newSig {
-		sp.clearMutedAskLocked(pane)
-	}
-	if e.Ask.Done == nil {
-		e.Ask.Done = &Answer{At: time.Now()}
-		sp.changed()
-	}
 }
 
 // pickedFor: how long a page's word about the choice it clicked waits for
@@ -375,23 +355,14 @@ func (sp *Super) decisionForPaneLocked(pane string) *Decision {
 	return nil
 }
 
-// decisionOpenLocked: a notice about a decision that was settled, deferred, or
-// ask-muted before it went out is dropped.
+// decisionOpenLocked: a notice about a decision that was settled or deferred
+// before it went out is dropped.
 func (sp *Super) decisionOpenLocked(id string) bool {
 	if sp.st.Deferred[id] {
 		return false
 	}
 	d := sp.decisionLocked(id)
-	if d == nil {
-		return true
-	}
-	if d.Status != decisionOpen {
-		return false
-	}
-	if d.Kind == kindDialog && sp.isAskMutedLocked(d.Pane, d.Sig) {
-		return false
-	}
-	return true
+	return d == nil || d.Status == decisionOpen
 }
 
 // ---------------------------------------------------------------- notices

@@ -8,7 +8,6 @@ duomuApp.register(function* (shared) {
     get drawLive() { return drawLive; },
     get readDialog() { return readDialog; },
     get refreshChatAsk() { return refreshChatAsk; },
-    get refreshPaneAskView() { return () => { if (lastLive) drawLive(lastLive); }; },
     get FILE_RE() { return FILE_RE; },
     get detectCodeLang() { return detectCodeLang; },
     get highlightCode() { return highlightCode; },
@@ -552,27 +551,9 @@ duomuApp.register(function* (shared) {
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
     const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, shared.current));
-    const pane = shared.current || "";
-    const isDef = typeof shared.isAskDeferred === "function" && shared.isAskDeferred(pane, sig || "");
-    const pinSvg = typeof shared.ICON_PIN === "string"
-      ? shared.ICON_PIN
-      : (typeof globalThis.duomuIcons?.svg === "function" ? globalThis.duomuIcons.svg("pin") : "");
-    const deferLabel = isDef
-      ? (globalThis.DuomuI18n?.t("chat.deferPinned") ?? "已钉住待看")
-      : (globalThis.DuomuI18n?.t("chat.deferPin") ?? "钉住待看");
-    const deferTitle = isDef
-      ? (globalThis.DuomuI18n?.t("chat.deferUnpinTitle") ?? "已钉住待看（免提醒，点击恢复回待你确认）")
-      : (globalThis.DuomuI18n?.t("chat.deferPinTitle") ?? "转入已钉住：退出待确认、静音全部提醒，选项继续保留");
-    const deferBadge = isDef
-      ? `<div class="pin-ind is-deferred-pin ask-pin-ind">${pinSvg}<span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.deferPinBadge") ?? "已钉住待看 · 免提醒")}</span></div>`
-      : "";
-    const deferBtn = pane && (sig || isDef)
-      ? `<button type="button" class="reply-defer ask-defer-btn${isDef ? " is-on" : ""}" data-defer-ask="${(0, shared.esc)(pane)}" data-defer-sig="${(0, shared.esc)(sig || "")}" data-defer-summary="${(0, shared.esc)(`${who}：${q}`)}" aria-pressed="${isDef}" title="${(0, shared.esc)(deferTitle)}" aria-label="${(0, shared.esc)(deferTitle)}">${pinSvg}<span class="reply-defer-txt">${(0, shared.esc)(deferLabel)}</span></button>`
-      : "";
-    return `<div class="ask${isDef ? " is-deferred" : ""}" data-pane="${(0, shared.esc)(pane)}" data-sig="${(0, shared.esc)(sig || "")}">
-      ${deferBadge}
-      <div class="ask-head"><span class="dot ${isDef ? "muted-wait" : "blocked"}"></span><span class="who">${(0, shared.esc)(who)}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
-        ${deferBtn}<button data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.DuomuI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.DuomuI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
+    return `<div class="ask" data-sig="${(0, shared.esc)(sig || "")}">
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
+        <button data-raw>${(0, shared.esc)(shared.showRaw ? (globalThis.DuomuI18n?.t("pane.hideTerm") ?? "收起终端") : (globalThis.DuomuI18n?.t("chat.viewTerm") ?? "查看终端"))}</button></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${(0, shared.approvalMarkHTML)(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
       ${(0, shared.approvalPreviewHTML)(a)}
@@ -600,17 +581,6 @@ duomuApp.register(function* (shared) {
     const b = e.target.closest("button"), pane = shared.current;
     if (!b || !pane) return;
     if (b.hasAttribute("data-raw")) { shared.showRaw = !shared.showRaw; if (lastLive) drawLive(lastLive); return; }
-    const deferAskBtn = b.hasAttribute("data-defer-ask") ? b : (b.closest?.("[data-defer-ask]")?.hasAttribute?.("data-defer-ask") ? b.closest("[data-defer-ask]") : null);
-    if (deferAskBtn) {
-      e.preventDefault?.();
-      const card = deferAskBtn.closest?.(".ask");
-      const sig = deferAskBtn.dataset?.deferSig || card?.dataset?.sig || "";
-      const summary = deferAskBtn.dataset?.deferSummary || "";
-      const choices = [...(card?.querySelectorAll?.(".choice[data-label]") || [])].map((el) => el.dataset.label).filter(Boolean);
-      const isOn = !!deferAskBtn.classList?.contains("is-on");
-      void shared.deferAsk?.(pane, sig, !isOn, { summary, choices });
-      return;
-    }
     const card = b.closest(".ask"), choice = b.dataset.label, key = b.dataset.k;
     if (!card || card.dataset.busy || (choice == null && !key)) return;
     card.dataset.busy = "1";

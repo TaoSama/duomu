@@ -637,42 +637,31 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superDeferPending(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID       string   `json:"id"`
-		Pane     string   `json:"pane"`
-		Sig      string   `json:"sig"`
-		Summary  string   `json:"summary"`
-		Choices  []string `json:"choices"`
-		Deferred bool     `json:"deferred"`
+		ID       string `json:"id"`
+		Pane     string `json:"pane"`
+		Deferred bool   `json:"deferred"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	id := strings.TrimSpace(body.ID)
 	pane := strings.TrimSpace(body.Pane)
-	if id == "" && pane == "" {
-		writeJSON(w, 400, map[string]any{"error": "id or pane is required"})
+	if pane != "" || strings.HasPrefix(id, "pane:") {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": errDeferUnsupported.Error()})
 		return
 	}
-	var (
-		res deferPendingResult
-		err error
-	)
-	if pane != "" || strings.HasPrefix(id, panePinPrefix) {
-		targetPane := pane
-		if targetPane == "" {
-			targetPane = strings.TrimPrefix(id, panePinPrefix)
-		}
-		res, err = s.sup.DeferAsk(r.Context(), targetPane, body.Sig, body.Summary, body.Choices, body.Deferred)
-	} else {
-		res, err = s.sup.DeferPending(id, body.Deferred)
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id is required"})
+		return
 	}
+	res, err := s.sup.DeferPending(id, body.Deferred)
 	switch {
+	case errors.Is(err, errDeferUnsupported):
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 	case errors.Is(err, errDeferNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 	case errors.Is(err, errDeferSettled):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
-	case errors.Is(err, errAskProbeFailed):
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 	case err != nil:
 		queuedWriteError(w, err)
 	default:

@@ -1,7 +1,6 @@
 package duomu
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -114,14 +113,6 @@ type PinnedItem struct {
 	Options       []string  `json:"options,omitempty"`
 	Check         bool      `json:"check,omitempty"`
 	RequireChoice bool      `json:"require_choice,omitempty"`
-	Pane          string    `json:"pane,omitempty"`
-	Sig           string    `json:"sig,omitempty"`
-}
-
-const panePinPrefix = "pane:"
-
-func panePinID(pane string) string {
-	return panePinPrefix + strings.TrimSpace(pane)
 }
 
 // trimPinnedPreferringDeferred caps pinned to at most limit items while
@@ -162,10 +153,10 @@ func trimPinnedPreferringDeferred(pinned []string, deferred map[string]bool, lim
 }
 
 var (
-	errPinNotFound    = errors.New("找不到这条可钉住的消息")
-	errDeferNotFound  = errors.New("找不到这条可钉住的消息")
-	errDeferSettled   = errors.New("这条确认已经处理")
-	errAskProbeFailed = errors.New("无法读取当前审批状态，请重试")
+	errPinNotFound      = errors.New("找不到这条可钉住的消息")
+	errDeferNotFound    = errors.New("找不到这条可钉住的消息")
+	errDeferSettled     = errors.New("这条确认已经处理")
+	errDeferUnsupported = errors.New("终端窗格弹窗不支持转入已钉住")
 )
 
 type deferPendingResult struct {
@@ -302,12 +293,6 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 		source = pinSourceManual
 	}
 	sp.mu.Lock()
-	if !pinned && strings.HasPrefix(id, panePinPrefix) {
-		pane := strings.TrimPrefix(id, panePinPrefix)
-		_, err = sp.deferAskLocked(pane, "", "", false, "", nil, false, sp.now())
-		sp.mu.Unlock()
-		return false, err
-	}
 	if !pinned && sp.st.Deferred[id] {
 		_, err = sp.deferPendingLocked(id, false)
 		hasDB := sp.db != nil
@@ -339,21 +324,16 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 			nextPendingResumed[k] = at
 		}
 	}
-	nextMuted := make(map[string]MutedAsk, len(sp.st.MutedAsks))
-	for k, v := range sp.st.MutedAsks {
-		nextMuted[k] = v
-	}
 	nextHeld := append([]string(nil), sp.st.Held...)
 	var (
 		evicted            []string
 		evictedOpenEntries []string
-		evictedOpenPanes   []string
 		dropHeld           []string
 		restoreHeldEntries []*Entry
 	)
 	if pinned {
 		if idx < 0 {
-			if source == pinSourceAuto && sp.livePinCountLocked() >= maxPinned {
+			if source == pinSourceAuto && len(sp.st.Pinned) >= maxPinned {
 				sp.mu.Unlock()
 				return true, nil
 			}
@@ -363,16 +343,10 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 			}
 			nextPinned = append(nextPinned, id)
 			if len(nextPinned) > maxPinned {
-				nextPinned, evicted, evictedOpenEntries, evictedOpenPanes = sp.capPinnedLocked(nextPinned, nextDeferred, nextMuted)
+				nextPinned, evicted, evictedOpenEntries = sp.capPinnedLocked(nextPinned, nextDeferred)
 				for _, drop := range evicted {
 					delete(nextPinAuto, drop)
 					delete(nextDeferred, drop)
-					if strings.HasPrefix(drop, panePinPrefix) {
-						delete(nextMuted, strings.TrimPrefix(drop, panePinPrefix))
-					}
-				}
-				for _, evPane := range evictedOpenPanes {
-					delete(nextMuted, evPane)
 				}
 				for _, drop := range evictedOpenEntries {
 					nextPendingResumed[drop] = now
@@ -431,7 +405,6 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 		nextState.Deferred = nextDeferred
 		nextState.PendingResumed = nextPendingResumed
 		nextState.Held = nextHeld
-		nextState.MutedAsks = nextMuted
 		if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, nil); err != nil {
 			sp.mu.Unlock()
 			return false, err
@@ -447,7 +420,6 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 	sp.st.Deferred = nextDeferred
 	sp.st.PendingResumed = nextPendingResumed
 	sp.st.Held = nextHeld
-	sp.st.MutedAsks = nextMuted
 	for _, drop := range evicted {
 		delete(sp.pinnedCache, drop)
 	}
@@ -565,72 +537,16 @@ func (sp *Super) cacheHeldBeforeTrimLocked(held []string) {
 	}
 }
 
-func (sp *Super) isDeferredPaneOpenLocked(pane string, muted map[string]MutedAsk) bool {
-	if pane == "" {
-		return false
-	}
-	ma, ok := muted[pane]
-	if !ok || !ma.Deferred || ma.Sig == "" {
-		return false
-	}
-	if last := sp.lastAskLocked(pane); last != nil {
-		if w := sp.st.Workers[last.Ref]; w != nil && w.Ended {
-			return false
-		}
-		if last.Ask.Sig == ma.Sig {
-			return last.Ask.Done == nil
-		}
-		if ma.PriorAskID != "" && idNum(last.ID) <= idNum(ma.PriorAskID) {
-			return true
-		}
-		return false
-	}
-	return true
-}
-
-func (sp *Super) livePinCountLocked() int {
-	n := 0
-	for _, id := range sp.st.Pinned {
-		if strings.HasPrefix(id, panePinPrefix) {
-			if sp.isDeferredPaneOpenLocked(strings.TrimPrefix(id, panePinPrefix), sp.st.MutedAsks) {
-				n++
-			}
-			continue
-		}
-		n++
-	}
-	return n
-}
-
-func (sp *Super) capPinnedLocked(pinned []string, deferred map[string]bool, muted map[string]MutedAsk) (kept, evicted, evictedOpenEntries, evictedOpenPanes []string) {
-	// Drop any already-settled/stale pane pins first so dead pane records never
-	// waste a slot or evict an active pin.
-	cleaned := make([]string, 0, len(pinned))
-	for i, id := range pinned {
-		if i < len(pinned)-1 && strings.HasPrefix(id, panePinPrefix) {
-			pane := strings.TrimPrefix(id, panePinPrefix)
-			if !sp.isDeferredPaneOpenLocked(pane, muted) {
-				evicted = append(evicted, id)
-				continue
-			}
-		}
-		cleaned = append(cleaned, id)
-	}
-	if len(cleaned) <= maxPinned {
-		return cleaned, evicted, nil, nil
+func (sp *Super) capPinnedLocked(pinned []string, deferred map[string]bool) (kept, evicted, evictedOpenEntries []string) {
+	if len(pinned) <= maxPinned {
+		return append([]string(nil), pinned...), nil, nil
 	}
 	// Never evict the newly appended pin at the tail; select eviction victims
 	// from existing entries, preferring non-deferred pins before open deferred ones.
-	tail := cleaned[len(cleaned)-1]
-	existing := cleaned[:len(cleaned)-1]
-	openDeferred := make(map[string]bool, len(deferred)+len(muted))
+	tail := pinned[len(pinned)-1]
+	existing := pinned[:len(pinned)-1]
+	openDeferred := make(map[string]bool, len(deferred))
 	for _, id := range existing {
-		if strings.HasPrefix(id, panePinPrefix) {
-			if sp.isDeferredPaneOpenLocked(strings.TrimPrefix(id, panePinPrefix), muted) {
-				openDeferred[id] = true
-			}
-			continue
-		}
 		if deferred[id] && sp.deferredDecisionOpenLocked(id) {
 			openDeferred[id] = true
 		}
@@ -639,16 +555,11 @@ func (sp *Super) capPinnedLocked(pinned []string, deferred map[string]bool, mute
 	kept = append(keptExisting, tail)
 	evicted = append(evicted, ev...)
 	for _, id := range ev {
-		if !openDeferred[id] {
-			continue
-		}
-		if strings.HasPrefix(id, panePinPrefix) {
-			evictedOpenPanes = append(evictedOpenPanes, strings.TrimPrefix(id, panePinPrefix))
-		} else {
+		if openDeferred[id] {
 			evictedOpenEntries = append(evictedOpenEntries, id)
 		}
 	}
-	return kept, evicted, evictedOpenEntries, evictedOpenPanes
+	return kept, evicted, evictedOpenEntries
 }
 
 func (sp *Super) deferPendingLocked(id string, deferred bool) (deferPendingResult, error) {
@@ -656,11 +567,10 @@ func (sp *Super) deferPendingLocked(id string, deferred bool) (deferPendingResul
 	if id == "" {
 		return deferPendingResult{}, errors.New("id is required")
 	}
-	now := sp.now()
-	if strings.HasPrefix(id, panePinPrefix) {
-		pane := strings.TrimPrefix(id, panePinPrefix)
-		return sp.deferAskLocked(pane, "", "", false, "", nil, deferred, now)
+	if strings.HasPrefix(id, "pane:") {
+		return deferPendingResult{}, errDeferUnsupported
 	}
+	now := sp.now()
 	if deferred {
 		if sp.st.Deferred[id] && slices.Contains(sp.st.Pinned, id) {
 			return deferPendingResult{Deferred: true, Pinned: true}, nil
@@ -669,25 +579,18 @@ func (sp *Super) deferPendingLocked(id string, deferred bool) (deferPendingResul
 		if e == nil {
 			return deferPendingResult{}, errDeferNotFound
 		}
-		// Dialog entries from managed worker panes delegate to pane ask deferral.
 		if e.Ask != nil {
-			if e.Ask.Done != nil || e.quietAsk() {
-				return deferPendingResult{}, errDeferSettled
-			}
-			if w := sp.st.Workers[e.Ref]; w == nil || w.Ended {
-				return deferPendingResult{}, errDeferSettled
-			}
-			return sp.deferAskLocked(e.Ask.Pane, e.Ask.Sig, "", false, entryTask(e)+" 需要你确认", e.Ask.Choices, true, now)
+			return deferPendingResult{}, errDeferUnsupported
 		}
 		if !sp.canDeferLocked(e, idx, now) {
 			return deferPendingResult{}, errDeferSettled
 		}
 		return sp.commitDeferPendingLocked(id, e, idx, true, now)
 	}
+	if e, _ := sp.entryLocked(id); e != nil && e.Ask != nil {
+		return deferPendingResult{}, errDeferUnsupported
+	}
 	if !sp.st.Deferred[id] {
-		if e, _ := sp.entryLocked(id); e != nil && e.Ask != nil {
-			return sp.deferAskLocked(e.Ask.Pane, e.Ask.Sig, "", false, "", nil, false, now)
-		}
 		return deferPendingResult{Deferred: false, Pinned: slices.Contains(sp.st.Pinned, id)}, nil
 	}
 	e, idx := sp.entryLocked(id)
@@ -717,26 +620,16 @@ func (sp *Super) commitDeferPendingLocked(id string, e *Entry, idx int, deferred
 			nextPendingResumed[k] = at
 		}
 	}
-	nextMuted := make(map[string]MutedAsk, len(sp.st.MutedAsks))
-	for k, v := range sp.st.MutedAsks {
-		nextMuted[k] = v
-	}
-	var evicted, evictedOpenDeferred, evictedOpenPanes []string
+	var evicted, evictedOpenDeferred []string
 	var autoChanges *autoPickChanges
 	if deferred {
 		if !slices.Contains(nextPinned, id) {
 			nextPinned = append(nextPinned, id)
 			if len(nextPinned) > maxPinned {
-				nextPinned, evicted, evictedOpenDeferred, evictedOpenPanes = sp.capPinnedLocked(nextPinned, nextDeferred, nextMuted)
+				nextPinned, evicted, evictedOpenDeferred = sp.capPinnedLocked(nextPinned, nextDeferred)
 				for _, drop := range evicted {
 					delete(nextPinAuto, drop)
 					delete(nextDeferred, drop)
-					if strings.HasPrefix(drop, panePinPrefix) {
-						delete(nextMuted, strings.TrimPrefix(drop, panePinPrefix))
-					}
-				}
-				for _, evPane := range evictedOpenPanes {
-					delete(nextMuted, evPane)
 				}
 			}
 		}
@@ -802,7 +695,6 @@ func (sp *Super) commitDeferPendingLocked(id string, e *Entry, idx int, deferred
 		nextState.Deferred = nextDeferred
 		nextState.PendingResumed = nextPendingResumed
 		nextState.Held = nextHeld
-		nextState.MutedAsks = nextMuted
 		if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
 			return deferPendingResult{}, err
 		}
@@ -818,7 +710,6 @@ func (sp *Super) commitDeferPendingLocked(id string, e *Entry, idx int, deferred
 	sp.st.Deferred = nextDeferred
 	sp.st.PendingResumed = nextPendingResumed
 	sp.st.Held = nextHeld
-	sp.st.MutedAsks = nextMuted
 	for _, dropID := range dropHeld {
 		delete(sp.heldCache, dropID)
 	}
@@ -855,266 +746,9 @@ func (sp *Super) commitDeferPendingLocked(id string, e *Entry, idx int, deferred
 	}, nil
 }
 
-// DeferAsk defers a blocked managed worker or external session pane approval
-// dialog into Pinned (reusing MutedAsks fingerprint validation so every
-// reminder channel is silenced while terminal choices stay clickable), or
-// restores it back to active pending reminders when deferred is false.
-func (sp *Super) DeferAsk(ctx context.Context, pane, sig, summary string, choices []string, deferred bool) (deferPendingResult, error) {
-	pane = strings.TrimSpace(pane)
-	if pane == "" {
-		return deferPendingResult{}, errors.New("pane is required")
-	}
-	sig = strings.TrimSpace(sig)
-	summary = strings.TrimSpace(summary)
-	liveSig := ""
-	hasLiveProbe := false
-	if deferred && sp.s != nil && sp.s.herdr != nil {
-		hasLiveProbe = true
-		got, ok, err := sp.s.readLiveApprovalSigErr(ctx, pane)
-		if err != nil {
-			return deferPendingResult{}, errAskProbeFailed
-		}
-		if !ok || got == "" {
-			return deferPendingResult{}, errDeferSettled
-		}
-		liveSig = got
-	}
-	sp.mu.Lock()
-	res, err := sp.deferAskLocked(pane, sig, liveSig, hasLiveProbe, summary, choices, deferred, sp.now())
-	sp.mu.Unlock()
-	return res, err
-}
-
-func (sp *Super) deferAskLocked(pane, sig, liveSig string, hasLiveProbe bool, summary string, choices []string, deferred bool, now time.Time) (deferPendingResult, error) {
-	pane = strings.TrimSpace(pane)
-	if pane == "" {
-		return deferPendingResult{}, errors.New("pane is required")
-	}
-	sig = strings.TrimSpace(sig)
-	pid := panePinID(pane)
-
-	nextPinned := append([]string(nil), sp.st.Pinned...)
-	nextPinAuto := make(map[string]bool, len(sp.st.PinAuto))
-	for k, on := range sp.st.PinAuto {
-		if on {
-			nextPinAuto[k] = true
-		}
-	}
-	nextDeferred := make(map[string]bool, len(sp.st.Deferred)+1)
-	for k, on := range sp.st.Deferred {
-		if on {
-			nextDeferred[k] = true
-		}
-	}
-	nextPendingResumed := make(map[string]time.Time, len(sp.st.PendingResumed))
-	for k, at := range sp.st.PendingResumed {
-		if !at.IsZero() && !sp.st.Dismissed[k] {
-			nextPendingResumed[k] = at
-		}
-	}
-	nextMuted := make(map[string]MutedAsk, len(sp.st.MutedAsks)+1)
-	for k, v := range sp.st.MutedAsks {
-		nextMuted[k] = v
-	}
-	var (
-		evicted            []string
-		evictedOpenEntries []string
-		evictedOpenPanes   []string
-		dropHeld           []string
-		restoreHeldEntries []*Entry
-	)
-	restored := false
-	if deferred {
-		last := sp.lastAskLocked(pane)
-		priorAskID := ""
-		if hasLiveProbe {
-			if liveSig == "" {
-				return deferPendingResult{}, errDeferSettled
-			}
-			if sig != "" && sig != liveSig {
-				return deferPendingResult{}, errDeferSettled
-			}
-			if last != nil {
-				if w := sp.st.Workers[last.Ref]; w != nil && w.Ended {
-					return deferPendingResult{}, errDeferSettled
-				}
-				if last.Ask.Sig != liveSig {
-					priorAskID = last.ID
-				}
-			}
-			sig = liveSig
-		} else {
-			if existing, had := nextMuted[pane]; had && existing.Sig != "" && sig != "" && existing.Sig != sig {
-				return deferPendingResult{}, errDeferSettled
-			}
-			if last != nil && (last.Ask.Done != nil || (sp.st.Workers[last.Ref] != nil && sp.st.Workers[last.Ref].Ended)) {
-				return deferPendingResult{}, errDeferSettled
-			}
-			entrySig := sp.currentAskSigLocked(pane)
-			if entrySig != "" {
-				if sig != "" && sig != entrySig {
-					return deferPendingResult{}, errDeferSettled
-				}
-				sig = entrySig
-			} else if sig == "" {
-				return deferPendingResult{}, errDeferSettled
-			}
-		}
-		if summary == "" {
-			if last != nil {
-				summary = entryTask(last) + " 需要你确认"
-			} else {
-				summary = "终端审批待看"
-			}
-		}
-		if len(choices) == 0 && last != nil && last.Ask.Sig == sig && len(last.Ask.Choices) > 0 {
-			choices = slices.Clone(last.Ask.Choices)
-		}
-		nextMuted[pane] = MutedAsk{
-			Sig:        sig,
-			MutedAt:    now,
-			Deferred:   true,
-			Summary:    clip(oneLine(summary), 120),
-			Choices:    cleanOptions(choices),
-			PriorAskID: priorAskID,
-		}
-		if !slices.Contains(nextPinned, pid) {
-			nextPinned = append(nextPinned, pid)
-			if len(nextPinned) > maxPinned {
-				nextPinned, evicted, evictedOpenEntries, evictedOpenPanes = sp.capPinnedLocked(nextPinned, nextDeferred, nextMuted)
-				for _, drop := range evicted {
-					delete(nextPinAuto, drop)
-					delete(nextDeferred, drop)
-					if strings.HasPrefix(drop, panePinPrefix) {
-						delete(nextMuted, strings.TrimPrefix(drop, panePinPrefix))
-					}
-				}
-				for _, evPane := range evictedOpenPanes {
-					delete(nextMuted, evPane)
-				}
-				for _, drop := range evictedOpenEntries {
-					nextPendingResumed[drop] = now
-					de, dIdx := sp.entryLocked(drop)
-					if de == nil {
-						de = sp.entryForPinLocked(drop)
-						dIdx = -1
-					}
-					if de != nil && (dIdx < 0 || dIdx < len(sp.st.Entries)-keepEntries) && askEntry(de) {
-						restoreHeldEntries = append(restoreHeldEntries, de)
-					}
-				}
-			}
-		}
-		delete(nextPinAuto, pid)
-		nextDeferred[pid] = true
-	} else {
-		existing, had := nextMuted[pane]
-		if !had {
-			if pIdx := slices.Index(nextPinned, pid); pIdx < 0 && !nextDeferred[pid] {
-				return deferPendingResult{Deferred: false, Pinned: false}, nil
-			}
-		} else {
-			if sig != "" && existing.Sig != "" && existing.Sig != sig {
-				return deferPendingResult{}, errDeferSettled
-			}
-			delete(nextMuted, pane)
-			restored = true
-		}
-		if pIdx := slices.Index(nextPinned, pid); pIdx >= 0 {
-			nextPinned = slices.Delete(nextPinned, pIdx, pIdx+1)
-		}
-		delete(nextPinAuto, pid)
-		delete(nextDeferred, pid)
-	}
-
-	nextHeld, dropHeld := sp.nextHeldWithResumedLocked(now, sp.st.Dismissed, nextDeferred, nextPendingResumed, sp.peekHeldEntryLocked)
-	for _, re := range restoreHeldEntries {
-		if re == nil || slices.Contains(nextHeld, re.ID) {
-			continue
-		}
-		nextHeld = append(nextHeld, re.ID)
-	}
-	if n := len(nextHeld); n > maxHeld {
-		dropHeld = append(dropHeld, nextHeld[:n-maxHeld]...)
-		nextHeld = nextHeld[n-maxHeld:]
-	}
-
-	if sp.db != nil {
-		stagedChat, extraKV, err := sp.stageTopicChatForCommitLocked()
-		if err != nil {
-			return deferPendingResult{}, err
-		}
-		nextState := *sp.st
-		nextState.Pinned = nextPinned
-		nextState.PinAuto = nextPinAuto
-		nextState.Deferred = nextDeferred
-		nextState.PendingResumed = nextPendingResumed
-		nextState.Held = nextHeld
-		nextState.MutedAsks = nextMuted
-		if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, nil); err != nil {
-			return deferPendingResult{}, err
-		}
-		sp.applyCommittedTopicChatLocked(stagedChat)
-		sp.markTopicMetaSavedLocked(extraKV)
-		sp.dirty, sp.deletedTimers = false, nil
-	} else {
-		sp.dirty = true
-	}
-	sp.st.Pinned = nextPinned
-	sp.st.PinAuto = nextPinAuto
-	sp.st.Deferred = nextDeferred
-	sp.st.PendingResumed = nextPendingResumed
-	sp.st.Held = nextHeld
-	sp.st.MutedAsks = nextMuted
-	for _, drop := range evicted {
-		delete(sp.pinnedCache, drop)
-	}
-	for _, dropID := range dropHeld {
-		delete(sp.heldCache, dropID)
-	}
-	for _, re := range restoreHeldEntries {
-		if re != nil && slices.Contains(sp.st.Held, re.ID) {
-			sp.cacheHeldEntryLocked(re.ID, re)
-		}
-	}
-	if sp.db != nil {
-		sp.cacheHeldBeforeTrimLocked(sp.st.Held)
-		sp.st.trim()
-		sp.pruneSearchHashesLocked()
-	}
-	sp.notifySubscribersLocked()
-	return deferPendingResult{
-		Deferred: deferred,
-		Pinned:   deferred,
-		Restored: restored,
-	}, nil
-}
-
 func (sp *Super) pinnedLocked() []PinnedItem {
 	out := make([]PinnedItem, 0, len(sp.st.Pinned))
 	for _, id := range sp.st.Pinned {
-		if strings.HasPrefix(id, panePinPrefix) {
-			pane := strings.TrimPrefix(id, panePinPrefix)
-			if !sp.isDeferredPaneOpenLocked(pane, sp.st.MutedAsks) {
-				continue
-			}
-			ma := sp.st.MutedAsks[pane]
-			sum := ma.Summary
-			if sum == "" {
-				sum = "终端审批待看"
-			}
-			out = append(out, PinnedItem{
-				ID:       id,
-				At:       ma.MutedAt,
-				Summary:  sum,
-				Role:     "pane",
-				Deferred: true,
-				Options:  slices.Clone(ma.Choices),
-				Pane:     pane,
-				Sig:      ma.Sig,
-			})
-			continue
-		}
 		e := sp.entryForPinLocked(id)
 		if e == nil {
 			continue

@@ -184,7 +184,6 @@
     "chat.deferUnpinRestoredToast": ["已取消钉住，已恢复回待你确认", "Unpinned and restored to pending"],
     "chat.deferUnpinToast": ["已取消钉住", "Unpinned"],
     "chat.deferSettledToast": ["已拍板 · 已自动取消钉住", "Decided · automatically unpinned"],
-    "chat.pendingAskPinTag": ["审批待看", "Approval"],
     "chat.pendingPinQuickTitle": ["钉住待看（免提醒）", "Pin for later (muted)"],
     "chat.pendingPinnedHint": ["免提醒 · 点条目回原消息拍板", "Muted · click to jump back and decide"],
     "chat.pendingOptCount": ["{n} 个选项", "{n} options"],

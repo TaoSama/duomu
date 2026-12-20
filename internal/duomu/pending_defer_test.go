@@ -3,14 +3,12 @@ package duomu
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -759,12 +757,11 @@ func TestDeferPendingFiltersAndDropsAlreadyQueuedDailyReminder(t *testing.T) {
 	}
 }
 
-func TestDeferPendingCoversManagedWorkerAndExternalPaneAsks(t *testing.T) {
+func TestDeferPendingRejectsCLITerminalApprovals(t *testing.T) {
 	sp, db, call := newPendingTestEnv(t)
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.Local)
 	sp.nowFn = func() time.Time { return now }
 
-	// 1. Managed worker blocked on terminal approval dialog (e.Ask != nil).
 	paneW := "w9:p1"
 	sigW := "sig-worker-approval"
 	sp.mu.Lock()
@@ -781,7 +778,7 @@ func TestDeferPendingCoversManagedWorkerAndExternalPaneAsks(t *testing.T) {
 		Tone:   "blocked",
 		Ref:    "worker-a",
 		Text:   "worker-a 等待权限审批",
-		At:     now.Add(-26 * time.Hour),
+		At:     now.Add(-5 * time.Minute),
 		Ask: &DialogAsk{
 			Pane:    paneW,
 			Sig:     sigW,
@@ -789,78 +786,62 @@ func TestDeferPendingCoversManagedWorkerAndExternalPaneAsks(t *testing.T) {
 		},
 	}
 	sp.st.Entries = append(sp.st.Entries, askEntry)
+	sp.changed()
 	sp.mu.Unlock()
 	sp.flush()
 
-	rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane":     paneW,
-		"sig":      sigW,
-		"summary":  "worker-a：允许执行脚本？",
-		"choices":  []string{"允许一次", "拒绝"},
-		"deferred": true,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("defer managed pane = %d %s", rec.Code, rec.Body.String())
+	cases := []struct {
+		name string
+		body map[string]any
+	}{
+		{name: "pane field defer", body: map[string]any{"pane": paneW, "deferred": true}},
+		{name: "pane field undefer", body: map[string]any{"pane": paneW, "deferred": false}},
+		{name: "pane id prefix defer", body: map[string]any{"id": "pane:" + paneW, "deferred": true}},
+		{name: "pane id prefix undefer", body: map[string]any{"id": "pane:" + paneW, "deferred": false}},
+		{name: "worker ask entry defer", body: map[string]any{"id": askEntry.ID, "deferred": true}},
+		{name: "worker ask entry undefer", body: map[string]any{"id": askEntry.ID, "deferred": false}},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := call(http.MethodPost, "/api/super/defer-pending", tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s = HTTP %d %s, want 400", tc.name, rec.Code, rec.Body.String())
+			}
+			sp.mu.Lock()
+			muted := sp.isAskMutedLocked(paneW, sigW)
+			open := sp.decisionOpenLocked(askEntry.ID)
+			pinLen := len(sp.st.Pinned)
+			defLen := len(sp.st.Deferred)
+			sp.mu.Unlock()
+			if muted || !open || pinLen != 0 || defLen != 0 {
+				t.Fatalf("%s mutated state: muted=%v open=%v pins=%d deferred=%d", tc.name, muted, open, pinLen, defLen)
+			}
+			reloaded, err := loadState(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reloaded.MutedAsks) != 0 || len(reloaded.Pinned) != 0 || len(reloaded.Deferred) != 0 {
+				t.Fatalf("%s wrote to SQLite: muted=%+v pins=%v deferred=%+v", tc.name, reloaded.MutedAsks, reloaded.Pinned, reloaded.Deferred)
+			}
+		})
+	}
+
+	// An existing manual mute on MutedAsks must not be cleared by an unsupported undefer call.
 	sp.mu.Lock()
-	if !sp.isAskMutedLocked(paneW, sigW) {
-		sp.mu.Unlock()
-		t.Fatalf("expected managed pane to be ask-muted after defer")
-	}
-	if sp.decisionOpenLocked(askEntry.ID) {
-		sp.mu.Unlock()
-		t.Fatalf("expected decisionOpenLocked=false for deferred managed pane ask")
-	}
+	sp.st.MutedAsks[paneW] = MutedAsk{Sig: sigW, MutedAt: now}
+	sp.changed()
 	sp.mu.Unlock()
+	sp.flush()
 
-	pins := superPinnedSnapshot(t, call)
-	foundPanePin := false
-	for _, p := range pins {
-		if p.ID == panePinID(paneW) && p.Pane == paneW && p.Deferred && len(p.Options) == 2 {
-			foundPanePin = true
-		}
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": askEntry.ID, "deferred": false}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("undefer worker ask entry with existing mute = HTTP %d %s, want 400", rec.Code, rec.Body.String())
 	}
-	if !foundPanePin {
-		t.Fatalf("managed pane missing from pinned snapshot: %+v", pins)
-	}
-
 	reloaded, err := loadState(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ma, ok := reloaded.MutedAsks[paneW]; !ok || !ma.Deferred || ma.Sig != sigW {
-		t.Fatalf("reloaded MutedAsks[%s] = %+v, want Deferred=true Sig=%q", paneW, ma, sigW)
-	}
-
-	// Answering the dialog automatically clears the deferred pane pin.
-	sp.mu.Lock()
-	sp.settleAskLocked(paneW, "允许一次", byYou)
-	sp.mu.Unlock()
-	if pinsAfter := superPinnedSnapshot(t, call); len(pinsAfter) != 0 {
-		t.Fatalf("expected deferred pane pin to auto-clear on settleAskLocked, got %+v", pinsAfter)
-	}
-
-	// 2. External non-worker pane approval dialog deferred by pane+sig and unpinned via /api/super/pin.
-	paneExt := "ext-4:p1"
-	sigExt := "sig-ext-approval"
-	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane":     paneExt,
-		"sig":      sigExt,
-		"summary":  "external-cli：确认运行迁移？",
-		"choices":  []string{"继续", "取消"},
-		"deferred": true,
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("defer external pane = %d %s", rec.Code, rec.Body.String())
-	}
-	pinsExt := superPinnedSnapshot(t, call)
-	if len(pinsExt) != 1 || pinsExt[0].ID != panePinID(paneExt) || !pinsExt[0].Deferred {
-		t.Fatalf("external pane pin = %+v", pinsExt)
-	}
-	if rec := call(http.MethodPost, "/api/super/pin", map[string]any{"id": panePinID(paneExt), "pinned": false}); rec.Code != http.StatusOK {
-		t.Fatalf("unpin external pane = %d %s", rec.Code, rec.Body.String())
-	}
-	if pinsFinal := superPinnedSnapshot(t, call); len(pinsFinal) != 0 {
-		t.Fatalf("expected external pane pin cleared after unpin, got %+v", pinsFinal)
+	if _, ok := reloaded.MutedAsks[paneW]; !ok {
+		t.Fatalf("unsupported undefer call cleared existing MutedAsks[%s]", paneW)
 	}
 }
 
@@ -945,215 +926,6 @@ func TestDeferPendingFullCapPinWriteFailureRejectsAndPreservesConsistency(t *tes
 	}
 }
 
-func TestDeferAskRejectsStaleSignatureOverwriteAndUnpin(t *testing.T) {
-	sp, db, call := newPendingTestEnv(t)
-	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
-	sp.nowFn = func() time.Time { return now }
-
-	paneW := "w9:p1"
-	sigOld := "sig-old-1"
-	sigNew := "sig-new-2"
-	sp.mu.Lock()
-	sp.st.Workers["worker-a"] = &Worker{
-		Name:   "worker-a",
-		PaneID: paneW,
-		Status: "blocked",
-		Thread: mainThread,
-	}
-	oldAsk := &Entry{
-		ID:     sp.st.nextID("e"),
-		Role:   "event",
-		Thread: mainThread,
-		Tone:   "blocked",
-		Ref:    "worker-a",
-		Text:   "worker-a 旧审批",
-		At:     now.Add(-2 * time.Minute),
-		Ask: &DialogAsk{
-			Pane:    paneW,
-			Sig:     sigOld,
-			Choices: []string{"允许", "拒绝"},
-			Done:    &Answer{Choice: "允许", By: byYou, At: now.Add(-time.Minute)},
-		},
-	}
-	newAsk := &Entry{
-		ID:     sp.st.nextID("e"),
-		Role:   "event",
-		Thread: mainThread,
-		Tone:   "blocked",
-		Ref:    "worker-a",
-		Text:   "worker-a 新审批",
-		At:     now,
-		Ask: &DialogAsk{
-			Pane:    paneW,
-			Sig:     sigNew,
-			Choices: []string{"允许一次", "取消"},
-		},
-	}
-	sp.st.Entries = append(sp.st.Entries, oldAsk, newAsk)
-	sp.changed()
-	sp.mu.Unlock()
-	sp.flush()
-
-	// Defer current approval sigNew.
-	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane": paneW, "sig": sigNew, "summary": "新审批", "choices": []string{"允许一次", "取消"}, "deferred": true,
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("defer sigNew = %d %s", rec.Code, rec.Body.String())
-	}
-
-	// Stale un-defer with sigOld must fail with 409 and preserve sigNew pin/mute on disk.
-	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane": paneW, "sig": sigOld, "deferred": false,
-	}); rec.Code != http.StatusConflict {
-		t.Fatalf("stale un-defer with sigOld = HTTP %d %s, want 409", rec.Code, rec.Body.String())
-	}
-	reloaded1, err := loadState(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ma, ok := reloaded1.MutedAsks[paneW]; !ok || !ma.Deferred || ma.Sig != sigNew {
-		t.Fatalf("stale un-defer corrupted SQLite MutedAsks[%s] = %+v, want sig=%q", paneW, ma, sigNew)
-	}
-
-	// Stale defer with sigOld must fail with 409 and preserve sigNew pin/mute on disk.
-	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane": paneW, "sig": sigOld, "summary": "旧审批", "deferred": true,
-	}); rec.Code != http.StatusConflict {
-		t.Fatalf("stale defer with sigOld = HTTP %d %s, want 409", rec.Code, rec.Body.String())
-	}
-	reloaded2, err := loadState(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ma, ok := reloaded2.MutedAsks[paneW]; !ok || !ma.Deferred || ma.Sig != sigNew {
-		t.Fatalf("stale defer overwrote SQLite MutedAsks[%s] = %+v, want sig=%q", paneW, ma, sigNew)
-	}
-
-	// Matching sigNew un-defer succeeds cleanly.
-	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane": paneW, "sig": sigNew, "deferred": false,
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("matching un-defer sigNew = %d %s", rec.Code, rec.Body.String())
-	}
-	if pins := superPinnedSnapshot(t, call); len(pins) != 0 {
-		t.Fatalf("expected empty pins after matching un-defer, got %+v", pins)
-	}
-}
-
-func TestDeferAskRespectsMaxPinnedCapAndEvictsCleanly(t *testing.T) {
-	sp, db, call := newPendingTestEnv(t)
-	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
-	sp.nowFn = func() time.Time { return now }
-
-	// Part A: 200 ordinary pins + 1 deferred pane ask must stay capped at 200 (evicting oldest ordinary pin).
-	sp.mu.Lock()
-	var normalIDs []string
-	for i := 0; i < maxPinned; i++ {
-		e := &Entry{
-			ID:     sp.st.nextID("e"),
-			Role:   "collie",
-			Thread: mainThread,
-			Text:   fmt.Sprintf("ord-pin-%d", i),
-			At:     now.Add(time.Duration(i) * time.Second),
-		}
-		sp.st.Entries = append(sp.st.Entries, e)
-		sp.st.Pinned = append(sp.st.Pinned, e.ID)
-		normalIDs = append(normalIDs, e.ID)
-	}
-	paneW := "w9:p1"
-	sigW := "sig-cap-1"
-	sp.st.Workers["worker-cap"] = &Worker{Name: "worker-cap", PaneID: paneW, Status: "blocked", Thread: mainThread}
-	sp.st.Entries = append(sp.st.Entries, &Entry{
-		ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Tone: "blocked", Ref: "worker-cap",
-		Text: "worker-cap waiting", At: now.Add(time.Hour),
-		Ask: &DialogAsk{Pane: paneW, Sig: sigW, Choices: []string{"允许", "拒绝"}},
-	})
-	sp.changed()
-	sp.mu.Unlock()
-	sp.flush()
-
-	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane": paneW, "sig": sigW, "summary": "worker-cap 审批", "choices": []string{"允许", "拒绝"}, "deferred": true,
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("defer pane at 200 cap = %d %s", rec.Code, rec.Body.String())
-	}
-	pins := superPinnedSnapshot(t, call)
-	if len(pins) != maxPinned {
-		t.Fatalf("pinned snapshot len = %d, want %d (must not exceed cap)", len(pins), maxPinned)
-	}
-	if pins[len(pins)-1].ID != panePinID(paneW) || !pins[len(pins)-1].Deferred {
-		t.Fatalf("last pin = %+v, want %s", pins[len(pins)-1], panePinID(paneW))
-	}
-	for _, p := range pins {
-		if p.ID == normalIDs[0] {
-			t.Fatalf("oldest ordinary pin %s was not evicted", normalIDs[0])
-		}
-	}
-
-	// Auto-pin against 200 pins (199 ordinary + 1 deferred pane ask) must skip.
-	sp.mu.Lock()
-	autoCand := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "auto-cand", At: now.Add(2 * time.Hour)}
-	sp.st.Entries = append(sp.st.Entries, autoCand)
-	sp.mu.Unlock()
-	skipped, err := sp.PinWithSource(autoCand.ID, true, pinSourceAuto)
-	if err != nil || !skipped {
-		t.Fatalf("auto-pin at unified 200 cap = (skipped=%v, err=%v), want (true, nil)", skipped, err)
-	}
-
-	// Part B: 1 deferred pane ask (oldest) + 199 open deferred entry cards; adding 201st pin
-	// evicts the oldest deferred pane ask AND atomically unmutes it in memory & SQLite.
-	sp.mu.Lock()
-	sp.st.Pinned = []string{panePinID(paneW)}
-	sp.st.Deferred = map[string]bool{panePinID(paneW): true}
-	for i := 0; i < maxPinned-1; i++ {
-		e := &Entry{
-			ID:      sp.st.nextID("e"),
-			Role:    "collie",
-			Thread:  mainThread,
-			Text:    fmt.Sprintf("def-entry-%d", i),
-			Options: []string{"A", "B"},
-			At:      now.Add(time.Duration(i+10) * time.Second),
-		}
-		sp.st.Entries = append(sp.st.Entries, e)
-		sp.st.Pinned = append(sp.st.Pinned, e.ID)
-		sp.st.Deferred[e.ID] = true
-	}
-	extra := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "extra-pin", At: now.Add(3 * time.Hour)}
-	sp.st.Entries = append(sp.st.Entries, extra)
-	sp.changed()
-	sp.mu.Unlock()
-	sp.flush()
-
-	if rec := call(http.MethodPost, "/api/super/pin", map[string]any{"id": extra.ID, "pinned": true}); rec.Code != http.StatusOK {
-		t.Fatalf("pin 201st over deferred pane ask = %d %s", rec.Code, rec.Body.String())
-	}
-	pinsB := superPinnedSnapshot(t, call)
-	if len(pinsB) != maxPinned {
-		t.Fatalf("Part B pinned len = %d, want %d", len(pinsB), maxPinned)
-	}
-	for _, p := range pinsB {
-		if p.ID == panePinID(paneW) {
-			t.Fatalf("oldest deferred pane ask should have been evicted")
-		}
-	}
-	sp.mu.Lock()
-	stillMuted := sp.isAskMutedLocked(paneW, sigW)
-	sp.mu.Unlock()
-	if stillMuted {
-		t.Fatalf("evicted deferred pane ask remained muted in memory")
-	}
-	reloaded, err := loadState(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := reloaded.MutedAsks[paneW]; ok {
-		t.Fatalf("evicted deferred pane ask remained in SQLite MutedAsks: %+v", reloaded.MutedAsks[paneW])
-	}
-	if len(reloaded.Pinned) != maxPinned {
-		t.Fatalf("reloaded pinned len = %d, want %d", len(reloaded.Pinned), maxPinned)
-	}
-}
-
 func TestPinOrdinaryPreservesOtherPendingCardAcrossTrimWindow(t *testing.T) {
 	sp, db, call := newPendingTestEnv(t)
 	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
@@ -1207,155 +979,5 @@ func TestPinOrdinaryPreservesOtherPendingCardAcrossTrimWindow(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("pending card %s missing after SQLite reload: %+v", e1.ID, pend2)
-	}
-
-	// Same check for deferAskLocked trimming a second pending card past keepEntries.
-	e2, _ := sp.Reply(mainThread, "跨窗口窗格钉住保留测试卡", "", []string{"方案一", "方案二"})
-	sp.mu.Lock()
-	e2.At = now.Add(2 * time.Hour)
-	for i := 0; i < keepEntries; i++ {
-		sp.st.Entries = append(sp.st.Entries, &Entry{
-			ID:     sp.st.nextID("e"),
-			Role:   "event",
-			Thread: mainThread,
-			Text:   fmt.Sprintf("filler2-%d", i),
-			At:     now.Add(2*time.Hour + time.Duration(i+1)*time.Second),
-		})
-	}
-	sp.changed()
-	sp.mu.Unlock()
-	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
-		"pane": "ext-trim:p1", "sig": "sig-ext-trim", "summary": "外部审批", "deferred": true,
-	}); rec.Code != http.StatusOK {
-		t.Fatalf("defer external pane = %d %s", rec.Code, rec.Body.String())
-	}
-	if got := pendingIDs(t, call); !slices.Contains(got, e2.ID) {
-		t.Fatalf("pending card %s lost after deferAsk trim: %v", e2.ID, got)
-	}
-	reloaded2, err := loadState(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(reloaded2.Held, e2.ID) {
-		t.Fatalf("SQLite Held missing %s after deferAsk trim: %v", e2.ID, reloaded2.Held)
-	}
-}
-
-func TestDeferAskLiveNewApprovalSurvivesTransientReadFailureAndWorkerSampling(t *testing.T) {
-	sp, f, _ := setupClearPendingServer(t)
-	ctx := context.Background()
-
-	oldScreen := "Do you want to proceed?\n\n❯ 1. Yes\n  2. No\n"
-	newScreen := "Allow running deploy_canary.sh?\n\n❯ 1. Allow once\n  2. Cancel\n"
-	thirdScreen := "Allow running rollback_canary.sh?\n\n❯ 1. Rollback now\n  2. Cancel\n"
-
-	oldApp, ok := visibleApproval(oldScreen)
-	if !ok {
-		t.Fatal("oldScreen did not parse")
-	}
-	newApp, ok := visibleApproval(newScreen)
-	if !ok {
-		t.Fatal("newScreen did not parse")
-	}
-	thirdApp, ok := visibleApproval(thirdScreen)
-	if !ok {
-		t.Fatal("thirdScreen did not parse")
-	}
-	sigOld, sigNew, sigThird := askSig(oldApp), askSig(newApp), askSig(thirdApp)
-	if sigOld == sigNew || sigNew == sigThird {
-		t.Fatalf("expected distinct sigs: old=%q new=%q third=%q", sigOld, sigNew, sigThird)
-	}
-
-	pane := f.add("w1", "worker-live", "worker-live", "claude", "/tmp")
-	f.mu.Lock()
-	f.panes[pane].screen = oldScreen
-	f.panes[pane].status = "blocked"
-	f.mu.Unlock()
-
-	w := &Worker{Name: "worker-live", Kind: "claude", Thread: mainThread, PaneID: pane, Status: "blocked"}
-	sp.mu.Lock()
-	sp.st.Workers[w.Name] = w
-	sp.mu.Unlock()
-	sp.workerDialog(ctx, w)
-
-	sp.mu.Lock()
-	if got := sp.currentAskSigLocked(pane); got != sigOld {
-		sp.mu.Unlock()
-		t.Fatalf("initial historical Entry.Ask sig = %q, want %q", got, sigOld)
-	}
-	sp.mu.Unlock()
-
-	// Live terminal screen advances to newScreen BEFORE the next worker tick runs.
-	f.mu.Lock()
-	f.panes[pane].screen = newScreen
-	f.mu.Unlock()
-
-	// 1. Pinning sigNew via live Herdr succeeds AND is immediately visible in pinnedLocked().
-	code, raw := postJSON(t, sp.s.superDeferPending, "/api/super/defer-pending", map[string]any{
-		"pane": pane, "sig": sigNew, "summary": "worker-live：允许 deploy_canary.sh？", "choices": []string{"Allow once", "Cancel"}, "deferred": true,
-	})
-	if code != http.StatusOK {
-		t.Fatalf("defer live sigNew = HTTP %d %s", code, string(raw))
-	}
-	sp.mu.Lock()
-	pins1 := sp.pinnedLocked()
-	sp.mu.Unlock()
-	if len(pins1) != 1 || pins1[0].ID != panePinID(pane) || pins1[0].Sig != sigNew || !pins1[0].Deferred {
-		t.Fatalf("pinned snapshot immediately after live defer = %+v, want 1 item with sig=%q", pins1, sigNew)
-	}
-
-	// 2. Transient pane.read failure must NOT fall back to stale Entry.Ask (sigOld) or overwrite sigNew.
-	var failRead atomic.Bool
-	failRead.Store(true)
-	wrapPaneRead(sp, func(<-chan struct{}) error {
-		if failRead.Load() {
-			return errors.New("simulated transient pane.read error")
-		}
-		return nil
-	})
-	codeFail, rawFail := postJSON(t, sp.s.superDeferPending, "/api/super/defer-pending", map[string]any{
-		"pane": pane, "sig": sigOld, "summary": "旧审批", "deferred": true,
-	})
-	if codeFail == http.StatusOK {
-		t.Fatalf("stale sigOld defer during transient read failure = HTTP 200 %s, want non-200 rejection", string(rawFail))
-	}
-	reloadedAfterFail, err := loadState(sp.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ma, ok := reloadedAfterFail.MutedAsks[pane]; !ok || !ma.Deferred || ma.Sig != sigNew {
-		t.Fatalf("SQLite MutedAsks[%s] overwritten during read failure: %+v, want sig=%q", pane, ma, sigNew)
-	}
-
-	// 3. Herdr recovers and worker sampling runs: history updates to sigNew while preserving pin & mute!
-	failRead.Store(false)
-	sp.workerDialog(ctx, w)
-	sp.mu.Lock()
-	curSig := sp.currentAskSigLocked(pane)
-	mutedNew := sp.isAskMutedLocked(pane, sigNew)
-	pinsAfterSample := sp.pinnedLocked()
-	sp.mu.Unlock()
-	if curSig != sigNew {
-		t.Fatalf("currentAskSigLocked after workerDialog = %q, want %q", curSig, sigNew)
-	}
-	if !mutedNew {
-		t.Fatalf("expected sigNew to remain muted after workerDialog recorded its Entry.Ask")
-	}
-	if len(pinsAfterSample) != 1 || pinsAfterSample[0].ID != panePinID(pane) || pinsAfterSample[0].Sig != sigNew {
-		t.Fatalf("workerDialog cleared live-verified pin: %+v, want sig=%q", pinsAfterSample, sigNew)
-	}
-
-	// 4. When live screen later advances to a genuinely newer thirdScreen, worker sampling clears sigNew pin/mute.
-	f.mu.Lock()
-	f.panes[pane].screen = thirdScreen
-	f.mu.Unlock()
-	sp.workerDialog(ctx, w)
-	sp.mu.Lock()
-	curSig3 := sp.currentAskSigLocked(pane)
-	muted3 := sp.isAskMutedLocked(pane, sigThird)
-	pins3 := sp.pinnedLocked()
-	sp.mu.Unlock()
-	if curSig3 != sigThird || muted3 || len(pins3) != 0 {
-		t.Fatalf("expected thirdScreen to clear old pin/mute: curSig=%q muted=%v pins=%+v", curSig3, muted3, pins3)
 	}
 }

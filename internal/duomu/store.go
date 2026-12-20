@@ -324,15 +324,9 @@ func normalizeWorkerTitle(v string) string {
 
 // MutedAsk records a blocked pane whose approval reminder the user folded
 // without answering or approving the underlying terminal prompt.
-// When Deferred is true, the pane is also surfaced in Pinned so the user can
-// return and answer its live terminal choices after muting all reminders.
 type MutedAsk struct {
-	Sig        string    `json:"sig,omitempty"`
-	MutedAt    time.Time `json:"muted_at"`
-	Deferred   bool      `json:"deferred,omitempty"`
-	Summary    string    `json:"summary,omitempty"`
-	Choices    []string  `json:"choices,omitempty"`
-	PriorAskID string    `json:"prior_ask_id,omitempty"`
+	Sig     string    `json:"sig,omitempty"`
+	MutedAt time.Time `json:"muted_at"`
 }
 
 type State struct {
@@ -431,9 +425,6 @@ func (st *State) trim() {
 		for _, id := range evicted {
 			delete(st.PinAuto, id)
 			delete(st.Deferred, id)
-			if strings.HasPrefix(id, panePinPrefix) {
-				delete(st.MutedAsks, strings.TrimPrefix(id, panePinPrefix))
-			}
 		}
 		st.Pinned = kept
 	}

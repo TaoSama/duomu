@@ -515,7 +515,7 @@ func (sp *Super) snapshotWorkersLocked(now time.Time, allWorkers bool) []*Worker
 			cp.Status = compacting
 		}
 		cp.quietAsk = !w.Ended && cp.Status == "blocked" && sp.workerAskQuietLocked(w)
-		cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && (sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID)) || sp.isDeferredPaneOpenLocked(w.PaneID, sp.st.MutedAsks))
+		cp.askMuted = !w.Ended && cp.Status == "blocked" && !cp.quietAsk && sp.isAskMutedLocked(w.PaneID, sp.currentAskSigLocked(w.PaneID))
 		if !sp.workerActiveBusyLocked(w) {
 			cp.BusySince = time.Time{}
 		}

@@ -50,8 +50,6 @@ duomuApp.register(function* (shared) {
     get activeDeferred() { return activeDeferred; },
     get togglePin() { return togglePin; },
     get deferPending() { return deferPending; },
-    get deferAsk() { return deferAsk; },
-    get isAskDeferred() { return isAskDeferred; },
     get clearDeferredPinOptimistic() { return clearDeferredPinOptimistic; },
     get mutedAsksLocal() { return mutedAsksLocal; },
     get inboxClearedLocal() { return inboxClearedLocal; },
@@ -657,86 +655,6 @@ duomuApp.register(function* (shared) {
       deferInFlight.delete(id);
     }
   }
-  function isAskDeferred(pane, sig = "") {
-    if (!pane) return false;
-    const pid = `pane:${pane}`;
-    const item = activePinned().find((p) => (p.pane === pane || p.id === pid) && p.deferred);
-    if (!item) return false;
-    if (sig && item.sig && item.sig !== sig) return false;
-    return true;
-  }
-  async function deferAsk(pane, sig = "", deferred = true, { summary = "", choices = [], quiet = false } = {}) {
-    if (!pane) return false;
-    const pid = `pane:${pane}`;
-    if (deferInFlight.has(pid)) return false;
-    const want = !!deferred;
-    const agent = (shared.state?.agents || []).find((a) => a.pane_id === pane);
-    const curPin = activePinned().find((p) => p.pane === pane || p.id === pid);
-    const fallbackSig = (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(pane)?.sig : "") || agent?.ask_sig || "";
-    const resolvedSig = sig || (want ? fallbackSig : curPin?.sig) || curPin?.sig || fallbackSig || "";
-    if (!want && sig && curPin?.sig && curPin.sig !== sig) return false;
-    const currentlyDeferred = isAskDeferred(pane, resolvedSig);
-    if (want === currentlyDeferred) return true;
-    const prevDeferredLoc = deferredLocal.get(pid);
-    const prevPinnedLoc = shared.pinnedLocal.get(pid);
-    const prevMuted = mutedAsksLocal.get(pane);
-    const resolvedSummary = summary || curPin?.summary || (agent ? `${(0, shared.title)(agent)} 需要你确认` : "终端审批待看");
-    const resolvedChoices = Array.isArray(choices) && choices.length ? choices : (curPin?.options || []);
-
-    if (want) {
-      shared.pinnedLocal.delete(pid);
-      deferredLocal.set(pid, {
-        deferred: true,
-        item: { id: pid, pane, sig: resolvedSig, at: new Date().toISOString(), role: "pane", summary: resolvedSummary, deferred: true, options: resolvedChoices },
-      });
-      mutedAsksLocal.set(pane, { sig: resolvedSig, until: Date.now() + LOCAL_MUTE_TTL_MS });
-    } else {
-      shared.pinnedLocal.delete(pid);
-      deferredLocal.set(pid, { deferred: false, pendingItem: null });
-      mutedAsksLocal.delete(pane);
-    }
-    pendingBarSig = pendingListSig = "";
-    (0, shared.renderSide)();
-    if (shared.view === "collie") (0, shared.renderSuper)({ force: true, preserve: true });
-    if (shared.view === "pane" && shared.current === pane && typeof shared.refreshPaneAskView === "function") shared.refreshPaneAskView();
-    deferInFlight.add(pid);
-    try {
-      const res = await (0, shared.api)("/api/super/defer-pending", {
-        body: { pane, sig: resolvedSig, summary: resolvedSummary, choices: resolvedChoices, deferred: want },
-      });
-      if (!quiet) {
-        const msg = want
-          ? (globalThis.DuomuI18n?.t("chat.deferPinToast") ?? "已钉住待看 · 提醒已静音")
-          : (res?.restored
-            ? (globalThis.DuomuI18n?.t("chat.deferUnpinRestoredToast") ?? "已取消钉住，已恢复回待你确认")
-            : (globalThis.DuomuI18n?.t("chat.deferUnpinToast") ?? "已取消钉住"));
-        (0, shared.toast)(msg, "", {
-          key: "defer-pending",
-          ms: 5000,
-          action: {
-            label: globalThis.DuomuI18n?.t("chat.clearUndo") ?? "撤销",
-            onClick: () => { void deferAsk(pane, resolvedSig, !want, { summary: resolvedSummary, choices: resolvedChoices, quiet: true }); },
-          },
-        });
-      }
-      return true;
-    } catch (err) {
-      if (prevDeferredLoc) deferredLocal.set(pid, prevDeferredLoc);
-      else deferredLocal.delete(pid);
-      if (prevPinnedLoc) shared.pinnedLocal.set(pid, prevPinnedLoc);
-      else shared.pinnedLocal.delete(pid);
-      if (prevMuted) mutedAsksLocal.set(pane, prevMuted);
-      else mutedAsksLocal.delete(pane);
-      pendingBarSig = pendingListSig = "";
-      (0, shared.renderSide)();
-      if (shared.view === "collie") (0, shared.renderSuper)({ force: true, preserve: true });
-      if (shared.view === "pane" && shared.current === pane && typeof shared.refreshPaneAskView === "function") shared.refreshPaneAskView();
-      (0, shared.toast)(err.message, "attn");
-      return false;
-    } finally {
-      deferInFlight.delete(pid);
-    }
-  }
   const pinDisplaySummary = (p) => {
     const s = p.summary || "";
     if (p.role !== "user" || !s) return s;
@@ -752,11 +670,7 @@ duomuApp.register(function* (shared) {
     const next = typeof forceVal === "boolean" ? forceVal : !cur;
     if (next === cur) return;
     if (!next && curItem?.deferred) {
-      if (curItem.pane || id.startsWith("pane:")) {
-        await deferAsk(curItem.pane || id.slice(5), curItem.sig || "", false);
-      } else {
-        await deferPending(id, false);
-      }
+      await deferPending(id, false);
       return;
     }
     const e = (0, shared.chatEntries)().find((x) => x.id === id);
@@ -775,16 +689,8 @@ duomuApp.register(function* (shared) {
   }
   function panePrompts({ includeMachine = true } = {}) {
     const localMuted = typeof mutedAsksLocal !== "undefined" ? mutedAsksLocal : null;
-    const asks = typeof shared.superAsks !== "undefined" ? shared.superAsks : null;
-    return shared.state.agents.filter((a) => {
-      if (a.status !== "blocked" || a.quiet_ask || a.ask_muted) return false;
-      const sig = asks?.get?.(a.pane_id)?.sig || a.ask_sig || "";
-      const lm = localMuted?.get?.(a.pane_id);
-      if (lm && (!sig || !lm.sig || lm.sig === sig)) return false;
-      if (typeof isAskDeferred === "function" && isAskDeferred(a.pane_id, sig)) return false;
-      return true;
-    }).map((a) => ({
-      pane: a.pane_id, sig: asks?.get?.(a.pane_id)?.sig || a.ask_sig || "", summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, includeMachine && (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
+    return shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !localMuted?.has(a.pane_id)).map((a) => ({
+      pane: a.pane_id, sig: a.ask_sig || "", summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, includeMachine && (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
     }));
   }
   function inboxPendingHref(item) {
@@ -896,15 +802,9 @@ duomuApp.register(function* (shared) {
         const tailBtn = lastPend
           ? clearAllButton
           : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(onlyUnpinLabel)}" aria-label="${(0, shared.esc)(onlyUnpinLabel)}">${ICON_X}</button>`;
-        if (!lastPend && lastPin?.pane) {
-          bar.innerHTML = `<a class="pending-main" data-goto-reply href="#/p/${encodeURIComponent(lastPin.pane)}" title="${(0, shared.esc)(sum)}">
-            ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
-          </a>${tailBtn}`;
-        } else {
-          bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
+        bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
           </button>${tailBtn}`;
-        }
       } else {
         bar.innerHTML = `<button type="button" class="pending-main" data-toggle-pending aria-expanded="${pendingOpen}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
@@ -932,29 +832,23 @@ duomuApp.register(function* (shared) {
             <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="${(0, shared.esc)(pinLabel)}">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${(0, shared.esc)(p.options?.length ? (globalThis.DuomuI18n?.t("chat.pleaseChoose") ?? "请选择") : p.check ? (globalThis.DuomuI18n?.t("chat.pleaseCheck") ?? "请查看") : (globalThis.DuomuI18n?.t("chat.pendingShort") ?? "待确认"))}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
           </button>${deferQuickButton(p)}${dismissButton(p)}
         </div>`);
-        const askPinTagLabel = globalThis.DuomuI18n?.t("chat.pendingAskPinTag") ?? "审批待看";
         const pinRows = orderedPins.map((p) => {
           const ps = pinDisplaySummary(p);
           const optCount = Array.isArray(p.options) ? p.options.length : 0;
           const tagHTML = p.deferred
-            ? `<span class="pending-tag is-opt">${(0, shared.esc)(optCount > 0 ? (globalThis.DuomuI18n?.t("chat.pendingOptCount", { n: optCount }) ?? `${optCount} 个选项`) : (p.pane ? askPinTagLabel : checkTagLabel))}</span>`
+            ? `<span class="pending-tag is-opt">${(0, shared.esc)(optCount > 0 ? (globalThis.DuomuI18n?.t("chat.pendingOptCount", { n: optCount }) ?? `${optCount} 个选项`) : checkTagLabel)}</span>`
             : (hasDeferredPins ? `<span class="pending-tag">${(0, shared.esc)(normalPinTag)}</span>` : "");
           const rowUnpinLabel = p.deferred ? unpinRestoreLabel : unpinLabel;
-          const jumpEl = p.pane
-            ? `<a class="pending-jump" data-goto-reply href="#/p/${encodeURIComponent(p.pane)}" title="${(0, shared.esc)(ps)}">
-            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span>${tagHTML}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
-          </a>`
-            : `<button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(ps)}">
-            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span>${tagHTML}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
-          </button>`;
           return `<div class="pending-item is-pin${p.deferred ? " is-deferred-pin" : ""}">
-          ${jumpEl}<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(rowUnpinLabel)}" aria-label="${(0, shared.esc)(rowUnpinLabel)}">${ICON_X}</button>
+          <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(ps)}">
+            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span>${tagHTML}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
+          </button><button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(rowUnpinLabel)}" aria-label="${(0, shared.esc)(rowUnpinLabel)}">${ICON_X}</button>
         </div>`;
         });
         const replyRows = replies.map((p) => `<div class="pending-item">
           <a class="pending-jump" data-goto-reply href="${replyHref(p)}" title="${(0, shared.esc)(p.summary)}">
             <span class="pending-dot"></span><span class="pending-sum">${(0, shared.esc)(p.summary)}</span><span class="pending-time">${(0, shared.esc)(p.context)}</span>
-          </a>${p.pane ? `<button type="button" class="pending-act pending-pin-act" data-defer-ask-pane="${(0, shared.esc)(p.pane)}" data-defer-sig="${(0, shared.esc)(p.sig || "")}" title="${(0, shared.esc)(deferQuickLabel)}" aria-label="${(0, shared.esc)(deferQuickLabel)}">${ICON_PIN}</button>` : ""}
+          </a>
         </div>`);
         const group = (title, rows, hint = "") => rows.length ? `<section class="pending-group" aria-label="${(0, shared.esc)(title)}">
           <div class="pending-group-title"><span class="pending-group-lead">${(0, shared.esc)(title)}<span>${rows.length}</span></span>${hint ? `<span class="pending-group-hint">${(0, shared.esc)(hint)}</span>` : ""}</div>${rows.join("")}</section>` : "";

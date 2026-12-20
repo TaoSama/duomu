@@ -586,21 +586,8 @@ duomuApp.register(function* (shared) {
     if (r.problem && !recoveryShown) push(renderRouterError(r.problem), KEYS.routerError);
     // Everything waiting on the human, in one place, answerable right here.
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(shared.state.agents);
-    const needs = shared.state.agents.filter((a) => {
-      if (a.status !== "blocked" || a.quiet_ask || a.ask_muted) return false;
-      const sig = (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(a.pane_id)?.sig : "") || a.ask_sig || "";
-      const lm = typeof shared.mutedAsksLocal !== "undefined" ? shared.mutedAsksLocal?.get?.(a.pane_id) : null;
-      if (lm && (!sig || !lm.sig || lm.sig === sig)) return false;
-      if (typeof shared.isAskDeferred === "function" && shared.isAskDeferred(a.pane_id, sig)) return false;
-      return true;
-    });
-    const mutedNeeds = shared.state.agents.filter((a) => {
-      if (a.status !== "blocked" || a.quiet_ask) return false;
-      const sig = (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(a.pane_id)?.sig : "") || a.ask_sig || "";
-      if (typeof shared.isAskDeferred === "function" && shared.isAskDeferred(a.pane_id, sig)) return false;
-      const lm = typeof shared.mutedAsksLocal !== "undefined" ? shared.mutedAsksLocal?.get?.(a.pane_id) : null;
-      return a.ask_muted || !!(lm && (!sig || !lm.sig || lm.sig === sig));
-    });
+    const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !(typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id)));
+    const mutedNeeds = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && (a.ask_muted || (typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id))));
     const needItems = needs.map((a) => {
       const got = shared.superAsks.get(a.pane_id);
       if (!got || Date.now() - got.at > 4000) (0, shared.loadSuperAsk)(a.pane_id);

@@ -354,53 +354,37 @@ test("toast positioning lifts above open pending popover and deduplicates repeat
   assert.match(historyJs, /syncToastPos/, "renderPendingBar repositions live toasts when popover toggles");
 });
 
-test("managed and external pane ask cards support defer-to-pin, match pane+sig, and link from pinned popover", async () => {
+test("CLI terminal approval cards and pending popover rows do not expose defer-to-pin controls", () => {
   const asksJs = readWeb("app-main-chat-asks.js");
   const paneJs = readWeb("app-pane-thread-render.js");
-  assert.match(asksJs, /data-defer-ask=/, "superAskHTML renders 钉住待看 button");
-  assert.match(paneJs, /data-defer-ask=/, "pane view askHTML renders 钉住待看 button");
-  assert.match(paneJs, /is-deferred-pin/, "pane view askHTML renders deferred pin badge");
-  assert.match(paneJs, /isAskDeferred\(pane,\s*sig\s*\|\|\s*""\)/, "pane view checks pane + sig");
+  const historyJs = readWeb("app-main-chat-history.js");
+  const composerJs = readWeb("app-main-chat-composer.js");
+  assert.doesNotMatch(asksJs, /data-defer-ask|ask-defer-btn/, "superAskHTML must not render defer button on CLI approvals");
+  assert.doesNotMatch(paneJs, /data-defer-ask|ask-defer-btn|isAskDeferred/, "pane view askHTML must not render defer button on CLI approvals");
+  assert.doesNotMatch(historyJs, /data-defer-ask-pane|function deferAsk|function isAskDeferred/, "history must not expose CLI approval deferring");
+  assert.doesNotMatch(composerJs, /data-defer-ask-pane/, "composer must not bind CLI approval defer clicks");
 
   const h = makeHistoryHarness({
-    pending: [],
-    pinned: [
-      { id: "pane:w9:p1", pane: "w9:p1", sig: "sig-new", role: "pane", summary: "worker-a：允许运行脚本？", deferred: true, options: ["允许", "拒绝"], at: "14:25" },
+    pending: [
+      { id: "e1", summary: "压测方案阈值确认", options: ["按默认执行", "降档"], at: "17:45" },
     ],
+    pinned: [],
   });
-  assert.equal(h.shared.isAskDeferred("w9:p1", "sig-new"), true, "matches current sig");
-  assert.equal(h.shared.isAskDeferred("w9:p1", "sig-old"), false, "rejects mismatched old sig");
-  const staleRes = await h.shared.deferAsk("w9:p1", "sig-old", false);
-  assert.equal(staleRes, false, "stale un-defer must not touch current pin");
-  assert.equal(h.apiCalls.length, 0, "stale un-defer skips API mutation");
-
-  // Stale global snapshot ask_sig must NOT block deferring a newly rendered card with an explicit sig.
-  const hFresh = makeHistoryHarness({ pending: [], pinned: [] });
-  hFresh.shared.state = {
-    agents: [{ pane_id: "w3:p1", status: "blocked", ask_sig: "previous-approval", name: "worker-orders" }],
+  h.shared.state = {
+    agents: [{ pane_id: "w9:p1", status: "blocked", ask_sig: "sig-approval", name: "worker-a", kind: "claude", machine: "macbook" }],
   };
-  const okFresh = await hFresh.shared.deferAsk("w3:p1", "demo-run-orders-tests", true, {
-    summary: "worker-orders：运行订单测试？",
-    choices: ["允许一次", "取消"],
-  });
-  assert.equal(okFresh, true, "deferAsk with explicit fresh card sig succeeds despite stale snapshot ask_sig");
-  assert.equal(hFresh.apiCalls.length, 1, "deferAsk sends API request for explicit card sig");
-  assert.equal(hFresh.apiCalls[0].url, "/api/super/defer-pending");
-  assert.equal(hFresh.apiCalls[0].body.sig, "demo-run-orders-tests");
-  assert.equal(hFresh.apiCalls[0].body.deferred, true);
-
   h.shared.pendingOpen = true;
   h.shared.renderPendingBar();
-  const bar = h.dom.get("#pending-bar");
-  assert.match(bar.innerHTML, /href="#\/p\/w9%3Ap1"/, "single deferred pane pin links to pane route");
-  assert.match(bar.innerHTML, /data-unpin="pane:w9:p1"/);
+  const listHtml = h.dom.get("#pending-list").innerHTML;
+  assert.match(listHtml, /data-defer-pending="e1"/, "pending opt card keeps quick-pin button");
+  assert.match(listHtml, /href="#\/d\/pane\/w9%3Ap1"/, "CLI approval stays in reply group");
+  assert.doesNotMatch(listHtml, /data-defer-ask-pane|data-defer-pending="pane:/, "CLI approval row has no defer-to-pin button");
 });
 
-test("demo.js cleans both deferredAsks and mutedAsks on un-defer and approval settlement", () => {
+test("demo.js rejects CLI terminal approval defer requests with 400 and preserves opt/check defer support", () => {
   const demoSrc = readFileSync(new URL("../demo/demo.js", import.meta.url), "utf8");
-  assert.doesNotMatch(demoSrc, /deferredAsks\.delete\(targetPane\)\s*\|\|\s*mutedAsks\.delete\(targetPane\)/, "must not short-circuit mutedAsks.delete");
-  assert.match(demoSrc, /async function answerApproval\(id\)\s*\{[\s\S]*?deferredAsks\.delete\(id\);[\s\S]*?mutedAsks\.delete\(id\);/);
-  assert.match(demoSrc, /const active = approvals\[pane\];\s*if \(!active\) continue;/);
+  assert.doesNotMatch(demoSrc, /deferredAsks/, "demo.js must not maintain deferredAsks state");
+  assert.match(demoSrc, /if \(pane \|\| id\.startsWith\("pane:"\)\)\s*\{\s*return json\(\{ error: "终端窗格弹窗不支持转入已钉住" \}, 400\);/);
 });
 
 test("app-opt-compose keeps deferred-pinned cards live when reconciling pending snapshots", () => {
