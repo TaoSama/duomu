@@ -68,7 +68,7 @@ func (sp *Super) routerPane(ctx context.Context) string {
 // Another agent (e.g. a dev Collie sharing herdr) with the same name in another
 // folder or on another computer does not match.
 func isRouterAgent(a Agent, name, machine, cwd string) bool {
-	return deref(a.Name) == name && a.Agent != nil && cwd != "" && deref(a.Cwd) == cwd && machineOf(a.PaneID) == machine
+	return deref(a.Name) == name && a.Agent != nil && machineOf(a.PaneID) == machine && routerWorkspaceCwdMatches(machine, deref(a.Cwd), cwd)
 }
 
 func nameTaken(err error) bool {
@@ -86,48 +86,100 @@ func (sp *Super) settleNameTaken(ctx context.Context, machine, paneID, wsID, her
 	defer func() {
 		var he *HerdrError
 		if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
-			sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": wsID}, nil) // no Router in it
+			if closeErr := sp.closeRunningRouterPane(ctx, paneID); closeErr != nil {
+				log.Printf("close unnamed Router workspace %s: %v", wsID, closeErr)
+			}
 		}
 	}()
-	agents, err := sp.s.herdr.Agents(ctx)
+	agents, answered, err := sp.s.herdr.AgentsListed(ctx, machine)
 	if err != nil {
 		return "", false, err
 	}
+	if !answered[machine] {
+		return "", false, fmt.Errorf("agent.list 未获得电脑 %q 应答", machine)
+	}
 	cwd := sp.routerCwd(machine)
-	taken := map[string]bool{}
 	for _, a := range agents {
-		n := deref(a.Name)
-		taken[n] = true
 		if a.PaneID != paneID && isRouterAgent(a, routerName, machine, cwd) {
-			if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": wsID}, nil); err != nil {
+			if err := sp.closeRunningRouterPane(ctx, paneID); err != nil {
 				return "", false, fmt.Errorf("Duomu 已经在 %s 运行，但没能关掉多起的那个：%w", a.PaneID, err)
 			}
 			return routerName, true, nil
 		}
 	}
+	name, err = sp.assignSpareRouterName(ctx, machine, paneID, herdrKind, alias, args, agents)
+	return name, false, err
+}
+
+func validRouterName(name string) bool {
+	if name == routerName {
+		return true
+	}
 	for i := 2; i <= maxRouterNames; i++ {
-		name = fmt.Sprintf("%s-%d", routerName, i)
+		if name == fmt.Sprintf("%s-%d", routerName, i) {
+			return true
+		}
+	}
+	return false
+}
+
+// assignSpareRouterName names only the specified pane. Its caller decides
+// whether to publish or retry a failed launch.
+func (sp *Super) assignSpareRouterName(ctx context.Context, machine, paneID, herdrKind string, alias *LauncherAlias, args []string, prelistedAgents []Agent) (string, error) {
+	agents := prelistedAgents
+	if agents == nil {
+		var answered map[string]bool
+		var err error
+		agents, answered, err = sp.s.herdr.AgentsListed(withRawAgentNames(ctx), machine)
+		if err != nil {
+			return "", fmt.Errorf("列出电脑 %q 的 Agent：%w", machine, err)
+		}
+		if !answered[machine] {
+			return "", fmt.Errorf("agent.list 未获得电脑 %q 应答", machine)
+		}
+	}
+	taken := make(map[string]bool, len(agents))
+	for _, a := range agents {
+		if a.PaneID != paneID {
+			taken[deref(a.Name)] = true
+		}
+	}
+	for i := 1; i <= maxRouterNames; i++ {
+		name := routerName
+		if i > 1 {
+			name = fmt.Sprintf("%s-%d", routerName, i)
+		}
 		if taken[name] {
 			continue
 		}
-		// Looked at each time: a refused agent.start may have left the agent running.
 		p, err := sp.s.herdr.Pane(ctx, paneID)
 		if err != nil {
-			return "", false, err
+			return "", err
+		}
+		if p.ID != paneID {
+			return "", fmt.Errorf("无法确认 Duomu 的窗格")
 		}
 		if p.Agent != nil {
+			if deref(p.Agent) != herdrKind {
+				return "", fmt.Errorf("Duomu 的窗格已启动其他程序")
+			}
 			err = sp.s.herdr.Call(ctx, "agent.rename", map[string]any{"target": paneID, "name": name}, nil)
 		} else if alias != nil {
 			err = sp.s.startThroughAlias(ctx, paneID, name, herdrKind, alias, args)
-		} else {
+		} else if args != nil {
 			err = sp.s.herdrStart(ctx, paneID, name, herdrKind, args)
+		} else {
+			return "", fmt.Errorf("Duomu 的 Agent 已退出")
 		}
 		if nameTaken(err) {
 			continue
 		}
+		var he *HerdrError
+		if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
+			return "", err
+		}
 		sp.s.noteStarted(paneID, name, err)
-		log.Printf("router: %q is taken by another agent; the Router is %q", routerName, name)
-		return name, false, err
+		return name, err
 	}
-	return "", false, fmt.Errorf("%s 和 %s-2 … %s-%d 都被别的 agent 占用了", routerName, routerName, routerName, maxRouterNames)
+	return "", fmt.Errorf("%s 和 %s-2 … %s-%d 都被别的 Agent 占用了", routerName, routerName, routerName, maxRouterNames)
 }

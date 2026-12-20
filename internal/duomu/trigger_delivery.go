@@ -13,6 +13,10 @@ import (
 // The terminal cannot take part in the SQLite transaction. Record the pane
 // first so a restart in between can look for the event before acting on it.
 func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessionStart bool, baseline ...*deliveryBaseline) bool {
+	return sp.beginDeliveryWithTailLocked(target, pane, list, sessionStart, 0, baseline...)
+}
+
+func (sp *Super) beginDeliveryWithTailLocked(target, pane string, list []*Trigger, sessionStart bool, tailGen uint64, baseline ...*deliveryBaseline) bool {
 	if target == routerName && !sp.routerDeliveryReadyLocked(pane, list[0]) {
 		return false
 	}
@@ -43,7 +47,7 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 			return false
 		}
 	}
-	baseAttempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
+	baseAttempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart, TailGen: tailGen}
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
 		// A Feishu answer is read and queued using the current trigger ID.
@@ -192,13 +196,20 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}
 	var progress *routerProgress
-	if target == routerName && !retry {
+	if target == routerName && !retry && sp.routerAttemptProgressCurrentLocked(list[0].Deliveries[target]) {
 		t := list[0]
+		attempt := t.Deliveries[target]
 		if failure == "" {
 			progress = sp.deliveredRouterProgressLocked(list)
+			if len(evidence) > 0 {
+				progress = sp.consumeColdTailLocked(progress, attempt, evidence[0])
+			}
 		} else if turn := sp.routerTurn; turn != nil && turn.Handoff == t.ID {
-			pane := t.Deliveries[target].Pane
-			progress = &routerProgress{turn: failedRouterHandoff(turn, pane, failure), fresh: sp.routerFresh}
+			next := failedRouterHandoff(turn, attempt.Pane, failure)
+			if attempt.TailGen != 0 {
+				next.Handoff = turn.Handoff
+			}
+			progress = &routerProgress{turn: next, fresh: sp.routerFresh}
 		} else if turn := sp.routerTurn; turn != nil && slices.Contains(turn.Rejected, t.ID) {
 			// An ambiguous retry follows ordinary receipt rules. Do not resend it.
 			progress = &routerProgress{turn: turn.withoutRejected(), fresh: sp.routerFresh}
@@ -588,7 +599,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			sp.mu.Unlock()
 			continue
 		}
-		sp.finishDeliveryLocked(dest.target, asTriggers(current(confirmed)), false, "", deliveryReceipt{Confirmed: receiptTime()})
+		sp.finishDeliveryLocked(dest.target, asTriggers(current(confirmed)), false, "", deliveryReceipt{Confirmed: receiptTime(), PaneID: dest.pane})
 		sp.finishDeliveryLocked(dest.target, asTriggers(current(uncertain)), false, interrupted)
 		sp.mu.Unlock()
 	}

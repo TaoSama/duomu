@@ -119,11 +119,15 @@ func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDe
 }
 
 func (sp *Super) deliveryPromptWithNonce(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int, nonce string) string {
+	return sp.deliveryPromptWithTail(target, bin, list, lark, fresh, words, nonce, coldDeliveryTail{})
+}
+
+func (sp *Super) deliveryPromptWithTail(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int, nonce string, tail coldDeliveryTail) string {
 	bin = shellQuote(bin)
 	topics := sp.deliveryTopics(target, list)
 	var b strings.Builder
 	if fresh {
-		b.WriteString(sp.sessionStart())
+		b.WriteString(sp.sessionStartWithTail(tail))
 		b.WriteString("\n")
 	}
 	if len(list) == 1 {
@@ -239,6 +243,10 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 }
 
 func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
+	return sp.prepareDeliveryWithTail(target, pane, list, nil, baseline...)
+}
+
+func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, tail *coldDeliveryTail, baseline ...*deliveryBaseline) (larkDelivery, bool, int, bool) {
 	first := list[0]
 	var docAccount string
 	if first.DraftRequest != nil || first.LarkRequest != nil && first.LarkRequest.Doc != nil {
@@ -301,8 +309,23 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger, baseline 
 		}
 	}
 	fresh := target == routerName && sp.routerFresh && lark.mode != larkRestricted
-	if !sp.beginDeliveryLocked(target, pane, list, fresh, baseline...) {
+	var selected coldDeliveryTail
+	if tail != nil && fresh {
+		intent, pending := sp.routerFallback.Intent, sp.routerFallback.PendingTail
+		if intent != nil && pending != nil && intent.State == coldSwitchAwaitingReceipt && intent.NewPane == pane && pending.Gen == intent.Gen {
+			text, err := sp.coldSwitchTranscriptTailLocked(pending, list)
+			if err != nil {
+				log.Printf("read Router handoff excerpt: %v", err)
+				return larkDelivery{}, false, 0, false
+			}
+			selected = coldDeliveryTail{gen: pending.Gen, text: text}
+		}
+	}
+	if !sp.beginDeliveryWithTailLocked(target, pane, list, fresh, selected.gen, baseline...) {
 		return larkDelivery{}, false, 0, false
+	}
+	if tail != nil {
+		*tail = selected
 	}
 	if lark.mode != "" {
 		t := list[0]
@@ -423,7 +446,8 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			return
 		}
 	} else {
-		lark, fresh, words, ok := sp.prepareDelivery(target, pane, list, baselines...)
+		var tail coldDeliveryTail
+		lark, fresh, words, ok := sp.prepareDeliveryWithTail(target, pane, list, &tail, baselines...)
 		if !ok {
 			return
 		}
@@ -450,7 +474,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				}
 			}
 		}
-		text = sp.deliveryPromptWithNonce(target, sp.promptBin(machine), list, lark, fresh, words, nonce)
+		text = sp.deliveryPromptWithTail(target, sp.promptBin(machine), list, lark, fresh, words, nonce, tail)
 		if lark.mode == "" && machine != "" && hasNonLarkExtTrigger(list) {
 			text = sp.s.localizeUploadsFrom(ctx, "", machine, text)
 		}
@@ -532,6 +556,10 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			sp.finishDeliveryLocked(target, list, true, "")
 		}
 		return
+	}
+	evidence.PaneID = pane
+	if evidence.Confirmed == nil {
+		evidence.Confirmed = receiptTime()
 	}
 	sp.finishDeliveryLocked(target, list, false, "", evidence)
 	if w := sp.st.Workers[target]; w != nil {

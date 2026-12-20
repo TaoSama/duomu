@@ -143,6 +143,10 @@ func TestRetiredRouterWaitsForDirectoryAndClosesWithoutSchedulerLock(t *testing.
 	pane := f.add("old", routerLabel, name, kind, dir)
 	discovered := ""
 	h, m := remoteNode(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == nodeListsPath {
+			http.NotFound(w, r)
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"dir": discovered})
 	}), true)
 	sp.s.herdr = h

@@ -74,11 +74,15 @@ type notice struct {
 	watchTitle      string // custom title for zero-token watch alerts
 	alertTag        string // a host resource guard alert (browser push + webhook/lark)
 	alertHash       string // optional deep-link hash override for alertTag notices
+	routerEntry     string // link to the channel transition in the main chat
+	routerUrgent    bool   // exhausted channels also notify while the main chat is visible
 }
 
 func (n notice) needsYou() bool {
-	return n.tone == "blocked" || len(n.options) > 0 || n.check || n.remind != ""
+	return n.tone == "blocked" || len(n.options) > 0 || n.check || n.remind != "" || n.routerUrgent
 }
+
+func routerEntryHash(id string) string { return "#/collie?entry=" + url.QueryEscape(id) }
 
 func (n notice) label() string {
 	switch {
@@ -114,7 +118,7 @@ func noticesText(ns []notice) string {
 		if len(n.options) > 0 {
 			p += "\n可选：" + strings.Join(n.options, " / ")
 		}
-		if n.watchTag != "" && n.link != "" {
+		if (n.watchTag != "" || n.routerEntry != "") && n.link != "" {
 			p += "\n去查看：" + n.link
 		} else if n.alertHash != "" && n.link != "" {
 			p += "\n去换模型：" + n.link
@@ -186,7 +190,7 @@ func (sp *Super) sendNotifications() {
 	sp.sendNotificationsForce(false)
 }
 
-// sendNotificationsNow flushes queued watch alerts without waiting for the 20s pacing window.
+// sendNotificationsNow flushes urgent notices without waiting for the pacing window.
 func (sp *Super) sendNotificationsNow() {
 	sp.sendNotificationsForce(true)
 }
@@ -226,7 +230,7 @@ func (sp *Super) sendNotificationsForce(force bool) {
 	if looking {
 		suppressed := len(dialogs) + len(apnsExtra)
 		notices = slices.DeleteFunc(notices, func(n notice) bool {
-			if n.watchTag != "" {
+			if n.watchTag != "" || n.routerUrgent {
 				return false
 			}
 			if n.hasPushNote() {
@@ -321,7 +325,7 @@ func (sp *Super) queueNotificationPushes(subject string, prepare func() []pushNo
 }
 
 func (n notice) hasPushNote() bool {
-	return n.decision != "" || n.channel != "" || n.watchTag != "" || n.remind != "" || n.alertTag != ""
+	return n.decision != "" || n.channel != "" || n.watchTag != "" || n.remind != "" || n.alertTag != "" || n.routerEntry != ""
 }
 
 func (sp *Super) readyDialogPushes(notes []pushNote) []pushNote {
@@ -347,7 +351,7 @@ func (sp *Super) readyNotices(notices []notice, base string, toPush bool) []noti
 	looking := sp.lookingLocked()
 	ready := make([]notice, 0, len(notices))
 	for _, n := range notices {
-		if (looking && n.watchTag == "") || (n.channel != "" && !toPush) ||
+		if (looking && n.watchTag == "" && !n.routerUrgent) || (n.channel != "" && !toPush) ||
 			(n.pane != "" && sp.suppressAskNotifyLocked(n.pane, n.sig)) {
 			continue
 		}
@@ -356,6 +360,13 @@ func (sp *Super) readyNotices(notices []notice, base string, toPush bool) []noti
 				continue
 			}
 			n.link = decisionLink(base, n.decision)
+		} else if n.routerEntry != "" {
+			if n.routerUrgent && !sp.routerRecoveryCardCurrentLocked(n.routerEntry) {
+				continue
+			}
+			if base != "" {
+				n.link = strings.TrimRight(base, "/") + "/" + routerEntryHash(n.routerEntry)
+			}
 		} else if hash := cmp.Or(n.watchHash, n.alertHash); base != "" && hash != "" {
 			n.link = strings.TrimRight(base, "/") + "/" + hash
 		}

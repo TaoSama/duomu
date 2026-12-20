@@ -1,7 +1,6 @@
 package duomu
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -58,32 +57,6 @@ func (sp *Super) routerUnsettledTriggersLocked() []string {
 	return sp.routerTurn.Triggers
 }
 
-type routerProgress struct {
-	turn         *routerTurn
-	fresh        bool
-	clearPrivate bool
-}
-
-func (p routerProgress) write(tx *sql.Tx) error {
-	data, err := json.Marshal(p.turn)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(`INSERT INTO kv(k,v) VALUES('router_turn',?), ('router_fresh',?)
-		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(data), p.fresh)
-	if err == nil && p.clearPrivate {
-		_, err = tx.Exec(`UPDATE kv SET v=? WHERE k=?`, "", privateAskPaneKey)
-	}
-	return err
-}
-
-func (p routerProgress) publish(sp *Super) {
-	sp.routerTurn, sp.routerFresh = p.turn, p.fresh
-	if p.clearPrivate {
-		sp.privateAskPane = ""
-	}
-}
-
 func (sp *Super) loadRouterTurn() error {
 	rows, err := sp.db.Query(`SELECT k,v FROM kv WHERE k IN ('router_turn','router_fresh')`)
 	if err != nil {
@@ -106,7 +79,7 @@ func (sp *Super) loadRouterTurn() error {
 	}
 	if turn := sp.routerTurn; turn != nil {
 		// Older versions could save a terminal rejection without any work to recover.
-		if turn.Failed && len(turn.Triggers) == 0 && len(turn.Rejected) == 0 && !turn.emptyTerminalRegion() {
+		if turn.Failed && len(turn.Triggers) == 0 && len(turn.Rejected) == 0 && turn.Handoff == "" && !turn.emptyTerminalRegion() {
 			progress := routerProgress{fresh: sp.routerFresh}
 			if err := sp.saveDeliveryProgressLocked(nil, nil, nil, &progress); err != nil {
 				return fmt.Errorf("clear empty failed Router turn: %w", err)
@@ -139,7 +112,9 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 		if attempt.Pane == "" {
 			continue
 		}
-		progress.fresh = progress.fresh && !attempt.SessionStart
+		if sp.routerFallback.PendingTail == nil {
+			progress.fresh = progress.fresh && !attempt.SessionStart
+		}
 		if t.Source == wbAskSource {
 			continue
 		}
@@ -196,6 +171,8 @@ func (sp *Super) lateRouterProgressLocked(t *Trigger) *routerProgress {
 	r := t.Receipt
 	if r.Target != routerName || t.Source == wbAskSource || sp.privateAskPane == r.PaneID ||
 		sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
+		sp.routerFallbackBlocksLaunchLocked() ||
+		(sp.routerFallback.Intent != nil && sp.routerFallback.Intent.NewPane != r.PaneID) ||
 		sp.listedRouterPaneLocked() != r.PaneID {
 		return nil
 	}
@@ -222,8 +199,21 @@ func privateRouterEvent(t *Trigger) bool {
 	return isLarkSource(t.Source) || t.WatchOriginSource != "" || t.LarkRequestTrigger != "" || strings.HasPrefix(t.Thread, extThreadPrefix) || strings.HasPrefix(t.Thread, draftThreadPrefix)
 }
 
+func (sp *Super) coldRouterHandoffPendingLocked(turn *routerTurn) bool {
+	intent := sp.routerFallback.Intent
+	return intent != nil && intent.State == coldSwitchAwaitingReceipt &&
+		turn != nil && turn.Failed && turn.Handoff != "" && turn.HandoffPane == intent.NewPane
+}
+
 func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 	if sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil {
+		return false
+	}
+	if sp.routerFallbackBlocksLaunchLocked() {
+		return false
+	}
+	intent := sp.routerFallback.Intent
+	if intent != nil && pane != intent.NewPane {
 		return false
 	}
 	turn := sp.routerTurn
@@ -232,6 +222,8 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 		return !sp.now().Before(turn.RetryAt) && slices.Contains(turn.Rejected, t.ID)
 	case turn.emptyTerminalRegion():
 		return !isRouterHandoff(t)
+	case sp.coldRouterHandoffPendingLocked(turn):
+		return isRouterHandoff(t) && t.ID == turn.Handoff
 	case turn != nil && turn.Pane != pane:
 		return t.ID == turn.Handoff && pane == turn.HandoffPane
 	case isRouterHandoff(t):
@@ -340,23 +332,68 @@ func (sp *Super) queueRouterHandoffLocked(pane string) error {
 		}
 		return nil
 	}
-	next := *turn
-	next.HandoffPane = pane
-	if existing := sp.st.trigger(turn.Handoff); existing != nil && existing.Status == "queued" {
-		if !sp.saveRouterProgressLocked(&next, true) {
-			return fmt.Errorf("could not move pending Router handoff to %s", pane)
+	return sp.queueRouterHandoffProgressLocked(pane, routerProgress{turn: turn, fresh: true})
+}
+
+func (sp *Super) queueRouterHandoffProgressLocked(pane string, progress routerProgress, notices ...*Entry) error {
+	var notice *Entry
+	if len(notices) > 0 {
+		notice = notices[0]
+		sp.tagEntryLocked(notice)
+	}
+	publish := func() {
+		progress.publish(sp)
+		if notice != nil {
+			sp.appendEntryLocked(notice)
+		} else {
+			sp.changed()
 		}
+	}
+	turn := progress.turn
+	if turn == nil || (len(turn.Triggers) == 0 && turn.Handoff == "") || (turn.Pane == pane && progress.fallback == nil) {
+		if err := sp.saveDeliveryProgressLocked(nil, notice, nil, &progress); err != nil {
+			return err
+		}
+		publish()
 		return nil
 	}
-	text, err := sp.routerHandoffTextLocked(turn)
+	next := *turn
+	next.HandoffPane = pane
+	progress.turn = &next
+	existing := sp.st.trigger(turn.Handoff)
+	reuse := existing != nil && existing.Status == "queued"
+	if reuse && progress.fallback == nil {
+		if err := sp.saveDeliveryProgressLocked(nil, notice, nil, &progress); err != nil {
+			return err
+		}
+		publish()
+		return nil
+	}
+	var text string
+	var err error
+	if progress.fallback != nil {
+		text, err = sp.coldRouterHandoffTextLocked(turn)
+	} else {
+		text, err = sp.routerHandoffTextLocked(turn)
+	}
 	if err != nil {
 		return err
+	}
+	if reuse {
+		updated := *existing
+		updated.Text = text
+		if err := sp.saveDeliveryProgressLocked([]Trigger{updated}, notice, nil, &progress); err != nil {
+			return err
+		}
+		existing.Text = text
+		publish()
+		return nil
 	}
 	t, th := sp.prepareTriggerLocked("system", mainThread, routerName, text, "", routerName, routerHandoffRef)
 	// Recovery is mandatory even when the user ignores routine system events.
 	t.Action, t.Status, t.Targets = "respond", "queued", []string{routerName}
 	next.Handoff = t.ID
-	return sp.commitTriggerProgressLocked(t, th, nil, nil, &routerProgress{turn: &next, fresh: true})
+	return sp.commitTriggerProgressLocked(t, th, notice, nil, &progress)
 }
 
 func (sp *Super) routerHandoffTextLocked(turn *routerTurn) (string, error) {

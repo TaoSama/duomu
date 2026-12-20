@@ -10,12 +10,15 @@ import (
 )
 
 type routerSelection struct {
-	Kind, Machine, Alias, Model, Effort     string
-	Args                                    []string
-	source                                  routerLaunch
-	configured                              routerSelectionSettings
-	requestedAt                             time.Time
-	pane, session                           string
+	Kind, Machine, Alias, Model, Effort      string
+	Args                                     []string
+	source                                   routerLaunch
+	configured                               routerSelectionSettings
+	effectiveBase                            routerSelectionSettings
+	fallbackGen                              uint64
+	restorePrimary                           bool
+	requestedAt                              time.Time
+	pane, session                            string
 	awaitSource, sourceOffline, sourceClosed bool
 	restart, useSavedSettings, skipHandover  bool
 }
@@ -26,7 +29,16 @@ type routerSelectionSettings struct {
 }
 
 func routerSettings(st Settings) routerSelectionSettings {
-	return routerSelectionSettings{st.RouterKind, st.RouterMachine, st.RouterAlias, st.RouterModel, st.RouterEffort, st.RouterArgs}
+	return routerSettingsFor(primaryRouterTarget(st))
+}
+
+func routerSettingsFor(target routerTargetRef) routerSelectionSettings {
+	return routerSelectionSettings{target.Kind, target.Machine, target.Alias, target.Model, target.Effort, slices.Clone(target.Args)}
+}
+
+func (a routerSelectionSettings) equal(b routerSelectionSettings) bool {
+	return a.kind == b.kind && a.machine == b.machine && a.alias == b.alias &&
+		a.model == b.model && a.effort == b.effort && slices.Equal(a.args, b.args)
 }
 
 const routerSwitchWait = 10 * time.Minute
@@ -67,10 +79,12 @@ func (s *Server) superRestartWithHandover(w http.ResponseWriter, r *http.Request
 	sp := s.sup
 	sp.mu.Lock()
 	cfg := routerSettings(sp.st.Settings)
-	cfg.args = slices.Clone(cfg.args)
+	effective := routerSettingsFor(sp.effectiveRouterSettingsLocked())
 	target := routerSelection{
-		Kind: cfg.kind, Machine: cfg.machine, Alias: cfg.alias,
-		source: sp.routerLaunchLocked(), configured: cfg, restart: true, useSavedSettings: true,
+		Kind: effective.kind, Machine: effective.machine, Alias: effective.alias,
+		Model: effective.model, Effort: effective.effort, Args: effective.args,
+		source: sp.routerLaunchLocked(), configured: cfg, effectiveBase: effective, fallbackGen: sp.routerFallback.SwitchGen,
+		restart: true, useSavedSettings: true,
 	}
 	sp.mu.Unlock()
 	s.requestRouterSwitch(w, r.Context(), target)
@@ -103,7 +117,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	idle := a.Status == "idle" || a.Status == "done"
 	target.skipHandover = alive && sp.skipRouterHandoverLocked(a)
 	same := alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target)
-	if same && target.matchesSaved() {
+	if same && target.matchesSaved() && !sp.isFallbackExhaustedLocked() {
 		target.restart, target.useSavedSettings = true, true
 	}
 	sourceAlive := alive
@@ -116,6 +130,21 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		return
 	case !sp.routerSwitchSourceLocked(target):
 		fail(http.StatusConflict, "启动设置已变更，请重试")
+		return
+	case sp.routerFallback.CascadeProbe || (sp.routerFallback.Intent != nil && sp.routerFallback.Intent.State != coldSwitchAwaitingReceipt):
+		fail(http.StatusConflict, "Duomu 正在切换通道，请稍后再试")
+		return
+	case sp.isFallbackExhaustedLocked():
+		if target.restart {
+			fail(http.StatusConflict, "主会话所有可用通道已耗尽，请先切换或恢复通道")
+			return
+		}
+		settings := sp.routerSelectionSettingsLocked(target)
+		if err := sp.planRouterPrimarySettingsLocked(settings, a.Pane, a.Session); err != nil {
+			fail(http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
 		return
 	case same && !target.useSavedSettings:
 		fail(http.StatusConflict, "有已保存的启动设置尚未生效。请点「重启后生效」，或明确选择不同的启动配置。")
@@ -159,12 +188,23 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 			sp.changed()
 		}
 	default:
+		if !target.useSavedSettings && sp.routerFallback.PendingTail != nil {
+			if err := sp.planRouterPrimarySettingsLocked(sp.routerSelectionSettingsLocked(target), "", ""); err != nil {
+				fail(http.StatusInternalServerError, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusAccepted, map[string]bool{"handover": false, "waiting": false})
+			return
+		}
 		if err := sp.clearRouterRejectedLocked(); err != nil {
 			fail(http.StatusInternalServerError, err.Error())
 			return
 		}
 		sp.routerSwitch = nil
-		sp.selectAgentLocked(target)
+		if err := sp.selectAgentLocked(target); err != nil {
+			fail(http.StatusInternalServerError, err.Error())
+			return
+		}
 		sp.routerLaunchAt = time.Time{}
 		sp.ensureRouterLocked(true, false)
 	}
@@ -209,10 +249,15 @@ func (s *Server) validateRouterSelection(ctx context.Context, target routerSelec
 // routerSwitchSourceLocked guards against a launch or a settings change while
 // the destination was being checked.
 func (sp *Super) routerSwitchSourceLocked(target routerSelection) bool {
-	a, b := target.configured, routerSettings(sp.st.Settings)
-	return target.source == sp.routerLaunchLocked() &&
-		a.kind == b.kind && a.machine == b.machine && a.alias == b.alias &&
-		a.model == b.model && a.effort == b.effort && slices.Equal(a.args, b.args)
+	if target.restorePrimary && sp.routerFallback.Phase != fallbackActive && sp.routerFallback.Phase != fallbackReady {
+		return false
+	}
+	effective := target.effectiveBase
+	if effective.kind == "" {
+		effective = target.configured
+	}
+	return target.source == sp.routerLaunchLocked() && target.fallbackGen == sp.routerFallback.SwitchGen &&
+		target.configured.equal(routerSettings(sp.st.Settings)) && effective.equal(routerSettingsFor(sp.effectiveRouterSettingsLocked()))
 }
 
 func (sp *Super) routerSelectionLocked(req routerSwitchRequest) routerSelection {
@@ -220,8 +265,8 @@ func (sp *Super) routerSelectionLocked(req routerSwitchRequest) routerSelection 
 	target := routerSelection{
 		Kind: req.Kind, Machine: *req.Machine, Alias: req.Alias, Model: req.Model, Effort: req.Effort,
 		source: sp.routerLaunchLocked(), configured: routerSettings(st),
+		effectiveBase: routerSettingsFor(sp.effectiveRouterSettingsLocked()), fallbackGen: sp.routerFallback.SwitchGen,
 	}
-	target.configured.args = slices.Clone(target.configured.args)
 	if target.Alias != "" {
 		target.Model = ""
 	} else if kinds[st.RouterKind] == kinds[req.Kind] && st.RouterAlias == "" {
@@ -251,7 +296,7 @@ func (sp *Super) clearRouterRejectedLocked() error {
 }
 
 func (target routerSelection) sameRequest(other routerSelection) bool {
-	if target.restart != other.restart || target.useSavedSettings != other.useSavedSettings {
+	if target.restart != other.restart || target.useSavedSettings != other.useSavedSettings || target.restorePrimary != other.restorePrimary {
 		return false
 	}
 	if target.useSavedSettings {
@@ -271,15 +316,45 @@ func (target routerSelection) matchesSaved() bool {
 		target.Alias == saved.alias && target.Model == saved.model && target.Effort == saved.effort
 }
 
-func (sp *Super) selectAgentLocked(target routerSelection) {
-	if !target.useSavedSettings {
-		st := &sp.st.Settings
-		st.RouterKind, st.RouterMachine, st.RouterAlias = target.Kind, target.Machine, target.Alias
-		st.RouterModel, st.RouterEffort, st.RouterArgs = target.Model, target.Effort, target.Args
-		st.aliasesOwnModels()
+func (sp *Super) routerSelectionSettingsLocked(target routerSelection) Settings {
+	st := sp.st.Settings
+	st.RouterKind, st.RouterMachine, st.RouterAlias = target.Kind, target.Machine, target.Alias
+	st.RouterModel, st.RouterEffort, st.RouterArgs = target.Model, target.Effort, target.Args
+	st.aliasesOwnModels()
+	return st
+}
+
+func (sp *Super) selectAgentLocked(target routerSelection) error {
+	switch {
+	case target.restorePrimary:
+		if err := sp.completeRouterPrimaryRestoreLocked(); err != nil {
+			return err
+		}
+	case !target.useSavedSettings:
+		if err := sp.commitRouterPrimarySettingsLocked(sp.routerSelectionSettingsLocked(target)); err != nil {
+			return err
+		}
 	}
 	sp.routerProblem = ""
 	sp.changed()
+	return nil
+}
+
+func (sp *Super) queueRouterPrimaryRestoreLocked(target routerTargetRef, pane, session string, now time.Time) error {
+	if !sp.routerFallback.Active || sp.routerSwitch != nil || sp.handover != nil ||
+		sp.routerLaunching || sp.routerRestarting || sp.dream != nil || sp.st.Settings.Paused {
+		return errors.New("Duomu 正在启动、交接或已暂停，请恢复或稍后再试")
+	}
+	st := sp.st.Settings
+	sp.routerSwitch = &routerSelection{
+		Kind: target.Kind, Machine: target.Machine, Alias: target.Alias, Model: target.Model, Effort: target.Effort, Args: slices.Clone(target.Args),
+		source: sp.routerLaunchLocked(), configured: routerSettings(st), effectiveBase: routerSettingsFor(sp.effectiveRouterSettingsLocked()),
+		fallbackGen: sp.routerFallback.SwitchGen, pane: pane, session: session, requestedAt: now,
+		useSavedSettings: true, restorePrimary: true,
+	}
+	sp.changed()
+	sp.wakeRouterLoop()
+	return nil
 }
 
 func (sp *Super) cancelAgentSwitchLocked(reason string) {

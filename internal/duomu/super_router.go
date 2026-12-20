@@ -25,21 +25,29 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 }
 
 func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
-	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second ||
+	if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.Intent != nil ||
+		sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		return
 	}
+	if err := sp.ensureRouterHubIDLocked(); err != nil {
+		log.Printf("Router instance id: %v", err)
+		return
+	}
 	sp.routerLaunching, sp.routerLaunchAt = true, time.Now()
-	kind := sp.st.Settings.RouterKind
-	model, effort := sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort
-	machine := sp.routerMachineLocked()
-	args := sp.routerArgsLocked()
-	aliasName := sp.st.Settings.RouterAlias
+	target := sp.effectiveRouterSettingsLocked()
+	kind, model, effort := target.Kind, target.Model, target.Effort
+	machine, aliasName := target.Machine, target.Alias
+	askPermissions := sp.st.Settings.AskPermissions
+	args := routerTargetArgs(target, askPermissions)
+	strictFallback := sp.routerFallback.Active || sp.routerFallback.Phase == "same_alias_active"
+	label := routerGenLabel(sp.routerFallback.HubInstanceID, sp.routerFallback.SwitchGen)
 	auditHandover := sp.handover != nil && sp.handover.target == nil
 	prevRun, prevLaunch := sp.routerRunLocked(), sp.routerLaunchLocked()
 	sp.setRouterRun([2]string{model, effort})
-	strictAlias := aliasName != "" && (explicit || (prevLaunch.StrictAlias && prevLaunch.Machine == machine && prevLaunch.Alias == aliasName))
-	sp.saveRouterLaunchLocked(routerLaunch{Machine: machine, Alias: aliasName, Name: prevLaunch.Name, StrictAlias: strictAlias, Options: routerOptions(sp.st.Settings)})
+	strictAlias := aliasName != "" && (explicit || strictFallback || (prevLaunch.StrictAlias && prevLaunch.Machine == machine && prevLaunch.Alias == aliasName))
+	options := &routerLaunchOptions{Args: target.Args, AskPermissions: askPermissions}
+	sp.saveRouterLaunchLocked(routerLaunch{Machine: machine, Alias: aliasName, Name: prevLaunch.Name, StrictAlias: strictAlias, Options: options})
 	// keep: no new Router started; the record goes back to the running one's.
 	keep := func(name string) {
 		sp.mu.Lock()
@@ -96,13 +104,24 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 			var alias *LauncherAlias
 			if strictAlias {
 				alias, err = sp.s.aliasOn(lctx, machine, aliasName, kinds[kind])
+				if err != nil && strictFallback {
+					log.Printf("Router fallback alias: %v", err)
+					sp.routerKept(readBefore)
+					sp.mu.Lock()
+					switchErr := sp.routerFallbackAliasMissingLocked(lctx, target)
+					sp.mu.Unlock()
+					if switchErr != nil {
+						log.Printf("Router fallback after alias failure: %v", switchErr)
+					}
+					return
+				}
 			} else {
 				alias = sp.launchAlias(lctx, machine, aliasName, kinds[kind], routerName)
 				sp.noteAliasFallback(machine, aliasName, alias)
 			}
 			if err == nil {
 				var pane, ws string
-				pane, ws, err = sp.s.startAgentAs(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), routerLabel, alias, args)
+				pane, ws, err = sp.s.startAgentAs(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), label, alias, args)
 				switch {
 				case nameTaken(err) && pane != "":
 					name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], alias, args)
@@ -160,7 +179,8 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 
 func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.mu.Lock()
-	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerBusySendingLocked() || sp.dream != nil ||
+	if sp.routerFallbackBlocksLaunchLocked() ||
+		sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerBusySendingLocked() || sp.dream != nil ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		sp.mu.Unlock()
 		return errors.New("Duomu 正在交接或重启，请稍后再试")
@@ -172,15 +192,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	if live, ok := sp.liveAgents(ctx); ok {
 		if a, ok := live[routerName]; ok {
 			pane = a.Pane
-			p, err := sp.s.herdr.Pane(ctx, pane)
-			switch {
-			case err != nil:
-				closeErr = err
-			case p.WorkspaceID == "":
-				closeErr = errors.New("无法确认 Duomu 的工作区")
-			default:
-				closeErr = sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": p.WorkspaceID}, nil)
-			}
+			closeErr = sp.closeRunningRouterPane(ctx, pane)
 		}
 	}
 	sp.mu.Lock()
@@ -190,6 +202,9 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 		sp.routerLaunchAt = time.Time{}
 		if sp.s != nil && sp.s.herdr != nil {
 			sp.ensureRouterLocked(false, false)
+			if sp.routerFallback.Intent != nil {
+				sp.wakeRouterLoop()
+			}
 		}
 	}
 	sp.mu.Unlock()
@@ -211,6 +226,10 @@ func (sp *Super) followLocked() *followView {
 }
 
 func (sp *Super) writeRouterFiles() error {
+	return sp.writeRouterFilesFor(nil)
+}
+
+func (sp *Super) writeRouterFilesFor(targetMachine *string) error {
 	sp.rsync.write.Lock()
 	defer sp.rsync.write.Unlock()
 	dir := sp.routerDir()
@@ -225,6 +244,9 @@ func (sp *Super) writeRouterFiles() error {
 		mode = "ask-before-tool"
 	}
 	machine := sp.routerOnLocked()
+	if targetMachine != nil {
+		machine = *targetMachine
+	}
 	sp.mu.Unlock()
 	tdir, tbin := sp.routerTarget(machine)
 	if tdir == "" { // that computer's folder is not known yet: the first sync writes these
@@ -309,51 +331,21 @@ func workerDefaultsText(st WorkerAgentSettings) string {
 	return text
 }
 
-// closeStaleRouterWorkspaces removes router workspaces whose agent has exited
-// or whose live agent is in this hub's router folder, leaving another Collie
-// instance's live router workspace alone.
 func (sp *Super) closeStaleRouterWorkspaces(ctx context.Context) {
-	wss, err := sp.s.herdr.Workspaces(ctx)
-	if err != nil {
-		return
-	}
-	var cand []Workspace
-	for _, ws := range wss {
-		if ws.Label == routerLabel {
-			cand = append(cand, ws)
-		}
-	}
-	if len(cand) == 0 {
-		return
-	}
-	panes, err := sp.s.herdr.Panes(ctx)
-	if err != nil {
-		return
-	}
-	byWS := map[string][]Pane{}
-	for _, p := range panes {
-		byWS[p.WorkspaceID] = append(byWS[p.WorkspaceID], p)
-	}
-	for _, ws := range cand {
-		cwd := sp.routerCwd(machineOf(ws.ID))
-		closeIt := true
-		for _, p := range byWS[ws.ID] {
-			if p.Agent != nil && (cwd == "" || deref(p.Cwd) != cwd) {
-				closeIt = false
-				break
-			}
-		}
-		if closeIt {
-			sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws.ID}, nil)
-		}
-	}
+	sp.mu.Lock()
+	machine, pane := sp.routerOnLocked(), sp.listedRouterPaneLocked()
+	sp.mu.Unlock()
+	sp.closeOwnRouterWorkspaces(ctx, machine, pane)
 }
 
-// routerArgsLocked: the extra launch flags plus the chosen model and effort.
+// routerArgsLocked combines the effective target's flags with model and effort.
 func (sp *Super) routerArgsLocked() []string {
-	st := sp.st.Settings
-	args := append(append([]string{}, st.RouterArgs...), modelArgs(st.RouterKind, st.RouterModel, st.RouterEffort)...)
-	return withBypass(args, st.RouterKind, st.AskPermissions)
+	return routerTargetArgs(sp.effectiveRouterSettingsLocked(), sp.st.Settings.AskPermissions)
+}
+
+func routerTargetArgs(target routerTargetRef, askPermissions bool) []string {
+	args := append(append([]string{}, target.Args...), modelArgs(target.Kind, target.Model, target.Effort)...)
+	return withBypass(args, target.Kind, askPermissions)
 }
 
 // The model and effort the router was launched with, kept across hub restarts.

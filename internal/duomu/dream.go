@@ -121,7 +121,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, answ
 	}
 	a, alive := live[routerName]
 	sp.mu.Lock()
-	busy := sp.handover != nil || sp.st.Settings.Paused || now.Sub(sp.dreamFailAt) < dreamRetryAfter || queued || sp.hasActiveRouterTurnLocked() ||
+	busy := sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe || sp.handover != nil || sp.st.Settings.Paused || now.Sub(sp.dreamFailAt) < dreamRetryAfter || queued || sp.hasActiveRouterTurnLocked() ||
 		!answered[sp.routerOnLocked()] || !answered[sp.routerMachineLocked()] ||
 		(alive && a.Status != "idle" && a.Status != "done")
 	last := sp.lastDream()
@@ -141,15 +141,26 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, answ
 // StartDream puts Collie to sleep and starts the dream session.
 func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	sp.mu.Lock()
-	if sp.dream != nil || sp.handover != nil || sp.routerSwitch != nil || sp.routerRestarting || sp.hasActiveRouterTurnLocked() || sp.routerBusySendingLocked() ||
+	if sp.isFallbackExhaustedLocked() {
+		sp.mu.Unlock()
+		return errors.New("主会话所有可用通道已耗尽，请先切换或恢复通道后再整理记忆")
+	}
+	if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe || sp.routerLaunching ||
+		sp.dream != nil || sp.handover != nil || sp.routerSwitch != nil || sp.routerRestarting || sp.hasActiveRouterTurnLocked() || sp.routerBusySendingLocked() ||
 		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		sp.mu.Unlock()
 		return errors.New("Duomu 正在整理记忆")
 	}
-	kind := sp.st.Settings.RouterKind
-	prev, machine := sp.routerOnLocked(), sp.routerMachineLocked()
+	target := sp.effectiveRouterSettingsLocked()
+	kind := target.Kind
+	prev, machine := sp.routerOnLocked(), target.Machine
+	oldRouterPane := sp.listedRouterPaneLocked()
+	awaitingPane := ""
+	if intent := sp.routerFallback.Intent; intent != nil {
+		awaitingPane = intent.NewPane
+	}
 	sp.dream = &dreamRun{at: time.Now(), machine: machine, reason: reason}
-	aliasName := sp.st.Settings.RouterAlias
+	aliasName := target.Alias
 	sp.setRouterOn(machine, aliasName)
 	args := sp.dreamArgsLocked()
 	at := sp.dream.at
@@ -167,6 +178,15 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			sp.addEntryLocked("event", mainThread, "这次没能整理记忆，过一会儿再试", "", "info")
 			sp.mu.Unlock()
 		}
+		var alias *LauncherAlias
+		if aliasName != "" {
+			var err error
+			alias, err = sp.s.aliasOn(bg, machine, aliasName, kinds[kind])
+			if err != nil {
+				fail(err)
+				return
+			}
+		}
 		// Collie's current session ends here; its log is part of what gets reviewed.
 		if live, ok := sp.liveAgents(bg); ok {
 			if a, ok := live[routerName]; ok && a.Session != "" {
@@ -183,7 +203,13 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 				sp.mu.Unlock()
 			}
 		}
-		sp.closeWorkspaces(bg, routerLabel, prev, machine)
+		if awaitingPane != "" && awaitingPane == oldRouterPane {
+			if err := sp.closeRunningRouterPane(bg, awaitingPane); err != nil {
+				fail(err)
+				return
+			}
+		}
+		sp.closeOwnRouterWorkspaces(bg, prev, oldRouterPane, prev, machine)
 		sp.closeWorkspaces(bg, dreamLabel, prev)
 		sp.closeOldDreams(bg, machine)
 		if err := sp.writeRouterFiles(); err != nil {
@@ -199,8 +225,6 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			return
 		}
 		_, bin := sp.routerTarget(machine)
-		alias := sp.launchAlias(bg, machine, aliasName, kinds[kind], dreamName)
-		sp.noteAliasFallback(machine, aliasName, alias)
 		pane, ws, err := sp.s.startAgentAs(bg, machine, kinds[kind], dreamName, sp.routerCwd(machine), dreamLabel, alias, args)
 		if err != nil {
 			var he *HerdrError
@@ -369,11 +393,12 @@ func journalName(at time.Time) string { return at.Format("2006-01-02-1504") }
 // judgement work that runs once a day with nobody waiting.
 func (sp *Super) dreamArgsLocked() []string {
 	st := sp.st.Settings
-	if st.WorkerModel == "" || kinds[st.WorkerKind] != kinds[st.RouterKind] {
+	target := sp.effectiveRouterSettingsLocked()
+	if target.Alias != "" || st.WorkerModel == "" || kinds[st.WorkerKind] != kinds[target.Kind] {
 		return sp.routerArgsLocked()
 	}
-	args := append(append([]string{}, st.RouterArgs...), modelArgs(st.RouterKind, st.WorkerModel, st.WorkerEffort)...)
-	return withBypass(args, st.RouterKind, st.AskPermissions)
+	args := append(slices.Clone(target.Args), modelArgs(target.Kind, st.WorkerModel, st.WorkerEffort)...)
+	return withBypass(args, target.Kind, st.AskPermissions)
 }
 
 // dreamLine is what the journal's line starting with prefix lists, or "".

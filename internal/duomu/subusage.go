@@ -74,20 +74,30 @@ type subUsageMachineReport struct {
 // subUsageAccount is one locally signed-in agent subscription on one machine.
 // It contains only display metadata and quota numbers — never credentials.
 type subUsageAccount struct {
-	Provider    string           `json:"provider"` // claude | codex | antigravity
-	AccountHash string           `json:"account_hash,omitempty"`
-	Label       string           `json:"label,omitempty"`
-	Email       string           `json:"email,omitempty"`
-	Plan        string           `json:"plan,omitempty"`
-	PlanRaw     string           `json:"plan_raw,omitempty"`
-	PlanDisplay string           `json:"plan_display,omitempty"`
-	Status      string           `json:"status"` // ok | limited | expired | error
-	Error       string           `json:"error,omitempty"`
-	Stale       bool             `json:"stale,omitempty"`
-	CachedAt    string           `json:"cached_at,omitempty"`
-	AvailableAt string           `json:"available_at,omitempty"` // RFC3339 when limited/cooldown
-	Windows     []subUsageWindow `json:"windows,omitempty"`
-	Credit      *subUsageCredit  `json:"credit,omitempty"`
+	Provider        string                   `json:"provider"` // claude | codex | antigravity
+	AccountHash     string                   `json:"account_hash,omitempty"`
+	Label           string                   `json:"label,omitempty"`
+	Email           string                   `json:"email,omitempty"`
+	Plan            string                   `json:"plan,omitempty"`
+	PlanRaw         string                   `json:"plan_raw,omitempty"`
+	PlanDisplay     string                   `json:"plan_display,omitempty"`
+	Status          string                   `json:"status"` // ok | limited | expired | error
+	Error           string                   `json:"error,omitempty"`
+	Stale           bool                     `json:"stale,omitempty"`
+	CachedAt        string                   `json:"cached_at,omitempty"`
+	AvailableAt     string                   `json:"available_at,omitempty"` // RFC3339 when limited/cooldown
+	Windows         []subUsageWindow         `json:"windows,omitempty"`
+	Credit          *subUsageCredit          `json:"credit,omitempty"`
+	EndpointBinding *subUsageEndpointBinding `json:"endpoint_binding,omitempty"`
+}
+
+// subUsageEndpointBinding carries the non-secret provenance of a gateway
+// usage reading across the node tunnel. It never includes the session ID,
+// base URL or access token.
+type subUsageEndpointBinding struct {
+	Provider    string `json:"provider"`
+	SessionHash string `json:"session_hash"`
+	Accounts    int    `json:"accounts"`
 }
 
 // subUsageWindow is one quota window (e.g. 5H, 7D, Gemini 5H, Partner 5H).

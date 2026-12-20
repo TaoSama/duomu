@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -67,7 +68,7 @@ func (s *Server) processEndingsTick(watch *endingsWatch, st PaneState, at time.T
 	for _, a := range st.Agents {
 		seenNow[a.PaneID] = true
 		// The managed workspace label covers a Router still starting up.
-		if a.IsRouter || a.WorkspaceLabel == routerLabel || a.Name == dreamName || a.WorkspaceLabel == dreamLabel {
+		if a.IsRouter || a.WorkspaceLabel == routerLabel || strings.HasPrefix(a.WorkspaceLabel, routerLabel+" #") || a.Name == dreamName || a.WorkspaceLabel == dreamLabel {
 			delete(watch.prev, a.PaneID)
 			continue
 		}

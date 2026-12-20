@@ -83,16 +83,20 @@ type Super struct {
 	searchBackfillRetryBase time.Duration                // test override; zero uses the production default
 	searchBackfillRetryHook func(attempt int, err error) // test hook for repairing an injected failure
 
-	routerLaunching  bool
-	routerFilesWG    sync.WaitGroup
-	promiseMu        sync.Mutex
-	promiseCheckFn   func(*promiseTurn) // optional synchronous test hook
-	routerRestarting bool
-	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
-	routerLaunchAt   time.Time
-	routerFresh      bool
-	routerTurn       *routerTurn
-	routerSending    bool
+	routerLaunching      bool
+	routerFilesWG        sync.WaitGroup
+	promiseMu            sync.Mutex
+	promiseCheckFn       func(*promiseTurn) // optional synchronous test hook
+	routerRestarting     bool
+	rereadTrig           *Trigger // the pending "re-read ROUTER.md", if any
+	routerLaunchAt       time.Time
+	routerFresh          bool
+	routerTurn           *routerTurn
+	routerFallback       routerFallbackRuntime
+	routerProbeCache     *routerPrimaryProbeCache
+	routerProbeRunning   bool
+	routerCascadeRunning bool
+	routerSending        bool
 	// delivering counts prompt dispatches currently in flight per target,
 	// including sends spawned outside tick's sending.Wait (detached worker
 	// auto-compact handoffs). recoverDeliveries leaves their ReadBack-less
@@ -273,6 +277,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if err := sp.loadRouterTurn(); err != nil {
 		return nil, fmt.Errorf("load Router turn: %w", err)
 	}
+	if err := sp.loadRouterFallback(); err != nil {
+		return nil, fmt.Errorf("load Router failover: %w", err)
+	}
 	if err := sp.loadTopicChatAt(); err != nil {
 		return nil, fmt.Errorf("load topic chat times: %w", err)
 	}
@@ -450,7 +457,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	return sp.replyWithAutoPick(thread, text, reID, options, check, reminder, files, origin, cwd, topic, nil)
 }
 
-func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin, cwd, topic string, declaration *autoPickDeclaration) (*Entry, string, error) {
+func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin, cwd, topic string, declaration *autoPickDeclaration, sources ...string) (*Entry, string, error) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -478,6 +485,13 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	}
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
 	e.Topic = sp.replyTopicLocked(topic, reID)
+	pane := ""
+	if (sp.st.Settings.RouterFailover.Enabled || sp.routerFallback.Intent != nil) &&
+		len(sources) != 0 && sources[0] != "" && sp.s != nil && sp.s.herdr != nil &&
+		sp.listedRouterPaneLocked() == sources[0] {
+		pane = sources[0]
+		sp.markColdSwitchReplyOriginLocked(e, reID, pane)
+	}
 	if e.Topic != "" && (e.Re == nil || e.Re.Entry == "") {
 		if q := sp.topicChatQuoteLocked(reID); q != nil {
 			re, e.Re = q, q
@@ -545,10 +559,15 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 			sp.mu.Unlock()
 			return nil, "", err
 		}
+	} else if e.TailSourceTrigger != "" {
+		if err := sp.commitTriggerLocked(nil, nil, e, nil); err != nil {
+			sp.mu.Unlock()
+			return nil, "", err
+		}
 	} else {
 		sp.appendEntryLocked(e)
 	}
-	sp.confirmReferencedReceiptLocked(reID, routerName, "", e.At)
+	sp.confirmReferencedReceiptLocked(reID, routerName, pane, e.At)
 	sp.mu.Unlock()
 	var warn string
 	if strings.TrimSpace(reID) != "" && re == nil {

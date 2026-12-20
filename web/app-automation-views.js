@@ -527,7 +527,10 @@ duomuApp.register(function* (shared) {
         showLarkWho();
       }
       applyAfter();
-      if (tab === "settings") focusLeaderSettings();
+      if (tab === "settings") {
+        focusLeaderSettings();
+        shared.focusRouterFailoverSettings?.();
+      }
     }
   }
 

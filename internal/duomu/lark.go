@@ -200,6 +200,10 @@ func larkCard(ns []notice, link string) string {
 	link = larkJumpURL(link)
 	title, color := "Duomu", "default" // plain white: colour only when it needs you
 	for _, n := range ns {
+		if n.routerUrgent {
+			title, color = n.label(), "red"
+			break
+		}
 		switch {
 		case n.needsYou():
 			title, color = n.label(), "orange"
@@ -233,7 +237,9 @@ func larkCard(ns []notice, link string) string {
 			t += "\n<font color='grey'>可选：" + strings.Join(qs, " · ") + "</font>"
 		}
 		els = append(els, map[string]any{"tag": "markdown", "content": t})
-		if n.alertHash != "" && n.link != "" {
+		if n.routerEntry != "" && n.link != "" {
+			els = append(els, larkButton("查看主会话", "primary", larkJumpURL(n.link)))
+		} else if n.alertHash != "" && n.link != "" {
 			els = append(els, larkButton("去换模型", "primary", larkJumpURL(n.link)))
 		} else {
 			general = true

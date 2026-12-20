@@ -71,6 +71,9 @@ func (turn *routerTurn) acceptsDelivery(pane string, idle bool) bool {
 
 func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, reason string) *ActivityLogInput {
 	now := sp.now()
+	if target == routerName && sp.handleRouterQuotaLocked(pane, sp.routerQuotaSessionLocked(pane), reason, list) {
+		return nil
+	}
 	var worker *Worker
 	var progress *routerProgress
 	var notice *Entry

@@ -77,7 +77,7 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
       closeTimers.set(++nextTimer, close);
       return nextTimer;
     },
-    view: "collie", renderSuperMain() {}, renderResourceAlerts() {}, syncTopicDecor() {},
+    view: "collie", renderRouterFailover() {}, renderSuperMain() {}, renderResourceAlerts() {}, syncTopicDecor() {},
     openFile: (...args) => env.showFilePane(...args),
     keepFeedbackFile: false, feedbackDraft: () => ({}),
     route() {
@@ -181,12 +181,13 @@ test("a route change discards drawer work before landing on a historical entry",
 test("a direct chat render invalidates a redraw queued behind the drawer", () => {
   const f = fixture({ deferCloseTimer: true });
   const seen = [];
+  f.env.renderRouterFailover = () => seen.push("failover");
   f.env.renderSuperMain = (opts) => seen.push(opts);
   f.env.renderBackgroundChat({ scrollBottom: true, background: true });
   f.env.renderSuper({ force: true });
   f.env.dismissFile();
   f.finishCloseAnimation();
-  assert.deepEqual(seen, [{ force: true }]);
+  assert.deepEqual(seen, ["failover", { force: true }]);
 });
 
 test("widening the viewport flushes the views and keeps the file open", () => {

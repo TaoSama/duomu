@@ -858,16 +858,31 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		return errSessionIndexIneligible
 	}
 
+	deadlinePassed := func() bool {
+		return !deadline.IsZero() && time.Now().After(deadline)
+	}
+	// Compressed Codex replays do not have a resumable index offset.
+	if size >= 0 {
+		walkState.YieldAfterOversized = func() bool {
+			yielded = deadlinePassed() || (respectFG && idx.fgBusy())
+			return yielded
+		}
+	}
+	acceptedMessage := false
 	var flushErr error
 	reachedOffset, walkErr := walkTranscriptWithState(ctx, cand.Path, cand.Format, startOffset, 0, cand.Ordinary, true, walkState, func(wm walkedMessage) bool {
 		if respectFG && idx.fgBusy() {
 			yielded = true
 			return false
 		}
-		if !deadline.IsZero() && time.Now().After(deadline) {
+		// Allow the first delivery if an oversized record has already been
+		// read. Rejecting it for time alone would replay the same expensive
+		// read on every pass. Foreground activity still takes priority.
+		if deadlinePassed() && (acceptedMessage || !walkState.ReadOversizedLine || size < 0) {
 			yielded = true
 			return false
 		}
+		acceptedMessage = true
 		turn := wm.Turn
 		if !wm.Update {
 			turn = baseTurn + wm.Turn

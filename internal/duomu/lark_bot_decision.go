@@ -17,10 +17,11 @@ import (
 const larkDecisionTTL = 5 * time.Minute
 
 type larkBotDecision struct {
-	Card   extproto.DecisionCard `json:"card"`
-	State  string                `json:"state,omitempty"`
-	Thread string                `json:"thread"`
-	Sig    string                `json:"sig"`
+	Card     extproto.DecisionCard `json:"card"`
+	State    string                `json:"state,omitempty"`
+	Thread   string                `json:"thread"`
+	Sig      string                `json:"sig"`
+	Recovery *larkRouterRecovery   `json:"recovery,omitempty"`
 }
 
 func (h *extHost) queueLarkDecision(thread, trigger, decision string) error {
@@ -55,11 +56,10 @@ func (h *extHost) queueLarkDecision(thread, trigger, decision string) error {
 			return nil // leave long or ambiguous choices on the signed-in page
 		}
 	}
-	var token [24]byte
-	if _, err := rand.Read(token[:]); err != nil {
+	card.Ticket, err = newLarkDecisionTicket()
+	if err != nil {
 		return err
 	}
-	card.Ticket = "d" + hex.EncodeToString(token[:])
 	o := &OutboxItem{Ref: card.Ticket, Conv: c.ID, Kind: extproto.KindPush, Text: "专属助手需要你确认",
 		Trigger: trigger, ReplyTo: anchor, State: outPending, At: time.Now(),
 		Decision: &larkBotDecision{Card: card, Thread: thread, Sig: sig}}
@@ -71,6 +71,14 @@ func (h *extHost) queueLarkDecision(thread, trigger, decision string) error {
 	}
 	go h.trySend(r, o)
 	return nil
+}
+
+func newLarkDecisionTicket() (string, error) {
+	var token [24]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	return "d" + hex.EncodeToString(token[:]), nil
 }
 
 func (sp *Super) currentLarkDecisionLocked(d *Decision, t *Trigger, thread string) bool {
@@ -125,6 +133,9 @@ func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any,
 	card := o.Decision
 	if o.State != extproto.DeliverySent || o.MessageID != req.MessageID || req.Option > len(card.Card.Options) {
 		return expired, nil
+	}
+	if card.Recovery != nil {
+		return r.respondRouterRecoveryLocked(ctx, o, binding, req.Option)
 	}
 	t, err := sp.deliveryTriggerLocked(o.Trigger)
 	if err != nil {
@@ -204,6 +215,16 @@ func (h *extHost) prepareLarkCard(r *extRun, o *OutboxItem) error {
 		return fmt.Errorf("飞书确认卡已过期")
 	}
 	h.sp.mu.Lock()
+	if o.Decision.Recovery != nil {
+		defer h.sp.mu.Unlock()
+		conv, _ := h.store.conv(o.Conv)
+		binding := h.larkBindingForChat(conv.Chat)
+		if binding == nil || !h.routerRecoveryRoute(r, conv, *binding, o.Decision.Recovery) ||
+			!h.sp.routerRecoveryCardCurrentLocked(o.Decision.Card.ID) {
+			return fmt.Errorf("飞书恢复卡已失效")
+		}
+		return nil
+	}
 	t, err := h.sp.deliveryTriggerLocked(o.Trigger)
 	d := h.sp.decisionLocked(o.Decision.Card.ID)
 	current := h.sp.currentLarkDecisionLocked(d, t, o.Decision.Thread)

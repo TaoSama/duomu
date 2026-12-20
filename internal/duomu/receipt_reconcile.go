@@ -48,11 +48,17 @@ func (sp *Super) markGenerationRejectedLocked(t *Trigger, target, pane string) {
 }
 
 func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
+	sp.confirmReceiptFromPaneLocked(t, "", now)
+}
+
+func (sp *Super) confirmReceiptFromPaneLocked(t *Trigger, pane string, now time.Time) {
 	late := t.Receipt.State == "unknown"
 	oldBase := t.Receipt.Baseline
 	var progress *routerProgress
 	if late {
 		progress = sp.lateRouterProgressLocked(t)
+	} else if t.Receipt.Target == routerName {
+		progress = sp.consumeColdTailLocked(progress, t.Deliveries[routerName], deliveryReceipt{PaneID: pane, Confirmed: &now})
 	}
 	clearRegion := sp.replacingRegionProblemLocked(progress)
 	rows, commitSummary := sp.summaryRowsForLateConfirmLocked(t, late)
@@ -143,19 +149,23 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 		return
 	}
 	r := t.Receipt
+	intent := sp.routerFallback.Intent
+	if target == routerName && intent != nil && intent.NewPane != pane {
+		return
+	}
 	switch {
 	case t.Status == "failed" && r.State == "unknown" && r.Started != nil && r.PaneID != "":
-		if target != routerName && r.PaneID != pane {
+		if (target != routerName || intent != nil) && r.PaneID != pane {
 			return
 		}
 	case t.Status == "queued" && r.Confirmed == nil && t.Deliveries[target].Pane != "":
 		attempt := t.Deliveries[target]
-		if target != routerName && attempt.Pane != pane {
+		if (target != routerName || attempt.TailGen != 0 || intent != nil) && attempt.Pane != pane {
 			return
 		}
 		if attempt.ReadBack != nil {
 			sp.finishDeliveryLocked(target, []*Trigger{t}, false, "", deliveryReceipt{
-				Submitted: attempt.ReadBack.Submitted, Confirmed: &now,
+				Submitted: attempt.ReadBack.Submitted, Confirmed: &now, PaneID: pane,
 			})
 			return
 		}
@@ -163,7 +173,7 @@ func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now ti
 	default:
 		return
 	}
-	sp.confirmReceiptLocked(t, now)
+	sp.confirmReceiptFromPaneLocked(t, pane, now)
 }
 
 func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, live map[string]liveAgent) {
@@ -241,7 +251,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		sp.receiptReconcileAfter = id
 		if found {
 			if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
-				sp.confirmReceiptLocked(c.trigger, time.Now())
+				sp.confirmReceiptFromPaneLocked(c.trigger, pane, time.Now())
 			}
 		} else if evidence.broken[id] {
 			delete(marks, id)
@@ -261,6 +271,7 @@ func (sp *Super) needsDeliveryReadBackLocked(target string, list []*Trigger) boo
 		return routerHandoffDelivery(t, target) ||
 			tracksDelivery(t, target) && t.Receipt.Confirmed == nil ||
 			sp.retryingDeliveryLocked(target, t) ||
+			t.Deliveries[target].TailGen != 0 ||
 			t.Deliveries[target].Baseline != nil
 	})
 }
@@ -378,7 +389,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 	}
 	sp.mu.Unlock()
 
-	settle := func(target string, items []item, found, waiting, canAutoRetry bool, screenReject string) {
+	settle := func(target, pane string, items []item, found, waiting, canAutoRetry bool, screenReject string) {
 		readBack := items[0].readBack
 		evidence := deliveryReceipt{Submitted: readBack.Submitted}
 		var reason string
@@ -386,6 +397,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		switch {
 		case found:
 			evidence.Confirmed = receiptTime()
+			evidence.PaneID = pane
 		case ctx.Err() != nil:
 			return
 		case waiting && readBack.Submitted != nil:
@@ -504,7 +516,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				if a.Pane != pane {
 					// No live agent on this pane: there is no fresh screen to
 					// classify, so let the stored read-back reason decide.
-					settle(key.target, items, false, false, false, "")
+					settle(key.target, pane, items, false, false, false, "")
 					continue
 				}
 				readBack := items[0].readBack
@@ -550,10 +562,10 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				if evidence.legacy && items[0].baseline == nil && !evidence.found[id] {
 					// Older nodes still look up each payload independently.
 					checks.Go(func() {
-						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence, items[0].baseline), waiting, canAutoRetry, screenReject)
+						settle(key.target, pane, items, sp.receiptFound(ctx, pane, id, evidence, items[0].baseline), waiting, canAutoRetry, screenReject)
 					})
 				} else {
-					settle(key.target, items, evidence.found[id], waiting, canAutoRetry, screenReject)
+					settle(key.target, pane, items, evidence.found[id], waiting, canAutoRetry, screenReject)
 				}
 			}
 		})

@@ -51,16 +51,20 @@ func (sp *Super) chatAnsweredSinceLocked(id string, after time.Time) bool {
 }
 
 func (sp *Super) finishRouterTurnLocked(turn *routerTurn) bool {
-	if !sp.st.Settings.QuietChat || turn.Failed {
+	if turn.Failed {
 		return sp.saveRouterProgressLocked(nil, sp.routerFresh)
+	}
+	progress := routerProgress{fresh: sp.routerFresh, fallback: sp.healthyRouterFallbackLocked()}
+	if !sp.st.Settings.QuietChat {
+		return sp.finishRouterProgressLocked(progress)
 	}
 	_, unanswered := sp.quietChatTurnLocked(turn)
 	if len(unanswered) == 0 {
-		return sp.saveRouterProgressLocked(nil, sp.routerFresh)
+		return sp.finishRouterProgressLocked(progress)
 	}
 	for _, p := range sp.pendingLocked(time.Now()) {
 		if !p.At.Before(turn.StartedAt) {
-			return sp.saveRouterProgressLocked(nil, sp.routerFresh)
+			return sp.finishRouterProgressLocked(progress)
 		}
 	}
 	rows := make([]*Entry, 0, len(unanswered))
@@ -69,7 +73,6 @@ func (sp *Super) finishRouterTurnLocked(turn *routerTurn) bool {
 		next.SilentAck = true
 		rows = append(rows, &next)
 	}
-	progress := routerProgress{fresh: sp.routerFresh}
 	if err := sp.saveDeliveryProgressLocked(nil, nil, nil, &progress, rows...); err != nil {
 		log.Printf("settle quiet chat turn: %v", err)
 		return false
@@ -78,6 +81,19 @@ func (sp *Super) finishRouterTurnLocked(turn *routerTurn) bool {
 		if _, idx := sp.entryLocked(row.ID); idx >= 0 {
 			sp.st.Entries[idx] = row
 		}
+	}
+	progress.publish(sp)
+	sp.changed()
+	return true
+}
+
+func (sp *Super) finishRouterProgressLocked(progress routerProgress) bool {
+	if progress.fallback == nil {
+		return sp.saveRouterProgressLocked(nil, sp.routerFresh)
+	}
+	if err := sp.saveDeliveryProgressLocked(nil, nil, nil, &progress); err != nil {
+		log.Printf("settle Router channel health: %v", err)
+		return false
 	}
 	progress.publish(sp)
 	sp.changed()

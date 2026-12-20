@@ -839,7 +839,8 @@ func TestByNameChecksRouterMachineAndCwd(t *testing.T) {
 func TestCloseStaleRouterWorkspaces(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
-	f.add("wOrphan", routerLabel, "", "", "/tmp/elsewhere")
+	f.add("wOrphan", routerLabel, "", "", sp.routerCwd(""))
+	f.add("wForeignOrphan", routerLabel, "", "", "/tmp/elsewhere")
 	f.add("wOwn", routerLabel, routerName, "claude", sp.routerCwd(""))
 	f.add("wOther", routerLabel, routerName, "claude", "/tmp/dev-collie/router")
 	f.add("wShell", "work", "", "", sp.routerCwd(""))
@@ -852,8 +853,8 @@ func TestCloseStaleRouterWorkspaces(t *testing.T) {
 	if f.ws["wOwn"] != "" {
 		t.Error("own-folder router workspace was not closed")
 	}
-	if f.ws["wOther"] == "" {
-		t.Error("other-folder live router workspace should have been kept")
+	if f.ws["wOther"] == "" || f.ws["wForeignOrphan"] == "" {
+		t.Error("other-folder Router workspaces should have been kept")
 	}
 	if f.ws["wShell"] == "" {
 		t.Error("non-router workspace should have been kept")
