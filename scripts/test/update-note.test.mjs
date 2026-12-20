@@ -36,7 +36,7 @@ function fixture() {
     },
     lifecycleChanged() {}, normPaneState: (s) => s, mergedState: () => ({}),
     taskAuthenticated: true, refreshMobileQuickview() {},
-    notifyTransitions() {}, renderSide() {}, view: null, console,
+    notifyTransitions() {}, renderSide() {}, drawBehindFile: (draw) => draw(), view: null, console,
   };
   vm.runInNewContext(upgrade + pairing + events + "\nconnect();", ctx);
   const tick = () => new Promise((resolve) => setImmediate(resolve));

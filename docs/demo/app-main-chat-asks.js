@@ -45,10 +45,18 @@ duomuApp.register(function* (shared) {
     if (!a && !force && prev?.a && !prev.missed) { a = prev.a; sig = prev.sig; missed = true; }
     superAsks.set(pane, { at: Date.now(), a, sig, missed });
     if (shared.view === "collie" && (force || sig !== prev?.sig || JSON.stringify(a) !== JSON.stringify(prev?.a ?? null))) {
-      (0, shared.renderSuper)(force ? { force: true } : undefined);
+      if (force) (0, shared.renderSuper)({ force: true });
+      else (0, shared.renderBackgroundChat)();
     }
   }
-  setInterval(() => { if (shared.view === "collie" && shared.state.agents.some((x) => x.status === "blocked")) (0, shared.renderSuper)(); }, 4000);
+  setInterval(() => {
+    if (shared.view !== "collie") return;
+    for (const agent of shared.state.agents) {
+      if (agent.status === "blocked" && !agent.quiet_ask && !agent.ask_muted && !shared.mutedAsksLocal?.has(agent.pane_id)) {
+        loadSuperAsk(agent.pane_id);
+      }
+    }
+  }, 4000);
   function approvalMarkHTML(mark) {
     const { label, tone } = mark || { label: globalThis.DuomuI18n?.t("chat.approvalUnknown") ?? "需要确认 · 类型不明", tone: "attn" };
     return `<span class="pill approval-mark ${(0, shared.esc)(tone === "danger" ? "bad" : tone)}">${(0, shared.esc)(mark ? (globalThis.DuomuI18n?.localizeServerText?.(label) ?? label) : label)}</span>`;

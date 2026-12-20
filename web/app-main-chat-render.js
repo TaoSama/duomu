@@ -2,6 +2,7 @@ duomuApp.register(function* (shared) {
   "use strict";
   yield {
     get renderSuper() { return renderSuper; },
+    get renderBackgroundChat() { return renderBackgroundChat; },
     get toggleCrewStrip() { return toggleCrewStrip; },
     get syncCrewStripVisibility() { return syncCrewStripVisibility; },
   };
@@ -178,6 +179,12 @@ duomuApp.register(function* (shared) {
       return "";
     };
     return replyOpts;
+  }
+  function renderBackgroundChat(...args) {
+    (0, shared.drawBehindFile)(drawLiveChat, ...args);
+  }
+  function drawLiveChat(opts) {
+    if (shared.view === "collie") renderSuper(opts);
   }
   function renderSuper(opts) {
     renderSuperMain(opts);

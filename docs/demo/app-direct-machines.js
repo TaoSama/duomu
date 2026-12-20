@@ -392,7 +392,8 @@ duomuApp.register(function* (shared) {
   document.addEventListener("scroll", (ev) => {
     if (performance.now() < shared.programmaticScrollUntil) return;
     const s = ev.target;
-    if (!(s instanceof Element) || s.scrollTop >= 40 || s.scrollHeight <= s.clientHeight + 100) return;
+    if (!(s instanceof Element) || !(s._loadMore || s.matches(".viewer.chatbg, #chat"))) return;
+    if (s.scrollTop >= 40 || s.scrollHeight <= s.clientHeight + 100) return;
     const el = s._loadMore ? s : [...s.querySelectorAll(".thread")].find((t) => t._loadMore && (t.parentElement === s || scroller(t) === s));
     el?._loadMore();
   }, { capture: true, passive: true });

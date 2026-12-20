@@ -65,7 +65,7 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     runPane, runBox: {}, runs: { threads: new Map(["e12", "e13"].map((id) => [id, { latest: id }])) },
     talkKey: (id) => id, markRunMore() {}, renderRun() {}, touchMQ: { matches: true },
     innerWidth: width, wideMQ: { matches: width >= 1001 }, store: { get: (_, fallback) => fallback },
-    narrow: () => narrow, hdrStatus: {}, deliveryLayer: null,
+    narrow: () => narrow, narrowMQ: { addEventListener: (type, fn) => listeners.set("viewport-" + type, fn) }, hdrStatus: {}, deliveryLayer: null,
     inboxOpen: () => false, discardForwardFiles() {}, syncFileSwipeState() {},
     quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearDirectoryView() {}, clearTimeout() {}, setTimeout: (close) => close(),
     openFile: (...args) => env.showFilePane(...args),
@@ -119,8 +119,43 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     listeners.get(type)(event);
     return !!event.defaultPrevented;
   };
-  return { emit, motions, sheet, env, open, widths, traversals: () => traversals };
+  function setNarrow(next) {
+    narrow = next;
+    listeners.get("viewport-change")();
+  }
+  return { emit, motions, sheet, env, open, widths, setNarrow, traversals: () => traversals };
 }
+
+test("a mobile file reader coalesces background draws until the covered views return", () => {
+  const f = fixture();
+  const seen = [];
+  const chat = (opts) => seen.push(["chat", opts]);
+  const side = () => seen.push(["side"]);
+  f.env.drawBehindFile(chat, { preserve: true });
+  f.env.drawBehindFile(side);
+  f.env.drawBehindFile(chat, { scrollBottom: true, background: true });
+  f.env.drawBehindFile(chat);
+  f.env.drawBehindFile(side);
+  assert.deepEqual(seen, []);
+
+  f.env.dismissFile();
+  assert.deepEqual(seen, [["chat", { scrollBottom: true, background: true }], ["side"]]);
+  f.env.drawBehindFile(side);
+  assert.deepEqual(seen.at(-1), ["side"]);
+});
+
+test("widening the viewport flushes the views and keeps the file open", () => {
+  const f = fixture();
+  const observed = [];
+  const draw = (value) => observed.push(value);
+  f.env.drawBehindFile(draw, "old");
+  f.env.drawBehindFile(draw, "queued");
+  assert.deepEqual(observed, []);
+  f.setNarrow(false);
+  assert.equal(f.open(), true);
+  f.env.drawBehindFile(draw, "visible");
+  assert.deepEqual(observed, ["queued", "visible"]);
+});
 
 test("a pull over the threshold dismisses all linked-file steps, and the next Back leaves chat", () => {
   const f = fixture({ header: true, scrollTop: 40, nestedFiles: 3 });
