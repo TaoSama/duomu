@@ -743,6 +743,58 @@ func loadState(db *sql.DB) (*State, error) {
 			}
 		}
 	}
+	if len(st.MutedAsks) > 0 {
+		pinnedSet := make(map[string]bool, len(st.Pinned))
+		for _, id := range st.Pinned {
+			pinnedSet[id] = true
+		}
+		type legacyPane struct {
+			pane string
+			at   time.Time
+		}
+		var legacy []legacyPane
+		for pane, ma := range st.MutedAsks {
+			if !ma.Deferred || ma.Sig == "" {
+				continue
+			}
+			pid := panePinID(pane)
+			if !pinnedSet[pid] {
+				legacy = append(legacy, legacyPane{pane: pane, at: ma.MutedAt})
+			} else {
+				if st.Deferred == nil {
+					st.Deferred = map[string]bool{}
+				}
+				st.Deferred[pid] = true
+			}
+		}
+		if len(legacy) > 0 {
+			sort.Slice(legacy, func(i, j int) bool {
+				if !legacy[i].at.Equal(legacy[j].at) {
+					return legacy[i].at.Before(legacy[j].at)
+				}
+				return legacy[i].pane < legacy[j].pane
+			})
+			if st.Deferred == nil {
+				st.Deferred = map[string]bool{}
+			}
+			for _, lp := range legacy {
+				pid := panePinID(lp.pane)
+				st.Pinned = append(st.Pinned, pid)
+				st.Deferred[pid] = true
+			}
+			if len(st.Pinned) > maxPinned {
+				var evicted []string
+				st.Pinned, evicted = trimPinnedPreferringDeferred(st.Pinned, st.Deferred, maxPinned)
+				for _, drop := range evicted {
+					delete(st.PinAuto, drop)
+					delete(st.Deferred, drop)
+					if strings.HasPrefix(drop, panePinPrefix) {
+						delete(st.MutedAsks, strings.TrimPrefix(drop, panePinPrefix))
+					}
+				}
+			}
+		}
+	}
 	if v, ok := kv["pending_resumed"]; ok {
 		var resumed map[string]time.Time
 		if json.Unmarshal([]byte(v), &resumed) == nil {

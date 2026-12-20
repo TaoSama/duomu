@@ -248,7 +248,7 @@ duomuApp.register(function* (shared) {
     const defer = ev.target.closest("[data-defer-pending]");
     if (defer) { ev.preventDefault(); ev.stopPropagation(); void (0, shared.deferPending)(defer.dataset.deferPending, true); return; }
     const deferAskBtn = ev.target.closest("[data-defer-ask-pane]");
-    if (deferAskBtn) { ev.preventDefault(); ev.stopPropagation(); void shared.deferAsk?.(deferAskBtn.dataset.deferAskPane, "", true); return; }
+    if (deferAskBtn) { ev.preventDefault(); ev.stopPropagation(); void shared.deferAsk?.(deferAskBtn.dataset.deferAskPane, deferAskBtn.dataset.deferSig || "", true); return; }
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); (0, shared.dismissPending)(dis.dataset.dismiss); return; }
     const unpin = ev.target.closest("[data-unpin]");

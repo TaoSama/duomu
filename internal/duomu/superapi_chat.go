@@ -618,7 +618,14 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 	}
 	skipped, err := s.sup.PinWithSource(id, body.Pinned, body.Source)
 	if err != nil {
-		writeJSON(w, 404, map[string]any{"error": err.Error()})
+		switch {
+		case errors.Is(err, errPinNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		case errors.Is(err, errDeferSettled):
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		default:
+			queuedWriteError(w, err)
+		}
 		return
 	}
 	if skipped {

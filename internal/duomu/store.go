@@ -430,6 +430,9 @@ func (st *State) trim() {
 		for _, id := range evicted {
 			delete(st.PinAuto, id)
 			delete(st.Deferred, id)
+			if strings.HasPrefix(id, panePinPrefix) {
+				delete(st.MutedAsks, strings.TrimPrefix(id, panePinPrefix))
+			}
 		}
 		st.Pinned = kept
 	}

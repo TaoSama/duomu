@@ -438,10 +438,13 @@
         return item;
       });
     for (const [pane, info] of deferredAsks) {
+      const active = approvals[pane];
+      if (!active) continue;
+      if (info.sig && active.sig && info.sig !== active.sig) continue;
       items.push({
         id: "pane:" + pane,
         pane,
-        sig: info.sig || "",
+        sig: info.sig || active.sig || "",
         at: info.at,
         role: "pane",
         summary: info.summary || "终端审批待看",
@@ -1031,6 +1034,8 @@
   }
   async function answerApproval(id) {
     delete approvals[id];
+    deferredAsks.delete(id);
+    mutedAsks.delete(id);
     setStatus(id, "working"); lives[id] = { status: "working", tail: "Running go test ./internal/orders/...", meta: "4s" };
     chats[id].push(tool("Bash", "go test ./internal/orders/...", "ok  \tshop-api/internal/orders\t0.412s"));
     pushAll();
@@ -1769,10 +1774,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const id = String(body.id || "").trim();
       if (pane || id.startsWith("pane:")) {
         const targetPane = pane || id.slice(5);
+        const reqSig = String(body.sig || "").trim();
         if (body.deferred) {
+          const active = approvals[targetPane];
+          if (!active) return json({ error: "这条确认已经处理" }, 409);
+          if (reqSig && active.sig && reqSig !== active.sig) return json({ error: "这条确认已经处理" }, 409);
           mutedAsks.add(targetPane);
           deferredAsks.set(targetPane, {
-            sig: String(body.sig || ""),
+            sig: active.sig || reqSig,
             summary: String(body.summary || "终端审批待看"),
             choices: Array.isArray(body.choices) ? body.choices : [],
             at: new Date().toISOString(),
@@ -1780,7 +1789,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           pushAll();
           return json({ ok: true, deferred: true, pinned: true, restored: false });
         }
-        const had = deferredAsks.delete(targetPane) || mutedAsks.delete(targetPane);
+        const existing = deferredAsks.get(targetPane);
+        if (reqSig && existing?.sig && existing.sig !== reqSig) return json({ error: "这条确认已经处理" }, 409);
+        const hadDef = deferredAsks.delete(targetPane);
+        const hadMute = mutedAsks.delete(targetPane);
+        const had = hadDef || hadMute;
         pushAll();
         return json({ ok: true, deferred: false, pinned: false, restored: had });
       }
@@ -1806,6 +1819,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true, deferred: !!body.deferred, pinned: !!body.deferred, auto_pick_cancelled: autoPickCancelled, restored });
     }
     if (p === "/api/super/pin") {
+      if (!body.pinned && String(body.id || "").startsWith("pane:")) {
+        const targetPane = String(body.id).slice(5);
+        deferredAsks.delete(targetPane);
+        mutedAsks.delete(targetPane);
+        pushAll();
+        return json({ ok: true, pinned: false });
+      }
       const idx = pinnedIds.indexOf(body.id);
       if (body.pinned && body.id && idx < 0) pinnedIds.push(body.id);
       else if (!body.pinned && idx >= 0) {

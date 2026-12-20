@@ -361,7 +361,7 @@ func (sp *Super) flushLocked() error {
 	if !sp.dirty {
 		return sp.flushTopicChatIfNeededLocked()
 	}
-	sp.holdPendingLocked(time.Now()) // what still waits on you outlives the trim
+	sp.holdPendingLocked(sp.now()) // what still waits on you outlives the trim
 	sp.preserveTopicChatBeforeTrimLocked()
 	_ = sp.recomputePendingTopicChatAtLocked()
 	if err := sp.saveStateWithTopicMetaLocked(); err != nil {

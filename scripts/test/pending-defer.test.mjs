@@ -338,6 +338,8 @@ test("pending-defer CSS follows design tokens, desktop 32px sizing, and restrict
   assert.match(msgCss, /@media\s*\(pointer:\s*coarse\)[\s\S]*?\.reply-dismiss,\s*\.reply-defer\s*\{\s*min-block-size:\s*44px;/);
   assert.match(compCss, /\.pending-tag\.is-opt\s*\{[\s\S]*?var\(--pin-accent\)/);
   assert.match(compCss, /\.pending-item\s+\.pending-x,\s*\.pending-item\s+\.pending-act\s*\{[\s\S]*?width:\s*32px;\s*height:\s*32px;/);
+  assert.match(compCss, /@media\s*\(pointer:\s*coarse\)[\s\S]*?\.pending-item\s*\{\s*min-height:\s*44px;\s*\}[\s\S]*?\.pending-item\s+\.pending-x,\s*\.pending-item\s+\.pending-act\s*\{\s*width:\s*44px;\s*height:\s*44px;\s*margin-right:\s*0;\s*\}/);
+  assert.match(compCss, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.pending-item\s*\{\s*min-height:\s*44px;\s*\}[\s\S]*?\.pending-item\s+\.pending-x,\s*\.pending-item\s+\.pending-act\s*\{\s*width:\s*44px;\s*height:\s*44px;\s*margin-right:\s*0;\s*\}/);
   assert.match(readerCss, /\.toast-act\s*\{[\s\S]*?min-width:\s*32px;\s*min-height:\s*32px;/);
   assert.match(readerCss, /@media\s*\(max-width:\s*760px\)[\s\S]*?\.toast-act\s*\{[\s\S]*?min-width:\s*44px;\s*min-height:\s*44px;/);
   assert.doesNotMatch(renderJs, /<path class="pin-body"/, "no duplicated inline pin SVG in app-main-chat-render.js");
@@ -352,24 +354,38 @@ test("toast positioning lifts above open pending popover and deduplicates repeat
   assert.match(historyJs, /syncToastPos/, "renderPendingBar repositions live toasts when popover toggles");
 });
 
-test("managed and external pane ask cards support defer-to-pin and link from pinned popover", async () => {
+test("managed and external pane ask cards support defer-to-pin, match pane+sig, and link from pinned popover", async () => {
   const asksJs = readWeb("app-main-chat-asks.js");
   const paneJs = readWeb("app-pane-thread-render.js");
   assert.match(asksJs, /data-defer-ask=/, "superAskHTML renders 钉住待看 button");
   assert.match(paneJs, /data-defer-ask=/, "pane view askHTML renders 钉住待看 button");
   assert.match(paneJs, /is-deferred-pin/, "pane view askHTML renders deferred pin badge");
+  assert.match(paneJs, /isAskDeferred\(pane,\s*sig\s*\|\|\s*""\)/, "pane view checks pane + sig");
 
   const h = makeHistoryHarness({
     pending: [],
     pinned: [
-      { id: "pane:w9:p1", pane: "w9:p1", sig: "sig-1", role: "pane", summary: "worker-a：允许运行脚本？", deferred: true, options: ["允许", "拒绝"], at: "14:25" },
+      { id: "pane:w9:p1", pane: "w9:p1", sig: "sig-new", role: "pane", summary: "worker-a：允许运行脚本？", deferred: true, options: ["允许", "拒绝"], at: "14:25" },
     ],
   });
+  assert.equal(h.shared.isAskDeferred("w9:p1", "sig-new"), true, "matches current sig");
+  assert.equal(h.shared.isAskDeferred("w9:p1", "sig-old"), false, "rejects mismatched old sig");
+  const staleRes = await h.shared.deferAsk("w9:p1", "sig-old", false);
+  assert.equal(staleRes, false, "stale un-defer must not touch current pin");
+  assert.equal(h.apiCalls.length, 0, "stale un-defer skips API mutation");
+
   h.shared.pendingOpen = true;
   h.shared.renderPendingBar();
   const bar = h.dom.get("#pending-bar");
   assert.match(bar.innerHTML, /href="#\/p\/w9%3Ap1"/, "single deferred pane pin links to pane route");
   assert.match(bar.innerHTML, /data-unpin="pane:w9:p1"/);
+});
+
+test("demo.js cleans both deferredAsks and mutedAsks on un-defer and approval settlement", () => {
+  const demoSrc = readFileSync(new URL("../demo/demo.js", import.meta.url), "utf8");
+  assert.doesNotMatch(demoSrc, /deferredAsks\.delete\(targetPane\)\s*\|\|\s*mutedAsks\.delete\(targetPane\)/, "must not short-circuit mutedAsks.delete");
+  assert.match(demoSrc, /async function answerApproval\(id\)\s*\{[\s\S]*?deferredAsks\.delete\(id\);[\s\S]*?mutedAsks\.delete\(id\);/);
+  assert.match(demoSrc, /const active = approvals\[pane\];\s*if \(!active\) continue;/);
 });
 
 test("app-opt-compose keeps deferred-pinned cards live when reconciling pending snapshots", () => {

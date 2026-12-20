@@ -438,6 +438,13 @@ func TestDeferPendingUnpinAfterSevenDaysRestoresActivePending(t *testing.T) {
 	sp.nowFn = func() time.Time { return now }
 
 	card, _ := sp.Reply(mainThread, "超 7 天退钉恢复测试", "", []string{"方案 A", "方案 B"})
+	// Align card.At with the injected test clock so age calculations are deterministic.
+	sp.mu.Lock()
+	card.At = now
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
 	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": card.ID, "deferred": true}); rec.Code != http.StatusOK {
 		t.Fatalf("defer = %d %s", rec.Code, rec.Body.String())
 	}
@@ -460,6 +467,9 @@ func TestDeferPendingUnpinAfterSevenDaysRestoresActivePending(t *testing.T) {
 	sp.flush()
 
 	now = now.Add(pendingMaxAge + 72*time.Hour)
+	if !askExpired(card, now) {
+		t.Fatalf("expected card created at %v to be expired before un-defer at %v", card.At, now)
+	}
 
 	// Un-deferring after >7 days must restore card into active pending & Held (not expire it!).
 	rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": card.ID, "deferred": false})
@@ -483,23 +493,30 @@ func TestDeferPendingUnpinAfterSevenDaysRestoresActivePending(t *testing.T) {
 		t.Fatalf("decision after >7d un-defer = %+v, want open", d)
 	}
 
-	// Reload from SQLite: restored window survives restart.
+	// Reload from SQLite: restored window survives restart and expires cleanly after a fresh 7d window.
 	reloaded, err := loadState(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sp2 := &Super{s: &Server{token: "t", home: sp.dir}, db: db, dir: sp.dir, st: reloaded, subs: map[chan struct{}]bool{}, nowFn: func() time.Time { return now }}
+	tResumed := now
+	sp2 := &Super{s: &Server{token: "t", home: sp.dir}, db: db, dir: sp.dir, st: reloaded, subs: map[chan struct{}]bool{}, nowFn: func() time.Time { return tResumed }}
 	sp2.mu.Lock()
-	pend2 := sp2.pendingLocked(now)
+	pendBeforeEdge := sp2.pendingLocked(tResumed.Add(pendingMaxAge - time.Second))
+	pendAfterEdge := sp2.pendingLocked(tResumed.Add(pendingMaxAge + time.Second))
 	sp2.mu.Unlock()
-	foundAfterReload := false
-	for _, p := range pend2 {
+	foundBeforeEdge := false
+	for _, p := range pendBeforeEdge {
 		if p.ID == card.ID {
-			foundAfterReload = true
+			foundBeforeEdge = true
 		}
 	}
-	if !foundAfterReload {
-		t.Fatalf("restored >7d card lost after SQLite reload: %+v", pend2)
+	if !foundBeforeEdge {
+		t.Fatalf("restored >7d card lost before 7d-1s boundary after SQLite reload: %+v", pendBeforeEdge)
+	}
+	for _, p := range pendAfterEdge {
+		if p.ID == card.ID {
+			t.Fatalf("restored card should expire after 7d+1s boundary: %+v", pendAfterEdge)
+		}
 	}
 }
 
@@ -510,6 +527,11 @@ func TestDeferPendingProtectedAtMaxPinnedCapAndAtomicRestoreOnAllDeferredCap(t *
 
 	// Part A: A deferred confirmation card must NOT be evicted by ordinary pins past maxPinned.
 	deferredCard, _ := sp.Reply(mainThread, "满200保护测试卡", "", []string{"同意", "拒绝"})
+	sp.mu.Lock()
+	deferredCard.At = now
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
 	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": deferredCard.ID, "deferred": true}); rec.Code != http.StatusOK {
 		t.Fatalf("defer = %d %s", rec.Code, rec.Body.String())
 	}
@@ -837,5 +859,295 @@ func TestDeferPendingCoversManagedWorkerAndExternalPaneAsks(t *testing.T) {
 	}
 	if pinsFinal := superPinnedSnapshot(t, call); len(pinsFinal) != 0 {
 		t.Fatalf("expected external pane pin cleared after unpin, got %+v", pinsFinal)
+	}
+}
+
+func TestDeferPendingFullCapPinWriteFailureRejectsAndPreservesConsistency(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	// Fill all maxPinned slots with open deferred confirmation cards.
+	sp.mu.Lock()
+	firstID := ""
+	for i := 0; i < maxPinned; i++ {
+		e := &Entry{
+			ID:      sp.st.nextID("e"),
+			Role:    "collie",
+			Thread:  mainThread,
+			Text:    fmt.Sprintf("full-def-%d", i),
+			Options: []string{"A", "B"},
+			At:      now.Add(time.Duration(i) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+		sp.st.Pinned = append(sp.st.Pinned, e.ID)
+		sp.st.Deferred[e.ID] = true
+		if i == 0 {
+			firstID = e.ID
+		}
+	}
+	extra := &Entry{
+		ID:     sp.st.nextID("e"),
+		Role:   "collie",
+		Thread: mainThread,
+		Text:   "ordinary-pin-201",
+		At:     now.Add(time.Hour),
+	}
+	sp.st.Entries = append(sp.st.Entries, extra)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	// Inject SQLite write failure on kv.pinned updates.
+	if _, err := db.Exec(`CREATE TRIGGER fail_pinned_write BEFORE UPDATE ON kv WHEN NEW.k = 'pinned' BEGIN SELECT RAISE(ABORT, 'inject pinned write failure'); END;`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	rec := call(http.MethodPost, "/api/super/pin", map[string]any{"id": extra.ID, "pinned": true})
+	if rec.Code == http.StatusOK || rec.Code == http.StatusNotFound {
+		t.Fatalf("pin on DB write failure = HTTP %d %s, want 5xx error (not 200 or 404)", rec.Code, rec.Body.String())
+	}
+
+	// Memory and disk must remain strictly identical (no split-brain).
+	sp.mu.Lock()
+	memDeferred := sp.st.Deferred[firstID]
+	_, memResumed := sp.st.PendingResumed[firstID]
+	memHasExtra := slices.Contains(sp.st.Pinned, extra.ID)
+	memHasFirst := slices.Contains(sp.st.Pinned, firstID)
+	sp.mu.Unlock()
+	if !memDeferred || memResumed || memHasExtra || !memHasFirst {
+		t.Fatalf("in-memory state mutated despite SQLite write failure: deferred=%v resumed=%v hasExtra=%v hasFirst=%v", memDeferred, memResumed, memHasExtra, memHasFirst)
+	}
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.Deferred[firstID] || !reloaded.PendingResumed[firstID].IsZero() || slices.Contains(reloaded.Pinned, extra.ID) || !slices.Contains(reloaded.Pinned, firstID) {
+		t.Fatalf("disk state diverged: deferred=%v resumed=%v hasExtra=%v hasFirst=%v", reloaded.Deferred[firstID], reloaded.PendingResumed[firstID], slices.Contains(reloaded.Pinned, extra.ID), slices.Contains(reloaded.Pinned, firstID))
+	}
+
+	// Drop the fault trigger and verify retry succeeds cleanly.
+	if _, err := db.Exec(`DROP TRIGGER fail_pinned_write`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	recOK := call(http.MethodPost, "/api/super/pin", map[string]any{"id": extra.ID, "pinned": true})
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("retry pin after trigger dropped = %d %s", recOK.Code, recOK.Body.String())
+	}
+	reloadedOK, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedOK.Deferred[firstID] || reloadedOK.PendingResumed[firstID].IsZero() || !slices.Contains(reloadedOK.Pinned, extra.ID) {
+		t.Fatalf("retry commit did not persist expected state: deferred=%v resumed=%v hasExtra=%v", reloadedOK.Deferred[firstID], reloadedOK.PendingResumed[firstID], slices.Contains(reloadedOK.Pinned, extra.ID))
+	}
+}
+
+func TestDeferAskRejectsStaleSignatureOverwriteAndUnpin(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	paneW := "w9:p1"
+	sigOld := "sig-old-1"
+	sigNew := "sig-new-2"
+	sp.mu.Lock()
+	sp.st.Workers["worker-a"] = &Worker{
+		Name:   "worker-a",
+		PaneID: paneW,
+		Status: "blocked",
+		Thread: mainThread,
+	}
+	oldAsk := &Entry{
+		ID:     sp.st.nextID("e"),
+		Role:   "event",
+		Thread: mainThread,
+		Tone:   "blocked",
+		Ref:    "worker-a",
+		Text:   "worker-a 旧审批",
+		At:     now.Add(-2 * time.Minute),
+		Ask: &DialogAsk{
+			Pane:    paneW,
+			Sig:     sigOld,
+			Choices: []string{"允许", "拒绝"},
+			Done:    &Answer{Choice: "允许", By: byYou, At: now.Add(-time.Minute)},
+		},
+	}
+	newAsk := &Entry{
+		ID:     sp.st.nextID("e"),
+		Role:   "event",
+		Thread: mainThread,
+		Tone:   "blocked",
+		Ref:    "worker-a",
+		Text:   "worker-a 新审批",
+		At:     now,
+		Ask: &DialogAsk{
+			Pane:    paneW,
+			Sig:     sigNew,
+			Choices: []string{"允许一次", "取消"},
+		},
+	}
+	sp.st.Entries = append(sp.st.Entries, oldAsk, newAsk)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	// Defer current approval sigNew.
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane": paneW, "sig": sigNew, "summary": "新审批", "choices": []string{"允许一次", "取消"}, "deferred": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("defer sigNew = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Stale un-defer with sigOld must fail with 409 and preserve sigNew pin/mute on disk.
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane": paneW, "sig": sigOld, "deferred": false,
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("stale un-defer with sigOld = HTTP %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	reloaded1, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ma, ok := reloaded1.MutedAsks[paneW]; !ok || !ma.Deferred || ma.Sig != sigNew {
+		t.Fatalf("stale un-defer corrupted SQLite MutedAsks[%s] = %+v, want sig=%q", paneW, ma, sigNew)
+	}
+
+	// Stale defer with sigOld must fail with 409 and preserve sigNew pin/mute on disk.
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane": paneW, "sig": sigOld, "summary": "旧审批", "deferred": true,
+	}); rec.Code != http.StatusConflict {
+		t.Fatalf("stale defer with sigOld = HTTP %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	reloaded2, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ma, ok := reloaded2.MutedAsks[paneW]; !ok || !ma.Deferred || ma.Sig != sigNew {
+		t.Fatalf("stale defer overwrote SQLite MutedAsks[%s] = %+v, want sig=%q", paneW, ma, sigNew)
+	}
+
+	// Matching sigNew un-defer succeeds cleanly.
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane": paneW, "sig": sigNew, "deferred": false,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("matching un-defer sigNew = %d %s", rec.Code, rec.Body.String())
+	}
+	if pins := superPinnedSnapshot(t, call); len(pins) != 0 {
+		t.Fatalf("expected empty pins after matching un-defer, got %+v", pins)
+	}
+}
+
+func TestDeferAskRespectsMaxPinnedCapAndEvictsCleanly(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	// Part A: 200 ordinary pins + 1 deferred pane ask must stay capped at 200 (evicting oldest ordinary pin).
+	sp.mu.Lock()
+	var normalIDs []string
+	for i := 0; i < maxPinned; i++ {
+		e := &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "collie",
+			Thread: mainThread,
+			Text:   fmt.Sprintf("ord-pin-%d", i),
+			At:     now.Add(time.Duration(i) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+		sp.st.Pinned = append(sp.st.Pinned, e.ID)
+		normalIDs = append(normalIDs, e.ID)
+	}
+	paneW := "w9:p1"
+	sigW := "sig-cap-1"
+	sp.st.Workers["worker-cap"] = &Worker{Name: "worker-cap", PaneID: paneW, Status: "blocked", Thread: mainThread}
+	sp.st.Entries = append(sp.st.Entries, &Entry{
+		ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Tone: "blocked", Ref: "worker-cap",
+		Text: "worker-cap waiting", At: now.Add(time.Hour),
+		Ask: &DialogAsk{Pane: paneW, Sig: sigW, Choices: []string{"允许", "拒绝"}},
+	})
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane": paneW, "sig": sigW, "summary": "worker-cap 审批", "choices": []string{"允许", "拒绝"}, "deferred": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("defer pane at 200 cap = %d %s", rec.Code, rec.Body.String())
+	}
+	pins := superPinnedSnapshot(t, call)
+	if len(pins) != maxPinned {
+		t.Fatalf("pinned snapshot len = %d, want %d (must not exceed cap)", len(pins), maxPinned)
+	}
+	if pins[len(pins)-1].ID != panePinID(paneW) || !pins[len(pins)-1].Deferred {
+		t.Fatalf("last pin = %+v, want %s", pins[len(pins)-1], panePinID(paneW))
+	}
+	for _, p := range pins {
+		if p.ID == normalIDs[0] {
+			t.Fatalf("oldest ordinary pin %s was not evicted", normalIDs[0])
+		}
+	}
+
+	// Auto-pin against 200 pins (199 ordinary + 1 deferred pane ask) must skip.
+	sp.mu.Lock()
+	autoCand := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "auto-cand", At: now.Add(2 * time.Hour)}
+	sp.st.Entries = append(sp.st.Entries, autoCand)
+	sp.mu.Unlock()
+	skipped, err := sp.PinWithSource(autoCand.ID, true, pinSourceAuto)
+	if err != nil || !skipped {
+		t.Fatalf("auto-pin at unified 200 cap = (skipped=%v, err=%v), want (true, nil)", skipped, err)
+	}
+
+	// Part B: 1 deferred pane ask (oldest) + 199 open deferred entry cards; adding 201st pin
+	// evicts the oldest deferred pane ask AND atomically unmutes it in memory & SQLite.
+	sp.mu.Lock()
+	sp.st.Pinned = []string{panePinID(paneW)}
+	sp.st.Deferred = map[string]bool{panePinID(paneW): true}
+	for i := 0; i < maxPinned-1; i++ {
+		e := &Entry{
+			ID:      sp.st.nextID("e"),
+			Role:    "collie",
+			Thread:  mainThread,
+			Text:    fmt.Sprintf("def-entry-%d", i),
+			Options: []string{"A", "B"},
+			At:      now.Add(time.Duration(i+10) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+		sp.st.Pinned = append(sp.st.Pinned, e.ID)
+		sp.st.Deferred[e.ID] = true
+	}
+	extra := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: mainThread, Text: "extra-pin", At: now.Add(3 * time.Hour)}
+	sp.st.Entries = append(sp.st.Entries, extra)
+	sp.changed()
+	sp.mu.Unlock()
+	sp.flush()
+
+	if rec := call(http.MethodPost, "/api/super/pin", map[string]any{"id": extra.ID, "pinned": true}); rec.Code != http.StatusOK {
+		t.Fatalf("pin 201st over deferred pane ask = %d %s", rec.Code, rec.Body.String())
+	}
+	pinsB := superPinnedSnapshot(t, call)
+	if len(pinsB) != maxPinned {
+		t.Fatalf("Part B pinned len = %d, want %d", len(pinsB), maxPinned)
+	}
+	for _, p := range pinsB {
+		if p.ID == panePinID(paneW) {
+			t.Fatalf("oldest deferred pane ask should have been evicted")
+		}
+	}
+	sp.mu.Lock()
+	stillMuted := sp.isAskMutedLocked(paneW, sigW)
+	sp.mu.Unlock()
+	if stillMuted {
+		t.Fatalf("evicted deferred pane ask remained muted in memory")
+	}
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.MutedAsks[paneW]; ok {
+		t.Fatalf("evicted deferred pane ask remained in SQLite MutedAsks: %+v", reloaded.MutedAsks[paneW])
+	}
+	if len(reloaded.Pinned) != maxPinned {
+		t.Fatalf("reloaded pinned len = %d, want %d", len(reloaded.Pinned), maxPinned)
 	}
 }

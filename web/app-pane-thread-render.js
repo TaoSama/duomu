@@ -553,7 +553,7 @@ duomuApp.register(function* (shared) {
     const needsSignature = !sig && a.choices?.length;
     const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, shared.current));
     const pane = shared.current || "";
-    const isDef = typeof shared.isAskDeferred === "function" && shared.isAskDeferred(pane);
+    const isDef = typeof shared.isAskDeferred === "function" && shared.isAskDeferred(pane, sig || "");
     const pinSvg = typeof shared.ICON_PIN === "string"
       ? shared.ICON_PIN
       : (typeof globalThis.duomuIcons?.svg === "function" ? globalThis.duomuIcons.svg("pin") : "");

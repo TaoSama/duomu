@@ -201,14 +201,11 @@ a.pending-jump { padding-right: 10px; }
   .pending-clear-all { min-height: 44px; padding: 0 13px; font-size: var(--fs-meta); }
   .pending-list { max-height: min(196px, 38vh, var(--composer-overlay-max, 38vh)); }
   .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
-  .pending-item .pending-x, .pending-item .pending-act { width: 32px; height: 32px; }
-  .pending-item.is-pin { min-height: 44px; }
+  .pending-item { min-height: 44px; }
+  .pending-item .pending-x, .pending-item .pending-act { width: 44px; height: 44px; margin-right: 0; }
   .pending-wrap.pin-only .pending-bar { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
-  }
-  .pending-item.is-pin .pending-x::after, .pending-item .pending-act::after {
-    content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
   }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
@@ -217,12 +214,10 @@ a.pending-jump { padding-right: 10px; }
   .pending-clear-all { min-height: 44px; padding: 0 13px; font-size: var(--fs-meta); }
   .ask-muted-bar { flex-wrap: wrap; }
   .ask-muted-bar .btn { min-height: 36px; }
-  .pending-item.is-pin { min-height: 44px; }
+  .pending-item { min-height: 44px; }
+  .pending-item .pending-x, .pending-item .pending-act { width: 44px; height: 44px; margin-right: 0; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
-  }
-  .pending-item.is-pin .pending-x::after, .pending-item .pending-act::after {
-    content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
   }
 }
 @media (max-width: 440px) {

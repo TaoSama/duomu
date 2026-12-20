@@ -455,7 +455,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
 	v.LateSummaries = sp.lateSummaryViewsLocked(time.Now(), machines)
 	v.Read = sp.mainRead
-	v.Pending = sp.pendingLocked(time.Now())
+	v.Pending = sp.pendingLocked(sp.now())
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
 	}

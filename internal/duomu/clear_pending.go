@@ -149,13 +149,22 @@ func (sp *Super) suppressAskNotifyLocked(pane, sig string) bool {
 }
 
 func (sp *Super) clearMutedAskLocked(pane string) bool {
-	if sp == nil || pane == "" || len(sp.st.MutedAsks) == 0 {
+	if sp == nil || pane == "" {
 		return false
 	}
-	if _, ok := sp.st.MutedAsks[pane]; !ok {
+	pid := panePinID(pane)
+	_, hadMute := sp.st.MutedAsks[pane]
+	pIdx := slices.Index(sp.st.Pinned, pid)
+	hadDef := sp.st.Deferred[pid]
+	if !hadMute && pIdx < 0 && !hadDef {
 		return false
 	}
 	delete(sp.st.MutedAsks, pane)
+	if pIdx >= 0 {
+		sp.st.Pinned = slices.Delete(sp.st.Pinned, pIdx, pIdx+1)
+	}
+	delete(sp.st.Deferred, pid)
+	delete(sp.st.PinAuto, pid)
 	sp.changed()
 	return true
 }
@@ -174,15 +183,23 @@ func (sp *Super) pruneMutedAsksLocked(blockedSigs map[string]string, fresh map[s
 			continue
 		}
 		sig, stillBlocked := blockedSigs[pane]
+		drop := false
 		switch {
 		case !stillBlocked:
-			delete(sp.st.MutedAsks, pane)
-			changed = true
+			drop = true
 		case m.Sig == "":
-			delete(sp.st.MutedAsks, pane)
-			changed = true
+			drop = true
 		case sig != "" && sig != m.Sig:
+			drop = true
+		}
+		if drop {
 			delete(sp.st.MutedAsks, pane)
+			pid := panePinID(pane)
+			if pIdx := slices.Index(sp.st.Pinned, pid); pIdx >= 0 {
+				sp.st.Pinned = slices.Delete(sp.st.Pinned, pIdx, pIdx+1)
+			}
+			delete(sp.st.Deferred, pid)
+			delete(sp.st.PinAuto, pid)
 			changed = true
 		}
 	}
@@ -688,8 +705,35 @@ func (s *Server) superUnmuteAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (sp *Super) commitMutedAsksLocked(nextMuted map[string]MutedAsk) error {
+	nextPinned := make([]string, 0, len(sp.st.Pinned))
+	nextDeferred := make(map[string]bool, len(sp.st.Deferred))
+	for k, on := range sp.st.Deferred {
+		if on {
+			nextDeferred[k] = true
+		}
+	}
+	nextPinAuto := make(map[string]bool, len(sp.st.PinAuto))
+	for k, on := range sp.st.PinAuto {
+		if on {
+			nextPinAuto[k] = true
+		}
+	}
+	for _, id := range sp.st.Pinned {
+		if strings.HasPrefix(id, panePinPrefix) {
+			pane := strings.TrimPrefix(id, panePinPrefix)
+			if ma, ok := nextMuted[pane]; !ok || !ma.Deferred || ma.Sig == "" {
+				delete(nextDeferred, id)
+				delete(nextPinAuto, id)
+				continue
+			}
+		}
+		nextPinned = append(nextPinned, id)
+	}
 	if sp.db == nil {
 		sp.st.MutedAsks = nextMuted
+		sp.st.Pinned = nextPinned
+		sp.st.Deferred = nextDeferred
+		sp.st.PinAuto = nextPinAuto
 		sp.changed()
 		return nil
 	}
@@ -699,10 +743,16 @@ func (sp *Super) commitMutedAsksLocked(nextMuted map[string]MutedAsk) error {
 	}
 	nextState := *sp.st
 	nextState.MutedAsks = nextMuted
+	nextState.Pinned = nextPinned
+	nextState.Deferred = nextDeferred
+	nextState.PinAuto = nextPinAuto
 	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes); err != nil {
 		return err
 	}
 	sp.st.MutedAsks = nextMuted
+	sp.st.Pinned = nextPinned
+	sp.st.Deferred = nextDeferred
+	sp.st.PinAuto = nextPinAuto
 	sp.applyCommittedTopicChatLocked(stagedChat)
 	sp.markTopicMetaSavedLocked(extraKV)
 	sp.dirty, sp.deletedTimers = false, nil
