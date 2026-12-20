@@ -40,9 +40,10 @@ duomuApp.register(function* (shared) {
     }
     const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
     const dataExt = opts?.ext === false ? "" : ` data-x-msg="${index}"`;
+    const locAttr = msg.loc ? ` data-loc-at="${msg.loc.at}" data-loc-part="${msg.loc.part || 0}"` : "";
     const fullAt = at && typeof shared.fullTime === "function" ? (0, shared.fullTime)(at) : "";
     const tip = fullAt ? ` title="${(0, shared.esc)(fullAt)}"` : "";
-    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}"${dataExt}${dataId}${tip}>${body}</div>${actions}</div>`;
+    return `<div class="ext-msg-wrap${user ? " is-user" : ""}"><div class="${className}"${dataExt}${dataId}${locAttr}${tip}>${body}</div>${actions}</div>`;
   }
 
   function cleanWho(raw) {

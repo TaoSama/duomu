@@ -31,6 +31,10 @@ type transcript struct {
 	partial        bool       // offset may be mid-line: skip to the next line first
 	began          int64      // where reading started (0: the top of the log)
 	lineAt         int64      // where the line being parsed starts
+	linePartAt     int64      // last lineAt that assigned a part number
+	linePart       int        // next part index for messages added on lineAt
+	hasLinePart    bool       // whether linePartAt has been initialized
+	captureFullOut bool       // keep bounded full tool output during search walks
 	replyTrigger   string     // request in the latest non-compaction user message
 	turnReply      *Message   // last assistant message for replyTrigger, independent of the page
 	asked          time.Time  // agy: when the turn being read began
@@ -54,8 +58,8 @@ const (
 	maxTailTurnMessages = 400
 	maxTailTurnBytes    = 4 << 20
 	minInitialUserTurns = 5
-	maxOutput           = 1600
-	maxInput            = 400
+	maxOutput = 1600
+	maxInput  = 400
 )
 
 // Resolve the file before opening it or comparing it with a cached transcript.
@@ -101,8 +105,39 @@ func clip(s string, n int) string {
 	return s[:cut] + " …"
 }
 
+func clipSearchToolOutput(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	// Preserve both head and tail so errors at the end of long command output
+	// remain searchable without holding unbounded buffers in memory.
+	const sep = "\n…\n"
+	headBytes := (maxBytes - len(sep)) * 3 / 4
+	tailBytes := maxBytes - len(sep) - headBytes
+	if headBytes <= 0 || tailBytes <= 0 {
+		return clip(s, maxBytes)
+	}
+	hc := headBytes
+	for hc > 0 && (s[hc]&0xC0) == 0x80 {
+		hc--
+	}
+	ts := len(s) - tailBytes
+	for ts < len(s) && (s[ts]&0xC0) == 0x80 {
+		ts++
+	}
+	if hc >= ts {
+		return s
+	}
+	return s[:hc] + sep + s[ts:]
+}
+
 func (m *Message) setToolResult(output string, failed bool) {
 	m.Output = clip(output, maxOutput)
+	if m.keepFullOut {
+		// Preserve leading blank lines and exact line boundaries for 1-based match_line.
+		m.fullOutput = strings.TrimRight(output, "\r\n")
+	}
 	m.Error = failed
 	m.ToolDone = m.Kind == "tool"
 }
@@ -256,6 +291,15 @@ func (t *transcript) add(m *Message) {
 		t.wbTurn = true
 	}
 	m.at = t.lineAt
+	if !t.hasLinePart || t.linePartAt != t.lineAt {
+		t.linePartAt = t.lineAt
+		t.linePart = 0
+		t.hasLinePart = true
+	}
+	m.part = t.linePart
+	t.linePart++
+	m.Location = &TranscriptLoc{At: m.at, Part: m.part}
+	m.keepFullOut = t.captureFullOut
 	if t.format == "agy" && t.includeAgyStepErrors && t.agyLineHasStep {
 		m.agyStep, m.agyHasStep = t.agyLineStep, true
 	}

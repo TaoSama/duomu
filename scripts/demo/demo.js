@@ -2501,6 +2501,148 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/transcript" && workerPreview && q.get("session") === endedWorker.session) {
       return json({ messages: extChats["h:h1"], earlier: 0 });
     }
+    if (p === "/api/search/sessions" || p === "/api/transcript/search" || /^\/api\/(panes|external)\/[^/]+\/transcript\/search$/.test(p)) {
+      const demoAllSessions = () => {
+        const out = [];
+        for (const a of agents) {
+          if (a.hub) continue;
+          const msgs = chats[a.pane_id] || [];
+          out.push({
+            session_key: `demo:${a.kind}:${a.pane_id}`,
+            session_ref: "#/p/" + encodeURIComponent(a.pane_id),
+            source_type: "pane", pane_id: a.pane_id, kind: a.kind || "claude",
+            cwd: a.cwd || "", machine: a.machine || "", title: a.topic || a.name || a.pane_id,
+            msgs,
+          });
+        }
+        for (const e of external) {
+          const msgs = extChats[e.id] || [];
+          out.push({
+            session_key: `demo:${e.kind}:${e.id}`,
+            session_ref: "#/e/" + encodeURIComponent(e.id),
+            source_type: "external", ext_id: e.id, kind: e.kind || "claude",
+            cwd: e.cwd || "", machine: e.machine || "", title: e.title || e.id,
+            msgs,
+          });
+        }
+        for (const h of history) {
+          const msgs = extChats["h:" + h.id] || [];
+          out.push({
+            session_key: `demo:${h.kind}:h:${h.id}`,
+            session_ref: "#/h/" + encodeURIComponent(h.id),
+            source_type: "history", history_id: h.id, kind: h.kind || "claude",
+            session: h.session || "", cwd: h.cwd || "", machine: h.machine || "", title: h.title || h.name || h.id,
+            msgs,
+          });
+        }
+        return out;
+      };
+      const matchText = (text, qStr, cs) => {
+        const src = String(text || "");
+        const terms = String(qStr || "").trim().split(/\s+/).filter(Boolean);
+        if (!terms.length) return false;
+        const hay = cs ? src : src.toLowerCase();
+        return terms.every((t) => hay.includes(cs ? t : t.toLowerCase()));
+      };
+      const makeSnip = (text) => {
+        const s = String(text || "").replace(/\s+/g, " ").trim();
+        return s.length > 150 ? s.slice(0, 150) + "…" : s;
+      };
+      const msgListForSingle = () => {
+        let m2;
+        if ((m2 = /^\/api\/panes\/([^/]+)\/transcript\/search$/.exec(p))) {
+          return chats[decodeURIComponent(m2[1])] || [];
+        }
+        if ((m2 = /^\/api\/external\/([^/]+)\/transcript\/search$/.exec(p))) {
+          return extChats[decodeURIComponent(m2[1])] || [];
+        }
+        const sid = q.get("session") || "";
+        const h = history.find((x) => x.session === sid);
+        return h ? (extChats["h:" + h.id] || []) : [];
+      };
+      if (p === "/api/search/sessions") {
+        const qStr = String(body.query || "").trim();
+        const cs = !!body.case_sensitive;
+        const all = demoAllSessions();
+        const sessions = all.map((s) => ({
+          session_key: s.session_key, session_ref: s.session_ref, source_type: s.source_type,
+          pane_id: s.pane_id, ext_id: s.ext_id, history_id: s.history_id,
+          machine: s.machine, kind: s.kind, session: s.session, cwd: s.cwd, title: s.title,
+          doc_count: s.msgs.length,
+        }));
+        const results = [];
+        const matchedKeys = new Set();
+        if (qStr) {
+          for (const s of all) {
+            if (body.engine && s.kind !== body.engine) continue;
+            if (body.session && s.session_key !== body.session) continue;
+            s.msgs.forEach((msg, idx) => {
+              const role = msg.kind === "ask" ? "assistant" : msg.kind;
+              if (body.role && role !== body.role) return;
+              const txt = role === "tool" ? `${msg.name || ""} ${msg.input || ""}\n${msg.output || ""}` : (msg.text || "");
+              if (!matchText(txt, qStr, cs)) return;
+              matchedKeys.add(s.session_key);
+              results.push({
+                doc_id: `st:${s.session_key}:${idx + 1}:0`,
+                session_key: s.session_key, session_ref: s.session_ref, source_type: s.source_type,
+                pane_id: s.pane_id, ext_id: s.ext_id, history_id: s.history_id,
+                machine: s.machine, kind: s.kind, session: s.session, cwd: s.cwd, title: s.title,
+                role, tool_name: role === "tool" ? (msg.name || "") : "", turn: idx + 1,
+                at: Date.now() - (s.msgs.length - idx) * 60000,
+                loc: { at: (idx + 1) * 100, part: 0, slot: role === "tool" ? "tool_out" : "" },
+                snippet: makeSnip(txt),
+              });
+            });
+          }
+        }
+        return json({
+          query: qStr, total: results.length, has_more: false, results: results.reverse(), sessions,
+          coverage: { indexed_sessions: sessions.length, matched_sessions: matchedKeys.size, offline_machines: 0 },
+        });
+      }
+      const msgs = msgListForSingle();
+      if (body.around) {
+        const targetIdx = Math.max(0, Math.min(msgs.length - 1, Math.round((body.around.at || 100) / 100) - 1));
+        const bWin = body.context_before ?? 3, aWin = body.context_after ?? 3;
+        const from = Math.max(0, targetIdx - bWin), to = Math.min(msgs.length - 1, targetIdx + aWin);
+        const items = [];
+        for (let i = from; i <= to; i++) {
+          const msg = msgs[i];
+          const isT = i === targetIdx;
+          const outText = msg.output || "";
+          let matchLine = 0;
+          if (isT && msg.kind === "tool" && body.query && outText) {
+            const lines = outText.split("\n");
+            const idx = lines.findIndex((l) => matchText(l, body.query, !!body.case_sensitive));
+            if (idx >= 0) matchLine = idx + 1;
+          }
+          items.push({
+            loc: { at: (i + 1) * 100, part: 0, slot: msg.kind === "tool" ? "tool_out" : "" },
+            role: msg.kind === "ask" ? "assistant" : msg.kind,
+            turn: i + 1, at: Date.now() - (msgs.length - i) * 60000,
+            target: isT, text: msg.text || "", tool_name: msg.name || "",
+            tool_input: msg.input || "", tool_output: outText, tool_error: !!msg.error, match_line: matchLine,
+          });
+        }
+        return json({ generation: "demo-gen", around: body.around, items, more_before: from > 0, more_after: to < msgs.length - 1 });
+      }
+      const qStr = String(body.query || "").trim();
+      const cs = !!body.case_sensitive;
+      const roleSet = new Set(Array.isArray(body.roles) && body.roles.length ? body.roles : ["user", "assistant", "tool"]);
+      const hits = [];
+      msgs.forEach((msg, idx) => {
+        const role = msg.kind === "ask" ? "assistant" : msg.kind;
+        if (!roleSet.has(role)) return;
+        const txt = role === "tool" ? `${msg.name || ""} ${msg.input || ""}\n${msg.output || ""}` : (msg.text || "");
+        if (!matchText(txt, qStr, cs)) return;
+        hits.push({
+          loc: { at: (idx + 1) * 100, part: 0, slot: role === "tool" ? "tool_out" : "" },
+          role, tool_name: role === "tool" ? (msg.name || "") : "", tool_error: !!msg.error,
+          turn: idx + 1, at: Date.now() - (msgs.length - idx) * 60000, snippet: makeSnip(txt),
+        });
+      });
+      return json({ query: qStr, generation: "demo-gen", hits: hits.reverse(), total: hits.length, has_more: false });
+    }
     if (p === "/api/marks") {
       if (method === "POST") {
         const m = { ...marks[body.key] };

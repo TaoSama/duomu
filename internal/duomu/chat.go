@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+// TranscriptLoc identifies a message or tool slot inside an agent JSONL log.
+type TranscriptLoc struct {
+	At   int64  `json:"at"`
+	Part int    `json:"part,omitempty"`
+	Slot string `json:"slot,omitempty"` // "" (body) | "tool_in" | "tool_out"
+}
+
 // Message is one entry of the conversation view that wraps an agent terminal.
 type Message struct {
 	Kind string `json:"kind"` // user | assistant | tool | ask | compaction | retry
@@ -29,23 +36,27 @@ type Message struct {
 	ToolDone bool `json:"tool_done,omitempty"`
 	// TurnMS: this message ends a turn that took this long, so the
 	// steps before it can fold away once the turn is done.
-	TurnMS      int64        `json:"turn_ms,omitempty"`
-	TurnDone    bool         `json:"turn_done,omitempty"`
-	ToolFiles   []*TurnFile  `json:"tool_files,omitempty"`
-	ToolFailure string       `json:"tool_failure,omitempty"`
-	ToolAt      int64        `json:"tool_at,omitempty"`
-	ToolEndAt   int64        `json:"tool_end_at,omitempty"`
-	ToolRunning bool         `json:"tool_running,omitempty"`
-	ToolStep    int          `json:"tool_step,omitempty"`
-	TurnFiles   *turnSummary `json:"turn_files,omitempty"`
-	LoggedAt    int64        `json:"at,omitempty"` // unix ms when the message was logged, if known
+	TurnMS      int64          `json:"turn_ms,omitempty"`
+	TurnDone    bool           `json:"turn_done,omitempty"`
+	ToolFiles   []*TurnFile    `json:"tool_files,omitempty"`
+	ToolFailure string         `json:"tool_failure,omitempty"`
+	ToolAt      int64          `json:"tool_at,omitempty"`
+	ToolEndAt   int64          `json:"tool_end_at,omitempty"`
+	ToolRunning bool           `json:"tool_running,omitempty"`
+	ToolStep    int            `json:"tool_step,omitempty"`
+	TurnFiles   *turnSummary   `json:"turn_files,omitempty"`
+	LoggedAt    int64          `json:"at,omitempty"`  // unix ms when the message was logged, if known
+	Location    *TranscriptLoc `json:"loc,omitempty"` // byte offset + part inside the JSONL log
 	toolEvent   bool
 	turnFiles   []*TurnFile
 	at          int64 // where in the log its line starts
+	part        int   // sub-message index on the same JSONL line
 	agyStep     int
 	agyHasStep  bool
 	wbHidden    bool // private Workbench turn or unknown leading fragment of a log
 	compact     bool // synthetic context summary, not a new user turn
+	keepFullOut bool
+	fullOutput  string
 }
 
 // line parses one complete log line.
@@ -562,12 +573,18 @@ func (t *transcript) codexLine(line []byte) bool {
 			if m.toolEvent {
 				if m.Output == "" && output != "" {
 					m.Output = clip(output, maxOutput)
+					if m.keepFullOut && m.fullOutput == "" {
+						m.fullOutput = strings.TrimRight(output, "\r\n")
+					}
 					return true
 				}
 				return false
 			}
 			if running {
 				m.Output = clip(output, maxOutput)
+				if m.keepFullOut {
+					m.fullOutput = strings.TrimRight(output, "\r\n")
+				}
 				m.ToolRunning = true
 			} else {
 				m.ToolRunning = false

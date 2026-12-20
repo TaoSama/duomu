@@ -106,6 +106,10 @@ type Server struct {
 	subUsageMu  sync.Mutex
 	subUsage    *subUsageCollector // per-machine local subscription usage collector
 	subUsageAgg *subUsageHub       // hub only: multi-machine subscription usage aggregator
+
+	transcriptSearchOnce  sync.Once
+	transcriptSearchSlots chan struct{}
+	sessionIndexer        *sessionSearchIndexer
 }
 
 func (s *Server) Routes() http.Handler {
@@ -168,7 +172,8 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle(paneChatRoute, wrap(s.streamChat))
 	mux.Handle("GET "+delegatedPath, wrap(s.serveDelegated))
 	mux.Handle("GET "+delegatedLogPath, wrap(s.serveDelegated))
-	mux.Handle("GET /api/panes/{id}/earlier", wrap(s.paneEarlier))
+	mux.Handle(paneEarlierRoute, wrap(s.paneEarlier))
+	mux.Handle("POST /api/panes/{id}/transcript/search", wrap(s.paneTranscriptSearch))
 	mux.Handle(paneLastRoute, wrap(s.lastMessage))
 	mux.Handle("GET /api/panes/{id}/logged", wrap(s.paneLogged))
 	mux.Handle(paneAskRoute, wrap(s.paneAsk))
@@ -196,10 +201,12 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/context", wrap(s.getContextUsage))
 	mux.Handle("POST /api/update", wrap(s.selfUpdate))
 	mux.Handle("GET /api/transcript", wrap(s.getTranscript))
+	mux.Handle("POST /api/transcript/search", wrap(s.historyTranscriptSearch))
 	mux.Handle("POST /api/seen", wrap(s.seenPane))
 	mux.Handle("GET /api/external", wrap(s.listExternal))
-	mux.Handle("GET /api/external/{id}/chat", wrap(s.streamExternal))
-	mux.Handle("GET /api/external/{id}/earlier", wrap(s.externalEarlier))
+	mux.Handle(externalChatRoute, wrap(s.streamExternal))
+	mux.Handle(externalEarlierRoute, wrap(s.externalEarlier))
+	mux.Handle("POST /api/external/{id}/transcript/search", wrap(s.externalTranscriptSearch))
 	mux.Handle("POST /api/external/{id}/takeover", wrap(s.takeOverExternal))
 	mux.Handle("POST /api/handover/external/{id}/stop", wrap(s.handoverExternalStop))
 	mux.Handle("POST /api/external/{id}/send", wrap(s.sendExternal))

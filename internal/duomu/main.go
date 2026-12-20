@@ -119,6 +119,7 @@ func serve() {
 		log.Fatalf("open %s: %v", dir, err)
 	}
 	srv.setSuper(sup)
+	srv.startSessionSearchIndexer()
 	srv.ext = newExtHost(srv, sup, dir)
 	sup.wb.ext = srv.ext
 	sup.wb.refreshIndex()

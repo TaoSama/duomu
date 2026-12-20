@@ -437,8 +437,8 @@ duomuApp.register(function* (shared) {
   // Each panel beside the conversation needs at least this much space.
   const BESIDE_MIN = 360;
   // The inner panes keep their target widths while the grid columns animate.
-  const BESIDE = { file: "#file-view .fv-inner", run: "#run-view .run-inner" };
-  const panelW = (k) => appLayout.classList.contains("has-" + k) ? (0, shared.$)(BESIDE[k]).offsetWidth : 0;
+  const BESIDE = { file: "#file-view .fv-inner", run: "#run-view .run-inner", transcript: "#transcript-view .tr-inner" };
+  const panelW = (k) => appLayout.classList.contains("has-" + k) ? ((0, shared.$)(BESIDE[k])?.offsetWidth || 0) : 0;
   const besideW = (but) => Object.keys(BESIDE).reduce((w, k) => w + (k === but ? 0 : panelW(k)), 0);
   const besideMax = (k) => innerWidth - side.offsetWidth - MAIN_MIN - besideW(k);
   // Opening one: the other closes if the conversation would be left too narrow.

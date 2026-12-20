@@ -180,7 +180,8 @@ duomuApp.register(function* (shared) {
           const pending = worker?.pending || ((t) => !t.tool_done && !t.error && !t.output);
           const row = (t, k) => {
             const cls = t.error ? "err" : (pending(t) ? "pending" : "");
-            return `<details class="tool ${cls}" data-i="${k}" ${open.has(String(k)) ? "open" : ""}>`
+            const locAttr = t.loc ? ` data-loc-at="${t.loc.at}" data-loc-part="${t.loc.part || 0}"` : "";
+            return `<details class="tool ${cls}" data-i="${k}"${locAttr} ${open.has(String(k)) ? "open" : ""}>`
               + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? `<span class="worker-tool-error">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.wstate.failed") ?? "失败")}</span>` : ""}</summary>`
               + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (worker ? worker.toolLinks(t, k) : "") + `</details>`;
           };
@@ -269,8 +270,9 @@ duomuApp.register(function* (shared) {
           html += (0, shared.extMessageRow)(m, i, className, body, virtualId, { ext: el.id === "x-thread" });
         } else {
           const dataId = virtualId ? ` data-id="${(0, shared.esc)(virtualId)}"` : "";
+          const locAttr = m.loc ? ` data-loc-at="${m.loc.at}" data-loc-part="${m.loc.part || 0}"` : "";
           const shareAction = virtualId && m.kind === "assistant" ? (0, shared.nonMainShare.shareActHTML)(m) : "";
-          html += `<div class="${className}"${dataId}>${body}${shareAction ? `<div class="msg-acts">${shareAction}</div>` : ""}</div>`;
+          html += `<div class="${className}"${dataId}${locAttr}>${body}${shareAction ? `<div class="msg-acts">${shareAction}</div>` : ""}</div>`;
         }
         cut();
         appendReceipt(i);

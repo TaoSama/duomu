@@ -269,6 +269,8 @@ func (s *Server) finishArchiveDeletion(ctx context.Context, entry sessionLifecyc
 	defer cancel()
 	s.archiveEndingsMu.Lock()
 	defer s.archiveEndingsMu.Unlock()
+	delKey := sessionKey(entry.Machine, entry.Kind, entry.Session)
+	s.markSessionSearchDeleted(delKey)
 	if err := s.removeArchiveMetadata(save, entry); err != nil {
 		log.Printf("remove deleted archive metadata: %v", err)
 		return archiveDeleteFailure(entry.ID, errors.New("文件已删除，但列表更新失败，请重试"))
@@ -288,6 +290,7 @@ func (s *Server) finishArchiveDeletion(ctx context.Context, entry sessionLifecyc
 	if entry.Machine != "" {
 		remoteExternal.dropSession(entry.Machine, entry.Kind, entry.Session)
 	}
+	s.markSessionSearchDeleted(sessionKey(entry.Machine, entry.Kind, entry.Session))
 	result.Session, result.Kind, result.Machine = entry.Session, entry.Kind, entry.Machine
 	s.lifecycleVersion.Add(1)
 	return result
@@ -325,6 +328,9 @@ func (s *Server) removeArchiveMetadata(ctx context.Context, entry sessionLifecyc
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM terminal_tails WHERE session_key=?", key); err != nil {
+		return err
+	}
+	if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
 		return err
 	}
 	marks := maps.Clone(s.marks.m)

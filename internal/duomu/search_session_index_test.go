@@ -1,0 +1,1354 @@
+package duomu
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func newTestSessionSearchServer(t *testing.T) (*Server, *Super) {
+	t.Helper()
+	dir := t.TempDir()
+	// Isolate host agent directories so local ~/.codex / ~/.claude logs never
+	// pollute deterministic session coverage counts in unit tests.
+	t.Setenv("HOME", dir)
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "codex-home"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "claude-home"))
+	srv := &Server{token: "secret-test-token", home: dir}
+	sp, err := newSuper(srv, dir)
+	if err != nil {
+		t.Fatalf("newSuper: %v", err)
+	}
+	srv.sup = sp
+	t.Cleanup(func() {
+		sp.stopSearchBackfill()
+		if sp.db != nil {
+			_ = sp.db.Close()
+		}
+	})
+	return srv, sp
+}
+
+func TestSessionSearchIndexBuildIncrementalAndFilters(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now()
+	todayISO := now.UTC().Format(time.RFC3339)
+	oldISO := now.Add(-15 * 24 * time.Hour).UTC().Format(time.RFC3339)
+
+	claudePath := writeTempJSONL(t, "s-claude.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"请排查支付网关的 webhook 幂等重试逻辑"}}`, todayISO),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"c1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./internal/webhook/..."}}]}}`, todayISO),
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"HTTP 429 Retry-After=3s idempotency_key=ord_991"}]}}`, todayISO),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"c2","content":[{"type":"text","text":"遇到 HTTP 429 时优先按 Retry-After 头部退避。"}]}}`, todayISO),
+	})
+	agyPath := writeTempJSONL(t, "s-agy.jsonl", []string{
+		fmt.Sprintf(`{"type":"USER_INPUT","created_at":%q,"content":"<USER_REQUEST>\n修复库存扣减并发死锁 40P01\n</USER_REQUEST>"}`, oldISO),
+		fmt.Sprintf(`{"type":"PLANNER_RESPONSE","created_at":%q,"content":"已按 sku_id ASC 稳定排序加锁，并将 Retry-After 退避接入限流路径。"}`, oldISO),
+	})
+
+	c1 := sessionIndexCandidate{
+		SessionKey: "local:claude:sess-pay",
+		Kind:       "claude",
+		SessionID:  "sess-pay",
+		SourceType: "pane",
+		PaneID:     "p-pay",
+		Title:      "排查 webhook 幂等重试超时",
+		Cwd:        "/projects/payment-gateway",
+		Path:       claudePath,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     now.UnixMilli(),
+	}
+	c2 := sessionIndexCandidate{
+		SessionKey: "local:agy:sess-order",
+		Kind:       "agy",
+		SessionID:  "sess-order",
+		SourceType: "history",
+		HistoryID:  "h-order",
+		Title:      "修复库存扣减并发死锁",
+		Cwd:        "/projects/order-service",
+		Path:       agyPath,
+		Format:     "agy",
+		Ordinary:   true,
+		LastAt:     now.Add(-15 * 24 * time.Hour).UnixMilli(),
+	}
+
+	n1, err := idx.indexSessionCandidate(context.Background(), sp.db, c1, 0, false)
+	if err != nil || n1 != 3 {
+		t.Fatalf("index c1: want 3 docs (user+tool+assistant), got n=%d err=%v", n1, err)
+	}
+	n2, err := idx.indexSessionCandidate(context.Background(), sp.db, c2, 0, false)
+	if err != nil || n2 != 2 {
+		t.Fatalf("index c2: want 2 docs, got n=%d err=%v", n2, err)
+	}
+
+	// Re-indexing unchanged file is a fast no-op.
+	again, err := idx.indexSessionCandidate(context.Background(), sp.db, c1, 0, false)
+	if err != nil || again != 0 {
+		t.Fatalf("re-index unchanged c1: want 0 docs, got n=%d err=%v", again, err)
+	}
+
+	// 1. Cross-session search matches both Claude and Agy.
+	res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "Retry-After",
+	})
+	if err != nil {
+		t.Fatalf("SearchSessions: %v", err)
+	}
+	if res.Total != 3 || len(res.Results) != 3 {
+		t.Fatalf("want 3 Retry-After hits across 2 sessions, got total=%d results=%+v", res.Total, res.Results)
+	}
+	if res.Coverage.IndexedSessions != 2 || res.Coverage.MatchedSessions != 2 {
+		t.Fatalf("unexpected coverage: %+v", res.Coverage)
+	}
+
+	// 2. Engine filter (agy only).
+	agyRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:  "Retry-After",
+		Engine: "agy",
+	})
+	if err != nil || len(agyRes.Results) != 1 || agyRes.Results[0].Kind != "agy" {
+		t.Fatalf("engine filter failed: err=%v res=%+v", err, agyRes)
+	}
+
+	// 3. Role filter (tool only).
+	toolRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "Retry-After",
+		Role:  "tool",
+	})
+	if err != nil || len(toolRes.Results) != 1 || toolRes.Results[0].Role != "tool" || toolRes.Results[0].ToolName != "Bash" {
+		t.Fatalf("role filter failed: err=%v res=%+v", err, toolRes)
+	}
+
+	// 4. Time filter (today excludes 15-day-old agy session).
+	todayRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "Retry-After",
+		Since: "today",
+	})
+	if err != nil || len(todayRes.Results) != 2 {
+		t.Fatalf("since=today filter failed: want 2, got err=%v len=%d", err, len(todayRes.Results))
+	}
+
+	// 5. Session filter + CJK bigram search.
+	cjkRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:   "幂等重试",
+		Session: c1.SessionKey,
+	})
+	if err != nil || len(cjkRes.Results) < 1 {
+		t.Fatalf("CJK + session filter failed: err=%v res=%+v", err, cjkRes)
+	}
+
+	// 6. Case-sensitive search.
+	csMiss, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "retry-after",
+		CaseSensitive: true,
+	})
+	if err != nil || len(csMiss.Results) != 0 {
+		t.Fatalf("case-sensitive search should miss wrong case, got err=%v len=%d", err, len(csMiss.Results))
+	}
+
+	// 7. Incremental append adds new turn and becomes searchable immediately.
+	f, err := os.OpenFile(claudePath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"补充验证 unique_incremental_marker_99"}}`+"\n", todayISO))
+	f.Close()
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, c1, 0, false); err != nil {
+		t.Fatalf("incremental reindex: %v", err)
+	}
+	incRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "unique_incremental_marker_99",
+	})
+	if err != nil || len(incRes.Results) != 1 {
+		t.Fatalf("incremental turn not found: err=%v res=%+v", err, incRes)
+	}
+
+	// 8. Deletion fence removes all indexed docs + state for archived/deleted session.
+	if err := deleteSessionSearchDocs(sp.db, c2.SessionKey); err != nil {
+		t.Fatalf("deleteSessionSearchDocs: %v", err)
+	}
+	afterDel, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "40P01",
+	})
+	if err != nil || len(afterDel.Results) != 0 {
+		t.Fatalf("deleted session still searchable: err=%v res=%+v", err, afterDel)
+	}
+}
+
+func TestSessionSearchLargeFileIncrementalAppendAndOversizedToolOutput(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Create a >2 MiB log so incremental indexing takes the offset-append path,
+	// plus an oversized 100 KiB tool output to confirm head+tail preservation.
+	p := filepath.Join(t.TempDir(), "large.jsonl")
+	var buf bytes.Buffer
+	filler := strings.Repeat("alpha beta gamma delta epsilon ", 200) // ~6 KiB per line
+	for i := 0; i < 360; i++ {                                        // ~2.2 MiB total
+		line, _ := json.Marshal(map[string]any{
+			"type":      "assistant",
+			"timestamp": now,
+			"message": map[string]any{
+				"id": fmt.Sprintf("m%d", i),
+				"content": []map[string]any{
+					{"type": "text", "text": fmt.Sprintf("turn-%d %s", i, filler)},
+				},
+			},
+		})
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cand := sessionIndexCandidate{
+		SessionKey: "local:claude:large",
+		Kind:       "claude",
+		SessionID:  "large",
+		SourceType: "pane",
+		PaneID:     "p-large",
+		Title:      "large log",
+		Cwd:        "/projects/large",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil {
+		t.Fatalf("initial large index: %v", err)
+	}
+	stBefore, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok || stBefore.IndexedOffset <= searchSessionSmallRescanBytes {
+		t.Fatalf("expected offset > 2MiB, got ok=%v st=%+v err=%v", ok, stBefore, err)
+	}
+
+	// Append a tool call with a 100 KiB output containing a tail error token.
+	bigToolOut := "HEAD_OK_LINE\n" + strings.Repeat("stdout padding line 0123456789\n", 3300) + "TAIL_FATAL_TOKEN_8899\n"
+	toolCallLine, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": now,
+		"message": map[string]any{
+			"id": "m-tool",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-big", "name": "Bash", "input": map[string]any{"command": "run-big-test"}},
+			},
+		},
+	})
+	toolResLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": now,
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-big", "content": bigToolOut},
+			},
+		},
+	})
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(append(toolCallLine, '\n'))
+	_, _ = f.Write(append(toolResLine, '\n'))
+	f.Close()
+
+	added, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false)
+	if err != nil {
+		t.Fatalf("incremental append on large file: %v", err)
+	}
+	if added != 1 {
+		t.Fatalf("expected only 1 newly appended tool doc indexed, got %d", added)
+	}
+
+	tailRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "TAIL_FATAL_TOKEN_8899",
+	})
+	if err != nil || len(tailRes.Results) != 1 || tailRes.Results[0].Role != "tool" {
+		t.Fatalf("tail token of oversized tool output not indexed: err=%v res=%+v", err, tailRes)
+	}
+}
+
+func TestSessionSearchConcurrentReadWriteAndHTTPAuth(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	p := writeTempJSONL(t, "conc.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"并发读写测试 concurrent_alpha"}}`, now),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"a1","content":[{"type":"text","text":"完成并发测试 concurrent_alpha"}]}}`, now),
+	})
+	cand := sessionIndexCandidate{
+		SessionKey: "local:claude:conc",
+		Kind:       "claude",
+		SessionID:  "conc",
+		SourceType: "pane",
+		PaneID:     "p-conc",
+		Title:      "并发测试",
+		Cwd:        "/projects/conc",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Concurrent reads and writes under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "concurrent_alpha"})
+				if err != nil {
+					t.Errorf("concurrent SearchSessions error: %v", err)
+					return
+				}
+				if len(res.Results) < 1 {
+					t.Errorf("expected >= 1 hit, got 0")
+					return
+				}
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 5; j++ {
+			_, _ = idx.indexSessionCandidate(context.Background(), sp.db, cand, 20*time.Millisecond, true)
+		}
+	}()
+	wg.Wait()
+
+	// HTTP endpoint auth & Cache-Control checks.
+	reqBody, _ := json.Marshal(sessionSearchRequest{Query: "concurrent_alpha"})
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/search/sessions", bytes.NewReader(reqBody))
+	unauthRec := httptest.NewRecorder()
+	srv.searchSessionsAuth(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("want 401 without token, got %d", unauthRec.Code)
+	}
+
+	authReq := httptest.NewRequest(http.MethodPost, "/api/search/sessions", bytes.NewReader(reqBody))
+	authReq.Header.Set("Authorization", "Bearer "+srv.token)
+	authRec := httptest.NewRecorder()
+	srv.searchSessionsAuth(authRec, authReq)
+	if authRec.Code != http.StatusOK {
+		t.Fatalf("want 200 with master token, got %d body=%s", authRec.Code, authRec.Body.String())
+	}
+	if got := authRec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("want Cache-Control: no-store, got %q", got)
+	}
+	var parsed sessionSearchResponse
+	if err := json.Unmarshal(authRec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if parsed.Total != 2 || len(parsed.Results) != 2 {
+		t.Fatalf("want 2 hits via HTTP, got %+v", parsed)
+	}
+}
+
+func TestSessionSearchIndexYieldAndPartialTrailingLine(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Part 1: Incomplete trailing line must NOT advance IndexedOffset past the
+	// last complete '\n'-terminated line.
+	line1 := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"first complete record alpha_one"}}`, now)
+	line2 := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"a1","content":[{"type":"text","text":"second complete record alpha_two"}]}}`, now)
+	partialLine3 := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"third half-written record`, now)
+	restLine3 := ` alpha_three_complete"}}` + "\n"
+
+	p := filepath.Join(t.TempDir(), "partial.jsonl")
+	initialContent := line1 + "\n" + line2 + "\n" + partialLine3
+	if err := os.WriteFile(p, []byte(initialContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|partial-1",
+		Kind:       "claude",
+		SessionID:  "partial-1",
+		SourceType: "pane",
+		PaneID:     "p-partial",
+		Title:      "partial line test",
+		Cwd:        "/projects/partial",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("initial partial index: %v", err)
+	}
+	wantCompleteBoundary := int64(len(line1) + 1 + len(line2) + 1)
+	st, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("load state: ok=%v err=%v", ok, err)
+	}
+	if st.IndexedOffset != wantCompleteBoundary {
+		t.Fatalf("IndexedOffset jumped into incomplete trailing line: got %d want %d (file size %d)", st.IndexedOffset, wantCompleteBoundary, len(initialContent))
+	}
+
+	// Finish writing line 3 and verify it gets indexed without skipping.
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(restLine3)
+	f.Close()
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("resume after completing trailing line: %v", err)
+	}
+	res3, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "alpha_three_complete"})
+	if err != nil || len(res3.Results) != 1 {
+		t.Fatalf("completed trailing line was skipped! err=%v res=%+v", err, res3)
+	}
+
+	// Part 2: Foreground yield mid-scan must save an uncommitted safe boundary
+	// and never skip messages when resuming.
+	var yieldLines []string
+	for i := 1; i <= 12; i++ {
+		yieldLines = append(yieldLines, fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"yield_item_%02d payload"}}`, now, i))
+	}
+	p2 := writeTempJSONL(t, "yield.jsonl", yieldLines)
+	cand2 := sessionIndexCandidate{
+		SessionKey: "|claude|yield-1",
+		Kind:       "claude",
+		SessionID:  "yield-1",
+		SourceType: "pane",
+		PaneID:     "p-yield",
+		Title:      "yield test",
+		Cwd:        "/projects/yield",
+		Path:       p2,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	doneFG := idx.beginForeground()
+	_, yieldErr := idx.indexSessionCandidate(context.Background(), sp.db, cand2, 0, true, srv)
+	doneFG()
+	if !errors.Is(yieldErr, errSessionIndexYielded) {
+		t.Fatalf("want errSessionIndexYielded when fg busy, got %v", yieldErr)
+	}
+	stYield, ok, _ := loadSessionSearchState(sp.db, cand2.SessionKey)
+	if ok && stYield.IndexedOffset != 0 {
+		t.Fatalf("yielding on first message must not advance offset past 0, got %d", stYield.IndexedOffset)
+	}
+	// Resume without foreground contention: all 12 items must be indexed.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand2, 0, true, srv); err != nil {
+		t.Fatalf("resume after yield: %v", err)
+	}
+	for _, needle := range []string{"yield_item_01", "yield_item_06", "yield_item_12"} {
+		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: needle})
+		if err != nil || len(r.Results) != 1 {
+			t.Fatalf("missing %s after yield resume: err=%v res=%+v", needle, err, r)
+		}
+	}
+}
+
+func TestSessionSearchLifecycleFenceArchiveAndPermanentDelete(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	key := sessionKey("", "claude", "fence-sess-1")
+	p := writeTempJSONL(t, "fence.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"secret_lifecycle_token_777"}}`, now),
+	})
+	cand := sessionIndexCandidate{
+		SessionKey: key,
+		Kind:       "claude",
+		SessionID:  "fence-sess-1",
+		SourceType: "external",
+		ExtID:      "claude-fence-1",
+		Title:      "fence session",
+		Cwd:        "/projects/fence",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// 1. Index normally and verify searchable.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatal(err)
+	}
+	res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "secret_lifecycle_token_777"})
+	if err != nil || len(res.Results) != 1 {
+		t.Fatalf("expected 1 hit before archive, got err=%v res=%+v", err, res)
+	}
+
+	// 2. Archive in session_lifecycle and verify query-time fence immediately hides it.
+	if err := writeLocalArchive(context.Background(), sp.db, key, &sessionArchive{Name: "fence session", Cwd: "/projects/fence"}, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	resArchived, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "secret_lifecycle_token_777"})
+	if err != nil || len(resArchived.Results) != 0 || resArchived.Coverage.IndexedSessions != 0 {
+		t.Fatalf("archived session leaked in SearchSessions: err=%v res=%+v", err, resArchived)
+	}
+
+	// 3. Stale candidate commit fence: running indexSessionCandidate with a
+	// pre-collected candidate must NOT write back docs and must clean search tables.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("stale archived candidate should return nil after cleanup, got %v", err)
+	}
+	if _, exists, _ := loadSessionSearchState(sp.db, key); exists {
+		t.Fatalf("stale archived candidate left search_session_state row behind")
+	}
+
+	// 4. Permanent delete via removeArchiveMetadata must atomically clear search tables.
+	if _, err := sp.db.Exec(`UPDATE session_lifecycle SET archived=0 WHERE key=?`, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatal(err)
+	}
+	var entryID string
+	if err := sp.db.QueryRow(`SELECT id FROM session_lifecycle WHERE key=?`, key).Scan(&entryID); err != nil {
+		t.Fatal(err)
+	}
+	entry := sessionLifecycle{
+		Ended: Ended{ID: entryID, Kind: "claude", Session: "fence-sess-1"},
+	}
+	if err := srv.removeArchiveMetadata(context.Background(), entry); err != nil {
+		t.Fatalf("removeArchiveMetadata: %v", err)
+	}
+	if _, exists, _ := loadSessionSearchState(sp.db, key); exists {
+		t.Fatalf("removeArchiveMetadata left search_session_state row behind")
+	}
+	srv.markSessionSearchDeleted(key)
+	// Even if a stale candidate retries after delete, the fence blocks write-back.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("deleted candidate fence: %v", err)
+	}
+	if _, exists, _ := loadSessionSearchState(sp.db, key); exists {
+		t.Fatalf("deleted session was re-indexed after removeArchiveMetadata")
+	}
+}
+
+func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+
+	// 1. Remote session ingestion via indexRemoteSessionPage makes remote node
+	// sessions searchable with machine metadata.
+	remoteMsgs := []*Message{
+		{
+			Kind:     "user",
+			Text:     "Debug remote_MacBook_Token_99 on macbook node",
+			LoggedAt: time.Now().UnixMilli(),
+			Location: &TranscriptLoc{At: 100, Part: 0},
+		},
+		{
+			Kind:     "assistant",
+			Text:     "Fixed remote_macbook_token_99 in handler",
+			LoggedAt: time.Now().UnixMilli() + 1000,
+			Location: &TranscriptLoc{At: 220, Part: 0},
+		},
+	}
+	n := srv.indexRemoteSessionPage(context.Background(), remoteSessionMeta{
+		Machine:    "macbook",
+		Kind:       "codex",
+		SessionID:  "remote-s1",
+		SourceType: "pane",
+		PaneID:     "w9:p1@macbook",
+		Title:      "MacBook API fix",
+		Cwd:        "/Users/alex/api",
+	}, "gen-remote-1", remoteMsgs)
+	if n != 2 {
+		t.Fatalf("want 2 remote docs indexed, got %d", n)
+	}
+
+	// Also ingest a second remote session with mixed-case tokens to verify
+	// cross-page and case-sensitive counts.
+	srv.indexRemoteSessionPage(context.Background(), remoteSessionMeta{
+		Machine:    "macbook",
+		Kind:       "claude",
+		SessionID:  "remote-s2",
+		SourceType: "external",
+		ExtID:      "claude-remote-2@macbook",
+		Title:      "MacBook UI fix",
+		Cwd:        "/Users/alex/web",
+	}, "gen-remote-2", []*Message{
+		{
+			Kind:     "user",
+			Text:     "Check remote_MacBook_Token_99 uppercase match",
+			LoggedAt: time.Now().UnixMilli() + 2000,
+			Location: &TranscriptLoc{At: 50, Part: 0},
+		},
+	})
+
+	// 2. Insert 205 additional indexed session state rows to verify Coverage.IndexedSessions
+	// is NOT capped at the 200-option dropdown limit.
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowMS := time.Now().UnixMilli()
+	for i := 0; i < 205; i++ {
+		sk := fmt.Sprintf("|claude|bulk-%03d", i)
+		if err := upsertSessionSearchStateTx(tx, sessionSearchStateRow{
+			SessionKey: sk,
+			Kind:       "claude",
+			SessionID:  fmt.Sprintf("bulk-%03d", i),
+			SourceType: "history",
+			HistoryID:  fmt.Sprintf("h-%03d", i),
+			Title:      fmt.Sprintf("Bulk Session %03d", i),
+			Cwd:        "/projects/bulk",
+			PathHash:   "bulk",
+			Format:     "claude",
+			DocCount:   1,
+			LastMsgAt:  nowMS - int64(i*1000),
+			UpdatedAt:  nowMS,
+		}); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case-insensitive paged query: 3 total hits across 2 sessions, limit=2.
+	page1, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "remote_macbook_token_99",
+		Limit: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page1.Sessions) != 200 {
+		t.Fatalf("dropdown Sessions should cap at 200, got %d", len(page1.Sessions))
+	}
+	if page1.Coverage.IndexedSessions != 207 {
+		t.Fatalf("Coverage.IndexedSessions must be exact 207 (unbounded), got %d", page1.Coverage.IndexedSessions)
+	}
+	if page1.Total != 3 || !page1.HasMore || page1.Coverage.MatchedSessions != 2 {
+		t.Fatalf("page1 counts wrong: total=%d hasMore=%v matchedSess=%d", page1.Total, page1.HasMore, page1.Coverage.MatchedSessions)
+	}
+
+	// Last page (offset=2, hasMore=false) MUST still report full matched_sessions=2 (not 1!).
+	page2, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:  "remote_macbook_token_99",
+		Limit:  2,
+		Cursor: page1.NextCursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page2.Results) != 1 || page2.HasMore {
+		t.Fatalf("page2 expected 1 trailing result and hasMore=false, got len=%d hasMore=%v", len(page2.Results), page2.HasMore)
+	}
+	if page2.Total != 3 || page2.Coverage.MatchedSessions != 2 {
+		t.Fatalf("last page matched_sessions drifted: total=%d matchedSess=%d", page2.Total, page2.Coverage.MatchedSessions)
+	}
+
+	// Case-sensitive paged query: only 2 of the 3 docs match "remote_MacBook_Token_99" across 2 sessions.
+	cs1, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "remote_MacBook_Token_99",
+		CaseSensitive: true,
+		Limit:         1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs1.Total != 2 || !cs1.HasMore || cs1.Coverage.MatchedSessions != 2 || len(cs1.Results) != 1 {
+		t.Fatalf("case-sensitive page 1 counts wrong: total=%d hasMore=%v matchedSess=%d len=%d", cs1.Total, cs1.HasMore, cs1.Coverage.MatchedSessions, len(cs1.Results))
+	}
+	cs2, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "remote_MacBook_Token_99",
+		CaseSensitive: true,
+		Limit:         1,
+		Cursor:        cs1.NextCursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs2.Total != 2 || cs2.HasMore || cs2.Coverage.MatchedSessions != 2 || len(cs2.Results) != 1 {
+		t.Fatalf("case-sensitive page 2 counts wrong: total=%d hasMore=%v matchedSess=%d len=%d", cs2.Total, cs2.HasMore, cs2.Coverage.MatchedSessions, len(cs2.Results))
+	}
+}
+
+func TestSessionSearchNoDeadlockWithMarksAndSuperMu(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	key := sessionKey("", "claude", "deadlock-stress-1")
+	p := writeTempJSONL(t, "deadlock.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"deadlock stress token alpha"}}`, now),
+		fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"a1","content":[{"type":"text","text":"deadlock stress reply beta"}]}}`, now),
+	})
+	cand := sessionIndexCandidate{
+		SessionKey: key,
+		Kind:       "claude",
+		SessionID:  "deadlock-stress-1",
+		SourceType: "pane",
+		PaneID:     "p-dl",
+		Title:      "deadlock test",
+		Cwd:        "/projects/dl",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	const iters = 80
+	var done1, done2, done3, done4 atomic.Int32
+	var errCount atomic.Int32
+
+	// Worker 1: repeatedly indexes (opens SQLite tx).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			if _, err := idx.indexSessionCandidate(ctx, sp.db, cand, 0, false, srv); err != nil && !errors.Is(err, errSessionIndexIneligible) {
+				errCount.Add(1)
+			}
+			done1.Add(1)
+		}
+	}()
+
+	// Worker 2: holds Super.mu while writing SQLite DB (Super.mu -> DB order).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			sp.mu.Lock()
+			if _, err := sp.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('dl_probe',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, fmt.Sprintf("%d", i)); err != nil {
+				errCount.Add(1)
+			}
+			sp.mu.Unlock()
+			done2.Add(1)
+		}
+	}()
+
+	// Worker 3: holds marks.Lock while toggling archive in SQLite DB (marks.Lock -> DB order).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			srv.marks.Lock()
+			tx, err := sp.db.BeginTx(ctx, nil)
+			if err != nil {
+				errCount.Add(1)
+			} else {
+				at := int64(0)
+				if i%2 == 0 {
+					at = time.Now().UnixMilli()
+				}
+				if err := writeLocalArchive(ctx, tx, key, &sessionArchive{Name: "dl"}, at); err != nil {
+					errCount.Add(1)
+				}
+				if at > 0 {
+					if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
+						errCount.Add(1)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					errCount.Add(1)
+				}
+				srv.lifecycleVersion.Add(1)
+			}
+			srv.marks.Unlock()
+			done3.Add(1)
+		}
+	}()
+
+	// Worker 4: concurrent SearchSessions queries.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iters && ctx.Err() == nil; i++ {
+			if _, err := srv.SearchSessions(ctx, sessionSearchRequest{Query: "deadlock"}); err != nil {
+				errCount.Add(1)
+			}
+			done4.Add(1)
+		}
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("deadlock detected: concurrent indexing, Super.mu->DB, and marks.Lock->DB timed out")
+	}
+	if done1.Load() != iters || done2.Load() != iters || done3.Load() != iters || done4.Load() != iters {
+		t.Fatalf("incomplete stress iterations: got (%d,%d,%d,%d) want %d each", done1.Load(), done2.Load(), done3.Load(), done4.Load(), iters)
+	}
+	if errCount.Load() != 0 {
+		t.Fatalf("unexpected DB/index errors during deadlock stress test: %d", errCount.Load())
+	}
+}
+
+func TestSessionSearchCrossBatchToolResultAndMidScanYield(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Part A: Pass 1 indexes tool_use before tool_result is written.
+	// Pass 2 appends tool_result and must pair & index the tool output.
+	toolCallLine, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": now,
+		"message": map[string]any{
+			"id": "m-cb-1",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-cross-batch", "name": "Bash", "input": map[string]any{"command": "go test ./pkg"}},
+			},
+		},
+	})
+	toolResultLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": now,
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-cross-batch", "content": "CROSS_BATCH_RESULT_TOKEN_99 PASS"},
+			},
+		},
+	})
+	p := filepath.Join(t.TempDir(), "cross-batch.jsonl")
+	if err := os.WriteFile(p, append(toolCallLine, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|cross-batch-1",
+		Kind:       "claude",
+		SessionID:  "cross-batch-1",
+		SourceType: "pane",
+		PaneID:     "p-cb",
+		Title:      "cross batch tool",
+		Cwd:        "/projects/cb",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 1 tool_use: %v", err)
+	}
+	// Append tool_result in batch 2.
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(append(toolResultLine, '\n'))
+	f.Close()
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 2 tool_result: %v", err)
+	}
+	singleRes, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: "CROSS_BATCH_RESULT_TOKEN_99"})
+	if err != nil || len(singleRes.Hits) != 1 {
+		t.Fatalf("single-session search missed cross-batch tool result: err=%v res=%+v", err, singleRes)
+	}
+	crossRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_BATCH_RESULT_TOKEN_99"})
+	if err != nil || len(crossRes.Results) != 1 {
+		t.Fatalf("cross-session index missed cross-batch tool result: err=%v res=%+v", err, crossRes)
+	}
+
+	// Part A2: Unresolved tool_use followed by 65 distinct assistant records
+	// (exceeding maxBufferedWalkMsgs=64), indexed in Pass 1, then tool_result
+	// appended in Pass 2. Both single-session search/context and cross-session
+	// search MUST find the delayed tool result.
+	var delayedLines []string
+	delayedCall, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": now,
+		"message": map[string]any{
+			"id": "m-del-call",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-delayed-65", "name": "Bash", "input": map[string]any{"command": "long-job --async"}},
+			},
+		},
+	})
+	delayedLines = append(delayedLines, string(delayedCall))
+	for i := 1; i <= 65; i++ {
+		msgLine, _ := json.Marshal(map[string]any{
+			"type":      "assistant",
+			"timestamp": now,
+			"message": map[string]any{
+				"id": fmt.Sprintf("m-del-inter-%02d", i),
+				"content": []map[string]any{
+					{"type": "text", "text": fmt.Sprintf("intervening progress message #%d", i)},
+				},
+			},
+		})
+		delayedLines = append(delayedLines, string(msgLine))
+	}
+	pDelay := filepath.Join(t.TempDir(), "delayed-65.jsonl")
+	if err := os.WriteFile(pDelay, []byte(strings.Join(delayedLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	candDelay := sessionIndexCandidate{
+		SessionKey: "|claude|delayed-65-1",
+		Kind:       "claude",
+		SessionID:  "delayed-65-1",
+		SourceType: "pane",
+		PaneID:     "p-d65",
+		Title:      "delayed 65 tool",
+		Cwd:        "/projects/d65",
+		Path:       pDelay,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, candDelay, 0, false, srv); err != nil {
+		t.Fatalf("pass 1 delayed-65: %v", err)
+	}
+	delayedResLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": now,
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-delayed-65", "content": "DELAYED_65_INTERVENING_RESULT_TOKEN OK"},
+			},
+		},
+	})
+	fd, err := os.OpenFile(pDelay, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fd.Write(append(delayedResLine, '\n'))
+	fd.Close()
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, candDelay, 0, false, srv); err != nil {
+		t.Fatalf("pass 2 delayed-65: %v", err)
+	}
+	singleDelay, err := searchTranscriptFile(context.Background(), pDelay, "claude", true, transcriptSearchRequest{Query: "DELAYED_65_INTERVENING_RESULT_TOKEN"})
+	if err != nil || len(singleDelay.Hits) != 1 {
+		t.Fatalf("single-session search missed delayed tool result after 65 assistant records: err=%v res=%+v", err, singleDelay)
+	}
+	ctxDelay, err := readTranscriptContext(context.Background(), pDelay, "claude", true, transcriptSearchRequest{
+		Around: &singleDelay.Hits[0].Loc,
+		Query:  "DELAYED_65_INTERVENING_RESULT_TOKEN",
+	})
+	if err != nil || len(ctxDelay.Items) == 0 || !strings.Contains(ctxDelay.Items[0].ToolOut, "DELAYED_65_INTERVENING_RESULT_TOKEN") {
+		t.Fatalf("context reader missed delayed tool output after 65 records: err=%v items=%+v", err, ctxDelay.Items)
+	}
+	crossDelay, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "DELAYED_65_INTERVENING_RESULT_TOKEN"})
+	if err != nil || len(crossDelay.Results) != 1 {
+		t.Fatalf("cross-session search missed delayed tool result after 65 assistant records: err=%v res=%+v", err, crossDelay)
+	}
+
+	// Part B: Mid-scan yield after committing some messages must resume without skipping any message.
+	var midLines []string
+	for i := 1; i <= 250; i++ {
+		midLines = append(midLines, fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"mid_yield_token_%03d %s"}}`, now, i, strings.Repeat("pad ", 20)))
+	}
+	pMid := writeTempJSONL(t, "mid-yield.jsonl", midLines)
+	candMid := sessionIndexCandidate{
+		SessionKey: "|claude|mid-yield-1",
+		Kind:       "claude",
+		SessionID:  "mid-yield-1",
+		SourceType: "pane",
+		PaneID:     "p-my",
+		Title:      "mid yield",
+		Cwd:        "/projects/my",
+		Path:       pMid,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	// Run with a tiny 1ms budget so it yields mid-scan after committing >0 docs, then resume to completion.
+	for step := 0; step < 50; step++ {
+		_, err := idx.indexSessionCandidate(context.Background(), sp.db, candMid, 1*time.Millisecond, false, srv)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errSessionIndexYielded) {
+			t.Fatalf("unexpected error during sliced mid-yield indexing: %v", err)
+		}
+	}
+	// Finish with full budget in case 50x1ms wasn't enough on a slow runner.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, candMid, 0, false, srv); err != nil {
+		t.Fatalf("final resume: %v", err)
+	}
+	for _, want := range []string{"mid_yield_token_001", "mid_yield_token_100", "mid_yield_token_101", "mid_yield_token_250"} {
+		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: want})
+		if err != nil || len(r.Results) != 1 {
+			t.Fatalf("mid-scan yield dropped %s: err=%v res=%+v", want, err, r)
+		}
+	}
+}
+
+func TestSessionSearchRemotePatchStreamAndZeroOffset(t *testing.T) {
+	srv, _ := newTestSessionSearchServer(t)
+
+	// 1. Verify valid byte offset 0 is preserved (never rewritten to 1).
+	meta := remoteSessionMeta{
+		Machine:    "macbook",
+		Kind:       "claude",
+		SessionID:  "remote-zero-off",
+		SourceType: "external",
+		ExtID:      "claude-zero@macbook",
+		Title:      "Zero Offset Session",
+		Cwd:        "/Users/alex/zero",
+	}
+	srv.indexRemoteSessionPage(context.Background(), meta, "gen-zero", []*Message{
+		{
+			Kind:     "user",
+			Text:     "ZERO_OFFSET_FIRST_RECORD_TOKEN",
+			LoggedAt: time.Now().UnixMilli(),
+			Location: &TranscriptLoc{At: 0, Part: 0},
+		},
+	})
+	zRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "ZERO_OFFSET_FIRST_RECORD_TOKEN"})
+	if err != nil || len(zRes.Results) != 1 {
+		t.Fatalf("expected 1 hit for offset 0 remote record, got err=%v res=%+v", err, zRes)
+	}
+	if zRes.Results[0].Loc.At != 0 {
+		t.Fatalf("valid offset 0 was overwritten: got %d want 0", zRes.Results[0].Loc.At)
+	}
+
+	// 2. Verify SSE "event: patch" (including multiple append_text deltas) is
+	// ingested in strict causal order without an older patch overwriting newer text.
+	p1, _ := json.Marshal(msgPatch{
+		Generation: "gen-patch-1",
+		Base:       0,
+		From:       0,
+		Msgs: []*Message{
+			{
+				Kind:     "assistant",
+				Text:     "SSE_PATCH_INITIAL_TOKEN ",
+				LoggedAt: time.Now().UnixMilli(),
+				Location: &TranscriptLoc{At: 0, Part: 0},
+			},
+		},
+	})
+	p2, _ := json.Marshal(msgPatch{
+		Generation: "gen-patch-1",
+		Base:       0,
+		From:       1,
+		AppendText: "SSE_PATCH_APPENDED_DELTA_TOKEN ",
+	})
+	p3, _ := json.Marshal(msgPatch{
+		Generation: "gen-patch-1",
+		Base:       0,
+		From:       1,
+		AppendText: "SSE_PATCH_FINAL_DELTA_TOKEN",
+	})
+	ssePayload := "event: patch\ndata: " + string(p1) + "\n\nevent: patch\ndata: " + string(p2) + "\n\nevent: patch\ndata: " + string(p3) + "\n\n"
+	tap := srv.newRemoteChatSearchTap(context.Background(), io.NopCloser(strings.NewReader(ssePayload)), remoteSessionMeta{
+		Machine:    "devbox-remote",
+		Kind:       "codex",
+		SessionID:  "remote-patch-1",
+		SourceType: "pane",
+		PaneID:     "w8:p1@devbox-remote",
+		Title:      "Remote Patch Stream",
+		Cwd:        "/srv/app",
+	})
+	outBytes, err := io.ReadAll(tap)
+	_ = tap.Close()
+	if err != nil || string(outBytes) != ssePayload {
+		t.Fatalf("tap mutated SSE stream: err=%v len=%d/%d", err, len(outBytes), len(ssePayload))
+	}
+	if rt, ok := tap.(*remoteChatSearchTap); !ok || !rt.waitIndexed(3*time.Second) {
+		t.Fatal("remote SSE tap writer did not drain within 3s")
+	}
+	for _, token := range []string{"SSE_PATCH_INITIAL_TOKEN", "SSE_PATCH_APPENDED_DELTA_TOKEN", "SSE_PATCH_FINAL_DELTA_TOKEN"} {
+		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: token})
+		if err != nil || len(r.Results) != 1 || r.Results[0].Loc.At != 0 {
+			t.Fatalf("ordered SSE patch missing %s after full drain: err=%v res=%+v", token, err, r)
+		}
+	}
+
+	// 3. Verify generation switch in SSE stream preserves only the newer generation
+	// and never allows the older generation to overwrite it.
+	g1, _ := json.Marshal(msgPatch{
+		Generation: "gen-old-1",
+		Base:       0,
+		From:       0,
+		Msgs: []*Message{
+			{
+				Kind:     "assistant",
+				Text:     "OLD_GEN_ONLY_TOKEN",
+				LoggedAt: time.Now().UnixMilli(),
+				Location: &TranscriptLoc{At: 0, Part: 0},
+			},
+		},
+	})
+	g2, _ := json.Marshal(msgPatch{
+		Generation: "gen-new-2",
+		Base:       0,
+		From:       0,
+		Msgs: []*Message{
+			{
+				Kind:     "assistant",
+				Text:     "NEW_GEN_WINNING_TOKEN",
+				LoggedAt: time.Now().UnixMilli(),
+				Location: &TranscriptLoc{At: 0, Part: 0},
+			},
+		},
+	})
+	genPayload := "event: patch\ndata: " + string(g1) + "\n\nevent: patch\ndata: " + string(g2) + "\n\n"
+	tap2 := srv.newRemoteChatSearchTap(context.Background(), io.NopCloser(strings.NewReader(genPayload)), remoteSessionMeta{
+		Machine:    "devbox-remote",
+		Kind:       "codex",
+		SessionID:  "remote-patch-gen-switch",
+		SourceType: "pane",
+		PaneID:     "w8:p2@devbox-remote",
+		Title:      "Remote Gen Switch",
+		Cwd:        "/srv/app",
+	})
+	_, _ = io.ReadAll(tap2)
+	_ = tap2.Close()
+	if rt, ok := tap2.(*remoteChatSearchTap); !ok || !rt.waitIndexed(3*time.Second) {
+		t.Fatal("remote SSE gen-switch tap writer did not drain within 3s")
+	}
+	newRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "NEW_GEN_WINNING_TOKEN"})
+	if err != nil || len(newRes.Results) != 1 || newRes.Results[0].Generation != "gen-new-2" {
+		t.Fatalf("newer generation token missing or wrong gen: err=%v res=%+v", err, newRes)
+	}
+	oldRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "OLD_GEN_ONLY_TOKEN"})
+	if err != nil || len(oldRes.Results) != 0 {
+		t.Fatalf("stale generation leaked or overwrote newer gen: err=%v res=%+v", err, oldRes)
+	}
+}
+
+func TestSessionSearchOversized8MiBSidechainHidden(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	pad8M := strings.Repeat("B", maxWalkLineBytes-32)
+	sidechainLine := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-21T02:00:00Z","message":{"id":"sc-cross","content":[{"type":"text","text":"%s CROSS_8M_SIDECHAIN_SECRET"}]},"isSidechain":true}`, pad8M)
+	visibleLine := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-21T02:00:01Z","message":{"id":"vis-cross","content":[{"type":"text","text":"%s CROSS_8M_VISIBLE_TAIL"}]}}`, pad8M)
+	p := writeTempJSONL(t, "cross-8m.jsonl", []string{sidechainLine, visibleLine})
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|cross-8m-1",
+		Kind:       "claude",
+		SessionID:  "cross-8m-1",
+		SourceType: "pane",
+		PaneID:     "p-8m",
+		Title:      "cross 8m",
+		Cwd:        "/projects/8m",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("index cross-8m failed: %v", err)
+	}
+	secRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_8M_SIDECHAIN_SECRET"})
+	if err != nil || len(secRes.Results) != 0 {
+		t.Fatalf("cross-session index leaked >8MiB sidechain secret: err=%v res=%+v", err, secRes)
+	}
+	visRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_8M_VISIBLE_TAIL"})
+	if err != nil || len(visRes.Results) != 1 {
+		t.Fatalf("cross-session index missed >8MiB visible tail: err=%v res=%+v", err, visRes)
+	}
+}
+
+func TestSessionSearchOversized10MiBMiddleSidechainHidden(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	pad7M := strings.Repeat("C", 7<<20)
+	pad3M := strings.Repeat("D", 3<<20)
+
+	midSidechain := fmt.Sprintf(
+		`{"type":"assistant","timestamp":"2026-12-21T04:10:00Z","message":{"id":"sc-cross-10m","content":[{"type":"text","text":"CROSS_10M_MID_SIDECHAIN_SECRET %s"}]},"isSidechain":true,"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	visible10M := fmt.Sprintf(
+		`{"type":"assistant","timestamp":"2026-12-21T04:10:01Z","message":{"id":"vis-cross-10m","content":[{"type":"text","text":"CROSS_10M_VISIBLE_HEAD %s CROSS_10M_VISIBLE_TAIL"}]},"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	p := writeTempJSONL(t, "cross-10m-mid.jsonl", []string{midSidechain, visible10M})
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|cross-10m-mid-1",
+		Kind:       "claude",
+		SessionID:  "cross-10m-mid-1",
+		SourceType: "pane",
+		PaneID:     "p-10m",
+		Title:      "cross 10m mid",
+		Cwd:        "/projects/10m",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("index cross-10m-mid failed: %v", err)
+	}
+	secRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_10M_MID_SIDECHAIN_SECRET"})
+	if err != nil || len(secRes.Results) != 0 {
+		t.Fatalf("cross-session index leaked 10MiB mid-record sidechain: err=%v res=%+v", err, secRes)
+	}
+	for _, want := range []string{"CROSS_10M_VISIBLE_HEAD", "CROSS_10M_VISIBLE_TAIL"} {
+		visRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: want})
+		if err != nil || len(visRes.Results) != 1 {
+			t.Fatalf("cross-session index missed 10MiB visible token %s: err=%v res=%+v", want, err, visRes)
+		}
+	}
+}
+
+func TestSessionSearchDelayedToolYieldAndResumeSQLite(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Build 1 unresolved tool_use + 65 distinct assistant records.
+	var lines []string
+	callLine, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": now,
+		"message": map[string]any{
+			"id": "m-yield-call",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-yield-delayed", "name": "Bash", "input": map[string]any{"command": "run-delayed-job"}},
+			},
+		},
+	})
+	lines = append(lines, string(callLine))
+	for i := 1; i <= 65; i++ {
+		msgLine, _ := json.Marshal(map[string]any{
+			"type":      "assistant",
+			"timestamp": now,
+			"message": map[string]any{
+				"id": fmt.Sprintf("m-yield-inter-%02d", i),
+				"content": []map[string]any{
+					{"type": "text", "text": fmt.Sprintf("yield intervening message #%d", i)},
+				},
+			},
+		})
+		lines = append(lines, string(msgLine))
+	}
+	p := filepath.Join(t.TempDir(), "delayed-yield-resume.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|delayed-yield-1",
+		Kind:       "claude",
+		SessionID:  "delayed-yield-1",
+		SourceType: "pane",
+		PaneID:     "p-dy",
+		Title:      "delayed yield resume",
+		Cwd:        "/projects/dy",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// Pass 1: full index of initial 66 lines must persist 1 pending tool in SQLite.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 1 failed: %v", err)
+	}
+	st1, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("load state after pass 1: ok=%v err=%v", ok, err)
+	}
+	pending1 := decodePendingWalkTools(st1.PendingTools)
+	if len(pending1) != 1 || pending1[0].CallID != "tu-yield-delayed" {
+		t.Fatalf("expected 1 persisted pending tool after pass 1, got %+v", pending1)
+	}
+
+	// Append the delayed tool_result line.
+	resLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": now,
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-yield-delayed", "content": "DELAYED_YIELD_REPLAY_TOKEN_777 PASS"},
+			},
+		},
+	})
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(append(resLine, '\n'))
+	f.Close()
+
+	// Part A: Direct walkTranscriptWithState rejection on the delayed update must
+	// preserve the pending tool stub at the exact resume boundary and replay cleanly.
+	rejectState := &walkTranscriptState{PendingTools: pending1}
+	resumeOff, err := walkTranscriptWithState(context.Background(), p, "claude", st1.IndexedOffset, 0, true, true, rejectState, func(wm walkedMessage) bool {
+		if wm.Update {
+			return false // reject/yield right on the delayed tool update
+		}
+		return true
+	})
+	if err != nil {
+		t.Fatalf("direct reject walk failed: %v", err)
+	}
+	if resumeOff != st1.IndexedOffset {
+		t.Fatalf("direct reject resume offset moved: got %d want %d", resumeOff, st1.IndexedOffset)
+	}
+	if len(rejectState.PendingTools) != 1 {
+		t.Fatalf("direct reject lost pending tool: got %d want 1 (%+v)", len(rejectState.PendingTools), rejectState.PendingTools)
+	}
+	replayed := 0
+	replayState := &walkTranscriptState{PendingTools: rejectState.PendingTools}
+	if _, err := walkTranscriptWithState(context.Background(), p, "claude", resumeOff, 0, true, true, replayState, func(wm walkedMessage) bool {
+		if wm.Update && strings.Contains(wm.ToolOutput, "DELAYED_YIELD_REPLAY_TOKEN_777") {
+			replayed++
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("direct replay walk failed: %v", err)
+	}
+	if replayed != 1 || len(replayState.PendingTools) != 0 {
+		t.Fatalf("direct replay failed: replayed=%d remainingPending=%d", replayed, len(replayState.PendingTools))
+	}
+
+	// Part B: End-to-end SQLite indexSessionCandidate yield with 1ns budget right on
+	// the delayed tool update MUST preserve pending_tools=1 in SQLite, and the next
+	// unbounded resume pass MUST index the delayed tool result (single=1, cross=1).
+	_, yieldErr := idx.indexSessionCandidate(context.Background(), sp.db, cand, 1*time.Nanosecond, false, srv)
+	if !errors.Is(yieldErr, errSessionIndexYielded) {
+		t.Fatalf("expected errSessionIndexYielded on 1ns budget, got %v", yieldErr)
+	}
+	st2, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("load state after yield: ok=%v err=%v", ok, err)
+	}
+	pending2 := decodePendingWalkTools(st2.PendingTools)
+	if st2.IndexedOffset != st1.IndexedOffset || len(pending2) != 1 {
+		t.Fatalf("SQLite yield corrupted checkpoint: offset=%d (want %d) pending=%+v (want 1)", st2.IndexedOffset, st1.IndexedOffset, pending2)
+	}
+
+	// Pass 3: unbounded resume must replay and commit the delayed tool result.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 3 resume failed: %v", err)
+	}
+	st3, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok || len(decodePendingWalkTools(st3.PendingTools)) != 0 {
+		t.Fatalf("expected pending_tools cleared after pass 3, got ok=%v err=%v pending=%q", ok, err, st3.PendingTools)
+	}
+	singleRes, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: "DELAYED_YIELD_REPLAY_TOKEN_777"})
+	if err != nil || len(singleRes.Hits) != 1 {
+		t.Fatalf("single-session search missed delayed result: err=%v res=%+v", err, singleRes)
+	}
+	crossRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "DELAYED_YIELD_REPLAY_TOKEN_777"})
+	if err != nil || len(crossRes.Results) != 1 {
+		t.Fatalf("cross-session search missed delayed result after yield+resume: err=%v res=%+v", err, crossRes)
+	}
+}
