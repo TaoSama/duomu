@@ -115,11 +115,12 @@ type Super struct {
 	routerFailTold         bool      // the human heard about this run of failures
 	dreamFailAt            time.Time // the last dream that failed; the next waits a while
 	routerUsage            ctxUsage
-	routerCacheGen         uint64           // bumped on router close, restart, launch, or target change
-	routerInvalidatedAt    time.Time        // latest router identity invalidation timestamp
-	routerLiveKnownAt      time.Time        // when the target machine last confirmed router presence/absence
-	routerLiveKnown        bool             // whether routerLiveKnownAt applies to current gen/closeSeq
-	routerLiveClose        uint64           // Herdr.closeSeq at the time router presence was confirmed
+	routerCacheGen         uint64    // bumped on router close, restart, launch, or target change
+	routerInvalidatedAt    time.Time // latest router identity invalidation timestamp
+	routerLiveKnownAt      time.Time // when the target machine last confirmed router presence/absence
+	routerLiveKnown        bool      // whether routerLiveKnownAt applies to current gen/closeSeq
+	routerLiveSampleAt     time.Time // source timestamp for ordering observations
+	routerViewProbe        routerViewProbe
 	lastRouterLive         *routerLiveCache // most recently confirmed live Router for current identity
 	closingRetiredRouters  map[string]*retiredRouter
 	// The model and effort the running router was launched with (unknown after a hub restart).
@@ -168,6 +169,7 @@ type Super struct {
 	workerSpawnCancels      map[string]workerSpawnHandle
 	workerCompacts          map[string]*workerCompactState
 	tickListStartedAt       time.Time
+	tickAgentPolls          tickAgentPolls
 	workerUsageFn           func(ctx context.Context, kind, pane, session, cwd string) ctxUsage
 	startingRecoveryPending bool
 	startingRecovery        startingRecoveryState
@@ -187,6 +189,7 @@ type Super struct {
 	topicColorsPending      map[string]int // topic -> color awaiting retry after transient SQLite error
 	taskIndexAt             time.Time      // last refresh of the generated task index
 	remindLookAt            time.Time      // when to look again for the daily reminder
+	notifications           notificationQueue
 	notifyBuf               []notice
 	notifyAt                time.Time
 	seenAt                  time.Time           // when a page of Collie was last open in front of you
@@ -703,6 +706,8 @@ func (sp *Super) now() time.Time {
 }
 
 func (sp *Super) Run(ctx context.Context) {
+	stopNotifications := context.AfterFunc(ctx, sp.notifications.stop)
+	defer stopNotifications()
 	if sp.s != nil && sp.s.ext != nil {
 		go sp.s.ext.runDocAI(ctx)
 	}
@@ -746,6 +751,8 @@ func (sp *Super) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			sp.notifications.stop()
+			sp.stopRouterViewProbe()
 			sp.stopRouterDebounceTimer()
 			sp.stopSearchBackfill()
 			if sp.kb != nil {
@@ -763,6 +770,9 @@ func (sp *Super) Run(ctx context.Context) {
 				if !sp.waitDBMaintenanceWithTimeout(rem) {
 					log.Printf("db maintenance still running after %s shutdown wait; exiting without waiting", rem.Round(time.Millisecond))
 				}
+			}
+			if !waitWithTimeout(time.Until(deadline), sp.notifications.wg.Wait) {
+				log.Printf("notification shutdown exceeded budget")
 			}
 			if sp.db != nil && time.Until(deadline) > dbShutdownCheckpointFloor {
 				_, _ = walCheckpoint(sp.db, "TRUNCATE")

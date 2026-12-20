@@ -125,7 +125,8 @@ func (sp *Super) tick(parent context.Context) {
 	// it isn't gone, and its brief must not go to the Router instead. Only
 	// the workers already up before the list can be missing from it.
 	sp.mu.Lock()
-	sp.tickListStartedAt = sp.now()
+	startedAt := sp.now()
+	sp.tickListStartedAt = startedAt
 	// Retirements recorded after this snapshot need their own agent list.
 	retired := maps.Clone(sp.st.retiredRouters)
 	observed := maps.Clone(sp.st.Workers)
@@ -135,13 +136,10 @@ func (sp *Super) tick(parent context.Context) {
 			settled[name] = w
 		}
 	}
+	fences := sp.tickAgentFencesLocked(observed)
 	sp.mu.Unlock()
-	// One computer that hangs must not use up the tick: it is left out of
-	// this list, and what is on it waits for it (away).
-	listCtx, cancelList := context.WithTimeout(ctx, tickListWait)
-	list, answered, ok := sp.agentsListed(listCtx)
-	cancelList()
-	if !ok {
+	list, answered, listAt := sp.pollTickAgents(parent, startedAt, fences)
+	if len(answered) == 0 {
 		// The follow-up clock and the daily batch do not need a live pane.
 		now := time.Now()
 		if sp.s.herdr != nil {
@@ -156,7 +154,10 @@ func (sp *Super) tick(parent context.Context) {
 		sp.mu.Unlock()
 		return
 	}
-	sp.push.watchFor(list, sp.hasPushTargets())
+	sp.mu.Lock()
+	sp.tickListStartedAt = listAt
+	sp.mu.Unlock()
+	sp.push.watchForAnswered(list, sp.hasPushTargets(), answered)
 	sp.finishLaunchCleanup(ctx, answered)
 	sp.closeRetiredRouters(ctx, retired, list, answered)
 	live := sp.byName(list)

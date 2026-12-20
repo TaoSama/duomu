@@ -340,59 +340,6 @@ func computeScreenDiff(prev, cur []string) (bestShift int, patch [][2]any, patch
 	return bestShift, patch, patchBytes
 }
 
-// estimatePaneHistoryLines approximates the rendered line count of an agent's
-// transcript at cols width, for sizing the fullscreen screen-mode scrollbar
-// before the user has scrolled all the way up.
-func (s *Server) estimatePaneHistoryLines(parent context.Context, id string, cols int) int {
-	if cols <= 0 {
-		cols = 120
-	}
-	ctx, cancel := context.WithTimeout(parent, 1500*time.Millisecond)
-	defer cancel()
-	var info struct {
-		Agent agentDetail `json:"agent"`
-	}
-	if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info); err != nil || info.Agent.Agent == nil {
-		return 0
-	}
-	cache := map[string]*transcript{}
-	tr := s.transcriptFor(id, id, info.Agent, cache)
-	if tr == nil {
-		return 0
-	}
-	tr.update()
-	msgs := tr.view()
-	if len(msgs) == 0 {
-		return 0
-	}
-	wrap := max(cols-6, 40)
-	countText := func(s string) int {
-		if s == "" {
-			return 0
-		}
-		rows := 0
-		for _, line := range strings.Split(s, "\n") {
-			n := len([]rune(line))
-			if n <= wrap {
-				rows++
-			} else {
-				rows += (n + wrap - 1) / wrap
-			}
-		}
-		return rows
-	}
-	total := 6 // startup banner / header margin
-	for _, m := range msgs {
-		total += 2
-		if m.Kind == "tool" {
-			total += 1 + min(countText(m.Output), 8)
-		} else {
-			total += countText(m.Text)
-		}
-	}
-	return total
-}
-
 // trimScreenBlankTail drops unpainted blank rows at the bottom of an ANSI
 // snapshot while keeping internal blank rows and background-styled bars.
 func trimScreenBlankTail(s string) string {

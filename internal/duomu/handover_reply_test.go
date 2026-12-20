@@ -235,7 +235,7 @@ func TestLarkNotifyOptionsInQuietMode(t *testing.T) {
 
 	// Routine reply without options stays silent in quiet mode.
 	sp.Reply(mainThread, "普通进展汇报", "", nil)
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if _, err := os.Stat(sent); err == nil {
 		t.Fatal("plain reply notified in quiet mode")
 	}
@@ -243,7 +243,7 @@ func TestLarkNotifyOptionsInQuietMode(t *testing.T) {
 	// Reply with options notifies as an orange "needs you" card even in quiet mode.
 	sp.notifyAt = time.Time{}
 	sp.Reply(mainThread, "本地改好了，要现在发版升级吗？", "", []string{"修并升级", "先只改本地"})
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	b, err := os.ReadFile(sent)
 	if err != nil {
 		t.Fatal("reply with options did not notify")
@@ -360,7 +360,7 @@ func TestLarkNotifyCheckInQuietMode(t *testing.T) {
 	sp.seenAt = time.Now().Add(-5 * time.Minute)
 
 	sp.Reply(mainThread, "发现两处异常指标待你过目", "", nil, true)
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	b, err := os.ReadFile(sent)
 	if err != nil {
 		t.Fatal("reply with --check did not notify in quiet mode")

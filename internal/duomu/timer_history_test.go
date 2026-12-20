@@ -34,7 +34,7 @@ func TestTimerHistorySchemaAndDoubleCapPruning(t *testing.T) {
 	}
 	sp.mu.Unlock()
 
-	respA, err := sp.listTimerHistory("m1", "", now)
+	respA, err := sp.listTimerHistory(t.Context(), "m1", "", now)
 	if err != nil {
 		t.Fatalf("listTimerHistory m1: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestTimerHistorySchemaAndDoubleCapPruning(t *testing.T) {
 	}
 
 	// Verify tmB was untouched by tmA's pruning.
-	respB, err := sp.listTimerHistory("m2", "", now)
+	respB, err := sp.listTimerHistory(t.Context(), "m2", "", now)
 	if err != nil {
 		t.Fatalf("listTimerHistory m2: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestTimerHistorySettlementPath1DeliveryFailure(t *testing.T) {
 	sp.finishDeliveryLocked("ops-sync", []*Trigger{tr}, false, "ssh node-02: dial tcp 192.0.2.10:22: i/o timeout\nsecond line ignored")
 	sp.mu.Unlock()
 
-	resp, err := sp.listTimerHistory("m10", "", now)
+	resp, err := sp.listTimerHistory(t.Context(), "m10", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestTimerHistorySettlementPath2WorkerReport(t *testing.T) {
 	if err := sp.Report(context.Background(), w.Name, "unrelated earlier turn finished"); err != nil {
 		t.Fatalf("unrelated report: %v", err)
 	}
-	resp, err := sp.listTimerHistory("m20", "", now)
+	resp, err := sp.listTimerHistory(t.Context(), "m20", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestTimerHistorySettlementPath2WorkerReport(t *testing.T) {
 		t.Fatalf("timer report: %v", err)
 	}
 
-	resp, err = sp.listTimerHistory("m20", "", now)
+	resp, err = sp.listTimerHistory(t.Context(), "m20", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestTimerHistorySettlementPath2WorkerReport(t *testing.T) {
 	if err := sp.Report(context.Background(), w.Name, "BLOCKED: inventory API returned 503\ndetails below"); err != nil {
 		t.Fatalf("blocked report: %v", err)
 	}
-	resp, err = sp.listTimerHistory("m20", "", now)
+	resp, err = sp.listTimerHistory(t.Context(), "m20", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestTimerHistorySettlementPath3WorkerLifecycle(t *testing.T) {
 	f.mu.Unlock()
 	sp.workerSettled(context.Background(), w, false)
 
-	resp, err := sp.listTimerHistory("m30", "", now)
+	resp, err := sp.listTimerHistory(t.Context(), "m30", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestTimerHistorySettlementPath3WorkerLifecycle(t *testing.T) {
 	f.mu.Unlock()
 	sp.workerDead(context.Background(), w)
 
-	resp, err = sp.listTimerHistory("m30", "", now)
+	resp, err = sp.listTimerHistory(t.Context(), "m30", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestTimerHistorySettlementPath4SuperReplyMainAndChannel(t *testing.T) {
 		t.Fatalf("superReply main: %d %s", rec.Code, rec.Body.String())
 	}
 
-	respMain, err := sp.listTimerHistory("m40", "", now)
+	respMain, err := sp.listTimerHistory(t.Context(), "m40", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +296,7 @@ func TestTimerHistorySettlementPath4SuperReplyMainAndChannel(t *testing.T) {
 		t.Fatalf("expected channel reply error when extension is offline, got 200")
 	}
 
-	respCh, err := sp.listTimerHistory("m41", "", now)
+	respCh, err := sp.listTimerHistory(t.Context(), "m41", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestTimerHistoryDeleteCascadeAndMaintenancePrune(t *testing.T) {
 	if err := sp.pruneTimerRuns(now); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := sp.listTimerHistory("m51", "", now)
+	resp, err := sp.listTimerHistory(t.Context(), "m51", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +457,7 @@ func TestTimerHistoryExplicitReNoFallthrough(t *testing.T) {
 	now = now.Add(15 * time.Second)
 	sp.settleTimerRunOnReply(userTrig.ID, "ext:larkx:oc_other", timerRunStatusOK, "回复普通消息", "")
 
-	resp, err := sp.listTimerHistory("m70", "", now)
+	resp, err := sp.listTimerHistory(t.Context(), "m70", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func TestTimerHistoryExplicitReNoFallthrough(t *testing.T) {
 	if settled {
 		t.Fatal("settleTimerRunForWorkerLocked returned true for non-timer --re")
 	}
-	respW, err := sp.listTimerHistory("m71", "", now.Add(10*time.Second))
+	respW, err := sp.listTimerHistory(t.Context(), "m71", "", now.Add(10*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,14 +515,14 @@ func TestTimerHistoryReplyFallbackScopedByThread(t *testing.T) {
 	now = now.Add(20 * time.Second)
 	sp.settleTimerRunOnReply("", "ext:larkx:oc_standup", timerRunStatusOK, "已发至例会群", "")
 
-	respMain, err := sp.listTimerHistory("m80", "", now)
+	respMain, err := sp.listTimerHistory(t.Context(), "m80", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(respMain.Runs) != 1 || respMain.Runs[0].Status != timerRunStatusRunning || respMain.Runs[0].WorkerOrThreadRef != mainThread {
 		t.Fatalf("ext reply wrongly settled or rewrote main timer: %+v", respMain.Runs)
 	}
-	respExt, err := sp.listTimerHistory("m81", "", now)
+	respExt, err := sp.listTimerHistory(t.Context(), "m81", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +533,7 @@ func TestTimerHistoryReplyFallbackScopedByThread(t *testing.T) {
 	// Reply without --re to chat:main -> now settles m80 cleanly.
 	now = now.Add(10 * time.Second)
 	sp.settleTimerRunOnReply("", mainThread, timerRunStatusOK, "主会话巡检完成", "")
-	respMain, err = sp.listTimerHistory("m80", "", now)
+	respMain, err = sp.listTimerHistory(t.Context(), "m80", "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +565,7 @@ func TestTimerHistoryRouterPrivateErrorRedacted(t *testing.T) {
 	ageRouterTurn(t, sp, false)
 	sp.routerSettled(t.Context(), pane)
 
-	resp, err := sp.listTimerHistory("m90", "", time.Now().UTC())
+	resp, err := sp.listTimerHistory(t.Context(), "m90", "", time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

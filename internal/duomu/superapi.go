@@ -289,7 +289,7 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 
 // superLark says whom the hub's lark-cli would write to.
 func (s *Server) superLark(w http.ResponseWriter, r *http.Request) {
-	_, _, who, problem := lark.get(r.URL.Query().Has("fresh"))
+	_, _, who, problem := lark.get(r.Context(), r.URL.Query().Has("fresh"))
 	writeJSON(w, 200, map[string]any{"ready": problem == "", "who": who, "problem": problem})
 }
 

@@ -78,7 +78,7 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), asideTimeout)
 	defer cancel()
 	// Match the running Router, including a model switch pending a restart.
-	router := s.superStateWindow(ctx, true, false).Router
+	router := s.superState(ctx).Router
 	if bin := kinds[router.Kind]; bin != "codex" && bin != "claude" {
 		fail(http.StatusConflict, "侧边聊天只支持 Codex 或 Claude 调度")
 		return

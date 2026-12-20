@@ -14,6 +14,13 @@ import (
 
 const testDialog = "╭────╮\n│ Bash command\n│   git push origin main\n│ Do you want to proceed?\n│ ❯ 1. Yes\n│   2. No, and tell Claude what to do differently (esc)\n╰────╯"
 
+// flushTestNotifications waits for the outbound workers before a test
+// inspects recorded requests or tears down its transport.
+func flushTestNotifications(sp *Super) {
+	sp.sendNotifications()
+	sp.notifications.wg.Wait()
+}
+
 // webhookSink records what the hub posts to its notification webhook.
 func webhookSink(t *testing.T) (url string, got func() []string) {
 	t.Helper()
@@ -89,7 +96,7 @@ func TestDialogDecisionNotifiesOnceAndLinks(t *testing.T) {
 	if p == nil || p.Answer["id"] != e.ID || p.Answer["pane"] != w.PaneID || p.Answer["sig"] != e.Ask.Sig {
 		t.Fatalf("notification doesn't carry the displayed dialog: %+v", p)
 	}
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	sent := got()
 	if len(sent) != 1 {
 		t.Fatalf("want one webhook post, got %d", len(sent))
@@ -116,7 +123,7 @@ func TestDialogDecisionNotifiesOnceAndLinks(t *testing.T) {
 	sp.mu.Unlock()
 	sp.workerSettled(ctx, w, true)
 	sp.notifyAt = time.Time{}
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if len(sp.st.Entries) != n || len(got()) != 0 {
 		t.Fatalf("pushed the same decision again (%d → %d entries)", n, len(sp.st.Entries))
 	}
@@ -163,7 +170,7 @@ func TestDecisionSettledBeforeSendingIsDropped(t *testing.T) {
 	sp.settleAskLocked(w.PaneID, "Yes", "Collie") // collie answer, within the 20 s
 	sp.mu.Unlock()
 	sp.notifyAt = time.Time{}
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	if s := got(); len(s) != 0 {
 		t.Fatalf("pushed a decision Collie already answered: %v", s)
 	}
@@ -197,7 +204,7 @@ func TestEntryDecisions(t *testing.T) {
 	check, _ := sp.Reply(mainThread, "部署完了，看一眼线上", "", nil, true)
 	q := qe.ID
 
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	sent := strings.Join(got(), "\n")
 	if !strings.Contains(sent, "Duomu 需要你选：授权一并配置 / 由其他 worker 配置") || !strings.Contains(sent, "#/d/"+q) {
 		t.Errorf("options notice: %s", sent)
@@ -250,7 +257,7 @@ func TestDreamBlockedStillNotifies(t *testing.T) {
 	sp.mu.Lock()
 	sp.addEntryLocked("event", mainThread, "Collie 整理记忆时停在一个确认上，点这里看看", dreamName, "blocked")
 	sp.mu.Unlock()
-	sp.sendNotifications()
+	flushTestNotifications(sp)
 	sent := strings.Join(got(), "\n")
 	if !strings.Contains(sent, "整理记忆时停在一个确认上") || strings.Contains(sent, "#/d/") {
 		t.Fatalf("dream notice: %q", sent)

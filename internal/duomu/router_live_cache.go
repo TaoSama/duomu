@@ -234,6 +234,8 @@ type routerLiveCache struct {
 	name     string
 	gen      uint64
 	closeSeq uint64
+	epoch    uint64
+	sampleAt time.Time
 	at       time.Time
 }
 
@@ -242,6 +244,7 @@ type routerCacheIdentity struct {
 	machine  string
 	name     string
 	closeSeq uint64
+	epoch    uint64
 }
 
 func (sp *Super) herdrMachineCloseSeq(machine string) uint64 {
@@ -263,21 +266,29 @@ func (sp *Super) invalidateRouterLiveLocked() {
 	sp.routerInvalidatedAt = time.Now()
 	sp.routerLiveKnown = false
 	sp.lastRouterLive = nil
+	sp.routerLiveSampleAt = time.Time{}
 }
 
 func (sp *Super) routerCacheIdentity() routerCacheIdentity {
 	sp.mu.Lock()
 	gen, machine, name := sp.routerCacheGen, sp.routerOnLocked(), sp.routerAgentLocked()
 	sp.mu.Unlock()
+	if sp.s != nil && sp.s.herdr != nil {
+		// Initialize an attachment before capturing its epoch. A machine
+		// without a connection is represented by epoch zero.
+		if _, err := sp.s.herdr.machine(machine); err != nil {
+			return routerCacheIdentity{gen: gen, machine: machine, name: name}
+		}
+	}
 	return routerCacheIdentity{
 		gen: gen, machine: machine, name: name,
-		closeSeq: sp.herdrMachineCloseSeq(machine),
+		closeSeq: sp.herdrMachineCloseSeq(machine), epoch: sp.herdrMachineEpoch(machine),
 	}
 }
 
 func (sp *Super) routerIdentityCurrentLocked(id routerCacheIdentity, sampledAt time.Time) bool {
 	if sp.routerCacheGen != id.gen || sp.routerOnLocked() != id.machine ||
-		sp.routerAgentLocked() != id.name {
+		sp.routerAgentLocked() != id.name || sp.herdrMachineEpoch(id.machine) != id.epoch {
 		return false
 	}
 	if !sampledAt.IsZero() && !sp.routerInvalidatedAt.IsZero() && sampledAt.Before(sp.routerInvalidatedAt) {
@@ -298,7 +309,7 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 	sampleAt := sampledAt[id.machine]
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if !sp.routerIdentityCurrentLocked(id, sampleAt) {
+	if !sp.routerIdentityCurrentLocked(id, sampleAt) || sampleAt.Before(sp.routerLiveSampleAt) {
 		return
 	}
 	if a, ok := byName[routerName]; ok {
@@ -308,18 +319,18 @@ func (sp *Super) recordRouterLive(id routerCacheIdentity, byName map[string]live
 		cp := a
 		sp.lastRouterLive = &routerLiveCache{
 			agent: cp, machine: id.machine, name: id.name,
-			gen: id.gen, closeSeq: id.closeSeq, at: now,
+			gen: id.gen, closeSeq: id.closeSeq, epoch: id.epoch, sampleAt: sampleAt, at: now,
 		}
 		sp.routerLiveKnown = true
 		sp.routerLiveKnownAt = now
-		sp.routerLiveClose = id.closeSeq
+		sp.routerLiveSampleAt = sampleAt
 		return
 	}
 	if answered[id.machine] {
 		sp.lastRouterLive = nil
 		sp.routerLiveKnown = true
 		sp.routerLiveKnownAt = now
-		sp.routerLiveClose = id.closeSeq
+		sp.routerLiveSampleAt = sampleAt
 	}
 }
 
@@ -340,10 +351,10 @@ func (sp *Super) cachedRouterLiveLocked(now time.Time) (liveAgent, bool) {
 		return liveAgent{}, false
 	}
 	if c.gen != sp.routerCacheGen || c.machine != sp.routerOnLocked() ||
-		c.name != sp.routerAgentLocked() || now.Sub(c.at) > routerLiveCacheTTL {
+		c.name != sp.routerAgentLocked() || c.epoch != sp.herdrMachineEpoch(c.machine) || now.Sub(c.at) > routerLiveCacheTTL {
 		return liveAgent{}, false
 	}
-	if sp.routerClosedSince(c.machine, c.agent.Pane, c.agent.WorkspaceID, c.closeSeq, c.at) {
+	if sp.routerClosedSince(c.machine, c.agent.Pane, c.agent.WorkspaceID, c.closeSeq, c.sampleAt) {
 		return liveAgent{}, false
 	}
 	return c.agent, true
