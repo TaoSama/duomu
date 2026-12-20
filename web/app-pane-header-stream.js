@@ -51,6 +51,7 @@ duomuApp.register(function* (shared) {
     const worker = (0, shared.workerAtPane)(shared.current, pane);
     (0, shared.$)('#more-menu [data-act="stop-worker"]').hidden = !worker?.created_at;
     const v = pane || (worker && { ...worker, status: worker.status || "starting" });
+    typeof shared.delegated !== "undefined" && shared.delegated.pane();
     if (!v) return;
     (0, shared.markSeen)(v);
     (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? (globalThis.DuomuI18n?.t("pane.duomuTerm") ?? "Duomu 的终端") : v.is_agent ? (0, shared.title)(v) : (worker?.name || (0, shared.termName)(v));
@@ -512,6 +513,7 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#detail").classList.toggle("chat-mode", m === "chat");
     (0, shared.$)("#detail").classList.toggle("shell", isShell());
     if (m === "chat") hideJump();
+    typeof shared.delegated !== "undefined" && shared.delegated.pane();
     (0, shared.$$)("#mode-seg button").forEach((b) => {
       b.classList.toggle("on", b.dataset.mode === m);
       if (b.dataset.mode === "chat") b.hidden = isShell();

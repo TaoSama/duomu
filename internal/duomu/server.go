@@ -43,6 +43,7 @@ type Server struct {
 
 	agy             agyBindings // Antigravity transcripts inferred for the local panes
 	dialogs         dialogSubmissions
+	delegated       delegatedCache
 	headless        headlessManager // exited CLI sessions running a native headless turn
 	sessionLaunches sessionLaunchLocks
 
@@ -165,6 +166,8 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("POST /api/agents/{target}/prompt", s.wrapLeaderInput(wrap, s.promptAgent))
 	mux.Handle("GET /api/panes/{id}/stream", wrap(s.streamPane))
 	mux.Handle(paneChatRoute, wrap(s.streamChat))
+	mux.Handle("GET "+delegatedPath, wrap(s.serveDelegated))
+	mux.Handle("GET "+delegatedLogPath, wrap(s.serveDelegated))
 	mux.Handle("GET /api/panes/{id}/earlier", wrap(s.paneEarlier))
 	mux.Handle(paneLastRoute, wrap(s.lastMessage))
 	mux.Handle("GET /api/panes/{id}/logged", wrap(s.paneLogged))

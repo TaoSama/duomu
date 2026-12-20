@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -45,6 +46,25 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		}
 		var body []byte
 		switch {
+		case r.URL.Path == delegatedPath || r.URL.Path == delegatedLogPath:
+			q := r.URL.Query()
+			machine = q.Get("machine")
+			for _, key := range []string{"pane", "external"} {
+				if v := q.Get(key); v != "" {
+					local, owner := split(v)
+					if owner != "" && machine != "" && machine != owner {
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid session owner"})
+						return
+					}
+					machine = cmp.Or(owner, machine)
+					q.Set(key, local)
+				}
+			}
+			if pane := r.URL.Query().Get("pane"); pane != "" && s.privateWorkbenchPane(pane) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "session unavailable"})
+				return
+			}
+			r.URL.RawQuery = q.Encode()
 		case r.URL.Path == "/api/file" && r.Header.Get("Sec-Fetch-Dest") == "document" && isHTMLFileRequest(r.URL.Query()):
 			h(w, r)
 			return
@@ -170,7 +190,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			// Only a Go mux's route miss allows the legacy herdr path. A
 			// pane not found is JSON, and a lost response may hide a write.
 			const missing = "404 page not found\n"
-			if (legacy != nil || path == nodeLaunchAgentPath) && resp.StatusCode == http.StatusNotFound &&
+			if (legacy != nil || path == nodeLaunchAgentPath || path == delegatedPath || path == delegatedLogPath) && resp.StatusCode == http.StatusNotFound &&
 				resp.Header.Get("Content-Type") == "text/plain; charset=utf-8" {
 				b, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(missing)+1)))
 				if err != nil {
@@ -178,6 +198,16 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 				}
 				if string(b) == missing {
 					resp.Body.Close()
+					if path == delegatedPath || path == delegatedLogPath {
+						b := []byte(`{"tasks":[],"unsupported":true}`)
+						resp.Status, resp.StatusCode = "200 OK", http.StatusOK
+						resp.Header.Set("Content-Type", "application/json")
+						resp.Header.Set("Cache-Control", "no-store")
+						resp.Body = io.NopCloser(bytes.NewReader(b))
+						resp.ContentLength = int64(len(b))
+						resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+						return nil
+					}
 					if path == nodeLaunchAgentPath {
 						return errNodeLaunchUnsupported
 					}

@@ -92,6 +92,7 @@ duomuApp.register(function* (shared) {
   function renderExtHead(gone) {
     (0, shared.$)("#x-composer")._selectDraft();
     extWorking(gone);
+    typeof shared.delegated !== "undefined" && shared.delegated.external(!gone && shared.ext.find((x) => x.id === shared.extCur));
     if (shared.extCur?.startsWith("h:")) {
       (0, shared.$)("#x-stop").hidden = true;
       // History transcripts are read-only; never keep a writable composer left

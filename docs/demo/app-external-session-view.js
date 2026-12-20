@@ -25,7 +25,7 @@ duomuApp.register(function* (shared) {
     // try again in a moment, keeping what is on screen.
     let tries = 0;
     const connect = () => {
-      const es = shared.extStream = (0, shared.openES)(`/api/external/${encodeURIComponent(id)}/chat?patch=append`);
+      const es = shared.extStream = (0, shared.openES)(`/api/external/${encodeURIComponent(id)}/chat?patch=append&delegated=1`);
       const active = () => shared.extStream === es && mine();
       let reconnecting = !!el._msgs, missing = false;
       es.addEventListener("meta", (ev) => {
@@ -45,6 +45,7 @@ duomuApp.register(function* (shared) {
         if (typeof shared.revealExternalResultInThread === "function") (0, shared.revealExternalResultInThread)(id, el);
       };
       el._redraw = () => show((0, shared.threadMsgs)(el));
+      es.addEventListener("live", (ev) => { if (active()) typeof shared.delegated !== "undefined" && shared.delegated.signal(id, JSON.parse(ev.data).delegated_sig); });
       es.addEventListener("replay-progress", (ev) => active() && (0, shared.setThreadProgress)(el, JSON.parse(ev.data)));
       es.addEventListener("load-error", (ev) => {
         if (!active()) return;
@@ -76,7 +77,9 @@ duomuApp.register(function* (shared) {
       });
       es.addEventListener("gone", () => { if (active()) { (0, shared.closeExt)(); (0, shared.renderExtHead)(true); } });
       es.onerror = () => {
-        if (es.readyState !== EventSource.CLOSED || !active()) return;
+        if (!active()) return;
+        typeof shared.delegated !== "undefined" && shared.delegated.disconnected(id);
+        if (es.readyState !== EventSource.CLOSED) return;
         if (++tries > 20) { (0, shared.renderExtHead)(true); return; }
         if (!el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.DuomuI18n?.t("ext.retrying") ?? "连不上那台电脑，正在重试…"}</div>`;
         setTimeout(() => { if (active()) connect(); }, Math.min(1000 * tries, 5000));
