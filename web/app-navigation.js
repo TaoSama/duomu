@@ -375,6 +375,7 @@ duomuApp.register(function* (shared) {
       if (typeof shared.abortWideFileLoad === "function") (0, shared.abortWideFileLoad)();
       (0, shared.$)("#rv-body > .fv-html-sandbox")?.remove();
     }
+    if (next !== prevView || id !== prevId) typeof shared.delegated !== "undefined" && shared.delegated.leave();
     if (shared.view === "ext" && (next !== "ext" || id !== shared.extCur)) { (0, shared.closeExt)(); shared.extCur = null; }
     if (shared.view === "pane" && (next !== "pane" || id !== shared.current)) (0, shared.closeStream)();
     if (shared.activeInboxLink && id !== shared.current) (0, shared.endInboxLink)();

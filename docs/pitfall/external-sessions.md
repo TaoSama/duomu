@@ -32,6 +32,12 @@ Claude Code 进入 worktree（`EnterWorktree`）时会把自己的进程 `chdir`
 
 Antigravity 桌面 App 的 `conversation_summaries.db` 也列出 agy CLI 起的会话，但这些会话的 `brain/<id>/.system_generated/logs/` 在 `~/.gemini/antigravity-cli` 下，不在 App 的 `~/.gemini/antigravity`。`agyDesktopRows`（`internal/duomu/desktop.go`）两处都找，只找 App 目录时打开会显示「还没有找到这个会话的记录」。
 
+## 后台子任务的日志跟随原会话
+
+普通会话的「后台子任务」停靠在输入框上方，也能从「更多」打开。详情支持切换步骤摘要和日志摘录。只读外部会话同样可以查看子任务。
+
+子任务和日志由会话所在电脑读取。每次请求先定位窗格或外部会话，再在该会话关联的运行时记录中查找任务。Claude 子代理与工作流、Codex 子线程和 Antigravity 子会话提供可读事件。只有进程或运行时内置命令可见时，界面显示无日志原因。设备离线时，已打开页面保留最近一次读取到的清单。
+
 ## 用 Antigravity CLI 打开的 presence 文件识别外部会话
 
 交互式 `agy` 可能只持续打开 `presence/<id>.lock`，尤其是通过 `/resume` 切换会话后。会话列表和接管复核都检查该进程打开的可写 presence 文件和转录，解析 CLI 目录的软链。即使多个进程共用工作目录，每个进程仍按自己的句柄定位转录。句柄指向不同会话时跳过绑定。

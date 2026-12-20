@@ -31,6 +31,9 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tr *transcript
+	var delegated delegatedSignal
+	var lastDelegated string
+	watchDelegated := r.URL.Query().Get("delegated") == "1"
 	ms := msgSync{tailDelta: r.URL.Query().Get("patch") == "append"}
 	var errCh chan headlessErr
 	var unsub func()
@@ -109,6 +112,15 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				beat = time.Now()
+			}
+		}
+		if watchDelegated && !time.Now().Before(delegated.next) && supportedDelegated(e.Kind) && s.ordinaryExternalTranscript(e) {
+			sig := delegated.update(s, delegatedScope{kind: e.Kind, session: e.Session, path: e.path, cwd: s.expand(e.Cwd), config: s.expand(e.launchEnv("CLAUDE_CONFIG_DIR"))})
+			if sig != lastDelegated {
+				if !send("live", map[string]string{"delegated_sig": sig}) {
+					return
+				}
+				lastDelegated, beat = sig, time.Now()
 			}
 		}
 		if time.Since(beat) > 15*time.Second {
