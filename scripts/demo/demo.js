@@ -203,6 +203,7 @@
   for (const worker of workers) worker.searchable = true;
   let seq = 100;
   const dismissed = new Set();
+  const deferredIds = new Set();
   const mutedAsks = new Set();
   const promptHistory = [];
   const savedPrompts = [];
@@ -426,14 +427,22 @@
   function computePinned() {
     const all = [...earlierEntries, ...entries];
     return pinnedIds.map((id) => all.find((e) => e.id === id)).filter(Boolean)
-      .map((e) => ({ id: e.id, at: e.at, role: e.role, summary: humanSummary(e) }));
+      .map((e) => {
+        const item = { id: e.id, at: e.at, role: e.role, summary: humanSummary(e) };
+        if (deferredIds.has(e.id) && !dismissed.has(e.id)) {
+          item.deferred = true;
+          if (Array.isArray(e.options) && e.options.length) item.options = e.options;
+          if (e.check) item.check = true;
+        }
+        return item;
+      });
   }
   function computePending() {
     const all = [...earlierEntries, ...entries];
     const out = [];
     for (let i = 0; i < all.length; i++) {
       const e = all[i];
-      if (e.role !== "collie" || (!e.options?.length && !e.check) || dismissed.has(e.id)) continue;
+      if (e.role !== "collie" || (!e.options?.length && !e.check) || dismissed.has(e.id) || deferredIds.has(e.id)) continue;
       // A fired auto-pick is settled in place and must leave the pending list.
       if (e.auto_pick?.state === "fired") continue;
       let resolved = false, otherDuomu = false;
@@ -955,6 +964,11 @@
     const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Duomu", text: q.text }, ...(answer ? { answer: true } : {}) } : {}) });
     mine.receipt = { state: "sending", received: mine.at };
     entries.push(mine);
+    if (q && deferredIds.has(q.id) && (!q.options?.length || answer || q.options.includes(String(text || "").trim()))) {
+      deferredIds.delete(q.id);
+      const pIdx = pinnedIds.indexOf(q.id);
+      if (pIdx >= 0) pinnedIds.splice(pIdx, 1);
+    }
     pushAll();
     setTimeout(() => {
       mine.receipt = delivered(mine.at, "macbook", "w1:p1");
@@ -1646,7 +1660,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true });
     }
     if (p === "/api/super/typing") return json({ ok: true });
-    if (p === "/api/super/dismiss") { if (body.id) dismissed.add(body.id); pushAll(); return json({ ok: true }); }
+    if (p === "/api/super/dismiss") {
+      if (body.id) {
+        dismissed.add(body.id);
+        if (deferredIds.delete(body.id)) {
+          const pIdx = pinnedIds.indexOf(body.id);
+          if (pIdx >= 0) pinnedIds.splice(pIdx, 1);
+        }
+      }
+      pushAll();
+      return json({ ok: true });
+    }
     if (p === "/api/super/auto-pick/cancel" && method === "POST") {
       const target = entries.find((e) => e.id === body.id && e.auto_pick);
       if (!target) return json({ error: "没有这条代选记录" }, 404);
@@ -1726,10 +1750,36 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       pushAll();
       return json({ ok: true, restored });
     }
+    if (p === "/api/super/defer-pending") {
+      const id = String(body.id || "").trim();
+      if (!id) return json({ error: "id is required" }, 400);
+      const target = [...earlierEntries, ...entries].find((e) => e.id === id);
+      if (!target) return json({ error: "找不到这条可钉住的消息" }, 404);
+      let autoPickCancelled = false;
+      let restored = false;
+      if (body.deferred) {
+        deferredIds.add(id);
+        if (!pinnedIds.includes(id)) pinnedIds.push(id);
+        if (target.auto_pick?.state === "scheduled") {
+          target.auto_pick.state = "cancelled";
+          autoPickCancelled = true;
+        }
+      } else {
+        deferredIds.delete(id);
+        const idx = pinnedIds.indexOf(id);
+        if (idx >= 0) pinnedIds.splice(idx, 1);
+        restored = computePending().some((item) => item.id === id);
+      }
+      pushAll();
+      return json({ ok: true, deferred: !!body.deferred, pinned: !!body.deferred, auto_pick_cancelled: autoPickCancelled, restored });
+    }
     if (p === "/api/super/pin") {
       const idx = pinnedIds.indexOf(body.id);
       if (body.pinned && body.id && idx < 0) pinnedIds.push(body.id);
-      else if (!body.pinned && idx >= 0) pinnedIds.splice(idx, 1);
+      else if (!body.pinned && idx >= 0) {
+        pinnedIds.splice(idx, 1);
+        deferredIds.delete(body.id);
+      }
       pushAll();
       return json({ ok: true, pinned: !!body.pinned });
     }

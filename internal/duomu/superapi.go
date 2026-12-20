@@ -30,6 +30,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/clear-pending", s.superClearPending)
 	api("POST /api/super/unmute-ask", s.superUnmuteAsk)
 	api("POST /api/super/restore-pending", s.superRestorePending)
+	api("POST /api/super/defer-pending", s.superDeferPending)
 	api("POST /api/super/pin", s.superPin)
 	api("GET /api/super/bookmarks", s.superBookmarksList)
 	api("POST /api/super/bookmarks", s.superBookmarkCreate)

@@ -336,7 +336,9 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer, error) 
 	switch {
 	case task.settledDecision(e.ID):
 		return decisionDone, nil, nil
-	case askExpired(e, time.Now()):
+	case sp.st.Deferred[e.ID]:
+		return decisionOpen, nil, nil
+	case askExpired(e, sp.now()):
 		return decisionExpired, nil, nil
 	case idx < 0 && !sp.heldLocked(e.ID): // gone from the working set, not held: it was settled
 		return decisionDone, nil, nil
@@ -353,9 +355,12 @@ func (sp *Super) decisionForPaneLocked(pane string) *Decision {
 	return nil
 }
 
-// decisionOpenLocked: a notice about a decision that was settled before it
-// went out is dropped.
+// decisionOpenLocked: a notice about a decision that was settled or deferred
+// before it went out is dropped.
 func (sp *Super) decisionOpenLocked(id string) bool {
+	if sp.st.Deferred[id] {
+		return false
+	}
 	d := sp.decisionLocked(id)
 	return d == nil || d.Status == decisionOpen
 }

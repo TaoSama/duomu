@@ -174,6 +174,12 @@ duomuApp.register(function* (shared) {
     }
     const dismiss = ev.target.closest(".reply-dismiss[data-reply-dismiss]");
     if (dismiss) { ev.preventDefault(); await (0, shared.dismissReplyReminder)(dismiss.dataset.replyDismiss, scope); return; }
+    const defer = ev.target.closest(".reply-defer[data-reply-defer]");
+    if (defer) {
+      ev.preventDefault();
+      await (0, shared.deferPending)(defer.dataset.replyDefer, !defer.classList.contains("is-on"));
+      return;
+    }
     const ack = ev.target.closest(".reply-ack[data-ack]");
     if (ack) { ev.preventDefault(); (0, shared.dismissPending)(ack.dataset.ack); return; }
     const writeBtn = ev.target.closest("[data-opt-write]");
@@ -215,10 +221,15 @@ duomuApp.register(function* (shared) {
       || (scope === "run" && typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : []).find((x) => x.id === id);
     const optTopic = e?.topic || (scope === "run" && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "") || "";
     if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(id);
+    const wasDeferred = typeof shared.activeDeferred === "function" && shared.activeDeferred().some((p) => p.id === id);
     try {
       const sent = await sendSuper(text, { entry: e ? e.id : id, who: "Duomu", text: e ? e.text : "", ...(optTopic ? { topic: optTopic } : {}) }, text, restore, { answer: delegate, pick: true });
-      if (sent?.receipt?.state === "queued" && typeof shared.optCompose !== "undefined") {
-        shared.optCompose?.onCardSettled?.(id);
+      if (sent?.receipt?.state === "queued") {
+        if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
+        if (wasDeferred) {
+          shared.clearDeferredPinOptimistic?.(id);
+          (0, shared.toast)(globalThis.DuomuI18n?.t("chat.deferSettledToast") ?? "已拍板 · 已自动取消钉住");
+        }
       }
     } catch (err) {
       (0, shared.toast)(err.message, "attn");
@@ -234,6 +245,8 @@ duomuApp.register(function* (shared) {
 
   (0, shared.$)("#pending-wrap").addEventListener("click", (ev) => {
     if (ev.target.closest("[data-clear-all]")) { ev.preventDefault(); ev.stopPropagation(); if (typeof shared.openClearPendingSheet === "function") (0, shared.openClearPendingSheet)(); return; }
+    const defer = ev.target.closest("[data-defer-pending]");
+    if (defer) { ev.preventDefault(); ev.stopPropagation(); void (0, shared.deferPending)(defer.dataset.deferPending, true); return; }
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); (0, shared.dismissPending)(dis.dataset.dismiss); return; }
     const unpin = ev.target.closest("[data-unpin]");

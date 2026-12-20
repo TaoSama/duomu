@@ -345,6 +345,9 @@ type State struct {
 	// PinAuto marks pinned entries owned by the leader auto-pin feature. It is
 	// not part of the snapshot serialization; it persists through its own kv key.
 	PinAuto map[string]bool `json:"-"`
+	// Deferred marks pending --opt/--check/decision cards moved into Pinned so
+	// they stay actionable without expiring or triggering any reminders.
+	Deferred map[string]bool `json:"-"`
 	// Held: --opt/--check messages still waiting on the human that fell out
 	// of Entries (pending_hold.go). RemindedAt: the last daily reminder.
 	Held       []string  `json:"held,omitempty"`
@@ -362,6 +365,7 @@ func defaultState() *State {
 		Workers:          map[string]*Worker{},
 		ManagedWorktrees: map[string]*ManagedWorktree{},
 		Dismissed:        map[string]bool{},
+		Deferred:         map[string]bool{},
 		MutedAsks:        map[string]MutedAsk{},
 		Policies: []Policy{
 			{Source: "webhook:github", Action: "candidate"},
@@ -415,6 +419,7 @@ func (st *State) trim() {
 	if n := len(st.Pinned); n > maxPinned {
 		for _, id := range st.Pinned[:n-maxPinned] {
 			delete(st.PinAuto, id)
+			delete(st.Deferred, id)
 		}
 		st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
 	}

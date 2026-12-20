@@ -41,7 +41,14 @@ func (sp *Super) waitsLocked(i int, now time.Time) bool {
 }
 
 func (sp *Super) waitsWithDismissedLocked(i int, now time.Time, dismissed map[string]bool) bool {
+	return sp.waitsWithStateLocked(i, now, dismissed, sp.st.Deferred)
+}
+
+func (sp *Super) waitsWithStateLocked(i int, now time.Time, dismissed, deferred map[string]bool) bool {
 	e := sp.st.Entries[i]
+	if deferred[e.ID] {
+		return false
+	}
 	if e.Tone == dreamSkillCard {
 		// A storage read failure keeps the card waiting: a later tick with a
 		// healthy database can still resolve its real outcome.
@@ -60,10 +67,17 @@ func (sp *Super) waitsWithDismissedLocked(i int, now time.Time, dismissed map[st
 
 // heldWaitsLocked applies the same reply rules to messages held outside the live window.
 func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string][]*Entry) bool {
-	return sp.heldWaitsWithDismissedLocked(e, now, quoted, sp.st.Dismissed)
+	return sp.heldWaitsWithStateLocked(e, now, quoted, sp.st.Dismissed, sp.st.Deferred)
 }
 
 func (sp *Super) heldWaitsWithDismissedLocked(e *Entry, now time.Time, quoted map[string][]*Entry, dismissed map[string]bool) bool {
+	return sp.heldWaitsWithStateLocked(e, now, quoted, dismissed, sp.st.Deferred)
+}
+
+func (sp *Super) heldWaitsWithStateLocked(e *Entry, now time.Time, quoted map[string][]*Entry, dismissed, deferred map[string]bool) bool {
+	if deferred[e.ID] {
+		return false
+	}
 	if e.Tone == dreamSkillCard {
 		status, _, err := sp.dreamSkillOutcomeLocked(e.ID)
 		return err != nil || status == decisionOpen
@@ -131,16 +145,20 @@ func (sp *Super) heldLocked(id string) bool {
 // nextHeldLocked computes the next Held slice and dropped IDs for a candidate
 // dismissed map without mutating in-memory state.
 func (sp *Super) nextHeldLocked(now time.Time, dismissed map[string]bool, lookup func(string) *Entry) (keep, drop []string) {
+	return sp.nextHeldWithStateLocked(now, dismissed, sp.st.Deferred, lookup)
+}
+
+func (sp *Super) nextHeldWithStateLocked(now time.Time, dismissed, deferred map[string]bool, lookup func(string) *Entry) (keep, drop []string) {
 	seen, quoted := map[string]bool{}, sp.quotesLocked()
 	for _, id := range sp.st.Held {
-		if e := lookup(id); e != nil && !seen[id] && sp.heldWaitsWithDismissedLocked(e, now, quoted, dismissed) {
+		if e := lookup(id); e != nil && !seen[id] && sp.heldWaitsWithStateLocked(e, now, quoted, dismissed, deferred) {
 			keep, seen[id] = append(keep, id), true
 		} else {
 			drop = append(drop, id)
 		}
 	}
 	for i := 0; i < len(sp.st.Entries)-keepEntries; i++ {
-		if e := sp.st.Entries[i]; sp.waitsWithDismissedLocked(i, now, dismissed) && !seen[e.ID] {
+		if e := sp.st.Entries[i]; sp.waitsWithStateLocked(i, now, dismissed, deferred) && !seen[e.ID] {
 			keep, seen[e.ID] = append(keep, e.ID), true
 		}
 	}

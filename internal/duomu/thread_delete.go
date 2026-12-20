@@ -319,6 +319,8 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	}
 	for id := range entryIDs {
 		delete(sp.st.Dismissed, id)
+		delete(sp.st.PinAuto, id)
+		delete(sp.st.Deferred, id)
 		delete(sp.heldCache, id)
 		delete(sp.pinnedCache, id)
 		delete(sp.searchHashes, "entry:"+id)

@@ -88,7 +88,8 @@ func (sp *Super) answerLeaderDecisionLocked(e *Entry, text, clientID string) (st
 			op.State, op.Target = "confirmed", ""
 		}
 	}
-	if err := sp.saveLeaderLocked(&run, op, mine); err != nil {
+	deferredClear := sp.prepareDeferredPinClearLocked(entry)
+	if err := sp.saveLeaderWithDeferredClearLocked(&run, op, deferredClear, mine); err != nil {
 		return "", err
 	}
 	return mine.ID, nil

@@ -439,6 +439,7 @@ duomuApp.register(function* (shared) {
     };
 
     const prevUnsettled = new Set((shared.pendingSays || []).filter((m) => m.receipt?.state === "failed" || m.receipt?.state === "unknown"));
+    const wasDeferred = typeof shared.activeDeferred === "function" && shared.activeDeferred().some((p) => p.id === savedId);
     if (typeof shared.markJustSettled === "function") (0, shared.markJustSettled)(savedId);
     try {
       const sent = await (0, shared.sendSuper)(payload.shownText, quote, payload.ready, null, { answer: true, pick: true, clearCrossTopic: scope === "main" });
@@ -448,10 +449,14 @@ duomuApp.register(function* (shared) {
         restoreFailed();
       } else if (state === "unknown") {
         const live = livePendingList();
-        const settled = !!live && !live.some((p) => p?.id === savedId);
+        const settled = !!live && !liveActionableIdSet(live).has(savedId);
         if (settled) {
           payload.finish(false);
           deleteOptDraft(savedId, { releaseFiles: false });
+          if (wasDeferred) {
+            shared.clearDeferredPinOptimistic?.(savedId);
+            (0, shared.toast)?.(tx("chat.deferSettledToast", "已拍板 · 已自动取消钉住"));
+          }
         } else {
           payload.finish(true);
           restoreOptDraft();
@@ -460,6 +465,10 @@ duomuApp.register(function* (shared) {
       } else {
         payload.finish(false);
         deleteOptDraft(savedId, { releaseFiles: false });
+        if (wasDeferred) {
+          shared.clearDeferredPinOptimistic?.(savedId);
+          (0, shared.toast)?.(tx("chat.deferSettledToast", "已拍板 · 已自动取消钉住"));
+        }
       }
     } catch (err) {
       if (grp?.isConnected) {
@@ -473,11 +482,24 @@ duomuApp.register(function* (shared) {
   }
 
   const livePendingList = () => (shared.sup?.livePending ? (shared.sup.pending || []) : null);
+  const liveActionableIdSet = (pending) => {
+    const live = new Set((pending || []).map((p) => p?.id).filter(Boolean));
+    for (const p of shared.sup?.pinned || []) {
+      if (p?.id && p.deferred) live.add(p.id);
+    }
+    const localDeferred = typeof shared.deferredLocal !== "undefined" ? shared.deferredLocal : null;
+    if (localDeferred?.size) {
+      for (const [id, loc] of localDeferred) {
+        if (loc?.deferred === true) live.add(id);
+      }
+    }
+    return live;
+  };
 
   function reconcileServerPending(list) {
     const pending = Array.isArray(list) ? list : livePendingList();
     if (!Array.isArray(pending) || (!drafts.size && !optDrafts.size && !cursors.size)) return;
-    const live = new Set(pending.map((p) => p?.id).filter(Boolean));
+    const live = liveActionableIdSet(pending);
     let changed = false;
     let quotesChanged = false;
     for (const id of [...drafts.keys()]) if (!live.has(id)) { drafts.delete(id); cursors.delete(id); changed = true; }
@@ -509,8 +531,8 @@ duomuApp.register(function* (shared) {
     if (!stillOpen) {
       const live = livePendingList();
       const stillPending = live
-        ? live.some((p) => p?.id === cur.entry)
-        : (shared.sup?.hasPending ? true : (typeof shared.activePending === "function" && shared.activePending().some((p) => p.id === cur.entry)));
+        ? liveActionableIdSet(live).has(cur.entry)
+        : (shared.sup?.hasPending ? true : ((typeof shared.activePending === "function" && shared.activePending().some((p) => p.id === cur.entry)) || (typeof shared.activeDeferred === "function" && shared.activeDeferred().some((p) => p.id === cur.entry))));
       if (!stillPending) {
         deleteOptDraft(cur.entry);
         unlink("settled", { restoreSearch: true, rerender: false, preserveScroll: false, skipSave: true });
@@ -589,7 +611,7 @@ duomuApp.register(function* (shared) {
     if (mainScroller.scrollTop <= naturalMax) setCollapsePad(0);
   }, { passive: true });
 
-  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .reply-dismiss, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .qbar, #file-view, a.fpath, .qt-menu, .bm-pop, .toasts, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #duomu-menu, #ptx-bar, dialog";
+  const IGNORE_OUTSIDE = ".reply-opt, .reply-opt-write, .reply-ack, .reply-dismiss, .reply-defer, .settled-opts-toggle, .super-jump, .re-btn, .msg-acts, .chat-quote-bar, .qbar, #file-view, a.fpath, .qt-menu, .bm-pop, .toasts, .d-head, .super-search, .attach-menu, .pick-pop, #task-panel, #duomu-menu, #ptx-bar, dialog";
 
   document.addEventListener("pointerdown", (ev) => {
     if (!shared.optWrite) { downInfo = null; return; }

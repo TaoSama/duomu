@@ -309,7 +309,7 @@ duomuApp.register(function* (shared) {
       ? `<button type="button" class="btn small" data-topic-older ${loadingOlder ? 'disabled aria-busy="true"' : ""}>${esc(r.tx("chat.loadOlder", "加载更早消息"))}</button>` : "";
     const html = T.topicMetaHTML(t, merged.length, r.okr, esc) + (t.scheduled ? "" : older) + T.topicEntriesHTML(merged, {
       esc, hhmm: shared.hhmm, quoteLine: shared.quoteLine, talkHTML: shared.talkHTML,
-      pinIds: drawn.pinIds, replyOpts: drawn.replyOpts, workerLinks: drawn.workerLinks,
+      pinIds: drawn.pinIds, deferredIds: drawn.deferredIds, replyOpts: drawn.replyOpts, workerLinks: drawn.workerLinks,
       receiptHTML: typeof globalThis.duomuDeliveryReceipts !== "undefined" && typeof shared.receiptHTML === "function" ? shared.receiptHTML : null,
       allEntries: drawn.allEntries, showDates: t.scheduled,
     }) + (t.scheduled ? older : "");

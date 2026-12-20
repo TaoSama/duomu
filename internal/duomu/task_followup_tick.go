@@ -102,7 +102,7 @@ func (sp *Super) taskReviewReasonLocked(task *TaskFollowup, now time.Time, answe
 		}
 		return ""
 	}
-	if task.Waiting && sp.taskDecisionLocked(task.Decision, now) != nil {
+	if task.Waiting && (sp.taskDecisionLocked(task.Decision, now) != nil || sp.deferredDecisionOpenLocked(task.Decision)) {
 		return ""
 	}
 	if !waitingChat && !task.OfflineAt.IsZero() {

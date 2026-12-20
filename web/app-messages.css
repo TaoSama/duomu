@@ -323,8 +323,8 @@
 .reply-opt:not(:first-child):hover { background: var(--bg-2); border-color: var(--fg-4); color: var(--fg); }
 .reply-opt:first-child:not(:disabled):hover { opacity: .9; }
 .reply-opt:active { transform: scale(.98); }
-.reply-opt:focus-visible, .reply-opt-write:focus-visible, .reply-dismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.reply-opt:disabled, .reply-opt-write:disabled, .reply-dismiss:disabled { opacity: .45; pointer-events: none; }
+.reply-opt:focus-visible, .reply-opt-write:focus-visible, .reply-dismiss:focus-visible, .reply-defer:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.reply-opt:disabled, .reply-opt-write:disabled, .reply-dismiss:disabled, .reply-defer:disabled { opacity: .45; pointer-events: none; }
 .reply-opt-write {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-block-size: 32px; min-inline-size: 32px; max-inline-size: 100%;
@@ -371,6 +371,34 @@
 }
 .reply-dismiss svg { width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor; stroke-width: calc(1.9 * var(--stroke)); stroke-linecap: round; }
 .reply-dismiss:hover { background: var(--bg-2); color: var(--fg); }
+.reply-defer {
+  flex: none; min-block-size: 32px; padding: 5px 11px 5px 10px;
+  border: var(--bw) solid color-mix(in srgb, var(--pin-accent) 26%, var(--line-2));
+  border-radius: calc(16px * var(--round));
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  background: transparent; color: var(--t-secondary);
+  font-size: var(--fs-meta); line-height: calc(var(--lh-ui) - 0.1); font-weight: var(--fw-normal);
+  white-space: nowrap;
+  transition: background .14s, border-color .14s, color .14s, transform .1s, opacity .14s;
+}
+.reply-defer svg {
+  width: 13px; height: 13px; flex: none; fill: none; stroke: currentColor;
+  stroke-width: calc(1.85 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round;
+  color: var(--pin-accent);
+}
+.reply-defer .pin-body { fill: color-mix(in srgb, currentColor 16%, transparent); }
+.reply-defer:hover {
+  background: color-mix(in srgb, var(--pin-accent) 9%, var(--bg));
+  border-color: color-mix(in srgb, var(--pin-accent) 48%, var(--line-2));
+  color: var(--fg);
+}
+.reply-defer.is-on {
+  background: color-mix(in srgb, var(--pin-accent) 11%, var(--bg));
+  border-color: color-mix(in srgb, var(--pin-accent) 44%, var(--line));
+  color: var(--pin-accent); font-weight: var(--fw-medium);
+}
+.reply-defer.is-on .pin-body { fill: color-mix(in srgb, currentColor 28%, transparent); }
+.reply-defer:active { transform: scale(.98); }
 :is(#super-thread, #run-thread) .say:has(> .msg .reply-opt-write[aria-expanded="true"]) > .msg {
   padding-left: 10px; margin-left: -10px;
   border-left: 2px solid var(--attn);
@@ -399,7 +427,7 @@
 @media (forced-colors: active) {
   .reply-opt.reply-opt-delegate { border-color: ButtonBorder; color: ButtonText; }
   .reply-delegate-paw { fill: ButtonText; opacity: 1; }
-  .reply-opt:focus-visible, .reply-opt-write:focus-visible, .reply-dismiss:focus-visible { outline-color: Highlight; }
+  .reply-opt:focus-visible, .reply-opt-write:focus-visible, .reply-dismiss:focus-visible, .reply-defer:focus-visible { outline-color: Highlight; }
 }
 @media (pointer: coarse), (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .reply-opt, .reply-opt-write {
@@ -409,11 +437,11 @@
   .reply-opt-write { padding: 8px 14px 8px 12px; }
   .reply-opt-write .draft-preview { max-width: 136px; }
   .reply-opt.reply-opt-delegate { padding: 8px 12px; }
-  .reply-dismiss { min-block-size: 44px; min-inline-size: 44px; padding: 8px 12px; }
+  .reply-dismiss, .reply-defer { min-block-size: 44px; min-inline-size: 44px; padding: 8px 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .reply-opt, .reply-opt-write, .reply-dismiss, .reply-delegate-paw { transition: none; }
-  .reply-opt:active, .reply-opt-write:active,
+  .reply-opt, .reply-opt-write, .reply-dismiss, .reply-defer, .reply-delegate-paw { transition: none; }
+  .reply-opt:active, .reply-opt-write:active, .reply-defer:active,
   .reply-opt.reply-opt-delegate:not(:disabled):hover .reply-delegate-paw,
   .reply-opt.reply-opt-delegate:not(:disabled):active .reply-delegate-paw { transform: none; }
 }

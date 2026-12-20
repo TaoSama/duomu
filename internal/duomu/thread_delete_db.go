@@ -243,6 +243,21 @@ func (sp *Super) deleteEntryMarkers(tx *sql.Tx, entries map[string]bool) error {
 			return err
 		}
 	}
+	for key, flags := range map[string]map[string]bool{"pin_auto": sp.st.PinAuto, "deferred_pending": sp.st.Deferred} {
+		kept := map[string]bool{}
+		for id, on := range flags {
+			if on && !entries[id] {
+				kept[id] = true
+			}
+		}
+		data, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE kv SET v = ? WHERE k = ?`, string(data), key); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

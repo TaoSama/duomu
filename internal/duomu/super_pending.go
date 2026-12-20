@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -100,12 +101,101 @@ type PendingItem struct {
 // PinnedItem is one message in chat:main pinned by the human or by leader
 // auto-pin. Unlike PendingItem, pins never expire on a 7-day timer and stay
 // until unpinned; Auto pins carry an ownership mark the client reconciles.
+// Deferred marks a pending confirmation moved to Pinned so its options stay
+// clickable while every reminder channel is silenced.
 type PinnedItem struct {
-	ID      string    `json:"id"`
-	At      time.Time `json:"at"`
-	Summary string    `json:"summary"`
-	Role    string    `json:"role"`
-	Auto    bool      `json:"auto,omitempty"`
+	ID            string    `json:"id"`
+	At            time.Time `json:"at"`
+	Summary       string    `json:"summary"`
+	Role          string    `json:"role"`
+	Auto          bool      `json:"auto,omitempty"`
+	Deferred      bool      `json:"deferred,omitempty"`
+	Options       []string  `json:"options,omitempty"`
+	Check         bool      `json:"check,omitempty"`
+	RequireChoice bool      `json:"require_choice,omitempty"`
+}
+
+var (
+	errDeferNotFound = errors.New("找不到这条可钉住的消息")
+	errDeferSettled  = errors.New("这条确认已经处理")
+)
+
+type deferPendingResult struct {
+	Deferred          bool `json:"deferred"`
+	Pinned            bool `json:"pinned"`
+	AutoPickCancelled bool `json:"auto_pick_cancelled,omitempty"`
+	Restored          bool `json:"restored,omitempty"`
+}
+
+type deferredPinClear struct {
+	id       string
+	pinned   []string
+	pinAuto  map[string]bool
+	deferred map[string]bool
+}
+
+func (sp *Super) prepareDeferredPinClearLocked(id string) *deferredPinClear {
+	id = strings.TrimSpace(id)
+	if id == "" || !sp.st.Deferred[id] {
+		return nil
+	}
+	pinned := make([]string, 0, len(sp.st.Pinned))
+	for _, pid := range sp.st.Pinned {
+		if pid != id {
+			pinned = append(pinned, pid)
+		}
+	}
+	pinAuto := make(map[string]bool, len(sp.st.PinAuto))
+	for _, pid := range pinned {
+		if sp.st.PinAuto[pid] {
+			pinAuto[pid] = true
+		}
+	}
+	deferred := make(map[string]bool, len(sp.st.Deferred))
+	for _, pid := range pinned {
+		if sp.st.Deferred[pid] {
+			deferred[pid] = true
+		}
+	}
+	return &deferredPinClear{id: id, pinned: pinned, pinAuto: pinAuto, deferred: deferred}
+}
+
+func (c *deferredPinClear) writeTx(tx *sql.Tx) error {
+	if c == nil || tx == nil {
+		return nil
+	}
+	pinnedJSON, err := json.Marshal(c.pinned)
+	if err != nil {
+		return err
+	}
+	pinAutoJSON, err := json.Marshal(c.pinAuto)
+	if err != nil {
+		return err
+	}
+	deferredJSON, err := json.Marshal(c.deferred)
+	if err != nil {
+		return err
+	}
+	for k, v := range map[string]string{
+		"pinned":           string(pinnedJSON),
+		"pin_auto":         string(pinAutoJSON),
+		"deferred_pending": string(deferredJSON),
+	} {
+		if _, err := tx.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *deferredPinClear) applyLocked(sp *Super) {
+	if c == nil {
+		return
+	}
+	sp.st.Pinned = c.pinned
+	sp.st.PinAuto = c.pinAuto
+	sp.st.Deferred = c.deferred
+	delete(sp.pinnedCache, c.id)
 }
 
 const (
@@ -164,6 +254,15 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 		source = pinSourceManual
 	}
 	sp.mu.Lock()
+	if !pinned && sp.st.Deferred[id] {
+		_, err = sp.deferPendingLocked(id, false)
+		hasDB := sp.db != nil
+		sp.mu.Unlock()
+		if err == nil && hasDB {
+			sp.refreshEntrySearchDoc(id)
+		}
+		return false, err
+	}
 	idx := slices.Index(sp.st.Pinned, id)
 	changed := false
 	if pinned {
@@ -181,6 +280,7 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 				for _, drop := range sp.st.Pinned[:n-maxPinned] {
 					delete(sp.pinnedCache, drop)
 					delete(sp.st.PinAuto, drop)
+					delete(sp.st.Deferred, drop)
 				}
 				sp.st.Pinned = append([]string(nil), sp.st.Pinned[n-maxPinned:]...)
 			}
@@ -202,6 +302,7 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 		sp.st.Pinned = slices.Delete(sp.st.Pinned, idx, idx+1)
 		delete(sp.pinnedCache, id)
 		delete(sp.st.PinAuto, id)
+		delete(sp.st.Deferred, id)
 		changed = true
 	}
 	if changed {
@@ -214,6 +315,224 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 		sp.refreshEntrySearchDoc(id)
 	}
 	return false, nil
+}
+
+func (sp *Super) isDeferredOpenLocked(e *Entry) bool {
+	if e == nil || !sp.st.Deferred[e.ID] {
+		return false
+	}
+	if e.Tone == dreamSkillCard {
+		status, _, err := sp.dreamSkillOutcomeLocked(e.ID)
+		return err != nil || status == decisionOpen
+	}
+	if e.Tone == "leader-decision" {
+		return sp.leaderDecisionPendingLocked(e)
+	}
+	if !askEntry(e) || sp.st.Dismissed[e.ID] || (e.AutoPick != nil && e.AutoPick.State == autoPickFired) {
+		return false
+	}
+	if sp.taskForDecisionLocked(e.ID).settledDecision(e.ID) {
+		return false
+	}
+	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
+		if sp.st.Entries[i].ID == e.ID {
+			return sp.replyLocked(i) == nil
+		}
+	}
+	return decisionReply(e, sp.quotesLocked()[e.ID]) == nil
+}
+
+func (sp *Super) deferredDecisionOpenLocked(id string) bool {
+	if id == "" || !sp.st.Deferred[id] {
+		return false
+	}
+	e := sp.entryForPinLocked(id)
+	if e == nil {
+		e, _ = sp.entryLocked(id)
+	}
+	return sp.isDeferredOpenLocked(e)
+}
+
+func (sp *Super) canDeferLocked(e *Entry, idx int, now time.Time) bool {
+	if !pinnableEntry(e) {
+		return false
+	}
+	if e.Tone == dreamSkillCard {
+		status, _, err := sp.dreamSkillOutcomeLocked(e.ID)
+		return err != nil || status == decisionOpen
+	}
+	if e.Tone == "leader-decision" {
+		return sp.leaderDecisionPendingLocked(e)
+	}
+	if !askEntry(e) {
+		return false
+	}
+	if idx >= 0 {
+		return sp.waitsLocked(idx, now)
+	}
+	return sp.heldLocked(e.ID) && sp.heldWaitsLocked(e, now, sp.quotesLocked())
+}
+
+// DeferPending moves an open pending confirmation into Pinned+Deferred (muting
+// all reminders and atomically cancelling any scheduled AutoPick countdown), or
+// unpins it and restores it back to pending when deferred is false.
+func (sp *Super) DeferPending(id string, deferred bool) (deferPendingResult, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return deferPendingResult{}, errors.New("id is required")
+	}
+	sp.mu.Lock()
+	res, err := sp.deferPendingLocked(id, deferred)
+	hasDB := sp.db != nil
+	sp.mu.Unlock()
+	if err == nil && hasDB {
+		sp.refreshEntrySearchDoc(id)
+	}
+	return res, err
+}
+
+func (sp *Super) deferPendingLocked(id string, deferred bool) (deferPendingResult, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return deferPendingResult{}, errors.New("id is required")
+	}
+	now := sp.now()
+	if deferred {
+		if sp.st.Deferred[id] && slices.Contains(sp.st.Pinned, id) {
+			return deferPendingResult{Deferred: true, Pinned: true}, nil
+		}
+		e, idx := sp.entryLocked(id)
+		if e == nil {
+			return deferPendingResult{}, errDeferNotFound
+		}
+		if !sp.canDeferLocked(e, idx, now) {
+			return deferPendingResult{}, errDeferSettled
+		}
+		return sp.commitDeferPendingLocked(id, e, idx, true, now)
+	}
+	if !sp.st.Deferred[id] {
+		return deferPendingResult{Deferred: false, Pinned: slices.Contains(sp.st.Pinned, id)}, nil
+	}
+	e, idx := sp.entryLocked(id)
+	if e == nil {
+		e = sp.entryForPinLocked(id)
+	}
+	return sp.commitDeferPendingLocked(id, e, idx, false, now)
+}
+
+func (sp *Super) commitDeferPendingLocked(id string, e *Entry, idx int, deferred bool, now time.Time) (deferPendingResult, error) {
+	nextPinned := append([]string(nil), sp.st.Pinned...)
+	nextPinAuto := make(map[string]bool, len(sp.st.PinAuto))
+	for k, on := range sp.st.PinAuto {
+		if on {
+			nextPinAuto[k] = true
+		}
+	}
+	nextDeferred := make(map[string]bool, len(sp.st.Deferred)+1)
+	for k, on := range sp.st.Deferred {
+		if on {
+			nextDeferred[k] = true
+		}
+	}
+	var evicted []string
+	var autoChanges *autoPickChanges
+	if deferred {
+		if !slices.Contains(nextPinned, id) {
+			nextPinned = append(nextPinned, id)
+			if n := len(nextPinned); n > maxPinned {
+				evicted = append([]string(nil), nextPinned[:n-maxPinned]...)
+				for _, drop := range evicted {
+					delete(nextPinAuto, drop)
+					delete(nextDeferred, drop)
+				}
+				nextPinned = append([]string(nil), nextPinned[n-maxPinned:]...)
+			}
+		}
+		delete(nextPinAuto, id)
+		nextDeferred[id] = true
+		autoChanges = sp.autoPickCancellationChangesLocked(id, "defer", now)
+	} else {
+		if pIdx := slices.Index(nextPinned, id); pIdx >= 0 {
+			nextPinned = slices.Delete(nextPinned, pIdx, pIdx+1)
+		}
+		delete(nextPinAuto, id)
+		delete(nextDeferred, id)
+	}
+
+	nextHeld, dropHeld := sp.nextHeldWithStateLocked(now, sp.st.Dismissed, nextDeferred, sp.peekHeldEntryLocked)
+	restored := false
+	var restoreHeldEntry *Entry
+	if !deferred && e != nil {
+		if idx >= 0 {
+			restored = sp.waitsWithStateLocked(idx, now, sp.st.Dismissed, nextDeferred)
+		} else if askEntry(e) && sp.heldWaitsWithStateLocked(e, now, sp.quotesLocked(), sp.st.Dismissed, nextDeferred) {
+			restored = true
+			restoreHeldEntry = e
+			if !slices.Contains(nextHeld, id) {
+				nextHeld = append(nextHeld, id)
+				if n := len(nextHeld); n > maxHeld {
+					dropHeld = append(dropHeld, nextHeld[:n-maxHeld]...)
+					nextHeld = nextHeld[n-maxHeld:]
+				}
+			}
+		}
+	}
+
+	if sp.db != nil {
+		stagedChat, extraKV, err := sp.stageTopicChatForCommitLocked()
+		if err != nil {
+			return deferPendingResult{}, err
+		}
+		nextState := *sp.st
+		nextState.Pinned = nextPinned
+		nextState.PinAuto = nextPinAuto
+		nextState.Deferred = nextDeferred
+		nextState.Held = nextHeld
+		if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
+			return deferPendingResult{}, err
+		}
+		sp.applyCommittedTopicChatLocked(stagedChat)
+		sp.markTopicMetaSavedLocked(extraKV)
+		sp.dirty, sp.deletedTimers = false, nil
+	} else {
+		sp.dirty = true
+	}
+
+	sp.st.Pinned = nextPinned
+	sp.st.PinAuto = nextPinAuto
+	sp.st.Deferred = nextDeferred
+	sp.st.Held = nextHeld
+	for _, dropID := range dropHeld {
+		delete(sp.heldCache, dropID)
+	}
+	for _, dropID := range evicted {
+		delete(sp.pinnedCache, dropID)
+	}
+	if deferred {
+		if sp.pinnedCache == nil {
+			sp.pinnedCache = map[string]*Entry{}
+		}
+		if e != nil {
+			sp.pinnedCache[id] = e
+		}
+	} else {
+		delete(sp.pinnedCache, id)
+		if restoreHeldEntry != nil {
+			sp.cacheHeldEntryLocked(id, restoreHeldEntry)
+		}
+	}
+	sp.applyAutoPickChangesLocked(autoChanges)
+	if sp.db != nil {
+		sp.st.trim()
+		sp.pruneSearchHashesLocked()
+	}
+	sp.notifySubscribersLocked()
+	return deferPendingResult{
+		Deferred:          deferred,
+		Pinned:            deferred,
+		AutoPickCancelled: autoChanges != nil,
+		Restored:          restored,
+	}, nil
 }
 
 func (sp *Super) pinnedLocked() []PinnedItem {
@@ -230,13 +549,20 @@ func (sp *Super) pinnedLocked() []PinnedItem {
 		if e.Role == "user" {
 			sum = pendingSummary(humanText(e.Text), nil)
 		}
-		out = append(out, PinnedItem{
+		item := PinnedItem{
 			ID:      e.ID,
 			At:      e.At,
 			Summary: sum,
 			Role:    e.Role,
 			Auto:    sp.st.PinAuto[e.ID],
-		})
+		}
+		if sp.isDeferredOpenLocked(e) {
+			item.Deferred = true
+			item.Options = cleanOptions(e.Options)
+			item.Check = e.Check
+			item.RequireChoice = e.requiresChoice()
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -270,6 +596,14 @@ func (sp *Super) dismissLocked(id string) error {
 		sp.st.Dismissed = map[string]bool{}
 	}
 	sp.st.Dismissed[id] = true
+	if sp.st.Deferred[id] {
+		delete(sp.st.Deferred, id)
+		if pIdx := slices.Index(sp.st.Pinned, id); pIdx >= 0 {
+			sp.st.Pinned = slices.Delete(sp.st.Pinned, pIdx, pIdx+1)
+		}
+		delete(sp.st.PinAuto, id)
+		delete(sp.pinnedCache, id)
+	}
 	if closesTopic {
 		sp.recordTopicDoneAtLocked(doneTopic, now)
 	}
@@ -300,16 +634,27 @@ func (sp *Super) commitDismissLocked(id, doneTopic string, doneAt time.Time, clo
 		}
 	}
 	nextDismissed[id] = true
-	nextHeld, dropHeld := sp.nextHeldLocked(doneAt, nextDismissed, sp.peekHeldEntryLocked)
+	deferredClear := sp.prepareDeferredPinClearLocked(id)
+	nextDeferred := sp.st.Deferred
+	if deferredClear != nil {
+		nextDeferred = deferredClear.deferred
+	}
+	nextHeld, dropHeld := sp.nextHeldWithStateLocked(doneAt, nextDismissed, nextDeferred, sp.peekHeldEntryLocked)
 	nextState := *sp.st
 	nextState.Dismissed = nextDismissed
 	nextState.Held = nextHeld
+	if deferredClear != nil {
+		nextState.Pinned = deferredClear.pinned
+		nextState.PinAuto = deferredClear.pinAuto
+		nextState.Deferred = deferredClear.deferred
+	}
 	autoChanges := sp.autoPickCancellationChangesLocked(id, "dismiss", doneAt)
 	if err := saveStateWithKVAndSearchCache(sp.db, &nextState, sp.deletedTimers, extraKV, sp.searchHashes, autoChanges); err != nil {
 		return err
 	}
 	sp.st.Dismissed = nextDismissed
 	sp.st.Held = nextHeld
+	deferredClear.applyLocked(sp)
 	for _, dropID := range dropHeld {
 		delete(sp.heldCache, dropID)
 	}

@@ -229,7 +229,17 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 			return nil, nil, err
 		}
 	}
-	if err := sp.commitTriggerReportReceiptLocked(t, th, e, nil, nil, settlement.changes, nil, skillChoice, checks); err != nil {
+	var deferredClear *deferredPinClear
+	if reID != "" {
+		promptID := strings.TrimSpace(strings.TrimPrefix(reID, "#"))
+		if sp.st.Deferred[promptID] {
+			prompt, _ := sp.entryLocked(promptID)
+			if skillChoice != nil || (prompt != nil && decisionReply(prompt, []*Entry{e}) != nil) {
+				deferredClear = sp.prepareDeferredPinClearLocked(promptID)
+			}
+		}
+	}
+	if err := sp.commitTriggerFullLocked(t, th, e, nil, nil, settlement.changes, nil, skillChoice, checks, deferredClear); err != nil {
 		return nil, nil, err
 	}
 	if skipSkill {
@@ -616,6 +626,38 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "pinned": body.Pinned})
+}
+
+func (s *Server) superDeferPending(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID       string `json:"id"`
+		Deferred bool   `json:"deferred"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := strings.TrimSpace(body.ID)
+	if id == "" {
+		writeJSON(w, 400, map[string]any{"error": "id is required"})
+		return
+	}
+	res, err := s.sup.DeferPending(id, body.Deferred)
+	switch {
+	case errors.Is(err, errDeferNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+	case errors.Is(err, errDeferSettled):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+	case err != nil:
+		queuedWriteError(w, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                  true,
+			"deferred":            res.Deferred,
+			"pinned":              res.Pinned,
+			"auto_pick_cancelled": res.AutoPickCancelled,
+			"restored":            res.Restored,
+		})
+	}
 }
 
 // replyLen is a reply's length as people read it: each Chinese/Japanese/Korean

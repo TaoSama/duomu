@@ -25,8 +25,8 @@ test("ordinary opt and check rows end with a labeled dismiss button, while requi
 
   const optHTML = replyOpts(option, 0);
   assert.match(optHTML, /data-delegate="1"[\s\S]*data-reply-dismiss="opt"/);
-  assert.match(optHTML, /<button type="button" class="reply-dismiss" data-reply-dismiss="opt" title="忽略提醒（不代做选择）" aria-label="忽略这条回复提醒，不代做选择"><svg[\s\S]*?<\/svg><span class="reply-dismiss-txt">忽略<\/span><\/button><\/div>$/);
-  assert.match(replyOpts(check, 1), /data-ack="check"[\s\S]*data-reply-dismiss="check"/);
+  assert.match(optHTML, /<button type="button" class="reply-dismiss" data-reply-dismiss="opt" title="忽略提醒（不代做选择）" aria-label="忽略这条回复提醒，不代做选择"><svg[\s\S]*?<\/svg><span class="reply-dismiss-txt">忽略<\/span><\/button><button type="button" class="reply-defer" data-reply-defer="opt"[\s\S]*?<\/button><\/div>$/);
+  assert.match(replyOpts(check, 1), /data-ack="check"[\s\S]*data-reply-dismiss="check"[\s\S]*data-reply-defer="check"/);
   for (const [card, index] of [[required, 2], [leader, 3]]) {
     const html = replyOpts(card, index);
     assert.doesNotMatch(html, /data-reply-dismiss=/);

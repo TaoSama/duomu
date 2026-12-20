@@ -156,7 +156,7 @@ duomuApp.register(function* (shared) {
     const root = shared.runs.member.get(shared.runOpen.anchor) || shared.runOpen.root, t = shared.runs.threads.get(root);
     if (!t) { closeRun(); return; }
     if (shared.runOpen.root !== root) { shared.runOpen.root = root; (0, shared.$)("#run-composer")._selectDraft(); markRunMore(); }
-    const { allEntries, pinIds, replyOpts, workerLinks } = shared.drawn;
+    const { allEntries, pinIds, deferredIds, replyOpts, workerLinks } = shared.drawn;
     let html = "", prevKey = "", prevRole = "";
     for (const e of [t.root, ...t.items]) {
       if (e.stub) {
@@ -168,7 +168,7 @@ duomuApp.register(function* (shared) {
       const p = t.parentOf(e);
       const quote = p && p !== prevKey ? (0, shared.quoteLine)(e.re, `href="#" data-goto="${(0, shared.esc)(p)}"`) : "";
       const opts = e.role === "collie" && (e.options?.length || e.check) ? replyOpts(e, allEntries.indexOf(e), "run") : "";
-      html += (0, shared.talkHTML)(e, { quote, cont: e.role === "collie" && prevRole === "collie", pinned: !!(e.id && pinIds.has(e.id)), opts, workers: e.role === "collie" ? workerLinks(e) : [] });
+      html += (0, shared.talkHTML)(e, { quote, cont: e.role === "collie" && prevRole === "collie", pinned: !!(e.id && pinIds.has(e.id)), deferred: !!(e.id && deferredIds?.has(e.id)), opts, workers: e.role === "collie" ? workerLinks(e) : [] });
       prevKey = (0, shared.talkKey)(e); prevRole = e.role;
     }
     if (html === runSig && !o.focus && !o.bottom) return;

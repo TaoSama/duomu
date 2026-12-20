@@ -153,10 +153,12 @@
 #super-composer:has(#ptx-bar:not([hidden]) .ptx-bar-note) #pending-list { bottom: calc(100% + var(--pending-list-lift, 62px) + 6px); }
 .pending-group + .pending-group, .pending-group + .is-pin { border-top: var(--bw) solid var(--line); }
 .pending-group-title {
-  display: flex; gap: 6px; align-items: center; padding: 3px 10px 1px;
+  display: flex; justify-content: space-between; gap: 6px; align-items: center; padding: 3px 10px 1px;
   color: var(--t-group); font-size: var(--fs-small); font-weight: var(--fw-strong);
 }
-.pending-group-title > span { color: var(--t-meta); font-variant-numeric: tabular-nums; }
+.pending-group-lead { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.pending-group-lead > span, .pending-group-title > span { color: var(--t-meta); font-variant-numeric: tabular-nums; }
+.pending-group-hint { font-weight: var(--fw-normal); font-size: var(--fs-tiny); color: var(--t-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @keyframes pending-up { from { opacity: 0; transform: translateY(4px); } }
 .pending-item { display: flex; align-items: center; min-width: 0; border-radius: calc(8px * var(--round)); transition: background .12s; }
 .pending-item:hover { background: var(--bg-2); }
@@ -168,10 +170,28 @@ a.pending-main, a.pending-jump { text-decoration: none; }
 a.pending-jump { padding-right: 10px; }
 .pending-jump .pending-dot { width: 6px; height: 6px; box-shadow: none; opacity: .85; }
 .pending-jump .pending-sum { color: var(--fg); }
+.pending-tag {
+  flex: none; font-size: var(--fs-tiny); color: var(--t-meta);
+  background: var(--bg-2); border: var(--bw) solid var(--line); border-radius: 999px;
+  padding: 1px 6px; line-height: 1.4; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.pending-tag.is-opt {
+  color: var(--pin-accent);
+  border-color: color-mix(in srgb, var(--pin-accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--pin-accent) 8%, var(--bg));
+}
 .pending-time { flex: none; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pending-item .pending-x { width: 28px; height: 28px; margin-right: 3px; border: 0; border-radius: calc(6px * var(--round)); }
-.pending-item .pending-x:hover { background: var(--bg-3); color: var(--fg); }
-.pending-main:focus-visible, .pending-jump:focus-visible, .pending-x:focus-visible {
+.pending-item .pending-x, .pending-item .pending-act {
+  position: relative; flex: none; width: 28px; height: 28px; margin-right: 3px;
+  border: 0; border-radius: calc(6px * var(--round)); padding: 0;
+  display: inline-grid; place-items: center; background: none; color: var(--t-icon);
+  transition: background .12s, color .12s;
+}
+.pending-item .pending-act svg { width: 13px; height: 13px; stroke-width: calc(1.85 * var(--stroke)); }
+.pending-item .pending-pin-act .pin-body { fill: color-mix(in srgb, currentColor 14%, transparent); }
+.pending-item .pending-x:hover, .pending-item .pending-act:hover { background: var(--bg-3); color: var(--fg); }
+.pending-item .pending-pin-act:hover { color: var(--pin-accent); background: color-mix(in srgb, var(--pin-accent) 10%, var(--bg-2)); }
+.pending-main:focus-visible, .pending-jump:focus-visible, .pending-x:focus-visible, .pending-act:focus-visible {
   outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--attn) 40%, transparent);
 }
 @media (pointer: coarse) {
@@ -181,13 +201,13 @@ a.pending-jump { padding-right: 10px; }
   .pending-clear-all { min-height: 44px; padding: 0 13px; font-size: var(--fs-meta); }
   .pending-list { max-height: min(196px, 38vh, var(--composer-overlay-max, 38vh)); }
   .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
-  .pending-item .pending-x { width: 32px; height: 32px; }
+  .pending-item .pending-x, .pending-item .pending-act { width: 32px; height: 32px; }
   .pending-item.is-pin { min-height: 44px; }
   .pending-wrap.pin-only .pending-bar { min-height: 44px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
   }
-  .pending-item.is-pin .pending-x::after {
+  .pending-item.is-pin .pending-x::after, .pending-item .pending-act::after {
     content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
   }
 }
@@ -201,7 +221,7 @@ a.pending-jump { padding-right: 10px; }
   .pending-wrap.pin-only .pending-x::after {
     content: ""; position: absolute; right: 0; top: 50%; width: 44px; height: 44px; transform: translateY(-50%);
   }
-  .pending-item.is-pin .pending-x::after {
+  .pending-item.is-pin .pending-x::after, .pending-item .pending-act::after {
     content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%);
   }
 }

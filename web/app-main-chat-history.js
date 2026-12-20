@@ -16,6 +16,7 @@ duomuApp.register(function* (shared) {
     get runOpen() { return runOpen; }, set runOpen(value) { runOpen = value; },
     get drawn() { return drawn; }, set drawn(value) { drawn = value; },
     get dismissedLocal() { return dismissedLocal; },
+    get deferredLocal() { return deferredLocal; },
     get dismissedAt() { return dismissedAt; },
     get settledTrayOpen() { return settledTrayOpen; },
     get toggleSettledTray() { return toggleSettledTray; },
@@ -46,7 +47,10 @@ duomuApp.register(function* (shared) {
     get answersPending() { return answersPending; },
     get clientPinSummary() { return clientPinSummary; },
     get activePinned() { return activePinned; },
+    get activeDeferred() { return activeDeferred; },
     get togglePin() { return togglePin; },
+    get deferPending() { return deferPending; },
+    get clearDeferredPinOptimistic() { return clearDeferredPinOptimistic; },
     get mutedAsksLocal() { return mutedAsksLocal; },
     get inboxClearedLocal() { return inboxClearedLocal; },
     get reconcileClearPendingLocal() { return reconcileClearPendingLocal; },
@@ -139,9 +143,11 @@ duomuApp.register(function* (shared) {
   // opened at, which finds the run again when an earlier first message loads.
   let runOpen = null;
   // The messages, pins, quick replies and worker links from the last draw.
-  let drawn = { allEntries: [], pinIds: new Set(), replyOpts: () => "", workerLinks: () => [] };
+  let drawn = { allEntries: [], pinIds: new Set(), deferredIds: new Set(), replyOpts: () => "", workerLinks: () => [] };
   // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
+  // Optimistic defer-to-pin toggles before the hub's next stream frame lands: id -> { deferred, item, pendingItem }.
+  const deferredLocal = new Map();
   const mutedAsksLocal = new Map();
   // Optimistic hide for conversations the hub confirmed marked read. The TTL
   // guarantees a failed snapshot refresh can never hide an item for good.
@@ -151,8 +157,18 @@ duomuApp.register(function* (shared) {
   function reconcileClearPendingLocal(supSnap, agents) {
     if (supSnap?.livePending) {
       const ids = new Set((supSnap.pending || []).map((p) => p?.id));
+      const deferredIds = new Set();
+      for (const p of supSnap.pinned || []) {
+        if (p?.id && p.deferred) {
+          ids.add(p.id);
+          deferredIds.add(p.id);
+        }
+      }
       for (const id of dismissedLocal) {
         if (!ids.has(id)) dismissedLocal.delete(id);
+      }
+      for (const [id, loc] of deferredLocal) {
+        if (deferredIds.has(id) === loc.deferred) deferredLocal.delete(id);
       }
     }
     if (supSnap && Array.isArray(supSnap.inbox_pending)) {
@@ -483,10 +499,23 @@ duomuApp.register(function* (shared) {
       (!options?.length || !!message.answer || options.includes(message.text.trim()));
   }
   function optimisticallyResolved({ id, options }) {
-    return dismissedLocal.has(id) || pendingSays.some((m) => m.pending && answersPending(m, id, options));
+    if (dismissedLocal.has(id)) return true;
+    const localDeferred = typeof deferredLocal !== "undefined" ? deferredLocal : null;
+    if (localDeferred?.get(id)?.deferred === true) return true;
+    return pendingSays.some((m) => m.pending && answersPending(m, id, options));
   }
   function activePending() {
-    return (shared.sup.pending || []).filter((p) => p?.id && !optimisticallyResolved(p));
+    const base = (shared.sup.pending || []).filter((p) => p?.id && !optimisticallyResolved(p));
+    const localDeferred = typeof deferredLocal !== "undefined" ? deferredLocal : null;
+    if (!localDeferred?.size) return base;
+    const have = new Set(base.map((p) => p.id));
+    const restored = [];
+    for (const [id, loc] of localDeferred) {
+      if (loc.deferred === false && loc.pendingItem && !have.has(id) && !optimisticallyResolved(loc.pendingItem)) {
+        restored.push(loc.pendingItem);
+      }
+    }
+    return restored.length ? [...base, ...restored] : base;
   }
   function clientPinSummary(e) {
     if (!e) return "";
@@ -500,13 +529,130 @@ duomuApp.register(function* (shared) {
     return (0, shared.plainLine)(t.replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")).slice(0, 120) || (0, shared.plainLine)(t).slice(0, 120);
   }
   function activePinned() {
-    const base = (shared.sup.pinned || []).filter((p) => p?.id && shared.pinnedLocal.get(p.id)?.pinned !== false);
-    const have = new Set(base.map((p) => p.id));
+    const localDeferred = typeof deferredLocal !== "undefined" ? deferredLocal : null;
+    const base = [];
+    const have = new Set();
+    for (const p of shared.sup.pinned || []) {
+      if (!p?.id) continue;
+      if (shared.pinnedLocal.get(p.id)?.pinned === false) continue;
+      const dLoc = localDeferred?.get(p.id);
+      if (dLoc?.deferred === false) continue;
+      const item = dLoc?.deferred === true && dLoc.item ? { ...p, ...dLoc.item, deferred: true } : p;
+      base.push(item);
+      have.add(p.id);
+    }
     const added = [];
     for (const [id, loc] of shared.pinnedLocal) {
-      if (loc.pinned && !have.has(id) && loc.item) added.push(loc.item);
+      if (loc.pinned && !have.has(id) && loc.item) {
+        const dLoc = localDeferred?.get(id);
+        if (dLoc?.deferred === false) continue;
+        added.push(dLoc?.deferred === true && dLoc.item ? { ...loc.item, ...dLoc.item, deferred: true } : loc.item);
+        have.add(id);
+      }
+    }
+    if (localDeferred?.size) {
+      for (const [id, loc] of localDeferred) {
+        if (loc.deferred === true && !have.has(id) && loc.item) {
+          added.push(loc.item);
+          have.add(id);
+        }
+      }
     }
     return added.length ? [...base, ...added] : base;
+  }
+  function activeDeferred() {
+    return activePinned().filter((p) => p?.deferred && !dismissedLocal.has(p.id) &&
+      !pendingSays.some((m) => m.pending && answersPending(m, p.id, p.options)));
+  }
+  function clearDeferredPinOptimistic(id) {
+    if (!id) return false;
+    const wasDeferred = activePinned().some((p) => p.id === id && p.deferred);
+    if (!wasDeferred) return false;
+    deferredLocal.delete(id);
+    shared.pinnedLocal.set(id, { pinned: false, item: null });
+    pendingBarSig = pendingListSig = "";
+    (0, shared.renderSide)();
+    if (shared.view === "collie") (0, shared.renderSuper)({ force: true, preserve: true });
+    return true;
+  }
+  const deferInFlight = new Set();
+  async function deferPending(id, deferred = true, { quiet = false } = {}) {
+    if (!id || deferInFlight.has(id)) return false;
+    const want = !!deferred;
+    const currentlyDeferred = activePinned().some((p) => p.id === id && p.deferred);
+    if (want === currentlyDeferred) return true;
+    const prevDeferredLoc = deferredLocal.get(id);
+    const prevPinnedLoc = shared.pinnedLocal.get(id);
+    const entry = (0, shared.chatEntries)().find((x) => x.id === id);
+    const pendItem = (shared.sup.pending || []).find((p) => p?.id === id) || activePending().find((p) => p?.id === id);
+    const pinItem = (shared.sup.pinned || []).find((p) => p?.id === id) || activePinned().find((p) => p?.id === id);
+    const cleanOpts = (raw) => Array.isArray(raw) ? raw.filter((o) => typeof o === "string" && o.trim()) : [];
+    const opts = cleanOpts(pendItem?.options || pinItem?.options || entry?.options);
+    const check = !!(pendItem?.check || pinItem?.check || entry?.check);
+    const requireChoice = !!(pendItem?.require_choice || pinItem?.require_choice || entry?.tone === "leader-decision");
+    const summary = pendItem?.summary || pinItem?.summary || clientPinSummary(entry);
+    const at = pendItem?.at || pinItem?.at || entry?.at || new Date().toISOString();
+
+    if (want) {
+      shared.pinnedLocal.delete(id);
+      deferredLocal.set(id, {
+        deferred: true,
+        item: { id, at, role: entry?.role || "collie", summary, deferred: true, options: opts, check, require_choice: requireChoice },
+      });
+    } else {
+      shared.pinnedLocal.delete(id);
+      deferredLocal.set(id, {
+        deferred: false,
+        pendingItem: { id, at, summary, options: opts, check, require_choice: requireChoice, explicit: true },
+      });
+    }
+    pendingBarSig = pendingListSig = "";
+    (0, shared.renderSide)();
+    if (shared.view === "collie") (0, shared.renderSuper)({ force: true, preserve: true });
+    deferInFlight.add(id);
+    try {
+      const res = await (0, shared.api)("/api/super/defer-pending", { body: { id, deferred: want } });
+      if (want && res?.auto_pick_cancelled) {
+        shared.markAutoPickCancelledLocal?.(id);
+        if (shared.view === "collie") (0, shared.renderSuper)({ force: true, preserve: true });
+      }
+      if (!want && res && !res.restored) {
+        // Entry was already expired or resolved on the hub: do not keep an optimistic pending item.
+        deferredLocal.set(id, { deferred: false, pendingItem: null });
+        pendingBarSig = pendingListSig = "";
+        (0, shared.renderSide)();
+        if (shared.view === "collie") (0, shared.renderSuper)({ force: true, preserve: true });
+      }
+      if (!quiet) {
+        const msg = want
+          ? (res?.auto_pick_cancelled
+            ? (globalThis.DuomuI18n?.t("chat.deferPinAutoPickToast") ?? "已钉住待看 · 提醒全静音、倒计时代选已取消，选项继续保留")
+            : (globalThis.DuomuI18n?.t("chat.deferPinToast") ?? "已钉住待看 · 全部提醒已静音，选项继续保留"))
+          : (res?.restored
+            ? (globalThis.DuomuI18n?.t("chat.deferUnpinRestoredToast") ?? "已取消钉住并恢复回「待你确认」")
+            : (globalThis.DuomuI18n?.t("chat.deferUnpinToast") ?? "已取消钉住"));
+        (0, shared.toast)(msg, "", {
+          ms: 5000,
+          action: {
+            label: globalThis.DuomuI18n?.t("chat.clearUndo") ?? "撤销",
+            onClick: () => { void deferPending(id, !want, { quiet: true }); },
+          },
+        });
+      }
+      return true;
+    } catch (err) {
+      if (prevDeferredLoc) deferredLocal.set(id, prevDeferredLoc);
+      else deferredLocal.delete(id);
+      if (prevPinnedLoc) shared.pinnedLocal.set(id, prevPinnedLoc);
+      else shared.pinnedLocal.delete(id);
+      pendingBarSig = pendingListSig = "";
+      (0, shared.renderSide)();
+      if (shared.view === "collie") (0, shared.renderSuper)({ force: true, preserve: true });
+      (0, shared.toast)(err.message, "attn");
+      return false;
+    } finally {
+      deferInFlight.delete(id);
+    }
   }
   const pinDisplaySummary = (p) => {
     const s = p.summary || "";
@@ -518,9 +664,14 @@ duomuApp.register(function* (shared) {
   };
   async function togglePin(id, forceVal) {
     if (!id) return;
-    const cur = activePinned().some((p) => p.id === id);
+    const curItem = activePinned().find((p) => p.id === id);
+    const cur = !!curItem;
     const next = typeof forceVal === "boolean" ? forceVal : !cur;
     if (next === cur) return;
+    if (!next && curItem?.deferred) {
+      await deferPending(id, false);
+      return;
+    }
     const e = (0, shared.chatEntries)().find((x) => x.id === id);
     shared.pinnedLocal.set(id, {
       pinned: next,
@@ -617,7 +768,12 @@ duomuApp.register(function* (shared) {
     const replyBarLabel = buckets > 1 ? (globalThis.DuomuI18n?.t("chat.pendingReplyShort") ?? replyLabel) : replyLabel;
     const pinBarLabel = buckets > 1 ? (globalThis.DuomuI18n?.t("chat.pendingPinnedShort") ?? pinLabel) : pinLabel;
     const dismissLabel = globalThis.DuomuI18n?.t("chat.dismiss") ?? "忽略";
+    const deferQuickLabel = globalThis.DuomuI18n?.t("chat.pendingPinQuickTitle") ?? "钉住待看（免提醒）";
     const unpinLabel = globalThis.DuomuI18n?.t("chat.unpin") ?? "取消钉住";
+    const unpinRestoreLabel = globalThis.DuomuI18n?.t("chat.pendingUnpinRestoreTitle") ?? "取消钉住（恢复回待确认）";
+    const pinnedHintLabel = globalThis.DuomuI18n?.t("chat.pendingPinnedHint") ?? "免提醒 · 点条目回原消息拍板";
+    const normalPinTag = globalThis.DuomuI18n?.t("chat.pendingNormalPin") ?? "普通钉住";
+    const checkTagLabel = globalThis.DuomuI18n?.t("chat.clearTagCheck") ?? "待查看";
     const clearAllLabel = globalThis.DuomuI18n?.t("chat.clearAll") ?? "一键清除";
     const clearAllTitle = globalThis.DuomuI18n?.t("chat.clearAllTitle") ?? "清除全部待确认与待回复提醒（不批准审批、不发送回复）";
     const lang = globalThis.DuomuI18n?.getLang?.() || "zh";
@@ -626,11 +782,12 @@ duomuApp.register(function* (shared) {
       countLabel(replyBarLabel, replies.length),
       countLabel(pinBarLabel, pinsAll.length),
     ].filter(Boolean).join(" · ");
+    const deferQuickButton = (p) => `<button type="button" class="pending-act pending-pin-act" data-defer-pending="${shared.esc(p.id)}" title="${shared.esc(deferQuickLabel)}" aria-label="${shared.esc(deferQuickLabel)}">${ICON_PIN}</button>`;
     const dismissButton = (p) => p.require_choice ? "" : `<button type="button" class="pending-x" data-dismiss="${shared.esc(p.id)}" title="${shared.esc(dismissLabel)}" aria-label="${shared.esc(dismissLabel)}">${ICON_X}</button>`;
     const clearAllButton = clearableCount > 0
       ? `<button type="button" class="pending-clear-all" data-clear-all title="${(0, shared.esc)(clearAllTitle)}" aria-label="${(0, shared.esc)(clearAllLabel)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg><span>${(0, shared.esc)(clearAllLabel)}</span></button>`
       : "";
-    const barSig = JSON.stringify([lang, total, clearableCount, label, lastPend?.id, firstReply?.pane || firstReply?.inboxId, lastPin?.id, sum]);
+    const barSig = JSON.stringify([lang, total, clearableCount, label, lastPend?.id, firstReply?.pane || firstReply?.inboxId, lastPin?.id, !!lastPin?.deferred, sum]);
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
       const lead = lastPend || firstReply ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
@@ -640,9 +797,10 @@ duomuApp.register(function* (shared) {
           </a>${clearAllButton}`;
       } else if (total === 1) {
         const onlyId = lastPend ? lastPend.id : lastPin.id;
+        const onlyUnpinLabel = lastPin?.deferred ? unpinRestoreLabel : unpinLabel;
         const tailBtn = lastPend
           ? clearAllButton
-          : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(unpinLabel)}" aria-label="${(0, shared.esc)(unpinLabel)}">${ICON_X}</button>`;
+          : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(onlyUnpinLabel)}" aria-label="${(0, shared.esc)(onlyUnpinLabel)}">${ICON_X}</button>`;
         bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
           </button>${tailBtn}`;
@@ -656,25 +814,34 @@ duomuApp.register(function* (shared) {
       bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", String(pendingOpen));
     }
     if (total >= 2 && pendingOpen) {
+      const deferredPins = pinsOnly.filter((p) => p.deferred);
+      const normalPins = pinsOnly.filter((p) => !p.deferred);
+      const hasDeferredPins = deferredPins.length > 0;
+      const orderedPins = hasDeferredPins ? [...[...deferredPins].reverse(), ...[...normalPins].reverse()] : [...pinsOnly].reverse();
       const listSig = JSON.stringify([
         lang,
-        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id), p.check, !!p.options?.length]),
+        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id), p.check, !!p.options?.length, !!p.require_choice]),
         replies,
-        pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
+        orderedPins.map((p) => [p.id, p.summary, p.at, p.role, !!p.deferred, p.options?.length || 0, !!p.check]),
       ]);
       if (listSig !== pendingListSig) {
         pendingListSig = listSig;
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
           <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(p.summary)}">
             <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="${(0, shared.esc)(pinLabel)}">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${(0, shared.esc)(p.options?.length ? (globalThis.DuomuI18n?.t("chat.pleaseChoose") ?? "请选择") : p.check ? (globalThis.DuomuI18n?.t("chat.pleaseCheck") ?? "请查看") : (globalThis.DuomuI18n?.t("chat.pendingShort") ?? "待确认"))}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
-          </button>${dismissButton(p)}
+          </button>${deferQuickButton(p)}${dismissButton(p)}
         </div>`);
-        const pinRows = [...pinsOnly].reverse().map((p) => {
+        const pinRows = orderedPins.map((p) => {
           const ps = pinDisplaySummary(p);
-          return `<div class="pending-item is-pin">
+          const optCount = Array.isArray(p.options) ? p.options.length : 0;
+          const tagHTML = p.deferred
+            ? `<span class="pending-tag is-opt">${(0, shared.esc)(optCount > 0 ? (globalThis.DuomuI18n?.t("chat.pendingOptCount", { n: optCount }) ?? `${optCount} 个选项`) : checkTagLabel)}</span>`
+            : (hasDeferredPins ? `<span class="pending-tag">${(0, shared.esc)(normalPinTag)}</span>` : "");
+          const rowUnpinLabel = p.deferred ? unpinRestoreLabel : unpinLabel;
+          return `<div class="pending-item is-pin${p.deferred ? " is-deferred-pin" : ""}">
           <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(ps)}">
-            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span><span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
-          </button><button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(unpinLabel)}" aria-label="${(0, shared.esc)(unpinLabel)}">${ICON_X}</button>
+            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span>${tagHTML}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
+          </button><button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(rowUnpinLabel)}" aria-label="${(0, shared.esc)(rowUnpinLabel)}">${ICON_X}</button>
         </div>`;
         });
         const replyRows = replies.map((p) => `<div class="pending-item">
@@ -682,10 +849,14 @@ duomuApp.register(function* (shared) {
             <span class="pending-dot"></span><span class="pending-sum">${(0, shared.esc)(p.summary)}</span><span class="pending-time">${(0, shared.esc)(p.context)}</span>
           </a>
         </div>`);
-        const group = (label, rows) => rows.length ? `<section class="pending-group" aria-label="${(0, shared.esc)(label)}">
-          <div class="pending-group-title">${(0, shared.esc)(label)}<span>${rows.length}</span></div>${rows.join("")}</section>` : "";
-        const pending = replies.length ? group(pendLabel, pendRows) + group(replyLabel, replyRows) : pendRows.join("");
-        listEl.innerHTML = pending + pinRows.join("");
+        const group = (title, rows, hint = "") => rows.length ? `<section class="pending-group" aria-label="${(0, shared.esc)(title)}">
+          <div class="pending-group-title"><span class="pending-group-lead">${(0, shared.esc)(title)}<span>${rows.length}</span></span>${hint ? `<span class="pending-group-hint">${(0, shared.esc)(hint)}</span>` : ""}</div>${rows.join("")}</section>` : "";
+        const useGroups = replies.length > 0 || (pendRows.length > 0 && pinRows.length > 0) || hasDeferredPins;
+        if (useGroups) {
+          listEl.innerHTML = group(pendLabel, pendRows) + group(replyLabel, replyRows) + group(pinLabel, pinRows, hasDeferredPins ? pinnedHintLabel : "");
+        } else {
+          listEl.innerHTML = pendRows.join("") + pinRows.join("");
+        }
       }
       listEl.hidden = false;
     } else {
@@ -700,7 +871,16 @@ duomuApp.register(function* (shared) {
     if (!id || dismissedLocal.has(id)) return false;
     const hasAckAt = typeof dismissedAt !== "undefined";
     const prevAt = hasAckAt ? dismissedAt.get(id) : undefined;
+    const localDeferred = typeof deferredLocal !== "undefined" ? deferredLocal : null;
+    const localPinned = typeof shared.pinnedLocal !== "undefined" ? shared.pinnedLocal : null;
+    const prevDeferredLoc = localDeferred?.get(id);
+    const prevPinnedLoc = localPinned?.get(id);
+    const wasDeferred = typeof activePinned === "function" && activePinned().some((p) => p.id === id && p.deferred);
     dismissedLocal.add(id);
+    if (wasDeferred) {
+      localDeferred?.delete(id);
+      localPinned?.set(id, { pinned: false, item: null });
+    }
     if (hasAckAt) {
       const at = new Date().toISOString();
       dismissedAt.set(id, reply ? { at, kind: "reply" } : at);
@@ -717,6 +897,16 @@ duomuApp.register(function* (shared) {
       return true;
     } catch (err) {
       dismissedLocal.delete(id);
+      if (wasDeferred) {
+        if (localDeferred) {
+          if (prevDeferredLoc) localDeferred.set(id, prevDeferredLoc);
+          else localDeferred.delete(id);
+        }
+        if (localPinned) {
+          if (prevPinnedLoc) localPinned.set(id, prevPinnedLoc);
+          else localPinned.delete(id);
+        }
+      }
       if (hasAckAt) {
         if (prevAt) dismissedAt.set(id, prevAt);
         else dismissedAt.delete(id);

@@ -486,7 +486,7 @@
     const worker = t.worker ? `<span class="mono">${esc(t.worker)}</span> · ` : "";
     return `<div class="pt-run-meta">${status}${worker}${esc(tx("topic.countItems", "{n} 条", { n }))}${link}</div>`;
   }
-  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML, pinIds, replyOpts, workerLinks, receiptHTML, allEntries, showDates }) {
+  function topicEntriesHTML(entries, { esc, hhmm, quoteLine, talkHTML, pinIds, deferredIds, replyOpts, workerLinks, receiptHTML, allEntries, showDates }) {
     let html = "", prevId = "", day = "";
     const optList = allEntries || entries || [];
     for (const e of entries || []) {
@@ -518,6 +518,7 @@
       const receipt = receiptHTML && e.role === "user" ? receiptHTML(e) : "";
       const extra = {};
       if (pinned) extra.pinned = true;
+      if (e.id && deferredIds?.has(e.id)) extra.deferred = true;
       if (opts) extra.opts = opts;
       if (workers.length) extra.workers = workers;
       if (receipt) extra.receipt = receipt;

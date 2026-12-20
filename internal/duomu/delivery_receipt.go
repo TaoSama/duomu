@@ -404,6 +404,8 @@ func (sp *Super) removeReceiptsLocked(triggers []*Trigger) error {
 			recomputeTopics = append(recomputeTopics, rows[i].Topic)
 		}
 		delete(sp.pinnedCache, rows[i].ID)
+		delete(sp.st.PinAuto, rows[i].ID)
+		delete(sp.st.Deferred, rows[i].ID)
 		sp.st.Pinned = slices.DeleteFunc(sp.st.Pinned, func(id string) bool { return id == rows[i].ID })
 	}
 	if err := sp.recomputeTopicChatAtBatchLocked(recomputeTopics); err != nil {

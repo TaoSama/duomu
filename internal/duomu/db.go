@@ -720,6 +720,23 @@ func loadState(db *sql.DB) (*State, error) {
 			}
 		}
 	}
+	if v, ok := kv["deferred_pending"]; ok {
+		var deferred map[string]bool
+		if json.Unmarshal([]byte(v), &deferred) == nil {
+			pinnedSet := make(map[string]bool, len(st.Pinned))
+			for _, id := range st.Pinned {
+				pinnedSet[id] = true
+			}
+			for id, on := range deferred {
+				if on && pinnedSet[id] {
+					if st.Deferred == nil {
+						st.Deferred = map[string]bool{}
+					}
+					st.Deferred[id] = true
+				}
+			}
+		}
+	}
 
 	if v, ok := kv["held"]; ok {
 		if err := json.Unmarshal([]byte(v), &st.Held); err != nil {
@@ -869,12 +886,17 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	}
 	put(`INSERT INTO kv(k,v) VALUES('pinned',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinned))
 	pinAuto := map[string]bool{}
+	deferred := map[string]bool{}
 	for _, id := range pinned {
 		if st.PinAuto[id] {
 			pinAuto[id] = true
 		}
+		if st.Deferred[id] {
+			deferred[id] = true
+		}
 	}
 	put(`INSERT INTO kv(k,v) VALUES('pin_auto',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinAuto))
+	put(`INSERT INTO kv(k,v) VALUES('deferred_pending',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(deferred))
 	held := st.Held
 	if held == nil {
 		held = []string{}

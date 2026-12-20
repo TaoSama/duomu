@@ -108,6 +108,10 @@ func (sp *Super) commitWorkerReportLocked(t *Trigger, th *Thread, entry *Entry, 
 }
 
 func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, receipt *reportReceipt, skillChoice *dreamSkillChoice, checks *topicCheckAcks, replacements ...*Entry) error {
+	return sp.commitTriggerFullLocked(t, th, entry, worker, progress, changes, receipt, skillChoice, checks, nil, replacements...)
+}
+
+func (sp *Super) commitTriggerFullLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, receipt *reportReceipt, skillChoice *dreamSkillChoice, checks *topicCheckAcks, deferredClear *deferredPinClear, replacements ...*Entry) error {
 	sp.tagEntryLocked(entry) // saved with its topic
 	doneTopic, doneAt, closesTopic, reopenTopic := sp.topicDoneTransitionLocked(entry, worker)
 	if checks != nil && checks.closesTopic {
@@ -180,6 +184,9 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 	if err := checks.writeTx(tx); err != nil {
 		return err
 	}
+	if err := deferredClear.writeTx(tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -188,6 +195,7 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 	}
 	sp.applyTopicCheckAcksLocked(checks)
 	sp.applyAutoPickChangesLocked(changes)
+	deferredClear.applyLocked(sp)
 	if progress != nil {
 		progress.publish(sp)
 	}

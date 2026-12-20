@@ -14,6 +14,7 @@ duomuApp.register(function* (shared) {
     get correctAutoPick() { return correctAutoPick; },
     get requestAutoPickCancel() { return requestAutoPickCancel; },
     get cancelAutoPickOnDraft() { return cancelAutoPickOnDraft; },
+    get markAutoPickCancelledLocal() { return markAutoPickCancelledLocal; },
     get tickAutoPickCountdowns() { return tickAutoPickCountdowns; },
   };
 
@@ -193,6 +194,9 @@ duomuApp.register(function* (shared) {
 
   // A second caller (cancel button, then "write my own") joins the request in
   // flight, so neither goes on before the Hub has answered.
+  function markAutoPickCancelledLocal(id) {
+    if (id) cancelledLocal.add(id);
+  }
   const cancelInFlight = new Map();
   function requestAutoPickCancel(id, opts) {
     if (!id || cancelledLocal.has(id)) return Promise.resolve(true);
