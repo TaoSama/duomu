@@ -3,12 +3,14 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1149,5 +1151,211 @@ func TestDeferAskRespectsMaxPinnedCapAndEvictsCleanly(t *testing.T) {
 	}
 	if len(reloaded.Pinned) != maxPinned {
 		t.Fatalf("reloaded pinned len = %d, want %d", len(reloaded.Pinned), maxPinned)
+	}
+}
+
+func TestPinOrdinaryPreservesOtherPendingCardAcrossTrimWindow(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	// Pending card sits at the front of the window; push keepEntries messages after it
+	// so the next atomic commit that calls st.trim() will push e1 past the live window.
+	e1, _ := sp.Reply(mainThread, "跨窗口普通置顶保留测试卡", "", []string{"同意", "拒绝"})
+	sp.mu.Lock()
+	e1.At = now
+	var pinTarget *Entry
+	for i := 0; i < keepEntries; i++ {
+		e := &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "collie",
+			Thread: mainThread,
+			Text:   fmt.Sprintf("filler-note-%d", i),
+			At:     now.Add(time.Duration(i+1) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+		pinTarget = e
+	}
+	sp.changed()
+	sp.mu.Unlock()
+
+	// Perform an ordinary pin directly (without prior flush) so PinWithSource's atomic
+	// commit + st.trim() runs while e1 is still inside Entries[:cutoff].
+	rec := call(http.MethodPost, "/api/super/pin", map[string]any{"id": pinTarget.ID, "pinned": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ordinary pin = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := pendingIDs(t, call); !slices.Contains(got, e1.ID) {
+		t.Fatalf("pending card %s lost after ordinary pin trim: %v", e1.ID, got)
+	}
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(reloaded.Held, e1.ID) {
+		t.Fatalf("SQLite Held missing %s after ordinary pin trim: %v", e1.ID, reloaded.Held)
+	}
+	sp2 := &Super{s: &Server{token: "t", home: sp.dir}, db: db, dir: sp.dir, st: reloaded, subs: map[chan struct{}]bool{}, nowFn: func() time.Time { return now.Add(time.Hour) }}
+	sp2.mu.Lock()
+	pend2 := sp2.pendingLocked(now.Add(time.Hour))
+	sp2.mu.Unlock()
+	found := false
+	for _, p := range pend2 {
+		if p.ID == e1.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pending card %s missing after SQLite reload: %+v", e1.ID, pend2)
+	}
+
+	// Same check for deferAskLocked trimming a second pending card past keepEntries.
+	e2, _ := sp.Reply(mainThread, "跨窗口窗格钉住保留测试卡", "", []string{"方案一", "方案二"})
+	sp.mu.Lock()
+	e2.At = now.Add(2 * time.Hour)
+	for i := 0; i < keepEntries; i++ {
+		sp.st.Entries = append(sp.st.Entries, &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "event",
+			Thread: mainThread,
+			Text:   fmt.Sprintf("filler2-%d", i),
+			At:     now.Add(2*time.Hour + time.Duration(i+1)*time.Second),
+		})
+	}
+	sp.changed()
+	sp.mu.Unlock()
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane": "ext-trim:p1", "sig": "sig-ext-trim", "summary": "外部审批", "deferred": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("defer external pane = %d %s", rec.Code, rec.Body.String())
+	}
+	if got := pendingIDs(t, call); !slices.Contains(got, e2.ID) {
+		t.Fatalf("pending card %s lost after deferAsk trim: %v", e2.ID, got)
+	}
+	reloaded2, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(reloaded2.Held, e2.ID) {
+		t.Fatalf("SQLite Held missing %s after deferAsk trim: %v", e2.ID, reloaded2.Held)
+	}
+}
+
+func TestDeferAskLiveNewApprovalSurvivesTransientReadFailureAndWorkerSampling(t *testing.T) {
+	sp, f, _ := setupClearPendingServer(t)
+	ctx := context.Background()
+
+	oldScreen := "Do you want to proceed?\n\n❯ 1. Yes\n  2. No\n"
+	newScreen := "Allow running deploy_canary.sh?\n\n❯ 1. Allow once\n  2. Cancel\n"
+	thirdScreen := "Allow running rollback_canary.sh?\n\n❯ 1. Rollback now\n  2. Cancel\n"
+
+	oldApp, ok := visibleApproval(oldScreen)
+	if !ok {
+		t.Fatal("oldScreen did not parse")
+	}
+	newApp, ok := visibleApproval(newScreen)
+	if !ok {
+		t.Fatal("newScreen did not parse")
+	}
+	thirdApp, ok := visibleApproval(thirdScreen)
+	if !ok {
+		t.Fatal("thirdScreen did not parse")
+	}
+	sigOld, sigNew, sigThird := askSig(oldApp), askSig(newApp), askSig(thirdApp)
+	if sigOld == sigNew || sigNew == sigThird {
+		t.Fatalf("expected distinct sigs: old=%q new=%q third=%q", sigOld, sigNew, sigThird)
+	}
+
+	pane := f.add("w1", "worker-live", "worker-live", "claude", "/tmp")
+	f.mu.Lock()
+	f.panes[pane].screen = oldScreen
+	f.panes[pane].status = "blocked"
+	f.mu.Unlock()
+
+	w := &Worker{Name: "worker-live", Kind: "claude", Thread: mainThread, PaneID: pane, Status: "blocked"}
+	sp.mu.Lock()
+	sp.st.Workers[w.Name] = w
+	sp.mu.Unlock()
+	sp.workerDialog(ctx, w)
+
+	sp.mu.Lock()
+	if got := sp.currentAskSigLocked(pane); got != sigOld {
+		sp.mu.Unlock()
+		t.Fatalf("initial historical Entry.Ask sig = %q, want %q", got, sigOld)
+	}
+	sp.mu.Unlock()
+
+	// Live terminal screen advances to newScreen BEFORE the next worker tick runs.
+	f.mu.Lock()
+	f.panes[pane].screen = newScreen
+	f.mu.Unlock()
+
+	// 1. Pinning sigNew via live Herdr succeeds AND is immediately visible in pinnedLocked().
+	code, raw := postJSON(t, sp.s.superDeferPending, "/api/super/defer-pending", map[string]any{
+		"pane": pane, "sig": sigNew, "summary": "worker-live：允许 deploy_canary.sh？", "choices": []string{"Allow once", "Cancel"}, "deferred": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("defer live sigNew = HTTP %d %s", code, string(raw))
+	}
+	sp.mu.Lock()
+	pins1 := sp.pinnedLocked()
+	sp.mu.Unlock()
+	if len(pins1) != 1 || pins1[0].ID != panePinID(pane) || pins1[0].Sig != sigNew || !pins1[0].Deferred {
+		t.Fatalf("pinned snapshot immediately after live defer = %+v, want 1 item with sig=%q", pins1, sigNew)
+	}
+
+	// 2. Transient pane.read failure must NOT fall back to stale Entry.Ask (sigOld) or overwrite sigNew.
+	var failRead atomic.Bool
+	failRead.Store(true)
+	wrapPaneRead(sp, func(<-chan struct{}) error {
+		if failRead.Load() {
+			return errors.New("simulated transient pane.read error")
+		}
+		return nil
+	})
+	codeFail, rawFail := postJSON(t, sp.s.superDeferPending, "/api/super/defer-pending", map[string]any{
+		"pane": pane, "sig": sigOld, "summary": "旧审批", "deferred": true,
+	})
+	if codeFail == http.StatusOK {
+		t.Fatalf("stale sigOld defer during transient read failure = HTTP 200 %s, want non-200 rejection", string(rawFail))
+	}
+	reloadedAfterFail, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ma, ok := reloadedAfterFail.MutedAsks[pane]; !ok || !ma.Deferred || ma.Sig != sigNew {
+		t.Fatalf("SQLite MutedAsks[%s] overwritten during read failure: %+v, want sig=%q", pane, ma, sigNew)
+	}
+
+	// 3. Herdr recovers and worker sampling runs: history updates to sigNew while preserving pin & mute!
+	failRead.Store(false)
+	sp.workerDialog(ctx, w)
+	sp.mu.Lock()
+	curSig := sp.currentAskSigLocked(pane)
+	mutedNew := sp.isAskMutedLocked(pane, sigNew)
+	pinsAfterSample := sp.pinnedLocked()
+	sp.mu.Unlock()
+	if curSig != sigNew {
+		t.Fatalf("currentAskSigLocked after workerDialog = %q, want %q", curSig, sigNew)
+	}
+	if !mutedNew {
+		t.Fatalf("expected sigNew to remain muted after workerDialog recorded its Entry.Ask")
+	}
+	if len(pinsAfterSample) != 1 || pinsAfterSample[0].ID != panePinID(pane) || pinsAfterSample[0].Sig != sigNew {
+		t.Fatalf("workerDialog cleared live-verified pin: %+v, want sig=%q", pinsAfterSample, sigNew)
+	}
+
+	// 4. When live screen later advances to a genuinely newer thirdScreen, worker sampling clears sigNew pin/mute.
+	f.mu.Lock()
+	f.panes[pane].screen = thirdScreen
+	f.mu.Unlock()
+	sp.workerDialog(ctx, w)
+	sp.mu.Lock()
+	curSig3 := sp.currentAskSigLocked(pane)
+	muted3 := sp.isAskMutedLocked(pane, sigThird)
+	pins3 := sp.pinnedLocked()
+	sp.mu.Unlock()
+	if curSig3 != sigThird || muted3 || len(pins3) != 0 {
+		t.Fatalf("expected thirdScreen to clear old pin/mute: curSig=%q muted=%v pins=%+v", curSig3, muted3, pins3)
 	}
 }

@@ -374,6 +374,21 @@ test("managed and external pane ask cards support defer-to-pin, match pane+sig, 
   assert.equal(staleRes, false, "stale un-defer must not touch current pin");
   assert.equal(h.apiCalls.length, 0, "stale un-defer skips API mutation");
 
+  // Stale global snapshot ask_sig must NOT block deferring a newly rendered card with an explicit sig.
+  const hFresh = makeHistoryHarness({ pending: [], pinned: [] });
+  hFresh.shared.state = {
+    agents: [{ pane_id: "w3:p1", status: "blocked", ask_sig: "previous-approval", name: "worker-orders" }],
+  };
+  const okFresh = await hFresh.shared.deferAsk("w3:p1", "demo-run-orders-tests", true, {
+    summary: "worker-orders：运行订单测试？",
+    choices: ["允许一次", "取消"],
+  });
+  assert.equal(okFresh, true, "deferAsk with explicit fresh card sig succeeds despite stale snapshot ask_sig");
+  assert.equal(hFresh.apiCalls.length, 1, "deferAsk sends API request for explicit card sig");
+  assert.equal(hFresh.apiCalls[0].url, "/api/super/defer-pending");
+  assert.equal(hFresh.apiCalls[0].body.sig, "demo-run-orders-tests");
+  assert.equal(hFresh.apiCalls[0].body.deferred, true);
+
   h.shared.pendingOpen = true;
   h.shared.renderPendingBar();
   const bar = h.dom.get("#pending-bar");

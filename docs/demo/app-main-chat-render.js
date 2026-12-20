@@ -588,7 +588,7 @@ duomuApp.register(function* (shared) {
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(shared.state.agents);
     const needs = shared.state.agents.filter((a) => {
       if (a.status !== "blocked" || a.quiet_ask || a.ask_muted) return false;
-      const sig = a.ask_sig || (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(a.pane_id)?.sig : "") || "";
+      const sig = (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(a.pane_id)?.sig : "") || a.ask_sig || "";
       const lm = typeof shared.mutedAsksLocal !== "undefined" ? shared.mutedAsksLocal?.get?.(a.pane_id) : null;
       if (lm && (!sig || !lm.sig || lm.sig === sig)) return false;
       if (typeof shared.isAskDeferred === "function" && shared.isAskDeferred(a.pane_id, sig)) return false;
@@ -596,7 +596,7 @@ duomuApp.register(function* (shared) {
     });
     const mutedNeeds = shared.state.agents.filter((a) => {
       if (a.status !== "blocked" || a.quiet_ask) return false;
-      const sig = a.ask_sig || (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(a.pane_id)?.sig : "") || "";
+      const sig = (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(a.pane_id)?.sig : "") || a.ask_sig || "";
       if (typeof shared.isAskDeferred === "function" && shared.isAskDeferred(a.pane_id, sig)) return false;
       const lm = typeof shared.mutedAsksLocal !== "undefined" ? shared.mutedAsksLocal?.get?.(a.pane_id) : null;
       return a.ask_muted || !!(lm && (!sig || !lm.sig || lm.sig === sig));

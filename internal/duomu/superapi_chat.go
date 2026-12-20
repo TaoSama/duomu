@@ -657,8 +657,12 @@ func (s *Server) superDeferPending(w http.ResponseWriter, r *http.Request) {
 		res deferPendingResult
 		err error
 	)
-	if pane != "" {
-		res, err = s.sup.DeferAsk(r.Context(), pane, body.Sig, body.Summary, body.Choices, body.Deferred)
+	if pane != "" || strings.HasPrefix(id, panePinPrefix) {
+		targetPane := pane
+		if targetPane == "" {
+			targetPane = strings.TrimPrefix(id, panePinPrefix)
+		}
+		res, err = s.sup.DeferAsk(r.Context(), targetPane, body.Sig, body.Summary, body.Choices, body.Deferred)
 	} else {
 		res, err = s.sup.DeferPending(id, body.Deferred)
 	}
@@ -667,6 +671,8 @@ func (s *Server) superDeferPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 	case errors.Is(err, errDeferSettled):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+	case errors.Is(err, errAskProbeFailed):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 	case err != nil:
 		queuedWriteError(w, err)
 	default:

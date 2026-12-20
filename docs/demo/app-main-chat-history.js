@@ -672,10 +672,9 @@ duomuApp.register(function* (shared) {
     const want = !!deferred;
     const agent = (shared.state?.agents || []).find((a) => a.pane_id === pane);
     const curPin = activePinned().find((p) => p.pane === pane || p.id === pid);
-    const liveSig = agent?.ask_sig || (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(pane)?.sig : "") || "";
-    const resolvedSig = sig || (want ? liveSig : curPin?.sig) || curPin?.sig || liveSig || "";
+    const fallbackSig = (typeof shared.superAsks !== "undefined" ? shared.superAsks?.get?.(pane)?.sig : "") || agent?.ask_sig || "";
+    const resolvedSig = sig || (want ? fallbackSig : curPin?.sig) || curPin?.sig || fallbackSig || "";
     if (!want && sig && curPin?.sig && curPin.sig !== sig) return false;
-    if (want && sig && liveSig && liveSig !== sig) return false;
     const currentlyDeferred = isAskDeferred(pane, resolvedSig);
     if (want === currentlyDeferred) return true;
     const prevDeferredLoc = deferredLocal.get(pid);
@@ -779,13 +778,13 @@ duomuApp.register(function* (shared) {
     const asks = typeof shared.superAsks !== "undefined" ? shared.superAsks : null;
     return shared.state.agents.filter((a) => {
       if (a.status !== "blocked" || a.quiet_ask || a.ask_muted) return false;
-      const sig = a.ask_sig || asks?.get?.(a.pane_id)?.sig || "";
+      const sig = asks?.get?.(a.pane_id)?.sig || a.ask_sig || "";
       const lm = localMuted?.get?.(a.pane_id);
       if (lm && (!sig || !lm.sig || lm.sig === sig)) return false;
       if (typeof isAskDeferred === "function" && isAskDeferred(a.pane_id, sig)) return false;
       return true;
     }).map((a) => ({
-      pane: a.pane_id, sig: a.ask_sig || asks?.get?.(a.pane_id)?.sig || "", summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, includeMachine && (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
+      pane: a.pane_id, sig: asks?.get?.(a.pane_id)?.sig || a.ask_sig || "", summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, includeMachine && (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
     }));
   }
   function inboxPendingHref(item) {

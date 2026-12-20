@@ -54,19 +54,27 @@ func cloneInboxPosition(p *extproto.InboxPosition) *extproto.InboxPosition {
 // and returns its fingerprint. Returns ("", false) on any read error or when no
 // approval dialog is visible.
 func (s *Server) readLiveApprovalSig(ctx context.Context, pane string) (string, bool) {
-	if s == nil || s.herdr == nil || pane == "" {
-		return "", false
-	}
-	r, err := s.herdr.Read(ctx, pane, "detection", "text", 0)
+	sig, ok, err := s.readLiveApprovalSigErr(ctx, pane)
 	if err != nil {
 		return "", false
 	}
+	return sig, ok
+}
+
+func (s *Server) readLiveApprovalSigErr(ctx context.Context, pane string) (string, bool, error) {
+	if s == nil || s.herdr == nil || pane == "" {
+		return "", false, nil
+	}
+	r, err := s.herdr.Read(ctx, pane, "detection", "text", 0)
+	if err != nil {
+		return "", false, err
+	}
 	a, ok := visibleApproval(r.Text)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	sig := askSig(a)
-	return sig, sig != ""
+	return sig, sig != "", nil
 }
 
 // probeLiveApprovalSigs reads live approval fingerprints for panes concurrently

@@ -442,6 +442,8 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 			if last := sp.lastAskLocked(pane); last != nil && last.Ask.Done == nil {
 				sp.settleAskLocked(pane, "", "")
 				settled = true
+			} else if sp.clearMutedAskLocked(pane) {
+				settled = true
 			}
 			if w.Status == "blocked" {
 				now := sp.now()
@@ -471,7 +473,7 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 			sp.mu.Unlock()
 			return // same decision, or the next frame is still drawing
 		}
-		sp.settleAskLocked(pane, "", "")
+		sp.settleAskForNewSigLocked(pane, sig)
 	}
 	auto := sp.workerBypassesLocked(w) && !sp.st.Settings.Paused
 	autoApprove := sp.st.Settings.AutoApproveCommand

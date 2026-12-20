@@ -162,9 +162,10 @@ func trimPinnedPreferringDeferred(pinned []string, deferred map[string]bool, lim
 }
 
 var (
-	errPinNotFound   = errors.New("找不到这条可钉住的消息")
-	errDeferNotFound = errors.New("找不到这条可钉住的消息")
-	errDeferSettled  = errors.New("这条确认已经处理")
+	errPinNotFound    = errors.New("找不到这条可钉住的消息")
+	errDeferNotFound  = errors.New("找不到这条可钉住的消息")
+	errDeferSettled   = errors.New("这条确认已经处理")
+	errAskProbeFailed = errors.New("无法读取当前审批状态，请重试")
 )
 
 type deferPendingResult struct {
@@ -406,18 +407,16 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 		sp.mu.Unlock()
 		return false, nil
 	}
-	if len(evictedOpenEntries) > 0 || len(restoreHeldEntries) > 0 {
-		nextHeld, dropHeld = sp.nextHeldWithResumedLocked(now, sp.st.Dismissed, nextDeferred, nextPendingResumed, sp.peekHeldEntryLocked)
-		for _, re := range restoreHeldEntries {
-			if re == nil || slices.Contains(nextHeld, re.ID) {
-				continue
-			}
-			nextHeld = append(nextHeld, re.ID)
+	nextHeld, dropHeld = sp.nextHeldWithResumedLocked(now, sp.st.Dismissed, nextDeferred, nextPendingResumed, sp.peekHeldEntryLocked)
+	for _, re := range restoreHeldEntries {
+		if re == nil || slices.Contains(nextHeld, re.ID) {
+			continue
 		}
-		if n := len(nextHeld); n > maxHeld {
-			dropHeld = append(dropHeld, nextHeld[:n-maxHeld]...)
-			nextHeld = nextHeld[n-maxHeld:]
-		}
+		nextHeld = append(nextHeld, re.ID)
+	}
+	if n := len(nextHeld); n > maxHeld {
+		dropHeld = append(dropHeld, nextHeld[:n-maxHeld]...)
+		nextHeld = nextHeld[n-maxHeld:]
 	}
 	hasDB := sp.db != nil
 	if hasDB {
@@ -464,6 +463,7 @@ func (sp *Super) PinWithSource(id string, pinned bool, source string) (skipped b
 		}
 	}
 	if hasDB {
+		sp.cacheHeldBeforeTrimLocked(sp.st.Held)
 		sp.st.trim()
 		sp.pruneSearchHashesLocked()
 	}
@@ -549,6 +549,22 @@ func (sp *Super) DeferPending(id string, deferred bool) (deferPendingResult, err
 	return res, err
 }
 
+func (sp *Super) cacheHeldBeforeTrimLocked(held []string) {
+	cutoff := len(sp.st.Entries) - keepEntries
+	if cutoff <= 0 || len(held) == 0 {
+		return
+	}
+	heldSet := make(map[string]bool, len(held))
+	for _, id := range held {
+		heldSet[id] = true
+	}
+	for _, e := range sp.st.Entries[:cutoff] {
+		if e != nil && heldSet[e.ID] && askEntry(e) {
+			sp.cacheHeldEntryLocked(e.ID, e)
+		}
+	}
+}
+
 func (sp *Super) isDeferredPaneOpenLocked(pane string, muted map[string]MutedAsk) bool {
 	if pane == "" {
 		return false
@@ -558,12 +574,16 @@ func (sp *Super) isDeferredPaneOpenLocked(pane string, muted map[string]MutedAsk
 		return false
 	}
 	if last := sp.lastAskLocked(pane); last != nil {
-		if last.Ask.Done != nil || last.Ask.Sig != ma.Sig {
-			return false
-		}
 		if w := sp.st.Workers[last.Ref]; w != nil && w.Ended {
 			return false
 		}
+		if last.Ask.Sig == ma.Sig {
+			return last.Ask.Done == nil
+		}
+		if ma.PriorAskID != "" && idNum(last.ID) <= idNum(ma.PriorAskID) {
+			return true
+		}
+		return false
 	}
 	return true
 }
@@ -822,6 +842,7 @@ func (sp *Super) commitDeferPendingLocked(id string, e *Entry, idx int, deferred
 	}
 	sp.applyAutoPickChangesLocked(autoChanges)
 	if sp.db != nil {
+		sp.cacheHeldBeforeTrimLocked(sp.st.Held)
 		sp.st.trim()
 		sp.pruneSearchHashesLocked()
 	}
@@ -849,9 +870,14 @@ func (sp *Super) DeferAsk(ctx context.Context, pane, sig, summary string, choice
 	hasLiveProbe := false
 	if deferred && sp.s != nil && sp.s.herdr != nil {
 		hasLiveProbe = true
-		if got, ok := sp.s.readLiveApprovalSig(ctx, pane); ok {
-			liveSig = got
+		got, ok, err := sp.s.readLiveApprovalSigErr(ctx, pane)
+		if err != nil {
+			return deferPendingResult{}, errAskProbeFailed
 		}
+		if !ok || got == "" {
+			return deferPendingResult{}, errDeferSettled
+		}
+		liveSig = got
 	}
 	sp.mu.Lock()
 	res, err := sp.deferAskLocked(pane, sig, liveSig, hasLiveProbe, summary, choices, deferred, sp.now())
@@ -890,7 +916,6 @@ func (sp *Super) deferAskLocked(pane, sig, liveSig string, hasLiveProbe bool, su
 	for k, v := range sp.st.MutedAsks {
 		nextMuted[k] = v
 	}
-	nextHeld := append([]string(nil), sp.st.Held...)
 	var (
 		evicted            []string
 		evictedOpenEntries []string
@@ -901,24 +926,37 @@ func (sp *Super) deferAskLocked(pane, sig, liveSig string, hasLiveProbe bool, su
 	restored := false
 	if deferred {
 		last := sp.lastAskLocked(pane)
-		entrySig := sp.currentAskSigLocked(pane)
-		if liveSig == "" && last != nil && (last.Ask.Done != nil || (sp.st.Workers[last.Ref] != nil && sp.st.Workers[last.Ref].Ended)) {
-			return deferPendingResult{}, errDeferSettled
-		}
-		authSig := liveSig
-		if authSig == "" {
-			authSig = entrySig
-		}
-		if authSig != "" {
-			if sig != "" && sig != authSig {
+		priorAskID := ""
+		if hasLiveProbe {
+			if liveSig == "" {
 				return deferPendingResult{}, errDeferSettled
 			}
-			sig = authSig
+			if sig != "" && sig != liveSig {
+				return deferPendingResult{}, errDeferSettled
+			}
+			if last != nil {
+				if w := sp.st.Workers[last.Ref]; w != nil && w.Ended {
+					return deferPendingResult{}, errDeferSettled
+				}
+				if last.Ask.Sig != liveSig {
+					priorAskID = last.ID
+				}
+			}
+			sig = liveSig
 		} else {
-			if hasLiveProbe || sig == "" {
+			if existing, had := nextMuted[pane]; had && existing.Sig != "" && sig != "" && existing.Sig != sig {
 				return deferPendingResult{}, errDeferSettled
 			}
-			if existing, had := nextMuted[pane]; had && existing.Sig != "" && existing.Sig != sig {
+			if last != nil && (last.Ask.Done != nil || (sp.st.Workers[last.Ref] != nil && sp.st.Workers[last.Ref].Ended)) {
+				return deferPendingResult{}, errDeferSettled
+			}
+			entrySig := sp.currentAskSigLocked(pane)
+			if entrySig != "" {
+				if sig != "" && sig != entrySig {
+					return deferPendingResult{}, errDeferSettled
+				}
+				sig = entrySig
+			} else if sig == "" {
 				return deferPendingResult{}, errDeferSettled
 			}
 		}
@@ -929,15 +967,16 @@ func (sp *Super) deferAskLocked(pane, sig, liveSig string, hasLiveProbe bool, su
 				summary = "终端审批待看"
 			}
 		}
-		if len(choices) == 0 && last != nil && len(last.Ask.Choices) > 0 {
+		if len(choices) == 0 && last != nil && last.Ask.Sig == sig && len(last.Ask.Choices) > 0 {
 			choices = slices.Clone(last.Ask.Choices)
 		}
 		nextMuted[pane] = MutedAsk{
-			Sig:      sig,
-			MutedAt:  now,
-			Deferred: true,
-			Summary:  clip(oneLine(summary), 120),
-			Choices:  cleanOptions(choices),
+			Sig:        sig,
+			MutedAt:    now,
+			Deferred:   true,
+			Summary:    clip(oneLine(summary), 120),
+			Choices:    cleanOptions(choices),
+			PriorAskID: priorAskID,
 		}
 		if !slices.Contains(nextPinned, pid) {
 			nextPinned = append(nextPinned, pid)
@@ -988,18 +1027,16 @@ func (sp *Super) deferAskLocked(pane, sig, liveSig string, hasLiveProbe bool, su
 		delete(nextDeferred, pid)
 	}
 
-	if len(evictedOpenEntries) > 0 || len(restoreHeldEntries) > 0 {
-		nextHeld, dropHeld = sp.nextHeldWithResumedLocked(now, sp.st.Dismissed, nextDeferred, nextPendingResumed, sp.peekHeldEntryLocked)
-		for _, re := range restoreHeldEntries {
-			if re == nil || slices.Contains(nextHeld, re.ID) {
-				continue
-			}
-			nextHeld = append(nextHeld, re.ID)
+	nextHeld, dropHeld := sp.nextHeldWithResumedLocked(now, sp.st.Dismissed, nextDeferred, nextPendingResumed, sp.peekHeldEntryLocked)
+	for _, re := range restoreHeldEntries {
+		if re == nil || slices.Contains(nextHeld, re.ID) {
+			continue
 		}
-		if n := len(nextHeld); n > maxHeld {
-			dropHeld = append(dropHeld, nextHeld[:n-maxHeld]...)
-			nextHeld = nextHeld[n-maxHeld:]
-		}
+		nextHeld = append(nextHeld, re.ID)
+	}
+	if n := len(nextHeld); n > maxHeld {
+		dropHeld = append(dropHeld, nextHeld[:n-maxHeld]...)
+		nextHeld = nextHeld[n-maxHeld:]
 	}
 
 	if sp.db != nil {
@@ -1041,6 +1078,7 @@ func (sp *Super) deferAskLocked(pane, sig, liveSig string, hasLiveProbe bool, su
 		}
 	}
 	if sp.db != nil {
+		sp.cacheHeldBeforeTrimLocked(sp.st.Held)
 		sp.st.trim()
 		sp.pruneSearchHashesLocked()
 	}

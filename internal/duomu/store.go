@@ -327,11 +327,12 @@ func normalizeWorkerTitle(v string) string {
 // When Deferred is true, the pane is also surfaced in Pinned so the user can
 // return and answer its live terminal choices after muting all reminders.
 type MutedAsk struct {
-	Sig      string    `json:"sig,omitempty"`
-	MutedAt  time.Time `json:"muted_at"`
-	Deferred bool      `json:"deferred,omitempty"`
-	Summary  string    `json:"summary,omitempty"`
-	Choices  []string  `json:"choices,omitempty"`
+	Sig        string    `json:"sig,omitempty"`
+	MutedAt    time.Time `json:"muted_at"`
+	Deferred   bool      `json:"deferred,omitempty"`
+	Summary    string    `json:"summary,omitempty"`
+	Choices    []string  `json:"choices,omitempty"`
+	PriorAskID string    `json:"prior_ask_id,omitempty"`
 }
 
 type State struct {
