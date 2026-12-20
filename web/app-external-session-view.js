@@ -80,7 +80,7 @@ duomuApp.register(function* (shared) {
         if (!active()) return;
         typeof shared.delegated !== "undefined" && shared.delegated.disconnected(id);
         if (es.readyState !== EventSource.CLOSED) return;
-        if (++tries > 20) { (0, shared.renderExtHead)(true); return; }
+        if (++tries > 20) { (0, shared.renderExtHead)(true, true); return; }
         if (!el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">${globalThis.DuomuI18n?.t("ext.retrying") ?? "连不上那台电脑，正在重试…"}</div>`;
         setTimeout(() => { if (active()) connect(); }, Math.min(1000 * tries, 5000));
       };

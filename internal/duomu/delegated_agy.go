@@ -18,6 +18,19 @@ import (
 var delegatedAgyID = regexp.MustCompile(`\btask-[0-9]+\b`)
 var delegatedExit = regexp.MustCompile(`(?i)(?:exit(?:ed with)? (?:code|status)[ :=]+)([0-9]+)`)
 
+type agyDelegatedParent struct {
+	tasks  map[string]delegatedTask
+	timers map[string]bool
+}
+
+func delegatedLastExit(b []byte) [][]byte {
+	exits := delegatedExit.FindAllSubmatch(b, -1)
+	if len(exits) == 0 {
+		return nil
+	}
+	return exits[len(exits)-1]
+}
+
 func delegatedDB(path string) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(500)"}
 	return sql.Open("sqlite", u.String())
@@ -36,14 +49,19 @@ func (s *Server) delegatedAgy(ctx context.Context, session string, now time.Time
 		logs := filepath.Join(parent, "tasks")
 		entries := delegatedEntries(root, logs)
 		if len(entries) > 0 {
-			b, _ := delegatedRead(root, filepath.Join("brain", session, agyTranscriptRelPath), delegatedMetaTail, true)
-			meta := delegatedAgyMetadata(b, timers)
+			meta := s.delegated.agy.read(root, filepath.Join("brain", session, agyTranscriptRelPath), func(b []byte, _ time.Time) agyDelegatedParent {
+				timers := map[string]bool{}
+				return agyDelegatedParent{delegatedAgyMetadata(b, timers), timers}
+			})
+			for id := range meta.timers {
+				timers[id] = true
+			}
 			for _, entry := range entries {
 				id, ok := strings.CutSuffix(entry.Name(), ".log")
 				if !ok || delegatedAgyID.FindString(id) != id || id == "" || !entry.Type().IsRegular() {
 					continue
 				}
-				t := meta[id]
+				t := meta.tasks[id]
 				t.ID, t.Source, t.LogReason = id, "agy_command", "log_pending"
 				t.Title = cmp.Or(t.Title, t.Command, id)
 				t.attachLog(root, filepath.Join(logs, entry.Name()), "text")
@@ -57,7 +75,7 @@ func (s *Server) delegatedAgy(ctx context.Context, session string, now time.Time
 					}
 				}
 				tail, _ := delegatedRead(root, t.path, 4096, true)
-				if exit := delegatedExit.FindSubmatch(tail); len(exit) > 0 {
+				if exit := delegatedLastExit(tail); len(exit) > 0 {
 					t.Status = "done"
 					if string(exit[1]) != "0" {
 						t.Status = "failed"

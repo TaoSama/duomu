@@ -56,10 +56,10 @@ duomuApp.register(function* (shared) {
   const reader = dialog.querySelector(".vc-reader"), copyStatus = dialog.querySelector(".vc-copy-status");
   let current, listRequest, logRequest, refreshTimer, logTimer, copyTimer;
   let selected = "", filter = false, mode = "steps", log, readError = false;
-  let openedFrom = null;
+  let openedFrom = null, endedExternal = null;
   const snapshots = new Map();
 
-  const dot = (status) => `<span class="dot ${states[status] || ""}" aria-hidden="true"></span>`;
+  const dot = (status) => `<span class="dot ${states[status] || "unknown"}" aria-hidden="true"></span>`;
   const status = (task) => t(states[task.status] ? task.status : "done");
   const source = (task) => t(task.source);
   const duration = (task) => {
@@ -87,12 +87,23 @@ duomuApp.register(function* (shared) {
     return t(filter && rows().length ? "noExceptions" : "empty");
   };
 
+  function scopeURL(key, id, session, kind, machine) {
+    return "/api/delegated?" + new URLSearchParams({ [key]: id, ...(session ? {session} : {}), kind, ...(machine ? {machine} : {}) });
+  }
+
   function setScope(key, id, session, kind, target, machine = "") {
-    const url = "/api/delegated?" + new URLSearchParams({ [key]: id, ...(session ? {session} : {}), kind, ...(machine ? {machine} : {}) });
+    const url = scopeURL(key, id, session, kind, machine);
     if (url === current?.url) {
       const device = (shared.state.machines || []).find((m) => m.id === (machine || id.split("@")[1]));
       if (device && !device.local && !device.online) markOffline();
       else if (device?.online && offline() && !listRequest) queueRefresh();
+      return;
+    }
+    if (key === "pane" && session && current?.url === scopeURL(key, id, "", kind, machine)) {
+      snapshots.delete(current.url);
+      if (current.data) snapshots.set(url, current.data);
+      current.session = session;
+      current.url = url;
       return;
     }
     leave();
@@ -114,9 +125,19 @@ duomuApp.register(function* (shared) {
     setScope("pane", shared.current, priorSession, p.kind, () => $("#composer").prepend(dock), p.machine);
   }
 
-  function external(row) {
+  function external(row, gone) {
     if (shared.view !== "ext") return;
-    if (!row || !supported.has(row.kind)) {
+    if (gone) {
+      leave();
+      endedExternal = shared.extCur;
+      return;
+    }
+    if (endedExternal === shared.extCur) return;
+    if (row && !supported.has(row.kind)) {
+      leave();
+      return;
+    }
+    if (!row) {
       if (current?.id === shared.extCur) markOffline();
       else leave();
       return;
@@ -131,6 +152,7 @@ duomuApp.register(function* (shared) {
     refreshTimer = null;
     closeDetail();
     current = null;
+    endedExternal = null;
     dock.hidden = menu.hidden = extMenu.hidden = true;
     setOpen(false);
     filter = false;
@@ -152,14 +174,14 @@ duomuApp.register(function* (shared) {
 
   function signal(id, sig, target) {
     if (current?.id !== id) return;
-    if (target && supported.has(target.kind) && (current.session || "") !== (target.session || "")) {
+    if (current.key === "pane" && target?.session && supported.has(target.kind) && current.session !== target.session) {
       const p = shared.find(id);
       if (!p) return;
       setScope("pane", id, target.session, p.kind, () => $("#composer").prepend(dock), p.machine);
     }
-    if (typeof sig === "string" && (sig !== current.sig || offline())) {
+    if (typeof sig === "string" && sig && (sig !== current.sig || offline())) {
       current.sig = sig;
-      queueRefresh();
+      if (offline() || sig !== current.data?.rev) queueRefresh();
     }
   }
 

@@ -114,8 +114,8 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 				beat = time.Now()
 			}
 		}
-		if watchDelegated && supportedDelegated(e.Kind) && s.ordinaryExternalTranscript(e) && !time.Now().Before(delegated.next) {
-			sig := delegated.update(r.Context(), s, delegatedScope{kind: e.Kind, session: e.Session, path: e.path, cwd: s.expand(e.Cwd), config: s.expand(e.launchEnv("CLAUDE_CONFIG_DIR"))})
+		if watchDelegated && !time.Now().Before(delegated.next) && supportedDelegated(e.Kind) && s.ordinaryExternalTranscript(e) {
+			sig := delegated.update(s, delegatedScope{kind: e.Kind, session: e.Session, path: e.path, cwd: s.expand(e.Cwd), config: s.expand(e.launchEnv("CLAUDE_CONFIG_DIR"))})
 			if sig != lastDelegated {
 				if !send("live", map[string]string{"delegated_sig": sig}) {
 					return

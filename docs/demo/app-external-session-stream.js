@@ -89,10 +89,12 @@ duomuApp.register(function* (shared) {
     if (v) extEffort.set(shared.extCur, v); else extEffort.delete(shared.extCur);
     ev.target._pick?.classList.toggle("changed", !!v);
   });
-  function renderExtHead(gone) {
+  function renderExtHead(gone, disconnected = false) {
     (0, shared.$)("#x-composer")._selectDraft();
     extWorking(gone);
-    typeof shared.delegated !== "undefined" && shared.delegated.external(!gone && shared.ext.find((x) => x.id === shared.extCur));
+    if (typeof shared.delegated !== "undefined" && !disconnected) {
+      shared.delegated.external(shared.ext.find((x) => x.id === shared.extCur), gone);
+    }
     if (shared.extCur?.startsWith("h:")) {
       (0, shared.$)("#x-stop").hidden = true;
       // History transcripts are read-only; never keep a writable composer left

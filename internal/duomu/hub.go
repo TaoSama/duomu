@@ -60,7 +60,7 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 					q.Set(key, local)
 				}
 			}
-			if pane := r.URL.Query().Get("pane"); pane != "" && s.privateWorkbenchPane(pane) {
+			if pane := join(q.Get("pane"), machine); pane != "" && s.privateWorkbenchPane(pane) {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "session unavailable"})
 				return
 			}

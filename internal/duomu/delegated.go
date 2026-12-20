@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -22,7 +21,6 @@ const (
 	delegatedPath     = "/api/delegated"
 	delegatedLogPath  = "/api/delegated/log"
 	delegatedMaxTasks = 30
-	delegatedInterval = 3 * time.Second
 )
 
 var delegatedComponent = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -76,16 +74,8 @@ func (s *Server) resolveDelegated(ctx context.Context, q url.Values) (delegatedS
 		if !s.ordinaryDelegatedPane(d.pane, d.cwd) {
 			return d, http.StatusNotFound
 		}
-		d.session = s.paneSessionOf(ctx, d.pane, Agent{
-			Agent: info.Agent.Agent, Cwd: info.Agent.Cwd, Session: info.Agent.Session,
-			TerminalTitle: cmp.Or(info.Agent.TerminalTitleStripped, info.Agent.TerminalTitle),
-		})
-		if info.Agent.Session != nil && info.Agent.Session.Kind == "path" {
-			d.path = info.Agent.Session.Value
-			if d.kind == "claude" {
-				d.session = strings.TrimSuffix(filepath.Base(d.path), ".jsonl")
-			}
-		}
+		d.session = s.delegatedPaneSession(ctx, d.pane, info.Agent)
+		d = delegatedPaneScope(d.pane, d.kind, d.session, d.cwd, info.Agent.Session)
 	case q.Get("external") != "" && q.Get("pane") == "":
 		e := s.viewableByID(q.Get("external"))
 		if e == nil || !s.ordinaryExternalTranscript(e) {
@@ -102,10 +92,55 @@ func (s *Server) resolveDelegated(ctx context.Context, q url.Values) (delegatedS
 	if id := q.Get("session"); id != "" && id != d.session {
 		return d, http.StatusConflict
 	}
-	if !delegatedComponent.MatchString(d.session) {
-		d.session = ""
-	}
 	return d, http.StatusOK
+}
+
+func (s *Server) delegatedPaneSession(ctx context.Context, pane string, info agentDetail) string {
+	// The active chat already confirms inferred AGY sessions. Reuse that
+	// binding only while it is fresh and herdr still names the same process.
+	inferredAgy := externalKinds[deref(info.Agent)] == "agy" && (info.Session == nil || info.Session.Value == "")
+	if inferredAgy {
+		s.agy.Lock()
+		binding := s.agy.byPane[pane]
+		s.agy.Unlock()
+		if binding.sessionID != "" && binding.pid > 0 && time.Since(binding.checked) < delegatedCacheTTL {
+			pid, args, err := s.agyForeground(ctx, pane)
+			if err != nil {
+				return ""
+			}
+			if id := explicitExternalSession("agy", args); id != "" {
+				return id
+			}
+			if pid == binding.pid {
+				return binding.sessionID
+			}
+			return ""
+		}
+	}
+	session := s.paneSessionOf(ctx, pane, Agent{
+		Agent: info.Agent, Cwd: info.Cwd, Session: info.Session,
+		TerminalTitle: cmp.Or(info.TerminalTitleStripped, info.TerminalTitle),
+	})
+	if inferredAgy {
+		s.agy.Lock()
+		checked := s.agy.byPane[pane].checked
+		s.agy.Unlock()
+		if time.Since(checked) >= delegatedCacheTTL {
+			return ""
+		}
+	}
+	return session
+}
+
+func delegatedPaneScope(pane, kind, session, cwd string, reported *agentSession) delegatedScope {
+	d := delegatedScope{pane: pane, kind: kind, session: session, cwd: cwd}
+	if reported != nil && reported.Kind == "path" && kind != "agy" {
+		d.path = reported.Value
+		if kind == "claude" {
+			d.session = strings.TrimSuffix(filepath.Base(d.path), ".jsonl")
+		}
+	}
+	return d
 }
 
 func (s *Server) ordinaryDelegatedPane(pane, cwd string) bool {
@@ -115,59 +150,35 @@ func (s *Server) ordinaryDelegatedPane(pane, cwd string) bool {
 func (s *Server) serveDelegated(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
-	logRequest := r.URL.Path == delegatedLogPath
-	if logRequest && !delegatedTaskID.MatchString(q.Get("task")) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid task"})
-		return
+	taskID := ""
+	if r.URL.Path == delegatedLogPath {
+		taskID = q.Get("task")
+		if !delegatedTaskID.MatchString(taskID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid task"})
+			return
+		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), delegatedScanTimeout)
 	defer cancel()
 	d, status := s.resolveDelegated(ctx, q)
 	if status != http.StatusOK {
 		writeJSON(w, status, map[string]string{"error": "session unavailable"})
 		return
 	}
-	list := s.discoverDelegated(ctx, d)
-	if ctx.Err() != nil {
+	list := s.delegatedSnapshot(ctx, d, taskID)
+	if ctx.Err() != nil || list.Rev == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session temporarily unavailable"})
 		return
 	}
-	if !logRequest {
+	if taskID == "" {
 		writeJSON(w, http.StatusOK, list)
 		return
 	}
-	for _, task := range list.Tasks {
-		if task.ID == q.Get("task") {
-			serveDelegatedLog(ctx, w, q, task)
-			return
-		}
+	if task := delegatedTaskAt(list, taskID); task != nil {
+		serveDelegatedLog(ctx, w, q, *task)
+		return
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "task unavailable"})
-}
-
-type delegatedCache struct {
-	sync.Mutex
-	rows map[delegatedScope]delegatedList
-}
-
-func (s *Server) cachedDelegated(ctx context.Context, d delegatedScope) delegatedList {
-	c := &s.delegated
-	c.Lock()
-	cached, ok := c.rows[d]
-	c.Unlock()
-	if ok && time.Since(cached.Observed) < 2*time.Second {
-		return cached
-	}
-	list := s.discoverDelegated(ctx, d)
-	if ctx.Err() == nil {
-		c.Lock()
-		if len(c.rows) >= 128 || c.rows == nil {
-			c.rows = make(map[delegatedScope]delegatedList)
-		}
-		c.rows[d] = list
-		c.Unlock()
-	}
-	return list
 }
 
 func (s *Server) discoverDelegated(ctx context.Context, d delegatedScope) delegatedList {
@@ -213,18 +224,14 @@ type delegatedSignal struct {
 	rev   string
 }
 
-func (d *delegatedSignal) update(ctx context.Context, s *Server, scope delegatedScope) string {
-	if scope != d.scope || time.Now().After(d.next) {
+func (d *delegatedSignal) update(s *Server, scope delegatedScope) string {
+	if scope != d.scope || !time.Now().Before(d.next) {
 		if scope != d.scope {
 			d.scope, d.rev = scope, ""
 		}
-		scan, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		list := s.cachedDelegated(scan, scope)
-		if scan.Err() == nil {
-			d.rev = list.Rev
-		}
-		d.next = time.Now().Add(delegatedInterval)
+		list, _ := s.delegated.request(scope, s.discoverDelegated, false)
+		d.rev = list.Rev
+		d.next = time.Now().Add(time.Second)
 	}
 	return d.rev
 }
@@ -242,9 +249,32 @@ func delegatedEntries(root *os.Root, dir string) []fs.DirEntry {
 }
 
 func delegatedRelative(root, path string) string {
-	rel, err := filepath.Rel(root, path)
-	if err == nil && rel != "." && filepath.IsLocal(rel) {
+	if !filepath.IsAbs(path) {
+		return ""
+	}
+	relative := func(base string) string {
+		rel, err := filepath.Rel(base, path)
+		if err == nil && rel != "." && filepath.IsLocal(rel) {
+			return rel
+		}
+		return ""
+	}
+	if rel := relative(root); rel != "" {
 		return rel
+	}
+	physical := realDir(root)
+	if physical == "" {
+		return ""
+	}
+	if rel := relative(physical); rel != "" {
+		return rel
+	}
+	// Match aliases of the root while preserving the suffix verbatim.
+	// Resolving the whole file would hide links inside the data directory.
+	for base := filepath.Dir(path); base != filepath.Dir(base); base = filepath.Dir(base) {
+		if realDir(base) == physical {
+			return relative(base)
+		}
 	}
 	return ""
 }

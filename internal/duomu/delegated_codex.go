@@ -32,6 +32,10 @@ func (s *Server) delegatedCodex(ctx context.Context, d delegatedScope, now time.
 	var tasks []delegatedTask
 	seen := map[string]bool{}
 	for _, dir := range s.codexRoots() {
+		dir = realDir(dir)
+		if dir == "" {
+			continue
+		}
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			continue
@@ -50,8 +54,10 @@ func (s *Server) delegatedCodex(ctx context.Context, d delegatedScope, now time.
 			parent = codexSessionLogInRoots([]string{dir}, d.session)
 		}
 		if rel := delegatedCodexPath(dir, parent); rel != "" {
-			b, at := delegatedRead(root, rel, delegatedMetaTail, true)
-			for _, t := range codexBackgroundTasks(b, at, now) {
+			for _, t := range s.delegated.codex.read(root, rel, codexBackgroundTasks) {
+				if t.Started != nil {
+					t.start(*t.Started, now)
+				}
 				appendTask(t)
 			}
 		}
@@ -90,11 +96,11 @@ func scanCodexDelegatedDB(ctx context.Context, root *os.Root, parent string, now
 
 	// Prefer the edge index. Older stores embed the same relationship in
 	// threads.source. The rollout fallback covers sessions without an index.
-	rows, err := db.QueryContext(ctx, `SELECT t.id,t.rollout_path,COALESCE(t.title,''),COALESCE(t.cwd,''),t.created_at,t.updated_at,e.status
+	rows, err := db.QueryContext(ctx, `SELECT t.id,COALESCE(t.rollout_path,''),COALESCE(t.title,''),COALESCE(t.cwd,''),t.created_at,t.updated_at,COALESCE(e.status,'')
 		FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id
 		WHERE e.parent_thread_id = ? ORDER BY t.updated_at DESC LIMIT ?`, parent, delegatedMaxTasks)
 	if err != nil {
-		rows, err = db.QueryContext(ctx, `SELECT id,rollout_path,COALESCE(title,''),COALESCE(cwd,''),created_at,updated_at,''
+		rows, err = db.QueryContext(ctx, `SELECT id,COALESCE(rollout_path,''),COALESCE(title,''),COALESCE(cwd,''),created_at,updated_at,''
 			FROM threads WHERE json_extract(CASE WHEN json_valid(source) THEN source ELSE '{}' END,'$.subagent.thread_spawn.parent_thread_id') = ?
 			ORDER BY updated_at DESC LIMIT ?`, parent, delegatedMaxTasks)
 	}
@@ -233,7 +239,7 @@ func setCodexDelegatedLog(root *os.Root, path string, t *delegatedTask, now time
 
 var codexBackgroundID = regexp.MustCompile(`(?i)process running with session ID ([0-9]+)`)
 
-func codexBackgroundTasks(b []byte, updated, now time.Time) []delegatedTask {
+func codexBackgroundTasks(b []byte, updated time.Time) []delegatedTask {
 	type call struct {
 		name, command, session string
 		at                     time.Time
@@ -288,19 +294,16 @@ func codexBackgroundTasks(b []byte, updated, now time.Time) []delegatedTask {
 		if !at.IsZero() {
 			t.Updated = at
 		}
-		switch {
-		case len(match) > 0:
+		if len(match) > 0 {
 			t.Status = "running"
-		case delegatedExit.MatchString(p.Output):
+		} else if exit := delegatedLastExit([]byte(p.Output)); len(exit) > 0 {
 			t.Status = "done"
-			if delegatedExit.FindStringSubmatch(p.Output)[1] != "0" {
+			if string(exit[1]) != "0" {
 				t.Status = "failed"
 			}
 		}
-		if t.Started == nil {
-			t.start(c.at, now)
-		} else {
-			t.start(*t.Started, now)
+		if t.Started == nil && !c.at.IsZero() {
+			t.Started = &c.at
 		}
 		tasks[id] = t
 	}

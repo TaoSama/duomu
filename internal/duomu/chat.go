@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -1587,14 +1586,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		// Wait for evidence of a public Router turn before showing terminal details.
 		publicLive := !private && (tr == nil || !tr.wbTurn) && (!needBoundary || tr != nil && tr.wbBoundary)
 		if watchDelegated && publicLive && !routerPane && cwd != "" && supportedDelegated(externalKinds[kind]) && known {
-			scope := delegatedScope{kind: externalKinds[kind], session: target.Session, pane: id, cwd: cwd}
-			if tr != nil && scope.kind != "agy" {
-				scope.path = tr.path
-				if scope.kind == "claude" && scope.session == "" {
-					scope.session = strings.TrimSuffix(filepath.Base(tr.path), ".jsonl")
-				}
-			}
-			live["delegated_sig"] = delegated.update(ctx, s, scope)
+			scope := delegatedPaneScope(id, externalKinds[kind], target.Session, cwd, info.Agent.Session)
+			live["delegated_sig"] = delegated.update(s, scope)
 		}
 		if !publicLive {
 			lastAsk, lastAskSig, askMisses, queuedAgy = nil, "", 0, nil

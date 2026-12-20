@@ -15,6 +15,10 @@ var delegatedAgentRef = regexp.MustCompile(`(?i)agentId:\s*([a-zA-Z0-9_-]+)`)
 
 func (s *Server) delegatedClaude(d delegatedScope, now time.Time) []delegatedTask {
 	for _, dir := range s.claudeConfigDirs(d.config) {
+		dir = realDir(dir)
+		if dir == "" {
+			continue
+		}
 		path := d.path
 		if path == "" {
 			path = claudeSessionLog(dir, d.session)
@@ -34,7 +38,7 @@ func (s *Server) delegatedClaude(d delegatedScope, now time.Time) []delegatedTas
 		} else {
 			f.Close()
 		}
-		tasks := scanClaudeDelegated(root, rel, now)
+		tasks := s.scanClaudeDelegated(root, rel, now)
 		root.Close()
 		return tasks
 	}
@@ -46,7 +50,7 @@ type claudeDelegatedState struct {
 	at            time.Time
 }
 
-func scanClaudeDelegated(root *os.Root, parent string, now time.Time) []delegatedTask {
+func (s *Server) scanClaudeDelegated(root *os.Root, parent string, now time.Time) []delegatedTask {
 	session := strings.TrimSuffix(parent, ".jsonl")
 	dir := filepath.Join(session, "subagents")
 	entries := delegatedEntries(root, dir)
@@ -55,8 +59,9 @@ func scanClaudeDelegated(root *os.Root, parent string, now time.Time) []delegate
 	if len(entries) == 0 && len(workflows) == 0 {
 		return nil
 	}
-	b, _ := delegatedRead(root, parent, delegatedMetaTail, true)
-	states := claudeDelegatedResults(b)
+	states := s.delegated.claude.read(root, parent, func(b []byte, _ time.Time) map[string]claudeDelegatedState {
+		return claudeDelegatedResults(b)
+	})
 	seen := map[string]bool{}
 	var tasks []delegatedTask
 	for _, e := range entries {

@@ -13,8 +13,8 @@ func (s *Server) delegatedProcs(ctx context.Context, d delegatedScope, tasks []d
 	if err != nil || len(info.ForegroundProcesses) == 0 {
 		return tasks
 	}
-	processes, err := listProcsContext(ctx)
-	if err != nil {
+	processes, scanned := s.delegated.process.snapshot(ctx, listProcsContext)
+	if len(processes) == 0 {
 		return tasks
 	}
 	anchors := map[int]bool{}
@@ -81,7 +81,7 @@ func (s *Server) delegatedProcs(ctx context.Context, d delegatedScope, tasks []d
 		if matched {
 			continue
 		}
-		start := now.Add(-p.age).Truncate(time.Second)
+		start := scanned.Add(-p.age).Truncate(time.Second)
 		t := delegatedTask{ID: fmt.Sprintf("proc-%d", p.pid), Source: "process", Title: cmd, Command: cmd, Cwd: delegatedShort(dir, 200), PID: p.pid, Status: "running", Updated: start, LogReason: "process_only"}
 		t.start(start, now)
 		tasks = append(tasks, t)

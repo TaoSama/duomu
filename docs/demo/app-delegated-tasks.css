@@ -11,14 +11,14 @@
   border-color: var(--line-2);
   background: var(--bg);
 }
-.vc-dock-wrap .vc-bar:hover { border-color: var(--fg-3); }
+.vc-dock-wrap .vc-bar:hover { border-color: var(--t-icon); }
 .vc-dock-wrap .vc-bar.has-attn {
   border-color: color-mix(in srgb, var(--attn) 34%, var(--line-2));
   background: color-mix(in srgb, var(--attn) 3%, var(--bg));
 }
-.vc-bar-main { gap: 8px; color: var(--fg-3); }
+.vc-bar-main { gap: 8px; color: var(--t-secondary); }
 .vc-bar-label { color: var(--fg); white-space: nowrap; }
-.vc-bar-stats, .vc-bar-main:hover .vc-bar-stats { color: var(--fg-3); }
+.vc-bar-stats, .vc-bar-main:hover .vc-bar-stats { color: var(--t-meta); }
 .vc-dock-wrap .vc-blocked { color: var(--attn); }
 .vc-dock-wrap .vc-failed { color: var(--danger); }
 .vc-bar-cta { flex: none; }
@@ -35,7 +35,7 @@
 .vc-pop-head {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   border-bottom: var(--bw) solid var(--line); padding: 5px 12px;
-  color: var(--fg-3); background: var(--bg-2); font-size: var(--fs-small);
+  color: var(--t-meta); background: var(--bg-2); font-size: var(--fs-small);
 }
 .vc-pop-head [aria-pressed=true] { background: var(--bg-3); color: var(--fg); }
 .vc-pop-body { min-height: 0; overflow: auto; padding: 5px; }
@@ -46,9 +46,9 @@
 .vc-pop-item:hover { background: var(--bg-2); }
 .vc-task-title, .vc-task-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vc-task-title { font-size: var(--fs-meta); color: var(--fg); font-weight: var(--fw-medium); }
-.vc-task-meta, .vc-open-label, .vc-empty { color: var(--fg-3); font-size: var(--fs-small); }
+.vc-task-meta, .vc-open-label, .vc-empty { color: var(--t-meta); font-size: var(--fs-small); }
 .vc-open-label { font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-.vc-empty { margin: 0; padding: 10px; }
+.vc-empty { color: var(--t-empty); margin: 0; padding: 10px; }
 dialog.vc-modal[open] {
   display: grid; grid-template-columns: 224px minmax(0, 1fr);
   inset-inline-start: var(--vc-offset, 0px);
@@ -62,7 +62,7 @@ dialog.vc-modal[open] {
 }
 .vc-rail-head {
   display: flex; justify-content: space-between; padding: 13px 14px 10px;
-  color: var(--fg-3); font-size: var(--fs-small); font-weight: var(--fw-strong);
+  color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-strong);
   border-bottom: var(--bw) solid var(--line);
 }
 .vc-task-picker { min-height: 0; overflow: auto; padding: 6px; }
@@ -86,7 +86,7 @@ dialog.vc-modal[open] {
 .vc-detail-head button { flex: none; }
 .vc-detail-meta {
   display: flex; align-items: center; gap: 6px; margin-top: 4px;
-  color: var(--fg-3); font-size: var(--fs-small); overflow-wrap: anywhere;
+  color: var(--t-meta); font-size: var(--fs-small); overflow-wrap: anywhere;
 }
 .vc-toolbar {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -97,12 +97,12 @@ dialog.vc-modal[open] {
 .vc-toolbar .seg button { white-space: nowrap; }
 .vc-notice {
   padding: 6px 8px; margin: 0 16px 8px; border-radius: calc(6px * var(--round));
-  font-size: var(--fs-small); color: var(--fg-3); background: var(--bg-2);
+  font-size: var(--fs-small); color: var(--t-desc); background: var(--bg-2);
 }
 .vc-notice[data-status=blocked] { color: var(--attn); background: color-mix(in srgb, var(--attn) 7%, var(--bg)); }
 .vc-notice[data-status=failed], .vc-log-error { color: var(--danger); }
 .vc-reader { min-width: 0; overscroll-behavior: contain; }
-.vc-unavailable { color: var(--fg-3); padding: 14px 16px; font-size: var(--fs-meta); }
+.vc-unavailable { color: var(--t-desc); padding: 14px 16px; font-size: var(--fs-meta); }
 .vc-unavailable p { margin: 0 0 8px; }
 .vc-unavailable code { display: block; margin-bottom: 6px; overflow-wrap: anywhere; }
 .vc-unavailable button { margin-top: 7px; gap: 5px; }
@@ -115,13 +115,13 @@ dialog.vc-modal[open] {
 .vc-steps li:not(:last-child) { border-inline-start: var(--bw) solid var(--line-2); }
 .vc-steps li::before {
   content: ""; position: absolute; inset-inline-start: -3px; top: 11px;
-  width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3);
+  width: 6px; height: 6px; border-radius: 50%; background: var(--t-icon);
 }
 .vc-steps .vc-step-output::before { background: var(--ok); }
 .vc-steps .vc-step-error::before { background: var(--danger); }
 .vc-steps strong { font-weight: var(--fw-medium); }
-.vc-steps li div span { display: block; color: var(--fg-3); font-size: var(--fs-small); margin-top: 2px; }
-.vc-steps time { color: var(--fg-3); font: var(--fs-small)/1.6 var(--mono); }
+.vc-steps li div span { display: block; color: var(--t-desc); font-size: var(--fs-small); margin-top: 2px; }
+.vc-steps time { color: var(--t-meta); font: var(--fs-small)/1.6 var(--mono); }
 .vc-step-error strong { color: var(--danger); }
 .vc-log {
   counter-reset: vc-line; min-height: 100%; margin: 0; padding: 10px 14px;
@@ -132,11 +132,11 @@ dialog.vc-modal[open] {
   gap: 10px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .vc-log-line::before {
-  content: counter(vc-line); text-align: right; color: var(--fg-3); user-select: none;
+  content: counter(vc-line); text-align: right; color: var(--t-meta); user-select: none;
 }
 .vc-footer {
   display: flex; align-items: center; justify-content: space-between; flex: none;
-  padding-inline: 16px; min-height: 32px; color: var(--fg-3); font-size: var(--fs-small);
+  padding-inline: 16px; min-height: 32px; color: var(--t-meta); font-size: var(--fs-small);
   border-top: var(--bw) solid var(--line);
 }
 .vc-copy-status { margin-inline-start: auto; }
@@ -148,6 +148,7 @@ dialog.vc-modal[open] {
   .vc-pop-item, .vc-pop-head .btn, .vc-detail .btn,
   .vc-detail .icon-btn, .vc-toolbar .seg button { min-height: 44px; }
   .vc-detail .icon-btn { min-width: 44px; }
+  .vc-toolbar .seg { height: auto; }
   .vc-pop-item { padding-block: 5px; }
   .vc-open-label { max-width: 7em; }
   .vc-dock-wrap .vc-popover { max-height: min(320px, calc(var(--vh) * .46), var(--composer-overlay-max, 320px)); }
