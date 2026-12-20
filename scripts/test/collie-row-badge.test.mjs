@@ -66,6 +66,7 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
   doc.title = "Duomu";
   const timers = new Map();
   let nextTimerId = 1;
+  const discardedDraws = [];
   let pendingItems = pending;
   const sup = {
     router: { status },
@@ -92,6 +93,7 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
     duomuDot: (s) => s || "asleep",
     activePending: () => pendingItems,
     renderSessions() {},
+    discardCoveredDraw(draw) { discardedDraws.push(draw); },
     whenShort: () => "09:00",
     setTimeout(fn, ms) {
       const id = nextTimerId++;
@@ -118,6 +120,7 @@ function createFixture({ touch = false, pending = [], queued = 0, queuedRouter =
     rowEl: $("#nav-duomu"),
     tipEl: $("#nav-duomu-tip"),
     render: () => ctx.renderSide(),
+    discardedDraws,
     fireTimers() {
       const list = [...timers.entries()];
       timers.clear();
@@ -162,6 +165,7 @@ test("CSS renders the hover card above the row, aligns long-press margins, and s
 test("renderSide handles state matrix, preserves sup.queued semantics, caps counts above 99 and labels pills for screen readers", () => {
   const f = createFixture({ pending: [{ id: "p1" }, { id: "p2" }], queued: 5, queuedRouter: 2 });
   f.render();
+  assert.deepEqual(f.discardedDraws, [f.ctx.renderSide]);
   assert.equal(f.pendingEl.hidden, false);
   assert.equal(f.pendingEl.textContent, "2");
   assert.equal(f.pendingEl.title, "2 条待你确认");

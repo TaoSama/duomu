@@ -357,6 +357,7 @@ duomuApp.register(function* (shared) {
   }
 
   function renderSide() {
+    (0, shared.discardCoveredDraw)(renderSide);
     const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !shared.mutedAsksLocal?.has(a.pane_id));
     const machines = (shared.state.machines || [{ id: "", name: localMachineLabel(), local: true, online: shared.state.ok }]);
     const multi = machines.length > 1;

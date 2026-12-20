@@ -127,6 +127,7 @@ function createCrewHarness({ workers = [], agents = [], lang = "zh" } = {}) {
     renderRouterModel() {},
     renderTarget() {},
     renderResourceAlerts() {},
+    discardCoveredDraw() {},
     renderTaskPanel() {},
     chatEntries: () => [],
     drawn: { allEntries: [] },

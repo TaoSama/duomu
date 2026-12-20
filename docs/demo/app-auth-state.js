@@ -188,7 +188,7 @@ duomuApp.register(function* (shared) {
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(m.agents);
     notifyTransitions(m);
     state = m;
-    (0, shared.renderSide)();
+    (0, shared.drawBehindFile)(shared.renderSide);
     if (view === "pane") (0, shared.renderHead)();
     if (view === "wb") shared.workbench.refreshAgenda();
   }
@@ -317,14 +317,14 @@ duomuApp.register(function* (shared) {
       (0, shared.applyWorkbench)();
       if (typeof shared.applyKB === "function") (0, shared.applyKB)();
       (0, shared.notifyPending)();
-      (0, shared.renderSide)();
+      (0, shared.drawBehindFile)(shared.renderSide);
       if (view !== "collie") shared.renderTaskPanel();
       if (view === "collie") {
         const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(previous, follow) &&
           sup.entries.some((entry) => entry.id === superRead.read.latest);
         if (keepFollowing) superRead.seeLatest();
         const readChanged = previous?.latest === superRead.read?.latest && previous?.id !== superRead.read?.id;
-        (0, shared.renderSuper)(keepFollowing ? { scrollBottom: true, background: true } : { preserve: readChanged && !follow });
+        (0, shared.renderBackgroundChat)(keepFollowing ? { scrollBottom: true, background: true } : { preserve: readChanged && !follow });
         if (readOpenPending) (0, shared.openSuperRead)();
         (0, shared.saveSuperRead)();
       }
@@ -343,9 +343,9 @@ duomuApp.register(function* (shared) {
       if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(next.agents);
       notifyTransitions(next);
       state = next;
-      (0, shared.renderSide)();
+      (0, shared.drawBehindFile)(shared.renderSide);
       if (view === "pane") (0, shared.renderHead)();
-      if (view === "collie") (0, shared.renderSuper)();
+      if (view === "collie") (0, shared.renderBackgroundChat)();
       if (view === "wb") shared.workbench.refreshAgenda();
     });
     ev.onopen = () => {

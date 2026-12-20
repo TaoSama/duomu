@@ -8,6 +8,7 @@ const source = readFileSync(new URL("../../web/app-mobile-sheet.js", import.meta
 const app = readAppSource();
 const fileSelector = ".has-file #file-view";
 const fileSource = app.slice(app.indexOf('  const pane = $("#file-view");'), app.indexOf("  function openReaderLink("));
+const chatDrawSource = app.slice(app.indexOf("  function renderBackgroundChat("), app.indexOf("  function routerRecoveryActions("));
 const layersSource = app.slice(app.indexOf("  function layerStep("), app.indexOf("  function goBack("));
 const runWidthSource = app.slice(app.indexOf("  const RUN_W ="), app.indexOf("  const ICON_RUN ="));
 const runHistorySource = app.slice(app.indexOf("  let runTimer ="), app.indexOf("  // Redrawn with the chat"));
@@ -15,7 +16,7 @@ const besideSource = app.slice(app.indexOf("  const MAIN_MIN ="), app.indexOf(" 
 const closedPaneSource = app.slice(app.indexOf("  function skipClosedPane("), app.indexOf("  const repeatableDialogs ="));
 const focusFeedbackSource = app.slice(app.indexOf("  function focusFeedback("), app.indexOf("  function showFeedbackToast("));
 
-function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false } = {}) {
+function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false, deferCloseTimer = false } = {}) {
   const listeners = new Map();
   const classes = new Set(nestedRun ? ["has-run"] : []);
   classes.contains = classes.has.bind(classes);
@@ -23,6 +24,8 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
   const open = () => classes.contains("has-file");
   const entries = [{ duomuIdx: 0 }, { duomuIdx: 1, ...(nestedRun ? { run: "e12" } : {}) }];
   const motions = [];
+  const closeTimers = new Map();
+  let nextTimer = 0;
   let traversals = 0;
   const widths = new Map();
   const runPane = { hidden: !nestedRun, offsetWidth: 1 };
@@ -65,9 +68,16 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     runPane, runBox: {}, runs: { threads: new Map(["e12", "e13"].map((id) => [id, { latest: id }])) },
     talkKey: (id) => id, markRunMore() {}, renderRun() {}, touchMQ: { matches: true },
     innerWidth: width, wideMQ: { matches: width >= 1001 }, store: { get: (_, fallback) => fallback },
-    narrow: () => narrow, hdrStatus: {}, deliveryLayer: null,
+    narrow: () => narrow, narrowMQ: { addEventListener: (type, fn) => listeners.set("viewport-" + type, fn) }, hdrStatus: {}, deliveryLayer: null,
     inboxOpen: () => false, discardForwardFiles() {}, syncFileSwipeState() {},
-    quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearDirectoryView() {}, clearTimeout() {}, setTimeout: (close) => close(),
+    quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearDirectoryView() {},
+    clearTimeout(id) { closeTimers.delete(id); },
+    setTimeout(close, delay) {
+      if (!deferCloseTimer || delay !== 360) return close();
+      closeTimers.set(++nextTimer, close);
+      return nextTimer;
+    },
+    view: "collie", renderSuperMain() {}, renderResourceAlerts() {}, syncTopicDecor() {},
     openFile: (...args) => env.showFilePane(...args),
     keepFeedbackFile: false, feedbackDraft: () => ({}),
     route() {
@@ -106,7 +116,7 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     init.next();
   } };
   vm.createContext(env);
-  vm.runInContext(layersSource + besideSource + runWidthSource + runHistorySource + fileSource + closedPaneSource + focusFeedbackSource, env);
+  vm.runInContext(layersSource + besideSource + runWidthSource + runHistorySource + fileSource + closedPaneSource + focusFeedbackSource + chatDrawSource, env);
   if (nestedRun) vm.runInContext("runIdx = navCur", env);
   for (let i = 0; i < nestedFiles; i++) env.showFilePane(`preview-${i}.md`, false, { relative: i > 0 });
   vm.runInContext(source, env);
@@ -119,8 +129,78 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     listeners.get(type)(event);
     return !!event.defaultPrevented;
   };
-  return { emit, motions, sheet, env, open, widths, traversals: () => traversals };
+  function setNarrow(next) {
+    narrow = next;
+    listeners.get("viewport-change")();
+  }
+  function finishCloseAnimation() {
+    for (const [id, close] of closeTimers) {
+      closeTimers.delete(id);
+      close();
+    }
+  }
+  return { emit, motions, sheet, env, open, widths, setNarrow, finishCloseAnimation, traversals: () => traversals };
 }
+
+test("pulling the mobile reader closed flushes before cleanup and preserves a pending bottom follow", () => {
+  const f = fixture({ deferCloseTimer: true });
+  const seen = [];
+  f.env.renderSuperMain = (opts) => seen.push(["chat", opts]);
+  const side = () => seen.push(["side"]);
+  f.env.renderBackgroundChat({ scrollBottom: true, background: true });
+  f.env.renderBackgroundChat({ preserve: false });
+  f.env.drawBehindFile(side);
+  f.env.renderBackgroundChat(); // state SSE
+  f.env.drawBehindFile(side);
+  assert.deepEqual(seen, []);
+
+  f.emit("touchstart", 40, 0);
+  f.emit("touchmove", 220, 210);
+  f.emit("touchend", 220, 280, { count: 0 });
+  f.motions[0].onfinish();
+  assert.equal(f.sheet.hidden, false, "the transition cleanup is still pending");
+  assert.deepEqual(seen, [["chat", { scrollBottom: true, background: true }], ["side"]]);
+
+  f.env.renderBackgroundChat(); // state SSE before the close animation timer fires
+  f.finishCloseAnimation();
+  assert.equal(f.sheet.hidden, true);
+  assert.deepEqual(seen, [["chat", { scrollBottom: true, background: true }], ["side"], ["chat", undefined]]);
+});
+
+test("a route change discards drawer work before landing on a historical entry", () => {
+  const f = fixture({ deferCloseTimer: true });
+  const seen = [];
+  f.env.renderSuperMain = (opts) => seen.push(opts);
+  f.env.renderBackgroundChat({ scrollBottom: true, background: true });
+  f.env.closeFilePane({ routeChange: true });
+  f.env.renderSuper({ force: true });
+  f.finishCloseAnimation();
+  assert.deepEqual(seen, [{ force: true }]);
+});
+
+test("a direct chat render invalidates a redraw queued behind the drawer", () => {
+  const f = fixture({ deferCloseTimer: true });
+  const seen = [];
+  f.env.renderSuperMain = (opts) => seen.push(opts);
+  f.env.renderBackgroundChat({ scrollBottom: true, background: true });
+  f.env.renderSuper({ force: true });
+  f.env.dismissFile();
+  f.finishCloseAnimation();
+  assert.deepEqual(seen, [{ force: true }]);
+});
+
+test("widening the viewport flushes the views and keeps the file open", () => {
+  const f = fixture();
+  const observed = [];
+  const draw = (value) => observed.push(value);
+  f.env.drawBehindFile(draw, "old");
+  f.env.drawBehindFile(draw, "queued");
+  assert.deepEqual(observed, []);
+  f.setNarrow(false);
+  assert.equal(f.open(), true);
+  f.env.drawBehindFile(draw, "visible");
+  assert.deepEqual(observed, ["queued", "visible"]);
+});
 
 test("a pull over the threshold dismisses all linked-file steps, and the next Back leaves chat", () => {
   const f = fixture({ header: true, scrollTop: 40, nestedFiles: 3 });

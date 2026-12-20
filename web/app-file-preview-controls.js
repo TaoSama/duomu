@@ -11,6 +11,8 @@ duomuApp.register(function* (shared) {
     get openDirectoryCrumb() { return openDirectoryCrumb; },
     get syncFile() { return syncFile; },
     get syncFileSwipeState() { return syncFileSwipeState; },
+    get drawBehindFile() { return drawBehindFile; },
+    get discardCoveredDraw() { return discardCoveredDraw; },
     get showFileImage() { return showFileImage; },
     get resolveCiteMachine() { return resolveCiteMachine; },
   };
@@ -208,6 +210,30 @@ duomuApp.register(function* (shared) {
   // Wide screens: a panel to the right of the conversation, which stays
   // usable; its width is dragged and remembered. Narrow ones: full screen.
   const pane = (0, shared.$)("#file-view");
+  const app = (0, shared.$)("#app");
+  const coveredDraws = new Map();
+  const fileCoversApp = () => (0, shared.narrow)() && app.classList.contains("has-file");
+  // Keep receiving live state while the mobile drawer covers the app. Repaint
+  // each covered view once, from the latest state, when it is visible again.
+  function drawBehindFile(draw, opts) {
+    if (fileCoversApp()) {
+      const pending = coveredDraws.get(draw);
+      // A state or read-cursor update must preserve an earlier request to follow the tail.
+      if (!pending?.scrollBottom || opts?.scrollBottom) coveredDraws.set(draw, opts ?? pending);
+      return;
+    }
+    discardCoveredDraw(draw);
+    draw(opts);
+  }
+  function discardCoveredDraw(draw) {
+    coveredDraws.delete(draw);
+  }
+  function flushCoveredDraws() {
+    if (app.hidden) coveredDraws.clear();
+    if (fileCoversApp()) return;
+    for (const [draw, opts] of coveredDraws) drawBehindFile(draw, opts);
+  }
+  shared.narrowMQ?.addEventListener("change", flushCoveredDraws);
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile, pendingCarriedClose; // as runIdx and runShut
   const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
@@ -279,8 +305,8 @@ duomuApp.register(function* (shared) {
       stepFileHistory(index - shared.navCur);
     } else openReaderLink(path, machine, { directory: true });
   }
-  function closeFilePane() {
-    (0, shared.$)("#app").classList.remove("has-file");
+  function closeFilePane({ routeChange = false } = {}) {
+    app.classList.remove("has-file");
     if (typeof shared.releaseLarkPane === "function") (0, shared.releaseLarkPane)(true);
     shared.fileSeq++;
     if (typeof shared.abortFileLoad === "function") (0, shared.abortFileLoad)();
@@ -292,6 +318,9 @@ duomuApp.register(function* (shared) {
     (0, shared.closeFeedbackMenu)();
     if (typeof shared.stopFileMedia === "function") (0, shared.stopFileMedia)();
     (0, shared.$)("#fv-body > :is(.fv-html-sandbox, .fv-img, .fv-media, .fv-pdf-wrap)")?.remove();
+    // Route setup draws the destination and owns its scroll position.
+    if (routeChange) coveredDraws.clear();
+    else flushCoveredDraws();
     clearTimeout(paneTimer);
     paneTimer = setTimeout(() => {
       pane.hidden = true;
