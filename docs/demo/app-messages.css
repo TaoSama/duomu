@@ -399,6 +399,9 @@
 }
 .reply-defer.is-on .pin-body { fill: color-mix(in srgb, currentColor 28%, transparent); }
 .reply-defer:active { transform: scale(.98); }
+.ask-head .ask-defer-btn { margin-right: 4px; }
+.ask-pin-ind { padding: 10px 14px 0; margin-bottom: 0; }
+.ask.is-deferred { border-color: color-mix(in srgb, var(--pin-accent) 42%, var(--line)); }
 :is(#super-thread, #run-thread) .say:has(> .msg .reply-opt-write[aria-expanded="true"]) > .msg {
   padding-left: 10px; margin-left: -10px;
   border-left: 2px solid var(--attn);

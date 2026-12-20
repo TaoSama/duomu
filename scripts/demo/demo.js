@@ -204,6 +204,7 @@
   let seq = 100;
   const dismissed = new Set();
   const deferredIds = new Set();
+  const deferredAsks = new Map();
   const mutedAsks = new Set();
   const promptHistory = [];
   const savedPrompts = [];
@@ -426,7 +427,7 @@
   };
   function computePinned() {
     const all = [...earlierEntries, ...entries];
-    return pinnedIds.map((id) => all.find((e) => e.id === id)).filter(Boolean)
+    const items = pinnedIds.map((id) => all.find((e) => e.id === id)).filter(Boolean)
       .map((e) => {
         const item = { id: e.id, at: e.at, role: e.role, summary: humanSummary(e) };
         if (deferredIds.has(e.id) && !dismissed.has(e.id)) {
@@ -436,6 +437,19 @@
         }
         return item;
       });
+    for (const [pane, info] of deferredAsks) {
+      items.push({
+        id: "pane:" + pane,
+        pane,
+        sig: info.sig || "",
+        at: info.at,
+        role: "pane",
+        summary: info.summary || "终端审批待看",
+        deferred: true,
+        options: info.choices || [],
+      });
+    }
+    return items;
   }
   function computePending() {
     const all = [...earlierEntries, ...entries];
@@ -1751,7 +1765,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true, restored });
     }
     if (p === "/api/super/defer-pending") {
+      const pane = String(body.pane || "").trim();
       const id = String(body.id || "").trim();
+      if (pane || id.startsWith("pane:")) {
+        const targetPane = pane || id.slice(5);
+        if (body.deferred) {
+          mutedAsks.add(targetPane);
+          deferredAsks.set(targetPane, {
+            sig: String(body.sig || ""),
+            summary: String(body.summary || "终端审批待看"),
+            choices: Array.isArray(body.choices) ? body.choices : [],
+            at: new Date().toISOString(),
+          });
+          pushAll();
+          return json({ ok: true, deferred: true, pinned: true, restored: false });
+        }
+        const had = deferredAsks.delete(targetPane) || mutedAsks.delete(targetPane);
+        pushAll();
+        return json({ ok: true, deferred: false, pinned: false, restored: had });
+      }
       if (!id) return json({ error: "id is required" }, 400);
       const target = [...earlierEntries, ...entries].find((e) => e.id === id);
       if (!target) return json({ error: "找不到这条可钉住的消息" }, 404);

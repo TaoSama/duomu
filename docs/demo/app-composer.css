@@ -182,7 +182,7 @@ a.pending-jump { padding-right: 10px; }
 }
 .pending-time { flex: none; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pending-item .pending-x, .pending-item .pending-act {
-  position: relative; flex: none; width: 28px; height: 28px; margin-right: 3px;
+  position: relative; flex: none; width: 32px; height: 32px; margin-right: 3px;
   border: 0; border-radius: calc(6px * var(--round)); padding: 0;
   display: inline-grid; place-items: center; background: none; color: var(--t-icon);
   transition: background .12s, color .12s;
@@ -227,6 +227,7 @@ a.pending-jump { padding-right: 10px; }
 }
 @media (max-width: 440px) {
   .pending-wrap.multi-bucket :is(.pending-sep, .pending-sum) { display: none; }
+  .pending-wrap.multi-bucket .pending-list .pending-sum { display: block; }
   .pending-wrap.multi-bucket .pending-label { flex: 1 1 auto; }
   .notify-stash-wrap .pending-main :is(.pending-sep, .pending-sum) { display: none; }
   .notify-stash-wrap .pending-main .pending-label { flex: 1 1 auto; }

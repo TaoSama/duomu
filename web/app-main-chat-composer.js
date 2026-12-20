@@ -228,7 +228,7 @@ duomuApp.register(function* (shared) {
         if (typeof shared.optCompose !== "undefined") shared.optCompose?.onCardSettled?.(id);
         if (wasDeferred) {
           shared.clearDeferredPinOptimistic?.(id);
-          (0, shared.toast)(globalThis.DuomuI18n?.t("chat.deferSettledToast") ?? "已拍板 · 已自动取消钉住");
+          (0, shared.toast)(globalThis.DuomuI18n?.t("chat.deferSettledToast") ?? "已拍板 · 已自动取消钉住", "", { key: "defer-pending" });
         }
       }
     } catch (err) {
@@ -247,6 +247,8 @@ duomuApp.register(function* (shared) {
     if (ev.target.closest("[data-clear-all]")) { ev.preventDefault(); ev.stopPropagation(); if (typeof shared.openClearPendingSheet === "function") (0, shared.openClearPendingSheet)(); return; }
     const defer = ev.target.closest("[data-defer-pending]");
     if (defer) { ev.preventDefault(); ev.stopPropagation(); void (0, shared.deferPending)(defer.dataset.deferPending, true); return; }
+    const deferAskBtn = ev.target.closest("[data-defer-ask-pane]");
+    if (deferAskBtn) { ev.preventDefault(); ev.stopPropagation(); void shared.deferAsk?.(deferAskBtn.dataset.deferAskPane, "", true); return; }
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); (0, shared.dismissPending)(dis.dataset.dismiss); return; }
     const unpin = ev.target.closest("[data-unpin]");

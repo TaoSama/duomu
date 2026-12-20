@@ -65,7 +65,7 @@ duomuApp.register(function* (shared) {
     const deferButtonHTML = (id, isDeferred) => {
       const pinSvg = typeof shared.ICON_PIN === "string"
         ? shared.ICON_PIN
-        : '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin-body" d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
+        : (typeof globalThis.duomuIcons?.svg === "function" ? globalThis.duomuIcons.svg("pin") : "");
       const label = isDeferred
         ? (globalThis.DuomuI18n?.t("chat.deferPinned") ?? "已钉住待看")
         : (globalThis.DuomuI18n?.t("chat.deferPin") ?? "钉住待看");
@@ -586,8 +586,8 @@ duomuApp.register(function* (shared) {
     if (r.problem && !recoveryShown) push(renderRouterError(r.problem), KEYS.routerError);
     // Everything waiting on the human, in one place, answerable right here.
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(shared.state.agents);
-    const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !(typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id)));
-    const mutedNeeds = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && (a.ask_muted || (typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id))));
+    const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !(typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id)) && !(typeof shared.isAskDeferred === "function" && shared.isAskDeferred(a.pane_id)));
+    const mutedNeeds = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !(typeof shared.isAskDeferred === "function" && shared.isAskDeferred(a.pane_id)) && (a.ask_muted || (typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id))));
     const needItems = needs.map((a) => {
       const got = shared.superAsks.get(a.pane_id);
       if (!got || Date.now() - got.at > 4000) (0, shared.loadSuperAsk)(a.pane_id);

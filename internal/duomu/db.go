@@ -698,8 +698,14 @@ func loadState(db *sql.DB) (*State, error) {
 					st.Pinned = append(st.Pinned, id)
 				}
 			}
-			if n := len(st.Pinned); n > maxPinned {
-				st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
+			if len(st.Pinned) > maxPinned {
+				// Load deferred first when trimming an oversized persisted pin list so
+				// deferred confirmations are preserved ahead of ordinary pins.
+				var deferredHint map[string]bool
+				if dv, ok := kv["deferred_pending"]; ok {
+					_ = json.Unmarshal([]byte(dv), &deferredHint)
+				}
+				st.Pinned, _ = trimPinnedPreferringDeferred(st.Pinned, deferredHint, maxPinned)
 			}
 		}
 	}
@@ -733,6 +739,20 @@ func loadState(db *sql.DB) (*State, error) {
 						st.Deferred = map[string]bool{}
 					}
 					st.Deferred[id] = true
+				}
+			}
+		}
+	}
+	if v, ok := kv["pending_resumed"]; ok {
+		var resumed map[string]time.Time
+		if json.Unmarshal([]byte(v), &resumed) == nil {
+			for id, at := range resumed {
+				id = strings.TrimSpace(id)
+				if id != "" && !at.IsZero() && !st.Dismissed[id] {
+					if st.PendingResumed == nil {
+						st.PendingResumed = map[string]time.Time{}
+					}
+					st.PendingResumed[id] = at
 				}
 			}
 		}
@@ -882,7 +902,7 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 		pinned = []string{}
 	}
 	if len(pinned) > maxPinned {
-		pinned = pinned[len(pinned)-maxPinned:]
+		pinned, _ = trimPinnedPreferringDeferred(pinned, st.Deferred, maxPinned)
 	}
 	put(`INSERT INTO kv(k,v) VALUES('pinned',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinned))
 	pinAuto := map[string]bool{}
@@ -897,6 +917,13 @@ func saveStateWithKVAndSearchCache(db *sql.DB, st *State, deletedTimers []string
 	}
 	put(`INSERT INTO kv(k,v) VALUES('pin_auto',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pinAuto))
 	put(`INSERT INTO kv(k,v) VALUES('deferred_pending',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(deferred))
+	pendingResumed := map[string]time.Time{}
+	for id, at := range st.PendingResumed {
+		if id != "" && !at.IsZero() && !st.Dismissed[id] {
+			pendingResumed[id] = at
+		}
+	}
+	put(`INSERT INTO kv(k,v) VALUES('pending_resumed',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(pendingResumed))
 	held := st.Held
 	if held == nil {
 		held = []string{}

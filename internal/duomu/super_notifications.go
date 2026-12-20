@@ -62,7 +62,9 @@ type notice struct {
 	summary         string // a --opt/--check message's first line
 	pane            string // a dialog's pane
 	sig             string // the dialog shown when the notice was made
-	remind          string // the daily reminder: the oldest thing it lists
+	remind               string   // the daily reminder: the oldest thing it lists
+	remindIDs            []string // exact entry IDs captured when the daily reminder was queued
+	remindIncludesRecent bool     // mirrors reminderItemsLocked includesRecent for send-time rebuild
 	channel         string // a disconnected inbox channel (browser push)
 	channelDetected time.Time
 	watchHash       string // direct inbox deep link for zero-token watch alerts
@@ -195,6 +197,51 @@ func (sp *Super) dropSettledAlertNotices(notices []notice, now time.Time) []noti
 	})
 }
 
+// refreshQueuedReminderLocked re-filters a queued daily reminder against live
+// non-deferred/non-dismissed/non-muted pending items at send time. It rebuilds
+// n.text and n.remind for the remaining items, or returns false to drop the
+// notice completely when every listed item has since been deferred or settled.
+func (sp *Super) refreshQueuedReminderLocked(n *notice, now time.Time) bool {
+	if n == nil || n.remind == "" {
+		return true
+	}
+	if len(n.remindIDs) == 0 {
+		if sp.st.Deferred[n.remind] {
+			return false
+		}
+		if e, _ := sp.entryLocked(n.remind); e != nil && e.Ask != nil && sp.isAskMutedLocked(e.Ask.Pane, e.Ask.Sig) {
+			return false
+		}
+		return true
+	}
+	liveByID := map[string]PendingItem{}
+	for _, p := range sp.pendingLocked(now) {
+		liveByID[p.ID] = p
+	}
+	kept := make([]PendingItem, 0, len(n.remindIDs))
+	seen := map[string]bool{}
+	for _, id := range n.remindIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		if p, ok := liveByID[id]; ok {
+			kept = append(kept, p)
+			seen[id] = true
+			continue
+		}
+		if e, _ := sp.entryLocked(id); e != nil && e.Ask != nil && sp.decisionOpenLocked(id) {
+			kept = append(kept, PendingItem{ID: e.ID, At: e.At, Summary: entryTask(e) + " 等你确认"})
+			seen[id] = true
+		}
+	}
+	if len(kept) == 0 {
+		return false
+	}
+	n.remind = kept[0].ID
+	n.text = formatReminderText(kept, n.remindIncludesRecent)
+	return true
+}
+
 func (sp *Super) sendNotificationsForce(force bool) {
 	sp.mu.Lock()
 	if len(sp.notifyBuf) == 0 && !sp.push.dialogsDue() && !sp.apns.hasPendingAlerts() || (!force && time.Since(sp.notifyAt) < notifyEvery) {
@@ -222,6 +269,10 @@ func (sp *Super) sendNotificationsForce(force bool) {
 				continue
 			}
 			n.link = decisionLink(base, n.decision)
+		} else if n.remind != "" {
+			if !sp.refreshQueuedReminderLocked(&n, sp.now()) {
+				continue
+			}
 		} else if n.watchHash != "" && base != "" {
 			n.link = strings.TrimRight(base, "/") + "/" + n.watchHash
 		} else if n.alertHash != "" && base != "" {

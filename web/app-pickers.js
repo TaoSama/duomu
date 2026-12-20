@@ -222,7 +222,7 @@ duomuApp.register(function* (shared) {
     let bottom = 0, centerX = null, maxW = null;
     if ((0, shared.narrow)()) {
       const sel = document.body.classList.contains("show-main")
-        ? ".view:not([hidden]) .composer, .runpane.open .composer, .view:not([hidden]) .keys"
+        ? ".view:not([hidden]) .composer, .view:not([hidden]) #pending-wrap:not([hidden]), .view:not([hidden]) #pending-list:not([hidden]), .runpane.open .composer, .view:not([hidden]) .keys"
         : ".side-foot";
       for (const el of (0, shared.$$)(sel)) {
         if (!el.offsetParent) continue;
@@ -231,12 +231,12 @@ duomuApp.register(function* (shared) {
       }
     } else {
       let mainComp = null;
-      for (const el of (0, shared.$$)(".view:not([hidden]) .composer, .runpane.open .composer")) {
+      for (const el of (0, shared.$$)(".view:not([hidden]) .composer, .view:not([hidden]) #pending-wrap:not([hidden]), .view:not([hidden]) #pending-list:not([hidden]), .runpane.open .composer")) {
         if (!el.offsetParent) continue;
         const r = el.getBoundingClientRect();
         if (r.height <= 0 || r.top >= innerHeight) continue;
         bottom = Math.max(bottom, Math.round(innerHeight - r.top));
-        if (!mainComp && !el.closest(".runpane")) mainComp = r;
+        if (!mainComp && el.classList.contains("composer") && !el.closest(".runpane")) mainComp = r;
       }
       const area = mainComp || (!(0, shared.$)("#app")?.hidden ? (0, shared.$)(".main")?.getBoundingClientRect() : null);
       if (area && area.width > 0) {
@@ -252,11 +252,19 @@ duomuApp.register(function* (shared) {
     else host.style.removeProperty("--toast-max");
   }
 
-  function toast(msg, kind = "", { action, ms, nearFile } = {}) {
+  function toast(msg, kind = "", { action, ms, nearFile, key } = {}) {
+    const host = (0, shared.$)("#toasts");
+    if (key && host) {
+      for (const existing of host.querySelectorAll(".toast")) {
+        if (existing.dataset.toastKey === key) existing._close?.();
+      }
+    }
     const t = document.createElement("div");
     t.className = ["toast", kind, action ? "has-act" : "", nearFile ? "for-file" : ""].filter(Boolean).join(" ");
+    if (key) t.dataset.toastKey = key;
     let timer = null;
     const close = () => { clearTimeout(timer); t.remove(); };
+    t._close = close;
     if (action) {
       const span = document.createElement("span");
       span.className = "toast-msg";
@@ -273,7 +281,7 @@ duomuApp.register(function* (shared) {
     } else {
       t.textContent = msg;
     }
-    (0, shared.$)("#toasts").append(t);
+    host.append(t);
     syncToastPos();
     timer = setTimeout(close, ms ?? (action ? 6000 : kind === "attn" ? 5000 : 2600));
     return close;

@@ -60,8 +60,11 @@ func (sp *Super) taskDecisionLocked(id string, now time.Time) *Entry {
 		}
 		return nil
 	}
-	if !askEntry(entry) {
+	if !askEntry(entry) && entry.Tone != dreamSkillCard && entry.Tone != "leader-decision" {
 		return nil
+	}
+	if sp.isDeferredOpenLocked(entry) {
+		return entry
 	}
 	if index >= 0 && sp.waitsLocked(index, now) ||
 		index < 0 && sp.heldLocked(id) && sp.heldWaitsLocked(entry, now, sp.quotesLocked()) {

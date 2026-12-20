@@ -164,9 +164,15 @@ duomuApp.register(function* (shared) {
     const body = (0, shared.approvalBlocksHTML)(blocks, (0, shared.approvalContextHTML)(a, agent.pane_id));
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
+    const pinSvg = typeof shared.ICON_PIN === "string"
+      ? shared.ICON_PIN
+      : (typeof globalThis.duomuIcons?.svg === "function" ? globalThis.duomuIcons.svg("pin") : "");
+    const deferLabel = globalThis.DuomuI18n?.t("chat.deferPin") ?? "钉住待看";
+    const deferTitle = globalThis.DuomuI18n?.t("chat.deferPinTitle") ?? "转入已钉住：退出待确认、静音全部提醒，选项继续保留";
+    const deferBtn = sig ? `<button type="button" class="reply-defer ask-defer-btn" data-defer-ask="${(0, shared.esc)(agent.pane_id)}" data-defer-sig="${(0, shared.esc)(sig)}" data-defer-summary="${(0, shared.esc)(`${(0, shared.title)(agent)}：${q}`)}" title="${(0, shared.esc)(deferTitle)}" aria-label="${(0, shared.esc)(deferTitle)}">${pinSvg}<span class="reply-defer-txt">${(0, shared.esc)(deferLabel)}</span></button>` : "";
     return `<div class="ask" data-pane="${(0, shared.esc)(agent.pane_id)}" data-sig="${(0, shared.esc)(sig || "")}">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)((0, shared.title)(agent))}</span><span>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askNeedsYou") ?? "需要你确认")}</span><span class="spacer"></span>
-        <a href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askOpen") ?? "打开 →")}</a></div>
+        ${deferBtn}<a href="#/p/${encodeURIComponent(agent.pane_id)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.askOpen") ?? "打开 →")}</a></div>
       <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${(0, shared.approvalBoundaryHTML)(a)}
       ${(0, shared.approvalPreviewHTML)(a)}
@@ -185,6 +191,18 @@ duomuApp.register(function* (shared) {
     if (idea) { (0, shared.$)("#super-input").value = idea; (0, shared.$)("#super-composer")._saveDraft(); (0, shared.grow)((0, shared.$)("#super-input")); (0, shared.$)("#super-input").focus(); }
     const unmuteBtn = e.target.closest("[data-unmute-ask]");
     if (unmuteBtn) { e.preventDefault(); if (typeof shared.unmuteAsk === "function") (0, shared.unmuteAsk)(unmuteBtn.dataset.unmuteAsk); return; }
+    const deferAskBtn = e.target.closest("[data-defer-ask]");
+    if (deferAskBtn) {
+      e.preventDefault();
+      const card = deferAskBtn.closest(".ask[data-pane]");
+      const pane = deferAskBtn.dataset.deferAsk || card?.dataset.pane || "";
+      const sig = deferAskBtn.dataset.deferSig || card?.dataset.sig || "";
+      const summary = deferAskBtn.dataset.deferSummary || "";
+      const choices = [...(card?.querySelectorAll(".choice[data-label]") || [])].map((el) => el.dataset.label).filter(Boolean);
+      const isOn = deferAskBtn.classList.contains("is-on");
+      void shared.deferAsk?.(pane, sig, !isOn, { summary, choices });
+      return;
+    }
     // Answering a stuck agent from here.
     const b = e.target.closest("button"), card = b?.closest(".ask[data-pane]");
     if (!card || card.dataset.busy) return;

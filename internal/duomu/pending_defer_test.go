@@ -3,8 +3,12 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -425,5 +429,413 @@ func TestDeferPendingLeaderDecisionAndNonClosure(t *testing.T) {
 		if p.ID == leaderEntry.ID {
 			t.Fatalf("leader-decision pin was not cleared on settlement: %+v", p)
 		}
+	}
+}
+
+func TestDeferPendingUnpinAfterSevenDaysRestoresActivePending(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	card, _ := sp.Reply(mainThread, "超 7 天退钉恢复测试", "", []string{"方案 A", "方案 B"})
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": card.ID, "deferred": true}); rec.Code != http.StatusOK {
+		t.Fatalf("defer = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Push card outside the 600-entry memory window AND advance past 7 days.
+	sp.mu.Lock()
+	for i := 0; i < keepEntries+10; i++ {
+		e := &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "event",
+			Thread: mainThread,
+			Text:   fmt.Sprintf("filler %d", i),
+			At:     now.Add(time.Duration(i+1) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+	}
+	sp.holdPendingLocked(now)
+	sp.st.trim()
+	sp.mu.Unlock()
+	sp.flush()
+
+	now = now.Add(pendingMaxAge + 72*time.Hour)
+
+	// Un-deferring after >7 days must restore card into active pending & Held (not expire it!).
+	rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": card.ID, "deferred": false})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("un-defer after 7d = %d %s", rec.Code, rec.Body.String())
+	}
+	var out deferPendingResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Restored || out.Deferred || out.Pinned {
+		t.Fatalf("un-defer after 7d result = %+v, want restored=true deferred=false pinned=false", out)
+	}
+	if got := pendingIDs(t, call); !slices.Contains(got, card.ID) {
+		t.Fatalf("card missing from pending after >7d un-defer: %v", got)
+	}
+	sp.mu.Lock()
+	d := sp.decisionLocked(card.ID)
+	sp.mu.Unlock()
+	if d == nil || d.Status != decisionOpen {
+		t.Fatalf("decision after >7d un-defer = %+v, want open", d)
+	}
+
+	// Reload from SQLite: restored window survives restart.
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp2 := &Super{s: &Server{token: "t", home: sp.dir}, db: db, dir: sp.dir, st: reloaded, subs: map[chan struct{}]bool{}, nowFn: func() time.Time { return now }}
+	sp2.mu.Lock()
+	pend2 := sp2.pendingLocked(now)
+	sp2.mu.Unlock()
+	foundAfterReload := false
+	for _, p := range pend2 {
+		if p.ID == card.ID {
+			foundAfterReload = true
+		}
+	}
+	if !foundAfterReload {
+		t.Fatalf("restored >7d card lost after SQLite reload: %+v", pend2)
+	}
+}
+
+func TestDeferPendingProtectedAtMaxPinnedCapAndAtomicRestoreOnAllDeferredCap(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	// Part A: A deferred confirmation card must NOT be evicted by ordinary pins past maxPinned.
+	deferredCard, _ := sp.Reply(mainThread, "满200保护测试卡", "", []string{"同意", "拒绝"})
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": deferredCard.ID, "deferred": true}); rec.Code != http.StatusOK {
+		t.Fatalf("defer = %d %s", rec.Code, rec.Body.String())
+	}
+
+	sp.mu.Lock()
+	normalIDs := make([]string, 0, maxPinned+4)
+	for i := 0; i < maxPinned+4; i++ {
+		e := &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "collie",
+			Thread: mainThread,
+			Text:   fmt.Sprintf("normal-pin-%d", i),
+			At:     now.Add(time.Duration(i+1) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+		normalIDs = append(normalIDs, e.ID)
+	}
+	sp.st.Pinned = append(sp.st.Pinned, normalIDs[:maxPinned-1]...)
+	sp.mu.Unlock()
+	sp.flush()
+
+	for _, nid := range normalIDs[maxPinned-1:] {
+		if err := sp.Pin(nid, true); err != nil {
+			t.Fatalf("Pin(%s): %v", nid, err)
+		}
+	}
+	pins := superPinnedSnapshot(t, call)
+	if len(pins) != maxPinned {
+		t.Fatalf("pinned len = %d, want %d", len(pins), maxPinned)
+	}
+	protected := false
+	for _, p := range pins {
+		if p.ID == deferredCard.ID && p.Deferred {
+			protected = true
+		}
+	}
+	if !protected {
+		t.Fatalf("deferred confirmation card was evicted by ordinary pins")
+	}
+
+	// Part B: When ALL maxPinned slots are open deferred cards, adding one more pin
+	// atomically restores the evicted oldest deferred card back into Pending + Held.
+	sp.mu.Lock()
+	sp.st.Pinned = []string{deferredCard.ID}
+	sp.st.Deferred = map[string]bool{deferredCard.ID: true}
+	for i := 0; i < maxPinned-1; i++ {
+		e := &Entry{
+			ID:      sp.st.nextID("e"),
+			Role:    "collie",
+			Thread:  mainThread,
+			Text:    fmt.Sprintf("def-card-%d", i),
+			Options: []string{"A", "B"},
+			At:      now.Add(time.Duration(i+10) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+		sp.st.Pinned = append(sp.st.Pinned, e.ID)
+		sp.st.Deferred[e.ID] = true
+	}
+	// Push deferredCard outside the 600-entry memory window & advance >7 days.
+	for i := 0; i < keepEntries+5; i++ {
+		e := &Entry{
+			ID:     sp.st.nextID("e"),
+			Role:   "event",
+			Thread: mainThread,
+			Text:   fmt.Sprintf("pad-%d", i),
+			At:     now.Add(time.Duration(i+500) * time.Second),
+		}
+		sp.st.Entries = append(sp.st.Entries, e)
+	}
+	extra := sp.addEntryReplyLocked("collie", mainThread, "extra-normal-pin", "", "", nil, nil, false)
+	sp.mu.Unlock()
+	sp.flush()
+
+	now = now.Add(pendingMaxAge + 48*time.Hour)
+	if err := sp.Pin(extra.ID, true); err != nil {
+		t.Fatalf("Pin overflow over all-deferred cap: %v", err)
+	}
+	if got := pendingIDs(t, call); !slices.Contains(got, deferredCard.ID) {
+		t.Fatalf("evicted open deferred card was NOT restored to pending: %v", got)
+	}
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(reloaded.Held, deferredCard.ID) {
+		t.Fatalf("evicted open deferred card missing from persisted Held: %v", reloaded.Held)
+	}
+}
+
+func TestDeferPendingBlocksTaskWaitRebindAndFailedReviewRetry(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	q1, _ := sp.Reply(mainThread, "原问题 Q1", "", []string{"是", "否"})
+	q2, _ := sp.Reply(mainThread, "新问题 Q2", "", []string{"继续", "停止"})
+
+	taskPath := "tasks/rebind-test.md"
+	sp.mu.Lock()
+	if sp.st.TaskFollowups == nil {
+		sp.st.TaskFollowups = map[string]*TaskFollowup{}
+	}
+	sp.st.TaskFollowups[taskPath] = &TaskFollowup{
+		Path:   taskPath,
+		NextAt: now.Add(time.Hour),
+	}
+	sp.mu.Unlock()
+	if _, err := sp.updateTaskAt(TaskUpdate{
+		Path:     taskPath,
+		Action:   "wait",
+		Decision: q1.ID,
+		At:       now.Add(2 * time.Hour),
+	}, now); err != nil {
+		t.Fatalf("bind q1: %v", err)
+	}
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": q1.ID, "deferred": true}); rec.Code != http.StatusOK {
+		t.Fatalf("defer q1 = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Attempting to rebind task wait to Q2 while Q1 is deferred MUST be rejected.
+	if _, err := sp.updateTaskAt(TaskUpdate{
+		Path:     taskPath,
+		Action:   "wait",
+		Decision: q2.ID,
+		At:       now.Add(4 * time.Hour),
+	}, now); err == nil {
+		t.Fatalf("expected rebind to Q2 while Q1 is deferred to fail")
+	}
+	sp.mu.Lock()
+	dq1 := sp.decisionLocked(q1.ID)
+	sp.mu.Unlock()
+	if dq1 == nil || dq1.Status != decisionOpen {
+		t.Fatalf("q1 decision after rejected rebind = %+v, want open", dq1)
+	}
+
+	// Existing failed "decision" review trigger must NOT retry while decision is deferred.
+	sp.mu.Lock()
+	failedTrig := &Trigger{
+		ID:     sp.st.nextID("t"),
+		Source: taskFollowupSource,
+		Thread: mainThread,
+		Status: "failed",
+		At:     now.Add(-time.Hour),
+	}
+	sp.st.Triggers = append(sp.st.Triggers, failedTrig)
+	task := sp.st.TaskFollowups[taskPath]
+	task.Review = failedTrig.ID
+	task.ReviewKind = "decision"
+	task.ReviewAt = now.Add(-taskReviewRetry - time.Minute)
+	task.ReviewRetried = false
+	reason := sp.taskReviewReasonLocked(task, now.Add(24*time.Hour), map[string]bool{}, false)
+	sp.mu.Unlock()
+	if reason != "" {
+		t.Fatalf("taskReviewReasonLocked retried failed review for deferred decision: %q", reason)
+	}
+}
+
+func TestDeferPendingFiltersAndDropsAlreadyQueuedDailyReminder(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 10, 5, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	var delivered []string
+	var mu sync.Mutex
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		mu.Lock()
+		delivered = append(delivered, fmt.Sprint(payload["text"]))
+		mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer hook.Close()
+
+	sp.mu.Lock()
+	sp.st.Settings.NotifyWebhook = hook.URL
+	sp.mu.Unlock()
+
+	cardA, _ := sp.Reply(mainThread, "旧审批卡 ALPHA", "", []string{"同意", "拒绝"})
+	cardB, _ := sp.Reply(mainThread, "旧审批卡 BETA", "", []string{"同意", "拒绝"})
+	sp.mu.Lock()
+	for _, e := range sp.st.Entries {
+		if e.ID == cardA.ID || e.ID == cardB.ID {
+			e.At = now.Add(-30 * time.Hour)
+		}
+	}
+	sp.notifyBuf = nil
+	sp.remindPendingLocked(now)
+	sp.mu.Unlock()
+
+	// Defer cardA AFTER daily reminder was already queued in notifyBuf, BEFORE flush.
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": cardA.ID, "deferred": true}); rec.Code != http.StatusOK {
+		t.Fatalf("defer cardA = %d %s", rec.Code, rec.Body.String())
+	}
+	sp.sendNotificationsForce(true)
+
+	mu.Lock()
+	got1 := slices.Clone(delivered)
+	delivered = nil
+	mu.Unlock()
+	if len(got1) != 1 || strings.Contains(got1[0], "ALPHA") || !strings.Contains(got1[0], "BETA") {
+		t.Fatalf("flushed daily reminder after deferring A = %+v, want only BETA", got1)
+	}
+
+	// Re-queue reminder for cardB only, defer cardB before flush -> MUST drop completely.
+	sp.mu.Lock()
+	sp.st.RemindedAt = time.Time{}
+	sp.remindLookAt = time.Time{}
+	sp.notifyBuf = nil
+	sp.remindPendingLocked(now)
+	sp.mu.Unlock()
+
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{"id": cardB.ID, "deferred": true}); rec.Code != http.StatusOK {
+		t.Fatalf("defer cardB = %d %s", rec.Code, rec.Body.String())
+	}
+	sp.sendNotificationsForce(true)
+
+	mu.Lock()
+	got2 := slices.Clone(delivered)
+	mu.Unlock()
+	if len(got2) != 0 {
+		t.Fatalf("expected queued daily reminder to be dropped completely when all items deferred, got %+v", got2)
+	}
+}
+
+func TestDeferPendingCoversManagedWorkerAndExternalPaneAsks(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.Local)
+	sp.nowFn = func() time.Time { return now }
+
+	// 1. Managed worker blocked on terminal approval dialog (e.Ask != nil).
+	paneW := "w9:p1"
+	sigW := "sig-worker-approval"
+	sp.mu.Lock()
+	sp.st.Workers["worker-a"] = &Worker{
+		Name:   "worker-a",
+		PaneID: paneW,
+		Status: "blocked",
+		Thread: mainThread,
+	}
+	askEntry := &Entry{
+		ID:     sp.st.nextID("e"),
+		Role:   "event",
+		Thread: mainThread,
+		Tone:   "blocked",
+		Ref:    "worker-a",
+		Text:   "worker-a 等待权限审批",
+		At:     now.Add(-26 * time.Hour),
+		Ask: &DialogAsk{
+			Pane:    paneW,
+			Sig:     sigW,
+			Choices: []string{"允许一次", "拒绝"},
+		},
+	}
+	sp.st.Entries = append(sp.st.Entries, askEntry)
+	sp.mu.Unlock()
+	sp.flush()
+
+	rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane":     paneW,
+		"sig":      sigW,
+		"summary":  "worker-a：允许执行脚本？",
+		"choices":  []string{"允许一次", "拒绝"},
+		"deferred": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("defer managed pane = %d %s", rec.Code, rec.Body.String())
+	}
+	sp.mu.Lock()
+	if !sp.isAskMutedLocked(paneW, sigW) {
+		sp.mu.Unlock()
+		t.Fatalf("expected managed pane to be ask-muted after defer")
+	}
+	if sp.decisionOpenLocked(askEntry.ID) {
+		sp.mu.Unlock()
+		t.Fatalf("expected decisionOpenLocked=false for deferred managed pane ask")
+	}
+	sp.mu.Unlock()
+
+	pins := superPinnedSnapshot(t, call)
+	foundPanePin := false
+	for _, p := range pins {
+		if p.ID == panePinID(paneW) && p.Pane == paneW && p.Deferred && len(p.Options) == 2 {
+			foundPanePin = true
+		}
+	}
+	if !foundPanePin {
+		t.Fatalf("managed pane missing from pinned snapshot: %+v", pins)
+	}
+
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ma, ok := reloaded.MutedAsks[paneW]; !ok || !ma.Deferred || ma.Sig != sigW {
+		t.Fatalf("reloaded MutedAsks[%s] = %+v, want Deferred=true Sig=%q", paneW, ma, sigW)
+	}
+
+	// Answering the dialog automatically clears the deferred pane pin.
+	sp.mu.Lock()
+	sp.settleAskLocked(paneW, "允许一次", byYou)
+	sp.mu.Unlock()
+	if pinsAfter := superPinnedSnapshot(t, call); len(pinsAfter) != 0 {
+		t.Fatalf("expected deferred pane pin to auto-clear on settleAskLocked, got %+v", pinsAfter)
+	}
+
+	// 2. External non-worker pane approval dialog deferred by pane+sig and unpinned via /api/super/pin.
+	paneExt := "ext-4:p1"
+	sigExt := "sig-ext-approval"
+	if rec := call(http.MethodPost, "/api/super/defer-pending", map[string]any{
+		"pane":     paneExt,
+		"sig":      sigExt,
+		"summary":  "external-cli：确认运行迁移？",
+		"choices":  []string{"继续", "取消"},
+		"deferred": true,
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("defer external pane = %d %s", rec.Code, rec.Body.String())
+	}
+	pinsExt := superPinnedSnapshot(t, call)
+	if len(pinsExt) != 1 || pinsExt[0].ID != panePinID(paneExt) || !pinsExt[0].Deferred {
+		t.Fatalf("external pane pin = %+v", pinsExt)
+	}
+	if rec := call(http.MethodPost, "/api/super/pin", map[string]any{"id": panePinID(paneExt), "pinned": false}); rec.Code != http.StatusOK {
+		t.Fatalf("unpin external pane = %d %s", rec.Code, rec.Body.String())
+	}
+	if pinsFinal := superPinnedSnapshot(t, call); len(pinsFinal) != 0 {
+		t.Fatalf("expected external pane pin cleared after unpin, got %+v", pinsFinal)
 	}
 }

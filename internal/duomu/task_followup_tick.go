@@ -87,6 +87,9 @@ func (sp *Super) taskReviewReasonLocked(task *TaskFollowup, now time.Time, answe
 		}
 	}
 
+	if task.Waiting && sp.taskDecisionLocked(task.Decision, now) != nil {
+		return ""
+	}
 	if task.Review != "" {
 		if answered == nil && (task.ReviewKind == "offline" || task.ReviewKind == "reconnected") {
 			return ""
@@ -100,9 +103,6 @@ func (sp *Super) taskReviewReasonLocked(task *TaskFollowup, now time.Time, answe
 				return task.ReviewKind
 			}
 		}
-		return ""
-	}
-	if task.Waiting && (sp.taskDecisionLocked(task.Decision, now) != nil || sp.deferredDecisionOpenLocked(task.Decision)) {
 		return ""
 	}
 	if !waitingChat && !task.OfflineAt.IsZero() {

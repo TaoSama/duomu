@@ -365,17 +365,17 @@ a.url:hover { text-decoration-color: currentColor; }
   pointer-events: none;
 }
 .toast {
-  display: flex; align-items: center; justify-content: space-between; gap: 24px;
-  min-height: 48px; max-width: 100%; padding: 12px 16px; border-radius: calc(12px * var(--round));
+  display: flex; align-items: center; justify-content: space-between; gap: 20px;
+  min-height: 40px; max-width: 100%; padding: 8px 14px; border-radius: calc(12px * var(--round));
   font-size: var(--fs-body); line-height: var(--lh-ui); text-align: left; overflow-wrap: anywhere;
   background: var(--fg); color: var(--bg); box-shadow: var(--shadow);
   pointer-events: auto; animation: rise .2s ease-out;
 }
-.toast.has-act { padding-block: 2px; }
-.toast-msg { flex: 1; min-width: 0; padding: 10px 0; text-align: left; }
+.toast.has-act { padding-block: 4px; }
+.toast-msg { flex: 1; min-width: 0; padding: 4px 0; text-align: left; }
 .toast-act {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
-  min-width: 44px; min-height: 44px; padding: 0 8px; margin-right: -8px;
+  min-width: 32px; min-height: 32px; padding: 0 10px; margin-right: -4px;
   border: 0; border-radius: calc(8px * var(--round)); background: transparent;
   color: var(--toast-act); font-size: var(--fs-body); font-weight: var(--fw-medium);
   white-space: nowrap; cursor: pointer; transition: background .12s;
@@ -408,6 +408,10 @@ a.url:hover { text-decoration-color: currentColor; }
 .open-current svg { width: 14px; height: 14px; }
 .open-current:hover { color: color-mix(in srgb, var(--info) 80%, var(--fg)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .toast { min-height: 48px; padding: 10px 14px; }
+  .toast.has-act { padding-block: 2px; }
+  .toast-msg { padding: 10px 0; }
+  .toast-act { min-width: 44px; min-height: 44px; padding: 0 8px; margin-right: -8px; }
   .fv-body.plain { padding: 22px 18px; }
   .open-current { width: 100%; min-height: 44px; justify-content: center; align-self: stretch;
     border: var(--bw) solid var(--line-2); border-radius: var(--btn-radius); background: var(--bg);

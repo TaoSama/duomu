@@ -324,9 +324,14 @@ func normalizeWorkerTitle(v string) string {
 
 // MutedAsk records a blocked pane whose approval reminder the user folded
 // without answering or approving the underlying terminal prompt.
+// When Deferred is true, the pane is also surfaced in Pinned so the user can
+// return and answer its live terminal choices after muting all reminders.
 type MutedAsk struct {
-	Sig     string    `json:"sig,omitempty"`
-	MutedAt time.Time `json:"muted_at"`
+	Sig      string    `json:"sig,omitempty"`
+	MutedAt  time.Time `json:"muted_at"`
+	Deferred bool      `json:"deferred,omitempty"`
+	Summary  string    `json:"summary,omitempty"`
+	Choices  []string  `json:"choices,omitempty"`
 }
 
 type State struct {
@@ -348,6 +353,9 @@ type State struct {
 	// Deferred marks pending --opt/--check/decision cards moved into Pinned so
 	// they stay actionable without expiring or triggering any reminders.
 	Deferred map[string]bool `json:"-"`
+	// PendingResumed records when a deferred confirmation was restored back to
+	// pending so cards deferred past pendingMaxAge get a fresh 7-day window.
+	PendingResumed map[string]time.Time `json:"-"`
 	// Held: --opt/--check messages still waiting on the human that fell out
 	// of Entries (pending_hold.go). RemindedAt: the last daily reminder.
 	Held       []string  `json:"held,omitempty"`
@@ -366,6 +374,7 @@ func defaultState() *State {
 		ManagedWorktrees: map[string]*ManagedWorktree{},
 		Dismissed:        map[string]bool{},
 		Deferred:         map[string]bool{},
+		PendingResumed:   map[string]time.Time{},
 		MutedAsks:        map[string]MutedAsk{},
 		Policies: []Policy{
 			{Source: "webhook:github", Action: "candidate"},
@@ -416,12 +425,13 @@ func (st *State) trim() {
 	if n := len(st.Entries); n > keepEntries {
 		st.Entries = append([]*Entry(nil), st.Entries[n-keepEntries:]...)
 	}
-	if n := len(st.Pinned); n > maxPinned {
-		for _, id := range st.Pinned[:n-maxPinned] {
+	if len(st.Pinned) > maxPinned {
+		kept, evicted := trimPinnedPreferringDeferred(st.Pinned, st.Deferred, maxPinned)
+		for _, id := range evicted {
 			delete(st.PinAuto, id)
 			delete(st.Deferred, id)
 		}
-		st.Pinned = append([]string(nil), st.Pinned[n-maxPinned:]...)
+		st.Pinned = kept
 	}
 	for _, th := range st.Threads {
 		if n := len(th.Triggers); n > 60 {

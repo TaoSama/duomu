@@ -455,7 +455,7 @@ duomuApp.register(function* (shared) {
           deleteOptDraft(savedId, { releaseFiles: false });
           if (wasDeferred) {
             shared.clearDeferredPinOptimistic?.(savedId);
-            (0, shared.toast)?.(tx("chat.deferSettledToast", "已拍板 · 已自动取消钉住"));
+            (0, shared.toast)?.(tx("chat.deferSettledToast", "已拍板 · 已自动取消钉住"), "", { key: "defer-pending" });
           }
         } else {
           payload.finish(true);
@@ -467,7 +467,7 @@ duomuApp.register(function* (shared) {
         deleteOptDraft(savedId, { releaseFiles: false });
         if (wasDeferred) {
           shared.clearDeferredPinOptimistic?.(savedId);
-          (0, shared.toast)?.(tx("chat.deferSettledToast", "已拍板 · 已自动取消钉住"));
+          (0, shared.toast)?.(tx("chat.deferSettledToast", "已拍板 · 已自动取消钉住"), "", { key: "defer-pending" });
         }
       }
     } catch (err) {

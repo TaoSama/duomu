@@ -258,6 +258,21 @@ func (sp *Super) deleteEntryMarkers(tx *sql.Tx, entries map[string]bool) error {
 			return err
 		}
 	}
+	if len(sp.st.PendingResumed) > 0 {
+		kept := map[string]time.Time{}
+		for id, at := range sp.st.PendingResumed {
+			if !at.IsZero() && !entries[id] {
+				kept[id] = at
+			}
+		}
+		data, err := json.Marshal(kept)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE kv SET v = ? WHERE k = ?`, string(data), "pending_resumed"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
