@@ -259,9 +259,9 @@ duomuApp.register(function* (shared) {
       }
     }
     for (const [id, loc] of pinnedLocal) {
-      if (s.pinned.some((p) => p?.id === id) === loc.pinned) pinnedLocal.delete(id);
+      if (s.pinned.some((p) => p?.id === id && (!p.deferred || p.regular)) === loc.pinned) pinnedLocal.delete(id);
     }
-    if (s.livePending && typeof shared.optCompose !== "undefined") shared.optCompose?.reconcileServerPending?.(s.pending);
+    if (s.livePending && typeof shared.optCompose !== "undefined") shared.optCompose?.reconcileServerPending?.([...s.pending, ...(s.other_pending || []), ...s.pinned.filter((p) => p?.deferred)]);
     if (typeof shared.reconcileClearPendingLocal === "function") shared.reconcileClearPendingLocal(s, shared.state?.agents);
     return s;
   }

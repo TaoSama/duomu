@@ -180,7 +180,7 @@ func (sp *Super) reopenManualCloseLocked(topic string) {
 func (sp *Super) topicPendingIDsLocked(topic string, now time.Time) []string {
 	var ids []string
 	for i, e := range sp.st.Entries {
-		if e.Topic != topic || e.Removed || !isMainThread(e.Thread) || !sp.waitsLocked(i, now) {
+		if e.Topic != topic || e.Removed || !isMainThread(e.Thread) || sp.st.isDeferred(e.ID) || !sp.waitsLocked(i, now) {
 			continue
 		}
 		ids = append(ids, e.ID)
@@ -188,7 +188,7 @@ func (sp *Super) topicPendingIDsLocked(topic string, now time.Time) []string {
 	if len(sp.st.Held) > 0 {
 		quoted := sp.quotesLocked()
 		for _, id := range sp.st.Held {
-			if slices.Contains(ids, id) {
+			if sp.st.isDeferred(id) || slices.Contains(ids, id) {
 				continue
 			}
 			e := sp.peekHeldEntryLocked(id)
@@ -224,6 +224,11 @@ func (sp *Super) topicExistsLocked(topic string) bool {
 	}
 	// A topic visible only through a held decision (its entries left the memory
 	// window) must still be closeable: topicViewsLocked surfaces it the same way.
+	for _, id := range sp.st.Deferred {
+		if e := sp.heldEntryLocked(id); e != nil && isMainThread(e.Thread) && e.Topic == topic {
+			return true
+		}
+	}
 	return len(sp.topicPendingIDsLocked(topic, sp.now())) > 0
 }
 

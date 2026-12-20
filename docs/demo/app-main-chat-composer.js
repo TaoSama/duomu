@@ -172,6 +172,8 @@ duomuApp.register(function* (shared) {
       }
       return;
     }
+    const defer = ev.target.closest("[data-defer-pending], [data-resume-pending]");
+    if (defer) { ev.preventDefault(); ev.stopPropagation(); await (0, shared.deferPending)(defer); return; }
     const dismiss = ev.target.closest(".reply-dismiss[data-reply-dismiss]");
     if (dismiss) { ev.preventDefault(); await (0, shared.dismissReplyReminder)(dismiss.dataset.replyDismiss, scope); return; }
     const ack = ev.target.closest(".reply-ack[data-ack]");
@@ -233,6 +235,8 @@ duomuApp.register(function* (shared) {
   (0, shared.$)("#run-thread").addEventListener("click", onReplyOpt);
 
   (0, shared.$)("#pending-wrap").addEventListener("click", (ev) => {
+    const defer = ev.target.closest("[data-defer-pending], [data-resume-pending]");
+    if (defer) { ev.preventDefault(); ev.stopPropagation(); void shared.deferPending(defer); return; }
     if (ev.target.closest("[data-clear-all]")) { ev.preventDefault(); ev.stopPropagation(); if (typeof shared.openClearPendingSheet === "function") (0, shared.openClearPendingSheet)(); return; }
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); (0, shared.dismissPending)(dis.dataset.dismiss); return; }

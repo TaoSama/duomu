@@ -22,7 +22,8 @@ type Entry struct {
 	// Quick-reply choices Collie offered with its question; tapped to answer.
 	Options []string `json:"options,omitempty"`
 	// AutoPick persists the optional Hub-owned countdown and its automatic outcome.
-	AutoPick *AutoPick `json:"auto_pick,omitempty"`
+	AutoPick  *AutoPick  `json:"auto_pick,omitempty"`
+	ResumedAt *time.Time `json:"resumed_at,omitempty"` // renews a parked option’s lifetime when restored after expiry
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
 	Check         bool           `json:"check,omitempty"`
 	InboxReminder *inboxReminder `json:"inbox_reminder,omitempty"`

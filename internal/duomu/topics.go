@@ -189,6 +189,21 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			out[i].Latest = e.At
 		}
 	}
+	for _, id := range sp.st.Deferred {
+		e := sp.heldEntryLocked(id)
+		if e == nil || e.Topic == "" || !isMainThread(e.Thread) {
+			continue
+		}
+		_, existed := index[e.Topic]
+		i := ensure(e.Topic)
+		if !existed {
+			out[i].Count = 1
+		}
+		if e.At.After(out[i].LastChatAt) {
+			out[i].LastChatAt, out[i].Latest = e.At, e.At
+		}
+		out[i].State = topicDoing
+	}
 	for _, p := range pending {
 		e := sp.memEntryLocked(p.ID)
 		if e == nil {

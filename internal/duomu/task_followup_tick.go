@@ -28,6 +28,14 @@ func (sp *Super) taskTriggerCurrentLocked(trigger *Trigger) bool {
 	return task != nil && task.Review == trigger.ID && task.ClosedAt.IsZero()
 }
 
+func (sp *Super) taskTriggerDeferredLocked(trigger *Trigger) bool {
+	if trigger.Source != taskFollowupSource {
+		return false
+	}
+	task := sp.st.TaskFollowups[trigger.Ref]
+	return task != nil && task.Review == trigger.ID && sp.st.isDeferred(task.Decision)
+}
+
 func (sp *Super) tickTaskFollowupsLocked(now time.Time, answered map[string]bool) {
 	sp.syncArchivedTasksLocked(now)
 	for _, current := range sp.st.TaskFollowups {
@@ -70,6 +78,9 @@ func (sp *Super) tickTaskFollowupsLocked(now time.Time, answered map[string]bool
 }
 
 func (sp *Super) taskReviewReasonLocked(task *TaskFollowup, now time.Time, answered map[string]bool, nativeDialog bool) string {
+	if task.Waiting && sp.st.isDeferred(task.Decision) {
+		return ""
+	}
 	worker := sp.taskWorkerLocked(task)
 	waitingChat := task.Waiting && !nativeDialog
 	if answered != nil && worker != nil {

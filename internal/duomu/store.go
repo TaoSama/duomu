@@ -345,6 +345,8 @@ type State struct {
 	// PinAuto marks pinned entries owned by the leader auto-pin feature. It is
 	// not part of the snapshot serialization; it persists through its own kv key.
 	PinAuto map[string]bool `json:"-"`
+	// Deferred holds undecided chat cards independently of ordinary pins.
+	Deferred []string `json:"deferred_pending,omitempty"`
 	// Held: --opt/--check messages still waiting on the human that fell out
 	// of Entries (pending_hold.go). RemindedAt: the last daily reminder.
 	Held       []string  `json:"held,omitempty"`

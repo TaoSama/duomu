@@ -194,7 +194,7 @@ test("#5, #6, #7, #9 CSS contracts: foldable update-bar, dual-banner stagger, dy
   assert.match(sharedBlock, /#v-duomu\s+\.d-meta\s*\{[^}]*flex-wrap:\s*wrap;[^}]*gap:\s*0 8px/);
 });
 
-test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist and CSS hides squeezed summary on <=440px", () => {
+test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist and CSS compresses only the bar on <=440px", () => {
   const classes = new Set();
   const makeEl = () => ({
     hidden: false, innerHTML: "",
@@ -232,7 +232,7 @@ test("#8: renderPendingBar marks .multi-bucket only when all 3 states coexist an
   assert.equal(classes.has("multi-bucket"), false);
 
   const composerCSS = readWeb("app-composer.css");
-  assert.match(composerCSS, /@media\s*\(max-width:\s*440px\)\s*\{[\s\S]*\.pending-wrap\.multi-bucket\s+:is\(\.pending-sep,\s*\.pending-sum\)\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(composerCSS, /@media\s*\(max-width:\s*440px\)\s*\{[\s\S]*\.pending-wrap\.multi-bucket\s+\.pending-main\s+:is\(\.pending-sep,\s*\.pending-sum\)\s*\{\s*display:\s*none;\s*\}/);
   assert.match(composerCSS, /\.pending-wrap\.multi-bucket\s+\.pending-label\s*\{\s*flex:\s*1 1 auto;\s*\}/);
 });
 

@@ -23,16 +23,20 @@ const (
 	remindLookEvery = 10 * time.Minute
 )
 
-// askEntry: a message of Collie's in the main chat that asks the human something.
+// askEntry identifies a chat message asking for a choice or acknowledgement.
 func askEntry(e *Entry) bool {
-	return e != nil && e.ID != "" && e.Role == "collie" && (e.Thread == "" || e.Thread == mainThread) &&
+	return e != nil && e.ID != "" && e.Role == "collie" && !e.Removed && e.Ask == nil &&
 		(len(cleanOptions(e.Options)) > 0 || e.Check)
 }
 
 // askExpired: a --opt question nobody answered for a week is dropped; a
 // --check waits until it is seen.
 func askExpired(e *Entry, now time.Time) bool {
-	return !e.Check && !now.IsZero() && !e.At.IsZero() && now.Sub(e.At) > pendingMaxAge
+	at := e.At
+	if e.ResumedAt != nil {
+		at = *e.ResumedAt
+	}
+	return !e.Check && !now.IsZero() && !at.IsZero() && now.Sub(at) > pendingMaxAge
 }
 
 // waitsLocked: the message at Entries[i] asks and is still unsettled.
@@ -51,7 +55,7 @@ func (sp *Super) waitsWithDismissedLocked(i int, now time.Time, dismissed map[st
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)
 	}
-	if !askEntry(e) || dismissed[e.ID] || askExpired(e, now) || e.AutoPick != nil && e.AutoPick.State == autoPickFired {
+	if !askEntry(e) || dismissed[e.ID] || (!sp.st.isDeferred(e.ID) && askExpired(e, now)) || e.AutoPick != nil && e.AutoPick.State == autoPickFired {
 		return false
 	}
 	task := sp.taskForDecisionLocked(e.ID)
@@ -71,7 +75,7 @@ func (sp *Super) heldWaitsWithDismissedLocked(e *Entry, now time.Time, quoted ma
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)
 	}
-	return !dismissed[e.ID] && !askExpired(e, now) && decisionReply(e, quoted[e.ID]) == nil &&
+	return !dismissed[e.ID] && (sp.st.isDeferred(e.ID) || !askExpired(e, now)) && decisionReply(e, quoted[e.ID]) == nil &&
 		!(e.AutoPick != nil && e.AutoPick.State == autoPickFired) &&
 		!sp.taskForDecisionLocked(e.ID).settledDecision(e.ID)
 }
@@ -133,6 +137,12 @@ func (sp *Super) heldLocked(id string) bool {
 func (sp *Super) nextHeldLocked(now time.Time, dismissed map[string]bool, lookup func(string) *Entry) (keep, drop []string) {
 	seen, quoted := map[string]bool{}, sp.quotesLocked()
 	for _, id := range sp.st.Held {
+		if sp.st.isDeferred(id) {
+			if dismissed[id] {
+				drop = append(drop, id)
+			}
+			continue
+		}
 		if e := lookup(id); e != nil && !seen[id] && sp.heldWaitsWithDismissedLocked(e, now, quoted, dismissed) {
 			keep, seen[id] = append(keep, id), true
 		} else {
@@ -140,13 +150,18 @@ func (sp *Super) nextHeldLocked(now time.Time, dismissed map[string]bool, lookup
 		}
 	}
 	for i := 0; i < len(sp.st.Entries)-keepEntries; i++ {
-		if e := sp.st.Entries[i]; sp.waitsWithDismissedLocked(i, now, dismissed) && !seen[e.ID] {
+		if e := sp.st.Entries[i]; !sp.st.isDeferred(e.ID) && sp.waitsWithDismissedLocked(i, now, dismissed) && !seen[e.ID] {
 			keep, seen[e.ID] = append(keep, e.ID), true
 		}
 	}
 	if n := len(keep); n > maxHeld {
 		drop = append(drop, keep[:n-maxHeld]...)
 		keep = keep[n-maxHeld:]
+	}
+	for _, id := range sp.st.Deferred {
+		if !dismissed[id] {
+			keep = append(keep, id)
+		}
 	}
 	return keep, drop
 }
@@ -175,22 +190,32 @@ func (sp *Super) remindPendingLocked(now time.Time) {
 	if len(old) == 0 {
 		return
 	}
+	entry := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Text: reminderText(old, includesRecent), At: now, Ref: old[0].ID, Tone: toneRemind}
+	buffered := len(sp.notifyBuf)
+	if err := sp.commitReminderLocked(entry); err != nil {
+		log.Printf("save daily reminder: %v", err)
+		return
+	}
+	if len(sp.notifyBuf) > buffered {
+		sp.notifyBuf[buffered].reminderItems = old
+		sp.notifyBuf[buffered].reminderAt = now
+	}
+}
+
+func reminderText(items []PendingItem, includesRecent bool) string {
 	var sums []string
-	for _, p := range old[:min(len(old), remindList)] {
+	for _, p := range items[:min(len(items), remindList)] {
 		sums = append(sums, clip(p.Summary, 40))
 	}
 	prefix := "等你超过一天"
 	if includesRecent {
 		prefix = "等你处理"
 	}
-	text := fmt.Sprintf("有 %d 件事%s：%s", len(old), prefix, strings.Join(sums, "；"))
-	if len(old) > remindList {
-		text += fmt.Sprintf(" 等 %d 件", len(old))
+	text := fmt.Sprintf("有 %d 件事%s：%s", len(items), prefix, strings.Join(sums, "；"))
+	if len(items) > remindList {
+		text += fmt.Sprintf(" 等 %d 件", len(items))
 	}
-	entry := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Text: text, At: now, Ref: old[0].ID, Tone: toneRemind}
-	if err := sp.commitReminderLocked(entry); err != nil {
-		log.Printf("save daily reminder: %v", err)
-	}
+	return text
 }
 
 // toneRemind marks the daily reminder; Ref is the oldest thing it lists.

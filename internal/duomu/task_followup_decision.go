@@ -64,7 +64,7 @@ func (sp *Super) taskDecisionLocked(id string, now time.Time) *Entry {
 		return nil
 	}
 	if index >= 0 && sp.waitsLocked(index, now) ||
-		index < 0 && sp.heldLocked(id) && sp.heldWaitsLocked(entry, now, sp.quotesLocked()) {
+		index < 0 && (sp.heldLocked(id) || sp.st.isDeferred(id)) && sp.heldWaitsLocked(entry, now, sp.quotesLocked()) {
 		return entry
 	}
 	return nil

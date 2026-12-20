@@ -259,7 +259,7 @@ func entryTask(e *Entry) string {
 
 // isDecision: the entry asks you to decide, and the page can open it.
 func isDecision(e *Entry) bool {
-	return e.Ask != nil || (e.Role == "collie" && (e.Thread == "" || e.Thread == mainThread) && (len(e.Options) > 0 || e.Check))
+	return e.Ask != nil || askEntry(e)
 }
 
 // decisionLocked describes the decision entry id announced; nil if it isn't one.
@@ -326,6 +326,15 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer, error) 
 	} else { // out of memory: a quote of it may still be in
 		r = decisionReply(e, sp.quotesLocked()[e.ID])
 	}
+	if r == nil && idx < 0 && !isMainThread(e.Thread) && !sp.heldLocked(e.ID) && !sp.st.isDeferred(e.ID) {
+		var replies []*Entry
+		err := loadRows(sp.db, `SELECT data FROM entries WHERE n > ? AND data->'re'->>'entry' = ? ORDER BY n`,
+			func(reply *Entry) { replies = append(replies, reply) }, idNum(e.ID), e.ID)
+		if err != nil {
+			return "", nil, err
+		}
+		r = decisionReply(e, replies)
+	}
 	if e.Tone == "leader-decision" {
 		status, answer := sp.leaderDecisionOutcomeLocked(e, r)
 		return status, answer, nil
@@ -336,9 +345,9 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer, error) 
 	switch {
 	case task.settledDecision(e.ID):
 		return decisionDone, nil, nil
-	case askExpired(e, time.Now()):
+	case !sp.st.isDeferred(e.ID) && askExpired(e, sp.now()):
 		return decisionExpired, nil, nil
-	case idx < 0 && !sp.heldLocked(e.ID): // gone from the working set, not held: it was settled
+	case idx < 0 && isMainThread(e.Thread) && !sp.heldLocked(e.ID) && !sp.st.isDeferred(e.ID): // gone from the working set, not held: it was settled
 		return decisionDone, nil, nil
 	}
 	return decisionOpen, nil, nil
@@ -356,6 +365,9 @@ func (sp *Super) decisionForPaneLocked(pane string) *Decision {
 // decisionOpenLocked: a notice about a decision that was settled before it
 // went out is dropped.
 func (sp *Super) decisionOpenLocked(id string) bool {
+	if sp.st.isDeferred(id) {
+		return false
+	}
 	d := sp.decisionLocked(id)
 	return d == nil || d.Status == decisionOpen
 }

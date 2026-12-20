@@ -252,6 +252,9 @@ func (sp *Super) tick(parent context.Context) {
 				}
 			}
 		}
+		if sp.taskTriggerDeferredLocked(t) {
+			continue
+		}
 		if !sp.taskTriggerCurrentLocked(t) {
 			t.Status = "ignored"
 			sp.changed()

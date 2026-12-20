@@ -414,3 +414,9 @@ a.url:hover { text-decoration-color: currentColor; }
     text-decoration: none; color: var(--fg-2); font-weight: var(--fw-medium); }
   .open-current:hover { color: var(--fg-2); background: var(--bg-3); }
 }
+
+.pending-defer-toast { position: relative; }
+.pending-defer-toast .toast-act { min-width: var(--seg-h); min-height: var(--seg-h); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .pending-defer-toast .toast-act { min-width: 44px; min-height: 44px; }
+}

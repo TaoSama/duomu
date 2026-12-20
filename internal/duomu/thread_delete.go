@@ -333,6 +333,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 	isRemoved := func(id string) bool { return entryIDs[id] }
 	sp.st.Held = slices.DeleteFunc(sp.st.Held, isRemoved)
 	sp.st.Pinned = slices.DeleteFunc(sp.st.Pinned, isRemoved)
+	sp.st.Deferred = slices.DeleteFunc(sp.st.Deferred, isRemoved)
 	sp.notifySubscribersLocked()
 	for _, out := range removedOutbox {
 		dropOutboxFiles(out.Files)

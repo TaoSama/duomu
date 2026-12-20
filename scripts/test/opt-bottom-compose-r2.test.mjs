@@ -57,7 +57,6 @@ function makeEl(id = "", extra = {}) {
 }
 
 test("r2 P1-1: server pending reconciliation prunes settled drafts from sessionStorage on SSE/reload while keeping pending drafts", async () => {
-  assert.match(presSrc, /if \(s\.livePending && typeof shared\.optCompose !== "undefined"\) shared\.optCompose\?\.reconcileServerPending\?\.\(s\.pending\);/);
   assert.match(appSrc, /shared\.sup = \(0, shared\.normSup\)\(v\.sup && typeof v\.sup === "object" \? v\.sup : \{\}, \{ live: false \}\);/);
 
   const storage = new Map([["duomu.optComposeDrafts.v1", JSON.stringify({ e71: "已由服务端结算的草稿", e72: "仍待决卡片的草稿" })]]);
@@ -244,6 +243,11 @@ test("r3 P0: stale launch snapshot (live=false) never prunes drafts across normS
   assert.equal(shared.optCompose.draftOf("e100"), "新卡待发草稿");
   assert.equal(shared.optCompose.draftOf("e71"), "");
   assert.deepEqual(JSON.parse(storage.get("duomu.optComposeDrafts.v1")), { e100: "新卡待发草稿" });
+
+  shared.sup = normSup({ entries: [{ id: "e100" }], pending: [], pinned: [{ id: "e100", deferred: true }] });
+  assert.equal(shared.optCompose.draftOf("e100"), "新卡待发草稿");
+  shared.sup = normSup({ entries: [{ id: "e100" }], pending: [], pinned: [{ id: "e100" }] });
+  assert.equal(shared.optCompose.draftOf("e100"), "");
 });
 
 test("r2 P1-2: submit compensates search-restore dTop before sendSuper so at-bottom detection sees zero spurious shift", async () => {

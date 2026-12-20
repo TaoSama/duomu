@@ -472,7 +472,7 @@ duomuApp.register(function* (shared) {
     return true;
   }
 
-  const livePendingList = () => (shared.sup?.livePending ? (shared.sup.pending || []) : null);
+  const livePendingList = () => (shared.sup?.livePending ? [...(shared.sup.pending || []), ...(shared.sup.other_pending || []), ...(shared.sup.pinned || []).filter((p) => p?.deferred)] : null);
 
   function reconcileServerPending(list) {
     const pending = Array.isArray(list) ? list : livePendingList();

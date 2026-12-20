@@ -112,6 +112,10 @@ func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup 
 		view.Status = "closed"
 	case task.Waiting:
 		view.Owner, view.Status = "", "waiting"
+		if sp.st.isDeferred(task.Decision) {
+			view.Decision, view.NextAt = task.Decision, time.Time{}
+			break
+		}
 		if sp.taskDecisionLocked(task.Decision, now) == nil {
 			view.LastDecision = task.Decision
 			if !task.OfflineAt.IsZero() {

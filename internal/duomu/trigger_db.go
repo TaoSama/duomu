@@ -108,6 +108,13 @@ func (sp *Super) commitWorkerReportLocked(t *Trigger, th *Thread, entry *Entry, 
 }
 
 func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, changes *autoPickChanges, receipt *reportReceipt, skillChoice *dreamSkillChoice, checks *topicCheckAcks, replacements ...*Entry) error {
+	var nextDeferred []string
+	if id := deferredAnswerID(entry); sp.st.isDeferred(id) {
+		prompt := sp.heldEntryLocked(id)
+		if prompt != nil && decisionReply(prompt, []*Entry{entry}) != nil {
+			nextDeferred = sp.st.withoutDeferred(func(key string) bool { return key == id })
+		}
+	}
 	sp.tagEntryLocked(entry) // saved with its topic
 	doneTopic, doneAt, closesTopic, reopenTopic := sp.topicDoneTransitionLocked(entry, worker)
 	if checks != nil && checks.closesTopic {
@@ -177,6 +184,9 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 	if err := changes.writeTx(tx); err != nil {
 		return err
 	}
+	if err := writeDeferredTx(tx, nextDeferred); err != nil {
+		return err
+	}
 	if err := checks.writeTx(tx); err != nil {
 		return err
 	}
@@ -186,6 +196,7 @@ func (sp *Super) commitTriggerReportReceiptLocked(t *Trigger, th *Thread, entry 
 	if hasTopicDoneKV {
 		sp.applyCommittedTopicDoneLocked(doneTopic, doneAt, closesTopic, reopenTopic)
 	}
+	sp.applyDeferredLocked(nextDeferred)
 	sp.applyTopicCheckAcksLocked(checks)
 	sp.applyAutoPickChangesLocked(changes)
 	if progress != nil {

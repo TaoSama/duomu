@@ -80,13 +80,14 @@ func (sp *Super) applyAutoPickChangesLocked(changes *autoPickChanges) {
 		replaced := false
 		for i, current := range sp.st.Entries {
 			if current.ID == entry.ID {
-				*sp.st.Entries[i] = *entry
+				// Reply callers can still hold the previously published entry.
+				sp.st.Entries[i] = entry
 				replaced = true
 				break
 			}
 		}
 		if current, ok := sp.heldCache[entry.ID]; ok && current != nil {
-			*current = *entry
+			sp.heldCache[entry.ID] = entry
 			replaced = true
 		}
 		if !replaced && sp.heldLocked(entry.ID) {

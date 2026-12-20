@@ -16,6 +16,10 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 	if err != nil {
 		return err
 	}
+	var nextDeferred []string
+	if previous := sp.st.TaskFollowups[task.Path]; previous != nil && task.settledDecision(previous.Decision) {
+		nextDeferred = sp.st.withoutDeferred(func(id string) bool { return id == previous.Decision })
+	}
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
@@ -41,12 +45,16 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 			return err
 		}
 	}
+	if err := writeDeferredTx(tx, nextDeferred); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	if sp.st.TaskFollowups == nil {
 		sp.st.TaskFollowups = map[string]*TaskFollowup{}
 	}
+	sp.applyDeferredLocked(nextDeferred)
 	sp.st.TaskFollowups[task.Path] = task
 	if len(autoChanges) == 1 {
 		sp.applyAutoPickChangesLocked(autoChanges[0])

@@ -128,6 +128,13 @@ func writeLeaderJSON(tx *sql.Tx, object any, query string, keys ...any) error {
 }
 
 func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entry) error {
+	var nextDeferred []string
+	if run != nil {
+		previous := sp.leaders.runs[run.ID]
+		if previous.Decision != run.Decision || run.State != "waiting_human" {
+			nextDeferred = sp.st.withoutDeferred(func(id string) bool { return id == previous.Decision })
+		}
+	}
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
@@ -156,9 +163,13 @@ func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entr
 			}
 		}
 	}
+	if err := writeDeferredTx(tx, nextDeferred); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	sp.applyDeferredLocked(nextDeferred)
 	if run != nil {
 		previous := sp.leaders.runs[run.ID]
 		sp.leaders.runs[run.ID] = *run
