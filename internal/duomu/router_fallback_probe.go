@@ -326,8 +326,9 @@ func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap
 	}
 	// A true restore consumes the proof in the same critical section that
 	// selects its destination. Cold restoration keeps the interrupted turn.
+	needsColdRestore := snap.ActivePane == "" && (rt.PendingTail != nil || sp.hasActiveRouterTurnLocked())
 	if result.Status == probeHealthy && purpose != routerProbeOnly &&
-		(snap.Phase == fallbackExhausted || purpose == routerProbeCascade) {
+		(snap.Phase == fallbackExhausted || purpose == routerProbeCascade || needsColdRestore) {
 		target.SlotID = ""
 		next.CascadeProbe = false
 		if cd, ok := next.Cooldowns[target.key()]; ok {
@@ -346,14 +347,15 @@ func (sp *Super) commitRouterPrimaryProbeLocked(purpose routerProbePurpose, snap
 		}
 	}
 	if result.Status == probeHealthy && purpose != routerProbeOnly {
-		if snap.ActivePane == "" || snap.ActiveSession == "" {
-			return routerQuotaProbe{}, errRouterProbeChanged
+		skipHandover := snap.ActivePane == "" || sp.skipRouterHandoverLocked(agent)
+		if snap.ActiveSession == "" && !skipHandover {
+			return routerQuotaProbe{}, errRouterProbeBusy
 		}
 		if err := sp.queueRouterPrimaryRestoreLocked(target, snap.ActivePane, snap.ActiveSession, now); err != nil {
 			return routerQuotaProbe{}, err
 		}
-		result.Handover = true
-		result.Waiting = sp.hasActiveRouterTurnLocked() || (agent.Status != "idle" && agent.Status != "done")
+		result.Handover = !skipHandover
+		result.Waiting = result.Handover && (sp.hasActiveRouterTurnLocked() || (agent.Status != "idle" && agent.Status != "done"))
 	}
 	return result, nil
 }

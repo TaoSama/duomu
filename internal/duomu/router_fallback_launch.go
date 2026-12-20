@@ -154,6 +154,14 @@ func (sp *Super) publishColdRouter(ctx context.Context, hubID string, intent *ro
 		case intent.SameAlias:
 			next.Phase = fallbackRotated
 			next.LastSameAliasAt = now
+			if intent.TargetActive {
+				// The rotation keeps the same backup and primary cooldown.
+				next.Phase = fallbackActive
+				due := next.Cooldowns[next.Primary.key()].CooldownEnd
+				if !due.IsZero() && !due.After(now) && !due.After(next.PrimaryReadyNotifiedAt) {
+					next.Phase = fallbackReady
+				}
+			}
 		case intent.TargetActive:
 			next.Phase = fallbackActive
 			next.ActivatedAt = now

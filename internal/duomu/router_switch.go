@@ -341,7 +341,7 @@ func (sp *Super) selectAgentLocked(target routerSelection) error {
 }
 
 func (sp *Super) queueRouterPrimaryRestoreLocked(target routerTargetRef, pane, session string, now time.Time) error {
-	if !sp.routerFallback.Active || pane == "" || sp.routerSwitch != nil || sp.handover != nil ||
+	if !sp.routerFallback.Active || sp.routerSwitch != nil || sp.handover != nil ||
 		sp.routerLaunching || sp.routerRestarting || sp.dream != nil || sp.st.Settings.Paused {
 		return errors.New("Duomu 正在启动、交接或已暂停，请恢复或稍后再试")
 	}
