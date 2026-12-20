@@ -287,7 +287,7 @@ duomuApp.register(function* (shared) {
     popMenu = null;
   }
 
-  function openMsgBookmarkMenu(entryId, anchorBtn, { focus = false } = {}) {
+  function openMsgBookmarkMenu(entryId, anchorBtn, { focus = false, topic = "" } = {}) {
     closePopMenu();
     const items = bookmarksForEntry(entryId);
     if (!items.length) return;
@@ -320,7 +320,7 @@ duomuApp.register(function* (shared) {
       const act = b.dataset.pop;
       closePopMenu();
       if (act === "save-full") {
-        await createBookmark({ entryId, selectionMode: "full" });
+        await createBookmark({ entryId, topic, selectionMode: "full" });
       } else if (act === "view") {
         openBookmarksPanel({ entryFilter: items.length > 1 ? entryId : "" });
       } else if (act === "edit") {
@@ -396,7 +396,7 @@ duomuApp.register(function* (shared) {
       return;
     }
     if (bookmarksForEntry(entryId).length) {
-      openMsgBookmarkMenu(entryId, btn, { focus: ev.detail === 0 });
+      openMsgBookmarkMenu(entryId, btn, { focus: ev.detail === 0, topic: topicHint });
     } else {
       void createBookmark({ entryId, topic: topicHint, selectionMode: "full" });
     }

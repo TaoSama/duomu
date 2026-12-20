@@ -35,6 +35,9 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 		if !sp.autoPickTriggerCurrentLocked(t) {
 			return false
 		}
+		if len(t.LarkMediaRefs) > 0 {
+			return false
+		}
 		if t.Status != "queued" || t.Deliveries[target].Pane != "" ||
 			((t.Receipt != nil || len(t.Targets) > 0) && !slices.Contains(t.Targets, target)) {
 			return false
@@ -122,19 +125,6 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 }
 
 func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool, failure string, evidence ...deliveryReceipt) {
-	sp.finishDeliveryOptsLocked(target, list, retry, false, failure, nil, evidence...)
-}
-
-// failPreSubmitDeliveryLocked settles a delivery that failed before anything
-// was submitted to the agent's terminal (such as an attachment fetch whose
-// bounded retry window expired). Because the worker never started a turn, its
-// ConvTrigger / DraftTrigger anchor is released in the same atomic transaction
-// so subsequent messages cannot deadlock behind anchorBusy.
-func (sp *Super) failPreSubmitDeliveryLocked(target string, list []*Trigger, failure string, mutate func(*Trigger)) {
-	sp.finishDeliveryOptsLocked(target, list, false, true, failure, mutate)
-}
-
-func (sp *Super) finishDeliveryOptsLocked(target string, list []*Trigger, retry, preSubmit bool, failure string, mutate func(*Trigger), evidence ...deliveryReceipt) {
 	if len(list) == 0 {
 		return
 	}
@@ -181,10 +171,10 @@ func (sp *Super) finishDeliveryOptsLocked(target string, list []*Trigger, retry,
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil {
 		next := *w
-		if (retry || preSubmit) && next.DraftTrigger == list[0].ID {
+		if retry && next.DraftTrigger == list[0].ID {
 			next.DraftTrigger = ""
 		}
-		if next.ConvTrigger == list[0].ID && (retry || preSubmit || (failure != "" && isDocWorker(w))) {
+		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
 			next.ConvTrigger = ""
 			next.ConvStartedAt, next.ConvProgressAt = time.Time{}, time.Time{}
 		}
@@ -273,9 +263,6 @@ func (sp *Super) finishDeliveryOptsLocked(target string, list []*Trigger, retry,
 				t.cancelWorkerDelivery(target)
 			}
 			return
-		}
-		if mutate != nil {
-			mutate(t)
 		}
 		t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
 		t.HoldForHuman = false

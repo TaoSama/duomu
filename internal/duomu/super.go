@@ -77,6 +77,7 @@ type Super struct {
 	selfMentionTakeovers      map[string]*selfMentionTakeover
 	mediaFetchMu              sync.Mutex
 	mediaFetching             map[string]chan struct{}
+	mediaFetchRetry           map[string]mediaFetchBackoff
 
 	searchBackfillFirstDone chan struct{}                // first attempt finished; retries may still be running
 	searchBackfillRetryBase time.Duration                // test override; zero uses the production default

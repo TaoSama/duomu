@@ -363,6 +363,26 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		return
 	}
 	private := list[0].Source == wbAskSource
+	if !private && sp.triggerHasPendingLarkMedia(list[0].ID) {
+		_, _, _, pending, _ := sp.ensureTriggerMedia(ctx, list[0].ID)
+		if pending {
+			sp.mu.Lock()
+			cur := sp.triggerInMemoryLocked(list[0].ID)
+			stillPending := cur != nil && len(cur.LarkMediaRefs) > 0
+			expired := stillPending && !errors.Is(ctx.Err(), context.Canceled) &&
+				!cur.At.IsZero() && sp.now().Sub(cur.At) >= larkMediaRetryWindow
+			if expired {
+				sp.failPendingLarkMediaLocked(target, cur)
+			}
+			sp.mu.Unlock()
+			if expired {
+				sp.clearMediaFetchBackoff(list[0].ID)
+			}
+			if stillPending {
+				return
+			}
+		}
+	}
 	if checkCompact && target != routerName && !retrying && !private {
 		sp.ensureWorkerCompacted(ctx, target, pane, list)
 	}
@@ -413,22 +433,11 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 		}
 		machine := machineOf(pane)
 		if lark.mode != "" {
-			imgs, fls, fetchUnavailable, pending, hadRefs := sp.ensureTriggerMedia(ctx, list[0].ID)
-			if pending {
-				sp.mu.Lock()
-				expired := !errors.Is(ctx.Err(), context.Canceled) &&
-					!list[0].At.IsZero() && sp.now().Sub(list[0].At) >= larkMediaRetryWindow
-				if expired {
-					sp.failPreSubmitDeliveryLocked(target, list, "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽", func(t *Trigger) {
-						t.LarkMediaRefs = nil
-						t.LarkMediaUnavailable = true
-					})
-				} else {
-					sp.finishDeliveryLocked(target, list, true, "")
-				}
-				sp.mu.Unlock()
-				return
-			}
+			sp.mu.Lock()
+			imgs := slices.Clone(list[0].LarkImages)
+			fls := slices.Clone(list[0].LarkFiles)
+			fetchUnavailable := list[0].LarkMediaUnavailable
+			sp.mu.Unlock()
 			if len(imgs) != 0 || len(fls) != 0 || fetchUnavailable {
 				attachments := make([]string, 0, len(imgs)+len(fls))
 				attachments = append(attachments, imgs...)
@@ -436,7 +445,7 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 				var copyUnavailable bool
 				lark.imagePaths, copyUnavailable = sp.larkRequestImages(ctx, machine, attachments)
 				lark.imagesUnavailable = fetchUnavailable || copyUnavailable
-				if (machine != "" || hadRefs) && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
+				if machine != "" && !sp.larkImageDeliveryCurrent(target, list[0], lark) {
 					return
 				}
 			}

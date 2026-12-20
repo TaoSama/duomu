@@ -621,8 +621,12 @@ func (sp *Super) flushDueWatchBatches(now time.Time) (int, error) {
 		sp.mu.Unlock()
 		return 0, err
 	}
+	prefetchIDs := collectPendingLarkMediaTriggerIDsLocked(res.triggers)
 	wake, notify, _ := sp.applyIngressEvalLocked(res, staged)
 	sp.mu.Unlock()
+	for _, trigID := range prefetchIDs {
+		go sp.prefetchTriggerMedia(trigID)
+	}
 	sp.publishWatchFixedSends(res.fixedSends)
 	sp.dispatchIngressPostUnlock(wake, notify, nil)
 	return len(res.triggers) + len(res.entries) + len(res.fixedSends), nil

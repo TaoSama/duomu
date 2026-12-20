@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1080,4 +1081,475 @@ func TestLarkMediaRefsDedicatedConvWorkerExpiresAndAcceptsNextMessage(t *testing
 	if len(workerPane.said) != 1 || !strings.Contains(workerPane.said[0], "附件："+t2Imgs[0]) {
 		t.Fatalf("worker prompt for T2 missing attachment %q: %q", t2Imgs[0], workerPane.said)
 	}
+}
+
+func TestLarkMediaRefsNotReadyAndTimeoutRetryableWhilePermanentErrorsClearPending(t *testing.T) {
+	sp, host, home := newExtTestHub(t)
+	t.Setenv("DUOMU_HOME", home)
+
+	var errCode atomic.Value
+	errCode.Store(extproto.ErrNotReady)
+	attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		return nil, extproto.Errorf(errCode.Load().(string), "simulated error")
+	})
+
+	refs := []extproto.MediaRef{{ChatID: "31", MessageID: "m1", Kind: "image", Key: "img_v3_r"}}
+	for _, retryable := range []string{extproto.ErrNotReady, extproto.ErrTimeout} {
+		errCode.Store(retryable)
+		_, _, failed, retryRefs := host.fetchLarkMediaRefs(t.Context(), refs)
+		if !failed || len(retryRefs) != 1 {
+			t.Fatalf("code=%q: failed=%v retryRefs=%d, want true/1", retryable, failed, len(retryRefs))
+		}
+	}
+	for _, permanent := range []string{"media_forbidden", "media_unavailable", "media_too_large", "not_signed_in"} {
+		errCode.Store(permanent)
+		_, _, failed, retryRefs := host.fetchLarkMediaRefs(t.Context(), refs)
+		if !failed || len(retryRefs) != 0 {
+			t.Fatalf("code=%q: failed=%v retryRefs=%d, want true/0", permanent, failed, len(retryRefs))
+		}
+	}
+	_ = sp
+}
+
+func TestLarkMediaRefsTickSkipsPendingNonBlockingAndWakesOnComplete(t *testing.T) {
+	f, sp, host, pane := newLarkDeliveryTestHub(t)
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\ntick-nonblocking-img")
+	fetchStarted := make(chan struct{}, 1)
+	releaseFetch := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-releaseFetch:
+		default:
+			close(releaseFetch)
+		}
+	})
+	attachFakeLarkxMediaPeer(t, host, "", func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		select {
+		case fetchStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-releaseFetch:
+			return extproto.Blob{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(pngBytes)}, nil
+		case <-ctx.Done():
+			return nil, extproto.Errorf(extproto.ErrTimeout, "cancelled")
+		}
+	})
+
+	tSlow := sp.Ingest(larkSource, larkSource+":g-slow-tick", "you", "/ai 慢图", "", routerName, "m-slow-tick")
+	sp.mu.Lock()
+	tSlow.LarkRequest = &larkRequest{Actor: larkOwner}
+	tSlow.LarkText = "慢图"
+	tSlow.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-slow-tick", MessageID: "m-slow-tick", Kind: "image", Key: "img_slow_tick"}}
+	if err := sp.persistTriggerOnlyLocked(tSlow); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	tFast := sp.Ingest("chat", mainThread, "you", "普通消息不该被飞书附件阻塞", "", routerName, "")
+
+	// Drain any earlier wake signal.
+	for {
+		select {
+		case <-sp.routerWakeCh:
+		default:
+			goto drained
+		}
+	}
+drained:
+
+	start := time.Now()
+	sp.tick(t.Context())
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Super.tick blocked for %v while pending Feishu media was downloading", elapsed)
+	}
+
+	select {
+	case <-fetchStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected tick to kick off background media fetch")
+	}
+
+	// Fast message delivered immediately; slow media trigger stays queued without delivery journal.
+	sp.mu.Lock()
+	fastStatus := tFast.Status
+	slowStatus := tSlow.Status
+	slowDeliveries := len(tSlow.Deliveries)
+	sp.mu.Unlock()
+	if fastStatus != "delivered" {
+		t.Fatalf("ordinary trigger status=%q, want delivered without head-of-line blocking", fastStatus)
+	}
+	if slowStatus != "queued" || slowDeliveries != 0 {
+		t.Fatalf("pending media trigger: status=%q deliveries=%d, want queued/0", slowStatus, slowDeliveries)
+	}
+
+	// Release slow attachment: background fetch completes, persists, and wakes router loop.
+	close(releaseFetch)
+	select {
+	case <-sp.routerWakeCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("completed background media fetch did not wake router loop")
+	}
+
+	// Settle the router turn started by tFast so the next tick accepts the Feishu event.
+	f.mu.Lock()
+	pane.status = "idle"
+	f.mu.Unlock()
+	sp.mu.Lock()
+	sp.routerTurn = nil
+	sp.mu.Unlock()
+	sp.tick(t.Context())
+	sp.mu.Lock()
+	slowStatusAfter := tSlow.Status
+	slowImgs := slices.Clone(tSlow.LarkImages)
+	slowRefs := len(tSlow.LarkMediaRefs)
+	sp.mu.Unlock()
+	if slowStatusAfter != "delivered" || len(slowImgs) != 1 || slowRefs != 0 {
+		t.Fatalf("after wake tick: status=%q imgs=%v refs=%d, want delivered/1/0", slowStatusAfter, slowImgs, slowRefs)
+	}
+	if len(pane.said) < 2 || !strings.Contains(pane.said[len(pane.said)-1], "附件："+slowImgs[0]) {
+		t.Fatalf("router prompt missing woken attachment %q: %q", slowImgs[0], pane.said)
+	}
+}
+
+func TestLarkMediaRefsTickRestartDoesNotDeadlockConvWorker(t *testing.T) {
+	f, sp, host, _ := newLarkDeliveryTestHub(t)
+
+	workerName := "conv-w-restart"
+	workerCwd := t.TempDir()
+	workerPaneID := f.add("worker", "conv", workerName, "claude", workerCwd)
+	workerPane := f.panes[workerPaneID]
+	workerPane.sim = true
+
+	cid := larkxID + ":g-restart"
+	threadID := extThreadPrefix + cid
+	w := &Worker{
+		Name:   workerName,
+		Kind:   "claude",
+		Cwd:    workerCwd,
+		PaneID: workerPaneID,
+		Thread: threadID,
+		Conv:   cid,
+		Status: "idle",
+	}
+	sp.mu.Lock()
+	sp.st.Workers[workerName] = w
+	tx, err := sp.db.Begin()
+	if err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := writeWorker(tx, w); err != nil {
+		_ = tx.Rollback()
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	t.Cleanup(func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	})
+	pngBytes := []byte("\x89PNG\r\n\x1a\nrestart-safe-img")
+	attachFakeLarkxMediaPeer(t, host, "", func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		select {
+		case <-gate:
+			return extproto.Blob{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(pngBytes)}, nil
+		case <-ctx.Done():
+			return nil, extproto.Errorf(extproto.ErrTimeout, "aborted")
+		}
+	})
+
+	t1 := sp.Ingest(larkSource, threadID, "you", "/ai 重启不死锁", "", workerName, "m-rst-1")
+	sp.mu.Lock()
+	t1.LarkRequest = &larkRequest{Actor: larkOwner}
+	t1.LarkText = "重启不死锁"
+	t1.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-restart", MessageID: "m-rst-1", Kind: "image", Key: "img_rst"}}
+	if err := sp.persistTriggerOnlyLocked(t1); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	sp.mu.Unlock()
+
+	sp.tick(t.Context())
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background fetch did not start")
+	}
+
+	// While media is downloading, neither delivery journal nor worker.ConvTrigger may be persisted.
+	persisted, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pw := persisted.Workers[workerName]; pw == nil || pw.ConvTrigger != "" {
+		t.Fatalf("persisted worker claimed ConvTrigger before media ready: %+v", pw)
+	}
+	pt1, err := triggerByID(sp.db, t1.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pt1.Status != "queued" || len(pt1.Deliveries) != 0 {
+		t.Fatalf("persisted trigger prematurely journaled delivery: status=%q deliveries=%+v", pt1.Status, pt1.Deliveries)
+	}
+
+	// Simulate hub restart recovery while t1 is still queued with pending media.
+	sp.recoverDeliveries(t.Context(), nil, map[string]liveAgent{
+		workerName: {Pane: workerPaneID, Status: "idle", Ready: true, Kind: "claude"},
+	})
+	sp.mu.Lock()
+	if t1.Status != "queued" || sp.st.Workers[workerName].ConvTrigger != "" {
+		st, ct := t1.Status, sp.st.Workers[workerName].ConvTrigger
+		sp.mu.Unlock()
+		t.Fatalf("after restart recovery: status=%q ConvTrigger=%q, want queued/empty", st, ct)
+	}
+	sp.mu.Unlock()
+
+	// Finish media download and tick: t1 delivers cleanly to conv-w-restart without anchorBusy deadlock.
+	close(gate)
+	waitFor(t, "t1 media cleared", func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return len(t1.LarkMediaRefs) == 0
+	})
+	sp.tick(t.Context())
+	sp.mu.Lock()
+	stFinal := t1.Status
+	ctFinal := sp.st.Workers[workerName].ConvTrigger
+	sp.mu.Unlock()
+	if stFinal != "delivered" || ctFinal != t1.ID {
+		t.Fatalf("after restart + media ready: status=%q ConvTrigger=%q, want delivered/%q", stFinal, ctFinal, t1.ID)
+	}
+	if len(workerPane.said) != 1 {
+		t.Fatalf("worker pane said %d prompts, want 1", len(workerPane.said))
+	}
+}
+
+func TestLarkMediaRefsOfflineTickBackoffNoDiskWriteStorm(t *testing.T) {
+	_, sp, host, pane := newLarkDeliveryTestHub(t)
+
+	var calls atomic.Int32
+	attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		calls.Add(1)
+		return nil, extproto.Errorf(extproto.ErrNotRunning, "larkx offline")
+	})
+
+	var nowMu sync.Mutex
+	now := time.Now()
+	sp.nowFn = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+
+	trig := sp.Ingest(larkSource, larkSource+":g-off", "you", "/ai 离线看图", "", routerName, "m-off")
+	sp.mu.Lock()
+	trig.At = now
+	trig.LarkRequest = &larkRequest{Actor: larkOwner}
+	trig.LarkText = "离线看图"
+	trig.LarkMediaRefs = []extproto.MediaRef{{ChatID: "g-off", MessageID: "m-off", Kind: "image", Key: "img_off"}}
+	if err := sp.persistTriggerOnlyLocked(trig); err != nil {
+		sp.mu.Unlock()
+		t.Fatal(err)
+	}
+	seqBefore := sp.st.Seq
+	sp.mu.Unlock()
+
+	subCh, unsub := sp.subscribe()
+	defer unsub()
+	// Drain any buffered notification from setup.
+	for {
+		select {
+		case <-subCh:
+		default:
+			goto subDrained
+		}
+	}
+subDrained:
+
+	// Simulate 10 ticks at 1.5s intervals (15s total) while larkx stays offline.
+	for i := 0; i < 10; i++ {
+		sp.tick(t.Context())
+		// Wait for any started fetch attempt to finish so backoff records deterministically.
+		waitFor(t, "fetch attempt idle", func() bool {
+			sp.mediaFetchMu.Lock()
+			_, busy := sp.mediaFetching[trig.ID]
+			sp.mediaFetchMu.Unlock()
+			return !busy
+		})
+		advance(1500 * time.Millisecond)
+	}
+
+	sp.mu.Lock()
+	seqAfter := sp.st.Seq
+	stMid := trig.Status
+	delMid := len(trig.Deliveries)
+	sp.mu.Unlock()
+	if seqAfter != seqBefore {
+		t.Fatalf("offline media ticks unexpectedly wrote state: seq %d -> %d", seqBefore, seqAfter)
+	}
+	if stMid != "queued" || delMid != 0 {
+		t.Fatalf("offline media trigger mutated unexpectedly: status=%q deliveries=%d", stMid, delMid)
+	}
+	select {
+	case <-subCh:
+		t.Fatal("offline media ticks emitted spurious SSE broadcast with no state change")
+	default:
+	}
+	// Backoff schedule is 2s, 5s, 10s -> across 15s (0..13.5s) only 3 attempts should fire, not 10.
+	if got := calls.Load(); got < 2 || got > 4 {
+		t.Fatalf("offline media fetch calls = %d over 15s, want backoff-throttled 2..4", got)
+	}
+
+	// Past the 3-minute retry window, tick fails the trigger visibly without partial delivery.
+	advance(larkMediaRetryWindow)
+	sp.tick(t.Context())
+	sp.mu.Lock()
+	stEnd := trig.Status
+	refsEnd := len(trig.LarkMediaRefs)
+	unavailEnd := trig.LarkMediaUnavailable
+	sp.mu.Unlock()
+	if stEnd != "failed" || refsEnd != 0 || !unavailEnd || len(pane.said) != 0 {
+		t.Fatalf("after offline expiry: status=%q refs=%d unavail=%v said=%d", stEnd, refsEnd, unavailEnd, len(pane.said))
+	}
+}
+
+func TestLarkMediaRefsWatchBatchAndDirectRulePrefetch(t *testing.T) {
+	sp, host, home := newExtTestHub(t)
+	t.Setenv("DUOMU_HOME", home)
+
+	pngBytes := []byte("\x89PNG\r\n\x1a\nwatch-prefetch-img")
+	fetchedKeys := make(chan string, 4)
+	attachFakeLarkxMediaPeer(t, host, "", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != extproto.MInboxMedia {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
+		}
+		var req extproto.InboxMediaRequest
+		_ = json.Unmarshal(raw, &req)
+		fetchedKeys <- req.Key
+		return extproto.Blob{Mime: "image/png", Data: base64.StdEncoding.EncodeToString(pngBytes)}, nil
+	})
+
+	// 1. Direct pass-through rule (finishSemanticDecision) prefetches trigger LarkMediaRefs.
+	directRule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:    watchKindRule,
+		Name:    "直通规则预拉",
+		Enabled: boolPtr(true),
+		Action:  watchActionSemantic,
+		Target:  routerName,
+		Filter:  WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Semantic: map[string]any{
+			"filter_mode":  watchFilterModeExact,
+			"filter_exact": "报错",
+			"exec_mode":    watchExecModeLLM,
+			"llm_prompt":   "处理报错",
+			"reply_mode":   watchReplyModeApproval,
+		},
+	})
+	if err != nil {
+		t.Fatalf("add direct watch: %v", err)
+	}
+	now := time.Now()
+	directEv := IngressEvent{
+		Channel: larkxID, ConvID: "dm-direct", Chat: "dm-direct", ChatName: "同事", ChatKind: "dm",
+		Thread: larkSource + ":dm-direct", MsgID: "m-dir-1", MsgKey: "dm-direct:m-dir-1",
+		Sender: "u_b", SenderName: "同事", Text: "报错截图", Live: true, At: now,
+		InboxHref: "#/inbox/larkx/dm-direct",
+		LarkReq:   &larkRequest{Actor: larkOwner},
+		MediaRefs: []extproto.MediaRef{{ChatID: "dm-direct", MessageID: "m-dir-1", Kind: "image", Key: "img_direct_prefetch"}},
+	}
+	sp.finishSemanticDecision(*directRule, directEv, IngressSemanticResult{Verdict: watchActionWake, Summary: "直通命中"}, nil)
+	select {
+	case gotKey := <-fetchedKeys:
+		if gotKey != "img_direct_prefetch" {
+			t.Fatalf("direct watch prefetched key %q, want img_direct_prefetch", gotKey)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("direct pass-through watch trigger did not prefetch LarkMediaRefs")
+	}
+
+	// 2. Batch watch flush (flushDueWatchBatches) prefetches trigger LarkMediaRefs.
+	batchRule, _, err := sp.addWatch(watchCreateSpec{
+		Kind:    watchKindRule,
+		Name:    "合批规则预拉",
+		Enabled: boolPtr(true),
+		Action:  watchActionSemantic,
+		Target:  routerName,
+		Filter:  WatchFilter{Channel: larkxID, Scopes: []string{watchScopeDM}},
+		Semantic: map[string]any{
+			"filter_mode":  watchFilterModeExact,
+			"filter_exact": "合批",
+			"exec_mode":    watchExecModeLLM,
+			"llm_prompt":   "处理合批",
+			"reply_mode":   watchReplyModeApproval,
+		},
+		WakePolicy: &WatchWakePolicy{
+			Batch: WatchBatchPolicy{
+				Mode:    watchBatchModeQuiet,
+				Quiet:   "5s",
+				MaxWait: "10s",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("add batch watch: %v", err)
+	}
+	batchEv := IngressEvent{
+		Channel: larkxID, ConvID: "dm-batch", Chat: "dm-batch", ChatName: "同事", ChatKind: "dm",
+		Thread: larkSource + ":dm-batch", MsgID: "m-bat-1", MsgKey: "dm-batch:m-bat-1",
+		Sender: "u_b", SenderName: "同事", Text: "合批带图", Live: true, At: now,
+		InboxHref: "#/inbox/larkx/dm-batch",
+		LarkReq:   &larkRequest{Actor: larkOwner},
+		MediaRefs: []extproto.MediaRef{{ChatID: "dm-batch", MessageID: "m-bat-1", Kind: "image", Key: "img_batch_prefetch"}},
+	}
+	sp.finishSemanticDecision(*batchRule, batchEv, IngressSemanticResult{Verdict: watchActionWake, Summary: "入批"}, nil)
+	if n, err := sp.flushDueWatchBatches(now.Add(15 * time.Second)); err != nil || n != 1 {
+		t.Fatalf("flushDueWatchBatches = (%d, %v), want (1, nil)", n, err)
+	}
+	select {
+	case gotKey := <-fetchedKeys:
+		if gotKey != "img_batch_prefetch" {
+			t.Fatalf("batch watch prefetched key %q, want img_batch_prefetch", gotKey)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("batch watch flush trigger did not prefetch LarkMediaRefs")
+	}
+	waitFor(t, "watch prefetch goroutines finished", func() bool {
+		sp.mediaFetchMu.Lock()
+		defer sp.mediaFetchMu.Unlock()
+		return len(sp.mediaFetching) == 0
+	})
 }

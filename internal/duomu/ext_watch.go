@@ -2136,6 +2136,16 @@ func (sp *Super) evalIngressInTxLocked(tx *sql.Tx, ev IngressEvent, now time.Tim
 	return res, nil
 }
 
+func collectPendingLarkMediaTriggerIDsLocked(triggers []*Trigger) []string {
+	var ids []string
+	for _, t := range triggers {
+		if t != nil && t.Status != "ignored" && len(t.LarkMediaRefs) > 0 {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids
+}
+
 // applyIngressEvalLocked publishes committed watch/timer mutations into memory.
 // Must only be called after tx.Commit() succeeds, while still holding sp.mu.
 func (sp *Super) applyIngressEvalLocked(res ingressEvalResult, stagedThreads map[string]*Thread) (wake bool, notify bool, sem []watchSemanticDispatch) {
@@ -2899,8 +2909,12 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	sp.applyCommittedHeldRevoke(revokedHeldID)
 	takenOver = true
 	disabledReactionRule := cp.Once && watchRuleUsesReactionCount(cp)
+	prefetchIDs := collectPendingLarkMediaTriggerIDsLocked(res.triggers)
 	wake, notify, _ := sp.applyIngressEvalLocked(res, stagedThreads)
 	sp.mu.Unlock()
+	for _, trigID := range prefetchIDs {
+		go sp.prefetchTriggerMedia(trigID)
+	}
 	if disabledReactionRule {
 		sp.notifyWatchSettingsChanged()
 	}

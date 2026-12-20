@@ -326,9 +326,14 @@ class Extension(PendingMessages):
 
     def _backend(self):
         """The signed-in backend, or the error to answer."""
-        if self.backend is None or not self.account:
+        with self.mu:
+            starting = self.starting or self.restoring
+            backend, account = self.backend, self.account
+        if not account and starting:
+            raise peer.Error("not_ready", "飞书正在启动连接")
+        if backend is None or not account:
             raise peer.Error("not_signed_in", "飞书没有登录")
-        return self.backend
+        return backend
 
     def working(self, p):
         self._backend().mark_working(p.get("message_id") or "")  # once: your own request may be marked already

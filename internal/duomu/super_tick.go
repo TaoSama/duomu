@@ -228,6 +228,7 @@ func (sp *Super) tick(parent context.Context) {
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
 	docTurns := map[string]bool{}
+	var pendingMediaIDs, expiredMediaIDs []string
 	releaseStash := sp.notifyStashReleaseLocked()
 	for _, t := range sp.st.Triggers {
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
@@ -294,6 +295,18 @@ func (sp *Super) tick(parent context.Context) {
 				continue // reconnect first so queued requests can be rechecked against the owner
 			}
 		}
+		if len(t.LarkMediaRefs) > 0 && len(t.Deliveries) == 0 {
+			if !paused && !t.At.IsZero() && now.Sub(t.At) >= larkMediaRetryWindow {
+				if sp.failPendingLarkMediaLocked("", t) {
+					expiredMediaIDs = append(expiredMediaIDs, t.ID)
+				}
+				continue
+			}
+			if !paused {
+				pendingMediaIDs = append(pendingMediaIDs, t.ID)
+			}
+			continue
+		}
 		if req := t.LarkRequest; t.WaitForConvWorker && t.Source == larkSource && req != nil && req.Doc != nil {
 			if docTurns[t.Thread] {
 				continue // an alias change applies in request order
@@ -347,6 +360,15 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	routerAlive := router.Pane != ""
 	sp.mu.Unlock()
+
+	for _, trigID := range expiredMediaIDs {
+		sp.clearMediaFetchBackoff(trigID)
+	}
+	if !paused {
+		for _, trigID := range pendingMediaIDs {
+			sp.maybeStartTriggerMediaFetch(trigID, now)
+		}
+	}
 
 	// Worker completion summaries need file/screen IO: do it outside the lock.
 	var dialogs sync.WaitGroup

@@ -724,3 +724,126 @@ func TestFlushPendingSwitchBeforeSubmitTransientReadAndExecuteErrorLog(t *testin
 		t.Fatalf("expected log for execute error, got %q", buf.String())
 	}
 }
+
+func TestRemoteNodeModelSwitchAndCancelInvalidateTitlesCache(t *testing.T) {
+	const machine = "remote-host"
+	nodeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/panes/w1:p1/model":
+			if strings.Contains(r.URL.RawQuery, "fail=1") {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad model"})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": true})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/panes/w1:p1/model/pending":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer nodeSrv.Close()
+
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, nodeSrv.Listener.Addr().String())
+		},
+	}
+	defer transport.CloseIdleConnections()
+
+	h := newHerdr("", "test", t.TempDir())
+	h.attach(&Machine{
+		ID:     machine,
+		Online: true,
+		client: &http.Client{Transport: transport},
+	})
+	s := &Server{herdr: h}
+	mux := http.NewServeMux()
+	mux.Handle(paneModelRoute, s.routed(s.switchModel))
+	mux.Handle(paneModelPendingRoute, s.routed(s.cancelPendingModel))
+
+	updates, stopUpdates := h.listsUpdates()
+	defer stopUpdates()
+
+	primeCache := func() uint64 {
+		titles.Lock()
+		defer titles.Unlock()
+		c := &titleCache{at: time.Now(), fetchedAt: time.Now(), invalidation: 7}
+		titles.by[machine] = c
+		return c.invalidation
+	}
+	t.Cleanup(func() {
+		titles.Lock()
+		delete(titles.by, machine)
+		titles.Unlock()
+	})
+	drainUpdates := func() {
+		for {
+			select {
+			case <-updates:
+			default:
+				return
+			}
+		}
+	}
+
+	// 1. POST /api/panes/{id}/model returning 200 clears remote machine title cache and wakes lists.
+	inv1 := primeCache()
+	drainUpdates()
+	req1 := httptest.NewRequest(http.MethodPost, "/api/panes/w1:p1@"+machine+"/model", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","queue":true}`))
+	rec1 := httptest.NewRecorder()
+	mux.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("POST /model status %d: %s", rec1.Code, rec1.Body.String())
+	}
+	titles.Lock()
+	c1 := titles.by[machine]
+	at1, invAfter1 := c1.at, c1.invalidation
+	titles.Unlock()
+	if !at1.IsZero() || invAfter1 <= inv1 {
+		t.Fatalf("POST /model did not invalidate remote titles cache: at=%v inv=%d (before %d)", at1, invAfter1, inv1)
+	}
+	select {
+	case <-updates:
+	case <-time.After(time.Second):
+		t.Fatal("POST /model did not notify listsChanged")
+	}
+
+	// 2. DELETE /api/panes/{id}/model/pending returning 200 also clears cache and wakes lists.
+	inv2 := primeCache()
+	drainUpdates()
+	req2 := httptest.NewRequest(http.MethodDelete, "/api/panes/w1:p1@"+machine+"/model/pending", nil)
+	rec2 := httptest.NewRecorder()
+	mux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("DELETE /model/pending status %d: %s", rec2.Code, rec2.Body.String())
+	}
+	titles.Lock()
+	c2 := titles.by[machine]
+	at2, invAfter2 := c2.at, c2.invalidation
+	titles.Unlock()
+	if !at2.IsZero() || invAfter2 <= inv2 {
+		t.Fatalf("DELETE /model/pending did not invalidate remote titles cache: at=%v inv=%d (before %d)", at2, invAfter2, inv2)
+	}
+	select {
+	case <-updates:
+	case <-time.After(time.Second):
+		t.Fatal("DELETE /model/pending did not notify listsChanged")
+	}
+
+	// 3. Non-200 response must leave cache intact and not spuriously broadcast.
+	inv3 := primeCache()
+	drainUpdates()
+	req3 := httptest.NewRequest(http.MethodPost, "/api/panes/w1:p1@"+machine+"/model?fail=1", strings.NewReader(`{}`))
+	rec3 := httptest.NewRecorder()
+	mux.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rec3.Code)
+	}
+	titles.Lock()
+	c3 := titles.by[machine]
+	at3, invAfter3 := c3.at, c3.invalidation
+	titles.Unlock()
+	if at3.IsZero() || invAfter3 != inv3 {
+		t.Fatalf("non-200 /model unexpectedly invalidated cache: at=%v inv=%d", at3, invAfter3)
+	}
+}

@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from requests import HTTPError
+from requests import HTTPError, RequestException, Timeout
 
 import actions
 from inbox_receipts import Receipts
@@ -31,6 +31,29 @@ RECALLED_TEXT = "撤回了一条消息"
 
 log = logging.getLogger("larkx")
 _SAMPLE_SOURCE = uuid.uuid4().hex
+
+
+def _translate_media_error(exc, *, too_large_msg):
+    if isinstance(exc, ValueError):
+        if "过大" in str(exc):
+            return Error("media_too_large", too_large_msg)
+        return None
+    if isinstance(exc, HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        if status in (401, 403):
+            return Error("media_forbidden", "当前飞书账号没有此资源的访问权限")
+        if status in (404, 410):
+            return Error("media_unavailable", "飞书资源已失效或已被移除")
+        if status == 408:
+            return Error("timeout", "飞书附件下载超时")
+        if status == 429 or (status is not None and status >= 500):
+            return Error("not_ready", f"飞书附件服务暂不可用（HTTP {status}）")
+        return None
+    if isinstance(exc, (Timeout, TimeoutError)):
+        return Error("timeout", "飞书附件下载超时")
+    if isinstance(exc, (RequestException, OSError)):
+        return Error("not_ready", f"飞书附件下载失败：{exc}")
+    return None
 
 
 def read_sample():
@@ -505,16 +528,10 @@ class History:
 
         try:
             buf, mime = media.download(auth, url, max_bytes=max_bytes)
-        except ValueError as exc:
-            if "过大" in str(exc):
-                raise Error("media_too_large", "飞书附件超过当前大小上限") from exc
-            raise
-        except HTTPError as exc:
-            status = exc.response.status_code if exc.response is not None else None
-            if status in (401, 403):
-                raise Error("media_forbidden", "当前飞书账号没有此资源的访问权限") from exc
-            if status in (404, 410):
-                raise Error("media_unavailable", "飞书资源已失效或已被移除") from exc
+        except Exception as exc:
+            mapped = _translate_media_error(exc, too_large_msg="飞书附件超过当前大小上限")
+            if mapped is not None:
+                raise mapped from exc
             raise
         return {"mime": (mime or "application/octet-stream").split(";")[0], "data": base64.b64encode(buf).decode()}
 
@@ -549,30 +566,14 @@ class History:
                 raise ValueError("飞书附件内容无效")
             os.chmod(tmp, 0o600)
             os.replace(tmp, target)
-        except ValueError as exc:
+        except BaseException as exc:
             try:
                 os.unlink(tmp)
             except OSError:
                 pass
-            if "过大" in str(exc):
-                raise Error("media_too_large", "飞书附件超过 100 MB 大小上限") from exc
-            raise
-        except HTTPError as exc:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            status = exc.response.status_code if exc.response is not None else None
-            if status in (401, 403):
-                raise Error("media_forbidden", "当前飞书账号没有此资源的访问权限") from exc
-            if status in (404, 410):
-                raise Error("media_unavailable", "飞书资源已失效或已被移除") from exc
-            raise
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            mapped = _translate_media_error(exc, too_large_msg="飞书附件超过 100 MB 大小上限")
+            if mapped is not None:
+                raise mapped from exc
             raise
 
         self._prune_media_cache(cache_dir, now)

@@ -500,6 +500,11 @@ func (s *Server) flushPendingSwitchBeforeSubmit(ctx context.Context, id string, 
 	}
 }
 
+const (
+	paneModelRoute        = "POST /api/panes/{id}/model"
+	paneModelPendingRoute = "DELETE /api/panes/{id}/model/pending"
+)
+
 // cancelPendingModel cancels any queued model/effort switch for a pane.
 func (s *Server) cancelPendingModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

@@ -150,7 +150,7 @@ duomuApp.register(function* (shared) {
       bar.classList?.remove?.("attn");
       return;
     }
-    const blocked = status === "blocked" || status === "waiting";
+    const blocked = status === "blocked";
     const target = describeSwitchTarget(sess.kind, pending.model, pending.effort, sess.model, sess.effort);
     const tag = blocked ? txPane("pane.queueDeferredTag", "已顺延") : txPane("pane.queueTag", "下轮生效");
     const adapted = queuedNotes.get(pane) || "";
@@ -240,7 +240,7 @@ duomuApp.register(function* (shared) {
 
   function isBusyQueueStatus(kind, status) {
     const claude = kind === "claude";
-    if (status === "blocked" || status === "waiting") return false;
+    if (status === "blocked") return false;
     return !(SWITCH_OK.has(status) && (!claude || status !== "unknown"));
   }
 
@@ -253,7 +253,7 @@ duomuApp.register(function* (shared) {
     const claude = sess.kind === "claude", status = live?.status;
     const pending = live?.pending_switch || sess.pending || null;
     sess.pending = pending;
-    const blocked = status === "blocked" || status === "waiting";
+    const blocked = status === "blocked";
     const busyQueue = !sess.fixed && !sessBusy && !blocked && isBusyQueueStatus(sess.kind, status);
     const why = sess.fixed || (sessBusy ? (globalThis.DuomuI18n?.t("pane.switching") ?? "正在换…")
       : blocked ? (globalThis.DuomuI18n?.t("pane.finishConfirmFirst") ?? "请先处理会话里的待确认事项")

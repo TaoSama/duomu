@@ -43,9 +43,10 @@ const duomuPromptLibrary = (() => {
 
   function replaceColonToken(value, start, cursor, text) {
     const src = textOf(value);
-    let end = typeof cursor === "number" ? cursor : src.length;
+    const from = Math.max(0, Math.min(typeof start === "number" ? start : 0, src.length));
+    let end = Math.max(from, typeof cursor === "number" ? cursor : src.length);
     while (end < src.length && !/\s/.test(src[end])) end++;
-    const before = src.slice(0, start);
+    const before = src.slice(0, from);
     const after = src.slice(end);
     const inserted = textOf(text);
     return { value: before + inserted + after, insertStart: before.length, insertEnd: before.length + inserted.length };

@@ -418,6 +418,7 @@ duomuApp.register(function* (shared) {
     let state = null; // { start, q, items, idx }
     let guide = null; // { name, index, total }
     let imeComposing = false;
+    let blurTimer = 0;
 
     const currentOwner = () => form._optDraft?.() || form._selectDraft?.() || selectDraft?.() || null;
     const isIme = (e) => imeComposing || !!(shared.composing ? shared.composing(e) : (e.isComposing || e.keyCode === 229));
@@ -551,14 +552,34 @@ duomuApp.register(function* (shared) {
     input.addEventListener("compositionend", () => {
       imeComposing = false;
       update();
+      if (guide) syncGuide();
     });
     input.addEventListener("input", (event) => {
       if (!event.promptLibraryInsert && notice && form.contains?.(notice)) notice.hidden = true;
+      if (event.promptHistoryRecall) closePop();
+      else if (!imeComposing) update();
+      if (guide) syncGuide();
+    });
+    input.addEventListener("click", () => {
       if (!imeComposing) update();
       if (guide) syncGuide();
     });
-    input.addEventListener("click", () => { if (!imeComposing) update(); });
-    input.addEventListener("blur", () => { setTimeout(closePop, 120); });
+    input.addEventListener("keyup", (e) => {
+      if (imeComposing) return;
+      if (/^(Arrow(Left|Right)|Home|End)$/.test(e.key)) {
+        update();
+        if (guide) syncGuide();
+      } else if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !state && guide) {
+        syncGuide();
+      }
+    });
+    input.addEventListener("blur", () => {
+      imeComposing = false;
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => {
+        if (typeof document === "undefined" || document.activeElement !== input) closePop();
+      }, 120);
+    });
     slot.onKeydown = (e) => {
       if (isIme(e)) return;
       if (state) {
@@ -570,7 +591,8 @@ duomuApp.register(function* (shared) {
           drawPop();
           return;
         }
-        if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        const noMod = !e.metaKey && !e.ctrlKey && !e.altKey;
+        if (noMod && !e.shiftKey && (e.key === "Enter" || e.key === "Tab")) {
           e.preventDefault();
           e.stopImmediatePropagation();
           pickItem(state.idx);
@@ -582,7 +604,7 @@ duomuApp.register(function* (shared) {
           closePop();
           return;
         }
-      } else if (e.key === "Tab" && !e.shiftKey && guide) {
+      } else if (e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && guide) {
         e.preventDefault();
         e.stopImmediatePropagation();
         jumpNext();
@@ -616,6 +638,8 @@ duomuApp.register(function* (shared) {
       });
     }
     const resetColon = () => {
+      imeComposing = false;
+      clearTimeout(blurTimer);
       closePop();
       guide = null;
       drawGuide();

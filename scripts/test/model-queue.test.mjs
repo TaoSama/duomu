@@ -217,3 +217,41 @@ test("working claude session keeps model read-only while allowing effort queuein
   assert.equal(eSel._pickQueued, false);
   assert.ok(toasts.some((t) => /已切换至.*很高/.test(t.msg)));
 });
+
+test("waiting status (background task wait) allows model/effort queueing without blocked deferral", async () => {
+  const pane = { pane_id: "w3:p1", name: "codex-wait", kind: "codex", status: "waiting", is_agent: true, machine: "", run: ["gpt-5.3", "medium"] };
+  const { shared, els, calls } = bootPaneChips(pane);
+  const mSel = els.get("#p-model");
+  const eSel = els.get("#p-effort");
+  const bar = els.get("#pane-model-queue-bar");
+
+  await shared.renderSessionChips(pane);
+  assert.equal(mSel.disabled, false, "waiting codex model picker must stay interactive");
+  assert.equal(eSel.disabled, false, "waiting codex effort picker must stay interactive");
+  assert.match(mSel._pickHeader, /会话忙碌中/);
+  assert.doesNotMatch(mSel.title, /待确认/);
+
+  await shared.switchSession({ model: "gpt-5.4", effort: "high" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.queue, true);
+  assert.equal(bar.hidden, false);
+  assert.equal(bar.classList.contains("attn"), false, "waiting status must not render deferred attn styling");
+  assert.match(bar.innerHTML, /下轮生效/);
+  assert.doesNotMatch(bar.innerHTML, /已顺延/);
+
+  // Only genuine blocked confirmation switches to deferred attn styling and locks pickers.
+  pane.status = "blocked";
+  shared.lockSession();
+  assert.equal(mSel.disabled, true);
+  assert.equal(eSel.disabled, true);
+  assert.equal(bar.classList.contains("attn"), true);
+  assert.match(bar.innerHTML, /已顺延/);
+
+  // Returning to waiting clears blocked deferral.
+  pane.status = "waiting";
+  shared.lockSession();
+  assert.equal(mSel.disabled, false);
+  assert.equal(eSel.disabled, false);
+  assert.equal(bar.classList.contains("attn"), false);
+  assert.match(bar.innerHTML, /下轮生效/);
+});

@@ -215,6 +215,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 					}
 				}
 			}
+			if (r.Pattern == paneModelRoute || r.Pattern == paneModelPendingRoute) && resp.StatusCode == http.StatusOK {
+				forgetMachineTitles(machine)
+				if s.herdr != nil {
+					s.herdr.listsChanged()
+				}
+			}
 			if r.Pattern == paneLastRoute {
 				screen := getDualHeader(resp.Header, nodeTerminalFallbackHeader) == "1"
 				delDualHeader(resp.Header, nodeTerminalFallbackHeader)

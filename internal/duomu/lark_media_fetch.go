@@ -20,10 +20,24 @@ import (
 )
 
 const (
-	larkInboundMediaBudget = 20 << 20
-	larkMediaFetchTimeout  = 90 * time.Second
-	larkMediaRetryWindow   = 3 * time.Minute
+	larkInboundMediaBudget  = 20 << 20
+	larkMediaFetchTimeout   = 90 * time.Second
+	larkMediaRetryWindow    = 3 * time.Minute
+	larkMediaExpiredFailure = "飞书附件拉取超时或扩展暂不可用，重试窗口已耗尽"
 )
+
+var larkMediaRetryBackoffs = [...]time.Duration{
+	2 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+	15 * time.Second,
+	30 * time.Second,
+}
+
+type mediaFetchBackoff struct {
+	fails  int
+	nextAt time.Time
+}
 
 type streamErrReader struct {
 	r   io.Reader
@@ -324,34 +338,145 @@ func (sp *Super) prefetchTriggerMedia(trigID string) {
 	<-sp.startTriggerMediaFetch(trigID)
 }
 
+func (sp *Super) clearMediaFetchBackoff(trigID string) {
+	if sp == nil || trigID == "" {
+		return
+	}
+	sp.mediaFetchMu.Lock()
+	delete(sp.mediaFetchRetry, trigID)
+	sp.mediaFetchMu.Unlock()
+}
+
+func (sp *Super) triggerHasPendingLarkMedia(trigID string) bool {
+	if sp == nil || trigID == "" {
+		return false
+	}
+	sp.mu.Lock()
+	t := sp.triggerInMemoryLocked(trigID)
+	pending := t != nil && t.Status == "queued" && len(t.LarkMediaRefs) > 0
+	sp.mu.Unlock()
+	return pending
+}
+
+// failPendingLarkMediaLocked settles a queued trigger whose pending Feishu
+// attachments exhausted larkMediaRetryWindow before beginDeliveryLocked ran,
+// so no delivery attempt was journaled and no worker ConvTrigger was claimed.
+// Callers must hold sp.mu.
+func (sp *Super) failPendingLarkMediaLocked(target string, t *Trigger) bool {
+	if t == nil || t.Status != "queued" || len(t.LarkMediaRefs) == 0 {
+		return false
+	}
+	who := target
+	if who == "" {
+		if len(t.Targets) > 0 {
+			who = t.Targets[0]
+		} else {
+			who = routerName
+		}
+	}
+	ref := who
+	if who == routerName {
+		who = "Duomu"
+	}
+	notice := &Entry{
+		ID:     sp.st.nextID("e"),
+		Role:   "event",
+		Thread: t.Thread,
+		At:     sp.now(),
+		Ref:    ref,
+		Tone:   "error",
+		Text:   fmt.Sprintf("没能把消息送进 %s 的终端（#%s）：%s", who, t.ID, larkMediaExpiredFailure),
+	}
+	if !sp.updateDeliveryLocked([]*Trigger{t}, notice, func(cur *Trigger) {
+		cur.Status = "failed"
+		cur.Targets = nil
+		cur.HoldForHuman = false
+		cur.RetryAt, cur.RetryHoldUntil = time.Time{}, time.Time{}
+		cur.LarkMediaRefs = nil
+		cur.LarkMediaUnavailable = true
+	}) {
+		return false
+	}
+	sp.appendEntryLocked(notice)
+	return true
+}
+
+// maybeStartTriggerMediaFetch kicks off a non-blocking background attachment
+// download for trigID unless one is already running or waiting on retry backoff.
+func (sp *Super) maybeStartTriggerMediaFetch(trigID string, now time.Time) bool {
+	if sp == nil || trigID == "" {
+		return false
+	}
+	_, started := sp.startTriggerMediaFetchOpts(trigID, true, now)
+	return started
+}
+
 // startTriggerMediaFetch deduplicates background attachment downloads per
 // trigger and decouples their full larkMediaFetchTimeout from shorter caller
 // contexts (such as deliverWait = 30s).
 func (sp *Super) startTriggerMediaFetch(trigID string) <-chan struct{} {
+	ch, _ := sp.startTriggerMediaFetchOpts(trigID, false, time.Time{})
+	return ch
+}
+
+func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, now time.Time) (<-chan struct{}, bool) {
 	sp.mediaFetchMu.Lock()
 	if sp.mediaFetching == nil {
 		sp.mediaFetching = map[string]chan struct{}{}
 	}
 	if waitCh, busy := sp.mediaFetching[trigID]; busy {
 		sp.mediaFetchMu.Unlock()
-		return waitCh
+		return waitCh, false
+	}
+	if checkBackoff {
+		if b, ok := sp.mediaFetchRetry[trigID]; ok && now.Before(b.nextAt) {
+			sp.mediaFetchMu.Unlock()
+			return nil, false
+		}
 	}
 	doneCh := make(chan struct{})
 	sp.mediaFetching[trigID] = doneCh
 	sp.mediaFetchMu.Unlock()
 
 	go func() {
+		var (
+			wake          bool
+			clearBackoff  bool
+			recordBackoff bool
+			resetFails    bool
+			backoffNow    time.Time
+		)
 		defer func() {
 			sp.mediaFetchMu.Lock()
 			delete(sp.mediaFetching, trigID)
+			switch {
+			case clearBackoff:
+				delete(sp.mediaFetchRetry, trigID)
+			case recordBackoff:
+				if sp.mediaFetchRetry == nil {
+					sp.mediaFetchRetry = map[string]mediaFetchBackoff{}
+				}
+				b := sp.mediaFetchRetry[trigID]
+				if resetFails {
+					b.fails = 0
+				}
+				delay := larkMediaRetryBackoffs[min(b.fails, len(larkMediaRetryBackoffs)-1)]
+				b.fails++
+				b.nextAt = backoffNow.Add(delay)
+				sp.mediaFetchRetry[trigID] = b
+			}
 			close(doneCh)
 			sp.mediaFetchMu.Unlock()
+			if wake {
+				sp.wakeRouterLoop()
+			}
 		}()
 
 		sp.mu.Lock()
 		t := sp.triggerInMemoryLocked(trigID)
-		if t == nil || len(t.LarkMediaRefs) == 0 {
+		if t == nil || t.Status != "queued" || len(t.LarkMediaRefs) == 0 {
 			sp.mu.Unlock()
+			clearBackoff = true
 			return
 		}
 		refs := slices.Clone(t.LarkMediaRefs)
@@ -367,7 +492,9 @@ func (sp *Super) startTriggerMediaFetch(trigID string) <-chan struct{} {
 
 		var orphanFiles []string
 		sp.mu.Lock()
-		if cur := sp.triggerInMemoryLocked(trigID); cur != nil && len(cur.LarkMediaRefs) > 0 {
+		if cur := sp.triggerInMemoryLocked(trigID); cur != nil && cur.Status == "queued" && len(cur.LarkMediaRefs) > 0 {
+			prevUnavail := cur.LarkMediaUnavailable
+			refsChanged := !slices.Equal(cur.LarkMediaRefs, retryRefs)
 			if len(newImgs) > 0 {
 				cur.LarkImages = append(cur.LarkImages, newImgs...)
 			}
@@ -378,12 +505,24 @@ func (sp *Super) startTriggerMediaFetch(trigID string) <-chan struct{} {
 			if failed && len(retryRefs) == 0 {
 				cur.LarkMediaUnavailable = true
 			}
-			if err := sp.persistTriggerOnlyLocked(cur); err != nil {
-				log.Printf("larkx: persist fetched trigger media for %s: %v", trigID, err)
+			stateChanged := len(newImgs) > 0 || len(newFiles) > 0 || refsChanged || cur.LarkMediaUnavailable != prevUnavail
+			if stateChanged {
+				if err := sp.persistTriggerOnlyLocked(cur); err != nil {
+					log.Printf("larkx: persist fetched trigger media for %s: %v", trigID, err)
+				}
+			}
+			if len(cur.LarkMediaRefs) == 0 {
+				clearBackoff = true
+				wake = true
+			} else {
+				recordBackoff = true
+				resetFails = len(newImgs) > 0 || len(newFiles) > 0
+				backoffNow = sp.now()
 			}
 		} else {
 			orphanFiles = append(orphanFiles, newImgs...)
 			orphanFiles = append(orphanFiles, newFiles...)
+			clearBackoff = true
 		}
 		sp.mu.Unlock()
 
@@ -392,7 +531,7 @@ func (sp *Super) startTriggerMediaFetch(trigID string) <-chan struct{} {
 		}
 	}()
 
-	return doneCh
+	return doneCh, true
 }
 
 // ensureTriggerMedia materializes any pending LarkMediaRefs on trigID into

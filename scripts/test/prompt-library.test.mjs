@@ -727,3 +727,242 @@ test("colon prompt preload recovers after initial failure once 5s cooldown elaps
   await Promise.resolve();
   assert.equal(apiCalls, 3, "ready state does not refetch");
 });
+test("replaceColonToken guards end >= start when cursor moves before colon", () => {
+  const res = core.replaceColonToken("前文 :定位 后文", 3, 1, "模板内容");
+  assert.equal(res.value, "前文 模板内容 后文");
+  assert.equal(res.insertStart, 3);
+  assert.equal(res.insertEnd, 3 + "模板内容".length);
+});
+
+test("colon popover syncs cursor on keyup/click/compositionend, resets IME on blur/reset, skips promptHistoryRecall, and filters modifiers", async () => {
+  const makeEl = (tag, id = "") => {
+    const listeners = new Map();
+    const children = [];
+    return {
+      tagName: tag.toUpperCase(),
+      id,
+      className: "",
+      hidden: false,
+      value: "",
+      disabled: false,
+      readOnly: false,
+      selectionStart: 0,
+      selectionEnd: 0,
+      dataset: {},
+      style: {},
+      children,
+      parentNode: null,
+      _html: "",
+      get innerHTML() { return this._html; },
+      set innerHTML(v) { this._html = String(v); },
+      get textContent() { return this._html; },
+      set textContent(v) { this._html = String(v); },
+      setAttribute(k, v) { this[k] = v; },
+      getAttribute(k) { return this[k] ?? null; },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      prepend(...nodes) { for (const n of nodes) { n.parentNode = this; children.unshift(n); } },
+      appendChild(n) { n.parentNode = this; children.push(n); return n; },
+      insertAdjacentHTML() {},
+      insertAdjacentElement(pos, n) {
+        n.parentNode = this.parentNode || this;
+        if (this.parentNode) {
+          const i = this.parentNode.children.indexOf(this);
+          this.parentNode.children.splice(pos === "beforebegin" ? Math.max(0, i) : i + 1, 0, n);
+        }
+        return n;
+      },
+      replaceChildren(...nodes) { children.length = 0; this.append(...nodes); },
+      contains(node) { return node === this || children.some((c) => c === node || c.contains?.(node)); },
+      querySelector(sel) {
+        for (const part of sel.split(",").map((s) => s.trim())) {
+          const walk = (node) => {
+            for (const c of node.children) {
+              if ((part.startsWith(".") && (c.className || "").split(/\s+/).includes(part.slice(1))) || (part.startsWith("#") && c.id === part.slice(1))) return c;
+              const hit = walk(c);
+              if (hit) return hit;
+            }
+            return null;
+          };
+          const found = walk(this);
+          if (found) return found;
+        }
+        return null;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        ev.target ??= this;
+        ev.defaultPrevented ??= false;
+        ev.preventDefault ??= () => { ev.defaultPrevented = true; };
+        ev.stopImmediatePropagation ??= () => { ev._stopped = true; };
+        for (const fn of listeners.get(ev.type) || []) {
+          fn(ev);
+          if (ev._stopped) break;
+        }
+        return !ev.defaultPrevented;
+      },
+      focus() { doc.activeElement = this; },
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+      close() { this.open = false; },
+      showModal() { this.open = true; },
+      classList: { add() {}, remove() {}, toggle() {} },
+    };
+  };
+
+  const body = makeEl("body");
+  const form = makeEl("form", "composer");
+  const cbox = makeEl("div"); cbox.className = "cbox";
+  const editor = makeEl("div"); editor.className = "composer-editor";
+  const input = makeEl("textarea", "input");
+  editor.appendChild(input);
+  cbox.appendChild(editor);
+  form.appendChild(cbox);
+  body.appendChild(form);
+
+  const byId = new Map([
+    ["login", { hidden: true }],
+    ["composer", form], ["input", input],
+    ["prompt-library", makeEl("dialog", "prompt-library")],
+    ["prompt-library-title", makeEl("h2", "prompt-library-title")],
+    ["prompt-library-note", makeEl("p", "prompt-library-note")],
+    ["prompt-library-tools", makeEl("div", "prompt-library-tools")],
+    ["prompt-library-body", makeEl("div", "prompt-library-body")],
+    ["prompt-library-notice", makeEl("p", "prompt-library-notice")],
+    ["prompt-library-error", makeEl("p", "prompt-library-error")],
+    ["prompt-library-foot", makeEl("footer", "prompt-library-foot")],
+    ["prompt-live-preview", makeEl("div", "prompt-live-preview")],
+    ["prompt-fill-hint", makeEl("p", "prompt-fill-hint")],
+    ["prompt-draft-notice", makeEl("div", "prompt-draft-notice")],
+  ]);
+  const doc = {
+    body,
+    activeElement: null,
+    visibilityState: "visible",
+    addEventListener() {},
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => (sel.startsWith("#") ? byId.get(sel.slice(1)) || null : body.querySelector(sel)),
+  };
+
+  const timers = new Map();
+  let nextTimerId = 1;
+  const modules = [];
+  const shared = {
+    $: (sel, root) => (root ? root.querySelector(sel) : doc.querySelector(sel)),
+    esc,
+    ico: () => "<svg/>",
+    composing: (e) => !!(e.isComposing || e.keyCode === 229),
+    trackOverlay: () => {},
+    untrackOverlay: () => {},
+    toast: () => {},
+    taskAuthenticated: true,
+    api: async () => ({
+      items: [{ id: "p1", title: "定位问题", text: "检查 {{?模块}} 和 {{?日志}}" }],
+    }),
+  };
+
+  const env = vm.createContext({
+    console,
+    document: doc,
+    window: { addEventListener() {} },
+    addEventListener() {},
+    Event: class { constructor(type) { this.type = type; } },
+    setTimeout: (fn) => { const id = nextTimerId++; timers.set(id, fn); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    DuomuI18n: { t: (k, vars) => (vars ? `${k}:${JSON.stringify(vars)}` : k), onChange: () => {} },
+    duomuApp: { register: (gen) => modules.push(gen) },
+    duomuPromptLibrary: core,
+  });
+
+  vm.runInContext(readFileSync(new URL("../../web/app-prompt-library.js", import.meta.url), "utf8"), env);
+  const gens = modules.map((g) => g(shared));
+  for (const g of gens) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(g.next().value || {}));
+  for (const g of gens) g.next();
+
+  shared.bindPromptColon(form, input, () => null);
+  await shared.preloadPromptLibrary();
+
+  const pop = cbox.querySelector(".prompt-colon-pop");
+  const guideBar = cbox.querySelector(".prompt-placeholder-bar");
+
+  // 1. Move cursor left before ":" via keyup -> popover closes and Enter does not insert/corrupt draft.
+  input.focus();
+  input.value = "前文 :定位";
+  input.setSelectionRange(6, 6);
+  input.dispatchEvent({ type: "input" });
+  assert.equal(pop.hidden, false);
+
+  input.setSelectionRange(2, 2);
+  input.dispatchEvent({ type: "keyup", key: "ArrowLeft" });
+  assert.equal(pop.hidden, true, "moving cursor away from colon token must close popover on keyup");
+  const plainEnter = { type: "keydown", key: "Enter", shiftKey: false };
+  input.dispatchEvent(plainEnter);
+  assert.equal(plainEnter.defaultPrevented, false);
+  assert.equal(input.value, "前文 :定位");
+
+  // 2. Modifier keys (Shift+Tab, Cmd+Enter, Ctrl+Enter, Alt+Enter) must not trigger pick.
+  input.setSelectionRange(6, 6);
+  input.dispatchEvent({ type: "keyup", key: "ArrowRight" });
+  assert.equal(pop.hidden, false);
+  for (const mod of [
+    { key: "Tab", shiftKey: true },
+    { key: "Enter", metaKey: true },
+    { key: "Enter", ctrlKey: true },
+    { key: "Enter", altKey: true },
+    { key: "Tab", ctrlKey: true },
+  ]) {
+    const ev = { type: "keydown", ...mod };
+    input.dispatchEvent(ev);
+    assert.equal(ev.defaultPrevented, false, `modifier ${JSON.stringify(mod)} must not be intercepted`);
+    assert.equal(pop.hidden, false);
+  }
+
+  // 3. Blur during IME composition resets imeComposing; blur timer respects re-focus via activeElement check.
+  input.dispatchEvent({ type: "compositionstart" });
+  doc.activeElement = null;
+  input.dispatchEvent({ type: "blur" });
+  // Re-focus before the 120ms timer fires -> popover stays open when timer runs.
+  input.focus();
+  for (const fn of [...timers.values()]) fn();
+  timers.clear();
+  assert.equal(pop.hidden, false, "blur timer must not close popover if input regained focus");
+
+  // Because blur reset imeComposing, typing and Enter work immediately without a stuck IME flag.
+  const pickEv = { type: "keydown", key: "Enter", shiftKey: false };
+  input.dispatchEvent(pickEv);
+  assert.equal(pickEv.defaultPrevented, true);
+  assert.equal(guideBar.hidden, false);
+  assert.match(guideBar.innerHTML, /&quot;index&quot;:1,&quot;total&quot;:2/);
+
+  // 4. click & compositionend & keyup sync placeholder guide to 2nd field; Shift+Tab is not hijacked.
+  const secondIdx = input.value.indexOf("{{?日志}}");
+  input.setSelectionRange(secondIdx + 2, secondIdx + 2);
+  input.dispatchEvent({ type: "click" });
+  assert.match(guideBar.innerHTML, /&quot;index&quot;:2,&quot;total&quot;:2.*&quot;name&quot;:&quot;日志&quot;/);
+
+  input.setSelectionRange(input.value.indexOf("{{?模块}}") + 1, input.value.indexOf("{{?模块}}") + 1);
+  input.dispatchEvent({ type: "compositionstart" });
+  input.dispatchEvent({ type: "compositionend" });
+  assert.match(guideBar.innerHTML, /&quot;index&quot;:1,&quot;total&quot;:2.*&quot;name&quot;:&quot;模块&quot;/);
+
+  const shiftTabGuide = { type: "keydown", key: "Tab", shiftKey: true };
+  input.dispatchEvent(shiftTabGuide);
+  assert.equal(shiftTabGuide.defaultPrevented, false);
+
+  // 5. resetColon resets stuck imeComposing and clears pending blur timer.
+  input.dispatchEvent({ type: "compositionstart" });
+  form._resetPromptColon();
+  input.value = ":";
+  input.setSelectionRange(1, 1);
+  input.dispatchEvent({ type: "input" });
+  assert.equal(pop.hidden, false, "resetColon must clear imeComposing so colon expansion works again");
+
+  // 6. input with event.promptHistoryRecall skips opening popover (and ArrowUp keyup must not reopen it).
+  input.value = "历史记录 :";
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.dispatchEvent({ type: "input", promptHistoryRecall: true });
+  assert.equal(pop.hidden, true, "promptHistoryRecall input must not open colon popover");
+  input.dispatchEvent({ type: "keyup", key: "ArrowUp" });
+  assert.equal(pop.hidden, true, "ArrowUp keyup after prompt history recall must not open colon popover");
+});

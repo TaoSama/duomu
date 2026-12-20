@@ -211,3 +211,16 @@ test("return waits until the source view can accept it without consuming the sna
   assert.equal(calls.filter(([name]) => name === "render").length, 1);
   assert.equal(env.history.state.quickSource, undefined);
 });
+
+test("quickview engineering row truncates long machine names before #PR and CI badges", () => {
+  const css = readFileSync(new URL("../../web/app-mobile-quickview.css", import.meta.url), "utf8");
+  const machRule = css.match(/\.qv-row-eng \.qv-eng-mach\s*\{([^}]*)\}/);
+  assert.ok(machRule, "expected .qv-row-eng .qv-eng-mach rule");
+  assert.match(machRule[1], /flex:\s*0\s+1\s+auto/);
+  assert.match(machRule[1], /min-width:\s*0/);
+  assert.match(machRule[1], /max-width:\s*9em/);
+  assert.match(machRule[1], /overflow:\s*hidden/);
+  assert.match(machRule[1], /text-overflow:\s*ellipsis/);
+  assert.match(css, /\.qv-row-eng \.qv-eng-pr\s*\{[^}]*flex:\s*none/);
+  assert.match(css, /\.qv-row-eng \.qv-eng-ci\s*\{[^}]*flex:\s*none/);
+});

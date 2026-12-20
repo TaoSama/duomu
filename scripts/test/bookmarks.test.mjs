@@ -264,3 +264,87 @@ test("bookmark reload toggles both copies of a message action", async () => {
     assert.equal(button.innerHTML, "bookmark");
   }
 });
+
+test("archived topic reader message menu 'save-full' forwards topicHint to createBookmark", async () => {
+  const docListeners = {};
+  const created = [];
+  let appendedMenu = null;
+  const makeMenuEl = () => {
+    const listeners = {};
+    return {
+      className: "",
+      style: {},
+      innerHTML: "",
+      offsetWidth: 180,
+      offsetHeight: 140,
+      setAttribute() {},
+      querySelector: () => null,
+      remove() {},
+      contains: () => false,
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      emit(type, ev) { return Promise.all((listeners[type] || []).map((fn) => fn(ev))); },
+    };
+  };
+  let bindings;
+  const shared = {
+    $: () => null,
+    ico: (name) => name,
+    esc: (s) => String(s ?? ""),
+    toast: () => {},
+    topicReaderName: "归档话题Alpha",
+    topicReaderEntries: [{ id: "e-arch", role: "collie", text: "归档消息正文" }],
+    chatEntries: () => [],
+    api: async (path, opts) => {
+      if (opts?.body) {
+        created.push({ path, body: opts.body });
+        return { item: { id: "b-full", source_entry_id: opts.body.source_entry_id, source_topic: opts.body.source_topic, selection_mode: opts.body.selection_mode } };
+      }
+      return {
+        items: [{ id: "b-ex", source_entry_id: "e-arch", source_topic: "归档话题Alpha", selection_mode: "excerpt", content: "摘录" }],
+      };
+    },
+  };
+  vm.runInNewContext(readWeb("app-bookmarks.js"), {
+    duomuBookmarks: B,
+    innerWidth: 1200,
+    innerHeight: 800,
+    window: { getSelection: () => null },
+    document: {
+      body: { append(el) { appendedMenu = el; } },
+      createElement: () => makeMenuEl(),
+      addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+      querySelectorAll: () => [],
+    },
+    duomuApp: { register(init) {
+      const module = init(shared);
+      bindings = module.next().value;
+      module.next();
+    } },
+  });
+
+  await bindings.loadBookmarks();
+
+  const btn = {
+    dataset: { bmEntry: "e-arch" },
+    getBoundingClientRect: () => ({ left: 100, right: 120, top: 200, bottom: 224 }),
+    closest(sel) {
+      if (sel === ".bm-btn[data-bm-entry]") return btn;
+      if (sel === "#run-thread") return {};
+      return null;
+    },
+  };
+  for (const fn of docListeners.click || []) {
+    fn({ target: btn, detail: 1, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.ok(appendedMenu, "clicking bookmark button on entry with excerpt opens popover menu");
+  assert.match(appendedMenu.innerHTML, /data-pop="save-full"/);
+
+  const saveFullBtn = { dataset: { pop: "save-full" } };
+  await appendedMenu.emit("click", {
+    target: { closest: (sel) => (sel === "button[data-pop]" ? saveFullBtn : null) },
+  });
+  assert.equal(created.length, 1);
+  assert.equal(created[0].path, "/api/super/bookmarks");
+  assert.equal(created[0].body.selection_mode, "full");
+  assert.equal(created[0].body.source_topic, "归档话题Alpha");
+});
