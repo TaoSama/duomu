@@ -946,7 +946,8 @@ test("share-card tokenizeInline keeps currency dollar pairs as plain text and pr
 test("share-card fence parsing matches CommonMark for multi-backtick, indented and inline triple-backtick lines", () => {
   const { T } = loadShareCard();
   const text = [
-    "```inline``` prose stays a paragraph",
+    "First line",
+    "```inline``` prose stays in the same paragraph",
     "",
     "  ````diff",
     "   EOF",
@@ -957,7 +958,7 @@ test("share-card fence parsing matches CommonMark for multi-backtick, indented a
   const blocks = JSON.parse(JSON.stringify(T.parseMessageBlocks({ role: "collie", text }, "m1")));
   assert.equal(blocks.length, 2);
   assert.equal(blocks[0].type, "paragraph");
-  assert.match(blocks[0].text, /prose stays a paragraph/);
+  assert.equal(blocks[0].text, "First line ```inline``` prose stays in the same paragraph");
   assert.equal(blocks[1].type, "code");
   assert.equal(blocks[1].lang, "diff");
   assert.deepEqual(blocks[1].lines.map((l) => l.text), [" EOF", " ```", "+- kept line"]);
@@ -971,4 +972,40 @@ test("share-card fence parsing matches CommonMark for multi-backtick, indented a
   });
   assert.doesNotMatch(bundle.topic, /secret-code-line/);
   assert.match(bundle.topic, /Summary \[code\] Done/);
+});
+
+test("share-card snippetOf stays self-contained when rich-content.js is not loaded", () => {
+  const standalone = {
+    document: { documentElement: { dataset: {} }, querySelector() { return null; } },
+    navigator: {},
+    setTimeout,
+    clearTimeout,
+    console: { warn() {}, error() {}, debug() {} },
+    addEventListener() {},
+    dispatchEvent() {},
+    CSS: { escape: (s) => s },
+  };
+  standalone.window = standalone;
+  standalone.globalThis = standalone;
+  vm.createContext(standalone);
+  for (const f of ["i18n.js", "i18n-core.js", "i18n-chat.js", "i18n-share-card.js", "i18n-settings.js", "i18n-reader.js", "share-card.js"]) {
+    vm.runInContext(readWeb(f), standalone, { filename: f });
+  }
+  assert.equal(standalone.duomuRichContent, undefined);
+  const T = standalone.duomuShareCard._test;
+  const fourTick = T.resolveContextBundle({
+    target: {
+      id: "m1",
+      role: "collie",
+      text: "Intro\n\n````diff\n ```\nhidden-line\n````\n\n~~~sh\necho secret\n~~~\n\nOutro",
+    },
+  });
+  assert.doesNotMatch(fourTick.topic, /hidden-line|secret/);
+  assert.match(fourTick.topic, /Intro \[code\] \[code\] Outro/);
+
+  const unclosed = T.resolveContextBundle({
+    target: { id: "m2", role: "collie", text: "Header\n```diff\nnever-closed" },
+  });
+  assert.doesNotMatch(unclosed.topic, /never-closed/);
+  assert.match(unclosed.topic, /Header \[code\]/);
 });
