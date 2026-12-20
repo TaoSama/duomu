@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -355,5 +356,327 @@ func TestSessionSearchConcurrentReadWriteAndHTTPAuth(t *testing.T) {
 	}
 	if parsed.Total != 2 || len(parsed.Results) != 2 {
 		t.Fatalf("want 2 hits via HTTP, got %+v", parsed)
+	}
+}
+
+func TestSessionSearchIndexYieldAndPartialTrailingLine(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Part 1: Incomplete trailing line must NOT advance IndexedOffset past the
+	// last complete '\n'-terminated line.
+	line1 := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"first complete record alpha_one"}}`, now)
+	line2 := fmt.Sprintf(`{"type":"assistant","timestamp":%q,"message":{"id":"a1","content":[{"type":"text","text":"second complete record alpha_two"}]}}`, now)
+	partialLine3 := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"third half-written record`, now)
+	restLine3 := ` alpha_three_complete"}}` + "\n"
+
+	p := filepath.Join(t.TempDir(), "partial.jsonl")
+	initialContent := line1 + "\n" + line2 + "\n" + partialLine3
+	if err := os.WriteFile(p, []byte(initialContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|partial-1",
+		Kind:       "claude",
+		SessionID:  "partial-1",
+		SourceType: "pane",
+		PaneID:     "p-partial",
+		Title:      "partial line test",
+		Cwd:        "/projects/partial",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("initial partial index: %v", err)
+	}
+	wantCompleteBoundary := int64(len(line1) + 1 + len(line2) + 1)
+	st, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("load state: ok=%v err=%v", ok, err)
+	}
+	if st.IndexedOffset != wantCompleteBoundary {
+		t.Fatalf("IndexedOffset jumped into incomplete trailing line: got %d want %d (file size %d)", st.IndexedOffset, wantCompleteBoundary, len(initialContent))
+	}
+
+	// Finish writing line 3 and verify it gets indexed without skipping.
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(restLine3)
+	f.Close()
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("resume after completing trailing line: %v", err)
+	}
+	res3, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "alpha_three_complete"})
+	if err != nil || len(res3.Results) != 1 {
+		t.Fatalf("completed trailing line was skipped! err=%v res=%+v", err, res3)
+	}
+
+	// Part 2: Foreground yield mid-scan must save an uncommitted safe boundary
+	// and never skip messages when resuming.
+	var yieldLines []string
+	for i := 1; i <= 12; i++ {
+		yieldLines = append(yieldLines, fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"yield_item_%02d payload"}}`, now, i))
+	}
+	p2 := writeTempJSONL(t, "yield.jsonl", yieldLines)
+	cand2 := sessionIndexCandidate{
+		SessionKey: "|claude|yield-1",
+		Kind:       "claude",
+		SessionID:  "yield-1",
+		SourceType: "pane",
+		PaneID:     "p-yield",
+		Title:      "yield test",
+		Cwd:        "/projects/yield",
+		Path:       p2,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	doneFG := idx.beginForeground()
+	_, yieldErr := idx.indexSessionCandidate(context.Background(), sp.db, cand2, 0, true, srv)
+	doneFG()
+	if !errors.Is(yieldErr, errSessionIndexYielded) {
+		t.Fatalf("want errSessionIndexYielded when fg busy, got %v", yieldErr)
+	}
+	stYield, ok, _ := loadSessionSearchState(sp.db, cand2.SessionKey)
+	if ok && stYield.IndexedOffset != 0 {
+		t.Fatalf("yielding on first message must not advance offset past 0, got %d", stYield.IndexedOffset)
+	}
+	// Resume without foreground contention: all 12 items must be indexed.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand2, 0, true, srv); err != nil {
+		t.Fatalf("resume after yield: %v", err)
+	}
+	for _, needle := range []string{"yield_item_01", "yield_item_06", "yield_item_12"} {
+		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: needle})
+		if err != nil || len(r.Results) != 1 {
+			t.Fatalf("missing %s after yield resume: err=%v res=%+v", needle, err, r)
+		}
+	}
+}
+
+func TestSessionSearchLifecycleFenceArchiveAndPermanentDelete(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	key := sessionKey("", "claude", "fence-sess-1")
+	p := writeTempJSONL(t, "fence.jsonl", []string{
+		fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"content":"secret_lifecycle_token_777"}}`, now),
+	})
+	cand := sessionIndexCandidate{
+		SessionKey: key,
+		Kind:       "claude",
+		SessionID:  "fence-sess-1",
+		SourceType: "external",
+		ExtID:      "claude-fence-1",
+		Title:      "fence session",
+		Cwd:        "/projects/fence",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// 1. Index normally and verify searchable.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatal(err)
+	}
+	res, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "secret_lifecycle_token_777"})
+	if err != nil || len(res.Results) != 1 {
+		t.Fatalf("expected 1 hit before archive, got err=%v res=%+v", err, res)
+	}
+
+	// 2. Archive in session_lifecycle and verify query-time fence immediately hides it.
+	if err := writeLocalArchive(context.Background(), sp.db, key, &sessionArchive{Name: "fence session", Cwd: "/projects/fence"}, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	resArchived, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "secret_lifecycle_token_777"})
+	if err != nil || len(resArchived.Results) != 0 || resArchived.Coverage.IndexedSessions != 0 {
+		t.Fatalf("archived session leaked in SearchSessions: err=%v res=%+v", err, resArchived)
+	}
+
+	// 3. Stale candidate commit fence: running indexSessionCandidate with a
+	// pre-collected candidate must NOT write back docs and must clean search tables.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("stale archived candidate should return nil after cleanup, got %v", err)
+	}
+	if _, exists, _ := loadSessionSearchState(sp.db, key); exists {
+		t.Fatalf("stale archived candidate left search_session_state row behind")
+	}
+
+	// 4. Permanent delete via removeArchiveMetadata must atomically clear search tables.
+	if _, err := sp.db.Exec(`UPDATE session_lifecycle SET archived=0 WHERE key=?`, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatal(err)
+	}
+	var entryID string
+	if err := sp.db.QueryRow(`SELECT id FROM session_lifecycle WHERE key=?`, key).Scan(&entryID); err != nil {
+		t.Fatal(err)
+	}
+	entry := sessionLifecycle{
+		Ended: Ended{ID: entryID, Kind: "claude", Session: "fence-sess-1"},
+	}
+	if err := srv.removeArchiveMetadata(context.Background(), entry); err != nil {
+		t.Fatalf("removeArchiveMetadata: %v", err)
+	}
+	if _, exists, _ := loadSessionSearchState(sp.db, key); exists {
+		t.Fatalf("removeArchiveMetadata left search_session_state row behind")
+	}
+	srv.markSessionSearchDeleted(key)
+	// Even if a stale candidate retries after delete, the fence blocks write-back.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("deleted candidate fence: %v", err)
+	}
+	if _, exists, _ := loadSessionSearchState(sp.db, key); exists {
+		t.Fatalf("deleted session was re-indexed after removeArchiveMetadata")
+	}
+}
+
+func TestSessionSearchRemoteCacheAndUnboundedAccurateCounts(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+
+	// 1. Remote session ingestion via indexRemoteSessionPage makes remote node
+	// sessions searchable with machine metadata.
+	remoteMsgs := []*Message{
+		{
+			Kind:     "user",
+			Text:     "Debug remote_MacBook_Token_99 on macbook node",
+			LoggedAt: time.Now().UnixMilli(),
+			Location: &TranscriptLoc{At: 100, Part: 0},
+		},
+		{
+			Kind:     "assistant",
+			Text:     "Fixed remote_macbook_token_99 in handler",
+			LoggedAt: time.Now().UnixMilli() + 1000,
+			Location: &TranscriptLoc{At: 220, Part: 0},
+		},
+	}
+	n := srv.indexRemoteSessionPage(context.Background(), remoteSessionMeta{
+		Machine:    "macbook",
+		Kind:       "codex",
+		SessionID:  "remote-s1",
+		SourceType: "pane",
+		PaneID:     "w9:p1@macbook",
+		Title:      "MacBook API fix",
+		Cwd:        "/Users/alex/api",
+	}, "gen-remote-1", remoteMsgs)
+	if n != 2 {
+		t.Fatalf("want 2 remote docs indexed, got %d", n)
+	}
+
+	// Also ingest a second remote session with mixed-case tokens to verify
+	// cross-page and case-sensitive counts.
+	srv.indexRemoteSessionPage(context.Background(), remoteSessionMeta{
+		Machine:    "macbook",
+		Kind:       "claude",
+		SessionID:  "remote-s2",
+		SourceType: "external",
+		ExtID:      "claude-remote-2@macbook",
+		Title:      "MacBook UI fix",
+		Cwd:        "/Users/alex/web",
+	}, "gen-remote-2", []*Message{
+		{
+			Kind:     "user",
+			Text:     "Check remote_MacBook_Token_99 uppercase match",
+			LoggedAt: time.Now().UnixMilli() + 2000,
+			Location: &TranscriptLoc{At: 50, Part: 0},
+		},
+	})
+
+	// 2. Insert 205 additional indexed session state rows to verify Coverage.IndexedSessions
+	// is NOT capped at the 200-option dropdown limit.
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowMS := time.Now().UnixMilli()
+	for i := 0; i < 205; i++ {
+		sk := fmt.Sprintf("|claude|bulk-%03d", i)
+		if err := upsertSessionSearchStateTx(tx, sessionSearchStateRow{
+			SessionKey: sk,
+			Kind:       "claude",
+			SessionID:  fmt.Sprintf("bulk-%03d", i),
+			SourceType: "history",
+			HistoryID:  fmt.Sprintf("h-%03d", i),
+			Title:      fmt.Sprintf("Bulk Session %03d", i),
+			Cwd:        "/projects/bulk",
+			PathHash:   "bulk",
+			Format:     "claude",
+			DocCount:   1,
+			LastMsgAt:  nowMS - int64(i*1000),
+			UpdatedAt:  nowMS,
+		}); err != nil {
+			tx.Rollback()
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case-insensitive paged query: 3 total hits across 2 sessions, limit=2.
+	page1, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query: "remote_macbook_token_99",
+		Limit: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page1.Sessions) != 200 {
+		t.Fatalf("dropdown Sessions should cap at 200, got %d", len(page1.Sessions))
+	}
+	if page1.Coverage.IndexedSessions != 207 {
+		t.Fatalf("Coverage.IndexedSessions must be exact 207 (unbounded), got %d", page1.Coverage.IndexedSessions)
+	}
+	if page1.Total != 3 || !page1.HasMore || page1.Coverage.MatchedSessions != 2 {
+		t.Fatalf("page1 counts wrong: total=%d hasMore=%v matchedSess=%d", page1.Total, page1.HasMore, page1.Coverage.MatchedSessions)
+	}
+
+	// Last page (offset=2, hasMore=false) MUST still report full matched_sessions=2 (not 1!).
+	page2, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:  "remote_macbook_token_99",
+		Limit:  2,
+		Cursor: page1.NextCursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page2.Results) != 1 || page2.HasMore {
+		t.Fatalf("page2 expected 1 trailing result and hasMore=false, got len=%d hasMore=%v", len(page2.Results), page2.HasMore)
+	}
+	if page2.Total != 3 || page2.Coverage.MatchedSessions != 2 {
+		t.Fatalf("last page matched_sessions drifted: total=%d matchedSess=%d", page2.Total, page2.Coverage.MatchedSessions)
+	}
+
+	// Case-sensitive paged query: only 2 of the 3 docs match "remote_MacBook_Token_99" across 2 sessions.
+	cs1, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "remote_MacBook_Token_99",
+		CaseSensitive: true,
+		Limit:         1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs1.Total != 2 || !cs1.HasMore || cs1.Coverage.MatchedSessions != 2 || len(cs1.Results) != 1 {
+		t.Fatalf("case-sensitive page 1 counts wrong: total=%d hasMore=%v matchedSess=%d len=%d", cs1.Total, cs1.HasMore, cs1.Coverage.MatchedSessions, len(cs1.Results))
+	}
+	cs2, err := srv.SearchSessions(context.Background(), sessionSearchRequest{
+		Query:         "remote_MacBook_Token_99",
+		CaseSensitive: true,
+		Limit:         1,
+		Cursor:        cs1.NextCursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cs2.Total != 2 || cs2.HasMore || cs2.Coverage.MatchedSessions != 2 || len(cs2.Results) != 1 {
+		t.Fatalf("case-sensitive page 2 counts wrong: total=%d hasMore=%v matchedSess=%d len=%d", cs2.Total, cs2.HasMore, cs2.Coverage.MatchedSessions, len(cs2.Results))
 	}
 }

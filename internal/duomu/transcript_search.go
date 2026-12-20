@@ -62,6 +62,7 @@ type transcriptContentChunk struct {
 	Start     int  `json:"start"`
 	End       int  `json:"end"`
 	Length    int  `json:"length"`
+	StartLine int  `json:"start_line,omitempty"`
 	HasPrev   bool `json:"has_prev"`
 	HasNext   bool `json:"has_next"`
 	PrevStart int  `json:"prev_start"`
@@ -501,10 +502,12 @@ func sliceTargetText(text string, startReq *int, terms [][]rune, caseSensitive b
 		_, size := utf8.DecodeRuneInString(text[start:])
 		end = min(length, start+size)
 	}
+	startLine := 1 + strings.Count(text[:start], "\n")
 	chunk := &transcriptContentChunk{
 		Start:     start,
 		End:       end,
 		Length:    length,
+		StartLine: startLine,
 		HasPrev:   start > 0,
 		HasNext:   end < length,
 		PrevStart: max(0, start-win),
@@ -627,12 +630,22 @@ func readTranscriptContext(ctx context.Context, path, format string, ordinary bo
 				out, chunk := sliceTargetText(e.toolOut, req.Start, terms, req.CaseSensitive)
 				item.ToolOut = out
 				item.Chunk = chunk
-				item.MatchLine = findMatchLine(out, terms, req.CaseSensitive)
+				relLine := findMatchLine(out, terms, req.CaseSensitive)
+				if relLine > 0 && chunk != nil && chunk.StartLine > 1 {
+					item.MatchLine = chunk.StartLine + relLine - 1
+				} else {
+					item.MatchLine = relLine
+				}
 			} else {
 				text, chunk := sliceTargetText(e.text, req.Start, terms, req.CaseSensitive)
 				item.Text = text
 				item.Chunk = chunk
-				item.MatchLine = findMatchLine(text, terms, req.CaseSensitive)
+				relLine := findMatchLine(text, terms, req.CaseSensitive)
+				if relLine > 0 && chunk != nil && chunk.StartLine > 1 {
+					item.MatchLine = chunk.StartLine + relLine - 1
+				} else {
+					item.MatchLine = relLine
+				}
 			}
 		} else {
 			item.Text = e.text

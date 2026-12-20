@@ -15,7 +15,7 @@ body:has(.doc-card) .demo-badge { bottom: auto; top: 16px; }
 body:has(#v-wb.wb-messages-open:not([hidden])) .demo-badge { top: auto; bottom: 2px; padding: 3px 5px; color: var(--t-meta); background: var(--bg); }
 body:has(#v-wb:not([hidden]) :is(.menu:not([hidden]), .wb-frame-page.wb-fullscreen)) .demo-badge { display: none; }
 body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-inset-bottom)); }
-body:has(#transcript-view:not([hidden])) .demo-badge { bottom: calc(64px + env(safe-area-inset-bottom)); }
+body:has(#transcript-view[open]) .demo-badge { bottom: calc(64px + env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   body:has(#v-wb:not([hidden])) .demo-badge { top: auto; bottom: calc(68px + env(safe-area-inset-bottom)); }
   body:has(#v-wb.wb-triage-open:not([hidden])) .demo-badge { bottom: calc(120px + env(safe-area-inset-bottom)); }

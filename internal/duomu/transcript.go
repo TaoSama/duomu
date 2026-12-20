@@ -58,9 +58,8 @@ const (
 	maxTailTurnMessages = 400
 	maxTailTurnBytes    = 4 << 20
 	minInitialUserTurns = 5
-	maxOutput           = 1600
-	maxInput            = 400
-	maxSearchToolOutput = 64 << 10 // 64 KiB cap per tool call during search walks
+	maxOutput = 1600
+	maxInput  = 400
 )
 
 // Resolve the file before opening it or comparing it with a cached transcript.
@@ -136,7 +135,7 @@ func clipSearchToolOutput(s string, maxBytes int) string {
 func (m *Message) setToolResult(output string, failed bool) {
 	m.Output = clip(output, maxOutput)
 	if m.keepFullOut {
-		m.fullOutput = clipSearchToolOutput(output, maxSearchToolOutput)
+		m.fullOutput = strings.TrimSpace(output)
 	}
 	m.Error = failed
 	m.ToolDone = m.Kind == "tool"

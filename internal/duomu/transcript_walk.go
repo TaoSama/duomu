@@ -5,8 +5,14 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 )
+
+const walkReadBufSize = 64 << 10 // 64 KiB fixed bufio.Reader buffer
+
+// maxWalkLineBytes caps memory allocated for any single JSONL line during
+// streaming walks. Lines exceeding this limit are drained in fixed chunks so
+// subsequent line byte offsets remain exact without risking OOM.
+var maxWalkLineBytes = 8 << 20 // 8 MiB
 
 type walkedMessage struct {
 	Msg        *Message
@@ -15,9 +21,61 @@ type walkedMessage struct {
 	ToolOutput string
 }
 
+// readBoundedLine reads one newline-terminated line using fixed-size ReadSlice
+// chunks so a single giant record never causes unbounded allocation.
+// When complete is false (EOF reached without '\n'), the caller must not
+// advance its committed file offset past the incomplete trailing line.
+func readBoundedLine(r *bufio.Reader, maxBytes int) (line []byte, totalBytes int64, complete bool, oversized bool, err error) {
+	var buf []byte
+	for {
+		chunk, sliceErr := r.ReadSlice('\n')
+		n := len(chunk)
+		if n > 0 {
+			totalBytes += int64(n)
+			if !oversized {
+				if maxBytes > 0 && len(buf)+n > maxBytes {
+					oversized = true
+					buf = nil
+				} else if sliceErr == nil && len(buf) == 0 {
+					// Fast path: full line fit in one ReadSlice chunk.
+					// Copy so the next ReadSlice cannot overwrite it.
+					line = make([]byte, n)
+					copy(line, chunk)
+					return line, totalBytes, true, false, nil
+				} else {
+					buf = append(buf, chunk...)
+				}
+			}
+		}
+		if sliceErr == nil {
+			// Found '\n'.
+			return buf, totalBytes, true, oversized, nil
+		}
+		if errors.Is(sliceErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(sliceErr, io.EOF) {
+			if totalBytes == 0 {
+				return nil, 0, false, false, io.EOF
+			}
+			// Incomplete trailing line without '\n'.
+			return nil, totalBytes, false, oversized, io.EOF
+		}
+		return nil, totalBytes, false, oversized, sliceErr
+	}
+}
+
 // walkTranscript streams an agent JSONL log once using the regular transcript
 // line parser so privacy boundaries (wbHidden), compaction handling, and
 // message merging match the live conversation view while bounding memory.
+//
+// The returned int64 is always a safe committed resume boundary:
+//   - On normal EOF, it is the exact end of the last complete '\n'-terminated
+//     line (never advancing past an incomplete trailing line).
+//   - When visit returns false (stop/yield), it is the byte offset of that
+//     uncommitted message (never skipping buffered or unvisited messages).
+//   - On context cancellation or read error, it is the earliest buffered
+//     unemitted message offset (or the last complete line offset if none).
 func walkTranscript(
 	ctx context.Context,
 	path, format string,
@@ -59,13 +117,27 @@ func walkTranscript(
 		t.wbTurn = !ordinary
 	}
 
-	r := bufio.NewReaderSize(io.NewSectionReader(f, startOffset, endOffset-startOffset), 1<<20)
+	r := bufio.NewReaderSize(io.NewSectionReader(f, startOffset, endOffset-startOffset), walkReadBufSize)
 
 	const maxBufferedWalkMsgs = 64
 	addedUserTurn := map[*Message]int{}
 	userTurns := 0
 	visibleSeq := 0
 	stopped := false
+	stoppedAt := startOffset
+
+	safeBufferedBoundary := func() int64 {
+		if len(t.msgs) > 0 && t.msgs[0] != nil {
+			if t.msgs[0].at >= startOffset {
+				return t.msgs[0].at
+			}
+			return startOffset
+		}
+		if t.offset >= startOffset {
+			return t.offset
+		}
+		return startOffset
+	}
 
 	forgetToolRefs := func(m *Message) {
 		for id, tm := range t.tools {
@@ -106,6 +178,7 @@ func walkTranscript(
 			ToolOutput: out,
 		}) {
 			stopped = true
+			stoppedAt = max(startOffset, m.at)
 		}
 	}
 
@@ -155,50 +228,53 @@ func walkTranscript(
 		linesRead++
 		if linesRead&31 == 0 {
 			if err := ctx.Err(); err != nil {
-				return t.offset, err
+				return safeBufferedBoundary(), err
 			}
 		}
-		line, readErr := r.ReadBytes('\n')
-		if len(line) == 0 {
+		line, totalBytes, complete, oversized, readErr := readBoundedLine(r, maxWalkLineBytes)
+		if !complete {
 			if errors.Is(readErr, io.EOF) {
+				// Normal EOF or incomplete trailing line being written by a live agent:
+				// do NOT advance t.offset into the incomplete trailing line.
 				break
 			}
 			if readErr != nil {
-				return t.offset, readErr
+				return safeBufferedBoundary(), readErr
 			}
-			continue
-		}
-		if errors.Is(readErr, io.EOF) && !strings.HasSuffix(string(line), "\n") {
-			// Incomplete trailing line being written by a live agent.
 			break
 		}
 		t.lineAt = t.offset
-		t.offset += int64(len(line))
+		t.offset += totalBytes
 
-		prevLen := len(t.msgs)
-		t.line(line)
-		for i := prevLen; i < len(t.msgs); i++ {
-			m := t.msgs[i]
-			if m.Kind == "user" && !m.compact {
-				userTurns++
+		if !oversized && len(line) > 0 {
+			prevLen := len(t.msgs)
+			t.line(line)
+			for i := prevLen; i < len(t.msgs); i++ {
+				m := t.msgs[i]
+				if m.Kind == "user" && !m.compact {
+					userTurns++
+				}
+				addedUserTurn[m] = userTurns
 			}
-			addedUserTurn[m] = userTurns
+			if !includeTools && len(t.tools) > 0 {
+				clear(t.tools)
+				t.pending = t.pending[:0]
+			}
+			flush(false)
 		}
-		if !includeTools && len(t.tools) > 0 {
-			clear(t.tools)
-			t.pending = t.pending[:0]
-		}
-		flush(false)
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
-			return t.offset, readErr
+			return safeBufferedBoundary(), readErr
 		}
 	}
 
 	if !stopped {
 		flush(true)
+	}
+	if stopped {
+		return stoppedAt, nil
 	}
 	return t.offset, nil
 }

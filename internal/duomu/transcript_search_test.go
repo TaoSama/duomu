@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -296,5 +297,107 @@ func TestServeTranscriptSearchHTTPGuards(t *testing.T) {
 	srv.serveTranscriptSearch(rec2, req2, p, "claude", true)
 	if rec2.Code != http.StatusTooManyRequests {
 		t.Fatalf("want 429 when search slots full, got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestSearchTranscriptLargeToolOutputMiddleHitsAndRealLineNumbers(t *testing.T) {
+	// Build a >150 KiB tool output (3000 lines) with distinct markers in head,
+	// middle (~line 1500), and tail (~line 2950).
+	var outBuf strings.Builder
+	for i := 1; i <= 3000; i++ {
+		switch i {
+		case 5:
+			outBuf.WriteString("HEAD_MARKER_LINE_0005 padding padding padding padding\n")
+		case 1500:
+			outBuf.WriteString("MIDDLE_MARKER_LINE_1500 sqlstate=40P01 deadlock\n")
+		case 2950:
+			outBuf.WriteString("TAIL_MARKER_LINE_2950 fatal panic stacktrace\n")
+		default:
+			fmt.Fprintf(&outBuf, "log line %04d stdout output payload 0123456789abcdef0123456789abcdef\n", i)
+		}
+	}
+	bigOut := outBuf.String()
+	if len(bigOut) <= 150<<10 {
+		t.Fatalf("expected >150KiB tool output, got %d bytes", len(bigOut))
+	}
+
+	toolCall, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": "2026-12-20T15:00:00Z",
+		"message": map[string]any{
+			"id": "msg-big-tool",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-mid", "name": "Bash", "input": map[string]any{"command": "run-suite"}},
+			},
+		},
+	})
+	toolResult, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": "2026-12-20T15:00:05Z",
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-mid", "content": bigOut},
+			},
+		},
+	})
+	p := writeTempJSONL(t, "big-tool.jsonl", []string{string(toolCall), string(toolResult)})
+
+	// Middle hit must NOT be dropped by premature 64 KiB truncation.
+	midSearch, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query: "MIDDLE_MARKER_LINE_1500",
+	})
+	if err != nil || len(midSearch.Hits) != 1 || midSearch.Hits[0].Loc.Slot != "tool_out" {
+		t.Fatalf("expected middle tool output hit, got err=%v resp=%+v", err, midSearch)
+	}
+
+	// Context for middle hit must compute real 1-based MatchLine == 1500 and valid Chunk.StartLine.
+	midCtx, err := readTranscriptContext(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Around: &midSearch.Hits[0].Loc,
+		Query:  "MIDDLE_MARKER_LINE_1500",
+	})
+	if err != nil || len(midCtx.Items) != 1 {
+		t.Fatalf("middle context failed: err=%v resp=%+v", err, midCtx)
+	}
+	midItem := midCtx.Items[0]
+	if midItem.Chunk == nil || midItem.Chunk.StartLine <= 1 {
+		t.Fatalf("expected chunk with StartLine > 1 for middle hit, got %+v", midItem.Chunk)
+	}
+	if midItem.MatchLine != 1500 {
+		t.Fatalf("want exact original MatchLine=1500, got %d (chunk=%+v)", midItem.MatchLine, midItem.Chunk)
+	}
+
+	// Context for tail hit must compute real 1-based MatchLine == 2950.
+	tailCtx, err := readTranscriptContext(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Around: &midSearch.Hits[0].Loc,
+		Query:  "TAIL_MARKER_LINE_2950",
+	})
+	if err != nil || len(tailCtx.Items) != 1 {
+		t.Fatalf("tail context failed: err=%v resp=%+v", err, tailCtx)
+	}
+	if tailCtx.Items[0].MatchLine != 2950 {
+		t.Fatalf("want exact original MatchLine=2950, got %d (chunk=%+v)", tailCtx.Items[0].MatchLine, tailCtx.Items[0].Chunk)
+	}
+}
+
+func TestWalkTranscriptBoundedLineSkipsOversizedWithoutCorruptingOffsets(t *testing.T) {
+	origMax := maxWalkLineBytes
+	maxWalkLineBytes = 4 << 10
+	defer func() { maxWalkLineBytes = origMax }()
+
+	line1 := `{"type":"user","timestamp":"2026-12-20T16:00:00Z","message":{"content":"BEFORE_OVERSIZED_NEEDLE"}}`
+	giantPayload := strings.Repeat("X", 20<<10)
+	line2 := fmt.Sprintf(`{"type":"user","timestamp":"2026-12-20T16:00:01Z","message":{"content":%q}}`, giantPayload)
+	line3 := `{"type":"user","timestamp":"2026-12-20T16:00:02Z","message":{"content":"AFTER_OVERSIZED_NEEDLE"}}`
+	p := writeTempJSONL(t, "oversized.jsonl", []string{line1, line2, line3})
+
+	res, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query: "AFTER_OVERSIZED_NEEDLE",
+	})
+	if err != nil || len(res.Hits) != 1 {
+		t.Fatalf("expected 1 hit after oversized line, got err=%v resp=%+v", err, res)
+	}
+	wantAt := int64(len(line1) + 1 + len(line2) + 1)
+	if res.Hits[0].Loc.At != wantAt {
+		t.Fatalf("offset after oversized line drifted: got %d want %d", res.Hits[0].Loc.At, wantAt)
 	}
 }

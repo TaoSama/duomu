@@ -79,6 +79,7 @@
     "tsearch.locateNotFound": ["未能直接在对话流中展开该位置，已在原文窗口保留上下文", "Could not jump directly in thread; context remains open"],
     "tsearch.contextLoading": ["正在读取原文上下文…", "Loading context…"],
     "tsearch.contextFailed": ["读取原文上下文失败", "Failed to load context"],
+    "tsearch.contextStale": ["会话记录已更新，未能重新定位到原命中，请刷新搜索结果", "Session log updated and the original match could not be relocated. Refresh search results."],
     "tsearch.remoteImageBlocked": ["[外部图片已隐藏：{alt}]", "[External image hidden: {alt}]"],
     "tsearch.you": ["你", "You"],
   });

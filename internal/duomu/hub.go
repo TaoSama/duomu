@@ -161,6 +161,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 		ModifyResponse: func(resp *http.Response) error {
 			if r.Pattern == paneChatRoute && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 				resp.Body = s.filterNodeChatScrollback(r.Context(), resp.Body, r.PathValue("id"))
+				resp.Body = s.tapRemoteChatSearchIndex(r.Context(), resp.Body, r, machine)
+			}
+			if r.Pattern == externalChatRoute && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+				resp.Body = s.tapRemoteChatSearchIndex(r.Context(), resp.Body, r, machine)
 			}
 			if r.URL.Path == "/api/file" {
 				fileTiming(resp.Header, "file_relay", started)
@@ -242,6 +246,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 				}
 			}
 			b = suffixIDs(b, machine)
+			if resp.StatusCode == http.StatusOK && (r.URL.Path == "/api/transcript" || r.Pattern == paneEarlierRoute || r.Pattern == externalEarlierRoute) {
+				s.indexRemoteTranscriptJSON(r.Context(), r, machine, b)
+			}
 			if (r.URL.Path == "/api/agents" || r.URL.Path == nodeLaunchAgentPath) && r.Method == http.MethodPost &&
 				(resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted) {
 				var launched struct {

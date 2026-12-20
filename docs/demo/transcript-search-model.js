@@ -57,16 +57,40 @@
     });
   }
 
-  function formatToolOutputLines(output, query, caseSensitive = false, matchLine = 0, escFn = defaultEsc) {
+  function formatToolOutputLines(output, query, caseSensitive = false, matchLine = 0, escFn = defaultEsc, startLine = 1) {
     const normalized = String(output || "").replace(/\r\n/g, "\n");
     if (!normalized) return "";
+    const baseLine = Number.isFinite(Number(startLine)) && Number(startLine) > 0 ? Math.floor(Number(startLine)) : 1;
     const lines = normalized.split("\n");
     return lines.map((line, idx) => {
-      const num = idx + 1;
+      const num = baseLine + idx;
       const isHit = matchLine > 0 && num === matchLine;
       const content = highlightTermsHTML(line, query, caseSensitive, escFn);
       return `<div class="tr-code-line${isHit ? " is-hit" : ""}" data-line="${num}"><span class="tr-ln" aria-hidden="true">${num}</span><span class="tr-code-txt">${content || " "}</span></div>`;
     }).join("");
+  }
+
+  // Re-confirm a hit in fresh search results after a 409 generation conflict so
+  // the context reader never fetches an unrelated record at a stale byte offset.
+  function matchRelocatedHit(prevHit, freshHits) {
+    if (!Array.isArray(freshHits) || !freshHits.length) return null;
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const prevRole = prevHit?.role || "";
+    const prevTool = prevHit?.tool_name || "";
+    const prevSnip = norm(prevHit?.snippet);
+    const sameRoleTool = (h) => (!prevRole || h.role === prevRole) && (!prevTool || (h.tool_name || "") === prevTool);
+    if (prevSnip) {
+      const exact = freshHits.find((h) => sameRoleTool(h) && norm(h.snippet) === prevSnip);
+      if (exact) return exact;
+      const prefix = prevSnip.slice(0, 32);
+      if (prefix.length >= 8) {
+        const partial = freshHits.find((h) => sameRoleTool(h) && norm(h.snippet).includes(prefix));
+        if (partial) return partial;
+      }
+      return null;
+    }
+    const byRole = freshHits.find(sameRoleTool);
+    return byRole || null;
   }
 
   function formatCoverageSummary(coverage, totalHits, tx) {
@@ -151,6 +175,7 @@
     highlightTermsHTML,
     sanitizeContextMarkdownHTML,
     formatToolOutputLines,
+    matchRelocatedHit,
     formatCoverageSummary,
     buildSearchEndpoint,
     buildExcerptCopyText,

@@ -20,21 +20,20 @@ duomuApp.register(function* (shared) {
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // ───────────────────────────── Context Reader DOM (#transcript-view)
+  const isDuomuMainView = () => {
+    const el = $("#v-duomu");
+    return !!(el && !el.hidden);
+  };
+  const mainChatHref = () => $("#nav-duomu")?.getAttribute("href") || "#/";
+  const readerModalMQ = matchMedia("(max-width: 1000px)");
+  const shouldUseModalReader = () => readerModalMQ.matches || !!(0, shared.narrow)?.();
+
+  // ───────────────────────────── Context Reader DOM (<dialog class="sheet transcriptpane">)
   const appEl = $("#app");
   const fileView = $("#file-view");
-  let backdrop = $("#transcript-backdrop");
   let readerEl = $("#transcript-view");
-  if (appEl && !backdrop) {
-    backdrop = Object.assign(document.createElement("div"), {
-      className: "ts-backdrop",
-      id: "transcript-backdrop",
-      hidden: true,
-    });
-    appEl.append(backdrop);
-  }
   if (appEl && !readerEl) {
-    const html = `<aside class="transcriptpane" id="transcript-view" role="complementary" aria-label="${esc(tx("tsearch.readerTitle", "原文上下文"))}" hidden>
+    const html = `<dialog class="sheet transcriptpane" id="transcript-view" aria-labelledby="tr-title">
       <div class="fv-grip" id="tr-grip" title="${esc(tx("common.dragResize", "拖动调整宽度"))}"></div>
       <div class="tr-inner">
         <header class="tr-head">
@@ -63,7 +62,7 @@ duomuApp.register(function* (shared) {
           </div>
         </footer>
       </div>
-    </aside>`;
+    </dialog>`;
     if (fileView && fileView.parentElement === appEl) fileView.insertAdjacentHTML("afterend", html);
     else appEl.insertAdjacentHTML("beforeend", html);
     readerEl = $("#transcript-view");
@@ -91,7 +90,9 @@ duomuApp.register(function* (shared) {
     response: null,
     hits: [],
     hitIdx: -1,
+    hitMeta: null,      // original hit metadata for 409 re-confirmation
     controller: null,   // originating search bar controller
+    returnFocus: null,
   };
 
   const TR_MIN = 360, TR_MAX = 640, TR_DEFAULT = 460;
@@ -116,37 +117,51 @@ duomuApp.register(function* (shared) {
     });
   }
 
-  function syncReaderBanners() {
-    for (const c of controllers.values()) c.syncBanner();
+  function placeTranscriptReader() {
+    if (!readerEl || !readerState.open) return;
+    const modal = shouldUseModalReader();
+    const isModal = readerEl.open && readerEl.matches(":modal");
+    if (readerEl.open && isModal === modal) return;
+    const focused = readerEl.contains(document.activeElement) ? document.activeElement : null;
+    if (readerEl.open) readerEl.close();
+    if (modal) readerEl.showModal();
+    else readerEl.show();
+    if (focused) focused.focus({ preventScroll: true });
+    else if (modal) trTitle?.focus({ preventScroll: true });
   }
+  readerModalMQ.addEventListener("change", placeTranscriptReader);
 
   function closeTranscriptReader(silent = false) {
     readerState.abort?.abort();
     readerState.abort = null;
+    const wasOpen = readerState.open;
     readerState.open = false;
     readerState.loading = false;
-    if (readerEl) readerEl.hidden = true;
-    if (backdrop) backdrop.hidden = true;
+    if (readerEl?.open) readerEl.close();
     appEl?.classList.remove("has-transcript");
-    syncReaderBanners();
+    if (wasOpen && !silent && readerState.returnFocus?.isConnected) {
+      readerState.returnFocus.focus({ preventScroll: true });
+    }
+    readerState.returnFocus = null;
     if (!silent) (0, shared.fitTerm)?.();
   }
 
   function showTranscriptReaderShell() {
     if (!readerEl || !appEl) return;
+    if (!readerState.open && document.activeElement instanceof HTMLElement && !readerEl.contains(document.activeElement)) {
+      readerState.returnFocus = document.activeElement;
+    }
     // Mutually exclusive with #file-view (and yield #run-view when space is tight).
     if (!$("#file-view")?.hidden && typeof shared.closeFile === "function") {
       (0, shared.closeFile)();
     }
-    if (!(0, shared.narrow)() && typeof shared.roomFor === "function" && !(0, shared.roomFor)("file") && typeof shared.closeRun === "function") {
+    if (!shouldUseModalReader() && typeof shared.roomFor === "function" && !(0, shared.roomFor)("file") && typeof shared.closeRun === "function") {
       (0, shared.closeRun)();
     }
     setTranscriptW(shared.store.get("transcriptW", TR_DEFAULT));
-    if (readerEl.hidden) { readerEl.hidden = false; readerEl.offsetWidth; }
     appEl.classList.add("has-transcript");
-    if (backdrop) backdrop.hidden = !(0, shared.narrow)();
     readerState.open = true;
-    syncReaderBanners();
+    placeTranscriptReader();
     (0, shared.fitTerm)?.();
   }
 
@@ -287,7 +302,7 @@ duomuApp.register(function* (shared) {
         const outText = item.tool_output || "";
         const outHTML = readerState.rawMode
           ? `<pre class="tr-raw-pre">${model.highlightTermsHTML(outText, readerState.query, readerState.caseSensitive, esc)}</pre>`
-          : (outText ? `<div class="tr-code-lines">${model.formatToolOutputLines(outText, readerState.query, readerState.caseSensitive, item.match_line || 0, esc)}</div>` : "");
+          : (outText ? `<div class="tr-code-lines">${model.formatToolOutputLines(outText, readerState.query, readerState.caseSensitive, item.match_line || 0, esc, item.chunk?.start_line || 1)}</div>` : "");
         const openAttr = isTarget ? " open" : "";
         bodyHTML = `<details class="tr-tool-box"${openAttr}>
           <summary>${ico("terminal")}<span>${cmdText || esc(item.tool_name || "Tool")}</span></summary>
@@ -376,10 +391,39 @@ duomuApp.register(function* (shared) {
     } catch (err) {
       if (ctrl.signal.aborted || seq !== readerState.seq) return;
       readerState.loading = false;
-      // Retry once without stale generation if the file simply grew.
-      if (err?.status === 409 && target.generation && !opts.retriedGen) {
-        target.generation = "";
-        return fetchContext({ ...opts, retriedGen: true });
+      // On 409 generation conflict, never retry the old byte offset without
+      // generation; re-run search to obtain fresh coordinates and verify the
+      // hit still exists before loading context.
+      if (err?.status === 409) {
+        readerState.controller?.markStaleGeneration?.();
+        if (!opts.reconfirmedGen && readerState.query) {
+          try {
+            const roleHint = readerState.hitMeta?.role;
+            const searchBody = {
+              query: readerState.query,
+              roles: roleHint ? [roleHint] : ["user", "assistant", "tool"],
+              case_sensitive: !!readerState.caseSensitive,
+              limit: 40,
+            };
+            const refreshed = await (0, shared.api)(endpoint, { body: searchBody, signal: ctrl.signal });
+            if (seq !== readerState.seq || ctrl.signal.aborted) return;
+            const freshHits = Array.isArray(refreshed?.hits) ? refreshed.hits : [];
+            const relocated = model.matchRelocatedHit(readerState.hitMeta, freshHits);
+            if (relocated?.loc && refreshed?.generation) {
+              readerState.target.generation = refreshed.generation;
+              readerState.loc = { ...relocated.loc };
+              readerState.hitMeta = { ...relocated };
+              return fetchContext({ ...opts, reconfirmedGen: true });
+            }
+          } catch (reErr) {
+            if (ctrl.signal.aborted || seq !== readerState.seq) return;
+          }
+        }
+        const staleMsg = tx("tsearch.contextStale", "会话记录已更新，未能重新定位到原命中，请刷新搜索结果");
+        trSubMeta.textContent = staleMsg;
+        trCopyBtn.disabled = true;
+        trBody.innerHTML = `<div class="ts-empty">${ico("triangle-alert")}<p class="ts-empty-title">${esc(staleMsg)}</p><div class="ts-empty-acts"><button type="button" class="btn small" data-tr-recheck>${esc(tx("tsearch.refresh", "刷新"))}</button></div></div>`;
+        return;
       }
       const msg = err?.status === 503
         ? tx("tsearch.offlineNode", "该电脑当前离线，无法读取会话全文")
@@ -395,6 +439,7 @@ duomuApp.register(function* (shared) {
     if (!hit || !target) return;
     readerState.target = { ...target };
     readerState.loc = hit.loc ? { ...hit.loc } : null;
+    readerState.hitMeta = { ...hit };
     readerState.query = context.query ?? "";
     readerState.caseSensitive = !!context.caseSensitive;
     readerState.contextBefore = 3;
@@ -416,6 +461,7 @@ duomuApp.register(function* (shared) {
     readerState.controller?.setActiveHit?.(nextIdx);
     readerState.target = { ...target };
     readerState.loc = { ...hit.loc };
+    readerState.hitMeta = { ...hit };
     readerState.contextBefore = 3;
     readerState.contextAfter = 3;
     readerState.chunkStart = null;
@@ -484,10 +530,31 @@ duomuApp.register(function* (shared) {
     return false;
   }
 
-  // Reader button wiring
+  // Reader button wiring & native dialog modal interactions
   trCloseBtn?.addEventListener("click", () => closeTranscriptReader());
   trBackBtn?.addEventListener("click", () => closeTranscriptReader());
-  backdrop?.addEventListener("click", () => closeTranscriptReader());
+  readerEl?.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    closeTranscriptReader();
+  });
+  readerEl?.addEventListener("click", (e) => {
+    if (e.target === readerEl && readerEl.matches(":modal")) closeTranscriptReader();
+  });
+  readerEl?.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || !readerEl.matches(":modal")) return;
+    const focusables = [...readerEl.querySelectorAll('button:not([disabled]):not([hidden]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => el.offsetParent !== null);
+    if (!focusables.length) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    } else if (e.shiftKey && (document.activeElement === first || document.activeElement === readerEl)) {
+      e.preventDefault();
+      last.focus({ preventScroll: true });
+    }
+  });
   trPrev?.addEventListener("click", () => stepReaderHit(-1));
   trNext?.addEventListener("click", () => stepReaderHit(1));
   trRawToggle?.addEventListener("click", () => {
@@ -495,6 +562,11 @@ duomuApp.register(function* (shared) {
     renderContextReader();
   });
   trBody?.addEventListener("click", (e) => {
+    if (e.target.closest("[data-tr-recheck]")) {
+      readerState.controller?.refreshSearch?.();
+      closeTranscriptReader();
+      return;
+    }
     const moreBtn = e.target.closest("[data-tr-more]");
     if (moreBtn) {
       if (moreBtn.dataset.trMore === "before") readerState.contextBefore = Math.min(20, readerState.contextBefore + 3);
@@ -651,10 +723,10 @@ duomuApp.register(function* (shared) {
           <label class="ss-ico" for="${prefix}-ts-input">${ico("search")}</label>
           <input id="${prefix}-ts-input" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="${esc(supportsCurrent ? tx("tsearch.placeholderCurrent", "搜索当前会话的提问、回答与工具输出…") : tx("tsearch.placeholderAll", "跨所有 Agent 会话搜索正文与工具输出…"))}">
           <span class="ts-meta" data-ts-meta hidden></span>
-          <button type="button" class="ts-case-btn" data-ts-case aria-pressed="false" title="${esc(tx("tsearch.caseSensitive", "区分大小写"))}" aria-label="${esc(tx("tsearch.caseSensitive", "区分大小写"))}">Aa</button>
-          <button type="button" class="ss-clear" data-ts-clear title="${esc(tx("common.clearInput", "清空输入"))}" aria-label="${esc(tx("common.clearInput", "清空输入"))}" hidden>${ico("x")}</button>
+          <button type="button" class="ts-clear" data-ts-clear title="${esc(tx("common.clearInput", "清空输入"))}" aria-label="${esc(tx("common.clearInput", "清空输入"))}" hidden>${ico("x")}</button>
         </div>
-        <button type="button" class="icon-btn ss-close" data-ts-close title="${esc(tx("common.close", "关闭"))}" aria-label="${esc(tx("common.close", "关闭"))}">${ico("x")}</button>
+        <button type="button" class="ts-case-btn" data-ts-case aria-pressed="false" title="${esc(tx("tsearch.caseSensitive", "区分大小写"))}" aria-label="${esc(tx("tsearch.caseSensitive", "区分大小写"))}">Aa</button>
+        <button type="button" class="icon-btn ts-close" data-ts-close title="${esc(tx("common.close", "关闭"))}" aria-label="${esc(tx("common.close", "关闭"))}">${ico("x")}</button>
       </div>
       <div class="ts-filters">
         <div class="ts-role-chips" role="group">
@@ -688,9 +760,6 @@ duomuApp.register(function* (shared) {
       <div class="ts-results" data-ts-results hidden>
         <div class="ts-res-head" data-ts-head></div>
         <div class="ts-res-list" data-ts-list role="listbox"></div>
-      </div>
-      <div class="ts-reader-banner" data-ts-banner hidden>
-        ${ico("info")}<span>${esc(tx("tsearch.readerBanner", "右侧正在查看命中原文 · 当前会话滚动位置与实时输出未受打断"))}</span>
       </div>`;
     anchorEl.insertAdjacentElement("afterend", wrap);
 
@@ -709,7 +778,6 @@ duomuApp.register(function* (shared) {
     const resultsBox = $("[data-ts-results]", wrap);
     const headEl = $("[data-ts-head]", wrap);
     const listEl = $("[data-ts-list]", wrap);
-    const bannerEl = $("[data-ts-banner]", wrap);
 
     const st = {
       open: false,
@@ -738,14 +806,9 @@ duomuApp.register(function* (shared) {
     };
 
     const isViewActive = () => {
-      if (viewKind === "duomu") return shared.view === "collie";
+      if (viewKind === "duomu") return isDuomuMainView();
       return shared.view === viewKind && !viewEl.hidden;
     };
-
-    function syncBanner() {
-      if (!bannerEl) return;
-      bannerEl.hidden = !(st.open && readerState.open && readerState.controller === api && !(0, shared.narrow)());
-    }
 
     function syncScopeUI() {
       for (const b of $$("[data-ts-scope]", wrap)) {
@@ -1032,7 +1095,6 @@ duomuApp.register(function* (shared) {
       triggerBtn?.classList.add("on");
       triggerBtn?.setAttribute("aria-expanded", "true");
       syncScopeUI();
-      syncBanner();
       input.focus({ preventScroll: true });
       if (selectExisting && input.value) input.select();
       if (input.value.trim() || st.scope === "all") void runSearch();
@@ -1045,7 +1107,6 @@ duomuApp.register(function* (shared) {
       triggerBtn?.classList.remove("on");
       triggerBtn?.setAttribute("aria-expanded", "false");
       if (readerState.controller === api) closeTranscriptReader();
-      syncBanner();
       if (refocus) triggerBtn?.focus({ preventScroll: true });
     }
 
@@ -1178,9 +1239,15 @@ duomuApp.register(function* (shared) {
       isOpen: () => st.open,
       isInputFocused: () => document.activeElement === input,
       isViewActive,
-      syncBanner,
       targetForHit,
       setActiveHit,
+      markStaleGeneration() {
+        st.staleGen = true;
+        renderResults();
+      },
+      refreshSearch() {
+        if (st.open && st.query) void runSearch({ refreshGen: true });
+      },
       resetForSessionChange() {
         if (st.open && st.scope === "current") {
           st.staleGen = false;
@@ -1217,22 +1284,22 @@ duomuApp.register(function* (shared) {
       extCtrl.open({ scope: "all", query: q, selectExisting: true });
       return;
     }
-    if (shared.view !== "collie") {
-      (0, shared.followHash)?.("#/collie");
+    const alreadyMain = isDuomuMainView();
+    if (!alreadyMain) {
+      (0, shared.followHash)?.(mainChatHref());
     }
     setTimeout(() => {
       if (duomuCtrl) duomuCtrl.open({ scope: "all", query: q, selectExisting: true });
-    }, shared.view === "collie" ? 0 : 80);
+    }, alreadyMain ? 0 : 80);
   }
 
   // ───────────────────────────── Sidebar "搜全文" trigger & zero-match fallback
   const sideField = $("#side-search-field");
   const sideInput = $("#side-search-input");
-  const sideClear = $("#side-search-clear");
   if (sideField && !$("#side-search-fulltext")) {
     const ftBtn = Object.assign(document.createElement("button"), {
       type: "button",
-      className: "side-search-fulltext",
+      className: "btn small side-search-fulltext",
       id: "side-search-fulltext",
       textContent: tx("tsearch.sideFulltext", "搜全文"),
     });
@@ -1244,7 +1311,8 @@ duomuApp.register(function* (shared) {
     };
     syncFtTitle();
     globalThis.DuomuI18n?.onChange?.(syncFtTitle);
-    if (sideClear?.parentElement === sideField) sideField.insertBefore(ftBtn, sideClear);
+    const sideRow = sideField.closest(".side-search-row");
+    if (sideRow) sideField.insertAdjacentElement("afterend", ftBtn);
     else sideField.append(ftBtn);
     ftBtn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -1283,7 +1351,7 @@ duomuApp.register(function* (shared) {
 
   // ───────────────────────────── Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
-    if (document.querySelector("dialog[open]")) return;
+    if (document.querySelector("dialog[open]:not(#transcript-view)")) return;
     const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
     const key = e.key.toLowerCase();
 
@@ -1324,11 +1392,11 @@ duomuApp.register(function* (shared) {
 
   // Watch hash / session switches to refresh single-session results or close stale reader on narrow screens.
   addEventListener("hashchange", () => {
-    if ((0, shared.narrow)() && readerState.open) closeTranscriptReader(true);
+    if (shouldUseModalReader() && readerState.open) closeTranscriptReader(true);
     setTimeout(() => {
       paneCtrl?.resetForSessionChange();
       extCtrl?.resetForSessionChange();
-      if (duomuCtrl?.isOpen() && shared.view !== "collie") duomuCtrl.close(false);
+      if (duomuCtrl?.isOpen() && !isDuomuMainView()) duomuCtrl.close(false);
     }, 60);
   });
 });

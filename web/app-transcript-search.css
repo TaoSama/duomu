@@ -1,30 +1,15 @@
-/* Agent session full-text search bar, filters, and side-by-side / mobile context reader.
+/* Agent session full-text search bar, filters, and side-by-side / mobile modal context reader.
    Strictly adheres to docs/design/DESIGN_SYSTEM.md:
    - Semantic CSS tokens only (no literal color values)
-   - Desktop controls: 32–34px; 44px touch targets restricted to mobile/coarse @media blocks */
+   - Desktop controls: 28–34px; 44px touch targets restricted to mobile/coarse @media blocks
+   - Reuses native <dialog class="sheet"> for modal bottom sheet & focus trap on narrow/mobile */
 
-/* ── Sidebar compact "Full text" trigger inside #side-search-field ── */
+/* ── Sidebar "Full text" trigger in .side-search-row ── */
 .side-search-fulltext {
   flex: none;
-  height: 22px;
-  padding: 0 7px;
-  border: var(--bw) solid var(--line);
-  border-radius: calc(5px * var(--round));
-  background: var(--bg-2);
-  color: var(--t-secondary);
-  font: var(--fw-medium) var(--fs-tiny)/1 var(--sans);
+  height: var(--input-h);
+  padding: 0 9px;
   white-space: nowrap;
-  cursor: pointer;
-  transition: background .12s, border-color .12s, color .12s;
-}
-.side-search-fulltext:hover {
-  background: var(--bg-3);
-  border-color: var(--line-2);
-  color: var(--fg);
-}
-.side-search-fulltext:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--fg) 24%, transparent);
-  outline-offset: 1px;
 }
 .side-empty-fulltext {
   display: block;
@@ -49,7 +34,7 @@
 .ts-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 8px 16px 6px;
 }
 .ts-scope.seg {
@@ -58,7 +43,7 @@
 .ts-field {
   flex: 1;
   min-width: 0;
-  padding-inline-end: 4px;
+  padding-inline-end: 2px;
 }
 .ts-field input[type="search"] {
   min-width: 0;
@@ -72,27 +57,59 @@
   padding: 0 2px;
   user-select: none;
 }
-.ts-case-btn {
+.ts-clear {
   flex: none;
-  height: 24px;
-  min-width: 26px;
-  padding: 0 5px;
-  border: var(--bw) solid transparent;
-  border-radius: calc(5px * var(--round));
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: calc(6px * var(--round));
   background: transparent;
   color: var(--t-meta);
-  font: var(--fw-medium) var(--fs-tiny)/1 var(--mono);
+  cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.ts-clear:hover {
+  background: var(--bg-3);
+  color: var(--fg);
+}
+.ts-clear svg {
+  width: 14px;
+  height: 14px;
+}
+.ts-clear[hidden] { display: none; }
+
+.ts-case-btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  height: var(--input-h);
+  min-width: var(--input-h);
+  padding: 0 7px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(7px * var(--round));
+  background: var(--bg);
+  color: var(--t-secondary);
+  font: var(--fw-medium) var(--fs-small)/1 var(--mono);
   cursor: pointer;
   transition: background .12s, color .12s, border-color .12s;
 }
 .ts-case-btn:hover {
-  background: var(--bg-3);
+  background: var(--bg-2);
+  border-color: var(--line-2);
   color: var(--fg);
 }
 .ts-case-btn[aria-pressed="true"] {
   background: color-mix(in srgb, var(--info) 12%, var(--bg));
   border-color: color-mix(in srgb, var(--info) 40%, var(--line));
   color: var(--info);
+}
+.ts-close {
+  flex: none;
+  width: var(--input-h);
+  height: var(--input-h);
 }
 
 /* ── Filter row (role pills + cross-session dropdowns) ── */
@@ -161,7 +178,7 @@
   border-color: var(--fg-3);
 }
 
-/* ── Status banners (generation changed / side reader active) ── */
+/* ── Status banner (generation changed) ── */
 .ts-notice {
   display: flex;
   align-items: center;
@@ -174,23 +191,6 @@
   font-size: var(--fs-small);
 }
 .ts-notice[hidden] { display: none; }
-.ts-reader-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 16px;
-  border-top: var(--bw) solid var(--line);
-  background: color-mix(in srgb, var(--info) 7%, var(--bg));
-  color: var(--t-secondary);
-  font-size: var(--fs-small);
-}
-.ts-reader-banner[hidden] { display: none; }
-.ts-reader-banner svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--info);
-}
 
 /* ── Results tray (inline collapsible under search bar) ── */
 .ts-results {
@@ -213,6 +213,7 @@
   color: var(--t-meta);
   font-variant-numeric: tabular-nums;
 }
+.ts-res-head[hidden] { display: none; }
 .ts-res-list {
   max-height: min(290px, calc(var(--vh, 100dvh) * 0.36));
   overflow-y: auto;
@@ -361,22 +362,37 @@
   color: var(--t-meta);
 }
 
-/* ── Side-by-side Context Reader (#transcript-view, reuses 4th grid col) ── */
+/* ── Context Reader (<dialog class="sheet transcriptpane">) ── */
+dialog.sheet.transcriptpane:not([open]) {
+  display: none;
+}
+
 @media (min-width: 1001px) {
   .app.has-transcript { --file-col: var(--transcript-w, 460px); }
-  .transcriptpane { grid-area: 1 / 4; }
+  dialog.sheet.transcriptpane:not(:modal)[open] {
+    grid-area: 1 / 4;
+    position: relative;
+    inset: auto;
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    padding: 0;
+    border: 0;
+    border-left: var(--bw) solid var(--line);
+    border-radius: 0;
+    box-shadow: none;
+    display: flex;
+    flex-direction: row;
+    justify-content: flex-end;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg);
+  }
 }
-.transcriptpane {
-  position: relative;
-  display: flex;
-  justify-content: flex-end;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border-left: var(--bw) solid var(--line);
-  background: var(--bg);
-}
-.transcriptpane[hidden] { display: none; }
+
 .tr-inner {
   display: flex;
   flex-direction: column;
@@ -602,7 +618,7 @@
 }
 .tr-code-line {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr);
   gap: 8px;
   padding: 1px 10px 1px 0;
 }
@@ -664,33 +680,32 @@
   flex: none;
 }
 
-.ts-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 48;
-  background: var(--scrim);
-}
-.ts-backdrop[hidden] { display: none; }
-
-/* ── Tablet & narrow desktop (<= 1000px): slide-in panel ── */
+/* ── Tablet & narrow desktop (<= 1000px): native modal dialog.sheet ── */
 @media (max-width: 1000px) {
   .app.has-transcript { grid-template-columns: var(--side-w) 1fr; }
-  .transcriptpane {
-    position: fixed;
-    inset: 0;
-    bottom: auto;
-    height: var(--vh, 100dvh);
-    z-index: 51;
-    border-left: 0;
-    box-shadow: var(--shadow-lg);
+  dialog.sheet.transcriptpane[open] {
+    width: min(560px, calc(100vw - 32px));
+    height: min(86dvh, calc(var(--vh, 100dvh) - 32px));
   }
-  .tr-inner { width: 100%; }
+  .tr-inner {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+  }
   #tr-grip { display: none; }
 }
 
 /* ── Mobile / coarse touch breakpoint (44px touch targets live strictly here) ── */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .app.has-transcript { grid-template-columns: minmax(0, 1fr); }
+  .d-head .icon-btn.ts-trigger-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .side-search-fulltext {
+    height: 44px;
+    min-height: 44px;
+  }
   .ts-bar {
     flex-wrap: wrap;
     padding: 8px 12px 6px;
@@ -699,6 +714,7 @@
   .ts-scope.seg {
     flex: 1 0 100%;
     width: 100%;
+    height: auto;
   }
   .ts-scope.seg button {
     flex: 1;
@@ -707,11 +723,16 @@
     text-align: center;
   }
   .ts-field {
+    height: 44px;
     min-height: 44px;
   }
-  .ts-case-btn {
-    min-height: 44px;
+  .ts-clear,
+  .ts-case-btn,
+  .ts-close {
+    width: 44px;
+    height: 44px;
     min-width: 44px;
+    min-height: 44px;
   }
   .ts-filters {
     flex-wrap: nowrap;
@@ -734,6 +755,14 @@
     height: auto;
     min-height: 44px;
   }
+  #tr-raw-toggle,
+  .tr-edge-btn,
+  .tr-chunk-acts .btn,
+  .ts-load-more .btn,
+  .ts-empty-acts .btn,
+  .ts-notice .btn {
+    min-height: 44px;
+  }
   .ts-res-head {
     padding: 6px 12px;
   }
@@ -744,17 +773,14 @@
   .ts-hit {
     padding: 10px 10px;
   }
-  .ts-reader-banner { display: none; }
 
-  /* Mobile bottom sheet for context reader */
-  .transcriptpane {
-    top: auto;
-    bottom: 0;
-    left: 0;
-    right: 0;
+  /* Reuse existing .sheet mobile bottom-sheet geometry from app-responsive.css */
+  dialog.sheet.transcriptpane[open] {
+    width: 100vw;
+    max-width: 100vw;
     height: min(92dvh, calc(var(--vh, 100dvh) - 12px));
-    border-top: var(--bw) solid var(--line);
-    border-radius: calc(16px * var(--round)) calc(16px * var(--round)) 0 0;
+    padding-left: 0;
+    padding-right: 0;
   }
   .tr-head {
     padding: 10px max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left));
@@ -778,16 +804,32 @@
 }
 
 @media (pointer: coarse) {
+  .d-head .icon-btn.ts-trigger-btn,
+  .ts-clear,
+  .ts-case-btn,
+  .ts-close {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
   .ts-chip,
   .ts-select,
-  .ts-cross-filters .pick {
+  .ts-cross-filters .pick,
+  .side-search-fulltext,
+  #tr-raw-toggle,
+  .tr-edge-btn,
+  .tr-chunk-acts .btn,
+  .ts-load-more .btn,
+  .ts-empty-acts .btn,
+  .ts-notice .btn {
     height: auto;
     min-height: 44px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .transcriptpane,
+  dialog.sheet.transcriptpane,
   .ts-wrap {
     transition: none !important;
     animation: none !important;

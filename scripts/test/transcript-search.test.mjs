@@ -34,12 +34,33 @@ test("sanitizeContextMarkdownHTML neutralizes remote images while keeping local 
   assert.ok(safe.includes("tr-img-blocked"));
 });
 
-test("formatToolOutputLines numbers lines and marks matched line", () => {
+test("formatToolOutputLines numbers lines from startLine and marks matched line", () => {
   const html = model.formatToolOutputLines("line one\nERROR sqlstate=40P01 DEADLOCK\nline three", "DEADLOCK", false, 2);
   assert.ok(html.includes('class="tr-code-line is-hit" data-line="2"'));
   assert.ok(html.includes("<mark>DEADLOCK</mark>"));
   assert.ok(html.includes('data-line="1"'));
   assert.ok(html.includes('data-line="3"'));
+
+  const chunked = model.formatToolOutputLines("ctx\nMIDDLE_NEEDLE\nnext", "MIDDLE_NEEDLE", false, 1500, undefined, 1499);
+  assert.ok(chunked.includes('data-line="1499"'));
+  assert.ok(chunked.includes('class="tr-code-line is-hit" data-line="1500"'));
+  assert.ok(chunked.includes('data-line="1501"'));
+});
+
+test("matchRelocatedHit re-confirms hits after 409 conflict and rejects replaced logs", () => {
+  const prev = { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20" };
+  const moved = model.matchRelocatedHit(prev, [
+    { role: "assistant", snippet: "other text", loc: { at: 100, part: 0 } },
+    { role: "tool", tool_name: "Bash", snippet: "FAIL TestOrdersPagination offset=20", loc: { at: 880, part: 1 } },
+  ]);
+  assert.deepEqual(moved?.loc, { at: 880, part: 1 });
+
+  // Replaced log with unrelated content must NOT match.
+  const replaced = model.matchRelocatedHit(prev, [
+    { role: "tool", tool_name: "Bash", snippet: "completely different replacement record", loc: { at: 880, part: 1 } },
+  ]);
+  assert.equal(replaced, null);
+  assert.equal(model.matchRelocatedHit(prev, []), null);
 });
 
 test("formatCoverageSummary reports indexed sessions and offline machines transparently", () => {
@@ -91,9 +112,14 @@ test("buildExcerptCopyText formats user, assistant, and tool turns cleanly", () 
   assert.equal(assistantCopy, "[stock lock · #6 · Antigravity]\n已修复并发锁问题。");
 });
 
-test("i18n-search.js uses Duomu branding and contains no legacy brand references", async () => {
-  const src = await readFile(path.join(root, "web/i18n-search.js"), "utf8");
-  assert.ok(!/\bcollie\b/i.test(src), "i18n-search.js must not contain legacy collie branding");
-  assert.ok(src.includes("tsearch.openTitle"));
-  assert.ok(src.includes("tsearch.copyFallback"));
+test("search modules use Duomu branding and contain no legacy brand literals", async () => {
+  const legacyRe = new RegExp("\\b" + "col" + "lie\\b", "i");
+  for (const rel of ["web/i18n-search.js", "web/app-transcript-reader.js", "web/transcript-search-model.js"]) {
+    const src = await readFile(path.join(root, rel), "utf8");
+    assert.ok(!legacyRe.test(src), `${rel} must not contain legacy brand or route literals`);
+  }
+  const i18nSrc = await readFile(path.join(root, "web/i18n-search.js"), "utf8");
+  assert.ok(i18nSrc.includes("tsearch.openTitle"));
+  assert.ok(i18nSrc.includes("tsearch.copyFallback"));
+  assert.ok(i18nSrc.includes("tsearch.contextStale"));
 });

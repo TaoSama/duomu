@@ -109,15 +109,26 @@ func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, i
 	if archived {
 		at = time.Now().UnixMilli()
 	}
-	if _, err := s.sup.db.ExecContext(ctx, `UPDATE session_lifecycle SET native=? WHERE key=?`,
-		at, sessionKey(machine, kind, id)); err != nil {
+	key := sessionKey(machine, kind, id)
+	tx, err := s.sup.db.BeginTx(ctx, nil)
+	if err != nil {
+		log.Printf("record native archive change: %v", err)
+		return
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE session_lifecycle SET native=? WHERE key=?`, at, key); err != nil {
 		log.Printf("record native archive change: %v", err)
 		return
 	}
 	if archived {
-		if err := deleteSessionSearchDocs(s.sup.db, sessionKey(machine, kind, id)); err != nil {
+		if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
 			log.Printf("delete archived session search docs: %v", err)
+			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		log.Printf("commit native archive change: %v", err)
+		return
 	}
 	s.lifecycleVersion.Add(1)
 }
@@ -260,6 +271,9 @@ func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchi
 			key, lifecycleID(key), snap.machine, a.Kind, a.ID, a.Title, a.Cwd, a.Surface, max(1, a.At))
 		if err != nil {
 			return fmt.Errorf("insert native archive: %w", err)
+		}
+		if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
+			return fmt.Errorf("delete native archived search docs: %w", err)
 		}
 	}
 	for key, previous := range seen {
