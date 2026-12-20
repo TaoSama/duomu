@@ -144,7 +144,15 @@
   const shells = [
     { pane_id: "w7:p1", workspace_id: "w7", workspace_label: "logs", name: "logs", kind: "", status: "shell", cwd: "/home/alex/code/shop-api", title: "", is_agent: false, machine: "" },
   ];
-  const state = () => ({ ok: true, agents: agents.map((a) => a.status === "blocked" && mutedAsks.has(a.pane_id) ? { ...a, ask_muted: true } : a), shells, machines });
+  const state = () => ({
+    ok: true,
+    agents: agents.map((agent) => {
+      if (agent.status !== "blocked") return agent;
+      if (failoverDemo) return { ...agent, status: "idle" };
+      return mutedAsks.has(agent.pane_id) ? { ...agent, ask_muted: true } : agent;
+    }),
+    shells, machines,
+  });
   const marks = {};
 
   const workers = [
@@ -486,13 +494,66 @@
       }))
       .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")) || a.id.localeCompare(b.id));
   }
+  const failoverQuery = new URLSearchParams(location.search);
+  let failoverPhase = failoverQuery.get("failover");
+  const failoverDemo = ["normal", "rotating_same_alias", "same_alias_active", "active", "primary_ready", "exhausted"].includes(failoverPhase);
+  const failoverPrimary = { kind: "claude", alias: "claude-pool", machine: "" };
+  const failoverChain = [
+    { id: "fb_1", enabled: true, kind: "codex", alias: "codex-pool", machine: "", account_mode: "pool", same_alias_max_retries: 2 },
+    { id: "fb_2", enabled: true, kind: "antigravity", alias: "gemini-pool", machine: "macbook", account_mode: "pool", same_alias_max_retries: -1 },
+    { id: "fb_3", enabled: true, kind: "claude", alias: "ccl5", machine: "", account_mode: "single", same_alias_max_retries: 0 },
+  ];
+  const primaryReset = later(3 * 24 * 60);
+  const soonestReset = later(12 * 60);
+  let failoverDismissed = false, failoverGeneration = 1;
+  let currentBackup = failoverChain[0];
+  const quotaActive = () => failoverPhase === "active" || failoverPhase === "primary_ready";
+  const quotaOptions = failoverChain.slice(0, 2).map((slot, index) => ({ id: slot.id, label: `改用备用 #${index + 1}（${slot.alias}）` }));
+  const quotaEntry = failoverDemo && entry("event", "当前所有通道均已耗尽。", { tone: "quota-switch", switch_options: quotaOptions, at: ago(3) });
+  if (failoverDemo) {
+    const conversation = [
+      entry("user", "把 PR #418 的单测跑一遍，顺便看下 CI 为什么挂在 integration。", { at: ago(14) }),
+      entry("collie", "定位到了：`TestQuotaCooldown` 依赖本地时区，CI 容器是 UTC。正在补齐时区转换并重新跑回归。", { at: ago(13) }),
+    ];
+    const transition = {
+      rotating_same_alias: "同通道额度已满，正在换新会话接续",
+      same_alias_active: "已同通道换新会话接续",
+      active: "主通道进入冷却，已切至备用 #1（Codex · codex-pool）",
+      primary_ready: "主通道冷却已到期",
+      exhausted: "主通道和备用通道额度已耗尽",
+    }[failoverPhase];
+    if (transition) conversation.push(entry("event", transition, { tone: "info", at: ago(4) }));
+    if (failoverPhase === "exhausted") conversation.push(quotaEntry);
+    else if (failoverPhase !== "rotating_same_alias") conversation.push(entry("collie", "PR #418 的检查已全部通过，是否现在合并？", { at: ago(2) }));
+    entries.splice(0, entries.length, ...conversation);
+    readID = entries.findLast(isTalk).id;
+  }
+
+  function demoFailoverView() {
+    if (!failoverDemo) return {};
+    const fallback = {
+      phase: failoverPhase, switch_gen: failoverGeneration, primary: failoverPrimary,
+      current: quotaActive() ? currentBackup : failoverPrimary, current_slot_id: quotaActive() ? currentBackup.id : "",
+      current_slot_number: failoverChain.findIndex((slot) => slot.id === currentBackup.id) + 1,
+      same_alias_attempts: 1, same_alias_total_rotations: 3, same_alias_max: -1,
+      same_alias_banner_dismiss: failoverDismissed, ready_dismissed_at: failoverDismissed ? ago(0) : "",
+      primary_cooldown_end: failoverPhase === "primary_ready" ? ago(60) : primaryReset,
+      recovery_entry_id: failoverPhase === "exhausted" ? quotaEntry.id : "", recent_recovery_at: soonestReset,
+      first_spare: { id: failoverChain[0].id, number: 1 },
+      slots: failoverChain.map((slot, i) => ({ id: slot.id, status: i === 2 ? "limited" : "healthy", ...(i === 2 ? { cooldown_end: soonestReset } : {}) })),
+    };
+    return { kind: fallback.current.kind, alias: fallback.current.alias, machine: fallback.current.machine, fallback };
+  }
+
   const sup = () => ({
-    router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5" },
-    entries, read: readPosition(), pending: computePending(), inbox_pending: computeInboxPending(), pinned: computePinned(), workers, topics: demoTopics, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
+    router: { alive: true, status: routerStatus, human_turn: routerStatus === "working", pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5", ...demoFailoverView() },
+    entries, read: readPosition(), pending: computePending(),
+    inbox_pending: failoverDemo ? [] : computeInboxPending(), pinned: failoverDemo ? [] : computePinned(),
+    workers: failoverDemo ? [] : workers, topics: failoverDemo ? [] : demoTopics, queued: 0, queued_router: 0, paused: false, earlier: !failoverDemo, worker_title: settings.settings.worker_title, workbench: true,
     quiet_chat: !!settings.settings.quiet_chat,
-    resource_alerts: demoResourceAlerts,
+    resource_alerts: failoverDemo ? [] : demoResourceAlerts,
     ext_links: { larkx: larkOffline ? "error" : larkPending ? "pending" : "healthy", "lark-bot": larkOffline ? "error" : "healthy" },
-    follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
+    follow: failoverDemo ? null : { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
   });
   let routerStatus = "idle";
 
@@ -840,6 +901,11 @@
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
     settings: { router_kind: "claude", router_model: "sonnet", worker_model: "gpt-6.1-sol", worker_effort: "high", worker_alias: "cx", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false, auto_pick_seconds: 900, mobile_quickview: false },
   };
+  if (failoverDemo) {
+    const policy = { enabled: true, primary_account_mode: "pool", primary_same_alias_retries: -1,
+      base_cooldown_minutes: 15, respect_reset: true, max_cooldown_hours: 168, auto_restore: false, chain: failoverChain };
+    Object.assign(settings.settings, { router_alias: failoverPrimary.alias, router_machine: "", router_model: "", router_failover: policy });
+  }
   // Launcher aliases from each computer's shell rc file.
   const al = (name, kind, model, effort, base_url, command) => ({ name, kind, model, effort, base_url, command });
   const zshrc = [
@@ -854,6 +920,11 @@
     { id: "macbook", name: "macbook", shell: "zsh", rc: "~/.zshrc", synced_at: ago(60 * 26), stale: true, error: "读取 alias 超时", aliases: zshrc.slice(0, 3) },
     { id: "linux-demo", name: "linux-demo", shell: "bash", rc: "~/.bashrc", synced_at: ago(60 * 50), stale: true, aliases: [al("cc-demo", "claude", "demo-model", "", "$DEMO_API_URL", "DEMO_API_URL=\"$DEMO_API_URL\" claude --model demo-model")] },
   ];
+  if (failoverDemo) {
+    zshrc.push(al("claude-pool", "claude", "", "", "https://relay.example.com", "claude"));
+    zshrc.push(al("codex-pool", "codex", "", "", "https://relay.example.com", "codex"));
+    aliasMachines[1].aliases.push(al("gemini-pool", "agy", "", "", "", "agy"));
+  }
   const aliases = () => {
     const by = new Map();
     for (const m of aliasMachines) for (const a of m.aliases) {
@@ -1603,6 +1674,38 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/settings") {
       if (method === "POST" && body.settings) { settings.settings = body.settings; pushAll(); }
       return json(settings);
+    }
+    if (p.startsWith("/api/super/router/fallback/") && method === "POST") {
+      const action = p.split("/").at(-1);
+      const pool = body.settings?.router_alias === failoverPrimary.alias;
+      const healthy = failoverQuery.get("failoverProbe") === "healthy" || !failoverDemo;
+      const result = healthy ? { status: "healthy" } : { status: "limited", cooldown_end: primaryReset };
+      switch (action) {
+        case "probe":
+          return json({
+            primary: { ...result, suggest_pool: pool },
+            chain: (body.settings?.router_failover?.chain || []).filter((slot) => slot.enabled).map((slot) => ({ id: slot.id, status: "healthy" })),
+          });
+        case "probe-primary":
+          return json(result);
+        case "restore":
+          if (healthy) { failoverPhase = "normal"; failoverGeneration++; pushAll(); }
+          return json({ ...result, handover: healthy });
+        case "dismiss":
+          failoverDismissed = true;
+          pushAll();
+          return json({ ok: true });
+        case "recover": {
+          const slot = failoverChain.find((slot) => slot.id === body.id);
+          if (!slot || body.switch_gen !== failoverGeneration) return json({ error: "备用选项已变化" }, 409);
+          currentBackup = slot;
+          if (body.entry_id === quotaEntry.id) quotaEntry.switch_choice = slot.id;
+          failoverPhase = "active";
+          failoverGeneration++;
+          pushAll();
+          return json({ ok: true });
+        }
+      }
     }
     if (p === "/api/super/aliases") return json(aliases());
     if (p === "/api/super/prompt-history") {
@@ -3048,7 +3151,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   try { if (window.Notification) Object.defineProperty(Notification, "permission", { get: () => "denied" }); Notification.requestPermission = async () => "denied"; } catch {}
 
   // ───────────────────────────── a quiet badge: this is a demo
-  if (!/[?&]clean\b/.test(location.search)) {
+  if (!failoverDemo && !/[?&]clean\b/.test(location.search)) {
     addEventListener("DOMContentLoaded", () => {
       const b = document.createElement("a");
       b.href = "../"; b.className = "demo-badge"; b.textContent = "演示 · 数据是虚构的 · 返回主页";

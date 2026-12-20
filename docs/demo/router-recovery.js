@@ -35,11 +35,101 @@
       + `<div>${linkEventText(tag, text)}${switchRetryButton(esc)}</div></div>`;
   }
 
+  const t = (key, vars) => globalThis.DuomuI18n.t(`fallback.${key}`, vars);
+
+  function recoveryDate(value) {
+    const date = new Date(value || 0);
+    if (!(date.getTime() > 0)) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    const year = date.getFullYear() === new Date().getFullYear() ? "" : date.getFullYear() + "-";
+    return `${year}${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function targetName(target, labels) {
+    return [labels[target?.kind] || target?.kind, target?.alias || target?.model].filter(Boolean).join(" · ");
+  }
+
+  function backupName(fallback, labels) {
+    const backup = t("backup", { n: fallback.current_slot_number || 1 });
+    const name = targetName(fallback.current, labels);
+    return name ? t("backupChannel", { backup, name }) : backup;
+  }
+
+  function actionButton(esc, action, label, classes = "", id = "", entryID = "") {
+    return `<button type="button" class="btn small${classes ? " " + classes : ""}" data-fallback-action="${action}"`
+      + (id ? ` data-fallback-id="${esc(id)}"` : "")
+      + (entryID ? ` data-fallback-entry="${esc(entryID)}"` : "")
+      + `>${esc(label)}</button>`;
+  }
+
+  function failoverBar(fallback, { esc, ico, labels }) {
+    const phase = fallback?.phase;
+    if (!phase || (phase === "same_alias_active" && fallback.same_alias_banner_dismiss)) return null;
+    const button = (...args) => actionButton(esc, ...args);
+    const probe = (style) => button("probe-primary", t("probe"), style);
+    const at = recoveryDate(fallback.primary_cooldown_end);
+    if (phase === "rotating_same_alias" || phase === "same_alias_active") {
+      const rotating = phase === "rotating_same_alias";
+      const max = fallback.same_alias_max;
+      const count = max === -1
+        ? t("countUnlimited", { n: fallback.same_alias_total_rotations || 1 })
+        : t("countFinite", { n: fallback.same_alias_attempts || 1, max: max || 1 });
+      const spare = fallback.first_spare;
+      const actions = [
+        !rotating && spare?.id ? button("recover", t("useBackup", { n: spare.number || 1 }), "", spare.id) : "",
+        rotating ? "" : `<button type="button" class="icon-btn" data-fallback-action="dismiss" aria-label="${esc(globalThis.DuomuI18n.t("common.close"))}">${ico("x")}</button>`,
+      ];
+      return { tone: "info", dot: rotating ? "working" : "done", text: t(rotating ? "rotating" : "rotated", { count }), actions };
+    }
+    if (phase === "switching") return { tone: "info", dot: "working", text: t("switching"), actions: [] };
+    if (phase === "primary_ready" && !recoveryDate(fallback.ready_dismissed_at)) {
+      const primary = targetName(fallback.primary, labels);
+      return { tone: "ready", dot: "online", text: primary ? t("ready", { primary }) : t("readyNoTarget"),
+        actions: [button("restore", t("probeRestore"), "primary"), button("dismiss", t("continue"))] };
+    }
+    if (phase === "active" || phase === "primary_ready") {
+      const backup = backupName(fallback, labels);
+      const cooling = phase === "active" && at;
+      return { tone: cooling ? "active" : "neutral", dot: cooling ? "quota-cooling" : "idle",
+        text: cooling ? t("active", { backup, at }) : t("activeNoDate", { backup }),
+        actions: [probe(), button("restore", t("restore"), "primary")] };
+    }
+    if (phase === "exhausted") {
+      const recoveryAt = recoveryDate(fallback.recent_recovery_at);
+      return { tone: "danger", dot: "error", text: recoveryAt ? t("exhaustedUntil", { at: recoveryAt }) : t("exhausted"),
+        actions: [`<button type="button" class="btn small danger" data-router-settings data-fallback-settings-link>${esc(t("settings"))}</button>`, probe("primary")] };
+    }
+    return null;
+  }
+
+  function quotaCard(event, fallback, esc) {
+    if (event.tone !== "quota-switch") return "";
+    const current = fallback?.phase === "exhausted" && fallback.recovery_entry_id === event.id;
+    const options = current && Array.isArray(event.switch_options) ? event.switch_options : [];
+    const at = current ? recoveryDate(fallback.recent_recovery_at) : "";
+    const content = esc(event.text && event.text !== "主会话所有可用通道已耗尽" ? event.text : t("exhausted"));
+    const timing = at ? ` <span class="quota-recovery-time">${esc(t("nextRecovery", { at }))}</span>` : "";
+    const selected = event.switch_options?.find((option) => option.id === event.switch_choice)?.label;
+    const settled = selected ? `<div class="quota-recovery-choice">${esc(t("choice", { label: selected }))}</div>` : "";
+    const actions = options.filter((option) => option.id && option.label)
+      .map((option) => actionButton(esc, "recover", option.label, "reply-opt", option.id, event.id)).join("");
+    const picker = current
+      ? `<button type="button" class="btn small reply-opt" data-router-picker="recovery">${esc(globalThis.DuomuI18n.t("chat.switchRetry"))}</button>`
+      : "";
+    const icon = globalThis.document?.documentElement.dataset.theme === "dark" ? "icon-dark.svg" : "icon.svg";
+    return `<div class="say quota-switch-card" data-id="${esc(event.id)}"><span class="avatar"><img src="${icon}" alt=""></span><div class="msg">${content}${timing}`
+      + (current ? `<div class="reply-opts">${actions}${picker}</div>` : settled) + "</div></div>";
+  }
+
   window.duomuRouterRecovery = {
     SWITCH_RETRY_MARKER,
     hasSwitchRetryHint,
     switchRetryButton,
     linkEventText,
     recoveryEventRow,
+    recoveryDate,
+    backupName,
+    failoverBar,
+    quotaCard,
   };
 })();

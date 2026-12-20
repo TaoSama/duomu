@@ -112,7 +112,7 @@ func (rs *routerSync) stopTimerLocked() {
 
 // routerMachineLocked: where Collie is set to run, "" for the hub. It takes
 // effect at the next launch; until then routerOn says where it runs.
-func (sp *Super) routerMachineLocked() string { return sp.st.Settings.RouterMachine }
+func (sp *Super) routerMachineLocked() string { return sp.effectiveRouterSettingsLocked().Machine }
 
 // routerOn: the computer the router runs on (or last started on), "" for the hub.
 func (sp *Super) routerOn() string {
@@ -200,11 +200,20 @@ func (sp *Super) syncRouterDue() {
 	sp.startRouterSync(false)
 }
 
+func (sp *Super) backgroundRouterSyncMachine() string {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if intent := sp.routerFallback.Intent; intent != nil && intent.State == coldSwitchLaunching {
+		return ""
+	}
+	return sp.routerOnLocked()
+}
+
 func (sp *Super) startRouterSync(force bool) {
 	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}
-	machine := sp.routerOn()
+	machine := sp.backgroundRouterSyncMachine()
 	if machine == "" {
 		return
 	}
@@ -246,7 +255,7 @@ func (sp *Super) startRouterSync(force bool) {
 }
 
 func (sp *Super) onRouterSyncTimer(gen uint64) {
-	machine := sp.routerOn()
+	machine := sp.backgroundRouterSyncMachine()
 	rs := &sp.rsync
 	rs.mu.Lock()
 	if rs.timerGen != gen {
@@ -292,7 +301,7 @@ func (sp *Super) runRouterSyncLoop(machine string) {
 				}
 			}
 		}
-		nextMachine := sp.routerOn()
+		nextMachine := sp.backgroundRouterSyncMachine()
 		rs.mu.Lock()
 		if !rs.again || nextMachine == "" {
 			rs.again = false

@@ -169,6 +169,7 @@ duomuApp.register(function* (shared) {
     }
     return {
       fields,
+      failover: shared.routerFailoverValues?.(form, shared.autoData.settings?.settings?.router_failover),
       advOpen: !!adv?.open,
       leaderOn: leaderBtn ? leaderBtn.getAttribute("aria-checked") === "true" : null,
       leaderLimit: leaderLimit ? leaderLimit.value : null,
@@ -198,6 +199,7 @@ duomuApp.register(function* (shared) {
         el.value = String(item.value ?? "");
       }
     }
+    shared.restoreRouterFailoverDraft?.(form, snap.failover);
     const adv = form.querySelector(".set-adv");
     if (adv) {
       adv.open = snap.advOpen;

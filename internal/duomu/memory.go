@@ -108,6 +108,17 @@ func (sp *Super) sessionStart() string {
 	return sessionStartText(sp.openTasks(), sp.legacyMemory(), sp.upFrontSize())
 }
 
+func (sp *Super) sessionStartWithTail(tail coldDeliveryTail) string {
+	start := sp.sessionStart()
+	if tail.gen == 0 {
+		return start
+	}
+	if tail.text == "" {
+		return start + "\n\nNo conversation excerpt is available for this handoff."
+	}
+	return start + coldTailIntro + indent(tail.text, coldTailQuote)
+}
+
 func missingMemRoot(root string, err error) bool {
 	var pathErr *fs.PathError
 	return errors.As(err, &pathErr) && pathErr.Path == root && errors.Is(err, fs.ErrNotExist)

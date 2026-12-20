@@ -431,7 +431,7 @@ larkx 声明 `bot_dm_text` 后，宿主可以用两端私聊的同一条短期�
 
 ### 决策卡片
 
-扩展可在 `contributes.connector.capabilities` 声明 `decision_respond`。宿主只在已绑定主人的专属助手私聊里，对当前可选的终端对话框发送 `kind: "push"` 和可选 `decision` 数据。数据包含 `id`、随机 `ticket`、`options`、`expires_at` 及可用时的 `url`。选项按顺序从 1 编号。卡片的发出消息 ID 通过 `channel.send` 回执或 `channel.delivery` 登记。
+扩展可在 `contributes.connector.capabilities` 声明 `decision_respond`。宿主只在已绑定主人的专属助手私聊里，为当前可选的终端对话框或主会话额度恢复发送 `kind: "push"` 和可选 `decision` 数据。数据包含 `id`、随机 `ticket`、`options`、`expires_at` 及可用时的 `url`。选项按顺序从 1 编号。卡片的发出消息 ID 通过 `channel.send` 回执或 `channel.delivery` 登记。
 
 扩展从已验证的平台回调中取操作者、会话和卡片 ID，核对它们与当前绑定及发卡记录后调用：
 
@@ -439,7 +439,7 @@ larkx 声明 `bot_dm_text` 后，宿主可以用两端私聊的同一条短期�
 {"method":"channel.decision.respond","params":{"contribution":"lark-bot","ticket":"<ticket>","chat":"<binding>/<chat_id>","message_id":"<card message id>","operator":"<open_id>","option":1}}
 ```
 
-`resolved` 可带实际结算的 `option`，包括原浏览器路径先完成的选项。选项未知时只显示已处理。`applying` 表示等待平台消息回执或终端处理，可重查同一票据。`expired` 表示票据已过期或与当前授权、卡片、会话或对话框不符。`uncertain` 表示终端可能已收到输入，引导操作者回 Duomu 查看。`resolved` 后才更新飞书卡片为已处理。重复点击返回同一决策的已知结果，宿主保留原有浏览器确认链路。
+`resolved` 可带实际结算的 `option`，包括原浏览器路径先完成的选项。选项未知时只显示已处理。`applying` 表示等待平台消息回执或终端处理，可重查同一票据。`expired` 表示票据已过期，或与当前授权、卡片、会话或可执行的选项不符。`uncertain` 表示终端可能已收到输入，引导操作者回 Duomu 查看。`resolved` 后才更新飞书卡片为已处理。重复点击返回同一决策的已知结果，宿主保留原有浏览器确认链路。
 
 ## 10. 测试要求
 

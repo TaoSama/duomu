@@ -363,6 +363,10 @@ func (sp *Super) pushSubjectLocked() string {
 // noticeNote is the push for a decision Duomu recorded: a worker's dialog,
 // a --opt or --check message. nil for anything else.
 func noticeNote(n notice) *pushNote {
+	if n.routerEntry != "" {
+		return &pushNote{Title: pushTitle, Body: clip(n.text, 300), Hash: routerEntryHash(n.routerEntry),
+			Tag: "router-quota:" + n.routerEntry, Always: n.routerUrgent}
+	}
 	if n.channel != "" {
 		return &pushNote{Title: pushTitle, Body: n.text, Hash: "#/auto/hooks/ext/" + url.PathEscape(n.channel), Tag: "channel:" + n.channel}
 	}

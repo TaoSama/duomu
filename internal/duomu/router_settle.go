@@ -70,7 +70,8 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 // routerScreenErrorFull returns the unclipped diagnostic line together with
 // its classification so trailing explicit HTTP statuses past 240 bytes are
 // never lost before retry/notice decisions.
-func routerScreenErrorFull(screen string, replied bool) (string, routerErrorClass, agentStop) {
+func routerScreenErrorFull(screen string, replied bool, enableQuota ...bool) (string, routerErrorClass, agentStop) {
+	quota := len(enableQuota) != 0 && enableQuota[0]
 	if _, msg, _, _ := sendError(screen); msg != "" {
 		class, kind := classifyRouterFailure(msg)
 		return msg, class, kind
@@ -125,7 +126,7 @@ func routerScreenErrorFull(screen string, replied bool) (string, routerErrorClas
 		topLevel := raw == line
 		switch {
 		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠") || strings.HasPrefix(line, "✗") || strings.HasPrefix(line, "✘"):
-			if (!output || topLevel) && isRouterStopBody(body) {
+			if (!output || topLevel) && (isRouterStopBody(body) || quota && classifyRouterQuotaError(body) != quotaNone) {
 				msg = line
 				last = 0
 			}
@@ -153,6 +154,9 @@ func routerScreenErrorFull(screen string, replied bool) (string, routerErrorClas
 		case strings.HasPrefix(line, "⎿") || strings.HasPrefix(line, "└") || strings.HasPrefix(line, "│"):
 			output, tool = true, true
 			msg = ""
+		case quota && !replied && !output && routerPlainPoolError(line):
+			msg = line
+			last = 0
 		case (!output || topLevel) && (api || (!replied && (routerProviderStart.MatchString(line) ||
 			(strings.HasPrefix(strings.ToLower(line), "error:") && isRouterStopBody(line))))):
 			msg = line
@@ -167,11 +171,11 @@ func routerScreenErrorFull(screen string, replied bool) (string, routerErrorClas
 }
 
 // The idle state is sampled by tick before it sends any new prompts.
-func (sp *Super) routerSettled(ctx context.Context, pane string) {
+func (sp *Super) routerSettled(ctx context.Context, pane string, sessions ...string) {
 	sp.mu.Lock()
 	turn := sp.routerTurn
-	if turn == nil || len(turn.Rejected) > 0 || turn.HandoffUnconfirmed || turn.emptyTerminalRegion() || turn.Pane != pane || sp.privateAskPane == pane ||
-		sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || sp.now().Sub(turn.LastAt) < 4*time.Second {
+	if turn == nil || sp.coldRouterHandoffPendingLocked(turn) || len(turn.Rejected) > 0 || turn.HandoffUnconfirmed || turn.emptyTerminalRegion() || turn.Pane != pane || sp.privateAskPane == pane ||
+		sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe || sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || sp.now().Sub(turn.LastAt) < 4*time.Second {
 		sp.mu.Unlock()
 		return
 	}
@@ -185,7 +189,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.routerTurn != turn || sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || sp.privateAskPane == pane {
+	if sp.routerTurn != turn || sp.coldRouterHandoffPendingLocked(turn) || sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe || sp.routerRestarting || sp.handover != nil || (sp.routerSwitch != nil && turn.Failed) || sp.routerBusySendingLocked() || sp.privateAskPane == pane {
 		return
 	}
 	replied := false
@@ -195,7 +199,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 			break
 		}
 	}
-	fullMsg, class, kind := routerScreenErrorFull(rr.Text, replied)
+	fullMsg, class, kind := routerScreenErrorFull(rr.Text, replied, sp.st.Settings.RouterFailover.Enabled)
 	if fullMsg == "" {
 		if sp.finishRouterTurnLocked(turn) {
 			sp.settleTimerRunsForRouterTurnLocked(turn, timerRunStatusOK, timerRunFallbackSummary, "", "", sp.now())
@@ -210,6 +214,13 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 				sp.mu.Lock()
 			}
 		}
+		return
+	}
+	session := sp.routerQuotaSessionLocked(pane)
+	if len(sessions) > 0 {
+		session = sessions[0]
+	}
+	if sp.handleRouterQuotaLocked(pane, session, fullMsg, nil) {
 		return
 	}
 	visibleQuota := isLockedAccount429(fullMsg) || (kind == stopQuota && quotaReachedRe.MatchString(fullMsg))

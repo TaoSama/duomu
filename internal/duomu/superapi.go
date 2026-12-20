@@ -115,6 +115,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	api("POST /api/super/router/restart-with-handover", s.superRestartWithHandover)
 	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
+	s.routerFallbackRoutes(api)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)
 	mux.HandleFunc("GET /dl/{ref}/{n}", s.serveDownload) // signed, no sign-in (ext_links.go)
@@ -322,6 +323,16 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		if _, ok := fields["auto_approve_command"]; !ok {
 			ns.AutoApproveCommand = sp.st.Settings.AutoApproveCommand
 		}
+		if _, ok := fields["router_failover"]; !ok {
+			ns.RouterFailover = sp.st.Settings.RouterFailover.clone()
+		} else if err := ns.RouterFailover.validate(); err != nil {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		for i := range ns.RouterFailover.Chain {
+			ns.RouterFailover.Chain[i].Machine = s.machineByName(ns.RouterFailover.Chain[i].Machine)
+		}
 		if _, ok := fields["promise_check"]; !ok {
 			ns.PromiseCheck = sp.st.Settings.PromiseCheck
 		}
@@ -354,6 +365,9 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		ns.aliasesOwnModels()
+		if ns.RouterFailover.Enabled && ns.RouterAlias != "" {
+			ns.RouterArgs = nil
+		}
 		ns.RouterMachine = s.machineByName(ns.RouterMachine)
 		ns.migrateReply()
 		if ns.DreamAt != "off" {
@@ -410,12 +424,36 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		// human approval flow. A generic settings POST — even one carrying a
 		// command_families field — can neither add nor remove grants.
 		ns.CommandFamilies = slices.Clone(prev.CommandFamilies)
+		resetFallback := !primaryRouterTarget(prev).sameLaunch(primaryRouterTarget(ns)) ||
+			(prev.RouterFailover.Enabled && !ns.RouterFailover.Enabled)
+		rt := sp.routerFallback
+		if resetFallback && (rt.Phase != "" || rt.Intent != nil) &&
+			(sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
+				rt.CascadeProbe || (rt.Intent != nil && rt.Intent.State != coldSwitchAwaitingReceipt)) {
+			sp.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Duomu 正在切换或整理记忆，请稍后再试"})
+			return
+		}
 		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || prev.AskPermissions != ns.AskPermissions {
 			// Older launch records lack these options. Use the saved values
 			// before the first edit until the next launch records fresh ones.
 			if launch := sp.routerLaunchLocked(); launch.Options == nil {
-				launch.Options = routerOptions(prev)
+				launch.Options = &routerLaunchOptions{Args: sp.effectiveRouterSettingsLocked().Args, AskPermissions: prev.AskPermissions}
 				sp.saveRouterLaunchLocked(launch)
+			}
+		}
+		if resetFallback && (sp.isFallbackExhaustedLocked() || sp.routerFallback.PendingTail != nil) {
+			pane := sp.listedRouterPaneLocked()
+			if err := sp.planRouterPrimarySettingsLocked(ns, pane, sp.routerQuotaSessionLocked(pane)); err != nil {
+				sp.mu.Unlock()
+				queuedWriteError(w, err)
+				return
+			}
+		} else if resetFallback {
+			if err := sp.commitRouterPrimarySettingsLocked(ns); err != nil {
+				sp.mu.Unlock()
+				queuedWriteError(w, err)
+				return
 			}
 		}
 		if prev.AutoPickSeconds > 0 && ns.AutoPickSeconds == 0 {
@@ -427,6 +465,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		} else {
 			sp.st.Settings = ns
 		}
+		sp.invalidateRouterPrimaryProbeLocked()
 		sp.syncNotifyStashSettingsLocked(ns.NotifyStash)
 	}
 	if body.Policies != nil {

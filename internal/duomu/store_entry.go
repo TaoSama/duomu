@@ -21,6 +21,9 @@ type Entry struct {
 	Answer bool `json:"answer,omitempty"`
 	// Quick-reply choices Collie offered with its question; tapped to answer.
 	Options []string `json:"options,omitempty"`
+	// Recovery choices for the main conversation's exhausted channels.
+	SwitchOptions []RouterSwitchOption `json:"switch_options,omitempty"`
+	SwitchChoice  string               `json:"switch_choice,omitempty"`
 	// AutoPick persists the optional Hub-owned countdown and its automatic outcome.
 	AutoPick *AutoPick `json:"auto_pick,omitempty"`
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
@@ -30,11 +33,13 @@ type Entry struct {
 	Cwd           string         `json:"cwd,omitempty"`     // working directory on the originating machine
 	Files         []replyFile    `json:"files,omitempty"`
 	// The dialog a "等你确认" event is about (decisions.go).
-	Ask        *DialogAsk `json:"ask,omitempty"`
-	TriggerID  string     `json:"trigger_id,omitempty"`
-	ClientID   string     `json:"client_id,omitempty"`
-	SilentAck  bool       `json:"silent_ack,omitempty"`
-	ClearedAck string     `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
+	Ask       *DialogAsk `json:"ask,omitempty"`
+	TriggerID string     `json:"trigger_id,omitempty"`
+	// Verified trigger replied to, for cold-switch transcript provenance.
+	TailSourceTrigger string `json:"tail_source_trigger,omitempty"`
+	ClientID          string `json:"client_id,omitempty"`
+	SilentAck         bool   `json:"silent_ack,omitempty"`
+	ClearedAck        string `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
 	// StashedWith is the human message this background entry was delivered with.
 	// It stays out of the standalone timeline and renders as attached context.
 	StashedWith string               `json:"stashed_with,omitempty"`
@@ -44,6 +49,13 @@ type Entry struct {
 	// Topic files it under a topic (topics.go).
 	Topic        string        `json:"topic,omitempty"`
 	ReportSource *reportSource `json:"report_source,omitempty"`
+}
+
+const toneQuotaSwitch = "quota-switch"
+
+type RouterSwitchOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 func (e *Entry) requiresChoice() bool {

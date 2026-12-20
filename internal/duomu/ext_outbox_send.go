@@ -129,7 +129,7 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		if o.Personal != nil {
 			send.ExpectedAccount = o.Personal.Account
 		}
-		if o.Decision != nil {
+		if o.Decision != nil && len(o.Decision.Card.Options) > 0 {
 			send.Decision = &o.Decision.Card
 		}
 		var resultLinks, inlineLinks []string

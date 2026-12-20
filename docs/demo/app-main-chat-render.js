@@ -180,6 +180,7 @@ duomuApp.register(function* (shared) {
     return replyOpts;
   }
   function renderSuper(opts) {
+    shared.renderRouterFailover?.();
     renderSuperMain(opts);
     (0, shared.renderRun)();
     (0, shared.syncTopicDecor)?.();
@@ -302,12 +303,17 @@ duomuApp.register(function* (shared) {
     }
     const st = (0, shared.$)("#router-status");
     const background = shared.quietRouterBackground(r);
-    st.className = "status " + (0, shared.duomuDot)(r.status);
-    const statusHTML = `<span class="dot ${(0, shared.esc)((0, shared.duomuDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.DuomuI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.DuomuI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.duomuStatus)(r.status, background))}`;
+    const failoverPhase = r.fallback?.phase;
+    const failoverStatus = failoverPhase === "exhausted" ? "error"
+      : failoverPhase === "rotating_same_alias" || failoverPhase === "switching" ? "working" : "";
+    st.className = "status " + (failoverStatus || (0, shared.duomuDot)(r.status));
+    const statusHTML = failoverStatus
+      ? `<span class="dot ${failoverStatus}"></span>${(0, shared.esc)(globalThis.DuomuI18n.t(failoverStatus === "error" ? "fallback.exhaustedShort" : "fallback.switchingShort"))}`
+      : `<span class="dot ${(0, shared.esc)((0, shared.duomuDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? (globalThis.DuomuI18n?.t("chat.waitingHandover") ?? "等待交接") : r.replied && !background ? (globalThis.DuomuI18n?.t("chat.wrappingUp") ?? "在收尾") : (0, shared.duomuStatus)(r.status, background))}`;
     if (st._html !== statusHTML) st.innerHTML = st._html = statusHTML;
     // While Duomu is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
-    const busy = r.replied || background || (shared.sup.quiet_chat && r.status === "dreaming") ? null : {
+    const busy = failoverStatus || r.replied || background || (shared.sup.quiet_chat && r.status === "dreaming") ? null : {
       working: globalThis.DuomuI18n?.t("chat.busy.working") ?? "Duomu 在想…",
       compacting: globalThis.DuomuI18n?.t("chat.busy.compacting") ?? "Duomu 正在压缩上下文…",
       starting: globalThis.DuomuI18n?.t("chat.busy.starting") ?? "Duomu 正在醒来…",
@@ -353,6 +359,7 @@ duomuApp.register(function* (shared) {
     const rows = [];
     const push = (html, key, flags = {}) => rows.push({ key, sig: html, html, ...flags });
     const emptyChat = !allEntries.length;
+    const quotaPaused = failoverPhase === "exhausted";
     let unreadDivider = false;
     let recoveryShown = false;
     if (emptyChat) {
@@ -363,7 +370,7 @@ duomuApp.register(function* (shared) {
       push(`<div class="hello"><img src="${iconSrc}" alt="">
         <h3>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.helloTitle") ?? "一个入口，管一群 agent")}</h3>
         <p>${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.helloDesc") ?? "把事情告诉 Duomu。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。")}</p>
-        ${renderRouterOnboarding(r)}<div class="ideas">
+        ${quotaPaused ? "" : renderRouterOnboarding(r)}<div class="ideas">
           <button data-idea="${(0, shared.esc)(i1)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.idea1Label") ?? "并行检查三个项目的测试")}</button>
           <button data-idea="${(0, shared.esc)(i2)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.idea2Label") ?? "每天 9 点汇报进展")}</button>
           <button data-idea="${(0, shared.esc)(i3)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("chat.idea3Label") ?? "把 GitHub 评论变成任务")}</button>
@@ -375,7 +382,7 @@ duomuApp.register(function* (shared) {
       // a word on the worker whose line it follows.
       let lastUser = "", sinceUser = 0, lastEvent = "", lastDuomu = "", sinceDuomu = 0;
       (0, shared.refreshReceiptDetail)(allEntries);
-      const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === shared.ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
+      const routerError = r.problem && !quotaPaused && allEntries.findLast((e) => e.role === "event" && e.ref === shared.ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
       shared.runs = duomuThreads.group(allEntries, shared.talkKey);
       if (typeof shared.topicFilter !== "undefined" && shared.topicFilter) {
         const eff = globalThis.duomuTopics?.effectiveTopics?.(allEntries);
@@ -477,6 +484,12 @@ duomuApp.register(function* (shared) {
               KEYS.ptSeg(decor.topic, segId), { ptSeg: decor.topic });
           }
         }
+        const quotaCard = globalThis.duomuRouterRecovery?.quotaCard(e, r.fallback, shared.esc);
+        if (quotaCard) {
+          push(quotaCard, rowKeyOf(e, pendingIdx++), decor ? { ptTopic: decor.topic, ptEnd: decor.end || null } : {});
+          prev = "";
+          continue;
+        }
         const pinned = !!(e.id && pinIds.has(e.id));
         const leaderCard = shared.leaderCardHTML(e);
         if (leaderCard) {
@@ -510,7 +523,8 @@ duomuApp.register(function* (shared) {
           const pane = rs
             ? (rsTarget && rsTarget.kind === "pane" ? rsTarget.id : null)
             : e.pane_id ? (0, shared.find)(e.pane_id)?.pane_id : !hid && !past && !e.launch_failure && e.ref ? (0, shared.paneOf)(e.ref) : null;
-          const hTitle = e.text?.includes("做梦") ? (globalThis.DuomuI18n?.t("chat.histDreamTitle") ?? "翻看做梦前的对话") : (globalThis.DuomuI18n?.t("chat.histHandoverTitle") ?? "翻看交接前的对话");
+          const quotaRotation = hid && e.text === "已在同通道换新会话接续";
+          const hTitle = quotaRotation ? globalThis.DuomuI18n.t("fallback.rotationHistory") : e.text?.includes("做梦") ? (globalThis.DuomuI18n?.t("chat.histDreamTitle") ?? "翻看做梦前的对话") : (globalThis.DuomuI18n?.t("chat.histHandoverTitle") ?? "翻看交接前的对话");
           const srcTitle = (globalThis.DuomuI18n?.t("chat.viewSource") ?? "查看原会话");
           const tag = hid ? `a href="#/h/${encodeURIComponent(hid)}" title="${(0, shared.esc)(hTitle)}"`
             : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="${(0, shared.esc)(rs ? srcTitle : globalThis.DuomuI18n?.t("chat.histFullTitle") ?? "看它的完整记录")}"`
@@ -557,7 +571,7 @@ duomuApp.register(function* (shared) {
         }
       }
     }
-    if (r.problem && !recoveryShown) push(renderRouterError(r.problem), KEYS.routerError);
+    if (r.problem && !quotaPaused && !recoveryShown) push(renderRouterError(r.problem), KEYS.routerError);
     // Everything waiting on the human, in one place, answerable right here.
     if (typeof shared.pruneSuperAsks === "function") (0, shared.pruneSuperAsks)(shared.state.agents);
     const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask && !a.ask_muted && !(typeof shared.mutedAsksLocal !== "undefined" && shared.mutedAsksLocal?.has(a.pane_id)));

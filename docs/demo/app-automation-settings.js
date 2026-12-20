@@ -122,6 +122,7 @@ duomuApp.register(function* (shared) {
       router_machine: f.router_machine ? f.router_machine.value : (cur.router_machine || ""),
       router_model: f.router_model.value === "__custom" ? "" : f.router_model.value, router_effort: f.router_effort.value,
       router_alias: f.router_alias.value,
+      ...(f.failover_enabled ? { router_failover: shared.routerFailoverValues(f, cur.router_failover) } : {}),
       ...workerAgentValues(f, cur),
       reply_chars: +f.reply_chars.value, quiet_chat: f.quiet_chat.checked, notify_stash: f.notify_stash.checked,
       mobile_quickview: f.mobile_quickview.checked, stall_minutes: +f.stall_minutes.value,
@@ -205,6 +206,7 @@ duomuApp.register(function* (shared) {
     secondary.addEventListener("click", () => apply(false));
     updateActions();
     for (const who of ["router", "worker"]) bindAgentSettings(form, who);
+    if (form.failover_enabled) shared.bindRouterFailoverSettings(form, () => ({ ...saved, ...values() }));
     form.auto_archive.addEventListener("change", () => {
       form.auto_archive_hours.disabled = !form.auto_archive.checked;
       (0, shared.syncPick)(form.auto_archive_hours);
@@ -311,17 +313,22 @@ duomuApp.register(function* (shared) {
   function settingsHTML(r) {
     const s = r.settings, autoCmd = s.auto_approve_command !== false, autoHint = autoApproveHint(autoCmd, !!s.paused);
     return `<div class="settings"><form class="settings" id="settings-form">
-      <section class="card set-sec">
+      <section class="card set-sec router-settings">
         <header><h4>${(0, shared.ico)("bot")}${globalThis.DuomuI18n?.t("set.routerTitle") ?? "Duomu 自己"}</h4><p>${globalThis.DuomuI18n?.t("set.routerDesc", { dir: (0, shared.esc)((0, shared.tilde)(r.router_dir)) }) ?? `只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。`}</p></header>
         <div class="set-grid four">
           ${agentKindHTML("router", s.router_kind, globalThis.DuomuI18n?.t("set.routerKindTitle") ?? "Duomu 自己用的 agent")}
           ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
-        ${many(s.router_machine) ? `<div class="set-grid three">${routerMachineField(s.router_machine)}</div>` : ""}
+        <div class="set-grid three fb-primary">
+          ${many(s.router_machine) ? routerMachineField(s.router_machine) : ""}
+          ${shared.routerFailoverPrimaryHTML?.(s.router_failover) || ""}
+        </div>
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>${globalThis.DuomuI18n?.t("set.moreArgs") ?? "更多启动参数"}</summary>
           <label><input name="router_args" class="mono" value="${(0, shared.esc)((s.router_args || []).join(" "))}" placeholder="${(0, shared.esc)(globalThis.DuomuI18n?.t("set.moreArgsPh") ?? "例如 --permission-mode plan")}" autocorrect="off" autocapitalize="off" spellcheck="false"><small>${globalThis.DuomuI18n?.t("set.moreArgsHint") ?? "原样加在启动命令后面，一般不用填"}</small></label>
         </details>
       </section>
+
+      ${shared.routerFailoverSettingsHTML?.(s.router_failover) || ""}
 
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("send")}${globalThis.DuomuI18n?.t("set.workerTitle") ?? "派活默认"}</h4><p>${globalThis.DuomuI18n?.t("set.workerDesc") ?? "Duomu 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。"}</p></header>

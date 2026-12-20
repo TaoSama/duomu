@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -70,11 +71,15 @@ type notice struct {
 	watchTitle      string // custom title for zero-token watch alerts
 	alertTag        string // a host resource guard alert (browser push + webhook/lark)
 	alertHash       string // optional deep-link hash override for alertTag notices
+	routerEntry     string // link to the channel transition in the main chat
+	routerUrgent    bool   // exhausted channels also notify while the main chat is visible
 }
 
 func (n notice) needsYou() bool {
-	return n.tone == "blocked" || len(n.options) > 0 || n.check || n.remind != ""
+	return n.tone == "blocked" || len(n.options) > 0 || n.check || n.remind != "" || n.routerUrgent
 }
+
+func routerEntryHash(id string) string { return "#/collie?entry=" + url.QueryEscape(id) }
 
 func (n notice) label() string {
 	switch {
@@ -110,7 +115,7 @@ func noticesText(ns []notice) string {
 		if len(n.options) > 0 {
 			p += "\n可选：" + strings.Join(n.options, " / ")
 		}
-		if n.watchTag != "" && n.link != "" {
+		if (n.watchTag != "" || n.routerEntry != "") && n.link != "" {
 			p += "\n去查看：" + n.link
 		} else if n.alertHash != "" && n.link != "" {
 			p += "\n去换模型：" + n.link
@@ -182,7 +187,7 @@ func (sp *Super) sendNotifications() {
 	sp.sendNotificationsForce(false)
 }
 
-// sendNotificationsNow flushes queued watch alerts without waiting for the 20s pacing window.
+// sendNotificationsNow flushes urgent notices without waiting for the pacing window.
 func (sp *Super) sendNotificationsNow() {
 	sp.sendNotificationsForce(true)
 }
@@ -222,6 +227,13 @@ func (sp *Super) sendNotificationsForce(force bool) {
 				continue
 			}
 			n.link = decisionLink(base, n.decision)
+		} else if n.routerEntry != "" {
+			if n.routerUrgent && !sp.routerRecoveryCardCurrentLocked(n.routerEntry) {
+				continue
+			}
+			if base != "" {
+				n.link = strings.TrimRight(base, "/") + "/" + routerEntryHash(n.routerEntry)
+			}
 		} else if n.watchHash != "" && base != "" {
 			n.link = strings.TrimRight(base, "/") + "/" + n.watchHash
 		} else if n.alertHash != "" && base != "" {
@@ -251,28 +263,28 @@ func (sp *Super) sendNotificationsForce(force bool) {
 	dialogs := sp.push.takeDialogs()
 	apnsExtra := sp.apns.takePendingAlerts()
 	if looking {
-		var watchPushes []pushNote
-		var watchNotices []notice
+		var immediatePushes []pushNote
+		var immediateNotices []notice
 		suppressed := len(dialogs) + len(apnsExtra)
 		for _, p := range pushes {
 			if p.Always {
-				watchPushes = append(watchPushes, p)
+				immediatePushes = append(immediatePushes, p)
 			} else {
 				suppressed++
 			}
 		}
 		for _, n := range notices {
-			if n.watchTag != "" {
-				watchNotices = append(watchNotices, n)
+			if n.watchTag != "" || n.routerUrgent {
+				immediateNotices = append(immediateNotices, n)
 			}
 		}
 		if suppressed > 0 {
 			log.Printf("push: %d not sent, a page of Duomu is in front of you", suppressed)
 		}
-		if len(watchPushes) == 0 && len(watchNotices) == 0 {
+		if len(immediatePushes) == 0 && len(immediateNotices) == 0 {
 			return
 		}
-		pushes, dialogs, apnsExtra, notices = watchPushes, nil, nil, watchNotices
+		pushes, dialogs, apnsExtra, notices = immediatePushes, nil, nil, immediateNotices
 	}
 	hasWeb := sp.push.has()
 	hasAPNS := sp.apns.hasAlert()
