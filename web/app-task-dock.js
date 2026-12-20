@@ -238,7 +238,7 @@ duomuApp.register(function* (shared) {
   }
 
   const observer = new ResizeObserver(syncSize);
-  for (const el of [view, head, $(".crew-strip", view), $("#resource-alert-bar"), $("#super-search"), composer, decided]) if (el) observer.observe(el);
+  for (const el of [view, head, $(".crew-strip", view), $("#resource-alert-bar"), $("#router-failover-bar"), $("#super-search"), composer, decided]) if (el) observer.observe(el);
   if (typeof MutationObserver === "function") {
     if (globalThis.document?.body) new MutationObserver(syncLayoutMetrics).observe(globalThis.document.body, { childList: true });
     if (decided) new MutationObserver(syncLayoutMetrics).observe(decided, { attributes: true, attributeFilter: ["hidden"] });

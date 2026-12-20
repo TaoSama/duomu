@@ -152,6 +152,7 @@ type deliveryAttempt struct {
 	Pane         string            `json:"pane"`
 	At           time.Time         `json:"at"`
 	SessionStart bool              `json:"session_start,omitempty"`
+	TailGen      uint64            `json:"tail_gen,omitempty"`
 	ReadBack     *deliveryReadBack `json:"read_back,omitempty"`
 	Baseline     *deliveryBaseline `json:"baseline,omitempty"`
 }

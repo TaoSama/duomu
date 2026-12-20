@@ -14,10 +14,11 @@ import (
 // ---------------------------------------------------------------- snapshot
 
 type routerView struct {
-	Alive  bool   `json:"alive"`
-	Status string `json:"status"`
-	PaneID string `json:"pane_id,omitempty"`
-	Kind   string `json:"kind"`
+	Fallback *routerFallbackView `json:"fallback,omitempty"`
+	Alive    bool                `json:"alive"`
+	Status   string              `json:"status"`
+	PaneID   string              `json:"pane_id,omitempty"`
+	Kind     string              `json:"kind"`
 	// How full its context is (percent), and when it rotates to a fresh session.
 	Context  int    `json:"context,omitempty"`
 	Used     int    `json:"used,omitempty"`   // tokens in its window now
@@ -380,7 +381,8 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	} else if !res.ok && targetTimedOut {
 		routerLive, routerAlive = sp.cachedRouterLiveLocked(now)
 	}
-	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, ResourceAlerts: resourceAlerts}
+	effective := sp.effectiveRouterSettingsLocked()
+	v := superView{Router: routerView{Kind: effective.Kind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb, ResourceAlerts: resourceAlerts}
 	if routerAlive {
 		v.Router = routerView{Alive: true, Status: routerLive.Status, PaneID: routerLive.Pane, Kind: routerLive.Kind}
 		if s.paneActivity(routerLive.Pane, routerLive.Kind, routerLive.Status) == compacting {
@@ -415,19 +417,23 @@ func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool)
 	}
 	v.Leaders = sp.leaderViewsLocked()
 	st := sp.st.Settings
-	v.Router.Model, v.Router.Effort = st.RouterModel, st.RouterEffort
-	v.Router.LaunchModel, v.Router.LaunchEffort = st.RouterModel, st.RouterEffort
-	v.Router.Machine, v.Router.Alias = st.RouterMachine, st.RouterAlias
+	v.Router.Fallback = sp.routerFallbackViewLocked(now)
+	v.Router.Model, v.Router.Effort = effective.Model, effective.Effort
+	v.Router.LaunchModel, v.Router.LaunchEffort = effective.Model, effective.Effort
+	v.Router.Machine, v.Router.Alias = effective.Machine, effective.Alias
 	if v.Router.Alive {
 		l := sp.routerLaunchLocked()
 		v.Router.Machine, v.Router.Alias = l.Machine, l.Alias
 		if run := sp.routerRunLocked(); run != nil {
 			v.Router.Model, v.Router.Effort = run[0], run[1]
 			v.Router.LaunchModel, v.Router.LaunchEffort = run[0], run[1]
-			v.Router.Pending = *run != [2]string{st.RouterModel, st.RouterEffort} || kinds[v.Router.Kind] != kinds[st.RouterKind] || l.Machine != st.RouterMachine || l.Alias != st.RouterAlias
+			v.Router.Pending = *run != [2]string{effective.Model, effective.Effort} || kinds[v.Router.Kind] != kinds[effective.Kind] || l.Machine != effective.Machine || l.Alias != effective.Alias
 		}
 		if o := l.Options; o != nil {
-			v.Router.Pending = v.Router.Pending || !slices.Equal(o.Args, st.RouterArgs) || o.AskPermissions != st.AskPermissions
+			v.Router.Pending = v.Router.Pending || !slices.Equal(o.Args, effective.Args) || o.AskPermissions != st.AskPermissions
+		}
+		if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe {
+			v.Router.Pending = false
 		}
 		// What its latest reply used, when it says: an alias or the agent's
 		// own default may pick what the settings leave open.

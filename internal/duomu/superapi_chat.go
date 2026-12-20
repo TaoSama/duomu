@@ -518,7 +518,13 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		cwd = path.Clean(body.Cwd)
 	}
 	actionScope := s.promiseActionScope(r)
-	e, warn, err := s.sup.replyWithAutoPick(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic, autoPick)
+	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
+	if pane != "" && machineOf(pane) == "" {
+		pane = join(pane, origin)
+	} else {
+		pane = ""
+	}
+	e, warn, err := s.sup.replyWithAutoPick(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic, autoPick, pane)
 	if watchReplyRefused(err) {
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 		return

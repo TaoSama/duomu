@@ -53,6 +53,10 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	pending := sp.routerSwitch != nil
 	sp.expireAgentSwitchLocked(time.Now())
 	h, target := sp.handover, sp.routerSwitch
+	if sp.routerFallbackBlocksLaunchLocked() || sp.routerFallback.CascadeProbe || (target == nil && sp.routerFallback.Intent != nil) {
+		sp.mu.Unlock()
+		return
+	}
 	if pending && target == nil {
 		sp.mu.Unlock()
 		return
@@ -306,23 +310,38 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 			}
 		}
 	}
+	if target.restorePrimary || !target.useSavedSettings {
+		sp.mu.Lock()
+		if !sp.routerSwitchSourceLocked(target) {
+			sp.mu.Unlock()
+			return errors.New("启动设置已变更，请重试")
+		}
+		if sp.routerFallback.PendingTail != nil {
+			var err error
+			if target.restorePrimary {
+				next := sp.routerFallback.clone()
+				next.clearSameAlias()
+				err = sp.planRouterColdSwitchLocked(next, next.Primary, false, time.Time{}, target.pane, target.session)
+			} else {
+				err = sp.planRouterPrimarySettingsLocked(sp.routerSelectionSettingsLocked(target), target.pane, target.session)
+			}
+			if err == nil {
+				sp.routerSwitch = nil
+			}
+			sp.mu.Unlock()
+			return err
+		}
+		sp.mu.Unlock()
+	}
 	closedPane := target.pane
 	if target.pane != "" {
-		pane, err := sp.s.herdr.Pane(ctx, target.pane)
-		if err != nil {
-			return fmt.Errorf("无法找到原会话：%w", err)
-		}
-		workspace := pane.WorkspaceID
-		if workspace == "" || machineOf(workspace) != machine {
-			return errors.New("无法确认原会话的工作区")
-		}
 		sp.mu.Lock()
 		unchanged := sp.routerSwitchSourceLocked(target)
 		sp.mu.Unlock()
 		if !unchanged {
 			return errors.New("启动设置已变更，请重试")
 		}
-		if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": workspace}, nil); err != nil {
+		if err := sp.closeRunningRouterPane(ctx, target.pane); err != nil {
 			return fmt.Errorf("无法关闭原会话：%w", err)
 		}
 		target.pane, target.session, target.sourceClosed = "", "", true
@@ -346,7 +365,9 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 		return err
 	}
 	settings, problem := sp.st.Settings, sp.routerProblem
-	sp.selectAgentLocked(target)
+	if err := sp.selectAgentLocked(target); err != nil {
+		return err
+	}
 	if target.sourceOffline {
 		if err := sp.retireRouterLocked(machine); err != nil {
 			sp.st.Settings, sp.routerProblem = settings, problem

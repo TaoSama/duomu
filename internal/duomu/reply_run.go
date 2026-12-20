@@ -25,7 +25,7 @@ func (sp *Super) routerRunInfo() runInfo {
 }
 
 func (sp *Super) routerRunInfoLocked() (runInfo, ctxUsage) {
-	kind := sp.st.Settings.RouterKind
+	kind := sp.effectiveRouterSettingsLocked().Kind
 	info := runInfo{Agent: agentLabel(kind), Worker: "Duomu", StartedAt: sp.routerStartedAtLocked()}
 	if run := sp.routerRunLocked(); run != nil {
 		info.Model, info.Effort = run[0], run[1]

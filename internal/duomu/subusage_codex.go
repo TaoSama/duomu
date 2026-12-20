@@ -19,6 +19,7 @@ const defaultCodexUsageURL = "https://chatgpt.com/backend-api/wham/usage"
 
 type codexAuthFile struct {
 	AuthMode string `json:"auth_mode"`
+	APIKey   string `json:"OPENAI_API_KEY"`
 	Tokens   *struct {
 		AccessToken string `json:"access_token"`
 		IDToken     string `json:"id_token"`

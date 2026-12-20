@@ -138,6 +138,9 @@ func (c *subUsageCollector) probeClaudeEndpoint(ctx context.Context) subUsagePro
 			continue
 		}
 		acct.AccountHash = hashAccountKey("claude", a.AccountID)
+		acct.EndpointBinding = &subUsageEndpointBinding{
+			Provider: routerEndpointProvider("claude", ep.baseURL), SessionHash: hashAccountKey("session", session), Accounts: len(resp.Accounts),
+		}
 		acct.Plan = a.Plan
 		acct.PlanRaw = a.PlanRaw
 		acct.PlanDisplay = formatSubPlanDisplay("claude", a.Plan, a.PlanRaw, "")

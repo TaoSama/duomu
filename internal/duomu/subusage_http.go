@@ -60,6 +60,10 @@ func cloneSubAccount(a subUsageAccount) subUsageAccount {
 		cp := *a.Credit
 		out.Credit = &cp
 	}
+	if a.EndpointBinding != nil {
+		cp := *a.EndpointBinding
+		out.EndpointBinding = &cp
+	}
 	return out
 }
 

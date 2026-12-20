@@ -312,6 +312,7 @@ duomuApp.register(function* (shared) {
         shared.chatTopicRevisionChanged?.();
       }
       (0, shared.renderResourceAlerts)();
+      if (view !== "collie") shared.renderRouterFailover?.();
       if (typeof markSupFresh === "function") markSupFresh();
       superRead.receive(sup.read);
       (0, shared.applyWorkbench)();

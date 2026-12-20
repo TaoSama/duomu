@@ -37,12 +37,7 @@ func (sp *Super) closeRetiredRouters(ctx context.Context, pending map[string]*re
 		if retired == nil || !answered[machine] || !sp.claimRetiredRouter(machine, retired) {
 			continue
 		}
-		workspaces, closed := sp.retiredRouterWorkspaces(ctx, agents, machine, *retired)
-		for _, id := range workspaces {
-			if !sp.closeWorkspace(ctx, id) {
-				closed = false
-			}
-		}
+		closed := sp.closeRetiredRouterPanes(ctx, agents, machine, *retired)
 		sp.mu.Lock()
 		delete(sp.closingRetiredRouters, machine)
 		if closed && machine != sp.routerOnLocked() && sp.st.retiredRouters[machine] == retired {
@@ -60,7 +55,8 @@ func (sp *Super) claimRetiredRouter(machine string, retired *retiredRouter) bool
 	defer sp.mu.Unlock()
 	if machine == sp.routerOnLocked() || sp.routerRestarting || sp.routerLaunching ||
 		sp.closingRetiredRouters[machine] != nil || sp.st.retiredRouters[machine] != retired ||
-		(sp.routerSwitch != nil && sp.routerSwitch.Machine == machine) {
+		(sp.routerSwitch != nil && sp.routerSwitch.Machine == machine) ||
+		(sp.routerFallback.Intent != nil && sp.routerFallback.Intent.Target.Machine == machine) {
 		return false
 	}
 	if sp.closingRetiredRouters == nil {
@@ -70,7 +66,7 @@ func (sp *Super) claimRetiredRouter(machine string, retired *retiredRouter) bool
 	return true
 }
 
-func (sp *Super) retiredRouterWorkspaces(ctx context.Context, agents []Agent, machine string, retired retiredRouter) ([]string, bool) {
+func (sp *Super) closeRetiredRouterPanes(ctx context.Context, agents []Agent, machine string, retired retiredRouter) bool {
 	cwd := retired.Cwd
 	if cwd == "" {
 		// A hub restarted before its first sync may not know the old directory.
@@ -78,23 +74,51 @@ func (sp *Super) retiredRouterWorkspaces(ctx context.Context, agents []Agent, ma
 		client, err := sp.s.herdr.Client(machine)
 		if err != nil {
 			log.Printf("find retired Router on %q: %v", machine, err)
-			return nil, false
+			return false
 		}
 		var remote struct{ Dir string }
 		if err := nodeJSON(ctx, client, "GET", "/api/router/files", nil, &remote); err != nil {
 			log.Printf("find retired Router on %q: %v", machine, err)
-			return nil, false
+			return false
 		}
 		cwd = remote.Dir
 		if cwd == "" {
-			return nil, false
+			return false
 		}
 	}
-	var ids []string
+	var candidates []string
 	for _, a := range agents {
 		if a.WorkspaceID != "" && machineOf(a.WorkspaceID) == machine && isRouterAgent(a, retired.Name, machine, cwd) {
-			ids = append(ids, a.WorkspaceID)
+			candidates = append(candidates, a.PaneID)
 		}
 	}
-	return ids, true
+	if len(candidates) == 0 {
+		return true
+	}
+	all, err := sp.listRouterWorkspaces(ctx, machine)
+	if err != nil {
+		log.Printf("list retired Router on %q: %v", machine, err)
+		return false
+	}
+	lists, answered := all[machine]
+	if !answered {
+		return false
+	}
+	sp.mu.Lock()
+	hubID := sp.routerFallback.HubInstanceID
+	sp.mu.Unlock()
+	closed := true
+	for _, pane := range candidates {
+		a := lists.agents[pane]
+		ws := lists.workspaces[a.WorkspaceID]
+		if !isRouterAgent(a, retired.Name, machine, cwd) || (ws.Label != routerLabel && !isOwnRouterGenLabel(ws.Label, hubID)) {
+			continue
+		}
+		ok, err := sp.closeRouterWorkspaceSafely(ctx, ws, lists.byWS[ws.ID], pane)
+		if err != nil {
+			log.Printf("close retired Router %s: %v", pane, err)
+		}
+		closed = closed && ok
+	}
+	return closed
 }

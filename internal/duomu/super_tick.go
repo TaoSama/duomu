@@ -111,6 +111,7 @@ func (sp *Super) byName(list []Agent) map[string]liveAgent {
 func (sp *Super) tick(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
+	sp.tickRouterFallback(parent)
 	if sp.s.ext != nil {
 		sp.s.ext.advanceActionDrafts(sp.now())
 	}
@@ -172,7 +173,7 @@ func (sp *Super) tick(parent context.Context) {
 	paused := sp.st.Settings.Paused
 	sp.mu.Unlock()
 	if routerIdle && !paused {
-		sp.routerSettled(ctx, router.Pane)
+		sp.routerSettled(ctx, router.Pane, router.Session)
 	}
 
 	deliveries := map[string][]*Trigger{}
@@ -414,7 +415,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	resuming.Wait()
 
-	if !routerAlive && turn != nil && !turn.emptyTerminalRegion() && !away[machineOf(turn.Pane)] && !away[sp.targetMachine(routerName)] && !unconfirmed[routerName] && !sp.dreaming() {
+	if !sp.routerFallbackBlocksDelivery() && !routerAlive && turn != nil && !turn.emptyTerminalRegion() && !away[machineOf(turn.Pane)] && !away[sp.targetMachine(routerName)] && !unconfirmed[routerName] && !sp.dreaming() {
 		sp.ensureRouter(ctx) // the ledger itself is waiting work
 	}
 
@@ -427,7 +428,7 @@ func (sp *Super) tick(parent context.Context) {
 		if target != routerName && (sp.isPendingStartingRecovery(target) || sp.workerCompactInFlight(target) || sp.isBypassRelaunching(target)) {
 			continue // hold the batch; the relaunch restores the pane shortly
 		}
-		if target == routerName && (sp.handingOver() || sp.dreaming()) {
+		if target == routerName && (sp.routerFallbackBlocksDelivery() || sp.handingOver() || sp.dreaming()) {
 			continue // events wait for the fresh session
 		}
 		a, alive := live[target]

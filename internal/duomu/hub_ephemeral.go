@@ -89,28 +89,32 @@ func (sp *Super) closeOwnAgents(ctx context.Context) int {
 			}
 		}
 	}
+	name, machine := sp.routerAgentLocked(), sp.routerOnLocked()
+	hubID := sp.routerFallback.HubInstanceID
 	sp.mu.Unlock()
-	if agents, err := sp.s.herdr.Agents(ctx); err != nil {
-		log.Printf("ephemeral hub: list agents: %v", err)
-	} else {
-		name, machine := sp.routerAgent(), sp.routerOn()
+
+	closed := 0
+	if all, err := sp.listRouterWorkspaces(ctx, machine); err != nil {
+		log.Printf("ephemeral hub: list Router workspaces: %v", err)
+	} else if ls, answered := all[machine]; answered {
 		cwd := sp.routerCwd(machine)
-		for _, a := range agents {
+		for _, a := range ls.agents {
 			if a.WorkspaceID == "" || !isRouterAgent(a, name, machine, cwd) {
 				continue
 			}
-			ws, ok := wsByID[a.WorkspaceID]
-			if !ok || ws.Label != routerLabel {
+			ws, ok := ls.workspaces[a.WorkspaceID]
+			if !ok || (ws.Label != routerLabel && !isOwnRouterGenLabel(ws.Label, hubID)) {
 				continue
 			}
-			if workspaceOwnedSinglePane(ws, routerLabel) {
-				ownWS[a.WorkspaceID] = true
-			} else if a.PaneID != "" {
-				ownPanes[a.PaneID] = ownedPane{name: name}
+			ok, err := sp.closeRouterWorkspaceSafely(ctx, ws, ls.byWS[ws.ID], a.PaneID)
+			if err != nil {
+				log.Printf("ephemeral hub: close Router pane %s: %v", a.PaneID, err)
+			}
+			if ok {
+				closed++
 			}
 		}
 	}
-	closed := 0
 	for id := range ownWS {
 		if sp.closeWorkspace(ctx, id) {
 			closed++
