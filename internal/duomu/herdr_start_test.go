@@ -131,7 +131,11 @@ func TestInstallerNoHerdrSkipsStoppedHerdrAndPreservesUnit(t *testing.T) {
 	if err := os.WriteFile(unitPath, []byte(wantUnit), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeHerdrTestCommand(t, bin, "collie", "printf 'collie v2026.1208.15\\n'\n")
+	legacyBin := writeHerdrTestCommand(t, bin, "collie", "printf 'collie v2026.1208.15\\n'\n")
+	legacyContents, err := os.ReadFile(legacyBin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	newBin := writeHerdrTestCommand(t, home, "collie-new", "printf 'collie v2026.1208.16\\n'\n")
 	wantBin, err := os.ReadFile(newBin)
 	if err != nil {
@@ -161,9 +165,15 @@ func TestInstallerNoHerdrSkipsStoppedHerdrAndPreservesUnit(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("install binary-only: %v\n%s", err, out)
 	}
-	gotBin, err := os.ReadFile(filepath.Join(bin, "collie"))
+	gotBin, err := os.ReadFile(filepath.Join(bin, "duomu"))
 	if err != nil || string(gotBin) != string(wantBin) {
-		t.Fatalf("binary not replaced: err=%v got=%q want=%q", err, gotBin, wantBin)
+		t.Fatalf("duomu binary not installed: err=%v got=%q want=%q", err, gotBin, wantBin)
+	}
+	if info, err := os.Lstat(legacyBin); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("existing legacy binary must remain a regular file: info=%v err=%v", info, err)
+	}
+	if got, err := os.ReadFile(legacyBin); err != nil || string(got) != string(legacyContents) {
+		t.Fatalf("existing legacy binary changed: err=%v got=%q", err, got)
 	}
 	gotUnit, err := os.ReadFile(unitPath)
 	if err != nil || string(gotUnit) != wantUnit {
