@@ -286,21 +286,42 @@ func searchTranscriptFile(ctx context.Context, path, format string, ordinary boo
 	}
 
 	ring := make([]transcriptSearchHit, 0, limit)
-	ringHead := 0
 	total := 0
 
-	pushHit := func(hit transcriptSearchHit) {
+	pushHit := func(hit transcriptSearchHit, isUpdate bool) {
+		for i := range ring {
+			if ring[i].Loc.At == hit.Loc.At && ring[i].Loc.Part == hit.Loc.Part {
+				ring[i] = hit
+				return
+			}
+		}
 		total++
 		if len(ring) < limit {
 			ring = append(ring, hit)
 			return
 		}
-		ring[ringHead] = hit
-		ringHead = (ringHead + 1) % limit
+		// Keep the newest `limit` hits by TranscriptLoc even when a delayed
+		// tool_result update arrives after later messages.
+		oldestIdx := 0
+		for i := 1; i < len(ring); i++ {
+			if locBefore(ring[i].Loc, ring[oldestIdx].Loc) {
+				oldestIdx = i
+			}
+		}
+		if !isUpdate || locBefore(ring[oldestIdx].Loc, hit.Loc) {
+			ring[oldestIdx] = hit
+		}
 	}
 
-	_, err := walkTranscript(ctx, path, format, 0, 0, ordinary, includeTools, func(wm walkedMessage) bool {
+	walkState := &walkTranscriptState{}
+	_, err := walkTranscriptWithState(ctx, path, format, 0, 0, ordinary, includeTools, walkState, func(wm walkedMessage) bool {
 		if req.Before != nil && !locBefore(wm.Loc, *req.Before) {
+			if wm.Update {
+				return true
+			}
+			if walkState.HasUnresolvedBefore != nil && walkState.HasUnresolvedBefore(*req.Before) {
+				return true
+			}
 			return false
 		}
 		m := wm.Msg
@@ -331,7 +352,7 @@ func searchTranscriptFile(ctx context.Context, path, format string, ordinary boo
 				Turn:    wm.Turn,
 				At:      m.LoggedAt,
 				Snippet: snippetAroundRune(text, idx, terms),
-			})
+			}, wm.Update)
 		case "tool":
 			var slot, snippetSrc string
 			var idx int
@@ -372,7 +393,7 @@ func searchTranscriptFile(ctx context.Context, path, format string, ordinary boo
 				Turn:     wm.Turn,
 				At:       at,
 				Snippet:  snippetAroundRune(snippetSrc, idx, terms),
-			})
+			}, wm.Update)
 		}
 		return true
 	}, cwd...)
@@ -380,16 +401,23 @@ func searchTranscriptFile(ctx context.Context, path, format string, ordinary boo
 		return resp, err
 	}
 
-	// Unwind ring buffer in chronological order then reverse for newest-first.
-	ordered := make([]transcriptSearchHit, 0, len(ring))
-	if total <= limit {
-		ordered = append(ordered, ring...)
-	} else {
-		ordered = append(ordered, ring[ringHead:]...)
-		ordered = append(ordered, ring[:ringHead]...)
-	}
-	slices.Reverse(ordered)
-	resp.Hits = ordered
+	// Sort retained hits newest-first by TranscriptLoc.
+	slices.SortFunc(ring, func(a, b transcriptSearchHit) int {
+		if a.Loc.At != b.Loc.At {
+			if a.Loc.At > b.Loc.At {
+				return -1
+			}
+			return 1
+		}
+		if a.Loc.Part != b.Loc.Part {
+			if a.Loc.Part > b.Loc.Part {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+	resp.Hits = ring
 	resp.Total = total
 	resp.HasMore = total > limit
 	return resp, nil
@@ -577,15 +605,41 @@ func readTranscriptContext(ctx context.Context, path, format string, ordinary bo
 	beforeRing := make([]rawEntry, 0, max(1, ctxBefore))
 	beforeCount := 0
 	var target *rawEntry
+	targetToolDone := false
 	afterList := make([]rawEntry, 0, ctxAfter)
 	moreAfter := false
 
 	_, err := walkTranscript(ctx, path, format, 0, 0, ordinary, true, func(wm walkedMessage) bool {
+		if wm.Update {
+			if target != nil && wm.Loc.At == target.loc.At && wm.Loc.Part == target.loc.Part {
+				target.toolOut = strings.Clone(wm.ToolOutput)
+				target.toolErr = wm.Msg.Error
+				targetToolDone = wm.Msg.ToolDone && !wm.Msg.ToolRunning
+				if len(afterList) >= ctxAfter && targetToolDone {
+					return false
+				}
+				return true
+			}
+			for i := range beforeRing {
+				if beforeRing[i].loc.At == wm.Loc.At && beforeRing[i].loc.Part == wm.Loc.Part {
+					beforeRing[i].toolOut = strings.Clone(clipSearchToolOutput(wm.ToolOutput, transcriptNeighborToolCap))
+					beforeRing[i].toolErr = wm.Msg.Error
+				}
+			}
+			for i := range afterList {
+				if afterList[i].loc.At == wm.Loc.At && afterList[i].loc.Part == wm.Loc.Part {
+					afterList[i].toolOut = strings.Clone(clipSearchToolOutput(wm.ToolOutput, transcriptNeighborToolCap))
+					afterList[i].toolErr = wm.Msg.Error
+				}
+			}
+			return true
+		}
 		if target == nil {
 			if wm.Loc.At == around.At && wm.Loc.Part == around.Part {
 				e := snapshotEntry(wm, true)
 				e.loc.Slot = around.Slot
 				target = &e
+				targetToolDone = wm.Msg.Kind != "tool" || (wm.Msg.ToolDone && !wm.Msg.ToolRunning)
 				return true
 			}
 			if ctxBefore > 0 {
@@ -605,7 +659,10 @@ func readTranscriptContext(ctx context.Context, path, format string, ordinary bo
 			return true
 		}
 		moreAfter = true
-		return false
+		if targetToolDone {
+			return false
+		}
+		return true
 	}, cwd...)
 	if err != nil {
 		return resp, err

@@ -586,11 +586,13 @@ dialog.sheet.transcriptpane:not([open]) {
   overflow: hidden;
 }
 .tr-tool-box > summary {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 10px;
-  font: var(--fs-small)/var(--lh-code) var(--mono);
+  height: var(--input-h);
+  padding: 0 10px;
+  font: var(--fs-small)/1 var(--mono);
   color: var(--code-fg);
   background: var(--bg-2);
   border-bottom: var(--bw) solid var(--line);
@@ -764,8 +766,10 @@ dialog.sheet.transcriptpane:not([open]) {
     min-height: 44px;
   }
   .tr-tool-box > summary {
+    height: auto;
     min-height: 44px;
     padding: 10px 12px;
+    line-height: var(--lh-code);
   }
   .ts-res-head {
     padding: 6px 12px;

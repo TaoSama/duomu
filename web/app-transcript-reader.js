@@ -138,14 +138,21 @@ duomuApp.register(function* (shared) {
     readerState.abort?.abort();
     readerState.abort = null;
     const wasOpen = readerState.open;
+    const retFocus = readerState.returnFocus;
+    const ctrl = readerState.controller;
+    const hitIdx = readerState.hitIdx;
     readerState.open = false;
     readerState.loading = false;
+    readerState.returnFocus = null;
     if (readerEl?.open) readerEl.close();
     appEl?.classList.remove("has-transcript");
-    if (wasOpen && !silent && readerState.returnFocus?.isConnected) {
-      readerState.returnFocus.focus({ preventScroll: true });
+    if (wasOpen && !silent) {
+      if (retFocus?.isConnected) {
+        retFocus.focus({ preventScroll: true });
+      } else {
+        ctrl?.restoreFocus?.(hitIdx);
+      }
     }
-    readerState.returnFocus = null;
     if (!silent) (0, shared.fitTerm)?.();
   }
 
@@ -406,12 +413,14 @@ duomuApp.register(function* (shared) {
               query: readerState.query,
               roles: roleHint ? [roleHint] : ["user", "assistant", "tool"],
               case_sensitive: !!readerState.caseSensitive,
-              limit: 40,
+              limit: 100,
             };
             const refreshed = await (0, shared.api)(endpoint, { body: searchBody, signal: ctrl.signal });
             if (seq !== readerState.seq || ctrl.signal.aborted) return;
             const freshHits = Array.isArray(refreshed?.hits) ? refreshed.hits : [];
-            const relocated = model.matchRelocatedHit(readerState.hitMeta, freshHits);
+            const relocated = model.matchRelocatedHit(readerState.hitMeta, freshHits, {
+              hasMore: !!refreshed?.has_more,
+            });
             if (relocated?.loc && refreshed?.generation) {
               readerState.target.generation = refreshed.generation;
               readerState.loc = { ...relocated.loc };
@@ -1247,6 +1256,31 @@ duomuApp.register(function* (shared) {
       markStaleGeneration() {
         st.staleGen = true;
         renderResults();
+      },
+      restoreFocus(hitIdx) {
+        if (st.open) {
+          if (typeof hitIdx === "number" && hitIdx >= 0) {
+            const rebuiltHit = listEl.querySelector(`[data-ts-idx="${hitIdx}"]`);
+            if (rebuiltHit?.isConnected) {
+              rebuiltHit.focus({ preventScroll: true });
+              return true;
+            }
+          }
+          const activeHit = listEl.querySelector(".ts-hit.active");
+          if (activeHit?.isConnected) {
+            activeHit.focus({ preventScroll: true });
+            return true;
+          }
+          if (input?.isConnected) {
+            input.focus({ preventScroll: true });
+            return true;
+          }
+        }
+        if (triggerBtn?.isConnected) {
+          triggerBtn.focus({ preventScroll: true });
+          return true;
+        }
+        return false;
       },
       refreshSearch() {
         if (st.open && st.query) void runSearch({ refreshGen: true });

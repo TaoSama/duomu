@@ -167,7 +167,8 @@ CREATE TABLE IF NOT EXISTS search_session_state (
     last_turn      INTEGER NOT NULL DEFAULT 0,
     doc_count      INTEGER NOT NULL DEFAULT 0,
     last_msg_at    INTEGER NOT NULL DEFAULT 0,
-    updated_at     INTEGER NOT NULL DEFAULT 0
+    updated_at     INTEGER NOT NULL DEFAULT 0,
+    pending_tools  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS search_session_state_updated ON search_session_state(updated_at);
 CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
@@ -223,6 +224,10 @@ func openDB(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrateSearchSessionState(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err := migrateExtWatchHits(db); err != nil {
 		db.Close()
 		return nil, err
@@ -241,6 +246,19 @@ func migrateAutoPickReceipts(db *sql.DB) error {
 		WHERE ` + autoPickFiredWhere + `
 		  AND data->>'$.auto_pick.receipt_seq' IS NULL`)
 	return err
+}
+
+func migrateSearchSessionState(db *sql.DB) error {
+	var has int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('search_session_state') WHERE name='pending_tools'`).Scan(&has); err != nil {
+		return err
+	}
+	if has == 0 {
+		if _, err := db.Exec(`ALTER TABLE search_session_state ADD COLUMN pending_tools TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migratePaneSeen(db *sql.DB) error {

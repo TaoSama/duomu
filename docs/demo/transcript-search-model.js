@@ -72,16 +72,24 @@
 
   // Re-confirm a hit in fresh search results after a 409 generation conflict so
   // the context reader never fetches an unrelated or ambiguous record at a stale
-  // byte offset. Returns null whenever there is zero match OR ambiguity.
-  function matchRelocatedHit(prevHit, freshHits) {
+  // byte offset. Returns null whenever the candidate set is truncated (hasMore),
+  // empty, timestamp-mismatched, or ambiguous.
+  function matchRelocatedHit(prevHit, freshHits, opts = {}) {
     if (!Array.isArray(freshHits) || !freshHits.length) return null;
+    if (opts?.hasMore) return null;
     const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
     const prevRole = prevHit?.role || "";
     const prevTool = prevHit?.tool_name || "";
     const prevSnip = norm(prevHit?.snippet);
     const prevAt = Number(prevHit?.at || 0);
     const prevTurn = Number(prevHit?.turn || 0);
-    const sameRoleTool = (h) => (!prevRole || h.role === prevRole) && (!prevTool || (h.tool_name || "") === prevTool);
+    const compatible = (h) => {
+      if (prevRole && h.role !== prevRole) return false;
+      if (prevTool && (h.tool_name || "") !== prevTool) return false;
+      const candAt = Number(h.at || 0);
+      if (prevAt > 0 && candAt > 0 && candAt !== prevAt) return false;
+      return true;
+    };
 
     const pickUnique = (candidates) => {
       if (candidates.length === 1) return candidates[0];
@@ -102,16 +110,16 @@
     };
 
     if (prevSnip) {
-      const exact = freshHits.filter((h) => sameRoleTool(h) && norm(h.snippet) === prevSnip);
+      const exact = freshHits.filter((h) => compatible(h) && norm(h.snippet) === prevSnip);
       if (exact.length > 0) return pickUnique(exact);
       const prefix = prevSnip.slice(0, 32);
       if (prefix.length >= 8) {
-        const partial = freshHits.filter((h) => sameRoleTool(h) && norm(h.snippet).includes(prefix));
+        const partial = freshHits.filter((h) => compatible(h) && norm(h.snippet).includes(prefix));
         if (partial.length > 0) return pickUnique(partial);
       }
       return null;
     }
-    const byRole = freshHits.filter(sameRoleTool);
+    const byRole = freshHits.filter(compatible);
     return pickUnique(byRole);
   }
 

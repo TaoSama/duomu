@@ -451,3 +451,83 @@ func TestReadTranscriptContextPreservesLeadingBlankLinesForMatchLine(t *testing.
 		t.Fatalf("leading blank lines stripped! want MatchLine=3, got %d (out=%q)", cr.Items[0].MatchLine, cr.Items[0].ToolOut)
 	}
 }
+
+func TestOversized8MiBVisibilityFilteringAndCrossingChunkTail(t *testing.T) {
+	// Use the real 8 MiB threshold (maxWalkLineBytes) to test both:
+	// 1. P0: >8 MiB Claude isSidechain:true / isMeta:true / thinking / Codex developer records MUST stay hidden.
+	// 2. P1: >8 MiB valid record crossing the 8 MiB boundary inside the final ReadSlice chunk MUST preserve its tail marker and subsequent line byte offsets.
+	pad8M := strings.Repeat("A", maxWalkLineBytes-32)
+
+	// Claude hidden oversized records:
+	// a) isSidechain:true BEFORE text
+	claudeSidechainHead := fmt.Sprintf(`{"isSidechain":true,"type":"assistant","timestamp":"2026-12-21T01:00:00Z","message":{"id":"sc1","content":[{"type":"text","text":"%s SIDECHAIN_HEAD_SECRET_TOKEN"}]}}`, pad8M)
+	// b) isSidechain:true AFTER 8 MiB text (in tail)
+	claudeSidechainTail := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-21T01:00:01Z","message":{"id":"sc2","content":[{"type":"text","text":"%s SIDECHAIN_TAIL_SECRET_TOKEN"}]},"isSidechain":true}`, pad8M)
+	// c) isMeta:true
+	claudeMeta := fmt.Sprintf(`{"isMeta":true,"type":"user","timestamp":"2026-12-21T01:00:02Z","message":{"content":"%s META_HIDDEN_SECRET_TOKEN"}}`, pad8M)
+	// d) thinking block (not visible text)
+	claudeThinking := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-21T01:00:03Z","message":{"id":"th1","content":[{"type":"thinking","thinking":"%s THINKING_HIDDEN_SECRET_TOKEN"}]}}`, pad8M)
+	// e) valid visible Claude assistant message just past 8 MiB
+	claudeVisible := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-21T01:00:04Z","message":{"id":"vis1","content":[{"type":"text","text":"%s CLAUDE_8M_VISIBLE_TAIL_TOKEN"}]}}`, pad8M)
+	claudeAfter := `{"type":"user","timestamp":"2026-12-21T01:00:05Z","message":{"content":"CLAUDE_POST_8M_OFFSET_CHECK"}}`
+
+	claudePath := writeTempJSONL(t, "oversized-claude-8m.jsonl", []string{
+		claudeSidechainHead,
+		claudeSidechainTail,
+		claudeMeta,
+		claudeThinking,
+		claudeVisible,
+		claudeAfter,
+	})
+
+	for _, secret := range []string{
+		"SIDECHAIN_HEAD_SECRET_TOKEN",
+		"SIDECHAIN_TAIL_SECRET_TOKEN",
+		"META_HIDDEN_SECRET_TOKEN",
+		"THINKING_HIDDEN_SECRET_TOKEN",
+	} {
+		res, err := searchTranscriptFile(context.Background(), claudePath, "claude", true, transcriptSearchRequest{Query: secret})
+		if err != nil {
+			t.Fatalf("search %s failed: %v", secret, err)
+		}
+		if len(res.Hits) != 0 {
+			t.Fatalf("hidden oversized Claude record %s leaked into search: %+v", secret, res.Hits)
+		}
+	}
+
+	visRes, err := searchTranscriptFile(context.Background(), claudePath, "claude", true, transcriptSearchRequest{Query: "CLAUDE_8M_VISIBLE_TAIL_TOKEN"})
+	if err != nil || len(visRes.Hits) != 1 {
+		t.Fatalf("visible >8MiB Claude crossing-chunk tail missed: err=%v res=%+v", err, visRes)
+	}
+	afterRes, err := searchTranscriptFile(context.Background(), claudePath, "claude", true, transcriptSearchRequest{Query: "CLAUDE_POST_8M_OFFSET_CHECK"})
+	if err != nil || len(afterRes.Hits) != 1 {
+		t.Fatalf("record after >8MiB Claude lines missed: err=%v res=%+v", err, afterRes)
+	}
+	wantClaudeAfterAt := int64(len(claudeSidechainHead) + 1 + len(claudeSidechainTail) + 1 + len(claudeMeta) + 1 + len(claudeThinking) + 1 + len(claudeVisible) + 1)
+	if afterRes.Hits[0].Loc.At != wantClaudeAfterAt {
+		t.Fatalf("Claude offset after >8MiB lines drifted: got %d want %d", afterRes.Hits[0].Loc.At, wantClaudeAfterAt)
+	}
+
+	// Codex: hidden developer >8 MiB record + valid assistant >8 MiB record crossing boundary in final chunk.
+	codexDev := fmt.Sprintf(`{"type":"response_item","timestamp":"2026-12-21T01:01:00Z","payload":{"type":"message","role":"developer","content":[{"text":"%s CODEX_DEV_HIDDEN_TOKEN"}]}}`, pad8M)
+	codexVis := fmt.Sprintf(`{"type":"response_item","timestamp":"2026-12-21T01:01:01Z","payload":{"type":"message","role":"assistant","content":[{"text":"%s CODEX_8M_CROSSING_TAIL_TOKEN"}]}}`, pad8M)
+	codexAfter := `{"type":"response_item","timestamp":"2026-12-21T01:01:02Z","payload":{"type":"message","role":"user","content":[{"text":"CODEX_POST_8M_OFFSET_CHECK"}]}}`
+	codexPath := writeTempJSONL(t, "oversized-codex-8m.jsonl", []string{codexDev, codexVis, codexAfter})
+
+	devRes, err := searchTranscriptFile(context.Background(), codexPath, "codex", true, transcriptSearchRequest{Query: "CODEX_DEV_HIDDEN_TOKEN"})
+	if err != nil || len(devRes.Hits) != 0 {
+		t.Fatalf("hidden >8MiB Codex developer record leaked: err=%v res=%+v", err, devRes)
+	}
+	codexHit, err := searchTranscriptFile(context.Background(), codexPath, "codex", true, transcriptSearchRequest{Query: "CODEX_8M_CROSSING_TAIL_TOKEN"})
+	if err != nil || len(codexHit.Hits) != 1 {
+		t.Fatalf("valid >8MiB Codex crossing-chunk tail missed: err=%v res=%+v", err, codexHit)
+	}
+	codexAfterRes, err := searchTranscriptFile(context.Background(), codexPath, "codex", true, transcriptSearchRequest{Query: "CODEX_POST_8M_OFFSET_CHECK"})
+	if err != nil || len(codexAfterRes.Hits) != 1 {
+		t.Fatalf("Codex record after >8MiB lines missed: err=%v res=%+v", err, codexAfterRes)
+	}
+	wantCodexAfterAt := int64(len(codexDev) + 1 + len(codexVis) + 1)
+	if codexAfterRes.Hits[0].Loc.At != wantCodexAfterAt {
+		t.Fatalf("Codex offset after >8MiB lines drifted: got %d want %d", codexAfterRes.Hits[0].Loc.At, wantCodexAfterAt)
+	}
+}

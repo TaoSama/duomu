@@ -168,6 +168,7 @@ type sessionSearchStateRow struct {
 	DocCount      int
 	LastMsgAt     int64
 	UpdatedAt     int64
+	PendingTools  string
 }
 
 type sessionSearchIndexer struct {
@@ -407,12 +408,12 @@ func countSessionSearchDocsTx(tx *sql.Tx, sessionKey string) (int, error) {
 func loadSessionSearchState(db *sql.DB, sessionKey string) (sessionSearchStateRow, bool, error) {
 	var row sessionSearchStateRow
 	err := db.QueryRow(`SELECT session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at
+		title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools
 		FROM search_session_state WHERE session_key=?`, sessionKey).Scan(
 		&row.SessionKey, &row.Machine, &row.Kind, &row.SessionID, &row.SourceType,
 		&row.PaneID, &row.ExtID, &row.HistoryID, &row.Title, &row.Cwd,
 		&row.PathHash, &row.Format, &row.Generation, &row.IndexedOffset,
-		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt,
+		&row.LastTurn, &row.DocCount, &row.LastMsgAt, &row.UpdatedAt, &row.PendingTools,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, false, nil
@@ -426,8 +427,8 @@ func loadSessionSearchState(db *sql.DB, sessionKey string) (sessionSearchStateRo
 func upsertSessionSearchStateTx(tx *sql.Tx, row sessionSearchStateRow) error {
 	_, err := tx.Exec(`INSERT INTO search_session_state(
 			session_key, machine, kind, session_id, source_type, pane_id, ext_id, history_id,
-			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at
-		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			title, cwd, path_hash, format, generation, indexed_offset, last_turn, doc_count, last_msg_at, updated_at, pending_tools
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(session_key) DO UPDATE SET
 			machine=excluded.machine,
 			kind=excluded.kind,
@@ -445,13 +446,36 @@ func upsertSessionSearchStateTx(tx *sql.Tx, row sessionSearchStateRow) error {
 			last_turn=excluded.last_turn,
 			doc_count=excluded.doc_count,
 			last_msg_at=excluded.last_msg_at,
-			updated_at=excluded.updated_at`,
+			updated_at=excluded.updated_at,
+			pending_tools=excluded.pending_tools`,
 		row.SessionKey, row.Machine, row.Kind, row.SessionID, row.SourceType,
 		row.PaneID, row.ExtID, row.HistoryID, row.Title, row.Cwd,
 		row.PathHash, row.Format, row.Generation, row.IndexedOffset,
-		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt,
+		row.LastTurn, row.DocCount, row.LastMsgAt, row.UpdatedAt, row.PendingTools,
 	)
 	return err
+}
+
+func encodePendingWalkTools(tools []pendingWalkTool) string {
+	if len(tools) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(tools)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func decodePendingWalkTools(raw string) []pendingWalkTool {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []pendingWalkTool
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walkedMessage, turn int, fallbackTS int64) (searchDoc, int64) {
@@ -467,7 +491,7 @@ func buildSessionTurnDoc(cand sessionIndexCandidate, generation string, wm walke
 		if m.Kind == "ask" && m.Input != "" {
 			body = strings.TrimSpace(body + "\n" + m.Input)
 		}
-		body = truncateUTF8Bytes(body, searchSessionTurnMaxBodyBytes)
+		body = clipSearchToolOutput(body, searchSessionTurnMaxBodyBytes)
 	case "tool":
 		toolName = strings.TrimSpace(m.Name)
 		inText := strings.TrimSpace(m.Input)
@@ -735,11 +759,18 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	lastTurn := baseTurn
 	committedOffset := startOffset
 
-	flushBatch := func(safeOffset int64) error {
+	walkState := &walkTranscriptState{}
+	if !fullRebuild && startOffset > 0 && existing.PendingTools != "" {
+		walkState.PendingTools = decodePendingWalkTools(existing.PendingTools)
+	}
+
+	flushBatch := func(safeOffset int64, pending []pendingWalkTool) error {
 		if safeOffset < committedOffset {
 			safeOffset = committedOffset
 		}
-		if !needClean && len(batch) == 0 && hasExisting && safeOffset == existing.IndexedOffset && existing.PathHash == pathHash && existing.Generation == generation {
+		pendingJSON := encodePendingWalkTools(pending)
+		if !needClean && len(batch) == 0 && hasExisting && safeOffset == existing.IndexedOffset &&
+			existing.PathHash == pathHash && existing.Generation == generation && existing.PendingTools == pendingJSON {
 			return nil
 		}
 		for attempt := 0; attempt < 2; attempt++ {
@@ -810,6 +841,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 				DocCount:      docCount,
 				LastMsgAt:     max(lastMsgAt, fallbackTS),
 				UpdatedAt:     time.Now().UnixMilli(),
+				PendingTools:  pendingJSON,
 			}
 			if err := upsertSessionSearchStateTx(tx, stateRow); err != nil {
 				tx.Rollback()
@@ -827,7 +859,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	}
 
 	var flushErr error
-	reachedOffset, walkErr := walkTranscript(ctx, cand.Path, cand.Format, startOffset, 0, cand.Ordinary, true, func(wm walkedMessage) bool {
+	reachedOffset, walkErr := walkTranscriptWithState(ctx, cand.Path, cand.Format, startOffset, 0, cand.Ordinary, true, walkState, func(wm walkedMessage) bool {
 		if respectFG && idx.fgBusy() {
 			yielded = true
 			return false
@@ -836,9 +868,14 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 			yielded = true
 			return false
 		}
-		turn := baseTurn + wm.Turn
-		if turn > lastTurn {
-			lastTurn = turn
+		turn := wm.Turn
+		if !wm.Update {
+			turn = baseTurn + wm.Turn
+			if turn > lastTurn {
+				lastTurn = turn
+			}
+		} else if turn <= 0 {
+			turn = lastTurn
 		}
 		doc, ts := buildSessionTurnDoc(cand, generation, wm, turn, fallbackTS)
 		if doc.DocID != "" {
@@ -847,10 +884,19 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 			}
 			batch = append(batch, doc)
 			if len(batch) >= searchSessionBatchSize {
-				// Commit boundary is wm.Loc.At (start of current line) so any
-				// subsequent parts on the same line are still safely re-visited
-				// if interrupted before EOF.
-				if err := flushBatch(wm.Loc.At); err != nil {
+				// Commit boundary is wm.LineAt (the current JSONL line offset)
+				// so subsequent parts on the same line are still safely
+				// re-visited if interrupted, while pending tool stubs before
+				// commitAt are persisted alongside it.
+				commitAt := wm.LineAt
+				if commitAt < committedOffset {
+					commitAt = committedOffset
+				}
+				var snap []pendingWalkTool
+				if walkState.SnapshotPending != nil {
+					snap = walkState.SnapshotPending(commitAt)
+				}
+				if err := flushBatch(commitAt, snap); err != nil {
 					flushErr = err
 					return false
 				}
@@ -869,7 +915,7 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 		// up to reachedOffset (which walkTranscript guarantees <= earliest
 		// unemitted message) if we have buffered docs.
 		if len(batch) > 0 {
-			_ = flushBatch(reachedOffset)
+			_ = flushBatch(reachedOffset, walkState.PendingTools)
 		}
 		return indexedDocs, walkErr
 	}
@@ -878,9 +924,10 @@ func (idx *sessionSearchIndexer) indexSessionCandidate(
 	//   uncommitted message.
 	// - When completed normally, reachedOffset is the exact end of the last
 	//   complete '\n'-terminated line, so an incomplete trailing line being
-	//   written by a live agent is never skipped.
+	//   written by a live agent is never skipped, and walkState.PendingTools
+	//   preserves bounded pairing state for any still-unresolved tool calls.
 	finalOffset := reachedOffset
-	if err := flushBatch(finalOffset); err != nil {
+	if err := flushBatch(finalOffset, walkState.PendingTools); err != nil {
 		if errors.Is(err, errSessionIndexIneligible) {
 			return 0, nil
 		}
@@ -1207,59 +1254,149 @@ func (s *Server) tapRemoteChatSearchIndex(ctx context.Context, body io.ReadClose
 	return s.newRemoteChatSearchTap(ctx, body, meta)
 }
 
+type remoteIndexBatch struct {
+	gen  string
+	msgs []*Message
+}
+
+func remoteMsgLocKey(m *Message, fallbackIdx int) TranscriptLoc {
+	if m.Location != nil {
+		return *m.Location
+	}
+	if m.at > 0 || m.part > 0 {
+		return TranscriptLoc{At: m.at, Part: m.part}
+	}
+	return TranscriptLoc{At: int64(fallbackIdx)}
+}
+
+// coalesceRemoteIndexBatches collapses consecutive same-generation batches in
+// strict FIFO order so the latest snapshot (including append_text deltas) wins
+// at each coordinate while preserving generation transitions in exact order.
+func coalesceRemoteIndexBatches(batches []remoteIndexBatch) []remoteIndexBatch {
+	if len(batches) <= 1 {
+		return batches
+	}
+	out := make([]remoteIndexBatch, 0, len(batches))
+	for _, b := range batches {
+		if len(b.msgs) == 0 {
+			continue
+		}
+		if len(out) == 0 || out[len(out)-1].gen != b.gen {
+			cp := make([]*Message, len(b.msgs))
+			copy(cp, b.msgs)
+			out = append(out, remoteIndexBatch{gen: b.gen, msgs: cp})
+			continue
+		}
+		last := &out[len(out)-1]
+		idxByLoc := make(map[TranscriptLoc]int, len(last.msgs))
+		for i, m := range last.msgs {
+			idxByLoc[remoteMsgLocKey(m, i)] = i
+		}
+		for i, m := range b.msgs {
+			key := remoteMsgLocKey(m, i)
+			if pos, exists := idxByLoc[key]; exists {
+				last.msgs[pos] = m
+			} else {
+				idxByLoc[key] = len(last.msgs)
+				last.msgs = append(last.msgs, m)
+			}
+		}
+	}
+	return out
+}
+
 func (s *Server) newRemoteChatSearchTap(ctx context.Context, body io.ReadCloser, meta remoteSessionMeta) io.ReadCloser {
 	var stateMu sync.Mutex
 	window := map[int]*Message{}
 	curGen := ""
-	return &remoteChatSearchTap{
+	tap := &remoteChatSearchTap{
 		ReadCloser: body,
 		input:      bufio.NewReader(body),
-		onEvent: func(eventName string, payload []byte) {
-			if eventName == "patch" {
-				var patch msgPatch
-				if err := json.Unmarshal(payload, &patch); err != nil {
+		wake:       make(chan struct{}, 1),
+		done:       make(chan struct{}),
+	}
+	// Single ordered background writer goroutine guarantees SSE frames (e.g.
+	// initial patch followed by append_text delta or generation switch) commit
+	// in exact causal order and an older frame can never overwrite newer text.
+	go func() {
+		defer close(tap.done)
+		for {
+			tap.qMu.Lock()
+			if len(tap.queue) == 0 {
+				if tap.closed {
+					tap.qMu.Unlock()
 					return
 				}
-				stateMu.Lock()
-				if patch.Generation != "" && curGen != "" && patch.Generation != curGen {
-					clear(window)
-				}
-				if patch.Generation != "" {
-					curGen = patch.Generation
-				}
-				var toIndex []*Message
-				if patch.AppendText != "" && patch.From > 0 {
-					if prev := window[patch.From-1]; prev != nil {
-						cp := *prev
-						cp.Text += patch.AppendText
-						window[patch.From-1] = &cp
-						toIndex = append(toIndex, &cp)
-					}
-				}
-				for i, m := range patch.Msgs {
-					if m == nil {
-						continue
-					}
-					cp := *m
-					window[patch.From+i] = &cp
-					toIndex = append(toIndex, &cp)
-				}
-				gen := curGen
-				stateMu.Unlock()
-				if len(toIndex) > 0 {
-					go s.indexRemoteSessionPage(ctx, meta, gen, toIndex)
-				}
+				tap.qMu.Unlock()
+				<-tap.wake
+				continue
+			}
+			batches := tap.queue
+			tap.queue = nil
+			tap.qMu.Unlock()
+
+			for _, b := range coalesceRemoteIndexBatches(batches) {
+				s.indexRemoteSessionPage(ctx, meta, b.gen, b.msgs)
+			}
+		}
+	}()
+
+	tap.onEvent = func(eventName string, payload []byte) {
+		if eventName == "patch" {
+			var patch msgPatch
+			if err := json.Unmarshal(payload, &patch); err != nil {
 				return
 			}
-			if eventName == "messages" {
-				var page transcriptPage
-				if err := json.Unmarshal(payload, &page); err != nil || len(page.Messages) == 0 {
-					return
-				}
-				go s.indexRemoteSessionPage(ctx, meta, page.Generation, page.Messages)
+			stateMu.Lock()
+			if patch.Generation != "" && curGen != "" && patch.Generation != curGen {
+				clear(window)
 			}
-		},
+			if patch.Generation != "" {
+				curGen = patch.Generation
+			}
+			var toIndex []*Message
+			if patch.AppendText != "" && patch.From > 0 {
+				if prev := window[patch.From-1]; prev != nil {
+					cp := *prev
+					cp.Text += patch.AppendText
+					window[patch.From-1] = &cp
+					toIndex = append(toIndex, &cp)
+				}
+			}
+			for i, m := range patch.Msgs {
+				if m == nil {
+					continue
+				}
+				cp := *m
+				window[patch.From+i] = &cp
+				toIndex = append(toIndex, &cp)
+			}
+			gen := curGen
+			stateMu.Unlock()
+			if len(toIndex) > 0 {
+				tap.enqueue(gen, toIndex)
+			}
+			return
+		}
+		if eventName == "messages" {
+			var page transcriptPage
+			if err := json.Unmarshal(payload, &page); err != nil || len(page.Messages) == 0 {
+				return
+			}
+			cp := make([]*Message, 0, len(page.Messages))
+			for _, m := range page.Messages {
+				if m == nil {
+					continue
+				}
+				mc := *m
+				cp = append(cp, &mc)
+			}
+			if len(cp) > 0 {
+				tap.enqueue(page.Generation, cp)
+			}
+		}
 	}
+	return tap
 }
 
 type remoteChatSearchTap struct {
@@ -1268,6 +1405,56 @@ type remoteChatSearchTap struct {
 	onEvent   func(eventName string, payload []byte)
 	output    []byte
 	eventName string
+
+	qMu    sync.Mutex
+	queue  []remoteIndexBatch
+	closed bool
+	wake   chan struct{}
+	done   chan struct{}
+}
+
+func (t *remoteChatSearchTap) enqueue(gen string, msgs []*Message) {
+	t.qMu.Lock()
+	if !t.closed {
+		t.queue = append(t.queue, remoteIndexBatch{gen: gen, msgs: msgs})
+		if len(t.queue) > 128 {
+			t.queue = coalesceRemoteIndexBatches(t.queue)
+		}
+	}
+	t.qMu.Unlock()
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (t *remoteChatSearchTap) finishQueue() {
+	t.qMu.Lock()
+	t.closed = true
+	t.qMu.Unlock()
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (t *remoteChatSearchTap) waitIndexed(timeout time.Duration) bool {
+	if t == nil || t.done == nil {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-t.done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+func (t *remoteChatSearchTap) Close() error {
+	t.finishQueue()
+	return t.ReadCloser.Close()
 }
 
 func (t *remoteChatSearchTap) Read(p []byte) (int, error) {
@@ -1291,6 +1478,7 @@ func (t *remoteChatSearchTap) Read(p []byte) (int, error) {
 			t.output = line
 		}
 		if err != nil {
+			t.finishQueue()
 			if len(t.output) > 0 {
 				break
 			}

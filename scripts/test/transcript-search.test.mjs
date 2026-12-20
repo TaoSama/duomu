@@ -72,6 +72,28 @@ test("matchRelocatedHit re-confirms unique hits after 409 conflict and rejects r
   ]);
   assert.deepEqual(dupByAt?.loc, { at: 1820, part: 0 });
 
+  // Truncated candidate set (hasMore: true) MUST return null even if the first
+  // page shows only 1 matching snippet, because duplicates or the original hit
+  // may live on an unexamined later page.
+  const crossPageTruncated = model.matchRelocatedHit(
+    { role: "assistant", snippet: "retry timeout", loc: { at: 99, part: 0 } },
+    [
+      { role: "assistant", snippet: "retry timeout", loc: { at: 240, part: 0 } },
+    ],
+    { hasMore: true },
+  );
+  assert.equal(crossPageTruncated, null);
+
+  // Different non-zero timestamp MUST NOT match even if snippet matches.
+  const wrongTimestamp = model.matchRelocatedHit(
+    { role: "assistant", snippet: "retry timeout", at: 1700000001000, loc: { at: 99, part: 0 } },
+    [
+      { role: "assistant", snippet: "retry timeout", at: 1700000099000, loc: { at: 240, part: 0 } },
+    ],
+    { hasMore: false },
+  );
+  assert.equal(wrongTimestamp, null);
+
   // Replaced log with unrelated content must NOT match.
   const replaced = model.matchRelocatedHit(prev, [
     { role: "tool", tool_name: "Bash", snippet: "completely different replacement record", loc: { at: 880, part: 1 } },

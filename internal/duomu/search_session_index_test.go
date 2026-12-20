@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -715,13 +716,18 @@ func TestSessionSearchNoDeadlockWithMarksAndSuperMu(t *testing.T) {
 	defer cancel()
 	var wg sync.WaitGroup
 	const iters = 80
+	var done1, done2, done3, done4 atomic.Int32
+	var errCount atomic.Int32
 
 	// Worker 1: repeatedly indexes (opens SQLite tx).
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		for i := 0; i < iters && ctx.Err() == nil; i++ {
-			_, _ = idx.indexSessionCandidate(ctx, sp.db, cand, 0, false, srv)
+			if _, err := idx.indexSessionCandidate(ctx, sp.db, cand, 0, false, srv); err != nil && !errors.Is(err, errSessionIndexIneligible) {
+				errCount.Add(1)
+			}
+			done1.Add(1)
 		}
 	}()
 
@@ -731,8 +737,11 @@ func TestSessionSearchNoDeadlockWithMarksAndSuperMu(t *testing.T) {
 		defer wg.Done()
 		for i := 0; i < iters && ctx.Err() == nil; i++ {
 			sp.mu.Lock()
-			_, _ = sp.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('dl_probe',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, fmt.Sprintf("%d", i))
+			if _, err := sp.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('dl_probe',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, fmt.Sprintf("%d", i)); err != nil {
+				errCount.Add(1)
+			}
 			sp.mu.Unlock()
+			done2.Add(1)
 		}
 	}()
 
@@ -743,19 +752,28 @@ func TestSessionSearchNoDeadlockWithMarksAndSuperMu(t *testing.T) {
 		for i := 0; i < iters && ctx.Err() == nil; i++ {
 			srv.marks.Lock()
 			tx, err := sp.db.BeginTx(ctx, nil)
-			if err == nil {
+			if err != nil {
+				errCount.Add(1)
+			} else {
 				at := int64(0)
 				if i%2 == 0 {
 					at = time.Now().UnixMilli()
 				}
-				_ = writeLocalArchive(ctx, tx, key, &sessionArchive{Name: "dl"}, at)
-				if at > 0 {
-					_ = deleteSessionSearchStateTx(ctx, tx, key)
+				if err := writeLocalArchive(ctx, tx, key, &sessionArchive{Name: "dl"}, at); err != nil {
+					errCount.Add(1)
 				}
-				_ = tx.Commit()
+				if at > 0 {
+					if err := deleteSessionSearchStateTx(ctx, tx, key); err != nil {
+						errCount.Add(1)
+					}
+				}
+				if err := tx.Commit(); err != nil {
+					errCount.Add(1)
+				}
 				srv.lifecycleVersion.Add(1)
 			}
 			srv.marks.Unlock()
+			done3.Add(1)
 		}
 	}()
 
@@ -764,7 +782,10 @@ func TestSessionSearchNoDeadlockWithMarksAndSuperMu(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < iters && ctx.Err() == nil; i++ {
-			_, _ = srv.SearchSessions(ctx, sessionSearchRequest{Query: "deadlock"})
+			if _, err := srv.SearchSessions(ctx, sessionSearchRequest{Query: "deadlock"}); err != nil {
+				errCount.Add(1)
+			}
+			done4.Add(1)
 		}
 	}()
 
@@ -777,6 +798,12 @@ func TestSessionSearchNoDeadlockWithMarksAndSuperMu(t *testing.T) {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("deadlock detected: concurrent indexing, Super.mu->DB, and marks.Lock->DB timed out")
+	}
+	if done1.Load() != iters || done2.Load() != iters || done3.Load() != iters || done4.Load() != iters {
+		t.Fatalf("incomplete stress iterations: got (%d,%d,%d,%d) want %d each", done1.Load(), done2.Load(), done3.Load(), done4.Load(), iters)
+	}
+	if errCount.Load() != 0 {
+		t.Fatalf("unexpected DB/index errors during deadlock stress test: %d", errCount.Load())
 	}
 }
 
@@ -844,6 +871,90 @@ func TestSessionSearchCrossBatchToolResultAndMidScanYield(t *testing.T) {
 	crossRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_BATCH_RESULT_TOKEN_99"})
 	if err != nil || len(crossRes.Results) != 1 {
 		t.Fatalf("cross-session index missed cross-batch tool result: err=%v res=%+v", err, crossRes)
+	}
+
+	// Part A2: Unresolved tool_use followed by 65 distinct assistant records
+	// (exceeding maxBufferedWalkMsgs=64), indexed in Pass 1, then tool_result
+	// appended in Pass 2. Both single-session search/context and cross-session
+	// search MUST find the delayed tool result.
+	var delayedLines []string
+	delayedCall, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": now,
+		"message": map[string]any{
+			"id": "m-del-call",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-delayed-65", "name": "Bash", "input": map[string]any{"command": "long-job --async"}},
+			},
+		},
+	})
+	delayedLines = append(delayedLines, string(delayedCall))
+	for i := 1; i <= 65; i++ {
+		msgLine, _ := json.Marshal(map[string]any{
+			"type":      "assistant",
+			"timestamp": now,
+			"message": map[string]any{
+				"id": fmt.Sprintf("m-del-inter-%02d", i),
+				"content": []map[string]any{
+					{"type": "text", "text": fmt.Sprintf("intervening progress message #%d", i)},
+				},
+			},
+		})
+		delayedLines = append(delayedLines, string(msgLine))
+	}
+	pDelay := filepath.Join(t.TempDir(), "delayed-65.jsonl")
+	if err := os.WriteFile(pDelay, []byte(strings.Join(delayedLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	candDelay := sessionIndexCandidate{
+		SessionKey: "|claude|delayed-65-1",
+		Kind:       "claude",
+		SessionID:  "delayed-65-1",
+		SourceType: "pane",
+		PaneID:     "p-d65",
+		Title:      "delayed 65 tool",
+		Cwd:        "/projects/d65",
+		Path:       pDelay,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, candDelay, 0, false, srv); err != nil {
+		t.Fatalf("pass 1 delayed-65: %v", err)
+	}
+	delayedResLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": now,
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-delayed-65", "content": "DELAYED_65_INTERVENING_RESULT_TOKEN OK"},
+			},
+		},
+	})
+	fd, err := os.OpenFile(pDelay, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fd.Write(append(delayedResLine, '\n'))
+	fd.Close()
+
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, candDelay, 0, false, srv); err != nil {
+		t.Fatalf("pass 2 delayed-65: %v", err)
+	}
+	singleDelay, err := searchTranscriptFile(context.Background(), pDelay, "claude", true, transcriptSearchRequest{Query: "DELAYED_65_INTERVENING_RESULT_TOKEN"})
+	if err != nil || len(singleDelay.Hits) != 1 {
+		t.Fatalf("single-session search missed delayed tool result after 65 assistant records: err=%v res=%+v", err, singleDelay)
+	}
+	ctxDelay, err := readTranscriptContext(context.Background(), pDelay, "claude", true, transcriptSearchRequest{
+		Around: &singleDelay.Hits[0].Loc,
+		Query:  "DELAYED_65_INTERVENING_RESULT_TOKEN",
+	})
+	if err != nil || len(ctxDelay.Items) == 0 || !strings.Contains(ctxDelay.Items[0].ToolOut, "DELAYED_65_INTERVENING_RESULT_TOKEN") {
+		t.Fatalf("context reader missed delayed tool output after 65 records: err=%v items=%+v", err, ctxDelay.Items)
+	}
+	crossDelay, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "DELAYED_65_INTERVENING_RESULT_TOKEN"})
+	if err != nil || len(crossDelay.Results) != 1 {
+		t.Fatalf("cross-session search missed delayed tool result after 65 assistant records: err=%v res=%+v", err, crossDelay)
 	}
 
 	// Part B: Mid-scan yield after committing some messages must resume without skipping any message.
@@ -916,7 +1027,8 @@ func TestSessionSearchRemotePatchStreamAndZeroOffset(t *testing.T) {
 		t.Fatalf("valid offset 0 was overwritten: got %d want 0", zRes.Results[0].Loc.At)
 	}
 
-	// 2. Verify SSE "event: patch" (including append_text delta) is ingested by newRemoteChatSearchTap.
+	// 2. Verify SSE "event: patch" (including multiple append_text deltas) is
+	// ingested in strict causal order without an older patch overwriting newer text.
 	p1, _ := json.Marshal(msgPatch{
 		Generation: "gen-patch-1",
 		Base:       0,
@@ -934,9 +1046,15 @@ func TestSessionSearchRemotePatchStreamAndZeroOffset(t *testing.T) {
 		Generation: "gen-patch-1",
 		Base:       0,
 		From:       1,
-		AppendText: "SSE_PATCH_APPENDED_DELTA_TOKEN",
+		AppendText: "SSE_PATCH_APPENDED_DELTA_TOKEN ",
 	})
-	ssePayload := "event: patch\ndata: " + string(p1) + "\n\nevent: patch\ndata: " + string(p2) + "\n\n"
+	p3, _ := json.Marshal(msgPatch{
+		Generation: "gen-patch-1",
+		Base:       0,
+		From:       1,
+		AppendText: "SSE_PATCH_FINAL_DELTA_TOKEN",
+	})
+	ssePayload := "event: patch\ndata: " + string(p1) + "\n\nevent: patch\ndata: " + string(p2) + "\n\nevent: patch\ndata: " + string(p3) + "\n\n"
 	tap := srv.newRemoteChatSearchTap(context.Background(), io.NopCloser(strings.NewReader(ssePayload)), remoteSessionMeta{
 		Machine:    "devbox-remote",
 		Kind:       "codex",
@@ -951,17 +1069,98 @@ func TestSessionSearchRemotePatchStreamAndZeroOffset(t *testing.T) {
 	if err != nil || string(outBytes) != ssePayload {
 		t.Fatalf("tap mutated SSE stream: err=%v len=%d/%d", err, len(outBytes), len(ssePayload))
 	}
+	if rt, ok := tap.(*remoteChatSearchTap); !ok || !rt.waitIndexed(3*time.Second) {
+		t.Fatal("remote SSE tap writer did not drain within 3s")
+	}
+	for _, token := range []string{"SSE_PATCH_INITIAL_TOKEN", "SSE_PATCH_APPENDED_DELTA_TOKEN", "SSE_PATCH_FINAL_DELTA_TOKEN"} {
+		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: token})
+		if err != nil || len(r.Results) != 1 || r.Results[0].Loc.At != 0 {
+			t.Fatalf("ordered SSE patch missing %s after full drain: err=%v res=%+v", token, err, r)
+		}
+	}
 
-	// Wait briefly for async patch ingestion goroutine to commit.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		r, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "SSE_PATCH_APPENDED_DELTA_TOKEN"})
-		if err == nil && len(r.Results) == 1 && r.Results[0].Loc.At == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("remote SSE patch + append_text not indexed: err=%v res=%+v", err, r)
-		}
-		time.Sleep(30 * time.Millisecond)
+	// 3. Verify generation switch in SSE stream preserves only the newer generation
+	// and never allows the older generation to overwrite it.
+	g1, _ := json.Marshal(msgPatch{
+		Generation: "gen-old-1",
+		Base:       0,
+		From:       0,
+		Msgs: []*Message{
+			{
+				Kind:     "assistant",
+				Text:     "OLD_GEN_ONLY_TOKEN",
+				LoggedAt: time.Now().UnixMilli(),
+				Location: &TranscriptLoc{At: 0, Part: 0},
+			},
+		},
+	})
+	g2, _ := json.Marshal(msgPatch{
+		Generation: "gen-new-2",
+		Base:       0,
+		From:       0,
+		Msgs: []*Message{
+			{
+				Kind:     "assistant",
+				Text:     "NEW_GEN_WINNING_TOKEN",
+				LoggedAt: time.Now().UnixMilli(),
+				Location: &TranscriptLoc{At: 0, Part: 0},
+			},
+		},
+	})
+	genPayload := "event: patch\ndata: " + string(g1) + "\n\nevent: patch\ndata: " + string(g2) + "\n\n"
+	tap2 := srv.newRemoteChatSearchTap(context.Background(), io.NopCloser(strings.NewReader(genPayload)), remoteSessionMeta{
+		Machine:    "devbox-remote",
+		Kind:       "codex",
+		SessionID:  "remote-patch-gen-switch",
+		SourceType: "pane",
+		PaneID:     "w8:p2@devbox-remote",
+		Title:      "Remote Gen Switch",
+		Cwd:        "/srv/app",
+	})
+	_, _ = io.ReadAll(tap2)
+	_ = tap2.Close()
+	if rt, ok := tap2.(*remoteChatSearchTap); !ok || !rt.waitIndexed(3*time.Second) {
+		t.Fatal("remote SSE gen-switch tap writer did not drain within 3s")
+	}
+	newRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "NEW_GEN_WINNING_TOKEN"})
+	if err != nil || len(newRes.Results) != 1 || newRes.Results[0].Generation != "gen-new-2" {
+		t.Fatalf("newer generation token missing or wrong gen: err=%v res=%+v", err, newRes)
+	}
+	oldRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "OLD_GEN_ONLY_TOKEN"})
+	if err != nil || len(oldRes.Results) != 0 {
+		t.Fatalf("stale generation leaked or overwrote newer gen: err=%v res=%+v", err, oldRes)
+	}
+}
+
+func TestSessionSearchOversized8MiBSidechainHidden(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	pad8M := strings.Repeat("B", maxWalkLineBytes-32)
+	sidechainLine := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-21T02:00:00Z","message":{"id":"sc-cross","content":[{"type":"text","text":"%s CROSS_8M_SIDECHAIN_SECRET"}]},"isSidechain":true}`, pad8M)
+	visibleLine := fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-21T02:00:01Z","message":{"id":"vis-cross","content":[{"type":"text","text":"%s CROSS_8M_VISIBLE_TAIL"}]}}`, pad8M)
+	p := writeTempJSONL(t, "cross-8m.jsonl", []string{sidechainLine, visibleLine})
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|cross-8m-1",
+		Kind:       "claude",
+		SessionID:  "cross-8m-1",
+		SourceType: "pane",
+		PaneID:     "p-8m",
+		Title:      "cross 8m",
+		Cwd:        "/projects/8m",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("index cross-8m failed: %v", err)
+	}
+	secRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_8M_SIDECHAIN_SECRET"})
+	if err != nil || len(secRes.Results) != 0 {
+		t.Fatalf("cross-session index leaked >8MiB sidechain secret: err=%v res=%+v", err, secRes)
+	}
+	visRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_8M_VISIBLE_TAIL"})
+	if err != nil || len(visRes.Results) != 1 {
+		t.Fatalf("cross-session index missed >8MiB visible tail: err=%v res=%+v", err, visRes)
 	}
 }
