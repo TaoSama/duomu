@@ -98,6 +98,13 @@ func withoutLarkRequests(list []*Trigger) []*Trigger {
 	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.effectiveExtSource()) })
 }
 
+func hasNonLarkExtTrigger(list []*Trigger) bool {
+	return slices.ContainsFunc(list, func(t *Trigger) bool {
+		src := t.effectiveExtSource()
+		return strings.HasPrefix(src, extThreadPrefix) && !isLarkSource(src)
+	})
+}
+
 func routerHandoffDelivery(t *Trigger, target string) bool {
 	return target == routerName && isRouterHandoff(t)
 }
@@ -435,6 +442,9 @@ func (sp *Super) deliverWithCompact(ctx context.Context, target string, list []*
 			}
 		}
 		text = sp.deliveryPromptWithNonce(target, sp.promptBin(machine), list, lark, fresh, words, nonce)
+		if lark.mode == "" && machine != "" && hasNonLarkExtTrigger(list) {
+			text = sp.s.localizeUploadsFrom(ctx, "", machine, text)
+		}
 	}
 	if workerRetry {
 		if sp.checkBeforeRetry(ctx, target, pane, list) {

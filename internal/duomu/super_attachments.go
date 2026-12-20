@@ -26,11 +26,19 @@ const workerUploadCopyTimeout = 15 * time.Second
 var uploadPathRe = regexp.MustCompile(`/[^\s"'<>()\[\]` + "`" + `]*?/uploads/[0-9]{8}/[0-9a-f]{6}-[\p{L}\p{N}._-]*[\p{L}\p{N}_]`)
 
 // localizeUploads copies the uploads named in text from the Router's computer
-// to machine ("" = the hub) and returns text with their paths there. A path
-// that can't be copied (e.g. already on machine) stays as it is.
+// (or from the hub when the file lives in the hub's uploads folder) to machine
+// ("" = the hub) and returns text with their paths there. A path that can't be
+// copied (e.g. already on machine) stays as it is.
 func (s *Server) localizeUploads(ctx context.Context, machine, text string) string {
-	src := s.sup.routerOn()
-	if src == machine {
+	return s.localizeUploadsFrom(ctx, s.sup.routerOn(), machine, text)
+}
+
+// localizeUploadsFrom copies the uploads named in text to dst ("" = the hub)
+// and returns text with their paths there. A path that lives in this hub's
+// local uploads folder is always sourced from the hub ("") regardless of
+// defaultSrc; other paths are copied from defaultSrc.
+func (s *Server) localizeUploadsFrom(ctx context.Context, defaultSrc, dst, text string) string {
+	if defaultSrc == "" && dst == "" {
 		return text
 	}
 	paths := uploadPathRe.FindAllString(text, -1)
@@ -48,9 +56,17 @@ func (s *Server) localizeUploads(ctx context.Context, machine, text string) stri
 			copied[p] = p
 			continue
 		}
-		to, err := s.copyUpload(ctx, src, machine, p)
+		pathSrc := defaultSrc
+		if _, ok := hubUploadPath(p); ok {
+			pathSrc = ""
+		}
+		if pathSrc == dst {
+			copied[p] = p
+			continue
+		}
+		to, err := s.copyUpload(ctx, pathSrc, dst, p)
 		if err != nil {
-			log.Printf("copy upload %s to %q: %v", p, machine, err)
+			log.Printf("copy upload %s from %q to %q: %v", p, pathSrc, dst, err)
 			to = p
 		}
 		copied[p] = to

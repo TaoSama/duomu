@@ -41,7 +41,8 @@ duomuApp.register(function* (shared) {
   const esc = (value) => (0, shared.esc)(String(value ?? ""));
   const icon = (name) => globalThis.duomuIcons?.svg(name) || "";
   let context = null, view = "list", tab = "templates", query = "", current = null;
-  let values = new Map(), lastSaved = "", templateState = "loading", loadEpoch = 0, preloadPromise = null;
+  let values = new Map(), lastSaved = "", templateState = "loading", loadEpoch = 0, preloadPromise = null, lastLoadFailAt = 0;
+  const shouldPreload = () => templateState === "loading" || (templateState === "error" && Date.now() - lastLoadFailAt > 5000);
   const colonControllers = new Set();
 
   const hasDraft = () => !!context?.input.value;
@@ -74,11 +75,13 @@ duomuApp.register(function* (shared) {
       await store.load();
       if (epoch !== loadEpoch) return;
       templateState = "ready";
+      lastLoadFailAt = 0;
       setError("");
       for (const ctrl of colonControllers) ctrl.onLoaded();
     } catch (err) {
       if (epoch !== loadEpoch) return;
       templateState = "error";
+      lastLoadFailAt = Date.now();
       setError(err.message);
     }
     if (context && view === "list") render();
@@ -91,7 +94,7 @@ duomuApp.register(function* (shared) {
   }
   function clear() {
     store.clear();
-    loadEpoch++; templateState = "loading"; preloadPromise = null;
+    loadEpoch++; templateState = "loading"; preloadPromise = null; lastLoadFailAt = 0;
     context = null; current = null; values = new Map(); query = ""; lastSaved = "";
     body.replaceChildren(); tools.replaceChildren(); foot.replaceChildren();
     note.hidden = true; notice.hidden = true;
@@ -502,7 +505,7 @@ duomuApp.register(function* (shared) {
       if (!pop || input.disabled || input.readOnly) { closePop(); return; }
       const q = duomuPromptLibrary.colonQuery(input.value, input.selectionStart, input.selectionEnd);
       if (!q) { closePop(); return; }
-      if (templateState === "loading") {
+      if (shouldPreload()) {
         void preload().then(() => {
           if (typeof document !== "undefined" && document.activeElement === input) update();
         });
@@ -542,7 +545,7 @@ duomuApp.register(function* (shared) {
     };
 
     input.addEventListener("focus", () => {
-      if (templateState === "loading" && shared.taskAuthenticated) void preload();
+      if (shouldPreload() && shared.taskAuthenticated) void preload();
     });
     input.addEventListener("compositionstart", () => { imeComposing = true; });
     input.addEventListener("compositionend", () => {

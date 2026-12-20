@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"sync"
@@ -224,7 +225,7 @@ func (s *Server) paneSwitchReadiness(ctx context.Context, id, kind string) (stri
 		if notFound(err) {
 			return "gone", err
 		}
-		return "busy", err
+		return "", err
 	}
 	status := found.Agent.AgentStatus
 	if status == "blocked" {
@@ -237,13 +238,18 @@ func (s *Server) paneSwitchReadiness(ctx context.Context, id, kind string) (stri
 		return "busy", nil
 	}
 	if status == "idle" || status == "done" || status == "unknown" {
-		if r, err := s.herdr.Read(ctx, id, "detection", "text", 0); err == nil {
-			if screenAsks(r.Text) {
-				return "blocked", nil
+		r, err := s.herdr.Read(ctx, id, "detection", "text", 0)
+		if err != nil {
+			if notFound(err) {
+				return "gone", err
 			}
-			if screenWorking(kind, r.Text) || screenCompacting(kind, r.Text) || hasBackground(r.Text) {
-				return "busy", nil
-			}
+			return "busy", err
+		}
+		if screenAsks(r.Text) {
+			return "blocked", nil
+		}
+		if screenWorking(kind, r.Text) || screenCompacting(kind, r.Text) || hasBackground(r.Text) {
+			return "busy", nil
 		}
 		return "ready", nil
 	}
@@ -379,8 +385,11 @@ func (s *Server) watchPendingSwitch(id string, stopCh chan struct{}) {
 				}
 			}
 			readiness, err := s.paneSwitchReadiness(ctx, id, sw.Kind)
-			if err != nil && readiness == "gone" {
-				return s.clearPendingSwitchIfGen(id, gen)
+			if err != nil {
+				if readiness == "gone" {
+					return s.clearPendingSwitchIfGen(id, gen)
+				}
+				return false
 			}
 			if readiness != "ready" {
 				return false
@@ -465,8 +474,10 @@ func (s *Server) flushPendingSwitchBeforeSubmit(ctx context.Context, id string, 
 				return
 			}
 			readiness, err := s.paneSwitchReadiness(ctx, id, sw.Kind)
-			if err != nil && readiness == "gone" {
-				s.clearPendingSwitchIfGen(id, gen)
+			if err != nil {
+				if readiness == "gone" {
+					s.clearPendingSwitchIfGen(id, gen)
+				}
 				return
 			}
 			if readiness != "ready" {
@@ -481,6 +492,8 @@ func (s *Server) flushPendingSwitchBeforeSubmit(ctx context.Context, id string, 
 				s.clearPendingSwitchIfGen(id, gen)
 			} else if isPaneChanged(err) || notFound(err) {
 				s.clearPendingSwitchIfGen(id, gen)
+			} else {
+				log.Printf("flush pending model switch for %s: %v", id, err)
 			}
 		}()
 		return
@@ -543,7 +556,7 @@ func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		readiness, err := s.paneSwitchReadiness(ctx, id, kind)
-		if err != nil && readiness == "gone" {
+		if err != nil {
 			fail(w, err)
 			return
 		}

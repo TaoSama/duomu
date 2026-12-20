@@ -1,11 +1,17 @@
 package duomu
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -501,5 +507,220 @@ func TestPendingModelSwitchOverwriteMidReadKeepsSoleWatcherAlive(t *testing.T) {
 	}
 	if run, ok := h.Run(pane); !ok || *run != [2]string{"gpt-5.5", "high"} {
 		t.Fatalf("recorded run = %v (ok=%v), want [gpt-5.5 high]", run, ok)
+	}
+}
+
+func TestSwitchModelQueueReturnsErrorOnCommAndReadFailures(t *testing.T) {
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-1", "codex", "/")
+	p := f.panes[pane]
+	p.status = "idle"
+	p.screen = "› \n"
+
+	var dialFail atomic.Bool
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		if dialFail.Load() {
+			return nil, errors.New("tunnel disconnected")
+		}
+		return f.dial(ctx)
+	}
+	s := &Server{herdr: h}
+	t.Cleanup(func() { s.clearPendingSwitch(pane) })
+
+	postQueue := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"],"queue":true}`))
+		req.SetPathValue("id", pane)
+		w := httptest.NewRecorder()
+		s.switchModel(w, req)
+		return w
+	}
+
+	// 1. Transport/dial error on agent.get: readiness returns "", err; HTTP must fail (502), NOT return 200 queued.
+	dialFail.Store(true)
+	readiness, err := s.paneSwitchReadiness(context.Background(), pane, "codex")
+	if err == nil || readiness != "" {
+		t.Fatalf("transport error readiness = (%q, %v), want (\"\", non-nil)", readiness, err)
+	}
+	w1 := postQueue()
+	if w1.Code != http.StatusBadGateway {
+		t.Fatalf("transport error switchModel status = %d, want 502: %s", w1.Code, w1.Body.String())
+	}
+	if s.pendingSwitch(pane) != nil {
+		t.Fatalf("transport error unexpectedly queued pending switch: %+v", s.pendingSwitch(pane))
+	}
+
+	// 2. Non-notFound HerdrError on agent.get: must return error (409), NOT 200 queued.
+	dialFail.Store(false)
+	f.mu.Lock()
+	f.agentGetError = &HerdrError{Code: "internal_error", Message: "herdr overloaded"}
+	f.mu.Unlock()
+	readiness, err = s.paneSwitchReadiness(context.Background(), pane, "codex")
+	if err == nil || readiness != "" {
+		t.Fatalf("agent.get rpc error readiness = (%q, %v), want (\"\", non-nil)", readiness, err)
+	}
+	w2 := postQueue()
+	if w2.Code != http.StatusConflict {
+		t.Fatalf("agent.get rpc error switchModel status = %d, want 409: %s", w2.Code, w2.Body.String())
+	}
+	if s.pendingSwitch(pane) != nil {
+		t.Fatalf("agent.get rpc error unexpectedly queued pending switch: %+v", s.pendingSwitch(pane))
+	}
+
+	// 3. herdr.Read failure while agent.get reports idle: readiness must conservatively return "busy", err
+	//    and switchModel must fail instead of blindly writing /model into an unreadable screen.
+	f.mu.Lock()
+	f.agentGetError = nil
+	f.readError = &HerdrError{Code: "read_timeout", Message: "screen read timed out"}
+	f.mu.Unlock()
+	readiness, err = s.paneSwitchReadiness(context.Background(), pane, "codex")
+	if err == nil || readiness != "busy" {
+		t.Fatalf("herdr.Read error readiness = (%q, %v), want (\"busy\", non-nil)", readiness, err)
+	}
+	w3 := postQueue()
+	if w3.Code != http.StatusConflict {
+		t.Fatalf("herdr.Read error switchModel status = %d, want 409: %s", w3.Code, w3.Body.String())
+	}
+	if s.pendingSwitch(pane) != nil {
+		t.Fatalf("herdr.Read error unexpectedly queued pending switch: %+v", s.pendingSwitch(pane))
+	}
+	f.mu.Lock()
+	said := slices.Clone(p.said)
+	f.mu.Unlock()
+	if len(said) != 0 {
+		t.Fatalf("herdr.Read error blindly wrote commands to pane: %v", said)
+	}
+}
+
+func TestWatchPendingSwitchRetriesAfterTransientAgentAndReadErrors(t *testing.T) {
+	prevPoll := pendingSwitchPollInterval
+	pendingSwitchPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { pendingSwitchPollInterval = prevPoll })
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-1", "codex", "/")
+	p := f.panes[pane]
+	p.status = "working"
+	p.screen = "working...\n"
+
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	s := &Server{herdr: h}
+	t.Cleanup(func() { s.clearPendingSwitch(pane) })
+
+	// Queue while working.
+	qReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"],"queue":true}`))
+	qReq.SetPathValue("id", pane)
+	qW := httptest.NewRecorder()
+	s.switchModel(qW, qReq)
+	if qW.Code != http.StatusOK || s.pendingSwitch(pane) == nil {
+		t.Fatalf("queue failed: %d %s", qW.Code, qW.Body.String())
+	}
+
+	// Phase 1: transient agent.get error -> watcher must keep pending switch queued and not write.
+	f.mu.Lock()
+	f.calls = nil
+	f.agentGetError = &HerdrError{Code: "internal_error", Message: "transient disconnect"}
+	f.mu.Unlock()
+	waitFor(t, "watcher hit transient agent.get error", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		n := 0
+		for _, c := range f.calls {
+			if c == "agent.get" {
+				n++
+			}
+		}
+		return n >= 2
+	})
+	if s.pendingSwitch(pane) == nil {
+		t.Fatal("watcher dropped pending switch on transient agent.get error")
+	}
+
+	// Phase 2: agent turns idle, but herdr.Read fails -> must conservatively skip without writing.
+	f.mu.Lock()
+	f.agentGetError = nil
+	p.status = "idle"
+	p.screen = "Do you trust this directory? (y/n)\n"
+	f.readError = &HerdrError{Code: "read_timeout", Message: "transient read failure"}
+	f.mu.Unlock()
+	time.Sleep(45 * time.Millisecond)
+	if s.pendingSwitch(pane) == nil {
+		t.Fatal("watcher dropped pending switch on transient herdr.Read error")
+	}
+	f.mu.Lock()
+	if len(p.said) != 0 {
+		t.Fatalf("watcher blindly wrote during herdr.Read failure: %v", p.said)
+	}
+	// Phase 3: read recovers and screen is cleanly idle -> watcher applies switch.
+	f.readError = nil
+	p.screen = "› \n"
+	f.mu.Unlock()
+	h.listsChanged()
+
+	waitFor(t, "watcher applied queued switch after transient errors cleared", func() bool {
+		return s.pendingSwitch(pane) == nil
+	})
+	f.mu.Lock()
+	said := slices.Clone(p.said)
+	f.mu.Unlock()
+	if !slices.Equal(said, []string{"/model gpt-5.4 --reasoning=high"}) {
+		t.Fatalf("said = %v, want single switch after recovery", said)
+	}
+}
+
+func TestFlushPendingSwitchBeforeSubmitTransientReadAndExecuteErrorLog(t *testing.T) {
+	prevPoll := pendingSwitchPollInterval
+	pendingSwitchPollInterval = time.Hour
+	t.Cleanup(func() { pendingSwitchPollInterval = prevPoll })
+
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "codex", "codex-1", "codex", "/")
+	p := f.panes[pane]
+	p.status = "working"
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	s := &Server{herdr: h}
+	t.Cleanup(func() { s.clearPendingSwitch(pane) })
+
+	qReq := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"codex","model":"gpt-5.4","effort":"high","from":["gpt-5.3","medium"],"queue":true}`))
+	qReq.SetPathValue("id", pane)
+	qW := httptest.NewRecorder()
+	s.switchModel(qW, qReq)
+	if qW.Code != http.StatusOK || s.pendingSwitch(pane) == nil {
+		t.Fatalf("queue failed: %d %s", qW.Code, qW.Body.String())
+	}
+
+	// 1. Transient herdr.Read error during flush: must keep switch queued and not write /model.
+	f.mu.Lock()
+	p.status = "idle"
+	p.screen = "› \n"
+	f.readError = &HerdrError{Code: "read_timeout", Message: "read failed"}
+	f.mu.Unlock()
+
+	s.flushPendingSwitchBeforeSubmit(context.Background(), pane, nil)
+	if s.pendingSwitch(pane) == nil {
+		t.Fatal("flush cleared pending switch on transient herdr.Read error")
+	}
+	f.mu.Lock()
+	if len(p.said) != 0 {
+		t.Fatalf("flush wrote during herdr.Read error: %v", p.said)
+	}
+	// 2. Readiness passes, but executeModelSwitch fails with non-paneChanged/non-notFound error: must log.
+	f.readError = nil
+	f.promptError = &HerdrError{Code: "agent_busy", Message: "still busy"}
+	f.mu.Unlock()
+
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+
+	s.flushPendingSwitchBeforeSubmit(context.Background(), pane, nil)
+	if s.pendingSwitch(pane) == nil {
+		t.Fatal("flush cleared pending switch on transient execute error")
+	}
+	if !strings.Contains(buf.String(), "flush pending model switch for "+pane) || !strings.Contains(buf.String(), "still busy") {
+		t.Fatalf("expected log for execute error, got %q", buf.String())
 	}
 }

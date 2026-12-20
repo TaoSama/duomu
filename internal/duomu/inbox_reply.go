@@ -56,13 +56,20 @@ func hubUploadPath(p string) (string, bool) {
 	if strings.TrimSpace(p) == "" {
 		return "", false
 	}
-	base, err := filepath.EvalSymlinks(filepath.Join(collieDir(), "uploads"))
+	uploadsDir := filepath.Join(collieDir(), "uploads")
+	if abs, err := filepath.Abs(uploadsDir); err == nil {
+		uploadsDir = abs
+	}
+	base, err := filepath.EvalSymlinks(uploadsDir)
 	if err != nil {
-		base = filepath.Clean(filepath.Join(collieDir(), "uploads"))
+		base = filepath.Clean(uploadsDir)
 	}
 	resolved, err := filepath.EvalSymlinks(filepath.Clean(p))
 	if err != nil {
 		return "", false
+	}
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
 	}
 	rel, err := filepath.Rel(base, resolved)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {

@@ -526,3 +526,204 @@ test("switching shared composer drafts resets colon popover, placeholder guide b
   for (const fn of i18nListeners) fn();
   assert.equal(guideBar.hidden, true, "i18n change must not resurrect manually closed guide bar");
 });
+
+test("colon prompt preload recovers after initial failure once 5s cooldown elapses", async () => {
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const makeEl = (tag, id = "") => {
+    const listeners = new Map();
+    const el = {
+      tagName: tag.toUpperCase(),
+      id,
+      className: "",
+      value: "",
+      selectionStart: 0,
+      selectionEnd: 0,
+      hidden: false,
+      disabled: false,
+      readOnly: false,
+      innerHTML: "",
+      textContent: "",
+      dataset: {},
+      children: [],
+      parentNode: null,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        ev.target = ev.target || el;
+        ev.preventDefault = ev.preventDefault || (() => { ev.defaultPrevented = true; });
+        ev.stopImmediatePropagation = ev.stopImmediatePropagation || (() => {});
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+      },
+      append(...nodes) {
+        for (const n of nodes) {
+          if (typeof n === "object" && n) { n.parentNode = el; el.children.push(n); }
+        }
+      },
+      appendChild(n) { el.append(n); return n; },
+      prepend(n) { if (n) { n.parentNode = el; el.children.unshift(n); } },
+      replaceChildren(...nodes) { el.children = []; el.append(...nodes); },
+      insertAdjacentHTML() {},
+      insertAdjacentElement(pos, n) {
+        if (pos === "beforebegin" && el.parentNode) {
+          const i = el.parentNode.children.indexOf(el);
+          n.parentNode = el.parentNode;
+          el.parentNode.children.splice(i >= 0 ? i : 0, 0, n);
+        }
+      },
+      contains(node) {
+        if (!node) return false;
+        let cur = node;
+        while (cur) { if (cur === el) return true; cur = cur.parentNode; }
+        return false;
+      },
+      querySelector(sel) {
+        if (sel.startsWith(".")) {
+          const cls = sel.slice(1);
+          const walk = (n) => {
+            if (n.className && n.className.split(/\s+/).includes(cls)) return n;
+            for (const c of n.children || []) { const r = walk(c); if (r) return r; }
+            return null;
+          };
+          return walk(el);
+        }
+        return null;
+      },
+      setSelectionRange(a, b) { el.selectionStart = a; el.selectionEnd = b; },
+      focus() { doc.activeElement = el; el.dispatchEvent({ type: "focus" }); },
+    };
+    return el;
+  };
+
+  const body = makeEl("body");
+  const form = makeEl("form", "composer");
+  const cbox = makeEl("div");
+  cbox.className = "cbox";
+  const input = makeEl("textarea", "input");
+  cbox.appendChild(input);
+  form.appendChild(cbox);
+  body.appendChild(form);
+  const byId = new Map([
+    ["composer", form], ["input", input],
+    ["super-composer", makeEl("form", "super-composer")],
+    ["super-input", makeEl("textarea", "super-input")],
+    ["prompt-library", makeEl("dialog", "prompt-library")],
+    ["prompt-library-title", makeEl("h2", "prompt-library-title")],
+    ["prompt-library-note", makeEl("p", "prompt-library-note")],
+    ["prompt-library-tools", makeEl("div", "prompt-library-tools")],
+    ["prompt-library-body", makeEl("div", "prompt-library-body")],
+    ["prompt-library-error", makeEl("p", "prompt-library-error")],
+    ["prompt-library-foot", makeEl("footer", "prompt-library-foot")],
+    ["prompt-draft-notice", makeEl("div", "prompt-draft-notice")],
+  ]);
+  const doc = {
+    body,
+    activeElement: null,
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => (sel.startsWith("#") ? byId.get(sel.slice(1)) || null : body.querySelector(sel)),
+  };
+
+  let now = 10_000;
+  let apiCalls = 0;
+  let failApi = true;
+  const FakeDate = class extends Date {
+    static now() { return now; }
+  };
+
+  const modules = [];
+  const shared = {
+    $: (sel, root) => (root ? root.querySelector(sel) : doc.querySelector(sel)),
+    $$: () => [],
+    esc,
+    busy: () => {},
+    toast: () => {},
+    trackOverlay: () => {},
+    untrackOverlay: () => {},
+    touchMQ: { matches: false },
+    taskAuthenticated: true,
+    api: async (path) => {
+      if (path === "/api/super/saved-prompts") {
+        apiCalls++;
+        if (failApi) throw new Error("502 Bad Gateway");
+        return {
+          items: [
+            { id: "p1", title: "快速排查", text: "检查当前错误日志" },
+          ],
+        };
+      }
+      return { items: [] };
+    },
+  };
+
+  const env = vm.createContext({
+    console,
+    Date: FakeDate,
+    document: doc,
+    Event: class { constructor(type) { this.type = type; } },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    DuomuI18n: { t: (k) => k, onChange() {} },
+    duomuApp: { register: (gen) => modules.push(gen) },
+    duomuPromptLibrary: core,
+  });
+
+  vm.runInContext(readFileSync(new URL("../../web/app-prompt-library.js", import.meta.url), "utf8"), env);
+  const gen = modules[0](shared);
+  Object.defineProperties(shared, Object.getOwnPropertyDescriptors(gen.next().value || {}));
+  gen.next();
+  shared.bindPromptColon(form, input);
+
+  const pop = cbox.querySelector(".prompt-colon-pop");
+  assert.ok(pop, "colon popover mounted");
+
+  // 1. Initial startup preload fails -> templateState enters error at t=10_000.
+  await shared.preloadPromptLibrary();
+  assert.equal(apiCalls, 1, "initial preload attempted once");
+
+  // 2. Within 5s cooldown (t=12_000 and t=15_000): focus & typing `:` must NOT spam retries.
+  now = 12_000;
+  input.focus();
+  input.value = ":";
+  input.setSelectionRange(1, 1);
+  input.dispatchEvent({ type: "input" });
+  await Promise.resolve();
+  assert.equal(apiCalls, 1, "cooldown suppresses retry at +2s");
+  assert.equal(pop.hidden, true, "popover stays closed while in error cooldown");
+
+  now = 15_000; // exactly 5000ms (> 5000 not yet satisfied)
+  input.dispatchEvent({ type: "focus" });
+  input.dispatchEvent({ type: "input" });
+  await Promise.resolve();
+  assert.equal(apiCalls, 1, "cooldown suppresses retry at exact +5s boundary");
+
+  // 3. After >5s cooldown (t=15_001), focus triggers one retry while backend is still failing,
+  //    which resets cooldown without looping.
+  now = 15_001;
+  input.dispatchEvent({ type: "focus" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(apiCalls, 2, "focus retries once after 5s cooldown elapses");
+  assert.equal(pop.hidden, true, "popover remains closed when retry also fails");
+
+  now = 18_000;
+  input.dispatchEvent({ type: "focus" });
+  input.dispatchEvent({ type: "input" });
+  await Promise.resolve();
+  assert.equal(apiCalls, 2, "second failure starts a fresh 5s cooldown");
+
+  // 4. Backend recovers and >5s elapses again (t=20_002) -> typing `:` auto-reloads and opens popover.
+  failApi = false;
+  now = 20_002;
+  input.dispatchEvent({ type: "input" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(apiCalls, 3, "update() reloads after second cooldown elapses");
+  assert.equal(pop.hidden, false, "colon popover opens automatically after recovery");
+  assert.ok(pop.innerHTML.includes("快速排查"), "recovered popover renders loaded template");
+
+  // 5. Once ready, further focus/input never refetches.
+  now = 40_000;
+  input.dispatchEvent({ type: "focus" });
+  input.dispatchEvent({ type: "input" });
+  await Promise.resolve();
+  assert.equal(apiCalls, 3, "ready state does not refetch");
+});
