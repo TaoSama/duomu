@@ -15,6 +15,12 @@ duomuApp.register(function* (shared) {
     get syncTimerForm() { return syncTimerForm; },
     get updateTimerChannels() { return updateTimerChannels; },
     get timersHTML() { return timersHTML; },
+    get timerFilter() { return timerFilter; }, set timerFilter(value) { timerFilter = value; },
+    get setTimerFilter() { return setTimerFilter; },
+    get patchTimersList() { return patchTimersList; },
+    get applyUpdatedTimer() { return applyUpdatedTimer; },
+    get timerById() { return timerById; },
+    get timerStatus() { return timerStatus; },
     get resolveTimerConflict() { return resolveTimerConflict; },
     get openTimerHistory() { return openTimerHistory; },
     get closeTimerHistory() { return closeTimerHistory; },
@@ -37,6 +43,10 @@ duomuApp.register(function* (shared) {
   const UNIT = { m: "分钟", h: "小时" };
   let timerEditing = "";
   let timerList = [];
+  let timerFilter = "all";
+  const VALID_TIMER_FILTERS = new Set(["all", "active", "paused", "closed"]);
+  const timerById = (id) => timerList.find((t) => t.id === id) || null;
+  const timerStatus = (t) => (!t?.enabled ? "closed" : t.paused ? "paused" : "active");
   // describeSpec turns "weekly mon,thu 09:00,18:00" into "每周一、四 09:00、18:00".
   function describeSpec(spec) {
     const f = String(spec || "").trim().split(/\s+/);
@@ -387,7 +397,12 @@ duomuApp.register(function* (shared) {
     }
     f.dataset.editSchedule = timerScheduleState(f);
     const head = f.closest(".card")?.querySelector(".card-h");
-    if (head) head.innerHTML = (0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.editTitle") ?? "编辑定时");
+    if (head) {
+      const pausedHint = t.enabled && t.paused
+        ? `<span class="tm-edit-hint">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.editPausedHint") ?? "保持已暂停状态")}</span>`
+        : "";
+      head.innerHTML = (0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.editTitle") ?? "编辑定时") + pausedHint;
+    }
     const cancel = f.querySelector("[data-cancel-edit]");
     if (cancel) cancel.hidden = false;
     const submit = f.querySelector('button[type="submit"]');
@@ -425,6 +440,180 @@ duomuApp.register(function* (shared) {
     for (const row of (0, shared.$$)("[data-timer-thread]", (0, shared.$)("#auto-body"))) row.textContent = globalThis.DuomuI18n?.t("tm.sendTo", { name: (0, shared.convName)(row.dataset.timerThread) }) ?? ("发到 " + (0, shared.convName)(row.dataset.timerThread));
   }
 
+  function timerListRegionHTML(ts = []) {
+    const idN = (id) => +(/\d+$/.exec(id || "")?.[0] || 0);
+    const ms = (s) => { const n = s ? Date.parse(s) : NaN; return n > 0 ? n : NaN; };
+    const endMs = (t) => { const l = ms(t.last_run); return isNaN(l) ? ms(t.next_run) : l; };
+    const active = ts.filter((t) => t.enabled && !t.paused).sort((a, b) => {
+      const ta = ms(a.next_run), tb = ms(b.next_run);
+      if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
+      return (ta - tb) || (idN(a.id) - idN(b.id));
+    });
+    const paused = ts.filter((t) => t.enabled && t.paused).sort((a, b) => {
+      const ta = ms(a.paused_at), tb = ms(b.paused_at);
+      if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
+      return (tb - ta) || (idN(b.id) - idN(a.id));
+    });
+    const closed = ts.filter((t) => !t.enabled).sort((a, b) => {
+      const ta = endMs(a), tb = endMs(b);
+      if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
+      return (tb - ta) || (idN(b.id) - idN(a.id));
+    });
+    const counts = { total: ts.length, active: active.length, paused: paused.length, closed: closed.length };
+    const filter = VALID_TIMER_FILTERS.has(timerFilter) ? timerFilter : "all";
+    const mainList = filter === "active" ? active : filter === "paused" ? paused : filter === "closed" ? closed : [...active, ...paused];
+
+    const segs = [
+      ["all", globalThis.DuomuI18n?.t("tm.filterAll") ?? "全部", counts.total],
+      ["active", globalThis.DuomuI18n?.t("tm.filterActive") ?? "开启", counts.active],
+      ["paused", globalThis.DuomuI18n?.t("tm.filterPaused") ?? "暂停", counts.paused],
+      ["closed", globalThis.DuomuI18n?.t("tm.filterClosed") ?? "已关", counts.closed],
+    ];
+
+    const timerRow = (t) => {
+      const st = timerStatus(t);
+      const isSelected = historyState.openTimerId === t.id;
+      const isEditing = timerEditing === t.id;
+      const displayTitle = t.title || t.text || t.id;
+      const targetLabel = displayActor(t.target, "Duomu");
+      const ownerWho = displayActor(t.owner);
+      const ownerLabel = !ownerWho ? ""
+        : ownerWho === "you" ? (globalThis.DuomuI18n?.t("tm.ownerYou") ?? "你设的")
+        : (globalThis.DuomuI18n?.t("tm.ownerOther", { who: ownerWho }) ?? `${ownerWho} 设的`);
+      const metaParts = [`<span>→ ${(0, shared.esc)(targetLabel)}</span>`];
+      if (t.thread?.startsWith("ext:")) {
+        metaParts.push(`<span data-timer-thread="${(0, shared.esc)(t.thread)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.sendTo", { name: (0, shared.convName)(t.thread) }) ?? ("发到 " + (0, shared.convName)(t.thread)))}</span>`);
+      }
+      if (st === "active" && t.next_run) {
+        metaParts.push(`<span class="tnum">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.nextRun", { time: (0, shared.sepTime)(t.next_run) }) ?? `下次 ${(0, shared.sepTime)(t.next_run)}`)}</span>`);
+      } else if (st === "paused") {
+        metaParts.push(`<span class="tm-paused-note">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.pausedNote") ?? "恢复后不补跑")}</span>`);
+        if (t.last_run) metaParts.push(`<span class="tnum">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`)}</span>`);
+      } else if (t.last_run) {
+        metaParts.push(`<span class="tnum">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`)}</span>`);
+      }
+      if (ownerLabel) metaParts.push(`<span>${(0, shared.esc)(ownerLabel)}</span>`);
+      const rightControl = st === "closed"
+        ? `<span class="tm-closed-label">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.statusClosed") ?? "已关闭")}</span>`
+        : `<div class="tm-switch-wrap">${st === "paused" ? `<span class="tm-switch-state">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.statusPaused") ?? "已暂停")}</span>` : ""}<button type="button" class="switch tm-switch" role="switch" aria-checked="${st === "active" ? "true" : "false"}" aria-label="${(0, shared.esc)(st === "active" ? (globalThis.DuomuI18n?.t("tm.pauseAria", { title: displayTitle }) ?? `暂停 ${displayTitle}`) : (globalThis.DuomuI18n?.t("tm.resumeAria", { title: displayTitle }) ?? `恢复 ${displayTitle}`))}" title="${(0, shared.esc)(st === "active" ? (globalThis.DuomuI18n?.t("tm.pauseTitle") ?? "点击暂停") : (globalThis.DuomuI18n?.t("tm.resumeTitle") ?? "点击恢复（不补跑）"))}" data-toggle-timer-pause="${(0, shared.esc)(t.id)}"></button></div>`;
+      return `<li class="row tm-card is-${st}${isSelected ? " is-selected" : ""}${isEditing ? " is-editing" : ""}" data-timer-id="${(0, shared.esc)(t.id)}">
+        <div class="tm-card-top">
+          <div class="tm-title-group">
+            <span class="tm-dot is-${st}" aria-hidden="true"></span>
+            <span class="tm-card-title">${(0, shared.esc)(displayTitle)}</span>
+            <span class="tm-sched-chip" title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</span>
+          </div>
+          ${rightControl}
+        </div>
+        ${t.text ? `<div class="tm-card-body">${(0, shared.esc)(t.text)}</div>` : ""}
+        <div class="tm-card-foot">
+          <div class="tm-card-meta">${metaParts.join("")}</div>
+          <div class="tm-row-acts">
+            <button type="button" class="btn ghost small${isSelected ? " is-active" : ""}" data-open-history="${(0, shared.esc)(t.id)}" aria-expanded="${isSelected ? "true" : "false"}">${(0, shared.ico)("history")}${globalThis.DuomuI18n?.t("tm.historyBtn") ?? "历史"}</button>
+            ${st !== "closed" ? `<button type="button" class="btn ghost small" data-edit-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button>` : ""}
+            <button type="button" class="btn ghost small danger" data-del-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button>
+          </div>
+        </div>
+      </li>`;
+    };
+
+    const emptyText = !ts.length
+      ? (globalThis.DuomuI18n?.t("tm.noTimers") ?? "还没有定时")
+      : filter === "all"
+        ? (globalThis.DuomuI18n?.t("tm.noActive") ?? "没有启用中的定时")
+        : (globalThis.DuomuI18n?.t("tm.noMatch") ?? "当前筛选下没有定时任务");
+
+    return `<div class="tm-filter-bar">
+        <div class="seg tm-filter-seg" role="tablist" aria-label="${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.filterAria") ?? "按状态筛选定时")}">
+          ${segs.map(([k, label, n]) => `<button type="button" role="tab" class="${filter === k ? "on" : ""}" data-timer-filter="${k}" aria-selected="${filter === k ? "true" : "false"}" tabindex="${filter === k ? "0" : "-1"}">${(0, shared.esc)(label)}<span class="tm-seg-n">${n}</span></button>`).join("")}
+        </div>
+      </div>
+      <div class="card"><ul class="rows">${mainList.length ? mainList.map(timerRow).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("alarm-clock")}<div>${(0, shared.esc)(emptyText)}</div></li>`}</ul></div>
+      ${filter === "all" && closed.length ? `<details class="mem-done" data-ended-timers><summary class="mem-h">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.closedFold") ?? "已关闭")}<span class="muted tnum">${closed.length}</span></summary>
+        <div class="card"><ul class="rows">${closed.map(timerRow).join("")}</ul></div></details>` : ""}`;
+  }
+
+  function renderTimerListRegion({ focusTab = false } = {}) {
+    const region = (0, shared.$)("#tm-list-region");
+    if (!region) return false;
+    const endedOpen = !!region.querySelector("details[data-ended-timers][open]");
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    let restoreSelector = "";
+    if (focusTab) {
+      restoreSelector = `[data-timer-filter="${timerFilter}"]`;
+    } else if (activeEl && region.contains?.(activeEl)) {
+      const escAttr = (v) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : String(v).replace(/["\\]/g, "\\$&"));
+      if (activeEl.dataset?.timerFilter) restoreSelector = `[data-timer-filter="${timerFilter}"]`;
+      else if (activeEl.dataset?.toggleTimerPause) restoreSelector = `[data-toggle-timer-pause="${escAttr(activeEl.dataset.toggleTimerPause)}"]`;
+      else if (activeEl.dataset?.openHistory) restoreSelector = `[data-open-history="${escAttr(activeEl.dataset.openHistory)}"]`;
+      else if (activeEl.dataset?.editTimer) restoreSelector = `[data-edit-timer="${escAttr(activeEl.dataset.editTimer)}"]`;
+      else if (activeEl.dataset?.delTimer) restoreSelector = `[data-del-timer="${escAttr(activeEl.dataset.delTimer)}"]`;
+    }
+    region.innerHTML = timerListRegionHTML(timerList);
+    if (endedOpen) {
+      const d = region.querySelector("details[data-ended-timers]");
+      if (d) d.open = true;
+    }
+    if (restoreSelector) {
+      const nextFocus = region.querySelector(restoreSelector);
+      nextFocus?.focus?.({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function syncEditPausedHint() {
+    if (!timerEditing) return;
+    const f = (0, shared.$)("#timer-form");
+    if (!f || f.dataset?.editId !== timerEditing) return;
+    const head = f.closest?.(".card")?.querySelector?.(".card-h");
+    if (!head) return;
+    const t = timerList.find((x) => x.id === timerEditing);
+    const pausedHint = t && t.enabled && t.paused
+      ? `<span class="tm-edit-hint">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.editPausedHint") ?? "保持已暂停状态")}</span>`
+      : "";
+    head.innerHTML = (0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.editTitle") ?? "编辑定时") + pausedHint;
+  }
+
+  function patchTimersList(ts = []) {
+    timerList = Array.isArray(ts) ? ts : [];
+    if (historyState.openTimerId && !timerList.some((t) => t.id === historyState.openTimerId)) {
+      closeTimerHistory({ silent: true });
+    }
+    const ok = renderTimerListRegion();
+    if (!ok) return false;
+    syncEditPausedHint();
+    if (historyState.openTimerId) renderTimerHistoryDrawer();
+    return true;
+  }
+
+  function applyUpdatedTimer(updated) {
+    if (!updated?.id) return false;
+    const idx = timerList.findIndex((t) => t.id === updated.id);
+    const nextList = idx >= 0
+      ? timerList.map((t, i) => (i === idx ? { ...t, ...updated } : t))
+      : [...timerList, updated];
+    if (shared.autoData?.timers?.timers) {
+      const counts = { total: nextList.length, active: 0, paused: 0, closed: 0 };
+      for (const item of nextList) counts[timerStatus(item)]++;
+      shared.autoData.timers = { ...shared.autoData.timers, timers: nextList, summary: counts };
+      const body = (0, shared.$)("#auto-body");
+      if (body) body._sig = "";
+    }
+    return patchTimersList(nextList);
+  }
+
+  function setTimerFilter(next, opts = {}) {
+    const valid = VALID_TIMER_FILTERS.has(next) ? next : "all";
+    if (timerFilter === valid) {
+      if (opts.focusTab) {
+        (0, shared.$)("#tm-list-region")?.querySelector?.(`[data-timer-filter="${valid}"]`)?.focus?.({ preventScroll: true });
+      }
+      return;
+    }
+    timerFilter = valid;
+    renderTimerListRegion({ focusTab: !!opts.focusTab });
+  }
+
   function timersHTML(ts = []) {
     timerList = ts;
     timerEditing = "";
@@ -437,32 +626,6 @@ duomuApp.register(function* (shared) {
       if (f) syncTimerForm(f);
       if (historyState.openTimerId) renderTimerHistoryDrawer();
     });
-    const idN = (id) => +(/\d+$/.exec(id || "")?.[0] || 0);
-    const ms = (s) => { const n = s ? Date.parse(s) : NaN; return n > 0 ? n : NaN; };
-    const endMs = (t) => { const l = ms(t.last_run); return isNaN(l) ? ms(t.next_run) : l; };
-    const active = ts.filter((t) => t.enabled).sort((a, b) => {
-      const ta = ms(a.next_run), tb = ms(b.next_run);
-      if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
-      return (ta - tb) || (idN(a.id) - idN(b.id));
-    });
-    const ended = ts.filter((t) => !t.enabled).sort((a, b) => {
-      const ta = endMs(a), tb = endMs(b);
-      if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
-      return (tb - ta) || (idN(b.id) - idN(a.id));
-    });
-    const timerRow = (t) => {
-      const isSelected = historyState.openTimerId === t.id;
-      const targetLabel = displayActor(t.target, "Duomu");
-      const ownerWho = displayActor(t.owner);
-      const ownerLabel = !ownerWho ? ""
-        : ownerWho === "you" ? (globalThis.DuomuI18n?.t("tm.ownerYou") ?? "你设的")
-        : (globalThis.DuomuI18n?.t("tm.ownerOther", { who: ownerWho }) ?? (ownerWho + " 设的"));
-      return `<li class="row${isSelected ? " is-selected" : ""}" data-timer-id="${(0, shared.esc)(t.id)}">
-        <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? (globalThis.DuomuI18n?.t("tm.enabled") ?? "启用") : (globalThis.DuomuI18n?.t("tm.ended") ?? "已结束")}</span>
-        <div>${t.title ? `<div class="tm-title">${(0, shared.esc)(t.title)}</div>` : ""}<div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(targetLabel)}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.sendTo", { name: (0, shared.convName)(t.thread) }) ?? ("发到 " + (0, shared.convName)(t.thread)))}</span>` : ""}${t.enabled ? `<span>${globalThis.DuomuI18n?.t("tm.nextRun", { time: (0, shared.sepTime)(t.next_run) }) ?? `下次 ${(0, shared.sepTime)(t.next_run)}`}</span>` : t.last_run ? `<span>${globalThis.DuomuI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`}</span>` : ""}${ownerLabel ? `<span>${(0, shared.esc)(ownerLabel)}</span>` : ""}</div>
-        <div class="text">${(0, shared.esc)(t.text)}</div></div>
-        <div class="tm-row-acts"><button type="button" class="btn small${isSelected ? " is-active" : ""}" data-open-history="${(0, shared.esc)(t.id)}" aria-expanded="${isSelected ? "true" : "false"}">${(0, shared.ico)("history")}${globalThis.DuomuI18n?.t("tm.historyBtn") ?? "历史"}</button>${t.enabled ? `<button type="button" class="btn small" data-edit-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button>` : ""}<button type="button" class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></li>`;
-    };
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("tm.intro") ?? "到点会给 Duomu（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Duomu 自己也会设定时来跟进。"}</p>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.newTitle") ?? "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
@@ -496,9 +659,7 @@ duomuApp.register(function* (shared) {
             </span>
           </div>
         </form></div>
-      <div class="card"><ul class="rows">${active.length ? active.map(timerRow).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("alarm-clock")}<div>${ended.length ? (globalThis.DuomuI18n?.t("tm.noActive") ?? "没有启用中的定时") : (globalThis.DuomuI18n?.t("tm.noTimers") ?? "还没有定时")}</div></li>`}</ul></div>
-      ${ended.length ? `<details class="mem-done" data-ended-timers><summary class="mem-h">${globalThis.DuomuI18n?.t("tm.ended") ?? "已结束"}<span class="muted">${globalThis.DuomuI18n?.t("tm.endedCount", { n: ended.length }) ?? `${ended.length} 个`}</span></summary>
-        <div class="card"><ul class="rows">${ended.map(timerRow).join("")}</ul></div></details>` : ""}`;
+      <div id="tm-list-region">${timerListRegionHTML(ts)}</div>`;
   }
   // Timer form: mode, days, multi-clocks and quick times are buttons; everything re-describes the spec.
   (0, shared.$)("#auto-body").addEventListener("click", (e) => {
@@ -541,6 +702,22 @@ duomuApp.register(function* (shared) {
     const f = e.target.closest("#timer-form");
     if (!f) return;
     syncTimerForm(f);
+  });
+  const TIMER_FILTER_ORDER = ["all", "active", "paused", "closed"];
+  const timerListHost = (0, shared.$)("#auto-body");
+  timerListHost.addEventListener("keydown", (e) => {
+    const tab = e.target?.closest?.("[data-timer-filter]");
+    if (!tab) return;
+    const curIdx = TIMER_FILTER_ORDER.indexOf(tab.dataset.timerFilter);
+    if (curIdx < 0) return;
+    let nextIdx = -1;
+    if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % TIMER_FILTER_ORDER.length;
+    else if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + TIMER_FILTER_ORDER.length) % TIMER_FILTER_ORDER.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = TIMER_FILTER_ORDER.length - 1;
+    if (nextIdx < 0) return;
+    e.preventDefault();
+    setTimerFilter(TIMER_FILTER_ORDER[nextIdx], { focusTab: true });
   });
 
   // ───────────────────────────── timer history slide-over drawer
@@ -737,9 +914,15 @@ duomuApp.register(function* (shared) {
     if (filtersEl) filtersEl.setAttribute("aria-label", htx("tm.historyFilterAria", "按执行状态筛选"));
 
     titleEl.textContent = timer.title || timer.text || timer.id;
-    const specParts = [describeSpec(timer.spec), htx("tm.historySpecTarget", "交给 {target}", { target: displayActor(timer.target, "Duomu") })];
+    const st = timerStatus(timer);
+    const stLabel = st === "active"
+      ? htx("tm.statusActive", "开启中")
+      : st === "paused"
+        ? htx("tm.statusPaused", "已暂停")
+        : htx("tm.statusClosed", "已关闭");
+    const specParts = [describeSpec(timer.spec), htx("tm.historySpecTarget", "交给 {target}", { target: displayActor(timer.target, "Duomu") }), stLabel];
     if (timer.thread?.startsWith("ext:")) {
-      specParts.push(htx("tm.sendTo", "发到 {name}", { name: (0, shared.convName)(timer.thread) }));
+      specParts.splice(2, 0, htx("tm.sendTo", "发到 {name}", { name: (0, shared.convName)(timer.thread) }));
     }
     specEl.innerHTML = specParts.map((p) => `<span>${(0, shared.esc)(p)}</span>`).join('<span aria-hidden="true">·</span>');
 

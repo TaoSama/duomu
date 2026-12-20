@@ -201,7 +201,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 func (sp *Super) followLocked() *followView {
 	var f *followView
 	for _, t := range sp.st.Timers {
-		if t.Enabled && t.Owner != "you" && (strings.HasPrefix(t.Spec, "in ") || strings.HasPrefix(t.Spec, "at ")) && t.NextRun.After(time.Now()) {
+		if t.Enabled && !t.Paused && t.Owner != "you" && (strings.HasPrefix(t.Spec, "in ") || strings.HasPrefix(t.Spec, "at ")) && t.NextRun.After(time.Now()) {
 			if f == nil || t.NextRun.Before(f.Next) {
 				f = &followView{Next: t.NextRun, NextText: clip(firstLine(t.Text), 80)}
 			}

@@ -65,7 +65,7 @@ func (sp *Super) wbAgendaPlan(day wbAgendaDay, now time.Time) []wbAgendaRow {
 	sp.mu.Lock()
 	timers := make([]Timer, 0, len(sp.st.Timers))
 	for _, timer := range sp.st.Timers {
-		if timer.DecisionID == "" {
+		if timer.DecisionID == "" && !timer.Paused {
 			timers = append(timers, *timer)
 		}
 	}
@@ -129,7 +129,7 @@ func (sp *Super) wbAgendaPlan(day wbAgendaDay, now time.Time) []wbAgendaRow {
 // the viewer uses a different time zone for the day boundaries.
 func (d wbAgendaDay) timerRuns(timer Timer) []time.Time {
 	next := timer.NextRun
-	if !timer.Enabled || next.IsZero() || !next.Before(d.to) {
+	if !timer.Enabled || timer.Paused || next.IsZero() || !next.Before(d.to) {
 		return nil
 	}
 	fields := strings.Fields(timer.Spec)

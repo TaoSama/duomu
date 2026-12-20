@@ -746,8 +746,18 @@
     { id: "tm1", spec: "weekdays 09:00", title: "每日进展检查", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
     { id: "tm4", spec: "weekly tue,fri 10:10,16:10", title: "测试回归核对", text: "核对周中与周末前的测试回归进展", target: "", enabled: true, next_run: later(60 * 6), owner: "you" },
     { id: "tm2", spec: "in 30m", title: "订单分页复查", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "Duomu" },
+    { id: "tm5", spec: "daily 08:30,20:30", title: "多机同步与磁盘巡检", text: "检查各在线节点工作区同步状态与磁盘使用率，超过 85% 再报我", target: "", enabled: true, paused: true, paused_at: ago(120), next_run: later(60 * 4), last_run: ago(60 * 10), owner: "you" },
     { id: "tm3", spec: "once 15:30", title: "发布验收摘要", text: "生成发布验收摘要", target: "", enabled: false, last_run: ago(50), owner: "you" },
   ];
+  const summarizeDemoTimers = (list) => {
+    let active = 0, paused = 0, closed = 0;
+    for (const item of list) {
+      if (!item.enabled) closed++;
+      else if (item.paused) paused++;
+      else active++;
+    }
+    return { total: list.length, active, paused, closed };
+  };
   const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
     dir: "~/.duomu", up_front: 5734, messages: 2867, loaded: 8601, budget: 10240, dreaming: false, last_dream: ago(60 * 9), next_dream: later(60 * 15), dreams: [
@@ -2234,7 +2244,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/timers") {
       if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, title: body.title || demoTimerTitle(body.text), text: body.text, target: body.target || "", thread: body.thread || "", enabled: true, next_run: later(60), owner: "you" });
-      return json({ timers });
+      return json({ timers, summary: summarizeDemoTimers(timers) });
     }
     if (p.startsWith("/api/super/timers/") && method === "POST") {
       const rest = p.slice("/api/super/timers/".length);
@@ -2243,6 +2253,27 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const idx = timers.findIndex((x) => x.id === id);
         if (idx >= 0) timers.splice(idx, 1);
         return json({ ok: true });
+      }
+      if (rest.endsWith("/pause")) {
+        const id = decodeURIComponent(rest.slice(0, -"/pause".length));
+        const item = timers.find((x) => x.id === id);
+        if (!item) return json({ error: "no timer " + id }, 404);
+        if (!item.enabled) return json({ error: "已关闭的定时无法暂停" }, 400);
+        if (!item.paused) {
+          item.paused = true;
+          item.paused_at = new Date().toISOString();
+        }
+        return json(item);
+      }
+      if (rest.endsWith("/resume")) {
+        const id = decodeURIComponent(rest.slice(0, -"/resume".length));
+        const item = timers.find((x) => x.id === id);
+        if (!item) return json({ error: "no timer " + id }, 404);
+        if (!item.enabled) return json({ error: "已关闭的定时无法恢复" }, 400);
+        item.paused = false;
+        delete item.paused_at;
+        item.next_run = later(60);
+        return json(item);
       }
       const id = decodeURIComponent(rest);
       const item = timers.find((x) => x.id === id);

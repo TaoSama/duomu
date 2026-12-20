@@ -15,6 +15,29 @@ import (
 
 // ---------------------------------------------------------------- timers
 
+type timerSummary struct {
+	Total  int `json:"total"`
+	Active int `json:"active"`
+	Paused int `json:"paused"`
+	Closed int `json:"closed"`
+}
+
+func summarizeTimers(ts []*Timer) timerSummary {
+	var s timerSummary
+	s.Total = len(ts)
+	for _, t := range ts {
+		switch {
+		case !t.Enabled:
+			s.Closed++
+		case t.Paused:
+			s.Paused++
+		default:
+			s.Active++
+		}
+	}
+	return s
+}
+
 func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	allowWatches := s.canAccessWatches(r)
 	sp := s.sup
@@ -41,7 +64,7 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 		out[i].Title = t.displayTitle()
 		out[i].Owner = displayRouterActor(t.Owner)
 	}
-	writeJSON(w, 200, map[string]any{"timers": out})
+	writeJSON(w, 200, map[string]any{"timers": out, "summary": summarizeTimers(sorted)})
 }
 
 func sortedTimers(ts []*Timer) []*Timer {
@@ -51,6 +74,21 @@ func sortedTimers(ts []*Timer) []*Timer {
 			out = append(out, timer)
 		}
 	}
+	bucket := func(t *Timer) int {
+		if !t.Enabled {
+			return 2
+		}
+		if t.Paused {
+			return 1
+		}
+		return 0
+	}
+	pausedAt := func(t *Timer) time.Time {
+		if t.PausedAt != nil && !t.PausedAt.IsZero() {
+			return *t.PausedAt
+		}
+		return time.Time{}
+	}
 	endAt := func(t *Timer) time.Time {
 		if t.LastRun != nil && !t.LastRun.IsZero() {
 			return *t.LastRun
@@ -59,10 +97,12 @@ func sortedTimers(ts []*Timer) []*Timer {
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if a.Enabled != b.Enabled {
-			return a.Enabled
+		ba, bb := bucket(a), bucket(b)
+		if ba != bb {
+			return ba < bb
 		}
-		if a.Enabled {
+		switch ba {
+		case 0:
 			if a.NextRun.IsZero() != b.NextRun.IsZero() {
 				return !a.NextRun.IsZero()
 			}
@@ -70,15 +110,25 @@ func sortedTimers(ts []*Timer) []*Timer {
 				return a.NextRun.Before(b.NextRun)
 			}
 			return idNum(a.ID) < idNum(b.ID)
+		case 1:
+			pa, pb := pausedAt(a), pausedAt(b)
+			if pa.IsZero() != pb.IsZero() {
+				return !pa.IsZero()
+			}
+			if !pa.Equal(pb) {
+				return pa.After(pb)
+			}
+			return idNum(a.ID) > idNum(b.ID)
+		default:
+			ta, tb := endAt(a), endAt(b)
+			if ta.IsZero() != tb.IsZero() {
+				return !ta.IsZero()
+			}
+			if !ta.Equal(tb) {
+				return ta.After(tb)
+			}
+			return idNum(a.ID) > idNum(b.ID)
 		}
-		ta, tb := endAt(a), endAt(b)
-		if ta.IsZero() != tb.IsZero() {
-			return !ta.IsZero()
-		}
-		if !ta.Equal(tb) {
-			return ta.After(tb)
-		}
-		return idNum(a.ID) > idNum(b.ID)
 	})
 	return out
 }
@@ -377,6 +427,179 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 			notifyReactionWatch := linkedWatchCopy != nil && watchRuleUsesReactionCount(linkedWatchCopy)
 			if !notifyReactionWatch && cp.LinkedWatchID != "" {
 				if _, w := sp.watchByIDLocked(cp.LinkedWatchID); watchRuleUsesReactionCount(w) {
+					notifyReactionWatch = true
+				}
+			}
+			sp.changed()
+			out := *t
+			out.Title = t.displayTitle()
+			sp.mu.Unlock()
+			if notifyReactionWatch {
+				sp.notifyWatchSettingsChanged()
+			}
+			writeJSON(w, 200, &out)
+			return
+		}
+	}
+	sp.mu.Unlock()
+	writeJSON(w, 404, map[string]any{"error": "no timer " + id})
+}
+
+func (s *Server) superPauseTimer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, watchStatus := s.watchCaller(r)
+	sp := s.sup
+	sp.mu.Lock()
+	now := sp.now()
+	for _, t := range sp.st.Timers {
+		if t.ID == id && t.DecisionID == "" {
+			if (t.WakeOn != nil || t.LinkedWatchID != "") && watchStatus != http.StatusOK {
+				sp.mu.Unlock()
+				writeWatchAuthError(w, watchStatus)
+				return
+			}
+			if !t.Enabled {
+				sp.mu.Unlock()
+				writeJSON(w, 400, map[string]any{"error": "已关闭的定时无法暂停"})
+				return
+			}
+			if t.Paused {
+				out := *t
+				out.Title = t.displayTitle()
+				sp.mu.Unlock()
+				writeJSON(w, 200, &out)
+				return
+			}
+			cp := *t
+			cp.Paused = true
+			pausedAt := now
+			cp.PausedAt = &pausedAt
+			if sp.db != nil {
+				if err := writeTimerRow(sp.db, &cp); err != nil {
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+			}
+			*t = cp
+			notifyReactionWatch := false
+			if cp.LinkedWatchID != "" {
+				if _, wr := sp.watchByIDLocked(cp.LinkedWatchID); watchRuleUsesReactionCount(wr) {
+					notifyReactionWatch = true
+				}
+			}
+			sp.changed()
+			out := *t
+			out.Title = t.displayTitle()
+			sp.mu.Unlock()
+			if notifyReactionWatch {
+				sp.notifyWatchSettingsChanged()
+			}
+			writeJSON(w, 200, &out)
+			return
+		}
+	}
+	sp.mu.Unlock()
+	writeJSON(w, 404, map[string]any{"error": "no timer " + id})
+}
+
+func (s *Server) superResumeTimer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	_, watchStatus := s.watchCaller(r)
+	sp := s.sup
+	sp.mu.Lock()
+	now := sp.now()
+	for _, t := range sp.st.Timers {
+		if t.ID == id && t.DecisionID == "" {
+			if (t.WakeOn != nil || t.LinkedWatchID != "") && watchStatus != http.StatusOK {
+				sp.mu.Unlock()
+				writeWatchAuthError(w, watchStatus)
+				return
+			}
+			if !t.Enabled {
+				sp.mu.Unlock()
+				writeJSON(w, 400, map[string]any{"error": "已关闭的定时无法恢复"})
+				return
+			}
+			if !t.Paused {
+				out := *t
+				out.Title = t.displayTitle()
+				sp.mu.Unlock()
+				writeJSON(w, 200, &out)
+				return
+			}
+			loc := t.location(now.Location())
+			next, err := parseSpec(t.Spec, now.In(loc))
+			if err != nil {
+				sp.mu.Unlock()
+				writeJSON(w, 400, map[string]any{"error": err.Error()})
+				return
+			}
+			fields := strings.Fields(strings.TrimSpace(t.Spec))
+			if len(fields) > 0 && fields[0] == "at" && !next.After(now) {
+				sp.mu.Unlock()
+				writeJSON(w, 400, map[string]any{"error": "原定时间已过，请编辑新时间后再恢复"})
+				return
+			}
+			if next.IsZero() {
+				sp.mu.Unlock()
+				writeJSON(w, 400, map[string]any{"error": "无法计算下次触发时间"})
+				return
+			}
+			cp := *t
+			cp.Paused = false
+			cp.PausedAt = nil
+			cp.NextRun = next
+			var linkedWatchIdx = -1
+			var linkedWatchCopy *ExtWatchRule
+			if cp.LinkedWatchID != "" {
+				if widx, wrule := sp.watchByIDLocked(cp.LinkedWatchID); widx >= 0 && wrule.Enabled {
+					wcp := wrule.clone()
+					wcp.UpdatedAt = now
+					wcp.ExpiresAt = cp.NextRun
+					linkedWatchIdx = widx
+					linkedWatchCopy = wcp
+				}
+			}
+			if sp.db != nil {
+				if linkedWatchCopy != nil {
+					tx, err := sp.db.Begin()
+					if err != nil {
+						sp.mu.Unlock()
+						writeJSON(w, 500, map[string]any{"error": err.Error()})
+						return
+					}
+					if err := writeTimerRow(tx, &cp); err != nil {
+						_ = tx.Rollback()
+						sp.mu.Unlock()
+						writeJSON(w, 500, map[string]any{"error": err.Error()})
+						return
+					}
+					if err := writeWatchRule(tx, linkedWatchCopy); err != nil {
+						_ = tx.Rollback()
+						sp.mu.Unlock()
+						writeJSON(w, 500, map[string]any{"error": err.Error()})
+						return
+					}
+					if err := tx.Commit(); err != nil {
+						_ = tx.Rollback()
+						sp.mu.Unlock()
+						writeJSON(w, 500, map[string]any{"error": err.Error()})
+						return
+					}
+					sp.watches[linkedWatchIdx] = linkedWatchCopy
+				} else if err := writeTimerRow(sp.db, &cp); err != nil {
+					sp.mu.Unlock()
+					writeJSON(w, 500, map[string]any{"error": err.Error()})
+					return
+				}
+			} else if linkedWatchCopy != nil {
+				sp.watches[linkedWatchIdx] = linkedWatchCopy
+			}
+			*t = cp
+			notifyReactionWatch := linkedWatchCopy != nil && watchRuleUsesReactionCount(linkedWatchCopy)
+			if !notifyReactionWatch && cp.LinkedWatchID != "" {
+				if _, wr := sp.watchByIDLocked(cp.LinkedWatchID); watchRuleUsesReactionCount(wr) {
 					notifyReactionWatch = true
 				}
 			}

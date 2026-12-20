@@ -349,6 +349,13 @@ a.url:hover { text-decoration-color: currentColor; }
 .ask .field input { width: 100%; }
 .ask .sheet-foot { flex-direction: column; gap: 10px; padding: 20px 18px 18px; border-top: 0; }
 .ask .sheet-foot .btn { width: 100%; height: 48px; padding: 0 20px; border-radius: 999px; font-size: var(--fs-lead); font-weight: var(--fw-medium); }
+.sheet.ask.ask-compact { border-radius: calc(16px * var(--round)); }
+.ask.ask-compact .sheet-foot { flex-direction: row-reverse; justify-content: flex-start; gap: 8px; padding: 16px 24px 20px; }
+.ask.ask-compact .sheet-foot .btn { width: auto; min-width: 76px; height: var(--btn-h); padding: 0 14px; border-radius: var(--btn-radius); font-size: var(--fs-body); font-weight: var(--fw-medium); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .ask.ask-compact .sheet-foot { flex-direction: column; gap: 10px; padding: 18px; }
+  .ask.ask-compact .sheet-foot .btn { width: 100%; height: 44px; padding: 0 20px; border-radius: 999px; font-size: var(--fs-lead); }
+}
 
 /* ─── toasts ─── */
 .toasts {

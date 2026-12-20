@@ -113,7 +113,7 @@ Duomu ships a native Android companion app (**requires Android 16+ / API 36**) p
 ### Events, custom schedules & memory
 
 - Inspect incoming events and threads in *Automation → Events*, configure Duomu's engine and default dispatch options in *Automation → Settings* (restarting Duomu consolidates memory first and syncs memory when switching machines), and review or refresh saved preferences, project notes, and tasks in *Automation → Memory*.
-- Create and inline-edit schedules in *Automation → Timers*, or create, list, and remove them via the CLI (`duomu timer add`, `duomu timer ls`, `duomu timer rm`). Supports recurring intervals (`every 2h`), single or multi-time daily/weekday/weekly schedules (`daily 09:00,18:00`, `weekdays 09:00,18:00`, `weekly mon,thu 09:00,18:00`), and one-shot schedules (`in 30m`, `at 2026-11-18 09:00`), with optional routing to a worker, thread, or enabled inbox chat.
+- Create, inline-edit, and pause/resume schedules in *Automation → Timers*, or manage them via the CLI (`duomu timer add`, `duomu timer ls`, `duomu timer pause`, `duomu timer resume`, `duomu timer rm`). Supports recurring intervals (`every 2h`), single or multi-time daily/weekday/weekly schedules (`daily 09:00,18:00`, `weekdays 09:00,18:00`, `weekly mon,thu 09:00,18:00`), and one-shot schedules (`in 30m`, `at 2026-11-18 09:00`), with optional routing to a worker, thread, or enabled inbox chat.
 - Copy GitHub (`application/json`), Feishu, or generic webhook URLs in *Automation → Integrations*. Generic webhooks accept JSON payloads containing `text`, `thread`, `from`, and `id`, plus `X-Idempotency-Key` for deduplication.
 - Message Duomu from any terminal with `duomu say` (use a single-quoted heredoc whenever the text contains backticks or `$`):
 

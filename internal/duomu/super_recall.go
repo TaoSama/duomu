@@ -140,7 +140,11 @@ func (sp *Super) listWithOptions(includeWatchTimers bool) string {
 			if !includeWatchTimers && isWatchTimer(t) {
 				continue
 			}
-			fmt.Fprintf(&b, "  %s %q next=%s → %s\n", t.ID, t.Spec, t.NextRun.Format("01-02 15:04"), clip(t.Text, 60))
+			if t.Paused {
+				fmt.Fprintf(&b, "  %s %q paused → %s\n", t.ID, t.Spec, clip(t.Text, 60))
+			} else {
+				fmt.Fprintf(&b, "  %s %q next=%s → %s\n", t.ID, t.Spec, t.NextRun.Format("01-02 15:04"), clip(t.Text, 60))
+			}
 		}
 	}
 	return b.String()

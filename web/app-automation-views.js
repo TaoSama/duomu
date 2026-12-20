@@ -6,6 +6,7 @@ duomuApp.register(function* (shared) {
     get openAuto() { return openAuto; },
     get loadAuto() { return loadAuto; },
     get drawAuto() { return drawAuto; },
+    get timersVersionChanged() { return timersVersionChanged; },
     get showLarkWho() { return showLarkWho; },
     get leaderSettingsHTML() { return leaderSettingsHTML; },
     get focusLeaderSettings() { return focusLeaderSettings; },
@@ -283,6 +284,14 @@ duomuApp.register(function* (shared) {
       }
     }
   }
+  function timersVersionChanged() {
+    delete shared.autoData.timers;
+    if (shared.view === "wb") shared.workbench?.refreshAgenda?.();
+    if (shared.view === "auto" && (0, shared.shownAutoTab)() === "timers") {
+      void loadAuto();
+    }
+  }
+
   function showLarkWho() {
     const el = (0, shared.$)("#lark-who"), l = shared.autoData.lark;
     if (el && l) el.textContent = l.ready
@@ -480,9 +489,13 @@ duomuApp.register(function* (shared) {
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
       if (tab === "timers") {
-        if (fromPoll && shared.timerEditing) return;
+        const ts = r.timers || [];
+        if (fromPoll && body.querySelector("#timer-form") && body.querySelector("#tm-list-region") && shared.patchTimersList?.(ts)) {
+          applyAfter();
+          return;
+        }
         const endedOpen = !!body.querySelector("details[data-ended-timers][open]");
-        body.innerHTML = (0, shared.timersHTML)(r.timers || []);
+        body.innerHTML = (0, shared.timersHTML)(ts);
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
       } else {
         body.innerHTML = (0, shared.settingsHTML)(r);

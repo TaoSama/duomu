@@ -58,7 +58,7 @@
       }).length;
       const errors = state.entries?.filter((entry) =>
         !entry.removed && entry.role === "event" && entry.tone === "error" && onDay(entry.at)).length;
-      const due = timers?.filter((timer) => timer.enabled && onDay(timer.next_run)).length;
+      const due = timers?.filter((timer) => timer.enabled && !timer.paused && onDay(timer.next_run)).length;
       const builtin = {
         "auto:inbox": Number.isFinite(unread) ? metric(tx("wb.readoutUnread", "未读会话"), unread, undefined, messagesPath) : null,
         "auto:timers": due !== undefined ? metric(tx("wb.readoutTimers", "今日定时"), due, undefined, "#/auto", "auto:timers") : null,

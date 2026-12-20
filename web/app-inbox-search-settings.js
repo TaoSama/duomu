@@ -207,15 +207,62 @@ duomuApp.register(function* (shared) {
       (0, shared.loadAuto)();
       return;
     }
-    if (t.dataset.openHistory) {
+    if (t.dataset.timerFilter) {
+      shared.setTimerFilter?.(t.dataset.timerFilter, { focusTab: true });
+    } else if (t.dataset.toggleTimerPause) {
+      const id = t.dataset.toggleTimerPause;
+      if (t.disabled || t.getAttribute("aria-busy") === "true") return;
+      const isPaused = t.getAttribute("aria-checked") !== "true";
+      t.disabled = true;
+      t.setAttribute("aria-busy", "true");
+      try {
+        const res = await (0, shared.api)(`/api/super/timers/${encodeURIComponent(id)}/${isPaused ? "resume" : "pause"}`, { method: "POST", body: {} });
+        shared.applyUpdatedTimer?.(res);
+        if (isPaused) {
+          const next = res?.next_run ? (0, shared.sepTime)(res.next_run) : "";
+          (0, shared.toast)(next
+            ? (0, shared.tx)("tm.resumedToast", "已恢复，下次 {time}", { time: next })
+            : (0, shared.tx)("tm.resumedSimpleToast", "已恢复定时"));
+        } else {
+          (0, shared.toast)((0, shared.tx)("tm.pausedToast", "已暂停，恢复后不补跑"));
+        }
+        (0, shared.loadAuto)();
+      } catch (err) {
+        (0, shared.toast)(err.message, "attn");
+      } finally {
+        if (t.isConnected) {
+          t.disabled = false;
+          t.removeAttribute("aria-busy");
+        }
+      }
+    } else if (t.dataset.openHistory) {
       (0, shared.toggleTimerHistory)(t.dataset.openHistory);
     } else if (t.dataset.editTimer) {
       (0, shared.editTimer)(t.dataset.editTimer);
     } else if (t.dataset.delTimer) {
-      if (shared.timerEditing === t.dataset.delTimer) shared.timerEditing = "";
-      shared.closeTimerHistory?.({ ifTimerId: t.dataset.delTimer });
-      await (0, shared.api)(`/api/super/timers/${t.dataset.delTimer}/delete`, { method: "POST", body: {} }).catch((err) => (0, shared.toast)(err.message));
-      (0, shared.loadAuto)();
+      const id = t.dataset.delTimer;
+      const item = shared.timerById?.(id);
+      const title = item?.title || item?.text || id;
+      if (!(await (0, shared.ask)({
+        title: (0, shared.tx)("tm.delAskTitle", "删除定时「{title}」？", { title }),
+        text: (0, shared.tx)("tm.delAskText", "删除后将停止后续触发，并一并清理该定时的执行历史，此操作无法撤销。"),
+        ok: globalThis.DuomuI18n?.t("mem.del") ?? "删除",
+        warn: true,
+        compact: true,
+      }))) return;
+      if (shared.timerEditing === id) {
+        const form = (0, shared.$)("#timer-form");
+        if (form) (0, shared.resetTimerForm)(form);
+        else shared.timerEditing = "";
+      }
+      shared.closeTimerHistory?.({ ifTimerId: id });
+      try {
+        await (0, shared.api)(`/api/super/timers/${encodeURIComponent(id)}/delete`, { method: "POST", body: {} });
+        (0, shared.toast)((0, shared.tx)("tm.deleted", "已删除定时"));
+        (0, shared.loadAuto)();
+      } catch (err) {
+        (0, shared.toast)(err.message, "attn");
+      }
     } else if (t.dataset.copy) {
       await (0, shared.copy)(t.dataset.copy); (0, shared.toast)(globalThis.DuomuI18n?.t("common.copied") ?? "已复制");
     } else if (t.id === "add-policy") {

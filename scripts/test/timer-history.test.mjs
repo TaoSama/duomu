@@ -178,10 +178,10 @@ test("timersHTML renders history button on active and ended timers while preserv
   const html = h.exported.timersHTML(timers);
   assert.match(html, /data-open-history="tm1"/);
   assert.match(html, /data-edit-timer="tm1"/);
-  assert.match(html, /class="btn small danger" data-del-timer="tm1"/);
+  assert.match(html, /class="btn ghost small danger" data-del-timer="tm1"/);
   assert.match(html, /data-open-history="tm2"/);
   assert.doesNotMatch(html, /data-edit-timer="tm2"/);
-  assert.match(html, /class="btn small danger" data-del-timer="tm2"/);
+  assert.match(html, /class="btn ghost small danger" data-del-timer="tm2"/);
 });
 
 test("history drawer fetches API, filters statuses, expands ONLY single error_line, and jumps to session", async () => {
