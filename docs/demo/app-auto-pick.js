@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
 
   // Hub-validated tiers; 0 disables the feature. Keep in sync with the backend enum.
   const AUTO_PICK_PRESETS = [0, 180, 300, 600, 900, 1800, 3600, 7200, 10800, 18000, 43200, 86400];
-  const DEFAULT_AUTO_PICK_SECONDS = 1800;
+  const DEFAULT_AUTO_PICK_SECONDS = 900;
   const CHOICE_CLIP = 60;
   const TICK_MS = 1000;
 

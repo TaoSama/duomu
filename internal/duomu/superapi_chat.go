@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"github.com/TaoSama/duomu/internal/extproto"
 	"log"
 	"net/http"
@@ -253,6 +254,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Re               string     `json:"re"`
 		Options          []string   `json:"options"`
 		AutoPick         *int       `json:"auto_pick"`
+		AutoPickAction   *string    `json:"auto_pick_action"`
 		AutoPickRollback *string    `json:"auto_pick_rollback"`
 		Check            bool       `json:"check"`
 		To               string     `json:"to"`
@@ -260,6 +262,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Files            []sendFile `json:"files"`
 		Cwd              string     `json:"cwd"`
 		Paths            []string   `json:"file_paths"`
+		EvidenceFiles    []string   `json:"evidence_files"`
 		Inbox            string     `json:"inbox"`
 		Draft            string     `json:"draft"`
 		WatchMsgKey      string     `json:"watch_msg_key"`
@@ -282,7 +285,8 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimPrefix(strings.TrimSpace(body.Re), "#")
 	if strings.HasPrefix(ref, wbAskReplyPrefix) {
 		if (body.Thread != "" && body.Thread != mainThread) || body.To != "" || body.Check || len(body.Options) > 0 ||
-			body.Progress || body.Inbox != "" || body.Draft != "" || len(body.Files)+len(body.Paths) > 0 {
+			body.Progress || body.Inbox != "" || body.Draft != "" || len(body.Files)+len(body.Paths)+len(body.EvidenceFiles) > 0 ||
+			body.AutoPick != nil || body.AutoPickAction != nil || body.AutoPickRollback != nil {
 			writeJSON(w, 400, map[string]any{"error": "工作台私有问答仅支持直接回复"})
 			return
 		}
@@ -298,7 +302,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "请用 Duomu 投递时提供的私有引用回复工作台问题"})
 		return
 	}
-	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)+len(body.Paths)); err != nil {
+	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)+len(body.Paths)+len(body.EvidenceFiles)); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
@@ -347,17 +351,40 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		len(body.WakeKeywords) > 0 || strings.TrimSpace(body.WakeRegex) != "" ||
 		strings.TrimSpace(body.WakeNote) != "" || strings.TrimSpace(body.WakeTarget) != "" ||
 		strings.TrimSpace(body.WakeThread) != ""
+	autoPickAttempted := body.AutoPick != nil || body.AutoPickAction != nil || body.AutoPickRollback != nil
+	fileCount := len(body.Files) + len(body.Paths)
+	evidenceCount := len(body.EvidenceFiles)
+	if evidenceCount > 0 && !autoPickAttempted {
+		err := &autoPickHardRejectError{
+			gate: "evidence_requires_autopick",
+			msg:  "--evidence-file requires a whitelisted auto-pick declaration; use --file for ordinary attachments",
+		}
+		s.recordAutoPickHardReject(err, body.AutoPickAction, fileCount, evidenceCount)
+		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		return
+	}
 	autoPickIncompatible := ""
+	autoPickIncompatibleGate := ""
 	switch {
 	case !isMainThread(body.Thread) || body.To != "":
 		autoPickIncompatible = "external or non-main thread"
+		autoPickIncompatibleGate = "incompatible_context"
 	case body.Check || body.Progress || body.Inbox != "" || body.Draft != "":
 		autoPickIncompatible = "check, progress, inbox or draft reply"
-	case len(body.Files)+len(body.Paths) > 0 || hasWakeOpts:
-		autoPickIncompatible = "files or wake options"
+		autoPickIncompatibleGate = "incompatible_context"
+	case evidenceCount > 0 && fileCount > 0:
+		autoPickIncompatible = "--file cannot be mixed with --evidence-file"
+		autoPickIncompatibleGate = "evidence_mixed_with_file"
+	case fileCount > 0:
+		autoPickIncompatible = "regular --file attachments are not eligible for auto-pick; use --evidence-file for plain-text read-only reports"
+		autoPickIncompatibleGate = "incompatible_files"
+	case hasWakeOpts:
+		autoPickIncompatible = "wake options"
+		autoPickIncompatibleGate = "incompatible_context"
 	}
-	autoPick, err := parseAutoPickDeclaration(body.AutoPick, body.AutoPickRollback, body.Options, autoPickIncompatible)
+	autoPick, err := parseAutoPickDeclaration(body.AutoPick, body.AutoPickAction, body.AutoPickRollback, body.Options, autoPickIncompatible, autoPickIncompatibleGate)
 	if err != nil {
+		s.recordAutoPickHardReject(err, body.AutoPickAction, fileCount, evidenceCount)
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
@@ -416,6 +443,15 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
+	}
+	if evidenceCount > 0 {
+		evidenceFiles, err := s.replyEvidenceFiles(origin, body.EvidenceFiles)
+		if err != nil {
+			s.recordAutoPickHardReject(err, body.AutoPickAction, fileCount, evidenceCount)
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		files = append(files, evidenceFiles...)
 	}
 	var reminder *inboxReminder
 	watchMsgKey := strings.TrimSpace(body.WatchMsgKey)
@@ -494,6 +530,32 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sup.triggerRouterSync()
 	writeJSON(w, 200, res)
+}
+
+func (s *Server) recordAutoPickHardReject(err error, action *string, fileCount, evidenceCount int) {
+	if s == nil || s.sup == nil || s.sup.db == nil {
+		return
+	}
+	act := ""
+	if action != nil {
+		act = clip(strings.TrimSpace(*action), 64)
+	}
+	detail := map[string]string{
+		"gate":           orStr(autoPickHardGate(err), "invalid_declaration"),
+		"action":         act,
+		"files":          fmt.Sprint(fileCount),
+		"evidence_files": fmt.Sprint(evidenceCount),
+	}
+	if logErr := s.sup.recordActivityLog(ActivityLogInput{
+		At:       s.sup.now(),
+		Category: "auto",
+		Kind:     "auto-pick-rejected-hard",
+		Machine:  "hub",
+		Summary:  "倒计时代选申请被入口门禁拒绝",
+		Detail:   detail,
+	}); logErr != nil {
+		log.Printf("duomu: record auto-pick hard reject: %v", logErr)
+	}
 }
 
 func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {

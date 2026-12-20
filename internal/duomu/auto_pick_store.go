@@ -191,6 +191,11 @@ func autoPickActivity(kind, summary string, entry *Entry, at time.Time, detail m
 	}
 	if entry != nil {
 		detail["decision_id"] = entry.ID
+		if entry.AutoPick != nil && entry.AutoPick.Action != "" {
+			if _, exists := detail["action"]; !exists {
+				detail["action"] = entry.AutoPick.Action
+			}
+		}
 	}
 	return &ActivityLogInput{At: at, Category: "auto", Kind: kind, Machine: "hub", Summary: summary, Detail: detail}
 }

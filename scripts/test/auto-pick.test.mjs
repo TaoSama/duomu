@@ -143,20 +143,20 @@ test("model is null without auto_pick and maps scheduled/waiting/fired/cancelled
   assert.equal(shared.autoPickModel({ id: "e7", auto_pick: { state: "unknown" } }, null, now), null);
 });
 
-test("settings options list all twelve tiers with 1800 default and preserve unknown values", () => {
+test("settings options list all twelve tiers with 900 default and preserve unknown values", () => {
   const { shared } = loadAutoPick();
   const html = shared.autoPickSettingsOptions(undefined);
   for (const v of [0, 180, 300, 600, 900, 1800, 3600, 7200, 10800, 18000, 43200, 86400]) {
     assert.match(html, new RegExp(`<option value="${v}"`));
   }
-  assert.match(html, /<option value="1800" selected>/);
+  assert.match(html, /<option value="900" selected>/);
   assert.equal((html.match(/<option/g) || []).length, 12);
   assert.match(shared.autoPickSettingsOptions(0), /<option value="0" selected>/);
   assert.match(shared.autoPickSettingsOptions(300), /<option value="300" selected>/);
   // A value the backend added later is rendered selected rather than reset.
   const unknown = shared.autoPickSettingsOptions(12345);
   assert.match(unknown, /<option value="12345" selected>/);
-  assert.match(unknown, /<option value="1800">/);
+  assert.match(unknown, /<option value="900">/);
 });
 
 test("preset labels localize to Chinese and English", () => {
@@ -465,7 +465,7 @@ test("settingsHTML places auto-pick after auto-archive and before bypass with al
   const gen = module(shared);
   const { settingsHTML } = gen.next().value;
   gen.next();
-  const html = settingsHTML({ settings: { auto_pick_seconds: 1800 }, router_dir: "~/.collie/router" });
+  const html = settingsHTML({ settings: { auto_pick_seconds: 900 }, router_dir: "~/.collie/router" });
   const otherIdx = html.indexOf("其他</h4>");
   const card = html.slice(otherIdx, html.indexOf("</section>", otherIdx));
   const archiveIdx = card.indexOf('name="auto_archive"');
@@ -473,7 +473,7 @@ test("settingsHTML places auto-pick after auto-archive and before bypass with al
   const bypassIdx = card.indexOf('name="bypass"');
   assert.ok(archiveIdx > 0 && autoIdx > archiveIdx && bypassIdx > autoIdx, "order: archive, auto-pick, bypass");
   assert.match(card, /<select name="auto_pick_seconds"[^>]*>/);
-  assert.match(card, /<option value="1800" selected>/);
+  assert.match(card, /<option value="900" selected>/);
   assert.match(card, /推荐项倒计时代选/);
   assert.equal((card.match(/<option value="/g) || []).length >= 12, true);
 });

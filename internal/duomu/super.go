@@ -492,23 +492,52 @@ func (sp *Super) replyWithAutoPick(thread, text, reID string, options []string, 
 	autoWarn := ""
 	var changes *autoPickChanges
 	if declaration != nil {
-		reason := autoPickBlockedReason(e.Text, e.Options, declaration.Rollback)
+		blocked := autoPickBlockCheck(declaration.Action, e.Text, declaration.Choice, declaration.Rollback)
 		duration, validDuration := autoPickDuration(sp.st.Settings.AutoPickSeconds)
+		evidenceCount := len(e.Files)
 		switch {
-		case reason != "":
-			autoWarn = autoPickWarning(reason)
+		case blocked.Reason != "":
+			autoWarn = autoPickWarning(blocked.Reason)
+			changes = &autoPickChanges{
+				Activity: autoPickActivity("auto-pick-rejected-soft", "倒计时代选被红线门禁降级为人工卡", e, e.At, map[string]string{
+					"action":         declaration.Action,
+					"reason":         blocked.Reason,
+					"scope":          blocked.Scope,
+					"evidence_files": fmt.Sprint(evidenceCount),
+				}),
+			}
 		case !validDuration || duration <= 0:
 			autoWarn = autoPickWarning("disabled by settings")
+			changes = &autoPickChanges{
+				Activity: autoPickActivity("auto-pick-rejected-soft", "倒计时代选已关闭，保留人工卡", e, e.At, map[string]string{
+					"action":         declaration.Action,
+					"reason":         "disabled by settings",
+					"scope":          "settings",
+					"evidence_files": fmt.Sprint(evidenceCount),
+				}),
+			}
 		default:
 			timer := &Timer{
 				ID: sp.st.nextID("ap"), Spec: autoPickSource, Thread: mainThread, Target: routerName,
 				Topic: e.Topic, Text: "automatic recommended option settlement", DecisionID: e.ID,
 				NextRun: e.At.Add(duration), Enabled: true, CreatedAt: e.At,
 			}
-			e.AutoPick = &AutoPick{Choice: declaration.Choice, Rollback: declaration.Rollback, TimerID: timer.ID, State: autoPickScheduled}
+			e.AutoPick = &AutoPick{
+				Action:   declaration.Action,
+				Choice:   declaration.Choice,
+				Rollback: declaration.Rollback,
+				TimerID:  timer.ID,
+				State:    autoPickScheduled,
+			}
 			changes = &autoPickChanges{
-				Timers:   []*Timer{timer},
-				Activity: autoPickActivity("auto-pick-scheduled", "已为推荐项开启倒计时代选", e, e.At, map[string]string{"choice": declaration.Choice, "timer_id": timer.ID}),
+				Timers: []*Timer{timer},
+				Activity: autoPickActivity("auto-pick-scheduled", "已为推荐项开启倒计时代选", e, e.At, map[string]string{
+					"action":         declaration.Action,
+					"choice":         declaration.Choice,
+					"timer_id":       timer.ID,
+					"seconds":        fmt.Sprint(sp.st.Settings.AutoPickSeconds),
+					"evidence_files": fmt.Sprint(evidenceCount),
+				}),
 			}
 		}
 	}

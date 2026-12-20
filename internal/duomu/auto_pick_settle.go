@@ -107,7 +107,11 @@ func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, 
 	}
 	updated.AutoPick.State = autoPickFired
 	updated.AutoPick.SettledAt = now
-	prompt := fmt.Sprintf("[Hub auto-pick settled %s]\nThe countdown expired with no human answer. Hub selected this exact option: %s\n\nOriginal question:\n%s\n\nPersisted rollback instruction:\n%s\n\nRe-read the latest human context before acting. If a newer human instruction contradicts this choice, stop and report instead of executing it. This is an automatic Duomu decision, not a human message.", entry.ID, choice, clip(entry.Text, 1600), entry.AutoPick.Rollback)
+	actionLine := ""
+	if entry.AutoPick.Action != "" {
+		actionLine = fmt.Sprintf("Whitelisted action: %s\n", entry.AutoPick.Action)
+	}
+	prompt := fmt.Sprintf("[Hub auto-pick settled %s]\nThe countdown expired with no human answer. Hub selected this exact option: %s\n%s\nOriginal question:\n%s\n\nPersisted rollback instruction:\n%s\n\nRe-read the latest human context before acting. If a newer human instruction contradicts this choice, stop and report instead of executing it. This is an automatic Duomu decision, not a human message.", entry.ID, choice, actionLine, clip(entry.Text, 1600), entry.AutoPick.Rollback)
 	trigger, thread := sp.prepareTriggerLocked(autoPickSource, mainThread, byCollie, prompt, "", routerName, entry.ID)
 	// Trigger IDs follow fire order; entry IDs only follow card creation order.
 	updated.AutoPick.ReceiptSeq = idNum(trigger.ID)
@@ -200,7 +204,11 @@ func (sp *Super) autoPickTaskInvalidationLocked(id, action, detail string, now t
 		cp.Status = "ignored"
 		changes.Triggers = []*Trigger{&cp}
 	}
-	changes.Activity = autoPickActivity("auto-pick-invalidated", "任务状态已变化，自动选择按投递状态失效或补偿", entry, now, map[string]string{"action": action, "attempted": fmt.Sprint(attempted)})
+	invDetail := map[string]string{"action": action, "attempted": fmt.Sprint(attempted)}
+	if entry.AutoPick.Action != "" {
+		invDetail["auto_pick_action"] = entry.AutoPick.Action
+	}
+	changes.Activity = autoPickActivity("auto-pick-invalidated", "任务状态已变化，自动选择按投递状态失效或补偿", entry, now, invDetail)
 	return changes, correction, thread
 }
 

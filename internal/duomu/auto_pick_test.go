@@ -16,8 +16,9 @@ import (
 func createTestAutoPick(t *testing.T, sp *Super, text string) *Entry {
 	t.Helper()
 	index := 1
+	action := autoPickActionLocalFixRound
 	rollback := "停止后续改动；若已产生本地修改则新建还原提交并回报，不推送"
-	declaration, err := parseAutoPickDeclaration(&index, &rollback, []string{"继续修清（推荐）", "先暂停"}, "")
+	declaration, err := parseAutoPickDeclaration(&index, &action, &rollback, []string{"继续修清（推荐）", "先暂停"}, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestAutoPickReplySchedulesDurableTimer(t *testing.T) {
 	sp, db, call := newPendingTestEnv(t)
 	rec := call(http.MethodPost, "/api/super/reply", map[string]any{
 		"text": "主链路已通过，是否继续修清？", "options": []string{"继续修清（推荐）", "先暂停"},
-		"auto_pick": 1, "auto_pick_rollback": "停止后续改动；若已修改则本地还原并回报",
+		"auto_pick": 1, "auto_pick_action": "local_fix_round", "auto_pick_rollback": "停止后续改动；若已修改则本地还原并回报",
 	})
 	if rec.Code != 200 {
 		t.Fatalf("reply = %d: %s", rec.Code, rec.Body.String())
@@ -58,15 +59,15 @@ func TestAutoPickReplySchedulesDurableTimer(t *testing.T) {
 	}
 	id, _ := response["entry"].(string)
 	entry, _ := sp.entryLocked(id)
-	if entry == nil || entry.AutoPick == nil || entry.AutoPick.State != autoPickScheduled {
+	if entry == nil || entry.AutoPick == nil || entry.AutoPick.State != autoPickScheduled || entry.AutoPick.Action != autoPickActionLocalFixRound {
 		t.Fatalf("auto-pick was not scheduled: %+v", entry)
 	}
 	timer := sp.autoPickTimerLocked(entry.AutoPick.TimerID)
 	if timer == nil || timer.DecisionID != id || !timer.Enabled {
 		t.Fatalf("invalid internal timer: %+v", timer)
 	}
-	if got := timer.NextRun.Sub(entry.At); got != 30*time.Minute {
-		t.Fatalf("deadline = %v, want 30m", got)
+	if got := timer.NextRun.Sub(entry.At); got != 15*time.Minute {
+		t.Fatalf("deadline = %v, want 15m", got)
 	}
 	if countActivityKind(t, db, "auto-pick-scheduled") != 1 {
 		t.Fatal("scheduled audit was not persisted")
@@ -83,17 +84,23 @@ func TestAutoPickReplySchedulesDurableTimer(t *testing.T) {
 	}
 
 	bad := call(http.MethodPost, "/api/super/reply", map[string]any{
-		"text": "缺撤回说明", "options": []string{"A", "B"}, "auto_pick": 1,
+		"text": "缺撤回说明", "options": []string{"A", "B"}, "auto_pick": 1, "auto_pick_action": "local_fix_round",
 	})
 	if bad.Code != 400 {
 		t.Fatalf("missing rollback = %d: %s", bad.Code, bad.Body.String())
 	}
+	if countActivityKind(t, db, "auto-pick-rejected-hard") != 1 {
+		t.Fatalf("hard reject audit = %d, want 1", countActivityKind(t, db, "auto-pick-rejected-hard"))
+	}
 	highRisk := call(http.MethodPost, "/api/super/reply", map[string]any{
 		"text": "是否购买云真机？", "options": []string{"租用一小时（推荐）", "不租用"},
-		"auto_pick": 1, "auto_pick_rollback": "取消租用",
+		"auto_pick": 1, "auto_pick_action": "local_fix_round", "auto_pick_rollback": "取消租用",
 	})
 	if highRisk.Code != 200 || !strings.Contains(highRisk.Body.String(), "auto-pick not scheduled") {
 		t.Fatalf("high-risk fallback = %d: %s", highRisk.Code, highRisk.Body.String())
+	}
+	if countActivityKind(t, db, "auto-pick-rejected-soft") != 1 {
+		t.Fatalf("soft reject audit = %d, want 1", countActivityKind(t, db, "auto-pick-rejected-soft"))
 	}
 }
 
@@ -225,7 +232,7 @@ func TestAutoPickDisabledSettingLeavesManualCardWithWarning(t *testing.T) {
 	}
 	rec := call(http.MethodPost, "/api/super/reply", map[string]any{
 		"text": "设置关闭后仍应保留人工选择", "options": []string{"继续修清（推荐）", "先暂停"},
-		"auto_pick": 1, "auto_pick_rollback": "停止后续改动；若已修改则本地还原并回报",
+		"auto_pick": 1, "auto_pick_action": "local_fix_round", "auto_pick_rollback": "停止后续改动；若已修改则本地还原并回报",
 	})
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "auto-pick not scheduled: disabled by settings; the question remains a manual decision") {
 		t.Fatalf("disabled warning = %d: %s", rec.Code, rec.Body.String())
@@ -246,6 +253,9 @@ func TestAutoPickDisabledSettingLeavesManualCardWithWarning(t *testing.T) {
 	}
 	if countActivityKind(t, db, "auto-pick-scheduled") != 0 {
 		t.Fatal("disabled setting wrote a scheduled audit")
+	}
+	if countActivityKind(t, db, "auto-pick-rejected-soft") != 1 {
+		t.Fatalf("disabled setting soft reject audit = %d, want 1", countActivityKind(t, db, "auto-pick-rejected-soft"))
 	}
 }
 
@@ -441,15 +451,26 @@ func writeEntryForAutoPickTest(db *sql.DB, entry *Entry) error {
 }
 
 func TestParseReplyAutoPickFlags(t *testing.T) {
-	body, err := parseReply([]string{"--opt", "A", "--opt", "B", "--auto-pick=1", "--auto-pick-rollback=本地还原", "继续？"}, strings.NewReader(""), false)
+	body, err := parseReply([]string{
+		"--opt", "A", "--opt", "B",
+		"--auto-pick=1", "--auto-pick-action=local_fix_round", "--auto-pick-rollback=本地还原",
+		"--evidence-file", "/tmp/report.md", "继续？",
+	}, strings.NewReader(""), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body["auto_pick"] != 1 || body["auto_pick_rollback"] != "本地还原" {
+	if body["auto_pick"] != 1 || body["auto_pick_action"] != "local_fix_round" || body["auto_pick_rollback"] != "本地还原" {
 		t.Fatalf("auto-pick flags = %+v", body)
+	}
+	ev, _ := body["evidence_files"].([]string)
+	if len(ev) != 1 || ev[0] != "/tmp/report.md" {
+		t.Fatalf("evidence_files = %+v", body["evidence_files"])
 	}
 	if _, err := parseReply([]string{"--opt", "A", "--auto-pick=1", "--auto-pick=2", "继续？"}, strings.NewReader(""), false); err == nil {
 		t.Fatal("duplicate auto-pick flag was accepted")
+	}
+	if _, err := parseReply([]string{"--thread", "ext:larkx:oc_1", "--evidence-file", "/tmp/a.md", "hi"}, strings.NewReader(""), false); err == nil {
+		t.Fatal("--evidence-file on external thread was accepted")
 	}
 }
 

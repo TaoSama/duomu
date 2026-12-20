@@ -341,13 +341,16 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	var opts flagList
 	fs.Var(&opts, "opt", "quick-reply choice button for the human (repeatable)")
 	var autoPickValues flagList
-	fs.Var(&autoPickValues, "auto-pick", "1-based recommended option eligible for Hub auto-pick (requires --auto-pick-rollback)")
+	fs.Var(&autoPickValues, "auto-pick", "1-based recommended option eligible for Hub auto-pick (requires --auto-pick-action and --auto-pick-rollback)")
+	autoPickAction := fs.String("auto-pick-action", "", "whitelisted auto-pick action type (local_fix_round or readonly_diagnose)")
 	autoPickRollback := fs.String("auto-pick-rollback", "", "scope and compensation instruction for an automatic choice")
 	check := fs.Bool("check", false, "mark as needing the human's review or action (without --opt)")
 	to := fs.String("to", "", "send to an extension's own chat with the human (e.g. wechat), only when they asked for it")
 	progress := fs.Bool("progress", false, "a short note while still working, in an extension conversation (no footer)")
 	var files flagList
 	fs.Var(&files, "file", "attach a file (repeatable); in chat use /absolute/path, machine:/absolute/path, or a Feishu link (https://… or [Title](https://…))")
+	var evidenceFiles flagList
+	fs.Var(&evidenceFiles, "evidence-file", "attach a plain-text read-only evidence report/log for a whitelisted auto-pick card (repeatable, max 3)")
 	topic := fs.String("topic", "", "file the reply under this topic")
 	wakeTimeout := fs.String("wake-timeout", "", "register a one-shot early-wake timer on this extension thread (e.g. 2h, in 2h, at 2026-12-09 12:00)")
 	var wakeFrom flagList
@@ -370,7 +373,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		return nil, fmt.Errorf("--msg-key requires --inbox so the draft is attributed to that source message")
 	}
 	if *inbox != "" || *draft != "" {
-		if err := validateInboxReminder(*inbox, *draft, *thread, *to, *progress, len(files)); err != nil {
+		if err := validateInboxReminder(*inbox, *draft, *thread, *to, *progress, len(files)+len(evidenceFiles)); err != nil {
 			return nil, err
 		}
 		body["inbox"], body["draft"] = *inbox, *draft
@@ -391,12 +394,19 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		}
 		body["auto_pick"] = n
 	}
+	actionSet := false
 	rollbackSet := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "auto-pick-rollback" {
+		switch f.Name {
+		case "auto-pick-action":
+			actionSet = true
+		case "auto-pick-rollback":
 			rollbackSet = true
 		}
 	})
+	if actionSet {
+		body["auto_pick_action"] = strings.TrimSpace(*autoPickAction)
+	}
 	if rollbackSet {
 		body["auto_pick_rollback"] = strings.TrimSpace(*autoPickRollback)
 	}
@@ -429,6 +439,15 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	}
 	if strings.TrimSpace(*wakeTo) != "" {
 		body["wake_target"] = strings.TrimSpace(*wakeTo)
+	}
+	if len(evidenceFiles) > 0 {
+		if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(*re), "#"), wbAskReplyPrefix) {
+			return nil, fmt.Errorf("工作台私有问答不支持 --evidence-file")
+		}
+		if *to != "" || !isMainThread(*thread) {
+			return nil, fmt.Errorf("--evidence-file is only supported in main chat")
+		}
+		body["evidence_files"] = []string(evidenceFiles)
 	}
 	if len(files) > 0 {
 		if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(*re), "#"), wbAskReplyPrefix) {
