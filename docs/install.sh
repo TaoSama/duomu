@@ -29,7 +29,6 @@ NO_INTEGRATION=${DUOMU_NO_INTEGRATION:-${COLLIE_NO_INTEGRATION:-}}
 NO_OPEN=${DUOMU_NO_OPEN:-${COLLIE_NO_OPEN:-}}
 DRY_SERVICE=${DUOMU_DRY_SERVICE:-${COLLIE_DRY_SERVICE:-}}
 BIN=$BIN_DIR/duomu
-LEGACY_BIN=$BIN_DIR/collie
 
 say() { printf '%s\n' "$*"; }
 step() { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -107,8 +106,6 @@ install_binary() {
   chmod 755 "$tmp/$asset"
   # Replace atomically: a running node or hub keeps its old file until restart.
   mv -f "$tmp/$asset" "$BIN.new" && mv -f "$BIN.new" "$BIN"
-  # Maintain transitional collie -> duomu symlink for running services/workers.
-  ln -sf duomu "$LEGACY_BIN.new" && mv -f "$LEGACY_BIN.new" "$LEGACY_BIN"
   step "已安装 $("$BIN" version 2>/dev/null || echo duomu) → $BIN"
   case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
@@ -120,7 +117,7 @@ install_binary() {
 # ------------------------------------------------------------------ services
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
-# service <name> <args…>: run `collie <args…>` in the background, now and
+# service <name> <args…>: run `duomu <args…>` in the background, now and
 # after every login (macOS) or boot (Linux, with linger).
 service() {
   name=$1; shift
@@ -200,7 +197,7 @@ WantedBy=default.target"
       pidf=$data_dir/$name.pid
       if [ -f "$pidf" ] && kill "$(cat "$pidf")" 2>/dev/null; then sleep 1; fi
       if [ -z "${DUOMU_HOME:-}${COLLIE_HOME:-}" ] && [ -d "$HOME/.collie" ] && [ ! -L "$HOME/.collie" ] && [ ! -e "$HOME/.duomu" ]; then
-        mv "$HOME/.collie" "$HOME/.duomu" && ln -s "$HOME/.duomu" "$HOME/.collie"
+        mv "$HOME/.collie" "$HOME/.duomu"
       fi
       log=$data_dir/$name.log
       mkdir -p "$data_dir"

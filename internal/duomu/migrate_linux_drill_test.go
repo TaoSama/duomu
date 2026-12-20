@@ -90,12 +90,9 @@ while true; do sleep 1; done
 	if err := os.WriteFile(oldBin, []byte(daemonScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate atomic binary migration (collie -> duomu + collie symlink -> duomu).
+	// Install the canonical binary while keeping the legacy executable for rollback.
 	if gotBin, _, err := migrateBinary(oldBin); err != nil || gotBin != newBin {
 		t.Fatalf("migrateBinary: got %q, err=%v", gotBin, err)
-	}
-	if target, err := os.Readlink(oldBin); err != nil || target != "duomu" {
-		t.Fatalf("expected %s -> duomu symlink, got %q (%v)", oldBin, target, err)
 	}
 
 	// Simulate data dir migration in scratch home.
@@ -257,9 +254,6 @@ WantedBy=default.target
 	}
 	if out, err := exec.Command("systemctl", "--user", "enable", "--now", oldUnit).CombinedOutput(); err != nil {
 		t.Fatalf("rollback enable %s: %v (%s)", oldUnit, err, out)
-	}
-	if err := os.Remove(filepath.Join(fakeHome, ".collie")); err != nil {
-		t.Fatalf("rollback remove .collie symlink: %v", err)
 	}
 	if err := os.Rename(filepath.Join(fakeHome, ".duomu"), filepath.Join(fakeHome, ".collie")); err != nil {
 		t.Fatalf("rollback rename .duomu -> .collie: %v", err)

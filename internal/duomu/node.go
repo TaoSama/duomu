@@ -114,11 +114,7 @@ func runNode(args []string) {
 		*name = cfg.Name
 	}
 
-	bin, _ := os.Executable()
-	if r, err := filepath.EvalSymlinks(bin); err == nil {
-		bin = r
-	}
-	bin = stableBin(bin, collieDir())
+	bin := agentCLIPath(dir)
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, node: true}
 	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged

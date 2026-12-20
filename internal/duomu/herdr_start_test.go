@@ -310,14 +310,15 @@ exec sleep 30
 	if err := syscall.Kill(oldProc.Process.Pid, 0); err == nil {
 		t.Fatalf("legacy pid %d from ~/.collie/hub.pid was not stopped", oldProc.Process.Pid)
 	}
-	// Existing data must be preserved under ~/.duomu and ~/.collie must be a symlink.
+	// Existing data must move to ~/.duomu with the legacy paths absent.
 	gotDB, err := os.ReadFile(filepath.Join(home, ".duomu", "herd.db"))
 	if err != nil || string(gotDB) != "existing-db" {
 		t.Fatalf("existing ~/.collie/herd.db not migrated into ~/.duomu: err=%v got=%q", err, gotDB)
 	}
-	target, err := os.Readlink(oldDir)
-	if err != nil || target != filepath.Join(home, ".duomu") {
-		t.Fatalf("expected ~/.collie -> ~/.duomu symlink, got %q err=%v", target, err)
+	for _, path := range []string{oldDir, filepath.Join(bin, "collie")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("legacy path %s must be absent: %v", path, err)
+		}
 	}
 }
 

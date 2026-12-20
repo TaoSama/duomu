@@ -129,11 +129,26 @@ if [[ "$dry_run" == 1 ]]; then
   exit 0
 fi
 
+install_hub_binary() {
+  local source=$1
+  DUOMU_BIN_DIR="${binary%/*}" DUOMU_BINARY="$source" DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh install.sh || return
+  if [[ "${binary##*/}" == collie ]]; then
+    # A legacy unit with a real collie executable still restarts from that
+    # file until the candidate hands off to duomu-hub.
+    (
+      local staged
+      staged=$(mktemp "${binary}.new.XXXXXX") || exit
+      trap 'rm -f "$staged"' EXIT
+      cp -p "$source" "$staged" && mv -f "$staged" "$binary"
+    )
+  fi
+}
+
 if [[ "$(jq -er .version <<<"$initial")" != "$version" ]]; then
   cp -p "$binary" previous-duomu
-  DUOMU_BIN_DIR="${binary%/*}" DUOMU_BINARY="$PWD/$asset" DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh install.sh
+  install_hub_binary "$PWD/$asset"
   if ! systemctl --user restart "$service" || ! hub_ready; then
-    DUOMU_BIN_DIR="${binary%/*}" DUOMU_BINARY="$PWD/previous-duomu" DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh install.sh &&
+    install_hub_binary "$PWD/previous-duomu" &&
       systemctl --user restart "$(detect_service)" || fail 30 'hub failed and rollback could not restart prior binary'
     fail 30 'hub did not pass startup checks; restored the previous binary'
   fi

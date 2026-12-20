@@ -2,7 +2,7 @@
 
 面向使用者的介绍、安装和用法写在 `README.md`，本文件只写给 agent 和开发者。
 
-本仓库 fork 自 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)（MIT License），remote `upstream` 指向它（只拉不推）。产品名与内置助手名已统一为 **Duomu**，Go 模块路径与包名为 `github.com/TaoSama/duomu` / `internal/duomu`；CLI（`duomu`，保留 `collie` 过渡软链）、数据目录（`~/.duomu`，保留 `~/.collie` 过渡软链）、服务名（`duomu-hub`/`duomu-node`/`com.duomu.*`）与运行时协议头（`X-Duomu-*` 兼容 `X-Collie-*`）已统一切换，仅 D7 macOS codesign ID（`io.github.taosama.collie`）保留至下一波。同步：`git fetch upstream && git merge upstream/main`，解决冲突后照常验证。
+本仓库 fork 自 [lihuanyu0w0/collie](https://github.com/lihuanyu0w0/collie)（MIT License），remote `upstream` 指向它（只拉不推）。产品名与内置助手名已统一为 **Duomu**，Go 模块路径与包名为 `github.com/TaoSama/duomu` / `internal/duomu`；CLI（`duomu`）、数据目录（`~/.duomu`）、服务名（`duomu-hub`/`duomu-node`/`com.duomu.*`）与运行时协议头（`X-Duomu-*` 兼容 `X-Collie-*`）已统一切换，仅 D7 macOS codesign ID（`io.github.taosama.collie`）保留至下一波。安装和启动不再创建旧 CLI 或数据目录的过渡软链，已有软链可继续使用。同步：`git fetch upstream && git merge upstream/main`，解决冲突后照常验证。
 
 ## 约定
 
