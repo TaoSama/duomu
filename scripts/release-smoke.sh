@@ -26,7 +26,6 @@ trap 'rm -rf "$scratch"' EXIT
 DUOMU_BIN_DIR="$scratch/bin" DUOMU_BINARY="$PWD/dist/duomu-$os-$arch" \
   DUOMU_NO_HERDR=1 DUOMU_NO_OPEN=1 sh docs/install.sh
 cmp "dist/duomu-$os-$arch" "$scratch/bin/duomu"
-test -L "$scratch/bin/collie"
-test "$(readlink "$scratch/bin/collie")" = "duomu"
+test ! -e "$scratch/bin/collie"
+test ! -L "$scratch/bin/collie"
 test "$("$scratch/bin/duomu" version)" = "duomu $version"
-test "$("$scratch/bin/collie" version)" = "duomu $version"

@@ -131,7 +131,11 @@ func TestInstallerNoHerdrSkipsStoppedHerdrAndPreservesUnit(t *testing.T) {
 	if err := os.WriteFile(unitPath, []byte(wantUnit), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writeHerdrTestCommand(t, bin, "collie", "printf 'collie v2026.1208.15\\n'\n")
+	legacyBin := writeHerdrTestCommand(t, bin, "collie", "printf 'collie v2026.1208.15\\n'\n")
+	legacyContents, err := os.ReadFile(legacyBin)
+	if err != nil {
+		t.Fatal(err)
+	}
 	newBin := writeHerdrTestCommand(t, home, "collie-new", "printf 'collie v2026.1208.16\\n'\n")
 	wantBin, err := os.ReadFile(newBin)
 	if err != nil {
@@ -161,9 +165,15 @@ func TestInstallerNoHerdrSkipsStoppedHerdrAndPreservesUnit(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("install binary-only: %v\n%s", err, out)
 	}
-	gotBin, err := os.ReadFile(filepath.Join(bin, "collie"))
+	gotBin, err := os.ReadFile(filepath.Join(bin, "duomu"))
 	if err != nil || string(gotBin) != string(wantBin) {
-		t.Fatalf("binary not replaced: err=%v got=%q want=%q", err, gotBin, wantBin)
+		t.Fatalf("duomu binary not installed: err=%v got=%q want=%q", err, gotBin, wantBin)
+	}
+	if info, err := os.Lstat(legacyBin); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("existing legacy binary must remain a regular file: info=%v err=%v", info, err)
+	}
+	if got, err := os.ReadFile(legacyBin); err != nil || string(got) != string(legacyContents) {
+		t.Fatalf("existing legacy binary changed: err=%v got=%q", err, got)
 	}
 	gotUnit, err := os.ReadFile(unitPath)
 	if err != nil || string(gotUnit) != wantUnit {
@@ -310,14 +320,15 @@ exec sleep 30
 	if err := syscall.Kill(oldProc.Process.Pid, 0); err == nil {
 		t.Fatalf("legacy pid %d from ~/.collie/hub.pid was not stopped", oldProc.Process.Pid)
 	}
-	// Existing data must be preserved under ~/.duomu and ~/.collie must be a symlink.
+	// Existing data must move to ~/.duomu with the legacy paths absent.
 	gotDB, err := os.ReadFile(filepath.Join(home, ".duomu", "herd.db"))
 	if err != nil || string(gotDB) != "existing-db" {
 		t.Fatalf("existing ~/.collie/herd.db not migrated into ~/.duomu: err=%v got=%q", err, gotDB)
 	}
-	target, err := os.Readlink(oldDir)
-	if err != nil || target != filepath.Join(home, ".duomu") {
-		t.Fatalf("expected ~/.collie -> ~/.duomu symlink, got %q err=%v", target, err)
+	for _, path := range []string{oldDir, filepath.Join(bin, "collie")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("legacy path %s must be absent: %v", path, err)
+		}
 	}
 }
 

@@ -32,18 +32,13 @@ func TestMigrateDataDirAtomicAndIdempotent(t *testing.T) {
 		t.Fatalf("first migrateDataDirAt: ok=%v err=%v", ok, err)
 	}
 
-	// Verify ~/.duomu has data and ~/.collie is a symlink to ~/.duomu.
+	// Verify the data moved to ~/.duomu and the legacy path is absent.
 	got, err := os.ReadFile(filepath.Join(newDir, "herd.db"))
 	if err != nil || string(got) != "sqlite-payload" {
 		t.Fatalf("newDir data: got=%q err=%v", string(got), err)
 	}
-	fi, err := os.Lstat(oldDir)
-	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("expected %s to be symlink, got fi=%v err=%v", oldDir, fi, err)
-	}
-	target, err := os.Readlink(oldDir)
-	if err != nil || target != newDir {
-		t.Fatalf("symlink target=%q, want %q (err=%v)", target, newDir, err)
+	if _, err := os.Lstat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("legacy data path must be absent: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(newDir, dataDirMigrateMarker)); !os.IsNotExist(err) {
 		t.Fatalf("expected migration marker cleaned up, err=%v", err)
@@ -56,14 +51,14 @@ func TestMigrateDataDirAtomicAndIdempotent(t *testing.T) {
 	}
 }
 
-func TestMigrateDataDirKill9RecoveryBetweenRenameAndSymlink(t *testing.T) {
+func TestMigrateDataDirClearsLegacyMarkerWithoutRecreatingSymlink(t *testing.T) {
 	home := t.TempDir()
 	oldDir := filepath.Join(home, ".collie")
 	newDir := filepath.Join(home, ".duomu")
 	if err := os.MkdirAll(newDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate crash right after Rename(oldDir, newDir) and before Symlink.
+	// An older binary could crash after the rename and leave this marker.
 	if err := os.WriteFile(filepath.Join(newDir, dataDirMigrateMarker), []byte("1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -72,9 +67,8 @@ func TestMigrateDataDirKill9RecoveryBetweenRenameAndSymlink(t *testing.T) {
 	if !ok || err != nil {
 		t.Fatalf("recovery migrateDataDirAt: ok=%v err=%v", ok, err)
 	}
-	target, err := os.Readlink(oldDir)
-	if err != nil || target != newDir {
-		t.Fatalf("expected recovered symlink %s -> %s, got %q err=%v", oldDir, newDir, target, err)
+	if _, err := os.Lstat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("legacy data path must remain absent: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(newDir, dataDirMigrateMarker)); !os.IsNotExist(err) {
 		t.Fatalf("expected marker removed after recovery, err=%v", err)
@@ -128,6 +122,9 @@ func TestMigrateDataDirAbsorbsLegacyImagesOnlyShell(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(newDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(newDir, dataDirMigrateMarker), []byte("1\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		imgName := "0123456789abcdef0123.png"
@@ -208,11 +205,12 @@ func TestMigrateDataDirAbsorbsLegacyImagesOnlyShell(t *testing.T) {
 	})
 }
 
-func TestMigrateBinaryAtomicAndKill9Recovery(t *testing.T) {
+func TestMigrateBinaryKeepsRealLegacyExecutableForServiceRollback(t *testing.T) {
 	binDir := t.TempDir()
 	oldBin := filepath.Join(binDir, "collie")
 	newBin := filepath.Join(binDir, "duomu")
-	if err := os.WriteFile(oldBin, []byte("#!/bin/sh\necho duomu\n"), 0o755); err != nil {
+	const payload = "#!/bin/sh\necho duomu\n"
+	if err := os.WriteFile(oldBin, []byte(payload), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,31 +218,71 @@ func TestMigrateBinaryAtomicAndKill9Recovery(t *testing.T) {
 	if !ok || err != nil || got != newBin {
 		t.Fatalf("migrateBinary: got=%q ok=%v err=%v", got, ok, err)
 	}
-	linkTarget, err := os.Readlink(oldBin)
-	if err != nil || linkTarget != "duomu" {
-		t.Fatalf("expected collie -> duomu symlink, got %q err=%v", linkTarget, err)
+	for _, name := range []string{oldBin, newBin} {
+		info, err := os.Lstat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o755 {
+			t.Fatalf("expected regular executable at %s: info=%v err=%v", name, info, err)
+		}
+		data, err := os.ReadFile(name)
+		if err != nil || string(data) != payload {
+			t.Fatalf("expected executable contents at %s: data=%q err=%v", name, data, err)
+		}
+	}
+}
+
+func TestMigrateBinaryClearsLegacyMarkerWithoutRecreatingSymlink(t *testing.T) {
+	binDir := t.TempDir()
+	oldBin := filepath.Join(binDir, "collie")
+	newBin := filepath.Join(binDir, "duomu")
+	marker := filepath.Join(binDir, binMigrateMarker)
+	for _, name := range []string{newBin, marker} {
+		if err := os.WriteFile(name, []byte("fixture"), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// Running via symlink is already migrated.
-	got2, ok2, err2 := migrateBinary(oldBin)
-	if !ok2 || err2 != nil || got2 != newBin {
-		t.Fatalf("migrateBinary via symlink: got=%q ok=%v err=%v", got2, ok2, err2)
+	got, ok, err := migrateBinary(newBin)
+	if !ok || err != nil || got != newBin {
+		t.Fatalf("recover binary migration: got=%q ok=%v err=%v", got, ok, err)
+	}
+	for _, name := range []string{oldBin, marker} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			t.Fatalf("expected %s absent: %v", name, err)
+		}
 	}
 
-	// Simulate kill-9 right between Rename(collie, duomu) and Symlink.
-	if err := os.Remove(oldBin); err != nil {
+	if err := os.Symlink("duomu", oldBin); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(binDir, binMigrateMarker), []byte("1\n"), 0o600); err != nil {
+	got, ok, err = migrateBinary(oldBin)
+	if !ok || err != nil || got != newBin {
+		t.Fatalf("migrateBinary via existing symlink: got=%q ok=%v err=%v", got, ok, err)
+	}
+	if target, err := os.Readlink(oldBin); err != nil || target != "duomu" {
+		t.Fatalf("expected existing symlink to remain: target=%q err=%v", target, err)
+	}
+}
+
+func TestStableBinPublishesOnlyDuomu(t *testing.T) {
+	home := t.TempDir()
+	buildDir := filepath.Join(home, "go-build")
+	if err := os.Mkdir(buildDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	got3, ok3, err3 := migrateBinary(newBin)
-	if !ok3 || err3 != nil || got3 != newBin {
-		t.Fatalf("kill-9 recovery migrateBinary: got=%q ok=%v err=%v", got3, ok3, err3)
+	exe := filepath.Join(buildDir, "duomu")
+	if err := os.WriteFile(exe, []byte("fixture"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	linkTarget, err = os.Readlink(oldBin)
-	if err != nil || linkTarget != "duomu" {
-		t.Fatalf("expected recovered symlink collie -> duomu, got %q err=%v", linkTarget, err)
+
+	got := stableBin(exe, home)
+	if want := filepath.Join(home, "bin", "duomu"); got != want {
+		t.Fatalf("stableBin returned %q, want %q", got, want)
+	}
+	if data, err := os.ReadFile(got); err != nil || string(data) != "fixture" {
+		t.Fatalf("stableBin copy: data=%q err=%v", data, err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "bin", "collie")); !os.IsNotExist(err) {
+		t.Fatalf("stableBin created a legacy binary path: %v", err)
 	}
 }
 

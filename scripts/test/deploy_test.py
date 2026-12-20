@@ -27,9 +27,9 @@ if name == "sleep":
     state["waits"] += 1
     save()
 elif name == "uname":
-    print("x86_64")
+    print("Linux" if args == ["-s"] else "x86_64")
 elif name == "readlink":
-    print(Path("bin/duomu").resolve())
+    print(Path("bin", state.get("executable", "duomu")).resolve())
 elif name == "systemctl":
     if "show" in args:
         svc = args[2] if len(args) > 2 else ""
@@ -47,9 +47,11 @@ elif name == "systemctl":
         if state["fail_restart"] and len(state["writes"]) == 1:
             sys.exit(1)
         state["pid"] += 1
-        state["machines"][0]["version"] = os.popen("./bin/duomu version").read().strip().split()[-1]
-        if state.get("migrating"):
+        executable = state.get("executable", "duomu")
+        state["machines"][0]["version"] = os.popen(f"./bin/{executable} version").read().strip().split()[-1]
+        if state.get("migrating") and state["machines"][0]["version"] == state["target"]:
             state["service"] = "duomu-hub"
+            state["executable"] = "duomu"
             state["migrating"] = False
         save()
 elif name == "curl":
@@ -108,9 +110,7 @@ class DeployTest(unittest.TestCase):
             binary = self.path / name
             binary.write_text(f'#!/bin/sh\nprintf "duomu {version}\\n"\n')
             binary.chmod(0o755)
-        (self.path / "install.sh").write_text(
-            '#!/bin/sh\nset -eu\ncp "$DUOMU_BINARY" "$DUOMU_BIN_DIR/duomu"\n'
-        )
+        (self.path / "install.sh").write_bytes((ROOT / "docs/install.sh").read_bytes())
         digest = hashlib.sha256(b"asset /app.js").hexdigest()
         (self.path / "static.sha256").write_text(f"{digest}  app.js\n")
         self.statefile = self.path / "state.json"
@@ -126,7 +126,7 @@ class DeployTest(unittest.TestCase):
 
     def deploy(self, dry_run=False):
         self.statefile.write_text(json.dumps(self.state))
-        env = dict(os.environ, DUOMU_HOME=str(self.path / "home"),
+        env = dict(os.environ, HOME=str(self.path / "home"), DUOMU_HOME=str(self.path / "home"),
                    PATH=str(self.path / "fake") + os.pathsep + os.environ["PATH"])
         result = subprocess.run(
             ["bash", str(ROOT / "scripts/deploy-hub.sh"), NEW, "127.0.0.1:17789",
@@ -154,17 +154,44 @@ class DeployTest(unittest.TestCase):
         self.assertIn("checking reconnect", result.stderr)
         self.assertEqual(self.state["waits"], 2)
         self.assertIn("deployment verified", result.stdout)
+        self.assertFalse(os.path.lexists(self.path / "bin/collie"))
         self.assertEqual(self.deploy().returncode, 0)
         self.assertEqual(self.state["writes"], ["restart:duomu-hub", "worker", "router"])
 
+    def use_real_legacy_binary(self):
+        (self.path / "bin/duomu").rename(self.path / "bin/collie")
+        self.state.update(service="collie-hub", executable="collie", migrating=True)
+
     def test_legacy_collie_hub_transitions_to_duomu_hub(self):
-        self.state["service"] = "collie-hub"
-        self.state["migrating"] = True
+        self.use_real_legacy_binary()
         result = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.state["writes"], ["restart:collie-hub", "worker", "router"])
         self.assertEqual(self.state["service"], "duomu-hub")
         self.assertIn("(duomu-hub)", result.stdout)
+        self.assertFalse((self.path / "bin/collie").is_symlink())
+
+    def test_legacy_restart_failure_restores_real_legacy_binary(self):
+        self.use_real_legacy_binary()
+        self.state["fail_restart"] = True
+        result = self.deploy()
+        self.assertEqual(result.returncode, 30, result.stderr)
+        self.assertIn("restored the previous binary", result.stderr)
+        legacy = self.path / "bin/collie"
+        self.assertFalse(legacy.is_symlink())
+        self.assertIn(OLD, legacy.read_text())
+        self.assertEqual(self.state["machines"][0]["version"], OLD)
+        self.assertEqual(self.state["service"], "collie-hub")
+
+    def test_existing_legacy_symlink_survives_deploy(self):
+        legacy = self.path / "bin/collie"
+        legacy.symlink_to("duomu")
+        before = legacy.lstat()
+        self.state.update(service="collie-hub", executable="collie", migrating=True)
+        result = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(legacy.readlink(), Path("duomu"))
+        self.assertEqual(legacy.lstat().st_ino, before.st_ino)
 
     def test_offline_node_blocks_before_mutation(self):
         self.state["machines"][1]["online"] = False

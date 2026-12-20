@@ -25,6 +25,7 @@ type migrationStatus struct {
 	Migrated bool
 	Pending  bool
 	Error    string
+	binary   string
 }
 
 var selfMigration atomic.Pointer[migrationStatus]
@@ -107,6 +108,7 @@ func runSelfMigration(opts selfMigrationOptions) migrationStatus {
 		Migrated: dataOK && binOK && svcOK && len(errs) == 0,
 		Pending:  pending,
 		Error:    strings.Join(errs, "; "),
+		binary:   exe,
 	}
 	setMigrationStatus(st)
 	return st
@@ -114,9 +116,8 @@ func runSelfMigration(opts selfMigrationOptions) migrationStatus {
 
 const dataDirMigrateMarker = ".duomu-migrating"
 
-// migrateDataDir atomically renames ~/.collie to ~/.duomu and leaves a
-// compatibility symlink ~/.collie -> ~/.duomu. Skipped when DUOMU_HOME or
-// COLLIE_HOME is explicitly configured.
+// migrateDataDir atomically renames ~/.collie to ~/.duomu. Skipped when
+// DUOMU_HOME or COLLIE_HOME is explicitly configured.
 func migrateDataDir(home string) (bool, error) {
 	if duomuHomeEnvSet() || home == "" {
 		return true, nil
@@ -134,28 +135,21 @@ func migrateDataDirAt(oldDir, newDir string) (bool, error) {
 			newStat, nsErr := os.Stat(newDir)
 			oldStat, osErr := os.Stat(oldDir)
 			if nsErr == nil && osErr == nil && os.SameFile(newStat, oldStat) {
-				_ = os.Remove(markerInNew)
-				return true, nil
+				return clearLegacyMigrationMarker(markerInNew)
 			}
 			return false, &dataDirConflictError{OldDir: oldDir, NewDir: newDir}
 		}
 		if os.IsNotExist(oldErr) {
-			if _, merr := os.Lstat(markerInNew); merr == nil {
-				if err := os.Symlink(newDir, oldDir); err != nil {
-					return false, fmt.Errorf("create symlink %s -> %s: %w", oldDir, newDir, err)
-				}
-				_ = os.Remove(markerInNew)
-			}
-			return true, nil
+			return clearLegacyMigrationMarker(markerInNew)
 		}
 		if oldErr != nil {
 			return false, oldErr
 		}
 		if oldInfo.IsDir() && newInfo.IsDir() {
-			if absorbed, err := absorbLegacyImagesShell(oldDir, newDir, markerInNew); err != nil {
+			if absorbed, err := absorbLegacyImagesShell(oldDir, newDir); err != nil {
 				return false, err
 			} else if absorbed {
-				return true, nil
+				return clearLegacyMigrationMarker(markerInNew)
 			}
 			return false, &dataDirConflictError{OldDir: oldDir, NewDir: newDir}
 		}
@@ -179,21 +173,11 @@ func migrateDataDirAt(oldDir, newDir string) (bool, error) {
 		return false, fmt.Errorf("%s is not a directory", oldDir)
 	}
 
-	markerInOld := filepath.Join(oldDir, dataDirMigrateMarker)
-	if err := os.WriteFile(markerInOld, []byte("1\n"), 0o600); err != nil {
-		return false, fmt.Errorf("write migration marker: %w", err)
-	}
 	if err := os.Rename(oldDir, newDir); err != nil {
-		_ = os.Remove(markerInOld)
 		return false, fmt.Errorf("rename %s -> %s: %w", oldDir, newDir, err)
 	}
-	if err := os.Symlink(newDir, oldDir); err != nil {
-		// Keep markerInNew so the next startup finishes symlink creation.
-		return false, fmt.Errorf("create symlink %s -> %s: %w", oldDir, newDir, err)
-	}
-	_ = os.Remove(markerInNew)
-	log.Printf("duomu migrate: moved data dir %s → %s (symlink preserved)", oldDir, newDir)
-	return true, nil
+	log.Printf("duomu migrate: moved data dir %s → %s", oldDir, newDir)
+	return clearLegacyMigrationMarker(markerInNew)
 }
 
 // absorbLegacyImagesShell cleans up a residual ~/.collie directory created on
@@ -202,7 +186,7 @@ func migrateDataDirAt(oldDir, newDir string) (bool, error) {
 // or more cached transcript image files (<20 hex>.<ext>[.tmp]), moving any
 // cached images into newDir/images/ and removing the empty shell so dual-dir
 // checks do not falsely trip.
-func absorbLegacyImagesShell(oldDir, newDir, markerInNew string) (bool, error) {
+func absorbLegacyImagesShell(oldDir, newDir string) (bool, error) {
 	entries, err := os.ReadDir(oldDir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != "images" {
 		return false, nil
@@ -253,12 +237,6 @@ func absorbLegacyImagesShell(oldDir, newDir, markerInNew string) (bool, error) {
 	if err := os.Remove(oldDir); err != nil {
 		return false, fmt.Errorf("remove %s: %w", oldDir, err)
 	}
-	if _, merr := os.Lstat(markerInNew); merr == nil {
-		if err := os.Symlink(newDir, oldDir); err != nil {
-			return false, fmt.Errorf("create symlink %s -> %s: %w", oldDir, newDir, err)
-		}
-		_ = os.Remove(markerInNew)
-	}
 	log.Printf("duomu migrate: absorbed legacy images shell %s into %s", oldDir, newDir)
 	return true, nil
 }
@@ -286,8 +264,9 @@ func isLegacyCachedImageName(name string) bool {
 
 const binMigrateMarker = ".duomu-bin-migrating"
 
-// migrateBinary renames a regular executable named "collie" to "duomu" in the
-// same directory and leaves an atomic relative symlink "collie" -> "duomu".
+// migrateBinary installs the canonical duomu executable beside a real legacy
+// executable. Keep the original file so a service still pointing to it can
+// restart during handoff or rollback.
 func migrateBinary(exe string) (string, bool, error) {
 	if exe == "" {
 		return exe, true, nil
@@ -301,59 +280,40 @@ func migrateBinary(exe string) (string, bool, error) {
 		if rerr != nil {
 			return exe, false, rerr
 		}
-		if filepath.Base(resolved) == "duomu" {
-			return resolved, true, nil
+		exe = resolved
+		if filepath.Base(exe) != "duomu" {
+			return exe, true, nil
 		}
-		return resolved, true, nil
 	}
 
 	dir := filepath.Dir(exe)
-	base := filepath.Base(exe)
 	marker := filepath.Join(dir, binMigrateMarker)
-	legacyPath := filepath.Join(dir, "collie")
-
-	if base == "duomu" {
-		if _, merr := os.Lstat(marker); merr == nil {
-			if err := atomicSymlink("duomu", legacyPath); err != nil {
-				return exe, false, fmt.Errorf("finish symlink %s -> duomu: %w", legacyPath, err)
-			}
-			_ = os.Remove(marker)
-		}
-		return exe, true, nil
+	if filepath.Base(exe) == "duomu" {
+		ok, err := clearLegacyMigrationMarker(marker)
+		return exe, ok, err
 	}
-	if base != "collie" || !fi.Mode().IsRegular() {
+	if filepath.Base(exe) != "collie" || !fi.Mode().IsRegular() {
 		return exe, true, nil
 	}
 
 	dst := filepath.Join(dir, "duomu")
-	if err := os.WriteFile(marker, []byte("1\n"), 0o600); err != nil {
-		return exe, false, fmt.Errorf("write binary migration marker: %w", err)
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		return exe, false, err
 	}
-	if err := os.Rename(exe, dst); err != nil {
-		_ = os.Remove(marker)
-		return exe, false, fmt.Errorf("rename %s -> %s: %w", exe, dst, err)
+	if err := atomicWriteFile(dst, data, fi.Mode().Perm()); err != nil {
+		return exe, false, fmt.Errorf("install %s: %w", dst, err)
 	}
-	if err := atomicSymlink("duomu", exe); err != nil {
-		// Leave marker so the next startup creates the collie -> duomu symlink.
-		return dst, false, fmt.Errorf("create symlink %s -> duomu: %w", exe, err)
-	}
-	_ = os.Remove(marker)
-	log.Printf("duomu migrate: moved binary %s → %s (symlink preserved)", exe, dst)
-	return dst, true, nil
+	log.Printf("duomu migrate: installed binary %s → %s", exe, dst)
+	ok, err := clearLegacyMigrationMarker(marker)
+	return dst, ok, err
 }
 
-func atomicSymlink(target, linkPath string) error {
-	dir := filepath.Dir(linkPath)
-	tmp := filepath.Join(dir, fmt.Sprintf(".%s-link-%d", filepath.Base(linkPath), os.Getpid()))
-	_ = os.Remove(tmp)
-	if err := os.Symlink(target, tmp); err != nil {
-		return err
+func clearLegacyMigrationMarker(path string) (bool, error) {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("remove legacy migration marker %s: %w", path, err)
 	}
-	if err := os.Rename(tmp, linkPath); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return true, nil
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {

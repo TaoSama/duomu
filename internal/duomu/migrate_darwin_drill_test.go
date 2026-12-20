@@ -307,15 +307,15 @@ while true; do sleep 1; done
 	if recoveredPID == 0 {
 		t.Fatalf("launchd did not restart %s after kill -9 %d", newLabel, curPID)
 	}
-	// Simulate crash between data dir rename and symlink creation, then re-run.
-	if err := os.Remove(fakeOldData); err != nil {
-		t.Fatal(err)
-	}
+	// Simulate a marker left over from migration by an older version.
 	if err := os.WriteFile(filepath.Join(fakeNewData, dataDirMigrateMarker), []byte("1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := migrateDataDirAt(fakeOldData, fakeNewData); !ok || err != nil {
 		t.Fatalf("kill-9 data dir recovery: ok=%v err=%v", ok, err)
+	}
+	if _, err := os.Lstat(fakeOldData); !os.IsNotExist(err) {
+		t.Fatalf("legacy data path must remain absent after recovery: %v", err)
 	}
 	if err := syscall.Kill(herdrPID, 0); err != nil {
 		t.Fatalf("mock herdr PID %d died during kill-9 test: %v", herdrPID, err)
@@ -336,9 +336,6 @@ while true; do sleep 1; done
 		t.Fatalf("rollback bootstrap %s: %v (%s)", oldLabel, err, out)
 	}
 	rbPID := waitRunningPID(oldLabel)
-	if err := os.Remove(fakeOldData); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Rename(fakeNewData, fakeOldData); err != nil {
 		t.Fatal(err)
 	}

@@ -226,11 +226,7 @@ const (
 const mainThread = "chat:main"
 
 func newSuper(s *Server, dir string) (*Super, error) {
-	bin, _ := os.Executable()
-	if r, err := filepath.EvalSymlinks(bin); err == nil {
-		bin = r
-	}
-	bin = stableBin(bin, dir)
+	bin := agentCLIPath(dir)
 	sp := &Super{
 		s: s, dir: dir, bin: bin,
 		subs:              map[chan struct{}]bool{},
@@ -801,6 +797,17 @@ func firstLine(s string) string {
 	return s
 }
 
+func agentCLIPath(dir string) string {
+	bin := currentMigrationStatus().binary
+	if bin == "" {
+		bin, _ = os.Executable()
+	}
+	if resolved, err := filepath.EvalSymlinks(bin); err == nil {
+		bin = resolved
+	}
+	return stableBin(bin, dir)
+}
+
 func stableBin(exe, dir string) string {
 	if !strings.Contains(exe, "go-build") {
 		return exe
@@ -821,23 +828,21 @@ func stableBin(exe, dir string) string {
 		os.Remove(tmp)
 		return exe
 	}
-	_ = atomicSymlink("duomu", filepath.Join(dir, "bin", "collie"))
 	return dst
 }
 
-// collieAllow is the Claude Code permission rule set for calling the duomu
-// (and legacy collie) CLI, by its absolute path and by name.
+// collieAllow is the Claude Code permission rule set for calling the Duomu
+// CLI by its supplied path and by name.
 func collieAllow(bin string, extra ...string) []string {
 	rules := []string{
 		"Bash(duomu:*)", "Bash(duomu *)",
-		"Bash(collie:*)", "Bash(collie *)",
-		"Read(~/.duomu/uploads/**)", "Read(~/.collie/uploads/**)",
+		"Read(~/.duomu/uploads/**)",
 	}
 	// Claude matches the resolved path too; home is often a symlink.
 	if up, err := filepath.EvalSymlinks(filepath.Join(collieDir(), "uploads")); err == nil {
 		rules = append(rules, "Read(/"+up+"/**)")
 	}
-	if bin != "" && bin != "duomu" && bin != "collie" {
+	if bin != "" && bin != "duomu" {
 		rules = append(rules, "Bash("+bin+":*)", "Bash("+bin+" *)")
 	}
 	return append(rules, extra...)
