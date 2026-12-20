@@ -942,3 +942,33 @@ test("share-card tokenizeInline keeps currency dollar pairs as plain text and pr
     { kind: "code", text: "\\text{费用} = 10" },
   ]);
 });
+
+test("share-card fence parsing matches CommonMark for multi-backtick, indented and inline triple-backtick lines", () => {
+  const { T } = loadShareCard();
+  const text = [
+    "```inline``` prose stays a paragraph",
+    "",
+    "  ````diff",
+    "   EOF",
+    "   ```",
+    "  +- kept line",
+    "  ````",
+  ].join("\n");
+  const blocks = JSON.parse(JSON.stringify(T.parseMessageBlocks({ role: "collie", text }, "m1")));
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].type, "paragraph");
+  assert.match(blocks[0].text, /prose stays a paragraph/);
+  assert.equal(blocks[1].type, "code");
+  assert.equal(blocks[1].lang, "diff");
+  assert.deepEqual(blocks[1].lines.map((l) => l.text), [" EOF", " ```", "+- kept line"]);
+
+  const bundle = T.resolveContextBundle({
+    target: {
+      id: "m1",
+      role: "collie",
+      text: "Summary\n\n````diff\n ```\nsecret-code-line\n````\n\nDone",
+    },
+  });
+  assert.doesNotMatch(bundle.topic, /secret-code-line/);
+  assert.match(bundle.topic, /Summary \[code\] Done/);
+});

@@ -451,3 +451,100 @@ test("inline dollar math rejects currency pairs while keeping genuine formulas",
   assert.equal((mixed.match(/<span class="md-math(?:\s|")/g) || []).length, 3);
   assert.match(mixed, /<div class="md-math-block\b/);
 });
+
+test("file preview and plain markdown follow CommonMark fence length, tilde, diff and indent rules", () => {
+  const previewOpts = { sourceLines: true, relativeFiles: true };
+
+  // 4-backtick diff fence containing a 1-space context line with 3 backticks.
+  const fourTickDiff = [
+    "````diff",
+    "@@ -10,4 +10,5 @@",
+    " EOF",
+    " ```",
+    "-- old command",
+    "+- new command",
+    "````",
+    "",
+    "Trailing prose",
+  ].join("\n");
+  for (const html of [md(fourTickDiff, previewOpts), md(fourTickDiff)]) {
+    assert.equal((html.match(/<pre\b/g) || []).length, 1);
+    assert.doesNotMatch(html, /<p>[^<]*`<pre|<span[^>]*>`<pre/);
+    assert.match(html, /<code data-lang="diff">[\s\S]* EOF\n ```\n<span class="hl-del">-- old command<\/span>\n<span class="hl-add">\+- new command<\/span><\/code><\/pre>/);
+    assert.match(html, /Trailing prose<\/(?:span|p)>/);
+  }
+  const fourTickPreview = md(fourTickDiff, previewOpts);
+  assert.match(fourTickPreview, /<pre data-source-line="1" data-source-end="7">/);
+  assert.match(fourTickPreview, /<span data-source-line="9">Trailing prose<\/span>/);
+  assert.doesNotMatch(fourTickPreview, /md-code/);
+
+  // Tilde fence containing backtick lines and shorter tilde lines.
+  const tildeDiff = [
+    "~~~~diff",
+    " ```",
+    " ~~~",
+    "+added line",
+    "~~~~",
+  ].join("\n");
+  const tildeHtml = md(tildeDiff, previewOpts);
+  assert.equal((tildeHtml.match(/<pre\b/g) || []).length, 1);
+  assert.match(tildeHtml, /<pre data-source-line="1" data-source-end="5"><code data-lang="diff"> ```\n ~~~\n<span class="hl-add">\+added line<\/span><\/code><\/pre>/);
+
+  // 3-backtick diff fence must not close on +/- backtick lines, mid-line backticks, or 4-space indented backticks.
+  const diffWithTicks = [
+    "```diff",
+    "-```sh",
+    "+```bash",
+    " echo ```inline",
+    "    ```",
+    "-```",
+    "+```",
+    "```",
+  ].join("\n");
+  const diffHtml = md(diffWithTicks, previewOpts);
+  assert.equal((diffHtml.match(/<pre\b/g) || []).length, 1);
+  assert.match(diffHtml, /<pre data-source-line="1" data-source-end="8"><code data-lang="diff"><span class="hl-del">-```sh<\/span>\n<span class="hl-add">\+```bash<\/span>\n echo ```inline\n    ```\n<span class="hl-del">-```<\/span>\n<span class="hl-add">\+```<\/span><\/code><\/pre>/);
+
+  // Indented fence (0-3 spaces) strips up to the opening indentation width.
+  const indented = [
+    "  ```diff",
+    "  +added",
+    "   context",
+    "    four-spaces",
+    "  ```",
+    "After",
+  ].join("\n");
+  const indentedHtml = md(indented, previewOpts);
+  assert.match(indentedHtml, /<pre data-source-line="1" data-source-end="5"><code data-lang="diff"><span class="hl-add">\+added<\/span>\n context\n  four-spaces<\/code><\/pre><p><span data-source-line="6">After<\/span><\/p>/);
+
+  // Per CommonMark §4.5, a 1-space indented ``` closes a 3-backtick fence cleanly without stray spaces,
+  // and inline triple-backtick code on one line never opens a fenced block.
+  const threeTickClosed = md("```diff\n EOF\n ```\noutside\n```", previewOpts);
+  assert.match(threeTickClosed, /<pre data-source-line="1" data-source-end="3"><code data-lang="diff"> EOF<\/code><\/pre><p><span data-source-line="4">outside<\/span><\/p>/);
+  const inlineTriple = md("```inline``` stays prose\nnext line", previewOpts);
+  assert.doesNotMatch(inlineTriple, /<pre\b/);
+  assert.match(inlineTriple, /<code data-chip>inline<\/code> stays prose/);
+});
+
+test("markdown syntax highlighter respects multi-backtick and tilde fences", () => {
+  const { highlightCode } = context.window.duomuHighlight.createHighlighter(esc);
+  const src = [
+    "# Title",
+    "````diff",
+    " EOF",
+    " ```",
+    "+kept inside",
+    "````",
+    "~~~sh",
+    "echo ```",
+    "~~~",
+    "## After",
+  ].join("\n");
+  const html = highlightCode(src, "md");
+  const blocks = [...html.matchAll(/<span class="hl-s">([\s\S]*?)<\/span>/g)].map((m) => m[1]);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0], "````diff\n EOF\n ```\n+kept inside\n````");
+  assert.equal(blocks[1], "~~~sh\necho ```\n~~~");
+  assert.match(html, /<span class="hl-fn"># Title<\/span>/);
+  assert.match(html, /<span class="hl-fn">## After<\/span>/);
+});

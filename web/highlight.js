@@ -242,7 +242,6 @@
         case "md":
           rules = [
             { pat: "^#{1,6}\\s[^\\n]*", cls: "fn" },
-            { pat: "```[\\s\\S]*?(?:```|$)", cls: "s" },
             { pat: "`[^`\\n]+`", cls: "s" },
             { pat: "\\*\\*[^*\\n]+\\*\\*", cls: "k" },
             { pat: "\\[[^\\]\\n]+\\]\\([^)\\n]+\\)", cls: "ty" },
@@ -326,10 +325,29 @@
       }
       return rules ? (GRAMMARS[id] = compileRules(rules, flags)) : null;
     }
+    function highlightMarkdown(code, g) {
+      const openFence = /^( {0,3})(`{3,}|~{3,})([^\r\n]*)\r?$/gm;
+      let out = "", cursor = 0, open;
+      while ((open = openFence.exec(code))) {
+        const [line, , fence, info] = open;
+        if (fence[0] === "`" && info.includes("`")) continue;
+        if (open.index > cursor) out += scanCompiled(code.slice(cursor, open.index), g);
+        const contentStart = open.index + line.length + 1;
+        const closeFence = new RegExp("^ {0,3}" + fence[0] + "{" + fence.length + ",}[ \\t]*\\r?$", "gm");
+        closeFence.lastIndex = contentStart;
+        const close = closeFence.exec(code);
+        const end = close ? close.index + close[0].length : code.length;
+        out += `<span class="hl-s">${esc(code.slice(open.index, end))}</span>`;
+        if (!close) return out;
+        cursor = openFence.lastIndex = end;
+      }
+      return out + (cursor < code.length ? scanCompiled(code.slice(cursor), g) : "");
+    }
     function highlightCode(code, langId) {
       if (!langId || code.length > HL_MAX_BYTES) return esc(code);
       const g = getGrammar(langId);
-      return g ? scanCompiled(code, g) : esc(code);
+      if (!g) return esc(code);
+      return langId === "md" ? highlightMarkdown(code, g) : scanCompiled(code, g);
     }
     return { detectCodeLang, highlightCode, splitHighlightedLines, HL_MAX_BYTES, HL_MAX_LINES };
   }

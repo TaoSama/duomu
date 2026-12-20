@@ -573,15 +573,17 @@
 
       // Fenced blocks: kpi, timeline, mermaid, svg, html card/preview, code
       const fm = line.match(/^( {0,3})(`{3,}|~{3,})(.*)$/);
-      if (fm) {
+      if (fm && !(fm[2][0] === "`" && fm[3].includes("`"))) {
+        const indent = fm[1];
         const fenceChar = fm[2][0];
         const fenceLen = fm[2].length;
         const info = (fm[3] || "").trim();
-        const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
+        const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+        const indentRe = indent ? new RegExp(`^ {1,${indent.length}}`) : null;
         const codeLines = [];
         i++;
         while (i < lines.length && !closeRe.test(lines[i])) {
-          codeLines.push(lines[i]);
+          codeLines.push(indentRe ? lines[i].replace(indentRe, "") : lines[i]);
           i++;
         }
         if (i < lines.length) i++;
@@ -845,8 +847,8 @@
   const entryIdOf = (e) => String(e?.id || e?.client_id || "").trim();
 
   function snippetOf(entry) {
-    const clean = String(entry?.text || "")
-      .replace(/```[\s\S]*?```/g, " [code] ")
+    const raw = String(entry?.text || "").replace(/\r\n?/g, "\n");
+    const clean = window.duomuRichContent.extractFences(raw, () => " [code] ")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .replace(/[#>*`*_~]/g, "")
       .replace(/\s+/g, " ")
