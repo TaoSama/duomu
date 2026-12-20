@@ -282,7 +282,11 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	}
 	progress.publish(sp)
 	if !canRetry {
-		sp.settleTimerRunsForRouterTurnLocked(turn, timerRunStatusFailed, msg, fullMsg, "", now)
+		errLine := fullMsg
+		if private {
+			errLine = msg
+		}
+		sp.settleTimerRunsForRouterTurnLocked(turn, timerRunStatusFailed, msg, errLine, "", now)
 	}
 	sp.routerProblem = next.problem()
 	if notice != nil {

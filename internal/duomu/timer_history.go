@@ -365,8 +365,10 @@ func (sp *Super) settleTimerRunForWorkerLocked(workerName, reTriggerID, status, 
 	if sp == nil || sp.db == nil || workerName == "" {
 		return false
 	}
-	if reTriggerID != "" && sp.settleTimerRunByTriggerLocked(reTriggerID, status, summary, errorLine, "", now) {
-		return true
+	// When the caller explicitly targeted a trigger (--re), settle only that
+	// trigger and never fall through to another running timer on this worker.
+	if strings.TrimSpace(reTriggerID) != "" {
+		return sp.settleTimerRunByTriggerLocked(reTriggerID, status, summary, errorLine, "", now)
 	}
 	ref := "worker:" + workerName
 	rows, err := sp.db.Query(
@@ -423,6 +425,41 @@ func (sp *Super) settleTimerRunsForRouterTurnLocked(turn *routerTurn, status, su
 	}
 }
 
+func (sp *Super) timerTriggerMatchesThreadLocked(triggerID, replyThread string) bool {
+	if sp == nil || sp.db == nil || triggerID == "" {
+		return false
+	}
+	want := strings.TrimSpace(replyThread)
+	if want == "" {
+		want = mainThread
+	}
+	tr, err := sp.deliveryTriggerLocked(triggerID)
+	if err == nil && tr != nil {
+		if tr.Source != "timer" {
+			return false
+		}
+		got := strings.TrimSpace(tr.Thread)
+		if got == "" {
+			got = mainThread
+		}
+		return got == want
+	}
+	var runRef string
+	if err := sp.db.QueryRow(
+		`SELECT worker_or_thread_ref FROM timer_runs
+		 WHERE trigger_id = ? AND status = ?
+		 ORDER BY id DESC LIMIT 1`,
+		triggerID, timerRunStatusRunning,
+	).Scan(&runRef); err != nil {
+		return false
+	}
+	got := strings.TrimSpace(runRef)
+	if got == "" {
+		got = mainThread
+	}
+	return got == want
+}
+
 func (sp *Super) settleTimerRunOnReply(reTriggerID, thread, status, summary, errorLine string) {
 	if sp == nil {
 		return
@@ -430,15 +467,27 @@ func (sp *Super) settleTimerRunOnReply(reTriggerID, thread, status, summary, err
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	now := sp.now()
-	refOverride := ""
-	if strings.HasPrefix(thread, extThreadPrefix) {
-		refOverride = thread
+	replyThread := strings.TrimSpace(thread)
+	if replyThread == "" {
+		replyThread = mainThread
 	}
-	if reTriggerID != "" && sp.settleTimerRunByTriggerLocked(reTriggerID, status, summary, errorLine, refOverride, now) {
+	refOverride := ""
+	if strings.HasPrefix(replyThread, extThreadPrefix) {
+		refOverride = replyThread
+	}
+	// Explicit --re must never fall through to unrelated timers in routerTurn.
+	if strings.TrimSpace(reTriggerID) != "" {
+		sp.settleTimerRunByTriggerLocked(reTriggerID, status, summary, errorLine, refOverride, now)
 		return
 	}
-	if sp.routerTurn != nil {
-		sp.settleTimerRunsForRouterTurnLocked(sp.routerTurn, status, summary, errorLine, refOverride, now)
+	if sp.routerTurn == nil || len(sp.routerTurn.Triggers) == 0 {
+		return
+	}
+	for _, trigID := range sp.routerTurn.Triggers {
+		if !sp.timerTriggerMatchesThreadLocked(trigID, replyThread) {
+			continue
+		}
+		sp.settleTimerRunByTriggerLocked(trigID, status, summary, errorLine, refOverride, now)
 	}
 }
 

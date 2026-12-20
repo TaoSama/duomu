@@ -433,3 +433,153 @@ func TestTimerHistoryAPIResponseAndPermissions(t *testing.T) {
 		t.Fatalf("empty runs response = %s", recEmpty.Body.String())
 	}
 }
+
+func TestTimerHistoryExplicitReNoFallthrough(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	now := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+
+	// 1. Router reply with explicit --re pointing to a non-timer trigger must
+	// not fall through to running timers in routerTurn or overwrite their ref.
+	sp.mu.Lock()
+	tmMain := &Timer{ID: "m70", Spec: "every 1h", Thread: mainThread, Text: "main check", Enabled: true, NextRun: now}
+	sp.st.Timers = append(sp.st.Timers, tmMain)
+	sp.fireTimerLocked(tmMain, now)
+	if len(sp.st.Triggers) == 0 {
+		t.Fatal("expected timer trigger")
+	}
+	timerTrigID := sp.st.Triggers[len(sp.st.Triggers)-1].ID
+	userTrig, userTh := sp.prepareTriggerLocked("chat", "ext:larkx:oc_other", "alice", "unrelated chat", "", routerName, "")
+	sp.publishTriggerLocked(userTrig, userTh)
+	sp.routerTurn = &routerTurn{Triggers: []string{timerTrigID, userTrig.ID}}
+	sp.mu.Unlock()
+
+	now = now.Add(15 * time.Second)
+	sp.settleTimerRunOnReply(userTrig.ID, "ext:larkx:oc_other", timerRunStatusOK, "回复普通消息", "")
+
+	resp, err := sp.listTimerHistory("m70", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Runs) != 1 || resp.Runs[0].Status != timerRunStatusRunning {
+		t.Fatalf("explicit non-timer --re must not settle routerTurn timer: %+v", resp.Runs)
+	}
+	if resp.Runs[0].WorkerOrThreadRef != mainThread {
+		t.Fatalf("worker_or_thread_ref overwritten across threads: got %q, want %q", resp.Runs[0].WorkerOrThreadRef, mainThread)
+	}
+
+	// 2. Worker report with explicit --re pointing to a non-timer trigger must
+	// not fall through and settle a delivered running timer on that worker.
+	sp.mu.Lock()
+	w := &Worker{Name: "w-iso", Thread: mainThread, Status: "running", PaneID: "p-iso", CreatedAt: now}
+	sp.st.Workers["w-iso"] = w
+	tmWorker := &Timer{ID: "m71", Spec: "every 1h", Thread: mainThread, Target: "w-iso", Text: "worker check", Enabled: true, NextRun: now}
+	sp.st.Timers = append(sp.st.Timers, tmWorker)
+	sp.fireTimerLocked(tmWorker, now)
+	wTrig := sp.st.Triggers[len(sp.st.Triggers)-1]
+	wTrig.Status = "delivered"
+	otherTrig, otherTh := sp.prepareTriggerLocked("chat", mainThread, "you", "unrelated worker task", "", "w-iso", "")
+	sp.publishTriggerLocked(otherTrig, otherTh)
+	settled := sp.settleTimerRunForWorkerLocked("w-iso", otherTrig.ID, timerRunStatusOK, "完成普通任务", "", now.Add(10*time.Second))
+	sp.mu.Unlock()
+
+	if settled {
+		t.Fatal("settleTimerRunForWorkerLocked returned true for non-timer --re")
+	}
+	respW, err := sp.listTimerHistory("m71", "", now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(respW.Runs) != 1 || respW.Runs[0].Status != timerRunStatusRunning {
+		t.Fatalf("explicit non-timer --re must not settle worker timer: %+v", respW.Runs)
+	}
+}
+
+func TestTimerHistoryReplyFallbackScopedByThread(t *testing.T) {
+	sp, _, _ := newExtTestHub(t)
+	now := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	sp.nowFn = func() time.Time { return now }
+
+	sp.mu.Lock()
+	tmMain := &Timer{ID: "m80", Spec: "daily 09:00", Thread: mainThread, Text: "main summary", Enabled: true, NextRun: now}
+	tmExt := &Timer{ID: "m81", Spec: "daily 09:00", Thread: "ext:larkx:oc_standup", Text: "group summary", Enabled: true, NextRun: now}
+	sp.st.Timers = append(sp.st.Timers, tmMain, tmExt)
+	sp.fireTimerLocked(tmMain, now)
+	mainTrigID := sp.st.Triggers[len(sp.st.Triggers)-1].ID
+	sp.fireTimerLocked(tmExt, now)
+	extTrigID := sp.st.Triggers[len(sp.st.Triggers)-1].ID
+	sp.routerTurn = &routerTurn{Triggers: []string{mainTrigID, extTrigID}}
+	sp.mu.Unlock()
+
+	// Reply without --re to ext:larkx:oc_standup -> settles ONLY m81.
+	now = now.Add(20 * time.Second)
+	sp.settleTimerRunOnReply("", "ext:larkx:oc_standup", timerRunStatusOK, "已发至例会群", "")
+
+	respMain, err := sp.listTimerHistory("m80", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(respMain.Runs) != 1 || respMain.Runs[0].Status != timerRunStatusRunning || respMain.Runs[0].WorkerOrThreadRef != mainThread {
+		t.Fatalf("ext reply wrongly settled or rewrote main timer: %+v", respMain.Runs)
+	}
+	respExt, err := sp.listTimerHistory("m81", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(respExt.Runs) != 1 || respExt.Runs[0].Status != timerRunStatusOK || respExt.Runs[0].Summary != "已发至例会群" || respExt.Runs[0].WorkerOrThreadRef != "ext:larkx:oc_standup" {
+		t.Fatalf("ext timer did not settle properly: %+v", respExt.Runs)
+	}
+
+	// Reply without --re to chat:main -> now settles m80 cleanly.
+	now = now.Add(10 * time.Second)
+	sp.settleTimerRunOnReply("", mainThread, timerRunStatusOK, "主会话巡检完成", "")
+	respMain, err = sp.listTimerHistory("m80", "", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(respMain.Runs) != 1 || respMain.Runs[0].Status != timerRunStatusOK || respMain.Runs[0].Summary != "主会话巡检完成" || respMain.Runs[0].WorkerOrThreadRef != mainThread {
+		t.Fatalf("main timer did not settle properly: %+v", respMain.Runs)
+	}
+}
+
+func TestTimerHistoryRouterPrivateErrorRedacted(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
+	p := f.panes[pane]
+	p.sim = true
+
+	now := time.Now().UTC()
+	sp.mu.Lock()
+	tmPriv := &Timer{ID: "m90", Spec: "daily 09:00", Thread: "ext:private:room", Text: "private sync", Enabled: true, NextRun: now}
+	sp.st.Timers = append(sp.st.Timers, tmPriv)
+	sp.fireTimerLocked(tmPriv, now)
+	sp.mu.Unlock()
+
+	sp.tick(t.Context())
+	if sp.routerTurn == nil || !sp.routerTurn.RedactError {
+		t.Fatalf("expected routerTurn with RedactError=true, got %+v", sp.routerTurn)
+	}
+
+	p.sim, p.status, p.screen = false, "idle", "■ API Error: 401 (private provider details)\n❯"
+	ageRouterTurn(t, sp, false)
+	sp.routerSettled(t.Context(), pane)
+
+	resp, err := sp.listTimerHistory("m90", "", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Runs) != 1 {
+		t.Fatalf("runs = %+v, want 1", resp.Runs)
+	}
+	run := resp.Runs[0]
+	if run.Status != timerRunStatusFailed {
+		t.Fatalf("status = %q, want failed", run.Status)
+	}
+	if run.Summary != "Agent API error" || run.ErrorLine != "Agent API error" {
+		t.Fatalf("expected redacted summary & error_line, got summary=%q error_line=%q", run.Summary, run.ErrorLine)
+	}
+	if strings.Contains(run.Summary, "private provider details") || strings.Contains(run.ErrorLine, "private provider details") {
+		t.Fatalf("private provider details leaked into timer_runs: %+v", run)
+	}
+}
