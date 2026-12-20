@@ -180,13 +180,14 @@ duomuApp.register(function* (shared) {
     };
     return replyOpts;
   }
-  function renderBackgroundChat(...args) {
-    (0, shared.drawBehindFile)(drawLiveChat, ...args);
+  function renderBackgroundChat(opts) {
+    (0, shared.drawBehindFile)(drawLiveChat, opts);
   }
   function drawLiveChat(opts) {
     if (shared.view === "collie") renderSuper(opts);
   }
   function renderSuper(opts) {
+    (0, shared.discardCoveredDraw)(drawLiveChat);
     renderSuperMain(opts);
     (0, shared.renderRun)();
     (0, shared.syncTopicDecor)?.();

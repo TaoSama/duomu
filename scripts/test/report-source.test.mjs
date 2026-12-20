@@ -237,6 +237,7 @@ function createRenderHarness({ entries = [], agents = [], hist = [], receipts = 
     renderRouterModel() {},
     renderTarget() {},
     renderResourceAlerts() {},
+    discardCoveredDraw() {},
     renderTaskPanel() {},
     crewStripHTML: () => "",
     chatEntries: () => entries,

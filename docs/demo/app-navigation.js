@@ -370,7 +370,9 @@ duomuApp.register(function* (shared) {
       shared.captureViewScroll?.(prevView, prevId, prevIdx);
     }
     if (next !== "file" && prevView === "file") shared.quoteSelection.clear();
-    if (!shared.keepFeedbackFile && (0, shared.$)("#app").classList.contains("has-file") && (next === "file" || matchMedia("(max-width: 1000px)").matches)) (0, shared.closeFilePane)();
+    if (!shared.keepFeedbackFile && (0, shared.$)("#app").classList.contains("has-file") && (next === "file" || matchMedia("(max-width: 1000px)").matches)) {
+      (0, shared.closeFilePane)({ routeChange: true });
+    }
     if (shared.view === "file" && next !== "file") {
       if (typeof shared.abortWideFileLoad === "function") (0, shared.abortWideFileLoad)();
       (0, shared.$)("#rv-body > .fv-html-sandbox")?.remove();

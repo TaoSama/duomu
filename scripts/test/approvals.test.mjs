@@ -219,6 +219,49 @@ test("Router shows the unknown mark on the existing unreadable-dialog card", () 
   assert.match(ctx.html, /class="pill approval-mark attn">需要确认 · 类型不明</);
 });
 
+test("an initial approval read failure draws the pending fallback once", async () => {
+  const pane = "w1:p1";
+  let redraws = 0, settleRetry;
+  const ctx = loadMarkRenderer({
+    state: { agents: [{ pane_id: pane, status: "blocked", kind: "claude", cwd: "/project" }] },
+    view: "collie", title: () => "worker", isLocalRouter: () => false, KIND_LABEL: { claude: "Claude" }, tilde: (cwd) => cwd,
+    api: async (path) => {
+      assert.equal(path, "/ask");
+      throw new Error("temporary read failure");
+    },
+    paneURL: () => "/ask", mutedAsksLocal: new Map(), console: { warn() {} },
+    setInterval(tick, delay) {
+      assert.equal(delay, 4000);
+      settleRetry = tick;
+    },
+    renderBackgroundChat() {
+      redraws++;
+      ctx.renderNeeds();
+    },
+    html: "",
+  });
+  vm.runInContext(`
+    ${fragment("  const superAsks = new Map();", "  function approvalMarkHTML(")}
+    const KEYS = { needs: "needs" };
+    function push(markup) { html += markup; }
+    function renderNeeds() {
+      html = "";
+      ${fragment("    const needs = state.agents.filter", "    renderPendingBar();")}
+    }
+  `, ctx);
+
+  ctx.renderNeeds();
+  assert.doesNotMatch(ctx.html, /class="need"/, "initial read has not settled");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(ctx.html, /class="need" href="#\/p\/w1%3Ap1"/);
+  assert.equal(redraws, 1);
+
+  settleRetry();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(redraws, 1);
+  assert.match(ctx.html, /class="need"/);
+});
+
 for (const box of ["#live", "#super-thread"]) {
   test(`${box} submits the displayed version and refreshes immediately on conflict`, async () => {
     const pane = "w1:p1", calls = [], refreshed = [], notices = [];
