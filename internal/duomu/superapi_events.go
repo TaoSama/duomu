@@ -415,6 +415,11 @@ func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 500, map[string]any{"error": err.Error()})
 				return
 			}
+			if err := deleteTimerRunsTx(tx, id); err != nil {
+				_ = tx.Rollback()
+				writeJSON(w, 500, map[string]any{"error": err.Error()})
+				return
+			}
 			if linkedWatchID != "" {
 				if err := deleteWatchRuleRow(tx, linkedWatchID); err != nil {
 					_ = tx.Rollback()

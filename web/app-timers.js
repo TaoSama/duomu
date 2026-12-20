@@ -16,6 +16,10 @@ duomuApp.register(function* (shared) {
     get updateTimerChannels() { return updateTimerChannels; },
     get timersHTML() { return timersHTML; },
     get resolveTimerConflict() { return resolveTimerConflict; },
+    get openTimerHistory() { return openTimerHistory; },
+    get closeTimerHistory() { return closeTimerHistory; },
+    get toggleTimerHistory() { return toggleTimerHistory; },
+    get renderTimerHistoryDrawer() { return renderTimerHistoryDrawer; },
   };
 
   // ───────────────────────────── timers: picked, not typed
@@ -417,8 +421,15 @@ duomuApp.register(function* (shared) {
   function timersHTML(ts = []) {
     timerList = ts;
     timerEditing = "";
+    if (historyState.openTimerId && !ts.some((t) => t.id === historyState.openTimerId)) {
+      closeTimerHistory({ silent: true });
+    }
     const soon = defaultSoon();
-    setTimeout(() => { const f = (0, shared.$)("#timer-form"); if (f) syncTimerForm(f); });
+    setTimeout(() => {
+      const f = (0, shared.$)("#timer-form");
+      if (f) syncTimerForm(f);
+      if (historyState.openTimerId) renderTimerHistoryDrawer();
+    });
     const idN = (id) => +(/\d+$/.exec(id || "")?.[0] || 0);
     const ms = (s) => { const n = s ? Date.parse(s) : NaN; return n > 0 ? n : NaN; };
     const endMs = (t) => { const l = ms(t.last_run); return isNaN(l) ? ms(t.next_run) : l; };
@@ -432,11 +443,14 @@ duomuApp.register(function* (shared) {
       if (isNaN(ta) !== isNaN(tb)) return isNaN(ta) ? 1 : -1;
       return (tb - ta) || (idN(b.id) - idN(a.id));
     });
-    const timerRow = (t) => `<li class="row" data-timer-id="${(0, shared.esc)(t.id)}">
+    const timerRow = (t) => {
+      const isSelected = historyState.openTimerId === t.id;
+      return `<li class="row${isSelected ? " is-selected" : ""}" data-timer-id="${(0, shared.esc)(t.id)}">
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? (globalThis.DuomuI18n?.t("tm.enabled") ?? "启用") : (globalThis.DuomuI18n?.t("tm.ended") ?? "已结束")}</span>
         <div>${t.title ? `<div class="tm-title">${(0, shared.esc)(t.title)}</div>` : ""}<div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(t.target || "Duomu")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.sendTo", { name: (0, shared.convName)(t.thread) }) ?? ("发到 " + (0, shared.convName)(t.thread)))}</span>` : ""}${t.enabled ? `<span>${globalThis.DuomuI18n?.t("tm.nextRun", { time: (0, shared.sepTime)(t.next_run) }) ?? `下次 ${(0, shared.sepTime)(t.next_run)}`}</span>` : t.last_run ? `<span>${globalThis.DuomuI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? (globalThis.DuomuI18n?.t("tm.ownerYou") ?? "你设的") : (globalThis.DuomuI18n?.t("tm.ownerOther", { who: (0, shared.esc)(t.owner) }) ?? ((0, shared.esc)(t.owner) + " 设的"))}</span>` : ""}</div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
-        <div class="tm-row-acts">${t.enabled ? `<button type="button" class="btn small" data-edit-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button>` : ""}<button type="button" class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></li>`;
+        <div class="tm-row-acts"><button type="button" class="btn small${isSelected ? " is-active" : ""}" data-open-history="${(0, shared.esc)(t.id)}" aria-expanded="${isSelected ? "true" : "false"}">${(0, shared.ico)("history")}${globalThis.DuomuI18n?.t("tm.historyBtn") ?? "历史"}</button>${t.enabled ? `<button type="button" class="btn small" data-edit-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button>` : ""}<button type="button" class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></li>`;
+    };
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("tm.intro") ?? "到点会给 Duomu（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Duomu 自己也会设定时来跟进。"}</p>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", globalThis.DuomuI18n?.t("tm.newTitle") ?? "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
@@ -516,5 +530,365 @@ duomuApp.register(function* (shared) {
     if (!f) return;
     syncTimerForm(f);
   });
+
+  // ───────────────────────────── timer history slide-over drawer
+  const historyState = {
+    openTimerId: "",
+    filter: "all",
+    expandedErrors: new Set(),
+    loading: false,
+    error: "",
+    data: null,
+    seq: 0,
+  };
+  const htx = (key, zh, vars) => (0, shared.tx)(key, zh, vars);
+
+  function formatCompactDuration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return "";
+    if (n < 1000) return "<1s";
+    const totalSec = Math.floor(n / 1000);
+    if (totalSec < 60) return `${totalSec}s`;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    if (mins < 60) return secs ? `${mins}m ${secs}s` : `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return remMins ? `${hrs}h ${remMins}m` : `${hrs}h`;
+  }
+
+  function formatRunDuration(run) {
+    if (!run) return "";
+    if (run.status === "running") {
+      const firedMs = run.fired_at ? Date.parse(run.fired_at) : NaN;
+      if (!Number.isFinite(firedMs)) return "";
+      const elapsed = Math.max(0, Date.now() - firedMs);
+      const dur = formatCompactDuration(elapsed < 1000 ? 1000 : elapsed);
+      return dur ? htx("tm.historyRunningDur", "已运行 {dur}", { dur }) : "";
+    }
+    const dur = formatCompactDuration(run.duration_ms);
+    return dur ? htx("tm.historyDur", "耗时 {dur}", { dur }) : "";
+  }
+
+  function runStatusLabel(st) {
+    if (st === "running") return htx("tm.historyStatusRunning", "运行中");
+    if (st === "failed") return htx("tm.historyStatusFailed", "失败");
+    return htx("tm.historyStatusOK", "成功");
+  }
+
+  function syncHistoryRowState() {
+    const id = historyState.openTimerId;
+    (0, shared.$$)("#auto-body li.row[data-timer-id]").forEach((row) => {
+      const on = !!id && row.dataset.timerId === id;
+      row.classList.toggle("is-selected", on);
+      const btn = row.querySelector("[data-open-history]");
+      if (btn) {
+        btn.classList.toggle("is-active", on);
+        btn.setAttribute("aria-expanded", on ? "true" : "false");
+      }
+    });
+  }
+
+  function ensureHistoryDrawer() {
+    const host = (0, shared.$)("#v-auto");
+    if (!host) return null;
+    let drawer = host.querySelector("#th-drawer");
+    if (!drawer) {
+      drawer = document.createElement("aside");
+      drawer.className = "th-drawer";
+      drawer.id = "th-drawer";
+      drawer.setAttribute("role", "dialog");
+      drawer.setAttribute("aria-modal", "false");
+      drawer.setAttribute("aria-labelledby", "th-title");
+      drawer.hidden = true;
+      drawer.innerHTML = `<header class="th-head">
+          <div class="th-head-text">
+            <h2 class="th-title" id="th-title"></h2>
+            <div class="th-spec" id="th-spec"></div>
+          </div>
+          <button type="button" class="icon-btn" data-close-history aria-label="${(0, shared.esc)(htx("tm.historyCloseAria", "关闭执行历史"))}" title="${(0, shared.esc)(htx("common.close", "关闭"))}">${(0, shared.ico)("x")}</button>
+        </header>
+        <div class="th-subhead">
+          <div class="th-summary-line" id="th-summary-line"></div>
+          <div class="th-filters" id="th-filters" role="group" aria-label="${(0, shared.esc)(htx("tm.historyFilterAria", "按执行状态筛选"))}"></div>
+        </div>
+        <div class="th-body" id="th-body"></div>`;
+      host.appendChild(drawer);
+      drawer.addEventListener("click", (e) => {
+        const closeBtn = e.target.closest("[data-close-history]");
+        if (closeBtn) {
+          closeTimerHistory({ restoreFocus: true });
+          return;
+        }
+        const filterBtn = e.target.closest("[data-history-filter]");
+        if (filterBtn) {
+          historyState.filter = filterBtn.dataset.historyFilter || "all";
+          renderTimerHistoryDrawer();
+          return;
+        }
+        const errBtn = e.target.closest("[data-toggle-error]");
+        if (errBtn) {
+          const rid = errBtn.dataset.toggleError;
+          if (historyState.expandedErrors.has(rid)) historyState.expandedErrors.delete(rid);
+          else historyState.expandedErrors.add(rid);
+          renderTimerHistoryDrawer();
+          return;
+        }
+        const retryBtn = e.target.closest("[data-history-retry]");
+        if (retryBtn && historyState.openTimerId) {
+          void fetchTimerHistory(historyState.openTimerId);
+          return;
+        }
+        const jumpBtn = e.target.closest("[data-jump-ref]");
+        if (jumpBtn) {
+          jumpToHistorySession(jumpBtn.dataset.jumpRef || "", jumpBtn.dataset.jumpLabel || "");
+        }
+      });
+    }
+    return drawer;
+  }
+
+  function jumpToHistorySession(ref, label) {
+    const targetRef = String(ref || "").trim();
+    const displayLabel = label || targetRef || "Duomu";
+    if (!targetRef || targetRef === "chat:main") {
+      closeTimerHistory();
+      location.hash = "#/collie";
+      return;
+    }
+    if (targetRef.startsWith("worker:")) {
+      const name = targetRef.slice("worker:".length);
+      const workers = (shared.sup?.workers || []).filter((w) => w && w.name === name);
+      workers.sort((a, b) => {
+        if (!!a.ended !== !!b.ended) return a.ended ? 1 : -1;
+        return Date.parse(b.created_at || "") - Date.parse(a.created_at || "");
+      });
+      let href = "";
+      for (const w of workers) {
+        href = (0, shared.workerHref)(w);
+        if (href) break;
+      }
+      if (!href) {
+        const past = (shared.hist || []).find((h) => h && h.name === name && h.id);
+        if (past) href = `#/h/${encodeURIComponent(past.id)}`;
+      }
+      if (href) {
+        closeTimerHistory();
+        location.hash = href;
+      } else {
+        (0, shared.toast)(htx("tm.historyJumpMissing", "未找到原会话「{label}」", { label: displayLabel }), "attn");
+      }
+      return;
+    }
+    if (targetRef.startsWith("ext:")) {
+      const rest = targetRef.slice("ext:".length);
+      const idx = rest.indexOf(":");
+      if (idx > 0 && idx < rest.length - 1) {
+        const channel = rest.slice(0, idx);
+        const chatId = rest.slice(idx + 1);
+        closeTimerHistory();
+        location.hash = `#/inbox/${encodeURIComponent(channel)}/${encodeURIComponent(chatId)}`;
+        return;
+      }
+    }
+    (0, shared.toast)(htx("tm.historyJumpMissing", "未找到原会话「{label}」", { label: displayLabel }), "attn");
+  }
+
+  function renderTimerHistoryDrawer() {
+    const host = (0, shared.$)("#v-auto");
+    const drawer = ensureHistoryDrawer();
+    if (!host || !drawer) return;
+    const timer = timerList.find((t) => t.id === historyState.openTimerId);
+    if (!timer) {
+      host.classList.remove("th-drawer-open");
+      drawer.classList.remove("open");
+      drawer.hidden = true;
+      syncHistoryRowState();
+      return;
+    }
+    host.classList.add("th-drawer-open");
+    drawer.hidden = false;
+    requestAnimationFrame(() => {
+      if (historyState.openTimerId === timer.id) drawer.classList.add("open");
+    });
+
+    const titleEl = drawer.querySelector("#th-title");
+    const specEl = drawer.querySelector("#th-spec");
+    const sumEl = drawer.querySelector("#th-summary-line");
+    const filtersEl = drawer.querySelector("#th-filters");
+    const bodyEl = drawer.querySelector("#th-body");
+    const closeBtn = drawer.querySelector("[data-close-history]");
+    if (closeBtn) {
+      closeBtn.setAttribute("aria-label", htx("tm.historyCloseAria", "关闭执行历史"));
+      closeBtn.title = htx("common.close", "关闭");
+    }
+    if (filtersEl) filtersEl.setAttribute("aria-label", htx("tm.historyFilterAria", "按执行状态筛选"));
+
+    titleEl.textContent = timer.title || timer.text || timer.id;
+    const specParts = [describeSpec(timer.spec), htx("tm.historySpecTarget", "交给 {target}", { target: timer.target || "Duomu" })];
+    if (timer.thread?.startsWith("ext:")) {
+      specParts.push(htx("tm.sendTo", "发到 {name}", { name: (0, shared.convName)(timer.thread) }));
+    }
+    specEl.innerHTML = specParts.map((p) => `<span>${(0, shared.esc)(p)}</span>`).join('<span aria-hidden="true">·</span>');
+
+    const data = historyState.data;
+    const maxRuns = data?.retention?.max_runs || 20;
+    const maxDays = data?.retention?.max_days || 30;
+    const runs = Array.isArray(data?.runs) ? data.runs : [];
+    const counts = data?.counts || {
+      total: runs.length,
+      running: runs.filter((r) => r.status === "running").length,
+      ok: runs.filter((r) => r.status === "ok").length,
+      failed: runs.filter((r) => r.status === "failed").length,
+    };
+
+    if (!counts.total) {
+      sumEl.innerHTML = `<span>${(0, shared.esc)(htx("tm.historySummaryEmpty", "近 {max} 次 · 暂无记录", { max: maxRuns }))}</span><span class="th-summary-note">${(0, shared.esc)(htx("tm.historySummaryNoteEmpty", "保留最近 {max} 条（{days} 天内）", { max: maxRuns, days: maxDays }))}</span>`;
+    } else {
+      const runningTail = counts.running > 0 ? htx("tm.historySummaryRunning", " · 运行中 {running}", { running: counts.running }) : "";
+      sumEl.innerHTML = `<span>${(0, shared.esc)(htx("tm.historySummary", "近 {max} 次 · 成功 {ok} / 失败 {failed}", { max: maxRuns, ok: counts.ok, failed: counts.failed }) + runningTail)}</span><span class="th-summary-note">${(0, shared.esc)(htx("tm.historySummaryNote", "最多保留 {max} 条", { max: maxRuns }))}</span>`;
+    }
+
+    const filters = [
+      ["all", htx("tm.historyFilterAll", "全部"), counts.total],
+      ["running", htx("tm.historyStatusRunning", "运行中"), counts.running],
+      ["ok", htx("tm.historyStatusOK", "成功"), counts.ok],
+      ["failed", htx("tm.historyStatusFailed", "失败"), counts.failed],
+    ];
+    filtersEl.innerHTML = filters.map(([key, label, count]) =>
+      `<button type="button" class="log-chip${historyState.filter === key ? " on" : ""}" data-history-filter="${key}" aria-pressed="${historyState.filter === key ? "true" : "false"}">${(0, shared.esc)(label)}<span class="chip-n">${count}</span></button>`
+    ).join("");
+
+    if (historyState.loading && !data) {
+      bodyEl.innerHTML = `<div class="th-empty" aria-busy="true" role="status"><span class="spinner small" aria-hidden="true"></span><div class="th-empty-sub">${(0, shared.esc)(htx("tm.historyLoading", "正在读取执行历史…"))}</div></div>`;
+      syncHistoryRowState();
+      return;
+    }
+    if (historyState.error && !data) {
+      bodyEl.innerHTML = `<div class="th-empty">${(0, shared.ico)("history")}<div class="th-empty-title th-state-err">${(0, shared.esc)(htx("tm.historyLoadFail", "读取执行历史失败"))}</div><div class="th-empty-sub">${(0, shared.esc)(historyState.error)}</div><button type="button" class="btn small" data-history-retry>${(0, shared.esc)(htx("auto.retry", "重试"))}</button></div>`;
+      syncHistoryRowState();
+      return;
+    }
+
+    const filtered = historyState.filter === "all" ? runs : runs.filter((r) => r.status === historyState.filter);
+    if (!filtered.length) {
+      const noRuns = !runs.length;
+      bodyEl.innerHTML = `<div class="th-empty">${(0, shared.ico)("history")}<div class="th-empty-title">${(0, shared.esc)(noRuns ? htx("tm.historyEmptyTitle", "还没有执行记录") : htx("tm.historyFilterEmptyTitle", "当前筛选下没有记录"))}</div><div class="th-empty-sub">${(0, shared.esc)(noRuns ? htx("tm.historyEmptySub", "这条定时尚未触发，首次运行后将自动保留最近 {max} 条摘要（{days} 天内）。", { max: maxRuns, days: maxDays }) : htx("tm.historyFilterEmptySub", "可切换上方状态胶囊查看其他执行记录。"))}</div></div>`;
+      syncHistoryRowState();
+      return;
+    }
+
+    const jumpText = htx("tm.historyJump", "看会话");
+    const jumpTitle = htx("tm.historyJumpTitle", "打开原会话查看完整过程");
+    const errShow = htx("tm.historyErrShow", "查看报错");
+    const errHide = htx("tm.historyErrHide", "收起报错");
+    const errRegion = htx("tm.historyErrRegion", "失败报错详情");
+    const runningFallback = htx("tm.historyRunningFallback", "任务正在执行中…");
+
+    bodyEl.innerHTML = `<ul class="th-list">${filtered.map((r) => {
+      const rid = String(r.id);
+      const isFailed = r.status === "failed" && !!r.error_line;
+      const isOpen = isFailed && historyState.expandedErrors.has(rid);
+      const when = r.fired_at ? (0, shared.sepTime)(r.fired_at) : "";
+      const whenFull = r.fired_at ? (0, shared.fullTime)(r.fired_at) : "";
+      const dur = formatRunDuration(r);
+      const summary = r.summary || (r.status === "running" ? runningFallback : "");
+      return `<li class="th-item" data-run-id="${(0, shared.esc)(rid)}">
+        <div class="th-item-top">
+          <div class="th-item-meta">
+            <span class="th-st is-${(0, shared.esc)(r.status)}"><i class="th-dot" aria-hidden="true"></i>${(0, shared.esc)(runStatusLabel(r.status))}</span>
+            ${when ? `<span${whenFull ? ` title="${(0, shared.esc)(whenFull)}"` : ""}>${(0, shared.esc)(when)}</span>` : ""}
+            ${dur ? `<span>${(0, shared.esc)(dur)}</span>` : ""}
+          </div>
+          <button type="button" class="th-jump" data-jump-ref="${(0, shared.esc)(r.worker_or_thread_ref || "")}" data-jump-label="${(0, shared.esc)(r.ref_label || "")}" title="${(0, shared.esc)(jumpTitle)}">${(0, shared.esc)(jumpText)}${(0, shared.ico)("arrow-up-right")}</button>
+        </div>
+        ${summary ? `<p class="th-summary">${(0, shared.esc)(summary)}</p>` : ""}
+        ${isFailed ? `<div class="th-err-wrap">
+          <button type="button" class="th-err-toggle" data-toggle-error="${(0, shared.esc)(rid)}" aria-expanded="${isOpen ? "true" : "false"}">
+            ${(0, shared.ico)("chevron-down")}<span>${(0, shared.esc)(isOpen ? errHide : errShow)}</span>
+          </button>
+          ${isOpen ? `<div class="th-err-box" role="region" aria-label="${(0, shared.esc)(errRegion)}"><pre class="th-err-line">${(0, shared.esc)(r.error_line)}</pre></div>` : ""}
+        </div>` : ""}
+      </li>`;
+    }).join("")}</ul>`;
+    syncHistoryRowState();
+  }
+
+  async function fetchTimerHistory(id) {
+    const seq = ++historyState.seq;
+    historyState.loading = true;
+    historyState.error = "";
+    renderTimerHistoryDrawer();
+    try {
+      const resp = await (0, shared.api)(`/api/super/timers/${encodeURIComponent(id)}/history`);
+      if (seq !== historyState.seq || historyState.openTimerId !== id) return;
+      historyState.data = resp;
+      historyState.loading = false;
+      historyState.error = "";
+      renderTimerHistoryDrawer();
+    } catch (err) {
+      if (seq !== historyState.seq || historyState.openTimerId !== id) return;
+      historyState.loading = false;
+      historyState.error = err?.message || htx("tm.historyLoadFail", "读取执行历史失败");
+      renderTimerHistoryDrawer();
+    }
+  }
+
+  function openTimerHistory(id) {
+    if (!id) return;
+    historyState.openTimerId = id;
+    historyState.filter = "all";
+    historyState.expandedErrors.clear();
+    historyState.data = null;
+    historyState.error = "";
+    const bodyEl = (0, shared.$)("#th-body");
+    if (bodyEl) bodyEl.scrollTop = 0;
+    syncHistoryRowState();
+    const row = (0, shared.$)(`#auto-body li.row[data-timer-id="${CSS.escape(id)}"]`);
+    if (row) row.scrollIntoView({ block: "nearest" });
+    void fetchTimerHistory(id);
+  }
+
+  function closeTimerHistory({ restoreFocus = false, silent = false, ifTimerId = "" } = {}) {
+    if (ifTimerId && historyState.openTimerId !== ifTimerId) return;
+    const prevId = historyState.openTimerId;
+    if (!prevId && silent) return;
+    historyState.seq++;
+    historyState.openTimerId = "";
+    historyState.filter = "all";
+    historyState.expandedErrors.clear();
+    historyState.loading = false;
+    historyState.error = "";
+    historyState.data = null;
+    const host = (0, shared.$)("#v-auto");
+    const drawer = host?.querySelector("#th-drawer");
+    host?.classList.remove("th-drawer-open");
+    if (drawer) {
+      drawer.classList.remove("open");
+      drawer.hidden = true;
+    }
+    syncHistoryRowState();
+    if (restoreFocus && prevId) {
+      (0, shared.$)(`#auto-body [data-open-history="${CSS.escape(prevId)}"]`)?.focus({ preventScroll: true });
+    }
+  }
+
+  function toggleTimerHistory(id) {
+    if (!id) return;
+    if (historyState.openTimerId === id) {
+      closeTimerHistory({ restoreFocus: true });
+    } else {
+      openTimerHistory(id);
+    }
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !historyState.openTimerId) return;
+      if (document.querySelector?.("dialog[open]")) return;
+      e.preventDefault();
+      closeTimerHistory({ restoreFocus: true });
+    });
+  }
 
 });

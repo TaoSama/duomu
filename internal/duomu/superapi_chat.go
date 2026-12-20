@@ -415,6 +415,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			return s.sup.routerReplyRunInfo(r.Context())
 		}, wakePlan, wakeOwner, replySettleWait)
 		if err != nil {
+			s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusFailed, "", err.Error())
 			status := 400
 			var commitErr outboxCommitError
 			if errors.As(err, &commitErr) {
@@ -425,6 +426,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			}
 			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
+		}
+		if sent != nil && (sent.State == extproto.DeliveryFailed || sent.State == extproto.DeliveryExpired) {
+			s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusFailed, "", orStr(sent.Reason, "渠道发送失败"))
+		} else {
+			s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusOK, body.Text, "")
 		}
 		status, resp := replyOutcome(sent)
 		if wakeTimer != nil {
@@ -521,6 +527,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
+	s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusOK, body.Text, "")
 	if len(e.Options) > 0 || e.Check {
 		s.sup.recordPromiseAction(actionScope, promiseActionAsk)
 	}

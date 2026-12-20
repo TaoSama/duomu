@@ -168,6 +168,7 @@ duomuApp.register(function* (shared) {
     const link = (0, shared.inboxLink)(shared.current || "", { extension: true }), embedded = (0, shared.workbenchInbox)();
     if (link && !shared.activeInboxLink) (0, shared.openInboxLink)(link);
     const tab = (0, shared.shownAutoTab)();
+    if (tab !== "timers" && typeof shared.closeTimerHistory === "function") shared.closeTimerHistory({ silent: true });
     if (tab !== "hooks" || (0, shared.hooksSub)() !== "ext/kb") shared.stopKBSettingsPoll?.();
     // The KB tab opts the shared body into edge-to-edge layout; every other
     // tab restores the standard centered reading column.

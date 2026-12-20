@@ -109,7 +109,10 @@ func (sp *Super) pruneMaintenanceData(now time.Time, opts dbMaintenanceOpts) (de
 	if err != nil {
 		return delTrigs, delTimers, err
 	}
-	return delTrigs, delTimers, sp.pruneReportReceipts(now)
+	if err := sp.pruneReportReceipts(now); err != nil {
+		return delTrigs, delTimers, err
+	}
+	return delTrigs, delTimers, sp.pruneTimerRuns(now)
 }
 
 // pruneTerminalTriggers deletes expired terminal triggers in bounded batches.
@@ -252,6 +255,11 @@ func (sp *Super) deleteStaleTimerBatchLocked(batch []string, cutoff time.Time) (
 	}
 	for _, id := range staleIDs {
 		if _, err := stmt.Exec(id); err != nil {
+			stmt.Close()
+			tx.Rollback()
+			return nil, err
+		}
+		if err := deleteTimerRunsTx(tx, id); err != nil {
 			stmt.Close()
 			tx.Rollback()
 			return nil, err

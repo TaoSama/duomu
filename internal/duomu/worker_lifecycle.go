@@ -119,6 +119,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 		return
 	}
 	sp.failWorkerDocTurnLocked(w, docWorkerExited)
+	sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusFailed, w.Name+" 的 CLI 已退出", orStr(tail, w.Kind+" is no longer running in its pane"), sp.now())
 	if w.CompletionSeq > 0 || !w.ReportAt.IsZero() {
 		t := sp.ingestWorkerEventLocked(w.Thread, w.Name, fmt.Sprintf(
 			"worker %s: %s is no longer running in its pane. Inspect the terminal before resuming. Last lines:\n%s",
@@ -238,22 +239,26 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			}
 			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 			sp.markWorkerRuntimeError(w)
+			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
 			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
 			return
 		}
 		if text == "" {
 			if reply.noReply {
 				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
+				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "本轮助手没有答复", "no assistant reply produced")
 				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
 			if reply.readErr != "" {
 				sp.s.ext.failDocTurn(request, "读取会话记录失败，请在 Duomu 查看会话")
 				log.Printf("worker %s: read conversation transcript: %s", w.Name, reply.readErr)
+				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "读取会话记录失败", reply.readErr)
 				sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
 			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Duomu 查看会话")
+			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "找不到会话记录", "conversation transcript not found")
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
@@ -278,6 +283,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			return sp.workerRunInfo(ctx, &snapshot)
 		}); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
+			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "发回外部会话失败", err.Error())
 			if out == nil {
 				sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
 			}
@@ -285,6 +291,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", w.Name))
 			}
 		} else {
+			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusOK, text, "")
 			sp.clearWorkerRecovery(w)
 		}
 		return
@@ -331,9 +338,14 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	if stop != "" {
 		// Its agent stopped it (out of quota, logged out, the API down):
 		// the turn ended, the work did not.
-		stopActivity = sp.workerStoppedAtLocked(w, stop, summary, occurredAt, time.Now())
+		now := sp.now()
+		stopActivity = sp.workerStoppedAtLocked(w, stop, summary, occurredAt, now)
+		if w.ResumeAt.IsZero() {
+			sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusFailed, orStr(summary, stop), stop, now)
+		}
 		return
 	}
+	sp.settleTimerRunForWorkerLocked(w.Name, "", timerRunStatusOK, orStr(summary, timerRunFallbackSummary), "", sp.now())
 	if sp.shouldSuppressSettledByReportLocked(w, snapshot.ReportAt, reply, screenEvidence) {
 		return
 	}

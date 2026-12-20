@@ -169,6 +169,13 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 	}) {
 		return nil
 	}
+	if !retry {
+		for _, t := range list {
+			if t.Source == "timer" && t.Status == "failed" {
+				sp.settleTimerRunByTriggerLocked(t.ID, timerRunStatusFailed, reason, reason, "", now)
+			}
+		}
+	}
 	if progress != nil {
 		sp.routerProblem = ""
 		if progress.turn != nil {

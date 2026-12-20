@@ -593,4 +593,5 @@ func (sp *Super) fireTimerLocked(t *Timer, now time.Time) {
 		tr.Title = t.displayTitle()
 	}
 	sp.publishTriggerLocked(tr, th)
+	sp.recordTimerRunStartLocked(t, tr, now)
 }

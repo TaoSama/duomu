@@ -2,6 +2,22 @@
 (() => {
   const demoFetch = window.fetch.bind(window);
   const stateOverrides = new Map();
+  const agoISO = (min) => new Date(Date.now() - min * 60_000).toISOString();
+  const historyStore = new Map([
+    ["tm1", [
+      { id: 1004, timer_id: "tm1", fired_at: agoISO(1), duration_ms: 0, status: "running", summary: "正在汇总进行中的任务进展与待确认项…", error_line: "", worker_or_thread_ref: "chat:main", ref_label: "Duomu" },
+      { id: 1003, timer_id: "tm1", fired_at: agoISO(60 * 24), duration_ms: 14200, status: "ok", summary: "已巡检 4 项进行中任务，无阻塞项。", error_line: "", worker_or_thread_ref: "chat:main", ref_label: "Duomu" },
+      { id: 1002, timer_id: "tm1", fired_at: agoISO(60 * 48), duration_ms: 21500, status: "failed", summary: "拉取构建节点状态超时，其余任务检查正常。", error_line: "ssh build-node-02: dial tcp 192.0.2.22:22: i/o timeout", worker_or_thread_ref: "chat:main", ref_label: "Duomu" },
+      { id: 1001, timer_id: "tm1", fired_at: agoISO(60 * 72), duration_ms: 11800, status: "ok", summary: "已整理 3 项待跟进进展并汇总到主对话。", error_line: "", worker_or_thread_ref: "chat:main", ref_label: "Duomu" },
+    ]],
+    ["tm4", [
+      { id: 2002, timer_id: "tm4", fired_at: agoISO(60 * 18), duration_ms: 18400, status: "ok", summary: "周中回归用例全部通过，无新增失败项。", error_line: "", worker_or_thread_ref: "chat:main", ref_label: "Duomu" },
+      { id: 2001, timer_id: "tm4", fired_at: agoISO(60 * 96), duration_ms: 16900, status: "ok", summary: "发版前测试回归核对完成，校验结果一致。", error_line: "", worker_or_thread_ref: "chat:main", ref_label: "Duomu" },
+    ]],
+    ["tm3", [
+      { id: 3001, timer_id: "tm3", fired_at: agoISO(50), duration_ms: 24300, status: "ok", summary: "已生成发布验收摘要，所有检查项均通过。", error_line: "", worker_or_thread_ref: "chat:main", ref_label: "Duomu" },
+    ]],
+  ]);
   const patchTimer = (t) => {
     if (!t || !stateOverrides.has(t.id)) return t;
     const ov = stateOverrides.get(t.id);
@@ -35,10 +51,30 @@
       return Response.json(data, { status: res.status, headers: res.headers });
     }
 
+    if (path.startsWith("/api/super/timers/") && path.endsWith("/history") && method === "GET") {
+      const id = decodeURIComponent(path.slice("/api/super/timers/".length, -"/history".length));
+      const listRes = await demoFetch("/api/super/timers");
+      const listData = listRes.ok ? await listRes.json() : { timers: [] };
+      const exists = (listData.timers || []).some((x) => x.id === id);
+      if (!exists) return Response.json({ error: "no timer " + id }, { status: 404 });
+      const statusFilter = url.searchParams.get("status") || "";
+      const allRuns = (historyStore.get(id) || []).slice(0, 20);
+      const counts = {
+        total: allRuns.length,
+        running: allRuns.filter((r) => r.status === "running").length,
+        ok: allRuns.filter((r) => r.status === "ok").length,
+        failed: allRuns.filter((r) => r.status === "failed").length,
+      };
+      const runs = statusFilter ? allRuns.filter((r) => r.status === statusFilter) : allRuns;
+      return Response.json({ timer_id: id, retention: { max_runs: 20, max_days: 30 }, counts, runs });
+    }
+
     if (path.startsWith("/api/super/timers/") && method === "POST") {
       const rest = path.slice("/api/super/timers/".length);
       if (rest.endsWith("/delete")) {
-        stateOverrides.delete(decodeURIComponent(rest.slice(0, -"/delete".length)));
+        const delId = decodeURIComponent(rest.slice(0, -"/delete".length));
+        stateOverrides.delete(delId);
+        historyStore.delete(delId);
         return demoFetch(input, init);
       }
       const id = decodeURIComponent(rest);

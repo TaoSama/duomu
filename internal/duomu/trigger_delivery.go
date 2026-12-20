@@ -276,6 +276,19 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	}) {
 		return
 	}
+	if !retry {
+		now := sp.now()
+		for _, t := range list {
+			if t.Source != "timer" {
+				continue
+			}
+			if failure != "" && t.Status == "failed" {
+				sp.settleTimerRunByTriggerLocked(t.ID, timerRunStatusFailed, failure, failure, "", now)
+			} else if failure == "" && target == routerName && !strings.HasPrefix(t.Thread, extThreadPrefix) {
+				sp.updateTimerRunRefByTriggerLocked(t.ID, mainThread)
+			}
+		}
+	}
 	if updateFairness {
 		if externalDelivery(first) {
 			sp.routerPreferOrdinary = true

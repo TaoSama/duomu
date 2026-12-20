@@ -198,6 +198,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	fullMsg, class, kind := routerScreenErrorFull(rr.Text, replied)
 	if fullMsg == "" {
 		if sp.finishRouterTurnLocked(turn) {
+			sp.settleTimerRunsForRouterTurnLocked(turn, timerRunStatusOK, timerRunFallbackSummary, "", "", sp.now())
 			sp.routerProblem = ""
 			sample, err := sp.promiseSnapshotLocked(turn)
 			if err != nil {
@@ -280,6 +281,9 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 	progress.publish(sp)
+	if !canRetry {
+		sp.settleTimerRunsForRouterTurnLocked(turn, timerRunStatusFailed, msg, fullMsg, "", now)
+	}
 	sp.routerProblem = next.problem()
 	if notice != nil {
 		sp.appendEntryLocked(notice)

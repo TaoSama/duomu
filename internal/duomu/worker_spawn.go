@@ -848,5 +848,10 @@ func (sp *Super) submitReport(ctx context.Context, req reportRequest) (*reportRe
 	if w.PaneID != "" {
 		sp.confirmReferencedReceiptLocked(ref, name, w.PaneID, e.At)
 	}
+	reportStatus, reportErr := timerRunStatusOK, ""
+	if isBlockedReport(req.Text) {
+		reportStatus, reportErr = timerRunStatusFailed, req.Text
+	}
+	sp.settleTimerRunForWorkerLocked(name, req.Re, reportStatus, req.Text, reportErr, updated.ReportAt)
 	return receipt, false, nil
 }

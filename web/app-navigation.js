@@ -383,6 +383,7 @@ duomuApp.register(function* (shared) {
       // The hidden auto view keeps its DOM connected; stop the KB settings
       // poll explicitly so a detached-looking card cannot keep requesting.
       shared.stopKBSettingsPoll?.();
+      if (typeof shared.closeTimerHistory === "function") shared.closeTimerHistory({ silent: true });
     }
     if (shared.view === "devices" && next !== "devices") {
       clearInterval(shared.devTimer);
