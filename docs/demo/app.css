@@ -447,6 +447,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .boot-title { margin: 0; font-size: var(--fs-lead); font-weight: var(--fw-strong); letter-spacing: var(--ls-title); color: var(--fg); }
 .boot-detail { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--t-desc); }
 .boot-actions { display: flex; align-items: center; justify-content: center; padding-top: 4px; }
+.boot-actions .btn { height: clamp(32px, var(--btn-h), 34px); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .boot-actions .btn { min-height: 44px; min-width: 120px; }
+  .boot-actions .btn { height: auto; min-height: 44px; min-width: 120px; }
 }

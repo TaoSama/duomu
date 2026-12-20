@@ -627,3 +627,84 @@ test("failed cold start aborts hung /api/super and /api/state so retries are not
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(run.appNode.hidden, false, "manual retry boots cleanly after aborting stale fetches");
 });
+
+test("stale boot-attempt /api/hubs is aborted on failure and late 401 from an older boot generation never forces login", async () => {
+  const hubsCalls = [];
+  let sessionCalls = 0;
+  const run = startupWithBootRuntime({
+    hash: "",
+    loadHubsImpl: (opts) => {
+      hubsCalls.push(opts);
+      return new Promise(() => {});
+    },
+    apiImpl: (path) => {
+      if (path === "/api/session") {
+        sessionCalls++;
+        if (sessionCalls === 1) return Promise.reject(Object.assign(new Error("503"), { status: 503 }));
+        return Promise.resolve({ ok: true });
+      }
+      if (path === "/api/state") return Promise.resolve({ ok: true, agents: [], shells: [] });
+      return Promise.resolve({ entries: [] });
+    },
+  });
+  await run.run;
+  assert.equal(hubsCalls.length, 1);
+  assert.equal(hubsCalls[0]?.bootGen, 1, "first boot passes bootGen 1 to loadHubs");
+  assert.equal(hubsCalls[0]?.signal?.aborted, true, "failed first boot aborts its /api/hubs signal immediately");
+
+  run.context.retryBoot();
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(hubsCalls.length, 2);
+  assert.equal(hubsCalls[1]?.bootGen, 2, "retry advances bootGen to 2");
+  assert.equal(run.appNode.hidden, false);
+
+  // Verify web/app-hubs.js api() ignores a late 401 from bootGen 1 or an aborted signal while bootGeneration is 2.
+  let loginCalls = 0;
+  let apiExports;
+  const shared = {
+    signOutVersion: 0,
+    bootGeneration: 2,
+    noteBuild() {},
+    showLogin() { loginCalls++; },
+  };
+  const hubsCtx = vm.createContext({
+    shared,
+    fetch: async () => ({
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      headers: { get: () => "application/json" },
+      json: async () => ({ error: "unauthorized" }),
+    }),
+    duomuApp: {
+      register(fn) {
+        const g = fn(shared);
+        apiExports = g.next().value;
+        g.next();
+      },
+    },
+    globalThis: {},
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-hubs.js", import.meta.url), "utf8"), hubsCtx);
+
+  // Stale bootGen 1 returning 401 must NOT trigger showLogin().
+  await assert.rejects(() => apiExports.api("/api/hubs", { bootGen: 1 }), /unauthorized/);
+  assert.equal(loginCalls, 0, "stale bootGen 401 must not kick recovered app to login");
+
+  // Aborted signal returning 401 must NOT trigger showLogin().
+  const abortedCtrl = new AbortController();
+  abortedCtrl.abort();
+  await assert.rejects(() => apiExports.api("/api/hubs", { signal: abortedCtrl.signal, bootGen: 2 }), /unauthorized/);
+  assert.equal(loginCalls, 0, "aborted request 401 must not trigger login");
+
+  // Current bootGen 2 returning genuine 401 MUST trigger showLogin().
+  await assert.rejects(() => apiExports.api("/api/hubs", { bootGen: 2 }), /unauthorized/);
+  assert.equal(loginCalls, 1, "genuine current-generation 401 still transitions to login");
+});
+
+test("boot retry button enforces desktop 32-34px floor across all skins and 44px on mobile", () => {
+  const css = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
+  assert.match(css, /\.boot-actions\s+\.btn\s*\{\s*height:\s*clamp\(32px,\s*var\(--btn-h\),\s*34px\);/, "desktop boot retry height clamps --btn-h to 32-34px (Linear included)");
+  assert.match(css, /@media\s*\(max-width:\s*760px\),\s*\(max-height:\s*500px\)\s*and\s*\(pointer:\s*coarse\)\s*\{[^}]*\.boot-actions\s+\.btn\s*\{[^}]*min-height:\s*44px;/, "mobile boot retry keeps 44px touch target");
+});

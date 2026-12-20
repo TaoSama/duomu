@@ -722,8 +722,12 @@ test("archived background refresh does not abort an in-flight load-more paginati
   assert.equal(inflight[0].aborted, false, "background refresh must not abort in-flight load-more");
   assert.equal(inflight[1].aborted, false);
 
-  // Resolve refresh first (head 1..200), then load-more (221..240).
+  // Resolve refresh first (head 1..200 + tail chunk 201..220), then load-more (221..240).
   inflight[1].resolve({ sessions: db.slice(0, 200), next: `${db[199].ms}:${db[199].id}` });
+  await new Promise(setImmediate);
+  assert.equal(inflight.length, 3, "refresh continues to revalidate visited tail beyond 200");
+  assert.equal(inflight[0].aborted, false, "tail revalidation still does not abort load-more");
+  inflight[2].resolve({ sessions: db.slice(200, 220), next: `${db[219].ms}:${db[219].id}` });
   await refreshPromise;
   assert.equal(page.rows.length, 220);
   inflight[0].resolve({ sessions: db.slice(220, 240), next: `${db[239].ms}:${db[239].id}` });
@@ -744,8 +748,11 @@ test("archived background refresh does not abort an in-flight load-more paginati
   assert.equal(page.rows.length, 260);
   assert.equal(page.next, "");
   inflight[0].resolve({ sessions: db.slice(0, 200), next: `${db[199].ms}:${db[199].id}` });
+  await new Promise(setImmediate);
+  assert.equal(inflight.length, 3);
+  inflight[2].resolve({ sessions: db.slice(200, 240), next: `${db[239].ms}:${db[239].id}` });
   await refresh2;
-  assert.equal(page.rows.length, 260, "late refresh must keep newly appended tail 201..260");
+  assert.equal(page.rows.length, 260, "late refresh must keep newly appended tail 241..260");
   assert.equal(page.next, "", "late refresh must keep exhausted tail cursor");
 
   // Authoritative refresh returning empty cursor (all rows fit in head after deletions) aborts stale load-more.
@@ -761,4 +768,170 @@ test("archived background refresh does not abort an in-flight load-more paginati
   assert.equal(page.next, "");
   await staleMore;
   assert.equal(page.rows.length, 120);
+});
+
+test("archived refresh revalidates visited tail beyond 200 and removes server-deleted tail rows", async () => {
+  const mkArchived = (i) => {
+    const ms = 2_000_000_000_000 - i * 1000;
+    return {
+      id: `s-${String(i).padStart(3, "0")}`,
+      kind: "codex",
+      archived_at: new Date(ms).toISOString(),
+      version: 1,
+      ms,
+    };
+  };
+  let db = Array.from({ length: 260 }, (_, idx) => mkArchived(idx + 1));
+  const api = async (path) => {
+    if (path.startsWith("/api/session-lifecycle/counts")) return { stopped: 0, archived: db.length, archived_total: db.length };
+    const q = new URLSearchParams(path.split("?")[1] || "");
+    const limit = Math.min(200, Math.max(20, Number(q.get("limit")) || 20));
+    let list = db;
+    const before = q.get("before");
+    if (before) {
+      const [stamp, id] = before.split(":");
+      const ms = Number(stamp);
+      list = db.filter((row) => row.ms < ms || (row.ms === ms && row.id < id));
+    }
+    const slice = list.slice(0, limit);
+    const hasMore = list.length > limit;
+    const last = slice.at(-1);
+    return { sessions: slice, next: hasMore && last ? `${last.ms}:${last.id}` : "" };
+  };
+  const page = { rows: db.slice(0, 220), kind: "", next: `${db[219].ms}:${db[219].id}` };
+  const f = createSidebarFixture(
+    { sideView: "status", sideFold: { "status:archived": false } },
+    {
+      api,
+      pages: { stopped: { rows: [], kind: null, next: "" }, archived: page },
+      counts: { kind: "", counts: { stopped: 0, archived: 260, archived_total: 260 } },
+    },
+  );
+  f.renderSessions();
+
+  // Delete s-210 from the visited >200 tail and add a new head item s-000.
+  const headNew = {
+    id: "s-000",
+    kind: "codex",
+    archived_at: new Date(2_000_000_010_000).toISOString(),
+    version: 1,
+    ms: 2_000_000_010_000,
+  };
+  db = [headNew, ...db.filter((row) => row.id !== "s-210")];
+
+  f.poll();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  assert.equal(page.rows[0].id, "s-000", "newly archived head item is prepended");
+  assert.equal(page.rows.some((row) => row.id === "s-210"), false, "deleted tail row s-210 is removed authoritatively");
+  assert.equal(page.rows.some((row) => row.id === "s-220"), true, "live tail row s-220 stays visible");
+  assert.ok(page.rows.length > 200, `visited depth beyond 200 is preserved (got ${page.rows.length})`);
+
+  // A second refresh keeps s-210 absent and list stable.
+  f.poll();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(page.rows.some((row) => row.id === "s-210"), false);
+});
+
+test("late load-more response cannot overwrite a newer re-archived head record or break ordering", async () => {
+  const mkArchived = (i) => {
+    const ms = Date.parse("2026-12-21T03:33:00.000Z") - i * 1000;
+    return {
+      id: `s-${String(i).padStart(3, "0")}`,
+      kind: "codex",
+      archived_at: new Date(ms).toISOString(),
+      version: 1,
+      ms,
+    };
+  };
+  const db = Array.from({ length: 260 }, (_, idx) => mkArchived(idx + 1));
+  const inflight = [];
+  const api = (path, opts = {}) => new Promise((resolve, reject) => {
+    if (path.startsWith("/api/session-lifecycle/counts")) {
+      resolve({ stopped: 0, archived: db.length, archived_total: db.length });
+      return;
+    }
+    const rec = { path, signal: opts.signal, aborted: false, resolve, reject };
+    opts.signal?.addEventListener("abort", () => {
+      rec.aborted = true;
+      reject(Object.assign(new Error("Aborted"), { name: "AbortError" }));
+    });
+    inflight.push(rec);
+  });
+  const page = { rows: db.slice(0, 220), kind: "", next: `${db[219].ms}:${db[219].id}` };
+  const loader = vm.runInNewContext([
+    groupsCode,
+    sideGroupsCode,
+    "function readOnOpen() {}",
+    loaderCode,
+    "({ loadLifecycle })",
+  ].join("\n"), {
+    lifecycle: { stopped: { rows: [], kind: null, next: "" }, archived: page },
+    lifecycleCounts: { kind: "", counts: { stopped: 0, archived: 260, archived_total: 260 } },
+    sideView: "status",
+    sideKind: "",
+    sideFold: { "status:archived": false },
+    api,
+    AbortController, URLSearchParams,
+    document: { hidden: false },
+    setInterval() {},
+    console: { warn() {} },
+    toast() {},
+    renderSessions() {},
+    AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
+    store: { get: (k, d) => ({ sideView: "status", sideKind: "", sideFold: { "status:archived": false } }[k] ?? d), set() {} },
+  });
+
+  // 1. Suspend load-more that will later deliver stale s-250 at 03:29:10Z (version 1).
+  const staleS250 = {
+    id: "s-250",
+    kind: "codex",
+    archived_at: "2026-12-21T03:29:10.000Z",
+    version: 1,
+    ms: Date.parse("2026-12-21T03:29:10.000Z"),
+  };
+  const morePromise = loader.loadLifecycle("archived", true);
+  assert.equal(inflight.length, 1);
+
+  // 2. Re-archive s-250 to the top of the list at 03:33:21Z (version 2) and finish refresh FIRST.
+  const freshS250 = {
+    id: "s-250",
+    kind: "codex",
+    archived_at: "2026-12-21T03:33:21.000Z",
+    version: 2,
+    ms: Date.parse("2026-12-21T03:33:21.000Z"),
+  };
+  const refreshedDb = [freshS250, ...db.filter((r) => r.id !== "s-250")];
+  const refreshPromise = loader.loadLifecycle("archived", false);
+  assert.equal(inflight.length, 2);
+  inflight[1].resolve({ sessions: refreshedDb.slice(0, 200), next: `${refreshedDb[199].ms}:${refreshedDb[199].id}` });
+  await new Promise(setImmediate);
+  assert.equal(inflight.length, 3);
+  inflight[2].resolve({ sessions: refreshedDb.slice(200, 221), next: `${refreshedDb[220].ms}:${refreshedDb[220].id}` });
+  await refreshPromise;
+  assert.equal(page.rows[0].id, "s-250");
+  assert.equal(page.rows[0].archived_at, "2026-12-21T03:33:21.000Z");
+
+  // 3. Stale load-more finally resolves with s-221..s-249 + stale s-250 (03:29:10Z, version 1).
+  const stalePage = [...db.slice(220, 249), staleS250];
+  inflight[0].resolve({ sessions: stalePage, next: `${staleS250.ms}:${staleS250.id}` });
+  await morePromise;
+
+  assert.equal(page.rows[0].id, "s-250", "s-250 stays at index 0");
+  assert.equal(page.rows[0].archived_at, "2026-12-21T03:33:21.000Z", "stale load-more must not roll back fresher archived_at");
+  assert.equal(page.rows[0].version, 2, "newer version wins on overlap");
+  assert.equal(page.rows.filter((r) => r.id === "s-250").length, 1, "no duplicate s-250 entry");
+  for (let i = 1; i < page.rows.length; i++) {
+    const prevMs = Date.parse(page.rows[i - 1].archived_at);
+    const curMs = Date.parse(page.rows[i].archived_at);
+    assert.ok(
+      prevMs > curMs || (prevMs === curMs && page.rows[i - 1].id > page.rows[i].id),
+      `rows must remain strictly sorted desc at index ${i}: ${page.rows[i - 1].id} vs ${page.rows[i].id}`,
+    );
+  }
+  assert.equal(page.next, `${staleS250.ms}:${staleS250.id}`, "cursor advances to the deeper boundary");
 });

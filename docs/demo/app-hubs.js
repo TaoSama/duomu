@@ -73,8 +73,10 @@ duomuApp.register(function* (shared) {
     }
     if (res.status === 401) {
       const currentAuthVersion = typeof shared.signOutVersion === "number" ? shared.signOutVersion : 0;
-      // Only the session that started this request may trigger the login transition.
-      if (!r.hub && authVersion === currentAuthVersion) (0, shared.showLogin)();
+      const staleBoot = !!opts.signal?.aborted ||
+        (typeof opts.bootGen === "number" && typeof shared.bootGeneration === "number" && opts.bootGen !== shared.bootGeneration);
+      // Only the session and boot generation that started this request may trigger the login transition.
+      if (!r.hub && !staleBoot && authVersion === currentAuthVersion) (0, shared.showLogin)();
       throw Object.assign(new Error(r.hub ? (globalThis.DuomuI18n?.t("hub.unrecognized", { name: r.hub.name }) ?? `${r.hub.name} 不认这个浏览器了，在「设备」里重新添加它`) : "unauthorized"), { status: res.status });
     }
     if (!res.ok) {

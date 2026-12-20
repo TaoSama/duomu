@@ -267,8 +267,15 @@ duomuApp.register(function* (shared) {
       if (es.readyState === EventSource.CLOSED && r.es === es) setTimeout(() => { if (r.es === es) connectHub(h); }, 5000);
     };
   }
-  async function loadHubs() {
-    try { shared.hubs = (await (0, shared.api)("/api/hubs")).hubs || []; } catch { return; }
+  async function loadHubs(opts = {}) {
+    const reqOpts = opts && (opts.signal || typeof opts.bootGen === "number")
+      ? { ...(opts.signal ? { signal: opts.signal } : {}), ...(typeof opts.bootGen === "number" ? { bootGen: opts.bootGen } : {}) }
+      : undefined;
+    let hubs;
+    try { hubs = (await (0, shared.api)("/api/hubs", reqOpts)).hubs || []; } catch { return; }
+    if (opts?.signal?.aborted) return;
+    if (typeof opts?.bootGen === "number" && typeof shared.bootGeneration === "number" && opts.bootGen !== shared.bootGeneration) return;
+    shared.hubs = hubs;
     shared.shareHubsReady = true;
     for (const [k, r] of shared.remote) if (!shared.hubs.some((h) => h.key === k)) { r.es?.close(); shared.remote.delete(k); }
     for (const h of shared.hubs) if (!shared.remote.get(h.key)?.es || shared.remote.get(h.key).url !== h.url) { connectHub(h); shared.remote.get(h.key).url = h.url; }

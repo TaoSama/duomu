@@ -7,6 +7,7 @@ duomuApp.register(function* (shared) {
     get rememberShareTargets() { return rememberShareTargets; },
     get sharePicker() { return sharePicker; },
     get boot() { return boot; },
+    get bootGeneration() { return bootSeq; },
     get retryBoot() { return retryBoot; },
     get resumeBoot() { return resumeBoot; },
     get cancelBootRetry() { return cancelBootRetry; },
@@ -489,7 +490,10 @@ duomuApp.register(function* (shared) {
       if (typeof bootState !== "undefined") bootState = "loading";
       if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("loading");
     }
-    shared.hubsLoaded = (0, shared.loadHubs)();
+    const bootReqOpts = attemptCtrl
+      ? (runId ? { signal: attemptCtrl.signal, bootGen: runId } : { signal: attemptCtrl.signal })
+      : (runId ? { bootGen: runId } : undefined);
+    shared.hubsLoaded = (0, shared.loadHubs)(bootReqOpts);
     if (fromSnap) showApp();
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;
     const initialHash = location.hash;
@@ -497,7 +501,7 @@ duomuApp.register(function* (shared) {
     const startingState = shared.localState;
     const startingFreshness = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
     let startupContentShown = false;
-    const stateRequest = (0, shared.api)("/api/state", attemptCtrl ? { signal: attemptCtrl.signal } : undefined).then((data) => {
+    const stateRequest = (0, shared.api)("/api/state", bootReqOpts).then((data) => {
       if (!stillCurrent() || shared.localState !== startingState) return;
       shared.localShareStateReady = true;
       (0, shared.setLocalState)(data);
@@ -510,8 +514,8 @@ duomuApp.register(function* (shared) {
     if (!fromSnap && attemptCtrl && typeof BOOT_SESSION_TIMEOUT_MS === "number") {
       sesTid = setTimeout(() => abortAttempt(), BOOT_SESSION_TIMEOUT_MS);
     }
-    const sesPromise = (0, shared.api)("/api/session", attemptCtrl ? { signal: attemptCtrl.signal } : undefined);
-    const suPromise = (0, shared.api)("/api/super?workers=summary" + (compactStartup ? "&startup=1" : ""), attemptCtrl ? { signal: attemptCtrl.signal } : undefined);
+    const sesPromise = (0, shared.api)("/api/session", bootReqOpts);
+    const suPromise = (0, shared.api)("/api/super?workers=summary" + (compactStartup ? "&startup=1" : ""), bootReqOpts);
     const suSettled = suPromise.then(
       (value) => ({ status: "fulfilled", value }),
       (reason) => ({ status: "rejected", reason }),
