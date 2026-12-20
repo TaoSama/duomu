@@ -212,7 +212,8 @@ duomuApp.register(function* (shared) {
     const memory = window.duomuTasks.memoryAction(path, shared.esc,
       globalThis.DuomuI18n?.t("task.openInMem", { name: path }) ?? `在记忆里打开 ${path}`);
     if (!f) return `<div class="tp-followup">${(0, shared.esc)(globalThis.DuomuI18n?.t("task.followupNone") ?? "待补跟进")}</div><div class="tp-actions">${delivery}${memory}</div>`;
-    const owner = f.owner || "Duomu";
+    const ownerRaw = String(f.owner || "").trim();
+    const owner = globalThis.duomuActor ? globalThis.duomuActor.display(ownerRaw, "Duomu") : (!ownerRaw || /^(?:collie|router|duomu)$/i.test(ownerRaw) ? "Duomu" : ownerRaw);
     const decision = activeDecision === undefined ? (f.decision || "") : activeDecision;
     const state = {
       review: globalThis.DuomuI18n?.t("task.followupReview", { owner }) ?? `${owner} 核查中`,
@@ -253,7 +254,9 @@ duomuApp.register(function* (shared) {
       const r = d.receipt;
       if (!r?.state) return "";
       const at = stateAt(r) ? `<time class="tp-delivery-time">${(0, shared.esc)(shared.hhmm(stateAt(r)))}</time>` : "";
-      return `<div class="tp-delivery" data-delivery-trigger="${(0, shared.esc)(d.trigger_id || "")}"><span class="tp-delivery-where">${(0, shared.esc)(kindLabel(d.kind))} · ${(0, shared.esc)(d.target || "Duomu")}</span>${window.duomuDeliveryReceipts.status(r.state, at)}</div>`;
+      const targetRaw = String(d.target || "").trim();
+      const targetShown = globalThis.duomuActor ? globalThis.duomuActor.display(targetRaw, "Duomu") : (!targetRaw || /^(?:collie|router|duomu)$/i.test(targetRaw) ? "Duomu" : targetRaw);
+      return `<div class="tp-delivery" data-delivery-trigger="${(0, shared.esc)(d.trigger_id || "")}"><span class="tp-delivery-where">${(0, shared.esc)(kindLabel(d.kind))} · ${(0, shared.esc)(targetShown)}</span>${window.duomuDeliveryReceipts.status(r.state, at)}</div>`;
     }).join("");
     return items ? `<div class="tp-deliveries">${items}</div>` : "";
   }

@@ -112,7 +112,7 @@ func (sp *Super) settleOptionLocked(id, text string, allowFree, automatic bool, 
 		actionLine = fmt.Sprintf("Whitelisted action: %s\n", entry.AutoPick.Action)
 	}
 	prompt := fmt.Sprintf("[Hub auto-pick settled %s]\nThe countdown expired with no human answer. Hub selected this exact option: %s\n%s\nOriginal question:\n%s\n\nPersisted rollback instruction:\n%s\n\nRe-read the latest human context before acting. If a newer human instruction contradicts this choice, stop and report instead of executing it. This is an automatic Duomu decision, not a human message.", entry.ID, choice, actionLine, clip(entry.Text, 1600), entry.AutoPick.Rollback)
-	trigger, thread := sp.prepareTriggerLocked(autoPickSource, mainThread, byCollie, prompt, "", routerName, entry.ID)
+	trigger, thread := sp.prepareTriggerLocked(autoPickSource, mainThread, assistantName, prompt, "", routerName, entry.ID)
 	// Trigger IDs follow fire order; entry IDs only follow card creation order.
 	updated.AutoPick.ReceiptSeq = idNum(trigger.ID)
 	trigger.Entry = entry.ID

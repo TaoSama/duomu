@@ -96,7 +96,9 @@ duomuApp.register(function* (shared) {
       notified.add(p.id); changed = true;
       if (fresh || !document.hidden || !canNotify() || pushSub) continue;
       const opts = p.options || [];
-      const body = needLine(p.task || "Duomu", opts, true) + (p.summary ? "\n" + p.summary : "");
+      const taskRaw = String(p.task || "").trim();
+      const taskShown = globalThis.duomuActor ? globalThis.duomuActor.display(taskRaw, "Duomu") : (!taskRaw || /^(?:collie|router|duomu)$/i.test(taskRaw) ? "Duomu" : taskRaw);
+      const body = needLine(taskShown, opts, true) + (p.summary ? "\n" + p.summary : "");
       systemNotify({ body, tag: "d:" + p.id, hash: "#/d/" + encodeURIComponent(p.id), choices: opts.length ? opts : [globalThis.DuomuI18n?.t("notify.seen") ?? "已看"], answer: { id: p.id } });
     }
     if (changed) shared.store.set("notified", [...notified].slice(-NOTIFIED_KEEP));

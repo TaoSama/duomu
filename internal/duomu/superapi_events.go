@@ -35,8 +35,11 @@ func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	out := make([]Timer, len(sorted))
 	for i, t := range sorted {
 		// Timers saved before titles existed show the one derived from their text.
+		// Historical timers created by the Router may still store legacy "collie"/"router"
+		// as owner in SQLite; normalize for display without mutating stored records.
 		out[i] = *t
 		out[i].Title = t.displayTitle()
+		out[i].Owner = displayRouterActor(t.Owner)
 	}
 	writeJSON(w, 200, map[string]any{"timers": out})
 }
@@ -179,13 +182,13 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	}
 	var wakeOn *WatchFilter
 	var wakeRe *regexp.Regexp
-	owner := body.Owner
+	owner := displayRouterActor(body.Owner)
 	if body.WakeOn != nil {
 		watchOwner, ok := s.authorizeWatch(w, r)
 		if !ok {
 			return
 		}
-		owner = watchOwner
+		owner = displayRouterActor(watchOwner)
 		if !isOneShotTimerSpec(spec) {
 			writeJSON(w, 400, map[string]any{"error": "wake_on is only supported for one-shot timers (in <duration> or at <time>)"})
 			return
@@ -288,7 +291,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 			}
 			cp := *t
 			if hasWake && watchOwner != "" && normWake != nil {
-				cp.Owner = watchOwner
+				cp.Owner = displayRouterActor(watchOwner)
 			}
 			var linkedWatchIdx int = -1
 			var linkedWatchCopy *ExtWatchRule

@@ -47,6 +47,7 @@ func (m *timerIfMatch) changed(t *Timer) []string {
 
 func writeTimerChanged(w http.ResponseWriter, fields []string, current Timer) {
 	current.Title = current.displayTitle()
+	current.Owner = displayRouterActor(current.Owner)
 	writeJSON(w, http.StatusConflict, map[string]any{
 		"error": "这条定时任务已在别处修改", "code": timerChangedCode, "fields": fields, "timer": current,
 	})

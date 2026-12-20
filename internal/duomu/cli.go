@@ -629,7 +629,7 @@ func cliTimer(args []string) error {
 		if err != nil {
 			return err
 		}
-		body := map[string]any{"spec": fs.Arg(0), "text": t, "thread": *thread, "target": *to, "owner": by()}
+		body := map[string]any{"spec": fs.Arg(0), "text": t, "thread": *thread, "target": *to, "owner": displayRouterActor(by())}
 		if tp := cleanTopic(*topic); tp != "" {
 			body["topic"] = tp
 		}

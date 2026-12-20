@@ -93,7 +93,7 @@ test("task row shows review and nudge deliveries with kind, target, state and ti
   assert.match(html, /<div class="tp-deliveries">/);
   assert.match(html, /data-delivery-trigger="t9102"/);
   assert.match(html, /催办 · worker-e2e/);
-  assert.match(html, /核查 · collie/);
+  assert.match(html, /核查 · Duomu/);
   assert.match(html, /class="delivery-receipt wait"[\s\S]*?排队/);
   assert.match(html, /class="delivery-receipt ok"[\s\S]*?已送进会话/);
   assert.match(html, /class="delivery-receipt ok"[\s\S]*?已送达/);
@@ -119,7 +119,7 @@ test("delivery labels are bilingual and rows without a state are skipped", () =>
     },
   });
   const html = panel.taskPanelHTML();
-  assert.match(html, /Review · collie/);
+  assert.match(html, /Review · Duomu/);
   assert.match(html, /Waiting for computer/);
   assert.doesNotMatch(html, /data-delivery-trigger="t2"/);
 });

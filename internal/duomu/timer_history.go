@@ -94,7 +94,7 @@ func (sp *Super) timerRunRefLabel(ref string) string {
 		return "Duomu"
 	}
 	if name, ok := strings.CutPrefix(ref, "worker:"); ok {
-		return name
+		return displayRouterActor(name)
 	}
 	if conv, ok := strings.CutPrefix(ref, extThreadPrefix); ok {
 		if sp != nil && sp.s != nil && sp.s.ext != nil {

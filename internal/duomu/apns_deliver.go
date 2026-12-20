@@ -824,10 +824,10 @@ func apnsSafeTaskLabel(e *Entry) string {
 	if e == nil {
 		return ""
 	}
-	if ref := strings.TrimSpace(e.Ref); ref != "" {
+	if ref := strings.TrimSpace(e.Ref); ref != "" && !isRouterAlias(ref) {
 		return clip(ref, 48)
 	}
-	if t := strings.TrimSpace(entryTask(e)); t != "" && t != assistantName && t != byCollie {
+	if t := strings.TrimSpace(entryTask(e)); t != "" && !isRouterAlias(t) {
 		return clip(t, 48)
 	}
 	return ""

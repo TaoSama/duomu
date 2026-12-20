@@ -118,11 +118,14 @@ duomuApp.register(function* (shared) {
     if (a?.dismissed) return d.kind === "check" ? (globalThis.DuomuI18n?.t("dec.ack") ?? "已处理：已看") : (globalThis.DuomuI18n?.t("dec.dismissed") ?? "已处理：不用回答");
     if (!c) return d.kind === "dialog" ? (globalThis.DuomuI18n?.t("dec.answeredInTerm") ?? "已处理：在终端里答过了") : (globalThis.DuomuI18n?.t("dec.done") ?? "已处理");
     if (d.kind !== "dialog" && !(d.options || []).includes(c)) return globalThis.DuomuI18n?.t("dec.replied", { choice: c }) ?? `已处理：你回复了「${c}」`;
-    return (globalThis.DuomuI18n?.t("dec.picked", { choice: c }) ?? `已处理：选了「${c}」`) + ((a.by === "Collie" || a.by === "Duomu") ? (globalThis.DuomuI18n?.t("dec.pickedByDuomu") ?? "（Duomu 替你选的）") : "");
+    const byDuomu = globalThis.duomuActor ? globalThis.duomuActor.isDuomu(a.by) : /^(?:collie|router|duomu)$/i.test(String(a.by || "").trim());
+    return (globalThis.DuomuI18n?.t("dec.picked", { choice: c }) ?? `已处理：选了「${c}」`) + (byDuomu ? (globalThis.DuomuI18n?.t("dec.pickedByDuomu") ?? "（Duomu 替你选的）") : "");
   }
   function showDecided(d) {
     const bar = (0, shared.$)("#decided");
-    (0, shared.$)(".t", bar).textContent = (d.task ? d.task + " · " : "") + decidedText(d);
+    const rawTask = String(d.task || "").trim();
+    const task = globalThis.duomuActor ? globalThis.duomuActor.display(rawTask) : (/^(?:collie|router|duomu)$/i.test(rawTask) ? "Duomu" : rawTask);
+    (0, shared.$)(".t", bar).textContent = (task ? task + " · " : "") + decidedText(d);
     bar.hidden = false;
     decidedAt = { view:shared.view, id: shared.view === "ext" ? shared.extCur : shared.current };
     decidedTimer = setTimeout(hideDecided, 5000);

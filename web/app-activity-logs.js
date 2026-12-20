@@ -174,9 +174,10 @@ duomuApp.register(function* (shared) {
 
   function activityLogSessionHTML(item, link = false) {
     if (!item.session || item.session === "chat:main") return "";
+    const label = globalThis.duomuActor ? globalThis.duomuActor.display(item.session) : (/^(?:collie|router|duomu)$/i.test(String(item.session).trim()) ? "Duomu" : String(item.session).trim());
     const worker = shared.sup.workers.find((w) => w.name === item.session);
     const href = link && worker ? (0, shared.workerHref)(worker) : "";
-    return href ? `<a class="mono" href="${activityLogEsc(href)}">${activityLogEsc(item.session)}</a>` : `<span class="mono">${activityLogEsc(item.session)}</span>`;
+    return href ? `<a class="mono" href="${activityLogEsc(href)}">${activityLogEsc(label)}</a>` : `<span class="mono">${activityLogEsc(label)}</span>`;
   }
 
   function activityLogRowHTML(item, now) {

@@ -22,9 +22,14 @@ duomuApp.register(function* (shared) {
     const s = reLine(t).trim();
     return s.length > QUOTE_MAX ? s.slice(0, QUOTE_MAX - 1) + "…" : s;
   };
+  const quoteActor = (name, fb = "") => {
+    if (globalThis.duomuActor) return globalThis.duomuActor.display(name, fb);
+    const v = String(name || "").trim();
+    return !v ? fb : /^(?:collie|router|duomu)$/i.test(v) ? "Duomu" : v;
+  };
   const withQuotePrefix = (text, re) => {
     if (!re || !re.text) return text;
-    const who = re.who || (globalThis.DuomuI18n?.t("chat.otherParty") ?? "对方");
+    const who = quoteActor(re.who) || (globalThis.DuomuI18n?.t("chat.otherParty") ?? "对方");
     const head = `${globalThis.DuomuI18n?.t("chat.quotePrefix", { who }) ?? `> 引用 ${who}：`}${clipQuote(re.text)}`;
     return text.trim() ? `${head}\n\n${text}` : head;
   };
@@ -33,7 +38,7 @@ duomuApp.register(function* (shared) {
     const reply = draft?.reply;
     box.hidden = !reply;
     if (reply) {
-      (0, shared.$)(".re-who", box).textContent = reply.label || reply.who || "Duomu";
+      (0, shared.$)(".re-who", box).textContent = quoteActor(reply.label || reply.who, "Duomu");
       (0, shared.$)(".re-t", box).textContent = reLine(reply.text);
     }
   };
@@ -56,7 +61,7 @@ duomuApp.register(function* (shared) {
     const draft = superDraft();
     draft.reply = e ? {
       entry: e.id || e.entry || "",
-      who: e.who || (e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu"),
+      who: quoteActor(e.who) || (e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu"),
       ...(e.label ? { label: e.label } : {}),
       text: e.text,
       ...(e.topic ? { topic: e.topic } : {}),
@@ -97,7 +102,7 @@ duomuApp.register(function* (shared) {
     if (!e) return;
     const topic = resolveReplyTopic(e, entries, inReader);
     if (inReader && !(0, shared.$)("#run-composer")?.hidden) {
-      const who = e.who || (e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu");
+      const who = quoteActor(e.who) || (e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu");
       setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e.id || "", who, text: e.text, ...(topic ? { topic } : {}) });
       return;
     }

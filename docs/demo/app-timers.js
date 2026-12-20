@@ -23,6 +23,12 @@ duomuApp.register(function* (shared) {
   };
 
   // ───────────────────────────── timers: picked, not typed
+  const isDuomuActor = (s) => globalThis.duomuActor ? globalThis.duomuActor.isDuomu(s) : /^(?:collie|router|duomu)$/i.test(String(s || "").trim());
+  const displayActor = (s, fb = "") => {
+    if (globalThis.duomuActor) return globalThis.duomuActor.display(s, fb);
+    const v = String(s || "").trim();
+    return !v ? fb : isDuomuActor(v) ? "Duomu" : v;
+  };
   const WEEK = [["mon", "一"], ["tue", "二"], ["wed", "三"], ["thu", "四"], ["fri", "五"], ["sat", "六"], ["sun", "日"]];
   const dayLabel = (d, zh) => globalThis.DuomuI18n?.t("tm.day." + d) ?? zh;
   const ALL_DAYS = WEEK.map(([c]) => c);
@@ -229,7 +235,7 @@ duomuApp.register(function* (shared) {
   const FIELD_SHOWN = {
     spec: (t) => describeSpec(t.spec),
     timezone: (t) => t.timezone || (0, shared.tx)("tm.zoneDefault", "默认"),
-    target: (t) => t.target || "Duomu",
+    target: (t) => displayActor(t.target, "Duomu"),
     thread: (t) => (t.thread?.startsWith("ext:") ? (0, shared.convName)(t.thread) : "Duomu"),
   };
   const timerFieldValue = (t, k) => {
@@ -367,7 +373,8 @@ duomuApp.register(function* (shared) {
     f.dataset.editText = f.text.value;
     if (f.title_text) f.title_text.value = t.title || "";
     f.dataset.editTitle = t.title || "";
-    setTimerSelect(f.target, t.target || "", t.target || "");
+    const editTargetVal = isDuomuActor(t.target) ? "" : (t.target || "");
+    setTimerSelect(f.target, editTargetVal, editTargetVal);
     f.dataset.editTarget = f.target?.value || "";
     f.dataset.matchTarget = t.target || "";
     if (f.channel) {
@@ -445,9 +452,14 @@ duomuApp.register(function* (shared) {
     });
     const timerRow = (t) => {
       const isSelected = historyState.openTimerId === t.id;
+      const targetLabel = displayActor(t.target, "Duomu");
+      const ownerWho = displayActor(t.owner);
+      const ownerLabel = !ownerWho ? ""
+        : ownerWho === "you" ? (globalThis.DuomuI18n?.t("tm.ownerYou") ?? "你设的")
+        : (globalThis.DuomuI18n?.t("tm.ownerOther", { who: ownerWho }) ?? (ownerWho + " 设的"));
       return `<li class="row${isSelected ? " is-selected" : ""}" data-timer-id="${(0, shared.esc)(t.id)}">
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? (globalThis.DuomuI18n?.t("tm.enabled") ?? "启用") : (globalThis.DuomuI18n?.t("tm.ended") ?? "已结束")}</span>
-        <div>${t.title ? `<div class="tm-title">${(0, shared.esc)(t.title)}</div>` : ""}<div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(t.target || "Duomu")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.sendTo", { name: (0, shared.convName)(t.thread) }) ?? ("发到 " + (0, shared.convName)(t.thread)))}</span>` : ""}${t.enabled ? `<span>${globalThis.DuomuI18n?.t("tm.nextRun", { time: (0, shared.sepTime)(t.next_run) }) ?? `下次 ${(0, shared.sepTime)(t.next_run)}`}</span>` : t.last_run ? `<span>${globalThis.DuomuI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? (globalThis.DuomuI18n?.t("tm.ownerYou") ?? "你设的") : (globalThis.DuomuI18n?.t("tm.ownerOther", { who: (0, shared.esc)(t.owner) }) ?? ((0, shared.esc)(t.owner) + " 设的"))}</span>` : ""}</div>
+        <div>${t.title ? `<div class="tm-title">${(0, shared.esc)(t.title)}</div>` : ""}<div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(targetLabel)}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">${(0, shared.esc)(globalThis.DuomuI18n?.t("tm.sendTo", { name: (0, shared.convName)(t.thread) }) ?? ("发到 " + (0, shared.convName)(t.thread)))}</span>` : ""}${t.enabled ? `<span>${globalThis.DuomuI18n?.t("tm.nextRun", { time: (0, shared.sepTime)(t.next_run) }) ?? `下次 ${(0, shared.sepTime)(t.next_run)}`}</span>` : t.last_run ? `<span>${globalThis.DuomuI18n?.t("tm.lastRun", { time: (0, shared.sepTime)(t.last_run) }) ?? `上次 ${(0, shared.sepTime)(t.last_run)}`}</span>` : ""}${ownerLabel ? `<span>${(0, shared.esc)(ownerLabel)}</span>` : ""}</div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
         <div class="tm-row-acts"><button type="button" class="btn small${isSelected ? " is-active" : ""}" data-open-history="${(0, shared.esc)(t.id)}" aria-expanded="${isSelected ? "true" : "false"}">${(0, shared.ico)("history")}${globalThis.DuomuI18n?.t("tm.historyBtn") ?? "历史"}</button>${t.enabled ? `<button type="button" class="btn small" data-edit-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.edit") ?? "编辑"}</button>` : ""}<button type="button" class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">${globalThis.DuomuI18n?.t("mem.del") ?? "删除"}</button></div></li>`;
     };
@@ -650,8 +662,8 @@ duomuApp.register(function* (shared) {
 
   function jumpToHistorySession(ref, label) {
     const targetRef = String(ref || "").trim();
-    const displayLabel = label || targetRef || "Duomu";
-    if (!targetRef || targetRef === "chat:main") {
+    const displayLabel = displayActor(label || targetRef, "Duomu");
+    if (!targetRef || targetRef === "chat:main" || (targetRef.startsWith("worker:") && isDuomuActor(targetRef.slice("worker:".length)))) {
       closeTimerHistory();
       location.hash = "#/collie";
       return;
@@ -725,7 +737,7 @@ duomuApp.register(function* (shared) {
     if (filtersEl) filtersEl.setAttribute("aria-label", htx("tm.historyFilterAria", "按执行状态筛选"));
 
     titleEl.textContent = timer.title || timer.text || timer.id;
-    const specParts = [describeSpec(timer.spec), htx("tm.historySpecTarget", "交给 {target}", { target: timer.target || "Duomu" })];
+    const specParts = [describeSpec(timer.spec), htx("tm.historySpecTarget", "交给 {target}", { target: displayActor(timer.target, "Duomu") })];
     if (timer.thread?.startsWith("ext:")) {
       specParts.push(htx("tm.sendTo", "发到 {name}", { name: (0, shared.convName)(timer.thread) }));
     }

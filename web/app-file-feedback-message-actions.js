@@ -215,7 +215,10 @@ duomuApp.register(function* (shared) {
       ${copyAct(e.id)}
       ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}${typeof shared.bookmarkActBtn === "function" ? shared.bookmarkActBtn(e.id) : ""}</div>` : "");
   // What a message answers, as a quiet line above it; attr makes it a link.
-  const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(q.who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
+  const quoteLine = (q, attr = "") => {
+    const who = globalThis.duomuActor ? globalThis.duomuActor.display(q.who) : (/^(?:collie|router|duomu)$/i.test(String(q.who || "").trim()) ? "Duomu" : String(q.who || "").trim());
+    return `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
+  };
   // One of your messages or Duomu's, in the chat or in a run beside it.
   function inboxReminderHTML(entry) {
     const reminder = entry.inbox_reminder;

@@ -14,7 +14,7 @@ import (
 
 func (sp *Super) showWorker(ctx context.Context, w Worker, lastActive time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "worker %s (%s)\nstatus: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", w.Name, w.Kind, workerDisplayStatus(&w), w.Thread, w.PaneID, w.Cwd, w.CreatedAt.Format("01-02 15:04"), w.CreatedBy)
+	fmt.Fprintf(&b, "worker %s (%s)\nstatus: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", w.Name, w.Kind, workerDisplayStatus(&w), w.Thread, w.PaneID, w.Cwd, w.CreatedAt.Format("01-02 15:04"), displayRouterActor(w.CreatedBy))
 	if w.WorktreeManaged {
 		fmt.Fprintf(&b, "worktree: %s (branch %s, repo %s)\n", w.WorktreePath, w.WorktreeBranch, w.WorktreeRepo)
 	}

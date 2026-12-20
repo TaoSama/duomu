@@ -722,6 +722,7 @@ duomuApp.register(function* (shared) {
   }
 
   function inboxHTML(ts) {
+    const actor = (s) => globalThis.duomuActor ? globalThis.duomuActor.display(s) : (/^(?:collie|router|duomu)$/i.test(String(s || "").trim()) ? "Duomu" : String(s || "").trim());
     const stLabel = (s) => {
       const zh = { queued: "排队", delivered: "已投递", interrupted: "处理受阻", ignored: "已忽略", failed: "未送达" }[s];
       return zh ? (globalThis.DuomuI18n?.t("evt.st." + s) ?? zh) : s;
@@ -729,12 +730,13 @@ duomuApp.register(function* (shared) {
     return `<p class="panel-intro">${globalThis.DuomuI18n?.t("evt.intro") ?? "你的消息、外部事件、扩展会话里唤起的请求、定时器，以及派出的 agent 完成或卡住，都会进这里。先按来源策略过滤；订阅了线程的 agent 直接收到，其余交给 Duomu 判断。对方正忙时事件会先攒着，空闲后一次送过去。"}</p>
       <div class="card"><ul class="rows">${ts.length ? ts.map((t) => `<li class="row">
         <span class="badge ${(0, shared.esc)(t.status === "queued" ? "queued" : t.status === "ignored" ? "ignored" : (t.status === "failed" || t.status === "interrupted") ? "failed" : t.action === "candidate" ? "candidate" : "")}">${(0, shared.esc)(stLabel(t.status))}</span>
-        <div><div class="meta"><b>#${(0, shared.esc)(t.id)}</b><span class="src">${(0, shared.sourceMark)(t.source)}${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || duomuExt.label(t.source) || t.source)}</span><span>${(0, shared.esc)((0, shared.wechatThreadName)(t.thread))}</span>${t.from ? `<span>from ${(0, shared.esc)(t.from === shared.ROUTER ? "Duomu" : t.from)}</span>` : ""}${t.title ? `<span class="evt-title">${(0, shared.esc)(t.title)}</span>` : ""}${t.targets?.length ? `<span>→ ${(0, shared.esc)(t.targets.map((x) => x === shared.ROUTER ? "Duomu" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
+        <div><div class="meta"><b>#${(0, shared.esc)(t.id)}</b><span class="src">${(0, shared.sourceMark)(t.source)}${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || duomuExt.label(t.source) || t.source)}</span><span>${(0, shared.esc)((0, shared.wechatThreadName)(t.thread))}</span>${t.from ? `<span>from ${(0, shared.esc)(actor(t.from))}</span>` : ""}${t.title ? `<span class="evt-title">${(0, shared.esc)(t.title)}</span>` : ""}${t.targets?.length ? `<span>→ ${(0, shared.esc)(t.targets.map((x) => actor(x)).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
         <span class="right">${(0, shared.sepTime)(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("inbox")}<div>${globalThis.DuomuI18n?.t("evt.empty") ?? "还没有事件"}</div></li>`}</ul></div>`;
   }
 
   const mainEventThread = "chat:main";
+  const threadActor = (s) => globalThis.duomuActor ? globalThis.duomuActor.display(s) : (/^(?:collie|router|duomu)$/i.test(String(s || "").trim()) ? "Duomu" : String(s || "").trim());
   const larkThreadLabel = (th, data) => [data.name, data.from, th.title].filter(Boolean).join(" · ");
   const threadEventCount = (th, counts) => counts?.[th.id] ?? th.triggers?.length ?? 0;
 
@@ -750,12 +752,14 @@ duomuApp.register(function* (shared) {
     const detailId = "lark-thread-" + th.id;
     const subscribers = th.subscribers || [];
     const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
-    const route = subscribers.length ? subscribers.map((name, i) => links[i]
-      ? `<a href="${(0, shared.esc)(links[i])}">${(0, shared.esc)(name)}</a>` : (0, shared.esc)(name)).join(sep) : "Duomu";
+    const route = subscribers.length ? subscribers.map((name, i) => {
+      const shown = threadActor(name);
+      return links[i] ? `<a href="${(0, shared.esc)(links[i])}">${(0, shared.esc)(shown)}</a>` : (0, shared.esc)(shown);
+    }).join(sep) : "Duomu";
     const messages = shared.larkThreadOpen?.messages;
     const detail = !open ? "" : shared.larkThreadOpen.error
       ? `<div role="status">${(0, shared.esc)(shared.larkThreadOpen.error)}</div>`
-      : messages?.length ? messages.map((m) => `<div><div class="meta">${(0, shared.esc)(m.from)} <span>${(0, shared.fullTime)(m.at)}</span></div><div class="text">${(0, shared.esc)(m.text)}</div></div>`).join("")
+      : messages?.length ? messages.map((m) => `<div><div class="meta">${(0, shared.esc)(threadActor(m.from))} <span>${(0, shared.fullTime)(m.at)}</span></div><div class="text">${(0, shared.esc)(m.text)}</div></div>`).join("")
         : `<div role="status">${messages ? (globalThis.DuomuI18n?.t("evt.noRecorded") ?? "暂无已记录的消息") : (globalThis.DuomuI18n?.t("auto.loading") ?? "正在读取…")}</div>`;
     const id = (0, shared.esc)(th.id);
     return `<li class="row thread-row lark-thread-row" data-thread-row="${id}" data-lark-thread="${id}">
@@ -805,7 +809,10 @@ duomuApp.register(function* (shared) {
       const scope = external ? (globalThis.DuomuI18n?.t("evt.delScopeDuomu") ?? " Duomu 中的") : "";
       const sep = globalThis.DuomuI18n?.isEn?.() ? ", " : "、";
       const details = [label, globalThis.DuomuI18n?.t("evt.delThreadDetail", { scope, n: snapshot.count }) ?? `将永久删除${scope}此线程及其 ${snapshot.count} 条事件记录。`, globalThis.DuomuI18n?.t("evt.delIrreversible") ?? "删除后无法恢复。"];
-      if (thread.subscribers?.length) details.push(globalThis.DuomuI18n?.t("evt.delSubsNote", { subs: thread.subscribers.join(sep) }) ?? `同时移除 ${thread.subscribers.join("、")} 的订阅，不会停止 Agent 会话。`);
+      if (thread.subscribers?.length) {
+        const subs = thread.subscribers.map((x) => threadActor(x)).join(sep);
+        details.push(globalThis.DuomuI18n?.t("evt.delSubsNote", { subs }) ?? `同时移除 ${subs} 的订阅，不会停止 Agent 会话。`);
+      }
       if (external) details.push(globalThis.DuomuI18n?.t("evt.delExtKeep") ?? "原渠道消息会保留。", globalThis.DuomuI18n?.t("evt.delExtReturn") ?? "收到新的触发事件后，此线程可重新出现。");
       const accepted = (0, shared.ask)({ title: globalThis.DuomuI18n?.t("evt.delTitle") ?? "删除线程？", text: details.join("\n"), ok: globalThis.DuomuI18n?.t("evt.delOk") ?? "永久删除", warn: true });
       (0, shared.$)("#ask [data-ask-cancel]").focus();
@@ -840,7 +847,7 @@ duomuApp.register(function* (shared) {
         if (Object.hasOwn(lark, th.id)) return larkThreadRow(th, count, lark[th.id], links.get(th.id) || []);
         const label = (0, shared.wechatThreadName)(th.id);
         return `<li class="row thread-row" data-thread-row="${(0, shared.esc)(th.id)}"><span class="badge">${count}</span>
-          <div class="thread-info"><div class="meta"><b>${(0, shared.esc)(label)}</b>${th.subscribers?.length ? `<span>${globalThis.DuomuI18n?.t("evt.subs", { list: (0, shared.esc)(th.subscribers.join(", ")) }) ?? `订阅：${(0, shared.esc)(th.subscribers.join(", "))}`}</span>` : "<span>→ Duomu</span>"}</div></div>
+          <div class="thread-info"><div class="meta"><b>${(0, shared.esc)(label)}</b>${th.subscribers?.length ? `<span>${globalThis.DuomuI18n?.t("evt.subs", { list: (0, shared.esc)(th.subscribers.map((x) => threadActor(x)).join(", ")) }) ?? `订阅：${(0, shared.esc)(th.subscribers.map((x) => threadActor(x)).join(", "))}`}</span>` : "<span>→ Duomu</span>"}</div></div>
           <span class="right">${(0, shared.sepTime)(th.last_at)}</span>${threadDeleteButton(th.id, label)}</li>`;
       }).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("messages-square")}<div>${globalThis.DuomuI18n?.t("evt.noThreads") ?? "还没有线程"}</div></li>`}</ul></div>`;
   }

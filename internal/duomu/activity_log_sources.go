@@ -154,7 +154,7 @@ func (sp *Super) loadHistoricalAutoActions(ctx context.Context, from time.Time) 
 			kind, source = "auto_skip", "升级弹窗自动跳过"
 		}
 		item := activityBase("src_trigger_"+tr.ID, tr.At, "saved", kind)
-		item.Severity, item.Machine, item.Session = "ok", "hub", tr.From
+		item.Severity, item.Machine, item.Session = "ok", "hub", displayRouterActor(tr.From)
 		item.Summary, item.Surfaced, item.RefID = tr.Text, "仅留痕（未唤醒 Duomu）", tr.ID
 		item.Detail = map[string]string{"source": source, "action": tr.Text, "basis": "事件记录中的自动处理结果", "raw": tr.Text}
 		items = append(items, item)
@@ -198,9 +198,10 @@ func (sp *Super) projectAttentionLogs(window *attentionWindowEntries) []Activity
 			if e.Ask.Done != nil {
 				choice = e.Ask.Done.Choice
 			}
+			session := displayRouterActor(e.Ref)
 			item := activityBase("src_dialog_"+e.ID, e.Ask.Done.At, "saved", "quiet_ask")
-			item.FirstAt, item.Severity, item.Machine, item.Session = e.At, "ok", orStr(e.Machine, "hub"), e.Ref
-			item.Summary = fmt.Sprintf("替 %s 完成终端确认：%s", e.Ref, choice)
+			item.FirstAt, item.Severity, item.Machine, item.Session = e.At, "ok", orStr(e.Machine, "hub"), session
+			item.Summary = fmt.Sprintf("替 %s 完成终端确认：%s", session, choice)
 			item.Surfaced, item.RefID = "计入「节省的注意力 → 静默代答」", e.ID
 			item.Detail = map[string]string{"source": "Duomu 代答的终端确认", "action": "自动选择「" + choice + "」", "basis": "对话记录中的窗格、选项、答案与作答时间", "raw": strings.Join(e.Ask.Choices, " / "), "pane": e.Ask.Pane, "sig": e.Ask.Sig}
 			items = append(items, item)

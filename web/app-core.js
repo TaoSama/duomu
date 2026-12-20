@@ -38,6 +38,8 @@ duomuApp.register(function* (shared) {
     get KIND_LABEL() { return KIND_LABEL; },
     get STATUS_LABEL() { return STATUS_LABEL; },
     get ROUTER() { return ROUTER; },
+    get isDuomuActor() { return isDuomuActor; },
+    get displayActor() { return displayActor; },
     get isLocalRouter() { return isLocalRouter; },
     get isRouterHistory() { return isRouterHistory; },
     get SOURCE_LABEL() { return SOURCE_LABEL; },
@@ -202,6 +204,16 @@ duomuApp.register(function* (shared) {
     },
   });
   const ROUTER = "collie";
+  const isDuomuActor = (name) => {
+    const v = String(name || "").trim().toLowerCase();
+    return v === ROUTER || v === "router" || v === "duomu";
+  };
+  const displayActor = (name, fallback = "") => {
+    const v = String(name || "").trim();
+    if (!v) return fallback;
+    return isDuomuActor(v) ? "Duomu" : v;
+  };
+  globalThis.duomuActor = { isDuomu: isDuomuActor, display: displayActor };
   const isLocalRouter = (a) => a.is_router && !a.hub;
   const isRouterHistory = (h) => h.is_router ?? (h.name === ROUTER);
   // Duomu is one conversation to the human; the session behind it is an

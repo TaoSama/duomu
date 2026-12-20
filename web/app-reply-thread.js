@@ -33,7 +33,7 @@ duomuApp.register(function* (shared) {
       b.setAttribute("aria-expanded", String(on));
     }
   };
-  const runWho = (e) => e.stub ? e.who : e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu";
+  const runWho = (e) => e.stub ? (globalThis.duomuActor ? globalThis.duomuActor.display(e.who) : (/^(?:collie|router|duomu)$/i.test(String(e.who || "").trim()) ? "Duomu" : String(e.who || "").trim())) : e.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu";
   // Each entry carrying the run keeps its opening index, even when a file
   // adds more steps. runShut marks an opening whose run was closed by hand.
   let runTimer = 0, runSig = "", runIdx = -1, runShut = -1;

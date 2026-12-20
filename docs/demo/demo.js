@@ -101,7 +101,7 @@
       groups: [
         group("personal", [
           folder("Workspaces", home, 133, 1, [project("shop-web", 21, 13), project("shop-api", 18, 19), project("old-projects", 26, 18),
-            project("collie", 11, 7)]),
+            project("duomu", 11, 7)]),
           folder("Downloads", home, 34, 3), folder("Movies", home, 27, 232),
           folder("Pictures", home, 19, 34), folder("Documents", home, 18, 1), folder("Archive", home, 6, 382),
         ]),
@@ -124,7 +124,7 @@
   const demoPR = (repo, number, state, title, extra = {}) => ({ number, state, title, url: "https://github.com/example/" + repo + "/pull/" + number, ...extra });
   const shopMainGit = { worktree: "main", main_worktree: true, branch: "main" };
   const agents = [
-    agent({ pane_id: "w1:p1", workspace_id: "w1", name: "collie", is_router: true, kind: "claude", status: "idle", cwd: "/home/alex/.collie/router" }),
+    agent({ pane_id: "w1:p1", workspace_id: "w1", name: "collie", is_router: true, kind: "claude", status: "idle", cwd: "/home/alex/.duomu/router" }),
     agent({ pane_id: "w2:p1@macbook", workspace_id: "w2@macbook", name: "claude-1", kind: "claude", status: "working", cwd: "/Users/alex/code/shop-web", topic: "首页加暗色模式", git: { ...shopMainGit, branch: "feat/dark-mode", prs: [demoPR("shop-web", 421, "open", "Add dark mode", { ci: { state: "running", passed: 2, total: 4, running: 2 }, additions: 214, deletions: 45 })] }, run: ["claude-opus-5-5[1m]", "high"], context: { used: 120000, window: 1000000 }, scheduled: true }),
     agent({ pane_id: "w3:p1", workspace_id: "w3", name: "codex-1", kind: "codex", status: "blocked", cwd: "/home/alex/code/shop-api", topic: "修复 /orders 分页的边界问题", git: { ...shopMainGit, branch: "fix/orders-pagination", prs: [demoPR("shop-api", 412, "closed", "Fix pagination")] }, run: ["gpt-6.1-sol", "high"], context: { used: 214000, window: 272000 } }),
     agent({ pane_id: "w4:p1", workspace_id: "w4", name: "agy-1", kind: "agy", status: "waiting", cwd: "/home/alex/code/shop-api", topic: "整理数据库迁移脚本", git: { ...shopMainGit, detached: "b70cd21", branch: undefined }, run: ["", ""] }),
@@ -233,7 +233,7 @@
     { id: "e93", role: "collie", thread: "chat:main", text: "巡检完成：3 台设备在线，备份与队列正常。", at: ago(60 * 8) },
   ];
   const entries = [
-    entry("user", "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。\n\n附件：\n/home/alex/.collie/uploads/20261119/a1b2c3-ci-failure.png\n/home/alex/.collie/uploads/20261119/d4e5f6-query-plan.png", { at: ago(15) }),
+    entry("user", "订单接口的分页测试偶尔会挂，帮我查一下。顺便把 v1.4 的发布说明写了。\n\n附件：\n/home/alex/.duomu/uploads/20261119/a1b2c3-ci-failure.png\n/home/alex/.duomu/uploads/20261119/d4e5f6-query-plan.png", { at: ago(15) }),
     entry("collie", "好，分两路并行：\n\n- **fix-flaky-test**（Codex · devbox）查 `TestOrdersPagination` 为什么偶发失败\n- **release-notes**（Claude · macbook）按 v1.3 以来的提交写发布说明\n\n有结果我再告诉你。", { at: ago(14.5) }),
     entry("event", "派出 fix-flaky-test（codex）", { tone: "spawn", ref: "fix-flaky-test", at: ago(14) }),
     entry("event", "派出 release-notes（claude · macbook）", { tone: "spawn", ref: "release-notes", at: ago(14) }),
@@ -500,7 +500,7 @@
   const tool = (name, input, output, error) => ({ kind: "tool", name, input, output, error, tool_done: output != null || !!error });
   const chats = {
     "w2:p1@macbook": [
-      { kind: "user", text: "[image:~/.collie/images/0d3a9e5c71b2f4e8a6c1.png]\n首页加一个暗色模式：跟随系统，右上角可以手动切换，记住用户的选择。参考这张图的配色。" },
+      { kind: "user", text: "[image:~/.duomu/images/0d3a9e5c71b2f4e8a6c1.png]\n首页加一个暗色模式：跟随系统，右上角可以手动切换，记住用户的选择。参考这张图的配色。" },
       { kind: "assistant", text: "先看看现在的样式是怎么组织的。" },
       tool("Read", "src/styles/theme.css", "48 lines"),
       tool("Grep", "color: #", "src/components/Header.tsx:12\nsrc/components/Card.tsx:31\nsrc/pages/Home.tsx:77"),
@@ -654,7 +654,7 @@
   const triggers = [
     { id: "t31", source: "chat", thread: "chat:main", from: "you", action: "respond", status: "delivered", text: entries[0].text, at: ago(15), targets: ["collie"] },
     { id: "t32", source: "worker", thread: "chat:main", from: "release-notes", action: "respond", status: "delivered", text: "report from release-notes: CHANGELOG 已更新", at: ago(6), targets: ["collie"] },
-    { id: "t33", source: "github", thread: "github:alex/shop-api#58", from: "octo-dev", action: "candidate", status: "delivered", text: "issue_comment: 分页最后一页有重复数据，能看一下吗？@collie", at: ago(40), targets: ["collie"] },
+    { id: "t33", source: "github", thread: "github:alex/shop-api#58", from: "octo-dev", action: "candidate", status: "delivered", text: "issue_comment: 分页最后一页有重复数据，能看一下吗？@duomu", at: ago(40), targets: ["collie"] },
     { id: "t34", source: "timer", thread: "chat:main", from: "tm1", title: "每日进展检查", action: "respond", status: "delivered", text: "每天 9 点：检查各个任务的进展，有卡住的告诉我", at: ago(60 * 3), targets: ["collie"] },
   ];
   const activityLogFact = (id, minutes, category, kind, severity, machine, session, summary, extra = {}) => ({
@@ -745,12 +745,12 @@
   const timers = [
     { id: "tm1", spec: "weekdays 09:00", title: "每日进展检查", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
     { id: "tm4", spec: "weekly tue,fri 10:10,16:10", title: "测试回归核对", text: "核对周中与周末前的测试回归进展", target: "", enabled: true, next_run: later(60 * 6), owner: "you" },
-    { id: "tm2", spec: "in 30m", title: "订单分页复查", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "collie" },
+    { id: "tm2", spec: "in 30m", title: "订单分页复查", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "Duomu" },
     { id: "tm3", spec: "once 15:30", title: "发布验收摘要", text: "生成发布验收摘要", target: "", enabled: false, last_run: ago(50), owner: "you" },
   ];
   const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
-    dir: "~/.collie", up_front: 5734, messages: 2867, loaded: 8601, budget: 10240, dreaming: false, last_dream: ago(60 * 9), next_dream: later(60 * 15), dreams: [
+    dir: "~/.duomu", up_front: 5734, messages: 2867, loaded: 8601, budget: 10240, dreaming: false, last_dream: ago(60 * 9), next_dream: later(60 * 15), dreams: [
       { name: "2026-11-18.md", text: "从 fix-flaky-test 里记下了分页测试的坑，写进 shop-api.md；合并了两条重复的笔记\n\n- shop-api.md：同一秒内的订单按 created_at 排序不稳定，要加 id 兜底\n- agents.md：Codex 在 devbox 上跑 shop-api 的测试更稳\n- 你更喜欢先在 devbox 上跑测试，再在 Mac 上看界面（inferred）" },
     ],
     files: [
@@ -796,7 +796,7 @@
     ],
   };
   const settings = {
-    bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
+    bin: "duomu", hook_key: "demo-key", router_dir: "~/.duomu/router",
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
     settings: { router_kind: "claude", router_model: "sonnet", worker_model: "gpt-6.1-sol", worker_effort: "high", worker_alias: "cx", worker_kind: "codex", worker_cwd: "~/code", worker_machine: "", notify_level: "normal", stall_minutes: 20, reply_chars: 400, rotate_pct: 70, dream_at: "04:00", ask_permissions: false, auto_pick_seconds: 900, mobile_quickview: false },
   };
@@ -2041,7 +2041,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const size = init.body?.size ?? init.body?.byteLength ?? 1024;
       const tag = (++seq).toString(16).padStart(6, "0");
       const root = q.get("machine") === "macbook" ? "/Users/alex" : "/home/alex";
-      return json({ path: `${root}/.collie/uploads/20261127/${tag}-${name}`, name, size });
+      return json({ path: `${root}/.duomu/uploads/20261127/${tag}-${name}`, name, size });
     }
     if (p === "/api/inbox") {
       const channelSync = Object.fromEntries(extData.extensions.filter(({ manifest }) => ["larkx", "wechat"].includes(manifest.id))
@@ -2509,7 +2509,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ error: "找不到这个文件" }, 404);
     }
     if (p === "/api/fs/complete") {
-      const root = q.get("machine") === "macbook" ? "/Users/alex/.collie/router" : "/home/alex/.collie/router";
+      const root = q.get("machine") === "macbook" ? "/Users/alex/.duomu/router" : "/home/alex/.duomu/router";
       const files = [
         ["ROUTER.md", 3200], ["CLAUDE.md", 1800], ["memory/decisions.md", 640], ["memory/progress.md", 920],
         ["memory/reviews/input.md", 740], ["memory/reviews/2026/composer/inline-reference-layout-with-a-long-name.css", 1560],
@@ -2542,12 +2542,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           return rest && !rest.replace(/\/$/, "").includes("/");
         }).sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "directory" ? -1 : 1));
       }
-      return json({ root, display: "~/.collie/router", mode: query ? "fuzzy" : "browse", items: items.slice(0, 30), truncated: false });
+      return json({ root, display: "~/.duomu/router", mode: query ? "fuzzy" : "browse", items: items.slice(0, 30), truncated: false });
     }
     if (p === "/api/dirs") {
       if (q.has("path")) {
         const target = q.get("path");
-        return json({ path: target, display: "~/.collie/router", parent: target.split("/").slice(0, -1).join("/"), dirs: target.endsWith("/memory") ? ["reviews"] : ["memory", "notes"] });
+        return json({ path: target, display: "~/.duomu/router", parent: target.split("/").slice(0, -1).join("/"), dirs: target.endsWith("/memory") ? ["reviews"] : ["memory", "notes"] });
       }
       return json({ dirs: ["~/code/shop-api", "~/code/shop-web", "~/code/notes"] });
     }
@@ -2824,7 +2824,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   };
 
   // The demo opens light unless this visitor picked a theme in 偏好设置.
-  try { if (localStorage.getItem("collie.theme") === null) { localStorage.setItem("collie.theme", JSON.stringify("light")); document.documentElement.dataset.theme = "light"; } } catch {}
+  try { if (localStorage.getItem("duomu.theme") === null && localStorage.getItem("collie.theme") === null) { localStorage.setItem("duomu.theme", JSON.stringify("light")); document.documentElement.dataset.theme = "light"; } } catch {}
 
   // A demo has nothing to notify about: never ask for the permission.
   try { if (window.Notification) Object.defineProperty(Notification, "permission", { get: () => "denied" }); Notification.requestPermission = async () => "denied"; } catch {}

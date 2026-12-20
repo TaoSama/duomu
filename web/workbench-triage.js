@@ -20,7 +20,8 @@
     const url = /^#\/d\/(?:pane\/)?[\w~.@%-]+$/.test(href || "") ? esc(href) : "";
     const when = Date.parse(at);
     const stamp = Number.isFinite(when) ? `<time datetime="${esc(at)}">${formatTime(when)}</time>` : esc(at);
-    const sourceName = source ? `${ico((source.startsWith("Duomu") || source.startsWith("Collie")) ? "wb-duomu" : "message-square-text")}<span>${esc(source)}</span>` : "";
+    const shownSource = source ? String(source).replace(/^Collie(?=$|\s|·)/i, "Duomu") : "";
+    const sourceName = shownSource ? `${ico(shownSource.startsWith("Duomu") ? "wb-duomu" : "message-square-text")}<span>${esc(shownSource)}</span>` : "";
     const review = item.review?.state === "done" ? tx("wb.triageLocalDone", "本机已标记完成") : item.review?.state === "snoozed" ? tx("wb.triageLocalSnoozed", "本机已稍后") : "";
     const sourceLine = [sourceName, stamp, review && `<span>${review}</span>`].filter(Boolean)
       .join('<span class="wb-triage-sep" aria-hidden="true">·</span>');
@@ -34,7 +35,8 @@
       : "请帮我核对这项待确认的内容，整理关键信息，等我确认。";
     const quoteParts = [body ? formatText.markup(body, esc) : ""];
     if (quote?.text && quote.text.trim() !== body?.trim()) {
-      quoteParts.push([formatText.markup(quote.who || "", esc), formatText.markup(quote.text, esc)].filter(Boolean).join("\n"));
+      const quoteWho = /^(?:collie|router|duomu)$/i.test(String(quote.who || "").trim()) ? "Duomu" : (quote.who || "");
+      quoteParts.push([formatText.markup(quoteWho, esc), formatText.markup(quote.text, esc)].filter(Boolean).join("\n"));
     }
     const original = quoteParts.filter(Boolean).join("\n\n");
     const options = choices.map((choice) => `<li>${formatText.markup(choice, esc)}</li>`).join("");

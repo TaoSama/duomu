@@ -69,10 +69,35 @@ const (
 	decisionGone    = "gone"    // the worker ended first
 	decisionExpired = "expired" // a --opt left unanswered past pendingMaxAge
 
-	byYou    = "你"
+	byYou         = "你"
 	byCollie      = "Collie"
 	assistantName = "Duomu"
 )
+
+// isRouterAlias reports whether s is a current or legacy Router alias
+// ("collie", "router", "duomu", case-insensitive).
+func isRouterAlias(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case routerName, "router", "duomu":
+		return true
+	default:
+		return false
+	}
+}
+
+// displayRouterActor formats Router/Collie creator, sender, or target aliases
+// as "Duomu" while leaving empty strings and other names (e.g. "you", "cli",
+// worker names) intact.
+func displayRouterActor(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	if isRouterAlias(trimmed) {
+		return assistantName
+	}
+	return trimmed
+}
 
 // noticeChoiceMax keeps a choice short in a notification: the screen's
 // wording (paths, commands) stays on the signed-in page.
@@ -224,10 +249,10 @@ func (sp *Super) lookupEntryLocked(id string) (*Entry, int, error) {
 
 func entryTask(e *Entry) string {
 	if e.Ask != nil && e.Ref != "" {
-		return e.Ref
+		return displayRouterActor(e.Ref)
 	}
 	if e.Re != nil && e.Re.Worker != "" {
-		return e.Re.Worker
+		return displayRouterActor(e.Re.Worker)
 	}
 	return assistantName
 }

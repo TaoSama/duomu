@@ -62,7 +62,7 @@ func normalizeWorkerCreatedBy(by string) string {
 		return ""
 	}
 	switch strings.ToLower(trimmed) {
-	case routerName, "router":
+	case routerName, "router", "duomu":
 		return routerName
 	default:
 		return trimmed
