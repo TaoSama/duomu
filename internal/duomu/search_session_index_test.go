@@ -1164,3 +1164,191 @@ func TestSessionSearchOversized8MiBSidechainHidden(t *testing.T) {
 		t.Fatalf("cross-session index missed >8MiB visible tail: err=%v res=%+v", err, visRes)
 	}
 }
+
+func TestSessionSearchOversized10MiBMiddleSidechainHidden(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	pad7M := strings.Repeat("C", 7<<20)
+	pad3M := strings.Repeat("D", 3<<20)
+
+	midSidechain := fmt.Sprintf(
+		`{"type":"assistant","timestamp":"2026-12-21T04:10:00Z","message":{"id":"sc-cross-10m","content":[{"type":"text","text":"CROSS_10M_MID_SIDECHAIN_SECRET %s"}]},"isSidechain":true,"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	visible10M := fmt.Sprintf(
+		`{"type":"assistant","timestamp":"2026-12-21T04:10:01Z","message":{"id":"vis-cross-10m","content":[{"type":"text","text":"CROSS_10M_VISIBLE_HEAD %s CROSS_10M_VISIBLE_TAIL"}]},"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	p := writeTempJSONL(t, "cross-10m-mid.jsonl", []string{midSidechain, visible10M})
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|cross-10m-mid-1",
+		Kind:       "claude",
+		SessionID:  "cross-10m-mid-1",
+		SourceType: "pane",
+		PaneID:     "p-10m",
+		Title:      "cross 10m mid",
+		Cwd:        "/projects/10m",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("index cross-10m-mid failed: %v", err)
+	}
+	secRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "CROSS_10M_MID_SIDECHAIN_SECRET"})
+	if err != nil || len(secRes.Results) != 0 {
+		t.Fatalf("cross-session index leaked 10MiB mid-record sidechain: err=%v res=%+v", err, secRes)
+	}
+	for _, want := range []string{"CROSS_10M_VISIBLE_HEAD", "CROSS_10M_VISIBLE_TAIL"} {
+		visRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: want})
+		if err != nil || len(visRes.Results) != 1 {
+			t.Fatalf("cross-session index missed 10MiB visible token %s: err=%v res=%+v", want, err, visRes)
+		}
+	}
+}
+
+func TestSessionSearchDelayedToolYieldAndResumeSQLite(t *testing.T) {
+	srv, sp := newTestSessionSearchServer(t)
+	idx := srv.getSessionIndexer()
+	now := time.Now().UTC().Format(time.RFC3339)
+
+	// Build 1 unresolved tool_use + 65 distinct assistant records.
+	var lines []string
+	callLine, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": now,
+		"message": map[string]any{
+			"id": "m-yield-call",
+			"content": []map[string]any{
+				{"type": "tool_use", "id": "tu-yield-delayed", "name": "Bash", "input": map[string]any{"command": "run-delayed-job"}},
+			},
+		},
+	})
+	lines = append(lines, string(callLine))
+	for i := 1; i <= 65; i++ {
+		msgLine, _ := json.Marshal(map[string]any{
+			"type":      "assistant",
+			"timestamp": now,
+			"message": map[string]any{
+				"id": fmt.Sprintf("m-yield-inter-%02d", i),
+				"content": []map[string]any{
+					{"type": "text", "text": fmt.Sprintf("yield intervening message #%d", i)},
+				},
+			},
+		})
+		lines = append(lines, string(msgLine))
+	}
+	p := filepath.Join(t.TempDir(), "delayed-yield-resume.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cand := sessionIndexCandidate{
+		SessionKey: "|claude|delayed-yield-1",
+		Kind:       "claude",
+		SessionID:  "delayed-yield-1",
+		SourceType: "pane",
+		PaneID:     "p-dy",
+		Title:      "delayed yield resume",
+		Cwd:        "/projects/dy",
+		Path:       p,
+		Format:     "claude",
+		Ordinary:   true,
+		LastAt:     time.Now().UnixMilli(),
+	}
+
+	// Pass 1: full index of initial 66 lines must persist 1 pending tool in SQLite.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 1 failed: %v", err)
+	}
+	st1, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("load state after pass 1: ok=%v err=%v", ok, err)
+	}
+	pending1 := decodePendingWalkTools(st1.PendingTools)
+	if len(pending1) != 1 || pending1[0].CallID != "tu-yield-delayed" {
+		t.Fatalf("expected 1 persisted pending tool after pass 1, got %+v", pending1)
+	}
+
+	// Append the delayed tool_result line.
+	resLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": now,
+		"message": map[string]any{
+			"content": []map[string]any{
+				{"type": "tool_result", "tool_use_id": "tu-yield-delayed", "content": "DELAYED_YIELD_REPLAY_TOKEN_777 PASS"},
+			},
+		},
+	})
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.Write(append(resLine, '\n'))
+	f.Close()
+
+	// Part A: Direct walkTranscriptWithState rejection on the delayed update must
+	// preserve the pending tool stub at the exact resume boundary and replay cleanly.
+	rejectState := &walkTranscriptState{PendingTools: pending1}
+	resumeOff, err := walkTranscriptWithState(context.Background(), p, "claude", st1.IndexedOffset, 0, true, true, rejectState, func(wm walkedMessage) bool {
+		if wm.Update {
+			return false // reject/yield right on the delayed tool update
+		}
+		return true
+	})
+	if err != nil {
+		t.Fatalf("direct reject walk failed: %v", err)
+	}
+	if resumeOff != st1.IndexedOffset {
+		t.Fatalf("direct reject resume offset moved: got %d want %d", resumeOff, st1.IndexedOffset)
+	}
+	if len(rejectState.PendingTools) != 1 {
+		t.Fatalf("direct reject lost pending tool: got %d want 1 (%+v)", len(rejectState.PendingTools), rejectState.PendingTools)
+	}
+	replayed := 0
+	replayState := &walkTranscriptState{PendingTools: rejectState.PendingTools}
+	if _, err := walkTranscriptWithState(context.Background(), p, "claude", resumeOff, 0, true, true, replayState, func(wm walkedMessage) bool {
+		if wm.Update && strings.Contains(wm.ToolOutput, "DELAYED_YIELD_REPLAY_TOKEN_777") {
+			replayed++
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("direct replay walk failed: %v", err)
+	}
+	if replayed != 1 || len(replayState.PendingTools) != 0 {
+		t.Fatalf("direct replay failed: replayed=%d remainingPending=%d", replayed, len(replayState.PendingTools))
+	}
+
+	// Part B: End-to-end SQLite indexSessionCandidate yield with 1ns budget right on
+	// the delayed tool update MUST preserve pending_tools=1 in SQLite, and the next
+	// unbounded resume pass MUST index the delayed tool result (single=1, cross=1).
+	_, yieldErr := idx.indexSessionCandidate(context.Background(), sp.db, cand, 1*time.Nanosecond, false, srv)
+	if !errors.Is(yieldErr, errSessionIndexYielded) {
+		t.Fatalf("expected errSessionIndexYielded on 1ns budget, got %v", yieldErr)
+	}
+	st2, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok {
+		t.Fatalf("load state after yield: ok=%v err=%v", ok, err)
+	}
+	pending2 := decodePendingWalkTools(st2.PendingTools)
+	if st2.IndexedOffset != st1.IndexedOffset || len(pending2) != 1 {
+		t.Fatalf("SQLite yield corrupted checkpoint: offset=%d (want %d) pending=%+v (want 1)", st2.IndexedOffset, st1.IndexedOffset, pending2)
+	}
+
+	// Pass 3: unbounded resume must replay and commit the delayed tool result.
+	if _, err := idx.indexSessionCandidate(context.Background(), sp.db, cand, 0, false, srv); err != nil {
+		t.Fatalf("pass 3 resume failed: %v", err)
+	}
+	st3, ok, err := loadSessionSearchState(sp.db, cand.SessionKey)
+	if err != nil || !ok || len(decodePendingWalkTools(st3.PendingTools)) != 0 {
+		t.Fatalf("expected pending_tools cleared after pass 3, got ok=%v err=%v pending=%q", ok, err, st3.PendingTools)
+	}
+	singleRes, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: "DELAYED_YIELD_REPLAY_TOKEN_777"})
+	if err != nil || len(singleRes.Hits) != 1 {
+		t.Fatalf("single-session search missed delayed result: err=%v res=%+v", err, singleRes)
+	}
+	crossRes, err := srv.SearchSessions(context.Background(), sessionSearchRequest{Query: "DELAYED_YIELD_REPLAY_TOKEN_777"})
+	if err != nil || len(crossRes.Results) != 1 {
+		t.Fatalf("cross-session search missed delayed result after yield+resume: err=%v res=%+v", err, crossRes)
+	}
+}

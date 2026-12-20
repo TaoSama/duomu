@@ -531,3 +531,86 @@ func TestOversized8MiBVisibilityFilteringAndCrossingChunkTail(t *testing.T) {
 		t.Fatalf("Codex offset after >8MiB lines drifted: got %d want %d", codexAfterRes.Hits[0].Loc.At, wantCodexAfterAt)
 	}
 }
+
+func TestOversized10MiBMiddleFieldVisibilityAndStreaming(t *testing.T) {
+	// Reproduce R4 P0: a >10 MiB Claude record whose isSidechain/isMeta/isCompactSummary
+	// field sits in the middle (~7.34 MiB), outside any fixed 6 MiB head or 2 MiB tail window.
+	pad7M := strings.Repeat("A", 7<<20)
+	pad3M := strings.Repeat("B", 3<<20)
+
+	midSidechain := fmt.Sprintf(
+		`{"type":"assistant","timestamp":"2026-12-21T04:00:00Z","message":{"id":"sc-mid-10m","content":[{"type":"text","text":"MID_10M_SIDECHAIN_HEAD %s MID_10M_SIDECHAIN_TAIL"}]},"isSidechain":true,"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	if len(midSidechain) <= 10<<20 {
+		t.Fatalf("expected >10MiB line, got %d bytes", len(midSidechain))
+	}
+	midMeta := fmt.Sprintf(
+		`{"type":"user","timestamp":"2026-12-21T04:00:01Z","message":{"content":"MID_10M_META_HEAD %s MID_10M_META_TAIL"},"isMeta":true,"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	midCompact := fmt.Sprintf(
+		`{"type":"user","timestamp":"2026-12-21T04:00:02Z","message":{"content":"MID_10M_COMPACT_HEAD %s MID_10M_COMPACT_TAIL"},"isCompactSummary":true,"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	// Control: normal-sized sidechain with identical structure must also be 0 hits.
+	smallSidechain := `{"type":"assistant","timestamp":"2026-12-21T04:00:03Z","message":{"id":"sc-small","content":[{"type":"text","text":"SMALL_CONTROL_SIDECHAIN"}]},"isSidechain":true}`
+	// Visible 10 MiB record (no sidechain/meta/compact) must remain searchable at head & tail.
+	visible10M := fmt.Sprintf(
+		`{"type":"assistant","timestamp":"2026-12-21T04:00:04Z","message":{"id":"vis-10m","content":[{"type":"text","text":"VISIBLE_10M_HEAD %s VISIBLE_10M_TAIL"}]},"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	afterLine := `{"type":"user","timestamp":"2026-12-21T04:00:05Z","message":{"content":"AFTER_10M_OFFSET_TOKEN"}}`
+
+	p := writeTempJSONL(t, "oversized-10m-mid.jsonl", []string{
+		midSidechain,
+		midMeta,
+		midCompact,
+		smallSidechain,
+		visible10M,
+		afterLine,
+	})
+
+	for _, hidden := range []string{
+		"MID_10M_SIDECHAIN_HEAD",
+		"MID_10M_SIDECHAIN_TAIL",
+		"MID_10M_META_HEAD",
+		"MID_10M_COMPACT_HEAD",
+		"SMALL_CONTROL_SIDECHAIN",
+	} {
+		res, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: hidden})
+		if err != nil {
+			t.Fatalf("search %s failed: %v", hidden, err)
+		}
+		if len(res.Hits) != 0 {
+			t.Fatalf("hidden mid-record %s leaked into single-session search: %+v", hidden, res.Hits)
+		}
+	}
+
+	for _, vis := range []string{"VISIBLE_10M_HEAD", "VISIBLE_10M_TAIL"} {
+		res, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: vis})
+		if err != nil || len(res.Hits) != 1 {
+			t.Fatalf("visible 10MiB record token %s missed: err=%v res=%+v", vis, err, res)
+		}
+	}
+
+	afterRes, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{Query: "AFTER_10M_OFFSET_TOKEN"})
+	if err != nil || len(afterRes.Hits) != 1 {
+		t.Fatalf("record after 10MiB lines missed: err=%v res=%+v", err, afterRes)
+	}
+	wantAt := int64(len(midSidechain) + 1 + len(midMeta) + 1 + len(midCompact) + 1 + len(smallSidechain) + 1 + len(visible10M) + 1)
+	if afterRes.Hits[0].Loc.At != wantAt {
+		t.Fatalf("offset after 10MiB lines drifted: got %d want %d", afterRes.Hits[0].Loc.At, wantAt)
+	}
+
+	// Codex >10 MiB record with metadata.compaction_output:true in the middle must stay hidden.
+	codexMidCompact := fmt.Sprintf(
+		`{"type":"response_item","timestamp":"2026-12-21T04:01:00Z","payload":{"type":"message","role":"assistant","content":[{"text":"CODEX_10M_COMPACT_SECRET %s"}]},"metadata":{"compaction_output":true},"trailing_pad":"%s"}`,
+		pad7M, pad3M,
+	)
+	cp := writeTempJSONL(t, "codex-10m-mid.jsonl", []string{codexMidCompact})
+	cRes, err := searchTranscriptFile(context.Background(), cp, "codex", true, transcriptSearchRequest{Query: "CODEX_10M_COMPACT_SECRET"})
+	if err != nil || len(cRes.Hits) != 0 {
+		t.Fatalf("Codex 10MiB mid-record compaction_output leaked: err=%v res=%+v", err, cRes)
+	}
+}

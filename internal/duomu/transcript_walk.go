@@ -2,25 +2,29 @@ package duomu
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
 const (
-	walkReadBufSize          = 64 << 10 // 64 KiB fixed bufio.Reader buffer
-	maxWalkDetachedTools     = 256      // bounded in-flight detached unresolved tool calls per walk
-	maxPersistedPendingTools = 64       // bounded unresolved tool stubs persisted across incremental batches
+	walkReadBufSize           = 64 << 10 // 64 KiB fixed bufio.Reader buffer
+	maxWalkDetachedTools      = 256      // bounded in-flight detached unresolved tool calls per walk
+	maxPersistedPendingTools  = 64       // bounded unresolved tool stubs persisted across incremental batches
+	oversizedFieldHeadCap     = 256 << 10
+	oversizedFieldTailCap     = 256 << 10
+	oversizedLineSampleBudget = 2 << 20 // 2 MiB total decoded sample cap across all visible fields in one >8MiB line
 )
 
 // maxWalkLineBytes caps memory allocated for any single JSONL line during
-// streaming walks. Lines exceeding this limit keep a bounded head + tail slice
-// (total <= maxWalkLineBytes) so valid oversized records stay searchable and
-// subsequent line byte offsets remain exact without risking OOM.
+// streaming walks. Lines exceeding this limit switch to a streaming JSON
+// structural scanner (oversizedJSONStream) that inspects every metadata field
+// across the entire line in O(1) memory while keeping bounded head+tail samples
+// of visible content fields and exact byte offsets for subsequent lines.
 var maxWalkLineBytes = 8 << 20 // 8 MiB
 
 type walkedMessage struct {
@@ -63,9 +67,8 @@ type walkTranscriptState struct {
 }
 
 type boundedLineResult struct {
-	line       []byte // full line when !oversized
-	head       []byte // bounded head when oversized
-	tail       []byte // bounded rolling tail when oversized
+	line       []byte               // full line when !oversized
+	oversizedF *oversizedHeadFields // complete streaming parse when oversized
 	totalBytes int64
 	complete   bool
 	oversized  bool
@@ -78,31 +81,7 @@ type boundedLineResult struct {
 func readBoundedLine(r *bufio.Reader, maxBytes int) (boundedLineResult, error) {
 	var res boundedLineResult
 	var buf []byte
-	var tailBuf []byte
-	headCap := max(256, maxBytes*3/4)
-	tailCap := max(128, maxBytes-headCap)
-
-	appendTail := func(chunk []byte) {
-		if len(chunk) == 0 {
-			return
-		}
-		if len(chunk) >= tailCap {
-			if cap(tailBuf) < tailCap {
-				tailBuf = make([]byte, tailCap)
-			} else {
-				tailBuf = tailBuf[:tailCap]
-			}
-			copy(tailBuf, chunk[len(chunk)-tailCap:])
-			return
-		}
-		need := len(tailBuf) + len(chunk)
-		if need > tailCap {
-			drop := need - tailCap
-			copy(tailBuf, tailBuf[drop:])
-			tailBuf = tailBuf[:len(tailBuf)-drop]
-		}
-		tailBuf = append(tailBuf, chunk...)
-	}
+	var stream *oversizedJSONStream
 
 	for {
 		chunk, sliceErr := r.ReadSlice('\n')
@@ -112,25 +91,12 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) (boundedLineResult, error) {
 			if !res.oversized {
 				if maxBytes > 0 && len(buf)+n > maxBytes {
 					res.oversized = true
-					// Freeze head up to headCap and seed rolling tail from remainder
-					// AND the current crossing chunk so tail bytes right past
-					// maxBytes are never dropped.
-					if len(buf) > headCap {
-						res.head = make([]byte, headCap)
-						copy(res.head, buf[:headCap])
-						appendTail(buf[headCap:])
-						appendTail(chunk)
-					} else {
-						rem := headCap - len(buf)
-						take := min(rem, n)
-						res.head = make([]byte, len(buf)+take)
-						copy(res.head, buf)
-						copy(res.head[len(buf):], chunk[:take])
-						if take < n {
-							appendTail(chunk[take:])
-						}
+					stream = newOversizedJSONStream()
+					if len(buf) > 0 {
+						stream.Write(buf)
+						buf = nil
 					}
-					buf = nil
+					stream.Write(chunk)
 				} else if sliceErr == nil && len(buf) == 0 {
 					// Fast path: full line fit in one ReadSlice chunk.
 					res.line = make([]byte, n)
@@ -141,13 +107,14 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) (boundedLineResult, error) {
 					buf = append(buf, chunk...)
 				}
 			} else {
-				appendTail(chunk)
+				stream.Write(chunk)
 			}
 		}
 		if sliceErr == nil {
 			res.complete = true
 			if res.oversized {
-				res.tail = tailBuf
+				f := stream.Finish()
+				res.oversizedF = &f
 			} else {
 				res.line = buf
 			}
@@ -167,174 +134,102 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) (boundedLineResult, error) {
 	}
 }
 
-// decodePartialJSONStringWithEnd decodes JSON string content starting right
-// after the opening quote up to either an unescaped closing quote or the end of
-// src. Returns the decoded text, the byte offset right after the closing quote
-// (or len(src)), and whether an unescaped closing quote was found.
-func decodePartialJSONStringWithEnd(src []byte, maxDecoded int) (string, int, bool) {
-	var out strings.Builder
-	growCap := min(len(src), 4096)
-	if maxDecoded > 0 && growCap > maxDecoded {
-		growCap = maxDecoded
-	}
-	out.Grow(growCap)
-	for i := 0; i < len(src); i++ {
-		c := src[i]
-		if c == '"' {
-			return out.String(), i + 1, true
-		}
-		if c == '\\' {
-			if i+1 >= len(src) {
-				return out.String(), len(src), false
-			}
-			i++
-			if maxDecoded <= 0 || out.Len() < maxDecoded {
-				switch src[i] {
-				case '"', '\\', '/':
-					out.WriteByte(src[i])
-				case 'n':
-					out.WriteByte('\n')
-				case 'r':
-					out.WriteByte('\r')
-				case 't':
-					out.WriteByte('\t')
-				case 'b':
-					out.WriteByte('\b')
-				case 'f':
-					out.WriteByte('\f')
-				case 'u':
-					if i+4 < len(src) {
-						if v, err := strconv.ParseUint(string(src[i+1:i+5]), 16, 32); err == nil {
-							out.WriteRune(rune(v))
-							i += 4
-						}
-					}
-				default:
-					out.WriteByte(src[i])
-				}
-			} else if src[i] == 'u' && i+4 < len(src) {
-				i += 4
-			}
-			continue
-		}
-		if maxDecoded <= 0 || out.Len() < maxDecoded {
-			out.WriteByte(c)
-		}
-	}
-	return out.String(), len(src), false
+// boundedStringSampler keeps a bounded head + rolling tail of a streamed JSON
+// string value so both head and tail content remain searchable in O(1) memory.
+type boundedStringSampler struct {
+	headCap  int
+	tailCap  int
+	head     []byte
+	tail     []byte
+	overflow bool
 }
 
-// splitOversizedTail separates the decoded tail of the truncated giant JSON
-// string from any trailing JSON metadata that follows its closing quote.
-func splitOversizedTail(tail []byte) (tailText string, trailingJSON []byte) {
+func newBoundedStringSampler(budget *int) *boundedStringSampler {
+	if budget == nil || *budget <= 0 {
+		return nil
+	}
+	hCap := min(oversizedFieldHeadCap, *budget/2)
+	tCap := min(oversizedFieldTailCap, *budget-hCap)
+	if hCap <= 0 && tCap <= 0 {
+		return nil
+	}
+	*budget -= hCap + tCap
+	return &boundedStringSampler{headCap: hCap, tailCap: tCap}
+}
+
+func (s *boundedStringSampler) writeBytes(p []byte) {
+	if s == nil || len(p) == 0 {
+		return
+	}
+	if !s.overflow {
+		rem := s.headCap - len(s.head)
+		if len(p) <= rem {
+			s.head = append(s.head, p...)
+			return
+		}
+		if rem > 0 {
+			s.head = append(s.head, p[:rem]...)
+			p = p[rem:]
+		}
+		s.overflow = true
+	}
+	if s.tailCap <= 0 || len(p) == 0 {
+		return
+	}
+	if len(p) >= s.tailCap {
+		if cap(s.tail) < s.tailCap {
+			s.tail = make([]byte, s.tailCap)
+		} else {
+			s.tail = s.tail[:s.tailCap]
+		}
+		copy(s.tail, p[len(p)-s.tailCap:])
+		return
+	}
+	need := len(s.tail) + len(p)
+	if need > s.tailCap {
+		drop := need - s.tailCap
+		copy(s.tail, s.tail[drop:])
+		s.tail = s.tail[:len(s.tail)-drop]
+	}
+	s.tail = append(s.tail, p...)
+}
+
+func (s *boundedStringSampler) writeByte(b byte) {
+	if s == nil {
+		return
+	}
+	var tmp [1]byte
+	tmp[0] = b
+	s.writeBytes(tmp[:])
+}
+
+func (s *boundedStringSampler) String() string {
+	if s == nil {
+		return ""
+	}
+	if !s.overflow {
+		return string(s.head)
+	}
+	// Trim any split UTF-8 byte sequence at head end or tail start.
+	h := s.head
+	for len(h) > 0 && !utf8.Valid(h[max(0, len(h)-4):]) {
+		h = h[:len(h)-1]
+	}
+	t := s.tail
 	start := 0
-	for start < len(tail) && !utf8.RuneStart(tail[start]) {
+	for start < len(t) && !utf8.RuneStart(t[start]) {
 		start++
 	}
-	s := tail[start:]
-	// If the rolling tail starts on a backslash, skip the full 2-byte escape
-	// sequence so an escaped quote \" is never misread as the closing quote.
-	if len(s) >= 2 && s[0] == '\\' {
-		s = s[2:]
+	t = t[start:]
+	hStr := strings.TrimRight(string(h), "\r\n")
+	tStr := strings.TrimRight(string(t), "\r\n")
+	if tStr == "" {
+		return hStr
 	}
-	decoded, endIdx, foundQuote := decodePartialJSONStringWithEnd(s, 0)
-	if foundQuote && endIdx < len(s) {
-		return decoded, s[endIdx:]
+	if hStr == "" {
+		return tStr
 	}
-	return decoded, nil
-}
-
-func skipJSONWS(src []byte, i int) int {
-	for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n') {
-		i++
-	}
-	return i
-}
-
-// scanJSONStringRaw advances past a JSON string starting at the opening quote
-// src[i] == '"', returning the index right after the closing quote (or len(src))
-// and whether the closing quote was reached.
-func scanJSONStringRaw(src []byte, i int) (int, bool) {
-	if i >= len(src) || src[i] != '"' {
-		return i, false
-	}
-	i++
-	for i < len(src) {
-		c := src[i]
-		if c == '\\' {
-			i += 2
-			continue
-		}
-		if c == '"' {
-			return i + 1, true
-		}
-		i++
-	}
-	return len(src), false
-}
-
-// scanJSONValueOutsideStrings scans a JSON fragment (such as trailingJSON after
-// a closing quote) skipping quoted string values, and reports matching key/value
-// pairs for bool or string keys without false positives from message contents.
-func scanTrailingJSONMeta(trailing []byte) (bools map[string]bool, strs map[string]string) {
-	if len(trailing) == 0 {
-		return nil, nil
-	}
-	for i := 0; i < len(trailing); {
-		if trailing[i] != '"' {
-			i++
-			continue
-		}
-		key, afterKey, closed := decodePartialJSONStringWithEnd(trailing[i+1:], 64)
-		if !closed {
-			break
-		}
-		j := skipJSONWS(trailing, i+1+afterKey)
-		if j >= len(trailing) || trailing[j] != ':' {
-			i = j
-			continue
-		}
-		j = skipJSONWS(trailing, j+1)
-		if j >= len(trailing) {
-			break
-		}
-		switch trailing[j] {
-		case '"':
-			val, afterVal, valClosed := decodePartialJSONStringWithEnd(trailing[j+1:], 256)
-			if strs == nil {
-				strs = map[string]string{}
-			}
-			if _, exists := strs[key]; !exists {
-				strs[key] = val
-			}
-			if !valClosed {
-				return bools, strs
-			}
-			i = j + 1 + afterVal
-		case 't':
-			if bytes.HasPrefix(trailing[j:], []byte("true")) {
-				end := j + 4
-				if end == len(trailing) || trailing[end] == ',' || trailing[end] == '}' || trailing[end] == ']' || trailing[end] == ' ' || trailing[end] == '\t' || trailing[end] == '\r' || trailing[end] == '\n' {
-					if bools == nil {
-						bools = map[string]bool{}
-					}
-					bools[key] = true
-					i = end
-					continue
-				}
-			}
-			i = j + 1
-		case 'f':
-			if bytes.HasPrefix(trailing[j:], []byte("false")) {
-				i = j + 5
-				continue
-			}
-			i = j + 1
-		default:
-			i = j + 1
-		}
-	}
-	return bools, strs
+	return hStr + "\n…\n" + tStr
 }
 
 type oversizedHeadFields struct {
@@ -371,321 +266,562 @@ type oversizedHeadFields struct {
 	payloadCallID    string
 	payloadOutput    string
 	payloadTexts     []string
-
-	// Which JSON path (and block type) was truncated by headCap, so tailText
-	// is only appended to the field that actually overflowed into tail.
-	truncatedPath      string
-	truncatedBlockType string
 }
 
-// scanOversizedHead parses structural metadata and bounded text fields from the
-// truncated head of an oversized JSONL object while strictly tracking JSON
-// nesting depth so inner message text never mimics top-level metadata.
-func scanOversizedHead(head []byte) oversizedHeadFields {
-	var f oversizedHeadFields
-	const maxHeadFieldText = 1 << 20 // 1 MiB cap per extracted head text field
+const (
+	jsStValue uint8 = iota
+	jsStString
+	jsStPrim
+)
 
-	i := skipJSONWS(head, 0)
-	if i >= len(head) || head[i] != '{' {
-		return f
+const (
+	jsEscNone uint8 = iota
+	jsEscBackslash
+	jsEscUnicode
+)
+
+const (
+	jsStrSkip uint8 = iota
+	jsStrKey
+	jsStrSmall
+	jsStrSample
+)
+
+const (
+	jsObjExpectKeyOrEnd uint8 = iota
+	jsObjExpectColon
+	jsObjExpectVal
+	jsObjExpectCommaOrEnd
+)
+
+const (
+	jsArrExpectValOrEnd uint8 = iota
+	jsArrExpectCommaOrEnd
+)
+
+type jsonStreamFrame struct {
+	isObj     bool
+	path      string
+	state     uint8
+	curKey    string
+	childPath string
+
+	// Per-block scratch for message.content[], payload.content[], attachment.prompt[].
+	blockType      string
+	blockText      *boundedStringSampler
+	blockToolUseID string
+	blockContent   *boundedStringSampler
+	blockIsErr     bool
+}
+
+// oversizedJSONStream is a single-pass, bounded-memory JSON token/field
+// scanner for >maxWalkLineBytes JSONL records. It parses EVERY structural key
+// and metadata value across the entire line (head, middle, and tail) while
+// bounding memory for large string payloads so engine visibility rules
+// (isSidechain, isMeta, isCompactSummary, compaction_output, role, block type)
+// can never be bypassed regardless of field ordering or line length.
+type oversizedJSONStream struct {
+	fields       oversizedHeadFields
+	sampleBudget int
+
+	stack []jsonStreamFrame
+	state uint8
+
+	// String decoding state
+	strMode      uint8
+	strPath      string
+	strSmallBuf  []byte
+	strSmallCap  int
+	strSampler   *boundedStringSampler
+	escState     uint8
+	uHex         [4]byte
+	uLen         int
+	highSurr     rune
+	hasHighSurr  bool
+	primBuf      [16]byte
+	primLen      int
+	primPath     string
+}
+
+func newOversizedJSONStream() *oversizedJSONStream {
+	return &oversizedJSONStream{
+		sampleBudget: oversizedLineSampleBudget,
+		state:        jsStValue,
 	}
+}
 
-	var parseObject func(pos int, path string) int
-	var parseArray func(pos int, path string) int
-	var skipValue func(pos int) int
+func (s *oversizedJSONStream) currentValuePath() string {
+	if len(s.stack) == 0 {
+		return ""
+	}
+	top := &s.stack[len(s.stack)-1]
+	if top.isObj {
+		return top.childPath
+	}
+	if top.path == "" {
+		return "[]"
+	}
+	return top.path + "[]"
+}
 
-	skipValue = func(pos int) int {
-		pos = skipJSONWS(head, pos)
-		if pos >= len(head) {
-			return len(head)
-		}
-		switch head[pos] {
-		case '"':
-			next, _ := scanJSONStringRaw(head, pos)
-			return next
-		case '{':
-			depth := 0
-			for pos < len(head) {
-				switch head[pos] {
-				case '"':
-					pos, _ = scanJSONStringRaw(head, pos)
-					continue
-				case '{':
-					depth++
-				case '}':
-					depth--
-					if depth == 0 {
-						return pos + 1
+func (s *oversizedJSONStream) isTrackedContainerPath(path string) bool {
+	switch path {
+	case "origin", "attachment", "attachment.origin", "message", "metadata", "payload",
+		"message.content", "message.content[]", "message.content[].content", "message.content[].content[]",
+		"payload.content", "payload.content[]",
+		"attachment.prompt", "attachment.prompt[]":
+		return true
+	}
+	return false
+}
+
+func (s *oversizedJSONStream) enterObject() {
+	path := s.currentValuePath()
+	if len(s.stack) > 0 && !s.isTrackedContainerPath(path) {
+		path = "*"
+	}
+	s.stack = append(s.stack, jsonStreamFrame{
+		isObj: true,
+		path:  path,
+		state: jsObjExpectKeyOrEnd,
+	})
+}
+
+func (s *oversizedJSONStream) enterArray() {
+	path := s.currentValuePath()
+	if len(s.stack) > 0 && !s.isTrackedContainerPath(path) {
+		path = "*"
+	}
+	s.stack = append(s.stack, jsonStreamFrame{
+		isObj: false,
+		path:  path,
+		state: jsArrExpectValOrEnd,
+	})
+}
+
+func (s *oversizedJSONStream) valueCompleted() {
+	if len(s.stack) == 0 {
+		return
+	}
+	top := &s.stack[len(s.stack)-1]
+	if top.isObj {
+		top.state = jsObjExpectCommaOrEnd
+	} else {
+		top.state = jsArrExpectCommaOrEnd
+	}
+}
+
+func (s *oversizedJSONStream) exitContainer() {
+	if len(s.stack) == 0 {
+		return
+	}
+	fr := s.stack[len(s.stack)-1]
+	s.stack = s.stack[:len(s.stack)-1]
+
+	if fr.isObj {
+		switch fr.path {
+		case "message.content[]":
+			switch fr.blockType {
+			case "text":
+				if txt := fr.blockText.String(); txt != "" {
+					s.fields.claudeBlockTexts = append(s.fields.claudeBlockTexts, txt)
+				}
+			case "tool_result":
+				if fr.blockToolUseID != "" {
+					s.fields.claudeToolResultID = fr.blockToolUseID
+					if c := fr.blockContent.String(); c != "" {
+						s.fields.claudeToolContent = c
+					}
+					s.fields.claudeToolIsErr = fr.blockIsErr
+				}
+			}
+		case "message.content[].content[]":
+			if txt := fr.blockText.String(); txt != "" {
+				// Attach to enclosing message.content[] block's tool_result content.
+				for i := len(s.stack) - 1; i >= 0; i-- {
+					if s.stack[i].path == "message.content[]" {
+						if s.stack[i].blockContent == nil {
+							s.stack[i].blockContent = newBoundedStringSampler(&s.sampleBudget)
+						}
+						if s.stack[i].blockContent != nil {
+							if len(s.stack[i].blockContent.head) > 0 {
+								s.stack[i].blockContent.writeByte('\n')
+							}
+							s.stack[i].blockContent.writeBytes([]byte(txt))
+						}
+						break
 					}
 				}
-				pos++
 			}
-			return len(head)
-		case '[':
-			depth := 0
-			for pos < len(head) {
-				switch head[pos] {
-				case '"':
-					pos, _ = scanJSONStringRaw(head, pos)
-					continue
-				case '[':
-					depth++
-				case ']':
-					depth--
-					if depth == 0 {
-						return pos + 1
+		case "payload.content[]":
+			if txt := fr.blockText.String(); txt != "" {
+				s.fields.payloadTexts = append(s.fields.payloadTexts, txt)
+			}
+		case "attachment.prompt[]":
+			if fr.blockType == "text" {
+				if txt := fr.blockText.String(); txt != "" {
+					if s.fields.attachPrompt != "" {
+						s.fields.attachPrompt += "\n"
 					}
+					s.fields.attachPrompt += txt
 				}
-				pos++
 			}
-			return len(head)
-		default:
-			for pos < len(head) {
-				c := head[pos]
-				if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-					return pos
-				}
-				pos++
-			}
-			return len(head)
 		}
 	}
+	s.valueCompleted()
+}
 
-	parseArray = func(pos int, path string) int {
-		pos++ // skip '['
-		for pos < len(head) {
-			pos = skipJSONWS(head, pos)
-			if pos >= len(head) {
-				return len(head)
+func (s *oversizedJSONStream) beginString(isKey bool) {
+	s.state = jsStString
+	s.escState = jsEscNone
+	s.uLen = 0
+	s.hasHighSurr = false
+	s.strSampler = nil
+	s.strSmallBuf = s.strSmallBuf[:0]
+
+	if isKey {
+		s.strMode = jsStrKey
+		s.strSmallCap = 64
+		return
+	}
+
+	path := s.currentValuePath()
+	s.strPath = path
+	switch path {
+	case "type", "timestamp", "created_at", "subtype",
+		"origin.kind", "origin.name",
+		"attachment.type", "attachment.origin.kind",
+		"message.id", "message.content[].type", "message.content[].tool_use_id",
+		"payload.type", "payload.role", "payload.call_id",
+		"attachment.prompt[].type":
+		s.strMode = jsStrSmall
+		s.strSmallCap = 512
+	case "content", "error", "origin.body", "attachment.prompt", "message.content",
+		"message.content[].text", "message.content[].content", "message.content[].content[].text",
+		"payload.content[].text", "payload.output", "attachment.prompt[].text":
+		s.strSampler = newBoundedStringSampler(&s.sampleBudget)
+		if s.strSampler != nil {
+			s.strMode = jsStrSample
+		} else {
+			s.strMode = jsStrSkip
+		}
+	default:
+		s.strMode = jsStrSkip
+	}
+}
+
+func (s *oversizedJSONStream) emitStrBytes(p []byte) {
+	switch s.strMode {
+	case jsStrKey, jsStrSmall:
+		if rem := s.strSmallCap - len(s.strSmallBuf); rem > 0 {
+			if len(p) > rem {
+				p = p[:rem]
 			}
-			if head[pos] == ']' {
-				return pos + 1
-			}
-			if head[pos] == ',' {
-				pos++
-				continue
-			}
-			if head[pos] == '{' && (path == "message.content" || path == "message.content[].content" || path == "payload.content" || path == "attachment.prompt") {
-				pos = parseObject(pos, path+"[]")
+			s.strSmallBuf = append(s.strSmallBuf, p...)
+		}
+	case jsStrSample:
+		s.strSampler.writeBytes(p)
+	}
+}
+
+func (s *oversizedJSONStream) emitStrRune(r rune) {
+	if s.strMode == jsStrSkip {
+		return
+	}
+	var buf [utf8.UTFMax]byte
+	n := utf8.EncodeRune(buf[:], r)
+	s.emitStrBytes(buf[:n])
+}
+
+func (s *oversizedJSONStream) flushPendingSurrogate() {
+	if s.hasHighSurr {
+		s.emitStrRune(utf8.RuneError)
+		s.hasHighSurr = false
+	}
+}
+
+func (s *oversizedJSONStream) finishString() {
+	s.flushPendingSurrogate()
+	if s.strMode == jsStrKey {
+		if len(s.stack) > 0 {
+			top := &s.stack[len(s.stack)-1]
+			key := string(s.strSmallBuf)
+			top.curKey = key
+			if top.path == "" {
+				top.childPath = key
+			} else if top.path == "*" {
+				top.childPath = "*"
 			} else {
-				pos = skipValue(pos)
+				top.childPath = top.path + "." + key
 			}
+			top.state = jsObjExpectColon
 		}
-		return len(head)
+		s.state = jsStValue
+		return
 	}
 
-	parseObject = func(pos int, path string) int {
-		pos++ // skip '{'
-		var blockType, blockText, blockToolUseID, blockContent string
-		var blockIsErr bool
-		flushBlock := func() {
-			switch path {
-			case "message.content[]":
-				switch blockType {
-				case "text":
-					if blockText != "" {
-						f.claudeBlockTexts = append(f.claudeBlockTexts, blockText)
-					}
-				case "tool_result":
-					if blockToolUseID != "" {
-						f.claudeToolResultID = blockToolUseID
-						f.claudeToolContent = blockContent
-						f.claudeToolIsErr = blockIsErr
-					}
-				}
-			case "payload.content[]":
-				if blockText != "" {
-					f.payloadTexts = append(f.payloadTexts, blockText)
-				}
-			case "attachment.prompt[]":
-				if blockType == "text" && blockText != "" {
-					if f.attachPrompt != "" {
-						f.attachPrompt += "\n"
-					}
-					f.attachPrompt += blockText
-				}
-			}
+	switch s.strPath {
+	case "type":
+		s.fields.topType = string(s.strSmallBuf)
+	case "timestamp":
+		s.fields.timestamp = string(s.strSmallBuf)
+	case "created_at":
+		s.fields.createdAt = string(s.strSmallBuf)
+	case "subtype":
+		s.fields.subtype = string(s.strSmallBuf)
+	case "origin.kind":
+		s.fields.originKind = string(s.strSmallBuf)
+	case "origin.name":
+		s.fields.originName = string(s.strSmallBuf)
+	case "attachment.type":
+		s.fields.attachType = string(s.strSmallBuf)
+	case "attachment.origin.kind":
+		s.fields.attachOriginKind = string(s.strSmallBuf)
+	case "message.id":
+		s.fields.msgID = string(s.strSmallBuf)
+	case "message.content[].type", "attachment.prompt[].type":
+		if len(s.stack) > 0 {
+			s.stack[len(s.stack)-1].blockType = string(s.strSmallBuf)
 		}
-		defer flushBlock()
-
-		for pos < len(head) {
-			pos = skipJSONWS(head, pos)
-			if pos >= len(head) {
-				return len(head)
-			}
-			if head[pos] == '}' {
-				return pos + 1
-			}
-			if head[pos] == ',' {
-				pos++
-				continue
-			}
-			if head[pos] != '"' {
-				pos++
-				continue
-			}
-			key, afterKey, keyClosed := decodePartialJSONStringWithEnd(head[pos+1:], 64)
-			if !keyClosed {
-				return len(head)
-			}
-			pos = skipJSONWS(head, pos+1+afterKey)
-			if pos >= len(head) || head[pos] != ':' {
-				return len(head)
-			}
-			pos = skipJSONWS(head, pos+1)
-			if pos >= len(head) {
-				return len(head)
-			}
-
-			childPath := key
-			if path != "" {
-				childPath = path + "." + key
-			}
-
-			switch head[pos] {
-			case '"':
-				val, afterVal, valClosed := decodePartialJSONStringWithEnd(head[pos+1:], maxHeadFieldText)
-				switch childPath {
-				case "type":
-					f.topType = val
-				case "timestamp":
-					f.timestamp = val
-				case "created_at":
-					f.createdAt = val
-				case "subtype":
-					f.subtype = val
-				case "content":
-					f.topContent = val
-				case "error":
-					f.topError = val
-				case "origin.kind":
-					f.originKind = val
-				case "origin.name":
-					f.originName = val
-				case "origin.body":
-					f.originBody = val
-				case "attachment.type":
-					f.attachType = val
-				case "attachment.origin.kind":
-					f.attachOriginKind = val
-				case "attachment.prompt":
-					f.attachPrompt = val
-				case "message.id":
-					f.msgID = val
-				case "message.content":
-					f.msgContentStr = val
-				case "message.content[].type":
-					blockType = val
-				case "message.content[].text":
-					blockText = val
-				case "message.content[].tool_use_id":
-					blockToolUseID = val
-				case "message.content[].content":
-					blockContent = val
-				case "message.content[].content[].text":
-					if f.claudeToolContent != "" {
-						f.claudeToolContent += "\n"
-					}
-					f.claudeToolContent += val
-				case "payload.type":
-					f.payloadType = val
-				case "payload.role":
-					f.payloadRole = val
-				case "payload.call_id":
-					f.payloadCallID = val
-				case "payload.output":
-					f.payloadOutput = val
-				case "payload.content[].text":
-					blockText = val
-				case "attachment.prompt[].type":
-					blockType = val
-				case "attachment.prompt[].text":
-					blockText = val
-				}
-				if !valClosed {
-					f.truncatedPath = childPath
-					f.truncatedBlockType = blockType
-					return len(head)
-				}
-				pos = pos + 1 + afterVal
-			case '{':
-				switch childPath {
-				case "origin", "attachment", "attachment.origin", "message", "metadata", "payload":
-					pos = parseObject(pos, childPath)
-				default:
-					pos = skipValue(pos)
-				}
-			case '[':
-				switch childPath {
-				case "message.content", "message.content[].content", "payload.content", "attachment.prompt":
-					pos = parseArray(pos, childPath)
-				default:
-					pos = skipValue(pos)
-				}
-			case 't':
-				if bytes.HasPrefix(head[pos:], []byte("true")) {
-					switch childPath {
-					case "isSidechain":
-						f.isSidechain = true
-					case "isMeta":
-						f.isMeta = true
-					case "isCompactSummary":
-						f.isCompactSummary = true
-					case "metadata.compaction_output":
-						f.compactionOutput = true
-					case "message.content[].is_error":
-						blockIsErr = true
-					}
-					pos += 4
-				} else {
-					pos = skipValue(pos)
-				}
-			default:
-				pos = skipValue(pos)
-			}
+	case "message.content[].tool_use_id":
+		if len(s.stack) > 0 {
+			s.stack[len(s.stack)-1].blockToolUseID = string(s.strSmallBuf)
 		}
-		return len(head)
+	case "payload.type":
+		s.fields.payloadType = string(s.strSmallBuf)
+	case "payload.role":
+		s.fields.payloadRole = string(s.strSmallBuf)
+	case "payload.call_id":
+		s.fields.payloadCallID = string(s.strSmallBuf)
+
+	case "content":
+		s.fields.topContent = s.strSampler.String()
+	case "error":
+		s.fields.topError = s.strSampler.String()
+	case "origin.body":
+		s.fields.originBody = s.strSampler.String()
+	case "attachment.prompt":
+		s.fields.attachPrompt = s.strSampler.String()
+	case "message.content":
+		s.fields.msgContentStr = s.strSampler.String()
+	case "message.content[].text", "message.content[].content[].text", "payload.content[].text", "attachment.prompt[].text":
+		if len(s.stack) > 0 {
+			s.stack[len(s.stack)-1].blockText = s.strSampler
+		}
+	case "message.content[].content":
+		if len(s.stack) > 0 {
+			s.stack[len(s.stack)-1].blockContent = s.strSampler
+		}
+	case "payload.output":
+		s.fields.payloadOutput = s.strSampler.String()
 	}
 
-	parseObject(i, "")
-	return f
+	if s.strSampler != nil {
+		// Refund unused sample budget from short strings so later large fields
+		// in the same line still receive their full head+tail sample window.
+		reserved := s.strSampler.headCap + s.strSampler.tailCap
+		used := len(s.strSampler.head) + len(s.strSampler.tail)
+		if reserved > used {
+			s.sampleBudget += reserved - used
+		}
+	}
+	s.strSampler = nil
+	s.state = jsStValue
+	s.valueCompleted()
 }
 
-// parseOversizedJSONLLine parses a >maxWalkLineBytes JSONL record using the
-// same engine-specific record-type and visibility rules as claudeLine,
-// codexLine, and agyLine (rejecting sidechains, meta records, compaction
-// summaries, thinking blocks, developer/system messages, and unknown types)
-// while keeping bounded head + tail searchable.
-func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
-	hf := scanOversizedHead(head)
-	tailText, trailingJSON := splitOversizedTail(tail)
-	trailBools, trailStrs := scanTrailingJSONMeta(trailingJSON)
-
-	tailFrag := strings.TrimRight(tailText, "\r\n")
-	combineFor := func(headText string, allowTail bool) string {
-		headText = strings.TrimRight(headText, "\r\n")
-		if !allowTail || tailFrag == "" {
-			return headText
+func (s *oversizedJSONStream) finishPrimitive() {
+	if s.primLen == 4 && string(s.primBuf[:4]) == "true" {
+		switch s.primPath {
+		case "isSidechain":
+			s.fields.isSidechain = true
+		case "isMeta":
+			s.fields.isMeta = true
+		case "isCompactSummary":
+			s.fields.isCompactSummary = true
+		case "metadata.compaction_output":
+			s.fields.compactionOutput = true
+		case "message.content[].is_error":
+			if len(s.stack) > 0 {
+				s.stack[len(s.stack)-1].blockIsErr = true
+			}
 		}
-		if headText == "" {
-			return tailFrag
-		}
-		return headText + "\n…\n" + tailFrag
 	}
+	s.primLen = 0
+	s.state = jsStValue
+	s.valueCompleted()
+}
 
+func (s *oversizedJSONStream) Write(p []byte) {
+	i := 0
+	n := len(p)
+	for i < n {
+		switch s.state {
+		case jsStString:
+			if s.escState == jsEscNone {
+				// Fast bulk scan until next quote or backslash.
+				start := i
+				for i < n {
+					c := p[i]
+					if c == '"' || c == '\\' {
+						break
+					}
+					i++
+				}
+				if i > start {
+					s.flushPendingSurrogate()
+					if s.strMode != jsStrSkip {
+						s.emitStrBytes(p[start:i])
+					}
+				}
+				if i >= n {
+					return
+				}
+				if p[i] == '"' {
+					i++
+					s.finishString()
+					continue
+				}
+				// p[i] == '\\'
+				i++
+				s.escState = jsEscBackslash
+				continue
+			}
+			c := p[i]
+			i++
+			if s.escState == jsEscBackslash {
+				if c == 'u' {
+					s.escState = jsEscUnicode
+					s.uLen = 0
+					continue
+				}
+				s.flushPendingSurrogate()
+				var out byte
+				switch c {
+				case '"', '\\', '/':
+					out = c
+				case 'n':
+					out = '\n'
+				case 'r':
+					out = '\r'
+				case 't':
+					out = '\t'
+				case 'b':
+					out = '\b'
+				case 'f':
+					out = '\f'
+				default:
+					out = c
+				}
+				if s.strMode != jsStrSkip {
+					var b1 [1]byte
+					b1[0] = out
+					s.emitStrBytes(b1[:])
+				}
+				s.escState = jsEscNone
+				continue
+			}
+			// jsEscUnicode
+			s.uHex[s.uLen] = c
+			s.uLen++
+			if s.uLen == 4 {
+				s.escState = jsEscNone
+				s.uLen = 0
+				if v, err := strconv.ParseUint(string(s.uHex[:]), 16, 32); err == nil {
+					r := rune(v)
+					if s.hasHighSurr {
+						if utf16.IsSurrogate(r) && r >= 0xDC00 && r <= 0xDFFF {
+							s.emitStrRune(utf16.DecodeRune(s.highSurr, r))
+							s.hasHighSurr = false
+							continue
+						}
+						s.flushPendingSurrogate()
+					}
+					if r >= 0xD800 && r <= 0xDBFF {
+						s.highSurr = r
+						s.hasHighSurr = true
+					} else {
+						s.emitStrRune(r)
+					}
+				}
+			}
+
+		case jsStPrim:
+			c := p[i]
+			if c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				s.finishPrimitive()
+				// Re-process delimiter byte in jsStValue.
+				continue
+			}
+			if s.primLen < len(s.primBuf) {
+				s.primBuf[s.primLen] = c
+				s.primLen++
+			}
+			i++
+
+		case jsStValue:
+			c := p[i]
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				i++
+				continue
+			}
+			i++
+			switch c {
+			case '{':
+				s.enterObject()
+			case '[':
+				s.enterArray()
+			case '}', ']':
+				s.exitContainer()
+			case ':':
+				if len(s.stack) > 0 && s.stack[len(s.stack)-1].isObj {
+					s.stack[len(s.stack)-1].state = jsObjExpectVal
+				}
+			case ',':
+				if len(s.stack) > 0 {
+					top := &s.stack[len(s.stack)-1]
+					if top.isObj {
+						top.state = jsObjExpectKeyOrEnd
+					} else {
+						top.state = jsArrExpectValOrEnd
+					}
+				}
+			case '"':
+				isKey := len(s.stack) > 0 && s.stack[len(s.stack)-1].isObj && s.stack[len(s.stack)-1].state == jsObjExpectKeyOrEnd
+				s.beginString(isKey)
+			default:
+				s.state = jsStPrim
+				s.primPath = s.currentValuePath()
+				s.primBuf[0] = c
+				s.primLen = 1
+			}
+		}
+	}
+}
+
+func (s *oversizedJSONStream) Finish() oversizedHeadFields {
+	if s.state == jsStPrim {
+		s.finishPrimitive()
+	} else if s.state == jsStString {
+		s.finishString()
+	}
+	for len(s.stack) > 0 {
+		s.exitContainer()
+	}
+	return s.fields
+}
+
+// parseOversizedJSONLLine applies the exact engine-specific record-type and
+// visibility rules of claudeLine, codexLine, and agyLine to the streaming-parsed
+// fields of a >maxWalkLineBytes JSONL record.
+func parseOversizedJSONLLine(t *transcript, hf *oversizedHeadFields) bool {
+	if hf == nil {
+		return false
+	}
 	topType := hf.topType
-	if topType == "" {
-		topType = trailStrs["type"]
-	}
 	tsStr := hf.timestamp
 	if tsStr == "" {
-		tsStr = trailStrs["timestamp"]
-	}
-	if tsStr == "" {
 		tsStr = hf.createdAt
-	}
-	if tsStr == "" {
-		tsStr = trailStrs["created_at"]
 	}
 	ts := timestampMillis(tsStr)
 
@@ -694,18 +830,14 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 		// Enforce the exact visibility rules of claudeLine (chat.go:333):
 		// sidechains, compact summaries, queue-operations, system lines, and
 		// non-peer meta records never enter visible transcript search.
-		if hf.isSidechain || trailBools["isSidechain"] {
+		if hf.isSidechain || hf.isCompactSummary {
 			return false
 		}
-		if hf.isCompactSummary || trailBools["isCompactSummary"] {
-			return false
-		}
-		isMeta := hf.isMeta || trailBools["isMeta"]
-		if isMeta {
+		if hf.isMeta {
 			if topType != "user" || hf.originKind != "peer" || (hf.originName != "Duomu" && hf.originName != "Collie") {
 				return false
 			}
-			body := stripPeerHead(combineFor(hf.originBody, hf.truncatedPath == "origin.body"))
+			body := stripPeerHead(strings.TrimRight(hf.originBody, "\r\n"))
 			if strings.TrimSpace(body) == "" {
 				return false
 			}
@@ -719,8 +851,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 				return false
 			}
 			kind := hf.attachOriginKind
-			allowTail := hf.truncatedPath == "attachment.prompt" || (hf.truncatedPath == "attachment.prompt[].text" && hf.truncatedBlockType == "text")
-			text := combineFor(hf.attachPrompt, allowTail)
+			text := strings.TrimRight(hf.attachPrompt, "\r\n")
 			if body, ok := collieBody(text); ok {
 				text, kind = body, "human"
 			}
@@ -732,12 +863,10 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 			return true
 		case "user":
 			if hf.claudeToolResultID != "" {
-				allowTail := hf.truncatedPath == "message.content[].content" || hf.truncatedPath == "message.content[].content[].text"
-				combined := combineFor(hf.claudeToolContent, allowTail)
-				isErr := hf.claudeToolIsErr || trailBools["is_error"]
+				combined := strings.TrimRight(hf.claudeToolContent, "\r\n")
 				if m := t.tools[hf.claudeToolResultID]; m != nil {
 					m.ToolEndAt = ts
-					m.setToolResult(combined, isErr)
+					m.setToolResult(combined, hf.claudeToolIsErr)
 					return true
 				}
 				return false
@@ -746,8 +875,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 			if rawText == "" && len(hf.claudeBlockTexts) > 0 {
 				rawText = strings.Join(hf.claudeBlockTexts, "\n")
 			}
-			allowTail := hf.truncatedPath == "message.content" || (hf.truncatedPath == "message.content[].text" && hf.truncatedBlockType == "text")
-			combined := unwrapPastedContent(combineFor(rawText, allowTail))
+			combined := unwrapPastedContent(strings.TrimRight(rawText, "\r\n"))
 			if body, ok := collieBody(combined); ok {
 				combined = body
 			}
@@ -759,8 +887,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 			if len(hf.claudeBlockTexts) == 0 {
 				return false
 			}
-			allowTail := hf.truncatedPath == "message.content[].text" && hf.truncatedBlockType == "text"
-			combined := combineFor(strings.Join(hf.claudeBlockTexts, "\n"), allowTail)
+			combined := strings.TrimRight(strings.Join(hf.claudeBlockTexts, "\n"), "\r\n")
 			if strings.TrimSpace(combined) == "" {
 				return false
 			}
@@ -783,10 +910,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 	case "codex":
 		// Enforce codexLine visibility rules (chat.go:487):
 		// only response_item messages (user/assistant) and paired tool outputs.
-		if hf.compactionOutput || trailBools["compaction_output"] {
-			return false
-		}
-		if topType != "response_item" {
+		if hf.compactionOutput || topType != "response_item" {
 			return false
 		}
 		switch hf.payloadType {
@@ -794,8 +918,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 			if hf.payloadRole != "user" && hf.payloadRole != "assistant" {
 				return false
 			}
-			allowTail := hf.truncatedPath == "payload.content[].text"
-			combined := combineFor(strings.Join(hf.payloadTexts, "\n\n"), allowTail)
+			combined := strings.TrimRight(strings.Join(hf.payloadTexts, "\n\n"), "\r\n")
 			if strings.TrimSpace(combined) == "" {
 				return false
 			}
@@ -812,7 +935,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 			if m == nil {
 				return false
 			}
-			combined := combineFor(hf.payloadOutput, hf.truncatedPath == "payload.output")
+			combined := strings.TrimRight(hf.payloadOutput, "\r\n")
 			if m.ToolEndAt == 0 && ts != 0 {
 				m.ToolEndAt = ts
 			}
@@ -827,7 +950,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 		// Enforce agyLine visibility rules (chat.go:646).
 		switch topType {
 		case "USER_INPUT":
-			combined := combineFor(hf.topContent, hf.truncatedPath == "content")
+			combined := strings.TrimRight(hf.topContent, "\r\n")
 			if m := agyRequestRe.FindStringSubmatch(combined); m != nil {
 				combined = m[1]
 			} else if noise(combined) {
@@ -840,7 +963,7 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 			t.asked = agyTime(tsStr)
 			return true
 		case "PLANNER_RESPONSE":
-			combined := combineFor(hf.topContent, hf.truncatedPath == "content")
+			combined := strings.TrimRight(hf.topContent, "\r\n")
 			if strings.TrimSpace(combined) == "" {
 				return false
 			}
@@ -853,17 +976,15 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 			m := t.pending[0]
 			t.pending = t.pending[1:]
 			m.ToolEndAt = ts
-			output := agyOutput(combineFor(hf.topContent, hf.truncatedPath == "content"))
+			output := agyOutput(strings.TrimRight(hf.topContent, "\r\n"))
 			m.finishTurnTool(output, false, agyTurnFailure(m.Name, output))
 			return true
 		case "ERROR_MESSAGE":
 			raw := hf.topContent
-			allowTail := hf.truncatedPath == "content"
 			if strings.TrimSpace(raw) == "" {
 				raw = hf.topError
-				allowTail = hf.truncatedPath == "error"
 			}
-			return t.addAgyError(combineFor(raw, allowTail), agyTime(tsStr))
+			return t.addAgyError(strings.TrimRight(raw, "\r\n"), agyTime(tsStr))
 		default:
 			return false
 		}
@@ -874,13 +995,14 @@ func parseOversizedJSONLLine(t *transcript, head, tail []byte) bool {
 }
 
 type detachedWalkTool struct {
-	msg        *Message
-	callIDs    []string
-	pending    bool
-	turn       int
-	lastOutLen int
-	lastErr    bool
-	lastDone   bool
+	msg           *Message
+	callIDs       []string
+	pending       bool
+	turn          int
+	lastOutLen    int
+	lastErr       bool
+	lastDone      bool
+	committedDone bool // true ONLY after visit() accepts the final done update
 }
 
 // walkTranscript streams an agent JSONL log once using the regular transcript
@@ -1069,7 +1191,7 @@ func walkTranscriptWithState(
 		var out []pendingWalkTool
 		seen := map[*Message]bool{}
 		appendStub := func(m *Message, callIDs []string, inPending bool, turn int) {
-			if !isUnresolvedTool(m) || seen[m] {
+			if m == nil || m.wbHidden || m.compact || seen[m] {
 				return
 			}
 			if maxAt > 0 && m.at >= maxAt {
@@ -1106,7 +1228,13 @@ func walkTranscriptWithState(
 				Pending: true,
 			})
 		}
+		// Detached tools stay pending until visit() explicitly accepts their
+		// final completed update (committedDone == true), so yielding right on
+		// a delayed tool_result preserves the stub for replay on resume.
 		for _, dt := range detached {
+			if dt.committedDone {
+				continue
+			}
 			appendStub(dt.msg, dt.callIDs, dt.pending, dt.turn)
 		}
 		for _, m := range t.msgs {
@@ -1139,7 +1267,7 @@ func walkTranscriptWithState(
 			return false
 		}
 		for _, dt := range detached {
-			if isUnresolvedTool(dt.msg) && locBefore(TranscriptLoc{At: dt.msg.at, Part: dt.msg.part}, loc) {
+			if !dt.committedDone && locBefore(TranscriptLoc{At: dt.msg.at, Part: dt.msg.part}, loc) {
 				return true
 			}
 		}
@@ -1217,9 +1345,6 @@ func walkTranscriptWithState(
 			doneNow := m.ToolDone && !m.ToolRunning
 			changed := len(out) != dt.lastOutLen || m.Error != dt.lastErr || doneNow != dt.lastDone
 			if changed && !stopped {
-				dt.lastOutLen = len(out)
-				dt.lastErr = m.Error
-				dt.lastDone = doneNow
 				if !visit(walkedMessage{
 					Msg:        m,
 					Loc:        TranscriptLoc{At: m.at, Part: m.part},
@@ -1228,11 +1353,20 @@ func walkTranscriptWithState(
 					ToolOutput: out,
 					Update:     true,
 				}) {
+					// Caller yielded/rejected this update before accepting it:
+					// stop at curLineAt and keep dt uncommitted so snapshotPending
+					// persists the stub and the next pass replays curLineAt cleanly.
 					stopped = true
 					stoppedAt = max(startOffset, curLineAt)
+					kept = append(kept, dt)
+					continue
 				}
+				dt.lastOutLen = len(out)
+				dt.lastErr = m.Error
+				dt.lastDone = doneNow
+				dt.committedDone = doneNow
 			}
-			if doneNow {
+			if dt.committedDone {
 				forgetToolRefs(m)
 				continue
 			}
@@ -1316,7 +1450,7 @@ func walkTranscriptWithState(
 
 		prevLen := len(t.msgs)
 		if lr.oversized {
-			parseOversizedJSONLLine(t, lr.head, lr.tail)
+			parseOversizedJSONLLine(t, lr.oversizedF)
 		} else if len(lr.line) > 0 {
 			t.line(lr.line)
 		}
