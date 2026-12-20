@@ -166,3 +166,28 @@ func TestDeleteReceiptRemovesUnreadAndSearchHit(t *testing.T) {
 		t.Fatalf("deletion was not durable: %+v %v", reloaded, err)
 	}
 }
+
+func TestLocalIgnoredChatDecisionOmitsSyntheticReceipt(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	ignoredEntry := &Entry{ID: "e-local-ignore", Thread: mainThread, Role: "user", Text: "跳过", TriggerID: "t-local-ignore"}
+	ignoredTrigger := &Trigger{ID: "t-local-ignore", Source: "chat", Action: "ignore", Status: "ignored", Ref: ignoredEntry.ID}
+	sp.st.Entries = append(sp.st.Entries, ignoredEntry)
+	sp.st.Triggers = append(sp.st.Triggers, ignoredTrigger)
+
+	failedEntry, failedTrigger, err := sp.sayLocked("真实投递失败消息", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.failReceiptsLocked([]*Trigger{failedTrigger}, "目标电脑离线", "")
+
+	rows := sp.receiptEntriesLocked([]*Entry{ignoredEntry, failedEntry}, nil, nil)
+	if len(rows) != 2 {
+		t.Fatalf("got %d rows, want 2", len(rows))
+	}
+	if rows[0].Receipt != nil {
+		t.Fatalf("local ignored chat decision should omit synthetic receipt, got %+v", rows[0].Receipt)
+	}
+	if rows[1].Receipt == nil || rows[1].Receipt.State != "failed" || rows[1].Receipt.Reason != "目标电脑离线" {
+		t.Fatalf("real failed delivery must keep failure receipt, got %+v", rows[1].Receipt)
+	}
+}

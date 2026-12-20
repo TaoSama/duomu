@@ -172,3 +172,24 @@ test("feedback submission keeps retry id, router-scoped screenshot, and existing
   assert.match(go, /--opt "提交 issue" --opt "修改后提交" --opt "不提交"/);
   assert.match(go, /clientID := clip\(body\.ClientID/);
 });
+
+test("diagnostics skips benign browser ResizeObserver loop notifications and reports real errors", () => {
+  const { diagnostics, listeners } = diagnosticsEnvironment();
+  const event = { error: null, filename: "", lineno: 0 };
+  const message = "ResizeObserver loop completed with undelivered notifications.";
+  listeners.error({ ...event, message });
+  listeners.error({ ...event, message: "ResizeObserver loop limit exceeded" });
+  assert.equal(diagnostics.collect().errors.length, 0);
+
+  listeners.error({ ...event, message, error: new Error(message) });
+  listeners.error({ ...event, message: "Script error." });
+  const errors = diagnostics.collect().errors;
+  assert.equal(errors.length, 2);
+  assert.ok(errors[0].endsWith("Error: Script error."));
+  assert.ok(errors[1].endsWith("Error: " + message));
+});
+
+test("header status ResizeObserver defers layout checks to a single animation frame", () => {
+  const source = read("app-header-status.js");
+  assert.match(source, /new ResizeObserver\(\(\) => \{\s*if \(fitFrame\) return;\s*fitFrame = requestAnimationFrame\(\(\) => \{\s*fitFrame = 0;\s*fitHeaderStatus\(\);/);
+});

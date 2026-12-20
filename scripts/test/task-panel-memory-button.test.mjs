@@ -118,6 +118,7 @@ test("clicking task title or blank row area no longer jumps; explicit memory but
     taskPanel,
     taskDock: { pinned: true, activate() {} },
     foldedTaskGroups: new Set(),
+    taskFollowup: {},
     taskTab: "active",
     CSS: { escape: String },
     renderTaskPanel() {},

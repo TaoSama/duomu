@@ -221,7 +221,13 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 			row.ReportSource.Session = ""
 		}
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
-			row.Receipt = sp.receiptViewLocked(t, machines)
+			// Local choices such as skipping a skill suggestion finish without
+			// a delivery. A synthetic failure would offer an invalid delete.
+			if t.Source == "chat" && t.Action == "ignore" && t.Status == "ignored" && t.Receipt == nil {
+				row.Receipt = nil
+			} else {
+				row.Receipt = sp.receiptViewLocked(t, machines)
+			}
 		}
 		sp.hydrateFailedItemsLocked(row, ids, stored, machines)
 		if hideFailedRouterSendEntry(row, row.Receipt, visibleSummaries) {

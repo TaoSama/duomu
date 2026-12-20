@@ -46,7 +46,50 @@ duomuApp.register(function* (shared) {
   const taskDelivery = duomuTaskDelivery.create(taskPanel, { api:shared.api, busy:shared.busy, esc:shared.esc, openPR: (path, pr) => (0, shared.openDeliveryPR)(path, pr),
     openDiff: (path, change) => (0, shared.openDeliveryDiff)(path, change),
     openArtifact: (path, machine) => (0, shared.openFile)(path, false, { machine, inPane: true }),
-    fileHref: (path, machine) => (0, shared.wideFileHash)(path, machine, null, true), reopenPanel: (snapshot = {}) => syncTaskPanel(snapshot) });
+    fileHref: (path, machine) => (0, shared.wideFileHash)(path, machine, null, true), reopenPanel: (snapshot = {}) => syncTaskPanel(snapshot),
+    async draftGap(text, { closeForDraft } = {}) {
+      const auth = shared.signOutVersion;
+      const t = (key, zh) => globalThis.DuomuI18n?.t(key, undefined, zh) ?? zh;
+      try {
+        await shared.loadTargetDefault?.();
+        if (auth !== shared.signOutVersion) return;
+        const target = shared.mainChatTarget?.();
+        if (!target?.form?._appendShare) {
+          shared.toast?.(t("deliv.draftUnavailable", "主会话还没准备好，请稍后再试"), "attn");
+          return;
+        }
+        const existingDraft = target.form._optDraft?.() || target.form._draftFor?.(target.scope, target.node);
+        const hadDraft = Boolean(existingDraft?.text?.length);
+        const popsTaskPanel = Boolean(history.state?.delivery?.start === shared.navCur && !history.state?.leaderChat && !shared.taskDock.pinned);
+        if (closeForDraft?.() === false) return;
+        if (!shared.taskDock.pinned && !taskPanel.hidden && !popsTaskPanel) dismissTaskPanel();
+        if (shared.view !== "collie") {
+          shared.replaceHash?.("#/collie");
+          shared.route?.();
+        }
+        const inChat = () => auth === shared.signOutVersion && shared.view === "collie";
+        if (!inChat()) return;
+        const { saved, undo } = await target.form._appendShare(text, [], target.node, inChat);
+        await saved;
+        if (!inChat()) return;
+        if (!shared.narrow()) shared.$("#super-input")?.focus({ preventScroll: true });
+        const msg = hadDraft ? t("deliv.draftAppended", "已追加到现有草稿末尾，尚未发送")
+          : t("deliv.draftInserted", "已放入主会话草稿，尚未发送");
+        shared.toast?.(msg, "", { action: {
+          label: t("deliv.draftUndo", "撤销"),
+          onClick: async () => {
+            if (auth !== shared.signOutVersion) return;
+            const undone = await undo();
+            if (auth === shared.signOutVersion) {
+              shared.toast?.(undone ? t("share.undone", "已撤销") : t("deliv.draftUndoEdited", "草稿已变化，未撤销"));
+            }
+          },
+        } });
+      } catch (err) {
+        if (auth === shared.signOutVersion) shared.toast?.(err?.message || t("deliv.draftUnavailable", "主会话还没准备好，请稍后再试"), "attn");
+      }
+    },
+  });
   // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = {
     wait: ["task.st.wait", "等你", "blocked"],
@@ -625,7 +668,10 @@ duomuApp.register(function* (shared) {
     const item = !e.target.closest("a") && e.target.closest("[data-task]");
     if (!item) return;
     if (e.target.closest("[data-task-delivery]")) {
-      (0, shared.openTaskDelivery)(item.dataset.task, item.querySelector(".tp-name").textContent, taskPanelSnapshot());
+      const path = item.dataset.task;
+      const followup = taskFollowup[path];
+      const reportText = String(followup?.evidence || followup?.detail || "").trim();
+      (0, shared.openTaskDelivery)(path, item.querySelector(".tp-name").textContent, taskPanelSnapshot(), reportText ? { reportText } : undefined);
     } else if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
   });
   function closeTaskOnOutsideClick(e) {

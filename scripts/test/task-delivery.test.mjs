@@ -15,7 +15,7 @@ function appSection(start, end) {
   return app.slice(first, last);
 }
 
-function deliveryPanel(result, linked, reader) {
+function deliveryPanel(result, linked, reader, draftGap) {
   const requests = [], opened = [];
   let onReaderClose, focused;
   const close = { addEventListener() {} }, note = {};
@@ -60,21 +60,21 @@ function deliveryPanel(result, linked, reader) {
       if (response instanceof Error) throw response;
       return options.body ? linked : response;
     },
-    busy() {}, esc: String, openPR() {},
+    busy() {}, esc: String, openPR() {}, draftGap,
     reopenPanel(state) { restoredPanel = state; taskPanel.hidden = false; },
     openDiff: (path, change) => opened.push(["diff", path, change.head]),
     openArtifact: (path, machine) => opened.push(["file", path, machine]),
     fileHref: (path, machine) => `#/file?path=${path}&machine=${machine}`,
   });
   return {
-    opened, requests, sheet, taskPanel,
+    opened, requests, sheet, taskPanel, helpers: context.window.duomuTaskDelivery, context,
     get restoredPanel() { return restoredPanel; },
     get triggerFocused() { return focused === trigger; },
     backdropClick(start, end) {
       sheet.events.pointerdown({ target: sheet, button: 0, clientY: 45, ...start });
       sheet.events.click({ target: sheet, clientY: 45, ...end });
     },
-    start: (path = "tasks/review.md", state, onClose) => delivery.open(path, "Review", state, onClose),
+    start: (path = "tasks/review.md", state, onClose, meta) => delivery.open(path, "Review", state, onClose, meta),
     get html() { return contents.innerHTML; },
     async bind() {
       const button = { disabled: false }, error = { hidden: true };
@@ -92,6 +92,11 @@ function deliveryPanel(result, linked, reader) {
       onReaderClose();
       assert.equal(sheet.open, true);
       assert.equal(focused, row);
+    },
+    clickGap(filter) {
+      const selector = filter ? "[data-delivery-ask-gap]" : "[data-delivery-ask-gaps]";
+      const button = { dataset: { deliveryAskGap: filter } };
+      return contents.events.click({ target: { closest: key => key.split(", ").includes(selector) ? button : null } });
     },
     clickLark(artifact, share) {
       const button = { dataset: { larkArtifact: artifact, larkShare: share } };
@@ -337,4 +342,194 @@ test("reader history opens a cited file when the current file entry is null", ()
   vm.runInContext(appSection("  function syncFile(", "  function openReaderLink("), reader);
   reader.syncFile();
   assert.deepEqual(opened, [[file.path, true, file]]);
+});
+
+test("delivery basis preserves all nine artifact replay groups and classifies their versions", () => {
+  const { artifactsForHead, classifyDeliveryArtifact } = deliveryPanel().helpers;
+  const artifact = (version, minute) => ({ path: "synthetic/check.txt", version, captured: "2026-06-01T09:" + minute + ":00+08:00" });
+  const current = artifact("B", "31"), prior = artifact("A", "30"), later = artifact("B", "32");
+  const unknown = artifact("", "32");
+  const v = "verifiable", s = "stale_or_unknown";
+  const cases = [
+    ["new-head", "B", [prior, current], ["previous", "evidence"], [s, v]],
+    ["same-head-later-change", "B", [current, later], ["previous", "evidence"], [s, v]],
+    ["identical-time-flag", "B", [{ ...current, old: true }, current], ["previous", "evidence"], [s, v]],
+    ["different-origin", "B", [current, { ...later, machine: "alternate" }], ["evidence", "evidence"], [v, v]],
+    ["unversioned-current", "B", [current, unknown], ["previous", "current"], [s, s]],
+    ["unversioned-and-prior", "B", [prior, unknown], ["previous", "current"], [s, s]],
+    ["no-head-new-old-unknown", "", [prior, current], ["evidence", "evidence"], [s, s]],
+    ["no-head-respects-flag", "", [{ ...prior, old: true }, current], ["previous", "evidence"], [s, s]],
+    ["new-head-older-arrival", "B", [later, current], ["evidence", "previous"], [v, s]],
+  ];
+  for (const [name, head, files, groups, basis] of cases) {
+    const rows = artifactsForHead(files, head, "primary");
+    assert.deepEqual(rows.map(f => f.old ? "previous" : f.version ? "evidence" : "current"), groups, name);
+    assert.deepEqual(rows.map(f => classifyDeliveryArtifact(f, head)), basis, name);
+  }
+});
+
+test("summary and rendered badges follow the target head across PR rebinding", async () => {
+  const result = { head: "A", artifacts: [{ name: "capture", version: "B" }],
+    external_artifacts: [{ name: "live" }], change: { head: "C", title: "Review diff" } };
+  const panel = deliveryPanel(result, { pr: { head: "B", url: "https://github.com/example/repo/pull/1" } });
+  const meta = { reportText: "  Ready  " };
+  const { summarizeDeliveryBasis, classifyDeliveryChange, deliveryTargetHead } = panel.helpers;
+  const summary = summarizeDeliveryBasis(result, meta);
+  assert.deepEqual(JSON.parse(JSON.stringify(summary)), {
+    targetHead: "A", reportText: "Ready", verifiable: 0, reportOnly: 1, staleOrUnknown: 3, hasGaps: true,
+    staleItems: [{ name: "Review diff", reason: "old" }, { name: "capture", reason: "old" }],
+    unknownItems: [{ name: "live", reason: "unknown" }],
+  });
+  assert.equal(deliveryTargetHead({ branch: { sha: " C " } }), "C");
+  assert.equal(classifyDeliveryChange({}, "B"), "verifiable");
+  assert.equal(classifyDeliveryChange({}, ""), "stale_or_unknown");
+  assert.equal(classifyDeliveryChange(null, "B"), "");
+  await panel.start(undefined, undefined, undefined, meta);
+  assert.match(panel.html, /task-delivery-count is-muted">本版可核对 0/);
+  assert.match(panel.html, /只有汇报 1/);
+  assert.match(panel.html, /旧版\/未知 3/);
+  assert.match(panel.html, /task-delivery-basis is-report_only/);
+  assert.match(panel.html, /<p>Ready<\/p>/);
+  await panel.bind();
+  assert.match(panel.html, /本版可核对 1/);
+  assert.match(panel.html, /task-delivery-count is-muted">只有汇报 0/);
+  assert.match(panel.html, /旧版\/未知 2/);
+  assert.match(panel.html, /data-delivery-file="0"[^]*?task-delivery-basis is-verifiable/);
+  assert.match(panel.html, /lk-delivery-head[^]*?task-delivery-basis is-stale_or_unknown/);
+  assert.doesNotMatch(panel.html, /内容已核实正确|task-delivery-report-head/);
+});
+
+test("localized gap drafts filter, truncate reports, cap named items and omit local paths", () => {
+  const { helpers, context } = deliveryPanel();
+  const reportText = "x\n" + "文".repeat(90);
+  const summary = helpers.summarizeDeliveryBasis({
+    head: "B", artifacts: Array.from({ length: 6 }, (_, i) => ({
+      name: "file" + i, path: "/private/raw" + i, old: i === 0,
+    })),
+  }, { reportText });
+  let dict, lang = 0;
+  context.DuomuI18n = {
+    add: entries => { dict = entries; },
+    t: (key, vars, fallback) => (dict[key]?.[lang] || fallback).replace(/\{(\w+)\}/g, (_, k) => vars[k]),
+  };
+  vm.runInContext(readFileSync(new URL("../../web/i18n-chat.js", import.meta.url), "utf8"), context);
+  for (lang of [0, 1]) {
+    const draft = filter => helpers.buildGapDraftText({ title: "", summary, filter });
+    assert.ok(draft().includes(lang ? 'Evidence check for "Delivery"' : "关于「交付」"));
+    assert.ok(draft().includes(lang ? "and 2 more" : "等 2 项"));
+    assert.ok(draft().includes(lang ? "file0 (earlier version)" : "file0 (旧版)"));
+    assert.ok(draft().includes(lang ? "file3 (unknown version)" : "file3 (版本未知)"));
+    assert.ok(draft("report_only").includes("x " + "文".repeat(78) + "…"));
+    assert.doesNotMatch(draft(), /文{79}|file[45]|\/private/);
+    assert.doesNotMatch(draft("report_only"), /file\d/);
+    assert.doesNotMatch(draft("stale_or_unknown"), /文文/);
+    assert.equal(helpers.buildGapDraftText({ summary: { reportOnly: 0, staleOrUnknown: 0 } }), "");
+  }
+});
+
+test("all and filtered gap actions only prepare drafts and close without restoring panel focus", async () => {
+  for (const filter of [undefined, "report_only", "stale_or_unknown"]) {
+    let call;
+    const closes = [];
+    const panel = deliveryPanel({ artifacts: [{ name: "unknown.txt" }] }, undefined, undefined,
+      (text, options) => { call = { text, ...options }; });
+    await panel.start("tasks/gap.md", { tab: "work" }, (...args) => closes.push(structuredClone(args)), { reportText: "progress" });
+    panel.taskPanel.hidden = true;
+    await panel.clickGap(filter);
+    assert.equal(call.path, "tasks/gap.md");
+    assert.equal(call.title, "Review");
+    assert.equal(call.filter, filter || "all");
+    assert.equal(call.text.includes("progress"), filter !== "stale_or_unknown");
+    assert.equal(call.text.includes("unknown.txt"), filter !== "report_only");
+    assert.equal(panel.sheet.open, true);
+    call.closeForDraft();
+    assert.equal(panel.sheet.open, false);
+    assert.deepEqual(closes, [[undefined, { forDraft: true }]]);
+    assert.equal(panel.restoredPanel, undefined);
+    assert.equal(panel.triggerFocused, false);
+    assert.deepEqual(panel.requests, [{ path: "/api/super/task/delivery?path=tasks%2Fgap.md", body: undefined }]);
+  }
+});
+
+test("mobile delivery close skips the task panel only for an unpinned gap draft", () => {
+  const source = appSection("  function syncDeliveryLayer(", "  function clearDeliveryLink(");
+  const draft = { forDraft: true };
+  for (const [start, layer, pinned, err, opts, expected] of [
+    [2, 1, false, undefined, draft, -2],
+    [3, 1, false, undefined, draft, -3],
+    [2, 1, true, undefined, draft, "back"],
+    [2, 1, false, undefined, undefined, "back"],
+    [1, undefined, false, undefined, draft, "back"],
+    [2, 1, false, new Error("failed"), draft, "back"],
+  ]) {
+    const delivery = { start, panelState: { layer } };
+    const moves = [];
+    let onClose;
+    const nav = vm.createContext({
+      navCur: start, deliveryLayer: null, taskAuthenticated: true, taskDock: { pinned: false },
+      taskDelivery: { open: (_path, _title, _state, close) => { onClose = close; } },
+      history: { state: { delivery }, go: n => moves.push(n), back: () => moves.push("back") },
+    });
+    vm.runInContext(source, nav);
+    nav.syncDeliveryLayer(delivery);
+    nav.taskDock.pinned = pinned;
+    onClose(err, opts);
+    assert.deepEqual(moves, [expected]);
+  }
+});
+
+test("task panel appends to existing draft, preserves later typing, and skips undo on edit or sign-out", async () => {
+  const draft = { text: "my draft", machine: "hub", files: [] };
+  const form = { _draftFor: () => draft }, input = { value: draft.text, scrollTop: 0, scrollHeight: 100 };
+  const messages = [];
+  let closed = 0, dismissed = 0;
+  const shared = { signOutVersion: 0, navCur: 0, taskDock: { pinned: false }, view: "collie", narrow: () => true,
+    mainChatTarget: () => ({ form, node: "hub" }), toast: (...args) => messages.push(args) };
+  const sandbox = vm.createContext({ shared, history: { state: {} }, input, form, active: draft, selectDraft: () => draft,
+    draftsSignedOut: false, draftSession: null, fileBox: { add: () => ({ added: [], saved: Promise.resolve() }), release() {} },
+    draw: d => { input.value = d.text; }, save() {}, taskPanel: { hidden: false },
+    dismissTaskPanel: () => dismissed++, duomuTaskDelivery: { create: (_, options) => options } });
+  const web = name => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");
+  vm.runInContext(web("share.js"), sandbox);
+  const composer = web("app-composer-drafts.js");
+  const appendStart = composer.indexOf("    form._appendShare =");
+  vm.runInContext(composer.slice(appendStart, composer.indexOf("    const inflightFiles", appendStart)), sandbox);
+  const panel = web("app-task-panel.js");
+  vm.runInContext(panel.slice(panel.indexOf("  const taskDelivery ="), panel.indexOf("  // Use live decisions")), sandbox);
+  const delivery = vm.runInContext("taskDelivery", sandbox);
+  await delivery.draftGap("gap?", { closeForDraft: () => { closed++; } });
+  assert.equal(closed, 1);
+  assert.equal(dismissed, 1);
+  assert.equal(draft.text, "my draft\n\ngap?");
+  assert.equal(messages[0][0], "已追加到现有草稿末尾，尚未发送");
+  input.value += " more typing";
+  await messages[0][2].action.onClick();
+  assert.equal(draft.text, "my draft more typing");
+  assert.equal(messages[1][0], "已撤销");
+
+  // Editing the inserted text itself blocks undo instead of overwriting.
+  shared.navCur = 2;
+  sandbox.history.state = { delivery: { start: 2 } };
+  await delivery.draftGap("another gap?", { closeForDraft: () => { closed++; } });
+  assert.equal(closed, 2);
+  assert.equal(dismissed, 1);
+  input.value = "user replaced draft";
+  await messages[2][2].action.onClick();
+  assert.equal(input.value, "user replaced draft");
+  assert.equal(messages[3][0], "草稿已变化，未撤销");
+
+  // Sign-out invalidates pending undo action silently without overwriting.
+  draft.text = "";
+  input.value = "";
+  await delivery.draftGap("fresh gap", { closeForDraft: () => { closed++; } });
+  assert.equal(messages[4][0], "已放入主会话草稿，尚未发送");
+  shared.signOutVersion++;
+  await messages[4][2].action.onClick();
+  assert.equal(messages.length, 5);
+  assert.equal(draft.text, "fresh gap");
+});
+
+test("delivery styles keep the backdrop blur on the sheet alone", () => {
+  const css = readFileSync(new URL("../../web/app-dialogs.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /\.task-delivery[^{]*\{[^}]*backdrop-filter/);
 });

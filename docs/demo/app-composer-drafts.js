@@ -377,22 +377,30 @@ duomuApp.register(function* (shared) {
       const text = !!draft?.text.trim() || !!draft?.pastes?.some((p) => p.text?.trim()) || !!stored?.text;
       return { text, any: text || !!draft?.reply || !!draft?.files.length || !!draft?.quotes.length || !!draft?.pastes?.length || !!stored };
     };
-    form._appendShare = async (text, files, node) => {
+    form._appendShare = async (text, files, node, stillVisible) => {
+      const auth = shared.signOutVersion;
       const draft = selectDraft();
       await draft.loading;
       await draft.writing;
       const session = await draftSession;
-      if (draft.revoked || draftsSignedOut || draft.machine !== node ||
-          (session != null && session !== await draftStorage.epoch())) throw new Error(globalThis.DuomuI18n?.t("pane.shareChanged") ?? "分享会话已变更");
+      const epoch = session != null ? await draftStorage.epoch() : null;
+      // Delivery gap follow-up needs the visible editor. System shares have an explicit destination.
+      if (auth !== shared.signOutVersion || draft.revoked || draftsSignedOut || draft.machine !== node || session !== epoch ||
+          (stillVisible && (draft !== active || form._isOptLinked?.() || !stillVisible()))) {
+        throw new Error(globalThis.DuomuI18n?.t("pane.shareChanged") ?? "分享会话已变更");
+      }
       const before = draft.text, submits = draft.submits;
       const suffix = text ? (before ? "\n\n" : "") + text : "";
       const setText = (value) => { draft.text = value; draw(draft); };
       if (suffix) setText(before + suffix);
       const { added, saved } = fileBox.add(files, draft);
+      // Reveal the appended lines without focusing the editor or opening the keyboard.
+      if (suffix && draft === active && !form._isOptLinked?.()) input.scrollTop = input.scrollHeight;
       const ids = new Set(added.map((f) => f.id));
       const undo = async () => {
-        if (draft.revoked || draft.submits !== submits) return false;
-        const value = draft === active ? input.value : draft.text;
+        if (auth !== shared.signOutVersion || draft.revoked || draft.submits !== submits) return false;
+        // Answering a pending question borrows the input from the ordinary draft.
+        const value = draft === active && !form._isOptLinked?.() ? input.value : draft.text;
         const at = suffix ? duomuShare.undoPosition(value, before.length, suffix) : -1;
         const removed = draft.files.filter((f) => ids.has(f.id));
         if (at < 0 && !removed.length) return false;

@@ -85,12 +85,27 @@ func TestDreamSkillLedgerLifecycle(t *testing.T) {
 	if rec := call("POST", "/api/super/decide", map[string]string{"id": second, "choice": dreamSkillSkip}); rec.Code != http.StatusOK {
 		t.Fatalf("skip status = %d %s", rec.Code, rec.Body)
 	}
-	if got := sp.st.Triggers[len(sp.st.Triggers)-1]; got.Status != "ignored" || len(got.Targets) != 0 {
-		t.Fatalf("skip routed a task: %+v", got)
+	skipped := sp.st.Triggers[len(sp.st.Triggers)-1]
+	if skipped.Status != "ignored" || len(skipped.Targets) != 0 {
+		t.Fatalf("skip routed a task: %+v", skipped)
 	}
+	checkSkip := func() {
+		t.Helper()
+		reply, _ := sp.entryLocked(skipped.Ref)
+		if reply == nil || reply.Text != dreamSkillSkip {
+			t.Fatalf("missing local skip reply: %+v", reply)
+		}
+		entries := []*Entry{reply}
+		rows := sp.receiptEntriesLocked(entries, nil, sp.historicalReceiptTriggers(entries))
+		if len(rows) != 1 || rows[0].Removed || rows[0].Receipt != nil {
+			t.Fatalf("local decision should stay visible without a delivery action: %+v", rows)
+		}
+	}
+	checkSkip()
 	ingest("Build report、整理日志、归档巡检", "", "")
 	day = day.AddDate(0, 0, 1)
 	reload()
+	checkSkip()
 	sp.checkDreamSkillCard(day)
 	if got := pendingIDs(t, call); len(got) != 0 {
 		t.Fatalf("closed candidates returned as pending: %v", got)

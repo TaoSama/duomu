@@ -46,6 +46,7 @@
   function clear() { errors.length = 0; }
   if (typeof globalThis.addEventListener === "function") {
     globalThis.addEventListener("error", (event) => {
+      if (!event.error && /^ResizeObserver loop (?:completed with undelivered notifications\.?|limit exceeded)$/i.test(String(event.message || "").trim())) return;
       if (event.message || event.error) recordException(event.error, event);
     });
     globalThis.addEventListener("unhandledrejection", (event) => recordException(event.reason));

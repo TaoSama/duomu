@@ -157,13 +157,13 @@ duomuApp.register(function* (shared) {
   const { deliveryLink, deliveryPath } = duomuTaskDelivery;
   let deliveryVisit = null;
   let deliveryLayer = null;
-  function openTaskDelivery(path, title, panelState) {
+  function openTaskDelivery(path, title, panelState, meta) {
     clearDeliveryLink();
     if (!(0, shared.narrow)()) {
-      void shared.taskDelivery.open(path, title, panelState);
+      void shared.taskDelivery.open(path, title, panelState, undefined, meta);
       return;
     }
-    const layer = { path, title, panelState, start: navCur + 1 };
+    const layer = { path, title, panelState, meta, start: navCur + 1 };
     layerStep({ delivery: layer });
     syncDeliveryLayer(layer);
   }
@@ -174,11 +174,18 @@ duomuApp.register(function* (shared) {
     deliveryLayer = layer;
     if (!layer) return;
     const { path, title, panelState, start } = layer;
-    void shared.taskDelivery.open(path, title, panelState, () => {
+    void shared.taskDelivery.open(path, title, panelState, (err, opts) => {
       if (navCur !== start || history.state?.delivery?.start !== start) return;
-      if (!history.state?.leaderChat) { history.back(); return; }
+      if (!history.state?.leaderChat) {
+        if (!err && opts?.forDraft && panelState?.layer && !shared.taskDock?.pinned) {
+          history.go(panelState.layer - start - 1);
+          return;
+        }
+        history.back();
+        return;
+      }
       history.replaceState({ ...history.state, delivery: undefined }, ""); syncDeliveryLayer(null);
-    });
+    }, layer.meta);
   }
   function clearDeliveryLink(keepHash = false) {
     const visit = deliveryVisit;
@@ -222,7 +229,9 @@ duomuApp.register(function* (shared) {
   function routeView() {
     if ((0, shared.$)("#app").hidden) return;
     const prevView = shared.view, prevId = shared.view === "ext" ? shared.extCur : shared.current, prevIdx = navCur;
-    const wasExistingIdx = typeof history.state?.duomuIdx === "number";
+    const targetIdx = history.state?.duomuIdx;
+    const wasExistingIdx = typeof targetIdx === "number";
+    if (wasExistingIdx && typeof shared.restoreEdgeSwipe === "function" && shared.restoreEdgeSwipe(targetIdx)) return;
     syncHistoryIndex();
     (0, shared.syncFileSwipeState)();
     let h = location.hash;

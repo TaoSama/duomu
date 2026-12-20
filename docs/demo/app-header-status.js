@@ -196,7 +196,14 @@ duomuApp.register(function* (shared) {
     }
   }
   if (typeof ResizeObserver === "function") {
-    const hsRO = new ResizeObserver(() => fitHeaderStatus());
+    let fitFrame = 0;
+    const hsRO = new ResizeObserver(() => {
+      if (fitFrame) return;
+      fitFrame = requestAnimationFrame(() => {
+        fitFrame = 0;
+        fitHeaderStatus();
+      });
+    });
     (0, shared.$$)("[data-hdr-slots]").forEach((el) => {
       const head = el.closest(".d-head");
       if (head) hsRO.observe(head);
