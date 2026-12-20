@@ -205,7 +205,12 @@
       workerProgress = {};
     }
 
-    return { open, close, project, inboxUnread, workerProgress: () => workerProgress };
+    function refreshTimers() {
+      if (!active || !load) return;
+      void source("timers", active);
+    }
+
+    return { open, close, project, inboxUnread, refreshTimers, workerProgress: () => workerProgress };
   }
 
   window.duomuWorkbenchReadouts = { mount };

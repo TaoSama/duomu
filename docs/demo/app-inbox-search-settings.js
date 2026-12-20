@@ -217,6 +217,7 @@ duomuApp.register(function* (shared) {
       t.setAttribute("aria-busy", "true");
       try {
         const res = await (0, shared.api)(`/api/super/timers/${encodeURIComponent(id)}/${isPaused ? "resume" : "pause"}`, { method: "POST", body: {} });
+        shared.invalidateAuto?.("timers");
         shared.applyUpdatedTimer?.(res);
         if (isPaused) {
           const next = res?.next_run ? (0, shared.sepTime)(res.next_run) : "";
@@ -226,7 +227,7 @@ duomuApp.register(function* (shared) {
         } else {
           (0, shared.toast)((0, shared.tx)("tm.pausedToast", "已暂停，恢复后不补跑"));
         }
-        (0, shared.loadAuto)();
+        (0, shared.loadAuto)(null, { background: true });
       } catch (err) {
         (0, shared.toast)(err.message, "attn");
       } finally {
@@ -258,8 +259,9 @@ duomuApp.register(function* (shared) {
       shared.closeTimerHistory?.({ ifTimerId: id });
       try {
         await (0, shared.api)(`/api/super/timers/${encodeURIComponent(id)}/delete`, { method: "POST", body: {} });
+        shared.invalidateAuto?.("timers");
         (0, shared.toast)((0, shared.tx)("tm.deleted", "已删除定时"));
-        (0, shared.loadAuto)();
+        (0, shared.loadAuto)(null, { background: true });
       } catch (err) {
         (0, shared.toast)(err.message, "attn");
       }

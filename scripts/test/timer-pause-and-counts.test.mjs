@@ -206,6 +206,258 @@ test("SSE timers-version wiring and compact desktop/44px mobile touch sizing sta
   assert.match(settingsCss, /\.seg\.tm-filter-seg\s+button\s*\{[^}]*height:\s*44px/);
 });
 
+test("applyUpdatedTimer handles Go omitempty resume response (omitted paused/paused_at) immediately", () => {
+  const { exported, region, form, formHead } = makeTimersHarness();
+  const pausedTimer = {
+    id: "tm1", enabled: true, paused: true, paused_at: "2026-12-21T01:00:00Z",
+    title: "库存监控", spec: "weekdays 09:00", text: "巡检 SKU", target: "",
+    next_run: "2026-12-21T09:00:00Z", owner: "you",
+  };
+  exported.timersHTML([pausedTimer]);
+  exported.timerEditing = "tm1";
+  form.dataset.editId = "tm1";
+
+  // Simulate exact Go JSON response for /resume where paused=false & paused_at=nil are omitted by omitempty.
+  const goResumeResp = {
+    id: "tm1", enabled: true, title: "库存监控", spec: "weekdays 09:00",
+    text: "巡检 SKU", target: "", next_run: "2026-12-22T09:00:00Z", owner: "you",
+  };
+  assert.equal(exported.applyUpdatedTimer(goResumeResp), true);
+  const current = exported.timerById("tm1");
+  assert.equal(current.paused, false);
+  assert.equal("paused_at" in current, false);
+  assert.match(region.innerHTML, /role="switch" aria-checked="true"[^>]*data-toggle-timer-pause="tm1"/);
+  assert.doesNotMatch(formHead.innerHTML, /保持已暂停状态/);
+});
+
+test("invalidateAuto supersedes in-flight timers GET so newer version is never swallowed by stale response", async () => {
+  const convSrc = fs.readFileSync(path.join(ROOT, "web/app-inbox-conversation.js"), "utf8");
+  const resolvers = [];
+  let apiCalls = 0;
+  let exported = null;
+  const shared = {
+    $: () => ({ addEventListener() {} }),
+    api: (url) => {
+      if (url === "/api/super/timers") {
+        apiCalls++;
+        return new Promise((resolve, reject) => resolvers.push({ resolve, reject }));
+      }
+      return Promise.resolve({});
+    },
+    signOutVersion: 0,
+    view: "auto",
+    workbench: { refreshInboxCount() {} },
+    registerView() {},
+    openAuto() {},
+    replaceHash() {},
+    store: { set() {} },
+    sup: {},
+    openTaskFile() {},
+    inboxList: { cancelRead() {}, forOpen: (x) => x, present: () => ({ convs: [] }) },
+    inboxOpen: () => false,
+    shownAutoTab: () => "timers",
+    bindTabs() {},
+  };
+  const ctx = vm.createContext({
+    duomuApp: { register(gen) { const it = gen(shared); exported = it.next().value; it.next(); } },
+    duomuExt: { learn() {}, init() {} },
+    document: { addEventListener() {} },
+    window: { addEventListener() {} },
+    setTimeout: () => 0,
+    Promise, Object, Array, Set, Map, Math, JSON, Date,
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(convSrc, ctx);
+
+  // Start GET #1 (pre-pause).
+  const p1 = exported.fetchAuto("timers");
+  assert.equal(apiCalls, 1);
+
+  // Newer timers-version arrives while GET #1 is still in flight.
+  exported.invalidateAuto("timers");
+  const p2 = exported.fetchAuto("timers");
+  assert.equal(apiCalls, 2, "must issue a fresh GET instead of reusing stale in-flight request");
+
+  // Resolve GET #2 (paused=true) BEFORE stale GET #1 (paused=false).
+  resolvers[1].resolve({ timers: [{ id: "tm1", enabled: true, paused: true }] });
+  const r2 = await p2;
+  assert.equal(r2.timers[0].paused, true);
+
+  resolvers[0].resolve({ timers: [{ id: "tm1", enabled: true, paused: false }] });
+  const r1 = await p1;
+  assert.equal(r1.timers[0].paused, true, "stale GET #1 must not return stale data");
+  assert.equal(exported.autoData.timers.timers[0].paused, true, "stale GET #1 must not overwrite autoData.timers");
+  assert.equal(apiCalls, 2, "must not fire redundant GET #3 when GET #2 already fulfilled latest version");
+});
+
+test("background timers-version GET 503 preserves existing timer form drafts and renders retry in list region", async () => {
+  let exported = null;
+  const prepended = [];
+  const existingForm = { id: "timer-form", draftValue: "编辑中的草稿" };
+  let bodyReplaced = false;
+  const region = {
+    innerHTML: '<ul class="rows"><li data-timer-id="tm1"></li></ul>',
+    querySelector: (sel) => (sel === "[data-tm-refresh-err]" ? prepended[0] || null : null),
+    prepend(node) { prepended.unshift(node); },
+  };
+  const body = {
+    _sig: "old",
+    clientHeight: 600,
+    scrollHeight: 600,
+    scrollTop: 0,
+    get innerHTML() { return ""; },
+    set innerHTML(_v) { bodyReplaced = true; },
+    querySelector(sel) {
+      if (sel === "#timer-form") return existingForm;
+      if (sel === "#tm-list-region") return region;
+      return null;
+    },
+  };
+  let invalidated = 0;
+  const shared = {
+    $: (sel) => (sel === "#auto-body" ? body : null),
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    view: "auto",
+    autoTab: "timers",
+    shownAutoTab: () => "timers",
+    hooksSub: () => "",
+    workbenchInbox: () => false,
+    autoSources: () => ["timers"],
+    autoData: { timers: { timers: [] } },
+    autoErr: {},
+    autoInflight: {},
+    invalidateAuto: (src) => { if (src === "timers") invalidated++; },
+    fetchAuto: (src) => (src === "timers" ? Promise.reject(new Error("HTTP 503")) : Promise.resolve({})),
+    updateTimerChannels() {},
+    AT_BOTTOM_PX: 40,
+  };
+  const ctx = vm.createContext({
+    duomuApp: { register(gen) { const it = gen(shared); exported = it.next().value; it.next(); } },
+    document: {
+      addEventListener() {},
+      createElement: (tag) => ({ tag, className: "", attrs: {}, innerHTML: "", setAttribute(k, v) { this.attrs[k] = v; } }),
+    },
+    window: { addEventListener() {} },
+    Promise, Object, Array, Set, Map, JSON, Date, console,
+  });
+  ctx.globalThis = ctx;
+  vm.runInContext(autoViewsSrc, ctx);
+
+  exported.timersVersionChanged();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(invalidated, 1);
+  assert.equal(bodyReplaced, false, "background 503 must NOT replace #auto-body and wipe #timer-form");
+  assert.equal(existingForm.draftValue, "编辑中的草稿");
+  assert.equal(prepended.length, 1);
+  assert.match(prepended[0].innerHTML, /HTTP 503/);
+  assert.match(prepended[0].innerHTML, /data-auto-retry="timers"/);
+});
+
+test("workbench reloadTimers and readouts refreshTimers fetch fresh data on Today, Tomorrow, and Overview", async () => {
+  const todaySrc = fs.readFileSync(path.join(ROOT, "web/workbench-today.js"), "utf8");
+  const apiCalls = [];
+  const todayWin = {
+    addEventListener() {},
+    removeEventListener() {},
+    duomuWorkbenchShell: { messagesPath: "#/wb/messages" },
+    duomuWorkbenchText: { title: (s) => String(s || ""), line: (s) => String(s || "") },
+    duomuWorkbenchTodayStatus: { render: () => "" },
+    duomuWorkbenchTriage: { render: () => "", sync() {} },
+  };
+  let clickHandler = null;
+  const mainEl = {
+    innerHTML: "",
+    addEventListener(type, fn) { if (type === "click") clickHandler = fn; },
+    removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const todayCtx = vm.createContext({
+    window: todayWin,
+    globalThis: todayWin,
+    document: { hidden: false },
+    AbortController,
+    URLSearchParams,
+    encodeURIComponent,
+    Date, Map, Set, Array, Object, String, Number, Promise, console,
+    setInterval: () => 1,
+    clearInterval() {},
+  });
+  vm.runInContext(todayDataSrc, todayCtx);
+  vm.runInContext(todaySrc, todayCtx);
+  const agenda = todayWin.duomuWorkbenchToday.mount({
+    api: async (url) => {
+      apiCalls.push(url);
+      if (url === "/api/super/timers") return { timers: [{ id: "tm1", enabled: true, paused: false, title: "晨检" }] };
+      if (url.startsWith("/api/wb/agenda?")) return { rows: [{ title: "明日晨检" }] };
+      return { files: [] };
+    },
+    esc: (s) => String(s ?? ""),
+    ico: () => "",
+    snapshot: () => ({ entries: [], workers: [], pending: [], triageReview: {} }),
+    arrange: () => [],
+    href: () => "#/",
+    linkAttr: () => "",
+  });
+
+  // Open Today (day=0), let initial loads settle, then trigger reloadTimers().
+  agenda.show(mainEl, { groups: [], modules: [] });
+  await new Promise((r) => setTimeout(r, 10));
+  const beforeTodayReload = apiCalls.filter((u) => u === "/api/super/timers").length;
+  agenda.reloadTimers();
+  await new Promise((r) => setTimeout(r, 10));
+  const afterTodayReload = apiCalls.filter((u) => u === "/api/super/timers").length;
+  assert.equal(afterTodayReload, beforeTodayReload + 1, "Today view reloadTimers must fetch /api/super/timers");
+
+  // Switch to Tomorrow (day=1), then trigger reloadTimers().
+  clickHandler({
+    button: 0,
+    target: { closest: (sel) => (sel === "[data-wb-agenda-day]" ? { dataset: { wbAgendaDay: "1" } } : null) },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  const beforeTomorrowAgenda = apiCalls.filter((u) => u.startsWith("/api/wb/agenda?")).length;
+  agenda.reloadTimers();
+  await new Promise((r) => setTimeout(r, 10));
+  const afterTomorrowAgenda = apiCalls.filter((u) => u.startsWith("/api/wb/agenda?")).length;
+  assert.equal(afterTomorrowAgenda, beforeTomorrowAgenda + 1, "Tomorrow view reloadTimers must fetch /api/wb/agenda");
+  agenda.hide();
+
+  // Workbench readouts refreshTimers fetches fresh timers and invokes onChange.
+  let loadCount = 0;
+  let changeCount = 0;
+  const roWin = { duomuWorkbenchShell: { messagesPath: "#/wb/messages" } };
+  const roCtx = vm.createContext({
+    window: roWin, globalThis: roWin, document: { hidden: false }, AbortController,
+    Date, Map, Set, Array, Object, String, Number, Promise, console,
+    setInterval: () => 1, clearInterval() {},
+  });
+  vm.runInContext(readoutsSrc, roCtx);
+  const now = new Date();
+  const laterToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 0).toISOString();
+  const ro = roWin.duomuWorkbenchReadouts.mount({
+    api: async () => ({}),
+    snapshot: () => ({ entries: [], workers: [], pending: [], machines: [] }),
+    load: async (name) => {
+      if (name !== "timers") return {};
+      loadCount++;
+      return { timers: loadCount === 1 ? [{ id: "tm1", enabled: true, paused: false, next_run: laterToday }] : [{ id: "tm1", enabled: true, paused: true, next_run: laterToday }] };
+    },
+    onChange: () => { changeCount++; },
+  });
+  const cfg = { groups: [{ id: "g1" }], modules: [{ id: "timers", group: "g1", kind: "link", url: "auto:timers" }] };
+  ro.open(cfg, true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(ro.project(cfg).moduleMetrics.timers.value, "1");
+  ro.refreshTimers();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(loadCount, 2);
+  assert.equal(ro.project(cfg).moduleMetrics.timers.value, "0");
+  assert.ok(changeCount >= 2);
+  ro.close();
+});
+
 test("workbench readouts and today agenda exclude paused timers from upcoming counts and schedule", () => {
   const now = new Date(2026, 11, 20, 8, 0, 0);
   const todayNext = new Date(2026, 11, 20, 10, 0, 0).toISOString();

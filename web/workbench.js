@@ -412,6 +412,11 @@
       layout.updateTodayCount(prepared.items.active);
       if (today) agenda.refresh(prepared);
     }
+    function refreshTimers() {
+      readouts.refreshTimers?.();
+      if (onAgenda()) agenda.reloadTimers?.();
+      else if (cfg && isOverview()) render();
+    }
     function refreshInboxCount() {
       layout.updateInboxCount(inboxUnread());
       if (onAgenda()) agenda.refresh();
@@ -428,7 +433,7 @@
       add.refreshLang?.();
       review.refreshLang?.();
     }
-    return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshInboxCount, refreshForLang };
+    return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshTimers, refreshInboxCount, refreshForLang };
   }
 
   window.duomuWorkbench = { arrange, navigationConfig, freeId, shift, mount, moduleIcon, moduleHref, LINKS, SHARE };

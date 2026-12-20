@@ -586,12 +586,20 @@ duomuApp.register(function* (shared) {
     return true;
   }
 
+  function normalizeAuthoritativeTimer(updated) {
+    const out = { ...updated, paused: Boolean(updated.paused) };
+    if (!out.paused || !updated.paused_at) delete out.paused_at;
+    else out.paused_at = updated.paused_at;
+    return out;
+  }
+
   function applyUpdatedTimer(updated) {
     if (!updated?.id) return false;
-    const idx = timerList.findIndex((t) => t.id === updated.id);
+    const normalized = normalizeAuthoritativeTimer(updated);
+    const idx = timerList.findIndex((t) => t.id === normalized.id);
     const nextList = idx >= 0
-      ? timerList.map((t, i) => (i === idx ? { ...t, ...updated } : t))
-      : [...timerList, updated];
+      ? timerList.map((t, i) => (i === idx ? normalized : t))
+      : [...timerList, normalized];
     if (shared.autoData?.timers?.timers) {
       const counts = { total: nextList.length, active: 0, paused: 0, closed: 0 };
       for (const item of nextList) counts[timerStatus(item)]++;
