@@ -171,7 +171,7 @@ func normalizeSearchScope(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "", searchScopeChat:
 		return searchScopeChat
-	case searchScopeAll, searchScopeWorker, searchScopeTopic, searchScopeMemory, searchScopeFile:
+	case searchScopeAll, searchScopeWorker, searchScopeTopic, searchScopeMemory, searchScopeFile, searchScopeSession:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
 	return searchScopeChat
@@ -349,6 +349,8 @@ func (sp *Super) SearchScoped(thread, query string, limit int, scope, cursor str
 		where = append(where, "d.kind IN ('memory','dream')")
 	case searchScopeFile:
 		where = append(where, "d.kind = 'file'")
+	case searchScopeSession:
+		where = append(where, "d.kind = 'session_turn'")
 	}
 	whereSQL := ""
 	if len(where) > 0 {
@@ -827,7 +829,7 @@ func (sp *Super) hydrateSearchRows(rows []searchRawRow, terms [][]rune, mem map[
 			}
 			out = append(out, hit)
 			srcRows = append(srcRows, rowIdx)
-		case searchKindWorker, searchKindTopic, searchKindMemory, searchKindDream, searchKindFile:
+		case searchKindWorker, searchKindTopic, searchKindMemory, searchKindDream, searchKindFile, searchKindSessionTurn:
 			hit := SearchHit{
 				ID:      r.docID,
 				At:      at,
@@ -837,6 +839,12 @@ func (sp *Super) hydrateSearchRows(rows []searchRawRow, terms [][]rune, mem map[
 				Score:   r.rank + r.boost,
 			}
 			if route != nil {
+				if v, ok := route["role"].(string); ok && r.kind == searchKindSessionTurn {
+					hit.Role = v
+				}
+				if v, ok := route["title"].(string); ok && v != "" && r.kind == searchKindSessionTurn {
+					hit.Title = v
+				}
 				if v, ok := route["worker"].(string); ok && v != "" {
 					hit.ID = v
 				}

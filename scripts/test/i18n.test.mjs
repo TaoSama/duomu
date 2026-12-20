@@ -10,6 +10,7 @@ const I18N_FILES = [
   "i18n.js",
   "i18n-core.js",
   "i18n-chat.js",
+  "i18n-search.js",
   "i18n-prompt-library.js",
   "i18n-share-card.js",
   "i18n-feedback.js",

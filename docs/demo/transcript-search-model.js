@@ -1,0 +1,161 @@
+/* Pure helpers for Agent session full-text search & context reader. */
+((global) => {
+  "use strict";
+
+  const reEsc = (s) => String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const defaultEsc = (s) => String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+  function splitTerms(query, caseSensitive = false) {
+    const seen = new Set();
+    const out = [];
+    for (const raw of String(query || "").trim().split(/\s+/)) {
+      if (!raw) continue;
+      const key = caseSensitive ? raw : raw.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(raw);
+    }
+    return out.sort((a, b) => b.length - a.length);
+  }
+
+  function highlightTermsHTML(text, query, caseSensitive = false, escFn = defaultEsc) {
+    const src = String(text || "");
+    const terms = splitTerms(query, caseSensitive);
+    if (!src || !terms.length) return escFn(src);
+    const re = new RegExp("(" + terms.map(reEsc).join("|") + ")", caseSensitive ? "g" : "gi");
+    let out = "";
+    let pos = 0;
+    for (const m of src.matchAll(re)) {
+      if (m.index > pos) out += escFn(src.slice(pos, m.index));
+      if (!m[0]) continue;
+      out += `<mark>${escFn(m[0])}</mark>`;
+      pos = m.index + m[0].length;
+    }
+    if (pos < src.length) out += escFn(src.slice(pos));
+    return out;
+  }
+
+  // Neutralize remote http(s) images in rendered historical Markdown so reading
+  // old transcripts never triggers unintended outbound requests.
+  function sanitizeContextMarkdownHTML(html, placeholderFn) {
+    const src = String(html || "");
+    if (!src) return "";
+    const makeLabel = typeof placeholderFn === "function"
+      ? placeholderFn
+      : (alt) => `[外部图片已隐藏${alt ? "：" + alt : ""}]`;
+    return src.replace(/<img\b([^>]*)>/gi, (full, attrs) => {
+      const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const url = (srcMatch && (srcMatch[1] ?? srcMatch[2] ?? srcMatch[3]) || "").trim();
+      if (!/^https?:\/\//i.test(url) && !/^\/\//.test(url)) return full;
+      const altMatch = attrs.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      const alt = (altMatch && (altMatch[1] ?? altMatch[2]) || "").trim();
+      return `<span class="tr-img-blocked">${defaultEsc(makeLabel(alt || "image"))}</span>`;
+    });
+  }
+
+  function formatToolOutputLines(output, query, caseSensitive = false, matchLine = 0, escFn = defaultEsc) {
+    const normalized = String(output || "").replace(/\r\n/g, "\n");
+    if (!normalized) return "";
+    const lines = normalized.split("\n");
+    return lines.map((line, idx) => {
+      const num = idx + 1;
+      const isHit = matchLine > 0 && num === matchLine;
+      const content = highlightTermsHTML(line, query, caseSensitive, escFn);
+      return `<div class="tr-code-line${isHit ? " is-hit" : ""}" data-line="${num}"><span class="tr-ln" aria-hidden="true">${num}</span><span class="tr-code-txt">${content || " "}</span></div>`;
+    }).join("");
+  }
+
+  function formatCoverageSummary(coverage, totalHits, tx) {
+    const t = typeof tx === "function" ? tx : (_k, fb, vars) => {
+      let s = fb;
+      if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
+      return s;
+    };
+    const matched = Number(coverage?.matched_sessions || 0);
+    const indexed = Number(coverage?.indexed_sessions || 0);
+    const offline = Number(coverage?.offline_machines || 0);
+    let head = t("tsearch.headAll", "找到 {total} 条命中 · {sessions} 个会话", {
+      total: Number(totalHits || 0),
+      sessions: matched,
+    });
+    const notes = [];
+    if (indexed > 0) {
+      notes.push(t("tsearch.headCoverage", "已覆盖 {indexed} 个", { indexed }));
+    }
+    if (offline > 0) {
+      notes.push(t("tsearch.headOffline", "{n} 台离线未纳入", { n: offline }));
+    }
+    if (notes.length) head += `（${notes.join(" · ")}）`;
+    return head;
+  }
+
+  function buildSearchEndpoint(target) {
+    if (!target) return "";
+    if (target.sourceType === "pane" && target.paneId) {
+      return `/api/panes/${encodeURIComponent(target.paneId)}/transcript/search`;
+    }
+    if (target.sourceType === "external" && target.extId) {
+      return `/api/external/${encodeURIComponent(target.extId)}/transcript/search`;
+    }
+    if (target.session) {
+      const params = new URLSearchParams({
+        kind: target.kind || "claude",
+        session: target.session,
+      });
+      if (target.cwd) params.set("cwd", target.cwd);
+      if (target.machine) params.set("machine", target.machine);
+      return `/api/transcript/search?${params.toString()}`;
+    }
+    return "";
+  }
+
+  function buildExcerptCopyText(item, meta = {}) {
+    if (!item) return "";
+    const parts = [];
+    const header = [];
+    if (meta.title) header.push(meta.title);
+    if (item.turn) header.push(`#${item.turn}`);
+    if (item.role === "tool") {
+      header.push(item.tool_name ? `Tool: ${item.tool_name}` : "Tool");
+    } else if (item.role === "user") {
+      header.push("User");
+    } else {
+      header.push(meta.engineLabel || "Assistant");
+    }
+    if (header.length) parts.push(`[${header.join(" · ")}]`);
+    if (item.role === "tool") {
+      if (item.tool_input) parts.push(`$ ${item.tool_input}`);
+      if (item.tool_output) parts.push(item.tool_output);
+    } else if (item.text) {
+      parts.push(item.text);
+    }
+    return parts.join("\n").trim();
+  }
+
+  function engineDisplayName(kind) {
+    switch (String(kind || "").toLowerCase()) {
+      case "claude": return "Claude Code";
+      case "codex": return "Codex";
+      case "agy":
+      case "antigravity": return "Antigravity";
+      default: return kind ? String(kind) : "Agent";
+    }
+  }
+
+  const api = {
+    splitTerms,
+    highlightTermsHTML,
+    sanitizeContextMarkdownHTML,
+    formatToolOutputLines,
+    formatCoverageSummary,
+    buildSearchEndpoint,
+    buildExcerptCopyText,
+    engineDisplayName,
+  };
+  global.duomuTranscriptSearchModel = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof globalThis !== "undefined" ? globalThis : window);

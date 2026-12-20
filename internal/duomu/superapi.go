@@ -104,6 +104,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/topic/reopen", s.superTopicReopen)
 	api("POST /api/super/topic/undo-close", s.superTopicUndoClose)
 	mux.HandleFunc("GET /api/super/search", s.superSearchAuth)
+	mux.HandleFunc("POST /api/search/sessions", s.searchSessionsAuth)
 	api("GET /api/super/memory", s.superMemory)
 	api("GET /api/super/memory/search", s.superMemorySearch)
 	api("POST /api/super/memory", s.superSaveMemory)

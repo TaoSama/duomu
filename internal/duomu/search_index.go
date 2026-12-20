@@ -19,12 +19,13 @@ import (
 
 // Doc kinds stored in search_docs.kind.
 const (
-	searchKindEntry  = "entry"
-	searchKindWorker = "worker"
-	searchKindTopic  = "topic"
-	searchKindMemory = "memory"
-	searchKindDream  = "dream"
-	searchKindFile   = "file"
+	searchKindEntry       = "entry"
+	searchKindWorker      = "worker"
+	searchKindTopic       = "topic"
+	searchKindMemory      = "memory"
+	searchKindDream       = "dream"
+	searchKindFile        = "file"
+	searchKindSessionTurn = "session_turn"
 
 	// Cap indexed body text for ended/gone workers so large historical fleets
 	// cannot bloat search_docs or the FTS5 inverted index.

@@ -1,0 +1,300 @@
+package duomu
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func writeTempJSONL(t *testing.T, name string, lines []string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), name)
+	content := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	return p
+}
+
+func TestSearchTranscriptClaudeMultiPartAndTools(t *testing.T) {
+	lines := []string{
+		`{"type":"user","timestamp":"2026-12-20T10:00:00Z","message":{"content":"请排查 webhook 幂等重试逻辑里的 idempotency_key 问题"}}`,
+		`{"type":"assistant","timestamp":"2026-12-20T10:00:05Z","message":{"id":"m1","content":[{"type":"text","text":"先检查 dispatcher 实现。"},{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"go test ./internal/webhook/... -v"}},{"type":"text","text":"等待测试结果。"}]}}`,
+		`{"type":"user","timestamp":"2026-12-20T10:00:08Z","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"=== RUN TestRetry\nline2: HTTP 429 Retry-After=3s idempotency_key=abc\nPASS"}]}}`,
+		`{"type":"assistant","timestamp":"2026-12-20T10:00:12Z","message":{"id":"m2","content":[{"type":"text","text":"已完成修复：遇到 429 优先按 Retry-After 头部退避，并修复 idempotency_key 并发校验。"}]}}`,
+	}
+	p := writeTempJSONL(t, "claude.jsonl", lines)
+
+	// 1. Search across all roles: user + tool_out + assistant should all match.
+	resp, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query: "idempotency_key",
+	})
+	if err != nil {
+		t.Fatalf("search failed: %v", err)
+	}
+	if resp.Total != 3 || len(resp.Hits) != 3 {
+		t.Fatalf("want 3 hits (assistant, tool_out, user), got total=%d hits=%+v", resp.Total, resp.Hits)
+	}
+	// Newest first: assistant -> tool -> user.
+	if resp.Hits[0].Role != "assistant" || resp.Hits[1].Role != "tool" || resp.Hits[1].Loc.Slot != "tool_out" || resp.Hits[2].Role != "user" {
+		t.Fatalf("unexpected hit ordering/roles: %+v", resp.Hits)
+	}
+	if resp.Hits[1].ToolName != "Bash" {
+		t.Fatalf("want tool_name=Bash, got %q", resp.Hits[1].ToolName)
+	}
+	// Verify distinct Part on the multi-block assistant line (text part 0, tool part 1, text part 2).
+	if resp.Hits[1].Loc.Part != 1 {
+		t.Fatalf("want tool_use at part 1, got loc=%+v", resp.Hits[1].Loc)
+	}
+
+	// 2. Role filter: tool only.
+	toolOnly, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query: "Retry-After",
+		Roles: []string{"tool"},
+	})
+	if err != nil {
+		t.Fatalf("tool-only search failed: %v", err)
+	}
+	if len(toolOnly.Hits) != 1 || toolOnly.Hits[0].Role != "tool" || toolOnly.Hits[0].Loc.Slot != "tool_out" {
+		t.Fatalf("want 1 tool_out hit, got %+v", toolOnly.Hits)
+	}
+
+	// 3. Case-sensitive search.
+	csMiss, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query:         "retry-after",
+		CaseSensitive: true,
+	})
+	if err != nil {
+		t.Fatalf("case-sensitive search failed: %v", err)
+	}
+	if len(csMiss.Hits) != 0 {
+		t.Fatalf("want 0 hits for wrong case, got %d", len(csMiss.Hits))
+	}
+
+	// 4. Pagination with before cursor stays stable even after log appends.
+	page1, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query: "idempotency_key",
+		Limit: 2,
+	})
+	if err != nil || len(page1.Hits) != 2 || !page1.HasMore {
+		t.Fatalf("page1 unexpected: err=%v resp=%+v", err, page1)
+	}
+	// Append a brand new matching line to the log before requesting page 2.
+	f, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"user","timestamp":"2026-12-20T10:01:00Z","message":{"content":"再来一条 idempotency_key 追加测试"}}` + "\n")
+	f.Close()
+
+	oldestPage1 := page1.Hits[len(page1.Hits)-1].Loc
+	page2, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query:  "idempotency_key",
+		Before: &oldestPage1,
+		Limit:  2,
+	})
+	if err != nil || len(page2.Hits) != 1 || page2.HasMore {
+		t.Fatalf("page2 unexpected: err=%v resp=%+v", err, page2)
+	}
+	if page2.Hits[0].Role != "user" {
+		t.Fatalf("want oldest user hit on page2, got %+v", page2.Hits[0])
+	}
+
+	// 5. Context window around the tool hit returns match_line + neighbors.
+	ctxResp, err := readTranscriptContext(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Around: &resp.Hits[1].Loc,
+		Query:  "Retry-After",
+	})
+	if err != nil {
+		t.Fatalf("context failed: %v", err)
+	}
+	var targetItem *transcriptContextItem
+	for i := range ctxResp.Items {
+		if ctxResp.Items[i].Target {
+			targetItem = &ctxResp.Items[i]
+		}
+	}
+	if targetItem == nil {
+		t.Fatalf("no target item in context: %+v", ctxResp.Items)
+	}
+	if targetItem.MatchLine != 2 {
+		t.Fatalf("want match_line=2 in tool output, got %d (out=%q)", targetItem.MatchLine, targetItem.ToolOut)
+	}
+	if len(ctxResp.Items) < 4 {
+		t.Fatalf("expected surrounding messages around tool hit, got %d", len(ctxResp.Items))
+	}
+}
+
+func TestSearchTranscriptCodexAndAgy(t *testing.T) {
+	codexLines := []string{
+		`{"type":"response_item","timestamp":"2026-12-20T11:00:00Z","payload":{"type":"message","role":"user","content":[{"text":"检查 SQL 索引慢查询优化"}]}}`,
+		`{"type":"response_item","timestamp":"2026-12-20T11:00:02Z","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"psql -c 'EXPLAIN ANALYZE SELECT 1'\"}"}}`,
+		`{"type":"response_item","timestamp":"2026-12-20T11:00:04Z","payload":{"type":"function_call_output","call_id":"c1","output":"Seq Scan on orders (cost=0.00..42.00)"}}`,
+		`{"type":"response_item","timestamp":"2026-12-20T11:00:06Z","payload":{"type":"message","role":"assistant","content":[{"text":"建议添加复合索引消除 Seq Scan。"}]}}`,
+	}
+	codexPath := writeTempJSONL(t, "codex.jsonl", codexLines)
+	resp, err := searchTranscriptFile(context.Background(), codexPath, "codex", true, transcriptSearchRequest{
+		Query: "Seq Scan",
+	})
+	if err != nil || len(resp.Hits) != 2 {
+		t.Fatalf("codex search want 2 hits, got err=%v resp=%+v", err, resp)
+	}
+
+	agyLines := []string{
+		`{"type":"USER_INPUT","created_at":"2026-12-20T12:00:00Z","content":"<USER_REQUEST>\n排查 PostgreSQL 40P01 deadlock\n</USER_REQUEST>"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-20T12:00:02Z","content":"先检索压力测试日志。","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"grep DEADLOCK stress.log\""}}]}`,
+		`{"type":"GENERIC","created_at":"2026-12-20T12:00:03Z","content":"Created At: 2026-12-20T12:00:02Z\nERROR reserve_stock sqlstate=40P01 DEADLOCK detected\nCompleted At: 2026-12-20T12:00:03Z"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-20T12:00:05Z","content":"按 sku_id ASC 稳定排序加锁后死锁清零。"}`,
+	}
+	agyPath := writeTempJSONL(t, "agy.jsonl", agyLines)
+	agyResp, err := searchTranscriptFile(context.Background(), agyPath, "agy", true, transcriptSearchRequest{
+		Query: "DEADLOCK",
+	})
+	if err != nil || len(agyResp.Hits) != 2 {
+		t.Fatalf("agy search want 2 hits (tool_out + user), got err=%v resp=%+v", err, agyResp)
+	}
+	if agyResp.Hits[0].Role != "tool" || agyResp.Hits[0].Loc.Slot != "tool_out" {
+		t.Fatalf("want newest agy hit in tool_out, got %+v", agyResp.Hits[0])
+	}
+}
+
+func TestSearchTranscriptPrivacyIsolation(t *testing.T) {
+	// Workbench private prompt must stay hidden when ordinary == false.
+	wbPrompt := singleEventMark + "t1 · " + wbAskSource + " · web\n" +
+		wbAskPromptIntro + wbAskReplyPrefix + "ABCDEFGHIJKLMNOPQRSTUVWXYZ` and its text on stdin.\n  私密问答 secret_wb_token"
+	wbLine, _ := json.Marshal(map[string]any{
+		"type":      "user",
+		"timestamp": "2026-12-20T10:01:00Z",
+		"message":   map[string]any{"content": wbPrompt},
+	})
+	lines := []string{
+		`{"type":"user","timestamp":"2026-12-20T10:00:00Z","message":{"content":"普通对话里的 public_marker 关键词"}}`,
+		`{"type":"assistant","timestamp":"2026-12-20T10:00:02Z","message":{"id":"a1","content":[{"type":"text","text":"收到 public_marker。"}]}}`,
+		string(wbLine),
+		`{"type":"assistant","timestamp":"2026-12-20T10:01:02Z","message":{"id":"a2","content":[{"type":"text","text":"回复 secret_wb_token。"}]}}`,
+	}
+	p := writeTempJSONL(t, "wb.jsonl", lines)
+
+	hiddenResp, err := searchTranscriptFile(context.Background(), p, "claude", false, transcriptSearchRequest{
+		Query: "secret_wb_token",
+	})
+	if err != nil {
+		t.Fatalf("search failed: %v", err)
+	}
+	if len(hiddenResp.Hits) != 0 {
+		t.Fatalf("wbHidden turn leaked into search: %+v", hiddenResp.Hits)
+	}
+	// Public message before the private turn must still be searchable.
+	pubResp, err := searchTranscriptFile(context.Background(), p, "claude", false, transcriptSearchRequest{
+		Query: "public_marker",
+	})
+	if err != nil || len(pubResp.Hits) != 2 {
+		t.Fatalf("expected 2 public hits, got err=%v resp=%+v", err, pubResp)
+	}
+}
+
+func TestReadTranscriptContextOversizedChunking(t *testing.T) {
+	// Build an assistant message > 128 KiB containing multi-byte UTF-8 and a target keyword deep inside.
+	pad := strings.Repeat("日志片段校验数据abcde\n", 4500) // ~135 KiB
+	fullText := pad + "TARGET_NEEDLE_HERE_42\n" + strings.Repeat("尾部信息12345\n", 1000)
+	rawLine, _ := json.Marshal(map[string]any{
+		"type":      "assistant",
+		"timestamp": "2026-12-20T13:00:00Z",
+		"message": map[string]any{
+			"id": "big1",
+			"content": []map[string]any{
+				{"type": "text", "text": fullText},
+			},
+		},
+	})
+	p := writeTempJSONL(t, "big.jsonl", []string{string(rawLine)})
+
+	searchResp, err := searchTranscriptFile(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Query: "TARGET_NEEDLE_HERE_42",
+	})
+	if err != nil || len(searchResp.Hits) != 1 {
+		t.Fatalf("want 1 hit in big message, got err=%v resp=%+v", err, searchResp)
+	}
+
+	ctxResp, err := readTranscriptContext(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Around: &searchResp.Hits[0].Loc,
+		Query:  "TARGET_NEEDLE_HERE_42",
+	})
+	if err != nil || len(ctxResp.Items) != 1 {
+		t.Fatalf("context failed: err=%v resp=%+v", err, ctxResp)
+	}
+	item := ctxResp.Items[0]
+	if item.Chunk == nil {
+		t.Fatalf("expected chunk metadata for >128KiB message")
+	}
+	if !utf8.ValidString(item.Text) {
+		t.Fatalf("chunked text split a UTF-8 rune")
+	}
+	if !strings.Contains(item.Text, "TARGET_NEEDLE_HERE_42") {
+		t.Fatalf("auto-centered chunk did not include target needle (chunk=%+v)", item.Chunk)
+	}
+	if !item.Chunk.HasPrev || !item.Chunk.HasNext {
+		t.Fatalf("expected both prev and next chunks, got %+v", item.Chunk)
+	}
+
+	// Verify explicit chunk navigation to next_start.
+	nextStart := item.Chunk.NextStart
+	nextResp, err := readTranscriptContext(context.Background(), p, "claude", true, transcriptSearchRequest{
+		Around: &searchResp.Hits[0].Loc,
+		Start:  &nextStart,
+	})
+	if err != nil || len(nextResp.Items) != 1 || nextResp.Items[0].Chunk == nil {
+		t.Fatalf("next chunk failed: err=%v resp=%+v", err, nextResp)
+	}
+	if nextResp.Items[0].Chunk.Start < item.Chunk.End-4 {
+		t.Fatalf("next chunk did not advance: prev=%+v next=%+v", item.Chunk, nextResp.Items[0].Chunk)
+	}
+}
+
+func TestServeTranscriptSearchHTTPGuards(t *testing.T) {
+	lines := []string{
+		`{"type":"user","timestamp":"2026-12-20T14:00:00Z","message":{"content":"hello world needle"}}`,
+	}
+	p := writeTempJSONL(t, "http.jsonl", lines)
+
+	srv := &Server{token: "test-token"}
+
+	// 1. Stale generation returns 409 Conflict with Cache-Control: no-store.
+	body, _ := json.Marshal(transcriptSearchRequest{
+		Generation: "stale-gen",
+		Query:      "needle",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/transcript/search", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	srv.serveTranscriptSearch(rec, req, p, "claude", true)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("want 409 on stale generation, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("want Cache-Control: no-store, got %q", got)
+	}
+
+	// 2. Bounded concurrency slot saturation returns 429 Too Many Requests.
+	r1, ok1 := srv.acquireTranscriptSearchSlot(context.Background())
+	r2, ok2 := srv.acquireTranscriptSearchSlot(context.Background())
+	if !ok1 || !ok2 {
+		t.Fatal("failed to acquire initial 2 search slots")
+	}
+	defer r1()
+	defer r2()
+
+	body2, _ := json.Marshal(transcriptSearchRequest{Query: "needle"})
+	req2 := httptest.NewRequest(http.MethodPost, "/api/transcript/search", bytes.NewReader(body2))
+	rec2 := httptest.NewRecorder()
+	srv.serveTranscriptSearch(rec2, req2, p, "claude", true)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("want 429 when search slots full, got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+}

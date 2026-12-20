@@ -114,6 +114,11 @@ func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, i
 		log.Printf("record native archive change: %v", err)
 		return
 	}
+	if archived {
+		if err := deleteSessionSearchDocs(s.sup.db, sessionKey(machine, kind, id)); err != nil {
+			log.Printf("delete archived session search docs: %v", err)
+		}
+	}
 	s.lifecycleVersion.Add(1)
 }
 

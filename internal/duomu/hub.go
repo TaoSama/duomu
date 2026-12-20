@@ -48,7 +48,7 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		case r.URL.Path == "/api/file" && r.Header.Get("Sec-Fetch-Dest") == "document" && isHTMLFileRequest(r.URL.Query()):
 			h(w, r)
 			return
-		case r.URL.Path == fileDirectoryPath, r.URL.Path == "/api/dirs", r.URL.Path == fsCompletePath, r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", r.URL.Path == "/api/transcript", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == "/api/sysmon", r.URL.Path == tokenBucketsPath, r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
+		case r.URL.Path == fileDirectoryPath, r.URL.Path == "/api/dirs", r.URL.Path == fsCompletePath, r.URL.Path == "/api/file", r.URL.Path == "/api/uploads", r.URL.Path == "/api/transcript", r.URL.Path == "/api/transcript/search", r.URL.Path == "/api/models", r.URL.Path == "/api/commands", r.URL.Path == "/api/trust", r.URL.Path == "/api/update", r.URL.Path == "/api/sysmon", r.URL.Path == tokenBucketsPath, r.URL.Path == "/api/sub-usage", r.URL.Path == "/api/sub-usage/inventory", r.URL.Path == "/api/sub-usage/probe":
 			machine = r.URL.Query().Get("machine")
 			if r.URL.Path == "/api/update" {
 				// The hub already knows the latest release; a node that reaches
@@ -82,6 +82,9 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		}
 		if machine == "" {
 			h(w, r)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/transcript/search") && !s.authorizeTranscriptSearch(w, r) {
 			return
 		}
 		var legacy http.HandlerFunc
@@ -144,7 +147,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 				// holds preview bytes and the hub negotiates its own gzip.
 				pr.Out.Header.Del("Accept-Encoding")
 			}
-			if path == "/api/transcript" {
+			if path == "/api/transcript" || path == "/api/transcript/search" {
 				delDualHeader(pr.Out.Header, endedTranscriptRoleHeader)
 				if role := s.endedTranscriptRole(q.Get("kind"), q.Get("session"), machine); role != "" {
 					setDualHeader(pr.Out.Header, endedTranscriptRoleHeader, role)

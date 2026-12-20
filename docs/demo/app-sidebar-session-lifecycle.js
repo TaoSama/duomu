@@ -777,7 +777,10 @@ duomuApp.register(function* (shared) {
       : sideKind ? (globalThis.DuomuI18n?.t("side.emptyKind") ?? "没有这个 agent 的会话。")
       : on !== null ? (globalThis.DuomuI18n?.t("side.emptyMachine") ?? "这台电脑上没有会话。")
       : (globalThis.DuomuI18n?.t("side.emptyAll") ?? "没有会话。点右上角 + 新建，或让 Duomu 派一个。");
-    const html = groupsHTML || `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>`;
+    const emptyFallback = query
+      ? `<button type="button" class="btn small side-empty-fulltext" data-side-fulltext="${(0, shared.esc)(query)}">${(0, shared.esc)(tSide("tsearch.sideSearchFallback", `在所有会话正文中搜索「${query}」`, { q: query }))}</button>`
+      : "";
+    const html = groupsHTML || `<p class="empty-hint">${(0, shared.esc)(emptyText)}</p>${emptyFallback}`;
     const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
     const searchInput = (0, shared.$)("#side-search-input"), searchClear = (0, shared.$)("#side-search-clear");
     // While an IME composition owns the field, a background render must not

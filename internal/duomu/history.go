@@ -361,6 +361,11 @@ func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
 		if key, ok := terminalTailKey(removed.Machine, removed.Kind, removed.Session); ok {
 			s.deleteTerminalTail(key)
 		}
+		if s.sup != nil && removed.Session != "" {
+			if err := deleteSessionSearchDocs(s.sup.db, sessionKey(removed.Machine, removed.Kind, removed.Session)); err != nil {
+				log.Printf("delete history session search docs: %v", err)
+			}
+		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
