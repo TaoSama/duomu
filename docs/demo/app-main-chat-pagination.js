@@ -197,8 +197,9 @@ duomuApp.register(function* (shared) {
     const before = olderFailedBefore || olderCursor();
     const epoch = historyEpoch;
     if (olderBusy || history?.newerBusy || !before) return false;
+    const busyAnchor = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
     olderBusy = true;
-    (0, shared.renderSuper)({ preserve: true });
+    (0, shared.renderSuper)({ preserve: true, restore: busyAnchor });
     let anchor;
     try {
       const url = historyURL("before", before);
@@ -206,7 +207,7 @@ duomuApp.register(function* (shared) {
       const r = (primed && await primed) || await (0, shared.api)(url);
       if (history !== historyWindow || before !== (olderFailedBefore || olderCursor()) || epoch !== historyEpoch) return false;
       mergeTopicColors(r.topic_colors);
-      anchor = shared.mainChatScroll?.captureSnapshot?.() || null;
+      anchor = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
       if (history) {
         history.entries = [...r.entries, ...history.entries];
         history.before = r.before || before;
@@ -219,7 +220,10 @@ duomuApp.register(function* (shared) {
       olderFailedBefore = "";
       return r.entries.length > 0;
     } catch (err) {
-      if (history === historyWindow) olderFailedBefore = before;
+      if (history === historyWindow) {
+        olderFailedBefore = before;
+        anchor = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
+      }
       return false;
     } finally {
       olderBusy = false;
@@ -229,24 +233,29 @@ duomuApp.register(function* (shared) {
   async function loadNewer(retry = false) {
     const history = historyWindow;
     if (!history?.newer || olderBusy || history.newerBusy || (history.newerFailed && !retry)) return;
+    const busyAnchor = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
     history.newerBusy = true;
-    (0, shared.renderSuper)({ preserve: true });
-    let restore;
+    (0, shared.renderSuper)({ preserve: true, restore: busyAnchor });
+    let restore, loaded = false;
     try {
       const r = await (0, shared.api)(historyURL("after", history.after));
       if (history !== historyWindow) return;
       mergeTopicColors(r.topic_colors);
-      restore = shared.mainChatScroll?.captureSnapshot?.() || null;
+      restore = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
       history.entries = [...history.entries, ...r.entries];
       history.after = r.after || history.after;
       history.newer = r.newer;
       history.newerFailed = false;
+      loaded = true;
     } catch (err) {
-      if (history === historyWindow) history.newerFailed = true;
+      if (history === historyWindow) {
+        history.newerFailed = true;
+        restore = shared.mainChatScroll?.captureSnapshot?.({ allowBottom: false }) || null;
+      }
     } finally {
       history.newerBusy = false;
       if (history === historyWindow) {
-        if (restore) joinLive();
+        if (loaded) joinLive();
         (0, shared.renderSuper)({ preserve: true, restore: restore });
       }
     }

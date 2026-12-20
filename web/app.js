@@ -7,6 +7,9 @@ duomuApp.register(function* (shared) {
     get rememberShareTargets() { return rememberShareTargets; },
     get sharePicker() { return sharePicker; },
     get boot() { return boot; },
+    get retryBoot() { return retryBoot; },
+    get resumeBoot() { return resumeBoot; },
+    get cancelBootRetry() { return cancelBootRetry; },
   };
 
   // ───────────────────────────── viewport (mobile keyboard)
@@ -224,6 +227,10 @@ duomuApp.register(function* (shared) {
   document.addEventListener("visibilitychange", () => { if (document.hidden) saveSnap(); });
   addEventListener("pagehide", saveSnap);
   function showApp() {
+    cancelBootRetry();
+    bootState = "done";
+    bootRetryAttempt = 0;
+    (0, shared.setBootScreen)?.("hidden");
     (0, shared.setLoginError)?.(null);
     (0, shared.$)("#login").hidden = true;
     (0, shared.$)("#app").hidden = false;
@@ -393,8 +400,71 @@ duomuApp.register(function* (shared) {
     } else (0, shared.syncDraftIndex)().then(() => sharePicker.refresh());
   });
 
+  let bootSeq = 0, bootState = "idle", bootRetryTimer = 0, bootRetryAttempt = 0, bootAttemptCtrl = null;
+  const BOOT_RETRY_DELAYS = [1500, 3000, 6000, 12000, 20000];
+  const BOOT_SESSION_TIMEOUT_MS = 8000;
+  const BOOT_STEP_TIMEOUT_MS = 6000;
+  function abortBootAttempt() {
+    if (bootAttemptCtrl) {
+      bootAttemptCtrl.abort();
+      bootAttemptCtrl = null;
+    }
+  }
+  function cancelBootRetry() {
+    if (bootRetryTimer) {
+      clearTimeout(bootRetryTimer);
+      bootRetryTimer = 0;
+    }
+  }
+  function scheduleBootRetry(reason) {
+    cancelBootRetry();
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (offline) {
+      bootState = "offline";
+      if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("offline", reason);
+      return;
+    }
+    if (bootRetryAttempt < BOOT_RETRY_DELAYS.length) {
+      const delay = BOOT_RETRY_DELAYS[bootRetryAttempt++];
+      bootState = "retrying";
+      if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("retrying", reason);
+      bootRetryTimer = setTimeout(() => {
+        bootRetryTimer = 0;
+        if (bootState === "retrying") boot();
+      }, delay);
+      return;
+    }
+    bootState = "failed";
+    if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("failed", reason);
+  }
+  function retryBoot() {
+    cancelBootRetry();
+    bootRetryAttempt = 0;
+    return boot();
+  }
+  function resumeBoot() {
+    if (bootState === "loading") return true;
+    if (bootState === "retrying" || bootState === "offline" || bootState === "failed") {
+      cancelBootRetry();
+      bootRetryAttempt = 0;
+      boot();
+      return true;
+    }
+    return false;
+  }
+
   async function boot() {
     const signing = shared.signOutVersion;
+    const runId = typeof bootSeq === "number" ? ++bootSeq : 0;
+    const stillCurrent = () => signing === shared.signOutVersion && (typeof bootSeq !== "number" || runId === bootSeq);
+    if (typeof cancelBootRetry === "function") cancelBootRetry();
+    if (typeof abortBootAttempt === "function") abortBootAttempt();
+    const attemptCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    if (typeof bootAttemptCtrl !== "undefined") bootAttemptCtrl = attemptCtrl;
+    const abortAttempt = () => {
+      attemptCtrl?.abort();
+      if (typeof bootAttemptCtrl !== "undefined" && bootAttemptCtrl === attemptCtrl) bootAttemptCtrl = null;
+    };
     registerSW();
     shared.draftStorage.prune().catch((err) => console.warn("clearing expired shares:", err));
     shared.legacyDrafts.then(shared.syncDraftIndex).then(() => sharePicker.refresh()).catch((err) => console.warn("refreshing share drafts:", err));
@@ -408,35 +478,73 @@ duomuApp.register(function* (shared) {
       const rest = q.toString();
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
-    if (signing !== shared.signOutVersion) return;
+    if (!stillCurrent()) return;
     // A decision entry can scroll the chat before the live history replaces
     // the snapshot, leaving the jump at a stale offset or the read position.
     const hash = location.hash;
     const canUseSnap = !shared.draftsSignedOut && !t && !code;
     const fromSnap = canUseSnap && !shared.duomuEntryLink.test(hash) &&
       !/^#\/d\/e\d+$/.test(hash) && !duomuTaskDelivery.deliveryLink.test(hash) && loadSnap();
+    if (!fromSnap) {
+      if (typeof bootState !== "undefined") bootState = "loading";
+      if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("loading");
+    }
     shared.hubsLoaded = (0, shared.loadHubs)();
     if (fromSnap) showApp();
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;
     const initialHash = location.hash;
     const compactStartup = !fromSnap && ["", "#/", "#/collie"].includes(initialHash);
     const startingState = shared.localState;
+    const startingFreshness = typeof shared.supFreshness === "number" ? shared.supFreshness : 0;
     let startupContentShown = false;
-    const stateRequest = (0, shared.api)("/api/state").then((data) => {
-      if (signing !== shared.signOutVersion || shared.localState !== startingState) return;
+    const stateRequest = (0, shared.api)("/api/state", attemptCtrl ? { signal: attemptCtrl.signal } : undefined).then((data) => {
+      if (!stillCurrent() || shared.localState !== startingState) return;
       shared.localShareStateReady = true;
       (0, shared.setLocalState)(data);
       if (!startupContentShown || (0, shared.$)("#app").hidden) return;
       (0, shared.renderSide)();
       if (shared.view === "pane") (0, shared.renderHead)();
       if (shared.view === "collie") (0, shared.renderSuper)();
-    }).catch((err) => console.warn("loading startup device state:", err));
-    const [ses, su] = await Promise.allSettled([(0, shared.api)("/api/session"), (0, shared.api)("/api/super?workers=summary" + (compactStartup ? "&startup=1" : ""))]);
-    if (signing !== shared.signOutVersion) return;
+    }).catch((err) => { if (err?.name !== "AbortError") console.warn("loading startup device state:", err); });
+    let sesTid = 0;
+    if (!fromSnap && attemptCtrl && typeof BOOT_SESSION_TIMEOUT_MS === "number") {
+      sesTid = setTimeout(() => abortAttempt(), BOOT_SESSION_TIMEOUT_MS);
+    }
+    const sesPromise = (0, shared.api)("/api/session", attemptCtrl ? { signal: attemptCtrl.signal } : undefined);
+    const suPromise = (0, shared.api)("/api/super?workers=summary" + (compactStartup ? "&startup=1" : ""), attemptCtrl ? { signal: attemptCtrl.signal } : undefined);
+    const suSettled = suPromise.then(
+      (value) => ({ status: "fulfilled", value }),
+      (reason) => ({ status: "rejected", reason }),
+    );
+    let ses;
+    try { ses = { status: "fulfilled", value: await sesPromise }; }
+    catch (reason) { ses = { status: "rejected", reason }; }
+    finally { if (sesTid && typeof clearTimeout === "function") clearTimeout(sesTid); }
+    if (!stillCurrent()) { abortAttempt(); return; }
     // Turned away (the login form is up), or no hub and nothing to show yet.
-    if (ses.status === "rejected" && ses.reason?.message === "unauthorized") return;
+    if (ses.status === "rejected" && ses.reason?.message === "unauthorized") {
+      abortAttempt();
+      if (typeof bootState !== "undefined") bootState = "login";
+      if (typeof shared.setBootScreen === "function") (0, shared.setBootScreen)("hidden");
+      return;
+    }
     const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();
-    if (ses.status === "rejected" && !fromSnap && !offlineSnap) return;
+    if (ses.status === "rejected" && !fromSnap && !offlineSnap) {
+      abortAttempt();
+      if (typeof scheduleBootRetry === "function") scheduleBootRetry(ses.reason);
+      return;
+    }
+    const needSuperBeforeShow = shared.duomuEntryLink.test(initialHash) || /^#\/d\/e\d+$/.test(initialHash) || duomuTaskDelivery.deliveryLink.test(initialHash);
+    const waitWithCap = (promise) => {
+      if (typeof BOOT_STEP_TIMEOUT_MS !== "number") return promise;
+      let tid = 0;
+      return Promise.race([
+        promise.finally(() => { if (tid && typeof clearTimeout === "function") clearTimeout(tid); }),
+        new Promise((resolve) => { tid = setTimeout(() => resolve({ status: "timeout" }), BOOT_STEP_TIMEOUT_MS); }),
+      ]);
+    };
+    const su = ses.status === "rejected" ? await suSettled : await waitWithCap(suSettled);
+    if (!stillCurrent()) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
     if (ses.status === "fulfilled" && typeof shared.refreshMobileQuickview === "function") shared.refreshMobileQuickview();
     // Authenticated now: the history module deliberately skipped its request
@@ -445,7 +553,26 @@ duomuApp.register(function* (shared) {
     if (ses.status === "fulfilled") (0, shared.promptHistory)?.load?.();
     if (ses.status === "fulfilled" && typeof shared.preloadPromptLibrary === "function") (0, shared.preloadPromptLibrary)();
     if (ses.status === "fulfilled" && typeof shared.loadBookmarks === "function") shared.loadBookmarks(true);
-    if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); if (typeof shared.markSupFresh === "function") shared.markSupFresh(); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); shared.syncLeaderPins?.(shared.sup, { firstFrame: true }); }
+    const applySuper = (value) => {
+      shared.sup = (0, shared.normSup)(value);
+      if (typeof shared.markSupFresh === "function") shared.markSupFresh();
+      shared.superRead.receive(shared.sup.read);
+      (0, shared.applyWorkbench)();
+      shared.syncLeaderPins?.(shared.sup, { firstFrame: true });
+    };
+    if (su.status === "fulfilled") applySuper(su.value);
+    else if (su.status === "timeout") {
+      suSettled.then((late) => {
+        if (late.status !== "fulfilled" || !stillCurrent()) return;
+        if (typeof shared.supFreshness === "number" && shared.supFreshness !== startingFreshness) return;
+        applySuper(late.value);
+        if (!(0, shared.$)("#app").hidden) {
+          if (needSuperBeforeShow && location.hash === initialHash) (0, shared.route)();
+          (0, shared.renderSide)();
+          if (shared.view === "collie") (0, shared.renderSuper)();
+        }
+      });
+    }
     if (ses.status === "fulfilled" && shared.draftsSignedOut) {
       shared.draftSession = (0, shared.openDraftSession)();
       shared.draftsSignedOut = false;
@@ -465,18 +592,19 @@ duomuApp.register(function* (shared) {
     }
     startupContentShown = fromSnap || earlyChat || offlineSnap;
     (0, shared.prefetchTasks)();
-    if (startupContentShown) {
-      // A session on another hub opened before that hub's address was known.
-      shared.hubsLoaded.then(() => {
-        if (signing !== shared.signOutVersion) return;
-        if (shared.view === "pane" && (0, shared.hubOf)(shared.current || "")) { shared.current = null; (0, shared.route)(); }
-        else if (shared.view === "ext" && (0, shared.hubOf)(shared.extCur || "")) { shared.extCur = null; (0, shared.route)(); }
-      });
-    } else {
-      await Promise.all([stateRequest, shared.hubsLoaded]);
-      if (signing !== shared.signOutVersion) return;
+    if (!startupContentShown) {
+      await waitWithCap(stateRequest);
+      if (!stillCurrent()) return;
       showApp();
+      startupContentShown = true;
     }
+    if (typeof bootState !== "undefined") bootState = "done";
+    // A session on another hub opened before that hub's address was known.
+    shared.hubsLoaded.then(() => {
+      if (!stillCurrent()) return;
+      if (shared.view === "pane" && (0, shared.hubOf)(shared.current || "")) { shared.current = null; (0, shared.route)(); }
+      else if (shared.view === "ext" && (0, shared.hubOf)(shared.extCur || "")) { shared.extCur = null; (0, shared.route)(); }
+    });
     shared.taskDock.restoreSavedPin();
     (0, shared.scheduleDraftPrune)();
     sharePicker.auth(ses.status === "fulfilled" || (0, shared.$)("#login").hidden);

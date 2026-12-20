@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get showLogin() { return showLogin; },
     get setLoginError() { return setLoginError; },
+    get setBootScreen() { return setBootScreen; },
     get login() { return login; },
     get pair() { return pair; },
     get initialPaneState() { return initialPaneState; },
@@ -26,6 +27,49 @@ duomuApp.register(function* (shared) {
 
   // ───────────────────────────── auth
   let loginError = null;
+  let bootScreenState = "hidden";
+  function renderBootScreen() {
+    const screen = typeof document !== "undefined" ? document.getElementById?.("boot-screen") : null;
+    if (!screen) return;
+    if (bootScreenState === "hidden") {
+      screen.hidden = true;
+      return;
+    }
+    const spinner = document.getElementById("boot-spinner");
+    const title = document.getElementById("boot-title");
+    const detail = document.getElementById("boot-detail");
+    const actions = document.getElementById("boot-actions");
+    const t = (key, zh) => globalThis.DuomuI18n?.t(key) ?? zh;
+    if (bootScreenState === "loading") {
+      if (spinner) spinner.hidden = false;
+      if (title) title.textContent = t("boot.loading", "正在连接 Duomu…");
+      if (detail) { detail.textContent = ""; detail.hidden = true; }
+      if (actions) actions.hidden = true;
+    } else if (bootScreenState === "offline") {
+      if (spinner) spinner.hidden = true;
+      if (title) title.textContent = t("boot.offlineTitle", "当前已离线");
+      if (detail) { detail.textContent = t("boot.offlineDetail", "网络已断开，恢复联网后将自动重连。"); detail.hidden = false; }
+      if (actions) actions.hidden = false;
+    } else if (bootScreenState === "retrying") {
+      if (spinner) spinner.hidden = true;
+      if (title) title.textContent = t("boot.retryingTitle", "暂时无法连接");
+      if (detail) { detail.textContent = t("boot.retryingDetail", "服务或网络暂时不可用，将自动重试。"); detail.hidden = false; }
+      if (actions) actions.hidden = false;
+    } else {
+      if (spinner) spinner.hidden = true;
+      if (title) title.textContent = t("boot.failedTitle", "暂时无法连接");
+      if (detail) { detail.textContent = t("boot.failedDetail", "请检查网络或服务状态后重试。"); detail.hidden = false; }
+      if (actions) actions.hidden = false;
+    }
+    screen.hidden = false;
+  }
+  function setBootScreen(next = "hidden") {
+    bootScreenState = next || "hidden";
+    renderBootScreen();
+  }
+  (typeof document !== "undefined" ? document.getElementById?.("boot-retry") : null)?.addEventListener("click", () => {
+    (0, shared.retryBoot)?.();
+  });
   function setLoginError(next = null) {
     loginError = next;
     renderLoginError();
@@ -56,6 +100,8 @@ duomuApp.register(function* (shared) {
     (0, shared.resetHeaderStatus)?.();
     (0, shared.dropSnap)();
     shared.resetLeaderPins?.();
+    (0, shared.cancelBootRetry)?.();
+    setBootScreen("hidden");
     if (appEl) appEl.hidden = true;
     (0, shared.$)("#login").hidden = false;
     // Drop the in-memory history mirror on every sign-out/401 path so a stale
@@ -121,7 +167,7 @@ duomuApp.register(function* (shared) {
       setLoginError(/^[A-Z2-7]{8}$/i.test(v) ? { kind: "pair", raw: err.message } : { kind: "token" });
     }
   });
-  globalThis.DuomuI18n?.onChange?.(() => renderLoginError());
+  globalThis.DuomuI18n?.onChange?.(() => { renderLoginError(); renderBootScreen(); });
   (0, shared.$)("#logout").addEventListener("click", async () => {
     const sw = (0, shared.beginHeaderStatusAuthSwitch)?.();
     try {
@@ -381,16 +427,22 @@ duomuApp.register(function* (shared) {
   // Reconnect on resume only when the shared stream is actually dead or
   // zombie-quiet; a healthy OPEN stream survives tab switches untouched.
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !isMainSSEHealthy()) connect();
+    if (document.hidden) return;
+    if (typeof shared.resumeBoot === "function" && shared.resumeBoot()) return;
+    if (!isMainSSEHealthy()) connect();
   });
   globalThis.addEventListener?.("focus", () => {
+    if (typeof shared.resumeBoot === "function" && shared.resumeBoot()) return;
     const now = Date.now();
     if (now - lastFocusProbeAt < SSE_FOCUS_THROTTLE_MS) return;
     lastFocusProbeAt = now;
     if (!isMainSSEHealthy(now)) connect();
   });
-  globalThis.addEventListener?.("online", () => connect());
-  globalThis.addEventListener?.("pageshow", (e) => { if (e.persisted) connect(); });
+  globalThis.addEventListener?.("online", () => {
+    if (typeof shared.resumeBoot === "function" && shared.resumeBoot()) return;
+    connect();
+  });
+  globalThis.addEventListener?.("pageshow", (e) => { if (e.persisted && !(typeof shared.resumeBoot === "function" && shared.resumeBoot())) connect(); });
 
   // A finished agent you have open here has been seen: the hub then shows
   // it as idle everywhere (herdr itself only counts its own terminal).

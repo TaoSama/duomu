@@ -64,6 +64,10 @@ duomuApp.register(function* (shared) {
         const page = shared.lifecycle.archived;
         page.request?.abort();
         page.request = null;
+        page.refreshRequest?.abort();
+        page.refreshRequest = null;
+        page.moreRequest?.abort();
+        page.moreRequest = null;
         shared.lifecycleCounts.request?.abort();
         shared.lifecycleCounts.request = null;
         page.rows = page.rows.filter((h) => h.id !== id);

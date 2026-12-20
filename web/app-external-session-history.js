@@ -172,28 +172,91 @@ duomuApp.register(function* (shared) {
     const kind = shared.sideKind;
     if (shared.sideView !== "status" || kind === "term" || shared.sideFold["status:" + group] !== false) return;
     if (more && (page.kind !== kind || !page.next)) return;
+    const MAX_LIMIT = 200;
+    const sameKind = page.kind === kind;
     const q = new URLSearchParams({ group });
     if (kind) q.set("kind", kind);
     if (more) q.set("before", page.next);
-    else if (page.kind === kind && page.rows.length > 20) q.set("limit", page.rows.length);
-    if (page.request && page.request.query === q.toString()) return;
-    page.request?.abort();
+    else if (sameKind && page.rows.length > 20) q.set("limit", Math.min(MAX_LIMIT, page.rows.length));
+    const reqField = more ? "moreRequest" : "refreshRequest";
+    const query = q.toString();
+    if (page[reqField] && page[reqField].query === query) return;
+    page[reqField]?.abort();
+    if (!more && !sameKind) {
+      page.moreRequest?.abort();
+      page.moreRequest = null;
+    }
     const request = new AbortController();
-    request.query = q.toString();
-    page.request = request;
+    request.query = query;
+    request.kind = kind;
+    page[reqField] = request;
+    const parseCursor = (cursor) => {
+      if (typeof cursor !== "string") return null;
+      const sep = cursor.indexOf(":");
+      if (sep <= 0) return null;
+      const ms = Number(cursor.slice(0, sep));
+      const id = cursor.slice(sep + 1);
+      return Number.isFinite(ms) && id ? { ms, id } : null;
+    };
+    const rowTimeMs = (row) => {
+      if (!row) return 0;
+      if (group === "archived") {
+        return Math.max(Date.parse(row.archived_at) || 0, Date.parse(row.native_at) || 0);
+      }
+      return Date.parse(row.stopped_at) || 0;
+    };
     try {
-      const result = await (0, shared.api)("/api/session-lifecycle?" + q, { signal: request.signal });
-      if (page.request !== request) return;
-      const rows = new Map((more ? page.rows : []).map((h) => [h.id, h]));
-      for (const h of result.sessions || []) rows.set(h.id, h);
-      page.kind = kind;
-      page.rows = [...rows.values()]; page.next = result.next || "";
+      const result = await (0, shared.api)("/api/session-lifecycle?" + query, { signal: request.signal });
+      if (page[reqField] !== request || shared.sideKind !== kind) return;
+      const incoming = result.sessions || [];
+      const nextCursor = result.next || "";
+      if (more) {
+        if (page.kind !== kind) return;
+        const rows = new Map(page.rows.map((h) => [h.id, h]));
+        for (const h of incoming) rows.set(h.id, h);
+        page.rows = [...rows.values()];
+        page.next = nextCursor;
+      } else if (page.kind !== kind || !page.rows.length || !nextCursor) {
+        if (!nextCursor && page.moreRequest) {
+          page.moreRequest.abort();
+          page.moreRequest = null;
+        }
+        const rows = new Map();
+        for (const h of incoming) rows.set(h.id, h);
+        page.kind = kind;
+        page.rows = [...rows.values()];
+        page.next = nextCursor;
+      } else {
+        // Head refresh with more pages beyond the server's 200-row cap:
+        // update the head authoritatively while preserving loaded tail rows
+        // strictly older than the head boundary along with the tail cursor.
+        const fresh = new Map();
+        for (const h of incoming) fresh.set(h.id, h);
+        const cut = parseCursor(nextCursor);
+        let lastOverlap = -1;
+        for (let i = 0; i < page.rows.length; i++) {
+          if (fresh.has(page.rows[i].id)) lastOverlap = i;
+        }
+        const tail = [];
+        for (let i = 0; i < page.rows.length; i++) {
+          const row = page.rows[i];
+          if (fresh.has(row.id)) continue;
+          const ms = rowTimeMs(row);
+          const beyondHead = cut && ms > 0
+            ? (ms < cut.ms || (ms === cut.ms && row.id < cut.id))
+            : (lastOverlap < 0 || i > lastOverlap);
+          if (beyondHead) tail.push(row);
+        }
+        page.kind = kind;
+        page.rows = [...fresh.values(), ...tail];
+        page.next = tail.length ? page.next : nextCursor;
+      }
       if (group === "archived" && !more && shared.sideKind === kind) loadLifecycleCounts();
     } catch (err) {
-      if (err.name !== "AbortError" && page.request === request) (0, shared.toast)(err.message, "attn");
+      if (err.name !== "AbortError" && page[reqField] === request) (0, shared.toast)(err.message, "attn");
     } finally {
-      if (page.request === request) {
-        page.request = null;
+      if (page[reqField] === request) {
+        page[reqField] = null;
         (0, shared.renderSessions)();
       }
     }
@@ -247,6 +310,9 @@ duomuApp.register(function* (shared) {
       await (0, shared.setMark)((0, shared.markKey)(h.machine, h.kind, h.session), {
         collie_archived: false, expected_version: h.version,
       });
+      if (typeof lifecycle !== "undefined" && lifecycle.archived?.rows) {
+        lifecycle.archived.rows = lifecycle.archived.rows.filter((row) => row.id !== h.id);
+      }
       (0, shared.toast)(globalThis.DuomuI18n?.t("ctx.unarchivedDone") ?? "已取消归档");
       await lifecycleChanged();
     } catch (err) {

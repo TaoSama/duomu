@@ -92,6 +92,38 @@ test("page resume probes reuse a healthy SSE and only reconnect a stale one", ()
   assert.equal(connects, 4, "non-persisted pageshow does not reconnect");
 });
 
+test("page resume probes delegate to resumeBoot while cold start is incomplete", () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let connects = 0;
+  let resumes = 0;
+  let pendingBoot = true;
+  const ctx = vm.createContext({
+    EventSource: { OPEN: 1, CLOSED: 2 },
+    Date,
+    SSE_FOCUS_THROTTLE_MS: 3000,
+    lastFocusProbeAt: 0,
+    document: { hidden: false, addEventListener: (n, fn) => docListeners.set(n, fn) },
+    addEventListener: (n, fn) => winListeners.set(n, fn),
+    connect: () => { connects++; },
+    resumeBoot: () => { if (!pendingBoot) return false; resumes++; return true; },
+    isMainSSEHealthy: () => false,
+  });
+  const lineEnd = app.indexOf("\n", app.indexOf('globalThis.addEventListener?.("pageshow"')) + 1;
+  const fullBlock = app.slice(app.indexOf("  let liveEv = null;"), lineEnd);
+  vm.runInContext(fullBlock + "\n//# sourceURL=listeners", ctx);
+
+  winListeners.get("online")();
+  docListeners.get("visibilitychange")();
+  winListeners.get("pageshow")({ persisted: true });
+  assert.equal(resumes, 3, "online, visibilitychange, and persisted pageshow resume incomplete cold boot");
+  assert.equal(connects, 0, "must not open SSE into a hidden unbooted app");
+
+  pendingBoot = false;
+  winListeners.get("online")();
+  assert.equal(connects, 1, "once booted, online reconnects SSE normally");
+});
+
 // Full-module integration: connect() must close the previous stream (no
 // connection leak), stale-generation callbacks must be ignored, and the named
 // ping heartbeat marks an otherwise idle stream as active.

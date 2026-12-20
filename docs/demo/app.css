@@ -433,3 +433,20 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .login-card h1 { margin: 0; font-size: calc(var(--fs-title) + 2px); letter-spacing: calc(var(--ls-title) - .01em); }
 .login-card p { margin: 0 0 8px; }
 .login-error { color: var(--attn); min-height: 1.5em; margin: 0 !important; font-size: var(--fs-meta); }
+
+/* ─── cold-start recovery ─── */
+.boot-screen {
+  position: fixed; inset: 0; display: grid; place-items: safe center; overflow-y: auto;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  background: var(--bg);
+}
+.boot-panel {
+  width: min(360px, 100%); display: grid; gap: 12px; justify-items: center; text-align: center;
+}
+.boot-head { display: inline-flex; align-items: center; justify-content: center; gap: 10px; }
+.boot-title { margin: 0; font-size: var(--fs-lead); font-weight: var(--fw-strong); letter-spacing: var(--ls-title); color: var(--fg); }
+.boot-detail { margin: 0; font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--t-desc); }
+.boot-actions { display: flex; align-items: center; justify-content: center; padding-top: 4px; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .boot-actions .btn { min-height: 44px; min-width: 120px; }
+}
